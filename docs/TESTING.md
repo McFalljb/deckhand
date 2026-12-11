@@ -212,7 +212,10 @@ no processes, sockets or sleeps.
 
   In a `>` line `$last(PATH)` is a field of the last reply, as JSON (a hash to compare and swap,
   an id to undo; `created_id` too), written under the line (`$last(PATH) = value`); after a reply
-  with no data there is none, and using one fails the script. An id from the shared counter is
+  with no data there is none, and using one fails the script. `$last(token)` is the confirmation
+  token a reply gave last (whatever replies came since: a used one can be sent again). A
+  confirmation token is random, so every one (a reply's, State's, `$last`'s) is written `<token>`;
+  a `never` still sees it. An id from the shared counter is
   never written as a number: `keep NAME TEXT` holds one for later lines as `$keep(NAME)`,
   `$sent(STUB)` is what a stub was last sent (a request id, an attachment id), and
   `$pane(TAB)` / `$split(TAB)` are the pane holding a tab and the split above it. `as control:TAB`

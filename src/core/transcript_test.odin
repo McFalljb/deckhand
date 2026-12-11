@@ -26,7 +26,8 @@ package core
 //                           pi.attach's attachment_id); $keep(NAME) what `keep` kept; $pane(TAB) the
 //                           id of the pane that holds tab TAB, $split(TAB) of the split right above
 //                           it. Ids from the shared counter are named this way, never written.
-//                           Nothing may follow the JSON object
+//                           $last(token) the confirmation token a reply gave last (every token is
+//                           written <token>). Nothing may follow the JSON object
 //   keep NAME TEXT          TEXT ($last, $sent, ... expanded) as $keep(NAME) from here on
 //   $HOME                   in any line: the fixture home
 //   each C1 C2 .. > JSON    the same command as each caller in turn
@@ -103,6 +104,7 @@ Tr :: struct {
 	picks:     [dynamic]string, // reply GLOB..: the reply's data fields written (-GLOB: not those)
 	masks:     [dynamic]Tr_Mask, // mask NAME REGEX: what is random (a backup's name) written as <NAME>
 	last:      map[string]string, // the data of the last reply that had some, flattened ($last(PATH))
+	tokens:    [dynamic]string, // the confirmation tokens replies gave, the last one last ($last(token)): written <token>
 	files_shown: [dynamic]string, // files GLOB..: the files under the home `@` lines write (-GLOB: not those)
 	mod_tokens: map[string]u64, // mod:ID:token: the token the mods' host minted for that mod, at its first use
 }
@@ -740,7 +742,11 @@ tr_last :: proc(tr: ^Tr, s: string) -> string {
 		if i < 0 || end < 0 do break
 		path := rest[i + 6:i + end]
 		v, ok := tr.last[path]
-		if len(tr.last) == 0 do tr_fail(tr, fmt.tprintf("$last(%s): the last reply had no data", path))
+		if path == "token" {
+			v, ok = len(tr.tokens) > 0 ? fmt.tprintf("%q", tr.tokens[len(tr.tokens) - 1]) : "", len(tr.tokens) > 0
+			if !ok do tr_fail(tr, "$last(token): no reply gave a token")
+			else do fmt.sbprintf(&tr.out, "  %s\n", tr_masked(tr, fmt.tprintf("$last(%s) = %s", path, v)))
+		} else if len(tr.last) == 0 do tr_fail(tr, fmt.tprintf("$last(%s): the last reply had no data", path))
 		else if !ok do tr_fail(tr, fmt.tprintf("$last(%s): no such field in the last reply", path))
 		else do fmt.sbprintf(&tr.out, "  %s\n", tr_masked(tr, fmt.tprintf("$last(%s) = %s", path, v)))
 		strings.write_string(&b, rest[:i])
@@ -1146,6 +1152,7 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 	now := make(map[string]string, context.temp_allocator) // none: $last has nothing fresh
 	if v, err := json.parse_string(data, .JSON, true, context.temp_allocator); data != "" && err == nil do tr_flatten("", v, &now)
 	if r.created_id != 0 do now["created_id"] = fmt.tprint(r.created_id) // $last(created_id): what the command made
+	if r.confirm_token != "" do append(&tr.tokens, strings.clone(r.confirm_token))
 	tr_keep(&tr.last, now)
 	if len(tr.picks) > 0 do r.data = ""
 	fmt.sbprintf(&tr.out, "  [%s] %s\n", who, tr_masked(tr, result_json(r)))
@@ -1186,6 +1193,9 @@ tr_picked :: proc(globs: []string, s: string) -> bool {
 // (what is written is checked after the mask, tr_never).
 tr_masked :: proc(tr: ^Tr, s: string) -> string {
 	out := s
+	// a confirmation token: one a reply gave, or one State holds (another caller's, the user's)
+	for tok in tr.tokens do out, _ = strings.replace_all(out, tok, "<token>", context.temp_allocator)
+	for p in state.pending_confirmations do if p.token != "" do out, _ = strings.replace_all(out, p.token, "<token>", context.temp_allocator)
 	for m in tr.masks {
 		b := strings.builder_make(context.temp_allocator)
 		rest := out
@@ -1522,6 +1532,8 @@ tr_stop :: proc(tr: ^Tr) {
 	delete(tr.last)
 	tr_keep(&tr.kept, {})
 	delete(tr.kept)
+	for x in tr.tokens do delete(x)
+	delete(tr.tokens)
 	for m in tr.masks {
 		delete(m.name)
 		regex.destroy(m.re)
@@ -1903,6 +1915,32 @@ cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(out, "[ui] {\"ok\":true}\n  = sidebar.") && !strings.contains(out, "= sidebar.view "), "reply: %s", out)
 	testing.expectf(t, strings.contains(out, "view\":$last(sidebar.view)}\n  $last(sidebar.view) = \"projects\"\n  [ui] {\"ok\":true}\n"), "$last: %s", out)
 	testing.expect(t, tr_picked({"-x*"}, "y") && !tr_picked({"-x*"}, "xy") && !tr_picked({"x*"}, "y") && tr_picked({"*", "-x*", "xy"}, "xy"), "picks")
+}
+
+// $last(token) is the token a reply gave last, whatever replies came since; every token is written
+// <token> (the reply's, the one $last uses, State's), also once it is used; one used again is
+// refused; none given yet fails the script.
+@(test)
+cmd_harness_last_token :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	tr_run(&tr, {
+		"fixture session id=5 title=a tabs=51:pi.idle,52",
+		"as ui",
+		`> {"type":"close_tab","tab_id":51,"confirm":$last(token)}`,
+		`> {"type":"set_close_confirm","tab_kind":"shell","rule":"always"}`,
+		`> {"type":"close_tab","tab_id":52}`,
+		`> {"type":"close_tab","tab_id":52,"confirm":$last(token)}`,
+		`> {"type":"close_tab","tab_id":52,"confirm":$last(token)}`,
+	})
+	out := strings.to_string(tr.out)
+	re, _ := regex.create("[0-9a-f]{8}-[0-9a-f]{4}")
+	defer regex.destroy(re)
+	_, raw := regex.match_and_allocate_capture(re, out, context.temp_allocator)
+	testing.expectf(t, tr.failures == 1 && strings.contains(out, "FAILED: $last(token): no reply gave a token") && !raw, "no token written: %s", out)
+	testing.expectf(t, strings.contains(out, `"needs_confirmation":{"token":"<token>"`) && strings.count(out, "  $last(token) = \"<token>\"\n") == 2 && strings.contains(out, "confirmations.pending_confirmations[0] = {") && strings.contains(out, "token = \"<token>\""), "<token>: %s", out)
+	testing.expectf(t, strings.contains(out, "tabs:5.# = 1") && strings.count(out, `"ok":false`) == 2, "used once, then refused: %s", out)
 }
 
 // An area's verbs (fixture, set, show, check) are looked up after the core's (one of its own

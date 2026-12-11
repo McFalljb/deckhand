@@ -21,9 +21,9 @@ import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 sp_test_setup :: proc() {
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	state.layout.right_open = true
 	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
 	app.window_active = true
 	ui_hover = nil

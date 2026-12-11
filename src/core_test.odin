@@ -22,19 +22,9 @@ quits: int
 
 @(private = "file")
 reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
+	context.allocator = tk_window_reset()
 	quits = 0
 	core.platform = {quit = proc() {quits += 1}}
-	win_os = {set_clipboard = proc(s: string) {}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	return runtime.heap_allocator()

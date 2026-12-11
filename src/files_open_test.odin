@@ -20,9 +20,7 @@ fo_setup :: proc() -> (dir, other: string) {
 	ids := make([dynamic]u64, context.temp_allocator)
 	for id, _ in editors do append(&ids, id)
 	for id in ids do editor_drop(id)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.platform = {quit = proc() {}}
+	context.allocator = tk_window_reset()
 	core.files_refresh()
 	core.files_state_gen += 1
 	toast_clear()
@@ -252,8 +250,7 @@ files_session_saved_and_restored :: proc(t: ^testing.T) {
 	agent := fmt.tprintf("%s/agent", dir)
 	os.make_directory_all(agent)
 	_ = os.write_entire_file(fmt.tprintf("%s/auth.json", agent), transmute([]u8)string("{}"))
-	os.set_env("PI_CODING_AGENT_DIR", agent)
-	defer os.unset_env("PI_CODING_AGENT_DIR")
+	core.tk_env(t, "PI_CODING_AGENT_DIR", agent)
 	extra := fmt.tprintf(`{{"kind":"editor","path":"%s/auth.json"}},{{"kind":"editor","path":"%s/o.txt"}},{{"kind":"shell","path":"%s/a.txt"}},`, agent, other, dir)
 	text, _ = strings.replace(text, `"files_sessions":[{"project":`, `"files_sessions":[7,{"project":"/nowhere/gone","tabs":[{"kind":"editor","path":"/etc/hosts"}]},{"project":`, 1, context.temp_allocator)
 	text, _ = strings.replace(text, fmt.tprintf(`"tabs":[{{"kind":"editor","path":"%s`, dir), fmt.tprintf(`"tabs":[%s{{"kind":"editor","path":"%s`, extra, dir), 1, context.temp_allocator)

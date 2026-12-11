@@ -270,15 +270,13 @@ machine_rows_review :: proc(t: ^testing.T) {
 	append(&r.sessions, core.Session{id = strings.clone("def"), path = strings.clone("/home/me/.claude/def.jsonl"), title = strings.clone("Water the tomatoes"), when_ = strings.clone("2026-11-10 10:00"), modified = time.time_add(time.now(), -2 * time.Hour), claude = true})
 	m: core.Machine_Mirror
 	core.mirror_merge(3, &r, &m)
-	acct := fmt.tprintf("%s/pd-mrows-acct-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	os.make_directory_all(acct)
+	acct := core.tk_dir(t, "pd-mrows-acct")
 	append(&state.settings.claude_accounts, core.Claude_Account_Setting{dir = strings.clone(acct), label = strings.clone("Work"), added = true})
 	defer {
 		core.mirror_unmerge(3)
 		core.mirror_free(&m)
 		core.replica_free(&r, runtime.heap_allocator())
 		state^ = core.State{}
-		os.remove(acct)
 	}
 	pid, _ := core.id_pack(3, 5)
 	orchard, _ := core.id_pack(3, 6)

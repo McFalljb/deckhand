@@ -108,16 +108,7 @@ wt_write :: proc(path, text: string) {_ = os.write_entire_file(path, transmute([
 // the main checkout. ok = false without git.
 @(private = "file")
 wt_setup :: proc() -> (f: Wt_Fixture, ok: bool) {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	core.files_refresh()
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"
@@ -555,8 +546,7 @@ wt_session_in_a_worktree :: proc(t: ^testing.T) {
 	defer wt_teardown(f)
 	if !ok do return
 	os.set_env("SHELL", "/bin/sh")
-	os.set_env("DECKHAND_CMD", "sleep 5")
-	defer os.unset_env("DECKHAND_CMD")
+	core.tk_env(t, "DECKHAND_CMD", "sleep 5")
 	wt_scan_now(f.main)
 	p := state.projects[0]
 	testing.expect_value(t, core.run_command(core.Worktree_Session{project_id = p.id, path = fmt.tprintf("%s/home", f.root)}, {kind = .Script}).error, "not a checkout of the project's repository")

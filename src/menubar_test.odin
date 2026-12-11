@@ -19,15 +19,8 @@ reset :: proc() {
 	ids := make([dynamic]u64, context.temp_allocator)
 	for id, _ in editors do append(&ids, id)
 	for id in ids do editor_drop(id)
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
 	tf_set(&palette.field, "")
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")

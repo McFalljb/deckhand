@@ -32,6 +32,27 @@ dv_git :: proc(r: string, args: ..string) -> (string, bool) {
 	return core.git_run(r, ..full[:])
 }
 
+// An allocator the test must end with nothing allocated and no bad free (checked after its defers).
+@(private = "file")
+dv_tracked :: proc(t: ^testing.T, loc := #caller_location) -> mem.Allocator {
+	Dv_Track :: struct {
+		t:     ^testing.T,
+		loc:   runtime.Source_Code_Location,
+		track: mem.Tracking_Allocator,
+	}
+	d := new(Dv_Track, runtime.heap_allocator())
+	d.t, d.loc = t, loc
+	mem.tracking_allocator_init(&d.track, context.allocator)
+	testing.cleanup(t, proc(p: rawptr) {
+		d := (^Dv_Track)(p)
+		testing.expect_value(d.t, len(d.track.allocation_map), 0, d.loc)
+		testing.expect_value(d.t, len(d.track.bad_free_array), 0, d.loc)
+		mem.tracking_allocator_destroy(&d.track)
+		free(d, runtime.heap_allocator())
+	}, d)
+	return mem.tracking_allocator(&d.track)
+}
+
 @(private = "file")
 dv_temp_repo :: proc(tag: string, a: mem.Allocator) -> (dir, repo: string) {
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
@@ -44,14 +65,7 @@ dv_temp_repo :: proc(tag: string, a: mem.Allocator) -> (dir, repo: string) {
 
 @(test)
 diff_word_spans_cases :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	// 1. Replace single word
 	{
@@ -119,14 +133,7 @@ diff_word_spans_cases :: proc(t: ^testing.T) {
 
 @(test)
 diff_split_row_alignment :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	raw := strings.concatenate({
 		"@@ -1,6 +1,8 @@\n",
@@ -177,14 +184,7 @@ diff_split_row_alignment :: proc(t: ^testing.T) {
 
 @(test)
 diff_hunk_stage_and_unstage_roundtrip :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	dir, repo := dv_temp_repo("diff-hunk-test", a)
 	defer {
@@ -258,14 +258,7 @@ diff_hunk_stage_and_unstage_roundtrip :: proc(t: ^testing.T) {
 
 @(test)
 diff_syntax_highlight_bounded :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	odin_diff := "@@ -1,3 +1,3 @@\n package main\n-foo :: proc() -> int { return 1 }\n+foo :: proc() -> int { return 42 }\n"
 
@@ -315,14 +308,7 @@ diff_syntax_highlight_bounded :: proc(t: ^testing.T) {
 // and adding lines to an empty tracked file (@@ -0,0 +1,2 @@) succeeds cleanly.
 @(test)
 diff_hunk_empty_file_edits :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	dir, repo := dv_temp_repo("diff-empty-test", a)
 	defer {
@@ -369,14 +355,7 @@ diff_hunk_empty_file_edits :: proc(t: ^testing.T) {
 // (ls-files -s shows new.txt only, HEAD:old.txt unchanged, hunk 1 reversed, hunk 2 still staged).
 @(test)
 diff_hunk_unstage_one_hunk_of_staged_rename :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	dir, repo := dv_temp_repo("diff-rename-hunk", a)
 	defer {
@@ -437,14 +416,7 @@ diff_hunk_unstage_one_hunk_of_staged_rename :: proc(t: ^testing.T) {
 // diff.noprefix=true, diff.mnemonicPrefix=true, apply.whitespace=error) + trailing whitespace.
 @(test)
 diff_hunk_non_ascii_and_hostile_git_config :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	dir, repo := dv_temp_repo("diff-hostile-cfg", a)
 	defer {
@@ -497,16 +469,7 @@ diff_hunk_non_ascii_and_hostile_git_config :: proc(t: ^testing.T) {
 // through changes_apply routes to whole-file unstage and restores mode 100755 in the index.
 @(test)
 diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	for _, tm in core.terms {
-		core.term_free(tm)
-		free(tm)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 
 	dir, repo := dv_temp_repo("diff-exec-cmd", context.allocator)
 	defer {
@@ -638,14 +601,7 @@ diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
 // Truncated hunks are marked complete == false (Stage/Unstage hunk button hidden).
 @(test)
 diff_truncated_hunk_incomplete :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	trunc := "@@ -1,5 +1,5 @@\n line 1\n-line 2\n"
 	doc := diff_parse(trunc, "big.txt", -1, a)
@@ -724,14 +680,7 @@ diff_doc_ensure_skips_unchanged_rebuild :: proc(t: ^testing.T) {
 // Nested repo & submodule code_comment_base round-trip + editor_comment_file caching (0 leaks).
 @(test)
 code_comment_nested_repo_and_cache_roundtrip :: proc(t: ^testing.T) {
-	track: mem.Tracking_Allocator
-	mem.tracking_allocator_init(&track, context.allocator)
-	defer {
-		testing.expect_value(t, len(track.allocation_map), 0)
-		testing.expect_value(t, len(track.bad_free_array), 0)
-		mem.tracking_allocator_destroy(&track)
-	}
-	a := mem.tracking_allocator(&track)
+	a := dv_tracked(t)
 
 	dir, root := dv_temp_repo("comment-nested", a)
 	defer {

@@ -14,12 +14,7 @@ import "core"
 
 @(private = "file")
 wv_reset :: proc() -> (session: u64, dir: string) {
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.platform, win_os = {}, {}
+	context.allocator = tk_window_reset()
 	dir = fmt.aprintf("build/test-data/window-views-%d", os.get_pid())
 	os.remove_all(dir)
 	os.make_directory_all(dir)

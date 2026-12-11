@@ -21,22 +21,11 @@ A_UI :: core.Caller{kind = .UI}
 a_notes: [dynamic]string
 @(private = "file")
 a_reset :: proc() -> string {
-	context.allocator = runtime.heap_allocator()
-	for _, x in core.terms {
-		core.term_free(x)
-		free(x)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.persist = {}
+	context.allocator = tk_window_reset()
 	clear(&a_notes)
 	app.window_active = true
 	core.agent_picker = {}
 	core.platform = {quit = proc() {}, notify = proc(title, body: string) {append(&a_notes, strings.clone(body))}}
-	win_os = {set_clipboard = proc(s: string) {}}
 	os.set_env("SHELL", "/bin/sh")
 	core.home_root = fmt.aprintf("%s/pd-atlas-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	os.make_directory_all(core.home_root)
@@ -94,8 +83,7 @@ agent_argv_model_and_prompt :: proc(t: ^testing.T) {
 	// the user's own APPEND_SYSTEM.md (pi skips discovering it once a flag is given): passed first
 	agent_dir := fmt.tprintf("%s/pi-agent", dir)
 	os.make_directory_all(agent_dir)
-	os.set_env("PI_CODING_AGENT_DIR", agent_dir)
-	defer os.unset_env("PI_CODING_AGENT_DIR")
+	core.tk_env(t, "PI_CODING_AGENT_DIR", agent_dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/APPEND_SYSTEM.md", agent_dir), transmute([]u8)string("be terse"))
 	got = a_start(t, dir)
 	testing.expect(t, strings.contains(got, fmt.tprintf("--append-system-prompt\n%s/APPEND_SYSTEM.md\n--append-system-prompt\n%s\n", agent_dir, prompt)), got)

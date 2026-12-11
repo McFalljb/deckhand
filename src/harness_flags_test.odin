@@ -31,17 +31,7 @@ hf_dir :: proc(tag: string) -> string {
 // A fresh state; pi's and claude's argv go to <argf>.pi and <argf>.claude at each start.
 @(private = "file")
 hf_reset :: proc() -> (runtime.Allocator, string) {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.persist = {}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	for &f in flags_last {
 		delete(f)
 		f = ""

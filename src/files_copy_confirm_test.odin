@@ -69,9 +69,7 @@ file_commands_confirmed_in_the_bar :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	state^ = core.State{}
 	defer {core.inbox_drain(); state^ = core.State{}}
-	base := fmt.tprintf("%s/dhfc-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	os.make_directory_all(base)
-	defer os.remove_all(base)
+	base := core.tk_dir(t, "dhfc")
 	proj := core.fs_real(base, context.allocator)
 	append(&state.projects, core.Project{id = core.new_id(), cwd = strings.clone(proj), label = "p"})
 	saved := core.fs_trash_fn

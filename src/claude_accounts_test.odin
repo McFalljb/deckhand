@@ -75,16 +75,7 @@ ca_reset :: proc(env: ^Ca_Env) -> runtime.Allocator {
 		}
 		time.sleep(10 * time.Millisecond)
 	}
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.persist = {}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	core.login_env.children = nil
 	os.unset_env("CLAUDE_CONFIG_DIR")
 	os.unset_env("XDG_CONFIG_HOME")

@@ -97,8 +97,7 @@ pi_integration_args_follow_the_manifest :: proc(t: ^testing.T) {
 pi_tab_env_is_deckhands_own :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := fmt.aprintf("%s/pd-pi-env-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.set_env("DECKHAND_RUNTIME_DIR", dir)
-	defer os.unset_env("DECKHAND_RUNTIME_DIR")
+	core.tk_env(t, "DECKHAND_RUNTIME_DIR", dir)
 	rdir, ok := core.sock_runtime_dir(context.temp_allocator)
 	testing.expect(t, ok)
 	testing.expect(t, core.socket_start(rdir))
@@ -144,8 +143,7 @@ pi_integration_env_only_in_test_mode :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := pin_dir(t)
 	defer os.remove_all(dir)
-	os.set_env("DECKHAND_PI_INTEGRATION", dir)
-	defer os.unset_env("DECKHAND_PI_INTEGRATION")
+	core.tk_env(t, "DECKHAND_PI_INTEGRATION", dir)
 	testing.expect_value(t, core.pi_integration_from_env(test = false), "")
 	testing.expect_value(t, core.pi_integration_from_env(test = true), dir)
 	os.set_env("DECKHAND_PI_INTEGRATION", "relative/pi")
@@ -241,17 +239,7 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	defer core.pi_integration_override = ""
 	core.pi_integration_forget()
 	defer core.pi_integration_forget()
-	for _, x in core.terms {
-		core.term_free(x)
-		free(x)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	os.set_env("SHELL", "/bin/sh")
 	argfile := fmt.tprintf("%s/args", dir)
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s.tmp; mv %s.tmp %s; exec sleep 30`, argfile, argfile, argfile))

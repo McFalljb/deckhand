@@ -20,9 +20,8 @@ AV_UI :: core.Caller{kind = .UI}
 
 @(private = "file")
 av_reset :: proc() {
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
 	app.window_active = true
 	core.platform = {notify = proc(title, body: string) {}}
 	p := core.Project{id = 1, group = .Projects, cwd = strings.clone("/tmp/av-proj"), label = strings.clone("web")}

@@ -52,19 +52,7 @@ ag_data_tmp: string
 
 @(private = "file")
 ag_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.persist = {}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	ag_saved_data, ag_saved_data_ok = os.lookup_env("DECKHAND_DATA_DIR", runtime.heap_allocator())
 	ag_saved_disable_upd, ag_saved_disable_upd_ok = os.lookup_env("AGY_CLI_DISABLE_AUTO_UPDATE", runtime.heap_allocator())
 	ag_saved_file_tok, ag_saved_file_tok_ok = os.lookup_env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", runtime.heap_allocator())

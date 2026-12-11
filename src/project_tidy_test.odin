@@ -30,33 +30,12 @@ NO_TEMP_ROOTS := [1]string{"/pd-tests-no-temp-root"}
 
 @(private = "file")
 tt_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.persist = {}
+	context.allocator = tk_window_reset()
 	core.home_root = ""
 	core.temp_roots_override = NO_TEMP_ROOTS[:]
-	core.platform = {quit = proc() {}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	return runtime.heap_allocator()
-}
-
-// A fresh folder (real path) under $TMPDIR.
-@(private = "file")
-tt_dir :: proc(tag: string) -> string {
-	d := fmt.tprintf("%s/pd-tidy-%s-%d", os.get_env("TMPDIR", context.temp_allocator), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r), context.temp_allocator) : d
 }
 
 // One session of `cwd` in the fake store (the folder is made unless `gone`).
@@ -118,7 +97,7 @@ tidy_paths :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.parent_dir("/a/foo/gpt-C"), "/a/foo")
 	testing.expect_value(t, core.parent_dir("/a"), "/")
 	// the system's temp folders, $TMPDIR by its real path too
-	base := tt_dir("tmpdir")
+	base := core.tk_dir(t, "pd-tidy-tmpdir")
 	real := fmt.tprintf("%s/real-tmp", base)
 	link := fmt.tprintf("%s/link-tmp", base)
 	os.make_directory_all(real)
@@ -147,9 +126,9 @@ tidy_paths :: proc(t: ^testing.T) {
 @(test)
 tidy_hiding :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
-	home := tt_dir("home")
+	home := core.tk_dir(t, "pd-tidy-home")
 	os.set_env("HOME", home)
-	w := tt_dir("w")
+	w := core.tk_dir(t, "pd-tidy-w")
 	tmp := fmt.tprintf("%s/tmp", w)
 	roots := []string{tmp}
 	core.temp_roots_override = roots
@@ -227,7 +206,7 @@ tidy_tree :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
 	core.nesting_off_for_tests = false
 	defer core.nesting_off_for_tests = true
-	home := tt_dir("home")
+	home := core.tk_dir(t, "pd-tidy-home")
 	os.set_env("HOME", home)
 	w := fmt.tprintf("%s/w", home) // short labels (~/w/...): the filter also matches paths
 	// github/ with two repositories and two plain folders below it
@@ -363,7 +342,7 @@ tidy_tree_review :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
 	core.nesting_off_for_tests = false
 	defer core.nesting_off_for_tests = true
-	home := tt_dir("home")
+	home := core.tk_dir(t, "pd-tidy-home")
 	os.set_env("HOME", home)
 	w := fmt.tprintf("%s/w", home)
 	app, lib := fmt.tprintf("%s/app", w), fmt.tprintf("%s/lib", w)
@@ -443,7 +422,7 @@ tidy_tree_review2 :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
 	core.nesting_off_for_tests = false
 	defer core.nesting_off_for_tests = true
-	home := tt_dir("home")
+	home := core.tk_dir(t, "pd-tidy-home")
 	os.set_env("HOME", home)
 	w := fmt.tprintf("%s/w", home)
 	tt_session(home, w, "w-1", 1, 1 * time.Hour)
@@ -498,9 +477,9 @@ tidy_tree_follows_open :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
 	core.nesting_off_for_tests = false
 	defer core.nesting_off_for_tests = true
-	home := tt_dir("home")
+	home := core.tk_dir(t, "pd-tidy-home")
 	os.set_env("HOME", home)
-	w := tt_dir("w")
+	w := core.tk_dir(t, "pd-tidy-w")
 	tmp := fmt.tprintf("%s/tmp", w)
 	core.temp_roots_override = []string{tmp}
 	defer core.temp_roots_override = NO_TEMP_ROOTS[:]

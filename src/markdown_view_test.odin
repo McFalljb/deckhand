@@ -15,7 +15,6 @@ import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:thread"
-import "core:time"
 import "core"
 import sapp "../vendor/sokol-odin/sokol/app"
 import stbi "vendor:stb/image"
@@ -35,16 +34,10 @@ md_setup :: proc(t: ^testing.T, name, text: string) -> (dir: string, tab_id: u64
 		editor_drop(id)
 	}
 	md_images_shutdown() // no decode or worker left from an earlier test
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
+	context.allocator = tk_window_reset()
 	clear(&opened)
-	core.platform = {quit = proc() {}}
 	win_os = {set_clipboard = proc(s: string) {}, open_url = proc(url: string) -> bool {append(&opened, strings.clone(url, runtime.heap_allocator())); return true}}
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	made := fmt.tprintf("%s/deckhand-md-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	os.make_directory_all(made)
-	dir = core.fs_real(made, context.allocator)
+	dir = core.tk_dir(t, "deckhand-md-test")
 	append(&state.projects, core.Project{id = core.new_id(), cwd = dir, label = "proj"})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("s-1"), project_id = state.projects[0].id, cwd = dir}
 	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Exited})
@@ -57,6 +50,12 @@ md_setup :: proc(t: ^testing.T, name, text: string) -> (dir: string, tab_id: u64
 	r := core.run_command(core.Markdown_Open{path = path}, {kind = .Script})
 	testing.expect(t, r.ok, r.error)
 	tab_id = r.created_id
+	// at the end: the image worker stopped, then the tab's view and editor (then the folder)
+	testing.cleanup(t, proc(p: rawptr) {
+		md_images_shutdown()
+		md_drop(u64(uintptr(p)))
+		editor_drop(u64(uintptr(p)))
+	}, rawptr(uintptr(tab_id)))
 	md_layout_now(t, tab_id)
 	return
 }
@@ -330,9 +329,6 @@ markdown_relative_images :: proc(t: ^testing.T) {
 
 [![linked](./sub/../shot.png#again)](https://example.com/) ![wide](wide.png)`
 	dir, tab := md_setup(t, "docs/a.md", text)
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
 	shot := md_image_fixture(t, dir, "docs/shot.png", TINY_PNG)
 	for name in ([]string{"docs/sub/a.png", "docs/a b.png", "sibling.png"}) do md_image_fixture(t, dir, name, TINY_PNG)
 	md_image_fixture(t, dir, "docs/wide.png", WIDE_PNG)
@@ -404,9 +400,6 @@ markdown_image_refusals :: proc(t: ^testing.T) {
 ![absolute](/a.png) ![protocol](//host/a.png) ![encoded](%2F%2Fhost/a.png) ![scheme](a%3ax.png)
 ![nul](x%00.png) ![empty](?v#x) ![[not a link](https://example.com/)](missing.png)`
 	dir, tab := md_setup(t, "a.md", text)
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
 	config := fmt.tprintf("%s/pi", dir)
 	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
 	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
@@ -446,9 +439,6 @@ markdown_image_budget :: proc(t: ^testing.T) {
 	text := strings.builder_make(context.temp_allocator)
 	for i in 0 ..= MD_EMBEDS_MAX do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
 	dir, tab := md_setup(t, "a.md", strings.to_string(text))
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
 	for i in 0 ..= MD_EMBEDS_MAX do md_image_fixture(t, dir, fmt.tprintf("%d.png", i), TINY_PNG)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -465,9 +455,6 @@ markdown_repeated_images_are_bounded :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	text := strings.repeat("![thumb](shot.png) ", 300, context.temp_allocator)
 	dir, tab := md_setup(t, "a.md", text)
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
 	md_image_fixture(t, dir, "shot.png", TINY_PNG)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -483,9 +470,6 @@ markdown_repeated_images_are_bounded :: proc(t: ^testing.T) {
 markdown_link_beside_tall_image :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![tall](tall.png) [site](https://example.com/)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
 	md_image_fixture(t, dir, "tall.png", TALL_PNG)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -566,10 +550,6 @@ markdown_images_decode_near_the_screen :: proc(t: ^testing.T) {
 	text := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< N do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
 	dir, tab := md_setup(t, "a.md", strings.to_string(text))
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), SIDE, SIDE)
 	testing.expect(t, i64(N) * SIDE * SIDE > MD_EMBED_PIXELS_MAX, "the fixture is over the budget")
 	v, e := md_view_of(tab), editor_of(tab)
@@ -605,10 +585,6 @@ markdown_images_decode_near_the_screen :: proc(t: ^testing.T) {
 markdown_image_decoded_at_its_shown_size :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![photo](a.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_big_bmp(t, dir, "a.png", 2400, 1800)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -641,10 +617,6 @@ markdown_table_of_large_images_all_decode :: proc(t: ^testing.T) {
 		strings.write_string(&text, "|\n")
 	}
 	dir, tab := md_setup(t, "a.md", strings.to_string(text))
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for i in 0 ..< ROWS * COLS do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), W, H)
 	testing.expect(t, i64(ROWS * COLS) * W * H > MD_EMBED_PIXELS_MAX, "the photos are over the budget at their own size")
 	v, e := md_view_of(tab), editor_of(tab)
@@ -665,10 +637,6 @@ markdown_image_decoded_again_when_shown_larger :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	N :: 3
 	dir, tab := md_setup(t, "a.md", "![a](0.png)\n\n![b](1.png)\n\n![c](2.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), 1800, 1350)
 	testing.expect(t, N > MD_EMBED_QUEUE_MAX, "more than one frame")
 	v, e := md_view_of(tab), editor_of(tab)
@@ -710,10 +678,6 @@ markdown_images_on_the_screen_all_decode :: proc(t: ^testing.T) {
 	text := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< N do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
 	dir, tab := md_setup(t, "a.md", strings.to_string(text))
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), SIDE, SIDE)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -736,10 +700,6 @@ markdown_images_on_the_screen_all_decode :: proc(t: ^testing.T) {
 markdown_large_image_not_prefetched :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![first](a.png)\n\n![large](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_big_bmp(t, dir, "a.png", 1000, 1000) // shown 836 x 836: fills the pane
 	md_big_bmp(t, dir, "b.png", 3000, 3000) // 9 megapixels
 	testing.expect(t, 3000 * 3000 > MD_EMBED_PREFETCH_SOURCE_MAX, "the fixture is over the prefetch limit")
@@ -765,10 +725,6 @@ markdown_large_image_not_prefetched :: proc(t: ^testing.T) {
 markdown_unpaintable_image_shows_alt :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![pic](a.png) ![other](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_image_fixture(t, dir, "a.png", TINY_PNG)
 	md_image_fixture(t, dir, "b.png", TINY_PNG + "\x00") // another file, the same picture
 	v, e := md_view_of(tab), editor_of(tab)
@@ -800,10 +756,6 @@ markdown_unpaintable_image_shows_alt :: proc(t: ^testing.T) {
 markdown_embed_pixels_add_up :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png)\n\n![b](b.png)\n\n![c](c.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for name in ([]string{"a.png", "b.png", "c.png"}) do md_big_bmp(t, dir, name, 400, 300)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -836,9 +788,6 @@ markdown_embed_pixels_add_up :: proc(t: ^testing.T) {
 markdown_image_sizes_from_their_first_bytes :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![bmp](a.png) ![jpeg](b.jpg)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
 	md_big_bmp(t, dir, "a.png", 1600, 1600) // 2.5 MB
 	// SOI, two 64 KB APP1 blocks, then a 32 x 16 frame header (SOF0, 3 components) and EOI
 	jpeg := strings.builder_make(context.temp_allocator)
@@ -866,9 +815,6 @@ markdown_image_sizes_from_their_first_bytes :: proc(t: ^testing.T) {
 markdown_embed_over_budget_recovers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![huge](a.png) ![large](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
 	md_big_bmp(t, dir, "a.png", 7072, 7072) // 50.01 megapixels
 	md_big_bmp(t, dir, "b.png", 7071, 7071) // 49.998
 	testing.expect(t, 7072 * 7072 > MD_EMBED_SOURCE_PIXELS_MAX && 7071 * 7071 <= MD_EMBED_SOURCE_PIXELS_MAX, "either side of the ceiling")
@@ -890,10 +836,6 @@ markdown_embed_over_budget_recovers :: proc(t: ^testing.T) {
 markdown_embed_changed_before_decode :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![pic](a.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_image_fixture(t, dir, "a.png", TINY_PNG)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -924,10 +866,6 @@ markdown_embed_changed_before_decode :: proc(t: ^testing.T) {
 markdown_image_never_upscaled :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![tiny](a.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_image_fixture(t, dir, "a.png", TINY_PNG) // 2 x 1
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -948,10 +886,6 @@ markdown_image_never_upscaled :: proc(t: ^testing.T) {
 markdown_image_decodes_dropped_with_the_document :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png) ![b](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_image_fixture(t, dir, "a.png", TINY_PNG)
 	md_image_fixture(t, dir, "b.png", TINY_PNG + "\x00")
 	v, e := md_view_of(tab), editor_of(tab)
@@ -1016,10 +950,6 @@ markdown_image_decodes_dropped_with_the_document :: proc(t: ^testing.T) {
 markdown_image_queued_once :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![first](a.png)\n\n![near](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_big_bmp(t, dir, "a.png", 820, 820) // fills the first screen
 	md_big_bmp(t, dir, "b.png", 400, 300)
 	v, e := md_view_of(tab), editor_of(tab)
@@ -1051,10 +981,6 @@ markdown_image_far_decode_dropped :: proc(t: ^testing.T) {
 	text := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< 8 do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
 	dir, tab := md_setup(t, "a.md", strings.to_string(text))
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for i in 0 ..< 8 do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), 820, 820)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -1086,10 +1012,6 @@ markdown_image_prefetch_counts_reserved :: proc(t: ^testing.T) {
 	text := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< SHOWN + 2 do fmt.sbprintf(&text, "![image %d](%d.png)\n\n", i, i)
 	dir, tab := md_setup(t, "a.md", strings.to_string(text))
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for i in 0 ..< SHOWN do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), 820, 820)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -1123,10 +1045,6 @@ markdown_image_prefetch_counts_reserved :: proc(t: ^testing.T) {
 markdown_image_worker_shutdown :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png)\n\n![b](b.png)\n\n![c](c.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for name in ([]string{"a.png", "b.png", "c.png"}) do md_big_bmp(t, dir, name, 400, 300)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -1196,10 +1114,6 @@ markdown_image_resized_pixels :: proc(t: ^testing.T) {
 markdown_image_reads_bounded_a_frame :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png) ![b](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_big_bmp(t, dir, "a.png", 2100, 2100) // 4.4 MB each
 	md_big_bmp(t, dir, "b.png", 2100, 2100)
 	v, e := md_view_of(tab), editor_of(tab)
@@ -1224,10 +1138,6 @@ markdown_image_reads_bounded_a_frame :: proc(t: ^testing.T) {
 markdown_image_running_decode_dropped :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_big_bmp(t, dir, "a.png", 400, 300)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -1288,10 +1198,6 @@ md_above_images :: proc(v: ^Md_View) -> (top, bottom: f32) {
 markdown_image_queue_shared_by_tabs :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab_a := md_setup(t, "a.md", "![a1](a1.png)\n\n![a2](a2.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab_a)
-	defer md_drop(tab_a)
-	defer md_images_shutdown()
 	for name in ([]string{"a1.png", "a2.png", "b1.png", "b2.png", "b3.png"}) do md_big_bmp(t, dir, name, 400, 300)
 	a, ea := md_view_of(tab_a), editor_of(tab_a)
 	md_embeds_check_disk(a, ea)
@@ -1344,10 +1250,6 @@ markdown_image_queue_shared_by_tabs :: proc(t: ^testing.T) {
 markdown_image_stale_result_releases :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png) ![b](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	md_big_bmp(t, dir, "a.png", 400, 300)
 	md_big_bmp(t, dir, "b.png", 200, 100)
 	v, e := md_view_of(tab), editor_of(tab)
@@ -1372,10 +1274,6 @@ markdown_image_stale_result_releases :: proc(t: ^testing.T) {
 markdown_image_refused_when_queued :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![cred](a.png) ![secret](b.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	config := fmt.tprintf("%s/pi", dir)
 	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
 	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
@@ -1410,10 +1308,6 @@ markdown_image_refused_when_queued :: proc(t: ^testing.T) {
 markdown_image_worker_cannot_start :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png) ![b](b.png) ![c](c.png)\n")
-	defer os.remove_all(dir)
-	defer editor_drop(tab)
-	defer md_drop(tab)
-	defer md_images_shutdown()
 	for name in ([]string{"a.png", "b.png", "c.png"}) do md_big_bmp(t, dir, name, 400, 300)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)

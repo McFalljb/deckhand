@@ -515,9 +515,7 @@ panes_background_open_leaves_panes_alone :: proc(t: ^testing.T) {
 	pt_two_done(x)
 	core.platform, win_os = {}, {}
 	win_os = {}
-	dir := fmt.aprintf("%s/pt-show-%d", os.get_env("TMPDIR", context.temp_allocator), os.get_pid())
-	os.make_directory_all(dir)
-	defer os.remove_all(dir)
+	dir := core.tk_dir(t, "pt-show")
 	_ = os.write_entire_file(fmt.tprintf("%s/notes.txt", dir), transmute([]u8)string("one\ntwo\n"))
 	append(&state.projects, core.Project{id = core.new_id(), cwd = core.fs_real(dir)})
 	x.s.cwd = core.fs_real(dir)

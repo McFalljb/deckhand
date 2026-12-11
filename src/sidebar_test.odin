@@ -16,19 +16,8 @@ import "core"
 
 @(private = "file")
 sb_reset :: proc(data_dir := "") -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.persist = {}
+	context.allocator = tk_window_reset()
 	core.home_root = data_dir
-	core.platform = {quit = proc() {}}
 	win_os = {set_clipboard = proc(s: string) {sb_clip = strings.clone(s)}, reveal = proc(s: string) {sb_revealed = strings.clone(s)}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
@@ -37,15 +26,6 @@ sb_reset :: proc(data_dir := "") -> runtime.Allocator {
 
 @(private = "file")
 sb_clip, sb_revealed: string
-
-@(private = "file")
-sb_dir :: proc(tag: string) -> string {
-	d := fmt.tprintf("%s/pd-sb-%s-%d", os.get_env("TMPDIR", context.temp_allocator), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r), context.temp_allocator) : d
-}
 
 // One session file: id, title, file-name minute (created) and mtime offset.
 @(private = "file")
@@ -100,10 +80,10 @@ read_args :: proc(path: string) -> string {
 @(test)
 add_project_without_sessions :: proc(t: ^testing.T) {
 	context.allocator = sb_reset()
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
 	core.rescan_now()
-	proj := sb_dir("brand-new")
+	proj := core.tk_dir(t, "pd-sb-brand-new")
 	r := core.run_command(core.Add_Project{cwd = strings.concatenate({proj, "/"})}, {kind = .UI}) // trailing slash: the same folder
 	testing.expect(t, r.ok, r.error)
 	p := core.find_project(r.created_id)
@@ -137,9 +117,9 @@ add_project_without_sessions :: proc(t: ^testing.T) {
 
 @(test)
 chats_section :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
 	chats := fmt.tprintf("%s/Chats", home)
 	// a chat pi wrote earlier: pi's own store, cwd ~/Chats
@@ -185,9 +165,9 @@ chats_section :: proc(t: ^testing.T) {
 // Chats settings: where new chats run (and are stored by pi). User-only; saved.
 @(test)
 chats_settings :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
 	old := fmt.tprintf("%s/Chats", home)
 	sb_session(store_dir(home, old), old, "old-1", "older chat", 1, time.Hour)
@@ -201,7 +181,7 @@ chats_settings :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(read_args(args), " RO= ") && !strings.contains(read_args(args), "--tools"), read_args(args))
 	core.run_command(core.Close_Session{session = r.created_id}, {kind = .Internal})
 	// another folder: new chats go there; the old folder's chats stay where they are (a project now)
-	elsewhere := sb_dir("talks")
+	elsewhere := core.tk_dir(t, "pd-sb-talks")
 	testing.expect_value(t, core.run_command(core.Set_Folder{kind = .Chats, path = "relative"}, ui).error, "path must be absolute")
 	r = core.run_command(core.Set_Folder{kind = .Chats, path = elsewhere}, ui)
 	testing.expect(t, r.ok, r.error)
@@ -228,11 +208,11 @@ chats_settings :: proc(t: ^testing.T) {
 
 @(test)
 pin_sort_filter_hide :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
-	a, b, c := sb_dir("alpha"), sb_dir("bravo"), sb_dir("charlie")
+	a, b, c := core.tk_dir(t, "pd-sb-alpha"), core.tk_dir(t, "pd-sb-bravo"), core.tk_dir(t, "pd-sb-charlie")
 	// alpha: oldest activity, created last; charlie: newest activity
 	sb_session(store_dir(home, a), a, "a-1", "Zebra notes", 3, 3 * time.Hour)
 	sb_session(store_dir(home, b), b, "b-1", "bravo work", 2, 2 * time.Hour)
@@ -323,10 +303,10 @@ pin_sort_filter_hide :: proc(t: ^testing.T) {
 @(test)
 filter_ranking :: proc(t: ^testing.T) {
 	context.allocator = sb_reset()
-	os.set_env("HOME", sb_dir("home"))
+	os.set_env("HOME", core.tk_dir(t, "pd-sb-home"))
 	core.rescan_now()
 	for name in ([]string{"other", "pi-desk", "desktop-tools", "dense kit"}) {
-		r := core.run_command(core.Add_Project{cwd = sb_dir(name)})
+		r := core.run_command(core.Add_Project{cwd = core.tk_dir(t, fmt.tprintf("pd-sb-%s", name))})
 		core.run_command(core.Rename_Project{project_id = r.created_id, name = name})
 	}
 	core.run_command(core.Set_Filter{text = "desk"})
@@ -347,11 +327,11 @@ filter_ranking :: proc(t: ^testing.T) {
 
 @(test)
 open_group_and_browsing :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
-	a, b := sb_dir("one"), sb_dir("two")
+	a, b := core.tk_dir(t, "pd-sb-one"), core.tk_dir(t, "pd-sb-two")
 	sb_session(store_dir(home, a), a, "a-1", "first", 1, time.Hour)
 	sb_session(store_dir(home, b), b, "b-1", "second", 2, time.Hour)
 	core.rescan_now()
@@ -404,11 +384,11 @@ open_group_and_browsing :: proc(t: ^testing.T) {
 // (from anyone, control included) conceals it.
 @(test)
 waiting_is_never_concealed :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
-	a, b := sb_dir("wa"), sb_dir("wb")
+	a, b := core.tk_dir(t, "pd-sb-wa"), core.tk_dir(t, "pd-sb-wb")
 	sb_session(store_dir(home, a), a, "w-1", "needs an answer", 1, time.Hour)
 	sb_session(store_dir(home, b), b, "o-1", "other", 2, time.Hour)
 	core.rescan_now()
@@ -502,10 +482,10 @@ question_is_never_concealed :: proc(t: ^testing.T) {
 @(test)
 symlinked_project_is_the_real_one :: proc(t: ^testing.T) {
 	context.allocator = sb_reset()
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
-	real := sb_dir("real")
-	link := fmt.tprintf("%s/link", sb_dir("links"))
+	real := core.tk_dir(t, "pd-sb-real")
+	link := fmt.tprintf("%s/link", core.tk_dir(t, "pd-sb-links"))
 	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(real, context.temp_allocator), strings.clone_to_cstring(link, context.temp_allocator)), posix.result(.OK))
 	r := core.run_command(core.Add_Project{cwd = link})
 	testing.expect(t, r.ok, r.error)
@@ -525,9 +505,9 @@ symlinked_project_is_the_real_one :: proc(t: ^testing.T) {
 // Entries for things that are gone can be removed, and do not pile up.
 @(test)
 stale_pins_and_hidden :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	os.set_env("HOME", sb_dir("home"))
+	os.set_env("HOME", core.tk_dir(t, "pd-sb-home"))
 	core.rescan_now()
 	gone := "/nonexistent/pi-desk-gone"
 	core.run_command(core.Restore_Sidebar{pinned_projects = {gone}, hidden_projects = {gone}, pinned_sessions = {"gone-id"}, hidden_sessions = {"gone-id"}})
@@ -550,7 +530,7 @@ stale_pins_and_hidden :: proc(t: ^testing.T) {
 	stale := make([dynamic]string, context.temp_allocator)
 	for i in 0 ..< core.SIDEBAR_LIST_MAX do append(&stale, fmt.tprintf("/nonexistent/p%d", i))
 	core.run_command(core.Restore_Sidebar{pinned_projects = stale[:]})
-	real := sb_dir("live")
+	real := core.tk_dir(t, "pd-sb-live")
 	pr := core.run_command(core.Add_Project{cwd = real})
 	r = core.run_command(core.Set_Pinned{project_id = pr.created_id, pinned = true})
 	testing.expect(t, r.ok, r.error)
@@ -561,11 +541,11 @@ stale_pins_and_hidden :: proc(t: ^testing.T) {
 @(test)
 filter_enter_best_match :: proc(t: ^testing.T) {
 	context.allocator = sb_reset()
-	os.set_env("HOME", sb_dir("home"))
+	os.set_env("HOME", core.tk_dir(t, "pd-sb-home"))
 	core.rescan_now()
 	ids: [2]u64
 	for name, i in ([]string{"xdeskx-scattered", "desk"}) {
-		r := core.run_command(core.Add_Project{cwd = sb_dir(name)})
+		r := core.run_command(core.Add_Project{cwd = core.tk_dir(t, fmt.tprintf("pd-sb-%s", name))})
 		core.run_command(core.Rename_Project{project_id = r.created_id, name = name})
 		ids[i] = r.created_id
 	}
@@ -582,8 +562,7 @@ filter_enter_best_match :: proc(t: ^testing.T) {
 @(test)
 child_env_drops_readonly :: proc(t: ^testing.T) {
 	context.allocator = sb_reset()
-	os.set_env("PI_KIT_READONLY", "0")
-	defer os.unset_env("PI_KIT_READONLY")
+	core.tk_env(t, "PI_KIT_READONLY", "0")
 	for e in core.child_env({"PI_KIT_READONLY=1"}) do testing.expect(t, e != "PI_KIT_READONLY=0", "inherited value dropped")
 }
 
@@ -592,14 +571,14 @@ child_env_drops_readonly :: proc(t: ^testing.T) {
 @(test)
 open_session_title_cached :: proc(t: ^testing.T) {
 	context.allocator = sb_reset()
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
-	a := sb_dir("ca")
+	a := core.tk_dir(t, "pd-sb-ca")
 	sb_session(store_dir(home, a), a, "t-1", "cached title", 1, 0)
 	core.rescan_now()
 	r := core.run_command(core.Open_Session_Cmd{project_id = by_cwd(a).id, pi_session_id = "t-1"})
 	s := core.find_session(r.created_id)
-	core.run_command(core.Add_Project{cwd = sb_dir("elsewhere")}) // t-1 is not listed any more: read from its file
+	core.run_command(core.Add_Project{cwd = core.tk_dir(t, "pd-sb-elsewhere")}) // t-1 is not listed any more: read from its file
 	before := core.open_session_stats
 	for _ in 0 ..< 10 {
 		testing.expect_value(t, core.open_session_title(s), "cached title")
@@ -619,9 +598,9 @@ resolved :: proc(p: string) -> string {
 // section at once: under Chats or its project, newest first, "Untitled …".
 @(test)
 new_sessions_are_listed :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
 	chats := fmt.tprintf("%s/Chats", home)
 	proj := fmt.tprintf("%s/code/alpha", home)
@@ -669,11 +648,11 @@ new_sessions_are_listed :: proc(t: ^testing.T) {
 // does not: Enter must never open a row that is not shown.
 @(test)
 filter_keeps_projects_of_matching_sessions :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
-	a, b := sb_dir("alpha"), sb_dir("bravo")
+	a, b := core.tk_dir(t, "pd-sb-alpha"), core.tk_dir(t, "pd-sb-bravo")
 	sb_session(store_dir(home, a), a, "a-1", "Zebra notes", 1, time.Hour)
 	sb_session(store_dir(home, b), b, "b-1", "Quokka plan", 2, 2 * time.Hour)
 	core.rescan_now()
@@ -705,11 +684,11 @@ filter_keeps_projects_of_matching_sessions :: proc(t: ^testing.T) {
 // file yet, not listed) is in Chats, whatever project is selected.
 @(test)
 session_menu_project_of_new_chat :: proc(t: ^testing.T) {
-	data := sb_dir("data")
+	data := core.tk_dir(t, "pd-sb-data")
 	context.allocator = sb_reset(data)
-	home := sb_dir("home")
+	home := core.tk_dir(t, "pd-sb-home")
 	os.set_env("HOME", home)
-	a := sb_dir("alpha")
+	a := core.tk_dir(t, "pd-sb-alpha")
 	sb_session(store_dir(home, a), a, "a-1", "Zebra notes", 1, time.Hour)
 	core.rescan_now()
 	c := core.chats_project()
@@ -728,8 +707,8 @@ session_menu_project_of_new_chat :: proc(t: ^testing.T) {
 @(test)
 session_file_lookup_skips_same_named_folder :: proc(t: ^testing.T) {
 	context.allocator = sb_reset()
-	dir := sb_dir("store")
-	cwd := sb_dir("proj")
+	dir := core.tk_dir(t, "pd-sb-store")
+	cwd := core.tk_dir(t, "pd-sb-proj")
 	sb_session(dir, cwd, "s-1", "Subagents ran here", 1, 0)
 	file := fmt.tprintf("%s/2026-10-30T10-01-00-000Z_s-1.jsonl", dir)
 	folder := fmt.tprintf("%s/2026-10-30T10-01-00-000Z_s-1", dir)

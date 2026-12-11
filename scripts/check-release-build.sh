@@ -55,6 +55,9 @@ DECKHAND_HOLDER_HOOKS"
 #   DECKHAND_WORKER_BRIEF_FILE: per-session 0600 read-only brief file path published by pi's
 #     memory extension for detached async subagent children (integrations/pi/extensions/memory/index.ts);
 #     never read by the Deckhand app binary (only named in the embedded GUIDE.md)
+#   DECKHAND_PREV, DECKHAND_STEPS_DIR: set for a job's script step (the step before's output, the
+#     run's steps/ folder: src/core/jobs_script.odin, docs/ATLAS.md §3.9); never read by Deckhand,
+#     and no PI_DESK_ twins
 ALLOWED_SUFFIXES="SOCKET TOKEN CONTROL_TOKEN MOD_TOKEN CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CODEX_ACCOUNT CLI SHOTS_DIR APP JOB RUN RUN_DIR SCHEDULED_AT GUI_LAUNCH CEF_SHARED_TEXTURE"
 ALLOWED="DECKHAND_
 PI_DESK_
@@ -66,7 +69,9 @@ DECKHAND_AGY_ACP
 DECKHAND_AGY_FIRST
 DECKHAND_NO_TOOLS
 DECKHAND_COPILOT_SESSION
-DECKHAND_WORKER_BRIEF_FILE"
+DECKHAND_WORKER_BRIEF_FILE
+DECKHAND_PREV
+DECKHAND_STEPS_DIR"
 for x in $ALLOWED_SUFFIXES; do ALLOWED="$ALLOWED
 DECKHAND_$x
 PI_DESK_$x"; done

@@ -1,8 +1,8 @@
 package core
 
-// Zero-LLM Weekly Subtraction Curator & Rate-Normalised Verification (Self-Improving Harness v3, PR 6).
+// Zero-LLM Weekly Subtraction Curator & Rate-Normalised Verification.
 //
-// Trigger & threading (Spec §3.6.A):
+// Trigger & threading:
 //   - core thread: `curator_sweep_capture_request` runs inside atlas_problems_refresh_snap_capture and
 //     does an in-memory 7-day check against atlas_cases_last_curator_scan_ts_fast() (ZERO disk I/O),
 //     gated on atlas_learning_active(). When due it records a request plus a snapshot of active
@@ -14,7 +14,7 @@ package core
 //
 // Each pass:
 //   1. Recomputes the live inventory (skills + papercuts) into atlas-cases.json `curator_inventory`.
-//   2. Verifies `applied` Cases 7–14 days after apply against their own counter (Spec §3.6.B).
+//   2. Verifies `applied` Cases 7–14 days after apply against their own counter.
 //   3. Builds Hygiene Cases (source_kind "hygiene", tier 4, stable case_id) and stages at most
 //      CURATOR_SWEEP_MAX_CARDS Inbox cards, priority (d) migration (first v3 scan only) > (a) duplicate
 //      consolidation > (c) repo AGENTS.md promotion > (b) dead-weight archive. Every other Hygiene Case
@@ -313,7 +313,7 @@ curator_collect_inventory :: proc(now: i64) -> Atlas_Curator_Inventory {
 	return inv
 }
 
-// ---- 2. verification (Spec §3.6.B) ----
+// ---- 2. verification ----
 
 @(private = "file")
 curator_parse_counter_query :: proc(cq: string) -> (detector, key: string, ok: bool) {

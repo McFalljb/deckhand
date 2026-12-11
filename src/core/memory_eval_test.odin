@@ -4,8 +4,7 @@ package core
 // Runs directly against Deckhand's live SQLite FTS5 / tool_fts / memory_read_session /
 // memory_query / memory_write engine over isolated synthetic fixtures (zero network,
 // zero real agent processes):
-//   1. CL-Bench tool-output schema-migration recall@5 + zero prose BM25 dilution +
-//      prose-only memory_has_prior_transcript_match.
+//   1. CL-Bench tool-output schema-migration recall@5 + zero prose BM25 dilution.
 //   2. Multi-document snippet scent@5 (exact & Porter-stemmed matches at bytes 1400..1900).
 //   3. Long-horizon (>365d), >600-turn, oversized (>cap), oversized-line, Codex .jsonl.zst,
 //      L0->L1->L2 content-hashed refs + stale_ref, and symlink/chmod/credential fail-closed.
@@ -303,11 +302,6 @@ memory_eval_clbench_tool_schema_migration_recall :: proc(t: ^testing.T) {
 		testing.expectf(t, after_scores[i] == before_scores[i], "prose BM25 score %d diluted after adding 120 tool chunks: %v vs %v", i, after_scores[i], before_scores[i])
 	}
 
-	// 3. memory_has_prior_transcript_match stays strictly prose-only (tool-only identifiers return false; prose returns true).
-	testing.expect(t, !memory_has_prior_transcript_match("items_g2 prc_v2 order_ledger_v3", ""), "memory_has_prior_transcript_match must return false for tool-only identifiers")
-	testing.expect(t, !memory_has_prior_transcript_match("items_g2 sku_hash constraint", ""), "memory_has_prior_transcript_match must ignore Claude tool_result errors")
-	testing.expect(t, !memory_has_prior_transcript_match("prc_v2 quotes renamed", ""), "memory_has_prior_transcript_match must ignore pi toolResult outputs")
-	testing.expect(t, memory_has_prior_transcript_match("checkpoint_quorum_alpha scheduler lease", "/tmp/other-session.jsonl"), "memory_has_prior_transcript_match must return true for prose identifiers")
 }
 
 // ---- 2. Snippet Scent@5 Eval (Deep Offsets 1400..1900 + Porter Stemming) ----

@@ -1,6 +1,6 @@
 package main
 
-// Atlas › Insights & Problems › Cases (Harness v3 PR 7b): the primary list (atlas_cases_list
+// Atlas › Insights & Problems › Cases: the primary list (atlas_cases_list
 // include_muted, sorted by the core: severity tier, then friction minutes), split here into
 //   - the open Cases, one card each: tier, status, target, "N min across M sessions", the counter
 //     ("Watching: …" / "Verifying: …"), evidence refs, the last finding, and Investigate,

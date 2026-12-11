@@ -1,7 +1,7 @@
 package core
 
 // Atlas A4 shared Deckhand-owned skills folder, no-model skill linter, graduation,
-// per-skill privacy-safe usage events, cross-harness serving, and prompt-time recall (#192 A4).
+// per-skill privacy-safe usage events, cross-harness serving, and prompt-time recall.
 //
 // Storage layout:
 //   - Skills:       <notes_root>/skills/<slug>/SKILL.md  (0600, O_NOFOLLOW, atomic rename)
@@ -782,7 +782,7 @@ skill_recovery_is_placeholder :: proc(line: string) -> (bad_phrase: string, hit:
 	return "", false
 }
 
-// Deterministic no-model skill linter (Uber addition to #192 A4):
+// Deterministic no-model skill linter:
 //   1. Write safety scan (secrets, PEM, bidi/invisible/control Unicode, prompt injection).
 //   2. Valid YAML frontmatter with valid slug `name` and non-empty `description`.
 //   3. Contains numbered steps (1., 2., ...).
@@ -2370,7 +2370,7 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-// Dedicated hash-pinned approval path for additive skill patches (Atlas v2.2 F1).
+// Dedicated hash-pinned approval path for additive skill patches.
 // Runs under skills_mu and NEVER routes through local-caller skill_write_apply (so locked
 // skills are strictly refused even when approved by the local user).
 @(private = "package")

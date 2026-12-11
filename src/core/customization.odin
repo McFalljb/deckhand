@@ -1,7 +1,7 @@
 package core
 
 // Unified Instructions Core, Read-Only Native Discovery, Ancestor Symlink Safety,
-// and Dedicated Reversible Adoption Backup & Restore (Phase 1).
+// and Dedicated Reversible Adoption Backup & Restore.
 //
 // Canonical storage layout:
 //   - <notes_root>/instructions/AGENTS.md       (Deckhand Global)
@@ -199,23 +199,6 @@ customization_is_agy_profile_path :: proc(path: string) -> bool {
 		if clean == prof || strings.has_prefix(clean, fmt.tprintf("%s/", prof)) do return true
 		if real != "" && (real == prof || strings.has_prefix(real, fmt.tprintf("%s/", prof))) do return true
 	}
-	return false
-}
-
-// Explicit guard: NEVER delete or modify symlinks inside ~/.gemini/ or <data_dir>/antigravity/profiles/.
-@(private = "package")
-customization_is_agy_path :: proc(path: string) -> bool {
-	if path == "" do return false
-	if customization_is_agy_profile_path(path) do return true
-	clean, _ := filepath.clean(path, context.temp_allocator)
-	home := customization_home_dir(context.temp_allocator)
-	for base in ([2]string{home, strings.trim_right(fs_real(home), "/")}) {
-		if base == "" do continue
-		gem := fmt.tprintf("%s/.gemini", base)
-		if clean == gem || strings.has_prefix(clean, fmt.tprintf("%s/", gem)) do return true
-	}
-	low := strings.to_lower(clean, context.temp_allocator)
-	if strings.contains(low, "/.gemini/") || strings.has_suffix(low, "/.gemini") do return true
 	return false
 }
 

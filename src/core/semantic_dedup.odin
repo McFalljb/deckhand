@@ -367,14 +367,7 @@ semantic_dedup_stemmed_jaccard :: proc(toks_a, toks_b: []string) -> f64 {
 	sb := make(map[string]bool, len(toks_b), context.temp_allocator)
 	for w in toks_a do sa[semantic_dedup_light_stem(w)] = true
 	for w in toks_b do sb[semantic_dedup_light_stem(w)] = true
-
-	shared := 0
-	for w in sa {
-		if sb[w] do shared += 1
-	}
-	union_n := len(sa) + len(sb) - shared
-	if union_n <= 0 do return 0.0
-	return f64(shared) / f64(union_n)
+	return set_jaccard(sa, sb)
 }
 
 @(private = "file")

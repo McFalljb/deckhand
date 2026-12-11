@@ -216,12 +216,6 @@ atlas_policy_check_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, _, _:
 	return true
 }
 
-atlas_proposal_toggle_scope :: proc(idx: int) {
-	if idx < 0 || idx >= len(atlas_page.proposals) do return
-	ui := atlas_prop_ui_get(atlas_page.proposals[idx].id)
-	atlas_proposal_set_broad_projects(idx, !ui.broad_projects)
-}
-
 atlas_policy_suggest_run :: proc() {
 	if atlas_op_in_flight(.Policy_Suggest) do return
 	_ = atlas_op_start(.Policy_Suggest, core.Policy_Suggest{days = 30})

@@ -1,6 +1,6 @@
 package core
 
-// Code-enforced rejected proposal store (Self-Improving Harness v2, Slice 2).
+// Code-enforced rejected proposal store.
 //
 // Persistent bounded store at <data_dir>/metrics/rejected-proposals.json
 // (0600, O_NOFOLLOW, atomic rename, jsonguard, max 500 entries).
@@ -87,16 +87,6 @@ rejection_cache: Rejection_Store_Cache
 forgotten_cache: Forgotten_Lines_Cache
 
 @(private = "file")
-rejection_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
-	if path == "" do return false, false, 0, 0, 0
-	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
-		return false, false, 0, 0, 0
-	}
-	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
-}
-
-@(private = "file")
 rejection_entry_clone :: proc(e: Rejection_Entry, a: runtime.Allocator) -> Rejection_Entry {
 	return Rejection_Entry{
 		id                        = strings.clone(e.id, a),
@@ -158,7 +148,7 @@ rejection_cache_store_locked :: proc(path: string, exists: bool, mtime_sec, mtim
 
 @(private = "file")
 forgotten_terms_load_locked :: proc(fpath: string, allocator := context.temp_allocator) -> (terms: []string, err: string) {
-	ex, is_sym, mms, mmn, sz := rejection_stat_sig(fpath)
+	ex, is_sym, mms, mmn, sz := file_stat_sig(fpath)
 	if !is_sym &&
 	   forgotten_cache.valid &&
 	   forgotten_cache.path == fpath &&
@@ -237,7 +227,7 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 	path := rejection_store_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
-	ex, is_sym, mms, mmn, sz := rejection_stat_sig(path)
+	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
 	if !is_sym &&
 	   rejection_cache.valid &&
 	   rejection_cache.path == path &&
@@ -358,7 +348,7 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry, now_override: i6
 	strings.write_string(&b, "]}\n")
 	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
 	if wok {
-		ex, _, mms, mmn, sz := rejection_stat_sig(path)
+		ex, _, mms, mmn, sz := file_stat_sig(path)
 		rejection_cache_store_locked(path, ex, mms, mmn, sz, kept[start:])
 	} else {
 		rejection_cache.valid = false
@@ -408,27 +398,6 @@ rejection_recent_summaries :: proc(max_n: int, allocator := context.temp_allocat
 		if max_n > 0 && len(out) >= max_n do break
 	}
 	return out, ""
-}
-
-// Normalized token containment: shared / min(len(a), len(b)).
-// Guards against single-token noise against multi-token phrases while still allowing 1-of-1 exact matches.
-@(private = "package")
-review_token_containment :: proc(a, b: []string) -> f64 {
-	if len(a) == 0 || len(b) == 0 do return 0
-	shared := 0
-	for ta in a {
-		for tb in b {
-			if ta == tb {
-				shared += 1
-				break
-			}
-		}
-	}
-	if shared == 0 do return 0
-	min_len := min(len(a), len(b))
-	if min_len == 1 && (len(a) > 1 || len(b) > 1) do return 0
-	if min_len >= 2 && shared < 2 do return 0
-	return f64(shared) / f64(min_len)
 }
 
 // Extracts polarity (-1 negative, +1 positive, 0 neutral) and meaningful non-stopword body tokens.

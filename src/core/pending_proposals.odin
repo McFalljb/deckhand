@@ -1,6 +1,6 @@
 package core
 
-// Pending Review Proposal Inbox Queue (Self-Improving Harness v2, Slice 2).
+// Pending Review Proposal Inbox Queue.
 //
 // Persistent bounded store at <data_dir>/metrics/pending-proposals.json
 // (0600, O_NOFOLLOW, atomic rename, jsonguard, max 200 entries), with an in-memory
@@ -55,7 +55,6 @@ Proposal_Dismiss :: struct {
 PENDING_PROPOSALS_MAX_ENTRIES :: 200
 PENDING_PROPOSALS_MAX_BYTES :: 2 * 1024 * 1024
 PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES :: 64 * 1024
-PENDING_PROPOSALS_STORE_VERSION :: 2
 
 Pending_Proposal :: struct {
 	id:                   string,
@@ -142,7 +141,7 @@ Pending_Proposal :: struct {
 	fix_suggested_data:    string,
 	// Forward-compatible preservation of unknown future v2 payload JSON on round-trip
 	raw_payload_json:      string,
-	// pattern synthesis origin metadata (Atlas v2.2 Feature 3)
+	// pattern synthesis origin metadata
 	is_pattern:           bool,
 	cluster_sig:          string,
 	created_ts:           i64,
@@ -186,16 +185,6 @@ pending_proposals_reset_cache_for_test :: proc() {
 	pending_proposals_cache.valid = false
 	pending_proposals_disk_reads = 0
 	pending_proposals_disk_writes = 0
-}
-
-@(private = "file")
-pending_proposals_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
-	if path == "" do return false, false, 0, 0, 0
-	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
-		return false, false, 0, 0, 0
-	}
-	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
 }
 
 @(private = "file")
@@ -314,19 +303,6 @@ pending_proposals_snapshot :: proc(allocator := context.temp_allocator) -> (entr
 	sync.lock(&pending_proposals_mu)
 	defer sync.unlock(&pending_proposals_mu)
 	return pending_proposals_load_locked(allocator)
-}
-
-// Returns true if any currently pending proposal belongs to `cluster_sig` (uses mtime-validated cache).
-pending_proposals_has_cluster :: proc(cluster_sig: string) -> bool {
-	if cluster_sig == "" do return false
-	sync.lock(&pending_proposals_mu)
-	defer sync.unlock(&pending_proposals_mu)
-	entries, err := pending_proposals_load_locked(context.temp_allocator)
-	if err != "" do return false
-	for p in entries {
-		if p.cluster_sig == cluster_sig do return true
-	}
-	return false
 }
 
 // ---- deterministic signatures & scope keys ----
@@ -562,7 +538,7 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 	path := pending_proposals_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
-	ex, is_sym, mms, mmn, sz := pending_proposals_stat_sig(path)
+	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
 	if !is_sym &&
 	   pending_proposals_cache.valid &&
 	   pending_proposals_cache.path == path &&
@@ -1008,7 +984,7 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 	if wok {
 		pending_proposals_disk_writes += 1
 		pending_proposals_count_cached = kept
-		ex, _, mms, mmn, sz := pending_proposals_stat_sig(path)
+		ex, _, mms, mmn, sz := file_stat_sig(path)
 		pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[keep_from:])
 	} else {
 		pending_proposals_cache.valid = false
@@ -2040,7 +2016,7 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 
 	max_out := c.limit > 0 ? min(c.limit, PENDING_PROPOSALS_MAX_ENTRIES) : PENDING_PROPOSALS_MAX_ENTRIES
 
-	// The linked Cases, once, for each card's cost, citations and counter (PR 7's Inbox card).
+	// The linked Cases, once, for each card's cost, citations and counter.
 	linked := make(map[string]Atlas_Case, 8, context.temp_allocator)
 	for p in entries {
 		if p.case_id == "" do continue
@@ -2600,7 +2576,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			expected_digest = p.promo_expected_digest,
 		}, caller)
 	} else if p.kind == "fix_brief" {
-		// Safety invariant (Spec §3.4): approving/resolving a fix_brief NEVER auto-executes shell or agent commands.
+		// Safety invariant: approving/resolving a fix_brief NEVER auto-executes shell or agent commands.
 		apply_res = {ok = true, data = fmt.tprintf(`{{"acknowledged":true,"target":%q,"commands_executed":0}}`,
 			p.fix_target_name != "" ? fmt.tprintf("%s/%s", p.fix_target_kind, p.fix_target_name) : "fix_brief")}
 	} else {

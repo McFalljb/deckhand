@@ -1,6 +1,6 @@
 package core
 
-// Open Fix Session (Self-Improving Harness v3, spec §3.4): from a core-stamped Atlas Case, a fresh
+// Open Fix Session: from a core-stamped Atlas Case, a fresh
 // pi session in a registered Deckhand project whose input is pre-filled with a fixed Odin template.
 // It is never sent: the user reads it and presses Enter.
 //

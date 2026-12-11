@@ -1,7 +1,6 @@
 package core
 
-// Unified Case Store, Shared Root-Session Identity Helper, and Core-Stamped Papercut Ingestion
-// (Self-Improving Harness v3, PR 2).
+// Unified Case Store, Shared Root-Session Identity Helper, and Core-Stamped Papercut Ingestion.
 //
 // Persistent downgrade-safe store at <data_dir>/metrics/atlas-cases.json
 // (0600, O_NOFOLLOW, atomic rename via memory_write_atomic, jsonguard, max 500 cases / 2 MiB).
@@ -55,7 +54,7 @@ Atlas_Case_Resolve :: struct {
 	case_id: string,
 }
 
-// Copy / Draft Issue for a deckhand-targeted Case (PR 7): read-only text, never posted anywhere.
+// Copy / Draft Issue for a deckhand-targeted Case: read-only text, never posted anywhere.
 Atlas_Case_Issue_Draft :: struct {
 	case_id: string,
 }
@@ -141,7 +140,7 @@ Atlas_Case :: struct {
 	post_rate:              f64,
 }
 
-// Live inventory recomputed by every weekly curator sweep (PR 6), so nothing presents a stale report as current.
+// Live inventory recomputed by every weekly curator sweep, so nothing presents a stale report as current.
 Atlas_Curator_Inventory :: struct {
 	skills:       int,
 	agent_skills: int,
@@ -396,16 +395,6 @@ atlas_cases_update_fast_counters_locked :: proc(store: ^Atlas_Cases_Store) {
 }
 
 @(private = "file")
-atlas_cases_stat_sig :: proc(path: string) -> (exists, is_symlink: bool, mtime_sec, mtime_nsec, size: i64) {
-	if path == "" do return false, false, 0, 0, 0
-	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
-		return false, false, 0, 0, 0
-	}
-	return true, posix.S_ISLNK(st.st_mode), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_size)
-}
-
-@(private = "file")
 atlas_cases_cache_store_locked :: proc(path: string, exists: bool, mtime_sec, mtime_nsec, size: i64, src: Atlas_Cases_Store) {
 	if !atlas_cases_cache.arena_init {
 		_ = virtual.arena_init_growing(&atlas_cases_cache.arena)
@@ -532,7 +521,7 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 	path := atlas_cases_path(context.temp_allocator)
 	if path == "" do return store, "metrics directory unavailable"
 
-	ex, is_sym, mms, mmn, sz := atlas_cases_stat_sig(path)
+	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
 	if !is_sym &&
 	   atlas_cases_cache.valid &&
 	   atlas_cases_cache.path == path &&
@@ -956,7 +945,7 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 	wok, werr := memory_write_atomic(real_dir, dest, strings.to_string(b))
 	if wok {
 		atlas_cases_disk_writes += 1
-		ex, _, mms, mmn, sz := atlas_cases_stat_sig(path)
+		ex, _, mms, mmn, sz := file_stat_sig(path)
 		atlas_cases_cache_store_locked(path, ex, mms, mmn, sz, store^)
 	} else {
 		atlas_cases_cache.valid = false
@@ -1072,7 +1061,7 @@ atlas_cases_upsert :: proc(
 			if existing.applied_ts > 0 && existing.normalizer_ver > 0 {
 				norm.normalizer_ver = existing.normalizer_ver
 			}
-			// The investigation record belongs to begin/end investigation (PR 4), never to an observation.
+			// The investigation record belongs to begin/end investigation, never to an observation.
 			norm.last_confidence = existing.last_confidence
 			norm.last_finding_summary = existing.last_finding_summary
 			norm.last_investigated_ts = existing.last_investigated_ts
@@ -1227,7 +1216,7 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 			// apply (a reopened Case): its Undo data stays.
 			if applied_change_id != 0 do c.applied_change_id = applied_change_id
 			if linked_proposal_id != "" do c.linked_proposal_id = linked_proposal_id
-			// Reset the baseline on EVERY apply (Spec §3.6.B) so a re-apply never verifies against the
+			// Reset the baseline on EVERY apply so a re-apply never verifies against the
 			// previous cycle. Detector and papercut Cases get an op-scoped baseline recomputed by the
 			// weekly pass over the window anchored at apply ([applied_ts - 14d, applied_ts)); the sync's
 			// total-calls denominator (current_uses) is never reused as a baseline.
@@ -1553,7 +1542,7 @@ atlas_cases_unlink_session :: proc(case_id, session_id: string, restore_id := ""
 	return false, ""
 }
 
-// Records a weekly-pass verification verdict (Spec §3.6.B) with the post-apply counter values.
+// Records a weekly-pass verification verdict with the post-apply counter values.
 // Writes only while the Case is still `applied` (returns ok = false, err = "" otherwise).
 // Keeps applied_ts / applied_change_id / linked_proposal_id intact so a no_effect / regressed Case
 // reopens with its full Undo and Re-investigate history. `baseline_*` >= 0 overrides the stored
@@ -1692,7 +1681,7 @@ atlas_cases_write_receipts_json :: proc(b: ^strings.Builder, cases: []Atlas_Case
 	strings.write_string(b, `]}`)
 }
 
-// The honest empty state's data (PR 7): Cases whose fix is applied and waiting for the weekly
+// The honest empty state's data: Cases whose fix is applied and waiting for the weekly
 // verification, with the days until their verdict deadline (hygiene: day 7; others: day 14) and
 // awaiting_sweep once that is past, soonest deadline first.
 @(private = "package")
@@ -1785,7 +1774,7 @@ atlas_cases_get_target_project_map :: proc(target_kind, target_name: string, all
 	return 0, "", false
 }
 
-// ---- Shared Root-Session Identity Helper (Spec §3.2.A & §5.1 #10) ----
+// ---- Shared Root-Session Identity Helper ----
 
 Atlas_Root_Session_Map :: struct {
 	by_session_id:     map[string]string,
@@ -2129,7 +2118,7 @@ atlas_root_session_map_lookup :: proc(
 	return ""
 }
 
-// Canonical single-item root-session identity helper (Spec §3.2.A & §5.1 #10).
+// Canonical single-item root-session identity helper.
 atlas_root_session_key :: proc(
 	session_id, source_path, parent_session_id: string,
 	db: ^sq.DB = nil,
@@ -2155,7 +2144,7 @@ atlas_root_session_key :: proc(
 	return ""
 }
 
-// ---- Tamper-evident Papercut Provenance Stamp Registry & Ingestion (Spec §3.2.C & §5.1 #2/#3) ----
+// ---- Tamper-evident Papercut Provenance Stamp Registry & Ingestion ----
 
 // Canonical SHA-256 hex digest of a papercut's on-disk fields (with pipe escaping normalized
 // identically to papercut_format_line so write-time and read-time hashes always match).
@@ -2261,7 +2250,7 @@ atlas_cases_stamped_papercuts_snapshot :: proc(allocator := context.temp_allocat
 	if path == "" do return stamps, "metrics directory unavailable"
 
 	// Fast path: if cache is warm and file metadata matches, copy only stamped_papercuts without cloning all cases.
-	ex, is_sym, mms, mmn, sz := atlas_cases_stat_sig(path)
+	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
 	if !is_sym &&
 	   atlas_cases_cache.valid &&
 	   atlas_cases_cache.path == path &&
@@ -2281,22 +2270,6 @@ atlas_cases_stamped_papercuts_snapshot :: proc(allocator := context.temp_allocat
 		stamps[strings.clone(sp.id, allocator)] = atlas_stamped_papercut_clone(sp, allocator)
 	}
 	return stamps, ""
-}
-
-// Verifies a disk papercut entry against core's tamper-evident stamped_papercuts registry.
-// Returns (stamp, true) ONLY when both id AND canonical content SHA-256 match.
-@(private = "package")
-atlas_cases_verify_papercut_stamp :: proc(id, content_sha256: string, allocator := context.temp_allocator) -> (stamp: Atlas_Stamped_Papercut, verified: bool) {
-	cid := strings.trim_space(id)
-	sha := strings.trim_space(content_sha256)
-	if cid == "" || sha == "" do return {}, false
-
-	stamps, lerr := atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
-	if lerr != "" do return {}, false
-	if sp, ok := stamps[cid]; ok && sp.content_sha256 == sha {
-		return atlas_stamped_papercut_clone(sp, allocator), true
-	}
-	return {}, false
 }
 
 @(private = "package")
@@ -2640,7 +2613,7 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 			continue
 		}
 
-		// Anti-flood Inbox promotion (Spec §3.2.C):
+		// Anti-flood Inbox promotion:
 		// Skip if already applied/verified/resolved/change_ready or an unknown future status.
 		if !atlas_case_valid_status(saved_case.status) ||
 		   saved_case.status == "applied" ||
@@ -2819,7 +2792,7 @@ atlas_cases_sync_from_problems :: proc(
 			// a user-resolved Case (auto_retired_ts == 0) stays resolved.
 			reopen := existing.status == "resolved" && existing.auto_retired_ts > 0
 			status := "observed"
-			// Verification verdicts (PR 6) are preserved too: a reopened no_effect / regressed Case keeps
+			// Verification verdicts are preserved too: a reopened no_effect / regressed Case keeps
 			// its verdict status (open) with Undo data instead of silently decaying back to "observed".
 			if !reopen && (existing.status == "change_ready" ||
 			   existing.status == "investigating" ||
@@ -2958,7 +2931,7 @@ atlas_cases_sync_from_problems :: proc(
 	return synced, ""
 }
 
-// Deterministic rate-normalised verification gate with `normalizer_ver` freeze (Spec §§3.6.B & 5.1 #11).
+// Deterministic rate-normalised verification gate with `normalizer_ver` freeze.
 // Never claims fake "verified" when the normalizer version shifted or the op was unexercised (< 5 uses).
 @(private = "package")
 atlas_case_evaluate_verification :: proc(
@@ -3116,7 +3089,7 @@ atlas_case_safe_field :: proc(label, raw: string) -> (clean: string, err: string
 	return review_neutralize_fences(red, context.temp_allocator), ""
 }
 
-// Read-only, secret-redacted, re-scanned, fence-neutralized forensic Case inspection (Spec §3.4 #2).
+// Read-only, secret-redacted, re-scanned, fence-neutralized forensic Case inspection.
 // Enforces project scope for project-tab callers and fails closed if re-scan detects unsafe content.
 atlas_case_get_apply :: proc(c: Atlas_Case_Get, caller: Caller) -> (Result, bool) {
 	if caller.kind == .Mod {
@@ -3409,7 +3382,7 @@ atlas_issue_redact_paths :: proc(s: string) -> string {
 	return strings.to_string(ub)
 }
 
-// A summary of a deckhand-targeted Case for the user to copy into an issue (spec §4 #6). Read-only:
+// A summary of a deckhand-targeted Case for the user to copy into an issue. Read-only:
 // nothing is posted or written. Every field is re-scanned (fail closed) and secret-redacted, and the
 // free text has home-folder paths and the login name taken out, best effort (atlas_issue_redact_paths); session
 // handles, evidence refs, ids and project names are never put in. Other text is the Case's own.

@@ -1,6 +1,6 @@
 package main
 
-// Open Fix Session for a core-stamped Case (Harness v3 §3.4, PR 7b): an inline drawer on the Case's
+// Open Fix Session for a core-stamped Case: an inline drawer on the Case's
 // card (Atlas_Drawer_Fix_Session) that shows the full text atlas_fix_session_preview builds and
 // "Fix in: [registered project ▾]" (its projects, the remembered one first). Open sends
 // atlas_fix_session_open with the preview's hash and reads the direct reply (never broadcast): the

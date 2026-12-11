@@ -85,7 +85,7 @@ Atlas_Wire_Overview :: struct {
 	paths:                         Atlas_Wire_Overview_Paths      `json:"paths"`,
 }
 
-// Harness Health (Harness v3 PR 1): the background model's pause, for the pinned banner.
+// Harness Health: the background model's pause, for the pinned banner.
 Atlas_Wire_Harness_Health :: struct {
 	paused:               bool   `json:"paused"`,
 	model:                string `json:"model"`,
@@ -96,7 +96,7 @@ Atlas_Wire_Harness_Health :: struct {
 	since_ts:             i64    `json:"since_ts"`,             // 0 when not paused
 }
 
-// Live skill and papercut counts from the weekly curator sweep (Harness v3 PR 6).
+// Live skill and papercut counts from the weekly curator sweep.
 Atlas_Wire_Curator_Inventory :: struct {
 	skills:       int `json:"skills"`,
 	agent_skills: int `json:"agent_skills"`,
@@ -104,7 +104,7 @@ Atlas_Wire_Curator_Inventory :: struct {
 	ts:           i64 `json:"ts"`,           // the sweep that counted them; 0 before the first
 }
 
-// Verified fixes in the last window_days (Harness v3 PR 6): only measured wins (post_uses >= 5).
+// Verified fixes in the last window_days: only measured wins (post_uses >= 5).
 Atlas_Wire_Receipts :: struct {
 	window_days:    int                  `json:"window_days"`,
 	verified_count: int                  `json:"verified_count"`,
@@ -123,7 +123,7 @@ Atlas_Wire_Receipt :: struct {
 	summary:       string `json:"summary"`,
 }
 
-// A fix being verified (Harness v3 PR 7a), for the honest empty state.
+// A fix being verified, for the honest empty state.
 Atlas_Wire_Verifying :: struct {
 	case_id:        string `json:"case_id"`,
 	title:          string `json:"title"`,
@@ -1385,7 +1385,7 @@ Atlas_Wire_Review_Run_Circuit :: struct {
 
 // ---- synthesis_run (Synthesis_Run, not dry_run) ----
 
-// Retired (Harness v3 PR 7a): synthesis_run always refuses and no client calls it; the struct
+// Retired: synthesis_run always refuses and no client calls it; the struct
 // stays as the decoder's Maybe(T) case. What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
 // not started (reason says why).
 Atlas_Wire_Synthesis_Run :: struct {

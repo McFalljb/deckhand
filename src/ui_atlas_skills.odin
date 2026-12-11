@@ -11,8 +11,6 @@ import "core:strings"
 import "core"
 import clay "../build/clay-odin"
 
-ATLAS_SKILL_HARNESS_STRIDE :: ATLAS_HARNESS_COUNT + 1
-
 Atlas_Skill_Filter :: enum u8 {
 	All,
 	Deckhand,
@@ -89,10 +87,6 @@ atlas_skill_matches_scope :: proc(sk: core.Atlas_Wire_Deckhand_Skill) -> bool {
 		atlas_join_csv(sk.scope_harnesses),
 		atlas_join_csv(sk.scope_models),
 	)
-}
-
-atlas_rules_refresh :: proc(force := false) {
-	atlas_res_refresh(.Rules, force)
 }
 
 atlas_rules_apply :: proc(r: core.Result) {

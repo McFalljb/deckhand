@@ -139,8 +139,9 @@ native_mem_tokens_to_set :: proc(toks: []string, allocator := context.temp_alloc
 	return s
 }
 
-@(private = "file")
-native_mem_set_jaccard :: proc(a, b: map[string]bool) -> f64 {
+// Jaccard similarity of two token sets (shared / union); 0 when either is empty.
+@(private = "package")
+set_jaccard :: proc(a, b: map[string]bool) -> f64 {
 	if len(a) == 0 || len(b) == 0 do return 0.0
 	small, big := a, b
 	if len(b) < len(a) {
@@ -480,7 +481,7 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 		// Deduplicate against pre-tokenized Deckhand Loaded (USER.md/MEMORY.md) and Recall (recall/*.md) sets.
 		covered := false
 		for ex in ctx.existing {
-			if norm == ex.norm || native_mem_set_jaccard(cand_set, ex.tok_set) >= NATIVE_MEMORY_DEDUP_JACCARD {
+			if norm == ex.norm || set_jaccard(cand_set, ex.tok_set) >= NATIVE_MEMORY_DEDUP_JACCARD {
 				covered = true
 				break
 			}
@@ -495,7 +496,7 @@ native_mem_extract_from_markdown :: proc(ctx: ^Native_Mem_Scan_Ctx, source, file
 		dup_self := norm in ctx.accepted_norms
 		if !dup_self {
 			for prev in ctx.accepted_sets {
-				if native_mem_set_jaccard(cand_set, prev) >= NATIVE_MEMORY_DEDUP_JACCARD {
+				if set_jaccard(cand_set, prev) >= NATIVE_MEMORY_DEDUP_JACCARD {
 					dup_self = true
 					break
 				}

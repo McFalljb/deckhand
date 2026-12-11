@@ -1,6 +1,6 @@
 package core
 
-// From src/editor_git.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/editor_git.odin: the core uses these, the window keeps
 // the rest of that file.
 
 // Internal only: a worker read a file's HEAD version (Git_Head_Done) or a

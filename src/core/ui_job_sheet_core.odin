@@ -1,6 +1,6 @@
 package core
 
-// From src/ui_job_sheet.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/ui_job_sheet.odin: the core uses these, the window keeps
 // the rest of that file.
 
 Job_Sheet :: struct {

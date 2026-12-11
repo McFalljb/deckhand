@@ -1,6 +1,6 @@
 package core
 
-// From src/markdown_view.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/markdown_view.odin: the core uses these, the window keeps
 // the rest of that file.
 
 Markdown_Tab :: struct {

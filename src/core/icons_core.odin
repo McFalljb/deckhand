@@ -1,6 +1,6 @@
 package core
 
-// From src/icons.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/icons.odin: the core uses these, the window keeps
 // the rest of that file.
 
 Icon :: enum u8 {

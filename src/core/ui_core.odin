@@ -1,6 +1,6 @@
 package core
 
-// From src/ui.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/ui.odin: the core uses these, the window keeps
 // the rest of that file.
 
 // What a session row or tab shows. pi tabs: the bridge's pi.status; shell

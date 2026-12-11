@@ -1,6 +1,6 @@
 package core
 
-// From src/browser_nav.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/browser_nav.odin: the core uses these, the window keeps
 // the rest of that file.
 
 Browser_Open :: struct {

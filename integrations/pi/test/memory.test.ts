@@ -10,6 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { composeDefaultSystemPrompt } from "../lib/agents.ts";
 import { CAPS_CLAIM, MEMORY_CAP, MEMORY_TOOLS } from "../lib/claims.ts";
+import { appendDailyNote, readMemoryFile, resolveUnderRoot, scanNoteText, utcDate } from "../lib/memory-notes.ts";
 import { browserRefusal, CONTROL_EVENT, CONTROL_READY, forgetDeckhandEnv } from "../lib/protocol.ts";
 import { piRules } from "./pi-rules.ts";
 import { SUBAGENT_CHILD } from "./subagent-env.ts";
@@ -52,7 +53,7 @@ async function withEnv<T>(env: Partial<Record<(typeof ENV_KEYS)[number], string>
 	}
 }
 
-test("memory extension: without a core connection every tool registers and refuses (no local files, no snapshot); subagent children inactive; steps back cleanly", async () => {
+test("memory extension: without a core connection every tool registers and the core ones refuse (no local files, no snapshot); subagent children inactive; steps back cleanly", async () => {
 	const root = mkVault();
 	fs.writeFileSync(path.join(root, "memory", "USER.md"), "- Prefers short answers (2026-11-28, user-said)\n");
 	fs.writeFileSync(path.join(root, "memory", "MEMORY.md"), "- Deckhand uses Odin (2026-11-28, agent-observed)\n");
@@ -70,7 +71,7 @@ test("memory extension: without a core connection every tool registers and refus
 			assert.deepEqual([...pi.extensions[0].tools.keys()], [], "no tools registered while loading");
 			await pi.start();
 			for (const name of MEMORY_TOOLS) assert.ok(pi.tools().some((t) => t.name === name), `registers ${name}`);
-			for (const gone of ["memory_read", "memory_note", "memory_update"]) assert.ok(!pi.tools().some((t) => t.name === gone), `no ${gone}`);
+			assert.ok(!pi.tools().some((t) => t.name === "memory_update"), "no memory_update");
 			const tool = (name: string) => pi.tools().find((t) => t.name === name)!.tool;
 			await assert.rejects(() => tool("memory_search").execute("s", { query: "short answers" }), /memory_search requires a live Deckhand connection/);
 			await assert.rejects(() => tool("memory_write").execute("w", { op: "add", text: "x" }), /memory_write requires a live Deckhand connection/);
@@ -2244,5 +2245,109 @@ test("memory extension: an access: full job run uses its control connection as A
 		const w = pi.tools().find((t) => t.name === "memory_write")!.tool;
 		await assert.rejects(() => w.execute("w2", { op: "add", text: "Read run noted" }), /memory_write requires a live Deckhand connection/);
 		assert.deepEqual(fs.readdirSync(readDir), [], "no memory-pending.json");
+	});
+});
+
+test("memory path confinement: escapes, symlinks out, and credential-looking files are refused", () => {
+	const root = mkVault();
+	const outside = fs.mkdtempSync(path.join(TMP_ROOT, "outside-"));
+	fs.writeFileSync(path.join(outside, "secret.md"), "nope\n");
+	fs.symlinkSync(path.join(outside, "secret.md"), path.join(root, "memory", "escape.md"));
+	fs.writeFileSync(path.join(root, "memory", ".env"), "API_KEY=123\n");
+	fs.mkdirSync(path.join(root, "memory", "secrets"), { recursive: true });
+	fs.writeFileSync(path.join(root, "memory", "secrets", "note.md"), "hidden\n");
+	fs.writeFileSync(path.join(root, "memory", "ok.md"), "hello\n");
+
+	assert.equal(resolveUnderRoot(root, "memory/ok.md").rel, "memory/ok.md");
+	assert.throws(() => resolveUnderRoot(root, "../outside/secret.md"), /escapes notes root/);
+	assert.throws(() => resolveUnderRoot(root, outside), /escapes notes root/);
+	assert.throws(() => resolveUnderRoot(root, "memory/escape.md"), /escapes notes root/);
+	assert.throws(() => resolveUnderRoot(root, "memory/.env"), /credential|protected/i);
+	assert.throws(() => resolveUnderRoot(root, "memory/secrets/note.md"), /credential|protected/i);
+	assert.throws(() => readMemoryFile(root, "memory/.env"), /credential|protected/i);
+});
+
+test("memory_note scans: secrets and invisible/bidi Unicode are refused", () => {
+	assert.equal(scanNoteText("Prefers git worktrees for every change"), undefined);
+	assert.match(scanNoteText("Token is ghp_abcdefghijklmnopqrstuvwxyz0123456789AB") ?? "", /secret/i);
+	assert.match(scanNoteText("password=supersecretvalue123") ?? "", /secret/i);
+	assert.match(scanNoteText("Keep [REDACTED] here") ?? "", /secret|redaction/i);
+	assert.match(scanNoteText("Hidden\u200Bzero-width") ?? "", /invisible|bidi|Unicode/i);
+	assert.match(scanNoteText("Bidi\u202Eoverride") ?? "", /invisible|bidi|Unicode/i);
+	assert.match(scanNoteText("Tag\u{E0001}char") ?? "", /invisible|bidi|Unicode/i);
+	assert.match(scanNoteText("  ") ?? "", /non-empty/);
+});
+
+test("memory_note: appends timestamped lines to daily/YYYY-MM-DD.md and forces job:<slug> in jobs", () => {
+	const root = mkVault();
+	const now = new Date("2026-11-28T14:35:00Z");
+	const r1 = appendDailyNote({ notesRoot: root, text: "Cut v0.9.4 release", source: "agent-observed", writer: "atlas", now });
+	assert.equal(r1.path, "memory/daily/2026-11-28.md");
+	assert.equal(r1.line, "14:35Z atlas [agent-observed] Cut v0.9.4 release");
+
+	const r2 = appendDailyNote({ notesRoot: root, text: "Checked CI", source: "user-said", writer: "job:ci-watch", jobId: "ci-watch", now });
+	assert.equal(r2.line, "14:35Z job:ci-watch [job:ci-watch] Checked CI", "job source is forced");
+
+	const raw = fs.readFileSync(path.join(root, r1.path), "utf8");
+	assert.equal(raw, `${r1.line}\n${r2.line}\n`);
+	assert.throws(() => appendDailyNote({ notesRoot: root, text: "x", source: "made-up", writer: "atlas", now }), /source must be/);
+});
+
+test("memory_read: pages lines and redacts secrets", () => {
+	const root = mkVault();
+	fs.mkdirSync(path.join(root, "memory", "daily"), { recursive: true });
+	fs.writeFileSync(path.join(root, "memory", "daily", "2026-11-28.md"), "one\nDeckhand worktree CI token=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB\nthree\n");
+	const read = readMemoryFile(root, "memory/daily/2026-11-28.md");
+	assert.equal(read.totalLines, 3);
+	assert.doesNotMatch(read.text, /ghp_/);
+	assert.match(read.text, /\[REDACTED\]/);
+	const page = readMemoryFile(root, "memory/daily/2026-11-28.md", 3, 1);
+	assert.deepEqual([page.start, page.end, page.text], [3, 3, "3: three"]);
+});
+
+test("memory extension: memory_note and memory_read work on the notes root, connected or not, and never ask the core", async () => {
+	const root = mkVault();
+	const runDir = fs.mkdtempSync(path.join(TMP_ROOT, "note-job-run-"));
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+	const today = `memory/daily/${utcDate()}.md`;
+	const cases: { env: Partial<Record<(typeof ENV_KEYS)[number], string>>; connect: boolean; tag: string }[] = [
+		{ env: { PI_KIT_NOTES_DIR: root }, connect: false, tag: "pi:proj [agent-observed] Tab note" },
+		{ env: { PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, connect: true, tag: "atlas [user-said] Atlas note" },
+		{ env: { PI_KIT_NOTES_DIR: root, DECKHAND_JOB: "nightly", DECKHAND_RUN_DIR: runDir }, connect: false, tag: "job:nightly [job:nightly] Job note" },
+	];
+	for (const c of cases) {
+		await withEnv(c.env, async () => {
+			const pi = piRules();
+			const sent: any[] = [];
+			pi.events.on(CONTROL_EVENT, (req: any) => {
+				sent.push(req.command);
+				pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data: {} } });
+			});
+			await pi.load(extPath, await loadMemory());
+			await pi.start();
+			if (c.connect) pi.events.emit(CONTROL_READY, true);
+			const tool = (name: string) => pi.tools().find((t) => t.name === name)!.tool;
+			const body = c.tag.slice(c.tag.indexOf("] ") + 2);
+			const source = c.tag.includes("[user-said]") ? "user-said" : "agent-observed";
+			const out = await tool("memory_note").execute("n", { text: body, source }, undefined, undefined, { cwd: "/work/proj" });
+			assert.match(out.content[0].text, new RegExp(`^Appended to ${today}: \\d\\d:\\d\\dZ ${c.tag.replace(/[[\]]/g, "\\$&")}$`));
+			await assert.rejects(() => tool("memory_note").execute("n2", { text: "key ghp_abcdefghijklmnopqrstuvwxyz0123456789AB", source: "agent-observed" }, undefined, undefined, { cwd: "/work/proj" }), /Refused memory_note: contains secret-shaped text/);
+			const read = await tool("memory_read").execute("r", { path: today });
+			assert.match(read.content[0].text, new RegExp(`^${today} \\(lines 1-\\d of \\d\\)\\n1: `));
+			assert.match(read.content[0].text, new RegExp(body));
+			await assert.rejects(() => tool("memory_read").execute("r2", { path: "../outside.md" }), /escapes notes root/);
+			assert.deepEqual(sent.filter((cmd) => cmd.type === "memory_note" || cmd.type === "memory_read"), [], "never asks the core");
+		});
+	}
+	const lines = fs.readFileSync(path.join(root, today), "utf8").trim().split("\n");
+	assert.equal(lines.length, 3, "one line per session, none for the refused note");
+	assert.deepEqual(fs.readdirSync(runDir), [], "nothing in the run folder");
+
+	await withEnv({}, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		await assert.rejects(() => pi.tools().find((t) => t.name === "memory_note")!.tool.execute("n", { text: "x", source: "agent-observed" }), /PI_KIT_NOTES_DIR not set/);
 	});
 });

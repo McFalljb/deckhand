@@ -2563,11 +2563,12 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   delivered batches collapse to one line in the transcript (expand to read the full answers).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
   `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
-  `memory_write`, `remember`, `papercut_report`,
+  `memory_write`, `remember`, `memory_read`, `memory_note`, `papercut_report`,
   `skill_list`, `skill_write`, `instructions_get`, `instructions_set`, `instructions_adopt`,
   `skills_inventory`, `skill_set_scope`, `skill_adopt`, `skills_adopt_all`, `skill_trust_assets`,
   and `skills_trust_all`, each through Deckhand (without a Deckhand connection they refuse and
-  touch no file), over
+  touch no file) except `memory_read` (reads a note) and `memory_note` (appends a line to today's
+  `daily/YYYY-MM-DD.md`), which work on the notes root directly, connected or not, over
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
   unbounded `recall/<kind>.md` Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`,
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
@@ -3938,8 +3939,9 @@ login environment (not the job's), keep running after the run ends, are not stop
 or limits, and can write memory, skills or job notes with their own tools, like any session.
 
 Memory: a full run writes memory as Atlas does (through Deckhand, under the Safety Dial and daily
-caps, recorded as the job's). Read and workspace runs have no connection: their memory tools
-refuse ("requires a live Deckhand connection") and write nothing.
+caps, recorded as the job's). Read and workspace runs have no connection: `memory_note` still
+appends to today's daily note (as `job:<id>`) and `memory_read` still reads notes; their other
+memory tools refuse ("requires a live Deckhand connection") and write nothing.
 
 ## Notifications
 

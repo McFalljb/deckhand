@@ -1,6 +1,6 @@
 package core
 
-// From src/ui_setup.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/ui_setup.odin: the core uses these, the window keeps
 // the rest of that file.
 
 // One account on the sheet's accounts step (strings heap).

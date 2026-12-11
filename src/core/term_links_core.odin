@@ -6,7 +6,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:unicode/utf8"
 
-// From src/term_links.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/term_links.odin: the core uses these, the window keeps
 // the rest of that file.
 
 Terminal_Link :: struct {

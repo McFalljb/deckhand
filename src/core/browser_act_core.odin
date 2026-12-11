@@ -1,6 +1,6 @@
 package core
 
-// From src/browser_act.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/browser_act.odin: the core uses these, the window keeps
 // the rest of that file.
 
 Act_Target :: struct {

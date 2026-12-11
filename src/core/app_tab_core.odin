@@ -9,7 +9,7 @@ import "core:sync"
 import "core:sys/posix"
 import jg "../jsonguard"
 
-// From src/app_tab.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/app_tab.odin: the core uses these, the window keeps
 // the rest of that file.
 
 App_Status :: enum {

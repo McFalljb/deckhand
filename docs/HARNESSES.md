@@ -98,7 +98,7 @@ does, in load order.
 | `notes` (optional, off) | `extensions/notes` | interactive and print runs, not pi-subagents children |
 | `agents` (optional, on) | `agents/`, `skills/`, `prompts/` (+ `researcher`, `simplifier`) | registers `deckhand.worker`, `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier` via `pi-subagents:runtime-agent-register:v1`; exposes bundled skills (excluding `deckhand-desk`) and prompts via `resources_discover` |
 | `model-rules` (optional, on) | `extensions/model-rules` + `rules/gpt.md` | GPT models only (`~/.pi/agent/rules/gpt.md` wins; steps back if `gpt_rules` is already set) |
-| `memory` (optional, on) | `extensions/memory` | not pi-subagents children; every tool goes through the core and refuses without a Deckhand connection; startup snapshot in Atlas and scheduled jobs only |
+| `memory` (optional, on) | `extensions/memory` | not pi-subagents children; every tool but `memory_read` and `memory_note` (notes root, directly) goes through the core and refuses without a Deckhand connection; startup snapshot in Atlas and scheduled jobs only |
 | `skills/deckhand-desk` (Atlas) | `skills/desk` | `--skill`, Atlas only |
 
 `lib/text.ts` carries the helpers the rows need from the shell and guardrails (`clip`,

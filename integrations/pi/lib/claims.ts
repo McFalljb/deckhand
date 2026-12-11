@@ -29,7 +29,7 @@ export const NOTES_CAP = "notes";
 /** The optional memory extension's capability: shared Atlas memory tools and prompt snapshot. */
 export const MEMORY_CAP = "memory";
 /** The memory extension's tools: another extension that registered one makes it step back. */
-export const MEMORY_TOOLS = ["memory_search", "memory_open", "memory_sessions", "memory_read_session", "memory_query", "memory_describe", "atlas_problems", "atlas_case_get", "memory_write", "remember", "skill_list", "skill_write"] as const;
+export const MEMORY_TOOLS = ["memory_search", "memory_open", "memory_sessions", "memory_read_session", "memory_query", "memory_describe", "atlas_problems", "atlas_case_get", "memory_read", "memory_note", "memory_write", "remember", "skill_list", "skill_write"] as const;
 
 export interface Claim {
 	capability: string;

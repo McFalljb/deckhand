@@ -618,13 +618,15 @@ while a run goes, so App Nap does not delay it.
 
 ## 6. Memory
 
-**Status (built):** memory goes through the Deckhand core only. The bundled pi `memory`
-extension's tools (`memory_search`, `memory_write`, `remember`, `memory_query`, …) ask the core,
-and without a core connection they refuse ("requires a live Deckhand connection"); nothing in pi
-reads or writes the notes folder itself. The standalone store this section first designed (the
-`memory_read`, `memory_note` and `memory_update` tools, the `pi-kit memory` CLI, and the
-`memory-pending.json` queue for job runs without a connection) is gone. The rest of this section
-is the original design, kept for the rules the core follows.
+**Status (built):** memory goes through the Deckhand core, except two tools of the bundled pi
+`memory` extension that work on the notes root directly, connected or not: `memory_read` and
+`memory_note` (daily notes, below). Its other tools (`memory_search`, `memory_write`, `remember`,
+`memory_query`, …) ask the core, and without a core connection they refuse ("requires a live
+Deckhand connection"). The rest of the standalone store this section first designed (local
+`memory_search`, the `memory_update` tool, the `pi-kit memory` CLI, and the `memory-pending.json`
+queue for job runs without a connection, which nothing ever read: `memory_pending_decide` and the
+Jobs-tab review were never built) is gone. The rest of this section is the original design, kept
+for the rules the core follows.
 
 Paths are confined to the notes root; credential-looking files are never read; output is
 redacted like any tool result.

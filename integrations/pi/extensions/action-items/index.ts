@@ -4,7 +4,7 @@
  * sidebar without pausing the agent's current turn.
  *
  * - Inert outside an interactive Deckhand pi tab (`ctx.mode === "tui"` and `inDesk()`),
- *   in read-only sessions (`PI_KIT_READONLY=1`), and in subagent children (`PI_SUBAGENT_CHILD=1`).
+ *   in read-only sessions (`PI_KIT_READONLY=1`), and in subagent children (`isSubagentChild()`, lib/subagent-child.ts).
  * - Registers the tool at `session_start` (never while loading, respecting pi's load-time
  *   conflict rules) and steps back if another extension already owns `action_item`.
  * - Persists state on the pi session branch (`pi.appendEntry("deckhand-action-items", ...)`),
@@ -22,6 +22,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { loadedTools } from "../../lib/claims.ts";
 import { adoptEnv, inDesk } from "../../lib/protocol.ts";
+import { isSubagentChild } from "../../lib/subagent-child.ts";
 import { registerOneLineMessageRenderer } from "../../lib/text.ts";
 import {
 	ACTION_ITEM_PROMPT_GUIDELINES,
@@ -321,7 +322,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_e, c) => {
 		if (c.mode !== "tui" || !inDesk()) return;
-		if (process.env.PI_SUBAGENT_CHILD === "1" || process.env.PI_KIT_READONLY === "1") return;
+		if (isSubagentChild() || process.env.PI_KIT_READONLY === "1") return;
 		if (loadedTools(pi, ["action_item"]).size > 0) return;
 		ctx = c;
 		active = true;

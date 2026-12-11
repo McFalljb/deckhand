@@ -5,7 +5,7 @@
 //
 //   main:  Name; Project (dropdown); Schedule; Model (dropdown + custom) & Thinking chips;
 //          Prompt (roomy full-width textarea); Access; Notify; Advanced (folded: enabled, folder,
-//          touches, worktree, check, hours, limits).
+//          touches, worktree, script, hours, limits).
 //   right: optional live Markdown preview toggled by "Preview note" (hidden by default).
 //
 // A job being edited also has Run history (job_runs): each run's status, when, how long, its
@@ -42,7 +42,7 @@ interface Form {
   enabled?: string; // true | false
   touches?: string; // paths, comma-separated
   worktree?: string; // "" (no line) | false | true
-  check?: string; // the ## Check section's command
+  check?: string; // the ## Script section's command (a note's ## Check, its old name, too)
 }
 interface Owner {
   label: string;
@@ -474,7 +474,7 @@ export function JobSheet() {
                   </Field>
                   <button type="button" class="job-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                     <Icon name={advanced ? "chevron-down" : "chevron-right"} size={12} />
-                    {extra ? "Advanced: enabled, folder, touches, worktree, check, hours, limits" : "Advanced: hours, limits"}
+                    {extra ? "Advanced: enabled, folder, touches, worktree, script, hours, limits" : "Advanced: hours, limits"}
                   </button>
                   {advanced && extra ? (
                     <>
@@ -526,9 +526,9 @@ export function JobSheet() {
                             : "Running in a worktree of its own is not supported yet, so On cannot be chosen. Off and Not set run in the folder itself."}
                         </div>
                       </Field>
-                      <Field label="Check">
-                        <textarea class="field mono job-check" rows={2} value={form.check ?? ""} placeholder={HINTS.check} spellcheck={false} aria-label="Check" onInput={(e) => set("check", (e.target as HTMLTextAreaElement).value)} />
-                        <div class="job-hint">Saved in the note's ## Check section as a draft: Deckhand does not run checks yet, so the prompt runs every time.</div>
+                      <Field label="Script">
+                        <textarea class="field mono job-check" rows={2} value={form.check ?? ""} placeholder={HINTS.check} spellcheck={false} aria-label="Script" onInput={(e) => set("check", (e.target as HTMLTextAreaElement).value)} />
+                        <div class="job-hint">Saved in the note's ## Script section. Deckhand runs it before pi; pi runs only when its output changed (see the guide).</div>
                       </Field>
                     </>
                   ) : null}

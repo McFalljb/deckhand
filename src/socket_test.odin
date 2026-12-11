@@ -2223,3 +2223,74 @@ socket_hello_as_mod_downgrade :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(r8, "result.ok"), "false")
 	testing.expect_value(t, core.json_path(r8, "result.error"), "framed window connections cannot use as_mod")
 }
+
+// mod.exec.done (mod_exec.odin): only the connection of the mod token that ran the exec hears it,
+// subscribed or not (a mod without read_state, which may not subscribe); other mods (even
+// subscribed, even holding exec), controls and replays never do. A script or control token's
+// as_mod downgrade never carries exec.
+@(test)
+socket_mod_exec_done_only_to_its_token :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_ = sk_start(t)
+	defer sk_stop()
+	core.events_reset()
+
+	// the exec mod: exec only (no read_state), its token id chosen here
+	exec_tok := core.socket_mint_token({kind = .Mod, mod_id = "exec-mod", mod_caps = {.Exec}, mod_token_id = 7001}, context.temp_allocator)
+	ce, he := tc_hello(exec_tok)
+	defer tc_close(ce)
+	testing.expect_value(t, core.json_path(he, "result.ok"), "true")
+	rs := tc_req(ce, "s0", `{"id":"s0","v":1,"type":"subscribe"}`)
+	testing.expect_value(t, core.json_path(rs, "result.error"), "mod lacks read_state capability")
+	// another mod with every capability (exec too), subscribed
+	spy_tok := core.socket_mint_token({kind = .Mod, mod_id = "spy-mod", mod_caps = core.MOD_CAPS_ALL, mod_token_id = 7002}, context.temp_allocator)
+	cs, _ := tc_hello(spy_tok)
+	defer tc_close(cs)
+	testing.expect_value(t, core.json_path(tc_req(cs, "s1", `{"id":"s1","v":1,"type":"subscribe"}`), "result.ok"), "true")
+	// a control, subscribed
+	ctl_tok := core.socket_mint_token({kind = .Control}, context.temp_allocator)
+	cc, _ := tc_hello(ctl_tok)
+	defer tc_close(cc)
+	testing.expect_value(t, core.json_path(tc_req(cc, "s2", `{"id":"s2","v":1,"type":"subscribe"}`), "result.ok"), "true")
+
+	// an ordinary event: the subscribers hear it, the exec-only mod does not
+	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working"})
+	testing.expect_value(t, core.json_path(tc_event(cs), "event"), "tab.status_changed")
+	testing.expect_value(t, core.json_path(tc_event(cc), "event"), "tab.status_changed")
+	testing.expect_value(t, tc_recv(ce, 80), "")
+
+	// its exec's end: the exec mod only, with the output
+	core.emit_event(core.Mod_Exec_Done_Event{exec_id = 5, mod_id = "exec-mod", mod_token_id = 7001, command = "git status", cwd = "/tmp", code = 0, stdout = "SECRET-OUT", duration_ms = 3})
+	got := tc_recv(ce)
+	testing.expect_value(t, core.json_path(got, "event"), "mod.exec.done")
+	testing.expect_value(t, core.json_path(got, "exec_id"), "5")
+	testing.expect_value(t, core.json_path(got, "stdout"), "SECRET-OUT")
+	testing.expect_value(t, tc_recv(cs, 80), "")
+	testing.expect_value(t, tc_recv(cc, 80), "")
+	// nor does a replay carry it
+	c2, _ := tc_hello(ctl_tok)
+	defer tc_close(c2)
+	tc_req(c2, "s3", `{"id":"s3","v":1,"type":"subscribe","since":0}`)
+	for {
+		l := tc_recv(c2, 150)
+		if l == "" do break
+		testing.expectf(t, !strings.contains(l, "mod.exec.done") && !strings.contains(l, "SECRET-OUT"), "replayed: %s", l)
+	}
+	// the same mod's other token (another host process) does not hear it either
+	other_tok := core.socket_mint_token({kind = .Mod, mod_id = "exec-mod", mod_caps = {.Exec, .Read_State}, mod_token_id = 7003}, context.temp_allocator)
+	co, _ := tc_hello(other_tok)
+	defer tc_close(co)
+	tc_req(co, "s4", `{"id":"s4","v":1,"type":"subscribe"}`)
+	core.emit_event(core.Mod_Exec_Done_Event{exec_id = 6, mod_id = "exec-mod", mod_token_id = 7001, stdout = "AGAIN"})
+	testing.expect_value(t, core.json_path(tc_recv(ce), "exec_id"), "6")
+	testing.expect_value(t, tc_recv(co, 80), "")
+
+	// as_mod never grants exec: a script asking for it gets a mod caller without it
+	script_tok := core.socket_mint_token({kind = .Script}, context.temp_allocator)
+	cx := tc_connect()
+	defer tc_close(cx)
+	rx := tc_req(cx, "hx", fmt.tprintf(`{{"id":"hx","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["display","exec"]}}`, script_tok))
+	testing.expect_value(t, core.json_path(rx, "result.ok"), "true")
+	gx := tc_cmd(cx, `{"type":"mod_exec_status","exec_id":1}`)
+	testing.expect_value(t, core.json_path(gx, "result.error"), "not allowed for this caller")
+}

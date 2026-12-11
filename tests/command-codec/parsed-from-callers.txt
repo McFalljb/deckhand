@@ -530,6 +530,14 @@ Mod_Approve.id
 Mod_Command.args
 Mod_Disable.all
 Mod_Disable.id
+Mod_Exec.argv
+Mod_Exec.cmd
+Mod_Exec.cwd
+Mod_Exec.env
+Mod_Exec.stdin
+Mod_Exec.timeout_s
+Mod_Exec_Cancel.exec_id
+Mod_Exec_Status.exec_id
 Mod_Panel_Action.action_id
 Mod_Panel_Action.mod_id
 Mod_Panel_Action.panel_id

@@ -492,7 +492,7 @@ function mountSheet(bundle: any, root: FakeElement, app: any) {
   draw();
 }
 
-test("JobSheet Advanced: enabled, folder, touches, worktree and check are shown, explained and written through job_draft", async () => {
+test("JobSheet Advanced: enabled, folder, touches, worktree and script are shown, explained and written through job_draft", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     const writes: any[] = [];
@@ -501,7 +501,7 @@ test("JobSheet Advanced: enabled, folder, touches, worktree and check are shown,
         if (c.type === "job_draft" && c.op === "write") {
           writes.push(c);
           const bad = c.worktree === "true" ? "worktree: true is not supported yet (a later Deckhand step)" : "";
-          return { ok: true, data: { text: `note(${c.enabled},${c.touches},${c.worktree},${c.check})`, err: bad, next: "Next run: Mon 2026-11-16 07:30", next_ok: true, warnings: c.check ? ["## Check is not run yet (a later Deckhand step): the prompt runs every time"] : [] } };
+          return { ok: true, data: { text: `note(${c.enabled},${c.touches},${c.worktree},${c.check})`, err: bad, next: "Next run: Mon 2026-11-16 07:30", next_ok: true, warnings: c.check ? ["runs more often than every 30 minutes (cost)"] : [] } };
         }
         return { ok: true, data: { path: "/Users/me/Notes/jobs/triage.md" } };
       },
@@ -512,12 +512,12 @@ test("JobSheet Advanced: enabled, folder, touches, worktree and check are shown,
 
     // folded at first (nothing advanced is set); its label names what is inside
     const adv = () => root.one("job-advanced")!;
-    assert.equal(text(adv()), "Advanced: enabled, folder, touches, worktree, check, hours, limits");
+    assert.equal(text(adv()), "Advanced: enabled, folder, touches, worktree, script, hours, limits");
     assert.equal(adv().getAttribute("aria-expanded"), "false");
     assert.equal(fieldOf(root, "Touches"), null);
     adv().click();
     await flush();
-    assert.deepEqual(["Enabled", "Folder", "Touches", "Worktree", "Check", "Hours", "Max cost", "Timeout", "Max turns"].map((l) => !!fieldOf(root, l)), [true, true, true, true, true, true, true, true, true]);
+    assert.deepEqual(["Enabled", "Folder", "Touches", "Worktree", "Script", "Hours", "Max cost", "Timeout", "Max turns"].map((l) => !!fieldOf(root, l)), [true, true, true, true, true, true, true, true, true]);
 
     // Enabled: On / Off, with what Off means
     const radios = (label: string) => fieldOf(root, label)!.findAll((el) => el.getAttribute("role") === "radio");
@@ -532,8 +532,8 @@ test("JobSheet Advanced: enabled, folder, touches, worktree and check are shown,
     assert.deepEqual(radios("Worktree").map((c) => [text(c), c.getAttribute("aria-checked"), c.disabled]), [["Not set", "true", false], ["Off", "false", false], ["On", "false", true]]);
     assert.equal(radios("Worktree")[2].getAttribute("title"), "Not supported yet: a job whose note says worktree: true does not run");
     assert.match(text(fieldOf(root, "Worktree")!.one("job-hint")), /not supported yet, so On cannot be chosen/);
-    // Check: saved as a draft, and said so
-    assert.match(text(fieldOf(root, "Check")!.one("job-hint")), /Saved in the note's ## Check section as a draft: Deckhand does not run checks yet/);
+    // Script: saved in the note's ## Script section, and what it does
+    assert.match(text(fieldOf(root, "Script")!.one("job-hint")), /Saved in the note's ## Script section\. Deckhand runs it before pi/);
     assert.equal(root.one("job-warnings"), null);
 
     // each change goes to the core's own form → note (job_draft write) with the Advanced fields
@@ -544,14 +544,14 @@ test("JobSheet Advanced: enabled, folder, touches, worktree and check are shown,
     input("Touches").typeIn("src/, docs/a.md");
     radios("Worktree")[1].click();
     await flush();
-    input("Check").typeIn("git status --porcelain | grep .");
+    input("Script").typeIn("git status --porcelain | grep .");
     await wait(SETTLE);
     const last = writes[writes.length - 1];
     assert.deepEqual([last.type, last.op, last.enabled, last.folder, last.touches, last.worktree, last.check, last.base, last.path], ["job_draft", "write", "false", "~/code/app/web", "src/, docs/a.md", "false", "git status --porcelain | grep .", opened().text, opened().path]);
     assert.deepEqual(radios("Enabled").map((c) => c.getAttribute("aria-checked")), ["false", "true"]);
     assert.deepEqual(radios("Worktree").map((c) => c.getAttribute("aria-checked")), ["false", "true", "false"]);
     // the parser's warnings about the note come back and show under the form
-    assert.deepEqual(root.one("job-warnings")!.all("job-hint").map(text), ["⚠ ## Check is not run yet (a later Deckhand step): the prompt runs every time"]);
+    assert.deepEqual(root.one("job-warnings")!.all("job-hint").map(text), ["⚠ runs more often than every 30 minutes (cost)"]);
     // the preview is the core's note
     root.button("Preview note")!.click();
     await flush();

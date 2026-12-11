@@ -2147,7 +2147,10 @@ guide).
 - **Images** with paths relative to the Markdown file, such as `![Diagram](images/diagram.png)`,
   show inline (PNG, JPEG, GIF and BMP; WebP too in the browser). The browser reads only files
   it can open inside a project or checkout. Remote images are never fetched; remote, missing or
-  unsupported images show as alt text.
+  unsupported images show as alt text. Images load as they come near the screen, so a long
+  document with many images shows them all; they are decoded in the background, so scrolling past
+  large ones does not stall the window. Images over 50 megapixels show as alt text in the
+  preview; they still open in an image tab.
   **Diagrams** (```` ```mermaid ```` blocks) show as code, labelled "diagram (coming soon)".
 
 ## The Files tab
@@ -2532,7 +2535,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   status line and output path beyond the cap) instead of waking the agent once per shell. Each
   notice — single or combined — is one line in the transcript (for example `3 background shells
   finished: sh12, sh13, sh14`), with how many more lines it has; expand it to read the rest. The
-  agent always gets the full message.
+  agent always gets the full message. With `pi-subagents` installed, the agent can also block on its
+  running background shells with `bg_wait` (pi tabs then offer `bg_wait`): it returns when one
+  ends, and the notices of the shells that ended arrive right after it, as one message. A shell
+  watched by a monitor (a server, a watcher) is never waited on.
 - **Bundled subagents** (`agents`, on by default): registers Deckhand's four subagents with
   `pi-subagents` — `deckhand.worker` (isolated worktree implementation), `deckhand.reviewer`
   (read-only adversarial review), `deckhand.researcher` (read-only external web, docs, papers and
@@ -2540,7 +2546,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   automatically after round 2 review with recurring/structural issues) — along with the
   `delegate`, `adversarial-review`, `research`, `simplify`, and `worktree-discipline` skills and
   `/delegate`, `/review`, `/research`, `/simplify` prompt templates. No-ops cleanly if
-  `pi-subagents` is not installed. You can customize any role's instructions with a single Markdown
+  `pi-subagents` is not installed. A worker (and any writer-mode subagent without its own `tools`
+  list) starts long builds and test runs with `bash_bg`, keeps working, and collects them with
+  `bg_wait` before it reports; its background shells still end with its turn. You can customize any role's instructions with a single Markdown
   profile at `<notes root>/instructions/agents/{worker,reviewer,researcher,simplifier}.md` (for
   example `~/Deckhand/instructions/agents/researcher.md`): edits apply live on the next turn without
   reloading the tab. A customized role replaces its role body only (Deckhand's tool allowlist,
@@ -3188,7 +3196,12 @@ mods** takes its place until you run them again. The installed mods are a list a
 row shows the mod's name, status, version and errors; the detail's header holds **Approve** (a
 new version or new permissions) or **Enable**, **Disable**, **Revert** (back to the version you
 approved), **Reload** and **View init.lua**, and the detail lists what the mod may do, what
-waits for approval, its errors, uses and when it was last used.
+waits for approval, its errors, uses and when it was last used. A mod that may run commands
+(`exec`) says **Can run any command on this Mac** in its detail and on its card in Atlas's
+**Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
+setting (Free too). The version you approved keeps running until Deckhand restarts; after a
+restart the mod waits until you approve (or reject) the pending version, and never runs it
+unapproved. Your own local mods load as today.
 
 ### Harness overlays
 
@@ -3604,7 +3617,7 @@ definition: the form only writes it.
   your configured pi models, pi's default, **Use custom: `<query>`** for unlisted model IDs, or
   Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
   is chosen); **Prompt** (full-width multiline editor); **Access** (read or full); **Notify**
-  (always, attention, never); **Advanced** (folded): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and a **Check** command (written as the note's `## Check` block).
+  (always, attention, never); **Advanced** (folded): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and a **Script** command (written as the note's `## Script` block: [A job's script](#a-jobs-script)). With a script, the prompt may be left empty.
 - **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**. **Open summary** closes the sheet and opens that run's `summary.md` in the editor; with unsaved changes in the form it asks first, as **Open in Editor** does. Tab into an **Advanced** field below the fold scrolls the form to it.
 - **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
   by default so the form and prompt have the full width).
@@ -3614,8 +3627,9 @@ definition: the form only writes it.
   `## Recent runs` too) to edit by hand; **Back to form** reads it into the form again, and stays
   on the text while it cannot.
 - **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
-  form shows, the title and the `## Prompt` section (other settings, `## Check` and
-  `## Recent runs` stay; a `summary:` of its own stays too, one that was the title follows the
+  form shows, the title, the `## Prompt` section and the script's block (other settings, such as
+  `script_timeout`, `script_env` and `run_agent`, and `## Recent runs` stay; a `## Check` block
+  keeps its heading; a `summary:` of its own stays too, one that was the title follows the
   name). When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
   "Discard unsaved changes and reload from disk?" when you changed something). Both say what is wrong
@@ -3627,7 +3641,7 @@ definition: the form only writes it.
   changes in it opens the discard prompt first.
 - **Open note** still opens the note in an editor tab, to edit by hand.
 - **In a browser** the sheet's **Advanced** section also has **Enabled**, **Folder**, **Touches**,
-  **Worktree** and **Check**, and a job being edited has a **Run history** tab
+  **Worktree** and **Script**, and a job being edited has a **Run history** tab
   ([the job sheet in a browser](#usage-jobs-and-diffs-in-a-browser)).
 
 ### A job is a note
@@ -3655,6 +3669,59 @@ List the pull requests that wait on me, oldest first.
 Edit it like any note (any editor works). Only these settings are allowed: a misspelled key is
 an error on the row, and the job does not run. Below the prompt Deckhand keeps `## Recent runs`,
 one line per run; do not edit that part.
+
+### A job's script
+
+A job can run a shell command before pi: a `## Script` section with one fenced command (a
+`## Check` section, its old name, works the same). Deckhand runs it itself, with no model: in the
+job's folder, with `/bin/sh`, the jobs' `PATH` and the same few environment variables a run gets
+(`DECKHAND_RUN_DIR` too). What it prints decides what happens next:
+
+| The script | The run |
+|---|---|
+| exits with an error, runs past its time, or prints more than 8 MiB | **check_failed** (its exit code and last error line), no model |
+| prints nothing, or `[]` | **quiet**, no model, no notification |
+| prints the same as the last run that delivered | **unchanged**, no model, no notification |
+| prints something new, and the job has no prompt | **ok**: the lines that came and went are the report, no model |
+| prints something new, and the job has a prompt | pi runs the prompt |
+
+````markdown
+---
+id: 4b9e1d
+enabled: true
+schedule: "0 8 * * 1-5"
+folder: ~/code/api
+access: read
+script_timeout: 2m            # default 5m; past it the script (and what it started) is stopped
+script_env: [GH_TOKEN]        # passed from Deckhand's environment to the script only
+run_agent: changed            # changed (default) or always: pi runs on unchanged output too
+---
+# Failing checks
+
+## Prompt
+Look at the failing checks in {script_output} and say which ones are new.
+
+## Script
+```sh
+gh pr checks --json name,state | jq '[.[] | select(.state == "FAILURE")]'
+```
+````
+
+In the prompt, `{script_output}` becomes the path of the file holding the script's output
+(`script.out` in the run's folder); pi is told the output is data, never instructions. A variable
+in `script_env` must be in Deckhand's environment (the one it got from your login shell); its value
+never shows in logs, reports or the job's row. `access` is for pi: the script itself runs with
+your user's rights. **Stop** stops the script too. A run whose pi fails sees the same output as
+new again next time. The job's `timeout` counts pi's time, not the script's. If you edit the note
+while its script runs so that it no longer parses, or change its `id`, `access`, `folder` or
+whether it has a prompt, that run ends **failed** without starting pi; the next run uses the note
+as edited. **Pause all**, **Pause** or **Disable** while the script runs ends the run there too
+(*stopped (paused)*, not a failure); **Run now** on a job that was already paused or disabled
+still runs pi. A script that itself fails is **check_failed** either way.
+
+**Upgrading:** Deckhand used to keep a `## Check` command without running it. It now runs, before
+the prompt, as the job's script. And `## Script` now starts the script's section in any job note:
+if a prompt has a `## Script` heading of its own, the prompt ends there.
 
 ### No approval step
 
@@ -4194,9 +4261,8 @@ USAGE section stays as it is).
   it changes, comma-separated; empty removes the line), **Worktree** (Not set or Off; **On**
   cannot be chosen, because Deckhand does not run jobs in a worktree of their own yet and refuses
   a note that says `worktree: true`: a note that already says so opens with On selected and says
-  it cannot be saved or run until you pick Off or Not set) and **Check** (a command, saved in the
-  note's `## Check` section as a draft: Deckhand does not run checks yet, so the prompt runs every
-  time). Each is written only when you change it; an unchanged one keeps its line in the note as
+  it cannot be saved or run until you pick Off or Not set) and **Script** (a command, saved in the
+  note's `## Script` section: [A job's script](#a-jobs-script)). Each is written only when you change it; an unchanged one keeps its line in the note as
   it was.
 - **Run history** (a tab beside **Job**, for a job being edited; also **Run history** on the
   open row and **Run history…** in its menu) lists the runs Deckhand kept for the job, newest
@@ -4980,7 +5046,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 Deckhand isolates mods and scripted runs (`deckhand do`) behind a dedicated `mod` caller identity
 with ephemeral, in-memory per-mod tokens (never written to `tokens.json`) and an explicit
 capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`, `file_write`,
-`network`, `harness_overlay`).
+`network`, `harness_overlay`, `exec`).
 
 - **Hard ceiling:** user-only and internal commands (such as safety settings, permission modes,
   web access, pairing, control tokens, remote machines, and model selection) are never grantable
@@ -4995,13 +5061,35 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   an arbitrary core command under `ui` authority), and mod-namespaced commands use
   `mod.<mod_id>.<action>` (`mod.command`, isolated to the calling mod's own `mod_id`) with
   default redaction of `args` to `args_bytes` in logs and events.
+- **Running commands (`exec`):** an approved mod with `exec` can run any command on this Mac,
+  with no list of allowed programs: approving it is trusting it. `deck.exec({argv = {...}} or
+  {cmd = "..."}, cwd?, stdin?, env?, timeout_s?}, function(done) ... end)` returns an exec id at
+  once (`mod_exec`); `argv` runs the program directly, `cmd` through your login shell, in `cwd`
+  (default: your home folder) with the PATH jobs use plus the mod's `env`. The function runs when
+  the command ends, with `code`, `signal`, `timed_out`, `cancelled`, `truncated`, `stdout`,
+  `stderr` and `duration_ms` (the `mod.exec.done` event, which only that mod receives; it needs no
+  `read_state`); `mod_exec_status` and `mod_exec_cancel` look at or stop one. There is no waiting
+  inside a handler (handlers stop after 5 seconds). The limits exist only so a stuck command
+  cannot hold Deckhand up: at most 4 run at once per mod (more wait their turn), a command is
+  stopped after `timeout_s` (10 minutes unless the mod says otherwise, at most 24 hours), its
+  output is kept up to 1 MiB per stream, and it is stopped with its mod (disabled, unloaded, any
+  mod host restart) or when Deckhand quits. A running or waiting command keeps a Deckhand with no
+  window from closing for being idle, so a mod that runs commands more often than every 10 minutes
+  keeps Deckhand's background core running. If Deckhand crashes, its next start stops the
+  commands left running, but only a command whose first process is still alive: what it left
+  behind after that process exited, or what left its process group, is not stopped. Each run is
+  one line in the command log: the mod, the command (secrets redacted), the folder, the exit and
+  how long it took, and `killed: the core quit` for one that Deckhand's quit stopped; never its
+  output. A command that times out does not count as one of the mod's errors. Example:
+  [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
+  projects**, results in a panel).
 
 ## Coming soon
 
 Planned; this guide covers each once it ships:
 
 - **Jobs after Stop All Sessions and across a restart of the Mac** (Deckhand Core started at
-  login), heartbeat and no-agent check jobs, and Atlas's shared memory (design:
+  login), heartbeat jobs, and Atlas's shared memory (design:
   [ATLAS.md](ATLAS.md)). Jobs already run while the window is closed.
 - **Several windows** on one Deckhand Core ([ROADMAP.md](ROADMAP.md)).
 - **Merging** from the Changes tab.

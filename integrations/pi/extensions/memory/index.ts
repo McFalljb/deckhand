@@ -8,7 +8,7 @@
  *   (DECKHAND_CONTROL_TOKEN) and scheduled jobs (DECKHAND_JOB). Project and chat sessions get
  *   the tools without prompt bloat.
  * - Steps back cleanly for another extension claiming `memory` or registering any memory_* tool.
- * - For pi-subagents children (PI_SUBAGENT_CHILD=1): skips tools and policy nudges, and only when
+ * - For pi-subagents children (isSubagentChild(), lib/subagent-child.ts): skips tools and policy nudges, and only when
  *   connected to Deckhand core with Atlas learning enabled injects a compact, frozen, read-only
  *   worker brief (<= 1,500 chars; managed instructions outside the data fence, loaded memory inside
  *   <<<MEMORY_DATA_START>>>...<<<MEMORY_DATA_END>>>). Never falls back to unguarded local files.
@@ -25,6 +25,7 @@ import { redact } from "../../lib/guardrails.ts";
 import { appendDailyNote, buildMemorySnapshot, CAPS, fileNameOf, MAX_SEARCH_HITS, MEMORY_TOOLS, readMemoryFile, searchMemory, updateMemory } from "../../lib/memory.ts";
 import { adoptEnv, COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, type CommandOutcome, deckhandEnv, envToken, EXT_STEER_EVENT, inDesk } from "../../lib/protocol.ts";
 import { createRuntimePolicyTracker } from "../../lib/runtime-policies.ts";
+import { isSubagentChild } from "../../lib/subagent-child.ts";
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: undefined });
 type R = Record<string, any>;
@@ -609,7 +610,6 @@ function formatErrorRecallHint(rawCtx: string): string {
 export default function memory(pi: ExtensionAPI) {
 	adoptEnv();
 	let lastProblemsDays: number | undefined;
-	const isSubagentChild = process.env.PI_SUBAGENT_CHILD === "1";
 
 	let control = false;
 	let closed = false;
@@ -689,13 +689,14 @@ export default function memory(pi: ExtensionAPI) {
 		if (claim?.capability === MEMORY_CAP) yielded ||= `${claim.owner} provides memory`;
 	});
 
-	if (isSubagentChild) {
+	if (isSubagentChild()) {
 		const loadFrozenWorkerBrief = (model?: string, skipInstructions = false): Promise<string | undefined> => {
 			if (workerBriefResolved) return Promise.resolve(frozenWorkerBrief);
 			if (workerBriefPromise) return workerBriefPromise;
 			// Subagent children prefer live core when connected; detached async children (whose
 			// parent stripped DECKHAND_SOCKET/DECKHAND_TOKEN via adoptEnv) read the parent's
 			// compact 0600 read-only brief file (DECKHAND_WORKER_BRIEF_FILE, <= 4 KiB, non-symlink).
+			// Only a real child reads it: a pi one starts inherits the path but is no child.
 			// Never falls back to unguarded local USER.md / MEMORY.md files.
 			if (!hasCoreConnection()) {
 				frozenWorkerBrief = readWorkerBriefFileSafe();

@@ -7,7 +7,9 @@ package core
 //                                       folder_of(.Jobs): <main folder>/jobs/ (folders.odin)
 //   <data dir>/jobs/<id>/state.json     next due, failure streak, paused, run lines
 //   <data dir>/jobs/<id>/runs/<stamp>/  events.jsonl, stderr.log, preamble.md,
-//                                       summary.md (redacted), meta.json
+//                                       summary.md (redacted), meta.json,
+//                                       script.out, script.err (jobs_script.odin)
+//   <data dir>/jobs/<id>/script.last    the script's output the last delivered run saw
 //   <data dir>/jobs/<id>/sessions/      pi's --session-dir
 //   <data dir>/jobs/<id>/run.lock       the run lock (jobs_run.odin)
 //   <data dir>/jobs/scheduler.log       due, started, skipped, stopped
@@ -133,6 +135,7 @@ Job :: struct {
 	needs_you:     [dynamic]string,
 	skip_reason:   string, // recent[0] is this skip, skip_count times
 	skip_count:    int,
+	script_hash:   string, // sha256 of the script output the last delivered run saw (jobs_script.odin)
 	loaded:        bool, // state.json read
 	// runtime
 	run:           ^Job_Run,
@@ -652,11 +655,12 @@ job_clear_state :: proc(j: ^Job) {
 	delete(j.last_headline)
 	delete(j.last_run)
 	delete(j.skip_reason)
+	delete(j.script_hash)
 	for l in j.recent do delete(l)
 	delete(j.recent)
 	for l in j.needs_you do delete(l)
 	delete(j.needs_you)
-	j.paused_why, j.last_status, j.last_headline, j.last_run, j.skip_reason = "", "", "", "", ""
+	j.paused_why, j.last_status, j.last_headline, j.last_run, j.skip_reason, j.script_hash = "", "", "", "", "", ""
 	j.recent, j.needs_you = {}, {}
 	j.next_due, j.last_end, j.last_at, j.failures, j.paused, j.skip_count = 0, 0, 0, 0, false, 0
 }
@@ -691,6 +695,7 @@ job_load :: proc(j: ^Job) {
 			j.paused_why = s(o, "paused_why")
 			j.last_status, j.last_headline, j.last_run = s(o, "last_status"), s(o, "last_headline"), s(o, "last_run")
 			j.skip_reason, j.skip_count = s(o, "skip_reason"), int(i(o, "skip_count"))
+			j.script_hash = s(o, "script_hash")
 			if a, ok := o["recent"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.recent) < RECENT_MAX do append(&j.recent, strings.clone(string(str)))
 			if a, ok := o["needs_you"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.needs_you) < 50 do append(&j.needs_you, strings.clone(string(str)))
 		}
@@ -715,7 +720,7 @@ job_save :: proc(j: ^Job) {
 	mkdir_private(dir)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":3,"next_due":%d,"last_end":%d,"last_at":%d,"failures":%d,"paused":%v,"skip_count":%d`, j.next_due, j.last_end, j.last_at, j.failures, j.paused, j.skip_count)
-	pairs := [?][2]string{{"paused_why", j.paused_why}, {"last_status", j.last_status}, {"last_headline", j.last_headline}, {"last_run", j.last_run}, {"skip_reason", j.skip_reason}}
+	pairs := [?][2]string{{"paused_why", j.paused_why}, {"last_status", j.last_status}, {"last_headline", j.last_headline}, {"last_run", j.last_run}, {"skip_reason", j.skip_reason}, {"script_hash", j.script_hash}}
 	for p in pairs {
 		strings.write_string(&b, ",")
 		json_quote(&b, p[0])
@@ -1121,6 +1126,8 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	r.timeout = j.def.timeout > 0 ? j.def.timeout : l.timeout
 	r.loop_calls = limit_loop()
 	r.stall = limit_stall()
+	r.access, r.had_prompt = j.def.access, j.def.prompt != ""
+	r.started_paused, r.started_disabled = j.paused, !job_enabled(j) // the user's Run now may start either
 	sched.dirty = true
 	// the folder must be there (§3.5): else folder_missing, paused, history kept
 	if !os.is_dir(j.def.folder) {
@@ -1138,6 +1145,50 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 		job_skip(j, scheduled, "previous run still going")
 		return ""
 	}
+	// a ## Script first (jobs_script.odin): its outcome (job_finish) decides whether pi runs
+	if j.def.script != "" {
+		j.run = r
+		job_script_launch(j.def, r)
+		jobs_running_changed()
+		sched_log("%s: started %s, its script first (scheduled %s)", j.def.id, name, local_stamp(scheduled))
+		return ""
+	}
+	return job_agent_start(j, r)
+}
+
+// A run stopped before its next stage by Pause all, Pause or Disable (job_run_gate): not a
+// failure (no streak, no auto-pause), not delivered.
+JOB_STOPPED_PAUSED :: "stopped (paused)"
+
+// Whether run r may go on to its next stage (pi now; a later stage, such as a handoff, too):
+// status "" = it may; else the status and headline the run ends with, never that stage. The note
+// changed (job_run_note_changed) → failed; Pause all, or the job paused or disabled since the run
+// started (a user's Run now may start a paused or disabled job) → stopped (paused).
+@(private = "file")
+job_run_gate :: proc(j: ^Job, r: ^Job_Run) -> (status, headline: string) {
+	if job_run_note_changed(j, r) do return "failed", "the note changed while its script ran: pi not started"
+	if state.settings.jobs_paused || (j.paused && !r.started_paused) || (!job_enabled(j) && !r.started_disabled) {
+		return JOB_STOPPED_PAUSED, "paused while its script ran: pi not started"
+	}
+	return "", ""
+}
+
+// The job is no longer the one run r started as: its note went, no longer parses, or changed its
+// id, access, folder or whether it has a prompt (job_reparse rebuilds j.def from the note at any
+// time, a running job's too). Then the run must not go on to its next stage (pi; a later stage
+// too, such as a handoff).
+@(private = "file")
+job_run_note_changed :: proc(j: ^Job, r: ^Job_Run) -> bool {
+	d := j.def
+	return j.gone || job_runnable(j) != "" || d.id != r.job_id || d.access != r.access || d.folder != r.cwd || (d.prompt != "") != r.had_prompt
+}
+
+// The agent stage of a run: pi with the prompt. "" = started (or recorded as failed).
+@(private = "file")
+job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
+	jd := job_data_dir(j.def.id)
+	dir, name, scheduled := r.dir, r.name, r.scheduled_at
+	r.agent_started = jobs_now()
 	pi := job_pi_path()
 	if j.def.access == .Read && pi_readonly_too_old() {
 		// its read-only flags would not hold on this pi: never started
@@ -1151,8 +1202,8 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	// access: full: Deckhand control, a connection of the run's own (jobs_control.odin)
 	desk, control_env := job_control_start(r, j.def.access)
 	preamble := fmt.tprintf("%s/preamble.md", dir)
-	_ = os.write_entire_file(preamble, transmute([]u8)strings.concatenate({job_preamble(j, scheduled), control_env != nil ? JOB_CONTROL_PREAMBLE : ""}, context.temp_allocator))
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), strings.trim_space(j.def.model), job_atlas_prompt(), preamble, j.def.prompt, j.def.access, desk)
+	_ = os.write_entire_file(preamble, transmute([]u8)strings.concatenate({job_preamble(j, scheduled), job_script_preamble(r), control_env != nil ? JOB_CONTROL_PREAMBLE : ""}, context.temp_allocator))
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(j.def.prompt, r), j.def.access, desk)
 	env := make([dynamic]string, context.temp_allocator)
 	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
@@ -1203,7 +1254,35 @@ job_finish :: proc(r: ^Job_Run) {
 	j: ^Job
 	for x in sched.jobs do if x.run == r do j = x
 	if j == nil do return // already recorded (quit): a late Job_Run_Done
-	socket_revoke_job(r.ref) // its Deckhand connection ends with it, whatever ended it (jobs_control.odin)
+	// the script ended (jobs_script.odin): pi starts, or the run ends here with the script's outcome
+	if r.script_phase {
+		r.script_phase = false
+		if r.th != nil {
+			thread.join(r.th)
+			thread.destroy(r.th)
+			r.th = nil
+		}
+		if r.stop == .None {
+			// the script's own result first (check_failed, quiet, unchanged end the run as they are)
+			go_on := job_script_outcome(j.def, j.script_hash, r)
+			if go_on || r.outcome == "ok" { 	// pi next, or the change delivered
+				if status, headline := job_run_gate(j, r); status != "" {
+					delete(r.outcome)
+					delete(r.outcome_headline)
+					delete(r.outcome_summary)
+					r.outcome, r.outcome_headline, r.outcome_summary = strings.clone(status), strings.clone(headline), ""
+					sched_log("%s: %s: %s", r.job_id, r.name, headline)
+				} else if go_on {
+					// the script says go on: the prompt (a later stage branches here too)
+					job_agent_start(j, r)
+					return
+				}
+			}
+		}
+	}
+	// the run ends here (not at the script's hand-over to pi above): its Deckhand connection ends
+	// with it, whatever ended it (jobs_control.odin)
+	socket_revoke_job(r.ref)
 	// a stopped run: whatever of its tree is left gets SIGKILL now, even if
 	// pi itself exited on SIGTERM (children may ignore it)
 	sync.lock(&r.mu)
@@ -1236,10 +1315,12 @@ job_finish :: proc(r: ^Job_Run) {
 	case stop == .User:                     status = "failed"
 	case stop == .Quit:                     status = "stopped (quit)"
 	case stop == .Update:                   status = "stopped (update)"
+	case r.outcome != "":                   status = r.outcome // the script's: pi did not run
 	case exit_code != 0 || err_text != "":  status = "failed"
 	case len(blocked) > 0 || len(rep.needs_you) > 0 || len(r.asked) > 0: status = "needs_you"
 	}
 	headline := one_line(redact_secrets(rep.headline), context.temp_allocator)
+	if r.outcome != "" && status == r.outcome do headline = one_line(redact_secrets(r.outcome_headline), context.temp_allocator)
 	switch status {
 	case "folder_missing": headline = fmt.tprintf("folder missing: %s", fs_display(j.def.folder))
 	case "looping":        headline = fmt.tprintf("stopped: the same tool call %d times in a row", r.loop_calls)
@@ -1251,7 +1332,7 @@ job_finish :: proc(r: ^Job_Run) {
 		if stop == .User do headline = "stopped by the user"
 		else if r.spawn_error != "" do headline = r.spawn_error
 		else if err_text != "" do headline = one_line(redact_secrets(err_text), context.temp_allocator)
-		else if final == "" do headline = fmt.tprintf("pi exited with %d", exit_code)
+		else if final == "" && r.outcome == "" do headline = fmt.tprintf("pi exited with %d", exit_code)
 	}
 	headline = cut_utf8(headline, 200)
 	needs := make([dynamic]string, context.temp_allocator)
@@ -1265,7 +1346,7 @@ job_finish :: proc(r: ^Job_Run) {
 	if cost > 0 do fmt.sbprintf(&sb, " · $%.2f", cost)
 	strings.write_string(&sb, "\n\n## Summary\n")
 	if !rep.has_summary && final != "" do strings.write_string(&sb, "(no summary section: the last message)\n\n")
-	strings.write_string(&sb, final != "" ? redact_secrets(rep.summary) : headline)
+	strings.write_string(&sb, final != "" ? redact_secrets(rep.summary) : r.outcome_summary != "" && status == r.outcome ? redact_secrets(r.outcome_summary) : headline)
 	strings.write_string(&sb, "\n")
 	if len(needs) > 0 {
 		strings.write_string(&sb, "\n## Needs you\n")
@@ -1276,7 +1357,7 @@ job_finish :: proc(r: ^Job_Run) {
 	_ = os.write_entire_file(summary_path, transmute([]u8)strings.to_string(sb))
 	os.chmod(summary_path, {.Read_User, .Write_User})
 
-	delivered := j.def.notify != .Never && status != "quiet" && status != "unchanged"
+	delivered := j.def.notify != .Never && status != "quiet" && status != "unchanged" && status != JOB_STOPPED_PAUSED
 	// meta.json
 	mb := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&mb, `{{"v":1,"job":`)
@@ -1321,6 +1402,12 @@ job_finish :: proc(r: ^Job_Run) {
 	j.last_end = now
 	if j.def.schedule.kind == .Every do j.next_due = now + j.def.schedule.every
 	if cost > 0 do append(&sched.ledger, Spent{now, cost})
+	// the script's output this run delivered: the next run compares with it
+	// (only for the job the run started as: a quiet run's note may have changed under it)
+	if r.script.hash != "" && r.script.hash != j.script_hash && (status == "ok" || status == "needs_you" || status == "quiet") && !job_run_note_changed(j, r) {
+		set_str(&j.script_hash, r.script.hash)
+		job_script_keep(r)
+	}
 	// the failure streak and auto-pause (§4.5)
 	nudge := false
 	switch {
@@ -1332,7 +1419,7 @@ job_finish :: proc(r: ^Job_Run) {
 		}
 	case status == "folder_missing":
 		job_pause(j, fmt.tprintf("folder missing: %s", fs_display(j.def.folder)))
-	case status == "ok" || status == "needs_you" || status == "quiet":
+	case status == "ok" || status == "needs_you" || status == "quiet" || status == "unchanged":
 		j.failures = 0
 	}
 	job_save(j)
@@ -1376,7 +1463,7 @@ jobs_deliver :: proc(j: ^Job, e: Job_Event, nudge: bool) {
 	if e.unread do append(&j.unread, strings.clone(e.run))
 	emit_event(e)
 	if sched.quitting do return
-	attention := e.status != "ok" && e.status != "quiet" && e.status != "unchanged"
+	attention := e.status != "ok" && e.status != "quiet" && e.status != "unchanged" && e.status != JOB_STOPPED_PAUSED
 	push := j.def.notify == .Always || (j.def.notify == .Attention && attention)
 	bell := j.def.notify != .Never // the bell's Jobs row decides collecting, banner and sound (notify.odin)
 	if bell {
@@ -1472,7 +1559,7 @@ job_create :: proc(name_, schedule_, prompt_, folder_: string, for_project_ := "
 	if folder == "" do folder = "~"
 	if folder != "~" && !strings.has_prefix(folder, "~/") && !strings.has_prefix(folder, "/") do return "", "folder: an absolute path or ~/…"
 	// a prompt cannot end the Prompt section early
-	for l in strings.split_lines(prompt, context.temp_allocator) do if n := strings.trim_space(strings.trim_prefix(l, "## ")); strings.has_prefix(l, "## ") && known_section_name(n) do return "", "the prompt cannot contain a ## Prompt, ## Check or ## Recent runs heading"
+	for l in strings.split_lines(prompt, context.temp_allocator) do if n := strings.trim_space(strings.trim_prefix(l, "## ")); strings.has_prefix(l, "## ") && known_section_name(n) do return "", "the prompt cannot contain a ## Prompt, ## Script, ## Check or ## Recent runs heading"
 	id, date := job_new_id_date()
 	text := job_template(id, name, schedule, prompt, folder, date, for_project)
 	path, err := job_note_write_new(name, text)
@@ -1577,7 +1664,7 @@ job_note_save :: proc(path, text_: string, based_on := "") -> (string, string) {
 
 @(private = "file")
 known_section_name :: proc(n: string) -> bool {
-	return strings.equal_fold(n, "prompt") || strings.equal_fold(n, "check") || strings.equal_fold(n, "recent runs")
+	return strings.equal_fold(n, "prompt") || strings.equal_fold(n, "script") || strings.equal_fold(n, "check") || strings.equal_fold(n, "recent runs")
 }
 
 // ---- the login shell's PATH and notes folder (once) ----
@@ -1810,6 +1897,17 @@ jobs_run_pid :: proc(id: string) -> (pid: int, reaped: bool) {
 }
 
 jobs_last_check :: proc() -> i64 {return sched.last_check}
+
+when ODIN_TEST {
+	// Tests: a core that died mid-run, as far as the run lock goes: Deckhand's own lock fd closes.
+	jobs_run_drop_lock :: proc(id: string) -> bool {
+		j := job_by_id(id)
+		if j == nil || j.run == nil || j.run.lock_fd < 0 do return false
+		posix.close(posix.FD(j.run.lock_fd))
+		j.run.lock_fd = -1
+		return true
+	}
+}
 
 // Tests: a running run's ref (Caller.job_run), 0 = none.
 jobs_run_ref :: proc(id: string) -> u64 {

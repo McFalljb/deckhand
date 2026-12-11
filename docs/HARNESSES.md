@@ -91,10 +91,10 @@ does, in load order.
 | `bridge` | `extensions/desk-bridge` (+ `protocol.ts` → `lib/protocol.ts`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
 | `desk` | `extensions/desk` (+ `state.ts`, `commands.ts`, `app.ts` → `lib/`) | also `DECKHAND_CONTROL_TOKEN` (Atlas) |
 | `browser` | `extensions/desk-browser` (+ `browser.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI |
-| `panels` | `extensions/sidebar` (its data side; `rows.ts`, `subagent-cards.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI; publishes structured Subagent cards from `pi-subagents` status RPC, `subagent:control-event`, session branch task scan, and mtime+size-cached per-run `status.json` under `PI_SUBAGENTS_TEMP_ROOT` / temp root, and handles `panel.action` (`open` via `show_file`, confirmed `interrupt`/`stop` via RPC; disabled when read-only or `PI_SUBAGENT_CHILD=1`); also restates open `rpiv-todo` tasks as a `deckhand-todos` custom message after compaction, `/tree`/resume, or 40 assistant messages (inert without `todo`, read-only, or `PI_SUBAGENT_CHILD=1`; unaffected by `panels:todos` claims; under virtual-model compaction inside `prepareRequest`, the restatement arrives one model call late because the turn's messages have already been sent; Deckhand's own `deliverAs: "steer"` senders announce on `deckhand:extension:steer`, while a third-party extension's own steer at a between-turns compaction can still cause one extra model call because it is not detectable in pi 1.8.0) |
+| `panels` | `extensions/sidebar` (its data side; `rows.ts`, `subagent-cards.ts` → `lib/`) | `DECKHAND_SOCKET` + `DECKHAND_TOKEN`, TUI; publishes structured Subagent cards from `pi-subagents` status RPC, `subagent:control-event`, session branch task scan, and mtime+size-cached per-run `status.json` under `PI_SUBAGENTS_TEMP_ROOT` / temp root, and handles `panel.action` (`open` via `show_file`, confirmed `interrupt`/`stop` via RPC; disabled when read-only or in a pi-subagents child); also restates open `rpiv-todo` tasks as a `deckhand-todos` custom message after compaction, `/tree`/resume, or 40 assistant messages (inert without `todo`, read-only, or in a pi-subagents child; unaffected by `panels:todos` claims; under virtual-model compaction inside `prepareRequest`, the restatement arrives one model call late because the turn's messages have already been sent; Deckhand's own `deliverAs: "steer"` senders announce on `deckhand:extension:steer`, while a third-party extension's own steer at a between-turns compaction can still cause one extra model call because it is not detectable in pi 1.8.0) |
 | `antigravity` | Deckhand's own (ACP client after t3code's; `acp.ts`, `agy.ts`, `agy-accounts.ts`, `agy-approvals.ts`, `agy-login.ts`, `antigravity.ts` in `lib/`) | an agy binary found (§3a); every mode |
 | `guardrails` (optional, on) | `extensions/guardrails` (`core.ts` → `lib/guardrails.ts`) | always (every mode); read-only with `PI_KIT_READONLY=1` |
-| `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | always but read-only sessions; `bash_bg` waits up to `FAST_EXIT_MS` (1 s) to answer fast-finishing commands inline without a notice; notices that arrive while a run is active are held until `agent_end` (or appended with `triggerTurn: false` on `agent_settled` after an abort so Esc, `/compact`, session switches and quit do not start a new run) and idle notices within `MERGE_WINDOW_MS` (250 ms) are coalesced into one bounded `deckhand-shell` follow-up message (working around pi 1.8.0's default `"one-at-a-time"` follow-up queue). Known limit: an abort during pi's post-run auto-compaction after a normal `agent_end` already flushed held notices can leave that follow-up queued until the next prompt. |
+| `shell` (optional, on) | `extensions/shell` (`lines.ts` → `lib/shell.ts`) | always but read-only sessions; `bash_bg` waits up to `FAST_EXIT_MS` (1 s) to answer fast-finishing commands inline without a notice; notices that arrive while a run is active are held until `agent_end` (or appended with `triggerTurn: false` on `agent_settled` after an abort so Esc, `/compact`, session switches and quit do not start a new run) and idle notices within `MERGE_WINDOW_MS` (250 ms) are coalesced into one bounded `deckhand-shell` follow-up message (working around pi 1.8.0's default `"one-at-a-time"` follow-up queue). Known limit: an abort during pi's post-run auto-compaction after a normal `agent_end` already flushed held notices can leave that follow-up queued until the next prompt. It is also a `pi-subagents` background-work provider (`deckhand-shell`, in the `Symbol.for("pi-subagents.background-work.v1")` registry, wake channel `deckhand-shell:task-ended`): `bg_wait` blocks until one of the session's running `bash_bg` tasks ends. Tasks are listed only while a `bg_wait` call is open in the session (`tool_execution_start` to `_end`; cleared at `agent_start`, `turn_end` and `agent_end`), and never a task under a `monitor` (a server or watcher), so `bg_wait({all: true})` does not wait on one. Provider work is read only inside a `bg_wait` call and by pi-subagents' `agent_end` drain (every child, and a headless parent), which is no tool call, so the end of a turn is unchanged: a child's tasks still die with it, and the drain never waits on them (it would fail the run after 30 min). Notices that arrive during a run stay held while a `bg_wait` is open; when the last open one returns, everything held goes in as ONE `deliverAs: "steer"` message (pi steers one queued message per turn), which pi injects right after `bg_wait`'s result. While that steer is not injected yet, later notices are held for `agent_end` as before. If Esc clears pi's queues before it is injected, it is appended at the aborted run's end (`triggerTurn: false`), like any notice held at an abort; a `bg_wait` that returns because the run is aborting (`ctx.signal.aborted`) steers nothing, so its notices take that same path once. Once the provider is registered, pi-subagents also declares `bg_wait` in pi tabs. |
 | `notes` (optional, off) | `extensions/notes` | interactive and print runs, not pi-subagents children |
 | `agents` (optional, on) | `agents/`, `skills/`, `prompts/` (+ `researcher`, `simplifier`) | registers `deckhand.worker`, `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier` via `pi-subagents:runtime-agent-register:v1`; exposes bundled skills (excluding `deckhand-desk`) and prompts via `resources_discover` |
 | `model-rules` (optional, on) | `extensions/model-rules` + `rules/gpt.md` | GPT models only (`~/.pi/agent/rules/gpt.md` wins; steps back if `gpt_rules` is already set) |
@@ -103,6 +103,26 @@ does, in load order.
 
 `lib/text.ts` carries the helpers the rows need from pi-kit's shell and guardrails (`clip`,
 `redact`, `duration`).
+
+**Subagent children** (`lib/subagent-child.ts`). "A pi-subagents child" above and below means
+`isSubagentChild()`: `PI_SUBAGENT_CHILD=1`, and `PI_SUBAGENT_RUNNER_PID` either unset (or empty)
+or equal to this process's pid, every extension asking through it. pi-subagents (0.84.0) sets both
+only in its async runner, the process that hosts every background child session. A process a child
+starts (a `pi`, `agy` or test run from its bash) inherits both with a pid of its own, so it is an
+ordinary session: its memory tools, action items, panels and `antigravity` tool are those of a pi
+started anywhere else. `PI_SUBAGENT_RUNNER_PID` first appears in pi-subagents 0.79.0; an older one
+sets `PI_SUBAGENT_CHILD` alone, so with no runner pid the mark still means a child, and a process
+such a child starts is taken for one too, as before (Deckhand recommends 0.84.0).
+A local foreground child runs inside the parent pi, which has neither mark, so it counts as the
+parent, as it always has: it gets only the agent's `subagentOnlyExtensions` (a writer role
+`guardrails`, `shell`, `model-rules` and `antigravity`; a read-only role `guardrails/readonly.ts`,
+`model-rules` and `antigravity`, no `shell`), and `antigravity` offers its delegate tool there. Telling a
+foreground Deckhand worker apart per session (its `<active_agent name="deckhand.…">` prompt) is a
+possible follow-up. A pane child (herdr, rex) is a pi started with neither mark; an external CLI
+child (Claude Code, Codex) is not pi. `DECKHAND_WORKER_BRIEF_FILE`, the only `DECKHAND_*`
+variable `adoptEnv` leaves in `process.env` (the parent's `memory` sets it there for the runner it
+spawns), is read only by such a child; a process one starts inherits the path but neither reads
+the brief nor removes it.
 
 **Loading** (`src/core/pi_integration.odin`). Every pi start (`start_pi`: a new tab, session or chat,
 Atlas, a restore, Restart, a dead tab's restart, a hot-reload restart) gets one
@@ -171,7 +191,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
   mode, `default` mode confirmed before the prompt or nothing is sent), closed at the end; abort sends `session/cancel`. Tool calls, the plan and the answer
   so far stream as tool updates. Registered at `session_start` (never while loading), after a
   sign-in in the session too, only when agy is found, the session is not a pi-subagents child
-  (`PI_SUBAGENT_CHILD=1`, where the `antigravity/*` provider still works but the `antigravity`
+  (`isSubagentChild()`, where the `antigravity/*` provider still works but the `antigravity`
   delegate tool is not offered), an account can be used (any Google or Agent
   Platform account, since only agy can tell a keychain sign-in; an API-key account with its key in
   pi's store) and no other extension has the name. In a non-child read-only session
@@ -383,7 +403,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
       `deny-tools` on write failure in ordinary sessions).
     - **No-delegation** (prefixed line `nodelegate:<tool>`): in read-only sessions
       (`PI_KIT_READONLY=1`, `readonlySession()`) or pi-subagents child sessions
-      (`PI_SUBAGENT_CHILD=1`, `subagentChildSession()`), `invoke_subagent`, `define_subagent`, and
+      (`isSubagentChild()`), `invoke_subagent`, `define_subagent`, and
       `swarm` are denied for the whole session from before agy starts until the session ends,
       regardless of MCP client connection or reachability (if `subagent` IS reachable in such a
       session, e.g. a child explicitly allowed to nest, those entries switch to plain `<tool>` so
@@ -399,7 +419,7 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
       written again on the next launch. On a later rewrite failure after one good write, the
       existing `deny-tools` file is preserved rather than deleted, one line is logged to stderr, and
       the next update retries. For the `antigravity` delegate tool (`lib/agy-delegate.ts`),
-      pi-subagents child sessions (`PI_SUBAGENT_CHILD=1`) do not register the tool at all (the
+      pi-subagents child sessions (`isSubagentChild()`) do not register the tool at all (the
       `antigravity/*` provider still works), while non-child read-only sessions keep the tool and
       give each run a standalone `nodelegate:` deny file cleaned up in `finally` (including on
       abort or error).

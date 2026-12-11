@@ -5,13 +5,16 @@
 import { assertTempData } from "./temp-home.ts";
 import "./typebox-stub.ts";
 // Keep this test file hermetic even when launched from a read-only or pi-subagents child shell,
-// and restore both variables in the after() hook.
+// and restore the variables in the after() hook. The runner pid is this process's, so a test's
+// PI_SUBAGENT_CHILD=1 makes it a real child (lib/subagent-child.ts).
 const SAVED_SESSION_ENV = {
 	PI_KIT_READONLY: process.env.PI_KIT_READONLY,
 	PI_SUBAGENT_CHILD: process.env.PI_SUBAGENT_CHILD,
+	PI_SUBAGENT_RUNNER_PID: process.env.PI_SUBAGENT_RUNNER_PID,
 };
 delete process.env.PI_KIT_READONLY;
 delete process.env.PI_SUBAGENT_CHILD;
+process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync as fsRenameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -3126,6 +3129,24 @@ test("r1-item1: antigravity delegate tool is omitted in PI_SUBAGENT_CHILD=1 (pro
 		assert.deepEqual(start.deckhandEnv, ["DECKHAND_AGY_ACP"]);
 		assert.equal(start.deckhandFirst, undefined);
 		assert.equal(d.path, null);
+	});
+
+	// 4. A pi a subagent child starts: the child marks inherited, the runner's pid not its own. An
+	// ordinary session (lib/subagent-child.ts): the tool is offered, and neither the tool's agy nor
+	// the provider's gets nodelegate: lines.
+	await runExt({ PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid + 1), PI_KIT_READONLY: undefined }, async ({ tools, provider, ctx, readLog }) => {
+		const tool = tools.get("antigravity");
+		assert.ok(tool, "a spawned pi is offered the antigravity delegate tool");
+		const res = await tool.execute("c4", { task: "read-deny-list" }, undefined, undefined, ctx);
+		const d = JSON.parse(res.content[0].text.replace(/^deny-list:/, ""));
+		const start = readLog().find((m) => m.argv);
+		assert.deepEqual(start.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+		assert.equal(start.deckhandFirst, undefined);
+		assert.equal(d.path, null, "no nodelegate: deny file for the tool's agy");
+		const t = await drive(provider.streamSimple(MODEL, { messages: [user("read-deny-list")] }, { sessionId: "r1-spawned-prov" }));
+		assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
+		const pd = JSON.parse(textOf(t.msg).replace(/^deny-list:/, ""));
+		assert.equal(pd.path, null, "no nodelegate: deny file for the provider's agy");
 	});
 });
 

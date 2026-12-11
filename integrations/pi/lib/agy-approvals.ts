@@ -45,6 +45,7 @@ import { checkCommand as guardrailsCheck, commandVerdict, configPaths, loadRules
 import { agentCredentialChecker, agentCredentialFolder, agentCredentialPath, credentialFolder, credentialFolderBelow, credentialPath } from "./credential-paths.ts";
 import { isBridgeMcpCall } from "./agy-mcp.ts";
 import { deckhandEnv } from "./protocol.ts";
+import { isSubagentChild } from "./subagent-child.ts";
 
 // Read once at module load before any extension can call adoptEnv(), and also consult
 // deckhandEnv() in case adoptEnv() ran earlier in this process.
@@ -100,9 +101,8 @@ export interface Decision {
 }
 
 export const readonlySession = () => process.env.PI_KIT_READONLY === "1";
-export const subagentChildSession = () => process.env.PI_SUBAGENT_CHILD === "1";
 export const noToolsSession = (env?: NodeJS.ProcessEnv) => NO_TOOLS_AT_LOAD || deckhandEnv("DECKHAND_NO_TOOLS") === "1" || env?.DECKHAND_NO_TOOLS === "1";
-export const noDelegationSession = () => readonlySession() || subagentChildSession() || noToolsSession();
+export const noDelegationSession = () => readonlySession() || isSubagentChild() || noToolsSession();
 
 const ELICITATION = new Set(["session/elicitation", "_session/elicitation", "elicitation/create"]);
 export const READ_KINDS = new Set(["read", "search", "think", "fetch"]);

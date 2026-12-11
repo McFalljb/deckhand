@@ -32,7 +32,8 @@ Pass it as `cwd`. Read-only investigations, research, reviews, and simplificatio
 
 ## 3. Write a complete brief
 Fill every section; "none" is a valid answer, a missing section is not. Workers already get their
-standard rules, `bash`/`bash_bg` lifecycle, `contact_supervisor`, and report format from their
+standard rules, `bash_bg`/`bg_wait` lifecycle (long builds in the background, collected before the
+report), `contact_supervisor`, and report format from their
 agent prompt — don't repeat that boilerplate in the brief.
 ```markdown
 # <one-line goal>

@@ -3,8 +3,9 @@ package core
 // The job sheet's form (ui_job_sheet.odin) and the note it writes. The note
 // stays the source of truth: the form is read from a note and written into
 // one, changing only the frontmatter keys it shows, the `# Title` line and
-// the `## Prompt` section. Every other line (unknown keys, comments, `id`,
-// `enabled`, `## Check`, `## Recent runs`) stays as it is.
+// the `## Prompt` and `## Script` sections. Every other line (unknown keys, comments, `id`,
+// script_timeout, script_env, run_agent, `## Recent runs`) stays as it is. A note's
+// `## Check` (the old name of `## Script`) is the form's script too, and keeps its heading.
 //
 // Schedule presets → schedule strings (schedule_parse reads them):
 //   manual → "manual"; hourly → "0 * * * *"; every N hours → "every Nh";
@@ -31,7 +32,7 @@ Job_Form :: struct {
 	disabled:    bool,   // false = enabled: true (default for new jobs); true = enabled: false or no enabled line
 	touches:     string, // comma-separated paths/areas, an item holding a comma in double quotes (touches_split); written as a YAML [a, b] list
 	worktree:    string, // "" | "false" | "true"
-	check:       string, // ## Check fenced code block command ("" = none)
+	check:       string, // the ## Script (or ## Check) section's command ("" = none)
 }
 
 // The frontmatter keys the form writes, in the order new ones are added.
@@ -164,9 +165,9 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 		f.touches = touches_join(list)
 	}
 	f.worktree = vals["worktree"]
-	if chk_sec, has_chk := note_section(body, "check"); has_chk {
-		f.check = note_fenced(chk_sec)
-	}
+	chk_sec, has_chk := note_section(body, "script")
+	if !has_chk do chk_sec, has_chk = note_section(body, "check")
+	if has_chk do f.check = note_fenced(chk_sec)
 	return f, ""
 }
 
@@ -174,12 +175,13 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 job_form_check :: proc(f: Job_Form) -> string {
 	if strings.trim_space(f.name) == "" do return "Name: give the job a name"
 	if strings.contains_any(f.name, "\r\n") do return "Name: one line"
-	if strings.trim_space(f.prompt) == "" do return "Prompt: say what the job should do"
-	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a ## Prompt, ## Check or ## Recent runs heading"
+	// no prompt: the script's changes are the report (docs/ATLAS.md §3.3)
+	if strings.trim_space(f.prompt) == "" && strings.trim_space(f.check) == "" do return "Prompt: say what the job should do"
+	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a ## Prompt, ## Script, ## Check or ## Recent runs heading"
 	if chk := strings.trim_space(f.check); chk != "" {
 		for l in strings.split_lines(chk, context.temp_allocator) {
-			if note_known_heading(l) do return "Check: it cannot hold a ## Prompt, ## Check or ## Recent runs heading"
-			if strings.has_prefix(strings.trim_space(l), "```") do return "Check: do not include ``` fence lines"
+			if note_known_heading(l) do return "Script: it cannot hold a ## Prompt, ## Script, ## Check or ## Recent runs heading"
+			if strings.has_prefix(strings.trim_space(l), "```") do return "Script: do not include ``` fence lines"
 		}
 	}
 	for k in JOB_FORM_KEYS do if strings.contains_any(form_value(f, k), "\r\n") do return fmt.tprintf("%s: one line", k)
@@ -297,16 +299,20 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		append(&final, ..out[end:])
 	}
 
-	// Update or insert/remove ## Check section when f.check is set or a fenced check was cleared.
+	// Update or insert/remove the ## Script section (a ## Check one keeps its heading) when f.check is set or a fenced one was cleared.
 	chk_want := strings.trim_space(f.check)
 	c_start, c_end := -1, len(final)
+	c_head := "## Script"
 	for l, i in final {
 		n := strings.trim_right(l, "\r")
 		if c_start >= 0 && note_known_heading(n) {
 			c_end = i
 			break
 		}
-		if c_start < 0 && strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "check") do c_start = i
+		if c_start < 0 && strings.has_prefix(n, "## ") && (strings.equal_fold(strings.trim_space(n[3:]), "script") || strings.equal_fold(strings.trim_space(n[3:]), "check")) {
+			c_start = i
+			c_head = n
+		}
 	}
 	existing_chk_fenced := ""
 	if c_start >= 0 {
@@ -316,7 +322,7 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		next_final := make([dynamic]string, context.temp_allocator)
 		if chk_want != "" {
 			chk_lines := make([dynamic]string, context.temp_allocator)
-			append(&chk_lines, "## Check", "```sh")
+			append(&chk_lines, c_head, "```sh")
 			for l in strings.split_lines(chk_want, context.temp_allocator) do append(&chk_lines, strings.trim_right(l, "\r"))
 			append(&chk_lines, "```")
 			if c_start >= 0 {
@@ -347,7 +353,7 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 				}
 			}
 		} else if c_start >= 0 && existing_chk_fenced != "" {
-			// User cleared a fenced ## Check section: drop it cleanly
+			// User cleared a fenced ## Script section: drop it cleanly
 			append(&next_final, ..final[:c_start])
 			for len(next_final) > 0 && strings.trim_space(next_final[len(next_final) - 1]) == "" && c_end >= len(final) {
 				pop(&next_final)

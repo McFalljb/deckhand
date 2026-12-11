@@ -78,6 +78,7 @@ api_schema_json :: proc(frame: string) -> string {
 		{"prompt.submitted", event_json(Prompt_Submitted_Event{seq = 1, session_id = 1, tab_id = 2, harness = "codex", title = "fix bug"}, full = true)},
 		{"mod.action", event_json(Mod_Action_Event{seq = 1, mod_id = "m", action_id = "a", payload_len = 4, caller = .UI}, full = true)},
 		{"core.tick", event_json(Core_Tick_Event{seq = 1, ts_unix = 1_790_000_000}, full = true)},
+		{"mod.exec.done", event_json(Mod_Exec_Done_Event{seq = 1, exec_id = 2, mod_id = "m", command = "git fetch", cwd = "/r", code = 1, signal = 15, timed_out = true, cancelled = true, truncated = true, error = "e", duration_ms = 3, stdout = "o", stderr = "x"}, full = true)},
 		{"missed", missed_event_json(2, 5)},
 	}
 	for e, i in events {

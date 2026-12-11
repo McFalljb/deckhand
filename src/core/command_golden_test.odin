@@ -149,6 +149,8 @@ cg_sample :: proc(i, seed: int) -> Command {
 		case Mod_Command:
 			c.cmd_type = seed == 1 ? "mod.sample.ping" : "mod.other.act"
 			c.args = seed == 1 ? `{"k":[1,"two"]}` : `{"secret":"pw"}`
+		case Mod_Exec:
+			c.env = seed == 1 ? `{"K":"v"}` : `{"TOKEN":"pw"}`
 		case App_Input:
 			// one key each: the parser re-marshals each event, and an object's keys have no order
 			ev := make([]string, 2, context.temp_allocator)

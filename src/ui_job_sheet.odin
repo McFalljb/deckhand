@@ -89,7 +89,7 @@ SHEET_FIELD_LABELS := [Sheet_Field]string {
 	.Max_Turns = "Max turns",
 	.Touches   = "Touches",
 	.Worktree  = "Worktree",
-	.Check     = "Check",
+	.Check     = "Script",
 	.Note      = "Note",
 }
 SHEET_FIELD_HINTS := [Sheet_Field]string {
@@ -106,7 +106,7 @@ SHEET_FIELD_HINTS := [Sheet_Field]string {
 	.Max_Turns = "40",
 	.Touches   = "src/, docs/ (comma-separated paths/areas)",
 	.Worktree  = "false",
-	.Check     = "Optional shell pre-check command (## Check)",
+	.Check     = "Optional shell command Deckhand runs before pi (## Script)",
 	.Note      = "",
 }
 
@@ -1119,7 +1119,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	_, em := overlay(id, false, ui_hover == Hit(Hit_Job_Sheet{what = .Advanced}))
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SHEET_ROW_H))}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		icon(u.advanced ? .Chevron_Down : .Chevron_Right, mix(th.text_muted, th.text, em), ICON_SIZE_SM)
-		clay.TextDynamic("Advanced: folder, limits, check…", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
+		clay.TextDynamic("Advanced: folder, limits, script…", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
 	}
 	if u.advanced {
 		if u.path != "" {

@@ -24,6 +24,7 @@ import {
 	withMemoryLock,
 } from "../lib/memory.ts";
 import { piRules } from "./pi-rules.ts";
+import { SUBAGENT_CHILD } from "./subagent-env.ts";
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "deckhand-memory-test-"));
 process.on("exit", () => fs.rmSync(TMP_ROOT, { recursive: true, force: true }));
@@ -42,7 +43,7 @@ function mkVault(): string {
 	return dir;
 }
 
-const ENV_KEYS = ["PI_KIT_NOTES_DIR", "DECKHAND_CONTROL_TOKEN", "DECKHAND_JOB", "DECKHAND_RUN_DIR", "PI_SUBAGENT_CHILD", "PI_KIT_READONLY"] as const;
+const ENV_KEYS = ["PI_KIT_NOTES_DIR", "DECKHAND_CONTROL_TOKEN", "DECKHAND_JOB", "DECKHAND_RUN_DIR", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID", "PI_KIT_READONLY"] as const;
 
 async function withEnv<T>(env: Partial<Record<(typeof ENV_KEYS)[number], string>>, fn: () => T | Promise<T>): Promise<T> {
 	const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -365,7 +366,7 @@ test("memory extension: injects frozen snapshot ONLY for Atlas and jobs; project
 	});
 
 	// 4. Subagent child: inactive
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -1002,7 +1003,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 	// Case 1: Connected to core (enabled: true) -> compact frozen brief <= 1,500 chars, managed instructions
 	// OUTSIDE the data-only fence, loaded memory INSIDE <<<MEMORY_DATA_START>>>...<<<MEMORY_DATA_END>>>,
 	// omits Recent Sessions, zero tools, zero policy nudges
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const sentMessages: any[] = [];
 		const seen: Array<{ command: any; timeoutMs: number }> = [];
 		const pi = piRules();
@@ -1074,7 +1075,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 	});
 
 	// Case 2: Disconnected from core (inherited PI_KIT_NOTES_DIR only, no DECKHAND_* env) -> NO injection (never bypasses core scope/toggle)
-	await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -1083,7 +1084,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 	});
 
 	// Case 3: Core explicitly disabled (enabled: false) with no instructions -> no injection
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -1100,7 +1101,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 	});
 
 	// Case 3b: Core learning disabled (enabled: false) WITH instructions_context -> delivers instructions only, suppresses Loaded memory
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -1126,7 +1127,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 	});
 
 	// Case 4: Core transport error / unreachable -> fail-open to undefined (NO unguarded local fallback)
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -1141,7 +1142,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 	});
 
 	// Case 5: Subagent child respects CAPS_CLAIM when another extension claims memory
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load("/claimer/memory.ts", (p: any) => {
 			p.events.on("deckhand:capabilities?", () => p.events.emit(CAPS_CLAIM, { capability: MEMORY_CAP, owner: "custom-mem", version: "1" }));
@@ -1164,7 +1165,7 @@ test("memory extension: subagent child injects core-gated frozen worker brief (<
 	});
 
 	// Case 6: Truncation across a UTF-16 surrogate pair (emoji 🚀) at the 1,500-char boundary never leaves a lone surrogate
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -1966,7 +1967,7 @@ test("memory extension: injects into event.systemPromptOptions.sections.deckhand
 	});
 
 	// 2. Subagent child worker: also writes sections.deckhand_memory without returning replacement systemPrompt.
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -2189,7 +2190,7 @@ test("memory extension: subagent child with customized deckhand.<role> profile s
 	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
 
 	// Case 1: Customized deckhand.worker detected via event.systemPrompt -> skips instructions_context, keeps fenced Loaded Memory
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -2218,7 +2219,7 @@ test("memory extension: subagent child with customized deckhand.<role> profile s
 	});
 
 	// Case 2: Customized deckhand.reviewer detected via event.systemPromptOptions.customPrompt -> skips instructions_context, keeps fenced Loaded Memory
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -2252,7 +2253,7 @@ test("memory extension: subagent child with customized deckhand.<role> profile s
 	});
 
 	// Case 3: Customized deckhand.worker with data.enabled === false -> injects nothing at all
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -2281,7 +2282,7 @@ test("memory extension: subagent child with customized deckhand.<role> profile s
 	// Case 4: Unmodified deckhand.researcher (launched with default prompt) keeps injecting instructions_context + Loaded Memory
 	// EVEN IF researcher.md is written to disk mid-turn after launch (decides from launched prompt, zero parent/child TOCTOU).
 	fs.writeFileSync(path.join(agentsDir, "researcher.md"), "Mid-turn custom researcher written after launch.");
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -2311,7 +2312,7 @@ test("memory extension: subagent child with customized deckhand.<role> profile s
 
 	// Case 5: Customized deckhand.worker still skips instructions_context even if worker.md was deleted mid-turn after launch
 	fs.rmSync(path.join(agentsDir, "worker.md"), { force: true });
-	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.start();
@@ -2386,7 +2387,7 @@ test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviv
 			assert.doesNotMatch(content, /Parent-only rule/, "skipInstructions applied to detached worker brief");
 
 			// 2. Detached async child (PI_SUBAGENT_CHILD=1, NO core connection) reads DECKHAND_WORKER_BRIEF_FILE!
-			await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+			await withEnv({ PI_KIT_NOTES_DIR: root, ...SUBAGENT_CHILD }, async () => {
 				const childPi = piRules();
 				await childPi.load(extPath, await loadMemory());
 				await childPi.start();
@@ -2396,10 +2397,24 @@ test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviv
 				assert.match(res.systemPrompt, /<<<MEMORY_DATA_START>>>/);
 			});
 
+			// 2b. A pi that child's bash starts inherits PI_SUBAGENT_CHILD=1, the runner's pid and the
+			// brief's path, but is no child: an ordinary session that neither reads nor removes the brief.
+			await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid + 1) }, async () => {
+				const spawnedPi = piRules();
+				await spawnedPi.load(extPath, await loadMemory());
+				await spawnedPi.start();
+				assert.ok(spawnedPi.tools().some((t) => t.name === "memory_search"), "a spawned pi gets the memory tools");
+				const [res] = await spawnedPi.fire("before_agent_start", { systemPrompt: "SPAWNED_PI" });
+				assert.doesNotMatch(res?.systemPrompt ?? "", /Prefers Odin/, "a spawned pi never reads the inherited brief");
+				await spawnedPi.fire("session_shutdown", {});
+				assert.equal(process.env.DECKHAND_WORKER_BRIEF_FILE, briefFilePath);
+				assert.equal(fs.existsSync(briefFilePath!), true, "a spawned pi leaves the inherited brief in place");
+			});
+
 			// 3. Parent session_shutdown keeps the brief file intact so detached async children outliving /new still read it!
 			await pi.fire("session_shutdown", {});
 			assert.equal(fs.existsSync(briefFilePath), true, "session_shutdown preserves brief file for detached async children");
-			await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+			await withEnv({ PI_KIT_NOTES_DIR: root, ...SUBAGENT_CHILD }, async () => {
 				const lateChild = piRules();
 				await lateChild.load(extPath, await loadMemory());
 				await lateChild.start();
@@ -2469,7 +2484,7 @@ test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviv
 		const symFile = path.join(TMP_ROOT, "brief-symlink.md");
 		fs.symlinkSync(targetFile, symFile);
 		process.env.DECKHAND_WORKER_BRIEF_FILE = symFile;
-		await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+		await withEnv({ PI_KIT_NOTES_DIR: root, ...SUBAGENT_CHILD }, async () => {
 			const childPi = piRules();
 			await childPi.load(extPath, await loadMemory());
 			await childPi.start();
@@ -2480,7 +2495,7 @@ test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviv
 		const bigFile = path.join(TMP_ROOT, "big-brief.md");
 		fs.writeFileSync(bigFile, "x".repeat(5000));
 		process.env.DECKHAND_WORKER_BRIEF_FILE = bigFile;
-		await withEnv({ PI_KIT_NOTES_DIR: root, PI_SUBAGENT_CHILD: "1" }, async () => {
+		await withEnv({ PI_KIT_NOTES_DIR: root, ...SUBAGENT_CHILD }, async () => {
 			const childPi = piRules();
 			await childPi.load(extPath, await loadMemory());
 			await childPi.start();

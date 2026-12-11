@@ -11,9 +11,7 @@ package main
 //     (Subagent_Profile_Set); Clone… copies it, Delete… archives a custom profile
 //     (subagent_profile_archive), Restore brings it back, Delete permanently… purges it.
 
-import "base:runtime"
 import "core:fmt"
-import "core:hash"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
@@ -533,9 +531,9 @@ sp_sub_archive_done :: proc(kind: Atlas_Op_Kind, _: core.Result, _, slug, _: str
 // ---- the header's quick controls: model and thinking ----
 
 // Patches one front-matter key of the selected profile (its file's hash as of the list, so a
-// newer hand edit is not overwritten): model ("" / "inherit": the parent's) or thinking. Not on a
-// file with an error (the rewrite would drop what the parser can't read: an invalid mode, and a
-// read-only reviewer turned writer): "Fix … first", with Open in editor; the core refuses it too.
+// newer hand edit is not overwritten): model ("" / "inherit": the parent's) or thinking. The core
+// refuses a file with an error (the rewrite would drop what the parser can't read: an invalid mode,
+// and a read-only reviewer turned writer): "Fix … first", with Open in editor (sp_sub_patch_fail).
 sp_sub_patch_selected :: proc(model: Maybe(string), thinking: Maybe(string)) -> bool {
 	profs := atlas_page.subagent_profiles.profiles
 	for p in profs {
@@ -543,10 +541,6 @@ sp_sub_patch_selected :: proc(model: Maybe(string), thinking: Maybe(string)) -> 
 		if sp_sub.sel_is_native || sp_sub.sel_is_archived || pk != sp_sub.sel_key do continue
 		if atlas_subprof_mutating(pk) {
 			toast_show("This profile is still being saved", err = true)
-			return false
-		}
-		if p.exists do for iss in sp_sub_lint(p.text) do if iss.severity == "error" {
-			sp_sub_fix_first(fmt.tprintf("Fix %s first: %s", sp_sub_file_name(p), iss.message), p.path)
 			return false
 		}
 		cmd := core.Subagent_Profile_Set{
@@ -557,31 +551,19 @@ sp_sub_patch_selected :: proc(model: Maybe(string), thinking: Maybe(string)) -> 
 			model         = model,
 			thinking      = thinking,
 		}
-		m, has_m := model.?
-		return atlas_op_start(.Subprof_Patch, cmd, key = pk, arg1 = p.slug != "" ? p.slug : p.role, arg2 = m, bval = has_m)
+		return atlas_op_start(.Subprof_Patch, cmd, key = pk, arg1 = p.slug != "" ? p.slug : p.role)
 	}
 	return false
 }
 
-// "Saved subagent x", and a model pi's list doesn't have (a custom one typed in Model ▾) warned
-// about as the file's lint would (core.subagent_model_warning): saved all the same.
 sp_sub_patch_done :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool {
-	_ = kind; _ = r; _ = uval
+	_ = kind; _ = r; _ = key; _ = arg2; _ = uval; _ = bval
 	if arg1 == "" do return false
-	if bval do for p in atlas_page.subagent_profiles.profiles do if atlas_subprof_key(p, context.temp_allocator) == key {
-		fm, _, _ := core.subagent_parse_md(p.text != "" ? p.text : p.default_text)
-		fm.model = arg2
-		if w := core.subagent_model_warning(fm); w != "" {
-			toast_show(fmt.tprintf("Saved subagent %s. Warning: %s", arg1, w))
-			return true
-		}
-		break
-	}
 	toast_show(fmt.tprintf("Saved subagent %s", arg1))
 	return true
 }
 
-// A refused patch: "Fix x.md first: …" (sp_sub_patch_selected, or the core's), the file a click away.
+// A patch the core refused on a file with an error: "Fix x.md first: …", the file a click away.
 sp_sub_patch_fail :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool {
 	_ = kind; _ = arg1; _ = arg2; _ = uval; _ = bval
 	if r.ok || !strings.has_prefix(r.error, "Fix ") do return false
@@ -613,48 +595,6 @@ sp_sub_file_for_key :: proc(key: string) -> string {
 	for p in atlas_page.subagent_profiles.profiles do if atlas_subprof_key(p, context.temp_allocator) == key do return sp_sub_file_name(p)
 	for p in atlas_page.subagent_profiles.archived do if atlas_subprof_key(p, context.temp_allocator) == key do return sp_sub_file_name(p)
 	return ""
-}
-
-// A profile file's problems (core.subagent_lint_raw_frontmatter), kept per text until pi's model
-// list changes (core.pi_models_gen): each row's badge is read at every layout, and the model's
-// check walks pi's whole list.
-@(private = "file")
-sp_sub_lint_cache: struct {
-	gen:   u64,
-	keyed: map[u64][]core.Subagent_Fm_Lint_Issue, // heap: the text's FNV-1a -> its issues
-}
-
-sp_sub_lint :: proc(text: string) -> []core.Subagent_Fm_Lint_Issue {
-	c := &sp_sub_lint_cache
-	heap := runtime.heap_allocator()
-	if g := core.pi_models_gen(); g != c.gen || len(c.keyed) >= 256 {
-		sp_sub_lint_cache_clear()
-		c.gen = g
-	}
-	h := hash.fnv64a(transmute([]u8)text)
-	if got, ok := c.keyed[h]; ok do return got
-	issues := core.subagent_lint_raw_frontmatter(text, context.temp_allocator)
-	kept := make([]core.Subagent_Fm_Lint_Issue, len(issues), heap)
-	for iss, i in issues {
-		kept[i] = {code = strings.clone(iss.code, heap), severity = strings.clone(iss.severity, heap), message = strings.clone(iss.message, heap), pi_effect = strings.clone(iss.pi_effect, heap)}
-	}
-	if c.keyed == nil do c.keyed = make(map[u64][]core.Subagent_Fm_Lint_Issue, heap)
-	c.keyed[h] = kept
-	return kept
-}
-
-sp_sub_lint_cache_clear :: proc() {
-	heap := runtime.heap_allocator()
-	for _, issues in sp_sub_lint_cache.keyed {
-		for iss in issues {
-			delete(iss.code, heap)
-			delete(iss.severity, heap)
-			delete(iss.message, heap)
-			delete(iss.pi_effect, heap)
-		}
-		delete(issues, heap)
-	}
-	clear(&sp_sub_lint_cache.keyed)
 }
 
 @(private = "file")

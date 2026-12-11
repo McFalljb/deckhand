@@ -317,7 +317,7 @@ Spage :: struct {
 	},
 	detached_edits: [dynamic]Sp_Detached_Edit, // in-flight edits detached on navigation/close so replies are never silently dropped
 	open_op: Client_Async, // in-flight Show_No_Session on separate core
-	file_open: Sp_File_Open, // a file opened from the page, its commands in flight (settings_open_file)
+	file_open: Sp_File_Open, // a file opened from the page, its open in flight (settings_open_file)
 	// a card shown on purpose (settings_page_open_card): scrolled into view, its border lit a while
 	card:      string, // its title ("" = none; a literal)
 	card_at:   time.Tick, // when it was asked for
@@ -1035,109 +1035,65 @@ sp_run :: proc(k: int) {
 
 // ---- a file opened from the page, behind it ----
 
-// settings_open_file's steps: Atlas's session started (there was none to open it in), then the
-// open; each finishes when its reply comes (settings_page_tick), a separate core's late or not.
+// settings_open_file's open, in flight until its reply (settings_page_tick), a separate core's late or not.
 Sp_File_Open :: struct {
-	op:     Client_Async,
-	stage:  enum u8 {None, Home, Open},
-	path:   string, // heap
-	line:   int,
-	sid:    u64, // the session it opens in (.Open)
-	home:   bool, // Atlas's
-	create: bool, // a missing row's Create: made once there is a session to open it in
+	op:      Client_Async,
+	path:    string, // heap
+	created: bool, // a missing row's Create made it first
 }
 
 // Every Open in editor and Open file of Settings and Atlas, and a file row, while the page shows:
 // the file opens in an editor tab behind the page (open_file background), so the page keeps its
-// section, selection and scroll; a toast names the file and the session, with Show to go there (a
-// new one replaces it). The session: the one the page was opened over (settings_page_session),
-// else Atlas's, started quietly when there is none yet (Start_Home moves no focus). The toast
-// waits for the open's reply; create: a missing row's file is made first, once a session is there.
+// section, selection and scroll; once the open's reply has the tab, a toast names the file and
+// the session, with Show to go there (a new one replaces it). The session: the one the page was
+// opened over (settings_page_session); with none, the core opens it in Atlas's, started quietly
+// for it. An absolute path only (or ~/…): a relative one would be read from the session's folder.
+// create: a missing row's file is made first.
 settings_open_file :: proc(path: string, line := 0, create := false) {
 	if path == "" do return
+	if !strings.has_prefix(path, "/") && !strings.has_prefix(path, "~/") {
+		toast_show(fmt.tprintf("Could not open %s: not a full path", path), true)
+		return
+	}
 	sp_file_open_clear() // one at a time: a newer click wins
+	if create && !core.settings_create(path, open = false) do return // why: over the tree (sf_error)
 	fo := &spage.file_open
-	fo.path, fo.line, fo.create = strings.clone(path, runtime.heap_allocator()), line, create
-	if s := settings_page_session(); s != 0 {
-		sp_file_open_send(s, false)
-		return
-	}
-	if state.home != 0 {
-		sp_file_open_send(state.home, true)
-		return
-	}
-	fo.stage = .Home
-	r, ready, err := client_async_start(&fo.op, core.Start_Home{})
+	fo.path, fo.created = strings.clone(path, runtime.heap_allocator()), create
+	r, ready, err := client_async_start(&fo.op, core.Open_File{path = path, session = settings_page_session(), line = line, background = true})
 	if err != "" {
-		toast_show(err, true)
-		sp_file_open_clear()
+		sp_file_open_reply({error = err})
 		return
 	}
 	if ready do sp_file_open_reply(r)
 }
 
-@(private = "file")
-sp_file_open_send :: proc(sid: u64, home: bool) {
-	fo := &spage.file_open
-	fo.sid, fo.home, fo.stage = sid, home, .Open
-	if fo.create && !core.settings_create(fo.path, open = false) { // why: over the tree (sf_error)
-		sp_file_open_clear()
-		return
-	}
-	r, ready, err := client_async_start(&fo.op, core.Open_File{path = fo.path, session = sid, line = fo.line, background = true})
-	if err != "" {
-		toast_show(err, true)
-		sp_file_open_clear()
-		return
-	}
-	if ready do sp_file_open_reply(r)
-}
-
-// A step's reply: Atlas's session is there (then the open goes), or the file opened (its toast).
+// The open's reply: its toast, with Show; a failure says why (a file Create made: that it is there).
 @(private = "file")
 sp_file_open_reply :: proc(r: core.Result) {
 	fo := &spage.file_open
-	switch fo.stage {
-	case .None:
-	case .Home:
-		if !r.ok || r.created_id == 0 {
-			toast_show(r.error != "" ? r.error : fmt.tprintf("Could not start %s to open the file in", core.agent_name()), true)
-			sp_file_open_clear()
-			return
-		}
-		if !settings_page_shown() { // the page was left meanwhile: nothing opens later by surprise
-			sp_file_open_clear()
-			return
-		}
-		sp_file_open_send(r.created_id, true)
-	case .Open:
-		path := strings.clone(fo.path, context.temp_allocator)
-		sid, home := fo.sid, fo.home
-		sp_file_open_clear()
-		if !r.ok {
-			toast_show(r.error != "" ? r.error : fmt.tprintf("Could not open %s", filepath.base(path)), true)
-			return
-		}
-		sp_opened_toast(path, r.created_id, sid, home)
+	path := strings.clone(fo.path, context.temp_allocator)
+	created := fo.created
+	sp_file_open_clear(abandon = false)
+	switch {
+	case r.ok:
+		sp_opened_toast(path, r.created_id)
+	case created:
+		toast_show(fmt.tprintf("Created %s, but could not open it: %s", filepath.base(path), r.error != "" ? r.error : "no session to open it in"), true)
+	case r.error == core.ATLAS_NEEDS_PI: // the core said so in a toast already (home_start)
+	case:
+		toast_show(r.error != "" ? r.error : fmt.tprintf("Could not open %s", filepath.base(path)), true)
 	}
 }
 
 @(private = "file")
 sp_file_open_tick :: proc(timeout: time.Duration) -> bool {
-	fo := &spage.file_open
-	if fo.stage == .None do return false
-	status, r := client_async_poll(&fo.op, timeout)
+	if spage.file_open.path == "" do return false
+	status, r := client_async_poll(&spage.file_open.op, timeout)
 	#partial switch status {
-	case .Done:
-		sp_file_open_reply(r)
-	case .Lost:
-		toast_show(LOST_NOTE, true)
-		sp_file_open_clear()
-	case .Timed_Out:
-		toast_show("Timed out waiting for Deckhand's background core", true)
-		sp_file_open_clear()
-	case:
-		return false
+	case .Done:      sp_file_open_reply(r)
+	case .Lost:      sp_file_open_reply({error = LOST_NOTE})
+	case .Timed_Out: sp_file_open_reply({error = "Timed out waiting for Deckhand's background core"})
+	case:            return false
 	}
 	return true
 }
@@ -1150,12 +1106,10 @@ sp_file_open_clear :: proc(abandon := true) {
 }
 
 // "Opened SKILL.md in Atlas", Show: the tab (its session made current, which ends the page).
-// home: Atlas's session (a separate core's replica may not have it yet).
 @(private = "file")
-sp_opened_toast :: proc(path: string, tab, sid: u64, home: bool) {
-	in_s := find_session(sid)
-	if ts, t, _ := find_tab(tab); t != nil do in_s = ts // a Files session's, for a file outside the session's project
-	name := home ? core.agent_name() : "its session"
+sp_opened_toast :: proc(path: string, tab: u64) {
+	in_s, _, _ := find_tab(tab) // the session it opened in: the page's, Atlas's, or a Files session
+	name := "its session"
 	if in_s != nil do name = in_s.home ? core.agent_name() : core.open_session_title(in_s)
 	text := fmt.tprintf("Opened %s in %s", filepath.base(path), name)
 	if tab == 0 {

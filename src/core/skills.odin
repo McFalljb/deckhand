@@ -179,6 +179,14 @@ skills_store_dir :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/skills", trimmed, allocator = allocator)
 }
 
+// A Deckhand skill's SKILL.md, absolute (skill_write's reply has it relative: skills/<name>/SKILL.md).
+// "": no notes folder.
+skill_file_path :: proc(name: string, allocator := context.temp_allocator) -> string {
+	dir := skills_store_dir(context.temp_allocator)
+	if dir == "" do return ""
+	return fmt.aprintf("%s/%s/SKILL.md", dir, name, allocator = allocator)
+}
+
 @(private = "package")
 skills_data_base_dir :: proc(allocator := context.temp_allocator) -> string {
 	if home_root != "" do return strings.trim_right(home_root, "/")
@@ -1043,7 +1051,7 @@ skills_snapshot_invalidate_locked :: proc() {
 	skills_snapshot.last_check = {}
 }
 
-@(private = "package")
+// The next read scans the skills folder again (the window's Settings, after a reload: skills_problems).
 skills_snapshot_invalidate :: proc() {
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)

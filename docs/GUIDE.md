@@ -3041,17 +3041,10 @@ Copilot. Changes here are yours, at this Mac only.
   writer).
 - **An error in the file** (front matter that can't be read; a `mode`, `thinking` or harness
   Deckhand doesn't know) keeps it out of Claude Code, Codex, Copilot and agy until it's fixed (a
-  built-in role gets Deckhand's own there meanwhile). pi reads the file itself and skips what it
-  can't read: a stray line, a bad `mode` or `thinking` (its default instead), an unknown harness
-  name. The save says so in a toast ("*slug*.md: invalid mode "read_only" … Not exported to
-  Claude, Codex, Copilot or agy until it's fixed; pi reads the file itself and ignores it …"), its
-  row shows **Error**, the detail each problem, and **Harness preview** "# Not exported: …".
-- **A warning** is a `model` pi's model list doesn't have, nor any of its `fallbackModels` (matched
-  as pi matches them: any case, a bare id or a short name such as `sonnet`). The names a harness
-  the profile is for takes itself aren't flagged: Claude's `sonnet`, `opus` and `haiku`, agy's
-  `default`, `flash`, `pro` and `flash_lite`, a `codex/…` id. Until pi's list has loaded, nothing
-  is. The file is exported all the same: the save's toast, the row and the detail say
-  **Warning**, and so does Model ▾ when you type such a model.
+  built-in role gets Deckhand's own there meanwhile); pi reads the file itself and ignores what it
+  can't read. The save says so in a toast ("*slug*.md: invalid mode "read_only" … Not exported to
+  Claude, Codex, Copilot or agy until it's fixed …"), its row shows **Error**, the detail each
+  problem, and **Harness preview** "# Not exported: …". Deckhand doesn't check `model` names.
 - **Summary** shows the facts; a label names its front-matter key where the two differ
   (**Fallback models (fallbackModels)**, **Excluded tools (excludeTools)**). **Profile file** shows
   the whole `.md` in a box of its own, and **Harness preview** what each harness gets.
@@ -3065,8 +3058,9 @@ Copilot. Changes here are yours, at this Mac only.
   the one you're in) and **Adopt all…** open in the detail. Every **Open in editor** and **Open
   file** in Settings, in Atlas while Settings shows, and the palette's **Edit … settings** entries
   while Settings shows, opens behind the page the same way. The toast comes once the file has
-  opened; while Atlas's session is starting for it nothing is said, and if you leave Settings
-  before it is up, nothing opens later.
+  opened. A missing file's **Create** makes it first; if it then can't be opened (no session, and
+  Atlas can't start), the toast says it was created and why it didn't open, and the row offers
+  **Open**.
 
 Esc cancels a confirmation, then closes Clone, New or Adopt all.
 

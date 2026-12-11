@@ -553,3 +553,30 @@ settings_nav_clipped_row_tip :: proc(t: ^testing.T) {
 sp_note_of :: proc(sec: core.Setting_Section) -> string {
 	return sec == .Jobs && state.settings.jobs_paused ? "Paused" : ""
 }
+
+// A missing row's Create with no session to open it in and Atlas unable to start (pi missing:
+// the core's fallback for open_file background refuses): the file is made all the same, and the
+// toast says so, with why it didn't open; the row then offers Open.
+@(test)
+settings_page_create_says_made_when_it_cannot_open :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sp_test_setup()
+	defer sp_test_setup()
+	home := os.get_env("HOME", context.temp_allocator)
+	os.make_directory_all(fmt.tprintf("%s/.claude", home))
+	path := fmt.tprintf("%s/.claude/CLAUDE.md", home)
+	settings_page_open()
+	core.inbox_drain()
+	// no session under the page, no Atlas, no pi
+	for &s in state.open_sessions do s.missing = true
+	state.shown_before, state.home = 0, 0
+	core.harness_installed_probe[.Pi] = proc() -> bool {return false}
+	defer core.harness_installed_probe[.Pi] = stand_in_installed
+	testing.expect(t, settings_page_shown() && settings_page_session() == 0, "the page over no session")
+	toast_clear()
+	settings_open_file(path, create = true)
+	core.inbox_drain()
+	testing.expect(t, os.exists(path), "made")
+	testing.expect(t, toast.err && strings.has_prefix(toast.text, "Created CLAUDE.md, but could not open it: Atlas needs pi"), toast.text)
+	testing.expect_value(t, state.home, 0)
+}

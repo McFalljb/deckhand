@@ -357,13 +357,10 @@ sp_skill_new_apply :: proc(r: core.Result, name: string) {
 	if name != "" do sp_sections_set_str(&sp_skill.pending_name, name) // picked once listed (sp_skill_ensure_selection)
 	sp_clear_active_field()
 	atlas_res_invalidate({.Skills}, refresh = true)
-	// its SKILL.md opened now, from the reply's path (settings_open_file: its toast says so); never
-	// later, once the list has it (the page may be gone by then)
-	made: struct {
-		path: string `json:"path"`,
-	}
-	if ok, _ := core.atlas_wire_decode(r.data, &made, context.temp_allocator); ok && made.path != "" && settings_page_shown() {
-		settings_open_file(made.path)
+	// its SKILL.md opened now (settings_open_file: its toast says so), never later once the list has
+	// it (the page may be gone by then); the reply's path is relative to the notes folder
+	if path := core.skill_file_path(name); path != "" && settings_page_shown() {
+		settings_open_file(path)
 	} else {
 		toast_show(fmt.tprintf("Created skill %s", name))
 	}

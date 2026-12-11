@@ -119,13 +119,7 @@ sp_sub_list :: proc(md: Sp_Md) {
 			case .Profile:
 				p := sp.profiles[it.idx]
 				append(&badges, sp_sub_scope_badge(p))
-				errs, warns := 0, 0
-				for iss in sp_sub_lint(p.text != "" ? p.text : p.default_text) {
-					if iss.severity == "error" do errs += 1
-					else do warns += 1
-				}
-				if errs > 0 do append(&badges, Sp_Md_Badge{"Error", th.error})
-				else if warns > 0 do append(&badges, Sp_Md_Badge{"Warning", th.waiting})
+				if len(core.subagent_lint_raw_frontmatter(p.text != "" ? p.text : p.default_text, context.temp_allocator)) > 0 do append(&badges, Sp_Md_Badge{"Error", th.error})
 				else if len(p.shadowed_by) > 0 do append(&badges, Sp_Md_Badge{"Shadowed", th.waiting})
 				sp_sub_row(clay.ID("sp_sub_prow", u32(it.idx)), {kind = .Sub_Select_Profile, idx = it.idx}, on, p.slug, badges[:], sp_sub_mode_model(p), p.description, row_w)
 			case .Archived:
@@ -398,21 +392,16 @@ sp_sub_adopt_all_detail :: proc(md: Sp_Md) {
 @(private = "file")
 sp_sub_lint_and_shadows :: proc(p: core.Atlas_Wire_Subagent_Profile, raw_md: string, inner: f32) {
 	th := theme()
-	issues := sp_sub_lint(raw_md)
+	issues := core.subagent_lint_raw_frontmatter(raw_md, context.temp_allocator)
 	if len(issues) > 0 {
-		first_err := -1
-		for iss, i in issues do if iss.severity == "error" && first_err < 0 do first_err = i
-		col := first_err >= 0 ? th.error : th.waiting
 		w := max(px(80), inner - px(2 * SP_2))
-		if clay.UI()(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(col, 0.10), border_col = with_alpha(col, 0.6))) {
-			clay.TextDynamic(fmt.tprintf(len(issues) == 1 ? "%d problem in the frontmatter" : "%d problems in the frontmatter", len(issues)), txt_single(col, WEIGHT_BOLD))
-			if first_err >= 0 {
-				gl, _ := wrap_clip(fmt.tprintf("%s (Open in editor).", core.subagent_lint_gate_text(issues[first_err])), w, 4, FONT_UI_SMALL)
-				clay.TextDynamic(gl, txt_wrap(th.error, FONT_UI_SMALL))
-			}
+		if clay.UI()(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(th.error, 0.10), border_col = with_alpha(th.error, 0.6))) {
+			clay.TextDynamic(fmt.tprintf(len(issues) == 1 ? "%d problem in the frontmatter" : "%d problems in the frontmatter", len(issues)), txt_single(th.error, WEIGHT_BOLD))
+			gl, _ := wrap_clip(core.SUBAGENT_LINT_GATE_TEXT + " (Open in editor).", w, 4, FONT_UI_SMALL)
+			clay.TextDynamic(gl, txt_wrap(th.error, FONT_UI_SMALL))
 			for iss in issues {
-				il, _ := wrap_clip(fmt.tprintf("%s: %s", iss.severity == "error" ? "Error" : "Warning", iss.message), w, 3, FONT_UI_SMALL)
-				clay.TextDynamic(il, txt_wrap(iss.severity == "error" ? th.error : th.waiting, FONT_UI_SMALL))
+				il, _ := wrap_clip(fmt.tprintf("Error: %s", iss.message), w, 3, FONT_UI_SMALL)
+				clay.TextDynamic(il, txt_wrap(th.error, FONT_UI_SMALL))
 			}
 		}
 	}

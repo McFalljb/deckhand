@@ -191,12 +191,12 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 		client_io(50)
 		testing.expect(t, settings_page_tick())
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
-		// With no session under Settings, settings_open_file starts Atlas Home quietly for it now
-		// (not earlier); nothing is said while its reply is outstanding (no false "Could not
-		// start": settings_open_file_waits_for_home_and_open_replies)
-		testing.expect(t, ua_read_cmd_id(&sock_core, `"start_home"`) != "", "start_home sent")
+		// now (not earlier) the open, behind the page; with no session under Settings the core
+		// opens it in Atlas's; nothing is said while its reply is outstanding
+		// (settings_open_file_waits_for_the_open_reply)
+		testing.expect(t, ua_read_cmd_id(&sock_core, `"open_file"`) != "", "open_file sent")
 		testing.expect_value(t, toast.text, "")
-		testing.expect(t, spage.file_open.stage == .Home, "waiting for Atlas's session")
+		testing.expect(t, spage.file_open.path != "", "waiting for the open's reply")
 	}
 
 	// 4. Timeout abandons request cleanly and surfaces error (0 leaks).
@@ -729,13 +729,14 @@ settings_page_open_race_and_failure_preserves_overlays :: proc(t: ^testing.T) {
 	client.sock = nil
 }
 
-// Open in editor from Settings with no session to open it in, on a separate core (no reply
-// within ui_run's 250 ms is the usual case: Start_Home starts pi): Atlas's session is started and
-// the file opened only as each reply comes, never shown as failed or opened before; the toast
-// names the file and Atlas, with Show, once the open's reply has the tab. An open that fails
-// says so; the page left before Atlas's session came up: nothing opens later.
+// Open in editor from Settings with no session under it, on a separate core: one open_file,
+// background, naming no session (the core opens it in Atlas's, started for it); nothing is said
+// until its reply, however slow (no false "Could not start", no "Opened" before the open); the
+// toast names the file with Show once the reply has the tab. A refusal says why; Atlas's pi
+// missing is the core's own toast, not a second one; a lost core says so. The page left before
+// the reply: the file opened behind whatever shows, and the toast says so (nothing is sent later).
 @(test)
-settings_open_file_waits_for_home_and_open_replies :: proc(t: ^testing.T) {
+settings_open_file_waits_for_the_open_reply :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fds: [2]posix.FD
 	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
@@ -788,63 +789,79 @@ settings_open_file_waits_for_home_and_open_replies :: proc(t: ^testing.T) {
 	defer cw.sock_destroy(&sock_core)
 	client.sock = &sock_win
 	testing.expect(t, settings_page_shown(), "the page, no session under it")
+	PATH :: "/tmp/notes/skills/alpha/SKILL.md"
+	open_id :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport) -> string {
+		for _ in 0 ..< 16 {
+			cw.sock_wait(sock_core, 50)
+			f, err := cw.sock_recv(sock_core, context.temp_allocator)
+			if err != .None do break
+			text := string(f.payload)
+			testing.expectf(t, !strings.contains(text, `"start_home"`), "no start_home from the window: %s", text)
+			if !strings.contains(text, `"open_file"`) do continue
+			testing.expectf(t, strings.contains(text, `"background":true`) && !strings.contains(text, `"session":`), "background, no session named: %s", text)
+			if idx := strings.index(text, `"id":"`); idx >= 0 {
+				rest := text[idx + 6:]
+				if end := strings.index_byte(rest, '"'); end > 0 do return strings.clone(rest[:end], context.temp_allocator)
+			}
+		}
+		return ""
+	}
+	reply :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, id, result: string) {
+		ua_send_reply(t, sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":%s}}`, id, result))
+		client_io(50)
+		testing.expect(t, settings_page_tick(), "the reply taken")
+	}
 
-	// 1. Atlas's session starts; nothing said until its reply, which is slow
+	// 1. one open_file; its reply slow: nothing said meanwhile; then the toast, with Show
 	t0 := time.tick_now()
-	settings_open_file("/tmp/notes/skills/alpha/SKILL.md")
+	settings_open_file(PATH)
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "does not block")
-	hid := ua_read_cmd_id(&sock_core, `"start_home"`)
-	if !testing.expect(t, hid != "", "start_home sent") do return
+	oid := open_id(t, &sock_core)
+	if !testing.expect(t, oid != "", "open_file sent") do return
 	time.sleep(CLIENT_WAIT + 50 * time.Millisecond) // past ui_run's wait: once a false "Could not start"
 	testing.expect(t, !settings_page_tick(), "still waiting")
 	testing.expect_value(t, toast.text, "")
-	ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":7}}}}`, hid))
-	client_io(50)
-	testing.expect(t, settings_page_tick(), "Atlas's reply")
-	testing.expect_value(t, toast.text, "") // not "Opened" before the open
-	// 2. the open, in Atlas's session (7), behind the page; its reply: the toast, with Show
-	oid := ua_read_cmd_id(&sock_core, `"open_file"`)
-	if !testing.expect(t, oid != "", "open_file sent after Atlas's reply") do return
-	testing.expect_value(t, spage.file_open.sid, u64(7))
-	ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":9}}}}`, oid))
-	client_io(50)
-	testing.expect(t, settings_page_tick(), "the open's reply")
-	testing.expect_value(t, toast.text, fmt.tprintf("Opened SKILL.md in %s", core.agent_name()))
+	reply(t, &sock_core, oid, `{"ok":true,"created_id":9}`)
+	testing.expect(t, strings.has_prefix(toast.text, "Opened SKILL.md in "), toast.text)
 	testing.expect_value(t, toast.action, "Show")
 	testing.expect_value(t, toast.arg, u64(9))
-	testing.expect(t, spage.file_open.stage == .None, "done")
+	testing.expect_value(t, spage.file_open.path, "")
 
-	// 3. the open refused: said, no "Opened"
+	// 2. refused: said, no "Opened"
 	toast_clear()
-	settings_open_file("/tmp/notes/skills/alpha/SKILL.md")
-	hid = ua_read_cmd_id(&sock_core, `"start_home"`)
-	ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":7}}}}`, hid))
-	client_io(50)
-	_ = settings_page_tick()
-	oid = ua_read_cmd_id(&sock_core, `"open_file"`)
-	ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"no such file"}}}}`, oid))
-	client_io(50)
-	_ = settings_page_tick()
+	settings_open_file(PATH)
+	reply(t, &sock_core, open_id(t, &sock_core), `{"ok":false,"error":"no such file"}`)
 	testing.expect(t, toast.err && toast.text == "no such file", toast.text)
 
-	// 4. Atlas's session would not start: said once, with core's reason
+	// 3. Atlas's pi missing: the core's own toast (home_start), none from here on top
 	toast_clear()
-	settings_open_file("/tmp/notes/skills/alpha/SKILL.md")
-	hid = ua_read_cmd_id(&sock_core, `"start_home"`)
-	ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"could not start the agent's pi","created_id":7}}}}`, hid))
-	client_io(50)
-	_ = settings_page_tick()
-	testing.expect(t, toast.err && toast.text == "could not start the agent's pi", toast.text)
-	testing.expect(t, !ua_has_cmd(&sock_core, `"open_file"`), "no open")
-
-	// 5. the page left before Atlas's session came up: nothing opens later by surprise
-	toast_clear()
-	settings_open_file("/tmp/notes/skills/alpha/SKILL.md")
-	hid = ua_read_cmd_id(&sock_core, `"start_home"`)
-	spage.on = false
-	ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":7}}}}`, hid))
-	client_io(50)
-	_ = settings_page_tick()
-	testing.expect(t, !ua_has_cmd(&sock_core, `"open_file"`), "no open after the page went")
+	settings_open_file(PATH)
+	reply(t, &sock_core, open_id(t, &sock_core), fmt.tprintf(`{{"ok":false,"error":%q}}`, core.ATLAS_NEEDS_PI))
 	testing.expect_value(t, toast.text, "")
+
+	// 4. the page left before the reply: the file opened behind what shows; the toast says so
+	toast_clear()
+	settings_open_file(PATH)
+	oid = open_id(t, &sock_core)
+	spage.on = false
+	reply(t, &sock_core, oid, `{"ok":true,"created_id":9}`)
+	testing.expect(t, strings.has_prefix(toast.text, "Opened SKILL.md in "), toast.text)
+	testing.expect(t, !ua_has_cmd(&sock_core, `"open_file"`), "nothing sent later")
+	spage.on = true
+
+	// 5. the core lost meanwhile: said, the open dropped
+	toast_clear()
+	settings_open_file(PATH)
+	_ = open_id(t, &sock_core)
+	client.lost = true
+	testing.expect(t, settings_page_tick(), "the loss taken")
+	testing.expect(t, toast.err && toast.text == LOST_NOTE, toast.text)
+	testing.expect_value(t, spage.file_open.path, "")
+	client.lost = false
+
+	// 6. a relative path: refused here, nothing sent
+	toast_clear()
+	settings_open_file("skills/alpha/SKILL.md")
+	testing.expect(t, toast.err && toast.text == "Could not open skills/alpha/SKILL.md: not a full path", toast.text)
+	testing.expect(t, !ua_has_cmd(&sock_core, `"open_file"`), "nothing sent")
 }

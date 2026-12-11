@@ -294,7 +294,6 @@ pi_models_cache: struct {
 	has_at:   bool,
 	last_at:  time.Tick,
 	cli_list: [dynamic]Pi_Model_Entry, // heap strings
-	gen:      u64, // bumped when cli_list changes (pi_models_gen)
 }
 
 // Triggers a non-blocking background `pi --list-models` refresh (at most once every 5 minutes).
@@ -337,7 +336,6 @@ pi_models_refresh :: proc() {
 			for e in parsed {
 				append(&pi_models_cache.cli_list, Pi_Model_Entry{id = strings.clone(e.id, heap), thinking = e.thinking})
 			}
-			pi_models_cache.gen += 1
 		}
 		pi_models_cache.fetching = false
 		sync.unlock(&pi_models_cache.lock)
@@ -348,51 +346,6 @@ pi_models_refresh :: proc() {
 		pi_models_cache.fetching = false
 		sync.unlock(&pi_models_cache.lock)
 		delete(bin_heap, runtime.heap_allocator())
-	}
-}
-
-// Whether pi would find a model a subagent names (its `model:` or a `fallbackModels` entry) in
-// its own list, matched as pi's router matches (integrations/pi/lib/agents.ts matchAvailableModel):
-// the whole "provider/id", in any case; a bare id (no "/") also as the part after a provider or
-// within it (an alias, such as "sonnet"). loaded: pi's list (`pi --list-models`) has come in;
-// until it has, nothing is known and nothing is flagged. "" and "inherit": listed.
-pi_model_listed :: proc(model: string) -> (listed, loaded: bool) {
-	base, _ := agent_model_split(model)
-	if base == "" || strings.equal_fold(base, "inherit") do return true, true
-	bare := strings.index_byte(base, '/') < 0
-	sync.lock(&pi_models_cache.lock)
-	defer sync.unlock(&pi_models_cache.lock)
-	if len(pi_models_cache.cli_list) == 0 do return false, false
-	for e in pi_models_cache.cli_list {
-		if strings.equal_fold(e.id, base) do return true, true
-		if !bare do continue
-		aid := e.id
-		if slash := strings.index_byte(aid, '/'); slash >= 0 do aid = aid[slash + 1:]
-		for i := 0; i + len(base) <= len(aid); i += 1 {
-			if strings.equal_fold(aid[i:i + len(base)], base) do return true, true
-		}
-	}
-	return false, true
-}
-
-// Bumps each time pi's list changes: a check cached against it (pi_model_listed) is redone.
-pi_models_gen :: proc() -> u64 {
-	sync.lock(&pi_models_cache.lock)
-	defer sync.unlock(&pi_models_cache.lock)
-	return pi_models_cache.gen
-}
-
-when TEST_HOOKS {
-	// Tests: pi's model list as `pi --list-models` would have given it (nil: none came in).
-	pi_models_set_cli_for_test :: proc(ids: []string) {
-		heap := runtime.heap_allocator()
-		sync.lock(&pi_models_cache.lock)
-		defer sync.unlock(&pi_models_cache.lock)
-		for e in pi_models_cache.cli_list do delete(e.id, heap)
-		clear(&pi_models_cache.cli_list)
-		if pi_models_cache.cli_list.allocator.procedure == nil do pi_models_cache.cli_list = make([dynamic]Pi_Model_Entry, heap)
-		for id in ids do append(&pi_models_cache.cli_list, Pi_Model_Entry{id = strings.clone(id, heap)})
-		pi_models_cache.gen += 1
 	}
 }
 

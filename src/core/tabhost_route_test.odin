@@ -597,3 +597,52 @@ tab_host_open_file_background :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok)
 	testing.expect_value(t, state.current_session, a)
 }
+
+// open_file background with no session, from the user (the window's Settings page over no
+// session): Atlas's session, started for it (start_home's way: no focus moves), and the tab in
+// it, behind; its pi need not be running. An agent's open keeps its own default. pi missing:
+// refused as start_home is, nothing made.
+@(test)
+tab_host_open_file_background_home_fallback :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, _, _, _, _, _, _, _, _ = fh_begin()
+	defer fh_done()
+	saved_root, saved_probe := home_root, harness_installed_probe[.Pi]
+	saved_cmd := strings.clone(os.get_env("DECKHAND_CMD", context.temp_allocator))
+	saved_shell := strings.clone(os.get_env("SHELL", context.temp_allocator))
+	defer {
+		home_root, harness_installed_probe[.Pi] = saved_root, saved_probe
+		if saved_cmd != "" do os.set_env("DECKHAND_CMD", saved_cmd)
+		else do os.unset_env("DECKHAND_CMD")
+		os.set_env("SHELL", saved_shell)
+	}
+	os.set_env("SHELL", "/bin/sh") // the stand-in pi's shell (the unit tests' spawn guard allows it)
+	home_root = fmt.tprintf("%s/data", fh_dir)
+	os.make_directory_all(home_root)
+	path := fmt.tprintf("%s/new.txt", fh_dir)
+	state.shown_before, state.current_session = 0, 0 // the Settings page over no session
+
+	// no pi: refused, no Atlas made
+	harness_installed_probe[.Pi] = proc() -> bool {return false}
+	r0 := run_command(Open_File{path = path, background = true}, {kind = .UI})
+	testing.expectf(t, !r0.ok && r0.error == ATLAS_NEEDS_PI, "%v", r0)
+	testing.expect_value(t, state.home, 0)
+
+	harness_installed_probe[.Pi] = nil
+	os.set_env("DECKHAND_CMD", "true") // stands in for pi: installed (never a real pi; exits at once)
+	r := run_command(Open_File{path = path, background = true}, {kind = .UI})
+	testing.expectf(t, r.ok && r.created_id != 0, "%v", r)
+	testing.expect(t, state.home != 0, "Atlas's session made")
+	hs := find_session(state.home)
+	if !testing.expect(t, hs != nil, "Atlas's session") do return
+	in_home := false
+	for tab in hs.tabs do if tab.id == r.created_id do in_home = true
+	testing.expect(t, in_home, "the tab is in Atlas's session")
+	testing.expect_value(t, session_focused_id(hs), r.created_id)
+	testing.expect_value(t, state.current_session, 0) // behind: nothing focused
+	testing.expect_value(t, state.shown_before, 0)
+	// again: the same tab, the same session
+	home := state.home
+	r2 := run_command(Open_File{path = path, background = true}, {kind = .UI})
+	testing.expectf(t, r2.ok && r2.created_id == r.created_id && state.home == home, "%v", r2)
+}

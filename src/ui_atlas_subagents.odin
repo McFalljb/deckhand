@@ -30,7 +30,6 @@ atlas_subprof_key :: proc(p: core.Atlas_Wire_Subagent_Profile, allocator := cont
 atlas_subprof_apply :: proc(r: core.Result) {
 	wire: core.Atlas_Wire_Subagent_Profiles
 	if ok, _ := atlas_res_decode(.Subagents, r, &wire, "subagent profiles"); !ok do return
-	core.pi_models_refresh() // the rows' lint checks a model against pi's list (at most every 5 minutes)
 	for &p in wire.profiles {
 		if p.slug == "" do p.slug = p.role
 		if p.scope_kind == "" do p.scope_kind = "global"

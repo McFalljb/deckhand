@@ -1017,22 +1017,18 @@ subagent_resolve_skill_dirs :: proc(
 // ---- frontmatter lint & Codex TOML conversion helpers ----
 
 Subagent_Fm_Lint_Issue :: struct {
-	code:      string, // "malformed_frontmatter" | "invalid_mode" | "invalid_thinking" | "invalid_harness" | "unknown_model"
-	severity:  string, // "error" (not exported to the staged harnesses: subagent_export_raw_ok) | "warning"
-	message:   string,
-	pi_effect: string, // an error's: what pi, which reads the file itself (integrations/pi/lib/agents.ts parseAgentMarkdown), does with it
+	code:     string, // "malformed_frontmatter" | "invalid_mode" | "invalid_thinking" | "invalid_harness"
+	severity: string, // "error" (not exported to the staged harnesses: subagent_export_raw_ok) | "warning"
+	message:  string,
 }
 
 // What an error in a profile file means (Settings' detail, the save toast, GUIDE): the staged
-// exports skip the file (subagent_export_raw_ok); pi reads it itself, tolerantly.
-subagent_lint_gate_text :: proc(iss: Subagent_Fm_Lint_Issue) -> string {
-	return fmt.tprintf("Not exported to Claude, Codex, Copilot or agy until it's fixed (a built-in role uses its default there); pi reads the file itself and %s", iss.pi_effect)
-}
+// exports skip the file (subagent_export_raw_ok); pi reads it itself (integrations/pi/lib/agents.ts).
+SUBAGENT_LINT_GATE_TEXT :: "Not exported to Claude, Codex, Copilot or agy until it's fixed (a built-in role uses its default there); pi reads the file itself and ignores what it can't read"
 
 // Inspects raw subagent markdown for malformed YAML frontmatter fences or invalid enum values
-// (mode, thinking, harnesses) that subagent_parse_md tolerantly ignores: errors. Everything the
-// parser reads as front matter (lists inline or in blocks, indented or not; block scalars) lints
-// clean. A model pi's list doesn't have (subagent_model_warning): a warning, never an error.
+// (mode, thinking, harnesses) that subagent_parse_md tolerantly ignores. Everything the parser
+// reads as front matter (lists inline or in blocks, indented or not; block scalars) lints clean.
 subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> []Subagent_Fm_Lint_Issue {
 	out := make([dynamic]Subagent_Fm_Lint_Issue, 0, 4, allocator)
 	s, _ := strings.remove_all(raw, "\x00", context.temp_allocator)
@@ -1068,7 +1064,6 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 			code     = "malformed_frontmatter",
 			severity = "error",
 			message  = "YAML frontmatter starts with '---' but has no closing '---' fence",
-			pi_effect = "reads the whole file as the prompt",
 		})
 		return out[:]
 	}
@@ -1077,7 +1072,6 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 			code     = "malformed_frontmatter",
 			severity = "error",
 			message  = "YAML frontmatter block contains no valid 'key: value' entries",
-			pi_effect = "reads the whole file as the prompt",
 		})
 		return out[:]
 	}
@@ -1097,7 +1091,6 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 				code     = "malformed_frontmatter",
 				severity = "error",
 				message  = fmt.aprintf("malformed YAML frontmatter line: %q", lt, allocator = allocator),
-				pi_effect = "skips that line",
 			})
 			i += 1
 			continue
@@ -1112,7 +1105,6 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 					code     = "invalid_mode",
 					severity = "error",
 					message  = fmt.aprintf("invalid mode %q (expected writer or read-only)", val, allocator = allocator),
-					pi_effect = "ignores it (the default mode: the built-in role's, else writer)",
 				})
 			}
 			i += 1
@@ -1123,7 +1115,6 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 					code     = "invalid_thinking",
 					severity = "error",
 					message  = fmt.aprintf("invalid thinking %q (expected off, minimal, low, medium, high, xhigh, or max)", val, allocator = allocator),
-					pi_effect = "ignores it (the default thinking)",
 				})
 			}
 			i += 1
@@ -1142,7 +1133,6 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 						code     = "invalid_harness",
 						severity = "error",
 						message  = fmt.aprintf("invalid harness %q (expected pi, claude, agy, copilot, or codex)", h, allocator = allocator),
-						pi_effect = "ignores that name",
 					})
 				}
 			}
@@ -1156,38 +1146,7 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 			_, i = subagent_fm_parse_block_list(fm_lines, i, context.temp_allocator)
 		}
 	}
-	if fm, _, has_fm := subagent_parse_md(raw, context.temp_allocator); has_fm {
-		if w := subagent_model_warning(fm, allocator); w != "" {
-			append(&out, Subagent_Fm_Lint_Issue{code = "unknown_model", severity = "warning", message = w})
-		}
-	}
 	return out[:]
-}
-
-// A warning (never an error: nothing is refused for it) when pi's model list has come in and
-// neither the profile's model nor any of its fallbackModels is in it, matched as pi matches
-// (pi_model_listed), and none is a name a harness it targets takes itself: Claude's sonnet, opus
-// and haiku, agy's tiers (default, flash, pro, flash_lite), a codex/… id. "": none.
-subagent_model_warning :: proc(fm: Subagent_Frontmatter, allocator := context.temp_allocator) -> string {
-	cands := make([dynamic]string, 0, 1 + len(fm.fallback_models), context.temp_allocator)
-	if t := strings.trim_space(fm.model); t != "" && !strings.equal_fold(t, "inherit") do append(&cands, t)
-	for c in fm.fallback_models do if t := strings.trim_space(c); t != "" && !strings.equal_fold(t, "inherit") do append(&cands, t)
-	if len(cands) == 0 do return ""
-	targets :: proc(fm: Subagent_Frontmatter, h: string) -> bool {
-		return len(fm.harnesses) == 0 || slice.contains(fm.harnesses, h)
-	}
-	for c in cands {
-		listed, loaded := pi_model_listed(c)
-		if !loaded || listed do return ""
-		low := strings.to_lower(c, context.temp_allocator)
-		switch {
-		case targets(fm, "claude") && (low == "sonnet" || low == "opus" || low == "haiku"),
-		     targets(fm, "agy") && (low == "default" || low == "flash" || low == "pro" || low == "flash_lite" || low == "flash-lite"),
-		     targets(fm, "codex") && strings.has_prefix(low, "codex/"):
-			return ""
-		}
-	}
-	return fmt.aprintf("unknown model %q: pi's model list doesn't have it%s", cands[0], len(cands) > 1 ? " (nor its fallbackModels)" : "", allocator = allocator)
 }
 
 @(private = "file")

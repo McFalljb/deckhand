@@ -620,10 +620,10 @@ subagent_export_load_custom_dir :: proc(
 }
 
 // A profile file with an error Settings shows (subagent_lint_raw_frontmatter: bad YAML, an invalid
-// mode, thinking or harness; a model pi's list lacks is only a warning) is not exported to the
-// staged harnesses (Claude, Codex, Copilot, agy) until it is fixed, so a hand edit never
-// half-applies there; a built-in role keeps its default meanwhile. pi reads the file itself
-// (integrations/pi/lib/agents.ts) and skips what it can't read (subagent_lint_gate_text).
+// mode, thinking or harness) is not exported to the staged harnesses (Claude, Codex, Copilot, agy)
+// until it is fixed, so a hand edit never half-applies there; a built-in role keeps its default
+// meanwhile. pi reads the file itself (integrations/pi/lib/agents.ts) and ignores what it can't
+// read (SUBAGENT_LINT_GATE_TEXT).
 subagent_export_raw_ok :: proc(raw: string) -> bool {
 	for iss in subagent_lint_raw_frontmatter(raw, context.temp_allocator) do if iss.severity == "error" do return false
 	return true

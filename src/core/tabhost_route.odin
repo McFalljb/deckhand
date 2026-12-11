@@ -658,7 +658,14 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		if !window_open_url(c.url) do return fail("the link could not be opened"), false
 		return {ok = true}, false
 	case Open_File:
-		s, p, files, err := file_open_target(caller, c.session, c.path)
+		session := c.session
+		if c.background && session == 0 && caller_is_user(caller) {
+			// behind the window's Settings page with no session under it: Atlas's, started for it
+			// (home_start moves no focus); an editor tab needs only the session, not its pi running
+			if _, hr := home_start(caller); !hr.ok do return hr, false
+			session = state.home
+		}
+		s, p, files, err := file_open_target(caller, session, c.path)
 		if err != "" do return fail(err), false
 		if files != nil {
 			if !tab_host_up() do return no_window(), false

@@ -12,8 +12,9 @@ import path from "node:path";
 import * as claims from "../lib/claims.ts";
 import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../lib/claims.ts";
 import { COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, deckhandEnv, deskSocket, deskToken, envToken, inDesk, mergePanels, MODE_EVENT, PANELS_EVENT, RELOAD_COMMAND, TAB_EVENT } from "../lib/protocol.ts";
+import { SUBAGENT_CHILD } from "./subagent-env.ts";
 
-const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_JOB", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD"] as const;
+const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_JOB", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"] as const;
 
 /** Runs `f` with exactly `env` set among ENV (the rest unset), then puts everything back. */
 async function withEnv<T>(env: Partial<Record<(typeof ENV)[number], string>>, f: () => T | Promise<T>): Promise<T> {
@@ -611,7 +612,7 @@ test("panels todo restatement: inert without todo tool, outside Deckhand, non-TU
 	}
 
 	// 4. PI_SUBAGENT_CHILD=1 and PI_KIT_READONLY=1
-	for (const extra of [{ PI_SUBAGENT_CHILD: "1" }, { PI_KIT_READONLY: "1" }] as const) {
+	for (const extra of [SUBAGENT_CHILD, { PI_KIT_READONLY: "1" }] as const) {
 		const guarded = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
 		await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", ...extra }, async () => {
 			const { default: panels } = await import("../extensions/panels/index.ts");
@@ -817,4 +818,29 @@ test("panels todo restatement (N3): deferred Antigravity flag is cleared by unfi
 		const afterShutdown = await f.fire("before_agent_start", { messageType: "user", prompt: "after shutdown" }, makeCtx());
 		assert.equal(afterShutdown.find((r) => r?.message), undefined, "session_shutdown resets deferred agy flag");
 	});
+});
+
+test("notes: a pi a subagent child starts (the child marks inherited, the runner's pid not its own) reminds as any pi; the runner's own children get no reminder", async () => {
+	const saved = process.env.PI_KIT_NOTES_REMIND_PERCENT;
+	delete process.env.PI_KIT_NOTES_REMIND_PERCENT;
+	try {
+		for (const [env, reminds] of [
+			[{ PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid + 1) }, true],
+			[SUBAGENT_CHILD, false],
+		] as const) {
+			const f = fakePi();
+			await withEnv(env, async () => {
+				const { default: notes } = await import("../extensions/notes/index.ts");
+				notes(f.pi);
+				const c = f.ctx({ getContextUsage: () => ({ percent: 80 }) });
+				await f.fire("session_start", {}, c);
+				await f.fire("turn_end", { toolResults: [{}] }, c);
+				await f.fire("turn_start", {}, c);
+			});
+			assert.deepEqual(f.sent.map((m) => m.message.customType), reminds ? ["deckhand-notes"] : [], JSON.stringify(env));
+			assert.equal(f.handlers.size > 0, reminds, `${JSON.stringify(env)}: hooks registered`);
+		}
+	} finally {
+		if (saved !== undefined) process.env.PI_KIT_NOTES_REMIND_PERCENT = saved;
+	}
 });

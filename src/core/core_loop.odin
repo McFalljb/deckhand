@@ -209,6 +209,7 @@ Idle_Facts :: struct {
 	job_schedule: bool, // an enabled job has a schedule (until M5's login agent starts a core for it)
 	machine_live: bool, // a hub: an online linked machine runs a tab or a job (machines_keep_core)
 	web:         bool, // web access is on: a browser may come at any time (web.odin)
+	mod_exec:    bool, // a mod's command is queued or running (mod_exec.odin)
 }
 
 // What keeps the core now.
@@ -220,6 +221,7 @@ core_idle_facts :: proc() -> (f: Idle_Facts) {
 	f.job_schedule = jobs_any_scheduled()
 	f.machine_live = machines_keep_core(state.machines, state.open_sessions[:], state.machine_jobs[:])
 	f.web = state.settings.web_access
+	f.mod_exec = mod_exec_any_live()
 	for _, t in terms do if t.running {
 		f.tab_process = true
 		break
@@ -245,7 +247,7 @@ machines_keep_core :: proc(machines: []Machine_View, sessions: []Open_Session, j
 // The idle rule on any clock: since is when the core last had nothing to do ({} = it has
 // something). True: exit now.
 core_idle_due :: proc(since: ^time.Tick, f: Idle_Facts, now: time.Tick) -> bool {
-	if f.window || f.tab_process || f.job_run || f.job_schedule || f.machine_live || f.web {
+	if f.window || f.tab_process || f.job_run || f.job_schedule || f.machine_live || f.web || f.mod_exec {
 		since^ = {}
 		return false
 	}

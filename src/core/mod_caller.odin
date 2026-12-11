@@ -31,11 +31,12 @@ Mod_Cap :: enum u8 {
 	File_Write,      // file & project mutations (create_file, create_dir, rename_path, delete_path, fs_copy, ...)
 	Network,         // browser navigation / read / act commands
 	Harness_Overlay, // future harness-rule overlay commands
+	Exec,            // running any command on this Mac (mod_exec.odin): always needs the user's approval
 }
 
 Mod_Caps :: bit_set[Mod_Cap]
 
-MOD_CAPS_ALL :: Mod_Caps{.Display, .Read_State, .Focus, .Send_Text, .Run_Process, .File_Write, .Network, .Harness_Overlay}
+MOD_CAPS_ALL :: Mod_Caps{.Display, .Read_State, .Focus, .Send_Text, .Run_Process, .File_Write, .Network, .Harness_Overlay, .Exec}
 
 MOD_CAP_NAMES := [Mod_Cap]string {
 	.Display         = "display",
@@ -46,6 +47,7 @@ MOD_CAP_NAMES := [Mod_Cap]string {
 	.File_Write      = "file_write",
 	.Network         = "network",
 	.Harness_Overlay = "harness_overlay",
+	.Exec            = "exec",
 }
 
 mod_cap_from_name :: proc(name: string) -> (Mod_Cap, bool) {
@@ -244,6 +246,10 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	// .Harness_Overlay: harness-rule overlay mutations
 	case "harness_overlay_set", "harness_overlay_remove":
 		return .Harness_Overlay, true
+
+	// .Exec: running any command on this Mac (mod_exec.odin)
+	case "mod_exec", "mod_exec_status", "mod_exec_cancel":
+		return .Exec, true
 	}
 	return {}, false
 }
@@ -268,6 +274,13 @@ mod_caller_allows_spec :: proc(caller: Caller, spec: Command_Spec) -> bool {
 	cap, ok := mod_cap_for_command(spec.type, spec.who)
 	if !ok do return false
 	return cap in caps
+}
+
+// What a mod's card says its capabilities (pending or approved, by name) allow beyond the list
+// itself ("" = nothing more): exec can run any command, so the card says so in words.
+mod_cap_warning :: proc(lists: ..[]string) -> string {
+	for caps in lists do for c in caps do if c == MOD_CAP_NAMES[.Exec] do return "Can run any command on this Mac"
+	return ""
 }
 
 // Formats a Mod_Caps bitset as a JSON array of capability names (temp allocator).

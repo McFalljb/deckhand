@@ -276,7 +276,7 @@ core_idle_exit_rule :: proc(t: ^testing.T) {
 	testing.expect(t, !core_idle_due(&since, {}, t0)) // the count starts
 	testing.expect(t, !core_idle_due(&since, {}, at(t0, CORE_IDLE_EXIT - time.Second)))
 	testing.expect(t, core_idle_due(&since, {}, at(t0, CORE_IDLE_EXIT)))
-	for keep in ([]Idle_Facts{{window = true}, {tab_process = true}, {job_run = true}, {job_schedule = true}, {machine_live = true}}) {
+	for keep in ([]Idle_Facts{{window = true}, {tab_process = true}, {job_run = true}, {job_schedule = true}, {machine_live = true}, {mod_exec = true}}) {
 		since = {}
 		testing.expect(t, !core_idle_due(&since, {}, t0))
 		testing.expect(t, !core_idle_due(&since, keep, at(t0, CORE_IDLE_EXIT)), "kept")

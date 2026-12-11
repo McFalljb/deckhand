@@ -241,6 +241,11 @@ sp_mod_detail_view :: proc(m: core.Atlas_Wire_Mod, inner: f32) {
 		el, _ := wrap_clip(m.last_error, inner, 20, FONT_UI_SMALL)
 		clay.TextDynamic(el, txt_wrap(th.error, FONT_UI_SMALL))
 	}
+	// exec, held or waiting for approval: said in words, not only as a capability's name
+	if warn := core.mod_cap_warning(m.pending_caps, m.caps); warn != "" {
+		wl, _ := wrap_clip(warn, inner, 2, FONT_UI_SMALL)
+		clay.TextDynamic(wl, txt_wrap(th.error, FONT_UI_SMALL))
+	}
 	caps := atlas_join_csv(m.caps)
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
 		sp_fact_row("Id", m.id, inner)

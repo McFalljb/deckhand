@@ -12,7 +12,10 @@ package main
 // point), over a checkerboard, with its size under it; no zoom. It follows the file on disk as
 // text tabs do (editor_check_disk). WebP (and anything stb_image cannot decode) says it cannot be
 // shown here (a browser shows WebP). The texture goes when the tab closes or the file reloads,
-// destroyed after the frame's commit (images_frame_done).
+// destroyed after the frame's commit (images_frame_done). An image tab reads and decodes on the
+// main thread (a large one costs one long frame; the Markdown preview decodes on a worker,
+// markdown_view.odin's md_images: moving image tabs there is a follow-up). image_decode is pure
+// (no GPU, no shared state) so that worker can call it.
 
 import "core:c"
 import "core:fmt"
@@ -98,9 +101,27 @@ image_ensure :: proc(e: ^Editor) {
 	e.refused = fmt.aprintf("%s image, %d × %d px (not text)", core.IMAGE_NAME[f], v.w, v.h)
 }
 
+// An image's size from its header, without decoding it (a Markdown preview lays out with it).
+image_info :: proc(data: []u8) -> (w, h: int, ok: bool) {
+	cw, ch, n: c.int
+	if len(data) == 0 || len(data) > int(max(c.int)) do return 0, 0, false
+	if stbi.info_from_memory(raw_data(data), c.int(len(data)), &cw, &ch, &n) == 0 || cw <= 0 || ch <= 0 do return 0, 0, false
+	return int(cw), int(ch), true
+}
+
+// How many image pixels each way one texture pixel averages so that the texture fits
+// IMAGE_TEX_MAX (an image tab's, image_decode without a fit).
+image_step :: proc(w, h: int) -> int {
+	return max((w + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, (h + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, 1)
+}
+
 // Decodes an image's bytes into RGBA pixels of their own (not yet a texture; stb_image's buffer
-// freed before it returns), or why it cannot be shown. Pure: no GPU (tests).
-image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX) -> (v: Image_View, why: string, over_budget: bool) {
+// freed before it returns), or why it cannot be shown. fit_w x fit_h (a Markdown preview: the size
+// it is shown at): the texture is exactly that size, never larger than the image nor than
+// IMAGE_TEX_MAX, resampled by stb_image_resize (sRGB, alpha-weighted); without one, the image's own
+// size, averaged by a box filter past IMAGE_TEX_MAX (image_step). Pure: no GPU, no shared state, so
+// any thread may call it (the Markdown preview's worker; tests).
+image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.IMAGE_PIXELS_MAX, fit_w := 0, fit_h := 0) -> (v: Image_View, why: string, over_budget: bool) {
 	v.format = f
 	if f == .WebP do return v, "Can't display this image here: WebP images show in a browser, not in the window", false
 	w, h, n: c.int
@@ -114,16 +135,36 @@ image_decode :: proc(data: []u8, f: core.Image_Format, pixel_limit: i64 = core.I
 	if px == nil do return v, "Can't display this image: it could not be decoded", false
 	defer stbi.image_free(px)
 	v.w, v.h = int(w), int(h)
-	// one in every `step` pixels each way, so the texture fits IMAGE_TEX_MAX (it is shown smaller
-	// anyway); never 0 wide or high (8193 x 1)
-	step := max((v.w + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, (v.h + IMAGE_TEX_MAX - 1) / IMAGE_TEX_MAX, 1)
-	v.tw, v.th = max(v.w / step, 1), max(v.h / step, 1)
 	src := px[:v.w * v.h * 4]
+	if fit_w > 0 && fit_h > 0 {
+		v.tw, v.th = min(fit_w, v.w, IMAGE_TEX_MAX), min(fit_h, v.h, IMAGE_TEX_MAX)
+		v.pixels = make([]u8, v.tw * v.th * 4)
+		// stb_image_resize v1, as the pinned Odin (dev-2026-09) binds it: Odin dev-2026-12 ships
+		// stb_image_resize2, whose resize takes other arguments. Check this call on an ODIN_VERSION bump.
+		if v.tw == v.w && v.th == v.h do copy(v.pixels, src)
+		else if stbi.resize_uint8_srgb(px, w, h, 0, raw_data(v.pixels), c.int(v.tw), c.int(v.th), 0, 4, 3, 0) == 0 {
+			delete(v.pixels)
+			v.pixels, v.tw, v.th = nil, 0, 0
+			return v, "Can't display this image: it could not be scaled", false
+		}
+		return v, "", false
+	}
+	// each texture pixel the average of a step x step block (cut at the image's edge), so the
+	// texture fits IMAGE_TEX_MAX (it is shown smaller anyway); never 0 wide or high (8193 x 1)
+	step := image_step(v.w, v.h)
+	v.tw, v.th = max(v.w / step, 1), max(v.h / step, 1)
 	v.pixels = make([]u8, v.tw * v.th * 4)
 	if step == 1 do copy(v.pixels, src)
 	else do for y in 0 ..< v.th do for x in 0 ..< v.tw {
-		s := ((y * step) * v.w + x * step) * 4
-		copy(v.pixels[(y * v.tw + x) * 4:][:4], src[s:s + 4])
+		sum: [4]int
+		y1, x1 := min(y * step + step, v.h), min(x * step + step, v.w)
+		for sy in y * step ..< y1 do for sx in x * step ..< x1 {
+			s := (sy * v.w + sx) * 4
+			sum += {int(src[s]), int(src[s + 1]), int(src[s + 2]), int(src[s + 3])}
+		}
+		n := (y1 - y * step) * (x1 - x * step)
+		d := (y * v.tw + x) * 4
+		for k in 0 ..< 4 do v.pixels[d + k] = u8((sum[k] + n / 2) / n)
 	}
 	return v, "", false
 }

@@ -14108,6 +14108,102 @@ Projects_Forget_Missing.c	dump	Projects_Forget_Missing{cwds=["https://user:pass@
 Projects_Forget_Missing.c	p.wire	=dump
 Projects_Forget_Missing.c	ui.wire	=p.wire
 Projects_Forget_Missing.c	clone	same
+Mod_Exec.zero	log	{"type":"mod_exec"}
+Mod_Exec.zero	red	=log
+Mod_Exec.zero	wire	=log
+Mod_Exec.zero	var	{"mod_exec":{"argv":[],"cmd":"","cwd":"","stdin":"","env":"","timeout_s":0}}
+Mod_Exec.zero	dump	Mod_Exec{argv=nil, cmd="", cwd="", stdin="", env="", timeout_s=0}
+Mod_Exec.zero	p.wire	=dump
+Mod_Exec.zero	ui.wire	=p.wire
+Mod_Exec.zero	clone	same
+Mod_Exec.a	log	{"type":"mod_exec","argv":["s1321 \"q\\\" \n\t ✓","s1322 \"q\\\" \n\t ✓"],"cmd":"s1323 \"q\\\" \n\t ✓","cwd":"s1324 \"q\\\" \n\t ✓","stdin":"s1325 \"q\\\" \n\t ✓","env":{"K":"v"},"timeout_s":28}
+Mod_Exec.a	red	{"type":"mod_exec","argv":"<redacted 2 args>","cmd":"<redacted 17 bytes>","cwd":"<path>","stdin":"<redacted 17 bytes>","params_bytes":9,"timeout_s":28}
+Mod_Exec.a	wire	=log
+Mod_Exec.a	var	{"mod_exec":{"argv":["s1321 \"q\\\" \n\t ✓","s1322 \"q\\\" \n\t ✓"],"cmd":"s1323 \"q\\\" \n\t ✓","cwd":"s1324 \"q\\\" \n\t ✓","stdin":"s1325 \"q\\\" \n\t ✓","env":"{\"K\":\"v\"}","timeout_s":28}}
+Mod_Exec.a	dump	Mod_Exec{argv=["s1321 \"q\\\" \n\t ✓", "s1322 \"q\\\" \n\t ✓"], cmd="s1323 \"q\\\" \n\t ✓", cwd="s1324 \"q\\\" \n\t ✓", stdin="s1325 \"q\\\" \n\t ✓", env="{\"K\":\"v\"}", timeout_s=28}
+Mod_Exec.a	p.wire	=dump
+Mod_Exec.a	ui.wire	=p.wire
+Mod_Exec.a	clone	same
+Mod_Exec.b	log	{"type":"mod_exec","argv":["https://user:pw@host1321.example/p?q=1#f"],"cmd":"subagent","cwd":"timer wk1323: wait","stdin":"user:pw@bare1324.example/x","env":{"TOKEN":"pw"}}
+Mod_Exec.b	red	{"type":"mod_exec","argv":"<redacted 1 args>","cmd":"<redacted 8 bytes>","cwd":"<path>","stdin":"<redacted 26 bytes>","params_bytes":14}
+Mod_Exec.b	wire	=log
+Mod_Exec.b	var	{"mod_exec":{"argv":["https://user:pw@host1321.example/p?q=1#f"],"cmd":"subagent","cwd":"timer wk1323: wait","stdin":"user:pw@bare1324.example/x","env":"{\"TOKEN\":\"pw\"}","timeout_s":-3}}
+Mod_Exec.b	dump	Mod_Exec{argv=["https://user:pw@host1321.example/p?q=1#f"], cmd="subagent", cwd="timer wk1323: wait", stdin="user:pw@bare1324.example/x", env="{\"TOKEN\":\"pw\"}", timeout_s=-3}
+Mod_Exec.b	p.wire	ok Mod_Exec{argv=["https://user:pw@host1321.example/p?q=1#f"], cmd="subagent", cwd="timer wk1323: wait", stdin="user:pw@bare1324.example/x", env="{\"TOKEN\":\"pw\"}", timeout_s=0}
+Mod_Exec.b	ui.wire	=p.wire
+Mod_Exec.b	clone	same
+Mod_Exec.c	log	{"type":"mod_exec","argv":["https://user:pass@host1321.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1321#frag"],"cmd":"https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag","cwd":"https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag","stdin":"https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag","env":{"TOKEN":"pw"}}
+Mod_Exec.c	red	{"type":"mod_exec","argv":"<redacted 1 args>","cmd":"<redacted 119 bytes>","cwd":"<path>","stdin":"<redacted 119 bytes>","params_bytes":14}
+Mod_Exec.c	wire	=log
+Mod_Exec.c	var	{"mod_exec":{"argv":["https://user:pass@host1321.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1321#frag"],"cmd":"https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag","cwd":"https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag","stdin":"https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag","env":"{\"TOKEN\":\"pw\"}","timeout_s":-3}}
+Mod_Exec.c	dump	Mod_Exec{argv=["https://user:pass@host1321.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1321#frag"], cmd="https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag", cwd="https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag", stdin="https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag", env="{\"TOKEN\":\"pw\"}", timeout_s=-3}
+Mod_Exec.c	p.wire	ok Mod_Exec{argv=["https://user:pass@host1321.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1321#frag"], cmd="https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag", cwd="https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag", stdin="https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag", env="{\"TOKEN\":\"pw\"}", timeout_s=0}
+Mod_Exec.c	ui.wire	=p.wire
+Mod_Exec.c	clone	same
+Mod_Exec_Status.zero	log	{"type":"mod_exec_status","exec_id":0}
+Mod_Exec_Status.zero	red	=log
+Mod_Exec_Status.zero	wire	=log
+Mod_Exec_Status.zero	var	{"mod_exec_status":{"exec_id":0}}
+Mod_Exec_Status.zero	dump	Mod_Exec_Status{exec_id=0}
+Mod_Exec_Status.zero	p.wire	=dump
+Mod_Exec_Status.zero	ui.wire	=p.wire
+Mod_Exec_Status.zero	clone	same
+Mod_Exec_Status.a	log	{"type":"mod_exec_status","exec_id":24}
+Mod_Exec_Status.a	red	=log
+Mod_Exec_Status.a	wire	=log
+Mod_Exec_Status.a	var	{"mod_exec_status":{"exec_id":24}}
+Mod_Exec_Status.a	dump	Mod_Exec_Status{exec_id=24}
+Mod_Exec_Status.a	p.wire	=dump
+Mod_Exec_Status.a	ui.wire	=p.wire
+Mod_Exec_Status.a	clone	same
+Mod_Exec_Status.b	log	{"type":"mod_exec_status","exec_id":5000001323}
+Mod_Exec_Status.b	red	=log
+Mod_Exec_Status.b	wire	=log
+Mod_Exec_Status.b	var	{"mod_exec_status":{"exec_id":5000001323}}
+Mod_Exec_Status.b	dump	Mod_Exec_Status{exec_id=5000001323}
+Mod_Exec_Status.b	p.wire	=dump
+Mod_Exec_Status.b	ui.wire	=p.wire
+Mod_Exec_Status.b	clone	same
+Mod_Exec_Status.c	log	{"type":"mod_exec_status","exec_id":5000001323}
+Mod_Exec_Status.c	red	=log
+Mod_Exec_Status.c	wire	=log
+Mod_Exec_Status.c	var	{"mod_exec_status":{"exec_id":5000001323}}
+Mod_Exec_Status.c	dump	Mod_Exec_Status{exec_id=5000001323}
+Mod_Exec_Status.c	p.wire	=dump
+Mod_Exec_Status.c	ui.wire	=p.wire
+Mod_Exec_Status.c	clone	same
+Mod_Exec_Cancel.zero	log	{"type":"mod_exec_cancel","exec_id":0}
+Mod_Exec_Cancel.zero	red	=log
+Mod_Exec_Cancel.zero	wire	=log
+Mod_Exec_Cancel.zero	var	{"mod_exec_cancel":{"exec_id":0}}
+Mod_Exec_Cancel.zero	dump	Mod_Exec_Cancel{exec_id=0}
+Mod_Exec_Cancel.zero	p.wire	=dump
+Mod_Exec_Cancel.zero	ui.wire	=p.wire
+Mod_Exec_Cancel.zero	clone	same
+Mod_Exec_Cancel.a	log	{"type":"mod_exec_cancel","exec_id":27}
+Mod_Exec_Cancel.a	red	=log
+Mod_Exec_Cancel.a	wire	=log
+Mod_Exec_Cancel.a	var	{"mod_exec_cancel":{"exec_id":27}}
+Mod_Exec_Cancel.a	dump	Mod_Exec_Cancel{exec_id=27}
+Mod_Exec_Cancel.a	p.wire	=dump
+Mod_Exec_Cancel.a	ui.wire	=p.wire
+Mod_Exec_Cancel.a	clone	same
+Mod_Exec_Cancel.b	log	{"type":"mod_exec_cancel","exec_id":5000001326}
+Mod_Exec_Cancel.b	red	=log
+Mod_Exec_Cancel.b	wire	=log
+Mod_Exec_Cancel.b	var	{"mod_exec_cancel":{"exec_id":5000001326}}
+Mod_Exec_Cancel.b	dump	Mod_Exec_Cancel{exec_id=5000001326}
+Mod_Exec_Cancel.b	p.wire	=dump
+Mod_Exec_Cancel.b	ui.wire	=p.wire
+Mod_Exec_Cancel.b	clone	same
+Mod_Exec_Cancel.c	log	{"type":"mod_exec_cancel","exec_id":5000001326}
+Mod_Exec_Cancel.c	red	=log
+Mod_Exec_Cancel.c	wire	=log
+Mod_Exec_Cancel.c	var	{"mod_exec_cancel":{"exec_id":5000001326}}
+Mod_Exec_Cancel.c	dump	Mod_Exec_Cancel{exec_id=5000001326}
+Mod_Exec_Cancel.c	p.wire	=dump
+Mod_Exec_Cancel.c	ui.wire	=p.wire
+Mod_Exec_Cancel.c	clone	same
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	637af4f93b610e54 21
@@ -14520,6 +14616,9 @@ mod_report_error	parse.digest	ba0fee1e0588ce84 31
 mod_ui_prompt	parse.digest	c06c27c2e89f2950 61
 mod_ui_prompt_reply	parse.digest	90f13e59b936cf52 41
 restart_without_mods	parse.digest	7d725701602cea37 11
+mod_exec	parse.digest	f4afc16c96f37cf4 71
+mod_exec_status	parse.digest	f629bca6de874175 21
+mod_exec_cancel	parse.digest	181901bc0918d0c2 21
 harness_overlay_list	parse.digest	f7dc92d1281405eb 11
 harness_overlay_set	parse.digest	c5541a346f7352d2 81
 harness_overlay_approve	parse.digest	ae8d911f268cb1cd 31

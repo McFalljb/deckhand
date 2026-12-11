@@ -735,6 +735,17 @@ event_json :: proc(ev: Event, full := false) -> string {
 		if e.payload_len > 0 do kv_u64(&w, "payload_len", u64(e.payload_len))
 		kv_str(&w, "caller", caller_kind_name(e.caller))
 		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
+	case Mod_Exec_Done_Event:
+		// the log's copy (not full): sizes, never the output
+		kv_str(&w, "event", "mod.exec.done")
+		if e.seq != 0 do kv_u64(&w, "seq", e.seq)
+		kv_u64(&w, "exec_id", e.exec_id)
+		kv_str(&w, "mod_id", e.mod_id)
+		kv_str(&w, "command", e.command)
+		kv_str(&w, "cwd", e.cwd)
+		strings.write_byte(&b, ',')
+		mod_exec_write_result(&b, e.code, {signal = e.signal, timed_out = e.timed_out, cancelled = e.cancelled, truncated = e.truncated, error = e.error, stdout = e.stdout, stderr = e.stderr}, e.duration_ms, full)
+		kv_str(&w, "ts", iso_utc(e.ts != {} ? e.ts : time.now()))
 	case Core_Tick_Event:
 		kv_str(&w, "event", "core.tick")
 		if e.seq != 0 do kv_u64(&w, "seq", e.seq)

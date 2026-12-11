@@ -68,6 +68,9 @@ atlas_mod_card :: proc(m: core.Atlas_Wire_Mod, i: int, w: f32, ns: string) {
 		if caps_s != "" {
 			clay.TextDynamic(clip(fmt.tprintf("Capabilities: %s", caps_s), max(px(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
 		}
+		if warn := core.mod_cap_warning(m.pending_caps, m.caps); warn != "" {
+			clay.TextDynamic(clip(warn, max(px(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.error, FONT_UI_SMALL))
+		}
 		if m.claim != "" || m.metric != "" {
 			cm := m.claim != "" && m.metric != "" ? fmt.tprintf("Claim: %s · Metric: %s", m.claim, m.metric) : (m.claim != "" ? m.claim : m.metric)
 			clay.TextDynamic(clip(cm, max(px(60), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))

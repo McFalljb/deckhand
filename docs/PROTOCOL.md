@@ -75,7 +75,7 @@ The first message on a connection is `hello`:
 | Caller | Who | Capabilities |
 |---|---|---|
 | `control` | the Home pi, scripts started by the user | every command but user-only settings and pi-tab reports (`list_commands` lists them), state, events; Home's is bound to its own tab |
-| `panel` | the pi in a project session (bridge) | publish panels, pi-tab status (`pi.session` and `pi.status`, its own tab's; besides it only `internal` and `script` send them, never a hub nor a browser), its own session's queries, its own session's browser and app tabs (`browser_*`, `app_call`, `app_screenshot`, `app_input`, `app_events`; `new_app_tab` by an `apps.json` name, `app_restart`, `app_close`, `app_declared`); `show_file` in its own session |
+| `panel` | the pi in a project session (bridge) | publish panels, pi-tab status (`pi.session` and `pi.status`, its own tab's; besides it `internal`, `script` and this Mac's own `ui` may send them, though nothing in the app sends them as `ui`; never a hub nor a browser), its own session's queries, its own session's browser and app tabs (`browser_*`, `app_call`, `app_screenshot`, `app_input`, `app_events`; `new_app_tab` by an `apps.json` name, `app_restart`, `app_close`, `app_declared`); `show_file` in its own session |
 | `claude` | a Claude tab's plugin (its hooks and `deckhand` command; [CLAUDE-TABS.md](CLAUDE-TABS.md)) | a `panel` caller with `claude` set: what a pi tab may do minus the pi bridge's reports (`pi.*`, `panel.*`), plus `claude.session`, `claude.turn`, `claude.model`, `claude.comments`, `claude.attached`, `claude.todos`, `claude.task`, `claude.subagent`, `claude.background`, `claude.usage` for its own tab (and `claude.readonly_ack`, kept for the grow-only API: always refused). Hello caps `["claude_tab", "state", "events"]`, no `reconnect_token` |
 | `ui` | the user, through Deckhand's window | every command, including user-only settings; confirms for others |
 | `script` | test mode | every command |
@@ -95,8 +95,8 @@ The first message on a connection is `hello`:
   `set_web_access`, `set_web_listen`, `web_pair`, `web_devices` and `web_revoke`. A machine viewing this one can't change them, nor answer their
   confirmation. A paired browser (§5b, `Caller.web`) is refused them too, but for `show_no_session`,
   `set_sidebar_view` and `machine_connect`. Any other command a hub sends on behalf of its user (`ui`) gets the `ui`
-  caller's rules here, but for a pi tab's reports (`pi.session`, `pi.status`): only its bridge, Deckhand
-  and test scripts send them, never a hub (by its `on_behalf`, or a `ui` command while the window link
+  caller's rules here, but for a pi tab's reports (`pi.session`, `pi.status`): only its bridge, Deckhand,
+  test scripts and this Mac's own window may send them, never a hub (by its `on_behalf`, or a `ui` command while the window link
   is a hub's) nor a browser. This Mac's bridges report on while a hub is attached.
 - **Where tokens come from.** Every pi tab Deckhand starts gets a fresh 256-bit random token
   (caller `panel`, that tab) in `DECKHAND_TOKEN`, with `DECKHAND_SOCKET`, and where app

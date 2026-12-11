@@ -64,6 +64,7 @@ TS_KNOWN = {
     "DECKHAND_JOB", "DECKHAND_RUN_DIR", "DECKHAND_NO_TOOLS",
     "DECKHAND_WORKER_BRIEF_FILE",
     "PI_CODING_AGENT_DIR", "PI_KIT_NOTES_DIR", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD",
+    "PI_SUBAGENT_RUNNER_PID",  # pi-subagents' own: its async runner's pid, which tells a real child from a process one starts (subagent-child.ts)
     "PI_SUBAGENTS_TEMP_ROOT",
     "PI_SUBAGENT_EXTRA_AGENT_DIRS",  # pi-subagents' own: more agent folders, read to know the agent names it already has (agents.ts)
     "PI_KIT_SHELL_LOG_CAP", "PI_KIT_SHELL_CHECKIN_MS", "PI_KIT_NOTES_REMIND_PERCENT",

@@ -3,7 +3,8 @@
 # `pi` is the light CI lane for changes only in integrations/pi/.
 set -eu
 # Isolate from outer Deckhand/pi subagent or job environments when run from an agent tab: no
-# DECKHAND_* or PI_* variable from outside (the tests set the ones they want).
+# DECKHAND_* or PI_* variable from outside (the tests set the ones they want; test/subagent-env.ts
+# starts each as a process a subagent child started).
 for v in $(env | sed -nE 's/^((DECKHAND|PI)_[A-Za-z0-9_]*)=.*/\1/p'); do unset "$v"; done
 # a short temp folder: macOS's default TMPDIR (/var/folders/...) makes a Unix socket's path in it
 # longer than sun_path's 104 bytes (listen EINVAL); tests/unit.py uses /tmp for the same reason
@@ -22,7 +23,7 @@ if [ "${1:-}" != pi ]; then
 fi
 mkdir -p build
 log=build/pi-integration-tests.log
-if ! (cd integrations/pi && node --test --test-timeout=120000 test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
+if ! (cd integrations/pi && node --test --test-timeout=120000 --import ./test/subagent-env.ts test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
   test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts \
   test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts test/action-items.test.ts test/panel-action.test.ts test/subagent-cards.test.ts test/peer-pi.test.ts test/runtime-policies.test.ts) > "$log" 2>&1; then
   grep -n -A 12 -E '^not ok |^  ✖' "$log" | head -80 || true

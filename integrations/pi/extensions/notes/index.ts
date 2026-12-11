@@ -18,6 +18,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, NOTES_CAP, parseClaim } from "../../lib/claims.ts";
+import { isSubagentChild } from "../../lib/subagent-child.ts";
 
 export const NOTES_TYPE = "deckhand-notes";
 const KIT_NOTES_TYPE = "pi-kit-notes"; // pi-kit's reminder
@@ -31,7 +32,7 @@ export function reminderText(percent: number, notesDir: string | undefined): str
 export default function notes(pi: ExtensionAPI) {
 	const raw = process.env.PI_KIT_NOTES_REMIND_PERCENT;
 	const PERCENT = raw ? Number(raw) : 75;
-	if (process.env.PI_SUBAGENT_CHILD === "1" || !(PERCENT > 0)) return;
+	if (isSubagentChild() || !(PERCENT > 0)) return;
 	let reminded = false; // since the last compaction
 	let due: number | undefined; // the context percent of a reminder not sent yet
 	let mark = 0; // the branch's length when it became due

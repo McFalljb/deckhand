@@ -2530,7 +2530,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   names it is still running is refused with a note to send it again after that result; and a
   `subagent` `tasks`/`chain` list or workflow `args` over about 15 KB has its longest task texts
   moved, until it fits, to private brief files (`$TMPDIR/deckhand-briefs/<session>/`, removed after
-  7 days), each replaced by "Read and execute the brief at <path>.", so it stays under
+  7 days), each replaced by `Read and execute the brief at <path>.` so it stays under
   pi-subagents' 16 KB limit. A text with a `{task}`, `{previous}` or `{outputs.<name>}` placeholder
   stays inline, and a call on another `machine` is left as it is.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the

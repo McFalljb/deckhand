@@ -438,7 +438,7 @@ sweep_hover :: proc(name: string, index: u32, steps: int) {
 	else do script_fail(fmt.tprintf("ASSERT FAILED sweep %s %d: the hover flips at %d of %d points", name, index, flips, steps))
 }
 
-@(private = "file")
+// (also the UI transcripts' `key`, ui_transcript_test.odin)
 key_event :: proc(name: string, mods: u32) {
 	kc := sapp.Keycode.INVALID
 	ch: u32 = 0
@@ -496,7 +496,6 @@ key_event :: proc(name: string, mods: u32) {
 	send({type = .KEY_UP, key_code = kc, modifiers = mods})
 }
 
-@(private = "file")
 type_text :: proc(s: string) {
 	for r in s {
 		kc := sapp.Keycode.INVALID

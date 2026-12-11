@@ -8,12 +8,13 @@ which the runner reads. How test mode works: [DEVELOPING.md](DEVELOPING.md#test-
 
 1. [What to run](#what-to-run)
 2. [Test layers](#test-layers)
-3. [Scenes](#scenes)
-4. [Running scenes in parallel](#running-scenes-in-parallel)
-5. [Waits](#waits)
-6. [Timing tests](#timing-tests)
-7. [Flakes](#flakes)
-8. [Open clean-ups](#open-clean-ups)
+3. [Transcripts](#transcripts)
+4. [Scenes](#scenes)
+5. [Running scenes in parallel](#running-scenes-in-parallel)
+6. [Waits](#waits)
+7. [Timing tests](#timing-tests)
+8. [Flakes](#flakes)
+9. [Open clean-ups](#open-clean-ups)
 
 ## What to run
 
@@ -96,7 +97,7 @@ All of these run in `./build.sh test`.
 | `scripts/check-core-boundary.sh` and its test | the core and holder link no window code | <1 s |
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |
 | `tests/scripts/install-test.sh` | `scripts/install.sh`'s checks before any download (fake `uname`, `sysctl`, `pgrep`; no network) | ~1 s |
-| `src/*_test.odin`, `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the replica, quit routes, the window's reconnect retries and `run/window.log` (`quit_route_test`, `window_log_test`), the file watcher under a 256-descriptor limit (`watch_fd_test`), idle exit, Claude and pi launches, jobs, the editor, the layout audit, the docs listing every action and command; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`, `remote_view_test`, `machine_rows_test`, `machine_header_test`); what needs you and the views over it (`needing_you_test`, `attention_view_test`, `fleet_test`, `deck_view_test`, `deck_modal_test`, `peek_test`, `status_marks_test`, `flash_test`); `keyboard_pack_test`, `pane_motion_test`, `border_draw_test`, `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings page and registry (`settings_page_test`, `settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~30–40 s on 6 processes |
+| `src/*_test.odin`, `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the replica, quit routes, the window's reconnect retries and `run/window.log` (`quit_route_test`, `window_log_test`), the file watcher under a 256-descriptor limit (`watch_fd_test`), idle exit, Claude and pi launches, jobs, the editor, the layout audit, the docs listing every action and command; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`, `remote_view_test`, `machine_rows_test`, `machine_header_test`); the command and UI transcripts (`tests/cmd/`, `tests/ui/`: [Transcripts](#transcripts)); what needs you and the views over it (`needing_you_test`, `tests/ui/attention.ui`, `attention_view_test`, `fleet_test`, `deck_view_test`, `deck_modal_test`, `peek_test`, `status_marks_test`, `flash_test`); `keyboard_pack_test`, `pane_motion_test`, `border_draw_test`, `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings page and registry (`settings_page_test`, `settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~30–40 s on 6 processes |
 | `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; every environment read names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
 | `tests/scenes.py --check-map` | `tests/scenes.txt`'s map: every source file is in a scene's areas, `@all`, `@core` or `@unit` (unit tests only), every area glob matches a file, and every `tests/scripts/*.sh` is a scene's (or a listed helper); `./build.sh test`'s guards, so CI's `unit checks` too: a new file goes in the map in its own change | <1 s |
 | `scripts/check-scoped-kills.py` and its test | a test or scene stops only the processes it started: every `pkill` names its own runtime or work dir, a test-only program or a parent pid it holds, and no `killall` (a bare pattern would also stop the Deckhand you are using, its core and machine connections) | <1 s |
@@ -148,6 +149,68 @@ It guards noise filtering, worktree canonicalization, prose-to-guardrail escalat
 
 Atlas's real-engine memory retrieval, scent, long-horizon, and isolation evaluation suite (`src/core/memory_eval_test.odin`) also runs in `tests/unit.py`, asserting CL-Bench-style `tool_fts` schema-migration `recall@5 == 1.0` without prose BM25 dilution, deep-offset & Porter-stemmed `scent@5 == 1.0`, >365d/>600-turn/oversized/`.jsonl.zst`/`stale_ref`/fail-closed checks, and unified `q3 = true` / privilege isolation + bounded `memory_query` cache teardown.
 For local-only search telemetry inspection, `python3 tests/memory_bench.py --metrics-report` summarizes 7d/30d zero-hit rate, search-to-open ratio, and latency percentiles from `<data_dir>/memory-metrics.jsonl` (and its `.1` sibling) without committing or printing private query strings.
+
+## Transcripts
+
+A transcript test is a script and the text it is expected to produce. A behaviour change shows as
+a diff of that text. Both kinds run in `tests/unit.py` with the other unit tests, in process, with
+no processes, sockets or sleeps.
+
+- **Command transcripts:** `tests/cmd/NAME.cmd`, run by `cmdlog` (`src/core/transcript_test.odin`)
+  in the core's test binary. A script names fixtures, picks a caller (`as panel:101`) and sends
+  commands as the wire's JSON (`> {...}`) through `parse_command` and `run_command`. Under each
+  line the harness writes each reply, the state stream's fields that changed (`~ path = value`;
+  clocks show as `<time>`), what went out through a stub (`! bridge ...`) and the files written
+  under the fixture home (`@ ...`). After every line a replica applies the stream's delta and must
+  write the changed sections back unchanged. `never TEXT` (a secret: never written, never in a
+  file, never in what the command log keeps) and `check NAME` (a relation, such as two counts that
+  must agree) fail the test themselves. The script language is at the top of
+  `transcript_test.odin`.
+- **UI transcripts:** `tests/ui/NAME.ui`, run by `uisnap` (`src/ui_transcript_test.odin`) in the
+  window's test binary against `ui_layout`. They take every command-transcript line, plus the
+  scenes' verbs `click`, `rclick`, `hover`, `key` and `type`, and these:
+  - `snap ELEMENT`: the texts and status marks drawn inside the element;
+  - `rows`: the Open rows drawn;
+  - `menu`: the open context menu's rows;
+  - `audit`: the layout audit, at every width.
+
+  A layout runs only for a line that reads one.
+
+**When to write which.**
+- A transcript for anything a user or a caller can do: commands, who may send them, what the
+  stream and the files show, what is drawn and what a click or key does.
+- A table (`tests/markdown/`, `tests/vt-corpus/`) for a pure function's input and output.
+- A hand-written test only for what a transcript cannot reach or state:
+  - races and locks, real processes, the holder, crash safety;
+  - code the wire cannot reach (the parser refuses first: `action_items_over_the_limit`);
+  - a geometric relation over many frames (`attention_keyboard_row_scrolls_into_view`).
+  Keep it short, beside the module's script.
+
+**Adding a script.** Write `tests/cmd/NAME.cmd` (or `tests/ui/NAME.ui`) and add its one-line test
+beside the others at the end of the harness's file: `cmd_NAME` (`cmdlog(t, "NAME")`) or `ui_NAME`
+(`uisnap(t, "NAME")`). `cmd_scripts_have_tests` and `ui_scripts_have_tests` fail on a script that
+has no test. Each script is its own test, so `python3 -I tests/unit.py --only cmd_NAME` runs one.
+Then make its golden, as below. Keep scripts independent: each starts from a new State (`tk_state`)
+and leaves nothing behind.
+
+**Fixtures** are one table (`TR_FIXTURES` in `transcript_test.odin`) that both kinds share. It is
+built on the test kit (`tk_*`): State in memory, and a temp folder only for `fixture home`.
+- `project`; `session` with tabs in a given state (`tabs=301:waiting:9m,302:pi.working`: see
+  `tr_tab`); `history`; `machine` (another machine and a mirrored session);
+- `home`, `file`, `workspace` (the workspace saved in the home);
+- `clear sessions|machines`.
+
+To add one, add a row to the table, a comment line with its arguments, and a proc beside
+`tr_session` when hand-written tests need it too. Pokes (`set PATH VALUE` sets any State field by
+path), views (`show`) and checks (`check`) are tables too; the window adds its own (`UI_SHOWS`,
+`UI_SETS`).
+
+**Updating and reviewing a golden.** A run writes its text to `build/cmd/NAME.out` (or
+`build/ui/`). A failure prints the first differing lines. When the change is meant, run the test
+with `DECKHAND_GOLDEN_UPDATE=1` (for example
+`DECKHAND_GOLDEN_UPDATE=1 python3 -I tests/unit.py --only cmd_NAME`), which writes the golden.
+Then read its `git diff` as you would code. A pull request lists every golden it changes, and why.
+A `FAILED` line (a `never` or a `check`) fails the test even after an update.
 
 ## Scenes
 

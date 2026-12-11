@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import { describe, it } from "node:test";
 import { browserRefusal, CONTROL_EVENT, CONTROL_READY } from "../lib/protocol.ts";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRuntimePolicyTracker, matchCommandGuard, normalizeToolArgs, sanitizeActivePolicies } from "../lib/runtime-policies.ts";
@@ -389,6 +389,55 @@ describe("command_guard policies in pi", () => {
 			assert.deepEqual([recorded.length, sent.length], [0, 2], "past the cap: neither recorded nor nudged");
 		});
 	});
+
+	it("memory extension: a core reply that arrives after a session reset is dropped (no nudge, not counted)", async () => {
+		await withEnv({}, async () => {
+			const loadMemory = (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+			const ee = new EventEmitter();
+			const hooks: Record<string, Function[]> = {};
+			const sent: any[] = [];
+			const recorded: any[] = [];
+			const held: (() => void)[] = [];
+			const fakePi: any = {
+				events: { on: (ev: string, fn: (...a: any[]) => void) => (ee.on(ev, fn), () => ee.off(ev, fn)), emit: (ev: string, ...a: any[]) => ee.emit(ev, ...a) },
+				on: (ev: string, fn: Function) => { (hooks[ev] ??= []).push(fn); },
+				registerTool: () => {},
+				getAllTools: () => [],
+				sendMessage: async (msg: any) => { sent.push(msg); },
+			};
+			loadMemory(fakePi);
+			fakePi.events.on(CONTROL_EVENT, (req: any) => {
+				const t = req.command.type;
+				const answer = (data: object) => fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data } });
+				if (t === "policy_trigger_record") {
+					recorded.push(req.command);
+					held.push(() => answer({ recorded: true, capped: false, shadow: false }));
+					return;
+				}
+				answer(t === "policy_active" ? { policies: [sleepPolicy(false, "pol-sleep")] } : t === "memory_loaded" ? { enabled: false, context: "" } : { context: "", recorded: true });
+			});
+			fakePi.events.emit(CONTROL_READY, true);
+			const settle = () => new Promise((r) => setTimeout(r, 10));
+			hooks["session_start"][0]({}, { model: { id: "m" } });
+			await settle();
+
+			hooks["tool_call"][0]({ toolName: "bash", input: { command: "sleep 60" } });
+			await settle();
+			assert.equal(recorded.length, 1, "recorded, reply pending");
+			hooks["session_start"][0]({}, { model: { id: "m" } });
+			await settle();
+			held.shift()!();
+			await settle();
+			assert.equal(sent.length, 0, "the old session's reply sends no nudge into the new session");
+
+			hooks["tool_call"][0]({ toolName: "bash", input: { command: "sleep 60" } });
+			await settle();
+			assert.equal(recorded[1].triggers_in_session, 1, "the dropped reply was not counted against the new session's cap");
+			held.shift()!();
+			await settle();
+			assert.equal(sent.length, 1, "a reply in the same session still nudges");
+		});
+	});
 });
 
 describe("scripts/policy-backtest.mjs", () => {
@@ -440,5 +489,72 @@ describe("scripts/policy-backtest.mjs", () => {
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+
+	it("runs when invoked through a symlinked path or a path with a space", () => {
+		const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "bt-")));
+		try {
+			const repo = path.resolve("../..");
+			const args = ["--rule", "no_foreground_sleep", "--days", "1", "--pi-root", path.join(root, "none")];
+			symlinkSync(repo, path.join(root, "lnk"));
+			const spaced = path.join(root, "a b");
+			mkdirSync(path.join(spaced, "scripts"), { recursive: true });
+			copyFileSync(path.join(repo, "scripts/policy-backtest.mjs"), path.join(spaced, "scripts/policy-backtest.mjs"));
+			symlinkSync(path.join(repo, "integrations"), path.join(spaced, "integrations"));
+			for (const script of [path.join(root, "lnk/scripts/policy-backtest.mjs"), path.join(spaced, "scripts/policy-backtest.mjs")]) {
+				const out = execFileSync(process.execPath, [script, ...args], { encoding: "utf8" });
+				assert.match(out, /^no_foreground_sleep, last 1 days: 0 matches in 0 transcripts/, script);
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it("redacts sample commands, best effort, beyond the shared token shapes", async () => {
+		const { redactCommand } = await import("../../../scripts/policy-backtest.mjs");
+		const cases: [string, string][] = [
+			['curl -H "Authorization: Bearer abcdef1234567890xyz" x; sleep 30', 'curl -H "Authorization: Bearer [REDACTED]" x; sleep 30'],
+			["curl -H 'authorization: bearer abc.def' x", "curl -H 'authorization: bearer [REDACTED]' x"],
+			["mysql --password hunter2 -h db; sleep 30", "mysql --password [REDACTED] -h db; sleep 30"],
+			["tool --password=hunter2 x", "tool --password=[REDACTED] x"],
+			["gh x --token abc123 && y", "gh x --token [REDACTED] && y"],
+			["gh x --token=abc123", "gh x --token=[REDACTED]"],
+			["svc --api-key k123 --secret 's e c'", "svc --api-key [REDACTED] --secret [REDACTED]"],
+			["mysql -uroot -phunter2 db; sleep 30", "mysql -uroot -p[REDACTED] db; sleep 30"],
+			["mysql -h db -p hunter2 db", "mysql -h db -p [REDACTED] db"],
+			["mysqladmin -u root -phunter2 status", "mysqladmin -u root -p[REDACTED] status"],
+			["mysql -p -h db", "mysql -p -h db"],
+			["curl -u admin:hunter2 x; sleep 30", "curl -u admin:[REDACTED] x; sleep 30"],
+			['curl --user "admin:hunter2" x', 'curl --user "admin:[REDACTED]" x'],
+			["curl --user=admin:hunter2 x", "curl --user=admin:[REDACTED] x"],
+			["git clone https://me:hunter2@github.com/o/r", "git clone https://me:[REDACTED]@github.com/o/r"],
+			["mkdir -p x && sleep 30", "mkdir -p x && sleep 30"],
+			["ps -p 123; sleep 30", "ps -p 123; sleep 30"],
+			["git push -u origin main", "git push -u origin main"],
+		];
+		for (const [input, want] of cases) assert.equal(redactCommand(input), want, input);
+		assert.equal(redactCommand("export K=AKIAABCDEFGHIJKLMNOP"), "export K=[REDACTED]", "the shared token shapes still apply");
+	});
+
+	it("centres a long sample on the sleep that matched, with … markers", async () => {
+		const { sample } = await import("../../../scripts/policy-backtest.mjs");
+		const pad = (c: string, n: number) => c.repeat(n);
+		const short = "cd x && sleep 30";
+		assert.equal(sample("no_foreground_sleep", short), short);
+		// a decoy `sleep 60` inside a heredoc first, the real one far down
+		const cmd = `cat <<'EOF'\nsleep 60\nEOF\necho ${pad("a", 200)}; sleep 45; echo ${pad("b", 200)}`;
+		const s = sample("no_foreground_sleep", cmd);
+		assert.equal(s.length, 160);
+		assert.ok(s.startsWith("…") && s.endsWith("…"), s);
+		const at = s.indexOf("sleep 45");
+		assert.ok(at > 40 && at < 120, `sleep 45 near the middle: ${s}`);
+		// the sleep near the start: no leading marker
+		const early = sample("no_foreground_sleep", `sleep 30; echo ${pad("c", 300)}`);
+		assert.ok(early.startsWith("sleep 30") && early.endsWith("…") && early.length === 160, early);
+		// the sleep near the end: no trailing marker
+		const late = sample("no_foreground_sleep", `echo ${pad("d", 300)}; sleep 30`);
+		assert.ok(late.startsWith("…") && late.endsWith("; sleep 30") && late.length === 160, late);
+		// redacted and on one line
+		assert.equal(sample("no_foreground_sleep", "curl -u a:hunter2 x\nsleep 30"), "curl -u a:[REDACTED] x ⏎ sleep 30");
 	});
 });

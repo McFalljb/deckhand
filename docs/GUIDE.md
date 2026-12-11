@@ -3199,8 +3199,10 @@ Like every command guardrail it applies in pi tabs as well as Claude Code; pi su
 don't get policies yet. To see how often it would fire, run
 `node scripts/policy-backtest.mjs --rule no_foreground_sleep --days 14` in a Deckhand checkout: it
 reads your pi, Deckhand subagent and Claude Code transcripts, writes nothing, and prints the
-matches by harness, parent or subagent child and project, the seconds slept, and up to 15
-redacted sample commands.
+matches by harness, parent or subagent child and project, the seconds slept, and up to 15 sample
+commands, each cut around the `sleep` that matched. Redacting secrets from the samples is best
+effort (token shapes, `key=value`, `Bearer`, `--password`/`--token` values, mysql's `-p`,
+`-u user:pass`, URL passwords), so read them before you paste them anywhere.
 
 ### Extensions & mods
 

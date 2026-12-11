@@ -73,8 +73,7 @@ POLICY_RULE_PREFER_FD         :: "prefer_fd_over_find"
 POLICY_RULE_TESTS_BEFORE_PUSH :: "require_tests_before_push"
 POLICY_RULE_NO_FOREGROUND_SLEEP :: "no_foreground_sleep"
 
-POLICY_SLEEP_MIN_SECS :: 15 // no_foreground_sleep: a top-level foreground `sleep` this long or longer
-
+POLICY_SLEEP_MIN_SECS :: 15 // no_foreground_sleep: a foreground `sleep` (its command, group or loop not backgrounded) this long or longer
 
 POLICY_ERR_STREAK_MIN      :: 2
 POLICY_ERR_STREAK_MAX      :: 10

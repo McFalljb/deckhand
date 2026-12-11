@@ -9,12 +9,16 @@
 // Reads pi sessions (~/.pi/agent/sessions/**/*.jsonl), Deckhand subagent runs
 // (~/Library/Application Support/Deckhand/home/**/session.jsonl) and Claude Code projects
 // (~/.claude*/projects/**/*.jsonl). Writes nothing. Prints counts and at most 15 matching commands,
-// redacted and cut to 160 characters, to check precision; no other transcript text.
+// cut to 160 characters around the `sleep` that matched, to check precision; no other transcript
+// text. The redaction is best effort: known token shapes, key=value secrets, `Bearer x`,
+// --password/--token/--api-key/--secret values, mysql's -p, `-u user:pass` and URL credentials.
+// Read the samples before you paste them anywhere.
 // Needs Node 22.18+ (imports the TypeScript sources directly).
-import { createReadStream, readdirSync, statSync } from "node:fs";
+import { createReadStream, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { fileURLToPath } from "node:url";
 import { redact } from "../integrations/pi/lib/guardrails.ts";
 import { COMMAND_GUARD_RULES, matchCommandGuard, sleepSeconds } from "../integrations/pi/lib/runtime-policies.ts";
 
@@ -66,6 +70,47 @@ function literalSleep(cmd) {
 	return Number.isFinite(total) ? total : 0;
 }
 
+// Sample redaction: the shared redact (token shapes, key=value) plus command-line credential
+// shapes. Kept here, not in guardrails.ts: that one runs on every tool result and file text, where
+// these flag shapes would change real output. Best effort.
+const QUOTED_OR_WORD = `("[^"]*"|'[^']*'|[^\\s"';&|]+)`;
+const SAMPLE_PATTERNS = [
+	[/\b(Bearer\s+)[^\s"';&|]+/gi, "$1[REDACTED]"],
+	[new RegExp(`(--(?:pass(?:word|wd)|token|api[-_]?key|secret)(?:=|\\s+))${QUOTED_OR_WORD}`, "gi"), "$1[REDACTED]"],
+	// mysql and mysqladmin only: there -p is the password (elsewhere mkdir -p, ps -p)
+	[/(\bmysql(?:admin)?(?:\s+[^\s;&|]+)*?\s+-p)(\s*)(?!-)("[^"]*"|'[^']*'|[^\s;&|"']+)/g, "$1$2[REDACTED]"],
+	[/((?:^|\s)(?:-u\s*|--user(?:=|\s+))["']?[^\s:"']+:)[^\s"';&|]+/g, "$1[REDACTED]"],
+];
+
+export function redactCommand(cmd) {
+	let out = redact(cmd, true);
+	for (const [r, rep] of SAMPLE_PATTERNS) out = out.replace(r, rep);
+	return out;
+}
+
+// Where in `s` the `sleep` that makes it match starts: the first one that matches with every other
+// `sleep` disabled; 0 if none does, or if the command matches with all of them disabled.
+function matchIndex(rule, s) {
+	const at = [...s.matchAll(/(?<=^|[\s;&|(){}`])sleep\b/g)].map((m) => m.index);
+	const only = (keep) => at.reduce((t, i) => (i === keep ? t : `${t.slice(0, i)}sleeq${t.slice(i + 5)}`), s);
+	if (!at.length || matchCommandGuard(rule, only(-1))) return 0;
+	return at.find((i) => matchCommandGuard(rule, only(i))) ?? 0;
+}
+
+// One redacted line of at most SAMPLE_CHARS, centred on the match, with … where it was cut.
+export function sample(rule, cmd) {
+	const red = redactCommand(cmd);
+	const at = matchIndex(rule, red);
+	const line = (t) => t.replace(/[\u0000-\u001f\u007f]+/g, " ⏎ ").replace(/\s+/g, " ");
+	const pre = line(red.slice(0, at)).trimStart(), s = pre + line(red.slice(at)).trimEnd();
+	if (s.length <= SAMPLE_CHARS) return s;
+	let start = Math.max(0, Math.min(pre.length - (SAMPLE_CHARS >> 1), s.length - SAMPLE_CHARS)), end = start + SAMPLE_CHARS;
+	const head = start > 0, tail = end < s.length;
+	if (head) start++;
+	if (tail) end--;
+	return `${head ? "…" : ""}${s.slice(start, end)}${tail ? "…" : ""}`;
+}
+
 function project(cwd) {
 	if (!cwd) return "(unknown)";
 	// worktrees: <repo>-worktrees/<branch> counts as <repo>
@@ -87,10 +132,8 @@ export async function backtest(opts) {
 		bump("by_project", project(cwd));
 		// reservoir sample
 		seen++;
-		const s = redact(cmd, true).replace(/[\u0000-\u001f\u007f]+/g, " ⏎ ").replace(/\s+/g, " ").trim();
-		const clipped = s.length > SAMPLE_CHARS ? `${s.slice(0, SAMPLE_CHARS - 1)}…` : s;
-		if (out.samples.length < SAMPLES) out.samples.push(clipped);
-		else { const j = Math.floor(Math.random() * seen); if (j < SAMPLES) out.samples[j] = clipped; }
+		if (out.samples.length < SAMPLES) out.samples.push(sample(opts.rule, cmd));
+		else { const j = Math.floor(Math.random() * seen); if (j < SAMPLES) out.samples[j] = sample(opts.rule, cmd); }
 	};
 
 	const scan = async (file, harness, childPath) => {
@@ -160,7 +203,12 @@ function print(o) {
 	for (const s of o.samples) console.log(`  ${s}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run as a script, also through a symlink or a path with a space (import.meta.url is the real,
+// percent-encoded path; argv[1] is as typed).
+const isMain = (() => {
+	try { return fileURLToPath(import.meta.url) === realpathSync(process.argv[1] ?? ""); } catch { return false; }
+})();
+if (isMain) {
 	try {
 		const opts = parseArgs(process.argv.slice(2));
 		const o = await backtest(opts);

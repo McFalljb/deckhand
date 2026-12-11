@@ -1906,6 +1906,7 @@ export default function memory(pi: ExtensionAPI) {
 	});
 
 	const deliverCommandGuard = async (hits: PolicyTriggerEvent[]) => {
+		const gen = sessionGen;
 		for (const t of hits) {
 			if (!hasCoreConnection()) return;
 			let r: any;
@@ -1920,6 +1921,8 @@ export default function memory(pi: ExtensionAPI) {
 			} catch {
 				continue;
 			}
+			// a new session started while core answered: the hit and its cap belong to the old one
+			if (gen !== sessionGen) return;
 			if (t.shadow || !r?.ok) continue;
 			const d = r.data ?? {};
 			if (d.capped === true || d.recorded === false || d.shadow === true) continue;
@@ -1957,28 +1960,7 @@ export default function memory(pi: ExtensionAPI) {
 
 	const deliverPolicyTriggers = (triggers: PolicyTriggerEvent[]) => {
 		for (const t of triggers) {
-			try {
-				if (typeof (pi as any).sendMessage === "function") {
-					try {
-						(pi as any).events?.emit?.(EXT_STEER_EVENT, { source: "memory" });
-					} catch {}
-					void Promise.resolve(
-						(pi as any).sendMessage(
-							{ customType: "deckhand-policy-nudge", content: t.nudgeText, display: true },
-							{ deliverAs: "steer" },
-						),
-					).catch(() => {});
-				} else if (typeof (pi as any).sendUserMessage === "function") {
-					try {
-						(pi as any).events?.emit?.(EXT_STEER_EVENT, { source: "memory" });
-					} catch {}
-					void Promise.resolve(
-						(pi as any).sendUserMessage(t.nudgeText, { deliverAs: "steer" }),
-					).catch(() => {});
-				}
-			} catch {
-				// Never throw if pi is busy or closing.
-			}
+			sendNudge(t.nudgeText);
 			if (hasCoreConnection()) {
 				void callCore({
 					type: "policy_trigger_record",

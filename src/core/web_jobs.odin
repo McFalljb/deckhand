@@ -14,7 +14,8 @@ package core
 //   op "read"  (text: Edit as note's) → {form (null: it stays a note), form_err, err (the parse's)}
 //
 // The form also carries the note's settings the window's form leaves as they are (its Advanced
-// section): enabled, touches, worktree and the ## Check section's command. Each is written only
+// section): enabled, touches, worktree and the ## Script section's command (`check`; a note's
+// ## Check, the old name, is it too). Each is written only
 // when sent (an older page sends none: the note's own stay), and only when it differs from what
 // the note says (its line stays as it was otherwise).
 //
@@ -56,7 +57,7 @@ Job_Draft :: struct {
 	enabled:      Maybe(string) `cmd:"omit,red=bytes"`, // true | false (a new job, no path: always true, as job_save creates it)
 	touches:      Maybe(string) `cmd:"omit,red=bytes"`, // paths, comma-separated, one holding a comma in double quotes ("" = none: the line goes)
 	worktree:     Maybe(string) `cmd:"omit,red=bytes"`, // "" (no line) | false | true (the parser refuses it: not supported yet)
-	check:        Maybe(string) `cmd:"omit,red=bytes"`, // the ## Check section's command ("" = no section)
+	check:        Maybe(string) `cmd:"omit,red=bytes"`, // the ## Script (or ## Check) section's command ("" = no section)
 }
 
 JOB_DRAFT_PRESETS := [Sched_Preset]string {
@@ -181,7 +182,7 @@ job_draft_form :: proc(c: Job_Draft) -> (f: Job_Form, err: string) {
 	f.notify = c.notify == "attention" || c.notify == "never" ? c.notify : "always"
 	f.model, f.hours, f.max_cost = strings.trim_space(c.model), strings.trim_space(c.hours), strings.trim_space(c.max_cost)
 	f.timeout, f.max_turns = strings.trim_space(c.timeout), strings.trim_space(c.max_turns)
-	// the fields this form does not show (enabled, touches, worktree, ## Check) stay as the note has them
+	// the fields this form does not show (enabled, touches, worktree, ## Script) stay as the note has them
 	if c.base != "" {
 		if g, gerr := job_form_from_note(c.base); gerr == "" do f.disabled, f.touches, f.worktree, f.check = g.disabled, g.touches, g.worktree, g.check
 	}
@@ -236,7 +237,7 @@ job_draft_advanced :: proc(c: Job_Draft, f: ^Job_Form) -> (err: string) {
 			if strings.has_prefix(strings.trim_space(l), "```") || note_known_heading(l) do bad = true
 		}
 		if bad {
-			if err == "" do err = "Check: it cannot hold a ``` line or a ## Prompt, ## Check or ## Recent runs heading"
+			if err == "" do err = "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check or ## Recent runs heading"
 		} else do f.check = cmd
 	}
 	return

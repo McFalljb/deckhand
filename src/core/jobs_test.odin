@@ -79,7 +79,7 @@ jobs_note_parse :: proc(t: ^testing.T) {
 	testing.expect_value(t, d.timeout, 20 * 60)
 	testing.expect_value(t, d.max_turns, 40)
 	testing.expect(t, strings.contains(d.prompt, "List open PRs") && strings.contains(d.prompt, "## Output format"), d.prompt)
-	testing.expect_value(t, d.check, "gh pr list")
+	testing.expect_value(t, d.script, "gh pr list")
 }
 
 // Approval was never a frontmatter key (it lived in state.json): an

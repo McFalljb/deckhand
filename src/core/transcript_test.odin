@@ -11,23 +11,30 @@ package core
 //
 //   # text                  copied to the transcript (so is every script line)
 //   fixture NAME ARGS       state set up without a command (TR_FIXTURES); its changes are not written
-//   as CALLER               ui | ui:web | ui:hub | control | script | internal | panel:TAB[:claude] | mod:ID | app:TAB
-//   > JSON                  run as the caller; $rep(N,TEXT) is TEXT N times, comma-joined (%d = 1..N)
+//   as CALLER               ui | ui:web | ui:hub | control | script | internal | panel:TAB[:claude] |
+//                           app:TAB | mod:ID[:CAP,CAP..] (Mod_Cap names; default display)
+//   > JSON                  run as the caller; $rep(N,TEXT) is TEXT N times, comma-joined (%d = 1..N;
+//                           TEXT ends at the first `)` and must be whole: no `)` inside it)
 //   each C1 C2 .. > JSON    the same command as each caller in turn
 //   set NAME ARGS           a named poke (TR_SETS), else `set PATH VALUE`: a State field by path
-//                           (layout.left_width, tab:101.status, session:5.title); enums by name
+//                           (layout.left_width, tab:101.status, session:5.title); enums by name.
+//                           Then what run_command derives after a change (tr_derive) runs
 //   show NAME ARGS          a read-only view (TR_SHOWS)
-//   check NAME ARGS         a relation a golden cannot state (TR_CHECKS); fails the test itself
+//   check NAME ARGS         a relation a golden cannot state (TR_CHECKS)
 //   never TEXT              from here on TEXT must not be written, nor be in a file written or in
-//                           what the command log keeps (command_json, redacted); fails the test itself
+//                           what the command log keeps (command_json, redacted)
 //
 // What is written, under a line:
 //   [CALLER] {reply}        the command's result (`parse: ERROR` when the parser refused it)
-//   ~ SECTION.path = value  a stream field that changed; `~ path gone`, `~ SECTION gone`. A field
-//                           that first appears with its zero value is left out; clocks are <time>
+//   ~ SECTION.path = value  a stream field that changed (zero values too); `~ path gone`,
+//                           `~ SECTION gone`. A clock (tr_render) is written relative to now:
+//                           <now>, <now-3m>; `(changed)` after it when it moved but reads the same
 //   ! STUB ...              what left the core through a stub (the pi bridge, an OS notification)
 //   @ FILE path = value     a file under the fixture home changed (JSON files field by field)
-//   REPLICA ...             the replica refused the delta, or wrote a section back differently
+//   FAILED: ...             a mistake in the script (an unknown verb, caller, fixture, number...),
+//                           a check or a never, the replica refusing or writing a section back
+//                           differently, a layout audit's problem. The test fails whatever the golden
+//                           says (also while DECKHAND_GOLDEN_UPDATE=1 writes it); the script runs on
 //
 // The run's text is in build/cmd/NAME.out. DECKHAND_GOLDEN_UPDATE=1 writes it over the golden:
 // read the diff, and say in the pull request why each golden changed.
@@ -59,6 +66,7 @@ Tr :: struct {
 	mark:      int, // where the current line's output starts (never)
 	failures:  int, // FAILED lines: the test fails at the end, golden or not
 	settle:    bool, // fixtures since the stream was last read: read quietly before the next line
+	root:      string, // where tests/ and build/ are (tr_root; the harness's own test: a temp folder)
 }
 
 // Another machine's replica and mirror (fixture machine).
@@ -87,35 +95,40 @@ tr_cur: ^Tr
 TR_FIXTURES := [?]Tr_Verb {
 	// project id=1 label=web cwd=/tmp/p: a project, selected
 	{"project", proc(tr: ^Tr, _: []string, kv: map[string]string) {
-		p := Project{id = tr_u64(kv["id"]), group = .Projects, cwd = strings.clone(kv["cwd"] or_else "/tmp/proj"), label = strings.clone(kv["label"] or_else "proj")}
+		p := Project{id = tr_u64(tr_need(kv, "id")), group = .Projects, cwd = strings.clone(kv["cwd"] or_else "/tmp/proj"), label = strings.clone(kv["label"] or_else "proj")}
 		append(&state.projects, p)
 		state.selected_project = p.id
 	}},
 	// session id=5 title=T [project=1] [cwd=/x] tabs=SPEC,SPEC: an open session (tr_tab: SPEC)
 	{"session", proc(tr: ^Tr, _: []string, kv: map[string]string) {
+		if "tabs" not_in kv {
+			tr_fail(tr, "session: no tabs=")
+			return
+		}
 		pid := tr_u64(kv["project"]) if "project" in kv else state.selected_project
-		tr_session(tr_u64(kv["id"]), kv["title"] or_else "", ..strings.split(kv["tabs"], ",", context.temp_allocator), project = pid, cwd = kv["cwd"] or_else "")
+		tr_session(tr_u64(tr_need(kv, "id")), kv["title"] or_else "", ..strings.split(tr_need(kv, "tabs"), ",", context.temp_allocator), project = pid, cwd = kv["cwd"] or_else "")
 	}},
 	// history id=zz title=T: a closed session of the selected project's
 	{"history", proc(tr: ^Tr, _: []string, kv: map[string]string) {
-		append(&state.sessions, Session{id = strings.clone(kv["id"]), path = fmt.aprintf("/tmp/proj/%s.jsonl", kv["id"]), title = strings.clone(kv["title"])})
+		id := tr_need(kv, "id")
+		append(&state.sessions, Session{id = strings.clone(id), path = fmt.aprintf("/tmp/proj/%s.jsonl", id), title = strings.clone(kv["title"])})
 	}},
 	// machine no=3 name=nuc status=online [session=9 title=T tabs=SPEC,..]: another machine, and a
 	// session of its as its link mirrors it (mirror_merge)
 	{"machine", proc(tr: ^Tr, _: []string, kv: map[string]string) {
 		state.settings.remote_machines = true
-		no := tr_u64(kv["no"])
+		no := tr_u64(tr_need(kv, "no"))
 		ms := make([]Machine_View, len(state.machines) + 1)
 		copy(ms, state.machines)
 		delete(state.machines)
 		state.machines = ms
-		ms[len(ms) - 1] = {no = no, name = strings.clone(kv["name"])}
-		tr_enum(&ms[len(ms) - 1].status, kv["status"] or_else "online")
+		ms[len(ms) - 1] = {no = no, name = strings.clone(tr_need(kv, "name"))}
+		if !tr_enum(&ms[len(ms) - 1].status, kv["status"] or_else "online") do tr_bad(fmt.tprintf("machine: no status %s", kv["status"]))
 		if "session" not_in kv do return
 		x := new(Tr_Mirror)
 		x.no = no
-		s := Open_Session{id = tr_u64(kv["session"]), project_id = 5, pi_session_id = strings.clone("abc"), cwd = strings.clone("/home/me/api"), title = strings.clone(kv["title"])}
-		for spec in strings.split(kv["tabs"], ",", context.temp_allocator) do append(&s.tabs, tr_tab(spec))
+		s := Open_Session{id = tr_u64(tr_need(kv, "session")), project_id = 5, pi_session_id = strings.clone("abc"), cwd = strings.clone("/home/me/api"), title = strings.clone(kv["title"])}
+		for spec in strings.split(tr_need(kv, "tabs"), ",", context.temp_allocator) do append(&s.tabs, tr_tab(spec))
 		s.active_tab = s.tabs[0].id
 		append(&x.r.open_sessions, s)
 		mirror_merge(no, &x.r, &x.m)
@@ -130,7 +143,8 @@ TR_FIXTURES := [?]Tr_Verb {
 	// file PATH TEXT: a file under the home
 	{"file", proc(tr: ^Tr, args: []string, _: map[string]string) {
 		if tr.home == "" do tr_fail(tr, "file: no fixture home")
-		else if len(args) > 1 do tk_write(fmt.tprintf("%s/%s", tr.home, args[0]), args[1])
+		else if len(args) != 2 do tr_fail(tr, "file: PATH TEXT")
+		else do tk_write(fmt.tprintf("%s/%s", tr.home, args[0]), args[1])
 	}},
 	// workspace: the workspace is saved in the home, after each line that changed it (persist.odin)
 	{"workspace", proc(tr: ^Tr, _: []string, _: map[string]string) {
@@ -188,18 +202,21 @@ tr_tab :: proc(spec: string) -> Tab {
 	case "question": t.kind, t.agent, t.question = Pi_Tab{}, .Idle, true
 	case:
 		t.kind = Pi_Tab{}
-		tr_enum(&t.agent, strings.trim_prefix(need, "pi."))
+		if !strings.has_prefix(need, "pi.") || !tr_enum(&t.agent, need[3:]) do tr_bad(fmt.tprintf("tab %s: no state %s", spec, need))
 	}
 	if len(f) > 3 do t.prog.msg = strings.clone(f[3])
 	t.status_key = status_key(tab_status_view(t))
 	if len(f) > 2 && f[2] != "" {
-		n, _ := strconv.parse_int(f[2][:len(f[2]) - 1])
-		unit := time.Second
-		switch f[2][len(f[2]) - 1] {
+		age := f[2]
+		unit := time.Duration(0)
+		switch age[len(age) - 1] {
+		case 's': unit = time.Second
 		case 'm': unit = time.Minute
 		case 'h': unit = time.Hour
 		}
-		t.status_since = time.time_add(time.now(), -time.Duration(n) * unit)
+		n, ok := strconv.parse_int(age[:len(age) - 1], 10)
+		if unit == 0 || !ok || n < 0 do tr_bad(fmt.tprintf("tab %s: an age is N and s, m or h: %s", spec, age))
+		else do t.status_since = time.time_add(time.now(), -time.Duration(n) * unit)
 	}
 	return t
 }
@@ -208,7 +225,10 @@ tr_tab :: proc(spec: string) -> Tab {
 
 TR_SETS := [?]Tr_Verb {
 	// bridge up | down: whether the pi bridge stub takes what is sent
-	{"bridge", proc(tr: ^Tr, args: []string, _: map[string]string) {tr.bridge_up = len(args) > 0 && args[0] == "up"}},
+	{"bridge", proc(tr: ^Tr, args: []string, _: map[string]string) {
+		if len(args) != 1 || (args[0] != "up" && args[0] != "down") do tr_fail(tr, "set bridge up|down")
+		else do tr.bridge_up = args[0] == "up"
+	}},
 	// restore: the workspace as the home's workspace.json holds it now (workspace_restore)
 	{"restore", proc(tr: ^Tr, _: []string, _: map[string]string) {
 		text, _ := os.read_entire_file(persist.path, context.temp_allocator)
@@ -219,7 +239,7 @@ TR_SETS := [?]Tr_Verb {
 TR_SHOWS := [?]Tr_Verb {
 	// status TAB: its row's mark, its need, whether pi waits, its tooltip
 	{"status", proc(tr: ^Tr, args: []string, _: map[string]string) {
-		_, tab, _ := find_tab(tr_u64(args[0]))
+		_, tab, _ := find_tab(tr_u64(args[0] if len(args) > 0 else ""))
 		if tab == nil do fmt.sbprintf(&tr.out, "  no tab\n")
 		else do fmt.sbprintf(&tr.out, "  dot=%v need=%d waiting=%v explain=%q\n", tab_status_view(tab^).dot, tab_need(tab^), tab.waiting, status_explain(tab^))
 	}},
@@ -260,6 +280,20 @@ tr_fail :: proc(tr: ^Tr, msg: string) {
 	tr.failures += 1
 }
 
+// A script's mistake found by a helper hand-written tests share (tr_tab, tr_u64): the script's
+// failure while one runs, else the test's panic.
+tr_bad :: proc(msg: string) {
+	if tr_cur != nil do tr_fail(tr_cur, msg)
+	else do panic(msg)
+}
+
+// kv[k], which the line must have.
+tr_need :: proc(kv: map[string]string, k: string) -> string {
+	v, ok := kv[k]
+	if !ok do tr_bad(fmt.tprintf("no %s=", k))
+	return v
+}
+
 // ---- stubs: what leaves the core is written ----
 
 @(private = "file")
@@ -275,8 +309,10 @@ tr_notify :: proc(title, body: string) {
 
 // ---- the runner ----
 
+// A number in a script (tr_bad when it is not one).
 tr_u64 :: proc(s: string) -> u64 {
-	n, _ := strconv.parse_u64(s)
+	n, ok := strconv.parse_u64(s, 10)
+	if !ok do tr_bad(fmt.tprintf("not a number: %q", s))
 	return n
 }
 
@@ -285,42 +321,91 @@ tr_enum :: proc(p: ^$E, name: string) -> bool {
 	return tr_assign(p, type_info_of(E), name) == ""
 }
 
+// A caller as `as` names it; false (and the script fails): not one.
 @(private = "file")
-tr_caller :: proc(s: string) -> Caller {
+tr_caller :: proc(tr: ^Tr, s: string) -> (c: Caller, ok: bool) {
 	p := strings.split(s, ":", context.temp_allocator)
-	c: Caller
+	n := len(p)
 	switch p[0] {
-	case "ui":       c.kind = .UI
-	case "control":  c.kind = .Control
-	case "script":   c.kind = .Script
-	case "internal": c.kind = .Internal
-	case "panel":    c = {kind = .Panel, tab_id = tr_u64(p[1]), claude = len(p) > 2 && p[2] == "claude"}
-	case "app":      c = {kind = .App, tab_id = tr_u64(p[1])}
-	case "mod":      c = {kind = .Mod, mod_id = p[1], mod_caps = {.Display}}
+	case "ui":
+		c.kind = .UI
+		ok = n == 1 || (n == 2 && (p[1] == "web" || p[1] == "hub"))
+		if n == 2 do c.web, c.hub = p[1] == "web", p[1] == "hub"
+	case "control":  c.kind, ok = .Control, n == 1
+	case "script":   c.kind, ok = .Script, n == 1
+	case "internal": c.kind, ok = .Internal, n == 1
+	case "panel":
+		ok = (n == 2 || (n == 3 && p[2] == "claude")) && tr_digits(p[1])
+		if ok do c = {kind = .Panel, tab_id = tr_u64(p[1]), claude = n == 3}
+	case "app":
+		ok = n == 2 && tr_digits(p[1])
+		if ok do c = {kind = .App, tab_id = tr_u64(p[1])}
+	case "mod":
+		ok = (n == 2 || n == 3) && p[1] != ""
+		c = {kind = .Mod, mod_id = p[1], mod_caps = {.Display}}
+		if ok && n == 3 {
+			c.mod_caps = {}
+			for name in strings.split(p[2], ",", context.temp_allocator) {
+				cap, found := mod_cap_from_name(name)
+				if found do c.mod_caps += {cap}
+				ok &&= found
+			}
+		}
 	}
-	if c.kind == .UI && len(p) > 1 {
-		c.web = p[1] == "web"
-		c.hub = p[1] == "hub"
-	}
-	return c
+	if !ok do tr_fail(tr, fmt.tprintf("no caller %q: ui[:web|:hub] control script internal panel:TAB[:claude] app:TAB mod:ID[:CAP,..]", s))
+	return
 }
 
-// $rep(N,TEXT): TEXT N times, comma-joined, %d = 1..N.
 @(private = "file")
-tr_expand :: proc(s: string) -> string {
-	i := strings.index(s, "$rep(")
-	if i < 0 do return s
-	comma := i + strings.index(s[i:], ",")
-	end := strings.last_index(s, ")")
+tr_digits :: proc(s: string) -> bool {
+	_, ok := strconv.parse_u64(s, 10)
+	return ok
+}
+
+// Each $rep(N,TEXT): TEXT N times, comma-joined, %d = 1..N. TEXT ends at the first `)`, so it
+// must be whole there (its quotes, braces and brackets closed); false (the script fails) if not.
+@(private = "file")
+tr_expand :: proc(tr: ^Tr, s: string) -> (string, bool) {
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, s[:i])
-	for k in 1 ..= int(tr_u64(s[i + 5:comma])) {
-		if k > 1 do strings.write_byte(&b, ',')
-		part, _ := strings.replace_all(s[comma + 1:end], "%d", fmt.tprint(k), context.temp_allocator)
-		strings.write_string(&b, part)
+	rest := s
+	for {
+		i := strings.index(rest, "$rep(")
+		if i < 0 do break
+		strings.write_string(&b, rest[:i])
+		body := rest[i + 5:]
+		comma := strings.index_byte(body, ',')
+		end := strings.index_byte(body, ')')
+		n, nok := strconv.parse_int(body[:max(comma, 0)], 10)
+		if comma < 0 || end < comma || !nok || n < 1 || !tr_whole(body[comma + 1:end]) {
+			tr_fail(tr, "$rep(N,TEXT): N a number, TEXT whole with no `)` inside it")
+			return "", false
+		}
+		for k in 1 ..= n {
+			if k > 1 do strings.write_byte(&b, ',')
+			part, _ := strings.replace_all(body[comma + 1:end], "%d", fmt.tprint(k), context.temp_allocator)
+			strings.write_string(&b, part)
+		}
+		rest = body[end + 1:]
 	}
-	strings.write_string(&b, s[end + 1:])
-	return strings.to_string(b)
+	strings.write_string(&b, rest)
+	return strings.to_string(b), true
+}
+
+// JSON text whose strings, objects and arrays all close.
+@(private = "file")
+tr_whole :: proc(s: string) -> bool {
+	depth, quoted := 0, false
+	for i := 0; i < len(s); i += 1 {
+		switch {
+		case quoted && s[i] == '\\': i += 1
+		case s[i] == '"':             quoted = !quoted
+		case quoted:
+		case s[i] == '{' || s[i] == '[': depth += 1
+		case s[i] == '}' || s[i] == ']': depth -= 1
+		}
+		if depth < 0 do return false
+	}
+	return depth == 0 && !quoted
 }
 
 // A line's words: "quoted" (Odin escapes) or k="quoted" as one word, quotes taken off.
@@ -349,10 +434,7 @@ tr_words :: proc(s: string) -> (args: []string, kv: map[string]string) {
 	return out[:], kv
 }
 
-@(private = "file")
-tr_zero :: proc(v: string) -> bool {return v == "0" || v == `""` || v == "false" || v == "null"}
-
-// v flattened into path -> value; a clock's value is whether it is set (<time>).
+// v flattened into path -> value as written (tr_render writes a clock relative to now).
 @(private = "file")
 tr_flatten :: proc(path: string, v: json.Value, into: ^map[string]string) {
 	key :: proc(path, k: string) -> string {return path == "" ? k : fmt.tprintf("%s.%s", path, k)}
@@ -366,9 +448,6 @@ tr_flatten :: proc(path: string, v: json.Value, into: ^map[string]string) {
 		b := strings.builder_make(context.temp_allocator)
 		json_quote(&b, string(x))
 		into[path] = strings.to_string(b)
-	case json.Integer:
-		timed := strings.has_suffix(path, "_since") || strings.has_suffix(path, "_at") || x >= 100_000_000_000_000_000
-		into[path] = timed && x != 0 ? "<time>" : fmt.tprint(x)
 	case json.Null:
 		into[path] = "null"
 	case:
@@ -376,11 +455,43 @@ tr_flatten :: proc(path: string, v: json.Value, into: ^map[string]string) {
 	}
 }
 
-// One section's (or file's) fields now against before: the lines that say what changed. A field
-// that first appears with its zero value is left out.
+// A clock is any integer that reads as nanoseconds from TR_CLOCK_PAST before now to TR_CLOCK_AHEAD
+// after it (time.Time on the wire, and i64 stamps such as shown_at): it is written relative to now
+// (<now> within TR_CLOCK_NOW, else <now-3m>, <now+2h>, to the second), so a golden does not hold
+// the day it ran. Nothing is hidden: the value moves, the text moves (tr_diff writes `(changed)`
+// after one that moved within the same text). An id or a hash in that range reads as a clock too,
+// and its changes still show.
+TR_CLOCK_PAST :: 2 * 365 * 24 * time.Hour
+TR_CLOCK_AHEAD :: 60 * 24 * time.Hour
+TR_CLOCK_NOW :: 5 * time.Second
+
+@(private = "file")
+tr_render :: proc(v: string) -> string {
+	n, ok := strconv.parse_i64(v, 10)
+	if !ok do return v
+	now := time.now()._nsec
+	d := time.Duration(n - now)
+	if d < -TR_CLOCK_PAST || d > TR_CLOCK_AHEAD do return v
+	if abs(d) < TR_CLOCK_NOW do return "<now>"
+	sec := (i64(d) + (d < 0 ? -500_000_000 : 500_000_000)) / 1_000_000_000
+	sign := sec < 0 ? "-" : "+"
+	sec = abs(sec)
+	if sec % 3600 == 0 do return fmt.tprintf("<now%s%dh>", sign, sec / 3600)
+	if sec % 60 == 0 do return fmt.tprintf("<now%s%dm>", sign, sec / 60)
+	return fmt.tprintf("<now%s%ds>", sign, sec)
+}
+
+// One section's (or file's) fields now against before: the lines that say what changed, every
+// field that is new included (zero ones too: "" and null differ, as an item's [0] = 0 does).
 @(private = "file")
 tr_diff :: proc(lines: ^[dynamic]string, prefix: string, old: map[string]string, now: map[string]string) {
-	for k, v in now do if was, had := old[k]; had ? was != v : !tr_zero(v) do append(lines, fmt.tprintf("%s%s = %s", prefix, k, v))
+	for k, v in now {
+		was, had := old[k]
+		if had && was == v do continue
+		r := tr_render(v)
+		if had && tr_render(was) == r do r = fmt.tprintf("%s (changed)", r)
+		append(lines, fmt.tprintf("%s%s = %s", prefix, k, r))
+	}
 	for k in old do if k not_in now do append(lines, fmt.tprintf("%s%s gone", prefix, k))
 }
 
@@ -421,29 +532,50 @@ tr_changes :: proc(tr: ^Tr, quiet := false) {
 			tr_diff(&lines, "~ ", old^, now)
 			tr_keep(old, now)
 		}
-		if err := replica_apply(&tr.replica, delta); err != "" do fmt.sbprintf(&tr.out, "  REPLICA REFUSED: %s\n", err)
-		else {
-			// only the changed sections, each as state_sections writes it (all of them, once, for
-			// one that went or one this does not write itself)
-			all: map[string]string
-			slice.sort(names[:])
-			for name in names {
-				back, ok := tr_replica_section(&tr.replica, name)
-				if !ok || gone[name] {
-					if all == nil {
-						all = make(map[string]string, context.temp_allocator)
-						for x in state_sections(&tr.replica) do all[x[0]] = x[1]
-					}
-					back = all[name]
-				}
-				if back != tr.sent.sections[name] do fmt.sbprintf(&tr.out, "  REPLICA DIFFERS: %s\n", name)
-			}
-		}
+		tr_replica_check(tr, delta, names[:], gone)
 	}
 	if persist.path != "" && persist_dirty() do persist_save()
 	if tr.home != "" do tr_files(tr, &lines)
 	slice.sort(lines[:])
 	if !quiet do for l in lines do fmt.sbprintf(&tr.out, "  %s\n", l)
+}
+
+// The replica applies delta and must write each of names (the sections it carries) back as
+// they were sent: only those (tr_replica_all at the end checks all of them).
+@(private = "file")
+tr_replica_check :: proc(tr: ^Tr, delta: string, names: []string, gone: map[string]bool) {
+	if err := replica_apply(&tr.replica, delta); err != "" {
+		tr_fail(tr, fmt.tprintf("REPLICA REFUSED: %s", err))
+		return
+	}
+	// each as state_sections writes it (all of them, once, for one that went or one this does not
+	// write itself)
+	all: map[string]string
+	slice.sort(names)
+	for name in names {
+		back, ok := tr_replica_section(&tr.replica, name)
+		if !ok || gone[name] {
+			if all == nil {
+				all = make(map[string]string, context.temp_allocator)
+				for x in state_sections(&tr.replica) do all[x[0]] = x[1]
+			}
+			back = all[name]
+		}
+		if back != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS: %s", name))
+	}
+}
+
+// Every section of the replica against what was sent (a delta that damaged a section it did not
+// carry shows here).
+@(private = "file")
+tr_replica_all :: proc(tr: ^Tr) {
+	back := make(map[string]string, context.temp_allocator)
+	for x in state_sections(&tr.replica) do back[x[0]] = x[1]
+	names := make([dynamic]string, context.temp_allocator)
+	for name in tr.sent.sections do append(&names, name)
+	for name in back do if name not_in tr.sent.sections do append(&names, name)
+	slice.sort(names[:])
+	for name in names do if back[name] != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS at the end: %s", name))
 }
 
 // Section name of the replica r, written as state_sections writes it; false: a section this does
@@ -458,7 +590,7 @@ tr_replica_section :: proc(r: ^State, name: string) -> (string, bool) {
 	}
 	i := strings.index_byte(name, ':')
 	if i < 0 do return "", false
-	id := tr_u64(name[i + 1:])
+	id, _ := strconv.parse_u64(name[i + 1:], 10)
 	for &os in r.open_sessions {
 		switch name[:i + 1] {
 		case SECTION_TABS:
@@ -520,7 +652,10 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 
 @(private = "file")
 tr_command :: proc(tr: ^Tr, who: string, text: string) {
-	cmd, err := parse_command(tr_expand(text), context.temp_allocator)
+	caller, cok := tr_caller(tr, who)
+	expanded, eok := tr_expand(tr, text)
+	if !cok || !eok do return
+	cmd, err := parse_command(expanded, context.temp_allocator)
 	if err != "" {
 		fmt.sbprintf(&tr.out, "  [%s] parse: %s\n", who, err)
 		return
@@ -528,7 +663,7 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 	log := command_json(cmd, redact = true)
 	for s in tr.nevers do if strings.contains(log, s) do tr_fail(tr, fmt.tprintf("never %q: in the command log", s))
 	tr.req += 1
-	r := run_command(cmd, tr_caller(who), tr.req)
+	r := run_command(cmd, caller, tr.req)
 	inbox_drain()
 	fmt.sbprintf(&tr.out, "  [%s] %s\n", who, result_json(r))
 	tr_changes(tr)
@@ -585,16 +720,22 @@ tr_assign :: proc(p: rawptr, ti: ^runtime.Type_Info, v: string) -> string {
 		}
 		return fmt.tprintf("no value %s", v)
 	case runtime.Type_Info_Boolean:
+		if base.size != 1 do return "a field set cannot take (a bool wider than a byte)"
+		if v != "true" && v != "false" do return fmt.tprintf("not true or false: %s", v)
 		(^bool)(p)^ = v == "true"
 	case runtime.Type_Info_Integer:
-		n, ok := strconv.parse_i64(v)
+		if base.size > 8 do return "a field set cannot take (an integer wider than 64 bits)"
+		n, ok := strconv.parse_i64(v, 10)
 		if !ok do return fmt.tprintf("not a number: %s", v)
 		tr_put_int(p, base.size, n)
 	case runtime.Type_Info_Float:
-		f, _ := strconv.parse_f64(v)
+		f, ok := strconv.parse_f64(v)
+		if !ok do return fmt.tprintf("not a number: %s", v)
 		if base.size == 4 do (^f32)(p)^ = f32(f)
-		else do (^f64)(p)^ = f
+		else if base.size == 8 do (^f64)(p)^ = f
+		else do return "a field set cannot take (a 16-bit float)"
 	case runtime.Type_Info_String:
+		if x.is_cstring do return "a field set cannot take (a cstring)"
 		(^string)(p)^ = strings.clone(v)
 	case:
 		return "a field set cannot take"
@@ -607,13 +748,13 @@ tr_assign :: proc(p: rawptr, ti: ^runtime.Type_Info, v: string) -> string {
 tr_begin :: proc(tr: ^Tr, t: ^testing.T) -> runtime.Allocator {
 	a := tk_state(t)
 	context.allocator = a
-	tr^ = {t = t, who = "ui", bridge_up = true}
+	tr^ = {t = t, who = "ui", bridge_up = true, root = tr_root()}
 	tr_cur = tr
 	settings_defaults() // as a core starts
 	action_item_bridge_send = tr_bridge
 	platform.notify = tr_notify
 	full := state_full_json(&state, &tr.sent)
-	if err := replica_apply(&tr.replica, full); err != "" do fmt.sbprintf(&tr.out, "REPLICA REFUSED state.full: %s\n", err)
+	if err := replica_apply(&tr.replica, full); err != "" do tr_fail(tr, fmt.tprintf("REPLICA REFUSED state.full: %s", err))
 	for name, text in tr.sent.sections {
 		v, _ := json.parse_string(text, .JSON, true, context.temp_allocator)
 		now := make(map[string]string, context.temp_allocator)
@@ -640,19 +781,27 @@ tr_line :: proc(tr: ^Tr, line: string, extra := Tr_Tables{}) -> bool {
 	verb, _, rest := strings.partition(line, " ")
 	tr.mark = len(tr.out.buf)
 	if verb != "fixture" do tr_settle(tr)
-	switch verb {
-	case "", "#":
+	switch {
+	case strings.trim_space(line) == "", strings.has_prefix(line, "#"):
 		return true
+	case line[0] == ' ' || line[0] == '\t':
+		tr_fail(tr, "an indented line (output copied from a golden?)")
+		return true
+	}
+	switch verb {
 	case "as":
-		tr.who = rest
+		if _, ok := tr_caller(tr, rest); ok do tr.who = rest
 		return true
 	case ">":
 		tr_command(tr, tr.who, rest)
 	case "each":
-		callers, _, text := strings.partition(rest, " > ")
-		for w in strings.fields(callers, context.temp_allocator) do tr_command(tr, w, text)
+		callers, sep, text := strings.partition(rest, " > ")
+		who := strings.fields(callers, context.temp_allocator)
+		if sep == "" || len(who) == 0 do tr_fail(tr, "each C1 C2 .. > JSON")
+		else do for w in who do tr_command(tr, w, text)
 	case "never":
-		append(&tr.nevers, strings.clone(rest))
+		if rest == "" do tr_fail(tr, "never TEXT")
+		else do append(&tr.nevers, strings.clone(rest))
 		return true
 	case "fixture", "set", "show", "check":
 		args, kv := tr_words(rest)
@@ -672,12 +821,26 @@ tr_line :: proc(tr: ^Tr, line: string, extra := Tr_Tables{}) -> bool {
 			if err := tr_set_path(args[0], args[1]); err != "" do tr_fail(tr, fmt.tprintf("set %s: %s", args[0], err))
 		} else do tr_fail(tr, fmt.tprintf("no %s %s", verb, args[0]))
 		if verb == "fixture" do tr.settle = true
-		else if verb == "set" do tr_changes(tr)
+		else if verb == "set" {
+			tr_derive()
+			tr_changes(tr)
+		}
 	case:
 		return false
 	}
 	tr_never(tr)
 	return true
+}
+
+// What run_command derives after a command that changed State (commands.odin), after a `set`: a
+// poke shows in the stream as a command's change would (a status's since, the tidy project list,
+// a job's owner), on its own line.
+tr_derive :: proc() {
+	if tidy_shown_sig() != tidy_shown do projects_tidy()
+	status_since_sweep()
+	jobs_owners_refresh()
+	state.version += 1
+	window_state_changed()
 }
 
 // What the fixtures since the last line changed, read quietly (one read for a run of them).
@@ -699,7 +862,7 @@ tr_root :: proc() -> string {
 
 // The lines of tests/KIND/NAME.EXT (kind: cmd or ui).
 tr_script :: proc(tr: ^Tr, kind, name, ext: string) -> []string {
-	data, err := os.read_entire_file(fmt.tprintf("%s/tests/%s/%s.%s", tr_root(), kind, name, ext), context.temp_allocator)
+	data, err := os.read_entire_file(fmt.tprintf("%s/tests/%s/%s.%s", tr.root, kind, name, ext), context.temp_allocator)
 	if err != nil {
 		tr_fail(tr, fmt.tprintf("tests/%s/%s.%s: %v", kind, name, ext, err))
 		return nil
@@ -717,22 +880,32 @@ tr_stop :: proc(tr: ^Tr) {
 	tr_cur = nil
 }
 
-// The end of a script: tr_stop, the run's text in build/KIND/NAME.out and against the golden.
-tr_end :: proc(tr: ^Tr, kind, name: string) {
+// The end of a script: the whole replica checked, tr_stop, the run's text in build/KIND/NAME.out,
+// then the verdict: false when a line FAILED (also while DECKHAND_GOLDEN_UPDATE=1 writes the
+// golden) or the golden differs; msg says how.
+tr_finish :: proc(tr: ^Tr, kind, name: string) -> (ok: bool, msg: string) {
+	tr_settle(tr)
+	tr_replica_all(tr)
 	tr_stop(tr)
-	testing.expectf(tr.t, tr.failures == 0, "tests/%s/%s: %d FAILED lines (build/%s/%s.out)", kind, name, tr.failures, kind, name)
 	got := strings.to_string(tr.out)
 	if tr.home != "" do got, _ = strings.replace_all(got, tr.home, "$HOME", context.temp_allocator)
-	root := tr_root()
-	os.make_directory_all(fmt.tprintf("%s/build/%s", root, kind))
-	_ = os.write_entire_file(fmt.tprintf("%s/build/%s/%s.out", root, kind, name), transmute([]u8)got)
-	golden := fmt.tprintf("%s/tests/%s/%s.golden", root, kind, name)
+	os.make_directory_all(fmt.tprintf("%s/build/%s", tr.root, kind))
+	_ = os.write_entire_file(fmt.tprintf("%s/build/%s/%s.out", tr.root, kind, name), transmute([]u8)got)
+	failed := ""
+	if tr.failures > 0 {
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, "tests/%s/%s: %d FAILED lines (build/%s/%s.out):", kind, name, tr.failures, kind, name)
+		for l in strings.split_lines(got, context.temp_allocator) do if strings.has_prefix(l, "  FAILED: ") do fmt.sbprintf(&b, "\n%s", l)
+		failed = strings.to_string(b)
+	}
+	golden := fmt.tprintf("%s/tests/%s/%s.golden", tr.root, kind, name)
 	if os.get_env("DECKHAND_GOLDEN_UPDATE", context.temp_allocator) == "1" {
 		_ = os.write_entire_file(golden, transmute([]u8)got)
-		return
+		return failed == "", failed
 	}
+	if failed != "" do return false, failed
 	want, _ := os.read_entire_file(golden, context.temp_allocator)
-	if got == string(want) do return
+	if got == string(want) do return true, ""
 	// one hunk: from the first line that differs to the last
 	a := strings.split_lines(string(want), context.temp_allocator)
 	b := strings.split_lines(got, context.temp_allocator)
@@ -743,33 +916,125 @@ tr_end :: proc(tr: ^Tr, kind, name: string) {
 	d := strings.builder_make(context.temp_allocator)
 	for l in a[i:min(ea, i + 20)] do fmt.sbprintf(&d, "\n  - %s", l)
 	for l in b[i:min(eb, i + 20)] do fmt.sbprintf(&d, "\n  + %s", l)
-	testing.expectf(tr.t, false, "tests/%s/%s.golden differs from this run (build/%s/%s.out) from line %d; DECKHAND_GOLDEN_UPDATE=1 takes a change you meant:%s", kind, name, kind, name, i + 1, strings.to_string(d))
+	return false, fmt.tprintf("tests/%s/%s.golden differs from this run (build/%s/%s.out) from line %d; DECKHAND_GOLDEN_UPDATE=1 takes a change you meant:%s", kind, name, kind, name, i + 1, strings.to_string(d))
+}
+
+tr_end :: proc(tr: ^Tr, kind, name: string) {
+	ok, msg := tr_finish(tr, kind, name)
+	testing.expect(tr.t, ok, msg)
+}
+
+// Each line echoed, then run (its temp memory goes with it).
+@(private = "file")
+tr_run :: proc(tr: ^Tr, lines: []string) {
+	for line in lines {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		fmt.sbprintf(&tr.out, "%s\n", line)
+		if !tr_line(tr, line) do tr_fail(tr, fmt.tprintf("unknown line: %s", line))
+	}
 }
 
 // Runs tests/cmd/NAME.cmd against tests/cmd/NAME.golden.
 cmdlog :: proc(t: ^testing.T, name: string) {
 	tr: Tr
 	context.allocator = tr_begin(&tr, t)
-	for line in tr_script(&tr, "cmd", name, "cmd") {
-		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // what a line allocates goes with it
-		fmt.sbprintf(&tr.out, "%s\n", line)
-		if !tr_line(&tr, line) do tr_fail(&tr, fmt.tprintf("unknown line: %s", line))
-	}
+	tr_run(&tr, tr_script(&tr, "cmd", name, "cmd"))
 	tr_end(&tr, "cmd", name)
 }
 
-// The harness itself: a never text written and an unknown fixture are failures, and the lines
-// after them still run.
+// The harness reports each of its failure modes: the script fails, also while
+// DECKHAND_GOLDEN_UPDATE=1 writes the golden (here into a temp folder), and the lines after a
+// failure still run. A clean script passes the same way.
 @(test)
 cmd_harness_reports :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	for line in ([]string{"fixture session id=10 tabs=101:pi.working", "never Pick", "as panel:101", `> {"type":"action_items.set","tab_id":101,"items":[{"id":"ai-1","title":"Pick","mode":"open"}]}`, "fixture nonsense", "check attention_counts", "show status 101"}) {
-		testing.expect(t, tr_line(&tr, line), line)
+	root := tk_dir(t, "trh")
+	os.make_directory_all(fmt.tprintf("%s/tests/cmd", root))
+	tk_env(t, "DECKHAND_GOLDEN_UPDATE", "1")
+	S :: "fixture session id=10 tabs=101:pi.working"
+	SET :: `> {"type":"action_items.set","tab_id":101,"items":[{"id":"ai-1","title":"Pick","mode":"open"}]}`
+	Case :: struct {
+		name:  string,
+		want:  string, // in the FAILED lines
+		lines: []string,
+		hook:  proc(tr: ^Tr), // after the lines: what a script cannot do (the replica damaged)
 	}
-	out := strings.to_string(tr.out)
-	testing.expectf(t, tr.failures == 2 && strings.count(out, "FAILED") == 2 && strings.contains(out, "dot=Running"), "%d failures:\n%s", tr.failures, out)
+	cases := []Case {
+		{"clean", "", {S, "as panel:101", SET, "show status 101"}, nil},
+		{"unknown caller", "no caller \"contrl\"", {S, "as contrl"}, nil},
+		{"caller without its tab", "no caller \"panel\"", {S, "as panel"}, nil},
+		{"caller with a bad tab", "no caller \"app:x\"", {S, "each app:x > {}"}, nil},
+		{"mod with an unknown cap", "no caller \"mod:m:display,dsplay\"", {S, "as mod:m:display,dsplay"}, nil},
+		{"never written", "never \"Pick\": written", {S, "never Pick", "as panel:101", SET}, nil},
+		{"never in a file", "in workspace.json", {"fixture home", "fixture workspace", `never "attention"`, `> {"type":"set_sidebar_view","view":"attention"}`}, nil},
+		{"unknown fixture", "no fixture nonsense", {"fixture nonsense"}, nil},
+		{"unknown check", "no check nonsense", {"check nonsense"}, nil},
+		{"unknown show", "no show nonsense", {"show nonsense"}, nil},
+		{"unknown set", "no set nonsense", {"set nonsense"}, nil},
+		{"set an unknown field", "no field nonsense", {"set layout.nonsense 1"}, nil},
+		{"set a bool to yes", "not true or false", {"set layout.left_open yes"}, nil},
+		{"set a float to a word", "not a number: wide", {"set layout.left_width wide"}, nil},
+		{"set an integer to a word", "not a number: x", {"set current_session x"}, nil},
+		{"set bridge sideways", "set bridge up|down", {"set bridge sideways"}, nil},
+		{"indented line", "an indented line", {S, `  > {"type":"set_sidebar_view","view":"attention"}`}, nil},
+		{"unknown verb", "unknown line: frobnicate", {"frobnicate"}, nil},
+		{"each without >", "each C1 C2", {"each ui control {}"}, nil},
+		{"bad number", "not a number: \"abc\"", {"fixture session id=abc tabs=1"}, nil},
+		{"age without a unit", "an age is N", {"fixture session id=5 tabs=1:waiting:30"}, nil},
+		{"unknown tab state", "no state wating", {"fixture session id=5 tabs=1:wating"}, nil},
+		{"no tabs=", "session: no tabs=", {"fixture session id=5"}, nil},
+		{"$rep without a number", "$rep(N,TEXT)", {`> {"type":"action_items.set","tab_id":101,"items":[$rep(x,{"id":"a"})]}`}, nil},
+		{"$rep with ) inside", "$rep(N,TEXT)", {S, "as panel:101", `> {"type":"action_items.set","tab_id":101,"items":[$rep(2,{"id":"ai-%d","title":"(a)","mode":"open"})]}`}, nil},
+		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
+		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
+			names := []string{"view"}
+			delta := strings.concatenate({`{"v":1,"type":"state.delta","version":`, fmt.tprint(state.version), `,"sections":{"view":{"focus_widget":"zzz"}}}`}, context.temp_allocator)
+			tr_replica_check(tr, delta, names, {})
+		}},
+		{"replica damaged where no delta went", "REPLICA DIFFERS at the end: view", {S}, proc(tr: ^Tr) {tr.replica.sidebar.view = .Attention}},
+	}
+	for c in cases {
+		tr: Tr
+		context.allocator = tr_begin(&tr, t)
+		tr.root = root
+		tr_run(&tr, c.lines)
+		if c.hook != nil do c.hook(&tr)
+		tr_run(&tr, {"show fleet"}) // a line after the failure still runs
+		ok, msg := tr_finish(&tr, "cmd", "self")
+		out := strings.to_string(tr.out)
+		golden, _ := os.read_entire_file(fmt.tprintf("%s/tests/cmd/self.golden", root), context.temp_allocator)
+		run, _ := os.read_entire_file(fmt.tprintf("%s/build/cmd/self.out", root), context.temp_allocator)
+		testing.expectf(t, len(golden) > 0 && string(golden) == string(run), "%s: the update wrote the golden", c.name)
+		os.remove(fmt.tprintf("%s/tests/cmd/self.golden", root))
+		testing.expectf(t, strings.contains(out, "need="), "%s: the lines after it ran:\n%s", c.name, out)
+		if c.name == "clean" do testing.expectf(t, ok && tr.failures == 0, "clean: %s", msg)
+		else do testing.expectf(t, !ok && tr.failures > 0 && strings.contains(msg, c.want), "%s: not reported as %q:\n%s", c.name, c.want, out)
+	}
+	// what a field set cannot write is refused, not written wrong
+	cs: cstring
+	wide: i128
+	testing.expect(t, tr_assign(&cs, type_info_of(cstring), "x") != "" && cs == nil, "a cstring")
+	testing.expect(t, tr_assign(&wide, type_info_of(i128), "1") != "" && wide == 0, "an i128")
+}
+
+// A clock reads relative to now; one that moved within the same text says so.
+@(test)
+cmd_harness_clocks :: proc(t: ^testing.T) {
+	now := time.now()._nsec
+	ns :: proc(x: i64) -> string {return fmt.tprint(x)}
+	testing.expect_value(t, tr_render(ns(now)), "<now>")
+	testing.expect_value(t, tr_render(ns(now - i64(3 * time.Minute))), "<now-3m>")
+	testing.expect_value(t, tr_render(ns(now + i64(2 * time.Hour))), "<now+2h>")
+	testing.expect_value(t, tr_render(ns(now - i64(90 * time.Second))), "<now-90s>")
+	testing.expect_value(t, tr_render("800"), "800")
+	testing.expect_value(t, tr_render(`"x"`), `"x"`)
+	lines: [dynamic]string
+	defer delete(lines)
+	old, now_ := make(map[string]string, context.temp_allocator), make(map[string]string, context.temp_allocator)
+	old["a"], old["b"] = ns(now - 1000), "800"
+	now_["a"], now_["b"], now_["c"] = ns(now), ns(now), "0"
+	tr_diff(&lines, "", old, now_)
+	slice.sort(lines[:])
+	testing.expectf(t, slice.equal(lines[:], []string{"a = <now> (changed)", "b = <now>", "c = 0"}), "%v", lines)
 }
 
 // One test per script, so each runs alone (--only cmd_NAME) and a script cannot be left out.

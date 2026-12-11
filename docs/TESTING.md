@@ -159,13 +159,13 @@ no processes, sockets or sleeps.
 - **Command transcripts:** `tests/cmd/NAME.cmd`, run by `cmdlog` (`src/core/transcript_test.odin`)
   in the core's test binary. A script names fixtures, picks a caller (`as panel:101`) and sends
   commands as the wire's JSON (`> {...}`) through `parse_command` and `run_command`. Under each
-  line the harness writes each reply, the state stream's fields that changed (`~ path = value`;
-  clocks show as `<time>`), what went out through a stub (`! bridge ...`) and the files written
-  under the fixture home (`@ ...`). After every line a replica applies the stream's delta and must
-  write the changed sections back unchanged. `never TEXT` (a secret: never written, never in a
-  file, never in what the command log keeps) and `check NAME` (a relation, such as two counts that
-  must agree) fail the test themselves. The script language is at the top of
-  `transcript_test.odin`.
+  line the harness writes each reply, the state stream's fields that changed (`~ path = value`),
+  what went out through a stub (`! bridge ...`) and the files written under the fixture home
+  (`@ ...`). After every line a replica applies the stream's delta and must write the changed
+  sections back unchanged; at the end of the script it must write every section back unchanged.
+  `never TEXT` (a secret: never written, never in a file, never in what the command log keeps)
+  and `check NAME` (a relation, such as two counts that must agree) fail the test themselves. The
+  script language is at the top of `transcript_test.odin`.
 - **UI transcripts:** `tests/ui/NAME.ui`, run by `uisnap` (`src/ui_transcript_test.odin`) in the
   window's test binary against `ui_layout`. They take every command-transcript line, plus the
   scenes' verbs `click`, `rclick`, `hover`, `key` and `type`, and these:
@@ -174,7 +174,40 @@ no processes, sockets or sleeps.
   - `menu`: the open context menu's rows;
   - `audit`: the layout audit, at every width.
 
-  A layout runs only for a line that reads one.
+  A layout runs only for a line that reads one. What `snap`, `rows`, `audit` and the inputs write
+  goes through `never` too; each problem the audit finds is a `FAILED` line.
+
+  A UI script starts from `tk_window_reset` and `ui_tr_reset` and ends with `ui_tr_reset`. Clay
+  keeps a scroll offset from one layout (and one test) to the next, so `ui_tr_reset` puts the
+  scrolls a script can move back (`nav` today) along with the window's globals (the menu, the
+  filter, the hover, the Attention view's keyboard row). A script that moves another scroll or
+  window global adds it there.
+
+**What a line writes.**
+- **Clocks.** An integer that reads as a time within two years before now and 60 days after it
+  (`time.Time` on the wire, and nanosecond stamps such as `shown_at` and `status_since`) is
+  written relative to now: `<now>` within 5 seconds, else `<now-9m>`, `<now+2h>`, `<now-90s>`. So
+  a golden does not hold the day it ran, and nothing is hidden: a clock that moves from one time
+  to another writes a line; one that moves but reads the same (two moments both `<now>`) is
+  followed by `(changed)`. An id or a hash that happens to fall in that range reads as a clock;
+  its changes still show.
+- **Zero values.** A field a script line brings in is written with its value, zero ones too, so
+  `""` and `null`, an empty list and none, and `answer_selected[0] = 0` all show. What fixtures
+  set up is not written (the stream is read quietly before the next line that is not a fixture).
+- **`set`.** `set PATH VALUE` (or a named poke) changes State directly, then runs what
+  `run_command` derives after a command that changed State (`tr_derive`: the tidy project list, a
+  tab's `status_since`, the jobs' owners, the version). So the stream under a `set` shows only
+  what the product could send, and what the poke caused is written under the `set` line, not
+  under the next command.
+- **Golden text, not failures.** `parse: ERROR` (the parser refused a command), `restore: ...`,
+  `(not drawn)` (the element is not in the layout) and `(no menu)` are what happened, part of the
+  golden: a change to them is a diff, like any other line.
+- **Failures.** A `FAILED:` line fails the test whatever the golden says, also while
+  `DECKHAND_GOLDEN_UPDATE=1` writes it: a mistake in the script (an indented line, an unknown verb,
+  caller, fixture, key or modifier, a number, bool or age that does not parse, a missing
+  argument such as `tabs=`, a `$rep` whose text holds a `)`), a `never` or a `check`, the replica
+  refusing a delta or writing a section back differently, an audit's problem. The lines after it
+  still run. `cmd_harness_reports` and `ui_harness_reports` prove each kind fails.
 
 **When to write which.**
 - A transcript for anything a user or a caller can do: commands, who may send them, what the
@@ -189,7 +222,9 @@ no processes, sockets or sleeps.
 **Adding a script.** Write `tests/cmd/NAME.cmd` (or `tests/ui/NAME.ui`) and add its one-line test
 beside the others at the end of the harness's file: `cmd_NAME` (`cmdlog(t, "NAME")`) or `ui_NAME`
 (`uisnap(t, "NAME")`). `cmd_scripts_have_tests` and `ui_scripts_have_tests` fail on a script that
-has no test. Each script is its own test, so `python3 -I tests/unit.py --only cmd_NAME` runs one.
+has no test. Each script is its own test, so `python3 -I tests/unit.py --only cmd_NAME` runs one,
+and `tests/unit.py` runs each in its own process (`SPLIT`), so one that panics does not hide the
+others.
 Then make its golden, as below. Keep scripts independent: each starts from a new State (`tk_state`)
 and leaves nothing behind.
 
@@ -210,7 +245,7 @@ path), views (`show`) and checks (`check`) are tables too; the window adds its o
 with `DECKHAND_GOLDEN_UPDATE=1` (for example
 `DECKHAND_GOLDEN_UPDATE=1 python3 -I tests/unit.py --only cmd_NAME`), which writes the golden.
 Then read its `git diff` as you would code. A pull request lists every golden it changes, and why.
-A `FAILED` line (a `never` or a `check`) fails the test even after an update.
+A `FAILED` line fails the test even after an update.
 
 ## Scenes
 

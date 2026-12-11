@@ -99,6 +99,7 @@ click open 0
   ~ panes:800.panes[0].active = 802
   ~ sessions.current_session = 800
   ~ sessions.open_sessions[7].active_tab = 802
+  ~ sessions.open_sessions[7].shown_at = <now>
 click attnidle
   hit Hit_Attention 2
 rows
@@ -220,6 +221,7 @@ key period cmd alt
   ~ view.sidebar.view = "attention"
 key enter
   ~ sessions.current_session = 600
+  ~ sessions.open_sessions[5].shown_at = <now>
   ~ view.focus_widget = ""
 
 # -- a question needs you as a waiting tab does; a row draws the tab that put it in its group

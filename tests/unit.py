@@ -110,6 +110,10 @@ SPLIT = {
     "changes_test": 2,
     "holder_client_test": 2,
     "term_view_stream_test": 2,
+    # the transcript scripts (docs/TESTING.md, "Transcripts"): a process each, so one that panics
+    # does not hide the others (more scripts than parts: raise it)
+    "core/transcript_test": 8,
+    "ui_transcript_test": 8,
 }
 # Seconds per test run alone on a quiet machine (process start included), for the SPLIT files' tests
 # of ~0.8 s or more; the others count TEST_COST_DEFAULT. Only their ratios within a file matter.

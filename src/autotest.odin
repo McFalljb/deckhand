@@ -440,8 +440,21 @@ sweep_hover :: proc(name: string, index: u32, steps: int) {
 
 // (also the UI transcripts' `key`, ui_transcript_test.odin)
 key_event :: proc(name: string, mods: u32) {
-	kc := sapp.Keycode.INVALID
-	ch: u32 = 0
+	kc, ch, _ := key_named(name)
+	send({type = .KEY_DOWN, key_code = kc, modifiers = mods})
+	// Cocoa sends the control character / symbol as CHAR too; mimic that.
+	if ch != 0 {
+		if mods & sapp.MODIFIER_CTRL != 0 && ch >= 'a' && ch <= 'z' do ch = ch - 'a' + 1
+		send({type = .CHAR, char_code = ch, modifiers = mods})
+	} else if kc == .ENTER {
+		send({type = .CHAR, char_code = 13, modifiers = mods})
+	}
+	send({type = .KEY_UP, key_code = kc, modifiers = mods})
+}
+
+// A script's key name: its key code and the character it types (0: none); false: no such name.
+key_named :: proc(name: string) -> (kc: sapp.Keycode, ch: u32, ok: bool) {
+	kc = .INVALID
 	switch name {
 	case "enter": kc = .ENTER
 	case "tab": kc = .TAB
@@ -485,15 +498,7 @@ key_event :: proc(name: string, mods: u32) {
 			}
 		}
 	}
-	send({type = .KEY_DOWN, key_code = kc, modifiers = mods})
-	// Cocoa sends the control character / symbol as CHAR too; mimic that.
-	if ch != 0 {
-		if mods & sapp.MODIFIER_CTRL != 0 && ch >= 'a' && ch <= 'z' do ch = ch - 'a' + 1
-		send({type = .CHAR, char_code = ch, modifiers = mods})
-	} else if kc == .ENTER {
-		send({type = .CHAR, char_code = 13, modifiers = mods})
-	}
-	send({type = .KEY_UP, key_code = kc, modifiers = mods})
+	return kc, ch, kc != .INVALID
 }
 
 type_text :: proc(s: string) {

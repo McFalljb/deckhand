@@ -13,6 +13,8 @@ each ui control mod:m app:101 panel:999 panel:101:claude panel:101 > {"type":"ac
   [panel:101] {"ok":true}
   ~ action_items:101.# = 1
   ~ action_items:101[0].allow_free_text = true
+  ~ action_items:101[0].answer_selected.# = 0
+  ~ action_items:101[0].answer_text = ""
   ~ action_items:101[0].context = "Line 1\nLine 2 \tindented"
   ~ action_items:101[0].default_plan = "Using in-memory stub"
   ~ action_items:101[0].id = "ai-1"
@@ -46,9 +48,11 @@ as internal
   ~ action_items:101 gone
   ~ tabs:10[0].agent = "unknown"
   ~ tabs:10[0].status_key = 0
-  ~ tabs:10[0].status_since = <time>
+  ~ tabs:10[0].status_since = <now>
 set tab:101.status exited
   ~ tabs:10[0].status = "exited"
+  ~ tabs:10[0].status_key = 5
+  ~ tabs:10[0].status_since = <now> (changed)
 as panel:101
 > {"type":"action_items.set","tab_id":101,"items":[{"id":"ai-1","title":"x","mode":"open"}]}
   [panel:101] {"ok":false,"error":"the tab's process has exited"}
@@ -59,33 +63,50 @@ as panel:201
 > {"type":"action_items.set","tab_id":201,"items":[{"id":"ai-1","title":"Pick DB","mode":"single","options":[{"label":"Postgres"},{"label":"SQLite"}],"status":"open"},{"id":"ai-2","title":"Open question","mode":"open","allow_free_text":true,"status":"open"},{"id":"ai-3","title":"Multi choice","mode":"multi","options":[{"label":"A"},{"label":"B"},{"label":"C"}],"allow_free_text":true,"status":"answered_pending","answer_selected":[0],"answer_text":"old note"}]}
   [panel:201] {"ok":true}
   ~ action_items:201.# = 3
+  ~ action_items:201[0].allow_free_text = false
+  ~ action_items:201[0].answer_selected.# = 0
+  ~ action_items:201[0].answer_text = ""
+  ~ action_items:201[0].context = ""
+  ~ action_items:201[0].default_plan = ""
   ~ action_items:201[0].id = "ai-1"
   ~ action_items:201[0].mode = "single"
   ~ action_items:201[0].options.# = 2
+  ~ action_items:201[0].options[0].description = ""
   ~ action_items:201[0].options[0].label = "Postgres"
+  ~ action_items:201[0].options[1].description = ""
   ~ action_items:201[0].options[1].label = "SQLite"
   ~ action_items:201[0].rev = 1
   ~ action_items:201[0].status = "open"
   ~ action_items:201[0].title = "Pick DB"
   ~ action_items:201[1].allow_free_text = true
+  ~ action_items:201[1].answer_selected.# = 0
+  ~ action_items:201[1].answer_text = ""
+  ~ action_items:201[1].context = ""
+  ~ action_items:201[1].default_plan = ""
   ~ action_items:201[1].id = "ai-2"
   ~ action_items:201[1].mode = "open"
+  ~ action_items:201[1].options.# = 0
   ~ action_items:201[1].rev = 1
   ~ action_items:201[1].status = "open"
   ~ action_items:201[1].title = "Open question"
   ~ action_items:201[2].allow_free_text = true
   ~ action_items:201[2].answer_selected.# = 1
+  ~ action_items:201[2].answer_selected[0] = 0
   ~ action_items:201[2].answer_text = "old note"
+  ~ action_items:201[2].context = ""
+  ~ action_items:201[2].default_plan = ""
   ~ action_items:201[2].id = "ai-3"
   ~ action_items:201[2].mode = "multi"
   ~ action_items:201[2].options.# = 3
+  ~ action_items:201[2].options[0].description = ""
   ~ action_items:201[2].options[0].label = "A"
+  ~ action_items:201[2].options[1].description = ""
   ~ action_items:201[2].options[1].label = "B"
+  ~ action_items:201[2].options[2].description = ""
   ~ action_items:201[2].options[2].label = "C"
   ~ action_items:201[2].rev = 1
   ~ action_items:201[2].status = "answered_pending"
   ~ action_items:201[2].title = "Multi choice"
-  ~ tabs:10[0].status_key = 5
 each panel:201 control mod:m script ui:hub > {"type":"action_item_answer","tab_id":201,"item_id":"ai-1","selected":[1]}
   [panel:201] {"ok":false,"error":"not allowed for this caller"}
   [control] {"ok":false,"error":"not allowed for this caller"}
@@ -130,33 +151,43 @@ as panel:301
   [panel:301] {"ok":true}
   ~ action_items:301.# = 1
   ~ action_items:301[0].allow_free_text = true
+  ~ action_items:301[0].answer_selected.# = 0
+  ~ action_items:301[0].answer_text = ""
   ~ action_items:301[0].context = "Details **here**"
   ~ action_items:301[0].default_plan = "Staging only"
   ~ action_items:301[0].id = "ai-1"
   ~ action_items:301[0].mode = "single"
   ~ action_items:301[0].options.# = 2
+  ~ action_items:301[0].options[0].description = ""
   ~ action_items:301[0].options[0].label = "Canary"
+  ~ action_items:301[0].options[1].description = ""
   ~ action_items:301[0].options[1].label = "Full"
   ~ action_items:301[0].rev = 1
   ~ action_items:301[0].status = "open"
   ~ action_items:301[0].title = "Confirm rollout"
   ~ tabs:12[0].status_key = 3
-  ~ tabs:12[0].status_since = <time>
+  ~ tabs:12[0].status_since = <now>
 show status 301
   dot=Question need=1 waiting=false explain="pi: 1 open action item · pi bridge, now"
 set tab:301.agent working
   ~ tabs:12[0].agent = "working"
+  ~ tabs:12[0].status_key = 1
+  ~ tabs:12[0].status_since = <now> (changed)
 show status 301
   dot=Running need=0 waiting=false explain="pi: working · pi bridge, now"
 set tab:301.agent idle
   ~ tabs:12[0].agent = "idle"
+  ~ tabs:12[0].status_key = 3
+  ~ tabs:12[0].status_since = <now> (changed)
 > {"type":"action_items.set","tab_id":301,"items":[{"id":"ai-1","title":"Confirm rollout","context":"Details **here**","mode":"single","options":[{"label":"Canary"},{"label":"Full"}],"allow_free_text":true,"status":"answered_pending","answer_selected":[0],"answer_text":"10% first"}]}
   [panel:301] {"ok":true}
   ~ action_items:301[0].answer_selected.# = 1
+  ~ action_items:301[0].answer_selected[0] = 0
   ~ action_items:301[0].answer_text = "10% first"
   ~ action_items:301[0].default_plan = ""
   ~ action_items:301[0].status = "answered_pending"
   ~ tabs:12[0].status_key = 0
+  ~ tabs:12[0].status_since = <now> (changed)
 show status 301
   dot=None need=0 waiting=false explain=""
 > {"type":"action_items.set","tab_id":301,"items":[]}
@@ -169,10 +200,17 @@ as panel:401
 > {"type":"action_items.set","tab_id":401,"items":[{"id":"ai-1","rev":1,"title":"API compatibility","mode":"single","options":[{"label":"Keep v1"},{"label":"Drop v1"}]}]}
   [panel:401] {"ok":true}
   ~ action_items:401.# = 1
+  ~ action_items:401[0].allow_free_text = false
+  ~ action_items:401[0].answer_selected.# = 0
+  ~ action_items:401[0].answer_text = ""
+  ~ action_items:401[0].context = ""
+  ~ action_items:401[0].default_plan = ""
   ~ action_items:401[0].id = "ai-1"
   ~ action_items:401[0].mode = "single"
   ~ action_items:401[0].options.# = 2
+  ~ action_items:401[0].options[0].description = ""
   ~ action_items:401[0].options[0].label = "Keep v1"
+  ~ action_items:401[0].options[1].description = ""
   ~ action_items:401[0].options[1].label = "Drop v1"
   ~ action_items:401[0].rev = 1
   ~ action_items:401[0].status = "open"

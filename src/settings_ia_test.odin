@@ -54,6 +54,7 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	sp_sub.filter = .All
 	sp_sub.sel_is_native = false
 	sp_sections_set_str(&sp_sub.sel_key, "")
+	sp_sections_set_str(&sp_sub.pending_key, "")
 	sp_skill.new_open = false
 	sp_overlays.loaded = false
 	sp_sections_set_str(&sp_overlays.err, "")
@@ -351,26 +352,27 @@ settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(empty_custom, "empty prompt body"), "empty custom body preview reports skip")
 
 	when core.TEST_HOOKS { // pi_models_set_cli_for_test
-		// a model pi doesn't list (the model picker's), saved by hand: the save says so in a toast, the
-		// row's lint has it, and the profile is not exported until it's fixed
+		// a model pi doesn't list, nor its fallbacks, saved by hand: the save warns in a toast and
+		// the row's lint has it, a warning; the profile is exported all the same
 		core.pi_models_set_cli_for_test({"anthropic/claude-sonnet-4", "openai/gpt-5"})
 		defer core.pi_models_set_cli_for_test(nil)
 		bad, _ := strings.replace(text, "model: anthropic/claude-sonnet-4", "model: anthropic/claude-sonet-9", 1, context.temp_allocator)
+		bad, _ = strings.replace(bad, "fallbackModels: [openai/gpt-5]", "fallbackModels: [openai/gpt-9]", 1, context.temp_allocator)
 		ed_select_all(e)
 		ed_insert(e, bad)
 		toast_clear()
 		r = core.run_command(core.Save_File{e.tab_id}, {kind = .UI})
 		testing.expect(t, r.ok, r.error)
 		core.inbox_drain()
-		testing.expect(t, toast.err && toast.text == `full-spec.md: unknown model "anthropic/claude-sonet-9" (not exported until it's fixed)`, toast.text)
+		testing.expect(t, !toast.err && toast.text == `full-spec.md: Warning: unknown model "anthropic/claude-sonet-9": pi's model list doesn't have it (nor its fallbackModels)`, toast.text)
 		atlas_subprof_refresh(force = true)
 		for q in atlas_page.subagent_profiles.profiles do if q.slug == "full-spec" {
-			issues := core.subagent_lint_raw_frontmatter(q.text, context.temp_allocator)
-			testing.expect(t, len(issues) == 1 && issues[0].code == "unknown_model", "its row's lint")
+			issues := sp_sub_lint(q.text)
+			testing.expect(t, len(issues) == 1 && issues[0].code == "unknown_model" && issues[0].severity == "warning", "its row's lint: a warning")
 		}
 		exported := false
-		for x in core.subagent_collect_for_harness("pi", proj, context.temp_allocator) do if x.slug == "full-spec" do exported = true
-		testing.expect(t, !exported, "not exported")
+		for x in core.subagent_collect_for_harness("claude", proj, context.temp_allocator) do if x.slug == "full-spec" do exported = true
+		testing.expect(t, exported, "exported all the same")
 	}
 	core.run_command(core.Close_Tab{tab_id = e.tab_id}, {kind = .UI})
 }
@@ -1116,4 +1118,240 @@ settings_ia_policies_new_asks_and_waits :: proc(t: ^testing.T) {
 	_ = ui_layout(W, H)
 	testing.expect(t, new_hit(), "saved: + New is on again")
 	sp_pol_cancel()
+}
+
+// Every text the last layout drew, one per line.
+@(private = "file")
+ia_texts :: proc(w, h: f32) -> string {
+	for _ in 0 ..< 3 do _ = ui_layout(w, h)
+	cmds := ui_layout(w, h)
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< int(cmds.length) {
+		c := clay.RenderCommandArray_Get(&cmds, i32(i))
+		if c.commandType != .Text do continue
+		strings.write_string(&b, string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]))
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+ia_find_sub :: proc(slug: string) -> int {
+	for p, i in atlas_page.subagent_profiles.profiles do if p.slug == slug do return i
+	return -1
+}
+
+// A subagent profile saved by hand from an editor tab (subagents_after_editor_save): each error
+// the lint gates on (bad YAML, mode, thinking, harness) toasts what is wrong, where it isn't
+// exported and what pi, which reads the file itself, does; the row says Error and the detail why;
+// it is not exported. The header's Model and Thinking refuse such a file ("Fix … first", with
+// Open in editor), and so does the core, so a rewrite never drops the bad key (a read-only
+// reviewer turned writer). A model pi's list doesn't have: a Warning (toast, row, detail), exported
+// all the same; Model ▾'s custom path warns the same way.
+@(test)
+settings_ia_subagent_hand_edit_errors_warnings_and_quick_controls :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	sp_ia_test_setup()
+	defer sp_ia_test_setup()
+	rc := core.run_command(core.Subagent_Profile_Create{slug = "hand", template = "blank", scope = "global"}, {kind = .UI})
+	testing.expectf(t, rc.ok, "create: %s", rc.error)
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	atlas_subprof_refresh(force = true)
+	idx := ia_find_sub("hand")
+	if !testing.expect(t, idx >= 0, "hand listed") do return
+	path := strings.clone(atlas_page.subagent_profiles.profiles[idx].path, context.temp_allocator)
+	save :: proc(path, text: string) {
+		_ = os.write_entire_file(path, transmute([]u8)text)
+		toast_clear()
+		core.settings_after_save(0, path)
+		core.inbox_drain()
+		atlas_subprof_refresh(force = true)
+	}
+	exported :: proc() -> bool {
+		for x in core.subagent_collect_for_harness("claude", "", context.temp_allocator) do if x.slug == "hand" do return true
+		return false
+	}
+	head := "---\ndescription: Hand-edited\n"
+
+	cases := []struct {
+		line, msg, pi: string,
+	}{
+		{"this is not yaml", `malformed YAML frontmatter line: "this is not yaml"`, "skips that line"},
+		{"mode: read_only", `invalid mode "read_only" (expected writer or read-only)`, "ignores it (the default mode: the built-in role's, else writer)"},
+		{"thinking: hot", `invalid thinking "hot" (expected off, minimal, low, medium, high, xhigh, or max)`, "ignores it (the default thinking)"},
+		{"harnesses: [claude, emacs]", `invalid harness "emacs" (expected pi, claude, agy, copilot, or codex)`, "ignores that name"},
+	}
+	for c in cases {
+		save(path, fmt.tprintf("%s%s\n---\nBody.\n", head, c.line))
+		want := fmt.tprintf("hand.md: %s. Not exported to Claude, Codex, Copilot or agy until it's fixed (a built-in role uses its default there); pi reads the file itself and %s", c.msg, c.pi)
+		testing.expectf(t, toast.err && toast.text == want, "%s: %q", c.line, toast.text)
+		testing.expectf(t, !exported(), "%s: not exported", c.line)
+		idx = ia_find_sub("hand")
+		settings_ex_click({kind = .Sub_Select_Profile, idx = idx}) // its detail, as a click shows it
+		texts := ia_texts(2560, 1410)
+		testing.expectf(t, strings.contains(texts, "\nError\n"), "%s: the row's Error badge", c.line)
+		testing.expectf(t, strings.contains(texts, "problem in the frontmatter") && strings.contains(texts, "\nNot exported to Claude"), "%s: the detail says so", c.line)
+	}
+
+	// the quick controls on a file with an error: refused, the file a click away; the core too
+	save(path, fmt.tprintf("%smode: read_only\n---\nBody.\n", head))
+	idx = ia_find_sub("hand")
+	sp_sub_select_profile_idx(idx)
+	before, _ := os.read_entire_file(path, context.temp_allocator)
+	settings_ex_click({kind = .Sub_Thinking_Pick, idx = idx})
+	sp_ia_pick("high")
+	testing.expect(t, toast.err && toast.text == `Fix hand.md first: invalid mode "read_only" (expected writer or read-only)`, toast.text)
+	testing.expect_value(t, toast.action, "Open in editor")
+	after, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(after), string(before))
+	run, arg := toast.on_action, toast.arg
+	if testing.expect(t, run != nil, "Open in editor") {
+		run(arg)
+		core.inbox_drain()
+		testing.expect(t, settings_page_shown(), "Settings stays")
+		testing.expect(t, strings.has_prefix(toast.text, "Opened hand.md in "), toast.text)
+		core.run_command(core.Close_Tab{tab_id = toast.arg}, {kind = .UI}) // its editor goes with it (the next test's tab ids)
+	}
+	p := atlas_page.subagent_profiles.profiles[idx]
+	r := core.run_command(core.Subagent_Profile_Set{role = p.role, scope = p.scope_kind, expected_hash = p.hash, thinking = "high"}, {kind = .UI})
+	testing.expect(t, !r.ok && strings.has_prefix(r.error, `Fix hand.md first: invalid mode "read_only"`), r.error)
+	after, _ = os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(after), string(before))
+
+	when core.TEST_HOOKS { // pi_models_set_cli_for_test
+		core.pi_models_set_cli_for_test({"anthropic/claude-sonnet-4", "openai/gpt-5"})
+		defer core.pi_models_set_cli_for_test(nil)
+		save(path, fmt.tprintf("%smodel: google/gemini-3-pro\n---\nBody.\n", head))
+		testing.expect(t, !toast.err && toast.text == `hand.md: Warning: unknown model "google/gemini-3-pro": pi's model list doesn't have it`, toast.text)
+		testing.expect(t, exported(), "a warning: exported all the same")
+		idx = ia_find_sub("hand")
+		settings_ex_click({kind = .Sub_Select_Profile, idx = idx})
+		texts := ia_texts(2560, 1410)
+		testing.expect(t, strings.contains(texts, "\nWarning\n"), "the row's Warning badge")
+		testing.expect(t, strings.contains(texts, "Warning: unknown model"), "the detail's warning")
+		testing.expect(t, !strings.contains(texts, "Not exported to Claude"), "not a gate")
+		// Model ▾'s custom path: saved, with the same warning; one pi lists: no warning
+		settings_ex_click({kind = .Sub_Model_Pick, idx = idx})
+		sp_ia_pick("weird/model-x")
+		testing.expect(t, !toast.err && toast.text == `Saved subagent hand. Warning: unknown model "weird/model-x": pi's model list doesn't have it`, toast.text)
+		atlas_subprof_refresh(force = true)
+		idx = ia_find_sub("hand")
+		if idx >= 0 do testing.expect_value(t, atlas_page.subagent_profiles.profiles[idx].model, "weird/model-x")
+		sp_sub_select_profile_idx(idx)
+		settings_ex_click({kind = .Sub_Model_Pick, idx = idx})
+		sp_ia_pick("openai/gpt-5")
+		testing.expect_value(t, toast.text, "Saved subagent hand")
+	}
+}
+
+// + New subagent and Clone select the new row and open its file behind the page, as + New skill
+// does (settings_open_file, from the reply's path). Open in editor keeps Settings: the tab opens
+// behind the page, in front in its session, a toast with Show; the page keeps its section,
+// selection and the detail's scroll, through Show and back with ⌘,.
+@(test)
+settings_ia_subagent_new_clone_and_open_in_editor_keep_settings :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	sp_ia_test_setup()
+	defer sp_ia_test_setup()
+	settings_page_open(.Subagents)
+	core.inbox_drain()
+	atlas_subprof_refresh(force = true)
+	W, H :: 1440, 900
+	lay :: proc() {for _ in 0 ..< 4 do _ = ui_layout(W, H)}
+	lay()
+	ses := core.find_session(10)
+	ntabs := len(ses.tabs)
+	title := strings.clone(core.open_session_title(ses), context.temp_allocator)
+	newest_editor :: proc() -> ^Editor {
+		s := core.find_session(10)
+		return editor_of(s.tabs[len(s.tabs) - 1].id)
+	}
+
+	// + New subagent
+	settings_ex_click({kind = .Sub_New_Toggle})
+	tf_set(&sp_sub.new_slug_field, "sec-new")
+	toast_clear()
+	settings_ex_click({kind = .Sub_New_Confirm})
+	core.inbox_drain()
+	testing.expect(t, settings_page_shown() && state.current_session == 0, "Settings stays")
+	testing.expect_value(t, len(core.find_session(10).tabs), ntabs + 1)
+	e := newest_editor()
+	testing.expectf(t, e != nil && strings.has_suffix(e.path, "/instructions/agents/sec-new.md"), "its file in an editor tab: %v", e != nil ? e.path : "")
+	testing.expect_value(t, toast.text, fmt.tprintf("Opened sec-new.md in %s", title))
+	testing.expect_value(t, toast.action, "Show")
+	atlas_subprof_refresh(force = true)
+	lay()
+	testing.expect_value(t, sp_sub.sel_key, "sec-new")
+	testing.expect_value(t, sp_sub.pending_key, "")
+
+	// Clone (of the new one)
+	idx := ia_find_sub("sec-new")
+	if !testing.expect(t, idx >= 0, "sec-new listed") do return
+	settings_ex_click({kind = .Sub_Clone_Toggle})
+	tf_set(&sp_sub.clone_field, "sec-copy")
+	toast_clear()
+	settings_ex_click({kind = .Sub_Clone_Confirm, idx = idx})
+	core.inbox_drain()
+	testing.expect(t, settings_page_shown(), "Settings stays")
+	e = newest_editor()
+	testing.expect(t, e != nil && strings.has_suffix(e.path, "/instructions/agents/sec-copy.md"), "the copy's file in an editor tab")
+	testing.expect_value(t, toast.text, fmt.tprintf("Opened sec-copy.md in %s", title))
+	atlas_subprof_refresh(force = true)
+	lay()
+	testing.expect_value(t, sp_sub.sel_key, "sec-copy")
+	copy_tab := e.tab_id
+	core.run_command(core.Close_Tab{tab_id = copy_tab}, {kind = .UI})
+
+	// a long profile, its detail scrolled; Open in editor: behind the page, the scroll kept
+	long := strings.builder_make(context.temp_allocator)
+	strings.write_string(&long, "---\ndescription: Long\n---\n")
+	for i in 0 ..< 400 do fmt.sbprintf(&long, "%d. Run ./scripts/step-%d.sh --check and read what it says.\n\n", i + 1, i)
+	idx = ia_find_sub("sec-copy")
+	_ = os.write_entire_file(atlas_page.subagent_profiles.profiles[idx].path, transmute([]u8)strings.to_string(long))
+	atlas_subprof_refresh(force = true)
+	idx = ia_find_sub("sec-copy")
+	settings_ex_click({kind = .Sub_Select_Profile, idx = idx}) // its detail, as a click shows it
+	sp_sub.view_mode = .Raw
+	lay()
+	dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
+	if !testing.expect(t, dsc.found, "the detail scrolls") do return
+	dsc.scrollPosition.y = -600
+	lay()
+	detail_y := clay.GetScrollContainerData(sp_md_scroll_id(.Detail)).scrollPosition.y
+	testing.expect(t, detail_y < 0, "the detail scrolled")
+	ntabs = len(core.find_session(10).tabs)
+	toast_clear()
+	settings_ex_click({kind = .Sub_Open_Editor, idx = idx})
+	core.inbox_drain()
+	testing.expect(t, settings_page_shown() && state.current_session == 0 && state.shown_before == 10, "Settings stays over the session")
+	testing.expect_value(t, len(core.find_session(10).tabs), ntabs + 1)
+	e = newest_editor()
+	testing.expect(t, e != nil && strings.has_suffix(e.path, "/sec-copy.md"), "an editor tab on its file")
+	if e != nil do testing.expect_value(t, core.find_session(10).active_tab, e.tab_id) // in front in its pane, behind the page
+	testing.expect_value(t, toast.text, fmt.tprintf("Opened sec-copy.md in %s", title))
+	testing.expect_value(t, toast.action, "Show")
+	lay()
+	testing.expect_value(t, spage.section, core.Setting_Section.Subagents)
+	testing.expect_value(t, sp_sub.sel_key, "sec-copy")
+	testing.expect_value(t, clay.GetScrollContainerData(sp_md_scroll_id(.Detail)).scrollPosition.y, detail_y)
+
+	// Show: the tab, the page ends; ⌘,: the same section, selection and detail scroll
+	run, arg := toast.on_action, toast.arg
+	if !testing.expect(t, run != nil, "Show") do return
+	run(arg)
+	core.inbox_drain()
+	testing.expect_value(t, state.current_session, 10)
+	testing.expect(t, !settings_page_shown(), "Show left Settings")
+	lay()
+	settings_page_open()
+	core.inbox_drain()
+	lay()
+	testing.expect(t, settings_page_shown(), "⌘,: Settings")
+	testing.expect_value(t, spage.section, core.Setting_Section.Subagents)
+	testing.expect_value(t, sp_sub.sel_key, "sec-copy")
+	testing.expect_value(t, clay.GetScrollContainerData(sp_md_scroll_id(.Detail)).scrollPosition.y, detail_y)
+	if e != nil do core.run_command(core.Close_Tab{tab_id = e.tab_id}, {kind = .UI})
 }

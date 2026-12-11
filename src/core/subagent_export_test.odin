@@ -696,12 +696,13 @@ subagent_export_codex_strict_toml_escaping_flags_gate_and_gc :: proc(t: ^testing
 	testing.expect(t, !os.exists(staged1), "expired untracked codex-deckhand dir GC'd")
 }
 
-// A hand-edited profile naming a model pi doesn't list (the model picker's list) is an error
-// Settings shows (subagent_lint_raw_frontmatter: unknown_model) and is not exported until it is
-// fixed; a built-in role keeps its default meanwhile. A bare id pi lists under a provider is
-// known; before pi's list has come in, nothing is refused.
+// A model pi's list doesn't have is a warning, never a gate: the profile is exported to every
+// staged harness all the same, and a built-in role keeps its custom file. Matched as pi matches
+// (any case; a bare id or alias within a listed one; any fallbackModels entry), a harness's own
+// names are not flagged when the profile targets it (Claude's sonnet/opus/haiku, agy's tiers,
+// codex/…), and with no list loaded nothing is.
 @(test)
-subagent_export_unknown_model_not_exported :: proc(t: ^testing.T) {
+subagent_unknown_model_warns_never_gates :: proc(t: ^testing.T) {
 	when TEST_HOOKS { // pi_models_set_cli_for_test
 		sync.lock(&ir_test_mu)
 		defer sync.unlock(&ir_test_mu)
@@ -718,35 +719,139 @@ subagent_export_unknown_model_not_exported :: proc(t: ^testing.T) {
 		write :: proc(dir, name, model, body: string) {
 			_ = os.write_entire_file(fmt.tprintf("%s/%s.md", dir, name), transmute([]u8)fmt.tprintf("---\ndescription: %s\nmodel: %s\n---\n%s\n", name, model, body))
 		}
-		write(agents_dir, "good", "anthropic/claude-sonnet-4:high", "Good body.")
-		write(agents_dir, "bare", "claude-sonnet-4", "Bare body.")
-		write(agents_dir, "bad", "anthropic/claude-sonet-9", "Bad body.")
+		write(agents_dir, "odd", "anthropic/claude-sonet-9", "Odd body.")
 		write(agents_dir, "worker", "nope/x", "Custom worker body.")
 
-		bad_raw := "---\ndescription: bad\nmodel: anthropic/claude-sonet-9\n---\nBad body.\n"
-		issues := subagent_lint_raw_frontmatter(bad_raw, context.temp_allocator)
-		testing.expect(t, len(issues) == 1 && issues[0].code == "unknown_model" && issues[0].severity == "error", "the bad model is an error")
-		if len(issues) == 1 do testing.expect_value(t, issues[0].message, `unknown model "anthropic/claude-sonet-9"`)
-
-		for h in ([]string{"pi", "claude", "codex"}) {
+		odd_raw := "---\ndescription: odd\nmodel: anthropic/claude-sonet-9\n---\nOdd body.\n"
+		issues := subagent_lint_raw_frontmatter(odd_raw, context.temp_allocator)
+		testing.expect(t, len(issues) == 1 && issues[0].code == "unknown_model" && issues[0].severity == "warning", "a warning")
+		if len(issues) == 1 do testing.expect_value(t, issues[0].message, `unknown model "anthropic/claude-sonet-9": pi's model list doesn't have it`)
+		testing.expect(t, subagent_export_raw_ok(odd_raw), "never a gate")
+		for h in ([]string{"claude", "codex", "copilot", "agy"}) {
 			entries := subagent_collect_for_harness(h, "", context.temp_allocator)
-			_, good := se_find_entry(entries[:], "good")
-			_, bare := se_find_entry(entries[:], "bare")
-			_, bad := se_find_entry(entries[:], "bad")
-			testing.expectf(t, good && bare, "%s: the good ones exported", h)
-			testing.expectf(t, !bad, "%s: the bad one not exported", h)
+			_, odd := se_find_entry(entries[:], "odd")
+			testing.expectf(t, odd, "%s: exported all the same", h)
 			w, wok := se_find_entry(entries[:], "worker")
-			testing.expectf(t, wok && !strings.contains(w.body, "Custom worker body.") && w.model == "", "%s: worker keeps its default", h)
+			testing.expectf(t, wok && strings.contains(w.body, "Custom worker body."), "%s: the worker's own file, not the default", h)
 		}
 
-		// fixed: exported
-		write(agents_dir, "bad", "openai/gpt-5", "Bad body.")
-		entries := subagent_collect_for_harness("pi", "", context.temp_allocator)
-		_, fixed := se_find_entry(entries[:], "bad")
-		testing.expect(t, fixed, "fixed: exported")
+		warns :: proc(fm_lines: string) -> bool {
+			for iss in subagent_lint_raw_frontmatter(fmt.tprintf("---\n%s\n---\nBody.\n", fm_lines), context.temp_allocator) do if iss.code == "unknown_model" do return true
+			return false
+		}
+		quiet := []string{
+			"model: ANTHROPIC/Claude-Sonnet-4",                                   // any case
+			"model: claude-sonnet-4",                                             // a bare id
+			"model: Sonnet",                                                      // an alias within a listed id
+			"model: anthropic/claude-sonnet-4:high",                              // a thinking suffix
+			"model: google/gemini-3-pro\nfallbackModels: [openai/gpt-5]",         // a fallback pi has
+			"model: google/gemini-3-pro\nfallbackModels:\n- x/y\n- openai/gpt-5", // in a block list
+			"model: inherit",
+			"model: opus\nharnesses: [claude]",       // Claude's own
+			"model: haiku",                           // no harnesses: Claude's too
+			"model: pro\nharnesses: [agy]",           // agy's tiers
+			"model: flash_lite\nharnesses: [agy]",
+			"model: codex/gpt-9-codex\nharnesses: [codex]",
+		}
+		for q in quiet do testing.expectf(t, !warns(q), "no warning: %q", q)
+		loud := []string{
+			"model: google/gemini-3-pro",
+			"model: google/gemini-3-pro\nfallbackModels: [x/y]",
+			"model: opus\nharnesses: [pi, codex]", // not a harness that takes opus
+			"model: pro\nharnesses: [pi]",
+			"model: codex/gpt-9-codex\nharnesses: [pi]",
+			"fallbackModels: [x/y]", // no model, a fallback pi lacks
+		}
+		for l in loud do testing.expectf(t, warns(l), "a warning: %q", l)
 
-		// pi's list not in yet: nothing to check against
+		// pi's list not in yet: nothing is known, nothing flagged
 		pi_models_set_cli_for_test(nil)
-		testing.expect_value(t, len(subagent_lint_raw_frontmatter(bad_raw, context.temp_allocator)), 0)
+		testing.expect_value(t, len(subagent_lint_raw_frontmatter(odd_raw, context.temp_allocator)), 0)
+		for l in loud do testing.expectf(t, !warns(l), "no list: no warning: %q", l)
 	}
+}
+
+// Each error the lint gates on (bad YAML, an invalid mode, thinking or harness) keeps a profile
+// file out of every staged export (Claude, Codex, Copilot, agy) until it is fixed; a built-in role
+// keeps its default there meanwhile, and the Harness preview says so. pi reads the file itself
+// (not exported here: its collect has no production caller), so each error says what pi does.
+@(test)
+subagent_export_gating_errors_not_exported :: proc(t: ^testing.T) {
+	sync.lock(&ir_test_mu)
+	defer sync.unlock(&ir_test_mu)
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+
+	env := ir_env_begin(t, "subexp-gate")
+	defer ir_env_end(&env)
+	agents_dir := fmt.tprintf("%s/instructions/agents", env.notes)
+	_ = os.make_directory_all(agents_dir)
+
+	cases := []struct {
+		fm, code, pi: string,
+	}{
+		{"description: x\nthis is not yaml", "malformed_frontmatter", "skips that line"},
+		{"description: x\nmode: read_only", "invalid_mode", "ignores it (the default mode: the built-in role's, else writer)"},
+		{"description: x\nthinking: hot", "invalid_thinking", "ignores it (the default thinking)"},
+		{"description: x\nharnesses: [claude, codex, copilot, agy, emacs]", "invalid_harness", "ignores that name"},
+	}
+	for c in cases {
+		raw := fmt.tprintf("---\n%s\n---\nCustom body.\n", c.fm)
+		issues := subagent_lint_raw_frontmatter(raw, context.temp_allocator)
+		testing.expectf(t, len(issues) == 1 && issues[0].code == c.code && issues[0].severity == "error", "%s: an error (%v)", c.code, issues)
+		if len(issues) == 1 {
+			testing.expect_value(t, issues[0].pi_effect, c.pi)
+			testing.expect(t, strings.has_prefix(subagent_lint_gate_text(issues[0]), "Not exported to Claude, Codex, Copilot or agy until it's fixed"), subagent_lint_gate_text(issues[0]))
+		}
+		_ = os.write_entire_file(fmt.tprintf("%s/gated.md", agents_dir), transmute([]u8)raw)
+		_ = os.write_entire_file(fmt.tprintf("%s/reviewer.md", agents_dir), transmute([]u8)raw)
+		for h in ([]string{"claude", "codex", "copilot", "agy"}) {
+			entries := subagent_collect_for_harness(h, "", context.temp_allocator)
+			_, gated := se_find_entry(entries[:], "gated")
+			testing.expectf(t, !gated, "%s, %s: not exported", c.code, h)
+			r, rok := se_find_entry(entries[:], "reviewer")
+			testing.expectf(t, rok && !strings.contains(r.body, "Custom body."), "%s, %s: the reviewer's default", c.code, h)
+			prev := subagent_preview_harness_export(h, "gated", raw, false, "global", context.temp_allocator)
+			testing.expectf(t, strings.has_prefix(prev, "# Not exported: "), "%s, %s: the preview says so: %q", c.code, h, prev)
+		}
+		testing.expect(t, !strings.has_prefix(subagent_preview_harness_export("pi", "gated", raw, false, "global", context.temp_allocator), "# Not exported: "), "pi's preview: never the gate (pi reads the file)")
+	}
+	// fixed: exported
+	fixed := "---\ndescription: x\nmode: read-only\n---\nCustom body.\n"
+	_ = os.write_entire_file(fmt.tprintf("%s/gated.md", agents_dir), transmute([]u8)fixed)
+	_, back := se_find_entry(subagent_collect_for_harness("claude", "", context.temp_allocator)[:], "gated")
+	testing.expect(t, back, "fixed: exported again")
+}
+
+// Everything subagent_parse_md reads as front matter lints clean: lists inline, in blocks indented
+// or not (`tools:` then `- read` at column 0), with comments and blank lines; block scalars; quoted
+// values; unknown keys with nested maps or lists; every key the parser knows. The lint only
+// flags what the parser drops.
+@(test)
+subagent_lint_accepts_what_the_parser_reads :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	fixtures := []string{
+		"---\nname: a\ntools:\n- read\n- grep\n---\nBody.\n",
+		"---\nname: a\ntools:\n  - read\n  - grep\n---\nBody.\n",
+		"---\ntools: [read, grep]\nexcludeTools: bash, write\n---\nBody.\n",
+		"---\nfallbackModels:\n- openai/gpt-5\n\n# a comment\n- anthropic/claude-sonnet-4\nexclude_tools:\n- bash\nskills:\n- deploy-check\nmcpServers:\n- blender\nmcp_servers:\n-\nprojects:\n- /tmp/p\nharnesses:\n- pi\n- claude\n---\nBody.\n",
+		"---\ndescription: |\n  Line one.\n  Line two.\nmode: read-only\n---\nBody.\n",
+		"---\ndescription: >-\n  Folded\n  text\nthinking: high\n---\nBody.\n",
+		"---\ndescription: \"quoted: with colon\"\nmodel: 'anthropic/claude-sonnet-4'\n---\nBody.\n",
+		"---\nname: a # trailing comment\nmode: writer # writer\ncrossProvider: true\ncross_provider: no\nasync: yes\ntimeoutMs: 45000\ntimeout_ms: 0\n---\nBody.\n",
+		"---\nmetadata:\n  owner: me\n  tags:\n    - x\ncustom_list:\n- one\n- two\nx-extra: 1\n---\nBody.\n",
+		"\xef\xbb\xbf---\r\nname: a\r\ntools:\r\n- read\r\n---\r\nBody.\r\n",
+		"---\n# leading comment\nname: a\n\n\nmode: read-only\n---\nBody.\n",
+		"---\nharnesses: pi, claude, agy, copilot, codex\n---\nBody.\n",
+		"---\nmodel:\ndescription:\n---\nBody.\n",
+	}
+	for f, i in fixtures {
+		_, _, has_fm := subagent_parse_md(f)
+		testing.expectf(t, has_fm, "fixture %d: the parser reads its front matter", i)
+		issues := subagent_lint_raw_frontmatter(f, context.temp_allocator)
+		testing.expectf(t, len(issues) == 0, "fixture %d lints clean: %v", i, issues)
+	}
+	// and what the parser drops is still flagged
+	testing.expect(t, len(subagent_lint_raw_frontmatter("---\nname: a\nnot yaml\n---\nBody.\n", context.temp_allocator)) == 1, "a stray line")
+	testing.expect(t, len(subagent_lint_raw_frontmatter("---\nname: a\nmode: sideways\n---\nBody.\n", context.temp_allocator)) == 1, "an invalid mode")
 }

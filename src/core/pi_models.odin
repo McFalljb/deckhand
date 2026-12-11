@@ -294,6 +294,7 @@ pi_models_cache: struct {
 	has_at:   bool,
 	last_at:  time.Tick,
 	cli_list: [dynamic]Pi_Model_Entry, // heap strings
+	gen:      u64, // bumped when cli_list changes (pi_models_gen)
 }
 
 // Triggers a non-blocking background `pi --list-models` refresh (at most once every 5 minutes).
@@ -336,6 +337,7 @@ pi_models_refresh :: proc() {
 			for e in parsed {
 				append(&pi_models_cache.cli_list, Pi_Model_Entry{id = strings.clone(e.id, heap), thinking = e.thinking})
 			}
+			pi_models_cache.gen += 1
 		}
 		pi_models_cache.fetching = false
 		sync.unlock(&pi_models_cache.lock)
@@ -349,33 +351,35 @@ pi_models_refresh :: proc() {
 	}
 }
 
-// Whether a model a subagent names (its `model:`, "provider/id[:thinking]" or a bare id such as
-// Claude's own "claude-opus-5-5") is one pi lists: by its whole id, or a bare one by the part after
-// a provider. True until pi's own list (`pi --list-models`) has come in: nothing to check against
-// yet, and a model only pi's settings name is no reason to refuse one. "" and "inherit": true.
-pi_model_known :: proc(model: string) -> bool {
+// Whether pi would find a model a subagent names (its `model:` or a `fallbackModels` entry) in
+// its own list, matched as pi's router matches (integrations/pi/lib/agents.ts matchAvailableModel):
+// the whole "provider/id", in any case; a bare id (no "/") also as the part after a provider or
+// within it (an alias, such as "sonnet"). loaded: pi's list (`pi --list-models`) has come in;
+// until it has, nothing is known and nothing is flagged. "" and "inherit": listed.
+pi_model_listed :: proc(model: string) -> (listed, loaded: bool) {
 	base, _ := agent_model_split(model)
-	if base == "" || strings.equal_fold(base, "inherit") do return true
+	if base == "" || strings.equal_fold(base, "inherit") do return true, true
 	bare := strings.index_byte(base, '/') < 0
-	matches :: proc(id, base: string, bare: bool) -> bool {
-		if id == base do return true
-		slash := strings.index_byte(id, '/')
-		return bare && slash >= 0 && id[slash + 1:] == base
-	}
-	// pi's list first (no file read: a row's lint runs at each layout), then the picker's others
 	sync.lock(&pi_models_cache.lock)
-	loaded := len(pi_models_cache.cli_list) > 0
-	hit := false
-	for e in pi_models_cache.cli_list do if matches(e.id, base, bare) {
-		hit = true
-		break
+	defer sync.unlock(&pi_models_cache.lock)
+	if len(pi_models_cache.cli_list) == 0 do return false, false
+	for e in pi_models_cache.cli_list {
+		if strings.equal_fold(e.id, base) do return true, true
+		if !bare do continue
+		aid := e.id
+		if slash := strings.index_byte(aid, '/'); slash >= 0 do aid = aid[slash + 1:]
+		for i := 0; i + len(base) <= len(aid); i += 1 {
+			if strings.equal_fold(aid[i:i + len(base)], base) do return true, true
+		}
 	}
-	sync.unlock(&pi_models_cache.lock)
-	if !loaded || hit do return true
-	for e in pi_models_snapshot(context.temp_allocator) {
-		if matches(e.id, base, bare) do return true
-	}
-	return false
+	return false, true
+}
+
+// Bumps each time pi's list changes: a check cached against it (pi_model_listed) is redone.
+pi_models_gen :: proc() -> u64 {
+	sync.lock(&pi_models_cache.lock)
+	defer sync.unlock(&pi_models_cache.lock)
+	return pi_models_cache.gen
 }
 
 when TEST_HOOKS {
@@ -388,6 +392,7 @@ when TEST_HOOKS {
 		clear(&pi_models_cache.cli_list)
 		if pi_models_cache.cli_list.allocator.procedure == nil do pi_models_cache.cli_list = make([dynamic]Pi_Model_Entry, heap)
 		for id in ids do append(&pi_models_cache.cli_list, Pi_Model_Entry{id = strings.clone(id, heap)})
+		pi_models_cache.gen += 1
 	}
 }
 

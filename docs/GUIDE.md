@@ -2386,7 +2386,7 @@ window, open it: not Atlas or another agent, not a script, not another machine.
 On the left is a 4-group list of sections:
 
 - **Workspace & App:** **General & Appearance**, **Sessions, Folders & Safety** (including confirmation rules and close prompts), **Notifications**
-- **Coding Harnesses & Authoring:** **Harnesses & Accounts** (pi, Claude Code, Codex, Antigravity, Copilot, plus Harness Overlays), **Instructions** (Global `AGENTS.md`, per-harness overrides, effective preview, native adoption, and repo `AGENTS.md` proposals), **Subagents** (built-in and custom profiles with their model, thinking, harnesses, skills and MCP servers, the profile file and harness preview; **Delete…** moves a custom profile to **Archived**), **Skills** (Deckhand and native skills with `+ New skill`, in-place editing, Lock/Unlock, Pin, Atlas patch governance, model/project/harness scopes, verify/lint, native adoption, and **Delete…** to **Archived**)
+- **Coding Harnesses & Authoring:** **Harnesses & Accounts** (pi, Claude Code, Codex, Antigravity, Copilot, plus Harness Overlays), **Instructions** (Global `AGENTS.md`, per-harness overrides, effective preview, native adoption, and repo `AGENTS.md` proposals), **Subagents** (built-in and custom profiles with their model, thinking, harnesses, skills and MCP servers, the profile file and harness preview; **Delete…** moves a custom profile to **Archived**), **Skills** (Deckhand and native skills with `+ New skill`, Open in editor for the `SKILL.md`, Lock/Unlock, Pin, Atlas patch governance, model/project/harness scopes, verify/lint, native adoption, and **Delete…** to **Archived**)
 - **Atlas, Autonomy & Automation:** **Atlas & Learning** (Atlas name, grouped model pickers, learning switches including **Auto-investigate** (off by default; at most one budgeted background investigation a day, which only proposes changes for your approval; only you, at this Mac), safety dials, 24h review token budget, and transcript retention), **Policies & Guardrails** (runtime policies and vetted command guardrails CRUD), **Automation & Jobs** (pause all, custom `pi` path, and all 10 global job limits with presets and custom numeric input), **Extensions & Mods** (mod switches, Lua mods management, and integrity check)
 - **Connectivity:** **Machines & Web Access** (including machine SSH target and optional display name), and at the bottom **This project · <name>**: the files of the project of the session you opened it from.
 
@@ -3035,13 +3035,27 @@ Copilot. Changes here are yours, at this Mac only.
   Atlas's Change Log.
 - **Model ▾** (pi's models, **Inherit** first, or one you type) and **Thinking ▾** change those two
   keys of the file at once (`subagent_profile_set`), as long as nobody changed the file since
-  Settings read it.
-- **A file with a problem** (front matter that can't be read; a `mode`, `thinking` or harness
-  Deckhand doesn't know; a model pi doesn't list) is not exported until it's fixed (a built-in role
-  keeps Deckhand's own meanwhile): the save says why in a toast ("*slug*.md: unknown model …"), its
-  row shows **lint** and the detail each problem.
-- **Summary** shows the facts and the prompt, **Profile file** the whole `.md` in a box of its own,
-  and **Harness preview** what each harness gets.
+  Settings read it (else: "*slug*.md changed on disk; reloaded, try again"). On a file with an
+  error they change nothing and say "Fix *slug*.md first: …" with **Open in editor**: rewriting it
+  would drop what can't be read (a reviewer's misspelled `mode: read_only`, and it would run as a
+  writer).
+- **An error in the file** (front matter that can't be read; a `mode`, `thinking` or harness
+  Deckhand doesn't know) keeps it out of Claude Code, Codex, Copilot and agy until it's fixed (a
+  built-in role gets Deckhand's own there meanwhile). pi reads the file itself and skips what it
+  can't read: a stray line, a bad `mode` or `thinking` (its default instead), an unknown harness
+  name. The save says so in a toast ("*slug*.md: invalid mode "read_only" … Not exported to
+  Claude, Codex, Copilot or agy until it's fixed; pi reads the file itself and ignores it …"), its
+  row shows **Error**, the detail each problem, and **Harness preview** "# Not exported: …".
+- **A warning** is a `model` pi's model list doesn't have, nor any of its `fallbackModels` (matched
+  as pi matches them: any case, a bare id or a short name such as `sonnet`). The names a harness
+  the profile is for takes itself aren't flagged: Claude's `sonnet`, `opus` and `haiku`, agy's
+  `default`, `flash`, `pro` and `flash_lite`, a `codex/…` id. Until pi's list has loaded, nothing
+  is. The file is exported all the same: the save's toast, the row and the detail say
+  **Warning**, and so does Model ▾ when you type such a model.
+- **Summary** shows the facts; a label names its front-matter key where the two differ
+  (**Fallback models (fallbackModels)**, **Excluded tools (excludeTools)**). **Profile file** shows
+  the whole `.md` in a box of its own, and **Harness preview** what each harness gets.
+- **+ New subagent** and **Clone…** select the new profile and open its file behind the page.
 - **Archived** lists the profiles you deleted, each with the date. **Restore** brings one back;
   **Delete permanently…** asks "Permanently delete *slug*? This can't be undone." If something
   stands in the way (a profile with the same slug, say), Deckhand says why and changes nothing.
@@ -3049,7 +3063,10 @@ Copilot. Changes here are yours, at this Mac only.
   **Adopt…**, which copies it into Deckhand's profiles and can archive the native file (restorable
   from Atlas › Activity & Audit). **+ New subagent** (from a template, for all projects or only
   the one you're in) and **Adopt all…** open in the detail. Every **Open in editor** and **Open
-  file** in Settings, and in Atlas while Settings shows, opens behind the page the same way.
+  file** in Settings, in Atlas while Settings shows, and the palette's **Edit … settings** entries
+  while Settings shows, opens behind the page the same way. The toast comes once the file has
+  opened; while Atlas's session is starting for it nothing is said, and if you leave Settings
+  before it is up, nothing opens later.
 
 Esc cancels a confirmation, then closes Clone, New or Adopt all.
 

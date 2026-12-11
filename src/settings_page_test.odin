@@ -136,8 +136,8 @@ settings_page_opens_runs_and_goes_back :: proc(t: ^testing.T) {
 }
 
 // The palette's Edit … settings entries while the page shows (#116): no session is current there,
-// so they open in the session the page was opened from, shown again first, as the page's own rows
-// do; they were not listed at all.
+// so they open in the session the page was opened from, behind the page, as its own Open file
+// rows do (settings_open_file): the page stays, a toast with Show; they were not listed at all.
 @(test)
 settings_page_palette_file_entries :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -156,13 +156,18 @@ settings_page_palette_file_entries :: proc(t: ^testing.T) {
 		of, _ := c.(core.Open_File)
 		testing.expectf(t, of.session == 10, "%s opens in the page's session: %v", id, c)
 	}
+	toast_clear()
 	action_run("edit_claude_md")
 	core.inbox_drain()
-	testing.expect(t, !settings_page_shown(), "the page goes")
-	testing.expect_value(t, state.current_session, u64(10))
-	cs := core.cur()
-	testing.expect(t, cs != nil && len(cs.tabs) == 2 && cs.tabs[1].title == "CLAUDE.md", "CLAUDE.md opened in it")
+	testing.expect(t, settings_page_shown(), "the page stays")
+	testing.expect_value(t, state.current_session, 0)
+	testing.expect_value(t, state.shown_before, 10)
+	cs := core.find_session(10)
+	testing.expect(t, cs != nil && len(cs.tabs) == 2 && cs.tabs[1].title == "CLAUDE.md", "CLAUDE.md opened in it, behind")
+	testing.expect(t, strings.has_prefix(toast.text, "Opened CLAUDE.md in ") && toast.action == "Show", toast.text)
 	// with the session on screen: its own entries as before (no session named)
+	settings_page_close()
+	core.inbox_drain()
 	c, ok := action_by_id("edit_claude_md").make()
 	testing.expect(t, ok && c.(core.Open_File).session == 0, "the current session's")
 }

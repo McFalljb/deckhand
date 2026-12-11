@@ -49,6 +49,7 @@ sub_setup :: proc() -> (base, proj: string) {
 	sp_sub.new_open, sp_sub.clone_open, sp_sub.adopt_all_open = false, false, false
 	sp_sub.sel_is_native, sp_sub.sel_is_archived = false, false
 	sp_sections_set_str(&sp_sub.sel_key, "")
+	sp_sections_set_str(&sp_sub.pending_key, "")
 	state.settings.reduce_motion = true
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"

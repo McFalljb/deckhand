@@ -843,6 +843,9 @@ atlas_is_managed_path :: proc(path: string) -> bool {
 	}
 	for nf in atlas_page.inst_all_native_files do if same_path(rp, nf.source_path) do return true
 	for sk in atlas_page.skills do if same_path(rp, sk.path) do return true
+	// subagent profiles: those listed, and any of a project's (.deckhand/agents), listed or not yet
+	for p in atlas_page.subagent_profiles.profiles do if same_path(rp, p.path) do return true
+	if strings.has_suffix(rp, ".md") && strings.has_suffix(filepath.dir(rp), "/.deckhand/agents") do return true
 	for ns in atlas_page.native_skills do if same_path(rp, ns.source_path) do return true
 
 	managed_subs := [?]string{"memory", "skills", "instructions", "mods", "prompts", "jobs"}

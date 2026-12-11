@@ -119,8 +119,13 @@ sp_sub_list :: proc(md: Sp_Md) {
 			case .Profile:
 				p := sp.profiles[it.idx]
 				append(&badges, sp_sub_scope_badge(p))
-				lint_n := len(core.subagent_lint_raw_frontmatter(p.text != "" ? p.text : p.default_text, context.temp_allocator))
-				if lint_n > 0 do append(&badges, Sp_Md_Badge{fmt.tprintf("%d lint", lint_n), th.error})
+				errs, warns := 0, 0
+				for iss in sp_sub_lint(p.text != "" ? p.text : p.default_text) {
+					if iss.severity == "error" do errs += 1
+					else do warns += 1
+				}
+				if errs > 0 do append(&badges, Sp_Md_Badge{"Error", th.error})
+				else if warns > 0 do append(&badges, Sp_Md_Badge{"Warning", th.waiting})
 				else if len(p.shadowed_by) > 0 do append(&badges, Sp_Md_Badge{"Shadowed", th.waiting})
 				sp_sub_row(clay.ID("sp_sub_prow", u32(it.idx)), {kind = .Sub_Select_Profile, idx = it.idx}, on, p.slug, badges[:], sp_sub_mode_model(p), p.description, row_w)
 			case .Archived:
@@ -393,15 +398,20 @@ sp_sub_adopt_all_detail :: proc(md: Sp_Md) {
 @(private = "file")
 sp_sub_lint_and_shadows :: proc(p: core.Atlas_Wire_Subagent_Profile, raw_md: string, inner: f32) {
 	th := theme()
-	issues := core.subagent_lint_raw_frontmatter(raw_md, context.temp_allocator)
+	issues := sp_sub_lint(raw_md)
 	if len(issues) > 0 {
-		if clay.UI()(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(th.error, 0.10), border_col = with_alpha(th.error, 0.6))) {
-			clay.TextDynamic(fmt.tprintf(len(issues) == 1 ? "%d problem in the frontmatter" : "%d problems in the frontmatter", len(issues)), txt_single(th.error, WEIGHT_BOLD))
-			has_err := false
-			for iss in issues do if iss.severity == "error" do has_err = true
-			if has_err do clay.Text("Not exported until it's fixed (Open in editor).", txt_single(th.error, FONT_UI_SMALL))
+		first_err := -1
+		for iss, i in issues do if iss.severity == "error" && first_err < 0 do first_err = i
+		col := first_err >= 0 ? th.error : th.waiting
+		w := max(px(80), inner - px(2 * SP_2))
+		if clay.UI()(atlas_card_cfg(SP_2, SP_1, bg = with_alpha(col, 0.10), border_col = with_alpha(col, 0.6))) {
+			clay.TextDynamic(fmt.tprintf(len(issues) == 1 ? "%d problem in the frontmatter" : "%d problems in the frontmatter", len(issues)), txt_single(col, WEIGHT_BOLD))
+			if first_err >= 0 {
+				gl, _ := wrap_clip(fmt.tprintf("%s (Open in editor).", core.subagent_lint_gate_text(issues[first_err])), w, 4, FONT_UI_SMALL)
+				clay.TextDynamic(gl, txt_wrap(th.error, FONT_UI_SMALL))
+			}
 			for iss in issues {
-				il, _ := wrap_clip(fmt.tprintf("%s: %s", iss.severity, iss.message), max(px(80), inner - px(2 * SP_2)), 3, FONT_UI_SMALL)
+				il, _ := wrap_clip(fmt.tprintf("%s: %s", iss.severity == "error" ? "Error" : "Warning", iss.message), w, 3, FONT_UI_SMALL)
 				clay.TextDynamic(il, txt_wrap(iss.severity == "error" ? th.error : th.waiting, FONT_UI_SMALL))
 			}
 		}
@@ -447,7 +457,8 @@ sp_sub_facts :: proc(rows: [][2]string, inner: f32) {
 		if r[1] == "" do continue
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2)}}) {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(lw), clay.SizingFit()}}}) {
-				clay.TextDynamic(clip(r[0], lw, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+				ll, _ := wrap_clip(r[0], lw, 2, FONT_UI_SMALL) // "Fallback models (fallbackModels)": two lines
+				clay.TextDynamic(ll, txt_wrap(th.text_muted, FONT_UI_SMALL))
 			}
 			vl, _ := wrap_clip(r[1], max(px(60), inner - lw - px(SP_2)), 8, FONT_UI_SMALL)
 			clay.TextDynamic(vl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
@@ -455,7 +466,8 @@ sp_sub_facts :: proc(rows: [][2]string, inner: f32) {
 	}
 }
 
-// A profile's facts: its scope, every frontmatter key, its size and path.
+// A profile's facts: its scope, every frontmatter key, its size and path. A label names its key
+// where the two differ ("Fallback models (fallbackModels)"): what to write in the file.
 @(private = "file")
 sp_sub_profile_facts :: proc(p: core.Atlas_Wire_Subagent_Profile) -> [][2]string {
 	out := make([dynamic][2]string, 0, 20, context.temp_allocator)
@@ -466,9 +478,9 @@ sp_sub_profile_facts :: proc(p: core.Atlas_Wire_Subagent_Profile) -> [][2]string
 	append(&out, [2]string{"Description", p.description})
 	append(&out, [2]string{"Mode", p.read_only ? "Read-only" : "Writer"})
 	append(&out, [2]string{"Model", p.model != "" ? p.model : "Inherit"})
-	append(&out, [2]string{"Fallback models", strings.join(p.fallback_models, ", ", context.temp_allocator)})
+	append(&out, [2]string{"Fallback models (fallbackModels)", strings.join(p.fallback_models, ", ", context.temp_allocator)})
 	append(&out, [2]string{"Thinking", p.thinking != "" ? p.thinking : "Default"})
-	append(&out, [2]string{"Cross-provider", p.cross_provider ? "On" : "Off"})
+	append(&out, [2]string{"Cross-provider (crossProvider)", p.cross_provider ? "On" : "Off"})
 	hs := make([dynamic]string, 0, len(p.harnesses), context.temp_allocator)
 	for h in p.harnesses do append(&hs, sp_sub_harness_label(h))
 	append(&out, [2]string{"Harnesses", len(hs) > 0 ? strings.join(hs[:], ", ", context.temp_allocator) : "All harnesses"})
@@ -476,11 +488,11 @@ sp_sub_profile_facts :: proc(p: core.Atlas_Wire_Subagent_Profile) -> [][2]string
 	for pr in p.projects do append(&ps, sp_project_name(core.scope_canonical_project(pr))) // a worktree: its repo, as the picker says
 	append(&out, [2]string{"Projects", len(ps) > 0 ? strings.join(ps[:], ", ", context.temp_allocator) : "All projects"})
 	append(&out, [2]string{"Skills", len(p.skills) > 0 ? strings.join(p.skills, ", ", context.temp_allocator) : "None"})
-	append(&out, [2]string{"MCP servers", len(p.mcp_servers) > 0 ? strings.join(p.mcp_servers, ", ", context.temp_allocator) : "All"})
+	append(&out, [2]string{"MCP servers (mcpServers)", len(p.mcp_servers) > 0 ? strings.join(p.mcp_servers, ", ", context.temp_allocator) : "All"})
 	append(&out, [2]string{"Tools", strings.join(p.tools, ", ", context.temp_allocator)})
-	append(&out, [2]string{"Excluded tools", strings.join(p.exclude_tools, ", ", context.temp_allocator)})
-	if p.async do append(&out, [2]string{"Runs", "In the background"})
-	if p.timeout_ms > 0 do append(&out, [2]string{"Timeout", fmt.tprintf("%d ms", p.timeout_ms)})
+	append(&out, [2]string{"Excluded tools (excludeTools)", strings.join(p.exclude_tools, ", ", context.temp_allocator)})
+	if p.async do append(&out, [2]string{"Runs (async)", "In the background"})
+	if p.timeout_ms > 0 do append(&out, [2]string{"Timeout (timeoutMs)", fmt.tprintf("%d ms", p.timeout_ms)})
 	append(&out, [2]string{"Size", sp_sub_size(p.lines, p.bytes, p.estimated_tokens)})
 	append(&out, [2]string{"Path", p.path != "" ? core.fs_display(p.path) : ""})
 	return out[:]

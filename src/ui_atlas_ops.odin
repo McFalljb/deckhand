@@ -703,7 +703,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Subprof_Reset:
 		return {fail_msg = "Could not reset subagent profile", ok_msg = "Reset subagent profile to built-in default", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
 	case .Subprof_Patch:
-		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done}
+		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done, on_fail = sp_sub_patch_fail}
 	case .Subprof_Create:
 		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_create_done, on_fail = atlas_subprof_create_fail}
 	case .Subprof_Clone:
@@ -906,7 +906,11 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 		handled := spec.on_fail != nil && spec.on_fail(kind, r, key, arg1, arg2, uval, bval)
 		if !handled && !spec.silent_err {
 			fb := spec.fail_msg != "" ? spec.fail_msg : "Action failed"
-			if !r.ok {
+			if !r.ok && spec.refresh_on_err && strings.contains(r.error, "expected_hash mismatch") {
+				// an edit made since the list was read: the list reloads (refresh_on_err), the user tries again
+				name := sp_sub_file_for_key(key)
+				toast_show(fmt.tprintf("%s changed on disk; reloaded, try again", name != "" ? name : "The file"), err = true)
+			} else if !r.ok {
 				toast_show(r.error != "" ? r.error : fb, err = true)
 			} else {
 				toast_show(fmt.tprintf("%s — background core reply did not finish", fb), err = true)

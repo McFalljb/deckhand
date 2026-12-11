@@ -75,7 +75,6 @@ Sp_Skill_State :: struct {
 	sel_key:           string, // heap; skill name, native source_path or backup (adoption) id
 	sel_pos:           int, // the selection's place in the list at the last layout: gone, the row there is next
 	pending_name:      string, // heap; a skill just created: picked (sp_skill_pick) once the list has it
-	open_after:        string, // heap; a skill just created: its SKILL.md opened once the list has it (sp_skill_tick)
 	// + New Skill drawer
 	new_open:          bool,
 	new_name_field:    Text_Field,
@@ -355,13 +354,19 @@ sp_skill_new_apply :: proc(r: core.Result, name: string) {
 	}
 	sp_skill.new_open = false
 	sp_sections_set_str(&sp_skill.new_err, "")
-	if name != "" {
-		sp_sections_set_str(&sp_skill.pending_name, name) // picked once listed (sp_skill_ensure_selection)
-		sp_sections_set_str(&sp_skill.open_after, name) // and its SKILL.md opened (sp_skill_tick)
-	}
+	if name != "" do sp_sections_set_str(&sp_skill.pending_name, name) // picked once listed (sp_skill_ensure_selection)
 	sp_clear_active_field()
-	toast_show(fmt.tprintf("Created skill %s", name))
 	atlas_res_invalidate({.Skills}, refresh = true)
+	// its SKILL.md opened now, from the reply's path (settings_open_file: its toast says so); never
+	// later, once the list has it (the page may be gone by then)
+	made: struct {
+		path: string `json:"path"`,
+	}
+	if ok, _ := core.atlas_wire_decode(r.data, &made, context.temp_allocator); ok && made.path != "" && settings_page_shown() {
+		settings_open_file(made.path)
+	} else {
+		toast_show(fmt.tprintf("Created skill %s", name))
+	}
 	app.redraw = true
 }
 
@@ -512,15 +517,6 @@ sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
 
 sp_skill_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 	changed := false
-	if sp_skill.open_after != "" && settings_page_shown() {
-		for sk in atlas_page.skills do if sk.name == sp_skill.open_after {
-			path := strings.clone(sk.path, context.temp_allocator)
-			sp_sections_set_str(&sp_skill.open_after, "")
-			settings_open_file(path)
-			changed = true
-			break
-		}
-	}
 	if status, r := client_async_poll(&sp_skill.new_op, timeout); status != .Idle && status != .Pending {
 		changed = true
 		#partial switch status {

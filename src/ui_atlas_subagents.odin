@@ -148,8 +148,26 @@ atlas_subprof_create_fail :: proc(_: Atlas_Op_Kind, r: core.Result, slug, _, _: 
 	return true
 }
 
-atlas_subprof_create_done :: proc(_: Atlas_Op_Kind, _: core.Result, slug, _, _: string, _: u64, _: bool) -> bool {
-	toast_show(fmt.tprintf("Created subagent %s.md", slug))
+atlas_subprof_create_done :: proc(_: Atlas_Op_Kind, r: core.Result, slug, _, _: string, _: u64, _: bool) -> bool {
+	if !atlas_subprof_made_open(r) do toast_show(fmt.tprintf("Created subagent %s.md", slug))
+	return true
+}
+
+// A profile just made (+ New subagent, Clone; the reply's data: its slug, scope and path): picked
+// once the list has it (sp_sub_ensure_selection) and its file opened, as + New skill's SKILL.md
+// is (settings_open_file: behind the page, its toast saying so). False: no path to open.
+@(private = "file")
+atlas_subprof_made_open :: proc(r: core.Result) -> bool {
+	made: struct {
+		slug:         string `json:"slug"`,
+		scope_kind:   string `json:"scope_kind"`,
+		project_path: string `json:"project_path"`,
+		path:         string `json:"path"`,
+	}
+	if ok, _ := core.atlas_wire_decode(r.data, &made, context.temp_allocator); !ok || made.path == "" do return false
+	key := atlas_subprof_key({role = made.slug, scope_kind = made.scope_kind, project_path = made.project_path}, context.temp_allocator)
+	sp_sections_set_str(&sp_sub.pending_key, key)
+	atlas_open_file_path(made.path)
 	return true
 }
 
@@ -161,8 +179,8 @@ atlas_subprof_clone_fail :: proc(_: Atlas_Op_Kind, r: core.Result, target, _, _:
 	return false
 }
 
-atlas_subprof_clone_done :: proc(_: Atlas_Op_Kind, _: core.Result, target, _, _: string, _: u64, _: bool) -> bool {
-	toast_show(fmt.tprintf("Cloned subagent to %s.md", target))
+atlas_subprof_clone_done :: proc(_: Atlas_Op_Kind, r: core.Result, target, _, _: string, _: u64, _: bool) -> bool {
+	if !atlas_subprof_made_open(r) do toast_show(fmt.tprintf("Cloned subagent to %s.md", target))
 	return true
 }
 

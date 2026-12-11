@@ -78,10 +78,10 @@ hx_setup :: proc() -> (fx: Hx) {
 	pi := fmt.aprintf("%s/pi", fx.dir)
 	body := fmt.tprintf(`#!/bin/sh
 printf '%%s\n' "$@" > %s/pi.args
-[ -f %s/pi.sleep ] && sleep 2
+i=0; while [ -f %s/pi.hold ] && [ ! -f %s/pi.go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done
 [ -f %s/items.json ] && cp %s/items.json "$DECKHAND_RUN_DIR/handoff.json"
 [ -f %s/pi.fail ] && exit 1
-`, fx.dir, fx.dir, fx.dir, fx.dir, fx.dir)
+`, fx.dir, fx.dir, fx.dir, fx.dir, fx.dir, fx.dir)
 	body = strings.concatenate({body, `printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"## Summary\nThe agent listed its items."}]}}'`, "\n"}, context.temp_allocator)
 	_ = os.write_entire_file(pi, transmute([]u8)body)
 	os.chmod(pi, {.Read_User, .Write_User, .Execute_User})
@@ -445,10 +445,10 @@ jobs_handoff_dedupe_across_runs :: proc(t: ^testing.T) {
 	// the same output again: unchanged, no handoff at all
 	r2 := hx_run(t, "hd")
 	testing.expect_value(t, r2.last_status, "unchanged")
-	// a new item; the job's state read again from disk first (a restarted core; a second later, so
-	// the run folders' names, a UTC stamp and a counter that starts again, stay new)
-	time.sleep(1100 * time.Millisecond)
+	// a new item; the job's state read again from disk first (a restarted core; its clock a second
+	// on, so the run folders' names, a UTC stamp and a counter that starts again, stay new)
 	jobs_reset()
+	jobs_clock_offset = 1
 	jobs_scan(true)
 	run_command(Jobs_Sync{})
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"a", a, "", "", ""}, {"b", b, "", "", ""}, {"c", c, "", "", ""}))
@@ -528,7 +528,7 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	testing.expect_value(t, hx_count_sessions_in(other), 0)
 	os.remove(fmt.tprintf("%s/pi.fail", fx.dir))
 	// paused while the agent ran: stopped (paused), no sessions
-	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("x"))
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.hold", fx.dir), transmute([]u8)string("x")) // pi runs until pi.go
 	os.remove(fmt.tprintf("%s/pi.args", fx.dir))
 	res := run_command(Job_Run_Now{job = "ha"}, Caller{kind = .UI})
 	testing.expect(t, res.ok, res.error)
@@ -537,6 +537,7 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 		time.sleep(20 * time.Millisecond)
 	}
 	run_command(Jobs_Pause{job = "ha"}, Caller{kind = .UI})
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.go", fx.dir), transmute([]u8)string("x"))
 	row: Job_Row
 	for _ in 0 ..< 1500 {
 		inbox_drain()
@@ -902,8 +903,10 @@ jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	// b closed: no link (the row says it is closed)
 	close_session(sb.id, Caller{kind = .Internal})
 	testing.expect(t, job_opened_session(hx_row("hl").opened[1], "hl") == nil, "closed")
-	// read again from disk: a still found by its conversation id
+	// read again from disk: a still found by its conversation id (the clock a second on: new run
+	// folder names after the reset)
 	jobs_reset()
+	jobs_clock_offset = 1
 	jobs_scan(true)
 	run_command(Jobs_Sync{})
 	row := hx_row("hl")
@@ -913,7 +916,6 @@ jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	}
 	// a run that opened nothing (quiet, or every item still open): the last list stays
 	_ = os.write_entire_file(path, transmute([]u8)string(`{"items": []}`))
-	time.sleep(1100 * time.Millisecond) // a new run folder name after the reset
 	r2 := hx_run(t, "hl")
 	testing.expect_value(t, r2.last_status, "quiet")
 	testing.expect_value(t, len(r2.opened), 2)
@@ -921,7 +923,6 @@ jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	// a run that opened one: the list is that run's
 	c := hx_mkdir(fx, "c")
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"c", c, "", "", ""}))
-	time.sleep(1100 * time.Millisecond)
 	r3 := hx_run(t, "hl")
 	testing.expect_value(t, r3.last_headline, "opened 1 session")
 	if testing.expect_value(t, len(r3.opened), 1) do testing.expect(t, job_opened_session(r3.opened[0], "hl") == hx_session_in(c), "c's session")

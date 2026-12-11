@@ -29,6 +29,7 @@ import json
 import math
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -161,7 +162,6 @@ CHUNK_WEIGHTS = {
     "agent_test": 3.7,
     "core/launchd_test": 3.7,
     "core/fs_read_test": 3.7,
-    "files_copy_confirm_test": 3.5,
     "files_test": 3.4,
     "socket_test": 3.4,
     "core/skill_verify_test": 3.4,
@@ -744,7 +744,7 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT, fin
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-j", type=int, default=int(os.environ.get("UNIT_JOBS", "0")) or None,
-                    help="parallel processes (default: half the CPUs, at most 6; UNIT_JOBS)")
+                    help="parallel processes (default: two thirds of the CPUs, at most 8; UNIT_JOBS)")
     ap.add_argument("--timeout", default=os.environ.get("UNIT_TIMEOUT", str(DEFAULT_TIMEOUT)),
                     help=f"per-process wall-clock limit in seconds (default: {DEFAULT_TIMEOUT}; UNIT_TIMEOUT)")
     build = ap.add_mutually_exclusive_group()
@@ -780,7 +780,8 @@ def main():
     if a.perf_strict:
         os.environ["DECKHAND_PERF_STRICT"] = "1"
     os.chdir(ROOT)
-    jobs = a.j or max(2, min(6, (os.cpu_count() or 4) // 2))
+    # most test processes wait on files and child processes about half their time (`unit: CPU`)
+    jobs = a.j or max(2, min(8, (os.cpu_count() or 4) * 2 // 3))
     # --timing-after: this process gone (build.sh killed) is a reason to stop waiting
     watch = a.timing_after_pid or os.getppid()
 
@@ -880,6 +881,7 @@ def main():
     with _live_lock:
         _finished_chunks.clear()
     p0 = time.monotonic()
+    ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     ex = cf.ThreadPoolExecutor(jobs)
     try:
         pending = {
@@ -1015,6 +1017,11 @@ def main():
           f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s"
           + (f" (after {wait_secs:.1f} s waiting for the other jobs)" if wait_secs >= 0.1 else "")
           + f"; {time.monotonic() - t_start:.1f} s in all")
+    # the test processes' CPU (and the runner's ps sweeps): system time well above user time is a
+    # busy poll (src/core/test_runner_poll_test.odin)
+    ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    print(f"unit: CPU {ru.ru_utime - ru0.ru_utime:.1f} s user, {ru.ru_stime - ru0.ru_stime:.1f} s system "
+          f"(load {os.getloadavg()[0]:.1f})")
     if failed:
         labels = [
             f"{r[0]} (TIMEOUT)" if r[5] else (f"{r[0]} (LEAK)" if r[7] else r[0])

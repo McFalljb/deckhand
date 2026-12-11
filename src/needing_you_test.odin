@@ -18,9 +18,8 @@ NN_UI :: core.Caller{kind = .UI}
 
 @(private = "file")
 nn_reset :: proc() {
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
 	toast_clear()
 }
 

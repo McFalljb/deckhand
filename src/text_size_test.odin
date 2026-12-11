@@ -171,8 +171,9 @@ gear_keyboard_order :: proc(t: ^testing.T) {
 // measured again (a section header's width matches the new font's).
 @(test)
 text_size_relayout :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	state.layout.right_open = true
 	core.app_context = context
 	app.dpi = 1
 	defer {

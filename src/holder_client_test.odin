@@ -121,17 +121,7 @@ replayed_queries_dropped :: proc(t: ^testing.T) {
 // read back into the restored tabs (pi tab, shells, Home), and refused when out of range.
 @(test)
 held_ids_persist :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	for _, x in core.terms {
-		core.term_free(x)
-		free(x)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.persist = {}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
@@ -389,11 +379,8 @@ adopt_run :: proc(t: ^testing.T, f: ^core.Fake_Holder, text: string, binds: map[
 		free(x)
 	}
 	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}, settings = {keep_sessions = true}}
-	core.persist = {}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
+	state.settings = {keep_sessions = true}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	path := fmt.tprintf("%s/tokens.json", core.home_root)

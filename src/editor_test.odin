@@ -35,15 +35,8 @@ setup :: proc() -> string {
 	ids := make([dynamic]u64, context.temp_allocator)
 	for id, _ in editors do append(&ids, id)
 	for id in ids do editor_drop(id)
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}, next_id = next_id}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
+	state.next_id = next_id
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"
 	made := fmt.tprintf("%s/deckhand-editor-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec)

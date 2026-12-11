@@ -108,16 +108,7 @@ wt_write :: proc(path, text: string) {_ = os.write_entire_file(path, transmute([
 // the main checkout. ok = false without git.
 @(private = "file")
 wt_setup :: proc() -> (f: Wt_Fixture, ok: bool) {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	core.files_refresh()
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"

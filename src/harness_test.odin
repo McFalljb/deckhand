@@ -19,19 +19,8 @@ H_UI :: core.Caller{kind = .UI}
 
 @(private = "file")
 h_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
+	context.allocator = tk_window_reset()
 	if menu.open do menu_close()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
 	toast_clear()
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")

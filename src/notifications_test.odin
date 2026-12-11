@@ -15,22 +15,15 @@ notif_test_reset :: proc() {
 	context.allocator = runtime.heap_allocator()
 	if action_item_open() do action_item_close(save_draft = false)
 	notification_replies_reset()
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {
-			left_width  = core.LEFT_WIDTH_DEFAULT,
-			right_width = core.RIGHT_WIDTH_DEFAULT,
-			left_open   = true,
-			right_open  = true,
-		},
-	}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	state.layout.right_open = true
 	spage.on = false
 	upage.on = false
 	deck.on = false
 	menu = {}
 	toast = {}
 	jobs_ui_set("", false)
-	core.platform = {quit = proc() {}}
 }
 
 @(private = "file")

@@ -28,19 +28,8 @@ sk_ui :: core.Caller{kind = .UI}
 
 @(private = "file")
 sk_start :: proc(t: ^testing.T) -> string {
-	context.allocator = runtime.heap_allocator()
-	for _, x in core.terms {
-		core.term_free(x)
-		free(x)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
+	context.allocator = tk_window_reset()
 	core.events_reset()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	dir := fmt.aprintf("%s/pd-sock-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)

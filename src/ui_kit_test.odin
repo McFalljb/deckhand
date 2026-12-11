@@ -510,11 +510,9 @@ ui_kit_primitives_and_short_project_lead :: proc(t: ^testing.T) {
 	root := fmt.tprintf("%s/pd-kit-prim-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	os.make_directory_all(root)
 	defer os.remove_all(root)
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	state^ = core.State{
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true},
-	}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	state.layout.right_open = true
 	core.home_root = fmt.tprintf("%s/data", root)
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	app.dpi = 1

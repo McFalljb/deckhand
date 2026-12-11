@@ -20,19 +20,10 @@ import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
 bt_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true},
-	}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	state.layout.right_open = true
 	menu = {}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	return runtime.heap_allocator()

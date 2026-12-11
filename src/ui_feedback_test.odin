@@ -43,7 +43,9 @@ fb_reset :: proc() {
 	checked_ops_clear(abandon = false)
 	settings_page_async_clear(abandon = false)
 	usage_page_async_clear(abandon = false)
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	state.layout.right_open = true
 	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
 	app.window_active = true
 	app.key_taken = false

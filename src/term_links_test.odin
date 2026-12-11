@@ -190,11 +190,8 @@ term_link_plain_hard_wrapped_table :: proc(t: ^testing.T) {
 // A State with one open session holding a shell tab (no process) and Home.
 @(private = "file")
 link_setup :: proc() -> (shell_tab, home_tab_id: u64) {
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
+	context.allocator = tk_window_reset()
 	clear(&opened)
-	core.platform = {quit = proc() {}}
 	win_os = {set_clipboard = proc(s: string) {}, open_url = proc(url: string) -> bool {append(&opened, strings.clone(url, runtime.heap_allocator())); return true}}
 	append(&state.projects, core.Project{id = core.new_id(), cwd = "/tmp", label = "proj"})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("s-1"), project_id = state.projects[0].id, cwd = "/tmp"}

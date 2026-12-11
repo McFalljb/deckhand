@@ -15,7 +15,6 @@ package main
 // - soft-wrap gutter hit-testing, strict new_line diff comment anchor, Diff_Doc hash cache,
 //   and nested-repo code_comment_base / editor_comment_file caching round-trip.
 
-import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -497,16 +496,7 @@ diff_hunk_non_ascii_and_hostile_git_config :: proc(t: ^testing.T) {
 // through changes_apply routes to whole-file unstage and restores mode 100755 in the index.
 @(test)
 diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	for _, tm in core.terms {
-		core.term_free(tm)
-		free(tm)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 
 	dir, repo := dv_temp_repo("diff-exec-cmd", context.allocator)
 	defer {

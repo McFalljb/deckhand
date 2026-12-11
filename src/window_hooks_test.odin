@@ -19,10 +19,7 @@ wh_fake :: proc() -> core.Window_Hooks {
 
 @(private = "file")
 wh_reset :: proc() {
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
+	context.allocator = tk_window_reset()
 	wh_redraws = 0
 }
 

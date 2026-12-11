@@ -20,9 +20,7 @@ fo_setup :: proc() -> (dir, other: string) {
 	ids := make([dynamic]u64, context.temp_allocator)
 	for id, _ in editors do append(&ids, id)
 	for id in ids do editor_drop(id)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.platform = {quit = proc() {}}
+	context.allocator = tk_window_reset()
 	core.files_refresh()
 	core.files_state_gen += 1
 	toast_clear()

@@ -32,21 +32,10 @@ r_revealed: string
 
 @(private = "file")
 r_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.persist = {}
+	context.allocator = tk_window_reset()
 	core.dead_tab_reset()
 	core.harness_installed_probe[.Claude] = stand_in_installed // the stand-in claude counts as installed
 	r_clip, r_revealed = "", ""
-	core.platform = {quit = proc() {}}
 	win_os = {set_clipboard = proc(s: string) {r_clip = strings.clone(s, runtime.heap_allocator())}, reveal = proc(p: string) {r_revealed = strings.clone(p, runtime.heap_allocator())}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")

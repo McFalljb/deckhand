@@ -25,10 +25,9 @@ cs_ui :: proc() -> bool {
 
 @(test)
 sidebar_trackpad_scroll_is_monotonic :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true},
-	}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	state.layout.right_open = true
 	if !testing.expect(t, cs_ui(), "fonts") do return
 	for i in 0 ..< 150 do append(&state.projects, core.Project{id = u64(1000 + i), group = .Projects, cwd = fmt.aprintf("/pd-test/p%d", i), label = fmt.aprintf("project %d", i)})
 	defer clear(&state.projects)

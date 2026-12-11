@@ -34,7 +34,8 @@ sub_setup :: proc() -> (base, proj: string) {
 	context.allocator = runtime.heap_allocator()
 	core.inbox_drain()
 	atlas_page_cleanup()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = false}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
 	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
 	app.window_active = true
 	ui_hover = nil

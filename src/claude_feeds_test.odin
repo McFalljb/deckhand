@@ -22,23 +22,11 @@ F_SCRIPT :: core.Caller{kind = .Script}
 
 @(private = "file")
 f_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
+	context.allocator = tk_window_reset()
 	core.claude_wait_reset()
 	core.claude_status_reset()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.persist = {}
 	core.dead_tab_reset()
 	core.harness_installed_probe[.Claude] = stand_in_installed // the stand-in claude counts as installed
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")

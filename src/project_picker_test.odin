@@ -19,8 +19,8 @@ import sapp "../vendor/sokol-odin/sokol/app"
 project_picker_options_fold_sort_and_hide_missing :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
 	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"

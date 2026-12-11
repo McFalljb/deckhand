@@ -241,17 +241,7 @@ pi_starts_with_the_integration :: proc(t: ^testing.T) {
 	defer core.pi_integration_override = ""
 	core.pi_integration_forget()
 	defer core.pi_integration_forget()
-	for _, x in core.terms {
-		core.term_free(x)
-		free(x)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	os.set_env("SHELL", "/bin/sh")
 	argfile := fmt.tprintf("%s/args", dir)
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s.tmp; mv %s.tmp %s; exec sleep 30`, argfile, argfile, argfile))

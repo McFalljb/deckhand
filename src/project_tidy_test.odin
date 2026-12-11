@@ -30,20 +30,9 @@ NO_TEMP_ROOTS := [1]string{"/pd-tests-no-temp-root"}
 
 @(private = "file")
 tt_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State {
-		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT},
-	}
-	core.persist = {}
+	context.allocator = tk_window_reset()
 	core.home_root = ""
 	core.temp_roots_override = NO_TEMP_ROOTS[:]
-	core.platform = {quit = proc() {}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	return runtime.heap_allocator()

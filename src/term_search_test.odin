@@ -275,8 +275,8 @@ term_search_actions_dispatch_and_selection_prefill :: proc(t: ^testing.T) {
 	core.window = window_hooks_app()
 	core.window.state_changed = proc() {}
 
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
 	term_views_drop_all()
 	defer term_views_drop_all()
 
@@ -402,8 +402,8 @@ term_search_bar_overlay_and_mouse_isolation :: proc(t: ^testing.T) {
 	core.window = window_hooks_app()
 	core.window.state_changed = proc() {}
 
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
 	term_views_drop_all()
 	defer term_views_drop_all()
 

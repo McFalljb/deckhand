@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs";
-import { checkCommand, commandVerdict, configPaths, describeRules, isMutatingCommand, isShellLog, loadRules, mergeLayers, mutatingReason, parseConfig, PRESETS, redact, warnOnce } from "../lib/guardrails.ts";
+import { checkCommand, commandVerdict, configPaths, describeRules, guardrails, isMutatingCommand, isShellLog, loadRules, makeScratch, mergeLayers, mutatingReason, parseConfig, PRESETS, redact, warnOnce } from "../lib/guardrails.ts";
 import { checkinText, clip, collapseNotice, combineNotices, compilePattern, evictable, footerText, groupAlive, groupGone, groupSize, KEY_REDACTED, keyFilter, lastLines, lineMatcher, MATCH_CAP, MAX_COMBINED_CHARS, MAX_FULL_NOTICES, MAX_LINE, noticeSummary, panelRows, short, splitLines } from "../lib/shell.ts";
 
 // every temp folder this file makes goes in one of its own, removed when its tests end (they were
@@ -774,6 +774,98 @@ test("read-only scanner: table-driven allowed and refused cases with reasons", (
 	assert.ok(secretBlock.includes("[REDACTED]"), secretBlock);
 	const longBlock = commandVerdict(`echo hi > ${"x".repeat(200)}`, true).block!;
 	assert.ok(longBlock.length < READONLY_PREFIX.length + 100, longBlock);
+});
+
+test("read-only scratch folder: writes under DECKHAND_SCRATCH are allowed, escapes are not", () => {
+	const scratch = makeScratch("sess/1", TMP_ROOT)!;
+	assert.equal(scratch, path.join(TMP_ROOT, "deckhand-scratch", "sess_1"));
+	assert.equal(fs.statSync(scratch).mode & 0o777, 0o700);
+	assert.equal(fs.statSync(path.dirname(scratch)).mode & 0o777, 0o700);
+	const outside = mkdtempSync(path.join(TMP_ROOT, "outside-"));
+	symlinkSync(outside, path.join(scratch, "out"));
+	const ok = (c: string) => assert.equal(mutatingReason(c, { scratch }), undefined, c);
+	const no = (c: string) => assert.ok(mutatingReason(c, { scratch }), c);
+	for (const c of [
+		"echo x > $DECKHAND_SCRATCH/a.txt",
+		"echo x >> ${DECKHAND_SCRATCH}/a.txt",
+		'git diff > "$DECKHAND_SCRATCH/my diff.txt" 2>&1',
+		`git log > ${scratch}/log.txt`,
+		"mkdir -p $DECKHAND_SCRATCH/a/b",
+		"rm -rf $DECKHAND_SCRATCH/a",
+		"rm $DECKHAND_SCRATCH/a.txt",
+		"cp -r $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"mv $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"touch $DECKHAND_SCRATCH/t",
+		"git show HEAD | tee $DECKHAND_SCRATCH/show.txt",
+		"cp $DECKHAND_SCRATCH/a.txt $DECKHAND_SCRATCH", // the folder itself counts as under it
+		"command mkdir -p $DECKHAND_SCRATCH/c && cat > $DECKHAND_SCRATCH/c/x <<'EOF'\nhi\nEOF",
+	]) ok(c);
+	for (const c of [
+		// `..` escapes
+		"echo x > $DECKHAND_SCRATCH/../x",
+		"rm -rf $DECKHAND_SCRATCH/a/../../x",
+		`mkdir -p ${scratch}/..`,
+		"echo x > $DECKHAND_SCRATCH/out/../y", // normalizes to inside, but `out` is a symlink: the OS lands outside
+		// a symlink leading out
+		"echo x > $DECKHAND_SCRATCH/out/x",
+		"mkdir -p $DECKHAND_SCRATCH/out/new/dir",
+		// outside the folder
+		"echo x > /tmp/x",
+		"mkdir -p /tmp/x",
+		"rm -rf /tmp/x",
+		"cp $DECKHAND_SCRATCH/a /tmp/x",
+		"mv /etc/hosts $DECKHAND_SCRATCH/h",
+		"echo x > $DECKHAND_SCRATCH_X/a",
+		"echo x > ${DECKHAND_SCRATCH:-/tmp}/a",
+		"echo x > $HOME/a",
+		"echo x > $(echo $DECKHAND_SCRATCH)/a",
+		"rm -rf $DECKHAND_SCRATCH/*",
+		// options that name another path, and commands that get more operands than written
+		"cp -t /tmp $DECKHAND_SCRATCH/a",
+		"cp --target-directory=/tmp $DECKHAND_SCRATCH/a",
+		"echo /etc/hosts | xargs rm $DECKHAND_SCRATCH/a",
+		"find /etc -exec rm $DECKHAND_SCRATCH/a {} +",
+		// other mutations stay blocked
+		"ln -s /etc $DECKHAND_SCRATCH/l",
+		"chmod 777 $DECKHAND_SCRATCH/a",
+	]) no(c);
+	// Without a scratch folder (or a non-read-only session), nothing changes.
+	assert.ok(mutatingReason("echo x > $DECKHAND_SCRATCH/a.txt"));
+	assert.ok(mutatingReason(`mkdir -p ${scratch}/a`));
+	assert.ok(mutatingReason(`mkdir -p ${scratch}/a`, { scratch: path.join(scratch, "out") }), "a symlinked scratch root is refused");
+	assert.match(commandVerdict("mkdir -p $DECKHAND_SCRATCH/a", true).block!, /Read-only/);
+	assert.deepEqual(commandVerdict("mkdir -p $DECKHAND_SCRATCH/a", true, [], scratch), { confirm: [] });
+	assert.deepEqual(commandVerdict("echo x > /tmp/x", false, [], scratch), { confirm: [] });
+	assert.deepEqual(commandVerdict("rm -rf /tmp/x", false), { confirm: [] });
+});
+
+test("read-only scratch folder: made at session start and exported as DECKHAND_SCRATCH; not in a writer session", async () => {
+	const saved = { tmp: process.env.TMPDIR, scratch: process.env.DECKHAND_SCRATCH };
+	const tmp = mkdtempSync(path.join(TMP_ROOT, "tmpdir-"));
+	process.env.TMPDIR = tmp;
+	try {
+		const start = async (readonly: boolean) => {
+			const handlers = new Map<string, any[]>();
+			const pi = { on: (ev: string, fn: any) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]), registerCommand() {}, getCommands: () => [], events: { on() {}, emit() {} } };
+			guardrails(readonly)(pi as any);
+			const ctx = { cwd: TMP_ROOT, hasUI: false, ui: { notify() {}, confirm: async () => false }, sessionManager: { getSessionId: () => "abc-123" } };
+			for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+			return async (command: string) => {
+				for (const fn of handlers.get("tool_call") ?? []) { const r = await fn({ toolName: "bash", input: { command } }, ctx); if (r) return r; }
+			};
+		};
+		delete process.env.DECKHAND_SCRATCH;
+		await start(false);
+		assert.equal(process.env.DECKHAND_SCRATCH, undefined, "a writer session gets no scratch folder");
+		const bash = await start(true);
+		const dir = path.join(tmp, "deckhand-scratch", "abc-123");
+		assert.equal(process.env.DECKHAND_SCRATCH, dir);
+		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+		assert.equal(await bash("mkdir -p $DECKHAND_SCRATCH/x && echo hi > $DECKHAND_SCRATCH/x/y"), undefined);
+		assert.equal((await bash("echo hi > /tmp/x"))?.block, true);
+	} finally {
+		for (const [k, v] of [["TMPDIR", saved.tmp], ["DECKHAND_SCRATCH", saved.scratch]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+	}
 });
 
 test("read-only scanner: wrapper preservation properties", () => {

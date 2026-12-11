@@ -2522,6 +2522,14 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     `tar`, `make`, package managers, `docker`, `kubectl`, editors); input the guard cannot see
     (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
     shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
+  - **Scratch folder:** a read-only pi session gets its own folder,
+    `$TMPDIR/deckhand-scratch/<session-id>` (mode 0700, made when the session starts), as
+    `DECKHAND_SCRATCH` in its shell environment. There, output redirections and `mkdir`, `rm`,
+    `cp`, `mv`, `touch` and `tee` are allowed when every path is under that folder: written as
+    `$DECKHAND_SCRATCH/...`, `${DECKHAND_SCRATCH}/...` or the folder's literal path, with no `..`,
+    no glob, and no symlink leading out of it, and not run through `xargs`, `parallel`,
+    `find -exec` or `fd -x`. The reviewer and researcher subagents are told to keep scratch files
+    there. Everything else stays blocked.
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a

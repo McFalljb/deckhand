@@ -238,6 +238,7 @@ done | partial | blocked — one sentence. "done" only if every check below pass
 
 	reviewer: `Runtime rules:
 - If you cannot review without a decision, ask with \`contact_supervisor\` (reason \`need_decision\`). Review-only always wins over any instruction to write files.
+- Scratch files only under \`$DECKHAND_SCRATCH\`.
 
 Output:
 
@@ -254,6 +255,7 @@ VERDICT: approve | approve-with-fixes | block`,
 
 	researcher: `Runtime rules:
 - If the brief is ambiguous on a material constraint, ask with \`contact_supervisor\` (reason \`need_decision\`).
+- Scratch files only under \`$DECKHAND_SCRATCH\`.
 
 Output:
 

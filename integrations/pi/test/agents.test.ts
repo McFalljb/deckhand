@@ -443,6 +443,9 @@ test("bundled default role bodies exist under lib/agent-defaults, compose with p
 	assert.doesNotMatch(byName["deckhand.worker"].systemPrompt, /Run long builds and test runs in plain `bash`/);
 	assert.doesNotMatch(byName["deckhand.worker"].systemPrompt, /belongs in plain `bash`, not `bash_bg`/);
 	assert.match(byName["deckhand.worker"].systemPrompt, /## Result/);
+	// Read-only roles that write notes get the scratch folder (pi footer only: the bodies are shared with Claude exports).
+	for (const ro of ["deckhand.reviewer", "deckhand.researcher"]) assert.match(byName[ro].systemPrompt, /Scratch files only under `\$DECKHAND_SCRATCH`\./, ro);
+	for (const role of DECKHAND_AGENT_ROLES) assert.doesNotMatch(defaultAgentBody(role), /DECKHAND_SCRATCH/, `${role} body stays harness-neutral`);
 	assert.match(byName["deckhand.reviewer"].systemPrompt, /contact_supervisor/);
 	assert.match(byName["deckhand.reviewer"].systemPrompt, /VERDICT: approve \| approve-with-fixes \| block/);
 	assert.match(byName["deckhand.researcher"].systemPrompt, /contact_supervisor/);

@@ -227,6 +227,8 @@ core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, o
 	vdir := core_versions_dir(data)
 	dir := fmt.tprintf("%s/%s", vdir, key)
 	dest := fmt.tprintf("%s/%s", dir, CORE_SERVE_BIN)
+	lock := core_install_lock(vdir, wait = true) // until current points at it: no collection removes it meanwhile
+	defer core_install_unlock(lock)
 	exec_mode :: posix.mode_t{.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH}
 	// the holder first: a dir with serve in it is a whole install
 	if herr == nil {
@@ -251,6 +253,8 @@ core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, o
 		if w := file_install(dest, src, exec_mode); w != "" do return "", w, false
 	}
 	if w := core_make_current(vdir, key); w != "" do return "", w, false // nothing collected: the core does (core_collect_after_adopt)
+	core_install_unlock(lock)
+	lock = -1
 	serve = strings.clone(dest)
 
 	home := data_home(TEST_HOOKS, context.temp_allocator)

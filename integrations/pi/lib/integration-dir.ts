@@ -12,7 +12,7 @@
 // The cost is version skew: before a tab's /reload, its children already run the new version's
 // extensions (foreground ones inside the tab's own process). So the `Symbol.for("deckhand.*")`
 // registries, the `deckhand:*` events and the agy shim's config only ever grow (docs/HARNESSES.md).
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deckhandEnv } from "./protocol.ts";
@@ -20,13 +20,42 @@ import { deckhandEnv } from "./protocol.ts";
 /** The integration's root as its files were loaded (the realpath pi imported them from). */
 const LOADED_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+/** An installed core's folder name under `core/`: core_key's `<version>-<sha12>` (`dev-…` for a development build). */
+const CORE_KEY_RE = /^[^/]+-[0-9a-f]{12}$/;
+
+function real(p: string): string {
+	try {
+		return realpathSync(p);
+	} catch {
+		return p;
+	}
+}
+
+/** The `<data>/core` folder p is in, through `current` or an installed version's own folder; else undefined. */
+function coreTree(p: string): string | undefined {
+	const parts = path.resolve(p).split(path.sep);
+	for (let i = parts.length - 1; i >= 2; i--) {
+		if (parts[i - 1] === "core" && (parts[i] === "current" || CORE_KEY_RE.test(parts[i]))) return parts.slice(0, i).join(path.sep);
+	}
+	return undefined;
+}
+
 /**
- * The integration's root: DECKHAND_PI_DIR when it is an absolute folder holding
- * extensions.json, else the folder this file was loaded from. Read at each use: cheap, and a
- * test can set the variable after the import.
+ * The integration's root for code loaded from `loadedRoot`, given `given` (DECKHAND_PI_DIR):
+ * `given` when it is an absolute folder holding extensions.json inside the same `<data>/core/`
+ * tree as `loadedRoot`'s realpath, else `loadedRoot`. The variable stays in process.env for
+ * subagent children, so every process below a pi tab inherits it; a pi that loads another copy
+ * of the integration (a checkout's tests, a development core) keeps its own.
  */
+export function integrationDirFor(loadedRoot: string, given: string | undefined): string {
+	if (!given || !path.isAbsolute(given) || !existsSync(path.join(given, "extensions.json"))) return loadedRoot;
+	const a = coreTree(given);
+	const b = coreTree(real(loadedRoot));
+	if (!a || !b || real(a) !== real(b)) return loadedRoot;
+	return given;
+}
+
+/** The integration's root (integrationDirFor of this copy and DECKHAND_PI_DIR). Read at each use: cheap, and a test can set the variable after the import. */
 export function integrationDir(): string {
-	const dir = deckhandEnv("DECKHAND_PI_DIR"); // left in process.env for children (protocol.ts)
-	if (dir && path.isAbsolute(dir) && existsSync(path.join(dir, "extensions.json"))) return dir;
-	return LOADED_ROOT;
+	return integrationDirFor(LOADED_ROOT, deckhandEnv("DECKHAND_PI_DIR")); // left in process.env for children (protocol.ts)
 }

@@ -2026,6 +2026,7 @@ Held_Start :: struct {
 	integration: u64, // pi: stamp of pi_integration_dir() it loaded (Tab.reload.integration; 0 = older core / none)
 	origin:      Pi_Origin, // pi: where it loads the integration from (Tab.reload.origin; Unknown = an older core's record)
 	build:       u64, // pi: that folder's installed version (Tab.reload.build, core_key_build; 0 = none)
+	names:       u64, // pi: digest of its -e list (Tab.reload.names, pi_integration_names; 0 = an older core's record)
 	command:     bool, // shell: a command run in place (Log in…'s ssh), never a shell at its prompt
 	plain:       [3]u32, // codex: started plain (an old Codex, codex.odin), its version; {} = not
 }
@@ -2280,6 +2281,7 @@ tokens_save :: proc() {
 			if o.start.integration != 0 do fmt.sbprintf(&b, `,"integration":%d`, transmute(i64)o.start.integration)
 			if o.start.origin != .Unknown do fmt.sbprintf(&b, `,"origin":"%s"`, PI_ORIGIN_NAMES[o.start.origin])
 			if o.start.build != 0 do fmt.sbprintf(&b, `,"build":"%012x"`, o.start.build)
+			if o.start.names != 0 do fmt.sbprintf(&b, `,"names":%d`, transmute(i64)o.start.names)
 		}
 		if o.start.command do strings.write_string(&b, `,"command":true`)
 		if o.start.kind == .Codex && o.start.plain != {} do fmt.sbprintf(&b, `,"codex_plain":"%d.%d.%d"`, o.start.plain[0], o.start.plain[1], o.start.plain[2])
@@ -2395,6 +2397,11 @@ tokens_load :: proc(path: string, key: []u8) -> (ok: bool, why: string) {
 			n, nok := core_key_build(fmt.tprintf("x-%s", v))
 			if !nok do return false, "bad build"
 			st.build = n
+		}
+		if r, has := o["names"]; has {
+			n, nok := r.(json.Integer)
+			if !nok || st.kind != .Pi do return false, "bad names"
+			st.names = transmute(u64)i64(n)
 		}
 		if r, has := o["command"]; has {
 			v, vok := r.(json.Boolean)

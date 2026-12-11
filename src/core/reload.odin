@@ -125,6 +125,7 @@ Tab_Reload :: struct {
 	integration_stale: bool, // pi tabs: adopted from an older Deckhand core whose bundled integrations/pi differs, or loading it from an older version's folder (pi_adopt_needs)
 	origin:            Pi_Origin, // pi tabs: where it loads the integration from (pi_integration.odin; core-only; preserved across handovers)
 	build:             u64, // pi tabs: the installed version of that folder (core_key_build; 0 = none; core-only)
+	names:             u64, // pi tabs: digest of the -e list it started with (pi_integration_names; 0 = not known; core-only)
 }
 
 // The bar's model (State.reload). Changed by commands only.
@@ -516,12 +517,17 @@ reload_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 
 // A pi tab reloaded: one that loads the integration through core/current, current being this
 // core's version, now runs this core's integration (its record in tokens.json too, so the next
-// handover compares with that).
+// handover compares with that). Not when its -e list is not what a start passes now: the reload
+// loaded the paths it started with, so it needs a restart (the restart bar).
 reload_took_integration :: proc(t: ^Tab) {
 	if t.reload.origin != .Link do return
 	_, origin, build := pi_integration_launch_of(pi_integration_dir())
 	stamp := pi_integration_stamp()
 	if origin != .Link || (t.reload.integration == stamp && t.reload.build == build) do return
+	if t.reload.names != 0 && t.reload.names != pi_integration_names() {
+		t.reload.integration_stale = true
+		return
+	}
 	t.reload.integration, t.reload.build = stamp, build
 	socket_tokens_restamp(t.id, stamp, build)
 }

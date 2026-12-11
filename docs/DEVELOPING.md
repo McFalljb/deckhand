@@ -657,7 +657,14 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
   just `pi`; each pi tab records its folder instead (`Tab_Reload.origin`, kept in `tokens.json`).
   New pi tabs load it through `core/current` while the core is current's, so those never hold
   a version ([HARNESSES.md](HARNESSES.md) §3). While a pi tab adopted from a core older than that
-  record runs, nothing is removed. `Deckhand.app` keeps `MacOS/deckhand-cli` and `Resources/pi`/`claude-code`,
+  record runs, or the session holder did not attach or was lost, nothing is removed. Installs and
+  the collection share `<data dir>/core/.install.lock`: an install holds it from before it makes or
+  reuses its version's folder until `current` points there; a collection that finds it held skips
+  until the next core start. A known gap, older than this and not made wider by it: Antigravity
+  and Copilot tabs, and Claude tabs without Deckhand's status line in their `--settings` (the
+  status line off, managed settings, their own settings file), name their version only in their
+  environment (`DECKHAND_CLI`), which `ps` does not show, so that version can be removed under them
+  two updates on; their hooks then do nothing until the tab restarts. `Deckhand.app` keeps `MacOS/deckhand-cli` and `Resources/pi`/`claude-code`,
   because older tabs run them by path.
 
 **What links what.** `src/core` (package `core`) imports no window code: no sokol, Clay, CEF or

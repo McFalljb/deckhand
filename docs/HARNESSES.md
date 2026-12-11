@@ -151,8 +151,11 @@ agy's MCP shim. Until a tab's `/reload`, its children already run the new versio
 work together. Each pi tab records where it loads the integration from (`Tab_Reload.origin` and
 the version's build; in `tokens.json` for the next core). After an update, a tab through the link
 whose integration changed is on the reload bar ("Deckhand updated — Reload N idle tabs"); a tab
-on an older version's own folder, or one an older core started (no record), is on the restart
-bar ("on an older Deckhand version") even when the content is the same, and keeps that version
+on an older version's own folder, one an older core started (no record), one through the link
+adopted by a core that is not `current`'s (*Use previous core*), or one whose `-e` list differs
+from what a start passes now (`/reload` loads the paths a process started with, so a renamed or
+added extension needs a restart) is on the restart bar ("on an older Deckhand version") even when
+the content is the same, and keeps that version
 installed while it runs (an unknown one keeps every version).
 
 Each pi tab

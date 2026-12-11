@@ -186,9 +186,11 @@ holder_install_core_app :: proc(t: ^testing.T) {
 	if other_bin == "" do return
 	_, ok4, why4 := holder_install(other_bin, data)
 	testing.expectf(t, !ok4, "another identifier: refused (%s)", why4)
-	// only the good install is left: no temp dirs
+	// only the good install is left: no temp dirs (and the installs' lock file, core_install_lock)
 	entries, _ := os.read_all_directory_by_path(fmt.tprintf("%s/core", data), context.temp_allocator)
-	testing.expectf(t, len(entries) == 1, "left in core/: %d entries", len(entries))
+	n := 0
+	for e in entries do if e.name != CORE_INSTALL_LOCK do n += 1
+	testing.expectf(t, n == 1, "left in core/: %d entries", n)
 }
 
 // Installing a Core.app makes it current and removes nothing: what the running core's tabs use is

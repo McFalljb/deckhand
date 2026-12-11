@@ -644,12 +644,69 @@ holder_adopt_pi_tabs_follow_current :: proc(t: ^testing.T) {
 	unknown.status = .Exited
 	_, unk = core.core_collect_keep()
 	testing.expect(t, !unk, "known once that tab ended")
+	// a reload with another -e list than a start passes now loaded the old list: no restamp, a restart
+	names := link_old.reload.names
+	link_old.reload.names = 12345
+	core.reload_took_integration(link_old)
+	testing.expect(t, link_old.reload.integration == stamp_v1 && link_old.reload.integration_stale, "another -e list: restart, no restamp")
+	link_old.reload.names, link_old.reload.integration_stale = names, false
 	// the reload went through: the tab runs the new content, its record too
 	core.reload_took_integration(link_old)
 	testing.expect_value(t, link_old.reload.integration, stamp_v2)
 	testing.expect_value(t, link_old.reload.build, new_build)
 	s3, f3 = core.socket_tokens_start_of(3)
 	testing.expect(t, f3 && s3.integration == stamp_v2 && s3.build == new_build, "record restamped")
+}
+
+// The collection's keep list (core_collect_keep) beyond the open pi tabs: a pi terminal kept
+// running unseen keeps its version folder; one with no record of how it started, a tab waiting for
+// a holder that did not attach, and a holder that did not attach or was lost stop every removal.
+@(test)
+holder_collect_keep_kept_and_away :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	old_key :: "0.1.0-aaaaaaaaaaaa"
+	old_build, _ := core.core_key_build(old_key)
+	f := core.Fake_Holder{
+		mode = .Welcome,
+		terms = {fake_term(3, "a\r\n"), fake_term(4, "b\r\n")},
+		tails = {transmute([]u8)string("a\r\n"), transmute([]u8)string("b\r\n")},
+	}
+	core.fake_holder_start(t, &f)
+	defer core.fake_holder_stop(&f)
+	proj := adopt_proj()
+	defer os.remove(proj)
+	binds := make(map[u32]core.Held_Start, context.temp_allocator)
+	binds[3] = {kind = .Pi, origin = .Version, build = old_build} // no tab claims it: kept unseen
+	// term 4: no record at all, no tab: kept unseen
+	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[]}}`, f.instance, proj)
+	adopt_run(t, &f, text, binds, clean = false)
+	kept := 0
+	for _, h in core.hc.held do if h.kept do kept += 1
+	testing.expect_value(t, kept, 2)
+	keep, unk := core.core_collect_keep()
+	testing.expect(t, unk, "a kept terminal with no record: unknown")
+	testing.expect(t, len(keep) == 1 && keep[0] == old_build, "the kept pi keeps its version")
+	core.hc.held[4].eof = true // it ended
+	keep, unk = core.core_collect_keep()
+	testing.expect(t, !unk && len(keep) == 1 && keep[0] == old_build, "known once it ended")
+	// a tab waiting for a holder that kept its process (held_away)
+	tab := core.Tab{id = 77, kind = core.Shell_Tab{}, held_away = 9}
+	append(&state.open_sessions, core.Open_Session{id = 76})
+	append(&state.open_sessions[len(state.open_sessions) - 1].tabs, tab)
+	_, unk = core.core_collect_keep()
+	testing.expect(t, unk, "a tab waiting for a holder: unknown")
+	state.open_sessions[len(state.open_sessions) - 1].tabs[0].held_away = 0
+	_, unk = core.core_collect_keep()
+	testing.expect(t, !unk, "known again")
+	// a holder that answered but did not attach, or was lost
+	core.hc.unreachable = true
+	_, unk = core.core_collect_keep()
+	testing.expect(t, unk, "an unreachable holder: unknown")
+	core.hc.unreachable = false
+	core.hc.lost = true
+	_, unk = core.core_collect_keep()
+	testing.expect(t, unk, "a lost holder: unknown")
+	core.hc.lost = false
 }
 
 // A Codex tab's codex is recorded as "codex" (tokens.json, MAC'd), not "claude": a saved tab

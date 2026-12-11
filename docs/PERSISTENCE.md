@@ -253,7 +253,7 @@ own; an orphan an upgrade's keeper adopts ends with an unknown exit code there).
   shell, pi, claude or codex; for pi its optional extensions `extras`, its integration's content
 stamp `integration`, where it loads the integration from `origin` (`link`: `<data dir>/core/current`;
 `version`: an installed version's own folder; `other`; absent: written by an older core) and that
-version's `build` (its sha12); for a shell `command`,
+version's `build` (its sha12) and `names`, a digest of its `-e` list; for a shell `command`,
   a Log in… tab's ssh): a restored tab of another kind never adopts that terminal. An older file's `pi_ro` and `ro` are ignored. A challenge-only reconnect token says `"hello":"challenge"`; its hash is the challenge
   hello's key (PROTOCOL.md §2). Written whenever a holder is attached, rewritten atomically on
   every mint and revoke, MAC'd with the holder's in-memory key (`src/core/macfile.odin`: a

@@ -1,12 +1,15 @@
-// The memory extension's two file tools on Deckhand's notes root (`<PI_KIT_NOTES_DIR>`, set by the
-// core): memory_note appends to `memory/daily/YYYY-MM-DD.md`, memory_read reads a note. Everything
-// else in memory goes through the core. Pure Node/TypeScript (unit-tested in test/memory.test.ts).
+// What the memory extension does on Deckhand's notes root (`<PI_KIT_NOTES_DIR>`, set by the core)
+// itself: memory_note appends to `memory/daily/YYYY-MM-DD.md`, memory_read reads a note, and without
+// a core connection Atlas and jobs get a frozen snapshot of USER.md and MEMORY.md (read only).
+// Everything else in memory goes through the core. Pure Node/TypeScript (test/memory.test.ts).
 
 import fs from "node:fs";
 import path from "node:path";
 import { canonical, credentialPath, secretFolder, secretLookingName } from "./credential-paths.ts";
 import { redact } from "./guardrails.ts";
 
+/** The Loaded caps of USER.md and MEMORY.md, shown in the snapshot's header (docs/ATLAS.md §6). */
+export const CAPS = { user: 1500, memory: 4000 } as const;
 export const MAX_READ_LINES = 500;
 export const DEFAULT_READ_LINES = 200;
 
@@ -133,4 +136,43 @@ export function readMemoryFile(notesRoot: string, relOrAbs: string, offset = 1, 
 		end: slice.length ? startIdx + slice.length : 0,
 		text: redact(numbered, true),
 	};
+}
+
+function readOptionalFile(p: string): string {
+	try {
+		return fs.readFileSync(p, "utf8");
+	} catch (e: any) {
+		if (e?.code === "ENOENT") return "";
+		throw e;
+	}
+}
+
+/** The frozen startup snapshot of USER.md and MEMORY.md for Atlas and jobs without a core connection. */
+export function buildMemorySnapshot(notesRoot: string): { text: string; userChars: number; memoryChars: number } | undefined {
+	let root: string;
+	try {
+		root = resolveUnderRoot(notesRoot, "memory").root;
+	} catch {
+		return undefined;
+	}
+	const memDir = path.join(root, "memory");
+	const userRaw = redact(readOptionalFile(path.join(memDir, "USER.md")).trimEnd(), true);
+	const memoryRaw = redact(readOptionalFile(path.join(memDir, "MEMORY.md")).trimEnd(), true);
+	const userChars = userRaw.length;
+	const memoryChars = memoryRaw.length;
+	const fmt = (n: number) => n.toLocaleString("en-US");
+	const lines = [
+		`# Shared Memory (USER.md ${fmt(userChars)}/${fmt(CAPS.user)} · MEMORY.md ${fmt(memoryChars)}/${fmt(CAPS.memory)})`,
+		"",
+		"Search before asking something the user may have said (`memory_search`, `memory_read`).",
+		"Store durable facts/preferences via `memory_write` and passing events via `memory_note`.",
+		"Never store secrets, tokens, or sensitive personal identifiers.",
+		"",
+		"## USER.md",
+		userRaw || "(empty)",
+		"",
+		"## MEMORY.md",
+		memoryRaw || "(empty)",
+	];
+	return { text: lines.join("\n"), userChars, memoryChars };
 }

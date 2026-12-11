@@ -2,13 +2,15 @@
  * Deckhand's optional shared Atlas memory extension (Settings → pi extensions; on by default),
  * implementing docs/ATLAS.md §6 through the Deckhand core:
  *
- * - Tools (registered at session_start, never while loading): memory_read and memory_note work on
- *   the notes root (PI_KIT_NOTES_DIR, set by the core) directly, connected or not; the rest
- *   (memory_search, memory_write, remember, skill_*, …) ask the core, and without a core
- *   connection fail ("requires a live Deckhand connection") without touching files.
+ * - Tools (registered at session_start when there is a notes root or a core connection, never
+ *   while loading): memory_read and memory_note work on the notes root (PI_KIT_NOTES_DIR, set by
+ *   the core) directly, connected or not; the rest (memory_search, memory_write, remember,
+ *   skill_*, …) ask the core, and without a core connection fail ("requires a live Deckhand
+ *   connection") without touching files.
  * - Prompt snapshot (before_agent_start): frozen at session start and injected ONLY for Atlas
- *   (DECKHAND_CONTROL_TOKEN) and scheduled jobs (DECKHAND_JOB). Project and chat sessions get
- *   the tools without prompt bloat.
+ *   (DECKHAND_CONTROL_TOKEN) and scheduled jobs (DECKHAND_JOB), from the core's memory_loaded, or
+ *   without a connection from the notes root's USER.md and MEMORY.md (read only). Project and
+ *   chat sessions get the tools without prompt bloat.
  * - Steps back cleanly for another extension claiming `memory` or registering any memory_* tool.
  * - For pi-subagents children (isSubagentChild(), lib/subagent-child.ts): skips tools and policy nudges, and only when
  *   connected to Deckhand core with Atlas learning enabled injects a compact, frozen, read-only
@@ -24,7 +26,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isCustomizedDeckhandChildPrompt } from "../../lib/agents.ts";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, MEMORY_CAP, MEMORY_TOOLS, parseClaim } from "../../lib/claims.ts";
 import { redact } from "../../lib/guardrails.ts";
-import { appendDailyNote, readMemoryFile } from "../../lib/memory-notes.ts";
+import { appendDailyNote, buildMemorySnapshot, readMemoryFile } from "../../lib/memory-notes.ts";
 import { adoptEnv, COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, type CommandOutcome, deckhandEnv, envToken, EXT_STEER_EVENT, inDesk } from "../../lib/protocol.ts";
 import { createRuntimePolicyTracker } from "../../lib/runtime-policies.ts";
 import { isSubagentChild } from "../../lib/subagent-child.ts";
@@ -1597,6 +1599,9 @@ export default function memory(pi: ExtensionAPI) {
 	const loadFrozenSnapshot = (model?: string): Promise<string | undefined> => {
 		if (snapshotResolved) return Promise.resolve(frozenSnapshot);
 		if (snapshotPromise) return snapshotPromise;
+		const root = notesRootFromEnv();
+		const isAtlas = Boolean(envToken("DECKHAND_CONTROL_TOKEN"));
+		const isJob = Boolean(deckhandEnv("DECKHAND_JOB")?.trim());
 		snapshotPromise = (async () => {
 			if (hasCoreConnection()) {
 				try {
@@ -1622,10 +1627,10 @@ export default function memory(pi: ExtensionAPI) {
 						return frozenSnapshot;
 					}
 				} catch {
-					// Fail open: no snapshot, never local files.
+					// Fall back to the local snapshot on a transport error when there is a notes root
 				}
 			}
-			frozenSnapshot = undefined;
+			frozenSnapshot = root && (isAtlas || isJob) ? buildMemorySnapshot(root)?.text : undefined;
 			snapshotResolved = true;
 			return frozenSnapshot;
 		})();
@@ -1682,12 +1687,21 @@ export default function memory(pi: ExtensionAPI) {
 			yielded = `another extension already registered ${name}${src ? ` (${src})` : ""}`;
 			return;
 		}
+		const root = notesRootFromEnv();
+		if (!root && !hasCoreConnection()) return;
 		registerTools();
 
 		frozenSnapshot = undefined;
 		snapshotResolved = false;
 		snapshotFromCore = false;
 		snapshotPromise = undefined;
+		if (!hasCoreConnection()) {
+			// Freeze the startup snapshot now when not connected (Atlas / scheduled jobs).
+			const isAtlas = Boolean(envToken("DECKHAND_CONTROL_TOKEN"));
+			const isJob = Boolean(deckhandEnv("DECKHAND_JOB")?.trim());
+			frozenSnapshot = root && (isAtlas || isJob) ? buildMemorySnapshot(root)?.text : undefined;
+			snapshotResolved = true;
+		}
 	});
 
 	pi.on("tool_result", (event: any, ctx?: any) => {

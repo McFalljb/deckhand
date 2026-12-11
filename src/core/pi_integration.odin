@@ -213,7 +213,8 @@ pi_integration_args :: proc() -> []string {
 }
 
 // Scheduled jobs load only the optional `memory` extension when enabled (no interactive TUI
-// extensions): gives jobs the frozen USER.md/MEMORY.md snapshot and queued memory_* tools.
+// extensions): gives jobs the frozen USER.md/MEMORY.md snapshot (the core's for a full run, the
+// notes root's files otherwise) and, where the run's tools allow, the memory_* tools.
 pi_job_memory_args :: proc() -> []string {
 	if pi_too_old() || !pi_extension_on("memory") do return nil
 	dir := pi_integration_dir()

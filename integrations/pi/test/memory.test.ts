@@ -53,7 +53,7 @@ async function withEnv<T>(env: Partial<Record<(typeof ENV_KEYS)[number], string>
 	}
 }
 
-test("memory extension: without a core connection every tool registers and the core ones refuse (no local files, no snapshot); subagent children inactive; steps back cleanly", async () => {
+test("memory extension: without a core connection every tool registers and the core ones refuse; Atlas and jobs get the local USER/MEMORY snapshot, read only; no notes root and no connection, no tools; subagent children inactive; steps back cleanly", async () => {
 	const root = mkVault();
 	fs.writeFileSync(path.join(root, "memory", "USER.md"), "- Prefers short answers (2026-11-28, user-said)\n");
 	fs.writeFileSync(path.join(root, "memory", "MEMORY.md"), "- Deckhand uses Odin (2026-11-28, agent-observed)\n");
@@ -62,9 +62,15 @@ test("memory extension: without a core connection every tool registers and the c
 	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
 
 	// 1. A pi tab, Atlas before its control connection and a job run, none connected: the tools are
-	// there and fail with "requires a live Deckhand connection"; the notes folder is never read or written
+	// there and the core ones fail with "requires a live Deckhand connection"; Atlas and the job get
+	// the frozen USER.md/MEMORY.md snapshot from the notes root (as on main), a tab none; nothing is written
 	const runDir = fs.mkdtempSync(path.join(TMP_ROOT, "job-run-"));
-	for (const env of [{ PI_KIT_NOTES_DIR: root }, { PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, { PI_KIT_NOTES_DIR: root, DECKHAND_JOB: "morning", DECKHAND_RUN_DIR: runDir }]) {
+	const cases: [Partial<Record<(typeof ENV_KEYS)[number], string>>, boolean][] = [
+		[{ PI_KIT_NOTES_DIR: root }, false],
+		[{ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, true],
+		[{ PI_KIT_NOTES_DIR: root, DECKHAND_JOB: "morning", DECKHAND_RUN_DIR: runDir }, true],
+	];
+	for (const [env, snapshot] of cases) {
 		await withEnv(env, async () => {
 			const pi = piRules();
 			await pi.load(extPath, await loadMemory());
@@ -77,12 +83,36 @@ test("memory extension: without a core connection every tool registers and the c
 			await assert.rejects(() => tool("memory_write").execute("w", { op: "add", text: "x" }), /memory_write requires a live Deckhand connection/);
 			await assert.rejects(() => tool("remember").execute("r", { text: "x" }), /remember requires a live Deckhand connection/);
 			await assert.rejects(() => tool("memory_query").execute("q", { sql: "SELECT 1" }), /memory_query requires a live Deckhand connection/);
-			const out = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
-			assert.deepEqual(out, [undefined], "no snapshot from local files");
+			const [res] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
+			if (!snapshot) {
+				assert.equal(res, undefined, "a tab gets no snapshot");
+				return;
+			}
+			const sp: string = res.systemPrompt;
+			assert.ok(sp.startsWith("BASE\n\n# Shared Memory (USER.md "), sp);
+			assert.match(sp, /## USER\.md\n- Prefers short answers \(2026-11-28, user-said\)/);
+			assert.match(sp, /## MEMORY\.md\n- Deckhand uses Odin \(2026-11-28, agent-observed\)/);
+			assert.doesNotMatch(sp, /memory_update/, "never points at a tool that is gone");
+			// frozen: a later edit does not change this session's snapshot
+			fs.appendFileSync(path.join(root, "memory", "USER.md"), "- Added later\n");
+			const [again] = await pi.fire("before_agent_start", { systemPrompt: "BASE" });
+			assert.equal(again.systemPrompt, sp);
+			fs.writeFileSync(path.join(root, "memory", "USER.md"), "- Prefers short answers (2026-11-28, user-said)\n");
 		});
 	}
 	assert.deepEqual(fs.readdirSync(path.join(root, "memory")).sort(), before, "nothing written to the notes folder");
 	assert.deepEqual(fs.readdirSync(runDir), [], "no memory-pending.json");
+
+	// No notes root and no connection: nothing to work on, so no tools at all (as on main)
+	for (const env of [{}, { DECKHAND_CONTROL_TOKEN: "ctl" }, { PI_KIT_NOTES_DIR: path.join(root, "missing") }]) {
+		await withEnv(env, async () => {
+			const pi = piRules();
+			await pi.load(extPath, await loadMemory());
+			await pi.start();
+			assert.equal(pi.tools().length, 0, JSON.stringify(env));
+			assert.deepEqual(await pi.fire("before_agent_start", { systemPrompt: "BASE" }), [undefined]);
+		});
+	}
 
 	// 2. Subagent child: inactive
 	await withEnv({ DECKHAND_CONTROL_TOKEN: "ctl", ...SUBAGENT_CHILD }, async () => {
@@ -93,7 +123,7 @@ test("memory extension: without a core connection every tool registers and the c
 	});
 
 	// 3. Steps back when another extension claims memory or already owns a memory_* tool
-	await withEnv({ DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
 		await pi.load("/other/memory.ts", (p: any) => {
@@ -108,7 +138,7 @@ test("memory extension: without a core connection every tool registers and the c
 		assert.equal(res, undefined);
 	});
 
-	await withEnv({ DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
 		const pi = piRules();
 		await pi.load("/claimer/memory.ts", (p: any) => {
 			p.events.on("deckhand:capabilities?", () => p.events.emit(CAPS_CLAIM, { capability: MEMORY_CAP, owner: "custom-mem", version: "1" }));
@@ -2344,10 +2374,13 @@ test("memory extension: memory_note and memory_read work on the notes root, conn
 	assert.equal(lines.length, 3, "one line per session, none for the refused note");
 	assert.deepEqual(fs.readdirSync(runDir), [], "nothing in the run folder");
 
-	await withEnv({}, async () => {
+	// Connected (the tools register) but no notes root: the two file tools say so
+	await withEnv({ DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
 		const pi = piRules();
 		await pi.load(extPath, await loadMemory());
+		pi.events.emit(CONTROL_READY, true);
 		await pi.start();
 		await assert.rejects(() => pi.tools().find((t) => t.name === "memory_note")!.tool.execute("n", { text: "x", source: "agent-observed" }), /PI_KIT_NOTES_DIR not set/);
+		await assert.rejects(() => pi.tools().find((t) => t.name === "memory_read")!.tool.execute("r", { path: "memory/USER.md" }), /PI_KIT_NOTES_DIR not set/);
 	});
 });

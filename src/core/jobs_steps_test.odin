@@ -184,13 +184,23 @@ jobs_steps_parse :: proc(t: ^testing.T) {
 		testing.expect_value(t, d.steps[4].text, "And check it.")
 	}
 	testing.expect_value(t, len(d.warnings), 0)
-	// the legacy shape: at most one Script, Prompt and Handoff, in any order, runs Script, Prompt,
-	// Handoff; a Script below its Prompt gets a hint; a name is kept
-	l := parse(HEAD + "## Handoff\nGo {key}.\n\n## Prompt: list\nList them.\n\n## Script\n```sh\nls\n```\n")
+	// the legacy shape: at most one Script, Prompt and Handoff, in any order, none named, runs
+	// Script, Prompt, Handoff; a Script below its Prompt gets a hint
+	l := parse(HEAD + "## Handoff\nGo {key}.\n\n## Prompt\nList them.\n\n## Script\n```sh\nls\n```\n")
 	testing.expect_value(t, l.err, "")
-	testing.expect(t, l.legacy && len(l.steps) == 3 && l.steps[0].kind == .Script && l.steps[1].kind == .Prompt && l.steps[1].name == "list" && l.steps[2].kind == .Handoff, "Script, Prompt, Handoff")
+	testing.expect(t, l.legacy && len(l.steps) == 3 && l.steps[0].kind == .Script && l.steps[1].kind == .Prompt && l.steps[2].kind == .Handoff, "Script, Prompt, Handoff")
 	testing.expect_value(t, len(l.warnings), 1)
-	testing.expect_value(t, l.warnings[0], "steps now run in the order written: move ## Script above ## Prompt")
+	testing.expect_value(t, l.warnings[0], "steps now run in the order written: move ## Script above ## Prompt, or name a step to run them as written")
+	// a name opts it into the order written (a named heading was never a section before steps):
+	// either step named is enough, and there is no hint
+	for named in ([]string{HEAD + "## Prompt: sum\nSum up.\n\n## Script: post\n```sh\nls\n```\n", HEAD + "## Prompt: sum\nSum up.\n\n## Script\n```sh\nls\n```\n", HEAD + "## Prompt\nSum up.\n\n## Script: post\n```sh\nls\n```\n"}) {
+		o := parse(named)
+		testing.expect_value(t, o.err, "")
+		testing.expectf(t, !o.legacy && len(o.steps) == 2 && o.steps[0].kind == .Prompt && o.steps[1].kind == .Script, "in the order written: %q", named)
+		testing.expect_value(t, len(o.warnings), 0)
+	}
+	// a Handoff above a named step is no longer last
+	testing.expect(t, strings.contains(parse(HEAD + "## Handoff\nGo {key}.\n\n## Prompt: list\nList them.\n").err, "must be the last step"), "named: order counts")
 	testing.expect(t, parse(HEAD + "## Prompt\nhi\n").legacy, "one prompt")
 	// an empty ## Prompt beside a script is none, as before steps
 	e := parse(HEAD + "## Prompt\n\n## Script\n```sh\nls\n```\n")
@@ -516,14 +526,14 @@ jobs_steps_timeout_across_pi_steps :: proc(t: ^testing.T) {
 }
 
 // Review 1: a legacy note's run asks the gate what it asked before steps (whether it has a prompt
-// and a handoff, its id, access and folder): naming its prompt while its script runs does not
-// stop it; removing the prompt does.
+// and a handoff, its id, access and folder): removing its script while the script runs does not
+// stop it; removing the prompt does, and so does naming a step (it would run in another order).
 @(test)
 jobs_steps_legacy_gate_as_before :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fx := stx_setup()
 	defer stx_done(fx)
-	mid_script :: proc(t: ^testing.T, fx: Stx, id, prompt_after: string) -> Job_Row {
+	mid_script :: proc(t: ^testing.T, fx: Stx, id: string, after: ..string) -> Job_Row {
 		started := fmt.tprintf("%s/%s.started", fx.dir, id)
 		go := fmt.tprintf("%s/%s.go", fx.dir, id)
 		script := fmt.tprintf("## Script\n```sh\ntouch %s; while [ ! -f %s ]; do sleep 0.02; done; echo found\n```", started, go)
@@ -535,16 +545,55 @@ jobs_steps_legacy_gate_as_before :: proc(t: ^testing.T) {
 			time.sleep(10 * time.Millisecond)
 		}
 		time.sleep(20 * time.Millisecond) // a newer mtime for the scan
-		if prompt_after != "" do stx_note(fx, id, nil, script, prompt_after)
-		else do stx_note(fx, id, nil, script)
+		stx_note(fx, id, nil, ..after)
 		_ = os.write_entire_file(go, transmute([]u8)string("1"))
 		return stx_wait(t, id, "")
 	}
-	r := mid_script(t, fx, "n1", "## Prompt: read\nread {script_output}")
+	r := mid_script(t, fx, "n1", "## Prompt\nread {script_output}")
 	testing.expect_value(t, r.last_status, "ok")
 	testing.expect_value(t, stx_pi_runs(fx), 1)
-	r = mid_script(t, fx, "n2", "")
+	r = mid_script(t, fx, "n2", "## Script\n```sh\necho found\n```")
+	testing.expect_value(t, r.last_status, "failed")
+	testing.expect_value(t, r.last_headline, "the note changed while its script ran: pi not started")
+	r = mid_script(t, fx, "n3", "## Script\n```sh\necho found\n```", "## Prompt: read\nread {script_output}")
 	testing.expect_value(t, r.last_status, "failed")
 	testing.expect_value(t, r.last_headline, "the note changed while its script ran: pi not started")
 	testing.expect_value(t, stx_pi_runs(fx), 1)
+}
+
+// A one-Prompt-one-Script note with a step named runs in the order written: the prompt first,
+// then the script on its output ({prev}, DECKHAND_PREV), steps' files and ## Steps in the report.
+// Naming either step is enough.
+@(test)
+jobs_steps_named_runs_in_order :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := stx_setup()
+	defer stx_done(fx)
+	cases := [][3]string {
+		{"s1", "## Prompt: sum\nsummarise WRITE {out}", "## Script: post\n```sh\ncat \"$DECKHAND_PREV\"\n```"},
+		{"s2", "## Prompt: sum\nsummarise WRITE {out}", "## Script\n```sh\ncat \"$DECKHAND_PREV\"\n```"},
+		{"s3", "## Prompt\nsummarise WRITE {out}", "## Script: post\n```sh\ncat \"$DECKHAND_PREV\"\n```"},
+	}
+	for c, n in cases {
+		stx_note(fx, c[0], nil, c[1], c[2])
+		testing.expectf(t, stx_row(c[0]).err == "" && len(stx_row(c[0]).warnings) == 0, "%s: %q %v", c[0], stx_row(c[0]).err, stx_row(c[0]).warnings)
+		r := stx_run(t, c[0])
+		dir := stx_run_dir(fx, c[0], r)
+		testing.expect_value(t, r.last_status, "ok")
+		testing.expect_value(t, r.last_headline, "+ written by pi")
+		testing.expect_value(t, stx_pi_runs(fx), n + 1)
+		first := n < 2 ? "sum" : "1"
+		last := n == 1 ? "2" : "post"
+		testing.expect_value(t, stx_read(fmt.tprintf("%s/steps/%s.out", dir, first)), "written by pi\n")
+		testing.expect_value(t, stx_read(fmt.tprintf("%s/steps/%s.out", dir, last)), "written by pi\n")
+		testing.expect(t, !os.exists(fmt.tprintf("%s/script.out", dir)), "steps' files")
+		summary := stx_read(fmt.tprintf("%s/summary.md", dir))
+		testing.expectf(t, strings.contains(summary, "## Steps\n1. Prompt") && strings.contains(summary, "\n2. Script"), "summary: %s", summary)
+	}
+	// {prev} in the prompt after it: the script's output, then the prompt runs on it
+	stx_note(fx, "s4", nil, "## Script: found\n```sh\necho item\n```", "## Prompt\nread {prev}")
+	r := stx_run(t, "s4")
+	calls := stx_pi_calls(fx)
+	testing.expect_value(t, r.last_status, "ok")
+	if testing.expect(t, len(calls) > 0) do testing.expect_value(t, stx_prompt(calls[len(calls) - 1]), fmt.tprintf("read %s/steps/found.out", stx_run_dir(fx, "s4", r)))
 }

@@ -5,8 +5,9 @@ package core
 // value`, quoted strings, `[a, b]` lists, `#` comments) plus its steps: the `##
 // Prompt`, `## Follow-up`, `## Script` (`## Check`: its old name, same meaning) and `## Handoff`
 // (jobs_handoff.odin) sections, each optionally named (`## Script: findings`). They run in the
-// order written (docs/ATLAS.md §3.9), except a note of at most one Script, Prompt and Handoff and
-// no Follow-up (`legacy`): that runs Script, Prompt, Handoff wherever they are, as before steps.
+// order written (docs/ATLAS.md §3.9), except a note of at most one Script, Prompt and Handoff, no
+// Follow-up and no step named (`legacy`): that runs Script, Prompt, Handoff wherever they are, as
+// before steps. Naming a step opts such a note into the order written.
 // `## Recent runs` is Deckhand's, written by the scheduler only (job_note_set_recent). Anything the parser does not
 // know is an error on the job's row, and the job does not run: a job never
 // runs with a key Deckhand does not understand (an `approved: true` too:
@@ -94,7 +95,7 @@ Job_Def :: struct {
 	timeout:     i64, // seconds; 0 = the global limit
 	max_turns:   int,
 	steps:       []Job_Step, // in the order they run
-	legacy:      bool, // at most one Script, Prompt and Handoff, no Follow-up: Script, Prompt, Handoff, wherever written
+	legacy:      bool, // at most one Script, Prompt and Handoff, no Follow-up, no name: Script, Prompt, Handoff, wherever written
 	prompt:      string, // the first ## Prompt ("" = none: with a script, its changes are delivered as they are)
 	script:      string, // the first ## Script (or ## Check) section's command ("" = none; jobs_script.odin)
 	script_timeout: i64, // seconds; 0 = SCRIPT_TIMEOUT_DEFAULT
@@ -380,14 +381,16 @@ note_steps_shape :: proc(body: string) -> (s: Note_Steps_Shape) {
 			else do script = true
 		}
 	}
-	s.legacy = job_steps_legacy(s.counts)
+	s.legacy = job_steps_legacy(s.counts, s.named)
 	s.script_and_check = script && check
 	return
 }
 
-// The shape every note had before steps: at most one Script, Prompt and Handoff, no Follow-up.
-job_steps_legacy :: proc(counts: [Job_Step_Kind]int) -> bool {
-	return counts[.Script] <= 1 && counts[.Prompt] <= 1 && counts[.Handoff] <= 1 && counts[.Follow_Up] == 0
+// The shape every note had before steps: at most one Script, Prompt and Handoff, no Follow-up, and
+// no step named (a named heading was never a section before steps: naming a step opts a note into
+// the order written).
+job_steps_legacy :: proc(counts: [Job_Step_Kind]int, named: bool) -> bool {
+	return counts[.Script] <= 1 && counts[.Prompt] <= 1 && counts[.Handoff] <= 1 && counts[.Follow_Up] == 0 && !named
 }
 
 // The text of section `name` in body (between its heading and the next
@@ -594,7 +597,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 	// the steps, in the order written (docs/ATLAS.md §3.9)
 	raw := note_steps_raw(body)
 	counts: [Job_Step_Kind]int
-	has_script, has_check := false, false
+	has_script, has_check, named := false, false, false
 	names := make(map[string]bool, context.temp_allocator)
 	for s in raw {
 		counts[s.kind] += 1
@@ -603,6 +606,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 			else do has_script = true
 		}
 		if s.name == "" do continue
+		named = true
 		low := strings.to_lower(s.name, context.temp_allocator)
 		switch low {
 		case "prev", "out", "script_output", "key", "folder", "title", "item_file":
@@ -617,8 +621,8 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		return s.kind == .Script ? note_fenced(sec) : strings.trim_space(sec)
 	}
 	steps := make([dynamic]Job_Step)
-	hint := false // a legacy note's Script below its Prompt: it still runs first
-	d.legacy = job_steps_legacy(counts)
+	hint := false // a legacy note's Script below its Prompt: it still runs first (no step is named in one)
+	d.legacy = job_steps_legacy(counts, named)
 	if d.legacy {
 		// as before steps: Script, Prompt, Handoff, wherever they are in the note (an empty Prompt,
 		// a Script with no command: none)
@@ -683,7 +687,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		}
 	}
 	if d.script == "" && (st_set(vals, "script_timeout") || st_set(vals, "script_env") || st_set(vals, "run_agent")) do append(&warns, "script_timeout, script_env and run_agent do nothing without a ## Script command")
-	if hint do append(&warns, "steps now run in the order written: move ## Script above ## Prompt")
+	if hint do append(&warns, "steps now run in the order written: move ## Script above ## Prompt, or name a step to run them as written")
 
 	// the handoff (jobs_handoff.odin): one session per item, the items from the step before it
 	has_handoff := counts[.Handoff] > 0

@@ -447,21 +447,13 @@ job_script_preamble :: proc(r: ^Job_Run) -> string {
 	return strings.to_string(b)
 }
 
-// A run of a note as notes were before steps (the legacy shape, no step named): its prompts fill
-// only {script_output}, its handoff only the item's own placeholders, as then.
-job_run_plain :: proc(r: ^Job_Run) -> bool {
-	if !r.legacy do return false
-	for st in r.steps do if st.name != "" do return false
-	return true
-}
-
 // The text of run r's step i (a prompt; a Handoff's, without the item's own placeholders) with
 // its placeholders as paths, in one pass (a path holding a placeholder stays as it is; temp):
 // {script_output} the first script's output (a run without a script: left as written), {prev}
-// the step before's output, {out} this step's, {<name>} a named step's (any case); a plain run
-// (job_run_plain) fills {script_output} only. i = -1: only {script_output} and the names.
+// the step before's output, {out} this step's, {<name>} a named step's (any case); a legacy run
+// (a note as notes were before steps) fills {script_output} only, as then. i = -1: only {script_output} and the names.
 job_script_prompt :: proc(prompt: string, r: ^Job_Run, i := -1) -> string {
-	plain := job_run_plain(r)
+	plain := r.legacy
 	b := strings.builder_make(context.temp_allocator)
 	for at := 0; at < len(prompt); {
 		end := prompt[at] == '{' ? strings.index_byte(prompt[at:], '}') : -1

@@ -179,10 +179,10 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	switch {
 	case shape.counts[.Handoff] > 1: return f, "it has two ## Handoff sections"
 	case shape.script_and_check:     return f, "it has two ## Script sections"
-	case !shape.legacy && shape.n != 1: return f, fmt.tprintf("this job has %d steps: edit it in the note", shape.n)
-	case !shape.legacy:              return f, "this job's one step is a ## Follow-up: edit it in the note"
 	case shape.named && shape.n == 1: return f, "this job names its step: edit it in the note"
 	case shape.named:                return f, "this job names its steps: edit it in the note"
+	case !shape.legacy && shape.n != 1: return f, fmt.tprintf("this job has %d steps: edit it in the note", shape.n)
+	case !shape.legacy:              return f, "this job's one step is a ## Follow-up: edit it in the note"
 	}
 	f.name = note_title(body, vals["summary"])
 	f.for_project = vals["for_project"]

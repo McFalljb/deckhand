@@ -15,7 +15,8 @@ It reads its arguments the way pi 1.4 does (dist/cli/args.js): an argument
 starting with "-" before `--` is an option (unknown ones are errors), one
 starting with "@" is a file to attach (anywhere, after `--` too): this fake
 refuses both, so a prompt passed unguarded fails its run.
-It writes its arguments and environment to $HOME/pi-env-<job>.txt.
+It writes its arguments and environment to $HOME/pi-env-<job>.txt (a token's value as
+"<set>": an access: full run's DECKHAND_CONTROL_TOKEN is never written down).
 While $HOME/hold-<job> says "hold", it waits (an event every 0.5 s, so no
 stall) before it acts: a run that is surely still going until the script
 releases it (`replace_in_file $homedir/hold-<job> hold|go`).
@@ -33,7 +34,7 @@ def assistant(text, cost=0.0, stop="stop", err=None):
     out({"type": "message_end", "message": m})
     out({"type": "turn_end", "message": m, "toolResults": []})
 
-WITH_VALUE = {"-e", "--extension", "--mode", "--session-dir", "--session-id", "--model", "--append-system-prompt", "--tools", "--exclude-tools"}
+WITH_VALUE = {"-e", "--extension", "--mode", "--session-dir", "--session-id", "--model", "--append-system-prompt", "--tools", "--exclude-tools", "--skill"}
 FLAGS = {"--no-mcp"}
 messages, args, i = [], sys.argv[1:], 0
 while i < len(args):
@@ -55,7 +56,7 @@ prompt = " ".join(messages).strip()
 job = os.environ.get("DECKHAND_JOB", "x")
 with open(os.path.join(os.environ.get("HOME", "/tmp"), f"pi-env-{job}.txt"), "w") as f:
     f.write("ARGS: " + " ".join(sys.argv[1:]) + "\n")
-    for k in sorted(os.environ): f.write(f"{k}={os.environ[k]}\n")
+    for k in sorted(os.environ): f.write(f"{k}={'<set>' if k.endswith('TOKEN') and os.environ[k] else os.environ[k]}\n")
 
 out({"type": "session", "version": 3, "id": "fake", "cwd": os.getcwd()})
 out({"type": "agent_start"})

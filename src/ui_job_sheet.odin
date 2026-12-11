@@ -10,7 +10,9 @@ package main
 //          folder: and for_project:); Schedule (presets or custom, the next
 //          run or why it does not parse, live); Model (dropdown + custom) &
 //          Thinking chips; Prompt (roomy full-width editor); Access; Notify;
-//          Advanced (folded: hours, max_cost, timeout, max_turns).
+//          Advanced (folded: enabled, folder, hours, max_cost, timeout, max_turns, touches,
+//          worktree; the script: its command, script_timeout, script_env (names only); the
+//          handoff: its prompt, max_sessions, handoff_model (a model dropdown as Model's)).
 //   right: optional live Markdown preview toggled by "Preview note" (hidden
 //          by default so the form and prompt have the full width).
 //
@@ -73,6 +75,11 @@ Sheet_Field :: enum u8 {
 	Touches,
 	Worktree,
 	Check,
+	Script_Timeout,
+	Script_Env,
+	Handoff,
+	Max_Sessions,
+	Handoff_Model,
 	Note, // note mode: the whole note
 }
 SHEET_FIELD_LABELS := [Sheet_Field]string {
@@ -90,6 +97,11 @@ SHEET_FIELD_LABELS := [Sheet_Field]string {
 	.Touches   = "Touches",
 	.Worktree  = "Worktree",
 	.Check     = "Script",
+	.Script_Timeout = "Script timeout",
+	.Script_Env = "Script env",
+	.Handoff   = "Handoff",
+	.Max_Sessions = "Max sessions",
+	.Handoff_Model = "Handoff model",
 	.Note      = "Note",
 }
 SHEET_FIELD_HINTS := [Sheet_Field]string {
@@ -107,6 +119,11 @@ SHEET_FIELD_HINTS := [Sheet_Field]string {
 	.Touches   = "src/, docs/ (comma-separated paths/areas)",
 	.Worktree  = "false",
 	.Check     = "Optional shell command Deckhand runs before pi (## Script)",
+	.Script_Timeout = "5m",
+	.Script_Env = "GH_TOKEN, WIZ_CLIENT_ID (names only)",
+	.Handoff   = "Optional: the prompt each opened session gets, one per item (## Handoff)",
+	.Max_Sessions = "5 (1 to 20 per run)",
+	.Handoff_Model = "provider/id (default: pi's default)",
 	.Note      = "",
 }
 
@@ -137,6 +154,7 @@ Sheet_Hit_Kind :: enum u8 {
 	Tab_History,    // 18: switch sheet view to Run History (existing jobs only)
 	Runs_Refresh,   // 19: refresh Job_Runs
 	Run_Open,       // 20: open run summary.md (index into runs)
+	Handoff_Model_Menu, // 21: opens Picker_Job_Model for handoff_model
 }
 Hit_Job_Sheet :: struct {
 	what:  Sheet_Hit_Kind,
@@ -165,6 +183,8 @@ Job_Sheet_UI :: struct {
 	notify:       int,
 	disabled:     bool,   // existing jobs only (new jobs always preserve enabled: true)
 	custom_model: bool, // inline custom provider/id text input shown under Model dropdown
+	custom_handoff_model: bool, // the same under Handoff model
+	picking_handoff: bool, // the model picker open is Handoff model's (else Model's)
 	advanced:     bool,
 	note_mode:    bool,
 	show_note:    bool, // false by default: toggled by "Preview note"
@@ -197,7 +217,7 @@ set_s :: proc(dst: ^string, v: string) {
 @(private = "file")
 fset :: proc(f: Sheet_Field, s: string) {
 	tf := &job_sheet.fields[f]
-	tf.multiline = f == .Prompt || f == .Note || f == .Check
+	tf.multiline = f == .Prompt || f == .Note || f == .Check || f == .Handoff
 	tf_set(tf, s)
 	tf.anchor = tf.cursor
 }
@@ -257,6 +277,8 @@ job_sheet_form :: proc() -> (f: Job_Form, err: string) {
 	f.touches = strings.trim_space(ftext(.Touches))
 	f.worktree = strings.trim_space(ftext(.Worktree))
 	f.check = strings.trim_space(ftext(.Check))
+	f.script_timeout, f.script_env = strings.trim_space(ftext(.Script_Timeout)), strings.trim_space(ftext(.Script_Env))
+	f.handoff, f.max_sessions, f.handoff_model = strings.trim_space(ftext(.Handoff)), strings.trim_space(ftext(.Max_Sessions)), strings.trim_space(ftext(.Handoff_Model))
 	f.schedule, err = sched_preset_text(u.preset, ftext(.Every_N), ftext(.At), ftext(.Custom))
 	return
 }
@@ -306,7 +328,13 @@ sheet_fill :: proc(f: Job_Form) {
 	fset(.Touches, f.touches)
 	fset(.Worktree, f.worktree)
 	fset(.Check, f.check)
-	u.advanced = f.hours != "" || f.max_cost != "" || f.timeout != "" || f.max_turns != "" || f.disabled || f.touches != "" || f.worktree != "" || f.check != ""
+	fset(.Script_Timeout, f.script_timeout)
+	fset(.Script_Env, f.script_env)
+	fset(.Handoff, f.handoff)
+	fset(.Max_Sessions, f.max_sessions)
+	fset(.Handoff_Model, f.handoff_model)
+	u.custom_handoff_model = false
+	u.advanced = f.hours != "" || f.max_cost != "" || f.timeout != "" || f.max_turns != "" || f.disabled || f.touches != "" || f.worktree != "" || f.check != "" || f.script_timeout != "" || f.script_env != "" || f.handoff != "" || f.max_sessions != "" || f.handoff_model != ""
 	sheet_owners_build()
 }
 
@@ -380,26 +408,29 @@ job_sheet_close_menus :: proc() {
 	if picker_is(.Job_Model) || picker_is(.Job_Owner) do picker_close(cancelled = true)
 }
 
-job_sheet_open_model_picker :: proc(anchor: [4]f32) {
+// handoff: Handoff model's (handoff_model, the handed-off sessions'), else Model's.
+job_sheet_open_model_picker :: proc(anchor: [4]f32, handoff := false) {
 	core.pi_models_refresh()
+	job_sheet.picking_handoff = handoff
 	base, _ := job_sheet_model_parts()
+	custom := handoff ? job_sheet.custom_handoff_model : job_sheet.custom_model
 	def_model := core.pi_default_model(context.temp_allocator)
 	def_label := def_model != "" ? fmt.tprintf("pi's default (%s)", def_model) : "pi's default"
 
 	top := [1]Picker_Option{{
 		id      = "",
 		label   = def_label,
-		checked = base == "" && !job_sheet.custom_model,
+		checked = base == "" && !custom,
 	}}
 	bottom := [1]Picker_Option{{
 		id      = "__custom_inline__",
 		label   = "Custom model…",
 		group   = "Other",
-		checked = job_sheet.custom_model,
+		checked = custom,
 	}}
 	opts := picker_build_pi_model_options(
 		top        = top[:],
-		cur_model  = job_sheet.custom_model ? "" : base,
+		cur_model  = custom ? "" : base,
 		bottom     = bottom[:],
 		cur_in_top = base == "",
 	)
@@ -495,7 +526,7 @@ job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result,
 	set_s(&u.orig, "")
 	set_s(&u.base, "")
 	u.note_mode, u.show_note, u.history_tab, u.focus = false, false, false, .Name
-	u.custom_model = false
+	u.custom_model, u.custom_handoff_model, u.picking_handoff = false, false, false
 	u.disabled = false
 	id, date := core.job_new_id_date()
 	set_s(&u.id, id)
@@ -779,31 +810,35 @@ job_sheet_pick_owner :: proc(i: int) {
 	fset(.Folder, c.folder)
 }
 
+// The model the picker sets (job_sheet.picking_handoff: Handoff model, else Model), split.
 job_sheet_model_parts :: proc() -> (base, thinking: string) {
-	return core.agent_model_split(strings.trim_space(ftext(.Model)))
+	return core.agent_model_split(strings.trim_space(ftext(job_sheet.picking_handoff ? .Handoff_Model : .Model)))
 }
 
 job_sheet_pick_model :: proc(model_base: string, custom: bool) {
 	u := &job_sheet
-	u.custom_model = custom
+	fld: Sheet_Field = u.picking_handoff ? .Handoff_Model : .Model
+	if u.picking_handoff do u.custom_handoff_model = custom
+	else do u.custom_model = custom
 	if custom {
-		u.focus = .Model
-		tf := &u.fields[.Model]
+		u.focus = fld
+		tf := &u.fields[fld]
 		tf.cursor = len(tf.buf)
 		tf.anchor = tf.cursor
 		return
 	}
 	if model_base == "" {
-		fset(.Model, "")
-		if u.focus == .Model do u.focus = .Name
+		fset(fld, "")
+		if u.focus == fld do u.focus = .Name
 		return
 	}
 	_, th := job_sheet_model_parts()
-	fset(.Model, core.agent_model_join(model_base, th))
-	if u.focus == .Model do u.focus = .Name
+	fset(fld, core.agent_model_join(model_base, th))
+	if u.focus == fld do u.focus = .Name
 }
 
 job_sheet_pick_thinking :: proc(thinking: string) {
+	job_sheet.picking_handoff = false // the chips are Model's
 	base, _ := job_sheet_model_parts()
 	if base == "" do return // cannot set :thinking without a model
 	fset(.Model, core.agent_model_join(base, thinking))
@@ -819,10 +854,10 @@ sheet_owner_display :: proc() -> (label, folder: string) {
 }
 
 @(private = "file")
-sheet_model_display :: proc() -> string {
+sheet_model_display :: proc(handoff := false) -> string {
 	u := &job_sheet
-	base, _ := job_sheet_model_parts()
-	if u.custom_model {
+	base, _ := core.agent_model_split(strings.trim_space(ftext(handoff ? .Handoff_Model : .Model)))
+	if handoff ? u.custom_handoff_model : u.custom_model {
 		return base != "" ? fmt.tprintf("Custom (%s)", base) : "Custom model…"
 	}
 	if base == "" {
@@ -1011,7 +1046,7 @@ SHEET_CHIP_IDS := [Sheet_Hit_Kind]string {
 	.Thinking    = "jsthinking",
 	.Preview     = "jspreview",
 	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "", .Keep_Editing = "", .Confirm_Prompt = "",
-	.Enabled_Toggle = "", .Tab_Form = "", .Tab_History = "", .Runs_Refresh = "", .Run_Open = "",
+	.Enabled_Toggle = "", .Tab_Form = "", .Tab_History = "", .Runs_Refresh = "", .Run_Open = "", .Handoff_Model_Menu = "",
 }
 
 @(private = "file")
@@ -1055,11 +1090,11 @@ sheet_form :: proc(lw, form_w: f32) {
 		}
 	}
 	// Top-level Model dropdown + optional Custom input
-	base_model, cur_thinking := job_sheet_model_parts()
+	base_model, cur_thinking := core.agent_model_split(strings.trim_space(ftext(.Model)))
 	if clay.UI()(row("", lw)) {
 		sheet_label("Model", lw)
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
-			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", picker_is(.Job_Model))
+			sheet_dropdown("jsmodel_btn", .Model_Menu, sheet_model_display(), "", picker_is(.Job_Model) && !u.picking_handoff)
 			if u.custom_model do sheet_field(.Model, field_w = ctrl_w)
 		}
 	}
@@ -1119,7 +1154,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	_, em := overlay(id, false, ui_hover == Hit(Hit_Job_Sheet{what = .Advanced}))
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SHEET_ROW_H))}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		icon(u.advanced ? .Chevron_Down : .Chevron_Right, mix(th.text_muted, th.text, em), ICON_SIZE_SM)
-		clay.TextDynamic("Advanced: folder, limits, script…", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
+		clay.TextDynamic("Advanced: folder, limits, script, handoff…", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
 	}
 	if u.advanced {
 		if u.path != "" {
@@ -1147,6 +1182,38 @@ sheet_form :: proc(lw, form_w: f32) {
 		if clay.UI()(row("", lw)) {
 			sheet_label(SHEET_FIELD_LABELS[.Check], lw)
 			sheet_field(.Check, px(3 * SHEET_ROW_H), mono = true, field_w = ctrl_w)
+		}
+		hint :: proc(text: string, w: f32) {
+			clay.TextDynamic(wrap_long_tokens(text, w, FONT_UI_SMALL), txt_wrap(theme().text_muted, FONT_UI_SMALL, .Words))
+		}
+		if clay.UI()(row("", lw)) {
+			sheet_label(SHEET_FIELD_LABELS[.Script_Timeout], lw)
+			sheet_field(.Script_Timeout, field_w = ctrl_w)
+		}
+		if clay.UI()(row("", lw)) {
+			sheet_label(SHEET_FIELD_LABELS[.Script_Env], lw)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
+				sheet_field(.Script_Env, mono = true, field_w = ctrl_w)
+				hint("Variable names only: the script gets their values from Deckhand's environment; they are never saved or shown", ctrl_w)
+			}
+		}
+		if clay.UI()(row("", lw)) {
+			sheet_label(SHEET_FIELD_LABELS[.Handoff], lw)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
+				sheet_field(.Handoff, px(4 * SHEET_ROW_H), field_w = ctrl_w)
+				hint("One pi session per item, each with this prompt. It can say {key} {folder} {title} {item_file}", ctrl_w)
+			}
+		}
+		if clay.UI()(row("", lw)) {
+			sheet_label(SHEET_FIELD_LABELS[.Max_Sessions], lw)
+			sheet_field(.Max_Sessions, field_w = ctrl_w)
+		}
+		if clay.UI()(row("", lw)) {
+			sheet_label(SHEET_FIELD_LABELS[.Handoff_Model], lw)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
+				sheet_dropdown("jshandoff_model_btn", .Handoff_Model_Menu, sheet_model_display(handoff = true), "", picker_is(.Job_Model) && u.picking_handoff)
+				if u.custom_handoff_model do sheet_field(.Handoff_Model, field_w = ctrl_w)
+			}
 		}
 	}
 }
@@ -1417,6 +1484,7 @@ job_sheet_hit :: proc() -> Hit {
 	if clay.PointerOver(clay.ID("jspreview", 0)) do return Hit_Job_Sheet{what = .Preview}
 	if clay.PointerOver(clay.ID("jsowner_btn")) do return Hit_Job_Sheet{what = .Owner_Menu}
 	if clay.PointerOver(clay.ID("jsmodel_btn")) do return Hit_Job_Sheet{what = .Model_Menu}
+	if clay.PointerOver(clay.ID("jshandoff_model_btn")) do return Hit_Job_Sheet{what = .Handoff_Model_Menu}
 	if clay.PointerOver(clay.ID("jsadvanced")) do return Hit_Job_Sheet{what = .Advanced}
 	if clay.PointerOver(clay.ID("jsenabled")) do return Hit_Job_Sheet{what = .Enabled_Toggle}
 	for f in Sheet_Field do if clay.PointerOver(clay.ID("jsfield", u32(f))) do return Hit_Job_Sheet{what = .Field, index = int(f)}
@@ -1433,11 +1501,12 @@ job_sheet_tip :: proc(h: Hit_Job_Sheet) -> (string, string) {
 	case .Field:       return "", ""
 	case .Owner_Menu:  return "The project the job belongs to: it runs in that folder", ""
 	case .Model_Menu:  return "The pi model this job runs with (empty: pi's default)", ""
+	case .Handoff_Model_Menu: return "The pi model of the sessions a handoff opens (empty: pi's default)", ""
 	case .Thinking:    return "Reasoning effort for this job's model", ""
 	case .Preset:      return "When it runs", ""
 	case .Access:      return h.index == 0 ? "Read: pi's read-only tools" : "Full: pi's normal tools (its guardrails block what would ask you)", ""
 	case .Notify:      return "When a run raises a macOS notification", ""
-	case .Advanced:    return "Hours and limits", ""
+	case .Advanced:    return "Folder, hours, limits, the script and the handoff", ""
 	case .Mode:        return job_sheet.note_mode ? "Read the note into the form again" : "Edit the note's text itself", ""
 	case .Preview:     return "Show or hide the live Markdown preview", ""
 	case .Open_Editor: return "Open this job's Markdown note in Deckhand's editor", ""
@@ -1481,6 +1550,8 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		job_sheet_open_owner_picker(anchor_of(clay.ID("jsowner_btn"), app.pointer))
 	case .Model_Menu:
 		job_sheet_open_model_picker(anchor_of(clay.ID("jsmodel_btn"), app.pointer))
+	case .Handoff_Model_Menu:
+		job_sheet_open_model_picker(anchor_of(clay.ID("jshandoff_model_btn"), app.pointer), handoff = true)
 	case .Thinking:
 		if h.index >= 0 && h.index < len(SHEET_THINKING_VALUES) {
 			job_sheet_pick_thinking(SHEET_THINKING_VALUES[h.index])
@@ -1555,7 +1626,11 @@ sheet_tab_order :: proc() -> []Sheet_Field {
 	}
 	if u.custom_model do append(&out, Sheet_Field.Model)
 	append(&out, Sheet_Field.Prompt)
-	if u.advanced do append(&out, Sheet_Field.Folder, Sheet_Field.Hours, Sheet_Field.Max_Cost, Sheet_Field.Timeout, Sheet_Field.Max_Turns, Sheet_Field.Touches, Sheet_Field.Worktree, Sheet_Field.Check)
+	if u.advanced {
+		append(&out, Sheet_Field.Folder, Sheet_Field.Hours, Sheet_Field.Max_Cost, Sheet_Field.Timeout, Sheet_Field.Max_Turns, Sheet_Field.Touches, Sheet_Field.Worktree, Sheet_Field.Check)
+		append(&out, Sheet_Field.Script_Timeout, Sheet_Field.Script_Env, Sheet_Field.Handoff, Sheet_Field.Max_Sessions)
+		if u.custom_handoff_model do append(&out, Sheet_Field.Handoff_Model)
+	}
 	return out[:]
 }
 

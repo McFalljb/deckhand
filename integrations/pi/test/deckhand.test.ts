@@ -14,13 +14,13 @@ import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../lib/claims.ts
 import { COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, deckhandEnv, deskSocket, deskToken, envToken, inDesk, mergePanels, MODE_EVENT, PANELS_EVENT, RELOAD_COMMAND, TAB_EVENT } from "../lib/protocol.ts";
 import { SUBAGENT_CHILD } from "./subagent-env.ts";
 
-const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"] as const;
+const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "DECKHAND_JOB", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"] as const;
 
 /** Runs `f` with exactly `env` set among ENV (the rest unset), then puts everything back. */
 async function withEnv<T>(env: Partial<Record<(typeof ENV)[number], string>>, f: () => T | Promise<T>): Promise<T> {
 	const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 	const g = globalThis as any;
-	const syms = [Symbol.for("deckhand.bridge.token"), Symbol.for("deckhand.token.DECKHAND_CONTROL_TOKEN"), Symbol.for("deckhand.env.DECKHAND_SOCKET"), Symbol.for("deckhand.env.DECKHAND_SHOTS_DIR")];
+	const syms = [Symbol.for("deckhand.bridge.token"), Symbol.for("deckhand.token.DECKHAND_CONTROL_TOKEN"), Symbol.for("deckhand.env.DECKHAND_SOCKET"), Symbol.for("deckhand.env.DECKHAND_SHOTS_DIR"), Symbol.for("deckhand.env.DECKHAND_JOB")];
 	const savedSyms = syms.map((s) => g[s]);
 	for (const k of ENV) delete process.env[k];
 	for (const s of syms) g[s] = undefined;
@@ -150,6 +150,36 @@ test("namespace: with DECKHAND_* set, a pi tab gets browser tools (and app tools
 		await home.fire("session_shutdown");
 	});
 	for (const name of ["desk_state", "desk_run", "desk_prompt", "desk_wait", "desk_watch", "desk_events", "app_call"]) assert.ok(home.tools.has(name), name);
+});
+
+test("job run: an access: full run (DECKHAND_JOB set, pi --mode json) gets the desk tools on its control token; JSON mode without DECKHAND_JOB, or a job without a token, gets none", async () => {
+	const DESK = ["desk_state", "desk_run", "desk_prompt", "desk_wait", "desk_watch", "desk_events"];
+	const job = fakePi();
+	await job.ready; // the typebox stub, before the extension loads
+	const { default: desk } = await import("../extensions/desk/index.ts");
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_CONTROL_TOKEN: "c", DECKHAND_JOB: "nightly" }, async () => {
+		desk(job.pi);
+		await job.fire("session_start", {}, job.ctx({ mode: "json" }));
+		assert.equal(process.env.DECKHAND_CONTROL_TOKEN, undefined, "the job's control token leaves the environment");
+		await job.fire("session_shutdown");
+	});
+	for (const name of DESK) assert.ok(job.tools.has(name), name);
+
+	const headless = fakePi(); // JSON mode that is not a job run: inert, as before
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_CONTROL_TOKEN: "c" }, async () => {
+		desk(headless.pi);
+		await headless.fire("session_start", {}, headless.ctx({ mode: "json" }));
+		await headless.fire("session_shutdown");
+	});
+	assert.equal(headless.tools.size, 0, "JSON mode without DECKHAND_JOB: no desk tools");
+
+	const readJob = fakePi(); // a read or workspace run: Deckhand gives it no socket or token
+	await withEnv({ DECKHAND_JOB: "nightly" }, async () => {
+		desk(readJob.pi);
+		await readJob.fire("session_start", {}, readJob.ctx({ mode: "json" }));
+		await readJob.fire("session_shutdown");
+	});
+	assert.equal(readJob.tools.size, 0, "a job run without a control token: no desk tools");
 });
 
 test("bridge: panels from several producers merge by name; an empty one is kept (it removes the panel)", () => {

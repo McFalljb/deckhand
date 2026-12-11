@@ -1194,6 +1194,7 @@ open_row :: proc(s: ^core.Open_Session, cs: ^core.Open_Session, text_w_max: f32,
 		harness := core.open_session_harness(s)
 		tag := "" // another machine's account is that machine's, unknown here: never this Mac's label
 		if !remote && s.agent == .Claude && len(s.tabs) > 0 do if ct, is := s.tabs[0].kind.(core.Claude_Tab); is do tag = core.claude_account_tag(ct.account, ct.harness)
+		if !remote do tag = core.open_session_row_tag(s, tag) // a job run opened it: "from job X" first (jobs_control.odin)
 		tag_shown := ""
 		tag_w: f32 = 0
 		if tag != "" {

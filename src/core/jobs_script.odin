@@ -15,6 +15,8 @@ package core
 //   the output the last delivered run saw (its hash)   → unchanged, no model (run_agent: changed)
 //   no `## Prompt`                                     → ok: the change itself is the report
 //                                                        (lines added and removed, ≤ 4 KB)
+//   no `## Prompt`, a `## Handoff`                     → the output is the handoff's items
+//                                                        (jobs_handoff.odin)
 //   else                                               → pi runs the prompt (job_agent_start),
 //                                                        `{script_output}` = script.out's path
 //
@@ -76,7 +78,7 @@ job_script_launch :: proc(def: Job_Def, r: ^Job_Run) {
 	s := &r.script
 	s.cmd = strings.clone(def.script, h)
 	s.timeout = def.script_timeout > 0 ? def.script_timeout : SCRIPT_TIMEOUT_DEFAULT
-	s.want_diff = def.prompt == ""
+	s.want_diff = def.prompt == "" && def.handoff == "" // with a ## Handoff, the output is its items
 	s.last_path = strings.clone(fmt.tprintf("%s/script.last", job_data_dir(def.id)), h)
 	s.ran = true
 	// the job environment allowlist (§3.7, as job_agent_start gives pi; no access variables: the
@@ -305,7 +307,6 @@ script_last_line :: proc(path: string, secrets: []string) -> string {
 // s[from:] with every script_env value hidden: each byte any value covers (values found in all
 // of s, so one that starts before from is hidden too; overlapping values as one), each run of
 // them SCRIPT_ENV_HIDDEN. Temp allocator.
-@(private = "file")
 script_hide :: proc(s: string, secrets: []string, from := 0) -> string {
 	if len(secrets) == 0 || len(s) == 0 do return s[from:]
 	hidden := make([]bool, len(s), context.temp_allocator)
@@ -369,8 +370,9 @@ script_diff :: proc(old, new: string) -> (diff: string, added, removed: int) {
 	return strings.to_string(b), added, removed
 }
 
-// What comes after the script (job_finish, the worker joined; r not stopped): true = pi runs
-// the prompt; false = the run ends with r.outcome.
+// What comes after the script (job_finish, the worker joined; r not stopped): true = the next
+// stage runs (pi with the prompt, or with no prompt the handoff); false = the run ends with
+// r.outcome. run_agent: always runs the next stage on unchanged output too.
 job_script_outcome :: proc(def: Job_Def, last_hash: string, r: ^Job_Run) -> bool {
 	s := &r.script
 	set :: proc(r: ^Job_Run, outcome, headline: string, summary := "") {
@@ -384,9 +386,9 @@ job_script_outcome :: proc(def: Job_Def, last_hash: string, r: ^Job_Run) -> bool
 		set(r, "check_failed", s.fail)
 	case s.quiet:
 		set(r, "quiet", "the script found nothing (empty output)")
-	case s.hash == last_hash && (!def.agent_always || def.prompt == ""):
+	case s.hash == last_hash && (!def.agent_always || (def.prompt == "" && def.handoff == "")):
 		set(r, "unchanged", "the script's output is unchanged since the last run")
-	case def.prompt == "":
+	case def.prompt == "" && def.handoff == "":
 		first := ""
 		for l in strings.split_lines(s.diff, context.temp_allocator) do if l != "" {
 			first = l

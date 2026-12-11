@@ -2507,3 +2507,38 @@ test("memory extension: parent publishes 0600 DECKHAND_WORKER_BRIEF_FILE (surviv
 		else process.env.DECKHAND_WORKER_BRIEF_FILE = prevBriefEnv;
 	}
 });
+
+test("memory extension: an access: full job run uses its control connection as Atlas does (memory goes through core); a read run without one still queues", async () => {
+	const root = mkVault();
+	fs.writeFileSync(path.join(root, "memory", "USER.md"), "- Prefers core for memory writes\n");
+	const runDir = fs.mkdtempSync(path.join(TMP_ROOT, "full-job-run-"));
+	const extPath = new URL("../extensions/memory/index.ts", import.meta.url).pathname;
+	const loadMemory = async () => (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_JOB: "nightly", DECKHAND_RUN_DIR: runDir, DECKHAND_CONTROL_TOKEN: "ctl" }, async () => {
+		const pi = piRules();
+		const sent: any[] = [];
+		pi.events.on(CONTROL_EVENT, (req: any) => {
+			sent.push(req.command);
+			pi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data: { hits: [] } } });
+		});
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		pi.events.emit(CONTROL_READY, true); // the desk extension's job connection said hello
+		const upd = pi.tools().find((t) => t.name === "memory_update")!.tool;
+		await assert.rejects(upd.execute("u1", { file: "memory", ops: [{ op: "add", text: "Nightly sweep ran" }] }, undefined, undefined, pi.ctx), /use memory_write/, "core is connected: memory_write, as Atlas");
+		assert.ok(!fs.existsSync(path.join(runDir, "memory-pending.json")), "nothing queued");
+		const search = pi.tools().find((t) => t.name === "memory_search")!.tool;
+		await search.execute("s1", { terms: ["core", "memory"] });
+		assert.ok(sent.some((c) => c.type === "memory_search"), "memory_search goes to core over the job's control connection");
+	});
+	const readDir = fs.mkdtempSync(path.join(TMP_ROOT, "read-job-run-"));
+	await withEnv({ PI_KIT_NOTES_DIR: root, DECKHAND_JOB: "nightly", DECKHAND_RUN_DIR: readDir }, async () => {
+		const pi = piRules();
+		await pi.load(extPath, await loadMemory());
+		await pi.start();
+		const upd = pi.tools().find((t) => t.name === "memory_update")!.tool;
+		const r = await upd.execute("u2", { file: "memory", ops: [{ op: "add", text: "Read run noted" }] }, undefined, undefined, pi.ctx);
+		assert.match(r.content[0].text, /Queued 1 change/, "a run without a connection queues, as before");
+		assert.ok(fs.existsSync(path.join(readDir, "memory-pending.json")));
+	});
+});

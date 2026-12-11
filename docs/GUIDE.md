@@ -3603,7 +3603,11 @@ The group is only for showing: it never changes where or how a job runs (`folder
 
 Each row shows a status dot, the job's name, its folder when that is not its group's, the next
 run or the last result, and a dot while a run is unread. Click a row to open it: its warnings,
-what it needs from you, its last runs (skipped ones too, with why), and buttons: **Run now**,
+what it needs from you, the sessions its runs last opened (**Opened 3 sessions:**,
+one line each with its folder and title: click one to show that session; one you have closed
+says *(closed)*; a later run that opens none, quiet or with every item still open, keeps the list;
+[handing work off](#handing-work-off-to-sessions), or a full run's
+[Deckhand control](#what-a-job-may-do)), its last runs (skipped ones too, with why), and buttons: **Run now**,
 **Stop**, **Edit**, **Open note**, **Last report** and **Mark read**. Its **…** menu (or a right
 click) also has **Pause** / **Resume**, **Enable** / **Disable**, **Edit…**, **Open last
 report**, **Open run folder** and **Delete…**.
@@ -3621,7 +3625,23 @@ definition: the form only writes it.
   your configured pi models, pi's default, **Use custom: `<query>`** for unlisted model IDs, or
   Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
   is chosen); **Prompt** (full-width multiline editor); **Access** (read or full); **Notify**
-  (always, attention, never); **Advanced** (folded): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and a **Script** command (written as the note's `## Script` block: [A job's script](#a-jobs-script)). With a script, the prompt may be left empty.
+  (always, attention, never); **Advanced** (folded; open when one of its settings is set): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and the script's and the handoff's settings:
+  - **Script**: the command (several lines are fine), written as the note's `## Script` block
+    ([A job's script](#a-jobs-script)). With a script, the prompt may be left empty.
+  - **Script timeout** (`script_timeout`, default 5m) and **Script env** (`script_env`: the names
+    of the environment variables the script gets from Deckhand's environment, comma-separated, as
+    in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`). Only names: a value is never in the note, and the
+    sheet never shows one.
+  - **Handoff**: the prompt each session gets (several lines), written as the note's
+    `## Handoff` section; under it a hint lists what it can say: `{key}` `{folder}` `{title}`
+    `{item_file}` ([Handing work off](#handing-work-off-to-sessions)). Empty removes the section
+    (an empty `## Handoff` heading too).
+  - **Max sessions** (`max_sessions`, 1 to 20, default 5) and **Handoff model** (`handoff_model`:
+    a dropdown like **Model**'s, pi's default, your models or **Custom model…**).
+
+  What the job note's parser refuses shows in the footer as you type, as for any other setting:
+  a `## Handoff` with neither a script nor a prompt, a handoff and a prompt with `access: read`
+  (the agent could not write its items), `max_sessions` past 20, a misspelled model.
 - **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**. **Open summary** closes the sheet and opens that run's `summary.md` in the editor; with unsaved changes in the form it asks first, as **Open in Editor** does. Tab into an **Advanced** field below the fold scrolls the form to it.
 - **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
   by default so the form and prompt have the full width).
@@ -3631,8 +3651,12 @@ definition: the form only writes it.
   `## Recent runs` too) to edit by hand; **Back to form** reads it into the form again, and stays
   on the text while it cannot.
 - **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
-  form shows, the title, the `## Prompt` section and the script's block (other settings, such as
-  `script_timeout`, `script_env` and `run_agent`, and `## Recent runs` stay; a `## Check` block
+  form shows, the title, the `## Prompt` section, the script's block and the `## Handoff`
+  section, and of those only what you changed (other settings, such as `run_agent`, any text of
+  yours outside those sections, and `## Recent runs` stay as they are, in their order; a job with
+  no prompt, new or edited, gets no empty `## Prompt` section, and an empty one it had goes; a
+  note with two `## Prompt`, two `## Handoff` or two script sections (`## Script`, `## Check`)
+  opens as a note, saying which, since the form could not tell which one you mean; a `## Check` block
   keeps its heading; a `summary:` of its own stays too, one that was the title follows the
   name). When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
@@ -3645,7 +3669,7 @@ definition: the form only writes it.
   changes in it opens the discard prompt first.
 - **Open note** still opens the note in an editor tab, to edit by hand.
 - **In a browser** the sheet's **Advanced** section also has **Enabled**, **Folder**, **Touches**,
-  **Worktree** and **Script**, and a job being edited has a **Run history** tab
+  **Worktree**, **Script** and the script's and the handoff's settings, and a job being edited has a **Run history** tab
   ([the job sheet in a browser](#usage-jobs-and-diffs-in-a-browser)).
 
 ### A job is a note
@@ -3687,6 +3711,7 @@ job's folder, with `/bin/sh`, the jobs' `PATH` and the same few environment vari
 | prints nothing, or `[]` | **quiet**, no model, no notification |
 | prints the same as the last run that delivered | **unchanged**, no model, no notification |
 | prints something new, and the job has no prompt | **ok**: the lines that came and went are the report, no model |
+| prints something new, no prompt, and a `## Handoff` | its output is the list of items to [hand off](#handing-work-off-to-sessions), no model |
 | prints something new, and the job has a prompt | pi runs the prompt |
 
 ````markdown
@@ -3725,7 +3750,109 @@ still runs pi. A script that itself fails is **check_failed** either way.
 
 **Upgrading:** Deckhand used to keep a `## Check` command without running it. It now runs, before
 the prompt, as the job's script. And `## Script` now starts the script's section in any job note:
-if a prompt has a `## Script` heading of its own, the prompt ends there.
+if a prompt has a `## Script` heading of its own, the prompt ends there. The same holds for
+`## Handoff` ([handing work off](#handing-work-off-to-sessions)).
+
+### Handing work off to sessions
+
+A job can end by opening one pi session per item, each with the same prompt, and then finish
+(once each session has its prompt) while those sessions keep working: say, one session per repository with "fix these findings in one pull
+request; never merge". Add a `## Handoff` section with that prompt. The items come either from the
+job's [script](#a-jobs-script) (a job with a `## Script` and no `## Prompt`: the script prints them)
+or from pi (a job with a `## Prompt` and `access: full`: pi writes them to `handoff.json` in its run
+folder, `$DECKHAND_RUN_DIR`; it is told where and how). Either way they are JSON:
+
+```json
+{"items": [{"key": "svc-a", "folder": "~/code/svc-a", "clone_url": "git@github.com:acme/svc-a.git",
+            "title": "3 CVEs, 2 Renovate PRs", "data": "the findings for svc-a…"}]}
+```
+
+````markdown
+---
+id: 9c2d71
+enabled: true
+schedule: "0 8 * * 1-5"
+access: read
+max_sessions: 5               # sessions opened per run at most (default 5, up to 20)
+handoff_model: anthropic/claude-sonnet-4-5   # optional: the sessions' model
+---
+# Fix findings
+
+## Script
+```sh
+~/bin/collect-findings --json
+```
+
+## Handoff
+Fix everything listed in {item_file} for {title}, in {folder}, in one pull request. Loop until CI
+and the full test suite pass. Never merge.
+````
+
+For each item, in order, Deckhand:
+- skips it if the session that took its prompt for that `key` (upper and lower case count as the
+  same key) on an earlier run is still open on that conversation (**skipped (still open)**; `/new`
+  in that session frees the key for the next run), or once `max_sessions` sessions are ready
+  (**skipped (cap)**);
+- clones `clone_url` into `folder` when the folder is missing (`https://…`, `ssh://…` or
+  `git@host:path` only; never asking for a password; 10 minutes at most; at most `max_sessions`
+  clones a run, later ones **skipped (cap)**; **failed (clone)**); without a `clone_url` a missing
+  folder is **failed (folder missing)**;
+- adds the folder as a project if it is not one (your selected project is selected again after;
+  with nothing or Chats selected, the new project stays selected), opens a pi session there (not
+  switched to; marked "from job …" in the sidebar, in a browser too, and still after Deckhand
+  restarts), and sends it the prompt once pi is up.
+  **opened** means the session took the prompt. The run waits up to 2 minutes for that: a pi that
+  exits first is **failed (pi exited)**, a session you close **failed (session closed)**, one not
+  up in time **failed (pi not ready)** (Deckhand closes it, since it has no conversation yet,
+  unless you are looking at it).
+
+The prompt can say `{key}`, `{folder}`, `{title}` and `{item_file}`. An item's `data` (or the file
+named by its `file`) is never put into the prompt: it is saved as `handoff/<key>.md` in the run's
+folder, and `{item_file}` is that file's path. An item with a bad field (a `key` other than letters,
+digits, `.`, `_` and `-`; a folder that is not absolute or `~/…`; another kind of URL) is **failed
+(invalid: …)**; the other items still go. The run's report and its row say what happened to each
+item ("opened 3 sessions, skipped 1 (cap)"); a failed item shows under *Needs you*. If an item was
+capped or failed (other than **invalid**), the next run tries it again even when the script prints
+the same. A run that opened nothing while an item kept failing (and was not stopped or paused)
+counts as a failure: three in a row pause the job, as three failures do. A run that opened at least
+one session never counts. **Stop**, **Pause** or
+**Pause all** before the sessions open opens none; **Stop** while they wait for their prompts ends
+the run (those are **failed (stopped)**, their sessions stay). `handoff/<key>.md` is in the run's
+folder, which goes after 30 days (or 100 newer runs), even under a session still open. A clone
+interrupted by a crash can leave a hidden `.dh-clone-…` folder next to the folder; delete it.
+The job's open row lists the sessions its runs last opened, each a link to its
+session (still the same session after a `/new` in it); a run that opens none keeps the list.
+
+### A worked example
+
+Deckhand's source has an example job: a weekday sweep that opens one session per repository with
+open CVE findings in Wiz, each told to fix them by updating the dependencies the way Renovate
+would and to open one pull request (never merging it). It is in
+[`docs/examples/jobs/`](examples/jobs/):
+
+- `cve-renovate-sweep.md`, the job note: `enabled: false`, `access: read` (no agent runs in the
+  job; the script lists the items), a `## Script`, a `## Handoff`, `max_sessions: 5` and
+  `script_env: [WIZ_CLIENT_ID, WIZ_CLIENT_SECRET]`;
+- `collect-findings.sh`, an outline of its script: it reads the Wiz API client id and secret from
+  the environment (`script_env`) or, failing that, your login Keychain
+  (`security add-generic-password -s deckhand-wiz -a client-id -w`, then `-a client-secret`),
+  fetches the findings (the Wiz and GitHub calls are placeholders to adapt to your tenant, marked
+  so), groups them by repository with its open Renovate pull requests, and prints the items. It
+  never prints a credential nor puts one on a command line;
+- `sample-findings.json`: findings to try it with, without the network:
+  `collect-findings.sh --sample sample-findings.json` prints two items.
+
+To use it: copy `cve-renovate-sweep.md` into your jobs folder (`<main folder>/jobs/`), copy
+`collect-findings.sh` to `~/bin/` (`chmod +x` it), and adapt it to your tenant. Repositories go
+in `~/code/<name>` (set `CODE_ROOT` in the script to change that), cloned there when missing. Open the job's
+**Edit** to look at it in the sheet, try it with **Run now**, and enable it once its first run did what you expected. (To see the flow without
+Wiz, make the `## Script` command `~/bin/collect-findings.sh --sample ~/bin/sample-findings.json`
+with the sample copied there. Its two repositories, `deckhand-example-billing` and
+`deckhand-example-web`, are made up and their clone URLs point at `example.invalid`, so a clone
+fails and the run's report says so for each. A folder that already exists gets a session without
+a clone: if you have a `~/code/deckhand-example-web` (or set `CODE_ROOT` somewhere that has
+one), Run now opens a pi session there and tells it to make a pull request. The script skips,
+on stderr, a repository that is not `<org>/<name>`; an item's key is `<org>-<name>`.)
 
 ### No approval step
 
@@ -3787,9 +3914,40 @@ tools: `--tools read,grep,find,ls --exclude-tools 'mcp__*' --no-mcp`) and pi-kit
 hooks) still runs, an extension tool named like a read tool replaces it, and a `pi` wrapper that
 adds its own `--tools` could widen the list. It needs pi 1.0.4 or newer: on an older pi
 a read job fails with that message instead of starting. `access: full` runs pi with its normal tools and guardrails: an action the guardrails
-would ask you about is blocked instead, and the run reports it under "Needs you". A job never
-gets Deckhand's control socket, so it cannot create jobs through Deckhand (its prompt also tells
-it not to create or edit jobs).
+would ask you about is blocked instead, and the run reports it under "Needs you".
+
+**Deckhand control (`access: full` only).** A full run also gets Atlas's desk tools (`desk_state`,
+`desk_run`, `desk_prompt`, `desk_wait`) on a connection of its own. Read runs get none. It is the
+same control connection Atlas has, so a full run can do in Deckhand what Atlas can: open projects
+and sessions, prompt other sessions (Atlas too), and, where your confirmation settings let an agent
+go ahead without asking, write files. The Deckhand commands it sends go through the same checks as
+Atlas's. Only four things differ:
+
+- **cannot touch jobs**: it cannot create, edit, delete, run, stop or pause a job, nor write a file
+  in the jobs folder through Deckhand (it can still list jobs and read their runs). The job's
+  prompt says so too;
+- **never waits for you**: a command that would ask you to confirm is refused at once
+  (`needs_confirmation_unattended`) and listed under the run's "Needs you", instead of a bar
+  nobody answers. What your confirmation settings let an agent do without asking (Auto, or
+  Trusted) goes ahead, as it would for Atlas;
+- **this Mac only**: it never acts on another machine's sessions;
+- **ends with the run**: whatever ends it (finished, failed, timed out, stopped, Deckhand quitting
+  or updating), its token is revoked and the connection closed.
+
+What it does is the job's: every command it sends is recorded as that job's run, its memory writes
+are recorded as the job's, a session it opens shows **from job *name*** in the sidebar (also in a
+browser, and after Deckhand restarts; before an
+account's tag), and the run's report lists what it opened under **Opened** (and `meta.json`'s
+`opened`). Waiting on a session counts as activity, so the run is not stopped as stalled; its
+timeout still applies.
+
+Sessions and tabs it opens are ordinary sessions, not part of the run: they run with your normal
+login environment (not the job's), keep running after the run ends, are not stopped by its timeout
+or limits, and can write memory, skills or job notes with their own tools, like any session.
+
+Memory: a full run writes memory as Atlas does (through Deckhand, under the Safety Dial and daily
+caps, recorded as the job's). Read and workspace runs have no connection: their memory writes
+(`memory_update`) queue for your approval in the run's folder, as before.
 
 ## Notifications
 
@@ -4214,7 +4372,10 @@ USAGE section stays as it is).
   Deckhand's to know: Run now then answers with that reason. A job that paused itself can still
   be run by hand.
 - Click a job's name to open its row: its schedule and folder, its warnings, everything it needs
-  you for, its recent runs, and **Edit**, **Run history** and **Mark read**. Its **…** menu (or a
+  you for, the sessions its runs last opened (click one to show it; a closed one
+  says so; folders under your home read `~/…`), its
+  recent runs, and **Edit**, **Run history** and **Mark read**. A session a job run opened says
+  **from job *name*** in the session list, as in the window. Its **…** menu (or a
   right click) has Run now or Stop, Pause or Resume, Enable or Disable, **Edit…**, **Run
   history…**, Mark read and **Delete…**.
 - **Limits** (the sliders button) lists all ten limits and safety stops with their values: Cost

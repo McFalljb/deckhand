@@ -1664,6 +1664,41 @@ test("desk: Home's own tab is refused before any lookup; a pi prompt with wait k
 	}
 });
 
+test("desk: in a job run (DECKHAND_JOB) desk_wait and desk_prompt send progress while they wait (the run's stall watchdog sees output); outside one, none", async () => {
+	const { JOB_HEARTBEAT } = await import("../lib/protocol.ts");
+	const saved = JOB_HEARTBEAT.ms;
+	JOB_HEARTBEAT.ms = 20;
+	const slot = Symbol.for("deckhand.env.DECKHAND_JOB");
+	let id = 90;
+	const h = await deskHarness((cmd, reply) => {
+		const rid = ++id;
+		if (cmd.type === "pi_prompt") reply({ type: "result", request_id: rid, result: { ok: true, pending: true } }), setTimeout(() => reply({ type: "event", event: "finished", request_id: rid, result: { ok: true } }), 10);
+		if (cmd.type === "pi_wait_idle") reply({ type: "result", request_id: rid, result: { ok: true, pending: true } }), setTimeout(() => reply({ type: "event", event: "finished", request_id: rid, result: { ok: true } }), 200);
+	});
+	try {
+		const updates: string[] = [];
+		const onUpdate = (u: any) => updates.push(u.content[0].text);
+		await h.tools.get("desk_wait").execute("w0", { tab_id: 2, timeout_s: 10 }, undefined, onUpdate);
+		assert.equal(updates.length, 0, "not a job run: no progress");
+		process.env.DECKHAND_JOB = "nightly";
+		const r = await h.tools.get("desk_wait").execute("w1", { tab_id: 2, timeout_s: 10 }, undefined, onUpdate);
+		assert.match(r.content[0].text, /Tab 2 is idle/);
+		assert.ok(updates.length >= 3, `a job run: progress while it waits (${updates.length})`);
+		assert.ok(updates.every((u) => u === "Waiting for tab 2"), updates.join("|"));
+		const n = updates.length;
+		await new Promise((r) => setTimeout(r, 80));
+		assert.equal(updates.length, n, "none once the wait ended");
+		updates.length = 0;
+		await h.tools.get("desk_prompt").execute("p1", { tab_id: 2, text: "go", wait: true, timeout_s: 10 }, undefined, onUpdate);
+		assert.ok(updates.length >= 3, `desk_prompt's wait too (${updates.length})`);
+	} finally {
+		JOB_HEARTBEAT.ms = saved;
+		delete process.env.DECKHAND_JOB;
+		(globalThis as any)[slot] = undefined;
+		h.close();
+	}
+});
+
 test("desk: desk_show in Home reaches Deckhand as show_file over the control route, with the session Home names (#210)", async () => {
 	const h = await deskHarness((cmd, reply) => {
 		if (cmd.type !== "show_file") return;

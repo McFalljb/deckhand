@@ -58,6 +58,22 @@ export function deckhandEnv(name: string): string | undefined {
 	adoptEnv();
 	return slots()[envKey(name)] || undefined;
 }
+/**
+ * A job run's pi (DECKHAND_JOB set, `pi --mode json`) prints nothing while a tool waits, and
+ * Deckhand's stall watchdog stops a run that is silent that long (docs/ATLAS.md §3.7): a tool that
+ * waits sends a progress update this often (ms; tests make it short). The run's timeout still applies.
+ */
+export const JOB_HEARTBEAT = { ms: 30_000 };
+/** Runs `work`; in a job run, with `onUpdate` sending `what` every JOB_HEARTBEAT.ms until it settles. */
+export async function heartbeat<T>(onUpdate: ((u: { content: { type: "text"; text: string }[]; details: undefined }) => void) | undefined, what: string, work: Promise<T>): Promise<T> {
+	if (!onUpdate || !deckhandEnv("DECKHAND_JOB")) return work;
+	const t = setInterval(() => onUpdate({ content: [{ type: "text", text: what }], details: undefined }), JOB_HEARTBEAT.ms);
+	try {
+		return await work;
+	} finally {
+		clearInterval(t);
+	}
+}
 /** Tests: forget every DECKHAND_* value kept in memory. */
 export function forgetDeckhandEnv(names: readonly string[] = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR"]): void {
 	for (const n of names) {

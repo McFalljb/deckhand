@@ -8,7 +8,9 @@ package core
 //   <data dir>/jobs/<id>/state.json     next due, failure streak, paused, run lines
 //   <data dir>/jobs/<id>/runs/<stamp>/  events.jsonl, stderr.log, preamble.md,
 //                                       summary.md (redacted), meta.json,
-//                                       script.out, script.err (jobs_script.odin)
+//                                       script.out, script.err (jobs_script.odin),
+//                                       handoff.json (an agent's items), handoff/<key>.md
+//                                       (each handed-off item's text; jobs_handoff.odin)
 //   <data dir>/jobs/<id>/script.last    the script's output the last delivered run saw
 //   <data dir>/jobs/<id>/sessions/      pi's --session-dir
 //   <data dir>/jobs/<id>/run.lock       the run lock (jobs_run.odin)
@@ -103,11 +105,22 @@ Job_Row :: struct {
 	unread:        int,
 	recent:        [dynamic]string, // the note's run lines, newest first
 	needs_you:     [dynamic]string, // the last run's
+	opened:        [dynamic]Job_Opened_Link, // the sessions the last run that opened any opened (its row's "Opened N sessions"; this Mac's only)
 	machine:       u64, // another machine's (State.machine_jobs, machine_mirror.odin: read-only, its strings cleaned; 0 = this Mac's)
 	// whose it is, as its own machine's Jobs tab groups it (jobs_owners_refresh): display only. Another
 	// machine's: as that machine sent them, cleaned; owner_name "" = an older core that sends none
 	owner:         Job_Owner_Kind,
 	owner_name:    string, // the group's label there: the project's shown name, its agent's name, Chats, Other
+}
+
+// A session a job's last run opened (a handoff's, or its Deckhand connection's: jobs_control.odin),
+// as the job's row links to it: found by its id while that session is still the job's, else by its
+// conversation id (job_opened_session), also after a restart; its id is the open session's when
+// the run ended (0 once read from state.json). The last run that opened a session sets the list.
+Job_Opened_Link :: struct {
+	pi_session_id: string,
+	cwd:           string,
+	session:       u64,
 }
 
 // ---- runtime ----
@@ -133,9 +146,11 @@ Job :: struct {
 	last_headline: string,
 	last_run:      string,
 	needs_you:     [dynamic]string,
+	last_opened:   [dynamic]Job_Opened_Link, // the sessions of the last run that opened any (Job_Row.opened)
 	skip_reason:   string, // recent[0] is this skip, skip_count times
 	skip_count:    int,
 	script_hash:   string, // sha256 of the script output the last delivered run saw (jobs_script.odin)
+	handoff_open:  map[string]string, // a handoff's key → the pi session id of the session it opened (jobs_handoff.odin)
 	loaded:        bool, // state.json read
 	// runtime
 	run:           ^Job_Run,
@@ -660,6 +675,13 @@ job_clear_state :: proc(j: ^Job) {
 	delete(j.recent)
 	for l in j.needs_you do delete(l)
 	delete(j.needs_you)
+	for k, v in j.handoff_open {
+		delete(k)
+		delete(v)
+	}
+	delete(j.handoff_open)
+	j.handoff_open = nil
+	job_opened_links_free(&j.last_opened)
 	j.paused_why, j.last_status, j.last_headline, j.last_run, j.skip_reason, j.script_hash = "", "", "", "", "", ""
 	j.recent, j.needs_you = {}, {}
 	j.next_due, j.last_end, j.last_at, j.failures, j.paused, j.skip_count = 0, 0, 0, 0, false, 0
@@ -698,6 +720,15 @@ job_load :: proc(j: ^Job) {
 			j.script_hash = s(o, "script_hash")
 			if a, ok := o["recent"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.recent) < RECENT_MAX do append(&j.recent, strings.clone(string(str)))
 			if a, ok := o["needs_you"].(json.Array); ok do for x in a do if str, sok := x.(json.String); sok && len(j.needs_you) < 50 do append(&j.needs_you, strings.clone(string(str)))
+			if a, ok := o["opened"].(json.Array); ok do for x in a {
+				ob, _ := x.(json.Object)
+				sid, _ := ob["pi_session_id"].(json.String)
+				cwd, _ := ob["cwd"].(json.String)
+				if (sid != "" || cwd != "") && len(j.last_opened) < JOB_OPENED_MAX do append(&j.last_opened, Job_Opened_Link{pi_session_id = strings.clone(string(sid)), cwd = strings.clone(string(cwd))})
+			}
+			if m, ok := o["handoff_open"].(json.Object); ok do for k, x in m {
+				if sid, sok := x.(json.String); sok && handoff_key_valid(k) && sid != "" && len(j.handoff_open) < 1000 && strings.to_lower(k, context.temp_allocator) not_in j.handoff_open do j.handoff_open[strings.to_lower(k)] = strings.clone(string(sid))
+			}
 		}
 	}
 	// unread runs: meta.json read = false
@@ -739,7 +770,28 @@ job_save :: proc(j: ^Job) {
 		}
 		strings.write_byte(&b, ']')
 	}
-	strings.write_string(&b, "}\n")
+	strings.write_string(&b, `,"opened":[`)
+	for l, i in j.last_opened {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"pi_session_id":`)
+		json_quote(&b, l.pi_session_id)
+		strings.write_string(&b, `,"cwd":`)
+		json_quote(&b, l.cwd)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_byte(&b, ']')
+	// sorted, so the same map writes the same file
+	keys := make([dynamic]string, context.temp_allocator)
+	for k in j.handoff_open do append(&keys, k)
+	slice.sort(keys[:])
+	strings.write_string(&b, `,"handoff_open":{`)
+	for k, i in keys {
+		if i > 0 do strings.write_byte(&b, ',')
+		json_quote(&b, k)
+		strings.write_byte(&b, ':')
+		json_quote(&b, j.handoff_open[k])
+	}
+	strings.write_string(&b, "}}\n")
 	write_atomic(fmt.tprintf("%s/state.json", dir), strings.to_string(b))
 }
 
@@ -855,6 +907,7 @@ jobs_tick :: proc() {
 	if time.tick_since(sched.watch_at) >= time.Second {
 		sched.watch_at = time.tick_now()
 		for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
+		jobs_handoff_watch()
 	}
 	if sched.dirty {
 		sched.dirty = false
@@ -1119,13 +1172,14 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	r.scheduled_at = scheduled
 	r.started = now
 	r.lock_fd = -1
+	r.ref = job_run_ref_next()
 	l := state.settings.job_limits
 	r.max_cost = j.def.max_cost > 0 ? j.def.max_cost : l.max_cost
 	r.max_turns = j.def.max_turns > 0 ? j.def.max_turns : l.max_turns
 	r.timeout = j.def.timeout > 0 ? j.def.timeout : l.timeout
 	r.loop_calls = limit_loop()
 	r.stall = limit_stall()
-	r.access, r.had_prompt = j.def.access, j.def.prompt != ""
+	r.access, r.had_prompt, r.had_handoff = j.def.access, j.def.prompt != "", j.def.handoff != ""
 	r.started_paused, r.started_disabled = j.paused, !job_enabled(j) // the user's Run now may start either
 	sched.dirty = true
 	// the folder must be there (§3.5): else folder_missing, paused, history kept
@@ -1159,17 +1213,39 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 // failure (no streak, no auto-pause), not delivered.
 JOB_STOPPED_PAUSED :: "stopped (paused)"
 
-// Whether run r may go on to its next stage (pi now; a later stage, such as a handoff, too):
-// status "" = it may; else the status and headline the run ends with, never that stage. The note
-// changed (job_run_note_changed) → failed; Pause all, or the job paused or disabled since the run
-// started (a user's Run now may start a paused or disabled job) → stopped (paused).
+// Whether run r may go on to its next stage (pi, or a handoff's sessions): status "" = it may;
+// else the status and headline the run ends with, never that stage. The note changed
+// (job_run_note_changed) → failed; Pause all, or the job paused or disabled since the run
+// started (a user's Run now may start a paused or disabled job) → stopped (paused). during: what
+// ran ("its script ran"); next: what does not happen now ("pi not started").
 @(private = "file")
-job_run_gate :: proc(j: ^Job, r: ^Job_Run) -> (status, headline: string) {
-	if job_run_note_changed(j, r) do return "failed", "the note changed while its script ran: pi not started"
+job_run_gate :: proc(j: ^Job, r: ^Job_Run, during := "its script ran", next := "pi not started") -> (status, headline: string) {
+	if job_run_note_changed(j, r) do return "failed", fmt.tprintf("the note changed while %s: %s", during, next)
 	if state.settings.jobs_paused || (j.paused && !r.started_paused) || (!job_enabled(j) && !r.started_disabled) {
-		return JOB_STOPPED_PAUSED, "paused while its script ran: pi not started"
+		return JOB_STOPPED_PAUSED, fmt.tprintf("paused while %s: %s", during, next)
 	}
 	return "", ""
+}
+
+// The handoff stage of run r (jobs_handoff.odin; the gate passed): its items from source (the
+// script's output, or the agent's handoff.json), the keys whose session is still open taken
+// from state.json (an entry whose session is no longer open goes).
+@(private = "file")
+job_handoff_launch :: proc(j: ^Job, r: ^Job_Run, source: string, from_agent: bool) {
+	open := make([dynamic]string, context.temp_allocator)
+	stale := make([dynamic]string, context.temp_allocator)
+	for k, sid in j.handoff_open {
+		if job_handoff_session_open(sid) do append(&open, k)
+		else do append(&stale, k)
+	}
+	for k in stale {
+		key, sid := delete_key(&j.handoff_open, k)
+		delete(key)
+		delete(sid)
+	}
+	if len(stale) > 0 do job_save(j)
+	job_handoff_start(r, j.def, source, from_agent, open[:])
+	sched_log("%s: %s: handoff (%s)", r.job_id, r.name, from_agent ? "the agent's items" : "the script's items")
 }
 
 // The job is no longer the one run r started as: its note went, no longer parses, or changed its
@@ -1179,7 +1255,17 @@ job_run_gate :: proc(j: ^Job, r: ^Job_Run) -> (status, headline: string) {
 @(private = "file")
 job_run_note_changed :: proc(j: ^Job, r: ^Job_Run) -> bool {
 	d := j.def
-	return j.gone || job_runnable(j) != "" || d.id != r.job_id || d.access != r.access || d.folder != r.cwd || (d.prompt != "") != r.had_prompt
+	return j.gone || job_runnable(j) != "" || d.id != r.job_id || d.access != r.access || d.folder != r.cwd || (d.prompt != "") != r.had_prompt || (d.handoff != "") != r.had_handoff
+}
+
+// Run r ends with this status and headline (a stage did not run: job_run_gate's).
+@(private = "file")
+job_run_outcome :: proc(r: ^Job_Run, status, headline: string) {
+	delete(r.outcome)
+	delete(r.outcome_headline)
+	delete(r.outcome_summary)
+	r.outcome, r.outcome_headline, r.outcome_summary = strings.clone(status), strings.clone(headline), ""
+	sched_log("%s: %s: %s", r.job_id, r.name, headline)
 }
 
 // The agent stage of a run: pi with the prompt. "" = started (or recorded as failed).
@@ -1198,9 +1284,11 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
 		job_finish(r)
 		return ""
 	}
+	// access: full: Deckhand control, a connection of the run's own (jobs_control.odin)
+	desk, control_env := job_control_start(r, j.def.access)
 	preamble := fmt.tprintf("%s/preamble.md", dir)
-	_ = os.write_entire_file(preamble, transmute([]u8)strings.concatenate({job_preamble(j, scheduled), job_script_preamble(r)}, context.temp_allocator))
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(j.def.prompt, r), j.def.access)
+	_ = os.write_entire_file(preamble, transmute([]u8)strings.concatenate({job_preamble(j, scheduled), job_script_preamble(r), job_handoff_preamble(r, j.def), control_env != nil ? JOB_CONTROL_PREAMBLE : ""}, context.temp_allocator))
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(j.def.prompt, r), j.def.access, desk)
 	env := make([dynamic]string, context.temp_allocator)
 	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
@@ -1210,6 +1298,7 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
 	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
+	append(&env, ..control_env) // never PI_DESK_ twins: pi-kit's desk extensions stay inert
 	if pi == "" || !run_spawn(r, argv[:], env[:], j.def.folder, fmt.tprintf("%s/stderr.log", dir)) {
 		r.spawn_error = strings.clone(pi == "" ? JOBS_NEED_PI : "could not start pi")
 		r.exit_code = -1
@@ -1228,10 +1317,11 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
 // starting with "@" there as a file to attach, so such a prompt starts with
 // a newline. Read jobs get pi's built-in read tools only and no MCP tools
 // (PI_READONLY_ARGS), on top of PI_KIT_READONLY.
-job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access) -> []string {
+job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access, desk: []string = nil) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	append(&argv, pi, "--mode", "json", "--session-dir", session_dir, "--session-id", session_id)
 	append(&argv, ..pi_job_memory_args())
+	append(&argv, ..desk) // access: full: the desk extension and skill (pi_job_desk_args)
 	if model != "" do append(&argv, "--model", model)
 	if access == .Read {
 		ro := PI_READONLY_ARGS
@@ -1260,21 +1350,54 @@ job_finish :: proc(r: ^Job_Run) {
 		if r.stop == .None {
 			// the script's own result first (check_failed, quiet, unchanged end the run as they are)
 			go_on := job_script_outcome(j.def, j.script_hash, r)
-			if go_on || r.outcome == "ok" { 	// pi next, or the change delivered
-				if status, headline := job_run_gate(j, r); status != "" {
-					delete(r.outcome)
-					delete(r.outcome_headline)
-					delete(r.outcome_summary)
-					r.outcome, r.outcome_headline, r.outcome_summary = strings.clone(status), strings.clone(headline), ""
-					sched_log("%s: %s: %s", r.job_id, r.name, headline)
+			if go_on || r.outcome == "ok" { 	// pi next (or the handoff), or the change delivered
+				if status, headline := job_run_gate(j, r, next = go_on && !r.had_prompt ? "no sessions opened" : "pi not started"); status != "" {
+					job_run_outcome(r, status, headline)
+				} else if go_on && !r.had_prompt {
+					// no prompt: the script's output is the handoff's items (jobs_handoff.odin)
+					job_handoff_launch(j, r, job_script_out_path(r), false)
+					return
 				} else if go_on {
-					// the script says go on: the prompt (a later stage branches here too)
+					// the script says go on: the prompt
 					job_agent_start(j, r)
 					return
 				}
 			}
 		}
 	}
+	// the handoff's worker ended (jobs_handoff.odin): the sessions of its items, if the run may
+	// still go on (a Stop, a pause or a changed note since: none)
+	if r.handoff_phase {
+		r.handoff_phase = false
+		if r.th != nil {
+			thread.join(r.th)
+			thread.destroy(r.th)
+			r.th = nil
+		}
+		status, headline := "", ""
+		if r.stop == .None do status, headline = job_run_gate(j, r, r.handoff.from_agent ? "its agent ran" : "its script ran", "no sessions opened")
+		job_handoff_open(r, j.def, r.stop == .None && status == "", status != "" ? "not opened" : "stopped")
+		if status != "" do job_run_outcome(r, status, headline)
+		// the run waits (running, its lock held) until each session took its prompt; the jobs'
+		// watch calls job_finish again when that is over (jobs_handoff_watch)
+		else if r.stop == .None && job_handoff_wait(r) do return
+	}
+	if r.handoff.waiting && !job_handoff_wait_over(r) do return // not over yet (never: only the watch and quit come here)
+	if r.handoff.launched {
+		job_handoff_settle(r) // what did not take its prompt fails; the run's prompts go
+		// the keys whose session took its prompt: the next runs skip them while it stays open
+		// (lower case: one file, one key, on a case-insensitive disk)
+		if j.handoff_open == nil do j.handoff_open = make(map[string]string)
+		for it in r.handoff.items do if it.status == .Opened {
+			key := strings.to_lower(it.key, context.temp_allocator)
+			if old, had := j.handoff_open[key]; had do delete(old)
+			else do j.handoff_open[strings.clone(key)] = ""
+			j.handoff_open[key] = strings.clone(it.pi_session_id)
+		}
+	}
+	// the run ends here (not at the script's hand-over to pi above): its Deckhand connection ends
+	// with it, whatever ended it (jobs_control.odin)
+	socket_revoke_job(r.ref)
 	// a stopped run: whatever of its tree is left gets SIGKILL now, even if
 	// pi itself exited on SIGTERM (children may ignore it)
 	sync.lock(&r.mu)
@@ -1285,6 +1408,21 @@ job_finish :: proc(r: ^Job_Run) {
 		thread.join(r.th)
 		thread.destroy(r.th)
 		r.th = nil
+	}
+	// pi ended well and the job has a ## Handoff: the items it wrote (handoff.json) get their
+	// sessions (jobs_handoff.odin), unless the note changed or the job was paused meanwhile
+	if r.had_handoff && r.had_prompt && !r.handoff.launched && r.agent_started != 0 && r.outcome == "" {
+		sync.lock(&r.mu)
+		clean := r.stop == .None && r.exit_code == 0 && r.error_text == "" && r.spawn_error == ""
+		sync.unlock(&r.mu)
+		if clean {
+			if status, headline := job_run_gate(j, r, "its agent ran", "no sessions opened"); status != "" {
+				job_run_outcome(r, status, headline)
+			} else {
+				job_handoff_launch(j, r, fmt.tprintf("%s/%s", r.dir, HANDOFF_FILE), true)
+				return
+			}
+		}
 	}
 	now := jobs_now()
 	sync.lock(&r.mu)
@@ -1309,7 +1447,7 @@ job_finish :: proc(r: ^Job_Run) {
 	case stop == .Update:                   status = "stopped (update)"
 	case r.outcome != "":                   status = r.outcome // the script's: pi did not run
 	case exit_code != 0 || err_text != "":  status = "failed"
-	case len(blocked) > 0 || len(rep.needs_you) > 0: status = "needs_you"
+	case len(blocked) > 0 || len(rep.needs_you) > 0 || len(r.asked) > 0: status = "needs_you"
 	}
 	headline := one_line(redact_secrets(rep.headline), context.temp_allocator)
 	if r.outcome != "" && status == r.outcome do headline = one_line(redact_secrets(r.outcome_headline), context.temp_allocator)
@@ -1326,10 +1464,20 @@ job_finish :: proc(r: ^Job_Run) {
 		else if err_text != "" do headline = one_line(redact_secrets(err_text), context.temp_allocator)
 		else if final == "" && r.outcome == "" do headline = fmt.tprintf("pi exited with %d", exit_code)
 	}
+	// the handoff's result (jobs_handoff.odin): its counts are the headline; an item that failed
+	// needs the user (every one failed: the run failed); no items from the script: quiet
+	if status == "ok" || status == "needs_you" {
+		if hs, hh := job_handoff_verdict(r); hs != "" {
+			if hs == "failed" || (status == "ok" && (hs == "needs_you" || hs == "quiet")) do status = hs
+			headline = hh
+		}
+	}
 	headline = cut_utf8(headline, 200)
 	needs := make([dynamic]string, context.temp_allocator)
 	for n in rep.needs_you do append(&needs, one_line(redact_secrets(n), context.temp_allocator))
 	for b in blocked do append(&needs, fmt.tprintf("blocked: %s `%s` in %s", b.tool, one_line(redact_secrets(b.command), context.temp_allocator), fs_display(b.cwd)))
+	for a in r.asked do append(&needs, fmt.tprintf("needs your confirmation: %s", one_line(redact_secrets(a), context.temp_allocator)))
+	for n in job_handoff_needs(r) do append(&needs, one_line(redact_secrets(n), context.temp_allocator))
 
 	// summary.md (redacted)
 	sb := strings.builder_make(context.temp_allocator)
@@ -1343,6 +1491,8 @@ job_finish :: proc(r: ^Job_Run) {
 		strings.write_string(&sb, "\n## Needs you\n")
 		for n in needs do fmt.sbprintf(&sb, "- %s\n", n)
 	}
+	job_handoff_summary(&sb, r) // one line per handed-off item (jobs_handoff.odin)
+	job_opened_summary(&sb, r) // what its Deckhand connection opened (jobs_control.odin)
 	summary_path := fmt.tprintf("%s/summary.md", r.dir)
 	_ = os.write_entire_file(summary_path, transmute([]u8)strings.to_string(sb))
 	os.chmod(summary_path, {.Read_User, .Write_User})
@@ -1372,7 +1522,10 @@ job_finish :: proc(r: ^Job_Run) {
 		json_quote(&mb, b.sha256)
 		strings.write_byte(&mb, '}')
 	}
-	strings.write_string(&mb, "]}\n")
+	strings.write_byte(&mb, ']')
+	job_opened_meta(&mb, r) // ,"opened":[…] (jobs_control.odin)
+	job_handoff_meta(&mb, r) // ,"handoff":[…] (jobs_handoff.odin)
+	strings.write_string(&mb, "}\n")
 	write_atomic(fmt.tprintf("%s/meta.json", r.dir), strings.to_string(mb))
 
 	// the record: state, the note's line
@@ -1387,19 +1540,26 @@ job_finish :: proc(r: ^Job_Run) {
 	for n in j.needs_you do delete(n)
 	clear(&j.needs_you)
 	for n in needs do append(&j.needs_you, strings.clone(n))
+	// the row's "Opened N sessions" (jobs_control.odin): a run that opened none (quiet, or every
+	// item still open) keeps the last list
+	for o in r.opened do if !o.project {
+		job_opened_links(r, &j.last_opened)
+		break
+	}
 	j.last_end = now
 	if j.def.schedule.kind == .Every do j.next_due = now + j.def.schedule.every
 	if cost > 0 do append(&sched.ledger, Spent{now, cost})
 	// the script's output this run delivered: the next run compares with it
 	// (only for the job the run started as: a quiet run's note may have changed under it)
-	if r.script.hash != "" && r.script.hash != j.script_hash && (status == "ok" || status == "needs_you" || status == "quiet") && !job_run_note_changed(j, r) {
+	// (not when a handed-off item failed or was capped: the next run tries it again)
+	if r.script.hash != "" && r.script.hash != j.script_hash && (status == "ok" || status == "needs_you" || status == "quiet") && !job_run_note_changed(j, r) && !job_handoff_retry(r) {
 		set_str(&j.script_hash, r.script.hash)
 		job_script_keep(r)
 	}
 	// the failure streak and auto-pause (§4.5)
 	nudge := false
 	switch {
-	case job_failure(status):
+	case job_failure(status) || job_handoff_stalled(r, status): // a handoff that made no progress (jobs_handoff.odin): retried, a few times in a row at most
 		j.failures += 1
 		if j.failures >= limit_fail() && !j.paused {
 			job_pause(j, fmt.tprintf("%d failures in a row", j.failures))
@@ -1547,7 +1707,7 @@ job_create :: proc(name_, schedule_, prompt_, folder_: string, for_project_ := "
 	if folder == "" do folder = "~"
 	if folder != "~" && !strings.has_prefix(folder, "~/") && !strings.has_prefix(folder, "/") do return "", "folder: an absolute path or ~/…"
 	// a prompt cannot end the Prompt section early
-	for l in strings.split_lines(prompt, context.temp_allocator) do if n := strings.trim_space(strings.trim_prefix(l, "## ")); strings.has_prefix(l, "## ") && known_section_name(n) do return "", "the prompt cannot contain a ## Prompt, ## Script, ## Check or ## Recent runs heading"
+	for l in strings.split_lines(prompt, context.temp_allocator) do if n := strings.trim_space(strings.trim_prefix(l, "## ")); strings.has_prefix(l, "## ") && known_section_name(n) do return "", "the prompt cannot contain a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
 	id, date := job_new_id_date()
 	text := job_template(id, name, schedule, prompt, folder, date, for_project)
 	path, err := job_note_write_new(name, text)
@@ -1652,7 +1812,7 @@ job_note_save :: proc(path, text_: string, based_on := "") -> (string, string) {
 
 @(private = "file")
 known_section_name :: proc(n: string) -> bool {
-	return strings.equal_fold(n, "prompt") || strings.equal_fold(n, "script") || strings.equal_fold(n, "check") || strings.equal_fold(n, "recent runs")
+	return strings.equal_fold(n, "prompt") || strings.equal_fold(n, "script") || strings.equal_fold(n, "check") || strings.equal_fold(n, "handoff") || strings.equal_fold(n, "recent runs")
 }
 
 // ---- the login shell's PATH and notes folder (once) ----
@@ -1712,6 +1872,7 @@ jobs_rows_build :: proc() -> bool {
 		for w in d.warnings do append(&row.warnings, strings.clone(w))
 		for l in j.recent do append(&row.recent, strings.clone(l))
 		for l in j.needs_you do append(&row.needs_you, strings.clone(l))
+		for l in j.last_opened do append(&row.opened, Job_Opened_Link{strings.clone(l.pi_session_id), strings.clone(l.cwd), l.session})
 		unread += row.unread
 		append(&state.jobs, row)
 	}
@@ -1744,6 +1905,7 @@ jobs_rows_free :: proc() {
 		delete(r.recent)
 		for l in r.needs_you do delete(l)
 		delete(r.needs_you)
+		job_opened_links_free(&r.opened)
 	}
 	clear(&state.jobs)
 }
@@ -1873,6 +2035,18 @@ job_event_json :: proc(e: Job_Event) -> string {
 jobs_watch_all :: proc() {
 	now := jobs_now()
 	for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
+	jobs_handoff_watch()
+}
+
+// The handoffs' delivery waits (jobs_handoff.odin), with the watchdog: a prompt whose session
+// closed fails, and a run whose wait is over (every prompt taken or failed, Stop, the deadline)
+// ends.
+@(private = "file")
+jobs_handoff_watch :: proc() {
+	job_handoff_prompts_tidy()
+	done := make([dynamic]^Job_Run, context.temp_allocator)
+	for j in sched.jobs do if j.run != nil && j.run.handoff.waiting && job_handoff_wait_over(j.run) do append(&done, j.run)
+	for r in done do job_finish(r)
 }
 
 // Tests: a run's pid and whether its reader has reaped pi.
@@ -1895,6 +2069,19 @@ when ODIN_TEST {
 		j.run.lock_fd = -1
 		return true
 	}
+}
+
+// Tests: a running run's ref (Caller.job_run), 0 = none.
+jobs_run_ref :: proc(id: string) -> u64 {
+	j := job_by_id(id)
+	return j != nil && j.run != nil ? j.run.ref : 0
+}
+
+// A running run by its ref (Caller.job_run, jobs_control.odin) and its job's name; nil once it ended.
+job_run_by_ref :: proc(ref: u64) -> (^Job_Run, string) {
+	if ref == 0 do return nil, ""
+	for j in sched.jobs do if j.run != nil && j.run.ref == ref do return j.run, j.def.name
+	return nil, ""
 }
 
 // Every job's folder (temp).
@@ -1947,7 +2134,10 @@ jobs_shutdown :: proc(why := Run_Stop.Quit) {
 	if len(runs) == 0 do return
 	sched.quitting = true
 	defer sched.quitting = false
-	for r in runs do run_stop(r, why)
+	for r in runs {
+		socket_revoke_job(r.ref) // at once: also for a run that does not end in time
+		run_stop(r, why)
+	}
 	ended :: proc(runs: []^Job_Run, ms: int) -> bool {
 		for _ in 0 ..< ms / 20 {
 			all := true
@@ -1997,4 +2187,5 @@ jobs_reset :: proc() {
 	sched = {}
 	jobs_clock_offset = 0
 	curator_job_retire_checked = false
+	job_handoff_prompts_reset()
 }

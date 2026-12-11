@@ -5,7 +5,8 @@
 //
 //   main:  Name; Project (dropdown); Schedule; Model (dropdown + custom) & Thinking chips;
 //          Prompt (roomy full-width textarea); Access; Notify; Advanced (folded: enabled, folder,
-//          touches, worktree, script, hours, limits).
+//          touches, worktree, the script (command, timeout, env names), the handoff (prompt,
+//          max sessions, model), hours, limits).
 //   right: optional live Markdown preview toggled by "Preview note" (hidden by default).
 //
 // A job being edited also has Run history (job_runs): each run's status, when, how long, its
@@ -43,6 +44,11 @@ interface Form {
   touches?: string; // paths, comma-separated
   worktree?: string; // "" (no line) | false | true
   check?: string; // the ## Script section's command (a note's ## Check, its old name, too)
+  script_timeout?: string; // "" = not set (5m)
+  script_env?: string; // variable names, comma-separated (their values never leave Deckhand's environment)
+  handoff?: string; // the ## Handoff section's prompt
+  max_sessions?: string; // "" = not set (5)
+  handoff_model?: string; // "" = pi's default
 }
 interface Owner {
   label: string;
@@ -101,6 +107,10 @@ const HINTS: Record<string, string> = {
   folder: "~/code/app (where it runs; default: its project's folder)",
   touches: "src/, docs/ (paths it changes, comma-separated)",
   check: "a command, such as: git status --porcelain | grep .",
+  script_timeout: "5m",
+  script_env: "GH_TOKEN, WIZ_CLIENT_ID (names only)",
+  handoff: "Optional: the prompt each opened session gets, one per item",
+  max_sessions: "5 (1 to 20 per run)",
   name: "Morning PR triage",
   every_n: "2",
   at: "07:00",
@@ -119,6 +129,11 @@ const ADVANCED: [keyof Form, string][] = [
   ["max_turns", "Max turns"],
 ];
 const STALE = "the note changed on disk since you opened it";
+
+// Whether a form has any Advanced setting (the section opens for it).
+export function advancedSet(f: Partial<Form>): boolean {
+  return !!(f.hours || f.max_cost || f.timeout || f.max_turns || f.touches || f.worktree || f.check || f.enabled === "false" || f.script_timeout || f.script_env || f.handoff || f.max_sessions || f.handoff_model);
+}
 
 export function splitJobModel(full: string): { base: string; thinking: string } {
   const s = full.trim();
@@ -160,6 +175,7 @@ export function JobSheet() {
   const [models, setModels] = useState<ModelEntry[]>([]);
   const [defaultModel, setDefaultModel] = useState("");
   const [customModel, setCustomModel] = useState(false);
+  const [customHandoffModel, setCustomHandoffModel] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
   const [noteText, setNoteText] = useState("");
   const [showNote, setShowNote] = useState(false);
@@ -196,8 +212,9 @@ export function JobSheet() {
     setModels(Array.isArray(d.models) ? d.models : []);
     setDefaultModel(typeof d.default_model === "string" ? d.default_model : "");
     setCustomModel(false);
+    setCustomHandoffModel(false);
     setShowNote(false);
-    setAdvanced(!!(d.form.hours || d.form.max_cost || d.form.timeout || d.form.max_turns || d.form.touches || d.form.worktree || d.form.check || d.form.enabled === "false"));
+    setAdvanced(advancedSet(d.form));
     setNoteMode(!!d.note);
     setNoteText(d.note ? d.text : "");
     setErr(d.err || "");
@@ -286,6 +303,7 @@ export function JobSheet() {
     setOpened({ ...opened!, text: noteText });
     setForm(r.data.form);
     setCustomModel(false);
+    setCustomHandoffModel(false);
     if (r.data.owners) setOwners(r.data.owners);
     setNoteMode(false);
     setErr("");
@@ -338,6 +356,11 @@ export function JobSheet() {
   const modelKnown = modelBase === "" || models.some((m) => m.id === modelBase);
   const selectModelValue = customModel ? CUSTOM_MODEL : modelBase;
   const thinkingList = THINKING_CHIPS.filter(([v]) => v !== "minimal" || curThinking === "minimal");
+  // the handoff's sessions' model: the same list (and Custom…) as Model's
+  const handoffModel = (form?.handoff_model ?? "").trim();
+  const handoffModelKnown = handoffModel === "" || models.some((m) => m.id === handoffModel);
+  // the script and the handoff's fields (a core that sends none: they stay the note's)
+  const handoffFields = form?.handoff !== undefined;
 
   function pickOwner(value: string) {
     const found = owners.find((o) => o.value === value);
@@ -474,7 +497,7 @@ export function JobSheet() {
                   </Field>
                   <button type="button" class="job-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                     <Icon name={advanced ? "chevron-down" : "chevron-right"} size={12} />
-                    {extra ? "Advanced: enabled, folder, touches, worktree, script, hours, limits" : "Advanced: hours, limits"}
+                    {handoffFields ? "Advanced: enabled, folder, touches, worktree, script, handoff, hours, limits" : extra ? "Advanced: enabled, folder, touches, worktree, script, hours, limits" : "Advanced: hours, limits"}
                   </button>
                   {advanced && extra ? (
                     <>
@@ -527,9 +550,55 @@ export function JobSheet() {
                         </div>
                       </Field>
                       <Field label="Script">
-                        <textarea class="field mono job-check" rows={2} value={form.check ?? ""} placeholder={HINTS.check} spellcheck={false} aria-label="Script" onInput={(e) => set("check", (e.target as HTMLTextAreaElement).value)} />
+                        <textarea class="field mono job-check" rows={3} value={form.check ?? ""} placeholder={HINTS.check} spellcheck={false} aria-label="Script" onInput={(e) => set("check", (e.target as HTMLTextAreaElement).value)} />
                         <div class="job-hint">Saved in the note's ## Script section. Deckhand runs it before pi; pi runs only when its output changed (see the guide).</div>
                       </Field>
+                      {handoffFields ? (
+                        <>
+                          <Field label="Script timeout">
+                            <input class="field" type="text" value={form.script_timeout ?? ""} placeholder={HINTS.script_timeout} spellcheck={false} aria-label="Script timeout" onInput={(e) => set("script_timeout", (e.target as HTMLInputElement).value)} />
+                          </Field>
+                          <Field label="Script env">
+                            <input class="field mono" type="text" value={form.script_env ?? ""} placeholder={HINTS.script_env} spellcheck={false} autoComplete="off" aria-label="Script env" onInput={(e) => set("script_env", (e.target as HTMLInputElement).value)} />
+                            <div class="job-hint">Variable names only: the script gets their values from Deckhand's environment. Values are never saved in the note, sent here or shown.</div>
+                          </Field>
+                          <Field label="Handoff">
+                            <textarea class="field job-handoff" rows={4} value={form.handoff ?? ""} placeholder={HINTS.handoff} aria-label="Handoff" onInput={(e) => set("handoff", (e.target as HTMLTextAreaElement).value)} />
+                            <div class="job-hint">
+                              One pi session per item, each with this prompt. It can say <code>{"{key}"}</code> <code>{"{folder}"}</code> <code>{"{title}"}</code> <code>{"{item_file}"}</code>.
+                            </div>
+                          </Field>
+                          <Field label="Max sessions">
+                            <input class="field job-short" type="text" inputMode="numeric" value={form.max_sessions ?? ""} placeholder={HINTS.max_sessions} aria-label="Max sessions" onInput={(e) => set("max_sessions", (e.target as HTMLInputElement).value)} />
+                          </Field>
+                          <Field label="Handoff model">
+                            <div class="job-col">
+                              <select
+                                class="field job-select"
+                                value={customHandoffModel ? CUSTOM_MODEL : handoffModel}
+                                aria-label="Handoff model"
+                                onChange={(e) => {
+                                  const v = (e.target as HTMLSelectElement).value;
+                                  setCustomHandoffModel(v === CUSTOM_MODEL);
+                                  if (v !== CUSTOM_MODEL) set("handoff_model", v);
+                                }}
+                              >
+                                <option value="">{defaultModel ? `pi's default (${defaultModel})` : "pi's default"}</option>
+                                {models.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.id}
+                                  </option>
+                                ))}
+                                {!handoffModelKnown && !customHandoffModel ? <option value={handoffModel}>{handoffModel}</option> : null}
+                                <option value={CUSTOM_MODEL}>Custom…</option>
+                              </select>
+                              {customHandoffModel ? (
+                                <input class="field" type="text" value={form.handoff_model ?? ""} placeholder={HINTS.model} spellcheck={false} aria-label="Custom handoff model" onInput={(e) => set("handoff_model", (e.target as HTMLInputElement).value)} />
+                              ) : null}
+                            </div>
+                          </Field>
+                        </>
+                      ) : null}
                     </>
                   ) : null}
                   {advanced

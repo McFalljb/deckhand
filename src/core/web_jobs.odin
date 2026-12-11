@@ -14,8 +14,10 @@ package core
 //   op "read"  (text: Edit as note's) → {form (null: it stays a note), form_err, err (the parse's)}
 //
 // The form also carries the note's settings the window's form leaves as they are (its Advanced
-// section): enabled, touches, worktree and the ## Script section's command (`check`; a note's
-// ## Check, the old name, is it too). Each is written only
+// section): enabled, touches, worktree, the ## Script section's command (`check`; a note's
+// ## Check, the old name, is it too), script_timeout, script_env (names only: a value is never in
+// the note nor on this wire), the ## Handoff section (`handoff`), max_sessions and handoff_model.
+// Each is written only
 // when sent (an older page sends none: the note's own stay), and only when it differs from what
 // the note says (its line stays as it was otherwise).
 //
@@ -58,6 +60,11 @@ Job_Draft :: struct {
 	touches:      Maybe(string) `cmd:"omit,red=bytes"`, // paths, comma-separated, one holding a comma in double quotes ("" = none: the line goes)
 	worktree:     Maybe(string) `cmd:"omit,red=bytes"`, // "" (no line) | false | true (the parser refuses it: not supported yet)
 	check:        Maybe(string) `cmd:"omit,red=bytes"`, // the ## Script (or ## Check) section's command ("" = no section)
+	script_timeout: Maybe(string) `cmd:"omit,red=bytes"`, // "" = no line (5m)
+	script_env:   Maybe(string) `cmd:"omit,red=bytes"`, // variable names, comma-separated ("" = no line)
+	handoff:      Maybe(string) `cmd:"omit,red=bytes"`, // the ## Handoff section's prompt ("" = no section)
+	max_sessions: Maybe(string) `cmd:"omit,red=bytes"`, // "" = no line (5)
+	handoff_model: Maybe(string) `cmd:"omit,red=bytes"`, // "" = no line (pi's default)
 }
 
 JOB_DRAFT_PRESETS := [Sched_Preset]string {
@@ -182,9 +189,13 @@ job_draft_form :: proc(c: Job_Draft) -> (f: Job_Form, err: string) {
 	f.notify = c.notify == "attention" || c.notify == "never" ? c.notify : "always"
 	f.model, f.hours, f.max_cost = strings.trim_space(c.model), strings.trim_space(c.hours), strings.trim_space(c.max_cost)
 	f.timeout, f.max_turns = strings.trim_space(c.timeout), strings.trim_space(c.max_turns)
-	// the fields this form does not show (enabled, touches, worktree, ## Script) stay as the note has them
+	// the Advanced fields (enabled, touches, worktree, the script's and the handoff's) stay as the
+	// note has them unless sent (job_draft_advanced)
 	if c.base != "" {
-		if g, gerr := job_form_from_note(c.base); gerr == "" do f.disabled, f.touches, f.worktree, f.check = g.disabled, g.touches, g.worktree, g.check
+		if g, gerr := job_form_from_note(c.base); gerr == "" {
+			f.disabled, f.touches, f.worktree, f.check = g.disabled, g.touches, g.worktree, g.check
+			f.script_timeout, f.script_env, f.handoff, f.max_sessions, f.handoff_model = g.script_timeout, g.script_env, g.handoff, g.max_sessions, g.handoff_model
+		}
 	}
 	p := Sched_Preset.Manual
 	for name, x in JOB_DRAFT_PRESETS do if name == c.preset do p = x
@@ -237,9 +248,29 @@ job_draft_advanced :: proc(c: Job_Draft, f: ^Job_Form) -> (err: string) {
 			if strings.has_prefix(strings.trim_space(l), "```") || note_known_heading(l) do bad = true
 		}
 		if bad {
-			if err == "" do err = "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check or ## Recent runs heading"
+			if err == "" do err = "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
 		} else do f.check = cmd
 	}
+	if v, ok := c.handoff.?; ok {
+		text := strings.trim_space(v)
+		bad := false
+		for l in strings.split_lines(text, context.temp_allocator) do if note_known_heading(l) do bad = true
+		if bad {
+			if err == "" do err = "Handoff: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+		} else do f.handoff = text
+	}
+	if v, ok := c.script_env.?; ok {
+		items := touches_split(v)
+		bad := false
+		for n in items do if strings.contains_any(n, "[]\"'\r\n") do bad = true
+		if bad {
+			if err == "" do err = "Script env: variable names, comma-separated"
+		} else do f.script_env = touches_join(items)
+	}
+	// one-line values: job_form_check says which is not; the parser checks what they say
+	if v, ok := c.script_timeout.?; ok do f.script_timeout = strings.trim_space(v)
+	if v, ok := c.max_sessions.?; ok do f.max_sessions = strings.trim_space(v)
+	if v, ok := c.handoff_model.?; ok do f.handoff_model = strings.trim_space(v)
 	return
 }
 
@@ -270,6 +301,11 @@ job_draft_form_json :: proc(b: ^strings.Builder, f: Job_Form) {
 	kv(b, "enabled", f.disabled ? "false" : "true")
 	kv(b, "touches", f.touches)
 	kv(b, "worktree", f.worktree)
+	kv(b, "script_timeout", f.script_timeout)
+	kv(b, "script_env", f.script_env)
+	kv(b, "handoff", f.handoff)
+	kv(b, "max_sessions", f.max_sessions)
+	kv(b, "handoff_model", f.handoff_model)
 	strings.write_string(b, `"check":`)
 	json_quote(b, f.check)
 	strings.write_byte(b, '}')

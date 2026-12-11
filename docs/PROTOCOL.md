@@ -161,6 +161,25 @@ The first message on a connection is `hello`:
   `DECKHAND_CONTROL_TOKEN` (the desk tools; swapped for a reconnect token on the first hello,
   like the panel token), with `DECKHAND_SOCKET`. The control hello's `tab_id` is Home's tab
   (`0` for unbound control tokens such as `--print-token control`). Shell tabs never get any of these variables.
+- **A job run's token** (`access: full` runs only; [ATLAS.md](ATLAS.md) §3.7). The run's pi gets
+  `DECKHAND_SOCKET` and a single-use `control` token in `DECKHAND_CONTROL_TOKEN` (swapped for a
+  reconnect token on its first hello; never the `PI_DESK_*` names), bound to that run
+  (`Caller.job_run`; hello `tab_id` `0`; never in `tokens.json`). Both are revoked and its
+  connections hang up when the run ends, whatever ended it (finished, failed, timeout, stopped,
+  quit, a core's update handover, a pi that never started); a command from an ended run is refused
+  (`"this job run has ended"`). It is the same `control` caller Atlas's unbound control token is
+  (what it may send, the confirmation policy for `control`, memory scope, the Home session), with
+  these differences: every command that creates, edits, deletes, runs, stops or pauses jobs is
+  refused (`"a job run cannot create, edit, delete, run, stop or pause jobs"`; `list_commands`
+  leaves them out), and so is a file write into the notes folder's `jobs/`, or one that is or
+  holds that folder under any spelling (`"a job run cannot write in the jobs folder"`); it never
+  parks a confirmation (`needs_confirmation_unattended`, below); it acts on this machine only
+  (`"a job run acts on this machine only"`: nothing routed to another machine's core, where it
+  would be a plain `control` caller); and no `as_mod` downgrade (`"a job run's token cannot
+  downgrade to a mod caller"`). Each command is activity for the run's stall watchdog. What it
+  does is the job's: its `command` events carry `caller_job` and `caller_run`, its memory
+  ledger entries are `job:<id>`'s, and a session it opens carries `origin` in the snapshot (only
+  what a command of its created: its `created_id`).
 - **Tokens that outlive the core** (`keep_sessions`, on by default). A pi or Claude process kept
   running by the session holder across a core restart or update keeps its token. With the setting on,
   the tokens of tabs whose process runs in the holder (sha256 hashes only, never a token), each
@@ -536,7 +555,7 @@ their runs and state in `<data dir>/jobs/<id>/`. `job` is a job's id (its note's
 | type | fields | effect |
 |---|---|---|
 | `job_list` | `unread`? | query (any caller, a pi tab's too): `data` = `{jobs_dir (the jobs folder, "" = none), paused, unread, jobs: [{id, name, path, project (for_project as written), folder, owner (project, atlas, chats or other; src/core/jobs_owner.odin), owner_name, owner_path, owner_unmatched? (a for_project naming no listed project), schedule, enabled, paused, running, queued, next_due, last_at, unread, paused_why, error, last_status, last_headline, last_run, warnings[], recent[], needs_you[]}]}`; `unread`: only jobs with unread runs. Headlines, run lines and needs-you items are redacted |
-| `job_runs` | `job`, `limit`? | query (any caller): the job's newest runs (default 10), each its `meta.json` (`status`, `scheduled_at`, `started`, `ended`, `cost`, `turns`, `headline`, `needs_you`, `blocked` actions with their sha256, `read`), redacted |
+| `job_runs` | `job`, `limit`? | query (any caller): the job's newest runs (default 10), each its `meta.json` (`status`, `scheduled_at`, `started`, `ended`, `cost`, `turns`, `headline`, `needs_you`, `blocked` actions with their sha256, `opened`: the sessions and projects an `access: full` run (or its `## Handoff`) opened, `[{kind: session|project, id, cwd, pi_session_id?}]`, `handoff`: one entry per handed-off item, `[{key, status, folder, reason?, detail?, session?, pi_session_id?}]` with `status` `opened`, `skipped (still open)`, `skipped (cap)` or `failed (<reason>)` (docs/ATLAS.md §3.8), `read`), redacted |
 | `job_run_now` | `job` | starts a run now. Refused while all jobs are paused, the job is running, its note does not parse, a spending limit is reached or no slot is free (Runs at once); from anyone but the user also for a paused or disabled job |
 | `job_stop` | `job`? | stops its run (`""`: every run): SIGTERM to the run's process group, SIGKILL after 5 s |
 | `jobs_pause` | `job`? | pauses one job, or all (the kill switch; running runs finish) |
@@ -544,7 +563,7 @@ their runs and state in `<data dir>/jobs/<id>/`. `job` is a job's id (its note's
 | `job_create` | `name`?, `schedule`?, `prompt`?, `folder`?, `for_project`? | writes a note (`enabled: true`; it runs on its schedule, no approval step) in the jobs folder, never over a file → `data.path`; from the user the note opens in an editor tab. `for_project`: the owner, `atlas`, `chats`, `none` or a listed project (its folder or name; written as its folder, `~/…`); its folder is also `folder` unless that is given (Atlas: `<home_dir>/atlas`, Chats: the chats folder, none: `~`). An unknown project is refused |
 | `job_sheet` | `open`, `job`?, `for_project`? | **user only**; the job sheet (src/ui_job_sheet.odin): open it for a new job (`for_project` preselected) or to edit `job`, or close it (nothing written) |
 | `job_save` | `path`?, `text`, `based_on`? | **user only**; the job sheet's Create / Save: `text` is the whole note and must parse (job note rules). No `path`: a new note in the jobs folder, written `enabled: true`, with an id no other job has → `data.path`. `path`: that job's note is rewritten (temp file + rename); its `id` must stay, and `based_on` (required then) is the FNV-1a 64 hash, 16 hex digits, of the note's text the edit started from: refused when the file has changed since |
-| `job_draft` | `op`, `job`?, `for_project`?, the form's fields?, `base`?, `id`?, `date`?, `path`?, `text`? | **user only**; changes nothing: the job sheet's form as data, for a browser's job sheet, from the window's own procs (`src/core/jobs_form.odin`). `op` `open`: `job` (an id) read into the form (`data` `{path, text, based_on, id, date, note, err, form, owners, models, atlas_model, default_model}`; `note` true: it does not read as a form, `err` says why), or a new one with `for_project` preselected; `owners` `[{label, value, folder}]` as the window's picker lists them; `models` `[{id, thinking}]` from the cached pi model catalog; `atlas_model` the current Atlas model; `default_model` pi's configured default model. `write`: the form (`name`, `for_project`, `folder`, `preset` `manual`\|`hourly`\|`every_hours`\|`daily`\|`weekdays`\|`custom`, `every_n`, `at`, `custom`, `prompt`, `access`, `notify`, `model`, `hours`, `max_cost`, `timeout`, `max_turns`; and the Advanced settings, each optional and written only when sent and different from the note's: `enabled` `true`\|`false` (a job that exists, `path` set; a new one is always written `enabled: true`, as `job_save` creates it, whatever is sent), `touches` (paths, comma-separated; `""`: the line goes), `worktree` `""`\|`false`\|`true`, `check` (the `## Script` section's command, a note's `## Check` (its old name) too; `""`: the section goes)) written into `base` (`""`: a new note from `id` and `date`) → `{text, err, next, next_ok, warnings}`: the note as the preview shows it, what Create or Save would refuse (`""`: nothing), the next run or why the schedule does not parse, the parser's warnings about the note. The `form` of `open` and `read` carries the same four (`enabled`, `touches`, `worktree`, `check`) as the note has them. `read`: `text` (Edit as note's) → `{form, form_err, err, owners?}` (`form` null: it stays a note). Create and Save are `job_save`; Delete is `job_delete`. Never in an event or the command log (the note's text is its caller's only); `open` reads the note without following a link |
+| `job_draft` | `op`, `job`?, `for_project`?, the form's fields?, `base`?, `id`?, `date`?, `path`?, `text`? | **user only**; changes nothing: the job sheet's form as data, for a browser's job sheet, from the window's own procs (`src/core/jobs_form.odin`). `op` `open`: `job` (an id) read into the form (`data` `{path, text, based_on, id, date, note, err, form, owners, models, atlas_model, default_model}`; `note` true: it does not read as a form, `err` says why), or a new one with `for_project` preselected; `owners` `[{label, value, folder}]` as the window's picker lists them; `models` `[{id, thinking}]` from the cached pi model catalog; `atlas_model` the current Atlas model; `default_model` pi's configured default model. `write`: the form (`name`, `for_project`, `folder`, `preset` `manual`\|`hourly`\|`every_hours`\|`daily`\|`weekdays`\|`custom`, `every_n`, `at`, `custom`, `prompt`, `access`, `notify`, `model`, `hours`, `max_cost`, `timeout`, `max_turns`; and the Advanced settings, each optional and written only when sent and different from the note's: `enabled` `true`\|`false` (a job that exists, `path` set; a new one is always written `enabled: true`, as `job_save` creates it, whatever is sent), `touches` (paths, comma-separated; `""`: the line goes), `worktree` `""`\|`false`\|`true`, `check` (the `## Script` section's command, a note's `## Check` (its old name) too; `""`: the section goes), `script_timeout`, `script_env` (variable names, comma-separated: never a value), `handoff` (the `## Handoff` section's prompt; `""`: the section goes), `max_sessions`, `handoff_model` (each `""`: its line goes)) written into `base` (`""`: a new note from `id` and `date`) → `{text, err, next, next_ok, warnings}`: the note as the preview shows it, what Create or Save would refuse (`""`: nothing), the next run or why the schedule does not parse, the parser's warnings about the note. The `form` of `open` and `read` carries the same nine (`enabled`, `touches`, `worktree`, `check`, `script_timeout`, `script_env`, `handoff`, `max_sessions`, `handoff_model`) as the note has them. `read`: `text` (Edit as note's) → `{form, form_err, err, owners?}` (`form` null: it stays a note). Create and Save are `job_save`; Delete is `job_delete`. Never in an event or the command log (the note's text is its caller's only); `open` reads the note without following a link |
 | `job_set_enabled` | `job`, `on` | **user only**; writes `enabled:` in the note |
 | `job_mark_read` | `job`?, `run`? | marks runs read |
 | `job_delete` | `job`, `confirm`? | **confirms** (class `delete`), then moves the note to the Trash; the history stays in the data dir. Refused while it runs |
@@ -852,7 +871,13 @@ tab and go to **that session's** pi, whichever session is on screen.
 {"ok": false, "error": "needs_confirmation", "needs_confirmation": {"token": "…", "summary": "…", "by": "caller", "id": 32}}
 {"ok": true, "data": { …state… }}
 {"ok": false, "error": "no window: …", "data": {"code": "no_window"}}
+{"ok": false, "error": "needs_confirmation_unattended", "data": {"summary": "Job Nightly sweep asks: move … to the Trash?"}}
 ```
+
+`needs_confirmation_unattended`: a job run's connection (§2) sent a command that would ask the
+user (`ask`, or a confirmation only the user gives). Nothing is parked and nothing ran; the run
+lists `summary` under its report's "Needs you". Where a `control` caller may confirm its own token
+(`trusted`) or need not (`auto`), a job run's command goes on without asking.
 
 `no_window`: the command needs the page, app or file view that Deckhand's window hosts, and no
 window is attached (§5a). `browser_not_here`: a browser command on a machine whose sessions are
@@ -1059,6 +1084,10 @@ the model it runs as far as Deckhand can tell, OS notifications sent. The Home s
 `project_id` 0 and only its pi tab; it is never `current_session`, and `focus_session`,
 `focus_tab`, `new_shell_tab` and `close_session` refuse it.
 
+An open session a job run opened (over its connection, §2) has `"origin": {"job": "<job id>",
+"run": "<run folder name>"}` (absent otherwise; not saved across a restart). The run's
+`meta.json` lists it too (`opened`, `job_runs`).
+
 #### Panes
 
 An open session's centre is split into panes (`src/core/panes.odin`, `src/core/panes_commands.odin`):
@@ -1253,6 +1282,10 @@ any event has been emitted). Optional fields:
   public replay ring) apply identically during replay and live delivery.
 
 Every emitted event carries a strictly increasing `"seq": N` (starting at 1 per core run):
+
+A `command` event's caller is `caller` (its kind), `caller_tab_id` (a tab-bound caller's tab),
+`caller_mod_id` (a mod's), and for a job run's connection (§2) `caller_job` (the job's id) and
+`caller_run` (the run's folder name).
 
 ```json
 {"v":1,"type":"event","event":"command","seq":41,"request_id":41,"caller":"ui","version":24,"changed":true,

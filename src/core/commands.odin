@@ -1081,6 +1081,7 @@ Caller :: struct {
 	mod_id:       string, // kind .Mod: validated mod id bound at token mint/lookup time (never supplied by caller JSON)
 	mod_caps:     Mod_Caps, // kind .Mod: capability bitset bound at token mint/lookup time (never supplied by caller JSON)
 	mod_token_id: u64, // kind .Mod: live token id from socket_mint_mod_token (0 for synthetic unit-test callers)
+	job_run:      u64, // kind .Control: the job run whose connection it is (Job_Run.ref, jobs_control.odin; 0 = none): its commands are that job's, never ask, never touch jobs
 }
 
 // The command came from another machine's core: its own link said so (kept with it in the inbox),
@@ -1135,13 +1136,17 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	outer_consumed := confirmation_consumed // a command run inside another's: its own
 	confirmation_consumed = 0
 	defer confirmation_consumed = outer_consumed
-	if !caller_may(caller, cmd) {
+	if why := job_caller_refusal(caller, cmd); why != "" {
+		r = fail(why) // a job run's connection: not for jobs, nor after its run (jobs_control.odin)
+	} else if !caller_may(caller, cmd) {
 		r = fail("not allowed for this caller")
 	} else if mr, routed := machine_route(cmd, caller, request_id); routed {
 		r = mr // another machine's session, tab or project: run there, or refused (machine_route.odin)
 	} else {
 		mod_start := caller.kind == .Mod ? time.tick_now() : time.Tick{}
+		opened_before := job_caller_before(caller) // a job run's: what it opens is the job's (jobs_control.odin)
 		r, changed = apply(cmd, caller, request_id)
+		job_caller_after(caller, opened_before, r)
 		if caller.kind == .Mod && mod_id_ok(caller.mod_id) {
 			is_housekeeping := false
 			#partial switch _ in cmd {
@@ -1244,6 +1249,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 			if !ok || mid != caller.mod_id do return false
 		}
 	}
+	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false // a browser: no User_Here but view state (web.odin)
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
@@ -2439,6 +2445,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi && c.exit.known && c.exit.code == 127 do pi_recheck()
 		peer_pi_on_tab_exited(ts, tab, c.exit)
+		job_handoff_on_tab_exited(tab.id) // a job's prompt waiting for this pi fails (jobs_handoff.odin)
 		emit_event(Tab_Exited_Event{
 			session_id    = ts.id,
 			tab_id        = tab.id,
@@ -2568,6 +2575,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			})
 		}
 		peer_pi_on_status(ps, tab, was, was_waiting)
+		job_handoff_on_status(ps, tab) // a job handed this session off: its prompt, once pi is up (jobs_handoff.odin)
 		return {ok = true}, true
 	case Panel_Set:
 		_, tab := pi_tab(c.tab_id)
@@ -2932,6 +2940,12 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 	mode := force_ask ? Confirm_Mode.Ask : confirm_mode(caller, class) // force_ask: the user confirms, whatever the policy
 	if mode == .Auto do return {}, true, false
 	summary := asked_by(caller, what)
+	// a job run's connection never parks (nobody is there to answer): where its kind may confirm
+	// its own token it goes on, else it is refused at once and the run lists it under Needs you
+	if caller.job_run != 0 && token == "" {
+		if mode == .Trusted && !force_ask do return {}, true, false
+		return job_caller_unattended(caller, summary), false, false
+	}
 	if token == "" {
 		// Prune dead .Mod confirmations so disconnected `deckhand do` runs never poison
 		// future dedupe or PENDING_PER_CALLER quota; then check dedupe / count.
@@ -3072,7 +3086,12 @@ asked_by :: proc(caller: Caller, what: string) -> string {
 	case .App:     who = "An app asks"
 	case .Tab_Host: who = "A page asks"
 	case .Mod:     who = caller.mod_id != "" ? fmt.tprintf("Mod %s asks", caller.mod_id) : "A mod asks"
-	case .Control: who = home_bound(caller) ? fmt.tprintf("%s asks", agent_name()) : "A script asks"
+	case .Control:
+		switch {
+		case caller.job_run != 0: who = fmt.tprintf("Job %s asks", job_caller_label(caller))
+		case home_bound(caller):  who = fmt.tprintf("%s asks", agent_name())
+		case:                     who = "A script asks"
+		}
 	case .Panel:
 		s, _, _ := find_tab(caller.tab_id)
 		who = fmt.tprintf("pi in %s asks", s != nil ? session_project_name(s) : "a session")

@@ -77,6 +77,8 @@ export interface OpenSession {
   home?: boolean;
   title: string;
   shown_at?: number;
+  origin_job?: string; // a job run opened it (its id; "" = none)
+  origin_run?: string; // ...and that run
 }
 
 export interface PendingConfirmation {

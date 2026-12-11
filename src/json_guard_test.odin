@@ -646,6 +646,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/jobs.odin", "job_load", "jg.parse", "", ""},
 		{"src/core/jobs.odin", "job_load", "jg.parse", "", ""},
 		{"src/core/jobs.odin", "ledger_ready", "jg.parse", "", ""},
+		{"src/core/jobs_handoff.odin", "job_handoff_thread", "jg.parse", "", ""}, // a handoff's items (at most HANDOFF_JSON_MAX)
 		{"src/core/jobs_run.odin", "run_event", "jg.parse_string", "transcript", ""}, // pi's JSON events
 		{"src/core/json_read.odin", "json_members_raw", "json.make_parser", "jg.shape_ok", ""},
 		{"src/core/json_read.odin", "json_members_raw", "json.advance_token", "parser", ""},

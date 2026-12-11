@@ -3,7 +3,8 @@ package core
 
 // One job run (docs/ATLAS.md §3.7, §4.4, §4.5): a fresh one-shot
 // `pi --mode json` in the job's folder, with a preamble, an environment
-// allowlist (no Deckhand socket or tokens) and stdin /dev/null, in its own
+// allowlist (no Deckhand socket or tokens, but an `access: full` run's own
+// control connection: jobs_control.odin) and stdin /dev/null, in its own
 // process group. A reader thread copies pi's JSON events to the run
 // folder's events.jsonl and watches them:
 //
@@ -120,9 +121,17 @@ Job_Run :: struct {
 	access:       Job_Access, // what the run started as (job_run_note_changed): its note may change mid-run
 	had_prompt:   bool,
 	started_paused, started_disabled: bool, // job_run_gate: a pause or disable since the start stops the next stage
+	had_handoff:  bool, // the note had a ## Handoff when the run started (job_run_note_changed)
+	// the ## Handoff stage (jobs_handoff.odin)
+	handoff:      Job_Handoff,
+	handoff_phase: bool, // its worker runs (r.th); job_finish takes it from there
 	outcome:      string, // the script decided the run's status (check_failed, quiet, unchanged, ok): pi did not run
 	outcome_headline: string,
 	outcome_summary:  string, // the report's Summary ("" = the headline)
+	// the main thread's (jobs_control.odin)
+	ref:          u64, // its commands' Caller.job_run (every run has one)
+	opened:       [dynamic]Job_Opened, // sessions and projects it opened
+	asked:        [dynamic]string, // confirmations nobody could give (needs_confirmation_unattended)
 }
 
 RUN_KILL_AFTER :: 5 * time.Second
@@ -249,6 +258,7 @@ run_stop :: proc(r: ^Job_Run, why: Run_Stop) {
 	if r.stop != .None do return
 	r.stop = why
 	r.stop_at = time.tick_now()
+	sync.atomic_store(&r.handoff.stop, true) // a handoff's clone in flight is killed (jobs_handoff.odin)
 	run_signal(r, .SIGTERM)
 }
 
@@ -462,6 +472,7 @@ run_free :: proc(r: ^Job_Run) {
 		flock(r.lock_fd, LOCK_UN)
 		posix.close(posix.FD(r.lock_fd))
 	}
+	job_run_control_free(r) // first: it keeps the run's job id and name (jobs_control.odin)
 	delete(r.job_id)
 	delete(r.name)
 	delete(r.dir)
@@ -470,6 +481,7 @@ run_free :: proc(r: ^Job_Run) {
 	delete(r.error_text)
 	delete(r.spawn_error)
 	job_script_free(&r.script)
+	job_handoff_free(&r.handoff, r.ref)
 	delete(r.outcome)
 	delete(r.outcome_headline)
 	delete(r.outcome_summary)

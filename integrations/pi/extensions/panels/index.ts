@@ -28,6 +28,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, loadedTools, PANEL_CAPS, parseClaim } from "../../lib/claims.ts";
+import { isSubagentChild } from "../../lib/subagent-child.ts";
 import { adoptEnv, AGY_COMPACTED_EVENT, COMMAND_EVENT, type CommandOutcome, EXT_STEER_EVENT, inDesk, MODE_EVENT, PANEL_ACTION_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../../lib/protocol.ts";
 import {
 	type AttentionEntry,
@@ -114,7 +115,7 @@ export default function (pi: ExtensionAPI) {
 	}));
 
 	function subagentCardsAllowed(): boolean {
-		return process.env.PI_SUBAGENT_CHILD !== "1" && process.env.PI_KIT_READONLY !== "1";
+		return !isSubagentChild() && process.env.PI_KIT_READONLY !== "1";
 	}
 
 	function seedTasksFromBranch(branch: unknown[]) {
@@ -231,7 +232,7 @@ export default function (pi: ExtensionAPI) {
 
 	function canRestateTodos(): boolean {
 		if (!active) return false;
-		if (process.env.PI_SUBAGENT_CHILD === "1" || process.env.PI_KIT_READONLY === "1") return false;
+		if (isSubagentChild() || process.env.PI_KIT_READONLY === "1") return false;
 		return loadedTools(pi as any, ["todo"]).size > 0;
 	}
 

@@ -217,8 +217,9 @@ const BUILTIN_DEFAULTS: Record<DeckhandAgentRole, BuiltinRoleDefaults> = {
 const ROLE_FOOTERS: Record<DeckhandAgentRole, string> = {
 	worker: `Runtime rules:
 - If the brief is ambiguous or needs a decision it did not approve, ask with \`contact_supervisor\` (reason \`need_decision\`) and wait for the reply. If that tool is unavailable, stop and report the decision needed. Do not guess.
-- You are closed as soon as your turn ends, and your \`bash_bg\` tasks die with you: no notice reaches you after that. Run long builds and test runs in plain \`bash\` (it has no run deadline).
-- Start a server or watcher with \`bash_bg\` only if you use it within the same turn. Never end your turn or report with your own background tasks still running: \`shell_stop\` them first. Anything whose result you need belongs in plain \`bash\`, not \`bash_bg\`.
+- Start long builds and test runs with \`bash_bg\`, keep working, then collect them before you report with blocking \`bg_wait({ stopOnAttention: false })\`. It returns when the first running task ends; that task's exit code, last lines and output path follow its result, and \`shell_list\` shows each task's state and output path. Call it again for the next one (also if its wait window ends). Use \`all: true\` only when every running task is work that will end; \`shell_stop\` servers and watchers you no longer need. Quick commands belong in plain \`bash\`.
+- If \`bg_wait\` says there is nothing to wait for while \`shell_list\` shows your tasks running (an older pi-subagents, or its wait tool turned off), wait in blocking \`bash\` instead: \`while kill -0 <pid>; do sleep 5; done\` with the pid \`bash_bg\` printed, or rerun the command in plain \`bash\`.
+- You are closed as soon as your turn ends, and your \`bash_bg\` tasks still die with you: no notice reaches you after that. Never end your turn or report with your own background tasks still running: wait for them with \`bg_wait\` or \`shell_stop\` them first.
 
 Finish with this report (it is returned to the parent verbatim):
 
@@ -1899,6 +1900,9 @@ function compileAgentDef(params: {
 			"monitor",
 			"shell_stop",
 			"shell_list",
+			// pi-subagents' wait: the shell lists running bash_bg tasks as its background work. Not
+			// wake_later: a child's timer dies with its turn, and nothing waits on it.
+			"bg_wait",
 			"contact_supervisor",
 		]) {
 			pushTool(t);

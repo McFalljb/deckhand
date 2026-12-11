@@ -2288,3 +2288,68 @@ test("analyzeTodoBranch: staleness window (40), compaction/tree boundaries, full
 	assert.equal(afterSecondCompact.alreadyAtTail, false);
 	assert.equal(afterSecondCompact.reason, "compaction");
 });
+
+test("isSubagentChild: only pi-subagents' async runner itself (or a pre-0.79 one, with no runner pid), never a process a child starts with the marks inherited", async () => {
+	const { isSubagentChild } = await import("../lib/subagent-child.ts");
+	const saved = { child: process.env.PI_SUBAGENT_CHILD, pid: process.env.PI_SUBAGENT_RUNNER_PID };
+	const set = (child: string | undefined, pid: string | undefined) => {
+		child === undefined ? delete process.env.PI_SUBAGENT_CHILD : (process.env.PI_SUBAGENT_CHILD = child);
+		pid === undefined ? delete process.env.PI_SUBAGENT_RUNNER_PID : (process.env.PI_SUBAGENT_RUNNER_PID = pid);
+	};
+	try {
+		// the runner: it sets both, the pid its own
+		set("1", String(process.pid));
+		assert.equal(isSubagentChild(), true);
+		// a process it starts: both inherited, the runner's pid not its own
+		set("1", String(process.ppid));
+		assert.equal(isSubagentChild(), false);
+		// a parent pi, which hosts local foreground children as well: neither mark
+		set(undefined, undefined);
+		assert.equal(isSubagentChild(), false);
+		// pi-subagents before 0.79 sets PI_SUBAGENT_CHILD alone: no runner pid (unset or empty) is its runner
+		set("1", undefined);
+		assert.equal(isSubagentChild(), true);
+		set("1", "");
+		assert.equal(isSubagentChild(), true);
+		// the runner pid alone, or a child mark other than 1, is no child
+		set(undefined, String(process.pid));
+		assert.equal(isSubagentChild(), false);
+		set("0", String(process.pid));
+		assert.equal(isSubagentChild(), false);
+	} finally {
+		set(saved.child, saved.pid);
+	}
+
+	// The spawned-pi case for real: a child process that inherits the runner's marks is no child;
+	// the same process is one once it marks itself as the runner does.
+	const helper = new URL("../lib/subagent-child.ts", import.meta.url).href;
+	const script = `const { isSubagentChild } = await import(${JSON.stringify(helper)});
+const inherited = isSubagentChild();
+process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
+process.stdout.write(JSON.stringify([inherited, isSubagentChild()]));`;
+	const out = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+		encoding: "utf8",
+		env: { ...process.env, PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid) },
+	});
+	assert.equal(out.status, 0, out.stderr);
+	assert.deepEqual(JSON.parse(out.stdout), [false, true]);
+});
+
+test("isSubagentChild is the only reader of pi-subagents' child marks in the integration", () => {
+	const piRoot = path.resolve(import.meta.dirname, "..");
+	const walk = (dir: string): string[] =>
+		fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+			const full = path.join(dir, ent.name);
+			return ent.isDirectory() ? walk(full) : /\.(?:ts|mjs|js)$/.test(ent.name) ? [full] : [];
+		});
+	// An access, not a mention (no comment stripping, which a "/*" in a string would fool): env.NAME,
+	// env?.NAME, ["NAME"] in any quotes, or a destructured NAME ({ NAME }, { a, NAME: b }, one per line).
+	const NAME = String.raw`PI_SUBAGENT_(?:CHILD|RUNNER_PID)\b`;
+	const access = new RegExp(String.raw`\benv\s*\??\.\s*${NAME}|\[\s*["'\`]${NAME}["'\`]\s*\]|(?:^|[{,])\s*${NAME}\s*[,}:=]`);
+	assert.ok(["process.env.PI_SUBAGENT_CHILD", "process.env?.PI_SUBAGENT_RUNNER_PID", 'process.env["PI_SUBAGENT_CHILD"]', "env[`PI_SUBAGENT_RUNNER_PID`]", "const { PI_SUBAGENT_CHILD } = process.env", "const { HOME, PI_SUBAGENT_CHILD: c } = process.env", "\tPI_SUBAGENT_RUNNER_PID,"].every((x) => access.test(x)));
+	assert.ok(!access.test("// PI_SUBAGENT_CHILD=1 and PI_SUBAGENT_RUNNER_PID to its own pid"));
+	const readers = [...walk(path.join(piRoot, "extensions")), ...walk(path.join(piRoot, "lib"))]
+		.filter((file) => fs.readFileSync(file, "utf8").split("\n").some((line) => access.test(line)))
+		.map((file) => path.relative(piRoot, file));
+	assert.deepEqual(readers, ["lib/subagent-child.ts"]);
+});

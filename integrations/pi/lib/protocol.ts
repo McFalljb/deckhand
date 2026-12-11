@@ -27,8 +27,12 @@ const slots = () => globalThis as Record<symbol, string | undefined>;
  * Deleting a variable does not remove it from the process's initial environment (`ps eww` still
  * shows it), which is why the env tokens are single-use.
  */
-// Non-secret Deckhand env variables intentionally inherited by spawned subagent child processes
-// (e.g. detached async workers reading the parent's compact read-only worker memory brief file).
+// Non-secret Deckhand env variables left in process.env on purpose. DECKHAND_WORKER_BRIEF_FILE: the
+// path of the parent's 0600 read-only worker brief, which the memory extension sets in process.env
+// for pi-subagents' async runner, spawned with a copy of it: nothing else of Deckhand's reaches the
+// runner, and taking it out here would undo that on every load.
+// Every other process the parent or the runner starts inherits it too, but only a real child
+// (lib/subagent-child.ts) reads it.
 // Never includes tokens or socket paths.
 const INHERITABLE_DECKHAND_ENV = new Set(["DECKHAND_WORKER_BRIEF_FILE"]);
 

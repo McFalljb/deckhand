@@ -708,6 +708,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.unmarshal_string", "custom", ""},
 		{"src/core/ledger.odin", "ledger_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/mod_host.odin", "mod_state_load", "jg.parse_string", "", ""}, // <data_dir>/mod-state.json (0600, MOD_STATE_MAX)
+		{"src/core/mod_exec.odin", "mod_exec_env", "jg.parse_string", "", ""}, // mod_exec's env: an object the command parser already read (a socket line, socket_line_max)
 		{"src/core/harness_overlay.odin", "overlay_store_load_locked", "jg.parse_string", "", ""}, // <data_dir>/harness-overlays.json (0600, HARNESS_OVERLAYS_MAX_BYTES)
 		{"src/core/atlas_runner.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
 		{"src/core/review_loop.odin", "review_watermarks_load_map", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-watermarks.json (0600, REVIEW_WATERMARKS_FILE_MAX)

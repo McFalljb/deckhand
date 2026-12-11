@@ -1036,6 +1036,10 @@ Command :: union {
 	Subagent_Profile_Archive,
 	Subagent_Profile_Purge,
 	Projects_Forget_Missing,
+	// Mod exec: approved mods with the exec capability run commands (mod_exec.odin)
+	Mod_Exec,
+	Mod_Exec_Status,
+	Mod_Exec_Cancel,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1195,6 +1199,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case File_Read:            q3 = true // a file's text: its caller's only, never in an event (web_files.odin)
 	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
+	case Mod_Exec, Mod_Exec_Status: q3 = true // a command line and its output: the mod's only; mod.exec.done is its one log line (mod_exec.odin)
 	case Job_Draft:            q3 = true // a job note's text: its caller's only, never in an event or the log (web_jobs.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
 	case Claude_Usage_Report:  q3 = true // the tab's own status line command: its caller's only (usage_claude.odin); and it comes at every footer redraw
@@ -2170,6 +2175,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_mod_ui_prompt_reply(c)
 	case Restart_Without_Mods:
 		return apply_restart_without_mods()
+	case Mod_Exec:
+		return apply_mod_exec(c, caller)
+	case Mod_Exec_Status:
+		return apply_mod_exec_status(c, caller)
+	case Mod_Exec_Cancel:
+		return apply_mod_exec_cancel(c, caller)
 	case Harness_Overlay_List:
 		return apply_harness_overlay_list(c)
 	case Harness_Overlay_Set:

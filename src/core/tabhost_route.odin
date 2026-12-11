@@ -718,7 +718,9 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		r, rch := routed(cmd, caller, request_id)
 		return r, rch || ch
 	case Editor_State, Save_File, Goto_Line, Keep_Buffer, Set_Wrap:
-		if _, _, et := editor_tab_of(editor_command_tab(cmd)); et == nil do return fail("no such editor tab"), false
+		_, _, et := editor_tab_of(editor_command_tab(cmd))
+		if et == nil do return fail("no such editor tab"), false
+		if _, is_save := cmd.(Save_File); is_save && !job_caller_write_allowed(caller, et.path) do return fail(JOB_CALLER_WRITE_REFUSED), false // jobs_control.odin
 		return routed(cmd, caller, request_id)
 	case Markdown_Set_View:
 		_, _, mt := markdown_tab_of(c.tab_id)

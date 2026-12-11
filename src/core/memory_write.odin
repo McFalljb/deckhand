@@ -1213,6 +1213,7 @@ memory_preview_loaded_from_snapshot :: proc(
 @(private = "package")
 memory_who_label :: proc(caller: Caller) -> string {
 	if memory_is_local_user(caller) do return "user"
+	if job, _ := job_caller_ids(caller); job != "" do return fmt.tprintf("job:%s", job) // a job run's connection (jobs_control.odin)
 	switch caller.kind {
 	case .Control:  return "atlas"
 	case .Panel:    return caller.tab_id != 0 ? fmt.tprintf("panel:%d", caller.tab_id) : "panel"

@@ -161,6 +161,25 @@ The first message on a connection is `hello`:
   `DECKHAND_CONTROL_TOKEN` (the desk tools; swapped for a reconnect token on the first hello,
   like the panel token), with `DECKHAND_SOCKET`. The control hello's `tab_id` is Home's tab
   (`0` for unbound control tokens such as `--print-token control`). Shell tabs never get any of these variables.
+- **A job run's token** (`access: full` runs only; [ATLAS.md](ATLAS.md) §3.7). The run's pi gets
+  `DECKHAND_SOCKET` and a single-use `control` token in `DECKHAND_CONTROL_TOKEN` (swapped for a
+  reconnect token on its first hello; never the `PI_DESK_*` names), bound to that run
+  (`Caller.job_run`; hello `tab_id` `0`; never in `tokens.json`). Both are revoked and its
+  connections hang up when the run ends, whatever ended it (finished, failed, timeout, stopped,
+  quit, a core's update handover, a pi that never started); a command from an ended run is refused
+  (`"this job run has ended"`). It is the same `control` caller Atlas's unbound control token is
+  (what it may send, the confirmation policy for `control`, memory scope, the Home session), with
+  these differences: every command that creates, edits, deletes, runs, stops or pauses jobs is
+  refused (`"a job run cannot create, edit, delete, run, stop or pause jobs"`; `list_commands`
+  leaves them out), and so is a file write into the notes folder's `jobs/`, or one that is or
+  holds that folder under any spelling (`"a job run cannot write in the jobs folder"`); it never
+  parks a confirmation (`needs_confirmation_unattended`, below); it acts on this machine only
+  (`"a job run acts on this machine only"`: nothing routed to another machine's core, where it
+  would be a plain `control` caller); and no `as_mod` downgrade (`"a job run's token cannot
+  downgrade to a mod caller"`). Each command is activity for the run's stall watchdog. What it
+  does is the job's: its `command` events carry `caller_job` and `caller_run`, its memory
+  ledger entries are `job:<id>`'s, and a session it opens carries `origin` in the snapshot (only
+  what a command of its created: its `created_id`).
 - **Tokens that outlive the core** (`keep_sessions`, on by default). A pi or Claude process kept
   running by the session holder across a core restart or update keeps its token. With the setting on,
   the tokens of tabs whose process runs in the holder (sha256 hashes only, never a token), each
@@ -536,7 +555,7 @@ their runs and state in `<data dir>/jobs/<id>/`. `job` is a job's id (its note's
 | type | fields | effect |
 |---|---|---|
 | `job_list` | `unread`? | query (any caller, a pi tab's too): `data` = `{jobs_dir (the jobs folder, "" = none), paused, unread, jobs: [{id, name, path, project (for_project as written), folder, owner (project, atlas, chats or other; src/core/jobs_owner.odin), owner_name, owner_path, owner_unmatched? (a for_project naming no listed project), schedule, enabled, paused, running, queued, next_due, last_at, unread, paused_why, error, last_status, last_headline, last_run, warnings[], recent[], needs_you[]}]}`; `unread`: only jobs with unread runs. Headlines, run lines and needs-you items are redacted |
-| `job_runs` | `job`, `limit`? | query (any caller): the job's newest runs (default 10), each its `meta.json` (`status`, `scheduled_at`, `started`, `ended`, `cost`, `turns`, `headline`, `needs_you`, `blocked` actions with their sha256, `read`), redacted |
+| `job_runs` | `job`, `limit`? | query (any caller): the job's newest runs (default 10), each its `meta.json` (`status`, `scheduled_at`, `started`, `ended`, `cost`, `turns`, `headline`, `needs_you`, `blocked` actions with their sha256, `opened`: the sessions and projects an `access: full` run opened, `[{kind: session|project, id, cwd, pi_session_id?}]`, `read`), redacted |
 | `job_run_now` | `job` | starts a run now. Refused while all jobs are paused, the job is running, its note does not parse, a spending limit is reached or no slot is free (Runs at once); from anyone but the user also for a paused or disabled job |
 | `job_stop` | `job`? | stops its run (`""`: every run): SIGTERM to the run's process group, SIGKILL after 5 s |
 | `jobs_pause` | `job`? | pauses one job, or all (the kill switch; running runs finish) |
@@ -852,7 +871,13 @@ tab and go to **that session's** pi, whichever session is on screen.
 {"ok": false, "error": "needs_confirmation", "needs_confirmation": {"token": "…", "summary": "…", "by": "caller", "id": 32}}
 {"ok": true, "data": { …state… }}
 {"ok": false, "error": "no window: …", "data": {"code": "no_window"}}
+{"ok": false, "error": "needs_confirmation_unattended", "data": {"summary": "Job Nightly sweep asks: move … to the Trash?"}}
 ```
+
+`needs_confirmation_unattended`: a job run's connection (§2) sent a command that would ask the
+user (`ask`, or a confirmation only the user gives). Nothing is parked and nothing ran; the run
+lists `summary` under its report's "Needs you". Where a `control` caller may confirm its own token
+(`trusted`) or need not (`auto`), a job run's command goes on without asking.
 
 `no_window`: the command needs the page, app or file view that Deckhand's window hosts, and no
 window is attached (§5a). `browser_not_here`: a browser command on a machine whose sessions are
@@ -1059,6 +1084,10 @@ the model it runs as far as Deckhand can tell, OS notifications sent. The Home s
 `project_id` 0 and only its pi tab; it is never `current_session`, and `focus_session`,
 `focus_tab`, `new_shell_tab` and `close_session` refuse it.
 
+An open session a job run opened (over its connection, §2) has `"origin": {"job": "<job id>",
+"run": "<run folder name>"}` (absent otherwise; not saved across a restart). The run's
+`meta.json` lists it too (`opened`, `job_runs`).
+
 #### Panes
 
 An open session's centre is split into panes (`src/core/panes.odin`, `src/core/panes_commands.odin`):
@@ -1253,6 +1282,10 @@ any event has been emitted). Optional fields:
   public replay ring) apply identically during replay and live delivery.
 
 Every emitted event carries a strictly increasing `"seq": N` (starting at 1 per core run):
+
+A `command` event's caller is `caller` (its kind), `caller_tab_id` (a tab-bound caller's tab),
+`caller_mod_id` (a mod's), and for a job run's connection (§2) `caller_job` (the job's id) and
+`caller_run` (the run's folder name).
 
 ```json
 {"v":1,"type":"event","event":"command","seq":41,"request_id":41,"caller":"ui","version":24,"changed":true,

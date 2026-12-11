@@ -449,6 +449,49 @@ socket_pi_env :: proc(caller: Caller) -> []string {
 	return env[:]
 }
 
+// A job run's Deckhand connection (jobs_control.odin; access: full only): DECKHAND_SOCKET and a
+// single-use control token in DECKHAND_CONTROL_TOKEN whose caller is that run's (job_run = ref; no
+// tab, never in tokens.json). socket_revoke_job ends it. Temp allocator; nil when the socket is not
+// running. The token is never logged nor written into the run's records.
+socket_job_env :: proc(ref: u64) -> []string {
+	if !srv.running || ref == 0 do return nil
+	tok := socket_mint_token({kind = .Control, job_run = ref}, context.temp_allocator, single_use = true)
+	env := make([dynamic]string, 0, 2, context.temp_allocator)
+	append(&env, fmt.tprintf("DECKHAND_SOCKET=%s", srv.path), fmt.tprintf("DECKHAND_CONTROL_TOKEN=%s", tok))
+	return env[:]
+}
+
+// A job run ended (job_finish, jobs_shutdown): its tokens go (the env token, or the reconnect token
+// its hello got) and its connections hang up. Any thread.
+socket_revoke_job :: proc(ref: u64) {
+	if ref == 0 do return
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	gone := make([dynamic]string, context.temp_allocator)
+	for k, e in srv.tokens do if e.caller.job_run == ref do append(&gone, k)
+	for k in gone {
+		delete_key(&srv.tokens, k)
+		delete(k, runtime.heap_allocator())
+	}
+	for c in srv.conns {
+		if c.caller.job_run != ref do continue
+		sock_shutdown(c.fd) // the reader sees the end and cleans up
+		sync.lock(&c.mu)
+		c.closing = true
+		sync.cond_broadcast(&c.cond)
+		sync.unlock(&c.mu)
+	}
+}
+
+// How many tokens a job run has (ref 0: every job run's; tests).
+socket_job_token_count :: proc(ref: u64) -> int {
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	n := 0
+	for _, e in srv.tokens do if e.caller.job_run != 0 && (ref == 0 || e.caller.job_run == ref) do n += 1
+	return n
+}
+
 // The environment a Claude tab's process gets (claude.odin; temp allocator): DECKHAND_SOCKET, a
 // fresh MULTI-use token in DECKHAND_CLAUDE_TOKEN (the CLI and the hooks are a new process per call,
 // so a single-use token cannot work; see docs/CLAUDE-TABS.md for what that costs and why the hello
@@ -1481,6 +1524,12 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 							c.mod_cap_ceiling = cl.mod_caps
 						}
 					case .Script, .Control:
+						if cl.job_run != 0 {
+							// a job run's connection stays the job's (its refusals, its attribution)
+							sync.unlock(&srv.mu)
+							conn_push(c, reply_json(m.id, fail("a job run's token cannot downgrade to a mod caller")), force = true)
+							return false
+						}
 						caps := (m.has_caps ? m.mod_caps : Mod_Caps{.Display, .Read_State, .Focus}) - {.Exec} // exec only for an approved mod
 						srv_tokens_ensure_locked()
 						srv.next_ref += 1

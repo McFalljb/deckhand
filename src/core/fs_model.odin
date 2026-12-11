@@ -439,6 +439,7 @@ fs_check_write :: proc(path: string, caller: Caller) -> (abs, root: string, err:
 	if err == "" && !atlas_home_write_allowed(caller, abs) {
 		return "", "", "only the local user can modify Atlas files under atlas/"
 	}
+	if err == "" && !job_caller_write_allowed(caller, abs) do return "", "", JOB_CALLER_WRITE_REFUSED // no job writes a job (jobs_control.odin)
 	return
 }
 

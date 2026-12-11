@@ -3783,9 +3783,39 @@ tools: `--tools read,grep,find,ls --exclude-tools 'mcp__*' --no-mcp`) and pi-kit
 hooks) still runs, an extension tool named like a read tool replaces it, and a `pi` wrapper that
 adds its own `--tools` could widen the list. It needs pi 1.0.4 or newer: on an older pi
 a read job fails with that message instead of starting. `access: full` runs pi with its normal tools and guardrails: an action the guardrails
-would ask you about is blocked instead, and the run reports it under "Needs you". A job never
-gets Deckhand's control socket, so it cannot create jobs through Deckhand (its prompt also tells
-it not to create or edit jobs).
+would ask you about is blocked instead, and the run reports it under "Needs you".
+
+**Deckhand control (`access: full` only).** A full run also gets Atlas's desk tools (`desk_state`,
+`desk_run`, `desk_prompt`, `desk_wait`) on a connection of its own. Read runs get none. It is the
+same control connection Atlas has, so a full run can do in Deckhand what Atlas can: open projects
+and sessions, prompt other sessions (Atlas too), and, where your confirmation settings let an agent
+go ahead without asking, write files. The Deckhand commands it sends go through the same checks as
+Atlas's. Only four things differ:
+
+- **cannot touch jobs**: it cannot create, edit, delete, run, stop or pause a job, nor write a file
+  in the jobs folder through Deckhand (it can still list jobs and read their runs). The job's
+  prompt says so too;
+- **never waits for you**: a command that would ask you to confirm is refused at once
+  (`needs_confirmation_unattended`) and listed under the run's "Needs you", instead of a bar
+  nobody answers. What your confirmation settings let an agent do without asking (Auto, or
+  Trusted) goes ahead, as it would for Atlas;
+- **this Mac only**: it never acts on another machine's sessions;
+- **ends with the run**: whatever ends it (finished, failed, timed out, stopped, Deckhand quitting
+  or updating), its token is revoked and the connection closed.
+
+What it does is the job's: every command it sends is recorded as that job's run, its memory writes
+are recorded as the job's, a session it opens shows **from job *name*** in the sidebar (before an
+account's tag), and the run's report lists what it opened under **Opened** (and `meta.json`'s
+`opened`). Waiting on a session counts as activity, so the run is not stopped as stalled; its
+timeout still applies.
+
+Sessions and tabs it opens are ordinary sessions, not part of the run: they run with your normal
+login environment (not the job's), keep running after the run ends, are not stopped by its timeout
+or limits, and can write memory, skills or job notes with their own tools, like any session.
+
+Memory: a full run writes memory as Atlas does (through Deckhand, under the Safety Dial and daily
+caps, recorded as the job's). Read and workspace runs have no connection: their memory writes
+(`memory_update`) queue for your approval in the run's folder, as before.
 
 ## Notifications
 

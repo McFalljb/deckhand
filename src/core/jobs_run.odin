@@ -3,7 +3,8 @@ package core
 
 // One job run (docs/ATLAS.md §3.7, §4.4, §4.5): a fresh one-shot
 // `pi --mode json` in the job's folder, with a preamble, an environment
-// allowlist (no Deckhand socket or tokens) and stdin /dev/null, in its own
+// allowlist (no Deckhand socket or tokens, but an `access: full` run's own
+// control connection: jobs_control.odin) and stdin /dev/null, in its own
 // process group. A reader thread copies pi's JSON events to the run
 // folder's events.jsonl and watches them:
 //
@@ -123,6 +124,10 @@ Job_Run :: struct {
 	outcome:      string, // the script decided the run's status (check_failed, quiet, unchanged, ok): pi did not run
 	outcome_headline: string,
 	outcome_summary:  string, // the report's Summary ("" = the headline)
+	// the main thread's (jobs_control.odin)
+	ref:          u64, // its commands' Caller.job_run (every run has one)
+	opened:       [dynamic]Job_Opened, // sessions and projects it opened
+	asked:        [dynamic]string, // confirmations nobody could give (needs_confirmation_unattended)
 }
 
 RUN_KILL_AFTER :: 5 * time.Second
@@ -462,6 +467,7 @@ run_free :: proc(r: ^Job_Run) {
 		flock(r.lock_fd, LOCK_UN)
 		posix.close(posix.FD(r.lock_fd))
 	}
+	job_run_control_free(r) // first: it keeps the run's job id and name (jobs_control.odin)
 	delete(r.job_id)
 	delete(r.name)
 	delete(r.dir)

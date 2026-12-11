@@ -1119,6 +1119,7 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	r.scheduled_at = scheduled
 	r.started = now
 	r.lock_fd = -1
+	r.ref = job_run_ref_next()
 	l := state.settings.job_limits
 	r.max_cost = j.def.max_cost > 0 ? j.def.max_cost : l.max_cost
 	r.max_turns = j.def.max_turns > 0 ? j.def.max_turns : l.max_turns
@@ -1198,9 +1199,11 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
 		job_finish(r)
 		return ""
 	}
+	// access: full: Deckhand control, a connection of the run's own (jobs_control.odin)
+	desk, control_env := job_control_start(r, j.def.access)
 	preamble := fmt.tprintf("%s/preamble.md", dir)
-	_ = os.write_entire_file(preamble, transmute([]u8)strings.concatenate({job_preamble(j, scheduled), job_script_preamble(r)}, context.temp_allocator))
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(j.def.prompt, r), j.def.access)
+	_ = os.write_entire_file(preamble, transmute([]u8)strings.concatenate({job_preamble(j, scheduled), job_script_preamble(r), control_env != nil ? JOB_CONTROL_PREAMBLE : ""}, context.temp_allocator))
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), new_uuid(), strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(j.def.prompt, r), j.def.access, desk)
 	env := make([dynamic]string, context.temp_allocator)
 	for k in ([]string{"HOME", "USER", "LANG", "TMPDIR", "PI_CODING_AGENT_DIR"}) {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
@@ -1210,6 +1213,7 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
 	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
+	append(&env, ..control_env) // never PI_DESK_ twins: pi-kit's desk extensions stay inert
 	if pi == "" || !run_spawn(r, argv[:], env[:], j.def.folder, fmt.tprintf("%s/stderr.log", dir)) {
 		r.spawn_error = strings.clone(pi == "" ? JOBS_NEED_PI : "could not start pi")
 		r.exit_code = -1
@@ -1228,10 +1232,11 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
 // starting with "@" there as a file to attach, so such a prompt starts with
 // a newline. Read jobs get pi's built-in read tools only and no MCP tools
 // (PI_READONLY_ARGS), on top of PI_KIT_READONLY.
-job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access) -> []string {
+job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access, desk: []string = nil) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	append(&argv, pi, "--mode", "json", "--session-dir", session_dir, "--session-id", session_id)
 	append(&argv, ..pi_job_memory_args())
+	append(&argv, ..desk) // access: full: the desk extension and skill (pi_job_desk_args)
 	if model != "" do append(&argv, "--model", model)
 	if access == .Read {
 		ro := PI_READONLY_ARGS
@@ -1275,6 +1280,9 @@ job_finish :: proc(r: ^Job_Run) {
 			}
 		}
 	}
+	// the run ends here (not at the script's hand-over to pi above): its Deckhand connection ends
+	// with it, whatever ended it (jobs_control.odin)
+	socket_revoke_job(r.ref)
 	// a stopped run: whatever of its tree is left gets SIGKILL now, even if
 	// pi itself exited on SIGTERM (children may ignore it)
 	sync.lock(&r.mu)
@@ -1309,7 +1317,7 @@ job_finish :: proc(r: ^Job_Run) {
 	case stop == .Update:                   status = "stopped (update)"
 	case r.outcome != "":                   status = r.outcome // the script's: pi did not run
 	case exit_code != 0 || err_text != "":  status = "failed"
-	case len(blocked) > 0 || len(rep.needs_you) > 0: status = "needs_you"
+	case len(blocked) > 0 || len(rep.needs_you) > 0 || len(r.asked) > 0: status = "needs_you"
 	}
 	headline := one_line(redact_secrets(rep.headline), context.temp_allocator)
 	if r.outcome != "" && status == r.outcome do headline = one_line(redact_secrets(r.outcome_headline), context.temp_allocator)
@@ -1330,6 +1338,7 @@ job_finish :: proc(r: ^Job_Run) {
 	needs := make([dynamic]string, context.temp_allocator)
 	for n in rep.needs_you do append(&needs, one_line(redact_secrets(n), context.temp_allocator))
 	for b in blocked do append(&needs, fmt.tprintf("blocked: %s `%s` in %s", b.tool, one_line(redact_secrets(b.command), context.temp_allocator), fs_display(b.cwd)))
+	for a in r.asked do append(&needs, fmt.tprintf("needs your confirmation: %s", one_line(redact_secrets(a), context.temp_allocator)))
 
 	// summary.md (redacted)
 	sb := strings.builder_make(context.temp_allocator)
@@ -1343,6 +1352,7 @@ job_finish :: proc(r: ^Job_Run) {
 		strings.write_string(&sb, "\n## Needs you\n")
 		for n in needs do fmt.sbprintf(&sb, "- %s\n", n)
 	}
+	job_opened_summary(&sb, r) // what its Deckhand connection opened (jobs_control.odin)
 	summary_path := fmt.tprintf("%s/summary.md", r.dir)
 	_ = os.write_entire_file(summary_path, transmute([]u8)strings.to_string(sb))
 	os.chmod(summary_path, {.Read_User, .Write_User})
@@ -1372,7 +1382,9 @@ job_finish :: proc(r: ^Job_Run) {
 		json_quote(&mb, b.sha256)
 		strings.write_byte(&mb, '}')
 	}
-	strings.write_string(&mb, "]}\n")
+	strings.write_byte(&mb, ']')
+	job_opened_meta(&mb, r) // ,"opened":[…] (jobs_control.odin)
+	strings.write_string(&mb, "}\n")
 	write_atomic(fmt.tprintf("%s/meta.json", r.dir), strings.to_string(mb))
 
 	// the record: state, the note's line
@@ -1897,6 +1909,19 @@ when ODIN_TEST {
 	}
 }
 
+// Tests: a running run's ref (Caller.job_run), 0 = none.
+jobs_run_ref :: proc(id: string) -> u64 {
+	j := job_by_id(id)
+	return j != nil && j.run != nil ? j.run.ref : 0
+}
+
+// A running run by its ref (Caller.job_run, jobs_control.odin) and its job's name; nil once it ended.
+job_run_by_ref :: proc(ref: u64) -> (^Job_Run, string) {
+	if ref == 0 do return nil, ""
+	for j in sched.jobs do if j.run != nil && j.run.ref == ref do return j.run, j.def.name
+	return nil, ""
+}
+
 // Every job's folder (temp).
 jobs_folders :: proc() -> []string {
 	out := make([dynamic]string, context.temp_allocator)
@@ -1947,7 +1972,10 @@ jobs_shutdown :: proc(why := Run_Stop.Quit) {
 	if len(runs) == 0 do return
 	sched.quitting = true
 	defer sched.quitting = false
-	for r in runs do run_stop(r, why)
+	for r in runs {
+		socket_revoke_job(r.ref) // at once: also for a run that does not end in time
+		run_stop(r, why)
+	}
 	ended :: proc(runs: []^Job_Run, ms: int) -> bool {
 		for _ in 0 ..< ms / 20 {
 			all := true

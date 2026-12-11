@@ -639,6 +639,10 @@ event_json :: proc(ev: Event, full := false) -> string {
 		kv_str(&w, "caller", caller_kind_name(e.caller.kind))
 		if e.caller.tab_id != 0 do kv_u64(&w, "caller_tab_id", e.caller.tab_id)
 		if e.caller.kind == .Mod && e.caller.mod_id != "" do kv_str(&w, "caller_mod_id", e.caller.mod_id)
+		if job, run := job_caller_ids(e.caller); job != "" {
+			kv_str(&w, "caller_job", job) // a job run's connection (jobs_control.odin)
+			kv_str(&w, "caller_run", run)
+		}
 		kv_u64(&w, "version", e.version)
 		kv_bool(&w, "changed", e.changed)
 		key(&w, "command")
@@ -1071,6 +1075,14 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		panes_json(b, &o, os) // its panes and their layout (panes.odin)
 		if os.missing do kv_bool(&o, "missing", true)
 		if os.home do kv_bool(&o, "home", true)
+		// a job run opened it (jobs_control.odin): which job and run
+		if os.origin_job != "" {
+			key(&o, "origin")
+			oo := obj_begin(b)
+			kv_str(&oo, "job", os.origin_job)
+			kv_str(&oo, "run", os.origin_run)
+			obj_end(&oo)
+		}
 		// pending comments for its pi (comments.odin), and why they wait ("" = they go with the next message)
 		key(&o, "comments")
 		strings.write_byte(b, '[')

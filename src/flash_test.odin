@@ -85,7 +85,7 @@ flash_pop_and_wash :: proc(t: ^testing.T) {
 	for look in core.Theme_Id do for light in ([]bool{false, true}) {
 		th := light ? &THEMES_LIGHT[look] : &THEMES[look]
 		state.settings.theme = look
-		name := fmt.tprintf("%s %s", core.THEME_NAMES[look], light ? "light" : "dark")
+		name := fmt.tprintf("%s %s", core.enum_wire_name(look), light ? "light" : "dark")
 		for dot in ([]core.Row_Status{.Waiting, .Question, .Unseen, .Error}) {
 			col := dot == .Error ? th.error : dot == .Unseen ? th.accent : th.waiting
 			// a row's or tab's own words: secondary at rest, full text when current or hovered (its

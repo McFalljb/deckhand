@@ -31,11 +31,13 @@ package core
 // The stream carries confirmation tokens and other things get_state keeps from agents. It is
 // for the window (the ui caller) only; M3-F must never offer state.subscribe to another caller.
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:reflect"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 // Why a field is not in the stream's encoding of its struct.
@@ -324,6 +326,33 @@ wire_write_lower :: proc(b: ^strings.Builder, name: string) {
 		strings.write_byte(b, 'A' <= c && c <= 'Z' ? c + 32 : c)
 	}
 	strings.write_byte(b, '"')
+}
+
+// An enum's wire names, as the stream writes them: enum_wire_name(x) is x's ("not_started"),
+// enum_wire_name([E]string) all of E's, by value (for enum_of, get_enum, the codec's names=).
+// Built once per enum, on the heap: never freed, so no test's tracking allocator sees them.
+enum_wire_name :: proc {
+	enum_wire_name_value,
+	enum_wire_name_table,
+}
+
+enum_wire_name_value :: proc(v: $E) -> string where intrinsics.type_is_enum(E) {
+	return enum_wire_name([E]string)[v]
+}
+
+enum_wire_name_table :: proc($T: typeid/[$E]string) -> ^T {
+	@(static) names: T
+	@(static) once: sync.Once
+	sync.once_do(&once, proc(data: rawptr) {
+		en := runtime.type_info_base(type_info_of(E)).variant.(runtime.Type_Info_Enum)
+		for name, i in en.names {
+			b := strings.builder_make(runtime.heap_allocator())
+			wire_write_lower(&b, name)
+			s := strings.to_string(b)
+			(^T)(data)[E(en.values[i])] = s[1:len(s) - 1]
+		}
+	}, &names)
+	return &names
 }
 
 // The struct `data` (of type ti) as an object of only the named fields, in that order.

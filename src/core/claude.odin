@@ -37,12 +37,6 @@ Claude_Turn :: enum u8 {
 	Working, // a prompt was submitted (UserPromptSubmit), or Deckhand just sent one
 	Waiting, // a permission or question dialog (Notification hook)
 }
-CLAUDE_TURN_NAMES := [Claude_Turn]string {
-	.Unknown = "unknown",
-	.Idle    = "idle",
-	.Working = "working",
-	.Waiting = "waiting",
-}
 
 // A text held for a Claude tab until it can go without landing in a half-typed prompt.
 Claude_Held :: struct {
@@ -1490,7 +1484,7 @@ claude_tab_json :: proc(b: ^strings.Builder, tab: Tab) {
 	if !is do return
 	strings.write_string(b, `,"claude_session_id":`)
 	json_quote(b, ct.session_id)
-	fmt.sbprintf(b, `,"turn":"%s","held":%d,"typed":%v,"argc":%d`, CLAUDE_TURN_NAMES[ct.turn], len(ct.held), claude_typed(tab.id), len(ct.args))
+	fmt.sbprintf(b, `,"turn":"%s","held":%d,"typed":%v,"argc":%d`, enum_wire_name(ct.turn), len(ct.held), claude_typed(tab.id), len(ct.args))
 	claude_harness_json(b, ct.harness)
 	if tag := claude_account_tag(ct.account, ct.harness); tag != "" {
 		strings.write_string(b, `,"account":`)

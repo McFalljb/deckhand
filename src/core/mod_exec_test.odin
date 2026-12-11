@@ -120,7 +120,7 @@ exec_pid_alive :: proc(pid: int) -> bool {
 mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 	_, _ = exec_test_setup(t, "policy")
 
-	testing.expect_value(t, MOD_CAP_NAMES[.Exec], "exec")
+	testing.expect_value(t, enum_wire_name(Mod_Cap.Exec), "exec")
 	c, ok := mod_cap_from_name("exec")
 	testing.expect(t, ok && c == .Exec)
 	testing.expect(t, .Exec in MOD_CAPS_ALL)

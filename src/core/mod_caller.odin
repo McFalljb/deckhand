@@ -38,21 +38,9 @@ Mod_Caps :: bit_set[Mod_Cap]
 
 MOD_CAPS_ALL :: Mod_Caps{.Display, .Read_State, .Focus, .Send_Text, .Run_Process, .File_Write, .Network, .Harness_Overlay, .Exec}
 
-MOD_CAP_NAMES := [Mod_Cap]string {
-	.Display         = "display",
-	.Read_State      = "read_state",
-	.Focus           = "focus",
-	.Send_Text       = "send_text",
-	.Run_Process     = "run_process",
-	.File_Write      = "file_write",
-	.Network         = "network",
-	.Harness_Overlay = "harness_overlay",
-	.Exec            = "exec",
-}
-
 mod_cap_from_name :: proc(name: string) -> (Mod_Cap, bool) {
 	for cap in Mod_Cap {
-		if MOD_CAP_NAMES[cap] == name do return cap, true
+		if enum_wire_name(cap) == name do return cap, true
 	}
 	return .Display, false
 }
@@ -279,7 +267,7 @@ mod_caller_allows_spec :: proc(caller: Caller, spec: Command_Spec) -> bool {
 // What a mod's card says its capabilities (pending or approved, by name) allow beyond the list
 // itself ("" = nothing more): exec can run any command, so the card says so in words.
 mod_cap_warning :: proc(lists: ..[]string) -> string {
-	for caps in lists do for c in caps do if c == MOD_CAP_NAMES[.Exec] do return "Can run any command on this Mac"
+	for caps in lists do for c in caps do if c == enum_wire_name(Mod_Cap.Exec) do return "Can run any command on this Mac"
 	return ""
 }
 
@@ -291,7 +279,7 @@ mod_caps_json :: proc(caps: Mod_Caps, allocator := context.temp_allocator) -> st
 	for c in Mod_Cap {
 		if c not_in caps do continue
 		if n > 0 do strings.write_byte(&b, ',')
-		json_quote(&b, MOD_CAP_NAMES[c])
+		json_quote(&b, enum_wire_name(c))
 		n += 1
 	}
 	strings.write_byte(&b, ']')

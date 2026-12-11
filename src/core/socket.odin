@@ -291,7 +291,7 @@ socket_mint_token :: proc(caller: Caller, allocator := context.allocator, single
 	// the user's and Deckhand's own callers have no token: the window's one door is
 	// core_attach_window (window_link.odin). A token this returns for them knows nothing.
 	if !token_caller_ok(caller) {
-		log_ln("Deckhand: no token is made for the", CALLER_NAMES[caller.kind], "caller")
+		log_ln("Deckhand: no token is made for the", enum_wire_name(caller.kind), "caller")
 		return tok
 	}
 	sync.lock(&srv.mu)
@@ -1898,7 +1898,7 @@ welcome_json :: proc(caller: Caller, reconnect: string, reconnect_challenge := f
 	case .Tab_Host, .None:                   caps = `[]` // never a socket's (token_caller_ok)
 	}
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"v":%d,"app":"deckhand","caller":"%s","tab_id":%d,"capabilities":%s`, PROTOCOL_VERSION, caller.claude ? "claude" : CALLER_NAMES[caller.kind], caller.tab_id, caps)
+	fmt.sbprintf(&b, `{{"v":%d,"app":"deckhand","caller":"%s","tab_id":%d,"capabilities":%s`, PROTOCOL_VERSION, caller.claude ? "claude" : enum_wire_name(caller.kind), caller.tab_id, caps)
 	if caller.kind == .Mod {
 		if caller.mod_id != "" {
 			strings.write_string(&b, `,"mod_id":`)

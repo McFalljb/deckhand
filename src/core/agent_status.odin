@@ -63,14 +63,6 @@ Prog_State :: enum u8 {
 	Blocked,
 	Error,
 }
-PROG_STATE_NAMES := [Prog_State]string {
-	.None    = "none",
-	.Idle    = "idle",
-	.Working = "working",
-	.Done    = "done",
-	.Blocked = "blocked",
-	.Error   = "error",
-}
 
 Prog_Kind :: enum u8 {
 	None,
@@ -612,7 +604,6 @@ Status_Source :: enum u8 {
 	Bridge, // the pi bridge (pi.status)
 	Osc7501, // the program's own OSC 7501 reports
 }
-STATUS_SOURCE_NAMES := [Status_Source]string{.None = "none", .Bridge = "bridge", .Osc7501 = "osc7501"}
 
 Tab_Status_View :: struct {
 	dot:    Row_Status,
@@ -677,6 +668,7 @@ tab_status_view :: proc(tab: Tab) -> Tab_Status_View {
 // ---- the mark (what the window draws for a status: ui.odin status_mark_el) ----
 
 // One shape per status, so colour is never the only signal (docs/GUIDE.md "Status marks").
+// A browser knows them by their wire names (web_view.odin webst:<session>; web/src/status.ts Mark).
 Status_Mark :: enum u8 {
 	None, // nothing drawn (no status slot)
 	Idle, // a quiet small dot: open, nothing going on
@@ -689,21 +681,6 @@ Status_Mark :: enum u8 {
 	Auth, // it wants a login: a lock
 	Done, // finished, not seen yet: a check
 	Error, // stopped with an error: "!"
-}
-
-// As a browser names them (web_view.odin webst:<session>; web/src/status.ts Mark).
-STATUS_MARK_NAMES := [Status_Mark]string {
-	.None       = "none",
-	.Idle       = "idle",
-	.Exited     = "exited",
-	.Working    = "working",
-	.Progress   = "progress",
-	.Waiting    = "waiting",
-	.Permission = "permission",
-	.Question   = "question",
-	.Auth       = "auth",
-	.Done       = "done",
-	.Error      = "error",
 }
 
 // The mark for a status (a tab's, or the tab a row's status came from).

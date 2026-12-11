@@ -35,20 +35,9 @@ Action_Item_Mode :: enum u8 {
 	Multi,
 }
 
-ACTION_ITEM_MODE_NAMES := [Action_Item_Mode]string {
-	.Open   = "open",
-	.Single = "single",
-	.Multi  = "multi",
-}
-
 Action_Item_Status :: enum u8 {
 	Open,
 	Answered_Pending,
-}
-
-ACTION_ITEM_STATUS_NAMES := [Action_Item_Status]string {
-	.Open             = "open",
-	.Answered_Pending = "answered_pending",
 }
 
 Action_Item_Option :: struct {

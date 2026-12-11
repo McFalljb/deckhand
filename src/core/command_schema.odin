@@ -15,19 +15,6 @@ import "core:strings"
 
 JSON_SCHEMA_DRAFT :: "https://json-schema.org/draft/2020-12/schema"
 
-COMMAND_WHO_NAMES := [Command_Who]string {
-	.Anyone       = "anyone",
-	.Query        = "query",
-	.User         = "user",
-	.Report       = "report",
-	.Bridge       = "bridge",
-	.Internal     = "internal",
-	.Own_Session  = "own_session",
-	.User_Control = "user_control",
-	.Claude       = "claude",
-	.User_Here    = "user_here",
-}
-
 // Whether `caller` may see (and send, subject to per-command checks) `s` in list_commands and describe.
 caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
@@ -199,7 +186,7 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 	case "bell_macos":
 		schema_prop_begin(b, n_props, f.key)
 		strings.write_string(b, `{"type":"object","properties":{`)
-		for g_name, i in BELL_GROUP_NAMES {
+		for g_name, i in enum_wire_name([Bell_Group]string)^ {
 			if int(i) > 0 do strings.write_byte(b, ',')
 			json_quote(b, g_name)
 			strings.write_byte(b, ':')
@@ -209,7 +196,7 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 	case "bell_sound":
 		schema_prop_begin(b, n_props, f.key)
 		strings.write_string(b, `{"type":"object","properties":{`)
-		for g_name, i in BELL_GROUP_NAMES {
+		for g_name, i in enum_wire_name([Bell_Group]string)^ {
 			if int(i) > 0 do strings.write_byte(b, ',')
 			json_quote(b, g_name)
 			strings.write_byte(b, ':')
@@ -250,7 +237,7 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 	case "harness_key":
 		append(required, f.key)
 		schema_prop_begin(b, n_props, f.key)
-		schema_write_enum_vals(b, slice.enumerated_array(&HARNESS_KEYS))
+		schema_write_enum_vals(b, slice.enumerated_array(enum_wire_name([Harness]string)))
 	case "has":
 		schema_prop_begin(b, n_props, f.key)
 		strings.write_string(b, `{"type":"string"}`)
@@ -272,7 +259,7 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 	case "pane_dir":
 		append(required, f.key)
 		schema_prop_begin(b, n_props, f.key)
-		schema_write_enum_vals(b, slice.enumerated_array(&PANE_DIR_NAMES))
+		schema_write_enum_vals(b, slice.enumerated_array(enum_wire_name([Pane_Dir]string)))
 	case "raw":
 		schema_prop_begin(b, n_props, f.key)
 		strings.write_string(b, `{"type":"object"}`)
@@ -298,7 +285,7 @@ schema_write_codec :: proc(b: ^strings.Builder, f: ^Cmd_Field, n_props: ^int, re
 	case "harness_status_rules":
 		schema_prop_begin(b, n_props, f.key)
 		fmt.sbprintf(b, `{{"type":"array","maxItems":%d,"items":{{"type":"object","properties":{{"match_text":{{"type":"string"}},"target_status":`, HARNESS_OVERLAY_RULES_MAX)
-		schema_write_enum_vals(b, slice.enumerated_array(&STATUS_MARK_NAMES))
+		schema_write_enum_vals(b, slice.enumerated_array(enum_wire_name([Status_Mark]string)))
 		strings.write_string(b, `},"required":["match_text","target_status"],"additionalProperties":false}}`)
 	case "todos":
 		append(required, f.key)
@@ -816,8 +803,8 @@ describe_command_json :: proc(s: Command_Spec) -> string {
 	write_kv_str(&w, "type", s.type)
 	if s.args != "" do write_kv_str(&w, "args", s.args)
 	write_kv_str(&w, "does", s.does)
-	write_kv_str(&w, "who", COMMAND_WHO_NAMES[s.who])
-	if c, ok := s.confirm.?; ok do write_kv_str(&w, "confirm_class", CLASS_NAMES[c])
+	write_kv_str(&w, "who", enum_wire_name(s.who))
+	if c, ok := s.confirm.?; ok do write_kv_str(&w, "confirm_class", enum_wire_name(c))
 	write_kv_raw(&w, "long_running", s.long_running ? "true" : "false")
 	if schema, ok := command_schema_json(s.type); ok do write_kv_raw(&w, "schema", schema)
 	write_kv_raw(&w, "result_schema", command_result_schema_json(s))

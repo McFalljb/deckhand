@@ -816,7 +816,7 @@ settings_file_rows :: proc() -> []Settings_File_Row {
 			p := folder_of(k)
 			custom := folder_custom(k)
 			detail := p == "" ? "no main folder" : fmt.tprintf("%s · %s", custom ? "custom" : "default", fs_display(p))
-			add(&out, {group = "folders", label = fmt.tprintf("%s/", FOLDER_NAMES[k]), detail = detail, path = folder_row_path(k), button = "Change…", reset = custom, reveal = p != "" && os.is_dir(p)})
+			add(&out, {group = "folders", label = fmt.tprintf("%s/", enum_wire_name(k)), detail = detail, path = folder_row_path(k), button = "Change…", reset = custom, reveal = p != "" && os.is_dir(p)})
 		}
 		if prev := state.home_dir_prev; prev != "" && os.is_dir(prev) do add(&out, {group = "folders", label = "Old main folder", detail = fmt.tprintf("%s (nothing moved)", fs_display(prev)), path = FOLDER_PREV_ROW, button = "Reveal"})
 	}
@@ -824,7 +824,7 @@ settings_file_rows :: proc() -> []Settings_File_Row {
 	// config folder anywhere) once Claude Code has a config folder
 	if claude_used {
 		if len(accts) > 1 do for a in accts {
-			what := a.chosen ? "default" : a.default ? "your shell's" : CLAUDE_ACCOUNT_SOURCE_NAMES[a.source]
+			what := a.chosen ? "default" : a.default ? "your shell's" : enum_wire_name(a.source)
 			add(&out, {group = "claude-accounts", label = a.label, detail = fmt.tprintf("%s · %s", fs_display(a.dir), what), path = strings.concatenate({CLAUDE_ACCOUNT_ROW, a.dir}, context.temp_allocator), button = "Rename…", remove = !a.default, make_default = !a.chosen})
 		}
 		if len(accts) > 1 {
@@ -841,7 +841,7 @@ settings_file_rows :: proc() -> []Settings_File_Row {
 	if codex_installed() {
 		caccts := claude_accounts(harness = .Codex)
 		if len(caccts) > 1 do for a in caccts {
-			what := a.chosen ? "default" : a.default ? "your shell's" : CLAUDE_ACCOUNT_SOURCE_NAMES[a.source]
+			what := a.chosen ? "default" : a.default ? "your shell's" : enum_wire_name(a.source)
 			add(&out, {group = "codex-accounts", label = a.label, detail = fmt.tprintf("%s · %s", fs_display(a.dir), what), path = strings.concatenate({CODEX_ACCOUNT_ROW, a.dir}, context.temp_allocator), button = "Rename…", remove = !a.default, make_default = !a.chosen})
 		}
 		add(&out, {group = "codex-accounts", label = len(caccts) > 1 ? "Add account…" : "More accounts…", detail = "another Codex home (CODEX_HOME): sign in on Codex's screen in its first tab, or run CODEX_HOME=<home> codex login", path = CODEX_ACCOUNT_ADD_ROW, button = "Add…"})

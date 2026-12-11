@@ -285,7 +285,7 @@ harness_expand_template :: proc(
 	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
 	// one pass over the template: a value is never read again (a path holding "{pm}" stays itself)
 	vals := [?][2]string {
-		{"{bin}", bin != "" ? sh_word(bin) : HARNESS_BIN_NAMES[r.harness]},
+		{"{bin}", bin != "" ? sh_word(bin) : enum_wire_name(r.harness)},
 		{"{pi}", pi_bin != "" ? sh_word(pi_bin) : "pi"},
 		{"{pm}", pm != "" ? sh_word(pm) : names[layout]},
 		{"{prefix}", prefix != "" ? sh_word(prefix) : "PREFIX"}, // never "<prefix>": a redirect when pasted
@@ -410,7 +410,7 @@ harness_update_bare :: proc(r: Harness_Row, layout: Install_Layout, real: string
 	if r.harness == .Claude && layout == .Brew && strings.contains(real, "/Caskroom/claude-code@latest/") do tmpl, _ = strings.replace_all(tmpl, "claude-code", "claude-code@latest", context.temp_allocator)
 	names := [Install_Layout]string{.Unknown = "", .Managed = "", .Brew = "brew", .Npm = "npm", .Bun = "bun", .Pnpm = "pnpm", .Yarn = "yarn", .Nix = "", .Mise = ""}
 	out, _ := strings.replace_all(tmpl, "--prefix {prefix} ", "", context.temp_allocator)
-	out, _ = strings.replace_all(out, "{bin}", HARNESS_BIN_NAMES[r.harness], context.temp_allocator)
+	out, _ = strings.replace_all(out, "{bin}", enum_wire_name(r.harness), context.temp_allocator)
 	out, _ = strings.replace_all(out, "{pm}", names[layout], context.temp_allocator)
 	return out
 }
@@ -828,16 +828,6 @@ harness_item :: proc(id: string) -> ^Harness_Item {
 harness_item_installed :: proc(h: Harness) -> bool {
 	for it in harness_items do if HARNESS_MANIFEST[it.row].harness == h && HARNESS_MANIFEST[it.row].kind == .Harness do return it.state != .Missing
 	return false
-}
-
-HARNESS_STATE_NAMES := [Harness_Item_State]string {
-	.Missing       = "missing",
-	.Too_Old       = "too_old",
-	.Ok            = "ok",
-	.Built_In      = "built_in",
-	.Not_Loaded    = "not_loaded",
-	.Needs_Harness = "needs_harness",
-	.Unchecked     = "unchecked",
 }
 
 // What an item says about itself on the sheet and in Settings.

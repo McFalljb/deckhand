@@ -54,13 +54,6 @@ WEB_WATCH_MAX :: 48 // projects a browser lists sessions for at once (the first 
 WEB_WATCH_IN_MAX :: 1000 // ids in one web_watch (more is refused)
 WEB_WATCH_RESCAN :: 10 * time.Second
 
-ATTENTION_GROUP_NAMES := [Attention_Group]string {
-	.Needs_You = "needs_you",
-	.Finished  = "finished",
-	.Working   = "working",
-	.Idle      = "idle",
-}
-
 // web_view_tick's last look at the bars (web_bars_json's hash)
 @(private = "file")
 web_bars_seen: u64
@@ -369,7 +362,7 @@ web_view_build :: proc(out: ^[dynamic][2]string) {
 		for t, i in s.tabs {
 			v := tab_status_view(t)
 			pct := v.progress < 0 ? -1 : int(v.progress * 100 + 0.5)
-			fmt.sbprintf(&b, `%s"%d":["%s","%s",%d,`, i > 0 ? "," : "", t.id, ROW_STATUS_NAMES[v.dot], STATUS_MARK_NAMES[status_mark(v)], pct)
+			fmt.sbprintf(&b, `%s"%d":["%s","%s",%d,`, i > 0 ? "," : "", t.id, ROW_STATUS_NAMES[v.dot], enum_wire_name(status_mark(v)), pct)
 			json_quote(&b, v.dot == .Waiting ? v.msg : "") // what it waits for: OSC 7501's (the bridge's dot has none)
 			strings.write_byte(&b, ']')
 		}
@@ -476,7 +469,7 @@ web_view_new_choices :: proc(b: ^strings.Builder) {
 			n += 1
 			account := ""
 			if c, is := it.cmd.(New_Claude_Session); is do account = c.account
-			fmt.sbprintf(b, `{{"harness":"%s","label":`, HARNESS_KEYS[h])
+			fmt.sbprintf(b, `{{"harness":"%s","label":`, enum_wire_name(h))
 			json_quote(b, it.label)
 			strings.write_string(b, `,"account":`)
 			json_quote(b, account)
@@ -622,7 +615,7 @@ web_view_session_rows :: proc(out: ^[dynamic][2]string, section: Sort_Section, l
 		strings.write_string(&b, `{"label":`)
 		json_quote(&b, session_label(s, section == .Chats))
 		h := session_harness(s)
-		fmt.sbprintf(&b, `,"open":%d,"pin":%d,"hidden":%v,"dot":"%s","claude":%v,"codex":%v,"harness":"%s","modified":%d}}`, open_session_any(s.id), session_pinned(s.id), session_hidden(s.id), ROW_STATUS_NAMES[session_status(s.id)], s.claude, s.codex, HARNESS_KEYS[h], s.modified._nsec)
+		fmt.sbprintf(&b, `,"open":%d,"pin":%d,"hidden":%v,"dot":"%s","claude":%v,"codex":%v,"harness":"%s","modified":%d}}`, open_session_any(s.id), session_pinned(s.id), session_hidden(s.id), ROW_STATUS_NAMES[session_status(s.id)], s.claude, s.codex, enum_wire_name(h), s.modified._nsec)
 		put(out, strings.concatenate({prefix, s.id}, context.temp_allocator), &b)
 	}
 	o := strings.builder_make(context.temp_allocator)
@@ -655,7 +648,7 @@ web_view_attention :: proc(b: ^strings.Builder, rows: []Attention_Row) {
 		if i > 0 do strings.write_byte(b, ',')
 		tab: u64
 		if r.tier != NEED_NONE do if t := session_need_tab(r.session, r.tier); t != nil do tab = t.id
-		fmt.sbprintf(b, `{{"session":%d,"group":"%s","tab":%d}}`, r.session.id, ATTENTION_GROUP_NAMES[r.group], tab)
+		fmt.sbprintf(b, `{{"session":%d,"group":"%s","tab":%d}}`, r.session.id, enum_wire_name(r.group), tab)
 	}
 	strings.write_byte(b, ']')
 }

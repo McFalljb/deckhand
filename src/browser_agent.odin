@@ -687,7 +687,7 @@ agent_comments :: proc(caller: core.Caller, tab_id, session: u64) -> core.Result
 		if tab_id != 0 && cm.tab_id != tab_id do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
-		fmt.sbprintf(&b, `{{"comment_id":%d,"n":%d,"source":"%s","tab_id":%d,"what":`, cm.id, i + 1, core.COMMENT_SOURCE_NAMES[cm.source], cm.tab_id)
+		fmt.sbprintf(&b, `{{"comment_id":%d,"n":%d,"source":"%s","tab_id":%d,"what":`, cm.id, i + 1, core.enum_wire_name(cm.source), cm.tab_id)
 		core.json_quote(&b, cm.what)
 		strings.write_string(&b, `,"text":`)
 		core.json_quote(&b, cm.text)

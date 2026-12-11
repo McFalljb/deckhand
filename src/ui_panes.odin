@@ -297,7 +297,7 @@ pane_focus_action :: proc(d: core.Pane_Dir) -> (core.Command, bool) {
 	cs := core.cur()
 	if cs == nil || len(cs.panes) <= 1 do return nil, false
 	if core.pane_neighbour(cs, cs.focused_pane, d) == 0 do return nil, false
-	return core.Focus_Pane{direction = core.PANE_DIR_NAMES[d]}, true
+	return core.Focus_Pane{direction = core.enum_wire_name(d)}, true
 }
 
 // ⌃⇧⌘arrows: the focused tab moves to the neighbouring pane, or into a new pane that way when

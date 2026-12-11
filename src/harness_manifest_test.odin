@@ -683,7 +683,7 @@ harness_pi_packages_project_and_sources :: proc(t: ^testing.T) {
 	f.packages["pi-subagents"] = {listed = true, other = true}
 	it = item_of(core.harness_checklist(f), "pi-subagents")
 	testing.expectf(t, it.state == .Unchecked && it.action == .None && strings.contains(it.note, "can't check its version"), "git/local: unchecked (%v %q)", it.state, it.note)
-	testing.expect_value(t, core.HARNESS_STATE_NAMES[.Unchecked], "unchecked")
+	testing.expect_value(t, core.enum_wire_name(core.Harness_Item_State.Unchecked), "unchecked")
 }
 
 // Placeholders fill in one pass: a path holding "{pm}" stays one quoted word; a prefix Deckhand

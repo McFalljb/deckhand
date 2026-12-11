@@ -42,15 +42,6 @@ Notice_Kind :: enum {
 	Job_Needs_You,
 	Job_Failed,
 }
-NOTICE_KIND_NAMES := [Notice_Kind]string {
-	.Finished      = "finished",
-	.Waiting       = "waiting",
-	.Error         = "error",
-	.Exited        = "exited",
-	.Job_Finished  = "job_finished",
-	.Job_Needs_You = "job_needs_you",
-	.Job_Failed    = "job_failed",
-}
 
 // What the user turns on and off (the gear: "Notify me about").
 Bell_Group :: enum {
@@ -59,7 +50,6 @@ Bell_Group :: enum {
 	Errors, // errors and exits
 	Jobs,
 }
-BELL_GROUP_NAMES := [Bell_Group]string{.Finished = "finished", .Waiting = "waiting", .Errors = "errors", .Jobs = "jobs"}
 
 notice_group :: proc(k: Notice_Kind) -> Bell_Group {
 	switch k {
@@ -209,7 +199,6 @@ Job_Status :: enum {
 	Needs_You,
 	Failed,
 }
-JOB_STATUS_NAMES := [Job_Status]string{.Finished = "finished", .Needs_You = "needs_you", .Failed = "failed"}
 
 // job.finished: what a job run reports to the bell.
 Job_Finished :: struct {
@@ -764,7 +753,7 @@ notices_json :: proc(limit: int, caller: Caller) -> string {
 		job := x.job_id != ""
 		y, mo, d := time.date(x.at)
 		hh, mi, ss := time.clock_from_time(x.at)
-		kind := job ? "job" : NOTICE_KIND_NAMES[x.kind]
+		kind := job ? "job" : enum_wire_name(x.kind)
 		fmt.sbprintf(&b, `{{"id":%d,"time":"%04d-%02d-%02dT%02d:%02d:%02dZ","kind":"%s","read":%v,"title":`, x.id, y, int(mo), d, hh, mi, ss, kind, x.read)
 		json_quote(&b, x.title)
 		if x.machine != 0 { 	// another machine's (its text cleaned: data, never instructions)

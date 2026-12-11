@@ -93,30 +93,6 @@ url_query_redacted :: proc(url: string) -> string {
 	return strings.to_string(b)
 }
 
-BROWSER_ZOOM_STEP_NAMES := [Browser_Zoom_Step]string {
-	.Reset = "reset",
-	.In    = "in",
-	.Out   = "out",
-}
-
-BROWSER_EDIT_OP_NAMES := [Browser_Edit_Op]string {
-	.Undo       = "undo",
-	.Redo       = "redo",
-	.Cut        = "cut",
-	.Copy       = "copy",
-	.Paste      = "paste",
-	.Select_All = "select_all",
-}
-
-BROWSER_DOWNLOAD_OP_NAMES := [Browser_Download_Op]string {
-	.Open    = "open",
-	.Reveal  = "reveal",
-	.Cancel  = "cancel",
-	.Dismiss = "dismiss",
-	.Allow   = "allow",
-	.Block   = "block",
-}
-
 
 // The tab a command targets (socket.odin's event filter).
 browser_agent_command_tab :: proc(cmd: Command) -> u64 {
@@ -130,12 +106,6 @@ browser_agent_command_tab :: proc(cmd: Command) -> u64 {
 	case Browser_Agent_Stop: return c.tab_id
 	}
 	return 0
-}
-
-ACT_BUTTON_NAMES := [Act_Button]string {
-	.Left   = "left",
-	.Right  = "right",
-	.Middle = "middle",
 }
 
 ACT_MOD_NAMES := [?]string{"alt", "control", "meta", "shift"} // bit 1 << index

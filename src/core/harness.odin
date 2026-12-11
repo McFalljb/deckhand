@@ -28,15 +28,6 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
-// Saved names (workspace.json settings.last_harness).
-HARNESS_KEYS := [Harness]string {
-	.Pi      = "pi",
-	.Claude  = "claude",
-	.Codex   = "codex",
-	.Agy     = "agy",
-	.Copilot = "copilot",
-}
-
 // The install commands are the coding agents checklist's (harness_manifest.odin, codex.odin).
 // What the user sees when no harness is installed: how to install one.
 NO_HARNESS :: "No coding agent is installed: install pi (`" + PI_INSTALL_COMMAND + "`), Claude Code (`" + CLAUDE_INSTALL_COMMAND + "`, or `brew install --cask claude-code`) or Codex (`" + CODEX_INSTALL_COMMAND + "`), then use the gear's Refresh shell environment or restart Deckhand"
@@ -102,7 +93,7 @@ harness_folders :: proc(h: Harness, home, agent_dir: string) -> []string {
 // The harness binary on `path` (absolute entries only), else in its folders, else in a Node version
 // manager's (managers: node_manager_dirs, harness_node.odin). "" = none of them. Temp.
 harness_find :: proc(h: Harness, path, home, agent_dir: string, managers: []string = nil) -> string {
-	name := HARNESS_BIN_NAMES[h]
+	name := enum_wire_name(h)
 	for dir in strings.split(path, ":", context.temp_allocator) do if exe_in(dir, name) do return strings.concatenate({strings.trim_right(dir, "/"), "/", name}, context.temp_allocator)
 	for dir in harness_folders(h, home, agent_dir) do if exe_in(dir, name) do return strings.concatenate({dir, "/", name}, context.temp_allocator)
 	for dir in managers do if exe_in(dir, name) do return strings.concatenate({dir, "/", name}, context.temp_allocator)
@@ -223,7 +214,7 @@ harness_lookup_start :: proc(h: Harness) {
 	gen := sync.atomic_load(&lookups[h].gen)
 	thread.create_and_start_with_poly_data2(h, gen, proc(h: Harness, gen: i32) {
 		defer free_all(context.temp_allocator)
-		name := HARNESS_BIN_NAMES[h]
+		name := enum_wire_name(h)
 		out, code, ran := run_bounded_exit("", shell_script_argv(login_shell(), strings.concatenate({"command -v ", name}, context.temp_allocator), "sh")[:], harness_lookup_timeout)
 		// only a clean answer says no: command -v's exit 1, or exit 0 naming a path that is not a
 		// runnable binary. Exit 0 names the last line that is an absolute path (rc and logout noise

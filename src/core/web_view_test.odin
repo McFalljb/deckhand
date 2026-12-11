@@ -386,7 +386,7 @@ web_view_status_table :: proc(t: ^testing.T) {
 		if !has do continue
 		a := row.(json.Array)
 		testing.expectf(t, a[0].(json.String) == ROW_STATUS_NAMES[c.dot], "%s: webst dot %v", c.row, a[0])
-		testing.expectf(t, a[1].(json.String) == STATUS_MARK_NAMES[c.mark], "%s: webst mark %v", c.row, a[1])
+		testing.expectf(t, a[1].(json.String) == enum_wire_name(c.mark), "%s: webst mark %v", c.row, a[1])
 		testing.expectf(t, int(a[2].(json.Float)) == c.progress, "%s: webst progress %v", c.row, a[2])
 		// [3]: what it waits for, only while waiting and only OSC 7501's (the window's ui_sidebar.odin)
 		want_msg := c.row == "shell blocked, a message" ? "Run rm?" : ""

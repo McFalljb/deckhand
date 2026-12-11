@@ -77,14 +77,6 @@ HARNESS_GUARD_PATHS := [Harness][2]string {
 	.Copilot = {`$HOME/.local/bin/copilot`, `/opt/homebrew/bin/copilot`},
 }
 
-HARNESS_BIN_NAMES := [Harness]string {
-	.Pi      = "pi",
-	.Claude  = "claude",
-	.Codex   = "codex",
-	.Agy     = "agy",
-	.Copilot = "copilot",
-}
-
 // After the click, Enter is not the terminal's for this long: the habitual Enter (Next) must not
 // answer a y/N the command asks at once.
 HARNESS_ENTER_GRACE :: time.Second
@@ -132,7 +124,7 @@ harness_run_script :: proc(r: Harness_Row, action: Harness_Action, plan: Harness
 	}
 	if r.kind == .Harness && action == .Install {
 		// never a second copy: one found by the login shell or in its installer's folder stops here
-		name := HARNESS_BIN_NAMES[r.harness]
+		name := enum_wire_name(r.harness)
 		strings.write_string(&b, `_pa=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}; case "$_pa" in "~") _pa=$HOME;; "~/"*) _pa=$HOME/${_pa#"~/"};; esac; `)
 		fmt.sbprintf(&b, "_have=$(command -v %s 2>/dev/null); ", name)
 		for p in HARNESS_GUARD_PATHS[r.harness] do fmt.sbprintf(&b, "[ -z \"$_have\" ] && [ -f \"%s\" ] && [ -x \"%s\" ] && _have=\"%s\"; ", p, p, p)
@@ -152,7 +144,7 @@ harness_run_script :: proc(r: Harness_Row, action: Harness_Action, plan: Harness
 		strings.write_string(&b, "; [ \"$_r\" = \"$_d\" ] || ")
 		refuse(&b, "'Deckhand: the copy it detected is not the one there now:'", "\"  detected: $_t -> $_d\"", "\"  now:      $_t -> $_r\"")
 		strings.write_string(&b, "; ")
-		name := (r.kind == .Third_Party) ? "pi" : HARNESS_BIN_NAMES[r.harness]
+		name := (r.kind == .Third_Party) ? "pi" : enum_wire_name(r.harness)
 		fmt.sbprintf(&b, "_c=$(command -v %s 2>/dev/null); [ -z \"$_c\" ] || [ \"$_c\" = \"$_t\" ] || printf '%%s\\n' \"Note: your shell's %s is $_c; Deckhand updates the copy it detected, $_t.\" ''; ", name, name)
 	}
 	if plan.pm != "" {

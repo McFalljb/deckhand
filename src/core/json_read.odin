@@ -561,7 +561,7 @@ get_action_items :: proc(r: ^Rd, k: string) -> []Action_Item_In {
 		it.title = strings.clone(string(title), r.a)
 		if ctx_s, has := o["context"].(json.String); has do it.body = strings.clone(string(ctx_s), r.a)
 		if mode_s, has := o["mode"].(json.String); has {
-			for name, m in ACTION_ITEM_MODE_NAMES do if name == string(mode_s) do it.mode = m
+			for name, m in enum_wire_name([Action_Item_Mode]string)^ do if name == string(mode_s) do it.mode = m
 		}
 		if opt_v, has := o["options"]; has {
 			oa, ois := opt_v.(json.Array)
@@ -590,7 +590,7 @@ get_action_items :: proc(r: ^Rd, k: string) -> []Action_Item_In {
 		if aft, has := o["allow_free_text"].(json.Boolean); has do it.allow_free_text = bool(aft)
 		if dp, has := o["default_plan"].(json.String); has do it.default_plan = strings.clone(string(dp), r.a)
 		if st_s, has := o["status"].(json.String); has {
-			for name, st in ACTION_ITEM_STATUS_NAMES do if name == string(st_s) do it.status = st
+			for name, st in enum_wire_name([Action_Item_Status]string)^ do if name == string(st_s) do it.status = st
 		}
 		if sel_v, has := o["answer_selected"]; has {
 			sa, sis := sel_v.(json.Array)
@@ -644,7 +644,7 @@ get_harness_status_rules :: proc(r: ^Rd, k: string) -> []Harness_Status_Rule {
 		mark := Status_Mark.None
 		found := false
 		for m in Status_Mark {
-			if STATUS_MARK_NAMES[m] == string(ts) {
+			if enum_wire_name(m) == string(ts) {
 				mark = m
 				found = true
 				break
@@ -679,7 +679,7 @@ get_job_finished :: proc(r: ^Rd, k: string) -> Job_Finished {
 		run_dir = get_str(&jr, "run_dir", optional = true),
 	}
 	if st, has := o["status"].(json.String); has {
-		for name, s in JOB_STATUS_NAMES do if name == st do out.status = s
+		for name, s in enum_wire_name([Job_Status]string)^ do if name == st do out.status = s
 	}
 	if jr.err != "" && r.err == "" do r.err = jr.err
 	return out
@@ -833,7 +833,7 @@ bell_choices :: proc(r: ^Rd, k: string, names: [$E]string) -> (out: [Bell_Group]
 		return
 	}
 	for key, x in o {
-		g, gok := enum_by_name(key, BELL_GROUP_NAMES)
+		g, gok := enum_by_name(key, enum_wire_name([Bell_Group]string)^)
 		s, sok := x.(json.String)
 		e, eok := enum_by_name(string(s), names)
 		if string(s) == "default" do e, eok = {}, true
@@ -853,11 +853,11 @@ enum_by_name :: proc(s: string, names: [$E]string) -> (E, bool) {
 	return {}, false
 }
 
-// set_harness_flags's harness: one of HARNESS_KEYS (required).
+// set_harness_flags's harness: a Harness's wire name (required).
 harness_key :: proc(r: ^Rd) -> Harness {
 	s := get_str(r, "harness")
 	defer delete(s, r.a)
-	for k, h in HARNESS_KEYS do if k == s do return h
+	for k, h in enum_wire_name([Harness]string)^ do if k == s do return h
 	if r.err == "" do r.err = "harness must be pi, claude, codex, agy or copilot"
 	return .Pi
 }
@@ -1386,13 +1386,13 @@ state_from_json :: proc(text: string, allocator := context.allocator) -> (s: Sta
 		for v in get_strings(&sr, "hidden_sessions") do append(&sb.hidden_sessions, v)
 		if so, sok := sbv["sort"].(json.Object); sok {
 			r2 := Rd{obj = so, a = allocator}
-			for sec in Sort_Section do if _, has := so[SORT_SECTION_NAMES[sec]]; has do sb.sort[sec] = get_enum(&r2, SORT_SECTION_NAMES[sec], SORT_BY_NAMES)
+			for sec in Sort_Section do if _, has := so[enum_wire_name(sec)]; has do sb.sort[sec] = get_enum(&r2, enum_wire_name(sec), enum_wire_name([Sort_By]string)^)
 			if r2.err != "" do return s, r2.err
 		}
 		if fo, fok := sbv["folded"].(json.Object); fok {
-			for f in Sidebar_Fold do if b, has := fo[FOLD_NAMES[f]].(json.Boolean); has do sb.folded[f] = bool(b)
+			for f in Sidebar_Fold do if b, has := fo[enum_wire_name(f)].(json.Boolean); has do sb.folded[f] = bool(b)
 		}
-		if _, has := sbv["view"]; has do sb.view = get_enum(&sr, "view", SIDEBAR_VIEW_NAMES)
+		if _, has := sbv["view"]; has do sb.view = get_enum(&sr, "view", enum_wire_name([Sidebar_View]string)^)
 		sb.show_hidden = opt_bool(&sr, "show_hidden").? or_else false
 		for v in get_strings(&sr, "expanded") do append(&sb.expanded, v)
 		if fl, flok := sbv["filter"].(json.Object); flok {
@@ -1441,19 +1441,19 @@ state_from_json :: proc(text: string, allocator := context.allocator) -> (s: Sta
 				tab.kind = Claude_Tab{session_id = get_str(&t, "claude_session_id", optional = true), harness = harness_claude_tab(&t)}
 			case "app":
 				at := App_Tab{argv = get_strings(&t, "argv"), cwd = get_str(&t, "app_cwd", optional = true), exit_code = -1}
-				if s, has := t.obj["app_status"].(json.String); has do for name, k in APP_STATUS_NAMES do if name == s do at.app_status = k
+				if s, has := t.obj["app_status"].(json.String); has do for name, k in enum_wire_name([App_Status]string)^ do if name == s do at.app_status = k
 				if _, has := t.obj["exit_code"]; has do at.exit_code = int(get_u64(&t, "exit_code"))
 				tab.kind = at
 			case "atlas_view":
 				av: Atlas_View_Tab
-				if v, has := t.obj["view"].(json.String); has do for name, k in ATLAS_VIEW_NAMES do if name == v do av.view = k
+				if v, has := t.obj["view"].(json.String); has do for name, k in enum_wire_name([Atlas_View]string)^ do if name == v do av.view = k
 				tab.kind = av
 			case:         return s, "unknown tab kind"
 			}
 			if p, has := t.obj["pinned"].(json.Boolean); has do tab.pinned = bool(p)
 			status, _ := t.obj["status"].(json.String)
-			for name, st in TAB_STATUS_NAMES do if name == status do tab.status = st
-			if _, has := t.obj["agent"]; has do tab.agent = get_enum(&t, "agent", AGENT_NAMES)
+			for name, st in enum_wire_name([Tab_Status]string)^ do if name == status do tab.status = st
+			if _, has := t.obj["agent"]; has do tab.agent = get_enum(&t, "agent", enum_wire_name([Agent_State]string)^)
 			if w, has := t.obj["waiting"].(json.Boolean); has do tab.waiting = bool(w)
 			if q, has := t.obj["question"].(json.Boolean); has do tab.question = bool(q)
 			for b in get_strings(&t, "blockers") do append(&tab.blockers, b)
@@ -1494,7 +1494,7 @@ state_from_json :: proc(text: string, allocator := context.allocator) -> (s: Sta
 		ck, _ := po["caller"].(json.String)
 		for k in Caller_Kind do if caller_kind_name(k) == ck do pc.caller.kind = k
 		cerr: string
-		pc.class = get_enum(&p, "class", CLASS_NAMES)
+		pc.class = get_enum(&p, "class", enum_wire_name([Command_Class]string)^)
 		pc.command, cerr = command_from_value(po["command"], allocator)
 		if cerr != "" do return s, cerr
 		if p.err != "" do return s, p.err
@@ -1503,31 +1503,31 @@ state_from_json :: proc(text: string, allocator := context.allocator) -> (s: Sta
 	if st, sok := obj["settings"].(json.Object); sok {
 		if cf, cok := st["confirm"].(json.Object); cok {
 			for k in Caller_Kind {
-				ko, kok := cf[CALLER_NAMES[k]].(json.Object)
+				ko, kok := cf[enum_wire_name(k)].(json.Object)
 				if !kok do continue
 				kr := Rd{obj = ko, a = allocator}
-				for cl in Command_Class do if _, has := ko[CLASS_NAMES[cl]]; has do s.settings.confirm[k][cl] = get_enum(&kr, CLASS_NAMES[cl], MODE_NAMES)
+				for cl in Command_Class do if _, has := ko[enum_wire_name(cl)]; has do s.settings.confirm[k][cl] = get_enum(&kr, enum_wire_name(cl), enum_wire_name([Confirm_Mode]string)^)
 				if kr.err != "" do return s, kr.err
 			}
 		}
 		if cc, cok := st["confirm_close"].(json.Object); cok {
 			cr := Rd{obj = cc, a = allocator}
-			for k in Tab_Kind_Id do if _, has := cc[TAB_KIND_NAMES[k]]; has do s.settings.confirm_close[k] = get_enum(&cr, TAB_KIND_NAMES[k], CLOSE_NAMES)
+			for k in Tab_Kind_Id do if _, has := cc[enum_wire_name(k)]; has do s.settings.confirm_close[k] = get_enum(&cr, enum_wire_name(k), enum_wire_name([Close_Confirm]string)^)
 			if cr.err != "" do return s, cr.err
 		}
 		sr := Rd{obj = st, a = allocator}
-		if _, has := st["theme"]; has do s.settings.theme = get_enum(&sr, "theme", THEME_NAMES)
+		if _, has := st["theme"]; has do s.settings.theme = get_enum(&sr, "theme", enum_wire_name([Theme_Id]string)^)
 		s.settings.reduce_motion = opt_bool(&sr, "reduce_motion").? or_else false
 		s.settings.dim_panes_off = !(opt_bool(&sr, "dim_panes").? or_else true)
 		s.settings.term_text_pt = opt_index(&sr, "terminal_text_size").? or_else 0
-		if _, has := st["appearance"]; has do s.settings.appearance = get_enum(&sr, "appearance", APPEARANCE_NAMES)
+		if _, has := st["appearance"]; has do s.settings.appearance = get_enum(&sr, "appearance", enum_wire_name([Appearance]string)^)
 		if s.settings.appearance == .System do s.system_light = opt_bool(&sr, "light").? or_else false
-		if _, has := st["text_size"]; has do s.settings.text_size = get_enum(&sr, "text_size", TEXT_SIZE_NAMES)
+		if _, has := st["text_size"]; has do s.settings.text_size = get_enum(&sr, "text_size", enum_wire_name([Text_Size]string)^)
 		s.settings.home_dir = get_str(&sr, "home_dir", optional = true)
 		s.settings.setup_seen = opt_bool(&sr, "setup_seen").? or_else false
 		if fo, fok := st["folders"].(json.Object); fok {
 			for f in Folder_Kind {
-				fe, eok := fo[FOLDER_NAMES[f]].(json.Object)
+				fe, eok := fo[enum_wire_name(f)].(json.Object)
 				if !eok do continue
 				er := Rd{obj = fe, a = allocator}
 				if opt_bool(&er, "custom").? or_else false do s.settings.folders[f] = get_str(&er, "path", optional = true)
@@ -1551,7 +1551,7 @@ state_from_json :: proc(text: string, allocator := context.allocator) -> (s: Sta
 		s.settings.keep_sessions = opt_bool(&sr, "keep_sessions").? or_else false
 		if bo, bok := st["bell"].(json.Object); bok {
 			br := Rd{obj = bo, a = allocator}
-			for g in Bell_Group do if !(opt_bool(&br, BELL_GROUP_NAMES[g]).? or_else true) do s.settings.bell_off += {g}
+			for g in Bell_Group do if !(opt_bool(&br, enum_wire_name(g)).? or_else true) do s.settings.bell_off += {g}
 			// what applies per group, kept as Default where it is the default (notify.odin)
 			mac, sound := bell_choices(&br, "macos", OS_WHEN_NAMES), bell_choices(&br, "sound", BELL_SOUND_NAMES)
 			for g in Bell_Group {

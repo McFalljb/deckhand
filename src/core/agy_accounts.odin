@@ -73,12 +73,6 @@ Agy_Source :: enum u8 {
 	Found, // found by stat (agy_accounts_refresh)
 	Added, // the user's folder (Add account…)
 }
-AGY_SOURCE_NAMES := [Agy_Source]string {
-	.Default = "default",
-	.Profile = "profile",
-	.Found   = "found",
-	.Added   = "added",
-}
 
 // How an account signs in, as far as a stat tells.
 Agy_Sign_In :: enum u8 {
@@ -87,13 +81,6 @@ Agy_Sign_In :: enum u8 {
 	Keychain, // the keyring account: cannot be checked without reading the keyring
 	Key, // an API key in pi's credential store (the extension's; not checked here)
 	Adc, // Application Default Credentials (gcloud's)
-}
-AGY_SIGN_IN_NAMES := [Agy_Sign_In]string {
-	.No       = "no",
-	.Yes      = "yes",
-	.Keychain = "keychain",
-	.Key      = "key",
-	.Adc      = "adc",
 }
 
 AGY_METHODS := [4]string{"oauth-personal", "oauth-business", "gemini-api-key", "agent-platform"}
@@ -1264,7 +1251,7 @@ agy_accounts_json :: proc(b: ^strings.Builder) {
 		json_quote(b, a.dir)
 		strings.write_string(b, `,"method":`)
 		json_quote(b, a.method)
-		fmt.sbprintf(b, `,"source":"%s","signed_in":"%s"`, AGY_SOURCE_NAMES[a.source], AGY_SIGN_IN_NAMES[a.sign_in])
+		fmt.sbprintf(b, `,"source":"%s","signed_in":"%s"`, enum_wire_name(a.source), enum_wire_name(a.sign_in))
 		if a.keyring do strings.write_string(b, `,"keyring":true`)
 		if a.chosen do strings.write_string(b, `,"chosen":true`)
 		if a.models >= 0 do fmt.sbprintf(b, `,"models":%d`, a.models)

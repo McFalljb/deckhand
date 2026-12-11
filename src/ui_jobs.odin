@@ -434,7 +434,7 @@ machine_job_groups :: proc(no: u64) -> []Machine_Job_Group {
 // Its fold key (not saved; temp).
 @(private = "file")
 machine_group_key :: proc(no: u64, kind: core.Job_Owner_Kind, label: string) -> string {
-	return fmt.tprintf("machine:%d:%s:%s", no, core.JOB_OWNER_NAMES[kind], label)
+	return fmt.tprintf("machine:%d:%s:%s", no, core.enum_wire_name(kind), label)
 }
 
 // Another machine's owner row, drawn as this Mac's (job_group_row): its chevron, icon, name, a dot

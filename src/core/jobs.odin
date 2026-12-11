@@ -324,7 +324,7 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if c.job == "" {
 			if state.settings.jobs_paused do return {ok = true}, false
 			state.settings.jobs_paused = true
-			sched_log("paused all jobs (%s)", CALLER_NAMES[caller.kind])
+			sched_log("paused all jobs (%s)", enum_wire_name(caller.kind))
 			sched.dirty = true
 			return {ok = true}, true
 		}
@@ -2189,7 +2189,7 @@ write_job_rows :: proc(b: ^strings.Builder, rows: []Job_Row, only_unread: bool) 
 		s(b, "folder", r.folder)
 		// the owner (jobs_owner.odin): project, atlas, chats or other
 		o := job_owner_of(r, projects)
-		s(b, "owner", JOB_OWNER_NAMES[o.kind])
+		s(b, "owner", enum_wire_name(o.kind))
 		s(b, "owner_name", job_owner_label(o))
 		s(b, "owner_path", o.path)
 		if o.unmatched != "" do s(b, "owner_unmatched", o.unmatched)

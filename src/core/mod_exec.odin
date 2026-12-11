@@ -98,13 +98,6 @@ Mod_Exec_Phase :: enum u8 {
 	Done,
 }
 
-@(private = "file")
-MOD_EXEC_PHASE_NAMES := [Mod_Exec_Phase]string {
-	.Queued  = "queued",
-	.Running = "running",
-	.Done    = "done",
-}
-
 // What a run came to (mod_exec_run): strings in the allocator it was given.
 Mod_Exec_Outcome :: struct {
 	stdout, stderr: string,
@@ -194,14 +187,14 @@ apply_mod_exec :: proc(c: Mod_Exec, caller: Caller) -> (Result, bool) {
 	if mod_exec_jobs.allocator.procedure == nil do mod_exec_jobs = make([dynamic]^Mod_Exec_Job, 0, 8, h)
 	append(&mod_exec_jobs, j)
 	mod_exec_start_queued()
-	return {ok = true, data = fmt.tprintf(`{{"exec_id":%d,"state":"%s"}}`, j.id, MOD_EXEC_PHASE_NAMES[j.phase])}, false
+	return {ok = true, data = fmt.tprintf(`{{"exec_id":%d,"state":"%s"}}`, j.id, enum_wire_name(j.phase))}, false
 }
 
 apply_mod_exec_status :: proc(c: Mod_Exec_Status, caller: Caller) -> (Result, bool) {
 	j := mod_exec_find(c.exec_id, caller)
 	if j == nil do return fail("no exec with that id for this mod"), false
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"exec_id":%d,"state":"%s"`, j.id, MOD_EXEC_PHASE_NAMES[j.phase])
+	fmt.sbprintf(&b, `{{"exec_id":%d,"state":"%s"`, j.id, enum_wire_name(j.phase))
 	if j.phase == .Done {
 		strings.write_byte(&b, ',')
 		mod_exec_write_result(&b, j.out.code, j.out, j.duration_ms, true)
@@ -214,7 +207,7 @@ apply_mod_exec_cancel :: proc(c: Mod_Exec_Cancel, caller: Caller) -> (Result, bo
 	j := mod_exec_find(c.exec_id, caller)
 	if j == nil do return fail("no exec with that id for this mod"), false
 	mod_exec_cancel_job(j)
-	return {ok = true, data = fmt.tprintf(`{{"exec_id":%d,"state":"%s"}}`, j.id, MOD_EXEC_PHASE_NAMES[j.phase])}, false
+	return {ok = true, data = fmt.tprintf(`{{"exec_id":%d,"state":"%s"}}`, j.id, enum_wire_name(j.phase))}, false
 }
 
 // ---- the main thread's bookkeeping ----

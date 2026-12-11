@@ -1565,7 +1565,6 @@ changes_json :: proc(r: ^Changes_Repo) -> string {
 	fmt.sbprintf(&b, `,"ahead":%d`, r.ahead)
 	if r.truncated do strings.write_string(&b, `,"truncated":true`)
 	if r.err != "" do str(&b, "error", r.err)
-	staged_names := [Change_Staged]string{.None = "none", .Partly = "partly", .All = "all"}
 	strings.write_string(&b, `,"files":[`)
 	for f, i in r.files {
 		if i > 0 do strings.write_byte(&b, ',')
@@ -1574,7 +1573,7 @@ changes_json :: proc(r: ^Changes_Repo) -> string {
 		if f.old_path != "" do str(&b, "old_path", f.old_path)
 		str(&b, "status", f.status == '?' ? "untracked" : string([]u8{f.status}))
 		str(&b, "scope", f.scope == .Committed ? "committed" : "uncommitted")
-		if f.scope == .Uncommitted do str(&b, "staged", staged_names[f.staged])
+		if f.scope == .Uncommitted do str(&b, "staged", enum_wire_name(f.staged))
 		if f.added >= 0 do fmt.sbprintf(&b, `,"added":%d,"removed":%d`, f.added, f.removed)
 		if f.binary do strings.write_string(&b, `,"binary":true`)
 		if f.credential do strings.write_string(&b, `,"credential":true`)

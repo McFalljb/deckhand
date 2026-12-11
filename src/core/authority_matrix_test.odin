@@ -178,7 +178,8 @@ am_row :: proc(t: ^testing.T, b: ^strings.Builder, row: string, cmd: Command, co
 // What no golden update may loosen: nobody's caller and an app's program send nothing; another
 // machine never sends this Mac's user's commands; agents, scripts, tabs, apps, pages and mods never
 // send the user's or Deckhand's own (the tab host its reports, TAB_HOST_COMMANDS, and those only);
-// every machine_* command is this Mac's user's.
+// every machine_* command is this Mac's user's, and so is copy_control_token; a browser or another
+// machine never sends a pi tab's reports (pi.session, pi.status).
 @(private = "file")
 am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who, cells: map[string]string) {
 	refused :: proc(t: ^testing.T, row: string, cells: map[string]string, why: string, cols: ..string) {
@@ -195,6 +196,8 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	for id in TAB_HOST_COMMANDS do if id == reflect.union_variant_typeid(cmd) do listed = true
 	testing.expectf(t, (cells["host"] == "Y") == listed, "%s: the tab host sends TAB_HOST_COMMANDS and nothing else (host %s)", row, cells["host"])
 	if strings.has_prefix(command_type(cmd), "machine_") do testing.expectf(t, who == .User_Here, "%s: a machine_* command is this Mac's user's (who %v)", row, who)
+	if row == "copy_control_token" do testing.expectf(t, who == .User_Here, "%s: a control token is this Mac's user's (who %v)", row, who)
+	if who == .Report do refused(t, row, cells, "a pi tab's report", "hub", "lhub", "web")
 }
 
 @(test)

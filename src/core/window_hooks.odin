@@ -189,8 +189,10 @@ ask :: proc(r: Window_Request) {_, _ = window_link_request(r, false)}
 replica_request: proc(r: Window_Request) -> Window_Reply
 
 window_clipboard_set :: proc(text: string) {ask({op = .Clipboard_Set, text = text})}
-// A secret onto the clipboard; ok false: put there plainly (or no window), nothing to clear.
+// A secret onto the clipboard; ok false: put there plainly (or no window), nothing to clear. Never
+// to a hub (another machine's core): the secret would leave this Mac.
 window_clipboard_secret :: proc(text: string) -> (count: int, ok: bool) {
+	if window_link_hub() do return
 	r, answered := window_link_request({op = .Clipboard_Secret, text = text}, true)
 	return r.count, answered && r.ok
 }

@@ -1090,9 +1090,9 @@ caller_from_web :: proc(c: Caller) -> bool {return c.web || (c.kind == .UI && wi
 // The User_Here commands a browser may still send: view state, not authority (the Deck, the
 // Sessions column's view, a machine's Take back).
 WEB_USER_HERE_OK := [?]string{"show_no_session", "set_sidebar_view", "machine_connect"}
-// The user's commands a browser may not send (they hand out or widen authority).
+// The user's commands a browser may not send (they hand out or widen authority; copy_control_token
+// is User_Here, refused already).
 WEB_REFUSED := [?]string{
-	"copy_control_token",
 	"instructions_set",
 	"instructions_adopt",
 	"skill_set_scope",
@@ -1261,6 +1261,13 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false // a browser: no User_Here but view state (web.odin)
+	// a pi tab's reports are its bridge's (and Deckhand's, a script's): never a browser's or another
+	// machine's, which could fire its bell or let a pending paste or handoff go early. A hub's by the
+	// link alone only for the ui caller: this Mac's bridges report on while a hub is attached
+	#partial switch _ in cmd {
+	case Pi_Session_Update, Pi_Status_Update:
+		if caller.hub || caller_from_web(caller) || (caller.kind == .UI && caller_from_hub(caller)) do return false
+	}
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
 	// a Claude tab sends those (scripts too, for tests)
 	if spec.who == .Claude do return caller.kind != .Panel || (caller.claude && caller.tab_id == claude_command_tab(cmd))

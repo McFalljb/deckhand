@@ -290,8 +290,9 @@ Each cell goes through `run_command` with `authority_probing` on (test builds on
 State as it was; any answer but the gate's fails the test. What no golden update may loosen is
 checked in the test itself, while one is written too: nobody's caller and an app's program send
 nothing, another machine never sends this Mac's user's commands, no agent, script, tab, page or mod
-sends the user's or Deckhand's own, the tab host sends `TAB_HOST_COMMANDS` and nothing else, and
-every `machine_*` command is this Mac's user's. A test of who may send a command
+sends the user's or Deckhand's own, the tab host sends `TAB_HOST_COMMANDS` and nothing else,
+every `machine_*` command and `copy_control_token` are this Mac's user's, and no hub or browser
+sends a pi tab's reports (`pi.session`, `pi.status`). A test of who may send a command
 reads its cell here instead of asserting it; refusals made inside a command (its own tab, its
 session, a job run's) stay in that command's tests. `DECKHAND_GOLDEN_UPDATE=1` writes the golden.
 

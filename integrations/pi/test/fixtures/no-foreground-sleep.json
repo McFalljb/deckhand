@@ -22,7 +22,17 @@
     "sleep 30 >/dev/null 2>&1",
     "(sleep 60; tail x)",
     "(sleep 60 &); sleep 40",
-    "echo start\nsleep 30\ntail x"
+    "echo start\nsleep 30\ntail x",
+    "sleep 60 & wait",
+    "sleep 60 & echo started; wait",
+    "timeout 30 sleep 20",
+    "timeout -s KILL 0 sleep 30",
+    "if true; then sleep 30; fi",
+    "case x in a) sleep 30;; esac",
+    "case x in (a) sleep 30;; esac",
+    "sleep 60 |& cat",
+    "sleep 20 && cmd",
+    "while sleep 30; do echo x; done"
   ],
   "no_match": [
     "",
@@ -44,6 +54,15 @@
     "sleep 60 & echo started",
     "rg sleep src/",
     "sleepy 60",
-    "sleep --help"
+    "sleep --help",
+    "sleep 20 && cmd &",
+    "sleep 60 &>/dev/null &",
+    "(sleep 60) &>/dev/null &",
+    "sleep 60 | cat &",
+    "sleep 60 2>&1 | tee x &",
+    "if true; then sleep 30; fi &",
+    "case x in a) sleep 30;; esac &",
+    "while sleep 30; do echo x; done &",
+    "timeout 5 sleep 60"
   ]
 }

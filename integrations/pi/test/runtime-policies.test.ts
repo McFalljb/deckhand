@@ -275,7 +275,7 @@ describe("runtime-policies state machine", () => {
 
 describe("command_guard policies in pi", () => {
 	const SLEEP_NUDGE = "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check.";
-	const sleepPolicy = (shadow: boolean, id = "builtin-no-foreground-sleep") => ({
+	const sleepPolicy = (shadow: boolean, id = "pol-sleep-sh") => ({
 		id, kind: "command_guard", rule: "no_foreground_sleep", threshold: 1, max_triggers_per_session: 2, shadow_mode: shadow, shadow_until_ts: 0, nudge_text: SLEEP_NUDGE,
 	});
 
@@ -297,22 +297,27 @@ describe("command_guard policies in pi", () => {
 		assert.equal(matchCommandGuard("unknown_rule", "grep foo bar"), false);
 	});
 
-	it("tracker: a shadow hit only records, an approved policy nudges up to its cap, bash_bg and other tools never count", () => {
+	it("tracker: reports hits without counting them; confirmTrigger counts toward the cap; bash_bg and other tools never count", () => {
 		const tr = createRuntimePolicyTracker();
 		tr.setPolicies([sleepPolicy(true), { ...sleepPolicy(false), rule: "bogus" }]);
 		assert.equal(tr.getPolicies().length, 1, "unknown rule dropped");
-		assert.deepEqual(tr.onToolCall("bash", { command: "sleep 60" }), [{ policyId: "builtin-no-foreground-sleep", kind: "command_guard", nudgeText: SLEEP_NUDGE, triggersInSession: 1, autoPaused: false, shadow: true }]);
+		assert.deepEqual(tr.onToolCall("bash", { command: "sleep 60" }), [{ policyId: "pol-sleep-sh", kind: "command_guard", nudgeText: SLEEP_NUDGE, triggersInSession: 1, autoPaused: false, shadow: true }]);
 		assert.deepEqual(tr.onToolCall("bash_bg", { command: "sleep 60" }), []);
 		assert.deepEqual(tr.onToolCall("bash", { command: "sleep 5" }), []);
 		assert.deepEqual(tr.onToolCall("read", { path: "sleep 60" }), []);
 		tr.setPolicies([sleepPolicy(false, "pol-sleep")]);
-		const hits = [1, 2, 3].map(() => tr.onToolCall("bash", { command: "sleep 20; tail x" }));
-		assert.deepEqual(hits.map((h) => h.map((e) => [e.triggersInSession, e.autoPaused, e.shadow ?? false])), [[[1, false, false]], [[2, true, false]], []]);
+		const shape = (h: any[]) => h.map((e) => [e.triggersInSession, e.autoPaused, e.shadow ?? false, e.maxTriggers]);
+		assert.deepEqual(shape(tr.onToolCall("bash", { command: "sleep 20; tail x" })), [[1, false, false, 2]]);
+		assert.deepEqual(shape(tr.onToolCall("bash", { command: "sleep 20; tail x" })), [[1, false, false, 2]], "an unconfirmed hit is not counted");
+		tr.confirmTrigger("pol-sleep");
+		assert.deepEqual(shape(tr.onToolCall("bash", { command: "sleep 20; tail x" })), [[2, true, false, 2]]);
+		tr.confirmTrigger("pol-sleep");
+		assert.deepEqual(tr.onToolCall("bash", { command: "sleep 20; tail x" }), [], "capped");
 		// The loop-breakers ignore command_guard policies.
 		assert.deepEqual(tr.onToolResult("bash", { command: "sleep 60" }, true), []);
 	});
 
-	it("memory extension: records a shadow hit without a nudge; an approved policy nudges and records", async () => {
+	it("memory extension: records first and nudges only when core's reply allows it (as the Claude hook)", async () => {
 		await withEnv({}, async () => {
 			const loadMemory = (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
 			const ee = new EventEmitter();
@@ -320,6 +325,7 @@ describe("command_guard policies in pi", () => {
 			const sent: any[] = [];
 			const recorded: any[] = [];
 			let active: any[] = [sleepPolicy(true)];
+			let reply: any = { ok: true, data: { recorded: true, capped: false, shadow: false } };
 			const fakePi: any = {
 				events: { on: (ev: string, fn: (...a: any[]) => void) => (ee.on(ev, fn), () => ee.off(ev, fn)), emit: (ev: string, ...a: any[]) => ee.emit(ev, ...a) },
 				on: (ev: string, fn: Function) => { (hooks[ev] ??= []).push(fn); },
@@ -330,7 +336,11 @@ describe("command_guard policies in pi", () => {
 			loadMemory(fakePi);
 			fakePi.events.on(CONTROL_EVENT, (req: any) => {
 				const t = req.command.type;
-				if (t === "policy_trigger_record") recorded.push(req.command);
+				if (t === "policy_trigger_record") {
+					recorded.push(req.command);
+					fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: reply });
+					return;
+				}
 				const data = t === "policy_active" ? { policies: active } : t === "memory_loaded" ? { enabled: false, context: "" } : { context: "", recorded: true };
 				fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data } });
 			});
@@ -341,23 +351,39 @@ describe("command_guard policies in pi", () => {
 			hooks["session_start"][0]({}, { model: { id: "m" } });
 			await settle();
 
+			// A shadow policy: recorded, never nudged.
 			assert.equal(onToolCall({ toolName: "bash", input: { command: "sleep 60; tail x" } }), undefined, "never blocks");
 			onToolCall({ toolName: "bash_bg", input: { command: "sleep 60" } });
 			onToolCall({ toolName: "bash", input: { command: "sleep 60" }, parentToolCallId: "p1" });
 			await settle();
-			assert.deepEqual(recorded, [{ type: "policy_trigger_record", policy_id: "builtin-no-foreground-sleep", triggers_in_session: 1, auto_paused: false, shadow: true }]);
+			assert.deepEqual(recorded, [{ type: "policy_trigger_record", policy_id: "pol-sleep-sh", triggers_in_session: 1, auto_paused: false, shadow: true }]);
 			assert.equal(sent.length, 0, "shadow: no nudge");
 
 			active = [sleepPolicy(false, "pol-sleep")];
 			await hooks["before_agent_start"][0]({ prompt: "go", systemPrompt: "" }, { model: { id: "m" } });
 			await settle();
-			assert.equal(onToolCall({ toolName: "bash", input: { command: "for i in 1 2; do sleep 30; done" } }), undefined, "enforced still never blocks");
-			await settle();
+			const hit = async () => { recorded.length = 0; onToolCall({ toolName: "bash", input: { command: "for i in 1 2; do sleep 30; done" } }); await settle(); };
+
+			// core says no (capped, not recorded, shadow, an error, or auto-paused past the cap): no nudge, nothing counted
+			for (const r of [{ ok: true, data: { recorded: true, capped: true } }, { ok: true, data: { recorded: false } }, { ok: true, data: { recorded: true, shadow: true } }, { ok: false, error: "x" }, { ok: true, data: { recorded: true, auto_paused: true, triggers_in_session: 3 } }]) {
+				reply = r;
+				await hit();
+				assert.equal(recorded.length, 1, "recorded first");
+				assert.equal(sent.length, 0, `no nudge for ${JSON.stringify(r)}`);
+			}
+			assert.deepEqual(recorded[0], { type: "policy_trigger_record", policy_id: "pol-sleep", triggers_in_session: 1, auto_paused: false, shadow: false }, "a refused hit was not counted");
+
+			// core says yes: a nudge, counted toward the cap of 2
+			reply = { ok: true, data: { recorded: true, capped: false, shadow: false } };
+			await hit();
 			assert.equal(sent.length, 1);
 			assert.equal(sent[0].customType, "deckhand-policy-nudge");
 			assert.equal(sent[0].content, SLEEP_NUDGE);
-			assert.equal(recorded.at(-1).policy_id, "pol-sleep");
-			assert.equal(recorded.at(-1).shadow, undefined);
+			reply = { ok: true, data: { recorded: true, auto_paused: true, triggers_in_session: 2 } };
+			await hit();
+			assert.deepEqual([recorded[0].triggers_in_session, recorded[0].auto_paused, sent.length], [2, true, 2], "the last allowed trigger");
+			await hit();
+			assert.deepEqual([recorded.length, sent.length], [0, 2], "past the cap: neither recorded nor nudged");
 		});
 	});
 });

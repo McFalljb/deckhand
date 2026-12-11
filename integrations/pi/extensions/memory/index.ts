@@ -1895,21 +1895,68 @@ export default function memory(pi: ExtensionAPI) {
 	});
 
 	// command_guard policies: checked as a foreground bash call starts (bash_bg is another tool).
-	// Never blocks: a shadow hit is only recorded; an enforced one nudges like the loop-breakers.
+	// Never blocks or delays the call. As the Claude hook: each hit is recorded with core first, and
+	// an enforced one nudges only if core's reply allows it (not capped, recorded, not shadow); no
+	// core, no nudge. A shadow hit is only recorded.
 	pi.on("tool_call", (event: any) => {
 		if (event?.parentToolCallId) return undefined;
-		deliverPolicyTriggers(policyTracker.onToolCall(String(event?.toolName ?? ""), event?.input));
+		const hits = policyTracker.onToolCall(String(event?.toolName ?? ""), event?.input);
+		if (hits.length) void deliverCommandGuard(hits).catch(() => {});
 		return undefined;
 	});
 
-	const deliverPolicyTriggers = (triggers: PolicyTriggerEvent[]) => {
-		for (const t of triggers) {
-			if (t.shadow) {
-				if (hasCoreConnection()) {
-					void callCore({ type: "policy_trigger_record", policy_id: t.policyId, triggers_in_session: 1, auto_paused: false, shadow: true }, 2000).catch(() => {});
-				}
+	const deliverCommandGuard = async (hits: PolicyTriggerEvent[]) => {
+		for (const t of hits) {
+			if (!hasCoreConnection()) return;
+			let r: any;
+			try {
+				r = await callCore({
+					type: "policy_trigger_record",
+					policy_id: t.policyId,
+					triggers_in_session: t.shadow ? 1 : t.triggersInSession,
+					auto_paused: t.shadow ? false : t.autoPaused,
+					shadow: Boolean(t.shadow),
+				}, 2000);
+			} catch {
 				continue;
 			}
+			if (t.shadow || !r?.ok) continue;
+			const d = r.data ?? {};
+			if (d.capped === true || d.recorded === false || d.shadow === true) continue;
+			// auto_paused without capped:false: only the last allowed trigger may nudge
+			if (d.auto_paused === true && d.capped !== false && !(typeof d.triggers_in_session === "number" && d.triggers_in_session <= (t.maxTriggers ?? 0))) continue;
+			policyTracker.confirmTrigger(t.policyId);
+			sendNudge(t.nudgeText);
+		}
+	};
+
+	const sendNudge = (text: string) => {
+		try {
+			if (typeof (pi as any).sendMessage === "function") {
+				try {
+					(pi as any).events?.emit?.(EXT_STEER_EVENT, { source: "memory" });
+				} catch {}
+				void Promise.resolve(
+					(pi as any).sendMessage(
+						{ customType: "deckhand-policy-nudge", content: text, display: true },
+						{ deliverAs: "steer" },
+					),
+				).catch(() => {});
+			} else if (typeof (pi as any).sendUserMessage === "function") {
+				try {
+					(pi as any).events?.emit?.(EXT_STEER_EVENT, { source: "memory" });
+				} catch {}
+				void Promise.resolve(
+					(pi as any).sendUserMessage(text, { deliverAs: "steer" }),
+				).catch(() => {});
+			}
+		} catch {
+			// Never throw if pi is busy or closing.
+		}
+	};
+
+	const deliverPolicyTriggers = (triggers: PolicyTriggerEvent[]) => {
+		for (const t of triggers) {
 			try {
 				if (typeof (pi as any).sendMessage === "function") {
 					try {

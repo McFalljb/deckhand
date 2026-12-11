@@ -3147,7 +3147,7 @@ hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
 	env["TMPDIR"] = tmp_dir
 
 	nudge := "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check."
-	shadow_reply := `{"ok":true,"data":{"policies":[{"id":"builtin-no-foreground-sleep","kind":"command_guard","rule":"no_foreground_sleep","threshold":1,"max_triggers_per_session":3,"shadow_mode":true,"shadow_until_ts":9999999999,"nudge_text":"Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check."}]}}`
+	shadow_reply := `{"ok":true,"data":{"policies":[{"id":"pol-sleep-sh","kind":"command_guard","rule":"no_foreground_sleep","threshold":1,"max_triggers_per_session":3,"shadow_mode":true,"shadow_until_ts":9999999999,"nudge_text":"Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check."}]}}`
 	stdin_for :: proc(session, cmd: string, background := false) -> string {
 		ti := jw_begin()
 		jw_str(&ti, "command", cmd)
@@ -3160,7 +3160,7 @@ hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
 		return jw_end(&w)
 	}
 
-	// Shadow (the built-in trial): a match records shadow:true and says nothing; a miss never calls core.
+	// A shadow policy: a match records shadow:true and says nothing; a miss never calls core.
 	cases, perr := parse_obj(CLI_NO_FOREGROUND_SLEEP_CASES)
 	testing.expect(t, perr, "fixture parses")
 	for want in ([]bool{true, false}) {
@@ -3174,7 +3174,7 @@ hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
 				testing.expectf(t, len(f.sent) == 2, "match %q: want policy_active + record, sent %d", cmd, len(f.sent))
 				if len(f.sent) == 2 {
 					rec, _ := parse_obj(f.sent[1])
-					testing.expect_value(t, get_text(rec, "policy_id"), "builtin-no-foreground-sleep")
+					testing.expect_value(t, get_text(rec, "policy_id"), "pol-sleep-sh")
 					testing.expect(t, is_true(rec, "shadow"), "shadow hit")
 				}
 			} else {

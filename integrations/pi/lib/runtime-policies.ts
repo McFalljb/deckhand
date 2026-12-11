@@ -6,8 +6,9 @@
  *   1. `error_streak_redirect`: N consecutive failing tool calls (`isError === true`).
  *   2. `exact_retry_blocker`:   N consecutive identical `(toolName, normalizedArgs)` calls.
  *   3. `command_guard`:         a foreground `bash` command matching a vetted rule
- *      (`matchCommandGuard`, a port of core's policy_match_command_guard). In shadow mode it
- *      only records the hit (policy_trigger_record, shadow); enforced, it nudges like the others.
+ *      (`matchCommandGuard`, a port of core's policy_match_command_guard). The caller records
+ *      each hit with core first (policy_trigger_record) and nudges only when core's reply allows
+ *      it, then calls `confirmTrigger` (as the Claude hook does); a shadow hit is only recorded.
  *
  * Resets streaks on a successful non-identical call or new user prompt, enforces
  * `max_triggers_per_session` auto-pause per policy per tab, and uses only the fixed
@@ -38,6 +39,8 @@ export interface PolicyTriggerEvent {
 	autoPaused: boolean;
 	/** A shadow hit: record it, do not nudge. */
 	shadow?: boolean;
+	/** command_guard: the policy's max_triggers_per_session (to check core's reply). */
+	maxTriggers?: number;
 }
 
 // ---- command_guard: port of core's policy_match_command_guard (src/core/runtime_policies.odin;
@@ -68,7 +71,7 @@ function skipValued(tokens: string[], quoted: boolean[], i: number, valued: stri
 }
 
 /** The seconds `sleep` waits for its operands (N, N.N, s/m/h/d suffix, summed; `infinity`), or undefined. */
-function sleepSeconds(args: string[]): number | undefined {
+export function sleepSeconds(args: string[]): number | undefined {
 	let secs: number | undefined;
 	for (const a of args) {
 		if (/[<>]/.test(a)) break;
@@ -80,8 +83,11 @@ function sleepSeconds(args: string[]): number | undefined {
 	return secs;
 }
 
+const SEG_WAIT = "(wait)"; // a pseudo-rule for segmentMatches: the segment runs `wait`
+
 function segmentMatches(rule: string, tokens: string[], quoted: boolean[]): boolean {
 	let i = 0;
+	let waitCap = Infinity; // `timeout N cmd` waits at most N seconds
 	while (i < tokens.length) {
 		const tok = tokens[i];
 		if (tok === "" || (!quoted[i] && isEnvAssignment(tok))) { i++; continue; }
@@ -94,6 +100,19 @@ function segmentMatches(rule: string, tokens: string[], quoted: boolean[]): bool
 		}
 		if (base === "env") { i = skipValued(tokens, quoted, i + 1, ["-u", "-C", "-S", "--unset", "--chdir"]); continue; }
 		if (base === "sudo") { i = skipValued(tokens, quoted, i + 1, ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U"]); continue; }
+		if (base === "timeout" || base === "gtimeout") {
+			i++;
+			while (i < tokens.length && tokens[i].startsWith("-")) {
+				const t = tokens[i++];
+				if (t === "--") break;
+				if (["-s", "-k", "--signal", "--kill-after"].includes(t) && i < tokens.length) i++;
+			}
+			if (i < tokens.length) {
+				const d = sleepSeconds([tokens[i++]]);
+				if (d !== undefined && d > 0) waitCap = Math.min(waitCap, d); // `timeout 0` never times out
+			}
+			continue;
+		}
 		if (base === "xargs") {
 			i++;
 			while (i < tokens.length && tokens[i].startsWith("-")) {
@@ -125,8 +144,9 @@ function segmentMatches(rule: string, tokens: string[], quoted: boolean[]): bool
 		case "no_foreground_sleep": {
 			if (cmd !== "sleep") return false;
 			const secs = sleepSeconds(tokens.slice(i + 1));
-			return secs !== undefined && secs >= SLEEP_MIN_SECS;
+			return secs !== undefined && Math.min(secs, waitCap) >= SLEEP_MIN_SECS;
 		}
+		case SEG_WAIT: return cmd === "wait";
 	}
 	return false;
 }
@@ -173,8 +193,9 @@ function skipHeredocs(s: string, idx: number, specs: { delim: string; stripTabs:
 /**
  * Whether `command` breaks the vetted command_guard `rule`: word-bounded, per command segment
  * (split on unquoted ;, &&, ||, |, &, newlines, ( ), { }, $( ) and backticks), skipping quoted
- * text, comments and heredoc bodies. no_foreground_sleep: a top-level `sleep` of 15 s or more,
- * not one a lone `&` backgrounds (alone or in a backgrounded group or loop).
+ * text, comments and heredoc bodies. no_foreground_sleep: a `sleep` of 15 s or more (at most
+ * `timeout`'s duration) whose AND-OR list, and every enclosing group or compound command, is not
+ * backgrounded with a lone `&`; or a `wait` after one that was.
  */
 export function matchCommandGuard(rule: string, command: string): boolean {
 	if (!(COMMAND_GUARD_RULES as readonly string[]).includes(rule) || !command.trim()) return false;
@@ -184,27 +205,42 @@ export function matchCommandGuard(rule: string, command: string): boolean {
 	let tokens: string[] = [], quoted: boolean[] = [], heredocs: { delim: string; stripTabs: boolean }[] = [];
 	let cur = "", inTok = false, tokQuoted = false, inSingle = false, inDouble = false;
 	let paramDepth = 0, arithDepth = 0, arithParens = 0;
-	const groups: boolean[] = []; // no_foreground_sleep: open groups, each with a held hit
-	let closedPending = false;
+	// no_foreground_sleep (as core's policy_sleep_step): a hit is held on its AND-OR list, and on
+	// each enclosing frame, until the list's terminator shows whether a lone `&` backgrounds it.
+	// kind 0: ( ) { } $( ) or the top level; 1: if/while/until/for/select … fi/done; 2: case … esac
+	type Frame = { kind: number; list: boolean; any: boolean };
+	const frames: Frame[] = [{ kind: 0, list: false, any: false }];
+	let bgSeen = false; // a hit was backgrounded: a later `wait` waits for it
+	const top = () => frames[frames.length - 1];
+	const endList = (bg: boolean) => {
+		const f = top();
+		if (f.list) { if (bg) bgSeen = true; else f.any = true; }
+		f.list = false;
+	};
+	const close = () => {
+		if (frames.length <= 1) return;
+		endList(false);
+		if (frames.pop()!.any) top().list = true;
+	};
 	const flush = () => {
 		if (!inTok) return;
 		tokens.push(cur); quoted.push(tokQuoted);
 		cur = ""; inTok = false; tokQuoted = false;
 	};
-	const mark = () => { if (!groups.length) return true; groups[groups.length - 1] = true; return false; };
-	// One segment, for no_foreground_sleep: true when it settles a foreground match.
-	const sleepSegment = (backgrounded: boolean) => {
+	type Sep = "pipe" | "term" | "bg" | "open" | "close" | "end";
+	const sleepStep = (sep: Sep) => {
 		const k = tokens.findIndex((t) => t !== "");
 		const first = k >= 0 && !quoted[k] ? tokens[k] : "";
-		if (first === "done" && groups.length && groups.pop()) closedPending = true;
-		if (first === "do") groups.push(false);
-		let hit = false;
-		if (!backgrounded && segmentMatches(rule, tokens, quoted) && mark()) hit = true;
-		if (closedPending) {
-			closedPending = false;
-			if (!backgrounded && mark()) hit = true;
-		}
-		return hit;
+		if (["if", "while", "until", "for", "select"].includes(first)) frames.push({ kind: 1, list: false, any: false });
+		else if (first === "case") frames.push({ kind: 2, list: false, any: false });
+		else if ((first === "fi" || first === "done" || first === "esac") && top().kind !== 0) close();
+		if (segmentMatches(rule, tokens, quoted) || (bgSeen && segmentMatches(SEG_WAIT, tokens, quoted))) top().list = true;
+		if (sep === "term") endList(false);
+		else if (sep === "bg") endList(true);
+		else if (sep === "open") frames.push({ kind: 0, list: false, any: false });
+		else if (sep === "close") { if (top().kind === 0) close(); } // in case … esac a `)` ends a pattern
+		else if (sep === "end") { while (frames.length > 1) close(); endList(false); }
+		return frames[0].any;
 	};
 	let idx = 0;
 	while (idx < n) {
@@ -245,19 +281,20 @@ export function matchCommandGuard(rule: string, command: string): boolean {
 		else if (";|(){}`".includes(c)) {
 			isSep = true;
 			if (c === ";") { arithDepth = 0; arithParens = 0; }
-			if (c === "|" && s[idx + 1] === "|") sepLen = 2;
+			if (c === "|" && (s[idx + 1] === "|" || s[idx + 1] === "&")) sepLen = 2;
+			// ;; ;& ;;& end a case item as one separator
+			if (c === ";" && (s[idx + 1] === ";" || s[idx + 1] === "&")) sepLen = s[idx + 1] === ";" && s[idx + 2] === "&" ? 3 : 2;
 		} else if (c === "&") {
-			if (!(idx > 0 && (s[idx - 1] === ">" || s[idx - 1] === "<"))) { isSep = true; if (s[idx + 1] === "&") sepLen = 2; }
+			// not 2>&1 or <&3, and &> / &>> redirect output
+			if (!(idx > 0 && (s[idx - 1] === ">" || s[idx - 1] === "<")) && s[idx + 1] !== ">") { isSep = true; if (s[idx + 1] === "&") sepLen = 2; }
 		} else if (c === "$" && s[idx + 1] === "(" && s[idx + 2] !== "(") { isSep = true; sepLen = 2; }
 
 		if (isSep) {
 			flush();
 			if (sleepRule) {
-				// A lone `&` (not `&&`, not `&>`) backgrounds what came before it.
-				const bg = c === "&" && sepLen === 1 && s[idx + 1] !== ">";
-				if (sleepSegment(bg)) return true;
-				if (c === "(" || c === "{" || c === "$") groups.push(false);
-				else if ((c === ")" || c === "}") && groups.length) closedPending = groups.pop()!;
+				const sep: Sep = c === "\n" || c === ";" ? "term" : c === "&" ? (sepLen === 1 ? "bg" : "pipe")
+					: c === "(" || c === "{" || c === "$" ? "open" : c === ")" || c === "}" ? "close" : "pipe";
+				if (sleepStep(sep)) return true;
 			} else if (segmentMatches(rule, tokens, quoted)) return true;
 			tokens = []; quoted = [];
 			idx += sepLen;
@@ -267,7 +304,7 @@ export function matchCommandGuard(rule: string, command: string): boolean {
 		inTok = true; cur += c; idx++;
 	}
 	flush();
-	if (sleepRule) return sleepSegment(false) || groups.some(Boolean);
+	if (sleepRule) return sleepStep("end");
 	return segmentMatches(rule, tokens, quoted);
 }
 
@@ -365,8 +402,10 @@ export interface RuntimePolicyTracker {
 	getPolicies(): readonly ActiveRuntimePolicy[];
 	onUserPrompt(): void;
 	onToolResult(toolName: string, args: unknown, isError: boolean): PolicyTriggerEvent[];
-	/** command_guard: a foreground `bash` call about to run (never bash_bg). */
+	/** command_guard: a foreground `bash` call about to run (never bash_bg). Counts nothing itself. */
 	onToolCall(toolName: string, args: unknown): PolicyTriggerEvent[];
+	/** command_guard: core recorded an enforced hit and the nudge was sent; counts it for the cap. */
+	confirmTrigger(policyId: string): void;
 	resetSession(): void;
 	getTriggerCount(policyId: string): number;
 }
@@ -420,10 +459,13 @@ export function createRuntimePolicyTracker(): RuntimePolicyTracker {
 				}
 				const prev = triggerCounts.get(p.id) ?? 0;
 				if (prev >= p.max_triggers_per_session) continue;
-				triggerCounts.set(p.id, prev + 1);
-				events.push({ policyId: p.id, kind: p.kind, nudgeText: p.nudge_text, triggersInSession: prev + 1, autoPaused: prev + 1 >= p.max_triggers_per_session });
+				events.push({ policyId: p.id, kind: p.kind, nudgeText: p.nudge_text, triggersInSession: prev + 1, autoPaused: prev + 1 >= p.max_triggers_per_session, maxTriggers: p.max_triggers_per_session });
 			}
 			return events;
+		},
+
+		confirmTrigger(policyId: string) {
+			triggerCounts.set(policyId, (triggerCounts.get(policyId) ?? 0) + 1);
 		},
 
 		onToolResult(toolName: string, args: unknown, isError: boolean): PolicyTriggerEvent[] {

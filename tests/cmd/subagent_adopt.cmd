@@ -47,7 +47,9 @@ show file notes/instructions/agents/codex-sec.md
 > {"type":"subagent_adopt","source_path":"/etc/hosts"}
 
 # -- adopt all of one scope: the global ones (Copilot's copied), then project A's; never another
-# project's, never over a role or one already there
+# project's (project B registered: its agent stays where it is), never over a role or one already
+# there
+fixture project id=2 label=proj-b cwd=$HOME/proj-b
 reply adopted[*].slug adopted[*].archived skipped* *_count
 > {"type":"subagents_adopt_all","scope":"global","archive_native":true}
 > {"type":"subagents_adopt_all","scope":"project","project_cwd":"$HOME/proj","archive_native":true}
@@ -56,7 +58,6 @@ reply
 # -- restoring when the project's agents folder became a link: the original back, nothing deleted
 # through the link
 fixture file proj-b/.claude/agents/sym-agent.md "Project agent.\n"
-fixture project id=2 label=proj-b cwd=$HOME/proj-b
 > {"type":"subagent_adopt","source_path":"$HOME/proj-b/.claude/agents/sym-agent.md","scope":"project","project_cwd":"$HOME/proj-b","archive_native":true}
 fixture rm proj-b/.deckhand/agents
 fixture file victim/sym-agent.md "DO NOT DELETE\n"

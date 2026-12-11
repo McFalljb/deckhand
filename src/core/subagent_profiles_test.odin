@@ -30,6 +30,15 @@ subagent_frontmatter_helpers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)
 
+	// the raw slug check (file stems, adopt and skills are not lowercased first, as create is)
+	testing.expect(t, subagent_slug_valid("worker"), "simple slug valid")
+	testing.expect(t, subagent_slug_valid("blender-artist_2"), "hyphen/underscore/digit slug valid")
+	testing.expect(t, !subagent_slug_valid(""), "empty slug invalid")
+	testing.expect(t, !subagent_slug_valid("-leading-dash"), "leading dash invalid")
+	testing.expect(t, !subagent_slug_valid("UpperCase"), "uppercase invalid")
+	testing.expect(t, !subagent_slug_valid("../escape"), "traversal invalid")
+	testing.expect(t, !subagent_slug_valid(strings.repeat("a", 65, context.temp_allocator)), "over 64 chars invalid")
+
 	// frontmatter stripped only when it is one: keyed (BOM, CRLF), empty; a rule or prose is body
 	hr := "---\n\n# Heading\n\n---\nMore text"
 	no_key := "---\njust plain prose\n---\nBody"

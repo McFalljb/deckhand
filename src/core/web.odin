@@ -195,7 +195,7 @@ web_load_locked :: proc() {
 	web.devices = make([dynamic]Web_Device, heap)
 	f: Web_Devices_File(json.Value)
 	if json_store_load(web_devices_path(), &f, WEB_DEVICES_FILE_MAX, allocator = context.temp_allocator) != .Ok do return
-	list := web_devices_of(f.devices, heap)
+	list := web_devices_of(f.devices, heap, web_devices_path())
 	for d in list do append(&web.devices, d)
 	delete(list, heap)
 	if web_expire_locked(time.to_unix_seconds(time.now())) do web.dirty = true
@@ -209,11 +209,11 @@ web_devices_decode :: proc(text: string, allocator := context.allocator) -> []We
 }
 
 @(private = "file")
-web_devices_of :: proc(raw: []json.Value, allocator: runtime.Allocator) -> []Web_Device {
+web_devices_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path := "") -> []Web_Device {
 	out := make([dynamic]Web_Device, allocator)
 	for r in raw {
 		e: Web_Device_Entry
-		if len(out) >= WEB_DEVICES_MAX || !json_store_entry(WEB_DEVICES_FILE, r, &e, context.temp_allocator) do continue
+		if len(out) >= WEB_DEVICES_MAX || !json_store_entry(r, &e, context.temp_allocator) do continue
 		if len(e.id) != 12 || !hex64_ok(e.hash) || !hex64_ok(e.key) do continue // no key: paired before keys, pair again
 		d := Web_Device{paired = e.paired, last_seen = e.last_seen}
 		raw, hok := hex.decode(transmute([]u8)e.hash, context.temp_allocator)
@@ -226,6 +226,7 @@ web_devices_of :: proc(raw: []json.Value, allocator: runtime.Allocator) -> []Web
 		d.name = strings.clone(text_clean(e.name, WEB_NAME_MAX), allocator)
 		append(&out, d)
 	}
+	json_store_skipped(path, len(out), len(raw))
 	return out[:]
 }
 

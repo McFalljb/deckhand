@@ -564,11 +564,12 @@ machines_read :: proc(path: string, allocator := context.allocator) -> (list: [d
 	next = f.next >= 1 && f.next <= MACHINE_NO_MAX + 1 ? u64(f.next) : 1
 	for raw in f.machines {
 		m: Machine
-		if !json_store_entry(path, raw, &m, allocator) do continue
+		if !json_store_entry(raw, &m, allocator) do continue
 		if m.no < 1 || m.no > MACHINE_NO_MAX do continue
 		append(&list, m)
 		if m.no >= next do next = m.no + 1
 	}
+	json_store_skipped(path, len(list), len(f.machines))
 	return list, next, got != .Unreadable
 }
 

@@ -441,12 +441,12 @@ web_push_subs_decode :: proc(text: string, allocator := context.allocator) -> []
 }
 
 @(private = "file")
-web_push_subs_of :: proc(raw: []json.Value, allocator: runtime.Allocator) -> []Web_Push_Sub {
+web_push_subs_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path := "") -> []Web_Push_Sub {
 	out := make([dynamic]Web_Push_Sub, allocator)
 	for r in raw {
 		if len(out) >= WEB_PUSH_SUBS_MAX do break
 		e: Web_Push_Sub_Entry
-		if !json_store_entry(WEB_PUSH_SUBS_FILE, r, &e, context.temp_allocator) do continue
+		if !json_store_entry(r, &e, context.temp_allocator) do continue
 		if len(e.device_id) == 0 || len(e.device_id) > 64 do continue
 		if _, eok := web_push_endpoint_origin(e.endpoint, context.temp_allocator); !eok do continue
 		p256, auth, kok := web_push_validate_keys(e.p256dh, e.auth)
@@ -465,6 +465,7 @@ web_push_subs_of :: proc(raw: []json.Value, allocator: runtime.Allocator) -> []W
 			created   = e.created,
 		})
 	}
+	json_store_skipped(path, len(out), len(raw))
 	return out[:]
 }
 
@@ -518,7 +519,7 @@ web_push_load_locked :: proc() {
 	}
 	sf: Web_Push_Subs_File(json.Value)
 	if json_store_load(web_push_subs_path(), &sf, WEB_PUSH_SUBS_FILE_MAX, nofollow = true, allocator = context.temp_allocator) == .Ok {
-		list := web_push_subs_of(sf.subscriptions, heap)
+		list := web_push_subs_of(sf.subscriptions, heap, web_push_subs_path())
 		for s in list do append(&web_push.subs, s)
 		delete(list, heap)
 	}

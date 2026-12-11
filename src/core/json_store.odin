@@ -3,11 +3,13 @@ package core
 // Deckhand's own small JSON files (machines.json, web-devices.json, update.json, ...) as typed
 // structs: json.marshal of the struct out, jg.unmarshal back in (fields by name or `json:` tag,
 // unknown keys skipped). A list whose entries may go bad one at a time is read as []json.Value and
-// each entry decoded with json_store_entry, so one bad entry is skipped rather than the file.
+// each entry decoded with json_store_entry, so one bad entry is skipped rather than the file; the
+// caller says so with json_store_skipped.
 //
 // Written through a 0600 temp file beside the file (O_EXCL, O_NOFOLLOW), fsync'd and renamed over
 // it: a crash leaves the old file or the new one. A file that is there but could not be read is
-// never overwritten: the first save after moves it to <name>.unreadable-<unix seconds>.
+// never overwritten: the first save after moves it to <name>.unreadable-<unix seconds>. One with
+// entries skipped is copied there first (its good entries are in use).
 
 import "base:runtime"
 import "core:crypto"
@@ -29,9 +31,15 @@ Json_Load :: enum u8 {
 }
 
 @(private = "file")
+Json_Aside :: enum u8 {
+	Copy, // entries skipped: copied aside at the next save
+	Move, // unreadable: moved aside at the next save
+}
+
+@(private = "file")
 store: struct {
-	mu:         sync.Mutex,
-	unreadable: map[string]bool, // paths (heap)
+	mu:    sync.Mutex,
+	aside: map[string]Json_Aside, // paths (heap)
 }
 
 // Reads path into v: a regular file (nofollow: never one through a link) of at most max_bytes,
@@ -45,13 +53,25 @@ json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false,
 		v^ = before
 		got = .Unreadable
 	}
-	if got == .Unreadable {
-		log_ln("Deckhand: could not read", path, "(kept: moved aside at the next save)")
-		sync.guard(&store.mu)
-		if store.unreadable == nil do store.unreadable = make(map[string]bool, runtime.heap_allocator())
-		if path not_in store.unreadable do store.unreadable[strings.clone(path, runtime.heap_allocator())] = true
-	}
+	if got == .Unreadable do json_store_mark(path, .Move)
 	return got
+}
+
+// Fewer entries kept than path holds (one not readable, a value refused, past a cap): the next
+// save keeps a copy of the file as it is. "" (text not from a file) or none skipped: nothing.
+json_store_skipped :: proc(path: string, kept, read: int) {if kept < read do json_store_mark(path, .Copy)}
+
+@(private = "file")
+json_store_mark :: proc(path: string, kind: Json_Aside) {
+	if path == "" do return
+	sync.guard(&store.mu)
+	if store.aside == nil do store.aside = make(map[string]Json_Aside, runtime.heap_allocator())
+	old, had := store.aside[path]
+	if had && old >= kind do return
+	if kind == .Move do log_ln("Deckhand: could not read", path, "(kept: moved aside at the next save)")
+	else do log_ln("Deckhand: skipped entries of", path, "that could not be read (kept: copied aside at the next save)")
+	if !had do store.aside[strings.clone(path, runtime.heap_allocator())] = kind
+	else do store.aside[path] = kind
 }
 
 // The file's text (temp allocator).
@@ -84,12 +104,11 @@ json_store_decode :: proc(text: string, v: ^$T, allocator := context.allocator) 
 	return jg.unmarshal_string(text, v, allocator = allocator) == nil
 }
 
-// One entry of a list read as []json.Value, as an E; false (logged, e zeroed): not one.
-json_store_entry :: proc(path: string, raw: json.Value, e: ^$E, allocator := context.allocator) -> bool {
+// One entry of a list read as []json.Value, as an E; false (e zeroed): not one.
+json_store_entry :: proc(raw: json.Value, e: ^$E, allocator := context.allocator) -> bool {
 	text, err := json.marshal(raw, {}, context.temp_allocator)
 	if err == nil && json_store_decode(string(text), e, allocator) do return true
 	e^ = {}
-	log_ln("Deckhand: skipped an entry of", path, "that could not be read")
 	return false
 }
 
@@ -126,20 +145,7 @@ json_store_save :: proc(path: string, v: $T) -> string {
 // Writes text (json_store_encode's) to path (above). "" = written, else why not.
 json_store_write :: proc(path, text: string) -> string {
 	if path == "" do return "no path"
-	{
-		sync.guard(&store.mu)
-		if path in store.unreadable {
-			key, _ := delete_key(&store.unreadable, path)
-			delete(key, runtime.heap_allocator())
-			aside := fmt.tprintf("%s.unreadable-%d", path, time.to_unix_seconds(time.now()))
-			if posix.rename(strings.clone_to_cstring(path, context.temp_allocator), strings.clone_to_cstring(aside, context.temp_allocator)) == 0 {
-				log_ln("Deckhand: moved the unreadable", path, "to", aside)
-			} else if posix.errno() != .ENOENT {
-				store.unreadable[strings.clone(path, runtime.heap_allocator())] = true
-				return fmt.tprintf("cannot move the unreadable %s aside", path)
-			}
-		}
-	}
+	if why := json_store_set_aside(path); why != "" do return why
 	dir := filepath.dir(path)
 	if !os.is_dir(dir) do if err := os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
 	rnd: [8]u8
@@ -161,5 +167,46 @@ json_store_write :: proc(path, text: string) -> string {
 		posix.unlink(ctmp)
 		return fmt.tprintf("cannot write %s", path)
 	}
+	return ""
+}
+
+// Moves or copies path aside as json_store_mark asked (once). "" = done or nothing to do.
+@(private = "file")
+json_store_set_aside :: proc(path: string) -> string {
+	sync.guard(&store.mu)
+	kind, marked := store.aside[path]
+	if !marked do return ""
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	aside := fmt.tprintf("%s.unreadable-%d", path, time.to_unix_seconds(time.now()))
+	for n := 2; os.exists(aside); n += 1 do aside = fmt.tprintf("%s.unreadable-%d-%d", path, time.to_unix_seconds(time.now()), n) // never over an earlier one
+	caside := strings.clone_to_cstring(aside, context.temp_allocator)
+	ok := true
+	switch kind {
+	case .Move:
+		ok = posix.rename(cpath, caside) == 0 || posix.errno() == .ENOENT
+	case .Copy:
+		data, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil {
+			ok = !os.exists(path)
+			break
+		}
+		fd := posix.open(caside, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+		ok = fd >= 0
+		for rest := data; ok && len(rest) > 0; {
+			n := posix.write(fd, raw_data(rest), uint(len(rest)))
+			if n < 0 && posix.errno() == .EINTR do continue
+			if n <= 0 do ok = false
+			else do rest = rest[n:]
+		}
+		if fd >= 0 {
+			ok = ok && posix.fsync(fd) == .OK
+			posix.close(fd)
+			if !ok do posix.unlink(caside)
+		}
+	}
+	if !ok do return fmt.tprintf("cannot keep a copy of %s before writing it", path)
+	if os.exists(aside) do log_ln("Deckhand: kept", path, "as it was in", aside)
+	key, _ := delete_key(&store.aside, path)
+	delete(key, runtime.heap_allocator())
 	return ""
 }

@@ -20,7 +20,8 @@ js_get :: proc(path: string) -> string {
 	return string(b)
 }
 
-// The files beside path named <base>.unreadable-*, and what the first holds.
+// The files beside path named <base>.unreadable-*, and what the last holds; removed, so the next
+// call sees only the ones made after this.
 @(private = "file")
 js_aside :: proc(path: string) -> (n: int, text: string) {
 	dir, base := filepath.split(path)
@@ -31,6 +32,7 @@ js_aside :: proc(path: string) -> (n: int, text: string) {
 	for fi in infos do if strings.has_prefix(fi.name, strings.concatenate({base, ".unreadable-"}, context.temp_allocator)) {
 		n += 1
 		text = js_get(fi.fullpath)
+		os.remove(fi.fullpath)
 	}
 	return
 }
@@ -69,7 +71,7 @@ json_store_unreadable_kept_and_bad_utf8 :: proc(t: ^testing.T) {
 		testing.expect_value(t, f, F{1, "a\ufffdb\\x41"})
 		testing.expect_value(t, json_store_save(path, F{2, ""}), "")
 		n, _ = js_aside(path)
-		testing.expect_value(t, n, 1) // a good file is written over
+		testing.expect_value(t, n, 0) // a good file is written over
 		for fi in os.read_all_directory_by_path(filepath.dir(path), context.temp_allocator) or_else nil do if fi.name != "x.json" do os.remove(fi.fullpath)
 	}
 	// a link is not followed with nofollow
@@ -94,16 +96,26 @@ json_store_machines :: proc(t: ^testing.T) {
 	testing.expect_value(t, js_get(path), js_escaped(FIXTURE))
 	list, next, ok = machines_read(path, context.temp_allocator)
 	testing.expect(t, ok && len(list) == 2 && list[0].name == "NUC \"lab\" ✓")
-	// one bad entry (a wrong type, a number out of range): the rest load
-	js_put(path, `{"next":2,"machines":[{"no":1,"name":5},{"no":9999999},{"no":4,"name":"b"},7]}`)
+	// bad entries (a wrong type, a number out of range): the rest load, and the next save keeps a
+	// copy of the file as it was (once)
+	BAD :: `{"next":2,"machines":[{"no":1,"name":5},{"no":9999999},{"no":4,"name":"b"},7]}`
+	js_put(path, BAD)
 	list, next, ok = machines_read(path, context.temp_allocator)
 	testing.expect(t, ok && len(list) == 1 && list[0].name == "b" && next == 5)
+	testing.expect_value(t, machines_write(path, list[:], next), "")
+	n, kept := js_aside(path)
+	testing.expect(t, n == 1 && kept == BAD)
+	list, next, ok = machines_read(path, context.temp_allocator)
+	testing.expect(t, ok && len(list) == 1 && list[0].name == "b" && next == 5, "the good entry saved")
+	testing.expect_value(t, machines_write(path, list[:], next), "")
+	n, _ = js_aside(path)
+	testing.expect_value(t, n, 0)
 	// unreadable: kept, not written over
 	js_put(path, `{"next":"x","machines":[]}`)
 	list, next, ok = machines_read(path, context.temp_allocator)
 	testing.expect(t, !ok && len(list) == 0 && next == 1)
 	testing.expect_value(t, machines_write(path, {{no = 1, name = "a\xff"}}, 2), "")
-	n, kept := js_aside(path)
+	n, kept = js_aside(path)
 	testing.expect(t, n == 1 && kept == `{"next":"x","machines":[]}`)
 	list, _, ok = machines_read(path, context.temp_allocator)
 	testing.expect(t, ok && len(list) == 1 && list[0].name == "a\ufffd")
@@ -143,6 +155,21 @@ when TEST_HOOKS { // web_reset_for_test and the like
 		id, name, ok := web_token_device(tok, now)
 		testing.expect(t, ok && id != "", "the new file loads back")
 		testing.expect_value(t, name, text_clean("Phone \xff", WEB_NAME_MAX))
+		// a bad device: the rest load, and the save after a pairing keeps a copy of the file
+		bad_file := fmt.tprintf(`{{"v":1,"devices":[{{"id":"0123456789ab","name":"a","hash":"%s","key":"%s","paired":"x"}},{{"id":"ba9876543210","name":"b","hash":"%s","key":"%s","paired":%d,"last_seen":%d}}]}}`, H, K, H, K, now, now)
+		js_put(web_devices_path(), bad_file)
+		web_reload_for_test()
+		code, _ = web_code_open(now)
+		_, tok, _ = web_pair_try(code, "Pad", now)
+		testing.expect(t, tok != "")
+		web_tick()
+		n, kept = js_aside(web_devices_path())
+		testing.expect(t, n == 1 && kept == bad_file)
+		web_reload_for_test()
+		_, _, ok = web_token_device(tok, now)
+		testing.expect(t, ok, "the new device saved")
+		testing.expect_value(t, web_device_count_for_test(), 2)
+		testing.expect(t, strings.contains(js_get(web_devices_path()), `"id":"ba9876543210"`), "the good device saved")
 	}
 
 	@(test)
@@ -195,6 +222,19 @@ when TEST_HOOKS { // web_reset_for_test and the like
 		web_push_reload_for_test()
 		web_push_startup_load(now)
 		testing.expect_value(t, web_push_sub_count_for_test(), 1)
+		// a bad subscription: the rest load, and the next save keeps a copy of the file
+		bad_file := fmt.tprintf(`{{"v":1,"subscriptions":[{{"device_id":5}},%s]}}`, sub(dev, "https://web.push.apple.com/c", pub, auth, now))
+		js_put(web_push_subs_path(), bad_file)
+		web_push_reload_for_test()
+		web_push_startup_load(now)
+		testing.expect_value(t, web_push_sub_count_for_test(), 1)
+		body = fmt.tprintf(`{{"endpoint":"https://web.push.apple.com/d","keys":{{"p256dh":"%s","auth":"%s"}}}}`, web_push_b64url_encode(pub[:]), web_push_b64url_encode(auth[:]))
+		st, _, _ = web_push_subscribe(dev, body, now)
+		testing.expect_value(t, st, 200)
+		n, kept = js_aside(web_push_subs_path())
+		testing.expect(t, n == 1 && kept == bad_file)
+		disk := web_push_subs_decode(js_get(web_push_subs_path()), context.temp_allocator)
+		testing.expect(t, len(disk) == 2 && disk[0].endpoint == "https://web.push.apple.com/c" && disk[1].endpoint == "https://web.push.apple.com/d")
 	}
 }
 

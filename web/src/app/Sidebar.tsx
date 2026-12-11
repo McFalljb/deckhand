@@ -11,6 +11,7 @@ import { narrowTree, ownFilter } from "./treefilter.ts";
 import { newSessionChoices, newSessionPlan, newTabChoices } from "./harness.ts";
 import { HarnessIcon, Icon, StatusMark, dotMark } from "./icons.tsx";
 import { fold } from "./fold.ts";
+import { modStyleCssColor } from "./mods.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
 import { infoItems, infoMenu, renameItem } from "./SessionExtras.tsx";
 
@@ -328,6 +329,8 @@ export function OpenRow({ s, from, mach }: { s: OpenSession; from?: number; mach
   let when = age || (w ? (w.at ? ago(w.at) : "new") : "");
   if (v.dot === "waiting") when = v.msg || "Waiting for you";
   const elsewhere = current && !w?.chat && s.project_id !== store.selectedProject;
+  const modColor = modStyleCssColor(w?.mod_color); // a mod's style for the session (the core resolves it)
+  const modStyle = modColor ? { color: modColor } : undefined;
   return (
     <div
       class={"row open-row" + (current ? " current" : "")}
@@ -342,7 +345,8 @@ export function OpenRow({ s, from, mach }: { s: OpenSession; from?: number; mach
       <Icon name={w?.chat ? "chat" : "folder"} size={14} class={elsewhere ? "accent" : "muted"} />
       {!w?.chat ? <span class={"place" + (elsewhere ? " accent" : "")}>{(w?.place ?? "") + " ·"}</span> : null}
       {s.agent === "files" ? null : <HarnessIcon harness={openHarness(store, s)} />}
-      <span class="title">{w?.title ?? s.title}</span>
+      {w?.mod_icon ? <span class="mod-icon" style={modStyle}>{w.mod_icon}</span> : null}
+      <span class="title" style={modStyle}>{w?.title ?? s.title}</span>
       <span class="spacer" />
       {mach ? <span class="mach">{mach}</span> : null}
       <span class={"when" + (v.dot === "waiting" ? " waiting" : "")}>{when}</span>

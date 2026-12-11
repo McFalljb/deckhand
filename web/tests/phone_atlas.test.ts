@@ -1563,6 +1563,64 @@ test("Deck inline Needs-you actions: confirmations, held bars, open action items
   });
 });
 
+test("desktop: Answer opens the Panels sheet; mod panels (table, markdown, buttons that run their action) show and count there; an open row has its mod's icon and colour", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app, commands } = makeApp({
+      atlasOpen: false,
+      phone: false,
+      sessionId: 60,
+      deck: [{ session: 60, group: "needs_you", tab: 0 }],
+      extraSections: {
+        web: { atlas: true, open: [60], watch: [], deck: [], fleet: { waiting: 0, errors: 0, unseen: 0, working: 0 } },
+        "webo:60": { title: "Work", place: "alpha", chat: false, at: 0, mod_color: "accent", mod_icon: "★" },
+        mods: {
+          mod_panels: [
+            { mod_id: "fin", session_id: 60, panel_id: "stats", kind: "table", title: "Stats", columns: ["Metric", "Value"], rows: [["Turns", "4"]] },
+            { mod_id: "fin", session_id: 0, panel_id: "notes", kind: "markdown", title: "Notes", markdown: "# Hello" },
+            { mod_id: "fin", session_id: 60, panel_id: "acts", kind: "buttons", title: "Acts", buttons: [{ action_id: "run_1", label: "Run it", tone: "accent" }] },
+            { mod_id: "fin", session_id: 61, panel_id: "other", kind: "markdown", title: "Other session's", markdown: "no" },
+          ],
+        },
+      },
+    });
+    const tabId = app.store.tabs(60)[0].id;
+    app.store.applyDelta({ version: 2, sections: { [`action_items:${tabId}`]: [{ id: "ai-1", rev: 1, title: "Pick one", mode: "single", options: [{ label: "A" }], status: "open" }], web: { ...app.store.web!, deck: [{ session: 60, group: "needs_you", tab: tabId }] } } } as any);
+
+    // the Deck's Answer: the session, and its Panels sheet (the right column is gone on a desktop too)
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Deck, {})), root as unknown as Element);
+    await flush();
+    root.button("Answer")!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(app.route.session, 60);
+    assert.equal(app.overlay.panels, 60, "a desktop opens the Panels sheet too");
+
+    // the sheet: the action item, then the mod panels of this session and the global ones
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.PanelsSheet, {})), root as unknown as Element);
+    await flush();
+    assert.match(root.textContent, /Pick one/);
+    const mods = root.all("mod-panel");
+    assert.deepEqual(mods.map((m) => m.one("mod-panel-head")!.textContent.replace("mod: fin", "").trim()), ["Stats", "Notes", "Acts"]);
+    assert.deepEqual(mods[0].findAll((el) => el.localName === "td").map((el) => el.textContent), ["Turns", "4"]);
+    assert.equal(mods[1].one("mod-panel-md")!.textContent, "# Hello");
+    commands.length = 0;
+    root.button("Run it")!.click();
+    await flush();
+    assert.deepEqual(commands, [{ type: "mod_panel_action", mod_id: "fin", panel_id: "acts", action_id: "run_1", session_id: 60 }]);
+
+    // the session's Panels button counts them, and the open row wears its mod's icon and colour
+    app.overlay.panels = null;
+    app.route = { screen: "session", session: 60, project: 0 };
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Main, {})), root as unknown as Element);
+    await flush();
+    const panelsBtn = root.find((el) => el.localName === "button" && el.getAttribute("aria-label") === "Panels")!;
+    assert.equal(panelsBtn.one("badge")!.textContent, "4", "1 action item + 3 mod panels");
+    const row = root.one("open-row")!;
+    assert.equal(row.one("mod-icon")!.textContent, "★");
+    assert.equal(row.one("mod-icon")!.style.color, "var(--accent)");
+    assert.equal(row.one("title")!.style.color, "var(--accent)");
+  });
+});
+
 test("Deck inline Confirm refuses to approve a replaced confirmation when Deck reorders or swaps tokens between pointerdown and click", async () => {
   await withPhoneDom(async ({ root, bundle, makeApp }) => {
     const { app, store, commands } = makeApp({

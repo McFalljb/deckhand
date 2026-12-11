@@ -481,6 +481,27 @@ a { color: inherit; }
 .panel-progress-fill.tone-warning { background: var(--waiting); }
 .panel-progress-fill.tone-error { background: var(--error); }
 .panel-progress-fill.tone-success { background: var(--done); }
+/* A mod's panel in the Panels sheet (Bars.tsx ModPanelView): a table, Markdown as text, or buttons */
+.mod-panel { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-field); }
+.mod-panel-head { min-width: 0; height: auto; min-height: 22px; padding: 0; cursor: default; }
+.mod-panel-head > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mod-badge { flex: none; max-width: 140px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-field); color: var(--text-muted); font-size: 11px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mod-panel-table-wrap { max-width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.mod-panel-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.35; color: var(--text); }
+.mod-panel-table th, .mod-panel-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; white-space: nowrap; }
+.mod-panel-table th { color: var(--text-secondary); font-weight: 600; background: var(--bg-panel); }
+.mod-panel-table tbody tr:last-child td { border-bottom: 0; }
+.mod-panel-md { margin: 0; padding: 8px; max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-app); color: var(--text); font-family: var(--font-mono); font-size: 12px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mod-panel-btns { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.mod-panel-btn { min-height: 26px; max-width: 100%; padding: 2px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text); font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mod-panel-btn:hover { background: var(--selected); }
+.mod-panel-btn.tone-accent { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
+.mod-panel-btn.tone-waiting, .mod-panel-btn.tone-warning { border-color: color-mix(in srgb, var(--waiting) 55%, var(--border)); color: var(--waiting); }
+.mod-panel-btn.tone-error { border-color: color-mix(in srgb, var(--error) 55%, var(--border)); color: var(--error); }
+.mod-panel-btn.tone-success { border-color: color-mix(in srgb, var(--done) 55%, var(--border)); color: var(--done); }
+@media (pointer: coarse) { .mod-panel-btn { min-height: var(--tap); } }
+/* A mod's icon on a session's row (Sidebar.tsx OpenRow), in its colour */
+.mod-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; max-width: 18px; font-size: 12px; line-height: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Select text (Phone.tsx SelectSheet): the terminal's text, selectable by the phone's own selection */
 .select-sheet .select-text { margin: 0 0 8px; max-height: min(60vh, 540px); overflow: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-field); font-family: var(--font-mono); font-size: 12px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }

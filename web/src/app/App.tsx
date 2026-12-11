@@ -5,7 +5,7 @@ import { render } from "preact";
 import { useEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
 import { pairKey, unpair, whoami } from "../api.ts";
 import { Link, type LinkStatus, type Result, type WindowRequest } from "../link.ts";
-import { AppCtx, textSizeKey, useApp, wishes, type App, type Overlay, type ToastAction } from "./ctx.ts";
+import { AppCtx, routed, textSizeKey, useApp, wishes, type App, type Overlay, type ToastAction } from "./ctx.ts";
 import { Deck } from "./Deck.tsx";
 import { Bell } from "./Bell.tsx";
 import { ConfirmBar, CopySheet, LinkSheet, Menu, Sheet, Toasts, type ToastItem } from "./Overlays.tsx";
@@ -37,6 +37,12 @@ function Root() {
   const [route, setRoute] = useState<App["route"]>(() => parseHash());
   const toastId = useRef(0);
   const initialRouteDone = useRef(false);
+  // every way to a route (go, a link or push tap through hashchange): it shows, over Atlas too
+  const show = (next: App["route"]) => {
+    initialRouteDone.current = true;
+    setRoute(next);
+    setOverlayState(routed);
+  };
   // a browser left in the old saved text-box mode types straight in again, once (phone.ts)
   useEffect(() => {
     if (forgetTypingMode({ get: storageGet, remove: storageRemove }))
@@ -149,10 +155,7 @@ function Root() {
     window.visualViewport?.addEventListener("scroll", vv);
     window.addEventListener("resize", vv);
     vv();
-    const onHash = () => {
-      initialRouteDone.current = true;
-      setRoute(parseHash());
-    };
+    const onHash = () => show(parseHash());
     window.addEventListener("hashchange", onHash);
     // terminal text size: ⌘= ⌘- ⌘0 (Ctrl+Shift off a Mac), never the page's zoom
     const onKey = (e: KeyboardEvent) => {
@@ -219,11 +222,10 @@ function Root() {
     setOverlay: (o) => setOverlayState((x) => ({ ...x, ...o })),
     route,
     go: (r) => {
-      initialRouteDone.current = true;
       const next = { ...route, ...r };
       const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" ? "deck" : "";
       if (location.hash.slice(1) !== hash) location.hash = hash;
-      setRoute(next);
+      show(next);
     },
     fit: focusedFit,
     wish(key, value) {

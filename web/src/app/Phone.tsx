@@ -12,10 +12,11 @@ import { focusSession, IconButton, Sidebar } from "./Sidebar.tsx";
 import { Deck } from "./Deck.tsx";
 import { setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
 import { applyMods } from "../phoneinput.ts";
-import { ActionItemsSection, agentName, PanelRowView, toggleAtlas } from "./Bars.tsx";
+import { ActionItemsSection, agentName, ModPanelView, PanelRowView, toggleAtlas } from "./Bars.tsx";
+import { modPanelsForSession } from "./mods.ts";
 import { AtlasViewPanel } from "./AtlasPage.tsx";
 import { AtlasPinned } from "./atlas/Pinned.tsx";
-import { unreadCount } from "./Bell.tsx";
+import { bellAt, unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
 import { modeBadge, newTabChoices } from "./harness.ts";
 import {
@@ -66,7 +67,7 @@ export function PhoneHome() {
         <span class="brand">Deckhand</span>
         <span class="spacer" />
         {!app.phone ? <IconButton icon="deck" label="Deck" on={!atlasOpen && app.route.screen !== "session"} run={() => (app.setOverlay({ atlas: false }), app.go({ screen: "home" }))} /> : null}
-        <IconButton icon="bell" label="Notifications" badge={unreadCount(app)} run={() => app.setOverlay({ bell: true })} />
+        <IconButton icon="bell" label="Notifications" badge={unreadCount(app)} run={(e) => app.setOverlay({ bell: bellAt(e) })} />
         <IconButton icon="more" label="Menu" run={(e) => menuAt(app, e, [{ label: "Unpair this browser", run: () => app.unpair() }])} />
         {showAtlas && atlasStatus ? (
           <button
@@ -199,7 +200,7 @@ export function PhoneSession({ id }: { id: number }) {
   };
   const panels = sessionPanels(tabs, (t) => store.panels(t));
   const openActions = sessionActionItems(tabs, (t) => store.actionItems(t), activeTabId);
-  const panelsBadge = panels.length + openActions.length;
+  const panelsBadge = panels.length + openActions.length + modPanelsForSession(store.modPanels, s.id).length;
   const nextWaiting = nextWaitingTarget(store.web?.deck, s.id, activeTabId, 1);
   swipeJumpRef.current = (dir: -1 | 1) => {
     const res = nextWaitingTarget(store.web?.deck, s.id, activeTabId, dir);
@@ -796,13 +797,14 @@ export function PanelsSheet() {
   const tabs = s ? app.store.tabs(s.id) : [];
   const panels = s ? sessionPanels(tabs, (t) => app.store.panels(t)) : [];
   const openActions = s ? sessionActionItems(tabs, (t) => app.store.actionItems(t)) : [];
+  const modPanels = modPanelsForSession(app.store.modPanels, id);
   return (
     <div class="scrim" onMouseDown={close}>
       <div class="sheet bottom panels-sheet" role="dialog" aria-label="Panels" onMouseDown={(e) => e.stopPropagation()}>
         <div class="sheet-title">Panels</div>
         <div class="panels-scroll">
           <ActionItemsSection items={openActions} phone={app.phone} />
-          {panels.length === 0 && openActions.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
+          {panels.length === 0 && openActions.length === 0 && modPanels.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
           {panels.map((p) => {
             const shut = folds.has(id, p.id);
             const { head, rows } = panelView(p);
@@ -826,6 +828,9 @@ export function PanelsSheet() {
               </section>
             );
           })}
+          {modPanels.map((p) => (
+            <ModPanelView key={`${p.mod_id}:${p.session_id}:${p.panel_id}`} p={p} />
+          ))}
         </div>
         <button type="button" class="btn wide sheet-cancel" onClick={close}>
           Close

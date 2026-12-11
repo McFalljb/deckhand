@@ -18,7 +18,7 @@ export interface MenuItem {
 
 export interface Overlay {
   menu: { items: MenuItem[]; x: number; y: number } | null;
-  bell: boolean;
+  bell: boolean | { x: number; y: number }; // open; on a desktop, at its button's foot
   sheet: { title: string; body?: string; items: MenuItem[] } | null;
   link: string | null; // a URL waiting for a tap
   copy: string | null; // text to copy by hand (no async clipboard here)
@@ -43,6 +43,12 @@ export interface App {
   unpair(): void;
   // Draws what a click asked for at once, before the core's state says it (wished).
   wish(key: string, value: unknown): void;
+}
+
+// Going to a route (a sidebar row, New session, the Bell, a link, a push tap): Atlas is drawn over
+// the route, so it closes and what was asked for shows. The other overlays stay.
+export function routed(o: Overlay): Overlay {
+  return o.atlas ? { ...o, atlas: false } : o;
 }
 
 // A toast's button (Undo): text only.

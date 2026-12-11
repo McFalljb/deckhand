@@ -17,6 +17,7 @@ export interface WebBar {
   tone: string; // waiting | error | info
   text: string;
   actions: WebBarAction[];
+  primary?: number; // barsFor's: the primary button's index after the Settings links went (-1 none)
 }
 
 export function tabHarnessKey(t: Tab): string {
@@ -26,6 +27,7 @@ export function tabHarnessKey(t: Tab): string {
 // Which action is the bar's primary button: the last command (Restart, Reload; else Later), as the
 // native bar's bold one; never Restart anyway, which the core puts first. -1 = none.
 export function barPrimary(b: WebBar): number {
+  if (b.primary !== undefined) return b.primary;
   const k = b.actions.length - 1;
   return k >= 0 && b.actions[k].command ? k : -1;
 }
@@ -38,5 +40,10 @@ export function barsFor(store: Store, t: Tab): WebBar[] {
   if (t.machine) return [];
   const h = tabHarnessKey(t);
   if (!h || !Array.isArray(all)) return [];
-  return [...all.filter((b) => b.tab === t.id), ...all.filter((b) => b.tab === 0 && b.harness === h)].map((b) => ({ ...b, actions: b.actions.filter((a) => !a.settings) }));
+  // the primary is chosen from the core's actions (as the Mac's bar), then the Settings links go
+  return [...all.filter((b) => b.tab === t.id), ...all.filter((b) => b.tab === 0 && b.harness === h)].map((b) => {
+    const k = barPrimary(b);
+    const actions = b.actions.filter((a) => !a.settings);
+    return { ...b, actions, primary: k < 0 ? -1 : actions.indexOf(b.actions[k]) };
+  });
 }

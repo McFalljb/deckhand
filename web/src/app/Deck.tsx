@@ -275,7 +275,7 @@ function Card({
               onClick={(e) => {
                 e.stopPropagation();
                 focusSession(app, s.id, inline.tabId || undefined);
-                if (app.phone) app.setOverlay({ panels: s.id });
+                app.setOverlay({ panels: s.id });
               }}
             >
               Answer

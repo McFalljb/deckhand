@@ -180,6 +180,28 @@ test("status strip: Restart anyway is carried as the core wrote it, never the st
   assert.deepEqual(barsFor(s, tab(6, { claude_tab: { codex: true } })), [], "a Codex tab: not Claude Code's bar");
 });
 
+test("status strip: the primary button is chosen before the Settings links go, so none is promoted in their place", () => {
+  const s = new Store();
+  const bar = (actions: object[]) => ({ tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "x", actions });
+  const reload = { label: "Reload", command: { type: "claude_reload" } };
+  const settings = { label: "Settings…", settings: "harnesses" };
+  const later = { label: "Later", command: { type: "claude_reload_later" } };
+  const copy = { label: "Copy", copy: "npm i" };
+  const tab = { id: 5, machine: 0, kind: { claude_tab: {} }, title: "", status: "running", agent: "idle", waiting: false, question: false } as any;
+  for (const [actions, labels, primary] of [
+    [[reload, settings], ["Reload"], -1], // its last was a Settings link: none, as at the Mac
+    [[reload, later], ["Reload", "Later"], 1],
+    [[later, settings, reload], ["Later", "Reload"], 1],
+    [[reload, copy], ["Reload", "Copy"], -1],
+    [[settings], [], -1],
+  ] as const) {
+    s.applyFull({ version: 1, state: { webbars: [bar(actions as unknown as object[])] } });
+    const [b] = barsFor(s, tab);
+    assert.deepEqual(b.actions.map((a) => a.label), labels);
+    assert.equal(barPrimary(b), primary, labels.join(","));
+  }
+});
+
 test("status strip: another machine's tab shows none of this machine's bars (#152 review)", () => {
   const s = new Store();
   s.applyFull({ version: 1, state: { webbars: [{ tab: 0, harness: "pi", kind: "reload", tone: "info", text: "pi settings changed", actions: [{ label: "Reload", command: { type: "pi_reload_all", only_changed: true } }] }] } });
@@ -225,4 +247,14 @@ test("terminal text size keys: ⌘= ⌘- ⌘0 on a Mac, Ctrl+Shift elsewhere; no
   assert.equal(textSizeKey(k("Equal", { altKey: true })), null);
   assert.equal(textSizeKey(k("Equal", { metaKey: false, ctrlKey: false, shiftKey: false })), null, "no modifier: the terminal's");
   assert.equal(textSizeKey(k("Equal", mac ? { ctrlKey: true } : { shiftKey: false })), null, "Ctrl alone is the terminal's");
+});
+
+import { routed } from "../src/app/ctx.ts";
+
+test("going to a route (a sidebar row, New session, the Bell, a link, a push tap) closes Atlas over it, on a desktop as on a phone", () => {
+  const none = { menu: null, bell: false, sheet: null, link: null, copy: null, atlas: false, panels: null, select: null };
+  assert.deepEqual(routed({ ...none, atlas: true }), none);
+  assert.deepEqual(routed({ ...none, atlas: true, panels: 4 }), { ...none, panels: 4 }, "only Atlas closes");
+  const kept = { ...none, panels: 4 };
+  assert.equal(routed(kept), kept, "no Atlas: the same overlay, no redraw");
 });

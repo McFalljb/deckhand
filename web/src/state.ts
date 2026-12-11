@@ -118,6 +118,24 @@ export interface WebSessionRow {
   harness?: string;
   modified: number;
 }
+// A Lua mod's panel for a session (0: every session): a table, Markdown or buttons (mods section).
+export interface ModPanelButton {
+  action_id: string;
+  label: string;
+  tone?: string;
+}
+export interface ModPanel {
+  mod_id: string;
+  session_id: number;
+  panel_id: string;
+  kind: "table" | "markdown" | "buttons" | string;
+  title?: string;
+  columns?: string[];
+  rows?: string[][];
+  markdown?: string;
+  buttons?: ModPanelButton[];
+}
+
 export interface WebAttention {
   session: number;
   group: "needs_you" | "finished" | "working" | "idle";
@@ -325,6 +343,9 @@ export class Store {
   }
   get sidebar(): Json {
     return this.sec("view").sidebar ?? {};
+  }
+  get modPanels(): ModPanel[] {
+    return this.sec("mods").mod_panels ?? [];
   }
   get web(): WebView | null {
     return this.sections.get("web") ?? null;

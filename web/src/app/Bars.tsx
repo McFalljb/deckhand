@@ -1,8 +1,9 @@
-// A session's agent panels (published by its bridge) and open action items, as the Panels sheet
-// shows them (Phone.tsx PanelsSheet), and Atlas's name and button.
+// A session's agent panels (published by its bridge), its mods' panels and its open action items,
+// as the Panels sheet shows them (Phone.tsx PanelsSheet), and Atlas's name and button.
 
 import { useApp } from "./ctx.ts";
-import type { ActionItem, PanelRow } from "../state.ts";
+import type { ActionItem, ModPanel, PanelRow } from "../state.ts";
+import { buildModPanelAction } from "./mods.ts";
 
 export function agentName(app: ReturnType<typeof useApp>): string {
   return String(app.store.settings.agent_name || "Atlas");
@@ -107,6 +108,54 @@ export function ActionItemsSection({ items, phone = false }: { items: { tabId: n
           {item.default_plan ? <div class="muted small">Default: {item.default_plan}</div> : null}
         </div>
       ))}
+    </section>
+  );
+}
+
+// A mod's panel: a table, Markdown (as text) or buttons, each button running the mod's action.
+export function ModPanelView({ p }: { p: ModPanel }) {
+  const app = useApp();
+  return (
+    <section class="panel mod-panel">
+      <div class="panel-head mod-panel-head">
+        <span>{p.title || p.panel_id}</span>
+        <span class="spacer" />
+        <span class="mod-badge">mod: {p.mod_id}</span>
+      </div>
+      {p.kind === "table" ? (
+        <div class="mod-panel-table-wrap">
+          <table class="mod-panel-table">
+            {p.columns && p.columns.length > 0 ? (
+              <thead>
+                <tr>
+                  {p.columns.map((c, ci) => (
+                    <th key={ci}>{c}</th>
+                  ))}
+                </tr>
+              </thead>
+            ) : null}
+            <tbody>
+              {(p.rows ?? []).map((row, ri) => (
+                <tr key={ri}>
+                  {row.map((cell, ci) => (
+                    <td key={ci}>{cell}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {p.kind === "markdown" ? <pre class="mod-panel-md">{p.markdown ?? ""}</pre> : null}
+      {p.kind === "buttons" ? (
+        <div class="mod-panel-btns">
+          {(p.buttons ?? []).map((btn) => (
+            <button key={btn.action_id} type="button" class={"mod-panel-btn tone-" + (btn.tone || "normal")} onClick={() => app.run(buildModPanelAction(p, btn.action_id))}>
+              {btn.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
     </section>
   );
 }

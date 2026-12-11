@@ -2536,7 +2536,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   finished: sh12, sh13, sh14`), with how many more lines it has; expand it to read the rest. The
   agent always gets the full message. With `pi-subagents` installed, the agent can also block on its
   running background shells with `bg_wait` (pi tabs then offer `bg_wait`): it returns when one
-  ends, and that shell's notice arrives right after it.
+  ends, and the notices of the shells that ended arrive right after it, as one message. A shell
+  watched by a monitor (a server, a watcher) is never waited on.
 - **Bundled subagents** (`agents`, on by default): registers Deckhand's four subagents with
   `pi-subagents` — `deckhand.worker` (isolated worktree implementation), `deckhand.reviewer`
   (read-only adversarial review), `deckhand.researcher` (read-only external web, docs, papers and

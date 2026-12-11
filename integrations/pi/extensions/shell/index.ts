@@ -17,10 +17,10 @@
  *   `panels` makes them the Shells panel and the bridge reports them as blockers (Deckhand's reload
  *   and restart wait for them: a reload kills every task).
  * - A background-work provider for pi-subagents' `bg_wait` (its docs/extension-api.md, "Background-work
- *   provider API"): a session's running bash_bg tasks are waitable work while the session is inside a
- *   turn, so `bg_wait` blocks until one ends; while a `bg_wait` call is open, notices are steered into
- *   the run instead of held until agent_end. Without pi-subagents (or with another registry version)
- *   nothing changes.
+ *   provider API"): a session's running bash_bg tasks (not those under a monitor) are waitable work
+ *   while a `bg_wait` call is open in it, so `bg_wait` blocks until one ends. Notices held meanwhile go
+ *   into the run as one steer when the last open `bg_wait` returns, instead of waiting for agent_end.
+ *   Without pi-subagents (or with another registry version) nothing changes.
  *
  * Every command goes through lib/guardrails.ts's checkCommand (the user's opt-in command rules, the
  * same files as pi-kit's guardrails), whether or not the guardrails extension is on. Every
@@ -234,19 +234,20 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	let off = ""; // why it stepped back ("" = it did not): it then publishes nothing
 	let sidebar = false; // pi-kit's sidebar shows the rows and counts instead of the widget and footer
 	let panels = false; // Deckhand draws them as its Shells panel (MODE_EVENT)
-	// Notices sent and notices that reached the conversation: while sent > delivered a notice is
-	// queued and will start a turn. A notice consumed inside the run that sent it counts as delivered.
-	let sent = 0;
-	let delivered = 0;
+	// Notices sent with triggerTurn that have not reached the conversation yet (their message_end), by
+	// content: while any is queued it will start a turn (or join the run). Appends (triggerTurn: false)
+	// are not counted, so their message_end cannot hide a queued one.
+	const queued: string[] = [];
+	// The steer sent when the last bg_wait returned, until pi injects it (message_end). Esc clears pi's
+	// queues first, so on an aborted run end it is held again and appended as any held notice.
+	let steered: { batch: string[]; content: string } | undefined;
 	let wake: (() => void) | undefined; // resolves the headless wait
 	let inRun = false; // true between agent_start and agent_end
 	let runAborted = false; // set on aborted agent_end, cleared on agent_start / settle / poll flush
 	let headlessWaiting = false; // true while headless agent_end is awaiting tasks/timers
-	// Between turn_start and turn_end, where every tool call (so every bg_wait) runs. pi awaits each
-	// listener, so turn_end has run before any agent_end handler: pi-subagents' agent_end drain then
-	// sees no work here, whichever extension's handler runs first (the provider at session_start).
-	let inTurn = false;
-	const bgWaits = new Set<string>(); // open bg_wait tool calls in this session
+	// Open bg_wait tool calls in this session (tool_execution_start to _end); cleared at agent_start,
+	// turn_end and agent_end, so a missed tool_execution_end cannot outlive its turn.
+	const bgWaits = new Set<string>();
 	let leaveBgWork: (() => void) | undefined;
 	const held: string[] = []; // notices waiting to be sent as one combined message
 	let mergeTimer: NodeJS.Timeout | undefined;
@@ -379,22 +380,24 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		pollTimer.unref?.();
 	}
 
-	/** steer: deliver into the current run, after the tool calls in progress (used while bg_wait is open). */
+	/** steer: deliver into the current run, after the tool calls in progress (when the last bg_wait returns). */
 	function flushHeld(sendOpts: { triggerTurn?: boolean; steer?: boolean } = {}): void {
 		clearMergeTimer();
 		clearPollTimer();
 		if (!held.length) return;
 		const batch = held.splice(0);
-		const combined = combineNotices(batch);
+		const content = redact(combineNotices(batch), true);
 		const triggerTurn = sendOpts.triggerTurn ?? true;
-		if (triggerTurn) sent++;
+		if (triggerTurn) queued.push(content);
+		if (sendOpts.steer) steered = { batch, content };
 		const rollback = () => {
-			if (triggerTurn) sent = Math.max(0, sent - 1);
+			if (triggerTurn) unqueue(content);
+			if (steered?.content === content) steered = undefined;
 			if (!closed) held.unshift(...batch);
 		};
 		try {
 			const res = pi.sendMessage(
-				{ customType: KEY, content: redact(combined, true), display: true, details: undefined },
+				{ customType: KEY, content, display: true, details: undefined },
 				triggerTurn ? { triggerTurn: true, deliverAs: sendOpts.steer ? "steer" : "followUp" } : { triggerTurn: false },
 			) as unknown;
 			if (res && typeof (res as PromiseLike<unknown>).then === "function") {
@@ -406,12 +409,14 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		}
 	}
 
+	function unqueue(content: string) {
+		const i = queued.indexOf(content);
+		if (i >= 0) queued.splice(i, 1);
+	}
+
 	function notify(text: string) {
 		if (closed) return;
-		held.push(text);
-		// A bg_wait call is waiting on this run's work: the model reads the notice right after it returns
-		// (pi injects a steer after the tool calls in progress), and nothing is left for agent_end to send.
-		if (bgWaits.size && inRun) return flushHeld({ steer: true });
+		held.push(text); // during a run (also while bg_wait is open) it waits for agent_end or bg_wait's return
 		if (!isIdleNow()) {
 			if (!inRun) schedulePoll();
 			return;
@@ -778,7 +783,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			name: "bash_bg",
 			label: "Background shell",
 			description:
-				"Run a command expected to take more than a few seconds in the background (dev servers, watchers, long builds, test suites). Use the normal shell tool for quick commands (searches, listings). Returns inline if it finishes right away; else a notice with its exit code, last lines and output path arrives on exit (do not sleep or poll; no reply needed if nothing to act on). To block until it exits, call bg_wait if you have it; the notice follows its result, and shell_list shows each task's exit status and output path. Stop with shell_stop. In a subagent: start long builds and test runs here, keep working, then collect them before you report with blocking bg_wait (stopOnAttention: false). Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them.",
+				"Run a command expected to take more than a few seconds in the background (dev servers, watchers, long builds, test suites). Use the normal shell tool for quick commands (searches, listings). Returns inline if it finishes right away; else a notice with its exit code, last lines and output path arrives on exit (do not sleep or poll; no reply needed if nothing to act on). Stop with shell_stop. If you have bg_wait: bg_wait({stopOnAttention: false}) blocks until the first running task ends (call it again for the next); its notice follows the result, and shell_list shows each task's exit status and output path. Use all: true only when every running task is work that will end; shell_stop servers and watchers you no longer need (a task under a monitor is never waited on). In a subagent: start long builds and test runs here, keep working, then collect them with bg_wait before you report. Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them.",
 			promptSnippet: "Run a long command (>a few seconds) in the background; use bash for quick commands",
 			promptGuidelines: [
 				"Use bash_bg only for commands expected to run longer than a few seconds (servers, watchers, long builds, test suites); run quick commands (searches, file listings) with bash.",
@@ -938,17 +943,18 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		registered = true;
 		registerTools();
 		if (!loadedCommands(pi, ["shells"]).size) registerCommand();
-		// Only inside a turn: provider work is read in two places, inside a bg_wait call (always within a
-		// turn) and by pi-subagents' agent_end drain (every subagent child, and a headless parent). That
-		// drain waits up to 30 min for listed work and then fails the run, and would keep a child that
-		// ends with a task running (a forgotten server) alive. Listed only within a turn, end of turn stays
-		// as before: a child's tasks die with it, and a headless parent's own hold (agent_end below) waits.
-		// Nothing reads it between turns in an interactive session, so there this changes nothing.
+		// Listed only while a bg_wait call is open in this session. Provider work is read in two places:
+		// inside a bg_wait call (pi awaits tool_execution_start before the tool takes its snapshot) and by
+		// pi-subagents' agent_end drain (every subagent child, and a headless parent), which is no tool
+		// call. That drain waits up to 30 min for listed work and then fails the run, and would keep a
+		// child that ends with a task running (a forgotten server) alive. So the end of a turn stays as
+		// before: a child's tasks die with it, and a headless parent's own hold (agent_end below) waits.
+		// A task under a monitor (a server, a watcher) is not work that ends: bg_wait({all:true}) skips it.
 		leaveBgWork ??= joinBackgroundWork((sessionIds) =>
-			closed || !inTurn
+			closed || !bgWaits.size
 				? []
 				: running()
-						.filter((t) => t.session && (!sessionIds || sessionIds.includes(t.session)))
+						.filter((t) => t.session && !t.watch && (!sessionIds || sessionIds.includes(t.session)))
 						.map((t) => ({ id: t.id, sessionId: t.session! })),
 		);
 	});
@@ -961,8 +967,11 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		refresh();
 	});
 	pi.on("message_end", (e) => {
-		const m = e.message as { role?: string; customType?: string };
-		if (m.role === "custom" && m.customType === KEY) delivered++;
+		const m = e.message as { role?: string; customType?: string; content?: unknown };
+		if (m.role !== "custom" || m.customType !== KEY) return;
+		const content = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? m.content.map((c: any) => c?.text ?? "").join("") : "";
+		unqueue(content);
+		if (steered?.content === content) steered = undefined;
 	});
 
 	// Headless (print/json): pi would exit with tasks or timers pending, so wait for the next notice
@@ -974,7 +983,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	// lists what still runs and starts a turn, so the model can stop a stuck task. That turn's own
 	// agent_end waits again. Timers alone get no check-in: they fire on their own.
 	// pi's hasPendingMessages() does not count extension follow-ups, so queued notices are counted here.
-	const pending = (ctx: ExtensionContext) => sent > delivered || ctx.hasPendingMessages();
+	const pending = (ctx: ExtensionContext) => queued.length > 0 || ctx.hasPendingMessages();
 	const lastOutput = (t: Task) => {
 		try {
 			const st = fs.statSync(t.out, { throwIfNoEntry: false });
@@ -987,26 +996,26 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		lastCtx = ctx;
 		inRun = true;
 		runAborted = false;
+		bgWaits.clear();
 		clearMergeTimer();
 		clearPollTimer();
 	});
-	pi.on("turn_start", () => {
-		inTurn = true;
-	});
 	pi.on("turn_end", () => {
-		inTurn = false;
+		bgWaits.clear();
 	});
 	// pi awaits these before the tool runs and before its result is used.
 	pi.on("tool_execution_start", (e) => {
 		const ev = e as { toolName?: string; toolCallId?: string };
-		if (ev.toolName !== "bg_wait") return;
-		bgWaits.add(ev.toolCallId || "bg_wait");
-		// Notices held from earlier in this run (a task that ended before the wait) come in with it too.
-		if (held.length && inRun) flushHeld({ steer: true });
+		if (ev.toolName === "bg_wait") bgWaits.add(ev.toolCallId || "bg_wait");
 	});
+	// The last open bg_wait returned: everything held this run (tasks that ended before or during the
+	// wait) goes in as ONE steer, which pi injects at the next turn start, right after bg_wait's result.
+	// pi steers one queued message per turn, so a second steer would only arrive after the model's next
+	// reply (maybe its report): while one is not injected yet, notices stay held for agent_end as before.
 	pi.on("tool_execution_end", (e) => {
 		const ev = e as { toolName?: string; toolCallId?: string };
-		if (ev.toolName === "bg_wait") bgWaits.delete(ev.toolCallId || "bg_wait");
+		if (ev.toolName !== "bg_wait" || !bgWaits.delete(ev.toolCallId || "bg_wait")) return;
+		if (!bgWaits.size && held.length && inRun && !steered) flushHeld({ steer: true });
 	});
 	pi.on("agent_settled", (e, ctx) => {
 		lastCtx = ctx;
@@ -1033,9 +1042,18 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	pi.on("agent_end", async (e, ctx) => {
 		lastCtx = ctx;
 		inRun = false;
+		bgWaits.clear();
 		clearMergeTimer();
 		clearPollTimer();
+		const lost = steered;
+		steered = undefined; // a steer not injected by a normal run end stays in pi's queue
 		if (wasAborted(e)) {
+			// A steer not injected yet was cleared from pi's queues by Esc: hold it again, so it is
+			// appended below like any notice held at an abort.
+			if (lost) {
+				unqueue(lost.content);
+				held.unshift(...lost.batch);
+			}
 			// In pi 1.8.0 _agentRunAbortRequested skips agent.continue() after an aborted agent_end,
 			// and flushing with triggerTurn:true on agent_settled would start a new run inside abort();
 			// remember the abort so agent_settled (or the poll fallback) appends with triggerTurn:false.
@@ -1090,6 +1108,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		leaveBgWork?.();
 		leaveBgWork = undefined;
 		bgWaits.clear();
+		steered = undefined;
 		wake?.();
 		for (const w of wakes.values()) clearTimer(w.timer);
 		wakes.clear();

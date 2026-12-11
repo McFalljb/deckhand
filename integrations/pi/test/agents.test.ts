@@ -37,6 +37,9 @@ import deckhandAgentsExtension from "../extensions/agents/index.ts";
 import readonlyGuardrails from "../extensions/guardrails/readonly.ts";
 import modelRulesExtension from "../extensions/model-rules/index.ts";
 
+// Run from inside a pi subagent (a Deckhand worker), these are inherited; the extensions read them.
+for (const k of ["PI_SUBAGENT_CHILD", "DECKHAND_WORKER_BRIEF_FILE"]) delete process.env[k];
+
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const ROOT = path.resolve(HERE, "..");
 
@@ -429,7 +432,12 @@ test("bundled default role bodies exist under lib/agent-defaults, compose with p
 	assert.match(byName["deckhand.worker"].systemPrompt, /bash_bg/);
 	assert.match(byName["deckhand.worker"].systemPrompt, /shell_stop/);
 	// Long work: bash_bg, keep working, collect with blocking bg_wait; tasks still die at turn end.
-	assert.match(byName["deckhand.worker"].systemPrompt, /Start long builds and test runs with `bash_bg`, keep working, then collect them before you report with blocking `bg_wait` \(`stopOnAttention: false`/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /Start long builds and test runs with `bash_bg`, keep working, then collect them before you report with blocking `bg_wait\(\{ stopOnAttention: false \}\)`\. It returns when the first running task ends/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /Call it again for the next one/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /Use `all: true` only when every running task is work that will end; `shell_stop` servers and watchers you no longer need\./);
+	assert.doesNotMatch(byName["deckhand.worker"].systemPrompt, /`all: true` for every task/);
+	// Fallback when bg_wait cannot see the tasks (older pi-subagents, wait tool off).
+	assert.match(byName["deckhand.worker"].systemPrompt, /If `bg_wait` says there is nothing to wait for while `shell_list` shows your tasks running .*wait in blocking `bash` instead: `while kill -0 <pid>; do sleep 5; done`/);
 	assert.match(byName["deckhand.worker"].systemPrompt, /your `bash_bg` tasks still die with you/);
 	assert.match(byName["deckhand.worker"].systemPrompt, /wait for them with `bg_wait` or `shell_stop` them first/);
 	assert.doesNotMatch(byName["deckhand.worker"].systemPrompt, /Run long builds and test runs in plain `bash`/);

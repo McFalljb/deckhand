@@ -745,7 +745,7 @@ def run_chunk(name, tests, tmp_root, index, binary, timeout=DEFAULT_TIMEOUT, fin
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-j", type=int, default=int(os.environ.get("UNIT_JOBS", "0")) or None,
-                    help="parallel processes (default: half the CPUs, at most 6; UNIT_JOBS)")
+                    help="parallel processes (default: two thirds of the CPUs, at most 8; UNIT_JOBS)")
     ap.add_argument("--timeout", default=os.environ.get("UNIT_TIMEOUT", str(DEFAULT_TIMEOUT)),
                     help=f"per-process wall-clock limit in seconds (default: {DEFAULT_TIMEOUT}; UNIT_TIMEOUT)")
     build = ap.add_mutually_exclusive_group()
@@ -781,7 +781,8 @@ def main():
     if a.perf_strict:
         os.environ["DECKHAND_PERF_STRICT"] = "1"
     os.chdir(ROOT)
-    jobs = a.j or max(2, min(6, (os.cpu_count() or 4) // 2))
+    # most test processes wait on files and child processes about half their time (`unit: CPU`)
+    jobs = a.j or max(2, min(8, (os.cpu_count() or 4) * 2 // 3))
     # --timing-after: this process gone (build.sh killed) is a reason to stop waiting
     watch = a.timing_after_pid or os.getppid()
 

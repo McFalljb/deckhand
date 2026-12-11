@@ -76,6 +76,8 @@ atlas_skills_apply :: proc(r: core.Result) {
 	copy(nats[:], wire.native_skills)
 	atlas_page.skills = dhs
 	atlas_page.native_skills = nats
+	core.skills_snapshot_invalidate() // a file fixed a moment ago: read again, not the last 2 s's
+	atlas_page.skill_problems = core.skills_problems(a)
 	sp_skill_file_forget() // Settings' SKILL.md: read again
 }
 

@@ -22,6 +22,7 @@ Open_File :: struct {
 	col:     int `cmd:"omit,nonneg"`,
 	session: u64 `cmd:"omit"`, // open session (0 = the current one)
 	preview: bool `cmd:"omit"`, // a preview tab: replaces the session's clean preview tab (a file already open is only focused)
+	background: bool `cmd:"omit"`, // the tab opens (or comes to the front) in its session's focused pane, the session not focused: the window's Settings page stays on screen
 }
 
 // A preview tab becomes an ordinary one (double-click, editing).

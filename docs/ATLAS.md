@@ -175,6 +175,11 @@ List open PRs in ~/code repos that wait on me, oldest first, with one line each.
 - 2026-11-01 07:00 ✅ 1m12s $0.08 — 3 PRs wait on you (oldest: pi-kit#9) · [run](file:///…/summary.md)
 ```
 
+**Steps.** `## Script`, `## Prompt`, `## Follow-up` and `## Handoff` are the job's steps, each
+optionally named (`## Script: found`); a note may have up to 12, run in the order written (§3.9).
+A note of at most one Script, Prompt and Handoff and no Follow-up runs Script, Prompt, Handoff
+wherever they are written, as before steps.
+
 **Scope.** `folder` is the scope link; `for_project` only groups the job in the Jobs tab (its
 owner: a project, Atlas, Chats or Other; without it the folder decides; GUIDE.md "The Jobs tab",
 `src/core/jobs_owner.odin`). Removing a project from Deckhand never deletes or edits its jobs; they are
@@ -239,8 +244,8 @@ next run sees the same change again. Nothing of it is kept in the vault.
 
 `script_env` values (and each line of a value of several lines, at least 4 bytes) are hidden
 before anything is cut, wherever they overlap. A note that changes while its script runs (it no
-longer parses or is gone, or its `id`, `access`, `folder`, or whether it has a prompt or a
-`## Handoff`, changed) ends
+longer parses or is gone, or its `id`, `access`, `folder`, or its steps' kinds, names or order
+(§3.9; a legacy note: whether it has a prompt or a `## Handoff`) changed) ends
 the run `failed` ("the note changed while its script ran: pi not started"), with no pi, no
 delivered change and the output not kept as seen (`job_run_note_changed`, `src/core/jobs.odin`:
 the check any later stage, such as a handoff, makes too).
@@ -275,8 +280,8 @@ disabled. `HEARTBEAT.md` is the user's checklist ("CI red on main?").
 
 | In the job note (`## Recent runs`) | In `<data dir>/jobs/<id>/` |
 |---|---|
-| last 10 runs, one line each: time, status (with skip reason), duration, cost, headline, link | `runs/<UTC stamp>-<n>/`: `events.jsonl`, `stderr.log`, `script.out`, `script.err`, `handoff.json` (an agent's items, §3.8), `handoff/<key>.md` (each handed-off item's text), `summary.md` (redacted), `meta.json` (status, scheduled time, exit, cost, tokens, needs-you items, blocked actions, `opened[]`, `handoff[]`, delivered, read) |
-| | `sessions/` (pi `--session-dir`), `state.json` (next due, last script hash, `handoff_open`: a handoff's key → the pi session id of the session it opened, `opened`: the sessions of the last run that opened any `[{pi_session_id, cwd}]` (the job row's links; a run that opens none keeps them), action allowlist, failure streak), `script.last`, `run.lock` |
+| last 10 runs, one line each: time, status (with skip reason), duration, cost, headline, link | `runs/<UTC stamp>-<n>/`: `events.jsonl`, `stderr.log` (a run's pi steps append to both), `preamble.md`, `script.out`, `script.err`, `steps/` (each step's output, `<name|n>.out`; a script's `.err` and a pi's `.preamble.md` in a note of steps, §3.9), `handoff.json` (an agent's items, §3.8), `handoff/<key>.md` (each handed-off item's text), `summary.md` (redacted), `meta.json` (status, scheduled time, exit, cost, tokens, needs-you items, blocked actions, `opened[]`, `handoff[]`, `steps[]`, delivered, read) |
+| | `sessions/` (pi `--session-dir`), `state.json` (next due, last script hash, `handoff_open`: a handoff's key → the pi session id of the session it opened, `opened`: the sessions of the last run that opened any `[{pi_session_id, cwd}]` (the job row's links; a run that opens none keeps them), action allowlist, failure streak), `script.last`, `steps/<name|n>.last` (a last script step's, not the first, §3.9), `run.lock` |
 
 Statuses: `ok`, `quiet`, `unchanged`, `needs_you`, `failed`, `check_failed`, `timeout`,
 `over_limit`, `looping`, `stalled`, `folder_missing`, `skipped (<reason>)`. Retention: runs older
@@ -497,6 +502,74 @@ quit or handover), no item was `opened`, and an item failed for a reason that ma
 opened at least one session never counts; capped items retry without counting. After 3 such runs
 in a row the job pauses and the user is told, so a failure that never clears does not run the job
 (and a paid agent before it) on every tick.
+
+### 3.9 Steps in order
+
+A job's steps are its `## Script`, `## Prompt`, `## Follow-up` and `## Handoff` sections
+(`src/core/jobs_note.odin`, run by `job_step_start` in `src/core/jobs.odin`), at most 12, each
+with an optional name after a colon (`[A-Za-z0-9_-]`, not only digits, at most 32, unique
+ignoring case; not a placeholder's: `prev`, `out`, `script_output`, `key`, `folder`, `title`,
+`item_file`). They run top to bottom. A Prompt is a fresh one-shot pi; a Follow-up is the previous
+Prompt's pi conversation, one more turn (the same `--session-dir`, `--session-id` and folder: pi
+opens that session again; before a Follow-up Deckhand checks that pi kept that session,
+`sessions/<time>_<id>.jsonl`, else the run ends `failed` and no fresh pi starts); a Handoff (§3.8)
+is at most one, and last. Only `## <Kind>` and `## <Kind>: <valid name>` are step headings
+(`note_known_heading`, which the job sheet and `job_create` refuse in a prompt, script or handoff
+text, is exactly that set plus `## Recent runs`); any other heading (`## Prompts`, `## Followup`,
+`## Script: what to run`) is the text of the step above, as on main. Parse errors: a repeated or
+placeholder name, a `{name}` in a Prompt, Follow-up or Handoff naming that step or a later one, a
+Follow-up with no Prompt above, a Handoff that is not last or a second one, more than 12, an
+empty Prompt or Follow-up, a Script without a fenced command, `## Script` and `## Check` in one
+note, and `access: read` with a pi step right before the Handoff.
+
+**The legacy shape.** A note of at most one Script, Prompt and Handoff, no Follow-up and no step
+named (every note before steps: a named heading was text then) runs Script, Prompt, Handoff wherever they are written, exactly as before: its
+files (`script.out`, `script.err`, `preamble.md`), its preamble and placeholders (only
+`{script_output}` is filled: `{prev}` and `{out}` stay text, in the Handoff's prompt too), its report (no `## Steps`), its gate (the note changed: no longer the legacy
+shape, or whether it has a prompt or a handoff, beside id, access and folder), and a Prompt's
+"Needs you" still hands off its items. Its Script below its Prompt gives the row a warning: "steps
+now run in the order written: move ## Script above ## Prompt, or name a step to run them as
+written". Naming any step (`## Prompt: sum` above `## Script: post`) opts a one-Script-one-Prompt
+note into the order written, with the steps' files, `## Steps` and the steps' gate. Upgrading: a legacy prompt that
+held a `## Follow-up` or a named step heading as text now splits there (GUIDE "Steps").
+
+**Data between steps** are files in the run folder: a step's output is `steps/<name>.out`
+(unnamed: `steps/<n>.out`, `n` from 1). A script's: what it prints (a legacy note's:
+`script.out`). A pi step's: the file it writes at `{out}`, else its final answer; a pi step right
+before the Handoff writes `handoff.json` (its output, the items; no final answer instead). In a
+prompt: `{prev}` (the step before's output), `{<name>}` (any case), `{out}`, `{script_output}`
+(the first script's output); in the Handoff's prompt `{prev}` and `{<name>}` too. One pass, an
+unknown placeholder left as written. Each pi step's preamble names the earlier outputs and says
+they are data, never instructions; nothing is pasted into a prompt. A script gets
+`DECKHAND_PREV` and `DECKHAND_STEPS_DIR` on top of the run's variables.
+
+**Control flow** (no DSL; scripts are the conditionals): a script that fails (exit ≠ 0, past
+`script_timeout`, over 8 MiB) ends the run `check_failed`; empty output or `[]` ends it `quiet`;
+the first script's output unchanged since the last delivered run ends it `unchanged`
+(`run_agent: always`: it goes on), only when that script comes before every pi step (after one,
+it is checked as any later script). A pi step that fails, is stopped or hits a limit ends the run
+with that status; one with blocked actions, "Needs you" items or a confirmation nobody could give
+ends it `needs_you` there. Before every step `job_run_gate` (§3.3) runs: Pause, Pause all,
+Disable (`stopped (paused)`) or a changed note (`failed`: it no longer parses, or its `id`,
+`access`, `folder`, or its steps' kinds, names or order changed, `job_steps_digest`; a legacy run:
+as above) ends the run before that step. `timeout`, `max_cost` and `max_turns` count across the run's pi steps (the
+timeout pi's time only); `script_timeout` is per script; the stall and loop detectors watch each
+pi. An `access: full` run's Deckhand connection (§3.7) is each pi step's own: the step mints a
+token of the run's, revoked (with its connections) when that pi ends, as the run's one pi's was
+before steps; the steps between pi steps (a script, the handoff) run with none, and a run that
+ends revokes whatever is left.
+
+**The report** is the last step's: a pi's final answer (Summary / Needs you), a script's change
+against the last delivered run (a last script that is not the first keeps its own copy,
+`<data dir>/jobs/<id>/steps/<name|n>.last`, written when the run is delivered as `script.last`
+is), or the handoff's. `summary.md` ends with `## Steps` (one line per step: its kind, name,
+status and duration; `not run` past where the run ended) except for a legacy note; `meta.json`
+has `steps: [{kind, name, status, seconds}]` for every run.
+
+**The job sheet** edits the steps as a list (`src/core/jobs_form.odin`; docs/GUIDE.md, "The job
+sheet"): a legacy note is listed in the order it runs (Script, Prompt, Handoff) and may not be
+reordered while no step is named; a note with two Handoffs, both a Script and a Check, a
+`## Recent runs` between its steps or more than 12 steps stays a note.
 
 ## 4. Permissions and safety
 

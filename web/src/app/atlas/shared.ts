@@ -94,6 +94,7 @@ const POLICY_RULE_LABELS: Record<string, string> = {
   prefer_rg_over_grep: "Prefer rg over grep",
   prefer_fd_over_find: "Prefer fd over find",
   require_tests_before_push: "Require tests before push",
+  no_foreground_sleep: "No long foreground sleep",
 };
 const POLICY_HARNESS_LABELS: Record<string, string> = { pi: "pi", claude: "Claude Code", codex: "Codex" };
 

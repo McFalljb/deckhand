@@ -3130,3 +3130,73 @@ copilot_cli_harness_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, run(&c4, {"review", "run", "--harness", "copilot", "--dry-run"}), 0)
 	testing.expect(t, len(f4.sent) == 1 && strings.contains(f4.sent[0], `"harness":"copilot"`), "review run accepts copilot")
 }
+
+// The cases shared with core's and pi's copies of the no_foreground_sleep matcher.
+CLI_NO_FOREGROUND_SLEEP_CASES :: #load("../../integrations/pi/test/fixtures/no-foreground-sleep.json", string)
+
+@(test)
+hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
+	base_tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if base_tmp == "" do base_tmp = "/tmp"
+	tmp_dir := fmt.tprintf("%s/dh-pol-sleep-test-%d", base_tmp, posix.getpid())
+	os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+	env := make(map[string]string)
+	env["DECKHAND_SOCKET"] = "/nonexistent.sock"
+	env["DECKHAND_CLAUDE_TOKEN"] = "t"
+	env["TMPDIR"] = tmp_dir
+
+	nudge := "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check."
+	shadow_reply := `{"ok":true,"data":{"policies":[{"id":"pol-sleep-sh","kind":"command_guard","rule":"no_foreground_sleep","threshold":1,"max_triggers_per_session":3,"shadow_mode":true,"shadow_until_ts":9999999999,"nudge_text":"Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check."}]}}`
+	stdin_for :: proc(session, cmd: string, background := false) -> string {
+		ti := jw_begin()
+		jw_str(&ti, "command", cmd)
+		if background do jw_raw(&ti, "run_in_background", "true")
+		w := jw_begin()
+		jw_str(&w, "session_id", session)
+		jw_str(&w, "hook_event_name", "PreToolUse")
+		jw_str(&w, "tool_name", "Bash")
+		jw_raw(&w, "tool_input", jw_end(&ti))
+		return jw_end(&w)
+	}
+
+	// A shadow policy: a match records shadow:true and says nothing; a miss never calls core.
+	cases, perr := parse_obj(CLI_NO_FOREGROUND_SLEEP_CASES)
+	testing.expect(t, perr, "fixture parses")
+	for want in ([]bool{true, false}) {
+		for c in get_arr(cases, want ? "match" : "no_match") {
+			cmd := string(c.(json.String))
+			f: Fake
+			f.replies["policy_active"] = shadow_reply
+			ctx := test_ctx(&f, stdin = stdin_for("sess-sleep-sh", cmd), env = env)
+			testing.expect_value(t, run(&ctx, {"hook", "policy-guard"}), 0)
+			if want {
+				testing.expectf(t, len(f.sent) == 2, "match %q: want policy_active + record, sent %d", cmd, len(f.sent))
+				if len(f.sent) == 2 {
+					rec, _ := parse_obj(f.sent[1])
+					testing.expect_value(t, get_text(rec, "policy_id"), "pol-sleep-sh")
+					testing.expect(t, is_true(rec, "shadow"), "shadow hit")
+				}
+			} else {
+				testing.expectf(t, len(f.sent) == 0, "no match %q: want no call, sent %d", cmd, len(f.sent))
+			}
+			silent(t, &ctx)
+		}
+	}
+
+	// Claude's background shell (run_in_background, its bash_bg) is never a foreground wait.
+	f_bg: Fake
+	f_bg.replies["policy_active"] = shadow_reply
+	c_bg := test_ctx(&f_bg, stdin = stdin_for("sess-sleep-bg", "sleep 60; tail x.log", background = true), env = env)
+	testing.expect_value(t, run(&c_bg, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_bg.sent), 1) // policy_active only, no record
+	silent(t, &c_bg)
+
+	// An approved (enforced) policy for the rule nudges with its vetted text.
+	f_en: Fake
+	f_en.replies["policy_active"], _ = strings.replace_all(shadow_reply, `"shadow_mode":true`, `"shadow_mode":false`, context.temp_allocator)
+	c_en := test_ctx(&f_en, stdin = stdin_for("sess-sleep-en", "sleep 20; tail x"), env = env)
+	testing.expect_value(t, run(&c_en, {"hook", "policy-guard"}), 0)
+	testing.expect_value(t, len(f_en.sent), 2)
+	testing.expect_value(t, get_text(get_obj(out_obj(&c_en), "hookSpecificOutput"), "additionalContext"), nudge)
+}

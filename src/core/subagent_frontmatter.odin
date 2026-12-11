@@ -1018,12 +1018,17 @@ subagent_resolve_skill_dirs :: proc(
 
 Subagent_Fm_Lint_Issue :: struct {
 	code:     string, // "malformed_frontmatter" | "invalid_mode" | "invalid_thinking" | "invalid_harness"
-	severity: string, // "error" | "warning"
+	severity: string, // "error" (not exported to the staged harnesses: subagent_export_raw_ok) | "warning"
 	message:  string,
 }
 
-// Inspects raw subagent markdown for malformed YAML frontmatter fences or invalid
-// enum values (mode, thinking, harnesses) that subagent_parse_md tolerantly ignores.
+// What an error in a profile file means (Settings' detail, the save toast, GUIDE): the staged
+// exports skip the file (subagent_export_raw_ok); pi reads it itself (integrations/pi/lib/agents.ts).
+SUBAGENT_LINT_GATE_TEXT :: "Not exported to Claude, Codex, Copilot or agy until it's fixed (a built-in role uses its default there); pi reads the file itself and ignores what it can't read"
+
+// Inspects raw subagent markdown for malformed YAML frontmatter fences or invalid enum values
+// (mode, thinking, harnesses) that subagent_parse_md tolerantly ignores. Everything the parser
+// reads as front matter (lists inline or in blocks, indented or not; block scalars) lints clean.
 subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_allocator) -> []Subagent_Fm_Lint_Issue {
 	out := make([dynamic]Subagent_Fm_Lint_Issue, 0, 4, allocator)
 	s, _ := strings.remove_all(raw, "\x00", context.temp_allocator)
@@ -1131,8 +1136,14 @@ subagent_lint_raw_frontmatter :: proc(raw: string, allocator := context.temp_all
 					})
 				}
 			}
+			continue
 		case:
 			i += 1
+		}
+		// a key with no value: a block list may follow, its items at column 0 as well (`tools:` then
+		// `- read`), as subagent_parse_md reads them
+		if subagent_fm_strip_inline_comment(v) == "" {
+			_, i = subagent_fm_parse_block_list(fm_lines, i, context.temp_allocator)
 		}
 	}
 	return out[:]

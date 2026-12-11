@@ -29,6 +29,7 @@ export interface JobRow {
   machine: number;
   owner: OwnerKind;
   owner_name: string;
+  progress: string; // a running job's step (Job_Row.progress: "step 2/4: Prompt triage"; "" = none)
 }
 
 // A session a job's last run opened (Job_Opened_Link, src/core/jobs.odin): found again by its
@@ -84,6 +85,7 @@ export function jobRows(raw: unknown): JobRow[] {
       machine: num(j.machine),
       owner: (OWNER_ORDER as string[]).includes(j.owner) ? j.owner : "other",
       owner_name: str(j.owner_name),
+      progress: str(j.progress),
     }));
 }
 
@@ -192,7 +194,7 @@ export function groupOwnerValue(g: JobGroup, projects: { cwd: string; label?: st
 // The run's second line, as the window words it (job_line).
 export function jobLine(j: JobRow, now: number): { text: string; tone: "error" | "running" | "waiting" | "muted" } {
   if (j.err) return { text: `Error: ${j.err}`, tone: "error" };
-  if (j.running) return { text: "Running…", tone: "running" };
+  if (j.running) return { text: j.progress ? `Running · ${j.progress}` : "Running…", tone: "running" };
   if (j.paused) return { text: `Paused: ${j.paused_why}`, tone: "waiting" };
   if (j.queued) return { text: "Queued (runs at once limit)", tone: "muted" };
   let next = "manual";
@@ -401,4 +403,48 @@ export function recentLine(line: string): string {
   const i = t.indexOf(" · [run](");
   if (i >= 0) t = t.slice(0, i);
   return t;
+}
+
+// ---- the job sheet's steps (src/core/jobs_form.odin Job_Form_Step, job_form_step_add/_move/_remove) ----
+
+export type StepKind = "script" | "prompt" | "follow-up" | "handoff";
+export const STEP_KINDS: [StepKind, string][] = [
+  ["script", "Script"],
+  ["prompt", "Prompt"],
+  ["follow-up", "Follow-up"],
+  ["handoff", "Handoff"],
+];
+export const STEPS_MAX = 12; // JOB_STEPS_MAX
+
+// A step of the sheet's list: from is the note's step it was read from (0 = a new one), so the
+// core rewrites only what changed.
+export interface JobStep {
+  kind: StepKind;
+  name: string;
+  text: string;
+  from: number;
+}
+
+// The list with an empty step of kind added: after the others, before a Handoff that ends it
+// (unless it is one); at = its index (-1: the list is full).
+export function stepAdd(steps: JobStep[], kind: StepKind): { steps: JobStep[]; at: number } {
+  if (steps.length >= STEPS_MAX) return { steps, at: -1 };
+  let at = steps.length;
+  if (kind !== "handoff" && at > 0 && steps[at - 1].kind === "handoff") at--;
+  const out = steps.slice();
+  out.splice(at, 0, { kind, name: "", text: "", from: 0 });
+  return { steps: out, at };
+}
+
+// The list with step i moved up (-1) or down (1); the same list when it cannot move.
+export function stepMove(steps: JobStep[], i: number, by: -1 | 1): JobStep[] {
+  const to = i + by;
+  if (i < 0 || i >= steps.length || to < 0 || to >= steps.length) return steps;
+  const out = steps.slice();
+  [out[i], out[to]] = [out[to], out[i]];
+  return out;
+}
+
+export function stepRemove(steps: JobStep[], i: number): JobStep[] {
+  return steps.filter((_, k) => k !== i);
 }

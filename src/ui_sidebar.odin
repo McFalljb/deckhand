@@ -600,11 +600,6 @@ menu_run :: proc(i: int) {
 			menu_close()
 			return
 		}
-		if sp_cmd, is := it.cmd.(core.Subagent_Profile_Set); is {
-			atlas_subprof_patch_from_menu(sp_cmd)
-			menu_close()
-			return
-		}
 		if pa, is := it.cmd.(core.Panel_Action); is {
 			pa_copy := core.Panel_Action{
 				tab_id = pa.tab_id,

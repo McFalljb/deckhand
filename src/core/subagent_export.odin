@@ -607,6 +607,7 @@ subagent_export_load_custom_dir :: proc(
 			break
 		}
 
+		if !subagent_export_raw_ok(raw) do continue // an error Settings shows: not exported until fixed
 		fm, parsed_body, _ := subagent_parse_md(raw, allocator)
 		body := subagent_export_sanitize_body(parsed_body, allocator)
 		if body == "" do continue
@@ -616,6 +617,16 @@ subagent_export_load_custom_dir :: proc(
 		dest[entry.slug] = entry
 		loaded += 1
 	}
+}
+
+// A profile file with an error Settings shows (subagent_lint_raw_frontmatter: bad YAML, an invalid
+// mode, thinking or harness) is not exported to the staged harnesses (Claude, Codex, Copilot, agy)
+// until it is fixed, so a hand edit never half-applies there; a built-in role keeps its default
+// meanwhile. pi reads the file itself (integrations/pi/lib/agents.ts) and ignores what it can't
+// read (SUBAGENT_LINT_GATE_TEXT).
+subagent_export_raw_ok :: proc(raw: string) -> bool {
+	for iss in subagent_lint_raw_frontmatter(raw, context.temp_allocator) do if iss.severity == "error" do return false
+	return true
 }
 
 // Collects all enabled Deckhand subagents for `(harness, project_cwd)` in deterministic order:
@@ -639,7 +650,7 @@ subagent_collect_for_harness :: proc(
 		fm := Subagent_Frontmatter{}
 		body := strings.clone(prof.default_text, allocator)
 
-		if prof.exists {
+		if prof.exists && subagent_export_raw_ok(prof.text) { // with a problem: the built-in default until it is fixed
 			parsed_fm, parsed_body, has_fm := subagent_parse_md(prof.text, allocator)
 			if has_fm {
 				fm = parsed_fm
@@ -1670,6 +1681,11 @@ subagent_preview_harness_export :: proc(
 ) -> string {
 	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
 	if h == "" do h = "pi"
+	if h != "pi" { // the export gate (subagent_export_raw_ok); pi reads the file itself
+		for iss in subagent_lint_raw_frontmatter(raw_md, context.temp_allocator) do if iss.severity == "error" {
+			return fmt.aprintf("# Not exported: %s%s", iss.message, is_builtin ? "\n# (the built-in role's default is exported until it's fixed)" : "", allocator = allocator)
+		}
+	}
 	fm, parsed_body, has_fm := subagent_parse_md(raw_md, context.temp_allocator)
 	if has_fm && !subagent_export_matches_harness(fm.harnesses, h) {
 		return fmt.aprintf("# Not exported for %s (excluded by harnesses filter)", h, allocator = allocator)

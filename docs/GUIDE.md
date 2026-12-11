@@ -2386,7 +2386,7 @@ window, open it: not Atlas or another agent, not a script, not another machine.
 On the left is a 4-group list of sections:
 
 - **Workspace & App:** **General & Appearance**, **Sessions, Folders & Safety** (including confirmation rules and close prompts), **Notifications**
-- **Coding Harnesses & Authoring:** **Harnesses & Accounts** (pi, Claude Code, Codex, Antigravity, Copilot, plus Harness Overlays), **Instructions** (Global `AGENTS.md`, per-harness overrides, effective preview, native adoption, and repo `AGENTS.md` proposals), **Subagents** (built-in and custom profiles with their model, thinking, harnesses, skills and MCP servers, the profile file and harness preview; **Delete…** moves a custom profile to **Archived**), **Skills** (Deckhand and native skills with `+ New skill`, in-place editing, Lock/Unlock, Pin, Atlas patch governance, model/project/harness scopes, verify/lint, native adoption, and **Delete…** to **Archived**)
+- **Coding Harnesses & Authoring:** **Harnesses & Accounts** (pi, Claude Code, Codex, Antigravity, Copilot, plus Harness Overlays), **Instructions** (Global `AGENTS.md`, per-harness overrides, effective preview, native adoption, and repo `AGENTS.md` proposals), **Subagents** (built-in and custom profiles with their model, thinking, harnesses, skills and MCP servers, the profile file and harness preview; **Delete…** moves a custom profile to **Archived**), **Skills** (Deckhand and native skills with `+ New skill`, Open in editor for the `SKILL.md`, Lock/Unlock, Pin, Atlas patch governance, model/project/harness scopes, verify/lint, native adoption, and **Delete…** to **Archived**)
 - **Atlas, Autonomy & Automation:** **Atlas & Learning** (Atlas name, grouped model pickers, learning switches including **Auto-investigate** (off by default; at most one budgeted background investigation a day, which only proposes changes for your approval; only you, at this Mac), safety dials, 24h review token budget, and transcript retention), **Policies & Guardrails** (runtime policies and vetted command guardrails CRUD), **Automation & Jobs** (pause all, custom `pi` path, and all 10 global job limits with presets and custom numeric input), **Extensions & Mods** (mod switches, Lua mods management, and integrity check)
 - **Connectivity:** **Machines & Web Access** (including machine SSH target and optional display name), and at the bottom **This project · <name>**: the files of the project of the session you opened it from.
 
@@ -2539,6 +2539,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     at its next command. Interpreters and scripts (including one written to the scratch folder
     and then run) can still write anywhere: the read-only guard is best effort, not a sandbox.
   `/guardrails` lists the rules.
+  It also smooths tool calls the agent sends together in one message (in subagent workers too, and
+  even when pi-kit's guardrails rules apply instead): a `read` of a file that a `bash` call in the
+  same message is still creating waits for that command (until it ends, or Esc) and reads again
+  (pi's own `read` only); a `subagent` whose `cwd` doesn't exist yet while such a command that
+  names it is still running is refused with a note to send it again after that result; and a
+  `subagent` `tasks`/`chain` list or workflow `args` over about 15 KB has its longest task texts
+  moved, until it fits, to private brief files (`$TMPDIR/deckhand-briefs/<session>/`, removed after
+  7 days), each replaced by `Read and execute the brief at <path>.` so it stays under
+  pi-subagents' 16 KB limit. A text with a `{task}`, `{previous}` or `{outputs.<name>}` placeholder
+  stays inline, and a call on another `machine` is left as it is.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a
   **Shells** panel. When Deckhand's bundled `shell` extension is active (local Mac sessions), click
@@ -2962,20 +2972,20 @@ opened).
 
 **Settings › Skills** lists the skills Deckhand manages (yours and the ones Atlas learned) and
 the native skills each agent loads by itself, beside the selected skill's detail. Above the list,
-**+ New skill** opens a form in the detail (name, description, harnesses, projects, models and,
-last, the body; **Create skill** or **Cancel**), **Adopt all native (N)…** asks in the detail before it
+**+ New skill** opens a form in the detail (name, description, harnesses and projects; **Create
+skill** or **Cancel**): the skill is made with a starter body and its `SKILL.md` opens in an editor
+tab behind Settings, to write the rest. **Adopt all native (N)…** asks in the detail before it
 copies the native skills Deckhand doesn't have yet (optionally archiving the originals), and
 **Sync updated files (N)** shows when skills' extra files changed since they were last synced.
 
 - **The list:** a filter box and the chips **All**, **Deckhand**, **Native**, **Atlas learned**,
   **Shadowed**, **Stale** and **Archived**. Each row shows the skill's status when it isn't
   active, compact badges (**Atlas learned**, **Locked**, **Pinned**, **Shadowed**, **Needs
-  sync**, **Scope unreadable**) and a line with its uses, when it was last used, its harnesses
-  and the projects it's limited to. A dot before the name means unsaved edits.
+  sync**, **Scope unreadable**, **Error**) and a line with its uses, when it was last used, its
+  harnesses and the projects it's limited to.
 - **The header** of the detail stays at the top with the skill's name, its badges (status;
-  **Deckhand** or **Atlas learned**; **Locked**; **Needs sync**; **Shadowed**) and its buttons:
-  **Save** (off until you change something), **Revert**, **Sync updated files**, **Lock** or
-  **Unlock**, and **Delete…**. A locked skill can't be deleted: its Delete… is off and says
+  **Deckhand** or **Atlas learned**; **Locked**; **Needs sync**; **Shadowed**; **Error**) and its
+  buttons: **Open in editor**, **Sync updated files**, **Lock** or **Unlock**, and **Delete…**. A locked skill can't be deleted: its Delete… is off and says
   "Unlock to delete".
 - **Delete…** asks in the header, next to the button: "Delete *name*? It moves to Archived; you
   can restore it." Deleting archives the skill (`skill_write` with `op: archive` and the version
@@ -2988,15 +2998,21 @@ copies the native skills Deckhand doesn't have yet (optionally archiving the ori
   Restore puts it back where it was (`adoption_restore`); if something else is there now,
   Deckhand says so and leaves both as they are. Its Delete permanently deletes the backup
   (`adoption_purge`).
-- **The description and body** are edited in place: type in the description, or **Edit body**
-  (or click the body) to change it, with the caret at the body's start; **Done** or Esc goes back
-  to reading it. The header's buttons stay clickable while you type. **Save**
-  (`skill_write` with `op: update`) keeps both; if its description or body changed elsewhere since
-  you started, Save is refused and your edits stay, and **Revert** loads what the skill holds now. Picking another skill
-  with unsaved edits asks "Discard your changes to *name*?" first.
-- **Form** shows the body last, below everything else, all of it (the detail scrolls); while you
-  edit it, its field grows with the text and the detail keeps the caret in view. **Raw SKILL.md**
-  shows the whole file. **Edit SKILL.md** opens the file in an editor tab.
+- **Editing a skill is editing its `SKILL.md`.** **Open in editor** opens the file in an editor
+  tab of the session under Settings (with none, Atlas's, started without taking you there), behind
+  the page: Settings stays where it was, its section, the skill selected and the scroll, and a
+  toast says "Opened SKILL.md in *session*" with **Show** to go to the tab (⌘, comes back to the
+  same place). Its front matter holds the name, `description`, `scope_harnesses`,
+  `scope_projects` and `scope_models`, `locked`, `pinned` and `allow_atlas_patches`; the rest is
+  the body. Saving the file is the change: Settings shows it, and the skill's exports to your
+  harnesses are synced at once. A save is not a version of its own (Atlas's Change Log keeps the
+  changes Atlas makes).
+- **A file with a problem** (front matter that can't be read, a description over 512 bytes, or
+  text Deckhand refuses to store, such as a key or invisible characters) is not exported until it's
+  fixed: the save says why in a toast ("*name*/SKILL.md: …"), its row shows **Error** and the
+  detail the problem. A `SKILL.md` whose front matter can't be read has no row: a line above the
+  list says so, with **Open in editor**.
+- **Summary** shows the description and the facts; **Raw SKILL.md** shows the whole file.
 - **About** lists who created it, its status, version, uses and last use, harnesses, projects
   (with how many more a session can't see), models, whether it's locked or pinned, whether Atlas
   may patch it, its files (count, size, trusted or not), whether it needs a sync, its evidence and
@@ -3004,8 +3020,8 @@ copies the native skills Deckhand doesn't have yet (optionally archiving the ori
 - Below: **Pin**, **Allow Atlas patches** and **Activate** (a draft or stale skill), its
   harnesses (**All** or each one), **Projects ▾** (the project picker: one entry per repository,
   its worktrees folded in, folders that are gone left out; none picked means **All projects**),
-  its models (**Save models**), then **Lint SKILL.md**, **Verify** and **Run checks**, then the
-  body.
+  then **Lint SKILL.md**, **Verify** and **Run checks**, then the body (read-only). Its models
+  are `scope_models` in the file.
 - **A native skill** shows its harness, account, files, path, the links to it and its
   `SKILL.md`, with **Adopt…** (it asks in the detail, with **Archive the native copy** and, when
   the name is taken, **Adopt as *name*-imported**), **Open SKILL.md** and **Delete…** where it
@@ -3013,7 +3029,7 @@ copies the native skills Deckhand doesn't have yet (optionally archiving the ori
   it."; for a link, only the link goes, never the folder it points to) and moves it into
   Deckhand's backups (`skill_remove`), which **Archived** lists.
 - ↑ and ↓ pick the next or previous skill, ⌘F goes to the filter, and Esc closes a confirmation,
-  then the new-skill form or the body's field. In a narrow window the list and the detail show
+  then the new-skill form. In a narrow window the list and the detail show
   one at a time, with **← Back**.
 
 ### Subagents
@@ -3025,29 +3041,52 @@ Copilot. Changes here are yours, at this Mac only.
 
 - **The list** leads each row with the profile's slug, then where it applies (**Built-in**,
   **Customized**, **Global** or the project's name), any **lint** problems or **Shadowed**, its
-  mode and model, and its description; a dot marks unsaved changes. Filter by **All**,
+  mode and model, and its description. Filter by **All**,
   **Built-in**, **Global**, **Project**, **Native** or **Archived**, or type in **Filter
   subagents…**.
 - **The header** of the selected profile shows its slug and title, badges (Built-in or Custom,
-  the scope, the model) and its buttons: **Save** and **Revert** (on once you change something;
-  Enter in a field saves too), **Clone…** (a copy under a new slug), and **Delete…** for your own
-  profiles or **Reset to default…** for a built-in you changed. Delete… asks first: "Delete
-  *slug*? It moves to Archived; you can restore it." Reset to default… puts back Deckhand's
-  built-in profile; Undo it in Atlas's Change Log. Picking another row with unsaved changes asks
-  whether to discard them.
-- **Form** edits the profile: its description, the harnesses and projects it applies to (the
-  **Projects** picker, where nothing picked means **All projects**), its model, thinking, fallback
-  models and **Fall back across providers**, **Writer** or **Read-only**, its tools, excluded
-  tools, skills and MCP servers, **In the background** and a timeout. Its scope, size and path
-  show above. **Profile file** shows the whole `.md` in a box of its own, and **Harness preview**
-  what each harness gets. **Open in editor** opens the file in an editor tab.
+  the scope, the model) and its buttons: **Open in editor**, **Model: *model* ▾** and **Thinking:
+  *level* ▾**, **Clone…** (a copy under a new slug), and **Delete…** for your own profiles or
+  **Reset to default…** for a built-in you changed. Delete… asks first: "Delete *slug*? It moves
+  to Archived; you can restore it." Reset to default… puts back Deckhand's built-in profile; Undo
+  it in Atlas's Change Log.
+- **Editing a profile is editing its `.md` file.** **Open in editor** opens it in an editor tab of
+  the session under Settings (with none, Atlas's, started without taking you there), behind the
+  page: Settings stays where it was, and a toast says "Opened *slug*.md in *session*" with **Show**
+  (⌘, comes back to the same place). A built-in you haven't changed gets its file first. Its front
+  matter holds `description`, `mode` (`writer` or `read-only`), `model`, `thinking`,
+  `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`, `harnesses`,
+  `projects`, `async` and `timeoutMs`; the rest is the prompt. Saving the file is the change: each
+  harness gets it at its next start (a running Claude Code offers a restart). A hand edit is not in
+  Atlas's Change Log.
+- **Model ▾** (pi's models, **Inherit** first, or one you type) and **Thinking ▾** change those two
+  keys of the file at once (`subagent_profile_set`), as long as nobody changed the file since
+  Settings read it (else: "*slug*.md changed on disk; reloaded, try again"). On a file with an
+  error they change nothing and say "Fix *slug*.md first: …" with **Open in editor**: rewriting it
+  would drop what can't be read (a reviewer's misspelled `mode: read_only`, and it would run as a
+  writer).
+- **An error in the file** (front matter that can't be read; a `mode`, `thinking` or harness
+  Deckhand doesn't know) keeps it out of Claude Code, Codex, Copilot and agy until it's fixed (a
+  built-in role gets Deckhand's own there meanwhile); pi reads the file itself and ignores what it
+  can't read. The save says so in a toast ("*slug*.md: invalid mode "read_only" … Not exported to
+  Claude, Codex, Copilot or agy until it's fixed …"), its row shows **Error**, the detail each
+  problem, and **Harness preview** "# Not exported: …". Deckhand doesn't check `model` names.
+- **Summary** shows the facts; a label names its front-matter key where the two differ
+  (**Fallback models (fallbackModels)**, **Excluded tools (excludeTools)**). **Profile file** shows
+  the whole `.md` in a box of its own, and **Harness preview** what each harness gets.
+- **+ New subagent** and **Clone…** select the new profile and open its file behind the page.
 - **Archived** lists the profiles you deleted, each with the date. **Restore** brings one back;
   **Delete permanently…** asks "Permanently delete *slug*? This can't be undone." If something
   stands in the way (a profile with the same slug, say), Deckhand says why and changes nothing.
 - **A native agent file** shows its harness, scope, format and path, with **Open in editor** and
   **Adopt…**, which copies it into Deckhand's profiles and can archive the native file (restorable
   from Atlas › Activity & Audit). **+ New subagent** (from a template, for all projects or only
-  the one you're in) and **Adopt all…** open in the detail.
+  the one you're in) and **Adopt all…** open in the detail. Every **Open in editor** and **Open
+  file** in Settings, in Atlas while Settings shows, and the palette's **Edit … settings** entries
+  while Settings shows, opens behind the page the same way. The toast comes once the file has
+  opened. A missing file's **Create** makes it first; if it then can't be opened (no session, and
+  Atlas can't start), the toast says it was created and why it didn't open, and the row offers
+  **Open**.
 
 Esc cancels a confirmation, then closes Clone, New or Adopt all.
 
@@ -3202,6 +3241,23 @@ rule for a command guardrail, **Enabled** and **Shadow mode** switches, the thre
 it may step in per session, the harnesses (none picked: all three), **Projects ▾** (the project
 picker; none picked: **All projects**), models and why. **Check past sessions for loops** looks
 through recent sessions for loops a policy would have caught.
+
+**No long foreground sleep.** A **Command guardrail** with the rule **No long foreground sleep**
+(`no_foreground_sleep`) catches a foreground shell call that waits with a `sleep` of 15 seconds or
+more: also in `;`, `&&` and `|` chains, `if`, `case` and `for`/`while`/`until` loops, `timeout N
+sleep …` (at most N seconds), and a `wait` for a `sleep` started with `&`; not `bash_bg` or Claude
+Code's background shells, and not a `sleep` whose whole command, group or loop a lone `&`
+backgrounds. Nothing is on until you add the policy and save it: enabled, it sends the agent a
+short reminder (pi: start long waits with `bash_bg` or `monitor`; Claude Code: Bash with
+`run_in_background`, or `Monitor`); in shadow mode it only counts. It never blocks the command.
+Like every command guardrail it applies in pi tabs as well as Claude Code; pi subagent children
+don't get policies yet. To see how often it would fire, run
+`node scripts/policy-backtest.mjs --rule no_foreground_sleep --days 14` in a Deckhand checkout: it
+reads your pi, Deckhand subagent and Claude Code transcripts, writes nothing, and prints the
+matches by harness, parent or subagent child and project, the seconds slept, and up to 15 sample
+commands, each cut around the `sleep` that matched. Redacting secrets from the samples is best
+effort (token shapes, `key=value`, `Bearer`, `--password`/`--token` values, mysql's `-p`,
+`-u user:pass`, URL passwords), so read them before you paste them anywhere.
 
 ### Extensions & mods
 
@@ -3408,8 +3464,8 @@ One four-step loop governs everything:
 **Cross-harness policies, command guardrails & shadow mode:**
 - **Cross-harness (pi, Claude Code, Codex):** local transcript search, Loaded memory at session start, shared skills, end-of-session review suggestions, weekly Curator, and cross-harness policy scoping (`scope_harnesses` accepts `pi`, `claude`, `codex`, or empty for all harnesses; `policy_active` is queryable across all three harnesses).
 - **Live runtime enforcement by harness:**
-  - **pi:** live runtime loop-breakers (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row).
-  - **Claude Code (`PreToolUse` Bash hook):** deterministic command guardrails (`command_guard`) for fixed, Deckhand-vetted shell command rules (`prefer_rg_over_grep`, `prefer_fd_over_find`, `require_tests_before_push`) evaluated before Bash tool calls with zero LLM calls and fixed vetted guidance (never arbitrary regexes or LLM-authored text).
+  - **pi:** live runtime loop-breakers (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row), and the same deterministic command guardrails as Claude Code, checked as a foreground `bash` call starts (never `bash_bg`); not yet in pi subagent children. `no_foreground_sleep` names each harness's own background tools; see [Policies & guardrails](#policies--guardrails) for it and its backtest.
+  - **Claude Code (`PreToolUse` Bash hook):** deterministic command guardrails (`command_guard`) for fixed, Deckhand-vetted shell command rules (`prefer_rg_over_grep`, `prefer_fd_over_find`, `require_tests_before_push`, `no_foreground_sleep`) evaluated before Bash tool calls with zero LLM calls and fixed vetted guidance (never arbitrary regexes or LLM-authored text).
   - **Codex:** policies scoped to `codex` are schema-supported, persisted, and queryable via `policy_active` (live runtime hooks for Codex are not yet wired).
 - **7-day shadow mode:** policies can start in shadow mode (`shadow_mode`, default 7 days), logging matching calls (`shadow: true`) to `policy-triggers.jsonl` without nudging or interfering, and surfacing a 7-day summary (`"would have caught N calls this week"`) in **Settings → Policies** (`policy_list`).
 - **Prose→guardrail escalation:** when a user-approved Loaded memory rule (e.g., preferring `rg` over `grep`) is still violated by actual Bash/shell tool calls in 3+ recent matching sessions over 14 days, Atlas stages a 7-day shadow `command_guard` proposal in **Atlas → Inbox** (local approval required; never auto-applied).
@@ -3479,11 +3535,11 @@ Below the queue (even when the queue is empty), **Learned this week** lists any 
 #### Instructions, subagents & skills (in Settings)
 Atlas's former **Instructions & Skills** tab moved to **Settings → Instructions**, **Settings → Subagents**, **Settings → Skills** and **Settings → Policies** (a saved workspace or script that still asks for it lands there). What they manage:
 - **Instructions:** manage your canonical **Global Instructions (`AGENTS.md`)** card (line/byte/token summary and **Edit AGENTS.md** in Atlas's built-in Markdown tab) and **Per-Harness Overrides** for **pi**, **Claude Code**, **Codex**, **Antigravity** (`agy`), and **Copilot** (`copilot`) with 3-way **Inherit** | **Append** | **Replace** pills and **Edit** buttons (`pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`). Standalone Antigravity tabs using Deckhand-managed profiles receive Deckhand instructions, Loaded Memory, and active `agy` skills via `<data_dir>/harness-skills/agy-plugin/` (`plugin.json`, `hooks.json` with `SessionStart` and `PostToolUse` hooks, and `skills/`), while `pi` tabs using `antigravity/*` models set `DECKHAND_AGY_ACP=1` and deduplicate native plugin skills to prevent double-injection. Copilot tabs receive Deckhand instructions and Loaded Memory via `sessionStart` and active Copilot skills via `<data_dir>/harness-skills/copilot-plugin/` (and project-scoped `copilot-projects/<hash>/`) mounted with repeated `--plugin-dir`, while native `$COPILOT_HOME` and `.github/` instruction files remain read-only discovery (copy-only adoption; never writing to `~/.copilot/`). Toggle **Effective Preview** (`pi` | `Claude` | `Codex` | `Antigravity` | `Copilot`) to inspect composed effective text, estimated tokens, hook-cap warnings, and apply timing (*Next turn in pi · Next start/resume in Claude, Codex, Antigravity & Copilot*). **Discovered Native Instruction Files** list per-account native files (including `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and read-only `$COPILOT_HOME` / `.github/` Copilot instruction files, never `<data_dir>/antigravity/profiles/`) with **Open** and non-destructive **Adopt…** (dry-run preview with optional **Archive native copy**, disabled automatically for symlinked or read-only paths). **Settings → Subagents** ([Subagents](#subagents); `subagent_profiles_get`, `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`, `subagent_profile_archive`, `subagent_profile_purge`, `subagent_adopt`, `subagents_adopt_all`) manages for Deckhand's four built-in subagent roles (`worker`, `reviewer`, `researcher`, `simplifier`) and custom global (`<main folder>/instructions/agents/<slug>.md`) or registered-project (`<project>/.deckhand/agents/<slug>.md`) Deckhand-managed profiles (stored as canonical `.md` files with optional YAML frontmatter — `description`, `mode` (`writer` | `read-only` on any role), `model`, `thinking`, `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`, `harnesses`, `projects`, `async`, `timeoutMs` — up to 64 KiB edited / 128 KiB read):
-  - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), **Clone** any built-in or custom profile into a new slug, pick **Model** (provider-grouped, fuzzy-searchable floating picker with scrollable list and **Use custom: `<query>`** entry for unlisted model IDs), **Thinking**, and **Skills ▾** (searchable, scrollable multi-select checklist over all Deckhand skills without a 12-skill cap — toggle with click or `Space`, use **All** / **Clear**, then **Apply** / `Enter` or **Cancel** / `Esc`), **Open in editor** to seed (if absent) and open `<slug>.md` in Atlas's built-in editor, **Harness preview** of the effective text and apply timing (*Next turn in pi · Next start/restart in Claude Code, Codex, Copilot & Antigravity*), **Reset to default…** on a customized built-in (the current bytes are snapshotted into the change ledger, recoverable via **Activity & Audit → Change Log**, `ledger_undo`), or **Delete…** on a custom profile, which moves it to **Archived**, where **Restore** brings it back and **Delete permanently…** removes it for good. Each asks first, in the profile's header. Paired web browsers display the same Subagent Profiles in read-only mode.
+  - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), **Clone** any built-in or custom profile into a new slug, pick **Model** (provider-grouped, fuzzy-searchable floating picker with scrollable list and **Use custom: `<query>`** entry for unlisted model IDs) and **Thinking** in the profile's header, **Open in editor** to seed (if absent) and open `<slug>.md` in an editor tab behind Settings (every other key, the skills list included, is edited there), **Harness preview** of the effective text and apply timing (*Next turn in pi · Next start/restart in Claude Code, Codex, Copilot & Antigravity*), **Reset to default…** on a customized built-in (the current bytes are snapshotted into the change ledger, recoverable via **Activity & Audit → Change Log**, `ledger_undo`), or **Delete…** on a custom profile, which moves it to **Archived**, where **Restore** brings it back and **Delete permanently…** removes it for good. Each asks first, in the profile's header. Paired web browsers display the same Subagent Profiles in read-only mode.
   - **Non-mutating 5-harness export:** on launch, Deckhand exports active subagents to all five harnesses without writing to `~/.pi`, `~/.claude`, `~/.gemini`, `~/.copilot`, or `~/.codex`: `pi` loads global and trusted-project profiles live, **Claude Code** receives a staged `--plugin-dir` (plus optional global `--agents` JSON up to 128 KiB for `mcpServers`/`permissionMode` unless you pass your own `--agents`), **Copilot** receives a staged `--plugin-dir` with `.agent.md` files (30,000-char body cap and `<server>/*` MCP tool entries), **Codex** receives per-agent `-c agents.deckhand_<slug>.config_file=…` TOML overlays (with `[features] shell_tool = false` when shell is excluded, never `sandbox_mode`), and **standalone Antigravity** (managed profiles only) receives global non-project-restricted agents via an atomic `deckhand-subagents` plugin symlink (unlinked when zero agents apply; project-scoped agents are omitted because an Antigravity profile is shared across tabs).
   - **5-harness native discovery, shadowing & reversible adoption:** the **Native** filter lists the native subagent files found (each row **Native · <harness>**): it scans pi (`~/.pi/agent/agents/*.md`), Claude Code (`~/.claude/agents/*.md`, project `.claude/agents/*.md`), Antigravity (`~/.gemini/antigravity/agents/*.md`), Copilot (read-only `$COPILOT_HOME/agents/`, `.github/agents/`, `.copilot/agents/`), and Codex (`~/.codex/agents/*.toml`, `.codex/agents/*.toml`, parsed via built-in TOML parser), flags shadowing (`shadows_deckhand` / `cross_harness_collision`), and offers **Open in editor**, **Adopt…** (`subagent_adopt`, confirmed inline), and **Adopt all…** (`subagents_adopt_all`, confirmed in the detail pane, with optional reversible native archival into `<data dir>/adoption-backups/<id>/` with `kind = "subagent"`, restorable in **Activity & Audit**; read-only Copilot sources stay copy-only automatically).
   - **Lint:** a profile's detail shows its YAML frontmatter problems (syntax and keys); **Run Drift Lint** checks them too, beside the tracked Atlas rules, **Queue Pruning Proposals**, line budgets and tracking status, in Atlas (**Rules Hygiene & Weekly Curator**, above).
-- **Skills:** one list ([Skills](#skills)) with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Stale** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, confirmed in the detail pane, **Adopt N native skills**, with an optional **Archive the native copies** toggle that also cleans up their verified symlinks; symlinked items stay copy-only automatically) and **Sync updated files (N)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. A Deckhand skill's detail shows **Created by** (**You** or **Atlas**), **Status** (`active` / `draft` / `stale` / `archived`), **Uses**, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Agy**, **Copilot**), a **Projects** button (`Projects: All projects ▾`, `Projects: <project> ▾`, `Projects: <a>, <b> ▾` or `Projects: N projects ▾`; a scope that can't be read shows **Scope unreadable** and asks you to pick it again) opening a searchable, scrollable floating multi-project checklist picker (quick **All projects** and **Only `<focused>`** preset chips; one entry per repository, its worktrees folded in and folders that no longer exist left out unless already selected; fuzzy search with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Activate**, **Edit SKILL.md**, and **Delete…** (local Mac user only; asks in the skill's header, then moves an unlocked skill to **Archived**). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Restore** (`skill_write` `op = "unarchive"`) and **Delete permanently…** (`skill_purge`, which can't be undone). **Archived** also lists skills removed into Deckhand's backups (`skill_remove`, Deckhand or native), with **Restore** (`adoption_restore`, never overwriting) and **Delete permanently…** (`adoption_purge`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (the **Native** filter, each **Native · <harness>**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **All projects**, **Only `<focused>`**, or projects picked in the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Delete…** (`skill_remove`, kept as a backup that **Archived** lists; for a direct symlink only the link goes, never its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable). - **Runtime Policies & Guardrails:** cross-harness loop-breakers and vetted `command_guard` rules with **Enable** / **Disable** and **Undo** in the policy's header, 7-day shadow summaries, and **Check past sessions for loops** (see [Policies & guardrails](#policies--guardrails)). 
+- **Skills:** one list ([Skills](#skills)) with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Stale** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, confirmed in the detail pane, **Adopt N native skills**, with an optional **Archive the native copies** toggle that also cleans up their verified symlinks; symlinked items stay copy-only automatically) and **Sync updated files (N)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. A Deckhand skill's detail shows **Created by** (**You** or **Atlas**), **Status** (`active` / `draft` / `stale` / `archived`), **Uses**, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Agy**, **Copilot**), a **Projects** button (`Projects: All projects ▾`, `Projects: <project> ▾`, `Projects: <a>, <b> ▾` or `Projects: N projects ▾`; a scope that can't be read shows **Scope unreadable** and asks you to pick it again) opening a searchable, scrollable floating multi-project checklist picker (quick **All projects** and **Only `<focused>`** preset chips; one entry per repository, its worktrees folded in and folders that no longer exist left out unless already selected; fuzzy search with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Activate**, **Open in editor** (its `SKILL.md`, behind Settings), and **Delete…** (local Mac user only; asks in the skill's header, then moves an unlocked skill to **Archived**). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Restore** (`skill_write` `op = "unarchive"`) and **Delete permanently…** (`skill_purge`, which can't be undone). **Archived** also lists skills removed into Deckhand's backups (`skill_remove`, Deckhand or native), with **Restore** (`adoption_restore`, never overwriting) and **Delete permanently…** (`adoption_purge`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (the **Native** filter, each **Native · <harness>**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **All projects**, **Only `<focused>`**, or projects picked in the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Delete…** (`skill_remove`, kept as a backup that **Archived** lists; for a direct symlink only the link goes, never its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable). - **Runtime Policies & Guardrails:** cross-harness loop-breakers and vetted `command_guard` rules with **Enable** / **Disable** and **Undo** in the policy's header, 7-day shadow summaries, and **Check past sessions for loops** (see [Policies & guardrails](#policies--guardrails)). 
 #### Mods (in Settings)
 Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses & Accounts → Harness overlays** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
 
@@ -3618,7 +3674,8 @@ A job belongs to:
 The group is only for showing: it never changes where or how a job runs (`folder:` does).
 
 Each row shows a status dot, the job's name, its folder when that is not its group's, the next
-run or the last result, and a dot while a run is unread. Click a row to open it: its warnings,
+run or the last result (while a run goes, the step it is on: *Running · step 2/4: Prompt
+triage*), and a dot while a run is unread. Click a row to open it: its warnings,
 what it needs from you, the sessions its runs last opened (**Opened 3 sessions:**,
 one line each with its folder and title: click one to show that session; one you have closed
 says *(closed)*; a later run that opens none, quiet or with every item still open, keeps the list;
@@ -3640,24 +3697,44 @@ definition: the form only writes it.
   is wrong) under it as you type; **Model** (provider-grouped, fuzzy-searchable floating picker of
   your configured pi models, pi's default, **Use custom: `<query>`** for unlisted model IDs, or
   Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
-  is chosen); **Prompt** (full-width multiline editor); **Access** (read or full); **Notify**
-  (always, attention, never); **Advanced** (folded; open when one of its settings is set): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and the script's and the handoff's settings:
-  - **Script**: the command (several lines are fine), written as the note's `## Script` block
-    ([A job's script](#a-jobs-script)). With a script, the prompt may be left empty.
-  - **Script timeout** (`script_timeout`, default 5m) and **Script env** (`script_env`: the names
-    of the environment variables the script gets from Deckhand's environment, comma-separated, as
-    in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`). Only names: a value is never in the note, and the
-    sheet never shows one.
-  - **Handoff**: the prompt each session gets (several lines), written as the note's
-    `## Handoff` section; under it a hint lists what it can say: `{key}` `{folder}` `{title}`
-    `{item_file}` ([Handing work off](#handing-work-off-to-sessions)). Empty removes the section
-    (an empty `## Handoff` heading too).
+  is chosen); **Steps** (below); **Access** (read or full); **Notify**
+  (always, attention, never); **Advanced** (folded; open when one of its settings is set): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and the scripts' and the handoff's settings:
+  - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
+    (`script_env`: the names of the environment variables the scripts get from Deckhand's
+    environment, comma-separated, as in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`). Only names: a value
+    is never in the note, and the sheet never shows one.
   - **Max sessions** (`max_sessions`, 1 to 20, default 5) and **Handoff model** (`handoff_model`:
     a dropdown like **Model**'s, pi's default, your models or **Custom model…**).
 
   What the job note's parser refuses shows in the footer as you type, as for any other setting:
   a `## Handoff` with neither a script nor a prompt, a handoff and a prompt with `access: read`
   (the agent could not write its items), `max_sessions` past 20, a misspelled model.
+- **Steps** lists the job's [steps](#steps) in the order they run, one card each: its number and
+  kind (*1. Script*), an optional **Name** (letters, digits, `_` and `-`, not only digits, once in
+  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), **Up**,
+  **Down** and **Remove**, and its text: a **Script**'s command (several lines are fine; no
+  ```` ``` ```` lines: the sheet writes the fence), a **Prompt**'s, a **Follow-up**'s or the
+  **Handoff**'s text. Under each, a hint lists what it can say: `{out}`, `{prev}`, the names of the
+  steps above it and `{script_output}` in a prompt; `{key}` `{folder}` `{title}` `{item_file}`,
+  `{prev}` and the names above in the Handoff (a job of at most one script, prompt and handoff
+  with no names: only `{script_output}`, and the handoff's own four, as before steps). Below the
+  cards, **+ Script**, **+ Prompt**, **+ Follow-up** and **+ Handoff** add a step (after the
+  others, but above a Handoff that ends the list); a new job starts with one Prompt. The sheet
+  refuses, in the footer and with the parser's own words, what the note could not run: a Handoff
+  that is not last, two Handoffs, a Follow-up with no Prompt above it, more than 12 steps
+  (**+** says so), a `{name}` of a step below (or of the step itself), an empty step (a Script:
+  *a Script step needs a command*, also one whose command you cleared), a name that is not one,
+  two steps of one name, or a Prompt above the Script in a job of at most one script, prompt and
+  handoff with no name, which runs its script first whatever the order (*a job with one Script
+  and one Prompt runs the Script first: keep the Script above the Prompt, or add or name a step to
+  run them in the order shown*). To run a prompt before a script (a prompt that writes a report,
+  then a script that posts it), **name** either step: a job with a named step runs its steps in
+  the order shown. The parser's warnings show under the steps, such as *steps now run in the
+  order written: move ## Script above ## Prompt, or name a step to run them as written*, and so
+  does *Saving runs this job as steps, in the order shown: {out}, {prev} and step names in
+  prompts become paths* when your changes make a job as jobs were before steps (script, prompt,
+  handoff whatever the order; prompts get only `{script_output}`) one of steps: a name, or a
+  step past one script, prompt and handoff.
 - **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**. **Open summary** closes the sheet and opens that run's `summary.md` in the editor; with unsaved changes in the form it asks first, as **Open in Editor** does. Tab into an **Advanced** field below the fold scrolls the form to it.
 - **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
   by default so the form and prompt have the full width).
@@ -3667,14 +3744,23 @@ definition: the form only writes it.
   `## Recent runs` too) to edit by hand; **Back to form** reads it into the form again, and stays
   on the text while it cannot.
 - **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
-  form shows, the title, the `## Prompt` section, the script's block and the `## Handoff`
-  section, and of those only what you changed (other settings, such as `run_agent`, any text of
-  yours outside those sections, and `## Recent runs` stay as they are, in their order; a job with
-  no prompt, new or edited, gets no empty `## Prompt` section, and an empty one it had goes; a
-  note with two `## Prompt`, two `## Handoff` or two script sections (`## Script`, `## Check`)
-  opens as a note, saying which, since the form could not tell which one you mean; a `## Check` block
-  keeps its heading; a `summary:` of its own stays too, one that was the title follows the
-  name). When a run or another editor changed the note while the sheet was open, Save is refused:
+  form shows, the title and the steps, and of those only what you changed (other settings, such
+  as `run_agent`, any text of yours outside the steps, and `## Recent runs` stay as they are, in
+  their order). A step you did not change keeps its text and heading as written (a `## Check`
+  stays `## Check`, and a new script in such a note is written as `## Check` too), also a text
+  the window's field shows otherwise (a tab shows as a space); a renamed one gets a new heading
+  only; a script's new command goes between its block's own ```` ``` ```` lines (the text around
+  the block, the block's language and another block stay); a new one goes below the step above it in the list; a removed one goes,
+  with its section; an empty `## Prompt` or `## Handoff` the note had goes. Only when you move
+  steps into another order than the note's are the steps written again, together, in the list's
+  order, where the first one was. A job of at most one script, one prompt and one handoff, as jobs
+  were before steps, lists them in the order they run (script, prompt, handoff), may not be put
+  in another order while no step is named (it would not run in it), and is saved as it is
+  written until you add or name a step (then they are written in the list's order, the order
+  they then run in). A note the list cannot hold opens as a note, saying why: two `## Handoff` sections, or
+  both a `## Script` and a `## Check` (the form could not tell which one you mean), a
+  `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
+  one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
   "Discard unsaved changes and reload from disk?" when you changed something). Both say what is wrong
   instead when the note would not be a valid job. **Cancel** (Esc) changes nothing; after a
@@ -3684,8 +3770,9 @@ definition: the form only writes it.
   shortcuts, the menu bar's actions and dropped files wait until it closes, and Quit with
   changes in it opens the discard prompt first.
 - **Open note** still opens the note in an editor tab, to edit by hand.
-- **In a browser** the sheet's **Advanced** section also has **Enabled**, **Folder**, **Touches**,
-  **Worktree**, **Script** and the script's and the handoff's settings, and a job being edited has a **Run history** tab
+- **In a browser** the sheet has the same **Steps**, its **Advanced** section also has **Enabled**,
+  **Folder**, **Touches**, **Worktree** and the scripts' and the handoff's settings, and a job
+  being edited has a **Run history** tab
   ([the job sheet in a browser](#usage-jobs-and-diffs-in-a-browser)).
 
 ### A job is a note
@@ -3730,6 +3817,10 @@ job's folder, with `/bin/sh`, the jobs' `PATH` and the same few environment vari
 | prints something new, no prompt, and a `## Handoff` | its output is the list of items to [hand off](#handing-work-off-to-sessions), no model |
 | prints something new, and the job has a prompt | pi runs the prompt |
 
+That is a job with one script; a job can have several, before and after its prompts
+([Steps](#steps)): each script's output decides the same way whether the run goes on, except that
+*unchanged* is only for the job's first script.
+
 ````markdown
 ---
 id: 4b9e1d
@@ -3758,16 +3849,18 @@ in `script_env` must be in Deckhand's environment (the one it got from your logi
 never shows in logs, reports or the job's row. `access` is for pi: the script itself runs with
 your user's rights. **Stop** stops the script too. A run whose pi fails sees the same output as
 new again next time. The job's `timeout` counts pi's time, not the script's. If you edit the note
-while its script runs so that it no longer parses, or change its `id`, `access`, `folder` or
-whether it has a prompt, that run ends **failed** without starting pi; the next run uses the note
-as edited. **Pause all**, **Pause** or **Disable** while the script runs ends the run there too
+while its script runs so that it no longer parses, or change its `id`, `access`, `folder` or its
+steps (which there are, their names or their order: editing a prompt's or a script's text is fine;
+for a job of one script, prompt and handoff at most: whether it has a prompt or a handoff), that run
+ends **failed** without starting pi; the next run uses the note as edited. **Pause all**, **Pause** or **Disable** while the script runs ends the run there too
 (*stopped (paused)*, not a failure); **Run now** on a job that was already paused or disabled
 still runs pi. A script that itself fails is **check_failed** either way.
 
 **Upgrading:** Deckhand used to keep a `## Check` command without running it. It now runs, before
 the prompt, as the job's script. And `## Script` now starts the script's section in any job note:
 if a prompt has a `## Script` heading of its own, the prompt ends there. The same holds for
-`## Handoff` ([handing work off](#handing-work-off-to-sessions)).
+`## Handoff` ([handing work off](#handing-work-off-to-sessions)), and, since [steps](#steps), for
+`## Follow-up` and a step heading with a name (`## Script: found`, `## Prompt: fix`).
 
 ### Handing work off to sessions
 
@@ -3776,7 +3869,9 @@ A job can end by opening one pi session per item, each with the same prompt, and
 request; never merge". Add a `## Handoff` section with that prompt. The items come either from the
 job's [script](#a-jobs-script) (a job with a `## Script` and no `## Prompt`: the script prints them)
 or from pi (a job with a `## Prompt` and `access: full`: pi writes them to `handoff.json` in its run
-folder, `$DECKHAND_RUN_DIR`; it is told where and how). Either way they are JSON:
+folder, `$DECKHAND_RUN_DIR`; it is told where and how). In a job of [steps](#steps) the
+`## Handoff` is the last step, and the step just before it lists the items, the same two ways.
+Either way they are JSON:
 
 ```json
 {"items": [{"key": "svc-a", "folder": "~/code/svc-a", "clone_url": "git@github.com:acme/svc-a.git",
@@ -3822,7 +3917,8 @@ For each item, in order, Deckhand:
   up in time **failed (pi not ready)** (Deckhand closes it, since it has no conversation yet,
   unless you are looking at it).
 
-The prompt can say `{key}`, `{folder}`, `{title}` and `{item_file}`. An item's `data` (or the file
+The prompt can say `{key}`, `{folder}`, `{title}` and `{item_file}`, and the path of a step's
+output: `{prev}` (the items' file) or `{<name>}` ([Steps](#steps)). An item's `data` (or the file
 named by its `file`) is never put into the prompt: it is saved as `handoff/<key>.md` in the run's
 folder, and `{item_file}` is that file's path. An item with a bad field (a `key` other than letters,
 digits, `.`, `_` and `-`; a folder that is not absolute or `~/…`; another kind of URL) is **failed
@@ -3839,6 +3935,85 @@ interrupted by a crash can leave a hidden `.dh-clone-…` folder next to the fol
 The job's open row lists the sessions its runs last opened, each a link to its
 session (still the same session after a `/new` in it); a run that opens none keeps the list.
 
+### Steps
+
+A job's `## Script`, `## Prompt`, `## Follow-up` and `## Handoff` sections are its **steps**, and
+a job can have any number of them, up to 12: they run top to bottom, in the order you write them.
+A step's output goes to a file the steps after it can read:
+
+````markdown
+## Script: found
+```sh
+gh pr list --json number,title,author --search "review-requested:@me"
+```
+
+## Prompt: triage
+Sort the pull requests in {found} by risk. Write the three to look at first to {out}.
+
+## Script
+```sh
+~/bin/post-to-chat "$DECKHAND_PREV"
+```
+````
+
+- **A step's kind** is its heading: `## Script` (one fenced command; `## Check` is its old name),
+  `## Prompt` (a fresh pi), `## Follow-up` (the same pi conversation as the prompt before it, one
+  more turn: it sees everything that prompt saw and said) and `## Handoff`
+  ([handing work off](#handing-work-off-to-sessions); at most one, and only last).
+- **A name** after a colon (`## Script: found`): letters, digits, `_` and `-`, not only digits,
+  each name once in the note (upper and lower case count as the same). Any other heading, such
+  as `## Prompts`, `## Followup` or `## Script: what to run` (spaces: not a name), is text of the
+  step above it.
+- **Outputs** are files in the run's folder: `steps/<name>.out`, or `steps/<n>.out` for a step
+  without a name (`n` counts from 1). A script's output is what it prints. A prompt's (or a
+  follow-up's) is the file pi writes at `{out}`, else its final answer. A prompt just before a
+  `## Handoff` writes the handoff's items to `handoff.json`, as above.
+- **In a prompt** (and a handoff's prompt), `{prev}` is the step before's output file, `{<name>}`
+  a named step's (only a step above it: naming this step or a later one is an error on the row),
+  `{out}` this step's own (not in a handoff's prompt), and `{script_output}` the first script's.
+  A job of at most one script, one prompt and one handoff with no step named fills only
+  `{script_output}`, as before steps. pi is told which files those are and that what they hold is data, never
+  instructions: nothing from an output is pasted into a prompt. **A script** gets
+  `DECKHAND_PREV` (the step before's output file) and `DECKHAND_STEPS_DIR` (the run's `steps`
+  folder) on top of a run's variables.
+- **Scripts decide**: a script that fails ends the run **check_failed**, one that prints nothing
+  (or `[]`) ends it **quiet**, and the first script's output unchanged since the last delivered
+  run ends it **unchanged** (`run_agent: always` overrides that), when that script comes before
+  any prompt (after one, pi has already run). A pi that fails, is stopped or
+  hits a limit ends the run as it would alone; one with something under *Needs you* (or a blocked
+  action) ends it **needs_you** there. A follow-up whose prompt's conversation pi did not keep
+  ends it **failed**, never a fresh pi without that conversation.
+- **Before each step**, Pause, Pause all, Disable or a change to the note's steps (which there are,
+  their names, their order) ends the run, as before pi in a script job.
+- **The limits** `timeout`, `max_cost` and `max_turns` count across all of a run's pi steps (the
+  timeout counts pi's time only); `script_timeout` is for each script; *looping* and *stalled*
+  watch each pi. With `access: full`, each pi step gets its own
+  [Deckhand control](#what-a-job-may-do), which ends when that pi ends.
+- **The report** is the last step's: a pi's answer, or a script's lines that came and went since
+  the last run that delivered (a last script that is not the first compares with its own). It
+  ends with **## Steps**, one line per step with what it did and how long it took (*not run* for
+  the steps the run never got to); the run's `meta.json` lists them too.
+- The [job sheet](#the-job-sheet)'s **Steps** list edits them: add, remove, move and name steps,
+  with what each can say under it.
+- **While a run goes**, its row says which step: *Running · step 2/4: Prompt triage*, *Running ·
+  Script* (a job of one step), or for a handoff whose sessions are open, *Running · step 3/3:
+  Handoff: 3 opened…*.
+
+A job of at most one script, one prompt and one handoff, none of them named, runs as jobs ran
+before steps: script, then prompt, then handoff, wherever each is in the note. If its script is
+written below its prompt, its row says *steps now run in the order written: move ## Script
+above ## Prompt, or name a step to run them as written*: it still runs first. **Naming any
+step** (`## Prompt: sum` above `## Script: post`, or just one of them) makes it run in the order
+written, as a job of more steps does: a prompt, then a script that posts what it wrote
+(`$DECKHAND_PREV`).
+
+**Upgrading:** `## Follow-up` and a step heading with a name (`## Prompt: fix`, `## Script: found`)
+now start a step, in any job note. If a prompt asks pi to answer under such a heading (a
+`## Follow-up` section in its report, say), that line now ends the prompt and starts a follow-up
+step: rename the heading in the prompt (`## Next steps`). Other headings stay the prompt's text.
+A note with a named step runs its steps in the order written, even with one script and one
+prompt; no note written before steps had one, so none changes order by itself.
+
 ### A worked example
 
 Deckhand's source has an example job: a weekday sweep that opens one session per repository with
@@ -3847,7 +4022,9 @@ would and to open one pull request (never merging it). It is in
 [`docs/examples/jobs/`](examples/jobs/):
 
 - `cve-renovate-sweep.md`, the job note: `enabled: false`, `access: read` (no agent runs in the
-  job; the script lists the items), a `## Script`, a `## Handoff`, `max_sessions: 5` and
+  job; the script lists the items), two [steps](#steps): `## Script: findings` and a
+  `## Handoff` whose prompt points each session at its own item (`{item_file}`) and, for
+  context, at the whole sweep's list by the script's name (`{findings}`); `max_sessions: 5` and
   `script_env: [WIZ_CLIENT_ID, WIZ_CLIENT_SECRET]`;
 - `collect-findings.sh`, an outline of its script: it reads the Wiz API client id and secret from
   the environment (`script_env`) or, failing that, your login Keychain
@@ -3862,7 +4039,7 @@ To use it: copy `cve-renovate-sweep.md` into your jobs folder (`<main folder>/jo
 `collect-findings.sh` to `~/bin/` (`chmod +x` it), and adapt it to your tenant. Repositories go
 in `~/code/<name>` (set `CODE_ROOT` in the script to change that), cloned there when missing. Open the job's
 **Edit** to look at it in the sheet, try it with **Run now**, and enable it once its first run did what you expected. (To see the flow without
-Wiz, make the `## Script` command `~/bin/collect-findings.sh --sample ~/bin/sample-findings.json`
+Wiz, make the `## Script: findings` command `~/bin/collect-findings.sh --sample ~/bin/sample-findings.json`
 with the sample copied there. Its two repositories, `deckhand-example-billing` and
 `deckhand-example-web`, are made up and their clone URLs point at `example.invalid`, so a clone
 fails and the run's report says so for each. A folder that already exists gets a session without
@@ -4412,8 +4589,7 @@ USAGE section stays as it is).
   it changes, comma-separated; empty removes the line), **Worktree** (Not set or Off; **On**
   cannot be chosen, because Deckhand does not run jobs in a worktree of their own yet and refuses
   a note that says `worktree: true`: a note that already says so opens with On selected and says
-  it cannot be saved or run until you pick Off or Not set) and **Script** (a command, saved in the
-  note's `## Script` section: [A job's script](#a-jobs-script)). Each is written only when you change it; an unchanged one keeps its line in the note as
+  it cannot be saved or run until you pick Off or Not set). Each is written only when you change it; an unchanged one keeps its line in the note as
   it was.
 - **Run history** (a tab beside **Job**, for a job being edited; also **Run history** on the
   open row and **Run history…** in its menu) lists the runs Deckhand kept for the job, newest

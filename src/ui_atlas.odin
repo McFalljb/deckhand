@@ -218,9 +218,6 @@ Atlas_Input_Kind :: enum u8 {
 	Mem_Edit_Text,
 	Mem_Edit_Why,
 	Sr_Search,
-	Subprof_New_Slug,
-	Subprof_Clone_Slug,
-	Subprof_Meta_Input,
 }
 
 Atlas_Tab_Scope_Filter :: struct {
@@ -244,9 +241,8 @@ Atlas_Page_State :: struct {
 	// Resource slots (arenas, loaded flags, async loads) for all 14 Atlas data resources
 	res: [Atlas_Resource]Atlas_Resource_Slot,
 
-	// Unified inline drawer + shared drawer text field
+	// Unified inline drawer
 	drawer:       Atlas_Drawer,
-	drawer_field: Text_Field,
 
 	// Overview
 	overview: core.Atlas_Wire_Overview,
@@ -370,6 +366,7 @@ Atlas_Page_State :: struct {
 	// Skills
 	skills:                 [dynamic]core.Atlas_Wire_Deckhand_Skill,
 	native_skills:          [dynamic]core.Atlas_Wire_Native_Skill,
+	skill_problems:         []core.Skill_Problem, // SKILL.md files with a problem (core.skills_problems), read with skills
 	skill_filter:           Atlas_Skill_Filter,
 	skill_adopt_async:      Client_Async,
 	skill_adopt_op:         Atlas_Skill_Adopt_Op,
@@ -424,11 +421,6 @@ atlas_active_input_kind :: proc() -> Atlas_Input_Kind {
 	switch state.focus_widget {
 	case "atlas_input":
 		if atlas_page.focus_input != .None do return atlas_page.focus_input
-		#partial switch _ in atlas_page.drawer {
-		case Atlas_Drawer_Subprof_New:   return .Subprof_New_Slug
-		case Atlas_Drawer_Subprof_Clone: return .Subprof_Clone_Slug
-		case Atlas_Drawer_Subprof_Meta:  return .Subprof_Meta_Input
-		}
 		if av, ok := atlas_active_view(); ok {
 			#partial switch av {
 			case .Memory:       return .Mem_Search
@@ -438,9 +430,6 @@ atlas_active_input_kind :: proc() -> Atlas_Input_Kind {
 		return .None
 	case "atlas_memory_search":      return .Mem_Search
 	case "atlas_sr_search":          return .Sr_Search
-	case "atlas_subprof_slug":       return .Subprof_New_Slug
-	case "atlas_subprof_clone_slug": return .Subprof_Clone_Slug
-	case "atlas_subprof_meta_input": return .Subprof_Meta_Input
 	}
 	return .None
 }
@@ -462,9 +451,6 @@ atlas_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementI
 	case .Mem_Edit_Text:      return &atlas_page.mem_edit_text, clay.ID("atlas_mem_edit_text_t"), clay.ID("atlas_mem_edit_text_b")
 	case .Mem_Edit_Why:       return &atlas_page.mem_edit_why, clay.ID("atlas_mem_edit_why_t"), clay.ID("atlas_mem_edit_why_b")
 	case .Sr_Search:          return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
-	case .Subprof_New_Slug:   return &atlas_page.drawer_field, clay.ID("atlas_subprof_slug_text"), clay.ID("atlas_subprof_slug_box")
-	case .Subprof_Clone_Slug: return &atlas_page.drawer_field, clay.ID("atlas_subprof_clone_text"), clay.ID("atlas_subprof_clone_box")
-	case .Subprof_Meta_Input: return &atlas_page.drawer_field, clay.ID("atlas_subprof_meta_text"), clay.ID("atlas_subprof_meta_box")
 	}
 	return nil, {}, {}
 }
@@ -476,9 +462,6 @@ atlas_input_submit :: proc() {
 		atlas_memory_add_submit()
 	case .Mem_Edit_Text, .Mem_Edit_Why:
 		atlas_memory_edit_submit()
-	case .Subprof_New_Slug:   atlas_subprof_new_submit()
-	case .Subprof_Clone_Slug: atlas_subprof_clone_submit()
-	case .Subprof_Meta_Input: atlas_subprof_meta_save()
 	case .None, .Sr_Search:
 	}
 }
@@ -860,6 +843,9 @@ atlas_is_managed_path :: proc(path: string) -> bool {
 	}
 	for nf in atlas_page.inst_all_native_files do if same_path(rp, nf.source_path) do return true
 	for sk in atlas_page.skills do if same_path(rp, sk.path) do return true
+	// subagent profiles: those listed, and any of a project's (.deckhand/agents), listed or not yet
+	for p in atlas_page.subagent_profiles.profiles do if same_path(rp, p.path) do return true
+	if strings.has_suffix(rp, ".md") && strings.has_suffix(filepath.dir(rp), "/.deckhand/agents") do return true
 	for ns in atlas_page.native_skills do if same_path(rp, ns.source_path) do return true
 
 	managed_subs := [?]string{"memory", "skills", "instructions", "mods", "prompts", "jobs"}
@@ -902,22 +888,20 @@ atlas_after_file_tab_change :: proc() {
 		if !keep_skill do atlas_drawer_clear()
 	case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset:
 		atlas_drawer_clear()
-	case Atlas_Drawer_Adopt_Restore, Atlas_Drawer_Subprof_New, Atlas_Drawer_Subprof_Clone,
-	     Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt, Atlas_Drawer_Subprof_Adopt_All,
+	case Atlas_Drawer_Adopt_Restore, Atlas_Drawer_Subprof_Adopt, Atlas_Drawer_Subprof_Adopt_All,
 	     Atlas_Drawer_Ledger_Bulk_Undo, Atlas_Drawer_Case_Issue, Atlas_Drawer_Fix_Session:
 	}
 	atlas_skill_picker_clear()
 	for res in ([4]Atlas_Resource{.Overview, .Instructions, .Subagents, .Skills}) do atlas_res_refresh(res)
 }
 
+// Atlas's Open file and Open in editor. While the Settings page shows (every Atlas page is one of
+// its sections), behind it (settings_open_file); else in Atlas's session, shown.
 atlas_open_file_path :: proc(path: string, label := "", line := 0) {
 	if path == "" do return
 	if settings_page_shown() {
-		if s := settings_page_session(); s != 0 {
-			ui_do(core.Focus_Session{session = s})
-			ui_do(core.Open_File{path = path, session = s, line = line})
-			return
-		}
+		settings_open_file(path, line)
+		return
 	}
 	sid := state.home
 	if sid == 0 {
@@ -928,7 +912,6 @@ atlas_open_file_path :: proc(path: string, label := "", line := 0) {
 			ui_do(core.Set_Home{open = true})
 		}
 	}
-	if settings_page_shown() && sid != 0 do ui_do(core.Focus_Session{session = sid})
 	ui_do(core.Open_File{path = path, session = sid, line = line})
 }
 
@@ -1548,8 +1531,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 			case Atlas_Drawer_Fix_Session: // its reply focuses the new tab: not while Open runs
 				if atlas_op_in_flight(.Fix_Session_Open) do can_clear = false
 			case Atlas_Drawer_Case_Issue:
-			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_New,
-			     Atlas_Drawer_Subprof_Clone, Atlas_Drawer_Subprof_Meta, Atlas_Drawer_Subprof_Adopt,
+			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_Adopt,
 			     Atlas_Drawer_Subprof_Adopt_All:
 			}
 			if can_clear {

@@ -80,13 +80,19 @@ assert_drawn Auto-investigate
 assert_drawn At most one budgeted background
 key escape
 wait 200
-# ---- settings.json opens in an editor tab of the session the page was opened from
+# ---- settings.json opens in an editor tab of the session the page was opened from, behind
+# the page (Settings stays); the toast's Show goes to it
 type settings.json
 eventually
 clickid spi @agent/settings.json
 eventually
 assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.title settings.json
+assert_state current_session 0
+assert_state focus.id settings_page
+assert_drawn Opened settings.json in
+clickid toast_action
+wait 300
 assert_state focus.kind terminal
 wait 200
 # invalid JSON is not saved: the status line says where

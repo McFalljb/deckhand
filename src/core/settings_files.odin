@@ -1254,6 +1254,8 @@ atlas_reloadable :: proc() -> u64 {
 // read it: Atlas's prompt only Atlas, a project's file that project's.
 settings_after_save :: proc(tab_id: u64, path: string) {
 	claude_reload_note_save(path) // a file a running Claude reads only at start (claude_reload.odin)
+	if skills_after_editor_save(path) do return // a Deckhand skill's: its exports follow (skills.odin)
+	if subagents_after_editor_save(path) do return // a subagent profile: its problems said (subagent_profiles.odin)
 	rp := fs_real(path)
 	if ap := agent_prompt_path(); ap != "" && fs_real(ap) == rp {
 		reload_note_save(path, RELOAD_SCOPE_ATLAS)
@@ -1444,8 +1446,9 @@ settings_scan_files :: proc(rows: []Settings_File_Row, cwd: string) -> []string 
 
 // A missing row's Create button: makes the file (never over one made since
 // the tree was drawn: O_EXCL; one that is there opens as it is), then opens
-// it. Only files the tree offers to create. The error shows over the tree.
-settings_create :: proc(path: string, session: u64 = 0) {
+// it (open = false: the caller opens it: the Settings page, behind itself). Only files the tree
+// offers to create. The error shows over the tree. True: the file is there.
+settings_create :: proc(path: string, session: u64 = 0, open := true) -> bool {
 	delete(sf_error)
 	sf_error = ""
 	row: Settings_File_Row
@@ -1453,7 +1456,7 @@ settings_create :: proc(path: string, session: u64 = 0) {
 	for r in settings_file_rows() do if r.path == path && r.create {
 		row, found = r, true
 	}
-	if !found do return
+	if !found do return false
 	if !row.exists {
 		os.make_directory_all(filepath.dir(row.path))
 		f, err := os.open(row.path, {.Write, .Create, .Excl}, os.perm_number(0o644))
@@ -1462,23 +1465,25 @@ settings_create :: proc(path: string, session: u64 = 0) {
 			os.close(f)
 			if werr != nil {
 				sf_error = strings.clone(fmt.tprintf("could not create %s: %v", fs_display(row.path), werr))
-				return
+				return false
 			}
 		} else if path_kind(row.path) != .File {
 			sf_error = strings.clone(fmt.tprintf("could not create %s: %v", fs_display(row.path), err))
-			return
+			return false
 		}
 		fs_model_changed(row.path)
 		settings_gen += 1
 	}
+	if !open do return true
 	if replica_process { // a separate core's window: the core opens it (a failure shows as a toast)
 		if replica_ui_send != nil do replica_ui_send(Open_File{path = row.path, session = session}, "Open")
 		window_state_changed()
-		return
+		return true
 	}
 	res := run_command(Open_File{path = row.path, session = session}, {kind = .UI})
 	if !res.ok do sf_error = strings.clone(fmt.tprintf("%s: %s", fs_display(row.path), res.error))
 	window_state_changed()
+	return true
 }
 
 // A window whose core is another process: a command as the user's (ui), sent to the core; menu: a

@@ -112,6 +112,16 @@ test("sw.js sanitizes cross-origin/protocol-relative URLs and focuses before nav
   await waitP;
   assert.equal(shown[0]?.opts?.data?.url, "/#deck");
 
+  // a job's push leads to the home route (an empty fragment), kept as it is
+  listeners.get("push")!({
+    data: { json: () => ({ title: "Deckhand", body: "Job", url: "/#" }) },
+    waitUntil: (p: Promise<unknown>) => {
+      waitP = p;
+    },
+  });
+  await waitP;
+  assert.equal(shown[1]?.opts?.data?.url, "/#");
+
   // notificationclick rejects //evil.example when opening a new window
   matchedClients = [];
   listeners.get("notificationclick")!({
@@ -144,4 +154,25 @@ test("sw.js sanitizes cross-origin/protocol-relative URLs and focuses before nav
   });
   await waitP;
   assert.deepEqual(callOrder, ["focus", "navigate:https://mac.tailnet.ts.net/#s/42"]);
+
+  // a tap for the route already showing: no navigation (no hashchange would fire), the page is
+  // told to show it (nav.ts SW_NAVIGATE: it closes Atlas over it)
+  const posted: any[] = [];
+  callOrder.length = 0;
+  const showing: any = {
+    url: "https://mac.tailnet.ts.net/#s/42",
+    focus: async () => (callOrder.push("focus"), showing),
+    navigate: async (url: string) => (callOrder.push(`navigate:${url}`), showing),
+    postMessage: (m: any) => posted.push(m),
+  };
+  matchedClients = [showing];
+  listeners.get("notificationclick")!({
+    notification: { close: () => {}, data: { url: "/#s/42" } },
+    waitUntil: (p: Promise<unknown>) => {
+      waitP = p;
+    },
+  });
+  await waitP;
+  assert.deepEqual(callOrder, ["focus"], "focused, not navigated");
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ type: "deckhand:navigate", url: "https://mac.tailnet.ts.net/#s/42" }]); // the sandbox's own objects
 });

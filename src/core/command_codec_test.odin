@@ -411,3 +411,22 @@ command_codec_redacting_codecs :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, checked > 0, "the codecs that redact were found")
 }
+
+// Clamps on the wire, pinned by hand: the golden's samples take their numbers from where a
+// command sits in the list, so a sample may fall inside a clamp it once crossed. An over-limit
+// value parses back to the limit (days, shadow_days), and modifiers keep only the known keys.
+@(test)
+command_codec_clamps :: proc(t: ^testing.T) {
+	cases := []struct {
+		sent, want: Command,
+	}{
+		{Atlas_Problems{days = 43, limit = 49}, Atlas_Problems{days = 30, limit = 49}},
+		{Policy_Set{id = "p", kind = "k", shadow_days = 40}, Policy_Set{id = "p", kind = "k", shadow_days = 30}},
+		{Browser_Click{tab_id = 11, target = {selector = "a"}, modifiers = 21}, Browser_Click{tab_id = 11, target = {selector = "a"}, modifiers = 5}},
+	}
+	for c in cases {
+		got, err := parse_command(command_wire_json(c.sent), context.temp_allocator)
+		testing.expectf(t, err == "" && fmt.tprint(got) == fmt.tprint(c.want), "%v: %v %q", c.sent, got, err)
+	}
+	free_all(context.temp_allocator)
+}

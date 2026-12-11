@@ -1,6 +1,6 @@
 // Atlas's Activity & Audit and Insights views in a browser (web/src/app/atlas/): what each control
 // sends, that opening a view only reads, that a failure toasts once (app.run's own toast) and that
-// a read on opening shows its error inline, and where the moved Mods view leads.
+// a read on opening shows its error inline.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,6 @@ const EXPORTS = `
   export { AtlasViewPanel } from "./AtlasPage.tsx";
   export { LEDGER_KINDS } from "./atlas/ActivityPanel.tsx";
   export { pruneMessage } from "./atlas/InsightsPanel.tsx";
-  export { takePendingSettingsSection } from "./settingsNav.ts";
 `;
 const text = (el: FakeElement | null | undefined) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
 
@@ -193,17 +192,5 @@ test("Insights: a failed Cases load clears the last list's rows and shows the er
     assert.doesNotMatch(text(root), /sleep-poll in CI/, "no stale rows under a failed read");
     assert.match(text(root.one("atlas-warn-line")), /cases timed out/);
     assert.deepEqual(toasts, []);
-  });
-});
-
-test("Atlas's moved Mods view opens Settings at Extensions & Mods", async () => {
-  const bundle = await loadBundle(EXPORTS);
-  await withDom(bundle, async ({ root }) => {
-    const { app } = makeApp();
-    await mount(bundle, root, app, "mods");
-    bundle.takePendingSettingsSection();
-    root.button("Open Settings → Extensions & Mods")!.click();
-    assert.equal(app.route.screen, "settings");
-    assert.equal(bundle.takePendingSettingsSection(), "mods");
   });
 });

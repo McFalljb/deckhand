@@ -1,11 +1,10 @@
 package core
 
 // Images in file tabs: a file tab of a PNG, JPEG, GIF, BMP or WebP shows the picture, read-only
-// (the window: image_view.odin; a browser: web/src/app/ImageView.tsx through file_read's image).
-// A file is shown as an image when its extension says so (image_ext) and its first bytes agree
-// (image_sniff); anything else stays a text file (an SVG is text: the editor, and a browser's
-// preview of its text). The bytes are read under each reader's usual rules (the window's
-// disk_read, a browser's file_read); these caps only bound what is decoded.
+// (image_view.odin). A file is shown as an image when its extension says so (image_ext) and its
+// first bytes agree (image_sniff); anything else stays a text file (an SVG is text: the editor).
+// The bytes are read under the window's usual rules (disk_read); these caps only bound what is
+// decoded.
 
 import "core:os"
 import "core:path/filepath"
@@ -14,7 +13,6 @@ import "core:sys/posix"
 
 IMAGE_FILE_MAX :: 64 << 20 // an image file the window shows: at most this many bytes on disk
 IMAGE_PIXELS_MAX :: 100_000_000 // and at most this many pixels (width x height), checked before decoding
-WEB_IMAGE_MAX :: 8 << 20 // an image a browser shows (file_read image): its base64 fits one 16 MB frame
 
 Image_Format :: enum u8 {
 	None,
@@ -23,15 +21,6 @@ Image_Format :: enum u8 {
 	GIF,
 	BMP,
 	WebP,
-}
-
-IMAGE_MIME := [Image_Format]string {
-	.None = "",
-	.PNG  = "image/png",
-	.JPEG = "image/jpeg",
-	.GIF  = "image/gif",
-	.BMP  = "image/bmp",
-	.WebP = "image/webp",
 }
 
 IMAGE_NAME := [Image_Format]string {

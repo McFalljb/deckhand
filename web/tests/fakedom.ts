@@ -1,6 +1,6 @@
-// A minimal fake DOM for Preact component tests (usage.test.ts, jobs.test.ts): elements, text,
-// attributes and events, enough for Preact to render into and for a test to click, type and read
-// what is drawn. Not a test file itself (node --test runs tests/*.test.ts).
+// The one fake DOM for Preact component tests: elements, text, attributes and bubbling events,
+// enough for Preact to render into and for a test to click, type and read what is drawn. Not a
+// test file itself (node --test runs tests/*.test.ts).
 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,24 +14,58 @@ const appDir = join(here, "..", "src", "app");
 export class FakeEvent {
   type: string;
   bubbles: boolean;
-  cancelable = true;
+  cancelable: boolean;
   defaultPrevented = false;
+  propagationStopped = false;
   target: FakeNode | null = null;
   currentTarget: FakeNode | null = null;
-  key = "";
-  clientX = 0;
-  clientY = 0;
-  metaKey = false;
-  ctrlKey = false;
-  constructor(type: string, init: { bubbles?: boolean; key?: string } = {}) {
+  key?: string;
+  button?: number;
+  clientX?: number;
+  pointerId?: number;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  isComposing?: boolean;
+  touches: Array<{ clientX: number; clientY: number }> = [];
+  changedTouches: Array<{ clientX: number; clientY: number }> = [];
+  constructor(
+    type: string,
+    init: {
+      bubbles?: boolean;
+      cancelable?: boolean;
+      key?: string;
+      button?: number;
+      clientX?: number;
+      pointerId?: number;
+      metaKey?: boolean;
+      ctrlKey?: boolean;
+      shiftKey?: boolean;
+      isComposing?: boolean;
+      touches?: Array<{ clientX: number; clientY: number }>;
+      changedTouches?: Array<{ clientX: number; clientY: number }>;
+    } = {},
+  ) {
     this.type = type;
     this.bubbles = !!init.bubbles;
-    this.key = init.key ?? "";
+    this.cancelable = init.cancelable ?? true;
+    this.key = init.key;
+    this.button = init.button;
+    this.clientX = init.clientX;
+    this.pointerId = init.pointerId;
+    this.metaKey = init.metaKey;
+    this.ctrlKey = init.ctrlKey;
+    this.shiftKey = init.shiftKey;
+    this.isComposing = init.isComposing;
+    this.touches = init.touches ?? [];
+    this.changedTouches = init.changedTouches ?? [];
   }
   preventDefault() {
-    this.defaultPrevented = true;
+    if (this.cancelable) this.defaultPrevented = true;
   }
-  stopPropagation() {}
+  stopPropagation() {
+    this.propagationStopped = true;
+  }
 }
 
 // node:assert builds a "+ actual - expected" diff of an assertion's failing value even when a message
@@ -107,6 +141,14 @@ export class FakeNode {
   remove() {
     this.parentNode?.removeChild(this);
   }
+  contains(other: FakeNode | null): boolean {
+    let cur = other;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
 }
 
 export class FakeElement extends FakeNode {
@@ -115,27 +157,33 @@ export class FakeElement extends FakeNode {
   namespaceURI = "http://www.w3.org/1999/xhtml";
   ownerDocument: FakeDocument;
   attrs = new Map<string, string>();
-  style: Record<string, any> = {
-    setProperty(k: string, v: string) {
-      this[k] = v;
-    },
-  };
+  style: Record<string, any> = { setProperty(k: string, v: string) { this[k] = v; } };
   dataset: Record<string, string> = {};
   value = "";
+  rows = 1;
   disabled = false;
+  selectionStart = 0;
+  selectionEnd = 0;
   scrollTop = 0;
   scrollLeft = 0;
-  // Preact asks `"onclick" in dom` to find an event's name ("click", not "Click")
+  clientHeight = 600;
+  scrollHeight = 44;
+  // Preact checks `"on" + event in el` to decide whether to lowercase event names (e.g. onPointerDown -> "pointerdown").
   onclick: unknown = null;
-  oninput: unknown = null;
-  onchange: unknown = null;
-  onsubmit: unknown = null;
-  onkeydown: unknown = null;
-  onmousedown: unknown = null;
-  oncontextmenu: unknown = null;
+  onauxclick: unknown = null;
   onpointerdown: unknown = null;
   onpointermove: unknown = null;
   onpointerup: unknown = null;
+  onpointercancel: unknown = null;
+  onpointerleave: unknown = null;
+  ondblclick: unknown = null;
+  onmousedown: unknown = null;
+  onkeydown: unknown = null;
+  oninput: unknown = null;
+  onbeforeinput: unknown = null;
+  onsubmit: unknown = null;
+  onchange: unknown = null;
+  oncontextmenu: unknown = null;
   onscroll: unknown = null;
   listeners = new Map<string, Set<(e: any) => void>>();
 
@@ -171,29 +219,60 @@ export class FakeElement extends FakeNode {
   }
   dispatchEvent(ev: FakeEvent): boolean {
     ev.target = this;
-    ev.currentTarget = this;
-    for (const fn of [...(this.listeners.get(ev.type) ?? [])]) fn.call(this, ev);
+    let cur: FakeNode | null = this;
+    while (cur) {
+      if (cur instanceof FakeElement) {
+        ev.currentTarget = cur;
+        for (const fn of [...(cur.listeners.get(ev.type) ?? [])]) fn.call(cur, ev);
+      }
+      if (!ev.bubbles || ev.propagationStopped) break;
+      cur = cur.parentNode;
+    }
     return !ev.defaultPrevented;
   }
-  focus() {
+  focus(_opts?: { preventScroll?: boolean }) {
     this.ownerDocument.activeElement = this;
+    this.dispatchEvent(new FakeEvent("focus"));
   }
   blur() {
-    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null;
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null;
+      this.dispatchEvent(new FakeEvent("blur"));
+    }
   }
+  setSelectionRange(start: number, end: number) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+  scrollIntoView() {}
   setPointerCapture() {}
   scrollTo() {}
-  // the nearest of this element and its parents matching `tag`, `.class` or `[attr="value"]`
-  closest(sel: string): FakeElement | null {
-    const attr = /^\[([\w-]+)="([^"]*)"\]$/.exec(sel);
-    for (let el: FakeNode | null = this; el; el = el.parentNode) {
-      if (!(el instanceof FakeElement)) continue;
-      if (attr ? el.getAttribute(attr[1]) === attr[2] : sel.startsWith(".") ? el.hasClass(sel.slice(1)) : el.localName === sel) return el;
-    }
-    return null;
+  getBoundingClientRect() {
+    return { left: 0, top: 0, right: 320, bottom: 200, width: 320, height: 200 };
   }
   hasClass(cls: string): boolean {
     return this.className.split(/\s+/).includes(cls);
+  }
+  closest(sel: string): FakeElement | null {
+    const parts = sel.split(",").map((s) => s.trim()).filter(Boolean);
+    let cur: FakeNode | null = this;
+    while (cur) {
+      if (cur instanceof FakeElement) {
+        for (const p of parts) {
+          if (p.startsWith(".")) {
+            const classes = p.slice(1).split(".");
+            if (classes.every((c) => cur instanceof FakeElement && cur.hasClass(c))) return cur;
+          } else if (p.startsWith("[") && p.endsWith("]")) {
+            const m = p.slice(1, -1).match(/^([a-zA-Z0-9_-]+)="([^"]*)"$/);
+            if (m && cur.getAttribute(m[1]) === m[2]) return cur;
+          } else if (cur.localName === p.toLowerCase()) {
+            return cur;
+          }
+        }
+      }
+      cur = cur.parentNode;
+    }
+    return null;
   }
   findAll(pred: (el: FakeElement) => boolean, out: FakeElement[] = []): FakeElement[] {
     for (const child of this.childNodes) {
@@ -206,6 +285,13 @@ export class FakeElement extends FakeNode {
   }
   find(pred: (el: FakeElement) => boolean): FakeElement | null {
     return this.findAll(pred)[0] ?? null;
+  }
+  querySelector(sel: string): FakeElement | null {
+    if (sel.startsWith(".")) {
+      const classes = sel.slice(1).split(".");
+      return this.find((el) => classes.every((c) => el.hasClass(c)));
+    }
+    return this.find((el) => el.localName === sel.toLowerCase());
   }
   // every element with the class; the first one; a button by its exact text
   all(cls: string): FakeElement[] {
@@ -232,6 +318,7 @@ export class FakeDocument extends FakeNode {
   visibilityState = "visible";
   documentElement: FakeElement;
   body: FakeElement;
+  listeners = new Map<string, Set<(e: any) => void>>();
   constructor() {
     super(9);
     this.documentElement = new FakeElement("html", this);
@@ -248,21 +335,20 @@ export class FakeDocument extends FakeNode {
   createTextNode(text: string): FakeNode {
     return new FakeNode(3, text);
   }
-  getSelection() {
-    return { toString: () => "" };
-  }
-  // only "visibilitychange" is kept (the Atlas overview's retry hangs on it); a page's other
-  // document listeners stay inert here, as before
-  private shownListeners = new Set<(e: any) => void>();
   addEventListener(type: string, fn: (e: any) => void) {
-    if (type === "visibilitychange") this.shownListeners.add(fn);
+    let set = this.listeners.get(type);
+    if (!set) this.listeners.set(type, (set = new Set()));
+    set.add(fn);
   }
   removeEventListener(type: string, fn: (e: any) => void) {
-    if (type === "visibilitychange") this.shownListeners.delete(fn);
+    this.listeners.get(type)?.delete(fn);
   }
   dispatchEvent(ev: FakeEvent): boolean {
-    if (ev.type === "visibilitychange") for (const fn of [...this.shownListeners]) fn(ev);
-    return true;
+    for (const fn of [...(this.listeners.get(ev.type) ?? [])]) fn(ev);
+    return !ev.defaultPrevented;
+  }
+  getSelection() {
+    return { toString: () => "" };
   }
 }
 
@@ -366,7 +452,7 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
   }
 }
 
-export const NO_OVERLAY: Overlay = { menu: null, palette: false, bell: false, sheet: null, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null };
+export const NO_OVERLAY: Overlay = { menu: null, bell: false, sheet: null, link: null, copy: null, atlas: false, panels: null, select: null };
 
 // An app over a replica holding these sections: its commands recorded, answered by onRun (ok by
 // default); go and setOverlay change what a re-render reads.
@@ -384,7 +470,6 @@ export function makeApp(opts: { phone?: boolean; sections?: Record<string, any>;
     link,
     store,
     phone: !!opts.phone,
-    compact: false,
     run,
     toast: (t: string) => void toasts.push(t),
     overlay: { ...NO_OVERLAY },

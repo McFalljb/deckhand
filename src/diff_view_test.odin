@@ -236,12 +236,6 @@ diff_hunk_stage_and_unstage_roundtrip :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(unstaged_diff, "+--- heading"), unstaged_diff)
 	testing.expect(t, strings.contains(unstaged_diff, "+line 19 edited"), unstaged_diff)
 
-	// Web combined mode on a partly-staged file returns BOTH hunks (worktree vs HEAD)
-	combined_diff, c_err := core.changes_diff_read(repo, "demo.txt", "", "HEAD", .Uncommitted, 'M', staged = false, combined = true)
-	testing.expect_value(t, c_err, "")
-	testing.expect(t, strings.contains(combined_diff, "+--- heading"), combined_diff)
-	testing.expect(t, strings.contains(combined_diff, "+line 19 edited"), combined_diff)
-
 	// Unstage hunk 0 back out of the index (reverse = true)
 	doc_staged := diff_parse(staged_diff, "demo.txt", -1, a)
 	defer diff_doc_destroy(&doc_staged)

@@ -1,11 +1,10 @@
-// A session row's ⓘ, Rename… and Peek (src/ui_sidebar.odin session_info_menu, the row menu).
+// A session row's ⓘ and Rename… (src/ui_sidebar.odin session_info_menu, the row menu).
 //
 // ⓘ: a menu of the session's info as the window's (session_info: its header and file only, never
 // its messages), then Copy session info and Send to Atlas. Rename…: a Claude session's Deckhand
 // title (claude_rename; a pi session's title is its first message: no command renames it).
 
 import { menuAt, type App, type MenuItem } from "./ctx.ts";
-import { canPeek, openPeek } from "./Peek.tsx";
 import { agentName } from "./Bars.tsx";
 
 export async function infoMenu(app: App, e: MouseEvent, projectId: number, sid: string) {
@@ -32,9 +31,4 @@ export function infoItems(app: App, projectId: number, sid: string): MenuItem[] 
 
 export function renameItem(app: App, sid: string, title: string): MenuItem {
   return { label: "Rename…", run: () => app.setOverlay({ sheet: { title: "Rename session", body: title, items: [{ label: "prompt:claude_rename:" + sid }] } }) };
-}
-
-export function peekItem(app: App, session: number, tab?: number): MenuItem[] {
-  if (!canPeek(app, session, tab)) return [];
-  return [{ label: "Peek", run: () => openPeek(app, session, tab, { x: window.innerWidth / 2 - 320, y: 80 }) }];
 }

@@ -97,16 +97,6 @@ Changes_Commit :: struct {
 	tab_id:  u64,
 	message: string `cmd:"red=len:message_bytes"`,
 }
-// A browser's Changes tab (web_changes.odin): selects a listed file (its diff is read as for
-// the window's), shows more of the diff, or reads the checkout again. View state only.
-Changes_Select :: struct {
-	tab_id:  u64,
-	path:    string `cmd:"omit"`, // "" = keep the selection
-	scope:   string `cmd:"omit"`, // "uncommitted" (default) or "committed"
-	status:  string `cmd:"omit"`, // as for Changes_Stage
-	more:    bool `cmd:"omit"`, // CHANGES_LINES_STEP more lines of the diff
-	refresh: bool `cmd:"omit"`, // read the checkout again now
-}
 // Internal: a worker read a checkout's changes.
 Changes_Scan_Done :: struct {
 	root: string,
@@ -211,8 +201,6 @@ Changes_View :: struct {
 	shown:        int, // lines shown (CHANGES_LINES_STEP, more per "Show more")
 	diff_gen:     u64,
 	diff_loading: bool,
-	diff_link:    u64, // the browser's link it is read for (window_link_serial; 0 = not a browser's): a result after that link went is dropped
-	msg:          string, // why the diff area shows no diff (owned; "" = it shows one): a browser's (web_changes.odin)
 	busy:         string, // an action running ("Staging…"); "" = none
 	notice:       string, // the last action's outcome (owned)
 	notice_err:   bool,
@@ -707,9 +695,7 @@ changes_drop :: proc(tab_id: u64) {
 	delete(v.sel_path)
 	delete(v.diff)
 	delete(v.notice)
-	delete(v.msg)
 	free(v)
-	web_changes_drop(tab_id)
 	delete_key(&changes_views, tab_id)
 }
 
@@ -717,9 +703,7 @@ changes_drop :: proc(tab_id: u64) {
 // refused editor as a message with the path under it).
 @(private = "file")
 changes_message :: proc(v: ^Changes_View, msg: string, path := "") {
-	delete(v.msg)
-	v.msg = strings.clone(msg)
-	if window_link_is_sock() && !window_link_web() do return // its own view says it (changes_view); a browser's: this one
+	if window_link_is_sock() do return // a window in another process says it in its own view (changes_view)
 	window_changes_diff(v.tab_id, path != "" ? path : v.root, "", msg)
 	window_state_changed()
 }
@@ -785,8 +769,7 @@ changes_select :: proc(v: ^Changes_View, path: string, scope: Change_Scope, stat
 		v.diff_staged = false
 		// the old file's diff goes: never shown under the new path while its own is read
 		delete(v.diff)
-		delete(v.msg)
-		v.diff, v.diff_lines, v.msg = "", 0, ""
+		v.diff, v.diff_lines = "", 0
 		window_changes_rewind(v.tab_id)
 	}
 	changes_diff_start(v)
@@ -828,7 +811,7 @@ changes_is_selected :: proc(v: ^Changes_View, f: Change_File) -> bool {
 // else the nearest one; its diff is read again.
 @(private = "file")
 changes_view_follow :: proc(v: ^Changes_View, r: ^Changes_Repo) {
-	if window_link_is_sock() && !window_link_web() do return // a window in another process follows the list itself (changes_view); a browser: the core does
+	if window_link_is_sock() do return // a window in another process follows the list itself (changes_view)
 	if r.err != "" {
 		changes_message(v, r.err)
 		return
@@ -888,24 +871,21 @@ changes_diff_start :: proc(v: ^Changes_View) {
 		return
 	}
 	v.diff_loading = true
-	v.diff_link = window_link_web() ? window_link_serial() : 0
 	Job :: struct {
 		tab_id, gen:           u64,
 		root, path, old, base: string,
 		scope:                 Change_Scope,
 		status:                u8,
 		staged:                bool,
-		combined:              bool,
 	}
 	h := runtime.heap_allocator()
 	base := r.has_head ? "HEAD" : EMPTY_TREE
 	if f.scope == .Committed do base = r.merge_base
-	combined := window_link_web() && f.scope == .Uncommitted && f.staged == .Partly
-	staged := !combined && changes_view_showing_staged(v, f)
-	job := new_clone(Job{v.tab_id, v.diff_gen, strings.clone(v.root, h), strings.clone(f.path, h), strings.clone(f.old_path, h), strings.clone(base, h), f.scope, f.status, staged, combined}, h)
+	staged := changes_view_showing_staged(v, f)
+	job := new_clone(Job{v.tab_id, v.diff_gen, strings.clone(v.root, h), strings.clone(f.path, h), strings.clone(f.old_path, h), strings.clone(base, h), f.scope, f.status, staged}, h)
 	thread.run_with_poly_data(job, proc(job: ^Job) {
 		h := runtime.heap_allocator()
-		text, err := changes_diff_read(job.root, job.path, job.old, job.base, job.scope, job.status, job.staged, job.combined)
+		text, err := changes_diff_read(job.root, job.path, job.old, job.base, job.scope, job.status, job.staged)
 		inbox_submit(Changes_Diff_Done{tab_id = job.tab_id, gen = job.gen, text = text, err = err}, {kind = .Internal}) // copied
 		delete(job.root, h)
 		delete(job.path, h)
@@ -918,7 +898,7 @@ changes_diff_start :: proc(v: ^Changes_View) {
 
 // One file's unified diff (its hunks, from the first `@@ `) in the temp allocator (any thread).
 // An untracked file is read and shown as added.
-changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, status: u8, staged := false, combined := false) -> (text, err: string) {
+changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, status: u8, staged := false) -> (text, err: string) {
 	if status == '?' {
 		full := strings.concatenate({root, "/", path}, context.temp_allocator)
 		fi, ferr := os.lstat(full, context.temp_allocator)
@@ -942,8 +922,6 @@ changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, st
 	append(&args, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M")
 	if scope == .Committed {
 		append(&args, base, "HEAD")
-	} else if combined {
-		append(&args, base)
 	} else if staged {
 		append(&args, "--cached", base)
 	}
@@ -970,11 +948,8 @@ changes_diff_done :: proc(c: Changes_Diff_Done) {
 	delete(v.diff)
 	v.diff = ""
 	v.diff_lines = 0
-	// a hub never gets one; one read for a browser whose link went (a hub, a window or another
-	// browser took it) is dropped, never sent on; a browser attached reads it again (changes_web_tick)
-	if window_link_hub() || (v.diff_link != 0 && v.diff_link != window_link_serial()) {
-		delete(v.msg)
-		v.msg = ""
+	// a hub never gets one
+	if window_link_hub() {
 		window_state_changed()
 		return
 	}
@@ -987,13 +962,11 @@ changes_diff_done :: proc(c: Changes_Diff_Done) {
 	v.diff = strings.clone(c.text)
 	v.diff_lines = strings.count(v.diff, "\n")
 	changes_show(v, abs)
-	window_state_changed() // a browser's: its webdiff section (web_changes.odin)
+	window_state_changed()
 }
 
 // Puts the first v.shown lines of the diff in the editor (ui_changes.odin's Show more too).
 changes_show :: proc(v: ^Changes_View, abs: string) {
-	delete(v.msg)
-	v.msg = ""
 	text := v.diff
 	if v.diff_lines > v.shown {
 		end := 0
@@ -1121,8 +1094,6 @@ changes_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 		if repo == nil do return fail("not in a git repository"), false
 		changes_ask(repo)
 		return {ok = true, data = strings.clone(changes_json(repo))}, false
-	case Changes_Select:
-		return changes_select_apply(c, caller), false
 	case Changes_Stage, Changes_Unstage:
 		tab_id: u64
 		path, status: string
@@ -1391,7 +1362,7 @@ changes_stage_hunk :: proc(root, path, old_path, base: string, status: u8, hunk_
 	if path == "" do return "invalid path"
 	want := strings.trim_right(hunk_header, "\r\n")
 	if !strings.has_prefix(want, "@@ ") do return "invalid hunk header"
-	diff_text, derr := changes_diff_read(root, path, old_path, base, .Uncommitted, status, staged = reverse, combined = false)
+	diff_text, derr := changes_diff_read(root, path, old_path, base, .Uncommitted, status, staged = reverse)
 	if derr != "" do return derr
 	hunk := ""
 	pos := 0

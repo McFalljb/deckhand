@@ -121,7 +121,7 @@ TEST_COSTS = {
     "settings_subagents_layout_measured": 1.0, "settings_subagents_archived_restore_purge_refusal": 0.9,
     "settings_subagents_delete_archives_and_builtins_reset": 0.8,
     "changes_stage_unstage_discard": 1.7, "changes_commit_timeout_stops_the_group": 1.3,
-    "changes_commit_runs_hooks": 1.2, "changes_select_for_a_browser": 0.8,
+    "changes_commit_runs_hooks": 1.2,
     "holder_recover_alive_attach_only": 1.2, "holder_shell_busy_check": 1.0,
     "holder_never_drained_unlinked": 0.8, "holder_stale_socket_removed": 0.8,
     "stream_history_after_ready": 2.2, "stream_scrollback_limit": 1.3,

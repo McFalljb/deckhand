@@ -12,7 +12,6 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
 import { adoptionStatusLabel, harnessShortLabel, parseAdoptionList, type AdoptionItem } from "../atlas_customization.ts";
 import type { AtlasWireLedgerCheck } from "../atlas_wire.gen.ts";
-import { openSettingsSection } from "../settingsNav.ts";
 import {
   type AtlasOverviewData,
   type RejectionItem,
@@ -150,12 +149,8 @@ export function AtlasActivityPanel() {
             <div class={"atlas-card" + (rc?.tripped || mc?.tripped ? " warn" : "")}>
               <div class="atlas-card-row">
                 <h3>Live Safety Meters &amp; Emergency Controls</h3>
-                <span class="spacer" />
-                <button type="button" class="btn small" onClick={() => openSettingsSection(app, "atlas")}>
-                  Configure in Settings →
-                </button>
               </div>
-              <p class="muted small">Configure learning toggles, review &amp; investigator models, safety dials, and budgets in Settings → Atlas &amp; Learning.</p>
+              <p class="muted small">Learning toggles, review &amp; investigator models, safety dials and budgets are in Settings › Atlas &amp; Learning at your Mac.</p>
               {overview?.review_provider_error ? <div class="small atlas-warn-line">{overview.review_provider_error}</div> : null}
               <div class="atlas-meter">
                 <div class="atlas-card-row">

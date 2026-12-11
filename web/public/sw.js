@@ -70,11 +70,18 @@ self.addEventListener("notificationclick", (event) => {
         } catch {
           continue;
         }
+        // The route already showing: navigating to the same URL fires no hashchange, so the page
+        // is told instead (nav.ts SW_NAVIGATE) and shows it, closing its Atlas over it.
+        const same = client.url === targetUrl;
         // Focus before navigating so browser user-activation isn't lost before focus() runs.
         return Promise.resolve(typeof client.focus === "function" ? client.focus() : client)
           .catch(() => client)
           .then((focused) => {
             const target = focused || client;
+            if (same && typeof target.postMessage === "function") {
+              target.postMessage({ type: "deckhand:navigate", url: targetUrl });
+              return target;
+            }
             if (typeof target.navigate === "function") {
               return target.navigate(targetUrl).catch(() => target);
             }

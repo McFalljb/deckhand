@@ -9,11 +9,7 @@ import type {
   AtlasWireMemoryItem,
   AtlasWireMemoryList,
   AtlasWireMemorySearch,
-  AtlasWireMod,
-  AtlasWireModList,
   AtlasWireOverview,
-  AtlasWirePolicy,
-  AtlasWirePolicyList,
   AtlasWireProposal,
   AtlasWireProposalList,
   AtlasWireRejection,
@@ -24,12 +20,8 @@ import type {
 export type ProposalItem = AtlasWireProposal;
 export type ProposalListData = AtlasWireProposalList;
 export type AtlasOverviewData = AtlasWireOverview;
-export type PolicyItem = AtlasWirePolicy;
-export type PolicyListData = AtlasWirePolicyList;
 export type RejectionItem = AtlasWireRejection;
 export type RejectionListData = AtlasWireRejectionList;
-export type ModItem = AtlasWireMod;
-export type ModListData = AtlasWireModList;
 export type LedgerChange = AtlasWireLedgerChange;
 export type LedgerListData = AtlasWireLedgerList;
 export type MemoryHit = AtlasWireMemoryHit;
@@ -81,38 +73,6 @@ export function policyWhatChanges(kind?: string, threshold = 3): string {
     return `After ${threshold} identical tool calls in a row, Deckhand sends the agent a short reminder to inspect the error before retrying.`;
   }
   return `Triggers after ${threshold} consecutive events in an agent tab.`;
-}
-
-// ---- a policy in Settings, as the window says it (src/ui_settings_policies_mods.odin) ----
-
-const POLICY_KIND_LABELS: Record<string, string> = {
-  error_streak_redirect: "Error streak redirect",
-  exact_retry_blocker: "Exact retry blocker",
-  command_guard: "Command guardrail",
-};
-const POLICY_RULE_LABELS: Record<string, string> = {
-  prefer_rg_over_grep: "Prefer rg over grep",
-  prefer_fd_over_find: "Prefer fd over find",
-  require_tests_before_push: "Require tests before push",
-  no_foreground_sleep: "No long foreground sleep",
-};
-const POLICY_HARNESS_LABELS: Record<string, string> = { pi: "pi", claude: "Claude Code", codex: "Codex" };
-
-export const policyKindLabel = (kind?: string): string => POLICY_KIND_LABELS[kind || ""] ?? kind ?? "";
-export const policyRuleLabel = (rule?: string): string => POLICY_RULE_LABELS[rule || ""] ?? rule ?? "";
-
-// What a policy does, in one sentence ("" for a kind the window doesn't know).
-export function policyWhat(kind: string, threshold: number, rule?: string): string {
-  if (kind === "error_streak_redirect") return `After ${threshold} failing tool calls in a row, Deckhand sends the agent a short reminder to step back and try something else.`;
-  if (kind === "exact_retry_blocker") return `After ${threshold} identical tool calls in a row, Deckhand sends the agent a short reminder to read the error before retrying.`;
-  if (kind === "command_guard") return `Steps in when an agent runs a command this rule covers: ${policyRuleLabel(rule).toLowerCase()}.`;
-  return "";
-}
-
-// "Claude Code, Codex" for a stored harness list; "" is every one.
-export function policyHarnessNames(csv: string): string {
-  const hs = (csv || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
-  return hs.length ? hs.map((h) => POLICY_HARNESS_LABELS[h] ?? h).join(", ") : "All: pi, Claude Code and Codex";
 }
 
 export function proposalRareBadge(p: ProposalItem): string {

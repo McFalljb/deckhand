@@ -3,7 +3,7 @@ package core
 // J3: the job sheet's step list (jobs_form.odin): a note's steps read as a list and written back
 // changing only what changed; a note as notes were before steps keeps its layout, headings and
 // unknown lines unless the list is reordered or grows; the list's own checks say the parser's
-// text; what each step can say; the browser's job_draft carries the list; a running job's row
+// text; what each step can say; a running job's row
 // says its step (job_run_progress).
 
 import "core:encoding/json"
@@ -35,8 +35,8 @@ kinds_of :: proc(f: Job_Form) -> string {
 	return strings.to_string(b)
 }
 
-// Legacy notes (before steps) opened in the step editor and saved untouched: byte for byte, also
-// through the browser's job_draft (open, then write with the list), and they stay legacy.
+// Legacy notes (before steps) opened in the step editor and saved untouched: byte for byte, and
+// they stay legacy.
 @(test)
 jobs_form_steps_legacy_saves_unchanged :: proc(t: ^testing.T) {
 	SCRIPT :: "## Script\n```sh\ncollect --json\n```\n\n"
@@ -301,55 +301,6 @@ jobs_form_steps_hints :: proc(t: ^testing.T) {
 	testing.expect_value(t, job_form_step_hint(g, 1), "It can say {out} (where its output goes), {prev} (the step above's output), {ask}")
 }
 
-// The browser's sheet: job_draft open answers the list (a legacy note's in the order it runs), write
-// takes it back as JSON with each step's hint, read answers it; a list that is not one is said.
-@(test)
-jobs_draft_steps :: proc(t: ^testing.T) {
-	obj :: proc(data: string) -> json.Object {
-		v, _ := json.parse_string(data, allocator = context.temp_allocator)
-		o, _ := v.(json.Object)
-		return o
-	}
-	str :: proc(o: json.Object, k: string) -> string {s, _ := o[k].(json.String); return string(s)}
-	note := FRONT + "## Prompt\nFix {script_output}.\n\n## Script\n```sh\ncollect\n```\n\n" + RECENT
-	rd := obj(job_draft_apply(Job_Draft{op = "read", text = note, path = "/n/jobs/st1.md"}).data)
-	form, _ := rd["form"].(json.Object)
-	steps, _ := form["steps"].(json.Array)
-	if !testing.expect_value(t, len(steps), 2) do return
-	s0, _ := steps[0].(json.Object)
-	s1, _ := steps[1].(json.Object)
-	testing.expect(t, str(s0, "kind") == "script" && str(s0, "text") == "collect" && s0["from"].(json.Float) == 2, "the Script first (it runs first)")
-	testing.expect(t, str(s1, "kind") == "prompt" && s1["from"].(json.Float) == 1, "then the Prompt")
-	// write the list as it came: the note as it is
-	list := `[{"kind":"script","name":"","text":"collect","from":2},{"kind":"prompt","name":"","text":"Fix {script_output}.","from":1}]`
-	w := Job_Draft{op = "write", base = note, path = "/n/jobs/st1.md", name = "Steps", preset = "manual", access = "full", notify = "always", folder = "~", steps = list}
-	wo := obj(job_draft_apply(w).data)
-	testing.expect_value(t, str(wo, "text"), note)
-	testing.expect_value(t, str(wo, "err"), "")
-	hints, _ := wo["hints"].(json.Array)
-	testing.expect(t, len(hints) == 2 && string(hints[1].(json.String)) == "It can say {script_output}: the path of the script's output", "hints")
-	// grown and renamed: written again in the list's order, where the first step was
-	w.steps = `[{"kind":"script","name":"found","text":"collect","from":2},{"kind":"prompt","name":"","text":"Fix {found}.","from":1},{"kind":"script","name":"after","text":"ls {x}","from":0}]`
-	wo = obj(job_draft_apply(w).data)
-	testing.expect_value(t, str(wo, "err"), "")
-	testing.expect(t, strings.contains(str(wo, "text"), "Intro line, no step's.\n\n## Script: found\n```sh\ncollect\n```\n\n## Prompt\nFix {found}.\n\n## Script: after\n```sh\nls {x}\n```\n\n## Recent runs"), str(wo, "text"))
-	// a forward reference: the parser's text
-	w.steps = `[{"kind":"prompt","name":"","text":"Read {b}.","from":0},{"kind":"script","name":"b","text":"ls","from":0},{"kind":"follow-up","name":"","text":"More.","from":0}]`
-	testing.expect_value(t, str(obj(job_draft_apply(w).data), "err"), "step 1: {b} names step 2, which has not run yet (a step reads only the outputs of the steps above it)")
-	w.steps = `[{"kind":"loop","text":"x"}]`
-	testing.expect_value(t, str(obj(job_draft_apply(w).data), "err"), "Step 1: its kind is script, prompt, follow-up or handoff")
-	// a new job opens with a Prompt step
-	// (open needs a jobs folder: covered by the window's sheet test and the jobs scene)
-	// the wire: steps are never in the redacted log
-	cmd, perr := parse_command(`{"type":"job_draft","op":"write","steps":"[{\"kind\":\"prompt\",\"text\":\"SECRET-STEP\"}]"}`, context.temp_allocator)
-	jd, is := cmd.(Job_Draft)
-	if testing.expect(t, perr == "" && is, perr) {
-		_, has := jd.steps.?
-		testing.expect(t, has, "parsed")
-		testing.expect(t, !strings.contains(command_json(cmd, redact = true), "SECRET-STEP"), "redacted")
-	}
-}
-
 // A running job's row: its step, a Handoff's sessions once they are open.
 @(test)
 jobs_run_progress :: proc(t: ^testing.T) {
@@ -424,23 +375,4 @@ jobs_form_steps_script_edit_cleared_and_notice :: proc(t: ^testing.T) {
 	// a note of steps already, or a new one: none
 	testing.expect_value(t, job_form_steps_notice(note, e), "")
 	testing.expect_value(t, job_form_steps_notice("", grown), "")
-	// the browser's job_draft says it with the parser's warnings
-	steps_json :: proc(f: Job_Form) -> string {
-		f := f
-		b := strings.builder_make(context.temp_allocator)
-		strings.write_byte(&b, '[')
-		for st, i in f.steps[:f.n_steps] {
-			if i > 0 do strings.write_byte(&b, ',')
-			fmt.sbprintf(&b, `{{"kind":%q,"name":%q,"text":%q,"from":%d}}`, JOB_STEP_NAMES[st.kind], st.name, st.text, st.from)
-		}
-		strings.write_byte(&b, ']')
-		return strings.to_string(b)
-	}
-	r := job_draft_apply(Job_Draft{op = "write", base = plain, path = "/n/jobs/st1.md", name = "Steps", preset = "manual", folder = "~", access = "full", notify = "always", steps = steps_json(named)})
-	testing.expect(t, r.ok, r.error)
-	v, _ := json.parse_string(r.data, allocator = context.temp_allocator)
-	warns, _ := v.(json.Object)["warnings"].(json.Array)
-	found := false
-	for w in warns do if s, _ := w.(json.String); string(s) == JOB_FORM_NOTICE_STEPS do found = true
-	testing.expectf(t, found, "the notice in job_draft's warnings: %s", r.data)
 }

@@ -329,7 +329,7 @@ web_caller_gate :: proc(t: ^testing.T) {
 		testing.expectf(t, caller_may({kind = .Internal}, cmd), "%s: the terminal's (internal)", command_type(cmd))
 		testing.expectf(t, !caller_may({kind = .Control}, cmd) && !caller_may({kind = .UI, hub = true}, cmd), "%s: not an agent's nor a hub's", command_type(cmd))
 	}
-	testing.expect(t, !web_request_ok(.Quit) && !web_request_ok(.View_Open) && !web_request_ok(.Reveal) && web_request_ok(.Term_Fit) && web_request_ok(.Open_Url), "a browser's requests")
+	testing.expect(t, !web_request_ok(.Quit) && !web_request_ok(.View_Open) && !web_request_ok(.Reveal) && !web_request_ok(.Changes_Diff) && web_request_ok(.Term_Fit) && web_request_ok(.Open_Url), "a browser's requests")
 	r := run_command(Set_Web_Access{on = true}, {kind = .UI})
 	testing.expect(t, r.error == "needs_confirmation" && r.confirm_token != "" && !state.settings.web_access, "turning it on asks the user at this Mac")
 	testing.expect(t, run_command(Set_Web_Access{on = true}, {kind = .Internal}).ok && state.settings.web_access, "the terminal's yes")

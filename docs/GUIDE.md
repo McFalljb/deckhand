@@ -1135,10 +1135,6 @@ Other machines' accounts come later.
   pi, but Deckhand counts its real totals, and agy's compactions are counted with the next reply.
   The summaries pi writes when it compacts or summarizes a branch are counted with the model that
   wrote them, for every provider (before, a pi summary's tokens were not counted at all).
-- **In a browser** ([Deckhand in a browser](#deckhand-in-a-browser)): the same page, from
-  **Usage** at the foot of the left column, the top bar's Usage button or the palette, and a
-  compact **Usage** footer at the foot of the right column
-  ([the Usage page in a browser](#usage-jobs-and-diffs-in-a-browser)).
 - **When it reads**: only while you can see the section: the right sidebar open, the section
   unfolded and in view (or the full Usage page open), and the window shown (not hidden, minimised, on another Space or behind a
   locked screen). Then every 5
@@ -2100,8 +2096,7 @@ Deckhand has a small code editor with syntax highlighting.
   shrunk to fit the pane (never enlarged past its own size), over a checkerboard where it is
   transparent, with its type, size in pixels and file size under it. It follows the file on disk.
   There is no zoom. Images over 64 MB or 100 megapixels, and images that cannot be decoded,
-  say they can't be shown. WebP shows in a browser only; an SVG opens as text (a browser also
-  previews it).
+  say they can't be shown. An SVG opens as text.
 - Deckhand does not open other binary files, files over 20 MB, or **credential files**: pi's sign-ins
   (`auth.json` and similar), secret-looking files in pi's folder, and Claude's and Codex's
   sign-ins and state. They show "Credentials file: managed by pi (/login), not opened". In pi's
@@ -2146,8 +2141,7 @@ guide).
   the tab shows the new version. If the file is deleted, or becomes something Deckhand cannot
   show, the tab keeps the last version and says so at the bottom.
 - **Images** with paths relative to the Markdown file, such as `![Diagram](images/diagram.png)`,
-  show inline (PNG, JPEG, GIF and BMP; WebP too in the browser). The browser reads only files
-  it can open inside a project or checkout. Remote images are never fetched; remote, missing or
+  show inline (PNG, JPEG, GIF and BMP). Remote images are never fetched; remote, missing or
   unsupported images show as alt text. Images load as they come near the screen, so a long
   document with many images shows them all; they are decoded in the background, so scrolling past
   large ones does not stall the window. Images over 50 megapixels show as alt text in the
@@ -2828,7 +2822,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   for lessons is not yet scoped by project: a lesson Recall already holds for one project can stop
   Atlas proposing the same lesson for another project, so add it there by hand.
   Opt-in auto-investigation (the **Auto-investigate** switch in **Settings → Atlas & Learning**,
-  `set_atlas_auto_investigate`, local user only, off by default; a paired browser shows it read-only;
+  `set_atlas_auto_investigate`, local user only, off by default;
   persisted as `atlas_auto_investigate` in workspace settings) lets Deckhand start at most one
   investigation per rolling 24 hours on its own, with the same propose-only rules: it can only stage
   a change in the Inbox for your approval. It starts only while learning is on and not paused,
@@ -3538,7 +3532,7 @@ Below the queue (even when the queue is empty), **Learned this week** lists any 
 #### Instructions, subagents & skills (in Settings)
 Atlas's former **Instructions & Skills** tab moved to **Settings → Instructions**, **Settings → Subagents**, **Settings → Skills** and **Settings → Policies** (a saved workspace or script that still asks for it lands there). What they manage:
 - **Instructions:** manage your canonical **Global Instructions (`AGENTS.md`)** card (line/byte/token summary and **Edit AGENTS.md** in Atlas's built-in Markdown tab) and **Per-Harness Overrides** for **pi**, **Claude Code**, **Codex**, **Antigravity** (`agy`), and **Copilot** (`copilot`) with 3-way **Inherit** | **Append** | **Replace** pills and **Edit** buttons (`pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`). Standalone Antigravity tabs using Deckhand-managed profiles receive Deckhand instructions, Loaded Memory, and active `agy` skills via `<data_dir>/harness-skills/agy-plugin/` (`plugin.json`, `hooks.json` with `SessionStart` and `PostToolUse` hooks, and `skills/`), while `pi` tabs using `antigravity/*` models set `DECKHAND_AGY_ACP=1` and deduplicate native plugin skills to prevent double-injection. Copilot tabs receive Deckhand instructions and Loaded Memory via `sessionStart` and active Copilot skills via `<data_dir>/harness-skills/copilot-plugin/` (and project-scoped `copilot-projects/<hash>/`) mounted with repeated `--plugin-dir`, while native `$COPILOT_HOME` and `.github/` instruction files remain read-only discovery (copy-only adoption; never writing to `~/.copilot/`). Toggle **Effective Preview** (`pi` | `Claude` | `Codex` | `Antigravity` | `Copilot`) to inspect composed effective text, estimated tokens, hook-cap warnings, and apply timing (*Next turn in pi · Next start/resume in Claude, Codex, Antigravity & Copilot*). **Discovered Native Instruction Files** list per-account native files (including `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and read-only `$COPILOT_HOME` / `.github/` Copilot instruction files, never `<data_dir>/antigravity/profiles/`) with **Open** and non-destructive **Adopt…** (dry-run preview with optional **Archive native copy**, disabled automatically for symlinked or read-only paths). **Settings → Subagents** ([Subagents](#subagents); `subagent_profiles_get`, `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`, `subagent_profile_archive`, `subagent_profile_purge`, `subagent_adopt`, `subagents_adopt_all`) manages for Deckhand's four built-in subagent roles (`worker`, `reviewer`, `researcher`, `simplifier`) and custom global (`<main folder>/instructions/agents/<slug>.md`) or registered-project (`<project>/.deckhand/agents/<slug>.md`) Deckhand-managed profiles (stored as canonical `.md` files with optional YAML frontmatter — `description`, `mode` (`writer` | `read-only` on any role), `model`, `thinking`, `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`, `harnesses`, `projects`, `async`, `timeoutMs` — up to 64 KiB edited / 128 KiB read):
-  - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), **Clone** any built-in or custom profile into a new slug, pick **Model** (provider-grouped, fuzzy-searchable floating picker with scrollable list and **Use custom: `<query>`** entry for unlisted model IDs) and **Thinking** in the profile's header, **Open in editor** to seed (if absent) and open `<slug>.md` in an editor tab behind Settings (every other key, the skills list included, is edited there), **Harness preview** of the effective text and apply timing (*Next turn in pi · Next start/restart in Claude Code, Codex, Copilot & Antigravity*), **Reset to default…** on a customized built-in (the current bytes are snapshotted into the change ledger, recoverable via **Activity & Audit → Change Log**, `ledger_undo`), or **Delete…** on a custom profile, which moves it to **Archived**, where **Restore** brings it back and **Delete permanently…** removes it for good. Each asks first, in the profile's header. Paired web browsers display the same Subagent Profiles in read-only mode.
+  - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), **Clone** any built-in or custom profile into a new slug, pick **Model** (provider-grouped, fuzzy-searchable floating picker with scrollable list and **Use custom: `<query>`** entry for unlisted model IDs) and **Thinking** in the profile's header, **Open in editor** to seed (if absent) and open `<slug>.md` in an editor tab behind Settings (every other key, the skills list included, is edited there), **Harness preview** of the effective text and apply timing (*Next turn in pi · Next start/restart in Claude Code, Codex, Copilot & Antigravity*), **Reset to default…** on a customized built-in (the current bytes are snapshotted into the change ledger, recoverable via **Activity & Audit → Change Log**, `ledger_undo`), or **Delete…** on a custom profile, which moves it to **Archived**, where **Restore** brings it back and **Delete permanently…** removes it for good. Each asks first, in the profile's header.
   - **Non-mutating 5-harness export:** on launch, Deckhand exports active subagents to all five harnesses without writing to `~/.pi`, `~/.claude`, `~/.gemini`, `~/.copilot`, or `~/.codex`: `pi` loads global and trusted-project profiles live, **Claude Code** receives a staged `--plugin-dir` (plus optional global `--agents` JSON up to 128 KiB for `mcpServers`/`permissionMode` unless you pass your own `--agents`), **Copilot** receives a staged `--plugin-dir` with `.agent.md` files (30,000-char body cap and `<server>/*` MCP tool entries), **Codex** receives per-agent `-c agents.deckhand_<slug>.config_file=…` TOML overlays (with `[features] shell_tool = false` when shell is excluded, never `sandbox_mode`), and **standalone Antigravity** (managed profiles only) receives global non-project-restricted agents via an atomic `deckhand-subagents` plugin symlink (unlinked when zero agents apply; project-scoped agents are omitted because an Antigravity profile is shared across tabs).
   - **5-harness native discovery, shadowing & reversible adoption:** the **Native** filter lists the native subagent files found (each row **Native · <harness>**): it scans pi (`~/.pi/agent/agents/*.md`), Claude Code (`~/.claude/agents/*.md`, project `.claude/agents/*.md`), Antigravity (`~/.gemini/antigravity/agents/*.md`), Copilot (read-only `$COPILOT_HOME/agents/`, `.github/agents/`, `.copilot/agents/`), and Codex (`~/.codex/agents/*.toml`, `.codex/agents/*.toml`, parsed via built-in TOML parser), flags shadowing (`shadows_deckhand` / `cross_harness_collision`), and offers **Open in editor**, **Adopt…** (`subagent_adopt`, confirmed inline), and **Adopt all…** (`subagents_adopt_all`, confirmed in the detail pane, with optional reversible native archival into `<data dir>/adoption-backups/<id>/` with `kind = "subagent"`, restorable in **Activity & Audit**; read-only Copilot sources stay copy-only automatically).
   - **Lint:** a profile's detail shows its YAML frontmatter problems (syntax and keys); **Run Drift Lint** checks them too, beside the tracked Atlas rules, **Queue Pruning Proposals**, line budgets and tracking status, in Atlas (**Rules Hygiene & Weekly Curator**, above).
@@ -3773,10 +3767,6 @@ definition: the form only writes it.
   shortcuts, the menu bar's actions and dropped files wait until it closes, and Quit with
   changes in it opens the discard prompt first.
 - **Open note** still opens the note in an editor tab, to edit by hand.
-- **In a browser** the sheet has the same **Steps**, its **Advanced** section also has **Enabled**,
-  **Folder**, **Touches**, **Worktree** and the scripts' and the handoff's settings, and a job
-  being edited has a **Run history** tab
-  ([the job sheet in a browser](#usage-jobs-and-diffs-in-a-browser)).
 
 ### A job is a note
 
@@ -3913,7 +3903,7 @@ For each item, in order, Deckhand:
   folder is **failed (folder missing)**;
 - adds the folder as a project if it is not one (your selected project is selected again after;
   with nothing or Chats selected, the new project stays selected), opens a pi session there (not
-  switched to; marked "from job …" in the sidebar, in a browser too, and still after Deckhand
+  switched to; marked "from job …" in the sidebar, and still after Deckhand
   restarts), and sends it the prompt once pi is up.
   **opened** means the session took the prompt. The run waits up to 2 minutes for that: a pi that
   exits first is **failed (pi exited)**, a session you close **failed (session closed)**, one not
@@ -4268,7 +4258,7 @@ yourself.
 The browser stays paired for 60 days from its last visit. It pairs again after:
 
 - **Revoke** in Settings › Machines › **Paired browsers** (or **Unpair this browser** in the
-  browser's palette);
+  **…** menu at the top of the browser's sidebar);
 - clearing the site's data, or a private window (it keeps nothing);
 - 7 days without a visit in Safari, which may clear a site's storage then;
 - opening it at another address. Pairing is per address: `http://192.0.2.10:7433/` and
@@ -4327,9 +4317,10 @@ Settings › Notifications:
    register a push subscription.
 2. **On iOS, install to Home Screen first.** Open the `https://` address in Safari, choose
    Share › **Add to Home Screen**, open the installed Deckhand icon, and pair it.
-3. **Turn it on per browser.** Open Settings › Notifications › **Push notifications** in the
-   paired browser and tap **Enable**. Use **Send test notification** to verify delivery; tapping a
-   notification jumps straight to the session (`/#s/<id>`) or Jobs (`/#jobs`).
+3. **Turn it on per browser.** Open the bell in the paired browser and tap **Enable** under
+   **Push notifications** at its foot. Use **Test** to verify delivery; tapping a notification
+   jumps straight to its session (`/#s/<id>`); a job's opens the sidebar (`/#`), any other the
+   Deck (`/#deck`).
 4. **Revocation.** Tapping **Disable** removes that browser's push subscription. Unpairing a
    browser or clicking **Revoke** in Settings › Machines › **Paired browsers** also deletes all
    push subscriptions for that browser automatically, and turning **Web access** off pauses push
@@ -4351,7 +4342,7 @@ off, Deckhand stopped), it shows **Disconnected** with **Try again here**, which
 and shows the sessions in the browser. Your sessions keep running either way.
 
 When a browser already has a view and the connection drops or the phone wakes from sleep, the
-page keeps showing the last-known session, Files view and drafts subtly dimmed with a compact
+page keeps showing the last-known session and drafts subtly dimmed with a compact
 **Reconnecting…** pill at the top instead of blanking back to **Connecting…**, and reconciles in
 place once the fresh snapshot arrives. Returning to the foreground (after any pause), coming back
 online, or restoring from the back/forward cache immediately probes the WebSocket with a
@@ -4365,91 +4356,33 @@ views this one.
 
 ### On a desktop
 
-The browser has the window's layout: the left column (Sessions, Files, Jobs, and **Usage** at its
-foot), the session's tabs
-and terminals, split panes, the Deck, the palette, the bell, the right column's panels (with a
-**Usage** footer), the [Usage page](#usage-jobs-and-diffs-in-a-browser), Atlas's
-unified session, Jobs and the job sheet, the Changes tab, the Files tab, and file tabs (Markdown rendered,
-editor tabs with line numbers, syntax colours and editing; ⌘S saves, Ctrl+S off a Mac; images
-as pictures, WebP too, up to 8 MB; an SVG has **Preview**/**Source**). A file changed on disk follows
-when you have not edited it, and asks when you have. In the Files tab the arrows, Home and End move
-the selection, Enter opens, F2 renames, Delete or ⌘⌫ moves to the Trash (the confirmation bar asks);
-right-click or a row's **…** has Open, Open to the side, New file, New folder, Rename, Move to
-Trash and Copy (relative) path; new names are typed in the tree where they go; the open file's row is
-shown; git letters and colours are the window's; an icon shows each file's kind; gitignored files show dimmed, and the eye in the tree's header hides them (remembered per browser). ⌘-click, shift-click, shift-arrows and ⌘A (Ctrl off a Mac) select several rows (on a phone: **Select** in a row's sheet, then tap rows), Delete or the menu moves them all to the Trash with one confirmation (at most 500), **Copy paths** copies them one per line, and typing a name's first letters goes to it.
-Drag rows (or the selection) onto a folder, a file (its folder) or the empty space below (the top folder) to move them there, without asking; a closed folder opens when you hover over it, and a name already there is refused, never renamed. On a phone, or from the keyboard, **Move to…** in the row's menu or the selection bar picks the folder. With a row focused, ⌘C / ⌘X / ⌘V / ⌘D (Ctrl off a Mac; also **Copy**, **Cut**, **Paste here**, **Duplicate** in the menu, sheet and selection bar) copy, cut, paste into the selected folder (else the selected file's folder, else the top) and duplicate in place; a copy's clash becomes `name copy`, a cut's clash is refused, and Option-dragging copies; this clipboard is the page's own (a Copy also puts the quoted paths on the system clipboard). ⌘Z in the tree, or a toast's **Undo**, undoes the page's last 20 tree operations (new item, rename, move, copy, a confirmed delete put back from the Trash), refused when the item changed since; it is cleared when the folder or session changes or the page reloads.
-**Filter files** (the field under the tree's header; on a phone the magnifier shows it) lists the project's files that match every word you type, as a flat list (name, then its folder), best first; ↑ ↓ and Enter open one, and Esc clears the filter and goes back to the tree with the file you opened shown. Ignored files are never searched; past 100 matches it says to type more.
-**Another checkout in a browser**: the tree's name (with its branch) opens the project's checkouts (a menu; on a phone a sheet). (Only for a project that is its repository's top folder.) Choosing one switches this page's tree only, never the window's, and the browser remembers it per project. There the tree is read-only (no New, Rename, Move, Trash, Copy, Cut, Paste, Duplicate or Undo; *Read-only here: open a session in this checkout to change files*): files open and read, but saving or changing them is refused until a session runs in that checkout (or the window's switcher shows it).
+The page has the same three parts on a desktop as on a phone: the sidebar on the left (this
+machine's and linked machines' projects and their sessions), and beside it the **Deck** while no
+session is selected, or the selected session one tab at a time. There are no split panes, no
+right column and no resizing: the window's layout at the Mac stays as it is. The sidebar's header
+has **Deck** (the Deck again), the bell, **…** (**Unpair this browser**) and **Atlas**.
+
+A session shows its tabs as a strip; **+** opens a shell tab or a coding agent's tab. Agent tabs
+on a desktop type straight into the terminal; the session menu (⋯) has **Message composer** for
+the composer and **Terminal keys** to go back. A browser shows terminals only: an editor,
+Markdown, Changes, browser or app tab says *This tab shows in the Deckhand window, at the Mac.*
+The session's panels and open action items are in the **Panels** sheet (the panels button in its
+bar, with a count), as on a phone: answer questions and permission prompts there. Over a Claude,
+Codex or pi tab, a strip shows the window's bars as text (held messages, hooks not running, an
+old version, Codex signed out, the hot-reload bars) with their buttons where a browser may use
+them (**Send now**, **Drop**, **Reload**, **Restart**, **Restart anyway**, **Later**, copying the
+update command); their **Dismiss** and **Details** are the window's.
+
 The Sessions column's filter and its Running, Waiting and Pinned chips are each browser's own:
-they narrow that browser's list and never the Mac's (until the core restarts). On compact desktop
-and tablet viewports (761–1080 pixels wide), the left sidebar narrows locally (resizing stays
-browser-local between 200 and 280 px without changing the Mac's layout) and the right panels open
-on demand as a browser-local overlay drawer over the session (dismissed via the right-panels
-button, clicking outside, or **Esc**, never changing the Mac's right-panel state).
-The Settings page shows every setting, in the window's four groups (Workspace & App, Coding
-Harnesses & Authoring, Atlas, Autonomy & Automation, Connectivity) and twelve pages, in the
-window's order, with the same search; the ones a browser can't change show their value and
-*Change this at the Mac*. **Instructions**, **Subagents**, **Skills** and **Policies & Guardrails**
-are written at the Mac (*Manage this in Deckhand on your Mac.*); a browser shows them read-only:
-the global AGENTS.md, each agent's override mode and the effective preview; the subagent profiles;
-the Deckhand and native skills; the runtime policies. **Extensions & Mods** also lists the installed
-Lua mods, with **Disable** and **Revert** (approving and reloading a mod are at the Mac).
-**Atlas & Learning** has **Open Atlas Operations →**, which opens Atlas at **Insights & Problems**
-(on a phone, the Atlas drawer).
+they narrow that browser's list and never the Mac's (until the core restarts). **New session**
+offers what the window's picker does there (the coding agents installed, once per account with
+the project's own first, the last used agent first; one starts at once).
 
-**Skills**, **Subagents**, **Policies & Guardrails** and **Extensions & Mods** show a list beside
-the selected item's details. The page itself doesn't scroll: the list and the details each scroll on
-their own, and the details' header (the name, its badges and its buttons) stays at the top. In a
-window narrower than 1080 px the list is narrower. On a phone the list comes first; tap an item to
-open it on its own screen (the item alone, without the page's own bars), and **Back** in the top bar
-(or Esc) returns to the list where you left it. Long text, such
-as a subagent's profile or a policy's nudge, sits in a box of fixed height that scrolls.
-
-- **Skills**: the filters are **All**, **Deckhand**, **Native**, **Atlas learned** (skills that
-  Atlas wrote), **Shadowed**, **Stale** and **Archived**. All of them except Stale and Archived leave
-  archived skills out, as at the Mac. Each row shows the skill's status, whether Atlas learned it,
-  Locked, Shadowed, *Needs sync*, its uses and when it was last used, and its harnesses and projects.
-  The details add the version, the models, Pinned, Atlas patches, its files, the evidence and the
-  path. **Archived** lists the archived skills, then the skills removed into Deckhand's backups and
-  not restored, each marked *Deckhand* or *Native* with the date it was removed.
-- **Subagents**: each profile is listed by its slug. The filters are **All**, **Built-in**,
-  **Global**, **Project**, **Native** and **Archived**. The details show the title, scope, mode,
-  model, fallback models, thinking, cross-provider, harnesses, projects, skills, MCP servers, tools,
-  size and path, then the profile's text. **Archived** lists the archived profiles, with the date
-  each was archived (a core older than 0.23.1 has none).
-- **Policies & Guardrails** cover pi, Claude Code and Codex tabs. The details show each policy's
-  kind, rule, threshold, scope, shadow mode, who created it and when, and its nudge text.
-- The buttons that only the Mac's user may use, such as **Delete…**, **Restore**, **Delete
-  permanently…**, **Adopt…**, **Clone…**, **Reset to default…**, **Edit**, **Disable** and
-  **Enable**, show greyed in the header with *At your Mac*. A mod's **Approve** or **Enable** and
-  **Reload** do too; its **Disable** and **Revert** work from the browser.
-
-Settings › **Sessions, Folders & Safety** › **Folders** shows *Missing project folders: N* with
-**Remove…** while Deckhand lists projects on this Mac whose folder is gone. N leaves out the pinned
-projects and those with an open session. **Remove…** asks first, in the row: *Remove N missing
-projects from Deckhand's list? Their session history stays on disk; a project comes back if its
-folder does.* **Remove N** sends `projects_forget_missing` with the folders it listed, and only
-those: a folder that went missing after the list was drawn stays. The toast reports how many projects
-Deckhand removed, or why it couldn't remove them.
-Hovering a Deck card
-peeks at that session. **New session** offers what the window's picker does there (the coding agents
-installed, once per account with the project's own first, the last used agent first; one starts
-at once). Over a Claude, Codex or pi tab, a strip shows the window's bars as text (held messages,
-hooks not running, an old version, Codex signed out, the hot-reload bars) with their buttons where
-a browser may use them (**Send now**, **Drop**, **Reload**, **Restart**, **Restart anyway**,
-**Later**, copying the update command); their **Dismiss** and **Details** are the window's.
-
-Settings › **Harnesses & Accounts** lists every agent's status rows as the window does: pi's, Claude
-Code's, Codex's, **Antigravity**'s (Antigravity tabs with its version, or why it is not there, and
-Deckhand's integration once it is installed) and Copilot's. They are read-only in a browser:
-**Install…**, **Update…**, **Install agy…** and **Update agy…** show greyed with *Change this at
-the Mac* (they open the window's own checklist).
-
-**Atlas in a browser** has the window's five tabs: **Chat**, **Inbox**, **Memory**, **Insights &
-Problems** and **Activity & Audit**. A browser is read-mostly: it shows everything, and where an
-action is this Mac's user's only it says *… at your Mac* instead of offering a button. Above
-every Atlas tab, on a computer and a phone alike (over the Atlas session, or in a phone's Atlas
-drawer), shown once:
+**Atlas in a browser** opens over the page with the window's five tabs: **Chat**, **Inbox**,
+**Memory**, **Insights & Problems** and **Activity & Audit**. It is the browser's own: opening or
+closing it never switches to or leaves Atlas at the Mac. A browser is read-mostly: it shows
+everything, and where an action is this Mac's user's only it says *… at your Mac* instead of
+offering a button. Above every Atlas tab, on a computer and a phone alike, shown once:
 
 - the **Harness Health** banner, only while Atlas's background model is paused: why (*Auth
   expired*, *Repeated failures* or *Provider error*), the model, the reason and when it paused,
@@ -4500,161 +4433,50 @@ What a browser can do in each tab:
     says how many, how many candidates had none new to queue, or that there are no candidates) and
     **Run Curator Report**. Occurrences are at the Mac.
 - **Activity & Audit**: the 24-hour review token budget and the 7-day undo (or dismiss) rate,
-  **Pause Learning** and **Pause Mods** (resuming is at the Mac), and **Configure in Settings →**;
+  **Pause Learning** and **Pause Mods** (resuming is at the Mac);
   the **Change Log** with its kind filter (All, memory, rules & prompts, skill, policy, mod), **Check
   Integrity** and each change's **Undo**; and the adopted files and dismissed suggestions,
   read-only (restoring them is at the Mac). **Undo since** (every change in the last hour, day or
   week) is at the Mac only: Deckhand refuses it from a browser or another machine.
 
-Settings › **Atlas & Learning** shows **Auto-investigate** on or off, read-only: *Change this at the
-Mac*.
+An Atlas tab from before (Instructions & Skills, Mods, Jobs) says it shows in the Deckhand
+window, at the Mac.
 
-An Atlas tab from before (Instructions & Skills, Mods, Jobs) says where it lives now, with a button
-to Settings › Subagents, Settings › Extensions & Mods or the left column's Jobs tab.
+**Keyboard.** ⌘+, ⌘− and ⌘0 (Ctrl+Shift off a Mac) make the terminal text bigger, smaller or the
+default size, instead of zooming the page. Every other key goes to the terminal or the browser.
 
-**Not in a browser:** browser tabs and app tabs (they show a note there; open them at the Mac),
-adding or removing machines, **Continue this conversation on <machine>**, the Settings page's
-*This project* section, and the window's pickers.
-
-#### Usage, jobs and diffs in a browser
-
-**The Usage page.** Open it with **Usage** at the foot of the left column (it shows the account
-nearest its plan limit, such as *5h 82%*), the Usage button in the top bar, **Usage** in the
-palette, or **Details** in the right column's Usage footer; `#usage` in the address opens it
-directly. It is the window's [Usage](#usage) page:
-
-- The header has **Usage**, a summary line (how many plan accounts and providers, today's and the
-  last 7 days' cost or tokens), **Refresh** and **Close** (Esc closes too). **Refresh** reads every
-  account now, as **Refresh usage** does at the Mac: it says **Refreshing…** and cannot be pressed
-  again until Deckhand has answered and no account is still being read. When Deckhand refuses
-  (nothing to read, or the page is not connected), the reason shows on the page under the header.
-- **Plan limits**: a card per Claude Code and Codex account, with its plan, where the numbers come
-  from and their age, and a bar for each limit window (5h, wk, and each model's, such as Opus):
-  the percent used (amber from 80%, red from 95% or once the limit is reached), when it resets and
-  how long until then (*resets 15:40 · in 3h 05m*). Times are the browser's local time. A card
-  whose numbers are over an hour old is faded; a window whose reset has passed says so instead of
-  an old percent; an account with nothing to show says why (*signed out*, *no plan limits (API
-  key)*, *can't read: …*).
-- **Providers (pi & Antigravity)**: a card per provider, with a **Today | 7d | 30d** switch (7
-  days first): the period's cost, tokens and turns, all three periods at a glance, the tokens
-  split (in, out, cache read, cache write), and each model used in the period.
-- **Subagents breakdown** (only when subagents have run in the last 30 days): **Parent vs
-  Subagents**, the subagents' share of spend (of tokens when nothing costs) as a bar, and a **By
-  role** table: runs, tokens, cost and average duration per role in the period.
-- With no usage data at all, the page says so and offers **Harnesses & Accounts settings…**.
-
-Deckhand reads usage by itself only while the Mac's window shows its USAGE section; a browser
-shows the last numbers with their age, and **Refresh** reads them now. On a phone the page takes
-the whole screen: open it with **Usage** under the session list, or from the palette.
-
-**The right column's Usage footer** sits under the session's panels, which scroll above it: one
-line per account (its fullest limit window with a small bar, or a provider's total) and
-**Details**, which opens the page. It takes at most about two fifths of the column and scrolls
-past that. While the session has open action items it folds itself to a single line, so they stay
-in view; click **Usage** to unfold or fold it yourself (this browser's own choice: the Mac's
-USAGE section stays as it is).
-
-**The Jobs tab** is the window's ([The Jobs tab](#the-jobs-tab)):
-
-- Jobs are grouped by **who they belong to**: your projects by name, then Atlas, Chats and
-  Other, each group's row with its count and a dot while one of its jobs has an unread run. Click
-  a group to fold it (until the page reloads). Its **+** is New job for that group, with that
-  project chosen (not shown for a project whose folder the page cannot tell; a job whose note
-  names a project you no longer have never decides it). Other machines' jobs follow under their machine's
-  name (*On studio*), grouped the same way and read-only; while Machines over SSH is on, this
-  machine's own sit under its name too.
-- The header shows the count of unread runs, **New job** (+), **Pause all** or **Resume all**
-  (whichever applies), and **Limits**. While all jobs are paused a bar says so, with **Resume
-  all**.
-- **Run now** is greyed, with the reason as its tooltip and on the row, when it cannot run: all
-  jobs are paused (*Resume all first*), the job's note does not parse, or the **Runs at once**
-  limit is reached (*No free slot: 1 of 1 running*). A spending limit that is reached is
-  Deckhand's to know: Run now then answers with that reason. A job that paused itself can still
-  be run by hand.
-- Click a job's name to open its row: its schedule and folder, its warnings, everything it needs
-  you for, the sessions its runs last opened (click one to show it; a closed one
-  says so; folders under your home read `~/…`), its
-  recent runs, and **Edit**, **Run history** and **Mark read**. A session a job run opened says
-  **from job *name*** in the session list, as in the window. Its **…** menu (or a
-  right click) has Run now or Stop, Pause or Resume, Enable or Disable, **Edit…**, **Run
-  history…**, Mark read and **Delete…**.
-- **Limits** (the sliders button) lists all ten limits and safety stops with their values: Cost
-  per run, Time per run, Turns per run, Spend per day, week and month, Runs at once, and the
-  safety stops Looping after (same call), Stalled after (silence) and Pause after failures. Click
-  a value to change it: the preset values the Mac's button steps through, as chips, and a field
-  for any other value (an amount in USD, a time in minutes, or a whole number) with **Set**. 0
-  turns a limit off; a safety stop cannot be turned off, and the field says so. What Deckhand
-  refuses shows under the field.
-
-**The job sheet** is the window's ([The job sheet](#the-job-sheet)), with two additions:
-
-- **Advanced** also shows the note's settings the window's form leaves alone:
-  **Enabled** (Off: it does not run on its schedule; Run now still runs it for you. For a job
-  that exists; a new job is always created enabled, so there Off is greyed and the sheet says to
-  turn it off after **Create**, with **Disable** in the job's menu or **Edit**), **Folder**
-  (where it runs: `~/…` or an absolute path; choosing a Project sets it), **Touches** (the paths
-  it changes, comma-separated; empty removes the line), **Worktree** (Not set or Off; **On**
-  cannot be chosen, because Deckhand does not run jobs in a worktree of their own yet and refuses
-  a note that says `worktree: true`: a note that already says so opens with On selected and says
-  it cannot be saved or run until you pick Off or Not set). Each is written only when you change it; an unchanged one keeps its line in the note as
-  it was.
-- **Run history** (a tab beside **Job**, for a job being edited; also **Run history** on the
-  open row and **Run history…** in its menu) lists the runs Deckhand kept for the job, newest
-  first: its status, when it started, how long it took, its cost, turns and tokens, what it said,
-  what it needs you for, and a dot on a run you have not read. **Refresh** reads them again; when
-  that fails the reason shows there with **Try again**. Looking marks nothing read.
-
-**The Changes tab's diff** has **Unified** and **Split** in the selected file's bar: Split shows
-the old file's lines on the left and the new file's on the right, each with its own line numbers
-(a removed line beside the line that replaced it; the line-number columns keep one width down
-the whole diff). The choice is remembered per browser; a phone
-keeps its own reading mode. **Open in editor** there opens the file in an editor tab of the
-session, at its first change (greyed for a deleted file).
-
-**Keyboard.** On a Mac, the browser keeps ⌘T, ⌘W, ⌘N and ⌘1–⌘9 for itself, so:
-
-| Action | Window | Browser on a Mac |
-|---|---|---|
-| New chat | ⌘N | ⌥⌘N |
-| New shell tab | ⌘T | ⌥⌘T |
-| Close tab, Tab 1–9 | ⌘W, ⌘1–⌘9 | the palette, or the tab strip |
-| Open file… | ⌘P | the Files tab |
-| Bigger, smaller, actual terminal text | ⌘+, ⌘−, ⌘0 | the same (not the page's zoom) |
-
-The other shortcuts the browser has match the window's (⌘K, ⌘B, ⌥⌘B, ⌘J, ⌘,, ⌘D, ⇧⌘D, ⇧⌘↩,
-⇧⌘], ⇧⌘[, ⌥⌘↓, ⌥⌘↑, ⌥⌘A, ⌥⇧⌘F). On Windows and Linux, ⌘ is Ctrl+Shift (⌥ is Alt): Ctrl+Shift+K
-opens the palette. Shortcuts that use ⇧ on a Mac have no key there; use the palette. Ctrl
-without Shift goes to the terminal (Ctrl+S in a file tab saves).
+**Not in a browser** (at the Mac only): Settings, the Usage page, Jobs and the job sheet, the Files
+tab, file, Changes, browser and app tabs, split panes, the palette, adding or removing machines,
+**Continue this conversation on <machine>**, and the window's pickers.
 
 ### On a phone
 
-Below 760 pixels wide the page is the phone's: the left column full width (or the Deck), then a
-session one tab at a time. Opening Deckhand on a phone without an explicit link (`#s/…`, `#deck`,
-`#jobs`, `#settings`) lands directly on the **Deck** once initial state arrives whenever any
-session needs your attention (and stays where you navigate afterwards without hijacking you back).
+Below 760 pixels wide the page is the phone's: the sidebar full width (or the Deck), then a
+session one tab at a time. Opening Deckhand on a phone without an explicit link (`#s/…`, `#deck`)
+lands directly on the **Deck** once initial state arrives whenever any session needs your
+attention (and stays where you navigate afterwards without hijacking you back).
 On **Needs you** Deck cards, structured confirmations (**Confirm** / **Cancel**) and tab bar
 actions (such as held messages' **Send now** / **Drop**) act inline without leaving the Deck, open
-action items show a preview with **Answer** to open the session and its Panels sheet (action items
-are answered at your Mac), and waiting terminal prompts offer **Reply** / **Open** to jump straight
-into that tab without sending blind keystrokes from the Deck. Inside a session, when another
-session or tab needs attention, a **Next** pill in the header (or a horizontal swipe across the
-session header bar) jumps straight to the next or previous waiting target in Deck attention order.
+action items show a preview with **Answer** to open the session and its Panels sheet, and waiting
+terminal prompts offer **Reply** / **Open** to jump straight into that tab without sending blind
+keystrokes from the Deck. Inside a session, when another session or tab needs attention, a
+**Next** pill in the header (or a horizontal swipe across the session header bar) jumps straight
+to the next or previous waiting target in Deck attention order.
 **Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
 **Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the
 terminal with autocorrect, autocapitalize, spellcheck and dictation enabled. Inside the composer,
 **Return / Enter** inserts a newline so you can write multi-line prompts; tap **Send** (or press
 ⌘Enter / Ctrl+Enter on a hardware keyboard) to submit the whole message as one prompt, and the
-composer stays open. Unsent drafts are preserved per tab while you switch tabs or visit Files,
-Changes or the Deck. Compact controls above the composer offer **`/`** (insert a slash command),
-**`@ File`** (open Files to insert a file path into your draft), **`⇧Tab`** (toggle agent mode),
-**`Paste`** (paste clipboard text at the cursor) and **`Keys`** (also **Terminal keys** /
-**Message composer** in the session menu ⋯) to switch temporarily to raw terminal typing with the
-full key bar and **Show keyboard** — tap **Compose** to return without losing your draft. While an
-agent waits for you, an agent-aware quick-reply bar keeping **`↑`**, **`↓`**, **`Enter`**,
-**`Esc`**, and **`^C`** available alongside **`1`**, **`2`**, **`3`**, **`y`**, and **`n`**
-(ordered for Claude/Codex choice menus or pi/shell prompts, with horizontal scroll for overflow)
-appears above the composer without hiding it or clearing your draft, and stays available in raw
-**Keys** mode too. **Shell tabs** keep raw terminal typing and the
+composer stays open. Unsent drafts are preserved per tab while you switch tabs or visit the Deck.
+Compact controls above the composer offer **`/`** (insert a slash command), **`⇧Tab`** (toggle
+agent mode), **`Paste`** (paste clipboard text at the cursor) and **`Keys`** (also **Terminal
+keys** / **Message composer** in the session menu ⋯) to switch temporarily to raw terminal typing
+with the full key bar and **Show keyboard** — tap **Compose** to return without losing your draft.
+While an agent waits for you, an agent-aware quick-reply bar keeping **`↑`**, **`↓`**,
+**`Enter`**, **`Esc`**, and **`^C`** available alongside **`1`**, **`2`**, **`3`**, **`y`**, and
+**`n`** (ordered for Claude/Codex choice menus or pi/shell prompts, with horizontal scroll for
+overflow) appears above the composer without hiding it or clearing your draft, and stays available
+in raw **Keys** mode too. **Shell tabs** keep raw terminal typing and the
 key bar by default (Esc, Tab, the arrows, ^C, ⇧Tab, Ctrl and Alt that stay down for the next key,
 and Paste): tap the terminal, or **Show keyboard** under it, to type straight in as on a desktop (a
 menu, a sheet or another tab stops the typing until you tap again), or pick **Type in a text box**
@@ -4668,34 +4490,17 @@ sends there; while scrolled back, a floating **↓ Newest** button jumps back to
 two fingers on a terminal to adjust its text size (saved in this browser, as **Text smaller** / **Text larger**
 in the session menu). A tab whose program exited shows **Restart** (an agent's) and **Close** (any but
 pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claude tab's Todos,
-Subagents and Background) or open action items, the panels button in the session's bar shows how many and opens them
-in a sheet, kept up to date; folding one there doesn't fold it at the Mac. A long press on a Deck card peeks at that session; on a row of the Files view
-(the folder button) it opens that row's menu as a sheet, where **Insert path** inserts that file's
-path into the composer draft (or types it straight into the terminal when using terminal keys,
-as a drop does at the Mac; never Enter, and a name with a control character is refused). **Atlas** (its consolidated header button with a live status dot and unread badge on the home screen, or the palette) opens full screen with its
-tabs (**Chat**, **Inbox**, **Memory**, **Insights**, **Activity** on phones; full names on desktop: see
-[Atlas in a browser](#on-a-desktop));
+Subagents and Background) or open action items, the panels button in the session's bar shows how
+many and opens them in a sheet, kept up to date; folding one there doesn't fold it at the Mac.
+**Atlas** (its header button with a live status dot and unread badge on the home screen) opens
+full screen with its tabs (**Chat**, **Inbox**, **Memory**, **Insights**, **Activity** on phones;
+full names on desktop: see [Atlas in a browser](#on-a-desktop));
 its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
 phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the
 Mac or taking the Mac's keyboard. The filter box and its chips (Running,
 Waiting, Pinned) are the phone's own: they never change the Mac's left column, nor another
-browser's. The palette leaves out what would only change the Mac's window: split panes, the
-columns, dim panes, Show changes, Show hidden and the left column's sorts.
-
-**Reading diffs and code on a phone.** Open **Changes** from the session's **+** button (New tab).
-A Changes tab on a phone uses the full height for the diff, with lines wrapped by default (tap
-**Wrap** to switch back to horizontal scrolling). Tap the file picker header (`<file> (N/M) ▾`) to
-open the changed-files bottom sheet (status badge, filename, staged/unstaged state, **Refresh**,
-and **Ask <agent> to review**), tap **‹** / **›** or swipe left and right on the diff (when wrapped,
-or at the horizontal edge when unwrapped) to move between files, and tap **Commit** to toggle the
-commit message bar. A 44 px bottom action bar sits above the home indicator with **Stage** /
-**Unstage**, **Discard** (with confirmation before discarding), and **Open**. Opening a code file on
-a phone shows a read-only syntax-highlighted view by default with wrapped lines, selectable and
-scrollable without raising the keyboard, at 13 px text size by default (**A−** / **A+** or a
-two-finger pinch adjusts it from 10 to 22 px and remembers it in this browser, and **Wrap** toggles
-line wrapping). Tap **Edit** to switch to the editor, and **Done** or **Save** to return to reading
-mode (unsaved edits ask before leaving so changes are never silently discarded).
+browser's.
 
 ### From a terminal (Linux)
 

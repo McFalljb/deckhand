@@ -1458,7 +1458,7 @@ web_hello_data :: proc(name: string) -> string {
 // The window.requests a browser is sent; any other answers as if no window were attached.
 web_request_ok :: proc(op: Window_Op) -> bool {
 	#partial switch op {
-	case .Clipboard_Set, .Term_Fit, .Changes_Diff, .Notify, .Open_Url: return true
+	case .Clipboard_Set, .Term_Fit, .Notify, .Open_Url: return true
 	}
 	return false
 }

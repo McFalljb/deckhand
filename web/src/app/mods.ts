@@ -1,33 +1,14 @@
-import type { ModBar, ModPanel, ModRegisteredAction, ModStyle } from "../state.ts";
+// What a browser shows of Lua mods: their panels in a session's Panels sheet (Phone.tsx) and their
+// colour and icon on a session's row (Sidebar.tsx; the core resolves the style: webo:<id>).
+import type { ModPanel } from "../state.ts";
 
-export interface ModPaletteEntry {
-  key: string;
-  label: string;
-  detail: string;
-  command: { type: "mod.action"; mod_id: string; action_id: string };
-}
-
-// Security invariant: selecting a registered mod action ONLY ever produces a
-// `mod.action{mod_id, action_id}` command, NEVER an arbitrary core command.
-export function buildModPaletteEntry(ma: ModRegisteredAction): ModPaletteEntry {
-  return {
-    key: `mod:${ma.mod_id}:${ma.action_id}`,
-    label: ma.title,
-    detail: ma.subtitle ? `[mod:${ma.mod_id}] ${ma.subtitle}` : `[mod:${ma.mod_id}]`,
-    command: { type: "mod.action", mod_id: ma.mod_id, action_id: ma.action_id },
-  };
-}
-
-export const RESTART_WITHOUT_MODS_CMD = { type: "restart_without_mods" } as const;
-
+// A session's mod panels: its own and the global ones (session_id 0).
 export function modPanelsForSession(panels: ModPanel[], sessionId: number): ModPanel[] {
   return panels.filter((p) => p.session_id === 0 || (sessionId > 0 && p.session_id === sessionId));
 }
 
-export function modBarsForSession(bars: ModBar[], sessionId: number): ModBar[] {
-  return bars.filter((b) => b.session_id === 0 || (sessionId > 0 && b.session_id === sessionId));
-}
-
+// A panel button's click: only ever mod_panel_action (the mod acts under its own token), never
+// another core command.
 export function buildModPanelAction(panel: Pick<ModPanel, "mod_id" | "panel_id" | "session_id">, actionId: string) {
   return {
     type: "mod_panel_action" as const,
@@ -38,17 +19,8 @@ export function buildModPanelAction(panel: Pick<ModPanel, "mod_id" | "panel_id" 
   };
 }
 
-export function buildModBarAction(bar: Pick<ModBar, "mod_id" | "action_id">) {
-  if (!bar.action_id) return null;
-  return {
-    type: "mod.action" as const,
-    mod_id: bar.mod_id,
-    action_id: bar.action_id,
-  };
-}
-
+// A mod's colour as CSS: a named tone or #rrggbb; anything else is dropped (never into a style).
 export function modStyleCssColor(color?: string): string | undefined {
-  if (!color) return undefined;
   switch (color) {
     case "accent":
       return "var(--accent)";
@@ -59,26 +31,5 @@ export function modStyleCssColor(color?: string): string | undefined {
     case "muted":
       return "var(--text-muted)";
   }
-  if (/^#[0-9a-fA-F]{6}$/.test(color)) return color;
-  return undefined;
-}
-
-export function resolveModStyle(styles: ModStyle[], targetKind: "session" | "file", targetId: string, altId?: string): ModStyle | null {
-  let found = false;
-  const merged: ModStyle = { mod_id: "", target_kind: targetKind, target_id: targetId };
-  for (const st of styles) {
-    if (st.target_kind !== targetKind) continue;
-    if (st.target_id !== targetId && (!altId || st.target_id !== altId)) continue;
-    found = true;
-    merged.mod_id = st.mod_id;
-    merged.target_id = st.target_id;
-    if (st.color) merged.color = st.color;
-    if (st.icon) merged.icon = st.icon;
-    if (st.has_order) {
-      merged.order = st.order;
-      merged.has_order = true;
-    }
-    if (st.hidden !== undefined) merged.hidden = st.hidden;
-  }
-  return found ? merged : null;
+  return color && /^#[0-9a-fA-F]{6}$/.test(color) ? color : undefined;
 }

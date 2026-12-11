@@ -1,5 +1,5 @@
-// The phone's choices (src/app/phone.ts): typing straight in by default (the text box a one-time
-// compose, never a saved mode), the exit bar, desktop-only palette entries, Insert path.
+// The session view's choices (src/app/phone.ts): typing straight in by default (the text box a
+// one-time compose, never a saved mode), the exit bar, what covers a terminal, the composer.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -19,13 +19,11 @@ import {
   forgetTypingMode,
   hasDeckAttention,
   initialPhoneScreen,
-  insertPath,
   insertTextAt,
   isAgentTab,
   isComposerSendKey,
   nextWaitingTarget,
   OLD_TYPING_KEY,
-  paletteShows,
   phoneSessionItems,
   readClipboardForComposer,
   sessionActionItems,
@@ -86,61 +84,17 @@ test("exit bar: an exited agent tab offers Restart (and Close but for pi), as th
   assert.deepEqual(exitBar(tab(3, "shell_tab", "exited")), { text: "Exited", restart: "", close: true });
 });
 
-test("palette: layout entries that change the desktop's window are not on a phone", () => {
-  for (const id of ["split_right", "split_down", "close_pane", "equalize_panes", "zoom_pane", "focus_pane_left", "focus_pane_down", "toggle_left", "toggle_right", "dim_panes"]) {
-    assert.equal(paletteShows(id, true), false, id);
-    assert.equal(paletteShows(id, false), true, id);
-  }
-  for (const id of ["new_shell_tab", "close_tab", "next_tab", "text_bigger", "settings"]) assert.equal(paletteShows(id, true), true, id);
-});
-
-test("insert path: the Mac's drop rule: a shell's path shell-quoted, an agent's plain unless it must be; marked generated (the core's Codex check)", () => {
-  const tabs = [tab(1, "pi_tab"), tab(2, "shell_tab"), tab(3, "changes_tab"), tab(4, "claude_tab", "exited"), tab(5, "claude_tab")];
-  assert.deepEqual(insertPath(tabs, 2, "/p/my file's.ts"), { cmd: { type: "send_text", tab_id: 2, text: "'/p/my file'\\''s.ts' ", generated: true } });
-  // an agent's prompt: plain, but quoted when a word starts / ! $ @ (a command or a picker) or has a space or quote
-  assert.deepEqual(insertPath(tabs, 1, "rel/a.ts"), { cmd: { type: "send_text", tab_id: 1, text: "rel/a.ts ", generated: true } });
-  assert.equal((insertPath(tabs, 5, "/p/a.ts") as any).cmd.text, "'/p/a.ts' ");
-  assert.equal((insertPath(tabs, 5, "notes @x.md") as any).cmd.text, "'notes @x.md' ");
-  assert.equal((insertPath(tabs, 5, "@x.md") as any).cmd.text, "'@x.md' ");
-  assert.equal((insertPath(tabs, 5, "/p/a.ts") as any).cmd.generated, true, "the core refuses it into a Codex that waits, as the Mac's drop");
-  assert.equal(insertPath(tabs, 3, "/p/a.ts"), null, "not a terminal");
-  assert.equal(insertPath(tabs, 4, "/p/a.ts"), null, "exited");
-  assert.equal(insertPath(tabs, 9, "/p/a.ts"), null, "no such tab");
-});
-
-test("insert path: a name with a control character (C0, DEL, C1) is refused with why, never typed", () => {
-  const tabs = [tab(2, "shell_tab"), tab(1, "pi_tab")];
-  for (const p of ["/p/a\nb", "/p/a\x1bb", "/p/a\x7fb", "/p/a\u0085b", "/p/a\u009bb"]) {
-    assert.deepEqual(insertPath(tabs, 2, p), { error: "a name has a control character" }, JSON.stringify(p));
-    assert.deepEqual(insertPath(tabs, 1, p), { error: "a name has a control character" }, JSON.stringify(p));
-  }
-  assert.ok("cmd" in (insertPath(tabs, 2, "/p/é ü.ts") as any), "other non-ASCII goes");
-});
-
-test("Atlas drawer: its own terminal is not covered by the drawer (typing, touch scroll); a menu over it still covers it", async () => {
+test("covering: every menu, sheet and Atlas stops a terminal's typing; Atlas's own terminal is not under Atlas", async () => {
   const { covering } = await import("../src/app/phone.ts");
-  const none = { menu: null, sheet: null, palette: false, bell: false, link: null, copy: null, job: null, peek: null } as any;
-  assert.equal(covering(none, true), true, "the session under the drawer: covered");
-  assert.equal(covering(none, true, true), false, "the drawer's own terminal");
-  assert.equal(covering({ ...none, sheet: { title: "", items: [] } }, true, true), true);
-  assert.equal(covering(none, false), false);
-});
-
-test("Atlas overlay: only phone overlay.atlas covers underlying terminals; desktop Atlas in SessionPanes is never covered by homeOpen", async () => {
-  const { covering, drawerShown } = await import("../src/app/phone.ts");
-  const none = { menu: null, sheet: null, palette: false, bell: false, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null } as any;
-
-  // Phone: Mac's home_open does not cover phone; phone's own overlay.atlas covers underlying terminal but not inDrawer
-  assert.equal(drawerShown(true, none, true), false, "the Mac's home_open does not cover the phone");
-  assert.equal(drawerShown(true, { ...none, atlas: true }, false), true, "phone's own overlay.atlas shows drawer");
-  assert.equal(covering(none, drawerShown(true, { ...none, atlas: true }, false), false), true, "underlying phone terminal is covered while phone Atlas is open");
-  assert.equal(covering(none, drawerShown(true, { ...none, atlas: true }, false), true), false, "phone Atlas's own inDrawer terminal is not covered");
-
-  // Desktop: Atlas renders inside SessionPanes (drawerShown is false even when homeOpen is true)
-  assert.equal(drawerShown(false, none, true), false, "desktop renders Atlas inside SessionPanes, not as a covering overlay");
-  assert.equal(drawerShown(false, { ...none, atlas: true }, false), false);
-  assert.equal(covering(none, drawerShown(false, none, true), false), false, "desktop Atlas terminals accept input and scroll while homeOpen is true");
-  assert.equal(covering({ ...none, palette: true }, drawerShown(false, none, true), false), true, "real overlays like palette still cover desktop terminals");
+  const none = { menu: null, sheet: null, bell: false, link: null, copy: null, atlas: false, panels: null, select: null };
+  assert.equal(covering(none), false);
+  const over: Record<string, unknown> = { menu: { items: [], x: 0, y: 0 }, sheet: { title: "", items: [] }, bell: true, link: "https://x", copy: "t", panels: 3, select: "" };
+  for (const [k, v] of Object.entries(over)) {
+    assert.equal(covering({ ...none, [k]: v }), true, k);
+    assert.equal(covering({ ...none, [k]: v }, true), true, k + " over Atlas's own terminal");
+  }
+  assert.equal(covering({ ...none, atlas: true }), true, "the session under Atlas");
+  assert.equal(covering({ ...none, atlas: true }, true), false, "Atlas's own terminal");
 });
 
 test("exit bar: after Restart the pane attaches to the new process (its old terminal's close is not the end)", async () => {
@@ -189,13 +143,8 @@ test("typing: the switch back shows its toast at most once per page, and a stora
   assert.equal(forgetTypingMode(throwing, { done: false }), false, "no storage: nothing to switch");
 });
 
-test("Atlas on a phone: opening and closing it never opens or closes the Mac's drawer; starting it is its own, labelled button", async () => {
-  const { atlasToggle, atlasNeedsStart } = await import("../src/app/phone.ts");
-  assert.deepEqual(atlasToggle(true, false, false), { atlas: true, cmd: null }, "open: the phone's own, no set_home");
-  assert.deepEqual(atlasToggle(true, true, true), { atlas: false, cmd: null }, "close: the Mac's drawer stays as it is");
-  assert.deepEqual(atlasToggle(true, true, false), { atlas: false, cmd: null });
-  assert.deepEqual(atlasToggle(false, false, false), { atlas: false, cmd: { type: "set_home", open: true } }, "the desktop follows the core");
-  assert.deepEqual(atlasToggle(false, false, true), { atlas: false, cmd: { type: "set_home", open: false } });
+test("Atlas: Start Atlas shows until its pi has started", async () => {
+  const { atlasNeedsStart } = await import("../src/app/phone.ts");
   assert.equal(atlasNeedsStart(undefined), true, "never started: no tab");
   assert.equal(atlasNeedsStart("not_started"), true, "restored, not started");
   assert.equal(atlasNeedsStart("running"), false);
@@ -205,14 +154,6 @@ test("Atlas on a phone: opening and closing it never opens or closes the Mac's d
 test("Atlas on a phone: Start Atlas starts its pi without the Mac's drawer (start_home, never set_home)", async () => {
   const { ATLAS_START } = await import("../src/app/phone.ts");
   assert.deepEqual(ATLAS_START, { type: "start_home" });
-});
-
-test("palette: on a phone, nothing that changes the Mac's view: Changes into its panes, the sidebar's sorts and Show hidden", () => {
-  for (const id of ["show_changes", "show_hidden", "sort_projects", "sort_sessions", "sort_chats"]) {
-    assert.equal(paletteShows(id, true), false, id);
-    assert.equal(paletteShows(id, false), true, id);
-  }
-  for (const id of ["filter", "clear_filter", "quick_running", "quick_waiting", "quick_pinned", "show_deck", "show_jobs", "new_shell_tab"]) assert.equal(paletteShows(id, true), true, id + " (phone-local on a phone)");
 });
 
 test("filter: a browser's filter and chips are its own (\"web\".filter), never the Mac's sidebar filter", async () => {
@@ -241,15 +182,7 @@ test("panels on a phone: the session's panels (pi's, a Claude tab's subagents, b
   assert.deepEqual(panelView(got[1]), { head: "Subagents", rows: got[1].rows });
 });
 
-test("panels on a phone: the sheet stops the terminal's typing, as any sheet", async () => {
-  const { covering } = await import("../src/app/phone.ts");
-  const none = { menu: null, sheet: null, palette: false, bell: false, link: null, copy: null, job: null, peek: null, atlas: false, panels: null } as any;
-  assert.equal(covering(none, false), false);
-  assert.equal(covering({ ...none, panels: 3 }, false), true);
-});
-
-test("select text: over a terminal the session menu has Select text (the scrollback and screen in a sheet to select from); its sheet stops the typing", async () => {
-  const { covering } = await import("../src/app/phone.ts");
+test("select text: over a terminal the session menu has Select text (the scrollback and screen in a sheet to select from)", () => {
   const calls: string[] = [];
   const f = (n: string) => () => void calls.push(n);
   const base = { smaller: f("s"), larger: f("l"), copy: f("copy"), compose: f("compose"), select: f("select"), closeTab: f("ct"), closeSession: f("cs") };
@@ -257,8 +190,6 @@ test("select text: over a terminal the session menu has Select text (the scrollb
   items.find((i) => i.label === "Select text")!.run!();
   assert.deepEqual(calls, ["select"]);
   assert.ok(!phoneSessionItems({ ...base, tab: tab(2, "changes_tab"), terminal: false }).some((i) => i.label === "Select text"), "only over a terminal");
-  const none = { menu: null, sheet: null, palette: false, bell: false, link: null, copy: null, job: null, peek: null, atlas: false, panels: null, select: null } as any;
-  assert.equal(covering({ ...none, select: "text" }, false), true);
 });
 
 test("Atlas's button: shown once Atlas has a session, or before its first start when the core offers it (pi installed)", async () => {
@@ -269,12 +200,6 @@ test("Atlas's button: shown once Atlas has a session, or before its first start 
   assert.equal(atlasShown(0, null), false);
 });
 
-test("file editing on a phone: the editor's text is 16 px (iOS zooms the page into a field under 16 px) with its own line height", async () => {
-  const { codeMetrics } = await import("../src/app/phone.ts");
-  assert.deepEqual(codeMetrics(true), { cls: "code-edit phone", lineH: 22 });
-  assert.deepEqual(codeMetrics(false), { cls: "code-edit", lineH: 18 });
-});
-
 test("panels on a phone: a fold is that session's own, never another session's", async () => {
   const { PanelFolds } = await import("../src/app/phone.ts");
   const f = new PanelFolds();
@@ -283,22 +208,6 @@ test("panels on a phone: a fold is that session's own, never another session's",
   assert.equal(f.has(2, "todos"), false, "another session's Todos stay open");
   f.toggle(1, "todos");
   assert.equal(f.has(1, "todos"), false);
-});
-
-test("Atlas desktop navigation: desktopLeaveAtlasCmd never emits redundant set_home{open:false} (core syncs home_open on session focus)", async () => {
-  const { desktopLeaveAtlasCmd } = await import("../src/app/phone.ts");
-  assert.equal(desktopLeaveAtlasCmd(false, true), null, "desktop sidebar tab switches and session focus need no extra set_home");
-  assert.equal(desktopLeaveAtlasCmd(false, false), null);
-  assert.equal(desktopLeaveAtlasCmd(true, true), null, "phone never alters core home_open");
-});
-
-test("Bell notification routing: job notifications on phone route to Jobs screen without touching Mac sidebar", async () => {
-  const { bellNotificationRoute } = await import("../src/app/phone.ts");
-  assert.deepEqual(bellNotificationRoute({ job_id: "nightly" }, false, true), { kind: "jobs", screen: "jobs", setLeftTab: false });
-  assert.deepEqual(bellNotificationRoute({ job_id: "nightly" }, false, false), { kind: "jobs", screen: "home", setLeftTab: true });
-  assert.deepEqual(bellNotificationRoute({ session_id: 7, tab_id: 12, job_id: "nightly" }, true, true), { kind: "session", sessionId: 7, tabId: 12 });
-  assert.deepEqual(bellNotificationRoute({ session_id: 7, job_id: "nightly" }, false, true), { kind: "jobs", screen: "jobs", setLeftTab: false });
-  assert.deepEqual(bellNotificationRoute({ session_id: 99 }, false, true), { kind: "none" });
 });
 
 test("Atlas tabs: phone uses crisp short labels, desktop keeps full labels", async () => {
@@ -477,7 +386,7 @@ test("phoneSessionItems offers Terminal keys / Message composer on agent tabs an
   assert.deepEqual(calls, ["toggle", "toggle", "compose"]);
 });
 
-test("ComposerDrafts persists drafts per tab, appends file paths with spacing, and prunes closed tabs", () => {
+test("ComposerDrafts persists drafts per tab and prunes closed tabs", () => {
   const drafts = new ComposerDrafts();
   drafts.set(1, "draft one");
   drafts.set(2, "draft two");
@@ -485,10 +394,6 @@ test("ComposerDrafts persists drafts per tab, appends file paths with spacing, a
   assert.equal(drafts.get(2), "draft two");
   assert.equal(drafts.get(3), "");
   assert.equal(drafts.size, 2);
-
-  assert.equal(drafts.appendPath(1, "src/app.ts "), "draft one src/app.ts ");
-  assert.equal(drafts.appendPath(1, "src/foo.ts "), "draft one src/app.ts src/foo.ts ");
-  assert.equal(drafts.appendPath(3, "README.md "), "README.md ");
 
   drafts.clear(1);
   assert.equal(drafts.get(1), "");
@@ -664,12 +569,10 @@ test("Deck inline actions: confirmation caller-only matching, open action items 
   assert.deepEqual(confirmPendingCommand([confOwn], "tok-1"), {
     ok: true,
     command: { type: "close_tab", tab_id: 11, confirm: "tok-1" },
-    fsChanged: false,
   });
   assert.deepEqual(confirmPendingCommand([fsConf], "tok-fs"), {
     ok: true,
     command: { type: "delete_path", session: 5, path: "a.ts", confirm: "tok-fs" },
-    fsChanged: true,
   });
   assert.deepEqual(confirmPendingCommand([confOwn], "gone"), { ok: false, stale: true });
   assert.equal(confirmPendingCommand([badConf], "tok-bad").ok, false);

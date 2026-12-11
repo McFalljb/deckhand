@@ -22,7 +22,6 @@ export function TabBars({ tab }: { tab: Tab }) {
               onClick={() => {
                 if (a.command) void app.run(a.command);
                 else if (a.copy !== undefined) app.setOverlay({ copy: a.copy });
-                else if (a.settings) app.go({ screen: "settings" });
               }}
             >
               {a.label}

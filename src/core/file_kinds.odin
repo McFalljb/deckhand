@@ -1,8 +1,7 @@
 package core
 
 // What a Files row is, for its icon (ui_files.odin draws file_kind_icon; src/icons.odin the
-// shapes). The one table: the web client's tree mirrors FILE_KIND_NAMES and FILE_KIND_EXTS as
-// they are (web/src/app), so change both together. A name is looked up as written (any case):
+// shapes). A name is looked up as written (any case):
 // first the whole name (FILE_KIND_NAMES), then `.env` and `.env.*`, then the part after the last
 // dot (FILE_KIND_EXTS; a dotfile's leading dot does not start one), else a plain file. Names that
 // start with FILE_KIND_PREFIXES (Dockerfile.dev) come after the whole names, before .env.

@@ -1,6 +1,6 @@
 // What floats over the page: a context menu (desktop) or bottom sheet (phone), toasts, the
 // confirmation bar, a link waiting for a tap, text to copy, and the small text prompts (add a
-// project, rename). The palette and the bell are their own files.
+// project, rename). The bell is its own file.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useApp, type MenuItem, type ToastAction } from "./ctx.ts";
@@ -204,13 +204,8 @@ export function ConfirmBar() {
             app.toast("This needs a newer page to confirm: cancel it, or confirm it at the Mac", true);
             return;
           }
-          const cmd = c.command as { type?: string };
-          // its answer (errors as the core words them: app.run's toast); a file command done: the
-          // Files tree looks again
-          app.run({ ...c.command, confirm: token }).then((r) => {
-            // detail: the token and answer (the Files tree's own delete gets its Undo: fileundo.ts)
-            if (cmd.type === "delete_path" || cmd.type === "rename_path") window.dispatchEvent(new CustomEvent("deckhand:fs-changed", { detail: { token, result: r } }));
-          });
+          // its answer (errors as the core words them: app.run's toast)
+          void app.run({ ...c.command, confirm: token });
         }}
       >
         Confirm

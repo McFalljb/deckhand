@@ -1,10 +1,10 @@
 package core
 
-// Reads in another checkout of a project (a browser's Files tree switched to a sibling worktree,
-// page state only: never files_set_root). list_dir, find_files and file_read go through
-// fs_check_read: fs_check, and only when that says the path is in no project folder at all, also
-// inside another checkout of a known project's repository, that checkout's folder then counting as
-// the root. The rule (fs_read_checkout), all of it:
+// Reads in another checkout of a project: list_dir and find_files (a script's, a mod's, a paired
+// browser's) reach a sibling worktree without files_set_root switching the window's tree to it.
+// They go through fs_check_read: fs_check, and only when that says the path is in no project folder
+// at all, also inside another checkout of a known project's repository, that checkout's folder then
+// counting as the root. The rule (fs_read_checkout), all of it:
 // - the project (or open session) folder must itself be its repository's top (the folder holding
 //   .git): a project in a subfolder of a repository (a monorepo's package, a folder under a HOME
 //   that is a dotfiles repository) gets no checkout reads at all;
@@ -108,12 +108,3 @@ wt_home_or_above :: proc(d: string, homes: [2]string) -> bool {
 	return false
 }
 
-// fs_check's (read: fs_check_read's) error alone ("" = may).
-fs_check_err :: proc(path: string, caller: Caller, read: bool) -> string {
-	if read {
-		_, _, e := fs_check_read(path, caller)
-		return e
-	}
-	_, _, e := fs_check(path, caller)
-	return e
-}

@@ -614,14 +614,10 @@ atlas_unified_fs_root_isolation :: proc(t: ^testing.T) {
 	r_sh := run_command(New_Shell_Tab{session = hs.id, cwd = atlas_dir}, AU_UI)
 	testing.expectf(t, r_sh.ok, "local UI New_Shell_Tab in atlas_dir: %s", r_sh.error)
 
-	// Paired web user can list_dir and file_read in <data>/atlas, and is refused writing ATLAS.md
+	// Paired web user can list_dir in <data>/atlas
 	web := Caller{kind = .UI, web = true}
 	r_wld := run_command(List_Dir{path = atlas_dir}, web)
 	testing.expectf(t, r_wld.ok, "web list_dir in atlas_dir: %s", r_wld.error)
-	r_wfr := run_command(File_Read{path = atlas_md}, web)
-	testing.expectf(t, r_wfr.ok, "web file_read ATLAS.md: %s", r_wfr.error)
-	r_wfs := run_command(File_Save{path = atlas_md, text = "# hacked\n", force = true}, web)
-	testing.expect(t, !r_wfs.ok, "web must not save <data>/atlas/ATLAS.md")
 
 	// With home_dir configured: .Mod STILL gets FS_NOT_IN_PROJECT on home_dir/foo.md
 	main_dir := fmt.aprintf("%s/main-desk", e.dir)

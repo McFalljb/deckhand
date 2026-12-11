@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atlasInboxBadge, atlasViewOf, isPinnedTab, isTerminalTab, sessionFilesDir, Store, type OpenSession, type Tab } from "../src/state.ts";
+import { atlasInboxBadge, atlasViewOf, isPinnedTab, isTerminalTab, Store, type OpenSession, type Tab } from "../src/state.ts";
 import { sessionView, tabView } from "../src/status.ts";
 
 const tab = (id: number, extra: object = {}) => ({
@@ -124,7 +124,7 @@ test("stale-while-reconnecting: markStale keeps snapshot intact until fresh stat
   assert.equal(s.stale, false);
 });
 
-test("Atlas unified tab helpers: atlasViewOf, isPinnedTab, isTerminalTab, sessionFilesDir, atlasInboxBadge", () => {
+test("Atlas unified tab helpers: atlasViewOf, isPinnedTab, isTerminalTab, atlasInboxBadge", () => {
   const atlasSession: OpenSession = {
     id: 100,
     machine: 0,
@@ -146,7 +146,6 @@ test("Atlas unified tab helpers: atlasViewOf, isPinnedTab, isTerminalTab, sessio
     active_tab: 20,
     title: "App",
   };
-  const remoteSession: OpenSession = { ...projSession, id: 300, machine: 2 };
 
   const mkTab = (id: number, kind: Record<string, any>, extra: Partial<Tab> = {}): Tab => ({
     id,
@@ -199,24 +198,14 @@ test("Atlas unified tab helpers: atlasViewOf, isPinnedTab, isTerminalTab, sessio
     assert.equal(isTerminalTab(t), term);
   }
 
-  // sessionFilesDir resolves Atlas's folder via web.atlas_files_dir (falling back to s.cwd)
   const store = new Store();
   store.applyFull({
     version: 1,
     state: {
       view: { atlas_pending: 0 },
       settings: { settings: { learning_paused: false, mods_paused: false } },
-      web: { atlas_files_dir: "/data/atlas" },
     },
   });
-  assert.equal(sessionFilesDir(store, atlasSession), "/data/atlas");
-  assert.equal(sessionFilesDir(store, projSession), "/work/app");
-  assert.equal(sessionFilesDir(store, remoteSession), "");
-  assert.equal(sessionFilesDir(store, undefined), "");
-
-  store.applyDelta({ version: 2, sections: { web: { atlas_files_dir: "" } } });
-  assert.equal(sessionFilesDir(store, atlasSession), "/data/home", "falls back to s.cwd when atlas_files_dir absent");
-
   // atlasInboxBadge: pending count > paused indicator > none
   assert.equal(atlasInboxBadge(store), null);
   store.applyDelta({ version: 3, sections: { settings: { settings: { learning_paused: true, mods_paused: false } } } });

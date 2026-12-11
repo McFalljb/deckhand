@@ -9,7 +9,6 @@ import { windowSlice } from "./windowing.ts";
 export interface WItem {
   key: string;
   h: number; // its height in px (rows: the row height; a divider: its own)
-  keep?: boolean; // drawn even out of view (a focused field: removing it would blur it)
   draw: () => ComponentChildren;
 }
 
@@ -58,15 +57,13 @@ export function Windowed({ items }: { items: WItem[] }) {
   return (
     <div ref={box} class="windowed">
       <div class="w-spacer" style={{ height: top + "px" }} />
-      {parts.map((p, n) => {
+      {parts.map((p) => {
         const it = items[p.i];
-        const item = (
+        return (
           <div key={it.key} class="w-item" style={{ height: it.h + "px" }}>
             {it.draw()}
           </div>
         );
-        // a gap between drawn items (a kept one far from the view)
-        return n > 0 && p.before > 0 ? [<div key={"gap:" + it.key} class="w-spacer" style={{ height: p.before + "px" }} />, item] : item;
       })}
       <div class="w-spacer" style={{ height: bottom + "px" }} />
     </div>

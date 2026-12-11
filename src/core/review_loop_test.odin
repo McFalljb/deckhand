@@ -603,7 +603,7 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 
 	// 1. Create prompts/review.md (a user-owned file now; /learn no longer seeds it) and register
 	//    notes_dir as a project so fs_check passes; real Create_File / fs_check_write from .Control
-	//    and file_save_apply from web MUST be refused!
+	//    MUST be refused!
 	pfile := review_prompt_path()
 	pdir, perr := memory_ensure_dir_nofollow(review_prompts_dir())
 	testing.expect_value(t, perr, "")
@@ -621,9 +621,6 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 	r_cf := run_command(Create_File{path = new_prompt}, Caller{kind = .Control})
 	testing.expect(t, !r_cf.ok, "Create_File from .Control inside prompts/ must be refused")
 	testing.expect(t, !os.exists(new_prompt), "injected prompt file must not be created")
-
-	r_ws := file_save_apply(File_Save{path = pfile, text = "pwned", force = true}, Caller{kind = .UI, web = true})
-	testing.expect(t, !r_ws.ok, "file_save_apply from remote web inside prompts/ must be refused")
 
 	// 2. Production dispatch without review_launch_hook and dry_run=false fails closed (ok=false).
 	tr_path := fmt.tprintf("%s/prod-tr.jsonl", env.claude_dir)

@@ -10,22 +10,31 @@ package core
 //
 // core_install_app copies a Core.app there (holder_install's bundle copy: ditto into a temp dir,
 // checked against the designated requirement our own signature gives, then its quarantine
-// stripped, then renamed into place), points `current` at it and `previous` at what `current` was,
-// and collects the rest: a version is removed when it is neither of those and nothing runs from
-// it (no process has a path in it in its argv: the holder, a core, a pi with an integration's
-// extension). The holder of an installed core runs in place (holder_install leaves a binary under
-// <data>/core/ alone).
+// stripped, then renamed into place) and points `current` at it and `previous` at what `current`
+// was. It removes nothing: the window or `install` that runs it cannot know what the running
+// core's tabs use. The core collects instead, once it has adopted its tabs
+// (core_collect_after_adopt): a version is removed when it is neither current nor previous, no
+// process names it in its command line (the holder, a core, a Claude tab's status line or a Codex
+// tab's hooks), and no running pi tab loads Deckhand's pi integration from its folder (pi sets
+// its process title, so `ps` shows just `pi`; each pi tab records its folder: Tab_Reload.origin,
+// pi_integration.odin). While a pi tab adopted from a core older than that record runs, nothing
+// is collected. The holder of an installed core runs in place (holder_install leaves a binary
+// under <data>/core/ alone).
 //
 // check (core_check_json): what a core is, for the old core of a handover to read before it hands
 // over: its version, generation, snapshot formats, holder_rev, holder wire and build.
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:strconv"
+import "core:sync"
 import "core:sys/posix"
+import "core:thread"
 import "core:time"
 
 import cw "../corewire"
@@ -93,8 +102,7 @@ core_install_app :: proc(app, data: string) -> (serve: string, ok: bool, why: st
 	serve = fmt.tprintf("%s/%s/Contents/MacOS/%s", dir, CORE_APP, CORE_SERVE_BIN)
 	if got := core_pair_sum(filepath.dir(serve)); len(got) < 12 || got[:12] != key[len(key) - 12:] do return "", false, fmt.tprintf("%s changed while it was copied", app)
 	if w := core_make_current(vdir, key); w != "" do return "", false, w
-	core_collect(vdir, core_in_use())
-	return strings.clone(serve), true, ""
+	return strings.clone(serve), true, "" // nothing collected: the core does (core_collect_after_adopt)
 }
 
 // current -> key, and previous -> what current was (unless that was key already). "" = done.
@@ -172,28 +180,94 @@ core_in_use :: proc() -> string {
 	return st == .Ok ? out : "?" // unknown: nothing is collected
 }
 
-// Removes every dir in vdir that current and previous don't point at and that no command line in
-// in_use names ("<vdir>/<name>/"). Pure but for the file system (core_versions_test.odin).
-core_collect :: proc(vdir, in_use: string) {
-	if in_use == "?" do return
+// Removes every dir in vdir that current and previous don't point at, that no command line in
+// in_use names ("<vdir>/<name>/") and whose build (core_key_build) is not in keep (the versions
+// the core's pi tabs load the integration from: core_collect_keep). Nothing when ps failed ("?")
+// or unknown (a pi tab whose folder is not known runs). Pure but for the file system
+// (core_versions_test.odin).
+core_collect :: proc(vdir, in_use: string, keep: []u64 = nil, unknown := false) {
+	if in_use == "?" || unknown do return
 	real := "" // the command lines may name it by its resolved path
 	if r := posix.realpath(strings.clone_to_cstring(vdir, context.temp_allocator), nil); r != nil {
 		real = strings.clone(string(r), context.temp_allocator)
 		posix.free(r)
 	}
-	keep := []string{core_link_read(vdir, CORE_CURRENT), core_link_read(vdir, CORE_PREVIOUS)}
+	links := []string{core_link_read(vdir, CORE_CURRENT), core_link_read(vdir, CORE_PREVIOUS)}
 	entries, err := os.read_all_directory_by_path(vdir, context.temp_allocator)
 	if err != nil do return
 	next: for e in entries {
 		if e.name == CORE_CURRENT || e.name == CORE_PREVIOUS || strings.has_prefix(e.name, ".") do continue
-		for k in keep do if k == e.name do continue next
+		for k in links do if k == e.name do continue next
 		st: posix.stat_t
 		if posix.lstat(strings.clone_to_cstring(e.fullpath, context.temp_allocator), &st) != .OK || !posix.S_ISDIR(st.st_mode) do continue
 		if strings.contains(in_use, fmt.tprintf("%s/%s/", vdir, e.name)) do continue
 		if real != "" && strings.contains(in_use, fmt.tprintf("%s/%s/", real, e.name)) do continue
+		if b, ok := core_key_build(e.name); ok && slice.contains(keep, b) do continue
 		log_ln("Deckhand: background core: removing an unused version,", e.fullpath)
 		remove_tree(e.fullpath)
 	}
+}
+
+// The installed versions this core's tabs use (core_collect's keep): the version each running pi
+// tab loads the integration from by that version's own folder (Pi_Origin.Version; one through
+// core/current needs nothing but current, which is kept anyway). unknown: some pi tab's folder is
+// not known (adopted from a core older than the record, kept running unseen with no record, or
+// waiting for a session holder that did not attach). Temp.
+core_collect_keep :: proc() -> (keep: []u64, unknown: bool) {
+	out := make([dynamic]u64, context.temp_allocator)
+	add :: proc(out: ^[dynamic]u64, origin: Pi_Origin, build: u64) -> (unknown: bool) {
+		#partial switch origin {
+		case .Unknown: return true
+		case .Version: append(out, build)
+		}
+		return false
+	}
+	for &s in state.open_sessions {
+		if s.machine != 0 do continue // another machine's tabs are its core's
+		for &t in s.tabs {
+			if t.held_away != 0 do unknown = true // runs on in a holder that did not attach: not known
+			if _, is := t.kind.(Pi_Tab); !is || t.machine != 0 || t.status != .Running do continue
+			if add(&out, t.reload.origin, t.reload.build) do unknown = true
+		}
+	}
+	// terminals no tab claimed, kept running unseen: what tokens.json says they were started as
+	kept := make([dynamic]u32, context.temp_allocator)
+	sync.lock(&hc.mu)
+	for id, h in hc.held do if h.kept && !h.eof do append(&kept, id)
+	sync.unlock(&hc.mu)
+	for id in kept {
+		st, ok := socket_tokens_start_of(id)
+		if !ok do unknown = true
+		else if st.kind == .Pi && add(&out, st.origin, st.build) do unknown = true
+	}
+	return out[:], unknown
+}
+
+// After a core adopted its tabs (coremain/serve.odin): the installed versions nothing uses any more
+// are removed (core_collect), on a thread of its own (ps can take seconds; the core's loop goes on).
+// Only a core installed under <data>/core/<key>/ does it, never one in test mode.
+core_collect_after_adopt :: proc(data: string) {
+	if replica_process || autotest_active do return
+	vdir := core_versions_dir(data)
+	exe := executable_path() // a real path
+	real := real_path(vdir)
+	if exe == "" || real == "" || !strings.has_prefix(exe, strings.concatenate({real, "/"}, context.temp_allocator)) do return
+	if _, ok := core_key_build(strings.split_n(exe[len(real) + 1:], "/", 2, context.temp_allocator)[0]); !ok do return
+	keep, unknown := core_collect_keep()
+	if unknown {
+		log_ln("Deckhand: background core: no old version removed: a pi tab from an older Deckhand (or one not known) may use one; they go once it restarts or closes")
+		return
+	}
+	Job :: struct {
+		vdir: string,
+		keep: []u64,
+	}
+	thread.create_and_start_with_poly_data(Job{strings.clone(vdir, runtime.heap_allocator()), slice.clone(keep, runtime.heap_allocator())}, proc(j: Job) {
+		defer free_all(context.temp_allocator)
+		defer delete(j.vdir, runtime.heap_allocator())
+		defer delete(j.keep, runtime.heap_allocator())
+		core_collect(j.vdir, core_in_use(), j.keep)
+	}, self_cleanup = true)
 }
 
 // ---- check ----

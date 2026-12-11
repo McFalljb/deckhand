@@ -33,6 +33,7 @@ import {
 } from "../lib/agents.ts";
 import { extractPiSystemPrompt } from "../lib/agy-mcp.ts";
 import { addGptRules, isGpt } from "../lib/model-rules.ts";
+import { forgetDeckhandEnv } from "../lib/protocol.ts";
 import deckhandAgentsExtension from "../extensions/agents/index.ts";
 import readonlyGuardrails from "../extensions/guardrails/readonly.ts";
 import modelRulesExtension from "../extensions/model-rules/index.ts";
@@ -257,6 +258,79 @@ test("extensions/agents registers on session_start, exposes resources_discover, 
 	assert.equal(active, 4);
 	for (const fn of handlers.get("session_shutdown") ?? []) fn();
 	assert.equal(active, 0);
+});
+
+// Deckhand passes a pi tab's -e paths through <data>/core/current (src/core/pi_integration.odin), but
+// pi imports an extension by its realpath, so import.meta.url names the version's own folder,
+// which a later update removes. What the integration hands its children or reads later comes from
+// DECKHAND_PI_DIR instead (lib/integration-dir.ts), so it follows the link.
+test("subagent extensions, skills, discovered resources and the bundled GPT rules come from DECKHAND_PI_DIR (core/current)", () => {
+	const tmp = mkdtempSync(path.join(os.tmpdir(), "dh-int-dir-"));
+	const prev = process.env.DECKHAND_PI_DIR;
+	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+	try {
+		// <data>/core/current -> the integration's folder (its realpath: where this test loaded it from)
+		mkdirSync(path.join(tmp, "core"), { recursive: true });
+		symlinkSync(ROOT, path.join(tmp, "core", "current"));
+		const link = path.join(tmp, "core", "current");
+		process.env.DECKHAND_PI_DIR = link;
+		const defs: any[] = [];
+		const handlers = new Map<string, ((...a: any[]) => any)[]>();
+		const pi = {
+			getAllTools: () => [],
+			getCommands: () => [],
+			on(ev: string, fn: (...a: any[]) => any) {
+				handlers.set(ev, [...(handlers.get(ev) ?? []), fn]);
+			},
+			events: {
+				emit(ev: string, req: any) {
+					if (ev !== RUNTIME_AGENT_REGISTER_EVENT) return;
+					defs.push(req.definition);
+					req.result = { ok: true, registration: { dispose() {} } };
+				},
+			},
+		};
+		deckhandAgentsExtension(pi);
+		for (const fn of handlers.get("session_start") ?? []) fn();
+		assert.equal(defs.length, 4);
+		const paths = defs.flatMap((d) => [...(d.subagentOnlyExtensions ?? []), ...(d.skillPath ?? [])]);
+		assert.ok(paths.length > 0);
+		for (const p of paths) assert.ok(p.startsWith(`${link}/`), `through core/current: ${p}`);
+		for (const p of paths) assert.ok(existsSync(p), `present: ${p}`);
+		const res = handlers.get("resources_discover")?.[0]?.();
+		for (const p of [...(res?.skillPaths ?? []), ...(res?.promptPaths ?? [])]) assert.ok(p.startsWith(`${link}/`), `discovered through core/current: ${p}`);
+		for (const fn of handlers.get("session_shutdown") ?? []) fn();
+
+		// model-rules reads rules/gpt.md from that folder at each turn (no user rules)
+		const other = path.join(tmp, "other");
+		mkdirSync(path.join(other, "rules"), { recursive: true });
+		writeFileSync(path.join(other, "extensions.json"), "{}");
+		writeFileSync(path.join(other, "rules/gpt.md"), "rules of the current version\n");
+		process.env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
+		process.env.DECKHAND_PI_DIR = other;
+		let handler: any;
+		modelRulesExtension({ on(ev: string, fn: any) { if (ev === "before_agent_start") handler = fn; } });
+		const ev = { systemPromptOptions: { sections: {} as Record<string, string> } };
+		handler(ev, { model: { id: "gpt-5.4" } });
+		assert.equal(ev.systemPromptOptions.sections.gpt_rules, "rules of the current version");
+
+		// a folder without extensions.json (or a relative one) is not taken: the loaded folder is
+		process.env.DECKHAND_PI_DIR = path.join(tmp, "missing");
+		const defs2: any[] = [];
+		const pi2 = { ...pi, events: { emit(ev: string, req: any) { if (ev !== RUNTIME_AGENT_REGISTER_EVENT) return; defs2.push(req.definition); req.result = { ok: true, registration: { dispose() {} } }; } } };
+		handlers.clear();
+		deckhandAgentsExtension(pi2);
+		for (const fn of handlers.get("session_start") ?? []) fn();
+		for (const p of defs2.flatMap((d) => d.subagentOnlyExtensions ?? [])) assert.ok(p.startsWith(`${ROOT}/`), `the loaded folder: ${p}`);
+		for (const fn of handlers.get("session_shutdown") ?? []) fn();
+	} finally {
+		if (prev === undefined) delete process.env.DECKHAND_PI_DIR;
+		else process.env.DECKHAND_PI_DIR = prev;
+		forgetDeckhandEnv(["DECKHAND_PI_DIR"]); // adoptEnv kept it in memory too
+		if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+		rmSync(tmp, { recursive: true, force: true });
+	}
 });
 
 test("extensions/guardrails/readonly.ts always blocks writes, shell tools and mutating bash even when another guardrails claims GUARDRAILS_CAP", async () => {

@@ -7,10 +7,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { integrationDir } from "../../lib/integration-dir.ts";
 import { addGptRules, isGpt } from "../../lib/model-rules.ts";
 
-const BUNDLED_RULES = fileURLToPath(new URL("../../rules/gpt.md", import.meta.url));
 
 function agentDir(): string {
 	const raw = process.env.PI_CODING_AGENT_DIR;
@@ -25,7 +24,7 @@ export default function modelRules(pi: any) {
 		const modelId = ctx?.model?.id;
 		if (!isGpt(modelId)) return;
 		const userPath = path.join(agentDir(), "rules/gpt.md");
-		const src = existsSync(userPath) ? userPath : BUNDLED_RULES;
+		const src = existsSync(userPath) ? userPath : path.join(integrationDir(), "rules", "gpt.md"); // through core/current (integration-dir.ts)
 		if (!existsSync(src)) return;
 		addGptRules(event?.systemPromptOptions, modelId, readFileSync(src, "utf8"));
 	});

@@ -648,7 +648,16 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
   `<data dir>/core/<version>-<sha12>/` (verified against our DR, then quarantine stripped;
   `current` and `previous` are symlinks), and runs it from there, so an app update never pulls a
   binary from under live sessions (`src/core/core_versions.odin`). *Use previous core* hands over
-  to `previous`. `Deckhand.app` keeps `MacOS/deckhand-cli` and `Resources/pi`/`claude-code`,
+  to `previous`. Old versions are removed when the next installed core starts, once no open tab
+  uses them: the install itself removes nothing (the window or `install` cannot know what the
+  core's tabs use). After adopting its tabs, the core (`core_collect_after_adopt`, on a thread:
+  `ps` can take seconds; never a test-mode core or one outside `<data dir>/core/`) removes every
+  version that is neither `current` nor `previous`, that no process's command line names, and
+  that no running pi tab loads its pi integration from. pi sets its process title, so `ps` shows
+  just `pi`; each pi tab records its folder instead (`Tab_Reload.origin`, kept in `tokens.json`).
+  New pi tabs load it through `core/current` while the core is current's, so those never hold
+  a version ([HARNESSES.md](HARNESSES.md) §3). While a pi tab adopted from a core older than that
+  record runs, nothing is removed. `Deckhand.app` keeps `MacOS/deckhand-cli` and `Resources/pi`/`claude-code`,
   because older tabs run them by path.
 
 **What links what.** `src/core` (package `core`) imports no window code: no sokol, Clay, CEF or

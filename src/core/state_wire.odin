@@ -69,6 +69,8 @@ STATE_WIRE_SKIPS := [?]Wire_Skip {
 	{"Tab_Reload", "stopped", .Core_Only, "when it was hung up on (a monotonic clock of the core's process)"},
 	{"Tab_Reload", "sent_gen", .Core_Only, "State.reload.gen when the reload was sent"},
 	{"Tab_Reload", "integration", .Core_Only, "pi tabs: hash of pi_integration_dir it started with, preserved across handovers"},
+	{"Tab_Reload", "origin", .Core_Only, "pi tabs: where it loads the integration from (core/current, a version folder), preserved across handovers"},
+	{"Tab_Reload", "build", .Core_Only, "pi tabs: the installed version of that folder, for the collection of old versions"},
 	{"Notices", "os_recent", .Core_Only, "OS notification pacing (not in the snapshot either)"},
 	{"Notices", "burst_start", .Core_Only, "OS notification pacing"},
 	{"Notices", "burst_n", .Core_Only, "OS notification pacing"},

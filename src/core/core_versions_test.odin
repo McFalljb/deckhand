@@ -42,6 +42,140 @@ core_versions_current_previous_collect :: proc(t: ^testing.T) {
 	testing.expect_value(t, core_link_read(vdir, CORE_PREVIOUS), "")
 }
 
+// The versions the core's pi tabs load the integration from stay (keep); while a pi tab whose folder
+// is not known runs (adopted from an older core), nothing goes; current and previous always stay.
+@(test)
+core_collect_keeps_pi_tab_versions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	vdir := fmt.tprintf("%s/dkck-%d/core", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	defer remove_tree(vdir[:len(vdir) - len("/core")])
+	tab, unused, prev, cur := "0.1.0-aaaaaaaaaaaa", "0.0.9-dddddddddddd", "0.2.0-bbbbbbbbbbbb", "0.3.0-cccccccccccc"
+	for k in ([]string{tab, unused, prev, cur}) do testing.expect_value(t, os.make_directory_all(fmt.tprintf("%s/%s", vdir, k)), nil)
+	testing.expect_value(t, core_make_current(vdir, prev), "")
+	testing.expect_value(t, core_make_current(vdir, cur), "")
+	b, ok := core_key_build(tab)
+	testing.expect(t, ok && b == 0xaaaaaaaaaaaa, "the build of a key")
+	core_collect(vdir, "", {b}, unknown = true) // a pi tab from an older core: nothing goes
+	for k in ([]string{tab, unused, prev, cur}) do testing.expectf(t, os.is_dir(fmt.tprintf("%s/%s", vdir, k)), "%s was collected with an unknown tab", k)
+	core_collect(vdir, "", {b})
+	for k in ([]string{tab, prev, cur}) do testing.expectf(t, os.is_dir(fmt.tprintf("%s/%s", vdir, k)), "%s was collected", k)
+	testing.expect(t, !os.is_dir(fmt.tprintf("%s/%s", vdir, unused)), "an unused version was kept")
+	core_collect(vdir, "") // the tab closed: its version goes
+	testing.expect(t, !os.is_dir(fmt.tprintf("%s/%s", vdir, tab)), "a version no tab uses was kept")
+	for k in ([]string{prev, cur}) do testing.expectf(t, os.is_dir(fmt.tprintf("%s/%s", vdir, k)), "%s was collected", k)
+	// not keys: no build
+	for k in ([]string{"dev", "0.1.0-AAAAAAAAAAAA", "0.1.0-aaaaaaaaaaa", "x-000000000000", CORE_CURRENT}) {
+		_, kok := core_key_build(k)
+		testing.expectf(t, !kok, "%s has no build", k)
+	}
+}
+
+// Where pi tabs get the integration from (pi_integration_link_of): through core/current when the
+// running core is the version current points at, else its own folder (previous: Use previous
+// core), and any other folder (a bare or development build) or the test-mode one as it is.
+@(test)
+pi_integration_follows_current :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := fmt.tprintf("%s/dkpl-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	defer remove_tree(root)
+	vdir := fmt.tprintf("%s/core", root)
+	cur, prev := "0.3.0-cccccccccccc", "0.2.0-bbbbbbbbbbbb"
+	rel := "Deckhand Core.app/Contents/Resources/integrations/pi"
+	for k in ([]string{cur, prev}) do testing.expect_value(t, os.make_directory_all(fmt.tprintf("%s/%s/%s", vdir, k, rel)), nil)
+	testing.expect_value(t, os.make_directory_all(fmt.tprintf("%s/%s/pi", vdir, cur)), nil) // Linux: beside the binary
+	testing.expect_value(t, core_make_current(vdir, prev), "")
+	testing.expect_value(t, core_make_current(vdir, cur), "")
+	bc, _ := core_key_build(cur)
+	bp, _ := core_key_build(prev)
+	in_cur := fmt.tprintf("%s/%s/%s", vdir, cur, rel)
+	linked := fmt.tprintf("%s/%s/%s", vdir, CORE_CURRENT, rel)
+	out, origin, build := pi_integration_link_of(in_cur)
+	testing.expect_value(t, out, linked)
+	testing.expect_value(t, origin, Pi_Origin.Link)
+	testing.expect_value(t, build, bc)
+	out, origin, build = pi_integration_link_of(fmt.tprintf("%s/%s/pi", vdir, cur))
+	testing.expect_value(t, out, fmt.tprintf("%s/%s/pi", vdir, CORE_CURRENT))
+	testing.expect_value(t, origin, Pi_Origin.Link)
+	out, origin, build = pi_integration_link_of(linked) // already through it
+	testing.expect_value(t, out, linked)
+	testing.expect_value(t, origin, Pi_Origin.Link)
+	testing.expect_value(t, build, bc)
+	// previous (Use previous core): its own folder
+	in_prev := fmt.tprintf("%s/%s/%s", vdir, prev, rel)
+	out, origin, build = pi_integration_link_of(in_prev)
+	testing.expect_value(t, out, in_prev)
+	testing.expect_value(t, origin, Pi_Origin.Version)
+	testing.expect_value(t, build, bp)
+	// a bare or development build, and a folder under core/ that is no install
+	for d in ([]string{fmt.tprintf("%s/build/pi", root), fmt.tprintf("%s/notakey/%s", vdir, rel), "/"}) {
+		out, origin, build = pi_integration_link_of(d)
+		testing.expect_value(t, out, d)
+		testing.expect_value(t, origin, Pi_Origin.Other)
+		testing.expect_value(t, build, u64(0))
+	}
+	// the test-mode folder (DECKHAND_PI_INTEGRATION) as it is
+	out, origin, _ = pi_integration_given(in_cur, in_cur)
+	testing.expect_value(t, out, in_cur)
+	testing.expect_value(t, origin, Pi_Origin.Other)
+	out, origin, _ = pi_integration_given(in_cur, "/elsewhere/pi")
+	testing.expect_value(t, out, linked)
+	// a pi start's -e and Atlas's --skill go through the link
+	_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", in_cur), transmute([]u8)string(`{"extensions":[{"name":"desk","required":true,"does":"d"}]}`))
+	os.make_directory_all(fmt.tprintf("%s/extensions/desk", in_cur))
+	os.make_directory_all(fmt.tprintf("%s/skills/%s", in_cur, PI_ATLAS_SKILL))
+	_ = os.write_entire_file(fmt.tprintf("%s/skills/%s/SKILL.md", in_cur, PI_ATLAS_SKILL), transmute([]u8)string("---\nname: deckhand-desk\n---\n"))
+	saved_ov, saved_v := pi_integration_override, state.reload.pi_version
+	defer {
+		pi_integration_override = saved_ov
+		state.reload.pi_version = saved_v
+		pi_integration_forget()
+	}
+	pi_integration_override = in_cur
+	state.reload.pi_version = "1.8.0"
+	pi_integration_forget()
+	args := pi_integration_args()
+	testing.expect(t, len(args) == 2 && args[0] == "-e" && args[1] == fmt.tprintf("%s/extensions/desk", linked), "-e through core/current")
+	atlas := pi_integration_atlas_args()
+	testing.expect(t, len(atlas) == 2 && atlas[1] == fmt.tprintf("%s/skills/%s", linked, PI_ATLAS_SKILL), "--skill through core/current")
+	tab: Tab
+	pi_reload_record_start(&tab)
+	testing.expect_value(t, tab.reload.origin, Pi_Origin.Link)
+	testing.expect_value(t, tab.reload.build, bc)
+	testing.expect(t, tab.reload.integration != 0, "its content stamp")
+}
+
+// What an adopted pi tab needs after an update (pi_adopt_needs): one through core/current takes
+// changed content with /reload; one on a version's own folder, or of unknown folder, a restart once
+// that is not what a pi tab started now gets, even with the same content.
+@(test)
+pi_adopt_reload_or_restart :: proc(t: ^testing.T) {
+	old, new_ :: u64(0xaaaaaaaaaaaa), u64(0xbbbbbbbbbbbb)
+	same, changed :: u64(11), u64(22) // the content stamps: the new core's is `same`
+	Case :: struct {
+		saved:          Held_Start,
+		now:            Pi_Origin,
+		reload, stale:  bool,
+		what:           string,
+	}
+	cases := []Case{
+		{{kind = .Pi, origin = .Link, build = old, integration = changed}, .Link, true, false, "link, content changed: reload"},
+		{{kind = .Pi, origin = .Link, build = old, integration = same}, .Link, false, false, "link, content the same: nothing"},
+		{{kind = .Pi, origin = .Link, build = old, integration = changed}, .Version, false, true, "link, this core not current's: restart"},
+		{{kind = .Pi, origin = .Version, build = old, integration = same}, .Link, false, true, "an older version's folder, same content: restart"},
+		{{kind = .Pi, origin = .Version, build = old, integration = changed}, .Link, false, true, "an older version's folder, changed: restart"},
+		{{kind = .Pi, origin = .Version, build = new_, integration = same}, .Version, false, false, "this version's own folder (previous): nothing"},
+		{{kind = .Pi, origin = .Version, build = old, integration = same}, .Version, false, true, "another version's folder: restart"},
+		{{kind = .Pi, integration = same}, .Link, false, true, "no record of its folder (an older core's): restart"},
+		{{kind = .Pi, integration = same}, .Other, false, false, "no record, a development build now: as before"},
+		{{kind = .Pi, integration = changed}, .Other, false, true, "no record, changed content: restart as before"},
+		{{kind = .Pi, origin = .Other, integration = same}, .Link, false, false, "a development build's tab, same content: nothing"},
+	}
+	for c in cases {
+		r, s := pi_adopt_needs(c.saved, c.now, new_, same)
+		testing.expectf(t, r == c.reload && s == c.stale, "%s: reload %v stale %v", c.what, r, s)
+	}
+}
+
 // core_handover is a separate core's, to an installed core only (core_handover.odin).
 @(test)
 core_handover_refusals :: proc(t: ^testing.T) {

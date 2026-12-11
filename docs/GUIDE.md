@@ -3273,6 +3273,10 @@ changed — Reload 2 idle tabs · 1 busy when idle". Its buttons:
   shell, reloaded, failed).
 - **Later**: hides the bar until the next change, and cancels reloads still waiting for idle.
 
+After a Deckhand update the same bar says "Deckhand updated — Reload N idle tabs" when the new
+Deckhand's pi integration differs from the one kept pi tabs run: a reload gives them the new one,
+and their conversation stays.
+
 What counts: pi's agent folder (`~/.pi/agent`: `settings.json`, `keybindings.json`,
 `models.json`, `mcp.json`, instructions and system-prompt files, the `extensions`, `skills`,
 `prompts` and `themes` folders), local packages listed in `settings.json` (such as a pi-kit
@@ -3289,9 +3293,9 @@ updated (for example `npm install -g` or `brew upgrade`), a bar says "pi updated
 Restart 2 idle tabs". **Restart** starts each idle tab's pi again on the same session; busy tabs
 restart once idle, with the same warning about background work. **Later** hides it until the
 next version. The same bar says "pi extensions changed" after you turn one of
-[Deckhand's pi extensions](#harnesses--accounts) on or off, or "Deckhand updated" when an in-place
-Deckhand update leaves adopted pi and Atlas tabs running the previous release's bundled pi
-integration. Before stopping a tab, Deckhand asks its
+[Deckhand's pi extensions](#harnesses--accounts) on or off, or "Deckhand updated" when pi and
+Atlas tabs kept across a Deckhand update run an older Deckhand version's pi integration (Details:
+"on an older Deckhand version"). Before stopping a tab, Deckhand asks its
 pi once more whether it is idle; if not, the tab waits. Atlas is a pi tab like the others: it is reloaded or restarted when idle, its
 session stays.
 
@@ -4383,7 +4387,14 @@ offered. If the check fails (offline, GitHub down) nothing shows; the attempt is
   reload and app tabs restart. A job run gets up to two minutes to finish, then stops ("stopped
   (update)"). Deckhand asks first only when something would stop (an app tab, a job, unsaved
   files). Kept Claude tabs keep the plugin they started with until you restart them; the plugin
-  bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). With **Keep
+  bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). Kept pi tabs
+  and Atlas switch to the new Deckhand's pi integration with a reload, keeping their conversation:
+  when it changed, the reload bar says "Deckhand updated — Reload 2 idle tabs" (nothing shows when
+  it did not change). A pi tab that loads an older version's own copy (one started by an earlier
+  Deckhand that did not do this, or on *Use previous core*) is on the restart bar instead, "on an
+  older Deckhand version" in its Details. Until it restarts or closes, Deckhand keeps the version
+  it uses installed (for a tab of such an earlier Deckhand, every older version)
+  ([Hot reload](#hot-reload)). With **Keep
   sessions** off, the update stops every session, shell and job (sessions resume from their files
   afterwards). If the running Deckhand Core is newer than this Deckhand, Deckhand asks: update
   Deckhand, or **Use This App's Core**.

@@ -393,6 +393,8 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi {
 			start.extras = tab.reload.extras
 			start.integration = tab.reload.integration
+			start.origin = tab.reload.origin
+			start.build = tab.reload.build
 		}
 		// a Codex tab started plain (an old Codex, codex.odin) stays plain: no hooks, no token,
 		// nothing to reconnect, its prompts refused
@@ -505,11 +507,24 @@ adopt_tab :: proc(s: ^Open_Session, tab: ^Tab, id: u32, snaps: map[u32]Handover_
 			delete(agent_model_starting)
 			agent_model_starting = strings.clone(state.home_model)
 		}
-		// the optional extensions and bundled integration it runs with (unknown: as now, so no restart is offered for it)
+		// the optional extensions, bundled integration and its folder it runs with (unknown: as now,
+		// so nothing is offered for it). One through core/current whose integration changed takes
+		// the new one with /reload (the reload bar); one an older Deckhand's is offered a restart
 		cur_int := pi_integration_stamp()
+		_, now_origin, now_build := pi_integration_launch_of(pi_integration_dir())
 		tab.reload.extras = known ? saved.extras : pi_integration_extras()
 		tab.reload.integration = known ? saved.integration : cur_int
-		tab.reload.integration_stale = known && cur_int != 0 && saved.integration != cur_int
+		tab.reload.origin = known ? saved.origin : now_origin
+		tab.reload.build = known ? saved.build : now_build
+		reload, stale: bool
+		if known do reload, stale = pi_adopt_needs(saved, now_origin, now_build, cur_int)
+		tab.reload.integration_stale = stale
+		if reload {
+			tab.reload.stale = true
+			tab.reload.stale_gen = state.reload.gen
+			state.reload.deckhand = true
+			state.reload.dismissed = false
+		}
 	}
 	return true
 }

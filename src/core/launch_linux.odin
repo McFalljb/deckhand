@@ -250,8 +250,7 @@ core_install_linux :: proc(exe, data: string) -> (serve: string, note: string, o
 	if holder_sha256_file(dest) != holder_sha256(src) {
 		if w := file_install(dest, src, exec_mode); w != "" do return "", w, false
 	}
-	if w := core_make_current(vdir, key); w != "" do return "", w, false
-	core_collect(vdir, core_in_use())
+	if w := core_make_current(vdir, key); w != "" do return "", w, false // nothing collected: the core does (core_collect_after_adopt)
 	serve = strings.clone(dest)
 
 	home := data_home(TEST_HOOKS, context.temp_allocator)

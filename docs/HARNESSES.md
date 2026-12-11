@@ -35,9 +35,12 @@ Contents: 1. [Origin](#1-origin-pi-kit) ·
 `Contents/Resources/claude-code` in `Deckhand.app`, and `Contents/Resources/integrations/{pi,claude-code}`
 in the nested `Deckhand Core.app`. Codex's hooks and MCP server are the bundled CLI, by its
 absolute path ([CLAUDE-TABS.md](CLAUDE-TABS.md) §1, "Plugin and CLI paths"). The core uses its own copy. A separate core runs from its
-installed copy under `<data>/core/<version>-<sha12>/`, which is kept while any process (a pi
-with one of its `-e` paths, a holder, a core) still runs from it, so live tabs keep their paths
-across an update (`src/core/core_versions.odin`).
+installed copy under `<data>/core/<version>-<sha12>/`. pi tabs get the integration through the
+link `<data>/core/current/…` when that points at the running core's version (below, *Loading*), so
+an update needs only their `/reload`. An old version is removed once the next installed core has
+adopted the tabs and nothing uses it: no process names it in its command line (a holder, a core, a
+Claude tab's status line, a Codex tab's hooks) and no running pi tab loads the integration from
+its own folder (`src/core/core_versions.odin`).
 
 ## 1. Origin: pi-kit
 
@@ -128,7 +131,31 @@ the brief nor removes it.
 Atlas, a restore, Restart, a dead tab's restart, a hot-reload restart) gets one
 `-e <dir>/extensions/<name>` per required extension, and per optional one turned on
 (`pi_extension_on`: the user's choice on the Settings page (Harnesses & Accounts › pi; `set_pi_extension`,
-this Mac's user only), else the manifest's `default`), in the manifest's order, before pi's own arguments. Each pi tab
+this Mac's user only), else the manifest's `default`), in the manifest's order, before pi's own arguments.
+
+*The folder* (`pi_integration_launch_of`). An installed core runs from
+`<data>/core/<version>-<sha12>/`. When `current` points at that version, every `-e`, Atlas's
+`--skill` and `DECKHAND_PI_DIR` go through the link: `<data>/core/current/…`. A core
+reached through `previous` (*Use previous core*), a bare or development build and the test-mode
+folder (`DECKHAND_PI_INTEGRATION`) give their own folder, as before. pi (1.8.0) keeps an `-e`
+path as given (`resolveCliPaths`: `path.resolve`, no realpath) and loads it again on `/reload`,
+so after an update a tab's `/reload` loads the new version. It imports the file's realpath
+(`jiti.import(canonicalizePath(path))`), though, so `import.meta.url` names the version's own
+folder. The integration therefore takes its folder from `DECKHAND_PI_DIR`
+(`lib/integration-dir.ts`; `adoptEnv` leaves it in `process.env`, so subagent children inherit it)
+for what it hands its children or reads later: the agents' `subagentOnlyExtensions` and
+`skillPath`, its `resources_discover` skills and prompts, the agent defaults, `rules/gpt.md` and
+agy's MCP shim. Until a tab's `/reload`, its children already run the new version's extensions
+(a foreground one inside the tab's own process): the `Symbol.for("deckhand.*")` registries, the
+`deckhand:*` events and the agy shim's config only ever grow, so an older tab and newer children
+work together. Each pi tab records where it loads the integration from (`Tab_Reload.origin` and
+the version's build; in `tokens.json` for the next core). After an update, a tab through the link
+whose integration changed is on the reload bar ("Deckhand updated — Reload N idle tabs"); a tab
+on an older version's own folder, or one an older core started (no record), is on the restart
+bar ("on an older Deckhand version") even when the content is the same, and keeps that version
+installed while it runs (an unknown one keeps every version).
+
+Each pi tab
 records which optional ones it started with; a later change marks it for the restart bar ("pi
 extensions changed — Restart N idle tabs"), since `-e` is fixed for a process's life. Atlas also
 gets `--skill <dir>/skills/deckhand-desk`. pi 1.5.0 lists `--skill` paths after the user's and

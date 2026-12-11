@@ -1975,6 +1975,8 @@ Held_Start :: struct {
 	kind:        Held_Kind,
 	extras:      u64, // pi: the optional extensions it loaded (Tab.reload.extras)
 	integration: u64, // pi: stamp of pi_integration_dir() it loaded (Tab.reload.integration; 0 = older core / none)
+	origin:      Pi_Origin, // pi: where it loads the integration from (Tab.reload.origin; Unknown = an older core's record)
+	build:       u64, // pi: that folder's installed version (Tab.reload.build, core_key_build; 0 = none)
 	command:     bool, // shell: a command run in place (Log in…'s ssh), never a shell at its prompt
 	plain:       [3]u32, // codex: started plain (an old Codex, codex.odin), its version; {} = not
 }
@@ -2040,6 +2042,19 @@ socket_tokens_bind :: proc(tab_id: u64, term: u32, start: Held_Start) {
 	defer sync.unlock(&srv.mu)
 	srv.tab_term[tab_id] = term
 	srv.tab_start[tab_id] = start
+	tokens_save()
+}
+
+// A pi tab's integration changed under it (a /reload through core/current, reload.odin): its
+// record says so for the next relaunch's adopt.
+socket_tokens_restamp :: proc(tab_id: u64, integration, build: u64) {
+	defer tokens_flush() // after the unlock
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+	st, ok := srv.tab_start[tab_id]
+	if !ok || st.kind != .Pi do return
+	st.integration, st.build = integration, build
+	srv.tab_start[tab_id] = st
 	tokens_save()
 }
 
@@ -2214,6 +2229,8 @@ tokens_save :: proc() {
 		if o.start.kind == .Pi {
 			fmt.sbprintf(&b, `,"extras":%d`, transmute(i64)o.start.extras)
 			if o.start.integration != 0 do fmt.sbprintf(&b, `,"integration":%d`, transmute(i64)o.start.integration)
+			if o.start.origin != .Unknown do fmt.sbprintf(&b, `,"origin":"%s"`, PI_ORIGIN_NAMES[o.start.origin])
+			if o.start.build != 0 do fmt.sbprintf(&b, `,"build":"%012x"`, o.start.build)
 		}
 		if o.start.command do strings.write_string(&b, `,"command":true`)
 		if o.start.kind == .Codex && o.start.plain != {} do fmt.sbprintf(&b, `,"codex_plain":"%d.%d.%d"`, o.start.plain[0], o.start.plain[1], o.start.plain[2])
@@ -2316,6 +2333,19 @@ tokens_load :: proc(path: string, key: []u8) -> (ok: bool, why: string) {
 			n, nok := r.(json.Integer)
 			if !nok || st.kind != .Pi do return false, "bad integration"
 			st.integration = transmute(u64)i64(n)
+		}
+		if r, has := o["origin"]; has {
+			v, vok := r.(json.String)
+			if !vok || st.kind != .Pi do return false, "bad origin"
+			for name, k in PI_ORIGIN_NAMES do if k != .Unknown && name == string(v) do st.origin = k
+			if st.origin == .Unknown do return false, "bad origin"
+		}
+		if r, has := o["build"]; has {
+			v, vok := r.(json.String)
+			if !vok || st.kind != .Pi do return false, "bad build"
+			n, nok := core_key_build(fmt.tprintf("x-%s", v))
+			if !nok do return false, "bad build"
+			st.build = n
 		}
 		if r, has := o["command"]; has {
 			v, vok := r.(json.Boolean)

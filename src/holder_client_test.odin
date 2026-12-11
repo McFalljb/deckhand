@@ -547,6 +547,111 @@ holder_adopt_flags_outdated_pi_integration :: proc(t: ^testing.T) {
 	testing.expect(t, can && strings.has_prefix(msg, "Deckhand updated — Restart 2 idle tabs"), msg)
 }
 
+// After an update, pi tabs that load the integration through <data>/core/current take changed
+// content with /reload (the reload bar: "Deckhand updated — Reload N idle tabs"), never a restart;
+// with the same content nothing is offered. A tab on an older version's own folder, or adopted
+// from a core that kept no record of its folder, is offered a restart even with the same content,
+// and keeps the collection of old versions from removing what it uses (core_collect_keep).
+@(test)
+holder_adopt_pi_tabs_follow_current :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root, terr := os.make_directory_temp("", "dh-follow-*", context.temp_allocator)
+	testing.expect(t, terr == nil, "temp dir")
+	defer os.remove_all(root)
+	vdir := fmt.tprintf("%s/core", root)
+	old_key, new_key := "0.1.0-aaaaaaaaaaaa", "0.2.0-bbbbbbbbbbbb"
+	rel := "Deckhand Core.app/Contents/Resources/integrations/pi"
+	make_int :: proc(root, body: string) {
+		os.make_directory_all(fmt.tprintf("%s/extensions/desk", root))
+		_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", root), transmute([]u8)string(`{"v":1,"extensions":[{"name":"desk","required":true,"does":"desk"}]}`))
+		_ = os.write_entire_file(fmt.tprintf("%s/extensions/desk/index.ts", root), transmute([]u8)body)
+	}
+	make_int(fmt.tprintf("%s/%s/%s", vdir, old_key, rel), "// desk v1\n")
+	new_int := fmt.tprintf("%s/%s/%s", vdir, new_key, rel)
+	make_int(new_int, "// desk v2\n")
+	testing.expect_value(t, core.core_make_current(vdir, old_key), "")
+	testing.expect_value(t, core.core_make_current(vdir, new_key), "") // the update
+	saved_ov := core.pi_integration_override
+	defer {
+		core.pi_integration_override = saved_ov
+		core.pi_integration_forget()
+	}
+	core.pi_integration_override = fmt.tprintf("%s/%s/%s", vdir, old_key, rel)
+	core.pi_integration_forget()
+	stamp_v1 := core.pi_integration_stamp()
+	core.pi_integration_override = new_int // this core: the new version, current
+	core.pi_integration_forget()
+	stamp_v2 := core.pi_integration_stamp()
+	testing.expect(t, stamp_v1 != 0 && stamp_v2 != 0 && stamp_v1 != stamp_v2, "the update changed the integration")
+	old_build, _ := core.core_key_build(old_key)
+	new_build, _ := core.core_key_build(new_key)
+	extras := core.pi_integration_extras()
+
+	f := core.Fake_Holder{
+		mode = .Welcome,
+		terms = {fake_term(3, "a\r\n"), fake_term(4, "b\r\n"), fake_term(5, "c\r\n"), fake_term(6, "d\r\n")},
+		tails = {transmute([]u8)string("a\r\n"), transmute([]u8)string("b\r\n"), transmute([]u8)string("c\r\n"), transmute([]u8)string("d\r\n")},
+	}
+	core.fake_holder_start(t, &f)
+	defer core.fake_holder_stop(&f)
+	proj := adopt_proj()
+	defer os.remove(proj)
+	binds := make(map[u32]core.Held_Start, context.temp_allocator)
+	binds[3] = {kind = .Pi, extras = extras, integration = stamp_v1, origin = .Link, build = old_build} // through current, before the update
+	binds[4] = {kind = .Pi, extras = extras, integration = stamp_v2, origin = .Link, build = new_build} // through current, already the new content
+	binds[5] = {kind = .Pi, extras = extras, integration = stamp_v2, origin = .Version, build = old_build} // the old version's own folder, same content
+	binds[6] = {kind = .Pi, extras = extras, integration = stamp_v2} // an older core's record: no folder
+	text := fmt.tprintf(
+		`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[` +
+		`{{"pi_session_id":"link-old","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}},` +
+		`{{"pi_session_id":"link-new","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":4}}],"active_tab":0}},` +
+		`{{"pi_session_id":"version-old","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":5}}],"active_tab":0}},` +
+		`{{"pi_session_id":"unknown","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":6}}],"active_tab":0}}` +
+		`]}}`,
+		f.instance, proj, proj, proj, proj, proj, proj, proj, proj, proj,
+	)
+	adopt_run(t, &f, text, binds)
+	tabs: map[string]^core.Tab
+	defer delete(tabs)
+	for &s in state.open_sessions do if !s.home && len(s.tabs) > 0 do tabs[s.pi_session_id] = &s.tabs[0]
+	link_old, link_new, version_old, unknown := tabs["link-old"], tabs["link-new"], tabs["version-old"], tabs["unknown"]
+	testing.expect(t, link_old != nil && link_new != nil && version_old != nil && unknown != nil, "all four adopted")
+	if link_old == nil || link_new == nil || version_old == nil || unknown == nil do return
+	for x in ([]^core.Tab{link_old, link_new, version_old, unknown}) {
+		testing.expect_value(t, x.status, core.Tab_Status.Running)
+		x.agent = .Idle
+	}
+	// through current, content changed: a reload, not a restart
+	testing.expect(t, link_old.reload.stale && !link_old.reload.integration_stale && !core.reload_outdated(link_old), "link tab with changed content: reload")
+	testing.expect_value(t, link_old.reload.origin, core.Pi_Origin.Link)
+	// through current, same content: nothing
+	testing.expect(t, !link_new.reload.stale && !core.reload_outdated(link_new), "link tab with the same content: nothing")
+	// the old version's folder and no record: a restart, though the content is the same
+	testing.expect(t, !version_old.reload.stale && core.reload_outdated(version_old), "old version's folder: restart")
+	testing.expect(t, !unknown.reload.stale && core.reload_outdated(unknown), "unknown folder: restart")
+	msg, can := core.reload_message(false)
+	testing.expect(t, core.reload_bar_shows() && can && strings.has_prefix(msg, "Deckhand updated — Reload 1 idle tab"), msg)
+	rmsg, rcan := core.reload_message(true)
+	testing.expect(t, core.restart_bar_shows() && rcan && strings.has_prefix(rmsg, "Deckhand updated — Restart 2 idle tabs"), rmsg)
+	// the records stay for the next handover
+	s3, f3 := core.socket_tokens_start_of(3)
+	testing.expect(t, f3 && s3.origin == .Link && s3.build == old_build && s3.integration == stamp_v1, "link record kept")
+	// the collection keeps the old version's folder for its tab, and nothing goes while a tab of
+	// unknown folder runs
+	keep, unk := core.core_collect_keep()
+	testing.expect(t, unk, "a tab of unknown folder")
+	testing.expect(t, len(keep) == 1 && keep[0] == old_build, "the old version's tab keeps it")
+	unknown.status = .Exited
+	_, unk = core.core_collect_keep()
+	testing.expect(t, !unk, "known once that tab ended")
+	// the reload went through: the tab runs the new content, its record too
+	core.reload_took_integration(link_old)
+	testing.expect_value(t, link_old.reload.integration, stamp_v2)
+	testing.expect_value(t, link_old.reload.build, new_build)
+	s3, f3 = core.socket_tokens_start_of(3)
+	testing.expect(t, f3 && s3.integration == stamp_v2 && s3.build == new_build, "record restamped")
+}
+
 // A Codex tab's codex is recorded as "codex" (tokens.json, MAC'd), not "claude": a saved tab
 // relabelled from "codex" to "claude" (workspace.json is not MAC'd) never adopts a running codex as
 // a Claude tab (Claude's looser composer rule), nor the reverse; a Codex tab adopts its own.

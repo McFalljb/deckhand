@@ -3832,19 +3832,28 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	pi_start_bin = bin
 	defer pi_start_bin = ""
 	argv = shell_script_argv(login_shell(), pi_tab_cmd(bin), "pi") // fish and co.: /bin/sh
-	append(&argv, ..pi_integration_args()) // first: Deckhand's pi integration, `-e` per extension (pi_integration.odin)
+	integration := pi_integration_args()
+	append(&argv, ..integration) // first: Deckhand's pi integration, `-e` per extension (pi_integration.odin)
 	for sdir in skills_launch_dirs_for("pi", cwd, context.temp_allocator) {
 		append(&argv, "--skill", sdir)
 	}
-	tab.reload.extras = pi_integration_extras() // which optional ones: a later change offers a restart (reload_outdated)
-	tab.reload.integration = pi_integration_stamp()
-	tab.reload.integration_stale = false
+	pi_reload_record_start(tab) // its extensions, stamp and folder: a later change offers a reload or restart
+	env := env
+	if len(integration) > 0 {
+		// the folder its -e paths are in (through core/current when that is this core's): what the
+		// integration hands its subagents and reads later (lib/integration-dir.ts)
+		given, _, _ := pi_integration_launch_of(pi_integration_dir())
+		more := make([dynamic]string, 0, len(env) + 1, context.temp_allocator)
+		append(&more, ..env)
+		append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, given))
+		env = more[:]
+	}
 	if session_dir != "" do append(&argv, "--session-dir", session_dir)
 	if fork != "" do append(&argv, "--fork", fork) // Atlas (home_session_start) and a conversation from another machine (pi_handoff.odin): copied into session pi_session_id, here
 	if path != "" do append(&argv, "--session", path)
 	else do append(&argv, "--session-id", pi_session_id)
 	append(&argv, ..extra) // last: Atlas's (agent_extra_args)
-	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration}) // + PI_KIT_NOTES_DIR (folders.odin)
+	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, origin = tab.reload.origin, build = tab.reload.build}) // + PI_KIT_NOTES_DIR (folders.odin)
 }
 
 // Runtime upkeep, not state changes: read every terminal (background tabs

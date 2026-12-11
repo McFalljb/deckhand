@@ -122,6 +122,23 @@ optional ones are for pi tabs, not jobs (the Settings rows say so). A pi known t
 1.4.0…", Copy update command, Dismiss) and so does the setup sheet. Without the integration in the
 build, pi starts without it.
 
+**A tab that outlives its core version.** The `-e` paths name the installed core a tab started
+under (`<data dir>/core/<version>-<sha12>/…`). An update keeps that version only while it is
+`current` or `previous`, or while a process's command line names it. pi's command line does not
+count: pi sets its process title, so `ps` shows just `pi`. A kept pi tab can therefore outlive
+its version. Its loaded code keeps running, but paths it hands on or reads later would point
+into a removed folder. `lib/core-paths.ts`'s `livePath` maps such a path to the same path under
+`core/current/`, the link and not its target, at the moment it is used. It covers the
+`subagentOnlyExtensions` and `skillPath` of every agent `agents` registers, its
+`resources_discover` paths, the agent defaults, `rules/gpt.md`, and agy's MCP shim. `agents`
+checks again right before each `subagent` call and re-registers when the answer changed. When
+no version is left at all, it refuses a call that runs one of its agents and asks for a
+restart of the tab. The cost is version skew: an old tab's children run newer extensions, the
+foreground ones inside the tab's own process. So the `Symbol.for("deckhand.*")` registries,
+the `deckhand:*` events and the agy shim's config only ever grow. Not covered: the tab's own
+`-e` and Atlas's `--skill` paths, and skill paths pi already listed in its prompt. A tab whose
+version is gone still needs a restart for `/reload` and for those skills.
+
 **Read-only.** Read-only jobs (`access: read`) pass `--tools read,grep,find,ls --exclude-tools
 mcp__* --no-mcp`, which keeps every extension tool from the model. `PI_KIT_READONLY=1` also keeps
 `shell` from registering at all, and turns the optional `guardrails` read-only: it blocks `edit`,

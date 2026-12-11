@@ -648,8 +648,10 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
   `<data dir>/core/<version>-<sha12>/` (verified against our DR, then quarantine stripped;
   `current` and `previous` are symlinks), and runs it from there, so an app update never pulls a
   binary from under live sessions (`src/core/core_versions.odin`). *Use previous core* hands over
-  to `previous`. `Deckhand.app` keeps `MacOS/deckhand-cli` and `Resources/pi`/`claude-code`,
-  because older tabs run them by path.
+  to `previous`. A pi tab can outlive the version it started under; its subagents then load
+  from `current` ([HARNESSES.md](HARNESSES.md#3-the-pi-integration),
+  `integrations/pi/lib/core-paths.ts`). `Deckhand.app` keeps `MacOS/deckhand-cli` and
+  `Resources/pi`/`claude-code`, because older tabs run them by path.
 
 **What links what.** `src/core` (package `core`) imports no window code: no sokol, Clay, CEF or
 Obj-C shims. The holder imports only `holderwire`, `trust` and `jsonguard`; `src/coremain` may

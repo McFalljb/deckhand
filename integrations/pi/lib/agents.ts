@@ -6,6 +6,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, op
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { livePath } from "./core-paths.ts";
 import { redact } from "./guardrails.ts";
 import { deskSocket } from "./protocol.ts";
 
@@ -297,7 +298,7 @@ export function isValidAgentSlug(slug: string): boolean {
 export function defaultAgentBody(role: DeckhandAgentRole): string {
 	const cached = defaultBodyCache[role];
 	if (cached !== undefined) return cached;
-	const filePath = path.join(AGENT_DEFAULTS_DIR, `${role}.md`);
+	const filePath = livePath(path.join(AGENT_DEFAULTS_DIR, `${role}.md`));
 	const text = readFileSync(filePath, "utf8").replace(/\r\n/g, "\n").trim();
 	if (!text) throw new Error(`Bundled default agent body is empty: ${filePath}`);
 	defaultBodyCache[role] = text;
@@ -2002,6 +2003,8 @@ export function deckhandAgentSpecs(
 	notesDir?: string,
 	options?: DeckhandAgentSpecsOptions,
 ): DeckhandAgentSpec[] {
+	// At every registration, not once: a long-lived pi tab's own core version may be gone (core-paths.ts).
+	integrationDir = livePath(integrationDir);
 	const webTools = availableTools
 		? RESEARCHER_WEB_TOOLS.filter((name) => availableTools.has(name))
 		: [...RESEARCHER_WEB_TOOLS];
@@ -2062,6 +2065,7 @@ export function deckhandAgentSpecs(
  * overlapping names when `piKitLoaded` is true so coexistence produces zero collision warnings.
  */
 export function discoverDeckhandResources(integrationDir: string, piKitLoaded: boolean): { skillPaths: string[]; promptPaths: string[] } {
+	integrationDir = livePath(integrationDir);
 	const skillPaths: string[] = [];
 	const promptPaths: string[] = [];
 

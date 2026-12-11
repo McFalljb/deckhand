@@ -4320,7 +4320,11 @@ offered. If the check fails (offline, GitHub down) nothing shows; the attempt is
   reload and app tabs restart. A job run gets up to two minutes to finish, then stops ("stopped
   (update)"). Deckhand asks first only when something would stop (an app tab, a job, unsaved
   files). Kept Claude tabs keep the plugin they started with until you restart them; the plugin
-  bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). With **Keep
+  bar offers it ([Claude tabs](#claude-tabs-claude-code-settings-and-updates)). A kept pi tab
+  keeps its Deckhand extensions too. Once a later update removes the version it started with, the
+  subagents it starts get the current version's extensions and skills. If no version is
+  installed at all, its `subagent` calls to Deckhand's agents are refused with "restart this pi
+  tab: the Deckhand version it started with was removed". With **Keep
   sessions** off, the update stops every session, shell and job (sessions resume from their files
   afterwards). If the running Deckhand Core is newer than this Deckhand, Deckhand asks: update
   Deckhand, or **Use This App's Core**.

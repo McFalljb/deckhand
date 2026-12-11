@@ -8,11 +8,16 @@
  *   and model switches. A name that one of pi-subagents' own agent files already uses (the
  *   user's, or a trusted project's) is left to that file, since registering both breaks every
  *   `subagent` call, and reported once as a warning.
+ * - Gives children paths that exist: when an update removed the core version this tab started
+ *   on, its extensions and skills come from `core/current` (lib/core-paths.ts), checked again
+ *   right before every `subagent` call. When neither exists, a call that runs a Deckhand agent
+ *   is blocked with a message to restart the tab.
  * - Exposes Deckhand's bundled workflow skills (`delegate`, `adversarial-review`, `research`,
  *   `simplify`, `worktree-discipline`) and prompt templates (`/delegate`, `/review`, `/research`,
  *   `/simplify`) through pi's `resources_discover` hook (stepping back for pi-kit's overlapping
  *   names when pi-kit is also installed).
  */
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -24,6 +29,7 @@ import {
 	type RegisterSummary,
 } from "../../lib/agents.ts";
 import { commandPaths } from "../../lib/claims.ts";
+import { livePath } from "../../lib/core-paths.ts";
 import { isKitGuardrails } from "../../lib/guardrails.ts";
 import { ANSI } from "../../lib/text.ts";
 
@@ -92,6 +98,25 @@ function extractAvailableModels(ctx: any): (string | ModelRef)[] | undefined {
 	}
 }
 
+/** The agent names a `subagent` execution call runs (`agent`, and each task's and chain step's), at most 256. */
+function calledAgents(input: unknown): Set<string> {
+	const out = new Set<string>();
+	let budget = 256;
+	const walk = (v: unknown, depth: number) => {
+		if (depth > 6 || budget-- <= 0 || !v || typeof v !== "object") return;
+		if (Array.isArray(v)) {
+			for (const x of v) walk(x, depth + 1);
+			return;
+		}
+		for (const [k, x] of Object.entries(v)) {
+			if (k === "agent" && typeof x === "string") out.add(x.trim());
+			else walk(x, depth + 1);
+		}
+	};
+	walk(input, 0);
+	return out;
+}
+
 function availableModelsSignature(models: (string | ModelRef)[] | undefined): string {
 	if (!models || models.length === 0) return "";
 	return models
@@ -108,6 +133,7 @@ export default function deckhandAgents(pi: any) {
 	let lastParentModel: string | undefined;
 	let lastAvailSig: string | undefined;
 	let lastSig: string | undefined;
+	let lastLiveDir: string | undefined; // livePath(INTEGRATION_DIR) the specs were built from
 	let lastShadowed = ""; // the shadowed-profiles warning as last shown
 
 	/** Shows the warning about shadowed profiles once per distinct text, and again after they clear or the session ends. */
@@ -132,6 +158,7 @@ export default function deckhandAgents(pi: any) {
 		// Capture the profile signature BEFORE reading profiles so an edit that lands mid-read
 		// is never absorbed into lastSig and skipped on the next turn.
 		const sig = agentProfilesSignature(notesDir, cwd, projectTrusted);
+		const liveDir = livePath(INTEGRATION_DIR);
 		const opts: DeckhandAgentSpecsOptions | undefined =
 			cwd || projectTrusted || pModel || availableModels
 				? {
@@ -150,6 +177,7 @@ export default function deckhandAgents(pi: any) {
 		lastParentModel = pModel;
 		lastAvailSig = availSig;
 		lastSig = sig;
+		lastLiveDir = liveDir;
 	};
 
 	const refreshIfChanged = (ctx?: any) => {
@@ -166,7 +194,8 @@ export default function deckhandAgents(pi: any) {
 			projectTrusted === lastProjectTrusted &&
 			pModel === lastParentModel &&
 			availSig === lastAvailSig &&
-			sig === lastSig
+			sig === lastSig &&
+			livePath(INTEGRATION_DIR) === lastLiveDir
 		) {
 			warnShadowed(ctx);
 			return;
@@ -188,6 +217,23 @@ export default function deckhandAgents(pi: any) {
 		refreshIfChanged(ctx);
 	});
 
+	// pi-subagents copies a definition's paths when it is registered, and a turn can outlast an
+	// update that removes this tab's core version: re-register with live paths right before a launch.
+	pi.on("tool_call", (event: any, ctx?: any) => {
+		if (event?.toolName !== "subagent") return undefined;
+		refreshIfChanged(ctx);
+		const input = event.input;
+		if (!input || typeof input !== "object" || typeof input.action === "string") return undefined;
+		if (existsSync(livePath(INTEGRATION_DIR))) return undefined;
+		const ours = new Set(active?.registered ?? []);
+		const named = [...calledAgents(input)].filter((n) => ours.has(n));
+		if (named.length === 0) return undefined;
+		return {
+			block: true,
+			reason: `Deckhand: restart this pi tab: the Deckhand version it started with was removed (${INTEGRATION_DIR}), so ${named.join(", ")} cannot load Deckhand's extensions.`,
+		};
+	});
+
 	pi.on("session_shutdown", () => {
 		active?.disposeAll();
 		active = undefined;
@@ -197,6 +243,7 @@ export default function deckhandAgents(pi: any) {
 		lastParentModel = undefined;
 		lastAvailSig = undefined;
 		lastSig = undefined;
+		lastLiveDir = undefined;
 		lastShadowed = "";
 	});
 }

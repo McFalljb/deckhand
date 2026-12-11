@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { livePath } from "../../lib/core-paths.ts";
 import { addGptRules, isGpt } from "../../lib/model-rules.ts";
 
 const BUNDLED_RULES = fileURLToPath(new URL("../../rules/gpt.md", import.meta.url));
@@ -25,7 +26,7 @@ export default function modelRules(pi: any) {
 		const modelId = ctx?.model?.id;
 		if (!isGpt(modelId)) return;
 		const userPath = path.join(agentDir(), "rules/gpt.md");
-		const src = existsSync(userPath) ? userPath : BUNDLED_RULES;
+		const src = existsSync(userPath) ? userPath : livePath(BUNDLED_RULES);
 		if (!existsSync(src)) return;
 		addGptRules(event?.systemPromptOptions, modelId, readFileSync(src, "utf8"));
 	});

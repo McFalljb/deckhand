@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadAgentFrontmatterByName } from "./agents.ts";
+import { livePath } from "./core-paths.ts";
 import { isTodoRestatementText } from "./rows.ts";
 
 export const BRIDGE_MCP_SERVER = "deckhand-pi";
@@ -1652,7 +1653,7 @@ export async function createPiToolBridge(
 		mcpServerSpec: {
 			name: serverName,
 			command: process.execPath,
-			args: [STDIO_SHIM, cfgPath],
+			args: [livePath(STDIO_SHIM), cfgPath],
 			env: [],
 		},
 		denyListPath,

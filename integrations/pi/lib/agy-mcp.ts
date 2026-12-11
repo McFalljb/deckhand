@@ -18,8 +18,8 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { loadAgentFrontmatterByName } from "./agents.ts";
+import { integrationDir } from "./integration-dir.ts";
 import { isTodoRestatementText } from "./rows.ts";
 
 export const BRIDGE_MCP_SERVER = "deckhand-pi";
@@ -201,7 +201,6 @@ export function buildDeckhandFirstHookEntry() {
 	};
 }
 
-const STDIO_SHIM = path.join(path.dirname(fileURLToPath(import.meta.url)), "agy-mcp-stdio.mjs");
 
 export interface PiToolDef {
 	name: string;
@@ -1652,7 +1651,7 @@ export async function createPiToolBridge(
 		mcpServerSpec: {
 			name: serverName,
 			command: process.execPath,
-			args: [STDIO_SHIM, cfgPath],
+			args: [path.join(integrationDir(), "lib", "agy-mcp-stdio.mjs"), cfgPath], // through core/current (integration-dir.ts)
 			env: [],
 		},
 		denyListPath,

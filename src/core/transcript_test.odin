@@ -30,7 +30,8 @@ package core
 //   $HOME                   in any line: the fixture home
 //   each C1 C2 .. > JSON    the same command as each caller in turn
 //   set NAME ARGS           a named poke (TR_SETS), else `set PATH VALUE`: a State field by path
-//                           (layout.left_width, tab:101.status, session:5.title); enums by name.
+//                           (layout.left_width, tab:101.status, session:5.title, project:3.missing);
+//                           enums by name.
 //                           When it changed State, after_change runs (commands.odin), as after a
 //                           command that changed it
 //   show NAME ARGS          a read-only view (TR_SHOWS)
@@ -51,7 +52,8 @@ package core
 //                           script's start: <now>, <now-3m>, <now:s>; `(changed)` after it when it
 //                           moved but reads the same
 //   ! STUB ...              what left the core through a stub (the pi bridge, an OS notification)
-//   @ FILE path = value     a file under the fixture home changed (JSON files field by field)
+//   @ FILE path = value     a file under the fixture home changed (JSON files field by field;
+//                           a symlink: `@ FILE -> TARGET`, never followed)
 //   FAILED: ...             a mistake in the script (an unknown verb, caller, fixture, number...),
 //                           a check or a never, the replica refusing or writing a section back
 //                           differently, a layout audit's problem. The test fails whatever the golden
@@ -233,6 +235,7 @@ TR_FIXTURES := [?]Tr_Verb {
 		else if "n" not_in kv do tk_write(fmt.tprintf("%s/%s", tr.home, args[0]), args[1])
 		else if p := fmt.tprintf(args[0], 0); p == args[0] || strings.contains(p, "%!") do tr_fail(tr, "file PATH TEXT n=N: PATH with a %d (%02d..) for 0..N-1")
 		else do for i in 0 ..< tr_u64(kv["n"]) do tk_write(fmt.tprintf("%s/%s", tr.home, fmt.tprintf(args[0], i)), args[1])
+		tr_disk()
 	}},
 	// workspace: the workspace is saved in the home, after each line that changed it (persist.odin)
 	{"workspace", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
@@ -264,11 +267,13 @@ TR_FIXTURES := [?]Tr_Verb {
 	{"dir", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		if tr.home == "" || len(args) != 1 do tr_fail(tr, "dir PATH: under a fixture home")
 		else do os.make_directory_all(fmt.tprintf("%s/%s", tr.home, args[0]))
+		tr_disk()
 	}},
 	// rm PATH: a file or folder under the home gone (a folder with all in it)
 	{"rm", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		if tr.home == "" || len(args) != 1 || !tr_under_home(args[0]) do tr_fail(tr, "rm PATH: under a fixture home")
 		else do os.remove_all(fmt.tprintf("%s/%s", tr.home, args[0]))
+		tr_disk()
 	}},
 	// link PATH TARGET: a symlink under the home to TARGET
 	{"link", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
@@ -279,6 +284,7 @@ TR_FIXTURES := [?]Tr_Verb {
 		path := fmt.tprintf("%s/%s", tr.home, args[0])
 		if i := strings.last_index_byte(path, '/'); i > 0 do os.make_directory_all(path[:i])
 		if posix.symlink(fmt.ctprintf("%s", args[1]), fmt.ctprintf("%s", path)) != .OK do tr_fail(tr, fmt.tprintf("link %s: %v", args[0], posix.errno()))
+		tr_disk()
 	}},
 	// clear sessions | machines
 	{"clear", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
@@ -300,6 +306,9 @@ TR_FIXTURES := [?]Tr_Verb {
 		}
 	}},
 }
+
+// Files a fixture wrote: the skills' snapshot is read again, as after the watcher's event.
+tr_disk :: proc() {skills_snapshot_reset_for_test()}
 
 // An open session of the project's (in its folder, else cwd or /tmp/proj), listed in its history
 // too; tabs as tr_tab's.
@@ -432,6 +441,10 @@ TR_SETS := [?]Tr_Verb {
 		if len(args) != 1 || (args[0] != "fail" && args[0] != "ok") do tr_fail(tr, "set ledger fail|ok")
 		else do ledger_write_fail_hook = args[0] == "fail" ? proc() -> bool {return true} : nil
 	}},
+	// skills_sync: the skills exported to the harnesses again (skills_sync_harnesses, as at a start)
+	{"skills_sync", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
+		if _, err := skills_sync_harnesses(); err != "" do fmt.sbprintf(&tr.out, "  skills_sync: %s\n", err)
+	}},
 	// restore: the workspace as the home's workspace.json holds it now (workspace_restore)
 	{"restore", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		text, _ := os.read_entire_file(persist.path, context.temp_allocator)
@@ -475,6 +488,16 @@ TR_SHOWS := [?]Tr_Verb {
 		m, ok := subagent_role_meta(args[0] if len(args) > 0 else "")
 		if !ok do tr_fail(tr, "show claude_agent ROLE: a built-in role")
 		else do for l in strings.split_lines(strings.trim_suffix(subagent_render_claude_agent_md(m), "\n"), context.temp_allocator) do fmt.sbprintf(&tr.out, "  | %s\n", tr_masked(tr, l))
+	}},
+	// subagent_export HARNESS [CWD]: the subagents a harness's export gets (global, or the project's)
+	{"subagent_export", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
+		if len(args) == 0 {
+			tr_fail(tr, "show subagent_export HARNESS [CWD]")
+			return
+		}
+		fmt.sbprintf(&tr.out, "  %s:", args[0])
+		for e in subagent_collect_for_harness(args[0], args[1] if len(args) > 1 else "") do fmt.sbprintf(&tr.out, " %s", e.slug)
+		fmt.sbprintf(&tr.out, "\n")
 	}},
 	// fleet: the counts the title bar's pill shows
 	{"fleet", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
@@ -1034,7 +1057,10 @@ tr_replica_section :: proc(r: ^State, name: string) -> (string, bool) {
 	return "", false
 }
 
-// The files under the home that changed since the last line: JSON ones field by field.
+// The files under the home that changed since the last line: JSON ones field by field, a symlink
+// as where it points (never followed).
+TR_LINK :: "\x00link:"
+
 @(private = "file")
 tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 	now := make(map[string]string, context.temp_allocator)
@@ -1042,7 +1068,12 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 		list, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
 		for f in list {
 			r := rel == "" ? f.name : fmt.tprintf("%s/%s", rel, f.name)
-			if f.type == .Directory do walk(f.fullpath, r, into)
+			st: posix.stat_t
+			if posix.lstat(fmt.ctprintf("%s", f.fullpath), &st) == .OK && posix.S_ISLNK(st.st_mode) {
+				buf: [1024]u8
+				n := posix.readlink(fmt.ctprintf("%s", f.fullpath), raw_data(buf[:]), len(buf))
+				into[r] = fmt.tprintf("%s%s", TR_LINK, string(buf[:max(n, 0)]))
+			} else if f.type == .Directory do walk(f.fullpath, r, into)
 			else {
 				data, _ := os.read_entire_file(f.fullpath, context.temp_allocator)
 				into[r] = string(data)
@@ -1055,6 +1086,10 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 		if had && was == text do continue
 		for s in tr.nevers do if strings.contains(text, s) do tr_fail(tr, fmt.tprintf("never %q: in %s", s, name))
 		if len(tr.files_shown) > 0 && !tr_picked(tr.files_shown[:], name) do continue
+		if strings.has_prefix(text, TR_LINK) {
+			append(lines, fmt.tprintf("@ %s -> %s", name, text[len(TR_LINK):]))
+			continue
+		}
 		if strings.has_suffix(name, ".json") {
 			a, b := make(map[string]string, context.temp_allocator), make(map[string]string, context.temp_allocator)
 			if v, err := json.parse_string(was, .JSON, true, context.temp_allocator); had && err == nil do tr_flatten("", v, &a)
@@ -1201,7 +1236,8 @@ tr_find :: proc(name: string, tables: ..[]Tr_Verb) -> ^Tr_Verb {
 	return nil
 }
 
-// A State field by path: layout.left_width, tab:ID.field, session:ID.field; changed: it holds
+// A State field by path: layout.left_width, tab:ID.field, session:ID.field, project:ID.field;
+// changed: it holds
 // another value now.
 @(private = "file")
 tr_set_path :: proc(path, value: string) -> (err: string, changed: bool) {
@@ -1213,6 +1249,10 @@ tr_set_path :: proc(path, value: string) -> (err: string, changed: bool) {
 		_, tab, _ := find_tab(tr_u64(head[4:]))
 		if tab == nil do return "no such tab", false
 		p, ti, rest = tab, type_info_of(Tab), tail
+	} else if strings.has_prefix(head, "project:") {
+		pr := find_project(tr_u64(head[8:]))
+		if pr == nil do return "no such project", false
+		p, ti, rest = pr, type_info_of(Project), tail
 	} else if strings.has_prefix(head, "session:") {
 		s := find_session(tr_u64(head[8:]))
 		if s == nil do return "no such session", false
@@ -1936,3 +1976,12 @@ cmd_panes :: proc(t: ^testing.T) {cmdlog(t, "panes")}
 
 @(test)
 cmd_panes_room :: proc(t: ^testing.T) {cmdlog(t, "panes_room")}
+
+@(test)
+cmd_settings_archive :: proc(t: ^testing.T) {cmdlog(t, "settings_archive")}
+
+@(test)
+cmd_settings_archive_profiles :: proc(t: ^testing.T) {cmdlog(t, "settings_archive_profiles")}
+
+@(test)
+cmd_projects_forget :: proc(t: ^testing.T) {cmdlog(t, "projects_forget")}

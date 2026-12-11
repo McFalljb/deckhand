@@ -199,7 +199,7 @@ no processes, sockets or sleeps.
   commands as the wire's JSON (`> {...}`) through `parse_command` and `run_command`. Under each
   line the harness writes each reply, the state stream's fields that changed (`~ path = value`),
   what went out through a stub (`! bridge ...`) and the files written under the fixture home
-  (`@ ...`). After every line a replica applies the stream's delta and must write the changed
+  (`@ ...`; a symlink as where it points, `@ FILE -> TARGET`, never followed). After every line a replica applies the stream's delta and must write the changed
   sections back unchanged; at the end of the script it must write every section back unchanged.
   `never TEXT` (a secret: never written, never in a reply, a file or what the command log keeps)
   and `check NAME` (a relation, such as two counts that must agree) fail the test themselves.

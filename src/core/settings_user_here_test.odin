@@ -11,6 +11,14 @@ settings_user_here_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	suh_reset()
 	defer suh_reset()
+	// refused for every caller but this Mac's user (the cells: tests/authority/matrix.golden), and a
+	// refusal with real values changes nothing and parks nothing
+	for cmd in ([]Command{Set_Machines_Reachable{on = true}, Set_Remote_Machines{on = true}, Set_Pi_Extension{name = "guardrails", on = false}, Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude}, Set_Chats_Readonly{on = true}}) {
+		for c in ([]Caller{{kind = .UI, hub = true}, {kind = .Control, hub = true}, {kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}}) do run_command(cmd, c)
+	}
+	testing.expect(t, !state.settings.machines_reachable && !state.settings.remote_machines, "nothing changed")
+	testing.expect(t, !state.settings.claude_skip_permissions, "nothing changed")
+	testing.expect_value(t, len(state.pending_confirmations), 0)
 	// the user at this Mac: the plain ones apply, the two that ask first ask here
 	testing.expect(t, run_command(Set_Remote_Machines{on = true}, {kind = .UI}).ok && state.settings.remote_machines)
 	testing.expect_value(t, run_command(Set_Chats_Readonly{on = true}, {kind = .UI}).error, CHATS_READONLY_REMOVED) // removed: always refused

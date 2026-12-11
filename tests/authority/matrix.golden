@@ -15,464 +15,526 @@
 # app      App tab 101
 # host     Tab_Host tab 101
 # modall   Mod every cap
+# lhub     UI, its window's link a hub's
 # mod      Mod (mod_id sample) holding only this cap
-# command                                    who           ui hub web ctl ctlhub script int none panel panel2 claude claude2 atlas app host modall mod
-new_claude_session                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-add_claude_account                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rename_claude_account                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-remove_claude_account                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_claude_account_default                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-add_antigravity_account                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rename_antigravity_account                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-remove_antigravity_account                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_antigravity_account_default              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_rename                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-add_project                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-select_project                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-rename_project                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-open_session                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-new_chat                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-focus_session                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-show_no_session                              user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-next_needing_you                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-close_session                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-new_shell_tab                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-close_tab                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-focus_tab                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-split_pane                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-close_pane                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-focus_pane                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-move_tab                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-set_split                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-equalize_panes                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-zoom_pane                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-copy_selection                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-terminal_link                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-send_text                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      send_text
-set_focus                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-focus_take                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-focus_release                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_last_harness                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_layout                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_panel                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-cancel_confirmation                          anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-rescan                                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-refresh_shell_env                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-quit                                         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-get_state                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-list_commands                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-set_home                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-start_home                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-set_pinned                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_hidden                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_sort                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_sidebar_folded                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_sidebar_view                             user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_row_expanded                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_filter                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-reveal                                       user_control  Y  Y   Y   Y   Y      .      Y   .    .     .      .      .       .     .   .    .      .
-copy_path                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-session_info                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-set_home_dir                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_folder                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-setup_sheet                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_chats_readonly                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_claude_default_flags                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_harness_flags                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_pi_extension                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_agent_name                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_agent_model                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-agent_model_picker                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_notify                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_tidy_projects                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_keep_sessions                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_separate_core                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_remote_machines                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_machines_reachable                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_web_access                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_web_listen                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-web_pair                                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-web_devices                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-web_watch                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-web_revoke                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_add                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_remove                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_rename                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_connect                              user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_login                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_open_page                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_install                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-machine_linger                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-pi_handoff                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-pi_handoff_part                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-holder_replace                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-holder_restart                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-holder_recover                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-core_handover                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_typed                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_status_dismiss                        internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-app_socket                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-harness_install                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-fs_changed                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-copy_control_token                           user          Y  Y   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_confirm_policy                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_close_confirm                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_theme                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_reduce_motion                            anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_dim_panes                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_terminal_text_size                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_appearance                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_text_size                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-system_appearance                            internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-pi.session                                   report        Y  Y   Y   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      .
-pi.status                                    report        Y  Y   Y   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      .
-pi_prompt                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      send_text
-pi_reload                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-pi_restart                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-pi_wait_idle                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-pi_rename                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-panel.set                                    bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .
-panel.remove                                 bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .
-set_panel_collapsed                          anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-tab_exited                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-program_status                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_unread                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-mark_all_read                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-refresh_usage                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-usage_done                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-usage_pi_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude.usage                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-set_claude_usage                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rescan_done                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-refresh_shell_env_done                       internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-bridge_done                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-restore_session                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-restore_sidebar                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-open_file                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-editor_state                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-save_file                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-goto                                         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-reload_file                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-keep_buffer                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-diff_file                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-set_wrap                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-list_dir                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-create_file                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-create_dir                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-rename_path                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-delete_path                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-reveal_in_finder                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-keep_tab                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-fs_copy                                      anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-fs_copy_done                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-restore_path                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-find_files                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-set_left_tab                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-files_expand                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-files_collapse_all                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-files_reveal                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_files_filter                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-set_files_hide_ignored                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-list_worktrees                               query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-files_set_root                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-worktree_cleanup                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-worktree_session                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-worktree_cleanup_done                        internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-worktrees_done                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-git_head_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-git_status_done                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-file_list_done                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-notifications_list                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-notifications_mark_read                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-notifications_clear                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-notify_post                                  own_session   .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    Y      display
-set_notifications                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_skip                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_later                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_download                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_install                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_update_check                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_env                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_tick                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_checked                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-update_prepared                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-job_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-job_runs                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-job_run_now                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-job_stop                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-jobs_pause                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-jobs_resume                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-job_create                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-job_save                                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-job_sheet                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-job_mark_read                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-job_set_enabled                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-job_delete                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-job_open                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-set_pi_path                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_job_limits                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-jobs_sync                                    internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-jobs_tick                                    internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-job_run_done                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-jobs_env                                     internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_open                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      focus
-changes_list                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-changes_stage                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_unstage                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_stage_hunk                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_discard                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_commit                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_scan_done                            internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_diff_done                            internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-changes_op_done                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-markdown_open                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      focus
-show_file                                    own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      focus
-markdown_view                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-markdown_scroll                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-markdown_link                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      network
-new_app_tab                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      run_process
-app_restart                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      run_process
-app_close                                    own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      run_process
-app_declared                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-app_input                                    own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      send_text
-app_events                                   own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-app_call                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      run_process
-app_call_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .
-app_screenshot                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-app_inspect                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-app_update                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .
-pi_reload_all                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-pi_restart_updated                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-pi_reload_later                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-reload_watch                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-reload_kick                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-comment_add                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-comment_edit                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-comment_delete                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-comment_resolve                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-comments_clear                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      file_write
-comments_send_now                            anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      send_text
-comments_ask_cancel                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-pi.attached                                  bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .
-browser_open                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_navigate                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_back                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_forward                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_reload                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_stop                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_update                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .
-browser_popup_open                           internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .
-browser_zoom                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_find                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_find_close                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_dialog                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_permission                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_popup                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_edit                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_devtools                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_external                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_download                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_tabs                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_read                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_screenshot                           own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_wait                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_console                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_network                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_comments                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_agent_stop                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_click                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_type                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_press                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_scroll                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_select                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_hover                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_upload                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      network
-browser_upload_answer                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-browser_agent_take_over                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-request_cancel                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-new_claude_tab                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-claude_resume                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-claude.session                               claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude.turn                                  claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude.comments                              claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude.attached                              claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude_prompt                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      send_text
-claude_wait_idle                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      read_state
-claude_wait_tick                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_held                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_deliver                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_restore_history                       internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude.readonly_ack                          claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude_restart                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-claude.todos                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude.task                                  claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude.subagent                              claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude.background                            claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude.model                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .
-claude_restart_changed                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-claude_reload_later                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_reload_watch                          internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_reload_kick                           internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-claude_restart_anyway                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-install_agy                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-agy_install_step                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-agy_install_done                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-describe                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-memory_search                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    Y      read_state
-memory_search{all_accounts=true}             query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-memory_search{all_projects=true}             query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-memory_search{account=other}                 query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    Y      read_state
-memory_search{project_id=2}                  query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    Y      read_state
-memory_open                                  query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      read_state
-memory_sessions                              query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      .
-memory_sessions{all_accounts=true}           query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-memory_sessions{all_projects=true}           query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-memory_sessions{account=other}               query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      .
-memory_sessions{project_id=2}                query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      .
-memory_read_session                          query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-memory_query                                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      .
-memory_query{all_accounts=true}              query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-memory_query{all_projects=true}              query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-memory_query{account=other}                  query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      .
-memory_query{project_id=2}                   query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      .
-memory_describe                              query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      .
-memory_describe{all_accounts=true}           query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-memory_describe{account=other}               query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      .
-memory_describe{project_id=2}                query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      .
-memory_rebuild                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      run_process
-set_memory_fts_retention                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-memory_write                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-remember                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-memory_loaded                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-memory_list                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-memory_curate                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-skill_list                                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skill_write                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skill_lint                                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skill_graduate                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-skill_record_use                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-memory_recall                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-set_prompt_recall                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_memory_cross_project                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-mod.command                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      display
-mod.command{cmd_type=mod.other.ping}         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-mod.action                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-ledger_list                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-ledger_check                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-ledger_record                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-ledger_undo                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_safety_dial                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_atlas_learns                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_mods_enabled                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_learning_paused                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_mods_paused                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-papercut_report                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-papercut_list                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-review_digest                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-review_run                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_review_enabled                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_review_budget                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_review_model                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_investigator_model                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_atlas_auto_investigate                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_overview                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-curator_report                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rule_list                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rule_propose                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-rule_approve                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rule_prune                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rule_drift_lint                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-instructions_get                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-instructions_set                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-instructions_adopt                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-adoption_list                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-adoption_restore                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-skills_inventory                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skill_set_scope                              own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skill_trust_assets                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skill_adopt                                  own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skills_adopt_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skills_trust_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-skill_remove                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-session_clusters                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-rejection_list                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-rejection_restore                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-proposal_list                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-proposal_approve                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-proposal_dismiss                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-policy_list                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-policy_active                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-policy_set                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-policy_trigger_record                        own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-policy_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-policy_suggest                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-synthesis_run                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-mod_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-mod_check                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-mod_reload                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-mod_propose                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      .
-mod_approve                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-mod_disable                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-mod_revert                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-mod_register_action                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-mod_report_error                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-mod_ui_prompt                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-mod_ui_prompt_reply                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-restart_without_mods                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-harness_overlay_list                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-harness_overlay_set                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      harness_overlay
-harness_overlay_approve                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-harness_overlay_remove                       own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      harness_overlay
-mod_panel_set                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-mod_panel_remove                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-mod_panel_action                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-bar.set                                      own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-bar.remove                                   own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-mod_style_set                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-mod_style_clear                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      display
-set_mod_allow_hide_rows                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-restart_session                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-agents_md_propose                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-skill_verify                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-pi_tab_open                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      .
-pi_tab_status                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      .
-pi_tab_send                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      .
-pi_tab_close                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      .
-action_items.set                             bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .
-action_item_answer                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_problems                               query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      .
-atlas_problems{all_accounts=true}            query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-atlas_problems{account=other}                query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      .
-atlas_problems{project_id=2}                 query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      .
-panel.action                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_problem_occurrences                    query         Y  .   .   Y   .      Y      Y   .    Y     .      Y      .       Y     .   .    .      .
-atlas_problem_occurrences{all_accounts=true} query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .
-atlas_problem_occurrences{account=other}     query         Y  .   .   Y   .      Y      Y   .    .     .      .      .       Y     .   .    .      .
-atlas_problem_occurrences{project_id=2}      query         Y  .   .   Y   .      Y      Y   .    .     Y      .      Y       Y     .   .    .      .
-atlas_investigate                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagent_profiles_get                        query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-subagent_profile_set                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagent_profile_create                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagent_profile_clone                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagent_profile_delete                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagent_adopt                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagents_adopt_all                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-set_atlas_model                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_cases_list                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_case_get                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      .
-atlas_case_mute                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_case_unmute                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_case_resolve                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_fix_session_preview                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_fix_session_open                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_case_issue_draft                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-atlas_health_retry                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-skill_purge                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-adoption_purge                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagent_profile_archive                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-subagent_profile_purge                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-projects_forget_missing                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .
-mod_exec                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      exec
-mod_exec_status                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      exec
-mod_exec_cancel                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      exec
+# command                                    who           ui hub web ctl ctlhub script int none panel panel2 claude claude2 atlas app host modall lhub mod
+new_claude_session                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+add_claude_account                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+rename_claude_account                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+remove_claude_account                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_claude_account_default                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+add_antigravity_account                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+rename_antigravity_account                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+remove_antigravity_account                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_antigravity_account_default              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+claude_rename                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+add_project                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+select_project                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+rename_project                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+open_session                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+new_chat                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+focus_session                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+show_no_session                              user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+next_needing_you                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+close_session                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+new_shell_tab                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+close_tab                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+focus_tab                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+split_pane                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+close_pane                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+focus_pane                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+move_tab                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+set_split                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+equalize_panes                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+zoom_pane                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+copy_selection                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+terminal_link                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+send_text                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    send_text
+set_focus                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+focus_take                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+focus_release                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_last_harness                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_layout                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_panel                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+cancel_confirmation                          anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+rescan                                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+refresh_shell_env                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+quit                                         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+get_state                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+list_commands                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+set_home                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+start_home                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_pinned                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_hidden                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_sort                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_sidebar_folded                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_sidebar_view                             user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_row_expanded                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_filter                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+reveal                                       user_control  Y  Y   Y   Y   Y      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+copy_path                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+session_info                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+set_home_dir                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_folder                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+setup_sheet                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_chats_readonly                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_claude_default_flags                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_harness_flags                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_pi_extension                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_agent_name                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_agent_model                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+agent_model_picker                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_notify                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_tidy_projects                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_keep_sessions                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_separate_core                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_remote_machines                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_machines_reachable                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_web_access                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_web_listen                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+web_pair                                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+web_devices                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+web_watch                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+web_revoke                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_add                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_remove                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_rename                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_connect                              user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_login                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_open_page                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_install                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+machine_linger                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+pi_handoff                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+pi_handoff_part                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+holder_replace                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+holder_restart                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+holder_recover                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+core_handover                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+claude_typed                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+claude_status_dismiss                        internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+app_socket                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+harness_install                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+fs_changed                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+copy_control_token                           user          Y  Y   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_confirm_policy                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_close_confirm                            user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_theme                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_reduce_motion                            anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_dim_panes                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_terminal_text_size                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_appearance                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_text_size                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+system_appearance                            internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+pi.session                                   report        Y  Y   Y   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      Y    .
+pi.status                                    report        Y  Y   Y   .   .      Y      Y   .    Y     .      .      .       .     .   .    .      Y    .
+pi_prompt                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    send_text
+pi_reload                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+pi_restart                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+pi_wait_idle                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+pi_rename                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+panel.set                                    bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .    .
+panel.remove                                 bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .    .
+set_panel_collapsed                          anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+tab_exited                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+program_status                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_unread                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+mark_all_read                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+refresh_usage                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+usage_done                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+usage_pi_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+claude.usage                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+set_claude_usage                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+rescan_done                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+refresh_shell_env_done                       internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+bridge_done                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+restore_session                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+restore_sidebar                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+open_file                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+editor_state                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+save_file                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+goto                                         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+reload_file                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+keep_buffer                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+diff_file                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+set_wrap                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+list_dir                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+create_file                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+create_dir                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+rename_path                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+delete_path                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+reveal_in_finder                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+keep_tab                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+fs_copy                                      anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+fs_copy_done                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+restore_path                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+find_files                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+set_left_tab                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+files_expand                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+files_collapse_all                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+files_reveal                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_files_filter                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+set_files_hide_ignored                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+list_worktrees                               query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+files_set_root                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+worktree_cleanup                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+worktree_session                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+worktree_cleanup_done                        internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+worktrees_done                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+git_head_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+git_status_done                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+file_list_done                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+notifications_list                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+notifications_mark_read                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+notifications_clear                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+notify_post                                  own_session   .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    Y      .    display
+set_notifications                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+update_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+update_skip                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+update_later                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+update_download                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+update_install                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_update_check                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+update_env                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+update_tick                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+update_checked                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+update_prepared                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+job_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+job_runs                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+job_run_now                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+job_stop                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+jobs_pause                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+jobs_resume                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+job_create                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+job_save                                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+job_sheet                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+job_mark_read                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+job_set_enabled                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+job_delete                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+job_open                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+set_pi_path                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_job_limits                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+jobs_sync                                    internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+jobs_tick                                    internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+job_run_done                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+jobs_env                                     internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+changes_open                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    focus
+changes_list                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+changes_stage                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+changes_unstage                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+changes_stage_hunk                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+changes_discard                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+changes_commit                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+changes_scan_done                            internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+changes_diff_done                            internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+changes_op_done                              internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+markdown_open                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    focus
+show_file                                    own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    focus
+markdown_view                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+markdown_scroll                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+markdown_link                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    network
+new_app_tab                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    run_process
+app_restart                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    run_process
+app_close                                    own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    run_process
+app_declared                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+app_input                                    own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    send_text
+app_events                                   own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+app_call                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    run_process
+app_call_done                                internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .    .
+app_screenshot                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+app_inspect                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+app_update                                   internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .    .
+pi_reload_all                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+pi_restart_updated                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+pi_reload_later                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+reload_watch                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+reload_kick                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+comment_add                                  internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+comment_edit                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+comment_delete                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+comment_resolve                              anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+comments_clear                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    file_write
+comments_send_now                            anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    send_text
+comments_ask_cancel                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+pi.attached                                  bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .    .
+browser_open                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_navigate                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_back                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_forward                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_reload                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_stop                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_update                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .    .
+browser_popup_open                           internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   Y    .      .    .
+browser_zoom                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_find                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_find_close                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_dialog                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_permission                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_popup                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_edit                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_devtools                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_external                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_download                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_tabs                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_read                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_screenshot                           own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_wait                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_console                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_network                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_comments                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_agent_stop                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_click                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_type                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_press                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_scroll                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_select                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_hover                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_upload                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    network
+browser_upload_answer                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+browser_agent_take_over                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+request_cancel                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+new_claude_tab                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+claude_resume                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+claude.session                               claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude.turn                                  claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude.comments                              claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude.attached                              claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude_prompt                                anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    send_text
+claude_wait_idle                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+claude_wait_tick                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+claude_held                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+claude_deliver                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+claude_restore_history                       internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+claude.readonly_ack                          claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude_restart                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+claude.todos                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude.task                                  claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude.subagent                              claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude.background                            claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude.model                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
+claude_restart_changed                       anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+claude_reload_later                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+claude_reload_watch                          internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+claude_reload_kick                           internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+claude_restart_anyway                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+install_agy                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+agy_install_step                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+agy_install_done                             internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+describe                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+memory_search{project_id=1}                  query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    Y      Y    read_state
+memory_search{all_accounts=true}             query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+memory_search{all_projects=true}             query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+memory_search{account=other}                 query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    Y      Y    read_state
+memory_search{project_id=2}                  query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    Y      Y    read_state
+memory_open                                  query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+memory_sessions{project_id=1}                query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      Y    .
+memory_sessions{all_accounts=true}           query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+memory_sessions{all_projects=true}           query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+memory_sessions{account=other}               query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
+memory_sessions{project_id=2}                query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
+memory_read_session                          query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+memory_query{project_id=1}                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      Y    .
+memory_query{all_accounts=true}              query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+memory_query{all_projects=true}              query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+memory_query{account=other}                  query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
+memory_query{project_id=2}                   query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
+memory_describe{project_id=1}                query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      Y    .
+memory_describe{all_accounts=true}           query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+memory_describe{account=other}               query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
+memory_describe{project_id=2}                query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
+memory_rebuild                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
+set_memory_fts_retention                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+memory_write                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+remember                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+memory_loaded                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+memory_list                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+memory_curate                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_list                                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skill_write                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skill_lint                                   query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skill_graduate                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_record_use                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+memory_recall                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+set_prompt_recall                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_memory_cross_project                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+mod.command                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
+mod.command{cmd_type=mod.other.ping}         anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod.command{cmd_type=mod.sample}             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod.action                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+ledger_list                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+ledger_check                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+ledger_record                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+ledger_undo                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_safety_dial                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_atlas_learns                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_mods_enabled                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_learning_paused                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_mods_paused                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+papercut_report                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+papercut_list                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+review_digest                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+review_run                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+set_review_enabled                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_review_budget                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_review_model                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_investigator_model                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_atlas_auto_investigate                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_overview                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+curator_report                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+rule_list                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+rule_propose                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+rule_approve                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+rule_prune                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+rule_drift_lint                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+instructions_get                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+instructions_set                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+instructions_adopt                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+adoption_list                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+adoption_restore                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skills_inventory                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skill_set_scope                              own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skill_trust_assets                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skill_adopt                                  own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skills_adopt_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skills_trust_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+skill_remove                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+session_clusters                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+rejection_list                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+rejection_restore                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+proposal_list                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+proposal_approve                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+proposal_dismiss                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+policy_list                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+policy_active                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+policy_set                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+policy_trigger_record                        own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+policy_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+policy_suggest                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+synthesis_run                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+mod_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+mod_check                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+mod_reload                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+mod_propose                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod_approve                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+mod_disable                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod_revert                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod_register_action                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_report_error                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_ui_prompt                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_ui_prompt_reply                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+restart_without_mods                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+harness_overlay_list                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+harness_overlay_set                          own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    harness_overlay
+harness_overlay_approve                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+harness_overlay_remove                       own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    harness_overlay
+mod_panel_set                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_panel_remove                             own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_panel_action                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+bar.set                                      own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+bar.remove                                   own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_style_set                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+mod_style_clear                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
+set_mod_allow_hide_rows                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+restart_session                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+agents_md_propose                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_verify                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+pi_tab_open                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
+pi_tab_status                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
+pi_tab_send                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
+pi_tab_close                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
+action_items.set                             bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .    .
+action_item_answer                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_problems{project_id=1}                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      Y    .
+atlas_problems{all_accounts=true}            query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+atlas_problems{account=other}                query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
+atlas_problems{project_id=2}                 query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
+panel.action                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_problem_occurrences{project_id=1}      query         Y  .   .   Y   .      Y      Y   .    Y     .      Y      .       Y     .   .    .      .    .
+atlas_problem_occurrences{all_accounts=true} query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+atlas_problem_occurrences{account=other}     query         Y  .   .   Y   .      Y      Y   .    .     .      .      .       Y     .   .    .      .    .
+atlas_problem_occurrences{project_id=2}      query         Y  .   .   Y   .      Y      Y   .    .     Y      .      Y       Y     .   .    .      .    .
+atlas_investigate                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profiles_get                        query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+subagent_profile_set                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_create                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_clone                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_delete                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_adopt                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagents_adopt_all                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_atlas_model                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_cases_list                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+atlas_case_get                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
+atlas_case_mute                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_case_unmute                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_case_resolve                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_fix_session_preview                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+atlas_fix_session_open                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+atlas_case_issue_draft                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+atlas_health_retry                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+skill_purge                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+adoption_purge                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_archive                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+subagent_profile_purge                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+projects_forget_missing                      user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+mod_exec                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
+mod_exec_status                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
+mod_exec_cancel                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
+
+# scope: memory_cross_project false
+# command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
+memory_search{project_id=0}                  query         Y     Y      .      .      Y     Y      Y   Y      Y       Y      Y
+memory_search{project_id=1}                  query         Y     .      .      .      Y     Y      Y   Y      Y       Y      Y
+memory_search{project_id=2}                  query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
+memory_search{all_projects=true}             query         .     .      .      .      Y     Y      Y   .      Y       .      .
+memory_search{account=other}                 query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+memory_sessions{project_id=0}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_sessions{project_id=1}                query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
+memory_sessions{project_id=2}                query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
+memory_sessions{all_projects=true}           query         .     .      .      .      Y     Y      Y   .      Y       .      .
+memory_sessions{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+memory_query{project_id=0}                   query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_query{project_id=1}                   query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
+memory_query{project_id=2}                   query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
+memory_query{all_projects=true}              query         .     .      .      .      Y     Y      Y   .      Y       .      .
+memory_query{account=other}                  query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+memory_describe{project_id=0}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_describe{project_id=1}                query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
+memory_describe{project_id=2}                query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
+memory_describe{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+atlas_problems{project_id=0}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problems{project_id=1}                 query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problems{project_id=2}                 query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
+atlas_problems{account=other}                query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+atlas_problem_occurrences{project_id=0}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problem_occurrences{project_id=1}      query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problem_occurrences{project_id=2}      query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
+atlas_problem_occurrences{account=other}     query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+
+# scope: memory_cross_project true
+# command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
+memory_search{project_id=0}                  query         Y     Y      .      .      Y     Y      Y   Y      Y       Y      Y
+memory_search{project_id=1}                  query         Y     Y      .      .      Y     Y      Y   Y      Y       Y      Y
+memory_search{project_id=2}                  query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_search{all_projects=true}             query         Y     Y      .      .      Y     Y      Y   Y      Y       .      .
+memory_search{account=other}                 query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+memory_sessions{project_id=0}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_sessions{project_id=1}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_sessions{project_id=2}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_sessions{all_projects=true}           query         Y     Y      .      .      Y     Y      Y   Y      Y       .      .
+memory_sessions{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+memory_query{project_id=0}                   query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_query{project_id=1}                   query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_query{project_id=2}                   query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_query{all_projects=true}              query         Y     Y      .      .      Y     Y      Y   Y      Y       .      .
+memory_query{account=other}                  query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+memory_describe{project_id=0}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_describe{project_id=1}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_describe{project_id=2}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+memory_describe{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+atlas_problems{project_id=0}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problems{project_id=1}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problems{project_id=2}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problems{account=other}                query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+atlas_problem_occurrences{project_id=0}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problem_occurrences{project_id=1}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problem_occurrences{project_id=2}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+atlas_problem_occurrences{account=other}     query         .     .      .      .      Y     Y      Y   .      Y       .      Y

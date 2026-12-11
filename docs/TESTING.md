@@ -282,10 +282,16 @@ no processes, sockets or sleeps.
 `src/core/authority_matrix_test.odin`): every command by every kind of caller (the user here, a
 hub's, a browser's, control, a script, Deckhand, nobody, a pi tab's bridge for its own tab and
 another's, a Claude tab's, Atlas's, an app's, a page's, a mod with every capability and with each
-one alone), and the fields the gate reads (a memory query's scope, another mod's namespace).
+one alone, a plain caller whose window's link is a hub's), and the fields the gate reads (another
+mod's namespace, a memory or atlas query's scope, which a section of its own runs by the callers the
+scope reads, with cross-project memory off and on).
 Each cell goes through `run_command` with `authority_probing` on (test builds only): its gate
 (`job_caller_refusal`, `caller_may`) answers and nothing after it runs. A refused cell must leave
-State as it was; any answer but the gate's fails the test. A test of who may send a command
+State as it was; any answer but the gate's fails the test. What no golden update may loosen is
+checked in the test itself, while one is written too: nobody's caller and an app's program send
+nothing, another machine never sends this Mac's user's commands, no agent, script, tab, page or mod
+sends the user's or Deckhand's own, the tab host sends `TAB_HOST_COMMANDS` and nothing else, and
+every `machine_*` command is this Mac's user's. A test of who may send a command
 reads its cell here instead of asserting it; refusals made inside a command (its own tab, its
 session, a job run's) stay in that command's tests. `DECKHAND_GOLDEN_UPDATE=1` writes the golden.
 

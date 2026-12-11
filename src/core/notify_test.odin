@@ -619,11 +619,17 @@ bell_sounds :: proc(t: ^testing.T) {
 	testing.expect_value(t, n_sounds(), 5)
 }
 
-// This Mac's user sets the sounds (nobody else may: set_notifications in tests/authority/matrix.golden).
+// This Mac's user sets the sounds; nobody else's attempt changes them.
 @(test)
 bell_sound_settings_user_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	n_reset(t)
+	// refused for the others (the cells: set_notifications), with real values: nothing changed
+	for c in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}, {kind = .UI, hub = true}, {kind = .Control, hub = true}}) {
+		run_command(Set_Bell{sound = #partial [Bell_Group]Maybe(Bell_Sound){.Finished = .Hero}, macos = #partial [Bell_Group]Maybe(Os_When){.Finished = .Always}}, c)
+	}
+	testing.expect_value(t, state.settings.bell_sound, [Bell_Group]Bell_Sound{})
+	testing.expect_value(t, state.settings.bell_os, [Bell_Group]Os_When{})
 	testing.expect(t, run_command(Set_Bell{sound = #partial [Bell_Group]Maybe(Bell_Sound){.Finished = .Hero}}, N_UI).ok, "the user's")
 	testing.expect_value(t, bell_sound_of(state.settings, .Finished), Bell_Sound.Hero)
 }

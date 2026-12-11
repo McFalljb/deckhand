@@ -1215,11 +1215,11 @@ action_item_layout :: proc(w, h: f32) {
 					clay.TextDynamic(wrap_long_tokens(foot_msg, foot_msg_w, FONT_UI_SMALL), fcfg)
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}, border = ai_focus_ring(u.focus == .Cancel), cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))}) {
-					button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Action_Item_UI{what = .Cancel}), "Esc")
+					ui_button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Cancel)), "Cancel", .Secondary, hovered = ui_hover == Hit(Hit_Action_Item_UI{what = .Cancel}), keys = "Esc")
 				}
 				if can_submit {
 					if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}, border = ai_focus_ring(u.focus == .Submit), cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))}) {
-						button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Submit)), submit_label, true, ui_hover == Hit(Hit_Action_Item_UI{what = .Submit}), "⌘↩")
+						ui_button(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Submit)), submit_label, .Primary, hovered = ui_hover == Hit(Hit_Action_Item_UI{what = .Submit}), keys = "⌘↩")
 					}
 				} else {
 					if clay.UI(clay.ID("actbtn", u32(Action_Item_Hit_Kind.Submit)))({
@@ -1503,21 +1503,8 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			#partial switch e.key_code {
 			case .Q:                return false
 			case .ENTER, .KP_ENTER: action_item_submit()
-			case .A:                if u.focus == .Field do tf_select_all(f)
-			case .C:                if u.focus == .Field do if s := tf_selected_text(f); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
-			case .X:
-				if u.focus == .Field {
-					if s := tf_selected_text(f); s != "" {
-						if win_os.set_clipboard != nil do win_os.set_clipboard(s)
-						tf_backspace(f)
-					}
-				}
-			case .LEFT:             if u.focus == .Field do tf_home(f, shift)
-			case .RIGHT:            if u.focus == .Field do tf_end(f, shift)
-			case .BACKSPACE:        if u.focus == .Field do tf_delete_to_start(f)
-			}
-			#partial switch e.key_code {
-			case .X, .LEFT, .RIGHT, .BACKSPACE: if u.focus == .Field do ai_want_field_scroll() // the caret moved
+			case .A, .C:            if u.focus == .Field do _ = tf_edit_key(f, e)
+			case:                   if u.focus == .Field && tf_edit_key(f, e) do ai_want_field_scroll() // the caret moved
 			}
 			return true
 		}
@@ -1561,17 +1548,10 @@ action_item_event :: proc(e: ^sapp.Event) -> bool {
 			case .ENTER, .KP_ENTER:
 				ai_field_insert(f, "\n")
 				ai_want_field_scroll()
-			case .BACKSPACE: if alt do tf_delete_word_left(f); else do tf_backspace(f)
-			case .DELETE:    tf_delete(f)
-			case .LEFT:      if alt do tf_word_left(f, shift); else do tf_move(f, -1, shift)
-			case .RIGHT:     if alt do tf_word_right(f, shift); else do tf_move(f, 1, shift)
-			case .HOME:      tf_home(f, shift)
-			case .END:       tf_end(f, shift)
-			case .UP:        tf_line_move(f, -1)
-			case .DOWN:      tf_line_move(f, 1)
-			}
-			#partial switch e.key_code {
-			case .BACKSPACE, .DELETE, .LEFT, .RIGHT, .HOME, .END, .UP, .DOWN: ai_want_field_scroll() // the caret moved
+			case .UP, .DOWN:
+				tf_line_move(f, e.key_code == .UP ? -1 : 1)
+				ai_want_field_scroll()
+			case: if tf_edit_key(f, e) do ai_want_field_scroll() // the caret moved
 			}
 			return true
 		}

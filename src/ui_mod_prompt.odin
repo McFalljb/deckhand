@@ -92,7 +92,6 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 	mod_prompt_sync()
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
-	alt := e.modifiers & sapp.MODIFIER_ALT != 0
 	is_input := state.mod_prompt.kind == .Input
 	is_pick := state.mod_prompt.kind == .Pick
 	pick_search := mod_prompt_pick_searchable()
@@ -104,38 +103,17 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 			app.key_taken = true
 			if e.key_code == .Q do return false
 			if active_field != nil {
+				n := len(active_field.buf)
 				#partial switch e.key_code {
-				case .A:
-					tf_select_all(active_field)
-					app.redraw = true
-				case .C:
-					if s := tf_selected_text(active_field); s != "" do clipboard_set(s)
-				case .X:
-					if s := tf_selected_text(active_field); s != "" {
-						clipboard_set(s)
-						tf_backspace(active_field)
-						if pick_search {
-							mod_prompt_ui.selected = 0
-							mod_prompt_ui.scroll = 0
-						}
-						app.redraw = true
-					}
-				case .V:
-					// Sokol delivers .CLIPBOARD_PASTED immediately after ⌘V on macOS.
-				case .LEFT, .UP:
-					tf_home(active_field, shift)
-					app.redraw = true
-				case .RIGHT, .DOWN:
-					tf_end(active_field, shift)
-					app.redraw = true
-				case .BACKSPACE:
-					tf_delete_to_start(active_field)
-					if pick_search {
-						mod_prompt_ui.selected = 0
-						mod_prompt_ui.scroll = 0
-					}
-					app.redraw = true
+				case .UP:   tf_home(active_field, shift)
+				case .DOWN: tf_end(active_field, shift)
+				case:       _ = tf_edit_key(active_field, e) // ⌘V: .CLIPBOARD_PASTED follows
 				}
+				if pick_search && (len(active_field.buf) != n || e.key_code == .BACKSPACE) {
+					mod_prompt_ui.selected = 0
+					mod_prompt_ui.scroll = 0
+				}
+				app.redraw = true
 			}
 			return true
 		}
@@ -204,52 +182,15 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 			}
 		}
 		if active_field != nil {
-			#partial switch e.key_code {
-			case .BACKSPACE:
+			// a pick list's Home and End are its rows' (above)
+			if (is_input || (e.key_code != .HOME && e.key_code != .END)) && tf_edit_key(active_field, e) {
 				app.key_taken = true
-				if alt do tf_delete_word_left(active_field)
-				else do tf_backspace(active_field)
-				if pick_search {
+				if pick_search && (e.key_code == .BACKSPACE || e.key_code == .DELETE) {
 					mod_prompt_ui.selected = 0
 					mod_prompt_ui.scroll = 0
 				}
 				app.redraw = true
 				return true
-			case .DELETE:
-				app.key_taken = true
-				tf_delete(active_field)
-				if pick_search {
-					mod_prompt_ui.selected = 0
-					mod_prompt_ui.scroll = 0
-				}
-				app.redraw = true
-				return true
-			case .LEFT:
-				app.key_taken = true
-				if alt do tf_word_left(active_field, shift)
-				else do tf_move(active_field, -1, shift)
-				app.redraw = true
-				return true
-			case .RIGHT:
-				app.key_taken = true
-				if alt do tf_word_right(active_field, shift)
-				else do tf_move(active_field, 1, shift)
-				app.redraw = true
-				return true
-			case .HOME:
-				if is_input {
-					app.key_taken = true
-					tf_home(active_field, shift)
-					app.redraw = true
-					return true
-				}
-			case .END:
-				if is_input {
-					app.key_taken = true
-					tf_end(active_field, shift)
-					app.redraw = true
-					return true
-				}
 			}
 		} else {
 			app.key_taken = true

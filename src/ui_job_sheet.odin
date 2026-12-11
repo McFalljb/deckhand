@@ -1413,7 +1413,7 @@ sheet_run_history :: proc(avail_w, body_h_est: f32) {
 				if u.runs_op.active do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 				spacer()
 				ref_id := clay.ID("jsbtn", u32(Sheet_Hit_Kind.Runs_Refresh))
-				button(ref_id, u.runs_op.active ? "Loading…" : "Refresh", false, !u.runs_op.active && ui_hover == Hit(Hit_Job_Sheet{what = .Runs_Refresh}))
+				ui_button(ref_id, u.runs_op.active ? "Loading…" : "Refresh", .Secondary, hovered = !u.runs_op.active && ui_hover == Hit(Hit_Job_Sheet{what = .Runs_Refresh}))
 			}
 			if u.runs_err != "" {
 				ui_err_line(fmt.tprintf("Could not load run history: %s", u.runs_err), inner_w, max_lines = 2)
@@ -1561,7 +1561,7 @@ job_sheet_layout :: proc(w, h: f32) {
 					}
 				}
 				if u.path != "" {
-					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Open_Editor)), "Open in Editor", false, ui_hover == Hit(Hit_Job_Sheet{what = .Open_Editor}))
+					ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Open_Editor)), "Open in Editor", .Secondary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Open_Editor}))
 				}
 			}
 			body_h_est := max(box_h - px(HEADER_H + BUTTON_H + 5 * SP_3), px(120))
@@ -1620,28 +1620,28 @@ job_sheet_layout :: proc(w, h: f32) {
 						cfg.wrapMode = .Words
 						clay.TextDynamic(prompt_msg, cfg)
 					}
-					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Keep_Editing)), "Keep editing", false, ui_hover == Hit(Hit_Job_Sheet{what = .Keep_Editing}), "Esc")
+					ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Keep_Editing)), "Keep editing", .Secondary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Keep_Editing}), keys = "Esc")
 					if u.discard {
-						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Discard", true, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}), "Enter")
+						ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Discard", .Primary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}), keys = "Enter")
 					} else if u.reload_armed {
-						button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", true, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}), "Enter")
+						ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", .Primary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Reload}), keys = "Enter")
 					} else if u.open_armed {
-						button(clay.ID("jsfoot_confirm"), u.open_target != "" ? "Open summary" : "Open in Editor", true, ui_hover == Hit(Hit_Job_Sheet{what = .Confirm_Prompt}), "Enter")
+						ui_button(clay.ID("jsfoot_confirm"), u.open_target != "" ? "Open summary" : "Open in Editor", .Primary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Confirm_Prompt}), keys = "Enter")
 					}
 				}
 			} else {
 				msg := u.stale ? "This job's note changed on disk since you opened it. Reload reads it again (your changes here go)" : u.err != "" ? u.err : verr
 				if clay.UI(clay.ID("jobsheet_foot"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					// Run History: nothing to save or edit as a note here (Form again for those)
-					if !u.history_tab do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", false, ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
+					if !u.history_tab do ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Mode)), u.note_mode ? "Back to form" : "Edit as note", .Secondary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Mode}))
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}}) {
 						cfg := txt(msg != "" ? th.error : th.text_muted, FONT_UI_SMALL)
 						cfg.wrapMode = .Words
 						clay.TextDynamic(msg != "" ? msg : (u.path != "" ? "Save rewrites the note's settings, title and the steps you changed; the rest stays" : "Create writes the job's note in the jobs folder"), cfg)
 					}
-					if u.stale do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", false, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
-					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
-					if !u.history_tab do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", true, ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
+					if u.stale do ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", .Secondary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
+					ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Cancel", .Secondary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
+					if !u.history_tab do ui_button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Save)), u.path != "" ? "Save" : "Create", .Primary, hovered = ui_hover == Hit(Hit_Job_Sheet{what = .Save}))
 				}
 			}
 		}
@@ -1883,11 +1883,8 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 			#partial switch e.key_code {
 			case .Q:                return false
 			case .ENTER, .KP_ENTER: sheet_save()
-			case .A:                tf_select_all(f)
-			case .C:                if s := tf_selected_text(f); s != "" && win_os.set_clipboard != nil do win_os.set_clipboard(s)
-			case .LEFT:             tf_home(f, shift)
-			case .RIGHT:            tf_end(f, shift)
-			case .BACKSPACE:        tf_delete_to_start(f)
+			case .X:                // no cut in the sheet's fields
+			case:                   _ = tf_edit_key(f, e)
 			}
 			return true
 		}
@@ -1910,20 +1907,13 @@ job_sheet_event :: proc(e: ^sapp.Event) -> bool {
 		case .ENTER, .KP_ENTER:
 			if f.multiline do tf_insert(f, "\n")
 			else do sheet_save()
-		case .BACKSPACE: if alt do tf_delete_word_left(f); else do tf_backspace(f)
-		case .DELETE:    tf_delete(f)
-		case .LEFT:      if alt do tf_word_left(f, shift); else do tf_move(f, -1, shift)
-		case .RIGHT:     if alt do tf_word_right(f, shift); else do tf_move(f, 1, shift)
-		case .HOME:      tf_home(f, shift)
-		case .END:       tf_end(f, shift)
 		case .UP:        if f.multiline do tf_line_move(f, -1); else do tf_home(f, shift)
 		case .DOWN:      if f.multiline do tf_line_move(f, 1); else do tf_end(f, shift)
+		case:            _ = tf_edit_key(f, e)
 		}
 		return true
 	case .CHAR:
-		if !cmd && e.char_code >= 0x20 && e.char_code != 0x7f {
-			if r, ok := utf16_unit(&app_surrogate, e.char_code); ok do tf_insert(f, utf8_string(r))
-		}
+		_ = tf_char(f, e)
 		app.redraw = true
 		return true
 	case .CLIPBOARD_PASTED:

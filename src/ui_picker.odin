@@ -964,7 +964,6 @@ picker_event :: proc(e: ^sapp.Event) -> bool {
 	searchable := picker_searchable()
 	f := &picker.search
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
-	alt := e.modifiers & sapp.MODIFIER_ALT != 0
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 
 	#partial switch e.type {
@@ -974,22 +973,8 @@ picker_event :: proc(e: ^sapp.Event) -> bool {
 			if e.key_code == .Q do return false
 			app.key_taken = true
 			if searchable {
-				#partial switch e.key_code {
-				case .A: tf_select_all(f)
-				case .C: if s := tf_selected_text(f); s != "" do clipboard_set(s)
-				case .X:
-					if s := tf_selected_text(f); s != "" {
-						clipboard_set(s)
-						tf_backspace(f)
-						picker_rebuild_rows()
-					}
-				case .V: // Sokol delivers .CLIPBOARD_PASTED right after ⌘V.
-				case .LEFT:  tf_home(f, shift)
-				case .RIGHT: tf_end(f, shift)
-				case .BACKSPACE:
-					tf_delete_to_start(f)
-					picker_rebuild_rows()
-				}
+				n := len(f.buf)
+				if tf_edit_key(f, e) && (len(f.buf) != n || e.key_code == .BACKSPACE) do picker_rebuild_rows() // ⌘V: .CLIPBOARD_PASTED follows
 			}
 			return true
 		}
@@ -1061,34 +1046,15 @@ picker_event :: proc(e: ^sapp.Event) -> bool {
 				picker_trigger_more(picker.selected_row, {})
 				return true
 			}
+			fallthrough
+		case .LEFT, .BACKSPACE, .DELETE:
 			app.key_taken = true
 			if searchable {
-				if alt do tf_word_right(f, shift)
-				else do tf_move(f, 1, shift)
-			}
-			return true
-		case .LEFT:
-			app.key_taken = true
-			if searchable {
-				if alt do tf_word_left(f, shift)
-				else do tf_move(f, -1, shift)
-			}
-			return true
-		case .BACKSPACE:
-			app.key_taken = true
-			if searchable {
-				if alt do tf_delete_word_left(f)
-				else do tf_backspace(f)
-				picker.nav_active = false
-				picker_rebuild_rows()
-			}
-			return true
-		case .DELETE:
-			app.key_taken = true
-			if searchable {
-				tf_delete(f)
-				picker.nav_active = false
-				picker_rebuild_rows()
+				_ = tf_edit_key(f, e)
+				if e.key_code == .BACKSPACE || e.key_code == .DELETE {
+					picker.nav_active = false
+					picker_rebuild_rows()
+				}
 			}
 			return true
 		}

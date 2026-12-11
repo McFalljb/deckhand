@@ -1161,32 +1161,8 @@ confirm_bar :: proc(pc: core.Pending_Confirmation) {
 			cfg.wrapMode = .Newlines
 			clay.TextDynamic(text, cfg)
 		}
-		button(clay.ID("confirm_no"), "Cancel", false, ui_hover == Hit(Hit_Cancel(pc.token)), focused ? "Esc" : "")
-		if pc.command != nil do button(clay.ID("confirm_yes"), "Confirm", true, ui_hover == Hit(Hit_Confirm(pc.token)), focused ? "Enter" : "") // nil: a newer core's command (confirm_pending)
-	}
-}
-
-button :: proc(id: clay.ElementId, label: string, primary, hovered: bool, keys := "") {
-	th := theme()
-	bg: clay.Color
-	col := th.text
-	h := fade(id, 0, hovered ? 1 : 0, DUR_HOVER)
-	if primary {
-		bg = cc(mix(th.accent, th.text, h * TINT_PRIMARY_HOVER))
-		col = th.text_on_accent
-	} else {
-		bg = cc(mix(th.bg_elevated, th.text, TINT_BUTTON + h * (TINT_BUTTON_HOVER - TINT_BUTTON)))
-	}
-	if clay.UI(id)({
-		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
-		backgroundColor = bg,
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-	}) {
-		clay.TextDynamic(label, txt_single(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
-		if keys != "" { 	// its shortcut, quieter, after a gap
-			if clay.UI()({layout = {sizing = {clay.SizingFixed(px(SP_2)), clay.SizingFit()}}}) {}
-			clay.TextDynamic(keys, txt_single(with_alpha(col, KEYS_ALPHA), FONT_UI_SMALL))
-		}
+		ui_button(clay.ID("confirm_no"), "Cancel", .Secondary, hovered = ui_hover == Hit(Hit_Cancel(pc.token)), keys = focused ? "Esc" : "")
+		if pc.command != nil do ui_button(clay.ID("confirm_yes"), "Confirm", .Primary, hovered = ui_hover == Hit(Hit_Confirm(pc.token)), keys = focused ? "Enter" : "") // nil: a newer core's command (confirm_pending)
 	}
 }
 

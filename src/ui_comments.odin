@@ -285,7 +285,7 @@ strip_button :: proc(part: Comments_Part, label: string, primary: bool, enabled 
 	id := clay.ID(IDS[part], u32(index))
 	hovered := ui_hover == Hit(Hit_Comments{part, index})
 	if enabled {
-		button(id, label, primary, hovered)
+		ui_button(id, label, primary ? UI_Button_Variant.Primary : .Secondary, hovered = hovered)
 		return
 	}
 	th := theme()

@@ -1631,20 +1631,14 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 				if alt do return false
 				if !ctrl do tf_select_all(f)
 			case .PERIOD: if alt do return false // ⌥⌘.: the Attention view (menubar.odin)
-			case .C: if s := tf_selected_text(f); s != "" do clipboard_set(s)
-			case .X:
-				if s := tf_selected_text(f); s != "" {
-					clipboard_set(s)
-					tf_backspace(f)
-				}
-			case .LEFT, .UP:     tf_home(f, shift)
-			case .RIGHT, .DOWN:  tf_end(f, shift)
-			case .BACKSPACE:     tf_delete_to_start(f)
+			case .UP:            tf_home(f, shift)
+			case .DOWN:          tf_end(f, shift)
 			case ._1 ..= ._9, .GRAVE_ACCENT: // ⌥⌘1–⌥⌘6, ⌥⌘` ⌥⇧⌘`: sessions (menubar.odin)
 				if alt do return false
 				if in_palette && e.key_code != .GRAVE_ACCENT do palette_run_index(palette.first + int(e.key_code) - int(sapp.Keycode._1))
 			case .Q:             if !quit_notice_key_repeat(e) do ui_do(core.Quit{}) // a held ⌘Q is not the notice's answer (quit_notice.odin)
 			case .F:             if in_spage && !alt && !ctrl && !shift do _ = sp_md_focus_filter() // a master-detail list's filter (ui_settings_md.odin)
+			case:                _ = tf_edit_key(f, e)
 			}
 			return true
 		}
@@ -1686,12 +1680,6 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 			}
 			if in_filter do ui_do(core.Set_Filter{text = ""}) // Esc clears the filter
 			ui_do(core.Set_Focus{""})
-		case .BACKSPACE: if alt do tf_delete_word_left(f); else do tf_backspace(f)
-		case .DELETE:    tf_delete(f)
-		case .LEFT:      if alt do tf_word_left(f, shift); else do tf_move(f, -1, shift)
-		case .RIGHT:     if alt do tf_word_right(f, shift); else do tf_move(f, 1, shift)
-		case .HOME:      tf_home(f, shift)
-		case .END:       tf_end(f, shift)
 		case .UP:
 			if in_palette do palette_move(-1)
 			else if !(in_filter && attention_step(-1)) do tf_home(f, shift) // the Attention view's rows (ui_sidebar.odin)
@@ -1703,17 +1691,13 @@ widget_event :: proc(e: ^sapp.Event) -> bool {
 		case .PAGE_UP:   if in_palette do palette_move(-palette_vis_rows())
 		case .PAGE_DOWN: if in_palette do palette_move(palette_vis_rows())
 		case .TAB:       if in_palette do palette_move(shift ? -1 : 1)
+		case:            _ = tf_edit_key(f, e)
 		}
 		return true
 	case .KEY_UP:
 		return true
 	case .CHAR:
-		if !cmd && e.char_code >= 0x20 && e.char_code != 0x7f {
-			if r, ok := utf16_unit(&app_surrogate, e.char_code); ok {
-				tf_insert(f, utf8_string(r))
-				app.redraw = true
-			}
-		}
+		if tf_char(f, e) do app.redraw = true
 		return true
 	case .CLIPBOARD_PASTED:
 		tf_insert(f, clipboard_text())

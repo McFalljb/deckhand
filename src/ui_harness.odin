@@ -140,7 +140,7 @@ item_line :: proc(it: core.Harness_Item, w: f32, head: bool) {
 		}
 		if has {
 			hov := ui_hover == Hit(Hit_Setup{what = what, index = it.row})
-			button(clay.ID(what == .Agent_Copy ? "agent_item_copy" : "agent_item_btn", u32(it.row)), label, what == .Agent_Action && head && !item_running(it), hov)
+			ui_button(clay.ID(what == .Agent_Copy ? "agent_item_copy" : "agent_item_btn", u32(it.row)), label, what == .Agent_Action && head && !item_running(it) ? UI_Button_Variant.Primary : .Secondary, hovered = hov)
 		}
 	}
 }
@@ -241,7 +241,7 @@ run_block :: proc(w: f32) {
 		cw := core.harness_run.status != .Running ? text_w("Close", WEIGHT_REGULAR) + px(2 * SP_3 + SP_2) : 0
 		clay.TextDynamic(clip(head, w - cw, WEIGHT_BOLD), txt(col, WEIGHT_BOLD))
 		spacer()
-		if core.harness_run.status != .Running do button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Agent_Close)), "Close", false, ui_hover == Hit(Hit_Setup{what = .Agent_Close}))
+		if core.harness_run.status != .Running do ui_button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Agent_Close)), "Close", .Secondary, hovered = ui_hover == Hit(Hit_Setup{what = .Agent_Close}))
 	}
 	hgt := f32(HARNESS_TERM_ROWS) * font.cell_h + 2 * term_pad()
 	if clay.UI(clay.ID("setup_term"))({

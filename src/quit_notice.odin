@@ -137,9 +137,9 @@ quit_notice_bar :: proc() {
 			cfg.wrapMode = .Newlines
 			clay.TextDynamic(text, cfg)
 		}
-		button(clay.ID(QUIT_NOTICE_IDS[.Cancel]), "Cancel", false, ui_hover == Hit(Hit_Quit_Notice.Cancel))
-		button(clay.ID(QUIT_NOTICE_IDS[.Stop_All]), "Stop All Sessions and Quit…", false, ui_hover == Hit(Hit_Quit_Notice.Stop_All))
-		button(clay.ID(QUIT_NOTICE_IDS[.Close]), "Close Window", true, ui_hover == Hit(Hit_Quit_Notice.Close))
+		ui_button(clay.ID(QUIT_NOTICE_IDS[.Cancel]), "Cancel", .Secondary, hovered = ui_hover == Hit(Hit_Quit_Notice.Cancel))
+		ui_button(clay.ID(QUIT_NOTICE_IDS[.Stop_All]), "Stop All Sessions and Quit…", .Secondary, hovered = ui_hover == Hit(Hit_Quit_Notice.Stop_All))
+		ui_button(clay.ID(QUIT_NOTICE_IDS[.Close]), "Close Window", .Primary, hovered = ui_hover == Hit(Hit_Quit_Notice.Close))
 	}
 }
 

@@ -136,7 +136,7 @@ tool_button :: proc(b: Button, selected := false) {
 action_button :: proc(b: Button, primary: bool) {
 	a := action_by_id(BUTTONS[b].action)
 	if a == nil do return
-	button(clay.ID(BUTTONS[b].element), action_label(a), primary, ui_hover == Hit(Hit_Button(b)))
+	ui_button(clay.ID(BUTTONS[b].element), action_label(a), primary ? UI_Button_Variant.Primary : .Secondary, hovered = ui_hover == Hit(Hit_Button(b)))
 }
 
 // The search pill: magnifier, "Search or run a command…", ⌘K. An icon

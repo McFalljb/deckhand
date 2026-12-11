@@ -1337,7 +1337,7 @@ browser_debug_tick :: proc() {
 
 // The Reload button under "The page closed itself" (ui.odin's centre).
 browser_reload_button :: proc() {
-	button(cid("browser_reload"), "Reload", true, false)
+	ui_button(cid("browser_reload"), "Reload", .Primary, hovered = false)
 }
 
 // The folder that holds the browser's profile, cache and log (its "browser" folder).

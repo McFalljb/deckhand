@@ -327,7 +327,7 @@ fleet_empty_layout :: proc() {
 	}
 	if clay.UI()({layout = {childGap = pu(SP_2)}}) {
 		next := fleet_has_next(fleet)
-		if next do button(clay.ID(BUTTONS[.Empty_Next].element), "Go to next", true, ui_hover == Hit(Hit_Button(.Empty_Next)), "⌥⌘A")
+		if next do ui_button(clay.ID(BUTTONS[.Empty_Next].element), "Go to next", .Primary, hovered = ui_hover == Hit(Hit_Button(.Empty_Next)), keys = "⌥⌘A")
 		if button_enabled(.Empty_New_Chat) do action_button(.Empty_New_Chat, !next)
 		action_button(.Empty_Add_Project, false)
 	}

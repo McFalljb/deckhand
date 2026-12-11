@@ -3919,15 +3919,20 @@ Sort the pull requests in {found} by risk. Write the three to look at first to {
   Script* (a job of one step), or for a handoff whose sessions are open, *Running · step 3/3:
   Handoff: 3 opened…*.
 
-A job of at most one script, one prompt and one handoff runs as jobs ran before steps: script,
-then prompt, then handoff, wherever each is in the note. If its script is written below its
-prompt, its row says *steps now run in the order written: move ## Script above ## Prompt*: it
-still runs first, but once you add a step, order counts.
+A job of at most one script, one prompt and one handoff, none of them named, runs as jobs ran
+before steps: script, then prompt, then handoff, wherever each is in the note. If its script is
+written below its prompt, its row says *steps now run in the order written: move ## Script
+above ## Prompt, or name a step to run them as written*: it still runs first. **Naming any
+step** (`## Prompt: sum` above `## Script: post`, or just one of them) makes it run in the order
+written, as a job of more steps does: a prompt, then a script that posts what it wrote
+(`$DECKHAND_PREV`).
 
 **Upgrading:** `## Follow-up` and a step heading with a name (`## Prompt: fix`, `## Script: found`)
 now start a step, in any job note. If a prompt asks pi to answer under such a heading (a
 `## Follow-up` section in its report, say), that line now ends the prompt and starts a follow-up
 step: rename the heading in the prompt (`## Next steps`). Other headings stay the prompt's text.
+A note with a named step runs its steps in the order written, even with one script and one
+prompt; no note written before steps had one, so none changes order by itself.
 
 ### A worked example
 

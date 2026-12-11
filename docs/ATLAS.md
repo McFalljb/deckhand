@@ -522,14 +522,15 @@ Follow-up with no Prompt above, a Handoff that is not last or a second one, more
 empty Prompt or Follow-up, a Script without a fenced command, `## Script` and `## Check` in one
 note, and `access: read` with a pi step right before the Handoff.
 
-**The legacy shape.** A note of at most one Script, Prompt and Handoff and no Follow-up (every
-note before steps) runs Script, Prompt, Handoff wherever they are written, exactly as before: its
-files (`script.out`, `script.err`, `preamble.md`), its preamble and placeholders (with no step
-named, only `{script_output}` is filled: `{prev}` and `{out}` stay text, in the Handoff's prompt
-too; `job_run_plain`), its report (no `## Steps`), its gate (the note changed: no longer the legacy
+**The legacy shape.** A note of at most one Script, Prompt and Handoff, no Follow-up and no step
+named (every note before steps: a named heading was text then) runs Script, Prompt, Handoff wherever they are written, exactly as before: its
+files (`script.out`, `script.err`, `preamble.md`), its preamble and placeholders (only
+`{script_output}` is filled: `{prev}` and `{out}` stay text, in the Handoff's prompt too), its report (no `## Steps`), its gate (the note changed: no longer the legacy
 shape, or whether it has a prompt or a handoff, beside id, access and folder), and a Prompt's
 "Needs you" still hands off its items. Its Script below its Prompt gives the row a warning: "steps
-now run in the order written: move ## Script above ## Prompt". Upgrading: a legacy prompt that
+now run in the order written: move ## Script above ## Prompt, or name a step to run them as
+written". Naming any step (`## Prompt: sum` above `## Script: post`) opts a one-Script-one-Prompt
+note into the order written, with the steps' files, `## Steps` and the steps' gate. Upgrading: a legacy prompt that
 held a `## Follow-up` or a named step heading as text now splits there (GUIDE "Steps").
 
 **Data between steps** are files in the run folder: a step's output is `steps/<name>.out`
@@ -565,7 +566,7 @@ is), or the handoff's. `summary.md` ends with `## Steps` (one line per step: its
 status and duration; `not run` past where the run ended) except for a legacy note; `meta.json`
 has `steps: [{kind, name, status, seconds}]` for every run.
 
-**The job sheet** reads only a legacy note with no names into its form; any other stays a note
+**The job sheet** reads only a legacy note into its form; any other stays a note
 ("this job has N steps: edit it in the note", or "this job names its step(s): …").
 
 ## 4. Permissions and safety

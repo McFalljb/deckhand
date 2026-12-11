@@ -204,7 +204,7 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	case shape.counts[.Handoff] > 1: return f, "it has two ## Handoff sections"
 	case shape.script_and_check:     return f, "it has two ## Script sections"
 	case len(spans) > JOB_STEPS_MAX: return f, fmt.tprintf("it has %d steps, more than %d: edit it in the note", len(spans), JOB_STEPS_MAX)
-	case between && (!shape.legacy || shape.named): return f, "it has a ## Recent runs section between its steps: edit it in the note"
+	case between && !shape.legacy:   return f, "it has a ## Recent runs section between its steps: edit it in the note"
 	}
 	f.name = note_title(body, vals["summary"])
 	f.for_project = vals["for_project"]
@@ -310,7 +310,7 @@ job_form_step_hint :: proc(f: Job_Form, i: int) -> string {
 			if k < i do script_above = true
 		}
 	}
-	plain := job_steps_legacy(counts) && !named
+	plain := job_steps_legacy(counts, named)
 	b := strings.builder_make(context.temp_allocator)
 	switch st.kind {
 	case .Script: return ""
@@ -374,7 +374,7 @@ form_steps_check :: proc(f: Job_Form) -> string {
 	// written (a note as notes were before steps, named or not), so the list must show that order
 	counts: [Job_Step_Kind]int
 	for st in steps do counts[st.kind] += 1
-	if job_steps_legacy(counts) do for k in 1 ..< len(steps) do if steps[k].kind < steps[k - 1].kind do return JOB_FORM_ERR_LEGACY_ORDER
+	if job_steps_legacy(counts, false) do for k in 1 ..< len(steps) do if steps[k].kind < steps[k - 1].kind do return JOB_FORM_ERR_LEGACY_ORDER
 	for _, i in steps do if e := job_step_forward_ref(steps, i); e != "" do return e
 	return ""
 }
@@ -393,7 +393,7 @@ job_form_steps_notice :: proc(base: string, f: Job_Form) -> string {
 		counts[st.kind] += 1
 		if strings.trim_space(st.name) != "" do return JOB_FORM_NOTICE_STEPS
 	}
-	return job_steps_legacy(counts) ? "" : JOB_FORM_NOTICE_STEPS
+	return job_steps_legacy(counts, false) ? "" : JOB_FORM_NOTICE_STEPS
 }
 JOB_FORM_NOTICE_STEPS :: "Saving runs this job as steps: {out}, {prev} and step names in prompts become paths"
 
@@ -568,7 +568,7 @@ form_write_steps :: proc(lines: [dynamic]string, f: Job_Form) -> [dynamic]string
 		if w.st.kind < last_kind do by_kind = false
 		last_k, last_kind = w.k, w.st.kind
 	}
-	in_place := in_order || (by_kind && !added && job_steps_legacy(counts))
+	in_place := in_order || (by_kind && !added && job_steps_legacy(counts, false))
 	// a note that says ## Check (the old name of ## Script) for a script it keeps: its new or
 	// renamed scripts say it too (job_parse refuses both words in one note)
 	check_word := false

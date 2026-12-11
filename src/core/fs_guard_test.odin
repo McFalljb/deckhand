@@ -357,3 +357,20 @@ fs_real_memo_same_answers :: proc(t: ^testing.T) {
 	fs_real_memo = nil
 	testing.expect_value(t, fs_real(link), fmt.tprintf("%s/b", root))
 }
+
+// settings_file_rows gives fs_real its memo for the call only: none is left behind, and a caller's
+// own memo is back afterwards with nothing written to it.
+@(test)
+settings_file_rows_memo_is_the_calls :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator() // settings_file_rows may fill the global checklist (harness_items)
+	tk_home(t, tk_dir(t, "sfr-memo"))
+	testing.expect(t, fs_real_memo == nil, "no memo before the call")
+	_ = settings_file_rows()
+	testing.expect(t, fs_real_memo == nil, "no memo left behind")
+	outer := make(map[string]string, context.temp_allocator)
+	fs_real_memo = &outer
+	defer fs_real_memo = nil
+	_ = settings_file_rows()
+	testing.expect(t, fs_real_memo == &outer, "the caller's memo is back")
+	testing.expect_value(t, len(outer), 0)
+}

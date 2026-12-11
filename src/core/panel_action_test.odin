@@ -631,6 +631,23 @@ panel_action_inflight_cap_and_late_reply_no_yank :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 499).pending)
 	run_command(Bridge_Done{request_id = 499, ok = true, focus_tab_id = 102}, Caller{kind = .Internal})
 	testing.expect_value(t, s1.active_tab, t1.id)
+	// show_file during the request opens a tab the reply may focus, re-showing the open tab counts
+	// too, and a later request without show_file cannot reuse it
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 497).pending)
+	r_open := run_command(Show_File{path = log_path}, b1)
+	testing.expectf(t, r_open.ok && r_open.created_id != 0, "show_file opened log: %s", r_open.error)
+	testing.expect_value(t, s1.active_tab, t1.id)
+	run_command(Bridge_Done{request_id = 497, ok = true, focus_tab_id = r_open.created_id}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, r_open.created_id)
+	s1.active_tab = t1.id
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 498).pending)
+	testing.expect_value(t, run_command(Show_File{path = log_path}, b1).created_id, r_open.created_id)
+	run_command(Bridge_Done{request_id = 498, ok = true, focus_tab_id = r_open.created_id}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, r_open.created_id)
+	s1.active_tab = t1.id
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 496).pending)
+	run_command(Bridge_Done{request_id = 496, ok = true, focus_tab_id = r_open.created_id}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, t1.id)
 	// Late reply after user switched to s2 must NOT yank user back to s1 or change s1's active tab.
 	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 500).pending)
 	r_sf := run_command(Show_File{path = log_path}, b1)

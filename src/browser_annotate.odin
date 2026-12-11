@@ -164,15 +164,6 @@ Annot_Where :: enum u8 {
 	Not_Found, // its document is on screen but its element is not
 	Other_Page, // another document is on screen
 }
-ANNOT_WHERE_NAMES := [Annot_Where]string {
-	.On         = "on",
-	.Above      = "above",
-	.Below      = "below",
-	.Left       = "left",
-	.Right      = "right",
-	.Not_Found  = "not_found",
-	.Other_Page = "other_page",
-}
 
 // Where a document rect is against the viewport, and its badge's place in viewport CSS px: the
 // rect's top-left clamped into the viewport (an edge arrow's place when it is off screen).
@@ -1050,7 +1041,7 @@ annot_tab_facts :: proc(f: ^core.Browser_Facts, tab_id: u64) {
 			selector = mk.selector,
 			url = mk.url,
 			box = fmt.tprintf("%d,%d %dx%d", int(math.round(mk.doc.x)), int(math.round(mk.doc.y)), int(math.round(mk.doc[2])), int(math.round(mk.doc[3]))),
-			where_ = ANNOT_WHERE_NAMES[at_],
+			where_ = core.enum_wire_name(at_),
 			badge = fmt.tprintf("%d,%d", int(math.round(badge.x * a.zoom)), int(math.round(badge.y * a.zoom))),
 		})
 	}

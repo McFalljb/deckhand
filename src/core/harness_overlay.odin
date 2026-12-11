@@ -230,7 +230,7 @@ harness_overlays_reset :: proc(dir_override := "") {
 @(private = "file")
 harness_from_name :: proc(s: string) -> (Harness, bool) {
 	for h in Harness {
-		if HARNESS_KEYS[h] == s do return h, true
+		if enum_wire_name(h) == s do return h, true
 	}
 	return .Pi, false
 }
@@ -238,7 +238,7 @@ harness_from_name :: proc(s: string) -> (Harness, bool) {
 @(private = "file")
 status_mark_from_name :: proc(s: string) -> (Status_Mark, bool) {
 	for m in Status_Mark {
-		if STATUS_MARK_NAMES[m] == s do return m, true
+		if enum_wire_name(m) == s do return m, true
 	}
 	return .None, false
 }
@@ -362,7 +362,7 @@ overlay_write_entry_json :: proc(b: ^strings.Builder, e: Harness_Overlay_Entry) 
 	strings.write_string(b, `{"overlay_id":`); json_quote(b, e.overlay_id)
 	strings.write_string(b, `,"owner_kind":`); json_quote(b, e.owner_kind != "" ? e.owner_kind : "user")
 	strings.write_string(b, `,"mod_id":`); json_quote(b, e.mod_id)
-	strings.write_string(b, `,"harness":`); json_quote(b, HARNESS_KEYS[e.harness])
+	strings.write_string(b, `,"harness":`); json_quote(b, enum_wire_name(e.harness))
 	strings.write_string(b, `,"row_id":`); json_quote(b, e.row_id)
 	strings.write_string(b, `,"status":`); json_quote(b, HARNESS_OVERLAY_STATUS_NAMES[e.status])
 	strings.write_string(b, `,"min_version":`); json_quote(b, e.min_version)
@@ -375,7 +375,7 @@ overlay_write_entry_json :: proc(b: ^strings.Builder, e: Harness_Overlay_Entry) 
 	for r, ri in e.status_rules {
 		if ri > 0 do strings.write_byte(b, ',')
 		strings.write_string(b, `{"match_text":`); json_quote(b, r.match_text)
-		strings.write_string(b, `,"target_status":`); json_quote(b, STATUS_MARK_NAMES[r.target_status])
+		strings.write_string(b, `,"target_status":`); json_quote(b, enum_wire_name(r.target_status))
 		strings.write_byte(b, '}')
 	}
 	strings.write_string(b, "]}")
@@ -450,7 +450,7 @@ overlay_check_version_pin_locked :: proc(row: Harness_Row, proposed_str: string)
 overlay_diff_summary :: proc(e: Harness_Overlay_Entry, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	who_str := e.owner_kind == "mod" ? fmt.tprintf("mod:%s", e.mod_id) : "user"
-	fmt.sbprintf(&b, "harness_overlay %s (%s/%s by %s)", e.overlay_id, HARNESS_KEYS[e.harness], e.row_id, who_str)
+	fmt.sbprintf(&b, "harness_overlay %s (%s/%s by %s)", e.overlay_id, enum_wire_name(e.harness), e.row_id, who_str)
 	if e.min_version != "" {
 		fmt.sbprintf(&b, " min_version=%s", e.min_version)
 	}
@@ -642,7 +642,7 @@ apply_harness_overlay_set :: proc(c: Harness_Overlay_Set, caller: Caller) -> (Re
 	}
 	row, row_ok := harness_row(c.row_id)
 	if !row_ok || row.harness != c.harness {
-		return fail(fmt.tprintf("unknown harness row %q for harness %s", c.row_id, HARNESS_KEYS[c.harness])), false
+		return fail(fmt.tprintf("unknown harness row %q for harness %s", c.row_id, enum_wire_name(c.harness))), false
 	}
 
 	// Must change at least one field.

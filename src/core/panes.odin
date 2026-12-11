@@ -52,10 +52,9 @@ Pane_Dir :: enum {
 	Up,
 	Down,
 }
-PANE_DIR_NAMES := [Pane_Dir]string{.Left = "left", .Right = "right", .Up = "up", .Down = "down"}
 
 pane_dir_parse :: proc(s: string) -> (Pane_Dir, bool) {
-	for name, d in PANE_DIR_NAMES do if name == s do return d, true
+	for name, d in enum_wire_name([Pane_Dir]string)^ do if name == s do return d, true
 	return .Right, false
 }
 

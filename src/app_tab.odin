@@ -1721,7 +1721,7 @@ app_wait_done :: proc(fail: proc(msg: string)) -> bool {
 			done = a.ring.shown >= w.n
 			got = fmt.tprintf("%d frames shown", a.ring.shown)
 		case "status":
-			got = at != nil ? core.APP_STATUS_NAMES[at.app_status] : "?"
+			got = at != nil ? core.enum_wire_name(at.app_status) : "?"
 			done = got == w.text
 		case "log":
 			done = app_log_has(a, w.text)

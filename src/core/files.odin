@@ -46,13 +46,6 @@ Set_Files_Hide_Ignored :: struct {
 	hide: bool,
 }
 
-LEFT_TAB_NAMES := [Left_Tab]string {
-	.Sessions = "sessions",
-	.Files    = "files",
-	.Settings = "settings",
-	.Jobs     = "jobs",
-}
-
 FILES_DIR_MAX :: 20_000 // entries shown per folder; the rest is one "N more…" row
 FILES_ROWS_MAX :: 200_000 // rows in the whole tree
 FILES_FILTER_MAX :: 500 // filter matches shown

@@ -359,7 +359,7 @@ pane_dim_overlay :: proc(t: ^testing.T) {
 		tc := core.term_colors_of(look, light)
 		k := light ? PANE_DIM_LIGHT[look] : PANE_DIM[look]
 		testing.expectf(t, k > 0 && k <= 0.12 && (!light || k < PANE_DIM[look]), "%v %v: %v", look, light, k)
-		name := fmt.tprintf("%s %s", core.THEME_NAMES[look], light ? "light" : "dark")
+		name := fmt.tprintf("%s %s", core.enum_wire_name(look), light ? "light" : "dark")
 		for c in ([]struct {
 			n:      string,
 			fg, bg: core.Rgba,

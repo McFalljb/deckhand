@@ -36,14 +36,6 @@ Folder_Kind :: enum u8 {
 	Chats,
 }
 
-FOLDER_NAMES := [Folder_Kind]string {
-	.Sessions = "sessions",
-	.Jobs     = "jobs",
-	.Memory   = "memory",
-	.Atlas    = "atlas",
-	.Chats    = "chats",
-}
-
 // What each subfolder holds (the Settings tab, the setup summary).
 FOLDER_DOES := [Folder_Kind]string {
 	.Sessions = "session notes",
@@ -74,7 +66,7 @@ Setup_Sheet :: struct {
 // The effective path of a subfolder for these settings (temp allocator).
 folder_path :: proc(st: Settings, k: Folder_Kind) -> string {
 	if st.folders[k] != "" do return st.folders[k]
-	if st.home_dir != "" do return fmt.tprintf("%s/%s", st.home_dir, FOLDER_NAMES[k])
+	if st.home_dir != "" do return fmt.tprintf("%s/%s", st.home_dir, enum_wire_name(k))
 	if k == .Chats do return fmt.tprintf("%s/Chats", os.get_env("HOME", context.temp_allocator))
 	return ""
 }
@@ -145,7 +137,7 @@ notes_env_inherited :: proc() -> string {
 }
 
 // The Settings tab's row for a folder (not a file).
-folder_row_path :: proc(k: Folder_Kind) -> string {return fmt.tprintf("deckhand:folder:%s", FOLDER_NAMES[k])}
+folder_row_path :: proc(k: Folder_Kind) -> string {return fmt.tprintf("deckhand:folder:%s", enum_wire_name(k))}
 FOLDER_MAIN_ROW :: "deckhand:folder:main"
 FOLDER_PREV_ROW :: "deckhand:folder:previous"
 
@@ -172,7 +164,7 @@ folders_make :: proc() {
 	if h == "" || !os.is_dir(h) do return
 	for k in Folder_Kind {
 		if state.settings.folders[k] != "" do continue
-		p := fmt.tprintf("%s/%s", h, FOLDER_NAMES[k])
+		p := fmt.tprintf("%s/%s", h, enum_wire_name(k))
 		if !os.exists(p) do os.make_directory(p)
 	}
 }
@@ -221,7 +213,7 @@ home_dir_apply :: proc(c: Set_Home_Dir, caller: Caller) -> (r: Result, changed: 
 		delete(state.settings.home_dir)
 		state.settings.home_dir = strings.clone(path)
 		// an override that is the new default is the default
-		for k in Folder_Kind do if path != "" && state.settings.folders[k] == fmt.tprintf("%s/%s", path, FOLDER_NAMES[k]) {
+		for k in Folder_Kind do if path != "" && state.settings.folders[k] == fmt.tprintf("%s/%s", path, enum_wire_name(k)) {
 			delete(state.settings.folders[k])
 			state.settings.folders[k] = ""
 		}
@@ -266,7 +258,7 @@ folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool
 			if c.kind == .Sessions && filepath.base(path) != "sessions" do return fail("session notes go to <notes root>/sessions/: pick a folder named sessions"), false
 			if c.kind == .Chats do path = real_path(path) // pi's cwd, and so its store dir, has no symlinks; made on the first chat
 			else if !os.is_dir(path) && caller.kind != .Internal do return fail("no such folder"), false
-			if h := state.settings.home_dir; h != "" && path == fmt.tprintf("%s/%s", h, FOLDER_NAMES[c.kind]) do path = ""
+			if h := state.settings.home_dir; h != "" && path == fmt.tprintf("%s/%s", h, enum_wire_name(c.kind)) do path = ""
 		}
 		if path == state.settings.folders[c.kind] {
 			if caller.kind != .Internal do folders_make()

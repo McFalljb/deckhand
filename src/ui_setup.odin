@@ -922,7 +922,7 @@ setup_layout :: proc(w, h: f32) {
 					for k in core.Folder_Kind {
 						if k == .Chats && u.separate {
 							tree_line(1, "chats →", fmt.tprintf("%s (separate)", core.fs_display(u.chats)), box_w - px(2 * SP_3))
-						} else do tree_line(1, fmt.tprintf("%s/", core.FOLDER_NAMES[k]), core.FOLDER_DOES[k], box_w - px(2 * SP_3))
+						} else do tree_line(1, fmt.tprintf("%s/", core.enum_wire_name(k)), core.FOLDER_DOES[k], box_w - px(2 * SP_3))
 						if k == .Chats do tree_line(2, "AGENTS.md", "chat instructions: talk, explain, look things up", box_w - px(2 * SP_3))
 					}
 					para("Missing folders are made, empty. Nothing already there is moved or changed.", th.text_secondary)

@@ -1928,7 +1928,7 @@ script_rows_text :: proc(section: string) -> string {
 			if i > 0 do strings.write_byte(&b, ',')
 			n := 0
 			for s in state.open_sessions do if s.machine == m.no do n += len(s.tabs)
-			fmt.sbprintf(&b, "%s:%s:%d", m.name, core.MACHINE_STATUS_NAMES[m.status], n)
+			fmt.sbprintf(&b, "%s:%s:%d", m.name, core.enum_wire_name(m.status), n)
 		}
 	case "tree":
 		// as drawn in the last layout: projects, the expanded one's sessions as >title

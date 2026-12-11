@@ -17,7 +17,7 @@ Browser_Marker_Fact :: struct {
 	selector:   string,
 	url:        string,
 	box:        string, // "x,y wxh" (document px)
-	where_:     string, // where it is on the page (ANNOT_WHERE_NAMES)
+	where_:     string, // where it is on the page (an Annot_Where's wire name)
 	badge:      string, // "x,y" (the badge's place)
 }
 
@@ -43,7 +43,7 @@ Browser_Find_Fact :: struct {
 Browser_Download_Fact :: struct {
 	id:          u64,
 	name, path:  string,
-	state:       string, // DOWNLOAD_STATE_NAMES
+	state:       string, // a Download_State's wire name
 	received:    i64,
 	total:       i64,
 	dismissed:   bool,

@@ -292,6 +292,7 @@ jobs:
           job holderwire-tests odin build src/holderwire -build-mode:test -out:build/holderwire-tests
           job corewire-tests odin build src/corewire -build-mode:test -out:build/corewire-tests
           job trust-tests odin build src/trust -build-mode:test -out:build/trust-tests
+          job shellguard-tests odin build src/shellguard -build-mode:test -out:build/shellguard-tests
           job lua-sandbox-tests odin build src/lua_sandbox -build-mode:test -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
           job holder-tests odin build src/holder -build-mode:test -out:build/holder-tests
           fail=0
@@ -306,6 +307,7 @@ jobs:
           build/holderwire-tests
           build/corewire-tests
           build/trust-tests
+          build/shellguard-tests
           build/lua-sandbox-tests
       - name: The session holder's tests (spawn, offsets, tails, re-exec under load, the keeper)
         run: TMPDIR="$RUNNER_TEMP" build/holder-tests

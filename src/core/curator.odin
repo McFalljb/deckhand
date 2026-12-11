@@ -1560,7 +1560,7 @@ curator_build_report :: proc(
 			append(&rep.mods, Curator_Mod_Row{
 				id                = strings.clone(id, allocator),
 				created_by        = strings.clone(cby, allocator),
-				status            = strings.clone(MOD_STATUS_NAMES[mod_status(r)], allocator),
+				status            = strings.clone(enum_wire_name(mod_status(r)), allocator),
 				claim             = strings.clone(claim, allocator),
 				metric            = strings.clone(metric, allocator),
 				use_count         = r.use_count,

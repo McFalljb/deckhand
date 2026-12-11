@@ -79,25 +79,10 @@ Mod_Status :: enum u8 {
 	Error,
 }
 
-MOD_STATUS_NAMES := [Mod_Status]string {
-	.Loaded           = "loaded",
-	.Disabled         = "disabled",
-	.Pending_Approval = "pending_approval",
-	.Disabled_Blame   = "disabled_blame",
-	.Out_Of_Band      = "out_of_band",
-	.Error            = "error",
-}
-
 Mod_Host_Mode :: enum u8 {
 	None,
 	Shared_Display,
 	Isolated,
-}
-
-MOD_HOST_MODE_NAMES := [Mod_Host_Mode]string {
-	.None           = "none",
-	.Shared_Display = "shared_display",
-	.Isolated       = "isolated",
 }
 
 Mod_Manifest :: struct {
@@ -125,12 +110,6 @@ Mod_UI_Prompt_Kind :: enum u8 {
 	None,
 	Input,
 	Pick,
-}
-
-MOD_UI_PROMPT_KIND_NAMES := [Mod_UI_Prompt_Kind]string {
-	.None  = "none",
-	.Input = "input",
-	.Pick  = "pick",
 }
 
 Mod_UI_Prompt_State :: struct {
@@ -213,12 +192,6 @@ Mod_Hold :: enum u8 {
 	None,
 	Disabled,
 	Blamed,
-}
-
-MOD_HOLD_NAMES := [Mod_Hold]string {
-	.None     = "none",
-	.Disabled = "disabled",
-	.Blamed   = "blamed",
 }
 
 Mod_Origin :: enum u8 {
@@ -1560,7 +1533,7 @@ mod_state_save :: proc() {
 		strings.write_string(&b, `:{"approved_hash":`)
 		json_quote(&b, r.has_approved ? r.approved.hash : "")
 		strings.write_string(&b, `,"hold":`)
-		json_quote(&b, MOD_HOLD_NAMES[r.hold])
+		json_quote(&b, enum_wire_name(r.hold))
 		strings.write_string(&b, `,"last_error":`)
 		json_quote(&b, r.hold == .Blamed ? r.last_error : "")
 		fmt.sbprintf(&b, `,"use_count":%d,"error_count_total":%d,"total_ms":%d,"last_used_ts":%d,"first_seen_ts":%d,"baseline_metric":%.4f,"current_metric":%.4f,"archived":%v}`,
@@ -1694,7 +1667,7 @@ mod_compute_live_metric :: proc(metric_name: string, now := time.Time{}, cmd_cou
 			for &t in s.tabs {
 				if t.status_since == {} do continue
 				mark := status_mark(tab_status_view(t))
-				matched := STATUS_MARK_NAMES[mark] == target
+				matched := enum_wire_name(mark) == target
 				if !matched && target == "waiting" {
 					matched = mark == .Waiting || mark == .Permission || mark == .Question || mark == .Auth
 				}
@@ -2267,9 +2240,9 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		strings.write_string(&b, `,"metric":`)
 		json_quote(&b, metric)
 		strings.write_string(&b, `,"status":`)
-		json_quote(&b, MOD_STATUS_NAMES[st])
+		json_quote(&b, enum_wire_name(st))
 		strings.write_string(&b, `,"hold":`)
-		json_quote(&b, MOD_HOLD_NAMES[r.hold])
+		json_quote(&b, enum_wire_name(r.hold))
 		strings.write_string(&b, `,"hash":`)
 		json_quote(&b, cur_hash)
 		strings.write_string(&b, `,"caps":`)
@@ -2283,7 +2256,7 @@ apply_mod_list :: proc(c: Mod_List) -> (Result, bool) {
 		strings.write_string(&b, `,"last_error":`)
 		json_quote(&b, err_txt)
 		strings.write_string(&b, `,"host_mode":`)
-		json_quote(&b, MOD_HOST_MODE_NAMES[r.host_mode])
+		json_quote(&b, enum_wire_name(r.host_mode))
 		strings.write_string(&b, `,"actions":[`)
 		ac := 0
 		for act in state.mod_actions {
@@ -2359,7 +2332,7 @@ apply_mod_reload :: proc(c: Mod_Reload) -> (Result, bool) {
 			r.last_error = ""
 		}
 		if mods_active() do mod_host_reconcile()
-		return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s"}}`, r.id, MOD_STATUS_NAMES[mod_status(r)])}, true
+		return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s"}}`, r.id, enum_wire_name(mod_status(r)))}, true
 	}
 
 	// Reload All: refresh every directory under <data_dir>/mods/ and detect deleted directories
@@ -2503,7 +2476,7 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	return {
 		ok   = true,
-		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, MOD_STATUS_NAMES[mod_status(r)], MOD_HOST_MODE_NAMES[r.host_mode]),
+		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, enum_wire_name(mod_status(r)), enum_wire_name(r.host_mode)),
 	}, true
 }
 
@@ -2575,7 +2548,7 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 	if mods_active() do mod_host_reconcile()
 	return {
 		ok   = true,
-		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, MOD_STATUS_NAMES[mod_status(r)], MOD_HOST_MODE_NAMES[r.host_mode]),
+		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, enum_wire_name(mod_status(r)), enum_wire_name(r.host_mode)),
 	}, true
 }
 

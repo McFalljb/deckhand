@@ -19,7 +19,7 @@ theme_contrast :: proc(t: ^testing.T) {
 	for look in core.Theme_Id do for light in ([]bool{false, true}) {
 		th := light ? &THEMES_LIGHT[look] : &THEMES[look]
 		tc := core.term_colors_of(look, light)
-		name := fmt.tprintf("%s %s", core.THEME_NAMES[look], light ? "light" : "dark")
+		name := fmt.tprintf("%s %s", core.enum_wire_name(look), light ? "light" : "dark")
 		surfaces := [?]struct {
 			n: string,
 			c: core.Rgba,

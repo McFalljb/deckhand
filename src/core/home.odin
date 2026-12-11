@@ -137,7 +137,7 @@ is_home_main_tab :: proc(s: ^Open_Session, tab: Tab) -> bool {
 }
 
 // The 4 live operational Atlas views pinned beside Chat (5 pinned Atlas tabs total).
-// Legacy enum values (.Skills_Rules, .Mods, .Jobs) remain in Atlas_View / ATLAS_VIEW_NAMES
+// Legacy enum values (.Skills_Rules, .Mods, .Jobs) remain in Atlas_View
 // for grow-only wire and saved workspace.json compatibility, but are no longer pinned in Atlas.
 ATLAS_PINNED_VIEWS :: [?]Atlas_View{.Inbox, .Memory, .Insights, .History_Safety}
 

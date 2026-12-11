@@ -236,8 +236,6 @@ App_Socket_Op :: enum u8 {
 	Forget,
 }
 
-APP_SOCKET_OP_NAMES := [App_Socket_Op]string{.Mint = "mint", .Send = "send", .Forget = "forget"}
-
 App_Socket :: struct {
 	tab_id: u64,
 	op:     App_Socket_Op `cmd:"names=app_socket_op"`,

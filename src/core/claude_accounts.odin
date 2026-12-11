@@ -53,12 +53,6 @@ Claude_Account_Source :: enum u8 {
 	Found, // a folder with Claude Code's account file, found by stat
 	Added, // the user's (Add account…)
 }
-CLAUDE_ACCOUNT_SOURCE_NAMES := [Claude_Account_Source]string {
-	.Default = "default",
-	.Home    = "home",
-	.Found   = "found",
-	.Added   = "added",
-}
 
 // One account as the lists show it (temp).
 Claude_Account :: struct {
@@ -756,7 +750,7 @@ claude_accounts_json :: proc(b: ^strings.Builder) {
 			json_quote(b, a.label)
 			strings.write_string(b, `,"dir":`)
 			json_quote(b, a.dir)
-			fmt.sbprintf(b, `,"source":"%s"`, CLAUDE_ACCOUNT_SOURCE_NAMES[a.source])
+			fmt.sbprintf(b, `,"source":"%s"`, enum_wire_name(a.source))
 			if a.default do strings.write_string(b, `,"default":true`)
 			if a.chosen do strings.write_string(b, `,"chosen":true`)
 			strings.write_byte(b, '}')

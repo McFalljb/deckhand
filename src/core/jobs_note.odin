@@ -29,11 +29,6 @@ Job_Access :: enum u8 {
 	Workspace, // step 4 (PI_KIT_WRITE_ROOTS): refused for now
 	Full,
 }
-JOB_ACCESS_NAMES := [Job_Access]string {
-	.Read      = "read",
-	.Workspace = "workspace",
-	.Full      = "full",
-}
 
 // A step of a job (jobs.odin job_step_start).
 Job_Step_Kind :: enum u8 {
@@ -67,11 +62,6 @@ Job_Notify :: enum u8 {
 	Always,
 	Attention, // needs_you, failures and safety stops, folder_missing
 	Never,
-}
-JOB_NOTIFY_NAMES := [Job_Notify]string {
-	.Always    = "always",
-	.Attention = "attention",
-	.Never     = "never",
 }
 
 // A job's definition as parsed from its note. Strings live in the

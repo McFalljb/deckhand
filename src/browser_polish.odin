@@ -146,12 +146,6 @@ Download_State :: enum u8 {
 	Cancelled,
 	Failed,
 }
-DOWNLOAD_STATE_NAMES := [Download_State]string {
-	.Going     = "going",
-	.Done      = "done",
-	.Cancelled = "cancelled",
-	.Failed    = "failed",
-}
 
 Page_Download :: struct {
 	id:       u32, // CEF's
@@ -872,7 +866,7 @@ browser_polish_tab_facts :: proc(f: ^core.Browser_Facts, tab_id: u64) {
 	downloads := make([dynamic]core.Browser_Download_Fact, context.temp_allocator)
 	for d in page_downloads {
 		if d.tab_id != tab_id do continue
-		append(&downloads, core.Browser_Download_Fact{id = u64(d.id), name = d.name, path = d.path, state = DOWNLOAD_STATE_NAMES[d.state], received = i64(d.received), total = i64(d.total), dismissed = d.dismissed, quarantined = d.quarantined})
+		append(&downloads, core.Browser_Download_Fact{id = u64(d.id), name = d.name, path = d.path, state = core.enum_wire_name(d.state), received = i64(d.received), total = i64(d.total), dismissed = d.dismissed, quarantined = d.quarantined})
 	}
 	f.downloads = downloads[:]
 }
@@ -1066,7 +1060,7 @@ on_page_download :: proc "c" (id: c.int, dl: u32, st: c.int, received, total: i6
 			// the empty file that held its name goes (never anything with content)
 			if fi, err := os.stat(d.path, context.temp_allocator); err == nil && fi.size == 0 do os.remove(d.path)
 		}
-		fmt.printfln("[browser] download %d %s: %s (%d bytes)", dl, DOWNLOAD_STATE_NAMES[d.state], d.path, received)
+		fmt.printfln("[browser] download %d %s: %s (%d bytes)", dl, core.enum_wire_name(d.state), d.path, received)
 	}
 	if d.tab_id != 0 && (d.state != was || d.state == .Going) do browser_report({tab_id = d.tab_id})
 	app.redraw = true

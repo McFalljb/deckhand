@@ -316,12 +316,12 @@ write_session_tabs :: proc(w: ^W, s: ^Open_Session) -> (active: int) {
 		open_obj(w)
 		if av, is_av := tab.kind.(Atlas_View_Tab); is_av {
 			ks(w, "kind", "atlas_view")
-			ks(w, "view", ATLAS_VIEW_NAMES[av.view])
+			ks(w, "view", enum_wire_name(av.view))
 			close_obj(w)
 			continue
 		}
 		// a Codex tab (codex.odin) is "codex": an older Deckhand drops it rather than start claude on its id
-		kind := TAB_KIND_NAMES[tab_kind_id(tab.kind)]
+		kind := enum_wire_name(tab_kind_id(tab.kind))
 		if ct, is_cl := tab.kind.(Claude_Tab); is_cl {
 			switch ct.harness {
 			case .Codex:       kind = "codex"
@@ -490,7 +490,7 @@ workspace_json :: proc() -> string {
 	write_strings(&w.b, l.panels[:])
 	k(&w, "collapsed")
 	write_strings(&w.b, l.collapsed[:])
-	if l.left_tab != .Sessions do ks(&w, "left_tab", LEFT_TAB_NAMES[l.left_tab])
+	if l.left_tab != .Sessions do ks(&w, "left_tab", enum_wire_name(l.left_tab))
 	close_obj(&w)
 
 	// the Files tab: expanded folders per tree root, most recent first (the
@@ -636,7 +636,7 @@ workspace_json :: proc() -> string {
 	if sorted {
 		k(&w, "sort")
 		open_obj(&w)
-		for sec in Sort_Section do if sb.sort[sec] != .Recent do ks(&w, SORT_SECTION_NAMES[sec], SORT_BY_NAMES[sb.sort[sec]])
+		for sec in Sort_Section do if sb.sort[sec] != .Recent do ks(&w, enum_wire_name(sec), enum_wire_name(sb.sort[sec]))
 		close_obj(&w)
 	}
 	folded := false
@@ -644,10 +644,10 @@ workspace_json :: proc() -> string {
 	if folded {
 		k(&w, "folded")
 		open_obj(&w)
-		for f in Sidebar_Fold do if sb.folded[f] do kb(&w, FOLD_NAMES[f], true)
+		for f in Sidebar_Fold do if sb.folded[f] do kb(&w, enum_wire_name(f), true)
 		close_obj(&w)
 	}
-	if sb.view != .Projects do ks(&w, "view", SIDEBAR_VIEW_NAMES[sb.view])
+	if sb.view != .Projects do ks(&w, "view", enum_wire_name(sb.view))
 	if sb.show_hidden do kb(&w, "show_hidden", true)
 	if len(sb.expanded) > 0 {
 		k(&w, "expanded")
@@ -673,28 +673,28 @@ workspace_json :: proc() -> string {
 		set := false
 		for cl in Command_Class do if st.confirm[ck][cl] != .Ask do set = true
 		if !set do continue
-		k(&w, CALLER_NAMES[ck])
+		k(&w, enum_wire_name(ck))
 		open_obj(&w)
-		for cl in Command_Class do if st.confirm[ck][cl] != .Ask do ks(&w, CLASS_NAMES[cl], MODE_NAMES[st.confirm[ck][cl]])
+		for cl in Command_Class do if st.confirm[ck][cl] != .Ask do ks(&w, enum_wire_name(cl), enum_wire_name(st.confirm[ck][cl]))
 		close_obj(&w)
 	}
 	close_obj(&w)
 	k(&w, "confirm_close")
 	open_obj(&w)
-	for tk in Tab_Kind_Id do if st.confirm_close[tk] != .Auto do ks(&w, TAB_KIND_NAMES[tk], CLOSE_NAMES[st.confirm_close[tk]])
+	for tk in Tab_Kind_Id do if st.confirm_close[tk] != .Auto do ks(&w, enum_wire_name(tk), enum_wire_name(st.confirm_close[tk]))
 	close_obj(&w)
-	if st.theme != Theme_Id(0) do ks(&w, "theme", THEME_NAMES[st.theme])
+	if st.theme != Theme_Id(0) do ks(&w, "theme", enum_wire_name(st.theme))
 	if st.reduce_motion do kb(&w, "reduce_motion", true)
 	if st.dim_panes_off do kb(&w, "dim_panes", false)
 	if st.term_text_pt != 0 do ki(&w, "terminal_text_size", st.term_text_pt)
-	if st.appearance != .System do ks(&w, "appearance", APPEARANCE_NAMES[st.appearance])
-	if st.text_size != .Default do ks(&w, "text_size", TEXT_SIZE_NAMES[st.text_size])
+	if st.appearance != .System do ks(&w, "appearance", enum_wire_name(st.appearance))
+	if st.text_size != .Default do ks(&w, "text_size", enum_wire_name(st.text_size))
 
 	if st.claude_skip_permissions do kb(&w, "claude_skip_permissions", true)
 	if st.codex_full_access do kb(&w, "codex_full_access", true)
 	if st.claude_usage_statusline_off do kb(&w, "claude_usage_statusline", false) // usage_claude.odin: on by default
 	if st.claude_usage_background_off do kb(&w, "claude_usage_background", false)
-	for h in Harness do if st.harness_flags[h] != "" do ks(&w, strings.concatenate({HARNESS_KEYS[h], "_flags"}, context.temp_allocator), st.harness_flags[h]) // harness_flags.odin
+	for h in Harness do if st.harness_flags[h] != "" do ks(&w, strings.concatenate({enum_wire_name(h), "_flags"}, context.temp_allocator), st.harness_flags[h]) // harness_flags.odin
 	if len(st.pi_extensions) > 0 {
 		k(&w, "pi_extensions")
 		open_obj(&w)
@@ -727,23 +727,23 @@ workspace_json :: proc() -> string {
 	if st.machines_reachable != machines_reachable_default_on do kb(&w, "machines_reachable", st.machines_reachable) // the hub door (window_sock.odin)
 	if st.web_access do kb(&w, "web_access", true) // web access (web.odin): off by default
 	if st.web_listen != "" do ks(&w, "web_listen", st.web_listen)
-	if st.last_harness != .Pi do ks(&w, "last_harness", HARNESS_KEYS[st.last_harness]) // the picker's first row (harness.odin)
+	if st.last_harness != .Pi do ks(&w, "last_harness", enum_wire_name(st.last_harness)) // the picker's first row (harness.odin)
 	if st.bell_off != {} || st.bell_os != {} || st.bell_sound != {} || st.bell_dock_off {
 		k(&w, "bell")
 		open_obj(&w)
-		for g in Bell_Group do if g in st.bell_off do kb(&w, BELL_GROUP_NAMES[g], false)
+		for g in Bell_Group do if g in st.bell_off do kb(&w, enum_wire_name(g), false)
 		if bell_os_all_never(st) do kb(&w, "os", false) // what an older build reads (a rollback keeps banners off)
 		// per group, only what differs from its default (notify.odin)
 		if st.bell_os != {} {
 			k(&w, "macos")
 			open_obj(&w)
-			for v, g in st.bell_os do if v != .Default do ks(&w, BELL_GROUP_NAMES[g], OS_WHEN_NAMES[v])
+			for v, g in st.bell_os do if v != .Default do ks(&w, enum_wire_name(g), OS_WHEN_NAMES[v])
 			close_obj(&w)
 		}
 		if st.bell_sound != {} {
 			k(&w, "sound")
 			open_obj(&w)
-			for v, g in st.bell_sound do if v != .Default do ks(&w, BELL_GROUP_NAMES[g], BELL_SOUND_NAMES[v])
+			for v, g in st.bell_sound do if v != .Default do ks(&w, enum_wire_name(g), BELL_SOUND_NAMES[v])
 			close_obj(&w)
 		}
 		if st.bell_dock_off do kb(&w, "dock", false)
@@ -775,7 +775,7 @@ workspace_json :: proc() -> string {
 	if st.folders != {} {
 		k(&w, "folders")
 		open_obj(&w)
-		for f in Folder_Kind do if st.folders[f] != "" do ks(&w, FOLDER_NAMES[f], st.folders[f])
+		for f in Folder_Kind do if st.folders[f] != "" do ks(&w, enum_wire_name(f), st.folders[f])
 		close_obj(&w)
 	}
 	if st.setup_seen do kb(&w, "setup_seen", true)
@@ -883,28 +883,28 @@ workspace_restore :: proc(text: string) -> string {
 		if cf, cok := st["confirm"].(json.Object); cok {
 			for ck in Caller_Kind {
 				if ck == .None || ck == .UI || ck == .Internal do continue
-				ko, kok := cf[CALLER_NAMES[ck]].(json.Object)
+				ko, kok := cf[enum_wire_name(ck)].(json.Object)
 				if !kok do continue
 				for cl in Command_Class {
-					if m, mok := enum_of(ko, CLASS_NAMES[cl], MODE_NAMES); mok do run(Set_Confirm_Policy{caller = ck, class = cl, mode = m})
+					if m, mok := enum_of(ko, enum_wire_name(cl), enum_wire_name([Confirm_Mode]string)^); mok do run(Set_Confirm_Policy{caller = ck, class = cl, mode = m})
 				}
 			}
 		}
 		if cc, cok := st["confirm_close"].(json.Object); cok {
-			for tk in Tab_Kind_Id do if r, rok := enum_of(cc, TAB_KIND_NAMES[tk], CLOSE_NAMES); rok do run(Set_Close_Confirm{tab_kind = tk, rule = r})
+			for tk in Tab_Kind_Id do if r, rok := enum_of(cc, enum_wire_name(tk), enum_wire_name([Close_Confirm]string)^); rok do run(Set_Close_Confirm{tab_kind = tk, rule = r})
 		}
-		if th, tok := enum_of(st, "theme", THEME_NAMES); tok do run(Set_Theme{name = th})
+		if th, tok := enum_of(st, "theme", enum_wire_name([Theme_Id]string)^); tok do run(Set_Theme{name = th})
 		if rm, rok := st["reduce_motion"].(json.Boolean); rok do run(Set_Reduce_Motion{on = bool(rm)})
 		if dp, dok := st["dim_panes"].(json.Boolean); dok do run(Set_Dim_Panes{on = bool(dp)})
 		if pt, pok := num_of(st, "terminal_text_size"); pok do run(Set_Terminal_Text_Size{pt = int(pt)})
-		if ap, aok := enum_of(st, "appearance", APPEARANCE_NAMES); aok do run(Set_Appearance{mode = ap})
-		if ts, tok := enum_of(st, "text_size", TEXT_SIZE_NAMES); tok do run(Set_Text_Size{size = ts})
+		if ap, aok := enum_of(st, "appearance", enum_wire_name([Appearance]string)^); aok do run(Set_Appearance{mode = ap})
+		if ts, tok := enum_of(st, "text_size", enum_wire_name([Text_Size]string)^); tok do run(Set_Text_Size{size = ts})
 		// chats_readonly (the removed Start chats read-only) in an older file: ignored
 		if sp, sok := st["claude_skip_permissions"].(json.Boolean); sok do run(Set_Claude_Default_Flags{skip_permissions = bool(sp), harness = .Claude})
 		if fa, fok := st["codex_full_access"].(json.Boolean); fok do run(Set_Claude_Default_Flags{skip_permissions = bool(fa), harness = .Codex})
 		if us, uok := st["claude_usage_statusline"].(json.Boolean); uok do run(Set_Claude_Usage{statusline = bool(us)})
 		if ub, uok := st["claude_usage_background"].(json.Boolean); uok do run(Set_Claude_Usage{background = bool(ub)})
-		for h in Harness do if hf, hok := st[strings.concatenate({HARNESS_KEYS[h], "_flags"}, context.temp_allocator)].(json.String); hok do run(Set_Harness_Flags{harness = h, flags = hf}) // checked as the user's would be
+		for h in Harness do if hf, hok := st[strings.concatenate({enum_wire_name(h), "_flags"}, context.temp_allocator)].(json.String); hok do run(Set_Harness_Flags{harness = h, flags = hf}) // checked as the user's would be
 		if pe, pok := st["pi_extensions"].(json.Object); pok {
 			names := make([dynamic]string, context.temp_allocator)
 			for n in pe do append(&names, n)
@@ -944,7 +944,7 @@ workspace_restore :: proc(text: string) -> string {
 		if wa, wok := st["web_access"].(json.Boolean); wok do state.settings.web_access = bool(wa)
 		if wl, wok := st["web_listen"].(json.String); wok do run(Set_Web_Listen{address = wl}) // checked as the user's would be
 		claude_accounts_restore(st) // claude_accounts.odin
-		if lh, lok := enum_of(st, "last_harness", HARNESS_KEYS); lok do state.settings.last_harness = lh // harness.odin
+		if lh, lok := enum_of(st, "last_harness", enum_wire_name([Harness]string)^); lok do state.settings.last_harness = lh // harness.odin
 		if bo, bok := st["bell"].(json.Object); bok {
 			on :: proc(o: json.Object, k: string) -> Maybe(bool) {
 				if v, ok := o[k].(json.Boolean); ok do return bool(v)
@@ -956,8 +956,8 @@ workspace_restore :: proc(text: string) -> string {
 			so, _ := bo["sound"].(json.Object)
 			_, per_group := bo["macos"]
 			for g in Bell_Group {
-				if v, ok := enum_of(mo, BELL_GROUP_NAMES[g], OS_WHEN_NAMES); ok do sb.macos[g] = v
-				if v, ok := enum_of(so, BELL_GROUP_NAMES[g], BELL_SOUND_NAMES); ok do sb.sound[g] = v
+				if v, ok := enum_of(mo, enum_wire_name(g), OS_WHEN_NAMES); ok do sb.macos[g] = v
+				if v, ok := enum_of(so, enum_wire_name(g), BELL_SOUND_NAMES); ok do sb.sound[g] = v
 				// saved before the columns were independent: a group off in the bell had no
 				// banner either, and no sound
 				if on, ok := sb_group(sb, g).?; ok && !on && !per_group {
@@ -971,7 +971,7 @@ workspace_restore :: proc(text: string) -> string {
 		// files: notes_dir becomes the main folder, and chats keep running
 		// where they did (chats_dir, else ~/Chats) unless that is <main>/chats
 		if fo, fok := st["folders"].(json.Object); fok {
-			for f in Folder_Kind do if p, pok := fo[FOLDER_NAMES[f]].(json.String); pok && strings.has_prefix(p, "/") do run(Set_Folder{kind = f, path = p})
+			for f in Folder_Kind do if p, pok := fo[enum_wire_name(f)].(json.String); pok && strings.has_prefix(p, "/") do run(Set_Folder{kind = f, path = p})
 		}
 		hd, has_home := st["home_dir"].(json.String)
 		nd, has_notes := st["notes_dir"].(json.String)
@@ -1160,7 +1160,7 @@ workspace_restore :: proc(text: string) -> string {
 					continue
 				}
 				if kind == "atlas_view" {
-					if v, vok := enum_of(to, "view", ATLAS_VIEW_NAMES); vok {
+					if v, vok := enum_of(to, "view", enum_wire_name([Atlas_View]string)^); vok {
 						append(&tabs, Restore_Tab{kind = .Atlas_View, atlas_view = v, active = i64(j) == i64(want_active), pane = known(tab_pane[j]), pane_active = pane_active[j]})
 					}
 					continue
@@ -1212,7 +1212,7 @@ workspace_restore :: proc(text: string) -> string {
 		for pv in panels do if p, pok := pv.(json.String); pok && p != "" do run(Set_Panel{panel = p, open = true})
 		collapsed, _ := l["collapsed"].(json.Array)
 		for pv in collapsed do if p, pok := pv.(json.String); pok && p != "" do run(Set_Panel_Collapsed{panel = p, collapsed = true})
-		if t, tok := enum_of(l, "left_tab", LEFT_TAB_NAMES); tok do run(Set_Left_Tab{tab = t})
+		if t, tok := enum_of(l, "left_tab", enum_wire_name([Left_Tab]string)^); tok do run(Set_Left_Tab{tab = t})
 		sl: Set_Layout
 		if n, nok := num_of(l, "left_width"); nok do sl.left_width = n
 		if n, nok := num_of(l, "right_width"); nok do sl.right_width = n
@@ -1324,12 +1324,12 @@ workspace_restore :: proc(text: string) -> string {
 		}
 		run(Restore_Sidebar{pinned_projects = strs(sb, "pinned_projects"), pinned_sessions = strs(sb, "pinned_sessions"), hidden_projects = strs(sb, "hidden_projects"), hidden_sessions = strs(sb, "hidden_sessions")})
 		if so, sok := sb["sort"].(json.Object); sok {
-			for sec in Sort_Section do if by, bok := enum_of(so, SORT_SECTION_NAMES[sec], SORT_BY_NAMES); bok do run(Set_Sort{section = sec, by = by})
+			for sec in Sort_Section do if by, bok := enum_of(so, enum_wire_name(sec), enum_wire_name([Sort_By]string)^); bok do run(Set_Sort{section = sec, by = by})
 		}
 		if fo, fok := sb["folded"].(json.Object); fok {
-			for f in Sidebar_Fold do if b, bok := fo[FOLD_NAMES[f]].(json.Boolean); bok do run(Set_Sidebar_Folded{section = f, folded = bool(b)})
+			for f in Sidebar_Fold do if b, bok := fo[enum_wire_name(f)].(json.Boolean); bok do run(Set_Sidebar_Folded{section = f, folded = bool(b)})
 		}
-		if v, vok := enum_of(sb, "view", SIDEBAR_VIEW_NAMES); vok do run(Set_Sidebar_View{view = v})
+		if v, vok := enum_of(sb, "view", enum_wire_name([Sidebar_View]string)^); vok do run(Set_Sidebar_View{view = v})
 		if b, bok := sb["show_hidden"].(json.Boolean); bok do run(Set_Filter{show_hidden = bool(b)})
 		for x in strs(sb, "expanded") do if strings.has_prefix(x, "/") do run(Set_Row_Expanded{path = x, expanded = true})
 	}

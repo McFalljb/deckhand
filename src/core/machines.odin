@@ -891,20 +891,8 @@ mlink_set :: proc(l: ^Mach_Link, s: Machine_Status, why := "") {
 	l.status = s
 	delete(l.error, heap)
 	l.error = strings.clone(text_clean(why, MACHINE_ERROR_MAX), heap) // another machine's text (its error, ssh's stderr, a hub.taken's name)
-	if autotest_active do fmt.printfln("[autotest] machine %s: %s%s%s", l.name, MACHINE_STATUS_NAMES[s], why != "" ? ": " : "", why)
+	if autotest_active do fmt.printfln("[autotest] machine %s: %s%s%s", l.name, enum_wire_name(s), why != "" ? ": " : "", why)
 	machines_publish()
-}
-
-MACHINE_STATUS_NAMES := [Machine_Status]string {
-	.Connecting    = "connecting",
-	.Online        = "online",
-	.Offline       = "offline",
-	.Needs_Login   = "needs_login",
-	.Needs_Update  = "needs_update",
-	.Not_Installed = "not_installed",
-	.Taken         = "taken",
-	.Refused       = "refused",
-	.Unsupported   = "unsupported",
 }
 
 // Ends what runs for l: its process group gets SIGTERM and the tick reaps it, or (wait) SIGKILL and

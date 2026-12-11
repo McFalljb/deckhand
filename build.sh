@@ -260,7 +260,7 @@ install_new() {
   done
 }
 # Claude Code tabs (src/core/claude.odin, docs/CLAUDE-TABS.md): the deckhand CLI the plugin's bin/deckhand
-# (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard, which imports only core), and the plugin itself next to the binary
+# (and its alias bin/pi-desk) runs (tools/deckhand-cli; from src/ only src/jsonguard and src/shellguard, which import only core), and the plugin itself next to the binary
 # (build/claude-code; bundle-app.sh copies both into the app)
 build_cli() {
   rm -f build/.deckhand-cli.new
@@ -437,6 +437,8 @@ test_wires() {
   odin test src/corewire -out:build/corewire-tests
   # who may talk to the holder, its launcher and the app (src/trust): pure table tests
   odin test src/trust -out:build/trust-tests
+  # the command_guard shell matcher the core and the CLI's hook share (src/shellguard): a table
+  odin test src/shellguard -out:build/shellguard-tests
   # the session holder (src/holder): an in-process holder and a fake core over a socketpair,
   # /bin/sh children; its half of the launcher's ready handshake; and UPGRADE with real
   # processes (build/deckhand-core-hooks: 5 re-execs under load, refusals, the keeper adopting;

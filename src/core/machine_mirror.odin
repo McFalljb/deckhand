@@ -522,7 +522,7 @@ mirror_ring :: proc(no: u64, m: ^Machine_Mirror, n: Notice, now: time.Tick) {
 		return
 	}
 	m.rang_n += 1
-	if autotest_active do fmt.printfln("[autotest] machine %s: rang %s %s", machine_name(no), NOTICE_KIND_NAMES[n.kind], n.title)
+	if autotest_active do fmt.printfln("[autotest] machine %s: rang %s %s", machine_name(no), enum_wire_name(n.kind), n.title)
 	if notify_remote(n) do window_state_changed() // (n is the bell's now, or freed)
 }
 

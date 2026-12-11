@@ -39,11 +39,6 @@ Comment_Source :: enum u8 {
 	App, // an app tab's frame, an Inspect box (app_comment_add)
 	Code, // a diff or editor line (code_comment_add)
 }
-COMMENT_SOURCE_NAMES := [Comment_Source]string {
-	.Browser = "browser",
-	.App     = "app",
-	.Code    = "code",
-}
 
 Pending_Comment :: struct {
 	id:       u64, // a runtime id (new_id)
@@ -285,7 +280,7 @@ comments_block :: proc(list: []Pending_Comment, nos: []int) -> string {
 	for c, i in list {
 		// one line whatever a source passed: a name from a page cannot start a "Comment:" line
 		what := one_line(c.what, context.temp_allocator)
-		fmt.sbprintf(&body, "%d. [%s] %s", i + 1, COMMENT_SOURCE_NAMES[c.source], what != "" ? what : "(nothing named)")
+		fmt.sbprintf(&body, "%d. [%s] %s", i + 1, enum_wire_name(c.source), what != "" ? what : "(nothing named)")
 		switch {
 		case nos[i] > 0:   fmt.sbprintf(&body, " · image %d", nos[i])
 		case nos[i] == -1: strings.write_string(&body, " · image not attached (too many images)")

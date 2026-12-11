@@ -702,6 +702,7 @@ corewire/           the window/core framed wire, the socket and in-memory transp
 trust/              who may talk to whom: own signature, peer DR checks by audit token (Linux: same user, SO_PEERCRED)
 updatesig/          the update manifest and its Ed25519 signature
 jsonguard/          the check in front of every parse of input Deckhand does not control
+shellguard/         the command_guard shell matcher the core and the CLI's PreToolUse hook share
 core/state.odin     State: the one plain, serialisable app state (ids, no pointers)
 state_view.odin     the window's `state: ^core.State` (the replica, or the core's own in process)
 core/commands.odin  the Command union and run_command: the only code that changes State

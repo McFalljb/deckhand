@@ -109,7 +109,7 @@ folders_commands :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, state.settings.home_dir, main_)
 	// the missing subfolders are made, empty; what was there stays
-	for k in core.Folder_Kind do testing.expectf(t, os.is_dir(fmt.tprintf("%s/%s", main_, core.FOLDER_NAMES[k])), "%s/ made", core.FOLDER_NAMES[k])
+	for k in core.Folder_Kind do testing.expectf(t, os.is_dir(fmt.tprintf("%s/%s", main_, core.enum_wire_name(k))), "%s/ made", core.enum_wire_name(k))
 	entries, _ := os.read_all_directory_by_path(main_, context.temp_allocator)
 	testing.expect_value(t, len(entries), len(core.Folder_Kind) + 1) // the subfolders + README.md
 	data, _ := os.read_entire_file(fmt.tprintf("%s/README.md", main_), context.temp_allocator)

@@ -324,15 +324,6 @@ ACT_KIND_NOUNS := [Act_Kind]string {
 	.Hover  = "hover",
 	.Upload = "upload",
 }
-ACT_KIND_NAMES := [Act_Kind]string {
-	.Click  = "click",
-	.Type   = "type",
-	.Press  = "press",
-	.Scroll = "scroll",
-	.Select = "select",
-	.Hover  = "hover",
-	.Upload = "upload",
-}
 Act_Stage :: enum u8 {
 	Page, // waiting for its turn, the page and its isolated world
 	Locate, // the target (browser_act.js target / select / check)
@@ -1399,7 +1390,7 @@ act_req_target :: proc(b: ^strings.Builder, op: ^Act_Op) {
 @(private = "file")
 act_result :: proc(op: ^Act_Op, b: ^Browser, bt: core.Browser_Tab, t: ^Agent_Tab, p: ^Page_Extra, after := "") -> core.Result {
 	w := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&w, `{{"action":"%s"`, ACT_KIND_NAMES[op.kind])
+	fmt.sbprintf(&w, `{{"action":"%s"`, core.enum_wire_name(op.kind))
 	if op.kind == .Select {
 		// browser_act.js's answer: {hit, chosen}
 		v, err := jg.parse_string(op.scroll0, .JSON, true, context.temp_allocator)

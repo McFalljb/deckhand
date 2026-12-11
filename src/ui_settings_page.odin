@@ -270,7 +270,7 @@ Sp_Edit_Kind :: enum u8 {
 	Web_Listen, // web access's listen address
 	Review_Model, // Atlas end-of-session review runner model
 	Investigator_Model, // Atlas on-demand problem investigator model
-	Harness_Flags, // a harness's Default flags (target: its HARNESS_KEYS; ui_flags.odin)
+	Harness_Flags, // a harness's Default flags (target: its wire name; ui_flags.odin)
 	Agent_Name, // Atlas display name (Set_Agent_Name)
 	Pi_Path, // custom pi binary path for scheduled jobs (Set_Pi_Path)
 	// a file row's menu (right click; settings_page_context): as the old Settings tab's name field

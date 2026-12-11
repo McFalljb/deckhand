@@ -126,7 +126,7 @@ flags_palette_results :: proc(query: string) -> []Palette_Item {
 	if why == "" && len(args) > 0 do detail = core.flags_join(args)
 	if why == "" && no != 0 do detail = detail != "" ? fmt.tprintf("%s · checked there, with its own defaults", detail) : "its own defaults"
 	else if why == "" && core.harness_default_args(h) != nil do detail = fmt.tprintf("%s · after your defaults", detail)
-	append(&out, Palette_Item{kind = .Flags, key = fmt.tprintf("flags:%s", core.HARNESS_KEYS[h]), title = title, detail = detail, why = why})
+	append(&out, Palette_Item{kind = .Flags, key = fmt.tprintf("flags:%s", core.enum_wire_name(h)), title = title, detail = detail, why = why})
 	return out[:]
 }
 
@@ -194,12 +194,12 @@ flags_picker_any :: proc(pid: u64, cwd := "") -> bool {
 // Settings › Harnesses & Accounts › <harness> › Default flags…: the page's field, with the line as set.
 settings_page_flags_edit :: proc(h: core.Harness) {
 	settings_page_open(.Agents)
-	sp_edit_begin(.Harness_Flags, core.HARNESS_KEYS[h], state.settings.harness_flags[h])
+	sp_edit_begin(.Harness_Flags, core.enum_wire_name(h), state.settings.harness_flags[h])
 }
 
-// The harness a Default flags field is for (its target: HARNESS_KEYS).
+// The harness a Default flags field is for (its target: the harness's wire name).
 flags_edit_harness :: proc(target: string) -> (core.Harness, bool) {
-	for k, h in core.HARNESS_KEYS do if k == target do return h, true
+	for k, h in core.enum_wire_name([core.Harness]string)^ do if k == target do return h, true
 	return .Pi, false
 }
 

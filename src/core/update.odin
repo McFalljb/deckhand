@@ -53,14 +53,6 @@ Update_Phase :: enum u8 {
 	Failed, // the last Update failed: message says why
 	Installed, // test mode: swapped, relaunch logged
 }
-UPDATE_PHASE_NAMES := [Update_Phase]string {
-	.None        = "none",
-	.Checking    = "checking",
-	.Downloading = "downloading",
-	.Ready       = "ready",
-	.Failed      = "failed",
-	.Installed   = "installed",
-}
 
 Update_State :: struct {
 	// the running Deckhand (Update_Env, from the timer thread at start)
@@ -936,7 +928,7 @@ update_state_json :: proc(b: ^strings.Builder) {
 	u := update_view() // a separate core's window: the core's (core_live.odin)
 	fmt.sbprintf(b, `{{"checks":%v,"current":`, !u.checks_off)
 	json_quote(b, u.current)
-	fmt.sbprintf(b, `,"phase":"%s","available":%v,"latest":`, UPDATE_PHASE_NAMES[u.phase], u.offered)
+	fmt.sbprintf(b, `,"phase":"%s","available":%v,"latest":`, enum_wire_name(u.phase), u.offered)
 	json_quote(b, u.release.version)
 	strings.write_string(b, `,"skipped":`)
 	json_quote(b, u.skipped)

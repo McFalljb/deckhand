@@ -170,9 +170,9 @@ atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
 	for v in ([3]Atlas_View{.Skills_Rules, .Mods, .Jobs}) {
 		testing.expect(t, !atlas_view_is_pinned(v), "legacy view is not pinned")
 		testing.expect(t, home_view_tab(v) == nil, "legacy view has no Atlas tab")
-		testing.expect(t, ATLAS_VIEW_NAMES[v] != "", "legacy view keeps its wire name")
+		testing.expect(t, enum_wire_name(v) != "", "legacy view keeps its wire name")
 	}
-	testing.expect_value(t, ATLAS_VIEW_NAMES[.Insights], "insights")
+	testing.expect_value(t, enum_wire_name(Atlas_View.Insights), "insights")
 }
 
 // 2. Unified selection: Set_Home{open=true/false} saves & restores last_non_home_session and

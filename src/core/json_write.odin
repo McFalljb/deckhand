@@ -70,43 +70,6 @@ kv_f32 :: proc(w: ^Jw, k: string, v: f32) {
 
 // ---- enum names on the wire ----
 
-CALLER_NAMES := [Caller_Kind]string {
-	.None     = "none",
-	.Internal = "internal",
-	.UI       = "ui",
-	.Script   = "script",
-	.Control  = "control",
-	.Panel    = "panel",
-	.App      = "app",
-	.Tab_Host = "tab_host",
-	.Mod      = "mod",
-}
-CLASS_NAMES := [Command_Class]string {
-	.Tab_Close       = "tab_close",
-	.Session_Restart = "session_restart",
-	.Settings_Write  = "settings_write",
-	.App_Quit        = "app_quit",
-	.Delete          = "delete",
-	.Fs_Write        = "fs_write",
-	.Open_Link       = "open_link",
-	.Panel_Action    = "panel_action",
-}
-MODE_NAMES := [Confirm_Mode]string {
-	.Ask     = "ask",
-	.Trusted = "trusted",
-	.Auto    = "auto",
-}
-CLOSE_NAMES := [Close_Confirm]string {
-	.Auto   = "auto",
-	.Always = "always",
-	.Never  = "never",
-}
-AGENT_NAMES := [Agent_State]string {
-	.Unknown = "unknown",
-	.Idle    = "idle",
-	.Working = "working",
-	.Error   = "error",
-}
 TONE_NAMES := [Panel_Tone]string {
 	.Normal  = "",
 	.Accent  = "accent",
@@ -115,53 +78,6 @@ TONE_NAMES := [Panel_Tone]string {
 	.Warning = "warning",
 	.Success = "success",
 	.Error   = "error",
-}
-TAB_STATUS_NAMES := [Tab_Status]string {
-	.Running     = "running",
-	.Exited      = "exited",
-	.Not_Started = "not_started",
-}
-TAB_KIND_NAMES := [Tab_Kind_Id]string {
-	.Pi         = "pi",
-	.Shell      = "shell",
-	.Editor     = "editor",
-	.Changes    = "changes",
-	.Markdown   = "markdown",
-	.Browser    = "browser",
-	.App        = "app",
-	.Claude     = "claude",
-	.Atlas_View = "atlas_view",
-}
-ATLAS_VIEW_NAMES := [Atlas_View]string {
-	.Inbox          = "inbox",
-	.Memory         = "memory",
-	.Skills_Rules   = "skills_rules",
-	.Mods           = "mods",
-	.Jobs           = "jobs",
-	.History_Safety = "history_safety",
-	.Insights       = "insights",
-}
-SORT_SECTION_NAMES := [Sort_Section]string {
-	.Projects = "projects",
-	.Sessions = "sessions",
-	.Chats    = "chats",
-}
-SORT_BY_NAMES := [Sort_By]string {
-	.Recent  = "recent",
-	.Name    = "name",
-	.Created = "created",
-	.Attention = "attention",
-}
-SIDEBAR_VIEW_NAMES := [Sidebar_View]string {
-	.Projects  = "projects",
-	.Attention = "attention",
-}
-FOLD_NAMES := [Sidebar_Fold]string {
-	.Open     = "open",
-	.Projects = "projects",
-	.Chats    = "chats",
-	.This_Mac = "this_mac",
-	.Usage    = "usage",
 }
 
 // ---- commands ----
@@ -352,7 +268,7 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 			strings.write_string(w.b, `{"match_text":`)
 			json_quote(w.b, rule.match_text)
 			strings.write_string(w.b, `,"target_status":`)
-			json_quote(w.b, STATUS_MARK_NAMES[rule.target_status])
+			json_quote(w.b, enum_wire_name(rule.target_status))
 			strings.write_byte(w.b, '}')
 		}
 		strings.write_byte(w.b, ']')
@@ -435,13 +351,13 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 			jo := obj_begin(w.b)
 			kv_str(&jo, "job_id", j.job_id)
 			kv_str(&jo, "title", j.title)
-			kv_str(&jo, "status", JOB_STATUS_NAMES[j.status])
+			kv_str(&jo, "status", enum_wire_name(j.status))
 			kv_str(&jo, "summary", j.summary)
 			kv_str(&jo, "run_dir", j.run_dir)
 			obj_end(&jo)
 		} else {
 			kv_str(w, "job_id", j.job_id)
-			kv_str(w, "status", JOB_STATUS_NAMES[j.status])
+			kv_str(w, "status", enum_wire_name(j.status))
 		}
 	case "exit_code": if sib(info, cmd, "status", App_Status) == .Exited do kv_u64(w, f.key, u64(max((^int)(data)^, 0)))
 	case "ok_if_empty": kv_bool(w, f.key, (^string)(data)^ == "")
@@ -462,7 +378,7 @@ cmd_write_codec :: proc(w: ^Jw, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cm
 		strings.write_int(w.b, len((^[]string)(data)^) + sib(info, cmd, "more", int))
 	case "prog_summary": // what the program said, not its title or message (untrusted text; the snapshot has them)
 		p := (^Prog_Summary)(data)^
-		kv_str(w, "state", PROG_STATE_NAMES[p.state])
+		kv_str(w, "state", enum_wire_name(p.state))
 		if p.kind != .None do kv_str(w, "kind", PROG_KIND_NAMES[p.kind])
 		if p.app != "" do kv_str(w, "app", p.app)
 		kv_u64(w, "records", u64(p.records))
@@ -480,7 +396,7 @@ bell_write :: proc(w: ^Jw, k: string, vals: [Bell_Group]Maybe($E), names: [E]str
 	for v, g in vals do if x, set := v.?; set {
 		if n == 0 do fmt.sbprintf(w.b, `,"%s":{{`, k)
 		else do strings.write_byte(w.b, ',')
-		fmt.sbprintf(w.b, `"%s":"%s"`, BELL_GROUP_NAMES[g], names[x] != "" ? names[x] : "default")
+		fmt.sbprintf(w.b, `"%s":"%s"`, enum_wire_name(g), names[x] != "" ? names[x] : "default")
 		n += 1
 	}
 	if n > 0 do strings.write_byte(w.b, '}')
@@ -533,7 +449,7 @@ write_command_hook :: proc(w: ^Jw, cmd: Command, mode: Cmd_Mode) -> bool {
 		for t, i in c.tabs {
 			if i > 0 do strings.write_byte(w.b, ',')
 			o := obj_begin(w.b)
-			kv_str(&o, "kind", TAB_KIND_NAMES[t.kind])
+			kv_str(&o, "kind", enum_wire_name(t.kind))
 			kv_str(&o, "title", t.title)
 			kv_str(&o, "cwd", mode == .Red && t.kind == .Browser ? browser_url_redacted(t.cwd) : t.cwd) // a browser tab's: its URL
 			if t.active do kv_bool(&o, "active", true)
@@ -583,7 +499,7 @@ write_pending_confirmations :: proc(b: ^strings.Builder, list: []Pending_Confirm
 		o := obj_begin(b)
 		kv_str(&o, "summary", p.summary)
 		kv_str(&o, "caller", caller_kind_name(p.caller.kind))
-		kv_str(&o, "class", CLASS_NAMES[p.class])
+		kv_str(&o, "class", enum_wire_name(p.class))
 		kv_u64(&o, "id", p.id)
 		key(&o, "command")
 		write_command(b, p.command, redact = true)
@@ -623,7 +539,7 @@ result_json :: proc(r: Result) -> string {
 	return strings.to_string(b)
 }
 
-caller_kind_name :: proc(k: Caller_Kind) -> string {return CALLER_NAMES[k]}
+caller_kind_name :: proc(k: Caller_Kind) -> string {return enum_wire_name(k)}
 
 // One event as an envelope line (redacted). full: a private finished event's data too (its requester's copy).
 event_json :: proc(ev: Event, full := false) -> string {
@@ -837,7 +753,7 @@ write_action_items :: proc(b: ^strings.Builder, items: []Action_Item_In) {
 		if it.rev > 0 do kv_u64(&o, "rev", it.rev)
 		kv_str(&o, "title", it.title)
 		if it.body != "" do kv_str(&o, "context", it.body)
-		if it.mode != .Open do kv_str(&o, "mode", ACTION_ITEM_MODE_NAMES[it.mode])
+		if it.mode != .Open do kv_str(&o, "mode", enum_wire_name(it.mode))
 		if len(it.options) > 0 {
 			key(&o, "options")
 			strings.write_byte(b, '[')
@@ -852,7 +768,7 @@ write_action_items :: proc(b: ^strings.Builder, items: []Action_Item_In) {
 		}
 		if it.allow_free_text do kv_bool(&o, "allow_free_text", true)
 		if it.default_plan != "" do kv_str(&o, "default_plan", it.default_plan)
-		if it.status != .Open do kv_str(&o, "status", ACTION_ITEM_STATUS_NAMES[it.status])
+		if it.status != .Open do kv_str(&o, "status", enum_wire_name(it.status))
 		if len(it.answer_selected) > 0 {
 			key(&o, "answer_selected")
 			write_int_list(b, it.answer_selected)
@@ -870,13 +786,13 @@ status_tab_json :: proc(b: ^strings.Builder, t: Tab) {
 	v := tab_status_view(t)
 	w := obj_begin(b)
 	kv_str(&w, "dot", ROW_STATUS_NAMES[v.dot])
-	kv_str(&w, "source", STATUS_SOURCE_NAMES[v.source])
+	kv_str(&w, "source", enum_wire_name(v.source))
 	kv_bool(&w, "unseen", t.unseen)
 	if v.at != {} do kv_str(&w, "at", iso_utc(v.at))
 	if t.prog.state != .None {
 		key(&w, "osc7501")
 		p := obj_begin(b)
-		kv_str(&p, "state", PROG_STATE_NAMES[t.prog.state])
+		kv_str(&p, "state", enum_wire_name(t.prog.state))
 		if t.prog.kind != .None do kv_str(&p, "kind", PROG_KIND_NAMES[t.prog.kind])
 		if t.prog.progress >= 0 && (t.prog.state == .Working || t.prog.state == .Blocked) do kv_u64(&p, "progress", u64(t.prog.progress))
 		if t.prog.app != "" do kv_str(&p, "app", t.prog.app)
@@ -1036,13 +952,13 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		write_strings(b, sb.hidden_sessions[:])
 		key(&o, "sort")
 		so := obj_begin(b)
-		for sec in Sort_Section do kv_str(&so, SORT_SECTION_NAMES[sec], SORT_BY_NAMES[sb.sort[sec]])
+		for sec in Sort_Section do kv_str(&so, enum_wire_name(sec), enum_wire_name(sb.sort[sec]))
 		obj_end(&so)
 		key(&o, "folded")
 		fo := obj_begin(b)
-		for f in Sidebar_Fold do kv_bool(&fo, FOLD_NAMES[f], sb.folded[f])
+		for f in Sidebar_Fold do kv_bool(&fo, enum_wire_name(f), sb.folded[f])
 		obj_end(&fo)
-		kv_str(&o, "view", SIDEBAR_VIEW_NAMES[sb.view])
+		kv_str(&o, "view", enum_wire_name(sb.view))
 		kv_bool(&o, "show_hidden", sb.show_hidden)
 		key(&o, "expanded")
 		write_strings(b, sb.expanded[:])
@@ -1090,7 +1006,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 			if k > 0 do strings.write_byte(b, ',')
 			co := obj_begin(b)
 			kv_u64(&co, "id", c.id)
-			kv_str(&co, "source", COMMENT_SOURCE_NAMES[c.source])
+			kv_str(&co, "source", enum_wire_name(c.source))
 			kv_u64(&co, "tab_id", c.tab_id)
 			kv_str(&co, "what", c.what)
 			kv_str(&co, "text", c.text)
@@ -1126,9 +1042,9 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 			if t.machine != 0 do kv_str(&to, "machine", machine_name(t.machine))
 			kv_str(&to, "kind", tab_kind_name(t.kind))
 			kv_str(&to, "title", t.title)
-			kv_str(&to, "status", TAB_STATUS_NAMES[t.status])
+			kv_str(&to, "status", enum_wire_name(t.status))
 			if t.pinned do kv_bool(&to, "pinned", true)
-			if av, is_av := t.kind.(Atlas_View_Tab); is_av do kv_str(&to, "view", ATLAS_VIEW_NAMES[av.view])
+			if av, is_av := t.kind.(Atlas_View_Tab); is_av do kv_str(&to, "view", enum_wire_name(av.view))
 			{
 				sos := os
 				pn := session_pane(&sos, t.pane)
@@ -1176,7 +1092,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 				if page := window_browser_page(t.id); page != "" do kv_str(&to, "page", page)
 			}
 			if at, is_app := t.kind.(App_Tab); is_app {
-				kv_str(&to, "app_status", APP_STATUS_NAMES[at.app_status])
+				kv_str(&to, "app_status", enum_wire_name(at.app_status))
 				if at.exit_code >= 0 do kv_u64(&to, "exit_code", u64(at.exit_code))
 				if a, has := window_app_view(t.id); has { // its process (the window's)
 					kv_u64(&to, "frames", a.frames)
@@ -1205,7 +1121,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 				status_tab_json(b, t)
 			}
 			if _, is_pi := t.kind.(Pi_Tab); is_pi {
-				kv_str(&to, "agent", AGENT_NAMES[t.agent])
+				kv_str(&to, "agent", enum_wire_name(t.agent))
 				kv_bool(&to, "waiting", t.waiting)
 				kv_bool(&to, "question", t.question)
 				if pt := t.kind.(Pi_Tab); pt.model != "" do kv_str(&to, "model", pt.model)
@@ -1244,7 +1160,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 			if i > 0 do strings.write_byte(b, ',')
 			fmt.sbprintf(b, `{{"no":%d,"name":`, m.no)
 			json_quote(b, m.name)
-			fmt.sbprintf(b, `,"status":"%s","version":`, MACHINE_STATUS_NAMES[m.status])
+			fmt.sbprintf(b, `,"status":"%s","version":`, enum_wire_name(m.status))
 			json_quote(b, m.version)
 			strings.write_string(b, `,"os":`)
 			json_quote(b, m.os)
@@ -1260,7 +1176,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 				if k > 0 do strings.write_byte(b, ',')
 				strings.write_string(b, `{"id":`)
 				json_quote(b, c.id)
-				fmt.sbprintf(b, `,"state":"%s","version":`, HARNESS_STATE_NAMES[c.state])
+				fmt.sbprintf(b, `,"state":"%s","version":`, enum_wire_name(c.state))
 				json_quote(b, c.version)
 				strings.write_string(b, `,"command":`)
 				json_quote(b, c.command)
@@ -1344,7 +1260,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		strings.write_byte(b, ']')
 		key(&l, "collapsed")
 		write_strings(b, s.layout.collapsed[:])
-		kv_str(&l, "left_tab", LEFT_TAB_NAMES[s.layout.left_tab])
+		kv_str(&l, "left_tab", enum_wire_name(s.layout.left_tab))
 		obj_end(&l)
 	}
 	key(&w, "files")
@@ -1392,23 +1308,23 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		cf := obj_begin(b)
 		for k in Caller_Kind {
 			if k == .None || k == .UI || k == .Internal || k == .Tab_Host || k == .Mod do continue // fixed policies
-			key(&cf, CALLER_NAMES[k])
+			key(&cf, enum_wire_name(k))
 			ko := obj_begin(b)
-			for cl in Command_Class do kv_str(&ko, CLASS_NAMES[cl], MODE_NAMES[s.settings.confirm[k][cl]])
+			for cl in Command_Class do kv_str(&ko, enum_wire_name(cl), enum_wire_name(s.settings.confirm[k][cl]))
 			obj_end(&ko)
 		}
 		obj_end(&cf)
 		key(&st, "confirm_close")
 		cc := obj_begin(b)
-		for k in Tab_Kind_Id do kv_str(&cc, TAB_KIND_NAMES[k], CLOSE_NAMES[s.settings.confirm_close[k]])
+		for k in Tab_Kind_Id do kv_str(&cc, enum_wire_name(k), enum_wire_name(s.settings.confirm_close[k]))
 		obj_end(&cc)
-		kv_str(&st, "theme", THEME_NAMES[s.settings.theme])
+		kv_str(&st, "theme", enum_wire_name(s.settings.theme))
 		kv_bool(&st, "reduce_motion", s.settings.reduce_motion)
 		kv_bool(&st, "dim_panes", !s.settings.dim_panes_off)
 		kv_u64(&st, "terminal_text_size", u64(s.settings.term_text_pt))
-		kv_str(&st, "appearance", APPEARANCE_NAMES[s.settings.appearance])
+		kv_str(&st, "appearance", enum_wire_name(s.settings.appearance))
 		kv_bool(&st, "light", s.settings.appearance == .System ? s.system_light : s.settings.appearance == .Light) // what shows now
-		kv_str(&st, "text_size", TEXT_SIZE_NAMES[s.settings.text_size])
+		kv_str(&st, "text_size", enum_wire_name(s.settings.text_size))
 		kv_bool(&st, "claude_skip_permissions", s.settings.claude_skip_permissions)
 		kv_bool(&st, "codex_full_access", s.settings.codex_full_access)
 		kv_bool(&st, "claude_usage_statusline", !s.settings.claude_usage_statusline_off)
@@ -1432,18 +1348,18 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		kv_str(&st, "web_listen", web_listen_address())
 		key(&st, "bell")
 		bo := obj_begin(b)
-		for g in Bell_Group do kv_bool(&bo, BELL_GROUP_NAMES[g], g not_in s.settings.bell_off)
+		for g in Bell_Group do kv_bool(&bo, enum_wire_name(g), g not_in s.settings.bell_off)
 		// per group, what applies (the defaults filled in: notify.odin); os: any group's macOS is not never
 		any_os := false
 		for g in Bell_Group do if bell_os_when(s.settings, g) != .Never do any_os = true
 		kv_bool(&bo, "os", any_os)
 		key(&bo, "macos")
 		mo := obj_begin(b)
-		for g in Bell_Group do kv_str(&mo, BELL_GROUP_NAMES[g], OS_WHEN_NAMES[bell_os_when(s.settings, g)])
+		for g in Bell_Group do kv_str(&mo, enum_wire_name(g), OS_WHEN_NAMES[bell_os_when(s.settings, g)])
 		obj_end(&mo)
 		key(&bo, "sound")
 		so := obj_begin(b)
-		for g in Bell_Group do kv_str(&so, BELL_GROUP_NAMES[g], BELL_SOUND_NAMES[bell_sound_of(s.settings, g)])
+		for g in Bell_Group do kv_str(&so, enum_wire_name(g), BELL_SOUND_NAMES[bell_sound_of(s.settings, g)])
 		obj_end(&so)
 		kv_bool(&bo, "dock", !s.settings.bell_dock_off)
 		obj_end(&bo)
@@ -1453,7 +1369,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		key(&st, "folders")
 		fo := obj_begin(b)
 		for f in Folder_Kind {
-			key(&fo, FOLDER_NAMES[f])
+			key(&fo, enum_wire_name(f))
 			fe := obj_begin(b)
 			kv_str(&fe, "path", folder_path(s.settings, f))
 			kv_bool(&fe, "custom", s.settings.folders[f] != "")
@@ -1504,7 +1420,7 @@ list_commands_json :: proc(caller: Caller) -> string {
 		kv_str(&w, "type", s.type)
 		if s.args != "" do kv_str(&w, "args", s.args)
 		kv_str(&w, "does", s.does)
-		if c, ok := s.confirm.?; ok do kv_str(&w, "confirm_class", CLASS_NAMES[c])
+		if c, ok := s.confirm.?; ok do kv_str(&w, "confirm_class", enum_wire_name(c))
 		if s.long_running do kv_bool(&w, "long_running", true)
 		if schema, ok := command_schema_json(s.type); ok {
 			key(&w, "schema")
@@ -1555,10 +1471,10 @@ harness_json :: proc(f: ^Jw) {
 		r := HARNESS_MANIFEST[it.row]
 		o := obj_begin(f.b)
 		kv_str(&o, "id", r.id)
-		kv_str(&o, "harness", HARNESS_KEYS[r.harness])
+		kv_str(&o, "harness", enum_wire_name(r.harness))
 		kv_str(&o, "kind", r.kind == .Harness ? "harness" : r.kind == .Built_In ? "built_in" : "third_party")
 		kv_str(&o, "need", r.need == .Required ? "required" : "recommended")
-		kv_str(&o, "state", HARNESS_STATE_NAMES[it.state])
+		kv_str(&o, "state", enum_wire_name(it.state))
 		if it.version != "" do kv_str(&o, "version", it.version)
 		if r.kind == .Harness && it.where_ != "" do kv_str(&o, "layout", INSTALL_LAYOUT_NAMES[it.layout])
 		kv_str(&o, "action", it.action == .Install ? "install" : it.action == .Update ? "update" : "none")
@@ -1571,8 +1487,7 @@ harness_json :: proc(f: ^Jw) {
 	key(f, "run")
 	o := obj_begin(f.b)
 	kv_str(&o, "item", harness_run.item)
-	names := [Harness_Run_Status]string{.None = "none", .Running = "running", .Done = "done", .Failed = "failed"}
-	kv_str(&o, "status", names[harness_run.status])
+	kv_str(&o, "status", enum_wire_name(harness_run.status))
 	if harness_run.exit.known do kv_u64(&o, "code", u64(harness_run.exit.code))
 	obj_end(&o)
 }
@@ -1582,9 +1497,8 @@ harness_json :: proc(f: ^Jw) {
 @(private = "file")
 setup_json :: proc(f: ^Jw) {
 	u, ok := window_setup_state()
-	names := [Setup_Step]string{.Agents = "agents", .Main = "main", .Chats = "chats", .Accounts = "accounts", .Agy_Accounts = "agy_accounts", .Folders = "folders"}
 	if ok {
-		kv_str(f, "step", names[u.step])
+		kv_str(f, "step", enum_wire_name(u.step))
 		kv_u64(f, "steps", u64(u.steps))
 		if u.err != "" do kv_str(f, "error", u.err)
 	}
@@ -1685,7 +1599,7 @@ write_machine_jobs :: proc(b: ^strings.Builder, rows: []Job_Row) {
 		kv_str(&w, "id", r.id)
 		kv_str(&w, "machine", machine_name(r.machine))
 		kv_str(&w, "name", r.name)
-		kv_str(&w, "owner", r.owner_name != "" ? JOB_OWNER_NAMES[r.owner] : "") // as that machine groups it ("" = an older core)
+		kv_str(&w, "owner", r.owner_name != "" ? enum_wire_name(r.owner) : "") // as that machine groups it ("" = an older core)
 		kv_str(&w, "owner_name", r.owner_name) // display text, cleaned
 		kv_str(&w, "schedule", r.schedule)
 		kv_bool(&w, "enabled", r.enabled)

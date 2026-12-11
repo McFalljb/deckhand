@@ -29,12 +29,6 @@ Fs_Kind :: enum u8 {
 	Symlink,
 }
 
-FS_KIND_NAMES := [Fs_Kind]string {
-	.File    = "file",
-	.Dir     = "dir",
-	.Symlink = "symlink",
-}
-
 Fs_Entry :: struct {
 	name: string,
 	kind: Fs_Kind,
@@ -1236,7 +1230,7 @@ fs_list_json :: proc(path: string, caller: Caller, with_ignored := false) -> (da
 		strings.write_string(&b, `{"name":`)
 		json_quote(&b, en.name)
 		strings.write_string(&b, `,"kind":`)
-		json_quote(&b, FS_KIND_NAMES[en.kind])
+		json_quote(&b, enum_wire_name(en.kind))
 		if en.git != "" {
 			strings.write_string(&b, `,"git":`)
 			json_quote(&b, en.git)

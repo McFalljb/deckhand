@@ -16,14 +16,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 
-APP_STATUS_NAMES := [App_Status]string {
-	.Starting       = "starting",
-	.Running        = "running",
-	.Stalled        = "stalled",
-	.Not_Responding = "not_responding",
-	.Exited         = "exited",
-}
-
 // An app's answer, from its line as sent (socket.odin): data verbatim (no
 // re-marshal); an error's code and its other fields (traceback, path…) go in data.
 App_Result :: struct {

@@ -38,12 +38,6 @@ Job_Owner_Kind :: enum u8 {
 	Chats,
 	Other,
 }
-JOB_OWNER_NAMES := [Job_Owner_Kind]string {
-	.Project = "project",
-	.Atlas   = "atlas",
-	.Chats   = "chats",
-	.Other   = "other",
-}
 
 Job_Owner :: struct {
 	kind:      Job_Owner_Kind,
@@ -178,7 +172,7 @@ job_owner_label :: proc(o: Job_Owner) -> string {
 // A group's stable key (fold state): "project:<folder>", "atlas", "chats", "other".
 job_owner_key :: proc(o: Job_Owner) -> string {
 	if o.kind == .Project do return strings.concatenate({"project:", o.path}, context.temp_allocator)
-	return JOB_OWNER_NAMES[o.kind]
+	return enum_wire_name(o.kind)
 }
 
 // The Jobs tab's groups: projects by name, then Atlas, Chats, Other; each

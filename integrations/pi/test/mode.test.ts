@@ -1,13 +1,13 @@
 // `kit:desk:mode` reaches a sidebar however late it gets ready. pi runs session_start handlers in
 // load order, each awaited (test/pi-rules.ts); the bridge loads first (`-e`) and a terminal sidebar
-// (pi-kit's) loads with the user's packages, and only listens once its own session_start has run.
+// loads with the user's packages, and only listens once its own session_start has run.
 // An extension in between that awaits I/O in its session_start (pi-computer-use does) let the
 // bridge's handshake land first, and the sidebar missed the mode and drew its column next to
 // Deckhand's panels. These load the bridge and a stand-in sidebar into the model of pi, against a
 // fake Deckhand on a unix socket.
 // node --test test/mode.test.ts (Node 22.18+ strips the types; never runs pi).
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -20,7 +20,7 @@ import { piRules } from "./pi-rules.ts";
 const TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), "deckhand-test-"));
 process.on("exit", () => rmSync(TMP_ROOT, { recursive: true, force: true }));
 
-// pi-kit's sidebar (PI_KIT_DIR) imports pi-tui; nothing here draws, so names are enough
+// the shells import pi-tui; nothing here draws, so names are enough
 const stubs: Record<string, string> = {
 	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });", // the shells' tool schemas
 	"@earendil-works/pi-tui":
@@ -29,8 +29,6 @@ const stubs: Record<string, string> = {
 };
 registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx)) });
 
-const KIT = process.env.PI_KIT_DIR ? path.join(process.env.PI_KIT_DIR, "extensions") : "";
-const noKit = !KIT || !existsSync(path.join(KIT, "sidebar/index.ts")) ? "PI_KIT_DIR (a pi-kit checkout) not set" : false;
 const MODE_QUERY = "kit:desk:mode?";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -120,7 +118,7 @@ async function fakeDeckhand(opts: { delay?: number; silent?: boolean; holdComman
 }
 
 /**
- * A terminal sidebar that gets ready the way pi-kit's does (extensions/sidebar/index.ts): it listens
+ * A terminal sidebar that gets ready late: it listens
  * for MODE_EVENT from load, ignores it until its own session_start has set its ui, and at
  * session_start draws its column unless the mode said panels. `order` records whether it heard a
  * mode before it was ready. (Whether pi-tui draws a frame between its session_start and the
@@ -179,7 +177,7 @@ test("mode: a sidebar loaded after an extension that awaits I/O in session_start
 	try {
 		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
 			const side = standInSidebar();
-			await runtime([["/user/computer-use", slowStart(150)], ["/user/pi-kit/sidebar", side.factory]]);
+			await runtime([["/user/computer-use", slowStart(150)], ["/user/sidebar", side.factory]]);
 			assert.equal(side.s.column, false, "the column is hidden: Deckhand draws the panels");
 		});
 	} finally {
@@ -192,7 +190,7 @@ test("mode: with nothing slow in between and a Deckhand that answers a little la
 	try {
 		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
 			const side = standInSidebar();
-			await runtime([["/user/pi-kit/sidebar", side.factory]]);
+			await runtime([["/user/sidebar", side.factory]]);
 			assert.equal(side.s.column, false);
 		});
 	} finally {
@@ -204,11 +202,11 @@ test("mode: after a reload or session switch (a new runtime, the reconnect token
 	const dh = await fakeDeckhand();
 	try {
 		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
-			const first = await runtime([["/user/computer-use", slowStart(80)], ["/user/pi-kit/sidebar", standInSidebar().factory]]);
+			const first = await runtime([["/user/computer-use", slowStart(80)], ["/user/sidebar", standInSidebar().factory]]);
 			await first.pi.fire("session_shutdown");
 			for (const reason of ["reload", "new"]) {
 				const side = standInSidebar();
-				const next = await runtime([["/user/computer-use", slowStart(80)], ["/user/pi-kit/sidebar", side.factory]], reason);
+				const next = await runtime([["/user/computer-use", slowStart(80)], ["/user/sidebar", side.factory]], reason);
 				assert.equal(side.s.column, false, reason);
 				await next.pi.fire("session_shutdown");
 			}
@@ -265,7 +263,7 @@ test("mode: a Deckhand that never answers the hello holds pi's start back only u
 	try {
 		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
 			const side = standInSidebar();
-			const { startMs } = await runtime([["/user/pi-kit/sidebar", side.factory]], "startup", { modeWaitMs: 120 });
+			const { startMs } = await runtime([["/user/sidebar", side.factory]], "startup", { modeWaitMs: 120 });
 			assert.ok(startMs >= 80 && startMs < 1500, `start took ${startMs} ms (the cap is 120 ms here / 1 s default, well under the 5 s hello timeout)`);
 			assert.equal(side.s.column, true, "no answer yet: the sidebar draws (the bridge's later handshake or close says otherwise)");
 		});
@@ -274,7 +272,7 @@ test("mode: a Deckhand that never answers the hello holds pi's start back only u
 	}
 	await withEnv({ DECKHAND_SOCKET: path.join(TMP_ROOT, "none.sock"), DECKHAND_TOKEN: "t" }, async () => {
 		const side = standInSidebar();
-		await runtime([["/user/pi-kit/sidebar", side.factory]]);
+		await runtime([["/user/sidebar", side.factory]]);
 		assert.deepEqual(side.s.order.slice(0, 2), ["mode:false", "ready"], "the failed connection said false before the sidebar started (no wait for the cap)");
 		assert.equal(side.s.column, true, "no Deckhand: the sidebar draws as usual");
 	});
@@ -283,29 +281,13 @@ test("mode: a Deckhand that never answers the hello holds pi's start back only u
 test("mode: outside Deckhand the bridge says nothing", async () => {
 	await withEnv({}, async () => {
 		const side = standInSidebar();
-		const { pi } = await runtime([["/user/pi-kit/sidebar", side.factory]]);
+		const { pi } = await runtime([["/user/sidebar", side.factory]]);
 		assert.deepEqual(pi.emitted.filter(([e]) => e === MODE_EVENT), []);
 		pi.events.emit(MODE_QUERY, undefined);
 		assert.deepEqual(pi.emitted.filter(([e]) => e === MODE_EVENT), [], "nothing to answer");
 		assert.deepEqual(side.s.order, ["ready"]);
 		assert.equal(side.s.column, true);
 	});
-});
-
-test("mode (PI_KIT_DIR): pi-kit's own sidebar, after a slow session_start, hands its sections to Deckhand as panels instead of drawing", { skip: noKit }, async () => {
-	const dh = await fakeDeckhand();
-	try {
-		await withEnv({ DECKHAND_SOCKET: dh.sock, DECKHAND_TOKEN: "t" }, async () => {
-			const file = path.join(KIT, "sidebar/index.ts");
-			const sidebar = (await import(file)).default;
-			const { pi } = await runtime([["/user/computer-use", slowStart(150)], [file, sidebar]]);
-			const panels = pi.emitted.filter(([e]) => e === PANELS_EVENT);
-			assert.ok(panels.length > 0, "pi-kit's sidebar is in desk mode: it publishes kit:desk:panels");
-			assert.deepEqual(panels.at(-1)![1].map((p: any) => p.panel), ["subagents", "shells", "todos"]);
-		});
-	} finally {
-		dh.close();
-	}
 });
 
 /**
@@ -336,7 +318,7 @@ async function shellReachesDeckhand(shells: [string, (pi: any) => unknown][], ow
 	}
 }
 
-/** Another shell with our tool names, as pi-kit's (extensions/shell/index.ts): it registers them at load and publishes untagged rows. */
+/** Another shell with our tool names: it registers them at load and publishes untagged rows. */
 const otherShell = (pi: any) => {
 	const tool = (name: string, execute = async () => ({ content: [{ type: "text", text: "ok" }] })) => pi.registerTool({ name, label: name, description: name, parameters: {}, execute });
 	tool("bash_bg", async () => {
@@ -352,11 +334,6 @@ test("mode: our shell alone (it stands): a running shell is a Shells panel row a
 
 test("mode: next to another shell with our tool names (ours steps back) and no sidebar, its running shell is a Shells panel row and a blocker", async () => {
 	await shellReachesDeckhand([await fromFile(OUR_SHELL), ["/user/other-shell", otherShell]], "/user/other-shell");
-});
-
-test("mode (PI_KIT_DIR): next to pi-kit's shell (ours steps back) and no sidebar, pi-kit's running shell is a Shells panel row and a blocker", { skip: noKit }, async () => {
-	const kitShell = path.join(KIT, "shell/index.ts");
-	await shellReachesDeckhand([await fromFile(OUR_SHELL), await fromFile(kitShell)], kitShell);
 });
 
 /** The bridge, loaded and started with `model` (pi's ctx.model) and `thinking` (ctx.thinkingLevel) set first. */

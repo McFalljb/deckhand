@@ -1,10 +1,10 @@
 /**
  * Deckhand's panel producer for pi tabs: background subagents (pi-subagents), todos (rpiv-todo) and
- * background shells and timers (the optional `shell`, or pi-kit's) as Deckhand panels (docs/PROTOCOL.md §5), from the data pi-kit's sidebar reads (its
- * extensions/sidebar/index.ts, without the terminal column: Deckhand draws the panels). Inert
+ * background shells and timers (the optional `shell`, or another shell extension) as Deckhand panels
+ * (docs/PROTOCOL.md §5). Inert
  * outside a Deckhand pi tab (DECKHAND_SOCKET and the tab's token) and outside the interactive TUI.
  *
- * - Publishes on PANELS_EVENT (`kit:desk:panels`, pi-kit's contract) once the bridge says
+ * - Publishes on PANELS_EVENT (`kit:desk:panels`) once the bridge says
  *   Deckhand draws panels (MODE_EVENT true), and again whenever the data changes; the bridge
  *   coalesces what it sends Deckhand to once a second and only on change.
  * - Steps back per panel (lib/claims.ts): an extension that answers the session_start
@@ -12,14 +12,14 @@
  *   panel over: what we published of it is cleared first (one empty panel: the bridge keeps one
  *   copy per panel name, the last one any producer published, and the claimant may publish
  *   nothing). So does any other
- *   producer that publishes the panel with rows on PANELS_EVENT (pi-kit's sidebar does, once
- *   MODE_EVENT says Deckhand draws panels); its copy has replaced ours already. An empty one
+ *   producer that publishes the panel with rows on PANELS_EVENT (once MODE_EVENT says Deckhand
+ *   draws panels); its copy has replaced ours already. An empty one
  *   (rows: []) takes nothing over, so a single empty message cannot hide a panel for good.
  * - Data: pi-subagents' event-bus status RPC, re-read when its job events fire; the task line of
  *   this session's own `subagent` calls; rpiv-todo's state on the session branch and `todo` tool
  *   results (completed todos fold into one "✓ N done" row from the next run on, and at once after a
  *   relaunch, /tree or compaction); the rows
- *   on SHELL_ROWS_EVENT (`kit:shell:rows`), as pi-kit's sidebar reads them.
+ *   on SHELL_ROWS_EVENT (`kit:shell:rows`).
  *
  * Never throws into pi.
  */

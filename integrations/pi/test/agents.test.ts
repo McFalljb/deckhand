@@ -144,23 +144,13 @@ test("deckhand.researcher filters optional web tools to those actually available
 	assert.ok(!researcherPartial.tools?.includes("get_search_content"));
 });
 
-test("discoverDeckhandResources excludes deckhand-desk and skips pi-kit overlaps when pi-kit is loaded", () => {
-	const alone = discoverDeckhandResources(ROOT, false);
-	const skillNames = alone.skillPaths.map((p) => path.basename(p));
-	const promptNames = alone.promptPaths.map((p) => path.basename(p));
+test("discoverDeckhandResources excludes deckhand-desk", () => {
+	const found = discoverDeckhandResources(ROOT);
+	const skillNames = found.skillPaths.map((p) => path.basename(p));
+	const promptNames = found.promptPaths.map((p) => path.basename(p));
 	assert.deepEqual(skillNames, ["adversarial-review", "delegate", "research", "simplify", "worktree-discipline"]);
 	assert.ok(!skillNames.includes("deckhand-desk"));
 	assert.deepEqual(promptNames, ["delegate.md", "research.md", "review.md", "simplify.md"]);
-
-	const withKit = discoverDeckhandResources(ROOT, true);
-	assert.deepEqual(
-		withKit.skillPaths.map((p) => path.basename(p)),
-		["research", "simplify"],
-	);
-	assert.deepEqual(
-		withKit.promptPaths.map((p) => path.basename(p)),
-		["research.md", "simplify.md"],
-	);
 });
 
 test("registerDeckhandAgents registers all 4 via pi-subagents event contract and disposes cleanly", () => {
@@ -279,8 +269,8 @@ test("extensions/guardrails/readonly.ts always blocks writes, shell tools and mu
 	};
 	readonlyGuardrails(pi as any);
 	const ctx = { cwd: ROOT, hasUI: false, ui: { notify() {}, confirm: async () => false } };
-	// Simulate an ambient non-readonly guardrails extension claiming GUARDRAILS_CAP (e.g. pi-kit)
-	pi.events.emit(CAPS_CLAIM, { capability: GUARDRAILS_CAP, owner: "pi-kit", version: 1 });
+	// Simulate an ambient non-readonly guardrails extension claiming GUARDRAILS_CAP
+	pi.events.emit(CAPS_CLAIM, { capability: GUARDRAILS_CAP, owner: "other-guardrails", version: 1 });
 	for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
 
 	const runToolCall = async (ev: any) => {
@@ -310,7 +300,7 @@ test("model-rules adds gpt_rules only for GPT models, expands ~ in PI_CODING_AGE
 	assert.equal(opts.sections.gpt_rules, undefined);
 	assert.equal(addGptRules(opts, "gpt-5.4", "  bundled rules  "), true);
 	assert.equal(opts.sections.gpt_rules, "bundled rules");
-	// Steps back if another extension (e.g. pi-kit) already populated gpt_rules
+	// Steps back if another extension already populated gpt_rules
 	assert.equal(addGptRules(opts, "gpt-5.4", "second copy"), false);
 	assert.equal(opts.sections.gpt_rules, "bundled rules");
 

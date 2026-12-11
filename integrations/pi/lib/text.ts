@@ -1,6 +1,5 @@
-// Text helpers the panels, the bridge and the shell share (unit-tested in test/unit.test.ts).
-// Copied from pi-kit (extensions/shell/lines.ts clip/duration); redact is lib/guardrails.ts's, so
-// the bundled integration needs nothing from pi-kit.
+// Text helpers the panels, the bridge and the shell share (unit-tested in test/unit.test.ts);
+// redact is lib/guardrails.ts's.
 
 import { redact } from "./guardrails.ts";
 

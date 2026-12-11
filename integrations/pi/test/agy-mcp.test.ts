@@ -1683,15 +1683,15 @@ test("review-1 item 2: deferred tools skip non-priority direct fill while deferr
 	const tinyDeferred = syntheticTool("tiny_deferred", 120);
 	const largerActive = syntheticTool("larger_active", 260);
 	const overflowActive = syntheticTool("overflow_active", 1_500);
-	const prioDeferred = syntheticTool("memory_note", 300);
-	const deferredSet = new Set(["tiny_deferred", "memory_note"]);
+	const prioDeferred = syntheticTool("remember", 300);
+	const deferredSet = new Set(["tiny_deferred", "remember"]);
 
-	// Overflowing budget: memory_note (deferred priority) is direct, larger_active (active) beats tiny_deferred (deferred) for fill
+	// Overflowing budget: remember (deferred priority) is direct, larger_active (active) beats tiny_deferred (deferred) for fill
 	const tools = [tinyDeferred, largerActive, overflowActive, prioDeferred];
 	const plan = planBridgeTools(tools, { budgetBytes: 1_500, deferredTools: deferredSet });
 	const directNames = new Set(plan.direct.map((t) => t.name));
 	const gwNames = new Set(plan.gatewayOnly.map((t) => t.name));
-	assert.ok(directNames.has("memory_note"), "deferred priority tool must still be taken in priority phase");
+	assert.ok(directNames.has("remember"), "deferred priority tool must still be taken in priority phase");
 	assert.ok(directNames.has("larger_active"), "active non-priority tool should fill remaining room");
 	assert.equal(directNames.has("tiny_deferred"), false, "non-priority deferred tool must not take a direct slot");
 	assert.ok(gwNames.has("tiny_deferred"), "non-priority deferred tool must land in gatewayOnly");
@@ -1705,7 +1705,7 @@ test("review-1 item 2: deferred tools skip non-priority direct fill while deferr
 	// All-fits shortcut still applies when ALL tools (active + deferred) fit
 	const smallPlan = planBridgeTools([tinyDeferred, largerActive, prioDeferred], { budgetBytes: 32_000, deferredTools: deferredSet });
 	assert.equal(smallPlan.gateway, undefined);
-	assert.deepEqual(smallPlan.direct.map((t) => t.name), ["larger_active", "memory_note", "tiny_deferred"]);
+	assert.deepEqual(smallPlan.direct.map((t) => t.name), ["larger_active", "remember", "tiny_deferred"]);
 });
 
 test("review-1 item 3: 3000 tools stay strictly within BRIDGE_EAGER_BUDGET_BYTES with bounded gateway and instructions tool-name lists", () => {

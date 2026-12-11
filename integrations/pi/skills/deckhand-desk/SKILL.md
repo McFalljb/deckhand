@@ -3,7 +3,7 @@ name: deckhand-desk
 description: How Deckhand works and how to drive it as Atlas, its built-in agent, with desk_state, desk_run, desk_prompt, desk_wait, desk_watch and desk_events, app tabs (a game engine or another program in a tab) with app_call, app_screenshot, app_input and app_events, and browser tabs (web pages) with browser_tabs, browser_open, browser_read, browser_screenshot, browser_wait, browser_console, browser_network and browser_comments, and acting on them with browser_click, browser_type, browser_press, browser_scroll, browser_select, browser_hover and browser_upload - projects, open sessions, pi, shell and app tabs, panels, confirmations and permission modes, and what Atlas must never do. Use when those tools are available and the user asks about or wants something done in Deckhand or its other sessions.
 ---
 
-<!-- Deckhand ships this skill (integrations/pi/skills/deckhand-desk; from pi-kit's skills/desk) and passes it to Atlas with --skill. pi lists --skill paths after the user's and packages' skills and keeps the first skill of a name, so it has its own name: a pi-kit `desk` skill may still be listed beside it, and Atlas's prompt names this one. -->
+<!-- Deckhand ships this skill (integrations/pi/skills/deckhand-desk) and passes it to Atlas with --skill. pi lists --skill paths after the user's and packages' skills and keeps the first skill of a name, so it has its own name, and Atlas's prompt names this one. -->
 
 # Driving Deckhand (Atlas)
 

@@ -118,7 +118,7 @@ test("panels extension: shells from another extension are not clickable; OUR_SHE
 		await f.fire("session_start", {}, f.ctx());
 		f.pi.events.emit(MODE_EVENT, true);
 
-		// Untagged rows (pi-kit's shell): must NOT have id/clickable.
+		// Untagged rows (another shell): must NOT have id/clickable.
 		f.pi.events.emit(SHELL_ROWS_EVENT, [{ id: "sh9", status: "4s", label: "sleep 5" }]);
 		const foreignRows = published.at(-1)?.find((p) => p.panel === "shells")?.rows ?? [];
 		assert.equal(foreignRows[1]?.id, undefined);

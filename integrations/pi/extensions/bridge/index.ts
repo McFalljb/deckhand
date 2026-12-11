@@ -13,12 +13,12 @@
  *   absent when unknown; never anything else of the model), also after a model or thinking switch.
  * - Tells other extensions its tab id (`deckhand:tab`, after each handshake).
  * - If the hello result's `capabilities` include `panels`, publishes the panels producers hand it
- *   on `kit:desk:panels` (extensions/panels, pi-kit's sidebar or any other; merged by panel name)
+ *   on `kit:desk:panels` (extensions/panels or any other; merged by panel name)
  *   as `panel.set`, or `panel.remove` once a panel empties, at most once a second and only when
  *   they changed. `kit:desk:mode` tells producers whether Deckhand draws panels (after each
  *   handshake; false while the bridge has never connected), and again once every extension's
  *   session_start has run (`resources_discover`) and on `kit:desk:mode?`: a sidebar that only
- *   listens once its own session_start ran (pi-kit's, loaded after us) missed the first one when an
+ *   listens once its own session_start ran (loaded after us) missed the first one when an
  *   extension in between awaited I/O. session_start waits for the first handshake (at most
  *   MODE_WAIT_MS), so the mode is known before later extensions start, and such a sidebar is hidden
  *   by the time every session_start has run (it may still draw one frame if a later extension yields).
@@ -510,7 +510,7 @@ export default function (pi: ExtensionAPI, opts: BridgeOptions = {}) {
 		actionItems = Array.isArray(items) ? (items as WireActionItem[]) : [];
 		flushActionItems();
 	});
-	const shellSeen = { ours: false }; // pi-kit's shell's empty rows next to ours do not clear the blockers
+	const shellSeen = { ours: false }; // another shell's empty rows next to ours do not clear the blockers
 	pi.events.on(SHELL_ROWS_EVENT, (v) => {
 		const rows = shellRows(shellSeen, v);
 		if (!rows) return;

@@ -1,5 +1,5 @@
-// Helpers for the optional shell extension (unit-tested in test/kit.test.ts). From pi-kit's
-// extensions/shell/lines.ts; clip, duration, MAX_LINE and MATCH_CAP are lib/text.ts's (the same code).
+// Helpers for the optional shell extension (unit-tested in test/kit.test.ts); clip, duration,
+// MAX_LINE and MATCH_CAP are lib/text.ts's.
 
 import { spawnSync } from "node:child_process";
 import { MessageChannel, receiveMessageOnPort, Worker } from "node:worker_threads";

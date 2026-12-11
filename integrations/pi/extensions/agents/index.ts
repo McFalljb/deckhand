@@ -10,8 +10,7 @@
  *   `subagent` call, and reported once as a warning.
  * - Exposes Deckhand's bundled workflow skills (`delegate`, `adversarial-review`, `research`,
  *   `simplify`, `worktree-discipline`) and prompt templates (`/delegate`, `/review`, `/research`,
- *   `/simplify`) through pi's `resources_discover` hook (stepping back for pi-kit's overlapping
- *   names when pi-kit is also installed).
+ *   `/simplify`) through pi's `resources_discover` hook.
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,8 +22,6 @@ import {
 	type ModelRef,
 	type RegisterSummary,
 } from "../../lib/agents.ts";
-import { commandPaths } from "../../lib/claims.ts";
-import { isKitGuardrails } from "../../lib/guardrails.ts";
 import { ANSI } from "../../lib/text.ts";
 
 const INTEGRATION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -39,21 +36,6 @@ function plainText(s: string): string {
 
 function notesDirFromEnv(): string | undefined {
 	return process.env.PI_KIT_NOTES_DIR?.trim() || undefined;
-}
-
-function isPiKitLoaded(pi: any): boolean {
-	try {
-		if (commandPaths(pi, "guardrails").some(isKitGuardrails)) return true;
-		if (typeof pi?.getCommands === "function") {
-			for (const c of pi.getCommands()) {
-				const p = String(c?.sourceInfo?.path ?? "");
-				if (/[\\/]pi-kit[\\/]/.test(p)) return true;
-			}
-		}
-	} catch {
-		// best-effort check before initialization
-	}
-	return false;
 }
 
 function parentModelKey(ctx: any): string {
@@ -174,7 +156,7 @@ export default function deckhandAgents(pi: any) {
 		register(ctx);
 	};
 
-	pi.on("resources_discover", () => discoverDeckhandResources(INTEGRATION_DIR, isPiKitLoaded(pi)));
+	pi.on("resources_discover", () => discoverDeckhandResources(INTEGRATION_DIR));
 
 	pi.on("session_start", (_event: any, ctx?: any) => {
 		register(ctx);

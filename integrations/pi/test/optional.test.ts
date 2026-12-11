@@ -1,7 +1,5 @@
 // Deckhand's optional pi extensions (guardrails, shell, notes; extensions.json `required: false`) and
-// Atlas's desk skill: what each does in a fake pi, and how each steps back next to pi-kit's copy.
-// With PI_KIT_DIR set to a pi-kit checkout, the overlap tests load pi-kit's own (unmodified)
-// extensions next to ours; without it they are skipped.
+// Atlas's desk skill: what each does in a fake pi, and how each steps back for another copy.
 // node --test test/optional.test.ts (Node 22.18+ strips the types; never runs pi).
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,8 +7,7 @@ import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { CAPS_CLAIM, CAPS_QUERY, commandPaths, GUARDRAILS_CAP, NOTES_CAP } from "../lib/claims.ts";
-import { isKitGuardrails } from "../lib/guardrails.ts";
+import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, NOTES_CAP } from "../lib/claims.ts";
 import { blockers, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../lib/protocol.ts";
 
 // Run from inside a pi subagent (a Deckhand worker), these are inherited; the extensions read them.
@@ -55,8 +52,6 @@ registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const ROOT = path.join(HERE, "..");
-const KIT = process.env.PI_KIT_DIR ? path.join(process.env.PI_KIT_DIR, "extensions") : "";
-const noKit = !KIT || !existsSync(path.join(KIT, "guardrails/index.ts")) ? "PI_KIT_DIR (a pi-kit checkout) not set" : false;
 
 /**
  * A fake pi that keeps pi's run-time rules for several extensions in one process: the first
@@ -210,8 +205,7 @@ test("manifest: guardrails, shell, notes, agents, model-rules, memory and action
 	for (const e of opt) assert.ok(typeof e.does === "string" && e.does && !e.does.includes("\n") && e.does.length <= 120, `${e.name}: one line for Settings`);
 });
 
-test("Atlas's skill: deckhand-desk (pi keeps the first skill of a name and --skill paths come last, so it cannot share pi-kit's `desk`); Deckhand's names, no env variable names", () => {
-	assert.ok(!existsSync(path.join(ROOT, "skills/desk")), "no skill named like pi-kit's");
+test("Atlas's skill: deckhand-desk; Deckhand's names, no env variable names", () => {
 	const text = readFileSync(path.join(ROOT, "skills/deckhand-desk/SKILL.md"), "utf8");
 	assert.match(text, /^---\nname: deckhand-desk\ndescription: How Deckhand works/);
 	assert.doesNotMatch(text, /pi-desk|PI_DESK|DECKHAND_[A-Z]/);
@@ -223,14 +217,6 @@ test("Atlas's skill: deckhand-desk (pi keeps the first skill of a name and --ski
 async function guardrailsIn(f: ReturnType<typeof fakePi>, owner = "deckhand") {
 	const { default: load } = await import(`../extensions/guardrails/index.ts?${Math.random()}`);
 	load(f.api(owner, path.join(ROOT, "extensions/guardrails/index.ts")));
-}
-
-/** A folder laid out like pi-kit's guardrails (index.ts next to core.ts); its index.ts path. */
-function kitLike(): string {
-	const dir = path.join(mkdtempSync(path.join(TMP_ROOT, "deckhand-kitlike-")), "extensions/guardrails");
-	mkdirSync(dir, { recursive: true });
-	for (const f of ["index.ts", "core.ts", "readonly.ts"]) writeFileSync(path.join(dir, f), "export default () => {};\n");
-	return path.join(dir, "index.ts");
 }
 
 test("guardrails: PI_KIT_READONLY=1 (Deckhand's read-only jobs) blocks edits, writes and mutating bash; without it they run", async () => {
@@ -260,7 +246,7 @@ test("guardrails: alone it asks once for a rule's command and redacts secrets in
 	});
 });
 
-test("guardrails: steps back for an extension that claims guardrails, and for another /guardrails (pi-kit's makes no claim)", async () => {
+test("guardrails: steps back for an extension that claims guardrails", async () => {
 	await withEnv({ PI_KIT_READONLY: "1", PI_CODING_AGENT_DIR: askConfig() }, async () => {
 		// a claim, answering the query
 		const a = fakePi();
@@ -271,20 +257,13 @@ test("guardrails: steps back for an extension that claims guardrails, and for an
 		assert.deepEqual(await a.fire("tool_call", { toolName: "edit", input: {} }), [undefined], "its read-only blocking is the other's too");
 		assert.deepEqual(await a.fire("tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] }), [undefined]);
 		assert.equal(a.asked.length, 0);
-		// pi-kit's /guardrails (its entry file, next to its core.ts): ours steps back, and says so once
-		const b = fakePi();
-		await guardrailsIn(b);
-		b.api("pi-kit", kitLike()).registerCommand("guardrails", { handler: async () => {} });
-		await b.fire("session_start");
-		assert.deepEqual(await b.fire("tool_call", forcePush), [undefined]);
-		assert.equal(b.asked.length, 0);
-		assert.equal(b.notices.filter((n) => /Deckhand's guardrails stepped back/.test(n)).length, 1, b.notices.join("\n"));
-		await b.fire("session_start");
-		assert.equal(b.notices.filter((n) => /stepped back/.test(n)).length, 1, "once");
+		assert.equal(a.notices.filter((n) => /Deckhand's guardrails stepped back/.test(n)).length, 1, a.notices.join("\n"));
+		await a.fire("session_start");
+		assert.equal(a.notices.filter((n) => /stepped back/.test(n)).length, 1, "once");
 	});
 });
 
-test("guardrails: another extension's /guardrails (not pi-kit's entry files) does not turn ours off", async () => {
+test("guardrails: another extension's /guardrails (without a claim) does not turn ours off", async () => {
 	await withEnv({ PI_KIT_READONLY: undefined, PI_CODING_AGENT_DIR: askConfig() }, async () => {
 		for (const file of ["/somewhere/else/guardrails/index.ts", "/x/my-rails.ts", path.join(ROOT, "extensions/guardrails/index.ts")]) {
 			const f = fakePi();
@@ -315,24 +294,6 @@ test("guardrails: a write or edit that would put this session's [REDACTED] marke
 		}
 		assert.deepEqual(await f.fire("tool_call", { toolName: "write", input: { path: "/w/a.txt", content: "plain" } }), [undefined]);
 	});
-});
-
-test("isKitGuardrails: pi-kit's guardrails entry files only (index.ts or readonly.ts next to its core.ts)", () => {
-	const kit = kitLike();
-	assert.equal(isKitGuardrails(kit), true);
-	assert.equal(isKitGuardrails(path.join(path.dirname(kit), "readonly.ts")), true);
-	assert.equal(isKitGuardrails(path.join(ROOT, "extensions/guardrails/index.ts")), false, "ours");
-	assert.equal(isKitGuardrails("/nope/extensions/guardrails/index.ts"), false, "no core.ts beside it");
-	assert.equal(isKitGuardrails(undefined), false);
-});
-
-test("commandPaths: the source file of each copy of a command (pi's name, name:1, name:2), not a prefix", () => {
-	const pi = (names: string[]) => ({ getCommands: () => names.map((name, i) => ({ name, source: "extension", sourceInfo: { path: `/e${i}.ts` } })) });
-	assert.deepEqual(commandPaths(pi(["guardrails"]), "guardrails"), ["/e0.ts"]);
-	assert.deepEqual(commandPaths(pi(["guardrails:1", "guardrails:2"]), "guardrails"), ["/e0.ts", "/e1.ts"]);
-	assert.deepEqual(commandPaths(pi(["guardrails-plus", "guardrails:x"]), "guardrails"), []);
-	assert.deepEqual(commandPaths({ getCommands: () => { throw new Error("not initialized"); } }, "guardrails"), []);
-	assert.deepEqual(commandPaths({}, "guardrails"), []);
 });
 
 // ---- shell ----
@@ -1345,18 +1306,7 @@ test("notes: names the notes folder only from PI_KIT_NOTES_DIR (no path of its o
 	assert.equal(off.sent.length, 0);
 });
 
-test("notes: steps back for pi-kit's reminder (on the branch since it became due) for good, and for a claim", async () => {
-	const f = fakePi();
-	await notesIn(f);
-	f.setPercent(80);
-	await f.fire("turn_end", toolTurn);
-	f.branch.push({ type: "custom_message", customType: "pi-kit-notes" }); // pi appends what turn_end handlers queued
-	await f.fire("turn_start");
-	assert.equal(f.sent.length, 0);
-	await f.fire("session_compact");
-	await f.fire("turn_end", toolTurn);
-	await f.fire("turn_start");
-	assert.equal(f.sent.length, 0, "quiet for good");
+test("notes: steps back for a claim", async () => {
 	const g = fakePi();
 	await notesIn(g);
 	g.events.emit(CAPS_CLAIM, { capability: NOTES_CAP, owner: "other" });
@@ -1366,101 +1316,19 @@ test("notes: steps back for pi-kit's reminder (on the branch since it became due
 	assert.equal(g.sent.length, 0);
 });
 
-// ---- next to pi-kit's own copies (PI_KIT_DIR) ----
-
-test("overlap: ours and pi-kit's guardrails in one pi ask once for one command (ours steps back)", { skip: noKit }, async () => {
-	await withEnv({ PI_KIT_READONLY: undefined, PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		const f = fakePi();
-		await guardrailsIn(f); // -e: first
-		(await import(path.join(KIT, "guardrails/index.ts"))).default(f.api("pi-kit", path.join(KIT, "guardrails/index.ts")));
-		await f.fire("session_start");
-		await f.fire("tool_call", forcePush);
-		assert.equal(f.asked.length, 1, "asked once: by pi-kit's copy");
-		// the control: ours alone asks once too, and so would two that did not step back (twice)
-		const g = fakePi();
-		await guardrailsIn(g);
-		await g.fire("session_start");
-		await g.fire("tool_call", forcePush);
-		assert.equal(g.asked.length, 1);
-	});
-	await withEnv({ PI_KIT_READONLY: "1", PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		const f = fakePi();
-		await guardrailsIn(f);
-		(await import(`${path.join(KIT, "guardrails/index.ts")}?ro`)).default(f.api("pi-kit", path.join(KIT, "guardrails/index.ts")));
-		await f.fire("session_start");
-		const out = await f.fire("tool_call", { toolName: "edit", input: {} });
-		assert.equal(out.filter((r) => r?.block).length, 1, "read-only still enforced, by pi-kit's copy");
-	});
-});
-
-test("overlap: ours and pi-kit's notes send one reminder (pi-kit's)", { skip: noKit }, async () => {
-	const f = fakePi();
-	await notesIn(f);
-	await withEnv({ PI_SUBAGENT_CHILD: undefined, PI_KIT_NOTES_REMIND_PERCENT: undefined }, async () => (await import(path.join(KIT, "notes/index.ts"))).default(f.api("pi-kit")));
-	f.setPercent(80);
-	await f.fire("turn_end", toolTurn); // ours first (-e), then pi-kit's, which sends
-	await f.fire("turn_start");
-	await f.fire("agent_end");
-	assert.deepEqual(f.sent.map((m) => m.customType), ["pi-kit-notes"]);
-});
-
-test("overlap: ours and pi-kit's shell in one pi: ours steps back; pi-kit's tools, one /shells, and pi-kit's rows are the Shells panel", { skip: noKit }, async () => {
-	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		const f = fakePi();
-		(await import(`../extensions/panels/index.ts?${Math.random()}`)).default(f.api("deckhand"));
-		await shellIn(f); // -e: first
-		const kitShell = path.join(KIT, "shell/index.ts");
-		(await import(kitShell)).default(f.api("pi-kit", kitShell));
-		await f.fire("session_start");
-		for (const name of ["bash_bg", "monitor", "wake_later", "shell_stop", "shell_list"]) assert.equal(f.tools.get(name)?.owner, "pi-kit", name);
-		assert.deepEqual(f.commands.filter((c) => c.name === "shells").map((c) => c.owner), ["pi-kit"], "one /shells");
-		assert.equal(f.notices.filter((n) => /Deckhand's shell stepped back/.test(n)).length, 1);
-		f.events.emit(MODE_EVENT, true);
-		await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 5" }, undefined, undefined, f.ctx);
-		f.events.emit("kit:sidebar", false); // pi-kit's shell refreshes on this
-		const shells = f.emitted.filter(([e]) => e === PANELS_EVENT).at(-1)![1].find((p: any) => p.panel === "shells");
-		assert.match(shells.rows[1]?.text ?? "", /^sh1 /, "pi-kit's task in the Shells panel");
-		assert.equal(f.widgets.get("deckhand-shell"), undefined, "ours draws nothing");
-		await f.fire("session_shutdown");
-	});
-});
-
-// pi's own skill loader (PI_PACKAGE_DIR: an installed @earendil-works/pi-coding-agent; its library
-// function only, never the pi program), in pi 1.5.0's order: package skills, then --skill paths.
-const PI_PKG = process.env.PI_PACKAGE_DIR;
-test("precedence: next to a package skill named desk (pi-kit's), pi loads deckhand-desk from --skill, with no collision", { skip: !PI_PKG || !existsSync(path.join(PI_PKG, "dist/core/skills.js")) ? "PI_PACKAGE_DIR not set" : false }, async () => {
-	const { loadSkills } = await import(path.join(PI_PKG!, "dist/core/skills.js"));
-	const tmp = mkdtempSync(path.join(TMP_ROOT, "deckhand-skills-"));
-	const pkg = path.join(tmp, "pkg/skills/desk");
-	mkdirSync(pkg, { recursive: true });
-	writeFileSync(path.join(pkg, "SKILL.md"), "---\nname: desk\ndescription: pi-kit's desk skill (pi-desk)\n---\n# pi-desk\n");
-	const ours = path.join(ROOT, "skills/deckhand-desk");
-	const r = loadSkills({ cwd: tmp, agentDir: path.join(tmp, "agent"), includeDefaults: false, skillPaths: [path.join(tmp, "pkg/skills"), ours] });
-	const byName = new Map(r.skills.map((x: any) => [x.name, x.filePath]));
-	assert.equal(byName.get("deckhand-desk"), path.join(ours, "SKILL.md"), "ours loads");
-	assert.equal(byName.get("desk"), path.join(pkg, "SKILL.md"), "the package's desk stays (a same-named --skill would lose to it)");
-	assert.deepEqual(r.diagnostics.filter((d: any) => d.type === "collision"), []);
-	// the rule this relies on: a same-named --skill (last) loses
-	const same = path.join(tmp, "same/desk");
-	mkdirSync(same, { recursive: true });
-	writeFileSync(path.join(same, "SKILL.md"), "---\nname: desk\ndescription: x\n---\n");
-	const r2 = loadSkills({ cwd: tmp, agentDir: path.join(tmp, "agent"), includeDefaults: false, skillPaths: [path.join(tmp, "pkg/skills"), path.join(tmp, "same")] });
-	assert.equal(r2.skills.find((x: any) => x.name === "desk").filePath, path.join(pkg, "SKILL.md"));
-});
-
 // ---- shell rows: only ours, once ours are seen ----
 
-test("shellRows: rows tagged as ours always count; untagged ones (pi-kit's shell) only until ours were seen", () => {
+test("shellRows: rows tagged as ours always count; untagged ones (another shell) only until ours were seen", () => {
 	const seen = { ours: false };
 	const ours = (rows: object[]) => Object.assign(rows, { [Symbol.for("deckhand.shell.rows")]: true });
-	assert.deepEqual(shellRows(seen, [{ id: "sh9" }]), [{ id: "sh9" }], "pi-kit's shell alone: its rows");
+	assert.deepEqual(shellRows(seen, [{ id: "sh9" }]), [{ id: "sh9" }], "another shell alone: its rows");
 	assert.deepEqual([...shellRows(seen, ours([{ id: "sh1" }]))!], [{ id: "sh1" }]);
-	assert.equal(shellRows(seen, []), undefined, "pi-kit's empty rows next to ours: ignored");
+	assert.equal(shellRows(seen, []), undefined, "another shell's empty rows next to ours: ignored");
 	assert.deepEqual([...shellRows(seen, ours([]))!], []);
 	assert.deepEqual(shellRows(seen, "junk"), undefined);
 });
 
-test("shell: pi-kit's empty kit:shell:rows does not empty our Shells panel", async () => {
+test("shell: another shell's empty kit:shell:rows does not empty our Shells panel", async () => {
 	const f = fakePi();
 	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
 		(await import(`../extensions/panels/index.ts?${Math.random()}`)).default(f.api("deckhand"));
@@ -1468,7 +1336,7 @@ test("shell: pi-kit's empty kit:shell:rows does not empty our Shells panel", asy
 		await f.fire("session_start");
 		f.events.emit(MODE_EVENT, true);
 		await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 5" }, undefined, undefined, f.ctx);
-		f.events.emit(SHELL_ROWS_EVENT, []); // pi-kit's shell, refreshing on kit:sidebar
+		f.events.emit(SHELL_ROWS_EVENT, []); // another shell's rows
 		const shells = f.emitted.filter(([e]) => e === PANELS_EVENT).at(-1)![1].find((p: any) => p.panel === "shells");
 		assert.match(shells.rows[1]?.text ?? "", /^sh1 /);
 		await f.fire("session_shutdown");

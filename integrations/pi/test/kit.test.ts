@@ -1,5 +1,5 @@
-// pi-kit's tests of the code the optional guardrails and shell extensions bundle (lib/guardrails.ts,
-// lib/shell.ts), ported from pi-kit's test/unit.test.ts at 6af842f with the imports pointed here.
+// Tests of the code the optional guardrails and shell extensions bundle (lib/guardrails.ts,
+// lib/shell.ts).
 // node --test test/kit.test.ts (Node 22.18+ strips the types; never runs pi).
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";

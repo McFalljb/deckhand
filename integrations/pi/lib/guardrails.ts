@@ -1,9 +1,7 @@
 /**
- * Deckhand's guardrails (the optional `guardrails` extension, and the command gate of `shell`), from
- * pi-kit's extensions/guardrails/core.ts: best-effort safety rails, not a sandbox. Same config
- * files, presets and PI_KIT_READONLY as pi-kit's, so a user's rules apply to either copy.
- * Differences: warnings say "Deckhand guardrails", and the hooks step back for another guardrails
- * extension (register below; lib/claims.ts).
+ * Deckhand's guardrails (the optional `guardrails` extension, and the command gate of `shell`):
+ * best-effort safety rails, not a sandbox. The hooks step back for another guardrails extension
+ * (register below; lib/claims.ts).
  *
  * - Command rules are opt-in: with no config no command asks or is blocked. The user turns on
  *   named presets (destructive git, rm -rf, deploys, cluster/infra changes, alert silencing, SQL
@@ -25,12 +23,12 @@
  * Commands the user types with `!` go through user_bash, not tool_call, and are not gated.
  */
 
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CAPS_CLAIM, CAPS_QUERY, commandPaths, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
+import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
 import { isMutatingCommand, mutatingReason } from "./shell-scanner.ts";
 
 export { isMutatingCommand, mutatingReason };
@@ -385,19 +383,6 @@ export function describeRules(files: string[], rules: Rule[], warnings: string[]
 // checkCommand; here they are blocked outright in read-only sessions and get bash-level redaction.
 const SHELL_TOOLS = new Set(["bash_bg", "monitor", "shell_stop", "shell_list", "wake_later"]);
 
-/**
- * Whether `file` is one of pi-kit's guardrails entry files: extensions/guardrails/index.ts or
- * readonly.ts with pi-kit's core.ts beside it (ours has no core.ts: its code is lib/guardrails.ts).
- */
-export function isKitGuardrails(file: string | undefined): boolean {
-	if (!file || !/[\\/]extensions[\\/]guardrails[\\/](?:index|readonly)\.ts$/.test(file)) return false;
-	try {
-		return existsSync(path.join(path.dirname(file), "core.ts"));
-	} catch {
-		return false;
-	}
-}
-
 /** The marker redact() puts in place of a secret ("[REDACTED]", "[REDACTED JWT]", …). */
 const MARKER = /\[REDACTED(?: [A-Z ]+)?\]/;
 
@@ -426,8 +411,7 @@ export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }
 function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): void {
 	// Why this copy stepped back ("" = it acts). Another guardrails extension's hooks would run next
 	// to ours (pi runs every copy's), asking twice for one command: one that claims GUARDRAILS_CAP
-	// (then or later), or pi-kit's, which makes no claim: its /guardrails registered from its own
-	// entry file (isKitGuardrails). Any other /guardrails leaves ours on.
+	// (then or later). Another /guardrails alone leaves ours on.
 	let yielded = "";
 	let told = false; // the step-back notice was shown
 	let redactedHere = false; // this session's redaction hid something (markerWrite)
@@ -435,14 +419,10 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		const claim = parseClaim(c);
 		if (claim?.capability === GUARDRAILS_CAP) yielded ||= `${claim.owner} provides guardrails`;
 	});
-	const standing = () => {
-		const kit = yielded ? undefined : commandPaths(pi, "guardrails").find(isKitGuardrails);
-		if (kit) yielded = `pi-kit's guardrails is loaded (${kit}): its rules apply`;
-		return !yielded;
-	};
+	const standing = () => !yielded;
 
 	// /guardrails: at session_start, and only when no other copy is loaded (pi would name two
-	// `/guardrails:1` and `/guardrails:2`; lib/claims.ts). Next to pi-kit's, pi-kit's is the one.
+	// `/guardrails:1` and `/guardrails:2`; lib/claims.ts).
 	let registered = false;
 	const registerCommand = () => {
 		registered = true;

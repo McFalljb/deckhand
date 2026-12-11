@@ -1,4 +1,4 @@
-// Name conflicts with the user's own pi extensions (pi-kit's or anyone's), in a model of pi's own
+// Name conflicts with the user's own pi extensions, in a model of pi's own
 // rules (test/pi-rules.ts, from pi's source): two extensions that register one tool or flag name
 // while loading stop pi from starting at all, so no bundled extension may register one then.
 // The optional shell steps back for another extension that has its tool names; guardrails leaves
@@ -7,7 +7,7 @@
 // node --test test/conflicts.test.ts (Node 22.18+ strips the types; never runs pi).
 import { assertTempData } from "./temp-home.ts"; // first: HOME and XDG_DATA_HOME in a temp folder (antigravity's data dir)
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -27,8 +27,6 @@ const stubs: Record<string, string> = {
 registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx)) });
 
 const ROOT = path.join(path.dirname(new URL(import.meta.url).pathname), "..");
-const KIT = process.env.PI_KIT_DIR ? path.join(process.env.PI_KIT_DIR, "extensions") : "";
-const noKit = !KIT || !existsSync(path.join(KIT, "shell/index.ts")) ? "PI_KIT_DIR (a pi-kit checkout) not set" : false;
 const SHELL_TOOLS = ["bash_bg", "monitor", "wake_later", "shell_stop", "shell_list"];
 const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_KIT_READONLY", "PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD"];
 
@@ -52,7 +50,7 @@ async function withEnv<T>(env: Record<string, string>, f: () => T | Promise<T>):
 const ours = async (name: string) => (await import(`../extensions/${name}/index.ts?${Math.random()}`)).default;
 const ourPath = (name: string) => path.join(ROOT, "extensions", name);
 
-/** A stand-in for pi-kit's shell, as the user's settings load it: its tools and /shells, registered while loading. */
+/** A stand-in for another shell extension, as the user's settings load it: its tools and /shells, registered while loading. */
 const standInShell = (names = SHELL_TOOLS) => (pi: any) => {
 	for (const name of names) pi.registerTool({ name, parameters: {}, execute: async () => ({ content: [] }) });
 	pi.registerCommand("shells", { handler: async () => {} });
@@ -93,16 +91,16 @@ test("no bundled extension registers a tool or flag while loading (pi would refu
 	}
 });
 
-test("shell: next to a stand-in pi-kit shell from the user's settings, pi starts with one copy of each tool (theirs) and one /shells; ours says so", async () => {
+test("shell: next to a stand-in shell from the user's settings, pi starts with one copy of each tool (theirs) and one /shells; ours says so", async () => {
 	await withEnv({}, async () => {
 		const pi = piRules();
 		await pi.load(ourPath("shell"), await ours("shell")); // -e: first
-		await pi.load("/home/u/pi-kit/extensions/shell/index.ts", standInShell());
+		await pi.load("/home/u/my-shell/extensions/shell/index.ts", standInShell());
 		const r = await pi.start();
 		assert.deepEqual(r, { exitCode: 0, errors: [] });
-		assert.deepEqual(pi.tools().map((t) => [t.name, t.owner]), SHELL_TOOLS.map((n) => [n, "/home/u/pi-kit/extensions/shell/index.ts"]));
+		assert.deepEqual(pi.tools().map((t) => [t.name, t.owner]), SHELL_TOOLS.map((n) => [n, "/home/u/my-shell/extensions/shell/index.ts"]));
 		assert.deepEqual(pi.commands().map((c) => c.name), ["shells"], "not /shells:1 and /shells:2");
-		assert.equal(pi.notices.filter((n) => /Deckhand's shell stepped back.*\/home\/u\/pi-kit\/extensions\/shell\/index\.ts/.test(n)).length, 1, pi.notices.join("\n"));
+		assert.equal(pi.notices.filter((n) => /Deckhand's shell stepped back.*\/home\/u\/my-shell\/extensions\/shell\/index\.ts/.test(n)).length, 1, pi.notices.join("\n"));
 		assert.equal(pi.emitted.filter(([e]) => e === "kit:shell:rows").length, 0, "publishes no rows: the Shells panel is the other shell's");
 		await pi.fire("session_shutdown");
 	});
@@ -131,10 +129,10 @@ test("shell: alone, it registers its tools and /shells at session start", async 
 	});
 });
 
-test("guardrails: next to pi-kit's, one /guardrails (pi-kit's); alone, ours", async () => {
-	const dir = path.join(mkdtempSync(path.join(TMP_ROOT, "deckhand-kitlike-")), "extensions/guardrails");
+test("guardrails: next to another /guardrails, one /guardrails (theirs); alone, ours", async () => {
+	const dir = path.join(mkdtempSync(path.join(TMP_ROOT, "deckhand-other-")), "extensions/guardrails");
 	mkdirSync(dir, { recursive: true });
-	for (const f of ["index.ts", "core.ts"]) writeFileSync(path.join(dir, f), "export default () => {};\n");
+	writeFileSync(path.join(dir, "index.ts"), "export default () => {};\n");
 	await withEnv({}, async () => {
 		const pi = piRules();
 		await pi.load(ourPath("guardrails"), await ours("guardrails"));
@@ -179,25 +177,6 @@ test("loadedTools, loadedCommands: who else provides a name; nothing when pi can
 	assert.equal(loadedTools(loading, ["bash_bg"]).size, 0);
 	assert.equal(loadedCommands(loading, ["shells"]).size, 0);
 	assert.equal(loadedTools({}, ["bash_bg"]).size, 0, "an older pi without getAllTools");
-});
-
-test("overlap: ours next to pi-kit's own extensions (shell, guardrails, notes, desk, desk-browser, desk-bridge), pi starts", { skip: noKit }, async () => {
-	const bin = mkdtempSync(path.join(os.tmpdir(), "deckhand-agy-bin-"));
-	symlinkSync(path.join(ROOT, "test/fake-agy.mjs"), path.join(bin, "agy"));
-	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PATH: `${bin}:/usr/bin:/bin` }, async () => {
-		const pi = piRules();
-		for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "notes", "agents", "model-rules", "memory"]) await pi.load(ourPath(name), await ours(name));
-		// (pi-kit's sidebar registers only /sidebar, a name Deckhand does not use; it needs more of pi-tui than the stub)
-		for (const name of ["shell", "guardrails", "notes", "model-rules", "desk", "desk-browser", "desk-bridge"]) {
-			const file = path.join(KIT, name, "index.ts");
-			if (existsSync(file)) await pi.load(file, (await import(file)).default);
-		}
-		const r = await pi.start();
-		assert.deepEqual(r, { exitCode: 0, errors: [] });
-		for (const n of SHELL_TOOLS) assert.equal(pi.tools().filter((t) => t.name === n)[0]?.owner, path.join(KIT, "shell/index.ts"), n);
-		for (const n of ["shells", "guardrails"]) assert.equal(pi.commands().filter((c) => c.name.split(":")[0] === n).length, 1, n);
-		await pi.fire("session_shutdown");
-	});
 });
 
 test("desk_show: registered at session_start, never while loading, so an extension of the user's with a desk_show tool does not stop pi; ours (-e, first) has the name", async () => {

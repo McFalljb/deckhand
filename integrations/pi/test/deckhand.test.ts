@@ -1,6 +1,5 @@
-// What the bundled copy adds to pi-kit's desk extensions: the DECKHAND_* namespace (so an installed
-// pi-kit's desk extensions stay inert in Deckhand), event names of its own for its internal routes,
-// panels merged by name from several producers, the capability claims, and its variables kept out of
+// The bundled desk extensions: the DECKHAND_* namespace, event names of its own for its internal
+// routes, panels merged by name from several producers, the capability claims, and its variables kept out of
 // every child process's environment.
 // node --test test/*.test.ts (Node 22.18+ strips the types).
 import assert from "node:assert/strict";
@@ -74,13 +73,10 @@ function fakePi(others: { name: string; path: string }[] = []) {
 	return { pi, tools, commands, handlers, listeners, emitted, sent, renderers, fire, ctx, ready: mod };
 }
 
-test("namespace: the bundled copy reads DECKHAND_* only; pi-kit's PI_DESK_* bridge variables and token symbol mean nothing to it", async () => {
+test("namespace: the bundled copy reads DECKHAND_* only; the old PI_DESK_* bridge variables mean nothing to it", async () => {
 	await withEnv({ PI_DESK_SOCKET: "/tmp/x.sock", PI_DESK_TOKEN: "old" }, () => {
 		assert.equal(inDesk(), false, "PI_DESK_* alone: not in Deckhand");
 		assert.equal(deskToken(), undefined);
-		(globalThis as any)[Symbol.for("pi-kit.desk-bridge.token")] = "pi-kit's reconnect token";
-		assert.equal(deskToken(), undefined, "pi-kit's in-memory token is not ours");
-		(globalThis as any)[Symbol.for("pi-kit.desk-bridge.token")] = undefined;
 	});
 	await withEnv({ DECKHAND_SOCKET: "/tmp/x.sock", DECKHAND_TOKEN: "new" }, () => {
 		assert.equal(inDesk(), true);
@@ -90,14 +86,14 @@ test("namespace: the bundled copy reads DECKHAND_* only; pi-kit's PI_DESK_* brid
 	});
 });
 
-test("namespace: internal routes have Deckhand's own event names (an inert pi-kit bridge would answer kit:desk:command); the panel contract keeps pi-kit's", () => {
+test("namespace: internal routes have Deckhand's own event names; the panel contract keeps its kit:desk:* names", () => {
 	assert.equal(COMMAND_EVENT, "deckhand:command");
 	assert.equal(CONTROL_EVENT, "deckhand:control:command");
 	assert.equal(CONTROL_READY, "deckhand:control");
 	assert.equal(TAB_EVENT, "deckhand:tab");
-	assert.equal(RELOAD_COMMAND, "deckhand-reload", "pi-kit's desk-bridge registers /desk-reload whether or not it is active");
-	assert.equal(PANELS_EVENT, "kit:desk:panels", "pi-kit's sidebar (and any producer) hands panels over with this");
-	assert.equal(MODE_EVENT, "kit:desk:mode", "pi-kit's sidebar stops drawing its column on this");
+	assert.equal(RELOAD_COMMAND, "deckhand-reload");
+	assert.equal(PANELS_EVENT, "kit:desk:panels", "any producer hands panels over with this");
+	assert.equal(MODE_EVENT, "kit:desk:mode", "a sidebar stops drawing its column on this");
 });
 
 test("namespace: with only PI_DESK_* set, the bundled extensions register no tools and never connect", async () => {
@@ -310,7 +306,7 @@ test("panels: an extension that claims todos takes them over (asked at session s
 	await f.fire("session_shutdown");
 });
 
-test("panels: another producer's kit:desk:panels with rows (pi-kit's sidebar) takes over the panels it publishes", async () => {
+test("panels: another producer's kit:desk:panels with rows takes over the panels it publishes", async () => {
 	const { f, todo, published } = await panelsIn();
 	f.pi.events.emit(MODE_EVENT, true);
 	await f.fire("tool_result", todo);

@@ -3,10 +3,10 @@ package main
 // Settings › Skills, laid out on the master-detail layout (ui_settings_md.odin; the state and
 // commands are ui_settings_skills.odin): the bar (+ New skill, Adopt all native, Sync updated
 // files) above the list (filter, chips, rows with compact badges) and the detail. The detail's
-// pinned header holds the item's name, badges and actions (Save, Delete…, Restore, Delete
-// permanently…) and their confirmations; below it the description and body (a scroll box, or a
-// field while edited), the facts, governance, scope, verify and lint. + New skill and Adopt all
-// native show in the detail too, in place of the selected item.
+// pinned header holds the item's name, badges and actions (Open in editor, Delete…, Restore,
+// Delete permanently…) and their confirmations; below it, read-only, the description, the facts,
+// then governance, scope, verify and lint, and the body last. + New skill and Adopt all native
+// show in the detail too, in place of the selected item.
 
 import "core:fmt"
 import "core:strings"
@@ -19,7 +19,6 @@ sp_section_skills :: proc(w: f32) {
 	atlas_res_ensure(.Skills)
 	atlas_res_ensure(.Adoptions)
 	slot := &atlas_page.res[.Skills]
-	sp_skill.body_caret_shown = ""
 	atlas_scope_chip(w)
 
 	dirty_n := 0
@@ -35,6 +34,18 @@ sp_section_skills :: proc(w: f32) {
 		if slot.loaded && atlas_load_show_header(slot.load) do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 	}
 	atlas_res_err(.Skills, "skills", w)
+	// a SKILL.md that can't be read has no row: its problem shows here
+	for p, i in atlas_page.skill_problems {
+		listed := false
+		for sk in atlas_page.skills do if sk.name == p.name do listed = true
+		if listed do continue
+		if clay.UI()({layout = {sizing = {clay.SizingFixed(min(w, px(SP_MD_MAX_W))), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+			msg := fmt.tprintf("%s/SKILL.md can't be read, so it isn't exported: %s", p.name, p.message)
+			ml, _ := wrap_clip(msg, max(px(60), min(w, px(SP_MD_MAX_W)) - px(140)), 3, FONT_UI_SMALL)
+			clay.TextDynamic(ml, txt_wrap(th.error, FONT_UI_SMALL))
+			sp_ex_btn(clay.ID("sp_sk_problem_open", u32(i)), "Open in editor", {kind = .Skill_Problem_Open, idx = i})
+		}
+	}
 	if !slot.loaded {
 		if slot.load.async.active do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 		return
@@ -61,8 +72,7 @@ sp_section_skills :: proc(w: f32) {
 			case showing_all:
 				sp_skill_adopt_all_detail(md, adopt_all)
 			case !has:
-				discard, asking := sp_skill_discard_confirm()
-				sp_md_header(md, "Skills", confirm = asking ? &discard : nil)
+				sp_md_header(md, "Skills")
 				if sp_md_scroll(.Detail) {
 					el, _ := wrap_clip("Select a skill, or make one with + New skill.", md.detail_inner_w, 2, FONT_UI_SMALL)
 					clay.TextDynamic(el, txt_wrap(th.text_muted, FONT_UI_SMALL))
@@ -138,10 +148,9 @@ sp_skill_list :: proc(md: Sp_Md, rows: []Sp_Skill_Row, cur: Sp_Skill_Row, has: b
 	}
 }
 
-// A row: its name (and a dot while its edits are unsaved) with its status, then compact badges,
-// then a muted line.
+// A row: its name with its status, then compact badges, then a muted line.
 @(private = "file")
-sp_skill_row :: proc(rid: clay.ElementId, hit: Hit_Spage_Ex, on: bool, row_w: f32, name: string, dot: bool, status: Sp_Md_Badge, badges: []Sp_Md_Badge, meta: string) {
+sp_skill_row :: proc(rid: clay.ElementId, hit: Hit_Spage_Ex, on: bool, row_w: f32, name: string, status: Sp_Md_Badge, badges: []Sp_Md_Badge, meta: string) {
 	th := theme()
 	ui_hit_reg(rid, hit)
 	bg, _ := overlay(rid, on, ui_hover == Hit(hit))
@@ -152,9 +161,7 @@ sp_skill_row :: proc(rid: clay.ElementId, hit: Hit_Spage_Ex, on: bool, row_w: f3
 	}) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 			sw := status.text != "" ? text_w(status.text, FONT_UI_SMALL) + px(2 * (SP_1 + 2)) + px(SP_1) : 0
-			dw := dot ? text_w("● ", WEIGHT_BOLD) : 0
-			if dot do clay.Text("●", txt_single(th.accent, WEIGHT_BOLD))
-			clay.TextDynamic(clip(name, max(px(40), row_w - sw - dw), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
+			clay.TextDynamic(clip(name, max(px(40), row_w - sw), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
 			spacer()
 			ui_badge(status.text, status.col)
 		}
@@ -185,17 +192,17 @@ sp_skill_dh_row :: proc(idx: int, on: bool, row_w: f32) {
 	if !archived && len(sk.shadowed_by) > 0 do append(&badges, Sp_Md_Badge{"Shadowed", th.waiting})
 	if !archived && sk.assets.dirty do append(&badges, Sp_Md_Badge{"Needs sync", th.waiting})
 	if sk.scope_invalid do append(&badges, Sp_Md_Badge{"Scope unreadable", th.error})
+	if sp_skill_problem(sk.name) != "" do append(&badges, Sp_Md_Badge{"Error", th.error})
 	meta := fmt.tprintf("%s · %s", sp_skill_uses(sk), sp_skill_harnesses(sk.scope_harnesses))
 	if len(sk.scope_projects) > 0 do meta = fmt.tprintf("%s · Only: %s", meta, sp_skill_projects(sk.scope_projects, sk.scope_projects_other))
-	dot := sk.name == sp_skill.edit_name && sp_skill_dirty()
-	sp_skill_row(clay.ID("sp_sk_drow", u32(idx)), {kind = .Skill_Select_Deckhand, idx = idx}, on, row_w, sk.name, dot, status, badges[:], meta)
+	sp_skill_row(clay.ID("sp_sk_drow", u32(idx)), {kind = .Skill_Select_Deckhand, idx = idx}, on, row_w, sk.name, status, badges[:], meta)
 }
 
 @(private = "file")
 sp_skill_removed_row :: proc(idx: int, on: bool, row_w: f32) {
 	ad := atlas_page.adoptions[idx]
 	badges := []Sp_Md_Badge{sp_skill_origin_badge(ad), {fmt.tprintf("Removed %s", sp_skill_date(ad.ts)), theme().text_muted}}
-	sp_skill_row(clay.ID("sp_sk_rrow", u32(idx)), {kind = .Skill_Select_Removed, idx = idx}, on, row_w, sp_skill_removed_name(ad), false, {}, badges, core.fs_display(ad.source_path))
+	sp_skill_row(clay.ID("sp_sk_rrow", u32(idx)), {kind = .Skill_Select_Removed, idx = idx}, on, row_w, sp_skill_removed_name(ad), {}, badges, core.fs_display(ad.source_path))
 }
 
 @(private = "file")
@@ -205,7 +212,7 @@ sp_skill_native_row :: proc(idx: int, on: bool, row_w: f32) {
 	badges := make([dynamic]Sp_Md_Badge, 0, 2, context.temp_allocator)
 	if ns.already_in_deckhand do append(&badges, Sp_Md_Badge{"Already in Deckhand", th.waiting})
 	if ns.is_symlink do append(&badges, Sp_Md_Badge{"Link", th.text_muted})
-	sp_skill_row(clay.ID("sp_sk_nrow", u32(idx)), {kind = .Skill_Select_Native, idx = idx}, on, row_w, ns.name, false, {fmt.tprintf("Native · %s", sp_skill_harness_label(ns.harness)), th.text_secondary}, badges[:], core.fs_display(ns.source_path))
+	sp_skill_row(clay.ID("sp_sk_nrow", u32(idx)), {kind = .Skill_Select_Native, idx = idx}, on, row_w, ns.name, {fmt.tprintf("Native · %s", sp_skill_harness_label(ns.harness)), th.text_secondary}, badges[:], core.fs_display(ns.source_path))
 }
 
 // ---- a Deckhand skill ----
@@ -234,6 +241,7 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 	if sk.locked do append(&badges, Sp_Md_Badge{"Locked", th.accent})
 	if !archived && sk.assets.dirty do append(&badges, Sp_Md_Badge{"Needs sync", th.waiting})
 	if !archived && len(sk.shadowed_by) > 0 do append(&badges, Sp_Md_Badge{"Shadowed", th.waiting})
+	if sp_skill_problem(sk.name) != "" do append(&badges, Sp_Md_Badge{"Error", th.error})
 
 	actions := make([dynamic]Sp_Md_Action, 0, 6, context.temp_allocator)
 	lock := Sp_Md_Action{id = clay.ID("sp_sk_lock"), label = sk.locked ? "Unlock" : "Lock", hit = {kind = .Skill_Lock_Toggle, idx = idx}, active = sk.locked, disabled = busy, tip = sk.locked ? "Let Atlas change it again" : "Atlas can't change or delete a locked skill"}
@@ -246,42 +254,35 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 		if sp_md_confirm_shown("purge") {
 			confirm = {text = fmt.tprintf("Permanently delete %s? This can't be undone.", sk.name), ok_label = "Delete permanently", ok = {kind = .Skill_Purge, idx = idx}, busy = atlas_op_in_flight(.Skill_Purge, sk.name), busy_label = "Deleting…"}
 			shown = true
-		} else {
-			confirm, shown = sp_skill_discard_confirm()
 		}
 	} else {
-		dirty := sk.name == sp_skill.edit_name && sp_skill_dirty()
-		empty := strings.trim_space(tf_text(&sp_skill.desc_field)) == "" || strings.trim_space(tf_text(&sp_skill.body_field)) == ""
-		save_tip := !dirty ? "Nothing to save" : (empty ? "A skill needs a description and a body" : "Save the description and body (Enter in the description)")
-		append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_save"), label = sp_skill.write_op.active ? "Saving…" : "Save", hit = {kind = .Skill_Save, idx = idx}, primary = true, disabled = !dirty || empty || busy, tip = save_tip})
-		if dirty do append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_revert"), label = "Revert", hit = {kind = .Skill_Revert, idx = idx}, disabled = busy})
+		append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_open"), label = "Open in editor", hit = {kind = .Skill_Open_Editor, idx = idx}, primary = true, tip = "Its SKILL.md in an editor tab, behind Settings: saving it changes the skill"})
 		if sk.assets.dirty do append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_trust"), label = "Sync updated files", hit = {kind = .Skill_Trust_Assets, idx = idx}, disabled = busy, tip = "Its files changed since they were last synced to your harnesses"})
 		append(&actions, lock)
 		append(&actions, sp_skill_delete_action(sk, idx))
 		if sp_md_confirm_shown("delete") {
 			confirm = {text = fmt.tprintf("Delete %s? It moves to Archived; you can restore it.", sk.name), ok_label = "Delete", ok = {kind = .Skill_Archive, idx = idx}, busy = atlas_op_in_flight(.Skill_Archive, sk.name), busy_label = "Deleting…"}
 			shown = true
-		} else {
-			confirm, shown = sp_skill_discard_confirm()
 		}
 	}
 	sp_md_header(md, sk.name, badges[:], actions[:], shown ? &confirm : nil)
 
 	sp_md_scroll(.Detail, SP_2) // to the end of the proc
 	inner := md.detail_inner_w
-	fw := min(inner, px(560))
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-		sp_ex_btn(clay.ID("sp_sk_vm0"), "Form", {kind = .Skill_View_Mode, idx = 0}, active = sp_skill.view_mode == .Form)
+		sp_ex_btn(clay.ID("sp_sk_vm0"), "Summary", {kind = .Skill_View_Mode, idx = 0}, active = sp_skill.view_mode == .Summary)
 		sp_ex_btn(clay.ID("sp_sk_vm1"), "Raw SKILL.md", {kind = .Skill_View_Mode, idx = 1}, active = sp_skill.view_mode == .Raw)
-		spacer()
-		sp_ex_btn(clay.ID("sp_sk_open"), "Edit SKILL.md", {kind = .Skill_Open_Editor, idx = idx}, tip = "Open the file in an editor tab")
 	}
+	raw := sp_skill_file(sk.path)
 	if sp_skill.view_mode == .Raw {
-		raw := sp_skill_file(sk.path)
 		sp_long_text(clay.ID("sp_sk_raw"), raw != "" ? raw : "(could not read SKILL.md)", inner)
 		return
 	}
-	if sk.scope_invalid do sp_skill_warn("Its scope can't be read: pick its harnesses and projects again, and save its models, to fix it.", inner)
+	if problem := sp_skill_problem(sk.name); problem != "" {
+		el, _ := wrap_clip(fmt.tprintf("Not exported until it's fixed: %s", problem), inner, 3, FONT_UI_SMALL)
+		clay.TextDynamic(el, txt_wrap(theme().error, FONT_UI_SMALL))
+	}
+	if sk.scope_invalid do sp_skill_warn("Its scope can't be read: fix its scope_ lines in SKILL.md (Open in editor), or pick its harnesses and projects again.", inner)
 	if !archived && sk.assets.dirty do sp_skill_warn("Its files changed since they were last synced to your harnesses: Sync updated files.", inner)
 	for sh in sk.shadowed_by {
 		msg := sh.pi_native_wins ? fmt.tprintf("Shadowed in pi: the native skill at %s loads first.", core.fs_display(sh.source_path)) : fmt.tprintf("Shadowed on %s (%s) by %s.", sp_skill_harness_label(sh.harness), sh.account, core.fs_display(sh.source_path))
@@ -289,14 +290,8 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 	}
 
 	sp_skill_label("DESCRIPTION")
-	if archived {
-		dl, _ := wrap_clip(sk.description, inner, 4, FONT_UI_SMALL)
-		clay.TextDynamic(dl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
-	} else {
-		dbox := clay.ID("sp_sk_desc_box")
-		ui_hit_reg(dbox, Hit_Spage_Ex{kind = .Skill_Desc_Box})
-		ui_text_input({box_id = dbox, text_id = clay.ID("sp_sk_desc_text"), field = &sp_skill.desc_field, placeholder = "When and how agents should use this skill", focused = sp_field_focused(&sp_skill.desc_field), width = fw, height = FIELD_H, radius = RADIUS_SM})
-	}
+	dl, _ := wrap_clip(sk.description, inner, 4, FONT_UI_SMALL)
+	clay.TextDynamic(dl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
 
 	sp_skill_label("ABOUT")
 	sp_skill_fact("Created by", sk.created_by == "agent" ? "Atlas" : "You", inner)
@@ -316,7 +311,7 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 	sp_skill_fact("Evidence", sk.evidence, inner)
 	sp_skill_fact("Path", core.fs_display(sk.path), inner, mono = true)
 	if archived {
-		sp_skill_body_section(archived, inner)
+		sp_skill_body_section(raw, inner)
 		return
 	}
 
@@ -359,12 +354,6 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 		}
 	}
 	sp_ex_btn(clay.ID("sp_sk_proj_btn"), sp_skill_projects_label(sk.scope_projects), {kind = .Skill_Projects_Pick, idx = idx}, active = len(sk.scope_projects) > 0, disabled = busy, max_w = inner)
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		mbox := clay.ID("sp_sk_mod_box")
-		ui_hit_reg(mbox, Hit_Spage_Ex{kind = .Skill_Models_Box})
-		ui_text_input({box_id = mbox, text_id = clay.ID("sp_sk_mod_text"), field = &sp_skill.models_field, placeholder = "Models, comma-separated (empty: all)", focused = sp_field_focused(&sp_skill.models_field), width = clamp(inner - sp_ex_btn_w("Save models") - px(SP_2), px(90), px(300)), height = ROW_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
-		sp_ex_btn(clay.ID("sp_sk_mod_save"), "Save models", {kind = .Skill_Models_Save, idx = idx}, disabled = busy)
-	}
 
 	sp_skill_label("VERIFY & LINT")
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
@@ -385,23 +374,17 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 			}
 		}
 	}
-	sp_skill_body_section(archived, inner)
+	sp_skill_body_section(raw, inner)
 }
 
-// The Form view's BODY, last in the detail (it can be hundreds of lines): read, or edited in place.
+// The Summary's BODY, last in the detail (it can be hundreds of lines): its SKILL.md without the
+// frontmatter, read-only.
 @(private = "file")
-sp_skill_body_section :: proc(archived: bool, inner: f32) {
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		sp_skill_label("BODY")
-		spacer()
-		if !archived do sp_ex_btn(clay.ID("sp_sk_body_edit"), sp_skill.body_editing ? "Done" : "Edit body", {kind = .Skill_Body_Edit}, active = sp_skill.body_editing, tip = sp_skill.body_editing ? "Back to reading it (Esc); Save keeps your changes" : "Edit the body here")
-	}
-	if sp_skill.body_editing && !archived {
-		sp_skill_body_input(clay.ID("sp_sk_body_box"), clay.ID("sp_sk_body_text"), &sp_skill.body_field, inner, .Skill_Body_Box)
-	} else {
-		body := tf_text(&sp_skill.body_field)
-		sp_long_text(clay.ID("sp_sk_body"), body != "" ? body : "(no body)", inner)
-	}
+sp_skill_body_section :: proc(raw: string, inner: f32) {
+	sp_skill_label("BODY")
+	_, body, _, _ := core.skill_parse_frontmatter(raw)
+	body = strings.trim_space(body)
+	sp_long_text(clay.ID("sp_sk_body"), body != "" ? body : "(no body)", inner)
 }
 
 // ---- a native skill ----
@@ -419,7 +402,8 @@ sp_skill_native_detail :: proc(md: Sp_Md, idx: int) {
 	if !ns.already_in_deckhand do append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_nadopt"), label = "Adopt…", hit = {kind = .Skill_Native_Adopt_Start, idx = idx}, primary = true, disabled = removing, tip = "Copy it into Deckhand"})
 	append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_nopen"), label = "Open SKILL.md", hit = {kind = .Skill_Native_Open, idx = idx}})
 	if ns.can_remove do append(&actions, Sp_Md_Action{id = clay.ID("sp_sk_ndel"), label = "Delete…", hit = {kind = .Skill_Native_Remove_Start, idx = idx}, warn = true, disabled = removing, tip = "It moves to Archived; you can restore it"})
-	confirm, shown := sp_skill_discard_confirm()
+	confirm: Sp_Md_Confirm
+	shown := false
 	if ns.can_remove && sp_md_confirm_shown("delete") {
 		shown = true
 		text := fmt.tprintf("Delete %s? It moves to Archived; you can restore it.", ns.name)
@@ -501,8 +485,7 @@ sp_skill_removed_detail :: proc(md: Sp_Md, idx: int) {
 		{id = clay.ID("sp_sk_rpurge"), label = "Delete permanently…", hit = {kind = .Skill_Removed_Purge_Start, idx = idx}, warn = true, disabled = busy, tip = "Its backup is deleted for good"},
 	}
 	confirm := Sp_Md_Confirm{text = fmt.tprintf("Permanently delete %s? This can't be undone.", name), ok_label = "Delete permanently", ok = {kind = .Skill_Removed_Purge, idx = idx}, busy = atlas_op_in_flight(.Adoption_Purge, ad.id), busy_label = "Deleting…"}
-	discard, asking := sp_skill_discard_confirm()
-	sp_md_header(md, name, badges, actions, sp_md_confirm_shown("purge") ? &confirm : (asking ? &discard : nil))
+	sp_md_header(md, name, badges, actions, sp_md_confirm_shown("purge") ? &confirm : nil)
 	sp_md_scroll(.Detail, SP_2) // to the end of the proc
 	inner := md.detail_inner_w
 	tl, _ := wrap_clip("Removed from its folder and kept in Deckhand's backups until you delete it permanently.", inner, 3, FONT_UI_SMALL)
@@ -525,8 +508,7 @@ sp_skill_new_detail :: proc(md: Sp_Md) {
 		{id = clay.ID("sp_sk_new_save"), label = busy ? "Creating…" : "Create skill", hit = {kind = .Skill_New_Save}, primary = true, disabled = busy},
 		{id = clay.ID("sp_sk_new_cancel"), label = "Cancel", hit = {kind = .Skill_New_Cancel}, disabled = busy, tip = "Esc"},
 	}
-	discard, asking := sp_skill_discard_confirm()
-	sp_md_header(md, "New skill", nil, actions, asking ? &discard : nil)
+	sp_md_header(md, "New skill", nil, actions)
 	sp_md_scroll(.Detail, SP_2) // to the end of the proc
 	inner := md.detail_inner_w
 	fw := min(inner, px(560))
@@ -555,13 +537,8 @@ sp_skill_new_detail :: proc(md: Sp_Md) {
 	projs := make([dynamic]string, 0, 4, context.temp_allocator)
 	for part in strings.split(sp_skill.new_projects_csv, ",", context.temp_allocator) do if t := strings.trim_space(part); t != "" do append(&projs, t)
 	sp_ex_btn(clay.ID("sp_sk_nproj"), sp_skill_projects_label(projs[:]), {kind = .Skill_New_Projects_Pick}, active = len(projs) > 0, max_w = inner)
-	mbox := clay.ID("sp_sk_new_mod_box")
-	ui_hit_reg(mbox, Hit_Spage_Ex{kind = .Skill_New_Models_Box})
-	ui_text_input({box_id = mbox, text_id = clay.ID("sp_sk_new_mod_text"), field = &sp_skill.new_models_field, placeholder = "Models, comma-separated (empty: all)", focused = sp_field_focused(&sp_skill.new_models_field), width = min(fw, px(300)), height = ROW_H, radius = RADIUS_SM, weight = FONT_UI_SMALL})
-
-	// the body last: it grows with its text
-	clay.TextDynamic(clip("Body (Markdown · Enter adds a line)", inner, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
-	sp_skill_body_input(clay.ID("sp_sk_new_body_box"), clay.ID("sp_sk_new_body_text"), &sp_skill.new_body_field, fw, .Skill_New_Body_Box)
+	hl, _ := wrap_clip("Create skill writes a starter SKILL.md and opens it in an editor tab behind Settings: its steps, models and the rest are the file's.", inner, 3, FONT_UI_SMALL)
+	clay.TextDynamic(hl, txt_wrap(th.text_muted, FONT_UI_SMALL))
 }
 
 @(private = "file")
@@ -572,8 +549,7 @@ sp_skill_adopt_all_detail :: proc(md: Sp_Md, aa: Atlas_Drawer_Skills_Adopt_All) 
 		{id = clay.ID("sp_sk_aa_ok"), label = busy ? "Adopting…" : "Adopt all", hit = {kind = .Skill_Adopt_All_Confirm}, primary = true, disabled = busy || aa.count == 0},
 		{id = clay.ID("sp_sk_aa_no"), label = "Cancel", hit = {kind = .Skill_Adopt_All_Cancel}, disabled = busy, tip = "Esc"},
 	}
-	discard, asking := sp_skill_discard_confirm()
-	sp_md_header(md, fmt.tprintf("Adopt %d native %s", aa.count, aa.count == 1 ? "skill" : "skills"), nil, actions, asking ? &discard : nil)
+	sp_md_header(md, fmt.tprintf("Adopt %d native %s", aa.count, aa.count == 1 ? "skill" : "skills"), nil, actions)
 	sp_md_scroll(.Detail, SP_2) // to the end of the proc
 	tl, _ := wrap_clip("Deckhand gets its own copy of each native skill it doesn't have yet.", md.detail_inner_w, 3, FONT_UI_SMALL)
 	clay.TextDynamic(tl, txt_wrap(th.text_secondary, FONT_UI_SMALL))
@@ -581,98 +557,6 @@ sp_skill_adopt_all_detail :: proc(md: Sp_Md, aa: Atlas_Drawer_Skills_Adopt_All) 
 }
 
 // ---- pieces ----
-
-// "Discard your changes to <skill>?", while sp_skill_pick asks it: every detail draws it, whichever
-// shows (false: not asked).
-@(private = "file")
-sp_skill_discard_confirm :: proc() -> (Sp_Md_Confirm, bool) {
-	if !sp_md_confirm_shown("discard") do return {}, false
-	return {text = fmt.tprintf("Discard your changes to %s?", sp_skill.edit_name), ok_label = "Discard", ok = {kind = .Skill_Discard}}, true
-}
-
-// A multi-line field for a skill's body, in the detail's scroll: as tall as its text (at least
-// SP_SKILL_BODY_MIN lines), no scroller of its own, and the detail keeps the caret in view whenever
-// it moves (typing, Enter, a paste, ↑/↓). Its text is broken into lines here (sp_wrap_lines), so the
-// caret's line is known exactly; drawn in chunks of SP_LONG_TEXT_CHUNK lines, as sp_long_text.
-@(private = "file")
-SP_SKILL_BODY_MIN :: 8
-
-@(private = "file")
-sp_skill_body_input :: proc(box, text_id: clay.ElementId, f: ^Text_Field, w: f32, kind: Sp_Ex_Hit_Kind) {
-	th := theme()
-	ui_hit_reg(box, Hit_Spage_Ex{kind = kind})
-	focused := sp_field_focused(f)
-	hov := ui_hover == Hit(Hit_Spage_Ex{kind = kind})
-	f.multiline = true
-	inner := max(px(40), w - px(2 * SP_2))
-	fkind, _ := font_id_split(FONT_MONO)
-	lh := max(text_line_height(fkind), 1)
-
-	// the lines, joined in `shown`; the caret's line and column
-	s := tf_text(f)
-	text, raw_caret := s, -1
-	if focused {
-		text = strings.concatenate({s[:f.cursor], ime.marked, "▏", s[f.cursor:]}, context.temp_allocator)
-		raw_caret = f.cursor + clamp(ime.caret, 0, len(ime.marked))
-	}
-	lines := sp_wrap_lines(text, inner, FONT_MONO) // slices of text
-	starts := make([]int, len(lines), context.temp_allocator) // each line's offset in shown
-	caret_line, caret_col := -1, 0
-	b := strings.builder_make(context.temp_allocator)
-	base := uintptr(raw_data(text))
-	for ln, i in lines {
-		if i > 0 do strings.write_byte(&b, '\n')
-		starts[i] = strings.builder_len(b)
-		strings.write_string(&b, ln)
-		if p := uintptr(raw_data(ln)); raw_caret >= 0 && p >= base && int(p - base) <= raw_caret {
-			caret_line, caret_col = i, min(raw_caret - int(p - base), len(ln))
-		}
-	}
-	shown := strings.to_string(b)
-
-	// the caret moved: its line (and one on each side) into view in the detail. The text's box is
-	// the last layout's, at that layout's scroll offset: moved by what the scroll did since.
-	used: f32 // the detail's offset this layout draws at
-	if dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail)); dsc.found && dsc.scrollPosition != nil do used = dsc.scrollPosition.y
-	if focused {
-		seen := [4]int{int(uintptr(f)), f.cursor, len(f.buf), len(ime.marked)}
-		if seen != sp_skill.body_seen {
-			sp_skill.body_seen = seen
-			sp_skill.body_follow = 2 // Clay's boxes are the last layout's: once more on the next
-		}
-	} else if sp_skill.body_seen[0] == int(uintptr(f)) {
-		sp_skill.body_seen = {}
-	}
-	if focused && sp_skill.body_follow > 0 && caret_line >= 0 {
-		if td := clay.GetElementData(text_id); td.found {
-			sp_skill.body_follow -= 1
-			y := td.boundingBox.y + (used - sp_skill.body_used_y) + f32(caret_line) * lh
-			if scroll_keep_rect_visible(sp_md_scroll_id(.Detail), {td.boundingBox.x, y - lh, td.boundingBox.width, 3 * lh}) do sp_skill.body_follow = max(sp_skill.body_follow, 1)
-			app.redraw = true
-		}
-	}
-	sp_skill.body_used_y = used
-
-	if clay.UI(box)({
-		layout = {sizing = {clay.SizingFixed(w), clay.SizingFit({min = f32(SP_SKILL_BODY_MIN) * lh + px(2 * SP_1)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}, layoutDirection = .TopToBottom},
-		backgroundColor = cc(th.bg_field),
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-		border = {color = cc(focused ? th.accent : mix(th.border, th.text_muted, hov ? 0.5 : 0)), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
-	}) {
-		if s == "" && !focused {
-			clay.TextDynamic(wrap_long_tokens("1. Run check…\n2. Verify output…\n\n## Error Recovery", inner, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
-		} else if clay.UI(text_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom}}) {
-			for i := 0; i < len(lines); i += SP_LONG_TEXT_CHUNK {
-				last := min(i + SP_LONG_TEXT_CHUNK, len(lines)) - 1
-				clay.TextDynamic(shown[starts[i]:starts[last] + len(lines[last])], txt_wrap(th.text, FONT_MONO))
-			}
-		}
-	}
-	if focused && caret_line >= 0 {
-		sp_skill.body_caret_shown = shown
-		sp_skill.body_caret_at = starts[caret_line] + caret_col
-	}
-}
 
 @(private = "file")
 sp_skill_label :: proc(text: string) {

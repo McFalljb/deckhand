@@ -114,10 +114,8 @@ SPLIT = {
 # Seconds per test run alone on a quiet machine (process start included), for the SPLIT files' tests
 # of ~0.8 s or more; the others count TEST_COST_DEFAULT. Only their ratios within a file matter.
 TEST_COSTS = {
-    "settings_skills_body_editor_keeps_caret": 2.7, "settings_skills_unsaved_edits_ask": 2.5,
     "settings_skills_file_read_once": 2.3, "settings_skills_header_badges_fit": 1.8,
-    "settings_skills_archived_restore_purge": 1.7, "settings_skills_header_clicks_while_body_edits": 1.5,
-    "settings_skills_esc_and_edit": 0.9,
+    "settings_skills_archived_restore_purge": 1.7, "settings_skills_esc_and_open_in_editor": 0.9,
     "settings_md_escape_order": 1.9, "settings_md_keys_and_scroll": 1.7, "settings_md_resize_keeps_selected": 1.2,
     "settings_subagents_pick_and_fallback": 2.4, "settings_subagents_keys": 1.9,
     "settings_subagents_layout_measured": 1.0, "settings_subagents_archived_restore_purge_refusal": 0.9,

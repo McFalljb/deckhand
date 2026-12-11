@@ -4340,33 +4340,33 @@ Restore_Sidebar.c	clone	same
 Open_File.zero	log	{"type":"open_file","path":""}
 Open_File.zero	red	=log
 Open_File.zero	wire	=log
-Open_File.zero	var	{"open_file":{"path":"","line":0,"col":0,"session":0,"preview":false}}
-Open_File.zero	dump	Open_File{path="", line=0, col=0, session=0, preview=false}
+Open_File.zero	var	{"open_file":{"path":"","line":0,"col":0,"session":0,"preview":false,"background":false}}
+Open_File.zero	dump	Open_File{path="", line=0, col=0, session=0, preview=false, background=false}
 Open_File.zero	p.wire	=dump
 Open_File.zero	ui.wire	=p.wire
 Open_File.zero	clone	same
-Open_File.a	log	{"type":"open_file","path":"s408 \"q\\\" \n\t ✓","line":10,"col":11,"session":12,"preview":true}
+Open_File.a	log	{"type":"open_file","path":"s408 \"q\\\" \n\t ✓","line":10,"col":11,"session":12,"preview":true,"background":true}
 Open_File.a	red	=log
 Open_File.a	wire	=log
-Open_File.a	var	{"open_file":{"path":"s408 \"q\\\" \n\t ✓","line":10,"col":11,"session":12,"preview":true}}
-Open_File.a	dump	Open_File{path="s408 \"q\\\" \n\t ✓", line=10, col=11, session=12, preview=true}
+Open_File.a	var	{"open_file":{"path":"s408 \"q\\\" \n\t ✓","line":10,"col":11,"session":12,"preview":true,"background":true}}
+Open_File.a	dump	Open_File{path="s408 \"q\\\" \n\t ✓", line=10, col=11, session=12, preview=true, background=true}
 Open_File.a	p.wire	=dump
 Open_File.a	ui.wire	=p.wire
 Open_File.a	clone	same
 Open_File.b	log	{"type":"open_file","path":"timer wk408: wait","session":5000000411}
 Open_File.b	red	=log
 Open_File.b	wire	=log
-Open_File.b	var	{"open_file":{"path":"timer wk408: wait","line":-3,"col":-3,"session":5000000411,"preview":false}}
-Open_File.b	dump	Open_File{path="timer wk408: wait", line=-3, col=-3, session=5000000411, preview=false}
-Open_File.b	p.wire	ok Open_File{path="timer wk408: wait", line=0, col=0, session=5000000411, preview=false}
+Open_File.b	var	{"open_file":{"path":"timer wk408: wait","line":-3,"col":-3,"session":5000000411,"preview":false,"background":false}}
+Open_File.b	dump	Open_File{path="timer wk408: wait", line=-3, col=-3, session=5000000411, preview=false, background=false}
+Open_File.b	p.wire	ok Open_File{path="timer wk408: wait", line=0, col=0, session=5000000411, preview=false, background=false}
 Open_File.b	ui.wire	=p.wire
 Open_File.b	clone	same
 Open_File.c	log	{"type":"open_file","path":"https://user:pass@host408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret408#frag","session":5000000411}
 Open_File.c	red	=log
 Open_File.c	wire	=log
-Open_File.c	var	{"open_file":{"path":"https://user:pass@host408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret408#frag","line":-3,"col":-3,"session":5000000411,"preview":false}}
-Open_File.c	dump	Open_File{path="https://user:pass@host408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret408#frag", line=-3, col=-3, session=5000000411, preview=false}
-Open_File.c	p.wire	ok Open_File{path="https://user:pass@host408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret408#frag", line=0, col=0, session=5000000411, preview=false}
+Open_File.c	var	{"open_file":{"path":"https://user:pass@host408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret408#frag","line":-3,"col":-3,"session":5000000411,"preview":false,"background":false}}
+Open_File.c	dump	Open_File{path="https://user:pass@host408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret408#frag", line=-3, col=-3, session=5000000411, preview=false, background=false}
+Open_File.c	p.wire	ok Open_File{path="https://user:pass@host408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret408#frag", line=0, col=0, session=5000000411, preview=false, background=false}
 Open_File.c	ui.wire	=p.wire
 Open_File.c	clone	same
 Editor_State.zero	log	{"type":"editor_state","tab_id":0}
@@ -14328,7 +14328,7 @@ action_items.set	parse.digest	57a3c649fb63d4cc 31
 action_item_answer	parse.digest	b4a5656e33fba306 61
 pi.attached	parse.digest	da440965f8334ac9 31
 system_appearance	parse.digest	dad1efa115386515 21
-open_file	parse.digest	e137dd02184b84a4 61
+open_file	parse.digest	b8dfa4b58cea0872 71
 keep_tab	parse.digest	3c1f3dbd33ab72ac 21
 editor_state	parse.digest	fb79e29e69413e44 21
 save_file	parse.digest	fcffafdcdff27646 21

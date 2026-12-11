@@ -622,6 +622,7 @@ Notify_Post.kind
 Notify_Post.session_id
 Notify_Post.summary
 Notify_Post.title
+Open_File.background
 Open_File.col
 Open_File.line
 Open_File.path

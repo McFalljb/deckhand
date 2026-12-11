@@ -54,12 +54,13 @@ chrome_scroll_event :: proc(e: ^sapp.Event) {
 PERSIST_SCROLL_NAMES :: [?]string{"nav", "jobs_list", "deckscroll", "spbody", "upbody", "atlas_tab_scroll", "right"}
 
 // And lists with one Clay id per index (clay.ID(name, i), i < n): each Settings section's
-// master-detail list (sp_md_scroll_id, ui_settings_md.odin), across sections and hide/show.
+// master-detail list and detail (sp_md_scroll_id, ui_settings_md.odin), across sections and
+// hide/show (a file opened from the page, then Show, then ⌘,: where it was).
 @(private = "file")
 PERSIST_SCROLL_INDEXED :: [?]struct {
 	name: string,
 	n:    u32,
-}{{"sp_md_list", len(core.Setting_Section)}}
+}{{"sp_md_list", len(core.Setting_Section)}, {"sp_md_detail", len(core.Setting_Section)}}
 
 @(private = "file")
 saved_scroll: map[u32][2]f32

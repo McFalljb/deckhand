@@ -250,14 +250,14 @@ atlas_mod_drawer_mutual_exclusion_and_no_leaks :: proc(t: ^testing.T) {
 	_, still_rm := atlas_page.drawer.(Atlas_Drawer_Skill_Remove)
 	testing.expect(t, still_rm, "clear_if non-matching variant preserves current drawer")
 
-	// Opening Subprof_Clone replaces Skill_Remove; clear_if matching type clears it.
-	atlas_drawer_set(Atlas_Drawer_Subprof_Clone{key = strings.clone("worker", heap)})
-	_, is_clone := atlas_page.drawer.(Atlas_Drawer_Subprof_Clone)
-	testing.expect(t, is_clone, "Subprof_Clone replaced Skill_Remove")
-	atlas_drawer_clear_if(Atlas_Drawer_Subprof_Clone)
+	// Opening Subprof_Adopt_All replaces Skill_Remove; clear_if matching type clears it.
+	atlas_drawer_set(Atlas_Drawer_Subprof_Adopt_All{archive = true})
+	_, is_aa := atlas_page.drawer.(Atlas_Drawer_Subprof_Adopt_All)
+	testing.expect(t, is_aa, "Subprof_Adopt_All replaced Skill_Remove")
+	atlas_drawer_clear_if(Atlas_Drawer_Subprof_Adopt_All)
 	testing.expect(t, atlas_page.drawer == nil, "clear_if matching variant cleared drawer to nil")
 
-	// Exercise remaining variants to verify atlas_drawer_clear handles all 11 union members cleanly.
+	// Exercise remaining variants to verify atlas_drawer_clear handles every union member cleanly.
 	atlas_drawer_set(Atlas_Drawer_Skill_Adopt{
 		source_path = strings.clone("/tmp/sk", heap),
 		slug        = strings.clone("sk", heap),
@@ -270,8 +270,6 @@ atlas_mod_drawer_mutual_exclusion_and_no_leaks :: proc(t: ^testing.T) {
 	})
 	atlas_drawer_set(Atlas_Drawer_Skills_Adopt_All{count = 2, digest = strings.clone("d2", heap)})
 	atlas_adopt_confirm_set("ad-1", "/tmp/src", "/tmp/dst", true, false)
-	atlas_drawer_set(Atlas_Drawer_Subprof_New{err = strings.clone("bad slug", heap)})
-	atlas_drawer_set(Atlas_Drawer_Subprof_Meta{key = strings.clone("reviewer", heap)})
 	atlas_drawer_set(Atlas_Drawer_Subprof_Reset{role_key = strings.clone("researcher", heap)})
 	atlas_drawer_set(Atlas_Drawer_Subprof_Adopt{source_path = strings.clone("/tmp/agent.md", heap), archive = true})
 	atlas_drawer_set(Atlas_Drawer_Subprof_Adopt_All{archive = true})
@@ -292,7 +290,7 @@ atlas_mod_focus_widget_canonical_and_legacy_compat :: proc(t: ^testing.T) {
 		state^ = saved_state
 	}
 
-	// Verify core.Set_Focus accepts canonical "atlas_input" AND all 6 legacy Atlas focus widget IDs.
+	// Verify core.Set_Focus accepts canonical "atlas_input" AND the legacy Atlas focus widget IDs.
 	all_ids := [7]string{
 		"atlas_input",
 		"atlas_memory_search",
@@ -341,12 +339,6 @@ atlas_mod_focus_widget_canonical_and_legacy_compat :: proc(t: ^testing.T) {
 	f_sr, _, _ := focused_field()
 	testing.expect(t, f_sr == &atlas_page.sr_field, "canonical atlas_input routes to sr_field on Skills_Rules tab")
 
-	// Open Subprof_New drawer -> canonical atlas_input routes to drawer_field.
-	atlas_drawer_set(Atlas_Drawer_Subprof_New{})
-	f_dr, _, _ := focused_field()
-	testing.expect(t, f_dr == &atlas_page.drawer_field, "canonical atlas_input routes to drawer_field when drawer open")
-	atlas_drawer_clear()
-
 	// Legacy IDs continue routing cleanly.
 	state.focus_widget = "atlas_memory_search"
 	f_leg_mem, _, _ := focused_field()
@@ -355,12 +347,6 @@ atlas_mod_focus_widget_canonical_and_legacy_compat :: proc(t: ^testing.T) {
 	state.focus_widget = "atlas_sr_search"
 	f_leg_sr, _, _ := focused_field()
 	testing.expect(t, f_leg_sr == &atlas_page.sr_field, "legacy atlas_sr_search routes to sr_field")
-
-	state.focus_widget = "atlas_subprof_slug"
-	atlas_drawer_set(Atlas_Drawer_Subprof_New{})
-	f_leg_sub, _, _ := focused_field()
-	testing.expect(t, f_leg_sub == &atlas_page.drawer_field, "legacy atlas_subprof_slug routes to drawer_field")
-	atlas_drawer_clear()
 
 	// atlas_focus_set routes through canonical "atlas_input".
 	atlas_focus_set(.Sr_Search)
@@ -403,30 +389,25 @@ atlas_mod_mem_open_no_uaf_and_late_preview_drawer_guard :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
 	testing.expect_value(t, atlas_page.mem_open_body, "original body text")
 
-	// Late adopt preview or restore overwrite replies arriving while user is typing in
-	// Subprof_New drawer MUST NOT clobber the active drawer or its input field!
-	atlas_drawer_set(Atlas_Drawer_Subprof_New{})
-	tf_set(&atlas_page.drawer_field, "my-custom-agent")
+	// Late adopt preview or restore overwrite replies arriving while the user has another drawer
+	// open (Reset to default…) MUST NOT clobber it!
+	atlas_drawer_set(Atlas_Drawer_Subprof_Reset{role_key = strings.clone("researcher", runtime.heap_allocator())})
 
 	atlas_inst_adopt_preview_apply(core.Result{ok = true, data = `{"source_path":"/tmp/CLAUDE.md","dest_path":"/tmp/dest.md","target":"global","harness":"claude","digest":"d1","bytes":10}`})
-	_, still_subprof_1 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
-	testing.expect(t, still_subprof_1, "late inst adopt preview must not replace Subprof_New drawer")
-	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+	_, still_subprof_1 := atlas_page.drawer.(Atlas_Drawer_Subprof_Reset)
+	testing.expect(t, still_subprof_1, "late inst adopt preview must not replace the Subprof_Reset drawer")
 
 	atlas_skill_adopt_preview_apply(core.Result{ok = true, data = `{"source_path":"/tmp/sk/SKILL.md","slug":"sk","harness":"claude","digest":"d2","file_count":1}`})
-	_, still_subprof_2 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
-	testing.expect(t, still_subprof_2, "late skill adopt preview must not replace Subprof_New drawer")
-	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+	_, still_subprof_2 := atlas_page.drawer.(Atlas_Drawer_Subprof_Reset)
+	testing.expect(t, still_subprof_2, "late skill adopt preview must not replace the Subprof_Reset drawer")
 
 	atlas_skills_adopt_all_preview_apply(core.Result{ok = true, data = `{"count":2,"digest":"d3"}`})
-	_, still_subprof_3 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
-	testing.expect(t, still_subprof_3, "late bulk skill adopt preview must not replace Subprof_New drawer")
-	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+	_, still_subprof_3 := atlas_page.drawer.(Atlas_Drawer_Subprof_Reset)
+	testing.expect(t, still_subprof_3, "late bulk skill adopt preview must not replace the Subprof_Reset drawer")
 
 	toast_clear()
 	atlas_adoption_restore_apply(core.Result{ok = false, error = "file already exists at source_path"}, "ad1", "/tmp/a.md", "/tmp/b.md", false, false, false)
-	_, still_subprof_4 := atlas_page.drawer.(Atlas_Drawer_Subprof_New)
-	testing.expect(t, still_subprof_4, "late restore overwrite error must not replace Subprof_New drawer")
-	testing.expect_value(t, tf_text(&atlas_page.drawer_field), "my-custom-agent")
+	_, still_subprof_4 := atlas_page.drawer.(Atlas_Drawer_Subprof_Reset)
+	testing.expect(t, still_subprof_4, "late restore overwrite error must not replace the Subprof_Reset drawer")
 	testing.expect(t, toast.err && strings.contains(toast.text, "already exists at source_path"), "blocked restore overwrite surfaces error toast instead of silently dropping")
 }

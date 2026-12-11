@@ -395,6 +395,10 @@ run_action :: proc(a: ^Action, menu := "") {
 		if menu != "" do toast_show(fmt.tprintf("%s: not available now", strings.trim_suffix(menu, "…")), err = true)
 		return
 	}
+	if of, is := cmd.(core.Open_File); is && settings_page_shown() {
+		settings_open_file(of.path, of.line) // behind the page, as its own Open file (the palette's Edit … settings)
+		return
+	}
 	done := a.done != nil ? strings.clone(a.done(), context.temp_allocator) : "" // before it changes what it reads
 	if a.prepare != nil do a.prepare()
 	if a.ui != nil {

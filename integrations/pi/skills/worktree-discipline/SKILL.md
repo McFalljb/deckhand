@@ -33,8 +33,18 @@ git -C <wt> diff --stat origin/main..
 ```bash
 git -C <wt> status --short                                 # must be empty
 git -C <wt> submodule foreach --quiet 'git status --short' # must print nothing
-git -C <repo> worktree remove <wt> || git -C <repo> worktree remove --force <wt>
-# git refuses any worktree with initialised submodules even when clean; after the two checks above, --force is the expected path
-git -C <repo> branch -d <branch>                           # -d, not -D; -D needs the user's OK
+git -C <wt> submodule foreach --quiet --recursive 'git branch -r --contains HEAD | grep -q . || echo "UNPUSHED $sm_path"' # must print nothing
+git -C <wt> status --short --ignored                       # look: removing deletes ignored files too
+out=$(git -C <repo> worktree remove <wt> 2>&1) || { printf '%s\n' "$out" | grep -q 'submodule' && git -C <repo> worktree remove --force <wt>; }
+# git refuses any worktree with initialised submodules even when clean: after the checks above,
+# --force is the expected path for that error, and only for it
+git -C <repo> branch -d <branch>                           # -d, not -D
 ```
-If either check prints anything: ask, never force.
+- If any of the first three checks prints anything: ask, never force. For `--ignored`, build output and caches
+  (`build/`, `node_modules/`, `dist/`, `.cache/`) are fine to lose; anything else (`.env`, keys,
+  notes, data) means ask first.
+- If `worktree remove` fails with any error other than the submodule one: report it and ask.
+- If a guardrail asks for approval on the `--force` line: ask the user.
+- If `branch -d` refuses: when the branch's PR was merged (`gh pr view <branch> --json state -q .state`
+  prints `MERGED`, the usual squash-merge case), `-D` on your own branch is fine. Otherwise report
+  that it is unmerged and ask.

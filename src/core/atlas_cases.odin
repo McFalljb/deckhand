@@ -22,7 +22,6 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
 import sq "../sqlite"
@@ -1231,7 +1230,7 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 			}
 			// Freeze the counter's normalizer version at apply time (a Case without one could never verify).
 			if c.normalizer_ver <= 0 && c.source_kind != "hygiene" {
-				c.normalizer_ver = TOOL_CALLS_SCHEMA_VER
+				c.normalizer_ver = TOOL_CALLS_NORMALIZER_VER
 			}
 			c.verified_ts = 0
 			c.verified_summary = ""
@@ -1874,7 +1873,10 @@ Atlas_Source_Row :: struct {
 //    transitive parent_session_id chain up to 8 hops with cycle detection).
 // 3. Collapses subagent lineage to root session when preserve_subagent == false; preserves each
 //    subagent run's own key when preserve_subagent == true (for per-role swarm health).
-atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, allocator := context.temp_allocator) -> Atlas_Root_Session_Map {
+// scoped: resolve only rows carrying one of only_session_ids (session id or path alias), checking
+// bridge twins per Claude source met on the way instead of scanning every bridge call; their
+// lookups answer as the full map's do.
+atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, allocator := context.temp_allocator, scoped := false, only_session_ids: []string = nil) -> Atlas_Root_Session_Map {
 	m := Atlas_Root_Session_Map{
 		by_session_id     = make(map[string]string, 32, allocator),
 		by_source_path    = make(map[string]string, 32, allocator),
@@ -1942,51 +1944,58 @@ atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, all
 	// Map Claude bridge mirror source_ids -> matching Pi source_ids via shared bridge call_id_hash.
 	// Mirrors TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL: require matched_bridge_calls * 2 >= total_claude_bridge_calls
 	// and pick the Pi source with highest matched count (tie-breaking by lowest source_id).
-	claude_bridge_totals := make(map[i64]i64, 16, context.temp_allocator)
-	totals_sql :: `
-		SELECT c.source_id, COUNT(*)
-		FROM tool_calls c
-		JOIN sources cs ON cs.source_id = c.source_id
-		WHERE c.is_bridge_id = 1 AND cs.harness = 'claude'
-		GROUP BY c.source_id
-	`
-	if tst, terr := sq.prepare(db, totals_sql); terr == "" && tst != nil {
-		defer sq.finalize(tst)
-		for sq.step(tst) == sq.ROW {
-			cs_id := sq.column_int64(tst, 0)
-			tot := sq.column_int64(tst, 1)
-			if cs_id != 0 && tot > 0 {
-				claude_bridge_totals[cs_id] = tot
+	wanted := make(map[string]struct{}, len(only_session_ids), context.temp_allocator)
+	for id in only_session_ids {
+		if v := strings.trim_space(id); v != "" do wanted[v] = {}
+	}
+	mirror_to_pi := make(map[i64]i64, 16, context.temp_allocator)
+	mirror_checked := make(map[i64]struct{}, 16, context.temp_allocator)
+	if !scoped {
+		claude_bridge_totals := make(map[i64]i64, 16, context.temp_allocator)
+		totals_sql :: `
+			SELECT c.source_id, COUNT(*)
+			FROM tool_calls c
+			JOIN sources cs ON cs.source_id = c.source_id
+			WHERE c.is_bridge_id = 1 AND cs.harness = 'claude'
+			GROUP BY c.source_id
+		`
+		if tst, terr := sq.prepare(db, totals_sql); terr == "" && tst != nil {
+			defer sq.finalize(tst)
+			for sq.step(tst) == sq.ROW {
+				cs_id := sq.column_int64(tst, 0)
+				tot := sq.column_int64(tst, 1)
+				if cs_id != 0 && tot > 0 {
+					claude_bridge_totals[cs_id] = tot
+				}
 			}
 		}
-	}
 
-	mirror_to_pi := make(map[i64]i64, 16, context.temp_allocator)
-	mirror_sql :: `
-		SELECT c.source_id, pm.source_id, COUNT(*) AS matched_cnt
-		FROM tool_calls c
-		JOIN sources cs ON cs.source_id = c.source_id
-		JOIN (
-			SELECT DISTINCT p.source_id, p.call_id_hash
-			FROM tool_calls p
-			JOIN sources ps ON ps.source_id = p.source_id
-			WHERE p.is_bridge_id = 1 AND ps.harness = 'pi'
-		) pm ON pm.call_id_hash = c.call_id_hash
-		WHERE c.is_bridge_id = 1 AND cs.harness = 'claude'
-		GROUP BY c.source_id, pm.source_id
-		ORDER BY c.source_id ASC, matched_cnt DESC, pm.source_id ASC
-	`
-	if mst, merr := sq.prepare(db, mirror_sql); merr == "" && mst != nil {
-		defer sq.finalize(mst)
-		for sq.step(mst) == sq.ROW {
-			cs_id := sq.column_int64(mst, 0)
-			ps_id := sq.column_int64(mst, 1)
-			matched_cnt := sq.column_int64(mst, 2)
-			total_cnt := claude_bridge_totals[cs_id]
-			if cs_id != 0 && ps_id != 0 && total_cnt > 0 && matched_cnt * 2 >= total_cnt {
-				if _, already := mirror_to_pi[cs_id]; !already {
-					mirror_to_pi[cs_id] = ps_id
-					m.mirror_source_ids[cs_id] = {}
+		mirror_sql :: `
+			SELECT c.source_id, pm.source_id, COUNT(*) AS matched_cnt
+			FROM tool_calls c
+			JOIN sources cs ON cs.source_id = c.source_id
+			JOIN (
+				SELECT DISTINCT p.source_id, p.call_id_hash
+				FROM tool_calls p
+				JOIN sources ps ON ps.source_id = p.source_id
+				WHERE p.is_bridge_id = 1 AND ps.harness = 'pi'
+			) pm ON pm.call_id_hash = c.call_id_hash
+			WHERE c.is_bridge_id = 1 AND cs.harness = 'claude'
+			GROUP BY c.source_id, pm.source_id
+			ORDER BY c.source_id ASC, matched_cnt DESC, pm.source_id ASC
+		`
+		if mst, merr := sq.prepare(db, mirror_sql); merr == "" && mst != nil {
+			defer sq.finalize(mst)
+			for sq.step(mst) == sq.ROW {
+				cs_id := sq.column_int64(mst, 0)
+				ps_id := sq.column_int64(mst, 1)
+				matched_cnt := sq.column_int64(mst, 2)
+				total_cnt := claude_bridge_totals[cs_id]
+				if cs_id != 0 && ps_id != 0 && total_cnt > 0 && matched_cnt * 2 >= total_cnt {
+					if _, already := mirror_to_pi[cs_id]; !already {
+						mirror_to_pi[cs_id] = ps_id
+						m.mirror_source_ids[cs_id] = {}
+					}
 				}
 			}
 		}
@@ -1994,6 +2003,7 @@ atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, all
 
 	// Resolve every row transitively up to ATLAS_ROOT_SESSION_MAX_HOPS with cycle detection.
 	for r, start_idx in rows {
+		if scoped && !atlas_root_row_wanted(r, wanted) do continue
 		cur_idx := start_idx
 		visited := make(map[int]bool, 8, context.temp_allocator)
 		visited[cur_idx] = true
@@ -2003,6 +2013,13 @@ atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, all
 			cur := rows[cur_idx]
 
 			// 1. Claude bridge mirror twin -> Pi source row.
+			if scoped && cur.source_id != 0 && cur.harness == "claude" && !(cur.source_id in mirror_checked) {
+				mirror_checked[cur.source_id] = {}
+				if ps_id, ok := atlas_mirror_pi_source(db, cur.source_id); ok {
+					mirror_to_pi[cur.source_id] = ps_id
+					m.mirror_source_ids[cur.source_id] = {}
+				}
+			}
 			if pi_src_id, is_mirror := mirror_to_pi[cur.source_id]; is_mirror {
 				if pi_idx, has_pi := idx_by_source_id[pi_src_id]; has_pi && !visited[pi_idx] {
 					visited[pi_idx] = true
@@ -2076,6 +2093,49 @@ atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, all
 		}
 	}
 	return m
+}
+
+@(private = "file")
+atlas_root_row_wanted :: proc(r: Atlas_Source_Row, wanted: map[string]struct{}) -> bool {
+	if r.session_id in wanted do return true
+	aliases := make([dynamic]string, 0, 4, context.temp_allocator)
+	atlas_extract_path_aliases(r.path, &aliases)
+	for al in aliases do if al in wanted do return true
+	return false
+}
+
+// One Claude source's bridge twin as the full map's mirror SQL picks it (same joins and counts,
+// limited to this source's call ids, so the bridge index serves it).
+@(private = "file")
+atlas_mirror_pi_source :: proc(db: ^sq.DB, cs_id: i64) -> (ps_id: i64, ok: bool) {
+	total: i64
+	if st, err := sq.prepare(db, "SELECT COUNT(*) FROM tool_calls c JOIN sources cs ON cs.source_id = c.source_id WHERE c.source_id = ?1 AND c.is_bridge_id = 1 AND cs.harness = 'claude'"); err == "" && st != nil {
+		sq.bind_int64(st, 1, cs_id)
+		if sq.step(st) == sq.ROW do total = sq.column_int64(st, 0)
+		sq.finalize(st)
+	}
+	if total <= 0 do return 0, false
+	st, err := sq.prepare(db, `
+		SELECT pm.source_id, COUNT(*) AS matched_cnt
+		FROM tool_calls c
+		JOIN sources cs ON cs.source_id = c.source_id
+		JOIN (
+			SELECT DISTINCT p.source_id, p.call_id_hash
+			FROM tool_calls p
+			JOIN sources ps ON ps.source_id = p.source_id
+			WHERE p.is_bridge_id = 1 AND ps.harness = 'pi'
+			  AND p.call_id_hash IN (SELECT call_id_hash FROM tool_calls WHERE source_id = ?1 AND is_bridge_id = 1)
+		) pm ON pm.call_id_hash = c.call_id_hash
+		WHERE c.source_id = ?1 AND c.is_bridge_id = 1 AND cs.harness = 'claude'
+		GROUP BY pm.source_id
+		ORDER BY matched_cnt DESC, pm.source_id ASC
+		LIMIT 1`)
+	if err != "" || st == nil do return 0, false
+	defer sq.finalize(st)
+	sq.bind_int64(st, 1, cs_id)
+	if sq.step(st) != sq.ROW do return 0, false
+	ps_id = sq.column_int64(st, 0)
+	return ps_id, ps_id != 0 && sq.column_int64(st, 1) * 2 >= total
 }
 
 atlas_root_session_map_lookup :: proc(
@@ -2329,7 +2389,6 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 		}
 	}
 	defer if opened_ro != nil do sq.close(opened_ro)
-	root_map := atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator)
 
 	// Load current store once to read stamp root_session_keys and existing promo timestamps.
 	sync.lock(&atlas_cases_mu)
@@ -2341,6 +2400,16 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 	for sp in cur_store.stamped_papercuts {
 		stamp_by_id[sp.id] = sp
 	}
+	// The root map is built only for the ids looked up below (this runs on the core thread).
+	root_ids := make([dynamic]string, 0, len(entries), context.temp_allocator)
+	for e in entries {
+		if !e.core_stamped {
+			append(&root_ids, e.session_id)
+		} else if sp, has_sp := stamp_by_id[e.id]; has_sp {
+			append(&root_ids, sp.root_session_key)
+		}
+	}
+	root_map := atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator, scoped = true, only_session_ids = root_ids[:])
 
 	// Snapshot active pending proposal IDs once so stale change_ready Cases whose proposal was
 	// dropped/evicted from pending-proposals.json are reset cleanly back to "observed".
@@ -2548,7 +2617,7 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 			target_name            = cl.target_name,
 			counter_query          = cquery,
 			// Freeze the normalizer recorded at apply time (verification guard, Spec §3.6.B).
-			normalizer_ver         = had_prev && prev.applied_ts > 0 && prev.normalizer_ver > 0 ? prev.normalizer_ver : TOOL_CALLS_SCHEMA_VER,
+			normalizer_ver         = had_prev && prev.applied_ts > 0 && prev.normalizer_ver > 0 ? prev.normalizer_ver : TOOL_CALLS_NORMALIZER_VER,
 			current_hits           = hits,
 			current_uses           = uses,
 			current_rate           = rate,
@@ -2723,7 +2792,7 @@ atlas_cases_sync_from_problems :: proc(
 ) -> (synced: int, err: string) {
 	_ = db
 	now := now_s > 0 ? now_s : time.time_to_unix(time.now())
-	nver := normalizer_ver > 0 ? normalizer_ver : TOOL_CALLS_SCHEMA_VER
+	nver := normalizer_ver > 0 ? normalizer_ver : TOOL_CALLS_NORMALIZER_VER
 
 	// Deduplicate redundant lower-specificity problems if caller passed a mixed slice directly.
 	// The generic `session:rate_limit` Case is dropped only when hotspot buckets cover all of its runs.

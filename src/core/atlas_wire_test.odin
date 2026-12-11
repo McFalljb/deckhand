@@ -969,7 +969,7 @@ atlas_wire_writers_review_synthesis_problems :: proc(t: ^testing.T) {
 	atlas_problems_reset_for_test()
 	pr: Atlas_Wire_Problems
 	if wire_run(t, Atlas_Problems{}, &pr) {
-		testing.expect(t, pr.generated_ts > 0 && pr.window_days > 0 && pr.normaliser_ver == TOOL_CALLS_SCHEMA_VER, "the header")
+		testing.expect(t, pr.generated_ts > 0 && pr.window_days > 0 && pr.normaliser_ver == TOOL_CALLS_NORMALIZER_VER, "the header")
 		testing.expect(t, pr.fenced && pr.note != "" && len(pr.problems) == 0, "fenced, no problems")
 	}
 	memory_sync_wait()

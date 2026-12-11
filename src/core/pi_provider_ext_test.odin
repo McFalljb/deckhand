@@ -106,7 +106,7 @@ ppe_insert_src :: proc(db: ^sq.DB, path, proj, claude_acct: string, mtime_s: i64
 	st, err := sq.prepare_any(db, `INSERT OR REPLACE INTO sources(path, source_id, kind, harness, account_id, account_label, project_path, canonical_project, project_root, session_id, parent_session_id, subagent_run, is_subagent, tool_calls_ver, title, turn_count, chunks_complete, skipped_oversized_lines, episode_summary, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, 'transcript', 'claude', ?7, '', ?3, ?3, ?3, ?4, '', '', 0, ?5, 'test', 4, 1, 0, '', ?6, 200, 1, ?6)`)
 	if err == "" && st != nil {
 		sq.bind_text(st, 1, path); sq.bind_int64(st, 2, sid_num); sq.bind_text(st, 3, proj)
-		sq.bind_text(st, 4, sess_id); sq.bind_int64(st, 5, i64(TOOL_CALLS_SCHEMA_VER))
+		sq.bind_text(st, 4, sess_id); sq.bind_int64(st, 5, i64(TOOL_CALLS_NORMALIZER_VER))
 		sq.bind_int64(st, 6, mtime_s * 1_000_000_000); sq.bind_text(st, 7, claude_acct)
 		_ = sq.step(st); sq.finalize(st)
 	}

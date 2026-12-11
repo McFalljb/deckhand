@@ -1210,7 +1210,7 @@ atlas_replay_pr3_telemetry_precision_and_labeled_backlog_eval :: proc(t: ^testin
 			sq.bind_text(st, 6, sess_id)
 			sq.bind_text(st, 7, psid)
 			sq.bind_int64(st, 8, is_sub)
-			sq.bind_int64(st, 9, TOOL_CALLS_SCHEMA_VER)
+			sq.bind_int64(st, 9, TOOL_CALLS_NORMALIZER_VER)
 			sq.bind_int64(st, 10, ts_s * 1_000_000_000)
 			_ = sq.step(st)
 		}

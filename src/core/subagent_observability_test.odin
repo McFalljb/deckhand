@@ -73,7 +73,7 @@ subagent_obs_v10_to_v11_migration_idempotent :: proc(t: ^testing.T) {
 	if !testing.expectf(t, err == "" && db != nil, "memory_open_db auto-migrate v10->v11: %s", err) do return
 	defer sq.close(db)
 
-	testing.expect_value(t, memory_read_schema_version(db), "11")
+	testing.expect_value(t, memory_read_schema_version(db), MEMORY_SCHEMA_VERSION)
 	st, perr := sq.prepare(db, "SELECT agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome FROM session_stats WHERE source_path = '/v10/preserved.jsonl'")
 	if testing.expectf(t, perr == "" && st != nil, "select v11 columns after migration: %s", perr) {
 		defer sq.finalize(st)

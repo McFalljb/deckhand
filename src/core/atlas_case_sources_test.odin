@@ -74,7 +74,7 @@ cs_insert_src :: proc(db: ^sq.DB, path, proj, harness: string, mtime_s: i64) -> 
 		VALUES (?1, ?2, 'transcript', ?3, '', '', ?4, ?4, ?4, ?5, '', '', 0, ?6, 'test', 8, 1, 0, '', ?7, 200, 1, ?7)`)
 	if err == "" && st != nil {
 		sq.bind_text(st, 1, path); sq.bind_int64(st, 2, sid_num); sq.bind_text(st, 3, harness); sq.bind_text(st, 4, proj)
-		sq.bind_text(st, 5, sess_id); sq.bind_int64(st, 6, i64(TOOL_CALLS_SCHEMA_VER)); sq.bind_int64(st, 7, mtime_s * 1_000_000_000)
+		sq.bind_text(st, 5, sess_id); sq.bind_int64(st, 6, i64(TOOL_CALLS_NORMALIZER_VER)); sq.bind_int64(st, 7, mtime_s * 1_000_000_000)
 		_ = sq.step(st); sq.finalize(st)
 	}
 	return sid_num, sess_id
@@ -312,7 +312,7 @@ atlas_case_sources_reopen_only_on_new_roots_and_stale_retire :: proc(t: ^testing
 	}, now_override = now_s)
 	testing.expectf(t, uerr == "", "upsert friction case: %s", uerr)
 	later := now_s + i64(ATLAS_PROB_RESOLVE_DAYS + 1) * 86400
-	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, later, TOOL_CALLS_SCHEMA_VER)
+	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, later, TOOL_CALLS_NORMALIZER_VER)
 	testing.expectf(t, serr == "", "sync from problems: %s", serr)
 	for id in ([]string{cid, "case_skfr_0123456789ab"}) {
 		c, _, _ := atlas_cases_get(id)
@@ -412,7 +412,7 @@ atlas_case_sources_recency_keeps_alive_and_stale_never_created :: proc(t: ^testi
 	testing.expect_value(t, after.updated_ts, before.updated_ts)
 	testing.expect_value(t, after.status, "observed")
 	// 9 days after creation (but 4 after the latest activity): not retired.
-	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, now_s + 9 * 86400, TOOL_CALLS_SCHEMA_VER)
+	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, now_s + 9 * 86400, TOOL_CALLS_NORMALIZER_VER)
 	testing.expectf(t, serr == "", "sync from problems: %s", serr)
 	alive, _, _ := atlas_cases_get(cid)
 	testing.expect_value(t, alive.status, "observed")

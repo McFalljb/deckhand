@@ -867,11 +867,17 @@ controlled by the local user from the Atlas Page and CLI.
     error, only when every non-setup segment is itself a search/check or a read-only prep command)
     are marked `is_benign_err = 1, is_error = 0` and excluded from `session_stats.max_err_streak`.
     The benign-miss rule applies to error-streak statistics for sessions indexed from now on (and
-    re-derived for the last 60 days), while older `session_stats` rows keep their previous counts;
+    re-derived for the retention window), while older `session_stats` rows keep their previous counts;
     memory search results are unaffected. Normaliser changes are rolled out by bumping
-    `TOOL_CALLS_SCHEMA_VER`, which re-normalises the last 60 days in the background without
+    `TOOL_CALLS_NORMALIZER_VER` and `TOOL_CALLS_SCHEMA_VER`, which re-normalises the retention window (180 days) in the background without
     re-chunking FTS (transcripts stay on disk).
-  - **Migration, downgrade safety, retention & bounds:** v9 → v10 migrates in place without
+  - **Migration, downgrade safety, retention & bounds:** v11 → v12 adds a plain `tool_calls(ts_ms)`
+    index in place, so the daily expiry and the row ceiling walk it rather than scanning and sorting
+    the table inside the write lock. `TOOL_CALLS_SCHEMA_VER` 3 (retention 60 → 180 days): a pi or
+    Claude Code transcript stamped 2 whose first timestamp is older than now − 60 days is re-read
+    once, newest first, so its older calls come back; one that started later lost nothing and is
+    only restamped. Cases and problem state key on `TOOL_CALLS_NORMALIZER_VER` (still 2), which
+    moves only when rows change meaning, so this bump leaves them alone. v9 → v10 migrates in place without
     dropping `chunks`/FTS, adding a plain index on deterministic path-hash `sources.source_id` (no
     migration `UPDATE`; on the negligible chance of a 63-bit collision between two distinct paths,
     the second path is skipped with one log line so rows are never shared). Switching back to an
@@ -882,8 +888,8 @@ controlled by the local user from the Atlas Page and CLI.
     Codex/Copilot) newest-first in byte- and count-capped transactions within 5 s automatic
     background passes (re-kicked after 60 s while paused on budget). Long-lived sessions crossing
     the 64 MB partial header+tail scan preserve pre-tail `tool_calls` rows across sync passes and
-    transient read errors (capped at 5,000 calls per parse and 1,000,000 rows globally, oldest
-    dropped first; expired rows older than 60 days are pruned at most once a day via
+    transient read errors (capped at 5,000 calls per parse and 3,000,000 rows globally, about
+    450 MB with the table's indexes, oldest dropped first; expired rows older than 180 days are pruned at most once a day via
     `meta.tool_calls_last_prune_s`).
   - **Cross-session problem detectors (`src/core/atlas_problems.odin`, `atlas_problems`):** read-only
     deterministic SQL + Odin detectors over `tool_calls`. Default scope is the **active default
@@ -950,7 +956,7 @@ controlled by the local user from the Atlas Page and CLI.
       `project_id`, `account`, `all_accounts`) never read the state file (`state_derived: true`),
       and `include_resolved` is honoured only for the local user and Home/Atlas in default scope
       with matching default accounts (otherwise ignored with `resolved_ignored: true`). A
-      `TOOL_CALLS_SCHEMA_VER` bump preserves unchanged IDs and lets renamed IDs age out to
+      `TOOL_CALLS_NORMALIZER_VER` bump preserves unchanged IDs and lets renamed IDs age out to
       `resolved` after 7 days while setting `reindexing: true` during backfill.
     - **Async execution:** `atlas_problems` resolves caller authority and scope on the core thread,
       then executes on the shared bounded `Async_Job_Pool` (dedicated read-only WAL SQLite handle,

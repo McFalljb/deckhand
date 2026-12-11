@@ -63,7 +63,7 @@ ap_insert_source :: proc(db: ^sq.DB, spec: Ap_Src_Spec) -> i64 {
 	sess_id := memory_session_id(spec.path, context.temp_allocator)
 	parent_sid := spec.parent_path != "" ? memory_session_id(spec.parent_path, context.temp_allocator) : ""
 	is_sub := spec.parent_path != "" ? i64(1) : i64(0)
-	ver := spec.tool_calls_ver > 0 ? spec.tool_calls_ver : TOOL_CALLS_SCHEMA_VER
+	ver := spec.tool_calls_ver > 0 ? spec.tool_calls_ver : TOOL_CALLS_NORMALIZER_VER
 	canon := spec.canonical_project != "" ? spec.canonical_project : spec.project_path
 	mtime_ns := (spec.mtime_s > 0 ? spec.mtime_s : time.time_to_unix(time.now())) * 1_000_000_000
 
@@ -736,8 +736,8 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 		first_seen_ts = now_s,
 		last_seen_ts  = now_s + 8 * 86400,
 	}
-	st1 := atlas_problem_state_merge(st0, []Atlas_Problem{p_keep}, now_s + 8 * 86400, normaliser_ver = TOOL_CALLS_SCHEMA_VER + 1, scope_accounts_hash = st0.scope_accounts_hash, allocator = context.temp_allocator)
-	testing.expect_value(t, st1.normaliser_ver, TOOL_CALLS_SCHEMA_VER + 1)
+	st1 := atlas_problem_state_merge(st0, []Atlas_Problem{p_keep}, now_s + 8 * 86400, normaliser_ver = TOOL_CALLS_NORMALIZER_VER + 1, scope_accounts_hash = st0.scope_accounts_hash, allocator = context.temp_allocator)
+	testing.expect_value(t, st1.normaliser_ver, TOOL_CALLS_NORMALIZER_VER + 1)
 	found_keep, found_resolved := false, false
 	for e in st1.problems {
 		if e.id == st0.problems[0].id {
@@ -763,7 +763,7 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 		score        = 8.0,
 		last_seen_ts = now_s + 10 * 86400,
 	}
-	st2 := atlas_problem_state_merge(st1, []Atlas_Problem{p_keep, p_reappear}, now_s + 10 * 86400, normaliser_ver = TOOL_CALLS_SCHEMA_VER + 1, scope_accounts_hash = st0.scope_accounts_hash, allocator = context.temp_allocator)
+	st2 := atlas_problem_state_merge(st1, []Atlas_Problem{p_keep, p_reappear}, now_s + 10 * 86400, normaliser_ver = TOOL_CALLS_NORMALIZER_VER + 1, scope_accounts_hash = st0.scope_accounts_hash, allocator = context.temp_allocator)
 	for e in st2.problems {
 		if e.id == st0.problems[1].id {
 			testing.expect_value(t, e.status, "ongoing")
@@ -773,7 +773,7 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 	// Verify 500-entry cap prunes oldest resolved entries first.
 	big_prev := Atlas_Problem_State{
 		version        = ATLAS_PROBLEM_STATE_VERSION,
-		normaliser_ver = TOOL_CALLS_SCHEMA_VER,
+		normaliser_ver = TOOL_CALLS_NORMALIZER_VER,
 		problems       = make([dynamic]Atlas_Problem_State_Entry, 0, 520, context.temp_allocator),
 	}
 	for i in 0 ..< 510 {
@@ -785,7 +785,7 @@ atlas_problems_single_writer_state_cache_and_authority :: proc(t: ^testing.T) {
 			status        = "resolved",
 		})
 	}
-	capped := atlas_problem_state_merge(big_prev, []Atlas_Problem{p_keep}, now_s, TOOL_CALLS_SCHEMA_VER, st0.scope_accounts_hash, context.temp_allocator)
+	capped := atlas_problem_state_merge(big_prev, []Atlas_Problem{p_keep}, now_s, TOOL_CALLS_NORMALIZER_VER, st0.scope_accounts_hash, context.temp_allocator)
 	testing.expect_value(t, len(capped.problems), ATLAS_PROBLEM_STATE_MAX_ENTRIES)
 	has_active := false
 	for e in capped.problems {
@@ -1409,7 +1409,7 @@ atlas_problems_review_a_scope_isolation_state_lifecycle_and_failures :: proc(t: 
 	st_path := atlas_problem_state_path(context.temp_allocator)
 	old_resolved_json := fmt.tprintf(
 		`{{"version":1,"normaliser_ver":%d,"last_run_ts":%d,"problems":[{{"id":"prob_err_aaaaaaaaaaaa","detector":"recurring_failure","group_key":"err:old_acct_a_secret","title":"Recurring error: err:old_acct_a_secret","normaliser_ver":%d,"first_seen_ts":%d,"last_seen_ts":%d,"peak_score":9.0,"peak_count":5,"status":"resolved"}}]}}` + "\n",
-		TOOL_CALLS_SCHEMA_VER, now_s, TOOL_CALLS_SCHEMA_VER, now_s - 20 * 86400, now_s - 10 * 86400,
+		TOOL_CALLS_NORMALIZER_VER, now_s, TOOL_CALLS_NORMALIZER_VER, now_s - 20 * 86400, now_s - 10 * 86400,
 	)
 	_ = os.write_entire_file(st_path, transmute([]u8)old_resolved_json)
 	os.set_env("CLAUDE_CONFIG_DIR", acct_b)
@@ -1421,21 +1421,21 @@ atlas_problems_review_a_scope_isolation_state_lifecycle_and_failures :: proc(t: 
 	r_proj_res := run_command(Atlas_Problems{include_resolved = true}, alpha_panel)
 	testing.expectf(t, r_proj_res.ok && strings.contains(r_proj_res.data, `"resolved_ignored":true`), "A2: project tab include_resolved must report resolved_ignored=true: %s", r_proj_res.data)
 
-	// A2 retention pruning: resolved entry older than 60d retention is pruned on merge.
+	// A2 retention pruning: resolved entry older than tool_calls retention is pruned on merge.
 	stale_st := Atlas_Problem_State{
 		version        = 1,
-		normaliser_ver = TOOL_CALLS_SCHEMA_VER,
+		normaliser_ver = TOOL_CALLS_NORMALIZER_VER,
 		problems       = make([dynamic]Atlas_Problem_State_Entry, 0, 2, context.temp_allocator),
 	}
 	append(&stale_st.problems, Atlas_Problem_State_Entry{
 		id = "prob_err_000000000001", detector = "recurring_failure",
-		first_seen_ts = now_s - 90 * 86400, last_seen_ts = now_s - 65 * 86400, status = "resolved",
+		first_seen_ts = now_s - i64(TOOL_CALLS_RETENTION_DAYS + 30) * 86400, last_seen_ts = now_s - i64(TOOL_CALLS_RETENTION_DAYS + 5) * 86400, status = "resolved",
 	})
 	append(&stale_st.problems, Atlas_Problem_State_Entry{
 		id = "prob_err_000000000002", detector = "recurring_failure",
 		first_seen_ts = now_s - 30 * 86400, last_seen_ts = now_s - 10 * 86400, status = "resolved",
 	})
-	pruned_st := atlas_problem_state_merge(stale_st, nil, now_s, TOOL_CALLS_SCHEMA_VER, "", context.temp_allocator)
+	pruned_st := atlas_problem_state_merge(stale_st, nil, now_s, TOOL_CALLS_NORMALIZER_VER, "", context.temp_allocator)
 	testing.expect_value(t, len(pruned_st.problems), 1)
 	if len(pruned_st.problems) == 1 {
 		testing.expect_value(t, pruned_st.problems[0].id, "prob_err_000000000002")
@@ -1496,7 +1496,7 @@ atlas_problems_review_a_scope_isolation_state_lifecycle_and_failures :: proc(t: 
 
 	// A7: Writer enforces 512 KiB size cap by dropping oldest resolved then lowest-peak entries.
 	huge_st := Atlas_Problem_State{
-		version = ATLAS_PROBLEM_STATE_VERSION, normaliser_ver = TOOL_CALLS_SCHEMA_VER, last_run_ts = now_s,
+		version = ATLAS_PROBLEM_STATE_VERSION, normaliser_ver = TOOL_CALLS_NORMALIZER_VER, last_run_ts = now_s,
 		scope_accounts_hash = "0123456789abcdef",
 		problems = make([dynamic]Atlas_Problem_State_Entry, 0, 500, context.temp_allocator),
 	}
@@ -1889,7 +1889,7 @@ atlas_problems_review2_include_resolved_and_account_hash :: proc(t: ^testing.T) 
 	st_path := atlas_problem_state_path(context.temp_allocator)
 	empty_hash_json := fmt.tprintf(
 		`{{"version":1,"normaliser_ver":%d,"last_run_ts":%d,"scope_accounts_hash":"","problems":[{{"id":"prob_err_deadbeef0001","detector":"recurring_failure","group_key":"err:legacy_empty_hash","title":"Recurring error: err:legacy_empty_hash","normaliser_ver":%d,"first_seen_ts":%d,"last_seen_ts":%d,"peak_score":5.0,"peak_count":4,"status":"resolved"}}]}}` + "\n",
-		TOOL_CALLS_SCHEMA_VER, now_s, TOOL_CALLS_SCHEMA_VER, now_s - 20 * 86400, now_s - 10 * 86400,
+		TOOL_CALLS_NORMALIZER_VER, now_s, TOOL_CALLS_NORMALIZER_VER, now_s - 20 * 86400, now_s - 10 * 86400,
 	)
 	_ = os.write_entire_file(st_path, transmute([]u8)empty_hash_json)
 	upd_eh, err_eh := atlas_problems_refresh_state_if_due(4, now_s, force = true)
@@ -3920,7 +3920,7 @@ atlas_problems_pr3_case_sync_auto_lift_and_verification_freeze :: proc(t: ^testi
 		root_session_keys = root_keys, evidence_refs = ev_refs,
 	}
 
-	synced, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t1, p_t2, p_sw}, 100, now_s, TOOL_CALLS_SCHEMA_VER)
+	synced, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t1, p_t2, p_sw}, 100, now_s, TOOL_CALLS_NORMALIZER_VER)
 	testing.expectf(t, serr == "" && synced == 3, "sync 3 problems -> cases (synced=%d err=%q)", synced, serr)
 
 	cid_t2 := atlas_case_make_id(atlas_problem_detector_tag("recurring_failure"), {"recurring_failure", "bash:make:exit_2"}, context.temp_allocator)
@@ -3930,7 +3930,7 @@ atlas_problems_pr3_case_sync_auto_lift_and_verification_freeze :: proc(t: ^testi
 	if ok2 {
 		testing.expect_value(t, c2.source_kind, "tool_problem")
 		testing.expect_value(t, c2.severity_tier, ATLAS_CASE_TIER_FRICTION)
-		testing.expect_value(t, c2.normalizer_ver, TOOL_CALLS_SCHEMA_VER)
+		testing.expect_value(t, c2.normalizer_ver, TOOL_CALLS_NORMALIZER_VER)
 		testing.expect_value(t, c2.current_rate, 0.05) // 5 / 100
 		testing.expect_value(t, c2.friction_minutes, 2.5)
 	}
@@ -3943,7 +3943,7 @@ atlas_problems_pr3_case_sync_auto_lift_and_verification_freeze :: proc(t: ^testi
 	c2.cause = "investigator root cause"
 	_, _, _ = atlas_cases_upsert(c2, now_s, context.temp_allocator)
 	_, _ = atlas_cases_mark_applied(cid_t2, 0, "", now_s)
-	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t2}, 100, now_s + 60, TOOL_CALLS_SCHEMA_VER)
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t2}, 100, now_s + 60, TOOL_CALLS_NORMALIZER_VER)
 	c2_after, _, _ := atlas_cases_get(cid_t2, context.temp_allocator)
 	testing.expect_value(t, c2_after.status, "applied")
 	testing.expect_value(t, c2_after.normalizer_ver, 1) // frozen during active applied window despite v2 sync!
@@ -3954,13 +3954,13 @@ atlas_problems_pr3_case_sync_auto_lift_and_verification_freeze :: proc(t: ^testi
 	testing.expectf(t, mok && merr == "", "mute Tier-2 case: %s", merr)
 	p_t2_mild := p_t2
 	p_t2_mild.count = 8 // 8/100 = 0.08 (< 2 * 0.05 = 0.10)
-	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t2_mild}, 100, now_s + 120, TOOL_CALLS_SCHEMA_VER)
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t2_mild}, 100, now_s + 120, TOOL_CALLS_NORMALIZER_VER)
 	still_muted, _, _, _, _ := rejection_case_is_muted(cid_t2, 0.08, now_s + 120, context.temp_allocator, severity_tier = ATLAS_CASE_TIER_FRICTION, read_only = true)
 	testing.expect(t, still_muted, "rate 0.08 (< 2x of 0.05) must stay muted")
 
 	p_t2_spike := p_t2
 	p_t2_spike.count = 11 // 11/100 = 0.11 (>= 2 * 0.05 = 0.10) -> auto-lift!
-	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t2_spike}, 100, now_s + 180, TOOL_CALLS_SCHEMA_VER)
+	_, _ = atlas_cases_sync_from_problems(nil, []Atlas_Problem{p_t2_spike}, 100, now_s + 180, TOOL_CALLS_NORMALIZER_VER)
 	after_spike_muted, _, _, _, _ := rejection_case_is_muted(cid_t2, 0.11, now_s + 180, context.temp_allocator, severity_tier = ATLAS_CASE_TIER_FRICTION, read_only = true)
 	testing.expect(t, !after_spike_muted, "rate 0.11 (>= 2x of 0.05) MUST auto-lift muted Case")
 
@@ -4077,9 +4077,9 @@ atlas_problems_pr3_review_fixes_regression :: proc(t: ^testing.T) {
 	p_cl2 := fmt.tprintf("%s/rev_cl2.jsonl", dir)
 	// Start with one source at tool_calls_ver=1 so reindexing == true!
 	s_pi1 := ap_insert_source(db, {path = p_pi1, harness = "pi", project_path = "/tmp/repo-rev", tool_calls_ver = 1, mtime_s = now_s - 3600})
-	s_pi2 := ap_insert_source(db, {path = p_pi2, harness = "pi", project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = now_s - 3600})
-	s_cl1 := ap_insert_source(db, {path = p_cl1, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = now_s - 3600})
-	s_cl2 := ap_insert_source(db, {path = p_cl2, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = now_s - 3600})
+	s_pi2 := ap_insert_source(db, {path = p_pi2, harness = "pi", project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_NORMALIZER_VER, mtime_s = now_s - 3600})
+	s_cl1 := ap_insert_source(db, {path = p_cl1, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_NORMALIZER_VER, mtime_s = now_s - 3600})
+	s_cl2 := ap_insert_source(db, {path = p_cl2, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_NORMALIZER_VER, mtime_s = now_s - 3600})
 
 	// Seed cross-harness error + local-only error + rate-limit hotspot.
 	ap_insert_call(db, {source_id = s_pi1, ts_ms = d1, tool_name = "bash", op_class = "bash:git", is_error = true, err_sig = "err:xh_dup_check"})
@@ -4097,12 +4097,12 @@ atlas_problems_pr3_review_fixes_regression :: proc(t: ^testing.T) {
 	ap_insert_session_stats(db, p_cl1, "claude", claude_dir, "/tmp/repo-rev", rl_t1, true, "session:rate_limit")
 	ap_insert_session_stats(db, p_cl2, "claude", claude_dir, "/tmp/repo-rev", rl_t2, true, "session:rate_limit")
 	p_cl3 := fmt.tprintf("%s/rev_cl3.jsonl", dir)
-	_ = ap_insert_source(db, {path = p_cl3, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = rl_t1 + 60})
+	_ = ap_insert_source(db, {path = p_cl3, harness = "claude", account_id = claude_dir, project_path = "/tmp/repo-rev", tool_calls_ver = TOOL_CALLS_NORMALIZER_VER, mtime_s = rl_t1 + 60})
 	ap_insert_session_stats(db, p_cl3, "claude", claude_dir, "/tmp/repo-rev", rl_t1 + 60, true, "session:rate_limit")
 
 	// ---- P2 #6: subagent_failure_spike zero-baseline & low-rate guards ----
 	insert_sub := proc(db: ^sq.DB, path, parent_path, role: string, ts_s: i64, failed: bool) {
-		_ = ap_insert_source(db, {path = path, harness = "pi", project_path = "/tmp/repo-rev", parent_path = parent_path, tool_calls_ver = TOOL_CALLS_SCHEMA_VER, mtime_s = ts_s})
+		_ = ap_insert_source(db, {path = path, harness = "pi", project_path = "/tmp/repo-rev", parent_path = parent_path, tool_calls_ver = TOOL_CALLS_NORMALIZER_VER, mtime_s = ts_s})
 		ap_insert_session_stats(db, path, "pi", "", "/tmp/repo-rev", ts_s, failed, failed ? "session:error" : "", parent_path = parent_path)
 		if st, _ := sq.prepare_any(db, "UPDATE session_stats SET agent_role = ?1 WHERE source_path = ?2"); st != nil {
 			defer sq.finalize(st)
@@ -4171,9 +4171,9 @@ atlas_problems_pr3_review_fixes_regression :: proc(t: ^testing.T) {
 	cases_reidx, _ := atlas_cases_list("", "", context.temp_allocator)
 	testing.expect_value(t, len(cases_reidx), 0)
 
-	// Upgrade s_pi1 to TOOL_CALLS_SCHEMA_VER so reindexing == false.
+	// Upgrade s_pi1 to TOOL_CALLS_NORMALIZER_VER so reindexing == false.
 	if db2, e2 := memory_open_db(db_path, from_worker = true); e2 == "" && db2 != nil {
-		_ = sq.exec(db2, fmt.tprintf("UPDATE sources SET tool_calls_ver = %d", TOOL_CALLS_SCHEMA_VER))
+		_ = sq.exec(db2, fmt.tprintf("UPDATE sources SET tool_calls_ver = %d", TOOL_CALLS_NORMALIZER_VER))
 		sq.close(db2)
 	}
 
@@ -4211,7 +4211,7 @@ atlas_problems_pr3_review_fixes_regression :: proc(t: ^testing.T) {
 	}, now_s, context.temp_allocator)
 	_, _, _ = atlas_cases_upsert(Atlas_Case{
 		case_id = "case_err_stale0000002", source_kind = "tool_problem", severity_tier = 2,
-		status = "observed", title = "stale unseen", normalizer_ver = TOOL_CALLS_SCHEMA_VER,
+		status = "observed", title = "stale unseen", normalizer_ver = TOOL_CALLS_NORMALIZER_VER,
 		first_seen_ts = now_s - 30 * 86400, last_seen_ts = now_s - (ATLAS_PROB_RESOLVE_DAYS + 1) * 86400,
 	}, now_s, context.temp_allocator)
 	_, _, _ = atlas_cases_upsert(Atlas_Case{
@@ -4220,7 +4220,7 @@ atlas_problems_pr3_review_fixes_regression :: proc(t: ^testing.T) {
 		first_seen_ts = now_s - 30 * 86400, last_seen_ts = now_s - (ATLAS_PROB_RESOLVE_DAYS + 1) * 86400,
 	}, now_s, context.temp_allocator)
 
-	_, serr_ret := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 0, now_s, TOOL_CALLS_SCHEMA_VER)
+	_, serr_ret := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 0, now_s, TOOL_CALLS_NORMALIZER_VER)
 	testing.expect_value(t, serr_ret, "")
 	c_old, _, _ := atlas_cases_get("case_err_oldver000001", context.temp_allocator)
 	c_stale, _, _ := atlas_cases_get("case_err_stale0000002", context.temp_allocator)
@@ -4264,7 +4264,7 @@ atlas_problems_pr3_round2_reopen_and_ratelim_coverage :: proc(t: ^testing.T) {
 	now_s: i64 = 1_760_025_600 // 2025-10-09T16:00:00Z
 	day := i64(86400)
 	retire_age := i64(ATLAS_PROB_RESOLVE_DAYS + 1) * day
-	nver := TOOL_CALLS_SCHEMA_VER
+	nver := TOOL_CALLS_NORMALIZER_VER
 
 	mk_prob :: proc(key: string, last_ts: i64) -> Atlas_Problem {
 		return Atlas_Problem{

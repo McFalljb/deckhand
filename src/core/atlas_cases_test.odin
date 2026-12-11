@@ -1263,3 +1263,45 @@ atlas_papercut_staging_skips_investigating_case :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.status, "investigating")
 	testing.expect_value(t, c.linked_proposal_id, "")
 }
+
+// The ingest's root map scoped to the ids it looks up answers each of them as the full map does,
+// mirror twins and lineage included, without the full bridge-mirror scan.
+@(test)
+atlas_root_session_map_scoped_matches_full :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("%s/deckhand-rootmap-scoped-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	db, derr := sq.open_readwrite(fmt.tprintf("%s/m.db", fs_real(dir, context.temp_allocator)))
+	if !testing.expectf(t, derr == "" && db != nil, "open db: %s", derr) do return
+	defer sq.close(db)
+	testing.expect_value(t, sq.exec(db, `
+		CREATE TABLE sources (path TEXT PRIMARY KEY, source_id INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL, harness TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '', parent_session_id TEXT NOT NULL DEFAULT '', is_subagent INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE tool_calls (source_id INTEGER NOT NULL, ts_ms INTEGER NOT NULL, call_id_hash INTEGER NOT NULL DEFAULT 0, is_bridge_id INTEGER NOT NULL DEFAULT 0);
+		INSERT INTO sources(path, source_id, kind, harness, session_id, parent_session_id, is_subagent) VALUES
+			('/tmp/pi/p1.jsonl', 1, 'transcript', 'pi', 'sess_pi_1', '', 0),
+			('/tmp/pi/p2.jsonl', 2, 'transcript', 'pi', 'sess_pi_2', '', 0),
+			('/tmp/pi/p2-sub.jsonl', 3, 'transcript', 'pi', 'sess_pi_2_sub', 'sess_pi_2', 1),
+			('/tmp/claude/c_low.jsonl', 10, 'transcript', 'claude', 'sess_cl_low', '', 0),
+			('/tmp/claude/c_hi.jsonl', 11, 'transcript', 'claude', 'sess_cl_hi', '', 0),
+			('/tmp/claude/c_tie.jsonl', 12, 'transcript', 'claude', 'sess_cl_tie', '', 0),
+			('/tmp/claude/c_hi-sub.jsonl', 13, 'transcript', 'claude', 'sess_cl_hi_sub', 'sess_cl_hi', 1);
+		INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id) VALUES
+			(1, 1, 1001, 1), (10, 1, 1001, 1), (10, 2, 1002, 1), (10, 3, 1003, 1), (10, 4, 1004, 1),
+			(1, 10, 2001, 1), (1, 11, 2002, 1),
+			(2, 10, 2001, 1), (2, 11, 2002, 1), (2, 12, 2003, 1),
+			(11, 10, 2001, 1), (11, 11, 2002, 1), (11, 12, 2003, 1), (11, 13, 2004, 1),
+			(12, 20, 2001, 1), (12, 21, 2002, 1);
+	`), "")
+	full := atlas_root_session_map_build(db, false, context.temp_allocator)
+	ids := []string{"sess_cl_low", "sess_cl_hi", "sess_cl_tie", "sess_cl_hi_sub", "sess_pi_2_sub", "p2", "sess_unknown"}
+	scoped := atlas_root_session_map_build(db, false, context.temp_allocator, scoped = true, only_session_ids = ids)
+	none := atlas_root_session_map_build(db, false, context.temp_allocator, scoped = true)
+	testing.expect_value(t, len(none.by_session_id), 0)
+	for id in ids {
+		testing.expect_value(t, atlas_root_session_map_lookup(&scoped, id, "", ""), atlas_root_session_map_lookup(&full, id, "", ""))
+	}
+	testing.expect_value(t, atlas_root_session_map_lookup(&scoped, "sess_cl_hi_sub", "", ""), "sess_pi_2")
+	testing.expect_value(t, atlas_root_session_map_lookup(&scoped, "sess_cl_tie", "", ""), "sess_pi_1")
+	_, has_unasked := scoped.by_session_id["sess_pi_1"]
+	testing.expect(t, !has_unasked, "the scoped map holds only the ids asked for")
+}

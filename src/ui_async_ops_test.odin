@@ -459,7 +459,7 @@ job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
 	// 2. sheet_save dispatches Job_Save non-blockingly and guards double-submit.
 	fset_name := &job_sheet.fields[.Name]
 	tf_set(fset_name, "Nightly check")
-	fset_prompt := &job_sheet.fields[.Prompt]
+	fset_prompt := &job_sheet.fields[sheet_step_field(0)]
 	tf_set(fset_prompt, "Run checks.")
 	t1 := time.tick_now()
 	sheet_click({what = .Save})

@@ -387,6 +387,7 @@ Job_Draft.preset
 Job_Draft.prompt
 Job_Draft.script_env
 Job_Draft.script_timeout
+Job_Draft.steps
 Job_Draft.text
 Job_Draft.timeout
 Job_Draft.touches

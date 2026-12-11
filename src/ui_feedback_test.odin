@@ -579,7 +579,7 @@ feedback_job_sheet_safe_discard :: proc(t: ^testing.T) {
 
 	// Make a dirty edit.
 	tf_set(&job_sheet.fields[.Name], "Important unsaved job")
-	tf_set(&job_sheet.fields[.Prompt], "Keep this prompt safe")
+	tf_set(&job_sheet.fields[sheet_step_field(0)], "Keep this prompt safe")
 
 	// First Esc opens inline discard prompt, keeping sheet open.
 	ev_esc := fb_key(.ESCAPE)
@@ -592,10 +592,10 @@ feedback_job_sheet_safe_discard :: proc(t: ^testing.T) {
 	testing.expect(t, job_sheet_open(), "still open after second Esc")
 	testing.expect(t, !job_sheet.discard, "discard prompt dismissed")
 	testing.expect_value(t, tf_text(&job_sheet.fields[.Name]), "Important unsaved job")
-	testing.expect_value(t, tf_text(&job_sheet.fields[.Prompt]), "Keep this prompt safe")
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(0)]), "Keep this prompt safe")
 
 	// Re-open discard prompt with Esc, then confirm discard with Enter (even while multiline Prompt focused).
-	job_sheet.focus = .Prompt
+	job_sheet.focus = sheet_step_field(0)
 	testing.expect(t, job_sheet_event(&ev_esc))
 	testing.expect(t, job_sheet.discard, "discard prompt reopened")
 	ev_ent := fb_key(.ENTER)

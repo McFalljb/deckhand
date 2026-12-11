@@ -27,6 +27,11 @@ import {
   runDuration,
   runWhen,
   statusIcon,
+  stepAdd,
+  stepMove,
+  stepRemove,
+  STEPS_MAX,
+  type JobStep,
 } from "../src/app/jobs.ts";
 import { DIFF_MODE_KEY, firstHunkLine, loadDiffMode, saveDiffMode, splitDiffRows, splitGutterDigits } from "../src/app/reading.ts";
 import { readFileSync } from "node:fs";
@@ -115,6 +120,9 @@ test("jobs: a row's line, why Run now is off, run marks and the note's run lines
   const by = (id: string) => rows.find((j) => j.id === id)!;
   assert.deepEqual(jobLine(by("broken"), NOW), { text: "Error: schedule: missing", tone: "error" });
   assert.deepEqual(jobLine(by("lint"), NOW), { text: "Running…", tone: "running" });
+  // a run's step (Job_Row.progress), as the window's row says it
+  assert.deepEqual(jobLine({ ...by("lint"), progress: "step 2/4: Prompt triage" }, NOW), { text: "Running · step 2/4: Prompt triage", tone: "running" });
+  assert.equal(jobRows([job({ running: true, progress: "Handoff: 3 opened…" })])[0].progress, "Handoff: 3 opened…");
   assert.deepEqual(jobLine(by("digest"), NOW), { text: "Paused: 3 failures in a row", tone: "waiting" });
   assert.deepEqual(jobLine({ ...by("zeta1"), queued: true }, NOW), { text: "Queued (runs at once limit)", tone: "muted" });
   assert.deepEqual(jobLine(by("zeta1"), NOW), { text: "manual · no runs yet", tone: "muted" });
@@ -775,6 +783,99 @@ test("JobSheet Advanced: a core that sends no Advanced settings shows hours and 
     assert.ok(writes.length > 0);
     for (const k of ["enabled", "touches", "worktree", "check"]) assert.equal(k in writes[0], false, `${k} is not sent`);
     assert.equal(root.one("job-tabs"), null, "a new job has no runs to show");
+  });
+});
+
+test("job sheet steps: + adds before a Handoff that ends the list, Up/Down move, Remove removes, at most 12", () => {
+  const st = (kind: JobStep["kind"], name = "", from = 0): JobStep => ({ kind, name, text: kind, from });
+  const list = [st("script", "findings", 1), st("handoff", "", 2)];
+  const add = stepAdd(list, "prompt");
+  assert.equal(add.at, 1);
+  assert.deepEqual(add.steps.map((x) => [x.kind, x.from]), [["script", 1], ["prompt", 0], ["handoff", 2]]);
+  assert.equal(stepAdd(list, "handoff").at, 2, "a Handoff goes at the end (the core says two are one too many)");
+  assert.deepEqual(stepMove(add.steps, 1, -1).map((x) => x.kind), ["prompt", "script", "handoff"]);
+  assert.equal(stepMove(add.steps, 0, -1), add.steps, "the first cannot move up");
+  assert.equal(stepMove(add.steps, 2, 1), add.steps, "the last cannot move down");
+  assert.deepEqual(stepRemove(add.steps, 0).map((x) => x.kind), ["prompt", "handoff"]);
+  const full = Array.from({ length: STEPS_MAX }, () => st("prompt"));
+  assert.deepEqual(stepAdd(full, "script"), { steps: full, at: -1 });
+});
+
+test("JobSheet Steps: the core's list as cards (number, kind, name, text, hint); add, move, remove and rename go to job_draft as the list; Script and Handoff leave Advanced", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const writes: any[] = [];
+    const { app, commands } = makeApp({
+      onRun: (c) => {
+        if (c.type === "job_draft" && c.op === "write") {
+          writes.push(c);
+          const list: JobStep[] = JSON.parse(c.steps);
+          const last = list.findIndex((x) => x.kind === "handoff");
+          const err = last >= 0 && last !== list.length - 1 ? "## Handoff must be the last step" : "";
+          return { ok: true, data: { text: `note(${list.map((x) => x.kind + (x.name ? ":" + x.name : "")).join(",")})`, err, next: "", next_ok: true, warnings: [], hints: list.map((x, i) => (x.kind === "script" ? "" : `hint ${i + 1}`)) } };
+        }
+        return { ok: true, data: { path: "/Users/me/Notes/jobs/triage.md" } };
+      },
+    });
+    const steps: JobStep[] = [
+      { kind: "script", name: "findings", text: "collect --json", from: 1 },
+      { kind: "handoff", name: "", text: "Fix {key} with {findings}.", from: 2 },
+    ];
+    app.overlay.job = { job: "triage", for_project: "", data: opened({ ...FORM, prompt: "", script_timeout: "", script_env: "", handoff: "", max_sessions: "", handoff_model: "", steps }) };
+    mountSheet(bundle, root, app);
+    await wait(SETTLE);
+    const cards = () => root.all("job-step");
+    assert.equal(fieldOf(root, "Prompt"), null, "the steps, not one prompt");
+    assert.deepEqual(cards().map((c) => text(c.one("job-step-title"))), ["1. Script", "2. Handoff"]);
+    const input = (i: number, k: "name" | "text") => cards()[i].find((el) => (k === "name" ? el.localName === "input" : el.localName === "textarea"))!;
+    assert.deepEqual([input(0, "name").value, input(0, "text").value, input(1, "text").value], ["findings", "collect --json", "Fix {key} with {findings}."]);
+    // what a step can say: the core's hint under it
+    assert.equal(cards()[0].one("job-hint"), null);
+    assert.equal(text(cards()[1].one("job-hint")), "hint 2");
+    // Up only below the first, Down only above the last
+    const btns = (i: number) => cards()[i].findAll((el) => el.localName === "button").map(text);
+    assert.deepEqual([btns(0), btns(1)], [["Down", "Remove"], ["Up", "Remove"]]);
+    // the script and the handoff are steps now: not in Advanced
+    root.one("job-advanced")!.click();
+    await flush();
+    assert.equal(fieldOf(root, "Script"), null);
+    assert.equal(fieldOf(root, "Handoff"), null);
+    assert.ok(fieldOf(root, "Max sessions"));
+
+    // + Prompt: above the Handoff; its text and a name
+    writes.length = 0;
+    root.button("+ Prompt")!.click();
+    await flush();
+    assert.deepEqual(cards().map((c) => text(c.one("job-step-title"))), ["1. Script", "2. Prompt", "3. Handoff"]);
+    input(1, "text").typeIn("Group {findings} by repo.");
+    input(1, "name").typeIn("triage");
+    await wait(SETTLE);
+    const last = () => writes[writes.length - 1];
+    assert.deepEqual(JSON.parse(last().steps), [
+      { kind: "script", name: "findings", text: "collect --json", from: 1 },
+      { kind: "prompt", name: "triage", text: "Group {findings} by repo.", from: 0 },
+      { kind: "handoff", name: "", text: "Fix {key} with {findings}.", from: 2 },
+    ]);
+    assert.equal("check" in last(), false, "the list, not the old fields");
+    assert.equal("handoff" in last(), false);
+    // Down on the Handoff's neighbour: the core's refusal (the parser's text) is the footer's message
+    cards()[1].button("Down")!.click();
+    await wait(SETTLE);
+    assert.deepEqual(JSON.parse(last().steps).map((x: JobStep) => x.kind), ["script", "handoff", "prompt"]);
+    assert.equal(text(root.one("job-msg")), "## Handoff must be the last step");
+    cards()[2].button("Up")!.click();
+    await wait(SETTLE);
+    assert.equal(text(root.one("job-msg")), "Save rewrites the note's settings, title and the steps you changed; the rest stays");
+    // Remove
+    cards()[0].button("Remove")!.click();
+    await wait(SETTLE);
+    assert.deepEqual(JSON.parse(last().steps).map((x: JobStep) => x.kind), ["prompt", "handoff"]);
+    // Save: the note the core wrote from the list
+    commands.length = 0;
+    root.button("Save")!.click();
+    await flush();
+    assert.deepEqual(commands.map((c) => c.type), ["job_draft", "job_save"]);
+    assert.equal(commands[1].text, "note(prompt:triage,handoff)");
   });
 });
 

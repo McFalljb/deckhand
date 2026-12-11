@@ -3598,7 +3598,8 @@ A job belongs to:
 The group is only for showing: it never changes where or how a job runs (`folder:` does).
 
 Each row shows a status dot, the job's name, its folder when that is not its group's, the next
-run or the last result, and a dot while a run is unread. Click a row to open it: its warnings,
+run or the last result (while a run goes, the step it is on: *Running · step 2/4: Prompt
+triage*), and a dot while a run is unread. Click a row to open it: its warnings,
 what it needs from you, the sessions its runs last opened (**Opened 3 sessions:**,
 one line each with its folder and title: click one to show that session; one you have closed
 says *(closed)*; a later run that opens none, quiet or with every item still open, keeps the list;
@@ -3620,24 +3621,34 @@ definition: the form only writes it.
   is wrong) under it as you type; **Model** (provider-grouped, fuzzy-searchable floating picker of
   your configured pi models, pi's default, **Use custom: `<query>`** for unlisted model IDs, or
   Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
-  is chosen); **Prompt** (full-width multiline editor); **Access** (read or full); **Notify**
-  (always, attention, never); **Advanced** (folded; open when one of its settings is set): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and the script's and the handoff's settings:
-  - **Script**: the command (several lines are fine), written as the note's `## Script` block
-    ([A job's script](#a-jobs-script)). With a script, the prompt may be left empty.
-  - **Script timeout** (`script_timeout`, default 5m) and **Script env** (`script_env`: the names
-    of the environment variables the script gets from Deckhand's environment, comma-separated, as
-    in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`). Only names: a value is never in the note, and the
-    sheet never shows one.
-  - **Handoff**: the prompt each session gets (several lines), written as the note's
-    `## Handoff` section; under it a hint lists what it can say: `{key}` `{folder}` `{title}`
-    `{item_file}` ([Handing work off](#handing-work-off-to-sessions)). Empty removes the section
-    (an empty `## Handoff` heading too).
+  is chosen); **Steps** (below); **Access** (read or full); **Notify**
+  (always, attention, never); **Advanced** (folded; open when one of its settings is set): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and the scripts' and the handoff's settings:
+  - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
+    (`script_env`: the names of the environment variables the scripts get from Deckhand's
+    environment, comma-separated, as in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`). Only names: a value
+    is never in the note, and the sheet never shows one.
   - **Max sessions** (`max_sessions`, 1 to 20, default 5) and **Handoff model** (`handoff_model`:
     a dropdown like **Model**'s, pi's default, your models or **Custom model…**).
 
   What the job note's parser refuses shows in the footer as you type, as for any other setting:
   a `## Handoff` with neither a script nor a prompt, a handoff and a prompt with `access: read`
   (the agent could not write its items), `max_sessions` past 20, a misspelled model.
+- **Steps** lists the job's [steps](#steps) in the order they run, one card each: its number and
+  kind (*1. Script*), an optional **Name** (letters, digits, `_` and `-`, not only digits, once in
+  the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), **Up**,
+  **Down** and **Remove**, and its text: a **Script**'s command (several lines are fine; no
+  ```` ``` ```` lines: the sheet writes the fence), a **Prompt**'s, a **Follow-up**'s or the
+  **Handoff**'s text. Under each, a hint lists what it can say: `{out}`, `{prev}`, the names of the
+  steps above it and `{script_output}` in a prompt; `{key}` `{folder}` `{title}` `{item_file}`,
+  `{prev}` and the names above in the Handoff (a job of at most one script, prompt and handoff
+  with no names: only `{script_output}`, and the handoff's own four, as before steps). Below the
+  cards, **+ Script**, **+ Prompt**, **+ Follow-up** and **+ Handoff** add a step (after the
+  others, but above a Handoff that ends the list); a new job starts with one Prompt. The sheet
+  refuses, in the footer and with the parser's own words, what the note could not run: a Handoff
+  that is not last, two Handoffs, a Follow-up with no Prompt above it, more than 12 steps
+  (**+** says so), a `{name}` of a step below (or of the step itself), an empty step, a name
+  that is not one, or two steps of one name. The parser's warnings show under the steps, such as
+  *steps now run in the order written: move ## Script above ## Prompt*.
 - **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**. **Open summary** closes the sheet and opens that run's `summary.md` in the editor; with unsaved changes in the form it asks first, as **Open in Editor** does. Tab into an **Advanced** field below the fold scrolls the form to it.
 - **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
   by default so the form and prompt have the full width).
@@ -3647,17 +3658,20 @@ definition: the form only writes it.
   `## Recent runs` too) to edit by hand; **Back to form** reads it into the form again, and stays
   on the text while it cannot.
 - **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
-  form shows, the title, the `## Prompt` section, the script's block and the `## Handoff`
-  section, and of those only what you changed (other settings, such as `run_agent`, any text of
-  yours outside those sections, and `## Recent runs` stay as they are, in their order; a job with
-  no prompt, new or edited, gets no empty `## Prompt` section, and an empty one it had goes; a
-  note with two `## Handoff` sections, or both a `## Script` and a `## Check`, opens as a note,
-  saying which, since the form could not tell which one you mean; a job of [steps](#steps) (a
-  second prompt or script, a `## Follow-up`) opens as a note too: *this job has 4 steps: edit it
-  in the note*, and so does one that names a step (*this job names its step*), since the form has
-  no step list yet; a `## Check` block
-  keeps its heading; a `summary:` of its own stays too, one that was the title follows the
-  name). When a run or another editor changed the note while the sheet was open, Save is refused:
+  form shows, the title and the steps, and of those only what you changed (other settings, such
+  as `run_agent`, any text of yours outside the steps, and `## Recent runs` stay as they are, in
+  their order). A step you did not change keeps its text and heading as written (a `## Check`
+  stays `## Check`, and a new script in such a note is written as `## Check` too); a renamed one
+  gets a new heading only; a new one goes below the step above it in the list; a removed one goes,
+  with its section; an empty `## Prompt` or `## Handoff` the note had goes. Only when you move
+  steps into another order than the note's are the steps written again, together, in the list's
+  order, where the first one was. A job of at most one script, one prompt and one handoff, as jobs
+  were before steps, lists them in the order they run (script, prompt, handoff) and is saved as
+  it is written until you reorder its steps or add one (then they are written in the list's
+  order). A note the list cannot hold opens as a note, saying why: two `## Handoff` sections, or
+  both a `## Script` and a `## Check` (the form could not tell which one you mean), a
+  `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
+  one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
   "Discard unsaved changes and reload from disk?" when you changed something). Both say what is wrong
   instead when the note would not be a valid job. **Cancel** (Esc) changes nothing; after a
@@ -3667,8 +3681,9 @@ definition: the form only writes it.
   shortcuts, the menu bar's actions and dropped files wait until it closes, and Quit with
   changes in it opens the discard prompt first.
 - **Open note** still opens the note in an editor tab, to edit by hand.
-- **In a browser** the sheet's **Advanced** section also has **Enabled**, **Folder**, **Touches**,
-  **Worktree**, **Script** and the script's and the handoff's settings, and a job being edited has a **Run history** tab
+- **In a browser** the sheet has the same **Steps**, its **Advanced** section also has **Enabled**,
+  **Folder**, **Touches**, **Worktree** and the scripts' and the handoff's settings, and a job
+  being edited has a **Run history** tab
   ([the job sheet in a browser](#usage-jobs-and-diffs-in-a-browser)).
 
 ### A job is a note
@@ -3889,8 +3904,11 @@ Sort the pull requests in {found} by risk. Write the three to look at first to {
   the last run that delivered (a last script that is not the first compares with its own). It
   ends with **## Steps**, one line per step with what it did and how long it took (*not run* for
   the steps the run never got to); the run's `meta.json` lists them too.
-- The [job sheet](#the-job-sheet) opens a job of steps (or one that names a step: *this job names
-  its step*) as a note: edit it there, or with **Open note**.
+- The [job sheet](#the-job-sheet)'s **Steps** list edits them: add, remove, move and name steps,
+  with what each can say under it.
+- **While a run goes**, its row says which step: *Running · step 2/4: Prompt triage*, *Running ·
+  Script* (a job of one step), or for a handoff whose sessions are open, *Running · step 3/3:
+  Handoff: 3 opened…*.
 
 A job of at most one script, one prompt and one handoff runs as jobs ran before steps: script,
 then prompt, then handoff, wherever each is in the note. If its script is written below its
@@ -3910,7 +3928,9 @@ would and to open one pull request (never merging it). It is in
 [`docs/examples/jobs/`](examples/jobs/):
 
 - `cve-renovate-sweep.md`, the job note: `enabled: false`, `access: read` (no agent runs in the
-  job; the script lists the items), a `## Script`, a `## Handoff`, `max_sessions: 5` and
+  job; the script lists the items), two [steps](#steps): `## Script: findings` and a
+  `## Handoff` whose prompt points each session at its own item (`{item_file}`) and, for
+  context, at the whole sweep's list by the script's name (`{findings}`); `max_sessions: 5` and
   `script_env: [WIZ_CLIENT_ID, WIZ_CLIENT_SECRET]`;
 - `collect-findings.sh`, an outline of its script: it reads the Wiz API client id and secret from
   the environment (`script_env`) or, failing that, your login Keychain
@@ -3925,7 +3945,7 @@ To use it: copy `cve-renovate-sweep.md` into your jobs folder (`<main folder>/jo
 `collect-findings.sh` to `~/bin/` (`chmod +x` it), and adapt it to your tenant. Repositories go
 in `~/code/<name>` (set `CODE_ROOT` in the script to change that), cloned there when missing. Open the job's
 **Edit** to look at it in the sheet, try it with **Run now**, and enable it once its first run did what you expected. (To see the flow without
-Wiz, make the `## Script` command `~/bin/collect-findings.sh --sample ~/bin/sample-findings.json`
+Wiz, make the `## Script: findings` command `~/bin/collect-findings.sh --sample ~/bin/sample-findings.json`
 with the sample copied there. Its two repositories, `deckhand-example-billing` and
 `deckhand-example-web`, are made up and their clone URLs point at `example.invalid`, so a clone
 fails and the run's report says so for each. A folder that already exists gets a session without
@@ -4475,8 +4495,7 @@ USAGE section stays as it is).
   it changes, comma-separated; empty removes the line), **Worktree** (Not set or Off; **On**
   cannot be chosen, because Deckhand does not run jobs in a worktree of their own yet and refuses
   a note that says `worktree: true`: a note that already says so opens with On selected and says
-  it cannot be saved or run until you pick Off or Not set) and **Script** (a command, saved in the
-  note's `## Script` section: [A job's script](#a-jobs-script)). Each is written only when you change it; an unchanged one keeps its line in the note as
+  it cannot be saved or run until you pick Off or Not set). Each is written only when you change it; an unchanged one keeps its line in the note as
   it was.
 - **Run history** (a tab beside **Job**, for a job being edited; also **Run history** on the
   open row and **Run history…** in its menu) lists the runs Deckhand kept for the job, newest

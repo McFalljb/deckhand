@@ -1,5 +1,5 @@
 #!/bin/bash
-# collect-findings.sh: the ## Script of the example job cve-renovate-sweep.md (docs/GUIDE.md, "A
+# collect-findings.sh: the ## Script: findings step of the example job cve-renovate-sweep.md (docs/GUIDE.md, "A
 # worked example"). An OUTLINE to adapt, not a finished tool.
 #
 # It prints the job's handoff items, one per repository with open CVE findings:

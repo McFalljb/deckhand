@@ -4,9 +4,13 @@
 // every message are the window's. Create and Save are job_save, as the window's sheet sends them.
 //
 //   main:  Name; Project (dropdown); Schedule; Model (dropdown + custom) & Thinking chips;
-//          Prompt (roomy full-width textarea); Access; Notify; Advanced (folded: enabled, folder,
-//          touches, worktree, the script (command, timeout, env names), the handoff (prompt,
-//          max sessions, model), hours, limits).
+//          Steps (the job's steps in the order they run, each a card: its number and kind, an
+//          optional name, Up, Down, Remove, its text and what it can say (the core's hint); then
+//          + Script, + Prompt, + Follow-up, + Handoff); Access; Notify; Advanced (folded:
+//          enabled, folder, touches, worktree, the scripts' timeout and env names, the handoff's
+//          max sessions and model, hours, limits).
+// A core that sends no steps (an older one): a Prompt textarea, and the script's command and the
+// handoff's prompt in Advanced, as before steps.
 //   right: optional live Markdown preview toggled by "Preview note" (hidden by default).
 //
 // A job being edited also has Run history (job_runs): each run's status, when, how long, its
@@ -19,7 +23,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp, type App } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
-import { jobRuns, runDuration, runWhen, statusIcon, type JobRun } from "./jobs.ts";
+import { jobRuns, runDuration, runWhen, statusIcon, STEP_KINDS, stepAdd, stepMove, stepRemove, STEPS_MAX, type JobRun, type JobStep } from "./jobs.ts";
 import { costText, tokensText } from "./usage.ts";
 
 interface Form {
@@ -49,6 +53,7 @@ interface Form {
   handoff?: string; // the ## Handoff section's prompt
   max_sessions?: string; // "" = not set (5)
   handoff_model?: string; // "" = pi's default
+  steps?: JobStep[]; // the steps, in the order they run (a core that sends none: prompt, check and handoff are)
 }
 interface Owner {
   label: string;
@@ -110,6 +115,10 @@ const HINTS: Record<string, string> = {
   script_timeout: "5m",
   script_env: "GH_TOKEN, WIZ_CLIENT_ID (names only)",
   handoff: "Optional: the prompt each opened session gets, one per item",
+  "step:script": "A shell command Deckhand runs in the job's folder (## Script)",
+  "step:prompt": "What should pi do, and what should its summary say? (## Prompt: a fresh pi)",
+  "step:follow-up": "What to ask next, in the same conversation as the Prompt above (## Follow-up)",
+  "step:handoff": "The prompt each opened session gets, one per item (## Handoff)",
   max_sessions: "5 (1 to 20 per run)",
   name: "Morning PR triage",
   every_n: "2",
@@ -122,7 +131,7 @@ const HINTS: Record<string, string> = {
   timeout: "20m",
   max_turns: "40",
 };
-const ADVANCED: [keyof Form, string][] = [
+const ADVANCED: ["hours" | "max_cost" | "timeout" | "max_turns", string][] = [
   ["hours", "Hours"],
   ["max_cost", "Max cost"],
   ["timeout", "Timeout"],
@@ -132,7 +141,16 @@ const STALE = "the note changed on disk since you opened it";
 
 // Whether a form has any Advanced setting (the section opens for it).
 export function advancedSet(f: Partial<Form>): boolean {
-  return !!(f.hours || f.max_cost || f.timeout || f.max_turns || f.touches || f.worktree || f.check || f.enabled === "false" || f.script_timeout || f.script_env || f.handoff || f.max_sessions || f.handoff_model);
+  const stepped = Array.isArray(f.steps); // the script and the handoff are steps, not Advanced
+  return !!(f.hours || f.max_cost || f.timeout || f.max_turns || f.touches || f.worktree || (!stepped && f.check) || f.enabled === "false" || f.script_timeout || f.script_env || (!stepped && f.handoff) || f.max_sessions || f.handoff_model);
+}
+
+// job_draft write's fields for a form: its steps as the list's JSON (then prompt, check and
+// handoff are not the core's to write), else the fields as before steps.
+export function draftFields(f: Form): Record<string, unknown> {
+  if (!Array.isArray(f.steps)) return { ...f };
+  const { check: _c, handoff: _h, ...rest } = f;
+  return { ...rest, prompt: "", steps: JSON.stringify(f.steps) };
 }
 
 export function splitJobModel(full: string): { base: string; thinking: string } {
@@ -181,7 +199,7 @@ export function JobSheet() {
   const [showNote, setShowNote] = useState(false);
   const [advanced, setAdvanced] = useState(false);
   const [tab, setTab] = useState<"form" | "history">(want.job && want.tab === "history" ? "history" : "form");
-  const [preview, setPreview] = useState<{ text: string; err: string; next: string; next_ok: boolean; warnings?: string[] }>({ text: "", err: "", next: "", next_ok: true });
+  const [preview, setPreview] = useState<{ text: string; err: string; next: string; next_ok: boolean; warnings?: string[]; hints?: string[] }>({ text: "", err: "", next: "", next_ok: true });
   const [noteErr, setNoteErr] = useState("");
   const [err, setErr] = useState("");
   const [discard, setDiscard] = useState(false);
@@ -232,7 +250,7 @@ export function JobSheet() {
     if (!opened || !form || noteMode) return;
     const n = ++seq.current;
     const t = window.setTimeout(async () => {
-      const r = await app.link.run({ type: "job_draft", op: "write", ...form, base: opened.text, id: opened.id, date: opened.date, path: opened.path });
+      const r = await app.link.run({ type: "job_draft", op: "write", ...draftFields(form), base: opened.text, id: opened.id, date: opened.date, path: opened.path });
       if (n !== seq.current || !r.ok) return;
       setPreview(r.data);
       if (start.current === null) start.current = r.data.text;
@@ -272,7 +290,7 @@ export function JobSheet() {
     if (!opened || busy) return;
     let text = noteText;
     if (!noteMode) {
-      const r = await app.link.run({ type: "job_draft", op: "write", ...form, base: opened.text, id: opened.id, date: opened.date, path: opened.path });
+      const r = await app.link.run({ type: "job_draft", op: "write", ...draftFields(form!), base: opened.text, id: opened.id, date: opened.date, path: opened.path });
       if (!r.ok) return setErr(r.error || "");
       if (r.data.err) return setErr(r.data.err);
       text = r.data.text;
@@ -345,7 +363,7 @@ export function JobSheet() {
       : stale
         ? "This job's note changed on disk since you opened it. Reload reads it again (your changes here go)"
         : err || (noteMode ? noteErr : preview.err);
-  const foot = msg || (edit ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder");
+  const foot = msg || (edit ? "Save rewrites the note's settings, title and the steps you changed; the rest stays" : "Create writes the job's note in the jobs folder");
   const narrow = app.phone;
   const history = edit && tab === "history";
   // the Advanced settings a newer core carries (an older one: hours and limits only)
@@ -361,6 +379,20 @@ export function JobSheet() {
   const handoffModelKnown = handoffModel === "" || models.some((m) => m.id === handoffModel);
   // the script and the handoff's fields (a core that sends none: they stay the note's)
   const handoffFields = form?.handoff !== undefined;
+  // the steps as a list (a core that sends none: the Prompt, and the script and handoff fields)
+  const steps = Array.isArray(form?.steps) ? form!.steps : null;
+  // (from the form as it is then: two edits before a redraw both land)
+  const setSteps = (next: (list: JobStep[]) => JobStep[]) => {
+    setForm((f) => (f ? { ...f, steps: next(f.steps ?? []) } : f));
+    setDiscard(false);
+    setErr("");
+  };
+  const editStep = (i: number, k: "name" | "text", v: string) => setSteps((list) => list.map((st, j) => (j === i ? { ...st, [k]: v } : st)));
+  function addStep(kind: JobStep["kind"]) {
+    const r = stepAdd(steps ?? [], kind);
+    if (r.at < 0) return setErr(`at most ${STEPS_MAX} steps`);
+    setSteps(() => r.steps);
+  }
 
   function pickOwner(value: string) {
     const found = owners.find((o) => o.value === value);
@@ -486,9 +518,57 @@ export function JobSheet() {
                       <Chips list={thinkingList} on={curThinking} pick={pickThinking} />
                     )}
                   </Field>
-                  <Field label="Prompt">
-                    <textarea class="field job-prompt" rows={10} value={form.prompt} placeholder={HINTS.prompt} onInput={(e) => set("prompt", (e.target as HTMLTextAreaElement).value)} />
-                  </Field>
+                  {steps ? (
+                    <Field label="Steps">
+                      <div class="job-col job-steps">
+                        {steps.map((st, i) => (
+                          <div class="job-step" key={i} role="group" aria-label={`Step ${i + 1}`}>
+                            <div class="job-step-head">
+                              <span class="job-step-title">
+                                {i + 1}. {STEP_KINDS.find(([k]) => k === st.kind)?.[1] ?? st.kind}
+                              </span>
+                              <input class="field job-step-name" type="text" value={st.name} placeholder="Name (optional)" spellcheck={false} aria-label={`Step ${i + 1} name`} onInput={(e) => editStep(i, "name", (e.target as HTMLInputElement).value)} />
+                              <span class="spacer" />
+                              {i > 0 ? (
+                                <button type="button" class="btn small" title="Move this step up (steps run top to bottom)" onClick={() => setSteps((list) => stepMove(list, i, -1))}>
+                                  Up
+                                </button>
+                              ) : null}
+                              {i + 1 < steps.length ? (
+                                <button type="button" class="btn small" title="Move this step down" onClick={() => setSteps((list) => stepMove(list, i, 1))}>
+                                  Down
+                                </button>
+                              ) : null}
+                              <button type="button" class="btn small" title="Remove this step" onClick={() => setSteps((list) => stepRemove(list, i))}>
+                                Remove
+                              </button>
+                            </div>
+                            <textarea
+                              class={"field job-step-text" + (st.kind === "script" ? " mono job-check" : st.kind === "handoff" ? " job-handoff" : " job-prompt-step")}
+                              rows={st.kind === "script" ? 3 : st.kind === "handoff" ? 4 : 6}
+                              value={st.text}
+                              placeholder={HINTS[`step:${st.kind}`]}
+                              spellcheck={st.kind !== "script"}
+                              aria-label={`Step ${i + 1} text`}
+                              onInput={(e) => editStep(i, "text", (e.target as HTMLTextAreaElement).value)}
+                            />
+                            {preview.hints?.[i] ? <div class="job-hint">{preview.hints[i]}</div> : null}
+                          </div>
+                        ))}
+                        <div class="job-chips job-step-add">
+                          {STEP_KINDS.map(([k, label]) => (
+                            <button type="button" class="chip" onClick={() => addStep(k)}>
+                              + {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </Field>
+                  ) : (
+                    <Field label="Prompt">
+                      <textarea class="field job-prompt" rows={10} value={form.prompt} placeholder={HINTS.prompt} onInput={(e) => set("prompt", (e.target as HTMLTextAreaElement).value)} />
+                    </Field>
+                  )}
                   <Field label="Access">
                     <Chips list={ACCESS} on={form.access} pick={(v) => set("access", v)} />
                   </Field>
@@ -497,7 +577,7 @@ export function JobSheet() {
                   </Field>
                   <button type="button" class="job-advanced" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                     <Icon name={advanced ? "chevron-down" : "chevron-right"} size={12} />
-                    {handoffFields ? "Advanced: enabled, folder, touches, worktree, script, handoff, hours, limits" : extra ? "Advanced: enabled, folder, touches, worktree, script, hours, limits" : "Advanced: hours, limits"}
+                    {steps ? "Advanced: enabled, folder, touches, worktree, the scripts' and handoff's settings, hours, limits" : handoffFields ? "Advanced: enabled, folder, touches, worktree, script, handoff, hours, limits" : extra ? "Advanced: enabled, folder, touches, worktree, script, hours, limits" : "Advanced: hours, limits"}
                   </button>
                   {advanced && extra ? (
                     <>
@@ -549,10 +629,12 @@ export function JobSheet() {
                             : "Running in a worktree of its own is not supported yet, so On cannot be chosen. Off and Not set run in the folder itself."}
                         </div>
                       </Field>
-                      <Field label="Script">
-                        <textarea class="field mono job-check" rows={3} value={form.check ?? ""} placeholder={HINTS.check} spellcheck={false} aria-label="Script" onInput={(e) => set("check", (e.target as HTMLTextAreaElement).value)} />
-                        <div class="job-hint">Saved in the note's ## Script section. Deckhand runs it before pi; pi runs only when its output changed (see the guide).</div>
-                      </Field>
+                      {steps ? null : (
+                        <Field label="Script">
+                          <textarea class="field mono job-check" rows={3} value={form.check ?? ""} placeholder={HINTS.check} spellcheck={false} aria-label="Script" onInput={(e) => set("check", (e.target as HTMLTextAreaElement).value)} />
+                          <div class="job-hint">Saved in the note's ## Script section. Deckhand runs it before pi; pi runs only when its output changed (see the guide).</div>
+                        </Field>
+                      )}
                       {handoffFields ? (
                         <>
                           <Field label="Script timeout">
@@ -562,12 +644,14 @@ export function JobSheet() {
                             <input class="field mono" type="text" value={form.script_env ?? ""} placeholder={HINTS.script_env} spellcheck={false} autoComplete="off" aria-label="Script env" onInput={(e) => set("script_env", (e.target as HTMLInputElement).value)} />
                             <div class="job-hint">Variable names only: the script gets their values from Deckhand's environment. Values are never saved in the note, sent here or shown.</div>
                           </Field>
-                          <Field label="Handoff">
-                            <textarea class="field job-handoff" rows={4} value={form.handoff ?? ""} placeholder={HINTS.handoff} aria-label="Handoff" onInput={(e) => set("handoff", (e.target as HTMLTextAreaElement).value)} />
-                            <div class="job-hint">
-                              One pi session per item, each with this prompt. It can say <code>{"{key}"}</code> <code>{"{folder}"}</code> <code>{"{title}"}</code> <code>{"{item_file}"}</code>.
-                            </div>
-                          </Field>
+                          {steps ? null : (
+                            <Field label="Handoff">
+                              <textarea class="field job-handoff" rows={4} value={form.handoff ?? ""} placeholder={HINTS.handoff} aria-label="Handoff" onInput={(e) => set("handoff", (e.target as HTMLTextAreaElement).value)} />
+                              <div class="job-hint">
+                                One pi session per item, each with this prompt. It can say <code>{"{key}"}</code> <code>{"{folder}"}</code> <code>{"{title}"}</code> <code>{"{item_file}"}</code>.
+                              </div>
+                            </Field>
+                          )}
                           <Field label="Max sessions">
                             <input class="field job-short" type="text" inputMode="numeric" value={form.max_sessions ?? ""} placeholder={HINTS.max_sessions} aria-label="Max sessions" onInput={(e) => set("max_sessions", (e.target as HTMLInputElement).value)} />
                           </Field>

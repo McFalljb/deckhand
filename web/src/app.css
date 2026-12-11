@@ -1922,6 +1922,13 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .job-hint { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .job-check { min-height: 52px; resize: vertical; font-size: 12.5px; }
 .job-handoff { min-height: 84px; resize: vertical; }
+.job-steps { gap: 8px; }
+.job-step { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.job-step-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.job-step-title { font-weight: 600; font-size: 12.5px; }
+.job-step-name { width: 12em; max-width: 40%; }
+.job-step-add { margin-top: 2px; }
+.job-prompt-step { min-height: calc(6 * 20px); resize: vertical; font: inherit; }
 .job-warnings { display: flex; flex-direction: column; gap: 2px; padding-left: 80px; }
 .job-sheet.phone .job-warnings { padding-left: 0; }
 .job-sheet .field.mono { font-family: var(--font-mono); font-size: 12.5px; }

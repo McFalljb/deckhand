@@ -426,21 +426,21 @@ job_sheet_open_summary_asks_when_dirty_and_tab_scrolls_advanced :: proc(t: ^test
 	r := core.run_command(core.Job_Sheet{open = true, job = "sm1234"}, ui)
 	if !testing.expect(t, r.ok && job_sheet_open(), r.error) do return
 	job_sheet.advanced = true
-	job_sheet.focus = .Prompt
+	job_sheet.focus = sheet_step_field(0)
 	for _ in 0 ..< 2 do _ = ui_layout(1280, 600)
 	left := clay.GetElementData(clay.ID("jobsheet_left")).boundingBox
-	below := clay.GetElementData(clay.ID("jsfield", u32(Sheet_Field.Check))).boundingBox
-	testing.expectf(t, below.y > left.y + left.height, "the Check field starts below the fold (%.0f > %.0f)", below.y, left.y + left.height)
-	for job_sheet.focus != .Check {
+	below := clay.GetElementData(clay.ID("jsfield", u32(Sheet_Field.Max_Sessions))).boundingBox
+	testing.expectf(t, below.y > left.y + left.height, "the Max sessions field starts below the fold (%.0f > %.0f)", below.y, left.y + left.height)
+	for job_sheet.focus != .Max_Sessions {
 		e := sapp.Event{type = .KEY_DOWN, key_code = .TAB}
 		_ = job_sheet_event(&e)
 		for _ in 0 ..< 2 do _ = ui_layout(1280, 600)
-		if job_sheet.focus == .Name do break // wrapped: Check is not in the order
+		if job_sheet.focus == .Name do break // wrapped: Max sessions is not in the order
 	}
-	testing.expect_value(t, job_sheet.focus, Sheet_Field.Check)
+	testing.expect_value(t, job_sheet.focus, Sheet_Field.Max_Sessions)
 	left = clay.GetElementData(clay.ID("jobsheet_left")).boundingBox
-	fb := clay.GetElementData(clay.ID("jsfield", u32(Sheet_Field.Check))).boundingBox
-	testing.expectf(t, fb.y >= left.y - 0.5 && fb.y + fb.height <= left.y + left.height + 0.5, "Tab scrolled to Check (%.0f..%.0f in %.0f..%.0f)", fb.y, fb.y + fb.height, left.y, left.y + left.height)
+	fb := clay.GetElementData(clay.ID("jsfield", u32(Sheet_Field.Max_Sessions))).boundingBox
+	testing.expectf(t, fb.y >= left.y - 0.5 && fb.y + fb.height <= left.y + left.height + 0.5, "Tab scrolled to Max sessions (%.0f..%.0f in %.0f..%.0f)", fb.y, fb.y + fb.height, left.y, left.y + left.height)
 }
 
 // PR E: the sheet's Script and Handoff fields (script_timeout, script_env, ## Handoff,
@@ -495,16 +495,20 @@ job_sheet_script_and_handoff_fields :: proc(t: ^testing.T) {
 	r := core.run_command(core.Job_Sheet{open = true, job = "ho1234"}, ui)
 	if !testing.expect(t, r.ok && job_sheet_open(), r.error) do return
 	testing.expect(t, job_sheet.advanced, "a handoff opens Advanced")
-	testing.expect_value(t, tf_text(&job_sheet.fields[.Handoff]), "Fix {key}.")
+	// its steps, in the order they run: the Script, then the Handoff
+	testing.expect_value(t, job_sheet.n_steps, 2)
+	testing.expect(t, job_sheet.step_kind[0] == .Script && job_sheet.step_kind[1] == .Handoff, "Script, Handoff")
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(0)]), "collect")
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(1)]), "Fix {key}.")
 	testing.expect_value(t, tf_text(&job_sheet.fields[.Script_Env]), "WIZ_CLIENT_ID")
 	testing.expect_value(t, tf_text(&job_sheet.fields[.Max_Sessions]), "2")
-	testing.expect(t, job_sheet.fields[.Handoff].multiline, "the handoff is a multi-line editor")
+	testing.expect(t, job_sheet.fields[sheet_step_field(1)].multiline, "the handoff is a multi-line editor")
 	for _ in 0 ..< 2 do _ = ui_layout(1280, 800)
-	for fld in ([]Sheet_Field{.Script_Timeout, .Script_Env, .Handoff, .Max_Sessions}) do testing.expectf(t, clay.GetElementData(clay.ID("jsfield", u32(fld))).found, "%v drawn", fld)
+	for fld in ([]Sheet_Field{.Script_Timeout, .Script_Env, sheet_step_field(1), .Max_Sessions}) do testing.expectf(t, clay.GetElementData(clay.ID("jsfield", u32(fld))).found, "%v drawn", fld)
 	testing.expect(t, clay.GetElementData(clay.ID("jshandoff_model_btn")).found, "Handoff model's dropdown drawn")
 
 	// edited: written into the note; the parser's refusal is the footer's message
-	tf_set(&job_sheet.fields[.Handoff], "Fix {key} in {folder}.\nOpen one PR.")
+	tf_set(&job_sheet.fields[sheet_step_field(1)], "Fix {key} in {folder}.\nOpen one PR.")
 	tf_set(&job_sheet.fields[.Script_Timeout], "2m")
 	text, err := job_sheet_note()
 	testing.expect_value(t, err, "")
@@ -513,7 +517,10 @@ job_sheet_script_and_handoff_fields :: proc(t: ^testing.T) {
 	_, err = job_sheet_note()
 	testing.expect(t, strings.contains(err, "max_sessions"), err)
 	tf_set(&job_sheet.fields[.Max_Sessions], "4")
-	tf_set(&job_sheet.fields[.Prompt], "List the repos.") // a prompt and a handoff need access: full
+	job_sheet_step_add(.Prompt) // before the Handoff, which stays last
+	testing.expect(t, job_sheet.n_steps == 3 && job_sheet.step_kind[1] == .Prompt && job_sheet.step_kind[2] == .Handoff, "+ Prompt goes above the Handoff")
+	testing.expect_value(t, job_sheet.focus, sheet_step_field(1))
+	tf_set(&job_sheet.fields[sheet_step_field(1)], "List the repos.") // a prompt and a handoff need access: full
 	_, err = job_sheet_note()
 	testing.expect(t, strings.contains(err, "access: full"), err)
 	job_sheet.access = 1
@@ -538,9 +545,119 @@ job_sheet_script_and_handoff_fields :: proc(t: ^testing.T) {
 	testing.expect_value(t, g.model, "openai/gpt-5")
 	testing.expect_value(t, g.handoff_model, "openai/gpt-5")
 
-	// Tab reaches the handoff
-	job_sheet.focus = .Check
+	// Tab goes from a step's name to its text, then to the next step's name
+	job_sheet.focus = sheet_step_field(1, name = true)
 	e := sapp.Event{type = .KEY_DOWN, key_code = .TAB}
-	for _ in 0 ..< 3 do _ = job_sheet_event(&e)
-	testing.expect_value(t, job_sheet.focus, Sheet_Field.Handoff)
+	_ = job_sheet_event(&e)
+	testing.expect_value(t, job_sheet.focus, sheet_step_field(1))
+	_ = job_sheet_event(&e)
+	testing.expect_value(t, job_sheet.focus, sheet_step_field(2, name = true))
+}
+
+// J3: the sheet's step list. A legacy note (its Script below its Prompt, a ## Check, a line of
+// its own) opens as its steps in the order they run and Saves as it is; + adds a step above the
+// Handoff that ends the list (the keyboard in it); Up, Down, Remove and a name change the list;
+// each card shows what its step can say, and the parser's words refuse what it could not run.
+@(test)
+job_sheet_steps_editor :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/dh-jsst-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes := fmt.aprintf("%s/notes", dir)
+	fake_home := fmt.aprintf("%s/home", dir)
+	fake_pi := fmt.aprintf("%s/pi-agent", dir)
+	os.make_directory_all(fmt.tprintf("%s/jobs", notes))
+	os.make_directory_all(fake_home)
+	os.make_directory_all(fake_pi)
+	saved := state.settings
+	old_root := core.home_root
+	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("HOME", fake_home)
+	os.set_env("PI_CODING_AGENT_DIR", fake_pi)
+	core.home_root = dir
+	defer {
+		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		core.inbox_drain()
+		core.jobs_reset()
+		core.jobs_rows_free_all()
+		state.projects = {}
+		state.settings = saved
+		core.home_root = old_root
+		os.set_env("HOME", old_home)
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		os.remove_all(dir)
+	}
+	ui := core.Caller{kind = .UI}
+	state.settings.home_dir = ""
+	testing.expect(t, core.run_command(core.Set_Home_Dir{path = notes}, ui).ok)
+	note := "---\nid: st9\nenabled: true\nschedule: manual\nfolder: ~\naccess: full\nnotify: always\n# mine\nsummary: Steps\n---\n# Steps\n\n## Prompt\nFix {script_output}.\n\n## Check\n```sh\ncollect\n```\n\n## Recent runs\n" + core.RECENT_MARKER + "\n"
+	path := fmt.tprintf("%s/jobs/steps.md", notes)
+	_ = os.write_entire_file(path, transmute([]u8)note)
+	core.jobs_scan(true)
+	core.jobs_rows_build()
+	r := core.run_command(core.Job_Sheet{open = true, job = "st9"}, ui)
+	if !testing.expect(t, r.ok && job_sheet_open() && !job_sheet.note_mode, r.error) do return
+
+	// in the order they run; saved as written
+	testing.expect_value(t, job_sheet.n_steps, 2)
+	testing.expect(t, job_sheet.step_kind[0] == .Script && job_sheet.step_kind[1] == .Prompt, "Script, then Prompt")
+	testing.expect_value(t, tf_text(&job_sheet.fields[sheet_step_field(0)]), "collect")
+	text, err := job_sheet_note()
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, text, note)
+	cmds: clay.ClayArray(clay.RenderCommand)
+	for _ in 0 ..< 2 do cmds = ui_layout(1280, 900)
+	drawn := strings.builder_make(context.temp_allocator)
+	for k in 0 ..< cmds.length {
+		c := &cmds.internalArray[k]
+		if c.commandType != .Text do continue
+		tx := c.renderData.text
+		fmt.sbprintf(&drawn, "%s\n", string(tx.stringContents.chars[:tx.stringContents.length]))
+	}
+	ui_text_drawn :: proc(all, s: string) -> bool {return strings.contains(all, s)}
+	for i in 0 ..< 2 do testing.expectf(t, clay.GetElementData(clay.ID("jsstep", u32(i))).found && clay.GetElementData(clay.ID("jsfield", u32(sheet_step_field(i, name = true)))).found, "step %d's card and name drawn", i)
+	testing.expect(t, !clay.GetElementData(clay.ID("jsstep_up", 0)).found && clay.GetElementData(clay.ID("jsstep_down", 0)).found, "the first: Down, no Up")
+	testing.expect(t, clay.GetElementData(clay.ID("jsstep_add", u32(core.Job_Step_Kind.Handoff))).found, "+ Handoff")
+	testing.expect(t, ui_text_drawn(strings.to_string(drawn), "It can say {script_output}: the path of the script's output"), "the Prompt's hint")
+	testing.expect(t, ui_text_drawn(strings.to_string(drawn), "⚠ steps now run in the order written: move ## Script above ## Prompt"), "the parser's hint")
+
+	// + Handoff, then + Prompt: above the Handoff, with the keyboard
+	sheet_click({what = .Step_Add, index = int(core.Job_Step_Kind.Handoff)})
+	testing.expect_value(t, job_sheet.focus, sheet_step_field(2))
+	tf_set(&job_sheet.fields[sheet_step_field(2)], "Fix {key} with {found}.")
+	sheet_click({what = .Step_Add, index = int(core.Job_Step_Kind.Prompt)})
+	testing.expect(t, job_sheet.n_steps == 4 && job_sheet.step_kind[2] == .Prompt && job_sheet.step_kind[3] == .Handoff, "the Prompt above the Handoff")
+	testing.expect_value(t, job_sheet.focus, sheet_step_field(2))
+	_, err = job_sheet_note()
+	testing.expect_value(t, err, "Step 3 (Prompt): empty: write it, or remove the step")
+	tf_set(&job_sheet.fields[sheet_step_field(2)], "List them for the handoff.")
+	_, err = job_sheet_note()
+	testing.expect_value(t, err, "")
+	// a {name} of the step itself (or one below): the parser's words; of a step above: fine
+	tf_set(&job_sheet.fields[sheet_step_field(3, name = true)], "found")
+	_, err = job_sheet_note()
+	testing.expect_value(t, err, "step 4: {found} names step 4, which has not run yet (a step reads only the outputs of the steps above it)")
+	tf_set(&job_sheet.fields[sheet_step_field(3, name = true)], "")
+	tf_set(&job_sheet.fields[sheet_step_field(0, name = true)], "found")
+	text, err = job_sheet_note()
+	testing.expect_value(t, err, "")
+	testing.expect(t, strings.contains(text, "## Check: found\n```sh\ncollect\n```\n\n## Prompt\nFix {script_output}.\n\n## Prompt\nList them for the handoff.\n\n## Handoff\nFix {key} with {found}.\n\n## Recent runs\n"), text)
+	testing.expect(t, strings.contains(text, "# mine\n"), "its own line stays")
+	// Down on the Prompt above the Handoff: the parser's words
+	sheet_click({what = .Step_Down, index = 2})
+	testing.expect_value(t, job_sheet.focus, sheet_step_field(3))
+	_, err = job_sheet_note()
+	testing.expect_value(t, err, "## Handoff must be the last step")
+	sheet_click({what = .Step_Up, index = 3})
+	// Remove: the step goes, the keyboard leaves it
+	sheet_click({what = .Step_Remove, index = 2})
+	testing.expect(t, job_sheet.n_steps == 3 && job_sheet.step_kind[2] == .Handoff, "removed")
+	testing.expect_value(t, job_sheet.focus, Sheet_Field.Name)
+	// at most 12
+	for _ in job_sheet.n_steps ..< core.JOB_STEPS_MAX do sheet_click({what = .Step_Add, index = int(core.Job_Step_Kind.Script)})
+	sheet_click({what = .Step_Add, index = int(core.Job_Step_Kind.Script)})
+	testing.expect_value(t, job_sheet.n_steps, core.JOB_STEPS_MAX)
+	testing.expect_value(t, job_sheet.err, fmt.tprintf("at most %d steps", core.JOB_STEPS_MAX))
 }

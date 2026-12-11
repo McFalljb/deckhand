@@ -114,6 +114,7 @@ Job_Row :: struct {
 	// machine's: as that machine sent them, cleaned; owner_name "" = an older core that sends none
 	owner:         Job_Owner_Kind,
 	owner_name:    string, // the group's label there: the project's shown name, its agent's name, Chats, Other
+	progress:      string, // a running job's step (job_run_progress: "step 2/4: Prompt triage"; "" = none)
 }
 
 // A session a job's last run opened (a handoff's, or its Deckhand connection's: jobs_control.odin),
@@ -1246,11 +1247,30 @@ job_steps_digest :: proc(steps: []Job_Step) -> u64 {
 	return hash.fnv64a(transmute([]u8)strings.to_string(b))
 }
 
+// A running job's step as its row shows it (temp): "step 2/4: Prompt triage", "Script" (a job of
+// one step); a Handoff's, once its sessions are open, "step 3/3: Handoff: 3 opened…" ("" = none).
+job_run_progress :: proc(r: ^Job_Run) -> string {
+	if r == nil || r.step < 0 || r.step >= len(r.steps) do return ""
+	st := r.steps[r.step]
+	b := strings.builder_make(context.temp_allocator)
+	if len(r.steps) > 1 do fmt.sbprintf(&b, "step %d/%d: ", r.step + 1, len(r.steps))
+	strings.write_string(&b, JOB_STEP_HEADINGS[st.kind])
+	if st.name != "" do fmt.sbprintf(&b, " %s", st.name)
+	// (the items are the main thread's once the worker is done: the delivery wait)
+	if st.kind == .Handoff && r.handoff.waiting {
+		n := 0
+		for it in r.handoff.items do if it.session != 0 do n += 1
+		if n > 0 do fmt.sbprintf(&b, ": %d opened…", n)
+	}
+	return strings.to_string(b)
+}
+
 // Starts step i of run r (job_start; job_finish once the step before ended well and the gate
 // passed). "" = started (or recorded as failed: job_agent_start).
 @(private = "file")
 job_step_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 	r.step = i
+	sched.dirty = true // its row's progress
 	st := &r.steps[i]
 	st.started = jobs_now()
 	if !r.legacy && i > 0 do sched_log("%s: %s: step %d of %d (%s)", r.job_id, r.name, i + 1, len(r.steps), JOB_STEP_NAMES[st.kind])
@@ -1589,7 +1609,10 @@ job_finish :: proc(r: ^Job_Run) {
 		if status != "" do job_run_outcome(r, status, headline)
 		// the run waits (running, its lock held) until each session took its prompt; the jobs'
 		// watch calls job_finish again when that is over (jobs_handoff_watch)
-		else if r.stop == .None && job_handoff_wait(r) do return
+		else if r.stop == .None && job_handoff_wait(r) {
+			sched.dirty = true // its row's "N opened"
+			return
+		}
 	}
 	if r.handoff.waiting && !job_handoff_wait_over(r) do return // not over yet (never: only the watch and quit come here)
 	if r.handoff.launched {
@@ -2095,6 +2118,7 @@ jobs_rows_build :: proc() -> bool {
 			last_headline = strings.clone(j.last_headline),
 			last_run      = strings.clone(j.last_run),
 			unread        = len(j.unread),
+			progress      = strings.clone(job_run_progress(j.run)),
 		}
 		for w in d.warnings do append(&row.warnings, strings.clone(w))
 		for l in j.recent do append(&row.recent, strings.clone(l))
@@ -2119,6 +2143,7 @@ jobs_rows_free :: proc() {
 		delete(r.path)
 		delete(r.project)
 		delete(r.owner_name)
+		delete(r.progress)
 		delete(r.folder)
 		delete(r.schedule)
 		delete(r.paused_why)
@@ -2185,6 +2210,7 @@ write_job_rows :: proc(b: ^strings.Builder, rows: []Job_Row, only_unread: bool) 
 		s(b, "last_status", r.last_status)
 		s(b, "last_headline", r.last_headline)
 		s(b, "last_run", r.last_run)
+		if r.progress != "" do s(b, "progress", r.progress)
 		l(b, "warnings", r.warnings[:])
 		l(b, "recent", r.recent[:])
 		l(b, "needs_you", r.needs_you[:])

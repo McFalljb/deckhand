@@ -364,6 +364,7 @@ mirror_merge :: proc(no: u64, r: ^State, m: ^Machine_Mirror) {
 		// of the fixed set, else Other; its name cleaned. None from an older core: a flat list here
 		row.owner = j.owner >= min(Job_Owner_Kind) && j.owner <= max(Job_Owner_Kind) ? j.owner : .Other
 		row.owner_name = remote_text(j.owner_name, MIRROR_TEXT_MAX, a)
+		row.progress = remote_text(j.progress, MIRROR_LINE_MAX, a)
 		row.needs_you = make([dynamic]string, a)
 		for x in j.needs_you {
 			if len(row.needs_you) >= MIRROR_JOB_LINES do break

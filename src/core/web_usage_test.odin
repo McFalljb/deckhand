@@ -190,8 +190,8 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	testing.expect_value(t, wu_str(d, "err"), "")
 	testing.expect(t, strings.contains(text, "enabled: false") && !strings.contains(text, "enabled: true"), text)
 	testing.expect(t, strings.contains(text, `touches: [src/, "docs/a:b.md"]`) && strings.contains(text, "worktree: false"), text)
-	testing.expect(t, strings.contains(text, "## Script\n```sh\ngit status --porcelain | grep .\n```\n\n## Recent runs"), text)
-	testing.expect(t, strings.index(text, "## Prompt") < strings.index(text, "## Script"), "the script goes after the prompt")
+	// (a new script goes where it runs, above the prompt: J3's step list, no "move ## Script" warning)
+	testing.expect(t, strings.contains(text, "## Script\n```sh\ngit status --porcelain | grep .\n```\n\n## Prompt\nLook at the PRs.\n\n## Recent runs"), text)
 	// the parser's warnings about the note as written come with it (a list; what it holds is
 	// job_parse's: jobs_note.odin)
 	_, has_warns := d["warnings"].(json.Array)
@@ -219,7 +219,7 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	edit.enabled, edit.touches, edit.worktree, edit.check = nil, nil, nil, "make test"
 	d = data(job_draft_apply(edit))
 	swapped := wu_str(d, "text")
-	testing.expect(t, strings.contains(swapped, "## Script\n```sh\nmake test\n```\n\n## Recent runs") && !strings.contains(swapped, "grep") && strings.count(swapped, "## Script") == 1, swapped)
+	testing.expect(t, strings.contains(swapped, "## Script\n```sh\nmake test\n```\n\n## Prompt") && !strings.contains(swapped, "grep") && strings.count(swapped, "## Script") == 1, swapped)
 	testing.expect(t, strings.contains(swapped, "enabled: false") && strings.contains(swapped, "worktree: false") && strings.contains(swapped, "touches: [src/"), "the ones not sent stay as the note has them")
 
 	// what Create or Save would refuse, in the parser's and the form's own words; the preview

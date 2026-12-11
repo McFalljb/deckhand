@@ -359,6 +359,79 @@ note_steps_raw :: proc(body: string) -> []Raw_Step {
 	return out[:]
 }
 
+// The parser's messages about steps that the job sheet's form says too (jobs_form.odin
+// job_form_check), in its own list's order.
+JOB_STEP_ERR_PLACEHOLDER :: "a step named %s: that name is a placeholder's; name it otherwise"
+JOB_STEP_ERR_TWO_NAMES :: "two steps are named %s (names are unique, ignoring case)"
+JOB_STEP_ERR_TOO_MANY :: "at most %d steps (this note has %d)"
+JOB_STEP_ERR_FOLLOW_UP :: "step %d: a ## Follow-up continues the conversation of a ## Prompt above it"
+JOB_STEP_ERR_TWO_HANDOFFS :: "two ## Handoff steps: keep one, the last step"
+JOB_STEP_ERR_HANDOFF_LAST :: "## Handoff must be the last step"
+
+// The names a step cannot have: the placeholders' (job_script_prompt, job_handoff_render).
+job_step_name_taken :: proc(name: string) -> bool {
+	switch strings.to_lower(name, context.temp_allocator) {
+	case "prev", "out", "script_output", "key", "folder", "title", "item_file": return true
+	}
+	return false
+}
+
+// Step i's first {name} that names it or a step below it, whose output is not there yet when it
+// runs: the parser's message ("" = none). A script's text is shell, never filled in.
+job_step_forward_ref :: proc(steps: []Job_Step, i: int) -> string {
+	st := steps[i]
+	if st.kind == .Script do return ""
+	for at := strings.index_byte(st.text, '{'); at >= 0; {
+		rest := st.text[at + 1:]
+		end := strings.index_byte(rest, '}')
+		if end < 0 do break
+		for later, k in steps[i:] do if later.name != "" && strings.equal_fold(later.name, rest[:end]) {
+			return fmt.tprintf("step %d: {{%s}} names step %d, which has not run yet (a step reads only the outputs of the steps above it)", i + 1, rest[:end], i + k + 1)
+		}
+		next := strings.index_byte(rest, '{')
+		at = next < 0 ? -1 : at + 1 + next
+	}
+	return ""
+}
+
+// A step's place in a note's body lines (jobs_form.odin writes the form's steps in place): its
+// heading's line, the line after its section (the next step's heading, ## Recent runs, or the
+// end), and its text as job_parse reads it (a Script's fenced command; lines without their \r).
+Note_Step_Span :: struct {
+	kind:      Job_Step_Kind,
+	name:      string,
+	head, end: int,
+	text:      string,
+}
+
+// The steps of body lines in the order written (temp). between: a ## Recent runs section sits
+// between two steps (its lines belong to no step).
+note_step_spans :: proc(lines: []string) -> (spans: []Note_Step_Span, between: bool) {
+	out := make([dynamic]Note_Step_Span, context.temp_allocator)
+	recent := false
+	for l, i in lines {
+		n := h2(l)
+		if n == "" do continue
+		if strings.equal_fold(n, "recent runs") {
+			if len(out) > 0 && out[len(out) - 1].end == len(lines) do out[len(out) - 1].end = i
+			recent = true
+			continue
+		}
+		kind, name, ok := step_heading(n)
+		if !ok do continue
+		if len(out) > 0 && out[len(out) - 1].end == len(lines) do out[len(out) - 1].end = i
+		if recent && len(out) > 0 do between = true
+		append(&out, Note_Step_Span{kind = kind, name = name, head = i, end = len(lines)})
+	}
+	for &s in out {
+		sec := make([]string, s.end - s.head - 1, context.temp_allocator)
+		for l, k in lines[s.head + 1:s.end] do sec[k] = strings.trim_right(l, "\r")
+		text := strings.join(sec, "\n", context.temp_allocator)
+		s.text = s.kind == .Script ? note_fenced(text) : strings.trim_space(text)
+	}
+	return out[:], between
+}
+
 // What the form needs to know of a note's steps (jobs_form.odin).
 Note_Steps_Shape :: struct {
 	n:                int,
@@ -604,11 +677,8 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		}
 		if s.name == "" do continue
 		low := strings.to_lower(s.name, context.temp_allocator)
-		switch low {
-		case "prev", "out", "script_output", "key", "folder", "title", "item_file":
-			bad(&d, fmt.tprintf("a step named %s: that name is a placeholder's; name it otherwise", s.name))
-		}
-		if names[low] do bad(&d, fmt.tprintf("two steps are named %s (names are unique, ignoring case)", s.name))
+		if job_step_name_taken(low) do bad(&d, fmt.tprintf(JOB_STEP_ERR_PLACEHOLDER, s.name))
+		if names[low] do bad(&d, fmt.tprintf(JOB_STEP_ERR_TWO_NAMES, s.name))
 		names[low] = true
 	}
 	if has_script && has_check do bad(&d, "## Script and ## Check: keep one (## Check is the old name of ## Script)")
@@ -638,7 +708,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		}
 		hint = script_at > prompt_at && prompt_at >= 0
 	} else {
-		if len(raw) > JOB_STEPS_MAX do bad(&d, fmt.tprintf("at most %d steps (this note has %d)", JOB_STEPS_MAX, len(raw)))
+		if len(raw) > JOB_STEPS_MAX do bad(&d, fmt.tprintf(JOB_STEP_ERR_TOO_MANY, JOB_STEPS_MAX, len(raw)))
 		prompt_seen := false
 		for s, i in raw {
 			text := step_text(s)
@@ -650,29 +720,17 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 				prompt_seen = true
 			case .Follow_Up:
 				if text == "" do bad(&d, fmt.tprintf("step %d (## Follow-up) is empty", i + 1))
-				if !prompt_seen do bad(&d, fmt.tprintf("step %d: a ## Follow-up continues the conversation of a ## Prompt above it", i + 1))
+				if !prompt_seen do bad(&d, fmt.tprintf(JOB_STEP_ERR_FOLLOW_UP, i + 1))
 			case .Handoff:
-				if counts[.Handoff] > 1 do bad(&d, "two ## Handoff steps: keep one, the last step")
-				else if i != len(raw) - 1 do bad(&d, "## Handoff must be the last step")
+				if counts[.Handoff] > 1 do bad(&d, JOB_STEP_ERR_TWO_HANDOFFS)
+				else if i != len(raw) - 1 do bad(&d, JOB_STEP_ERR_HANDOFF_LAST)
 			}
 			append(&steps, Job_Step{s.kind, strings.clone(s.name), strings.clone(text)})
 		}
 	}
 	d.steps = steps[:]
 	// a {name} names an earlier step's output: this step's or a later one's is not there yet
-	for st, i in d.steps {
-		if st.kind == .Script do continue // a script's text is shell, never filled in
-		for at := strings.index_byte(st.text, '{'); at >= 0; {
-			rest := st.text[at + 1:]
-			end := strings.index_byte(rest, '}')
-			if end < 0 do break
-			for later, k in d.steps[i:] do if later.name != "" && strings.equal_fold(later.name, rest[:end]) {
-				bad(&d, fmt.tprintf("step %d: {{%s}} names step %d, which has not run yet (a step reads only the outputs of the steps above it)", i + 1, rest[:end], i + k + 1))
-			}
-			next := strings.index_byte(rest, '{')
-			at = next < 0 ? -1 : at + 1 + next
-		}
-	}
+	for _, i in d.steps do if e := job_step_forward_ref(d.steps, i); e != "" do bad(&d, e)
 	// the first of each kind (the sheet's fields, the warnings below)
 	for s in d.steps {
 		switch s.kind {

@@ -833,9 +833,6 @@ panes_cmd_callers_and_home :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	x := pt_two()
 	defer pt_two_done(x)
-	not :: "not allowed for this caller"
-	testing.expect_value(t, core.run_command(core.Focus_Pane{pane = x.a}, {kind = .Panel, tab_id = x.pi}).error, not)
-	testing.expect_value(t, core.run_command(core.Move_Tab{tab_id = x.shell, pane = x.b, index = -1}, {kind = .App, tab_id = x.app_id}).error, not)
 	r := core.run_command(core.Focus_Pane{pane = x.a}, {kind = .Control})
 	testing.expectf(t, r.ok, "control: %s", r.error)
 	testing.expect_value(t, x.s.focused_pane, x.a)

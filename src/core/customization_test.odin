@@ -241,16 +241,9 @@ customization_set_cas_no_line_cap_and_permissions :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	ctl := Caller{kind = .Control}
 
-	// Untrusted callers (.Mod, remote hub, paired web) must be refused for mutations,
-	// and .Mod must be refused even for read-only Instructions_Get / Adoption_List.
+	// a remote hub passes the gate (who else may not: tests/authority/matrix.golden) and is refused here
 	hub := Caller{kind = .UI, hub = true}
-	web := Caller{kind = .UI, web = true}
-	mod_all := Caller{kind = .Mod, mod_id = "test-mod", mod_caps = MOD_CAPS_ALL}
 	testing.expect(t, !run_command(Instructions_Set{target = "global", text = string("nope\n")}, hub).ok, "hub caller must be refused for Instructions_Set")
-	testing.expect(t, !run_command(Instructions_Set{target = "global", text = string("nope\n")}, web).ok, "web caller must be refused for Instructions_Set")
-	testing.expect(t, !run_command(Instructions_Set{target = "global", text = string("nope\n")}, mod_all).ok, "mod caller must be refused for Instructions_Set")
-	testing.expect(t, !run_command(Instructions_Get{}, mod_all).ok, "mod caller must be refused Instructions_Get")
-	testing.expect(t, !run_command(Adoption_List{}, mod_all).ok, "mod caller must be refused Adoption_List")
 	// Local agent (.Panel / .Control) may read Instructions_Get / Adoption_List, and under
 	// Balanced/Strict queues a customization Inbox proposal rather than writing directly.
 	panel := Caller{kind = .Panel, tab_id = 7}

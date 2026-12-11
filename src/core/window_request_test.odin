@@ -9,7 +9,6 @@ package core
 import "base:runtime"
 import "core:fmt"
 import "core:os"
-import "core:reflect"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -290,15 +289,10 @@ window_commands_capped_per_pump :: proc(t: ^testing.T) {
 	testing.expectf(t, drains >= N / WINDOW_COMMANDS_PER_PUMP, "%d drains", drains)
 }
 
-// The zero Caller (Caller_Kind.None) is nobody's: every command refuses it.
+// The zero Caller (Caller_Kind.None) is nobody's: every command refuses it (tests/authority/matrix.golden, none);
+// it confirms nothing, owns no tab and has no policy.
 @(test)
 zero_caller_refused :: proc(t: ^testing.T) {
-	ti := runtime.type_info_base(type_info_of(Command)).variant.(runtime.Type_Info_Union)
-	for v in ti.variants {
-		cmd: Command
-		reflect.set_union_variant_typeid(any{&cmd, typeid_of(Command)}, v.id)
-		testing.expectf(t, !caller_may({}, cmd), "%v: a zero caller may", v.id)
-	}
 	testing.expect_value(t, confirm_mode({}, .Tab_Close), Confirm_Mode.Ask)
 	testing.expect(t, !owns_tab({}, 1))
 	r := run_command(Set_Confirm_Policy{caller = .None, class = .Tab_Close, mode = .Auto}, {kind = .UI})

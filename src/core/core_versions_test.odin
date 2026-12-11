@@ -250,8 +250,6 @@ core_handover_refusals :: proc(t: ^testing.T) {
 	testing.expect(t, !r.ok && strings.contains(r.error, "no current core"), r.error)
 	r = run_command(Core_Handover{to = "/bin/sh"}, {kind = .UI})
 	testing.expect(t, !r.ok && strings.contains(r.error, "unknown target"), r.error)
-	r = run_command(Core_Handover{to = "current"}, {kind = .Control})
-	testing.expect(t, !r.ok, "a control caller handed the core over")
 	testing.expect(t, !core_handover_pending())
 }
 

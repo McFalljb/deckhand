@@ -278,6 +278,17 @@ no processes, sockets or sleeps.
   fails; `cmd_harness_clocks`, `cmd_harness_slow_run` and `cmd_harness_set_derives` prove the
   clocks and `set`.
 
+**The authority matrix** (`tests/authority/matrix.golden`, `authority_matrix` in
+`src/core/authority_matrix_test.odin`): every command by every kind of caller (the user here, a
+hub's, a browser's, control, a script, Deckhand, nobody, a pi tab's bridge for its own tab and
+another's, a Claude tab's, Atlas's, an app's, a page's, a mod with every capability and with each
+one alone), and the fields the gate reads (a memory query's scope, another mod's namespace).
+Each cell goes through `run_command` with `authority_probing` on (test builds only): its gate
+(`job_caller_refusal`, `caller_may`) answers and nothing after it runs. A refused cell must leave
+State as it was; any answer but the gate's fails the test. A test of who may send a command
+reads its cell here instead of asserting it; refusals made inside a command (its own tab, its
+session, a job run's) stay in that command's tests. `DECKHAND_GOLDEN_UPDATE=1` writes the golden.
+
 **When to write which.**
 - A transcript for anything a user or a caller can do: commands, who may send them, what the
   stream and the files show, what is drawn and what a click or key does.

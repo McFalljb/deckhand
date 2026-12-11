@@ -45,9 +45,7 @@ rejections_record_block_list_restore_and_caller_gates :: proc(t: ^testing.T) {
 	b3, e3 := rejection_is_blocked(sig, "skill", skey)
 	testing.expect(t, !b3 && e3 == "", "other surface must not be blocked")
 
-	// P1-A1: Panel callers are refused Rejection_List (who = .User); UI & paired web UI succeed.
-	ls_panel := run_command(Rejection_List{}, Caller{kind = .Panel, tab_id = 1})
-	testing.expect(t, !ls_panel.ok, "panel caller must be refused rejection_list")
+	// paired web UI may list (who may not: tests/authority/matrix.golden)
 	ls_web := run_command(Rejection_List{}, Caller{kind = .UI, web = true})
 	testing.expectf(t, ls_web.ok, "paired web UI caller must be allowed rejection_list: %s", ls_web.error)
 
@@ -59,11 +57,6 @@ rejections_record_block_list_restore_and_caller_gates :: proc(t: ^testing.T) {
 	obj := v.(json.Object)
 	testing.expect_value(t, int(obj["count"].(json.Integer)), 1)
 
-	// Non-local / Panel callers are refused Rejection_Restore.
-	r_panel := run_command(Rejection_Restore{id = rec.id}, Caller{kind = .Panel, tab_id = 1})
-	testing.expect(t, !r_panel.ok, "panel caller must be refused rejection_restore")
-	r_web := run_command(Rejection_Restore{id = rec.id}, Caller{kind = .UI, web = true})
-	testing.expect(t, !r_web.ok, "web caller must be refused rejection_restore")
 
 	// Local user restores -> no longer blocked!
 	r_ok := run_command(Rejection_Restore{id = rec.id}, Caller{kind = .UI})

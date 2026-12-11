@@ -243,10 +243,6 @@ reload_callers :: proc(t: ^testing.T) {
 	r = core.run_command(core.Pi_Reload_All{}, {kind = .Script})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, r_tab(ids[0]).reload.step == .Reload_Kicked && r_tab(ids[1]).reload.step == .Reload_Kicked)
-	testing.expect_value(t, core.run_command(core.Pi_Reload_All{}, {kind = .Panel, tab_id = ids[0]}).error, "not allowed for this caller")
-	testing.expect_value(t, core.run_command(core.Pi_Restart_Updated{}, {kind = .Control}).error, "not allowed for this caller")
-	testing.expect_value(t, core.run_command(core.Pi_Reload_Later{}, {kind = .Control}).error, "not allowed for this caller")
-	testing.expect_value(t, core.run_command(core.Reload_Watch{}, {kind = .Script}).error, "not allowed for this caller")
 	// one pi tab's reload names its background work too
 	r_status(ids[0], .Idle, blockers = {"shell sh1: npm test"})
 	r = core.run_command(core.Pi_Reload{tab_id = ids[0]}, R_UI)
@@ -941,9 +937,6 @@ claude_reload_restart_flow :: proc(t: ^testing.T) {
 	rc := core.run_command(core.Claude_Restart_Changed{}, CR_CONTROL)
 	testing.expect_value(t, rc.error, "needs_confirmation")
 	testing.expect(t, rc.confirm_by_user)
-	testing.expect(t, core.command_spec("claude_restart_changed") != nil)
-	testing.expect(t, core.command_spec("claude_reload_later") != nil)
-	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = idle, claude = true}, core.Claude_Restart_Changed{}), "a Claude tab never restarts tabs")
 	snap := core.json_path(core.run_command(core.Get_State{}, R_UI).data, "reload.claude.changed.0")
 	testing.expect(t, strings.contains(snap, "CLAUDE.md"), snap)
 }
@@ -1107,9 +1100,6 @@ claude_reload_agent_confirm :: proc(t: ^testing.T) {
 			clear(&state.pending_confirmations)
 		}
 	}
-	// Later is the user's (as pi's)
-	testing.expect_value(t, core.command_spec("claude_reload_later").who, core.Command_Who.User)
-	testing.expect(t, !core.caller_may(CR_CONTROL, core.Claude_Reload_Later{}), "an agent never hides the bar")
 }
 
 // A file saved deep in a project's .claude (rules/sub/x.md) reaches that project's tabs.
@@ -1261,9 +1251,7 @@ claude_restart_anyway_silent_subagent :: proc(t: ^testing.T) {
 	testing.expect(t, cr_running_again(other), "the other tab restarts")
 	_, ht, _ = core.find_tab(held)
 	testing.expect_value(t, ht.reload.queued, core.Reload_Op.Restart)
-	// Restart anyway: the user's only, always confirmed
-	testing.expect(t, !core.caller_may(CR_CONTROL, core.Claude_Restart_Anyway{tab_id = held}), "an agent never forces it")
-	testing.expect_value(t, core.command_spec("claude_restart_anyway").who, core.Command_Who.User)
+	// Restart anyway: always confirmed
 	ra := core.run_command(core.Claude_Restart_Anyway{tab_id = held}, R_UI)
 	testing.expect_value(t, ra.error, "needs_confirmation")
 	testing.expectf(t, strings.contains(ra.confirm_summary, "may still be working"), "%s", ra.confirm_summary)

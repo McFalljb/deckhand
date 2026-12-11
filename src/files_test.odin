@@ -106,8 +106,6 @@ files_tree_sort_expand_collapse :: proc(t: ^testing.T) {
 	// refused: a file, outside every project, .git
 	testing.expect_value(t, core.run_command(core.Files_Expand{path = "a2.txt", expanded = true}, {kind = .Script}).error, "not a folder")
 	testing.expect_value(t, core.run_command(core.Files_Expand{path = "/tmp", expanded = true}, {kind = .Script}).error, "only inside a project folder")
-	// a pi tab's bridge may not drive another project's tree (who = anyone: not panels)
-	testing.expect_value(t, core.run_command(core.Files_Expand{path = "zdir", expanded = false}, {kind = .Panel, tab_id = state.open_sessions[0].tabs[0].id}).error, "not allowed for this caller")
 	// the left tab
 	testing.expect(t, core.run_command(core.Set_Left_Tab{tab = .Files}, {kind = .Script}).ok)
 	testing.expect_value(t, core.json_path(core.state_json(), "layout.left_tab"), "files")
@@ -780,11 +778,7 @@ files_hide_ignored_rows_and_selection :: proc(t: ^testing.T) {
 	// shown again: dimmed rows back, the folder still open
 	testing.expect(t, core.run_command(core.Set_Files_Hide_Ignored{hide = false}, {kind = .UI}).ok)
 	testing.expect_value(t, tree(), "build/\n  out.bin\n.gitignore\na.txt\ndebug.log\n")
-	// the window's own preference: scripts, agents and browsers are refused
-	testing.expect(t, !core.run_command(core.Set_Files_Hide_Ignored{hide = true}, {kind = .Script}).ok, "a script")
-	testing.expect(t, !core.run_command(core.Set_Files_Hide_Ignored{hide = true}, {kind = .Control}).ok, "a control caller")
-	testing.expect(t, !core.run_command(core.Set_Files_Hide_Ignored{hide = true}, {kind = .UI, web = true}).ok, "a browser")
-	testing.expect(t, !state.files.hide_ignored)
+	// the window's own preference (scripts, agents and browsers are refused: tests/authority/matrix.golden)
 	testing.expect(t, core.run_command(core.Set_Files_Hide_Ignored{hide = true}, {kind = .UI}).ok)
 	// and restored from the saved workspace
 	testing.expect(t, core.run_command(core.Set_Files_Hide_Ignored{hide = false}, {kind = .UI}).ok)

@@ -237,9 +237,6 @@ ch_default_flags :: proc(t: ^testing.T) {
 	testing.expect(t, !state.settings.claude_skip_permissions, "off by default")
 	r, argv := start(env, core.New_Claude_Tab{session = sess, harness = .Claude}, CH_UI)
 	testing.expect(t, r.ok && !ch_has(argv, SKIP))
-	// only the user turns it on (an agent's, a Claude tab's: refused)
-	testing.expect(t, !core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude}, CH_CONTROL).ok, "an agent may not")
-	testing.expect(t, !core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude}, core.Caller{kind = .Panel, tab_id = r.created_id, claude = true}).ok, "a Claude tab may not")
 	testing.expect(t, !state.settings.claude_skip_permissions)
 	on(t)
 	// the user's new tab: in argv, never in the tab's saved flags

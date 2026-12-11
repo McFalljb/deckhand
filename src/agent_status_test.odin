@@ -341,8 +341,6 @@ status_mark_unread :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.run_command(core.Set_Unread{pi_session_id = "nope", unread = true}, {kind = .UI}).error, "the session is not open")
 	testing.expect_value(t, core.run_command(core.Set_Unread{unread = true}, {kind = .UI}).error, "give tab_id or pi_session_id")
 	testing.expect_value(t, core.run_command(core.Set_Unread{tab_id = 99999, unread = true}, {kind = .UI}).error, "no such tab")
-	// a pi tab's bridge may not (not a report)
-	testing.expect(t, !core.run_command(core.Set_Unread{tab_id = a_pi, unread = true}, {kind = .Panel, tab_id = a_pi}).ok)
 	// over the wire
 	cmd, err := core.parse_command(`{"type":"set_unread","pi_session_id":"pi-alpha","unread":true}`, context.temp_allocator)
 	testing.expect_value(t, err, "")

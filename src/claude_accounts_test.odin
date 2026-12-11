@@ -221,9 +221,6 @@ claude_accounts_detected :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Remove_Claude_Account{account = "Personal", harness = .Claude}, CA_UI).ok)
 	testing.expect_value(t, ca_labels(), "Claude*,Day job")
 	testing.expect(t, !core.run_command(core.Remove_Claude_Account{account = "Claude", harness = .Claude}, CA_UI).ok, "the default stays")
-	// settings are the user's
-	testing.expect(t, !core.run_command(core.Rename_Claude_Account{account = "Day job", label = "x", harness = .Claude}, CA_CONTROL).ok)
-	testing.expect(t, !core.run_command(core.Remove_Claude_Account{account = "Day job", harness = .Claude}, CA_CONTROL).ok)
 	// a removed folder stays guarded: its transcripts and account file are still Claude's
 	testing.expect(t, core.claude_credential(fmt.tprintf("%s/.config/claude-personal/projects/x/y.jsonl", env.home)))
 	testing.expect(t, core.claude_credential(fmt.tprintf("%s/.claude-work/projects/x/y.jsonl", env.home)))
@@ -272,7 +269,6 @@ claude_accounts_added :: proc(t: ^testing.T) {
 	defer ca_done()
 	acme := fmt.tprintf("%s/acme-claude", ca_dir("outside"))
 	ca_config(acme, marked = false)
-	testing.expect(t, !core.run_command(core.Add_Claude_Account{dir = acme, harness = .Claude}, CA_CONTROL).ok, "the user's")
 	testing.expect(t, !core.run_command(core.Add_Claude_Account{dir = "relative", harness = .Claude}, CA_UI).ok)
 	testing.expect(t, !core.run_command(core.Add_Claude_Account{dir = env.home, harness = .Claude}, CA_UI).ok, "HOME itself is no config folder")
 	testing.expect(t, !core.run_command(core.Add_Claude_Account{dir = fmt.tprintf("%s/nope", acme), harness = .Claude}, CA_UI).ok, "a folder that is there")
@@ -830,7 +826,6 @@ claude_accounts_default_choice :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Set_Claude_Account_Default{account = "Work", harness = .Claude}, CA_UI).ok)
 	testing.expect_value(t, core.claude_account_pick(core.find_project(pid), .Claude), work)
 	testing.expect_value(t, core.claude_account_pick(nil, .Claude), work)
-	testing.expect(t, !core.run_command(core.Set_Claude_Account_Default{account = "Claude", harness = .Claude}, CA_CONTROL).ok, "the user's")
 	testing.expect(t, !core.run_command(core.Set_Claude_Account_Default{account = "/tmp/nowhere", harness = .Claude}, CA_UI).ok, "configured accounts only")
 	testing.expect(t, strings.contains(core.state_json(), `"chosen":true`), "the snapshot marks it")
 	// the project's last used wins; elsewhere the chosen default

@@ -77,39 +77,12 @@ claude_ids_and_flags :: proc(t: ^testing.T) {
 	testing.expect(t, core.claude_args_check(many) != "", "a bounded list")
 }
 
-// Who may send what: a Claude tab (panel + claude) gets what a pi tab gets minus the bridge's
-// reports, plus its own claude.* reports; a pi tab never sends claude.*; control never reports.
+// Who may send what (a Claude tab, a pi tab, control: tests/authority/matrix.golden, claude and
+// panel); confirmations follow the panel caller's policy.
 @(test)
 claude_callers :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
 	claude := core.Caller{kind = .Panel, tab_id = 5, claude = true}
 	pi := core.Caller{kind = .Panel, tab_id = 5}
-	control := core.Caller{kind = .Control, tab_id = 9}
-	for cmd in ([]core.Command{core.Claude_Session_Report{tab_id = 5}, core.Claude_Turn_Report{tab_id = 5}, core.Claude_Comments{tab_id = 5}, core.Claude_Attached{tab_id = 5}}) {
-		testing.expectf(t, core.caller_may(claude, cmd), "a Claude tab reports %v for itself", core.command_type(cmd))
-		testing.expectf(t, !core.caller_may(pi, cmd), "a pi tab never sends %v", core.command_type(cmd))
-		testing.expectf(t, !core.caller_may(control, cmd), "control never sends %v", core.command_type(cmd))
-		testing.expectf(t, core.caller_may(CL_SCRIPT, cmd), "scripts may (tests)")
-	}
-	testing.expect(t, !core.caller_may(claude, core.Claude_Session_Report{tab_id = 6}), "not for another tab")
-	testing.expect(t, !core.caller_may(claude, core.Claude_Attached{tab_id = 6}), "not another tab's comments")
-	for cmd in ([]core.Command{core.Pi_Session_Update{tab_id = 5}, core.Pi_Status_Update{tab_id = 5}, core.Panel_Set{tab_id = 5}, core.Panel_Remove{tab_id = 5}, core.Pi_Attached{tab_id = 5}}) {
-		testing.expectf(t, !core.caller_may(claude, cmd), "a Claude tab is no pi bridge: %v", core.command_type(cmd))
-		testing.expectf(t, core.caller_may(pi, cmd), "a pi tab's bridge reports %v", core.command_type(cmd))
-	}
-	// the same as a pi tab: queries, its own session's browser and app tabs, opening its project's
-	// declared apps there (the commands check the session), nothing of the control set
-	for cmd in ([]core.Command{core.Get_State{}, core.List_Commands{}, core.Browser_Read{tab_id = 3}, core.Browser_Click{tab_id = 3}, core.App_Call{tab_id = 3}, core.App_Screenshot{tab_id = 3}, core.New_App_Tab{}, core.App_Restart{tab_id = 3}, core.App_Close{tab_id = 3}, core.App_Declared{}, core.Show_File{}}) {
-		testing.expectf(t, core.caller_may(claude, cmd) == core.caller_may(pi, cmd) && core.caller_may(claude, cmd), "as a pi tab: %v", core.command_type(cmd))
-	}
-	for cmd in ([]core.Command{core.Send_Text{tab_id = 3}, core.Pi_Prompt{tab_id = 3}, core.Close_Tab{tab_id = 3}, core.New_Claude_Tab{session = 1, harness = .Claude}, core.New_Claude_Session{project_id = 1, harness = .Claude}, core.Claude_Rename{}, core.Claude_Prompt{tab_id = 3}, core.Claude_Resume{}, core.Set_Home{open = true}, core.Set_Theme{}, core.Browser_Agent_Stop{tab_id = 3}, core.Browser_Agent_Take_Over{tab_id = 3}, core.Browser_Upload_Answer{tab_id = 3}, core.Claude_Held_Op{tab_id = 3}, core.Claude_Deliver{tab_id = 3}, core.Set_Confirm_Policy{}, core.Job_Run_Now{}}) {
-		testing.expectf(t, !core.caller_may(claude, cmd), "not for a Claude tab: %v", core.command_type(cmd))
-		testing.expectf(t, core.caller_may(claude, cmd) == core.caller_may(pi, cmd), "the same refusal as a pi tab: %v", core.command_type(cmd))
-	}
-	// Atlas and the user start and prompt Claude tabs; only the user answers the held bar
-	testing.expect(t, core.caller_may(control, core.New_Claude_Tab{harness = .Claude}) && core.caller_may(control, core.Claude_Prompt{}) && core.caller_may(control, core.Claude_Resume{}))
-	testing.expect(t, core.caller_may(control, core.New_Claude_Session{harness = .Claude}) && core.caller_may(control, core.Claude_Rename{}) && core.caller_may(CL_UI, core.New_Claude_Session{harness = .Claude}))
-	testing.expect(t, !core.caller_may(control, core.Claude_Held_Op{}) && core.caller_may(CL_UI, core.Claude_Held_Op{}))
 	// confirmations follow the panel caller's policy: a Claude tab can never raise it
 	testing.expect_value(t, core.confirm_mode(claude, .Tab_Close), core.confirm_mode(pi, .Tab_Close))
 }

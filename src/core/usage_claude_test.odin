@@ -135,22 +135,14 @@ usage_claude_report_checked :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.five_hour_resets, i64(0))
 }
 
-// Only a Claude tab's own plugin reports for that tab: not another tab's, a pi bridge, a control
-// token or an app.
+// Only a Claude tab's own plugin reports for that tab (tests/authority/matrix.golden: claude.usage);
+// a tab that is no Claude tab is refused when run.
 @(test)
 usage_claude_report_is_the_tabs_own :: proc(t: ^testing.T) {
-	r := Claude_Usage_Report{tab_id = 7, five_hour = 10}
-	testing.expect(t, caller_may({kind = .Panel, claude = true, tab_id = 7}, r), "its own tab")
-	testing.expect(t, !caller_may({kind = .Panel, claude = true, tab_id = 8}, r), "another Claude tab")
-	testing.expect(t, !caller_may({kind = .Panel, claude = false, tab_id = 7}, r), "a pi bridge")
-	for k in ([]Caller_Kind{.Control, .App, .UI}) do testing.expectf(t, !caller_may({kind = k}, r), "%v may report usage", k)
 	// a tab that is no Claude tab (or none): refused when run
 	ur, _ := usage_claude_report_apply(Claude_Usage_Report{tab_id = 999_999})
 	testing.expect(t, !ur.ok)
 	testing.expect_value(t, ur.error, "no such Claude tab")
-	// the switches are the user's at this Mac
-	testing.expect(t, caller_may({kind = .UI}, Set_Claude_Usage{statusline = false}))
-	for k in ([]Caller_Kind{.Control, .Script, .Panel}) do testing.expectf(t, !caller_may({kind = k}, Set_Claude_Usage{background = false}), "%v may set the usage switches", k)
 }
 
 // Live numbers and a background read merge: the background read's model windows join the live

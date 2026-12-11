@@ -271,9 +271,6 @@ rule_safety_loosening_requires_user_here_even_on_free_dial :: proc(t: ^testing.T
 	testing.expect(t, len(state.notices.items) > notices_before, "safety loosening must emit notify_atlas_warning")
 
 	pid := ir_str(d_loosen, "proposal_id")
-	// Agent cannot approve.
-	r_bad_app := run_command(Rule_Approve{proposal_id = pid}, agent)
-	testing.expect(t, !r_bad_app.ok, "non-local caller must not approve rules")
 
 	// Local user (.User_Here) can reject or approve.
 	r_rej := run_command(Rule_Approve{proposal_id = pid, reject = true}, ui)

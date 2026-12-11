@@ -241,7 +241,7 @@ for s in DECKHAND_SCRIPT DECKHAND_DATA_DIR DECKHAND_RUNTIME_DIR DECKHAND_UPDATE_
 done
 # the catch-all: any other DECKHAND_ name fails too (a knob outside HOOK_ENV); the allowed ones pass
 # (the old PI_DESK_ names too: an old hook name, a knob under the old prefix)
-for s in DECKHAND_NEW_KNOB DECKHAND_CEF_NETLOG DECKHAND_CEF_SPARE DECKHAND_x PI_DESK_SCRIPT PI_DESK_DATA_DIR PI_DESK_NEW_KNOB PI_DESK_x; do
+for s in DECKHAND_NEW_KNOB DECKHAND_AUTHORITY_PROBE DECKHAND_CEF_NETLOG DECKHAND_CEF_SPARE DECKHAND_x PI_DESK_SCRIPT PI_DESK_DATA_DIR PI_DESK_NEW_KNOB PI_DESK_x; do
   cp /usr/bin/true "$H/planted"
   printf '\001%s\001' "$s" >> "$H/planted"
   scripts/check-release-build.sh "$H/planted" >"$H/out.txt" 2>&1 && bad "a binary holding $s passed" || ok "a binary holding $s refused"

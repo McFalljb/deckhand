@@ -277,11 +277,10 @@ test_customization_agent_authority_and_safety_dial :: proc(t: ^testing.T) {
 	ui := Caller{kind = .UI}
 	panel := Caller{kind = .Panel, tab_id = 42}
 	ctl := Caller{kind = .Control}
-	mod_all := Caller{kind = .Mod, mod_id = "evil-mod", mod_caps = MOD_CAPS_ALL}
 	hub := Caller{kind = .UI, hub = true}
-	web := Caller{kind = .UI, web = true}
 
-	// 1. .Mod, hub, and web are ALWAYS refused on all 7 customization mutation commands.
+	// 1. a hub passes the gate (.Mod and web do not: tests/authority/matrix.golden) and is refused
+	// on all 7 customization mutation commands.
 	mut_cmds := [7]Command{
 		Instructions_Set{target = "global", text = string("- Test\n")},
 		Instructions_Adopt{source_path = "/tmp/nonexistent.md", target = "global", expected_digest = "abc"},
@@ -292,13 +291,8 @@ test_customization_agent_authority_and_safety_dial :: proc(t: ^testing.T) {
 		Skills_Trust_All{},
 	}
 	for cmd in mut_cmds {
-		testing.expect(t, !run_command(cmd, mod_all).ok, fmt.tprintf(".Mod must be refused on %s", command_type(cmd)))
 		testing.expect(t, !run_command(cmd, hub).ok, fmt.tprintf("hub must be refused on %s", command_type(cmd)))
-		testing.expect(t, !run_command(cmd, web).ok, fmt.tprintf("web must be refused on %s", command_type(cmd)))
 	}
-	testing.expect(t, !run_command(Instructions_Get{}, mod_all).ok, ".Mod refused on Instructions_Get")
-	testing.expect(t, !run_command(Skills_Inventory{}, mod_all).ok, ".Mod refused on Skills_Inventory")
-	testing.expect(t, !run_command(Adoption_List{}, mod_all).ok, ".Mod refused on Adoption_List")
 
 	// 2. Under Balanced dial: local agent queues a "customization" proposal in Inbox;
 	// local user Proposal_Approve executes it with .Internal authority.

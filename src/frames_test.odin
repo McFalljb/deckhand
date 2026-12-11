@@ -196,18 +196,7 @@ app_commands_parse_and_permissions :: proc(t: ^testing.T) {
 	testing.expect(t, len(ai.events) == 2 && ai.tab_id == 4, "app_input events")
 	_, err = core.parse_command(`{"type":"app_input","tab_id":4,"events":["key w"]}`, context.temp_allocator)
 	testing.expect(t, err != "", "events must be objects")
-	// an app's program sends no commands, not even queries; the internal ones are Deckhand's
-	testing.expect(t, !core.caller_may({kind = .App, tab_id = 4}, core.Get_State{}), "app: no queries")
-	testing.expect(t, !core.caller_may({kind = .App, tab_id = 4}, core.New_App_Tab{}), "app: no commands")
-	testing.expect(t, core.caller_may({kind = .Control}, core.App_Call{}), "control may call apps")
-	// pi and Claude tabs (panel): their own session's app tabs only (app_apply checks the tab)
-	testing.expect(t, core.caller_may({kind = .Panel, tab_id = 2}, core.App_Input{}), "pi tabs: their own session's app tabs")
-	// and open, restart and close their own session's (app_apply checks the session: app_open_test.odin)
-	testing.expect(t, core.caller_may({kind = .Panel, tab_id = 2}, core.New_App_Tab{}), "pi tabs: new app tabs in their own session")
-	testing.expect(t, core.caller_may({kind = .Panel, tab_id = 2}, core.App_Restart{}), "pi tabs: their own session's restarts")
-	testing.expect(t, core.caller_may({kind = .Panel, tab_id = 2}, core.App_Close{}), "pi tabs: their own session's app tabs closed")
-	testing.expect(t, !core.caller_may({kind = .Script}, core.App_Update{}), "internal only")
-	testing.expect(t, !core.caller_may({kind = .Control}, core.App_Call_Done{}), "internal only")
+	// who sends app_* (an app's program: nothing): tests/authority/matrix.golden
 }
 
 // An app's answer counts only for its own tab: another tab's reply with a

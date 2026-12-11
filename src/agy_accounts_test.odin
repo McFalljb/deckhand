@@ -294,12 +294,6 @@ agy_accounts_commands :: proc(t: ^testing.T) {
 	_, has := ag_file(env)["defaultAccount"]
 	testing.expect(t, !has, "removing the chosen default resets it")
 	testing.expect(t, core.path_kind(fmt.tprintf("%s/agy-lab", env.home)) == .Dir, "the folder stays")
-	// agents and scripts never send them (an agent never names a folder of its own)
-	for c in ([]core.Caller{{kind = .Control}, {kind = .Panel, tab_id = 1}, {kind = .Panel, tab_id = 1, claude = true}}) {
-		for cmd in ([]core.Command{core.Add_Antigravity_Account{dir = env.home}, core.Add_Antigravity_Account{name = "agent"}, core.Remove_Antigravity_Account{account = "personal"}, core.Rename_Antigravity_Account{account = "personal", label = "x"}, core.Set_Antigravity_Account_Default{account = "personal"}}) {
-			testing.expectf(t, !core.caller_may(c, cmd), "%v may not send %v", c, cmd)
-		}
-	}
 }
 
 // accounts.json is shared with pi's extension: the core keeps every key it does not know, and

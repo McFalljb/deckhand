@@ -516,16 +516,6 @@ usage_unknown_percent_stays_unknown :: proc(t: ^testing.T) {
 	testing.expect_value(t, row.line, "5h ? · 1m ago")
 }
 
-// Review #3: Refresh usage is the user's (it starts a process per account, with no backoff):
-// never an agent's, a script's or a pi tab's.
-@(test)
-usage_refresh_is_the_users :: proc(t: ^testing.T) {
-	testing.expect(t, caller_may({kind = .UI}, Refresh_Usage{}), "the user")
-	testing.expect(t, caller_may({kind = .Internal}, Refresh_Usage{}), "Deckhand")
-	for k in ([]Caller_Kind{.Control, .Script, .Panel, .App}) do testing.expectf(t, !caller_may({kind = k}, Refresh_Usage{}), "%v may refresh usage", k)
-	testing.expect(t, !caller_may({kind = .Panel, claude = true}, Refresh_Usage{}), "a Claude tab")
-}
-
 // Review #4: account hashes use this install's own random salt (a 0600 file in the data dir, never
 // workspace.json), not a fixed public one; the hash never goes over the state wire.
 @(test)

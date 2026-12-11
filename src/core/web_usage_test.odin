@@ -141,14 +141,6 @@ web_job_limits_and_gate_for_a_browser :: proc(t: ^testing.T) {
 	testing.expect_value(t, run_command(Set_Job_Limits{week = -1}, browser).error, "amounts must be 0 (off) or more")
 	testing.expect_value(t, state.settings.job_limits.week, 5)
 
-	allowed := []Command{Refresh_Usage{}, Set_Job_Limits{}, Job_Runs{job = "x"}, Job_List{}, Job_Run_Now{job = "x"}, Job_Stop{}, Jobs_Pause{}, Jobs_Resume{}, Job_Save{text = "x"}, Job_Set_Enabled{job = "x"}, Job_Mark_Read{}}
-	for cmd in allowed do testing.expectf(t, caller_may(browser, cmd), "%s: a browser's", command_type(cmd))
-	testing.expect(t, web_may_run("refresh_usage", command_spec("refresh_usage").who) && web_may_run("set_job_limits", command_spec("set_job_limits").who) && web_may_run("job_runs", command_spec("job_runs").who), "the gate's own answer")
-	testing.expect(t, !caller_may(browser, Set_Claude_Usage{}), "set_claude_usage stays this Mac's user's")
-	// Refresh usage and the limits are the user's: never an agent's or a tab's
-	for cmd in ([]Command{Refresh_Usage{}, Set_Job_Limits{}}) {
-		testing.expectf(t, !caller_may({kind = .Control}, cmd) && !caller_may({kind = .Panel, tab_id = 1}, cmd), "%s: not an agent's", command_type(cmd))
-	}
 	// a job's runs: the command's own answer for a browser (no such job here)
 	testing.expect_value(t, run_command(Job_Runs{job = "nope"}, browser).error, "no such job")
 }
@@ -188,7 +180,6 @@ web_open_in_editor_is_show_file :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r.data, `"no_window"`), r.data)
 	testing.expect_value(t, len(find_session(sid).tabs), 1)
 	// show_file, with the session and the line the Changes tab sends: the file's editor tab, in front
-	testing.expect(t, caller_may(browser, Show_File{path = file, session = sid, line = 2}), "show_file is a browser's")
 	r = run_command(Show_File{path = file, session = sid, line = 2}, browser)
 	if !testing.expect(t, r.ok, r.error) do return
 	fs := find_session(sid)

@@ -251,8 +251,6 @@ claude_rows_model_switch :: proc(t: ^testing.T) {
 	testing.expect_value(t, ct.model, "claude-sonnet-5")
 	testing.expect(t, !core.run_command(core.Claude_Model_Report{tab_id = 999, model = "m"}, R_SCRIPT).ok)
 	// who: the tab's own plugin (and scripts); never Atlas
-	testing.expect(t, !core.run_command(core.Claude_Model_Report{tab_id = tab, model = "m"}, R_CONTROL).ok)
-	testing.expect(t, !core.run_command(core.Claude_Model_Report{tab_id = tab, model = "m"}, core.Caller{kind = .Panel, tab_id = tab + 1, claude = true}).ok)
 	testing.expect(t, core.run_command(core.Claude_Model_Report{tab_id = tab, model = "m"}, core.Caller{kind = .Panel, tab_id = tab, claude = true}).ok)
 	// in the snapshot
 	testing.expect(t, strings.contains(core.state_json(), `"model":"m"`), "snapshot")

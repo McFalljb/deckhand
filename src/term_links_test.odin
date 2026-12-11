@@ -219,13 +219,8 @@ term_link_command :: proc(t: ^testing.T) {
 		testing.expectf(t, !r.ok, "%s refused", u)
 	}
 	testing.expect_value(t, len(opened), 0)
-	// only the user (a click) opens links from a terminal
-	r := core.run_command(core.Terminal_Link{tab_id = tab, url = "https://example.com/x"}, {kind = .Control})
-	testing.expect(t, !r.ok, "not for agents")
-	r = core.run_command(core.Terminal_Link{tab_id = tab, url = "https://example.com/x"}, {kind = .Script})
-	testing.expect(t, !r.ok, "not for scripts")
 	// mailto and ⌘-click's (external) go to the default app
-	r = core.run_command(core.Terminal_Link{tab_id = tab, url = "mailto:a@example.invalid"}, ui)
+	r := core.run_command(core.Terminal_Link{tab_id = tab, url = "mailto:a@example.invalid"}, ui)
 	testing.expect(t, r.ok, r.error)
 	r = core.run_command(core.Terminal_Link{tab_id = tab, url = "https://example.com/ext", external = true}, ui)
 	testing.expect(t, r.ok, r.error)

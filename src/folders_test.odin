@@ -97,12 +97,6 @@ folders_commands :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(fmt.tprintf("%s/README.md", main_), transmute([]u8)string("mine"))
 	os.make_directory_all(fmt.tprintf("%s/jobs", main_))
 	_ = os.write_entire_file(fmt.tprintf("%s/jobs/x.md", main_), transmute([]u8)string("job"))
-	// caller rules: the user's only
-	for k in ([]core.Caller_Kind{.Control, .Script, .Panel}) {
-		testing.expect_value(t, core.run_command(core.Set_Home_Dir{path = main_}, {kind = k}).error, "not allowed for this caller")
-		testing.expect_value(t, core.run_command(core.Set_Folder{kind = .Jobs, path = main_}, {kind = k}).error, "not allowed for this caller")
-		testing.expect_value(t, core.run_command(core.Setup_Sheet{open = true}, {kind = k}).error, "not allowed for this caller")
-	}
 	testing.expect_value(t, core.run_command(core.Set_Home_Dir{path = "relative"}, ui).error, "path must be absolute")
 	testing.expect_value(t, core.run_command(core.Set_Home_Dir{path = fmt.tprintf("%s/nope", dir)}, ui).error, "no such folder")
 	r := core.run_command(core.Set_Home_Dir{path = main_}, ui)

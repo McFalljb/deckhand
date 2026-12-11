@@ -270,11 +270,7 @@ panel_commands :: proc(t: ^testing.T) {
 	r := core.run_command(set(tab1, "todos", {text = "Todos 0/1", head = true}, {text = "○ a"}), own)
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.0.rows.1.text"), "○ a")
-	// nobody else: another tab's bridge, control, scripts, the user
-	for c in ([?]core.Caller{{kind = .Panel, tab_id = tab2}, {kind = .Control}, script, {kind = .UI}}) {
-		testing.expect_value(t, core.run_command(set(tab1, "todos"), c).error, "not allowed for this caller")
-		testing.expect_value(t, core.run_command(core.Panel_Remove{tab_id = tab1, panel = "todos"}, c).error, "not allowed for this caller")
-	}
+	// nobody else (another tab's bridge, control, scripts, the user: tests/authority/matrix.golden)
 	// a shell tab has no panels
 	testing.expect_value(t, core.run_command(set(shell, "x"), core.Caller{kind = .Panel, tab_id = shell}).error, "no such pi tab")
 	testing.expect_value(t, core.run_command(set(tab1, ""), own).error, "panel is empty")
@@ -435,10 +431,8 @@ confirmation_flow :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.find_session(sess).active_tab, pitab)
 
 	// agents cannot change their own (or anyone's) mode; the user can
+	// (tests/authority/matrix.golden: set_confirm_policy, set_close_confirm)
 	raise := core.Set_Confirm_Policy{caller = .Control, class = .Tab_Close, mode = .Trusted}
-	testing.expect_value(t, core.run_command(raise, agent).error, "not allowed for this caller")
-	testing.expect_value(t, core.run_command(raise, script).error, "not allowed for this caller")
-	testing.expect_value(t, core.run_command(core.Set_Close_Confirm{tab_kind = .Shell, rule = .Never}, agent).error, "not allowed for this caller")
 	testing.expect_value(t, state.settings.confirm[.Control][.Tab_Close], core.Confirm_Mode.Ask)
 	testing.expect(t, core.run_command(raise, ui).ok)
 
@@ -584,9 +578,6 @@ theme_and_motion :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.reduce_motion, true)
 	g2 := core.run_command(core.Get_State{}, script)
 	testing.expect(t, strings.contains(g2.data, `"theme":"ghostty","reduce_motion":true`), g2.data)
-	// panels may only query
-	r = core.run_command(core.Set_Theme{name = .Warm}, core.Caller{kind = .Panel})
-	testing.expect_value(t, r.error, "not allowed for this caller")
 }
 
 @(test)
@@ -647,8 +638,6 @@ appearance_resolution :: proc(t: ^testing.T) {
 	testing.expect_value(t, pal[16], gh.Color_Rgb{fg.r, fg.g, fg.b}) // cube from the foreground...
 	testing.expect_value(t, pal[231], gh.Color_Rgb{bg.r, bg.g, bg.b}) // ...to the background
 	for i in 232 ..< 255 do testing.expectf(t, core.lab_of({pal[i].r, pal[i].g, pal[i].b, 255}).l < core.lab_of({pal[i + 1].r, pal[i + 1].g, pal[i + 1].b, 255}).l, "grey ramp runs dark to light at %d", i)
-	r = core.run_command(core.Set_Appearance{mode = .Dark}, core.Caller{kind = .Panel})
-	testing.expect_value(t, r.error, "not allowed for this caller")
 }
 
 // pi follows the terminal's light/dark: it turns on mode 2031, and on a
@@ -726,7 +715,6 @@ layout_and_panels :: proc(t: ^testing.T) {
 callers_and_events :: proc(t: ^testing.T) {
 	context.allocator = reset()
 	panel := core.Caller{kind = .Panel, tab_id = 5}
-	testing.expect_value(t, core.run_command(core.Add_Project{cwd = "/tmp"}, panel).error, "not allowed for this caller")
 	testing.expect(t, core.run_command(core.Get_State{}, panel).ok)
 	ev := core.Command_Event{caller = panel, command = core.Rescan{}}
 	testing.expect(t, !core.event_visible_to(ev, {kind = .Panel, tab_id = 5}), "own events are not delivered")

@@ -25,11 +25,6 @@ runtime_policies_validation_pi_only_and_permissions :: proc(t: ^testing.T) {
 
 	ui := Caller{kind = .UI}
 
-	// Non-local / panel / web callers refused Policy_Set (who = .User_Here).
-	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3}, Caller{kind = .Panel, tab_id = 1}).ok, "panel refused policy_set")
-	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3}, Caller{kind = .UI, web = true}).ok, "web UI refused policy_set")
-	testing.expect(t, !run_command(Policy_Set{id = "p1", kind = POLICY_KIND_ERROR_STREAK, enabled = true, threshold = 3}, Caller{kind = .UI, hub = true}).ok, "hub refused policy_set")
-
 	// Reject unsupported / cut policy kinds.
 	r_bad_kind := run_command(Policy_Set{id = "p1", kind = "pre_stop_verify", enabled = true, threshold = 3}, ui)
 	testing.expect(t, !r_bad_kind.ok, "pre_stop_verify must be rejected")
@@ -75,7 +70,6 @@ runtime_policies_validation_pi_only_and_permissions :: proc(t: ^testing.T) {
 	}
 
 	// Policy_List allowed for UI, refused for Panel.
-	testing.expect(t, !run_command(Policy_List{}, Caller{kind = .Panel, tab_id = 1}).ok, "panel refused policy_list")
 	r_list := run_command(Policy_List{}, ui)
 	testing.expectf(t, r_list.ok && strings.contains(r_list.data, `"id":"p1"`), "policy_list should contain p1: %s", r_list.data)
 }
@@ -211,9 +205,6 @@ runtime_policies_active_scoping_mod_denial_and_trigger_record :: proc(t: ^testin
 	act_cl := run_command(Policy_Active{}, Caller{kind = .Panel, tab_id = cl_tab_id, claude = true})
 	testing.expectf(t, act_cl.ok && act_cl.data == `{"policies":[]}`, "claude tab must receive empty policies: %s", act_cl.data)
 
-	// .Mod caller is DENIED policy_active even with all Mod_Caps.
-	act_mod := run_command(Policy_Active{}, Caller{kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL})
-	testing.expect(t, !act_mod.ok, ".Mod must be denied policy_active")
 
 	// Policy_Trigger_Record: refused for UI and Claude tab; succeeds for pi tab.
 	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = "pol_match"}, ui).ok, "UI refused policy_trigger_record")
@@ -452,8 +443,6 @@ runtime_policies_cross_harness_and_shadow_mode :: proc(t: ^testing.T) {
 	act_pi_spoof := run_command(Policy_Active{harness = "claude"}, pi_caller)
 	testing.expectf(t, act_pi_spoof.ok && act_pi_spoof.data == `{"policies":[]}`, "pi must not spoof claude harness: %s", act_pi_spoof.data)
 
-	// .Mod is denied Policy_Trigger_Record even with all caps.
-	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = "pol_rg_shadow", shadow = true}, Caller{kind = .Mod, mod_id = "m1", mod_caps = MOD_CAPS_ALL}).ok, ".Mod must be denied policy_trigger_record")
 
 	// Pi tab cannot record triggers for a claude,codex policy (scope mismatch).
 	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = "pol_rg_shadow", shadow = true}, pi_caller).ok, "pi tab refused trigger for claude-only policy")

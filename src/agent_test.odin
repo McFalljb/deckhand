@@ -207,11 +207,6 @@ agent_model_is_users :: proc(t: ^testing.T) {
 	defer a_done()
 	a_start(t, dir)
 	tab := core.home_tab().id
-	not :: "not allowed for this caller"
-	testing.expect_value(t, core.run_command(core.Set_Agent_Model{model = "x/y"}, {kind = .Control, tab_id = tab}).error, not) // Atlas itself
-	testing.expect_value(t, core.run_command(core.Set_Agent_Model{model = "x/y"}, {kind = .Control}).error, not)
-	testing.expect_value(t, core.run_command(core.Set_Agent_Model{model = "x/y"}, {kind = .Panel, tab_id = tab}).error, not)
-	testing.expect_value(t, core.run_command(core.Agent_Model_Picker{}, {kind = .Control, tab_id = tab}).error, not)
 	testing.expect_value(t, core.run_command(core.Set_Agent_Model{model = "nope"}, A_UI).error, `model must be "provider/id" (optionally ":thinking")`)
 	testing.expect_value(t, core.run_command(core.Set_Agent_Model{model = "a/b c"}, A_UI).error, `model must be "provider/id" (optionally ":thinking")`)
 	testing.expect(t, core.run_command(core.Set_Agent_Model{model = " opencode-go/muse-spark-1.2-contributor "}, A_UI).ok)
@@ -367,7 +362,6 @@ agent_keyboard_is_users :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.run_command(core.Set_Focus{widget = "agent_input"}, {kind = .Control, tab_id = tab}).error, want)
 	testing.expect_value(t, core.run_command(core.Set_Focus{widget = "agent_input"}, {kind = .Control}).error, want)
 	testing.expect_value(t, core.run_command(core.Set_Focus{widget = "agent_input"}, {kind = .Script}).error, want)
-	testing.expect_value(t, core.run_command(core.Set_Focus{widget = "agent_input"}, {kind = .Panel, tab_id = tab}).error, "not allowed for this caller") // no focus for pi tabs at all
 	testing.expect_value(t, state.focus_widget, "")
 	// a control script may show the drawer, but the keyboard stays where it is
 	core.run_command(core.Set_Home{open = false}, A_UI)

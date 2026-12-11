@@ -1112,6 +1112,14 @@ web_may_run :: proc(type: string, who: Command_Who) -> bool {
 
 fail :: proc(msg: string) -> Result {return {error = msg}}
 
+// The authority matrix (authority_matrix_test.odin) sets authority_probing: run_command answers
+// AUTHORITY_PROBED once its gate lets a command through, and runs nothing after it. Test builds
+// only: a release build holding the name fails scripts/check-release-build.sh (a DECKHAND_ name).
+when TEST_HOOKS {
+	authority_probing: bool
+	AUTHORITY_PROBED :: "DECKHAND_AUTHORITY_PROBE"
+}
+
 // Run after every command by the unit tests (panes_test.odin sets it: every session's panes stay
 // whole); nil in the app.
 after_command_check: proc(cmd: Command)
@@ -1131,10 +1139,14 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	outer_consumed := confirmation_consumed // a command run inside another's: its own
 	confirmation_consumed = 0
 	defer confirmation_consumed = outer_consumed
-	if why := job_caller_refusal(caller, cmd); why != "" {
-		r = fail(why) // a job run's connection: not for jobs, nor after its run (jobs_control.odin)
-	} else if !caller_may(caller, cmd) {
-		r = fail("not allowed for this caller")
+	// the gate: a job run's connection, not for jobs nor after its run (jobs_control.odin); then who may
+	why := job_caller_refusal(caller, cmd)
+	if why == "" && !caller_may(caller, cmd) do why = "not allowed for this caller"
+	when TEST_HOOKS {
+		if authority_probing && why == "" do return {ok = true, data = AUTHORITY_PROBED}
+	}
+	if why != "" {
+		r = fail(why)
 	} else if mr, routed := machine_route(cmd, caller, request_id); routed {
 		r = mr // another machine's session, tab or project: run there, or refused (machine_route.odin)
 	} else {

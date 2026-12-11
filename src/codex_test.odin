@@ -275,8 +275,6 @@ codex_full_access_default :: proc(t: ^testing.T) {
 		testing.expect(t, core.run_command(core.Set_Claude_Default_Flags{skip_permissions = true, harness = .Codex, confirm = p.token}, CX_UI).ok)
 	}
 	testing.expect(t, state.settings.codex_full_access && !state.settings.claude_skip_permissions, "Codex's, not Claude's")
-	// never from an agent (User_Here)
-	testing.expect(t, !core.run_command(core.Set_Claude_Default_Flags{skip_permissions = false, harness = .Codex}, CX_CONTROL).ok)
 	dir := cx_dir("full")
 	pid := core.run_command(core.Add_Project{cwd = dir}, CX_UI).created_id
 	argv_of :: proc(t: ^testing.T, pid: u64, args: []string, caller: core.Caller) -> string {

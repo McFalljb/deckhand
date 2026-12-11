@@ -108,16 +108,14 @@ window_link_delta_before_reply :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(wl_frames), 0)
 }
 
-// The window's commands run as ui: a user-only one works through the link, and the same
-// command from a control token does not.
+// The window's commands run as ui: a user-only one works through the link (a control token's is
+// refused: tests/authority/matrix.golden, set_confirm_policy).
 @(test)
 window_link_runs_as_ui :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	wl_begin()
 	defer wl_end_test()
 	cmd := Set_Confirm_Policy{caller = .Script, class = .Delete, mode = .Auto}
-	r := run_command(cmd, {kind = .Control})
-	testing.expect(t, !r.ok, "a control caller may not")
 	wl_send(window_msg_command(cmd, "u", now = true))
 	last := wl_frames[len(wl_frames) - 1]
 	testing.expect_value(t, json_path(last, "result.ok"), "true")

@@ -143,8 +143,6 @@ agents_md_propose_refuses_non_local_callers :: proc(t: ^testing.T) {
 		{kind = .UI, web = true},
 	}
 	for c in denied_callers {
-		r := run_command(cmd, c)
-		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "caller %v must be refused agents_md_propose, got %v", c, r)
 		rd, _ := agents_md_propose_apply(cmd, c)
 		testing.expectf(t, !rd.ok, "direct agents_md_propose_apply must refuse caller %v", c)
 	}

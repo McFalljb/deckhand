@@ -313,7 +313,6 @@ wt_files_set_root :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.run_command(core.Files_Set_Root{path = other}, {kind = .Script}).error, "not a checkout of the project's repository")
 	testing.expect_value(t, core.run_command(core.Files_Set_Root{path = fmt.tprintf("%s/d", f.merged)}, {kind = .Script}).error, "not a checkout of the project's repository")
 	testing.expect_value(t, core.run_command(core.Files_Set_Root{base = f.dirty, path = f.merged}, {kind = .Script}).error, "base must be a project or session folder")
-	testing.expect(t, !core.run_command(core.Files_Set_Root{path = f.merged}, {kind = .Panel, tab_id = 1}).ok, "not for a pi tab")
 	// back to the project's own folder
 	testing.expect(t, core.run_command(core.Files_Set_Root{path = ""}, {kind = .Script}).ok)
 	testing.expect_value(t, core.files_root(), f.main)
@@ -372,11 +371,7 @@ wt_cleanup_refusals_and_confirmation :: proc(t: ^testing.T) {
 	defer wt_teardown(f)
 	if !ok do return
 	wt_scan_now(f.main)
-	// never for scripts, agents or pi tabs
-	for c in ([]core.Caller{{kind = .Script}, {kind = .Control}, {kind = .Panel, tab_id = state.open_sessions[0].tabs[0].id}}) {
-		r := core.run_command(core.Worktree_Cleanup{path = f.merged}, c)
-		testing.expectf(t, !r.ok && r.confirm_token == "" && !r.pending, "%v refused: %s", c.kind, r.error)
-	}
+	// never for scripts, agents or pi tabs (tests/authority/matrix.golden)
 	testing.expect(t, os.is_dir(f.merged), "still there")
 	err :: proc(path: string) -> string {e, _, _ := cleanup(path); return e}
 	testing.expect_value(t, err(f.main), "the main checkout is never removed")

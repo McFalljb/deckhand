@@ -158,9 +158,6 @@ claude_wait_idle_ends_and_refusals :: proc(t: ^testing.T) {
 	// not a Claude tab
 	pitab := core.find_session(sess).tabs[0].id
 	testing.expect_value(t, core.run_command(core.Claude_Wait_Idle{tab_id = pitab}, W_CONTROL, 205).error, "no such Claude tab")
-	// tab callers (pi tabs' bridges, Claude tabs' CLI) may not: Atlas, scripts and the user may
-	testing.expect_value(t, core.run_command(core.Claude_Wait_Idle{tab_id = id}, core.Caller{kind = .Panel, tab_id = pitab}, 206).error, "not allowed for this caller")
-	testing.expect_value(t, core.run_command(core.Claude_Wait_Idle{tab_id = id}, core.Caller{kind = .Panel, tab_id = id, claude = true}, 207).error, "not allowed for this caller")
 	// a caller bound to that tab never waits on itself
 	testing.expect_value(t, core.run_command(core.Claude_Wait_Idle{tab_id = id}, core.Caller{kind = .Control, tab_id = id}, 208).error, "a caller cannot act on its own tab")
 	testing.expect_value(t, core.claude_wait_count(), 0)

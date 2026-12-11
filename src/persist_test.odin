@@ -523,11 +523,6 @@ keep_sessions_setting :: proc(t: ^testing.T) {
 	core.persist_init(tmp_dir("ks"))
 	testing.expect(t, core.keep_sessions_default(), "on by default")
 	testing.expect(t, !strings.contains(core.workspace_json(), `"keep_sessions"`), "not chosen: not saved")
-	for k in ([]core.Caller_Kind{.Control, .Script, .Panel, .App}) {
-		r := core.run_command(core.Set_Keep_Sessions{on = true}, {kind = k, tab_id = 1})
-		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%v: %s", k, r.error)
-	}
-	testing.expect(t, !core.run_command(core.Set_Keep_Sessions{on = true}, {kind = .Panel, tab_id = 1, claude = true}).ok, "a Claude tab")
 	testing.expect(t, !state.settings.keep_sessions)
 	testing.expect(t, core.run_command(core.Set_Keep_Sessions{on = true}, {kind = .UI}).ok)
 	text := strings.clone(core.workspace_json(), context.temp_allocator)

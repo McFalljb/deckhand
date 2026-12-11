@@ -173,8 +173,6 @@ chats_settings :: proc(t: ^testing.T) {
 	sb_session(store_dir(home, old), old, "old-1", "older chat", 1, time.Hour)
 	core.rescan_now()
 	ui := core.Caller{kind = .UI}
-	// agents cannot change them
-	testing.expect_value(t, core.run_command(core.Set_Folder{kind = .Chats, path = "/tmp"}, {kind = .Script}).error, "not allowed for this caller")
 	// a chat's pi is full pi (what it may do: the chats folder's AGENTS.md)
 	args := fake_pi("ro")
 	r := core.run_command(core.New_Chat{project_id = core.chats_project().id}, ui)
@@ -269,10 +267,6 @@ pin_sort_filter_hide :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok && strings.has_suffix(sb_clip, "_c-2.jsonl"), sb_clip)
 	r = core.run_command(core.Reveal_Path{project_id = pb.id})
 	testing.expect(t, r.ok && sb_revealed == b, sb_revealed)
-	// a Finder window: the user and control (the Home agent) only, not scripts
-	testing.expect(t, core.caller_may({kind = .UI}, core.Reveal_Path{}) && core.caller_may({kind = .Control}, core.Reveal_Path{}), "user and control may reveal")
-	testing.expect(t, !core.caller_may({kind = .Script}, core.Reveal_Path{}), "a script may not reveal")
-	testing.expect(t, !core.caller_may({kind = .Panel, tab_id = 1}, core.Reveal_Path{}), "a pi tab may not reveal")
 	// a session filter text and a quick filter are not saved; the rest is
 	core.run_command(core.Set_Filter{text = "zzz", running = true})
 	core.run_command(core.Set_Sidebar_Folded{section = .Chats, folded = true})

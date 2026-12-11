@@ -112,8 +112,6 @@ editor_open_dedupe_and_refusals :: proc(t: ^testing.T) {
 	rb := core.run_command(core.Open_File{path = bin}, {kind = .Script})
 	testing.expect(t, rb.ok)
 	testing.expect_value(t, core.json_path(rb.data, "refused"), "Binary file: not shown")
-	// a panel caller (a pi tab) may not open files
-	testing.expect(t, !core.run_command(core.Open_File{path = p}, {kind = .Panel, tab_id = core.cur().tabs[0].id}).ok)
 }
 
 @(test)

@@ -542,7 +542,8 @@ agent_guide_install :: proc() {
 // --model when the setting is set and this is a new session or the setting
 // changed since the last start, and --append-system-prompt with the user's
 // APPEND_SYSTEM.md (if any), its prompt file and the guide's path (a line of
-// text). new_session: no session file yet.
+// text). new_session: no session file yet. Not the desk skill: start_pi adds it through the folder
+// its -e paths use.
 agent_extra_args :: proc(new_session: bool) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
 	if m := state.settings.agent_model; m != "" && (new_session || m != state.home_model) do append(&out, "--model", m)
@@ -554,8 +555,7 @@ agent_extra_args :: proc(new_session: bool) -> []string {
 		// where the user guide is (the starter tells Atlas to read it)
 		if g := agent_guide_path(); path_kind(g) == .File do append(&out, "--append-system-prompt", fmt.tprintf("Deckhand user guide: %s", g))
 	}
-	append(&out, ..pi_integration_atlas_args()) // the desk skill (pi_integration.odin)
-	return out[:]
+	return out[:] // + the desk skill, which start_pi adds (pi_integration_atlas_args_for)
 }
 
 // Atlas's environment for the pi integration: its bridge token (DECKHAND_SOCKET,

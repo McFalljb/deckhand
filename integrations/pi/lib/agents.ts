@@ -5,8 +5,8 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { redact } from "./guardrails.ts";
+import { integrationDir } from "./integration-dir.ts";
 import { deskSocket } from "./protocol.ts";
 
 export const RUNTIME_AGENT_REGISTER_EVENT = "pi-subagents:runtime-agent-register:v1";
@@ -55,7 +55,6 @@ const ATLAS_SKILL = "deckhand-desk";
 const PI_KIT_OVERLAP_SKILLS = new Set(["delegate", "adversarial-review", "worktree-discipline"]);
 const PI_KIT_OVERLAP_PROMPTS = new Set(["delegate.md", "review.md"]);
 
-const AGENT_DEFAULTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "agent-defaults");
 const YAML_EMPTY_FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/;
 const YAML_FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n(?![ \t]*\r?\n)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const YAML_KEY_LINE_RE = /^[A-Za-z_][A-Za-z0-9_-]*[ \t]*:/m;
@@ -298,7 +297,7 @@ export function isValidAgentSlug(slug: string): boolean {
 export function defaultAgentBody(role: DeckhandAgentRole): string {
 	const cached = defaultBodyCache[role];
 	if (cached !== undefined) return cached;
-	const filePath = path.join(AGENT_DEFAULTS_DIR, `${role}.md`);
+	const filePath = path.join(integrationDir(), "lib", "agent-defaults", `${role}.md`); // through core/current (integration-dir.ts)
 	const text = readFileSync(filePath, "utf8").replace(/\r\n/g, "\n").trim();
 	if (!text) throw new Error(`Bundled default agent body is empty: ${filePath}`);
 	defaultBodyCache[role] = text;

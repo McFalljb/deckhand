@@ -33,8 +33,11 @@ const slots = () => globalThis as Record<symbol, string | undefined>;
 // runner, and taking it out here would undo that on every load.
 // Every other process the parent or the runner starts inherits it too, but only a real child
 // (lib/subagent-child.ts) reads it.
+// DECKHAND_PI_DIR: the folder Deckhand passed the integration's -e paths in
+// (<data>/core/current/…, lib/integration-dir.ts), so a subagent child hands its own children
+// the same folder.
 // Never includes tokens or socket paths.
-const INHERITABLE_DECKHAND_ENV = new Set(["DECKHAND_WORKER_BRIEF_FILE"]);
+const INHERITABLE_DECKHAND_ENV = new Set(["DECKHAND_WORKER_BRIEF_FILE", "DECKHAND_PI_DIR"]);
 
 export function adoptEnv(): void {
 	const g = slots();

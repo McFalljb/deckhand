@@ -186,9 +186,37 @@ holder_install_core_app :: proc(t: ^testing.T) {
 	if other_bin == "" do return
 	_, ok4, why4 := holder_install(other_bin, data)
 	testing.expectf(t, !ok4, "another identifier: refused (%s)", why4)
-	// only the good install is left: no temp dirs
+	// only the good install is left: no temp dirs (and the installs' lock file, core_install_lock)
 	entries, _ := os.read_all_directory_by_path(fmt.tprintf("%s/core", data), context.temp_allocator)
-	testing.expectf(t, len(entries) == 1, "left in core/: %d entries", len(entries))
+	n := 0
+	for e in entries do if e.name != CORE_INSTALL_LOCK do n += 1
+	testing.expectf(t, n == 1, "left in core/: %d entries", n)
+}
+
+// Installing a Core.app makes it current and removes nothing: what the running core's tabs use is
+// known to the core only, which collects once it has adopted them (core_collect_after_adopt).
+@(test)
+core_install_app_collects_nothing :: proc(t: ^testing.T) {
+	d := lt_dir("nocollect")
+	defer os.remove_all(d)
+	src := fmt.tprintf("%s/src", d)
+	bin := lt_core_app(t, src, HOLDER_ID)
+	if bin == "" do return
+	app := fmt.tprintf("%s/%s", src, CORE_APP)
+	if !lt_cc(t, "int main(void) { return 0; }\n", fmt.tprintf("%s/Contents/MacOS/%s", app, CORE_SERVE_BIN), "") do return
+	os.remove(fmt.tprintf("%s/Contents/MacOS/%s.c", app, CORE_SERVE_BIN))
+	o, st := run_group({"/usr/bin/codesign", "-f", "-s", "-", app}, 30 * time.Second, merge_stderr = true)
+	if !testing.expectf(t, st == .Ok, "codesign %s: %s", app, o) do return
+	data := fmt.tprintf("%s/data", d)
+	vdir := core_versions_dir(data)
+	old := fmt.tprintf("%s/0.0.1-eeeeeeeeeeee", vdir) // no process, no tab, not current: unused
+	testing.expect_value(t, os.make_directory_all(old), nil)
+	serve, ok, why := core_install_app(app, data)
+	if !testing.expectf(t, ok, "install: %s", why) do return
+	defer delete(serve)
+	testing.expect(t, os.is_dir(old), "the install removed an old version")
+	key := core_key(app)
+	testing.expect(t, key != "" && core_link_read(vdir, CORE_CURRENT) == key, "made current")
 }
 
 // The direct spawn: `bin hold --run --data`, in a session of its own, stdin /dev/null, output to

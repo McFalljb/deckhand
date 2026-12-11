@@ -251,10 +251,20 @@ key backspace
 type 08:15
 eventually
 assert_drawn Next run:
-clickid jsfield 4
+# the steps: a new job's one Prompt (jsfield 17: step 1's text)
+clickid jsfield 17
 type Check the build.
 key enter
 type Report failures only.
+# + Script goes after it and takes the keyboard; Up makes it step 1 (it runs first)
+clickid jsstep_add 0
+type echo build-ok
+clickid jsstep_up 1
+eventually
+assert_drawn 1. Script
+assert_drawn 2. Prompt
+assert_drawn It can say {script_output}: the path of the script's output
+shot jobs/sheet-steps-dark
 clickid jspreview 0
 eventually
 assert_drawn schedule: "15 8 * * *"
@@ -278,13 +288,15 @@ assert_file $notesdir/jobs/zz-sheet-job.md schedule: "15 8 * * *"
 assert_file $notesdir/jobs/zz-sheet-job.md Check the build.
 assert_file $notesdir/jobs/zz-sheet-job.md Report failures only.
 assert_file $notesdir/jobs/zz-sheet-job.md enabled: true
+assert_file $notesdir/jobs/zz-sheet-job.md ## Script
+assert_file $notesdir/jobs/zz-sheet-job.md echo build-ok
 # Edit (its menu): the same sheet, filled from the note; Save rewrites it
 rclickid jobrow 2
 clickid menurow 4
 eventually
 assert_state focus.id job_sheet
 assert_drawn Edit job
-clickid jsfield 4
+clickid jsfield 18
 type  Now.
 clickid jsbtn 6
 eventually
@@ -314,7 +326,7 @@ eventually
 assert_drawn schedule: "45 9 * * *"
 assert_not_drawn Report failures only. Now.
 assert_not_drawn This job's note changed on disk
-clickid jsfield 4
+clickid jsfield 18
 type  Now.
 clickid jsbtn 9
 eventually

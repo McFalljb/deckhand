@@ -3,14 +3,24 @@ package core
 // The job sheet's form (ui_job_sheet.odin) and the note it writes. The note
 // stays the source of truth: the form is read from a note and written into
 // one, changing only the frontmatter keys it shows (script_timeout, script_env, max_sessions and
-// handoff_model too), the `# Title` line and the `## Prompt`, `## Script` and `## Handoff`
-// sections. Every other line (unknown keys, comments, `id`, run_agent, `## Recent runs`) stays as
-// it is, and so does a key or section whose value did not change; an empty `## Prompt` or
-// `## Handoff` the form leaves empty goes. A note's `## Check` (the old name of `## Script`) is the
-// form's script too, and keeps its heading. Only a note of at most one Script, Prompt and Handoff,
-// none of them named, reads as a form (job_form_from_note says why not): a job of more steps (a
-// second Prompt or Script, a Follow-up: docs/ATLAS.md §3.9) stays a note, as does one with two
-// Handoffs or both a Script and a Check.
+// handoff_model too), the `# Title` line and the steps (`## Script`, `## Prompt`, `## Follow-up`,
+// `## Handoff`, each optionally named: docs/ATLAS.md §3.9). Every other line (unknown keys,
+// comments, `id`, run_agent, `## Recent runs`, the text before the first step) stays as it is, and
+// so does a key or a step whose value did not change; an empty `## Prompt` or `## Handoff` the
+// form leaves empty goes. A note's `## Check` (the old name of `## Script`) is a Script, and keeps
+// its heading.
+//
+// The steps are a list (Job_Form.steps; the sheets add, remove, move and name them). Each step
+// read from the note remembers which one it was (`from`), so Save edits a changed step in place
+// and adds a new one next to the step above it in the list; only a list in another order than the
+// note's rewrites the steps, together, where the first one was. A note as notes were before steps
+// (at most one Script, Prompt and Handoff, no names: `legacy`) reads as the fields prompt, check and
+// handoff (job_form_steps makes them a list, in the order they run: Script, Prompt, Handoff), and
+// keeps its layout unless the list grows or a step is named (then it runs in the order written:
+// the list's). Unnamed, its order may not change: it runs Script, Prompt, Handoff wherever
+// written, so form_steps_check refuses another. A note with two Handoffs, both a Script
+// and a Check, a ## Recent runs between its steps or more than JOB_STEPS_MAX steps does not read
+// as a form (job_form_from_note says why): it stays a note.
 //
 // Schedule presets → schedule strings (schedule_parse reads them):
 //   manual → "manual"; hourly → "0 * * * *"; every N hours → "every Nh";
@@ -43,6 +53,20 @@ Job_Form :: struct {
 	handoff:     string, // the ## Handoff section's prompt ("" = none)
 	max_sessions: string, // "" = not set (5)
 	handoff_model: string, // "" = pi's default
+	// the steps as a list (stepped), in the order they run; not stepped: prompt, check and handoff
+	// are its steps, as before steps (job_form_steps)
+	stepped:     bool,
+	n_steps:     int,
+	steps:       [JOB_STEPS_MAX]Job_Form_Step,
+}
+
+// A step of the form's list: its kind, name and text, and the step of the note it was read from
+// (`from`: note_step_spans' index + 1; 0 = a new one), so Save rewrites only what changed.
+Job_Form_Step :: struct {
+	kind: Job_Step_Kind,
+	name: string, // "" = none
+	text: string, // a Script's command (no ``` lines); else its text
+	from: int,
 }
 
 // The frontmatter keys the form writes, in the order new ones are added.
@@ -174,22 +198,19 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	if !ok do return f, ferr
 	_, body, _, _ := note_split(text)
 	// two of a section the form edits: which one it would write is a guess (a ## Check is a
-	// Script); steps in order (or named ones) the form has no fields for yet
+	// Script); lines between steps that are no step's, and more steps than the list holds
 	shape := note_steps_shape(body)
+	spans, between := note_step_spans(strings.split_lines(body, context.temp_allocator))
 	switch {
 	case shape.counts[.Handoff] > 1: return f, "it has two ## Handoff sections"
 	case shape.script_and_check:     return f, "it has two ## Script sections"
-	case shape.named && shape.n == 1: return f, "this job names its step: edit it in the note"
-	case shape.named:                return f, "this job names its steps: edit it in the note"
-	case !shape.legacy && shape.n != 1: return f, fmt.tprintf("this job has %d steps: edit it in the note", shape.n)
-	case !shape.legacy:              return f, "this job's one step is a ## Follow-up: edit it in the note"
+	case len(spans) > JOB_STEPS_MAX: return f, fmt.tprintf("it has %d steps, more than %d: edit it in the note", len(spans), JOB_STEPS_MAX)
+	case between && !shape.legacy:   return f, "it has a ## Recent runs section between its steps: edit it in the note"
 	}
 	f.name = note_title(body, vals["summary"])
 	f.for_project = vals["for_project"]
 	f.folder = vals["folder"]
 	f.schedule = vals["schedule"]
-	prompt, _ := note_section(body, "prompt")
-	f.prompt = strings.trim_space(prompt)
 	f.access = vals["access"] != "" ? vals["access"] : "read"
 	f.notify = vals["notify"] != "" ? vals["notify"] : "always"
 	f.model, f.hours, f.max_cost, f.timeout, f.max_turns = vals["model"], vals["hours"], vals["max_cost"], vals["timeout"], vals["max_turns"]
@@ -198,29 +219,208 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 		f.touches = touches_join(list)
 	}
 	f.worktree = vals["worktree"]
-	chk_sec, has_chk := note_section(body, "script")
-	if !has_chk do chk_sec, has_chk = note_section(body, "check")
-	if has_chk do f.check = note_fenced(chk_sec)
 	f.script_timeout, f.max_sessions, f.handoff_model = vals["script_timeout"], vals["max_sessions"], vals["handoff_model"]
 	if list, has_e := note_front_list_values(text, "script_env"); has_e && len(list) > 0 do f.script_env = touches_join(list)
-	if ho, has_ho := note_section(body, "handoff"); has_ho do f.handoff = strings.trim_space(ho)
+	if shape.legacy {
+		// as before steps (no step named): the fields
+		prompt, _ := note_section(body, "prompt")
+		f.prompt = strings.trim_space(prompt)
+		chk_sec, has_chk := note_section(body, "script")
+		if !has_chk do chk_sec, has_chk = note_section(body, "check")
+		if has_chk do f.check = note_fenced(chk_sec)
+		if ho, has_ho := note_section(body, "handoff"); has_ho do f.handoff = strings.trim_space(ho)
+		return f, ""
+	}
+	// the steps, in the order they run: as written (a step named, or more than the legacy shape)
+	f.stepped = true
+	for s, i in spans {
+		f.steps[f.n_steps] = {kind = s.kind, name = s.name, text = s.text, from = i + 1}
+		f.n_steps += 1
+	}
 	return f, ""
 }
+
+// f with its steps as a list (temp): a form of the fields (as before steps) gets its Script, Prompt
+// and Handoff, in the order they run, each the base note's step of its kind if it has one (an empty
+// Prompt or Handoff is none: it goes). The sheets edit this list; job_note_apply_form writes it.
+job_form_steps :: proc(f: Job_Form, base: string) -> Job_Form {
+	if f.stepped do return f
+	g := f
+	g.stepped = true
+	_, body, _, _ := note_split(base)
+	spans, _ := note_step_spans(strings.split_lines(body, context.temp_allocator))
+	for kind in ([]Job_Step_Kind{.Script, .Prompt, .Handoff}) {
+		want := strings.trim_space(kind == .Script ? f.check : kind == .Prompt ? f.prompt : f.handoff)
+		from := 0
+		for s, i in spans do if s.kind == kind && from == 0 do from = i + 1
+		if want == "" && (from == 0 || kind != .Script) do continue
+		g.steps[g.n_steps] = {kind = kind, name = from > 0 ? spans[from - 1].name : "", text = want, from = from}
+		g.n_steps += 1
+	}
+	return g
+}
+
+// Adds an empty step of kind to the list (after the others; before a Handoff that ends it, unless
+// it is one): its index, or why not (-1).
+job_form_step_add :: proc(f: ^Job_Form, kind: Job_Step_Kind) -> (int, string) {
+	if f.n_steps >= JOB_STEPS_MAX do return -1, fmt.tprintf("at most %d steps", JOB_STEPS_MAX)
+	at := f.n_steps
+	if kind != .Handoff && at > 0 && f.steps[at - 1].kind == .Handoff do at -= 1
+	for i := f.n_steps; i > at; i -= 1 do f.steps[i] = f.steps[i - 1]
+	f.steps[at] = {kind = kind}
+	f.n_steps += 1
+	f.stepped = true
+	return at, ""
+}
+
+job_form_step_remove :: proc(f: ^Job_Form, i: int) {
+	if i < 0 || i >= f.n_steps do return
+	for k in i ..< f.n_steps - 1 do f.steps[k] = f.steps[k + 1]
+	f.n_steps -= 1
+	f.steps[f.n_steps] = {}
+}
+
+// Moves step i up (-1) or down (1); false: it is first or last already.
+job_form_step_move :: proc(f: ^Job_Form, i, by: int) -> bool {
+	to := i + by
+	if i < 0 || i >= f.n_steps || to < 0 || to >= f.n_steps do return false
+	f.steps[i], f.steps[to] = f.steps[to], f.steps[i]
+	return true
+}
+
+// What step i of the list can say, as its hint under it (temp; "" = nothing: a Script, whose
+// text is shell). A list of the legacy shape with no names fills only {script_output} in a
+// prompt and the item's own in the Handoff, as notes did before steps (a legacy run).
+job_form_step_hint :: proc(f: Job_Form, i: int) -> string {
+	f := f // (its list sliced)
+	if i < 0 || i >= f.n_steps do return ""
+	st := f.steps[i]
+	counts: [Job_Step_Kind]int
+	named, script_above, script := false, false, false
+	for s, k in f.steps[:f.n_steps] {
+		counts[s.kind] += 1
+		if s.name != "" do named = true
+		if s.kind == .Script {
+			script = true
+			if k < i do script_above = true
+		}
+	}
+	plain := job_steps_legacy(counts, named)
+	b := strings.builder_make(context.temp_allocator)
+	switch st.kind {
+	case .Script: return ""
+	case .Prompt, .Follow_Up:
+		if plain {
+			if !script do return ""
+			return "It can say {script_output}: the path of the script's output"
+		}
+		strings.write_string(&b, "It can say {out} (where its output goes)")
+		if i > 0 do strings.write_string(&b, ", {prev} (the step above's output)")
+	case .Handoff:
+		strings.write_string(&b, "One pi session per item, each with this prompt. It can say {key} {folder} {title} {item_file}")
+		if plain do return strings.to_string(b)
+		if i > 0 do strings.write_string(&b, ", {prev} (the step above's output)")
+	}
+	for s in f.steps[:i] do if s.name != "" do fmt.sbprintf(&b, ", {{%s}}", s.name)
+	if st.kind != .Handoff && script_above do strings.write_string(&b, ", {script_output} (the first script's output)")
+	return strings.to_string(b)
+}
+
+// The steps' list check (job_form_check): each step's name and text, then their order, as
+// job_parse says it.
+@(private = "file")
+form_steps_check :: proc(f: Job_Form) -> string {
+	f := f // (its list sliced)
+	if f.n_steps == 0 do return "Steps: add one (a Prompt says what pi should do)"
+	steps := make([]Job_Step, f.n_steps, context.temp_allocator)
+	names := make(map[string]bool, context.temp_allocator)
+	for st, i in f.steps[:f.n_steps] {
+		label := fmt.tprintf("Step %d (%s)", i + 1, JOB_STEP_HEADINGS[st.kind])
+		if st.name != "" {
+			if !step_name_valid(st.name) do return fmt.tprintf("%s: a name is letters, digits, _ and - (not only digits), at most %d", label, JOB_STEP_NAME_MAX)
+			if job_step_name_taken(st.name) do return fmt.tprintf(JOB_STEP_ERR_PLACEHOLDER, st.name)
+			low := strings.to_lower(st.name, context.temp_allocator)
+			if names[low] do return fmt.tprintf(JOB_STEP_ERR_TWO_NAMES, st.name)
+			names[low] = true
+		}
+		text := strings.trim_space(st.text)
+		// (a Script the note has with no command stays as it is, job_parse warns; one whose command
+		// was cleared: job_note_apply_form)
+		if text == "" && st.kind == .Script && st.from == 0 do return fmt.tprintf(JOB_FORM_ERR_SCRIPT_EMPTY, i + 1)
+		if text == "" && st.kind != .Script do return fmt.tprintf("%s: empty: write it, or remove the step", label)
+		for l in strings.split_lines(text, context.temp_allocator) {
+			if note_known_heading(l) do return fmt.tprintf("%s: it cannot hold a %s", label, NOTE_HEADINGS)
+			if st.kind == .Script && strings.has_prefix(strings.trim_space(l), "```") do return fmt.tprintf("%s: do not include ``` fence lines", label)
+		}
+		steps[i] = {st.kind, st.name, text}
+	}
+	prompt_seen, handoffs := false, 0
+	for st in steps do if st.kind == .Handoff do handoffs += 1
+	for st, i in steps {
+		#partial switch st.kind {
+		case .Prompt:    prompt_seen = true
+		case .Follow_Up: if !prompt_seen do return fmt.tprintf(JOB_STEP_ERR_FOLLOW_UP, i + 1)
+		case .Handoff:
+			if handoffs > 1 do return JOB_STEP_ERR_TWO_HANDOFFS
+			if i != len(steps) - 1 do return JOB_STEP_ERR_HANDOFF_LAST
+		}
+	}
+	// at most one Script, Prompt and Handoff, none named: job_parse runs them Script, Prompt,
+	// Handoff wherever written (a note as notes were before steps), so the list must show that
+	// order (a name runs them in the order written)
+	counts: [Job_Step_Kind]int
+	named := false
+	for st in steps {
+		counts[st.kind] += 1
+		if st.name != "" do named = true
+	}
+	if job_steps_legacy(counts, named) do for k in 1 ..< len(steps) do if steps[k].kind < steps[k - 1].kind do return JOB_FORM_ERR_LEGACY_ORDER
+	for _, i in steps do if e := job_step_forward_ref(steps, i); e != "" do return e
+	return ""
+}
+
+// The notice a sheet shows under the steps when saving changes how a job runs ("" = none): base
+// (the note edited; "" = a new one) is legacy (Script, Prompt, Handoff wherever written; only
+// {script_output} filled) and f's list would not be (a step named, or past that shape): its steps
+// then run in the order shown, and its prompts' placeholders are filled.
+job_form_steps_notice :: proc(base: string, f: Job_Form) -> string {
+	if base == "" do return ""
+	_, body, _, _ := note_split(base)
+	if !note_steps_shape(body).legacy do return ""
+	g := job_form_steps(f, base)
+	counts: [Job_Step_Kind]int
+	named := false
+	for st in g.steps[:g.n_steps] {
+		counts[st.kind] += 1
+		if strings.trim_space(st.name) != "" do named = true
+	}
+	return job_steps_legacy(counts, named) ? "" : JOB_FORM_NOTICE_STEPS
+}
+JOB_FORM_NOTICE_STEPS :: "Saving runs this job as steps, in the order shown: {out}, {prev} and step names in prompts become paths"
+
+// A Script step of the list with no command (form_steps_check; job_note_apply_form: one cleared).
+JOB_FORM_ERR_SCRIPT_EMPTY :: "Step %d (Script): a Script step needs a command: write one, or remove the step"
+
+// A list of the legacy shape in another order than it runs in (form_steps_check).
+JOB_FORM_ERR_LEGACY_ORDER :: "a job with one Script and one Prompt runs the Script first: keep the Script above the Prompt, or add or name a step to run them in the order shown"
 
 // What is wrong with the form before it becomes a note ("" = nothing).
 job_form_check :: proc(f: Job_Form) -> string {
 	if strings.trim_space(f.name) == "" do return "Name: give the job a name"
 	if strings.contains_any(f.name, "\r\n") do return "Name: one line"
+	if f.stepped {
+		if e := form_steps_check(f); e != "" do return e
+	}
 	// no prompt: the script's changes are the report (docs/ATLAS.md §3.3)
-	if strings.trim_space(f.prompt) == "" && strings.trim_space(f.check) == "" do return "Prompt: say what the job should do"
-	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a " + NOTE_HEADINGS
-	if chk := strings.trim_space(f.check); chk != "" {
+	if !f.stepped && strings.trim_space(f.prompt) == "" && strings.trim_space(f.check) == "" do return "Prompt: say what the job should do"
+	if !f.stepped do for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a " + NOTE_HEADINGS
+	if chk := strings.trim_space(f.check); !f.stepped && chk != "" {
 		for l in strings.split_lines(chk, context.temp_allocator) {
 			if note_known_heading(l) do return "Script: it cannot hold a " + NOTE_HEADINGS
 			if strings.has_prefix(strings.trim_space(l), "```") do return "Script: do not include ``` fence lines"
 		}
 	}
-	for l in strings.split_lines(f.handoff, context.temp_allocator) do if note_known_heading(l) do return "Handoff: it cannot hold a " + NOTE_HEADINGS
+	if !f.stepped do for l in strings.split_lines(f.handoff, context.temp_allocator) do if note_known_heading(l) do return "Handoff: it cannot hold a " + NOTE_HEADINGS
 	// names only (the parser says which one is not a name; a ] or a quote would break the list)
 	for n in touches_split(f.script_env) do if strings.contains_any(n, "[]\"'\r\n") do return fmt.tprintf("Script env: %q is not an environment variable name", n)
 	for k in JOB_FORM_KEYS do if strings.contains_any(form_value(f, k), "\r\n") do return fmt.tprintf("%s: one line", k)
@@ -238,6 +438,14 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	eol := note_eol(base)
 	_, body, front_end, _ := note_split(base)
 	head := base[:front_end]
+	// a Script of the note whose command the list cleared: never dropped silently
+	if check && f.stepped {
+		ff := f
+		spans, _ := note_step_spans(strings.split_lines(body, context.temp_allocator))
+		for st, i in ff.steps[:ff.n_steps] do if st.kind == .Script && st.from > 0 && st.from <= len(spans) && spans[st.from - 1].kind == .Script && spans[st.from - 1].text != "" && strings.trim_space(st.text) == "" {
+			return "", fmt.tprintf(JOB_FORM_ERR_SCRIPT_EMPTY, i + 1)
+		}
+	}
 	// summary: a summary of its own stays; one that was the title follows the name
 	summary := ""
 	if old, has := vals["summary"]; has && old != note_title(body, old) do summary = old
@@ -296,9 +504,8 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		}
 		fmt.sbprintf(&b, "%s: %s%s", key, yaml_quote(v), eol)
 	}
-	// the body: the title, then the Prompt section, then optional Check section
+	// the body: the title, then the steps
 	name := strings.trim_space(one_line(f.name, context.temp_allocator))
-	prompt := strings.trim_space(f.prompt)
 	blines := strings.split_lines(body, context.temp_allocator)
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, ..blines)
@@ -309,110 +516,7 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 		for at < len(out) && strings.trim_space(out[at]) == "" do at += 1
 		inject_at(&out, at, fmt.tprintf("# %s", name), "")
 	}
-	start, end := -1, len(out)
-	for l, i in out {
-		n := strings.trim_right(l, "\r")
-		if start >= 0 && note_known_heading(n) {
-			end = i
-			break
-		}
-		if start < 0 && strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "prompt") do start = i
-	}
-	section := make([dynamic]string, context.temp_allocator)
-	for l in strings.split_lines(prompt, context.temp_allocator) do append(&section, strings.trim_right(l, "\r"))
-	final := make([dynamic]string, context.temp_allocator)
-	if start < 0 && prompt == "" {
-		// no Prompt section and none wanted (a script's job): none is added
-		append(&final, ..out[:])
-	} else if start < 0 {
-		// no Prompt section: after the title
-		at := title_index(out[:]) + 1
-		append(&final, ..out[:at])
-		append(&final, "", "## Prompt")
-		append(&final, ..section[:])
-		append(&final, "")
-		rest := out[at:]
-		for len(rest) > 0 && strings.trim_space(rest[0]) == "" do rest = rest[1:]
-		append(&final, ..rest)
-	} else if prompt == "" && strings.trim_space(strings.join(out[start + 1:end], "\n", context.temp_allocator)) == "" {
-		// an empty Prompt section, still empty (a script's job, a new one from the template): it goes
-		append(&final, ..out[:start])
-		if end >= len(out) do for len(final) > 0 && strings.trim_space(final[len(final) - 1]) == "" do pop(&final)
-		append(&final, ..out[end:])
-	} else {
-		append(&final, ..out[:start + 1])
-		append(&final, ..section[:])
-		if end < len(out) do append(&final, "")
-		append(&final, ..out[end:])
-	}
-
-	// Update or insert/remove the ## Script section (a ## Check one keeps its heading) when f.check is set or a fenced one was cleared.
-	chk_want := strings.trim_space(f.check)
-	c_start, c_end := -1, len(final)
-	c_head := "## Script"
-	for l, i in final {
-		n := strings.trim_right(l, "\r")
-		if c_start >= 0 && note_known_heading(n) {
-			c_end = i
-			break
-		}
-		if c_start < 0 && strings.has_prefix(n, "## ") && (strings.equal_fold(strings.trim_space(n[3:]), "script") || strings.equal_fold(strings.trim_space(n[3:]), "check")) {
-			c_start = i
-			c_head = n
-		}
-	}
-	existing_chk_fenced := ""
-	if c_start >= 0 {
-		existing_chk_fenced = note_fenced(strings.join(final[c_start + 1:c_end], "\n", context.temp_allocator))
-	}
-	if chk_want != existing_chk_fenced {
-		next_final := make([dynamic]string, context.temp_allocator)
-		if chk_want != "" {
-			chk_lines := make([dynamic]string, context.temp_allocator)
-			append(&chk_lines, c_head, "```sh")
-			for l in strings.split_lines(chk_want, context.temp_allocator) do append(&chk_lines, strings.trim_right(l, "\r"))
-			append(&chk_lines, "```")
-			if c_start >= 0 {
-				append(&next_final, ..final[:c_start])
-				append(&next_final, ..chk_lines[:])
-				if c_end < len(final) do append(&next_final, "")
-				append(&next_final, ..final[c_end:])
-			} else {
-				// Insert before ## Recent runs if present, else at end
-				rec_at := -1
-				for l, i in final {
-					n := strings.trim_right(l, "\r")
-					if strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "recent runs") {
-						rec_at = i
-						break
-					}
-				}
-				if rec_at >= 0 {
-					append(&next_final, ..final[:rec_at])
-					if len(next_final) > 0 && strings.trim_space(next_final[len(next_final) - 1]) != "" do append(&next_final, "")
-					append(&next_final, ..chk_lines[:])
-					append(&next_final, "")
-					append(&next_final, ..final[rec_at:])
-				} else {
-					append(&next_final, ..final[:])
-					if len(next_final) > 0 && strings.trim_space(next_final[len(next_final) - 1]) != "" do append(&next_final, "")
-					append(&next_final, ..chk_lines[:])
-				}
-			}
-		} else if c_start >= 0 && existing_chk_fenced != "" {
-			// User cleared a fenced ## Script section: drop it cleanly
-			append(&next_final, ..final[:c_start])
-			for len(next_final) > 0 && strings.trim_space(next_final[len(next_final) - 1]) == "" && c_end >= len(final) {
-				pop(&next_final)
-			}
-			append(&next_final, ..final[c_end:])
-		} else {
-			append(&next_final, ..final[:])
-		}
-		final = next_final
-	}
-
-	final = form_set_handoff(final, strings.trim_space(f.handoff))
+	final := form_write_steps(out, job_form_steps(f, base))
 
 	for l, i in final {
 		if i > 0 do strings.write_string(&b, eol)
@@ -423,54 +527,185 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	return text, ""
 }
 
-// lines with the ## Handoff section's text set to want (temp): an unchanged one stays as it was;
-// a new one goes before ## Recent runs (else at the end); "" drops the section (an empty one too).
+// lines (a note's body, its title set) with the form's steps written into them (temp). A step of
+// the note the list keeps stays as written (its heading too: ## Check, its case) unless its text
+// changed (its section is written again) or its name did (its heading is). A step the list does
+// not keep goes, with its section; an empty Prompt, Follow-up or Handoff is none. When the kept
+// steps are in the note's order (or, in a legacy note, in the order they run, nothing added) a
+// new step goes next to the one above it in the list (else before the one below it; else where
+// the note's first step was, before ## Recent runs, or at the end); otherwise every step is
+// written again, in the list's order, where the note's first step was.
 @(private = "file")
-form_set_handoff :: proc(lines: [dynamic]string, want: string) -> [dynamic]string {
-	start, end := -1, len(lines)
-	for l, i in lines {
-		n := strings.trim_right(l, "\r")
-		if start >= 0 && note_known_heading(n) {
-			end = i
+form_write_steps :: proc(lines: [dynamic]string, f: Job_Form) -> [dynamic]string {
+	f := f // (its list sliced)
+	spans, _ := note_step_spans(lines[:])
+	// the steps written, and each one's step of the note (-1 = new)
+	Wr :: struct {
+		st: Job_Form_Step,
+		k:  int,
+	}
+	ws := make([dynamic]Wr, context.temp_allocator)
+	kept := make([]int, len(spans), context.temp_allocator) // the note's step → its ws index (-1 = goes)
+	for &x in kept do x = -1
+	for st in f.steps[:f.n_steps] {
+		k := st.from - 1
+		if k < 0 || k >= len(spans) || spans[k].kind != st.kind || kept[k] >= 0 do k = -1
+		text := strings.trim_space(st.text)
+		// empty: none (a Script the note has with no command stays as it is; one cleared goes)
+		if text == "" && (k < 0 || st.kind != .Script || spans[k].text != "") do continue
+		if k >= 0 do kept[k] = len(ws)
+		append(&ws, Wr{Job_Form_Step{st.kind, strings.trim_space(st.name), text, st.from}, k})
+	}
+	// the note written runs as the legacy shape (no step named: Script, Prompt, Handoff wherever
+	// written), so its order need not change; else it runs as written, in the list's order
+	counts: [Job_Step_Kind]int
+	named := false
+	for w in ws {
+		counts[w.st.kind] += 1
+		if w.st.name != "" do named = true
+	}
+	in_order, by_kind, added := true, true, false
+	last_k, last_kind := -1, Job_Step_Kind(0)
+	for w in ws {
+		if w.k < 0 {
+			added = true
+			continue
+		}
+		if w.k < last_k do in_order = false
+		if w.st.kind < last_kind do by_kind = false
+		last_k, last_kind = w.k, w.st.kind
+	}
+	in_place := in_order || (by_kind && !added && job_steps_legacy(counts, named))
+	// a note that says ## Check (the old name of ## Script) for a script it keeps: its new or
+	// renamed scripts say it too (job_parse refuses both words in one note)
+	check_word := false
+	for w in ws do if w.k >= 0 && w.st.kind == .Script do check_word = check_word || span_says_check(lines[spans[w.k].head])
+
+	// a step's section (no blank lines after it)
+	section :: proc(w: Wr, spans: []Note_Step_Span, lines: []string, check_word: bool) -> []string {
+		out := make([dynamic]string, context.temp_allocator)
+		word := JOB_STEP_HEADINGS[w.st.kind]
+		if w.st.kind == .Script && (w.k >= 0 ? span_says_check(lines[spans[w.k].head]) : check_word) do word = "Check"
+		head := w.st.name != "" ? fmt.tprintf("## %s: %s", word, w.st.name) : fmt.tprintf("## %s", word)
+		if w.k >= 0 && spans[w.k].name == w.st.name do head = strings.trim_right(lines[spans[w.k].head], "\r")
+		append(&out, head)
+		if w.k >= 0 && spans[w.k].text == w.st.text {
+			sp := spans[w.k]
+			e := sp.end
+			for e > sp.head + 1 && strings.trim_space(lines[e - 1]) == "" do e -= 1
+			append(&out, ..lines[sp.head + 1:e])
+			return out[:]
+		}
+		// a kept Script's new command: only the lines between its fence lines (its prose, the
+		// fence's info string, another block and headings of its own stay)
+		if w.k >= 0 && w.st.kind == .Script {
+			sp := spans[w.k]
+			open, close := -1, -1
+			for l, i in lines[sp.head + 1:sp.end] do if strings.has_prefix(strings.trim_space(l), "```") {
+				if open < 0 do open = sp.head + 1 + i
+				else {
+					close = sp.head + 1 + i
+					break
+				}
+			}
+			if close > 0 {
+				e := sp.end
+				for e > close + 1 && strings.trim_space(lines[e - 1]) == "" do e -= 1
+				append(&out, ..lines[sp.head + 1:open + 1])
+				for l in strings.split_lines(w.st.text, context.temp_allocator) do append(&out, strings.trim_right(l, "\r"))
+				append(&out, ..lines[close:e])
+				return out[:]
+			}
+		}
+		if w.st.kind == .Script do append(&out, "```sh")
+		for l in strings.split_lines(w.st.text, context.temp_allocator) do append(&out, strings.trim_right(l, "\r"))
+		if w.st.kind == .Script do append(&out, "```")
+		return out[:]
+	}
+	// a new block: a blank line before it and after it
+	block :: proc(res: ^[dynamic]string, sec: []string) {
+		if len(res) > 0 && strings.trim_space(res[len(res) - 1]) != "" do append(res, "")
+		append(res, ..sec)
+		append(res, "")
+	}
+
+	// where new steps go: after the kept step above them in the list, else before the one below,
+	// else (no step kept) at dflt
+	after := make([][dynamic]int, len(spans), context.temp_allocator)
+	before := make([][dynamic]int, len(spans), context.temp_allocator)
+	dflt := make([dynamic]int, context.temp_allocator)
+	dflt_at := len(lines)
+	if len(spans) > 0 {
+		dflt_at = spans[0].head
+	} else {
+		for l, i in lines do if n := strings.trim_right(l, "\r"); strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "recent runs") {
+			dflt_at = i
 			break
 		}
-		if start < 0 && strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "handoff") do start = i
 	}
-	if start >= 0 && want != "" && strings.trim_space(strings.join(lines[start + 1:end], "\n", context.temp_allocator)) == want do return lines
-	if start < 0 && want == "" do return lines
-	out := make([dynamic]string, context.temp_allocator)
-	sec := make([dynamic]string, context.temp_allocator)
-	if want != "" {
-		append(&sec, start >= 0 ? strings.trim_right(lines[start], "\r") : "## Handoff")
-		for l in strings.split_lines(want, context.temp_allocator) do append(&sec, strings.trim_right(l, "\r"))
+	if in_place {
+		for w, i in ws {
+			if w.k >= 0 do continue
+			placed := false
+			for j := i - 1; j >= 0 && !placed; j -= 1 do if ws[j].k >= 0 {
+				append(&after[ws[j].k], i)
+				placed = true
+			}
+			for j := i + 1; j < len(ws) && !placed; j += 1 do if ws[j].k >= 0 {
+				append(&before[ws[j].k], i)
+				placed = true
+			}
+			if !placed do append(&dflt, i)
+		}
+	} else {
+		for _, i in ws do append(&dflt, i) // every step, in the list's order, where the first one was
 	}
-	if start >= 0 {
-		append(&out, ..lines[:start])
-		if want == "" {
-			// dropped: no blank lines left where it was at the end
-			if end >= len(lines) do for len(out) > 0 && strings.trim_space(out[len(out) - 1]) == "" do pop(&out)
+
+	res := make([dynamic]string, context.temp_allocator)
+	at := make([]int, len(lines) + 1, context.temp_allocator) // a span's index + 1 at its heading's line
+	for sp, k in spans do at[sp.head] = k + 1
+	tail_gone := false
+	for i := 0; i <= len(lines); {
+		if i == dflt_at do for x in dflt do block(&res, section(ws[x], spans, lines[:], check_word))
+		if i == len(lines) do break
+		k := at[i] - 1
+		if k < 0 {
+			append(&res, lines[i])
+			i += 1
+			continue
+		}
+		sp := spans[k]
+		for x in before[k] do block(&res, section(ws[x], spans, lines[:], check_word))
+		if w := kept[k]; w >= 0 && in_place {
+			st := ws[w].st
+			switch {
+			case sp.text == st.text && sp.name == st.name:
+				append(&res, ..lines[sp.head:sp.end]) // as it is
+			case sp.text == st.text:
+				append(&res, ..section(ws[w], spans, lines[:], check_word))
+				for e := sp.end - 1; e > sp.head && strings.trim_space(lines[e]) == ""; e -= 1 do append(&res, lines[e]) // its blank lines after
+			case:
+				append(&res, ..section(ws[w], spans, lines[:], check_word))
+				if sp.end < len(lines) do append(&res, "")
+			}
+			tail_gone = false
 		} else {
-			append(&out, ..sec[:])
-			if end < len(lines) do append(&out, "")
+			tail_gone = sp.end == len(lines)
 		}
-		append(&out, ..lines[end:])
-		return out
+		for x in after[k] do block(&res, section(ws[x], spans, lines[:], check_word))
+		if len(after[k]) > 0 do tail_gone = false
+		i = sp.end
 	}
-	at := len(lines)
-	for l, i in lines {
-		n := strings.trim_right(l, "\r")
-		if strings.has_prefix(n, "## ") && strings.equal_fold(strings.trim_space(n[3:]), "recent runs") {
-			at = i
-			break
-		}
-	}
-	append(&out, ..lines[:at])
-	for len(out) > 0 && strings.trim_space(out[len(out) - 1]) == "" do pop(&out)
-	if len(out) > 0 do append(&out, "")
-	append(&out, ..sec[:])
-	if at < len(lines) do append(&out, "")
-	append(&out, ..lines[at:])
-	return out
+	// a step gone at the end: no blank lines where it was
+	if tail_gone do for len(res) > 0 && strings.trim_space(res[len(res) - 1]) == "" do pop(&res)
+	return res
+}
+
+// Whether a step's heading line says ## Check (the old name of ## Script).
+@(private = "file")
+span_says_check :: proc(line: string) -> bool {
+	n := strings.trim_space(strings.trim_prefix(strings.trim_right(line, "\r"), "## "))
+	return len(n) >= 5 && strings.equal_fold(n[:5], "check")
 }
 
 // A new note from the form: the template (id, date; its Prompt empty: the form's, or none for a

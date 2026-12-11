@@ -566,8 +566,10 @@ is), or the handoff's. `summary.md` ends with `## Steps` (one line per step: its
 status and duration; `not run` past where the run ended) except for a legacy note; `meta.json`
 has `steps: [{kind, name, status, seconds}]` for every run.
 
-**The job sheet** reads only a legacy note into its form; any other stays a note
-("this job has N steps: edit it in the note", or "this job names its step(s): …").
+**The job sheet** edits the steps as a list (`src/core/jobs_form.odin`; docs/GUIDE.md, "The job
+sheet"): a legacy note is listed in the order it runs (Script, Prompt, Handoff) and may not be
+reordered while no step is named; a note with two Handoffs, both a Script and a Check, a
+`## Recent runs` between its steps or more than 12 steps stays a note.
 
 ## 4. Permissions and safety
 

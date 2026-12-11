@@ -942,9 +942,12 @@ jobs_example_cve_renovate_sweep :: proc(t: ^testing.T) {
 	testing.expect(t, !d.enabled && d.access == .Read && d.prompt == "" && d.max_sessions == 5, "off, read, no prompt, 5 sessions")
 	testing.expect_value(t, d.script, "~/bin/collect-findings.sh")
 	if testing.expect_value(t, len(d.script_env), 2) do testing.expect(t, d.script_env[0] == "WIZ_CLIENT_ID" && d.script_env[1] == "WIZ_CLIENT_SECRET", "the credentials' names")
-	for p in ([]string{"{key}", "{folder}", "{title}", "{item_file}", "Never merge"}) do testing.expectf(t, strings.contains(d.handoff, p), "the handoff says %s", p)
+	for p in ([]string{"{key}", "{folder}", "{title}", "{item_file}", "{findings}", "Never merge"}) do testing.expectf(t, strings.contains(d.handoff, p), "the handoff says %s", p)
+	// two steps (J3): the script, named findings, then the handoff
+	if testing.expect_value(t, len(d.steps), 2) do testing.expect(t, d.steps[0].kind == .Script && d.steps[0].name == "findings" && d.steps[1].kind == .Handoff, "Script: findings, Handoff")
 	f, ferr := job_form_from_note(EXAMPLE_JOB_NOTE)
 	testing.expect_value(t, ferr, "")
+	testing.expect(t, f.stepped && f.n_steps == 2 && f.steps[0].name == "findings", "the sheet's step list")
 	same, serr := job_note_apply_form(EXAMPLE_JOB_NOTE, f)
 	testing.expect_value(t, serr, "")
 	testing.expect_value(t, same, EXAMPLE_JOB_NOTE)
@@ -976,10 +979,43 @@ jobs_example_cve_renovate_sweep :: proc(t: ^testing.T) {
 		testing.expect_value(t, it.title, want[n][2])
 		testing.expectf(t, strings.has_prefix(it.clone_url, "https://example.invalid/"), "an unroutable clone URL: %s", it.clone_url)
 		testing.expect(t, strings.contains(body, "CVE-2026-1000"), "the findings")
-		prompt := job_handoff_render(d.handoff, it, fmt.tprintf("/run/handoff/%s.md", it.key))
+		// {findings}: the script's output (a run's, job_handoff_step_paths)
+		prompt := job_handoff_render(d.handoff, it, fmt.tprintf("/run/handoff/%s.md", it.key), {{"{findings}", "/run/steps/findings.out"}})
 		testing.expect(t, strings.contains(prompt, fmt.tprintf("/run/handoff/%s.md", it.key)) && strings.contains(prompt, it.folder) && strings.contains(prompt, fmt.tprintf("cve-sweep/%s", it.key)), prompt)
+		testing.expect(t, strings.contains(prompt, "list, every repository's, is in /run/steps/findings.out:") && !strings.contains(prompt, "{findings}"), prompt)
 		testing.expect(t, !strings.contains(prompt, "CVE-2026-1000"), "the item's text is not in the prompt")
 	}
+}
+
+// J3: the worked example runs as documented: its script (here a stand-in printing one item)
+// lists the items, one session opens for it, and its prompt names the item's file and the whole
+// list's, the named script's output ({findings}), never their text.
+@(test)
+jobs_example_runs_with_findings :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup()
+	defer hx_done(fx)
+	repo := hx_mkdir(fx, "billing")
+	items := hx_items({"billing", repo, "", "billing: 2 CVEs", "CVE-2026-1000 in left-pad"})
+	_ = os.write_entire_file(fmt.tprintf("%s/items.json", fx.dir), transmute([]u8)items)
+	note, _ := strings.replace(EXAMPLE_JOB_NOTE, "enabled: false", "enabled: true", 1, context.temp_allocator)
+	note, _ = strings.replace(note, "~/bin/collect-findings.sh", fmt.tprintf("cat %s/items.json", fx.dir), 1, context.temp_allocator)
+	note, _ = strings.replace(note, "script_env: [WIZ_CLIENT_ID, WIZ_CLIENT_SECRET]\n", "", 1, context.temp_allocator) // (the stand-in needs no credentials)
+	_ = os.write_entire_file(fmt.tprintf("%s/jobs/cve-renovate-sweep.md", fx.notes), transmute([]u8)note)
+	jobs_scan(true)
+	run_command(Jobs_Sync{})
+	row := hx_run(t, "cve-renovate-sweep")
+	testing.expect_value(t, row.last_headline, "opened 1 session")
+	dir := hx_run_dir(fx, "cve-renovate-sweep", row)
+	s := hx_session_in(repo)
+	if !testing.expect(t, s != nil, "a session in the repository") do return
+	sent := hx_sent(session_pi_tab(s).id)
+	for want in ([]string{fmt.tprintf("%s/handoff/billing.md", dir), fmt.tprintf("list, every repository's, is in %s/steps/findings.out:", dir), "cve-sweep/billing"}) {
+		testing.expectf(t, strings.contains(sent, want), "the prompt says %q: %s", want, sent)
+	}
+	testing.expect(t, !strings.contains(sent, "{findings}") && !strings.contains(sent, "CVE-2026-1000"), sent)
+	// (a named step: the run is one of steps, its outputs under steps/: J1)
+	testing.expect_value(t, hx_read(fmt.tprintf("%s/steps/findings.out", dir)), items)
 }
 
 // Every shape a note could have before steps (at most one Script, Prompt and Handoff, in any

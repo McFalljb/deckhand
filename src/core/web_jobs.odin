@@ -10,8 +10,15 @@ package core
 //                 form, owners [{label, value, folder}], models [{id, thinking}], atlas_model, default_model}
 //   op "write" (the form's fields, base: the note it is written into ("" new: id, date), path)
 //              → {text (as the preview shows it), err (what Create/Save would refuse), next, next_ok,
-//                 warnings (the parser's, about the note as written)}
+//                 warnings (the parser's, about the note as written; and job_form_steps_notice's)}
 //   op "read"  (text: Edit as note's) → {form (null: it stays a note), form_err, err (the parse's)}
+//
+// The form's steps are a list, `steps: [{kind (script, prompt, follow-up, handoff), name, text,
+// from}]` (jobs_form.odin Job_Form_Step; from: the note's step it was read from, 0 = a new one),
+// in the order they run; a note as notes were before steps reads as its Script, Prompt and Handoff
+// (job_form_steps). "write" takes them back as `steps`, the list as a JSON string, and answers
+// each step's placeholder hint (`hints`, job_form_step_hint). Not sent (an older page): the
+// prompt, check and handoff fields are the steps, as before.
 //
 // The form also carries the note's settings the window's form leaves as they are (its Advanced
 // section): enabled, touches, worktree, the ## Script section's command (`check`; a note's
@@ -25,10 +32,12 @@ package core
 // its text says), so for one `enabled` is not the form's: the note written and the form read say
 // enabled: true whatever was sent or typed, and the preview is the note Create writes.
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
 import "core:sys/posix"
+import jg "../jsonguard"
 
 JOB_DRAFT_OWNERS_MAX :: 40 // projects listed in the picker, as the window's
 
@@ -65,6 +74,7 @@ Job_Draft :: struct {
 	handoff:      Maybe(string) `cmd:"omit,red=bytes"`, // the ## Handoff section's prompt ("" = no section)
 	max_sessions: Maybe(string) `cmd:"omit,red=bytes"`, // "" = no line (5)
 	handoff_model: Maybe(string) `cmd:"omit,red=bytes"`, // "" = no line (pi's default)
+	steps:        Maybe(string) `cmd:"omit,red=bytes"`, // write: the step list, a JSON array of {kind, name, text, from} (not sent: prompt, check and handoff are)
 }
 
 JOB_DRAFT_PRESETS := [Sched_Preset]string {
@@ -93,13 +103,15 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 			ferr: string
 			f, ferr = job_form_from_note(text)
 			if ferr != "" {
-				f = {access = "read", notify = "always"}
+				f = {access = "read", notify = "always", stepped = true}
 				note_err = fmt.tprintf("The note does not read as a form (%s): edit it as a note", ferr)
 			}
+			f = job_form_steps(f, text)
 		} else {
 			owner, folder, oerr := job_owner_for_create(c.for_project)
 			if oerr != "" || c.for_project == "" do owner, folder = "none", "~"
 			f = {for_project = owner, folder = folder, schedule = "manual", access = "read", notify = "always"}
+			job_form_step_add(&f, .Prompt) // a new job starts with a prompt
 		}
 		if f.folder == "" do f.folder = "~"
 		pi_models_refresh()
@@ -147,14 +159,27 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 		json_quote(&b, err)
 		strings.write_string(&b, `,"next":`)
 		json_quote(&b, next)
-		fmt.sbprintf(&b, `,"next_ok":%v,"warnings":[`, next_ok)
-		for w, i in job_parse(text, check, context.temp_allocator).warnings {
+		strings.write_string(&b, `,"hints":[`)
+		for i in 0 ..< f.n_steps {
 			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, job_form_step_hint(f, i))
+		}
+		fmt.sbprintf(&b, `],"next_ok":%v,"warnings":[`, next_ok)
+		n_warn := 0
+		for w in job_parse(text, check, context.temp_allocator).warnings {
+			if n_warn > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, w)
+			n_warn += 1
+		}
+		// a note whose prompts get only {script_output} that the list makes one of steps
+		if notice := job_form_steps_notice(c.base, f); notice != "" {
+			if n_warn > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, notice)
 		}
 		strings.write_string(&b, "]}")
 	case "read":
 		f, ferr := job_form_from_note(c.text)
+		if ferr == "" do f = job_form_steps(f, c.text)
 		if ferr == "" do ferr = job_form_check(f)
 		strings.write_string(&b, `{"form":`)
 		if c.path == "" do f.disabled = false // a new job: created enabled (job_note_save)
@@ -195,12 +220,43 @@ job_draft_form :: proc(c: Job_Draft) -> (f: Job_Form, err: string) {
 		if g, gerr := job_form_from_note(c.base); gerr == "" {
 			f.disabled, f.touches, f.worktree, f.check = g.disabled, g.touches, g.worktree, g.check
 			f.script_timeout, f.script_env, f.handoff, f.max_sessions, f.handoff_model = g.script_timeout, g.script_env, g.handoff, g.max_sessions, g.handoff_model
+			// steps an older page cannot show stay as the note has them
+			if g.stepped do f.stepped, f.n_steps, f.steps = true, g.n_steps, g.steps
 		}
+	}
+	if v, ok := c.steps.?; ok {
+		f.stepped, f.n_steps, f.steps = true, 0, {}
+		if e := job_draft_steps(v, &f); e != "" do err = e
 	}
 	p := Sched_Preset.Manual
 	for name, x in JOB_DRAFT_PRESETS do if name == c.preset do p = x
-	f.schedule, err = sched_preset_text(p, c.every_n, c.at, c.custom)
+	serr: string
+	f.schedule, serr = sched_preset_text(p, c.every_n, c.at, c.custom)
+	if err == "" do err = serr
 	return
+}
+
+// The step list a page sends (a JSON array of {kind, name, text, from}) into f; err: why it is not
+// one (f keeps the steps read until then).
+@(private = "file")
+job_draft_steps :: proc(text: string, f: ^Job_Form) -> string {
+	v, jerr := jg.parse_string(text, .JSON, false, context.temp_allocator)
+	list, is := v.(json.Array)
+	if jerr != nil || !is do return "Steps: not a list"
+	if len(list) > JOB_STEPS_MAX do return fmt.tprintf("at most %d steps", JOB_STEPS_MAX)
+	for x, i in list {
+		o, oo := x.(json.Object)
+		kind, _ := o["kind"].(json.String)
+		name, _ := o["name"].(json.String)
+		body, _ := o["text"].(json.String)
+		from, _ := o["from"].(json.Float)
+		k := -1
+		for n, kk in JOB_STEP_NAMES do if n == string(kind) do k = int(kk)
+		if !oo || k < 0 do return fmt.tprintf("Step %d: its kind is script, prompt, follow-up or handoff", i + 1)
+		f.steps[i] = {kind = Job_Step_Kind(k), name = strings.trim_space(string(name)), text = string(body), from = clamp(int(from), 0, JOB_STEPS_MAX + 1)}
+		f.n_steps = i + 1
+	}
+	return ""
 }
 
 // The note the form writes (as the window's job_sheet_note), with the Advanced settings sent.
@@ -308,7 +364,20 @@ job_draft_form_json :: proc(b: ^strings.Builder, f: Job_Form) {
 	kv(b, "handoff_model", f.handoff_model)
 	strings.write_string(b, `"check":`)
 	json_quote(b, f.check)
-	strings.write_byte(b, '}')
+	// the steps (job_form_steps: a form of the fields as its list)
+	strings.write_string(b, `,"steps":[`)
+	for i in 0 ..< f.n_steps {
+		st := f.steps[i]
+		if i > 0 do strings.write_byte(b, ',')
+		strings.write_string(b, `{"kind":`)
+		json_quote(b, JOB_STEP_NAMES[st.kind])
+		strings.write_string(b, `,"name":`)
+		json_quote(b, st.name)
+		strings.write_string(b, `,"text":`)
+		json_quote(b, st.text)
+		fmt.sbprintf(b, `,"from":%d}}`, st.from)
+	}
+	strings.write_string(b, "]}")
 }
 
 // The owner choices, as the window's (ui_job_sheet.odin sheet_owners_build): the shown projects,

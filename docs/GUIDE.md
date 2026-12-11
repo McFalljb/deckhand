@@ -2534,7 +2534,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   status line and output path beyond the cap) instead of waking the agent once per shell. Each
   notice — single or combined — is one line in the transcript (for example `3 background shells
   finished: sh12, sh13, sh14`), with how many more lines it has; expand it to read the rest. The
-  agent always gets the full message.
+  agent always gets the full message. With `pi-subagents` installed, the agent can also block on its
+  running background shells with `bg_wait` (pi tabs then offer `bg_wait`): it returns when one
+  ends, and that shell's notice arrives right after it.
 - **Bundled subagents** (`agents`, on by default): registers Deckhand's four subagents with
   `pi-subagents` — `deckhand.worker` (isolated worktree implementation), `deckhand.reviewer`
   (read-only adversarial review), `deckhand.researcher` (read-only external web, docs, papers and
@@ -2542,7 +2544,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   automatically after round 2 review with recurring/structural issues) — along with the
   `delegate`, `adversarial-review`, `research`, `simplify`, and `worktree-discipline` skills and
   `/delegate`, `/review`, `/research`, `/simplify` prompt templates. No-ops cleanly if
-  `pi-subagents` is not installed. You can customize any role's instructions with a single Markdown
+  `pi-subagents` is not installed. A worker (and any writer-mode subagent without its own `tools`
+  list) starts long builds and test runs with `bash_bg`, keeps working, and collects them with
+  `bg_wait` before it reports; its background shells still end with its turn. You can customize any role's instructions with a single Markdown
   profile at `<notes root>/instructions/agents/{worker,reviewer,researcher,simplifier}.md` (for
   example `~/Deckhand/instructions/agents/researcher.md`): edits apply live on the next turn without
   reloading the tab. A customized role replaces its role body only (Deckhand's tool allowlist,

@@ -89,11 +89,15 @@ test("deckhandAgentSpecs defines worker, reviewer, researcher and simplifier usi
 	assert.ok(byName["deckhand.worker"].tools?.includes("edit"));
 	assert.ok(byName["deckhand.worker"].tools?.includes("write"));
 	assert.ok(byName["deckhand.worker"].skills?.includes("worktree-discipline"));
+	// Writers start long work with bash_bg and collect it with pi-subagents' bg_wait (the shell is its provider).
+	for (const t of ["bash_bg", "monitor", "shell_stop", "shell_list", "bg_wait"]) assert.ok(byName["deckhand.worker"].tools?.includes(t), `worker has ${t}`);
+	assert.ok(!byName["deckhand.worker"].tools?.includes("wake_later"), "a child's wake_later timer dies with its turn");
 
 	for (const ro of ["deckhand.reviewer", "deckhand.researcher", "deckhand.simplifier"]) {
 		assert.equal(byName[ro].acceptanceRole, "read-only", `${ro} must be read-only`);
 		assert.ok(!byName[ro].tools?.includes("edit"), `${ro} must not have edit`);
 		assert.ok(!byName[ro].tools?.includes("write"), `${ro} must not have write`);
+		for (const t of ["bash_bg", "bg_wait"]) assert.ok(!byName[ro].tools?.includes(t), `${ro} must not have ${t}`);
 		assert.equal(byName[ro].thinking, "high");
 		assert.equal(byName[ro].defaultContext, "fresh");
 		assert.ok(byName[ro].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
@@ -424,6 +428,12 @@ test("bundled default role bodies exist under lib/agent-defaults, compose with p
 	assert.match(byName["deckhand.worker"].systemPrompt, /contact_supervisor/);
 	assert.match(byName["deckhand.worker"].systemPrompt, /bash_bg/);
 	assert.match(byName["deckhand.worker"].systemPrompt, /shell_stop/);
+	// Long work: bash_bg, keep working, collect with blocking bg_wait; tasks still die at turn end.
+	assert.match(byName["deckhand.worker"].systemPrompt, /Start long builds and test runs with `bash_bg`, keep working, then collect them before you report with blocking `bg_wait` \(`stopOnAttention: false`/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /your `bash_bg` tasks still die with you/);
+	assert.match(byName["deckhand.worker"].systemPrompt, /wait for them with `bg_wait` or `shell_stop` them first/);
+	assert.doesNotMatch(byName["deckhand.worker"].systemPrompt, /Run long builds and test runs in plain `bash`/);
+	assert.doesNotMatch(byName["deckhand.worker"].systemPrompt, /belongs in plain `bash`, not `bash_bg`/);
 	assert.match(byName["deckhand.worker"].systemPrompt, /## Result/);
 	assert.match(byName["deckhand.reviewer"].systemPrompt, /contact_supervisor/);
 	assert.match(byName["deckhand.reviewer"].systemPrompt, /VERDICT: approve \| approve-with-fixes \| block/);

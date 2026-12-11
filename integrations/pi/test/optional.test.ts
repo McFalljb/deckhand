@@ -851,8 +851,274 @@ test("shell: bash_bg tool copy steers quick commands to bash and notes notices n
 		assert.match(tool.promptSnippet, /quick/i);
 		assert.ok(Array.isArray(tool.promptGuidelines) && tool.promptGuidelines.some((g: string) => /quick/i.test(g)));
 		assert.ok(tool.promptGuidelines.some((g: string) => /no reply/i.test(g)));
+		// Long work in a subagent: bash_bg, then blocking bg_wait; tasks still die at turn end.
+		assert.match(tool.description, /In a subagent: start long builds and test runs here, keep working, then collect them before you report with blocking bg_wait \(stopOnAttention: false\)\./);
+		assert.match(tool.description, /Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them\./);
+		assert.doesNotMatch(tool.description, /run work whose result you need synchronously/);
+		assert.match(f.tools.get("shell_list")!.tool.description, /After bg_wait returns/);
 		await f.fire("session_shutdown");
 	});
+});
+
+// ---- shell as pi-subagents' background-work provider (bg_wait) ----
+
+const BG_REGISTRY = Symbol.for("pi-subagents.background-work.v1");
+const BG_SHARED = Symbol.for("deckhand.shell.background-work.v1");
+
+/** Runs `f` with pi-subagents' registry (and the shell's shared provider) set as given, then puts them back. */
+async function withBgRegistry<T>(registry: unknown, f: () => Promise<T>): Promise<T> {
+	const g = globalThis as any;
+	const saved = [g[BG_REGISTRY], g[BG_SHARED]];
+	if (registry === undefined) delete g[BG_REGISTRY];
+	else g[BG_REGISTRY] = registry;
+	delete g[BG_SHARED];
+	try {
+		return await f();
+	} finally {
+		for (const [k, v] of [[BG_REGISTRY, saved[0]], [BG_SHARED, saved[1]]] as const) v === undefined ? delete g[k] : (g[k] = v);
+	}
+}
+
+/** A fake pi session whose session manager has an id, as bg_wait matches tasks to sessions by it. */
+function sessionPi(id: string, hasUI = true) {
+	const f = fakePi();
+	f.ctx.sessionManager.getSessionId = () => id;
+	f.ctx.hasUI = hasUI;
+	if (!hasUI) f.ctx.mode = "print";
+	return f;
+}
+
+const bgEnv = () => ({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() });
+const listFor = (provider: any, ...sessionIds: string[]) => provider.listActiveWork({ sessionId: sessionIds[0], sessionIds, nowMs: Date.now() });
+
+test("shell bg_wait provider: one provider for every session in the process, each listing only its own running tasks inside a turn; a task drops out (and wakes bg_wait) when it exits; it leaves on shutdown", async () => {
+	const { BG_PROVIDER, BG_WAKE } = await import("../extensions/shell/index.ts");
+	await withEnv(bgEnv(), () =>
+		withBgRegistry(undefined, async () => {
+			// Two sessions in one process (an async runner hosts many children), each with its own shell copy.
+			const a = sessionPi("sess-A", false);
+			const b = sessionPi("sess-B", false);
+			await shellIn(a, "deckhand", { fastExitMs: 0 });
+			await shellIn(b, "deckhand", { fastExitMs: 0 });
+			await a.fire("session_start");
+			await b.fire("session_start");
+
+			// No registry before: the shell made one as pi-subagents makes it (version 1, a Map by name).
+			const reg = (globalThis as any)[BG_REGISTRY];
+			assert.equal(reg.version, 1);
+			assert.ok(reg.providers instanceof Map);
+			assert.deepEqual([...reg.providers.keys()], [BG_PROVIDER]);
+			const provider = reg.providers.get(BG_PROVIDER);
+			// pi-subagents rejects a provider with any other field.
+			assert.deepEqual(Object.keys(provider).sort(), ["listActiveWork", "name", "wakeChannels"]);
+			assert.equal(provider.name, "deckhand-shell");
+			assert.deepEqual(provider.wakeChannels, [BG_WAKE]);
+
+			const bgA = a.tools.get("bash_bg")!.tool.execute;
+			const bgB = b.tools.get("bash_bg")!.tool.execute;
+			for (const f of [a, b]) {
+				await f.fire("agent_start");
+				await f.fire("turn_start");
+			}
+			await bgA("1", { command: "sleep 30" }, undefined, undefined, a.ctx);
+			await bgB("1", { command: "sleep 30" }, undefined, undefined, b.ctx);
+			// bg_wait passes every form of its session (file path and id); items carry the id.
+			assert.deepEqual(listFor(provider, "/sessions/a.jsonl", "sess-A"), [{ id: "sh1", sessionId: "sess-A" }]);
+			assert.deepEqual(listFor(provider, "/sessions/b.jsonl", "sess-B"), [{ id: "sh1", sessionId: "sess-B" }]);
+			assert.deepEqual(listFor(provider, "sess-C"), []);
+			assert.equal(provider.listActiveWork().length, 2, "a zero-argument call lists every session's (pi-subagents filters)");
+
+			// A task that exits drops out, and its exit is announced on the wake channel.
+			const woke: any[] = [];
+			a.events.on(BG_WAKE, (x: any) => woke.push(x));
+			await bgA("2", { command: "sleep 0.2" }, undefined, undefined, a.ctx);
+			assert.deepEqual(listFor(provider, "sess-A").map((i: any) => i.id), ["sh1", "sh2"]);
+			await waitFor(() => woke.length > 0, 5000, "sh2 exit wake");
+			assert.deepEqual(woke, [{ id: "sh2", session: "sess-A" }]);
+			assert.deepEqual(listFor(provider, "sess-A"), [{ id: "sh1", sessionId: "sess-A" }]);
+
+			// Between turns (so at agent_end, where pi-subagents' drain reads it) nothing is listed; the next turn lists it again.
+			await a.fire("turn_end");
+			assert.deepEqual(listFor(provider, "sess-A"), [], "not listed between turns");
+			assert.deepEqual(listFor(provider, "sess-B"), [{ id: "sh1", sessionId: "sess-B" }], "another session's turn is its own");
+			await a.fire("turn_start");
+			assert.deepEqual(listFor(provider, "sess-A"), [{ id: "sh1", sessionId: "sess-A" }]);
+
+			// One session ends: its tasks are gone, the provider stays for the other; the last one removes it.
+			await a.fire("session_shutdown");
+			assert.equal(reg.providers.get(BG_PROVIDER), provider);
+			assert.deepEqual(listFor(provider, "sess-A"), []);
+			assert.deepEqual(listFor(provider, "sess-B"), [{ id: "sh1", sessionId: "sess-B" }]);
+			await b.fire("session_shutdown");
+			assert.equal(reg.providers.size, 0, "the last session out unregisters it");
+
+			// Reload-safe: a fresh copy (a new module load) registers the same shared provider again.
+			const c = sessionPi("sess-A");
+			await shellIn(c, "deckhand", { fastExitMs: 0 });
+			await c.fire("session_start");
+			assert.equal(reg.providers.get(BG_PROVIDER), provider);
+			await c.fire("session_shutdown");
+			assert.equal(reg.providers.size, 0);
+		}),
+	);
+});
+
+test("shell bg_wait provider: an unknown registry version or a broken one is left alone, and the shell works as before", async () => {
+	for (const registry of [{ version: 2, providers: new Map() }, { version: 1, providers: {} }, "not a registry"]) {
+		await withEnv(bgEnv(), () =>
+			withBgRegistry(registry, async () => {
+				const f = sessionPi("sess-A");
+				await shellIn(f, "deckhand", { fastExitMs: 0 });
+				await f.fire("session_start");
+				assert.ok(f.tools.has("bash_bg"));
+				assert.equal((globalThis as any)[BG_REGISTRY], registry, "not replaced");
+				if (registry instanceof Object && (registry as any).providers instanceof Map) assert.equal((registry as any).providers.size, 0);
+				await f.fire("agent_start");
+				await f.fire("turn_start");
+				await f.tools.get("bash_bg")!.tool.execute("1", { command: "echo still-works" }, undefined, undefined, f.ctx);
+				await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh1 exit");
+				await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+				assert.equal(f.sent.length, 1);
+				assert.match(f.sent[0].content, /still-works/);
+				await f.fire("session_shutdown");
+			}),
+		);
+	}
+});
+
+test("shell bg_wait provider: an exit during an open bg_wait is delivered once, as a steer into the run; with no bg_wait open it is held for agent_end as before", async () => {
+	await withEnv(bgEnv(), () =>
+		withBgRegistry(undefined, async () => {
+			const f = sessionPi("sess-A", false);
+			await shellIn(f, "deckhand", { fastExitMs: 0 });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			const exited = (n: number) => waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, `sh${n} exit`);
+			await f.fire("agent_start");
+			await f.fire("turn_start");
+
+			// 1. bg_wait open: the exit notice goes into the run as a steer at once.
+			await bg("1", { command: "sleep 0.2; echo built-ok" }, undefined, undefined, f.ctx);
+			await f.fire("tool_execution_start", { toolName: "bg_wait", toolCallId: "w1" });
+			await exited(1);
+			assert.equal(f.sent.length, 1);
+			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
+			assert.match(f.sent[0].content, /^Background shell sh1 exited with code 0 .*\nOutput: .*sh1\.log\nLast lines:\nbuilt-ok$/s);
+			await f.fire("tool_execution_end", { toolName: "bg_wait", toolCallId: "w1" });
+			await f.fire("message_end", { message: { role: "custom", customType: "deckhand-shell" } }); // pi injects the steer
+
+			// 2. No bg_wait open: held during the run, as today.
+			await bg("2", { command: "echo later" }, undefined, undefined, f.ctx);
+			await exited(2);
+			assert.equal(f.sent.length, 1, "held while no bg_wait is open");
+			// Another tool's start does not release it.
+			await f.fire("tool_execution_start", { toolName: "bash", toolCallId: "b1" });
+			assert.equal(f.sent.length, 1);
+			// 3. A bg_wait that starts after the exit brings the held notice in with it (it would find nothing to wait for).
+			await f.fire("tool_execution_start", { toolName: "bg_wait", toolCallId: "w2" });
+			assert.equal(f.sent.length, 2);
+			assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" });
+			assert.match(f.sent[1].content, /sh2 exited with code 0/);
+			await f.fire("tool_execution_end", { toolName: "bg_wait", toolCallId: "w2" });
+			await f.fire("message_end", { message: { role: "custom", customType: "deckhand-shell" } });
+			await f.fire("turn_end");
+
+			// Nothing is sent twice: agent_end has nothing left to deliver.
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+			assert.equal(f.sent.length, 2, "no second (followUp) copy at agent_end");
+
+			// 4. Next run, no bg_wait: an exit is held and comes as one followUp at agent_end, exactly as before.
+			await f.fire("agent_settled", { aborted: false });
+			await f.fire("agent_start");
+			await f.fire("turn_start");
+			await bg("3", { command: "echo held" }, undefined, undefined, f.ctx);
+			await exited(3);
+			assert.equal(f.sent.length, 2);
+			await f.fire("turn_end");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+			assert.equal(f.sent.length, 3);
+			assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "followUp" });
+			assert.match(f.sent[2].content, /sh3 exited with code 0/);
+			await f.fire("session_shutdown");
+		}),
+	);
+});
+
+test("shell bg_wait provider: a headless parent still holds at agent_end for its tasks, and pi-subagents' agent_end drain sees none of them", async () => {
+	const { BG_PROVIDER } = await import("../extensions/shell/index.ts");
+	await withEnv(bgEnv(), () =>
+		withBgRegistry(undefined, async () => {
+			const f = sessionPi("sess-A", false);
+			await shellIn(f, "deckhand", { fastExitMs: 0 });
+			await f.fire("session_start");
+			const provider = (globalThis as any)[BG_REGISTRY].providers.get(BG_PROVIDER);
+			await f.fire("agent_start");
+			await f.fire("turn_start");
+			await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 0.4; echo parent-done" }, undefined, undefined, f.ctx);
+			assert.equal(listFor(provider, "sess-A").length, 1, "waitable inside the turn");
+			await f.fire("turn_end");
+			// pi-subagents' headless agent_end drain (it may run before the shell's handler) finds no work, so it never waits out its 30 min.
+			assert.deepEqual(listFor(provider, "sess-A"), []);
+			const t0 = Date.now();
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+			assert.ok(Date.now() - t0 >= 200, "the shell's own headless hold waited for the task");
+			assert.equal(f.sent.length, 1);
+			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+			assert.match(f.sent[0].content, /parent-done/);
+			await f.fire("session_shutdown");
+		}),
+	);
+});
+
+// With PI_SUBAGENTS_DIR set to an installed pi-subagents package (e.g. ~/.pi/agent/npm/node_modules/pi-subagents),
+// its own code runs against our provider: the registry, bg_wait's wait loop and the agent_end drain. Without it, skipped.
+const SUBAGENTS = process.env.PI_SUBAGENTS_DIR ?? "";
+const noSubagents = !SUBAGENTS || !existsSync(path.join(SUBAGENTS, "src/api/background-work.js")) ? "PI_SUBAGENTS_DIR (an installed pi-subagents) not set" : false;
+test("shell bg_wait provider: pi-subagents' own registry, bg_wait and agent_end drain take it, scoped to the session", { skip: noSubagents }, async () => {
+	const bgWork = await import(path.join(SUBAGENTS, "src/api/background-work.js"));
+	const { waitForSubagents } = await import(path.join(SUBAGENTS, "src/runs/background/subagent-wait.js"));
+	const { drainOutstandingWork } = await import(path.join(SUBAGENTS, "src/runs/background/auto-drain.js"));
+	const runs = mkdtempSync(path.join(TMP_ROOT, "subagents-"));
+	await withEnv(bgEnv(), () =>
+		withBgRegistry(undefined, async () => {
+			const f = sessionPi("sess-A", false);
+			await shellIn(f, "deckhand", { fastExitMs: 0 });
+			await f.fire("session_start");
+			await f.fire("agent_start");
+			await f.fire("turn_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await bg("1", { command: "sleep 30" }, undefined, undefined, f.ctx);
+			assert.deepEqual(bgWork.listBackgroundWorkWakeChannels(), ["deckhand-shell:task-ended"]);
+			assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/a.jsonl", "sess-A"]), { providers: ["deckhand-shell"], items: [{ provider: "deckhand-shell", id: "sh1", sessionId: "sess-A" }] });
+			assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/b.jsonl", "sess-B"]).items, []);
+
+			// bg_wait as a child runs it: session file first, then the id. A 60 s poll: only our wake channel ends it fast.
+			const deps = { state: { currentSessionId: "/sessions/a.jsonl", supervisorOwnerSessionId: "sess-A" }, events: f.events, asyncDirRoot: path.join(runs, "async"), resultsDir: path.join(runs, "results"), pollIntervalMs: 60_000, stopOnAttention: false };
+			await bg("2", { command: "sleep 0.3; echo built-ok" }, undefined, undefined, f.ctx);
+			const t0 = Date.now();
+			await f.fire("tool_execution_start", { toolName: "bg_wait", toolCallId: "w1" });
+			const res = await waitForSubagents({ stopOnAttention: false, timeoutMs: 20_000 }, undefined, deps);
+			await f.fire("tool_execution_end", { toolName: "bg_wait", toolCallId: "w1" });
+			assert.ok(Date.now() - t0 < 5000, `bg_wait returned on the wake channel, not its poll (${Date.now() - t0} ms)`);
+			assert.ok(!res.isError, JSON.stringify(res.content));
+			assert.match(res.content[0].text, /1 provider item\(s\) finished/);
+			// The exit notice was steered in, so the model reads it right after bg_wait's result.
+			assert.equal(f.sent.length, 1);
+			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
+			assert.match(f.sent[0].content, /sh2 exited with code 0[\s\S]*built-ok/);
+			await f.fire("message_end", { message: { role: "custom", customType: "deckhand-shell" } });
+
+			// The agent_end drain (every child, a headless parent) after turn_end finds nothing and returns at once,
+			// though sh1 still runs: ending the turn is as before.
+			await f.fire("turn_end");
+			const d0 = Date.now();
+			await drainOutstandingWork({ ...deps, timeoutMs: 20_000 });
+			assert.ok(Date.now() - d0 < 2000, "drain did not wait on bash_bg tasks");
+
+			await f.fire("session_shutdown");
+			assert.deepEqual(bgWork.snapshotBackgroundWork(["sess-A"]), { providers: [], items: [] });
+		}),
+	);
 });
 
 // ---- notes ----

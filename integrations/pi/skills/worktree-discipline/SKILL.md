@@ -31,6 +31,10 @@ git -C <wt> diff --stat origin/main..
 
 ## Clean up (only your own, after merge or abandonment, with the user's OK)
 ```bash
-git -C <repo> worktree remove <wt>       # refuses if dirty: then ask, do not --force
-git -C <repo> branch -d <branch>         # -d, not -D; -D needs the user's OK
+git -C <wt> status --short                                 # must be empty
+git -C <wt> submodule foreach --quiet 'git status --short' # must print nothing
+git -C <repo> worktree remove <wt> || git -C <repo> worktree remove --force <wt>
+# git refuses any worktree with initialised submodules even when clean; after the two checks above, --force is the expected path
+git -C <repo> branch -d <branch>                           # -d, not -D; -D needs the user's OK
 ```
+If either check prints anything: ask, never force.

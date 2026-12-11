@@ -679,6 +679,10 @@ settings_project_cwd :: proc() -> string {
 // made (Create).
 settings_file_rows :: proc() -> []Settings_File_Row {
 	out := make([dynamic]Settings_File_Row, context.temp_allocator)
+	memo := make(map[string]string, context.temp_allocator) // every row's credential check: fs_real_memo
+	prev := fs_real_memo
+	fs_real_memo = &memo
+	defer fs_real_memo = prev
 	ad := settings_agent_dir()
 	j :: proc(a, b: string) -> string {return strings.concatenate({a, "/", b}, context.temp_allocator)}
 	add :: proc(out: ^[dynamic]Settings_File_Row, r: Settings_File_Row) {

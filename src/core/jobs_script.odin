@@ -64,7 +64,7 @@ Job_Script :: struct {
 	last_path: string, // <data dir>/jobs/<id>/script.last (the first script's), else steps/<name|n>.last
 	out_path:  string, // its output (r.steps[i].out) and its stderr
 	err_path:  string,
-	first:     bool, // the run's first script step (unchanged applies to it only)
+	first:     bool, // the run's first script step, before any pi step (unchanged applies to it only)
 	ran:       bool, // this run has a script (its first one's output is r.first_out)
 	// results
 	code:      int,
@@ -84,7 +84,10 @@ job_script_out_path :: proc(r: ^Job_Run) -> string {return r.first_out != "" ? r
 job_script_launch :: proc(def: Job_Def, r: ^Job_Run, i: int) {
 	h := runtime.heap_allocator()
 	s := &r.script
-	first := !s.ran
+	first_out := !s.ran // the first script ({script_output})
+	// unchanged only for a first script before any pi: after one, pi already ran (and was paid)
+	first := first_out
+	for st in r.steps[:i] do if st.kind != .Script do first = false
 	job_script_free(s) // an earlier script step's (the first's hash and output: r.first_hash, r.first_out)
 	st := r.steps[i]
 	s.cmd = strings.clone(def.steps[i].text, h)
@@ -95,7 +98,7 @@ job_script_launch :: proc(def: Job_Def, r: ^Job_Run, i: int) {
 	s.out_path = strings.clone(st.out, h)
 	s.err_path = strings.clone(r.legacy ? fmt.tprintf("%s/script.err", r.dir) : fmt.tprintf("%s.err", strings.trim_suffix(st.out, ".out")), h)
 	s.ran = true
-	if first {
+	if first_out {
 		delete(r.first_out)
 		r.first_out = strings.clone(st.out)
 	}
@@ -444,12 +447,21 @@ job_script_preamble :: proc(r: ^Job_Run) -> string {
 	return strings.to_string(b)
 }
 
+// A run of a note as notes were before steps (the legacy shape, no step named): its prompts fill
+// only {script_output}, its handoff only the item's own placeholders, as then.
+job_run_plain :: proc(r: ^Job_Run) -> bool {
+	if !r.legacy do return false
+	for st in r.steps do if st.name != "" do return false
+	return true
+}
+
 // The text of run r's step i (a prompt; a Handoff's, without the item's own placeholders) with
 // its placeholders as paths, in one pass (a path holding a placeholder stays as it is; temp):
 // {script_output} the first script's output (a run without a script: left as written), {prev}
-// the step before's output, {out} this step's, {<name>} a named step's (any case). i = -1: only
-// {script_output} and the names.
+// the step before's output, {out} this step's, {<name>} a named step's (any case); a plain run
+// (job_run_plain) fills {script_output} only. i = -1: only {script_output} and the names.
 job_script_prompt :: proc(prompt: string, r: ^Job_Run, i := -1) -> string {
+	plain := job_run_plain(r)
 	b := strings.builder_make(context.temp_allocator)
 	for at := 0; at < len(prompt); {
 		end := prompt[at] == '{' ? strings.index_byte(prompt[at:], '}') : -1
@@ -458,6 +470,7 @@ job_script_prompt :: proc(prompt: string, r: ^Job_Run, i := -1) -> string {
 			val := ""
 			switch {
 			case inner == "script_output": if r.script.ran do val = job_script_out_path(r)
+			case plain:
 			case inner == "prev":          if i > 0 && i - 1 < len(r.steps) do val = r.steps[i - 1].out
 			case inner == "out":           if i >= 0 && i < len(r.steps) do val = r.steps[i].out
 			case:                          for st in r.steps do if st.name != "" && strings.equal_fold(st.name, inner) && st.out != "" do val = st.out

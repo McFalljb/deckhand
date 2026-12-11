@@ -292,31 +292,28 @@ h2 :: proc(line: string) -> string {
 @(private = "file")
 known_section :: proc(name: string) -> bool {
 	if strings.equal_fold(name, "recent runs") do return true
-	_, _, ok, _ := step_heading(name)
+	_, _, ok := step_heading(name)
 	return ok
 }
 
 // A level-2 heading's step: its kind and name (`## Script: findings`; `## Check` is a Script).
-// ok = false: not a step (a prompt's own heading); err: a step's bad name, or a heading that looks
-// like a step of a kind there is not (`## Followup`).
+// Only `## <Kind>` and `## <Kind>: <name>` with a valid name (step_name_valid) are steps; any
+// other heading (`## Prompts`, `## Followup`, `## Script: what to run`) is the text of the step
+// above it, as every heading but the steps' was before steps.
 @(private = "file")
-step_heading :: proc(h: string) -> (kind: Job_Step_Kind, name: string, ok: bool, err: string) {
+step_heading :: proc(h: string) -> (kind: Job_Step_Kind, name: string, ok: bool) {
 	word, sep, rest := strings.partition(h, ":")
-	word = strings.trim_space(word)
-	switch strings.to_lower(word, context.temp_allocator) {
+	switch strings.to_lower(strings.trim_space(word), context.temp_allocator) {
 	case "script", "check": kind = .Script
 	case "prompt":          kind = .Prompt
 	case "follow-up":       kind = .Follow_Up
 	case "handoff":         kind = .Handoff
-	case "followup", "follow up", "follow_up", "follow-ups", "followups", "scripts", "checks", "prompts", "handoffs":
-		return {}, "", false, fmt.tprintf("## %s: not a kind of step (## Script, ## Prompt, ## Follow-up or ## Handoff)", word)
-	case:
-		return {}, "", false, ""
+	case:                   return {}, "", false
 	}
-	if sep == "" do return kind, "", true, ""
+	if sep == "" do return kind, "", true
 	name = strings.trim_space(rest)
-	if !step_name_valid(name) do return kind, name, true, fmt.tprintf("## %s: a step's name is A-Z, a-z, 0-9, _ and - (not only digits, at most %d)", strings.trim_space(h), JOB_STEP_NAME_MAX)
-	return kind, name, true, ""
+	if !step_name_valid(name) do return {}, "", false
+	return kind, name, true
 }
 
 // A step's name: [A-Za-z0-9_-], not only digits (an unnamed step's output is steps/<n>.out).
@@ -339,11 +336,10 @@ Raw_Step :: struct {
 	lines: [dynamic]string,
 }
 
-// The steps of a note's body in the order written (temp), and the first heading error ("" =
-// none). A step's section runs to the next step's heading or ## Recent runs; other ## headings
-// belong to it.
+// The steps of a note's body in the order written (temp). A step's section runs to the next
+// step's heading or ## Recent runs; other ## headings belong to it.
 @(private = "file")
-note_steps_raw :: proc(body: string) -> (steps: []Raw_Step, err: string) {
+note_steps_raw :: proc(body: string) -> []Raw_Step {
 	out := make([dynamic]Raw_Step, context.temp_allocator)
 	cur := -1
 	for l in strings.split_lines(body, context.temp_allocator) {
@@ -352,9 +348,7 @@ note_steps_raw :: proc(body: string) -> (steps: []Raw_Step, err: string) {
 				cur = -1
 				continue
 			}
-			kind, name, ok, herr := step_heading(n)
-			if herr != "" && err == "" do err = herr
-			if ok {
+			if kind, name, ok := step_heading(n); ok {
 				append(&out, Raw_Step{kind = kind, name = name, check = strings.has_prefix(strings.to_lower(n, context.temp_allocator), "check"), lines = make([dynamic]string, context.temp_allocator)})
 				cur = len(out) - 1
 				continue
@@ -362,7 +356,7 @@ note_steps_raw :: proc(body: string) -> (steps: []Raw_Step, err: string) {
 		}
 		if cur >= 0 do append(&out[cur].lines, l)
 	}
-	return out[:], err
+	return out[:]
 }
 
 // What the form needs to know of a note's steps (jobs_form.odin).
@@ -375,7 +369,7 @@ Note_Steps_Shape :: struct {
 }
 
 note_steps_shape :: proc(body: string) -> (s: Note_Steps_Shape) {
-	raw, _ := note_steps_raw(body)
+	raw := note_steps_raw(body)
 	s.n = len(raw)
 	script, check := false, false
 	for r in raw {
@@ -598,8 +592,7 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 	case:               bad(&d, "run_agent: changed or always")
 	}
 	// the steps, in the order written (docs/ATLAS.md §3.9)
-	raw, herr := note_steps_raw(body)
-	if herr != "" do bad(&d, herr)
+	raw := note_steps_raw(body)
 	counts: [Job_Step_Kind]int
 	has_script, has_check := false, false
 	names := make(map[string]bool, context.temp_allocator)
@@ -666,6 +659,20 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		}
 	}
 	d.steps = steps[:]
+	// a {name} names an earlier step's output: this step's or a later one's is not there yet
+	for st, i in d.steps {
+		if st.kind == .Script do continue // a script's text is shell, never filled in
+		for at := strings.index_byte(st.text, '{'); at >= 0; {
+			rest := st.text[at + 1:]
+			end := strings.index_byte(rest, '}')
+			if end < 0 do break
+			for later, k in d.steps[i:] do if later.name != "" && strings.equal_fold(later.name, rest[:end]) {
+				bad(&d, fmt.tprintf("step %d: {{%s}} names step %d, which has not run yet (a step reads only the outputs of the steps above it)", i + 1, rest[:end], i + k + 1))
+			}
+			next := strings.index_byte(rest, '{')
+			at = next < 0 ? -1 : at + 1 + next
+		}
+	}
 	// the first of each kind (the sheet's fields, the warnings below)
 	for s in d.steps {
 		switch s.kind {
@@ -1057,7 +1064,12 @@ note_front_list_values :: proc(text, key: string) -> (items: []string, ok: bool)
 	return out, true
 }
 
-// Whether a line is a level-2 heading Deckhand reads (## Prompt, ## Script, ## Check, ## Handoff, ## Recent runs).
+// The headings a prompt, script or handoff text cannot hold (note_known_heading), after "a ".
+NOTE_HEADINGS :: "## Prompt, ## Follow-up, ## Script, ## Check, ## Handoff or ## Recent runs heading (a named one too, such as ## Script: found)"
+
+// Whether a line is a level-2 heading Deckhand reads: a step's (## Prompt, ## Follow-up, ## Script,
+// ## Check, ## Handoff, each optionally named: step_heading) or ## Recent runs. Exactly what
+// job_parse splits a note at.
 note_known_heading :: proc(line: string) -> bool {
 	n := h2(line)
 	return n != "" && known_section(n)

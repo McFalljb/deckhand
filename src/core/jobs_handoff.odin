@@ -531,8 +531,9 @@ job_handoff_open :: proc(r: ^Job_Run, def: Job_Def, go: bool, why := "") {
 }
 
 // The steps' outputs a handoff's prompt may name (temp): {prev} (the step before the handoff),
-// {<name>} (a named step's; any case).
+// {<name>} (a named step's; any case). None in a plain run (job_run_plain), as before steps.
 job_handoff_step_paths :: proc(r: ^Job_Run) -> [][2]string {
+	if job_run_plain(r) do return nil
 	out := make([dynamic][2]string, context.temp_allocator)
 	if n := len(r.steps); n >= 2 do append(&out, [2]string{"{prev}", r.steps[n - 2].out})
 	for st in r.steps do if st.name != "" && st.out != "" do append(&out, [2]string{strings.concatenate({"{", st.name, "}"}, context.temp_allocator), st.out})

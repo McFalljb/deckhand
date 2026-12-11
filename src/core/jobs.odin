@@ -1187,8 +1187,8 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 	// its steps and their outputs (docs/ATLAS.md §3.9): a legacy note keeps script.out; the pi step
 	// before a ## Handoff writes handoff.json, as before steps
 	r.legacy, r.digest, r.step = j.def.legacy, job_steps_digest(j.def.steps), -1
+	r.had_prompt, r.had_handoff = j.def.prompt != "", j.def.handoff != ""
 	r.steps = make([]Job_Step_Run, len(j.def.steps))
-	mkdir_private(fmt.tprintf("%s/steps", dir))
 	for st, i in j.def.steps {
 		r.steps[i] = {kind = st.kind, name = strings.clone(st.name)}
 		out := ""
@@ -1217,6 +1217,7 @@ job_start :: proc(j: ^Job, scheduled: i64) -> string {
 		job_skip(j, scheduled, "previous run still going")
 		return ""
 	}
+	mkdir_private(fmt.tprintf("%s/steps", dir)) // (only now: a skipped start leaves no run folder)
 	// a ## Script first (jobs_script.odin): its outcome (job_finish) decides whether the next step runs
 	if r.steps[0].kind == .Script {
 		j.run = r
@@ -1352,12 +1353,28 @@ job_handoff_launch :: proc(j: ^Job, r: ^Job_Run, source: string, from_agent: boo
 
 // The job is no longer the one run r started as: its note went, no longer parses, or changed its
 // id, access, folder or its steps' kinds, names or order (job_steps_digest; job_reparse rebuilds
-// j.def from the note at any time, a running job's too). Then the run must not go on to its next
-// step.
+// j.def from the note at any time, a running job's too). A legacy note's run compares as before
+// steps: whether it has a prompt and a handoff (and that it is still of the legacy shape). Then
+// the run must not go on to its next step.
 @(private = "file")
 job_run_note_changed :: proc(j: ^Job, r: ^Job_Run) -> bool {
 	d := j.def
-	return j.gone || job_runnable(j) != "" || d.id != r.job_id || d.access != r.access || d.folder != r.cwd || job_steps_digest(d.steps) != r.digest
+	if j.gone || job_runnable(j) != "" || d.id != r.job_id || d.access != r.access || d.folder != r.cwd || d.legacy != r.legacy do return true
+	if r.legacy do return (d.prompt != "") != r.had_prompt || (d.handoff != "") != r.had_handoff
+	return job_steps_digest(d.steps) != r.digest
+}
+
+// The text step i of run r runs now, from the note as it is (temp-free: the job's arena). A
+// legacy run's by its kind, as before steps (its note may have gained or lost a script since);
+// else by its place (job_run_note_changed: the same steps).
+@(private = "file")
+job_step_text :: proc(d: Job_Def, r: ^Job_Run, i: int) -> string {
+	if !r.legacy do return d.steps[i].text
+	#partial switch r.steps[i].kind {
+	case .Script: return d.script
+	case .Prompt: return d.prompt
+	}
+	return d.handoff
 }
 
 // Run r ends with this status and headline (a stage did not run: job_run_gate's).
@@ -1387,8 +1404,18 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 		job_finish(r)
 		return ""
 	}
-	// access: full: Deckhand control, a connection of the run's own (jobs_control.odin; all of the
-	// run's pi steps: revoked when it ends)
+	// a Follow-up continues the last Prompt's conversation: never a fresh one when pi did not keep
+	// it (pi would start a new session under that id, and the answer would lack its context)
+	if r.steps[i].kind == .Follow_Up && !job_session_kept(fmt.tprintf("%s/sessions", jd), r.session_id) {
+		r.spawn_error = strings.clone(JOB_FOLLOW_UP_NO_SESSION)
+		r.exit_code = -1
+		j.run = r
+		sched_log("%s: %s: %s", j.def.id, r.name, JOB_FOLLOW_UP_NO_SESSION)
+		job_finish(r)
+		return ""
+	}
+	// access: full: Deckhand control, a connection of the pi's own (jobs_control.odin; each pi
+	// step mints its token, revoked when that pi ends)
 	desk, control_env := job_control_start(r, j.def.access)
 	to_handoff := i + 1 < len(r.steps) && r.steps[i + 1].kind == .Handoff
 	preamble := fmt.tprintf("%s/preamble.md", dir)
@@ -1404,7 +1431,7 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 		delete(r.session_id)
 		r.session_id = new_uuid()
 	}
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), r.session_id, strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(j.def.steps[i].text, r, i), j.def.access, desk)
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), r.session_id, strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(job_step_text(j.def, r, i), r, i), j.def.access, desk)
 	// this pi's own watch (the loop and stall detectors; the limits count across the run)
 	sync.lock(&r.mu)
 	r.exit_code, r.same_calls, r.last_call, r.killed = 0, 0, 0, false
@@ -1432,6 +1459,20 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 	jobs_running_changed()
 	sched_log("%s: started %s (scheduled %s)", j.def.id, name, local_stamp(scheduled))
 	return ""
+}
+
+// A Follow-up whose Prompt's conversation pi did not keep (job_session_kept).
+JOB_FOLLOW_UP_NO_SESSION :: "the ## Follow-up's conversation is gone: pi kept no session for the ## Prompt before it"
+
+// Whether pi kept session id in session_dir: a file <time>_<id>.jsonl (pi writes it once the
+// conversation has a message; SessionManager.newSession).
+@(private = "file")
+job_session_kept :: proc(session_dir, id: string) -> bool {
+	if id == "" do return false
+	entries, _ := os.read_all_directory_by_path(session_dir, context.temp_allocator)
+	want := fmt.tprintf("_%s.jsonl", id)
+	for e in entries do if e.type == .Regular && strings.has_suffix(e.name, want) do return true
+	return false
 }
 
 // The preamble's lines on the steps (a note of more steps than one Script, Prompt and Handoff;
@@ -1515,6 +1556,9 @@ job_finish :: proc(r: ^Job_Run) {
 			r.th = nil
 		}
 		r.agent_secs += jobs_now() - r.agent_started
+		// this pi's Deckhand connection ends with it (jobs_control.odin), as before steps; a next
+		// pi step mints its own
+		socket_revoke_job(r.ref)
 		sync.lock(&r.mu)
 		clean := r.stop == .None && r.exit_code == 0 && r.error_text == "" && r.spawn_error == ""
 		answer := strings.clone(r.final_text, context.temp_allocator)
@@ -1560,8 +1604,8 @@ job_finish :: proc(r: ^Job_Run) {
 			j.handoff_open[key] = strings.clone(it.pi_session_id)
 		}
 	}
-	// the run ends here (not at a hand-over to its next step above): its Deckhand connection ends
-	// with it, whatever ended it (jobs_control.odin)
+	// the run ends here: its Deckhand connection ends with it, whatever ended it (jobs_control.odin;
+	// a pi step's that ended well went with that pi above)
 	socket_revoke_job(r.ref)
 	// a stopped run: whatever of its tree is left gets SIGKILL now, even if
 	// pi itself exited on SIGTERM (children may ignore it)
@@ -1895,7 +1939,7 @@ job_create :: proc(name_, schedule_, prompt_, folder_: string, for_project_ := "
 	if folder == "" do folder = "~"
 	if folder != "~" && !strings.has_prefix(folder, "~/") && !strings.has_prefix(folder, "/") do return "", "folder: an absolute path or ~/…"
 	// a prompt cannot end the Prompt section early
-	for l in strings.split_lines(prompt, context.temp_allocator) do if note_known_heading(l) do return "", "the prompt cannot contain a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+	for l in strings.split_lines(prompt, context.temp_allocator) do if note_known_heading(l) do return "", "the prompt cannot contain a " + NOTE_HEADINGS
 	id, date := job_new_id_date()
 	text := job_template(id, name, schedule, prompt, folder, date, for_project)
 	path, err := job_note_write_new(name, text)

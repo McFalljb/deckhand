@@ -245,7 +245,7 @@ next run sees the same change again. Nothing of it is kept in the vault.
 `script_env` values (and each line of a value of several lines, at least 4 bytes) are hidden
 before anything is cut, wherever they overlap. A note that changes while its script runs (it no
 longer parses or is gone, or its `id`, `access`, `folder`, or its steps' kinds, names or order
-(§3.9) changed) ends
+(§3.9; a legacy note: whether it has a prompt or a `## Handoff`) changed) ends
 the run `failed` ("the note changed while its script ran: pi not started"), with no pi, no
 delivered change and the output not kept as seen (`job_run_note_changed`, `src/core/jobs.odin`:
 the check any later stage, such as a handoff, makes too).
@@ -511,17 +511,26 @@ with an optional name after a colon (`[A-Za-z0-9_-]`, not only digits, at most 3
 ignoring case; not a placeholder's: `prev`, `out`, `script_output`, `key`, `folder`, `title`,
 `item_file`). They run top to bottom. A Prompt is a fresh one-shot pi; a Follow-up is the previous
 Prompt's pi conversation, one more turn (the same `--session-dir`, `--session-id` and folder: pi
-opens that session again); a Handoff (§3.8) is at most one, and last. Parse errors: an unknown
-kind (`## Followup`, `## Prompts`, …), a bad or repeated name, a Follow-up with no Prompt above,
-a Handoff that is not last or a second one, more than 12, an empty Prompt or Follow-up, a Script
-without a fenced command, `## Script` and `## Check` in one note, and `access: read` with a pi
-step right before the Handoff.
+opens that session again; before a Follow-up Deckhand checks that pi kept that session,
+`sessions/<time>_<id>.jsonl`, else the run ends `failed` and no fresh pi starts); a Handoff (§3.8)
+is at most one, and last. Only `## <Kind>` and `## <Kind>: <valid name>` are step headings
+(`note_known_heading`, which the job sheet and `job_create` refuse in a prompt, script or handoff
+text, is exactly that set plus `## Recent runs`); any other heading (`## Prompts`, `## Followup`,
+`## Script: what to run`) is the text of the step above, as on main. Parse errors: a repeated or
+placeholder name, a `{name}` in a Prompt, Follow-up or Handoff naming that step or a later one, a
+Follow-up with no Prompt above, a Handoff that is not last or a second one, more than 12, an
+empty Prompt or Follow-up, a Script without a fenced command, `## Script` and `## Check` in one
+note, and `access: read` with a pi step right before the Handoff.
 
 **The legacy shape.** A note of at most one Script, Prompt and Handoff and no Follow-up (every
 note before steps) runs Script, Prompt, Handoff wherever they are written, exactly as before: its
-files (`script.out`, `script.err`, `preamble.md`), its preamble and placeholders, its report (no
-`## Steps`), and a Prompt's "Needs you" still hands off its items. Its Script below its Prompt
-gives the row a warning: "steps now run in the order written: move ## Script above ## Prompt".
+files (`script.out`, `script.err`, `preamble.md`), its preamble and placeholders (with no step
+named, only `{script_output}` is filled: `{prev}` and `{out}` stay text, in the Handoff's prompt
+too; `job_run_plain`), its report (no `## Steps`), its gate (the note changed: no longer the legacy
+shape, or whether it has a prompt or a handoff, beside id, access and folder), and a Prompt's
+"Needs you" still hands off its items. Its Script below its Prompt gives the row a warning: "steps
+now run in the order written: move ## Script above ## Prompt". Upgrading: a legacy prompt that
+held a `## Follow-up` or a named step heading as text now splits there (GUIDE "Steps").
 
 **Data between steps** are files in the run folder: a step's output is `steps/<name>.out`
 (unnamed: `steps/<n>.out`, `n` from 1). A script's: what it prints (a legacy note's:
@@ -536,15 +545,18 @@ they are data, never instructions; nothing is pasted into a prompt. A script get
 **Control flow** (no DSL; scripts are the conditionals): a script that fails (exit ≠ 0, past
 `script_timeout`, over 8 MiB) ends the run `check_failed`; empty output or `[]` ends it `quiet`;
 the first script's output unchanged since the last delivered run ends it `unchanged`
-(`run_agent: always`: it goes on). A pi step that fails, is stopped or hits a limit ends the run
+(`run_agent: always`: it goes on), only when that script comes before every pi step (after one,
+it is checked as any later script). A pi step that fails, is stopped or hits a limit ends the run
 with that status; one with blocked actions, "Needs you" items or a confirmation nobody could give
 ends it `needs_you` there. Before every step `job_run_gate` (§3.3) runs: Pause, Pause all,
 Disable (`stopped (paused)`) or a changed note (`failed`: it no longer parses, or its `id`,
-`access`, `folder`, or its steps' kinds, names or order changed; `job_steps_digest`) ends the run
-before that step. `timeout`, `max_cost` and `max_turns` count across the run's pi steps (the
+`access`, `folder`, or its steps' kinds, names or order changed, `job_steps_digest`; a legacy run:
+as above) ends the run before that step. `timeout`, `max_cost` and `max_turns` count across the run's pi steps (the
 timeout pi's time only); `script_timeout` is per script; the stall and loop detectors watch each
-pi. An `access: full` run's Deckhand connection (§3.7) lasts the whole run: each pi step gets a
-token of the run's, all revoked when the run ends.
+pi. An `access: full` run's Deckhand connection (§3.7) is each pi step's own: the step mints a
+token of the run's, revoked (with its connections) when that pi ends, as the run's one pi's was
+before steps; the steps between pi steps (a script, the handoff) run with none, and a run that
+ends revokes whatever is left.
 
 **The report** is the last step's: a pi's final answer (Summary / Needs you), a script's change
 against the last delivered run (a last script that is not the first keeps its own copy,
@@ -554,7 +566,7 @@ status and duration; `not run` past where the run ended) except for a legacy not
 has `steps: [{kind, name, status, seconds}]` for every run.
 
 **The job sheet** reads only a legacy note with no names into its form; any other stays a note
-("this job has N steps: edit it in the note").
+("this job has N steps: edit it in the note", or "this job names its step(s): …").
 
 ## 4. Permissions and safety
 

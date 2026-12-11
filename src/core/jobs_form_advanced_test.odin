@@ -295,11 +295,21 @@ jobs_form_sections_in_place :: proc(t: ^testing.T) {
 		testing.expect_value(t, read_err(d[0]), fmt.tprintf("Stays a note: it has two %s sections", d[1]))
 	}
 	// steps in order (two of a kind, a Follow-up, a name): the form has no fields for them yet
-	for d in ([][2]string{{FRONT + "## Prompt\nA.\n\n## prompt\nB.\n", "2"}, {FRONT + SCRIPT + "## Prompt\nA.\n\n## Follow-up\nB.\n", "3"}, {FRONT + "## Script: list\n```sh\nls\n```\n\n## Prompt\nRead {list}.\n", "2"}}) {
+	for d in ([][2]string{
+		{FRONT + "## Prompt\nA.\n\n## prompt\nB.\n", "this job has 2 steps"},
+		{FRONT + SCRIPT + "## Prompt\nA.\n\n## Follow-up\nB.\n", "this job has 3 steps"},
+		{FRONT + "## Script: list\n```sh\nls\n```\n\n## Prompt\nRead {list}.\n", "this job names its steps"},
+		{FRONT + "## Prompt: ask\nA.\n", "this job names its step"},
+	}) {
 		_, derr := job_form_from_note(d[0])
-		testing.expect_value(t, derr, fmt.tprintf("this job has %s steps: edit it in the note", d[1]))
-		testing.expect_value(t, read_err(d[0]), fmt.tprintf("Stays a note: this job has %s steps: edit it in the note", d[1]))
+		testing.expect_value(t, derr, fmt.tprintf("%s: edit it in the note", d[1]))
+		testing.expect_value(t, read_err(d[0]), fmt.tprintf("Stays a note: %s: edit it in the note", d[1]))
 	}
+	// a heading that is not a step's (## Prompts, ## Script: two words) is the prompt's text, as
+	// before steps: the form reads the note
+	nm, nerr := job_form_from_note(FRONT + "## Prompt\nAnswer with:\n## Prompts\n## Script: what to run\n")
+	testing.expect_value(t, nerr, "")
+	testing.expect_value(t, nm.prompt, "Answer with:\n## Prompts\n## Script: what to run")
 
 	// CRLF, with a Handoff: unchanged stays byte for byte; an edit keeps CRLF
 	lf := FRONT + SCRIPT + "## Handoff\nOld {key}.\n\n" + RECENT + "- 2026-12-09 ok\n"

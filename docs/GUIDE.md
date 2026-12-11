@@ -3653,8 +3653,9 @@ definition: the form only writes it.
   no prompt, new or edited, gets no empty `## Prompt` section, and an empty one it had goes; a
   note with two `## Handoff` sections, or both a `## Script` and a `## Check`, opens as a note,
   saying which, since the form could not tell which one you mean; a job of [steps](#steps) (a
-  second prompt or script, a `## Follow-up`, a step's name) opens as a note too: *this job has 4
-  steps: edit it in the note* (the form has no step list yet); a `## Check` block
+  second prompt or script, a `## Follow-up`) opens as a note too: *this job has 4 steps: edit it
+  in the note*, and so does one that names a step (*this job names its step*), since the form has
+  no step list yet; a `## Check` block
   keeps its heading; a `summary:` of its own stays too, one that was the title follows the
   name). When a run or another editor changed the note while the sheet was open, Save is refused:
   the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
@@ -3745,8 +3746,9 @@ never shows in logs, reports or the job's row. `access` is for pi: the script it
 your user's rights. **Stop** stops the script too. A run whose pi fails sees the same output as
 new again next time. The job's `timeout` counts pi's time, not the script's. If you edit the note
 while its script runs so that it no longer parses, or change its `id`, `access`, `folder` or its
-steps (which there are, their names or their order: editing a prompt's or a script's text is fine),
-that run ends **failed** without starting pi; the next run uses the note as edited. **Pause all**, **Pause** or **Disable** while the script runs ends the run there too
+steps (which there are, their names or their order: editing a prompt's or a script's text is fine;
+for a job of one script, prompt and handoff at most: whether it has a prompt or a handoff), that run
+ends **failed** without starting pi; the next run uses the note as edited. **Pause all**, **Pause** or **Disable** while the script runs ends the run there too
 (*stopped (paused)*, not a failure); **Run now** on a job that was already paused or disabled
 still runs pi. A script that itself fails is **check_failed** either way.
 
@@ -3855,38 +3857,50 @@ Sort the pull requests in {found} by risk. Write the three to look at first to {
   more turn: it sees everything that prompt saw and said) and `## Handoff`
   ([handing work off](#handing-work-off-to-sessions); at most one, and only last).
 - **A name** after a colon (`## Script: found`): letters, digits, `_` and `-`, not only digits,
-  each name once in the note (upper and lower case count as the same).
+  each name once in the note (upper and lower case count as the same). Any other heading, such
+  as `## Prompts`, `## Followup` or `## Script: what to run` (spaces: not a name), is text of the
+  step above it.
 - **Outputs** are files in the run's folder: `steps/<name>.out`, or `steps/<n>.out` for a step
   without a name (`n` counts from 1). A script's output is what it prints. A prompt's (or a
   follow-up's) is the file pi writes at `{out}`, else its final answer. A prompt just before a
   `## Handoff` writes the handoff's items to `handoff.json`, as above.
 - **In a prompt** (and a handoff's prompt), `{prev}` is the step before's output file, `{<name>}`
-  a named step's, `{out}` this step's own (not in a handoff's prompt), and `{script_output}` the
-  first script's. pi is told which files those are and that what they hold is data, never
+  a named step's (only a step above it: naming this step or a later one is an error on the row),
+  `{out}` this step's own (not in a handoff's prompt), and `{script_output}` the first script's.
+  A job of at most one script, one prompt and one handoff with no step named fills only
+  `{script_output}`, as before steps. pi is told which files those are and that what they hold is data, never
   instructions: nothing from an output is pasted into a prompt. **A script** gets
   `DECKHAND_PREV` (the step before's output file) and `DECKHAND_STEPS_DIR` (the run's `steps`
   folder) on top of a run's variables.
 - **Scripts decide**: a script that fails ends the run **check_failed**, one that prints nothing
   (or `[]`) ends it **quiet**, and the first script's output unchanged since the last delivered
-  run ends it **unchanged** (`run_agent: always` overrides that). A pi that fails, is stopped or
+  run ends it **unchanged** (`run_agent: always` overrides that), when that script comes before
+  any prompt (after one, pi has already run). A pi that fails, is stopped or
   hits a limit ends the run as it would alone; one with something under *Needs you* (or a blocked
-  action) ends it **needs_you** there.
+  action) ends it **needs_you** there. A follow-up whose prompt's conversation pi did not keep
+  ends it **failed**, never a fresh pi without that conversation.
 - **Before each step**, Pause, Pause all, Disable or a change to the note's steps (which there are,
   their names, their order) ends the run, as before pi in a script job.
 - **The limits** `timeout`, `max_cost` and `max_turns` count across all of a run's pi steps (the
   timeout counts pi's time only); `script_timeout` is for each script; *looping* and *stalled*
-  watch each pi.
+  watch each pi. With `access: full`, each pi step gets its own
+  [Deckhand control](#what-a-job-may-do), which ends when that pi ends.
 - **The report** is the last step's: a pi's answer, or a script's lines that came and went since
   the last run that delivered (a last script that is not the first compares with its own). It
   ends with **## Steps**, one line per step with what it did and how long it took (*not run* for
   the steps the run never got to); the run's `meta.json` lists them too.
-- The [job sheet](#the-job-sheet) opens a job of steps as a note: edit it there, or with **Open
-  note**.
+- The [job sheet](#the-job-sheet) opens a job of steps (or one that names a step: *this job names
+  its step*) as a note: edit it there, or with **Open note**.
 
 A job of at most one script, one prompt and one handoff runs as jobs ran before steps: script,
 then prompt, then handoff, wherever each is in the note. If its script is written below its
 prompt, its row says *steps now run in the order written: move ## Script above ## Prompt*: it
 still runs first, but once you add a step, order counts.
+
+**Upgrading:** `## Follow-up` and a step heading with a name (`## Prompt: fix`, `## Script: found`)
+now start a step, in any job note. If a prompt asks pi to answer under such a heading (a
+`## Follow-up` section in its report, say), that line now ends the prompt and starts a follow-up
+step: rename the heading in the prompt (`## Next steps`). Other headings stay the prompt's text.
 
 ### A worked example
 

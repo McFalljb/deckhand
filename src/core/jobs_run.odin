@@ -123,6 +123,7 @@ Job_Run :: struct {
 	step:         int, // the step running (or the last one that ran); -1 = none yet
 	legacy:       bool, // the note's shape before steps (Job_Def.legacy): today's files, preamble and report
 	digest:       u64, // its steps' kinds, names and order when it started (job_run_note_changed)
+	had_prompt, had_handoff: bool, // a legacy note's: whether it had a prompt and a handoff (job_run_note_changed, as before steps)
 	// a ## Script step (jobs_script.odin)
 	script:       Job_Script,
 	script_phase: bool, // the script runs (r.th is its worker); job_finish takes it from there

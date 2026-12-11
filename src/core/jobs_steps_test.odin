@@ -14,6 +14,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -29,8 +30,14 @@ STX_PI :: `#!/bin/sh
 D=@D@
 { printf '%s\n' "$@"; echo '-- end'; } >> $D/pi.args
 echo x >> $D/pi.ran
-for a; do last="$a"; done
-[ -f $D/pi.sleep ] && sleep 2
+sdir=''; sid=''; prev=''
+for a; do
+	case "$prev" in --session-dir) sdir="$a";; --session-id) sid="$a";; esac
+	prev="$a"; last="$a"
+done
+# pi keeps its session (<dir>/<time>_<id>.jsonl) once it has a message
+[ -f $D/pi.nosession ] || { mkdir -p "$sdir"; [ -n "$(ls "$sdir" | grep "_$sid.jsonl")" ] || echo '{}' > "$sdir/2026-12-10T00-00-00-000Z_$sid.jsonl"; }
+[ -f $D/pi.sleep ] && sleep $(cat $D/pi.sleep)
 case "$last" in *"WRITE "*) p=${last#*WRITE }; p=${p%% *}; echo "written by pi" > "$p";; esac
 word=${last%% *}
 [ -f $D/pi.fail ] && exit 1
@@ -189,16 +196,21 @@ jobs_steps_parse :: proc(t: ^testing.T) {
 	e := parse(HEAD + "## Prompt\n\n## Script\n```sh\nls\n```\n")
 	testing.expect(t, e.err == "" && len(e.steps) == 1 && e.steps[0].kind == .Script, e.err)
 	SCRIPT :: "## Script\n```sh\nls\n```\n\n"
+	// a heading that only looks like a step's is the text of the step above it, as before steps
+	txt := parse(HEAD + "## Prompt\nAnswer with:\n## Prompts\n## Followup\n## Follow up\n## Script: what to run\n## Prompt: 2\n## Prompt:\n## Handoffs\n")
+	testing.expect_value(t, txt.err, "")
+	testing.expect(t, txt.legacy && len(txt.steps) == 1, "one prompt")
+	testing.expect_value(t, txt.prompt, "Answer with:\n## Prompts\n## Followup\n## Follow up\n## Script: what to run\n## Prompt: 2\n## Prompt:\n## Handoffs")
+	for l in ([]string{"## Prompts", "## Followup", "## Script: what to run", "## Prompt: 2", "## Prompt:"}) do testing.expectf(t, !note_known_heading(l), "%q is a step's heading", l)
 	bad := [][2]string {
-		{HEAD + "## Followup\nx\n\n## Prompt\nhi\n", "not a kind of step"},
 		{HEAD + "## Script: a\n```sh\nls\n```\n\n## Prompt: A\nhi\n", "two steps are named A"},
 		{HEAD + "## Follow-up\nmore\n\n## Prompt\nhi\n\n## Prompt\nho\n", "continues the conversation"},
 		{HEAD + SCRIPT + "## Follow-up\nmore\n\n## Prompt\nhi\n", "continues the conversation"},
 		{HEAD + "## Prompt\nhi\n\n## Handoff\nGo.\n\n## Prompt\nho\n", "must be the last step"},
 		{HEAD + SCRIPT + "## Handoff\nGo.\n\n## Handoff\nAgain.\n", "two ## Handoff steps"},
-		{HEAD + "## Script: two words\n```sh\nls\n```\n", "a step's name"},
-		{HEAD + "## Prompt: 2\nhi\n", "a step's name"},
-		{HEAD + "## Prompt:\nhi\n", "a step's name"},
+		{HEAD + "## Prompt: plan\nRead {Plan}.\n\n## Prompt\nhi\n", "step 1: {Plan} names step 1, which has not run yet"},
+		{HEAD + "## Prompt\nRead {fix}.\n\n## Prompt: fix\nhi\n", "step 1: {fix} names step 2"},
+		{HEAD + "## Script: s\n```sh\nls\n```\n\n## Handoff: h\nGo {key} {h}.\n", "step 2: {h} names step 2"},
 		{HEAD + "## Script: prev\n```sh\nls\n```\n\n## Prompt\nhi\n", "placeholder"},
 		{HEAD + "## Script: Item_File\n```sh\nls\n```\n\n## Prompt\nhi\n", "placeholder"},
 		{HEAD + "## Prompt\nhi\n\n## Prompt\n\n## Prompt\nho\n", "step 2 (## Prompt) is empty"},
@@ -376,7 +388,7 @@ jobs_steps_gate_between_steps :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fx := stx_setup()
 	defer stx_done(fx)
-	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("x"))
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("2"))
 	SCRIPT :: "## Script\n```sh\necho after\n```\n\n## Script\n```sh\ncat \"$DECKHAND_PREV\"\n```" // two: steps in order
 	mid_run :: proc(t: ^testing.T, fx: Stx, id: string, during: proc(fx: Stx, id: string)) -> Job_Row {
 		before := ""
@@ -429,4 +441,110 @@ jobs_steps_legacy_record :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(meta, `"steps":[{"kind":"script","name":"","status":"ok","seconds":`) && strings.contains(meta, `{"kind":"prompt","name":"","status":"ok","seconds":`), "meta: %s", meta)
 	testing.expect_value(t, stx_read(fmt.tprintf("%s/steps/2.out", dir)), "## Summary\nanswered read")
 	testing.expect_value(t, len(stx_row("l1").warnings), 1)
+}
+
+// Review 1: a start skipped as "previous run still going" leaves no run folder behind (retention
+// counts every folder in runs/).
+@(test)
+jobs_steps_skipped_start_leaves_no_folder :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := stx_setup()
+	defer stx_done(fx)
+	stx_note(fx, "k1", nil, "## Prompt\nfirst", "## Prompt\nsecond")
+	os.make_directory_all(fmt.tprintf("%s/jobs/k1", fx.data))
+	fd := run_lock(fmt.tprintf("%s/jobs/k1/run.lock", fx.data))
+	testing.expect(t, fd >= 0, "the lock")
+	res := run_command(Job_Run_Now{job = "k1"}, Caller{kind = .UI})
+	testing.expect(t, res.ok, res.error)
+	if fd >= 0 do posix.close(posix.FD(fd))
+	run_command(Jobs_Sync{})
+	testing.expectf(t, len(stx_row("k1").recent) > 0 && strings.contains(stx_row("k1").recent[0], "previous run still going"), "skipped: %v", stx_row("k1").recent)
+	runs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/jobs/k1/runs", fx.data), context.temp_allocator)
+	testing.expectf(t, len(runs) == 0, "a run folder is left: %d", len(runs))
+	testing.expect_value(t, stx_pi_runs(fx), 0)
+}
+
+// Review 1: a first script after a pi step (steps in order: two prompts) is not the run's change check: pi already ran, so its
+// output the same as last time is not "unchanged" (the run is delivered, as a last script's).
+@(test)
+jobs_steps_script_after_pi_never_unchanged :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := stx_setup()
+	defer stx_done(fx)
+	stx_note(fx, "a1", nil, "## Prompt\nfirst", "## Prompt\nsecond", "## Script\n```sh\necho posted\n```")
+	r := stx_run(t, "a1")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, r.last_headline, "+ posted")
+	r = stx_run(t, "a1")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, r.last_headline, "the script's output is the same as the last delivered run's")
+	testing.expect_value(t, stx_pi_runs(fx), 4)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/jobs/a1/script.last", fx.data)), "not the change check's output")
+	testing.expect_value(t, stx_read(fmt.tprintf("%s/jobs/a1/steps/3.last", fx.data)), "posted\n")
+}
+
+// Review 1: a Follow-up whose Prompt's session pi did not keep fails, never a fresh pi.
+@(test)
+jobs_steps_follow_up_without_its_session :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := stx_setup()
+	defer stx_done(fx)
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.nosession", fx.dir), transmute([]u8)string("x"))
+	stx_note(fx, "m1", nil, "## Prompt\nfirst", "## Follow-up\nmore")
+	r := stx_run(t, "m1")
+	testing.expect_value(t, r.last_status, "failed")
+	testing.expect_value(t, r.last_headline, JOB_FOLLOW_UP_NO_SESSION)
+	testing.expect_value(t, stx_pi_runs(fx), 1)
+	meta := stx_read(fmt.tprintf("%s/meta.json", stx_run_dir(fx, "m1", r)))
+	testing.expectf(t, strings.contains(meta, `{"kind":"follow-up","name":"","status":"failed"`), "meta: %s", meta)
+}
+
+// The timeout counts pi's time across the run's pi steps: two pi of 3 s each under timeout: 5s.
+@(test)
+jobs_steps_timeout_across_pi_steps :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := stx_setup()
+	defer stx_done(fx)
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("3"))
+	stx_note(fx, "t1", []string{"timeout: 5s"}, "## Prompt\nfirst", "## Prompt\nsecond")
+	r := stx_run(t, "t1")
+	testing.expect_value(t, r.last_status, "timeout")
+	testing.expect_value(t, r.last_headline, "stopped: over its timeout (5s)")
+	testing.expect_value(t, stx_pi_runs(fx), 2)
+	meta := stx_read(fmt.tprintf("%s/meta.json", stx_run_dir(fx, "t1", r)))
+	testing.expectf(t, strings.contains(meta, `{"kind":"prompt","name":"","status":"ok"`) && strings.contains(meta, `{"kind":"prompt","name":"","status":"timeout"`), "meta: %s", meta)
+}
+
+// Review 1: a legacy note's run asks the gate what it asked before steps (whether it has a prompt
+// and a handoff, its id, access and folder): naming its prompt while its script runs does not
+// stop it; removing the prompt does.
+@(test)
+jobs_steps_legacy_gate_as_before :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := stx_setup()
+	defer stx_done(fx)
+	mid_script :: proc(t: ^testing.T, fx: Stx, id, prompt_after: string) -> Job_Row {
+		started := fmt.tprintf("%s/%s.started", fx.dir, id)
+		go := fmt.tprintf("%s/%s.go", fx.dir, id)
+		script := fmt.tprintf("## Script\n```sh\ntouch %s; while [ ! -f %s ]; do sleep 0.02; done; echo found\n```", started, go)
+		stx_note(fx, id, nil, script, "## Prompt\nread {script_output}")
+		res := run_command(Job_Run_Now{job = id}, Caller{kind = .UI})
+		testing.expectf(t, res.ok, "%s: %s", id, res.error)
+		for _ in 0 ..< 500 {
+			if os.exists(started) do break
+			time.sleep(10 * time.Millisecond)
+		}
+		time.sleep(20 * time.Millisecond) // a newer mtime for the scan
+		if prompt_after != "" do stx_note(fx, id, nil, script, prompt_after)
+		else do stx_note(fx, id, nil, script)
+		_ = os.write_entire_file(go, transmute([]u8)string("1"))
+		return stx_wait(t, id, "")
+	}
+	r := mid_script(t, fx, "n1", "## Prompt: read\nread {script_output}")
+	testing.expect_value(t, r.last_status, "ok")
+	testing.expect_value(t, stx_pi_runs(fx), 1)
+	r = mid_script(t, fx, "n2", "")
+	testing.expect_value(t, r.last_status, "failed")
+	testing.expect_value(t, r.last_headline, "the note changed while its script ran: pi not started")
+	testing.expect_value(t, stx_pi_runs(fx), 1)
 }

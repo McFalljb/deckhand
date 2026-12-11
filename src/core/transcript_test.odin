@@ -10,25 +10,33 @@ package core
 // run the same lines beside their own.
 //
 //   # text                  copied to the transcript (so is every script line)
-//   fixture NAME ARGS       state set up without a command (TR_FIXTURES); its changes are not written
+//   fixture NAME ARGS       state set up without a command (TR_FIXTURES); its changes are not written.
+//                           Each verb (fixture, set, show, check) takes its own k= keys and up to
+//                           its count of words (Tr_Verb); any other is the script's mistake
 //   as CALLER               ui | ui:web | ui:hub | control | script | internal | panel:TAB[:claude] |
 //                           app:TAB | mod:ID[:CAP,CAP..] (Mod_Cap names; default display)
 //   > JSON                  run as the caller; $rep(N,TEXT) is TEXT N times, comma-joined (%d = 1..N;
-//                           TEXT ends at the first `)` and must be whole: no `)` inside it)
+//                           TEXT ends at the first `)` and must be whole: no `)` inside it). Nothing
+//                           may follow the JSON object
 //   each C1 C2 .. > JSON    the same command as each caller in turn
 //   set NAME ARGS           a named poke (TR_SETS), else `set PATH VALUE`: a State field by path
 //                           (layout.left_width, tab:101.status, session:5.title); enums by name.
-//                           Then what run_command derives after a change (tr_derive) runs
+//                           When it changed State, after_change runs (commands.odin), as after a
+//                           command that changed it
 //   show NAME ARGS          a read-only view (TR_SHOWS)
 //   check NAME ARGS         a relation a golden cannot state (TR_CHECKS)
 //   never TEXT              from here on TEXT must not be written, nor be in a file written or in
 //                           what the command log keeps (command_json, redacted)
+//   raw PATH                from here on the field at PATH (as a `~` or `@` line writes it; * is any
+//                           text) is written as its number, not as a clock; one that is never
+//                           written fails the script
 //
 // What is written, under a line:
 //   [CALLER] {reply}        the command's result (`parse: ERROR` when the parser refused it)
 //   ~ SECTION.path = value  a stream field that changed (zero values too); `~ path gone`,
-//                           `~ SECTION gone`. A clock (tr_render) is written relative to now:
-//                           <now>, <now-3m>; `(changed)` after it when it moved but reads the same
+//                           `~ SECTION gone`. A clock (tr_render) is written relative to the
+//                           script's start: <now>, <now-3m>, <now:s>; `(changed)` after it when it
+//                           moved but reads the same
 //   ! STUB ...              what left the core through a stub (the pi bridge, an OS notification)
 //   @ FILE path = value     a file under the fixture home changed (JSON files field by field)
 //   FAILED: ...             a mistake in the script (an unknown verb, caller, fixture, number...),
@@ -67,6 +75,14 @@ Tr :: struct {
 	failures:  int, // FAILED lines: the test fails at the end, golden or not
 	settle:    bool, // fixtures since the stream was last read: read quietly before the next line
 	root:      string, // where tests/ and build/ are (tr_root; the harness's own test: a temp folder)
+	now:       time.Time, // the script's start: fixtures' ages count back from it, clocks are written from it
+	raws:      [dynamic]Tr_Raw, // raw PATH: fields written as numbers
+	poked:     bool, // the set line being run changed State
+}
+
+Tr_Raw :: struct {
+	path: string, // * is any text
+	hits: int,
 }
 
 // Another machine's replica and mirror (fixture machine).
@@ -76,10 +92,14 @@ Tr_Mirror :: struct {
 	m:  Machine_Mirror,
 }
 
-// A named verb: args are the line's words after the name (quotes taken off), kv its k=v words.
+// A named verb: args are the line's words after the name that are not k=v (quotes taken off), kv
+// its k=v words. keys: the k= it takes (space-separated); words: how many args it takes at most.
+// tr_line fails a line with any other key or more words, and does not run it.
 Tr_Verb :: struct {
-	name: string,
-	run:  proc(tr: ^Tr, args: []string, kv: map[string]string),
+	name:  string,
+	keys:  string,
+	words: int,
+	run:   proc(tr: ^Tr, args: []string, kv: map[string]string),
 }
 
 // The window's verbs beside the core's (looked up first).
@@ -94,13 +114,13 @@ tr_cur: ^Tr
 
 TR_FIXTURES := [?]Tr_Verb {
 	// project id=1 label=web cwd=/tmp/p: a project, selected
-	{"project", proc(tr: ^Tr, _: []string, kv: map[string]string) {
+	{"project", "id label cwd", 0, proc(tr: ^Tr, _: []string, kv: map[string]string) {
 		p := Project{id = tr_u64(tr_need(kv, "id")), group = .Projects, cwd = strings.clone(kv["cwd"] or_else "/tmp/proj"), label = strings.clone(kv["label"] or_else "proj")}
 		append(&state.projects, p)
 		state.selected_project = p.id
 	}},
 	// session id=5 title=T [project=1] [cwd=/x] tabs=SPEC,SPEC: an open session (tr_tab: SPEC)
-	{"session", proc(tr: ^Tr, _: []string, kv: map[string]string) {
+	{"session", "id title project cwd tabs", 0, proc(tr: ^Tr, _: []string, kv: map[string]string) {
 		if "tabs" not_in kv {
 			tr_fail(tr, "session: no tabs=")
 			return
@@ -109,13 +129,13 @@ TR_FIXTURES := [?]Tr_Verb {
 		tr_session(tr_u64(tr_need(kv, "id")), kv["title"] or_else "", ..strings.split(tr_need(kv, "tabs"), ",", context.temp_allocator), project = pid, cwd = kv["cwd"] or_else "")
 	}},
 	// history id=zz title=T: a closed session of the selected project's
-	{"history", proc(tr: ^Tr, _: []string, kv: map[string]string) {
+	{"history", "id title", 0, proc(tr: ^Tr, _: []string, kv: map[string]string) {
 		id := tr_need(kv, "id")
 		append(&state.sessions, Session{id = strings.clone(id), path = fmt.aprintf("/tmp/proj/%s.jsonl", id), title = strings.clone(kv["title"])})
 	}},
 	// machine no=3 name=nuc status=online [session=9 title=T tabs=SPEC,..]: another machine, and a
 	// session of its as its link mirrors it (mirror_merge)
-	{"machine", proc(tr: ^Tr, _: []string, kv: map[string]string) {
+	{"machine", "no name status session title tabs", 0, proc(tr: ^Tr, _: []string, kv: map[string]string) {
 		state.settings.remote_machines = true
 		no := tr_u64(tr_need(kv, "no"))
 		ms := make([]Machine_View, len(state.machines) + 1)
@@ -135,24 +155,24 @@ TR_FIXTURES := [?]Tr_Verb {
 		append(&tr.mirrors, x)
 	}},
 	// home: a temp folder as home_root; the files under it are watched (`@` lines)
-	{"home", proc(tr: ^Tr, _: []string, _: map[string]string) {
+	{"home", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		if tr.home != "" do return
 		tr.home = tk_dir(tr.t, "tr")
 		tk_home(tr.t, tr.home)
 	}},
 	// file PATH TEXT: a file under the home
-	{"file", proc(tr: ^Tr, args: []string, _: map[string]string) {
+	{"file", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		if tr.home == "" do tr_fail(tr, "file: no fixture home")
 		else if len(args) != 2 do tr_fail(tr, "file: PATH TEXT")
 		else do tk_write(fmt.tprintf("%s/%s", tr.home, args[0]), args[1])
 	}},
 	// workspace: the workspace is saved in the home, after each line that changed it (persist.odin)
-	{"workspace", proc(tr: ^Tr, _: []string, _: map[string]string) {
+	{"workspace", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		if tr.home == "" do tr_fail(tr, "workspace: no fixture home")
 		else do persist_init(tr.home)
 	}},
 	// clear sessions | machines
-	{"clear", proc(tr: ^Tr, args: []string, _: map[string]string) {
+	{"clear", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		switch args[0] if len(args) > 0 else "" {
 		case "sessions":
 			for i := len(state.open_sessions) - 1; i >= 0; i -= 1 do if state.open_sessions[i].machine == 0 {
@@ -216,37 +236,43 @@ tr_tab :: proc(spec: string) -> Tab {
 		}
 		n, ok := strconv.parse_int(age[:len(age) - 1], 10)
 		if unit == 0 || !ok || n < 0 do tr_bad(fmt.tprintf("tab %s: an age is N and s, m or h: %s", spec, age))
-		else do t.status_since = time.time_add(time.now(), -time.Duration(n) * unit)
+		else do t.status_since = time.time_add(tr_now(), -time.Duration(n) * unit)
 	}
 	return t
+}
+
+// The script's start (Tr.now), else (a hand-written test) the time.
+tr_now :: proc() -> time.Time {
+	return tr_cur != nil ? tr_cur.now : time.now()
 }
 
 // ---- pokes, views and checks ----
 
 TR_SETS := [?]Tr_Verb {
 	// bridge up | down: whether the pi bridge stub takes what is sent
-	{"bridge", proc(tr: ^Tr, args: []string, _: map[string]string) {
+	{"bridge", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		if len(args) != 1 || (args[0] != "up" && args[0] != "down") do tr_fail(tr, "set bridge up|down")
 		else do tr.bridge_up = args[0] == "up"
 	}},
 	// restore: the workspace as the home's workspace.json holds it now (workspace_restore)
-	{"restore", proc(tr: ^Tr, _: []string, _: map[string]string) {
+	{"restore", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		text, _ := os.read_entire_file(persist.path, context.temp_allocator)
 		if err := workspace_restore(string(text)); err != "" do fmt.sbprintf(&tr.out, "  restore: %s\n", err)
+		else do tr.poked = true
 	}},
 }
 
 TR_SHOWS := [?]Tr_Verb {
 	// status TAB: its row's mark, its need, whether pi waits, its tooltip
-	{"status", proc(tr: ^Tr, args: []string, _: map[string]string) {
+	{"status", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		_, tab, _ := find_tab(tr_u64(args[0] if len(args) > 0 else ""))
 		if tab == nil do fmt.sbprintf(&tr.out, "  no tab\n")
 		else do fmt.sbprintf(&tr.out, "  dot=%v need=%d waiting=%v explain=%q\n", tab_status_view(tab^).dot, tab_need(tab^), tab.waiting, status_explain(tab^))
 	}},
 	// attention: the Attention view's rows (session, group), ⌥⌘A's list and where it goes next
-	{"attention", proc(tr: ^Tr, _: []string, _: map[string]string) {tr_show_attention(tr)}},
+	{"attention", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {tr_show_attention(tr)}},
 	// fleet: the counts the title bar's pill shows
-	{"fleet", proc(tr: ^Tr, _: []string, _: map[string]string) {
+	{"fleet", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		f := fleet_tally()
 		fmt.sbprintf(&tr.out, "  need=%d unseen=%d working=%d\n", fleet_need(f), f.unseen, f.working)
 	}},
@@ -263,7 +289,7 @@ tr_show_attention :: proc(tr: ^Tr) {
 
 TR_CHECKS := [?]Tr_Verb {
 	// attention_counts: each group's rows are the fleet's count of it (no filter)
-	{"attention_counts", proc(tr: ^Tr, _: []string, _: map[string]string) {
+	{"attention_counts", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		counts: [Attention_Group]int
 		for r in attention_rows() do counts[r.group] += 1
 		f := fleet_tally()
@@ -391,6 +417,27 @@ tr_expand :: proc(tr: ^Tr, s: string) -> (string, bool) {
 	return strings.to_string(b), true
 }
 
+// Where the object or array s starts with ends (0: s is not one that closes; the parser says why).
+@(private = "file")
+tr_json_end :: proc(s: string) -> int {
+	t := strings.trim_left_space(s)
+	off := len(s) - len(t)
+	if t == "" || (t[0] != '{' && t[0] != '[') do return 0
+	depth, quoted := 0, false
+	for i := 0; i < len(t); i += 1 {
+		switch {
+		case quoted && t[i] == '\\': i += 1
+		case t[i] == '"':             quoted = !quoted
+		case quoted:
+		case t[i] == '{' || t[i] == '[': depth += 1
+		case t[i] == '}' || t[i] == ']':
+			depth -= 1
+			if depth == 0 do return off + i + 1
+		}
+	}
+	return 0
+}
+
 // JSON text whose strings, objects and arrays all close.
 @(private = "file")
 tr_whole :: proc(s: string) -> bool {
@@ -408,7 +455,9 @@ tr_whole :: proc(s: string) -> bool {
 	return depth == 0 && !quoted
 }
 
-// A line's words: "quoted" (Odin escapes) or k="quoted" as one word, quotes taken off.
+// A line's words: "quoted" (Odin escapes) or k="quoted" as one word, quotes taken off; args the
+// ones that are not k=v. A quote left open, a quoted word that is not whole, a key given twice:
+// the script's mistake (tr_bad).
 tr_words :: proc(s: string) -> (args: []string, kv: map[string]string) {
 	out := make([dynamic]string, context.temp_allocator)
 	kv = make(map[string]string, context.temp_allocator)
@@ -423,13 +472,23 @@ tr_words :: proc(s: string) -> (args: []string, kv: map[string]string) {
 			i += 1
 		}
 		w := s[start:min(i, len(s))]
+		if quoted {
+			tr_bad(fmt.tprintf("a quote left open: %s", w))
+			break
+		}
 		k, eq, v := strings.partition(w, "=")
 		if eq == "" || strings.has_prefix(w, `"`) do k, v = "", w
 		if strings.has_prefix(v, `"`) {
-			if u, _, ok := strconv.unquote_string(v, context.temp_allocator); ok do v = u
+			u, _, ok := strconv.unquote_string(v, context.temp_allocator)
+			if !ok || len(u) == 0 && v != `""` {
+				tr_bad(fmt.tprintf("not one quoted text: %s", v))
+				continue
+			}
+			v = u
 		}
-		if k != "" do kv[k] = v
-		append(&out, k != "" ? w : v)
+		if k == "" do append(&out, v)
+		else if k in kv do tr_bad(fmt.tprintf("%s= twice", k))
+		else do kv[k] = v
 	}
 	return out[:], kv
 }
@@ -455,44 +514,73 @@ tr_flatten :: proc(path: string, v: json.Value, into: ^map[string]string) {
 	}
 }
 
-// A clock is any integer that reads as nanoseconds from TR_CLOCK_PAST before now to TR_CLOCK_AHEAD
-// after it (time.Time on the wire, and i64 stamps such as shown_at): it is written relative to now
-// (<now> within TR_CLOCK_NOW, else <now-3m>, <now+2h>, to the second), so a golden does not hold
-// the day it ran. Nothing is hidden: the value moves, the text moves (tr_diff writes `(changed)`
-// after one that moved within the same text). An id or a hash in that range reads as a clock too,
-// and its changes still show.
-TR_CLOCK_PAST :: 2 * 365 * 24 * time.Hour
-TR_CLOCK_AHEAD :: 60 * 24 * time.Hour
-TR_CLOCK_NOW :: 5 * time.Second
+// A clock is an integer that reads as a time within TR_CLOCK_WINDOW of the script's start (Tr.now):
+// nanoseconds (time.Time on the wire, i64 stamps such as shown_at), milliseconds or seconds since
+// the epoch (`:ms`, `:s` after it). It is written relative to that start, so a golden does not
+// hold the day it ran: a fixture's age exactly (<now-9m>, however long the script took to get
+// there); one from the script's start to TR_CLOCK_RUN after it (what the product stamped while
+// the script ran) as <now>; any other to the second (<now+2h>, <now-90s:s>). Nothing is hidden:
+// the value moves, the text moves (tr_diff writes `(changed)` after one that moved within the
+// same text). A number in the window that is not a clock (a hash): `raw PATH`.
+TR_CLOCK_WINDOW :: 400 * 24 * time.Hour
+TR_CLOCK_RUN :: 10 * time.Minute
 
-@(private = "file")
-tr_render :: proc(v: string) -> string {
+tr_render :: proc(now: time.Time, v: string) -> string {
 	n, ok := strconv.parse_i64(v, 10)
 	if !ok do return v
-	now := time.now()._nsec
-	d := time.Duration(n - now)
-	if d < -TR_CLOCK_PAST || d > TR_CLOCK_AHEAD do return v
-	if abs(d) < TR_CLOCK_NOW do return "<now>"
-	sec := (i64(d) + (d < 0 ? -500_000_000 : 500_000_000)) / 1_000_000_000
-	sign := sec < 0 ? "-" : "+"
-	sec = abs(sec)
-	if sec % 3600 == 0 do return fmt.tprintf("<now%s%dh>", sign, sec / 3600)
-	if sec % 60 == 0 do return fmt.tprintf("<now%s%dm>", sign, sec / 60)
-	return fmt.tprintf("<now%s%ds>", sign, sec)
+	Unit :: struct {
+		ns:  i64,
+		tag: string,
+	}
+	for u in ([]Unit{{1, ""}, {1_000_000, ":ms"}, {1_000_000_000, ":s"}}) {
+		at, lim := now._nsec / u.ns, i64(TR_CLOCK_WINDOW) / u.ns
+		if n < at - lim || n > at + lim do continue
+		d := (n - at) * u.ns // from the start as this unit writes it (the product's seconds: cut down)
+		if d >= 0 && d < i64(TR_CLOCK_RUN) do return fmt.tprintf("<now%s>", u.tag)
+		sec := (d + (d < 0 ? -500_000_000 : 500_000_000)) / 1_000_000_000
+		if sec == 0 do return fmt.tprintf("<now%s>", u.tag)
+		sign := sec < 0 ? "-" : "+"
+		sec = abs(sec)
+		if sec % 3600 == 0 do return fmt.tprintf("<now%s%dh%s>", sign, sec / 3600, u.tag)
+		if sec % 60 == 0 do return fmt.tprintf("<now%s%dm%s>", sign, sec / 60, u.tag)
+		return fmt.tprintf("<now%s%ds%s>", sign, sec, u.tag)
+	}
+	return v
+}
+
+// * in p is any text.
+@(private = "file")
+tr_glob :: proc(p, s: string) -> bool {
+	if p == "" do return s == ""
+	if p[0] == '*' {
+		for i in 0 ..= len(s) do if tr_glob(p[1:], s[i:]) do return true
+		return false
+	}
+	return s != "" && p[0] == s[0] && tr_glob(p[1:], s[1:])
 }
 
 // One section's (or file's) fields now against before: the lines that say what changed, every
 // field that is new included (zero ones too: "" and null differ, as an item's [0] = 0 does).
+// prefix: "~ " or "@ FILE ".
 @(private = "file")
-tr_diff :: proc(lines: ^[dynamic]string, prefix: string, old: map[string]string, now: map[string]string) {
-	for k, v in now {
+tr_diff :: proc(tr: ^Tr, lines: ^[dynamic]string, prefix: string, old: map[string]string, cur: map[string]string) {
+	for k, v in cur {
 		was, had := old[k]
 		if had && was == v do continue
-		r := tr_render(v)
-		if had && tr_render(was) == r do r = fmt.tprintf("%s (changed)", r)
+		path := fmt.tprintf("%s%s", prefix[2:], k)
+		raw := false
+		for &x in tr.raws do if tr_glob(x.path, path) {
+			x.hits += 1
+			raw = true
+		}
+		r := v
+		if !raw {
+			r = tr_render(tr.now, v)
+			if had && tr_render(tr.now, was) == r do r = fmt.tprintf("%s (changed)", r)
+		}
 		append(lines, fmt.tprintf("%s%s = %s", prefix, k, r))
 	}
-	for k in old do if k not_in now do append(lines, fmt.tprintf("%s%s gone", prefix, k))
+	for k in old do if k not_in cur do append(lines, fmt.tprintf("%s%s gone", prefix, k))
 }
 
 @(private = "file")
@@ -529,7 +617,7 @@ tr_changes :: proc(tr: ^Tr, quiet := false) {
 			}
 			now := make(map[string]string, context.temp_allocator)
 			tr_flatten(name, sec, &now)
-			tr_diff(&lines, "~ ", old^, now)
+			tr_diff(tr, &lines, "~ ", old^, now)
 			tr_keep(old, now)
 		}
 		tr_replica_check(tr, delta, names[:], gone)
@@ -638,7 +726,7 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 			v, err := json.parse_string(text, .JSON, true, context.temp_allocator)
 			if err == nil {
 				tr_flatten("", v, &b)
-				tr_diff(lines, fmt.tprintf("@ %s ", name), a, b)
+				tr_diff(tr, lines, fmt.tprintf("@ %s ", name), a, b)
 				continue
 			}
 		}
@@ -655,6 +743,10 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 	caller, cok := tr_caller(tr, who)
 	expanded, eok := tr_expand(tr, text)
 	if !cok || !eok do return
+	if end := tr_json_end(expanded); end > 0 && strings.trim_space(expanded[end:]) != "" {
+		tr_fail(tr, fmt.tprintf("> JSON: something after the JSON: %s", strings.trim_space(expanded[end:])))
+		return
+	}
 	cmd, err := parse_command(expanded, context.temp_allocator)
 	if err != "" {
 		fmt.sbprintf(&tr.out, "  [%s] parse: %s\n", who, err)
@@ -675,28 +767,31 @@ tr_find :: proc(name: string, tables: ..[]Tr_Verb) -> ^Tr_Verb {
 	return nil
 }
 
-// A State field by path: layout.left_width, tab:ID.field, session:ID.field.
+// A State field by path: layout.left_width, tab:ID.field, session:ID.field; changed: it holds
+// another value now.
 @(private = "file")
-tr_set_path :: proc(path, value: string) -> string {
+tr_set_path :: proc(path, value: string) -> (err: string, changed: bool) {
 	p: rawptr = &state
 	ti := type_info_of(State)
 	rest := path
 	head, _, tail := strings.partition(path, ".")
 	if strings.has_prefix(head, "tab:") {
 		_, tab, _ := find_tab(tr_u64(head[4:]))
-		if tab == nil do return "no such tab"
+		if tab == nil do return "no such tab", false
 		p, ti, rest = tab, type_info_of(Tab), tail
 	} else if strings.has_prefix(head, "session:") {
 		s := find_session(tr_u64(head[8:]))
-		if s == nil do return "no such session"
+		if s == nil do return "no such session", false
 		p, ti, rest = s, type_info_of(Open_Session), tail
 	}
 	for name in strings.split(rest, ".", context.temp_allocator) {
 		f := reflect.struct_field_by_name(ti.id, name)
-		if f.type == nil do return fmt.tprintf("no field %s", name)
+		if f.type == nil do return fmt.tprintf("no field %s", name), false
 		p, ti = rawptr(uintptr(p) + f.offset), f.type
 	}
-	return tr_assign(p, ti, value)
+	before := fmt.tprint(any{p, ti.id})
+	err = tr_assign(p, ti, value)
+	return err, err == "" && fmt.tprint(any{p, ti.id}) != before
 }
 
 @(private = "file")
@@ -748,7 +843,7 @@ tr_assign :: proc(p: rawptr, ti: ^runtime.Type_Info, v: string) -> string {
 tr_begin :: proc(tr: ^Tr, t: ^testing.T) -> runtime.Allocator {
 	a := tk_state(t)
 	context.allocator = a
-	tr^ = {t = t, who = "ui", bridge_up = true, root = tr_root()}
+	tr^ = {t = t, who = "ui", bridge_up = true, root = tr_root(), now = time.now()}
 	tr_cur = tr
 	settings_defaults() // as a core starts
 	action_item_bridge_send = tr_bridge
@@ -803,6 +898,10 @@ tr_line :: proc(tr: ^Tr, line: string, extra := Tr_Tables{}) -> bool {
 		if rest == "" do tr_fail(tr, "never TEXT")
 		else do append(&tr.nevers, strings.clone(rest))
 		return true
+	case "raw":
+		if rest == "" do tr_fail(tr, "raw PATH")
+		else do append(&tr.raws, Tr_Raw{path = strings.clone(rest)})
+		return true
 	case "fixture", "set", "show", "check":
 		args, kv := tr_words(rest)
 		if len(args) == 0 {
@@ -816,13 +915,18 @@ tr_line :: proc(tr: ^Tr, line: string, extra := Tr_Tables{}) -> bool {
 		case "show":    v = tr_find(args[0], extra.shows, TR_SHOWS[:])
 		case "check":   v = tr_find(args[0], extra.checks, TR_CHECKS[:])
 		}
-		if v != nil do v.run(tr, args[1:], kv)
-		else if verb == "set" && len(args) == 2 {
-			if err := tr_set_path(args[0], args[1]); err != "" do tr_fail(tr, fmt.tprintf("set %s: %s", args[0], err))
+		tr.poked = false
+		if v != nil {
+			if bad := tr_misuse(v, args[1:], kv); bad != "" do tr_fail(tr, fmt.tprintf("%s %s: %s", verb, args[0], bad))
+			else do v.run(tr, args[1:], kv)
+		} else if verb == "set" && len(args) == 2 && len(kv) == 0 {
+			err: string
+			err, tr.poked = tr_set_path(args[0], args[1])
+			if err != "" do tr_fail(tr, fmt.tprintf("set %s: %s", args[0], err))
 		} else do tr_fail(tr, fmt.tprintf("no %s %s", verb, args[0]))
 		if verb == "fixture" do tr.settle = true
 		else if verb == "set" {
-			tr_derive()
+			if tr.poked do after_change(nil) // as run_command after a command that changed State
 			tr_changes(tr)
 		}
 	case:
@@ -832,15 +936,12 @@ tr_line :: proc(tr: ^Tr, line: string, extra := Tr_Tables{}) -> bool {
 	return true
 }
 
-// What run_command derives after a command that changed State (commands.odin), after a `set`: a
-// poke shows in the stream as a command's change would (a status's since, the tidy project list,
-// a job's owner), on its own line.
-tr_derive :: proc() {
-	if tidy_shown_sig() != tidy_shown do projects_tidy()
-	status_since_sweep()
-	jobs_owners_refresh()
-	state.version += 1
-	window_state_changed()
+// What is wrong with a verb's line: a key it does not take, more words than it takes ("": none).
+tr_misuse :: proc(v: ^Tr_Verb, args: []string, kv: map[string]string) -> string {
+	keys := strings.fields(v.keys, context.temp_allocator)
+	for k in kv do if !slice.contains(keys, k) do return fmt.tprintf("no key %s= (it takes: %s)", k, v.keys != "" ? v.keys : "none")
+	if len(args) > v.words do return fmt.tprintf("%d words, it takes %d: %s", len(args), v.words, strings.join(args, " ", context.temp_allocator))
+	return ""
 }
 
 // What the fixtures since the last line changed, read quietly (one read for a run of them).
@@ -886,6 +987,7 @@ tr_stop :: proc(tr: ^Tr) {
 tr_finish :: proc(tr: ^Tr, kind, name: string) -> (ok: bool, msg: string) {
 	tr_settle(tr)
 	tr_replica_all(tr)
+	for x in tr.raws do if x.hits == 0 do tr_fail(tr, fmt.tprintf("raw %s: no field written there", x.path))
 	tr_stop(tr)
 	got := strings.to_string(tr.out)
 	if tr.home != "" do got, _ = strings.replace_all(got, tr.home, "$HOME", context.temp_allocator)
@@ -984,6 +1086,18 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"no tabs=", "session: no tabs=", {"fixture session id=5"}, nil},
 		{"$rep without a number", "$rep(N,TEXT)", {`> {"type":"action_items.set","tab_id":101,"items":[$rep(x,{"id":"a"})]}`}, nil},
 		{"$rep with ) inside", "$rep(N,TEXT)", {S, "as panel:101", `> {"type":"action_items.set","tab_id":101,"items":[$rep(2,{"id":"ai-%d","title":"(a)","mode":"open"})]}`}, nil},
+		{"fixture with a key it does not take", "no key titel=", {"fixture session id=5 titel=Hello tabs=51:pi.working"}, nil},
+		{"machine with a key it does not take", "no key staus=", {"fixture machine no=3 name=nuc staus=offline"}, nil},
+		{"fixture with an extra word", "1 words, it takes 0", {"fixture session id=5 tabs=51:pi.working extra"}, nil},
+		{"check with an extra word", "2 words, it takes 0", {"check attention_counts junk more"}, nil},
+		{"show with an extra word", "2 words, it takes 1", {S, "show status 101 102"}, nil},
+		{"a key twice", "id= twice", {"fixture session id=5 id=6 tabs=51"}, nil},
+		{"a quote left open", "a quote left open", {S, `set session:10.title "unterminated`}, nil},
+		{"a quoted word that is not one", "not one quoted text", {S, `set session:10.title "a"b`}, nil},
+		{"set PATH with a k=", "no set layout.left_width", {"set layout.left_width w=1"}, nil},
+		{"something after the JSON", "something after the JSON: trailing", {`> {"type":"set_sidebar_view","view":"projects"} trailing`}, nil},
+		{"raw never written", "raw nothing.here: no field written there", {"raw nothing.here"}, nil},
+		{"raw with no path", "raw PATH", {"raw"}, nil},
 		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			names := []string{"view"}
@@ -1016,25 +1130,80 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 	testing.expect(t, tr_assign(&wide, type_info_of(i128), "1") != "" && wide == 0, "an i128")
 }
 
-// A clock reads relative to now; one that moved within the same text says so.
+// A clock reads relative to the script's start: a fixture's age exactly however slow the run, what
+// the product stamped as <now>; seconds and milliseconds too, in the window only; raw PATH exempts
+// a field; one that moved within the same text says so.
 @(test)
 cmd_harness_clocks :: proc(t: ^testing.T) {
-	now := time.now()._nsec
+	now := time.now()
+	n := now._nsec
 	ns :: proc(x: i64) -> string {return fmt.tprint(x)}
-	testing.expect_value(t, tr_render(ns(now)), "<now>")
-	testing.expect_value(t, tr_render(ns(now - i64(3 * time.Minute))), "<now-3m>")
-	testing.expect_value(t, tr_render(ns(now + i64(2 * time.Hour))), "<now+2h>")
-	testing.expect_value(t, tr_render(ns(now - i64(90 * time.Second))), "<now-90s>")
-	testing.expect_value(t, tr_render("800"), "800")
-	testing.expect_value(t, tr_render(`"x"`), `"x"`)
+	DAY :: i64(24 * time.Hour)
+	testing.expect_value(t, tr_render(now, ns(n)), "<now>")
+	testing.expect_value(t, tr_render(now, ns(n + i64(9 * time.Minute))), "<now>") // stamped while the script ran
+	testing.expect_value(t, tr_render(now, ns(n + i64(11 * time.Minute))), "<now+11m>")
+	testing.expect_value(t, tr_render(now, ns(n - i64(3 * time.Minute))), "<now-3m>")
+	testing.expect_value(t, tr_render(now, ns(n - 1)), "<now>")
+	testing.expect_value(t, tr_render(now, ns(n + i64(2 * time.Hour))), "<now+2h>")
+	testing.expect_value(t, tr_render(now, ns(n - i64(90 * time.Second))), "<now-90s>")
+	testing.expect_value(t, tr_render(now, ns(n - 399 * DAY)), "<now-9576h>")
+	testing.expect_value(t, tr_render(now, ns(n - 401 * DAY)), ns(n - 401 * DAY))
+	s, ms := n / 1_000_000_000, n / 1_000_000 // what the product writes in seconds, in ms
+	testing.expect_value(t, tr_render(now, ns(s)), "<now:s>")
+	testing.expect_value(t, tr_render(now, ns(s - 3600)), "<now-1h:s>")
+	testing.expect_value(t, tr_render(now, ns(s + 399 * 86400)), "<now+9576h:s>")
+	testing.expect_value(t, tr_render(now, ns(s - 401 * 86400)), ns(s - 401 * 86400))
+	testing.expect_value(t, tr_render(now, ns(ms)), "<now:ms>")
+	testing.expect_value(t, tr_render(now, ns(ms - 90_000)), "<now-90s:ms>")
+	testing.expect_value(t, tr_render(now, ns(ms + 401 * 86_400_000)), ns(ms + 401 * 86_400_000))
+	testing.expect_value(t, tr_render(now, "800"), "800")
+	testing.expect_value(t, tr_render(now, `"x"`), `"x"`)
+
+	tr := Tr{now = now}
+	append(&tr.raws, Tr_Raw{path = "x.h*"})
+	defer delete(tr.raws)
 	lines: [dynamic]string
 	defer delete(lines)
-	old, now_ := make(map[string]string, context.temp_allocator), make(map[string]string, context.temp_allocator)
-	old["a"], old["b"] = ns(now - 1000), "800"
-	now_["a"], now_["b"], now_["c"] = ns(now), ns(now), "0"
-	tr_diff(&lines, "", old, now_)
+	old, cur := make(map[string]string, context.temp_allocator), make(map[string]string, context.temp_allocator)
+	old["x.a"], old["x.b"] = ns(n - 1000), "800"
+	cur["x.a"], cur["x.b"], cur["x.c"], cur["x.hash"] = ns(n), ns(n), "0", ns(s)
+	tr_diff(&tr, &lines, "~ ", old, cur)
 	slice.sort(lines[:])
-	testing.expectf(t, slice.equal(lines[:], []string{"a = <now> (changed)", "b = <now>", "c = 0"}), "%v", lines)
+	testing.expectf(t, slice.equal(lines[:], []string{"~ x.a = <now> (changed)", "~ x.b = <now>", "~ x.c = 0", fmt.tprintf("~ x.hash = %d", s)}), "%v", lines)
+	testing.expect_value(t, tr.raws[0].hits, 1)
+}
+
+// A fixture's age reads the same however long the script took to reach the line that writes it:
+// here the script started 0.6 s before its first line (as after a stall), which the wall clock
+// would write as <now-541s>.
+@(test)
+cmd_harness_slow_run :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	tr.now = time.time_add(tr.now, -600 * time.Millisecond)
+	tr_run(&tr, {"fixture session id=10 tabs=101,102,103:waiting:9m"})
+	_, tab, _ := find_tab(103)
+	testing.expect_value(t, tr_render(time.now(), fmt.tprint(tab.status_since._nsec)), "<now-541s>")
+	// tab 103's fields move to [1]: its since is written
+	tr_run(&tr, {`> {"type":"close_tab","tab_id":102}`, "set tab:103.prog.state working"})
+	out := strings.to_string(tr.out)
+	testing.expectf(t, tr.failures == 0 && strings.contains(out, "~ tabs:10[1].status_since = <now-9m>\n") && strings.contains(out, "~ tabs:10[1].status_since = <now>\n"), "%s", out)
+}
+
+// A set derives (after_change) only when it changed State, as run_command after a command.
+@(test)
+cmd_harness_set_derives :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	tr_run(&tr, {"fixture session id=10 tabs=101:pi.working", "set tab:101.status running"})
+	v := state.version
+	tr_run(&tr, {"set tab:101.status running", "set tab:101.status nonsense", "set bridge down"})
+	testing.expectf(t, state.version == v && tr.failures == 1, "no change, no derivation: version %d -> %d", v, state.version)
+	tr_run(&tr, {"set tab:101.agent idle"})
+	out := strings.to_string(tr.out)
+	testing.expectf(t, state.version == v + 1 && strings.contains(out, "set tab:101.agent idle\n  ~ tabs:10[0].agent = \"idle\"\n  ~ tabs:10[0].status_key = 0\n  ~ tabs:10[0].status_since = <now>\n"), "%s", out)
 }
 
 // One test per script, so each runs alone (--only cmd_NAME) and a script cannot be left out.

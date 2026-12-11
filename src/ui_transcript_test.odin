@@ -44,12 +44,12 @@ Ui :: struct {
 
 UI_SHOWS := [?]core.Tr_Verb {
 	// attention: the core's rows, and the keyboard's row
-	{"attention", proc(tr: ^core.Tr, _: []string, _: map[string]string) {
+	{"attention", "", 0, proc(tr: ^core.Tr, _: []string, _: map[string]string) {
 		core.tr_show_attention(tr)
 		fmt.sbprintf(&tr.out, "  sel=%d\n", attention_sel)
 	}},
 	// action ID: its palette label, its keys, in the palette, in the menu bar
-	{"action", proc(tr: ^core.Tr, args: []string, _: map[string]string) {
+	{"action", "", 1, proc(tr: ^core.Tr, args: []string, _: map[string]string) {
 		if len(args) != 1 {
 			core.tr_fail(tr, "show action ID")
 			return
@@ -63,7 +63,7 @@ UI_SHOWS := [?]core.Tr_Verb {
 }
 
 UI_SETS := [?]core.Tr_Verb {
-	{"attention_idle_open", proc(tr: ^core.Tr, args: []string, _: map[string]string) {
+	{"attention_idle_open", "", 1, proc(tr: ^core.Tr, args: []string, _: map[string]string) {
 		if len(args) != 1 || (args[0] != "true" && args[0] != "false") do core.tr_fail(tr, "set attention_idle_open true|false")
 		else do attention_idle_open = args[0] == "true"
 	}},
@@ -244,8 +244,17 @@ ui_run :: proc(tr: ^core.Tr, script: []string) {
 		fmt.sbprintf(&tr.out, "%s\n", line)
 		tr.mark = len(tr.out.buf)
 		verb, _, rest := strings.partition(line, " ")
-		args, _ := core.tr_words(rest)
 		if verb != "fixture" do core.tr_settle(tr)
+		args: []string
+		switch verb {
+		case "size", "snap", "rows", "audit", "click", "rclick", "hover", "key", "menu":
+			kv: map[string]string
+			args, kv = core.tr_words(rest)
+			if len(kv) > 0 {
+				core.tr_fail(tr, fmt.tprintf("%s takes no k= words", verb))
+				continue
+			}
+		}
 		switch verb {
 		case "size":
 			w, wok := strconv.parse_f32(args[0] if len(args) == 2 else "")
@@ -275,6 +284,7 @@ ui_run :: proc(tr: ^core.Tr, script: []string) {
 			case "type":
 				type_text(rest)
 			case "menu":
+				if len(args) != 0 do core.tr_fail(tr, "menu")
 				if !menu.open do fmt.sbprintf(&tr.out, "  (no menu)\n")
 				else {
 					for it in menu_items() do fmt.sbprintf(&tr.out, "  - %s\n", it.sep ? "--" : it.label)
@@ -322,6 +332,10 @@ ui_harness_reports :: proc(t: ^testing.T) {
 		{"unknown verb", "unknown line: frobnicate", {"frobnicate"}, nil},
 		{"indented line", "an indented line", {"  | Secretive"}, nil},
 		{"unknown action", "no action nonsense", {"show action nonsense"}, nil},
+		{"k= on a window verb", "snap takes no k= words", {S, "snap nav index=1"}, nil},
+		{"a quote left open on a window verb", "a quote left open", {S, `snap "nav`}, nil},
+		{"menu with a word", "FAILED: menu", {"menu now"}, nil},
+		{"show action with a key", "no key id=", {"show action id=toggle_left"}, nil},
 		{"set a window bool to yes", "set attention_idle_open true|false", {"set attention_idle_open yes"}, nil},
 	}
 	if !audit_ui() {

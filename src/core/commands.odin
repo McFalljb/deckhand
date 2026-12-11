@@ -1155,23 +1155,27 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		}
 	}
 	if after_command_check != nil do after_command_check(cmd) // the unit tests' (panes_test.odin)
+	if changed do after_change(cmd)
+	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
+	return r
+}
+
+// What follows a command that changed State: what is derived from it, the version, the window
+// told. Also the transcripts' `set` (transcript_test.odin), after a poke that changed State.
+after_change :: proc(cmd: Command) {
 	// what the tidy project list depends on (project_tidy.odin)
 	#partial switch _ in cmd {
 	case Add_Project, Rename_Project, Set_Pinned, Set_Hidden, Restore_Sidebar, Set_Tidy_Projects, Projects_Forget_Missing:
-		if changed do projects_tidy()
+		projects_tidy()
 	case:
 		// a project shown or hidden by an opened or closed session: nesting skips hidden rows
-		if changed && tidy_shown_sig() != tidy_shown do projects_tidy()
+		if tidy_shown_sig() != tidy_shown do projects_tidy()
 	}
-	if changed {
-		if !replica_process do status_since_sweep() // a tab's status changed: since when (agent_status.odin)
-		jobs_owners_refresh() // a project renamed, added or hidden: whose a job is (jobs_owner.odin)
-		state.version += 1
-		window_state_changed()
-	}
-	if changed do tab_term_facts_tick(time.tick_now()) // a terminal it made or dropped: its tab's record says so (core_loop.odin)
-	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
-	return r
+	if !replica_process do status_since_sweep() // a tab's status changed: since when (agent_status.odin)
+	jobs_owners_refresh() // a project renamed, added or hidden: whose a job is (jobs_owner.odin)
+	state.version += 1
+	window_state_changed()
+	tab_term_facts_tick(time.tick_now()) // a terminal it made or dropped: its tab's record says so (core_loop.odin)
 }
 
 // Whether a command's outcome stays its caller's: no Command_Event (not in the event log, not to

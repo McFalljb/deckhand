@@ -124,7 +124,8 @@ every other job.
 
 The unit tests share the global `State`, so each process runs one thread. `tests/unit.py` runs one
 process per source file, at most half the CPUs (max 6; `UNIT_JOBS=1` for one at a time), each with
-its own short `TMPDIR`. The slowest single tests get a process of their own (`ALONE`), and the
+its own short `TMPDIR`. The slowest single tests get a process of their own (`ALONE`), as does
+every test of a `PER_TEST` file (the transcripts: one that panics hides no other), and the
 slowest files are dealt over several processes (`SPLIT`; each of their tests must pass when run
 alone), since the slowest process bounds the run. Shards are balanced by `CHUNK_WEIGHTS`, measured
 seconds per process (refresh them from `build/unit-times.json` when a file gets much slower). It fails when a test fails, and when the number of tests that ran differs
@@ -184,30 +185,51 @@ no processes, sockets or sleeps.
   window global adds it there.
 
 **What a line writes.**
-- **Clocks.** An integer that reads as a time within two years before now and 60 days after it
-  (`time.Time` on the wire, and nanosecond stamps such as `shown_at` and `status_since`) is
-  written relative to now: `<now>` within 5 seconds, else `<now-9m>`, `<now+2h>`, `<now-90s>`. So
-  a golden does not hold the day it ran, and nothing is hidden: a clock that moves from one time
-  to another writes a line; one that moves but reads the same (two moments both `<now>`) is
-  followed by `(changed)`. An id or a hash that happens to fall in that range reads as a clock;
-  its changes still show.
+- **Clocks.** An integer that reads as a time within 400 days of the script's start, in
+  nanoseconds (`time.Time` on the wire, stamps such as `shown_at` and `status_since`),
+  milliseconds or seconds since the epoch, is written relative to that start, so a golden does not
+  hold the day it ran. The start is one moment per script (`Tr.now`, taken by `tr_begin`), which
+  fixtures' ages count back from too:
+  - a fixture's age reads exactly as written (`<now-9m>`), however long the script took to reach
+    the line that writes it;
+  - what the product stamped while the script ran (up to 10 minutes after its start) reads
+    `<now>`;
+  - any other reads to the second (`<now+2h>`, `<now-90s>`);
+  - milliseconds and seconds say so: `<now:ms>`, `<now-1h:s>`.
+
+  Nothing is hidden: a clock that moves from one time to another writes a line, and one that moves
+  but reads the same (two moments both `<now>`) is followed by `(changed)`. A product stamp made
+  relative to the product's own now (an hour ahead of a command) reads to the second from the
+  script's start, so it holds while the script reaches that line in under half a second. A number
+  in the window that is not a clock (a hash, an id a script chose) is written as it is after
+  `raw PATH`: PATH as the `~` or `@` line writes it (`raw tabs:10[0].hash`,
+  `raw workspace.json layout.seed`), `*` for any text (`raw jobs.jobs[*].seed`). A `raw` that
+  matches no field written fails the script.
 - **Zero values.** A field a script line brings in is written with its value, zero ones too, so
   `""` and `null`, an empty list and none, and `answer_selected[0] = 0` all show. What fixtures
   set up is not written (the stream is read quietly before the next line that is not a fixture).
-- **`set`.** `set PATH VALUE` (or a named poke) changes State directly, then runs what
-  `run_command` derives after a command that changed State (`tr_derive`: the tidy project list, a
-  tab's `status_since`, the jobs' owners, the version). So the stream under a `set` shows only
-  what the product could send, and what the poke caused is written under the `set` line, not
-  under the next command.
+- **`set`.** `set PATH VALUE` (or a named poke such as `set restore`) changes State directly.
+  When State changed, it then calls `after_change` (`commands.odin`), the same proc `run_command`
+  calls after a command that changed State: the tidy project list, a tab's `status_since`, the
+  jobs' owners, the version. A `set` that changed nothing (the value it already had, or one
+  refused) derives nothing. So the stream under a `set` shows only what the product could send,
+  and what the poke caused is written under the `set` line, not under the next command.
+- **Verbs take only what they declare.** Each fixture, poke, view and check names the `k=` keys it
+  takes and how many words (`Tr_Verb`); the window's own verbs take no `k=`. Any other key, a key
+  given twice or a word too many fails the line, which does not run. So do a quote left open and
+  anything after the JSON object on a `>` line.
 - **Golden text, not failures.** `parse: ERROR` (the parser refused a command), `restore: ...`,
   `(not drawn)` (the element is not in the layout) and `(no menu)` are what happened, part of the
   golden: a change to them is a diff, like any other line.
 - **Failures.** A `FAILED:` line fails the test whatever the golden says, also while
   `DECKHAND_GOLDEN_UPDATE=1` writes it: a mistake in the script (an indented line, an unknown verb,
-  caller, fixture, key or modifier, a number, bool or age that does not parse, a missing
-  argument such as `tabs=`, a `$rep` whose text holds a `)`), a `never` or a `check`, the replica
-  refusing a delta or writing a section back differently, an audit's problem. The lines after it
-  still run. `cmd_harness_reports` and `ui_harness_reports` prove each kind fails.
+  caller, fixture, key or modifier, a `k=` or a word a verb does not take, a quote left open,
+  something after a `>` line's JSON, a number, bool or age that does not parse, a missing argument
+  such as `tabs=`, a `$rep` whose text holds a `)`, a `raw` that matches nothing), a `never` or a
+  `check`, the replica refusing a delta or writing a section back differently, an audit's problem.
+  The lines after it still run. `cmd_harness_reports` and `ui_harness_reports` prove each kind
+  fails; `cmd_harness_clocks`, `cmd_harness_slow_run` and `cmd_harness_set_derives` prove the
+  clocks and `set`.
 
 **When to write which.**
 - A transcript for anything a user or a caller can do: commands, who may send them, what the
@@ -223,8 +245,8 @@ no processes, sockets or sleeps.
 beside the others at the end of the harness's file: `cmd_NAME` (`cmdlog(t, "NAME")`) or `ui_NAME`
 (`uisnap(t, "NAME")`). `cmd_scripts_have_tests` and `ui_scripts_have_tests` fail on a script that
 has no test. Each script is its own test, so `python3 -I tests/unit.py --only cmd_NAME` runs one,
-and `tests/unit.py` runs each in its own process (`SPLIT`), so one that panics does not hide the
-others.
+and `tests/unit.py` runs each in its own process (`PER_TEST`, however many scripts there are), so
+one that panics does not hide the others.
 Then make its golden, as below. Keep scripts independent: each starts from a new State (`tk_state`)
 and leaves nothing behind.
 
@@ -235,7 +257,8 @@ built on the test kit (`tk_*`): State in memory, and a temp folder only for `fix
 - `home`, `file`, `workspace` (the workspace saved in the home);
 - `clear sessions|machines`.
 
-To add one, add a row to the table, a comment line with its arguments, and a proc beside
+To add one, add a row to the table (its name, the `k=` keys it takes, how many words, its proc),
+a comment line with its arguments, and a proc beside
 `tr_session` when hand-written tests need it too. Pokes (`set PATH VALUE` sets any State field by
 path), views (`show`) and checks (`check`) are tables too; the window adds its own (`UI_SHOWS`,
 `UI_SETS`).

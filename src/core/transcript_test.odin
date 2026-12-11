@@ -1456,3 +1456,15 @@ cmd_action_items :: proc(t: ^testing.T) {cmdlog(t, "action_items")}
 
 @(test)
 cmd_attention :: proc(t: ^testing.T) {cmdlog(t, "attention")}
+
+@(test)
+cmd_subagent_profiles :: proc(t: ^testing.T) {cmdlog(t, "subagent_profiles")}
+
+@(test)
+cmd_subagent_crud :: proc(t: ^testing.T) {cmdlog(t, "subagent_crud")}
+
+@(test)
+cmd_subagent_adopt :: proc(t: ^testing.T) {cmdlog(t, "subagent_adopt")}
+
+@(test)
+cmd_subagent_lint :: proc(t: ^testing.T) {cmdlog(t, "subagent_lint")}

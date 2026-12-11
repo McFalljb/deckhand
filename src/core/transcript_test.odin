@@ -263,6 +263,23 @@ TR_FIXTURES := [?]Tr_Verb {
 			customization_home_override = ""
 		}, nil)
 	}},
+	// mods: the mods' host on the notes fixture's data dir (mods/, mod-state.json), none spawned;
+	// mods on, not paused, the Safety Dial balanced
+	{"mods", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
+		data := fmt.tprintf("%s/data", tr.home)
+		if tr.home == "" || home_root != data {
+			tr_fail(tr, "mods: after fixture notes")
+			return
+		}
+		mod_host_reset(data, no_spawn = true)
+		harness_overlays_reset(data)
+		state.settings.mods_enabled, state.settings.mods_paused, state.settings.mods_resumed_ts = true, false, 0
+		state.settings.dial_mods = .Balanced
+		testing.cleanup(tr.t, proc(_: rawptr) {
+			mod_host_reset()
+			harness_overlays_reset()
+		}, nil)
+	}},
 	// dir PATH: a folder under the home
 	{"dir", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		if tr.home == "" || len(args) != 1 do tr_fail(tr, "dir PATH: under a fixture home")
@@ -441,6 +458,28 @@ TR_SETS := [?]Tr_Verb {
 		if len(args) != 1 || (args[0] != "fail" && args[0] != "ok") do tr_fail(tr, "set ledger fail|ok")
 		else do ledger_write_fail_hook = args[0] == "fail" ? proc() -> bool {return true} : nil
 	}},
+	// mods restart | stop: a new core's mods (metrics flushed, the host reset on the same dir,
+	// mod_host_on_startup); the hosts stopped (as at a quit or pause: dirty metrics saved)
+	{"mods", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
+		switch args[0] if len(args) == 1 else "" {
+		case "restart":
+			dir := strings.clone(mod_host.dir_override, context.temp_allocator)
+			mod_host_flush_metrics()
+			mod_host_reset(dir, no_spawn = true)
+			mod_host_on_startup()
+		case "stop": mod_host_stop_all()
+		case: tr_fail(tr, "set mods restart|stop")
+		}
+	}},
+	// mod_age ID DAYS: the mod first seen DAYS ago and never used (what the curator archives)
+	{"mod_age", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
+		m := mod_host.mods[args[0]] if len(args) == 2 else nil
+		if m == nil {
+			tr_fail(tr, "set mod_age ID DAYS: a mod")
+			return
+		}
+		m.first_seen_ts, m.last_used_ts = tr_now()._nsec / 1e9 - i64(tr_u64(args[1])) * 86400, 0
+	}},
 	// skills_sync: the skills exported to the harnesses again (skills_sync_harnesses, as at a start)
 	{"skills_sync", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		if _, err := skills_sync_harnesses(); err != "" do fmt.sbprintf(&tr.out, "  skills_sync: %s\n", err)
@@ -498,6 +537,11 @@ TR_SHOWS := [?]Tr_Verb {
 		fmt.sbprintf(&tr.out, "  %s:", args[0])
 		for e in subagent_collect_for_harness(args[0], args[1] if len(args) > 1 else "") do fmt.sbprintf(&tr.out, " %s", e.slug)
 		fmt.sbprintf(&tr.out, "\n")
+	}},
+	// mod_breaker: the mods' undo circuit breaker (mod_check_circuit_breaker, nothing paused)
+	{"mod_breaker", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
+		cb := mod_check_circuit_breaker(apply_pause = false)
+		fmt.sbprintf(&tr.out, "  tripped=%v agent_changes=%d reverted=%d\n", cb.tripped, cb.total_agent_changes, cb.reverted_changes)
 	}},
 	// fleet: the counts the title bar's pill shows
 	{"fleet", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
@@ -1253,6 +1297,10 @@ tr_set_path :: proc(path, value: string) -> (err: string, changed: bool) {
 		pr := find_project(tr_u64(head[8:]))
 		if pr == nil do return "no such project", false
 		p, ti, rest = pr, type_info_of(Project), tail
+	} else if strings.has_prefix(head, "mod:") {
+		m := mod_host.mods[head[4:]]
+		if m == nil do return "no such mod", false
+		p, ti, rest = m, type_info_of(Mod_Record), tail
 	} else if strings.has_prefix(head, "session:") {
 		s := find_session(tr_u64(head[8:]))
 		if s == nil do return "no such session", false
@@ -1985,3 +2033,15 @@ cmd_settings_archive_profiles :: proc(t: ^testing.T) {cmdlog(t, "settings_archiv
 
 @(test)
 cmd_projects_forget :: proc(t: ^testing.T) {cmdlog(t, "projects_forget")}
+
+@(test)
+cmd_mod_metrics :: proc(t: ^testing.T) {cmdlog(t, "mod_metrics")}
+
+@(test)
+cmd_mod_limits :: proc(t: ^testing.T) {cmdlog(t, "mod_limits")}
+
+@(test)
+cmd_mod_curator :: proc(t: ^testing.T) {cmdlog(t, "mod_curator")}
+
+@(test)
+cmd_mod_breaker :: proc(t: ^testing.T) {cmdlog(t, "mod_breaker")}

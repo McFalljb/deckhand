@@ -1,0 +1,89 @@
+# Mods' limits (mod_host.odin, curator.odin): 20 active agent-made mods at most (an update, a user's
+# mod and a freed slot aside); the curator archives a stale agent mod, never a user's or a used one,
+# never on its first run, keeping its files; re-enabling it refreshes its clock; a revert's backup
+# does not dilute the undo rate.
+fixture home
+fixture notes
+fixture mods
+mask hash [0-9a-f]{64}
+files -data/*
+
+as control
+> {"type": "mod_propose", "id": "agent_mod_00", "manifest_toml": "id = \"agent_mod_00\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_00","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_01", "manifest_toml": "id = \"agent_mod_01\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_01","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_02", "manifest_toml": "id = \"agent_mod_02\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_02","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_03", "manifest_toml": "id = \"agent_mod_03\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_03","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_04", "manifest_toml": "id = \"agent_mod_04\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_04","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_05", "manifest_toml": "id = \"agent_mod_05\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_05","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_06", "manifest_toml": "id = \"agent_mod_06\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_06","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_07", "manifest_toml": "id = \"agent_mod_07\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_07","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_08", "manifest_toml": "id = \"agent_mod_08\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_08","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_09", "manifest_toml": "id = \"agent_mod_09\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_09","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_10", "manifest_toml": "id = \"agent_mod_10\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_10","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_11", "manifest_toml": "id = \"agent_mod_11\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_11","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_12", "manifest_toml": "id = \"agent_mod_12\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_12","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_13", "manifest_toml": "id = \"agent_mod_13\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_13","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_14", "manifest_toml": "id = \"agent_mod_14\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_14","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_15", "manifest_toml": "id = \"agent_mod_15\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_15","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_16", "manifest_toml": "id = \"agent_mod_16\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_16","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_17", "manifest_toml": "id = \"agent_mod_17\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_17","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_18", "manifest_toml": "id = \"agent_mod_18\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_18","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_19", "manifest_toml": "id = \"agent_mod_19\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_mod_19","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "agent_mod_21", "manifest_toml": "id = \"agent_mod_21\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":false,"error":"active agent-made mod limit reached (20); disable or archive an unused mod first"}
+# an update of an active one: allowed
+> {"type": "mod_propose", "id": "agent_mod_00", "manifest_toml": "id = \"agent_mod_00\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+  [control] {"ok":true,"data":{"id":"agent_mod_00","status":"loaded","host_mode":"shared_display"}}
+# a user's mod: not counted, not blocked
+as ui
+> {"type": "mod_propose", "id": "user_mod_extra", "manifest_toml": "id = \"user_mod_extra\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [ui] {"ok":true,"data":{"id":"user_mod_extra","status":"loaded","host_mode":"shared_display"}}
+# an elevated agent mod waits for approval; approving it is refused at 20, allowed once one is off
+as control
+> {"type": "mod_propose", "id": "agent_elev", "manifest_toml": "id = \"agent_elev\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"send_text\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"agent_elev","status":"pending_approval","host_mode":"none"}}
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0].at = <now>
+  ~ notifications.notices.items[0].claude = false
+  ~ notifications.notices.items[0].codex = false
+  ~ notifications.notices.items[0].from_mod = false
+  ~ notifications.notices.items[0].id = 1
+  ~ notifications.notices.items[0].job_id = ""
+  ~ notifications.notices.items[0].kind = "error"
+  ~ notifications.notices.items[0].machine = 0
+  ~ notifications.notices.items[0].pi_session_id = ""
+  ~ notifications.notices.items[0].place = "Mod agent_elev needs approval"
+  ~ notifications.notices.items[0].project_id = 0
+  ~ notifications.notices.items[0].read = false
+  ~ notifications.notices.items[0].run_dir = ""
+  ~ notifications.notices.items[0].session = 0
+  ~ notifications.notices.items[0].summary = ""
+  ~ notifications.notices.items[0].tab_id = 0
+  ~ notifications.notices.items[0].title = "mod agent_elev v1.0.0 caps=[\"send_text\"] — approve in Atlas → Skills & Mods"
+as ui
+> {"type":"mod_approve","id":"agent_elev"}
+  [ui] {"ok":false,"error":"active agent-made mod limit reached (20); disable or archive an unused mod first"}
+> {"type":"mod_disable","id":"agent_mod_01"}
+  [ui] {"ok":true,"data":{"id":"agent_mod_01","status":"disabled"}}
+> {"type":"mod_approve","id":"agent_elev"}
+  [ui] {"ok":true,"data":{"id":"agent_elev","status":"loaded","host_mode":"isolated"}}

@@ -1,0 +1,61 @@
+# The mods' undo circuit breaker at its edge (mod_host.odin): more than 30% of agent mod changes
+# undone pauses mods; exactly 30% does not.
+fixture home
+fixture notes
+fixture mods
+mask hash [0-9a-f]{64}
+files -data/*
+
+as control
+> {"type": "mod_propose", "id": "edge_0", "manifest_toml": "id = \"edge_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_0","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_1", "manifest_toml": "id = \"edge_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_1","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_2", "manifest_toml": "id = \"edge_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_2","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_3", "manifest_toml": "id = \"edge_3\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_3","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_4", "manifest_toml": "id = \"edge_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_4","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_5", "manifest_toml": "id = \"edge_5\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_5","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_6", "manifest_toml": "id = \"edge_6\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_6","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_7", "manifest_toml": "id = \"edge_7\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_7","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_8", "manifest_toml": "id = \"edge_8\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_8","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_9", "manifest_toml": "id = \"edge_9\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_9","status":"loaded","host_mode":"shared_display"}}
+as ui
+> {"type":"mod_revert","id":"edge_0"}
+  [ui] {"ok":true,"data":{"id":"edge_0","status":"disabled","reverted":false}}
+> {"type":"mod_revert","id":"edge_1"}
+  [ui] {"ok":true,"data":{"id":"edge_1","status":"disabled","reverted":false}}
+> {"type":"mod_revert","id":"edge_2"}
+  [ui] {"ok":true,"data":{"id":"edge_2","status":"disabled","reverted":false}}
+show mod_breaker
+  tripped=false agent_changes=10 reverted=3
+> {"type":"mod_revert","id":"edge_3"}
+  [ui] {"ok":true,"data":{"id":"edge_3","status":"disabled","reverted":false}}
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0].at = <now>
+  ~ notifications.notices.items[0].claude = false
+  ~ notifications.notices.items[0].codex = false
+  ~ notifications.notices.items[0].from_mod = false
+  ~ notifications.notices.items[0].id = 1
+  ~ notifications.notices.items[0].job_id = "mod-undo-circuit-breaker"
+  ~ notifications.notices.items[0].kind = "job_needs_you"
+  ~ notifications.notices.items[0].machine = 0
+  ~ notifications.notices.items[0].pi_session_id = ""
+  ~ notifications.notices.items[0].place = ""
+  ~ notifications.notices.items[0].project_id = 0
+  ~ notifications.notices.items[0].read = false
+  ~ notifications.notices.items[0].run_dir = ""
+  ~ notifications.notices.items[0].session = 0
+  ~ notifications.notices.items[0].summary = "4 of 10 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false)."
+  ~ notifications.notices.items[0].tab_id = 0
+  ~ notifications.notices.items[0].title = "Mods paused (high undo rate)"
+  ~ settings.settings.mods_paused = true
+show mod_breaker
+  tripped=true agent_changes=10 reverted=4

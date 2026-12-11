@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -666,4 +667,84 @@ job_sheet_steps_editor :: proc(t: ^testing.T) {
 	sheet_click({what = .Step_Add, index = int(core.Job_Step_Kind.Script)})
 	testing.expect_value(t, job_sheet.n_steps, core.JOB_STEPS_MAX)
 	testing.expect_value(t, job_sheet.err, fmt.tprintf("at most %d steps", core.JOB_STEPS_MAX))
+}
+
+// Review fixes: a step whose text a field cannot show as it is (a tab-indented heredoc: the field
+// shows spaces) is written back as the note has it while the user does not touch it, also after
+// another step's text or a name changed, and after Up and Down; a plain note the list makes one
+// of steps says so under the steps.
+@(test)
+job_sheet_steps_keep_tabs_and_notice :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	dir := fmt.aprintf("%s/dh-jstab-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	notes := fmt.aprintf("%s/notes", dir)
+	fake_home := fmt.aprintf("%s/home", dir)
+	fake_pi := fmt.aprintf("%s/pi-agent", dir)
+	os.make_directory_all(fmt.tprintf("%s/jobs", notes))
+	os.make_directory_all(fake_home)
+	os.make_directory_all(fake_pi)
+	saved := state.settings
+	old_root := core.home_root
+	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
+	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	os.set_env("HOME", fake_home)
+	os.set_env("PI_CODING_AGENT_DIR", fake_pi)
+	core.home_root = dir
+	defer {
+		if job_sheet_open() do core.run_command(core.Job_Sheet{open = false}, {kind = .UI})
+		core.inbox_drain()
+		core.jobs_reset()
+		core.jobs_rows_free_all()
+		state.projects = {}
+		state.settings = saved
+		core.home_root = old_root
+		os.set_env("HOME", old_home)
+		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
+		else do os.unset_env("PI_CODING_AGENT_DIR")
+		os.remove_all(dir)
+	}
+	ui := core.Caller{kind = .UI}
+	state.settings.home_dir = ""
+	testing.expect(t, core.run_command(core.Set_Home_Dir{path = notes}, ui).ok)
+	SCRIPT :: "## Script\nWhat it collects.\n```bash\ncat <<-EOF > list.txt\n\tone\n\ttwo\n\tEOF\n```\nThen it is read.\n"
+	note := "---\nid: tb9\nenabled: true\nschedule: manual\nfolder: ~\naccess: full\nnotify: always\nsummary: Tabs\n---\n# Tabs\n\n" + SCRIPT + "\n## Prompt\nFix what {script_output} lists.\n\n## Recent runs\n" + core.RECENT_MARKER + "\n"
+	path := fmt.tprintf("%s/jobs/tabs.md", notes)
+	_ = os.write_entire_file(path, transmute([]u8)note)
+	core.jobs_scan(true)
+	core.jobs_rows_build()
+	r := core.run_command(core.Job_Sheet{open = true, job = "tb9"}, ui)
+	if !testing.expect(t, r.ok && job_sheet_open() && !job_sheet.note_mode, r.error) do return
+	testing.expect_value(t, job_sheet.step_kind[0], core.Job_Step_Kind.Script)
+	// the field shows spaces; the note keeps its tabs
+	testing.expect(t, !strings.contains(tf_text(&job_sheet.fields[sheet_step_field(0)]), "\t"), "the field shows no tab")
+	text, err := job_sheet_note()
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, text, note)
+	// the Prompt's text changed: the Script as it was (its prose, ```bash and tabs)
+	tf_set(&job_sheet.fields[sheet_step_field(1)], "Fix all of {script_output}.")
+	text, err = job_sheet_note()
+	testing.expect_value(t, err, "")
+	want, _ := strings.replace(note, "Fix what {script_output} lists.", "Fix all of {script_output}.", 1, context.temp_allocator)
+	testing.expect_value(t, text, want)
+	// a name: the heading only; the plain note becomes one of steps: the notice under the steps
+	tf_set(&job_sheet.fields[sheet_step_field(1, name = true)], "fix")
+	text, err = job_sheet_note()
+	testing.expect_value(t, err, "")
+	want, _ = strings.replace(want, "## Prompt\n", "## Prompt: fix\n", 1, context.temp_allocator)
+	testing.expect_value(t, text, want)
+	for _ in 0 ..< 2 do _ = ui_layout(1280, 900)
+	testing.expect(t, slice.contains(job_sheet.warns[:], core.JOB_FORM_NOTICE_STEPS), "the notice")
+	// + Follow-up (named: a note of steps), then Down and Up on the Prompt: the Script kept
+	sheet_click({what = .Step_Add, index = int(core.Job_Step_Kind.Follow_Up)})
+	tf_set(&job_sheet.fields[sheet_step_field(2)], "And the rest.")
+	sheet_click({what = .Step_Down, index = 1})
+	sheet_click({what = .Step_Up, index = 2})
+	text, err = job_sheet_note()
+	testing.expect_value(t, err, "")
+	testing.expect(t, strings.contains(text, "# Tabs\n\n" + SCRIPT + "\n## Prompt: fix\nFix all of {script_output}.\n\n## Follow-up\nAnd the rest.\n\n## Recent runs\n"), text)
+	// typed into: the field's text (its spaces) is the command
+	tf_insert(&job_sheet.fields[sheet_step_field(0)], "x")
+	text, _ = job_sheet_note()
+	testing.expect(t, !strings.contains(text, "\tone"), text)
 }

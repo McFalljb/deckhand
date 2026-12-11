@@ -801,6 +801,8 @@ test("job sheet steps: + adds before a Handoff that ends the list, Up/Down move,
   assert.deepEqual(stepAdd(full, "script"), { steps: full, at: -1 });
 });
 
+const STEPS_NOTICE = "Saving runs this job as steps: {out}, {prev} and step names in prompts become paths";
+
 test("JobSheet Steps: the core's list as cards (number, kind, name, text, hint); add, move, remove and rename go to job_draft as the list; Script and Handoff leave Advanced", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
@@ -812,7 +814,9 @@ test("JobSheet Steps: the core's list as cards (number, kind, name, text, hint);
           const list: JobStep[] = JSON.parse(c.steps);
           const last = list.findIndex((x) => x.kind === "handoff");
           const err = last >= 0 && last !== list.length - 1 ? "## Handoff must be the last step" : "";
-          return { ok: true, data: { text: `note(${list.map((x) => x.kind + (x.name ? ":" + x.name : "")).join(",")})`, err, next: "", next_ok: true, warnings: [], hints: list.map((x, i) => (x.kind === "script" ? "" : `hint ${i + 1}`)) } };
+          // (the core's notice when the list makes a plain note one of steps: job_form_steps_notice)
+          const warnings = list.some((x) => x.kind === "prompt") ? [STEPS_NOTICE] : [];
+          return { ok: true, data: { text: `note(${list.map((x) => x.kind + (x.name ? ":" + x.name : "")).join(",")})`, err, next: "", next_ok: true, warnings, hints: list.map((x, i) => (x.kind === "script" ? "" : `hint ${i + 1}`)) } };
         }
         return { ok: true, data: { path: "/Users/me/Notes/jobs/triage.md" } };
       },
@@ -857,6 +861,9 @@ test("JobSheet Steps: the core's list as cards (number, kind, name, text, hint);
       { kind: "handoff", name: "", text: "Fix {key} with {findings}.", from: 2 },
     ]);
     assert.equal("check" in last(), false, "the list, not the old fields");
+    // the core's warnings show under the steps, not at the form's end
+    assert.deepEqual(root.one("job-steps")!.one("job-warnings")!.all("job-hint").map(text), [`⚠ ${STEPS_NOTICE}`]);
+    assert.equal(root.all("job-warnings").length, 1);
     assert.equal("handoff" in last(), false);
     // Down on the Handoff's neighbour: the core's refusal (the parser's text) is the footer's message
     cards()[1].button("Down")!.click();

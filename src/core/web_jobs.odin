@@ -10,7 +10,7 @@ package core
 //                 form, owners [{label, value, folder}], models [{id, thinking}], atlas_model, default_model}
 //   op "write" (the form's fields, base: the note it is written into ("" new: id, date), path)
 //              → {text (as the preview shows it), err (what Create/Save would refuse), next, next_ok,
-//                 warnings (the parser's, about the note as written)}
+//                 warnings (the parser's, about the note as written; and job_form_steps_notice's)}
 //   op "read"  (text: Edit as note's) → {form (null: it stays a note), form_err, err (the parse's)}
 //
 // The form's steps are a list, `steps: [{kind (script, prompt, follow-up, handoff), name, text,
@@ -165,9 +165,16 @@ job_draft_apply :: proc(c: Job_Draft) -> Result {
 			json_quote(&b, job_form_step_hint(f, i))
 		}
 		fmt.sbprintf(&b, `],"next_ok":%v,"warnings":[`, next_ok)
-		for w, i in job_parse(text, check, context.temp_allocator).warnings {
-			if i > 0 do strings.write_byte(&b, ',')
+		n_warn := 0
+		for w in job_parse(text, check, context.temp_allocator).warnings {
+			if n_warn > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, w)
+			n_warn += 1
+		}
+		// a note whose prompts get only {script_output} that the list makes one of steps
+		if notice := job_form_steps_notice(c.base, f); notice != "" {
+			if n_warn > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, notice)
 		}
 		strings.write_string(&b, "]}")
 	case "read":

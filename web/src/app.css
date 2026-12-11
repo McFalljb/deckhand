@@ -1931,6 +1931,7 @@ body:has(.files-pick:not(.files-clip)) .toasts { bottom: calc(132px + env(safe-a
 .job-prompt-step { min-height: calc(6 * 20px); resize: vertical; font: inherit; }
 .job-warnings { display: flex; flex-direction: column; gap: 2px; padding-left: 80px; }
 .job-sheet.phone .job-warnings { padding-left: 0; }
+.job-warnings.job-step-warnings { padding-left: 0; }
 .job-sheet .field.mono { font-family: var(--font-mono); font-size: 12.5px; }
 .job-history { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 4px; }
 .job-history-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 4px; }

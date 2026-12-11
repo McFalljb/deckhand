@@ -562,6 +562,13 @@ export function JobSheet() {
                             </button>
                           ))}
                         </div>
+                        {warnings.length ? (
+                          <div class="job-warnings job-step-warnings" role="status">
+                            {warnings.map((w) => (
+                              <div class="job-hint waiting-ink">⚠ {w}</div>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                     </Field>
                   ) : (
@@ -692,7 +699,7 @@ export function JobSheet() {
                         </Field>
                       ))
                     : null}
-                  {warnings.length ? (
+                  {!steps && warnings.length ? (
                     <div class="job-warnings" role="status">
                       {warnings.map((w) => (
                         <div class="job-hint waiting-ink">⚠ {w}</div>

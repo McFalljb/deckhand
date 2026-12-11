@@ -16,7 +16,8 @@ package core
 // note's rewrites the steps, together, where the first one was. A note as notes were before steps
 // (at most one Script, Prompt and Handoff, no names: `legacy`) reads as the fields prompt, check and
 // handoff (job_form_steps makes them a list, in the order they run: Script, Prompt, Handoff), and
-// keeps its layout unless the list is reordered or grows. A note with two Handoffs, both a Script
+// keeps its layout unless the list grows (its order may not change: it runs Script, Prompt,
+// Handoff wherever written, so form_steps_check refuses another). A note with two Handoffs, both a Script
 // and a Check, a ## Recent runs between its steps or more than JOB_STEPS_MAX steps does not read
 // as a form (job_form_from_note says why): it stays a note.
 //
@@ -348,8 +349,10 @@ form_steps_check :: proc(f: Job_Form) -> string {
 			names[low] = true
 		}
 		text := strings.trim_space(st.text)
-		// (a Script the note has with no command stays as it is; job_parse warns)
-		if text == "" && (st.kind != .Script || st.from == 0) do return fmt.tprintf("%s: empty: write it, or remove the step", label)
+		// (a Script the note has with no command stays as it is, job_parse warns; one whose command
+		// was cleared: job_note_apply_form)
+		if text == "" && st.kind == .Script && st.from == 0 do return fmt.tprintf(JOB_FORM_ERR_SCRIPT_EMPTY, i + 1)
+		if text == "" && st.kind != .Script do return fmt.tprintf("%s: empty: write it, or remove the step", label)
 		for l in strings.split_lines(text, context.temp_allocator) {
 			if note_known_heading(l) do return fmt.tprintf("%s: it cannot hold a %s", label, NOTE_HEADINGS)
 			if st.kind == .Script && strings.has_prefix(strings.trim_space(l), "```") do return fmt.tprintf("%s: do not include ``` fence lines", label)
@@ -367,9 +370,38 @@ form_steps_check :: proc(f: Job_Form) -> string {
 			if i != len(steps) - 1 do return JOB_STEP_ERR_HANDOFF_LAST
 		}
 	}
+	// at most one Script, Prompt and Handoff: job_parse runs them Script, Prompt, Handoff wherever
+	// written (a note as notes were before steps, named or not), so the list must show that order
+	counts: [Job_Step_Kind]int
+	for st in steps do counts[st.kind] += 1
+	if job_steps_legacy(counts) do for k in 1 ..< len(steps) do if steps[k].kind < steps[k - 1].kind do return JOB_FORM_ERR_LEGACY_ORDER
 	for _, i in steps do if e := job_step_forward_ref(steps, i); e != "" do return e
 	return ""
 }
+
+// The notice a sheet shows under the steps when saving changes how a job's prompts are filled
+// ("" = none): base (the note edited; "" = a new one) runs plain (job_run_plain: the legacy shape,
+// no step named: only {script_output} is filled) and f's list would not.
+job_form_steps_notice :: proc(base: string, f: Job_Form) -> string {
+	if base == "" do return ""
+	_, body, _, _ := note_split(base)
+	shape := note_steps_shape(body)
+	if !shape.legacy || shape.named do return ""
+	g := job_form_steps(f, base)
+	counts: [Job_Step_Kind]int
+	for st in g.steps[:g.n_steps] {
+		counts[st.kind] += 1
+		if strings.trim_space(st.name) != "" do return JOB_FORM_NOTICE_STEPS
+	}
+	return job_steps_legacy(counts) ? "" : JOB_FORM_NOTICE_STEPS
+}
+JOB_FORM_NOTICE_STEPS :: "Saving runs this job as steps: {out}, {prev} and step names in prompts become paths"
+
+// A Script step of the list with no command (form_steps_check; job_note_apply_form: one cleared).
+JOB_FORM_ERR_SCRIPT_EMPTY :: "Step %d (Script): a Script step needs a command: write one, or remove the step"
+
+// A list of the legacy shape in another order than it runs in (form_steps_check).
+JOB_FORM_ERR_LEGACY_ORDER :: "a job with one Script and one Prompt runs the Script first: keep the Script above the Prompt, or add a step to run them in the order shown"
 
 // What is wrong with the form before it becomes a note ("" = nothing).
 job_form_check :: proc(f: Job_Form) -> string {
@@ -405,6 +437,14 @@ job_note_apply_form :: proc(base: string, f: Job_Form, check := true) -> (text: 
 	eol := note_eol(base)
 	_, body, front_end, _ := note_split(base)
 	head := base[:front_end]
+	// a Script of the note whose command the list cleared: never dropped silently
+	if check && f.stepped {
+		ff := f
+		spans, _ := note_step_spans(strings.split_lines(body, context.temp_allocator))
+		for st, i in ff.steps[:ff.n_steps] do if st.kind == .Script && st.from > 0 && st.from <= len(spans) && spans[st.from - 1].kind == .Script && spans[st.from - 1].text != "" && strings.trim_space(st.text) == "" {
+			return "", fmt.tprintf(JOB_FORM_ERR_SCRIPT_EMPTY, i + 1)
+		}
+	}
 	// summary: a summary of its own stays; one that was the title follows the name
 	summary := ""
 	if old, has := vals["summary"]; has && old != note_title(body, old) do summary = old
@@ -548,6 +588,27 @@ form_write_steps :: proc(lines: [dynamic]string, f: Job_Form) -> [dynamic]string
 			for e > sp.head + 1 && strings.trim_space(lines[e - 1]) == "" do e -= 1
 			append(&out, ..lines[sp.head + 1:e])
 			return out[:]
+		}
+		// a kept Script's new command: only the lines between its fence lines (its prose, the
+		// fence's info string, another block and headings of its own stay)
+		if w.k >= 0 && w.st.kind == .Script {
+			sp := spans[w.k]
+			open, close := -1, -1
+			for l, i in lines[sp.head + 1:sp.end] do if strings.has_prefix(strings.trim_space(l), "```") {
+				if open < 0 do open = sp.head + 1 + i
+				else {
+					close = sp.head + 1 + i
+					break
+				}
+			}
+			if close > 0 {
+				e := sp.end
+				for e > close + 1 && strings.trim_space(lines[e - 1]) == "" do e -= 1
+				append(&out, ..lines[sp.head + 1:open + 1])
+				for l in strings.split_lines(w.st.text, context.temp_allocator) do append(&out, strings.trim_right(l, "\r"))
+				append(&out, ..lines[close:e])
+				return out[:]
+			}
 		}
 		if w.st.kind == .Script do append(&out, "```sh")
 		for l in strings.split_lines(w.st.text, context.temp_allocator) do append(&out, strings.trim_right(l, "\r"))

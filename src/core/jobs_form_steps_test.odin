@@ -88,10 +88,13 @@ jobs_form_steps_legacy_saves_unchanged :: proc(t: ^testing.T) {
 	eo, _ := job_note_apply_form(below, e)
 	want, _ := strings.replace(below, "Fix {script_output}.", "Fix all of {script_output}.", 1, context.temp_allocator)
 	testing.expect_value(t, eo, want)
-	// moved to the order the note has: nothing to write
+	// moved to the order the note has (scenario B: Up on the Prompt): refused, it would still run
+	// its Script first (the preview, leniently, is the note as it is)
 	m := f
 	testing.expect(t, job_form_step_move(&m, 0, 1), "moved")
-	mo, _ := job_note_apply_form(below, m)
+	_, merr := job_note_apply_form(below, m)
+	testing.expect_value(t, merr, JOB_FORM_ERR_LEGACY_ORDER)
+	mo, _ := job_note_apply_form(below, m, check = false)
 	testing.expect_value(t, mo, below)
 	// grown (+ Handoff): written again in the list's order, the hint gone; the rest stays
 	g := f
@@ -146,14 +149,39 @@ jobs_form_steps_edit_in_place_and_reorder :: proc(t: ^testing.T) {
 
 	// reordered: the steps again, in the list's order, where the first was; ## Check kept
 	o := f
-	job_form_step_remove(&o, 2)
 	testing.expect(t, job_form_step_move(&o, 1, -1), "up")
-	oo, _ := job_note_apply_form(note, o)
-	testing.expect_value(t, oo, FRONT + "## Prompt: triage\nGroup {prev} by repo.\nWrite it to {out}.\n\n## Check\n```sh\ncollect\n```\n\n" + RECENT)
+	testing.expect_value(t, kinds_of(o), "prompt:triage,script,follow-up")
+	o.steps[0].text = "Group the findings by repo.\nWrite it to {out}." // ({prev}: none above it now)
+	oo, oerr := job_note_apply_form(note, o)
+	testing.expect_value(t, oerr, "")
+	testing.expect_value(t, oo, FRONT + "## Prompt: triage\nGroup the findings by repo.\nWrite it to {out}.\n\n## Check\n```sh\ncollect\n```\n\n## Follow-up\nDouble-check the riskiest two.\n\n" + RECENT)
 	d := job_parse(oo, "/n/jobs/st1.md", context.temp_allocator)
-	// (one Script and one Prompt: the legacy shape, which runs its Script first; the parser's hint,
-	// which the sheet shows under the steps, says so)
-	testing.expect(t, d.err == "" && d.legacy && len(d.warnings) == 1 && d.warnings[0] == "steps now run in the order written: move ## Script above ## Prompt", d.err)
+	testing.expect(t, d.err == "" && !d.legacy && len(d.warnings) == 0 && d.steps[0].kind == .Prompt, d.err)
+	// one Script and one Prompt with the Prompt above (the legacy shape, which runs its Script
+	// first): refused, named or not
+	o2 := f
+	job_form_step_remove(&o2, 2)
+	testing.expect(t, job_form_step_move(&o2, 1, -1), "up")
+	_, o2err := job_note_apply_form(note, o2)
+	testing.expect_value(t, o2err, JOB_FORM_ERR_LEGACY_ORDER)
+
+	// scenario A: a Prompt, a Script and a Prompt (they run as written); the last one removed, the
+	// two left would run Script first: refused, not saved in an order it does not run in
+	three := FRONT + "## Prompt\nList the repos.\n\n## Script\n```sh\ncollect\n```\n\n## Prompt\nFix {prev}.\n\n" + RECENT
+	tf := sheet_form_of(t, three)
+	testing.expect_value(t, kinds_of(tf), "prompt,script,prompt")
+	job_form_step_remove(&tf, 2)
+	_, terr0 := job_note_apply_form(three, tf)
+	testing.expect_value(t, terr0, JOB_FORM_ERR_LEGACY_ORDER)
+	// scenario C: a Script above its Prompt, the Script moved down: refused (it would rewrite the
+	// steps for an order that does not run)
+	sp := FRONT + "## Script\n```sh\ncollect\n```\n\n## Prompt\nFix {script_output}.\n\n" + RECENT
+	sf := sheet_form_of(t, sp)
+	testing.expect(t, job_form_step_move(&sf, 0, 1), "down")
+	_, serr := job_note_apply_form(sp, sf)
+	testing.expect_value(t, serr, JOB_FORM_ERR_LEGACY_ORDER)
+	// and with a Handoff: the same rule (Script, Prompt, Handoff)
+	testing.expect_value(t, job_form_check(Job_Form{name = "x", stepped = true, n_steps = 3, steps = {0 = {kind = .Prompt, text = "a"}, 1 = {kind = .Script, text = "ls"}, 2 = {kind = .Handoff, text = "h"}}}), JOB_FORM_ERR_LEGACY_ORDER)
 
 	// a new job from the list: the steps where the template's empty Prompt was
 	nf := Job_Form{name = "New", for_project = "none", folder = "~", schedule = "manual", access = "full", notify = "always"}
@@ -190,7 +218,9 @@ jobs_form_steps_checks :: proc(t: ^testing.T) {
 	testing.expect_value(t, check(base, {{kind = .Follow_Up, text = "a"}, {kind = P, text = "b"}}), "step 1: a ## Follow-up continues the conversation of a ## Prompt above it")
 	testing.expect_value(t, check(base, {{kind = .Script, text = "ls"}, {kind = .Handoff, text = "h"}, {kind = P, text = "b"}}), "## Handoff must be the last step")
 	testing.expect_value(t, check(base, {{kind = .Script, text = "ls"}, {kind = .Handoff, text = "h"}, {kind = .Handoff, text = "i"}}), "two ## Handoff steps: keep one, the last step")
-	testing.expect_value(t, check(base, {{kind = P, text = "read {later}"}, {kind = .Script, text = "ls", name = "later"}}), "step 1: {later} names step 2, which has not run yet (a step reads only the outputs of the steps above it)")
+	testing.expect_value(t, check(base, {{kind = P, text = "read {later}"}, {kind = .Script, text = "ls", name = "later"}, {kind = .Follow_Up, text = "c"}}), "step 1: {later} names step 2, which has not run yet (a step reads only the outputs of the steps above it)")
+	// one Script and one Prompt, the Prompt above: it would run the Script first
+	testing.expect_value(t, check(base, {{kind = P, text = "read {later}"}, {kind = .Script, text = "ls", name = "later"}}), JOB_FORM_ERR_LEGACY_ORDER)
 	// the same texts as job_parse's on the note written (steps in the order written: a list of the
 	// legacy shape runs Script, Prompt, Handoff, and the list is stricter: its order is the one shown)
 	for steps in ([][]Job_Form_Step{
@@ -283,7 +313,7 @@ jobs_draft_steps :: proc(t: ^testing.T) {
 	testing.expect_value(t, str(wo, "err"), "")
 	testing.expect(t, strings.contains(str(wo, "text"), "Intro line, no step's.\n\n## Script: found\n```sh\ncollect\n```\n\n## Prompt\nFix {found}.\n\n## Script: after\n```sh\nls {x}\n```\n\n## Recent runs"), str(wo, "text"))
 	// a forward reference: the parser's text
-	w.steps = `[{"kind":"prompt","name":"","text":"Read {b}.","from":0},{"kind":"script","name":"b","text":"ls","from":0}]`
+	w.steps = `[{"kind":"prompt","name":"","text":"Read {b}.","from":0},{"kind":"script","name":"b","text":"ls","from":0},{"kind":"follow-up","name":"","text":"More.","from":0}]`
 	testing.expect_value(t, str(obj(job_draft_apply(w).data), "err"), "step 1: {b} names step 2, which has not run yet (a step reads only the outputs of the steps above it)")
 	w.steps = `[{"kind":"loop","text":"x"}]`
 	testing.expect_value(t, str(obj(job_draft_apply(w).data), "err"), "Step 1: its kind is script, prompt, follow-up or handoff")
@@ -320,4 +350,76 @@ jobs_run_progress :: proc(t: ^testing.T) {
 	testing.expect_value(t, job_run_progress(&r), "step 4/4: Handoff: 3 opened…")
 	one := Job_Run{steps = steps[:1], step = 0}
 	testing.expect_value(t, job_run_progress(&one), "Script")
+}
+
+// Review fixes: a kept Script's new command goes between its own fence lines (its prose, the
+// fence's info string, a second block and a heading of its own stay); a Script whose command was
+// cleared is refused, never dropped; the notice when a plain note becomes one of steps.
+@(test)
+jobs_form_steps_script_edit_cleared_and_notice :: proc(t: ^testing.T) {
+	note := FRONT + "## Script: found\nWhat it collects, in prose.\n```bash\ncollect --json\n```\nThen, by hand:\n```sh\nnot-run\n```\n## Notes\nMy own notes.\n\n## Prompt\nFix {found}.\n\n## Follow-up\nAnd the rest.\n\n" + RECENT
+	f := sheet_form_of(t, note)
+	testing.expect_value(t, kinds_of(f), "script:found,prompt,follow-up")
+	e := f
+	e.steps[0].text = "collect --json --all\ncount"
+	out, err := job_note_apply_form(note, e)
+	testing.expect_value(t, err, "")
+	want, _ := strings.replace(note, "```bash\ncollect --json\n```", "```bash\ncollect --json --all\ncount\n```", 1, context.temp_allocator)
+	testing.expect_value(t, out, want)
+	// a legacy note's ## Check too, CRLF kept
+	legacy := FRONT + "## Check\nProse.\n```sh\ngit status\n```\nAfter.\n\n## Prompt\nLook.\n\n" + RECENT
+	crlf, _ := strings.replace_all(legacy, "\n", "\r\n", context.temp_allocator)
+	lf := sheet_form_of(t, crlf)
+	lf.steps[0].text = "git status --short"
+	lout, lerr := job_note_apply_form(crlf, lf)
+	testing.expect_value(t, lerr, "")
+	lwant, _ := strings.replace(crlf, "git status\r\n", "git status --short\r\n", 1, context.temp_allocator)
+	testing.expect_value(t, lout, lwant)
+
+	// cleared: refused (the card stays; the note would lose the step)
+	c := f
+	c.steps[0].text = "  "
+	_, cerr := job_note_apply_form(note, c)
+	testing.expect_value(t, cerr, fmt.tprintf(JOB_FORM_ERR_SCRIPT_EMPTY, 1))
+	// a new Script with no command too; a note's Script that had none stays as it is
+	n := f
+	job_form_step_add(&n, .Script)
+	_, nerr := job_note_apply_form(note, n)
+	testing.expect_value(t, nerr, fmt.tprintf(JOB_FORM_ERR_SCRIPT_EMPTY, 4))
+	bare := FRONT + "## Script\nTo do.\n\n## Prompt\nLook.\n\n" + RECENT
+	bout, berr := job_note_apply_form(bare, sheet_form_of(t, bare))
+	testing.expect(t, berr == "" && bout == bare, berr)
+
+	// the notice: a plain note (the legacy shape, no names) the list makes one of steps
+	plain := FRONT + "## Script\n```sh\ncollect\n```\n\n## Prompt\nFix {script_output}; {out} stays as written.\n\n" + RECENT
+	pf := sheet_form_of(t, plain)
+	testing.expect_value(t, job_form_steps_notice(plain, pf), "")
+	named := pf
+	named.steps[1].name = "fix"
+	testing.expect_value(t, job_form_steps_notice(plain, named), JOB_FORM_NOTICE_STEPS)
+	grown := pf
+	job_form_step_add(&grown, .Follow_Up)
+	testing.expect_value(t, job_form_steps_notice(plain, grown), JOB_FORM_NOTICE_STEPS)
+	// a note of steps already, or a new one: none
+	testing.expect_value(t, job_form_steps_notice(note, e), "")
+	testing.expect_value(t, job_form_steps_notice("", grown), "")
+	// the browser's job_draft says it with the parser's warnings
+	steps_json :: proc(f: Job_Form) -> string {
+		f := f
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_byte(&b, '[')
+		for st, i in f.steps[:f.n_steps] {
+			if i > 0 do strings.write_byte(&b, ',')
+			fmt.sbprintf(&b, `{{"kind":%q,"name":%q,"text":%q,"from":%d}}`, JOB_STEP_NAMES[st.kind], st.name, st.text, st.from)
+		}
+		strings.write_byte(&b, ']')
+		return strings.to_string(b)
+	}
+	r := job_draft_apply(Job_Draft{op = "write", base = plain, path = "/n/jobs/st1.md", name = "Steps", preset = "manual", folder = "~", access = "full", notify = "always", steps = steps_json(named)})
+	testing.expect(t, r.ok, r.error)
+	v, _ := json.parse_string(r.data, allocator = context.temp_allocator)
+	warns, _ := v.(json.Object)["warnings"].(json.Array)
+	found := false
+	for w in warns do if s, _ := w.(json.String); string(s) == JOB_FORM_NOTICE_STEPS do found = true
+	testing.expectf(t, found, "the notice in job_draft's warnings: %s", r.data)
 }

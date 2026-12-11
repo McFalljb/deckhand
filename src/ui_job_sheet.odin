@@ -213,6 +213,9 @@ Job_Sheet_UI :: struct {
 	base:         string, // heap: the note the form is written into ("" = a new one from the template)
 	id, date:     string, // heap: a new note's
 	fields:       #sparse[Sheet_Field]Text_Field,
+	kept:         #sparse[Sheet_Field]Sheet_Kept, // a field's text as set when the field shows it otherwise (fset)
+	warn_text, warn_base: string, // heap: the note (and base) warns was made for (sheet_steps)
+	warns:        [dynamic]string, // heap: the parser's warnings about warn_text, then job_form_steps_notice's
 	n_steps:      int, // the steps shown (their fields: sheet_step_field)
 	step_kind:    [core.JOB_STEPS_MAX]core.Job_Step_Kind,
 	step_from:    [core.JOB_STEPS_MAX]int, // Job_Form_Step.from: the note's step it was read from (0 = new)
@@ -245,6 +248,13 @@ Job_Sheet_UI :: struct {
 Sheet_Owner :: struct {
 	label, value, folder: string, // heap
 }
+// A text the field could not show as it is (tf_insert: a tab becomes a space, control characters
+// go; heap): while the field shows what it made of it (shown), the form reads orig, so a step or
+// setting the user did not touch is written back as the note has it.
+Sheet_Kept :: struct {
+	orig, shown: string,
+	set:         bool,
+}
 job_sheet: Job_Sheet_UI
 
 job_sheet_open :: proc() -> bool {return job_sheet.open}
@@ -257,14 +267,25 @@ set_s :: proc(dst: ^string, v: string) {
 
 @(private = "file")
 fset :: proc(f: Sheet_Field, s: string) {
+	s := strings.clone(s, context.temp_allocator) // (it may be the kept text freed below)
 	tf := &job_sheet.fields[f]
 	tf.multiline = f == .Note || (f >= .Step_Text && f <= .Step_Text_Last)
 	tf_set(tf, s)
 	tf.anchor = tf.cursor
+	k := &job_sheet.kept[f]
+	delete(k.orig)
+	delete(k.shown)
+	k^ = {}
+	if tf_text(tf) != s do k^ = {orig = strings.clone(s), shown = strings.clone(tf_text(tf)), set = true}
 }
 
+// A field's text: as set (fset) while it shows what it was set to, else as typed.
 @(private = "file")
-ftext :: proc(f: Sheet_Field) -> string {return tf_text(&job_sheet.fields[f])}
+ftext :: proc(f: Sheet_Field) -> string {
+	t := tf_text(&job_sheet.fields[f])
+	if k := &job_sheet.kept[f]; k.set && t == k.shown do return k.orig
+	return t
+}
 
 // The owner choices: projects (shown ones, the selected first, then by
 // recent activity), then Atlas, Chats, None.
@@ -328,17 +349,23 @@ job_sheet_form :: proc() -> (f: Job_Form, err: string) {
 // parses). lenient: the form's own checks are skipped (Edit as note).
 job_sheet_note :: proc(lenient := false) -> (text, err: string) {
 	u := &job_sheet
-	if u.note_mode do text = ftext(.Note)
-	else {
-		f, ferr := job_sheet_form()
-		if ferr != "" && !lenient do return "", ferr
-		if f.schedule == "" do f.schedule = "manual"
-		if u.base != "" do text, err = job_note_apply_form(u.base, f, check = !lenient)
-		else do text, err = job_form_new_note(f, u.id, u.date, check = !lenient)
-		if err != "" do return text, err
-	}
+	text, err = sheet_note_text(lenient)
+	if err != "" do return
 	d := core.job_parse(text, u.path != "" ? u.path : "/new.md", context.temp_allocator)
 	return text, d.err
+}
+
+// job_sheet_note's text, unparsed: what the form writes (or the note mode's text) and the form's
+// own refusal.
+@(private = "file")
+sheet_note_text :: proc(lenient := false) -> (text, err: string) {
+	u := &job_sheet
+	if u.note_mode do return ftext(.Note), ""
+	f, ferr := job_sheet_form()
+	if ferr != "" && !lenient do return "", ferr
+	if f.schedule == "" do f.schedule = "manual"
+	if u.base != "" do return job_note_apply_form(u.base, f, check = !lenient)
+	return job_form_new_note(f, u.id, u.date, check = !lenient)
 }
 
 // Fills the fields from a form (its steps as a list: the note it was read from is u.base).
@@ -1353,10 +1380,19 @@ sheet_steps :: proc(w: f32) {
 		labels: [len(core.Job_Step_Kind)]string
 		for k in core.Job_Step_Kind do labels[k] = fmt.tprintf("+ %s", core.JOB_STEP_HEADINGS[k])
 		sheet_chips(.Step_Add, labels[:], -1, w)
-		// the parser's warnings about the note as written (a legacy note's Script below its Prompt)
-		text, _ := job_sheet_note(lenient = true)
-		d := core.job_parse(text, u.path != "" ? u.path : "/new.md", context.temp_allocator)
-		for wn in d.warnings do clay.TextDynamic(wrap_long_tokens(fmt.tprintf("⚠ %s", wn), w, FONT_UI_SMALL), txt_wrap(th.waiting, FONT_UI_SMALL, .Words))
+		// the parser's warnings about the note as written (a legacy note's Script below its Prompt),
+		// and the notice when the list makes a plain note one of steps; parsed when the note changes
+		text, _ := sheet_note_text(lenient = true)
+		if text != u.warn_text || u.base != u.warn_base {
+			set_s(&u.warn_text, text)
+			set_s(&u.warn_base, u.base)
+			for x in u.warns do delete(x)
+			clear(&u.warns)
+			d := core.job_parse(text, u.path != "" ? u.path : "/new.md", context.temp_allocator)
+			for wn in d.warnings do append(&u.warns, strings.clone(wn))
+			if n := core.job_form_steps_notice(u.base, f); n != "" do append(&u.warns, strings.clone(n))
+		}
+		for wn in u.warns do clay.TextDynamic(wrap_long_tokens(fmt.tprintf("⚠ %s", wn), w, FONT_UI_SMALL), txt_wrap(th.waiting, FONT_UI_SMALL, .Words))
 	}
 }
 

@@ -3646,9 +3646,16 @@ definition: the form only writes it.
   others, but above a Handoff that ends the list); a new job starts with one Prompt. The sheet
   refuses, in the footer and with the parser's own words, what the note could not run: a Handoff
   that is not last, two Handoffs, a Follow-up with no Prompt above it, more than 12 steps
-  (**+** says so), a `{name}` of a step below (or of the step itself), an empty step, a name
-  that is not one, or two steps of one name. The parser's warnings show under the steps, such as
-  *steps now run in the order written: move ## Script above ## Prompt*.
+  (**+** says so), a `{name}` of a step below (or of the step itself), an empty step (a Script:
+  *a Script step needs a command*, also one whose command you cleared), a name that is not one,
+  two steps of one name, or a Prompt above the Script in a job of at most one script, prompt and
+  handoff, which runs its script first whatever the order (*a job with one Script and one Prompt
+  runs the Script first: keep the Script above the Prompt, or add a step to run them in the order
+  shown*). The parser's warnings show under the steps, such as *steps now run in the order
+  written: move ## Script above ## Prompt*, and so does *Saving runs this job as steps: {out},
+  {prev} and step names in prompts become paths* when your changes make a job as jobs were
+  before steps (whose prompts get only `{script_output}`) one of steps: a name, or a step past
+  one script, prompt and handoff.
 - **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**. **Open summary** closes the sheet and opens that run's `summary.md` in the editor; with unsaved changes in the form it asks first, as **Open in Editor** does. Tab into an **Advanced** field below the fold scrolls the form to it.
 - **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
   by default so the form and prompt have the full width).
@@ -3661,14 +3668,16 @@ definition: the form only writes it.
   form shows, the title and the steps, and of those only what you changed (other settings, such
   as `run_agent`, any text of yours outside the steps, and `## Recent runs` stay as they are, in
   their order). A step you did not change keeps its text and heading as written (a `## Check`
-  stays `## Check`, and a new script in such a note is written as `## Check` too); a renamed one
-  gets a new heading only; a new one goes below the step above it in the list; a removed one goes,
+  stays `## Check`, and a new script in such a note is written as `## Check` too), also a text
+  the window's field shows otherwise (a tab shows as a space); a renamed one gets a new heading
+  only; a script's new command goes between its block's own ```` ``` ```` lines (the text around
+  the block, the block's language and another block stay); a new one goes below the step above it in the list; a removed one goes,
   with its section; an empty `## Prompt` or `## Handoff` the note had goes. Only when you move
   steps into another order than the note's are the steps written again, together, in the list's
   order, where the first one was. A job of at most one script, one prompt and one handoff, as jobs
-  were before steps, lists them in the order they run (script, prompt, handoff) and is saved as
-  it is written until you reorder its steps or add one (then they are written in the list's
-  order). A note the list cannot hold opens as a note, saying why: two `## Handoff` sections, or
+  were before steps, lists them in the order they run (script, prompt, handoff), may not be put
+  in another order (it would not run in it), and is saved as it is written until you add a step
+  (then they are written in the list's order). A note the list cannot hold opens as a note, saying why: two `## Handoff` sections, or
   both a `## Script` and a `## Check` (the form could not tell which one you mean), a
   `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
   one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:

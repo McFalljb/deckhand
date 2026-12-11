@@ -98,7 +98,7 @@ All of these run in `./build.sh test`.
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |
 | `tests/scripts/install-test.sh` | `scripts/install.sh`'s checks before any download (fake `uname`, `sysctl`, `pgrep`; no network) | ~1 s |
 | `src/*_test.odin`, `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the replica, quit routes, the window's reconnect retries and `run/window.log` (`quit_route_test`, `window_log_test`), the file watcher under a 256-descriptor limit (`watch_fd_test`), idle exit, Claude and pi launches, jobs, the editor, the layout audit, the docs listing every action and command; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`, `remote_view_test`, `machine_rows_test`, `machine_header_test`); the command and UI transcripts (`tests/cmd/`, `tests/ui/`: [Transcripts](#transcripts)); what needs you and the views over it (`needing_you_test`, `tests/ui/attention.ui`, `attention_view_test`, `fleet_test`, `deck_view_test`, `deck_modal_test`, `peek_test`, `status_marks_test`, `flash_test`); `keyboard_pack_test`, `pane_motion_test`, `border_draw_test`, `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings page and registry (`settings_page_test`, `settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~30–40 s on 6 processes |
-| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; every environment read names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
+| `tests/scenes_test.py`, `tests/memory_bench_test.py`, `tests/unit_test.py`, `tests/loop_eval_test.py`, `scripts/check-env-reads.py` and its test | the `--changed` selection; the memory retrieval benchmark & `--metrics-report` telemetry summary; `tests/unit.py`'s per-process timeout and process-group kill; the loop eval replay's cut, leak check, evidence limits, ranking, sheet and placebo on made-up data; every environment read names a known variable (a literal or a same-file constant; an alias of `process.env` or NSProcessInfo's environment by anything but a literal key refused) | <10 s |
 | `tests/scenes.py --check-map` | `tests/scenes.txt`'s map: every source file is in a scene's areas, `@all`, `@core` or `@unit` (unit tests only), every area glob matches a file, and every `tests/scripts/*.sh` is a scene's (or a listed helper); `./build.sh test`'s guards, so CI's `unit checks` too: a new file goes in the map in its own change | <1 s |
 | `scripts/check-scoped-kills.py` and its test | a test or scene stops only the processes it started: every `pkill` names its own runtime or work dir, a test-only program or a parent pid it holds, and no `killall` (a bare pattern would also stop the Deckhand you are using, its core and machine connections) | <1 s |
 | `tools/deckhand-cli` tests | the `deckhand` CLI: arguments, hooks, the MCP server | <1 s |
@@ -149,6 +149,39 @@ Atlas's deterministic 20-session offline replay regression suite (`src/core/atla
 It guards noise filtering, worktree canonicalization, prose-to-guardrail escalation, Codex skill usage, review inventory/dedup/watermarks, holdout attribution, z-tested quarantine undo, native importer safety, and skill command grounding.
 
 Atlas's real-engine memory retrieval, scent, long-horizon, and isolation evaluation suite (`src/core/memory_eval_test.odin`) also runs in `tests/unit.py`, asserting CL-Bench-style `tool_fts` schema-migration `recall@5 == 1.0` without prose BM25 dilution, deep-offset & Porter-stemmed `scent@5 == 1.0`, >365d/>600-turn/oversized/`.jsonl.zst`/`stale_ref`/fail-closed checks, and unified `q3 = true` / privilege isolation + bounded `memory_query` cache teardown.
+The self-improving loop's eval (`scripts/loop-eval/replay.py`, a tool, not a test) replays a past
+day from a frozen copy of the index: `prepare` cuts the index, the repositories and the notes at a
+cutoff, `check-leak` checks the result, `rank` lists that day's ranked candidates, `score` checks
+them against a private answer key, `sheet` writes the other top candidates for labelling, and
+`placebo` measures how much untreated candidates drop on their own. Its config, answer key and
+output hold private data and live outside the repository.
+
+- **The root is sealed.** `prepare` ends by writing `manifest.json` (every path's type, size, and
+  sha256 or link target), making the root read-only and printing the manifest's sha256. `rank` and
+  `score` print that hash, so a result names the root it came from.
+- **`check-leak` has two parts.** *Integrity* compares the root with its manifest exactly: anything
+  added, removed or changed since `prepare`, in the root, a work tree or a `.git` folder. It shows
+  the root is what `prepare` wrote, not that `prepare` cut it right; anyone who can rewrite the
+  manifest can pass it, which is what the printed hash is for. *Cut correctness* checks the content
+  itself: no index row, chunk, `meta` time, session counter or text from after the cutoff, only the
+  cut branch and no commit after it in each repository, no answer-key token, no link out of the
+  root. The modification-time check on `memory/` is circular (`prepare` sets those times) and
+  stays only as a check on copies made by hand.
+- **The investigator reads through `evidence` only**: one read-only SQL query, a session's chunks, a
+  regex over the root's files, and four git verbs on a cut repository's committed objects: `log`
+  (with `--grep`, `--pickaxe`, `--since`, `-n` and a path), `show SHA`, `cat SHA PATH` and
+  `blame PATH [SHA]`. The script builds every argument git sees; a user's text reaches git only
+  attached to an option it wrote, after `--`, on `cat-file`'s stdin, or as a 40-hex commit id
+  resolved from hex digits. No verb reads a work tree. This holds only if the investigator's tool
+  list is `evidence` and nothing else: an agent with a shell can read anything, and no validator
+  here changes that.
+- **The limit.** The snapshot is frozen after the cutoff, so every `tool_calls` row was classified
+  by code written after it (`is_polling`, `err_sig`, `dur_reliable`, `is_benign_err`). The events
+  are the day's; how they are grouped and named is today's, and no check can rule out that
+  classification having learnt from later problems. An index entry with no timestamp of its own
+  takes its session's start date, so one written after the cutoff in a session started before it
+  cannot be told apart.
+
 For local-only search telemetry inspection, `python3 tests/memory_bench.py --metrics-report` summarizes 7d/30d zero-hit rate, search-to-open ratio, and latency percentiles from `<data_dir>/memory-metrics.jsonl` (and its `.1` sibling) without committing or printing private query strings.
 
 ## Transcripts

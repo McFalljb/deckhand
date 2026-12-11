@@ -500,6 +500,8 @@ test_runner_tests() {
   python3 -B tests/memory_bench_test.py -q
   # the unit test runner's per-process timeout and process-group kill
   python3 -B tests/unit_test.py -q
+  # the loop's eval replay (scripts/loop-eval/replay.py) on a made-up index, repository and notes
+  python3 -B tests/loop_eval_test.py -q
 }
 # the window's own compile, beside the installed one: installed once every job passed, check_link_minos too
 build_app() {

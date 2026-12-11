@@ -2,9 +2,11 @@ package core
 
 // Job notes (docs/ATLAS.md §3.1): `<notes>/jobs/<slug>.md`, one job each.
 // The definition is the frontmatter (a strict flat YAML subset: `key:
-// value`, quoted strings, `[a, b]` lists, `#` comments) plus the `##
-// Prompt`, `## Script` (`## Check`: its old name, same meaning) and `## Handoff`
-// (jobs_handoff.odin) sections.
+// value`, quoted strings, `[a, b]` lists, `#` comments) plus its steps: the `##
+// Prompt`, `## Follow-up`, `## Script` (`## Check`: its old name, same meaning) and `## Handoff`
+// (jobs_handoff.odin) sections, each optionally named (`## Script: findings`). They run in the
+// order written (docs/ATLAS.md §3.9), except a note of at most one Script, Prompt and Handoff and
+// no Follow-up (`legacy`): that runs Script, Prompt, Handoff wherever they are, as before steps.
 // `## Recent runs` is Deckhand's, written by the scheduler only (job_note_set_recent). Anything the parser does not
 // know is an error on the job's row, and the job does not run: a job never
 // runs with a key Deckhand does not understand (an `approved: true` too:
@@ -30,6 +32,34 @@ JOB_ACCESS_NAMES := [Job_Access]string {
 	.Read      = "read",
 	.Workspace = "workspace",
 	.Full      = "full",
+}
+
+// A step of a job (jobs.odin job_step_start).
+Job_Step_Kind :: enum u8 {
+	Script,
+	Prompt, // a fresh pi
+	Follow_Up, // the previous Prompt's pi conversation, a next turn
+	Handoff, // the last step only (jobs_handoff.odin)
+}
+JOB_STEP_NAMES := [Job_Step_Kind]string {
+	.Script    = "script",
+	.Prompt    = "prompt",
+	.Follow_Up = "follow-up",
+	.Handoff   = "handoff",
+}
+JOB_STEP_HEADINGS := [Job_Step_Kind]string {
+	.Script    = "Script",
+	.Prompt    = "Prompt",
+	.Follow_Up = "Follow-up",
+	.Handoff   = "Handoff",
+}
+JOB_STEPS_MAX :: 12
+JOB_STEP_NAME_MAX :: 32
+
+Job_Step :: struct {
+	kind: Job_Step_Kind,
+	name: string, // "" = none (its output is steps/<n>.out)
+	text: string, // a Script's fenced command; else the section's text
 }
 
 Job_Notify :: enum u8 {
@@ -63,12 +93,14 @@ Job_Def :: struct {
 	max_cost:    f64, // 0 = the global limit (if any)
 	timeout:     i64, // seconds; 0 = the global limit
 	max_turns:   int,
-	prompt:      string, // "" only with a script (its changes are delivered as they are)
-	script:      string, // the ## Script (or ## Check) section's command ("" = none; jobs_script.odin)
+	steps:       []Job_Step, // in the order they run
+	legacy:      bool, // at most one Script, Prompt and Handoff, no Follow-up: Script, Prompt, Handoff, wherever written
+	prompt:      string, // the first ## Prompt ("" = none: with a script, its changes are delivered as they are)
+	script:      string, // the first ## Script (or ## Check) section's command ("" = none; jobs_script.odin)
 	script_timeout: i64, // seconds; 0 = SCRIPT_TIMEOUT_DEFAULT
 	script_env:     []string, // names passed through from Deckhand's environment to the script only
 	agent_always:   bool, // run_agent: always (pi runs on unchanged output too)
-	handoff:        string, // the ## Handoff section: the prompt each handed-off session gets ("" = none; jobs_handoff.odin)
+	handoff:        string, // the ## Handoff step: the prompt each handed-off session gets ("" = none; jobs_handoff.odin)
 	max_sessions:   int, // sessions a handoff opens per run at most; 0 = HANDOFF_SESSIONS_DEFAULT
 	handoff_model:  string, // the handed-off sessions' --model ("" = pi's default)
 	err:         string, // why it cannot run ("" = fine)
@@ -255,12 +287,113 @@ h2 :: proc(line: string) -> string {
 	return strings.trim_space(l[3:])
 }
 
-// The sections Deckhand reads; any other `## ` heading belongs to the
+// The sections Deckhand reads (the steps, Recent runs); any other `## ` heading belongs to the
 // section above it (a prompt may ask for its own headings).
 @(private = "file")
 known_section :: proc(name: string) -> bool {
-	n := strings.to_lower(name, context.temp_allocator)
-	return n == "prompt" || n == "script" || n == "check" || n == "handoff" || n == "recent runs"
+	if strings.equal_fold(name, "recent runs") do return true
+	_, _, ok, _ := step_heading(name)
+	return ok
+}
+
+// A level-2 heading's step: its kind and name (`## Script: findings`; `## Check` is a Script).
+// ok = false: not a step (a prompt's own heading); err: a step's bad name, or a heading that looks
+// like a step of a kind there is not (`## Followup`).
+@(private = "file")
+step_heading :: proc(h: string) -> (kind: Job_Step_Kind, name: string, ok: bool, err: string) {
+	word, sep, rest := strings.partition(h, ":")
+	word = strings.trim_space(word)
+	switch strings.to_lower(word, context.temp_allocator) {
+	case "script", "check": kind = .Script
+	case "prompt":          kind = .Prompt
+	case "follow-up":       kind = .Follow_Up
+	case "handoff":         kind = .Handoff
+	case "followup", "follow up", "follow_up", "follow-ups", "followups", "scripts", "checks", "prompts", "handoffs":
+		return {}, "", false, fmt.tprintf("## %s: not a kind of step (## Script, ## Prompt, ## Follow-up or ## Handoff)", word)
+	case:
+		return {}, "", false, ""
+	}
+	if sep == "" do return kind, "", true, ""
+	name = strings.trim_space(rest)
+	if !step_name_valid(name) do return kind, name, true, fmt.tprintf("## %s: a step's name is A-Z, a-z, 0-9, _ and - (not only digits, at most %d)", strings.trim_space(h), JOB_STEP_NAME_MAX)
+	return kind, name, true, ""
+}
+
+// A step's name: [A-Za-z0-9_-], not only digits (an unnamed step's output is steps/<n>.out).
+step_name_valid :: proc(s: string) -> bool {
+	if s == "" || len(s) > JOB_STEP_NAME_MAX do return false
+	digits := true
+	for c in transmute([]u8)s {
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') do return false
+		if c < '0' || c > '9' do digits = false
+	}
+	return !digits
+}
+
+// A step as written: its heading's kind and name, and its section's lines (temp).
+@(private = "file")
+Raw_Step :: struct {
+	kind:  Job_Step_Kind,
+	name:  string,
+	check: bool, // written ## Check
+	lines: [dynamic]string,
+}
+
+// The steps of a note's body in the order written (temp), and the first heading error ("" =
+// none). A step's section runs to the next step's heading or ## Recent runs; other ## headings
+// belong to it.
+@(private = "file")
+note_steps_raw :: proc(body: string) -> (steps: []Raw_Step, err: string) {
+	out := make([dynamic]Raw_Step, context.temp_allocator)
+	cur := -1
+	for l in strings.split_lines(body, context.temp_allocator) {
+		if n := h2(l); n != "" {
+			if strings.equal_fold(n, "recent runs") {
+				cur = -1
+				continue
+			}
+			kind, name, ok, herr := step_heading(n)
+			if herr != "" && err == "" do err = herr
+			if ok {
+				append(&out, Raw_Step{kind = kind, name = name, check = strings.has_prefix(strings.to_lower(n, context.temp_allocator), "check"), lines = make([dynamic]string, context.temp_allocator)})
+				cur = len(out) - 1
+				continue
+			}
+		}
+		if cur >= 0 do append(&out[cur].lines, l)
+	}
+	return out[:], err
+}
+
+// What the form needs to know of a note's steps (jobs_form.odin).
+Note_Steps_Shape :: struct {
+	n:                int,
+	counts:           [Job_Step_Kind]int,
+	legacy:           bool, // job_steps_legacy
+	named:            bool, // a step has a name
+	script_and_check: bool, // a ## Script and a ## Check (an error)
+}
+
+note_steps_shape :: proc(body: string) -> (s: Note_Steps_Shape) {
+	raw, _ := note_steps_raw(body)
+	s.n = len(raw)
+	script, check := false, false
+	for r in raw {
+		s.counts[r.kind] += 1
+		if r.name != "" do s.named = true
+		if r.kind == .Script {
+			if r.check do check = true
+			else do script = true
+		}
+	}
+	s.legacy = job_steps_legacy(s.counts)
+	s.script_and_check = script && check
+	return
+}
+
+// The shape every note had before steps: at most one Script, Prompt and Handoff, no Follow-up.
+job_steps_legacy :: proc(counts: [Job_Step_Kind]int) -> bool {
+	return counts[.Script] <= 1 && counts[.Prompt] <= 1 && counts[.Handoff] <= 1 && counts[.Follow_Up] == 0
 }
 
 // The text of section `name` in body (between its heading and the next
@@ -464,20 +597,91 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 	case "always":      d.agent_always = true
 	case:               bad(&d, "run_agent: changed or always")
 	}
-	script_sec, has_script := note_section(body, "script")
-	check_sec, has_check := note_section(body, "check")
+	// the steps, in the order written (docs/ATLAS.md §3.9)
+	raw, herr := note_steps_raw(body)
+	if herr != "" do bad(&d, herr)
+	counts: [Job_Step_Kind]int
+	has_script, has_check := false, false
+	names := make(map[string]bool, context.temp_allocator)
+	for s in raw {
+		counts[s.kind] += 1
+		if s.kind == .Script {
+			if s.check do has_check = true
+			else do has_script = true
+		}
+		if s.name == "" do continue
+		low := strings.to_lower(s.name, context.temp_allocator)
+		switch low {
+		case "prev", "out", "script_output", "key", "folder", "title", "item_file":
+			bad(&d, fmt.tprintf("a step named %s: that name is a placeholder's; name it otherwise", s.name))
+		}
+		if names[low] do bad(&d, fmt.tprintf("two steps are named %s (names are unique, ignoring case)", s.name))
+		names[low] = true
+	}
 	if has_script && has_check do bad(&d, "## Script and ## Check: keep one (## Check is the old name of ## Script)")
-	if !has_script do script_sec = check_sec
-	d.script = strings.clone(note_fenced(script_sec))
-	if (has_script || has_check) && d.script == "" do append(&warns, fmt.tprintf("## %s has no fenced command: nothing runs before the prompt", has_script ? "Script" : "Check"))
+	step_text :: proc(s: Raw_Step) -> string {
+		sec := strings.join(s.lines[:], "\n", context.temp_allocator)
+		return s.kind == .Script ? note_fenced(sec) : strings.trim_space(sec)
+	}
+	steps := make([dynamic]Job_Step)
+	hint := false // a legacy note's Script below its Prompt: it still runs first
+	d.legacy = job_steps_legacy(counts)
+	if d.legacy {
+		// as before steps: Script, Prompt, Handoff, wherever they are in the note (an empty Prompt,
+		// a Script with no command: none)
+		script_at, prompt_at := -1, -1
+		for kind in ([]Job_Step_Kind{.Script, .Prompt, .Handoff}) do for s, i in raw do if s.kind == kind {
+			text := step_text(s)
+			switch {
+			case kind == .Script && text == "":
+				append(&warns, fmt.tprintf("## %s has no fenced command: nothing runs before the prompt", s.check ? "Check" : "Script"))
+				continue
+			case kind == .Prompt && text == "":
+				continue
+			case kind == .Script: script_at = i
+			case kind == .Prompt: prompt_at = i
+			}
+			append(&steps, Job_Step{kind, strings.clone(s.name), strings.clone(text)})
+		}
+		hint = script_at > prompt_at && prompt_at >= 0
+	} else {
+		if len(raw) > JOB_STEPS_MAX do bad(&d, fmt.tprintf("at most %d steps (this note has %d)", JOB_STEPS_MAX, len(raw)))
+		prompt_seen := false
+		for s, i in raw {
+			text := step_text(s)
+			switch s.kind {
+			case .Script:
+				if text == "" do bad(&d, fmt.tprintf("step %d (## %s) has no fenced command", i + 1, s.check ? "Check" : "Script"))
+			case .Prompt:
+				if text == "" do bad(&d, fmt.tprintf("step %d (## Prompt) is empty", i + 1))
+				prompt_seen = true
+			case .Follow_Up:
+				if text == "" do bad(&d, fmt.tprintf("step %d (## Follow-up) is empty", i + 1))
+				if !prompt_seen do bad(&d, fmt.tprintf("step %d: a ## Follow-up continues the conversation of a ## Prompt above it", i + 1))
+			case .Handoff:
+				if counts[.Handoff] > 1 do bad(&d, "two ## Handoff steps: keep one, the last step")
+				else if i != len(raw) - 1 do bad(&d, "## Handoff must be the last step")
+			}
+			append(&steps, Job_Step{s.kind, strings.clone(s.name), strings.clone(text)})
+		}
+	}
+	d.steps = steps[:]
+	// the first of each kind (the sheet's fields, the warnings below)
+	for s in d.steps {
+		switch s.kind {
+		case .Script:    if d.script == "" do d.script = s.text
+		case .Prompt:    if d.prompt == "" do d.prompt = s.text
+		case .Follow_Up:
+		case .Handoff:   if d.handoff == "" do d.handoff = s.text
+		}
+	}
 	if d.script == "" && (st_set(vals, "script_timeout") || st_set(vals, "script_env") || st_set(vals, "run_agent")) do append(&warns, "script_timeout, script_env and run_agent do nothing without a ## Script command")
+	if hint do append(&warns, "steps now run in the order written: move ## Script above ## Prompt")
 
-	prompt, _ := note_section(body, "prompt")
-	d.prompt = strings.clone(strings.trim_space(prompt))
-
-	// the handoff (jobs_handoff.odin): one session per item, the script's or the agent's
-	handoff, has_handoff := note_section(body, "handoff")
-	d.handoff = strings.clone(strings.trim_space(handoff))
+	// the handoff (jobs_handoff.odin): one session per item, the items from the step before it
+	has_handoff := counts[.Handoff] > 0
+	pi_lists := false // the step before the handoff, which lists its items, is a pi's
+	if n := len(d.steps); n >= 2 && d.steps[n - 1].kind == .Handoff do pi_lists = d.steps[n - 2].kind != .Script
 	if ms, _ := str(vals, "max_sessions"); ms != "" {
 		n, nok := strconv.parse_int(ms)
 		if !nok || n < 1 || n > HANDOFF_SESSIONS_MAX do bad(&d, fmt.tprintf("max_sessions: a number from 1 to %d", HANDOFF_SESSIONS_MAX))
@@ -490,9 +694,9 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 	switch {
 	case has_handoff && d.handoff == "":
 		bad(&d, "## Handoff is empty: write the prompt each session gets")
-	case d.handoff != "" && d.prompt == "" && d.script == "":
+	case d.handoff != "" && len(d.steps) < 2:
 		bad(&d, "## Handoff needs a ## Script or a ## Prompt that lists its items")
-	case d.handoff != "" && d.prompt != "" && d.access == .Read:
+	case d.handoff != "" && pi_lists && d.access == .Read:
 		bad(&d, "## Handoff with a ## Prompt needs access: full (a read-only run cannot write handoff.json)")
 	}
 	if d.handoff == "" && (st_set(vals, "max_sessions") || st_set(vals, "handoff_model")) do append(&warns, "max_sessions and handoff_model do nothing without a ## Handoff")

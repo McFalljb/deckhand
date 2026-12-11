@@ -7,8 +7,10 @@ package core
 // sections. Every other line (unknown keys, comments, `id`, run_agent, `## Recent runs`) stays as
 // it is, and so does a key or section whose value did not change; an empty `## Prompt` or
 // `## Handoff` the form leaves empty goes. A note's `## Check` (the old name of `## Script`) is the
-// form's script too, and keeps its heading. A note with two of one of those sections does not read
-// as a form (job_form_from_note says which): it stays a note.
+// form's script too, and keeps its heading. Only a note of at most one Script, Prompt and Handoff,
+// none of them named, reads as a form (job_form_from_note says why not): a job of more steps (a
+// second Prompt or Script, a Follow-up: docs/ATLAS.md §3.9) stays a note, as does one with two
+// Handoffs or both a Script and a Check.
 //
 // Schedule presets → schedule strings (schedule_parse reads them):
 //   manual → "manual"; hourly → "0 * * * *"; every N hours → "every Nh";
@@ -171,17 +173,13 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	vals, ferr, ok := note_front_values(text)
 	if !ok do return f, ferr
 	_, body, _, _ := note_split(text)
-	// two of a section the form edits: which one it would write is a guess (a ## Check is a Script)
-	seen: [3]bool
-	heads := [3]string{"## Prompt", "## Script", "## Handoff"}
-	for l in strings.split_lines(body, context.temp_allocator) {
-		h := strings.trim_right(l, "\r")
-		if !strings.has_prefix(h, "## ") do continue
-		n := strings.to_lower(strings.trim_space(h[3:]), context.temp_allocator)
-		i := n == "prompt" ? 0 : n == "script" || n == "check" ? 1 : n == "handoff" ? 2 : -1
-		if i < 0 do continue
-		if seen[i] do return f, fmt.tprintf("it has two %s sections", heads[i])
-		seen[i] = true
+	// two of a section the form edits: which one it would write is a guess (a ## Check is a
+	// Script); steps in order (or named ones) the form has no fields for yet
+	shape := note_steps_shape(body)
+	switch {
+	case shape.counts[.Handoff] > 1: return f, "it has two ## Handoff sections"
+	case shape.script_and_check:     return f, "it has two ## Script sections"
+	case !shape.legacy || shape.named: return f, fmt.tprintf("this job has %d steps: edit it in the note", shape.n)
 	}
 	f.name = note_title(body, vals["summary"])
 	f.for_project = vals["for_project"]

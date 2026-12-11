@@ -1,8 +1,8 @@
 #+build darwin, linux
 package core
 
-// A job's `## Handoff` stage (docs/ATLAS.md §3.8): after the run's script (no `## Prompt`: the
-// script's output is the items) or after its agent (a `## Prompt`: the agent wrote
+// A job's `## Handoff` step (docs/ATLAS.md §3.8), always its last: after a script step (the
+// script's output is the items) or after a pi step (the agent wrote
 // $DECKHAND_RUN_DIR/handoff.json), Deckhand opens one pi session per item, with the section's
 // fixed prompt, and the run ends while those sessions keep working. No model decides anything
 // here: it is core code, deterministic.
@@ -17,7 +17,8 @@ package core
 // HANDOFF_ITEM_MAX. A bad item is `failed (invalid: …)`; the others go on. At most
 // HANDOFF_ITEMS_MAX items are read per run. An item's text never becomes a prompt: it is written
 // to <run dir>/handoff/<key>.md, and the prompt names that file ({item_file}). The prompt
-// substitutes only {key}, {folder}, {title} and {item_file}, in one pass. The script_env values
+// substitutes only {key}, {folder}, {title} and {item_file}, and the steps' outputs' paths
+// ({prev}, {<name>}), in one pass. The script_env values
 // (jobs_script.odin) are hidden in what is written, and an item whose key, folder or clone_url
 // holds one is invalid.
 //
@@ -525,19 +526,35 @@ job_handoff_open :: proc(r: ^Job_Run, def: Job_Def, go: bool, why := "") {
 		h := runtime.heap_allocator()
 		if handoff_prompts == nil do handoff_prompts = make(map[u64]Handoff_Pending, h)
 		if old, had := handoff_prompts[tab.id]; had do delete(old.prompt, h) // never: a tab id is new
-		handoff_prompts[tab.id] = {prompt = strings.clone(job_handoff_render(def.handoff, it, job_handoff_item_path(r, it.key)), h), run = r.ref, session = s.id}
+		handoff_prompts[tab.id] = {prompt = strings.clone(job_handoff_render(def.handoff, it, job_handoff_item_path(r, it.key), job_handoff_step_paths(r)), h), run = r.ref, session = s.id}
 	}
 }
 
-// The prompt for an item (temp): the template with {key}, {folder}, {title} and {item_file}, in
-// one pass (a value holding a placeholder stays as it is).
-job_handoff_render :: proc(template: string, it: Handoff_Item, item_file: string) -> string {
+// The steps' outputs a handoff's prompt may name (temp): {prev} (the step before the handoff),
+// {<name>} (a named step's; any case).
+job_handoff_step_paths :: proc(r: ^Job_Run) -> [][2]string {
+	out := make([dynamic][2]string, context.temp_allocator)
+	if n := len(r.steps); n >= 2 do append(&out, [2]string{"{prev}", r.steps[n - 2].out})
+	for st in r.steps do if st.name != "" && st.out != "" do append(&out, [2]string{strings.concatenate({"{", st.name, "}"}, context.temp_allocator), st.out})
+	return out[:]
+}
+
+// The prompt for an item (temp): the template with {key}, {folder}, {title} and {item_file}, and
+// the steps' outputs (job_handoff_step_paths), in one pass (a value holding a placeholder stays as
+// it is).
+job_handoff_render :: proc(template: string, it: Handoff_Item, item_file: string, steps: [][2]string = nil) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	title := cut_utf8(strings.trim_space(one_line(it.title, context.temp_allocator)), HANDOFF_TITLE_MAX)
 	pairs := [4][2]string{{"{key}", it.key}, {"{folder}", it.folder}, {"{title}", title}, {"{item_file}", item_file}}
 	for i := 0; i < len(template); {
 		hit := false
 		if template[i] == '{' do for p in pairs do if strings.has_prefix(template[i:], p[0]) {
+			strings.write_string(&b, p[1])
+			i += len(p[0])
+			hit = true
+			break
+		}
+		if !hit && template[i] == '{' do for p in steps do if len(template) - i >= len(p[0]) && strings.equal_fold(template[i:i + len(p[0])], p[0]) {
 			strings.write_string(&b, p[1])
 			i += len(p[0])
 			hit = true
@@ -830,10 +847,9 @@ job_handoff_meta :: proc(b: ^strings.Builder, r: ^Job_Run) {
 	strings.write_byte(b, ']')
 }
 
-// The preamble's lines for a run whose agent lists the items (job_agent_start; "" without a
-// handoff).
+// The preamble's lines for the pi step that lists the items, the one before the ## Handoff
+// (job_agent_start).
 job_handoff_preamble :: proc(r: ^Job_Run, def: Job_Def) -> string {
-	if def.handoff == "" || def.prompt == "" do return ""
 	return fmt.tprintf(`- This job hands work off to new sessions. After you finish, Deckhand (not you) opens one pi session per item you list, each with the job's fixed prompt; do not open those sessions yourself. To hand off items, write %s/%s as JSON: {"items": [{"key": "...", "folder": "...", "clone_url": "...", "title": "...", "data": "..."}]}. key: a name of A-Z, a-z, 0-9, ., _ and - (at most %d), unique ignoring case; folder: an absolute path or ~/… where the session works; clone_url (optional): https://…, ssh://… or user@host:path, cloned into folder when it is missing; title (optional): one line; data (optional): the text the session works from (or "file": the absolute path of a file holding it). At most %d sessions open per run. Write no file to hand off nothing.
 `, r.dir, HANDOFF_FILE, HANDOFF_KEY_MAX, def.max_sessions > 0 ? def.max_sessions : HANDOFF_SESSIONS_DEFAULT)
 }

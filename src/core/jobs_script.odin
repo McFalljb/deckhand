@@ -1,27 +1,31 @@
 #+build darwin, linux
 package core
 
-// A job's `## Script` stage (docs/ATLAS.md §3.3; `## Check` is its old name): one shell command
-// Deckhand runs itself before the agent, no model. `/bin/sh -c <script>` in the job's folder, in
-// its own process group, stdin /dev/null, with the job environment allowlist (§3.7) plus the
-// note's `script_env` names taken from Deckhand's environment (their values are never logged,
-// and are cut out of what the run record shows). stdout goes to <run dir>/script.out, stderr to
-// script.err; past SCRIPT_OUT_CAP in either, or past `script_timeout` (default 5m), or on Stop
+// A job's `## Script` step (docs/ATLAS.md §3.3, §3.9; `## Check` is its old name): one shell
+// command Deckhand runs itself, no model; a job may have several, in the order written. `/bin/sh -c <script>` in the job's folder, in
+// its own process group, stdin /dev/null, with the job environment allowlist (§3.7), DECKHAND_PREV
+// (the step before's output) and DECKHAND_STEPS_DIR, plus the note's `script_env` names taken from
+// Deckhand's environment (their values are never logged, and are cut out of what the run record
+// shows). stdout goes to <run dir>/script.out, stderr to script.err (a note of more steps than one
+// Script, Prompt and Handoff: steps/<name|n>.out and .err); past SCRIPT_OUT_CAP in either, or past `script_timeout` (default 5m), or on Stop
 // or quit, the whole group is killed. A worker thread runs it and posts Job_Run_Done; job_finish
 // (jobs.odin) asks job_script_outcome what comes next:
 //
-//   exit ≠ 0, killed (timeout, too much output)        → check_failed, no model
-//   empty output, or `[]`                              → quiet, no model
-//   the output the last delivered run saw (its hash)   → unchanged, no model (run_agent: changed)
-//   no `## Prompt`                                     → ok: the change itself is the report
+//   exit ≠ 0, killed (timeout, too much output)        → check_failed, the run ends
+//   empty output, or `[]`                              → quiet, the run ends
+//   the output the last delivered run saw (its hash;   → unchanged, the run ends (run_agent: changed)
+//   the run's first script only)
+//   the last step                                      → ok: the change itself is the report
 //                                                        (lines added and removed, ≤ 4 KB)
-//   no `## Prompt`, a `## Handoff`                     → the output is the handoff's items
+//   a `## Handoff` next                                → the output is the handoff's items
 //                                                        (jobs_handoff.odin)
-//   else                                               → pi runs the prompt (job_agent_start),
-//                                                        `{script_output}` = script.out's path
+//   else                                               → the next step (pi: `{script_output}` =
+//                                                        the first script's output, `{prev}`)
 //
-// The output's hash (state.json) and a copy (<data dir>/jobs/<id>/script.last) are kept when
-// the run ends ok, needs_you or quiet: after a failed agent run the next run sees the same change.
+// The first script's output hash (state.json) and a copy (<data dir>/jobs/<id>/script.last) are
+// kept when the run ends ok, needs_you or quiet: after a failed agent run the next run sees the
+// same change. A last script that is not the first compares with its own copy,
+// <data dir>/jobs/<id>/steps/<name|n>.last.
 //
 // The worker reads only the run (r.script, r.dir, r.cwd, r.lock_fd, r.stop): job_script_launch
 // copies what it needs out of the job's definition, whose arena job_reparse may free mid-run. The
@@ -45,7 +49,6 @@ import "core:time"
 SCRIPT_TIMEOUT_DEFAULT :: 5 * 60 // seconds
 SCRIPT_OUT_CAP := 8 * 1024 * 1024 // per file (tests lower it)
 SCRIPT_DIFF_CAP :: 4 * 1024
-SCRIPT_OUTPUT_PLACEHOLDER :: "{script_output}"
 SCRIPT_ENV_HIDDEN :: "(a script_env value)"
 SCRIPT_SECRET_MIN :: 4 // shorter values (and lines of a value) are not hidden
 SCRIPT_ERR_TAIL := 64 * 1024 // the stderr tail read for check_failed's headline (tests lower it)
@@ -57,9 +60,12 @@ Job_Script :: struct {
 	env:       []string, // "K=V"; script_env's values are secrets
 	secrets:   []string, // script_env's values and each of their lines: hidden in the headline and the report
 	timeout:   i64, // seconds
-	want_diff: bool, // no prompt: the change is the report
-	last_path: string, // <data dir>/jobs/<id>/script.last
-	ran:       bool, // this run has a script (its output is in <run dir>/script.out)
+	want_diff: bool, // the last step: the change is the report
+	last_path: string, // <data dir>/jobs/<id>/script.last (the first script's), else steps/<name|n>.last
+	out_path:  string, // its output (r.steps[i].out) and its stderr
+	err_path:  string,
+	first:     bool, // the run's first script step (unchanged applies to it only)
+	ran:       bool, // this run has a script (its first one's output is r.first_out)
 	// results
 	code:      int,
 	fail:      string, // why it is check_failed ("" = it exited 0)
@@ -68,19 +74,31 @@ Job_Script :: struct {
 	diff:      string, // want_diff: lines added (+) and removed (-), at most SCRIPT_DIFF_CAP
 	added:     int,
 	removed:   int,
+	same:      bool, // want_diff: the output is the last delivered one, byte for byte
 }
 
-job_script_out_path :: proc(r: ^Job_Run) -> string {return fmt.tprintf("%s/script.out", r.dir)}
+// The run's first script's output ({script_output}).
+job_script_out_path :: proc(r: ^Job_Run) -> string {return r.first_out != "" ? r.first_out : fmt.tprintf("%s/script.out", r.dir)}
 
-// Starts the script's worker for run r (job_start; r is the job's run from now on).
-job_script_launch :: proc(def: Job_Def, r: ^Job_Run) {
+// Starts the worker of run r's script step i (job_step_start; r is the job's run from now on).
+job_script_launch :: proc(def: Job_Def, r: ^Job_Run, i: int) {
 	h := runtime.heap_allocator()
 	s := &r.script
-	s.cmd = strings.clone(def.script, h)
+	first := !s.ran
+	job_script_free(s) // an earlier script step's (the first's hash and output: r.first_hash, r.first_out)
+	st := r.steps[i]
+	s.cmd = strings.clone(def.steps[i].text, h)
 	s.timeout = def.script_timeout > 0 ? def.script_timeout : SCRIPT_TIMEOUT_DEFAULT
-	s.want_diff = def.prompt == "" && def.handoff == "" // with a ## Handoff, the output is its items
-	s.last_path = strings.clone(fmt.tprintf("%s/script.last", job_data_dir(def.id)), h)
+	s.want_diff = i == len(r.steps) - 1 // a next step: it works from the output (a ## Handoff: its items)
+	s.first = first
+	s.last_path = strings.clone(first ? fmt.tprintf("%s/script.last", job_data_dir(def.id)) : fmt.tprintf("%s/steps/%s.last", job_data_dir(def.id), job_step_key(r, i)), h)
+	s.out_path = strings.clone(st.out, h)
+	s.err_path = strings.clone(r.legacy ? fmt.tprintf("%s/script.err", r.dir) : fmt.tprintf("%s.err", strings.trim_suffix(st.out, ".out")), h)
 	s.ran = true
+	if first {
+		delete(r.first_out)
+		r.first_out = strings.clone(st.out)
+	}
 	// the job environment allowlist (§3.7, as job_agent_start gives pi; no access variables: the
 	// script is Deckhand's, not pi's), then script_env's names
 	env := make([dynamic]string, context.temp_allocator)
@@ -91,6 +109,9 @@ job_script_launch :: proc(def: Job_Def, r: ^Job_Run) {
 	if n := notes_env_job(); n != "" do append(&env, n)
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", def.id), fmt.tprintf("DECKHAND_RUN=%s", r.name), fmt.tprintf("DECKHAND_RUN_DIR=%s", r.dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(r.scheduled_at))}
 	append(&env, ..env_with_legacy(run_env))
+	// the steps' outputs (docs/ATLAS.md §3.9)
+	append(&env, fmt.tprintf("DECKHAND_STEPS_DIR=%s/steps", r.dir))
+	if i > 0 do append(&env, fmt.tprintf("DECKHAND_PREV=%s", r.steps[i - 1].out))
 	secrets := make([dynamic]string, h)
 	base := child_base_env()
 	for name in def.script_env {
@@ -121,6 +142,8 @@ job_script_free :: proc(s: ^Job_Script) {
 	for v in s.secrets do delete(v, h)
 	delete(s.secrets, h)
 	delete(s.last_path, h)
+	delete(s.out_path, h)
+	delete(s.err_path, h)
 	delete(s.fail, h)
 	delete(s.hash, h)
 	delete(s.diff, h)
@@ -133,8 +156,7 @@ job_script_thread :: proc(r: ^Job_Run) {
 	s := &r.script
 	h := runtime.heap_allocator()
 	defer inbox_submit(Job_Run_Done{run = r}, {kind = .Internal})
-	out_path := job_script_out_path(r)
-	err_path := fmt.tprintf("%s/script.err", r.dir)
+	out_path, err_path := s.out_path, s.err_path
 	code, fail := script_run(r, out_path, err_path)
 	s.code = code
 	if fail == "" && code != 0 {
@@ -166,6 +188,7 @@ job_script_thread :: proc(r: ^Job_Run) {
 		diff, added, removed := script_diff(script_hide(old, s.secrets), script_hide(out, s.secrets))
 		s.diff = strings.clone(diff, h)
 		s.added, s.removed = added, removed
+		s.same = old == out
 	}
 }
 
@@ -371,8 +394,9 @@ script_diff :: proc(old, new: string) -> (diff: string, added, removed: int) {
 }
 
 // What comes after the script (job_finish, the worker joined; r not stopped): true = the next
-// stage runs (pi with the prompt, or with no prompt the handoff); false = the run ends with
-// r.outcome. run_agent: always runs the next stage on unchanged output too.
+// step runs (pi, another script, or the handoff); false = the run ends with r.outcome. The first
+// script's output unchanged since the last delivered run ends it (run_agent: always: the next
+// step runs on it too).
 job_script_outcome :: proc(def: Job_Def, last_hash: string, r: ^Job_Run) -> bool {
 	s := &r.script
 	set :: proc(r: ^Job_Run, outcome, headline: string, summary := "") {
@@ -386,9 +410,12 @@ job_script_outcome :: proc(def: Job_Def, last_hash: string, r: ^Job_Run) -> bool
 		set(r, "check_failed", s.fail)
 	case s.quiet:
 		set(r, "quiet", "the script found nothing (empty output)")
-	case s.hash == last_hash && (!def.agent_always || (def.prompt == "" && def.handoff == "")):
+	case s.first && s.hash == last_hash && (!def.agent_always || s.want_diff):
 		set(r, "unchanged", "the script's output is unchanged since the last run")
-	case def.prompt == "" && def.handoff == "":
+	case s.want_diff && s.same && !s.first:
+		// a last script that is not the first (no unchanged for it): the same as last time
+		set(r, "ok", "the script's output is the same as the last delivered run's")
+	case s.want_diff:
 		first := ""
 		for l in strings.split_lines(s.diff, context.temp_allocator) do if l != "" {
 			first = l
@@ -417,16 +444,40 @@ job_script_preamble :: proc(r: ^Job_Run) -> string {
 	return strings.to_string(b)
 }
 
-// The prompt with {script_output} as script.out's absolute path (temp; unchanged without a script).
-job_script_prompt :: proc(prompt: string, r: ^Job_Run) -> string {
-	if !r.script.ran do return prompt
-	out, _ := strings.replace_all(prompt, SCRIPT_OUTPUT_PLACEHOLDER, job_script_out_path(r), context.temp_allocator)
-	return out
+// The text of run r's step i (a prompt; a Handoff's, without the item's own placeholders) with
+// its placeholders as paths, in one pass (a path holding a placeholder stays as it is; temp):
+// {script_output} the first script's output (a run without a script: left as written), {prev}
+// the step before's output, {out} this step's, {<name>} a named step's (any case). i = -1: only
+// {script_output} and the names.
+job_script_prompt :: proc(prompt: string, r: ^Job_Run, i := -1) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for at := 0; at < len(prompt); {
+		end := prompt[at] == '{' ? strings.index_byte(prompt[at:], '}') : -1
+		if end > 1 && end <= JOB_STEP_NAME_MAX + 1 {
+			inner := prompt[at + 1:at + end]
+			val := ""
+			switch {
+			case inner == "script_output": if r.script.ran do val = job_script_out_path(r)
+			case inner == "prev":          if i > 0 && i - 1 < len(r.steps) do val = r.steps[i - 1].out
+			case inner == "out":           if i >= 0 && i < len(r.steps) do val = r.steps[i].out
+			case:                          for st in r.steps do if st.name != "" && strings.equal_fold(st.name, inner) && st.out != "" do val = st.out
+			}
+			if val != "" {
+				strings.write_string(&b, val)
+				at += end + 1
+				continue
+			}
+		}
+		strings.write_byte(&b, prompt[at])
+		at += 1
+	}
+	return strings.to_string(b)
 }
 
-// The run delivered this output: the next run compares with it (job_finish).
-job_script_keep :: proc(r: ^Job_Run) {
-	data, err := os.read_entire_file(job_script_out_path(r), context.temp_allocator)
+// The run delivered the output in from: the next run compares with it, in to (job_finish).
+job_script_keep :: proc(from, to: string) {
+	data, err := os.read_entire_file(from, context.temp_allocator)
 	if err != nil do return
-	_ = write_atomic(r.script.last_path, string(data))
+	os.make_directory_all(to[:strings.last_index_byte(to, '/')], {.Read_User, .Write_User, .Execute_User})
+	_ = write_atomic(to, string(data))
 }

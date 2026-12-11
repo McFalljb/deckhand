@@ -1,8 +1,9 @@
 #+build darwin, linux
 package core
 
-// One job run (docs/ATLAS.md §3.7, §4.4, §4.5): a fresh one-shot
-// `pi --mode json` in the job's folder, with a preamble, an environment
+// One job run (docs/ATLAS.md §3.7, §4.4, §4.5): its steps in order (§3.9; jobs.odin
+// job_step_start), each pi step a fresh one-shot `pi --mode json` (a Follow-up: the same pi
+// session, a next turn) in the job's folder, with a preamble, an environment
 // allowlist (no Deckhand socket or tokens, but an `access: full` run's own
 // control connection: jobs_control.odin) and stdin /dev/null, in its own
 // process group. A reader thread copies pi's JSON events to the run
@@ -20,8 +21,11 @@ package core
 // tree: its process group and every descendant found by walking children
 // (pi's bash tool starts commands in their own process groups), SIGTERM,
 // then SIGKILL 5 s later to everything seen either time. events.jsonl is
-// capped: at EVENTS_CAP it moves to events.jsonl.1 (one old file). When pi's output ends the reader reaps it and posts
-// Job_Run_Done; jobs.odin writes the record and delivers.
+// capped: at EVENTS_CAP it moves to events.jsonl.1 (one old file); a run's later pi steps append to
+// it, as to stderr.log. When pi's output ends the reader reaps it and posts
+// Job_Run_Done; jobs.odin starts the next step, or writes the record and delivers. The limits
+// count across the run's pi steps (the timeout: pi's time only); the stall and loop detectors
+// watch each pi.
 //
 // The run lock: <data dir>/jobs/<id>/run.lock (flock, non-blocking), held
 // by Deckhand and inherited by pi, so it lives exactly as long as the run.
@@ -114,14 +118,23 @@ Job_Run :: struct {
 	tree:         [dynamic]posix.pid_t, // pi's descendants seen at the stop (SIGKILLed with it)
 	exit_code:    int, // set by the reader at the end
 	spawn_error:  string,
-	// the ## Script stage (jobs_script.odin)
+	// the steps (jobs.odin job_step_start)
+	steps:        []Job_Step_Run,
+	step:         int, // the step running (or the last one that ran); -1 = none yet
+	legacy:       bool, // the note's shape before steps (Job_Def.legacy): today's files, preamble and report
+	digest:       u64, // its steps' kinds, names and order when it started (job_run_note_changed)
+	// a ## Script step (jobs_script.odin)
 	script:       Job_Script,
 	script_phase: bool, // the script runs (r.th is its worker); job_finish takes it from there
-	agent_started: i64, // wall clock pi started (its timeout counts from there)
+	first_out:    string, // the run's first script's output ({script_output}; kept as seen at the end)
+	first_hash:   string, // its sha256 (the next runs' unchanged)
+	// a pi step
+	agent_phase:  bool, // pi runs (r.th is its reader); job_finish takes it from there
+	agent_started: i64, // wall clock this pi started (its timeout counts from there)
+	agent_secs:   i64, // the run's earlier pi steps' time (the timeout counts across them)
+	session_id:   string, // the last ## Prompt's pi session (a ## Follow-up continues it)
 	access:       Job_Access, // what the run started as (job_run_note_changed): its note may change mid-run
-	had_prompt:   bool,
-	started_paused, started_disabled: bool, // job_run_gate: a pause or disable since the start stops the next stage
-	had_handoff:  bool, // the note had a ## Handoff when the run started (job_run_note_changed)
+	started_paused, started_disabled: bool, // job_run_gate: a pause or disable since the start stops the next step
 	// the ## Handoff stage (jobs_handoff.odin)
 	handoff:      Job_Handoff,
 	handoff_phase: bool, // its worker runs (r.th); job_finish takes it from there
@@ -132,6 +145,16 @@ Job_Run :: struct {
 	ref:          u64, // its commands' Caller.job_run (every run has one)
 	opened:       [dynamic]Job_Opened, // sessions and projects it opened
 	asked:        [dynamic]string, // confirmations nobody could give (needs_confirmation_unattended)
+}
+
+// A step of a run, as its record shows it (summary.md ## Steps, meta.json steps[]).
+Job_Step_Run :: struct {
+	kind:    Job_Step_Kind,
+	name:    string,
+	out:     string, // its output file ("" = a Handoff's: none)
+	status:  string, // "" = not run (yet)
+	started: i64,
+	ended:   i64,
 }
 
 RUN_KILL_AFTER :: 5 * time.Second
@@ -146,7 +169,7 @@ run_spawn :: proc(r: ^Job_Run, argv, env: []string, cwd, stderr_path: string, lo
 	c_env := make([]cstring, len(env) + 1, context.temp_allocator)
 	for e, i in env do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
 	c_cwd := strings.clone_to_cstring(cwd, context.temp_allocator)
-	errf := posix.open(strings.clone_to_cstring(stderr_path, context.temp_allocator), {.WRONLY, .CREAT, .TRUNC, .CLOEXEC}, {.IRUSR, .IWUSR})
+	errf := posix.open(strings.clone_to_cstring(stderr_path, context.temp_allocator), {.WRONLY, .CREAT, .APPEND, .CLOEXEC}, {.IRUSR, .IWUSR}) // a run's later pi steps add to it
 	null := posix.open("/dev/null", {.CLOEXEC})
 	fds: [2]posix.FD
 	if errf < 0 || null < 0 || posix.pipe(&fds) != .OK {
@@ -285,16 +308,18 @@ run_watch :: proc(r: ^Job_Run, now: i64) {
 		return
 	}
 	if r.stall > 0 && time.duration_seconds(time.tick_since(last)) >= f64(r.stall) do run_stop(r, .Stalled)
-	else if r.timeout > 0 && now - max(r.started, r.agent_started) >= r.timeout do run_stop(r, .Timeout)
+	else if r.timeout > 0 && r.agent_secs + now - max(r.started, r.agent_started) >= r.timeout do run_stop(r, .Timeout)
 }
 
 @(private = "file")
 run_reader :: proc(r: ^Job_Run) {
 	ev_path := fmt.aprintf("%s/events.jsonl", r.dir)
 	defer delete(ev_path)
-	out, _ := os.open(ev_path, {.Write, .Create, .Trunc}, {.Read_User, .Write_User})
+	// a run's later pi steps add to it
+	out, _ := os.open(ev_path, {.Write, .Create, .Append}, {.Read_User, .Write_User})
 	defer if out != nil do os.close(out)
 	written := 0
+	if out != nil do if size, serr := os.file_size(out); serr == nil do written = int(size)
 	buf: [64 * 1024]u8
 	line := make([dynamic]u8)
 	defer delete(line)
@@ -481,6 +506,15 @@ run_free :: proc(r: ^Job_Run) {
 	delete(r.error_text)
 	delete(r.spawn_error)
 	job_script_free(&r.script)
+	delete(r.first_out)
+	delete(r.first_hash)
+	delete(r.session_id)
+	for st in r.steps {
+		delete(st.name)
+		delete(st.out)
+		delete(st.status)
+	}
+	delete(r.steps)
 	job_handoff_free(&r.handoff, r.ref)
 	delete(r.outcome)
 	delete(r.outcome_headline)

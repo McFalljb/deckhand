@@ -289,10 +289,16 @@ jobs_form_sections_in_place :: proc(t: ^testing.T) {
 		e, _ := o["form_err"].(json.String)
 		return string(e)
 	}
-	for d in ([][2]string{{FRONT + SCRIPT + "## Handoff\nA.\n\n## Handoff\nB.\n", "## Handoff"}, {FRONT + "## Prompt\nA.\n\n## prompt\nB.\n", "## Prompt"}, {FRONT + SCRIPT + "## Check\n```sh\nother\n```\n", "## Script"}}) {
+	for d in ([][2]string{{FRONT + SCRIPT + "## Handoff\nA.\n\n## Handoff\nB.\n", "## Handoff"}, {FRONT + SCRIPT + "## Check\n```sh\nother\n```\n", "## Script"}}) {
 		_, derr := job_form_from_note(d[0])
 		testing.expect_value(t, derr, fmt.tprintf("it has two %s sections", d[1]))
 		testing.expect_value(t, read_err(d[0]), fmt.tprintf("Stays a note: it has two %s sections", d[1]))
+	}
+	// steps in order (two of a kind, a Follow-up, a name): the form has no fields for them yet
+	for d in ([][2]string{{FRONT + "## Prompt\nA.\n\n## prompt\nB.\n", "2"}, {FRONT + SCRIPT + "## Prompt\nA.\n\n## Follow-up\nB.\n", "3"}, {FRONT + "## Script: list\n```sh\nls\n```\n\n## Prompt\nRead {list}.\n", "2"}}) {
+		_, derr := job_form_from_note(d[0])
+		testing.expect_value(t, derr, fmt.tprintf("this job has %s steps: edit it in the note", d[1]))
+		testing.expect_value(t, read_err(d[0]), fmt.tprintf("Stays a note: this job has %s steps: edit it in the note", d[1]))
 	}
 
 	// CRLF, with a Handoff: unchanged stays byte for byte; an edit keeps CRLF

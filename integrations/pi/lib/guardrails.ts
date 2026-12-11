@@ -11,7 +11,9 @@
  *   or weaken what the global file enabled (a repo or an agent could write it). `ask` confirms
  *   with a UI; without one (print/json mode, subagent children) it blocks. Bad config warns once
  *   and keeps the valid rules.
- * - In read-only sessions blocks file edits and mutating bash commands (always on).
+ * - In read-only sessions blocks file edits and mutating bash commands (always on). A read-only
+ *   session gets a private scratch folder, $TMPDIR/deckhand-scratch/<session-id> (0700), exported
+ *   as DECKHAND_SCRATCH; bash may write there (lib/shell-scanner.ts).
  * - Redacts secret-shaped strings from tool output before the model sees it (always on).
  * - Sibling tool calls in one message (lib/tool-batch.ts, always on, even when the rules step back):
  *   a read that races a sibling bash creating its file waits and reads again; a subagent whose cwd a
@@ -26,7 +28,7 @@
  * Commands the user types with `!` go through user_bash, not tool_call, and are not gated.
  */
 
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, lutimesSync, mkdirSync, openSync, readSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
@@ -334,17 +336,25 @@ export function redact(s: string, assignments: boolean): string {
 
 export const MAX_TESTED = 64 * 1024;
 
+// A refusal for writing a file (a redirect, or a command the scratch folder allows), which the
+// scratch folder may answer.
+const SCRATCH_WRITE_REASON = /^(?:redirects |tee writes |(?:mkdir|rm|cp|touch)$)/;
+const SCRATCH_HINT = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
+const SCRATCH_MAX_AGE_MS = 7 * 86400_000;
+
 /**
  * Pure verdict for one shell command against the active rules: a block reason, or the reasons it
- * needs confirmation. Read-only sessions block mutating commands whatever the rules say.
+ * needs confirmation. Read-only sessions block mutating commands whatever the rules say, except
+ * writes under `scratch` (the session's scratch folder, makeScratch).
  */
-export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = []): { block?: string; confirm: string[] } {
+export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [], scratch?: string): { block?: string; confirm: string[] } {
 	if (readonly) {
-		const reason = mutatingReason(cmd);
+		const reason = mutatingReason(cmd, { scratch });
 		if (reason) {
 			const clean = redact(reason, true).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 			const clipped = clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
-			return { block: `Read-only session: mutating commands are not allowed. (${clipped})`, confirm: [] };
+			const hint = scratch && SCRATCH_WRITE_REASON.test(reason) ? ` ${SCRATCH_HINT}` : "";
+			return { block: `Read-only session: mutating commands are not allowed. (${clipped})${hint}`, confirm: [] };
 		}
 	}
 	// User regexes see at most the first MAX_TESTED chars, so a slow pattern cannot stall on a huge command.
@@ -360,10 +370,10 @@ export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [
  * tools in extensions/shell). Returns a block reason, or undefined when the command may run.
  * Rules come from the config files (configPaths), read again for each command.
  */
-export async function checkCommand(cmd: string, readonly: boolean, ctx: Pick<ExtensionContext, "hasUI" | "ui" | "cwd">): Promise<string | undefined> {
+export async function checkCommand(cmd: string, readonly: boolean, ctx: Pick<ExtensionContext, "hasUI" | "ui" | "cwd">, scratch?: string): Promise<string | undefined> {
 	const { rules, warnings } = loadRules(configPaths(ctx.cwd));
 	warnOnce(warnings, ctx);
-	const v = commandVerdict(cmd, readonly, rules);
+	const v = commandVerdict(cmd, readonly, rules, scratch);
 	if (v.block) return v.block;
 	if (v.confirm.length === 0) return undefined;
 	const why = v.confirm.join("; ");
@@ -408,6 +418,59 @@ export function markerWrite(toolName: string, input: unknown, redactedHere: bool
 	return "This would write a [REDACTED] marker into the file. Guardrails hid a secret from you when you read it, so writing the marker back would destroy the real value. Leave that part of the file as it is (edit only around it), or ask the user to change it.";
 }
 
+/**
+ * Makes a read-only session's private scratch folder, `<tmp>/deckhand-scratch/<session-id>`, both
+ * levels mode 0700, real directories this user (`uid`) owns; a looser mode is tightened. Then
+ * removes this user's other session folders there not changed for 7 days (a symlink entry is left
+ * alone, and removal never follows one; a live session refreshes its folder's time with each
+ * command, keepScratch). undefined: it could not be made safely.
+ */
+export function makeScratch(sessionId: string, tmp = os.tmpdir(), uid = process.getuid?.()): string | undefined {
+	const id = sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || `pid-${process.pid}`;
+	const root = path.join(tmp, "deckhand-scratch");
+	try {
+		for (const d of [root, path.join(root, id)]) {
+			try {
+				mkdirSync(d, { mode: 0o700 });
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+			}
+			const st = lstatSync(d);
+			if (!st.isDirectory() || st.uid !== uid) return undefined;
+			chmodSync(d, 0o700);
+		}
+	} catch {
+		return undefined;
+	}
+	let names: string[] = [];
+	try { names = readdirSync(root); } catch {}
+	for (const name of names) {
+		if (name === id) continue;
+		const d = path.join(root, name);
+		try {
+			const st = lstatSync(d);
+			if (st.isDirectory() && st.uid === uid && Date.now() - st.mtimeMs > SCRATCH_MAX_AGE_MS) rmSync(d, { recursive: true, force: true });
+		} catch {} // pruning is best effort, one folder at a time
+	}
+	return path.join(root, id);
+}
+
+/**
+ * Before a read-only session's command: refreshes its scratch folder's time (so another session's
+ * prune leaves it), or makes it again when it is gone. Returns the folder (or the old path if it
+ * could not be made: the scanner then refuses writes there).
+ */
+function keepScratch(scratch: string): string {
+	const now = new Date();
+	try {
+		lutimesSync(scratch, now, now);
+		return scratch;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "ENOENT") return scratch;
+	}
+	return makeScratch(path.basename(scratch), path.dirname(path.dirname(scratch))) ?? scratch;
+}
+
 export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }): (pi: ExtensionAPI) => void {
 	return (pi) => register(pi, readonly, opts?.forceReadOnly === true);
 }
@@ -421,6 +484,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 	let yielded = "";
 	let told = false; // the step-back notice was shown
 	let redactedHere = false; // this session's redaction hid something (markerWrite)
+	let scratch: string | undefined; // read-only sessions: makeScratch's folder, also DECKHAND_SCRATCH
 	pi.events.on(CAPS_CLAIM, (c) => {
 		const claim = parseClaim(c);
 		if (claim?.capability === GUARDRAILS_CAP) yielded ||= `${claim.owner} provides guardrails`;
@@ -446,6 +510,12 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 
 	// Show config problems at startup, not only at the first command.
 	pi.on("session_start", (_e, ctx) => {
+		if (readonly) {
+			// The bash tool's shells get process.env as it is at each call.
+			scratch = makeScratch(String(ctx.sessionManager?.getSessionId?.() ?? ""));
+			if (scratch) process.env.DECKHAND_SCRATCH = scratch;
+			else delete process.env.DECKHAND_SCRATCH;
+		}
 		pi.events.emit(CAPS_QUERY, { from: "deckhand", capabilities: [GUARDRAILS_CAP] });
 		const stands = standing();
 		if (!registered) registerCommand();
@@ -468,9 +538,10 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 				return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };
 			}
 		}
+		if (scratch && event.toolName === "bash") scratch = keepScratch(scratch);
 		if (!standing()) {
 			if (forceReadOnly && readonly && event.toolName === "bash") {
-				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, []);
+				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, [], scratch);
 				if (v.block) return { block: true, reason: v.block };
 			}
 			return undefined;
@@ -485,7 +556,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 		}
 
 		if (event.toolName !== "bash") return undefined;
-		const reason = await checkCommand(String((event.input as { command?: unknown }).command ?? ""), readonly, ctx);
+		const reason = await checkCommand(String((event.input as { command?: unknown }).command ?? ""), readonly, ctx, scratch);
 		return reason ? { block: true, reason } : undefined;
 	});
 

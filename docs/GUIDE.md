@@ -2523,6 +2523,22 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     `tar`, `make`, package managers, `docker`, `kubectl`, editors); input the guard cannot see
     (script files, stdin into groups/compounds, `<` file or process-substitution stdin into a
     shell, plain `$VAR` command words); and interpreters (`python3 -c`, `node -e`, `ruby -e`).
+  - **Scratch folder:** a read-only pi session gets its own folder,
+    `$TMPDIR/deckhand-scratch/<session-id>` (mode 0700, made when the session starts), as
+    `DECKHAND_SCRATCH` in its shell environment. There, output redirections and `mkdir`, `rm`,
+    `touch`, `tee` and `cp` of plain files (no `-r`, `-R`, `-a` or `-P`; no `mv`) are allowed
+    when every path is under that folder: written as `$DECKHAND_SCRATCH/...`,
+    `${DECKHAND_SCRATCH}/...` or the folder's literal path, with no `..`, no glob, no `{ }`, no
+    `$'...'` quoting and no symlink leading out of it, and not run through `xargs`, `parallel`,
+    `find -exec` or `fd -x`. It holds only in the command's own shell, never in text another
+    shell runs (`bash -c`, `eval`, `ssh`, a heredoc fed to a shell), and not for a command that
+    sets, unsets or exports `DECKHAND_SCRATCH` (or mentions it other than as
+    `$DECKHAND_SCRATCH`) or touches `IFS`. `rm` of the folder itself is refused. A refused write
+    says where scratch files go. The reviewer, researcher and simplifier subagents are told to
+    keep scratch files there. Everything else stays blocked. Folders not used for 7 days are
+    removed when a later read-only session starts; a session whose folder is gone gets it back
+    at its next command. Interpreters and scripts (including one written to the scratch folder
+    and then run) can still write anywhere: the read-only guard is best effort, not a sandbox.
   `/guardrails` lists the rules.
   It also smooths tool calls the agent sends together in one message (in subagent workers too, and
   even when pi-kit's guardrails rules apply instead): a `read` of a file that a `bash` call in the

@@ -25,7 +25,24 @@
  *
  * A new finding is in scope only if it is one of these categories, or it is a command word
  * or wrapper missing from a list.
+ *
+ * Scratch folder: with a `scratch` root (mutatingReason's option; the session's DECKHAND_SCRATCH),
+ * output redirections and `SCRATCH_COMMANDS` run directly (not through xargs, parallel, find -exec
+ * or fd -x, which add operands) are allowed when every target is under that folder: written as
+ * `$DECKHAND_SCRATCH/...`, `${DECKHAND_SCRATCH}/...` or the literal path, with no `..` segment, no
+ * glob, no `{ }`, no `$'...'` quoting, and no symlink leading out of the folder (the nearest
+ * existing ancestor, and the target itself when it exists, are resolved with realpath); `rm` of the
+ * folder itself is refused; `cp` copies plain files only, and `mv` is not allowed. Only in the command's own shell: never inside text a nested shell
+ * runs (`bash -c`, `eval`, `ssh`, `watch`, `flock -c`, a heredoc fed to a shell, ...), whose
+ * environment (or machine) may differ. And not at all when the command names DECKHAND_SCRATCH
+ * other than as `$DECKHAND_SCRATCH` / `${DECKHAND_SCRATCH}` (an assignment, `export`, `unset`,
+ * `read`, `for`, `declare`, `env -u`, `${DECKHAND_SCRATCH:=...}`) or mentions IFS: such a command
+ * could change what the variable expands to. Obfuscated changes (a name built at run time) are out
+ * of scope, like interpreters.
  */
+
+import { lstatSync, realpathSync } from "node:fs";
+import path from "node:path";
 
 const MAX_SCAN_DEPTH = 32;
 const MAX_BACKTRACKS = 64;
@@ -34,9 +51,15 @@ const MUTATING_COMMANDS = new Set([
 	"sudo", "doas", "rm", "mv", "cp", "scp", "chmod", "chown", "touch", "mkdir", "rmdir", "ln", "truncate", "install", "trash",
 ]);
 const SAFE_OUTPUT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
+// Commands allowed on scratch targets only, with the short flags each may take (any other option refuses).
+// No `mv` and no recursive or link-keeping `cp` (-r -R -a -P): the symlink check runs once, at scan
+// time, so either could carry a symlink under a path checked earlier in the same command.
+const SCRATCH_COMMANDS: Record<string, string> = { mkdir: "pv", rm: "rRfdv", cp: "fpLnv", touch: "acm", tee: "a" };
 
 interface Word {
 	text: string;
+	/** The word as written (quotes and expansions kept); only words readWord made have it. */
+	raw?: string;
 	hasExpansion: boolean;
 	hasCmdSubst: boolean;
 	hasUnquotedBrace: boolean;
@@ -53,7 +76,74 @@ class Refuse {
 
 const EMPTY_STDIN: StdinInfo = { piped: false, hereStrings: [], heredocs: [] };
 const baseName = (s: string) => s.slice(s.lastIndexOf("/") + 1);
-const scanNested = (text: string, depth: number) => scanShell(text, depth + 1);
+// The scratch root for the scan in progress (mutatingReason sets it; scans are synchronous).
+let scratch: { given: string; real: string } | undefined;
+/** Runs `fn` with no scratch exemption: for text another shell runs (see the header). */
+function withoutScratch<T>(fn: () => T): T {
+	const saved = scratch;
+	scratch = undefined;
+	try { return fn(); } finally { scratch = saved; }
+}
+const scanNested = (text: string, depth: number) => withoutScratch(() => scanShell(text, depth + 1));
+
+// "$DECKHAND_SCRATCH/any text", or $DECKHAND_SCRATCH (bare or in quotes) then plain path characters.
+const SCRATCH_VAR = /^(?:"(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})(\/[^"$`\\{}]*)?"|("?)(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})\2(\/[A-Za-z0-9._@%+=:,\/-]*)?)$/;
+const under = (p: string, root: string) => p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
+const trimSlash = (p: string) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p);
+
+/** The path `w` names when it is under the scratch folder and cannot lead out of it; else undefined. */
+function inScratch(w: Word): string | undefined {
+	if (!scratch || w.isProcSub || w.hasCmdSubst || w.hasUnquotedBrace) return undefined;
+	const raw = w.raw ?? w.text;
+	if (raw.includes("$'")) return undefined; // ANSI-C escapes (\x2e) the checks below would not see
+	let p: string;
+	if (w.hasExpansion) {
+		const m = SCRATCH_VAR.exec(raw);
+		if (!m) return undefined;
+		// unquoted, the folder's own path would be split or globbed if it had such characters
+		if (m[1] === undefined && m[2] === "" && /[\s*?[]/.test(scratch.given)) return undefined;
+		p = scratch.given + (m[1] ?? m[3] ?? "");
+	} else {
+		if (/[{}]/.test(raw)) return undefined;
+		p = w.text;
+	}
+	// a glob after whichever root the path starts with (the root itself may hold such characters)
+	const root = under(p, scratch.given) ? scratch.given : under(p, scratch.real) ? scratch.real : undefined;
+	if (!root || !path.isAbsolute(p) || /[*?[{}]/.test(p.slice(root.length)) || p.split("/").includes("..")) return undefined;
+	p = trimSlash(path.normalize(p));
+	if (!under(p, scratch.given) && !under(p, scratch.real)) return undefined;
+	try {
+		let probe = p;
+		for (;;) {
+			try { lstatSync(probe); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") return undefined; }
+			const up = path.dirname(probe);
+			if (up === probe) return undefined;
+			probe = up;
+		}
+		return under(realpathSync(probe), scratch.real) ? p : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Whether `cmd args` (a SCRATCH_COMMANDS entry) touches only scratch paths, with allowed flags only. */
+function scratchCommandOk(cmd: string, args: Word[]): boolean {
+	const flags = SCRATCH_COMMANDS[cmd];
+	let operands = 0, opts = true;
+	for (const w of args) {
+		if (opts && w.text === "--") { opts = false; continue; }
+		if (opts && w.text.startsWith("-") && w.text.length > 1 && !w.hasExpansion) {
+			if (w.text.startsWith("--") || ![...w.text.slice(1)].every((c) => flags.includes(c))) return false;
+			continue;
+		}
+		const p = inScratch(w);
+		if (!p) return false;
+		// removing the folder itself would leave the session without one
+		if (cmd === "rm" && (p === scratch!.given || p === scratch!.real)) return false;
+		operands++;
+	}
+	return operands > 0;
+}
 
 // ---- Single shared option tokenizer ----
 
@@ -302,7 +392,7 @@ const SHELL_OPTS: OptSpec = { nextVal: "oO", longVal: ["--rcfile", "--init-file"
 const SHELL_NAMES = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
 
 const checkExecWords = (sub: Word[], label: string, depth: number) =>
-	sub.length === 0 ? `${label} missing command` : depth + 1 > MAX_SCAN_DEPTH ? "could not parse: nesting too deep" : checkSimpleCommand(sub, depth + 1, EMPTY_STDIN);
+	sub.length === 0 ? `${label} missing command` : depth + 1 > MAX_SCAN_DEPTH ? "could not parse: nesting too deep" : checkSimpleCommand(sub, depth + 1, EMPTY_STDIN, true);
 
 const shellReadsStdin = (p: ParsedOpts) => !p.has("-c") && !p.has("--command") && (p.has("-s") || p.operands.length === 0 || p.operands[0].text === "-");
 
@@ -397,7 +487,8 @@ const TOOL_CHECKERS: Record<string, ToolChecker> = {
 	dash: makeShellChecker("dash"), ksh: makeShellChecker("ksh"), fish: makeShellChecker("fish"),
 };
 
-function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo): string | undefined {
+// appendsArgs: the command gets more operands than written (xargs, parallel, find -exec, fd -x).
+function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo, appendsArgs = false): string | undefined {
 	let k = 0;
 	while (k < words.length && words[k].isAssignment) k++;
 	let cur = words, start = k, curStdin = stdin, steps = 0;
@@ -409,7 +500,7 @@ function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo): str
 		if (Object.hasOwn(WRAPPERS, cmd)) {
 			if (++steps > MAX_WRAPPERS) return "could not parse: too many wrappers";
 			const spec = WRAPPERS[cmd], p = parseOpts(cur, spec.opts ?? {}, start + 1);
-			if (cmd === "xargs" || cmd === "gxargs" || cmd === "parallel") curStdin = EMPTY_STDIN;
+			if (cmd === "xargs" || cmd === "gxargs" || cmd === "parallel") { curStdin = EMPTY_STDIN; appendsArgs = true; }
 			if (spec.hook) {
 				const res = spec.hook(p, depth);
 				if (typeof res === "string" || res === undefined) return res;
@@ -419,6 +510,7 @@ function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo): str
 			}
 			continue;
 		}
+		if (!appendsArgs && Object.hasOwn(SCRATCH_COMMANDS, cmd) && scratchCommandOk(cmd, cur.slice(start + 1))) return undefined;
 		if (MUTATING_COMMANDS.has(cmd)) return cmd;
 		return Object.hasOwn(TOOL_CHECKERS, cmd) ? TOOL_CHECKERS[cmd](cur.slice(start + 1), depth, curStdin) : undefined;
 	}
@@ -575,12 +667,13 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 				body += line + "\n";
 			}
 			if (!closed) fail(`could not parse: unterminated heredoc (${hd.delim})`);
-			if (hd.execAsShell) scanShellInner(body, d + 1, "command");
+			if (hd.execAsShell) withoutScratch(() => scanShellInner(body, d + 1, "command"));
 			else if (!hd.quoted) scanShellInner(body, d + 1, "heredoc");
 		}
 	};
 
 	const readWord = (d: number, queue: PendingHeredoc[]): Word | undefined => {
+		const from = i;
 		let text = "", hasExpansion = false, hasCmdSubst = false, hasUnquotedBrace = false;
 		let isProcSub = false, quoted = false, started = false, isAssignment = false, sawEq = false, eqPos = -1;
 		const braceStack: boolean[] = [];
@@ -619,7 +712,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 			if (ch === "=" && !sawEq && !quoted) { sawEq = true; if (/^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?$/.test(text)) { isAssignment = true; eqPos = i; } }
 			text += ch; i++;
 		}
-		return started ? { text, hasExpansion, hasCmdSubst, hasUnquotedBrace, isProcSub, quoted, isAssignment } : undefined;
+		return started ? { text, raw: src.slice(from, i), hasExpansion, hasCmdSubst, hasUnquotedBrace, isProcSub, quoted, isAssignment } : undefined;
 	};
 
 	const consumeDoubleBracket = (queue: PendingHeredoc[], d: number) => {
@@ -693,9 +786,9 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 		if (op === "<<" || op === "<<-") { const hd: PendingHeredoc = { delim: target.text, stripTabs: op === "<<-", quoted: target.quoted }; queue.push(hd); stdin.heredocs.push(hd); return; }
 		if (op === "<<<") { stdin.hereStrings.push(target); return; }
 		if (op === "<" || op === "<&") return;
-		if (op === ">&") { if (!target.hasExpansion && (SAFE_OUTPUT_TARGETS.has(target.text) || /^(?:\d+-?|-)$/.test(target.text))) return; fail(`redirects output to "${target.text}"`); }
+		if (op === ">&") { if ((!target.hasExpansion && (SAFE_OUTPUT_TARGETS.has(target.text) || /^(?:\d+-?|-)$/.test(target.text))) || inScratch(target)) return; fail(`redirects output to "${target.text}"`); }
 		if (op === "<>") { if (target.hasExpansion || target.text !== "/dev/null") fail(`redirects read/write to "${target.text}"`); return; }
-		if (!target.isProcSub && (target.hasExpansion || !SAFE_OUTPUT_TARGETS.has(target.text))) fail(`redirects output to "${target.text}"`);
+		if (!target.isProcSub && (target.hasExpansion || !SAFE_OUTPUT_TARGETS.has(target.text)) && !inScratch(target)) fail(`redirects output to "${target.text}"`);
 	};
 
 	const parseList = (stopAt: ")" | "case-end" | undefined, d: number, queue: PendingHeredoc[], drainAtClose: boolean): boolean => {
@@ -766,9 +859,20 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 
 /**
  * Returns a short reason why `cmd` is mutating (or could not be parsed safely) in a read-only
- * session, or `undefined` when the command is read-only. Never throws.
+ * session, or `undefined` when the command is read-only. Never throws. `opts.scratch`: the
+ * session's scratch folder, where writes are allowed (see the header).
  */
-export function mutatingReason(cmd: string): string | undefined { return scanShell(cmd, 0); }
+export function mutatingReason(cmd: string, opts?: { scratch?: string }): string | undefined {
+	let real: string | undefined;
+	// The folder itself must be a directory, not a symlink (its parents may be: /var -> /private/var).
+	try { if (opts?.scratch && path.isAbsolute(opts.scratch) && lstatSync(opts.scratch).isDirectory()) real = realpathSync(opts.scratch); } catch {}
+	// A command that names the variable other than by expanding it, or touches IFS, could change
+	// what $DECKHAND_SCRATCH expands to: no exemption (it is scanned as without a folder).
+	const named = cmd.replace(/\$DECKHAND_SCRATCH(?![A-Za-z0-9_])|\$\{DECKHAND_SCRATCH\}/g, "").includes("DECKHAND_SCRATCH");
+	if (named || /\bIFS\b/.test(cmd)) real = undefined;
+	scratch = real ? { given: trimSlash(path.normalize(opts!.scratch!)), real } : undefined;
+	try { return scanShell(cmd, 0); } finally { scratch = undefined; }
+}
 
 /** Whether `cmd` is mutating (or fails closed) for a read-only session. */
 export function isMutatingCommand(cmd: string): boolean { return mutatingReason(cmd) !== undefined; }

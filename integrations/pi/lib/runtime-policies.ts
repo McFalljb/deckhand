@@ -43,8 +43,8 @@ export interface PolicyTriggerEvent {
 	maxTriggers?: number;
 }
 
-// ---- command_guard: port of core's policy_match_command_guard (src/core/runtime_policies.odin;
-// the Claude hook's copy is in tools/deckhand-cli/hooks.odin). Keep the three in step. ----
+// ---- command_guard: port of the Odin matcher the core and the Claude hook share
+// (src/shellguard/shellguard.odin). Keep the two in step. ----
 
 export const COMMAND_GUARD_RULES = ["prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push", "no_foreground_sleep"] as const;
 const SLEEP_MIN_SECS = 15;

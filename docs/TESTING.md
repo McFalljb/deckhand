@@ -91,7 +91,7 @@ All of these run in `./build.sh test`.
 | `tests/cef_popup_slots_test.c`, `tests/cef_polish_pure_test.c` | the CEF shim's popup slot matcher and the tab polish helpers | <1 s |
 | `tests/browser_act_js_test.mjs`, `tests/browser_read_js_test.mjs` (node) | the page scripts on a fake DOM: the sensitive-field rule, frames, shadow slots | <1 s |
 | `integrations/pi` tests (`node --test`) | the bundled pi integration, without running pi | ~1 s |
-| `src/holderwire`, `src/corewire`, `src/trust` | the holder wire and the window/core wire (golden vectors, fuzz, transports); who may talk to whom | seconds |
+| `src/holderwire`, `src/corewire`, `src/trust`, `src/shellguard` | the holder wire and the window/core wire (golden vectors, fuzz, transports); who may talk to whom; the command_guard shell matcher (a table) | seconds |
 | `src/holder` | the holder in process with a fake core, and the upgrade with real processes (`build/deckhand-core-hooks`: re-execs under load, refusals, the keeper adopting) | seconds |
 | `scripts/check-core-boundary.sh` and its test | the core and holder link no window code | <1 s |
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |

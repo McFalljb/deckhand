@@ -18,8 +18,7 @@ agent's own TUI, and everything around it is native UI.
   (phase 5).
 - **Agents stay themselves.** pi, Claude Code and Codex keep working in any plain terminal.
   Deckhand adds a frame around them and brings its own integration for each (loaded or passed at
-  start, nothing written into their config); it never forks them. [pi-kit](https://github.com/McFalljb/pi-kit) is
-  optional ([HARNESSES.md](HARNESSES.md)).
+  start, nothing written into their config; [HARNESSES.md](HARNESSES.md)); it never forks them.
 - **UI/UX is the product.** Every screen should feel deliberate and fast.
 
 ## 2. Principles

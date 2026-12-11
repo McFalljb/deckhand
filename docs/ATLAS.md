@@ -109,7 +109,7 @@ folder). Proposal: new `type` values `atlas`, `memory`, `daily`, `job`; `project
 |---|---|---|
 | `atlas/*`, `jobs/<slug>.md` definition | the user; interactive Atlas or Claude | protected from job runs (§4.1); a note runs as written, no approval (§3.6) |
 | `jobs/<slug>.md` `## Recent runs` | Deckhand's scheduler only (code, not a model) | rewrites only that section, atomically |
-| `memory/USER.md`, `MEMORY.md` | the user or the curation job directly; everyone else through the memory tools or `pi-kit memory` | single writer: lock, caps, scans, backup (§6) |
+| `memory/USER.md`, `MEMORY.md` | the user or the curation job directly; everyone else through the core's memory tools | single writer: lock, caps, scans, backup (§6) |
 | `memory/daily/*.md` | memory tools (any agent, job runs included) | append-only, one tagged line per write |
 | `sessions/*` | each main session its own (pi `-pi-`, Claude, Atlas `-atlas-`) | unchanged |
 
@@ -124,7 +124,7 @@ job note's run lines, written by the scheduler. Interactive Atlas is a main sess
 `sessions/YYYY-MM-DD-atlas-<slug>.md`.
 
 **Git** (**Decided**): no commit per run. If the notes folder is a git repository, whatever
-commits it (a hook, the user) may refuse a staged secret-shaped string. So the scheduler redacts every summary with pi-kit's patterns
+commits it (a hook, the user) may refuse a staged secret-shaped string. So the scheduler redacts every summary with the guardrails' patterns
 (`extensions/guardrails/core.ts`) before writing it, and memory writes are scanned (§6).
 
 ## 3. Jobs
@@ -616,10 +616,18 @@ so the Mac does not idle-sleep mid-run, and start only on a full wake, not a dar
 Nap (**Unverified** how reliably a process can tell). What is built: an `NSProcessInfo` activity
 while a run goes, so App Nap does not delay it.
 
-## 6. Memory (pi-kit `memory` extension)
+## 6. Memory
 
-Works in every pi with pi-kit and `PI_KIT_NOTES_DIR`. Paths are confined to the notes root;
-credential-looking files are never read; output is redacted like any tool result.
+**Status (built):** memory goes through the Deckhand core only. The bundled pi `memory`
+extension's tools (`memory_search`, `memory_write`, `remember`, `memory_query`, …) ask the core,
+and without a core connection they refuse ("requires a live Deckhand connection"); nothing in pi
+reads or writes the notes folder itself. The standalone store this section first designed (the
+`memory_read`, `memory_note` and `memory_update` tools, the `pi-kit memory` CLI, and the
+`memory-pending.json` queue for job runs without a connection) is gone. The rest of this section
+is the original design, kept for the rules the core follows.
+
+Paths are confined to the notes root; credential-looking files are never read; output is
+redacted like any tool result.
 
 | Tool | Does |
 |---|---|

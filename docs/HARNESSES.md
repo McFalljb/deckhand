@@ -29,7 +29,7 @@ Contents: 1. [Origin](#1-origin-pi-kit) ·
 6a. [Harness-rule overlays](#6a-harness-rule-overlays) ·
 6b. [Cross-harness Atlas integration](#6b-cross-harness-atlas-integration) ·
 7. [Install and update](#7-install-and-update) ·
-8. [pi-kit](#8-pi-kit) · 9. [Not verified](#9-not-verified-without-a-real-pi)
+9. [Not verified](#9-not-verified-without-a-real-pi)
 
 **Where the integrations live.** In the app bundle: `Contents/Resources/pi` and
 `Contents/Resources/claude-code` in `Deckhand.app`, and `Contents/Resources/integrations/{pi,claude-code}`
@@ -98,10 +98,10 @@ does, in load order.
 | `notes` (optional, off) | `extensions/notes` | interactive and print runs, not pi-subagents children |
 | `agents` (optional, on) | `agents/`, `skills/`, `prompts/` (+ `researcher`, `simplifier`) | registers `deckhand.worker`, `deckhand.reviewer`, `deckhand.researcher`, `deckhand.simplifier` via `pi-subagents:runtime-agent-register:v1`; exposes bundled skills (excluding `deckhand-desk`) and prompts via `resources_discover` |
 | `model-rules` (optional, on) | `extensions/model-rules` + `rules/gpt.md` | GPT models only (`~/.pi/agent/rules/gpt.md` wins; steps back if `gpt_rules` is already set) |
-| `memory` (optional, on) | `extensions/memory` (`lib/memory.ts`) | when `PI_KIT_NOTES_DIR` is set, not pi-subagents children; startup snapshot in Atlas and scheduled jobs only |
+| `memory` (optional, on) | `extensions/memory` | not pi-subagents children; every tool goes through the core and refuses without a Deckhand connection; startup snapshot in Atlas and scheduled jobs only |
 | `skills/deckhand-desk` (Atlas) | `skills/desk` | `--skill`, Atlas only |
 
-`lib/text.ts` carries the helpers the rows need from pi-kit's shell and guardrails (`clip`,
+`lib/text.ts` carries the helpers the rows need from the shell and guardrails (`clip`,
 `redact`, `duration`).
 
 **Subagent children** (`lib/subagent-child.ts`). "A pi-subagents child" above and below means
@@ -133,9 +133,7 @@ records which optional ones it started with; a later change marks it for the res
 extensions changed — Restart N idle tabs"), since `-e` is fixed for a process's life. Atlas also
 gets `--skill <dir>/skills/deckhand-desk`. pi 1.5.0 lists `--skill` paths after the user's and
 packages' skills (resource-loader.js `mergePaths([...cli, ...enabled], additionalSkillPaths)`) and
-keeps the first skill of a name, so ours has its own name: one named `desk` would lose to pi-kit's
-(test/optional.test.ts checks this with pi's own `loadSkills`, `PI_PACKAGE_DIR`). A pi-kit `desk`
-skill may still be listed beside it; the Atlas prompt names ours. Jobs run `pi --mode json` and get
+keeps the first skill of a name, so ours has its own name, which the Atlas prompt names. Jobs run `pi --mode json` and get
 none: the required parts are inert there (each starts only in the interactive TUI), and the
 optional ones are for pi tabs, not jobs (the Settings rows say so). Two exceptions: the optional
 `memory`, and for an `access: full` run the required `desk` with the deckhand-desk skill, which
@@ -645,42 +643,34 @@ sign-in; pi keeps its transcript. Deckhand never reads agy's credentials or call
 
 ## 4. Overlap: how Deckhand steps back
 
-1. **pi-kit's desk extensions: a namespace switch.** The bundled copy reads `DECKHAND_SOCKET`,
+1. **A namespace of its own.** The bundled copy reads `DECKHAND_SOCKET`,
    `DECKHAND_TOKEN`, `DECKHAND_CONTROL_TOKEN` and `DECKHAND_SHOTS_DIR`, moves them out of
    `process.env` at load (`adoptEnv`, `lib/protocol.ts`), keeps tokens under
    `Symbol.for("deckhand.*")`, uses `deckhand:*` for its internal events (`deckhand:command`,
    `deckhand:control:command`, `deckhand:control`, `deckhand:tab`) and `/deckhand-reload`. A pi
-   tab never gets `PI_DESK_SOCKET`, `PI_DESK_TOKEN` or `PI_DESK_CONTROL_TOKEN` (`socket_pi_env`),
-   and pi-kit's desk-bridge, desk-browser and desk switch on only with those, so **an installed
-   pi-kit goes inert by itself**: no duplicate tools, no second bridge, nothing to edit. The
-   internal event names differ too: pi-kit's bridge and desk register `kit:desk:command` and
-   `kit:desk:control:command` listeners at load, active or not, and its bridge registers
-   `/desk-reload`. App tabs ([ENGINE-BRIDGE.md](ENGINE-BRIDGE.md)) and Claude tabs
+   tab never gets the old `PI_DESK_SOCKET`, `PI_DESK_TOKEN` or `PI_DESK_CONTROL_TOKEN`
+   (`socket_pi_env`). App tabs ([ENGINE-BRIDGE.md](ENGINE-BRIDGE.md)) and Claude tabs
    ([CLAUDE-TABS.md](CLAUDE-TABS.md) §3) have their own variables.
 2. **The event bus as a public contract.** The bridge keeps emitting `kit:desk:mode` and accepting
-   `kit:desk:panels` (now merged by panel name, so several producers can publish). pi-kit's
-   sidebar keeps handing its panels over and doesn't draw its column in Deckhand. The mode is said
-   again after every extension's `session_start` and on `kit:desk:mode?` (PROTOCOL.md §4), since
-   the bridge loads first (`-e`) and pi-kit's sidebar listens only once its own `session_start` ran.
+   `kit:desk:panels` (merged by panel name, so several producers can publish); a terminal
+   sidebar that hears the mode hands its panels over and doesn't draw its column in Deckhand. The
+   mode is said again after every extension's `session_start` and on `kit:desk:mode?` (PROTOCOL.md
+   §4), since the bridge loads first (`-e`) and such a sidebar may listen only once its own
+   `session_start` ran.
 3. **Capability claims.** At session start `panels` emits `deckhand:capabilities?`
    `{from: "deckhand", capabilities: ["panels:todos", "panels:subagents", "panels:shells"]}`. An extension that
    provides one itself answers `deckhand:capabilities` `{capability, owner, version}` (then or any
    time later), and Deckhand's producer leaves that panel to it, first publishing it once empty
    (the bridge keeps one copy per panel name, the last one any producer published, and the claimant
    may publish nothing). Another
-   producer that publishes the panel with rows on `kit:desk:panels` (pi-kit's sidebar does) takes
-   it over the same way; an empty one (`rows: []`) takes nothing over.
+   producer that publishes the panel with rows on `kit:desk:panels` takes it over the same way; an empty one (`rows: []`) takes nothing over.
 4. **Hooks of the optional extensions.** pi runs every copy's hooks, so two guardrails would ask
    twice for one command and two notes would remind twice. Deckhand's `guardrails` steps back
-   (no hooks act; its `/guardrails` says so) when an extension claims `guardrails`, or when another
-   `/guardrails` comes from pi-kit's own guardrails entry file (`getCommands()` `sourceInfo.path`
-   is `…/extensions/guardrails/index.ts` or `readonly.ts` with pi-kit's `core.ts` beside it:
-   `isKitGuardrails`), since pi-kit's makes no claim; it says so once at session start. Any other
-   `/guardrails` leaves ours on. Deckhand's `notes` sends its reminder one turn after
-   it is due, and drops it, for good, when pi-kit's `pi-kit-notes` reminder reached the session
-   branch in between (or on a `notes` claim). Deckhand's `shell` steps back whole when a tool already loaded
-   has one of its names (pi-kit's shell, or anyone's; item 5 below), and uses its own widget, status
-   and notice keys (`deckhand-shell`). Tested next to pi-kit's own files (`test/optional.test.ts`, `PI_KIT_DIR`).
+   (no hooks act; its `/guardrails` says so) when an extension claims `guardrails`; it says so once
+   at session start. Another `/guardrails` alone leaves ours on. Deckhand's `notes` stays quiet
+   for good on a `notes` claim. Deckhand's `shell` steps back whole when a tool already loaded
+   has one of its names (item 5 below), and uses its own widget, status and notice keys
+   (`deckhand-shell`).
 5. **Tool and command names.** No bundled extension registers a tool or flag while loading, so a
    user's extension with the same names can never stop pi (`test/conflicts.test.ts`, against a
    model of pi's rules from its source, `test/pi-rules.ts`). The required `desk` and `browser`
@@ -991,13 +981,6 @@ the exact command as `"$@"` (`tests/scripts/fake-install.sh`); without it the ru
 and exits 127, and Deckhand's stderr says "test mode: refusing to run the real install command".
 Afterwards the existing "restart N idle tabs" bars take over for tabs on the old version.
 
-## 8. pi-kit
-
-For people who already have pi-kit installed: its guardrails, shell, notes and sidebar work next
-to the bundled integration (§4). pi-kit's desk-bridge, desk and desk-browser go inert in Deckhand (§4
-item 1) and can be removed from pi-kit. Atlas memory ([ATLAS.md](ATLAS.md) §6) is planned as
-part of Deckhand.
-
 ## 9. Not verified without a real pi
 
 The integration's tests never start pi. These still need a check against a real pi (Codex's
@@ -1007,13 +990,9 @@ open checks are in [CODEX.md](CODEX.md), "How it was tested"):
   `package.json` with `"type": "module"`), on pi 1.5.0 and on 1.4.0 (the minimum);
 - the bridge connecting and reporting with `DECKHAND_*` (`bridge-e2e.sh`, `home-e2e.sh`);
 - `-e` extensions reloading on `/deckhand-reload` (the code suggests yes);
-- an installed pi-kit next to it: its desk extensions inert, its sidebar handing panels over
-  (and not flashing its column before the bridge's handshake);
 - whether a Homebrew formula for pi exists;
 - the optional extensions under a real pi: shell's tools, widget and Shells panel, guardrails'
-  ask dialog, notes' reminder timing (one turn after pi-kit's would be), and, next to an
-  installed pi-kit, the step-backs (`getCommands` names for `/guardrails`, pi-kit's reminder on
-  the branch before `turn_start`) and pi's conflict reports for the shell tools;
+  ask dialog, notes' reminder timing, and pi's conflict reports for the shell tools;
 - Atlas with `--skill`: `deckhand-desk` listed (pi's `loadSkills` is tested, the CLI path is not).
 - Antigravity against a real agy (none was available): the sign-in, accounts, profiles, models,
   streaming, cancel and resume are tested against a stand-in only (where agy 1.5.18 stores and

@@ -97,8 +97,8 @@ id and the old signature format, so the rename takes two releases:
   `~/.config/deckhand/update.key`, `TERM_PROGRAM=Deckhand`), and the old ones still work
   (`src/core/env_names.odin` lists them):
   - Variables Deckhand sets in Claude tabs, app tabs and job runs are set under both names
-    (`DECKHAND_SOCKET` and `PI_DESK_SOCKET`…), never in pi tabs, where pi-kit's desk extensions
-    would switch on. Readers take the new name first, then the old.
+    (`DECKHAND_SOCKET` and `PI_DESK_SOCKET`…), never in pi tabs. Readers take the new name first,
+    then the old.
   - Scrubs drop an explicit list of Deckhand's names, never every `DECKHAND_` variable, so your own
     `DECKHAND_SIGN_IDENTITY` reaches a shell tab.
   - The bundle keeps `Contents/MacOS/deckhand-cli` and a link `pi-desk-cli -> deckhand-cli`

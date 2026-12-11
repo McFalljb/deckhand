@@ -164,7 +164,7 @@ Deckhand finds more than one Claude Code account):
 1. **The main folder**, where your notes, jobs, memory, Atlas's prompt and chats live (see
    [Your folders](#your-folders)):
    - **Use your notes folder**: offered when Deckhand finds one, with the path and why it found
-     it: your `PI_KIT_NOTES_DIR`, or a folder named in pi's global `AGENTS.md`
+     it: a folder named in pi's global `AGENTS.md`
      (`~/.pi/agent/AGENTS.md`), else in Claude Code's global `CLAUDE.md` (`~/.claude/CLAUDE.md`,
      or `$CLAUDE_CONFIG_DIR/CLAUDE.md`), that has a `sessions/` folder. Those two files are the
      only ones it reads, and only the path it finds is shown. pi's and Claude Code's own folders
@@ -273,10 +273,6 @@ remember. Each restatement is framed as a reference reminder (`[Deckhand reminde
 open todos, restated after <reason> for reference; the user's latest message takes priority. Keep
 them current with the todo tool.]`) and shown as a visible one-line entry in the transcript
 (`Deckhand restated N open todos to the agent`) that you can expand to read the full list.
-
-If you already have pi-kit installed, it works next to Deckhand's integration: its own
-Deckhand parts (`desk-bridge`, `desk`, `desk-browser`) stay inactive in Deckhand's tabs, and its
-sidebar hands its sections to Deckhand's right column.
 
 #### Google Antigravity in pi tabs (preview)
 
@@ -2499,8 +2495,8 @@ a switch with what it does and its default. They apply to pi tabs (not jobs). On
 them (Atlas and other agents can't). A change applies when a pi tab next starts; running tabs get
 the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deckhand updates them.
 
-- **Guardrails** (`guardrails`, on by default): your ask/block rules on shell commands (pi-kit's
-  config files: `~/.pi/agent/extensions/guardrails/config.json`, a project's
+- **Guardrails** (`guardrails`, on by default): your ask/block rules on shell commands (config
+  files: `~/.pi/agent/extensions/guardrails/config.json`, a project's
   `.pi/guardrails.json`; with no rules nothing asks), read-only sessions enforced (blocks `edit`,
   `write`, background shell tools, and mutating `bash` commands), secret-looking
   strings redacted from tool output, file reads included: the agent sees `[REDACTED]` where a key
@@ -2567,10 +2563,11 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   delivered batches collapse to one line in the transcript (expand to read the full answers).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
   `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
-  `memory_write`, `remember`, `memory_read`, `memory_note`, `memory_update`, `papercut_report`,
+  `memory_write`, `remember`, `papercut_report`,
   `skill_list`, `skill_write`, `instructions_get`, `instructions_set`, `instructions_adopt`,
   `skills_inventory`, `skill_set_scope`, `skill_adopt`, `skills_adopt_all`, `skill_trust_assets`,
-  and `skills_trust_all` over
+  and `skills_trust_all`, each through Deckhand (without a Deckhand connection they refuse and
+  touch no file), over
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
   unbounded `recall/<kind>.md` Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`,
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
@@ -2910,10 +2907,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
   [Your folders](#your-folders)). Useful only if you keep session notes.
 
-With pi-kit installed too (or any pi extension with the same tool names), Deckhand's copy steps
-back where both would act: pi-kit's guardrails, notes and shell run instead of Deckhand's, a
-notice in the tab says so once, and `/guardrails` and `/shells` are pi-kit's. The Shells panel
-then shows pi-kit's shell. Your pi tab starts either way.
+With another pi extension that has the shell's tool names, Deckhand's shell steps back: the other
+one's tools and `/shells` stay, a notice in the tab says so once, and the Shells panel shows the
+other shell. Another `/guardrails` keeps its name, and an extension that claims guardrails or
+notes takes over from Deckhand's. Your pi tab starts either way.
 
 **Claude Code.** Once Claude Code has a config folder (`~/.claude` or your `CLAUDE_CONFIG_DIR`):
 `settings.json`, `CLAUDE.md`, `keybindings.json`, and the folders `agents`, `skills`, `commands`,
@@ -3275,8 +3272,7 @@ changed — Reload 2 idle tabs · 1 busy when idle". Its buttons:
 
 What counts: pi's agent folder (`~/.pi/agent`: `settings.json`, `keybindings.json`,
 `models.json`, `mcp.json`, instructions and system-prompt files, the `extensions`, `skills`,
-`prompts` and `themes` folders), local packages listed in `settings.json` (such as a pi-kit
-checkout), each project's `.pi/` folder, and the instructions files in a tab's folder and the
+`prompts` and `themes` folders), local packages listed in `settings.json`, each project's `.pi/` folder, and the instructions files in a tab's folder and the
 folders above it. A change reaches only the tabs that read it: a project's `.pi/` its own
 sessions, `ATLAS.md` only Atlas. Tabs whose pi integration did not connect (a pi older than
 1.4.0) cannot be reloaded from Deckhand; the bar says so: type `/reload` in them.
@@ -3905,8 +3901,8 @@ you.
 ### What a job may do
 
 `access: read` runs pi with its read-only tools (read, grep, find, ls; no bash, MCP or extension
-tools: `--tools read,grep,find,ls --exclude-tools 'mcp__*' --no-mcp`) and pi-kit's read-only mode
-(`PI_KIT_READONLY=1`) where pi-kit is installed. Not covered: your extensions' own code (their
+tools: `--tools read,grep,find,ls --exclude-tools 'mcp__*' --no-mcp`) and `PI_KIT_READONLY=1`, under
+which Deckhand's extensions refuse writes. Not covered: your extensions' own code (their
 hooks) still runs, an extension tool named like a read tool replaces it, and a `pi` wrapper that
 adds its own `--tools` could widen the list. It needs pi 1.0.4 or newer: on an older pi
 a read job fails with that message instead of starting. `access: full` runs pi with its normal tools and guardrails: an action the guardrails
@@ -3942,8 +3938,8 @@ login environment (not the job's), keep running after the run ends, are not stop
 or limits, and can write memory, skills or job notes with their own tools, like any session.
 
 Memory: a full run writes memory as Atlas does (through Deckhand, under the Safety Dial and daily
-caps, recorded as the job's). Read and workspace runs have no connection: their memory writes
-(`memory_update`) queue for your approval in the run's folder, as before.
+caps, recorded as the job's). Read and workspace runs have no connection: their memory tools
+refuse ("requires a live Deckhand connection") and write nothing.
 
 ## Notifications
 
@@ -4665,7 +4661,7 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
 
 | Folder | What |
 |---|---|
-| `sessions/` | session notes: pi-kit's notes skill writes `sessions/…` here |
+| `sessions/` | session notes (`sessions/…` in the notes root) |
 | `jobs/` | Atlas's job notes (see [Jobs](#jobs)) |
 | `memory/` | memory notes (for Atlas's shared memory, coming) |
 | `atlas/` | Atlas's prompt `ATLAS.md` and `HEARTBEAT.md` |
@@ -4679,16 +4675,13 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   **custom**. Each row has **Change…** (a folder picker), **Reset** (the circular arrow: back to
   the default) and **Reveal in Finder** (the folder icon). The main folder's row has
   **Change…** (palette: "Main folder…"), or **Set up…** while none is set. A sessions folder
-  must be named `sessions` (pi-kit writes `sessions/` inside its notes folder). A separate
+  must be named `sessions` (session notes go to `sessions/` inside the notes root). A separate
   chats folder is common: the chats row is the same as **Chats folder…** in Settings › Sessions & chats.
-- **pi-kit's notes land here too.** Every pi tab and job run gets `PI_KIT_NOTES_DIR` set to the
-  **sessions folder's parent**, so pi-kit's session notes go into `sessions/`. That is the main
-  folder unless you moved `sessions/`: then it is the folder that holds your `sessions/` (and
-  pi-kit's other notes go there too, not into the main folder). If
-  your own environment sets `PI_KIT_NOTES_DIR` (Deckhand's, or your login shell's), yours wins:
-  Deckhand passes it on unchanged, and Settings › Folders shows it as a **PI_KIT_NOTES_DIR**
-  row. At start, scheduled jobs wait for your login shell's answer (up to 10 seconds) so a job
-  due at launch gets your value, not the main folder.
+- **The notes root.** Every pi tab, Claude tab and job run gets `PI_KIT_NOTES_DIR` set to the
+  **sessions folder's parent**: the main folder unless you moved `sessions/`, then the folder
+  that holds your `sessions/`. A `PI_KIT_NOTES_DIR` in Deckhand's own environment is ignored: it
+  never reaches a tab. At start, scheduled jobs wait for your login shell's `PATH` (up to 10
+  seconds) so a job due at launch finds your tools.
 - **Chat instructions**: Deckhand writes a starter `AGENTS.md` into the chats folder when it has
   none (at start once a main folder is set, at setup, when the chats folder changes, and on the first chat), never over a
   file and never beside an `AGENTS.override.md` or `CLAUDE.md` there (pi would read those

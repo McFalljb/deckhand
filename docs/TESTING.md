@@ -357,5 +357,5 @@ times) is left to the runner's **FLAKY** report. Still open under heavy load: `m
 2. `bridge-e2e`: fix or rewrite. Its shells-panel check needs pi-kit's shell extension, which is
    not bundled.
 3. `app-calls`' default-scale check repeats `test_scale_test.odin` (harmless, a few seconds).
-4. Stale pi-kit wording in test comments (`fake-bridge.sh`, `home_test.odin`, `reload_test.odin`,
-   `buttons_test.odin`).
+4. Stale pi-kit wording in scene comments (`fake-bridge.sh`, `fake-claude.py`, `fake-atlas.py`,
+   `pi-chat-start.sh`, `bridge-e2e`).

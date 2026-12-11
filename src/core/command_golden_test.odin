@@ -14,6 +14,10 @@ package core
 //   p.wire, p.log, ui.wire                   parse_command (or parse_command_ui) of those
 //   clone                                    command_clone then command_free: the same value?
 //
+// A line is written only when it differs from its default (red and wire: the log's text; p.wire:
+// the dump read back; dump: only beside such a p.wire; ui.wire: p.wire's; clone: the dump), and
+// sample "c" only when its lines differ from "b"'s, so an added line is a behaviour change too.
+//
 // and, per wire name in COMMAND_SPECS, a digest of the parser's answers to its object with each
 // field taken out and each field set to each of `"x"`, -1, 1.5, true, null, 5000000000, 2^41,
 // [] and {} (required and optional fields, type checks, clamps, the first error), written out in full
@@ -342,40 +346,52 @@ command_golden :: proc(t: ^testing.T) {
 	SEEDS :: [4]string{"zero", "a", "b", "c"}
 	for vt, i in u.variants {
 		name := wire_variant_name(vt)
+		b_lines: string
 		for seed_name, seed in SEEDS {
 			cmd := cg_sample(i, seed)
 			tag := fmt.tprintf("%s.%s", name, seed_name)
+			sb := strings.builder_make(context.temp_allocator)
 			log := command_json(cmd)
 			red := command_json(cmd, redact = true)
 			wire := command_wire_json(cmd)
 			vb := strings.builder_make(context.temp_allocator)
 			command_variant_write(&vb, cmd)
-			cg_line(&out, tag, "log", log)
-			cg_line(&out, tag, "red", red == log ? "=log" : red)
-			cg_line(&out, tag, "wire", wire == log ? "=log" : wire)
-			cg_line(&out, tag, "var", strings.to_string(vb))
+			cg_line(&sb, tag, "log", log)
+			if red != log do cg_line(&sb, tag, "red", red)
+			if wire != log do cg_line(&sb, tag, "wire", wire)
+			cg_line(&sb, tag, "var", strings.to_string(vb))
 			dump := cg_dump_cmd(cmd)
-			cg_line(&out, tag, "dump", dump)
 			pw := cg_parse(wire, false, &leaks)
-			cg_line(&out, tag, "p.wire", pw == fmt.tprintf("ok %s", dump) ? "=dump" : pw)
-			if log != wire do cg_line(&out, tag, "p.log", cg_parse(log, false, &leaks))
+			if pw != fmt.tprintf("ok %s", dump) {
+				cg_line(&sb, tag, "dump", dump)
+				cg_line(&sb, tag, "p.wire", pw)
+			}
+			if log != wire do cg_line(&sb, tag, "p.log", cg_parse(log, false, &leaks))
 			uw := cg_parse(wire, true, &leaks)
-			cg_line(&out, tag, "ui.wire", uw == pw ? "=p.wire" : uw)
+			if uw != pw do cg_line(&sb, tag, "ui.wire", uw)
 			// the inbox's copy
 			track: mem.Tracking_Allocator
 			mem.tracking_allocator_init(&track, runtime.heap_allocator())
 			ca := mem.tracking_allocator(&track)
 			cl := command_clone(cmd, ca)
 			cd := cg_dump_cmd(cl)
-			cg_line(&out, tag, "clone", cd == dump ? "same" : cd)
+			if cd != dump do cg_line(&sb, tag, "clone", cd)
 			command_free(cl, ca)
-			if len(track.bad_free_array) > 0 do cg_line(&out, tag, "clone.bad_frees", fmt.tprintf("%d", len(track.bad_free_array)))
+			if len(track.bad_free_array) > 0 do cg_line(&sb, tag, "clone.bad_frees", fmt.tprintf("%d", len(track.bad_free_array)))
 			if len(track.allocation_map) > 0 do append(&clone_leaks, fmt.aprintf("%s: %d", tag, len(track.allocation_map)))
 			mem.tracking_allocator_destroy(&track)
 			if seed == 1 {
 				ty := command_type(cmd)
 				if ty != "" && ty not_in base do base[strings.clone(ty)] = strings.clone(wire)
 			}
+			lines := strings.to_string(sb)
+			if seed == 2 do b_lines = lines
+			if seed == 3 {
+				b_tag, c_tag := fmt.tprintf("%s.b\t", name), fmt.tprintf("%s.c\t", name)
+				c_as_b, _ := strings.replace_all(lines, c_tag, b_tag, context.temp_allocator)
+				if c_as_b == b_lines do continue
+			}
+			strings.write_string(&out, lines)
 		}
 		free_all(context.temp_allocator)
 	}

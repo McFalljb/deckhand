@@ -79,8 +79,6 @@ ua_send_reply :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, payload: str
 @(test)
 settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	heap := runtime.heap_allocator()
 
 	saved_client := client
@@ -104,33 +102,9 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 		machine_add_back = saved_back
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
 
 	// 1. Machine_Add: non-blocking, double-submit guarded, stays open on error, closes on ok.
 	sp_edit_begin(.Add_Machine, "", "alice@box")
@@ -142,12 +116,12 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 
 	// Second commit while in flight must NOT dispatch a duplicate Machine_Add.
 	sp_edit_commit()
-	ids := ua_read_cmd_ids_now(&sock_core, `"machine_add"`)
+	ids := ua_read_cmd_ids_now(&fc.core, `"machine_add"`)
 	testing.expect_value(t, len(ids), 1)
 
 	// Error reply keeps field open and displays error.
 	if len(ids) == 1 {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"host unreachable"}}}}`, ids[0]))
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"host unreachable"}}}}`, ids[0]))
 		client_io(50)
 		testing.expect(t, settings_page_tick(), "tick consumed error reply")
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.Add_Machine)
@@ -158,8 +132,8 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	// Retry succeeds and closes field only when reply arrives.
 	sp_edit_commit()
 	testing.expect_value(t, spage.edit.err, "")
-	if mid := ua_read_cmd_id(&sock_core, `"machine_add"`); mid != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, mid))
+	if mid := ua_read_cmd_id(&fc.core, `"machine_add"`); mid != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, mid))
 		client_io(50)
 		testing.expect(t, settings_page_tick(), "tick consumed ok reply")
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
@@ -171,8 +145,8 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	sp_edit_commit()
 	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "Set_Web_Listen must not block")
 	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.Web_Listen)
-	if wid := ua_read_cmd_id(&sock_core, `"set_web_listen"`); wid != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, wid))
+	if wid := ua_read_cmd_id(&fc.core, `"set_web_listen"`); wid != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, wid))
 		client_io(50)
 		testing.expect(t, settings_page_tick())
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
@@ -186,15 +160,15 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	testing.expectf(t, time.tick_since(t2) < CLIENT_WAIT, "Create_File must not block")
 	testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.New_File)
 	testing.expect_value(t, toast.text, "") // settings_open_file not called prematurely
-	if fid := ua_read_cmd_id(&sock_core, `"create_file"`); fid != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, fid))
+	if fid := ua_read_cmd_id(&fc.core, `"create_file"`); fid != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, fid))
 		client_io(50)
 		testing.expect(t, settings_page_tick())
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
 		// now (not earlier) the open, behind the page; with no session under Settings the core
 		// opens it in Atlas's; nothing is said while its reply is outstanding
 		// (settings_open_file_waits_for_the_open_reply)
-		testing.expect(t, ua_read_cmd_id(&sock_core, `"open_file"`) != "", "open_file sent")
+		testing.expect(t, ua_read_cmd_id(&fc.core, `"open_file"`) != "", "open_file sent")
 		testing.expect_value(t, toast.text, "")
 		testing.expect(t, spage.file_open.path != "", "waiting for the open's reply")
 	}
@@ -203,12 +177,12 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	toast_clear()
 	sp_edit_begin(.Review_Model, "", "anthropic/claude-haiku-4-5")
 	sp_edit_commit()
-	if rmid := ua_read_cmd_id(&sock_core, `"set_review_model"`); rmid != "" {
+	if rmid := ua_read_cmd_id(&fc.core, `"set_review_model"`); rmid != "" {
 		testing.expect(t, settings_page_tick(timeout = 0), "timeout triggered")
 		testing.expect(t, strings.contains(spage.edit.err, "Timed out"), spage.edit.err)
 		testing.expect(t, toast.err, "error toast shown on timeout")
 		// Late reply after timeout is discarded via client.abandoned.
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rmid))
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rmid))
 		client_io(50)
 		testing.expect(t, !(rmid in client.results), "abandoned late reply discarded")
 	}
@@ -217,7 +191,7 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	toast_clear()
 	sp_edit_begin(.New_File, "/tmp/sp-dir", "lost.md")
 	sp_edit_commit()
-	_ = ua_read_cmd_id(&sock_core, `"create_file"`)
+	_ = ua_read_cmd_id(&fc.core, `"create_file"`)
 	client.lost = true
 	testing.expect(t, settings_page_tick(), "link loss detected")
 	testing.expect_value(t, spage.edit.err, LOST_NOTE)
@@ -503,8 +477,6 @@ job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
 @(test)
 settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	heap := runtime.heap_allocator()
 
 	saved_client := client
@@ -529,33 +501,9 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 		state.open_sessions = saved_open
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
 
 	// 1. settings_page_open with an active session dispatches Show_No_Session non-blockingly.
 	sess_arr := make([dynamic]core.Open_Session, 0, 1, heap)
@@ -570,9 +518,9 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 	testing.expect(t, spage.open_op.active, "open_op in flight")
 	testing.expect(t, !spage.on, "spage.on waits for Show_No_Session reply")
 
-	if oid := ua_read_cmd_id(&sock_core, `"show_no_session"`); oid != "" {
+	if oid := ua_read_cmd_id(&fc.core, `"show_no_session"`); oid != "" {
 		state.current_session = 0 // core cleared active session with the reply
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, oid))
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, oid))
 		client_io(50)
 		testing.expect(t, settings_page_tick(), "settings_page_tick completed Show_No_Session")
 		testing.expect(t, spage.on && settings_page_shown(), "settings page shown after reply")
@@ -582,13 +530,13 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 	//    reply is still surfaced on settings_page_tick() (never silently dropped) and leaks 0 bytes.
 	sp_edit_begin(.New_File, "/tmp/sp-cancel", "cancelled.md")
 	sp_edit_commit()
-	cid := ua_read_cmd_id(&sock_core, `"create_file"`)
+	cid := ua_read_cmd_id(&fc.core, `"create_file"`)
 	testing.expect(t, cid != "", "create_file dispatched")
 	sp_edit_end()
 	testing.expect(t, !spage.edit.op.active, "active edit slot cleared")
 	testing.expect_value(t, len(spage.detached_edits), 1)
 	if cid != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, cid))
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, cid))
 		client_io(50)
 		testing.expect(t, settings_page_tick(), "detached edit reply consumed on tick")
 		testing.expect_value(t, len(spage.detached_edits), 0)
@@ -598,8 +546,8 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 	// 3. Create_Dir & Rename_Path dispatch non-blockingly.
 	sp_edit_begin(.New_Folder, "/tmp/sp-dir", "sub")
 	sp_edit_commit()
-	if did := ua_read_cmd_id(&sock_core, `"create_dir"`); did != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, did))
+	if did := ua_read_cmd_id(&fc.core, `"create_dir"`); did != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, did))
 		client_io(50)
 		testing.expect(t, settings_page_tick())
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
@@ -607,8 +555,8 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 
 	sp_edit_begin(.Rename_File, "/tmp/sp-dir/old.md", "new.md")
 	sp_edit_commit()
-	if rid := ua_read_cmd_id(&sock_core, `"rename_path"`); rid != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rid))
+	if rid := ua_read_cmd_id(&fc.core, `"rename_path"`); rid != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rid))
 		client_io(50)
 		testing.expect(t, settings_page_tick())
 		testing.expect_value(t, spage.edit.kind, Sp_Edit_Kind.None)
@@ -620,8 +568,6 @@ settings_page_open_and_cancel_async_ops :: proc(t: ^testing.T) {
 @(test)
 settings_page_open_race_and_failure_preserves_overlays :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	heap := runtime.heap_allocator()
 
 	saved_client := client
@@ -657,33 +603,9 @@ settings_page_open_race_and_failure_preserves_overlays :: proc(t: ^testing.T) {
 		psearch.on = saved_psearch
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
 
 	sess_arr := make([dynamic]core.Open_Session, 0, 1, heap)
 	append(&sess_arr, core.Open_Session{id = 99})
@@ -695,18 +617,18 @@ settings_page_open_race_and_failure_preserves_overlays :: proc(t: ^testing.T) {
 	// (core.cur_view() != nil when .Done arrives), settings_page_tick must NOT open Settings or steal focus.
 	settings_page_open()
 	testing.expect(t, spage.open_op.active, "open_op in flight")
-	oid := ua_read_cmd_id(&sock_core, `"show_no_session"`)
+	oid := ua_read_cmd_id(&fc.core, `"show_no_session"`)
 	testing.expect(t, oid != "", "show_no_session dispatched")
 	// Drain any queued frames before delivering reply.
-	_ = ua_read_cmd_ids_now(&sock_core, `"set_focus"`)
+	_ = ua_read_cmd_ids_now(&fc.core, `"set_focus"`)
 	if oid != "" {
 		// core.cur_view() is still non-nil (session 99 active) when .Done arrives!
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, oid))
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, oid))
 		client_io(50)
 		testing.expect(t, settings_page_tick(), "tick consumed Show_No_Session reply")
 		testing.expect(t, !spage.on && !settings_page_shown(), "spage stays closed when a session is active")
 		testing.expect_value(t, state.focus_widget, "")
-		focus_ids := ua_read_cmd_ids_now(&sock_core, `"set_focus"`)
+		focus_ids := ua_read_cmd_ids_now(&fc.core, `"set_focus"`)
 		testing.expect_value(t, len(focus_ids), 0)
 	}
 
@@ -738,8 +660,6 @@ settings_page_open_race_and_failure_preserves_overlays :: proc(t: ^testing.T) {
 @(test)
 settings_open_file_waits_for_the_open_reply :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	heap := runtime.heap_allocator()
 
 	saved_client := client
@@ -762,32 +682,9 @@ settings_open_file_waits_for_the_open_reply :: proc(t: ^testing.T) {
 		state.home, state.current_session, state.shown_before = saved_home, saved_cur, saved_before
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-	}
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
 	testing.expect(t, settings_page_shown(), "the page, no session under it")
 	PATH :: "/tmp/notes/skills/alpha/SKILL.md"
 	open_id :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport) -> string {
@@ -816,12 +713,12 @@ settings_open_file_waits_for_the_open_reply :: proc(t: ^testing.T) {
 	t0 := time.tick_now()
 	settings_open_file(PATH)
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "does not block")
-	oid := open_id(t, &sock_core)
+	oid := open_id(t, &fc.core)
 	if !testing.expect(t, oid != "", "open_file sent") do return
 	time.sleep(CLIENT_WAIT + 50 * time.Millisecond) // past ui_run's wait: once a false "Could not start"
 	testing.expect(t, !settings_page_tick(), "still waiting")
 	testing.expect_value(t, toast.text, "")
-	reply(t, &sock_core, oid, `{"ok":true,"created_id":9}`)
+	reply(t, &fc.core, oid, `{"ok":true,"created_id":9}`)
 	testing.expect(t, strings.has_prefix(toast.text, "Opened SKILL.md in "), toast.text)
 	testing.expect_value(t, toast.action, "Show")
 	testing.expect_value(t, toast.arg, u64(9))
@@ -830,29 +727,29 @@ settings_open_file_waits_for_the_open_reply :: proc(t: ^testing.T) {
 	// 2. refused: said, no "Opened"
 	toast_clear()
 	settings_open_file(PATH)
-	reply(t, &sock_core, open_id(t, &sock_core), `{"ok":false,"error":"no such file"}`)
+	reply(t, &fc.core, open_id(t, &fc.core), `{"ok":false,"error":"no such file"}`)
 	testing.expect(t, toast.err && toast.text == "no such file", toast.text)
 
 	// 3. Atlas's pi missing: the core's own toast (home_start), none from here on top
 	toast_clear()
 	settings_open_file(PATH)
-	reply(t, &sock_core, open_id(t, &sock_core), fmt.tprintf(`{{"ok":false,"error":%q}}`, core.ATLAS_NEEDS_PI))
+	reply(t, &fc.core, open_id(t, &fc.core), fmt.tprintf(`{{"ok":false,"error":%q}}`, core.ATLAS_NEEDS_PI))
 	testing.expect_value(t, toast.text, "")
 
 	// 4. the page left before the reply: the file opened behind what shows; the toast says so
 	toast_clear()
 	settings_open_file(PATH)
-	oid = open_id(t, &sock_core)
+	oid = open_id(t, &fc.core)
 	spage.on = false
-	reply(t, &sock_core, oid, `{"ok":true,"created_id":9}`)
+	reply(t, &fc.core, oid, `{"ok":true,"created_id":9}`)
 	testing.expect(t, strings.has_prefix(toast.text, "Opened SKILL.md in "), toast.text)
-	testing.expect(t, !ua_has_cmd(&sock_core, `"open_file"`), "nothing sent later")
+	testing.expect(t, !ua_has_cmd(&fc.core, `"open_file"`), "nothing sent later")
 	spage.on = true
 
 	// 5. the core lost meanwhile: said, the open dropped
 	toast_clear()
 	settings_open_file(PATH)
-	_ = open_id(t, &sock_core)
+	_ = open_id(t, &fc.core)
 	client.lost = true
 	testing.expect(t, settings_page_tick(), "the loss taken")
 	testing.expect(t, toast.err && toast.text == LOST_NOTE, toast.text)
@@ -863,5 +760,5 @@ settings_open_file_waits_for_the_open_reply :: proc(t: ^testing.T) {
 	toast_clear()
 	settings_open_file("skills/alpha/SKILL.md")
 	testing.expect(t, toast.err && toast.text == "Could not open skills/alpha/SKILL.md: not a full path", toast.text)
-	testing.expect(t, !ua_has_cmd(&sock_core, `"open_file"`), "nothing sent")
+	testing.expect(t, !ua_has_cmd(&fc.core, `"open_file"`), "nothing sent")
 }

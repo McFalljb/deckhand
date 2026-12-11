@@ -97,83 +97,51 @@ term_search_plain_and_case_sensitivity :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(tv.search.matches), 5)
 }
 
+// Each query on a fresh terminal: its error and the exact cells of every match (rows from the
+// top of the scrollback, columns in cells).
 @(test)
-term_search_regex_and_errors :: proc(t: ^testing.T) {
-	tv: Term_View
-	ts_make_term(&tv, 40, 5)
-	defer term_view_free(&tv)
-
-	ts_write(&tv, "err42 warn7 ERR99\r\nok")
-	tv.search.open = true
-	tv.search.regex = true
-
-	// Case-insensitive regex
-	tf_set(&tv.search.query, "err[0-9]+")
-	term_search_update(&tv, jump = false)
-	testing.expect_value(t, tv.search.error, "")
-	testing.expect_value(t, len(tv.search.matches), 2)
-	if len(tv.search.matches) == 2 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 0, end_row = 0, end_col = 5})
-		testing.expect_value(t, tv.search.matches[1], Term_Match{start_row = 0, start_col = 12, end_row = 0, end_col = 17})
+term_search_matches_exact_cells :: proc(t: ^testing.T) {
+	M :: Term_Match
+	ERRS :: "err42 warn7 ERR99\r\nok"
+	ANCHORS :: "foofoo\r\nfoo bar\r\nabab ab"
+	// U+0130 ('İ', 2 bytes -> 'i', 1) and U+023A ('Ⱥ', 2 bytes -> 'ⱥ', 3) have opposite byte-length
+	// deltas under unicode.to_lower: the total is unchanged, offsets in between shift (no ASCII
+	// fast path). Columns: 0 'İ', 2 'A', 3 'B', 5 'Ⱥ', 7..12 "ALPHA".
+	SHIFT :: "\u0130 AB \u023a ALPHA"
+	// row 1: '你' [0,2), '好' [2,4), "abc" at 5; rows 2-3: "1234567890abcdef" wrapped at 12 columns
+	WIDE :: "\r\n你好 abc\r\n1234567890abcdef"
+	cases := []struct {
+		screen:       string,
+		cols, rows:   u16,
+		regex, case_: bool,
+		query, error: string,
+		want:         []Term_Match,
+	} {
+		{ERRS, 40, 5, true, false, "err[0-9]+", "", {M{0, 0, 0, 5}, M{0, 12, 0, 17}}},
+		{ERRS, 40, 5, true, true, "err[0-9]+", "", {M{0, 0, 0, 5}}},
+		{ERRS, 40, 5, true, true, "[unclosed", "bad pattern", {}},
+		{ERRS, 40, 5, true, true, "z*", "", {}}, // zero-width: ends, no match
+		{ANCHORS, 40, 5, true, false, "^foo", "", {M{0, 0, 0, 3}, M{1, 0, 1, 3}}}, // not twice on "foofoo"
+		{ANCHORS, 40, 5, true, false, "\\bab", "", {M{2, 0, 2, 2}, M{2, 5, 2, 7}}}, // not inside "abab"
+		{ANCHORS, 40, 5, true, false, "foo$", "", {M{0, 3, 0, 6}}},
+		{SHIFT, 40, 5, false, false, "ab", "", {M{0, 2, 0, 4}}},
+		{SHIFT, 40, 5, false, false, "alpha", "", {M{0, 7, 0, 12}}},
+		{WIDE, 12, 6, false, false, "好", "", {M{1, 2, 1, 4}}},
+		{WIDE, 12, 6, false, false, "abc", "", {M{1, 5, 1, 8}, M{2, 10, 3, 1}}}, // cell 5, not byte 7; the second across the wrap
+		{WIDE, 12, 6, false, false, "90abcd", "", {M{2, 8, 3, 2}}},
 	}
-
-	// Case-sensitive regex
-	tv.search.case_sensitive = true
-	term_search_update(&tv, jump = false)
-	testing.expect_value(t, len(tv.search.matches), 1)
-	if len(tv.search.matches) == 1 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 0, end_row = 0, end_col = 5})
-	}
-
-	// Invalid regex reports error and clears matches
-	tf_set(&tv.search.query, "[unclosed")
-	term_search_update(&tv, jump = false)
-	testing.expect_value(t, tv.search.error, "bad pattern")
-	testing.expect_value(t, len(tv.search.matches), 0)
-
-	// Zero-width regex terminates cleanly
-	tf_set(&tv.search.query, "z*")
-	term_search_update(&tv, jump = false)
-	testing.expect_value(t, tv.search.error, "")
-	testing.expect_value(t, len(tv.search.matches), 0)
-}
-
-@(test)
-term_search_unicode_wide_and_wrapped :: proc(t: ^testing.T) {
-	tv: Term_View
-	ts_make_term(&tv, 12, 6)
-	defer term_view_free(&tv)
-
-	// Row 0: empty (leading blank line)
-	// Row 1: "你好 abc" -> '你' cols [0,2), '好' cols [2,4), ' ' col [4,5), 'a' col 5, 'b' col 6, 'c' col 7
-	// Row 2-3: 16 chars "1234567890abcdef" wraps across 12-col row 2 (cols 0..12) and row 3 (cols 0..4)
-	ts_write(&tv, "\r\n你好 abc\r\n1234567890abcdef")
-
-	tv.search.open = true
-	// Wide char match: "好" must cover columns [2, 4) on screen row 1
-	tf_set(&tv.search.query, "好")
-	term_search_update(&tv, jump = false)
-	testing.expect_value(t, len(tv.search.matches), 1)
-	if len(tv.search.matches) == 1 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 1, start_col = 2, end_row = 1, end_col = 4})
-	}
-
-	// ASCII after wide chars: "abc" must start at cell col 5 (not byte offset 7!)
-	tf_set(&tv.search.query, "abc")
-	term_search_update(&tv, jump = false)
-	testing.expect_value(t, len(tv.search.matches), 2)
-	if len(tv.search.matches) == 2 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 1, start_col = 5, end_row = 1, end_col = 8})
-		// Second "abc" spans the soft-wrap boundary between row 2 (cols 10..12: "ab") and row 3 (cols 0..1: "c")!
-		testing.expect_value(t, tv.search.matches[1], Term_Match{start_row = 2, start_col = 10, end_row = 3, end_col = 1})
-	}
-
-	// Longer match crossing the soft-wrap boundary: "90abcd" spans row 2 col 8 to row 3 col 2
-	tf_set(&tv.search.query, "90abcd")
-	term_search_update(&tv, jump = false)
-	testing.expect_value(t, len(tv.search.matches), 1)
-	if len(tv.search.matches) == 1 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 2, start_col = 8, end_row = 3, end_col = 2})
+	for c in cases {
+		tv: Term_View
+		ts_make_term(&tv, c.cols, c.rows)
+		ts_write(&tv, c.screen)
+		tv.search.open, tv.search.regex, tv.search.case_sensitive = true, c.regex, c.case_
+		tf_set(&tv.search.query, c.query)
+		term_search_update(&tv, jump = false, force = true)
+		testing.expectf(t, tv.search.error == c.error, "%q: error %q", c.query, tv.search.error)
+		if testing.expectf(t, len(tv.search.matches) == len(c.want), "%q (case %v): %d matches", c.query, c.case_, len(tv.search.matches)) {
+			for w, i in c.want do testing.expectf(t, tv.search.matches[i] == w, "%q: match %d %v, want %v", c.query, i, tv.search.matches[i], w)
+		}
+		term_view_free(&tv)
 	}
 }
 
@@ -587,68 +555,3 @@ term_search_cap_keeps_newest_matches :: proc(t: ^testing.T) {
 	}
 }
 
-@(test)
-term_search_regex_anchors_and_word_boundaries :: proc(t: ^testing.T) {
-	tv: Term_View
-	ts_make_term(&tv, 40, 5)
-	defer term_view_free(&tv)
-
-	ts_write(&tv, "foofoo\r\nfoo bar\r\nabab ab")
-	tv.search.open = true
-	tv.search.regex = true
-
-	// ^foo must match once on "foofoo" (col 0..3) and once on "foo bar" (col 0..3), NOT twice on "foofoo".
-	tf_set(&tv.search.query, "^foo")
-	term_search_update(&tv, jump = false, force = true)
-	testing.expect_value(t, len(tv.search.matches), 2)
-	if len(tv.search.matches) == 2 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 0, end_row = 0, end_col = 3})
-		testing.expect_value(t, tv.search.matches[1], Term_Match{start_row = 1, start_col = 0, end_row = 1, end_col = 3})
-	}
-
-	// \bab must match at col 0..2 and col 5..7 on "abab ab", NOT at col 2..4 inside "abab".
-	tf_set(&tv.search.query, "\\bab")
-	term_search_update(&tv, jump = false, force = true)
-	testing.expect_value(t, len(tv.search.matches), 2)
-	if len(tv.search.matches) == 2 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 2, start_col = 0, end_row = 2, end_col = 2})
-		testing.expect_value(t, tv.search.matches[1], Term_Match{start_row = 2, start_col = 5, end_row = 2, end_col = 7})
-	}
-
-	// foo$ must match only the trailing "foo" on "foofoo".
-	tf_set(&tv.search.query, "foo$")
-	term_search_update(&tv, jump = false, force = true)
-	testing.expect_value(t, len(tv.search.matches), 1)
-	if len(tv.search.matches) == 1 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 3, end_row = 0, end_col = 6})
-	}
-}
-
-@(test)
-term_search_unicode_case_insensitive_offset_alignment :: proc(t: ^testing.T) {
-	tv: Term_View
-	ts_make_term(&tv, 40, 5)
-	defer term_view_free(&tv)
-
-	// U+0130 ('İ', 2 bytes -> 'i', 1 byte) and U+023A ('Ⱥ', 2 bytes -> 'ⱥ', 3 bytes) have
-	// opposite byte-length deltas under unicode.to_lower so total byte length is unchanged,
-	// yet intermediate byte offsets shift. Pure-ASCII fast path must NOT trigger here.
-	// Columns: col 0 'İ', col 1 ' ', col 2 'A', col 3 'B', col 4 ' ', col 5 'Ⱥ', col 6 ' ', col 7..12 "ALPHA".
-	ts_write(&tv, "\u0130 AB \u023a ALPHA")
-	tv.search.open = true
-	tv.search.case_sensitive = false
-
-	tf_set(&tv.search.query, "ab")
-	term_search_update(&tv, jump = false, force = true)
-	testing.expect_value(t, len(tv.search.matches), 1)
-	if len(tv.search.matches) == 1 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 2, end_row = 0, end_col = 4})
-	}
-
-	tf_set(&tv.search.query, "alpha")
-	term_search_update(&tv, jump = false, force = true)
-	testing.expect_value(t, len(tv.search.matches), 1)
-	if len(tv.search.matches) == 1 {
-		testing.expect_value(t, tv.search.matches[0], Term_Match{start_row = 0, start_col = 7, end_row = 0, end_col = 12})
-	}
-}

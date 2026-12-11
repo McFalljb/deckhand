@@ -611,38 +611,11 @@ feedback_settings_edit_end_detaches_in_flight :: proc(t: ^testing.T) {
 	fb_reset()
 	defer fb_reset()
 
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
 	defer {
 		settings_page_async_clear(abandon = false)
-		cw.sock_destroy(&sock_win)
-		cw.sock_destroy(&sock_core)
-		for k, r in client.results {
-			delete(k, heap)
-			core.result_free(r)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-		client = saved_client
+		tk_fake_client_done(&fc)
 	}
 
 	spage.on = true
@@ -667,8 +640,8 @@ feedback_settings_edit_end_detaches_in_flight :: proc(t: ^testing.T) {
 	// When core replies with an error, settings_page_tick() surfaces it via error toast!
 	toast_clear()
 	reply := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"host unreachable"}}}}`, req_id)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	testing.expect(t, settings_page_tick(), "detached edit reply consumed")
 	testing.expect_value(t, len(spage.detached_edits), 0)
@@ -935,37 +908,11 @@ feedback_usage_refresh_progress_state :: proc(t: ^testing.T) {
 	testing.expect(t, !upage.refreshing, "idle before click")
 
 	// Simulate separate-core in-flight refresh so we can verify "Refreshing…" button text + disabled guard.
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-	saved_client := client
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
 	defer {
 		usage_page_async_clear(abandon = false)
-		cw.sock_destroy(&sock_win)
-		cw.sock_destroy(&sock_core)
-		for k, r in client.results {
-			delete(k, heap)
-			core.result_free(r)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-		client = saved_client
+		tk_fake_client_done(&fc)
 	}
 
 	usage_page_click(UP_HIT_REFRESH)
@@ -980,11 +927,11 @@ feedback_usage_refresh_progress_state :: proc(t: ^testing.T) {
 	testing.expect(t, saw_refreshing, "button shows Refreshing… while in progress")
 
 	// Complete refresh_usage ok reply -> still refreshing until snapshot updates.
-	rid := fb_read_cmd_id(&sock_core, `"refresh_usage"`)
+	rid := fb_read_cmd_id(&fc.core, `"refresh_usage"`)
 	testing.expect(t, rid != "", "sent refresh_usage")
 	reply_ok := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, rid)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_ok)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_ok)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	_ = usage_page_tick()
 	testing.expect(t, upage.refreshing, "stays refreshing until snapshot updates")
@@ -1093,37 +1040,11 @@ feedback_settings_detached_needs_confirm_and_session_guard :: proc(t: ^testing.T
 	fb_reset()
 	defer fb_reset()
 
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-	saved_client := client
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
 	defer {
 		settings_page_async_clear(abandon = false)
-		cw.sock_destroy(&sock_win)
-		cw.sock_destroy(&sock_core)
-		for k, r in client.results {
-			delete(k, heap)
-			core.result_free(r)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-		client = saved_client
+		tk_fake_client_done(&fc)
 	}
 
 	// (a) Detached Create_File returning "needs_confirmation" MUST NOT toast an error.
@@ -1137,8 +1058,8 @@ feedback_settings_detached_needs_confirm_and_session_guard :: proc(t: ^testing.T
 	testing.expect_value(t, len(spage.detached_edits), 1)
 	toast_clear()
 	reply1 := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"needs_confirmation"}}}}`, req1)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply1)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply1)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	testing.expect(t, settings_page_tick(), "detached needs_confirmation consumed")
 	testing.expect_value(t, toast.text, "")
@@ -1152,8 +1073,8 @@ feedback_settings_detached_needs_confirm_and_session_guard :: proc(t: ^testing.T
 	sp_edit_end()
 	toast_clear()
 	reply2 := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, req2)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply2)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply2)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	testing.expect(t, settings_page_tick(), "detached New_File reply consumed")
 	testing.expect(t, !toast.err && toast.text == "Created report.md", toast.text)
@@ -1167,47 +1088,21 @@ feedback_checked_done_on_pending :: proc(t: ^testing.T) {
 	fb_reset()
 	defer fb_reset()
 
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-	saved_client := client
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
 	defer {
 		checked_ops_clear(abandon = false)
-		cw.sock_destroy(&sock_win)
-		cw.sock_destroy(&sock_core)
-		for k, r in client.results {
-			delete(k, heap)
-			core.result_free(r)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-		client = saved_client
+		tk_fake_client_done(&fc)
 	}
 
 	// Accepted pending reply -> toasts "Sent to pi for review".
 	toast_clear()
 	ui_do_checked(core.Pi_Prompt{tab_id = 1, text = "review"}, "Ask pi to review", done = "Sent to pi for review", done_on_pending = true)
-	rid1 := fb_read_cmd_id(&sock_core, `"pi_prompt"`)
+	rid1 := fb_read_cmd_id(&fc.core, `"pi_prompt"`)
 	testing.expect(t, rid1 != "", "sent pi_prompt")
 	rep1 := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"pending":true}}}}`, rid1)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)rep1)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)rep1)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	testing.expect(t, checked_ops_tick(), "pending ok consumed")
 	testing.expect(t, !toast.err && toast.text == "Sent to pi for review", toast.text)
@@ -1215,11 +1110,11 @@ feedback_checked_done_on_pending :: proc(t: ^testing.T) {
 	// Refusal -> toasts error, NEVER "Sent to pi for review".
 	toast_clear()
 	ui_do_checked(core.Pi_Prompt{tab_id = 1, text = "review"}, "Ask pi to review", done = "Sent to pi for review", done_on_pending = true)
-	rid2 := fb_read_cmd_id(&sock_core, `"pi_prompt"`)
+	rid2 := fb_read_cmd_id(&fc.core, `"pi_prompt"`)
 	testing.expect(t, rid2 != "", "sent second pi_prompt")
 	rep2 := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"pi is not running"}}}}`, rid2)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)rep2)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)rep2)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	testing.expect(t, checked_ops_tick(), "refusal consumed")
 	testing.expect(t, toast.err && strings.contains(toast.text, "pi is not running"), toast.text)
@@ -1545,37 +1440,12 @@ feedback_round2_ui_run_pending_and_detached_new_file :: proc(t: ^testing.T) {
 	fb_reset()
 	defer fb_reset()
 
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	heap := runtime.heap_allocator()
-	saved_client := client
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
 	defer {
 		settings_page_async_clear(abandon = false)
-		cw.sock_destroy(&sock_win)
-		cw.sock_destroy(&sock_core)
-		for k, r in client.results {
-			delete(k, heap)
-			core.result_free(r)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-		client = saved_client
+		tk_fake_client_done(&fc)
 	}
 
 	// (a) Separate core does not reply within CLIENT_WAIT -> ui_run preserves pending=true,

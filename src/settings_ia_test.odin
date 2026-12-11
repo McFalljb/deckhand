@@ -7,7 +7,6 @@ package main
 // Harness Overlays, Machine_Add name+via, Agents_Md_Propose, Mod_Check, and separate-core async polling).
 
 import "base:runtime"
-import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:os"
@@ -555,8 +554,6 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 	context.allocator = runtime.heap_allocator()
 	sp_ia_test_setup()
 	heap := runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 
 	saved_client := client
 	defer {
@@ -566,33 +563,9 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 		sp_ia_test_setup()
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
 
 	state.current_session = 0
 	spage.on = true

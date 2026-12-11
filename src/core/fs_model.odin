@@ -122,6 +122,20 @@ fs_file_directly_in :: proc(path, dir: string) -> (real: string, ok: bool) {
 }
 
 fs_real :: proc(path: string, allocator := context.temp_allocator) -> string {
+	if fs_real_memo == nil || path == "" do return fs_real_resolve(path, allocator)
+	if r, ok := fs_real_memo[path]; ok do return strings.clone(r, allocator)
+	r := fs_real_resolve(path, context.temp_allocator)
+	fs_real_memo[strings.clone(path, context.temp_allocator)] = r
+	return strings.clone(r, allocator)
+}
+
+// While set (settings_file_rows), fs_real resolves each path once: one call's credential checks
+// ask for the same few folders hundreds of times. This thread only; nil = always resolve.
+@(thread_local)
+fs_real_memo: ^map[string]string
+
+@(private = "file")
+fs_real_resolve :: proc(path: string, allocator: runtime.Allocator) -> string {
 	if path == "" do return ""
 	p := path
 	if !filepath.is_abs(p) {

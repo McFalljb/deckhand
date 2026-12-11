@@ -331,3 +331,46 @@ fs_credential_places_one_rule :: proc(t: ^testing.T) {
 	// the user here may
 	testing.expect_value(t, fs_rename(p(home, "work/prof/.claude.json"), p(home, "work/prof/.claude.json.bak"), Caller{kind = .UI}), "")
 }
+
+// fs_real_memo (settings_file_rows): each path resolves once, to what fs_real gives without it (a
+// link, a missing tail under it, a relative path, "/"); a link moved meanwhile keeps the memo's
+// answer until it is gone, then fs_real looks again.
+@(test)
+fs_real_memo_same_answers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := fs_real(fmt.tprintf("%s/dh-frm-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec))
+	defer os.remove_all(root)
+	for d in ([]string{"a", "b"}) do os.make_directory_all(fmt.tprintf("%s/%s", root, d))
+	link := fmt.tprintf("%s/l", root)
+	testing.expect(t, os.symlink(fmt.tprintf("%s/a", root), link) == nil, "the link")
+	paths := []string{link, fmt.tprintf("%s/missing/x", link), "/", "rel/x"}
+	want := make([]string, len(paths), context.temp_allocator)
+	for p, i in paths do want[i] = fs_real(p)
+	testing.expect_value(t, want[0], fmt.tprintf("%s/a", root))
+	memo := make(map[string]string, context.temp_allocator)
+	fs_real_memo = &memo
+	defer fs_real_memo = nil
+	for _ in 0 ..< 2 do for p, i in paths do testing.expect_value(t, fs_real(p), want[i])
+	os.remove(link)
+	testing.expect(t, os.symlink(fmt.tprintf("%s/b", root), link) == nil, "the link again")
+	testing.expect_value(t, fs_real(link), want[0])
+	fs_real_memo = nil
+	testing.expect_value(t, fs_real(link), fmt.tprintf("%s/b", root))
+}
+
+// settings_file_rows gives fs_real its memo for the call only: none is left behind, and a caller's
+// own memo is back afterwards with nothing written to it.
+@(test)
+settings_file_rows_memo_is_the_calls :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator() // settings_file_rows may fill the global checklist (harness_items)
+	tk_home(t, tk_dir(t, "sfr-memo"))
+	testing.expect(t, fs_real_memo == nil, "no memo before the call")
+	_ = settings_file_rows()
+	testing.expect(t, fs_real_memo == nil, "no memo left behind")
+	outer := make(map[string]string, context.temp_allocator)
+	fs_real_memo = &outer
+	defer fs_real_memo = nil
+	_ = settings_file_rows()
+	testing.expect(t, fs_real_memo == &outer, "the caller's memo is back")
+	testing.expect_value(t, len(outer), 0)
+}

@@ -24,7 +24,7 @@ import { CAPS_CLAIM, CAPS_QUERY, loadedTools, MEMORY_CAP, parseClaim } from "../
 import { redact } from "../../lib/guardrails.ts";
 import { appendDailyNote, buildMemorySnapshot, CAPS, fileNameOf, MAX_SEARCH_HITS, MEMORY_TOOLS, readMemoryFile, searchMemory, updateMemory } from "../../lib/memory.ts";
 import { adoptEnv, COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, type CommandOutcome, deckhandEnv, envToken, EXT_STEER_EVENT, inDesk } from "../../lib/protocol.ts";
-import { createRuntimePolicyTracker } from "../../lib/runtime-policies.ts";
+import { createRuntimePolicyTracker, type PolicyTriggerEvent } from "../../lib/runtime-policies.ts";
 import { isSubagentChild } from "../../lib/subagent-child.ts";
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: undefined });
@@ -1891,9 +1891,25 @@ export default function memory(pi: ExtensionAPI) {
 					});
 			}
 		}
-		const triggers = policyTracker.onToolResult(toolName, args, isError);
-		if (!triggers.length) return;
+		deliverPolicyTriggers(policyTracker.onToolResult(toolName, args, isError));
+	});
+
+	// command_guard policies: checked as a foreground bash call starts (bash_bg is another tool).
+	// Never blocks: a shadow hit is only recorded; an enforced one nudges like the loop-breakers.
+	pi.on("tool_call", (event: any) => {
+		if (event?.parentToolCallId) return undefined;
+		deliverPolicyTriggers(policyTracker.onToolCall(String(event?.toolName ?? ""), event?.input));
+		return undefined;
+	});
+
+	const deliverPolicyTriggers = (triggers: PolicyTriggerEvent[]) => {
 		for (const t of triggers) {
+			if (t.shadow) {
+				if (hasCoreConnection()) {
+					void callCore({ type: "policy_trigger_record", policy_id: t.policyId, triggers_in_session: 1, auto_paused: false, shadow: true }, 2000).catch(() => {});
+				}
+				continue;
+			}
 			try {
 				if (typeof (pi as any).sendMessage === "function") {
 					try {
@@ -1925,7 +1941,7 @@ export default function memory(pi: ExtensionAPI) {
 				}, 2000).catch(() => {});
 			}
 		}
-	});
+	};
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		const model = modelNameOf(ctx);

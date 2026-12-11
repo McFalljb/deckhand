@@ -1,5 +1,6 @@
 package core
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -531,4 +532,110 @@ runtime_policies_cross_harness_and_shadow_mode :: proc(t: ^testing.T) {
 	// policy_list omits shadow_summary ("") for enforced policy pol_rg_enforced.
 	ls_en := run_command(Policy_List{}, ui)
 	testing.expectf(t, ls_en.ok && strings.contains(ls_en.data, `"id":"pol_rg_enforced"`) && strings.contains(ls_en.data, `"shadow_active":false,"shadow_hits_7d":0,"shadow_summary":""`), "enforced policy must have empty shadow_summary: %s", ls_en.data)
+}
+
+// The cases shared with the Claude hook's and pi's copies of the matcher.
+NO_FOREGROUND_SLEEP_CASES :: #load("../../integrations/pi/test/fixtures/no-foreground-sleep.json", string)
+
+@(test)
+runtime_policies_no_foreground_sleep_matcher :: proc(t: ^testing.T) {
+	v, err := json.parse_string(NO_FOREGROUND_SLEEP_CASES, allocator = context.temp_allocator)
+	testing.expect(t, err == nil, "fixture parses")
+	o := v.(json.Object)
+	n := 0
+	for want in ([]bool{true, false}) {
+		for c in o[want ? "match" : "no_match"].(json.Array) {
+			cmd := string(c.(json.String))
+			testing.expectf(t, policy_match_command_guard(POLICY_RULE_NO_FOREGROUND_SLEEP, cmd) == want, "no_foreground_sleep on %q: want %v", cmd, want)
+			n += 1
+		}
+	}
+	testing.expect(t, n >= 40, "fixture has its cases")
+	// The rule is vetted, with its fixed nudge; the other rules ignore sleep.
+	testing.expect(t, policy_rule_valid(POLICY_RULE_NO_FOREGROUND_SLEEP))
+	testing.expect(t, strings.contains(policy_vetted_nudge_text(POLICY_KIND_COMMAND_GUARD, POLICY_RULE_NO_FOREGROUND_SLEEP), "Long waits cost a model step per check."))
+	testing.expect(t, !policy_match_command_guard(POLICY_RULE_PREFER_RG, "sleep 60"))
+}
+
+@(test)
+runtime_policies_builtin_sleep_shadow_trial :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-rtpol-sleep-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	repo := fmt.tprintf("%s/repo", root)
+	os.make_directory_all(data_d)
+	os.make_directory_all(repo)
+
+	old_home := home_root
+	old_open := state.open_sessions
+	defer {
+		home_root = old_home
+		state.open_sessions = old_open
+		policy_builtin_sleep_on = false
+		policy_now_for_test = 0
+		ledger_reset()
+		runtime_policies_reset_tab_counts()
+		_ = os.remove_all(root)
+	}
+	home_root = data_d
+	ledger_reset(data_d)
+	runtime_policies_reset_tab_counts()
+	policy_builtin_sleep_on = true
+	// During the trial (the clock while it runs, so the hit log's real timestamps fall in its 7 days).
+	policy_now_for_test = min(time.time_to_unix(time.now()), NO_FOREGROUND_SLEEP_SHADOW_UNTIL - 3600)
+
+	pi_tab_id: u64 = 9201
+	cl_tab_id: u64 = 9202
+	s := Open_Session{id = 8201, agent = .Pi, cwd = repo}
+	s.tabs = make([dynamic]Tab, context.temp_allocator)
+	append(&s.tabs, Tab{id = pi_tab_id, kind = Pi_Tab{model = "m"}, title = "pi", status = .Running})
+	append(&s.tabs, Tab{id = cl_tab_id, kind = Claude_Tab{harness = .Claude, session_id = "cl-sleep", model = "m"}, title = "Claude", status = .Running})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.open_sessions, s)
+	ui := Caller{kind = .UI}
+	pi_caller := Caller{kind = .Panel, tab_id = pi_tab_id}
+	cl_caller := Caller{kind = .Panel, tab_id = cl_tab_id, claude = true}
+
+	// No approval and no stored policy: both harnesses get the shadow-only entry with the vetted text.
+	for r in ([]Result{run_command(Policy_Active{}, pi_caller), run_command(Policy_Active{harness = "claude"}, cl_caller)}) {
+		testing.expectf(t, r.ok && strings.contains(r.data, `"id":"builtin-no-foreground-sleep"`) && strings.contains(r.data, `"rule":"no_foreground_sleep"`) && strings.contains(r.data, `"shadow_mode":true`) && strings.contains(r.data, POLICY_NUDGE_NO_FOREGROUND_SLEEP), "builtin in policy_active: %s", r.data)
+	}
+	ls0, _ := os.read_entire_file(fmt.tprintf("%s/runtime-policies.json", data_d), context.temp_allocator)
+	testing.expect(t, !strings.contains(string(ls0), "builtin"), "the builtin is never stored")
+
+	// A hit is recorded as shadow, and nothing is shown or sent to the agent.
+	for c in ([]Caller{pi_caller, cl_caller}) {
+		tr := run_command(Policy_Trigger_Record{policy_id = POLICY_BUILTIN_SLEEP_ID, triggers_in_session = 1, shadow = false}, c)
+		testing.expectf(t, tr.ok && strings.contains(tr.data, `"recorded":true`) && strings.contains(tr.data, `"shadow":true`) && strings.contains(tr.data, `"notice":""`), "shadow hit: %s %s", tr.error, tr.data)
+	}
+	testing.expect_value(t, state.open_sessions[0].tabs[0].nudge_notice, "")
+	testing.expect_value(t, state.open_sessions[0].tabs[1].nudge_notice, "")
+
+	// Settings → Policies shows it with its 7-day count.
+	ls := run_command(Policy_List{}, ui)
+	testing.expectf(t, ls.ok && strings.contains(ls.data, `"count":1`) && strings.contains(ls.data, `"id":"builtin-no-foreground-sleep"`) && strings.contains(ls.data, `"shadow_active":true`) && strings.contains(ls.data, `"shadow_hits_7d":2`) && strings.contains(ls.data, "would have caught 2 calls this week"), "builtin in policy_list: %s", ls.data)
+
+	// After the trial: silent (not active, hits refused), listed for 7 more days, then gone.
+	policy_now_for_test = NO_FOREGROUND_SLEEP_SHADOW_UNTIL
+	after := run_command(Policy_Active{}, pi_caller)
+	testing.expectf(t, after.ok && after.data == `{"policies":[]}`, "no builtin after the trial: %s", after.data)
+	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = POLICY_BUILTIN_SLEEP_ID}, pi_caller).ok, "no hits after the trial")
+	_, listed := policy_builtin_sleep(nil, NO_FOREGROUND_SLEEP_SHADOW_UNTIL, listed = true)
+	testing.expect(t, listed, "listed for the 7 days after the trial")
+	_, listed = policy_builtin_sleep(nil, NO_FOREGROUND_SLEEP_SHADOW_UNTIL + 7 * 86400, listed = true)
+	testing.expect(t, !listed, "then gone")
+	policy_now_for_test = NO_FOREGROUND_SLEEP_SHADOW_UNTIL + 7 * 86400
+	gone := run_command(Policy_List{}, ui)
+	testing.expectf(t, gone.ok && !strings.contains(gone.data, "builtin"), "not listed 7 days after: %s", gone.data)
+
+	// Enforcement only from an approved policy for the rule, with the usual nudge; it replaces the builtin.
+	policy_now_for_test = min(time.time_to_unix(time.now()), NO_FOREGROUND_SLEEP_SHADOW_UNTIL - 3600)
+	r_en := run_command(Policy_Set{id = "pol-sleep", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_NO_FOREGROUND_SLEEP, enabled = true, why = "owner approved"}, ui)
+	testing.expectf(t, r_en.ok, "approve no_foreground_sleep: %s", r_en.error)
+	act := run_command(Policy_Active{}, pi_caller)
+	testing.expectf(t, act.ok && strings.contains(act.data, `"id":"pol-sleep"`) && !strings.contains(act.data, "builtin") && strings.contains(act.data, `"shadow_mode":false`), "approved policy replaces builtin: %s", act.data)
+	tr := run_command(Policy_Trigger_Record{policy_id = "pol-sleep", triggers_in_session = 1}, pi_caller)
+	testing.expectf(t, tr.ok && strings.contains(tr.data, `"shadow":false`), "enforced hit: %s", tr.data)
+	testing.expect_value(t, state.open_sessions[0].tabs[0].nudge_notice, "Deckhand nudged pi (long foreground sleep) · Why?")
+	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = POLICY_BUILTIN_SLEEP_ID}, pi_caller).ok, "builtin gone once a policy has its rule")
+	_ = tab_clear_nudge_notice(&state.open_sessions[0].tabs[0])
 }

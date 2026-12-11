@@ -5,7 +5,8 @@ import { EventEmitter } from "node:events";
 import { registerHooks } from "node:module";
 import { describe, it } from "node:test";
 import { browserRefusal, CONTROL_EVENT, CONTROL_READY } from "../lib/protocol.ts";
-import { createRuntimePolicyTracker, normalizeToolArgs, sanitizeActivePolicies } from "../lib/runtime-policies.ts";
+import { readFileSync } from "node:fs";
+import { createRuntimePolicyTracker, matchCommandGuard, normalizeToolArgs, sanitizeActivePolicies } from "../lib/runtime-policies.ts";
 
 const stubs: Record<string, string> = {
 	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
@@ -268,6 +269,95 @@ describe("runtime-policies state machine", () => {
 			onToolResult({ toolName: "bash", input: { cmd: "b" }, isError: true });
 			await new Promise((r) => setTimeout(r, 10));
 			assert.equal(sentMessages.length, 1, "disabled policy must not fire after before_agent_start refresh");
+		});
+	});
+});
+
+describe("command_guard policies in pi", () => {
+	const SLEEP_NUDGE = "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check.";
+	const sleepPolicy = (shadow: boolean, id = "builtin-no-foreground-sleep") => ({
+		id, kind: "command_guard", rule: "no_foreground_sleep", threshold: 1, max_triggers_per_session: 2, shadow_mode: shadow, shadow_until_ts: 0, nudge_text: SLEEP_NUDGE,
+	});
+
+	it("matches no_foreground_sleep as core and the Claude hook do (shared fixture)", () => {
+		const cases = JSON.parse(readFileSync(new URL("./fixtures/no-foreground-sleep.json", import.meta.url), "utf8"));
+		for (const c of cases.match) assert.equal(matchCommandGuard("no_foreground_sleep", c), true, c);
+		for (const c of cases.no_match) assert.equal(matchCommandGuard("no_foreground_sleep", c), false, c);
+	});
+
+	it("ports core's other vetted rules (its test cases)", () => {
+		for (const c of ["grep -rn foo src/", "FOO=1 BAR=\"a b\" grep -i baz .", "env -u LANG LC_ALL=C grep foo file", "sudo -E grep foo /etc/hosts", "cat foo.txt | grep bar", "ls || egrep 'a|b' file", "echo $(grep foo bar)", "x=`grep foo bar`", "echo ${FOO:-bar} | grep baz", "cat <<EOF\nIt's a test\nEOF\ngrep foo bar", "echo $((1<<2))\ngrep foo bar"])
+			assert.equal(matchCommandGuard("prefer_rg_over_grep", c), true, c);
+		for (const c of ["rg -n foo src/", "git log --grep=foo", "echo grep", 'echo "grep -rn foo src/"', "pgrep -f deckhand", "# grep -rn foo", "rg foo # instead of grep", "cat <<EOF\ngrep -rn foo src/\nEOF", 'cat <<< "grep foo"'])
+			assert.equal(matchCommandGuard("prefer_rg_over_grep", c), false, c);
+		assert.equal(matchCommandGuard("prefer_fd_over_find", "cd repo && /usr/bin/find src -type f"), true);
+		assert.equal(matchCommandGuard("prefer_fd_over_find", "rg --files src/"), false);
+		for (const c of ["git push", "git -C /repo --no-pager push -u origin feat", "/usr/bin/git -c user.name=test push", "echo ${#a} && git push"]) assert.equal(matchCommandGuard("require_tests_before_push", c), true, c);
+		for (const c of ["git push --dry-run origin main", "git push -n origin main", 'git commit -m "run tests before git push"', "cat <<-EOF\n\tgit push origin main\n\tEOF"]) assert.equal(matchCommandGuard("require_tests_before_push", c), false, c);
+		assert.equal(matchCommandGuard("unknown_rule", "grep foo bar"), false);
+	});
+
+	it("tracker: a shadow hit only records, an approved policy nudges up to its cap, bash_bg and other tools never count", () => {
+		const tr = createRuntimePolicyTracker();
+		tr.setPolicies([sleepPolicy(true), { ...sleepPolicy(false), rule: "bogus" }]);
+		assert.equal(tr.getPolicies().length, 1, "unknown rule dropped");
+		assert.deepEqual(tr.onToolCall("bash", { command: "sleep 60" }), [{ policyId: "builtin-no-foreground-sleep", kind: "command_guard", nudgeText: SLEEP_NUDGE, triggersInSession: 1, autoPaused: false, shadow: true }]);
+		assert.deepEqual(tr.onToolCall("bash_bg", { command: "sleep 60" }), []);
+		assert.deepEqual(tr.onToolCall("bash", { command: "sleep 5" }), []);
+		assert.deepEqual(tr.onToolCall("read", { path: "sleep 60" }), []);
+		tr.setPolicies([sleepPolicy(false, "pol-sleep")]);
+		const hits = [1, 2, 3].map(() => tr.onToolCall("bash", { command: "sleep 20; tail x" }));
+		assert.deepEqual(hits.map((h) => h.map((e) => [e.triggersInSession, e.autoPaused, e.shadow ?? false])), [[[1, false, false]], [[2, true, false]], []]);
+		// The loop-breakers ignore command_guard policies.
+		assert.deepEqual(tr.onToolResult("bash", { command: "sleep 60" }, true), []);
+	});
+
+	it("memory extension: records a shadow hit without a nudge; an approved policy nudges and records", async () => {
+		await withEnv({}, async () => {
+			const loadMemory = (await import(`../extensions/memory/index.ts?${Math.random()}`)).default;
+			const ee = new EventEmitter();
+			const hooks: Record<string, Function[]> = {};
+			const sent: any[] = [];
+			const recorded: any[] = [];
+			let active: any[] = [sleepPolicy(true)];
+			const fakePi: any = {
+				events: { on: (ev: string, fn: (...a: any[]) => void) => (ee.on(ev, fn), () => ee.off(ev, fn)), emit: (ev: string, ...a: any[]) => ee.emit(ev, ...a) },
+				on: (ev: string, fn: Function) => { (hooks[ev] ??= []).push(fn); },
+				registerTool: () => {},
+				getAllTools: () => [],
+				sendMessage: async (msg: any) => { sent.push(msg); },
+			};
+			loadMemory(fakePi);
+			fakePi.events.on(CONTROL_EVENT, (req: any) => {
+				const t = req.command.type;
+				if (t === "policy_trigger_record") recorded.push(req.command);
+				const data = t === "policy_active" ? { policies: active } : t === "memory_loaded" ? { enabled: false, context: "" } : { context: "", recorded: true };
+				fakePi.events.emit(`${CONTROL_EVENT}:reply:${req.requestId}`, { result: { ok: true, data } });
+			});
+			fakePi.events.emit(CONTROL_READY, true);
+			const settle = () => new Promise((r) => setTimeout(r, 10));
+			const onToolCall = hooks["tool_call"]?.[0];
+			assert.ok(onToolCall, "memory registers tool_call");
+			hooks["session_start"][0]({}, { model: { id: "m" } });
+			await settle();
+
+			assert.equal(onToolCall({ toolName: "bash", input: { command: "sleep 60; tail x" } }), undefined, "never blocks");
+			onToolCall({ toolName: "bash_bg", input: { command: "sleep 60" } });
+			onToolCall({ toolName: "bash", input: { command: "sleep 60" }, parentToolCallId: "p1" });
+			await settle();
+			assert.deepEqual(recorded, [{ type: "policy_trigger_record", policy_id: "builtin-no-foreground-sleep", triggers_in_session: 1, auto_paused: false, shadow: true }]);
+			assert.equal(sent.length, 0, "shadow: no nudge");
+
+			active = [sleepPolicy(false, "pol-sleep")];
+			await hooks["before_agent_start"][0]({ prompt: "go", systemPrompt: "" }, { model: { id: "m" } });
+			await settle();
+			assert.equal(onToolCall({ toolName: "bash", input: { command: "for i in 1 2; do sleep 30; done" } }), undefined, "enforced still never blocks");
+			await settle();
+			assert.equal(sent.length, 1);
+			assert.equal(sent[0].customType, "deckhand-policy-nudge");
+			assert.equal(sent[0].content, SLEEP_NUDGE);
+			assert.equal(recorded.at(-1).policy_id, "pol-sleep");
+			assert.equal(recorded.at(-1).shadow, undefined);
 		});
 	});
 });

@@ -1706,9 +1706,85 @@ cli_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool)
 			if arg == "--dry-run" || arg == "-n" do return false
 		}
 		return true
+	case "no_foreground_sleep":
+		if cmd != "sleep" do return false
+		secs, ok := cli_sleep_seconds(tokens[i + 1:])
+		return ok && secs >= CLI_SLEEP_MIN_SECS
 	}
 	return false
 }
+
+CLI_SLEEP_MIN_SECS :: 15 // core's POLICY_SLEEP_MIN_SECS
+
+// The seconds `sleep` waits for its operands (N, N.N, with an s/m/h/d suffix; summed; `infinity`),
+// up to the first redirection. Not ok: no operand, or one that is not a literal duration ($N, --help).
+@(private = "file")
+cli_sleep_seconds :: proc(args: []string) -> (secs: f64, ok: bool) {
+	for a in args {
+		if strings.contains_any(a, "<>") do break
+		if a == "infinity" || a == "inf" do return 1e18, true
+		num, mult := a, 1.0
+		if len(num) > 1 {
+			switch num[len(num) - 1] {
+			case 's': num = num[:len(num) - 1]
+			case 'm': num, mult = num[:len(num) - 1], 60
+			case 'h': num, mult = num[:len(num) - 1], 3600
+			case 'd': num, mult = num[:len(num) - 1], 86400
+			}
+		}
+		v, frac, dots, digits := 0.0, 0.1, 0, 0
+		for ch in transmute([]u8)num {
+			switch {
+			case ch == '.':
+				dots += 1
+			case ch >= '0' && ch <= '9':
+				digits += 1
+				if dots == 0 {
+					v = v * 10 + f64(ch - '0')
+				} else {
+					v += f64(ch - '0') * frac
+					frac /= 10
+				}
+			case:
+				return 0, false
+			}
+		}
+		if digits == 0 || dots > 1 do return 0, false
+		secs += v * mult
+		ok = true
+	}
+	return
+}
+
+// no_foreground_sleep's view of one segment: whether it settles a foreground match. A hit inside
+// a group ( ), { }, $( ) or do … done is held on that group until the group closes and the
+// separator after it shows whether the group was backgrounded with a lone `&`.
+@(private = "file")
+cli_sleep_segment :: proc(groups: ^[dynamic]bool, closed_pending: ^bool, tokens: []string, quoted: []bool, backgrounded: bool) -> bool {
+	mark :: proc(groups: ^[dynamic]bool) -> bool {
+		if len(groups^) == 0 do return true
+		groups^[len(groups^) - 1] = true
+		return false
+	}
+	first := ""
+	for t, k in tokens {
+		if t != "" && !quoted[k] {
+			first = t
+			break
+		}
+		if t != "" do break
+	}
+	if first == "done" && len(groups^) > 0 && pop(groups) do closed_pending^ = true
+	if first == "do" do append(groups, false)
+	hit := false
+	if !backgrounded && cli_segment_matches_rule("no_foreground_sleep", tokens, quoted) && mark(groups) do hit = true
+	if closed_pending^ {
+		closed_pending^ = false
+		if !backgrounded && mark(groups) do hit = true
+	}
+	return hit
+}
+
 
 // Deterministic, word-bounded shell command matcher matching core's policy_match_command_guard.
 @(private = "file")
@@ -1820,7 +1896,7 @@ cli_skip_heredocs :: proc(s: string, start: int, specs: []Cli_Heredoc_Spec) -> i
 
 policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	switch rule {
-	case "prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push":
+	case "prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push", "no_foreground_sleep":
 	case:
 		return false
 	}
@@ -1837,6 +1913,9 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	param_brace_depth := 0
 	arith_depth := 0
 	arith_paren_depth := 0
+	sleep_rule := rule == "no_foreground_sleep"
+	groups := make([dynamic]bool, 0, 4, context.temp_allocator) // no_foreground_sleep: open groups, each with a held hit
+	closed_pending := false
 
 	flush_tok :: proc(tokens: ^[dynamic]string, quoted: ^[dynamic]bool, cur: ^strings.Builder, in_tok, tok_quoted: ^bool) {
 		if !in_tok^ do return
@@ -2034,7 +2113,16 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 
 		if is_sep {
 			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
-			if cli_segment_matches_rule(rule, tokens[:], quoted[:]) {
+			if sleep_rule {
+				// A lone `&` (not `&&`, not `&>`) backgrounds what came before it.
+				bg := c == '&' && sep_len == 1 && !(idx + 1 < n && command_text[idx + 1] == '>')
+				if cli_sleep_segment(&groups, &closed_pending, tokens[:], quoted[:], bg) do return true
+				if c == '(' || c == '{' || c == '$' {
+					append(&groups, false)
+				} else if (c == ')' || c == '}') && len(groups) > 0 {
+					closed_pending = pop(&groups)
+				}
+			} else if cli_segment_matches_rule(rule, tokens[:], quoted[:]) {
 				return true
 			}
 			clear(&tokens)
@@ -2053,12 +2141,17 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	}
 
 	flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+	if sleep_rule {
+		if cli_sleep_segment(&groups, &closed_pending, tokens[:], quoted[:], false) do return true
+		for held in groups do if held do return true // an unclosed group's hit counts
+		return false
+	}
 	return cli_segment_matches_rule(rule, tokens[:], quoted[:])
 }
 
 @(private = "file")
 policy_match_any_command_guard :: proc(command_text: string) -> bool {
-	for rule in ([]string{"prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push"}) {
+	for rule in ([]string{"prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push", "no_foreground_sleep"}) {
 		if policy_match_command_guard(rule, command_text) do return true
 	}
 	return false
@@ -2069,6 +2162,8 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 	if get_text(input, "tool_name") != "Bash" do return
 	cmd := strings.trim_space(get_text(get_obj(input, "tool_input"), "command"))
 	if cmd == "" do return
+	// Claude's background shell (its bash_bg): no foreground wait to flag.
+	backgrounded := is_true(get_obj(input, "tool_input"), "run_in_background")
 	cmd = cut_utf8_bytes(cmd, POLICY_GUARD_CMD_MAX)
 
 	// Fast no-op before any socket I/O for benign commands that cannot match any vetted rule.
@@ -2100,6 +2195,7 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 		pol_id := get_text(po, "id")
 		rule := get_text(po, "rule")
 		if pol_id == "" || !policy_match_command_guard(rule, cmd) do continue
+		if backgrounded && rule == "no_foreground_sleep" do continue
 
 		if is_true(po, "shadow_mode") {
 			// Shadow mode: log hit silently with shadow:true and emit NOTHING on stdout.

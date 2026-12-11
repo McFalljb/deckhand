@@ -1,5 +1,6 @@
 package shellguard
 
+import "core:strings"
 import "core:testing"
 
 @(private = "file")
@@ -20,7 +21,8 @@ RULES := [Rule]string {
 
 // Every command against every rule; an unknown or empty rule never matches. The expected sets are
 // what the core's and the CLI hook's copies of the matcher (which this package replaced) both
-// returned, row for row, including the known miss `nice sleep 60` (nice is not a wrapper here).
+// returned, row for row, including the known miss `nice sleep 60` (nice is not a wrapper here);
+// the rows after "lookalikes" pin this package's answers for inputs a security review asked about.
 @(test)
 match_command_guard_table :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -328,6 +330,32 @@ match_command_guard_table :: proc(t: ^testing.T) {
 		// mixed rules in one line
 		{"grep x && find . && git push && sleep 60", {.Rg, .Fd, .Push, .Sleep}},
 		{"sleep 60 & grep x | find . ; git push -n", {.Rg, .Fd}},
+		// lookalikes in the command name: no match (known misses; bytes are compared as written)
+		{"gr\u0435p foo", {}}, // Cyrillic е
+		{"f\u0456nd .", {}}, // Cyrillic і
+		{"g\u0456t push", {}},
+		{"sl\u0435ep 60", {}},
+		{"gr\u200dep foo", {}}, // a zero-width joiner inside
+		{"\u200dgrep foo", {}}, // and before
+		{"grep\u200d foo", {}}, // and after
+		// escaped and quoted command names: the shell's word, so they match
+		{"\\find .", {.Fd}},
+		{"\\sleep 60", {.Sleep}},
+		{"\\g\\r\\e\\p x", {.Rg}},
+		{"\"gr\"ep x", {.Rg}},
+		{"\"/usr/bin/grep\" x", {.Rg}},
+		{"'git' push", {.Push}},
+		// nested wrappers
+		{"env nice grep foo", {}}, // known miss: nice is not a wrapper
+		{"nohup nice grep x", {}}, // known miss: nice
+		{"timeout 5 env grep foo", {.Rg}},
+		{"exec grep foo", {.Rg}},
+		{"command exec env grep foo", {.Rg}},
+		{"command -- exec -- grep x", {.Rg}},
+		{"sudo env timeout 5 find .", {.Fd}},
+		{"time nohup git push", {.Push}},
+		{"env timeout 5 sleep 60", {}}, // timeout caps the wait at 5 s
+		{"timeout 5 env sleep 60", {}},
 	}
 	for c in cases {
 		for r in Rule {
@@ -335,5 +363,39 @@ match_command_guard_table :: proc(t: ^testing.T) {
 			testing.expectf(t, match_command_guard(RULES[r], c.cmd) == want, "%s on %q: want %v", RULES[r], c.cmd, want)
 		}
 		testing.expectf(t, !match_command_guard("unknown_rule", c.cmd) && !match_command_guard("", c.cmd), "an unknown rule matched %q", c.cmd)
+	}
+}
+
+// Big inputs: a 64 KB pipeline, 1000 nested $( ), 1000 heredocs on one line. No crash, and the
+// same answer twice.
+@(test)
+match_command_guard_big_inputs :: proc(t: ^testing.T) {
+	long := strings.builder_make(context.temp_allocator)
+	for strings.builder_len(long) < 64 * 1024 do strings.write_string(&long, "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | ")
+	strings.write_string(&long, "grep x")
+	nested := strings.builder_make(context.temp_allocator)
+	for _ in 0 ..< 1000 do strings.write_string(&nested, "echo $( ")
+	strings.write_string(&nested, "sleep 60; grep x")
+	for _ in 0 ..< 1000 do strings.write_string(&nested, " )")
+	heredocs := strings.builder_make(context.temp_allocator)
+	strings.write_string(&heredocs, "cat")
+	for _ in 0 ..< 1000 do strings.write_string(&heredocs, " <<EOF")
+	strings.write_byte(&heredocs, '\n')
+	for _ in 0 ..< 1000 do strings.write_string(&heredocs, "grep x\nEOF\n")
+	strings.write_string(&heredocs, "find .")
+	cases := [?]struct {
+		cmd:  string,
+		want: bit_set[Rule],
+	} {
+		{strings.to_string(long), {.Rg}},
+		{strings.to_string(nested), {.Rg, .Sleep}},
+		{strings.to_string(heredocs), {.Fd}}, // the bodies are skipped
+	}
+	for c, i in cases {
+		for r in Rule {
+			want := r in c.want
+			testing.expectf(t, match_command_guard(RULES[r], c.cmd) == want, "%s on big input %d: want %v", RULES[r], i, want)
+			testing.expectf(t, match_command_guard(RULES[r], c.cmd) == want, "%s on big input %d again: want %v", RULES[r], i, want)
+		}
 	}
 }

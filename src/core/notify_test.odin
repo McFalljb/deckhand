@@ -297,7 +297,7 @@ bell_permissions :: proc(t: ^testing.T) {
 	if s, ok := cmd.(Set_Bell); ok {
 		testing.expect(t, s.jobs != nil && s.finished == nil, "only jobs set")
 	}
-	// listed for control (pi-kit detects it), not the user-only ones
+	// listed for control, not the user-only ones
 	lc := list_commands_json(control)
 	testing.expect(t, strings.contains(lc, `"notifications_list"`) && !strings.contains(lc, `"notifications_clear"`), lc)
 }

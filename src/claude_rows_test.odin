@@ -451,7 +451,7 @@ claude_rows_review_target :: proc(t: ^testing.T) {
 	testing.expect_value(t, label, "Ask pi to review")
 }
 
-// Claude tabs get PI_KIT_NOTES_DIR as pi tabs do (folders.odin notes_env_pi).
+// Claude tabs get PI_KIT_NOTES_DIR as pi tabs do (folders.odin notes_env).
 @(test)
 claude_rows_notes_env :: proc(t: ^testing.T) {
 	context.allocator = r_reset()
@@ -461,7 +461,6 @@ claude_rows_notes_env :: proc(t: ^testing.T) {
 	pid := core.run_command(core.Add_Project{cwd = dir}, R_UI).created_id
 	state.settings.home_dir = "/m-notes"
 	defer state.settings.home_dir = ""
-	os.unset_env("PI_KIT_NOTES_DIR")
 	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf("env > %s.tmp; mv %s.tmp %s; exec sleep 30", envf, envf, envf))
 	r_claude_session(t, pid)
 	text := ""

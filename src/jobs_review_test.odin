@@ -611,10 +611,9 @@ jobs_no_approval_key :: proc(t: ^testing.T) {
 	}
 }
 
-// Review round 1: no due check before the login shell's PI_KIT_NOTES_DIR
-// is known (a catch-up job at launch would get the main folder instead of
-// the user's own), at most JOBS_ENV_WAIT seconds; a saved jobs_path at
-// restore is not the login shell.
+// Review round 1: no due check before the login shell's PATH is known (a
+// catch-up job at launch would get Deckhand's own), at most JOBS_ENV_WAIT
+// seconds; a saved jobs_path at restore is not the login shell.
 @(test)
 jobs_wait_for_login_env :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -625,7 +624,7 @@ jobs_wait_for_login_env :: proc(t: ^testing.T) {
 	core.run_command(core.Jobs_Env{path = "/usr/bin:/bin"}, {kind = .Internal}) // persist.odin's restore
 	core.jobs_tick()
 	testing.expect_value(t, core.jobs_last_check(), 0)
-	core.run_command(core.Jobs_Env{path = "/usr/bin:/bin", notes = "", login = true}, {kind = .Internal})
+	core.run_command(core.Jobs_Env{path = "/usr/bin:/bin", login = true}, {kind = .Internal})
 	core.jobs_tick()
 	testing.expect(t, core.jobs_last_check() != 0, "checked once the login shell answered")
 	// no answer: the check runs after the wait anyway

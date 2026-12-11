@@ -173,7 +173,7 @@ fi
 sign_code "$APP"
 
 # build/deckhand: the command scripts and the relaunch use, environment intact; build/pi-desk is
-# the same (older scripts and pi-kit's development setups run that name)
+# the same (older scripts run that name)
 for w in build/deckhand build/pi-desk; do
   rm -f "$w"
   cat > "$w" <<'EOF'

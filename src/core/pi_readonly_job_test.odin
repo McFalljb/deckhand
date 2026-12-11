@@ -1,6 +1,6 @@
 package core
 
-// A read-only job (`access: read`) is enforced by pi itself, not only by pi-kit: its argv ends
+// A read-only job (`access: read`) is enforced by pi itself, not only by the guardrails extension: its argv ends
 // with pi's tool allowlist (PI_READONLY_ARGS), and a known pi too old for those flags never runs it.
 
 import "base:runtime"

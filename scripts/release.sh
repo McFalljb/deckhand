@@ -360,9 +360,8 @@ ditto -c -k --keepParent "$APP" "$DIST/$NAME.zip"
     fi
   fi
   echo
-  echo "Deckhand runs your own [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent);"
-  echo "[pi-kit](https://github.com/McFalljb/pi-kit) is optional. Third-party licences are in"
-  echo "\`$APP_NAME/Contents/Resources/licenses/\`."
+  echo "Deckhand runs your own [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)."
+  echo "Third-party licences are in \`$APP_NAME/Contents/Resources/licenses/\`."
 } > "$NOTES"
 
 # --- the update signature: from the bundle just built, never from anything downloaded -----

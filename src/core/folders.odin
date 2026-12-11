@@ -2,7 +2,7 @@ package core
 
 // The main folder (Settings.home_dir) and its standard subfolders:
 //
-//   <main>/sessions/   session notes (pi-kit writes <PI_KIT_NOTES_DIR>/sessions/)
+//   <main>/sessions/   session notes (<PI_KIT_NOTES_DIR>/sessions/)
 //   <main>/jobs/       Atlas's job notes (jobs.odin)
 //   <main>/memory/     memory notes (planned)
 //   <main>/atlas/      Atlas's prompt ATLAS.md, HEARTBEAT.md (agent.odin)
@@ -15,9 +15,9 @@ package core
 // subfolders, empty; nothing else in it is touched, and nothing is ever
 // moved. The first-run sheet (ui_setup.odin) sets it up.
 //
-// pi tabs and job runs get PI_KIT_NOTES_DIR=<main folder> (pi-kit's notes
-// root, the parent of the sessions folder) unless the user's own
-// environment sets it: theirs wins.
+// pi tabs, Claude tabs and job runs get PI_KIT_NOTES_DIR=<main folder> (the
+// notes root, the parent of the sessions folder); an inherited value never
+// reaches them (child_env drops it).
 
 import "core:fmt"
 import "core:os"
@@ -43,7 +43,7 @@ FOLDER_NAMES := [Folder_Kind]string {
 
 // What each subfolder holds (the Settings tab, the setup summary).
 FOLDER_DOES := [Folder_Kind]string {
-	.Sessions = "session notes (pi-kit)",
+	.Sessions = "session notes",
 	.Jobs     = "Atlas's job notes",
 	.Memory   = "memory notes",
 	.Atlas    = "Atlas's prompt",
@@ -68,10 +68,6 @@ Setup_Sheet :: struct {
 	open: bool,
 }
 
-// PI_KIT_NOTES_DIR in the user's login shell (jobs.odin reads it once at
-// start; "" = unset or not known yet).
-folders_login_notes: string
-
 // The effective path of a subfolder for these settings (temp allocator).
 folder_path :: proc(st: Settings, k: Folder_Kind) -> string {
 	if st.folders[k] != "" do return st.folders[k]
@@ -89,38 +85,23 @@ folder_reachable :: proc(k: Folder_Kind) -> bool {
 	return state.settings.home_dir != "" && os.is_dir(state.settings.home_dir)
 }
 
-// pi-kit's notes root (PI_KIT_NOTES_DIR as Deckhand passes it): the sessions
-// folder's parent, so pi-kit's sessions/ is ours ("" = none).
+// The notes root (PI_KIT_NOTES_DIR as Deckhand passes it): the sessions
+// folder's parent ("" = none).
 notes_root :: proc() -> string {
 	s := folder_of(.Sessions)
 	if s == "" || filepath.base(s) != "sessions" do return ""
 	return filepath.dir(s)
 }
 
-// The user's own PI_KIT_NOTES_DIR: Deckhand's environment, else the login shell's.
-notes_env_user :: proc() -> string {
-	if v := os.get_env("PI_KIT_NOTES_DIR", context.temp_allocator); v != "" do return v
-	return folders_login_notes
-}
-
-// The entry a pi tab gets ("" = none: the user's own wins, it reaches the
-// tab through Deckhand's environment or the login shell).
-notes_env_pi :: proc() -> string {
-	if notes_env_user() != "" do return ""
-	if r := notes_root(); r != "" do return fmt.tprintf("PI_KIT_NOTES_DIR=%s", r)
-	return ""
-}
-
-// The entry a job run gets (its environment is an allowlist): the user's, else ours.
-notes_env_job :: proc() -> string {
-	if u := notes_env_user(); u != "" do return fmt.tprintf("PI_KIT_NOTES_DIR=%s", u)
+// The entry pi tabs, Claude tabs and job runs get ("" = none: no main folder).
+notes_env :: proc() -> string {
 	if r := notes_root(); r != "" do return fmt.tprintf("PI_KIT_NOTES_DIR=%s", r)
 	return ""
 }
 
 // A pi tab's extra environment plus PI_KIT_NOTES_DIR (temp allocator).
 pi_extra_env :: proc(env: []string) -> []string {
-	n := notes_env_pi()
+	n := notes_env()
 	if n == "" do return env
 	out := make([]string, len(env) + 1, context.temp_allocator)
 	copy(out, env)
@@ -135,7 +116,6 @@ setup_due :: proc() -> bool {return state.settings.home_dir == "" && !state.sett
 folder_row_path :: proc(k: Folder_Kind) -> string {return fmt.tprintf("deckhand:folder:%s", FOLDER_NAMES[k])}
 FOLDER_MAIN_ROW :: "deckhand:folder:main"
 FOLDER_PREV_ROW :: "deckhand:folder:previous"
-FOLDER_ENV_ROW :: "deckhand:folder:env"
 
 // The folder kind of a Settings row path, or false.
 folder_row_kind :: proc(path: string) -> (Folder_Kind, bool) {
@@ -251,7 +231,7 @@ folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool
 		if err != "" do return fail(err), false
 		if path != "" {
 			if why := account_holding_why(path); why != "" && caller.kind != .Internal do return fail(why), false
-			if c.kind == .Sessions && filepath.base(path) != "sessions" do return fail("pi-kit writes session notes to <notes root>/sessions/: pick a folder named sessions"), false
+			if c.kind == .Sessions && filepath.base(path) != "sessions" do return fail("session notes go to <notes root>/sessions/: pick a folder named sessions"), false
 			if c.kind == .Chats do path = real_path(path) // pi's cwd, and so its store dir, has no symlinks; made on the first chat
 			else if !os.is_dir(path) && caller.kind != .Internal do return fail("no such folder"), false
 			if h := state.settings.home_dir; h != "" && path == fmt.tprintf("%s/%s", h, FOLDER_NAMES[c.kind]) do path = ""
@@ -291,13 +271,11 @@ folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool
 
 // ---- finding an existing notes folder (the setup sheet's first choice) ----
 
-// Where the user keeps notes already: PI_KIT_NOTES_DIR when it is a folder,
-// else the first absolute path named in pi's global AGENTS.md that is a
-// folder with a sessions/ folder, and not pi's agent folder or a folder
+// Where the user keeps notes already: the first absolute path named in pi's
+// global AGENTS.md (or Claude Code's CLAUDE.md) that is a folder with a sessions/ folder, and not pi's agent folder or a folder
 // above it, $HOME, / or a git checkout (no suggestion beats a wrong one).
 // why says how it was found ("" path = none).
-detect_notes_folder :: proc(env_value, agents_md: string) -> (path: string, why: string) {
-	if env_value != "" && os.is_dir(env_value) do return env_value, "PI_KIT_NOTES_DIR is set to it"
+detect_notes_folder :: proc(agents_md: string) -> (path: string, why: string) {
 	if settings_credential(agents_md) do return "", "" // never a sign-in or Claude's state, by any name
 	if k, st := path_stat(agents_md); k != .File || st.size > 1 << 20 do return "", ""
 	data, err := os.read_entire_file(agents_md, context.temp_allocator)
@@ -344,14 +322,13 @@ path_under :: proc(q, p: string) -> bool {
 	return q == p || strings.has_prefix(q, p) && len(q) > len(p) && q[len(p)] == '/'
 }
 
-// The detection for this machine: the user's PI_KIT_NOTES_DIR, else pi's
-// global AGENTS.md (only that file: never pi's CLAUDE.md or an override),
+// The detection for this machine: pi's global AGENTS.md (only that file: never pi's CLAUDE.md or an override),
 // else Claude Code's global CLAUDE.md (its config folder's: CLAUDE_CONFIG_DIR
 // or ~/.claude; that folder, which has a sessions/ of its own, is never the
 // answer). Read in Deckhand only; the sheet shows only the path found.
 setup_detect :: proc() -> (string, string) {
-	if p, why := detect_notes_folder(notes_env_user(), fmt.tprintf("%s/AGENTS.md", pi_agent_dir())); p != "" do return p, why
-	if cd := claude_config_dir(); cd != "" do return detect_notes_folder("", fmt.tprintf("%s/CLAUDE.md", cd))
+	if p, why := detect_notes_folder(fmt.tprintf("%s/AGENTS.md", pi_agent_dir())); p != "" do return p, why
+	if cd := claude_config_dir(); cd != "" do return detect_notes_folder(fmt.tprintf("%s/CLAUDE.md", cd))
 	return "", ""
 }
 

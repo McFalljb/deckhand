@@ -169,7 +169,7 @@ jobs_control_only_full_runs :: proc(t: ^testing.T) {
 	out = wait_out(fx)
 	wait_done(t, "f1")
 	testing.expectf(t, strings.contains(out, "socket\n") && strings.contains(out, "control-token\n"), "full: the connection: %q", out)
-	testing.expectf(t, !strings.contains(out, "pi-desk-token"), "never pi-kit's PI_DESK_CONTROL_TOKEN: %q", out)
+	testing.expectf(t, !strings.contains(out, "pi-desk-token"), "never the old PI_DESK_CONTROL_TOKEN: %q", out)
 	testing.expectf(t, strings.contains(out, fmt.tprintf("arg:-e\narg:%s/extensions/desk\n", fx.pin)), "full: the desk extension: %q", out)
 	testing.expectf(t, strings.contains(out, fmt.tprintf("arg:--skill\narg:%s/skills/deckhand-desk\n", fx.pin)), "full: the desk skill: %q", out)
 	pre := last_run_file(fx, "f1", "preamble.md")

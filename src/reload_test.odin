@@ -294,7 +294,7 @@ reload_version_change :: proc(t: ^testing.T) {
 	testing.expect(t, !core.reload_outdated(r_tab(s.tabs[0].id)))
 
 	// Restart: the idle one is asked through its bridge first (pi.wait_idle,
-	// which pi-kit's bridge answers only when pi is truly idle), the busy one queued
+	// which the bridge answers only when pi is truly idle), the busy one queued
 	sf := fmt.tprintf("%s/session.jsonl", dir)
 	_ = os.write_entire_file(sf, transmute([]u8)string("{}\n"))
 	state.open_sessions[0].session_file = strings.clone(sf)

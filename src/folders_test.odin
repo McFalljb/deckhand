@@ -27,16 +27,14 @@ Fo_Saved :: struct {
 	settings: core.Settings,
 	home:     string,
 	env:      string,
-	login:    string,
 	root:     string,
 }
 
 @(private = "file")
 fo_begin :: proc(dir: string) -> Fo_Saved {
-	s := Fo_Saved{settings = state.settings, home = strings.clone(os.get_env("HOME", context.temp_allocator)), env = strings.clone(os.get_env("PI_KIT_NOTES_DIR", context.temp_allocator)), login = core.folders_login_notes, root = core.home_root}
+	s := Fo_Saved{settings = state.settings, home = strings.clone(os.get_env("HOME", context.temp_allocator)), env = strings.clone(os.get_env("PI_KIT_NOTES_DIR", context.temp_allocator)), root = core.home_root}
 	state.settings = {}
 	state.home_dir_prev = ""
-	core.folders_login_notes = ""
 	os.unset_env("PI_KIT_NOTES_DIR")
 	home := fmt.tprintf("%s/home", dir)
 	os.make_directory_all(home)
@@ -50,7 +48,6 @@ fo_begin :: proc(dir: string) -> Fo_Saved {
 fo_end :: proc(s: Fo_Saved, dir: string) {
 	state.settings = s.settings
 	state.home_dir_prev = ""
-	core.folders_login_notes = s.login
 	os.set_env("HOME", s.home)
 	if s.env != "" do os.set_env("PI_KIT_NOTES_DIR", s.env)
 	core.home_root = s.root
@@ -82,7 +79,7 @@ folders_effective_paths :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.folder_of(.Chats), "/elsewhere/talks")
 	testing.expect_value(t, core.folder_of(.Jobs), "/j")
 	testing.expect(t, core.folder_custom(.Chats) && !core.folder_custom(.Atlas))
-	// pi-kit writes <PI_KIT_NOTES_DIR>/sessions/: a sessions override is that folder's parent
+	// session notes go to <PI_KIT_NOTES_DIR>/sessions/: a sessions override is that folder's parent
 	state.settings.folders[.Sessions] = "/v/sessions"
 	testing.expect_value(t, core.notes_root(), "/v")
 }
@@ -141,7 +138,7 @@ folders_commands :: proc(t: ^testing.T) {
 	// the default path given as an override stays the default
 	testing.expect(t, core.run_command(core.Set_Folder{kind = .Memory, path = fmt.tprintf("%s/memory", nh)}, ui).ok)
 	testing.expect(t, !core.folder_custom(.Memory))
-	// pi-kit writes sessions/ in its notes root: a sessions folder must be named sessions
+	// session notes go to sessions/ in the notes root: a sessions folder must be named sessions
 	testing.expect(t, strings.contains(core.run_command(core.Set_Folder{kind = .Sessions, path = other}, ui).error, "named sessions"))
 	// chats: a folder that may not exist yet (made on the first chat)
 	talks := fmt.tprintf("%s/talks", dir)
@@ -167,7 +164,6 @@ folders_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(text, "settings.folders.jobs.custom"), "false")
 	testing.expect_value(t, core.json_path(text, "settings.folders.chats.custom"), "true")
 	testing.expect_value(t, core.json_path(text, "settings.notes_env.value"), nh)
-	testing.expect_value(t, core.json_path(text, "settings.notes_env.yours"), "false")
 }
 
 // An existing notes_dir becomes the main folder (no setup sheet), an
@@ -233,60 +229,45 @@ folders_detect :: proc(t: ^testing.T) {
 	text := fmt.tprintf("# rules\n\nWork in `%s` (a repo).\n- Notes live in `%s/`, shared with pi.\n- Not there: /no/such/place.\n", repo, vault)
 	_ = os.write_entire_file(agents, transmute([]u8)text)
 	// a folder with sessions/, not one with only a README.md
-	p, why := core.detect_notes_folder("", agents)
+	p, why := core.detect_notes_folder(agents)
 	testing.expect_value(t, p, vault)
 	testing.expect(t, strings.contains(why, "AGENTS.md"), why)
-	// PI_KIT_NOTES_DIR first
-	p, why = core.detect_notes_folder(repo, agents)
-	testing.expect_value(t, p, repo)
-	testing.expect(t, strings.contains(why, "PI_KIT_NOTES_DIR"), why)
-	// a PI_KIT_NOTES_DIR that is not there: the file
-	p, _ = core.detect_notes_folder("/no/such", agents)
-	testing.expect_value(t, p, vault)
 	// a README-only folder is not offered (review round 1); nothing at all: ""
 	_ = os.write_entire_file(agents, transmute([]u8)fmt.tprintf("see %s.\n", repo))
-	p, _ = core.detect_notes_folder("", agents)
+	p, _ = core.detect_notes_folder(agents)
 	testing.expect_value(t, p, "")
 	_ = os.write_entire_file(agents, transmute([]u8)string("nothing here /tmp/x\n"))
-	p, why = core.detect_notes_folder("", agents)
+	p, why = core.detect_notes_folder(agents)
 	testing.expect_value(t, p, "")
-	p, _ = core.detect_notes_folder("", fmt.tprintf("%s/missing.md", dir))
+	p, _ = core.detect_notes_folder(fmt.tprintf("%s/missing.md", dir))
 	testing.expect_value(t, p, "")
 }
 
-// pi tabs and job runs get PI_KIT_NOTES_DIR=<main folder>, unless the
-// user's own environment (pi-desk's, or the login shell's) sets it.
+// pi tabs and job runs get PI_KIT_NOTES_DIR=<main folder>; one inherited
+// from Deckhand's own environment never reaches a tab.
 @(test)
 folders_notes_env :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := fo_dir()
 	saved := fo_begin(dir)
 	defer fo_end(saved, dir)
-	testing.expect_value(t, core.notes_env_pi(), "")
-	testing.expect_value(t, core.notes_env_job(), "")
+	testing.expect_value(t, core.notes_env(), "")
 	state.settings.home_dir = "/m"
-	testing.expect_value(t, core.notes_env_pi(), "PI_KIT_NOTES_DIR=/m")
-	testing.expect_value(t, core.notes_env_job(), "PI_KIT_NOTES_DIR=/m")
-	// the login shell's wins
-	core.folders_login_notes = "/theirs"
-	testing.expect_value(t, core.notes_env_pi(), "") // their shell sets it in the tab
-	testing.expect_value(t, core.notes_env_job(), "PI_KIT_NOTES_DIR=/theirs") // jobs get a clean env: theirs
-	core.folders_login_notes = ""
-	// pi-desk's own environment wins (the tab inherits it)
+	testing.expect_value(t, core.notes_env(), "PI_KIT_NOTES_DIR=/m")
+	// Deckhand's own environment has one: ignored, the tab gets the main folder only
 	os.set_env("PI_KIT_NOTES_DIR", "/env")
 	defer os.unset_env("PI_KIT_NOTES_DIR")
-	testing.expect_value(t, core.notes_env_pi(), "")
-	testing.expect_value(t, core.notes_env_job(), "PI_KIT_NOTES_DIR=/env")
-	testing.expect_value(t, core.notes_env_user(), "/env")
-	// the env a pi tab starts with
-	os.unset_env("PI_KIT_NOTES_DIR")
-	env := core.child_env(core.pi_extra_env(nil))
-	n := 0
-	for e in env do if strings.has_prefix(e, "PI_KIT_NOTES_DIR=") {
-		n += 1
-		testing.expect_value(t, e, "PI_KIT_NOTES_DIR=/m")
+	testing.expect_value(t, core.notes_env(), "PI_KIT_NOTES_DIR=/m")
+	for main in ([]string{"/m", ""}) {
+		state.settings.home_dir = main
+		env := core.child_env(core.pi_extra_env(nil))
+		n := 0
+		for e in env do if strings.has_prefix(e, "PI_KIT_NOTES_DIR=") {
+			n += 1
+			testing.expect_value(t, e, "PI_KIT_NOTES_DIR=/m")
+		}
+		testing.expect_value(t, n, main == "" ? 0 : 1)
 	}
-	testing.expect_value(t, n, 1)
 }
 
 // The chats folder's AGENTS.md: written when missing, never over a file,
@@ -415,7 +396,7 @@ folders_detect_not_wrong :: proc(t: ^testing.T) {
 	agents := fmt.tprintf("%s/AGENTS.md", agent)
 	try :: proc(agents, text: string) -> string {
 		_ = os.write_entire_file(agents, transmute([]u8)text)
-		p, _ := core.detect_notes_folder("", agents)
+		p, _ := core.detect_notes_folder(agents)
 		return p
 	}
 	testing.expect_value(t, try(agents, fmt.tprintf("pi keeps sessions in %s/\n", agent)), "")
@@ -536,7 +517,7 @@ folders_detect_claude_md :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(cred, transmute([]u8)fmt.tprintf("Notes: %s\n", vault))
 	ln := fmt.tprintf("%s/linked.md", dir)
 	os.symlink(cred, ln)
-	got, _ = core.detect_notes_folder("", ln)
+	got, _ = core.detect_notes_folder(ln)
 	testing.expect_value(t, got, "")
 	// pi's AGENTS.md first
 	vault2 := fmt.tprintf("%s/notes/pi-vault", dir)

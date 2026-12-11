@@ -5,8 +5,7 @@ package core
 // every DECKHAND_X below is set with its PI_DESK_X twin, so tools that read the old name keep
 // working (forge's engine reads PI_DESK_SOCKET and PI_DESK_TOKEN). Readers prefer DECKHAND_X and
 // fall back to PI_DESK_X for good: a session held across an update (keep_sessions) keeps the
-// environment it started with. pi tabs and Atlas never get the old names (pi-kit's desk
-// extensions switch on with PI_DESK_SOCKET and PI_DESK_TOKEN: pi_integration.odin).
+// environment it started with. pi tabs and Atlas never get the old names (pi_integration.odin).
 
 import "core:strings"
 

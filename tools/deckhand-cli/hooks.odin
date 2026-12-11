@@ -162,7 +162,7 @@ permission_mode :: proc(input: json.Object) -> string {
 	return m
 }
 
-// Whether Claude's last answer asks the user something: it ends with "?" (pi-kit's desk-bridge rule).
+// Whether Claude's last answer asks the user something: it ends with "?" (the pi bridge's rule).
 ends_with_question :: proc(text: string) -> bool {
 	return strings.has_suffix(strings.trim_right_space(text), "?")
 }

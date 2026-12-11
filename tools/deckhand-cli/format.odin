@@ -1,7 +1,6 @@
 package deckhand_cli
 
-// What Claude reads back, ported from pi-kit's desk-browser (extensions/desk-browser/browser.ts)
-// and desk app tools (extensions/desk/app.ts). Pages and apps are attacker-controlled: everything
+// What Claude reads back from the browser and app tools. Pages and apps are attacker-controlled: everything
 // a page or an app wrote (text, titles, addresses, console and network lines, comment labels, the
 // names of the elements an action hit, app replies) and Deckhand's own error text goes out only
 // inside `content`, fenced after WEB_NOTE or DATA_NOTE. Only known codes, Deckhand's numbers and

@@ -434,9 +434,8 @@ socket_child_env :: proc(caller: Caller) -> []string {
 // A pi session's (a pi tab, Atlas) environment for Deckhand's pi integration (temp allocator;
 // pi_integration.odin), or nil when the socket is not running: DECKHAND_SOCKET, a new
 // single-use DECKHAND_TOKEN and DECKHAND_SHOTS_DIR, where app screenshots go (the integration
-// checks app_screenshot's files are directly in it). Never pi-kit's DECKHAND_SOCKET and
-// DECKHAND_TOKEN: its desk extensions switch on with those, and stay inert without them. Never
-// DECKHAND_DATA_DIR: Deckhand reads that, so a test-mode Deckhand an agent starts would use the
+// checks app_screenshot's files are directly in it). Never the old PI_DESK_SOCKET and
+// PI_DESK_TOKEN (env_names.odin). Never DECKHAND_DATA_DIR: Deckhand reads that, so a test-mode Deckhand an agent starts would use the
 // user's real data dir. Also nil when the pi will not load the integration (pi_integration_args:
 // none in this build, or a pi too old): no token is minted that nothing would use, which its bash
 // and ! commands would inherit.

@@ -19,7 +19,7 @@ package main
 // action (CEF un-hides it, as a screenshot does: a hidden page's pointer moves and wheel wait for
 // a frame that never comes); the user's view never changes.
 //
-// The rules, here and in browser_act.js (never only in pi-kit):
+// The rules, here and in browser_act.js (never only in the pi integration):
 //  - key input is checked right before it goes, one input per check: browser_type checks the
 //    focused element once and inserts the whole text at once (Input.insertText, atomic; submit
 //    is one Enter after a fresh check); browser_press sends one chord per check. Keys that

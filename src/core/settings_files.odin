@@ -819,7 +819,6 @@ settings_file_rows :: proc() -> []Settings_File_Row {
 			add(&out, {group = "folders", label = fmt.tprintf("%s/", FOLDER_NAMES[k]), detail = detail, path = folder_row_path(k), button = "Change…", reset = custom, reveal = p != "" && os.is_dir(p)})
 		}
 		if prev := state.home_dir_prev; prev != "" && os.is_dir(prev) do add(&out, {group = "folders", label = "Old main folder", detail = fmt.tprintf("%s (nothing moved)", fs_display(prev)), path = FOLDER_PREV_ROW, button = "Reveal"})
-		if u := notes_env_user(); u != "" do add(&out, {group = "folders", label = "PI_KIT_NOTES_DIR", detail = fmt.tprintf("yours: %s (pi-kit's notes go there)", fs_display(u)), path = FOLDER_ENV_ROW})
 	}
 	// Claude Code's accounts (claude_accounts.odin), last: the accounts themselves: each one's row once there are several, and Add account… (a
 	// config folder anywhere) once Claude Code has a config folder

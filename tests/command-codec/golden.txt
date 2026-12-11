@@ -6487,32 +6487,32 @@ Job_Run_Done.c	clone	same
 Jobs_Env.zero	log	{"type":"jobs_env"}
 Jobs_Env.zero	red	=log
 Jobs_Env.zero	wire	=log
-Jobs_Env.zero	var	{"jobs_env":{"path":"","notes":"","login":false}}
-Jobs_Env.zero	dump	Jobs_Env{path="", notes="", login=false}
+Jobs_Env.zero	var	{"jobs_env":{"path":"","login":false}}
+Jobs_Env.zero	dump	Jobs_Env{path="", login=false}
 Jobs_Env.zero	p.wire	err unknown command jobs_env
 Jobs_Env.zero	ui.wire	=p.wire
 Jobs_Env.zero	clone	same
 Jobs_Env.a	log	{"type":"jobs_env"}
 Jobs_Env.a	red	=log
 Jobs_Env.a	wire	=log
-Jobs_Env.a	var	{"jobs_env":{"path":"s609 \"q\\\" \n\t ✓","notes":"s610 \"q\\\" \n\t ✓","login":true}}
-Jobs_Env.a	dump	Jobs_Env{path="s609 \"q\\\" \n\t ✓", notes="s610 \"q\\\" \n\t ✓", login=true}
+Jobs_Env.a	var	{"jobs_env":{"path":"s609 \"q\\\" \n\t ✓","login":true}}
+Jobs_Env.a	dump	Jobs_Env{path="s609 \"q\\\" \n\t ✓", login=true}
 Jobs_Env.a	p.wire	err unknown command jobs_env
 Jobs_Env.a	ui.wire	=p.wire
 Jobs_Env.a	clone	same
 Jobs_Env.b	log	{"type":"jobs_env"}
 Jobs_Env.b	red	=log
 Jobs_Env.b	wire	=log
-Jobs_Env.b	var	{"jobs_env":{"path":"user:pw@bare609.example/x","notes":"shell sh610: run it","login":false}}
-Jobs_Env.b	dump	Jobs_Env{path="user:pw@bare609.example/x", notes="shell sh610: run it", login=false}
+Jobs_Env.b	var	{"jobs_env":{"path":"user:pw@bare609.example/x","login":false}}
+Jobs_Env.b	dump	Jobs_Env{path="user:pw@bare609.example/x", login=false}
 Jobs_Env.b	p.wire	err unknown command jobs_env
 Jobs_Env.b	ui.wire	=p.wire
 Jobs_Env.b	clone	same
 Jobs_Env.c	log	{"type":"jobs_env"}
 Jobs_Env.c	red	=log
 Jobs_Env.c	wire	=log
-Jobs_Env.c	var	{"jobs_env":{"path":"https://user:pass@host609.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret609#frag","notes":"https://user:pass@host610.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret610#frag","login":false}}
-Jobs_Env.c	dump	Jobs_Env{path="https://user:pass@host609.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret609#frag", notes="https://user:pass@host610.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret610#frag", login=false}
+Jobs_Env.c	var	{"jobs_env":{"path":"https://user:pass@host609.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret609#frag","login":false}}
+Jobs_Env.c	dump	Jobs_Env{path="https://user:pass@host609.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret609#frag", login=false}
 Jobs_Env.c	p.wire	err unknown command jobs_env
 Jobs_Env.c	ui.wire	=p.wire
 Jobs_Env.c	clone	same

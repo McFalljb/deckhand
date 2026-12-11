@@ -58,7 +58,8 @@ HOOK_ONLY = {
 # `// env-read-ok: <why>` (each reviewed: hook_env itself, a loop over a literal list, a wrapper
 # whose callers are checked here).
 MARKER = "env-read-ok:"
-# the shipped pi integration: what it reads of Deckhand's (deckhandEnv / envToken) and pi-kit's
+# the shipped pi integration: what it reads of Deckhand's (deckhandEnv / envToken; the PI_KIT_*
+# names are Deckhand's too: what it sets for pi tabs and jobs, and the shell's and notes' knobs)
 TS_KNOWN = {
     "DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR",
     "DECKHAND_JOB", "DECKHAND_RUN_DIR", "DECKHAND_NO_TOOLS",

@@ -263,13 +263,12 @@ Job_Run_Done :: struct {
 }
 Jobs_Env :: struct {
 	path:  string `cmd:"-"`, // the login shell's PATH (never logged)
-	notes: string `cmd:"-"`, // its PI_KIT_NOTES_DIR
 	login: bool `cmd:"-"`, // from the login shell (not a saved jobs_path)
 }
 
-// The due check waits this long at most for the login shell's
-// PI_KIT_NOTES_DIR (a catch-up run at launch would get the main folder
-// instead of the user's own); then it runs with what is known.
+// The due check waits this long at most for the login shell's PATH (a
+// catch-up run at launch would get Deckhand's own); then it runs with what
+// is known.
 JOBS_ENV_WAIT :: 10 // seconds
 
 // The event the notification centre consumes (and any subscriber).
@@ -456,13 +455,6 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		ch := false
 		if state.settings.jobs_path == "" && c.path != "" {
 			state.settings.jobs_path = strings.clone(c.path)
-			ch = true
-		}
-		// the user's own PI_KIT_NOTES_DIR: it wins (folders.odin), and the setup sheet offers it
-		if n := strings.trim_right(c.notes, "/"); n != folders_login_notes {
-			delete(folders_login_notes)
-			folders_login_notes = strings.clone(n)
-			window_setup_sheet(.Detect_Again)
 			ch = true
 		}
 		return {ok = true}, ch
@@ -1294,11 +1286,11 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run) -> string {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
 	}
 	append(&env, fmt.tprintf("PATH=%s", jobs_env_path()))
-	if n := notes_env_job(); n != "" do append(&env, n) // the user's own, else the main folder (folders.odin)
+	if n := notes_env(); n != "" do append(&env, n) // the main folder (folders.odin)
 	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
-	append(&env, ..control_env) // never PI_DESK_ twins: pi-kit's desk extensions stay inert
+	append(&env, ..control_env) // never PI_DESK_ twins (env_names.odin)
 	if pi == "" || !run_spawn(r, argv[:], env[:], j.def.folder, fmt.tprintf("%s/stderr.log", dir)) {
 		r.spawn_error = strings.clone(pi == "" ? JOBS_NEED_PI : "could not start pi")
 		r.exit_code = -1
@@ -1815,13 +1807,12 @@ known_section_name :: proc(n: string) -> bool {
 	return strings.equal_fold(n, "prompt") || strings.equal_fold(n, "script") || strings.equal_fold(n, "check") || strings.equal_fold(n, "handoff") || strings.equal_fold(n, "recent runs")
 }
 
-// ---- the login shell's PATH and notes folder (once) ----
+// ---- the login shell's PATH (once) ----
 
 @(private = "file")
 jobs_env_start :: proc() {
-	// test mode never reads the user's shell. Every start: the user's
-	// PI_KIT_NOTES_DIR may have changed (it wins over the main folder).
-	// Unit tests never read it either; they send Jobs_Env themselves.
+	// test mode never reads the user's shell. Unit tests never read it
+	// either; they send Jobs_Env themselves.
 	if autotest_active {
 		sched.env_known = true
 		return
@@ -1830,10 +1821,9 @@ jobs_env_start :: proc() {
 	thread.run(proc() {
 		shell := os.get_env("SHELL", context.temp_allocator)
 		if shell == "" do shell = "/bin/zsh"
-		out, ok := run_bounded("", shell_script_argv(shell, `printf '%s\n%s' "$PATH" "$PI_KIT_NOTES_DIR"`, "sh")[:], 10 * time.Second) // fish and co.: /bin/sh
+		out, ok := run_bounded("", shell_script_argv(shell, `printf '%s' "$PATH"`, "sh")[:], 10 * time.Second) // fish and co.: /bin/sh
 		if !ok do return
-		path, _, notes := strings.partition(strings.trim_right(out, "\n"), "\n")
-		inbox_submit(Jobs_Env{path = strings.clone(path), notes = strings.clone(strings.trim_space(notes)), login = true}, {kind = .Internal})
+		inbox_submit(Jobs_Env{path = strings.clone(strings.trim_right(out, "\n")), login = true}, {kind = .Internal})
 	})
 }
 

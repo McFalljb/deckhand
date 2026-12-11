@@ -1,7 +1,6 @@
 package deckhand_cli
 
-// The command line → one Deckhand command. Checked the way pi-kit's desk-browser and desk app
-// tools check their parameters, so a bad call gets a clear message without a round trip;
+// The command line → one Deckhand command. Its parameters are checked here, so a bad call gets a clear message without a round trip;
 // Deckhand enforces every rule again (who may act on which tab, sensitive fields, uploads…).
 
 import "core:encoding/json"

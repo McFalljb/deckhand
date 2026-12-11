@@ -61,7 +61,6 @@ sub_setup :: proc() -> (base, proj: string) {
 	os.set_env("HOME", home)
 	os.unset_env("PI_CODING_AGENT_DIR")
 	os.unset_env("XDG_CONFIG_HOME")
-	os.unset_env("PI_KIT_NOTES_DIR")
 	os.unset_env("CLAUDE_CONFIG_DIR")
 	core.home_root = fmt.aprintf("%s/data", base)
 	os.make_directory_all(core.home_root)

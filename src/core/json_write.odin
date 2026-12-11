@@ -1460,14 +1460,12 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 			obj_end(&fe)
 		}
 		obj_end(&fo)
-		// what pi tabs and jobs get as PI_KIT_NOTES_DIR; yours: the user's own environment sets it (it wins)
+		// what pi tabs, Claude tabs and jobs get as PI_KIT_NOTES_DIR
 		key(&st, "notes_env")
 		ne := obj_begin(b)
-		yours := notes_env_user()
 		ours := ""
 		if sp := folder_path(s.settings, .Sessions); sp != "" && filepath.base(sp) == "sessions" do ours = filepath.dir(sp)
-		kv_str(&ne, "value", yours != "" ? yours : ours)
-		kv_bool(&ne, "yours", yours != "")
+		kv_str(&ne, "value", ours)
 		obj_end(&ne)
 		kv_str(&st, "pi_path", s.settings.pi_path)
 		kv_bool(&st, "jobs_paused", s.settings.jobs_paused)

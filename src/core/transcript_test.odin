@@ -74,6 +74,7 @@ Tr :: struct {
 	nevers:    [dynamic]string,
 	home:      string, // the fixture home ("" until `fixture home`)
 	files:     map[string]string, // under home: path -> content, as last seen
+	areas:     [dynamic]Tr_Area, // TR_AREAS', begun
 	bridge_up: bool,
 	mirrors:   [dynamic]^Tr_Mirror,
 	mark:      int, // where the current line's output starts (never)
@@ -121,7 +122,19 @@ Tr_Tables :: struct {
 	fixtures, sets, shows, checks: []Tr_Verb,
 }
 
-@(private = "file")
+// An area's own verbs, stubs and setup (src/core/transcript_AREA_test.odin): its tables are looked
+// up after the core's; begin runs at the end of tr_begin (its stubs in), stop at the start of
+// tr_stop (its stubs back).
+Tr_Area :: struct {
+	tables:      Tr_Tables,
+	begin, stop: proc(tr: ^Tr),
+}
+
+// The areas, one line each.
+TR_AREAS := [?]proc() -> Tr_Area {
+}
+
+// The script running (an area's stubs write under its line).
 tr_cur: ^Tr
 
 // ---- fixtures: state built in memory (a temp folder only for `fixture home`) ----
@@ -1022,6 +1035,8 @@ tr_begin :: proc(tr: ^Tr, t: ^testing.T) -> runtime.Allocator {
 	settings_defaults() // as a core starts
 	action_item_bridge_send = tr_bridge
 	platform.notify = tr_notify
+	for area in TR_AREAS do append(&tr.areas, area())
+	for a in tr.areas do if a.begin != nil do a.begin(tr)
 	full := state_full_json(&state, &tr.sent)
 	if err := replica_apply(&tr.replica, full); err != "" do tr_fail(tr, fmt.tprintf("REPLICA REFUSED state.full: %s", err))
 	for name, text in tr.sent.sections {
@@ -1111,6 +1126,14 @@ tr_line :: proc(tr: ^Tr, line_in: string, extra := Tr_Tables{}) -> bool {
 		case "show":    v = tr_find(args[0], extra.shows, TR_SHOWS[:])
 		case "check":   v = tr_find(args[0], extra.checks, TR_CHECKS[:])
 		}
+		for &a in tr.areas do if v == nil {
+			switch verb {
+			case "fixture": v = tr_find(args[0], a.tables.fixtures)
+			case "set":     v = tr_find(args[0], a.tables.sets)
+			case "show":    v = tr_find(args[0], a.tables.shows)
+			case "check":   v = tr_find(args[0], a.tables.checks)
+			}
+		}
 		tr.poked = false
 		if v != nil {
 			if bad := tr_misuse(v, args[1:], kv); bad != "" do tr_fail(tr, fmt.tprintf("%s %s: %s", verb, args[0], bad))
@@ -1169,6 +1192,8 @@ tr_script :: proc(tr: ^Tr, kind, name, ext: string) -> []string {
 
 // The stubs back, another machine's mirrors gone, the replica freed.
 tr_stop :: proc(tr: ^Tr) {
+	#reverse for a in tr.areas do if a.stop != nil do a.stop(tr)
+	delete(tr.areas)
 	tr_mirrors_free(tr)
 	state_sent_free(&tr.sent)
 	replica_free(&tr.replica, runtime.heap_allocator())
@@ -1235,7 +1260,6 @@ tr_end :: proc(tr: ^Tr, kind, name: string) {
 }
 
 // Each line echoed, then run (its temp memory goes with it).
-@(private = "file")
 tr_run :: proc(tr: ^Tr, lines: []string) {
 	for line in lines {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -1465,13 +1489,43 @@ cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
 	testing.expect(t, tr_picked({"-x*"}, "y") && !tr_picked({"-x*"}, "xy") && !tr_picked({"x*"}, "y") && tr_picked({"*", "-x*", "xy"}, "xy"), "picks")
 }
 
-// One test per script, so each runs alone (--only cmd_NAME) and a script cannot be left out.
+// An area's verbs are looked up after the core's (one of its own fails as the core's do), its
+// stub writes under the line that reached it, and its stop runs at the end.
+@(test)
+cmd_harness_areas :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	@(static) stopped: bool
+	stopped = false
+	area := Tr_Area {
+		tables = {sets = []Tr_Verb{{"ping", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
+			if len(args) != 1 do tr_fail(tr, "set ping WORD")
+			else do fmt.sbprintf(&tr.out, "  ! pong %s\n", args[0])
+		}}}},
+		stop = proc(_: ^Tr) {stopped = true},
+	}
+	append(&tr.areas, area)
+	tr_run(&tr, {"set ping a", "set ping", "set nonsense"})
+	out := strings.to_string(tr.out)
+	tr_stop(&tr)
+	testing.expectf(t, strings.contains(out, "set ping a\n  ! pong a\n") && strings.contains(out, "FAILED: set ping WORD") && strings.contains(out, "FAILED: no set nonsense") && tr.failures == 2, "%s", out)
+	testing.expect(t, stopped, "the area's stop ran")
+}
+
+// One test per script (here or in an area's transcript_AREA_test.odin), so each runs alone
+// (--only cmd_NAME) and a script cannot be left out.
 @(test)
 cmd_scripts_have_tests :: proc(t: ^testing.T) {
 	list, _ := os.read_all_directory_by_path(fmt.tprintf("%s/tests/cmd", tr_root()), context.temp_allocator)
-	src, _ := os.read_entire_file(#file, context.temp_allocator)
+	srcs, _ := os.read_all_directory_by_path(#directory, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	for f in srcs do if strings.has_prefix(f.name, "transcript") && strings.has_suffix(f.name, "_test.odin") {
+		text, _ := os.read_entire_file(f.fullpath, context.temp_allocator)
+		strings.write_string(&b, string(text))
+	}
+	src := strings.to_string(b)
 	for f in list do if strings.has_suffix(f.name, ".cmd") {
-		testing.expectf(t, strings.contains(string(src), fmt.tprintf("cmdlog(t, %q)", f.name[:len(f.name) - 4])), "tests/cmd/%s has no @(test) in %s", f.name, #file)
+		testing.expectf(t, strings.contains(src, fmt.tprintf("cmdlog(t, %q)", f.name[:len(f.name) - 4])), "tests/cmd/%s has no @(test) in src/core/transcript*_test.odin", f.name)
 	}
 }
 

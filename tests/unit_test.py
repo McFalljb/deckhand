@@ -315,6 +315,17 @@ class UnitRunnerTimeout(unittest.TestCase):
             ran = sorted(fh.read().split())
         self.assertEqual(ran, ["big_1,big_3,big_5", "big_2,big_4", "small_1"])
 
+    def test_transcript_area_file_runs_each_alone(self):
+        # an area's transcript file (transcript_AREA_test) runs each test alone without being listed
+        self.write_test_file("transcript_bell_test.odin", ["cmd_a", "cmd_b", "cmd_c"])
+        self.write_test_file("small_test.odin", ["small_1", "small_2"])
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "5"})
+        self.assertEqual(rc, 0, f"area run failed:\n{out}")
+        self.assertIn("5/5 tests ran in 4 processes", out)
+        with open(os.path.join(self.tmp, "ran.txt")) as fh:
+            ran = sorted(fh.read().split())
+        self.assertEqual(ran, ["cmd_a", "cmd_b", "cmd_c", "small_1,small_2"])
+
     def test_per_test_file_runs_each_alone(self):
         # a PER_TEST file's tests each in a process of its own, however many; --only still picks one
         names = [f"script_{i}" for i in range(1, 11)]

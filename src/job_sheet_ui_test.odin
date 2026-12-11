@@ -11,6 +11,9 @@ import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
+@(private = "file")
+js_clip: string
+
 @(test)
 job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -61,6 +64,20 @@ job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	testing.expect(t, job_sheet_open(), "sheet open")
 	testing.expect(t, !job_sheet.show_note, "preview hidden by default")
 	testing.expect(t, !job_sheet.advanced, "advanced folded by default")
+
+	// the focused field's ⌘ keys: the shared ones (tf_edit_key), but no cut: ⌘X keeps the text and
+	// the clipboard
+	win_os.set_clipboard = proc(s: string) {js_clip = strings.clone(s)}
+	defer win_os.set_clipboard = nil
+	for c in ([]struct {key: sapp.Keycode, text, clip: string} {{.X, "Nightly", ""}, {.C, "Nightly", "Nightly"}, {.BACKSPACE, "", ""}}) {
+		js_clip = ""
+		ff := &job_sheet.fields[job_sheet.focus]
+		tf_set(ff, "Nightly") // all selected
+		e := sapp.Event{type = .KEY_DOWN, key_code = c.key, modifiers = sapp.MODIFIER_SUPER}
+		_ = job_sheet_event(&e)
+		testing.expectf(t, tf_text(ff) == c.text && js_clip == c.clip, "⌘%v: %q, clipboard %q", c.key, tf_text(ff), js_clip)
+	}
+	tf_set(&job_sheet.fields[job_sheet.focus], "")
 
 	// Thinking is a no-op when model is pi's default (never builds ":high")
 	job_sheet_pick_thinking("high")

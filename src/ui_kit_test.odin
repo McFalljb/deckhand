@@ -568,3 +568,37 @@ ui_kit_primitives_and_short_project_lead :: proc(t: ^testing.T) {
 	testing.expect(t, found_lead, "short project lead 'ui ·' preserved on wide sidebar")
 	core.close_all()
 }
+
+// ui_button sizes to its label (ui_button_w) in a roomy row and shrinks with a row squeezed below
+// that, as the job sheet's footer is in a narrow window: every button stays inside the row.
+@(test)
+ui_kit_button_shrinks_in_a_squeezed_row :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	app.dpi = 1
+	labels := [3]string{"Back to form", "Keep editing", "Open in Editor"}
+	natural, least: f32 = 2 * SP_2, 2 * SP_2 // the gaps
+	for l in labels {
+		natural += ui_button_w(l)
+		widest: f32
+		for word in strings.split(l, " ", context.temp_allocator) do widest = max(widest, text_w(word))
+		least += widest + 2 * SP_3
+	}
+	for row_w in ([]f32{natural + 40, (natural + least) / 2}) {
+		testing.expectf(t, row_w > least, "%v: the row fits the buttons' narrowest", row_w)
+		ui_hit_reset()
+		clay.SetLayoutDimensions({800, 200})
+		clay.BeginLayout()
+		row := clay.ID("btn_row")
+		if clay.UI(row)({layout = {sizing = {clay.SizingFixed(row_w), clay.SizingFixed(40)}, childGap = pu(SP_2)}}) {
+			for l, i in labels do ui_button(clay.ID("btn_sq", u32(i)), l, hovered = false)
+		}
+		_ = clay.EndLayout(0)
+		r := clay.GetElementData(row).boundingBox
+		for l, i in labels {
+			b := clay.GetElementData(clay.ID("btn_sq", u32(i))).boundingBox
+			testing.expectf(t, b.x >= r.x && b.x + b.width <= r.x + r.width + 0.5, "%v: %q inside the row (%v of %v..%v)", row_w, l, b, r.x, r.x + r.width)
+			if row_w > natural do testing.expectf(t, abs(b.width - ui_button_w(l)) < 0.5, "%q: its natural width %v, got %v", l, ui_button_w(l), b.width)
+		}
+	}
+}

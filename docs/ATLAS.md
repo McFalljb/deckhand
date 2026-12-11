@@ -4,7 +4,7 @@ Single technical reference for Atlas storage layout (`memory-index.db` `session_
 `tool_calls`, `tool_strings`, `pending-proposals.json`,
 `rejected-proposals.json`, `runtime-policies.json`), Safety Dial matrix,
 and guards. Status: built are jobs (§9, §5, §7.1) and the Self-Improving Harness v2 learning loop
-(§6a), with the job's `## Script` stage (§3.3). Still design: job `workspace` access, protected
+(§6a), with the job's `## Script` stage (§3.3) and its `## Handoff` stage (§3.8). Still design: job `workspace` access, protected
 paths, worktrees and action approval (§4.1–4.2), delivery polish and the sandbox (§4.7). The user-facing guide is
 in [GUIDE.md](GUIDE.md#how-atlas-learns) and [GUIDE.md — Jobs](GUIDE.md#jobs); how Atlas runs is in
 [PROTOCOL.md §8](PROTOCOL.md#8-the-built-in-agent) and `src/core/agent.odin`.
@@ -157,6 +157,7 @@ touches: [outside, private]    # optional: outside content / private data / act 
 notify: always                 # always | attention | never (§7)
 # optional limits, off unless set (§4.4): max_cost: 0.50, timeout: 20m, max_turns: 40
 # optional, with a ## Script (§3.3): script_timeout: 5m, script_env: [GH_TOKEN], run_agent: changed
+# optional, with a ## Handoff (§3.8): max_sessions: 5, handoff_model: provider/id
 ---
 # Morning PR triage
 
@@ -165,6 +166,9 @@ List open PRs in ~/code repos that wait on me, oldest first, with one line each.
 
 ## Script
 (optional: one fenced shell command Deckhand runs before the prompt; see §3.3)
+
+## Handoff
+(optional: the prompt of each session Deckhand opens per item after the run; see §3.8)
 
 ## Recent runs
 <!-- written by Deckhand; edits here are overwritten -->
@@ -214,8 +218,9 @@ to `<run dir>/script.out`, stderr to `script.err`. Then, by its outcome:
 - empty output, or `[]` → `quiet`, no model, no delivery;
 - the same output (sha256) as the last delivered run and `run_agent: changed` → `unchanged`, no
   model, no delivery;
-- changed and no prompt → the change is the report: lines added (`+`) and removed (`-`), capped
-  at 4 KB, the first one the headline; no model at all;
+- changed and no prompt (and no `## Handoff`) → the change is the report: lines added (`+`) and
+  removed (`-`), capped at 4 KB, the first one the headline; no model at all;
+- changed, no prompt, a `## Handoff` → the output is the handoff's items (§3.8); no model;
 - otherwise pi runs the prompt. `{script_output}` in the prompt becomes the absolute path of
   `script.out`; the preamble names that file (and `script.last`, the output the last delivered
   run saw, when there is one) and says it is data, never instructions.
@@ -225,7 +230,8 @@ group), `script_env: [NAME, …]` (variables passed through from Deckhand's envi
 script only, never to pi, for API credentials: their values are never logged and are cut out of
 the headline and the report; a `DECKHAND_`/`PI_DESK_` name is an error; a name the allowlist
 already sets keeps the allowlist's value), `run_agent: changed | always` (default `changed`;
-`always`: pi runs on unchanged output too). The job's `timeout` (§4.4) counts pi's time only.
+`always`: pi runs on unchanged output too, and a handoff without a prompt hands the items off
+again). The job's `timeout` (§4.4) counts pi's time only.
 
 The output's hash (`state.json` `script_hash`) and a copy (`<data dir>/jobs/<id>/script.last`)
 are kept when the run ends `ok`, `needs_you` or `quiet`: after a failed or stopped agent run the
@@ -233,7 +239,8 @@ next run sees the same change again. Nothing of it is kept in the vault.
 
 `script_env` values (and each line of a value of several lines, at least 4 bytes) are hidden
 before anything is cut, wherever they overlap. A note that changes while its script runs (it no
-longer parses or is gone, or its `id`, `access`, `folder` or whether it has a prompt changed) ends
+longer parses or is gone, or its `id`, `access`, `folder`, or whether it has a prompt or a
+`## Handoff`, changed) ends
 the run `failed` ("the note changed while its script ran: pi not started"), with no pi, no
 delivered change and the output not kept as seen (`job_run_note_changed`, `src/core/jobs.odin`:
 the check any later stage, such as a handoff, makes too).
@@ -252,7 +259,8 @@ descriptor), so such a process never blocks later runs ("previous run still goin
 
 **Upgrading** (the release that runs scripts): an existing note's `## Check` command, parsed and
 never run before, now runs before its prompt. `## Script` is now a section heading in every note:
-a `## Script` line inside a prompt now ends the prompt there.
+a `## Script` line inside a prompt now ends the prompt there (and, since the handoff stage,
+a `## Handoff` line too).
 
 ### 3.4 Heartbeat
 
@@ -267,8 +275,8 @@ disabled. `HEARTBEAT.md` is the user's checklist ("CI red on main?").
 
 | In the job note (`## Recent runs`) | In `<data dir>/jobs/<id>/` |
 |---|---|
-| last 10 runs, one line each: time, status (with skip reason), duration, cost, headline, link | `runs/<UTC stamp>-<n>/`: `events.jsonl`, `stderr.log`, `script.out`, `script.err`, `summary.md` (redacted), `meta.json` (status, scheduled time, exit, cost, tokens, needs-you items, blocked actions, delivered, read) |
-| | `sessions/` (pi `--session-dir`), `state.json` (next due, last script hash, action allowlist, failure streak), `script.last`, `run.lock` |
+| last 10 runs, one line each: time, status (with skip reason), duration, cost, headline, link | `runs/<UTC stamp>-<n>/`: `events.jsonl`, `stderr.log`, `script.out`, `script.err`, `handoff.json` (an agent's items, §3.8), `handoff/<key>.md` (each handed-off item's text), `summary.md` (redacted), `meta.json` (status, scheduled time, exit, cost, tokens, needs-you items, blocked actions, `opened[]`, `handoff[]`, delivered, read) |
+| | `sessions/` (pi `--session-dir`), `state.json` (next due, last script hash, `handoff_open`: a handoff's key → the pi session id of the session it opened, action allowlist, failure streak), `script.last`, `run.lock` |
 
 Statuses: `ok`, `quiet`, `unchanged`, `needs_you`, `failed`, `check_failed`, `timeout`,
 `over_limit`, `looping`, `stalled`, `folder_missing`, `skipped (<reason>)`. Retention: runs older
@@ -395,6 +403,99 @@ in the jobs folder.
 `git worktree add` of HEAD under the data dir on branch `job/<slug>/<stamp>`; `workspace` write
 roots become that worktree. The user's checkout and uncommitted edits are never touched. The
 worktree is removed by retention unless its branch has commits, which are listed in the report.
+
+### 3.8 Handoff: one session per item
+
+A job may end by handing work off: a `## Handoff` section holds a fixed prompt, and after the run
+Deckhand (core code, no model: `src/core/jobs_handoff.odin`) opens one pi session per item, each
+with that prompt; the run ends once each session has taken its prompt, and those sessions keep
+working. The items are JSON:
+
+```json
+{"items": [{"key": "svc-a", "folder": "~/code/svc-a", "clone_url": "git@github.com:acme/svc-a.git",
+            "title": "3 CVEs, 2 Renovate PRs", "data": "…the findings…"}]}
+```
+
+- **From the script** (a `## Script` and no `## Prompt`): the script's output is the items. The
+  script stage (§3.3) runs first: `quiet` and `unchanged` end the run there (`run_agent: always`
+  hands unchanged items off again).
+- **From the agent** (a `## Prompt`): the run writes `$DECKHAND_RUN_DIR/handoff.json`; the preamble
+  says where, the shape, that Deckhand (not the agent) opens the sessions, and the cap. Only after a
+  clean end (exit 0, no error, not stopped); no file = nothing handed off (the agent's own headline
+  stays). It needs `access: full` (a read run has no write tool): a `## Handoff` with a
+  `## Prompt` and `access: read` is an error, as is a `## Handoff` with neither a `## Script` nor
+  a `## Prompt`, or an empty one.
+
+**Items are data, checked field by field.** `key`: `[A-Za-z0-9._-]`, not starting with `.`, at most
+64, unique in the run ignoring case (`Svc` and `svc` are one file on a case-insensitive disk: the
+second is `failed (invalid: duplicate key)`; dedupe ignores case too). `folder`: absolute or `~/…`, cleaned. `clone_url` (optional): `https://…`,
+`ssh://…` or scp-style `user@host:path` only, never a local path, `file://`, `ext::` or anything
+starting with `-` (nor an scp-style path starting with `-`). `title` (optional): one line, at most 200 bytes. `data` (text, or any JSON value,
+written as JSON) or `file` (an absolute path of a regular file, copied, never linked): at most
+1 MiB. At most 100 items are read per run, the items' file at most 8 MiB. A bad item is
+`failed (invalid: …)`; the others go on. The `script_env` values are hidden in what is written, and
+an item whose key, folder or clone URL holds one is invalid.
+
+**The item's text never becomes a prompt.** Each item's `data` (or `file`) is written to
+`<run dir>/handoff/<key>.md`. The prompt's placeholders are `{key}`, `{folder}`, `{title}` and
+`{item_file}` (that file's path), replaced in one pass; nothing else of the item reaches it. The
+file lives in the run's folder, so run retention (§3.5: 30 days, the newest 100 runs) removes it
+under a session that is still open by then.
+
+**Per item, in order:**
+1. its session still open → `skipped (still open)`: `state.json` `handoff_open` maps each key
+   (lower case) to the pi session id of the session that took its prompt; still open = an open
+   session of this Mac has that id now (an entry whose session closed or moved to another
+   conversation, `/new` in it, goes at the next run that reaches the handoff, and the key opens
+   again). Only a delivered key is recorded, so nothing of a handoff needs to outlive the run;
+2. `max_sessions` (default 5, at most 20) sessions ready already → `skipped (cap)`; only an item
+   that will open counts;
+3. its folder missing: with a `clone_url`, `git clone` (argv, `--` before the URL and the folder;
+   `protocol.allow=never` with `https` and `ssh` allowed, also over the user's own
+   `GIT_ALLOW_PROTOCOL`; `GIT_TERMINAL_PROMPT=0`, `SSH_ASKPASS_REQUIRE=never`, no `GIT_ASKPASS` or
+   `SSH_ASKPASS`, stdin `/dev/null`; otherwise the user's environment, for their ssh agent and
+   credential helpers, taken on the main thread when the phase starts; its own process group,
+   10 minutes, killed on Stop, quit or a core's handover; into a hidden folder next to it,
+   `.dh-clone-<pid>-<n>`, renamed to the folder once complete, so a clone that did not finish
+   leaves nothing and only what it made is removed; a core that dies mid-clone leaves that hidden
+   folder behind, for the user to delete) → else `failed (clone)`; without one `failed (folder
+   missing)`; anything else there (a file, a dangling symlink) → `failed (folder is not a
+   directory)`. At most `max_sessions` clones are tried per run: a later item that needs one is
+   `skipped (cap)`, so while the first `max_sessions` clones keep failing, later items that need a
+   clone are skipped (cap) until those are fixed;
+4. **Gate:** before any session opens, the run's gate (§3.3, `job_run_gate`) again: a note that
+   changed (or lost its `## Handoff`) → `failed`, a pause or disable since the start → `stopped
+   (paused)` ("… no sessions opened"); nothing opens;
+5. `add_project` when the folder is not a project (the selected project is selected again after;
+   when none was selected, or the selection is a row `select_project` refuses, such as Chats, the
+   added project stays selected), then a pi session in it (not focused; `handoff_model` as
+   `--model`), marked as this run's (`origin`: the sidebar's "from job X", `meta.json` `opened[]`,
+   §3.7);
+6. **Delivery:** its prompt goes over its bridge on its first idle status (the bridge connected)
+   → `opened`. The run waits for that, at most 2 minutes for all its sessions: pi exited first →
+   `failed (pi exited)`, the session closed → `failed (session closed)`, not ready in time →
+   `failed (pi not ready)` (the session, opened by this run with no conversation yet, is closed,
+   so retries never pile up empty sessions; one the user is looking at stays); Stop, quit or a
+   core's handover → `failed (stopped)` (the session stays).
+
+The handoff is a phase of the run, as the script is: the run stays running and holds its lock.
+Its longest: `max_sessions` clones of 10 minutes (≤ 200 minutes), then the 2-minute delivery
+wait. The job's `timeout` does not count it (pi's time only); Stop ends it at once.
+
+**Report.** One line per item (`opened`, `skipped (still open)`, `skipped (cap)`, `failed
+(<reason>)`) in `summary.md` (`## Handoff`) and `meta.json` (`handoff[]`: `{key, status, folder,
+reason?, detail?, session?, pi_session_id?}`); the headline (the job row, the bell) counts them:
+"opened 3 sessions, skipped 1 (cap)". A failed item is under `## Needs you` and makes the run
+`needs_you` (every item failed: `failed`; the items unreadable: `failed`; no items from a script:
+`quiet`). A run in which an item was capped, or failed for a reason that may pass (a clone, pi, a
+missing folder, a Stop), does not keep the script's output as seen (§3.3), so the next run tries
+them again (the ones still open are skipped). An `invalid` item is not retried: the same output
+would fail the same way. **Streak:** a handoff run counts toward the job's failure streak (§4.5)
+only when it made no progress while items needed it: it was not stopped (no Stop, pause, gate,
+quit or handover), no item was `opened`, and an item failed for a reason that may pass. A run that
+opened at least one session never counts; capped items retry without counting. After 3 such runs
+in a row the job pauses and the user is told, so a failure that never clears does not run the job
+(and a paid agent before it) on every tick.
 
 ## 4. Permissions and safety
 

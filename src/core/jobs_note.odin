@@ -3,7 +3,8 @@ package core
 // Job notes (docs/ATLAS.md §3.1): `<notes>/jobs/<slug>.md`, one job each.
 // The definition is the frontmatter (a strict flat YAML subset: `key:
 // value`, quoted strings, `[a, b]` lists, `#` comments) plus the `##
-// Prompt` and `## Script` sections (`## Check`: its old name, same meaning).
+// Prompt`, `## Script` (`## Check`: its old name, same meaning) and `## Handoff`
+// (jobs_handoff.odin) sections.
 // `## Recent runs` is Deckhand's, written by the scheduler only (job_note_set_recent). Anything the parser does not
 // know is an error on the job's row, and the job does not run: a job never
 // runs with a key Deckhand does not understand (an `approved: true` too:
@@ -67,6 +68,9 @@ Job_Def :: struct {
 	script_timeout: i64, // seconds; 0 = SCRIPT_TIMEOUT_DEFAULT
 	script_env:     []string, // names passed through from Deckhand's environment to the script only
 	agent_always:   bool, // run_agent: always (pi runs on unchanged output too)
+	handoff:        string, // the ## Handoff section: the prompt each handed-off session gets ("" = none; jobs_handoff.odin)
+	max_sessions:   int, // sessions a handoff opens per run at most; 0 = HANDOFF_SESSIONS_DEFAULT
+	handoff_model:  string, // the handed-off sessions' --model ("" = pi's default)
 	err:         string, // why it cannot run ("" = fine)
 	warnings:    []string,
 }
@@ -75,7 +79,7 @@ JOB_ID_MAX :: 64
 
 // The frontmatter keys a job note may have: the notes vault's fields, then
 // the job's (docs/ATLAS.md §3.1).
-JOB_KEYS := [?]string{"type", "project", "date", "status", "summary", "tags", "aliases", "updated_by", "id", "enabled", "schedule", "hours", "model", "folder", "for_project", "access", "worktree", "notify", "touches", "max_cost", "timeout", "max_turns", "script_timeout", "script_env", "run_agent"}
+JOB_KEYS := [?]string{"type", "project", "date", "status", "summary", "tags", "aliases", "updated_by", "id", "enabled", "schedule", "hours", "model", "folder", "for_project", "access", "worktree", "notify", "touches", "max_cost", "timeout", "max_turns", "script_timeout", "script_env", "run_agent", "max_sessions", "handoff_model"}
 
 // A frontmatter value: a scalar or a list.
 @(private = "file")
@@ -256,7 +260,7 @@ h2 :: proc(line: string) -> string {
 @(private = "file")
 known_section :: proc(name: string) -> bool {
 	n := strings.to_lower(name, context.temp_allocator)
-	return n == "prompt" || n == "script" || n == "check" || n == "recent runs"
+	return n == "prompt" || n == "script" || n == "check" || n == "handoff" || n == "recent runs"
 }
 
 // The text of section `name` in body (between its heading and the next
@@ -470,6 +474,28 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 
 	prompt, _ := note_section(body, "prompt")
 	d.prompt = strings.clone(strings.trim_space(prompt))
+
+	// the handoff (jobs_handoff.odin): one session per item, the script's or the agent's
+	handoff, has_handoff := note_section(body, "handoff")
+	d.handoff = strings.clone(strings.trim_space(handoff))
+	if ms, _ := str(vals, "max_sessions"); ms != "" {
+		n, nok := strconv.parse_int(ms)
+		if !nok || n < 1 || n > HANDOFF_SESSIONS_MAX do bad(&d, fmt.tprintf("max_sessions: a number from 1 to %d", HANDOFF_SESSIONS_MAX))
+		d.max_sessions = clamp(n, 0, HANDOFF_SESSIONS_MAX)
+	}
+	if m, _ := str(vals, "handoff_model"); m != "" {
+		if !agent_model_valid(m) || m[0] == '-' do bad(&d, `handoff_model: "provider/id" (optionally ":thinking")`)
+		d.handoff_model = strings.clone(m)
+	}
+	switch {
+	case has_handoff && d.handoff == "":
+		bad(&d, "## Handoff is empty: write the prompt each session gets")
+	case d.handoff != "" && d.prompt == "" && d.script == "":
+		bad(&d, "## Handoff needs a ## Script or a ## Prompt that lists its items")
+	case d.handoff != "" && d.prompt != "" && d.access == .Read:
+		bad(&d, "## Handoff with a ## Prompt needs access: full (a read-only run cannot write handoff.json)")
+	}
+	if d.handoff == "" && (st_set(vals, "max_sessions") || st_set(vals, "handoff_model")) do append(&warns, "max_sessions and handoff_model do nothing without a ## Handoff")
 	if d.prompt == "" && d.script == "" do bad(&d, "## Prompt is empty")
 	d.warnings = warns[:]
 	return
@@ -827,7 +853,7 @@ note_front_list_values :: proc(text, key: string) -> (items: []string, ok: bool)
 	return out, true
 }
 
-// Whether a line is a level-2 heading Deckhand reads (## Prompt, ## Script, ## Check, ## Recent runs).
+// Whether a line is a level-2 heading Deckhand reads (## Prompt, ## Script, ## Check, ## Handoff, ## Recent runs).
 note_known_heading :: proc(line: string) -> bool {
 	n := h2(line)
 	return n != "" && known_section(n)

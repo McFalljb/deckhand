@@ -2445,6 +2445,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi && c.exit.known && c.exit.code == 127 do pi_recheck()
 		peer_pi_on_tab_exited(ts, tab, c.exit)
+		job_handoff_on_tab_exited(tab.id) // a job's prompt waiting for this pi fails (jobs_handoff.odin)
 		emit_event(Tab_Exited_Event{
 			session_id    = ts.id,
 			tab_id        = tab.id,
@@ -2574,6 +2575,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			})
 		}
 		peer_pi_on_status(ps, tab, was, was_waiting)
+		job_handoff_on_status(ps, tab) // a job handed this session off: its prompt, once pi is up (jobs_handoff.odin)
 		return {ok = true}, true
 	case Panel_Set:
 		_, tab := pi_tab(c.tab_id)

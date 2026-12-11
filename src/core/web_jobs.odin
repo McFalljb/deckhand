@@ -237,7 +237,7 @@ job_draft_advanced :: proc(c: Job_Draft, f: ^Job_Form) -> (err: string) {
 			if strings.has_prefix(strings.trim_space(l), "```") || note_known_heading(l) do bad = true
 		}
 		if bad {
-			if err == "" do err = "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check or ## Recent runs heading"
+			if err == "" do err = "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
 		} else do f.check = cmd
 	}
 	return

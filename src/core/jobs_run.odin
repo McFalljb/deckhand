@@ -121,6 +121,10 @@ Job_Run :: struct {
 	access:       Job_Access, // what the run started as (job_run_note_changed): its note may change mid-run
 	had_prompt:   bool,
 	started_paused, started_disabled: bool, // job_run_gate: a pause or disable since the start stops the next stage
+	had_handoff:  bool, // the note had a ## Handoff when the run started (job_run_note_changed)
+	// the ## Handoff stage (jobs_handoff.odin)
+	handoff:      Job_Handoff,
+	handoff_phase: bool, // its worker runs (r.th); job_finish takes it from there
 	outcome:      string, // the script decided the run's status (check_failed, quiet, unchanged, ok): pi did not run
 	outcome_headline: string,
 	outcome_summary:  string, // the report's Summary ("" = the headline)
@@ -254,6 +258,7 @@ run_stop :: proc(r: ^Job_Run, why: Run_Stop) {
 	if r.stop != .None do return
 	r.stop = why
 	r.stop_at = time.tick_now()
+	sync.atomic_store(&r.handoff.stop, true) // a handoff's clone in flight is killed (jobs_handoff.odin)
 	run_signal(r, .SIGTERM)
 }
 
@@ -476,6 +481,7 @@ run_free :: proc(r: ^Job_Run) {
 	delete(r.error_text)
 	delete(r.spawn_error)
 	job_script_free(&r.script)
+	job_handoff_free(&r.handoff, r.ref)
 	delete(r.outcome)
 	delete(r.outcome_headline)
 	delete(r.outcome_summary)

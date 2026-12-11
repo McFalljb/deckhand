@@ -110,8 +110,6 @@ id and the old signature format, so the rename takes two releases:
     (`pi-desk update v2`), but the updater also accepts `dev.deckhand.app` and v3
     (`deckhand update v3`, `UPDATE_BUNDLE_ID_NEXT` in `src/core/update_core.odin`), so 0.2.0 can
     take the flip.
-  - `scripts/rename-pi-desk.py` did the mechanical part (re-runnable with
-    `scripts/rename-pi-desk-rebase.sh`).
 - **The flip (a later release, not yet made: 0.5.0 still ships `dev.pi-desk.app`).** The bundle
   id becomes `dev.deckhand.app`, releases are signed v3,
   and the data dir moves to `…/Deckhand` (with a link from the old place). `WINDOW_IDS` in
@@ -677,7 +675,7 @@ for rev N. The re-exec tests use `build/deckhand-core-hooks`, built with test ho
 ### Source map
 
 Paths are relative to `src/`. `src/core/<file>_core.odin` holds the types the core needs from a
-window file `src/<file>.odin`; `scripts/core-files.txt` lists the core's files.
+window file `src/<file>.odin`.
 
 ```
 main.odin           sokol app: init, frame, event; the quit routes; picks separate or in-process

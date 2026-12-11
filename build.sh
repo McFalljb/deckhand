@@ -472,9 +472,6 @@ test_guards() {
     # then its test (each forbidden import planted in a temporary tree); CI runs these in core-boundary
     scripts/check-core-boundary.sh
     sh tests/check-core-boundary-test.sh
-    # the M2-B move's verifier refuses a dropped `state^`, a kept `&state` and a declaration
-    # moved out of its `when` block (a temporary repository; no odin)
-    sh tests/core-move-verify-test.sh
   fi
   # scripts/install.sh's checks before any download (fake uname, sysctl, pgrep; no network)
   sh tests/scripts/install-test.sh

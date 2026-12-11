@@ -282,6 +282,7 @@ atlas_policy_title :: proc(kind: string, rule := "") -> string {
 		case core.POLICY_RULE_PREFER_RG:         return "Prefer rg over grep"
 		case core.POLICY_RULE_PREFER_FD:         return "Prefer fd over find"
 		case core.POLICY_RULE_TESTS_BEFORE_PUSH: return "Run tests before git push"
+		case core.POLICY_RULE_NO_FOREGROUND_SLEEP: return "No long foreground sleep"
 		}
 		return "Command guardrail"
 	}

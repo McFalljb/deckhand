@@ -219,6 +219,11 @@ async function guardrailsIn(f: ReturnType<typeof fakePi>, owner = "deckhand") {
 	load(f.api(owner, path.join(ROOT, "extensions/guardrails/index.ts")));
 }
 
+/** What guardrails' own tool_call or tool_result hook returned: lib/tool-batch.ts's (registered first) left out. */
+async function rails(f: ReturnType<typeof fakePi>, e: string, ev: any): Promise<any[]> {
+	return (await f.fire(e, ev)).slice(1);
+}
+
 test("guardrails: PI_KIT_READONLY=1 (Deckhand's read-only jobs) blocks edits, writes and mutating bash; without it they run", async () => {
 	for (const [ro, blocked] of [["1", true], [undefined, false]] as const) {
 		const f = fakePi();
@@ -226,7 +231,7 @@ test("guardrails: PI_KIT_READONLY=1 (Deckhand's read-only jobs) blocks edits, wr
 			await guardrailsIn(f);
 			await f.fire("session_start");
 			for (const ev of [{ toolName: "edit", input: {} }, { toolName: "write", input: {} }, { toolName: "bash", input: { command: "rm -rf x" } }]) {
-				const [r] = await f.fire("tool_call", ev);
+				const [r] = await rails(f, "tool_call", ev);
 				assert.equal(!!r?.block, blocked, `${ro} ${ev.toolName}`);
 			}
 		});
@@ -239,9 +244,9 @@ test("guardrails: alone it asks once for a rule's command and redacts secrets in
 		await guardrailsIn(f);
 		await f.fire("session_start");
 		assert.deepEqual(f.emitted.find(([e]) => e === CAPS_QUERY)?.[1], { from: "deckhand", capabilities: [GUARDRAILS_CAP] });
-		await f.fire("tool_call", forcePush);
+		await rails(f, "tool_call", forcePush);
 		assert.equal(f.asked.length, 1);
-		const [r] = await f.fire("tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] });
+		const [r] = await rails(f, "tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] });
 		assert.equal(r.content[0].text, "token=[REDACTED]");
 	});
 });
@@ -253,9 +258,9 @@ test("guardrails: steps back for an extension that claims guardrails", async () 
 		a.events.on(CAPS_QUERY, (q: any) => q.capabilities.includes(GUARDRAILS_CAP) && a.events.emit(CAPS_CLAIM, { capability: GUARDRAILS_CAP, owner: "other", version: "1" }));
 		await guardrailsIn(a);
 		await a.fire("session_start");
-		assert.deepEqual(await a.fire("tool_call", forcePush), [undefined]);
-		assert.deepEqual(await a.fire("tool_call", { toolName: "edit", input: {} }), [undefined], "its read-only blocking is the other's too");
-		assert.deepEqual(await a.fire("tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] }), [undefined]);
+		assert.deepEqual(await rails(a, "tool_call", forcePush), [undefined]);
+		assert.deepEqual(await rails(a, "tool_call", { toolName: "edit", input: {} }), [undefined], "its read-only blocking is the other's too");
+		assert.deepEqual(await rails(a, "tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] }), [undefined]);
 		assert.equal(a.asked.length, 0);
 		assert.equal(a.notices.filter((n) => /Deckhand's guardrails stepped back/.test(n)).length, 1, a.notices.join("\n"));
 		await a.fire("session_start");
@@ -270,7 +275,7 @@ test("guardrails: another extension's /guardrails (without a claim) does not tur
 			await guardrailsIn(f);
 			f.api("other", file).registerCommand("guardrails", { handler: async () => {} });
 			await f.fire("session_start");
-			await f.fire("tool_call", forcePush);
+			await rails(f, "tool_call", forcePush);
 			assert.equal(f.asked.length, 1, `still on next to ${file}`);
 			assert.equal(f.notices.filter((n) => /stepped back/.test(n)).length, 0);
 		}
@@ -284,15 +289,15 @@ test("guardrails: a write or edit that would put this session's [REDACTED] marke
 		await f.fire("session_start");
 		const write = { toolName: "write", input: { path: "/w/.env.local", content: "A=1\nKEY=sk-[REDACTED]\n" } };
 		const edit = { toolName: "edit", input: { path: "/w/cfg.ts", edits: [{ oldText: "x", newText: "const k = '[REDACTED]'" }] } };
-		assert.deepEqual(await f.fire("tool_call", write), [undefined], "nothing redacted yet: a literal [REDACTED] is the model's own");
-		const [r] = await f.fire("tool_result", { toolName: "read", input: { path: "/w/cfg.ts" }, content: [{ type: "text", text: "const k = 'sk-ant-abcdefghijklmnopqrstuvwxyz'" }] });
+		assert.deepEqual(await rails(f, "tool_call", write), [undefined], "nothing redacted yet: a literal [REDACTED] is the model's own");
+		const [r] = await rails(f, "tool_result", { toolName: "read", input: { path: "/w/cfg.ts" }, content: [{ type: "text", text: "const k = 'sk-ant-abcdefghijklmnopqrstuvwxyz'" }] });
 		assert.match(r.content[0].text, /\[REDACTED\]/);
 		for (const ev of [write, edit]) {
-			const [b] = await f.fire("tool_call", ev);
+			const [b] = await rails(f, "tool_call", ev);
 			assert.equal(b?.block, true, ev.toolName);
 			assert.match(b.reason, /\[REDACTED\].*real value/s);
 		}
-		assert.deepEqual(await f.fire("tool_call", { toolName: "write", input: { path: "/w/a.txt", content: "plain" } }), [undefined]);
+		assert.deepEqual(await rails(f, "tool_call", { toolName: "write", input: { path: "/w/a.txt", content: "plain" } }), [undefined]);
 	});
 });
 

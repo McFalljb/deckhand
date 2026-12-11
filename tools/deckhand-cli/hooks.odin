@@ -1587,6 +1587,7 @@ cli_cmd_basename :: proc(tok: string) -> string {
 @(private = "file")
 cli_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool) -> bool {
 	if len(tokens) == 0 do return false
+	wait_cap := f64(1e18) // `timeout N cmd` waits at most N seconds
 
 	i := 0
 	for i < len(tokens) {
@@ -1658,6 +1659,20 @@ cli_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool)
 				break
 			}
 			continue
+		case "timeout", "gtimeout":
+			i += 1
+			for i < len(tokens) && strings.has_prefix(tokens[i], "-") {
+				t := tokens[i]
+				i += 1
+				if t == "--" do break
+				if (t == "-s" || t == "-k" || t == "--signal" || t == "--kill-after") && i < len(tokens) do i += 1
+			}
+			if i < len(tokens) {
+				// `timeout 0` never times out
+				if d, ok := cli_sleep_seconds(tokens[i:i + 1]); ok && d > 0 do wait_cap = min(wait_cap, d)
+				i += 1
+			}
+			continue
 		case "xargs":
 			i += 1
 			for i < len(tokens) && strings.has_prefix(tokens[i], "-") {
@@ -1706,11 +1721,146 @@ cli_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool)
 			if arg == "--dry-run" || arg == "-n" do return false
 		}
 		return true
+	case "no_foreground_sleep":
+		if cmd != "sleep" do return false
+		secs, ok := cli_sleep_seconds(tokens[i + 1:])
+		return ok && min(secs, wait_cap) >= CLI_SLEEP_MIN_SECS
+	case CLI_SEG_WAIT:
+		return cmd == "wait"
 	}
 	return false
 }
 
-// Deterministic, word-bounded shell command matcher matching core's policy_match_command_guard.
+CLI_SLEEP_MIN_SECS :: 15 // core's POLICY_SLEEP_MIN_SECS
+
+// The seconds `sleep` waits for its operands (N, N.N, with an s/m/h/d suffix; summed; `infinity`),
+// up to the first redirection. Not ok: no operand, or one that is not a literal duration ($N, --help).
+@(private = "file")
+cli_sleep_seconds :: proc(args: []string) -> (secs: f64, ok: bool) {
+	for a in args {
+		if strings.contains_any(a, "<>") do break
+		if a == "infinity" || a == "inf" do return 1e18, true
+		num, mult := a, 1.0
+		if len(num) > 1 {
+			switch num[len(num) - 1] {
+			case 's': num = num[:len(num) - 1]
+			case 'm': num, mult = num[:len(num) - 1], 60
+			case 'h': num, mult = num[:len(num) - 1], 3600
+			case 'd': num, mult = num[:len(num) - 1], 86400
+			}
+		}
+		v, frac, dots, digits := 0.0, 0.1, 0, 0
+		for ch in transmute([]u8)num {
+			switch {
+			case ch == '.':
+				dots += 1
+			case ch >= '0' && ch <= '9':
+				digits += 1
+				if dots == 0 {
+					v = v * 10 + f64(ch - '0')
+				} else {
+					v += f64(ch - '0') * frac
+					frac /= 10
+				}
+			case:
+				return 0, false
+			}
+		}
+		if digits == 0 || dots > 1 do return 0, false
+		secs += v * mult
+		ok = true
+	}
+	return
+}
+
+// A pseudo-rule for cli_segment_matches_rule: the segment runs `wait`.
+@(private = "file")
+CLI_SEG_WAIT :: "(wait)"
+
+@(private = "file")
+Cli_Sleep_Sep :: enum {
+	Pipe, // |, |&, &&, ||, a backtick: the AND-OR list goes on
+	Term, // ;, newline, ;;: the list ends in the foreground
+	Bg, // a lone &: the list ends in the background
+	Open, // ( { $(
+	Close, // ) }
+	End,
+}
+
+@(private = "file")
+Cli_Sleep_Frame :: struct {
+	kind: u8, // 0: ( ) { } $( ) or the top level; 1: if/while/until/for/select … fi/done; 2: case … esac
+	list: bool, // the AND-OR list in progress has a hit: its terminator decides
+	any:  bool, // a hit not backgrounded inside this frame (the frame as a whole may still be)
+}
+
+@(private = "file")
+Cli_Sleep_State :: struct {
+	frames:  [dynamic]Cli_Sleep_Frame,
+	bg_seen: bool, // a hit was backgrounded: a later `wait` waits for it
+}
+
+@(private = "file")
+cli_sleep_end_list :: proc(st: ^Cli_Sleep_State, bg: bool) {
+	f := &st.frames[len(st.frames) - 1]
+	if f.list {
+		if bg {
+			st.bg_seen = true
+		} else {
+			f.any = true
+		}
+	}
+	f.list = false
+}
+
+@(private = "file")
+cli_sleep_close :: proc(st: ^Cli_Sleep_State) {
+	if len(st.frames) <= 1 do return
+	cli_sleep_end_list(st, false)
+	f := pop(&st.frames)
+	if f.any do st.frames[len(st.frames) - 1].list = true
+}
+
+// no_foreground_sleep: one segment and the separator after it. A hit is held on its AND-OR list,
+// and on each enclosing group or compound command, until the list's terminator shows whether a
+// lone `&` backgrounds it. true: a foreground hit at the top level.
+@(private = "file")
+cli_sleep_step :: proc(st: ^Cli_Sleep_State, tokens: []string, quoted: []bool, sep: Cli_Sleep_Sep) -> bool {
+	first := ""
+	for t, k in tokens {
+		if t == "" do continue
+		if !quoted[k] do first = t
+		break
+	}
+	switch first {
+	case "if", "while", "until", "for", "select":
+		append(&st.frames, Cli_Sleep_Frame{kind = 1})
+	case "case":
+		append(&st.frames, Cli_Sleep_Frame{kind = 2})
+	case "fi", "done", "esac":
+		if st.frames[len(st.frames) - 1].kind != 0 do cli_sleep_close(st)
+	}
+	if cli_segment_matches_rule("no_foreground_sleep", tokens, quoted) || (st.bg_seen && cli_segment_matches_rule(CLI_SEG_WAIT, tokens, quoted)) {
+		st.frames[len(st.frames) - 1].list = true
+	}
+	switch sep {
+	case .Pipe:
+	case .Term:
+		cli_sleep_end_list(st, false)
+	case .Bg:
+		cli_sleep_end_list(st, true)
+	case .Open:
+		append(&st.frames, Cli_Sleep_Frame{})
+	case .Close:
+		// in case … esac a `)` ends a pattern
+		if st.frames[len(st.frames) - 1].kind == 0 do cli_sleep_close(st)
+	case .End:
+		for len(st.frames) > 1 do cli_sleep_close(st)
+		cli_sleep_end_list(st, false)
+	}
+	return st.frames[0].any
+}
+
 @(private = "file")
 Cli_Heredoc_Spec :: struct {
 	delim:      string,
@@ -1820,7 +1970,7 @@ cli_skip_heredocs :: proc(s: string, start: int, specs: []Cli_Heredoc_Spec) -> i
 
 policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	switch rule {
-	case "prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push":
+	case "prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push", "no_foreground_sleep":
 	case:
 		return false
 	}
@@ -1837,6 +1987,9 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	param_brace_depth := 0
 	arith_depth := 0
 	arith_paren_depth := 0
+	sleep_rule := rule == "no_foreground_sleep"
+	sleep_st := Cli_Sleep_State{frames = make([dynamic]Cli_Sleep_Frame, 0, 4, context.temp_allocator)}
+	append(&sleep_st.frames, Cli_Sleep_Frame{})
 
 	flush_tok :: proc(tokens: ^[dynamic]string, quoted: ^[dynamic]bool, cur: ^strings.Builder, in_tok, tok_quoted: ^bool) {
 		if !in_tok^ do return
@@ -2014,11 +2167,17 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 				arith_depth = 0
 				arith_paren_depth = 0
 			}
-			if c == '|' && idx + 1 < n && command_text[idx + 1] == '|' {
+			if c == '|' && idx + 1 < n && (command_text[idx + 1] == '|' || command_text[idx + 1] == '&') {
 				sep_len = 2
 			}
+			// ;; ;& ;;& end a case item as one separator
+			if c == ';' && idx + 1 < n && (command_text[idx + 1] == ';' || command_text[idx + 1] == '&') {
+				sep_len = 2
+				if command_text[idx + 1] == ';' && idx + 2 < n && command_text[idx + 2] == '&' do sep_len = 3
+			}
 		case '&':
-			prev_is_redir := idx > 0 && (command_text[idx - 1] == '>' || command_text[idx - 1] == '<')
+			// (and &> / &>> redirect output)
+			prev_is_redir := idx > 0 && (command_text[idx - 1] == '>' || command_text[idx - 1] == '<') || idx + 1 < n && command_text[idx + 1] == '>'
 			if !prev_is_redir {
 				is_sep = true
 				if idx + 1 < n && command_text[idx + 1] == '&' {
@@ -2034,7 +2193,17 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 
 		if is_sep {
 			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
-			if cli_segment_matches_rule(rule, tokens[:], quoted[:]) {
+			if sleep_rule {
+				sep: Cli_Sleep_Sep
+				switch c {
+				case '\n', ';': sep = .Term
+				case '&': sep = sep_len == 1 ? .Bg : .Pipe
+				case '(', '{', '$': sep = .Open
+				case ')', '}': sep = .Close
+				case: sep = .Pipe
+				}
+				if cli_sleep_step(&sleep_st, tokens[:], quoted[:], sep) do return true
+			} else if cli_segment_matches_rule(rule, tokens[:], quoted[:]) {
 				return true
 			}
 			clear(&tokens)
@@ -2053,12 +2222,13 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	}
 
 	flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+	if sleep_rule do return cli_sleep_step(&sleep_st, tokens[:], quoted[:], .End)
 	return cli_segment_matches_rule(rule, tokens[:], quoted[:])
 }
 
 @(private = "file")
 policy_match_any_command_guard :: proc(command_text: string) -> bool {
-	for rule in ([]string{"prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push"}) {
+	for rule in ([]string{"prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push", "no_foreground_sleep"}) {
 		if policy_match_command_guard(rule, command_text) do return true
 	}
 	return false
@@ -2069,6 +2239,8 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 	if get_text(input, "tool_name") != "Bash" do return
 	cmd := strings.trim_space(get_text(get_obj(input, "tool_input"), "command"))
 	if cmd == "" do return
+	// Claude's background shell (its bash_bg): no foreground wait to flag.
+	backgrounded := is_true(get_obj(input, "tool_input"), "run_in_background")
 	cmd = cut_utf8_bytes(cmd, POLICY_GUARD_CMD_MAX)
 
 	// Fast no-op before any socket I/O for benign commands that cannot match any vetted rule.
@@ -2100,6 +2272,7 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 		pol_id := get_text(po, "id")
 		rule := get_text(po, "rule")
 		if pol_id == "" || !policy_match_command_guard(rule, cmd) do continue
+		if backgrounded && rule == "no_foreground_sleep" do continue
 
 		if is_true(po, "shadow_mode") {
 			// Shadow mode: log hit silently with shadow:true and emit NOTHING on stdout.

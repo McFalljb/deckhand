@@ -46,7 +46,6 @@ Picker_Kind :: enum u8 {
 	Job_Owner,
 	Worktrees,
 	Skill_Scope,
-	Subprof_Skills,
 }
 
 Picker_Option :: struct {

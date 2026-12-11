@@ -751,7 +751,7 @@ focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementId) {
 	case "rename_project", "rename_session": return &rename_field, clay.ID("rename_text"), clay.ID("rename_field")
 	case "palette":        return &palette.field, clay.ID("palette_text"), clay.ID("palette_input")
 	case "sidebar_filter": return &filter_field, clay.ID("filter_text"), clay.ID("filter_box")
-	case "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input":
+	case "atlas_input", "atlas_memory_search", "atlas_sr_search":
 		return atlas_focused_field()
 	case "files_filter":   return &files_filter_field, clay.ID("files_filter_text"), clay.ID("files_filter_box")
 	case "settings_page":  return settings_page_field() // its search, or its add/rename field (ui_settings_page.odin)
@@ -2300,14 +2300,13 @@ ui_draw_field_cursor :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 	if f == nil do return
 	d := clay.GetElementData(text_id)
 	if !d.found do return
-	if !mod_prompt_open() && !picker_open() && (job_sheet_open() || action_item_open() || (settings_page_shown() && f.multiline)) {
+	if !mod_prompt_open() && !picker_open() && (job_sheet_open() || action_item_open()) {
 		// multi-line fields draw their own caret and composition;
 		// the input method's candidate window goes under that caret
 		r: [4]f32
 		ok: bool
 		if job_sheet_open() do r, ok = job_sheet_caret_rect(cmds)
-		else if action_item_open() do r, ok = action_item_caret_rect(cmds)
-		else do r, ok = sp_skill_body_caret_rect(cmds)
+		else do r, ok = action_item_caret_rect(cmds)
 		if ok {
 			ime.caret_rect = r
 			return

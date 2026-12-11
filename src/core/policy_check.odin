@@ -707,6 +707,8 @@ policy_rule_title :: proc(rule: string) -> string {
 		return "Prefer fd over find"
 	case POLICY_RULE_TESTS_BEFORE_PUSH:
 		return "Run tests before git push"
+	case POLICY_RULE_NO_FOREGROUND_SLEEP:
+		return "No long foreground sleep"
 	}
 	return rule
 }

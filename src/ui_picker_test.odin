@@ -503,7 +503,7 @@ ui_picker_worktree_branch_first_label_and_scrollable_list :: proc(t: ^testing.T)
 }
 
 @(test)
-ui_picker_atlas_uncapped_skill_scope_and_subprof_skills :: proc(t: ^testing.T) {
+ui_picker_atlas_uncapped_skill_scope :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	saved_projs := state.projects
 	saved_atlas := atlas_page
@@ -546,25 +546,6 @@ ui_picker_atlas_uncapped_skill_scope_and_subprof_skills :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(picker.options), 30) // all 30 projects, no 12-row cap!
 	picker_close(cancelled = true)
 
-	// 2. Subagent Skills picker: 25 skills (> old min(len(skills), 12) cap!) all present in ui_picker.
-	spa := atlas_res_reset_arena(.Subagents)
-	profs := make([dynamic]core.Atlas_Wire_Subagent_Profile, 0, 1, spa)
-	sk_init := make([dynamic]string, 0, 1, spa)
-	append(&sk_init, strings.clone("skill-22", spa))
-	append(&profs, core.Atlas_Wire_Subagent_Profile{
-		role       = strings.clone("reviewer", spa),
-		slug       = strings.clone("reviewer", spa),
-		scope_kind = strings.clone("global", spa),
-		skills     = sk_init[:],
-	})
-	atlas_page.subagent_profiles.profiles = profs[:]
-
-	atlas_subprof_open_skills_picker(0, {120, 200, 140, 24})
-	testing.expect(t, picker_open() && picker_is(.Subprof_Skills), "subprof skills opened in floating ui_picker")
-	testing.expect_value(t, picker.mode, Picker_Mode.Multi)
-	testing.expect_value(t, len(picker.options), 25) // all 25 skills, no 12-skill cap!
-	testing.expect_value(t, picker_checked_count(), 1)
-	testing.expect(t, picker.options[22].checked, "skill-22 pre-checked beyond index 12")
 	picker_close(cancelled = true)
 }
 
@@ -812,7 +793,7 @@ ui_picker_adopt_cancel_reverts_and_all_preset_1200_projects :: proc(t: ^testing.
 }
 
 @(test)
-ui_picker_subprof_skills_cas_and_busy_toast :: proc(t: ^testing.T) {
+ui_picker_subprof_quick_controls_cas_and_busy_toast :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	saved_atlas := atlas_page
 	saved_toast := toast
@@ -846,18 +827,27 @@ ui_picker_subprof_skills_cas_and_busy_toast :: proc(t: ^testing.T) {
 		key  = strings.clone("worker"),
 	})
 
-	// When profile is already mutating, Apply refuses with an explicit error toast instead of silently dropping!
-	atlas_subprof_open_skills_picker(0, {100, 100, 140, 24})
-	testing.expect(t, picker_is(.Subprof_Skills), "subprof skills picker open")
-	_ = picker_test_key(.ENTER)
-	testing.expect(t, !picker_open(), "picker closed on Apply")
-	testing.expect(t, toast.err && strings.contains(toast.text, "already in progress"), fmt.tprintf("expected busy toast, got: %q (err=%v)", toast.text, toast.err))
+	sp_sections_set_str(&sp_sub.sel_key, "worker")
+	sp_sub.sel_is_native, sp_sub.sel_is_archived = false, false
+	defer sp_sections_set_str(&sp_sub.sel_key, "")
+	saved_cur, saved_on, saved_sec := state.current_session, spage.on, spage.section
+	state.current_session, spage.on, spage.section = 0, true, .Subagents // Settings › Subagents shows
+	defer state.current_session, spage.on, spage.section = saved_cur, saved_on, saved_sec
 
-	// When not mutating and profile exists with a stale hash, core CAS rejects expected_hash mismatch!
+	// Settings' quick Model control while the profile is still being saved: refused with a toast
+	settings_ex_click({kind = .Sub_Model_Pick, idx = 0})
+	testing.expect(t, picker_is(.Subprof_Model), "the subagent model picker open")
+	picker_test_type("openai/gpt-5")
+	_ = picker_test_key(.ENTER)
+	testing.expect(t, !picker_open(), "picker closed on pick")
+	testing.expect(t, toast.err && strings.contains(toast.text, "still being saved"), fmt.tprintf("expected busy toast, got: %q (err=%v)", toast.text, toast.err))
+
+	// Not mutating, the file changed since (a stale hash): core's CAS refuses it, said in a toast
 	toast_clear()
 	atlas_ops_clear()
-	atlas_subprof_open_skills_picker(0, {100, 100, 140, 24})
-	_ = picker_test_key(.SPACE) // toggle sk-a
+	settings_ex_click({kind = .Sub_Thinking_Pick, idx = 0})
+	testing.expect(t, picker_is(.Subprof_Thinking), "the thinking picker open")
+	_ = picker_test_key(.DOWN)
 	_ = picker_test_key(.ENTER)
 	testing.expect(t, toast.err && toast.text != "", fmt.tprintf("expected CAS error toast from core, got: %q", toast.text))
 }

@@ -169,6 +169,7 @@ serve_main :: proc(args: []string) -> int {
 	core.machines_reachable_grant_take() // Linux: an install over ssh let other machines connect (machine_install.odin)
 	core.machines_load() // other machines over SSH (machines.odin): links start at the loop's first turn
 	core.holder_adopt_all()
+	core.core_collect_after_adopt(data) // the installed versions no tab uses any more (core_versions.odin)
 	if files {
 		core.mod_host_on_startup(core.hc.previous == "crash")
 		_ = core.rule_pending_count_refresh()

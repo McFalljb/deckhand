@@ -221,20 +221,6 @@ Atlas_Drawer_Adopt_Restore :: struct {
 	force_overwrite:      bool,
 }
 
-Atlas_Drawer_Subprof_New :: struct {
-	tpl_idx:       int,
-	scope_project: bool,
-	err:           string, // heap
-}
-
-Atlas_Drawer_Subprof_Clone :: struct {
-	key: string, // heap
-}
-
-Atlas_Drawer_Subprof_Meta :: struct {
-	key: string, // heap
-}
-
 Atlas_Drawer_Subprof_Reset :: struct {
 	role_key: string, // heap
 }
@@ -259,9 +245,6 @@ Atlas_Drawer :: union {
 	Atlas_Drawer_Skills_Adopt_All,
 	Atlas_Drawer_Skill_Remove,
 	Atlas_Drawer_Adopt_Restore,
-	Atlas_Drawer_Subprof_New,
-	Atlas_Drawer_Subprof_Clone,
-	Atlas_Drawer_Subprof_Meta,
 	Atlas_Drawer_Subprof_Reset,
 	Atlas_Drawer_Subprof_Adopt,
 	Atlas_Drawer_Subprof_Adopt_All,
@@ -304,24 +287,6 @@ atlas_drawer_clear :: proc() {
 		delete(d.id, heap)
 		delete(d.source_path, heap)
 		delete(d.dest_path, heap)
-	case Atlas_Drawer_Subprof_New:
-		delete(d.err, heap)
-		tf_set(&atlas_page.drawer_field, "")
-		if atlas_page.focus_input == .Subprof_New_Slug || state.focus_widget == "atlas_subprof_slug" {
-			atlas_focus_clear()
-		}
-	case Atlas_Drawer_Subprof_Clone:
-		delete(d.key, heap)
-		tf_set(&atlas_page.drawer_field, "")
-		if atlas_page.focus_input == .Subprof_Clone_Slug || state.focus_widget == "atlas_subprof_clone_slug" {
-			atlas_focus_clear()
-		}
-	case Atlas_Drawer_Subprof_Meta:
-		delete(d.key, heap)
-		tf_set(&atlas_page.drawer_field, "")
-		if atlas_page.focus_input == .Subprof_Meta_Input || state.focus_widget == "atlas_subprof_meta_input" {
-			atlas_focus_clear()
-		}
 	case Atlas_Drawer_Subprof_Reset:
 		delete(d.role_key, heap)
 	case Atlas_Drawer_Subprof_Adopt:
@@ -738,7 +703,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Subprof_Reset:
 		return {fail_msg = "Could not reset subagent profile", ok_msg = "Reset subagent profile to built-in default", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
 	case .Subprof_Patch:
-		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done}
+		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done, on_fail = sp_sub_patch_fail}
 	case .Subprof_Create:
 		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_create_done, on_fail = atlas_subprof_create_fail}
 	case .Subprof_Clone:
@@ -941,7 +906,11 @@ atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: str
 		handled := spec.on_fail != nil && spec.on_fail(kind, r, key, arg1, arg2, uval, bval)
 		if !handled && !spec.silent_err {
 			fb := spec.fail_msg != "" ? spec.fail_msg : "Action failed"
-			if !r.ok {
+			if !r.ok && spec.refresh_on_err && strings.contains(r.error, "expected_hash mismatch") {
+				// an edit made since the list was read: the list reloads (refresh_on_err), the user tries again
+				name := sp_sub_file_for_key(key)
+				toast_show(fmt.tprintf("%s changed on disk; reloaded, try again", name != "" ? name : "The file"), err = true)
+			} else if !r.ok {
 				toast_show(r.error != "" ? r.error : fb, err = true)
 			} else {
 				toast_show(fmt.tprintf("%s — background core reply did not finish", fb), err = true)
@@ -1017,7 +986,6 @@ atlas_page_cleanup :: proc() {
 	delete(atlas_page.mem_edit_text.buf)
 	delete(atlas_page.mem_edit_why.buf)
 	delete(atlas_page.sr_field.buf)
-	delete(atlas_page.drawer_field.buf)
 	atlas_page = {
 		tab                 = .Chat,
 		inbox_expanded      = -1,

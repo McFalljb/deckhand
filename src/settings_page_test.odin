@@ -135,8 +135,8 @@ settings_page_opens_runs_and_goes_back :: proc(t: ^testing.T) {
 }
 
 // The palette's Edit … settings entries while the page shows (#116): no session is current there,
-// so they open in the session the page was opened from, shown again first, as the page's own rows
-// do; they were not listed at all.
+// so they open in the session the page was opened from, behind the page, as its own Open file
+// rows do (settings_open_file): the page stays, a toast with Show; they were not listed at all.
 @(test)
 settings_page_palette_file_entries :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -155,13 +155,18 @@ settings_page_palette_file_entries :: proc(t: ^testing.T) {
 		of, _ := c.(core.Open_File)
 		testing.expectf(t, of.session == 10, "%s opens in the page's session: %v", id, c)
 	}
+	toast_clear()
 	action_run("edit_claude_md")
 	core.inbox_drain()
-	testing.expect(t, !settings_page_shown(), "the page goes")
-	testing.expect_value(t, state.current_session, u64(10))
-	cs := core.cur()
-	testing.expect(t, cs != nil && len(cs.tabs) == 2 && cs.tabs[1].title == "CLAUDE.md", "CLAUDE.md opened in it")
+	testing.expect(t, settings_page_shown(), "the page stays")
+	testing.expect_value(t, state.current_session, 0)
+	testing.expect_value(t, state.shown_before, 10)
+	cs := core.find_session(10)
+	testing.expect(t, cs != nil && len(cs.tabs) == 2 && cs.tabs[1].title == "CLAUDE.md", "CLAUDE.md opened in it, behind")
+	testing.expect(t, strings.has_prefix(toast.text, "Opened CLAUDE.md in ") && toast.action == "Show", toast.text)
 	// with the session on screen: its own entries as before (no session named)
+	settings_page_close()
+	core.inbox_drain()
 	c, ok := action_by_id("edit_claude_md").make()
 	testing.expect(t, ok && c.(core.Open_File).session == 0, "the current session's")
 }
@@ -386,7 +391,8 @@ settings_page_file_menu :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	testing.expect(t, os.exists(fmt.tprintf("%s/.pi/agent/prompts/new.md", os.get_env("HOME", context.temp_allocator))), "made")
 	_ = ui_layout(1600, 900)
-	testing.expect(t, !settings_page_shown(), "opened: the session shows")
+	testing.expect(t, settings_page_shown(), "opened behind the page: Settings stays")
+	testing.expect(t, strings.has_prefix(toast.text, "Opened new.md in ") && toast.action == "Show", toast.text)
 	s := core.find_session(10)
 	testing.expect(t, s != nil && len(s.tabs) == 2 && s.tabs[1].title == "new.md", "in the session it was opened from")
 }
@@ -545,4 +551,31 @@ settings_nav_clipped_row_tip :: proc(t: ^testing.T) {
 @(private = "file")
 sp_note_of :: proc(sec: core.Setting_Section) -> string {
 	return sec == .Jobs && state.settings.jobs_paused ? "Paused" : ""
+}
+
+// A missing row's Create with no session to open it in and Atlas unable to start (pi missing:
+// the core's fallback for open_file background refuses): the file is made all the same, and the
+// toast says so, with why it didn't open; the row then offers Open.
+@(test)
+settings_page_create_says_made_when_it_cannot_open :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	sp_test_setup()
+	defer sp_test_setup()
+	home := os.get_env("HOME", context.temp_allocator)
+	os.make_directory_all(fmt.tprintf("%s/.claude", home))
+	path := fmt.tprintf("%s/.claude/CLAUDE.md", home)
+	settings_page_open()
+	core.inbox_drain()
+	// no session under the page, no Atlas, no pi
+	for &s in state.open_sessions do s.missing = true
+	state.shown_before, state.home = 0, 0
+	core.harness_installed_probe[.Pi] = proc() -> bool {return false}
+	defer core.harness_installed_probe[.Pi] = stand_in_installed
+	testing.expect(t, settings_page_shown() && settings_page_session() == 0, "the page over no session")
+	toast_clear()
+	settings_open_file(path, create = true)
+	core.inbox_drain()
+	testing.expect(t, os.exists(path), "made")
+	testing.expect(t, toast.err && strings.has_prefix(toast.text, "Created CLAUDE.md, but could not open it: Atlas needs pi"), toast.text)
+	testing.expect_value(t, state.home, 0)
 }

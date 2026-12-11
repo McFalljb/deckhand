@@ -3,16 +3,20 @@ package main
 // The job sheet (focus widget "job_sheet"): New job and Edit job as a form
 // that writes the job's note (jobs_form.odin). The note stays the source of
 // truth: Create writes a new note as job_create does (enabled: true), Save
-// rewrites only the frontmatter keys the form shows, the title and the
-// `## Prompt` section.
+// rewrites only the frontmatter keys the form shows, the title and the steps
+// that changed (core/jobs_form.odin).
 //
 //   main:  Name; Project (dropdown: your projects, Atlas, Chats, None: sets
 //          folder: and for_project:); Schedule (presets or custom, the next
 //          run or why it does not parse, live); Model (dropdown + custom) &
-//          Thinking chips; Prompt (roomy full-width editor); Access; Notify;
+//          Thinking chips; Steps (the job's steps in the order they run, each a
+//          card: its number and kind, an optional name, Up, Down, Remove, its text
+//          (a Script's command; a Prompt's, Follow-up's or Handoff's text) and what
+//          it can say (job_form_step_hint); then + Script, + Prompt, + Follow-up,
+//          + Handoff, and the parser's warnings); Access; Notify;
 //          Advanced (folded: enabled, folder, hours, max_cost, timeout, max_turns, touches,
-//          worktree; the script: its command, script_timeout, script_env (names only); the
-//          handoff: its prompt, max_sessions, handoff_model (a model dropdown as Model's)).
+//          worktree; the scripts': script_timeout, script_env (names only); the
+//          handoff's: max_sessions, handoff_model (a model dropdown as Model's)).
 //   right: optional live Markdown preview toggled by "Preview note" (hidden
 //          by default so the form and prompt have the full width).
 //
@@ -65,7 +69,6 @@ Sheet_Field :: enum u8 {
 	Every_N,
 	At,
 	Custom,
-	Prompt,
 	Model,
 	Folder,
 	Hours,
@@ -74,20 +77,22 @@ Sheet_Field :: enum u8 {
 	Max_Turns,
 	Touches,
 	Worktree,
-	Check,
 	Script_Timeout,
 	Script_Env,
-	Handoff,
 	Max_Sessions,
 	Handoff_Model,
 	Note, // note mode: the whole note
+	// the steps' (sheet_step_field): step i's text is Step_Text + i, its name Step_Name + i
+	Step_Text,
+	Step_Text_Last = Step_Text + core.JOB_STEPS_MAX - 1,
+	Step_Name,
+	Step_Name_Last = Step_Name + core.JOB_STEPS_MAX - 1,
 }
-SHEET_FIELD_LABELS := [Sheet_Field]string {
+SHEET_FIELD_LABELS := #sparse[Sheet_Field]string {
 	.Name      = "Name",
 	.Every_N   = "Every",
 	.At        = "At",
 	.Custom    = "Schedule",
-	.Prompt    = "Prompt",
 	.Model     = "Model",
 	.Folder    = "Folder",
 	.Hours     = "Hours",
@@ -96,20 +101,18 @@ SHEET_FIELD_LABELS := [Sheet_Field]string {
 	.Max_Turns = "Max turns",
 	.Touches   = "Touches",
 	.Worktree  = "Worktree",
-	.Check     = "Script",
 	.Script_Timeout = "Script timeout",
 	.Script_Env = "Script env",
-	.Handoff   = "Handoff",
 	.Max_Sessions = "Max sessions",
 	.Handoff_Model = "Handoff model",
 	.Note      = "Note",
+	.Step_Text = "Step", .Step_Text_Last = "Step", .Step_Name = "Name", .Step_Name_Last = "Name",
 }
-SHEET_FIELD_HINTS := [Sheet_Field]string {
+SHEET_FIELD_HINTS := #sparse[Sheet_Field]string {
 	.Name      = "Morning PR triage",
 	.Every_N   = "2",
 	.At        = "07:00",
 	.Custom    = `cron "0 7 * * 1-5", "every 30m" or "at 2026-11-03 09:00"`,
-	.Prompt    = "What should pi do, and what should its summary say?",
 	.Model     = "provider/id (default: pi's default)",
 	.Folder    = "~/code/project (working directory)",
 	.Hours     = `"07-22": only start in these hours`,
@@ -118,13 +121,44 @@ SHEET_FIELD_HINTS := [Sheet_Field]string {
 	.Max_Turns = "40",
 	.Touches   = "src/, docs/ (comma-separated paths/areas)",
 	.Worktree  = "false",
-	.Check     = "Optional shell command Deckhand runs before pi (## Script)",
 	.Script_Timeout = "5m",
 	.Script_Env = "GH_TOKEN, WIZ_CLIENT_ID (names only)",
-	.Handoff   = "Optional: the prompt each opened session gets, one per item (## Handoff)",
 	.Max_Sessions = "5 (1 to 20 per run)",
 	.Handoff_Model = "provider/id (default: pi's default)",
 	.Note      = "",
+	.Step_Text = "", .Step_Text_Last = "", .Step_Name = "", .Step_Name_Last = "", // sheet_hint
+}
+
+// A step's text hint, by its kind (sheet_hint).
+SHEET_STEP_HINTS := [core.Job_Step_Kind]string {
+	.Script    = "A shell command Deckhand runs in the job's folder (## Script)",
+	.Prompt    = "What should pi do, and what should its summary say? (## Prompt: a fresh pi)",
+	.Follow_Up = "What to ask next, in the same conversation as the Prompt above (## Follow-up)",
+	.Handoff   = "The prompt each opened session gets, one per item (## Handoff)",
+}
+
+// Step i's text field (name: its name field).
+sheet_step_field :: proc(i: int, name := false) -> Sheet_Field {
+	return Sheet_Field(int(name ? Sheet_Field.Step_Name : Sheet_Field.Step_Text) + i)
+}
+
+// The step field f is (i = -1: not a step's).
+@(private = "file")
+sheet_step_of :: proc(f: Sheet_Field) -> (i: int, name: bool) {
+	switch {
+	case f >= .Step_Name: return int(f) - int(Sheet_Field.Step_Name), true
+	case f >= .Step_Text: return int(f) - int(Sheet_Field.Step_Text), false
+	}
+	return -1, false
+}
+
+// A field's hint (a step's by its kind).
+@(private = "file")
+sheet_hint :: proc(f: Sheet_Field) -> string {
+	i, name := sheet_step_of(f)
+	if i < 0 do return SHEET_FIELD_HINTS[f]
+	if name do return "Name (optional)"
+	return SHEET_STEP_HINTS[job_sheet.step_kind[i]]
 }
 
 JOB_ACCESS_CHOICES := [?]string{"read", "full"}
@@ -155,6 +189,10 @@ Sheet_Hit_Kind :: enum u8 {
 	Runs_Refresh,   // 19: refresh Job_Runs
 	Run_Open,       // 20: open run summary.md (index into runs)
 	Handoff_Model_Menu, // 21: opens Picker_Job_Model for handoff_model
+	Step_Add,      // 22: jsstep_add (index Job_Step_Kind): + Script, + Prompt, + Follow-up, + Handoff
+	Step_Up,       // 23: jsstep_up (index: the step)
+	Step_Down,     // 24: jsstep_down
+	Step_Remove,   // 25: jsstep_rm
 }
 Hit_Job_Sheet :: struct {
 	what:  Sheet_Hit_Kind,
@@ -174,7 +212,13 @@ Job_Sheet_UI :: struct {
 	orig:         string, // heap: its text when opened (Save refuses when the file changed since)
 	base:         string, // heap: the note the form is written into ("" = a new one from the template)
 	id, date:     string, // heap: a new note's
-	fields:       [Sheet_Field]Text_Field,
+	fields:       #sparse[Sheet_Field]Text_Field,
+	kept:         #sparse[Sheet_Field]Sheet_Kept, // a field's text as set when the field shows it otherwise (fset)
+	warn_text, warn_base: string, // heap: the note (and base) warns was made for (sheet_steps)
+	warns:        [dynamic]string, // heap: the parser's warnings about warn_text, then job_form_steps_notice's
+	n_steps:      int, // the steps shown (their fields: sheet_step_field)
+	step_kind:    [core.JOB_STEPS_MAX]core.Job_Step_Kind,
+	step_from:    [core.JOB_STEPS_MAX]int, // Job_Form_Step.from: the note's step it was read from (0 = new)
 	focus:        Sheet_Field,
 	owner:        string, // heap: the for_project value
 	folder:       string, // heap: folder: as written
@@ -204,6 +248,13 @@ Job_Sheet_UI :: struct {
 Sheet_Owner :: struct {
 	label, value, folder: string, // heap
 }
+// A text the field could not show as it is (tf_insert: a tab becomes a space, control characters
+// go; heap): while the field shows what it made of it (shown), the form reads orig, so a step or
+// setting the user did not touch is written back as the note has it.
+Sheet_Kept :: struct {
+	orig, shown: string,
+	set:         bool,
+}
 job_sheet: Job_Sheet_UI
 
 job_sheet_open :: proc() -> bool {return job_sheet.open}
@@ -216,14 +267,25 @@ set_s :: proc(dst: ^string, v: string) {
 
 @(private = "file")
 fset :: proc(f: Sheet_Field, s: string) {
+	s := strings.clone(s, context.temp_allocator) // (it may be the kept text freed below)
 	tf := &job_sheet.fields[f]
-	tf.multiline = f == .Prompt || f == .Note || f == .Check || f == .Handoff
+	tf.multiline = f == .Note || (f >= .Step_Text && f <= .Step_Text_Last)
 	tf_set(tf, s)
 	tf.anchor = tf.cursor
+	k := &job_sheet.kept[f]
+	delete(k.orig)
+	delete(k.shown)
+	k^ = {}
+	if tf_text(tf) != s do k^ = {orig = strings.clone(s), shown = strings.clone(tf_text(tf)), set = true}
 }
 
+// A field's text: as set (fset) while it shows what it was set to, else as typed.
 @(private = "file")
-ftext :: proc(f: Sheet_Field) -> string {return tf_text(&job_sheet.fields[f])}
+ftext :: proc(f: Sheet_Field) -> string {
+	t := tf_text(&job_sheet.fields[f])
+	if k := &job_sheet.kept[f]; k.set && t == k.shown do return k.orig
+	return t
+}
 
 // The owner choices: projects (shown ones, the selected first, then by
 // recent activity), then Atlas, Chats, None.
@@ -267,7 +329,6 @@ job_sheet_form :: proc() -> (f: Job_Form, err: string) {
 	f.for_project = u.owner
 	fld := strings.trim_space(ftext(.Folder))
 	f.folder = fld != "" ? fld : u.folder
-	f.prompt = ftext(.Prompt)
 	f.access = JOB_ACCESS_CHOICES[clamp(u.access, 0, len(JOB_ACCESS_CHOICES) - 1)]
 	f.notify = JOB_NOTIFY_CHOICES[clamp(u.notify, 0, len(JOB_NOTIFY_CHOICES) - 1)]
 	f.model, f.hours, f.max_cost = strings.trim_space(ftext(.Model)), strings.trim_space(ftext(.Hours)), strings.trim_space(ftext(.Max_Cost))
@@ -276,9 +337,10 @@ job_sheet_form :: proc() -> (f: Job_Form, err: string) {
 	f.disabled = u.path != "" ? u.disabled : false
 	f.touches = strings.trim_space(ftext(.Touches))
 	f.worktree = strings.trim_space(ftext(.Worktree))
-	f.check = strings.trim_space(ftext(.Check))
 	f.script_timeout, f.script_env = strings.trim_space(ftext(.Script_Timeout)), strings.trim_space(ftext(.Script_Env))
-	f.handoff, f.max_sessions, f.handoff_model = strings.trim_space(ftext(.Handoff)), strings.trim_space(ftext(.Max_Sessions)), strings.trim_space(ftext(.Handoff_Model))
+	f.max_sessions, f.handoff_model = strings.trim_space(ftext(.Max_Sessions)), strings.trim_space(ftext(.Handoff_Model))
+	f.stepped, f.n_steps = true, u.n_steps
+	for i in 0 ..< u.n_steps do f.steps[i] = {kind = u.step_kind[i], name = strings.trim_space(ftext(sheet_step_field(i, name = true))), text = ftext(sheet_step_field(i)), from = u.step_from[i]}
 	f.schedule, err = sched_preset_text(u.preset, ftext(.Every_N), ftext(.At), ftext(.Custom))
 	return
 }
@@ -287,25 +349,32 @@ job_sheet_form :: proc() -> (f: Job_Form, err: string) {
 // parses). lenient: the form's own checks are skipped (Edit as note).
 job_sheet_note :: proc(lenient := false) -> (text, err: string) {
 	u := &job_sheet
-	if u.note_mode do text = ftext(.Note)
-	else {
-		f, ferr := job_sheet_form()
-		if ferr != "" && !lenient do return "", ferr
-		if f.schedule == "" do f.schedule = "manual"
-		if u.base != "" do text, err = job_note_apply_form(u.base, f, check = !lenient)
-		else do text, err = job_form_new_note(f, u.id, u.date, check = !lenient)
-		if err != "" do return text, err
-	}
+	text, err = sheet_note_text(lenient)
+	if err != "" do return
 	d := core.job_parse(text, u.path != "" ? u.path : "/new.md", context.temp_allocator)
 	return text, d.err
 }
 
-// Fills the fields from a form.
+// job_sheet_note's text, unparsed: what the form writes (or the note mode's text) and the form's
+// own refusal.
 @(private = "file")
-sheet_fill :: proc(f: Job_Form) {
+sheet_note_text :: proc(lenient := false) -> (text, err: string) {
 	u := &job_sheet
+	if u.note_mode do return ftext(.Note), ""
+	f, ferr := job_sheet_form()
+	if ferr != "" && !lenient do return "", ferr
+	if f.schedule == "" do f.schedule = "manual"
+	if u.base != "" do return job_note_apply_form(u.base, f, check = !lenient)
+	return job_form_new_note(f, u.id, u.date, check = !lenient)
+}
+
+// Fills the fields from a form (its steps as a list: the note it was read from is u.base).
+@(private = "file")
+sheet_fill :: proc(form: Job_Form) {
+	u := &job_sheet
+	f := core.job_form_steps(form, u.base)
+	sheet_steps_set(f)
 	fset(.Name, f.name)
-	fset(.Prompt, f.prompt)
 	set_s(&u.owner, f.for_project)
 	fld := f.folder != "" ? f.folder : "~"
 	set_s(&u.folder, fld)
@@ -327,15 +396,71 @@ sheet_fill :: proc(f: Job_Form) {
 	fset(.Max_Turns, f.max_turns)
 	fset(.Touches, f.touches)
 	fset(.Worktree, f.worktree)
-	fset(.Check, f.check)
 	fset(.Script_Timeout, f.script_timeout)
 	fset(.Script_Env, f.script_env)
-	fset(.Handoff, f.handoff)
 	fset(.Max_Sessions, f.max_sessions)
 	fset(.Handoff_Model, f.handoff_model)
 	u.custom_handoff_model = false
-	u.advanced = f.hours != "" || f.max_cost != "" || f.timeout != "" || f.max_turns != "" || f.disabled || f.touches != "" || f.worktree != "" || f.check != "" || f.script_timeout != "" || f.script_env != "" || f.handoff != "" || f.max_sessions != "" || f.handoff_model != ""
+	u.advanced = f.hours != "" || f.max_cost != "" || f.timeout != "" || f.max_turns != "" || f.disabled || f.touches != "" || f.worktree != "" || f.script_timeout != "" || f.script_env != "" || f.max_sessions != "" || f.handoff_model != ""
 	sheet_owners_build()
+}
+
+// The step list's fields from f's list. f's texts may be views into these same fields (from
+// job_sheet_form, as Up, Down and Remove pass them): copied first, so a field set does not
+// change a text still to be set.
+@(private = "file")
+sheet_steps_set :: proc(f: Job_Form) {
+	u := &job_sheet
+	u.n_steps = f.n_steps
+	steps := f.steps
+	for &st in steps[:f.n_steps] do st.text, st.name = strings.clone(st.text, context.temp_allocator), strings.clone(st.name, context.temp_allocator)
+	for i in 0 ..< core.JOB_STEPS_MAX {
+		st: core.Job_Form_Step
+		if i < f.n_steps do st = steps[i]
+		u.step_kind[i], u.step_from[i] = st.kind, st.from
+		fset(sheet_step_field(i), st.text)
+		fset(sheet_step_field(i, name = true), st.name)
+	}
+}
+
+// + Script, + Prompt, + Follow-up, + Handoff (job_form_step_add: before a Handoff that ends the
+// list); Up, Down, Remove. The keyboard goes to the new step's text, or stays with the step it
+// was in.
+job_sheet_step_add :: proc(kind: core.Job_Step_Kind) {
+	f, _ := job_sheet_form()
+	at, err := core.job_form_step_add(&f, kind)
+	if err != "" {
+		set_s(&job_sheet.err, err)
+		return
+	}
+	set_s(&job_sheet.err, "")
+	sheet_steps_set(f)
+	job_sheet.focus = sheet_step_field(at)
+}
+
+job_sheet_step_remove :: proc(i: int) {
+	u := &job_sheet
+	f, _ := job_sheet_form()
+	if i < 0 || i >= f.n_steps do return
+	fi, name := sheet_step_of(u.focus)
+	core.job_form_step_remove(&f, i)
+	sheet_steps_set(f)
+	switch {
+	case fi == i:  u.focus = .Name
+	case fi > i:   u.focus = sheet_step_field(fi - 1, name)
+	}
+}
+
+job_sheet_step_move :: proc(i, by: int) {
+	u := &job_sheet
+	f, _ := job_sheet_form()
+	if !core.job_form_step_move(&f, i, by) do return
+	fi, name := sheet_step_of(u.focus)
+	sheet_steps_set(f)
+	switch fi {
+	case i:      u.focus = sheet_step_field(i + by, name)
+	case i + by: u.focus = sheet_step_field(i, name)
+	}
 }
 
 // ---- Run History async loader (Job_Runs) ----
@@ -541,7 +666,9 @@ job_sheet_apply :: proc(c: core.Job_Sheet, caller: core.Caller) -> (core.Result,
 		owner, folder, oerr := core.job_owner_for_create(c.for_project)
 		if oerr != "" do owner, folder = "none", "~"
 		if c.for_project == "" do owner, folder = "none", "~"
-		sheet_fill({for_project = owner, folder = folder, schedule = "manual", access = "read", notify = "always"})
+		f := Job_Form{for_project = owner, folder = folder, schedule = "manual", access = "read", notify = "always"}
+		core.job_form_step_add(&f, .Prompt) // a new job starts with a prompt
+		sheet_fill(f)
 		fset(.Note, "")
 	}
 	set_s(&u.start, sheet_now_text())
@@ -567,7 +694,7 @@ sheet_load :: proc(path_: string) -> string {
 	u.note_mode, u.focus = false, .Name
 	f, ferr := job_form_from_note(string(data))
 	if ferr != "" { 	// the note does not read as a form: its text
-		sheet_fill({access = "read", notify = "always"})
+		sheet_fill({access = "read", notify = "always", stepped = true})
 		u.note_mode = true
 		fset(.Note, string(data))
 		u.focus = .Note
@@ -970,7 +1097,7 @@ sheet_field :: proc(f: Sheet_Field, min_h: f32 = 0, mono := false, field_w: f32 
 				clip   = {horizontal = true, childOffset = {-tf.scroll_x, 0}},
 			}) {
 				if s == "" && !focused {
-					clay.TextDynamic(clip(SHEET_FIELD_HINTS[f], inner_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
+					clay.TextDynamic(clip(sheet_hint(f), inner_w, FONT_UI_SMALL), txt_single(th.text_muted, FONT_UI_SMALL))
 				} else if clay.UI(focused ? clay.ID("jstext") : clay.ID("jstext_idle", u32(f)))({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}}}) {
 					clay.TextDynamic(shown, txt_single(th.text, font))
 				}
@@ -987,7 +1114,7 @@ sheet_field :: proc(f: Sheet_Field, min_h: f32 = 0, mono := false, field_w: f32 
 	}) {
 		s := tf_text(tf)
 		if s == "" && !focused {
-			clay.TextDynamic(wrap_long_tokens(SHEET_FIELD_HINTS[f], inner_w, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
+			clay.TextDynamic(wrap_long_tokens(sheet_hint(f), inner_w, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
 		} else {
 			shown := s
 			if focused {
@@ -1045,6 +1172,8 @@ SHEET_CHIP_IDS := [Sheet_Hit_Kind]string {
 	.Notify      = "jsnotify",
 	.Thinking    = "jsthinking",
 	.Preview     = "jspreview",
+	.Step_Add    = "jsstep_add",
+	.Step_Up = "", .Step_Down = "", .Step_Remove = "",
 	.Field = "", .Owner_Menu = "", .Model_Menu = "", .Advanced = "", .Mode = "", .Open_Editor = "", .Cancel = "", .Save = "", .Reload = "", .Keep_Editing = "", .Confirm_Prompt = "",
 	.Enabled_Toggle = "", .Tab_Form = "", .Tab_History = "", .Runs_Refresh = "", .Run_Open = "", .Handoff_Model_Menu = "",
 }
@@ -1139,8 +1268,8 @@ sheet_form :: proc(lw, form_w: f32) {
 		}
 	}
 	if clay.UI()(row("", lw)) {
-		sheet_label("Prompt", lw)
-		sheet_field(.Prompt, px(10 * SHEET_ROW_H), field_w = ctrl_w)
+		sheet_label("Steps", lw)
+		sheet_steps(ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Access", lw)
@@ -1154,7 +1283,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	_, em := overlay(id, false, ui_hover == Hit(Hit_Job_Sheet{what = .Advanced}))
 	if clay.UI(id)({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(SHEET_ROW_H))}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
 		icon(u.advanced ? .Chevron_Down : .Chevron_Right, mix(th.text_muted, th.text, em), ICON_SIZE_SM)
-		clay.TextDynamic("Advanced: folder, limits, script, handoff…", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
+		clay.TextDynamic("Advanced: folder, limits, scripts' and handoff's settings…", txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
 	}
 	if u.advanced {
 		if u.path != "" {
@@ -1179,10 +1308,6 @@ sheet_form :: proc(lw, form_w: f32) {
 				sheet_field(f, field_w = ctrl_w)
 			}
 		}
-		if clay.UI()(row("", lw)) {
-			sheet_label(SHEET_FIELD_LABELS[.Check], lw)
-			sheet_field(.Check, px(3 * SHEET_ROW_H), mono = true, field_w = ctrl_w)
-		}
 		hint :: proc(text: string, w: f32) {
 			clay.TextDynamic(wrap_long_tokens(text, w, FONT_UI_SMALL), txt_wrap(theme().text_muted, FONT_UI_SMALL, .Words))
 		}
@@ -1198,13 +1323,6 @@ sheet_form :: proc(lw, form_w: f32) {
 			}
 		}
 		if clay.UI()(row("", lw)) {
-			sheet_label(SHEET_FIELD_LABELS[.Handoff], lw)
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_1)}}) {
-				sheet_field(.Handoff, px(4 * SHEET_ROW_H), field_w = ctrl_w)
-				hint("One pi session per item, each with this prompt. It can say {key} {folder} {title} {item_file}", ctrl_w)
-			}
-		}
-		if clay.UI()(row("", lw)) {
 			sheet_label(SHEET_FIELD_LABELS[.Max_Sessions], lw)
 			sheet_field(.Max_Sessions, field_w = ctrl_w)
 		}
@@ -1215,6 +1333,66 @@ sheet_form :: proc(lw, form_w: f32) {
 				if u.custom_handoff_model do sheet_field(.Handoff_Model, field_w = ctrl_w)
 			}
 		}
+	}
+}
+
+// The steps: a card each (its number and kind, its name, Up, Down, Remove; its text; what it can
+// say), then the add chips and the parser's warnings (a legacy note's "move ## Script above").
+@(private = "file")
+sheet_steps :: proc(w: f32) {
+	th := theme()
+	u := &job_sheet
+	f, _ := job_sheet_form()
+	small_btn :: proc(id: clay.ElementId, label: string, hov: bool) {
+		th := theme()
+		bg, em := overlay(id, false, hov)
+		if clay.UI(id)({
+			layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(CHIP_H))}, padding = {pu(CHIP_PAD), pu(CHIP_PAD), 0, 0}, childAlignment = {y = .Center}},
+			backgroundColor = bg,
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			border = {color = cc(th.border), width = clay.BorderOutside(pu(core.BORDER_W))},
+		}) {
+			clay.TextDynamic(label, txt_single(mix(th.text_secondary, th.text, em), FONT_UI_SMALL))
+		}
+	}
+	inner := max(w - px(2 * SP_2), px(120))
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(SP_2)}}) {
+		for i in 0 ..< u.n_steps {
+			kind := u.step_kind[i]
+			if clay.UI(clay.ID("jsstep", u32(i)))(ui_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+					clay.TextDynamic(fmt.tprintf("%d. %s", i + 1, core.JOB_STEP_HEADINGS[kind]), txt_single(th.text, FONT_UI_SMALL | WEIGHT_BOLD))
+					if clay.UI()({layout = {sizing = {clay.SizingFixed(min(px(180), inner * 0.4)), clay.SizingFit()}}}) {
+						sheet_field(sheet_step_field(i, name = true), field_w = min(px(180), inner * 0.4))
+					}
+					spacer()
+					if i > 0 do small_btn(clay.ID("jsstep_up", u32(i)), "Up", ui_hover == Hit(Hit_Job_Sheet{what = .Step_Up, index = i}))
+					if i + 1 < u.n_steps do small_btn(clay.ID("jsstep_down", u32(i)), "Down", ui_hover == Hit(Hit_Job_Sheet{what = .Step_Down, index = i}))
+					small_btn(clay.ID("jsstep_rm", u32(i)), "Remove", ui_hover == Hit(Hit_Job_Sheet{what = .Step_Remove, index = i}))
+				}
+				rows: f32 = kind == .Script ? 3 : kind == .Handoff ? 4 : 6
+				sheet_field(sheet_step_field(i), px(rows * SHEET_ROW_H), mono = kind == .Script, field_w = inner)
+				if h := core.job_form_step_hint(f, i); h != "" {
+					clay.TextDynamic(wrap_long_tokens(h, inner, FONT_UI_SMALL), txt_wrap(th.text_muted, FONT_UI_SMALL, .Words))
+				}
+			}
+		}
+		labels: [len(core.Job_Step_Kind)]string
+		for k in core.Job_Step_Kind do labels[k] = fmt.tprintf("+ %s", core.JOB_STEP_HEADINGS[k])
+		sheet_chips(.Step_Add, labels[:], -1, w)
+		// the parser's warnings about the note as written (a legacy note's Script below its Prompt),
+		// and the notice when the list makes a plain note one of steps; parsed when the note changes
+		text, _ := sheet_note_text(lenient = true)
+		if text != u.warn_text || u.base != u.warn_base {
+			set_s(&u.warn_text, text)
+			set_s(&u.warn_base, u.base)
+			for x in u.warns do delete(x)
+			clear(&u.warns)
+			d := core.job_parse(text, u.path != "" ? u.path : "/new.md", context.temp_allocator)
+			for wn in d.warnings do append(&u.warns, strings.clone(wn))
+			if n := core.job_form_steps_notice(u.base, f); n != "" do append(&u.warns, strings.clone(n))
+		}
+		for wn in u.warns do clay.TextDynamic(wrap_long_tokens(fmt.tprintf("⚠ %s", wn), w, FONT_UI_SMALL), txt_wrap(th.waiting, FONT_UI_SMALL, .Words))
 	}
 }
 
@@ -1459,7 +1637,7 @@ job_sheet_layout :: proc(w, h: f32) {
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_1), pu(SP_1), 0, 0}}}) {
 						cfg := txt(msg != "" ? th.error : th.text_muted, FONT_UI_SMALL)
 						cfg.wrapMode = .Words
-						clay.TextDynamic(msg != "" ? msg : (u.path != "" ? "Save rewrites the note's settings, title and prompt; the rest stays" : "Create writes the job's note in the jobs folder"), cfg)
+						clay.TextDynamic(msg != "" ? msg : (u.path != "" ? "Save rewrites the note's settings, title and the steps you changed; the rest stays" : "Create writes the job's note in the jobs folder"), cfg)
 					}
 					if u.stale do button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Reload)), "Reload", false, ui_hover == Hit(Hit_Job_Sheet{what = .Reload}))
 					button(clay.ID("jsbtn", u32(Sheet_Hit_Kind.Cancel)), "Cancel", false, ui_hover == Hit(Hit_Job_Sheet{what = .Cancel}))
@@ -1488,6 +1666,13 @@ job_sheet_hit :: proc() -> Hit {
 	if clay.PointerOver(clay.ID("jsadvanced")) do return Hit_Job_Sheet{what = .Advanced}
 	if clay.PointerOver(clay.ID("jsenabled")) do return Hit_Job_Sheet{what = .Enabled_Toggle}
 	for f in Sheet_Field do if clay.PointerOver(clay.ID("jsfield", u32(f))) do return Hit_Job_Sheet{what = .Field, index = int(f)}
+	for i in 0 ..< job_sheet.n_steps {
+		for name in ([]bool{false, true}) do if f := sheet_step_field(i, name); clay.PointerOver(clay.ID("jsfield", u32(f))) do return Hit_Job_Sheet{what = .Field, index = int(f)}
+		if clay.PointerOver(clay.ID("jsstep_up", u32(i))) do return Hit_Job_Sheet{what = .Step_Up, index = i}
+		if clay.PointerOver(clay.ID("jsstep_down", u32(i))) do return Hit_Job_Sheet{what = .Step_Down, index = i}
+		if clay.PointerOver(clay.ID("jsstep_rm", u32(i))) do return Hit_Job_Sheet{what = .Step_Remove, index = i}
+	}
+	for k in core.Job_Step_Kind do if clay.PointerOver(clay.ID("jsstep_add", u32(k))) do return Hit_Job_Sheet{what = .Step_Add, index = int(k)}
 	for i in 0 ..< len(SHEET_THINKING_VALUES) do if clay.PointerOver(clay.ID("jsthinking", u32(i))) do return Hit_Job_Sheet{what = .Thinking, index = i}
 	for i in 0 ..< len(Sched_Preset) do if clay.PointerOver(clay.ID("jspreset", u32(i))) do return Hit_Job_Sheet{what = .Preset, index = i}
 	for i in 0 ..< len(JOB_ACCESS_CHOICES) do if clay.PointerOver(clay.ID("jsaccess", u32(i))) do return Hit_Job_Sheet{what = .Access, index = i}
@@ -1506,7 +1691,7 @@ job_sheet_tip :: proc(h: Hit_Job_Sheet) -> (string, string) {
 	case .Preset:      return "When it runs", ""
 	case .Access:      return h.index == 0 ? "Read: pi's read-only tools" : "Full: pi's normal tools (its guardrails block what would ask you)", ""
 	case .Notify:      return "When a run raises a macOS notification", ""
-	case .Advanced:    return "Folder, hours, limits, the script and the handoff", ""
+	case .Advanced:    return "Folder, hours, limits, the scripts' and the handoff's settings", ""
 	case .Mode:        return job_sheet.note_mode ? "Read the note into the form again" : "Edit the note's text itself", ""
 	case .Preview:     return "Show or hide the live Markdown preview", ""
 	case .Open_Editor: return "Open this job's Markdown note in Deckhand's editor", ""
@@ -1523,6 +1708,16 @@ job_sheet_tip :: proc(h: Hit_Job_Sheet) -> (string, string) {
 	case .Tab_History:    return "Inspect recent runs for this job", ""
 	case .Runs_Refresh:   return "Refresh run history", ""
 	case .Run_Open:       return "Open this run's summary.md in the editor", ""
+	case .Step_Add:
+		switch core.Job_Step_Kind(clamp(h.index, 0, len(core.Job_Step_Kind) - 1)) {
+		case .Script:    return "Add a step that runs a shell command", ""
+		case .Prompt:    return "Add a step that starts a fresh pi with a prompt", ""
+		case .Follow_Up: return "Add a step that asks the last Prompt's pi something next, in the same conversation", ""
+		case .Handoff:   return "End with a Handoff: one pi session per item the step above lists", ""
+		}
+	case .Step_Up:        return "Move this step up (steps run top to bottom)", ""
+	case .Step_Down:      return "Move this step down", ""
+	case .Step_Remove:    return "Remove this step", ""
 	}
 	return "", ""
 }
@@ -1606,6 +1801,10 @@ sheet_click :: proc(h: Hit_Job_Sheet) {
 		if !u.runs_op.active do job_sheet_runs_refresh()
 	case .Run_Open: // as Open in Editor: the sheet closes, asking first when the form has changes
 		if h.index >= 0 && h.index < len(u.runs) && u.runs[h.index].summary_path != "" do sheet_open_editor(u.runs[h.index].summary_path)
+	case .Step_Add:    if h.index >= 0 && h.index < len(core.Job_Step_Kind) do job_sheet_step_add(core.Job_Step_Kind(h.index))
+	case .Step_Up:     job_sheet_step_move(h.index, -1)
+	case .Step_Down:   job_sheet_step_move(h.index, 1)
+	case .Step_Remove: job_sheet_step_remove(h.index)
 	}
 }
 
@@ -1625,10 +1824,10 @@ sheet_tab_order :: proc() -> []Sheet_Field {
 	case .Custom:           append(&out, Sheet_Field.Custom)
 	}
 	if u.custom_model do append(&out, Sheet_Field.Model)
-	append(&out, Sheet_Field.Prompt)
+	for i in 0 ..< u.n_steps do append(&out, sheet_step_field(i, name = true), sheet_step_field(i))
 	if u.advanced {
-		append(&out, Sheet_Field.Folder, Sheet_Field.Hours, Sheet_Field.Max_Cost, Sheet_Field.Timeout, Sheet_Field.Max_Turns, Sheet_Field.Touches, Sheet_Field.Worktree, Sheet_Field.Check)
-		append(&out, Sheet_Field.Script_Timeout, Sheet_Field.Script_Env, Sheet_Field.Handoff, Sheet_Field.Max_Sessions)
+		append(&out, Sheet_Field.Folder, Sheet_Field.Hours, Sheet_Field.Max_Cost, Sheet_Field.Timeout, Sheet_Field.Max_Turns, Sheet_Field.Touches, Sheet_Field.Worktree)
+		append(&out, Sheet_Field.Script_Timeout, Sheet_Field.Script_Env, Sheet_Field.Max_Sessions)
 		if u.custom_handoff_model do append(&out, Sheet_Field.Handoff_Model)
 	}
 	return out[:]

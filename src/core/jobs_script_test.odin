@@ -133,7 +133,10 @@ jobs_script_note_fields :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d.script_env), 2)
 	testing.expect_value(t, d.script_env[1], "RENOVATE_TOKEN")
 	testing.expect(t, d.agent_always)
-	testing.expect_value(t, len(d.warnings), 0)
+	// written below its prompt, the script still runs first (a legacy note): a hint on the row
+	testing.expect_value(t, len(d.warnings), 1)
+	testing.expect_value(t, d.warnings[0], "steps now run in the order written: move ## Script above ## Prompt, or name a step to run them as written")
+	testing.expect(t, d.legacy && len(d.steps) == 2 && d.steps[0].kind == .Script && d.steps[1].kind == .Prompt, "Script, then Prompt")
 	// ## Check: the old name, the same section
 	c := parse(head + "---\n## Prompt\nhi\n\n## Check\n```sh\ngh pr list\n```\n")
 	testing.expect_value(t, c.err, "")

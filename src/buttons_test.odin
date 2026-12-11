@@ -995,15 +995,15 @@ job_sheet_ime_anchor_follows_caret :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
 	if !testing.expect(t, bt_ui(), "fonts") do return
 	defer {
-		job_sheet.open, job_sheet.focus = false, .Name
-		tf_set(&job_sheet.fields[.Prompt], "")
+		job_sheet.open, job_sheet.focus, job_sheet.n_steps = false, .Name, 0
+		tf_set(&job_sheet.fields[sheet_step_field(0)], "")
 		state.focus_widget = ""
 		delete(ime.marked)
 		ime.marked, ime.caret = "", 0
 	}
-	job_sheet.open, job_sheet.focus = true, .Prompt
+	job_sheet.open, job_sheet.focus, job_sheet.n_steps, job_sheet.step_kind[0] = true, sheet_step_field(0), 1, .Prompt
 	state.focus_widget = "job_sheet"
-	tf := &job_sheet.fields[.Prompt]
+	tf := &job_sheet.fields[sheet_step_field(0)]
 	tf.multiline = true
 	long := strings.repeat("word ", 80, context.temp_allocator) // wraps
 	head := "first line\nsecond line\nthird: "

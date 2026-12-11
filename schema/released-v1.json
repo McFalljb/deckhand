@@ -77,7 +77,7 @@
     {"type": "panel.set", "long_running": false, "args": [{"name": "panel", "required": true}, {"name": "title", "required": false}, {"name": "rows", "required": true}]},
     {"type": "panel.remove", "long_running": false, "args": [{"name": "panel", "required": true}]},
     {"type": "pi.attached", "long_running": false, "args": [{"name": "attachment_id", "required": true}]},
-    {"type": "open_file", "long_running": false, "args": [{"name": "path", "required": true}, {"name": "line", "required": false}, {"name": "col", "required": false}, {"name": "session", "required": false}, {"name": "preview", "required": false}]},
+    {"type": "open_file", "long_running": false, "args": [{"name": "path", "required": true}, {"name": "line", "required": false}, {"name": "col", "required": false}, {"name": "session", "required": false}, {"name": "preview", "required": false}, {"name": "background", "required": false}]},
     {"type": "keep_tab", "long_running": false, "args": [{"name": "tab_id", "required": true}]},
     {"type": "editor_state", "long_running": false, "args": [{"name": "tab_id", "required": true}]},
     {"type": "save_file", "long_running": false, "args": [{"name": "tab_id", "required": true}]},

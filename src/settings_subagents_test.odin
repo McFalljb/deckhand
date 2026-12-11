@@ -2,12 +2,12 @@ package main
 
 // Settings › Subagents on the master-detail layout (ui_settings_subagents*.odin): measured with 30
 // profiles and a 400-line profile at 2560×1410, 1440×900, 1000×700 and 800×600, the sidebar open
-// and closed, at scale 1 and 2 (Save, Revert and Delete… in the pinned header, in view; the
+// and closed, at scale 1 and 2 (Open in editor, Model, Thinking and Delete… in the pinned header, in view; the
 // confirmation too; no pane taller than the window; one pane at a time when narrow). Against a
 // fake separate core: Delete… archives with the profile's hash (never subagent_profile_delete), a
 // built-in shows Reset to default…, the Archived filter lists the reply's archived profiles with
 // their dates, Restore and Delete permanently send their commands, a refusal toasts once with
-// core's text. The project picker is sp_project_options; Esc cancels a confirmation; ↑/↓ and ⌘F.
+// core's text. Esc cancels a confirmation; ↑/↓ and ⌘F.
 // Under a temp HOME: the user's real files are never read.
 
 import "base:runtime"
@@ -45,11 +45,11 @@ sub_setup :: proc() -> (base, proj: string) {
 	sp_md_confirm_close()
 	tf_set(&spage.search, "")
 	tf_set(&sp_sub.search_field, "")
-	sp_sub.filter, sp_sub.view_mode = .All, .Form
-	sp_sub.new_open, sp_sub.clone_open, sp_sub.adopt_all_open, sp_sub.pending_switch_active = false, false, false, false
+	sp_sub.filter, sp_sub.view_mode = .All, .Summary
+	sp_sub.new_open, sp_sub.clone_open, sp_sub.adopt_all_open = false, false, false
 	sp_sub.sel_is_native, sp_sub.sel_is_archived = false, false
 	sp_sections_set_str(&sp_sub.sel_key, "")
-	sp_sections_set_str(&sp_sub.draft.key, "")
+	sp_sections_set_str(&sp_sub.pending_key, "")
 	state.settings.reduce_motion = true
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
 	if tmp == "" do tmp = "/tmp"
@@ -214,8 +214,8 @@ settings_subagents_layout_measured :: proc(t: ^testing.T) {
 				win := clay.BoundingBox{0, 0, w, h}
 				sp_md_back()
 				sp_md_confirm_close()
-				sp_sub.view_mode = .Form
-				sp_sub_select_profile_idx(0, force = true)
+				sp_sub.view_mode = .Summary
+				sp_sub_select_profile_idx(0)
 				sub_lay(w, h)
 				body, ok := sub_box("spbody")
 				if !testing.expectf(t, ok, "%s: spbody", where_) do continue
@@ -240,13 +240,13 @@ settings_subagents_layout_measured :: proc(t: ^testing.T) {
 					bb, bok := sub_box("sp_md_back")
 					testing.expectf(t, !still && bok && sub_within(bb, dp), "%s: narrow: the detail alone, with ← Back", where_)
 				}
-				// the header's buttons, even scrolled to the end of the form
+				// the header's buttons (Open in editor, the Model and Thinking quick controls, Delete…),
+				// even scrolled to the end of the summary
 				dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
 				testing.expectf(t, dsc.found, "%s: the detail scrolls on its own", where_)
-				if sz[1] < 1000 do testing.expectf(t, dsc.contentDimensions.height > dsc.scrollContainerDimensions.height, "%s: the form scrolls in its pane", where_)
 				if dsc.found do dsc.scrollPosition.y = -100000
 				sub_lay(w, h)
-				for id in ([]string{"sp_sub_save", "sp_sub_revert", "sp_sub_reset"}) {
+				for id in ([]string{"sp_sub_open", "sp_sub_model_btn", "sp_sub_think_btn", "sp_sub_reset"}) {
 					b, bok := sub_box(id)
 					testing.expectf(t, bok && sub_within(b, dp) && sub_within(b, win), "%s: %s %v in view", where_, id, b)
 				}
@@ -258,10 +258,10 @@ settings_subagents_layout_measured :: proc(t: ^testing.T) {
 					testing.expectf(t, bok && sub_within(b, body) && sub_within(b, win), "%s: %s %v in view with the confirmation open", where_, id, b)
 				}
 				if scale == 1 {
-					sv, _ := sub_box("sp_sub_save")
+					sv, _ := sub_box("sp_sub_open")
 					dl, _ := sub_box("sp_sub_reset")
 					cf, _ := sub_box("sp_md_confirm_ok")
-					fmt.printfln("[measure] %s: %s, detail pane h %.0f (body %.0f, window %.0f), Save y %.0f, Delete… y %.0f, confirm y %.0f, form h %.0f", where_, wide ? "wide" : "narrow", dp.height, body.height, h, sv.y, dl.y, cf.y, dsc.contentDimensions.height)
+					fmt.printfln("[measure] %s: %s, detail pane h %.0f (body %.0f, window %.0f), Open in editor y %.0f, Delete… y %.0f, confirm y %.0f, summary h %.0f", where_, wide ? "wide" : "narrow", dp.height, body.height, h, sv.y, dl.y, cf.y, dsc.contentDimensions.height)
 				}
 				for p in audit(cmds, where_, w, h = h) do testing.expectf(t, false, "%s", p)
 				sp_md_confirm_close()
@@ -276,7 +276,7 @@ settings_subagents_layout_measured :: proc(t: ^testing.T) {
 				box, xok := sub_box("sp_sub_md")
 				xdv, _ := sub_box("sp_md_detail", int(core.Setting_Section.Subagents))
 				testing.expectf(t, xok && box.y + box.height <= xdv.y + xdv.height + 0.5 && xdv.y + xdv.height - (box.y + box.height) < px(SP_3), "%s: at the detail's end, the file %v ends it (%v)", where_, box, xdv)
-				sp_sub.view_mode = .Form
+				sp_sub.view_mode = .Summary
 			}
 		}
 	}
@@ -423,8 +423,10 @@ settings_subagents_delete_archives_and_builtins_reset :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("reviewer")})
 	texts = sub_texts(sub_lay(W, H))
 	testing.expect(t, !strings.contains(texts, "Reset to default…") && !strings.contains(texts, "Delete…"), "a stock built-in: nothing to reset or delete")
-	_, rok := sub_box("sp_sub_save")
-	testing.expect(t, rok, "Save stays in the header")
+	for id in ([]string{"sp_sub_open", "sp_sub_model_btn", "sp_sub_think_btn"}) {
+		_, ok := sub_box(id)
+		testing.expectf(t, ok, "%s stays in the header", id)
+	}
 }
 
 // The Archived filter lists the reply's archived profiles, each with its date; Restore sends
@@ -505,40 +507,7 @@ settings_subagents_archived_restore_purge_refusal :: proc(t: ^testing.T) {
 	testing.expect_value(t, toast.text, "Restored old-2")
 }
 
-// The Projects picker is the shared one (sp_project_options): a folder that's gone is left out,
-// the empty choice reads "All projects".
-@(test)
-settings_subagents_projects_picker :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, proj := sub_setup()
-	defer sub_teardown(base)
-	defer picker_close(cancelled = true)
-	append(&state.projects, core.Project{id = 2, group = .Projects, cwd = fmt.aprintf("%s/code/gone", base), label = strings.clone("gone"), missing = true})
-	other := fmt.aprintf("%s/code/other", base)
-	os.make_directory_all(fmt.tprintf("%s/.git", other))
-	append(&state.projects, core.Project{id = 3, group = .Projects, cwd = other, label = strings.clone("other")})
-	settings_page_open(.Subagents)
-	core.inbox_drain()
-	sub_load(proj)
-	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-01")})
-	sub_lay(1440, 900)
-	settings_ex_click({kind = .Sub_Projects_Pick})
-	if !testing.expect(t, picker.open, "the picker opens") do return
-	testing.expect_value(t, picker.empty_all_label, "All projects")
-	want := sp_project_options(sp_sub.draft.projects[:])
-	testing.expect_value(t, len(picker.options), len(want))
-	if len(picker.options) == len(want) {
-		for o, i in picker.options {
-			testing.expect_value(t, o.id, want[i].id)
-			testing.expect_value(t, o.label, want[i].label)
-		}
-	}
-	for o in picker.options do testing.expectf(t, !strings.has_suffix(o.id, "/gone"), "a gone folder left out: %s", o.id)
-}
-
-// Esc closes the confirmation (Delete…, and the unsaved-changes question, keeping the draft),
-// then Settings; ↑/↓ select the next row; ⌘F goes to the list's filter; narrow: ← Back.
+// Esc closes the confirmation (Delete…), then Settings; ↑/↓ select the next row; ⌘F goes to the list's filter; narrow: ← Back.
 @(test)
 settings_subagents_keys :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -559,29 +528,15 @@ settings_subagents_keys :: proc(t: ^testing.T) {
 	testing.expect(t, settings_page_key(&esc), "Esc taken")
 	testing.expect(t, !sp_md_confirm_any(), "Esc cancels the confirmation")
 	testing.expect(t, settings_page_shown() && spage.section == .Subagents, "Settings stays")
-	testing.expect_value(t, sp_sub.draft.role, "custom-03")
-
-	// unsaved changes, another row: the question; Esc keeps the draft
-	tf_set(&sp_sub.draft.desc_field, "Edited")
-	sub_lay(W, H)
-	_, sok := sub_box("sp_sub_save")
-	testing.expect(t, sok && sp_sub_draft_dirty(), "Save on with changes")
-	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-04")})
-	sub_lay(W, H)
-	testing.expect(t, sp_md_confirm_shown("discard") && sp_sub.pending_switch_active, "the unsaved-changes question")
-	settings_page_key(&esc)
-	sub_lay(W, H)
-	testing.expect(t, !sp_sub.pending_switch_active && sp_sub.draft.role == "custom-03" && tf_text(&sp_sub.draft.desc_field) == "Edited", "Esc: the draft kept")
-	settings_ex_click({kind = .Sub_Form_Revert})
-	testing.expect(t, !sp_sub_draft_dirty(), "Revert")
+	testing.expect_value(t, sp_sub.sel_key, "custom-03")
 
 	// ↑/↓ step through the list as shown
 	down, up := sub_key(.DOWN), sub_key(.UP)
 	settings_page_key(&down)
-	testing.expect_value(t, sp_sub.draft.role, "custom-04")
+	testing.expect_value(t, sp_sub.sel_key, "custom-04")
 	settings_page_key(&up)
 	settings_page_key(&up)
-	testing.expect_value(t, sp_sub.draft.role, "custom-02")
+	testing.expect_value(t, sp_sub.sel_key, "custom-02")
 	// ⌘F: the list's filter
 	state.focus_widget = "settings_page"
 	cmd_f := sub_key(.F, sapp.MODIFIER_SUPER)
@@ -603,7 +558,7 @@ settings_subagents_keys :: proc(t: ^testing.T) {
 	settings_page_key(&esc)
 	sub_lay(800, 600)
 	_, lok = sub_box("sp_md_listpane")
-	testing.expect(t, lok && sp_sub.draft.role == "custom-05", "Esc: back to the list, the row kept")
+	testing.expect(t, lok && sp_sub.sel_key == "custom-05", "Esc: back to the list, the row kept")
 	// + New subagent shows in the detail; Esc closes it
 	settings_ex_click({kind = .Sub_New_Toggle})
 	sp_clear_active_field()
@@ -614,10 +569,8 @@ settings_subagents_keys :: proc(t: ^testing.T) {
 	testing.expect(t, !sp_sub.new_open, "Esc closes New")
 }
 
-// A row picked closes + New subagent and Adopt all… (else they kept the detail); unsaved changes
-// ask in the detail wherever the pick comes from (a click with New open, ↑/↓ in a narrow list, a
-// Settings search result), and a narrow window shows it. A selected profile gone (deleted) falls
-// back to the first row of the list as filtered, not of another filter.
+// A row picked closes + New subagent and Adopt all… (else they kept the detail). A selected profile
+// gone (deleted) falls back to the first row of the list as filtered, not of another filter.
 @(test)
 settings_subagents_pick_and_fallback :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -628,7 +581,6 @@ settings_subagents_pick_and_fallback :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	sub_load(proj)
 	W, H :: 1440, 900
-	esc := sub_key(.ESCAPE)
 	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-03")})
 	sub_lay(W, H)
 	settings_ex_click({kind = .Sub_New_Toggle})
@@ -637,45 +589,14 @@ settings_subagents_pick_and_fallback :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-04")})
 	testing.expect(t, !sp_sub.new_open, "a pick closes New")
 	sub_lay(W, H)
-	testing.expect_value(t, sp_sub.draft.role, "custom-04")
+	testing.expect_value(t, sp_sub.sel_key, "custom-04")
 	settings_ex_click({kind = .Sub_Adopt_All_Start})
 	sub_lay(W, H)
 	testing.expect(t, sp_sub.adopt_all_open, "Adopt all open")
 	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-05")})
 	testing.expect(t, !sp_sub.adopt_all_open, "a pick closes Adopt all")
 	sub_lay(W, H)
-	testing.expect_value(t, sp_sub.draft.role, "custom-05")
-
-	asked :: proc(t: ^testing.T, what: string, w, h: f32, loc := #caller_location) {
-		cmds := sub_lay(w, h)
-		testing.expect(t, sp_md_confirm_shown("discard") && sp_sub.pending_switch_active, what, loc = loc)
-		testing.expect_value(t, sp_sub.draft.role, "custom-05", loc = loc)
-		testing.expect(t, strings.contains(sub_texts(cmds), "Discard"), what, loc = loc)
-		_, shown := sub_box("sp_md_confirm")
-		testing.expect(t, shown, what, loc = loc)
-	}
-	tf_set(&sp_sub.draft.desc_field, "Edited")
-	sub_lay(W, H)
-	// New open, then a row: New closes, the question stays through the next layouts
-	settings_ex_click({kind = .Sub_New_Toggle})
-	sp_clear_active_field()
-	sub_lay(W, H)
-	settings_ex_click({kind = .Sub_Select_Profile, idx = sub_find("custom-06")})
-	asked(t, "New: asked", W, H)
-	settings_page_key(&esc)
-	// narrow, the list shown: ↓ asks, and the detail shows the question
-	sp_md_back()
-	sub_lay(800, 600)
-	down := sub_key(.DOWN)
-	settings_page_key(&down)
-	asked(t, "narrow ↓: asked", 800, 600)
-	testing.expect(t, sp_md_showing_detail(), "narrow: the detail")
-	settings_page_key(&esc)
-	// a Settings search result
-	settings_ex_click({kind = .Search_Jump_Subagent, idx = sub_find("custom-07")})
-	asked(t, "search: asked", 800, 600)
-	settings_page_key(&esc)
-	settings_ex_click({kind = .Sub_Form_Revert})
+	testing.expect_value(t, sp_sub.sel_key, "custom-05")
 
 	// the selected project profile deleted: the Project filter's first row, not worker
 	sp_sub.filter = .Project
@@ -683,12 +604,12 @@ settings_subagents_pick_and_fallback :: proc(t: ^testing.T) {
 	sub_lay(W, H)
 	sp_sections_set_str(&sp_sub.sel_key, "gone/proj-agent-x")
 	sub_lay(W, H)
-	testing.expect(t, strings.has_prefix(sp_sub.draft.role, "proj-agent-"), "within the filter")
+	testing.expect(t, strings.has_prefix(sp_sub.sel_key, "project:") && strings.contains(sp_sub.sel_key, ":proj-agent-"), "within the filter")
 	sp_sub.filter = .All
 }
 
 // A scope saved at a linked worktree's path names the repo, as the project picker does, not the
-// worktree's folder: in the form's Projects row and in an archived profile's facts.
+// worktree's folder: in the summary's Projects row and in an archived profile's facts.
 @(test)
 settings_subagents_scope_names_the_repo :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -714,8 +635,8 @@ settings_subagents_scope_names_the_repo :: proc(t: ^testing.T) {
 	atlas_page.subagent_profiles.archived[0].projects = scoped
 	settings_ex_click({kind = .Sub_Select_Profile, idx = i})
 	texts := sub_texts(sub_lay(W, H))
-	testing.expect(t, strings.contains(texts, "\napp\n"), "the form: app")
-	testing.expect(t, !strings.contains(texts, "fix-x"), "the form: not fix-x")
+	testing.expect(t, strings.contains(texts, "\napp\n"), "the summary: app")
+	testing.expect(t, !strings.contains(texts, "fix-x"), "the summary: not fix-x")
 	settings_ex_click({kind = .Sub_Select_Archived, idx = 0})
 	texts = sub_texts(sub_lay(W, H))
 	testing.expect(t, strings.contains(texts, "\napp\n"), "archived: app")

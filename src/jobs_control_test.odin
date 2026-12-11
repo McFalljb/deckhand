@@ -229,6 +229,39 @@ jobs_control_revoked_on_every_end_path :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.socket_job_token_count(0), 0)
 }
 
+// Review 1: each pi step of a run gets a token of its own, revoked as that pi ends (as before
+// steps, when the run's one pi ended): none while the script step after it runs, and the pi step
+// after that gets a new one.
+@(test)
+jobs_control_token_per_pi_step :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := fx_setup(t)
+	defer fx_done(fx)
+	fake_pi(fx, "exit 0")
+	started := fmt.tprintf("%s/script.started", fx.dir)
+	go := fmt.tprintf("%s/script.go", fx.dir)
+	text := fmt.tprintf("---\nid: ps\nenabled: false\nschedule: manual\naccess: full\n---\n# Job ps\n\n## Prompt\nGo.\n\n## Script\n```sh\ntouch %s; while [ ! -f %s ]; do sleep 0.02; done; echo x\n```\n\n## Prompt\nAgain.\n", started, go)
+	_ = os.write_entire_file(fmt.tprintf("%s/jobs/ps.md", fx.notes), transmute([]u8)text)
+	sync_rows()
+	testing.expect(t, core.run_command(core.Job_Run_Now{job = "ps"}, UI).ok, "started")
+	testing.expect(t, strings.contains(wait_out(fx), "control-token"), "the first pi got a token")
+	for _ in 0 ..< 500 {
+		core.inbox_drain()
+		core.jobs_watch_all()
+		if os.exists(started) do break
+		time.sleep(20 * time.Millisecond)
+	}
+	ref := core.jobs_run_ref("ps")
+	testing.expect(t, ref != 0 && os.exists(started), "the script step runs")
+	testing.expect_value(t, core.socket_job_token_count(ref), 0)
+	os.remove(fx.out)
+	_ = os.write_entire_file(go, transmute([]u8)string("1"))
+	testing.expect(t, strings.contains(wait_out(fx), "control-token"), "the second pi got a token of its own")
+	wait_done(t, "ps")
+	testing.expect_value(t, row("ps").last_status, "ok")
+	testing.expect_value(t, core.socket_job_token_count(0), 0)
+}
+
 // A minimal socket client: lines answering one id (events skipped), pumping the inbox.
 @(private = "file")
 Jc :: struct {

@@ -372,6 +372,29 @@ subagent_profiles_dir :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/agents", idir, allocator = allocator)
 }
 
+// A subagent profile saved from an editor tab (settings_after_save): its first error, as Settings
+// lists them (subagent_lint_raw_frontmatter), in a toast; such a file is not exported to the staged
+// harnesses until it is fixed (subagent_export_raw_ok; SUBAGENT_LINT_GATE_TEXT). Its exports follow
+// by themselves (staged from the file at each harness start; a running Claude's restart note:
+// claude_reload_note_save). False: not a profile.
+subagents_after_editor_save :: proc(path: string) -> bool {
+	if !strings.has_suffix(path, ".md") do return false
+	rp := fs_real(path)
+	if rp == "" do return false
+	in_global := false
+	if adir := subagent_profiles_dir(context.temp_allocator); adir != "" {
+		if ra := fs_real(adir); ra != "" && filepath.dir(rp) == ra do in_global = true
+	}
+	if !in_global && !strings.has_suffix(filepath.dir(rp), "/.deckhand/agents") do return false
+	raw, rerr := os.read_entire_file(rp, context.temp_allocator)
+	if rerr != nil do return true
+	for iss in subagent_lint_raw_frontmatter(string(raw), context.temp_allocator) do if iss.severity == "error" {
+		window_toast(fmt.tprintf("%s: %s. %s", filepath.base(rp), iss.message, SUBAGENT_LINT_GATE_TEXT), err = true)
+		break
+	}
+	return true
+}
+
 @(private = "package")
 subagent_role_meta :: proc(role: string) -> (meta: Subagent_Role_Meta, ok: bool) {
 	r := strings.to_lower(strings.trim_space(role), context.temp_allocator)
@@ -1961,6 +1984,11 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 				base_raw = prev_raw
 			} else if is_builtin {
 				base_raw = def_norm
+			}
+			// a key the parser drops (an invalid mode…) would go with the rewrite: a read-only
+			// reviewer turned writer; the file is fixed first (Open in editor)
+			for iss in subagent_lint_raw_frontmatter(base_raw, context.temp_allocator) do if iss.severity == "error" {
+				return fail(fmt.tprintf("Fix %s first: %s", filepath.base(tp.abs_path), iss.message)), false
 			}
 			fm, body, _ := subagent_parse_md(base_raw, context.temp_allocator)
 			if perr := subagent_apply_fm_patch(&fm, c, context.temp_allocator); perr != "" {

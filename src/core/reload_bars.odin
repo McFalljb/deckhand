@@ -75,6 +75,9 @@ reload_message :: proc(restart: bool) -> (msg: string, can: bool) {
 		return fmt.tprintf("%s — %d %s without Deckhand's bridge: restart by hand", head, n.no_bridge, tabs_word(n.no_bridge)), false
 	}
 	head := "pi settings changed"
+	// tabs that load Deckhand's pi integration through core/current, adopted after an update that
+	// changed it (holder_adopt): /reload takes the new one
+	if state.reload.deckhand && len(state.reload.changed) == 0 do head = "Deckhand updated"
 	if ap := agent_prompt_path(); ap != "" && len(state.reload.changed) > 0 {
 		only := true
 		for p in state.reload.changed do if p != ap do only = false

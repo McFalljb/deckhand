@@ -27,15 +27,17 @@ SP_POLICY_KIND_LABELS := [3]string{
 	"Command guardrail",
 }
 
-SP_POLICY_RULES := [3]string{
+SP_POLICY_RULES := [4]string{
 	core.POLICY_RULE_PREFER_RG,
 	core.POLICY_RULE_PREFER_FD,
 	core.POLICY_RULE_TESTS_BEFORE_PUSH,
+	core.POLICY_RULE_NO_FOREGROUND_SLEEP,
 }
-SP_POLICY_RULE_LABELS := [3]string{
+SP_POLICY_RULE_LABELS := [4]string{
 	"Prefer rg over grep",
 	"Prefer fd over find",
 	"Require tests before push",
+	"No long foreground sleep",
 }
 
 SP_POLICY_HARNESSES := [3]string{"pi", "claude", "codex"}
@@ -756,7 +758,7 @@ sp_pol_editor_form :: proc(inner: f32) {
 	// Rule (when command_guard)
 	if SP_POLICY_KINDS[clamp(sp_pol.kind_idx, 0, len(SP_POLICY_KINDS) - 1)] == core.POLICY_KIND_COMMAND_GUARD {
 		clay.Text("Rule (vetted by Deckhand)", txt_single(th.text_muted, FONT_UI_SMALL))
-		rws: [3]f32
+		rws: [len(SP_POLICY_RULE_LABELS)]f32
 		for rl, i in SP_POLICY_RULE_LABELS do rws[i] = sp_ex_btn_w(rl)
 		for r in ui_flow_rows(rws[:], inner, px(SP_1)) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {

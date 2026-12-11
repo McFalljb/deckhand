@@ -169,7 +169,7 @@ job_line :: proc(r: core.Job_Row) -> (string, core.Rgba) {
 	th := theme()
 	switch {
 	case r.err != "":  return fmt.tprintf("Error: %s", r.err), th.error
-	case r.running:    return "Running…", th.running
+	case r.running:    return r.progress != "" ? fmt.tprintf("Running · %s", r.progress) : "Running…", th.running
 	case r.paused:     return fmt.tprintf("Paused: %s", r.paused_why), th.waiting
 	case r.queued:     return "Queued (runs at once limit)", th.text_muted
 	}

@@ -7,7 +7,7 @@ package core
 //   2. exact_retry_blocker   (threshold 2..5):  triggers after N consecutive identical tool calls.
 //   3. command_guard         (threshold 1..10, default 1): deterministic shell command matcher
 //      for fixed Deckhand-vetted rules (prefer_rg_over_grep, prefer_fd_over_find,
-//      require_tests_before_push).
+//      require_tests_before_push, no_foreground_sleep).
 //
 // Security & architecture invariants:
 // - Fixed, Deckhand-vetted rules and nudge text — NEVER arbitrary user- or LLM-supplied regex/nudge_text.
@@ -71,6 +71,9 @@ POLICY_KIND_COMMAND_GUARD :: "command_guard"
 POLICY_RULE_PREFER_RG         :: "prefer_rg_over_grep"
 POLICY_RULE_PREFER_FD         :: "prefer_fd_over_find"
 POLICY_RULE_TESTS_BEFORE_PUSH :: "require_tests_before_push"
+POLICY_RULE_NO_FOREGROUND_SLEEP :: "no_foreground_sleep"
+
+POLICY_SLEEP_MIN_SECS :: 15 // no_foreground_sleep: a foreground `sleep` (its command, group or loop not backgrounded) this long or longer
 
 POLICY_ERR_STREAK_MIN      :: 2
 POLICY_ERR_STREAK_MAX      :: 10
@@ -103,6 +106,11 @@ POLICY_NUDGE_EXACT_RETRY       :: "Deckhand runtime policy (exact_retry_blocker)
 POLICY_NUDGE_PREFER_RG         :: "Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches."
 POLICY_NUDGE_PREFER_FD         :: "Deckhand guardrail (prefer_fd_over_find): Use fd or rg --files instead of find for repo file searches."
 POLICY_NUDGE_TESTS_BEFORE_PUSH :: "Deckhand guardrail (require_tests_before_push): Ensure the project's test suite passed on the latest commit before pushing."
+// no_foreground_sleep names each harness's own background tools (Claude Code: Bash's
+// run_in_background and Monitor {command, description, timeout_ms}, as its transcripts show).
+POLICY_NUDGE_NO_FOREGROUND_SLEEP :: "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check. Start the job with `bash_bg` (a notice arrives on exit) or use `monitor {id|command, pattern}` to be told when a line appears; if the thing you wait on has a blocking wait command, use that."
+POLICY_NUDGE_NO_FOREGROUND_SLEEP_CLAUDE :: "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check. Start the job with Bash `run_in_background: true` (you are notified when it ends) or use `Monitor` to be told when a line appears; if the thing you wait on has a blocking wait command, use that."
+POLICY_NUDGE_NO_FOREGROUND_SLEEP_OTHER :: "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check. Start the job in the background and check it when it ends; if the thing you wait on has a blocking wait command, use that."
 
 POLICY_NOTICE_ERROR_STREAK  :: "Deckhand nudged pi (repeated failing tool calls) · Why?"
 POLICY_NOTICE_EXACT_RETRY   :: "Deckhand nudged pi (repeated identical tool calls) · Why?"
@@ -142,7 +150,7 @@ policy_kind_valid :: proc(kind: string) -> bool {
 
 policy_rule_valid :: proc(rule: string) -> bool {
 	switch rule {
-	case POLICY_RULE_PREFER_RG, POLICY_RULE_PREFER_FD, POLICY_RULE_TESTS_BEFORE_PUSH:
+	case POLICY_RULE_PREFER_RG, POLICY_RULE_PREFER_FD, POLICY_RULE_TESTS_BEFORE_PUSH, POLICY_RULE_NO_FOREGROUND_SLEEP:
 		return true
 	}
 	return false
@@ -152,7 +160,7 @@ policy_validate_rule :: proc(kind, raw_rule: string) -> (rule: string, err: stri
 	r := strings.trim_space(raw_rule)
 	if kind == POLICY_KIND_COMMAND_GUARD {
 		if !policy_rule_valid(r) {
-			return "", "command_guard requires a known rule (prefer_rg_over_grep, prefer_fd_over_find, or require_tests_before_push)"
+			return "", "command_guard requires a known rule (prefer_rg_over_grep, prefer_fd_over_find, require_tests_before_push, or no_foreground_sleep)"
 		}
 		return r, ""
 	}
@@ -174,7 +182,8 @@ policy_kind_bounds :: proc(kind: string) -> (lo, hi: int, ok: bool) {
 	return 0, 0, false
 }
 
-policy_vetted_nudge_text :: proc(kind: string, rule := "") -> string {
+// `harness`: the agent told (pi, claude, codex); only no_foreground_sleep's text differs.
+policy_vetted_nudge_text :: proc(kind: string, rule := "", harness := "pi") -> string {
 	switch kind {
 	case POLICY_KIND_ERROR_STREAK:
 		return POLICY_NUDGE_ERROR_STREAK
@@ -188,6 +197,14 @@ policy_vetted_nudge_text :: proc(kind: string, rule := "") -> string {
 			return POLICY_NUDGE_PREFER_FD
 		case POLICY_RULE_TESTS_BEFORE_PUSH:
 			return POLICY_NUDGE_TESTS_BEFORE_PUSH
+		case POLICY_RULE_NO_FOREGROUND_SLEEP:
+			switch harness {
+			case "pi", "":
+				return POLICY_NUDGE_NO_FOREGROUND_SLEEP
+			case "claude":
+				return POLICY_NUDGE_NO_FOREGROUND_SLEEP_CLAUDE
+			}
+			return POLICY_NUDGE_NO_FOREGROUND_SLEEP_OTHER
 		}
 	}
 	return ""
@@ -220,6 +237,8 @@ policy_transient_notice_text :: proc(kind: string, rule := "", harness := "pi") 
 			return fmt.tprintf("Deckhand nudged %s (prefer fd over find) · Why?", who)
 		case POLICY_RULE_TESTS_BEFORE_PUSH:
 			return fmt.tprintf("Deckhand nudged %s (run tests before git push) · Why?", who)
+		case POLICY_RULE_NO_FOREGROUND_SLEEP:
+			return fmt.tprintf("Deckhand nudged %s (long foreground sleep) · Why?", who)
 		}
 		return fmt.tprintf("Deckhand nudged %s (command guardrail) · Why?", who)
 	}
@@ -322,6 +341,7 @@ policy_cmd_basename :: proc(tok: string) -> string {
 @(private = "file")
 policy_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool) -> bool {
 	if len(tokens) == 0 do return false
+	wait_cap := f64(1e18) // `timeout N cmd` waits at most N seconds
 
 	// Skip leading env assignments (FOO=bar) and common command wrappers/keywords.
 	i := 0
@@ -394,6 +414,20 @@ policy_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bo
 				break
 			}
 			continue
+		case "timeout", "gtimeout":
+			i += 1
+			for i < len(tokens) && strings.has_prefix(tokens[i], "-") {
+				t := tokens[i]
+				i += 1
+				if t == "--" do break
+				if (t == "-s" || t == "-k" || t == "--signal" || t == "--kill-after") && i < len(tokens) do i += 1
+			}
+			if i < len(tokens) {
+				// `timeout 0` never times out
+				if d, ok := policy_sleep_seconds(tokens[i:i + 1]); ok && d > 0 do wait_cap = min(wait_cap, d)
+				i += 1
+			}
+			continue
 		case "xargs":
 			i += 1
 			for i < len(tokens) && strings.has_prefix(tokens[i], "-") {
@@ -444,8 +478,142 @@ policy_segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bo
 			if arg == "--dry-run" || arg == "-n" do return false
 		}
 		return true
+	case POLICY_RULE_NO_FOREGROUND_SLEEP:
+		if cmd != "sleep" do return false
+		secs, ok := policy_sleep_seconds(tokens[i + 1:])
+		return ok && min(secs, wait_cap) >= POLICY_SLEEP_MIN_SECS
+	case POLICY_SEG_WAIT:
+		return cmd == "wait"
 	}
 	return false
+}
+
+// The seconds `sleep` waits for its operands (N, N.N, with an s/m/h/d suffix; summed; `infinity`),
+// up to the first redirection. Not ok: no operand, or one that is not a literal duration ($N, --help).
+@(private = "file")
+policy_sleep_seconds :: proc(args: []string) -> (secs: f64, ok: bool) {
+	for a in args {
+		if strings.contains_any(a, "<>") do break
+		if a == "infinity" || a == "inf" do return 1e18, true
+		num, mult := a, 1.0
+		if len(num) > 1 {
+			switch num[len(num) - 1] {
+			case 's': num = num[:len(num) - 1]
+			case 'm': num, mult = num[:len(num) - 1], 60
+			case 'h': num, mult = num[:len(num) - 1], 3600
+			case 'd': num, mult = num[:len(num) - 1], 86400
+			}
+		}
+		v, frac, dots, digits := 0.0, 0.1, 0, 0
+		for ch in transmute([]u8)num {
+			switch {
+			case ch == '.':
+				dots += 1
+			case ch >= '0' && ch <= '9':
+				digits += 1
+				if dots == 0 {
+					v = v * 10 + f64(ch - '0')
+				} else {
+					v += f64(ch - '0') * frac
+					frac /= 10
+				}
+			case:
+				return 0, false
+			}
+		}
+		if digits == 0 || dots > 1 do return 0, false
+		secs += v * mult
+		ok = true
+	}
+	return
+}
+
+// A pseudo-rule for policy_segment_matches_rule: the segment runs `wait`.
+@(private = "file")
+POLICY_SEG_WAIT :: "(wait)"
+
+@(private = "file")
+Policy_Sleep_Sep :: enum {
+	Pipe, // |, |&, &&, ||, a backtick: the AND-OR list goes on
+	Term, // ;, newline, ;;: the list ends in the foreground
+	Bg, // a lone &: the list ends in the background
+	Open, // ( { $(
+	Close, // ) }
+	End,
+}
+
+@(private = "file")
+Policy_Sleep_Frame :: struct {
+	kind: u8, // 0: ( ) { } $( ) or the top level; 1: if/while/until/for/select … fi/done; 2: case … esac
+	list: bool, // the AND-OR list in progress has a hit: its terminator decides
+	any:  bool, // a hit not backgrounded inside this frame (the frame as a whole may still be)
+}
+
+@(private = "file")
+Policy_Sleep_State :: struct {
+	frames:  [dynamic]Policy_Sleep_Frame,
+	bg_seen: bool, // a hit was backgrounded: a later `wait` waits for it
+}
+
+@(private = "file")
+policy_sleep_end_list :: proc(st: ^Policy_Sleep_State, bg: bool) {
+	f := &st.frames[len(st.frames) - 1]
+	if f.list {
+		if bg {
+			st.bg_seen = true
+		} else {
+			f.any = true
+		}
+	}
+	f.list = false
+}
+
+@(private = "file")
+policy_sleep_close :: proc(st: ^Policy_Sleep_State) {
+	if len(st.frames) <= 1 do return
+	policy_sleep_end_list(st, false)
+	f := pop(&st.frames)
+	if f.any do st.frames[len(st.frames) - 1].list = true
+}
+
+// no_foreground_sleep: one segment and the separator after it. A hit is held on its AND-OR list,
+// and on each enclosing group or compound command, until the list's terminator shows whether a
+// lone `&` backgrounds it. true: a foreground hit at the top level.
+@(private = "file")
+policy_sleep_step :: proc(st: ^Policy_Sleep_State, tokens: []string, quoted: []bool, sep: Policy_Sleep_Sep) -> bool {
+	first := ""
+	for t, k in tokens {
+		if t == "" do continue
+		if !quoted[k] do first = t
+		break
+	}
+	switch first {
+	case "if", "while", "until", "for", "select":
+		append(&st.frames, Policy_Sleep_Frame{kind = 1})
+	case "case":
+		append(&st.frames, Policy_Sleep_Frame{kind = 2})
+	case "fi", "done", "esac":
+		if st.frames[len(st.frames) - 1].kind != 0 do policy_sleep_close(st)
+	}
+	if policy_segment_matches_rule(POLICY_RULE_NO_FOREGROUND_SLEEP, tokens, quoted) || (st.bg_seen && policy_segment_matches_rule(POLICY_SEG_WAIT, tokens, quoted)) {
+		st.frames[len(st.frames) - 1].list = true
+	}
+	switch sep {
+	case .Pipe:
+	case .Term:
+		policy_sleep_end_list(st, false)
+	case .Bg:
+		policy_sleep_end_list(st, true)
+	case .Open:
+		append(&st.frames, Policy_Sleep_Frame{})
+	case .Close:
+		// in case … esac a `)` ends a pattern
+		if st.frames[len(st.frames) - 1].kind == 0 do policy_sleep_close(st)
+	case .End:
+		for len(st.frames) > 1 do policy_sleep_close(st)
+		policy_sleep_end_list(st, false)
+	}
+	return st.frames[0].any
 }
 
 @(private = "file")
@@ -575,6 +743,9 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	param_brace_depth := 0
 	arith_depth := 0
 	arith_paren_depth := 0
+	sleep_rule := rule == POLICY_RULE_NO_FOREGROUND_SLEEP
+	sleep_st := Policy_Sleep_State{frames = make([dynamic]Policy_Sleep_Frame, 0, 4, context.temp_allocator)}
+	append(&sleep_st.frames, Policy_Sleep_Frame{})
 
 	flush_tok :: proc(tokens: ^[dynamic]string, quoted: ^[dynamic]bool, cur: ^strings.Builder, in_tok, tok_quoted: ^bool) {
 		if !in_tok^ do return
@@ -757,12 +928,18 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 				arith_depth = 0
 				arith_paren_depth = 0
 			}
-			if c == '|' && idx + 1 < n && command_text[idx + 1] == '|' {
+			if c == '|' && idx + 1 < n && (command_text[idx + 1] == '|' || command_text[idx + 1] == '&') {
 				sep_len = 2
+			}
+			// ;; ;& ;;& end a case item as one separator
+			if c == ';' && idx + 1 < n && (command_text[idx + 1] == ';' || command_text[idx + 1] == '&') {
+				sep_len = 2
+				if command_text[idx + 1] == ';' && idx + 2 < n && command_text[idx + 2] == '&' do sep_len = 3
 			}
 		case '&':
 			// Do not split redirections like 2>&1 or <&3.
-			prev_is_redir := idx > 0 && (command_text[idx - 1] == '>' || command_text[idx - 1] == '<')
+			// (and &> / &>> redirect output)
+			prev_is_redir := idx > 0 && (command_text[idx - 1] == '>' || command_text[idx - 1] == '<') || idx + 1 < n && command_text[idx + 1] == '>'
 			if !prev_is_redir {
 				is_sep = true
 				if idx + 1 < n && command_text[idx + 1] == '&' {
@@ -779,7 +956,17 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 
 		if is_sep {
 			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
-			if policy_segment_matches_rule(rule, tokens[:], quoted[:]) {
+			if sleep_rule {
+				sep: Policy_Sleep_Sep
+				switch c {
+				case '\n', ';': sep = .Term
+				case '&': sep = sep_len == 1 ? .Bg : .Pipe
+				case '(', '{', '$': sep = .Open
+				case ')', '}': sep = .Close
+				case: sep = .Pipe
+				}
+				if policy_sleep_step(&sleep_st, tokens[:], quoted[:], sep) do return true
+			} else if policy_segment_matches_rule(rule, tokens[:], quoted[:]) {
 				return true
 			}
 			clear(&tokens)
@@ -798,6 +985,7 @@ policy_match_command_guard :: proc(rule, command_text: string) -> bool {
 	}
 
 	flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
+	if sleep_rule do return policy_sleep_step(&sleep_st, tokens[:], quoted[:], .End)
 	return policy_segment_matches_rule(rule, tokens[:], quoted[:])
 }
 
@@ -846,7 +1034,9 @@ runtime_policy_write_json :: proc(
 	strings.write_string(b, `,"created_by":`); json_quote(b, p.created_by)
 	fmt.sbprintf(b, `,"created_ts":%d,"updated_ts":%d`, p.created_ts, p.updated_ts)
 	if include_nudge {
-		strings.write_string(b, `,"nudge_text":`); json_quote(b, policy_vetted_nudge_text(p.kind, p.rule))
+		// what a single-harness policy tells its agent; otherwise pi's text
+		hs := strings.trim_space(p.scope_harnesses)
+		strings.write_string(b, `,"nudge_text":`); json_quote(b, policy_vetted_nudge_text(p.kind, p.rule, hs == "claude" || hs == "codex" ? hs : "pi"))
 	}
 	if include_shadow_summary {
 		fmt.sbprintf(b, `,"shadow_active":%v,"shadow_hits_7d":%d,"shadow_summary":`, policy_is_in_shadow(p, now_unix), shadow_hits_7d)
@@ -1523,7 +1713,7 @@ policy_active_apply :: proc(c: Policy_Active, caller: Caller) -> (Result, bool) 
 			strings.write_string(&b, `,"rule":`); json_quote(&b, p.rule)
 		}
 		fmt.sbprintf(&b, `,"threshold":%d,"max_triggers_per_session":%d,"shadow_mode":%v,"shadow_until_ts":%d`, p.threshold, p.max_triggers_per_session, eff_shadow, p.shadow_until_ts)
-		strings.write_string(&b, `,"nudge_text":`); json_quote(&b, policy_vetted_nudge_text(p.kind, p.rule))
+		strings.write_string(&b, `,"nudge_text":`); json_quote(&b, policy_vetted_nudge_text(p.kind, p.rule, eff_harness))
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `]}`)

@@ -451,11 +451,11 @@ web_push_subs_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path :
 		auth: [16]u8
 		kok := false
 		if json_store_entry(r, &e, context.temp_allocator) && len(e.device_id) > 0 && len(e.device_id) <= 64 do p256, auth, kok = web_push_validate_keys(e.p256dh, e.auth)
+		if kok do _, kok = web_push_endpoint_origin(e.endpoint, context.temp_allocator) // subscribe refuses these: one stored is corrupt
 		if !kok {
 			bad = true
 			continue
 		}
-		if _, eok := web_push_endpoint_origin(e.endpoint, context.temp_allocator); !eok do continue // a host push may not reach
 		dup := false
 		for existing in out do if existing.endpoint == e.endpoint {
 			dup = true

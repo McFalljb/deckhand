@@ -66,7 +66,10 @@ json_store_skipped :: proc(path: string) {json_store_mark(path, .Copy)}
 // path parsed but cannot be used (a key that is no key): the next save moves it aside.
 json_store_unusable :: proc(path: string) {json_store_mark(path, .Move)}
 
-// Removes <path>.tmp-<16 hex> (json_store_write's names) left by a save that never finished.
+// Removes <path>.tmp-<16 hex> (json_store_write's names) left by a save that never finished: only
+// ones over JSON_STORE_TEMP_STALE old, as another process (the window, the core) may be saving now.
+JSON_STORE_TEMP_STALE :: 60 * time.Second
+
 @(private = "file")
 json_store_sweep :: proc(path: string) {
 	if path == "" do return
@@ -79,6 +82,7 @@ json_store_sweep :: proc(path: string) {
 	next: for fi in infos {
 		if !strings.has_prefix(fi.name, prefix) || len(fi.name) != len(prefix) + 16 do continue
 		for c in transmute([]u8)fi.name[len(prefix):] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do continue next
+		if time.since(fi.modification_time) <= JSON_STORE_TEMP_STALE do continue
 		posix.unlink(strings.clone_to_cstring(fi.fullpath, context.temp_allocator))
 	}
 }

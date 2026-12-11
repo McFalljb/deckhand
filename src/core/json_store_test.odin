@@ -308,9 +308,12 @@ json_store_temp_litter_swept :: proc(t: ^testing.T) {
 	path := fmt.tprintf("%s/%s", dir, MACHINES_FILE)
 	js_put(path, `{"next":1,"machines":[]}`)
 	gone := fmt.tprintf("%s.tmp-0123456789abcdef", path)
-	kept := []string{fmt.tprintf("%s.tmp-0123456789abcde", path), fmt.tprintf("%s.tmp-0123456789abcdefa", path), fmt.tprintf("%s.tmp-0123456789abcdeg", path), fmt.tprintf("%s.new", path), fmt.tprintf("%s/other.json.tmp-0123456789abcdef", dir)}
+	fresh := fmt.tprintf("%s.tmp-fedcba9876543210", path) // another process's save, still running
+	kept := []string{fresh, fmt.tprintf("%s.tmp-0123456789abcde", path), fmt.tprintf("%s.tmp-0123456789abcdefa", path), fmt.tprintf("%s.tmp-0123456789abcdeg", path), fmt.tprintf("%s.new", path), fmt.tprintf("%s/other.json.tmp-0123456789abcdef", dir)}
 	js_put(gone, "partial")
 	for k in kept do js_put(k, "x")
+	old := time.time_add(time.now(), -61 * time.Second)
+	for p in ([]string{gone, kept[1], kept[2], kept[3], kept[4], kept[5]}) do os.change_times(p, old, old)
 	_, _, ok := machines_read(path, context.temp_allocator)
 	testing.expect(t, ok)
 	testing.expect(t, !os.exists(gone), gone)
@@ -370,7 +373,24 @@ when TEST_HOOKS { // web_reset_for_test and the like
 			testing.expect_value(t, js_get(web_push_subs_path()), subs)
 			js_aside(web_devices_path())
 		}
+		// a devices save after an unclean load: memory is the truth, the unpaired subscription goes
+		js_put(web_devices_path(), fmt.tprintf(`{{"v":1,"devices":[{{"id":"0123456789ab","paired":"x"}},%s]}}`, js_device("ba9876543210", now)))
+		js_put(web_push_subs_path(), subs)
+		web_reload_for_test()
+		web_push_reload_for_test()
+		web_push_startup_load(now)
+		testing.expect_value(t, web_push_sub_count_for_test(), 1)
+		code, _ := web_code_open(now)
+		_, tok, _ := web_pair_try(code, "Pad", now)
+		testing.expect(t, tok != "")
+		web_tick() // saves web-devices.json (its bad entry copied aside)
+		pad, _, _ := web_token_device(tok, now)
+		web_push_send_test(pad, now)
+		testing.expect_value(t, web_push_sub_count_for_test(), 0)
+		testing.expect(t, !strings.contains(js_get(web_push_subs_path()), "0123456789ab"))
+		js_aside(web_devices_path())
 		// a clean load: the unpaired subscription goes
+		js_put(web_push_subs_path(), subs)
 		js_put(web_devices_path(), fmt.tprintf(`{{"v":1,"devices":[%s]}}`, js_device("ba9876543210", now)))
 		web_reload_for_test()
 		web_push_reload_for_test()
@@ -401,7 +421,7 @@ when TEST_HOOKS { // web_reset_for_test and the like
 	}
 
 	// Entries the code means to forget make no copy: a device paired before keys, a duplicate
-	// endpoint, an endpoint outside the allowlist.
+	// endpoint. A stored endpoint subscribe would refuse is corrupt: copied.
 	@(test)
 	json_store_intentional_drops_no_copy :: proc(t: ^testing.T) {
 		context.allocator = runtime.heap_allocator()
@@ -412,8 +432,8 @@ when TEST_HOOKS { // web_reset_for_test and the like
 		}
 		now := js_web_begin(t, "jsi")
 		js_put(web_devices_path(), fmt.tprintf(`{{"v":1,"devices":[%s,%s]}}`, js_device("0123456789ab", now, key = false), js_device("ba9876543210", now)))
-		a, b := js_sub("ba9876543210", "https://web.push.apple.com/a", now), js_sub("ba9876543210", "https://printer.local/x", now)
-		js_put(web_push_subs_path(), fmt.tprintf(`{{"v":1,"subscriptions":[%s,%s,%s]}}`, a, a, b))
+		a := js_sub("ba9876543210", "https://web.push.apple.com/a", now)
+		js_put(web_push_subs_path(), fmt.tprintf(`{{"v":1,"subscriptions":[%s,%s]}}`, a, a))
 		web_reload_for_test()
 		web_push_reload_for_test()
 		web_push_startup_load(now)
@@ -429,5 +449,14 @@ when TEST_HOOKS { // web_reset_for_test and the like
 		n, _ = js_aside(web_push_subs_path())
 		testing.expect_value(t, n, 0)
 		testing.expect_value(t, web_push_sub_count_for_test(), 0)
+		refused := fmt.tprintf(`{{"v":1,"subscriptions":[%s,%s]}}`, a, js_sub("ba9876543210", "https://printer.local/x", now))
+		js_put(web_push_subs_path(), refused)
+		web_push_reload_for_test()
+		web_push_startup_load(now)
+		testing.expect_value(t, web_push_sub_count_for_test(), 1)
+		web_push_revoke_device("ba9876543210")
+		kept: string
+		n, kept = js_aside(web_push_subs_path())
+		testing.expect(t, n == 1 && kept == refused)
 	}
 }

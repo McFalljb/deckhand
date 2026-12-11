@@ -102,7 +102,7 @@ Web_Code :: struct {
 web: struct {
 	mu:        sync.Mutex,
 	loaded:    bool,
-	clean:     bool, // the file read whole, no entry skipped (or none): unpaired push subscriptions may go
+	clean:     bool, // the file read whole, no entry skipped (or none), or saved since: unpaired push subscriptions may go
 	devices:   [dynamic]Web_Device,
 	dirty:     bool, // devices changed: the main thread saves
 	code:      Web_Code,
@@ -338,7 +338,15 @@ web_save :: proc() {
 	web.dirty = false
 	text := web_devices_encode(web.devices[:])
 	sync.unlock(&web.mu)
-	if path := web_devices_path(); path != "" do if why := json_store_write(path, text); why != "" do log_ln("Deckhand:", why)
+	path := web_devices_path()
+	if path == "" do return
+	if why := json_store_write(path, text); why != "" {
+		log_ln("Deckhand:", why)
+		return
+	}
+	// the file holds what memory does now (a skipped entry is in the side copy): pruning may go on
+	sync.guard(&web.mu)
+	web.clean = true
 }
 
 // The browser whose cookie holds tok (any thread): its id and name (temp allocator), and last seen

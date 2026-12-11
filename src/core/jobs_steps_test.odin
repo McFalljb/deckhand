@@ -38,6 +38,8 @@ done
 # pi keeps its session (<dir>/<time>_<id>.jsonl) once it has a message
 [ -f $D/pi.nosession ] || { mkdir -p "$sdir"; [ -n "$(ls "$sdir" | grep "_$sid.jsonl")" ] || echo '{}' > "$sdir/2026-12-10T00-00-00-000Z_$sid.jsonl"; }
 [ -f $D/pi.sleep ] && sleep $(cat $D/pi.sleep)
+# pi.hold: runs until the test writes pi.go (at most 20 s)
+i=0; while [ -f $D/pi.hold ] && [ ! -f $D/pi.go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done
 case "$last" in *"WRITE "*) p=${last#*WRITE }; p=${p%% *}; echo "written by pi" > "$p";; esac
 word=${last%% *}
 [ -f $D/pi.fail ] && exit 1
@@ -398,12 +400,15 @@ jobs_steps_gate_between_steps :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fx := stx_setup()
 	defer stx_done(fx)
-	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("2"))
+	// pi runs until `during` is done (pi.hold, pi.go)
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.hold", fx.dir), transmute([]u8)string("x"))
 	SCRIPT :: "## Script\n```sh\necho after\n```\n\n## Script\n```sh\ncat \"$DECKHAND_PREV\"\n```" // two: steps in order
 	mid_run :: proc(t: ^testing.T, fx: Stx, id: string, during: proc(fx: Stx, id: string)) -> Job_Row {
 		before := ""
 		if r := stx_row(id); r != nil do before = strings.clone(r.last_run, context.temp_allocator)
 		ran := stx_pi_runs(fx)
+		go := fmt.tprintf("%s/pi.go", fx.dir)
+		os.remove(go)
 		res := run_command(Job_Run_Now{job = id}, Caller{kind = .UI})
 		testing.expectf(t, res.ok, "%s: %s", id, res.error)
 		for _ in 0 ..< 250 {
@@ -412,6 +417,7 @@ jobs_steps_gate_between_steps :: proc(t: ^testing.T) {
 		}
 		time.sleep(20 * time.Millisecond) // a newer mtime for the scan
 		during(fx, id)
+		_ = os.write_entire_file(go, transmute([]u8)string("x"))
 		return stx_wait(t, id, before)
 	}
 	stx_note(fx, "g1", nil, "## Prompt\nfirst", SCRIPT)

@@ -114,7 +114,7 @@ file_commands_confirmed_in_the_bar :: proc(t: ^testing.T) {
 	put(fmt.tprintf("%s/notes.txt", h))
 	confirm(t, core.Delete_Path{path = h}, proc() {
 		for p in state.projects do _ = os.write_entire_file(fmt.tprintf("%s/home1/.credentials.json", p.cwd), transmute([]u8)string("{}"))
-		time.sleep(1100 * time.Millisecond) // claude_marked remembers a folder for a second (the user takes longer to click)
+		when ODIN_TEST do core.claude_marks_forget() // claude_marked remembers a folder for a second (the user takes longer to click)
 	})
 	testing.expect(t, os.is_dir(h) && !os.exists(fmt.tprintf("%s.trashed", h)), "refused by the agent's rules")
 	// and an ordinary one goes once
@@ -128,11 +128,11 @@ file_commands_confirmed_in_the_bar :: proc(t: ^testing.T) {
 	put(fmt.tprintf("%s/x", b2))
 	confirm(t, core.Delete_Path{paths = {b1, b2}}, proc() {
 		for p in state.projects do _ = os.write_entire_file(fmt.tprintf("%s/b2/.claude.json", p.cwd), transmute([]u8)string("{}"))
-		time.sleep(1100 * time.Millisecond) // claude_marked remembers a folder for a second (the user takes longer to click)
+		when ODIN_TEST do core.claude_marks_forget() // claude_marked remembers a folder for a second (the user takes longer to click)
 	})
 	testing.expect(t, os.is_dir(b1) && os.is_dir(b2), "nothing moved: b2 is a credential place now")
 	os.remove(fmt.tprintf("%s/b2/.claude.json", proj))
-	time.sleep(1100 * time.Millisecond) // the remembered mark expires
+	when ODIN_TEST do core.claude_marks_forget() // the remembered mark expires
 	confirm(t, core.Delete_Path{paths = {b1, b2}})
 	testing.expect(t, !os.exists(b1) && !os.exists(b2), "both trashed, once")
 }

@@ -162,7 +162,6 @@ CHUNK_WEIGHTS = {
     "agent_test": 3.7,
     "core/launchd_test": 3.7,
     "core/fs_read_test": 3.7,
-    "files_copy_confirm_test": 3.5,
     "files_test": 3.4,
     "socket_test": 3.4,
     "core/skill_verify_test": 3.4,

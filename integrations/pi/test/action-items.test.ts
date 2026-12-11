@@ -30,6 +30,7 @@ import {
 	withdrawItem,
 } from "../lib/action-items.ts";
 import { forgetDeckhandEnv } from "../lib/protocol.ts";
+import { SUBAGENT_CHILD } from "./subagent-env.ts";
 
 const ANSI_STRIP = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 function testVisibleWidth(s: string): number {
@@ -78,7 +79,7 @@ registerHooks({
 		spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx),
 });
 
-const ENV_KEYS = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "PI_SUBAGENT_CHILD", "PI_KIT_READONLY"] as const;
+const ENV_KEYS = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID", "PI_KIT_READONLY"] as const;
 /** Runs after any already-scheduled `setTimeout(..., 0)` from `scheduleFlush()` in action-items. */
 const flushTick = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -335,7 +336,7 @@ test("extension: does not register at load time, nor in child/readonly/headless/
 	});
 
 	// Inert in PI_SUBAGENT_CHILD=1
-	await withEnv({ DECKHAND_SOCKET: "/tmp/s.sock", DECKHAND_TOKEN: "tok", PI_SUBAGENT_CHILD: "1" }, async () => {
+	await withEnv({ DECKHAND_SOCKET: "/tmp/s.sock", DECKHAND_TOKEN: "tok", ...SUBAGENT_CHILD }, async () => {
 		const f = makeFakePi();
 		mod(f.pi);
 		await f.emitHook("session_start");

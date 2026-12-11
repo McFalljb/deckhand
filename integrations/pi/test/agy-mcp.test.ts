@@ -5,13 +5,16 @@
 import { assertTempData } from "./temp-home.ts";
 import "./typebox-stub.ts";
 // Keep this test file hermetic even when launched from a read-only or pi-subagents child shell,
-// and restore both variables in the after() hook.
+// and restore the variables in the after() hook. The runner pid is this process's, so a test's
+// PI_SUBAGENT_CHILD=1 makes it a real child (lib/subagent-child.ts).
 const SAVED_SESSION_ENV = {
 	PI_KIT_READONLY: process.env.PI_KIT_READONLY,
 	PI_SUBAGENT_CHILD: process.env.PI_SUBAGENT_CHILD,
+	PI_SUBAGENT_RUNNER_PID: process.env.PI_SUBAGENT_RUNNER_PID,
 };
 delete process.env.PI_KIT_READONLY;
 delete process.env.PI_SUBAGENT_CHILD;
+process.env.PI_SUBAGENT_RUNNER_PID = String(process.pid);
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync as fsRenameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";

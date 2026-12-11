@@ -39,7 +39,8 @@ import { spawn } from "node:child_process";
 import { findAgy, NOT_FOUND, SignInRequired, signalGroup, usableAgyPath } from "../../lib/acp.ts";
 import { Type } from "typebox";
 import { AgySession, agyLogout, agyVersion, probeModels } from "../../lib/agy.ts";
-import { APPROVAL_MODES, type ApprovalMode, isApprovalMode, noToolsSession, readonlySession, subagentChildSession } from "../../lib/agy-approvals.ts";
+import { APPROVAL_MODES, type ApprovalMode, isApprovalMode, noToolsSession, readonlySession } from "../../lib/agy-approvals.ts";
+import { isSubagentChild } from "../../lib/subagent-child.ts";
 import { DELEGATE_DESCRIPTION, DELEGATE_TOOL, delegate } from "../../lib/agy-delegate.ts";
 import { loadedTools } from "../../lib/claims.ts";
 import {
@@ -288,7 +289,7 @@ export default function antigravity(pi: ExtensionAPI) {
 					} catch {}
 				}
 			},
-			windowBoundedUsage: () => subagentChildSession() || uiCtx?.hasUI === false,
+			windowBoundedUsage: () => isSubagentChild() || uiCtx?.hasUI === false,
 			projectTrusted: () => uiCtx?.isProjectTrusted?.() === true,
 		});
 		ag.bind(registry);
@@ -571,7 +572,7 @@ export default function antigravity(pi: ExtensionAPI) {
 	/** Registers the `antigravity` tool once: agy found, not a pi-subagents child, an account signed in, the name free. */
 	let toolOn = false;
 	const offerTool = async (ctx: ExtensionContext) => {
-		if (toolOn || !agyPath || subagentChildSession() || loadedTools(pi as any, [DELEGATE_TOOL]).size) return;
+		if (toolOn || !agyPath || isSubagentChild() || loadedTools(pi as any, [DELEGATE_TOOL]).size) return;
 		const accounts = await signedIn(ctx);
 		if (!accounts.length || toolOn) return;
 		toolOn = true;
@@ -586,7 +587,7 @@ export default function antigravity(pi: ExtensionAPI) {
 				model: Type.Optional(Type.String({ description: "An Antigravity model id (as in /model, without the provider); its default if omitted" })),
 			}),
 			async execute(_id: string, p: { task: string; account?: string; model?: string }, signal: AbortSignal | undefined, onUpdate: any, c: ExtensionContext) {
-				if (subagentChildSession()) throw new Error("The antigravity tool is not available in subagent child sessions");
+				if (isSubagentChild()) throw new Error("The antigravity tool is not available in subagent child sessions");
 				const now = await signedIn(c);
 				const def = defaultNameOf(root);
 				const a = p.account ? now.find((x) => x.name === p.account) : (now.find((x) => x.name === def) ?? now[0]);

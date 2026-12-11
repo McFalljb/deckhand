@@ -44,7 +44,8 @@ import path from "node:path";
 import type { AgyModel } from "./agy.ts";
 import { AgySession, ModeUnconfirmed } from "./agy.ts";
 import { fileLedger, type Ledger, type SectionHashes } from "./agy-ledger.ts";
-import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession, subagentChildSession } from "./agy-approvals.ts";
+import { type ApprovalContext, type Decision, decide, noDelegationSession, readonlySession } from "./agy-approvals.ts";
+import { isSubagentChild } from "./subagent-child.ts";
 import { AcpError, answerAgentRequest, type CloseTimes, RESOURCE_NOT_FOUND, scrubbedEnv, SignInRequired } from "./acp.ts";
 import {
 	createDenyListFile,
@@ -685,7 +686,7 @@ export interface AntigravityOptions {
 	createBridge?: typeof createPiToolBridge;
 	/** Called when `agy` auto-compacts mid-turn or at `end_turn` (`piWillEmitCompact`: true when deferred or pi's post-turn threshold hook will also record a compaction). */
 	onCompacted?: (info: { sessionId: string; piWillEmitCompact: boolean }) => void;
-	/** When true, bound `usage.input + usage.cacheRead` to context occupancy so subagent runners report real window usage instead of multi-step sums (default: `subagentChildSession`). */
+	/** When true, bound `usage.input + usage.cacheRead` to context occupancy so subagent runners report real window usage instead of multi-step sums (default: `isSubagentChild`). */
 	windowBoundedUsage?: () => boolean;
 	/** Whether the current project folder is trusted for loading `<project>/.deckhand/agents/*.md`. */
 	projectTrusted?: () => boolean;
@@ -1515,13 +1516,13 @@ export function createAntigravity(o: AntigravityOptions) {
 		if (!st) sessions.set(key, (st = { produced: [], busy: false, toolCallSeq: 0 }));
 
 		const nativePluginSkills = readNativePluginSkills();
-		const isSubagentChild = subagentChildSession();
+		const isChild = isSubagentChild();
 		const noDelegation = noDelegationSession();
-		const subagentMcpServers = isSubagentChild
+		const subagentMcpServers = isChild
 			? resolveSubagentMcpServers(context, { cwd: o.cwd(), projectTrusted: o.projectTrusted?.() ?? false })
 			: undefined;
 		const collected = collectBridgedTools(context);
-		const bridgedTools = isSubagentChild
+		const bridgedTools = isChild
 			? filterToolsForSubagentMcp(collected.bridgedTools, subagentMcpServers)
 			: collected.bridgedTools;
 		const allowedToolNames = new Set(bridgedTools.map((t) => t.name));
@@ -1536,7 +1537,7 @@ export function createAntigravity(o: AntigravityOptions) {
 				hasGateway,
 				deckhandFirstHook,
 				noDelegation,
-				isSubagentChild,
+				isChild,
 				subagentMcpServers,
 			);
 		const rawSectionMap = extractPiSystemPromptSectionMap(context, nativePluginSkills);
@@ -1722,7 +1723,7 @@ export function createAntigravity(o: AntigravityOptions) {
 			if (used && used > 0 && (threshold === undefined || used <= threshold)) {
 				ans.msg.usage.totalTokens = used;
 				// occupancy, not tokens spent: the leg's real usage comes on the turn's last answer
-				if (o.windowBoundedUsage?.() ?? subagentChildSession()) Object.assign(ans.msg.usage, { cacheRead: used, agyActual: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
+				if (o.windowBoundedUsage?.() ?? isSubagentChild()) Object.assign(ans.msg.usage, { cacheRead: used, agyActual: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
 			}
 			if (st!.acpSessionId) ans.msg.responseId = st!.acpSessionId;
 			recordAnswer(ans, true, false);
@@ -2104,7 +2105,7 @@ export function createAntigravity(o: AntigravityOptions) {
 					agy.contextUsed,
 					inferenceRounds,
 					agy.contextSize ?? contextWindows.get(model.id) ?? model.contextWindow ?? CONTEXT_WINDOW,
-					o.windowBoundedUsage?.() ?? subagentChildSession(),
+					o.windowBoundedUsage?.() ?? isSubagentChild(),
 					extra,
 				);
 			};

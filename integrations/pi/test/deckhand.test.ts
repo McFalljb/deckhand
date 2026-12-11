@@ -12,8 +12,9 @@ import path from "node:path";
 import * as claims from "../lib/claims.ts";
 import { CAPS_CLAIM, CAPS_QUERY, PANEL_CAPS, parseClaim } from "../lib/claims.ts";
 import { COMMAND_EVENT, CONTROL_EVENT, CONTROL_READY, deckhandEnv, deskSocket, deskToken, envToken, inDesk, mergePanels, MODE_EVENT, PANELS_EVENT, RELOAD_COMMAND, TAB_EVENT } from "../lib/protocol.ts";
+import { SUBAGENT_CHILD } from "./subagent-env.ts";
 
-const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD"] as const;
+const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_DESK_SOCKET", "PI_DESK_TOKEN", "PI_DESK_CONTROL_TOKEN", "PI_KIT_READONLY", "PI_SUBAGENT_CHILD", "PI_SUBAGENT_RUNNER_PID"] as const;
 
 /** Runs `f` with exactly `env` set among ENV (the rest unset), then puts everything back. */
 async function withEnv<T>(env: Partial<Record<(typeof ENV)[number], string>>, f: () => T | Promise<T>): Promise<T> {
@@ -581,7 +582,7 @@ test("panels todo restatement: inert without todo tool, outside Deckhand, non-TU
 	}
 
 	// 4. PI_SUBAGENT_CHILD=1 and PI_KIT_READONLY=1
-	for (const extra of [{ PI_SUBAGENT_CHILD: "1" }, { PI_KIT_READONLY: "1" }] as const) {
+	for (const extra of [SUBAGENT_CHILD, { PI_KIT_READONLY: "1" }] as const) {
 		const guarded = fakePi([{ name: "todo", path: "/ext/todo.ts" }]);
 		await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", ...extra }, async () => {
 			const { default: panels } = await import("../extensions/panels/index.ts");

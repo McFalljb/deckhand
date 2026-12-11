@@ -1480,20 +1480,6 @@ page_bar_download :: proc(tab_id: u64) -> ^Page_Download {
 // ---- drawing ----
 
 @(private = "file")
-pg_button :: proc(id: clay.ElementId, label: string, primary := false) {
-	th := theme()
-	hovered := clay.PointerOver(id)
-	bg := primary ? th.accent : mix(th.bg_elevated, th.text, hovered ? TINT_BUTTON_HOVER : TINT_BUTTON)
-	if clay.UI(id)({
-		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
-		backgroundColor = cc(bg),
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-	}) {
-		clay.TextDynamic(label, txt_single(primary ? th.text_on_accent : th.text, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
-	}
-}
-
-@(private = "file")
 pg_field :: proc(box, text_id: clay.ElementId, f: ^Text_Field, placeholder: string, focused: bool, width: f32) {
 	th := theme()
 	if clay.UI(box)({
@@ -1559,8 +1545,8 @@ browser_zoomed :: proc(b: ^Browser) -> bool {
 
 // The toolbar's end (browser_nav.odin's browser_bar_layout): the zoom chip (not at 100%) and ⋯.
 browser_polish_toolbar_layout :: proc(b: ^Browser) {
-	if browser_zoomed(b) do pg_button(cid("pg_zoom"), zoom_percent(page_extras[b.tab_id].zoom_level))
-	pg_button(cid("pg_more"), "⋯")
+	if browser_zoomed(b) do ui_button(cid("pg_zoom"), zoom_percent(page_extras[b.tab_id].zoom_level), .Secondary, hovered = clay.PointerOver(cid("pg_zoom")))
+	ui_button(cid("pg_more"), "⋯", .Secondary, hovered = clay.PointerOver(cid("pg_more")))
 }
 
 // The bars under the toolbar (browser_nav.odin's browser_bar_layout, after the toolbar), and the
@@ -1576,7 +1562,7 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			dot(th.error)
 			pg_text(cid("pg_crash_text"), "This page crashed", th.text, px(200))
 			pg_grow()
-			pg_button(cid("pg_crash_reload"), "Reload", true)
+			ui_button(cid("pg_crash_reload"), "Reload", .Primary, hovered = clay.PointerOver(cid("pg_crash_reload")))
 		}
 	}
 	if p != nil && p.dialog {
@@ -1596,8 +1582,8 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 				}
 			}
 			pg_grow()
-			if p.dialog_kind != .Alert do pg_button(cid("pg_dialog_cancel"), leave ? "Stay" : "Cancel")
-			pg_button(cid("pg_dialog_ok"), leave ? (p.dialog_kind == .Leave_Reload ? "Reload" : "Leave") : "OK", true)
+			if p.dialog_kind != .Alert do ui_button(cid("pg_dialog_cancel"), leave ? "Stay" : "Cancel", .Secondary, hovered = clay.PointerOver(cid("pg_dialog_cancel")))
+			ui_button(cid("pg_dialog_ok"), leave ? (p.dialog_kind == .Leave_Reload ? "Reload" : "Leave") : "OK", .Primary, hovered = clay.PointerOver(cid("pg_dialog_ok")))
 		}
 	}
 	if p != nil && p.perm != 0 {
@@ -1605,8 +1591,8 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			dot(th.waiting)
 			pg_wants_text(cid("pg_perm_text"), p.perm_origin, fmt.tprintf(" wants to %s", perm_phrase(p.perm)), th.text, px(260))
 			pg_grow()
-			pg_button(cid("pg_perm_block"), "Block")
-			pg_button(cid("pg_perm_allow"), "Allow", true)
+			ui_button(cid("pg_perm_block"), "Block", .Secondary, hovered = clay.PointerOver(cid("pg_perm_block")))
+			ui_button(cid("pg_perm_allow"), "Allow", .Primary, hovered = clay.PointerOver(cid("pg_perm_allow")))
 		}
 	}
 	if p != nil && p.ask_id != 0 {
@@ -1618,8 +1604,8 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 				clay.TextDynamic(line, txt_single(th.text))
 			}
 			pg_grow()
-			pg_button(cid("pg_dlask_block"), "Block")
-			pg_button(cid("pg_dlask_allow"), "Allow", true)
+			ui_button(cid("pg_dlask_block"), "Block", .Secondary, hovered = clay.PointerOver(cid("pg_dlask_block")))
+			ui_button(cid("pg_dlask_allow"), "Allow", .Primary, hovered = clay.PointerOver(cid("pg_dlask_allow")))
 		}
 	}
 	// an agent asks to upload files (browser_act.odin): who, which files (names), to which site
@@ -1639,8 +1625,8 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 				clay.TextDynamic(line, txt_single(th.text))
 			}
 			pg_grow()
-			pg_button(cid("pg_upload_block"), "Block")
-			pg_button(cid("pg_upload_allow"), "Allow", true)
+			ui_button(cid("pg_upload_block"), "Block", .Secondary, hovered = clay.PointerOver(cid("pg_upload_block")))
+			ui_button(cid("pg_upload_allow"), "Allow", .Primary, hovered = clay.PointerOver(cid("pg_upload_allow")))
 		}
 	}
 	if bt.blocked_popup != "" {
@@ -1650,8 +1636,8 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			what := n > 1 ? fmt.tprintf("%d popups blocked", n) : "Popup blocked"
 			pg_text(cid("pg_popup_text"), fmt.tprintf("%s: %s", what, core.browser_url_public(bt.blocked_popup)), th.text, px(260))
 			pg_grow()
-			pg_button(cid("pg_popup_close"), "×")
-			pg_button(cid("pg_popup_open"), "Open", true)
+			ui_button(cid("pg_popup_close"), "×", .Secondary, hovered = clay.PointerOver(cid("pg_popup_close")))
+			ui_button(cid("pg_popup_open"), "Open", .Primary, hovered = clay.PointerOver(cid("pg_popup_open")))
 		}
 	}
 	if d := page_bar_download(b.tab_id); d != nil {
@@ -1667,14 +1653,14 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			dot(d.state == .Failed ? th.error : d.state == .Done ? th.accent : th.text_muted)
 			pg_text(cid("pg_dl_text"), msg, th.text, px(360))
 			pg_grow()
-			if d.state == .Going do pg_button(cid("pg_dl_cancel"), "Cancel")
+			if d.state == .Going do ui_button(cid("pg_dl_cancel"), "Cancel", .Secondary, hovered = clay.PointerOver(cid("pg_dl_cancel")))
 			if d.state == .Done {
 				// Open only for a file macOS checks before it runs (download_open_check)
 				openable := download_open_check(d) == ""
-				pg_button(cid("pg_dl_reveal"), "Show in Finder", !openable)
-				if openable do pg_button(cid("pg_dl_open"), "Open", true)
+				ui_button(cid("pg_dl_reveal"), "Show in Finder", !openable ? UI_Button_Variant.Primary : .Secondary, hovered = clay.PointerOver(cid("pg_dl_reveal")))
+				if openable do ui_button(cid("pg_dl_open"), "Open", .Primary, hovered = clay.PointerOver(cid("pg_dl_open")))
 			}
-			pg_button(cid("pg_dl_close"), "×")
+			ui_button(cid("pg_dl_close"), "×", .Secondary, hovered = clay.PointerOver(cid("pg_dl_close")))
 		}
 	}
 	if p != nil && p.find_open {
@@ -1690,9 +1676,9 @@ browser_polish_bars_layout :: proc(b: ^Browser) {
 			count := p.find_text == "" ? "" : p.find_matches == 0 ? "No matches" : fmt.tprintf("%d of %d", p.find_active, p.find_matches)
 			clay.TextDynamic(count, txt_single(th.text_muted))
 			pg_grow()
-			pg_button(cid("pg_find_prev"), "‹")
-			pg_button(cid("pg_find_next"), "›")
-			pg_button(cid("pg_find_close"), "×")
+			ui_button(cid("pg_find_prev"), "‹", .Secondary, hovered = clay.PointerOver(cid("pg_find_prev")))
+			ui_button(cid("pg_find_next"), "›", .Secondary, hovered = clay.PointerOver(cid("pg_find_next")))
+			ui_button(cid("pg_find_close"), "×", .Secondary, hovered = clay.PointerOver(cid("pg_find_close")))
 		}
 	}
 	// the page's tooltip (its title text) under the pointer

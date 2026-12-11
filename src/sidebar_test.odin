@@ -400,8 +400,6 @@ open_group_and_browsing :: proc(t: ^testing.T) {
 	testing.expect(t, state.sidebar.folded[.Open])
 }
 
-// ---- review round 1 ----
-
 // pi in an open session waits for the user: neither hiding nor a filter
 // (from anyone, control included) conceals it.
 @(test)

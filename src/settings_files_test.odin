@@ -204,7 +204,7 @@ settings_files_save_checks_json_and_offers_reload :: proc(t: ^testing.T) {
 	testing.expect(t, !core.run_command(core.Save_File{e3.tab_id}, ui).ok, "project settings checked")
 }
 
-// Review fix 1: the check follows pi's own readers. models.json goes through
+// The check follows pi's own readers. models.json goes through
 // stripJsonComments (// comments, trailing commas) after a BOM; settings.json,
 // keybindings.json, mcp.json and a project's .pi/settings.json are JSON.parse
 // after a BOM; nothing else (an extension's tsconfig.json, modes.json) is checked.
@@ -249,7 +249,7 @@ settings_files_json_check_matches_pi :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Save_File{e2.tab_id}, ui).ok, "tsconfig.json is not checked")
 }
 
-// Review fix 2: pi reads the first of AGENTS.override.md, AGENTS.md,
+// pi reads the first of AGENTS.override.md, AGENTS.md,
 // AGENTS.MD, CLAUDE.md, CLAUDE.MD in a folder; the list shows that one by
 // its name, and offers Create only when there is none.
 @(test)
@@ -268,7 +268,7 @@ settings_files_context_file :: proc(t: ^testing.T) {
 	testing.expectf(t, !strings.contains(got, "~/proj/AGENTS.md"), "no Create when CLAUDE.md is there:\n%s", got)
 }
 
-// Review fix 3: the watcher, Reload_File and Diff_File read through
+// The watcher, Reload_File and Diff_File read through
 // disk_read, which refuses a credentials file even when an open tab's file
 // is swapped for a symlink to auth.json.
 @(test)
@@ -294,7 +294,7 @@ settings_files_swapped_for_credentials :: proc(t: ^testing.T) {
 	}
 }
 
-// Review fix 4: a hard link to auth.json is the same file; private files in
+// A hard link to auth.json is the same file; private files in
 // the agent dir's subfolders are refused too.
 @(test)
 settings_files_hard_link_and_private_subfolder :: proc(t: ^testing.T) {
@@ -451,7 +451,7 @@ settings_files_credential_fd :: proc(t: ^testing.T) {
 	testing.expect(t, check(link), "opened through a symlink")
 }
 
-// Review fix 5: Create never overwrites (a file made since the tree was
+// Create never overwrites (a file made since the tree was
 // drawn stays as it is, and opens).
 @(test)
 settings_files_create_exclusive :: proc(t: ^testing.T) {
@@ -642,8 +642,6 @@ settings_files_pi_themes :: proc(t: ^testing.T) {
 	r := core.run_command(core.Create_File{path = fmt.tprintf("%s/themes/new.json", ad)}, ui)
 	testing.expect(t, r.ok, r.error)
 }
-
-// Review round 1 (coordinator): each fix's failing test first.
 
 // 1. The filter is cleared only between the two trees (Files ↔ Settings).
 @(test)
@@ -1207,7 +1205,7 @@ settings_files_codex_plugins :: proc(t: ^testing.T) {
 	testing.expect_value(t, text(), "")
 }
 
-// Review round 1 (#171): a folder name that looks like a token is never shown; a big marketplace
+// A folder name that looks like a token is never shown; a big marketplace
 // folder is read only up to the cap; nothing is walked again while no folder's stamp changed.
 @(test)
 settings_files_codex_plugins_guarded :: proc(t: ^testing.T) {

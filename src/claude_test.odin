@@ -399,8 +399,6 @@ claude_restore :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(state.open_sessions[0].tabs), 1)
 }
 
-// ---- security review round 1 ----
-
 // As if Claude had turned bracketed paste on (its prompt does; a startup dialog does not).
 @(private = "file")
 cl_paste_mode :: proc(id: u64) {

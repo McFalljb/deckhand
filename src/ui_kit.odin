@@ -371,7 +371,7 @@ ui_button :: proc(
 
 	decl := clay.ElementDeclaration{
 		layout = {
-			sizing         = {clay.SizingFixed(w), clay.SizingFixed(h_px)},
+			sizing         = {fixed_w > 0 ? clay.SizingFixed(w) : clay.SizingFit({max = w}), clay.SizingFixed(h_px)}, // Fit: a squeezed row shrinks it to its label (Fit caps it at w)
 			padding        = {pu(pad_x), pu(pad_x), 0, 0},
 			childAlignment = {x = .Center, y = .Center},
 		},

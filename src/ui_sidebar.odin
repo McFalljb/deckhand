@@ -2592,8 +2592,8 @@ attention_empty :: proc(row_w: f32) {
 		// side by side while both fit, else one under the other
 		both := text_w(chat_label, WEIGHT_BOLD) + text_w(add_label) + px(4 * SP_3 + SP_2)
 		if clay.UI()({layout = {childGap = pu(SP_2), layoutDirection = both <= room ? .LeftToRight : .TopToBottom}}) {
-			if c := core.chats_project(); c != nil do button(clay.ID("newchatrow"), chat_label, true, ui_hover == Hit(Hit_New_In(c.id)))
-			button(clay.ID("addproject"), add_label, false, ui_hover == Hit(Hit_Add_Project{}))
+			if c := core.chats_project(); c != nil do ui_button(clay.ID("newchatrow"), chat_label, .Primary, hovered = ui_hover == Hit(Hit_New_In(c.id)))
+			ui_button(clay.ID("addproject"), add_label, .Secondary, hovered = ui_hover == Hit(Hit_Add_Project{}))
 		}
 	}
 }

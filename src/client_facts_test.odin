@@ -1,6 +1,6 @@
 package main
 
-// M3-F review round 1, finding 11: a tab's facts the link refused are not taken as sent (the
+// A tab's facts the link refused are not taken as sent (the
 // next push sends them again), and a closed tab's go on both sides.
 
 import "base:runtime"
@@ -47,7 +47,7 @@ tab_facts_go_with_the_tab :: proc(t: ^testing.T) {
 	testing.expect(t, 31 not_in client.tab_facts_sent, "and the client's (tab_view_drop)")
 }
 
-// Finding 3: with no frames (the window hidden), the core's drains still apply deltas to the
+// With no frames (the window hidden), the core's drains still apply deltas to the
 // replica; what they replace is freed at a drain outside a frame or event, not kept forever.
 @(test)
 client_deferred_bounded_while_hidden :: proc(t: ^testing.T) {
@@ -79,7 +79,7 @@ client_deferred_bounded_while_hidden :: proc(t: ^testing.T) {
 	testing.expectf(t, most <= 2 * DEFERRED_MAX + 256, "retired blocks: %d at most", most)
 }
 
-// Round 2, finding 4: a frame inside something else busy (a modal loop under an event or a menu
+// A frame inside something else busy (a modal loop under an event or a menu
 // action) does not free what the replica retired: only a frame on its own (busy <= 1) does.
 @(test)
 client_after_tick_waits_while_nested :: proc(t: ^testing.T) {
@@ -102,7 +102,7 @@ client_after_tick_waits_while_nested :: proc(t: ^testing.T) {
 	testing.expect_value(t, deferred_count(&client.deferred), 0)
 }
 
-// #50 review: an event's edit reaches the core before the commands queued meanwhile run (a
+// An event's edit reaches the core before the commands queued meanwhile run (a
 // script's close_tab, an agent's reload): the drain pushes the window's facts first.
 @(test)
 client_drain_pushes_facts_first :: proc(t: ^testing.T) {

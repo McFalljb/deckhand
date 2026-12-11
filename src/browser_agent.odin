@@ -1320,9 +1320,9 @@ strip_parts :: proc(t: ^Agent_Tab, what: string, max_w: f32) {
 	if clay.UI(cid("br_agent"))({layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		dot(t.user_control ? th.waiting : th.accent)
 		if what != "" do clay.TextDynamic(clip(what, max(max_w, px(24))), txt_single(th.text))
-		if t.user_control do button(cid("br_agent_handback"), "Hand back", false, clay.PointerOver(cid("br_agent_handback")))
-		else do button(cid("br_agent_takeover"), "Take over", false, clay.PointerOver(cid("br_agent_takeover")))
-		button(cid("br_agent_stop"), "Stop", false, clay.PointerOver(cid("br_agent_stop")))
+		if t.user_control do ui_button(cid("br_agent_handback"), "Hand back", .Secondary, hovered = clay.PointerOver(cid("br_agent_handback")))
+		else do ui_button(cid("br_agent_takeover"), "Take over", .Secondary, hovered = clay.PointerOver(cid("br_agent_takeover")))
+		ui_button(cid("br_agent_stop"), "Stop", .Secondary, hovered = clay.PointerOver(cid("br_agent_stop")))
 	}
 }
 

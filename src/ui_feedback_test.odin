@@ -1,8 +1,6 @@
 package main
 
-// Unit tests for PR 3: Unified User Feedback, Safe Confirmations & Antigravity Settings Visibility.
-//
-// Covers:
+// User feedback, safe confirmations and the Antigravity card in Settings:
 //   1. ui_do_checked / run_action: never toasts `done` optimistically on needs_confirmation or !ok
 //      (specifically claude_skip_permissions & codex_full_access); toasts `done` on ok && !pending.
 //   2. Job_Run_Now: disabled state & tooltip reason when paused / slot-full / over-limit / running,

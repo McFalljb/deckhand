@@ -140,7 +140,7 @@ deck_modal_no_current_session :: proc(t: ^testing.T) {
 	testing.expectf(t, !strings.contains(js, `"on_screen":true`), "get_state: nothing on_screen")
 }
 
-// Round 2, finding 1: the pointer finds no pane under the deck, wherever the panes were last laid
+// The pointer finds no pane under the deck, wherever the panes were last laid
 // out: a press, a move or the wheel at the hidden terminal's last place (or over the tab strip,
 // after the columns changed) reaches no terminal, page or app.
 @(test)
@@ -358,7 +358,7 @@ deck_modal_peek :: proc(t: ^testing.T) {
 	testing.expect(t, !deck_shown() && !deck.on, "and the deck goes with it")
 }
 
-// Round 3, 1: ⇧⌘\ pressed twice before the core answered (a separate core: the window still sees
+// ⇧⌘\ pressed twice before the core answered (a separate core: the window still sees
 // the session): the deck shows and still knows the session it was opened from (Esc goes back).
 @(test)
 deck_modal_toggle_twice_before_the_core :: proc(t: ^testing.T) {
@@ -381,7 +381,7 @@ deck_modal_toggle_twice_before_the_core :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.current_session, u64(100)) // not forgotten
 }
 
-// Round 3, 2: an agent's focus_session lands after show_no_session, before the window's next
+// An agent's focus_session lands after show_no_session, before the window's next
 // layout: the deck is over, and does not come back by itself when no session is current later.
 @(test)
 deck_modal_agent_focus_before_layout :: proc(t: ^testing.T) {
@@ -444,7 +444,7 @@ deck_modal_drawer_over_the_deck :: proc(t: ^testing.T) {
 	_ = ui_layout(1600, 900)
 }
 
-// Round 3, 4: saved while the deck shows, the session it was opened from is the current one (a
+// Saved while the deck shows, the session it was opened from is the current one (a
 // relaunch shows it), and a window that comes back to the core (its deck state lost) shows the
 // deck again over it.
 @(test)

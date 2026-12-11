@@ -1394,8 +1394,6 @@ claude_review_setup_swap :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.claude_account_last, fmt.tprintf("%s/.claude-work", env.home))
 }
 
-// ---- review round 2 ----
-
 // A single-quoted key holding '"' hides a deep array from a check that knows only "…" strings;
 // the strict parser refuses the line instead of recursing into it.
 @(test)

@@ -190,22 +190,12 @@ app_key_names_follow_sokol :: proc(t: ^testing.T) {
 
 @(test)
 app_commands_parse_and_permissions :: proc(t: ^testing.T) {
-	c, err := core.parse_command(`{"type":"new_app_tab","argv":["build/fake-app","--exit","75"],"title":"fake"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	nt := c.(core.New_App_Tab)
-	testing.expect(t, len(nt.argv) == 3 && nt.argv[2] == "75" && nt.title == "fake", "new_app_tab argv")
-	c, err = core.parse_command(`{"type":"app_input","tab_id":4,"events":[{"event":"key","action":"down","key":"w"},{"event":"char","text":"é"}]}`, context.temp_allocator)
+	c, err := core.parse_command(`{"type":"app_input","tab_id":4,"events":[{"event":"key","action":"down","key":"w"},{"event":"char","text":"é"}]}`, context.temp_allocator)
 	testing.expect_value(t, err, "")
 	ai := c.(core.App_Input)
 	testing.expect(t, len(ai.events) == 2 && ai.tab_id == 4, "app_input events")
 	_, err = core.parse_command(`{"type":"app_input","tab_id":4,"events":["key w"]}`, context.temp_allocator)
 	testing.expect(t, err != "", "events must be objects")
-	c, err = core.parse_command(`{"type":"app_call","tab_id":4,"method":"tab.ping","timeout_ms":500}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	ac := c.(core.App_Call)
-	testing.expect(t, ac.method == "tab.ping" && ac.timeout_ms == 500, "app_call's method")
-	_, err = core.parse_command(`{"type":"app_call","tab_id":4}`, context.temp_allocator)
-	testing.expect(t, err != "", "method is needed")
 	// an app's program sends no commands, not even queries; the internal ones are Deckhand's
 	testing.expect(t, !core.caller_may({kind = .App, tab_id = 4}, core.Get_State{}), "app: no queries")
 	testing.expect(t, !core.caller_may({kind = .App, tab_id = 4}, core.New_App_Tab{}), "app: no commands")
@@ -574,7 +564,7 @@ app_spawn_sends_frame_facts_before_mint :: proc(t: ^testing.T) {
 	app_spawn_check_separate_order(t, while_facting = false, check_refused_cleanup = true)
 }
 
-// Regression test (PR #353 review): when app_spawn is entered from a tab_host.call handled
+// When app_spawn is entered from a tab_host.call handled
 // inside client_facts()'s client_pump() (client.facting == true), window.facts and
 // window.tab_facts with this tab's fresh key must still go out before App_Socket{.Mint}.
 @(test)

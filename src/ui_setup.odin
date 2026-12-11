@@ -852,8 +852,8 @@ accounts_body :: proc(w: f32) {
 			t := tf_text(&u.field)
 			clay.TextDynamic(clip(t != "" ? t : "Type a folder path (~/… or /…)", max(path_w - px(2 * SP_2), px(32))), txt_single(t != "" ? th.text : th.text_muted))
 		}
-		button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Add)), "Add", false, ui_hover == Hit(Hit_Setup{what = .Acct_Add}))
-		button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Pick)), "Add folder…", false, ui_hover == Hit(Hit_Setup{what = .Acct_Pick}))
+		ui_button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Add)), "Add", .Secondary, hovered = ui_hover == Hit(Hit_Setup{what = .Acct_Add}))
+		ui_button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Acct_Pick)), "Add folder…", .Secondary, hovered = ui_hover == Hit(Hit_Setup{what = .Acct_Pick}))
 	}
 	if u.acct_msg != "" do para(u.acct_msg, u.acct_msg_err ? th.error : th.waiting)
 }
@@ -912,7 +912,7 @@ setup_layout :: proc(w, h: f32) {
 					option_row(0, "Inside the main folder (chats/)", {fmt.tprintf("%s/chats", core.fs_display(main))}, room)
 					option_row(1, "Separate folder", {core.fs_display(u.chats)}, room)
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_2), 0, 0, 0}}}) {
-						button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Choose_Chats)), "Choose separate folder…", false, ui_hover == Hit(Hit_Setup{what = .Choose_Chats}))
+						ui_button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Choose_Chats)), "Choose separate folder…", .Secondary, hovered = ui_hover == Hit(Hit_Setup{what = .Choose_Chats}))
 					}
 				case .Accounts, .Agy_Accounts:
 					accounts_body(box_w - px(2 * SP_3))
@@ -931,10 +931,10 @@ setup_layout :: proc(w, h: f32) {
 				if u.err != "" do para(u.err, th.error)
 			}
 			if clay.UI(clay.ID("setup_foot"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, pu(SP_1), 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Skip)), "Skip for now", false, ui_hover == Hit(Hit_Setup{what = .Skip}))
+				ui_button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Skip)), "Skip for now", .Secondary, hovered = ui_hover == Hit(Hit_Setup{what = .Skip}))
 				spacer()
-				if u.step > 0 do button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Back)), "Back", false, ui_hover == Hit(Hit_Setup{what = .Back}))
-				button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Next)), u.step == setup_steps() - 1 ? "Done" : "Next", true, ui_hover == Hit(Hit_Setup{what = .Next}))
+				if u.step > 0 do ui_button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Back)), "Back", .Secondary, hovered = ui_hover == Hit(Hit_Setup{what = .Back}))
+				ui_button(clay.ID("setupbtn", u32(Setup_Hit_Kind.Next)), u.step == setup_steps() - 1 ? "Done" : "Next", .Primary, hovered = ui_hover == Hit(Hit_Setup{what = .Next}))
 			}
 		}
 	}
@@ -1050,7 +1050,6 @@ field_event :: proc(e: ^sapp.Event) -> bool {
 	f := &u.field
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	cmd := e.modifiers & sapp.MODIFIER_SUPER != 0
-	alt := e.modifiers & sapp.MODIFIER_ALT != 0
 	#partial switch e.type {
 	case .KEY_DOWN:
 		if cmd && e.key_code == .Q do return false
@@ -1060,41 +1059,22 @@ field_event :: proc(e: ^sapp.Event) -> bool {
 		case .ENTER, .KP_ENTER, .ESCAPE, .TAB: app.key_taken = true
 		}
 		if cmd {
-			#partial switch e.key_code {
-			case .A: tf_select_all(f)
-			case .C: if s := tf_selected_text(f); s != "" do win_os.set_clipboard(s)
-			case .X:
-				if s := tf_selected_text(f); s != "" {
-					win_os.set_clipboard(s)
-					tf_backspace(f)
-				}
-			case .LEFT:      tf_home(f, shift)
-			case .RIGHT:     tf_end(f, shift)
-			case .BACKSPACE: tf_delete_to_start(f)
-			}
+			_ = tf_edit_key(f, e)
 			return true
 		}
 		#partial switch e.key_code {
 		case .ENTER, .KP_ENTER:
 			if u.edit == SETUP_EDIT_PATH do add_typed()
 			else do edit_end(true)
-		case .ESCAPE:     edit_end(false)
-		case .TAB:        edit_end(true)
-		case .BACKSPACE:  if alt do tf_delete_word_left(f); else do tf_backspace(f)
-		case .DELETE:     tf_delete(f)
-		case .LEFT:       if alt do tf_word_left(f, shift); else do tf_move(f, -1, shift)
-		case .RIGHT:      if alt do tf_word_right(f, shift); else do tf_move(f, 1, shift)
-		case .HOME, .UP:  tf_home(f, shift)
-		case .END, .DOWN: tf_end(f, shift)
+		case .ESCAPE: edit_end(false)
+		case .TAB:    edit_end(true)
+		case .UP:     tf_home(f, shift)
+		case .DOWN:   tf_end(f, shift)
+		case:         _ = tf_edit_key(f, e)
 		}
 		return true
 	case .CHAR:
-		if !cmd && e.char_code >= 0x20 && e.char_code != 0x7f {
-			if r, ok := utf16_unit(&app_surrogate, e.char_code); ok {
-				tf_insert(f, utf8_string(r))
-				app.redraw = true
-			}
-		}
+		if tf_char(f, e) do app.redraw = true
 		return true
 	case .CLIPBOARD_PASTED:
 		tf_insert(f, core.one_line(clipboard_text(), context.temp_allocator))

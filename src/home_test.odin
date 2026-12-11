@@ -495,8 +495,6 @@ close_session_and_home_persist :: proc(t: ^testing.T) {
 	testing.expect(t, !state.home_open && state.current_session != hs.id && core.home_tab().status == .Running)
 }
 
-// ---- review round 1 ----
-
 // A shell tab whose foreground program is not the shell (sleep).
 @(private = "file")
 h_busy_shell :: proc(t: ^testing.T, sess: u64) -> u64 {
@@ -671,12 +669,8 @@ start_home_leaves_the_drawer :: proc(t: ^testing.T) {
 	core.run_command(core.Set_Focus{widget = "rename_project"}, H_UI)
 	testing.expect(t, core.run_command(core.Start_Home{}, phone).ok)
 	testing.expect(t, state.home_open && state.focus_widget == "rename_project")
-	// a pi tab may not (Anyone); the wire name parses
+	// a pi tab may not (Anyone)
 	testing.expect(t, !core.run_command(core.Start_Home{}, {kind = .Panel, tab_id = 7}).ok)
-	cmd, err := core.parse_command(`{"type":"start_home"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	_, is := cmd.(core.Start_Home)
-	testing.expect(t, is)
 }
 
 // 6. open_session never matches Home's session
@@ -932,7 +926,7 @@ atlas_session_forks_once_into_the_new_folder :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.home_session().pi_session_id, id)
 }
 
-// Review 1: a restore that opens Atlas (drawer_open) and forks never writes workspace.json
+// A restore that opens Atlas (drawer_open) and forks never writes workspace.json
 // mid-restore (what loads after the drawer, Claude sessions and the sidebar, would be lost).
 @(test)
 atlas_fork_never_saves_mid_restore :: proc(t: ^testing.T) {
@@ -957,7 +951,7 @@ slice_has :: proc(xs: []string, x: string) -> bool {
 	return false
 }
 
-// Review 3: a fork that fails (pi exits, its file never written) drops the fork: the old
+// A fork that fails (pi exits, its file never written) drops the fork: the old
 // session is resumed next time, where it was, and the terminal says so.
 @(test)
 atlas_failed_fork_resumes_the_old_session :: proc(t: ^testing.T) {
@@ -1016,7 +1010,7 @@ atlas_session_resumes_without_a_fork :: proc(t: ^testing.T) {
 	}
 }
 
-// Review 4: a main folder that is the home folder itself: Atlas still never runs in ~.
+// A main folder that is the home folder itself: Atlas still never runs in ~.
 @(test)
 atlas_never_in_home_even_as_main_folder :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

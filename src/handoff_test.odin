@@ -595,7 +595,7 @@ handoff_flags_remote :: proc(t: ^testing.T) {
 	testing.expect_value(t, flags_last[.Claude], "")
 }
 
-// Review round 1 (#171): With flags… in another machine's picker checks that machine's core run and
+// With flags… in another machine's picker checks that machine's core run and
 // the project's folder first, as the picker's other rows do: a restart there since, and nothing
 // opens (the ids may name something else now).
 @(test)

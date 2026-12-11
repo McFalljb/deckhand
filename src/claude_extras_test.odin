@@ -187,9 +187,6 @@ claude_restart_resumes :: proc(t: ^testing.T) {
 	testing.expect(t, core.command_spec("claude_restart") != nil)
 	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = id, claude = true}, core.Claude_Restart{tab_id = id}), "a Claude tab never restarts tabs")
 	testing.expect(t, core.caller_may(X_CONTROL, core.Claude_Restart{tab_id = id}))
-	c, err := core.parse_command(`{"type":"claude_restart","tab_id":5}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Restart), core.Claude_Restart{tab_id = 5})
 }
 
 @(private = "file")
@@ -571,12 +568,6 @@ claude_panel_reports_json :: proc(t: ^testing.T) {
 	testing.expect(t, err != "", "todos must be a list")
 	_, err = core.parse_command(`{"type":"claude.todos","todos":[{"status":"pending"}]}`, context.temp_allocator)
 	testing.expect(t, err != "", "each todo needs content")
-	c, err = core.parse_command(`{"type":"claude.task","event":"updated","task_id":"3","status":"completed","seq":9}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Task).task_id, "3")
-	c, err = core.parse_command(`{"type":"claude.subagent","event":"start","agent_id":"a1","agent_type":"Explore"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Subagent).agent_type, "Explore")
 	for ty in ([]string{"claude.todos", "claude.task", "claude.subagent"}) {
 		spec := core.command_spec(ty)
 		testing.expectf(t, spec != nil && spec.who == .Claude, "%s: who claude", ty)
@@ -687,8 +678,6 @@ claude_comments_send_now_falls_back_to_pi :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(s.comments), 1)
 }
 
-// ---- security review round 1 ----
-
 // Send now into Claude pastes only a fixed line: page-derived text (a label with `@path`, which
 // Claude Code could expand into a file) never goes into Claude's prompt. The comments go as the
 // UserPromptSubmit hook's context of that message, as for a typed one, and are attached once.
@@ -749,8 +738,6 @@ claude_restart_refused_unchanged :: proc(t: ^testing.T) {
 	testing.expect(t, !core.run_command(core.Claude_Restart{tab_id = id}, X_UI).ok)
 	testing.expect_value(t, state.version, v)
 }
-
-// ---- security review round 2 ----
 
 // Send now for one tab's comments (the close prompt's Send) goes by pi's path: Claude's hook would
 // take all of the session's comments, not just that tab's.

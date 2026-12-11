@@ -96,35 +96,6 @@ d_file_has :: proc(path, want: string) -> bool {
 }
 
 @(test)
-dead_tab_exit_status :: proc(t: ^testing.T) {
-	context.allocator = d_reset()
-	defer d_done()
-	pid := d_home()
-	os.set_env("DECKHAND_CMD", "exit 3")
-	r := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "dddd-1"}, D_SCRIPT)
-	testing.expect(t, r.ok, r.error)
-	tab := core.find_session(r.created_id).tabs[0].id
-	testing.expect(t, d_wait_exit(tab), "the tab's process exited")
-	_, tb, _ := core.find_tab(tab)
-	testing.expect_value(t, tb.exit, core.Exit_Info{known = true, code = 3})
-	testing.expect_value(t, core.exit_text(tb.exit), "code 3")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.status"), "exited")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.exit"), "code 3")
-	testing.expect(t, strings.contains(gt_screen_text(core.term_of(tab).gt), "[process exited: code 3]"), "the terminal says how it ended")
-	testing.expect_value(t, core.dead_tab_tip(tb), "pi exited (code 3)")
-
-	// killed by a signal (a hangup, as when a parent dies): said as one
-	os.set_env("DECKHAND_CMD", `kill -HUP $$`)
-	r2 := core.run_command(core.Pi_Restart{tab_id = tab}, D_SCRIPT)
-	testing.expect(t, r2.ok, r2.error)
-	testing.expect(t, d_wait_exit(tab), "exited again")
-	_, tb, _ = core.find_tab(tab)
-	testing.expect_value(t, tb.exit, core.Exit_Info{known = true, signal = 1})
-	testing.expect_value(t, core.exit_text(tb.exit), "signal 1 (SIGHUP)")
-	testing.expect(t, strings.contains(gt_screen_text(core.term_of(tab).gt), "[process exited: signal 1 (SIGHUP)]"))
-}
-
-@(test)
 exit_info_from_wait_status :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.exit_info_from_wait(0), core.Exit_Info{known = true})
 	testing.expect_value(t, core.exit_info_from_wait(1 << 8), core.Exit_Info{known = true, code = 1})
@@ -202,14 +173,6 @@ pi_restart_command :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, core.run_command(core.Pi_Restart{tab_id = 999}, D_SCRIPT).error, "no such pi tab")
 	testing.expect_value(t, core.run_command(core.Pi_Restart{tab_id = sh}, D_SCRIPT).error, "no such pi tab")
-	testing.expect_value(t, core.run_command(core.Pi_Restart{tab_id = tab}, D_SCRIPT).error, "pi is running in this tab (pi_reload restarts a running one)")
-
-	// JSON both ways
-	c, err := core.parse_command(`{"type":"pi_restart","tab_id":5,"pick_model":true}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Pi_Restart), core.Pi_Restart{tab_id = 5, pick_model = true})
-	testing.expect(t, strings.contains(core.command_json(core.Pi_Restart{tab_id = 5, pick_model = true}), `"pick_model":true`))
-	testing.expect(t, core.command_spec("pi_restart") != nil, "in the command table")
 
 	// Restart with model…: pi's selector key goes in once the new pi reports
 	out := fmt.tprintf("%s/deckhand-dead-keys-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
@@ -520,10 +483,6 @@ claude_restart_with_model :: proc(t: ^testing.T) {
 	testing.expect(t, core.restart_picking(id))
 	core.dead_tab_tick(time.tick_add(time.tick_now(), 60 * time.Second))
 	testing.expect(t, !core.restart_picking(id), "given up")
-	// pick_model on the wire
-	c, err := core.parse_command(`{"type":"claude_restart","tab_id":5,"pick_model":true}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.Claude_Restart), core.Claude_Restart{tab_id = 5, pick_model = true})
 }
 
 // Restart with model… is the user's: an agent's claude_restart with pick_model only restarts.

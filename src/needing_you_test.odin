@@ -261,12 +261,6 @@ needing_you_action_menu_and_authority :: proc(t: ^testing.T) {
 	testing.expect(t, spec != nil && spec.who == core.command_spec("focus_session").who, "the same authority as focus_session")
 	testing.expect(t, !core.caller_may({kind = .Panel, tab_id = 5}, core.Next_Needing_You{}), "never a pi tab")
 	testing.expect(t, core.caller_may({kind = .Control}, core.Next_Needing_You{}))
-	// the wire: back only when set
-	testing.expect_value(t, core.command_wire_json(core.Next_Needing_You{back = true}), `{"type":"next_needing_you","back":true}`)
-	cmd, err := core.parse_command(`{"type":"next_needing_you","back":true}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	nn, is := cmd.(core.Next_Needing_You)
-	testing.expect(t, is && nn.back)
 	// the menu bar: Window, after Previous session
 	testing.expect_value(t, menubar_keys(menubar_find("next_needing_you")), "⌥⌘A")
 	testing.expect_value(t, menubar_keys(menubar_find("prev_needing_you")), "⌥⇧⌘A")

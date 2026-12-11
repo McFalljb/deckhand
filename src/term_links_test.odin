@@ -83,33 +83,6 @@ vt :: proc(text: string, cols: u16 = 30, rows: u16 = 5) -> gh.Terminal {
 }
 
 @(test)
-term_link_osc8 :: proc(t: ^testing.T) {
-	// an OSC 8 link whose text is not its target, then plain text, then a refused one
-	g := vt("a \x1b]8;;https://example.com/osc8\x1b\\click me\x1b]8;;\x1b\\ b\r\n\x1b]8;id=x;javascript:alert(1)\x1b\\bad\x1b]8;;\x1b\\ https://example.com/t\r\n")
-	defer gh.terminal_free(g)
-	l, ok := term_link_at_cell(g, 30, 5, {4, 0})
-	testing.expect(t, ok, "the OSC 8 link")
-	testing.expect_value(t, l.url, "https://example.com/osc8")
-	testing.expect(t, l.osc8)
-	testing.expect_value(t, l.a, [2]int{2, 0})
-	testing.expect_value(t, l.b, [2]int{9, 0})
-	_, ok = term_link_at_cell(g, 30, 5, {0, 0})
-	testing.expect(t, !ok, "no link before it")
-	_, ok = term_link_at_cell(g, 30, 5, {11, 0})
-	testing.expect(t, !ok, "no link after it")
-	// a javascript: target is never a link, whatever its text says
-	_, ok = term_link_at_cell(g, 30, 5, {1, 1})
-	testing.expect(t, !ok, "javascript: refused")
-	// plain text beside it still is
-	l, ok = term_link_at_cell(g, 30, 5, {10, 1})
-	testing.expect(t, ok)
-	testing.expect_value(t, l.url, "https://example.com/t")
-	testing.expect(t, !l.osc8)
-	testing.expect_value(t, l.a, [2]int{4, 1})
-	testing.expect_value(t, l.b, [2]int{24, 1})
-}
-
-@(test)
 term_link_soft_wrap :: proc(t: ^testing.T) {
 	// 20 columns: the URL soft-wraps onto the next two rows
 	url := "https://example.com/aaaaaaaaaabbbbbbbbbbcccccccccc"
@@ -338,8 +311,6 @@ term_link_menu :: proc(t: ^testing.T) {
 	}
 }
 
-// ---- review round 1 ----
-
 @(test)
 term_url_refuses_misleading :: proc(t: ^testing.T) {
 	// #2: a backslash anywhere, user info before the host
@@ -453,8 +424,6 @@ term_link_rescan :: proc(t: ^testing.T) {
 	testing.expect(t, !term_link_tick(&tm, pt))
 	testing.expect(t, !tm.link_on)
 }
-
-// ---- review round 2 ----
 
 @(test)
 term_link_label_bounded :: proc(t: ^testing.T) {

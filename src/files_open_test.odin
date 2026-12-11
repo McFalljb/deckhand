@@ -379,7 +379,7 @@ fo_agent :: proc(project: u64, cwd: string) -> u64 {
 	return a.id
 }
 
-// Review P1: nested projects and a worktree inside the repository: a file the session on screen
+// Nested projects and a worktree inside the repository: a file the session on screen
 // holds (its folder, its project's, its tree's) opens in it, never in a nested project's new
 // Files session; only a file outside it goes to its project's Files session.
 @(test)
@@ -430,7 +430,7 @@ files_open_nested_projects_stay_in_the_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(core.files_session_of(state.projects[0].id).tabs), 2)
 }
 
-// Review P2: a Files session is never a host for a machine's tab (Log in…, a machine's web page),
+// A Files session is never a host for a machine's tab (Log in…, a machine's web page),
 // and no path puts a browser tab into one; "Open terminal here" only into the session whose
 // folder the tree shows.
 @(test)
@@ -467,7 +467,7 @@ files_session_hosts_no_machine_tab :: proc(t: ^testing.T) {
 	testing.expect(t, !has_terminal(fmt.tprintf("%s/a.txt", dir)), "the tree shows another project: no terminal in A")
 }
 
-// Review P3: opens on their way keep their Files session (a second open is never lost); closing a
+// Opens on their way keep their Files session (a second open is never lost); closing a
 // session never lands on an empty Files session; Home on screen still opens by the project.
 @(test)
 files_session_pending_opens_and_landing :: proc(t: ^testing.T) {
@@ -522,7 +522,7 @@ files_session_pending_opens_and_landing :: proc(t: ^testing.T) {
 	testing.expect(t, core.files_session_of(state.projects[1].id) != nil)
 }
 
-// Review P3 (iv): ⇧⌘T after closing a Files session's last tab opens the file again, in its
+// ⇧⌘T after closing a Files session's last tab opens the file again, in its
 // project's Files session (made again).
 @(test)
 files_session_reopen_last_closed :: proc(t: ^testing.T) {
@@ -542,7 +542,7 @@ files_session_reopen_last_closed :: proc(t: ^testing.T) {
 	if g != nil do testing.expect_value(t, fo_titles(g), "a.txt")
 }
 
-// Review P3 (vi): at most FILES_TABS_MAX file tabs come back per Files session.
+// At most FILES_TABS_MAX file tabs come back per Files session.
 @(test)
 files_session_restore_is_capped :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

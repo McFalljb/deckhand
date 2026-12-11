@@ -1046,3 +1046,98 @@ ui_picker_skill_scope_reply_does_not_clobber_open_adopt_picker :: proc(t: ^testi
 	testing.expect(t, picker_is(.Skill_Scope), "adopt picker stays open after unrelated scope reply")
 	testing.expect(t, atlas_page.skill_picker.mode == .Adopt_Single, "adopt mode preserved after scope reply")
 }
+
+// The picker's search field around the shared editing keys (tf_edit_key): the rows follow the
+// text when a key changes its length, ⌫ and ⌦ always rebuild them, ⌘⌫ too even with nothing
+// before the caret, the other keys leave them be, and → with no submenu moves the caret. Each case
+// starts with rows built from `stale`, then the field set to `text` with the caret at `at`
+// (`sel`: all selected).
+@(test)
+ui_picker_search_keys_rebuild_rows :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer picker_destroy()
+	opts := [?]Picker_Option{{id = "alpha", label = "alpha"}, {id = "beta", label = "beta"}, {id = "gamma", label = "gamma"}}
+	CMD :: sapp.MODIFIER_SUPER
+	cases := []struct {
+		stale, text: string,
+		at:          int,
+		sel:         bool,
+		key:         sapp.Keycode,
+		mods:        u32,
+		want:        string,
+		cursor:      int,
+		rows:        int,
+	} {
+		{"", "zzz", 3, false, .BACKSPACE, 0, "zz", 2, 0},
+		{"", "zzz", 0, false, .DELETE, 0, "zz", 0, 0},
+		{"", "zzz", 0, false, .BACKSPACE, CMD, "zzz", 0, 0}, // nothing to delete: rebuilt all the same
+		{"zzz", "zzz", 3, false, .BACKSPACE, CMD, "", 0, 3},
+		{"zzz", "zzz", 3, true, .X, CMD, "", 0, 3},
+		{"", "zzz", 3, false, .A, CMD, "zzz", 3, 3}, // not rebuilt
+		{"", "zzz", 3, false, .LEFT, 0, "zzz", 2, 3},
+		{"", "zzz", 1, false, .RIGHT, 0, "zzz", 2, 3}, // no submenu: the caret
+	}
+	for c in cases {
+		picker_open_with({mode = .Single, anchor = {100, 100, 200, 28}, searchable = true}, opts[:])
+		tf_set(&picker.search, c.stale)
+		picker_rebuild_rows()
+		tf_set(&picker.search, c.text)
+		picker.search.cursor, picker.search.anchor = c.at, c.sel ? 0 : c.at
+		picker_test_key(c.key, c.mods)
+		testing.expectf(t, tf_text(&picker.search) == c.want && picker.search.cursor == c.cursor && len(picker.rows) == c.rows,
+			"%v %v on %q: %q at %d, %d rows", c.key, c.mods, c.text, tf_text(&picker.search), picker.search.cursor, len(picker.rows))
+		picker_close(cancelled = true)
+	}
+}
+
+// A mod's prompt around the shared editing keys: in a searchable pick list a key that deletes
+// (⌫ ⌦, ⌘⌫ even with nothing to delete, ⌘X) puts the selection back on the first match, the others
+// keep it; Home and End belong to the list, never the filter's caret (with no match too); an input
+// prompt's Home moves its caret.
+@(test)
+ui_mod_prompt_field_keys :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer {
+		state.mod_prompt = {}
+		delete(mod_prompt_ui.field.buf)
+		delete(mod_prompt_ui.filter.buf)
+		mod_prompt_ui = {}
+	}
+	items := make([dynamic]string, 0, 10, context.temp_allocator)
+	for i in 0 ..< 10 do append(&items, fmt.tprintf("deploy-%02d", i))
+	CMD :: sapp.MODIFIER_SUPER
+	cases := []struct {
+		kind:     core.Mod_UI_Prompt_Kind,
+		text:     string,
+		at:       int,
+		sel:      bool,
+		key:      sapp.Keycode,
+		mods:     u32,
+		want:     string,
+		cursor:   int,
+		selected: int,
+	} {
+		{.Pick, "dep", 3, false, .BACKSPACE, 0, "de", 2, 0},
+		{.Pick, "dep", 0, false, .DELETE, 0, "ep", 0, 0},
+		{.Pick, "dep", 0, false, .BACKSPACE, CMD, "dep", 0, 0},
+		{.Pick, "dep", 3, true, .X, CMD, "", 0, 0},
+		{.Pick, "dep", 3, false, .A, CMD, "dep", 3, 5},
+		{.Pick, "dep", 3, false, .LEFT, 0, "dep", 2, 5},
+		{.Pick, "zzz", 3, false, .HOME, 0, "zzz", 3, 5}, // no match: still not the caret's
+		{.Pick, "zzz", 0, false, .END, 0, "zzz", 0, 5},
+		{.Input, "abc", 3, false, .HOME, 0, "abc", 0, 5},
+	}
+	for c, i in cases {
+		state.mod_prompt = {request_id = u64(500 + i), kind = c.kind, mod_id = "test", prompt = "Choose", items = items}
+		mod_prompt_sync()
+		f := c.kind == .Pick ? &mod_prompt_ui.filter : &mod_prompt_ui.field
+		tf_set(f, c.text)
+		f.cursor, f.anchor = c.at, c.sel ? 0 : c.at
+		mod_prompt_ui.selected, mod_prompt_ui.scroll = 5, 40
+		e := sapp.Event{type = .KEY_DOWN, key_code = c.key, modifiers = c.mods}
+		_ = mod_prompt_event(&e)
+		testing.expectf(t, tf_text(f) == c.want && f.cursor == c.cursor && mod_prompt_ui.selected == c.selected,
+			"%v %v %v on %q: %q at %d, selected %d", c.kind, c.key, c.mods, c.text, tf_text(f), f.cursor, mod_prompt_ui.selected)
+		if c.selected == 0 do testing.expectf(t, mod_prompt_ui.scroll == 0, "%v %v: scrolled back", c.key, c.mods)
+	}
+}

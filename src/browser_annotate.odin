@@ -1023,7 +1023,7 @@ annot_on :: proc(b: ^Browser) -> bool {
 annot_button_layout :: proc(b: ^Browser) {
 	if b.message != "" do return
 	a := annots[b.tab_id]
-	button(cid("annot_toggle"), "Annotate ⇧⌘.", a != nil && a.on, clay.PointerOver(cid("annot_toggle")))
+	ui_button(cid("annot_toggle"), "Annotate ⇧⌘.", a != nil && a.on ? UI_Button_Variant.Primary : .Secondary, hovered = clay.PointerOver(cid("annot_toggle")))
 }
 
 // ---- the state snapshot (json_write.odin, inside a browser tab's object) ----

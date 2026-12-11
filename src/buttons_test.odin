@@ -258,7 +258,7 @@ buttons_run_their_actions :: proc(t: ^testing.T) {
 	core.run_command(core.Set_Focus{""}, ui)
 }
 
-// Review fix 1: the pi tab's × and ⌘W close a whole session, so they always
+// The pi tab's × and ⌘W close a whole session, so they always
 // ask (the confirmation bar), even while pi is idle and no shell runs.
 @(test)
 pi_tab_close_always_asks :: proc(t: ^testing.T) {
@@ -285,7 +285,7 @@ pi_tab_close_always_asks :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(state.pending_confirmations), 0)
 }
 
-// Review fix 2: only the user opens the palette, the settings popover and the
+// Only the user opens the palette, the settings popover and the
 // shortcuts sheet (they take the user's keys).
 @(test)
 overlays_are_the_users :: proc(t: ^testing.T) {
@@ -303,7 +303,7 @@ overlays_are_the_users :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.focus_widget, "")
 }
 
-// Review fix 3: hiding the left column mid-drag must not save its width as 0
+// Hiding the left column mid-drag must not save its width as 0
 // (clamped to the minimum).
 @(test)
 hide_left_during_drag_keeps_width :: proc(t: ^testing.T) {
@@ -679,7 +679,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, p0_ui.override_target, "loaded")
 	testing.expect_value(t, p0_ui.broad_projects, true)
 
-	// P1-1 regression: BOTH KEY_DOWN and CHAR 'a' (plus KEY_UP) must be consumed on Inbox
+	// BOTH KEY_DOWN and CHAR 'a' (plus KEY_UP) must be consumed on Inbox
 	// so nothing ever leaks to a hidden project tab's terminal or editor.
 	ev_a_down := sapp.Event{type = .KEY_DOWN, key_code = .A}
 	ev_a_char := sapp.Event{type = .CHAR, char_code = 'a'}
@@ -696,7 +696,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(user_md, "Keep answers concise"), "USER.md contains approved preference")
 	testing.expect(t, !strings.contains(user_md, "[scope:"), "broad_projects cleared project scope tag")
 
-	// P1-6 regression: real scope filtering via core.scope_matches for a worktree/repo + pi + qwen tab.
+	// Real scope filtering via core.scope_matches for a worktree/repo + pi + qwen tab.
 	atlas_open_applied_to_tab()
 	core.inbox_drain()
 	atlas_page_sync()
@@ -957,7 +957,7 @@ atlas_ime_chat_no_hidden_leak_and_no_hidden_editor_bars :: proc(t: ^testing.T) {
 	testing.expect_value(t, hidden_ed.bar, Editor_Bar.None)
 }
 
-// Review fix: a bare click on a left/right column divider saves nothing (not even the width a
+// A bare click on a left/right column divider saves nothing (not even the width a
 // small window clamped it to), and dragging the right column divider updates right_width cleanly.
 @(test)
 divider_bare_click_and_pinned_panels :: proc(t: ^testing.T) {

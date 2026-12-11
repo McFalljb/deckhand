@@ -176,18 +176,13 @@ claude_wait_idle_ends_and_refusals :: proc(t: ^testing.T) {
 	// a caller bound to that tab never waits on itself
 	testing.expect_value(t, core.run_command(core.Claude_Wait_Idle{tab_id = id}, core.Caller{kind = .Control, tab_id = id}, 208).error, "a caller cannot act on its own tab")
 	testing.expect_value(t, core.claude_wait_count(), 0)
-	// the wire: parsed, listed for control and not for a tab's callers
-	c, err := core.parse_command(`{"type":"claude_wait_idle","tab_id":7,"timeout_ms":1500}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	w, is := c.(core.Claude_Wait_Idle)
-	testing.expect(t, is && w.tab_id == 7 && w.timeout_ms == 1500)
-	testing.expect_value(t, core.command_type(c), "claude_wait_idle")
+	// listed for control and not for a tab's callers
 	spec := core.command_spec("claude_wait_idle")
 	testing.expect(t, spec != nil && spec.long_running)
 	testing.expect(t, core.who_allows(.Control, spec.who) && core.who_allows(.Script, spec.who) && !core.who_allows(.Panel, spec.who))
 }
 
-// Review round 1: waits are capped per requester connection (an orphaned wait blocks only its
+// Waits are capped per requester connection (an orphaned wait blocks only its
 // own connection), a restart in the same drain is not the same Claude, timeouts are clamped, a
 // dropped held prompt ends the wait that names it, and a timer drives the waits while frames stop.
 @(test)

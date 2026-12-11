@@ -356,7 +356,7 @@ tidy_tree :: proc(t: ^testing.T) {
 	for p in state.projects do testing.expectf(t, p.parent == 0 && p.group_dir == "", "%s flat", p.cwd)
 }
 
-// Review round 1 (project-tree): the pinned divider, group labels and tips,
+// The pinned divider, group labels and tips,
 // hidden folders in the 2+ rule, clicks on rows kept open.
 @(test)
 tidy_tree_review :: proc(t: ^testing.T) {
@@ -435,7 +435,7 @@ tidy_tree_review :: proc(t: ^testing.T) {
 	testing.expectf(t, len(div) == 1 && div[0] == first, "divider before rows %v, first unpinned top-level row %d (%s)", div[:], first, rows)
 }
 
-// Review round 2 (project-tree): a group inside another group's folder,
+// A group inside another group's folder,
 // one hidden-parent rule for folders and groups, "N folders" counts what a
 // row holds, a hidden member joins an existing group.
 @(test)

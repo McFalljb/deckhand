@@ -498,8 +498,6 @@ status_terminal_end_to_end :: proc(t: ^testing.T) {
 	_ = time.Second
 }
 
-// ---- review round 1 ----
-
 @(private = "file")
 as_fg: i32
 @(private = "file")
@@ -695,7 +693,7 @@ status_dead_pi_tab_shows_exited :: proc(t: ^testing.T) {
 	testing.expect_value(t, st, core.Row_Status.Exited)
 }
 
-// Round 2: `exec` into an agent keeps the shell's pid (its own process
+// `exec` into an agent keeps the shell's pid (its own process
 // group): while the pid no longer runs the shell, its reports stand.
 @(private = "file")
 as_exe: string

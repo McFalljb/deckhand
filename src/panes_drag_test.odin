@@ -259,8 +259,6 @@ tab_drag_on_the_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, pt_strip_titles(s, s.panes[0].id), "pi,shell 1,shell 2")
 }
 
-// ---- review fixes ----
-
 // A lone tab from another pane dropped on an edge adds no pane (its own pane goes): at the limit
 // it is not refused.
 @(test)

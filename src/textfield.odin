@@ -4,11 +4,13 @@ package main
 // (anchor..cursor, byte offsets on rune boundaries). Plain data and procs, no
 // window calls: main.odin routes keys here when State.focus_widget names the
 // field, ui.odin draws it. The buffer is UI state, like a terminal's screen;
-// committing it is a command (e.g. Rename_Project).
+// committing it is a command (e.g. Rename_Project). tf_edit_key and tf_char are the keys every
+// field's handler shares.
 
 import "core:strings"
 import "core:unicode/utf8"
 import "core"
+import sapp "../vendor/sokol-odin/sokol/app"
 
 Text_Field :: struct {
 	multiline: bool, // keeps line breaks (the agent's message field)
@@ -275,4 +277,45 @@ tf_line_move :: proc(f: ^Text_Field, d: int) {
 	}
 	for f.cursor > 0 && f.cursor < len(s) && (s[f.cursor] & 0xC0) == 0x80 do f.cursor -= 1
 	f.anchor = f.cursor
+}
+
+// The editing keys every field shares: ⌘A ⌘C ⌘X, ⌘← ⌘→ ⌘⌫ (to an end), ⌫ ⌦ ← → (⌥: by word), Home
+// and End. False for any other key: the field's own handler decides those.
+tf_edit_key :: proc(f: ^Text_Field, e: ^sapp.Event) -> bool {
+	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
+	alt := e.modifiers & sapp.MODIFIER_ALT != 0
+	if e.modifiers & sapp.MODIFIER_SUPER != 0 {
+		#partial switch e.key_code {
+		case .A:         tf_select_all(f)
+		case .C:         if s := tf_selected_text(f); s != "" do clipboard_set(s)
+		case .X:
+			if s := tf_selected_text(f); s != "" {
+				clipboard_set(s)
+				tf_backspace(f)
+			}
+		case .LEFT:      tf_home(f, shift)
+		case .RIGHT:     tf_end(f, shift)
+		case .BACKSPACE: tf_delete_to_start(f)
+		case:            return false
+		}
+		return true
+	}
+	#partial switch e.key_code {
+	case .BACKSPACE: if alt do tf_delete_word_left(f); else do tf_backspace(f)
+	case .DELETE:    tf_delete(f)
+	case .LEFT:      if alt do tf_word_left(f, shift); else do tf_move(f, -1, shift)
+	case .RIGHT:     if alt do tf_word_right(f, shift); else do tf_move(f, 1, shift)
+	case .HOME:      tf_home(f, shift)
+	case .END:       tf_end(f, shift)
+	case:            return false
+	}
+	return true
+}
+
+// A typed character (CHAR without ⌘, not a control character) into the field.
+tf_char :: proc(f: ^Text_Field, e: ^sapp.Event) -> bool {
+	if e.modifiers & sapp.MODIFIER_SUPER != 0 || e.char_code < 0x20 || e.char_code == 0x7f do return false
+	r, ok := utf16_unit(&app_surrogate, e.char_code)
+	if ok do tf_insert(f, utf8_string(r))
+	return ok
 }

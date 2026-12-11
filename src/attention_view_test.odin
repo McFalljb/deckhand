@@ -425,7 +425,7 @@ av_marks :: proc(cmds: clay.ClayArray(clay.RenderCommand), within: clay.Bounding
 	return out[:]
 }
 
-// Review fixes: a question needs you as a waiting tab does (the filter and the Waiting chip keep
+// A question needs you as a waiting tab does (the filter and the Waiting chip keep
 // it, as the pill counts it); a row draws the tab that put it in its group (its mark, its age);
 // the keyboard's row scrolls into view; Enter with no rows opens nothing.
 @(test)

@@ -311,14 +311,6 @@ peek_box :: proc(w, h: f32, v: ^Term_View, remote := false) -> [4]f32 {
 	return {math.round(c.x + (c.z - bw) / 2), math.round(c.y + (c.w - bh) / 2), bw, bh}
 }
 
-// A header button's width as button() lays it out.
-@(private = "file")
-head_button_w :: proc(label, keys: string, primary: bool) -> f32 {
-	w := text_w(label, primary ? WEIGHT_BOLD : WEIGHT_REGULAR) + px(2 * SP_3)
-	if keys != "" do w += px(SP_2) + text_w(keys, FONT_UI_SMALL)
-	return w
-}
-
 // The scrim and the panel (ui_layout, above the popovers): the header, then the terminal's area
 // (peek_term), where the terminal is drawn after the layout (peek_draw).
 peek_layout :: proc(w, h: f32) {
@@ -393,7 +385,7 @@ peek_header :: proc(s: ^core.Open_Session, tab: ^core.Tab, inner_w: f32) {
 	pad := px(SP_2) + px(SP_1)
 	keys := true
 	room :: proc(inner_w, pad, gap: f32, keys: bool, mach, age: string) -> f32 {
-		r := inner_w - pad - px(MARK) - head_button_w("Open", keys ? "⌘↩" : "", true) - head_button_w("Close", keys ? "Esc" : "", false) - 4 * gap // mark, title, spacer, Open, Close: four gaps
+		r := inner_w - pad - px(MARK) - ui_button_w("Open", .Primary, keys = keys ? "⌘↩" : "") - ui_button_w("Close", keys = keys ? "Esc" : "") - 4 * gap // mark, title, spacer, Open, Close: four gaps
 		if mach != "" do r -= text_w(mach, FONT_UI_SMALL) + gap
 		if age != "" do r -= text_w(age, FONT_UI_SMALL) + gap
 		return r
@@ -412,8 +404,8 @@ peek_header :: proc(s: ^core.Open_Session, tab: ^core.Tab, inner_w: f32) {
 		if mach != "" do clay.TextDynamic(mach, txt_single(th.text_muted, FONT_UI_SMALL))
 		if age != "" do clay.TextDynamic(age, txt_single(th.text_muted, FONT_UI_SMALL))
 		spacer()
-		button(clay.ID("peek_open"), "Open", true, ui_hover == Hit(Hit_Peek(.Open)), keys ? "⌘↩" : "")
-		button(clay.ID("peek_close"), "Close", false, ui_hover == Hit(Hit_Peek(.Close)), keys ? "Esc" : "")
+		ui_button(clay.ID("peek_open"), "Open", .Primary, hovered = ui_hover == Hit(Hit_Peek(.Open)), keys = keys ? "⌘↩" : "")
+		ui_button(clay.ID("peek_close"), "Close", .Secondary, hovered = ui_hover == Hit(Hit_Peek(.Close)), keys = keys ? "Esc" : "")
 	}
 }
 

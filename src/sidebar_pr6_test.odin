@@ -1,6 +1,6 @@
 package main
 
-// PR 6 (part 2): the sidebars.
+// The sidebars.
 // - Left: a hovered session or open row's buttons float over its right end (row_buttons_float): its
 //   title keeps every pixel in a narrow (200 pt) column, the buttons stay inside the row, a click on
 //   one hits the button, not the row, and the float's gaps keep the row hovered. A parent project

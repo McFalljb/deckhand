@@ -1035,9 +1035,9 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 				used := px(2 * TERM_PAD + DOT + (has_compare ? 5 : 4) * SP_2 + (has_compare ? 6 : 4) * SP_3) + (has_compare ? text_w("Compare") : 0) + text_w("Keep mine") + text_w("Reload", WEIGHT_BOLD)
 				clay.TextDynamic(clip(fmt.tprintf("%s changed on disk. You have unsaved changes.", filepath.base(e.path)), max(avail_w - used, 0)), txt(th.text)) // a narrow pane: the buttons first
 				grow()
-				if has_compare do bar_button(ed_cid(e, "ed_compare"), "Compare", false)
-				bar_button(ed_cid(e, "ed_keep"), "Keep mine", false)
-				bar_button(ed_cid(e, "ed_reload"), "Reload", true)
+				if has_compare do ui_button(ed_cid(e, "ed_compare"), "Compare", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_compare")))
+				ui_button(ed_cid(e, "ed_keep"), "Keep mine", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_keep")))
+				ui_button(ed_cid(e, "ed_reload"), "Reload", .Primary, hovered = clay.PointerOver(ed_cid(e, "ed_reload")))
 			}
 		}
 	}
@@ -1069,16 +1069,16 @@ editor_bars_layout_for :: proc(e: ^Editor, avail_w: f32, has_keys: bool) {
 			else if tf_text(&f.query) == "" do count = ""
 			clay.TextDynamic(count, txt_single(f.error != "" ? th.error : th.text_muted))
 			grow()
-			bar_button(ed_cid(e, "ed_prev"), "↑", false)
-			bar_button(ed_cid(e, "ed_next"), "↓", false)
-			if !in_preview do bar_button(ed_cid(e, "ed_replace_toggle"), e.bar == .Replace ? "Hide replace" : "Replace", false)
-			bar_button(ed_cid(e, "ed_close"), "×", false)
+			ui_button(ed_cid(e, "ed_prev"), "↑", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_prev")))
+			ui_button(ed_cid(e, "ed_next"), "↓", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_next")))
+			if !in_preview do ui_button(ed_cid(e, "ed_replace_toggle"), e.bar == .Replace ? "Hide replace" : "Replace", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_replace_toggle")))
+			ui_button(ed_cid(e, "ed_close"), "×", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_close")))
 		}
 		if e.bar == .Replace && !in_preview {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(EDITOR_BAR_H - 2 * SP_1))}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				bar_field(ed_cid(e, "ed_replace_box"), ed_cid(e, "ed_replace_text"), &f.replace, "Replace", state.focus_widget == "editor_replace" && has_keys)
-				bar_button(ed_cid(e, "ed_replace_one"), "Replace", false)
-				bar_button(ed_cid(e, "ed_replace_all"), "All", false)
+				ui_button(ed_cid(e, "ed_replace_one"), "Replace", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_replace_one")))
+				ui_button(ed_cid(e, "ed_replace_all"), "All", .Secondary, hovered = clay.PointerOver(ed_cid(e, "ed_replace_all")))
 			}
 		}
 	}
@@ -1107,21 +1107,6 @@ bar_field :: proc(box, text_id: clay.ElementId, f: ^Text_Field, placeholder: str
 		border = {color = cc(focused ? th.accent : th.border), width = {pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), pu(FOCUS_RING_W), 0}},
 	}) {
 		ui_text_input_inner(text_id, f, placeholder, focused, px(EDITOR_FIELD_W - 2 * SP_2))
-	}
-}
-
-@(private = "file")
-bar_button :: proc(id: clay.ElementId, label: string, primary: bool) {
-	th := theme()
-	hovered := clay.PointerOver(id)
-	bg := primary ? th.accent : mix(th.bg_elevated, th.text, hovered ? TINT_BUTTON_HOVER : TINT_BUTTON)
-	col := primary ? th.text_on_accent : th.text
-	if clay.UI(id)({
-		layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
-		backgroundColor = cc(bg),
-		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-	}) {
-		clay.TextDynamic(label, txt_single(col, primary ? WEIGHT_BOLD : WEIGHT_REGULAR))
 	}
 }
 

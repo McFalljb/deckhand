@@ -340,7 +340,7 @@ folders_chats_instructions :: proc(t: ^testing.T) {
 	testing.expect(t, folders_row, "Settings: Folders")
 }
 
-// Review round 1: a chats folder that is $HOME, / or holds a project or a
+// A chats folder that is $HOME, / or holds a project or a
 // job's folder gets no starter AGENTS.md (pi applies it to every folder
 // below: "not a coding agent" would reach those pi tabs). The Settings tab's
 // Chat instructions row stays (Create is the user's explicit choice).
@@ -388,7 +388,7 @@ folders_chats_instructions_not_too_wide :: proc(t: ^testing.T) {
 	testing.expect(t, !core.chats_folder_too_wide(talks), "talks is fine")
 }
 
-// Review round 1: detection never offers pi's agent folder (it has
+// Detection never offers pi's agent folder (it has
 // sessions/) or a folder above it, $HOME, /, or a git checkout; a folder
 // with only a README.md is no longer offered.
 @(test)
@@ -425,7 +425,7 @@ folders_detect_not_wrong :: proc(t: ^testing.T) {
 	testing.expect_value(t, try(agents, fmt.tprintf("%s %s %s %s\n", agent, repo, readme, vault)), vault)
 }
 
-// Review round 1: detection reads only ~/.pi/agent/AGENTS.md, never
+// Detection reads only ~/.pi/agent/AGENTS.md, never
 // CLAUDE.md or AGENTS.override.md.
 @(test)
 folders_detect_reads_only_agents_md :: proc(t: ^testing.T) {
@@ -453,7 +453,7 @@ folders_detect_reads_only_agents_md :: proc(t: ^testing.T) {
 	testing.expect_value(t, got, vault)
 }
 
-// Review round 1: Done keeps the sheet open (setup not marked seen) when
+// Done keeps the sheet open (setup not marked seen) when
 // the main folder cannot be set, and says why.
 @(test)
 folders_setup_done_fails :: proc(t: ^testing.T) {

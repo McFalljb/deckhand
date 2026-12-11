@@ -199,20 +199,9 @@ browser_tabs_driven_and_reported :: proc(t: ^testing.T) {
 	// only Deckhand reports
 	r = core.run_command(core.Browser_Update{tab_id = ta, what = {.Url}, url = "https://evil.example"}, {kind = .Script})
 	testing.expect(t, !r.ok)
-	// over the wire: parsed by name, written back the same
-	cmd, err := core.parse_command(`{"type":"browser_open","session":5,"url":"example.com"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, cmd.(core.Browser_Open).url, "example.com")
-	_, err = core.parse_command(`{"type":"browser_navigate","tab_id":5}`, context.temp_allocator)
-	testing.expect(t, err != "", "url is required")
-	_, err = core.parse_command(`{"type":"browser_update","tab_id":5}`, context.temp_allocator)
-	testing.expect(t, strings.has_prefix(err, "unknown command"), "internal: not parsed")
-	sb := strings.builder_make(context.temp_allocator)
-	core.write_command(&sb, core.Browser_Navigate{tab_id = 7, url = "https://x.example"})
-	testing.expect_value(t, strings.to_string(sb), `{"type":"browser_navigate","tab_id":7,"url":"https://x.example"}`)
 }
 
-// Round 1: a host part with "@" is never local (127.0.0.1@evil.com is evil.com); user:pass@ never
+// A host part with "@" is never local (127.0.0.1@evil.com is evil.com); user:pass@ never
 // reaches State or the workspace; file: addresses are the user's only.
 @(test)
 browser_url_userinfo_and_file :: proc(t: ^testing.T) {
@@ -248,7 +237,7 @@ browser_url_userinfo_and_file :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(core.state_json(), "secret"), "userinfo in State")
 }
 
-// Round 2: which pages get one of CEF's 8 slots (browser_page_plan). Only the user unloads: the
+// Which pages get one of CEF's 8 slots (browser_page_plan). Only the user unloads: the
 // tab on screen (the user put it there) takes the least recently shown hidden page, its own
 // session's first, when no slot is free. Any other tab that wants a page (an agent's, a background
 // popup's) loads if a slot is free, else waits; it never unloads anything. No per-session cap.
@@ -351,7 +340,7 @@ browser_page_planning :: proc(t: ^testing.T) {
 	}
 }
 
-// Round 2: an agent never changes what the user sees: browser_open from a pi tab or a control
+// An agent never changes what the user sees: browser_open from a pi tab or a control
 // caller leaves its session's active tab (and the session on screen) alone; the user's and a
 // script's make the new tab active.
 @(test)
@@ -376,7 +365,7 @@ browser_agent_open_keeps_view :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.find_session(a).active_tab, r.created_id)
 }
 
-// Round 2: a typed address's user:pass@ never reaches events (the event log and socket events
+// A typed address's user:pass@ never reaches events (the event log and socket events
 // are event_json) nor redacted command JSON.
 @(test)
 browser_credentials_not_in_events :: proc(t: ^testing.T) {

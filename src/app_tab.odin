@@ -1572,10 +1572,10 @@ app_bar_layout :: proc(p: ^core.Pane) {
 		spacer()
 		if a.inspect do clay.TextDynamic(fmt.tprintf("%d boxes", core.app_box_count(a.tab_id)), txt_single(th.text_muted))
 		// the app's boxes over the tab (tab.boxes); on: highlighted
-		button(cid("app_inspect"), "Inspect", a.inspect, clay.PointerOver(cid("app_inspect")))
-		if wait do button(cid("app_wait"), "Wait", false, clay.PointerOver(cid("app_wait")))
-		if text != "" do button(cid("app_log"), "Log", false, clay.PointerOver(cid("app_log")))
-		if restart do button(cid("app_restart"), "Restart", true, clay.PointerOver(cid("app_restart")))
+		ui_button(cid("app_inspect"), "Inspect", a.inspect ? UI_Button_Variant.Primary : .Secondary, hovered = clay.PointerOver(cid("app_inspect")))
+		if wait do ui_button(cid("app_wait"), "Wait", .Secondary, hovered = clay.PointerOver(cid("app_wait")))
+		if text != "" do ui_button(cid("app_log"), "Log", .Secondary, hovered = clay.PointerOver(cid("app_log")))
+		if restart do ui_button(cid("app_restart"), "Restart", .Primary, hovered = clay.PointerOver(cid("app_restart")))
 	}
 }
 

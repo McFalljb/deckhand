@@ -345,7 +345,7 @@ deck_buttons :: proc(room: f32) {
 	if chat do w += text_w("New chat", next ? WEIGHT_REGULAR : WEIGHT_BOLD) + px(2 * SP_3 + SP_2)
 	if next do w += text_w("Go to next", WEIGHT_BOLD) + text_w("⌥⌘A", FONT_UI_SMALL) + px(2 * SP_3 + SP_2 + SP_2)
 	if clay.UI()({layout = {childGap = pu(SP_2), layoutDirection = w <= room ? .LeftToRight : .TopToBottom}}) {
-		if next do button(clay.ID(BUTTONS[.Empty_Next].element), "Go to next", true, ui_hover == Hit(Hit_Button(.Empty_Next)), "⌥⌘A")
+		if next do ui_button(clay.ID(BUTTONS[.Empty_Next].element), "Go to next", .Primary, hovered = ui_hover == Hit(Hit_Button(.Empty_Next)), keys = "⌥⌘A")
 		if chat do action_button(.Empty_New_Chat, !next)
 		action_button(.Empty_Add_Project, false)
 	}

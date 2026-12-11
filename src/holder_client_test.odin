@@ -1642,7 +1642,7 @@ holder_upgrade_refused_while_rejoin_paused_after_close :: proc(t: ^testing.T) {
 	sync.unlock(&core.hc.mu)
 }
 
-// Regression test (mode B): a failed UPGRADE write (!sent) must settle and clear hc.upgrading
+// A failed UPGRADE write (!sent) must settle and clear hc.upgrading
 // before unlocking hc.wmu so upgrade_release never runs after hc.wmu is free to race holder_rejoin
 // or holder_reattach (which would wipe hc.pending while hc.fd == -1 or write ahead of HELLO).
 @(test)

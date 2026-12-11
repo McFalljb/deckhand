@@ -307,7 +307,7 @@ status_marks_drawn :: proc(t: ^testing.T) {
 	testing.expect_value(t, box_of_id("open", 0), row_idle)
 }
 
-// Review 1: a status that changed while the link was down (or between two deltas) keeps that
+// A status that changed while the link was down (or between two deltas) keeps that
 // machine's own time for the change, bounded by when this Mac last saw the old status and by now.
 @(test)
 status_mirror_change_keeps_their_time :: proc(t: ^testing.T) {
@@ -325,7 +325,7 @@ status_mirror_change_keeps_their_time :: proc(t: ^testing.T) {
 	testing.expect(t, s == now, "none sent: now")
 }
 
-// Review 2: a Claude session open as a tab of a pi session keeps its row's mark room while idle.
+// A Claude session open as a tab of a pi session keeps its row's mark room while idle.
 @(test)
 status_marks_claude_tab_row_steady :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -350,7 +350,7 @@ status_marks_claude_tab_row_steady :: proc(t: ^testing.T) {
 	testing.expect_value(t, row_line(), idle)
 }
 
-// Review 3: Atlas's button keeps one width whether or not its agent has a status.
+// Atlas's button keeps one width whether or not its agent has a status.
 @(test)
 status_marks_atlas_button_steady :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -374,7 +374,7 @@ status_marks_atlas_button_steady :: proc(t: ^testing.T) {
 	testing.expect_value(t, clay.GetElementData(clay.ID("homebutton")).boundingBox, idle)
 }
 
-// Review 4: a turning mark asks for frames only while one is on screen and motion is on.
+// A turning mark asks for frames only while one is on screen and motion is on.
 @(test)
 status_marks_spin_frames :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

@@ -1,6 +1,6 @@
 package main
 
-// The Files tree's undo (phase 6): what this window did in the tree, the last 20 operations of
+// The Files tree's undo: what this window did in the tree, the last 20 operations of
 // the root it shows (another project or checkout empties it): a new file or folder (undo: to the
 // Trash while it is as it was made; a folder: empty), a rename or move (undo: renamed back unless
 // its old place is taken), a copy or duplicate (undo: the copy to the Trash while it is as it was

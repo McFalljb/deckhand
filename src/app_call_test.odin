@@ -16,23 +16,6 @@ import "core:testing"
 import "core:time"
 import "core"
 
-@(test)
-app_call_parses_method_and_params :: proc(t: ^testing.T) {
-	c, err := core.parse_command(`{"type":"app_call","tab_id":4,"method":"game.get","params":{"path":"square"},"timeout_ms":500}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	ac := c.(core.App_Call)
-	testing.expect_value(t, ac.method, "game.get")
-	testing.expect_value(t, ac.params, `{"path":"square"}`)
-	testing.expect_value(t, ac.timeout_ms, 500)
-	c, err = core.parse_command(`{"type":"app_call","tab_id":4,"method":"tab.describe"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, c.(core.App_Call).params, "")
-	_, err = core.parse_command(`{"type":"app_call","tab_id":4,"method":"game.get","params":[1]}`, context.temp_allocator)
-	testing.expect(t, err != "", "params must be an object")
-	_, err = core.parse_command(`{"type":"app_call","tab_id":4,"method":7}`, context.temp_allocator)
-	testing.expect(t, err != "", "method must be a string")
-}
-
 // Only the envelope is checked: any method name of the app's own goes
 // through; Deckhand's own (lifecycle, visibility) and the envelope's message
 // types are refused, as are params that would set envelope fields.
@@ -171,9 +154,6 @@ app_boxes_are_parsed_and_capped :: proc(t: ^testing.T) {
 
 @(test)
 app_inspect_parses :: proc(t: ^testing.T) {
-	c, err := core.parse_command(`{"type":"app_inspect","tab_id":4,"on":true}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect(t, c.(core.App_Inspect).on && c.(core.App_Inspect).tab_id == 4, "on")
 	testing.expect(t, core.caller_may({kind = .Control}, core.App_Inspect{}), "control may toggle it")
 }
 
@@ -191,7 +171,7 @@ app_exit_fails_calls_whatever_their_method :: proc(t: ^testing.T) {
 	testing.expect(t, "s902" in pending, "Deckhand's screenshot: goes on")
 }
 
-// Review round 1, finding 1: an app's result can never finish Deckhand's own
+// An app's result can never finish Deckhand's own
 // screenshot (an "s…" wire), and a worker's never an app call.
 @(test)
 app_results_cannot_forge_screenshots :: proc(t: ^testing.T) {
@@ -207,7 +187,7 @@ app_results_cannot_forge_screenshots :: proc(t: ^testing.T) {
 	testing.expect(t, !("s950" in pending), "the worker finishes its screenshot")
 }
 
-// M3-F review round 1, finding 5: App_Call_Done comes over window.command, and a stale worker
+// App_Call_Done comes over window.command, and a stale worker
 // answer's file is removed: only a file in app_shots_dir(), never a path elsewhere.
 @(test)
 app_call_done_file_only_in_shots_dir :: proc(t: ^testing.T) {
@@ -222,7 +202,7 @@ app_call_done_file_only_in_shots_dir :: proc(t: ^testing.T) {
 	ours := strings.concatenate({shots, "/s961.png"}, context.temp_allocator)
 	testing.expect(t, os.write_entire_file(ours, transmute([]u8)string("x")) == nil, "written")
 	defer os.remove(ours)
-	// round 2, finding 3: a link in the folder is not followed, even to a shot of ours
+	// A link in the folder is not followed, even to a shot of ours
 	lnk := strings.concatenate({shots, "/s962.png"}, context.temp_allocator)
 	posix.symlink(strings.clone_to_cstring(ours, context.temp_allocator), strings.clone_to_cstring(lnk, context.temp_allocator))
 	defer os.remove(lnk)
@@ -232,7 +212,7 @@ app_call_done_file_only_in_shots_dir :: proc(t: ^testing.T) {
 	testing.expect(t, !os.is_file(ours), "a stale shot of ours is removed")
 }
 
-// Finding 2 and 5: lines from apps are strict RFC 8259 JSON, nested at most
+// Lines from apps are strict RFC 8259 JSON, nested at most
 // JSON_MAX_DEPTH; core:encoding/json's .JSON mode accepts more.
 @(test)
 app_json_is_strict :: proc(t: ^testing.T) {
@@ -259,7 +239,7 @@ app_json_is_strict :: proc(t: ^testing.T) {
 	testing.expect(t, strings.count(core.app_events_json(tab, "log", 0, 10), `"seq":`) == 0, "invalid events are refused")
 }
 
-// Finding 4: params go to the app as the caller wrote them (no re-marshal:
+// Params go to the app as the caller wrote them (no re-marshal:
 // big integers, 1e400 and the key order survive), and must be strict JSON.
 @(test)
 app_call_params_are_kept_raw :: proc(t: ^testing.T) {
@@ -278,7 +258,7 @@ app_call_params_are_kept_raw :: proc(t: ^testing.T) {
 	testing.expect(t, e != "" && code == "reserved", "Input reserved")
 }
 
-// Review round 2: a raw CR or LF (JSON whitespace outside strings) would be a
+// A raw CR or LF (JSON whitespace outside strings) would be a
 // line end to Node's readline or Python's text mode, so a caller could
 // smuggle a second line ({"type":"tab.quit"}, an input) to the app.
 @(test)

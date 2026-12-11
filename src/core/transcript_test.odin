@@ -160,6 +160,7 @@ TR_AREAS := [?]proc() -> Tr_Area {
 	tr_area_comments,
 	tr_area_mods,
 	tr_area_archive,
+	tr_area_tabhost,
 }
 
 // The script running (an area's stubs write under its line).

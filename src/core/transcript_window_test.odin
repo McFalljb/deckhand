@@ -22,11 +22,15 @@ tw_on: bool
 @(private = "file")
 tw_saved_event: proc(ev: Event) // window.test_event before the script
 
+// What the window does with a tab_host.call (the tabhost area's; nil: nothing, written so).
+tw_host_call: proc(text: string)
+
 tr_area_window :: proc() -> Tr_Area {
 	return {
 		tables = {fixtures = TW_FIXTURES[:], sets = TW_SETS[:]},
 		begin = proc(_: ^Tr) {tw_saved_event = window.test_event},
 		stop = proc(_: ^Tr) {
+			if l := window_link_for_test(); l != nil do l.hub = false
 			if tw_on do core_detach_window()
 			tw_on = false
 			window.test_event = tw_saved_event
@@ -49,14 +53,31 @@ TW_FIXTURES := [?]Tr_Verb {
 
 @(private = "file")
 TW_SETS := [?]Tr_Verb {
-	// window front | behind: whether it has the keyboard (its facts)
-	{"window", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if !tw_on || len(args) != 1 || (args[0] != "front" && args[0] != "behind") {
-			tr_fail(tr, "set window front|behind, after fixture window")
+	// window front | behind: whether it has the keyboard (its facts); hub | here: the link is
+	// another machine's hub's, or this Mac's window's; close: the link refuses what is sent;
+	// detach: the window goes; send TEXT: the window sends that message
+	{"window", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
+		a := args[0] if len(args) > 0 else ""
+		if !tw_on || (len(args) != 1 && a != "send") || (a == "send" && len(args) != 2) {
+			tr_fail(tr, "set window front|behind|hub|here|close|detach|send TEXT, after fixture window")
 			return
 		}
-		f := Window_Facts{active = args[0] == "front"}
-		tw_send(window_msg_facts(&f))
+		switch a {
+		case "front", "behind":
+			f := Window_Facts{active = a == "front"}
+			tw_send(window_msg_facts(&f))
+		case "hub", "here": window_link_for_test().hub = a == "hub"
+		case "close":       cw.mem_close(tw_end)
+		case "detach":
+			core_detach_window()
+			tw_on = false
+			inbox_drain()
+			return
+		case "send":        tw_send(args[1])
+		case:
+			tr_fail(tr, "set window front|behind|hub|here|close|detach|send TEXT, after fixture window")
+			return
+		}
 		window_link_pump()
 	}},
 }
@@ -70,7 +91,7 @@ tw_send :: proc(text: string) {
 tw_event :: proc(ev: Event) {
 	f, is := ev.(Finished_Event)
 	if !is || tr_cur == nil do return
-	fmt.sbprintf(&tr_cur.out, "  ! finished req=%d %s\n", f.request_id, result_json(f.result))
+	fmt.sbprintf(&tr_cur.out, "  ! finished req=%d%s %s\n", f.request_id, f.private ? " private" : "", result_json(f.result))
 }
 
 @(private = "file")
@@ -103,7 +124,8 @@ tw_frames :: proc() {
 		case .Term:
 			fmt.sbprintf(out, "  ! window %s\n", text)
 		case .Tab_Host_Call:
-			fmt.sbprintf(out, "  ! window %s (no answer)\n", json_path(text, "type"))
+			if tw_host_call != nil do tw_host_call(text)
+			else do fmt.sbprintf(out, "  ! window %s (no answer)\n", json_path(text, "type"))
 		case .Window_Request:
 			id, q, qerr := window_request_parse(text)
 			if qerr != "" {
@@ -153,7 +175,7 @@ cmd_harness_window :: proc(t: ^testing.T) {
 	tr_stop(&tr)
 	testing.expect(t, behind && front, "the facts")
 	for l in ([]string{
-		"FAILED: set window front|behind, after fixture window",
+		"FAILED: set window front|behind|hub|here|close|detach|send TEXT, after fixture window",
 		"  ! window Sound text=\"Tink\"\n",
 		`  ! window View_Goto tab_id=5 line=7 anchor="intro" mode=Dark notify_meta=Notify_Meta{front = false, session_id = 3, tab_id = 0, kind = "finished",`,
 		`  ! window unknown {"type":"newer.thing","x":1}`,

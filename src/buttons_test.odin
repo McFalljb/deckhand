@@ -121,12 +121,9 @@ buttons_name_actions_once :: proc(t: ^testing.T) {
 buttons_reachable_in_layout :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
 	if !testing.expect(t, bt_ui(), "fonts") do return
-	dir := fmt.tprintf("%s/pd-bt-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	os.make_directory_all(dir)
+	dir := core.tk_dir(t, "pd-bt")
 	// Chats (New chat, ⌘N) needs a data dir; an empty pi store under a temp HOME
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
-	os.set_env("HOME", fmt.tprintf("%s/home", dir))
-	defer os.set_env("HOME", old_home)
+	core.tk_env(t, "HOME", fmt.tprintf("%s/home", dir))
 	old_root := core.home_root
 	core.home_root = fmt.tprintf("%s/data", dir)
 	defer core.home_root = old_root
@@ -254,8 +251,7 @@ buttons_run_their_actions :: proc(t: ^testing.T) {
 @(test)
 pi_tab_close_always_asks :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	dir := fmt.tprintf("%s/pd-bt-close-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	os.make_directory_all(dir)
+	dir := core.tk_dir(t, "pd-bt-close")
 	ui := core.Caller{kind = .UI}
 	core.run_command(core.Add_Project{cwd = dir}, ui)
 	core.run_command(core.New_Chat{project_id = state.selected_project}, ui)
@@ -1251,11 +1247,8 @@ new_chat_button_picker_at_button :: proc(t: ^testing.T) {
 		if menu.open do menu_close()
 	}
 	// Chats needs a data dir; an empty pi store under a temp HOME (as buttons_reachable_in_layout)
-	dir := fmt.tprintf("%s/pd-bt-nchat-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	os.make_directory_all(dir)
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
-	os.set_env("HOME", fmt.tprintf("%s/home", dir))
-	defer os.set_env("HOME", old_home)
+	dir := core.tk_dir(t, "pd-bt-nchat")
+	core.tk_env(t, "HOME", fmt.tprintf("%s/home", dir))
 	old_root := core.home_root
 	core.home_root = fmt.tprintf("%s/data", dir)
 	defer core.home_root = old_root

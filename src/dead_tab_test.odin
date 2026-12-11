@@ -403,8 +403,7 @@ claude_restart_with_model :: proc(t: ^testing.T) {
 	defer d_done()
 	defer os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")
 	core.harness_installed_probe[.Claude] = stand_in_installed // the stand-in claude counts as installed
-	dir := fmt.aprintf("%s/deckhand-dead-model-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	os.make_directory_all(dir)
+	dir := core.tk_dir(t, "deckhand-dead-model")
 	wd, _ := os.get_working_directory(context.temp_allocator)
 	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("pi-dm"), cwd = dir}
@@ -481,9 +480,8 @@ claude_restart_pick_model_user :: proc(t: ^testing.T) {
 	defer d_done()
 	defer os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")
 	core.harness_installed_probe[.Claude] = stand_in_installed // the stand-in claude counts as installed
-	dir := fmt.aprintf("%s/deckhand-dead-pick-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	os.make_directory_all(dir)
-	os.set_env("HOME", dir)
+	dir := core.tk_dir(t, "deckhand-dead-pick")
+	core.tk_env(t, "HOME", dir)
 	wd, _ := os.get_working_directory(context.temp_allocator)
 	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("pi-dp"), cwd = dir}

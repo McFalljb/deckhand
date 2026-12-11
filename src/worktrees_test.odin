@@ -546,8 +546,7 @@ wt_session_in_a_worktree :: proc(t: ^testing.T) {
 	defer wt_teardown(f)
 	if !ok do return
 	os.set_env("SHELL", "/bin/sh")
-	os.set_env("DECKHAND_CMD", "sleep 5")
-	defer os.unset_env("DECKHAND_CMD")
+	core.tk_env(t, "DECKHAND_CMD", "sleep 5")
 	wt_scan_now(f.main)
 	p := state.projects[0]
 	testing.expect_value(t, core.run_command(core.Worktree_Session{project_id = p.id, path = fmt.tprintf("%s/home", f.root)}, {kind = .Script}).error, "not a checkout of the project's repository")

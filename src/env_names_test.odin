@@ -102,8 +102,7 @@ child_env_hyperlinks :: proc(t: ^testing.T) {
 	n, last := count(env, "FORCE_HYPERLINK")
 	testing.expect_value(t, n, 0)
 
-	os.set_env("PI_HYPERLINKS", "0")
-	defer os.unset_env("PI_HYPERLINKS")
+	core.tk_env(t, "PI_HYPERLINKS", "0")
 	env = core.child_env()
 	n, last = count(env, "PI_HYPERLINKS")
 	testing.expect_value(t, n, 1)

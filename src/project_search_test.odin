@@ -15,18 +15,8 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
 import "core"
 import sapp "../vendor/sokol-odin/sokol/app"
-
-@(private = "file")
-ps_test_dir :: proc(tag: string) -> string {
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	dir := fmt.aprintf("%s/deckhand-psearch-%s-%d", strings.trim_right(tmp, "/"), tag, time.now()._nsec)
-	os.make_directory_all(dir)
-	return dir
-}
 
 @(private = "file")
 ps_write :: proc(path, content: string) {
@@ -55,11 +45,7 @@ project_search_plain_case_regex_and_filters :: proc(t: ^testing.T) {
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	dir := ps_test_dir("match")
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
+	dir := core.tk_dir(t, "deckhand-psearch-match")
 	os.make_directory_all(fmt.tprintf("%s/src", dir))
 	os.make_directory_all(fmt.tprintf("%s/docs", dir))
 	os.make_directory_all(fmt.tprintf("%s/.git", dir))
@@ -160,11 +146,7 @@ project_search_match_and_file_caps :: proc(t: ^testing.T) {
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	dir := ps_test_dir("caps")
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
+	dir := core.tk_dir(t, "deckhand-psearch-caps")
 	for i in 0 ..< 5 {
 		ps_write(fmt.tprintf("%s/file_%d.txt", dir, i), "hit 1\nhit 2\nhit 3\n")
 	}
@@ -195,11 +177,7 @@ project_search_background_worker_cancellation_and_show_file :: proc(t: ^testing.
 	defer core.window = saved_win
 	core.window = window_hooks_app()
 
-	dir := ps_test_dir("async")
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
+	dir := core.tk_dir(t, "deckhand-psearch-async")
 	real_dir := core.fs_real(dir)
 	for i in 0 ..< 10 {
 		ps_write(fmt.tprintf("%s/mod_%02d.odin", dir, i), fmt.tprintf("package p\n// common_token %d\n", i))
@@ -297,11 +275,7 @@ project_search_layout_collapse_and_navigation :: proc(t: ^testing.T) {
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	dir := ps_test_dir("layout")
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
+	dir := core.tk_dir(t, "deckhand-psearch-layout")
 	real_dir := core.fs_real(dir)
 	ps_write(fmt.tprintf("%s/a.odin", dir), "package a\nmatch_one\nmatch_two\n")
 	ps_write(fmt.tprintf("%s/b.odin", dir), "package b\nmatch_three\n")
@@ -361,11 +335,7 @@ project_search_skips_symlinks_to_credentials_and_secrets :: proc(t: ^testing.T) 
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	base := ps_test_dir("symlinks")
-	defer {
-		os.remove_all(base)
-		delete(base)
-	}
+	base := core.tk_dir(t, "deckhand-psearch-symlinks")
 	fake_home := fmt.tprintf("%s/home", base)
 	proj := fmt.tprintf("%s/proj", base)
 	ssh_dir := fmt.tprintf("%s/.ssh", fake_home)
@@ -411,11 +381,7 @@ project_search_skips_symlinks_to_credentials_and_secrets :: proc(t: ^testing.T) 
 @(test)
 credential_snapshot_matches_settings_credential_name :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	base := ps_test_dir("credsnap")
-	defer {
-		os.remove_all(base)
-		delete(base)
-	}
+	base := core.tk_dir(t, "deckhand-psearch-credsnap")
 	fake_home := fmt.tprintf("%s/home", base)
 	copilot_home := fmt.tprintf("%s/copilot-custom", base)
 	os.make_directory_all(fmt.tprintf("%s/.pi/agent/intercom", fake_home))
@@ -503,11 +469,7 @@ project_search_reopen_after_esc_cancel_reruns_stale_query :: proc(t: ^testing.T)
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	dir := ps_test_dir("reopen")
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
+	dir := core.tk_dir(t, "deckhand-psearch-reopen")
 	real_dir := core.fs_real(dir)
 	ps_write(fmt.tprintf("%s/a.odin", dir), "package a\nalpha_token :: 1\nbeta_token :: 2\n")
 
@@ -561,11 +523,7 @@ project_search_unicode_case_folding_exact_offsets :: proc(t: ^testing.T) {
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	dir := ps_test_dir("unicode")
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
+	dir := core.tk_dir(t, "deckhand-psearch-unicode")
 	// İ (U+0130, 2 UTF-8 bytes -> 'i', 1 byte) and K (U+212A Kelvin sign, 3 UTF-8 bytes -> 'k', 1 byte).
 	line1 := "\u0130 alpha target"
 	line2 := "\u212Aelvin_scale \u212A beta"
@@ -625,11 +583,7 @@ project_search_skips_copied_claude_and_agy_profile_folders :: proc(t: ^testing.T
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	base := ps_test_dir("copied-profiles")
-	defer {
-		os.remove_all(base)
-		delete(base)
-	}
+	base := core.tk_dir(t, "deckhand-psearch-copied-profiles")
 	fake_home := fmt.tprintf("%s/home", base)
 	proj := fmt.tprintf("%s/proj", base)
 	os.make_directory_all(fake_home)
@@ -742,11 +696,7 @@ project_search_run_sync_preserves_caller_temp_allocations :: proc(t: ^testing.T)
 	ps_test_reset()
 	defer project_search_shutdown()
 
-	dir := ps_test_dir("sync-temp")
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
+	dir := core.tk_dir(t, "deckhand-psearch-sync-temp")
 	// Create > 64 files to exceed the old periodic free_all(context.temp_allocator) batch size.
 	for i in 0 ..< 75 {
 		ps_write(fmt.tprintf("%s/f%02d.txt", dir, i), fmt.tprintf("line %d NEEDLE_SYNC\n", i))

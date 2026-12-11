@@ -416,9 +416,7 @@ changes_commit_runs_hooks :: proc(t: ^testing.T) {
 	_, _ = core.run_bounded("", {"chmod", "+x", fmt.tprintf("%s/bin/lint-from-login-path", home)}, core.GIT_TIMEOUT)
 	put(fmt.tprintf("%s/.profile", home), "export PATH=\"$HOME/bin:$PATH\"\n")
 	put(fmt.tprintf("%s/pre-commit", hooks), fmt.tprintf("#!/bin/sh\ntouch '%s'\nlint-from-login-path\n", marker))
-	old_shell := strings.clone(os.get_env("SHELL", context.temp_allocator), context.temp_allocator)
-	os.set_env("SHELL", "/bin/sh")
-	defer os.set_env("SHELL", old_shell)
+	core.tk_env(t, "SHELL", "/bin/sh")
 	testing.expect_value(t, core.run_command(core.Changes_Commit{tab_id = f.tab, message = "  "}, {kind = .UI}).error, "a commit message is needed")
 	// refused by the commit-msg hook: git's words in the tab, nothing committed
 	r := core.run_command(core.Changes_Commit{tab_id = f.tab, message = "WIP: stuff"}, {kind = .UI})

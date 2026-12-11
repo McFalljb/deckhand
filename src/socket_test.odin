@@ -761,10 +761,8 @@ socket_child_env_has_the_shots_dir :: proc(t: ^testing.T) {
 		return
 	}
 	want := "DECKHAND_SHOTS_DIR=/tmp/pd-data-dir-test/apps/shots"
-	os.set_env("DECKHAND_DATA_DIR", "/inherited")
-	defer os.unset_env("DECKHAND_DATA_DIR")
-	os.set_env("DECKHAND_SHOTS_DIR", "/inherited/apps/shots")
-	defer os.unset_env("DECKHAND_SHOTS_DIR")
+	core.tk_env(t, "DECKHAND_DATA_DIR", "/inherited")
+	core.tk_env(t, "DECKHAND_SHOTS_DIR", "/inherited/apps/shots")
 	pi_tab := core.child_env(core.socket_pi_env({kind = .Panel, tab_id = 4242}))
 	testing.expect(t, has(pi_tab, want), "a session's pi tab")
 	testing.expect_value(t, count(pi_tab, "DECKHAND_SHOTS_DIR="), 1)

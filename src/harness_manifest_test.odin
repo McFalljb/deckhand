@@ -16,13 +16,6 @@ import "core"
 import sapp "../vendor/sokol-odin/sokol/app"
 
 @(private = "file")
-hm_dir :: proc(tag: string) -> string {
-	d := fmt.tprintf("%s/deckhand-hm-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	return d
-}
-
-@(private = "file")
 hm_write :: proc(path, text: string, mode: u16 = 0o644) {
 	os.make_directory_all(path[:strings.last_index_byte(path, '/')])
 	_ = os.write_entire_file(path, transmute([]u8)text)
@@ -180,7 +173,7 @@ fake_install :: proc(root: string, layout: core.Install_Layout, pm := true) -> F
 @(test)
 harness_plans_aim_at_the_detected_copy :: proc(t: ^testing.T) {
 	claude := row_of("claude")
-	root := hm_dir("plans")
+	root := core.tk_dir(t, "deckhand-hm-plans")
 	// native: the detected binary itself
 	m := fake_install(root, .Managed)
 	p := core.harness_plan(claude, .Update, .Managed, m.bin, m.real)
@@ -205,12 +198,12 @@ harness_plans_aim_at_the_detected_copy :: proc(t: ^testing.T) {
 	testing.expect_value(t, p.command, fmt.tprintf("%s add -g @anthropic-ai/claude-code@latest", pn.pm))
 	testing.expect(t, p.runnable)
 	// no package manager next to the prefix (a custom npm prefix): shown only, never a bare npm
-	other := hm_dir("plans-nopm")
+	other := core.tk_dir(t, "deckhand-hm-plans-nopm")
 	np := fake_install(other, .Npm, pm = false)
 	p = core.harness_plan(claude, .Update, .Npm, np.bin, np.real)
 	testing.expect(t, !p.runnable && strings.contains(p.note, "no npm next to this copy"), p.note)
 	// an npm prefix that needs sudo: shown only
-	ro := hm_dir("plans-ro")
+	ro := core.tk_dir(t, "deckhand-hm-plans-ro")
 	nr := fake_install(ro, .Npm)
 	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/lib/node_modules", nr.prefix), context.temp_allocator), transmute(posix.mode_t)u16(0o555))
 	defer posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/lib/node_modules", nr.prefix), context.temp_allocator), transmute(posix.mode_t)u16(0o755))
@@ -270,7 +263,7 @@ facts_both :: proc(root: string) -> core.Harness_Facts {
 
 @(test)
 harness_checklist_states :: proc(t: ^testing.T) {
-	root := hm_dir("states")
+	root := core.tk_dir(t, "deckhand-hm-states")
 	// everything there and new enough: no action anywhere
 	items := core.harness_checklist(facts_both(root))
 	testing.expect_value(t, len(items), len(core.HARNESS_MANIFEST))
@@ -376,7 +369,7 @@ harness_checklist_states :: proc(t: ^testing.T) {
 
 @(test)
 harness_pi_packages_read :: proc(t: ^testing.T) {
-	ad := hm_dir("pkgs")
+	ad := core.tk_dir(t, "deckhand-hm-pkgs")
 	hm_write(fmt.tprintf("%s/settings.json", ad), `{
   "packages": [
     "npm:pi-ask-user@0.17.0",
@@ -395,7 +388,7 @@ harness_pi_packages_read :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(string(data), `"npm:pi-ask-user@0.17.0"`), "read only")
 
 	// git and local sources of the same name are found (another copy would be a second one)
-	ad2 := hm_dir("pkgs-git")
+	ad2 := core.tk_dir(t, "deckhand-hm-pkgs-git")
 	hm_write(fmt.tprintf("%s/settings.json", ad2), `{"packages": ["git:github.com/someone/pi-subagents@v1", {"source": "../../code/rpiv-todo/"}]}`)
 	sa = core.pi_package_find(ad2, "pi-subagents")
 	testing.expect(t, sa.listed && sa.other, "a git source")
@@ -403,7 +396,7 @@ harness_pi_packages_read :: proc(t: ^testing.T) {
 	testing.expect(t, todo.listed && todo.other, "a local folder of the package's name")
 	testing.expect(t, !core.pi_package_find(ad2, "pi-ask-user").listed)
 	// a project's .pi/settings.json is read too, and only noted (never "listed": pi's own settings decide)
-	proj := hm_dir("pkgs-proj")
+	proj := core.tk_dir(t, "deckhand-hm-pkgs-proj")
 	hm_write(fmt.tprintf("%s/.pi/settings.json", proj), `{"packages": ["npm:pi-ask-user@0.17.0"]}`)
 	testing.expect(t, !core.pi_package_find(ad2, "pi-ask-user").project)
 	ask := core.pi_package_find(ad2, "pi-ask-user", proj)
@@ -415,7 +408,7 @@ harness_pi_packages_read :: proc(t: ^testing.T) {
 @(test)
 harness_facts_from_layouts :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // the checklist and the runner are global state
-	home := hm_dir("home")
+	home := core.tk_dir(t, "deckhand-hm-home")
 	saved := env_save("HOME", "DECKHAND_SCRIPT", "DECKHAND_CMD", "DECKHAND_CLAUDE_CMD", "PI_CODING_AGENT_DIR")
 	saved_pkg := env_save("DECKHAND_PI_PACKAGE")
 	defer {
@@ -450,7 +443,7 @@ harness_facts_from_layouts :: proc(t: ^testing.T) {
 	testing.expect_value(t, item_of(items, "claude").layout, core.Install_Layout.Managed)
 
 	// nothing there: both missing (pi's login-shell lookup is never asked in test mode)
-	empty := hm_dir("empty")
+	empty := core.tk_dir(t, "deckhand-hm-empty")
 	os.set_env("HOME", empty)
 	core.pi_recheck()
 	core.claude_recheck()
@@ -488,7 +481,7 @@ harness_run_argv_and_script :: proc(t: ^testing.T) {
 // copy is gone or links elsewhere now (a reinstall since), naming both.
 @(test)
 harness_run_script_checks_the_target :: proc(t: ^testing.T) {
-	root := hm_dir("target")
+	root := core.tk_dir(t, "deckhand-hm-target")
 	marker := fmt.tprintf("%s/ran.txt", root)
 	real := fmt.tprintf("%s/share/claude/versions/2.1.100", root)
 	hm_write(real, fmt.tprintf("#!/bin/sh\necho \"$@\" >> '%s'\n", marker), 0o755)
@@ -525,7 +518,7 @@ harness_run_script_checks_the_target :: proc(t: ^testing.T) {
 	out, code = run(claude, plan)
 	testing.expectf(t, code == 1 && strings.contains(out, "the package manager next to this copy"), "no pm: %d %s", code, out)
 	// an install's guard: PI_CODING_AGENT_DIR with a "~/" is expanded as pi reads it
-	home := hm_dir("guard-home")
+	home := core.tk_dir(t, "deckhand-hm-guard-home")
 	hm_write(fmt.tprintf("%s/agent/bin/pi", home), "#!/bin/sh\nexit 1\n", 0o755)
 	saved := env_save("HOME", "PI_CODING_AGENT_DIR", "PATH")
 	defer env_restore(saved)
@@ -541,7 +534,7 @@ harness_run_script_checks_the_target :: proc(t: ^testing.T) {
 // sudo refuses inside a run (the stand-in tries it), with SUDO_ASKPASS=/usr/bin/false.
 @(test)
 harness_run_never_sudo :: proc(t: ^testing.T) {
-	root := hm_dir("sudo")
+	root := core.tk_dir(t, "deckhand-hm-sudo")
 	fake := fmt.tprintf("%s/fake.sh", root)
 	hm_write(fake, "#!/bin/sh\nsudo true 2>&1; echo \"sudo exit $?\"; echo \"askpass $SUDO_ASKPASS\"\n", 0o755)
 	cmd := "npm install -g x"
@@ -603,7 +596,7 @@ harness_run_holds_the_sheet :: proc(t: ^testing.T) {
 @(test)
 harness_run_with_fake_command :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // the checklist and the runner are global state
-	home := hm_dir("run")
+	home := core.tk_dir(t, "deckhand-hm-run")
 	saved := env_save("HOME", "DECKHAND_SCRIPT", "DECKHAND_CLAUDE_CMD", "DECKHAND_INSTALL_CMD")
 	saved_pkg := env_save("DECKHAND_PI_PACKAGE")
 	defer {
@@ -655,7 +648,7 @@ ln -s "$HOME/.local/share/claude/versions/2.1.300" "$HOME/.local/bin/claude"
 // local source cannot be version-checked: found, said so, never plain Ok.
 @(test)
 harness_pi_packages_project_and_sources :: proc(t: ^testing.T) {
-	root := hm_dir("pkg-r2")
+	root := core.tk_dir(t, "deckhand-hm-pkg-r2")
 	ad := fmt.tprintf("%s/agent", root)
 	proj := fmt.tprintf("%s/proj", root)
 	hm_write(fmt.tprintf("%s/.pi/settings.json", proj), `{"packages": ["npm:pi-subagents@0.50.0", "git:github.com/x/rpiv-todo"]}`)
@@ -701,7 +694,7 @@ harness_plan_placeholders :: proc(t: ^testing.T) {
 // run's PATH changes; a realpath that prints nothing, or none at all, refuses.
 @(test)
 harness_run_realpath_fails_closed :: proc(t: ^testing.T) {
-	root := hm_dir("rp")
+	root := core.tk_dir(t, "deckhand-hm-rp")
 	marker := fmt.tprintf("%s/ran.txt", root)
 	real := fmt.tprintf("%s/v/2.1.100", root)
 	hm_write(real, "#!/bin/sh\nexit 0\n", 0o755)
@@ -753,7 +746,7 @@ harness_run_realpath_fails_closed :: proc(t: ^testing.T) {
 @(test)
 harness_no_sudo_folder :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	root := hm_dir("nosudo")
+	root := core.tk_dir(t, "deckhand-hm-nosudo")
 	env := env_save("TMPDIR", "DECKHAND_SCRIPT", "DECKHAND_INSTALL_CMD")
 	defer env_restore(env)
 	// test mode, no stand-in: even if harness_run_start went on, it would refuse (never a real run)
@@ -829,7 +822,7 @@ harness_run_keeps_the_sheet :: proc(t: ^testing.T) {
 
 @(test)
 harness_antigravity_row :: proc(t: ^testing.T) {
-	root := hm_dir("agy")
+	root := core.tk_dir(t, "deckhand-hm-agy")
 	r := row_of("antigravity")
 	testing.expect_value(t, r.name, "Antigravity (through pi)")
 	testing.expect_value(t, r.harness, core.Harness.Pi)
@@ -856,7 +849,7 @@ harness_antigravity_row :: proc(t: ^testing.T) {
 
 @(test)
 harness_agy_detect :: proc(t: ^testing.T) {
-	root := hm_dir("agy-detect")
+	root := core.tk_dir(t, "deckhand-hm-agy-detect")
 	data := fmt.tprintf("%s/antigravity", root)
 	bin_dir := fmt.tprintf("%s/bin", root)
 	saved := fmt.tprintf("%s/saved/agy", root)

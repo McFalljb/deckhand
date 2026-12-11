@@ -256,8 +256,7 @@ folders_notes_env :: proc(t: ^testing.T) {
 	state.settings.home_dir = "/m"
 	testing.expect_value(t, core.notes_env(), "PI_KIT_NOTES_DIR=/m")
 	// Deckhand's own environment has one: ignored, the tab gets the main folder only
-	os.set_env("PI_KIT_NOTES_DIR", "/env")
-	defer os.unset_env("PI_KIT_NOTES_DIR")
+	core.tk_env(t, "PI_KIT_NOTES_DIR", "/env")
 	testing.expect_value(t, core.notes_env(), "PI_KIT_NOTES_DIR=/m")
 	for main in ([]string{"/m", ""}) {
 		state.settings.home_dir = main

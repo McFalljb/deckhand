@@ -759,8 +759,7 @@ audit_ui :: proc() -> bool {
 // Projects is folded or the filter leaves the selected project out.
 @(test)
 rename_field_always_shows :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-rename-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	os.make_directory_all(root)
+	root := core.tk_dir(t, "pd-rename")
 	context.allocator = au_reset("")
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	r := core.run_command(core.Add_Project{cwd = root}, {kind = .UI})
@@ -1031,8 +1030,7 @@ toast_error_wraps :: proc(t: ^testing.T) {
 // for a long file name (its message is cut with an ellipsis).
 @(test)
 disk_banner_keeps_its_buttons :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-banner-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	os.make_directory_all(root)
+	root := core.tk_dir(t, "pd-banner")
 	context.allocator = au_reset("")
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	ui := core.Caller{kind = .UI}

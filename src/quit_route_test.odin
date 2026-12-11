@@ -216,9 +216,7 @@ reconnect_launch_error_retries :: proc(t: ^testing.T) {
 	@(static) launches: int
 	launches = 0
 	run := test_dir("rl-run")
-	saved_env := os.get_env("DECKHAND_RUNTIME_DIR", context.temp_allocator)
-	os.set_env("DECKHAND_RUNTIME_DIR", run)
-	defer os.set_env("DECKHAND_RUNTIME_DIR", saved_env)
+	core.tk_env(t, "DECKHAND_RUNTIME_DIR", run)
 	saved_launch, saved_alert := client_launch_hook, client_alert
 	defer client_launch_hook, client_alert = saved_launch, saved_alert
 	client_launch_hook = proc(run, data: string, from_tab: bool) -> string {

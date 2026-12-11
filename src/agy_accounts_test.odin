@@ -145,8 +145,7 @@ agy_accounts_found_by_stat :: proc(t: ^testing.T) {
 	_, after := core.path_stat(fmt.tprintf("%s/accounts.json", env.root))
 	testing.expect(t, before.inode == after.inode && before.mtime == after.mtime, "not written again")
 	// agy 1.5.18 reads no GEMINI_HOME: its default profile is ~/.gemini whatever the variable says
-	os.set_env("GEMINI_HOME", fmt.tprintf("%s/elsewhere", h))
-	defer os.unset_env("GEMINI_HOME")
+	core.tk_env(t, "GEMINI_HOME", fmt.tprintf("%s/elsewhere", h))
 	testing.expect(t, core.agy_default_home() == fmt.tprintf("%s/.gemini", h))
 }
 

@@ -13,7 +13,6 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "core:time"
 import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
@@ -507,9 +506,7 @@ ui_kit_input_weight_clip_and_vertical_wheel_passthrough :: proc(t: ^testing.T) {
 
 @(test)
 ui_kit_primitives_and_short_project_lead :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-kit-prim-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(root)
-	defer os.remove_all(root)
+	root := core.tk_dir(t, "pd-kit-prim")
 	context.allocator = tk_window_reset()
 	state.layout.left_open = true
 	state.layout.right_open = true

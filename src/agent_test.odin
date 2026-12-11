@@ -83,8 +83,7 @@ agent_argv_model_and_prompt :: proc(t: ^testing.T) {
 	// the user's own APPEND_SYSTEM.md (pi skips discovering it once a flag is given): passed first
 	agent_dir := fmt.tprintf("%s/pi-agent", dir)
 	os.make_directory_all(agent_dir)
-	os.set_env("PI_CODING_AGENT_DIR", agent_dir)
-	defer os.unset_env("PI_CODING_AGENT_DIR")
+	core.tk_env(t, "PI_CODING_AGENT_DIR", agent_dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/APPEND_SYSTEM.md", agent_dir), transmute([]u8)string("be terse"))
 	got = a_start(t, dir)
 	testing.expect(t, strings.contains(got, fmt.tprintf("--append-system-prompt\n%s/APPEND_SYSTEM.md\n--append-system-prompt\n%s\n", agent_dir, prompt)), got)

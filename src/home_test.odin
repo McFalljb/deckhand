@@ -434,9 +434,7 @@ close_session_and_home_persist :: proc(t: ^testing.T) {
 	for id, i in ([]string{"aaaa-1", "bbbb-2"}) {
 		_ = os.write_entire_file(fmt.tprintf("%s/2026-10-30T10-00-0%d-000Z_%s.jsonl", store, i, id), transmute([]u8)fmt.tprintf(`{{"type":"session","version":3,"id":"%s","cwd":"%s"}}`+"\n", id, proj))
 	}
-	old_home := os.get_env("HOME", context.temp_allocator)
-	os.set_env("HOME", home)
-	defer os.set_env("HOME", old_home)
+	core.tk_env(t, "HOME", home)
 	core.rescan_now()
 	p := state.projects[0].id
 	core.run_command(core.Select_Project{project_id = p}, H_UI)
@@ -542,9 +540,7 @@ open_session_title_any_project :: proc(t: ^testing.T) {
 		os.make_directory_all(fmt.tprintf("%s/%s", h_dir, p))
 		_ = os.write_entire_file(fmt.tprintf("%s/2026-10-30T10-00-0%d-000Z_%s-1.jsonl", store, i, p), transmute([]u8)fmt.tprintf("{{\"type\":\"session\",\"version\":3,\"id\":\"%s-1\",\"cwd\":\"%s/%s\"}}\n{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":\"Title %s\"}}}}\n", p, h_dir, p, p))
 	}
-	old_home := os.get_env("HOME", context.temp_allocator)
-	os.set_env("HOME", home)
-	defer os.set_env("HOME", old_home)
+	core.tk_env(t, "HOME", home)
 	core.rescan_now()
 	pa, pb: u64
 	for p in state.projects {
@@ -721,9 +717,7 @@ atlas_cwd_is_the_main_folder :: proc(t: ^testing.T) {
 	defer h_stop()
 	for n in ([]string{"userhome", "main1", "main2"}) do os.make_directory_all(fmt.tprintf("%s/%s", h_dir, n))
 	home := core.real_path(fmt.aprintf("%s/userhome", h_dir))
-	old_home := os.get_env("HOME", context.temp_allocator)
-	os.set_env("HOME", home)
-	defer os.set_env("HOME", old_home)
+	core.tk_env(t, "HOME", home)
 	main1 := core.real_path(fmt.aprintf("%s/main1", h_dir))
 	main2 := core.real_path(fmt.aprintf("%s/main2", h_dir))
 	data_home := core.real_path(core.home_dir())

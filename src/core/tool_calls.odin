@@ -38,7 +38,7 @@ package core
 // A MERGE that keeps one real problem in one group (python3, a test-runner summary line,
 // a wrapper target) is not a defect. A new command shape, wrapper, wording or family is
 // not added because an example exists. It is added when a 1b detector's top 10 on real
-// data shows the need, with a TOOL_CALLS_SCHEMA_VER bump (the last 60 days are
+// data shows the need, with a TOOL_CALLS_SCHEMA_VER bump (the retention window is
 // re-normalised in the background; transcripts stay on disk).
 //
 // The shell tokenizer below stays separate from memory_shell_tokenize/memory_shell_extract_segments
@@ -54,9 +54,9 @@ import "core:strings"
 // ---- constants ----
 
 TOOL_CALLS_SCHEMA_VER :: 2
-TOOL_CALLS_RETENTION_DAYS :: 60
+TOOL_CALLS_RETENTION_DAYS :: 180 // long enough to replay the loop's eval at a past cutoff
 TOOL_CALLS_MAX_PER_PARSE :: 5_000
-TOOL_CALLS_MAX_ROWS :: 1_000_000
+TOOL_CALLS_MAX_ROWS :: 3_000_000 // about 180 days at 100k calls a week, about 400 MB
 TOOL_CALL_MAX_RELIABLE_DURATION_MS :: i64(7_200_000) // 2 hours
 TOOL_CALL_BRIDGE_ID_MIN_LEN :: 12
 TOOL_OP_CLASS_MAX_BYTES :: 96

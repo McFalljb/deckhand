@@ -1421,7 +1421,7 @@ atlas_problems_review_a_scope_isolation_state_lifecycle_and_failures :: proc(t: 
 	r_proj_res := run_command(Atlas_Problems{include_resolved = true}, alpha_panel)
 	testing.expectf(t, r_proj_res.ok && strings.contains(r_proj_res.data, `"resolved_ignored":true`), "A2: project tab include_resolved must report resolved_ignored=true: %s", r_proj_res.data)
 
-	// A2 retention pruning: resolved entry older than 60d retention is pruned on merge.
+	// A2 retention pruning: resolved entry older than tool_calls retention is pruned on merge.
 	stale_st := Atlas_Problem_State{
 		version        = 1,
 		normaliser_ver = TOOL_CALLS_SCHEMA_VER,
@@ -1429,7 +1429,7 @@ atlas_problems_review_a_scope_isolation_state_lifecycle_and_failures :: proc(t: 
 	}
 	append(&stale_st.problems, Atlas_Problem_State_Entry{
 		id = "prob_err_000000000001", detector = "recurring_failure",
-		first_seen_ts = now_s - 90 * 86400, last_seen_ts = now_s - 65 * 86400, status = "resolved",
+		first_seen_ts = now_s - i64(TOOL_CALLS_RETENTION_DAYS + 30) * 86400, last_seen_ts = now_s - i64(TOOL_CALLS_RETENTION_DAYS + 5) * 86400, status = "resolved",
 	})
 	append(&stale_st.problems, Atlas_Problem_State_Entry{
 		id = "prob_err_000000000002", detector = "recurring_failure",

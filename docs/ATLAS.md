@@ -867,9 +867,9 @@ controlled by the local user from the Atlas Page and CLI.
     error, only when every non-setup segment is itself a search/check or a read-only prep command)
     are marked `is_benign_err = 1, is_error = 0` and excluded from `session_stats.max_err_streak`.
     The benign-miss rule applies to error-streak statistics for sessions indexed from now on (and
-    re-derived for the last 60 days), while older `session_stats` rows keep their previous counts;
+    re-derived for the retention window), while older `session_stats` rows keep their previous counts;
     memory search results are unaffected. Normaliser changes are rolled out by bumping
-    `TOOL_CALLS_SCHEMA_VER`, which re-normalises the last 60 days in the background without
+    `TOOL_CALLS_SCHEMA_VER`, which re-normalises the retention window (180 days) in the background without
     re-chunking FTS (transcripts stay on disk).
   - **Migration, downgrade safety, retention & bounds:** v9 → v10 migrates in place without
     dropping `chunks`/FTS, adding a plain index on deterministic path-hash `sources.source_id` (no
@@ -882,8 +882,8 @@ controlled by the local user from the Atlas Page and CLI.
     Codex/Copilot) newest-first in byte- and count-capped transactions within 5 s automatic
     background passes (re-kicked after 60 s while paused on budget). Long-lived sessions crossing
     the 64 MB partial header+tail scan preserve pre-tail `tool_calls` rows across sync passes and
-    transient read errors (capped at 5,000 calls per parse and 1,000,000 rows globally, oldest
-    dropped first; expired rows older than 60 days are pruned at most once a day via
+    transient read errors (capped at 5,000 calls per parse and 3,000,000 rows globally, oldest
+    dropped first; expired rows older than 180 days are pruned at most once a day via
     `meta.tool_calls_last_prune_s`).
   - **Cross-session problem detectors (`src/core/atlas_problems.odin`, `atlas_problems`):** read-only
     deterministic SQL + Odin detectors over `tool_calls`. Default scope is the **active default

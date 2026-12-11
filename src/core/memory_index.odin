@@ -824,7 +824,7 @@ memory_add_column_if_missing :: proc(db: ^sq.DB, table, col, def_sql: string) ->
 
 // Additive in-place migration v9 -> v10: preserves all existing sources, chunks, FTS indexes,
 // and session_stats so memory search remains immediately available while budgeted background
-// backfill populates tool_calls for transcripts within the 60-day retention window.
+// backfill populates tool_calls for transcripts within the retention window.
 // Drops any leftover v10 tool tables first so a v10 -> v9 -> v10 downgrade/re-upgrade starts clean.
 @(private = "package")
 memory_migrate_v9_to_v10 :: proc(db: ^sq.DB) -> string {
@@ -2376,7 +2376,7 @@ memory_index_one :: proc(
 		}
 
 		for tc in stats_row.tool_call_rows {
-			// Never store ts_ms <= 0 (so every row participates in 60-day retention expiry).
+			// Never store ts_ms <= 0 (so every row participates in retention expiry).
 			eff_ts := tc.ts_ms > 0 ? tc.ts_ms : fallback_mtime_ms
 			if eff_ts <= 0 do continue
 			if tc_cutoff_ms > 0 && eff_ts < tc_cutoff_ms do continue
@@ -3145,8 +3145,8 @@ memory_prune_transcript_chunk_ceiling :: proc(db: ^sq.DB, max_chunks := -1) -> (
 	return pruned, ""
 }
 
-// Prunes expired tool_calls older than tool_calls_retention_days (default 60d) and enforces the
-// global soft ceiling tool_calls_max_rows (default 1,000,000, oldest rows first). Runs at most
+// Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
+// ceiling tool_calls_max_rows (oldest rows first). Runs at most
 // once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
 @(private = "package")
 memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: int, err: string) {
@@ -3296,7 +3296,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			prev.account_label == s.account_label &&
 			prev.harness == s.harness {
 			// Additive backfill / re-normalisation: only re-parse harnesses that extract tool_calls
-			// (`pi` and `claude`; skip Codex/Copilot until their extraction PR lands) within the 60d
+			// (`pi` and `claude`; skip Codex/Copilot until their extraction PR lands) within the
 			// retention window. Because the file stamp is unchanged, always run tool-calls-only
 			// extraction without touching existing FTS chunks.
 			supports_tc := s.harness == "pi" || s.harness == "claude"

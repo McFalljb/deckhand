@@ -80,8 +80,8 @@ Atlas_Problem_Occurrences :: struct {
 	offset:       int    `cmd:"omit,nonneg"`,
 }
 
-ATLAS_PROBLEMS_DEFAULT_DAYS :: 14 // 14-day window paired with 14-day baseline inside 60d retention
-ATLAS_PROBLEMS_MAX_DAYS :: 30 // upper bound so current + prior baseline fits inside 60d retention
+ATLAS_PROBLEMS_DEFAULT_DAYS :: 14 // 14-day window paired with 14-day baseline inside tool_calls retention
+ATLAS_PROBLEMS_MAX_DAYS :: 30 // upper bound so current + prior baseline fits inside tool_calls retention
 ATLAS_PROBLEMS_DEFAULT_LIMIT :: 20 // default ranked problems returned per call
 ATLAS_PROBLEMS_MAX_LIMIT :: 50 // hard cap on problems returned per call
 ATLAS_PROB_OCC_DEFAULT_LIMIT :: 20 // default occurrences page size

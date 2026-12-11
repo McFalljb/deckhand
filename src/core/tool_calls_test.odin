@@ -356,7 +356,7 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	testing.expectf(t, r_rg_tool.ok && strings.contains(r_rg_tool.data, `"total":1`) && strings.contains(r_rg_tool.data, "nonexistent_aaa"), "exit-1 rg tool chunk must stay searchable: %s", r_rg_tool.data)
 
 	// Now add nested pi subagent run (3 consecutive identical failing calls -> retry_pos 1,2,3 +
-	// 1 multi-tool turn with dur_reliable=0 + ended_in_error=1), plus an artifact-only log and an old (>60d) subagent run!
+	// 1 multi-tool turn with dur_reliable=0 + ended_in_error=1), plus an artifact-only log and an old (past retention) subagent run!
 	sub_path := fmt.tprintf("%s/sessions/--repo-alpha--/%s/runid-abc/run-1/session.jsonl", env.pi_agent, parent_stem)
 	sub_jsonl := fmt.tprintf(
 		`{{"type":"session","version":3,"id":"sub1","timestamp":%q,"cwd":%q}}`+"\n"+
@@ -387,12 +387,12 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, tk_write(sub_path, sub_jsonl))
 
-	// Artifact-only directory (must be skipped!) and 90-day-old subagent (must be skipped at discovery!)
+	// Artifact-only directory (must be skipped!) and past-retention subagent (must be skipped at discovery!)
 	art_path := fmt.tprintf("%s/sessions/--repo-alpha--/%s/subagent-artifacts/run-1/session.jsonl", env.pi_agent, parent_stem)
 	testing.expect(t, tk_write(art_path, sub_jsonl))
 	old_sub_path := fmt.tprintf("%s/sessions/--repo-alpha--/%s/runid-old/run-1/session.jsonl", env.pi_agent, parent_stem)
 	testing.expect(t, tk_write(old_sub_path, sub_jsonl))
-	tc_set_mtime(old_sub_path, now_s - 90 * 86400)
+	tc_set_mtime(old_sub_path, now_s - i64(TOOL_CALLS_RETENTION_DAYS + 30) * 86400)
 
 	r1 := run_command(Memory_Rebuild{full = false}, ui)
 	testing.expectf(t, r1.ok, "incremental rebuild: %s", r1.error)
@@ -668,11 +668,11 @@ tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 	now_s := time.time_to_unix(time.now())
 	ui := Caller{kind = .UI}
 
-	// Write two transcripts on disk: one recent (1d ago), one old (90d ago).
+	// Write two transcripts on disk: one recent (1d ago), one past retention.
 	pi_recent := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-02T10-00-00_rec.jsonl", env.pi_agent)
 	pi_old := fmt.tprintf("%s/sessions/--repo-alpha--/2026-09-01T10-00-00_old.jsonl", env.pi_agent)
 	rec_t := now_s - 86400
-	old_t := now_s - 90 * 86400
+	old_t := now_s - i64(TOOL_CALLS_RETENTION_DAYS + 30) * 86400
 	make_one :: proc(cwd, tok, cid: string, ts: i64) -> string {
 		return fmt.tprintf(
 			`{{"type":"session","version":3,"id":"s","timestamp":%q,"cwd":%q}}`+"\n"+
@@ -746,7 +746,7 @@ tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Incremental backfill indexes recent transcript (within 60d) and leaves >60d transcript untouched!
+	// Incremental backfill indexes recent transcript (within retention) and leaves the past-retention transcript untouched!
 	r_inc := run_command(Memory_Rebuild{full = false}, ui)
 	testing.expectf(t, r_inc.ok, "incremental backfill: %s", r_inc.error)
 	ro, _ := memory_query_db_get(db_path, create_if_missing = false)
@@ -755,7 +755,7 @@ tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls"), i64(1))
 }
 
-// 7. Privacy & redaction checks + 60-day retention pruning (Supervisor #9).
+// 7. Privacy & redaction checks + retention pruning (Supervisor #9).
 @(test)
 tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -796,14 +796,14 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 		testing.expectf(t, tc_q_int(db, fmt.tprintf("SELECT COUNT(*) FROM tool_strings WHERE instr(val, '%s') > 0", leak)) == 0, "tool_strings leaked %q", leak)
 	}
 
-	// Test daily-gated 60-day retention pruning + ts_ms = 0 expiry via memory_prune_expired_tool_calls.
+	// Test daily-gated retention pruning + ts_ms = 0 expiry via memory_prune_expired_tool_calls.
 	rw, _ := sq.open_readwrite(memory_db_path())
 	if rw != nil {
 		// Pin the prune clock to meta.tool_calls_last_prune_s recorded by Memory_Rebuild above,
 		// rather than pre-rebuild now_s (a 1 s wall-clock tick during rebuild makes now_s < last_s).
 		last_prune_s := tc_q_int(rw, "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tool_calls_last_prune_s'")
 		testing.expect(t, last_prune_s > 0, "Memory_Rebuild must record meta.tool_calls_last_prune_s")
-		old_ms := (last_prune_s - 65 * 86400) * 1000
+		old_ms := (last_prune_s - i64(TOOL_CALLS_RETENTION_DAYS + 5) * 86400) * 1000
 		_ = sq.exec(rw, fmt.tprintf("UPDATE tool_calls SET ts_ms = %d WHERE id = (SELECT MIN(id) FROM tool_calls);", old_ms))
 		_ = sq.exec(rw, "INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id) VALUES (1, 0, 1, 1);")
 		// Same day: gated by meta.tool_calls_last_prune_s -> zero scans / zero pruned!
@@ -1047,7 +1047,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	t0 := now_s - 600
 	ui := Caller{kind = .UI}
 
-	// Build a live v10 DB with a pi bridge session P and an old (>60d) real Claude session R.
+	// Build a live v10 DB with a pi bridge session P and an old (past retention) real Claude session R.
 	pi_p := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-02T10-00-00_bridgep.jsonl", env.pi_agent)
 	cl_r := fmt.tprintf("%s/projects/alpha/old-real-claude.jsonl", env.claude_a)
 	pi_jsonl := fmt.tprintf(
@@ -1058,7 +1058,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 		tc_iso_at(t0 + 1), (t0 + 1) * 1000,
 		tc_iso_at(t0 + 2), (t0 + 2) * 1000,
 	)
-	old_t := now_s - 90 * 86400
+	old_t := now_s - i64(TOOL_CALLS_RETENTION_DAYS + 30) * 86400
 	cl_jsonl := fmt.tprintf(
 		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"old_real_claude_canary"}}}}`+"\n"+
 		`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","id":"msg_r1","model":"claude-sonnet-4-5","content":[{{"type":"tool_use","id":"toolu_unrelated_9999","name":"Bash","input":{{"command":"ls"}}}}]}}}}`+"\n"+
@@ -1305,13 +1305,13 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	_, docs_n, _, _ := memory_index_stats_read()
 	testing.expect_value(t, docs_n, 3)
 
-	// Delete del_pi + sub_paths[6], age sub_paths[7] past 60d, add cl_new, and truncate the subagent walk!
+	// Delete del_pi + sub_paths[6], age sub_paths[7] past retention, add cl_new, and truncate the subagent walk!
 	sub_del_real := fs_real(sub_paths[6])
 	sub_old_real := fs_real(sub_paths[7])
 	sub_keep_real := fs_real(sub_paths[5])
 	_ = os.remove(del_pi)
 	_ = os.remove(sub_paths[6])
-	tc_set_mtime(sub_paths[7], now_s - 90 * 86400)
+	tc_set_mtime(sub_paths[7], now_s - i64(TOOL_CALLS_RETENTION_DAYS + 30) * 86400)
 	cl_new := fmt.tprintf("%s/projects/alpha/after-sub-cap.jsonl", env.claude_a)
 	testing.expect(t, tk_write(cl_new, fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"claude_survives_subagent_cap"}}}}`+"\n", env.proj, tc_iso_at(now_s - 5))))
 	memory_subagent_walk_max_entries = 3 // truncates subagent walk before reaching runs 5..7!

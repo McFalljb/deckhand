@@ -449,8 +449,6 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 		body        = SK_GOOD_BODY,
 	}, agent_caller))
 
-	// Non-local caller cannot call skill_graduate (.User_Here)
-	testing.expect(t, !run_command(Skill_Graduate{name = "ci-triage", pinned = true}, agent_caller).ok, "agent refused skill_graduate")
 
 	r_grad := run_command(Skill_Graduate{name = "ci-triage", expected_version = 1, pinned = true}, ui_caller)
 	d_grad := sk_parse_data(t, r_grad)
@@ -483,8 +481,6 @@ memory_recall_scoping_redaction_and_switches :: proc(t: ^testing.T) {
 	ui_caller := Caller{kind = .UI}
 	agent_caller := Caller{kind = .Control}
 
-	// set_prompt_recall is User_Here only
-	testing.expect(t, !run_command(Set_Prompt_Recall{on = true}, agent_caller).ok, "agent refused set_prompt_recall")
 	testing.expect(t, run_command(Set_Prompt_Recall{on = true}, ui_caller).ok, "local UI sets prompt_recall_enabled")
 	testing.expect_value(t, state.settings.prompt_recall_enabled, true)
 

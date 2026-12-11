@@ -4,32 +4,17 @@ import "base:runtime"
 import "core:testing"
 
 // The settings that bound what agents and other machines may do here are this Mac's user's only
-// (User_Here): Allow other machines to connect, Machines over SSH, the pi extensions (guardrails),
-// Claude's skip-permissions default (and the removed set_chats_readonly, kept on the wire). A machine
-// viewing this Mac (a hub's ui) is refused as an agent, a script or a pi tab is; the user at this
-// Mac still changes them, and the two that ask first ask this Mac's user.
+// (User_Here: who sends them is in tests/authority/matrix.golden). The user at this Mac changes them,
+// and the two that ask first ask this Mac's user.
 @(test)
 settings_user_here_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	suh_reset()
 	defer suh_reset()
-	cmds := []Command {
-		Set_Machines_Reachable{on = true},
-		Set_Remote_Machines{on = true},
-		Set_Pi_Extension{name = "guardrails", on = false},
-		Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude},
-		Set_Chats_Readonly{on = true},
-	}
-	not :: "not allowed for this caller"
-	for cmd in cmds {
-		name := command_type(cmd)
-		spec := command_spec(name)
-		testing.expectf(t, spec != nil && spec.who == .User_Here, "%s is this Mac's user's only", name)
-		for c in ([]Caller{{kind = .UI, hub = true}, {kind = .Control, hub = true}, {kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}}) {
-			testing.expectf(t, run_command(cmd, c).error == not, "%s refused for %v", name, c)
-		}
-		testing.expectf(t, caller_may({kind = .UI}, cmd), "%s: the user at this Mac may", name)
-		testing.expectf(t, caller_may({kind = .Internal}, cmd), "%s: a saved choice coming back", name)
+	// refused for every caller but this Mac's user (the cells: tests/authority/matrix.golden), and a
+	// refusal with real values changes nothing and parks nothing
+	for cmd in ([]Command{Set_Machines_Reachable{on = true}, Set_Remote_Machines{on = true}, Set_Pi_Extension{name = "guardrails", on = false}, Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude}, Set_Chats_Readonly{on = true}}) {
+		for c in ([]Caller{{kind = .UI, hub = true}, {kind = .Control, hub = true}, {kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}}) do run_command(cmd, c)
 	}
 	testing.expect(t, !state.settings.machines_reachable && !state.settings.remote_machines, "nothing changed")
 	testing.expect(t, !state.settings.claude_skip_permissions, "nothing changed")

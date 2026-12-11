@@ -46,12 +46,6 @@ focus_commands_replace_direct_writes :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	testing.expect_value(t, state.settings.last_harness, core.Harness.Pi)
 	testing.expect_value(t, fc_redraws, 4)
-	// Deckhand's own: no socket caller may send them
-	for kind in ([]core.Caller_Kind{.UI, .Script, .Control, .Panel, .App}) {
-		testing.expectf(t, !core.run_command(core.Focus_Take{widget = "palette"}, {kind = kind}).ok, "%v", kind)
-		testing.expectf(t, !core.run_command(core.Focus_Release{widget = "setup"}, {kind = kind}).ok, "%v", kind)
-		testing.expectf(t, !core.run_command(core.Set_Last_Harness{harness = .Claude}, {kind = kind}).ok, "%v", kind)
-	}
 }
 
 // An install on the setup sheet keeps the keyboard there through focus_take.

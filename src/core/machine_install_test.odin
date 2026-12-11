@@ -265,8 +265,6 @@ machine_install_job :: proc(t: ^testing.T) {
 	posix.chmod(strings.clone_to_cstring(serve, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	install_app_for_test, install_skip_dr_for_test = app, true
 	install_ssh_for_test = {"/bin/sh", "-c", fmt.tprintf(`HOME="%s" exec /bin/sh -c "$1"`, f.home), "ssh"}
-	// only the user, never a hub, never with the setting off
-	testing.expect(t, !caller_may({kind = .Control}, Machine_Install{no = f.no}), "control may not install")
 	r: Result
 	machine_status_set_for_test(f.no, .Online, "0.3.0", installed = true)
 	r = machine_install_apply({no = f.no}, {kind = .UI})
@@ -357,10 +355,6 @@ machine_grant_marker :: proc(t: ^testing.T) {
 	posix.symlink(strings.clone_to_cstring(other, context.temp_allocator), cp)
 	testing.expect(t, !machines_grant_take_at(p), "a link is never followed")
 	testing.expect(t, os.exists(other), "...nor what it points at removed")
-	// the commands are the user's only
-	for name in ([]string{"machine_install", "machine_linger"}) {
-		for s in COMMAND_SPECS do if s.type == name do testing.expectf(t, s.who == .User_Here, "%s is user-only", name)
-	}
 }
 
 // ---- review round 1 ----
@@ -371,10 +365,6 @@ machine_grant_marker :: proc(t: ^testing.T) {
 r1_hub_provenance :: proc(t: ^testing.T) {
 	testing.expect(t, !window_link_hub(), "no hub attached now")
 	hub := Caller{kind = .UI, hub = true}
-	testing.expect(t, !caller_may(hub, Machine_Install{no = 1}), "install")
-	testing.expect(t, !caller_may(hub, Machine_Linger{no = 1}), "linger")
-	testing.expect(t, !caller_may(hub, Machine_Open_Page{no = 1, port = 3000}), "open page")
-	testing.expect(t, caller_may({kind = .UI}, Machine_Install{no = 1}), "this machine's user may")
 	// what a hub link's command is read as
 	v, _ := json.parse_string(`{"on_behalf":{"kind":"ui"}}`, allocator = context.temp_allocator)
 	c, ok := hub_on_behalf(v.(json.Object))
@@ -454,24 +444,6 @@ r1_online_hello_and_version :: proc(t: ^testing.T) {
 }
 
 // ---- review round 2 ----
-
-// (1) Every machine_* command is behind the one gate: never a hub's, nor control's or a script's.
-@(test)
-r2_machine_commands_gated :: proc(t: ^testing.T) {
-	n := 0
-	for s in COMMAND_SPECS do if strings.has_prefix(s.type, "machine_") {
-		testing.expectf(t, s.who == .User_Here, "%s is not behind the hub gate (who = .User_Here)", s.type)
-		n += 1
-	}
-	testing.expect(t, n >= 7, "the machine commands")
-	hub := Caller{kind = .UI, hub = true}
-	for cmd in ([]Command{Machine_Add{name = "x", target = "evil"}, Machine_Remove{no = 1}, Machine_Connect{no = 1}, Machine_Login{no = 1}, Machine_Install{no = 1}, Machine_Linger{no = 1}, Machine_Open_Page{no = 1, port = 3000}}) {
-		testing.expectf(t, !caller_may(hub, cmd), "a hub's %s", command_type(cmd))
-		testing.expectf(t, caller_may({kind = .UI}, cmd), "the user's %s", command_type(cmd))
-		r := run_command(cmd, hub)
-		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "run from a hub: %s", r.error)
-	}
-}
 
 // (2) The downgrade guard sees the version a non-Online hello said (no injecting it).
 @(test)

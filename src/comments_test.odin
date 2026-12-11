@@ -164,10 +164,7 @@ comments_add_edit_delete_clear :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, len(s.comments), 0)
 	testing.expect_value(t, c_last().body, `"pi.attach_clear"`)
-	// a pi tab's bridge may not edit comments (only report pi.attached)
 	c_add(c_web(a), "three")
-	testing.expect(t, !core.run_command(core.Comment_Delete{comment_id = s.comments[0].id}, {kind = .Panel, tab_id = c_pi(a)}).ok)
-	testing.expect(t, !core.run_command(core.Comment_Add{source = .Browser, tab_id = c_web(a), text = "x"}, C_SCRIPT).ok, "comment_add is internal")
 	// the snapshot shows them, for agents
 	js := core.state_json()
 	testing.expect(t, strings.contains(js, `"comments":[{"id":`), js)
@@ -223,8 +220,6 @@ comments_per_session :: proc(t: ^testing.T) {
 	att := c_attach_id(c_last().body)
 	core.run_command(core.Pi_Attached{tab_id = c_pi(b), attachment_id = att}, {kind = .Panel, tab_id = c_pi(b)})
 	testing.expect_value(t, len(c_sess(a).comments), 1)
-	// nor report for alpha's tab
-	testing.expect(t, !core.run_command(core.Pi_Attached{tab_id = c_pi(a), attachment_id = att}, {kind = .Panel, tab_id = c_pi(b)}).ok)
 	// Send now and clear name the session: beta's leave alpha's alone
 	testing.expect(t, !core.run_command(core.Comments_Send_Now{session = b}, C_SCRIPT).ok)
 	core.run_command(core.Comments_Clear{session = b}, C_SCRIPT)

@@ -294,10 +294,6 @@ pi_extensions_are_the_users :: proc(t: ^testing.T) {
 	defer state.reload.pi_version = old_v
 	state.reload.pi_version = ""
 	testing.expect(t, core.pi_extension_on("guard") && !core.pi_extension_on("extra"), "the manifest's defaults")
-	not :: "not allowed for this caller"
-	for c in ([]core.Caller{{kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}}) {
-		testing.expect_value(t, core.run_command(core.Set_Pi_Extension{name = "guard", on = false}, c).error, not)
-	}
 	testing.expect(t, core.pi_extension_on("guard"))
 	testing.expect(t, !core.run_command(core.Set_Pi_Extension{name = "bridge", on = false}, {kind = .UI}).ok, "a required one")
 	testing.expect(t, !core.run_command(core.Set_Pi_Extension{name = "nope", on = true}, {kind = .UI}).ok)

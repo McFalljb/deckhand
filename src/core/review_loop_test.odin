@@ -453,13 +453,6 @@ review_access_control_and_transcript_containment :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
-	// 1. Project tab (.Panel) and .Control calling review_digest must be refused by caller_may.
-	rd_cmd := Command(Review_Digest{harness = "claude"})
-	testing.expect(t, !caller_may(Caller{kind = .Panel, tab_id = 10}, rd_cmd), "pi project tab must be refused review_digest")
-	testing.expect(t, !caller_may(Caller{kind = .Panel, tab_id = 11, claude = true}, rd_cmd), "claude project tab must be refused review_digest")
-	testing.expect(t, !caller_may(Caller{kind = .Control}, rd_cmd), "control caller must be refused review_digest")
-	testing.expect(t, !caller_may(Caller{kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL}, rd_cmd), "mod caller must be refused review_digest")
-	testing.expect(t, caller_may(Caller{kind = .UI}, rd_cmd), "local UI caller must be allowed review_digest")
 
 	// Prepare a valid transcript inside CLAUDE_CONFIG_DIR and an outside file in /tmp.
 	valid_path := fmt.tprintf("%s/valid-sess.jsonl", env.claude_dir)
@@ -1233,10 +1226,8 @@ review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 
 	ui := Caller{kind = .UI}
 	// Non-local callers are refused; invalid format is refused.
-	testing.expect(t, !run_command(Set_Atlas_Model{model = "anthropic/claude-haiku-4-5"}, Caller{kind = .Panel}).ok, "panel caller must be refused set_atlas_model")
 	testing.expect(t, !web_may_run("set_atlas_model", .User_Here), "web_may_run must refuse set_atlas_model")
 	testing.expect(t, !run_command(Set_Atlas_Model{model = "no-provider"}, ui).ok, "invalid atlas_model format refused")
-	testing.expect(t, !run_command(Set_Review_Model{model = "anthropic/claude-haiku-4-5"}, Caller{kind = .Panel}).ok, "panel caller must be refused set_review_model")
 	testing.expect(t, !run_command(Set_Review_Model{model = "no-provider"}, ui).ok, "invalid model format refused")
 
 	state.settings.atlas_learns = true

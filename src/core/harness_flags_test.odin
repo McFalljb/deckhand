@@ -154,12 +154,7 @@ harness_flags_setting :: proc(t: ^testing.T) {
 	hf_reset()
 	defer hf_reset()
 	cmd := Set_Harness_Flags{harness = .Codex, flags = "-m o3"}
-	spec := command_spec(command_type(cmd))
-	testing.expect(t, spec != nil && spec.who == .User_Here, "this Mac's user's only")
-	for c in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}, {kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}, {kind = .Panel, tab_id = 1, claude = true}}) {
-		testing.expectf(t, !run_command(cmd, c).ok, "refused for %v", c)
-	}
-	testing.expect_value(t, state.settings.harness_flags[.Codex], "")
+	// this Mac's user's only (tests/authority/matrix.golden: set_harness_flags)
 	testing.expect(t, run_command(cmd, {kind = .UI}).ok)
 	testing.expect_value(t, state.settings.harness_flags[.Codex], "-m o3")
 	// the harness's own rule, its reason as it is

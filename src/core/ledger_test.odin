@@ -493,53 +493,6 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.settings.learning_paused, false)
 	testing.expect_value(t, state.settings.mods_paused, false)
 
-	not :: "not allowed for this caller"
-
-	user_here_cmds := []Command {
-		Set_Safety_Dial{area = .Mods, level = .Free},
-		Set_Safety_Dial{area = .Atlas_Memory, level = .Strict},
-		Set_Safety_Dial{area = .Atlas_Skills, level = .Free},
-		Set_Atlas_Learns{on = true},
-		Set_Mods_Enabled{on = true},
-		Ledger_Record{id = "mod:x", kind = .Mod, path = "/tmp/nonexistent"},
-	}
-	refused_callers := []Caller {
-		{kind = .None},
-		{kind = .Control},
-		{kind = .Control, hub = true},
-		{kind = .Panel, tab_id = 1},
-		{kind = .Panel, tab_id = 1, claude = true},
-		{kind = .Script},
-		{kind = .App},
-		{kind = .UI, hub = true},
-		{kind = .UI, web = true},
-	}
-	for cmd in user_here_cmds {
-		for c in refused_callers {
-			r := run_command(cmd, c)
-			testing.expectf(t, r.error == not, "%s should be refused for %v, got %q", command_type(cmd), c, r.error)
-		}
-	}
-
-	pause_cmds := []Command {
-		Set_Learning_Paused{paused = true},
-		Set_Mods_Paused{paused = true},
-	}
-	non_user_callers := []Caller {
-		{kind = .None},
-		{kind = .Control},
-		{kind = .Panel, tab_id = 1},
-		{kind = .Panel, tab_id = 1, claude = true},
-		{kind = .Script},
-		{kind = .App},
-	}
-	for cmd in pause_cmds {
-		for c in non_user_callers {
-			r := run_command(cmd, c)
-			testing.expectf(t, r.error == not, "%s should be refused for %v, got %q", command_type(cmd), c, r.error)
-		}
-	}
-
 	// Paired phone (web = true) and hub UI CAN pause (paused = true), CANNOT resume (paused = false)
 	testing.expect(t, run_command(Set_Learning_Paused{paused = true}, {kind = .UI, web = true}).ok, "web may pause learning")
 	testing.expect(t, state.settings.learning_paused, "learning_paused set by web")
@@ -568,23 +521,7 @@ safety_dial_and_switches_caller_security :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_learning_active(), "atlas learning active when on and not paused")
 	testing.expect(t, !mods_active(), "mods inactive while mods_paused is true")
 
-	// Panel cannot call ledger_list or ledger_check (.Anyone), Control can; .Mod (even with ALL caps) is denied all ledger & safety dial commands
-	testing.expect_value(t, run_command(Ledger_List{}, {kind = .Panel, tab_id = 1}).error, not)
-	testing.expect_value(t, run_command(Ledger_Check{}, {kind = .Panel, tab_id = 1}).error, not)
-	all_mod := Caller{kind = .Mod, mod_id = "super-mod", mod_caps = MOD_CAPS_ALL}
-	for cmd in ([]Command{
-		Ledger_List{},
-		Ledger_Check{},
-		Ledger_Record{id = "mod:x", kind = .Mod, path = "/tmp/nonexistent"},
-		Ledger_Undo{change_id = 1},
-		Set_Safety_Dial{area = .Mods, level = .Free},
-		Set_Atlas_Learns{on = true},
-		Set_Mods_Enabled{on = true},
-		Set_Learning_Paused{paused = true},
-		Set_Mods_Paused{paused = true},
-	}) {
-		testing.expectf(t, run_command(cmd, all_mod).error == not, ".Mod with ALL caps must be refused %s", command_type(cmd))
-	}
+	// control may list and check (who may not: tests/authority/matrix.golden)
 	testing.expect(t, run_command(Ledger_List{}, {kind = .Control}).ok)
 	testing.expect(t, run_command(Ledger_Check{}, {kind = .Control}).ok)
 }
@@ -648,12 +585,6 @@ ledger_undo_single_and_since_ts_and_safety :: proc(t: ^testing.T) {
 	e1_v2, ok2, err2 := ledger_record_internal("memory:note1", .Memory, f1, "atlas", "edit", "v1 -> v2", allocator = context.temp_allocator)
 	testing.expectf(t, ok2, "record f1 v2: %s", err2)
 
-	// Access control: .Script, .Control, .Panel, .Mod are refused; .UI (local and web) allowed
-	not := "not allowed for this caller"
-	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Script}).error, not)
-	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Control}).error, not)
-	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Panel, tab_id = 1}).error, not)
-	testing.expect_value(t, run_command(Ledger_Undo{change_id = e1_v2.change_id}, {kind = .Mod, mod_id = "m", mod_caps = MOD_CAPS_ALL}).error, not)
 
 	// Missing arguments refused
 	r_empty := run_command(Ledger_Undo{}, {kind = .UI})

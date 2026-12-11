@@ -301,10 +301,7 @@ deck_modal_show_no_session_is_the_users :: proc(t: ^testing.T) {
 	defer dc_reset()
 	dc_session(100, dc_tab(101))
 	state.current_session = 100
-	r := core.run_command(core.Show_No_Session{}, core.Caller{kind = .Control})
-	testing.expect(t, !r.ok, "an agent's is refused")
-	testing.expect_value(t, state.current_session, u64(100))
-	r = core.run_command(core.Show_No_Session{}, core.Caller{kind = .UI})
+	r := core.run_command(core.Show_No_Session{}, core.Caller{kind = .UI})
 	testing.expect(t, r.ok, "the user's applies")
 	testing.expect_value(t, state.current_session, u64(0))
 	testing.expect_value(t, len(state.open_sessions), 1)

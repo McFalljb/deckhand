@@ -138,13 +138,8 @@ pending_proposals_balanced_staging_approve_dismiss_rejection_and_hydrate :: proc
 	}
 	testing.expect(t, mem_id != "" && brief_id != "", "must have both triggered_lesson and fix_brief proposal IDs")
 
-	// 2. Non-local / Panel callers are refused Proposal_List (Panel), Proposal_Approve & Proposal_Dismiss.
-	testing.expect(t, !run_command(Proposal_List{}, Caller{kind = .Panel, tab_id = 1}).ok, "panel refused proposal_list")
+	// 2. paired web UI may list (who may not, and approve or dismiss: tests/authority/matrix.golden)
 	testing.expect(t, run_command(Proposal_List{}, Caller{kind = .UI, web = true}).ok, "web UI allowed proposal_list")
-	testing.expect(t, !run_command(Proposal_Approve{id = mem_id}, Caller{kind = .Panel, tab_id = 1}).ok, "panel refused approve")
-	testing.expect(t, !run_command(Proposal_Dismiss{id = mem_id}, Caller{kind = .Panel, tab_id = 1}).ok, "panel refused dismiss")
-	testing.expect(t, !run_command(Proposal_Approve{id = mem_id}, Caller{kind = .UI, web = true}).ok, "web refused approve")
-	testing.expect(t, !run_command(Proposal_Dismiss{id = mem_id}, Caller{kind = .UI, hub = true}).ok, "hub refused dismiss")
 
 	// 3. Approve the triggered lesson (default narrowest scope) -> writes recall memory with inline [scope: ...] and decrements atlas_pending!
 	ap_mem := run_command(Proposal_Approve{id = mem_id}, Caller{kind = .UI})

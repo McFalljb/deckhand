@@ -110,8 +110,6 @@ app_screenshot_rect_is_clamped :: proc(t: ^testing.T) {
 	testing.expect(t, err == "" && !c.(core.App_Screenshot).has_rect, "no rect: the whole frame")
 	_, err = core.parse_command(`{"type":"app_screenshot","tab_id":4,"rect":{"x":1}}`, context.temp_allocator)
 	testing.expect(t, err != "", "a rect needs x, y, w, h")
-	testing.expect(t, core.caller_may({kind = .Control}, core.App_Screenshot{}), "control may take screenshots")
-	testing.expect(t, !core.caller_may({kind = .App, tab_id = 4}, core.App_Screenshot{}), "an app may not")
 }
 
 // tab.boxes: the app's list of {id, label, rect} in tab px replaces the last
@@ -150,11 +148,6 @@ app_boxes_are_parsed_and_capped :: proc(t: ^testing.T) {
 	testing.expect(t, !bad, "boxes must be a list")
 	empty, eok := core.app_boxes_parse(`{"event":"tab.boxes","boxes":[]}`)
 	testing.expect(t, eok && len(empty) == 0, "an empty list clears them")
-}
-
-@(test)
-app_inspect_parses :: proc(t: ^testing.T) {
-	testing.expect(t, core.caller_may({kind = .Control}, core.App_Inspect{}), "control may toggle it")
 }
 
 // An app's own method may be called "app_screenshot": when the app exits, a

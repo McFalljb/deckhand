@@ -196,9 +196,6 @@ browser_tabs_driven_and_reported :: proc(t: ^testing.T) {
 	// a refused popup is shown to agents
 	core.run_command(core.Browser_Update{tab_id = ta, what = {.Blocked}, blocked = "https://ads.example/"}, {kind = .Internal})
 	testing.expect(t, strings.contains(core.state_json(), `"blocked_popup":"https://ads.example/"`))
-	// only Deckhand reports
-	r = core.run_command(core.Browser_Update{tab_id = ta, what = {.Url}, url = "https://evil.example"}, {kind = .Script})
-	testing.expect(t, !r.ok)
 }
 
 // A host part with "@" is never local (127.0.0.1@evil.com is evil.com); user:pass@ never

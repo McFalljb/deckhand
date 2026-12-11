@@ -503,12 +503,6 @@ mark_all_read_race_and_authority :: proc(t: ^testing.T) {
 	// authority: the user's (#114: a hub's, on behalf of its user, marks this machine's own: that
 	// is how another Mac's ⌥⇧⌘U reaches it; it goes no further, machine_route_test's
 	// route_mark_all_read); never an agent's or a script's
-	spec := core.command_spec("mark_all_read")
-	testing.expect(t, spec != nil && spec.who == .User)
-	testing.expect(t, core.caller_may({kind = .UI, hub = true}, core.Mark_All_Read{}))
-	testing.expect(t, !core.caller_may({kind = .Control, hub = true}, core.Mark_All_Read{}))
-	testing.expect(t, !core.caller_may({kind = .Control}, core.Mark_All_Read{}))
-	testing.expect(t, !core.caller_may({kind = .Script}, core.Mark_All_Read{}))
 }
 
 // × → Cancel → an agent closes the tab later: ⇧⌘T does not reopen it. × × → the

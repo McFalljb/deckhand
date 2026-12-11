@@ -217,11 +217,8 @@ panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 	testing.expect(t, r_set.ok, "panel.set")
 
 	ui := Caller{kind = .UI}
-	// only the user at this Mac may act on a pi tab's panel: every other caller, and any harness
-	// tab but pi, is refused
-	for c in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}, {kind = .Mod, mod_id = "m", mod_caps = ~Mod_Caps{}}, {kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 101}, {kind = .Panel, tab_id = 999}, {kind = .Panel, tab_id = 101, claude = true}, {kind = .App, tab_id = 101}}) {
-		testing.expectf(t, !run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "open"}, c, request_id = 10).ok, "%v refused", c)
-	}
+	// only the user at this Mac may act on a pi tab's panel (who else may not: tests/authority/matrix.golden);
+	// any harness tab but pi is refused
 	for harness, hi in ([]Harness{.Claude, .Codex, .Copilot, .Agy}) {
 		s := Open_Session{id = u64(20 + hi), agent = .Claude, pi_session_id = strings.clone(fmt.tprintf("cl-%d", hi)), cwd = strings.clone("/tmp")}
 		append(&s.tabs, Tab{id = u64(200 + hi), kind = Claude_Tab{harness = harness}, title = strings.clone("agent"), status = .Running})

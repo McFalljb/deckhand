@@ -398,13 +398,6 @@ claude_background_json :: proc(t: ^testing.T) {
 	testing.expect(t, bg.crons[0].recurring)
 	_, err = core.parse_command(`{"type":"claude.background","event":"snapshot","tasks":[{"kind":"shell"}]}`, context.temp_allocator)
 	testing.expect(t, err != "", "each task needs an id")
-	spec := core.command_spec("claude.background")
-	testing.expect(t, spec != nil && spec.who == .Claude, "who claude")
-	me := core.Caller{kind = .Panel, tab_id = 7, claude = true}
-	testing.expect(t, core.caller_may(me, core.Claude_Background{tab_id = 7}))
-	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = 7}, core.Claude_Background{tab_id = 7}), "never a pi tab")
-	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = 8, claude = true}, core.Claude_Background{tab_id = 7}), "not another tab's")
-	testing.expect(t, !core.caller_may(core.Caller{kind = .Control}, core.Claude_Background{tab_id = 7}), "never control")
 }
 
 // ---- #12: a Claude tab whose hooks never report ----

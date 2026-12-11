@@ -277,7 +277,7 @@ pi_tab_close_always_asks :: proc(t: ^testing.T) {
 @(test)
 overlays_are_the_users :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	for kind in ([]core.Caller_Kind{.Control, .Script, .Panel}) {
+	for kind in ([]core.Caller_Kind{.Control, .Script}) { // a pi tab: the gate (tests/authority/matrix.golden)
 		for w in ([]string{"settings", "shortcuts", "palette"}) {
 			r := core.run_command(core.Set_Focus{w}, {kind = kind})
 			testing.expectf(t, !r.ok, "%v opened %s", kind, w)

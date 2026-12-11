@@ -88,7 +88,6 @@ show_file_own_session_next_to_the_agent :: proc(t: ^testing.T) {
 	pi := core.Caller{kind = .Panel, tab_id = sf_tab(a, 0)}
 	claude := core.Caller{kind = .Panel, tab_id = sf_tab(a, 1), claude = true}
 	for caller in ([]core.Caller{pi, claude}) {
-		testing.expectf(t, core.caller_may(caller, core.Show_File{}), "%v may send show_file", caller)
 		active := core.find_session(a).active_tab
 		nb := sf_count(b)
 		// a Markdown file, relative to the session's folder, with an anchor
@@ -224,23 +223,15 @@ show_file_callers_and_no_agent_edits :: proc(t: ^testing.T) {
 	append(&sa.tabs, core.Tab{id = ro_id, kind = core.Claude_Tab{harness = .Claude}, title = "claude", status = .Running})
 	ro := core.Caller{kind = .Panel, tab_id = ro_id, claude = true}
 	pi := core.Caller{kind = .Panel, tab_id = sf_tab(a, 0)}
-	for c in ([]core.Caller{pi, ro, {kind = .Panel, tab_id = sf_tab(a, 1), claude = true}, {kind = .UI}, {kind = .Script}, {kind = .Control}, {kind = .Internal}}) {
-		testing.expectf(t, core.caller_may(c, core.Show_File{}), "%v may send show_file", c)
-	}
-	testing.expect(t, !core.caller_may({kind = .App, tab_id = 5}, core.Show_File{}), "an app tab's program sends no commands")
 	// a Claude tab shows files (display only)
 	r := core.run_command(core.Show_File{path = "notes.txt"}, ro)
 	testing.expectf(t, r.ok, "a Claude tab shows a file: %s", r.error)
 	ed := r.created_id
 	testing.expect_value(t, sf_index(a, ed), sf_index(a, ro_id) + 1)
-	// ...and cannot edit it, nor can any agent: no command that changes an editor tab or a file
+	// ...and cannot edit it, nor can any agent (no command that changes an editor tab or a file:
+	// tests/authority/matrix.golden)
 	e := editor_of(ed)
 	testing.expect(t, e != nil && !e.readonly, "the user edits it as usual")
-	for c in ([]core.Caller{ro, pi}) {
-		for cmd in ([]core.Command{core.Save_File{tab_id = ed}, core.Reload_File{tab_id = ed}, core.Keep_Buffer{tab_id = ed}, core.Goto_Line{tab_id = ed, line = 1}, core.Keep_Tab{tab_id = ed}, core.Diff_File{tab_id = ed}, core.Set_Wrap{tab_id = ed}, core.Open_File{path = "notes.txt"}, core.Markdown_Open{path = "README.md"}, core.Create_File{path = "x"}, core.Rename_Path{from = "notes.txt", to = "y"}, core.Delete_Path{path = "notes.txt"}, core.Close_Tab{tab_id = ed}, core.Send_Text{tab_id = ed}}) {
-			testing.expectf(t, !core.caller_may(c, cmd), "an agent tab may not send %s", core.command_type(cmd))
-		}
-	}
 	// the user and scripts: the session on screen, in front (as open_file)
 	r = core.run_command(core.Show_File{path = "notes.txt"}, {kind = .Script})
 	testing.expectf(t, r.ok, "a script shows a file: %s", r.error)

@@ -256,10 +256,6 @@ needing_you_action_menu_and_authority :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	nn_reset()
 	defer nn_reset()
-	spec := core.command_spec("next_needing_you")
-	testing.expect(t, spec != nil && spec.who == core.command_spec("focus_session").who, "the same authority as focus_session")
-	testing.expect(t, !core.caller_may({kind = .Panel, tab_id = 5}, core.Next_Needing_You{}), "never a pi tab")
-	testing.expect(t, core.caller_may({kind = .Control}, core.Next_Needing_You{}))
 	// the menu bar: Window, after Previous session
 	testing.expect_value(t, menubar_keys(menubar_find("next_needing_you")), "⌥⌘A")
 	testing.expect_value(t, menubar_keys(menubar_find("prev_needing_you")), "⌥⇧⌘A")

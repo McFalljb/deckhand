@@ -505,7 +505,6 @@ settings_tree_contents :: proc(t: ^testing.T) {
 	}
 	// not a settings folder: refused
 	testing.expect(t, !core.run_command(core.Files_Expand{path = fmt.tprintf("%s/sessions", ad), expanded = true}, ui).ok, "sessions/ does not open")
-	testing.expect(t, !core.run_command(core.Files_Expand{path = fmt.tprintf("%s/prompts", ad), expanded = true}, {kind = .Panel, tab_id = state.open_sessions[0].tabs[0].id}).ok, "a pi tab's bridge stays in its project")
 	// the Settings page's search: the files inside the folders and the project's .pi/; credentials never
 	found := map[string]bool{}
 	defer delete(found)

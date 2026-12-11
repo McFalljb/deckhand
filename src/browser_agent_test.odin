@@ -95,16 +95,9 @@ browser_agent_session_scope :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(r.data, "tabs.#"), "1")
 	r = core.run_command(core.Browser_Read{tab_id = tb}, {kind = .Control})
 	testing.expect(t, r.ok && r.pending, r.error)
-	// not a browser tab; an app's program sends nothing
+	// not a browser tab
 	r = core.run_command(core.Browser_Read{tab_id = pa}, pi_a)
 	testing.expect_value(t, r.error, "not a browser tab")
-	r = core.run_command(core.Browser_Read{tab_id = ta}, {kind = .App, tab_id = 5})
-	testing.expect_value(t, r.error, "not allowed for this caller")
-	// Stop is the user's
-	r = core.run_command(core.Browser_Agent_Stop{tab_id = ta}, pi_a)
-	testing.expect_value(t, r.error, "not allowed for this caller")
-	r = core.run_command(core.Browser_Agent_Stop{tab_id = ta}, {kind = .Control})
-	testing.expect_value(t, r.error, "not allowed for this caller")
 }
 
 @(test)

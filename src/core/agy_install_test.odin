@@ -539,9 +539,6 @@ agy_install_command :: proc(t: ^testing.T) {
 	agy_test_release = fmt.tprintf("file://%s/rel/", root)
 	agy_test_signed = true
 	agy_test_seen_root = upath(root, "data", "antigravity")
-	// a control caller may not send it
-	r = run_command(Install_Agy{}, Caller{kind = .Control})
-	testing.expect_value(t, r.error, "not allowed for this caller")
 	// the user: asked first, with what it does
 	r = run_command(Install_Agy{}, ui)
 	testing.expectf(t, r.error == "needs_confirmation" && strings.contains(r.confirm_summary, "SHA-512") && r.confirm_token != "", "asked: %v", r)

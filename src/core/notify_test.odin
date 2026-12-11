@@ -269,13 +269,8 @@ bell_permissions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r.data, "secret-ish") && !strings.contains(r.data, "/tmp/run"), r.data)
 	r = run_command(Notifications_List{}, N_UI)
 	testing.expect_value(t, json_path(r.data, "notifications.0.summary"), "secret-ish detail")
-	testing.expect(t, !run_command(Notifications_List{}, panel).ok, "pi tabs may not list")
-	// marking and clearing, settings: the user's
+	// marking, clearing and settings are the user's (tests/authority/matrix.golden); so is the popover
 	for c in ([]Caller{control, script, panel}) {
-		testing.expect(t, !run_command(Notifications_Mark_Read{all = true}, c).ok, "mark read: user only")
-		testing.expect(t, !run_command(Notifications_Clear{}, c).ok, "clear: user only")
-		testing.expect(t, !run_command(Set_Bell{os = false}, c).ok, "settings: user only")
-		testing.expect(t, !run_command(Notify_Post{job = {job_id = "x", title = "x"}}, c).ok, "notify_post: internal only")
 		testing.expect(t, !run_command(Set_Focus{widget = "notifications"}, c).ok, "the popover opens for the user only")
 	}
 	testing.expect_value(t, notices_unread(), 2)
@@ -624,15 +619,14 @@ bell_sounds :: proc(t: ^testing.T) {
 	testing.expect_value(t, n_sounds(), 5)
 }
 
-// Nobody but this Mac's user changes the sounds or the macOS choices: not an agent (control), a
-// pi tab, a script, nor another machine (a hub's ui).
+// This Mac's user sets the sounds; nobody else's attempt changes them.
 @(test)
 bell_sound_settings_user_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	n_reset(t)
+	// refused for the others (the cells: set_notifications), with real values: nothing changed
 	for c in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}, {kind = .UI, hub = true}, {kind = .Control, hub = true}}) {
-		r := run_command(Set_Bell{sound = #partial [Bell_Group]Maybe(Bell_Sound){.Finished = .Hero}, macos = #partial [Bell_Group]Maybe(Os_When){.Finished = .Always}}, c)
-		testing.expectf(t, !r.ok, "%v may not set sounds", c)
+		run_command(Set_Bell{sound = #partial [Bell_Group]Maybe(Bell_Sound){.Finished = .Hero}, macos = #partial [Bell_Group]Maybe(Os_When){.Finished = .Always}}, c)
 	}
 	testing.expect_value(t, state.settings.bell_sound, [Bell_Group]Bell_Sound{})
 	testing.expect_value(t, state.settings.bell_os, [Bell_Group]Os_When{})

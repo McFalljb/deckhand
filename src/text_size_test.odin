@@ -44,8 +44,6 @@ text_size_command :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.version, v + 1)
 	core.run_command(core.Set_Text_Size{.Large}, core.Caller{kind = .Script})
 	testing.expect_value(t, state.version, v + 1)
-	r = core.run_command(core.Set_Text_Size{.Small}, core.Caller{kind = .Panel})
-	testing.expect_value(t, r.error, "not allowed for this caller")
 	g := core.run_command(core.Get_State{}, core.Caller{kind = .Script})
 	testing.expect(t, strings.contains(g.data, `"text_size":"large"`), g.data)
 	// the palette's actions

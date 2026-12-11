@@ -382,15 +382,7 @@ update_commands_are_the_users :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // State and upd outlive the test's allocator
 	u_reset()
 	defer u_reset()
-	for c in ([]core.Command{core.Update_Check{}, core.Update_Skip{}, core.Update_Later{}, core.Update_Download{}, core.Update_Install{}, core.Set_Update_Check{on = false}}) {
-		for k in ([]core.Caller_Kind{.Control, .Script, .Panel, .App}) {
-			testing.expectf(t, !core.caller_may({kind = k}, c), "%v may not send %v", k, core.command_type(c))
-		}
-		testing.expectf(t, core.caller_may(U_UI, c), "the user sends %v", core.command_type(c))
-	}
-	for c in ([]core.Command{core.Update_Env{}, core.Update_Tick{}, core.Update_Checked{}, core.Update_Prepared{}}) {
-		testing.expectf(t, !core.caller_may(U_UI, c) && !core.caller_may({kind = .Control}, c), "%v is internal", core.command_type(c))
-	}
+	// who sends them: tests/authority/matrix.golden (update_*, set_update_check)
 	// the JSON parser knows only the user's ones
 	for name in ([]string{"update_env", "update_tick", "update_checked", "update_prepared"}) {
 		_, perr := core.parse_command(fmt.tprintf(`{{"type":"%s"}}`, name), context.temp_allocator)

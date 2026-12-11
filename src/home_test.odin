@@ -653,8 +653,6 @@ start_home_leaves_the_drawer :: proc(t: ^testing.T) {
 	core.run_command(core.Set_Focus{widget = "rename_project"}, H_UI)
 	testing.expect(t, core.run_command(core.Start_Home{}, phone).ok)
 	testing.expect(t, state.home_open && state.focus_widget == "rename_project")
-	// a pi tab may not (Anyone)
-	testing.expect(t, !core.run_command(core.Start_Home{}, {kind = .Panel, tab_id = 7}).ok)
 }
 
 // 6. open_session never matches Home's session

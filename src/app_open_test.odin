@@ -75,7 +75,6 @@ app_open_own_session_by_name :: proc(t: ^testing.T) {
 	append(&sa.tabs, core.Tab{id = cl_id, kind = core.Claude_Tab{harness = .Claude}, title = "claude", status = .Running})
 	claude := core.Caller{kind = .Panel, tab_id = cl_id, claude = true}
 	for caller in ([]core.Caller{pi, claude}) {
-		testing.expectf(t, core.caller_may(caller, core.New_App_Tab{}), "%v may send new_app_tab", caller)
 		before := ao_count(a)
 		r := core.run_command(core.New_App_Tab{name = "fake"}, caller)
 		testing.expectf(t, r.ok && r.created_id != 0, "opens its declared app: %s", r.error)
@@ -138,7 +137,6 @@ app_restart_close_own_session :: proc(t: ^testing.T) {
 	mine := core.run_command(core.New_App_Tab{name = "fake"}, pi).created_id
 	theirs := core.run_command(core.New_App_Tab{session = b, name = "fake"}, {kind = .UI}).created_id
 	testing.expect(t, mine != 0 && theirs != 0, "both opened")
-	testing.expect(t, core.caller_may(pi, core.App_Restart{}) && core.caller_may(pi, core.App_Close{}), "a pi tab may send them")
 	// another session's: refused, still there
 	r := core.run_command(core.App_Restart{tab_id = theirs}, pi)
 	testing.expectf(t, !r.ok && strings.contains(r.error, "own session"), "restart of another session's: %s", r.error)

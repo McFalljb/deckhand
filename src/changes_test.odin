@@ -305,22 +305,15 @@ changes_caller_rules :: proc(t: ^testing.T) {
 	v := open_tab(t, &f)
 	if !testing.expect(t, v != nil, "opened") do return
 	pitab := state.open_sessions[0].tabs[0].id
-	// the user's actions: never scripts, agents or pi tabs
-	for c in ([]core.Caller{{kind = .Script}, {kind = .Control}, {kind = .Panel, tab_id = pitab}}) {
-		for cmd in ([]core.Command{core.Changes_Stage{tab_id = f.tab, path = "a.txt"}, core.Changes_Unstage{tab_id = f.tab, path = "b.txt"}, core.Changes_Discard{tab_id = f.tab, path = "a.txt"}, core.Changes_Commit{tab_id = f.tab, message = "x"}}) {
-			r := core.run_command(cmd, c)
-			testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%v %v: %s", c.kind, core.command_type(cmd), r.error)
-		}
-	}
+	// the user's actions: never scripts, agents or pi tabs (tests/authority/matrix.golden)
 	testing.expect(t, len(state.pending_confirmations) == 0, "nothing parked")
 	// control may list: paths and counts, never diff text
 	r := core.run_command(core.Changes_List{path = f.repo}, {kind = .Control})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, strings.contains(r.data, `"path":"a.txt"`) && strings.contains(r.data, `"staged":"all"`) && strings.contains(r.data, `"credential":true`), r.data)
 	testing.expect(t, !strings.contains(r.data, "TWO") && !strings.contains(r.data, "@@") && !strings.contains(r.data, "not-a-real-secret"), r.data)
-	// not outside the projects; never for pi tabs
+	// not outside the projects
 	testing.expect(t, !core.run_command(core.Changes_List{path = f.root}, {kind = .Control}).ok, "outside the projects")
-	testing.expect(t, !core.run_command(core.Changes_List{path = f.repo}, {kind = .Panel, tab_id = pitab}).ok, "pi tabs may not")
 	testing.expect(t, !core.run_command(core.Changes_Open{path = f.root}, {kind = .Script}).ok, "not a checkout of a project")
 	// the user acts only on listed uncommitted files
 	testing.expect_value(t, core.run_command(core.Changes_Stage{tab_id = f.tab, path = "../outside"}, {kind = .UI}).error, "not an uncommitted file of this checkout")

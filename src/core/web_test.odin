@@ -292,36 +292,11 @@ web_listen_address_parse :: proc(t: ^testing.T) {
 	}
 }
 
-// A paired browser is the user with a hub's limits: no User_Here but three view-state ones, no
-// control token, nothing of web access itself; the user at this Mac is unaffected.
+// A paired browser's requests (which commands it may send: tests/authority/matrix.golden, web); turning
+// web access on asks the user at this Mac.
 @(test)
 web_caller_gate :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
-	web_caller := Caller{kind = .UI, web = true}
-	refused := []Command {
-		Set_Web_Access{on = false},
-		Set_Web_Listen{address = "127.0.0.1:1"},
-		Web_Pair{},
-		Web_Devices{},
-		Web_Revoke{id = "000000000000"},
-		Copy_Control_Token{},
-		Set_Machines_Reachable{on = true},
-		Set_Remote_Machines{on = false},
-		Set_Claude_Default_Flags{skip_permissions = true, harness = .Claude},
-		Machine_Add{target = "x"},
-		Set_Bell{},
-	}
-	for cmd in refused {
-		testing.expectf(t, !caller_may(web_caller, cmd), "%s refused for a browser", command_type(cmd))
-		testing.expectf(t, run_command(cmd, web_caller).error == "not allowed for this caller", "%s", command_type(cmd))
-	}
-	allowed := []Command {Show_No_Session{}, Set_Sidebar_View{}, Machine_Connect{no = 1}, New_Chat{project_id = 1}, Focus_Session{session = 1}, Close_Tab{tab_id = 1}, Cancel_Confirmation{token = "x"}, Set_Theme{}}
-	for cmd in allowed do testing.expectf(t, caller_may(web_caller, cmd), "%s allowed for a browser", command_type(cmd))
-	for cmd in refused[:5] {
-		testing.expectf(t, caller_may({kind = .UI}, cmd), "%s: the user at this Mac", command_type(cmd))
-		testing.expectf(t, caller_may({kind = .Internal}, cmd), "%s: the terminal's (internal)", command_type(cmd))
-		testing.expectf(t, !caller_may({kind = .Control}, cmd) && !caller_may({kind = .UI, hub = true}, cmd), "%s: not an agent's nor a hub's", command_type(cmd))
-	}
 	testing.expect(t, !web_request_ok(.Quit) && !web_request_ok(.View_Open) && !web_request_ok(.Reveal) && !web_request_ok(.Changes_Diff) && web_request_ok(.Term_Fit) && web_request_ok(.Open_Url), "a browser's requests")
 	r := run_command(Set_Web_Access{on = true}, {kind = .UI})
 	testing.expect(t, r.error == "needs_confirmation" && r.confirm_token != "" && !state.settings.web_access, "turning it on asks the user at this Mac")

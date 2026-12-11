@@ -174,7 +174,7 @@ browser_popup_opens_in_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, tab.kind.(core.Browser_Tab).blocked_popup, "")
 }
 
-// The polish commands are the user's only (agents get page tools in steps 7 and 8).
+// The polish commands are the user's only (tests/authority/matrix.golden: browser_zoom and the rest).
 @(test)
 browser_polish_commands_user_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -183,24 +183,6 @@ browser_polish_commands_user_only :: proc(t: ^testing.T) {
 	r := core.run_command(core.Browser_Open{session = a, url = "https://a.example"}, {kind = .UI})
 	ta := r.created_id
 	pi := core.find_session(a).tabs[0].id
-	cmds := []core.Command {
-		core.Browser_Zoom{ta, .In},
-		core.Browser_Find{tab_id = ta, text = "x"},
-		core.Browser_Find_Close{ta},
-		core.Browser_Dialog{tab_id = ta, ok = true},
-		core.Browser_Permission{ta, true},
-		core.Browser_Popup{ta, true},
-		core.Browser_Edit{ta, .Paste},
-		core.Browser_Devtools{tab_id = ta, x = -1, y = -1},
-		core.Browser_External{ta},
-		core.Browser_Download{0, .Reveal},
-	}
-	for cmd in cmds {
-		for caller in ([]core.Caller{{kind = .Panel, tab_id = pi}, {kind = .Control}, {kind = .Script}, {kind = .App, tab_id = 1}}) {
-			r = core.run_command(cmd, caller)
-			testing.expectf(t, !r.ok, "%s from %v should be refused", core.command_type(cmd), caller.kind)
-		}
-	}
 	// the user's: refused for want of a page, not the caller
 	r = core.run_command(core.Browser_Zoom{ta, .In}, {kind = .UI})
 	testing.expect(t, !r.ok && r.error == "the page is not loaded", r.error)

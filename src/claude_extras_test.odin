@@ -171,10 +171,6 @@ claude_restart_resumes :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Claude_Restart{tab_id = id2}, X_UI).ok)
 	testing.expect(t, x_file_has(args, "--plugin-dir"), x_read(args))
 	testing.expect(t, !strings.contains(x_read(args), "--resume"), x_read(args))
-	// in the command table, for anyone but tabs' own callers; JSON both ways
-	testing.expect(t, core.command_spec("claude_restart") != nil)
-	testing.expect(t, !core.caller_may(core.Caller{kind = .Panel, tab_id = id, claude = true}, core.Claude_Restart{tab_id = id}), "a Claude tab never restarts tabs")
-	testing.expect(t, core.caller_may(X_CONTROL, core.Claude_Restart{tab_id = id}))
 }
 
 @(private = "file")
@@ -499,17 +495,7 @@ claude_panels_scope :: proc(t: ^testing.T) {
 	defer x_done()
 	sess, id := x_claude(t, "scope")
 	pitab := core.find_session(sess).tabs[0].id
-	me := core.Caller{kind = .Panel, tab_id = id, claude = true}
-	pi := core.Caller{kind = .Panel, tab_id = id}
-	for cmd in ([]core.Command{core.Claude_Todos{tab_id = id}, core.Claude_Task{tab_id = id}, core.Claude_Subagent{tab_id = id}}) {
-		testing.expectf(t, core.caller_may(me, cmd), "its own: %v", core.command_type(cmd))
-		testing.expectf(t, !core.caller_may(pi, cmd), "never a pi tab: %v", core.command_type(cmd))
-		testing.expectf(t, !core.caller_may(X_CONTROL, cmd), "never control: %v", core.command_type(cmd))
-	}
-	other := core.Caller{kind = .Panel, tab_id = id + 1000, claude = true}
-	testing.expect(t, !core.caller_may(other, core.Claude_Todos{tab_id = id}), "not another tab's")
-	testing.expect(t, !core.caller_may(other, core.Claude_Subagent{tab_id = id}))
-	testing.expect(t, !core.caller_may(other, core.Claude_Task{tab_id = id}))
+	// who sends these: tests/authority/matrix.golden (claude.todos, claude.task, claude.subagent)
 	// a pi tab's id: not a Claude tab
 	testing.expect_value(t, core.run_command(core.Claude_Todos{tab_id = pitab, todos = {{content = "x", status = "pending"}}}, X_SCRIPT).error, "no such Claude tab")
 	// pi's own panels stay as its bridge set them
@@ -520,7 +506,6 @@ claude_panels_scope :: proc(t: ^testing.T) {
 	testing.expect_value(t, x_rows(pitab, "subagents"), "")
 	// and a Claude tab's panels are not a pi bridge's to set
 	testing.expect_value(t, core.run_command(core.Panel_Set{tab_id = id, panel = "todos", rows = {{text = "x"}}}, core.Caller{kind = .Panel, tab_id = id}).error, "no such pi tab")
-	testing.expect(t, !core.caller_may(me, core.Panel_Set{tab_id = id}))
 	// the right column: the Claude tab's while it shows, else pi's
 	s := core.find_session(sess)
 	testing.expect_value(t, s.active_tab, id)

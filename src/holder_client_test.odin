@@ -1072,10 +1072,8 @@ holder_recover_reattaches :: proc(t: ^testing.T) {
 	tab := &s.tabs[0]
 	v := core.holder_lost_view()
 	testing.expect(t, v.lost && v.alive && !v.stop, "the window is not told the holder is lost")
-	r := core.run_command(core.Holder_Recover{}, {kind = .UI, hub = true})
-	testing.expect(t, !r.ok, "a hub restarted this machine's session holder")
 	sync.atomic_store(&f.no_read, false) // it answers again
-	r = core.run_command(core.Holder_Recover{}, {kind = .UI})
+	r := core.run_command(core.Holder_Recover{}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "not attached again")
 	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)

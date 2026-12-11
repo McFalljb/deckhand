@@ -169,11 +169,10 @@ pi_handoff_refuses_before_sending :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	f := ph_begin("refuse", body = ph_lines(100))
 	defer ph_end(f)
-	// only the user at this window: not Atlas, a script, a pi tab, nor a machine viewing this one
-	for c in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}, {kind = .UI, hub = true}, {kind = .Internal}}) {
-		r := run_command(ph_cmd(f), c, 1)
-		testing.expectf(t, !r.ok && !r.pending, "%v: refused", c)
-	}
+	// only the user at this window (Atlas, a script, a pi tab, a machine viewing this one: the gate,
+	// tests/authority/matrix.golden), not Deckhand itself
+	ri := run_command(ph_cmd(f), {kind = .Internal}, 1)
+	testing.expect(t, !ri.ok && !ri.pending, "internal: refused")
 	// the row as drawn: that machine's core restarted, or the project there has another folder
 	r := run_command(ph_cmd(f, run = "fedcba9876543210"), {kind = .UI}, 1)
 	testing.expect(t, !r.ok && r.error == PI_HANDOFF_GONE, r.error)

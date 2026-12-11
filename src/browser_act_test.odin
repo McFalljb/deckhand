@@ -202,10 +202,7 @@ browser_act_take_over :: proc(t: ^testing.T) {
 	_, _, pa, _, ta, _ := act_reset()
 	defer act_done()
 	pi := core.Caller{kind = .Panel, tab_id = pa}
-	r := core.run_command(core.Browser_Agent_Take_Over{tab_id = ta, on = true}, pi)
-	testing.expect(t, !r.ok, "a pi tab took over")
-	r = core.run_command(core.Browser_Agent_Take_Over{tab_id = ta, on = true}, {kind = .Control})
-	testing.expect(t, !r.ok, "a control caller took over")
+	r: core.Result
 	// a click and a read in flight, a second click queued
 	core.run_command(core.Browser_Click{tab_id = ta, target = {selector = "#a"}}, pi, 101)
 	core.run_command(core.Browser_Click{tab_id = ta, target = {selector = "#b"}}, pi, 102)
@@ -327,11 +324,7 @@ browser_act_upload_gate :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(strings.to_string(b), f), "the full path is not in State")
 	for _ in 0 ..< 3 do browser_act_tick()
 	testing.expect(t, act_upload_asking(ta) != nil && act_upload_asking(ta).stage == .Bar, "still asking: nothing sent")
-	r := core.run_command(core.Browser_Upload_Answer{tab_id = ta, allow = true}, pi)
-	testing.expect(t, !r.ok, "the agent answered its own upload")
-	r = core.run_command(core.Browser_Upload_Answer{tab_id = ta, allow = true}, {kind = .Control})
-	testing.expect(t, !r.ok, "a control caller answered")
-	r = core.run_command(core.Browser_Upload_Answer{tab_id = ta, allow = false}, {kind = .UI})
+	r := core.run_command(core.Browser_Upload_Answer{tab_id = ta, allow = false}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
 	browser_act_tick()
 	testing.expect(t, strings.contains(ends[401], `"code":"upload_blocked"`), ends[401])
@@ -501,8 +494,6 @@ browser_act_request_cancel :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(agent_ops), 0)
 	r = core.run_command(core.Request_Cancel{request_id = 999}, {kind = .Internal})
 	testing.expect(t, !r.ok, "nothing running with that id")
-	// not a command anyone else sends
-	testing.expect(t, !core.caller_may(pi, core.Request_Cancel{request_id = 1}), "internal only")
 }
 
 // Uploads: protected folders and symlinks are refused (path_not_allowed; never opened); the bar

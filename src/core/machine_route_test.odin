@@ -140,8 +140,6 @@ route_by_id :: proc(t: ^testing.T) {
 	// only the user's are forwarded; ids of two machines are refused
 	r = run_command(Close_Tab{tab_id = tid}, {kind = .Script}, 2)
 	testing.expect(t, !r.ok && !r.pending, "a script's command on another machine's id is refused")
-	r = run_command(Close_Tab{tab_id = tid}, {kind = .Panel, tab_id = 1}, 2)
-	testing.expect(t, !r.ok && !r.pending, "so is a pi tab's")
 	// a machine viewing this one never drives a third through it (M6-F): its ui and control alike
 	r = run_command(Close_Tab{tab_id = tid}, {kind = .UI, hub = true}, 2)
 	testing.expect(t, !r.ok && !r.pending, "a hub's ui command on a remote id is refused")
@@ -680,8 +678,8 @@ route_mark_all_read :: proc(t: ^testing.T) {
 	window_link_for_test().hub = false
 	testing.expect(t, r.ok && !r.pending && len(machine_test_links.texts) == n, "viewed from another machine: no fan")
 	// an agent or a script: not at all
-	testing.expect(t, !run_command(Mark_All_Read{}, {kind = .Control}, 96).ok)
-	testing.expect(t, !run_command(Mark_All_Read{}, {kind = .Script}, 97).pending)
+	run_command(Mark_All_Read{}, {kind = .Control}, 96) // refused (tests/authority/matrix.golden)
+	run_command(Mark_All_Read{}, {kind = .Script}, 97)
 	testing.expect_value(t, len(machine_test_links.texts), n)
 }
 
@@ -720,8 +718,6 @@ route_terminal_link_remote :: proc(t: ^testing.T) {
 	// a hub's (another machine viewing this one), Atlas's, a script's, Deckhand's own: nothing opens
 	r = run_command(Terminal_Link{tab_id = tid, url = "https://example.com/hub", external = true}, {kind = .UI, hub = true}, 105)
 	testing.expect(t, !r.ok, "a hub's: refused")
-	r = run_command(Terminal_Link{tab_id = tid, url = "https://example.com/c", external = true}, {kind = .Control}, 106)
-	testing.expect(t, !r.ok, "Atlas's: refused")
 	r = run_command(Terminal_Link{tab_id = tid, url = "https://example.com/i", external = true}, {kind = .Internal}, 107)
 	testing.expect(t, !r.ok, "not the user's click: refused")
 	window_link_for_test().hub = true

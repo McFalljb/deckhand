@@ -135,10 +135,6 @@ pane_zoom_authority :: proc(t: ^testing.T) {
 	defer pt_two_done(x)
 	testing.expect_value(t, core.command_spec("zoom_pane").who, core.command_spec("focus_pane").who)
 	testing.expect_value(t, core.command_spec("set_dim_panes").who, core.command_spec("set_reduce_motion").who)
-	not :: "not allowed for this caller"
-	testing.expect_value(t, core.run_command(core.Zoom_Pane{pane = x.a}, {kind = .Panel, tab_id = x.pi}).error, not)
-	testing.expect_value(t, core.run_command(core.Zoom_Pane{pane = x.a}, {kind = .Panel, tab_id = x.pi, claude = true}).error, not)
-	testing.expect_value(t, core.run_command(core.Zoom_Pane{pane = x.a}, {kind = .App, tab_id = x.app_id}).error, not)
 	testing.expect_value(t, core.session_zoomed(x.s), u64(0))
 	r := core.run_command(core.Zoom_Pane{pane = x.a}, core.Caller{kind = .Control})
 	testing.expectf(t, r.ok, "control: %s", r.error)

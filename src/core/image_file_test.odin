@@ -3,7 +3,6 @@ package core
 // Images in file tabs (image_file.odin): what is an image (extension and first bytes), and
 // show_file letting an agent show one (its bytes never come back).
 
-import "base:runtime"
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
@@ -32,10 +31,7 @@ image_kinds :: proc(t: ^testing.T) {
 
 @(test)
 image_file_show :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	tmpl := strings.clone_to_cstring(fmt.tprintf("%s/img-XXXXXX", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")), context.temp_allocator)
 	proj := fs_real(string(posix.mkdtemp(([^]u8)(tmpl))))
 	put :: proc(path, text: string) {_ = os.write_entire_file(path, transmute([]u8)text)}

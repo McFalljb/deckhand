@@ -20,22 +20,15 @@ import "core:time"
 // A clean State with one project in a fresh scratch folder (real path), and an outside folder
 // next to it (not a project).
 @(private = "file")
-csetup :: proc(tag: string) -> (proj, outside: string) {
-	state = State{}
-	base := fmt.tprintf("%s/dhc-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
+csetup :: proc(t: ^testing.T, tag: string) -> (proj, outside: string) {
+	tk_state(t)
+	base := tk_dir(t, fmt.tprintf("dhc-%s", tag))
 	os.make_directory_all(fmt.tprintf("%s/proj", base))
 	os.make_directory_all(fmt.tprintf("%s/outside", base))
-	base = fs_real(base, context.allocator)
 	proj = fmt.aprintf("%s/proj", base)
 	outside = fmt.aprintf("%s/outside", base)
 	append(&state.projects, Project{id = new_id(), cwd = strings.clone(proj), label = "proj"})
 	return
-}
-
-@(private = "file")
-cwrite :: proc(path: string, text := "x") {
-	os.make_directory_all(tdir(path))
-	_ = os.write_entire_file(path, transmute([]u8)text)
 }
 
 @(private = "file")
@@ -80,12 +73,11 @@ UI_HERE :: Caller{kind = .UI}
 @(test)
 fs_copy_links_stay_links :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, outside := csetup("links")
-	defer {os.remove_all(tdir(proj)); state = State{}}
-	cwrite(fmt.tprintf("%s/secret.txt", outside), "outside")
-	cwrite(fmt.tprintf("%s/src/a.txt", proj), "a")
+	proj, outside := csetup(t, "links")
+	tk_write(fmt.tprintf("%s/secret.txt", outside), "outside")
+	tk_write(fmt.tprintf("%s/src/a.txt", proj), "a")
 	os.make_directory_all(fmt.tprintf("%s/outdir/deep", outside))
-	cwrite(fmt.tprintf("%s/outdir/deep/f.txt", outside), "deep")
+	tk_write(fmt.tprintf("%s/outdir/deep/f.txt", outside), "deep")
 	posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/secret.txt", outside)), strings.clone_to_cstring(fmt.tprintf("%s/src/out.txt", proj)))
 	posix.symlink("../../outside/outdir", strings.clone_to_cstring(fmt.tprintf("%s/src/outdir", proj)))
 	posix.symlink("nowhere", strings.clone_to_cstring(fmt.tprintf("%s/src/dangling", proj)))
@@ -109,9 +101,8 @@ fs_copy_links_stay_links :: proc(t: ^testing.T) {
 @(test)
 fs_copy_never_through_a_link_out :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, outside := csetup("through")
-	defer {os.remove_all(tdir(proj)); state = State{}}
-	cwrite(fmt.tprintf("%s/a.txt", proj), "a")
+	proj, outside := csetup(t, "through")
+	tk_write(fmt.tprintf("%s/a.txt", proj), "a")
 	// a folder in the project that is a link to outside: the target's real parent decides
 	posix.symlink(strings.clone_to_cstring(outside), strings.clone_to_cstring(fmt.tprintf("%s/escape", proj)))
 	_, err, a := copy_now(fmt.tprintf("%s/a.txt", proj), fmt.tprintf("%s/escape/a.txt", proj), UI_HERE)
@@ -119,7 +110,7 @@ fs_copy_never_through_a_link_out :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "only inside a project folder")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/a.txt", outside)), "nothing written outside")
 	// nor read through one: the source's real parent is outside too
-	cwrite(fmt.tprintf("%s/o.txt", outside), "o")
+	tk_write(fmt.tprintf("%s/o.txt", outside), "o")
 	_, err2, a2 := copy_now(fmt.tprintf("%s/escape/o.txt", proj), fmt.tprintf("%s/o.txt", proj), UI_HERE)
 	defer arena_done(a2)
 	testing.expect_value(t, err2, "only inside a project folder")
@@ -141,9 +132,8 @@ fs_copy_never_through_a_link_out :: proc(t: ^testing.T) {
 @(test)
 fs_copy_not_into_itself_never_over :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, _ := csetup("self")
-	defer {os.remove_all(tdir(proj)); state = State{}}
-	cwrite(fmt.tprintf("%s/d/sub/f.txt", proj), "f")
+	proj, _ := csetup(t, "self")
+	tk_write(fmt.tprintf("%s/d/sub/f.txt", proj), "f")
 	_, err, a := copy_now(fmt.tprintf("%s/d", proj), fmt.tprintf("%s/d/sub/d2", proj), UI_HERE)
 	defer arena_done(a)
 	testing.expect_value(t, err, FS_COPY_INTO_ITSELF)
@@ -151,8 +141,8 @@ fs_copy_not_into_itself_never_over :: proc(t: ^testing.T) {
 	defer arena_done(a2)
 	testing.expect_value(t, err2, FS_COPY_INTO_ITSELF)
 	// never over anything: a taken name is refused without unique
-	cwrite(fmt.tprintf("%s/x.txt", proj), "x")
-	cwrite(fmt.tprintf("%s/y.txt", proj), "y")
+	tk_write(fmt.tprintf("%s/x.txt", proj), "x")
+	tk_write(fmt.tprintf("%s/y.txt", proj), "y")
 	_, err3, a3 := copy_now(fmt.tprintf("%s/x.txt", proj), fmt.tprintf("%s/y.txt", proj), UI_HERE)
 	defer arena_done(a3)
 	testing.expect_value(t, err3, FS_COPY_TAKEN)
@@ -175,43 +165,29 @@ fs_copy_not_into_itself_never_over :: proc(t: ^testing.T) {
 @(test)
 fs_copy_unique_names :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, _ := csetup("unique")
-	defer {os.remove_all(tdir(proj)); state = State{}}
-	cwrite(fmt.tprintf("%s/a.txt", proj), "a")
-	cwrite(fmt.tprintf("%s/.env", proj), "e")
-	cwrite(fmt.tprintf("%s/d/f", proj), "f")
-	want := []string{"a copy.txt", "a copy 2.txt", "a copy 3.txt"}
-	for w in want {
-		plan, err, a := copy_now(fmt.tprintf("%s/a.txt", proj), fmt.tprintf("%s/a.txt", proj), UI_HERE, unique = true)
+	proj, _ := csetup(t, "unique")
+	tk_write(fmt.tprintf("%s/a.txt", proj), "a")
+	tk_write(fmt.tprintf("%s/.env", proj), "e")
+	tk_write(fmt.tprintf("%s/d/f", proj), "f")
+	// from, to, where it goes: a taken name gets the next free copy name, a free one is used as asked
+	for c in ([][3]string{{"a.txt", "a.txt", "a copy.txt"}, {"a.txt", "a.txt", "a copy 2.txt"}, {"a.txt", "a.txt", "a copy 3.txt"}, {".env", ".env", ".env copy"}, {"d", "d", "d copy"}, {"a.txt", "b.txt", "b.txt"}}) {
+		plan, err, a := copy_now(fmt.tprintf("%s/%s", proj, c[0]), fmt.tprintf("%s/%s", proj, c[1]), UI_HERE, unique = true)
 		testing.expect_value(t, err, "")
-		testing.expect_value(t, plan.to, fmt.tprintf("%s/%s", proj, w))
+		testing.expect_value(t, plan.to, fmt.tprintf("%s/%s", proj, c[2]))
 		arena_done(a)
 	}
 	testing.expect_value(t, cread(fmt.tprintf("%s/a copy 2.txt", proj)), "a")
-	plan, err, a := copy_now(fmt.tprintf("%s/.env", proj), fmt.tprintf("%s/.env", proj), UI_HERE, unique = true)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, plan.to, fmt.tprintf("%s/.env copy", proj))
-	arena_done(a)
-	plan, err, a = copy_now(fmt.tprintf("%s/d", proj), fmt.tprintf("%s/d", proj), UI_HERE, unique = true)
-	testing.expect_value(t, err, "")
-	testing.expect_value(t, plan.to, fmt.tprintf("%s/d copy", proj))
 	testing.expect_value(t, cread(fmt.tprintf("%s/d copy/f", proj)), "f")
-	arena_done(a)
-	// a free name is used as asked
-	plan, err, a = copy_now(fmt.tprintf("%s/a.txt", proj), fmt.tprintf("%s/b.txt", proj), UI_HERE, unique = true)
-	testing.expect_value(t, plan.to, fmt.tprintf("%s/b.txt", proj))
-	arena_done(a)
 }
 
 @(test)
 fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, _ := csetup("cred")
-	defer {os.remove_all(tdir(proj)); state = State{}}
-	cwrite(fmt.tprintf("%s/src/ok.txt", proj), "ok")
-	cwrite(fmt.tprintf("%s/src/sub/.claude.json.backup", proj), "{}") // a credential by its name
-	cwrite(fmt.tprintf("%s/src/.git/config", proj), "[core]")
-	cwrite(fmt.tprintf("%s/src/sub/.Git", proj), "gitdir: x") // a worktree's .git file, in another case
+	proj, _ := csetup(t, "cred")
+	tk_write(fmt.tprintf("%s/src/ok.txt", proj), "ok")
+	tk_write(fmt.tprintf("%s/src/sub/.claude.json.backup", proj), "{}") // a credential by its name
+	tk_write(fmt.tprintf("%s/src/.git/config", proj), "[core]")
+	tk_write(fmt.tprintf("%s/src/sub/.Git", proj), "gitdir: x") // a worktree's .git file, in another case
 	// the user here: the credential and .git left out, and said
 	plan, err, a := copy_now(fmt.tprintf("%s/src", proj), fmt.tprintf("%s/dst", proj), UI_HERE)
 	defer arena_done(a)
@@ -225,9 +201,9 @@ fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(said, ".git: a git repository's folder"), said)
 	testing.expect(t, strings.contains(said, "sub/.Git: a git"), said)
 	// a folder holding Claude's account file is a config folder: what is in it is a credential too
-	cwrite(fmt.tprintf("%s/src2/cfg/.claude.json", proj), "{}")
-	cwrite(fmt.tprintf("%s/src2/cfg/history.jsonl", proj), "secret")
-	cwrite(fmt.tprintf("%s/src2/plain.txt", proj), "p")
+	tk_write(fmt.tprintf("%s/src2/cfg/.claude.json", proj), "{}")
+	tk_write(fmt.tprintf("%s/src2/cfg/history.jsonl", proj), "secret")
+	tk_write(fmt.tprintf("%s/src2/plain.txt", proj), "p")
 	plan2, err2, a1 := copy_now(fmt.tprintf("%s/src2", proj), fmt.tprintf("%s/dst3", proj), UI_HERE)
 	defer arena_done(a1)
 	testing.expect_value(t, err2, "")
@@ -244,9 +220,9 @@ fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	}
 	// a folder holding an agy profile no account names (a backup of one): its sign-in is never
 	// copied, the user's copy leaves it out and anyone else's is refused
-	cwrite(fmt.tprintf("%s/agyb/old-agy/antigravity-acp/acp_token.json", proj), `{"t":"x"}`)
-	cwrite(fmt.tprintf("%s/agyb/old-agy/antigravity-acp/installation_id", proj), "id")
-	cwrite(fmt.tprintf("%s/agyb/notes.txt", proj), "n")
+	tk_write(fmt.tprintf("%s/agyb/old-agy/antigravity-acp/acp_token.json", proj), `{"t":"x"}`)
+	tk_write(fmt.tprintf("%s/agyb/old-agy/antigravity-acp/installation_id", proj), "id")
+	tk_write(fmt.tprintf("%s/agyb/notes.txt", proj), "n")
 	planA, eA, aA := copy_now(fmt.tprintf("%s/agyb", proj), fmt.tprintf("%s/agyb2", proj), UI_HERE)
 	defer arena_done(aA)
 	testing.expect_value(t, eA, "")
@@ -257,12 +233,12 @@ fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	defer arena_done(aB)
 	testing.expect(t, eB != "" && !os.exists(fmt.tprintf("%s/agyb3", proj)), eB)
 	// the token by its name in an ordinary folder, too
-	cwrite(fmt.tprintf("%s/agyc/acp_token.json", proj), "{}")
+	tk_write(fmt.tprintf("%s/agyc/acp_token.json", proj), "{}")
 	_, eC, aC := copy_now(fmt.tprintf("%s/agyc", proj), fmt.tprintf("%s/agyc2", proj), Caller{kind = .Script})
 	defer arena_done(aC)
 	testing.expect_value(t, eC, fmt.tprintf(FS_COPY_CREDENTIAL, "acp_token.json"))
 	// a key by its name (what `deckhand show` refuses) too, and the credential itself at the top
-	cwrite(fmt.tprintf("%s/k/server.pem", proj), "k")
+	tk_write(fmt.tprintf("%s/k/server.pem", proj), "k")
 	_, e3, a3 := copy_now(fmt.tprintf("%s/k", proj), fmt.tprintf("%s/k2", proj), Caller{kind = .Control})
 	defer arena_done(a3)
 	testing.expect_value(t, e3, fmt.tprintf(FS_COPY_CREDENTIAL, "server.pem"))
@@ -273,7 +249,7 @@ fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	defer arena_done(a5)
 	testing.expect_value(t, e5, "it is a credential: not copied")
 	// a folder that is a credential place by what it holds (Claude's marker): anyone else's refused
-	cwrite(fmt.tprintf("%s/cfg/home/.credentials.json", proj), "{}")
+	tk_write(fmt.tprintf("%s/cfg/home/.credentials.json", proj), "{}")
 	_, e6, a6 := copy_now(fmt.tprintf("%s/cfg", proj), fmt.tprintf("%s/cfg2", proj), Caller{kind = .Control})
 	defer arena_done(a6)
 	testing.expect(t, e6 != "" && !os.exists(fmt.tprintf("%s/cfg2", proj)), e6)
@@ -281,7 +257,7 @@ fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
 	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
 	os.set_env("PI_CODING_AGENT_DIR", fmt.tprintf("%s/agentish/agent", proj))
-	cwrite(fmt.tprintf("%s/agentish/agent/auth.json", proj), "{}")
+	tk_write(fmt.tprintf("%s/agentish/agent/auth.json", proj), "{}")
 	_, e7, a7 := copy_now(fmt.tprintf("%s/agentish", proj), fmt.tprintf("%s/ag2", proj), Caller{kind = .Control})
 	defer arena_done(a7)
 	testing.expect_value(t, e7, CREDENTIAL_PLACE_REFUSED)
@@ -289,7 +265,7 @@ fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	defer arena_done(a8)
 	testing.expect(t, e8 != "", "into a credential place: refused")
 	// another name for pi's sign-in (a hard link) inside an ordinary folder: a credential too
-	cwrite(fmt.tprintf("%s/hl/ok.txt", proj), "ok")
+	tk_write(fmt.tprintf("%s/hl/ok.txt", proj), "ok")
 	posix.link(strings.clone_to_cstring(fmt.tprintf("%s/agentish/agent/auth.json", proj)), strings.clone_to_cstring(fmt.tprintf("%s/hl/notes.txt", proj)))
 	plan9, e9, a9 := copy_now(fmt.tprintf("%s/hl", proj), fmt.tprintf("%s/hl2", proj), UI_HERE)
 	defer arena_done(a9)
@@ -311,11 +287,10 @@ copy_skipped_text :: proc(s: []Fs_Copy_Skip) -> string {
 @(test)
 fs_copy_caps_before_writing :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, _ := csetup("caps")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, _ := csetup(t, "caps")
 	// bytes: a sparse file just over 2 GB
 	big := fmt.tprintf("%s/big/huge.bin", proj)
-	cwrite(big, "")
+	tk_write(big, "")
 	fd := posix.open(strings.clone_to_cstring(big), {.WRONLY})
 	posix.ftruncate(fd, posix.off_t(FS_COPY_MAX_BYTES + 1))
 	posix.close(fd)
@@ -340,14 +315,10 @@ fs_copy_caps_before_writing :: proc(t: ^testing.T) {
 @(test)
 fs_copy_modes_and_midway :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, _ := csetup("modes")
-	defer {
-		os.remove_all(tdir(proj))
-		state = State{}
-	}
-	cwrite(fmt.tprintf("%s/m/run.sh", proj), "#!/bin/sh")
+	proj, _ := csetup(t, "modes")
+	tk_write(fmt.tprintf("%s/m/run.sh", proj), "#!/bin/sh")
 	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/m/run.sh", proj)), {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH})
-	cwrite(fmt.tprintf("%s/m/ro/f.txt", proj), "f")
+	tk_write(fmt.tprintf("%s/m/ro/f.txt", proj), "f")
 	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/m/ro", proj)), {.IRUSR, .IXUSR, .IRGRP, .IXGRP})
 	_, err, a := copy_now(fmt.tprintf("%s/m", proj), fmt.tprintf("%s/m2", proj), UI_HERE)
 	defer arena_done(a)
@@ -362,9 +333,9 @@ fs_copy_modes_and_midway :: proc(t: ^testing.T) {
 	testing.expect_value(t, cread(fmt.tprintf("%s/m2/ro/f.txt", proj)), "f") // written before the folder's mode was set
 	for p in ([]string{fmt.tprintf("%s/m/ro", proj), fmt.tprintf("%s/m2/ro", proj)}) do posix.chmod(strings.clone_to_cstring(p, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
 	// a source that changed after the checks: stops there, what was copied stays and is counted
-	cwrite(fmt.tprintf("%s/s/a.txt", proj), "a")
-	cwrite(fmt.tprintf("%s/s/b.txt", proj), "b")
-	cwrite(fmt.tprintf("%s/s/c.txt", proj), "c")
+	tk_write(fmt.tprintf("%s/s/a.txt", proj), "a")
+	tk_write(fmt.tprintf("%s/s/b.txt", proj), "b")
+	tk_write(fmt.tprintf("%s/s/c.txt", proj), "c")
 	arena := new(virtual.Arena)
 	_ = virtual.arena_init_growing(arena)
 	defer arena_done(arena)
@@ -372,7 +343,7 @@ fs_copy_modes_and_midway :: proc(t: ^testing.T) {
 	testing.expect_value(t, perr, "")
 	// another file at that name (the old one kept elsewhere: a freed inode may be reused at once)
 	os.rename(fmt.tprintf("%s/s/b.txt", proj), fmt.tprintf("%s/b.old", proj))
-	cwrite(fmt.tprintf("%s/s/b.txt", proj), "swapped")
+	tk_write(fmt.tprintf("%s/s/b.txt", proj), "swapped")
 	n, failed, rerr := fs_copy_run(plan)
 	testing.expect_value(t, n, 2) // the folder and a.txt
 	testing.expect_value(t, failed, "b.txt")
@@ -389,10 +360,9 @@ fs_copy_command_runs_on_a_worker :: proc(t: ^testing.T) {
 	when TEST_HOOKS {
 		context.allocator = runtime.heap_allocator()
 		inbox_drain()
-		proj, _ := csetup("cmd")
-		defer {os.remove_all(tdir(proj)); state = State{}}
-		cwrite(fmt.tprintf("%s/d/a.txt", proj), "a")
-		cwrite(fmt.tprintf("%s/d/.git/HEAD", proj), "ref")
+		proj, _ := csetup(t, "cmd")
+		tk_write(fmt.tprintf("%s/d/a.txt", proj), "a")
+		tk_write(fmt.tprintf("%s/d/.git/HEAD", proj), "ref")
 		state.selected_project = state.projects[0].id // relative paths: from its folder
 		r := run_command(Fs_Copy{from = "d", to = "d", unique = true}, Caller{kind = .Script})
 		testing.expect(t, r.ok && r.pending, r.error)
@@ -469,14 +439,13 @@ delete_ids :: proc(t: ^testing.T, paths: ..string) -> map[string]string {
 restore_path_user_only_core_ids :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	inbox_drain()
-	proj, outside := csetup("restore")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := csetup(t, "restore")
 	saved := fs_trash_fn
 	defer fs_trash_fn = saved
 	fake_trash_dir = outside
 	fs_trash_fn = fake_trash
 	f := fmt.tprintf("%s/a.txt", proj)
-	cwrite(f, "a")
+	tk_write(f, "a")
 	ids := delete_ids(t, f)
 	id := ids[f]
 	testing.expect(t, id != "" && !os.exists(f), "trashed, with a restore id")
@@ -493,7 +462,7 @@ restore_path_user_only_core_ids :: proc(t: ^testing.T) {
 		testing.expect_value(t, run_command(Restore_Path{id = x}, UI_HERE).error, FS_RESTORE_UNKNOWN)
 	}
 	// taken now: refused, nothing replaced; once free, it comes back
-	cwrite(f, "new")
+	tk_write(f, "new")
 	r := run_command(Restore_Path{id = id}, UI_HERE)
 	testing.expect_value(t, r.error, fmt.tprintf("something is at %s now", f))
 	testing.expect_value(t, cread(f), "new")
@@ -506,21 +475,21 @@ restore_path_user_only_core_ids :: proc(t: ^testing.T) {
 	testing.expect_value(t, run_command(Restore_Path{id = id}, UI_HERE).error, FS_RESTORE_UNKNOWN)
 	// its folder gone: refused
 	g := fmt.tprintf("%s/sub/g.txt", proj)
-	cwrite(g, "g")
+	tk_write(g, "g")
 	gid := delete_ids(t, g)[g]
 	os.remove_all(fmt.tprintf("%s/sub", proj))
 	testing.expect_value(t, run_command(Restore_Path{id = gid}, UI_HERE).error, fmt.tprintf("its folder is gone: %s/sub", proj))
 	// no longer where the core put it (moved or emptied from the Trash): refused and forgotten
 	h := fmt.tprintf("%s/h.txt", proj)
-	cwrite(h, "h")
+	tk_write(h, "h")
 	hid := delete_ids(t, h)[h]
 	for e in fs_trashed do if e.id == hid do os.rename(e.trashed, fmt.tprintf("%s.moved", e.trashed))
 	testing.expect_value(t, run_command(Restore_Path{id = hid}, UI_HERE).error, FS_RESTORE_GONE)
 	testing.expect_value(t, run_command(Restore_Path{id = hid}, UI_HERE).error, FS_RESTORE_UNKNOWN)
 	// a batch: one id per item
 	b1, b2 := fmt.tprintf("%s/b1", proj), fmt.tprintf("%s/b2/x", proj)
-	cwrite(b1)
-	cwrite(b2)
+	tk_write(b1)
+	tk_write(b2)
 	bids := delete_ids(t, b1, fmt.tprintf("%s/b2", proj))
 	testing.expect_value(t, len(bids), 2)
 	testing.expect(t, run_command(Restore_Path{id = bids[fmt.tprintf("%s/b2", proj)]}, UI_HERE).ok, "the folder back")
@@ -528,7 +497,7 @@ restore_path_user_only_core_ids :: proc(t: ^testing.T) {
 	// a Trash that does not say where: no id
 	fs_trash_fn = proc(path: string) -> bool {return os.rename(path, fmt.tprintf("%s.trashed", path)) == nil}
 	n := fmt.tprintf("%s/n.txt", proj)
-	cwrite(n)
+	tk_write(n)
 	testing.expect_value(t, len(delete_ids(t, n)), 0)
 	// the wire
 	cmd, err := parse_command(`{"type":"restore_path","id":"abc"}`)
@@ -539,10 +508,9 @@ restore_path_user_only_core_ids :: proc(t: ^testing.T) {
 @(test)
 restore_path_keeps_the_last_200 :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, outside := csetup("cap")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := csetup(t, "cap")
 	f := fmt.tprintf("%s/f", outside)
-	cwrite(f)
+	tk_write(f)
 	st: posix.stat_t
 	posix.lstat(strings.clone_to_cstring(f), &st)
 	first := strings.clone(fs_trashed_add(fmt.tprintf("%s/f", proj), f, u64(st.st_dev), u64(st.st_ino)), context.temp_allocator)
@@ -558,8 +526,7 @@ restore_path_keeps_the_last_200 :: proc(t: ^testing.T) {
 restore_path_xdg_trash :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	inbox_drain()
-	proj, outside := csetup("xdgr")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := csetup(t, "xdgr")
 	old := os.get_env("XDG_DATA_HOME", context.temp_allocator)
 	os.set_env("XDG_DATA_HOME", outside)
 	defer {if old != "" do os.set_env("XDG_DATA_HOME", old); else do os.unset_env("XDG_DATA_HOME")}
@@ -571,7 +538,7 @@ restore_path_xdg_trash :: proc(t: ^testing.T) {
 		return why == ""
 	}
 	f := fmt.tprintf("%s/doc s.txt", proj)
-	cwrite(f, "doc")
+	tk_write(f, "doc")
 	id := delete_ids(t, f)[f]
 	info := fmt.tprintf("%s/Trash/info/doc s.txt.trashinfo", outside)
 	testing.expect(t, id != "" && os.exists(info) && os.exists(fmt.tprintf("%s/Trash/files/doc s.txt", outside)), "in the XDG Trash")
@@ -591,8 +558,7 @@ fs_copy_confirm_uses_the_askers_rules :: proc(t: ^testing.T) {
 	when TEST_HOOKS {
 		context.allocator = runtime.heap_allocator()
 		inbox_drain()
-		proj, _ := csetup("confirm")
-		defer {os.remove_all(tdir(proj)); state = State{}}
+		proj, _ := csetup(t, "confirm")
 		wait :: proc() {
 			for i := 0; i < 500 && fs_copy_running() > 0; i += 1 {
 				inbox_drain()
@@ -600,7 +566,7 @@ fs_copy_confirm_uses_the_askers_rules :: proc(t: ^testing.T) {
 			}
 			inbox_drain()
 		}
-		cwrite(fmt.tprintf("%s/c/ok.txt", proj), "ok")
+		tk_write(fmt.tprintf("%s/c/ok.txt", proj), "ok")
 		from, to := fmt.tprintf("%s/c", proj), fmt.tprintf("%s/c2", proj)
 		r := run_command(Fs_Copy{from = from, to = to}, Caller{kind = .Control})
 		testing.expect_value(t, r.error, "needs_confirmation")
@@ -608,7 +574,7 @@ fs_copy_confirm_uses_the_askers_rules :: proc(t: ^testing.T) {
 		if len(state.pending_confirmations) != 1 do return
 		tok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
 		// a credential put there while it waits: the asker's rules refuse it at the confirmation
-		cwrite(fmt.tprintf("%s/c/.claude.json.backup", proj), "{}")
+		tk_write(fmt.tprintf("%s/c/.claude.json.backup", proj), "{}")
 		// what the window's confirm_pending sends (main.odin), as the user
 		r = run_command(Fs_Copy{from = from, to = to, confirm = tok}, UI_HERE)
 		testing.expect_value(t, r.error, fmt.tprintf(FS_COPY_CREDENTIAL, ".claude.json.backup"))
@@ -631,7 +597,7 @@ fs_copy_confirm_uses_the_askers_rules :: proc(t: ^testing.T) {
 		entries, _ := os.read_all_directory_by_path(proj, context.temp_allocator)
 		testing.expect_value(t, len(entries), 2) // c and c2: one copy only
 		// one copy at a time
-		cwrite(fmt.tprintf("%s/one/a.txt", proj), "a")
+		tk_write(fmt.tprintf("%s/one/a.txt", proj), "a")
 		r = run_command(Fs_Copy{from = fmt.tprintf("%s/one", proj), to = fmt.tprintf("%s/one2", proj)}, UI_HERE)
 		testing.expect(t, r.pending, r.error)
 		r2 := run_command(Fs_Copy{from = fmt.tprintf("%s/one", proj), to = fmt.tprintf("%s/one3", proj)}, UI_HERE)
@@ -643,19 +609,18 @@ fs_copy_confirm_uses_the_askers_rules :: proc(t: ^testing.T) {
 @(test)
 fs_copy_depth_size_and_links_while_copying :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, _ := csetup("depth")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, _ := csetup(t, "depth")
 	// 25 folders inside each other: refused (24 deep is the cap)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "%s/deep", proj)
 	for _ in 0 ..= FS_COPY_MAX_DEPTH do strings.write_string(&b, "/d")
-	cwrite(fmt.tprintf("%s/f", strings.to_string(b)))
+	tk_write(fmt.tprintf("%s/f", strings.to_string(b)))
 	_, err, a := copy_now(fmt.tprintf("%s/deep", proj), fmt.tprintf("%s/deep2", proj), UI_HERE)
 	defer arena_done(a)
 	testing.expect_value(t, err, fmt.tprintf("too deep to copy: more than %d folders inside each other; nothing was copied", FS_COPY_MAX_DEPTH))
 	// a file that grew after the checks: only the bytes they counted
-	cwrite(fmt.tprintf("%s/g/grow.txt", proj), "abc")
-	cwrite(fmt.tprintf("%s/g/l", proj), "")
+	tk_write(fmt.tprintf("%s/g/grow.txt", proj), "abc")
+	tk_write(fmt.tprintf("%s/g/l", proj), "")
 	os.remove(fmt.tprintf("%s/g/l", proj))
 	posix.symlink("one", strings.clone_to_cstring(fmt.tprintf("%s/g/l", proj)))
 	arena := new(virtual.Arena)
@@ -663,7 +628,7 @@ fs_copy_depth_size_and_links_while_copying :: proc(t: ^testing.T) {
 	defer arena_done(arena)
 	plan, perr := fs_copy_plan(fmt.tprintf("%s/g", proj), fmt.tprintf("%s/g2", proj), false, UI_HERE, virtual.arena_allocator(arena))
 	testing.expect_value(t, perr, "")
-	cwrite(fmt.tprintf("%s/g/grow.txt", proj), "abcdefghij")
+	tk_write(fmt.tprintf("%s/g/grow.txt", proj), "abcdefghij")
 	n, failed, rerr := fs_copy_run(plan)
 	testing.expect_value(t, rerr, "")
 	testing.expect_value(t, n, 3)
@@ -684,8 +649,7 @@ fs_copy_depth_size_and_links_while_copying :: proc(t: ^testing.T) {
 restore_path_same_item_and_browser :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	inbox_drain()
-	proj, outside := csetup("same")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := csetup(t, "same")
 	old := os.get_env("XDG_DATA_HOME", context.temp_allocator)
 	os.set_env("XDG_DATA_HOME", outside)
 	defer {if old != "" do os.set_env("XDG_DATA_HOME", old); else do os.unset_env("XDG_DATA_HOME")}
@@ -698,25 +662,25 @@ restore_path_same_item_and_browser :: proc(t: ^testing.T) {
 	}
 	// changed in the Trash since (its size and time; an inode reused for another file looks so)
 	f := fmt.tprintf("%s/a.txt", proj)
-	cwrite(f, "a")
+	tk_write(f, "a")
 	id := delete_ids(t, f)[f]
 	in_trash := fmt.tprintf("%s/Trash/files/a.txt", outside)
 	time.sleep(10 * time.Millisecond)
-	cwrite(in_trash, "another")
+	tk_write(in_trash, "another")
 	testing.expect_value(t, run_command(Restore_Path{id = id}, UI_HERE).error, FS_RESTORE_GONE)
 	testing.expect(t, !os.exists(f), "not restored")
 	testing.expect_value(t, run_command(Restore_Path{id = id}, UI_HERE).error, FS_RESTORE_UNKNOWN) // dropped
 	// its info file changed (another item's info at that name): refused, the info file kept
 	g := fmt.tprintf("%s/b.txt", proj)
-	cwrite(g, "b")
+	tk_write(g, "b")
 	gid := delete_ids(t, g)[g]
 	ginfo := fmt.tprintf("%s/Trash/info/b.txt.trashinfo", outside)
-	cwrite(ginfo, "[Trash Info]\nPath=/elsewhere/b.txt\nDeletionDate=2020-01-01T00:00:00\n")
+	tk_write(ginfo, "[Trash Info]\nPath=/elsewhere/b.txt\nDeletionDate=2020-01-01T00:00:00\n")
 	testing.expect_value(t, run_command(Restore_Path{id = gid}, UI_HERE).error, FS_RESTORE_GONE)
 	testing.expect(t, os.exists(ginfo) && !os.exists(g), "nothing moved, nothing removed")
 	// a paired browser may restore (it acts as the user); another machine's core may not
 	h := fmt.tprintf("%s/c.txt", proj)
-	cwrite(h, "c")
+	tk_write(h, "c")
 	hid := delete_ids(t, h)[h]
 	testing.expect_value(t, run_command(Restore_Path{id = hid}, Caller{kind = .UI, hub = true}).error, FS_RESTORE_USER_ONLY)
 	testing.expect_value(t, run_command(Restore_Path{id = hid}, Caller{kind = .UI, web = true, hub = true}).error, FS_RESTORE_USER_ONLY)
@@ -729,17 +693,16 @@ restore_path_same_item_and_browser :: proc(t: ^testing.T) {
 find_files_filters_like_the_tree :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	inbox_drain()
-	proj, outside := csetup("find")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := csetup(t, "find")
 	_, gok := git_run(proj, "init", "-q")
 	testing.expect(t, gok, "git init")
-	cwrite(fmt.tprintf("%s/src/main.odin", proj), "m")
-	cwrite(fmt.tprintf("%s/src/main_test.odin", proj), "t")
-	cwrite(fmt.tprintf("%s/docs/main.md", proj), "d")
-	cwrite(fmt.tprintf("%s/notes/.claude.json.backup", proj), "{}") // a credential by name
-	cwrite(fmt.tprintf("%s/cfg/.credentials.json", proj), "{}") // makes cfg Claude's config folder
-	cwrite(fmt.tprintf("%s/cfg/history.jsonl", proj), "h") // a credential there
-	cwrite(fmt.tprintf("%s/cfg/settings.json", proj), "{}") // its config: not a credential, but in a credential place
+	tk_write(fmt.tprintf("%s/src/main.odin", proj), "m")
+	tk_write(fmt.tprintf("%s/src/main_test.odin", proj), "t")
+	tk_write(fmt.tprintf("%s/docs/main.md", proj), "d")
+	tk_write(fmt.tprintf("%s/notes/.claude.json.backup", proj), "{}") // a credential by name
+	tk_write(fmt.tprintf("%s/cfg/.credentials.json", proj), "{}") // makes cfg Claude's config folder
+	tk_write(fmt.tprintf("%s/cfg/history.jsonl", proj), "h") // a credential there
+	tk_write(fmt.tprintf("%s/cfg/settings.json", proj), "{}") // its config: not a credential, but in a credential place
 	state.selected_project = state.projects[0].id
 	ask :: proc(c: Find_Files, by: Caller) -> (paths: []string, more: bool, r: Result) {
 		r = run_command(c, by)
@@ -788,8 +751,7 @@ fs_copy_control_auto_and_trusted :: proc(t: ^testing.T) {
 	when TEST_HOOKS {
 		context.allocator = runtime.heap_allocator()
 		inbox_drain()
-		proj, _ := csetup("auto")
-		defer {os.remove_all(tdir(proj)); state = State{}}
+		proj, _ := csetup(t, "auto")
 		wait :: proc() {
 			for i := 0; i < 500 && fs_copy_running() > 0; i += 1 {
 				inbox_drain()
@@ -797,7 +759,7 @@ fs_copy_control_auto_and_trusted :: proc(t: ^testing.T) {
 			}
 			inbox_drain()
 		}
-		cwrite(fmt.tprintf("%s/c/a.txt", proj), "a")
+		tk_write(fmt.tprintf("%s/c/a.txt", proj), "a")
 		from := fmt.tprintf("%s/c", proj)
 		state.settings.confirm[.Control][.Fs_Write] = .Auto
 		r := run_command(Fs_Copy{from = from, to = fmt.tprintf("%s/auto", proj)}, Caller{kind = .Control})
@@ -822,18 +784,17 @@ fs_copy_control_auto_and_trusted :: proc(t: ^testing.T) {
 restore_path_folder_opened_in_the_trash :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	inbox_drain()
-	proj, outside := csetup("dsstore")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := csetup(t, "dsstore")
 	saved := fs_trash_fn
 	defer fs_trash_fn = saved
 	fake_trash_dir = outside
 	fs_trash_fn = fake_trash
 	d := fmt.tprintf("%s/d", proj)
-	cwrite(fmt.tprintf("%s/x.txt", d), "x")
+	tk_write(fmt.tprintf("%s/x.txt", d), "x")
 	id := delete_ids(t, d)[d]
 	for e in fs_trashed do if e.id == id {
 		time.sleep(10 * time.Millisecond)
-		cwrite(fmt.tprintf("%s/.DS_Store", e.trashed), "finder")
+		tk_write(fmt.tprintf("%s/.DS_Store", e.trashed), "finder")
 	}
 	r := run_command(Restore_Path{id = id}, UI_HERE)
 	testing.expect(t, r.ok, r.error)

@@ -12,8 +12,10 @@ import "core:time"
 mod_surf_panel_action_seen: bool
 
 @(private = "file")
+// mod_surf_reset when t ends.
 mod_surf_setup :: proc(t: ^testing.T, tag: string, no_spawn := true) -> string {
 	dir := tk_dir(t, tag)
+	testing.cleanup(t, proc(_: rawptr) {mod_surf_reset()}, nil)
 	ledger_reset(dir)
 	mod_host_reset(dir, no_spawn = no_spawn)
 	state.settings.mods_enabled = true
@@ -291,9 +293,6 @@ mod_surfaces_hiding_lever_invariant :: proc(t: ^testing.T) {
 @(test)
 mod_surfaces_lifecycle_cleanup_and_notify :: proc(t: ^testing.T) {
 	dir := mod_surf_setup(t, "surfclean")
-	defer {
-		mod_surf_reset()
-	}
 	_ = dir
 
 	toml := "id = \"clean_mod\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
@@ -537,10 +536,7 @@ mod_dogfood_e2e_real_host_finished_and_bell :: proc(t: ^testing.T) {
 	if !bin_ok do return
 
 	_ = mod_surf_setup(t, "dogfood", no_spawn = false)
-	defer {
-		socket_stop()
-		mod_surf_reset()
-	}
+	defer socket_stop()
 	mod_host_set_bin_override(bin)
 
 	rdir := tk_dir(t, "dogfoodsock")

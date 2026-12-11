@@ -8,8 +8,10 @@ import "core:testing"
 import "core:time"
 
 @(private = "file")
+// mm_teardown when t ends.
 mm_setup :: proc(t: ^testing.T, tag: string) -> string {
 	dir := tk_dir(t, tag)
+	testing.cleanup(t, proc(_: rawptr) {mm_teardown()}, nil)
 	ledger_reset(dir)
 	mod_host_reset(dir, no_spawn = true)
 	harness_overlays_reset(dir)
@@ -34,7 +36,6 @@ mm_teardown :: proc() {
 @(test)
 mod_metrics_manifest_claim_metric_and_mod_list :: proc(t: ^testing.T) {
 	dir := mm_setup(t, "manifest")
-	defer mm_teardown()
 
 	// 1. Valid claim, metric, and baseline_metric parse & sanitize cleanly.
 	toml_ok := `
@@ -67,10 +68,7 @@ capabilities = ["display", "read_state"]
 	testing.expect(t, !ok_nb, "negative baseline_metric must be rejected")
 
 	// 3. Propose mod, record usage via mod.action and .Mod command, verify mod_list output & persistence.
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/commands.log", dir),
-		transmute([]u8)string(`{"type":"open_session"}\n{"type":"open_session"}\n{"type":"open_session"}\n`),
-	)
+	tk_write(fmt.tprintf("%s/commands.log", dir), `{"type":"open_session"}\n{"type":"open_session"}\n{"type":"open_session"}\n`)
 	rp := run_command(Mod_Propose{
 		id            = "focus_helper",
 		manifest_toml = toml_ok,
@@ -112,7 +110,6 @@ capabilities = ["display", "read_state"]
 @(test)
 mod_metrics_max_20_active_agent_mods_cap :: proc(t: ^testing.T) {
 	_ = mm_setup(t, "cap20")
-	defer mm_teardown()
 
 	// Create 20 active agent-authored display-only mods (auto-accepted under Balanced).
 	for i in 0 ..< MOD_MAX_ACTIVE_AGENT_MODS {
@@ -156,7 +153,6 @@ mod_metrics_max_20_active_agent_mods_cap :: proc(t: ^testing.T) {
 @(test)
 mod_metrics_curator_report_and_30d_archival :: proc(t: ^testing.T) {
 	dir := mm_setup(t, "curator")
-	defer mm_teardown()
 
 	// Isolate home_root and state.settings.home_dir so curator-state.json and notes_root stay inside tmp dir.
 	prev_home := home_root
@@ -223,7 +219,6 @@ mod_metrics_curator_report_and_30d_archival :: proc(t: ^testing.T) {
 @(test)
 mod_metrics_undo_circuit_breaker_and_resume_watermark :: proc(t: ^testing.T) {
 	dir := mm_setup(t, "breaker")
-	defer mm_teardown()
 
 	// Record 5 agent mod proposals (v1 -> v2 updates) and revert 1 (20%): must NOT trip.
 	for i in 0 ..< 5 {
@@ -266,7 +261,6 @@ mod_metrics_undo_circuit_breaker_and_resume_watermark :: proc(t: ^testing.T) {
 @(test)
 mod_metrics_debounced_state_save :: proc(t: ^testing.T) {
 	dir := mm_setup(t, "debounce")
-	defer mm_teardown()
 
 	toml := "id = \"deb_mod\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
 	testing.expect(t, run_command(Mod_Propose{id = "deb_mod", manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
@@ -296,7 +290,6 @@ mod_metrics_debounced_state_save :: proc(t: ^testing.T) {
 @(test)
 mod_metrics_revert_backup_does_not_dilute_circuit_breaker :: proc(t: ^testing.T) {
 	_ = mm_setup(t, "revert_dilute")
-	defer mm_teardown()
 
 	// Agent creates 3 mods + updates each once (6 agent changes total, each with a backup).
 	for i in 0 ..< 3 {
@@ -321,7 +314,6 @@ mod_metrics_revert_backup_does_not_dilute_circuit_breaker :: proc(t: ^testing.T)
 @(test)
 mod_metrics_startup_over_cap_preserves_approval_and_unarchive_refreshes_clock :: proc(t: ^testing.T) {
 	dir := mm_setup(t, "overcap_unarch")
-	defer mm_teardown()
 
 	prev_home := home_root
 	home_root = dir

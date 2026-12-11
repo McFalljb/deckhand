@@ -17,11 +17,10 @@ exec_events: [dynamic]Mod_Exec_Done_Event
 exec_e2e_args: string
 
 @(private = "file")
-exec_test_setup :: proc(tag: string, no_spawn := true) -> (dir: string, old_hook: proc(ev: Event)) {
-	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
-	if base == "" do base = "/tmp"
-	dir = fmt.tprintf("%s/dh-modexec-%s-%d-%d", base, tag, posix.getpid(), time.now()._nsec % 1_000_000_000)
-	_ = os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User})
+// exec_test_teardown when t ends (own_teardown: the test calls it, with old_hook).
+exec_test_setup :: proc(t: ^testing.T, tag: string, no_spawn := true, own_teardown := false) -> (dir: string, old_hook: proc(ev: Event)) {
+	dir = tk_dir(t, fmt.tprintf("dh-modexec-%s", tag))
+	if !own_teardown do testing.cleanup(t, proc(old: rawptr) {exec_test_teardown(transmute(proc(ev: Event))old)}, transmute(rawptr)window.test_event)
 	ledger_reset(dir)
 	mod_host_reset(dir, no_spawn = no_spawn)
 	state.settings.mods_enabled = true
@@ -119,8 +118,7 @@ exec_pid_alive :: proc(pid: int) -> bool {
 
 @(test)
 mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
-	_, old := exec_test_setup("policy")
-	defer exec_test_teardown(old)
+	_, _ = exec_test_setup(t, "policy")
 
 	testing.expect_value(t, MOD_CAP_NAMES[.Exec], "exec")
 	c, ok := mod_cap_from_name("exec")
@@ -185,8 +183,7 @@ mod_exec_cap_map_and_policy :: proc(t: ^testing.T) {
 // decision on the pending version and never loads those unapproved bytes.
 @(test)
 mod_exec_parked_update_waits_after_a_restart :: proc(t: ^testing.T) {
-	dir, old := exec_test_setup("restart")
-	defer exec_test_teardown(old)
+	dir, _ := exec_test_setup(t, "restart")
 	lua := "deck.log('v1')\n"
 	toml := "id = \"agent_exec\"\nversion = \"1.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"exec\"]\n"
 	testing.expect(t, run_command(Mod_Propose{id = "agent_exec", manifest_toml = toml, init_lua = lua}, {kind = .Control}).ok)
@@ -221,8 +218,7 @@ mod_exec_parked_update_waits_after_a_restart :: proc(t: ^testing.T) {
 
 @(test)
 mod_exec_runs_reports_and_logs :: proc(t: ^testing.T) {
-	_, old := exec_test_setup("run")
-	defer exec_test_teardown(old)
+	_, _ = exec_test_setup(t, "run")
 	old_shell := os.get_env("SHELL", context.temp_allocator)
 	os.set_env("SHELL", "/bin/sh")
 	defer os.set_env("SHELL", old_shell)
@@ -310,8 +306,7 @@ mod_exec_runs_reports_and_logs :: proc(t: ^testing.T) {
 
 @(test)
 mod_exec_timeout_kills_the_group_and_is_not_a_mod_error :: proc(t: ^testing.T) {
-	_, old := exec_test_setup("timeout")
-	defer exec_test_teardown(old)
+	_, _ = exec_test_setup(t, "timeout")
 	caller := exec_test_mod(t, "sleeper")
 
 	// the shell starts a background sleep (same group), says its pid, and waits
@@ -344,8 +339,7 @@ mod_exec_timeout_kills_the_group_and_is_not_a_mod_error :: proc(t: ^testing.T) {
 // kills it, and the command log says so (one line per exec).
 @(test)
 mod_exec_keeps_the_core_and_the_quit_logs_its_kills :: proc(t: ^testing.T) {
-	dir, old := exec_test_setup("quit")
-	defer exec_test_teardown(old)
+	dir, _ := exec_test_setup(t, "quit")
 	caller := exec_test_mod(t, "longrun")
 	testing.expect(t, !core_idle_facts().mod_exec, "no exec yet")
 	for _ in 0 ..< MOD_EXEC_RUNNING + 1 do testing.expect(t, run_command(Mod_Exec{argv = {"/bin/sleep", "300"}}, caller).ok)
@@ -374,8 +368,7 @@ mod_exec_keeps_the_core_and_the_quit_logs_its_kills :: proc(t: ^testing.T) {
 // very process, then drops the record. A clean quit leaves no record.
 @(test)
 mod_exec_crash_record_kills_orphans_at_start :: proc(t: ^testing.T) {
-	dir, old := exec_test_setup("reap")
-	defer exec_test_teardown(old)
+	dir, _ := exec_test_setup(t, "reap")
 	caller := exec_test_mod(t, "orphan")
 	record := fmt.tprintf("%s/mod-execs", dir)
 	r := run_command(Mod_Exec{argv = {"/bin/sh", "-c", "sleep 300 & echo $!; wait"}}, caller)
@@ -430,8 +423,7 @@ mod_exec_crash_record_kills_orphans_at_start :: proc(t: ^testing.T) {
 
 @(test)
 mod_exec_output_cap :: proc(t: ^testing.T) {
-	_, old := exec_test_setup("cap")
-	defer exec_test_teardown(old)
+	_, _ = exec_test_setup(t, "cap")
 	caller := exec_test_mod(t, "chatty")
 	// 3 MiB on stdout, 2 MiB on stderr; a cap must not block the command (it exits by itself)
 	r := run_command(Mod_Exec{argv = {"/bin/sh", "-c", "head -c 3145728 /dev/zero; head -c 2097152 /dev/zero >&2; echo done >&2; exit 0"}}, caller)
@@ -450,8 +442,7 @@ mod_exec_output_cap :: proc(t: ^testing.T) {
 
 @(test)
 mod_exec_cancel_queue_and_kill_on_disable :: proc(t: ^testing.T) {
-	_, old := exec_test_setup("cancel")
-	defer exec_test_teardown(old)
+	_, _ = exec_test_setup(t, "cancel")
 	caller := exec_test_mod(t, "busy")
 
 	// four run, the fifth waits
@@ -524,7 +515,7 @@ mod_exec_done_is_only_the_issuing_tokens :: proc(t: ^testing.T) {
 mod_exec_e2e_real_host :: proc(t: ^testing.T) {
 	bin, bin_ok := mod_test_require_host_bin(t)
 	if !bin_ok do return
-	_, old := exec_test_setup("e2e", no_spawn = false)
+	_, old := exec_test_setup(t, "e2e", no_spawn = false, own_teardown = true)
 	defer {
 		exec_test_teardown(old)
 		socket_stop()

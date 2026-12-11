@@ -93,6 +93,22 @@ peer_test_restore :: proc() {
 	peer_saved_shell, peer_had_shell = "", false
 }
 
+// An empty State and peer_test_reset, with DECKHAND_CMD a sleep; when t ends every session is
+// closed, peer_test_restore, and the State put back.
+@(private = "file")
+peer_begin :: proc(t: ^testing.T) {
+	@(static) saved: State
+	saved = state
+	state = {}
+	tk_env(t, "DECKHAND_CMD", "sleep 60")
+	peer_test_reset()
+	testing.cleanup(t, proc(_: rawptr) {
+		close_all()
+		peer_test_restore()
+		state = saved
+	}, nil)
+}
+
 @(private = "file")
 peer_test_setup_owner :: proc(dir: string) -> (proj_id, sess_id, owner_tab_id: u64) {
 	p := Project{id = new_id(), cwd = strings.clone(dir), label = "demo", group = .Projects}
@@ -115,27 +131,12 @@ peer_test_setup_owner :: proc(dir: string) -> (proj_id, sess_id, owner_tab_id: u
 
 @(test)
 peer_pi_open_status_send_wakeup_close :: proc(t: ^testing.T) {
-	saved := state
-	state = {}
-	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
-	os.set_env("DECKHAND_CMD", "sleep 60")
-	peer_test_reset()
-	defer {
-		close_all()
-		peer_test_restore()
-		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
-		else do os.set_env("DECKHAND_CMD", saved_cmd)
-		state = saved
-	}
+	peer_begin(t)
 
-	root, err := os.make_directory_temp("", "dh-peer-test-*", context.temp_allocator)
-	testing.expect(t, err == nil, "temp dir")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-peer-test")
 	sub := fmt.tprintf("%s/sub", root)
 	_ = os.make_directory(sub)
-	other, err2 := os.make_directory_temp("", "dh-peer-other-*", context.temp_allocator)
-	testing.expect(t, err2 == nil, "other temp dir")
-	defer os.remove_all(other)
+	other := tk_dir(t, "dh-peer-other")
 
 	_, owner_sess, owner_tab := peer_test_setup_owner(root)
 	owner := Caller{kind = .Panel, tab_id = owner_tab}
@@ -254,22 +255,9 @@ peer_pi_open_status_send_wakeup_close :: proc(t: ^testing.T) {
 
 @(test)
 peer_pi_outbox_reload_and_norun_timeout :: proc(t: ^testing.T) {
-	saved := state
-	state = {}
-	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
-	os.set_env("DECKHAND_CMD", "sleep 60")
-	peer_test_reset()
-	defer {
-		close_all()
-		peer_test_restore()
-		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
-		else do os.set_env("DECKHAND_CMD", saved_cmd)
-		state = saved
-	}
+	peer_begin(t)
 
-	root, err := os.make_directory_temp("", "dh-peer-adopt-*", context.temp_allocator)
-	testing.expect(t, err == nil)
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-peer-adopt")
 
 	_, _, owner_tab := peer_test_setup_owner(root)
 	owner := Caller{kind = .Panel, tab_id = owner_tab}
@@ -328,9 +316,7 @@ peer_pi_focus_keeps_control_and_input_protects_close :: proc(t: ^testing.T) {
 		state = saved
 	}
 
-	root, err := os.make_directory_temp("", "dh-peer-keep-*", context.temp_allocator)
-	testing.expect(t, err == nil, "temp dir")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-peer-keep")
 
 	_, _, owner_tab := peer_test_setup_owner(root)
 	owner := Caller{kind = .Panel, tab_id = owner_tab}
@@ -486,22 +472,9 @@ peer_pi_focus_keeps_control_and_input_protects_close :: proc(t: ^testing.T) {
 
 @(test)
 peer_pi_review_regressions :: proc(t: ^testing.T) {
-	saved := state
-	state = {}
-	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
-	os.set_env("DECKHAND_CMD", "sleep 60")
-	peer_test_reset()
-	defer {
-		close_all()
-		peer_test_restore()
-		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
-		else do os.set_env("DECKHAND_CMD", saved_cmd)
-		state = saved
-	}
+	peer_begin(t)
 
-	root, err := os.make_directory_temp("", "dh-peer-reg-*", context.temp_allocator)
-	testing.expect(t, err == nil)
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-peer-reg")
 
 	_, _, owner_tab := peer_test_setup_owner(root)
 	owner := Caller{kind = .Panel, tab_id = owner_tab}
@@ -618,22 +591,9 @@ peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
 		delete(old_nosys, heap)
 	}
 	defer wt_refresh() // wt_where_forget (file-private): forgets the temp repositories' cached places
-	saved := state
-	state = {}
-	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
-	os.set_env("DECKHAND_CMD", "sleep 60")
-	peer_test_reset()
-	defer {
-		close_all()
-		peer_test_restore()
-		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
-		else do os.set_env("DECKHAND_CMD", saved_cmd)
-		state = saved
-	}
+	peer_begin(t)
 
-	base, err := os.make_directory_temp("", "dh-peer-any-*", context.temp_allocator)
-	testing.expect(t, err == nil, "temp dir")
-	defer os.remove_all(base)
+	base := tk_dir(t, "dh-peer-any")
 	base = fs_real(base)
 	proj := fmt.tprintf("%s/proj", base)
 	nested := fmt.tprintf("%s/proj/nested", base)
@@ -798,23 +758,10 @@ peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
 
 @(test)
 peer_pi_review_round1_fixes :: proc(t: ^testing.T) {
-	saved := state
-	state = {}
-	saved_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
-	os.set_env("DECKHAND_CMD", "sleep 60")
-	peer_test_reset()
-	defer {
-		term_streams_window_gone()
-		close_all()
-		peer_test_restore()
-		if saved_cmd == "" do os.unset_env("DECKHAND_CMD")
-		else do os.set_env("DECKHAND_CMD", saved_cmd)
-		state = saved
-	}
+	peer_begin(t)
+	defer term_streams_window_gone()
 
-	root, err := os.make_directory_temp("", "dh-peer-r1-*", context.temp_allocator)
-	testing.expect(t, err == nil, "temp dir")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-peer-r1")
 
 	_, owner_sess, owner_tab := peer_test_setup_owner(root)
 	owner := Caller{kind = .Panel, tab_id = owner_tab}

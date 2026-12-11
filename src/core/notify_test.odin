@@ -21,12 +21,11 @@ n_os: [dynamic]string
 @(private = "file")
 n_set_active :: proc(on: bool) {fw_facts({active = on})}
 
-// Two open sessions (pi tabs running), the first current; returns their ids.
+// Two open sessions (pi tabs running), the first current; returns their ids. n_done when t ends.
 @(private = "file")
-n_reset :: proc() -> (a, b: u64) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
+n_reset :: proc(t: ^testing.T) -> (a, b: u64) {
+	context.allocator = tk_reset()
+	testing.cleanup(t, proc(_: rawptr) {n_done()}, nil)
 	clear(&n_os)
 	notice_test_now = time.now()
 	platform = {notify = proc(title, body: string) {append(&n_os, fmt.aprintf("%s|%s", title, body))}}
@@ -67,8 +66,7 @@ n_done :: proc() {
 @(test)
 bell_status_changes :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, b := n_reset()
-	defer n_done()
+	a, b := n_reset(t)
 	// the session on screen: nothing
 	n_status(a, .Working)
 	n_status(a, .Idle)
@@ -111,8 +109,7 @@ bell_status_changes :: proc(t: ^testing.T) {
 @(test)
 bell_coalesces_flapping :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	n_set_active(false)
 	// within 10 s: one entry, the latest wins; the same kind again raises no second OS notification
 	n_status(b, .Working)
@@ -141,8 +138,7 @@ bell_coalesces_flapping :: proc(t: ^testing.T) {
 @(test)
 bell_bounds :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	n_reset()
-	defer n_done()
+	n_reset(t)
 	for i in 0 ..< NOTICES_MAX + 50 {
 		r := run_command(Notify_Post{job = {job_id = fmt.tprintf("job-%d", i), title = strings.repeat("x", 500, context.temp_allocator), status = .Finished}})
 		testing.expect(t, r.ok, r.error)
@@ -166,8 +162,7 @@ bell_bounds :: proc(t: ^testing.T) {
 @(test)
 bell_focus_marks_read :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, b := n_reset()
-	defer n_done()
+	a, b := n_reset(t)
 	n_status(b, .Working)
 	n_status(b, .Idle)
 	run_command(Notify_Post{job = {job_id = "j1", title = "Backup", status = .Needs_You}})
@@ -206,8 +201,7 @@ bell_focus_marks_read :: proc(t: ^testing.T) {
 @(test)
 bell_settings_and_os :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	n_set_active(false)
 	// defaults: everything collected; waiting, errors, exits, jobs that need you or failed notify
 	n_status(b, .Working)
@@ -256,8 +250,7 @@ bell_settings_and_os :: proc(t: ^testing.T) {
 @(test)
 bell_permissions :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	n_status(b, .Working)
 	n_status(b, .Idle)
 	run_command(Notify_Post{job = {job_id = "j1", title = "Nightly", status = .Needs_You, summary = "secret-ish detail", run_dir = "/tmp/run"}})
@@ -319,8 +312,7 @@ n_add :: proc(pi_session_id: string) -> u64 {
 @(test)
 bell_os_not_spammed :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	n_set_active(false)
 	n_status(b, .Idle, waiting = true)
 	n_later(2 * time.Second)
@@ -352,8 +344,7 @@ bell_os_not_spammed :: proc(t: ^testing.T) {
 @(test)
 bell_reconnect_not_a_change :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	n_status(b, .Idle, waiting = true)
 	testing.expect_value(t, len(state.notices.items), 1)
 	n_later(11 * time.Second)
@@ -373,8 +364,7 @@ bell_reconnect_not_a_change :: proc(t: ^testing.T) {
 @(test)
 bell_on_screen_means_pi_tab :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, _ := n_reset()
-	defer n_done()
+	a, _ := n_reset(t)
 	s := find_session(a)
 	append(&s.tabs, Tab{id = new_id(), kind = Shell_Tab{}, title = "shell 1", status = .Running})
 	s.active_tab = s.tabs[1].id // a shell tab of the current session shows
@@ -393,8 +383,7 @@ bell_on_screen_means_pi_tab :: proc(t: ^testing.T) {
 @(test)
 bell_reopened_session_reads :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	n_status(b, .Working)
 	n_status(b, .Idle)
 	r := run_command(Close_Session{session = b})
@@ -408,8 +397,7 @@ bell_reopened_session_reads :: proc(t: ^testing.T) {
 @(test)
 bell_window_focus_only_when_unread :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, _ := n_reset()
-	defer n_done()
+	a, _ := n_reset(t)
 	testing.expect(t, !notify_wants_seen(a), "no entries: nothing to queue")
 	n_set_active(false)
 	n_status(a, .Working)
@@ -423,8 +411,7 @@ bell_window_focus_only_when_unread :: proc(t: ^testing.T) {
 @(test)
 bell_quit_is_quiet :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, b := n_reset()
-	defer n_done()
+	a, b := n_reset(t)
 	n_set_active(false)
 	app_quitting = true
 	defer app_quitting = false
@@ -440,8 +427,7 @@ bell_quit_is_quiet :: proc(t: ^testing.T) {
 @(test)
 bell_failed_action_ignores_errors_off :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, _ := n_reset()
-	defer n_done()
+	a, _ := n_reset(t)
 	r := run_command(Set_Bell{errors = false}, N_UI)
 	testing.expect(t, r.ok, r.error)
 	notify_failed("Send to Atlas", "Atlas waits for you: copied to the clipboard")
@@ -533,8 +519,7 @@ bell_channels_per_kind :: proc(t: ^testing.T) {
 @(test)
 bell_settings_migrate :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	n_reset()
-	defer n_done()
+	n_reset(t)
 	base := strings.clone(workspace_json(), context.temp_allocator)
 	testing.expect(t, !strings.contains(base, `"bell"`), "defaults: nothing saved")
 	old, n := strings.replace(base, `"settings":{`, `"settings":{"bell":{"os":false,"jobs":false},`, 1, context.temp_allocator)
@@ -583,8 +568,7 @@ bell_settings_migrate :: proc(t: ^testing.T) {
 @(test)
 bell_sounds :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, b := n_reset()
-	defer n_done()
+	a, b := n_reset(t)
 	// in front: needs you is quiet by default
 	n_status(b, .Idle, waiting = true)
 	testing.expect_value(t, n_sounds(), 0)
@@ -645,8 +629,7 @@ bell_sounds :: proc(t: ^testing.T) {
 @(test)
 bell_sound_settings_user_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	n_reset()
-	defer n_done()
+	n_reset(t)
 	for c in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 1}, {kind = .UI, hub = true}, {kind = .Control, hub = true}}) {
 		r := run_command(Set_Bell{sound = #partial [Bell_Group]Maybe(Bell_Sound){.Finished = .Hero}, macos = #partial [Bell_Group]Maybe(Os_When){.Finished = .Always}}, c)
 		testing.expectf(t, !r.ok, "%v may not set sounds", c)
@@ -664,8 +647,7 @@ bell_sound_settings_user_only :: proc(t: ^testing.T) {
 @(test)
 bell_review_old_builds_see_off :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	n_reset()
-	defer n_done()
+	n_reset(t)
 	run_command(Set_Bell{os = false}, N_UI)
 	testing.expect(t, strings.contains(workspace_json(), `"os":false`), "saved for an older build")
 	testing.expect(t, state.settings.bell_os_off, "streamed for an older window")
@@ -680,8 +662,7 @@ bell_review_old_builds_see_off :: proc(t: ^testing.T) {
 @(test)
 bell_review_columns_independent :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	n_set_active(false)
 	run_command(Set_Bell{errors = false, sound = #partial [Bell_Group]Maybe(Bell_Sound){.Errors = .Basso}}, N_UI)
 	n_status(b, .Working)
@@ -704,8 +685,7 @@ bell_review_columns_independent :: proc(t: ^testing.T) {
 @(test)
 bell_review_summary_words :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	n_reset()
-	defer n_done()
+	n_reset(t)
 	n_set_active(false)
 	run_command(Set_Bell{macos = #partial [Bell_Group]Maybe(Os_When){.Finished = .Background}}, N_UI)
 	for i in 0 ..< 3 do notify_remote(Notice{kind = .Finished, machine = 7, title = fmt.aprintf("s%d", i), place = strings.clone("nuc")})
@@ -727,8 +707,7 @@ n_front: [dynamic]string
 @(test)
 bell_review_front_only_always :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer n_done()
+	_, b := n_reset(t)
 	clear(&n_front)
 	platform.notify_front = proc(title, body: string) {append(&n_front, fmt.aprintf("%s|%s", title, body))}
 	n_set_active(false)
@@ -778,11 +757,8 @@ n_rich_capture :: proc(title, body: string, meta: Notify_Meta) {
 @(test)
 bell_rich_notify_meta :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, b := n_reset()
-	defer {
-		n_rich_clear()
-		n_done()
-	}
+	_, b := n_reset(t)
+	defer n_rich_clear()
 	n_rich_clear()
 	platform.notify_rich = n_rich_capture
 	n_set_active(false)

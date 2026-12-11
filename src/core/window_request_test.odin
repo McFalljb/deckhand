@@ -73,9 +73,7 @@ fw_facts :: proc(f: Window_Facts) {
 // core's window lists them again at once rather than behind its watcher's backlog.
 @(test)
 window_hears_our_file_changes :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
 	dir := tk_dir(t, "dhx-wpc")
@@ -101,9 +99,7 @@ window_hears_our_file_changes :: proc(t: ^testing.T) {
 // with fseventsd behind (a busy Mac) its Unstage stayed off ("nothing staged") after a Stage (#160).
 @(test)
 window_hears_changes_actions :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
 	run_command(Changes_Op_Done{root = "/tmp/dh-not-a-checkout", what = "stage"}, {kind = .Internal}) // its worker's end
@@ -117,8 +113,7 @@ window_hears_changes_actions :: proc(t: ^testing.T) {
 
 @(test)
 window_request_round_trips :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
+	context.allocator = tk_state(t)
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
 
@@ -237,8 +232,7 @@ window_request_no_window :: proc(t: ^testing.T) {
 
 @(test)
 confirmation_parked_reaches_the_window :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
+	context.allocator = tk_state(t)
 	defer {
 		for &p in state.pending_confirmations {
 			delete(p.token)
@@ -259,8 +253,7 @@ confirmation_parked_reaches_the_window :: proc(t: ^testing.T) {
 // A window message whose decoded size passes its budget (8x, not state's 64x) is refused.
 @(test)
 window_message_over_budget_refused :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
+	context.allocator = tk_state(t)
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
 	// 20k empty markers: ~60 KB of JSON, each a whole Browser_Marker_Fact once decoded (~1.5 MB)
@@ -281,9 +274,7 @@ window_message_over_budget_refused :: proc(t: ^testing.T) {
 // A burst of 10k window commands runs over several pumps (WINDOW_COMMANDS_PER_PUMP each), not one.
 @(test)
 window_commands_capped_per_pump :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
 	N :: 10_000
@@ -317,9 +308,7 @@ zero_caller_refused :: proc(t: ^testing.T) {
 // #50 review: a reply behind more than a pump's cap of commands still reaches its request.
 @(test)
 window_reply_behind_the_cap :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
 	fw.flood = 2 * WINDOW_COMMANDS_PER_PUMP
@@ -331,8 +320,7 @@ window_reply_behind_the_cap :: proc(t: ^testing.T) {
 // legacy .Notify frames that omit notify_meta.
 @(test)
 window_notify_meta_round_trip :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
+	context.allocator = tk_state(t)
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
 

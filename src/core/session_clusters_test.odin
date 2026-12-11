@@ -10,11 +10,6 @@ import jg "../jsonguard"
 import sq "../sqlite"
 
 @(private = "file")
-sc_test_write :: proc(path, content: string) {
-	_ = os.write_entire_file(path, transmute([]u8)content)
-}
-
-@(private = "file")
 sc_read_stats_row :: proc(t: ^testing.T, db_path, source_path: string) -> (row: Session_Stats_Row, found: bool) {
 	db, err := memory_open_db(db_path)
 	if !testing.expectf(t, err == "", "open db: %s", err) do return {}, false
@@ -43,10 +38,32 @@ sc_read_stats_row :: proc(t: ^testing.T, db_path, source_path: string) -> (row: 
 	return row, true
 }
 
+// A folder for t whose data/ is home_root, the sync reset; home_root, the sync and its byte caps
+// are put back when t ends.
+@(private = "file")
+sc_begin :: proc(t: ^testing.T, tag: string) -> (root, data_d: string) {
+	@(static) saved: struct {
+		home:           string,
+		max_tr, max_st: i64,
+	}
+	saved = {home_root, memory_max_transcript_bytes, memory_max_stats_stream_bytes}
+	testing.cleanup(t, proc(_: rawptr) {
+		memory_sync_reset()
+		home_root = saved.home
+		memory_max_transcript_bytes = saved.max_tr
+		memory_max_stats_stream_bytes = saved.max_st
+	}, nil)
+	root = tk_dir(t, tag)
+	data_d = fmt.tprintf("%s/data", root)
+	os.make_directory_all(data_d)
+	memory_sync_reset()
+	home_root = data_d
+	return
+}
+
 @(test)
 session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-session-stats-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	data_d := fmt.tprintf("%s/data", root)
+	root, data_d := sc_begin(t, "pd-session-stats")
 	claude_d := fmt.tprintf("%s/claude", root)
 	claude_proj := fmt.tprintf("%s/projects/p1", claude_d)
 	pi_d := fmt.tprintf("%s/pi", root)
@@ -54,45 +71,13 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 	codex_d := fmt.tprintf("%s/codex", root)
 	codex_sess := fmt.tprintf("%s/sessions/2026/11/28", codex_d)
 	repo_d := fmt.tprintf("%s/repo", root)
-	os.make_directory_all(data_d)
 	os.make_directory_all(claude_proj)
 	os.make_directory_all(pi_sess)
 	os.make_directory_all(codex_sess)
 	os.make_directory_all(fmt.tprintf("%s/.git", repo_d))
-
-	old_home_root := home_root
-	old_claude := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
-	old_pi := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	old_codex := os.get_env("CODEX_HOME", context.temp_allocator)
-	old_max_tr := memory_max_transcript_bytes
-	old_max_st := memory_max_stats_stream_bytes
-	defer {
-		memory_sync_reset()
-		home_root = old_home_root
-		memory_max_transcript_bytes = old_max_tr
-		memory_max_stats_stream_bytes = old_max_st
-		if old_claude != "" {
-			os.set_env("CLAUDE_CONFIG_DIR", old_claude)
-		} else {
-			os.unset_env("CLAUDE_CONFIG_DIR")
-		}
-		if old_pi != "" {
-			os.set_env("PI_CODING_AGENT_DIR", old_pi)
-		} else {
-			os.unset_env("PI_CODING_AGENT_DIR")
-		}
-		if old_codex != "" {
-			os.set_env("CODEX_HOME", old_codex)
-		} else {
-			os.unset_env("CODEX_HOME")
-		}
-	}
-
-	memory_sync_reset()
-	home_root = data_d
-	os.set_env("CLAUDE_CONFIG_DIR", claude_d)
-	os.set_env("PI_CODING_AGENT_DIR", pi_d)
-	os.set_env("CODEX_HOME", codex_d)
+	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_d)
+	tk_env(t, "CODEX_HOME", codex_d)
 
 	now_iso := "2026-11-28T12:00:00Z"
 	real_repo := fs_real(repo_d)
@@ -121,7 +106,7 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		now_iso,
 		now_iso,
 	)
-	sc_test_write(claude_path, claude_lines)
+	tk_write(claude_path, claude_lines)
 
 	// 2. pi transcript: model_change + 3 identical tool calls + 2 interrupts in separate turns.
 	pi_path := fmt.tprintf("%s/2026-11-28T12-00-00Z_p1.jsonl", pi_sess)
@@ -138,7 +123,7 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		now_iso, repo_d,
 		now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso,
 	)
-	sc_test_write(pi_path, pi_lines)
+	tk_write(pi_path, pi_lines)
 
 	// 3. Codex transcript: turn_context model + function_call + custom_tool_call + JSON exit_code + paired turn_aborted dedup.
 	codex_path := fmt.tprintf("%s/rollout-12-00-00-u1.jsonl", codex_sess)
@@ -157,7 +142,7 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 		now_iso, repo_d,
 		now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso, now_iso,
 	)
-	sc_test_write(codex_path, codex_lines)
+	tk_write(codex_path, codex_lines)
 
 	job := memory_sync_job_make(full = true)
 	defer memory_sync_job_free(job)
@@ -225,7 +210,7 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 	// memory_max_stats_stream_bytes (4096), while a huge_pi_path (> 4096) is skipped by discovery!
 	huge_pi_path := fmt.tprintf("%s/2026-11-28T13-00-00Z_huge.jsonl", pi_sess)
 	huge_pad := strings.repeat("x", 5000, context.temp_allocator)
-	sc_test_write(huge_pi_path, fmt.tprintf(`{{"type":"session","id":"h","cwd":%q}}`+"\n"+`{{"type":"message","message":{{"role":"user","content":%q}}}}`+"\n", repo_d, huge_pad))
+	tk_write(huge_pi_path, fmt.tprintf(`{{"type":"session","id":"h","cwd":%q}}`+"\n"+`{{"type":"message","message":{{"role":"user","content":%q}}}}`+"\n", repo_d, huge_pad))
 	real_huge := fs_real(huge_pi_path)
 
 	memory_max_transcript_bytes = 512
@@ -275,32 +260,11 @@ session_stats_extraction_all_harnesses_streaming_and_pruning :: proc(t: ^testing
 
 @(test)
 session_stats_streaming_chunk_boundary_overflow_and_eof_no_newline :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-stream-edge-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	data_d := fmt.tprintf("%s/data", root)
+	root, data_d := sc_begin(t, "pd-stream-edge")
 	pi_d := fmt.tprintf("%s/pi", root)
 	pi_sess := fmt.tprintf("%s/sessions/enc", pi_d)
-	os.make_directory_all(data_d)
 	os.make_directory_all(pi_sess)
-
-	old_home_root := home_root
-	old_pi := os.get_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	old_max_tr := memory_max_transcript_bytes
-	old_max_st := memory_max_stats_stream_bytes
-	defer {
-		memory_sync_reset()
-		home_root = old_home_root
-		memory_max_transcript_bytes = old_max_tr
-		memory_max_stats_stream_bytes = old_max_st
-		if old_pi != "" {
-			os.set_env("PI_CODING_AGENT_DIR", old_pi)
-		} else {
-			os.unset_env("PI_CODING_AGENT_DIR")
-		}
-	}
-
-	memory_sync_reset()
-	home_root = data_d
-	os.set_env("PI_CODING_AGENT_DIR", pi_d)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_d)
 	memory_max_transcript_bytes = 1024 // force streaming mode
 	memory_max_stats_stream_bytes = 256 * 1024
 
@@ -327,7 +291,7 @@ session_stats_streaming_chunk_boundary_overflow_and_eof_no_newline :: proc(t: ^t
 	strings.write_string(&b, `{"type":"message","message":{"role":"toolResult","toolCallId":"c2","toolName":"bash","isError":true,"content":"exit code 1"}}`) // no \n!
 
 	edge_path := fmt.tprintf("%s/edge.jsonl", pi_sess)
-	sc_test_write(edge_path, strings.to_string(b))
+	tk_write(edge_path, strings.to_string(b))
 
 	job := memory_sync_job_make(full = true)
 	defer memory_sync_job_free(job)
@@ -343,31 +307,15 @@ session_stats_streaming_chunk_boundary_overflow_and_eof_no_newline :: proc(t: ^t
 
 @(test)
 session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-session-clusters-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	data_d := fmt.tprintf("%s/data", root)
+	root, data_d := sc_begin(t, "pd-session-clusters")
 	acct_a := fmt.tprintf("%s/claude-a", root)
 	acct_b := fmt.tprintf("%s/claude-b", root)
-	os.make_directory_all(data_d)
 	os.make_directory_all(acct_a)
 	os.make_directory_all(acct_b)
-
-	old_home_root := home_root
-	old_claude := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	defer {
-		home_root = old_home_root
-		if old_claude != "" {
-			os.set_env("CLAUDE_CONFIG_DIR", old_claude)
-		} else {
-			os.unset_env("CLAUDE_CONFIG_DIR")
-		}
-		_ = os.remove_all(root)
-	}
-	home_root = data_d
-	os.set_env("DECKHAND_DATA_DIR", data_d)
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
 	real_a := fs_real(acct_a)
 	real_b := fs_real(acct_b)
-	os.set_env("CLAUDE_CONFIG_DIR", real_a)
+	tk_env(t, "CLAUDE_CONFIG_DIR", real_a)
 
 	db_path := memory_db_path(context.temp_allocator)
 	db, oerr := memory_open_db(db_path)
@@ -445,28 +393,13 @@ session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^tes
 
 @(test)
 session_stats_tail_streams_above_stream_cap_and_resets_streaks :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-tail-stream-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	data_d := fmt.tprintf("%s/data", root)
+	root, data_d := sc_begin(t, "pd-tail-stream")
 	pi_d := fmt.tprintf("%s/pi", root)
 	pi_sess := fmt.tprintf("%s/sessions/giant", pi_d)
 	repo_d := fmt.tprintf("%s/repo-giant", root)
-	os.make_directory_all(data_d)
 	os.make_directory_all(pi_sess)
 	os.make_directory_all(repo_d)
-
-	old_home := home_root
-	old_max_tr := memory_max_transcript_bytes
-	old_max_st := memory_max_stats_stream_bytes
 	tk_env_keep(t, "DECKHAND_DATA_DIR", "PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
-	defer {
-		memory_sync_reset()
-		home_root = old_home
-		memory_max_transcript_bytes = old_max_tr
-		memory_max_stats_stream_bytes = old_max_st
-		_ = os.remove_all(root)
-	}
-
-	home_root = data_d
 	os.set_env("DECKHAND_DATA_DIR", data_d)
 	os.set_env("PI_CODING_AGENT_DIR", pi_d)
 	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
@@ -499,7 +432,7 @@ session_stats_tail_streams_above_stream_cap_and_resets_streaks :: proc(t: ^testi
 	giant_path := fmt.tprintf("%s/2026-11-30T12-00-00Z_giant.jsonl", pi_sess)
 	raw := strings.to_string(b)
 	testing.expect(t, len(raw) > 5000, "fixture must exceed memory_max_stats_stream_bytes")
-	sc_test_write(giant_path, raw)
+	tk_write(giant_path, raw)
 	real_giant := fs_real(giant_path)
 	real_repo := fs_real(repo_d)
 
@@ -537,24 +470,13 @@ session_stats_tail_streams_above_stream_cap_and_resets_streaks :: proc(t: ^testi
 
 @(test)
 session_stats_giant_tool_result_preserves_identical_call_streak :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-big-res-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	data_d := fmt.tprintf("%s/data", root)
+	root, data_d := sc_begin(t, "pd-big-res")
 	pi_d := fmt.tprintf("%s/pi", root)
 	pi_sess := fmt.tprintf("%s/sessions/bigres", pi_d)
 	repo_d := fmt.tprintf("%s/repo-bigres", root)
-	os.make_directory_all(data_d)
 	os.make_directory_all(pi_sess)
 	os.make_directory_all(repo_d)
-
-	old_home := home_root
 	tk_env_keep(t, "DECKHAND_DATA_DIR", "PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
-	defer {
-		memory_sync_reset()
-		home_root = old_home
-		_ = os.remove_all(root)
-	}
-
-	home_root = data_d
 	os.set_env("DECKHAND_DATA_DIR", data_d)
 	os.set_env("PI_CODING_AGENT_DIR", pi_d)
 	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
@@ -571,7 +493,7 @@ session_stats_giant_tool_result_preserves_identical_call_streak :: proc(t: ^test
 	}
 
 	tr_path := fmt.tprintf("%s/2026-11-30T13-00-00Z_bigres.jsonl", pi_sess)
-	sc_test_write(tr_path, strings.to_string(b))
+	tk_write(tr_path, strings.to_string(b))
 	real_tr := fs_real(tr_path)
 
 	job := memory_sync_job_make(full = true)
@@ -588,20 +510,8 @@ session_stats_giant_tool_result_preserves_identical_call_streak :: proc(t: ^test
 
 @(test)
 session_clusters_window_function_samples_and_index_plan :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-sc-window-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	data_d := fmt.tprintf("%s/data", root)
-	os.make_directory_all(data_d)
-
-	old_home_root := home_root
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	memory_sync_reset()
-	defer {
-		memory_sync_reset()
-		home_root = old_home_root
-		_ = os.remove_all(root)
-	}
-	home_root = data_d
-	os.set_env("DECKHAND_DATA_DIR", data_d)
+	_, data_d := sc_begin(t, "pd-sc-window")
+	tk_env(t, "DECKHAND_DATA_DIR", data_d)
 
 	db_path := memory_db_path(context.temp_allocator)
 	db, oerr := memory_open_db(db_path)

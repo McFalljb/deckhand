@@ -5,7 +5,6 @@ package core
 // sibling folder, a worktree of a repository no project is in, a crafted .git file, or one not
 // listed yet; .git stays out; writes there stay refused; a symlinked path resolves as for a root.
 
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -21,12 +20,6 @@ rd_git :: proc(dir: string, args: ..string) -> bool {
 	append(&full, ..args)
 	_, ok := git_run(dir, ..full[:])
 	return ok
-}
-
-@(private = "file")
-rd_put :: proc(path: string, text := "x\n") {
-	os.make_directory_all(path[:strings.last_index_byte(path, '/')])
-	_ = os.write_entire_file(path, transmute([]u8)text)
 }
 
 @(private = "file")
@@ -47,10 +40,7 @@ rd_scan :: proc(dir: string) -> bool {
 
 @(test)
 fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if tmp == "" do tmp = "/tmp"
 	made := fmt.tprintf("%s/dh-read-%d", tmp, time.now()._nsec)
@@ -72,21 +62,21 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	fake := fmt.tprintf("%s/fake", base)
 	os.make_directory_all(proj)
 	if !rd_git(proj, "init", "-q") do return // no git here
-	rd_put(fmt.tprintf("%s/a.txt", proj), "a\n")
-	rd_put(fmt.tprintf("%s/src/main.odin", proj), "m\n")
+	tk_write(fmt.tprintf("%s/a.txt", proj), "a\n")
+	tk_write(fmt.tprintf("%s/src/main.odin", proj), "m\n")
 	rd_git(proj, "add", ".")
 	rd_git(proj, "commit", "-qm", "init")
 	rd_git(proj, "worktree", "add", "-q", "-b", "feature", wt)
-	rd_put(fmt.tprintf("%s/plain.txt", plain), "p\n")
+	tk_write(fmt.tprintf("%s/plain.txt", plain), "p\n")
 	os.make_directory_all(other)
 	rd_git(other, "init", "-q")
-	rd_put(fmt.tprintf("%s/o.txt", other), "o\n")
+	tk_write(fmt.tprintf("%s/o.txt", other), "o\n")
 	rd_git(other, "add", ".")
 	rd_git(other, "commit", "-qm", "init")
 	rd_git(other, "worktree", "add", "-q", "-b", "ow", other_wt)
 	// a folder whose .git file claims the worktree's gitdir
-	rd_put(fmt.tprintf("%s/.git", fake), fmt.tprintf("gitdir: %s/.git/worktrees/proj-wt\n", proj))
-	rd_put(fmt.tprintf("%s/f.txt", fake), "f\n")
+	tk_write(fmt.tprintf("%s/.git", fake), fmt.tprintf("gitdir: %s/.git/worktrees/proj-wt\n", proj))
+	tk_write(fmt.tprintf("%s/f.txt", fake), "f\n")
 	alias := fmt.tprintf("%s/alias", base) // a link to the worktree
 	posix.symlink(strings.clone_to_cstring(wt, context.temp_allocator), strings.clone_to_cstring(alias, context.temp_allocator))
 
@@ -189,10 +179,7 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 // checkout at or above HOME never; a checkout in a credential place only for the user here.
 @(test)
 fs_read_only_from_a_repository_top :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if tmp == "" do tmp = "/tmp"
 	made := fmt.tprintf("%s/dh-read2-%d", tmp, time.now()._nsec)
@@ -214,8 +201,8 @@ fs_read_only_from_a_repository_top :: proc(t: ^testing.T) {
 	// a monorepo: the project is a package folder, with a sibling worktree of the repository
 	mono := fmt.tprintf("%s/mono", base)
 	mono_wt := fmt.tprintf("%s/mono-wt", base)
-	rd_put(fmt.tprintf("%s/pkg/a/a.txt", mono), "a\n")
-	rd_put(fmt.tprintf("%s/pkg/b/secret.txt", mono), "b\n")
+	tk_write(fmt.tprintf("%s/pkg/a/a.txt", mono), "a\n")
+	tk_write(fmt.tprintf("%s/pkg/b/secret.txt", mono), "b\n")
 	if !rd_git(mono, "init", "-q") do return // no git here
 	rd_git(mono, "add", ".")
 	rd_git(mono, "commit", "-qm", "init")
@@ -234,8 +221,8 @@ fs_read_only_from_a_repository_top :: proc(t: ^testing.T) {
 	testing.expect(t, !rf(fmt.tprintf("%s/pkg/a/a.txt", mono_wt), web).ok, "the worktree's copy of the package")
 
 	// HOME is a dotfiles repository; the project is a plain folder under it
-	rd_put(fmt.tprintf("%s/.zsh_history", home), "history\n")
-	rd_put(fmt.tprintf("%s/code/foo/f.txt", home), "f\n")
+	tk_write(fmt.tprintf("%s/.zsh_history", home), "history\n")
+	tk_write(fmt.tprintf("%s/code/foo/f.txt", home), "f\n")
 	rd_git(home, "init", "-q")
 	rd_git(home, "add", ".zsh_history")
 	rd_git(home, "commit", "-qm", "dotfiles")
@@ -259,13 +246,13 @@ fs_read_only_from_a_repository_top :: proc(t: ^testing.T) {
 	proj := fmt.tprintf("%s/proj", base)
 	wt := fmt.tprintf("%s/proj-wt", base)
 	cw := fmt.tprintf("%s/proj-cred", base)
-	rd_put(fmt.tprintf("%s/a.txt", proj), "a\n")
+	tk_write(fmt.tprintf("%s/a.txt", proj), "a\n")
 	rd_git(proj, "init", "-q")
 	rd_git(proj, "add", ".")
 	rd_git(proj, "commit", "-qm", "init")
 	rd_git(proj, "worktree", "add", "-q", "-b", "w1", wt)
 	rd_git(proj, "worktree", "add", "-q", "-b", "w2", cw)
-	rd_put(fmt.tprintf("%s/.credentials.json", cw), "{}\n")
+	tk_write(fmt.tprintf("%s/.credentials.json", cw), "{}\n")
 	append(&state.projects, Project{id = new_id(), group = .Projects, cwd = strings.clone(proj), label = "proj"})
 	testing.expect(t, rd_scan(proj), "scanned")
 	for by in ([]Caller{user, web, {kind = .Script}, {kind = .Control}}) do testing.expect(t, ls(wt, by).ok, "a sibling worktree")
@@ -290,10 +277,7 @@ fs_read_only_from_a_repository_top :: proc(t: ^testing.T) {
 // breaks the rule is dropped on restore and is never a root meanwhile.
 @(test)
 files_set_root_only_from_a_repository_top :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if tmp == "" do tmp = "/tmp"
 	made := fmt.tprintf("%s/dh-setroot-%d", tmp, time.now()._nsec)
@@ -312,7 +296,7 @@ files_set_root_only_from_a_repository_top :: proc(t: ^testing.T) {
 	// a monorepo package project
 	mono := fmt.tprintf("%s/mono", base)
 	mono_wt := fmt.tprintf("%s/mono-wt", base)
-	rd_put(fmt.tprintf("%s/pkg/a/a.txt", mono), "a\n")
+	tk_write(fmt.tprintf("%s/pkg/a/a.txt", mono), "a\n")
 	if !rd_git(mono, "init", "-q") do return // no git here
 	rd_git(mono, "add", ".")
 	rd_git(mono, "commit", "-qm", "init")
@@ -328,8 +312,8 @@ files_set_root_only_from_a_repository_top :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(state.files.checkouts), 0)
 
 	// HOME is a dotfiles repository; a project under it
-	rd_put(fmt.tprintf("%s/.zsh_history", home), "h\n")
-	rd_put(fmt.tprintf("%s/code/foo/f.txt", home), "f\n")
+	tk_write(fmt.tprintf("%s/.zsh_history", home), "h\n")
+	tk_write(fmt.tprintf("%s/code/foo/f.txt", home), "f\n")
 	rd_git(home, "init", "-q")
 	rd_git(home, "add", ".zsh_history")
 	rd_git(home, "commit", "-qm", "dotfiles")
@@ -348,7 +332,7 @@ files_set_root_only_from_a_repository_top :: proc(t: ^testing.T) {
 	// a repository-top project and its sibling worktree: as today
 	proj := fmt.tprintf("%s/proj", base)
 	wt := fmt.tprintf("%s/proj-wt", base)
-	rd_put(fmt.tprintf("%s/a.txt", proj), "a\n")
+	tk_write(fmt.tprintf("%s/a.txt", proj), "a\n")
 	rd_git(proj, "init", "-q")
 	rd_git(proj, "add", ".")
 	rd_git(proj, "commit", "-qm", "init")

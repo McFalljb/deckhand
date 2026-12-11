@@ -296,14 +296,7 @@ web_listen_address_parse :: proc(t: ^testing.T) {
 // control token, nothing of web access itself; the user at this Mac is unaffected.
 @(test)
 web_caller_gate :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
-	core_detach_window()
-	defer {
-		state = State{}
-		core_detach_window()
-	}
+	context.allocator = tk_detached(t)
 	web_caller := Caller{kind = .UI, web = true}
 	refused := []Command {
 		Set_Web_Access{on = false},

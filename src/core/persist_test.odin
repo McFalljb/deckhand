@@ -1,6 +1,5 @@
 package core
 
-import "base:runtime"
 import "core:strings"
 import "core:testing"
 
@@ -10,9 +9,7 @@ import "core:testing"
 // projects, and missing projects with an open session are still kept.
 @(test)
 persist_omits_missing_auto_claude_projects :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
+	context.allocator = tk_state(t)
 	persist = {}
 	defer {
 		state = State{}

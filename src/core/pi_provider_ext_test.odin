@@ -232,6 +232,11 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 		testing.expect_value(t, derr, "")
 		if len(probs) > 0 do env.prob_id = strings.clone(probs[0].id, heap)
 	}
+	testing.cleanup(t, proc(p: rawptr) {
+		env := (^Ppe_Test_Env)(p)
+		ppe_teardown(env^)
+		free(env, runtime.heap_allocator())
+	}, new_clone(env, heap))
 	return env
 }
 
@@ -329,7 +334,6 @@ exit 0
 @(test)
 pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "builtin")
-	defer ppe_teardown(env)
 	testing.expect(t, env.prob_id != "", "problem seeded")
 
 	log_file := fmt.tprintf("%s/calls.log", env.root)
@@ -388,7 +392,6 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 @(test)
 pi_provider_ext_static_manifest_antigravity :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "static")
-	defer ppe_teardown(env)
 
 	integ := fmt.tprintf("%s/integ", env.root)
 	os.make_directory_all(fmt.tprintf("%s/extensions/antigravity", integ))
@@ -427,7 +430,6 @@ pi_provider_ext_static_manifest_antigravity :: proc(t: ^testing.T) {
 @(test)
 pi_provider_ext_loose_only_refuses_with_package_message :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "loose")
-	defer ppe_teardown(env)
 	ui := Caller{kind = .UI}
 
 	loose := fmt.tprintf("%s/extensions/my-loose-prov.ts", env.agent_dir)
@@ -470,7 +472,6 @@ pi_provider_ext_loose_only_refuses_with_package_message :: proc(t: ^testing.T) {
 @(test)
 pi_provider_ext_filtered_package_with_register_provider_refuses :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "filtered")
-	defer ppe_teardown(env)
 	ui := Caller{kind = .UI}
 
 	fpkg := fmt.tprintf("%s/npm/node_modules/filt-pkg", env.agent_dir)
@@ -506,7 +507,6 @@ pi_provider_ext_filtered_package_with_register_provider_refuses :: proc(t: ^test
 @(test)
 pi_provider_ext_incomplete_scan_refuses :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "scanlim")
-	defer ppe_teardown(env)
 	ui := Caller{kind = .UI}
 
 	big_pkg := fmt.tprintf("%s/npm/node_modules/big-pkg", env.agent_dir)
@@ -543,7 +543,6 @@ pi_provider_ext_incomplete_scan_refuses :: proc(t: ^testing.T) {
 @(test)
 pi_provider_ext_two_packages_and_probe_failure_refuse :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "ambig")
-	defer ppe_teardown(env)
 	ui := Caller{kind = .UI}
 
 	pkg_a := fmt.tprintf("%s/npm/node_modules/pkg-a", env.agent_dir)
@@ -596,7 +595,6 @@ fi`, pkg_a, pkg_b, mode_f)
 @(test)
 pi_provider_ext_real_mac_setup_resolves_to_bridge :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "realmac")
-	defer ppe_teardown(env)
 	ui := Caller{kind = .UI}
 
 	bridge_pkg := fmt.tprintf("%s/npm/node_modules/claude-bridge-pkg", env.agent_dir)
@@ -614,10 +612,7 @@ pi_provider_ext_real_mac_setup_resolves_to_bridge :: proc(t: ^testing.T) {
 	// Loose extension override is ignored under the lenient packages-only rule.
 	_ = os.write_entire_file(fmt.tprintf("%s/extensions/loose-override.js", env.agent_dir), transmute([]u8)string(`export default function(pi) { pi.registerProvider("claude-bridge-work", {}); }`))
 
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/settings.json", env.agent_dir),
-		transmute([]u8)string(`{"packages":["npm:claude-bridge-pkg",{"source":"npm:pi-subagents","prompts":["-prompts/x.md"]},"npm:unrelated-pkg"],"extensions":["-builtin:mcp"]}`),
-	)
+	tk_write(fmt.tprintf("%s/settings.json", env.agent_dir), `{"packages":["npm:claude-bridge-pkg",{"source":"npm:pi-subagents","prompts":["-prompts/x.md"]},"npm:unrelated-pkg"],"extensions":["-builtin:mcp"]}`)
 
 	list_out := fmt.tprintf(
 		"User packages:\n  npm:claude-bridge-pkg\n    %s\n  npm:pi-subagents (filtered)\n    %s\n  npm:unrelated-pkg\n    %s\n\nProject packages:\n  ./proj-only\n    %s",
@@ -643,7 +638,6 @@ pi_provider_ext_real_mac_setup_resolves_to_bridge :: proc(t: ^testing.T) {
 @(test)
 pi_provider_ext_probe_timeout_kills_process_group :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "pgroup")
-	defer ppe_teardown(env)
 	ui := Caller{kind = .UI}
 
 	// 1. Timeout kills grandchild.
@@ -701,7 +695,6 @@ pi_provider_ext_probe_timeout_kills_process_group :: proc(t: ^testing.T) {
 @(test)
 pi_provider_ext_hanging_probe_stops_promptly_on_shutdown :: proc(t: ^testing.T) {
 	env := ppe_setup(t, "shut")
-	defer ppe_teardown(env)
 	pi_provider_probe_timeout = 15 * time.Second
 
 	started_f := fmt.tprintf("%s/probe-started", env.root)

@@ -55,12 +55,6 @@ SA_NOT_HERE := [?]Caller{
 }
 
 @(private = "file")
-sa_write :: proc(path, text: string) {
-	os.make_directory_all(strings.trim_right(path[:strings.last_index_byte(path, '/')], "/"))
-	_ = os.write_entire_file(path, transmute([]u8)text)
-}
-
-@(private = "file")
 sa_symlink :: proc(target, link: string) {
 	_ = posix.symlink(strings.clone_to_cstring(target, context.temp_allocator), strings.clone_to_cstring(link, context.temp_allocator))
 }
@@ -83,37 +77,33 @@ skill_purge_refusals_and_permanent_delete :: proc(t: ^testing.T) {
 
 	skills := fmt.tprintf("%s/skills", env.notes)
 	outside := fmt.tprintf("%s/outside", env.root)
-	sa_write(fmt.tprintf("%s/keep.txt", outside), "not the skill's\n")
+	tk_write(fmt.tprintf("%s/keep.txt", outside), "not the skill's\n")
 	// an archived skill with an asset and a symlink out of the skills folder (never followed)
-	sa_write(fmt.tprintf("%s/old-sk/SKILL.md", skills), "---\nname: old-sk\ndescription: Old skill\nversion: 3\ncreated_by: user\nstatus: archived\n---\n\n# Old\n")
-	sa_write(fmt.tprintf("%s/old-sk/scripts/run.sh", skills), "#!/bin/sh\necho ok\n")
+	tk_write(fmt.tprintf("%s/old-sk/SKILL.md", skills), "---\nname: old-sk\ndescription: Old skill\nversion: 3\ncreated_by: user\nstatus: archived\n---\n\n# Old\n")
+	tk_write(fmt.tprintf("%s/old-sk/scripts/run.sh", skills), "#!/bin/sh\necho ok\n")
 	sa_symlink(outside, fmt.tprintf("%s/old-sk/link-out", skills))
-	sa_write(fmt.tprintf("%s/live-sk/SKILL.md", skills), "---\nname: live-sk\ndescription: Live skill\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# Live\n")
-	sa_write(fmt.tprintf("%s/locked-sk/SKILL.md", skills), "---\nname: locked-sk\ndescription: Locked\nversion: 1\ncreated_by: user\nstatus: archived\nlocked: true\n---\n\n# Locked\n")
+	tk_write(fmt.tprintf("%s/live-sk/SKILL.md", skills), "---\nname: live-sk\ndescription: Live skill\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# Live\n")
+	tk_write(fmt.tprintf("%s/locked-sk/SKILL.md", skills), "---\nname: locked-sk\ndescription: Locked\nversion: 1\ncreated_by: user\nstatus: archived\nlocked: true\n---\n\n# Locked\n")
 	// a skill folder that is a symlink to a folder outside
-	sa_write(fmt.tprintf("%s/linked/SKILL.md", outside), "---\nname: link-sk\ndescription: Linked\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# L\n")
+	tk_write(fmt.tprintf("%s/linked/SKILL.md", outside), "---\nname: link-sk\ndescription: Linked\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# L\n")
 	sa_symlink(fmt.tprintf("%s/linked", outside), fmt.tprintf("%s/link-sk", skills))
 	skills_snapshot_reset_for_test()
 
 	for c in SA_NOT_HERE do testing.expectf(t, !run_command(Skill_Purge{name = "old-sk"}, c).ok, "caller %v refused", c)
 	r: Result
-	r, _ = skill_purge_apply(Skill_Purge{name = "../outside"}, ui)
-	sa_refused(t, r, "invalid skill name")
-	r, _ = skill_purge_apply(Skill_Purge{name = "no-such"}, ui)
-	sa_refused(t, r, "not found")
-	r, _ = skill_purge_apply(Skill_Purge{name = "live-sk"}, ui)
-	sa_refused(t, r, "not archived")
-	r, _ = skill_purge_apply(Skill_Purge{name = "locked-sk"}, ui)
-	sa_refused(t, r, "locked")
-	r, _ = skill_purge_apply(Skill_Purge{name = "link-sk"}, ui)
-	sa_refused(t, r, "symlink")
-	r, _ = skill_purge_apply(Skill_Purge{name = "old-sk", expected_version = 2}, ui)
-	sa_refused(t, r, "version mismatch")
+	refusals := []struct {
+		purge: Skill_Purge,
+		why:   string,
+	}{{{name = "../outside"}, "invalid skill name"}, {{name = "no-such"}, "not found"}, {{name = "live-sk"}, "not archived"}, {{name = "locked-sk"}, "locked"}, {{name = "link-sk"}, "symlink"}, {{name = "old-sk", expected_version = 2}, "version mismatch"}}
+	for c in refusals {
+		r, _ = skill_purge_apply(c.purge, ui)
+		sa_refused(t, r, c.why)
+	}
 	testing.expect(t, os.is_dir(fmt.tprintf("%s/live-sk", skills)) && os.is_dir(fmt.tprintf("%s/locked-sk", skills)), "refused skills stay")
 	testing.expect(t, os.is_file(fmt.tprintf("%s/linked/SKILL.md", outside)), "a symlinked skill's target stays")
 
 	// a skill archived through skill_write, exported first: its export goes with it
-	sa_write(fmt.tprintf("%s/arch-sk/SKILL.md", skills), "---\nname: arch-sk\ndescription: To archive\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# A\n")
+	tk_write(fmt.tprintf("%s/arch-sk/SKILL.md", skills), "---\nname: arch-sk\ndescription: To archive\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# A\n")
 	skills_snapshot_reset_for_test()
 	_, _ = skills_sync_harnesses()
 	exp_root := skills_harness_export_root(context.temp_allocator)
@@ -148,7 +138,7 @@ adoption_purge_validates_ids_and_deletes :: proc(t: ^testing.T) {
 	defer ir_env_end(&env)
 	ui := Caller{kind = .UI}
 
-	sa_write(fmt.tprintf("%s/skills/rm-me/SKILL.md", env.notes), "---\nname: rm-me\ndescription: Removable\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# R\n")
+	tk_write(fmt.tprintf("%s/skills/rm-me/SKILL.md", env.notes), "---\nname: rm-me\ndescription: Removable\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# R\n")
 	skills_snapshot_reset_for_test()
 	rm := sa_obj(t, run_command(Skill_Remove{kind = "deckhand", name = "rm-me"}, ui))
 	id := sa_str(rm, "backup_id")
@@ -156,7 +146,7 @@ adoption_purge_validates_ids_and_deletes :: proc(t: ^testing.T) {
 	testing.expect(t, id != "" && os.is_dir(fmt.tprintf("%s/%s", broot, id)), "a backup to purge")
 	// a symlink out of the backup's payload: never followed
 	outside := fmt.tprintf("%s/outside", env.root)
-	sa_write(fmt.tprintf("%s/keep.txt", outside), "keep\n")
+	tk_write(fmt.tprintf("%s/keep.txt", outside), "keep\n")
 	sa_symlink(outside, fmt.tprintf("%s/%s/payload/rm-me/link-out", broot, id))
 	// a backup entry that is a symlink to a folder outside
 	sa_symlink(outside, fmt.tprintf("%s/rm_linked1", broot))
@@ -209,11 +199,9 @@ subagent_profile_archive_restore_purge_and_scans :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	env := ir_env_begin(t, "subprof-archive")
 	defer ir_env_end(&env)
-	old_cust_home := customization_home_override
 	fake_home := fmt.tprintf("%s/home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = old_cust_home
+	sp_custom_home(t, fake_home)
 	ui := Caller{kind = .UI}
 
 	g := sa_obj(t, run_command(Subagent_Profile_Create{slug = "api-reviewer", template = "security-auditor"}, ui))
@@ -225,7 +213,7 @@ subagent_profile_archive_restore_purge_and_scans :: proc(t: ^testing.T) {
 	p_path := sa_str(p, "path")
 	p_arch := fmt.tprintf("%s/.archived/proj-bot.md", p_path[:strings.last_index_byte(p_path, '/')])
 	// a native Claude agent of the same name: shadowed by the active Deckhand profile
-	sa_write(fmt.tprintf("%s/.claude/agents/api-reviewer.md", fake_home), "---\nname: api-reviewer\ndescription: Native\n---\n\nNative body.\n")
+	tk_write(fmt.tprintf("%s/.claude/agents/api-reviewer.md", fake_home), "---\nname: api-reviewer\ndescription: Native\n---\n\nNative body.\n")
 	before := sa_obj(t, run_command(Subagent_Profiles_Get{}, ui))
 	cf, _ := before["custom_files"].(json.Array)
 	testing.expect(t, len(cf) == 1 && (cf[0].(json.Object)["already_in_deckhand"].(json.Boolean) or_else false), "the native agent is in Deckhand while the profile is active")
@@ -544,8 +532,8 @@ purge_drops_ledger_snapshots :: proc(t: ^testing.T) {
 
 	// a skill archived through skill_write, then purged
 	skills := fmt.tprintf("%s/skills", env.notes)
-	sa_write(fmt.tprintf("%s/snap-sk/SKILL.md", skills), "---\nname: snap-sk\ndescription: Snap\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# S\n")
-	sa_write(fmt.tprintf("%s/keep-sk/SKILL.md", skills), "---\nname: keep-sk\ndescription: Keep\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# K\n")
+	tk_write(fmt.tprintf("%s/snap-sk/SKILL.md", skills), "---\nname: snap-sk\ndescription: Snap\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# S\n")
+	tk_write(fmt.tprintf("%s/keep-sk/SKILL.md", skills), "---\nname: keep-sk\ndescription: Keep\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# K\n")
 	skills_snapshot_reset_for_test()
 	for nm in ([]string{"snap-sk", "keep-sk"}) {
 		aw, _ := skill_write_apply(Skill_Write{op = "archive", name = nm, expected_version = 1}, ui)
@@ -637,10 +625,10 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 		return strings.to_string(b)
 	}
 	skills := fmt.tprintf("%s/skills", env.notes)
-	sa_write(fmt.tprintf("%s/deep-sk/SKILL.md", skills), "---\nname: deep-sk\ndescription: Deep\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# D\n")
-	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/deep-sk", skills), 24)), "deep\n")
+	tk_write(fmt.tprintf("%s/deep-sk/SKILL.md", skills), "---\nname: deep-sk\ndescription: Deep\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# D\n")
+	tk_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/deep-sk", skills), 24)), "deep\n")
 	// left by an earlier purge (a crash between the rename and the delete), deep too
-	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/.purge-skold", skills), 20)), "old\n")
+	tk_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/.purge-skold", skills), 20)), "old\n")
 	skills_snapshot_reset_for_test()
 	o := sa_obj(t, run_command(Skill_Purge{name = "deep-sk"}, ui))
 	testing.expect_value(t, sa_str(o, "name"), "deep-sk")
@@ -648,20 +636,20 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 	testing.expect(t, !sa_dot_purge_left(skills), "no .purge- folder left, the old one included")
 
 	// adoption backups: a deep payload and an old leftover
-	sa_write(fmt.tprintf("%s/skills/rm-deep/SKILL.md", env.notes), "---\nname: rm-deep\ndescription: Removable\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# R\n")
+	tk_write(fmt.tprintf("%s/skills/rm-deep/SKILL.md", env.notes), "---\nname: rm-deep\ndescription: Removable\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# R\n")
 	skills_snapshot_reset_for_test()
 	rm := sa_obj(t, run_command(Skill_Remove{kind = "deckhand", name = "rm-deep"}, ui))
 	id := sa_str(rm, "backup_id")
 	broot := adoption_backups_root(context.temp_allocator)
-	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/%s/payload/rm-deep", broot, id), 22)), "deep\n")
-	sa_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/.purge-rm_old0001", broot), 18)), "old\n")
+	tk_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/%s/payload/rm-deep", broot, id), 22)), "deep\n")
+	tk_write(fmt.tprintf("%s/leaf.txt", deep(fmt.tprintf("%s/.purge-rm_old0001", broot), 18)), "old\n")
 	o = sa_obj(t, run_command(Adoption_Purge{id = id}, ui))
 	testing.expect_value(t, sa_str(o, "id"), id)
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", broot, id)), "deep backup deleted")
 	testing.expect(t, !sa_dot_purge_left(broot), "no .purge- folder left in adoption-backups")
 
 	// a read-only folder in the skill (a package cache's 0555, or 0500) is made writable and emptied
-	sa_write(fmt.tprintf("%s/ro-sk/SKILL.md", skills), "---\nname: ro-sk\ndescription: Read-only parts\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# R\n")
+	tk_write(fmt.tprintf("%s/ro-sk/SKILL.md", skills), "---\nname: ro-sk\ndescription: Read-only parts\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# R\n")
 	Ro_Case :: struct {
 		name: string,
 		mode: posix.mode_t,
@@ -670,7 +658,7 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 	for c in ro_cases {
 		outer := fmt.tprintf("%s/ro-sk/%s", skills, c.name)
 		inner := fmt.tprintf("%s/inner", outer)
-		sa_write(fmt.tprintf("%s/f.txt", inner), "x\n")
+		tk_write(fmt.tprintf("%s/f.txt", inner), "x\n")
 		posix.chmod(strings.clone_to_cstring(inner, context.temp_allocator), c.mode)
 		posix.chmod(strings.clone_to_cstring(outer, context.temp_allocator), c.mode)
 	}
@@ -681,8 +669,8 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 
 	// files that cannot be removed (another user's, an immutable one: refused here through the
 	// test hook): the reply says the skill is deleted and what stayed
-	sa_write(fmt.tprintf("%s/stuck-sk/SKILL.md", skills), "---\nname: stuck-sk\ndescription: Stuck\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# S\n")
-	sa_write(fmt.tprintf("%s/stuck-sk/ro/keep-me.txt", skills), "x\n")
+	tk_write(fmt.tprintf("%s/stuck-sk/SKILL.md", skills), "---\nname: stuck-sk\ndescription: Stuck\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# S\n")
+	tk_write(fmt.tprintf("%s/stuck-sk/ro/keep-me.txt", skills), "x\n")
 	purge_test_refuse = "/keep-me.txt"
 	skills_snapshot_reset_for_test()
 	r := run_command(Skill_Purge{name = "stuck-sk"}, ui)
@@ -691,7 +679,7 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(fmt.tprintf("%s/stuck-sk", skills)), "out of the list")
 	testing.expect(t, sa_dot_purge_left(skills), "what could not be removed stays in a .purge- folder")
 	// the next purge sweeps it
-	sa_write(fmt.tprintf("%s/next-sk/SKILL.md", skills), "---\nname: next-sk\ndescription: Next\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# N\n")
+	tk_write(fmt.tprintf("%s/next-sk/SKILL.md", skills), "---\nname: next-sk\ndescription: Next\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# N\n")
 	skills_snapshot_reset_for_test()
 	_ = sa_obj(t, run_command(Skill_Purge{name = "next-sk"}, ui))
 	testing.expect(t, !sa_dot_purge_left(skills), "swept at the next purge")

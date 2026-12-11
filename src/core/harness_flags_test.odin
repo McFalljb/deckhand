@@ -296,8 +296,6 @@ harness_flags_history_load :: proc(t: ^testing.T) {
 
 @(private = "file")
 hf_reset :: proc() {
-	context.allocator = runtime.heap_allocator()
-	inbox_drain()
-	state = State{}
+	context.allocator = tk_reset()
 	core_detach_window()
 }

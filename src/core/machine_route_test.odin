@@ -64,8 +64,7 @@ rt_toasts :: proc() -> []string {
 // (or not), a window attached.
 @(private = "file")
 rt_begin :: proc(up := true) -> (sid, tid: u64) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
+	context.allocator = tk_reset()
 	sid, _ = id_pack(3, 9)
 	tid, _ = id_pack(3, 10)
 	s := Open_Session{id = sid, machine = 3, pi_session_id = strings.clone("m3:abc"), cwd = strings.clone("/home/me")}
@@ -800,9 +799,7 @@ route_add_project :: proc(t: ^testing.T) {
 // ~/… under HOME, there, a folder), never relative to this core's working directory.
 @(test)
 hub_add_project_checks :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
 	dir := fmt.tprintf("%s/deckhand-hubadd-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
 	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/sub", dir)) == nil)
@@ -850,9 +847,7 @@ hub_add_project_reaches_window :: proc(t: ^testing.T) {
 // Codex there, its core too old to start Codex tabs from here: never "no coding agent".
 @(test)
 remote_no_harness_text :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	state = State{}
-	defer state = State{}
+	context.allocator = tk_state(t)
 	state.machines = make([]Machine_View, 1)
 	checks := []Machine_Check{{id = "pi", state = .Missing}, {id = "claude", state = .Missing}, {id = "codex", state = .Ok}}
 	state.machines[0] = {no = 3, name = "nuc", status = .Online, checklist = checks}

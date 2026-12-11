@@ -153,17 +153,13 @@ codex_zst_managed_skill_usage_dedup_and_unmanaged_isolation :: proc(t: ^testing.
 	for d in ([]string{ddir, notes, codex_day, unmanaged_skill_dir}) {
 		_ = os.make_directory_all(d)
 	}
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/SKILL.md", unmanaged_skill_dir),
-		transmute([]u8)string("---\nname: unmanaged-repo-skill\ndescription: Unmanaged repo skill\n---\n\n1. Run `true`.\n"),
-	)
+	tk_write(fmt.tprintf("%s/SKILL.md", unmanaged_skill_dir), "---\nname: unmanaged-repo-skill\ndescription: Unmanaged repo skill\n---\n\n1. Run `true`.\n")
 
 	prev_state := state
-	prev_home := home_root
+	tk_home_keep(t)
 	skills_snapshot_reset_for_test()
 	defer {
 		state = prev_state
-		home_root = prev_home
 		skills_snapshot_reset_for_test()
 	}
 

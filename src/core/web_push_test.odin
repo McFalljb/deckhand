@@ -310,17 +310,13 @@ test_pair_browser :: proc(name: string, now: i64) -> (id, tok, key: string) {
 @(test)
 web_push_persistence_and_credential_guard :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_home := home_root
-	tmp_dir := fmt.tprintf("%s/dk-push-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(tmp_dir)
-	home_root = tmp_dir
+	tmp_dir := tk_dir(t, "dk-push")
+	tk_home(t, tmp_dir)
 	web_reset_for_test()
 	web_push_reload_for_test()
 	defer {
 		web_push_reset_for_test()
 		web_reset_for_test()
-		home_root = saved_home
-		remove_tree(tmp_dir)
 	}
 
 	now: i64 = 1_800_000_000
@@ -356,14 +352,12 @@ web_push_persistence_and_credential_guard :: proc(t: ^testing.T) {
 @(test)
 web_push_http_routes_and_revocation :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_home := home_root
-	home_root = ""
+	tk_home(t, "")
 	web_reset_for_test()
 	web_push_reset_for_test()
 	defer {
 		web_push_reset_for_test()
 		web_reset_for_test()
-		home_root = saved_home
 	}
 
 	now: i64 = 1_800_000_000
@@ -513,8 +507,7 @@ push_capture_sender :: proc(endpoint, auth_header: string, encrypted_body: []u8)
 @(test)
 web_push_delivery_410_prune_and_notify_hook :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_home := home_root
-	home_root = ""
+	tk_home(t, "")
 	inbox_drain()
 	state = State{}
 	core_detach_window()
@@ -527,7 +520,6 @@ web_push_delivery_410_prune_and_notify_hook :: proc(t: ^testing.T) {
 		web_reset_for_test()
 		core_detach_window()
 		state = State{}
-		home_root = saved_home
 	}
 
 	web_push_test_sender = push_capture_sender
@@ -615,10 +607,8 @@ web_push_delivery_410_prune_and_notify_hook :: proc(t: ^testing.T) {
 @(test)
 web_push_cold_restart_loads_and_delivers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_home := home_root
-	tmp_dir := fmt.tprintf("%s/dk-push-cold-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(tmp_dir)
-	home_root = tmp_dir
+	tmp_dir := tk_dir(t, "dk-push-cold")
+	tk_home(t, tmp_dir)
 	state = State{}
 	core_detach_window()
 	web_reset_for_test()
@@ -630,8 +620,6 @@ web_push_cold_restart_loads_and_delivers :: proc(t: ^testing.T) {
 		web_reset_for_test()
 		core_detach_window()
 		state = State{}
-		home_root = saved_home
-		remove_tree(tmp_dir)
 	}
 
 	now := time.to_unix_seconds(time.now())
@@ -668,10 +656,8 @@ web_push_cold_restart_loads_and_delivers :: proc(t: ^testing.T) {
 @(test)
 web_push_startup_expiry_and_orphan_pruning :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_home := home_root
-	tmp_dir := fmt.tprintf("%s/dk-push-exp-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(tmp_dir)
-	home_root = tmp_dir
+	tmp_dir := tk_dir(t, "dk-push-exp")
+	tk_home(t, tmp_dir)
 	state = State{}
 	core_detach_window()
 	web_reset_for_test()
@@ -683,8 +669,6 @@ web_push_startup_expiry_and_orphan_pruning :: proc(t: ^testing.T) {
 		web_reset_for_test()
 		core_detach_window()
 		state = State{}
-		home_root = saved_home
-		remove_tree(tmp_dir)
 	}
 
 	now := time.to_unix_seconds(time.now())
@@ -742,17 +726,13 @@ web_push_startup_expiry_and_orphan_pruning :: proc(t: ^testing.T) {
 @(test)
 web_push_concurrent_saves_serialized :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_home := home_root
-	tmp_dir := fmt.tprintf("%s/dk-push-race-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(tmp_dir)
-	home_root = tmp_dir
+	tmp_dir := tk_dir(t, "dk-push-race")
+	tk_home(t, tmp_dir)
 	web_reset_for_test()
 	web_push_reload_for_test()
 	defer {
 		web_push_reset_for_test()
 		web_reset_for_test()
-		home_root = saved_home
-		remove_tree(tmp_dir)
 	}
 
 	now := time.to_unix_seconds(time.now())

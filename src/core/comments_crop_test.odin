@@ -11,14 +11,11 @@ import "core:testing"
 
 @(test)
 comments_crop_forged_path_refused :: proc(t: ^testing.T) {
-	saved := home_root
+	tk_home_keep(t)
 	d := fmt.tprintf("%s/crop-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid())
 	os.make_directory_all(d)
 	home_root = d
-	defer {
-		home_root = saved
-		os.remove_all(d)
-	}
+	defer os.remove_all(d)
 	victim := fmt.tprintf("%s/victim.png", d)
 	_ = os.write_entire_file(victim, transmute([]u8)string("keep me"))
 	ours := comments_crop_path()

@@ -19,12 +19,6 @@ tc_test_dir :: proc(tag: string) -> string {
 }
 
 @(private = "file")
-tc_write_file :: proc(path, content: string) -> bool {
-	os.make_directory_all(filepath.dir(path))
-	return os.write_entire_file(path, transmute([]u8)content) == nil
-}
-
-@(private = "file")
 tc_set_mtime :: proc(path: string, unix_sec: i64) {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
 	times := [2]posix.timespec{
@@ -58,7 +52,8 @@ Tc_Test_Env :: struct {
 }
 
 @(private = "file")
-tc_env_setup :: proc(tag: string) -> Tc_Test_Env {
+// tc_env_teardown when t ends.
+tc_env_setup :: proc(t: ^testing.T, tag: string) -> Tc_Test_Env {
 	heap := runtime.heap_allocator()
 	e: Tc_Test_Env
 	e.root = tc_test_dir(tag)
@@ -98,6 +93,11 @@ tc_env_setup :: proc(tag: string) -> Tc_Test_Env {
 	state.settings.home_dir = e.notes
 	append(&state.projects, Project{id = 10, cwd = e.proj, name = "Alpha", label = "Alpha"})
 	claude_accounts_gen += 1
+	testing.cleanup(t, proc(p: rawptr) {
+		e := (^Tc_Test_Env)(p)
+		tc_env_teardown(e)
+		free(e, runtime.heap_allocator())
+	}, new_clone(e, heap))
 	return e
 }
 
@@ -294,8 +294,7 @@ tool_calls_error_signature_normalization :: proc(t: ^testing.T) {
 @(test)
 tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("pi-sub")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "pi-sub")
 
 	now_s := time.time_to_unix(time.now())
 	t0 := now_s - 600
@@ -330,7 +329,7 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 		tc_iso_at(t0 + 5), (t0 + 5) * 1000,
 		tc_iso_at(t0 + 50), (t0 + 50) * 1000,
 	)
-	testing.expect(t, tc_write_file(parent_path, parent_jsonl))
+	testing.expect(t, tk_write(parent_path, parent_jsonl))
 
 	// First rebuild with ONLY top-level session to capture baseline legacy consumer outputs.
 	r0 := run_command(Memory_Rebuild{full = true}, ui)
@@ -386,13 +385,13 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 		tc_iso_at(t0 + 107), (t0 + 107) * 1000,
 		tc_iso_at(t0 + 108), (t0 + 108) * 1000,
 	)
-	testing.expect(t, tc_write_file(sub_path, sub_jsonl))
+	testing.expect(t, tk_write(sub_path, sub_jsonl))
 
 	// Artifact-only directory (must be skipped!) and 90-day-old subagent (must be skipped at discovery!)
 	art_path := fmt.tprintf("%s/sessions/--repo-alpha--/%s/subagent-artifacts/run-1/session.jsonl", env.pi_agent, parent_stem)
-	testing.expect(t, tc_write_file(art_path, sub_jsonl))
+	testing.expect(t, tk_write(art_path, sub_jsonl))
 	old_sub_path := fmt.tprintf("%s/sessions/--repo-alpha--/%s/runid-old/run-1/session.jsonl", env.pi_agent, parent_stem)
-	testing.expect(t, tc_write_file(old_sub_path, sub_jsonl))
+	testing.expect(t, tk_write(old_sub_path, sub_jsonl))
 	tc_set_mtime(old_sub_path, now_s - 90 * 86400)
 
 	r1 := run_command(Memory_Rebuild{full = false}, ui)
@@ -451,8 +450,7 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 @(test)
 tool_calls_read_time_bridge_dedup_predicates :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("bridge-dedup")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "bridge-dedup")
 
 	now_s := time.time_to_unix(time.now())
 	t0 := now_s - 300
@@ -511,27 +509,27 @@ tool_calls_read_time_bridge_dedup_predicates :: proc(t: ^testing.T) {
 
 	// Edge A: Real Claude Code session (no matching pi IDs) -> counted
 	cl_real := fmt.tprintf("%s/projects/alpha/real-claude.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(cl_real, make_claude_jsonl(env.proj, "real_claude_tok_01", "Bash", "toolu_real_claude_0001", "toolu_real_claude_0002", t0)))
+	testing.expect(t, tk_write(cl_real, make_claude_jsonl(env.proj, "real_claude_tok_01", "Bash", "toolu_real_claude_0001", "toolu_real_claude_0002", t0)))
 
 	// Edge B: Claude session with mcp__custom-tools__ prefix alone (no pi twin) -> counted
 	cl_mcp := fmt.tprintf("%s/projects/alpha/mcp-prefix-real.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(cl_mcp, make_claude_jsonl(env.proj, "mcp_prefix_real_tok_02", "mcp__custom-tools__bash", "toolu_mcp_unique_0001", "toolu_mcp_unique_0002", t0 + 10)))
+	testing.expect(t, tk_write(cl_mcp, make_claude_jsonl(env.proj, "mcp_prefix_real_tok_02", "mcp__custom-tools__bash", "toolu_mcp_unique_0001", "toolu_mcp_unique_0002", t0 + 10)))
 
 	// Edge C: Claude bridge log arrives BEFORE pi (Claude-first arrival order)
 	cl_rev := fmt.tprintf("%s/projects/alpha/reverse-mirror.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(cl_rev, make_claude_jsonl(env.proj, "rev_mirror_tok_03", "mcp__custom-tools__bash", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
+	testing.expect(t, tk_write(cl_rev, make_claude_jsonl(env.proj, "rev_mirror_tok_03", "mcp__custom-tools__bash", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
 
 	// Edge D: pi + Claude mirror arrive together (pi-first arrival order)
 	pi_fwd := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-01-00_fwd.jsonl", env.pi_agent)
 	cl_fwd := fmt.tprintf("%s/projects/alpha/fwd-mirror.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(pi_fwd, make_pi_jsonl(env.proj, "fwd_shared_tok_04", "toolu_fwd_shared_0001", "toolu_fwd_shared_0002", t0 + 30)))
-	testing.expect(t, tc_write_file(cl_fwd, make_claude_jsonl(env.proj, "fwd_shared_tok_04", "mcp__custom-tools__bash", "toolu_fwd_shared_0001", "toolu_fwd_shared_0002", t0 + 30)))
+	testing.expect(t, tk_write(pi_fwd, make_pi_jsonl(env.proj, "fwd_shared_tok_04", "toolu_fwd_shared_0001", "toolu_fwd_shared_0002", t0 + 30)))
+	testing.expect(t, tk_write(cl_fwd, make_claude_jsonl(env.proj, "fwd_shared_tok_04", "mcp__custom-tools__bash", "toolu_fwd_shared_0001", "toolu_fwd_shared_0002", t0 + 30)))
 
 	// Edge E: Partial overlap (1 of 3 Claude calls matches a pi call -> <50% -> NOT a mirror session, but the 1 twin is deduped)
 	pi_part := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-02-00_part.jsonl", env.pi_agent)
 	cl_part := fmt.tprintf("%s/projects/alpha/partial-claude.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(pi_part, make_pi_jsonl(env.proj, "part_tok_05", "toolu_part_shared_001", "", t0 + 40)))
-	testing.expect(t, tc_write_file(cl_part, make_claude_jsonl(env.proj, "part_tok_05", "mcp__custom-tools__bash", "toolu_part_shared_001", "toolu_part_only_00002", t0 + 40, "toolu_part_only_00003")))
+	testing.expect(t, tk_write(pi_part, make_pi_jsonl(env.proj, "part_tok_05", "toolu_part_shared_001", "", t0 + 40)))
+	testing.expect(t, tk_write(cl_part, make_claude_jsonl(env.proj, "part_tok_05", "mcp__custom-tools__bash", "toolu_part_shared_001", "toolu_part_only_00002", t0 + 40, "toolu_part_only_00003")))
 
 	r1 := run_command(Memory_Rebuild{full = true}, ui)
 	testing.expectf(t, r1.ok, "sync 1: %s", r1.error)
@@ -557,7 +555,7 @@ tool_calls_read_time_bridge_dedup_predicates :: proc(t: ^testing.T) {
 
 	// Arrival order 2: pi_rev arrives AFTER cl_rev -> twins still counted once and cl_rev becomes a mirror!
 	pi_rev := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-03-00_rev.jsonl", env.pi_agent)
-	testing.expect(t, tc_write_file(pi_rev, make_pi_jsonl(env.proj, "rev_mirror_tok_03", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
+	testing.expect(t, tk_write(pi_rev, make_pi_jsonl(env.proj, "rev_mirror_tok_03", "toolu_rev_shared_0001", "toolu_rev_shared_0002", t0 + 20)))
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 
 	db, _ = memory_query_db_get(memory_db_path(), create_if_missing = false)
@@ -583,8 +581,7 @@ tool_calls_read_time_bridge_dedup_predicates :: proc(t: ^testing.T) {
 @(test)
 tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("long-lived")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "long-lived")
 
 	// Force small streaming threshold so our synthetic transcript crosses into header+tail mode cleanly.
 	// With max_fts=4000 and max_stream=6000, tail_cap = min(max_stream, max_fts) = 4000 bytes (~9 calls).
@@ -619,7 +616,7 @@ tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
 
 	// Pass 1: 10 calls (~4.3 KB, under 6 KB stream cap -> full scan)
 	append_calls(&b, 1, 10, t0)
-	testing.expect(t, tc_write_file(pi_path, strings.to_string(b)))
+	testing.expect(t, tk_write(pi_path, strings.to_string(b)))
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 
 	real_pi := fs_real(pi_path)
@@ -629,7 +626,7 @@ tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
 
 	// Pass 2: grow to 17 calls (~7.3 KB -> crosses 6 KB stream cap into header+tail partial scan)
 	append_calls(&b, 11, 17, t0)
-	testing.expect(t, tc_write_file(pi_path, strings.to_string(b)))
+	testing.expect(t, tk_write(pi_path, strings.to_string(b)))
 	tc_set_mtime(pi_path, now_s - 30)
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 
@@ -641,7 +638,7 @@ tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
 
 	// Pass 3: grow to 24 calls (~10.3 KB -> middle calls begin rotating out of header and tail)
 	append_calls(&b, 18, 24, t0)
-	testing.expect(t, tc_write_file(pi_path, strings.to_string(b)))
+	testing.expect(t, tk_write(pi_path, strings.to_string(b)))
 	tc_set_mtime(pi_path, now_s - 20)
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 
@@ -651,7 +648,7 @@ tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
 
 	// Pass 4: grow to 31 calls (~13.3 KB -> earlier tail calls completely outside both header and tail!)
 	append_calls(&b, 25, 31, t0)
-	testing.expect(t, tc_write_file(pi_path, strings.to_string(b)))
+	testing.expect(t, tk_write(pi_path, strings.to_string(b)))
 	tc_set_mtime(pi_path, now_s - 10)
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 
@@ -666,8 +663,7 @@ tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
 @(test)
 tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("v9-mig")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "v9-mig")
 
 	now_s := time.time_to_unix(time.now())
 	ui := Caller{kind = .UI}
@@ -688,8 +684,8 @@ tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 			tc_iso_at(ts + 2), (ts + 2) * 1000, cid,
 		)
 	}
-	testing.expect(t, tc_write_file(pi_recent, make_one(env.proj, "v9_preserved_search_canary", "toolu_rec_00000001", rec_t)))
-	testing.expect(t, tc_write_file(pi_old, make_one(env.proj, "v9_old_search_canary", "toolu_old_00000001", old_t)))
+	testing.expect(t, tk_write(pi_recent, make_one(env.proj, "v9_preserved_search_canary", "toolu_rec_00000001", rec_t)))
+	testing.expect(t, tk_write(pi_old, make_one(env.proj, "v9_old_search_canary", "toolu_old_00000001", old_t)))
 	tc_set_mtime(pi_recent, rec_t)
 	tc_set_mtime(pi_old, old_t)
 
@@ -763,8 +759,7 @@ tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 @(test)
 tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("privacy")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "privacy")
 
 	now_s := time.time_to_unix(time.now())
 	t0 := now_s - 120
@@ -787,7 +782,7 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 		tc_iso_at(t0 + 5), (t0 + 5) * 1000,
 		tc_iso_at(t0 + 6), (t0 + 6) * 1000,
 	)
-	testing.expect(t, tc_write_file(pi_path, pi_jsonl))
+	testing.expect(t, tk_write(pi_path, pi_jsonl))
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 
 	db, _ := memory_query_db_get(memory_db_path(), create_if_missing = false)
@@ -829,8 +824,7 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 @(test)
 tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("perf-10k")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "perf-10k")
 
 	now_s := time.time_to_unix(time.now())
 	t0 := now_s - 3600
@@ -885,10 +879,10 @@ tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 		}
 
 		sub_p := fmt.tprintf("%s/sessions/--repo-alpha--/%s/r%04d/run-1/session.jsonl", env.pi_agent, parent_stem, s_i)
-		testing.expect(t, tc_write_file(sub_p, strings.to_string(sb)))
+		testing.expect(t, tk_write(sub_p, strings.to_string(sb)))
 		if make_shadow {
 			sh_p := fmt.tprintf("%s/projects/alpha/shadow-%04d.jsonl", env.claude_a, s_i)
-			testing.expect(t, tc_write_file(sh_p, strings.to_string(cb)))
+			testing.expect(t, tk_write(sh_p, strings.to_string(cb)))
 		}
 	}
 
@@ -1047,8 +1041,7 @@ FROZEN_V9_DROP_SQL :: `
 @(test)
 tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("rev-a-mig")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "rev-a-mig")
 
 	now_s := time.time_to_unix(time.now())
 	t0 := now_s - 600
@@ -1074,8 +1067,8 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 		env.proj, tc_iso_at(old_t + 1),
 		env.proj, tc_iso_at(old_t + 2),
 	)
-	testing.expect(t, tc_write_file(pi_p, pi_jsonl))
-	testing.expect(t, tc_write_file(cl_r, cl_jsonl))
+	testing.expect(t, tk_write(pi_p, pi_jsonl))
+	testing.expect(t, tk_write(cl_r, cl_jsonl))
 	tc_set_mtime(cl_r, old_t)
 
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
@@ -1138,7 +1131,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	pi_st := stamp_of_stat(&pi_sb)
 	codex_p := fmt.tprintf("%s/sessions/2026/12/02/rollout-2026-12-02T10-00-00-c1.jsonl", env.codex_home)
 	codex_jsonl := fmt.tprintf(`{{"timestamp":%q,"type":"session_meta","payload":{{"id":"c1","cwd":%q}}}}`+"\n"+`{{"timestamp":%q,"type":"event_msg","payload":{{"type":"user_message","message":"codex_backfill_skip_canary"}}}}`+"\n", tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1))
-	testing.expect(t, tc_write_file(codex_p, codex_jsonl))
+	testing.expect(t, tk_write(codex_p, codex_jsonl))
 	real_cx := fs_real(codex_p)
 	cx_sb: posix.stat_t
 	_ = posix.lstat(strings.clone_to_cstring(real_cx, context.temp_allocator), &cx_sb)
@@ -1191,8 +1184,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 @(test)
 tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("rev-a-edges")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "rev-a-edges")
 	old_per_parse := tool_calls_max_per_parse
 	old_dir_max := memory_dir_max_entries
 	old_sub_max := memory_subagent_walk_max_entries
@@ -1229,17 +1221,17 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	}
 	// Pass 1: 5 calls -> 5 rows stored
 	add_n(&b, 1, 5, t0)
-	testing.expect(t, tc_write_file(pi_cap, strings.to_string(b)))
+	testing.expect(t, tk_write(pi_cap, strings.to_string(b)))
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 	// Pass 2: grow to 10 calls (small enough to fit in full/tail, 5 new calls) -> 10 rows? Wait: full scan replaces, so grow past 5KB first in 2 steps:
 	add_n(&b, 6, 15, t0) // ~6.5 KB -> triggers partial scan (header + 3.5 KB tail holding ~8 calls > cap 5!)
-	testing.expect(t, tc_write_file(pi_cap, strings.to_string(b)))
+	testing.expect(t, tk_write(pi_cap, strings.to_string(b)))
 	tc_set_mtime(pi_cap, now_s - 30)
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 	// Pass 3: add 2 more calls (16..17); tail holds ~8 calls (10..17) > cap 5 (keeps 13..17).
 	// Calls 11 & 12 were ALREADY stored in Pass 2; A2 bug deleted them because tail_min_ts_ms used dropped call 10!
 	add_n(&b, 16, 17, t0)
-	testing.expect(t, tc_write_file(pi_cap, strings.to_string(b)))
+	testing.expect(t, tk_write(pi_cap, strings.to_string(b)))
 	tc_set_mtime(pi_cap, now_s - 20)
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 	ro, _ := memory_query_db_get(memory_db_path(), create_if_missing = false)
@@ -1267,7 +1259,7 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 		`{{"type":"message","timestamp":%q,"message":{{"role":"user","timestamp":%d,"content":"refresh_path_id_canary_v1"}}}}`+"\n",
 		tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000,
 	)
-	testing.expect(t, tc_write_file(ref_p, ref_v1))
+	testing.expect(t, tk_write(ref_p, ref_v1))
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 	r_find := run_command(Memory_Search{query = "refresh_path_id_canary_v1"}, ui)
 	testing.expect(t, r_find.ok && strings.contains(r_find.data, `"id":"`), r_find.data)
@@ -1289,7 +1281,7 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 		"%s"+`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"text","text":"updated line"}}]}}`+`}}`+"\n",
 		ref_v1, tc_iso_at(t0 + 2), (t0 + 2) * 1000,
 	)
-	testing.expect(t, tc_write_file(ref_p, ref_v2))
+	testing.expect(t, tk_write(ref_p, ref_v2))
 	tc_set_mtime(ref_p, now_s + 5)
 	r_open := run_command(Memory_Open{id = chunk_id}, ui)
 	testing.expectf(t, r_open.ok, "Memory_Open refresh failed: %s", r_open.error)
@@ -1300,12 +1292,12 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	// deleted or aged-out subagents ARE removed by lstat/age even when the subagent walk hits its cap,
 	// while surviving recent subagents outside the truncated walk are KEPT, and top-level deletions/Claude work.
 	del_pi := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T07-00-00_todel.jsonl", env.pi_agent)
-	testing.expect(t, tc_write_file(del_pi, fmt.tprintf(`{{"type":"session","version":3,"id":"td","timestamp":%q,"cwd":%q}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"user","timestamp":%d,"content":"delete_me_canary"}}}}`+"\n", tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000)))
+	testing.expect(t, tk_write(del_pi, fmt.tprintf(`{{"type":"session","version":3,"id":"td","timestamp":%q,"cwd":%q}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"user","timestamp":%d,"content":"delete_me_canary"}}}}`+"\n", tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000)))
 	sub_paths: [8]string
 	for i in 0 ..< 8 {
 		sp := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T09-00-00_cap/run-%02d/run-1/session.jsonl", env.pi_agent, i)
 		sub_paths[i] = sp
-		testing.expect(t, tc_write_file(sp, fmt.tprintf(`{{"type":"session","version":3,"id":"s%d","timestamp":%q,"cwd":%q}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"toolu_sub_%04d","name":"bash","arguments":{{"command":"ls"}}}}]}}}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":"toolu_sub_%04d","toolName":"bash","isError":false,"content":"ok"}}}}`+"\n", i, tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000, i, tc_iso_at(t0 + 2), (t0 + 2) * 1000, i)))
+		testing.expect(t, tk_write(sp, fmt.tprintf(`{{"type":"session","version":3,"id":"s%d","timestamp":%q,"cwd":%q}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"toolu_sub_%04d","name":"bash","arguments":{{"command":"ls"}}}}]}}}}`+"\n"+`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":"toolu_sub_%04d","toolName":"bash","isError":false,"content":"ok"}}}}`+"\n", i, tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1), (t0 + 1) * 1000, i, tc_iso_at(t0 + 2), (t0 + 2) * 1000, i)))
 	}
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 
@@ -1321,7 +1313,7 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	_ = os.remove(sub_paths[6])
 	tc_set_mtime(sub_paths[7], now_s - 90 * 86400)
 	cl_new := fmt.tprintf("%s/projects/alpha/after-sub-cap.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(cl_new, fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"claude_survives_subagent_cap"}}}}`+"\n", env.proj, tc_iso_at(now_s - 5))))
+	testing.expect(t, tk_write(cl_new, fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"claude_survives_subagent_cap"}}}}`+"\n", env.proj, tc_iso_at(now_s - 5))))
 	memory_subagent_walk_max_entries = 3 // truncates subagent walk before reaching runs 5..7!
 	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
 	memory_subagent_walk_max_entries = old_sub_max
@@ -1335,7 +1327,7 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 
 	// Collision guard: if another live source already holds a new source's source_id, indexing skips the second path!
 	cl_col := fmt.tprintf("%s/projects/alpha/collision-second.jsonl", env.claude_a)
-	testing.expect(t, tc_write_file(cl_col, fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"collision_canary"}}}}`+"\n", env.proj, tc_iso_at(now_s))))
+	testing.expect(t, tk_write(cl_col, fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"collision_canary"}}}}`+"\n", env.proj, tc_iso_at(now_s))))
 	real_col := fs_real(cl_col)
 	col_sid := memory_source_id_for_path(real_col)
 	{
@@ -1355,8 +1347,7 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 @(test)
 tool_calls_review_b_timing_and_parallel :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup("rev-b-time")
-	defer tc_env_teardown(&env)
+	env := tc_env_setup(t, "rev-b-time")
 
 	now_s := time.time_to_unix(time.now())
 	t0 := now_s - 600
@@ -1391,7 +1382,7 @@ tool_calls_review_b_timing_and_parallel :: proc(t: ^testing.T) {
 		tc_iso_at(t0 + 130), (t0 + 90) * 1000,
 		tc_iso_at(t0 + 150), (t0 + 150) * 1000,
 	)
-	testing.expect(t, tc_write_file(pi_p, pi_jsonl))
+	testing.expect(t, tk_write(pi_p, pi_jsonl))
 
 	// B9: Claude Code writes two parallel tool_use entries on separate lines sharing message.id = "msg_par_1"
 	// + one background launch (run_in_background: true) -> NONE of the 3 should get dur_reliable = 1!
@@ -1410,7 +1401,7 @@ tool_calls_review_b_timing_and_parallel :: proc(t: ^testing.T) {
 		env.proj, tc_iso_at(t0 + 20),
 		env.proj, tc_iso_at(t0 + 20, 50),
 	)
-	testing.expect(t, tc_write_file(cl_p, cl_jsonl))
+	testing.expect(t, tk_write(cl_p, cl_jsonl))
 
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 	ro, _ := memory_query_db_get(memory_db_path(), create_if_missing = false)

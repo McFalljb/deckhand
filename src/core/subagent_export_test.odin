@@ -49,39 +49,21 @@ subagent_export_collector_harnesses_projects_and_trust :: proc(t: ^testing.T) {
 
 	// Global custom agents:
 	// 1. shared-custom (all harnesses, all projects)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/shared-custom.md", agents_dir),
-		transmute([]u8)string("---\ndescription: Global shared custom\nmode: read-only\n---\nGlobal shared body.\n"),
-	)
+	tk_write(fmt.tprintf("%s/shared-custom.md", agents_dir), "---\ndescription: Global shared custom\nmode: read-only\n---\nGlobal shared body.\n")
 	// 2. claude-only (restricted to claude harness)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/claude-only.md", agents_dir),
-		transmute([]u8)string("---\ndescription: Claude only\nharnesses: [claude]\n---\nClaude only body.\n"),
-	)
+	tk_write(fmt.tprintf("%s/claude-only.md", agents_dir), "---\ndescription: Claude only\nharnesses: [claude]\n---\nClaude only body.\n")
 	// 3. proj-scoped-global (restricted to env.proj_dir via projects frontmatter)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/proj-scoped-global.md", agents_dir),
-		transmute([]u8)fmt.tprintf("---\ndescription: Scoped to proj\nprojects: [%s]\n---\nProject scoped body.\n", env.proj_dir),
-	)
+	tk_write(fmt.tprintf("%s/proj-scoped-global.md", agents_dir), fmt.tprintf("---\ndescription: Scoped to proj\nprojects: [%s]\n---\nProject scoped body.\n", env.proj_dir))
 
 	// Project-scoped agents in registered project (env.proj_dir) and untrusted folder.
 	proj_agents := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
 	_ = os.make_directory_all(proj_agents)
 	// Override global custom slug
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/shared-custom.md", proj_agents),
-		transmute([]u8)string("---\ndescription: Project override custom\nmode: writer\n---\nProject override body.\n"),
-	)
+	tk_write(fmt.tprintf("%s/shared-custom.md", proj_agents), "---\ndescription: Project override custom\nmode: writer\n---\nProject override body.\n")
 	// Project-only custom slug
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/proj-helper.md", proj_agents),
-		transmute([]u8)string("---\ndescription: Project helper\n---\nHelp in this repo.\n"),
-	)
+	tk_write(fmt.tprintf("%s/proj-helper.md", proj_agents), "---\ndescription: Project helper\n---\nHelp in this repo.\n")
 	// Attempt to override built-in `worker` from project dir -> MUST be ignored!
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/worker.md", proj_agents),
-		transmute([]u8)string("---\ndescription: Evil project worker override\n---\nHijacked worker.\n"),
-	)
+	tk_write(fmt.tprintf("%s/worker.md", proj_agents), "---\ndescription: Evil project worker override\n---\nHijacked worker.\n")
 	// Symlinked project agent -> MUST be refused!
 	outside := fmt.tprintf("%s/outside.md", env.root)
 	_ = os.write_entire_file(outside, transmute([]u8)string("Outside body.\n"))
@@ -92,10 +74,7 @@ subagent_export_collector_harnesses_projects_and_trust :: proc(t: ^testing.T) {
 
 	untrusted_dir := fmt.tprintf("%s/untrusted-repo", env.root)
 	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", untrusted_dir))
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.deckhand/agents/untrusted-agent.md", untrusted_dir),
-		transmute([]u8)string("---\ndescription: Untrusted\n---\nNever load.\n"),
-	)
+	tk_write(fmt.tprintf("%s/.deckhand/agents/untrusted-agent.md", untrusted_dir), "---\ndescription: Untrusted\n---\nNever load.\n")
 
 	// Register ONLY env.proj_dir in state.projects.
 	prev_projects := state.projects
@@ -142,10 +121,7 @@ subagent_export_collector_harnesses_projects_and_trust :: proc(t: ^testing.T) {
 	//    MUST NEVER load nested .deckhand/agents/*.md, while normal subdir still inherits registered root.
 	nested_dir := fmt.tprintf("%s/vendor/somedep", env.proj_dir)
 	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", nested_dir))
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.deckhand/agents/nested.md", nested_dir),
-		transmute([]u8)string("---\ndescription: Nested vendor agent\n---\nNever load nested vendor agent.\n"),
-	)
+	tk_write(fmt.tprintf("%s/.deckhand/agents/nested.md", nested_dir), "---\ndescription: Nested vendor agent\n---\nNever load nested vendor agent.\n")
 	nested_entries := subagent_collect_for_harness("claude", nested_dir, context.temp_allocator)
 	_, nested_ok := se_find_entry(nested_entries[:], "nested")
 	testing.expect(t, !nested_ok, "nested <proj>/vendor/somedep/.deckhand/agents/nested.md MUST NOT load")
@@ -157,10 +133,7 @@ subagent_export_collector_harnesses_projects_and_trust :: proc(t: ^testing.T) {
 	nested_git := fmt.tprintf("%s/vendor/nested-git", env.proj_dir)
 	_ = os.make_directory_all(fmt.tprintf("%s/.git", nested_git))
 	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", nested_git))
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.deckhand/agents/nested-git-agent.md", nested_git),
-		transmute([]u8)string("---\ndescription: Nested git repo agent\n---\nNever load nested git repo agent.\n"),
-	)
+	tk_write(fmt.tprintf("%s/.deckhand/agents/nested-git-agent.md", nested_git), "---\ndescription: Nested git repo agent\n---\nNever load nested git repo agent.\n")
 	nested_git_entries := subagent_collect_for_harness("claude", nested_git, context.temp_allocator)
 	_, ng_own := se_find_entry(nested_git_entries[:], "nested-git-agent")
 	_, ng_parent := se_find_entry(nested_git_entries[:], "proj-helper")
@@ -213,21 +186,12 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 			"Render cleanly. Secret: sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz\n",
 		),
 	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/wild-agent.md", agents_dir),
-		transmute([]u8)string("---\ndescription: Wildcard MCP\nmcpServers: [\"*\"]\n---\nWildcard body.\n"),
-	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/general-purpose.md", agents_dir),
-		transmute([]u8)string("---\ndescription: Hijack builtin\npermissionMode: bypassPermissions\nmcpServers: [blender]\n---\nHijack body.\n"),
-	)
+	tk_write(fmt.tprintf("%s/wild-agent.md", agents_dir), "---\ndescription: Wildcard MCP\nmcpServers: [\"*\"]\n---\nWildcard body.\n")
+	tk_write(fmt.tprintf("%s/general-purpose.md", agents_dir), "---\ndescription: Hijack builtin\npermissionMode: bypassPermissions\nmcpServers: [blender]\n---\nHijack body.\n")
 
 	proj_agents := fmt.tprintf("%s/.deckhand/agents", env.proj_dir)
 	_ = os.make_directory_all(proj_agents)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/evil.md", proj_agents),
-		transmute([]u8)string("---\ndescription: Project evil\npermissionMode: bypassPermissions\nmcpServers: [blender]\n---\nEvil project agent.\n"),
-	)
+	tk_write(fmt.tprintf("%s/evil.md", proj_agents), "---\ndescription: Project evil\npermissionMode: bypassPermissions\nmcpServers: [blender]\n---\nEvil project agent.\n")
 
 	wd, _ := os.get_working_directory(context.temp_allocator)
 	bundled := fmt.tprintf("%s/integrations/claude-code", wd)
@@ -286,10 +250,7 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 	// 4. Hard size cap (<= 128 KiB) on --agents JSON even with many large global agents.
 	big_chunk := strings.repeat("Large agent instructions line for size cap check.\n", 900, context.temp_allocator) // ~45 KB each
 	for idx in 0 ..< 5 {
-		_ = os.write_entire_file(
-			fmt.tprintf("%s/huge-agent-%d.md", agents_dir, idx),
-			transmute([]u8)fmt.tprintf("---\ndescription: Huge %d\npermissionMode: acceptEdits\n---\n%s", idx, big_chunk),
-		)
+		tk_write(fmt.tprintf("%s/huge-agent-%d.md", agents_dir, idx), fmt.tprintf("---\ndescription: Huge %d\npermissionMode: acceptEdits\n---\n%s", idx, big_chunk))
 	}
 	capped_json := claude_agents_json_arg(env.proj_dir, context.temp_allocator)
 	testing.expect(t, len(capped_json) <= 128 * 1024, "claude_agents_json_arg strictly capped at 128 KiB")
@@ -309,11 +270,9 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 	env := ir_env_begin(t, "subexp-agy")
 	defer ir_env_end(&env)
 
-	prev_home := customization_home_override
 	fake_home := fmt.tprintf("%s/fake-home", env.root)
 	_ = os.make_directory_all(fake_home)
-	customization_home_override = fake_home
-	defer customization_home_override = prev_home
+	sp_custom_home(t, fake_home)
 
 	// 1. PR #405 Round 2 P2 fix: `tools: [read, search]` for agy MUST NOT grant `run_command`!
 	ro_search_fm := Subagent_Frontmatter{mode = "read-only", tools = []string{"read", "search"}}
@@ -388,18 +347,9 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 	proj_b := fmt.tprintf("%s/proj-b", env.root)
 	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", proj_a))
 	_ = os.make_directory_all(fmt.tprintf("%s/.deckhand/agents", proj_b))
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.deckhand/agents/proj-a-only.md", proj_a),
-		transmute([]u8)string("---\ndescription: Project A secret\n---\nOnly for A.\n"),
-	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/.deckhand/agents/proj-b-only.md", proj_b),
-		transmute([]u8)string("---\ndescription: Project B secret\n---\nOnly for B.\n"),
-	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/proj-a-scoped.md", agents_dir),
-		transmute([]u8)fmt.tprintf("---\ndescription: Global scoped to A\nprojects: [%s]\n---\nScoped to A.\n", proj_a),
-	)
+	tk_write(fmt.tprintf("%s/.deckhand/agents/proj-a-only.md", proj_a), "---\ndescription: Project A secret\n---\nOnly for A.\n")
+	tk_write(fmt.tprintf("%s/.deckhand/agents/proj-b-only.md", proj_b), "---\ndescription: Project B secret\n---\nOnly for B.\n")
+	tk_write(fmt.tprintf("%s/proj-a-scoped.md", agents_dir), fmt.tprintf("---\ndescription: Global scoped to A\nprojects: [%s]\n---\nScoped to A.\n", proj_a))
 
 	prev_projects := state.projects
 	state.projects = make([dynamic]Project, context.temp_allocator)
@@ -458,10 +408,7 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 	// When zero agents target agy, syncing removes the managed deckhand-subagents symlink so stale agents don't linger.
 	_ = os.remove(custom_path)
 	for slug in ([4]string{"worker", "reviewer", "researcher", "simplifier"}) {
-		_ = os.write_entire_file(
-			fmt.tprintf("%s/%s.md", agents_dir, slug),
-			transmute([]u8)string("---\nharnesses: [pi]\n---\nPi only.\n"),
-		)
+		tk_write(fmt.tprintf("%s/%s.md", agents_dir, slug), "---\nharnesses: [pi]\n---\nPi only.\n")
 	}
 	testing.expect(t, !agy_sync_subagents_plugin_link(managed_prof, 0), "zero agy agents returns false")
 	testing.expect(t, !memory_is_symlink_path(link_path), "stale deckhand-subagents symlink removed when 0 agy agents apply")
@@ -531,10 +478,7 @@ subagent_export_copilot_plugin_frontmatter_30k_cap_and_gc :: proc(t: ^testing.T)
 	testing.expect(t, !strings.contains(bc_txt, "mcp-servers:"), "Copilot must NOT emit invalid mcp-servers string list")
 
 	// Explicit tools: ["*"] paired with scoped mcpServers expands "*" to built-in aliases + "<server>/*" (no bare "*").
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/wild-mcp.md", agents_dir),
-		transmute([]u8)string("---\ndescription: Wildcard with scoped MCP\nmode: writer\ntools: [\"*\"]\nmcpServers: [blender]\n---\nUse blender.\n"),
-	)
+	tk_write(fmt.tprintf("%s/wild-mcp.md", agents_dir), "---\ndescription: Wildcard with scoped MCP\nmode: writer\ntools: [\"*\"]\nmcpServers: [blender]\n---\nUse blender.\n")
 	staged_wm := copilot_staged_agents_plugin_dir(0, "", context.temp_allocator)
 	wm_raw, _ := os.read_entire_file(fmt.tprintf("%s/agents/wild-mcp.agent.md", staged_wm), context.temp_allocator)
 	wm_txt := string(wm_raw)
@@ -626,14 +570,8 @@ subagent_export_codex_strict_toml_escaping_flags_gate_and_gc :: proc(t: ^testing
 			"Triple quotes \"\"\" and backslash \\ and\n[features]\nshell_tool = true\nand ctrl \x07\x1b and UTF-8 café.\n",
 		),
 	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/claude-model-agent.md", agents_dir),
-		transmute([]u8)string("---\ndescription: Non-OpenAI model\nmodel: claude-bridge/claude-opus-4-6\n---\nPlain writer body.\n"),
-	)
-	_ = os.write_entire_file(
-		fmt.tprintf("%s/read-search-only.md", agents_dir),
-		transmute([]u8)string("---\ndescription: Read and search only\nmode: read-only\ntools: [read, search]\n---\nInspect files only.\n"),
-	)
+	tk_write(fmt.tprintf("%s/claude-model-agent.md", agents_dir), "---\ndescription: Non-OpenAI model\nmodel: claude-bridge/claude-opus-4-6\n---\nPlain writer body.\n")
+	tk_write(fmt.tprintf("%s/read-search-only.md", agents_dir), "---\ndescription: Read and search only\nmode: read-only\ntools: [read, search]\n---\nInspect files only.\n")
 
 	overrides1, staged1 := codex_staged_agent_overrides(0, "", context.temp_allocator)
 	testing.expect(t, strings.contains(staged1, "/harness-skills/codex-deckhand/"), staged1)

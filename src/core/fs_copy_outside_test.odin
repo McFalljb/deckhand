@@ -12,25 +12,17 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
 
 @(private = "file")
-osetup :: proc(tag: string) -> (proj, outside: string) {
-	state = State{}
-	base := fmt.tprintf("%s/dho-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
+osetup :: proc(t: ^testing.T, tag: string) -> (proj, outside: string) {
+	tk_state(t)
+	base := tk_dir(t, fmt.tprintf("dho-%s", tag))
 	os.make_directory_all(fmt.tprintf("%s/proj", base))
 	os.make_directory_all(fmt.tprintf("%s/outside", base))
-	base = fs_real(base, context.allocator)
 	proj = fmt.aprintf("%s/proj", base)
 	outside = fmt.aprintf("%s/outside", base)
 	append(&state.projects, Project{id = new_id(), cwd = strings.clone(proj), label = "proj"})
 	return
-}
-
-@(private = "file")
-owrite :: proc(path: string, text := "x") {
-	os.make_directory_all(tdir(path))
-	_ = os.write_entire_file(path, transmute([]u8)text)
 }
 
 @(private = "file")
@@ -59,10 +51,9 @@ ocopy :: proc(from, to: string, caller: Caller, unique := false) -> (plan: Fs_Co
 @(test)
 fs_copy_outside_source_per_caller :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, outside := osetup("callers")
-	defer {os.remove_all(tdir(proj)); state = State{}}
-	owrite(fmt.tprintf("%s/a.txt", outside), "from finder")
-	owrite(fmt.tprintf("%s/dir/in.txt", outside), "in")
+	proj, outside := osetup(t, "callers")
+	tk_write(fmt.tprintf("%s/a.txt", outside), "from finder")
+	tk_write(fmt.tprintf("%s/dir/in.txt", outside), "in")
 	// the user at this window: a file and a folder copied in
 	_, err := ocopy(fmt.tprintf("%s/a.txt", outside), fmt.tprintf("%s/a.txt", proj), Caller{kind = .UI})
 	testing.expect_value(t, err, "")
@@ -97,29 +88,28 @@ fs_copy_outside_source_per_caller :: proc(t: ^testing.T) {
 @(test)
 fs_copy_outside_source_rules :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, outside := osetup("rules")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := osetup(t, "rules")
 	// a source inside a project keeps fs_check's refusals: its .git, the project's own folder
 	os.make_directory_all(fmt.tprintf("%s/.git", proj))
-	owrite(fmt.tprintf("%s/.git/config", proj), "[core]")
+	tk_write(fmt.tprintf("%s/.git/config", proj), "[core]")
 	_, e := ocopy(fmt.tprintf("%s/.git/config", proj), fmt.tprintf("%s/c.txt", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, "not inside .git")
 	_, e = ocopy(proj, fmt.tprintf("%s/p2", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, "not on a project folder itself")
 	// an outside source in a .git folder (any case) is refused too
-	owrite(fmt.tprintf("%s/repo/.GIT/HEAD", outside), "ref")
+	tk_write(fmt.tprintf("%s/repo/.GIT/HEAD", outside), "ref")
 	_, e = ocopy(fmt.tprintf("%s/repo/.GIT/HEAD", outside), fmt.tprintf("%s/h.txt", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, "not inside .git")
 	_, e = ocopy(fmt.tprintf("%s/repo/.GIT", outside), fmt.tprintf("%s/g", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, "not inside .git")
 	// an outside folder's own .git is left out (fs_copy's rule)
-	owrite(fmt.tprintf("%s/repo/f.txt", outside), "f")
+	tk_write(fmt.tprintf("%s/repo/f.txt", outside), "f")
 	plan, e2 := ocopy(fmt.tprintf("%s/repo", outside), fmt.tprintf("%s/repo", proj), Caller{kind = .UI})
 	testing.expect_value(t, e2, "")
 	testing.expect(t, os.exists(fmt.tprintf("%s/repo/f.txt", proj)) && !os.exists(fmt.tprintf("%s/repo/.GIT", proj)), "copied without .GIT")
 	testing.expect(t, len(plan.skipped) == 1 && strings.contains(plan.skipped[0].why, "git"), "said")
 	// a link is copied as a link (never followed), also as the source itself
-	owrite(fmt.tprintf("%s/secret.txt", outside), "secret")
+	tk_write(fmt.tprintf("%s/secret.txt", outside), "secret")
 	posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/secret.txt", outside), context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/ln", outside), context.temp_allocator))
 	_, e = ocopy(fmt.tprintf("%s/ln", outside), fmt.tprintf("%s/ln", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, "")
@@ -133,8 +123,8 @@ fs_copy_outside_source_rules :: proc(t: ^testing.T) {
 	_, e = ocopy(tdir(proj), fmt.tprintf("%s/up", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, FS_COPY_INTO_ITSELF)
 	// a credential at the top: refused; inside a folder: left out and said
-	owrite(fmt.tprintf("%s/cfg/.credentials.json", outside), "{}")
-	owrite(fmt.tprintf("%s/cfg/notes.txt", outside), "n")
+	tk_write(fmt.tprintf("%s/cfg/.credentials.json", outside), "{}")
+	tk_write(fmt.tprintf("%s/cfg/notes.txt", outside), "n")
 	_, e = ocopy(fmt.tprintf("%s/cfg/.credentials.json", outside), fmt.tprintf("%s/c.json", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, "it is a credential: not copied")
 	plan, e2 = ocopy(fmt.tprintf("%s/cfg", outside), fmt.tprintf("%s/cfg", proj), Caller{kind = .UI})
@@ -150,12 +140,11 @@ fs_copy_outside_source_rules :: proc(t: ^testing.T) {
 @(test)
 fs_copy_outside_source_case_variant :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, outside := osetup("case")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := osetup(t, "case")
 	other := fmt.aprintf("%s/other", tdir(proj))
 	os.make_directory_all(other)
 	append(&state.projects, Project{id = new_id(), cwd = strings.clone(other), label = "other"})
-	owrite(fmt.tprintf("%s/f.txt", proj), "f")
+	tk_write(fmt.tprintf("%s/f.txt", proj), "f")
 	variant := fmt.tprintf("%s/PROJ", tdir(proj))
 	if !os.exists(variant) do return // a volume that keeps case: no such spelling
 	_, e := ocopy(variant, fmt.tprintf("%s/p", other), Caller{kind = .UI})
@@ -171,16 +160,15 @@ fs_copy_outside_source_case_variant :: proc(t: ^testing.T) {
 @(test)
 fs_copy_outside_source_secrets :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	proj, outside := osetup("secrets")
-	defer {os.remove_all(tdir(proj)); state = State{}}
+	proj, outside := osetup(t, "secrets")
 	tk_env_keep(t, "HOME")
 	home := fmt.tprintf("%s/home", outside)
 	os.set_env("HOME", home)
-	owrite(fmt.tprintf("%s/.aws/credentials", home), "[default]")
-	owrite(fmt.tprintf("%s/.netrc", home), "machine x")
-	owrite(fmt.tprintf("%s/id_ed25519", outside), "key")
-	owrite(fmt.tprintf("%s/keys/server.pem", outside), "pem")
-	owrite(fmt.tprintf("%s/keys/ok.txt", outside), "ok")
+	tk_write(fmt.tprintf("%s/.aws/credentials", home), "[default]")
+	tk_write(fmt.tprintf("%s/.netrc", home), "machine x")
+	tk_write(fmt.tprintf("%s/id_ed25519", outside), "key")
+	tk_write(fmt.tprintf("%s/keys/server.pem", outside), "pem")
+	tk_write(fmt.tprintf("%s/keys/ok.txt", outside), "ok")
 	for src in ([]string{fmt.tprintf("%s/.aws/credentials", home), fmt.tprintf("%s/.aws", home), fmt.tprintf("%s/.netrc", home), fmt.tprintf("%s/id_ed25519", outside)}) {
 		_, e := ocopy(src, fmt.tprintf("%s/s", proj), Caller{kind = .UI})
 		testing.expectf(t, e == FS_COPY_SECRET, "%s: %s", src, e)
@@ -196,7 +184,7 @@ fs_copy_outside_source_secrets :: proc(t: ^testing.T) {
 	testing.expect_value(t, e, "")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/h/.aws", proj)) && !os.exists(fmt.tprintf("%s/h/.netrc", proj)), "secrets left out")
 	// inside a project: the user's own tree copy, as before
-	owrite(fmt.tprintf("%s/in.pem", proj), "pem")
+	tk_write(fmt.tprintf("%s/in.pem", proj), "pem")
 	_, e = ocopy(fmt.tprintf("%s/in.pem", proj), fmt.tprintf("%s/in2.pem", proj), Caller{kind = .UI})
 	testing.expect_value(t, e, "")
 }

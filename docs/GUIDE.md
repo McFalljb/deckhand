@@ -3226,6 +3226,23 @@ it may step in per session, the harnesses (none picked: all three), **Projects �
 picker; none picked: **All projects**), models and why. **Check past sessions for loops** looks
 through recent sessions for loops a policy would have caught.
 
+**No long foreground sleep.** A **Command guardrail** with the rule **No long foreground sleep**
+(`no_foreground_sleep`) catches a foreground shell call that waits with a `sleep` of 15 seconds or
+more: also in `;`, `&&` and `|` chains, `if`, `case` and `for`/`while`/`until` loops, `timeout N
+sleep …` (at most N seconds), and a `wait` for a `sleep` started with `&`; not `bash_bg` or Claude
+Code's background shells, and not a `sleep` whose whole command, group or loop a lone `&`
+backgrounds. Nothing is on until you add the policy and save it: enabled, it sends the agent a
+short reminder (pi: start long waits with `bash_bg` or `monitor`; Claude Code: Bash with
+`run_in_background`, or `Monitor`); in shadow mode it only counts. It never blocks the command.
+Like every command guardrail it applies in pi tabs as well as Claude Code; pi subagent children
+don't get policies yet. To see how often it would fire, run
+`node scripts/policy-backtest.mjs --rule no_foreground_sleep --days 14` in a Deckhand checkout: it
+reads your pi, Deckhand subagent and Claude Code transcripts, writes nothing, and prints the
+matches by harness, parent or subagent child and project, the seconds slept, and up to 15 sample
+commands, each cut around the `sleep` that matched. Redacting secrets from the samples is best
+effort (token shapes, `key=value`, `Bearer`, `--password`/`--token` values, mysql's `-p`,
+`-u user:pass`, URL passwords), so read them before you paste them anywhere.
+
 ### Extensions & mods
 
 The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files
@@ -3431,8 +3448,8 @@ One four-step loop governs everything:
 **Cross-harness policies, command guardrails & shadow mode:**
 - **Cross-harness (pi, Claude Code, Codex):** local transcript search, Loaded memory at session start, shared skills, end-of-session review suggestions, weekly Curator, and cross-harness policy scoping (`scope_harnesses` accepts `pi`, `claude`, `codex`, or empty for all harnesses; `policy_active` is queryable across all three harnesses).
 - **Live runtime enforcement by harness:**
-  - **pi:** live runtime loop-breakers (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row).
-  - **Claude Code (`PreToolUse` Bash hook):** deterministic command guardrails (`command_guard`) for fixed, Deckhand-vetted shell command rules (`prefer_rg_over_grep`, `prefer_fd_over_find`, `require_tests_before_push`) evaluated before Bash tool calls with zero LLM calls and fixed vetted guidance (never arbitrary regexes or LLM-authored text).
+  - **pi:** live runtime loop-breakers (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row), and the same deterministic command guardrails as Claude Code, checked as a foreground `bash` call starts (never `bash_bg`); not yet in pi subagent children. `no_foreground_sleep` names each harness's own background tools; see [Policies & guardrails](#policies--guardrails) for it and its backtest.
+  - **Claude Code (`PreToolUse` Bash hook):** deterministic command guardrails (`command_guard`) for fixed, Deckhand-vetted shell command rules (`prefer_rg_over_grep`, `prefer_fd_over_find`, `require_tests_before_push`, `no_foreground_sleep`) evaluated before Bash tool calls with zero LLM calls and fixed vetted guidance (never arbitrary regexes or LLM-authored text).
   - **Codex:** policies scoped to `codex` are schema-supported, persisted, and queryable via `policy_active` (live runtime hooks for Codex are not yet wired).
 - **7-day shadow mode:** policies can start in shadow mode (`shadow_mode`, default 7 days), logging matching calls (`shadow: true`) to `policy-triggers.jsonl` without nudging or interfering, and surfacing a 7-day summary (`"would have caught N calls this week"`) in **Settings → Policies** (`policy_list`).
 - **Prose→guardrail escalation:** when a user-approved Loaded memory rule (e.g., preferring `rg` over `grep`) is still violated by actual Bash/shell tool calls in 3+ recent matching sessions over 14 days, Atlas stages a 7-day shadow `command_guard` proposal in **Atlas → Inbox** (local approval required; never auto-applied).

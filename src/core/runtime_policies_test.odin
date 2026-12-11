@@ -1,5 +1,6 @@
 package core
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -531,4 +532,84 @@ runtime_policies_cross_harness_and_shadow_mode :: proc(t: ^testing.T) {
 	// policy_list omits shadow_summary ("") for enforced policy pol_rg_enforced.
 	ls_en := run_command(Policy_List{}, ui)
 	testing.expectf(t, ls_en.ok && strings.contains(ls_en.data, `"id":"pol_rg_enforced"`) && strings.contains(ls_en.data, `"shadow_active":false,"shadow_hits_7d":0,"shadow_summary":""`), "enforced policy must have empty shadow_summary: %s", ls_en.data)
+}
+
+// The cases shared with the Claude hook's and pi's copies of the matcher.
+NO_FOREGROUND_SLEEP_CASES :: #load("../../integrations/pi/test/fixtures/no-foreground-sleep.json", string)
+
+@(test)
+runtime_policies_no_foreground_sleep_matcher :: proc(t: ^testing.T) {
+	v, err := json.parse_string(NO_FOREGROUND_SLEEP_CASES, allocator = context.temp_allocator)
+	testing.expect(t, err == nil, "fixture parses")
+	o := v.(json.Object)
+	n := 0
+	for want in ([]bool{true, false}) {
+		for c in o[want ? "match" : "no_match"].(json.Array) {
+			cmd := string(c.(json.String))
+			testing.expectf(t, policy_match_command_guard(POLICY_RULE_NO_FOREGROUND_SLEEP, cmd) == want, "no_foreground_sleep on %q: want %v", cmd, want)
+			n += 1
+		}
+	}
+	testing.expect(t, n >= 40, "fixture has its cases")
+	// The rule is vetted, with its fixed nudge; the other rules ignore sleep.
+	testing.expect(t, policy_rule_valid(POLICY_RULE_NO_FOREGROUND_SLEEP))
+	testing.expect(t, strings.contains(policy_vetted_nudge_text(POLICY_KIND_COMMAND_GUARD, POLICY_RULE_NO_FOREGROUND_SLEEP), "Long waits cost a model step per check."))
+	testing.expect(t, !policy_match_command_guard(POLICY_RULE_PREFER_RG, "sleep 60"))
+}
+
+@(test)
+runtime_policies_no_foreground_sleep_needs_approval_and_harness_text :: proc(t: ^testing.T) {
+	root := fmt.tprintf("%s/pd-rtpol-sleep-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	data_d := fmt.tprintf("%s/data", root)
+	repo := fmt.tprintf("%s/repo", root)
+	os.make_directory_all(data_d)
+	os.make_directory_all(repo)
+	old_home := home_root
+	old_open := state.open_sessions
+	defer {
+		home_root = old_home
+		state.open_sessions = old_open
+		ledger_reset()
+		runtime_policies_reset_tab_counts()
+		_ = os.remove_all(root)
+	}
+	home_root = data_d
+	ledger_reset(data_d)
+	runtime_policies_reset_tab_counts()
+
+	pi_tab_id: u64 = 9201
+	cl_tab_id: u64 = 9202
+	s := Open_Session{id = 8201, agent = .Pi, cwd = repo}
+	s.tabs = make([dynamic]Tab, context.temp_allocator)
+	append(&s.tabs, Tab{id = pi_tab_id, kind = Pi_Tab{model = "m"}, title = "pi", status = .Running})
+	append(&s.tabs, Tab{id = cl_tab_id, kind = Claude_Tab{harness = .Claude, session_id = "cl-sleep", model = "m"}, title = "Claude", status = .Running})
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	append(&state.open_sessions, s)
+	ui := Caller{kind = .UI}
+	pi_caller := Caller{kind = .Panel, tab_id = pi_tab_id}
+	cl_caller := Caller{kind = .Panel, tab_id = cl_tab_id, claude = true}
+
+	// Nothing is active, listed or recordable until the user approves a policy for the rule.
+	for r in ([]Result{run_command(Policy_Active{}, pi_caller), run_command(Policy_Active{harness = "claude"}, cl_caller)}) {
+		testing.expectf(t, r.ok && r.data == `{"policies":[]}`, "no policy before approval: %s", r.data)
+	}
+	ls0 := run_command(Policy_List{}, ui)
+	testing.expectf(t, ls0.ok && strings.contains(ls0.data, `"count":0`), "nothing listed: %s", ls0.data)
+	testing.expect(t, !run_command(Policy_Trigger_Record{policy_id = "builtin-no-foreground-sleep"}, pi_caller).ok, "no built-in id is accepted")
+
+	// Approved for every harness: each agent is told about its own tools.
+	r_en := run_command(Policy_Set{id = "pol-sleep", kind = POLICY_KIND_COMMAND_GUARD, rule = POLICY_RULE_NO_FOREGROUND_SLEEP, enabled = true, why = "owner approved"}, ui)
+	testing.expectf(t, r_en.ok, "approve no_foreground_sleep: %s", r_en.error)
+	act_pi := run_command(Policy_Active{}, pi_caller)
+	testing.expectf(t, act_pi.ok && strings.contains(act_pi.data, `"id":"pol-sleep"`) && strings.contains(act_pi.data, "`bash_bg`") && strings.contains(act_pi.data, `"shadow_mode":false`), "pi text: %s", act_pi.data)
+	act_cl := run_command(Policy_Active{harness = "claude"}, cl_caller)
+	testing.expectf(t, act_cl.ok && strings.contains(act_cl.data, "run_in_background: true") && !strings.contains(act_cl.data, "bash_bg"), "claude text: %s", act_cl.data)
+	testing.expect(t, !strings.contains(policy_vetted_nudge_text(POLICY_KIND_COMMAND_GUARD, POLICY_RULE_NO_FOREGROUND_SLEEP, "codex"), "bash_bg"), "codex: no pi tools")
+	testing.expect_value(t, policy_vetted_nudge_text(POLICY_KIND_COMMAND_GUARD, POLICY_RULE_PREFER_RG, "claude"), POLICY_NUDGE_PREFER_RG)
+
+	// An enforced hit nudges (the transient notice) like the other guardrails.
+	tr := run_command(Policy_Trigger_Record{policy_id = "pol-sleep", triggers_in_session = 1}, cl_caller)
+	testing.expectf(t, tr.ok && strings.contains(tr.data, `"shadow":false`) && strings.contains(tr.data, `"recorded":true`), "enforced hit: %s", tr.data)
+	testing.expect_value(t, state.open_sessions[0].tabs[1].nudge_notice, "Deckhand nudged Claude (long foreground sleep) · Why?")
+	_ = tab_clear_nudge_notice(&state.open_sessions[0].tabs[1])
 }

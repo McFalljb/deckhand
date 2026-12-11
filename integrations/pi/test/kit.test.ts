@@ -839,6 +839,107 @@ test("read-only scratch folder: writes under DECKHAND_SCRATCH are allowed, escap
 	assert.deepEqual(commandVerdict("rm -rf /tmp/x", false), { confirm: [] });
 });
 
+test("read-only scratch folder: the security review's bypasses are all blocked", () => {
+	const scratch = makeScratch("sec-review", TMP_ROOT)!;
+	const S = scratch;
+	const bypasses = [
+		// the variable changed or dropped in the same command
+		"DECKHAND_SCRATCH=/victim; echo pwn > $DECKHAND_SCRATCH/c1",
+		"export DECKHAND_SCRATCH=/victim && touch $DECKHAND_SCRATCH/c2",
+		"unset DECKHAND_SCRATCH; mkdir -p $DECKHAND_SCRATCH/tmp/.../c3",
+		"for DECKHAND_SCRATCH in /victim; do echo pwn > $DECKHAND_SCRATCH/c4; done",
+		"read DECKHAND_SCRATCH <<< /victim; echo pwn > $DECKHAND_SCRATCH/c5",
+		"declare DECKHAND_SCRATCH=/victim; touch $DECKHAND_SCRATCH/c5b",
+		"f() { local DECKHAND_SCRATCH=/victim; touch $DECKHAND_SCRATCH/c5c; }; f",
+		"echo ${DECKHAND_SCRATCH:=/victim} > $DECKHAND_SCRATCH/c5d",
+		"IFS=/; rm -rf $DECKHAND_SCRATCH/x",
+		// nested shells: another environment (or another machine)
+		"DECKHAND_SCRATCH=/victim bash -c 'echo pwn > $DECKHAND_SCRATCH/c6'",
+		"env DECKHAND_SCRATCH=/victim sh -c 'echo pwn > $DECKHAND_SCRATCH/c7'",
+		"env -u DECKHAND_SCRATCH /bin/sh -c 'echo pwn > $DECKHAND_SCRATCH/tmp/.../c9'",
+		"ssh root@host 'rm -rf $DECKHAND_SCRATCH/etc/x'",
+		"ssh root@host 'journalctl -n 50 > $DECKHAND_SCRATCH/log'",
+		`ssh root@host 'journalctl -n 50 > ${S}/log'`,
+		"ssh root@host <<'EOF'\necho x > $DECKHAND_SCRATCH/log\nEOF",
+		"bash -c 'echo x > $DECKHAND_SCRATCH/a'",
+		"eval 'echo x > $DECKHAND_SCRATCH/a'",
+		"bash <<'EOF'\necho x > $DECKHAND_SCRATCH/a\nEOF",
+		// operands added at run time, through a nested shell
+		"echo ../../../victim/c13 | xargs -I{} sh -c 'echo pwn > \"$DECKHAND_SCRATCH/{}\"'",
+		"find ../../../victim -maxdepth 0 -exec sh -c 'touch \"$DECKHAND_SCRATCH/{}/c14\"' \\;",
+		"parallel 'touch \"$DECKHAND_SCRATCH/{}\"' ::: ../../../victim/c15",
+		"echo pwn > \"$DECKHAND_SCRATCH/{}\"",
+		// ANSI-C quoting hides `..`
+		`echo pwn > $'${S}/\\x2e\\x2e/\\x2e\\x2e/\\x2e\\x2e/victim/c11'`,
+		`touch $'${S}/\\056\\056/\\056\\056/\\056\\056/victim/c12'`,
+		`touch "$DECKHAND_SCRATCH"$'/\\x2e\\x2e/c12b'`,
+		// removing the folder itself (it could not come back)
+		"rm -rf $DECKHAND_SCRATCH",
+		"rm -rf $DECKHAND_SCRATCH/",
+		"rm -rf \"${DECKHAND_SCRATCH}/.\"",
+		`rm -r ${S}`,
+	];
+	for (const c of bypasses) {
+		assert.ok(mutatingReason(c, { scratch: S }), `scanner allowed: ${c}`);
+		assert.match(commandVerdict(c, true, [], S).block ?? "", /^Read-only session/, `verdict allowed: ${c}`);
+	}
+	// What the folder is for still works, including subshells and command substitution in the same shell.
+	for (const c of [
+		"(mkdir -p $DECKHAND_SCRATCH/a && git log > $DECKHAND_SCRATCH/a/log)",
+		"echo \"$(git rev-parse HEAD)\" > \"$DECKHAND_SCRATCH/head\"",
+		"rg DECKHAND_SCRATCH src", // mentioning the name in a read-only command is fine
+		"rm -rf $DECKHAND_SCRATCH/a",
+	]) assert.equal(mutatingReason(c, { scratch: S }), undefined, c);
+});
+
+test("read-only scratch folder: a refused write says where scratch files go", () => {
+	const scratch = makeScratch("hint", TMP_ROOT)!;
+	const hint = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
+	for (const c of ["echo x > /tmp/x", "mkdir -p /tmp/x", "rm -rf /tmp/x", "touch out.txt", "git log | tee /tmp/l", "cp a /tmp/b"])
+		assert.ok(commandVerdict(c, true, [], scratch).block!.endsWith(hint), c);
+	// Not for other refusals, and not without a scratch folder.
+	assert.ok(!commandVerdict("git commit -m x", true, [], scratch).block!.includes("DECKHAND_SCRATCH"));
+	assert.ok(!commandVerdict("echo x > /tmp/x", true).block!.includes("DECKHAND_SCRATCH"));
+});
+
+test("makeScratch: refuses a symlinked or foreign folder, tightens a loose one, prunes its own old folders", () => {
+	const tmp = mkdtempSync(path.join(TMP_ROOT, "mk-"));
+	// symlinked root
+	const elsewhere = mkdtempSync(path.join(TMP_ROOT, "elsewhere-"));
+	symlinkSync(elsewhere, path.join(tmp, "deckhand-scratch"));
+	assert.equal(makeScratch("a", tmp), undefined, "symlinked deckhand-scratch");
+	rmSync(path.join(tmp, "deckhand-scratch"));
+	// symlinked session folder
+	mkdirSync(path.join(tmp, "deckhand-scratch"), { mode: 0o700 });
+	symlinkSync(elsewhere, path.join(tmp, "deckhand-scratch", "b"));
+	assert.equal(makeScratch("b", tmp), undefined, "symlinked session folder");
+	// another user's folder
+	assert.equal(makeScratch("c", tmp, process.getuid!() + 1), undefined, "wrong owner");
+	// a loose folder of ours is made 0700
+	mkdirSync(path.join(tmp, "deckhand-scratch", "d"));
+	fs.chmodSync(path.join(tmp, "deckhand-scratch", "d"), 0o777);
+	fs.chmodSync(path.join(tmp, "deckhand-scratch"), 0o755);
+	const d = makeScratch("d", tmp)!;
+	assert.equal(fs.statSync(d).mode & 0o777, 0o700);
+	assert.equal(fs.statSync(path.dirname(d)).mode & 0o777, 0o700);
+	// pruning: our folders older than 7 days go; new ones, the current one and symlinks stay (never followed)
+	const root = path.join(tmp, "deckhand-scratch");
+	const old = path.join(root, "old"), fresh = path.join(root, "fresh");
+	for (const f of [old, fresh]) { mkdirSync(path.join(f, "sub"), { recursive: true }); writeFileSync(path.join(f, "sub", "x"), "x"); }
+	writeFileSync(path.join(elsewhere, "keep"), "k");
+	symlinkSync(elsewhere, path.join(old, "link"));
+	const long = new Date(Date.now() - 8 * 86400_000);
+	fs.utimesSync(old, long, long);
+	fs.utimesSync(d, long, long); // the session's own folder is never pruned
+	fs.lutimesSync(path.join(root, "b"), long, long);
+	makeScratch("d", tmp);
+	assert.equal(fs.existsSync(old), false, "old folder pruned");
+	assert.equal(fs.existsSync(fresh), true);
+	assert.equal(fs.existsSync(d), true);
+	assert.equal(fs.lstatSync(path.join(root, "b")).isSymbolicLink(), true, "a symlink entry is left alone");
+	assert.equal(fs.readFileSync(path.join(elsewhere, "keep"), "utf8"), "k", "the symlink's target is untouched");
+});
+
 test("read-only scratch folder: made at session start and exported as DECKHAND_SCRATCH; not in a writer session", async () => {
 	const saved = { tmp: process.env.TMPDIR, scratch: process.env.DECKHAND_SCRATCH };
 	const tmp = mkdtempSync(path.join(TMP_ROOT, "tmpdir-"));

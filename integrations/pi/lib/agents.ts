@@ -273,6 +273,7 @@ Anything that could not be verified from primary sources or requires a local spi
 
 	simplifier: `Runtime rules:
 - If a tradeoff requires a product or scope decision, ask with \`contact_supervisor\` (reason \`need_decision\`) or list it explicitly under Tradeoffs.
+- Scratch files only under \`$DECKHAND_SCRATCH\`.
 
 Output:
 

@@ -30,8 +30,15 @@
  * output redirections and `SCRATCH_COMMANDS` run directly (not through xargs, parallel, find -exec
  * or fd -x, which add operands) are allowed when every target is under that folder: written as
  * `$DECKHAND_SCRATCH/...`, `${DECKHAND_SCRATCH}/...` or the literal path, with no `..` segment, no
- * glob, and no symlink leading out of the folder (the nearest existing ancestor, and the target
- * itself when it exists, are resolved with realpath).
+ * glob, no `{ }`, no `$'...'` quoting, and no symlink leading out of the folder (the nearest
+ * existing ancestor, and the target itself when it exists, are resolved with realpath); `rm` of the
+ * folder itself is refused. Only in the command's own shell: never inside text a nested shell
+ * runs (`bash -c`, `eval`, `ssh`, `watch`, `flock -c`, a heredoc fed to a shell, ...), whose
+ * environment (or machine) may differ. And not at all when the command names DECKHAND_SCRATCH
+ * other than as `$DECKHAND_SCRATCH` / `${DECKHAND_SCRATCH}` (an assignment, `export`, `unset`,
+ * `read`, `for`, `declare`, `env -u`, `${DECKHAND_SCRATCH:=...}`) or mentions IFS: such a command
+ * could change what the variable expands to. Obfuscated changes (a name built at run time) are out
+ * of scope, like interpreters.
  */
 
 import { lstatSync, realpathSync } from "node:fs";
@@ -67,37 +74,51 @@ class Refuse {
 
 const EMPTY_STDIN: StdinInfo = { piped: false, hereStrings: [], heredocs: [] };
 const baseName = (s: string) => s.slice(s.lastIndexOf("/") + 1);
-const scanNested = (text: string, depth: number) => scanShell(text, depth + 1);
-
 // The scratch root for the scan in progress (mutatingReason sets it; scans are synchronous).
 let scratch: { given: string; real: string } | undefined;
-// "$DECKHAND_SCRATCH/any text", or $DECKHAND_SCRATCH (bare or in quotes) then plain path characters.
-const SCRATCH_VAR = /^(?:"(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})(\/[^"$`\\]*)?"|("?)(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})\2(\/[A-Za-z0-9._@%+=:,\/-]*)?)$/;
-const under = (p: string, root: string) => p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
+/** Runs `fn` with no scratch exemption: for text another shell runs (see the header). */
+function withoutScratch<T>(fn: () => T): T {
+	const saved = scratch;
+	scratch = undefined;
+	try { return fn(); } finally { scratch = saved; }
+}
+const scanNested = (text: string, depth: number) => withoutScratch(() => scanShell(text, depth + 1));
 
-/** Whether `w` names a path under the scratch folder that cannot lead out of it. */
-function inScratch(w: Word): boolean {
-	if (!scratch || w.isProcSub || w.hasCmdSubst || w.hasUnquotedBrace) return false;
+// "$DECKHAND_SCRATCH/any text", or $DECKHAND_SCRATCH (bare or in quotes) then plain path characters.
+const SCRATCH_VAR = /^(?:"(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})(\/[^"$`\\{}]*)?"|("?)(?:\$DECKHAND_SCRATCH|\$\{DECKHAND_SCRATCH\})\2(\/[A-Za-z0-9._@%+=:,\/-]*)?)$/;
+const under = (p: string, root: string) => p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
+const trimSlash = (p: string) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p);
+
+/** The path `w` names when it is under the scratch folder and cannot lead out of it; else undefined. */
+function inScratch(w: Word): string | undefined {
+	if (!scratch || w.isProcSub || w.hasCmdSubst || w.hasUnquotedBrace) return undefined;
+	const raw = w.raw ?? w.text;
+	if (raw.includes("$'")) return undefined; // ANSI-C escapes (\x2e) the checks below would not see
 	let p: string;
 	if (w.hasExpansion) {
-		const m = SCRATCH_VAR.exec(w.raw ?? "");
-		if (!m) return false;
+		const m = SCRATCH_VAR.exec(raw);
+		if (!m) return undefined;
+		// unquoted, the folder's own path would be split or globbed if it had such characters
+		if (m[1] === undefined && m[2] === "" && /[\s*?[]/.test(scratch.given)) return undefined;
 		p = scratch.given + (m[1] ?? m[3] ?? "");
-	} else p = w.text;
-	if (!path.isAbsolute(p) || /[*?[]/.test(p) || p.split("/").includes("..")) return false;
-	p = path.normalize(p);
-	if (!under(p, scratch.given) && !under(p, scratch.real)) return false;
+	} else {
+		if (/[{}]/.test(raw)) return undefined;
+		p = w.text;
+	}
+	if (!path.isAbsolute(p) || /[*?[{}]/.test(p.slice(scratch.given.length)) || p.split("/").includes("..")) return undefined;
+	p = trimSlash(path.normalize(p));
+	if (!under(p, scratch.given) && !under(p, scratch.real)) return undefined;
 	try {
 		let probe = p;
 		for (;;) {
-			try { lstatSync(probe); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") return false; }
+			try { lstatSync(probe); break; } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") return undefined; }
 			const up = path.dirname(probe);
-			if (up === probe) return false;
+			if (up === probe) return undefined;
 			probe = up;
 		}
-		return under(realpathSync(probe), scratch.real);
+		return under(realpathSync(probe), scratch.real) ? p : undefined;
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 
@@ -111,7 +132,10 @@ function scratchCommandOk(cmd: string, args: Word[]): boolean {
 			if (w.text.startsWith("--") || ![...w.text.slice(1)].every((c) => flags.includes(c))) return false;
 			continue;
 		}
-		if (!inScratch(w)) return false;
+		const p = inScratch(w);
+		if (!p) return false;
+		// removing the folder itself would leave the session without one
+		if (cmd === "rm" && (p === scratch!.given || p === scratch!.real)) return false;
 		operands++;
 	}
 	return operands > 0;
@@ -639,7 +663,7 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 				body += line + "\n";
 			}
 			if (!closed) fail(`could not parse: unterminated heredoc (${hd.delim})`);
-			if (hd.execAsShell) scanShellInner(body, d + 1, "command");
+			if (hd.execAsShell) withoutScratch(() => scanShellInner(body, d + 1, "command"));
 			else if (!hd.quoted) scanShellInner(body, d + 1, "heredoc");
 		}
 	};
@@ -838,7 +862,11 @@ export function mutatingReason(cmd: string, opts?: { scratch?: string }): string
 	let real: string | undefined;
 	// The folder itself must be a directory, not a symlink (its parents may be: /var -> /private/var).
 	try { if (opts?.scratch && path.isAbsolute(opts.scratch) && lstatSync(opts.scratch).isDirectory()) real = realpathSync(opts.scratch); } catch {}
-	scratch = real ? { given: path.normalize(opts!.scratch!), real } : undefined;
+	// A command that names the variable other than by expanding it, or touches IFS, could change
+	// what $DECKHAND_SCRATCH expands to: no exemption (it is scanned as without a folder).
+	const named = cmd.replace(/\$DECKHAND_SCRATCH(?![A-Za-z0-9_])|\$\{DECKHAND_SCRATCH\}/g, "").includes("DECKHAND_SCRATCH");
+	if (named || /\bIFS\b/.test(cmd)) real = undefined;
+	scratch = real ? { given: trimSlash(path.normalize(opts!.scratch!)), real } : undefined;
 	try { return scanShell(cmd, 0); } finally { scratch = undefined; }
 }
 

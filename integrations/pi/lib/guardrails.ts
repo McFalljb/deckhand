@@ -27,7 +27,7 @@
  * Commands the user types with `!` go through user_bash, not tool_call, and are not gated.
  */
 
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
@@ -334,6 +334,12 @@ export function redact(s: string, assignments: boolean): string {
 
 export const MAX_TESTED = 64 * 1024;
 
+// A refusal for writing a file (a redirect, or a command the scratch folder allows), which the
+// scratch folder may answer.
+const SCRATCH_WRITE_REASON = /^(?:redirects |tee writes |(?:mkdir|rm|cp|mv|touch)$)/;
+const SCRATCH_HINT = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
+const SCRATCH_MAX_AGE_MS = 7 * 86400_000;
+
 /**
  * Pure verdict for one shell command against the active rules: a block reason, or the reasons it
  * needs confirmation. Read-only sessions block mutating commands whatever the rules say, except
@@ -345,7 +351,8 @@ export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [
 		if (reason) {
 			const clean = redact(reason, true).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 			const clipped = clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
-			return { block: `Read-only session: mutating commands are not allowed. (${clipped})`, confirm: [] };
+			const hint = scratch && SCRATCH_WRITE_REASON.test(reason) ? ` ${SCRATCH_HINT}` : "";
+			return { block: `Read-only session: mutating commands are not allowed. (${clipped})${hint}`, confirm: [] };
 		}
 	}
 	// User regexes see at most the first MAX_TESTED chars, so a slow pattern cannot stall on a huge command.
@@ -424,9 +431,11 @@ export function markerWrite(toolName: string, input: unknown, redactedHere: bool
 
 /**
  * Makes a read-only session's private scratch folder, `<tmp>/deckhand-scratch/<session-id>`, both
- * levels mode 0700, real directories this user owns. undefined: it could not be made safely.
+ * levels mode 0700, real directories this user (`uid`) owns; a looser mode is tightened. Then
+ * removes this user's other session folders there not changed for 7 days (a symlink entry is left
+ * alone, and removal never follows one). undefined: it could not be made safely.
  */
-export function makeScratch(sessionId: string, tmp = os.tmpdir()): string | undefined {
+export function makeScratch(sessionId: string, tmp = os.tmpdir(), uid = process.getuid?.()): string | undefined {
 	const id = sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || `pid-${process.pid}`;
 	const root = path.join(tmp, "deckhand-scratch");
 	try {
@@ -437,13 +446,21 @@ export function makeScratch(sessionId: string, tmp = os.tmpdir()): string | unde
 				if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
 			}
 			const st = lstatSync(d);
-			if (!st.isDirectory() || st.uid !== process.getuid?.()) return undefined;
+			if (!st.isDirectory() || st.uid !== uid) return undefined;
 			chmodSync(d, 0o700);
 		}
-		return path.join(root, id);
 	} catch {
 		return undefined;
 	}
+	try {
+		for (const name of readdirSync(root)) {
+			if (name === id) continue;
+			const d = path.join(root, name);
+			const st = lstatSync(d);
+			if (st.isDirectory() && st.uid === uid && Date.now() - st.mtimeMs > SCRATCH_MAX_AGE_MS) rmSync(d, { recursive: true, force: true });
+		}
+	} catch {} // pruning is best effort
+	return path.join(root, id);
 }
 
 export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }): (pi: ExtensionAPI) => void {

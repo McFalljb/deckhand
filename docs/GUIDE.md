@@ -2527,9 +2527,16 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
     `DECKHAND_SCRATCH` in its shell environment. There, output redirections and `mkdir`, `rm`,
     `cp`, `mv`, `touch` and `tee` are allowed when every path is under that folder: written as
     `$DECKHAND_SCRATCH/...`, `${DECKHAND_SCRATCH}/...` or the folder's literal path, with no `..`,
-    no glob, and no symlink leading out of it, and not run through `xargs`, `parallel`,
-    `find -exec` or `fd -x`. The reviewer and researcher subagents are told to keep scratch files
-    there. Everything else stays blocked.
+    no glob, no `{ }`, no `$'...'` quoting and no symlink leading out of it, and not run through
+    `xargs`, `parallel`, `find -exec` or `fd -x`. It holds only in the command's own shell, never
+    in text another shell runs (`bash -c`, `eval`, `ssh`, a heredoc fed to a shell), and not for a
+    command that sets, unsets or exports `DECKHAND_SCRATCH` (or mentions it other than as
+    `$DECKHAND_SCRATCH`) or touches `IFS`. `rm` of the folder itself is refused. A refused write
+    says where scratch files go. The reviewer, researcher and simplifier subagents are told to keep
+    scratch files there. Everything else stays blocked. Folders older than 7 days are removed when
+    a later read-only session starts. Interpreters and scripts (including one written to the
+    scratch folder and then run) can still write anywhere: the read-only guard is best effort, not
+    a sandbox.
   `/guardrails` lists the rules.
 - **Background shells** (`shell`, on by default): background shells, monitors and timers for the
   agent (`bash_bg`, `monitor`, `wake_later`, `shell_stop`, `shell_list`, `/shells`), shown in a

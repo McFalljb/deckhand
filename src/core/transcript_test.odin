@@ -39,7 +39,7 @@ package core
 //   ~ SECTION.path = value  a stream field that changed (zero values too); `~ path gone`,
 //                           `~ SECTION gone`. A clock (tr_render) is written relative to the
 //                           script's start: <now>, <now-3m>, <now:s>; `(changed)` after it when it
-//                           moved but reads the same (not one in seconds or ms: not written then)
+//                           moved but reads the same
 //   ! STUB ...              what left the core through a stub (the pi bridge, an OS notification)
 //   @ FILE path = value     a file under the fixture home changed (JSON files field by field)
 //   FAILED: ...             a mistake in the script (an unknown verb, caller, fixture, number...),
@@ -179,6 +179,7 @@ TR_FIXTURES := [?]Tr_Verb {
 		if tr.home == "" do tr_fail(tr, "file: no fixture home")
 		else if len(args) != 2 do tr_fail(tr, "file: PATH TEXT")
 		else if "n" not_in kv do tk_write(fmt.tprintf("%s/%s", tr.home, args[0]), args[1])
+		else if p := fmt.tprintf(args[0], 0); p == args[0] || strings.contains(p, "%!") do tr_fail(tr, "file PATH TEXT n=N: PATH with a %d (%02d..) for 0..N-1")
 		else do for i in 0 ..< tr_u64(kv["n"]) do tk_write(fmt.tprintf("%s/%s", tr.home, fmt.tprintf(args[0], i)), args[1])
 	}},
 	// workspace: the workspace is saved in the home, after each line that changed it (persist.odin)
@@ -214,7 +215,7 @@ TR_FIXTURES := [?]Tr_Verb {
 	}},
 	// rm PATH: a file or folder under the home gone (a folder with all in it)
 	{"rm", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if tr.home == "" || len(args) != 1 do tr_fail(tr, "rm PATH: under a fixture home")
+		if tr.home == "" || len(args) != 1 || !tr_under_home(args[0]) do tr_fail(tr, "rm PATH: under a fixture home")
 		else do os.remove_all(fmt.tprintf("%s/%s", tr.home, args[0]))
 	}},
 	// link PATH TARGET: a symlink under the home to TARGET
@@ -297,6 +298,13 @@ tr_tab :: proc(spec: string) -> Tab {
 	return t
 }
 
+// A fixture home's relative path that stays in it (no /.., no leading /).
+tr_under_home :: proc(p: string) -> bool {
+	if p == "" || p[0] == '/' do return false
+	for part in strings.split(p, "/", context.temp_allocator) do if part == ".." do return false
+	return true
+}
+
 // The script's start (Tr.now), else (a hand-written test) the time.
 tr_now :: proc() -> time.Time {
 	return tr_cur != nil ? tr_cur.now : time.now()
@@ -334,9 +342,12 @@ TR_SHOWS := [?]Tr_Verb {
 	{"attention", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {tr_show_attention(tr)}},
 	// file PATH: a file under the home, every line (`@` lines cut a long one)
 	{"file", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		data, err := os.read_entire_file(fmt.tprintf("%s/%s", tr.home, args[0] if len(args) > 0 else ""), context.temp_allocator)
-		if tr.home == "" || len(args) != 1 do tr_fail(tr, "show file PATH: under a fixture home")
-		else if err != nil do fmt.sbprintf(&tr.out, "  (no file)\n")
+		if tr.home == "" || len(args) != 1 || !tr_under_home(args[0]) {
+			tr_fail(tr, "show file PATH: under a fixture home")
+			return
+		}
+		data, err := os.read_entire_file(fmt.tprintf("%s/%s", tr.home, args[0]), context.temp_allocator)
+		if err != nil do fmt.sbprintf(&tr.out, "  (no file)\n")
 		else do for l in strings.split_lines(strings.trim_suffix(string(data), "\n"), context.temp_allocator) do fmt.sbprintf(&tr.out, "  | %s\n", tr_masked(tr, l))
 	}},
 	// claude_agent ROLE: the agent file a Claude tab's plugin gets for a built-in role
@@ -497,8 +508,9 @@ tr_expand :: proc(tr: ^Tr, s: string) -> (string, bool) {
 	return strings.to_string(b), true
 }
 
-// Each $last(PATH): the field at PATH of the last reply that had data, as JSON (a string quoted), as `reply` writes
-// its path; one it does not have fails the script.
+// Each $last(PATH): the field at PATH of the last reply, as JSON (a string quoted), as `reply` writes
+// its path, and written (`$last(PATH) = value`, masked) under the line. One the last reply does not
+// have fails the script, and so does any after a reply with no data (no older reply's value).
 @(private = "file")
 tr_last :: proc(tr: ^Tr, s: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -509,7 +521,9 @@ tr_last :: proc(tr: ^Tr, s: string) -> string {
 		if i < 0 || end < 0 do break
 		path := rest[i + 6:i + end]
 		v, ok := tr.last[path]
-		if !ok do tr_fail(tr, fmt.tprintf("$last(%s): no such field in the last reply", path))
+		if len(tr.last) == 0 do tr_fail(tr, fmt.tprintf("$last(%s): the last reply had no data", path))
+		else if !ok do tr_fail(tr, fmt.tprintf("$last(%s): no such field in the last reply", path))
+		else do fmt.sbprintf(&tr.out, "  %s\n", tr_masked(tr, fmt.tprintf("$last(%s) = %s", path, v)))
 		strings.write_string(&b, rest[:i])
 		strings.write_string(&b, v)
 		rest = rest[i + end + 1:]
@@ -622,8 +636,7 @@ tr_flatten :: proc(path: string, v: json.Value, into: ^map[string]string) {
 // there); one from the script's start to TR_CLOCK_RUN after it (what the product stamped while
 // the script ran) as <now>; any other to the second (<now+2h>, <now-90s:s>). Nothing is hidden:
 // the value moves, the text moves (tr_diff writes `(changed)` after one that moved within the
-// same text; not a clock in seconds or ms, whose moving within one depends on the machine's speed).
-// A number in the window that is not a clock (a hash): `raw PATH`.
+// same text). A number in the window that is not a clock (a hash): `raw PATH`.
 TR_CLOCK_WINDOW :: 400 * 24 * time.Hour
 TR_CLOCK_RUN :: 10 * time.Minute
 
@@ -678,12 +691,7 @@ tr_diff :: proc(tr: ^Tr, lines: ^[dynamic]string, prefix: string, old: map[strin
 		r := v
 		if !raw {
 			r = tr_render(tr.now, v)
-			if had && tr_render(tr.now, was) == r {
-				// seconds or ms rewritten within the same one do not move: whether two writes fall
-				// in one is the machine's speed, so such a clock is written when its text moves
-				if strings.has_suffix(r, ":s>") || strings.has_suffix(r, ":ms>") do continue
-				r = fmt.tprintf("%s (changed)", r)
-			}
+			if had && tr_render(tr.now, was) == r do r = fmt.tprintf("%s (changed)", r)
 		}
 		append(lines, fmt.tprintf("%s%s = %s", prefix, k, r))
 	}
@@ -868,11 +876,9 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 	inbox_drain()
 	data := r.data
 	for s in tr.nevers do if strings.contains(data, s) do tr_fail(tr, fmt.tprintf("never %q: in the reply", s))
-	if v, err := json.parse_string(data, .JSON, true, context.temp_allocator); data != "" && err == nil {
-		now := make(map[string]string, context.temp_allocator)
-		tr_flatten("", v, &now)
-		tr_keep(&tr.last, now)
-	}
+	now := make(map[string]string, context.temp_allocator) // none: $last has nothing fresh
+	if v, err := json.parse_string(data, .JSON, true, context.temp_allocator); data != "" && err == nil do tr_flatten("", v, &now)
+	tr_keep(&tr.last, now)
 	if len(tr.picks) > 0 do r.data = ""
 	fmt.sbprintf(&tr.out, "  [%s] %s\n", who, tr_masked(tr, result_json(r)))
 	if len(tr.picks) > 0 && data != "" do tr_reply_fields(tr, data)
@@ -908,7 +914,8 @@ tr_picked :: proc(globs: []string, s: string) -> bool {
 	return keep
 }
 
-// s with each mask's matches written as <NAME>.
+// s with each mask's matches written as <NAME>; a never text a mask would hide fails the script
+// (what is written is checked after the mask, tr_never).
 tr_masked :: proc(tr: ^Tr, s: string) -> string {
 	out := s
 	for m in tr.masks {
@@ -924,6 +931,7 @@ tr_masked :: proc(tr: ^Tr, s: string) -> string {
 		strings.write_string(&b, rest)
 		out = strings.to_string(b)
 	}
+	for n in tr.nevers do if strings.contains(s, n) && !strings.contains(out, n) do tr_fail(tr, fmt.tprintf("never %q: hidden by a mask", n))
 	return out
 }
 
@@ -1064,7 +1072,10 @@ tr_line :: proc(tr: ^Tr, line_in: string, extra := Tr_Tables{}) -> bool {
 		callers, sep, text := strings.partition(rest, " > ")
 		who := strings.fields(callers, context.temp_allocator)
 		if sep == "" || len(who) == 0 do tr_fail(tr, "each C1 C2 .. > JSON")
-		else do for w in who do tr_command(tr, w, text)
+		else {
+			text = tr_last(tr, text) // once, from the reply before the line
+			for w in who do tr_command(tr, w, text)
+		}
 	case "never":
 		if rest == "" do tr_fail(tr, "never TEXT")
 		else do append(&tr.nevers, strings.clone(rest))
@@ -1172,6 +1183,7 @@ tr_stop :: proc(tr: ^Tr) {
 		regex.destroy(m.re)
 	}
 	delete(tr.masks)
+	ledger_write_fail_hook = nil // set ledger fail
 	action_item_bridge_send = socket_bridge_send_raw
 	platform.notify = nil
 	tr_cur = nil
@@ -1295,13 +1307,21 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"raw never written", "raw nothing.here: no field written there", {"raw nothing.here"}, nil},
 		{"raw with no path", "raw PATH", {"raw"}, nil},
 		{"$HOME before a fixture home", "$HOME before fixture home", {"fixture project id=1 cwd=$HOME/p"}, nil},
-		{"$last of a field the reply lacks", "$last(nothing): no such field", {`> {"type":"set_sidebar_view","view":$last(nothing)}`}, nil},
+		{"$last of a field the reply lacks", "$last(nothing): no such field", {`> {"type":"get_state"}`, `> {"type":"set_sidebar_view","view":$last(nothing)}`}, nil},
 		{"mask with no regex", "mask NAME REGEX", {"mask bak"}, nil},
 		{"never in a reply reply does not write", "never \"attention\": in the reply", {`> {"type":"set_sidebar_view","view":"attention"}`, "reply nothing", "never attention", `> {"type":"get_state"}`}, nil},
 		{"a home fixture without a home", "dir PATH: under a fixture home", {"fixture dir x"}, nil},
 		{"link without a target", "link PATH TARGET", {"fixture home", "fixture link x"}, nil},
 		{"set ledger sideways", "set ledger fail|ok", {"set ledger sideways"}, nil},
 		{"show claude_agent of no role", "a built-in role", {"show claude_agent nobody"}, nil},
+		{"never hidden by a mask in a stream line", "never \"Secret-1\": hidden by a mask", {S, "mask n Secret-[0-9]", "never Secret-1", "set session:10.title Secret-1"}, nil},
+		{"never hidden by a mask in show file", "never \"Secret-1\": hidden by a mask", {"fixture home", "fixture file a.txt Secret-1", "mask n Secret-[0-9]", "never Secret-1", "show file a.txt"}, nil},
+		{"$last after a reply with no data", "$last(version): the last reply had no data", {`> {"type":"get_state"}`, `> {"type":"set_sidebar_view","view":"projects"}`, `> {"type":"set_sidebar_view","view":$last(version)}`}, nil},
+		{"set ledger fail, then a mistake", "set ledger fail|ok", {"set ledger fail", "set ledger sideways"}, nil},
+		{"file n=N without a placeholder", "PATH with a %d", {"fixture home", "fixture file a.md x n=3"}, nil},
+		{"rm outside the home", "rm PATH: under a fixture home", {"fixture home", "fixture rm ../x"}, nil},
+		{"rm an absolute path", "rm PATH: under a fixture home", {"fixture home", "fixture rm /tmp/x"}, nil},
+		{"show file outside the home", "show file PATH: under a fixture home", {"fixture home", "show file a/../../x"}, nil},
 		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			names := []string{"view"}
@@ -1318,6 +1338,7 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		if c.hook != nil do c.hook(&tr)
 		tr_run(&tr, {"show fleet"}) // a line after the failure still runs
 		ok, msg := tr_finish(&tr, "cmd", "self")
+		testing.expectf(t, ledger_write_fail_hook == nil, "%s: the ledger writes again after the script", c.name)
 		out := strings.to_string(tr.out)
 		golden, _ := os.read_entire_file(fmt.tprintf("%s/tests/cmd/self.golden", root), context.temp_allocator)
 		run, _ := os.read_entire_file(fmt.tprintf("%s/build/cmd/self.out", root), context.temp_allocator)
@@ -1370,11 +1391,12 @@ cmd_harness_clocks :: proc(t: ^testing.T) {
 	defer delete(lines)
 	old, cur := make(map[string]string, context.temp_allocator), make(map[string]string, context.temp_allocator)
 	old["x.a"], old["x.b"] = ns(n - 1000), "800"
-	old["x.s"], old["x.ms"] = ns(s), ns(ms) // a second's and a ms's stamp rewritten a moment later: not written
-	cur["x.a"], cur["x.b"], cur["x.c"], cur["x.hash"], cur["x.s"], cur["x.ms"] = ns(n), ns(n), "0", ns(s), ns(s + 1), ns(ms + 1)
+	// a second's and a ms's stamp rewritten a moment later, and one in seconds going back: written
+	old["x.s"], old["x.ms"], old["x.back"] = ns(s), ns(ms), ns(s)
+	cur["x.a"], cur["x.b"], cur["x.c"], cur["x.hash"], cur["x.s"], cur["x.ms"], cur["x.back"] = ns(n), ns(n), "0", ns(s), ns(s + 1), ns(ms + 1), ns(s - 1)
 	tr_diff(&tr, &lines, "~ ", old, cur)
 	slice.sort(lines[:])
-	testing.expectf(t, slice.equal(lines[:], []string{"~ x.a = <now> (changed)", "~ x.b = <now>", "~ x.c = 0", fmt.tprintf("~ x.hash = %d", s)}), "%v", lines)
+	testing.expectf(t, slice.equal(lines[:], []string{"~ x.a = <now> (changed)", "~ x.b = <now>", "~ x.back = <now-1s:s>", "~ x.c = 0", fmt.tprintf("~ x.hash = %d", s), "~ x.ms = <now:ms> (changed)", "~ x.s = <now:s> (changed)"}), "%v", lines)
 	testing.expect_value(t, tr.raws[0].hits, 1)
 }
 
@@ -1430,7 +1452,8 @@ cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
 		`> {"type":"set_sidebar_view","view":"projects"}`,
 		"reply sidebar* -sidebar.view",
 		`> {"type":"get_state"}`,
-		"show file $HOME/../$HOME/b/x.txt",
+		`> {"type":"set_sidebar_view","view":$last(sidebar.view)}`,
+		"show file b/none.txt",
 		"show file b/x.txt",
 	})
 	out := strings.to_string(tr.out)
@@ -1438,6 +1461,7 @@ cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
 	testing.expectf(t, tr.failures == 0 && strings.contains(out, "@ workspace.json") && !strings.contains(before, "@ workspace.json"), "files: %s", out)
 	testing.expectf(t, strings.contains(out, "  | <n> and <n>\n") && strings.contains(out, "  (no file)\n"), "mask, show file: %s", out)
 	testing.expectf(t, strings.contains(out, "[ui] {\"ok\":true}\n  = sidebar.") && !strings.contains(out, "= sidebar.view "), "reply: %s", out)
+	testing.expectf(t, strings.contains(out, "view\":$last(sidebar.view)}\n  $last(sidebar.view) = \"projects\"\n  [ui] {\"ok\":true}\n"), "$last: %s", out)
 	testing.expect(t, tr_picked({"-x*"}, "y") && !tr_picked({"-x*"}, "xy") && !tr_picked({"x*"}, "y") && tr_picked({"*", "-x*", "xy"}, "xy"), "picks")
 }
 

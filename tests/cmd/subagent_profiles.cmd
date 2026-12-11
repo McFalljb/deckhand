@@ -29,6 +29,9 @@ reply profiles[1].exists profiles[1].customized profiles[1].hash
 # -- compare-and-swap: a stale hash is refused; frontmatter kept, NULs dropped, CRLF made LF
 reply exists customized hash
 > {"type":"subagent_profile_set","role":"reviewer","text":"custom\n","expected_hash":"deadbeef"}
+reply profiles[1].hash
+> {"type":"subagent_profiles_get"}
+reply exists customized hash
 > {"type":"subagent_profile_set","role":"reviewer","text":"---\r\nname: reviewer\r\nmode: writer\r\nmodel: sonnet\r\nthinking: low\r\ncrossProvider: false\r\ntools: [read, search, edit]\r\n---\r\nCheck \u0000concurrency and locking carefully.\r\n","expected_hash":$last(profiles[1].hash)}
 reply profiles[1].* -*.default_text -*.description
 > {"type":"subagent_profiles_get"}

@@ -207,10 +207,12 @@ no processes, sockets or sleeps.
   - `reply GLOB..`: a reply's data as `= path = value` lines, the fields the globs pick (`-GLOB`:
     not those); `reply` alone: the whole reply on one line again;
   - `files GLOB..`: the `@` lines for those files only (`files -data/ledger.json`);
-  - `mask NAME REGEX`: what is random (a backup's name) written as `<NAME>`.
+  - `mask NAME REGEX`: what is random (a backup's name) written as `<NAME>`; a `never` text a
+    mask would hide fails the script.
 
-  In a `>` line `$last(PATH)` is a field of the last reply that had data, as JSON (a hash to
-  compare and swap, an id to undo); `$HOME` in any line is the fixture home. The script language
+  In a `>` line `$last(PATH)` is a field of the last reply, as JSON (a hash to compare and swap,
+  an id to undo), written under the line (`$last(PATH) = value`); after a reply with no data
+  there is none, and using one fails the script. `$HOME` in any line is the fixture home. The script language
   is at the top of `transcript_test.odin`.
 - **UI transcripts:** `tests/ui/NAME.ui`, run by `uisnap` (`src/ui_transcript_test.odin`) in the
   window's test binary against `ui_layout`. They take every command-transcript line, plus the
@@ -243,9 +245,7 @@ no processes, sockets or sleeps.
   - milliseconds and seconds say so: `<now:ms>`, `<now-1h:s>`.
 
   Nothing is hidden: a clock that moves from one time to another writes a line, and one that moves
-  but reads the same (two moments both `<now>`) is followed by `(changed)`; not one in seconds or
-  milliseconds, which is written only when its text moves (whether two writes fall within one
-  second is the machine's speed, so a `(changed)` there would come and go). A product stamp made
+  but reads the same (two moments both `<now>`) is followed by `(changed)`. A product stamp made
   relative to the product's own now (an hour ahead of a command) reads to the second from the
   script's start, so it holds while the script reaches that line in under half a second. A number
   in the window that is not a clock (a hash, an id a script chose) is written as it is after
@@ -301,9 +301,9 @@ and leaves nothing behind.
 built on the test kit (`tk_*`): State in memory, and a temp folder only for `fixture home`.
 - `project`; `session` with tabs in a given state (`tabs=301:waiting:9m,302:pi.working`: see
   `tr_tab`); `history`; `machine` (another machine and a mirrored session);
-- `home`, `file` (`n=N`: N of them), `dir`, `link` (a symlink), `rm`, `workspace` (the workspace
-  saved in the home), `notes` (a notes folder, data dir and user's home under the home, the
-  ledger's files there, no index built behind the script);
+- `home`, `file` (`n=N`: N of them, PATH's `%02d` 0..N-1), `dir`, `link` (a symlink), `rm` (under
+  the home only), `workspace` (the workspace saved in the home), `notes` (a notes folder, data dir
+  and user's home under the home, the ledger's files there, no index built behind the script);
 - `clear sessions|machines`.
 
 To add one, add a row to the table (its name, the `k=` keys it takes, how many words, its proc),

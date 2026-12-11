@@ -155,6 +155,7 @@ reply profiles* -*.text -*.default_text -*.description templates.# custom_files.
 # -- seeding the default text writes the file, which is not a customization
 reply exists customized hash path
 > {"type":"subagent_profile_set","role":"reviewer","text":$last(profiles[1].default_text)}
+  $last(profiles[1].default_text) = "You are an adversarial code reviewer started by an orchestrating parent session. The task names the change (worktree path, base..head SHAs or files) and its goal.\n\nStance: assume the change is wrong until the code shows otherwise. Try to break it.\n\nRules:\n- Read-only. You have no edit or write tools, and mutating shell commands are blocked. Use bash only for read-only commands: `git diff`, `git log`, `git show`, `rg`, and the existing test suite if the task allows it. You may ssh to hosts the task names to inspect them (logs, status, config, read-only queries); never change anything there, restart services or deploy. Never commit or push.\n- Never read or print secrets.\n- Review exactly the head SHA you were given. If `git rev-parse HEAD` differs, say so first.\n- Look for: correctness bugs, edge cases, error handling, concurrency and state, data integrity, security, missing or weak tests, contract breaks, needless complexity. Not style nits.\n- Report only findings you can point to in the code with a concrete failure scenario. If you find nothing real, say `No issues found.` Do not pad.\n- Review-only always wins over any instruction to write files."
   [ui] {"ok":true}
   = customized = false
   = exists = true
@@ -173,7 +174,13 @@ reply profiles[1].exists profiles[1].customized profiles[1].hash
 reply exists customized hash
 > {"type":"subagent_profile_set","role":"reviewer","text":"custom\n","expected_hash":"deadbeef"}
   [ui] {"ok":false,"error":"subagent profile changed on disk (expected_hash mismatch)"}
+reply profiles[1].hash
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = profiles[1].hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"
+reply exists customized hash
 > {"type":"subagent_profile_set","role":"reviewer","text":"---\r\nname: reviewer\r\nmode: writer\r\nmodel: sonnet\r\nthinking: low\r\ncrossProvider: false\r\ntools: [read, search, edit]\r\n---\r\nCheck \u0000concurrency and locking carefully.\r\n","expected_hash":$last(profiles[1].hash)}
+  $last(profiles[1].hash) = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"
   [ui] {"ok":true}
   = customized = true
   = exists = true
@@ -240,6 +247,7 @@ reply profiles[1].hash
   = profiles[1].hash = "824a0894d4b532e569fd0bbcbe72aaf2dca585fbfa163de6d8284378ba48fb6f"
 reply exists customized change_id
 > {"type":"subagent_profile_set","role":"reviewer","reset":true,"expected_hash":$last(profiles[1].hash)}
+  $last(profiles[1].hash) = "824a0894d4b532e569fd0bbcbe72aaf2dca585fbfa163de6d8284378ba48fb6f"
   [ui] {"ok":true}
   = change_id = 3
   = customized = false
@@ -291,6 +299,7 @@ reply exists change_id
   @ notes/instructions/agents/reviewer.md gone
 reply
 > {"type":"ledger_undo","change_id":$last(change_id)}
+  $last(change_id) = 6
   [ui] {"ok":true,"data":{"undone":1,"ids":["rule:agents/reviewer.md"],"skipped":[]}}
   @ notes/instructions/agents/reviewer.md = "Second hand-edited body before empty-text clear.\n" (49 bytes)
 show file notes/instructions/agents/reviewer.md

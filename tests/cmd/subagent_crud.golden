@@ -172,6 +172,7 @@ show file proj/.deckhand/agents/proj-bot.md
   [ui] {"ok":true,"data":{"role":"proj-bot","scope_kind":"project","project_path":"$HOME/proj","path":"$HOME/proj/.deckhand/agents/proj-bot.md","deleted":true,"reset_builtin":false,"change_id":5}}
   @ proj/.deckhand/agents/proj-bot.md gone
 > {"type":"ledger_undo","change_id":$last(change_id)}
+  $last(change_id) = 5
   [ui] {"ok":true,"data":{"undone":1,"ids":["rule:project:42/agents/proj-bot.md"],"skipped":[]}}
   @ proj/.deckhand/agents/proj-bot.md = "---\nname: proj-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: read-only\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused " (454 bytes)
 show file proj/.deckhand/agents/proj-bot.md

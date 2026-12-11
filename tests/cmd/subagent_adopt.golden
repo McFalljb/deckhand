@@ -187,6 +187,7 @@ show file notes/instructions/agents/codex-sec.md
   | Audit every input boundary.
   | Report findings.
 > {"type":"adoption_restore","id":$last(adoption_id),"remove_deckhand_copy":true}
+  $last(adoption_id) = "<adopt>"
   [ui] {"ok":true,"data":{"id":"<adopt>","source_path":"$HOME/user/.codex/agents/sec-scan.toml","dest_path":"$HOME/notes/instructions/agents/codex-sec.md","restored":true,"removed_deckhand_copy":true,"restored_symlinks":0}}
   @ notes/instructions/agents/codex-sec.md gone
   @ user/.codex/agents/sec-scan.toml = "name = \"sec-scan\"\ndescription = \"Codex security auditor\"\nmodel = \"gpt-5.4\"\nmodel_reasoning_effort = \"xhigh\"\nsandbox_mode = \"read-only\"\ndeveloper_instructions = \"\"\"\nAudit every input boundary.\nReport f" (213 bytes)
@@ -264,6 +265,7 @@ fixture rm proj-b/.deckhand/agents
 fixture file victim/sym-agent.md "DO NOT DELETE\n"
 fixture link proj-b/.deckhand/agents $HOME/victim
 > {"type":"adoption_restore","id":$last(adoption_id),"remove_deckhand_copy":true}
+  $last(adoption_id) = "<adopt>"
   [ui] {"ok":true,"data":{"id":"<adopt>","source_path":"$HOME/proj-b/.claude/agents/sym-agent.md","dest_path":"$HOME/proj-b/.deckhand/agents/sym-agent.md","restored":true,"removed_deckhand_copy":false,"restored_symlinks":0}}
   @ proj-b/.claude/agents/sym-agent.md = "Project agent.\n" (15 bytes)
 

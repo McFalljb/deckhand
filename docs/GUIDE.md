@@ -4693,7 +4693,8 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   moved `sessions/`, then the folder that holds your `sessions/`; with no main folder, none. A
   `PI_KIT_NOTES_DIR` in Deckhand's own environment or exported by your login profile is ignored
   there (the tab sets Deckhand's again after the profile runs). Shell tabs are your own login
-  shell, so your profile's value stands in them. At start, scheduled jobs wait for your login
+  shell: a value inherited by Deckhand itself is dropped there too, but one your profile exports
+  stands. At start, scheduled jobs wait for your login
   shell's `PATH` (up to 10 seconds) so a job due at launch finds your tools.
 - **Chat instructions**: Deckhand writes a starter `AGENTS.md` into the chats folder when it has
   none (at start once a main folder is set, at setup, when the chats folder changes, and on the first chat), never over a

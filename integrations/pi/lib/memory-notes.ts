@@ -165,7 +165,7 @@ export function buildMemorySnapshot(notesRoot: string): { text: string; userChar
 		`# Shared Memory (USER.md ${fmt(userChars)}/${fmt(CAPS.user)} · MEMORY.md ${fmt(memoryChars)}/${fmt(CAPS.memory)})`,
 		"",
 		"Search before asking something the user may have said (`memory_search`, `memory_read`).",
-		"Store durable facts/preferences via `memory_write` and passing events via `memory_note`.",
+		"Store durable facts/preferences via `memory_write` (needs a live Deckhand connection) and passing events via `memory_note`.",
 		"Never store secrets, tokens, or sensitive personal identifiers.",
 		"",
 		"## USER.md",

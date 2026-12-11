@@ -258,8 +258,10 @@ def cut_repo(src: str, branch: str, dest: str, cutoff: dt.datetime, history_days
     history_days before: one branch, no tags, no remote, nothing newer."""
     sha = main_tip_at(src, branch, cutoff)
     since = (cutoff - dt.timedelta(days=history_days)).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tip_ts = int(git("show", "-s", "--format=%ct", sha, cwd=src).strip())
+    depth = [f"--shallow-since={since}"] if tip_ts > cutoff.timestamp() - history_days * 86400 else ["--depth=1"]
     git("init", "-q", "--initial-branch=replay", dest)
-    git("fetch", "-q", "--no-tags", "--no-write-fetch-head", f"--shallow-since={since}", src, sha, cwd=dest)
+    git("fetch", "-q", "--no-tags", "--no-write-fetch-head", *depth, src, sha, cwd=dest)
     git("update-ref", "refs/heads/replay", sha, cwd=dest)
     git("checkout", "-q", "replay", cwd=dest)
     git("reflog", "expire", "--expire=all", "--all", cwd=dest)

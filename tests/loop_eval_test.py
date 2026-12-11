@@ -187,6 +187,10 @@ class ReplayTest(unittest.TestCase):
         cls.snap = os.path.join(t, "snap.db")
         make_snapshot(cls.snap)
         cls.shas = make_repo(os.path.join(t, "src-repo"))
+        stale = os.path.join(t, "stale-repo")  # its last commit is older than the history kept
+        os.makedirs(stale)
+        git(stale, "init", "-q", "--initial-branch=main")
+        git(stale, "commit", "-q", "--allow-empty", "-m", "ancient", date=C - dt.timedelta(days=400))
         mem = os.path.join(t, "memory")
         os.makedirs(os.path.join(mem, "recall"))
         os.makedirs(os.path.join(mem, "daily"))
@@ -211,6 +215,7 @@ class ReplayTest(unittest.TestCase):
         cls.cfg = os.path.join(t, "config.json")
         with open(cls.cfg, "w") as f:
             json.dump({"repos": [{"name": "proj", "path": os.path.join(t, "src-repo"), "branch": "main"},
+                                 {"name": "stale", "path": os.path.join(t, "stale-repo")},
                                  {"name": "gone", "path": os.path.join(t, "missing")}],
                        "memory": mem, "files": {"instructions": files}, "deny": [os.path.join(t, "denied")],
                        "answer_key": {"leak_tokens": [TOKEN], "items": [
@@ -260,6 +265,7 @@ class ReplayTest(unittest.TestCase):
         cut = os.path.join(self.root, "repos", "proj")
         self.assertEqual(self.report["repos"]["proj"], self.shas["before"])
         self.assertEqual(self.report["repos"]["gone"], "skipped: not a repository")
+        self.assertEqual(git(os.path.join(self.root, "repos", "stale"), "log", "--format=%s").split(), ["ancient"])
         self.assertEqual(git(cut, "rev-parse", "HEAD").strip(), self.shas["before"])
         self.assertEqual(git(cut, "for-each-ref", "--format=%(refname)").split(), ["refs/heads/replay"])
         objs = git(cut, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")

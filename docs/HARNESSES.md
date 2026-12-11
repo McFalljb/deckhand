@@ -128,16 +128,32 @@ under (`<data dir>/core/<version>-<sha12>/…`). An update keeps that version on
 count: pi sets its process title, so `ps` shows just `pi`. A kept pi tab can therefore outlive
 its version. Its loaded code keeps running, but paths it hands on or reads later would point
 into a removed folder. `lib/core-paths.ts`'s `livePath` maps such a path to the same path under
-`core/current/`, the link and not its target, at the moment it is used. It covers the
-`subagentOnlyExtensions` and `skillPath` of every agent `agents` registers, its
+`core/current/`, the link and not its target, at the moment it is used. A folder counts as
+present only while it holds `extensions/agents/index.ts`, so one a removal emptied or left
+half-done maps too. It covers the `subagentOnlyExtensions` and `skillPath` of every agent
+`agents` registers, its
 `resources_discover` paths, the agent defaults, `rules/gpt.md`, and agy's MCP shim. `agents`
 checks again right before each `subagent` call and re-registers when the answer changed. When
 no version is left at all, it refuses a call that runs one of its agents and asks for a
 restart of the tab. The cost is version skew: an old tab's children run newer extensions, the
 foreground ones inside the tab's own process. So the `Symbol.for("deckhand.*")` registries,
-the `deckhand:*` events and the agy shim's config only ever grow. Not covered: the tab's own
-`-e` and Atlas's `--skill` paths, and skill paths pi already listed in its prompt. A tab whose
-version is gone still needs a restart for `/reload` and for those skills.
+the `deckhand:*` events and the agy shim's config only ever grow. Under *Use previous core*,
+`current` still names the newer build the user turned from, so an old tab's children then run
+that build's extensions against the older running core; behaviour is unchanged there.
+
+Not covered (a tab whose version is gone needs a restart, or a new run, for these):
+
+- the tab's own `-e` and Atlas's `--skill` paths (`/reload`), and skill paths pi already listed
+  in its prompt;
+- `subagent` `action: "resume"` of a child launched before its version was removed:
+  pi-subagents revives it from the run's own record, with the old paths, so it fails as before
+  (missing tools at the end). Start a new run instead;
+- agents named only inside a workflow script's strings: the early block sees `agent` keys in the
+  call itself, so those get pi-subagents' late tool error instead of the restart message.
+
+Keeping a version installed while a pi tab still uses it (Core's collection,
+`src/core/core_versions.odin`) would cover all of these. That is planned separately: today it
+looks for the version in processes' command lines, and pi's is just `pi`.
 
 **Read-only.** Read-only jobs (`access: read`) pass `--tools read,grep,find,ls --exclude-tools
 mcp__* --no-mcp`, which keeps every extension tool from the model. `PI_KIT_READONLY=1` also keeps

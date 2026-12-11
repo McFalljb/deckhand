@@ -29,11 +29,13 @@ import {
 	type RegisterSummary,
 } from "../../lib/agents.ts";
 import { commandPaths } from "../../lib/claims.ts";
-import { livePath } from "../../lib/core-paths.ts";
+import { INTEGRATION_SENTINEL, livePath } from "../../lib/core-paths.ts";
 import { isKitGuardrails } from "../../lib/guardrails.ts";
 import { ANSI } from "../../lib/text.ts";
 
 const INTEGRATION_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+/** INTEGRATION_DIR, or the same folder under core/current once this tab's version is gone (lib/core-paths.ts). */
+const liveDir = () => livePath(INTEGRATION_DIR, INTEGRATION_SENTINEL);
 
 /** Control characters and the invisible ones that reorder or hide text (bidi marks, overrides and isolates, zero-width, line separators). */
 const CONTROL_AND_INVISIBLE = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g;
@@ -133,7 +135,7 @@ export default function deckhandAgents(pi: any) {
 	let lastParentModel: string | undefined;
 	let lastAvailSig: string | undefined;
 	let lastSig: string | undefined;
-	let lastLiveDir: string | undefined; // livePath(INTEGRATION_DIR) the specs were built from
+	let lastLiveDir: string | undefined; // liveDir() the specs were built from
 	let lastShadowed = ""; // the shadowed-profiles warning as last shown
 
 	/** Shows the warning about shadowed profiles once per distinct text, and again after they clear or the session ends. */
@@ -158,7 +160,7 @@ export default function deckhandAgents(pi: any) {
 		// Capture the profile signature BEFORE reading profiles so an edit that lands mid-read
 		// is never absorbed into lastSig and skipped on the next turn.
 		const sig = agentProfilesSignature(notesDir, cwd, projectTrusted);
-		const liveDir = livePath(INTEGRATION_DIR);
+		const dir = liveDir();
 		const opts: DeckhandAgentSpecsOptions | undefined =
 			cwd || projectTrusted || pModel || availableModels
 				? {
@@ -177,7 +179,7 @@ export default function deckhandAgents(pi: any) {
 		lastParentModel = pModel;
 		lastAvailSig = availSig;
 		lastSig = sig;
-		lastLiveDir = liveDir;
+		lastLiveDir = dir;
 	};
 
 	const refreshIfChanged = (ctx?: any) => {
@@ -195,7 +197,7 @@ export default function deckhandAgents(pi: any) {
 			pModel === lastParentModel &&
 			availSig === lastAvailSig &&
 			sig === lastSig &&
-			livePath(INTEGRATION_DIR) === lastLiveDir
+			liveDir() === lastLiveDir
 		) {
 			warnShadowed(ctx);
 			return;
@@ -224,7 +226,7 @@ export default function deckhandAgents(pi: any) {
 		refreshIfChanged(ctx);
 		const input = event.input;
 		if (!input || typeof input !== "object" || typeof input.action === "string") return undefined;
-		if (existsSync(livePath(INTEGRATION_DIR))) return undefined;
+		if (existsSync(path.join(liveDir(), INTEGRATION_SENTINEL))) return undefined;
 		const ours = new Set(active?.registered ?? []);
 		const named = [...calledAgents(input)].filter((n) => ours.has(n));
 		if (named.length === 0) return undefined;

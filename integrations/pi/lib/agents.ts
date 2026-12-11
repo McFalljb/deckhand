@@ -6,7 +6,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, op
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { livePath } from "./core-paths.ts";
+import { INTEGRATION_SENTINEL, livePath } from "./core-paths.ts";
 import { redact } from "./guardrails.ts";
 import { deskSocket } from "./protocol.ts";
 
@@ -2004,7 +2004,7 @@ export function deckhandAgentSpecs(
 	options?: DeckhandAgentSpecsOptions,
 ): DeckhandAgentSpec[] {
 	// At every registration, not once: a long-lived pi tab's own core version may be gone (core-paths.ts).
-	integrationDir = livePath(integrationDir);
+	integrationDir = livePath(integrationDir, INTEGRATION_SENTINEL);
 	const webTools = availableTools
 		? RESEARCHER_WEB_TOOLS.filter((name) => availableTools.has(name))
 		: [...RESEARCHER_WEB_TOOLS];
@@ -2065,7 +2065,7 @@ export function deckhandAgentSpecs(
  * overlapping names when `piKitLoaded` is true so coexistence produces zero collision warnings.
  */
 export function discoverDeckhandResources(integrationDir: string, piKitLoaded: boolean): { skillPaths: string[]; promptPaths: string[] } {
-	integrationDir = livePath(integrationDir);
+	integrationDir = livePath(integrationDir, INTEGRATION_SENTINEL);
 	const skillPaths: string[] = [];
 	const promptPaths: string[] = [];
 

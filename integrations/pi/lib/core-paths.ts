@@ -27,17 +27,26 @@ const CORE_KEY_RE = /^[^/]+-[0-9a-f]{12}$/;
 /**
  * Returns `p` when it exists. Otherwise, when `p` is inside `<dir>/core/<version>-<sha12>/`,
  * returns the same relative path under `<dir>/core/current/` when that exists. Otherwise
- * returns `p` unchanged. Call it when the path is used (a launch, a read), never once at module
- * load: a long-lived pi tab must recover after an update.
+ * returns `p` unchanged. With `sentinel` (a folder's path to a file it must hold), "exists"
+ * means `<p>/<sentinel>` exists, so a folder that a removal emptied or left half-done counts
+ * as gone. Call it when the path is used (a launch, a read), never once at module load: a
+ * long-lived pi tab must recover after an update.
+ *
+ * Under Use previous core, `current` still names the newer build the user turned from, so an
+ * old tab's children then load that build's extensions against the older running core.
  */
-export function livePath(p: string): string {
-	if (!p || existsSync(p)) return p;
+export function livePath(p: string, sentinel?: string): string {
+	const present = (q: string) => existsSync(sentinel ? path.join(q, sentinel) : q);
+	if (!p || present(p)) return p;
 	const abs = path.resolve(p);
 	const parts = abs.split(path.sep);
 	for (let i = parts.length - 1; i >= 1; i--) {
 		if (parts[i - 1] !== "core" || !CORE_KEY_RE.test(parts[i])) continue;
 		const cand = [...parts.slice(0, i), "current", ...parts.slice(i + 1)].join(path.sep);
-		return existsSync(cand) ? cand : p;
+		return present(cand) ? cand : p;
 	}
 	return p;
 }
+
+/** A file every integration folder holds: `livePath(dir, INTEGRATION_SENTINEL)` judges the folder by it. */
+export const INTEGRATION_SENTINEL = "extensions/agents/index.ts";

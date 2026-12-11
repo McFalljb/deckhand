@@ -3,25 +3,24 @@
 // node --test test/core-paths.test.ts
 import "./temp-home.ts"; // HOME (Deckhand's data dir, its harness-skills) in a temp folder
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { deckhandAgentSpecs, discoverDeckhandResources, RUNTIME_AGENT_REGISTER_EVENT } from "../lib/agents.ts";
-import { livePath } from "../lib/core-paths.ts";
+import { INTEGRATION_SENTINEL, livePath } from "../lib/core-paths.ts";
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
 const PI_DIR = path.resolve(HERE, "..");
 const OLD = "0.23.0-8855fd1a188d";
 const NEW = "0.23.2-500e87150238";
+const NEWER = "0.23.3-0123456789ab";
 const REL = path.join("Deckhand Core.app", "Contents", "Resources", "integrations", "pi");
 
-/** A data dir with `core/<NEW>/…/integrations/pi` (skills and an extension file) and `core/current -> <NEW>`. */
-function layout(): { data: string; core: string; oldPi: string; currentPi: string; cleanup: () => void } {
-	const data = mkdtempSync(path.join(realpathSync(os.tmpdir()), "deckhand-core-paths-"));
-	const core = path.join(data, "core");
-	const newPi = path.join(core, NEW, REL);
+/** Installs a minimal integration (skills, a prompt, the shell and agents extensions) as core/<key>. */
+function installVersion(core: string, key: string) {
+	const newPi = path.join(core, key, REL);
 	for (const slug of ["worktree-discipline", "delegate"]) {
 		mkdirSync(path.join(newPi, "skills", slug), { recursive: true });
 		writeFileSync(path.join(newPi, "skills", slug, "SKILL.md"), `---\nname: ${slug}\n---\n`);
@@ -30,6 +29,15 @@ function layout(): { data: string; core: string; oldPi: string; currentPi: strin
 	writeFileSync(path.join(newPi, "prompts", "delegate.md"), "delegate\n");
 	mkdirSync(path.join(newPi, "extensions", "shell"), { recursive: true });
 	writeFileSync(path.join(newPi, "extensions", "shell", "index.ts"), "export default () => {};\n");
+	mkdirSync(path.dirname(path.join(newPi, INTEGRATION_SENTINEL)), { recursive: true });
+	writeFileSync(path.join(newPi, INTEGRATION_SENTINEL), "export default () => {};\n");
+}
+
+/** A data dir with `core/<NEW>/…/integrations/pi` (installVersion) and `core/current -> <NEW>`. */
+function layout(): { data: string; core: string; oldPi: string; currentPi: string; cleanup: () => void } {
+	const data = mkdtempSync(path.join(realpathSync(os.tmpdir()), "deckhand-core-paths-"));
+	const core = path.join(data, "core");
+	installVersion(core, NEW);
 	symlinkSync(NEW, path.join(core, "current"));
 	return {
 		data,
@@ -59,6 +67,34 @@ test("livePath: a removed version maps to the same path under core/current, not 
 		assert.equal(livePath(l.oldPi), l.currentPi);
 		// a development build's key
 		assert.equal(livePath(path.join(l.core, "dev-0123456789ab", REL, "skills")), path.join(l.currentPi, "skills"));
+	} finally {
+		l.cleanup();
+	}
+});
+
+test("livePath with a sentinel: a version folder left half-removed (or emptied) maps to core/current", () => {
+	const l = layout();
+	try {
+		mkdirSync(path.join(l.oldPi, "extensions", "shell"), { recursive: true }); // a husk: the folder, not its files
+		assert.equal(livePath(l.oldPi, INTEGRATION_SENTINEL), l.currentPi);
+		assert.equal(livePath(l.oldPi), l.oldPi, "without a sentinel the folder counts");
+		const own = path.join(l.core, NEW, REL);
+		assert.equal(livePath(own, INTEGRATION_SENTINEL), own);
+		// current lacks the sentinel too: the original
+		rmSync(path.join(own, INTEGRATION_SENTINEL));
+		assert.equal(livePath(l.oldPi, INTEGRATION_SENTINEL), l.oldPi);
+	} finally {
+		l.cleanup();
+	}
+});
+
+test("deckhandAgentSpecs: an emptied old version folder still maps to core/current", () => {
+	const l = layout();
+	try {
+		mkdirSync(l.oldPi, { recursive: true });
+		const specs = new Map(deckhandAgentSpecs(l.oldPi, new Set()).map((s) => [s.name, s.definition]));
+		assert.equal(specs.get("deckhand.worker")?.subagentOnlyExtensions?.[1], path.join(l.currentPi, "extensions", "shell", "index.ts"));
+		assert.deepEqual(discoverDeckhandResources(l.oldPi, false).promptPaths, [path.join(l.currentPi, "prompts", "delegate.md")]);
 	} finally {
 		l.cleanup();
 	}
@@ -167,12 +203,26 @@ test("extensions/agents: a subagent call after the tab's version is removed re-r
 		assert.equal(defs.get("deckhand.worker").subagentOnlyExtensions[1], path.join(l.currentPi, "extensions", "shell", "index.ts"));
 		assert.deepEqual(defs.get("deckhand.worker").skillPath, [path.join(l.currentPi, "skills", "worktree-discipline")]);
 
+		// A second update: current now names another version and NEW is removed. The registered
+		// paths go through the link, so they still resolve and nothing is registered again.
+		installVersion(l.core, NEWER);
+		unlinkSync(path.join(l.core, "current"));
+		symlinkSync(NEWER, path.join(l.core, "current"));
+		rmSync(path.join(l.core, NEW), { recursive: true, force: true });
+		assert.deepEqual(fire("tool_call", call), [undefined]);
+		assert.equal(registerCalls, 8);
+		for (const p of [...defs.get("deckhand.worker").subagentOnlyExtensions.slice(1, 2), ...defs.get("deckhand.worker").skillPath]) assert.ok(existsSync(p), p);
+
 		// No current either: a call that runs a Deckhand agent is blocked with a restart message.
 		unlinkSync(path.join(l.core, "current"));
 		const [blocked] = fire("tool_call", { toolName: "subagent", input: { tasks: [{ agent: "scout", task: "a" }, { agent: "deckhand.reviewer", task: "b" }] } });
 		assert.equal(blocked?.block, true);
 		assert.match(blocked.reason, /restart this pi tab: the Deckhand version it started with was removed/);
 		assert.match(blocked.reason, /deckhand\.reviewer/);
+		const [chained] = fire("tool_call", { toolName: "subagent", input: { chain: [{ agent: "scout", task: "a" }, { agent: "deckhand.worker", task: "{previous}" }] } });
+		assert.equal(chained?.block, true);
+		assert.match(chained.reason, /deckhand\.worker/);
+		assert.doesNotMatch(chained.reason, /scout/);
 		// Other agents, management actions and other tools are left alone.
 		assert.deepEqual(fire("tool_call", { toolName: "subagent", input: { agent: "scout", task: "a" } }), [undefined]);
 		assert.deepEqual(fire("tool_call", { toolName: "subagent", input: { action: "get", agent: "deckhand.worker" } }), [undefined]);

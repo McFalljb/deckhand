@@ -80,12 +80,14 @@ def make_snapshot(path: str) -> None:
         ("/t/a.jsonl", 1, "sess_a", "pi", C_MS - 10 * DAY, C_MS - 2 * DAY),
         ("/t/b.jsonl", 2, "sess_b", "pi", C_MS - 9 * DAY, C_MS - 1 * DAY),
         ("/t/c.jsonl", 3, "sess_c", "claude", C_MS - 8 * DAY, C_MS - 3 * DAY),
+        ("/t/t.jsonl", 6, "sess_t", "pi", C_MS - 4 * DAY, C_MS - 4 * DAY),  # its file is written again after the cutoff
         ("/t/r.jsonl", 4, "sess_r", "claude", C_MS - DAY, C_MS + 2 * DAY),  # running at the cutoff
         ("/t/f.jsonl", 5, "sess_f", "pi", C_MS + DAY, C_MS + 3 * DAY),  # started after it
     ]
     for p, sid, sess, h, first, last in sessions:
+        mtime = C_MS + DAY if sess == "sess_t" else last
         db.execute("INSERT INTO sources VALUES (?, 'transcript', ?, 'acct', 'acct', '/proj', '/proj', ?, ?, 9, 1, 0, 'summary', ?, 1234, 77, ?, ?, '', '', 0, '/proj', 2)",
-                   (p, h, sess, f"title {sess}", last * 1_000_000, last // 1000 + 100, sid))
+                   (p, h, sess, f"title {sess}", mtime * 1_000_000, mtime // 1000 + 100, sid))
         db.execute("INSERT INTO session_stats(source_path, session_id, harness, title, date_ts, tool_calls, input_tokens, cost_usd, duration_ms, outcome, ended_in_error, end_error_sig) "
                    "VALUES (?, ?, ?, ?, ?, 99, 5000, 1.5, 990000, 'done', 1, 'bash:late')", (p, sess, h, f"title {sess}", last // 1000))
         db.execute("INSERT INTO chunks(chunk_id, source_path, session_id, kind, harness, account_id, account_label, project_path, role, date, title, start_pos, end_pos, body) "
@@ -247,10 +249,10 @@ class ReplayTest(unittest.TestCase):
 
     def test_prepare_cuts_the_index(self):
         self.assertEqual(self.q("SELECT COUNT(*) FROM tool_calls WHERE ts_ms >= ?", C_MS)[0][0], 0)
-        self.assertEqual(sorted(r[0] for r in self.q("SELECT session_id FROM sources")), ["sess_a", "sess_b", "sess_c", "sess_r"])
+        self.assertEqual(sorted(r[0] for r in self.q("SELECT session_id FROM sources")), ["sess_a", "sess_b", "sess_c", "sess_r", "sess_t"])
         self.assertEqual(self.q("SELECT COUNT(*) FROM chunks WHERE kind != 'transcript' OR body LIKE ?", f"%{TOKEN}%")[0][0], 0)
         self.assertEqual(self.q("SELECT COUNT(*) FROM tool_strings WHERE val LIKE ?", f"%{TOKEN}%")[0][0], 0)
-        self.assertEqual(self.q("SELECT COUNT(*) FROM transcript_fts WHERE transcript_fts MATCH 'early'")[0][0], 4)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM transcript_fts WHERE transcript_fts MATCH 'early'")[0][0], 5)
         self.assertEqual(self.q("SELECT MAX(size), MAX(inode) FROM sources")[0], (0, 0))
         self.assertEqual(self.q("SELECT COUNT(*) FROM meta WHERE key = 'tool_calls_last_prune_s'")[0][0], 0)
         self.assertEqual(os.stat(os.path.join(self.root, "index.db")).st_mode & 0o777, 0o600)
@@ -260,8 +262,9 @@ class ReplayTest(unittest.TestCase):
         row = self.q("SELECT tool_calls, max_err_streak, input_tokens, cost_usd, duration_ms, outcome, ended_in_error, end_error_sig, title "
                      "FROM session_stats WHERE session_id = 'sess_r'")[0]
         self.assertEqual(row, (2, 1, 0, 0.0, 0, "", 0, "", "title sess_r"))
-        self.assertEqual(self.q("SELECT episode_summary, chunks_complete FROM sources WHERE session_id = 'sess_r'")[0], ("", 0))
+        self.assertEqual(self.q("SELECT episode_summary, chunks_complete, turn_count FROM sources WHERE session_id = 'sess_r'")[0], ("", 0, 0))
         self.assertEqual(self.q("SELECT input_tokens, episode_summary FROM session_stats JOIN sources ON path = source_path WHERE sources.session_id = 'sess_a'")[0], (5000, "summary"))
+        self.assertEqual(self.q("SELECT s.input_tokens, r.source_path FROM session_stats s LEFT JOIN replay_clamped r USING (source_path) WHERE session_id = 'sess_t'")[0], (0, "/t/t.jsonl"))
 
     def test_repo_is_the_branch_at_the_cutoff_and_nothing_newer(self):
         cut = os.path.join(self.root, "repos", "proj")
@@ -294,6 +297,7 @@ class ReplayTest(unittest.TestCase):
             "running sessions keep counters": "UPDATE session_stats SET input_tokens = 7 WHERE session_id = 'sess_r'",
             "sessions running at the cutoff keep": "DELETE FROM replay_clamped",
             "file stamp, size": "UPDATE sources SET size = 10 WHERE session_id = 'sess_a'",
+            "whole-session turn count": "UPDATE sources SET turn_count = 9 WHERE session_id = 'sess_r'",
             "answer-key token": "UPDATE chunks SET body = '%s' WHERE rowid = (SELECT MIN(rowid) FROM chunks)" % TOKEN,
             "tool_strings no kept call uses": "INSERT INTO tool_strings VALUES (99, 'bash:later')",
         }
@@ -321,7 +325,7 @@ class ReplayTest(unittest.TestCase):
 
     def test_evidence_reads_only_inside_the_root(self):
         code, out = run("evidence", "--root", self.root, "sql", "SELECT COUNT(*) AS n FROM sources")
-        self.assertEqual((code, out.split()), (0, ["n", "4"]))
+        self.assertEqual((code, out.split()), (0, ["n", "5"]))
         for sql in ("DELETE FROM sources", f"ATTACH DATABASE '{self.snap}' AS s"):
             code, out = run("evidence", "--root", self.root, "sql", sql)
             self.assertEqual(code, 2, out)
@@ -391,6 +395,8 @@ class ReplayTest(unittest.TestCase):
     def test_placebo_reports_its_windows(self):
         res = rp.placebo(sqlite3.connect(self.snap), C.tzinfo, "err", 3, 2, 5, [])
         self.assertEqual((res["pre_days"], res["post_days"]), (3, 2))
+        self.assertLessEqual(res["distinct_candidates"], res["samples"])
+        self.assertEqual(rp.placebo(sqlite3.connect(self.snap), C.tzinfo, "slow", 60, 60, 5, [])["p50"], None)
         self.assertGreater(res["samples"], 0)
         self.assertLessEqual(res["p20"], res["p50"])
         self.assertLessEqual(res["p50"], res["p80"])

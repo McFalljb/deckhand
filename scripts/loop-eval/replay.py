@@ -148,13 +148,14 @@ def cut_index(snapshot: str, out_db: str, cutoff: dt.datetime) -> dict:
         db.execute("INSERT INTO main.chunks SELECT * FROM src.chunks WHERE kind = 'transcript' AND date < ?", (c_day,))
         # sessions: ended before the cutoff, or still running then with rows from before it
         db.execute("""CREATE TEMP TABLE keep AS
-			SELECT s.path, s.source_id, s.date_ts < ? AS whole FROM (
-				SELECT src.sources.path, src.sources.source_id, COALESCE(ss.date_ts, src.sources.mtime_ns / 1000000000) AS date_ts
+			SELECT s.path, s.source_id, s.date_ts < ? AND s.mtime_s < ? AS whole FROM (
+				SELECT src.sources.path, src.sources.source_id, src.sources.mtime_ns / 1000000000 AS mtime_s,
+					COALESCE(ss.date_ts, src.sources.mtime_ns / 1000000000) AS date_ts
 				FROM src.sources LEFT JOIN src.session_stats ss ON ss.source_path = src.sources.path
 				WHERE src.sources.kind = 'transcript') s
 			WHERE s.date_ts < ?
 			   OR EXISTS (SELECT 1 FROM main.tool_calls tc WHERE tc.source_id = s.source_id)
-			   OR EXISTS (SELECT 1 FROM main.chunks c WHERE c.source_path = s.path)""", (c_s, c_s))
+			   OR EXISTS (SELECT 1 FROM main.chunks c WHERE c.source_path = s.path)""", (c_s, c_s, c_s))
         sc = cols("sources")
         sel = []
         for col in sc:
@@ -166,8 +167,8 @@ def cut_index(snapshot: str, out_db: str, cutoff: dt.datetime) -> dict:
                 sel.append(f"MIN(s.updated_at, {c_s - 1})")
             elif col in ("episode_summary",):
                 sel.append("CASE WHEN k.whole THEN s.episode_summary ELSE '' END")
-            elif col == "chunks_complete":
-                sel.append("CASE WHEN k.whole THEN s.chunks_complete ELSE 0 END")
+            elif col in ("chunks_complete", "turn_count"):
+                sel.append(f"CASE WHEN k.whole THEN s.{col} ELSE 0 END")
             else:
                 sel.append(f"s.{col}")
         db.execute(f"INSERT INTO main.sources SELECT {', '.join(sel)} FROM src.sources s JOIN keep k ON k.path = s.path")
@@ -437,8 +438,8 @@ def leaks_in_index(db_path: str, cutoff: dt.datetime, snapshot: str | None, toke
 				WHERE o.date_ts >= ? AND ss.source_path NOT IN (SELECT source_path FROM replay_clamped)""", c_s):
             out.append(f"index: {n} sessions running at the cutoff keep their whole-session counters")
         if n := q("""SELECT COUNT(*) FROM sources s JOIN snap.sources o ON o.path = s.path
-				WHERE o.mtime_ns >= ? AND s.chunks_complete != 0""", c_s * 1_000_000_000):
-            out.append(f"index: {n} sources running at the cutoff still marked complete")
+				WHERE o.mtime_ns >= ? AND (s.chunks_complete != 0 OR s.turn_count != 0 OR s.episode_summary != '')""", c_s * 1_000_000_000):
+            out.append(f"index: {n} sources running at the cutoff keep their whole-session turn count, summary or completeness")
     texts = [("chunks", "title"), ("chunks", "body"), ("sources", "title"), ("sources", "episode_summary"),
              ("session_stats", "title"), ("session_stats", "end_error_sig"), ("tool_strings", "val")]
     for tok in tokens:
@@ -757,10 +758,10 @@ def rate(db: sqlite3.Connection, cand: dict, lo: int, hi: int) -> float | None:
     return hits * 1000 / opp if opp else None
 
 
-def quantile(xs: list[float], q: float) -> float:
+def quantile(xs: list[float], q: float) -> float | None:
     xs = sorted(xs)
     if not xs:
-        return float("nan")
+        return None
     i = q * (len(xs) - 1)
     lo = int(i)
     return xs[lo] + (xs[min(lo + 1, len(xs) - 1)] - xs[lo]) * (i - lo)
@@ -775,7 +776,7 @@ def placebo(db: sqlite3.Connection, tz: dt.timezone, cls: str, pre_days: int, po
         return {"class": cls, "samples": 0}
     first = dt.datetime.fromtimestamp(lo_ms / 1000, tz).replace(hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(days=pre_days + 1)
     last = dt.datetime.fromtimestamp(hi_ms / 1000, tz) - dt.timedelta(days=post_days)
-    ratios, dates = [], []
+    ratios, dates, keys = [], [], set()
     d = first
     while d <= last:
         c = ms(d)
@@ -783,13 +784,15 @@ def placebo(db: sqlite3.Connection, tz: dt.timezone, cls: str, pre_days: int, po
         for x in picked:
             pre = rate(db, x, c - pre_days * DAY_MS, c)
             post = rate(db, x, c, c + post_days * DAY_MS)
-            if pre:
-                ratios.append(post / pre if post is not None else 0.0)
+            if pre and post is not None:  # no calls (or too few runs) after D is no data, not a drop
+                ratios.append(post / pre)
                 dates.append(d.date().isoformat())
+                keys.add(x["key"])
         d += dt.timedelta(days=step_days)
     return {"class": cls, "pre_days": pre_days, "post_days": post_days, "top_per_day": top, "days": len(set(dates)),
-            "first_day": dates[0] if dates else None, "last_day": dates[-1] if dates else None, "samples": len(ratios),
-            "p20": round(quantile(ratios, 0.2), 3), "p50": round(quantile(ratios, 0.5), 3), "p80": round(quantile(ratios, 0.8), 3),
+            "first_day": dates[0] if dates else None, "last_day": dates[-1] if dates else None,
+            "samples": len(ratios), "distinct_candidates": len(keys), "sample": "one per (day, candidate)",
+            **{f"p{q}": None if not ratios else round(quantile(ratios, q / 100), 3) for q in (20, 50, 80)},
             "share_at_or_below_0_4": round(sum(r <= 0.4 for r in ratios) / len(ratios), 3) if ratios else None,
             "measure": "post/pre median duration" if cls == "slow" else "post/pre rate per 1k calls of the same tool"}
 

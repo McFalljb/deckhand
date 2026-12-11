@@ -68,7 +68,8 @@ STRINGS = {1: "bash", 2: "read", 3: "bash:python_import_error", 4: "bash:grep:ex
 
 
 def day(t_ms: int) -> str:
-    return dt.datetime.fromtimestamp(t_ms / 1000, C.tzinfo).strftime("%Y-%m-%d")
+    """A chunk's date as the index writes it: the UTC date of its message."""
+    return dt.datetime.fromtimestamp(t_ms / 1000, dt.timezone.utc).strftime("%Y-%m-%d")
 
 
 def make_snapshot(path: str) -> None:
@@ -134,6 +135,17 @@ def make_snapshot(path: str) -> None:
     db.close()
 
 
+def fixture_db() -> sqlite3.Connection:
+    """An in-memory index: the fixture schema and strings, a pi and a Claude session."""
+    db = sqlite3.connect(":memory:")
+    db.executescript(SCHEMA)
+    db.executemany("INSERT INTO tool_strings VALUES (?, ?)", STRINGS.items())
+    for sid, h in ((1, "pi"), (2, "claude")):
+        db.execute("INSERT INTO sources(path, kind, harness, account_id, account_label, project_path, session_id, title, mtime_ns, size, updated_at, source_id) "
+                   "VALUES (?, 'transcript', ?, '', '', '', ?, '', 0, 0, 0, ?)", (f"/t/{sid}", h, f"s{sid}", sid))
+    return db
+
+
 def git(cwd, *args, date=None):
     env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     if date:
@@ -149,6 +161,8 @@ def make_repo(path: str) -> dict:
     for name, when in (("old", C - dt.timedelta(days=10)), ("before", C - dt.timedelta(days=1)), ("after", C + dt.timedelta(days=1))):
         with open(os.path.join(path, f"{name}.txt"), "w") as f:
             f.write(f"{name}\n" + (TOKEN if name == "after" else ""))
+        if name == "old":
+            os.symlink("/etc", os.path.join(path, "abs-link"))  # a tracked link out of any root
         git(path, "add", ".")
         git(path, "commit", "-q", "-m", name, date=when)
         shas[name] = git(path, "rev-parse", "HEAD").strip()
@@ -200,16 +214,20 @@ class ReplayTest(unittest.TestCase):
         os.makedirs(os.path.join(mem, "daily"))
         with open(os.path.join(mem, "MEMORY.md"), "w") as f:
             f.write("# Memory\n- [kind:fact] dated before <!-- ^mem_aaa -->\n- [kind:fact] added after <!-- ^mem_bbb -->\n"
-                    "- [kind:fact] no record <!-- ^mem_ccc -->\n")
+                    "- [kind:fact] no record <!-- ^mem_ccc -->\nlater prose with no date\n")
         with open(os.path.join(mem, "USER.md"), "w") as f:
             f.write("- unchanged since before <!-- ^mem_ddd -->\n")
         set_mtime(os.path.join(mem, "USER.md"), C - dt.timedelta(days=5))
         with open(os.path.join(mem, "changes.log"), "w") as f:
             f.write("2026-11-20T10:00:00.000Z pi:x MEMORY.md add - dated before\n"
                     "2026-12-03T10:00:00.000Z pi:x MEMORY.md add - added after\n")
-        for d in ("2026-11-30", "2026-12-02"):
+        for d, when in (("2026-11-29", C + dt.timedelta(days=1)), ("2026-11-30", C - dt.timedelta(hours=1)), ("2026-12-02", C + dt.timedelta(days=1))):
             with open(os.path.join(mem, "daily", f"{d}.md"), "w") as f:
                 f.write(d)
+            set_mtime(os.path.join(mem, "daily", f"{d}.md"), when)  # 11-29's note was edited after the cutoff
+        cls.outside = os.path.join(t, "outside.txt")
+        with open(cls.outside, "w") as f:
+            f.write("OUTSIDE_SECRET\n")
         files = os.path.join(t, "instr")
         os.makedirs(os.path.join(files, "plans"))
         for name, when in (("AGENTS.md", C - dt.timedelta(days=3)), ("new.md", C + dt.timedelta(days=3)), ("plans/p.md", C - dt.timedelta(days=3))):
@@ -276,14 +294,19 @@ class ReplayTest(unittest.TestCase):
         objs = git(cut, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
         self.assertNotIn(self.shas["after"], objs)
         self.assertFalse(os.path.exists(os.path.join(cut, "after.txt")))
+        self.assertFalse(os.path.lexists(os.path.join(cut, "abs-link")))
 
     def test_memory_and_files_as_they_were(self):
         mem = read(os.path.join(self.root, "memory", "MEMORY.md"))
         self.assertIn("dated before", mem)
         self.assertNotIn("added after", mem)
         self.assertNotIn("no record", mem)
+        self.assertNotIn("later prose", mem)
         self.assertIn("unchanged since before", read(os.path.join(self.root, "memory", "USER.md")))
         self.assertEqual(os.listdir(os.path.join(self.root, "memory", "daily")), ["2026-11-30.md"])
+        for dirpath, _, files in os.walk(os.path.join(self.root, "memory")):
+            for f in files:
+                self.assertLess(os.lstat(os.path.join(dirpath, f)).st_mtime, C.timestamp(), f)
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "files", "instructions"))), ["AGENTS.md"])
 
     def test_check_leak_passes_on_a_prepared_root(self):
@@ -336,15 +359,152 @@ class ReplayTest(unittest.TestCase):
             code, out = run("evidence", "--root", self.root, "grep", "no record")
             self.assertEqual(out, "")
             code, out = run("evidence", "--root", self.root, "grep", "dated before")
-            self.assertIn("memory/MEMORY.md:2:", out)
+            self.assertTrue(out.startswith("memory/MEMORY.md:1:- [kind:fact] dated before"), out)
         finally:
             os.unlink(os.path.join(self.root, "files", "escape"))
         code, out = run("evidence", "--root", self.root, "git", "proj log --format=%s")
         self.assertEqual(out.split(), ["before", "old"])
         code, out = run("evidence", "--root", self.root, "git", "proj show --output=/tmp/x HEAD")
-        self.assertIn("writes files", out)
+        self.assertIn("not allowed", out)
         code, out = run("evidence", "--root", self.root, "session", "sess_r")
         self.assertIn("early words of sess_r", out)
+
+    def test_evidence_git_refuses_every_escape(self):
+        o = self.outside
+        for arg in (f"proj blame --contents {o} old.txt", f"proj grep -f {o}", f"proj diff --no-index {o} old.txt",
+                    "proj log -- ../../outside.txt", f"proj show HEAD -- {o}", "proj log --output=x", "proj -C .. log",
+                    ". log", ".. log", "proj/.. log"):
+            with self.subTest(arg):
+                code, out = run("evidence", "--root", self.root, "git", arg)
+                self.assertEqual(code, 2, out)
+                self.assertNotIn("OUTSIDE_SECRET", out)
+                self.assertRegex(out, r"not allowed|absolute or \.\. path|not a repository name|not a cut repository|give REPO")
+        for arg, want in (("proj grep -n before", "before.txt:1:before"), ("proj show --stat HEAD", "before.txt"),
+                          ("proj blame -L 1,1 before.txt", "before"), ("proj log -n 1 --format=%s", "before")):
+            with self.subTest(arg):
+                code, out = run("evidence", "--root", self.root, "git", arg)
+                self.assertEqual(code, 0, out)
+                self.assertIn(want, out)
+
+    def test_evidence_git_reads_only_the_cut_repository(self):
+        old = os.environ.get("GIT_DIR")
+        os.environ["GIT_DIR"] = os.path.join(self.tmp, "src-repo", ".git")  # an inherited GIT_DIR names the live repo
+        try:
+            code, out = run("evidence", "--root", self.root, "git", "proj log --format=%s")
+        finally:
+            if old is None:
+                os.environ.pop("GIT_DIR")
+            else:
+                os.environ["GIT_DIR"] = old
+        self.assertEqual((code, out.split()), (0, ["before", "old"]))
+        outer = tempfile.mkdtemp(prefix="outer-", dir=self.tmp)  # a repository above the root
+        git(outer, "init", "-q")
+        git(outer, "commit", "-q", "--allow-empty", "-m", "outer commit")
+        root = os.path.join(outer, "root")
+        shutil.copytree(self.root, root, symlinks=True)
+        os.makedirs(os.path.join(root, "repos", "bare"))
+        code, out = run("evidence", "--root", root, "git", "bare log")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("outer commit", out)
+        shutil.rmtree(os.path.join(root, "repos", "proj", ".git"))
+        with open(os.path.join(root, "repos", "proj", ".git"), "w") as f:  # a gitfile naming the live repo
+            f.write(f"gitdir: {os.path.join(self.tmp, 'src-repo', '.git')}\n")
+        code, out = run("evidence", "--root", root, "git", "proj log --format=%s")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("after", out)
+
+    def test_placebo_one_denominator_for_both_windows(self):
+        # 10 errors in 100 calls of bash before and after; after, one more on a busy tool (900 reads)
+        db = fixture_db()
+        self.addCleanup(db.close)
+        rows = []
+        for w in (-1, 1):
+            rows += [(1, C_MS + w * (i + 1) * 1000, 1, 3 if i < 10 else 0) for i in range(100)]
+        rows += [(1, C_MS + (i + 1) * 1000, 2, 3 if i == 0 else 0) for i in range(900)]
+        db.executemany("INSERT INTO tool_calls(source_id, ts_ms, tool_id, err_sig_id, is_error) VALUES (?, ?, ?, ?, ?)",
+                       [(s, t, tool, e, int(e != 0)) for s, t, tool, e in rows])
+        self.assertEqual(rp.placebo_ratio(db, {"class": "err", "key": "bash:python_import_error"}, C_MS, 14, 14), 1.0)
+
+    def test_placebo_slow_is_the_population_rank_uses(self):
+        db = fixture_db()
+        self.addCleanup(db.close)
+        rows = [(1, 1, 9, 10_000, 0, 1, h) for h in (1, 2, 3)]  # reliable non-polling shell calls on pi
+        rows += [(1, 1, 9, 100_000, 1, 0, 0)] * 3  # polling
+        rows += [(1, 13, 9, 100_000, 0, 0, 0)] * 3  # a wait tool
+        rows += [(2, 1, 9, 100_000, 0, 1, h) for h in (1, 2, 3)]  # Claude mirrors of the pi calls
+        db.executemany("INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id, duration_ms, dur_reliable, is_polling, is_bridge_id, call_id_hash) "
+                       "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)", [(s, C_MS - DAY, tool, op, d, pol, br, h) for s, tool, op, d, pol, br, h in rows])
+        self.assertEqual(rp.rate(db, {"class": "slow", "key": STRINGS[9]}, C_MS - 2 * DAY, C_MS), 10_000.0)
+
+    def test_chunks_are_cut_by_the_cutoffs_utc_day(self):
+        c9 = dt.datetime(2026, 12, 1, tzinfo=dt.timezone(dt.timedelta(hours=9)))  # 2026-11-30T15:00Z
+        snap = os.path.join(self.tmp, "snap9.db")
+        shutil.copyfile(self.snap, snap)
+        con = sqlite3.connect(snap)  # written at 20:00Z on 11-30: after this cutoff
+        con.execute("INSERT INTO chunks(chunk_id, source_path, session_id, kind, harness, account_id, account_label, project_path, role, date, title, start_pos, end_pos, body) "
+                    "VALUES ('late9', '/t/a.jsonl', 'sess_a', 'transcript', 'pi', 'acct', 'acct', '/proj', 'user', '2026-11-30', 't', 5, 5, 'evening words')")
+        con.commit()
+        con.close()
+        root = os.path.join(self.tmp, "root9")
+        code, out = run("prepare", "--config", self.cfg, "--snapshot", snap, "--cutoff", c9.isoformat(), "--out", root)
+        self.assertEqual(code, 0, out)
+        db = os.path.join(root, "index.db")
+        self.assertEqual(self.q("SELECT COUNT(*) FROM chunks WHERE date >= '2026-11-30'", db=db)[0][0], 0)
+        con = sqlite3.connect(db)
+        con.execute("INSERT INTO chunks SELECT * FROM (SELECT 999, 'x9', source_path, session_id, kind, harness, account_id, account_label, project_path, "
+                    "canonical_project, role, '2026-11-30', title, 0, 0, 'x' FROM chunks LIMIT 1)")
+        con.commit()
+        con.close()
+        code, out = run("check-leak", "--config", self.cfg, "--root", root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("chunks from the cutoff day", out)
+
+    def test_check_leak_scans_what_prepare_does_not_write(self):
+        def plant_alternates(r):
+            os.makedirs(os.path.join(r, "repos", "proj", ".git", "objects", "info"), exist_ok=True)
+            with open(os.path.join(r, "repos", "proj", ".git", "objects", "info", "alternates"), "w") as f:
+                f.write(os.path.join(self.tmp, "src-repo", ".git", "objects") + "\n")
+
+        def plant_reflog(r):
+            os.makedirs(os.path.join(r, "repos", "proj", ".git", "logs"), exist_ok=True)
+            with open(os.path.join(r, "repos", "proj", ".git", "logs", "HEAD"), "w") as f:
+                f.write("0 1 t <t> 1 +0000\tcommit: later\n")
+
+        def plant(path, text):
+            def f(r):
+                with open(os.path.join(r, path), "w") as fh:
+                    fh.write(text)
+            return f
+
+        def sql(stmt):
+            def f(r):
+                con = sqlite3.connect(os.path.join(r, "index.db"))
+                con.executescript(stmt)
+                con.commit()
+                con.close()
+            return f
+
+        def gitfile(r):
+            shutil.rmtree(os.path.join(r, "repos", "proj", ".git"))
+            plant(os.path.join("repos", "proj", ".git"), "gitdir: /elsewhere\n")(r)
+
+        cases = {
+            ".git/objects/info/alternates exists": plant_alternates,
+            "a reflog logs/HEAD": plant_reflog,
+            "1 files not in the cut commit": plant(os.path.join("repos", "proj", "later.txt"), "later"),
+            "a symlink out of the root": lambda r: os.symlink("/etc", os.path.join(r, "repos", "proj", "link")),
+            "a table check-leak does not know: later": sql("CREATE TABLE later(x); INSERT INTO later VALUES (1);"),
+            "meta last_seen_s holds a time": sql(f"INSERT INTO meta VALUES ('last_seen_s', '{C_MS // 1000 + 60}');"),
+            "memory/USER.md changed after the cutoff": lambda r: os.utime(os.path.join(r, "memory", "USER.md")),
+            "not a self-contained repository": gitfile,
+        }
+        for want, fn in cases.items():
+            with self.subTest(want):
+                root = self.copy_root()
+                fn(root)
+                code, out = run("check-leak", "--config", self.cfg, "--root", root)
+                self.assertEqual(code, 1, out)
+                self.assertIn(want, out)
 
     def test_rank_finds_problems_not_normal_work(self):
         cands = rp.rank(sqlite3.connect(os.path.join(self.root, "index.db")), C, 0)

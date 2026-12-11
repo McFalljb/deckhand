@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """The self-improving loop's eval replay (plans: revision §8): what the loop would have seen on a past
-day, with nothing from after that day.
+day, with no record written after that day.
+
+The limit: the index snapshot is frozen after the cutoff, so every tool_calls row was classified by
+code written after it (is_polling, err_sig, dur_reliable, is_benign_err). The events are from before
+the cutoff; how they are grouped and named is today's. check-leak proves no later rows, text, commits
+or files; it cannot prove that classification was not tuned on later knowledge.
 
   prepare     build a replay root from a frozen index snapshot: the index cut at the cutoff, each
               repository as a fresh clone of its main branch as it was then, memory notes and files
               that existed unchanged then. plans/ and subagent artifacts are never copied.
-  check-leak  prove a replay root holds nothing from after its cutoff (exit 1 and one line per leak)
+  check-leak  check a replay root holds no record from after its cutoff, independently of prepare
+              (exit 1 and one line per leak)
   evidence    the only way the replay's investigator reads: SQL on the cut index, a session's
               transcript, a regex over the root's files, read-only git in a cut repository
   rank        the ranked candidates on the cutoff day (the deterministic baseline step 2 replaces)
@@ -28,6 +34,7 @@ import sqlite3
 import statistics
 import subprocess
 import sys
+import urllib.parse
 
 DAY_MS = 86_400_000
 
@@ -62,6 +69,9 @@ DEDUP_PREDICATE_SQL = """NOT (s.harness = 'claude' AND tc.is_bridge_id = 1 AND E
 
 ROOT_SQL = "CASE WHEN s.parent_session_id != '' THEN s.parent_session_id ELSE s.session_id END"
 
+# The slow population, for rank and placebo alike: reliable, non-polling shell calls (tc, tl = its tool).
+SLOW_ROWS_SQL = f"tc.dur_reliable = 1 AND tc.is_polling = 0 AND tl.val IN ({','.join(repr(t) for t in SHELL_TOOLS)})"
+
 
 def die(msg: str) -> None:
     print(f"replay: {msg}", file=sys.stderr)
@@ -79,14 +89,23 @@ def ms(t: dt.datetime) -> int:
     return int(t.timestamp() * 1000)
 
 
+def utc_day(t: dt.datetime) -> str:
+    """The UTC date the index gives a chunk written at t (memory_parsers.odin: the message's timestamp)."""
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%d")
+
+
 def tz_ms(t: dt.datetime) -> int:
     return int(t.utcoffset().total_seconds() * 1000)
+
+
+def ro_uri(path: str) -> str:
+    return f"file:{urllib.parse.quote(path)}?mode=ro&immutable=1"
 
 
 def open_ro(path: str) -> sqlite3.Connection:
     if not os.path.isfile(path):
         die(f"no database at {path}")
-    db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    db = sqlite3.connect(ro_uri(path), uri=True)
     db.execute("PRAGMA query_only = 1")
     return db
 
@@ -112,12 +131,46 @@ def write_private(path: str, text: str) -> None:
         f.write(text)
 
 
-def git(*args: str, cwd: str | None = None, check: bool = True) -> str:
-    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
-    p = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True)
+def git_env(ceiling: str | None = None) -> dict[str, str]:
+    """A clean environment: nothing inherited that points git elsewhere (GIT_DIR, GIT_WORK_TREE, an
+    external diff, a pager), no user or system config; with a ceiling, no repository above it."""
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    if ceiling:
+        env["GIT_CEILING_DIRECTORIES"] = ceiling
+    return env
+
+
+def git_run(*args: str, cwd: str | None = None, ceiling: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=cwd, env=git_env(ceiling), capture_output=True, text=True)
+
+
+def git(*args: str, cwd: str | None = None, check: bool = True, ceiling: str | None = None) -> str:
+    p = git_run(*args, cwd=cwd, ceiling=ceiling)
     if check and p.returncode != 0:
         die(f"git {' '.join(args)}: {p.stderr.strip()}")
     return p.stdout
+
+
+def cut_repo_dir(root: str, name: str) -> str:
+    """A cut repository under root/repos: a plain name, a real .git folder (not a file or link that
+    could point elsewhere)."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) or ".." in name:
+        die(f"{name}: not a repository name")
+    repo = os.path.join(root, "repos", name)
+    dotgit = os.path.join(repo, ".git")
+    if os.path.islink(repo) or os.path.islink(dotgit) or not os.path.isdir(dotgit):
+        die(f"{name}: not a cut repository (no repos/{name}/.git folder)")
+    return repo
+
+
+def cut_git(root: str, repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    """git on a cut repository only: its own .git, no repository above repos/ found."""
+    p = git_run("--no-pager", "-c", "core.fsmonitor=false", f"--git-dir={os.path.join(repo, '.git')}", f"--work-tree={repo}",
+                *args, cwd=repo, ceiling=os.path.join(root, "repos"))
+    if check and p.returncode != 0:
+        die(f"git {' '.join(args)}: {p.stderr.strip()}")
+    return p
 
 
 # ---- prepare ----
@@ -130,10 +183,10 @@ def cut_index(snapshot: str, out_db: str, cutoff: dt.datetime) -> dict:
     """Copies the snapshot's rows from before the cutoff. A session still running at the cutoff keeps
     only what can be recomputed from its pre-cutoff rows; file stamps and sizes are stripped."""
     c_ms, c_s = ms(cutoff), ms(cutoff) // 1000
-    c_day = cutoff.strftime("%Y-%m-%d")  # chunk dates are whole days: only days before the cutoff's
+    c_day = utc_day(cutoff)  # chunk dates are whole UTC days: only days before the cutoff's
     os.close(os.open(out_db, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-    db = sqlite3.connect(out_db)
-    db.execute("ATTACH DATABASE ? AS src", (f"file:{snapshot}?mode=ro&immutable=1",))
+    db = sqlite3.connect(f"file:{urllib.parse.quote(out_db)}", uri=True)
+    db.execute("ATTACH DATABASE ? AS src", (ro_uri(snapshot),))
     objs = db.execute("SELECT type, name, sql FROM src.sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").fetchall()
     fts = {n for t, n, s in objs if t == "table" and s.upper().startswith("CREATE VIRTUAL TABLE")}
     for t, n, s in objs:
@@ -255,6 +308,11 @@ def main_tip_at(repo: str, branch: str, cutoff: dt.datetime) -> str:
     return sha
 
 
+def inside_path(p: str, root: str) -> bool:
+    r = os.path.realpath(root)
+    return p == r or p.startswith(r + os.sep)
+
+
 def cut_repo(src: str, branch: str, dest: str, cutoff: dt.datetime, history_days: int) -> str:
     """A fresh repository holding the branch as it was at the cutoff and its history from
     history_days before: one branch, no tags, no remote, nothing newer."""
@@ -267,6 +325,12 @@ def cut_repo(src: str, branch: str, dest: str, cutoff: dt.datetime, history_days
     git("update-ref", "refs/heads/replay", sha, cwd=dest)
     git("checkout", "-q", "replay", cwd=dest)
     git("reflog", "expire", "--expire=all", "--all", cwd=dest)
+    for dirpath, dirs, files in os.walk(dest):  # a link leading out of the root would read live files
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for f in dirs + files:
+            p = os.path.join(dirpath, f)
+            if os.path.islink(p) and not inside_path(os.path.realpath(p), dest):
+                os.unlink(p)
     return sha
 
 
@@ -301,9 +365,10 @@ def memory_dates(changes_log: str) -> list[tuple[float, str, str]]:
 
 
 def cut_memory(mem_dir: str, dest: str, cutoff: dt.datetime) -> dict:
-    """A notes file unchanged since before the cutoff is kept whole. In one changed since, an entry is
-    kept when changes.log shows its text written before the cutoff and not touched after it; an
-    entry with no dated record is dropped. Daily notes are kept by their date."""
+    """A notes file unchanged since before the cutoff is kept whole. In one changed since, only entries
+    changes.log shows written before the cutoff and not touched after it are kept: an entry with no
+    dated record, a heading or any other line is dropped. A daily note is kept when its date and its
+    file are both from before the cutoff. Copies keep a modification time before the cutoff."""
     log = memory_dates(os.path.join(mem_dir, "changes.log"))
     c = cutoff.timestamp()
     kept = dropped = 0
@@ -321,9 +386,9 @@ def cut_memory(mem_dir: str, dest: str, cutoff: dt.datetime) -> dict:
             src_lines = f.readlines()
         for line in src_lines:
             if whole or not MEM_ID.search(line):
-                if whole or not line.lstrip().startswith("- "):
-                    lines.append(line)  # the whole file, or headings and blank lines
-                    kept += whole and bool(MEM_ID.search(line))
+                if whole:
+                    lines.append(line)
+                    kept += bool(MEM_ID.search(line))
                 continue
             text = norm_entry(line)
             hits = [(ts, act) for ts, act, t in log if t and (text.startswith(t) or t.startswith(text))]
@@ -334,12 +399,16 @@ def cut_memory(mem_dir: str, dest: str, cutoff: dt.datetime) -> dict:
                 dropped += 1
         os.makedirs(os.path.dirname(os.path.join(dest, rel)), mode=0o700, exist_ok=True)
         write_private(os.path.join(dest, rel), "".join(lines))
+        t = os.lstat(p).st_mtime if whole else c - 1
+        os.utime(os.path.join(dest, rel), (t, t))
     daily = os.path.join(mem_dir, "daily")
     if os.path.isdir(daily):
         os.makedirs(os.path.join(dest, "daily"), mode=0o700, exist_ok=True)
         for f in sorted(os.listdir(daily)):
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.md", f) and f[:10] < cutoff.strftime("%Y-%m-%d"):
-                shutil.copyfile(os.path.join(daily, f), os.path.join(dest, "daily", f), follow_symlinks=False)
+            p = os.path.join(daily, f)
+            if (re.fullmatch(r"\d{4}-\d{2}-\d{2}\.md", f) and f[:10] < cutoff.strftime("%Y-%m-%d")
+                    and not os.path.islink(p) and os.lstat(p).st_mtime < c):
+                shutil.copy2(p, os.path.join(dest, "daily", f), follow_symlinks=False)
     return {"memory_entries_kept": kept, "memory_entries_dropped": dropped}
 
 
@@ -408,14 +477,26 @@ def root_cutoff(root: str) -> dt.datetime:
     return parse_cutoff(v[0])
 
 
+INDEX_TABLES = {"meta", "tool_strings", "tool_calls", "sources", "session_stats", "chunks", "replay_meta", "replay_clamped"}
+
+
 def leaks_in_index(db_path: str, cutoff: dt.datetime, snapshot: str | None, tokens: list[str]) -> list[str]:
     c_ms, c_s = ms(cutoff), ms(cutoff) // 1000
     db = open_ro(db_path)
     out = []
     q = lambda sql, *p: db.execute(sql, p).fetchone()[0]  # noqa: E731
+    tables = db.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall()
+    fts = {n for n, sql in tables if (sql or "").upper().startswith("CREATE VIRTUAL TABLE")}
+    for n, _ in tables:  # a table this check does not know could hold anything
+        if n not in INDEX_TABLES and n not in fts and not is_shadow(n, fts):
+            if rows := q(f'SELECT COUNT(*) FROM "{n}"'):
+                out.append(f"index: {rows} rows in a table check-leak does not know: {n}")
+    for key, val in db.execute("SELECT key, value FROM meta"):  # a time in seconds or ms
+        if re.fullmatch(r"\d{9,14}", str(val).strip()) and (c_s <= int(val) < 10**11 or int(val) >= c_ms):
+            out.append(f"index: meta {key} holds a time at or after the cutoff")
     if n := q("SELECT COUNT(*) FROM tool_calls WHERE ts_ms >= ? OR ts_ms <= 0", c_ms):
         out.append(f"index: {n} tool_calls at or after the cutoff")
-    if n := q("SELECT COUNT(*) FROM chunks WHERE kind != 'transcript' OR date >= ?", cutoff.strftime("%Y-%m-%d")):
+    if n := q("SELECT COUNT(*) FROM chunks WHERE kind != 'transcript' OR date >= ?", utc_day(cutoff)):
         out.append(f"index: {n} chunks from the cutoff day or later, or notes and skills as they are now")
     if n := q("SELECT COUNT(*) FROM sources WHERE mtime_ns >= ? OR updated_at >= ? OR size != 0 OR inode != 0", c_s * 1_000_000_000, c_s):
         out.append(f"index: {n} sources with a file stamp, size or index time from after the cutoff")
@@ -433,7 +514,7 @@ def leaks_in_index(db_path: str, cutoff: dt.datetime, snapshot: str | None, toke
 			WHERE ss.tool_calls != (SELECT COUNT(*) FROM tool_calls tc WHERE tc.source_id = s.source_id)"""):
         out.append(f"index: {n} running sessions whose tool_calls count isn't their kept rows")
     if snapshot:  # every session the snapshot shows running at the cutoff is clamped
-        db.execute("ATTACH DATABASE ? AS snap", (f"file:{snapshot}?mode=ro&immutable=1",))
+        db.execute("ATTACH DATABASE ? AS snap", (ro_uri(snapshot),))
         if n := q("""SELECT COUNT(*) FROM session_stats ss JOIN snap.session_stats o ON o.source_path = ss.source_path
 				WHERE o.date_ts >= ? AND ss.source_path NOT IN (SELECT source_path FROM replay_clamped)""", c_s):
             out.append(f"index: {n} sessions running at the cutoff keep their whole-session counters")
@@ -441,7 +522,7 @@ def leaks_in_index(db_path: str, cutoff: dt.datetime, snapshot: str | None, toke
 				WHERE o.mtime_ns >= ? AND (s.chunks_complete != 0 OR s.turn_count != 0 OR s.episode_summary != '')""", c_s * 1_000_000_000):
             out.append(f"index: {n} sources running at the cutoff keep their whole-session turn count, summary or completeness")
     texts = [("chunks", "title"), ("chunks", "body"), ("sources", "title"), ("sources", "episode_summary"),
-             ("session_stats", "title"), ("session_stats", "end_error_sig"), ("tool_strings", "val")]
+             ("session_stats", "title"), ("session_stats", "end_error_sig"), ("tool_strings", "val"), ("meta", "value")]
     for tok in tokens:
         for t, c in texts:
             if n := q(f"SELECT COUNT(*) FROM {t} WHERE instr({c}, ?) > 0", tok):
@@ -450,30 +531,43 @@ def leaks_in_index(db_path: str, cutoff: dt.datetime, snapshot: str | None, toke
     return out
 
 
-def leaks_in_repo(path: str, cutoff: dt.datetime, tokens: list[str]) -> list[str]:
+def leaks_in_repo(root: str, path: str, cutoff: dt.datetime, tokens: list[str]) -> list[str]:
     name = os.path.basename(path)
+    dotgit = os.path.join(path, ".git")
+    if os.path.islink(path) or os.path.islink(dotgit) or not os.path.isdir(dotgit):
+        return [f"repo {name}: not a self-contained repository (.git is not a folder)"]
     out = []
-    refs = git("for-each-ref", "--format=%(refname)", cwd=path).split()
+    g = lambda *args: cut_git(root, path, *args).stdout  # noqa: E731
+    refs = g("for-each-ref", "--format=%(refname)").split()
     if refs != ["refs/heads/replay"]:
         out.append(f"repo {name}: refs other than the cut branch: {[r for r in refs if r != 'refs/heads/replay']}")
-    for extra in ("FETCH_HEAD", "ORIG_HEAD", "packed-refs"):
-        if os.path.exists(os.path.join(path, ".git", extra)):
+    for extra in ("FETCH_HEAD", "ORIG_HEAD", "packed-refs", os.path.join("objects", "info", "alternates")):
+        if os.path.exists(os.path.join(dotgit, extra)):
             out.append(f"repo {name}: .git/{extra} exists")
-    if git("remote", cwd=path).strip():
+    for dirpath, _, files in os.walk(os.path.join(dotgit, "logs")):
+        for f in files:
+            if os.path.getsize(os.path.join(dirpath, f)):
+                out.append(f"repo {name}: a reflog {os.path.relpath(os.path.join(dirpath, f), dotgit)}")
+    if g("remote").strip():
         out.append(f"repo {name}: has a remote")
-    objs = git("cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)", cwd=path).split("\n")
+    if others := g("ls-files", "--others").split("\n")[:-1]:
+        out.append(f"repo {name}: {len(others)} files not in the cut commit")
+    objs = g("cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)").split("\n")
     commits = [o.split()[1] for o in objs if o.startswith("commit ")]
     late = 0
     for i in range(0, len(commits), 500):
-        for line in git("show", "-s", "--no-walk=unsorted", "--format=%ct", *commits[i:i + 500], cwd=path).split():
+        for line in g("show", "-s", "--no-walk=unsorted", "--format=%ct", *commits[i:i + 500]).split():
             late += int(line) >= cutoff.timestamp()
     if late:
         out.append(f"repo {name}: {late} commits from after the cutoff")
-    msgs = git("log", "--all", "--format=%B", cwd=path)
+    msgs = g("log", "--all", "--format=%B")
     for tok in tokens:
         if tok in msgs:
             out.append(f"repo {name}: answer-key token {tok!r} in a commit message")
-        if subprocess.run(["git", "grep", "-q", "-F", "-e", tok], cwd=path, capture_output=True).returncode == 0:
+        p = cut_git(root, path, "grep", "-q", "-F", "-e", tok, check=False)
+        if p.returncode not in (0, 1):
+            die(f"repo {name}: git grep failed: {p.stderr.strip()}")
+        if p.returncode == 0:
             out.append(f"repo {name}: answer-key token {tok!r} in the checked-out files")
     return out
 
@@ -486,7 +580,12 @@ def cmd_check_leak(a: argparse.Namespace) -> None:
     leaks = leaks_in_index(os.path.join(root, "index.db"), cutoff, expand(a.snapshot) if a.snapshot else None, tokens)
     repos = os.path.join(root, "repos")
     for r in sorted(os.listdir(repos)) if os.path.isdir(repos) else []:
-        leaks += leaks_in_repo(os.path.join(repos, r), cutoff, tokens)
+        leaks += leaks_in_repo(root, os.path.join(repos, r), cutoff, tokens)
+    for dirpath, dirs, files in os.walk(root):  # a link out of the root reads live files
+        for f in dirs + files:
+            p = os.path.join(dirpath, f)
+            if os.path.islink(p) and not inside_path(os.path.realpath(p), root):
+                leaks.append(f"a symlink out of the root: {os.path.relpath(p, root)}")
     for sub in ("memory", "files"):
         base = os.path.join(root, sub)
         for dirpath, dirs, files in os.walk(base):
@@ -498,8 +597,8 @@ def cmd_check_leak(a: argparse.Namespace) -> None:
                 if os.path.islink(p):
                     leaks.append(f"{sub}: a symlink {os.path.relpath(p, root)}")
                     continue
-                if sub == "files" and os.lstat(p).st_mtime >= cutoff.timestamp():
-                    leaks.append(f"files: {os.path.relpath(p, root)} changed after the cutoff")
+                if os.lstat(p).st_mtime >= cutoff.timestamp():
+                    leaks.append(f"{sub}: {os.path.relpath(p, root)} changed after the cutoff")
                 with open(p, "rb") as fh:
                     data = fh.read()
                 for tok in tokens:
@@ -513,8 +612,45 @@ def cmd_check_leak(a: argparse.Namespace) -> None:
 
 # ---- evidence ----
 
-GIT_READS = {"log", "show", "grep", "ls-files", "blame", "diff", "rev-list", "cat-file"}
-GIT_REFUSED = re.compile(r"^(?:--output|--open-files-in-pager|-O|--ext-diff|--textconv|--git-dir|--work-tree|--exec-path|--config|-c$|-C$)")
+# The reads evidence git allows, each with the only options it may take: "--x=" takes a value in the
+# same argument; "-x:" a value attached (-n5) or as the next argument. Anything else is refused, so no
+# option can name a file to read (blame --contents, grep -f, diff --no-index) or a program to run.
+GIT_OPTS = {
+    "log": ["--oneline", "--stat", "--name-only", "--name-status", "-p", "--patch", "--follow", "--first-parent",
+            "--no-merges", "--reverse", "-i", "--format=", "--pretty=", "--date=", "--since=", "--until=",
+            "--author=", "--grep=", "--max-count=", "-n:", "-S:", "-G:"],
+    "show": ["--stat", "--name-only", "--name-status", "-p", "--patch", "-s", "--no-patch", "--format=", "--pretty=", "--date="],
+    "grep": ["-n", "-i", "-w", "-l", "-c", "-E", "-F", "-I", "--heading", "-e:"],
+    "ls-files": ["-s", "--stage"],
+    "blame": ["-w", "-M", "-s", "--date=", "-L:"],
+    "diff": ["--stat", "--name-only", "--name-status", "--numstat", "-w", "-U:"],
+    "rev-list": ["--count", "--first-parent", "--no-merges", "--since=", "--until=", "--max-count=", "-n:"],
+    "cat-file": ["-p", "-t", "-s"],
+}
+
+
+def git_args_refused(sub: str, args: list[str]) -> str:
+    """Why evidence git refuses these arguments, or "": an option not on the list, or a path that is
+    absolute or climbs with "..". """
+    allowed = GIT_OPTS[sub]
+    i, paths = 0, False
+    while i < len(args):
+        x = args[i]
+        if not paths and x == "--":
+            paths = True
+        elif not paths and x.startswith("-"):
+            if x.startswith("--") and "=" in x:
+                if x.split("=", 1)[0] + "=" not in allowed:
+                    return f"option {x.split('=', 1)[0]} is not allowed"
+            elif x not in allowed:
+                if x[:2] + ":" not in allowed:
+                    return f"option {x} is not allowed"
+                if len(x) == 2:
+                    i += 1  # its value
+        elif x.startswith("/") or ".." in x.split("/"):
+            return f"{x}: an absolute or .. path"
+        i += 1
+    return ""
 
 
 def inside(root: str, rel: str) -> str:
@@ -530,7 +666,7 @@ def deny_attach(action: int, *_args) -> int:
 
 
 def cmd_evidence(a: argparse.Namespace) -> None:
-    root = os.path.abspath(a.root)
+    root = os.path.realpath(a.root)
     if a.kind == "sql":
         db = open_ro(os.path.join(root, "index.db"))
         db.set_authorizer(deny_attach)
@@ -542,9 +678,11 @@ def cmd_evidence(a: argparse.Namespace) -> None:
         print("\t".join(names))
         for row in cur.fetchmany(a.limit):
             print("\t".join("" if v is None else str(v) for v in row))
+        db.close()
     elif a.kind == "session":
         db = open_ro(os.path.join(root, "index.db"))
         rows = db.execute("SELECT role, date, body FROM chunks WHERE session_id = ? ORDER BY source_path, start_pos", (a.arg,)).fetchall()
+        db.close()
         if not rows:
             die(f"session {a.arg}: not in the replay")
         for role, date, body in rows[:a.limit]:
@@ -569,12 +707,12 @@ def cmd_evidence(a: argparse.Namespace) -> None:
                             return
     elif a.kind == "git":
         parts = a.arg.split()
-        if len(parts) < 2 or parts[1] not in GIT_READS:
-            die(f"git: give REPO and one of {sorted(GIT_READS)}")
-        if any(GIT_REFUSED.match(x) for x in parts[2:]):
-            die("git: that option writes files or runs a program")
-        repo = inside(root, os.path.join("repos", parts[0]))
-        sys.stdout.write(git("--no-pager", parts[1], *parts[2:], cwd=repo))
+        if len(parts) < 2 or parts[1] not in GIT_OPTS:
+            die(f"git: give REPO and one of {sorted(GIT_OPTS)}")
+        if why := git_args_refused(parts[1], parts[2:]):
+            die(f"git: {why}")
+        repo = cut_repo_dir(root, parts[0])
+        sys.stdout.write(cut_git(root, repo, parts[1], *parts[2:]).stdout)
 
 
 # ---- rank ----
@@ -636,8 +774,7 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20) -> list[dic
     durs: dict[str, list[tuple]] = {}
     for ts, root, op, d in db.execute(f"""SELECT tc.ts_ms, {ROOT_SQL}, op.val, tc.duration_ms
 			{frm} JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings tl ON tl.id = tc.tool_id
-			{where} AND tc.dur_reliable = 1 AND tc.is_polling = 0 AND tl.val IN ({','.join('?' * len(SHELL_TOOLS))})""",
-                                      (lo - BASELINE_DAYS * DAY_MS, c, *SHELL_TOOLS)):
+			{where} AND {SLOW_ROWS_SQL}""", (lo - BASELINE_DAYS * DAY_MS, c)):
         durs.setdefault(op, []).append((ts, root, d))
     for op, rows in durs.items():
         before = [d for ts, _, d in rows if ts < lo]
@@ -735,27 +872,46 @@ def cmd_sheet(a: argparse.Namespace) -> None:
 
 # ---- placebo ----
 
-def rate(db: sqlite3.Connection, cand: dict, lo: int, hi: int) -> float | None:
-    """Per 1k opportunities in [lo, hi): errors per 1k calls of the same tool; polls per 1k calls of
-    the same tool; for a slow op, its median duration."""
-    if cand["class"] == "slow":
-        ds = [r[0] for r in db.execute("""SELECT tc.duration_ms FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id
-			WHERE op.val = ? AND tc.dur_reliable = 1 AND tc.ts_ms >= ? AND tc.ts_ms < ?""", (cand["key"], lo, hi))]
-        return p50(ds) if len(ds) >= SLOW_MIN_CUR else None
-    col, flag = ("err_sig_id", "tc.is_error = 1") if cand["class"] == "err" else ("op_id", "tc.is_polling = 1")
-    hits, tools = 0, set()
-    for tool, n in db.execute(f"""SELECT tc.tool_id, COUNT(*) FROM tool_calls tc JOIN tool_strings k ON k.id = tc.{col}
+def hit_sql(cand: dict) -> tuple[str, str]:
+    return ("err_sig_id", "tc.is_error = 1") if cand["class"] == "err" else ("op_id", "tc.is_polling = 1")
+
+
+def hit_tools(db: sqlite3.Connection, cand: dict, lo: int, hi: int) -> list[int]:
+    """The tools an err or poll candidate hit on in [lo, hi)."""
+    col, flag = hit_sql(cand)
+    return sorted(r[0] for r in db.execute(f"""SELECT DISTINCT tc.tool_id FROM tool_calls tc JOIN tool_strings k ON k.id = tc.{col}
 			JOIN sources s ON s.source_id = tc.source_id
-			WHERE k.val = ? AND {flag} AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL} GROUP BY tc.tool_id""", (cand["key"], lo, hi)):
-        hits += n
-        tools.add(tool)
-    if not tools:
-        tools = {r[0] for r in db.execute(f"SELECT DISTINCT tc.tool_id FROM tool_calls tc JOIN tool_strings k ON k.id = tc.{col} WHERE k.val = ?", (cand["key"],))}
+			WHERE k.val = ? AND {flag} AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (cand["key"], lo, hi)))
+
+
+def rate(db: sqlite3.Connection, cand: dict, lo: int, hi: int, tools: list[int] | None = None) -> float | None:
+    """In [lo, hi): for err or poll, hits per 1k calls of the given tools (hits on other tools do not
+    count, so both windows share one denominator); for a slow op, the median duration of the
+    population rank uses."""
+    if cand["class"] == "slow":
+        ds = [r[0] for r in db.execute(f"""SELECT tc.duration_ms FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
+			JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings tl ON tl.id = tc.tool_id
+			WHERE op.val = ? AND {SLOW_ROWS_SQL} AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (cand["key"], lo, hi))]
+        return p50(ds) if len(ds) >= SLOW_MIN_CUR else None
     if not tools:
         return None
+    col, flag = hit_sql(cand)
+    ins = ",".join("?" * len(tools))
+    hits = db.execute(f"""SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings k ON k.id = tc.{col} JOIN sources s ON s.source_id = tc.source_id
+		WHERE k.val = ? AND {flag} AND tc.tool_id IN ({ins}) AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (cand["key"], *tools, lo, hi)).fetchone()[0]
     opp = db.execute(f"""SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
-		WHERE tc.tool_id IN ({','.join('?' * len(tools))}) AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (*tools, lo, hi)).fetchone()[0]
+		WHERE tc.tool_id IN ({ins}) AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (*tools, lo, hi)).fetchone()[0]
     return hits * 1000 / opp if opp else None
+
+
+def placebo_ratio(db: sqlite3.Connection, cand: dict, c: int, pre_days: int, post_days: int) -> float | None:
+    """post/pre for one candidate at c, err and poll over the tools it hit on before c in both windows;
+    None when there is no data on either side (no calls after c is no data, not a drop)."""
+    pre_lo, post_hi = c - pre_days * DAY_MS, c + post_days * DAY_MS
+    tools = None if cand["class"] == "slow" else hit_tools(db, cand, pre_lo, c)
+    pre = rate(db, cand, pre_lo, c, tools)
+    post = rate(db, cand, c, post_hi, tools)
+    return post / pre if pre and post is not None else None
 
 
 def quantile(xs: list[float], q: float) -> float | None:
@@ -782,10 +938,8 @@ def placebo(db: sqlite3.Connection, tz: dt.timezone, cls: str, pre_days: int, po
         c = ms(d)
         picked = [x for x in rank(db, d, 0) if x["class"] == cls and not any(match_item(i, x) for i in exclude)][:top]
         for x in picked:
-            pre = rate(db, x, c - pre_days * DAY_MS, c)
-            post = rate(db, x, c, c + post_days * DAY_MS)
-            if pre and post is not None:  # no calls (or too few runs) after D is no data, not a drop
-                ratios.append(post / pre)
+            if (r := placebo_ratio(db, x, c, pre_days, post_days)) is not None:
+                ratios.append(r)
                 dates.append(d.date().isoformat())
                 keys.add(x["key"])
         d += dt.timedelta(days=step_days)
@@ -794,7 +948,8 @@ def placebo(db: sqlite3.Connection, tz: dt.timezone, cls: str, pre_days: int, po
             "samples": len(ratios), "distinct_candidates": len(keys), "sample": "one per (day, candidate)",
             **{f"p{q}": None if not ratios else round(quantile(ratios, q / 100), 3) for q in (20, 50, 80)},
             "share_at_or_below_0_4": round(sum(r <= 0.4 for r in ratios) / len(ratios), 3) if ratios else None,
-            "measure": "post/pre median duration" if cls == "slow" else "post/pre rate per 1k calls of the same tool"}
+            "measure": "post/pre median duration of reliable non-polling shell calls" if cls == "slow"
+            else "post/pre hits per 1k calls of the tools it hit on before the day"}
 
 
 def cmd_placebo(a: argparse.Namespace) -> None:

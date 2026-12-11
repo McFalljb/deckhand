@@ -151,10 +151,14 @@ It guards noise filtering, worktree canonicalization, prose-to-guardrail escalat
 Atlas's real-engine memory retrieval, scent, long-horizon, and isolation evaluation suite (`src/core/memory_eval_test.odin`) also runs in `tests/unit.py`, asserting CL-Bench-style `tool_fts` schema-migration `recall@5 == 1.0` without prose BM25 dilution, deep-offset & Porter-stemmed `scent@5 == 1.0`, >365d/>600-turn/oversized/`.jsonl.zst`/`stale_ref`/fail-closed checks, and unified `q3 = true` / privilege isolation + bounded `memory_query` cache teardown.
 The self-improving loop's eval (`scripts/loop-eval/replay.py`, a tool, not a test) replays a past
 day from a frozen copy of the index: `prepare` cuts the index, the repositories and the notes at a
-cutoff, `check-leak` proves nothing from after it is left, `rank` lists that day's ranked candidates,
-`score` checks them against a private answer key, `sheet` writes the other top candidates for
-labelling, and `placebo` measures how much untreated candidates drop on their own. Its config,
-answer key and output hold private data and live outside the repository.
+cutoff, `check-leak` checks on its own that no row, text, commit or file from after it is left,
+`rank` lists that day's ranked candidates, `score` checks them against a private answer key, `sheet`
+writes the other top candidates for labelling, and `placebo` measures how much untreated candidates
+drop on their own. Its limit: the snapshot is frozen after the cutoff, so every `tool_calls` row was
+classified by code written after it (`is_polling`, `err_sig`, `dur_reliable`, `is_benign_err`); the
+events are the day's, how they are grouped and named is today's, and no check can rule out that
+classification having learnt from later problems. Its config, answer key and output hold private
+data and live outside the repository.
 
 For local-only search telemetry inspection, `python3 tests/memory_bench.py --metrics-report` summarizes 7d/30d zero-hit rate, search-to-open ratio, and latency percentiles from `<data_dir>/memory-metrics.jsonl` (and its `.1` sibling) without committing or printing private query strings.
 

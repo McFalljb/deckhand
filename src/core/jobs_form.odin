@@ -16,8 +16,9 @@ package core
 // note's rewrites the steps, together, where the first one was. A note as notes were before steps
 // (at most one Script, Prompt and Handoff, no names: `legacy`) reads as the fields prompt, check and
 // handoff (job_form_steps makes them a list, in the order they run: Script, Prompt, Handoff), and
-// keeps its layout unless the list grows (its order may not change: it runs Script, Prompt,
-// Handoff wherever written, so form_steps_check refuses another). A note with two Handoffs, both a Script
+// keeps its layout unless the list grows or a step is named (then it runs in the order written:
+// the list's). Unnamed, its order may not change: it runs Script, Prompt, Handoff wherever
+// written, so form_steps_check refuses another. A note with two Handoffs, both a Script
 // and a Check, a ## Recent runs between its steps or more than JOB_STEPS_MAX steps does not read
 // as a form (job_form_from_note says why): it stays a note.
 //
@@ -220,8 +221,8 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	f.worktree = vals["worktree"]
 	f.script_timeout, f.max_sessions, f.handoff_model = vals["script_timeout"], vals["max_sessions"], vals["handoff_model"]
 	if list, has_e := note_front_list_values(text, "script_env"); has_e && len(list) > 0 do f.script_env = touches_join(list)
-	if shape.legacy && !shape.named {
-		// as before steps: the fields
+	if shape.legacy {
+		// as before steps (no step named): the fields
 		prompt, _ := note_section(body, "prompt")
 		f.prompt = strings.trim_space(prompt)
 		chk_sec, has_chk := note_section(body, "script")
@@ -230,18 +231,12 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 		if ho, has_ho := note_section(body, "handoff"); has_ho do f.handoff = strings.trim_space(ho)
 		return f, ""
 	}
-	// the steps, in the order they run: a legacy note's (named) Script, Prompt, Handoff; an empty
-	// Prompt or Handoff of one is none (it runs none: job_parse)
+	// the steps, in the order they run: as written (a step named, or more than the legacy shape)
 	f.stepped = true
-	add :: proc(f: ^Job_Form, s: Note_Step_Span, i: int) {
+	for s, i in spans {
 		f.steps[f.n_steps] = {kind = s.kind, name = s.name, text = s.text, from = i + 1}
 		f.n_steps += 1
 	}
-	if !shape.legacy {
-		for s, i in spans do add(&f, s, i)
-		return f, ""
-	}
-	for kind in ([]Job_Step_Kind{.Script, .Prompt, .Handoff}) do for s, i in spans do if s.kind == kind && (kind == .Script || s.text != "") do add(&f, s, i)
 	return f, ""
 }
 
@@ -295,7 +290,7 @@ job_form_step_move :: proc(f: ^Job_Form, i, by: int) -> bool {
 
 // What step i of the list can say, as its hint under it (temp; "" = nothing: a Script, whose
 // text is shell). A list of the legacy shape with no names fills only {script_output} in a
-// prompt and the item's own in the Handoff, as notes did before steps (job_run_plain).
+// prompt and the item's own in the Handoff, as notes did before steps (a legacy run).
 job_form_step_hint :: proc(f: Job_Form, i: int) -> string {
 	f := f // (its list sliced)
 	if i < 0 || i >= f.n_steps do return ""
@@ -370,38 +365,44 @@ form_steps_check :: proc(f: Job_Form) -> string {
 			if i != len(steps) - 1 do return JOB_STEP_ERR_HANDOFF_LAST
 		}
 	}
-	// at most one Script, Prompt and Handoff: job_parse runs them Script, Prompt, Handoff wherever
-	// written (a note as notes were before steps, named or not), so the list must show that order
+	// at most one Script, Prompt and Handoff, none named: job_parse runs them Script, Prompt,
+	// Handoff wherever written (a note as notes were before steps), so the list must show that
+	// order (a name runs them in the order written)
 	counts: [Job_Step_Kind]int
-	for st in steps do counts[st.kind] += 1
-	if job_steps_legacy(counts, false) do for k in 1 ..< len(steps) do if steps[k].kind < steps[k - 1].kind do return JOB_FORM_ERR_LEGACY_ORDER
+	named := false
+	for st in steps {
+		counts[st.kind] += 1
+		if st.name != "" do named = true
+	}
+	if job_steps_legacy(counts, named) do for k in 1 ..< len(steps) do if steps[k].kind < steps[k - 1].kind do return JOB_FORM_ERR_LEGACY_ORDER
 	for _, i in steps do if e := job_step_forward_ref(steps, i); e != "" do return e
 	return ""
 }
 
-// The notice a sheet shows under the steps when saving changes how a job's prompts are filled
-// ("" = none): base (the note edited; "" = a new one) runs plain (job_run_plain: the legacy shape,
-// no step named: only {script_output} is filled) and f's list would not.
+// The notice a sheet shows under the steps when saving changes how a job runs ("" = none): base
+// (the note edited; "" = a new one) is legacy (Script, Prompt, Handoff wherever written; only
+// {script_output} filled) and f's list would not be (a step named, or past that shape): its steps
+// then run in the order shown, and its prompts' placeholders are filled.
 job_form_steps_notice :: proc(base: string, f: Job_Form) -> string {
 	if base == "" do return ""
 	_, body, _, _ := note_split(base)
-	shape := note_steps_shape(body)
-	if !shape.legacy || shape.named do return ""
+	if !note_steps_shape(body).legacy do return ""
 	g := job_form_steps(f, base)
 	counts: [Job_Step_Kind]int
+	named := false
 	for st in g.steps[:g.n_steps] {
 		counts[st.kind] += 1
-		if strings.trim_space(st.name) != "" do return JOB_FORM_NOTICE_STEPS
+		if strings.trim_space(st.name) != "" do named = true
 	}
-	return job_steps_legacy(counts, false) ? "" : JOB_FORM_NOTICE_STEPS
+	return job_steps_legacy(counts, named) ? "" : JOB_FORM_NOTICE_STEPS
 }
-JOB_FORM_NOTICE_STEPS :: "Saving runs this job as steps: {out}, {prev} and step names in prompts become paths"
+JOB_FORM_NOTICE_STEPS :: "Saving runs this job as steps, in the order shown: {out}, {prev} and step names in prompts become paths"
 
 // A Script step of the list with no command (form_steps_check; job_note_apply_form: one cleared).
 JOB_FORM_ERR_SCRIPT_EMPTY :: "Step %d (Script): a Script step needs a command: write one, or remove the step"
 
 // A list of the legacy shape in another order than it runs in (form_steps_check).
-JOB_FORM_ERR_LEGACY_ORDER :: "a job with one Script and one Prompt runs the Script first: keep the Script above the Prompt, or add a step to run them in the order shown"
+JOB_FORM_ERR_LEGACY_ORDER :: "a job with one Script and one Prompt runs the Script first: keep the Script above the Prompt, or add or name a step to run them in the order shown"
 
 // What is wrong with the form before it becomes a note ("" = nothing).
 job_form_check :: proc(f: Job_Form) -> string {
@@ -555,8 +556,14 @@ form_write_steps :: proc(lines: [dynamic]string, f: Job_Form) -> [dynamic]string
 		if k >= 0 do kept[k] = len(ws)
 		append(&ws, Wr{Job_Form_Step{st.kind, strings.trim_space(st.name), text, st.from}, k})
 	}
+	// the note written runs as the legacy shape (no step named: Script, Prompt, Handoff wherever
+	// written), so its order need not change; else it runs as written, in the list's order
 	counts: [Job_Step_Kind]int
-	for sp in spans do counts[sp.kind] += 1
+	named := false
+	for w in ws {
+		counts[w.st.kind] += 1
+		if w.st.name != "" do named = true
+	}
 	in_order, by_kind, added := true, true, false
 	last_k, last_kind := -1, Job_Step_Kind(0)
 	for w in ws {
@@ -568,7 +575,7 @@ form_write_steps :: proc(lines: [dynamic]string, f: Job_Form) -> [dynamic]string
 		if w.st.kind < last_kind do by_kind = false
 		last_k, last_kind = w.k, w.st.kind
 	}
-	in_place := in_order || (by_kind && !added && job_steps_legacy(counts, false))
+	in_place := in_order || (by_kind && !added && job_steps_legacy(counts, named))
 	// a note that says ## Check (the old name of ## Script) for a script it keeps: its new or
 	// renamed scripts say it too (job_parse refuses both words in one note)
 	check_word := false

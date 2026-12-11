@@ -801,7 +801,7 @@ test("job sheet steps: + adds before a Handoff that ends the list, Up/Down move,
   assert.deepEqual(stepAdd(full, "script"), { steps: full, at: -1 });
 });
 
-const STEPS_NOTICE = "Saving runs this job as steps: {out}, {prev} and step names in prompts become paths";
+const STEPS_NOTICE = "Saving runs this job as steps, in the order shown: {out}, {prev} and step names in prompts become paths";
 
 test("JobSheet Steps: the core's list as cards (number, kind, name, text, hint); add, move, remove and rename go to job_draft as the list; Script and Handoff leave Advanced", async () => {
   const bundle = await loadBundle(EXPORTS);

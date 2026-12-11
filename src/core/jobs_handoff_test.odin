@@ -980,9 +980,9 @@ jobs_example_cve_renovate_sweep :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.has_prefix(it.clone_url, "https://example.invalid/"), "an unroutable clone URL: %s", it.clone_url)
 		testing.expect(t, strings.contains(body, "CVE-2026-1000"), "the findings")
 		// {findings}: the script's output (a run's, job_handoff_step_paths)
-		prompt := job_handoff_render(d.handoff, it, fmt.tprintf("/run/handoff/%s.md", it.key), {{"{findings}", "/run/script.out"}})
+		prompt := job_handoff_render(d.handoff, it, fmt.tprintf("/run/handoff/%s.md", it.key), {{"{findings}", "/run/steps/findings.out"}})
 		testing.expect(t, strings.contains(prompt, fmt.tprintf("/run/handoff/%s.md", it.key)) && strings.contains(prompt, it.folder) && strings.contains(prompt, fmt.tprintf("cve-sweep/%s", it.key)), prompt)
-		testing.expect(t, strings.contains(prompt, "list, every repository's, is in /run/script.out:") && !strings.contains(prompt, "{findings}"), prompt)
+		testing.expect(t, strings.contains(prompt, "list, every repository's, is in /run/steps/findings.out:") && !strings.contains(prompt, "{findings}"), prompt)
 		testing.expect(t, !strings.contains(prompt, "CVE-2026-1000"), "the item's text is not in the prompt")
 	}
 }
@@ -1010,11 +1010,12 @@ jobs_example_runs_with_findings :: proc(t: ^testing.T) {
 	s := hx_session_in(repo)
 	if !testing.expect(t, s != nil, "a session in the repository") do return
 	sent := hx_sent(session_pi_tab(s).id)
-	for want in ([]string{fmt.tprintf("%s/handoff/billing.md", dir), fmt.tprintf("list, every repository's, is in %s/script.out:", dir), "cve-sweep/billing"}) {
+	for want in ([]string{fmt.tprintf("%s/handoff/billing.md", dir), fmt.tprintf("list, every repository's, is in %s/steps/findings.out:", dir), "cve-sweep/billing"}) {
 		testing.expectf(t, strings.contains(sent, want), "the prompt says %q: %s", want, sent)
 	}
 	testing.expect(t, !strings.contains(sent, "{findings}") && !strings.contains(sent, "CVE-2026-1000"), sent)
-	testing.expect_value(t, hx_read(fmt.tprintf("%s/script.out", dir)), items)
+	// (a named step: the run is one of steps, its outputs under steps/: J1)
+	testing.expect_value(t, hx_read(fmt.tprintf("%s/steps/findings.out", dir)), items)
 }
 
 // Every shape a note could have before steps (at most one Script, Prompt and Handoff, in any

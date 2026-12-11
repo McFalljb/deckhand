@@ -76,7 +76,7 @@ jobs_form_steps_legacy_saves_unchanged :: proc(t: ^testing.T) {
 	below := notes[3]
 	f := sheet_form_of(t, below)
 	testing.expect_value(t, kinds_of(f), "script,prompt")
-	hint := "steps now run in the order written: move ## Script above ## Prompt"
+	hint := "steps now run in the order written: move ## Script above ## Prompt, or name a step to run them as written"
 	has_hint :: proc(text, hint: string) -> bool {
 		for w in job_parse(text, "/n/jobs/st1.md", context.temp_allocator).warnings do if w == hint do return true
 		return false
@@ -105,6 +105,16 @@ jobs_form_steps_legacy_saves_unchanged :: proc(t: ^testing.T) {
 	testing.expect_value(t, gerr, "")
 	testing.expect_value(t, go_, FRONT + SCRIPT + "## Prompt\nFix {script_output}.\n\n## Handoff\nFix {key}.\n\n" + RECENT)
 	testing.expect(t, !has_hint(go_, hint), "no hint")
+	// named (J1: a name runs the steps in the order written): written again in the list's order,
+	// so it still runs its Script first; the sheet says so first (job_form_steps_notice)
+	nm := f
+	nm.steps[1].name = "fix"
+	testing.expect_value(t, job_form_steps_notice(below, nm), JOB_FORM_NOTICE_STEPS)
+	no, nerr := job_note_apply_form(below, nm)
+	testing.expect_value(t, nerr, "")
+	testing.expect_value(t, no, FRONT + SCRIPT + "## Prompt: fix\nFix {script_output}.\n\n" + RECENT)
+	nd := job_parse(no, "/n/jobs/st1.md", context.temp_allocator)
+	testing.expect(t, nd.err == "" && !nd.legacy && len(nd.steps) == 2 && nd.steps[0].kind == .Script && !has_hint(no, hint), nd.err)
 }
 
 // A note of steps in order: edited in place (a name: its heading only; a new step next to the one
@@ -157,13 +167,21 @@ jobs_form_steps_edit_in_place_and_reorder :: proc(t: ^testing.T) {
 	testing.expect_value(t, oo, FRONT + "## Prompt: triage\nGroup the findings by repo.\nWrite it to {out}.\n\n## Check\n```sh\ncollect\n```\n\n## Follow-up\nDouble-check the riskiest two.\n\n" + RECENT)
 	d := job_parse(oo, "/n/jobs/st1.md", context.temp_allocator)
 	testing.expect(t, d.err == "" && !d.legacy && len(d.warnings) == 0 && d.steps[0].kind == .Prompt, d.err)
-	// one Script and one Prompt with the Prompt above (the legacy shape, which runs its Script
-	// first): refused, named or not
+	// one Script and one Prompt with the Prompt above, the Prompt named (J1: a name runs them in
+	// the order written): saved in that order, and it runs so
 	o2 := f
 	job_form_step_remove(&o2, 2)
 	testing.expect(t, job_form_step_move(&o2, 1, -1), "up")
-	_, o2err := job_note_apply_form(note, o2)
-	testing.expect_value(t, o2err, JOB_FORM_ERR_LEGACY_ORDER)
+	o2.steps[0].text = "List what to collect.\nWrite it to {out}."
+	o2o, o2err := job_note_apply_form(note, o2)
+	testing.expect_value(t, o2err, "")
+	testing.expect_value(t, o2o, FRONT + "## Prompt: triage\nList what to collect.\nWrite it to {out}.\n\n## Check\n```sh\ncollect\n```\n\n" + RECENT)
+	d2 := job_parse(o2o, "/n/jobs/st1.md", context.temp_allocator)
+	testing.expect(t, d2.err == "" && !d2.legacy && len(d2.steps) == 2 && d2.steps[0].kind == .Prompt && d2.steps[1].kind == .Script && len(d2.warnings) == 0, d2.err)
+	// unnamed (the legacy shape, which runs its Script first): refused
+	o2.steps[0].name = ""
+	_, o3err := job_note_apply_form(note, o2)
+	testing.expect_value(t, o3err, JOB_FORM_ERR_LEGACY_ORDER)
 
 	// scenario A: a Prompt, a Script and a Prompt (they run as written); the last one removed, the
 	// two left would run Script first: refused, not saved in an order it does not run in
@@ -219,8 +237,11 @@ jobs_form_steps_checks :: proc(t: ^testing.T) {
 	testing.expect_value(t, check(base, {{kind = .Script, text = "ls"}, {kind = .Handoff, text = "h"}, {kind = P, text = "b"}}), "## Handoff must be the last step")
 	testing.expect_value(t, check(base, {{kind = .Script, text = "ls"}, {kind = .Handoff, text = "h"}, {kind = .Handoff, text = "i"}}), "two ## Handoff steps: keep one, the last step")
 	testing.expect_value(t, check(base, {{kind = P, text = "read {later}"}, {kind = .Script, text = "ls", name = "later"}, {kind = .Follow_Up, text = "c"}}), "step 1: {later} names step 2, which has not run yet (a step reads only the outputs of the steps above it)")
-	// one Script and one Prompt, the Prompt above: it would run the Script first
-	testing.expect_value(t, check(base, {{kind = P, text = "read {later}"}, {kind = .Script, text = "ls", name = "later"}}), JOB_FORM_ERR_LEGACY_ORDER)
+	// one Script and one Prompt, the Prompt above: unnamed it would run the Script first; a name
+	// runs them as shown (here the parser's forward reference)
+	testing.expect_value(t, check(base, {{kind = P, text = "read it"}, {kind = .Script, text = "ls"}}), JOB_FORM_ERR_LEGACY_ORDER)
+	testing.expect_value(t, check(base, {{kind = P, text = "read it"}, {kind = .Script, text = "ls", name = "after"}}), "")
+	testing.expect_value(t, check(base, {{kind = P, text = "read {later}"}, {kind = .Script, text = "ls", name = "later"}}), "step 1: {later} names step 2, which has not run yet (a step reads only the outputs of the steps above it)")
 	// the same texts as job_parse's on the note written (steps in the order written: a list of the
 	// legacy shape runs Script, Prompt, Handoff, and the list is stricter: its order is the one shown)
 	for steps in ([][]Job_Form_Step{

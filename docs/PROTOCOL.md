@@ -1029,7 +1029,8 @@ is an ordinary shell.
 chats without a main folder: `~/Chats`; `""` = none) and whether it is overridden.
 `settings.notes_env`: the `PI_KIT_NOTES_DIR` pi tabs, Claude tabs and job runs get: Deckhand
 adds `PI_KIT_NOTES_DIR=<value>` (the sessions folder's parent, normally `home_dir`) to each (`""` =
-no main folder: nothing added). One in Deckhand's own environment never reaches a tab. (`yours`,
+no main folder: nothing added). One in Deckhand's own environment or exported by the login profile
+never reaches a pi, Claude Code, Codex, Antigravity or Copilot tab (shell tabs keep the profile's). (`yours`,
 once true when the user's own environment set it, is gone.)
 
 `projects` ends with the Chats entry (`"group": "chats"`, `cwd` = the Chats folder, `dir` = that

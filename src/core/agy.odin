@@ -348,7 +348,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 			note = fmt.tprintf("Deckhand: %s has no sign-in file of its own yet; agy may use the system keychain's sign-in until you sign in here (/login) or with /antigravity login %s.", acct.label, acct.name)
 		}
 	}
-	argv := shell_script_argv(login_shell(), agy_tab_cmd(harness_path(.Agy), run_dir, note), "agy")
+	argv := shell_script_argv(login_shell(), strings.concatenate({NOTES_DIR_SH, agy_tab_cmd(harness_path(.Agy), run_dir, note)}, context.temp_allocator), "agy") // the notes root again after the profile (folders.odin)
 	append(&argv, ..args)
 	extra := make([dynamic]string, context.temp_allocator)
 	if cli := claude_cli_path(); cli != "" {

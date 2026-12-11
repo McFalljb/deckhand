@@ -66,12 +66,17 @@ user, and only at a shell prompt, which the session holder checks as it writes t
 ## 2. Folder layout (notes root)
 
 The notes root is Deckhand's main folder (setting `home_dir`; GUIDE.md
-"Your folders"), chosen in the first-run sheet: it offers the user's `PI_KIT_NOTES_DIR` (Deckhand's
-environment, else read once per start from the login shell) or a notes folder named in pi's
-global AGENTS.md, or `~/Deckhand`. Each subfolder (`jobs/`, `atlas/`, `memory/`, `sessions/`,
-`chats/`) may be overridden. Deckhand passes `PI_KIT_NOTES_DIR=<the sessions folder's parent>`
-(the main folder unless `sessions/` moved; `notes_root`, `src/core/folders.odin`) to every pi tab
-and job run unless the user's own environment sets it (theirs wins).
+"Your folders"), chosen in the first-run sheet: it offers a notes folder named in pi's global
+AGENTS.md (else Claude Code's CLAUDE.md), or `~/Deckhand`; while no main folder is set, an
+inherited `PI_KIT_NOTES_DIR` that names a folder comes first, and once after the upgrade that
+stopped honouring it the sheet opens again to offer it (a removable migration:
+`notes_env_migrate`, `src/core/folders.odin`). Each subfolder (`jobs/`, `atlas/`, `memory/`,
+`sessions/`, `chats/`) may be overridden. Deckhand passes `PI_KIT_NOTES_DIR=<the sessions
+folder's parent>` (the main folder unless `sessions/` moved; `notes_root`) to every pi, Claude
+Code, Codex, Antigravity and Copilot tab and job run, and none without a main folder. An
+inherited value never reaches them (`child_env` drops it), nor one the login profile exports (the
+tab's `$SHELL -l -c` script sets Deckhand's again after the profile: `NOTES_DIR_SH`). Shell tabs
+are the user's own shell and keep their profile's value.
 
 ```
 <notes root>/                    (may already hold other notes: sessions/, projects/, …)
@@ -618,11 +623,13 @@ while a run goes, so App Nap does not delay it.
 
 ## 6. Memory
 
-**Status (built):** memory goes through the Deckhand core, except two tools of the bundled pi
-`memory` extension that work on the notes root directly, connected or not: `memory_read` and
-`memory_note` (daily notes, below). Its other tools (`memory_search`, `memory_write`, `remember`,
+**Status (built):** memory goes through the Deckhand core, except what the bundled pi `memory`
+extension does on the notes root itself: `memory_read` and `memory_note` (daily notes, below),
+connected or not, and, without a connection, Atlas's and jobs' frozen USER.md/MEMORY.md prompt
+snapshot (read only, below). Its other tools (`memory_search`, `memory_write`, `remember`,
 `memory_query`, …) ask the core, and without a core connection they refuse ("requires a live
-Deckhand connection"). The rest of the standalone store this section first designed (local
+Deckhand connection"); with neither a notes root nor a connection it registers no tools. The rest
+of the standalone store this section first designed (local
 `memory_search`, the `memory_update` tool, the `pi-kit memory` CLI, and the `memory-pending.json`
 queue for job runs without a connection, which nothing ever read: `memory_pending_decide` and the
 Jobs-tab review were never built) is gone. The rest of this section is the original design, kept
@@ -671,10 +678,12 @@ support it or the user approved it, and never re-promotes anything matching `FOR
 (where "forget X" requests go).
 
 **Prompt** (**Decided**: Atlas and jobs only). At session start the extension adds a frozen
-snapshot of USER.md and MEMORY.md under a header with usage (`USER.md 1,120/1,500 ·
-MEMORY.md 3,410/4,000`) and a short guide: search before asking something the user may have said;
-durable facts via `memory_update`, passing events via `memory_note`; never store secrets or
-personal identifiers. Other sessions have the tools without the injection. When Slack/phone
+snapshot of USER.md and MEMORY.md: the core's `memory_loaded` when connected; without a
+connection (read and workspace job runs, or a transport error) it reads the two files under the
+notes root itself, under a header with usage (`USER.md 1,120/1,500 · MEMORY.md 3,410/4,000`) and
+a short guide: search before asking something the user may have said; durable facts via
+`memory_write`, passing events via `memory_note`; never store secrets or personal identifiers.
+Other sessions have the tools without the injection. When Slack/phone
 delivery arrives, MEMORY.md loads only in private contexts, never in a session answering a shared
 channel.
 
@@ -1148,8 +1157,9 @@ folder and §8. Tests: `src/core/jobs_test.odin`, `src/jobs_*_test.odin`, and th
 - **Disk.** `sessions/` is pruned like `runs/`; `events.jsonl` moves to `events.jsonl.1` at 5 MB.
 - **The note is the user's.** `## Recent runs` keeps the note's CRLF. The writer renames its temp
   file over the note only if the note did not change since it was read.
-- **Test mode** never reads the login shell's `PATH` or `PI_KIT_NOTES_DIR`; the main folder is set
-  explicitly (`set_home_dir`).
+- **Test mode** never reads the login shell's `PATH`; the main folder is set explicitly
+  (`set_home_dir`), and the `PI_KIT_NOTES_DIR` migration (`notes_env_migrate`) runs only when a
+  scene asks for the first-run sheet (`DECKHAND_FIRST_RUN=1`).
 
 **Step 2 — Jobs while the window is closed.** Done by the core (§5); the helper design was
 dropped. Left: starting at login (ROADMAP M5) and the power assertion and full-wake check.

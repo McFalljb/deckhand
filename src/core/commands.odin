@@ -3850,7 +3850,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	bin := hook_env(.Cmd) != "" ? "" : harness_path(.Pi) // DECKHAND_CMD replaces pi: none
 	pi_start_bin = bin
 	defer pi_start_bin = ""
-	argv = shell_script_argv(login_shell(), pi_tab_cmd(bin), "pi") // fish and co.: /bin/sh
+	argv = shell_script_argv(login_shell(), strings.concatenate({NOTES_DIR_SH, pi_tab_cmd(bin)}, context.temp_allocator), "pi") // fish and co.: /bin/sh; the notes root again after the profile (folders.odin)
 	append(&argv, ..pi_integration_args()) // first: Deckhand's pi integration, `-e` per extension (pi_integration.odin)
 	for sdir in skills_launch_dirs_for("pi", cwd, context.temp_allocator) {
 		append(&argv, "--skill", sdir)

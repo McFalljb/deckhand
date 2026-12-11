@@ -244,7 +244,8 @@ folders_detect :: proc(t: ^testing.T) {
 }
 
 // pi tabs and job runs get PI_KIT_NOTES_DIR=<main folder>; one inherited
-// from Deckhand's own environment never reaches a tab.
+// from Deckhand's own environment never reaches a tab, nor one the login
+// profile exports (NOTES_DIR_SH, run after it: claude_rows_notes_env starts the tabs).
 @(test)
 folders_notes_env :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -267,6 +268,19 @@ folders_notes_env :: proc(t: ^testing.T) {
 			testing.expect_value(t, e, "PI_KIT_NOTES_DIR=/m")
 		}
 		testing.expect_value(t, n, main == "" ? 0 : 1)
+		handoff := 0
+		for e in env do if strings.has_prefix(e, "DECKHAND_NOTES_DIR=") {
+			handoff += 1
+			testing.expect_value(t, e, fmt.tprintf("DECKHAND_NOTES_DIR=%s", main))
+		}
+		testing.expect_value(t, handoff, 1) // the handoff for NOTES_DIR_SH, even when empty
+	}
+	// NOTES_DIR_SH over what a profile left: Deckhand's value, none, or (no handoff) untouched
+	show := strings.concatenate({core.NOTES_DIR_SH, `printf '%s|%s' "${PI_KIT_NOTES_DIR-none}" "${DECKHAND_NOTES_DIR-gone}"`}, context.temp_allocator)
+	for c in ([][2]string{{"DECKHAND_NOTES_DIR=/m", "/m|gone"}, {"DECKHAND_NOTES_DIR=", "none|gone"}, {"X=1", "/theirs|gone"}}) {
+		out, ok := core.run_bounded("", {"/usr/bin/env", "-i", "PI_KIT_NOTES_DIR=/theirs", c[0], "/bin/sh", "-c", show}, 10 * time.Second)
+		testing.expect(t, ok, c[0])
+		testing.expect_value(t, out, c[1])
 	}
 }
 
@@ -556,4 +570,49 @@ folders_detect_claude_md :: proc(t: ^testing.T) {
 	core.harness_installed_probe[.Claude] = proc() -> bool {return true}
 	line = core.setup_claude_line()
 	testing.expect(t, strings.has_prefix(line, "Claude Code is installed") && strings.contains(line, "Codex") && strings.contains(line, "New session asks which") && strings.contains(line, "pi isn't installed"), line)
+}
+
+// MIGRATION (folders.odin notes_env_migrate, removable with it): no main folder and an inherited
+// PI_KIT_NOTES_DIR that is a folder open the setup sheet again, once, even after it was done or
+// skipped, with that folder as its suggestion; never adopted without the user.
+@(test)
+folders_notes_env_migration :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fo_dir()
+	saved := fo_begin(dir)
+	defer fo_end(saved, dir)
+	defer os.unset_env("PI_KIT_NOTES_DIR")
+	theirs := fmt.tprintf("%s/theirs", dir)
+	os.make_directory_all(theirs)
+	state.settings.setup_seen = true // the sheet was skipped before the upgrade
+	// none set, or not a folder: nothing
+	testing.expect(t, !core.notes_env_migrate(), "no PI_KIT_NOTES_DIR")
+	os.set_env("PI_KIT_NOTES_DIR", fmt.tprintf("%s/missing", dir))
+	testing.expect(t, !core.notes_env_migrate(), "not a folder")
+	testing.expect(t, !core.setup_due())
+	// a main folder: nothing either
+	os.set_env("PI_KIT_NOTES_DIR", theirs)
+	state.settings.home_dir = "/m"
+	testing.expect(t, !core.notes_env_migrate(), "a main folder is set")
+	p, _ := core.setup_detect()
+	testing.expect(t, p != theirs, "not offered over a main folder")
+	state.settings.home_dir = ""
+	// the upgrade: the sheet is due again, suggesting their folder, which is not adopted
+	testing.expect(t, core.notes_env_migrate(), "offered")
+	testing.expect(t, core.setup_due(), "the sheet opens again")
+	p2, why := core.setup_detect()
+	testing.expect_value(t, p2, theirs)
+	testing.expect_value(t, why, "PI_KIT_NOTES_DIR is set to it")
+	testing.expect_value(t, state.settings.home_dir, "")
+	testing.expect_value(t, core.notes_env(), "")
+	// skipped again: once only, also after a restart (the mark is saved)
+	testing.expect(t, core.run_command(core.Setup_Sheet{open = false}, {kind = .UI}).ok)
+	testing.expect(t, !core.setup_due())
+	testing.expect(t, !core.notes_env_migrate(), "once")
+	text := core.workspace_json()
+	testing.expect(t, strings.contains(text, `"notes_env_offered":true`), "saved")
+	state.settings = {}
+	testing.expect_value(t, core.workspace_restore(text), "")
+	testing.expect(t, state.settings.notes_env_offered && state.settings.setup_seen, "restored")
+	testing.expect(t, !core.notes_env_migrate(), "not again after a restart")
 }

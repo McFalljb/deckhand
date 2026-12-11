@@ -779,6 +779,7 @@ workspace_json :: proc() -> string {
 		close_obj(&w)
 	}
 	if st.setup_seen do kb(&w, "setup_seen", true)
+	if st.notes_env_offered do kb(&w, "notes_env_offered", true) // MIGRATION (folders.odin notes_env_migrate)
 	if st.pi_path != "" do ks(&w, "pi_path", st.pi_path)
 	if st.jobs_path != "" do ks(&w, "jobs_path", st.jobs_path)
 	if st.jobs_paused do kb(&w, "jobs_paused", true)
@@ -986,6 +987,7 @@ workspace_restore :: proc(text: string) -> string {
 		}
 		if has_home && hd != "" do run(Set_Home_Dir{path = string(hd)})
 		if ss, sok := st["setup_seen"].(json.Boolean); sok && bool(ss) do state.settings.setup_seen = true
+		if no, nok := st["notes_env_offered"].(json.Boolean); nok && bool(no) do state.settings.notes_env_offered = true // MIGRATION (folders.odin notes_env_migrate)
 		if pp, pok := st["pi_path"].(json.String); pok do run(Set_Pi_Path{path = pp})
 		if jp, jok := st["jobs_path"].(json.String); jok do run(Jobs_Env{path = jp})
 		if jp, jok := st["jobs_paused"].(json.Boolean); jok && bool(jp) do run(Jobs_Pause{})

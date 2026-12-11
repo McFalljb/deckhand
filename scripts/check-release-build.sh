@@ -30,7 +30,7 @@ DECKHAND_HOLDER_HOOKS"
 #   what Deckhand gives its tabs and the CLIs read back as their transport, never read by the app
 #     to change itself: SOCKET, TOKEN, CONTROL_TOKEN (pi and control; `deckhand --ctl` reads
 #     SOCKET and TOKEN, as Settings › Copy a control token gives them), CLAUDE_TOKEN, CLAUDE_TAB,
-#     CLAUDE_ACCOUNT and CODEX_ACCOUNT (read by the tab's own launch shell), CLI, SHOTS_DIR
+#     CLAUDE_ACCOUNT, CODEX_ACCOUNT and NOTES_DIR (read by the tab's own launch shell), CLI, SHOTS_DIR
 #     (deckhand-cli reads SOCKET, CLAUDE_TOKEN and SHOTS_DIR: docs/CLAUDE-TABS.md)
 #   set for an app tab (APP) and a job run (JOB, RUN, RUN_DIR, SCHEDULED_AT: docs/ATLAS.md)
 #   the user's documented workarounds, read by the app: GUI_LAUNCH (=0 turns off the login-shell
@@ -55,7 +55,7 @@ DECKHAND_HOLDER_HOOKS"
 #   DECKHAND_WORKER_BRIEF_FILE: per-session 0600 read-only brief file path published by pi's
 #     memory extension for detached async subagent children (integrations/pi/extensions/memory/index.ts);
 #     never read by the Deckhand app binary (only named in the embedded GUIDE.md)
-ALLOWED_SUFFIXES="SOCKET TOKEN CONTROL_TOKEN MOD_TOKEN CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CODEX_ACCOUNT CLI SHOTS_DIR APP JOB RUN RUN_DIR SCHEDULED_AT GUI_LAUNCH CEF_SHARED_TEXTURE"
+ALLOWED_SUFFIXES="SOCKET TOKEN CONTROL_TOKEN MOD_TOKEN CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CODEX_ACCOUNT NOTES_DIR CLI SHOTS_DIR APP JOB RUN RUN_DIR SCHEDULED_AT GUI_LAUNCH CEF_SHARED_TEXTURE"
 ALLOWED="DECKHAND_
 PI_DESK_
 DECKHAND_RESPONSIBLE

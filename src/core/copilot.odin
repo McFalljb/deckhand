@@ -293,7 +293,7 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 		term_note(t, why)
 		return false, why
 	}
-	argv := shell_script_argv(login_shell(), copilot_tab_cmd(bin), "copilot")
+	argv := shell_script_argv(login_shell(), strings.concatenate({NOTES_DIR_SH, copilot_tab_cmd(bin)}, context.temp_allocator), "copilot") // the notes root again after the profile (folders.odin)
 	append(&argv, ..args)
 	env := make([dynamic]string, context.temp_allocator)
 	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli)))

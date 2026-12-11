@@ -22,6 +22,7 @@ DESK_SET_ENV := [?]string {
 	"CLAUDE_READONLY", // no longer set (read-only chats are gone); still dropped, so a tab never inherits an old one
 	"STATUSLINE_USER", "STATUSLINE_DEPTH", // a Claude tab's status line (usage_claude.odin) and deckhand statusline's guard
 	"APP", // app tabs
+	"NOTES_DIR", // the notes root again after the login profile (folders.odin NOTES_DIR_SH)
 	"JOB", "RUN", "RUN_DIR", "SCHEDULED_AT", // job runs
 	"NO_TOOLS", // Atlas tool-less background runs (review, synthesis, investigate)
 }

@@ -169,6 +169,11 @@ Deckhand finds more than one Claude Code account):
      or `$CLAUDE_CONFIG_DIR/CLAUDE.md`), that has a `sessions/` folder. Those two files are the
      only ones it reads, and only the path it finds is shown. pi's and Claude Code's own folders
      (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts are never offered.
+     A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a folder is offered
+     first. Earlier versions used it as the notes folder while no main folder was set; Deckhand
+     now uses only the main folder. So once after upgrading, while no main folder is set, this
+     sheet opens again (even if you skipped it) with that folder offered. Nothing changes until
+     you pick it.
    - **Create ~/Deckhand**: the default when nothing is found.
    - **Choose another folder…**: any folder.
 2. **Chats**: **Inside the main folder (chats/)** or a **Separate folder** (pre-selected when you
@@ -2568,7 +2573,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `skills_inventory`, `skill_set_scope`, `skill_adopt`, `skills_adopt_all`, `skill_trust_assets`,
   and `skills_trust_all`, each through Deckhand (without a Deckhand connection they refuse and
   touch no file) except `memory_read` (reads a note) and `memory_note` (appends a line to today's
-  `daily/YYYY-MM-DD.md`), which work on the notes root directly, connected or not, over
+  `daily/YYYY-MM-DD.md`), which work on the notes root directly, connected or not (with neither a
+  notes root nor a connection, none of these tools is there), over
   `<notes root>/memory/` (`USER.md` 1,500-char Loaded cap, `MEMORY.md` 4,000-char Loaded cap,
   unbounded `recall/<kind>.md` Recall tier, `ARCHIVE.md`, `FORGOTTEN.md`, `daily/YYYY-MM-DD.md`,
   `.history/`, `changes.log`), `<notes root>/skills/<name>/SKILL.md` (Deckhand-owned shared skills
@@ -3938,10 +3944,13 @@ Sessions and tabs it opens are ordinary sessions, not part of the run: they run 
 login environment (not the job's), keep running after the run ends, are not stopped by its timeout
 or limits, and can write memory, skills or job notes with their own tools, like any session.
 
-Memory: a full run writes memory as Atlas does (through Deckhand, under the Safety Dial and daily
-caps, recorded as the job's). Read and workspace runs have no connection: `memory_note` still
-appends to today's daily note (as `job:<id>`) and `memory_read` still reads notes; their other
-memory tools refuse ("requires a live Deckhand connection") and write nothing.
+Memory: a full run reads and writes memory as Atlas does (its prompt's memory snapshot from
+Deckhand, writes through Deckhand under the Safety Dial and daily caps, recorded as the job's).
+Read and workspace runs have no connection. Their prompt starts with a frozen snapshot of
+`USER.md` and `MEMORY.md`, read from the notes folder. A read run has no memory tools at all
+(only `read`, `grep`, `find` and `ls`). In a workspace run, `memory_note` appends to today's daily note
+(as `job:<id>`) and `memory_read` reads notes; its other memory tools refuse ("requires a live
+Deckhand connection") and write nothing.
 
 ## Notifications
 
@@ -4679,11 +4688,13 @@ One **main folder** holds everything that is yours (new users: `~/Deckhand`; set
   **Change…** (palette: "Main folder…"), or **Set up…** while none is set. A sessions folder
   must be named `sessions` (session notes go to `sessions/` inside the notes root). A separate
   chats folder is common: the chats row is the same as **Chats folder…** in Settings › Sessions & chats.
-- **The notes root.** Every pi tab, Claude tab and job run gets `PI_KIT_NOTES_DIR` set to the
-  **sessions folder's parent**: the main folder unless you moved `sessions/`, then the folder
-  that holds your `sessions/`. A `PI_KIT_NOTES_DIR` in Deckhand's own environment is ignored: it
-  never reaches a tab. At start, scheduled jobs wait for your login shell's `PATH` (up to 10
-  seconds) so a job due at launch finds your tools.
+- **The notes root.** Every pi, Claude Code, Codex, Antigravity and Copilot tab and every job run
+  gets `PI_KIT_NOTES_DIR` set to the **sessions folder's parent**: the main folder unless you
+  moved `sessions/`, then the folder that holds your `sessions/`; with no main folder, none. A
+  `PI_KIT_NOTES_DIR` in Deckhand's own environment or exported by your login profile is ignored
+  there (the tab sets Deckhand's again after the profile runs). Shell tabs are your own login
+  shell, so your profile's value stands in them. At start, scheduled jobs wait for your login
+  shell's `PATH` (up to 10 seconds) so a job due at launch finds your tools.
 - **Chat instructions**: Deckhand writes a starter `AGENTS.md` into the chats folder when it has
   none (at start once a main folder is set, at setup, when the chats folder changes, and on the first chat), never over a
   file and never beside an `AGENTS.override.md` or `CLAUDE.md` there (pi would read those

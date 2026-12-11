@@ -644,7 +644,7 @@ memory_tool_is_shell :: proc(tool_name: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_tool_is_edit_write :: proc(tool_name: string) -> bool {
 	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
 	switch tn {
@@ -783,7 +783,7 @@ memory_tool_extract_shell_cmd :: proc(v: json.Value) -> string {
 	return ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_tool_extract_edit_paths :: proc(v: json.Value) -> (paths: [dynamic]string) {
 	paths = make([dynamic]string, 0, 4, context.temp_allocator)
 	add_p :: proc(paths: ^[dynamic]string, raw: string) {
@@ -824,11 +824,15 @@ memory_tool_extract_edit_paths :: proc(v: json.Value) -> (paths: [dynamic]string
 }
 
 // Formats a parsed, JSON-unescaped tool argument value into a compact redacted single-line signature.
+// `precut` (call_text) skips the redaction of each string and keeps only the final pass over the
+// joined text, cut first to max_bytes + 1 KB: a long brief costs what its kept part does. A secret
+// that starts in the kept part ends inside the cut, and an unclosed PEM header redacts to the end.
+// Off for arg_hash, whose input must not change.
 @(private = "package")
-memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string {
+memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int, precut := false) -> string {
 	if v == nil do return ""
 	b := strings.builder_make(context.temp_allocator)
-	write_val :: proc(b: ^strings.Builder, v: json.Value, max_bytes: int, depth: int) {
+	write_val :: proc(b: ^strings.Builder, v: json.Value, max_bytes: int, depth: int, precut: bool) {
 		if strings.builder_len(b^) >= max_bytes || depth > 4 do return
 		switch x in v {
 		case json.Null:
@@ -841,7 +845,7 @@ memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string
 			fmt.sbprintf(b, "%g", x)
 		case json.String:
 			// Redact the parsed, JSON-unescaped string FIRST so \"Bearer ...\" or \n PEM blocks are caught!
-			red := memory_redact(string(x), context.temp_allocator)
+			red := precut ? cut_utf8(string(x), max_bytes + 1024) : memory_redact(string(x), context.temp_allocator)
 			one := strings.trim_space(one_line(red, context.temp_allocator))
 			rem := max_bytes - strings.builder_len(b^)
 			if rem > 0 do strings.write_string(b, cut_utf8(one, rem))
@@ -850,7 +854,7 @@ memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string
 			for el, i in x {
 				if strings.builder_len(b^) >= max_bytes do break
 				if i > 0 do strings.write_string(b, ", ")
-				write_val(b, el, max_bytes, depth + 1)
+				write_val(b, el, max_bytes, depth + 1, precut)
 			}
 			strings.write_byte(b, ']')
 		case json.Object:
@@ -867,12 +871,12 @@ memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string
 				if written > 0 do strings.write_string(b, ", ")
 				strings.write_string(b, k)
 				strings.write_byte(b, '=')
-				write_val(b, x[k], max_bytes, depth + 1)
+				write_val(b, x[k], max_bytes, depth + 1, precut)
 				written += 1
 			}
 		}
 	}
-	write_val(&b, v, max_bytes + 64, 0)
+	write_val(&b, v, precut ? max_bytes + 1024 : max_bytes + 64, 0, precut)
 	// Final redaction pass on the joined key=value string catches e.g. `password=shortsecret` across key+value.
 	final_red := memory_redact(strings.trim_space(one_line(strings.to_string(b), context.temp_allocator)), context.temp_allocator)
 	return cut_utf8(final_red, max_bytes)
@@ -2763,7 +2767,10 @@ memory_chunk_claude_transcript :: proc(
 				} else {
 					c.cur_msg_id = strings.clone(msg_id, c.alloc)
 					clear(&c.cur_msg_call_ids)
+					tool_tracker_begin_batch(&c.tools, line_ts_ms)
 				}
+			} else if tool_use_batch > 0 {
+				tool_tracker_begin_batch(&c.tools, line_ts_ms)
 			}
 		}
 
@@ -3087,6 +3094,19 @@ memory_chunk_pi_transcript :: proc(
 			switch role {
 			case "system", "developer":
 				if c.is_subagent && c.acc.agent_role == "" {
+					// Current pi leaves content empty and puts the prompt in sections (the tag in preamble).
+					if secs, sok := msg["sections"].(json.Object); sok {
+						for _, sv in secs {
+							if txt, tok := sv.(json.String); tok {
+								if r := subagent_extract_active_agent_tag(string(txt), c.alloc); r != "" {
+									c.acc.agent_role = r
+									break
+								}
+							}
+						}
+					}
+				}
+				if c.is_subagent && c.acc.agent_role == "" {
 					#partial switch content in msg["content"] {
 					case json.String:
 						if r := subagent_extract_active_agent_tag(string(content), c.alloc); r != "" {
@@ -3117,6 +3137,7 @@ memory_chunk_pi_transcript :: proc(
 							}
 						}
 					}
+					if call_batch > 0 do tool_tracker_begin_batch(&c.tools, entry_ts_ms)
 				}
 				tb := strings.builder_make(line_alloc)
 				#partial switch content in msg["content"] {

@@ -2517,3 +2517,241 @@ tool_calls_v11_to_v12_adds_ts_index_in_place :: proc(t: ^testing.T) {
 		sq.close(rw)
 	}
 }
+
+@(private = "file")
+tc_q_text :: proc(db: ^sq.DB, sql_s: string, p1 := "") -> string {
+	st, err := sq.prepare_any(db, sql_s)
+	if err != "" || st == nil do return "<error>"
+	defer sq.finalize(st)
+	if p1 != "" do sq.bind_text(st, 1, p1)
+	if sq.step(st) == sq.ROW do return sq.column_text(st, 0)
+	return "<none>"
+}
+
+// One pi assistant message making `calls` (a JSON array's elements) and its results, at `at` seconds.
+@(private = "file")
+tc_pi_turn :: proc(b: ^strings.Builder, at: i64, calls: string, results: ..[3]string) {
+	fmt.sbprintf(b, `{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[%s]}}}}`+"\n", tc_iso_at(at), at * 1000, calls)
+	for r, i in results { // {id, "err" or "", output}
+		fmt.sbprintf(b, `{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":%q,"toolName":"bash","isError":%v,"content":%q}}}}`+"\n", tc_iso_at(at, 100 + i), r[0], r[1] == "err", r[2])
+	}
+}
+
+// call_text: every call's argument text, redacted (planted API keys, an Authorization header, .env
+// lines, a secret path, an edit's body, the home folder); results only for an error and its 3
+// neighbours on each side (not a command that dumps secrets), the error's cut to its first and last KB. batch_id: one per pi assistant
+// message and per Claude Code message.id. sources.role and a pi subagent's agent_role from sections.
+@(test)
+tool_calls_call_text_batches_and_roles :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "calltext")
+	now_s := time.time_to_unix(time.now())
+	t0 := now_s - 600
+	home := os.get_env("HOME", context.temp_allocator)
+	SECRETS :: [?]string{"sk-ant-api03-PLANTEDKEY0123456789abcdef", "PLANTEDBEARER0123456789xyz", "sk-proj-PLANTEDENVKEY0123456789ab", "PLANTEDAWSSECRET0123456789abcdefgh", "PLANTED_EDIT_BODY", "PLANTED_RESULT_FAR", "PLANTEDPEMBODY"}
+
+	b := strings.builder_make()
+	fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"ct1","timestamp":%q,"cwd":%q}}`+"\n", tc_iso_at(t0), env.proj)
+	// A probe: its error is demoted (a success in another family follows), so neither it nor the
+	// neighbours it gave a result at the time keep one.
+	tc_pi_turn(&b, t0, `{"type":"toolCall","id":"ct_p","name":"bash","arguments":{"command":"python3 probe.py"}}`, {"ct_p", "err", "Traceback: probe failed"})
+	tc_pi_turn(&b, t0 + 1,
+		fmt.tprintf(`{{"type":"toolCall","id":"ct_a1","name":"bash","arguments":{{"command":"curl -H 'Authorization: Bearer %s' -H 'x-api-key: %s' https://api.example.com"}}}},{{"type":"toolCall","id":"ct_a2","name":"bash","arguments":{{"command":"ls %s/notes"}}}}`, SECRETS[1], SECRETS[0], home),
+		{"ct_a1", "", "PLANTED_RESULT_FAR ok"}, {"ct_a2", "", "notes"})
+	tc_pi_turn(&b, t0 + 2, `{"type":"toolCall","id":"ct_b","name":"bash","arguments":{"command":"cat ~/.ssh/id_rsa"}}`, {"ct_b", "", "no"})
+	tc_pi_turn(&b, t0 + 2, fmt.tprintf(`{{"type":"toolCall","id":"ct_g","name":"subagent","arguments":{{"task":"deploy with OPENAI_API_KEY=%s then\n-----BEGIN RSA PRIVATE KEY-----\nPLANTEDPEMBODY\n-----END RSA PRIVATE KEY-----\nreport","agent":"deckhand.worker"}}}}`, SECRETS[2]), {"ct_g", "", "started"})
+	tc_pi_turn(&b, t0 + 3, fmt.tprintf(`{{"type":"toolCall","id":"ct_c","name":"write","arguments":{{"path":%q,"content":"PLANTED_EDIT_BODY"}}}}`, fmt.tprintf("%s/a.txt", env.proj)), {"ct_c", "", "wrote"})
+	// n1..n9 (one op family, so n5 is no probe): n5 fails with a long output that holds .env lines;
+	// n3 exports (an env dump to the memory index), so it keeps its command but not its output.
+	long_out := fmt.tprintf("HEAD_MARK\nOPENAI_API_KEY=%s\nAWS_SECRET_ACCESS_KEY=%s\n%s\nTAIL_MARK error: build failed", SECRETS[2], SECRETS[3], strings.repeat("filler line\n", 400, context.temp_allocator))
+	for i in 1 ..= 9 {
+		id := fmt.tprintf("ct_n%d", i)
+		tc_pi_turn(&b, t0 + 10 + i64(i), fmt.tprintf(`{{"type":"toolCall","id":%q,"name":"bash","arguments":{{"command":"%scargo build --bin step%d"}}}}`, id, i == 3 ? "export RUST_LOG=debug; " : "", i),
+			{id, i == 5 ? "err" : "", i == 5 ? long_out : fmt.tprintf("out-%d", i)})
+	}
+	pi_path := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-00-00_ct.jsonl", env.pi_agent)
+	testing.expect(t, tk_write(pi_path, strings.to_string(b)))
+
+	sub_path := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-00-00_ct/runid-x/run-0/session.jsonl", env.pi_agent)
+	testing.expect(t, tk_write(sub_path, fmt.tprintf(
+		`{{"type":"session","version":3,"id":"ct2","timestamp":%q,"cwd":%q}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"system","content":"","sections":{{"preamble":"<active_agent name=\"deckhand.reviewer\"/>\nYou review."}}}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"ct_s1","name":"bash","arguments":{{"command":"git log"}}}}]}}}}`+"\n"+
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"ct_s1","toolName":"bash","isError":false,"content":"ok"}}}}`+"\n",
+		tc_iso_at(t0 + 30), env.proj, tc_iso_at(t0 + 30), tc_iso_at(t0 + 31), (t0 + 31) * 1000, tc_iso_at(t0 + 32))))
+
+	cl_path := fmt.tprintf("%s/projects/alpha/ct-claude.jsonl", env.claude_a)
+	cl_line :: proc(typ, cwd, ts, body: string) -> string {
+		return fmt.tprintf(`{{"type":%q,"cwd":%q,"timestamp":%q,"message":%s}}`+"\n", typ, cwd, ts, body)
+	}
+	testing.expect(t, tk_write(cl_path, strings.concatenate({
+		cl_line("assistant", env.proj, tc_iso_at(t0 + 40), `{"id":"msg_ct_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_ct_p1","name":"Bash","input":{"command":"git status"}}]}`),
+		cl_line("assistant", env.proj, tc_iso_at(t0 + 40, 30), `{"id":"msg_ct_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_ct_p2","name":"Read","input":{"file_path":"/tmp/x"}}]}`),
+		cl_line("user", env.proj, tc_iso_at(t0 + 41), `{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_ct_p1","is_error":false,"content":"ok"},{"type":"tool_result","tool_use_id":"toolu_ct_p2","is_error":false,"content":"ok"}]}`),
+		cl_line("assistant", env.proj, tc_iso_at(t0 + 42), `{"id":"msg_ct_2","role":"assistant","content":[{"type":"tool_use","id":"toolu_ct_q","name":"Bash","input":{"command":"git diff"}}]}`),
+		cl_line("user", env.proj, tc_iso_at(t0 + 43), `{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_ct_q","is_error":false,"content":"ok"}]}`),
+	}, context.temp_allocator)))
+
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+	db, _ := memory_query_db_get(memory_db_path(), create_if_missing = false)
+	if db == nil do return
+	args :: proc(db: ^sq.DB, id: string) -> string {
+		return tc_q_text(db, fmt.tprintf("SELECT ct.args FROM call_text ct JOIN tool_calls tc ON tc.id = ct.call_id WHERE tc.call_id_hash = %d", tool_calls_hash64(id)))
+	}
+	result :: proc(db: ^sq.DB, id: string) -> string {
+		return tc_q_text(db, fmt.tprintf("SELECT COALESCE(ct.result, '<null>') FROM call_text ct JOIN tool_calls tc ON tc.id = ct.call_id WHERE tc.call_id_hash = %d", tool_calls_hash64(id)))
+	}
+	batch :: proc(db: ^sq.DB, id: string) -> i64 {
+		return tc_q_int(db, fmt.tprintf("SELECT batch_id FROM tool_calls WHERE call_id_hash = %d", tool_calls_hash64(id)))
+	}
+
+	a1 := args(db, "ct_a1")
+	testing.expectf(t, strings.has_prefix(a1, "curl -H 'Authorization: Bearer [REDACTED]'") && strings.contains(a1, "https://api.example.com"), "curl args: %s", a1)
+	testing.expect_value(t, args(db, "ct_a2"), "ls ~/notes")
+	testing.expect_value(t, args(db, "ct_b"), TOOL_SECRET_REDACTED_OP)
+	testing.expect_value(t, args(db, "ct_c"), fmt.tprintf("%s/a.txt", env.proj))
+	testing.expect_value(t, args(db, "toolu_ct_p2"), "file_path=/tmp/x")
+	testing.expect_value(t, args(db, "ct_g"), "agent=deckhand.worker, task=deploy with OPENAI_API_KEY=[REDACTED] then [REDACTED PRIVATE KEY] report")
+
+	// Results: n5 and its neighbours n2..n8; not n1, n9 or the earlier calls.
+	for i in 1 ..= 9 {
+		r := result(db, fmt.tprintf("ct_n%d", i))
+		switch {
+		case i == 5:
+			testing.expectf(t, strings.has_prefix(r, "HEAD_MARK\nOPENAI_API_KEY=[REDACTED]") && strings.contains(r, "\n…\n") && strings.has_suffix(r, "TAIL_MARK error: build failed") && len(r) <= 2 * CALL_TEXT_RESULT_HALF_BYTES + 8, "n5 result: %q", r)
+		case i >= 2 && i <= 8 && i != 3:
+			testing.expect_value(t, r, fmt.tprintf("out-%d", i))
+		case:
+			testing.expectf(t, r == "<null>", "n%d keeps no result: %q", i, r)
+		}
+	}
+	testing.expect_value(t, tc_q_int(db, fmt.tprintf("SELECT is_error FROM tool_calls WHERE call_id_hash = %d", tool_calls_hash64("ct_n5"))), i64(1))
+	testing.expect_value(t, tc_q_int(db, fmt.tprintf("SELECT is_benign_err FROM tool_calls WHERE call_id_hash = %d", tool_calls_hash64("ct_p"))), i64(1))
+	testing.expect_value(t, result(db, "ct_p"), "<null>")
+	testing.expect_value(t, result(db, "ct_a1"), "<null>")
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text WHERE result IS NOT NULL"), i64(6))
+	testing.expect_value(t, args(db, "ct_n3"), "export RUST_LOG=debug; cargo build --bin step3")
+
+	for s in SECRETS {
+		testing.expectf(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text WHERE instr(args, ?1) > 0 OR instr(COALESCE(result, ''), ?1) > 0", s) == 0, "call_text leaked %q", s)
+	}
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text WHERE instr(args, ?1) > 0", home), i64(0))
+
+	// Batches: siblings share one, nonzero; separate messages do not.
+	testing.expect(t, batch(db, "ct_a1") > 0 && batch(db, "ct_a1") == batch(db, "ct_a2"))
+	testing.expect(t, batch(db, "ct_b") != batch(db, "ct_a1") && batch(db, "ct_n1") != batch(db, "ct_n2"))
+	testing.expect(t, batch(db, "toolu_ct_p1") > 0 && batch(db, "toolu_ct_p1") == batch(db, "toolu_ct_p2"))
+	testing.expect(t, batch(db, "toolu_ct_q") != batch(db, "toolu_ct_p1"))
+
+	testing.expect_value(t, tc_q_text(db, "SELECT role FROM sources WHERE path = ?1", fs_real(pi_path)), "main")
+	testing.expect_value(t, tc_q_text(db, "SELECT role FROM sources WHERE path = ?1", fs_real(cl_path)), "main")
+	testing.expect_value(t, tc_q_text(db, "SELECT role FROM sources WHERE path = ?1", fs_real(sub_path)), "subagent")
+	testing.expect_value(t, tc_q_text(db, "SELECT agent_role FROM session_stats WHERE source_path = ?1", fs_real(sub_path)), "deckhand.reviewer")
+}
+
+// A v12 index goes to v13 in place: role from is_subagent, a call_text an older core left behind
+// dropped, agent_role from transcript heads with no re-read. The sync then re-reads only transcripts
+// modified in the last TOOL_CALLS_V4_REREAD_DAYS and restamps the rest. The daily prune expires
+// results after CALL_TEXT_RESULT_DAYS and drops call_text with its expired calls.
+@(test)
+tool_calls_v12_to_v13_roles_reread_and_expiry :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "v13")
+	now_s := time.time_to_unix(time.now())
+	write :: proc(path, id, cwd: string, at: i64, err: bool, preamble := "") -> string {
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, `{{"type":"session","version":3,"id":%q,"timestamp":%q,"cwd":%q}}`+"\n", id, tc_iso_at(at), cwd)
+		if preamble != "" do fmt.sbprintf(&b, `{{"type":"message","timestamp":%q,"message":{{"role":"system","content":"","sections":{{"preamble":%q}}}}}}`+"\n", tc_iso_at(at), preamble)
+		tc_pi_turn(&b, at + 1, fmt.tprintf(`{{"type":"toolCall","id":"%s_1","name":"bash","arguments":{{"command":"cargo test"}}}}`, id), {fmt.tprintf("%s_1", id), err ? "err" : "", "test failed"})
+		if !tk_write(path, strings.to_string(b)) do return ""
+		tc_set_mtime(path, at + 2)
+		return fs_real(path)
+	}
+	dir := fmt.tprintf("%s/sessions/--repo-alpha--", env.pi_agent)
+	recent := write(fmt.tprintf("%s/2026-12-10T10-00-00_recent.jsonl", dir), "recent", env.proj, now_s - 3600, true)
+	old := write(fmt.tprintf("%s/2026-11-01T10-00-00_old.jsonl", dir), "old", env.proj, now_s - 40 * 86400, false)
+	old_sub := write(fmt.tprintf("%s/2026-11-01T10-00-00_old/runid-o/run-0/session.jsonl", dir), "oldsub", env.proj, now_s - 40 * 86400, false, `<active_agent name="deckhand.worker"/>`)
+	testing.expect(t, recent != "" && old != "" && old_sub != "")
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+
+	db_path := memory_db_path()
+	{ // what a v12 core left: no batch_id, role or call_text, sources stamped 3, no agent_role; then
+		// an older core's rebuild left a call_text behind
+		raw, _ := sq.open_readwrite(db_path)
+		testing.expect_value(t, sq.exec(raw, `DROP TABLE call_text;
+			ALTER TABLE tool_calls DROP COLUMN batch_id;
+			ALTER TABLE sources DROP COLUMN role;
+			UPDATE sources SET tool_calls_ver = 3;
+			UPDATE session_stats SET agent_role = '';
+			DELETE FROM meta WHERE key = 'agent_roles_filled';
+			INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');
+			CREATE TABLE call_text (call_id INTEGER PRIMARY KEY, ts_ms INTEGER, args TEXT, result TEXT);
+			INSERT INTO call_text(call_id, args) SELECT id, 'STALE' FROM tool_calls;`), "")
+		sq.close(raw)
+	}
+	rw, oerr := memory_open_db(db_path)
+	testing.expect_value(t, oerr, "")
+	if rw == nil do return
+	testing.expect_value(t, memory_read_schema_version(rw), MEMORY_SCHEMA_VERSION)
+	testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM call_text"), i64(0))
+	testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls"), i64(3))
+	testing.expect_value(t, tc_q_text(rw, "SELECT group_concat(role, ',') FROM (SELECT role FROM sources WHERE kind = 'transcript' ORDER BY role)"), "main,main,subagent")
+	testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM meta WHERE key = 'needs_vacuum'"), i64(0))
+	sq.close(rw)
+
+	testing.expect(t, run_command(Memory_Rebuild{full = false}, Caller{kind = .UI}).ok)
+	ro, _ := memory_query_db_get(db_path, create_if_missing = false)
+	if ro == nil do return
+	ct_of :: proc(db: ^sq.DB, path: string) -> i64 {
+		return tc_q_int(db, "SELECT COUNT(*) FROM call_text ct JOIN tool_calls tc ON tc.id = ct.call_id JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1", path)
+	}
+	testing.expect_value(t, ct_of(ro, recent), i64(1)) // re-read
+	testing.expect_value(t, ct_of(ro, old), i64(0)) // restamped
+	testing.expect_value(t, ct_of(ro, old_sub), i64(0))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM sources WHERE kind = 'transcript' AND tool_calls_ver = ?1", fmt.tprint(TOOL_CALLS_SCHEMA_VER)), i64(3))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls"), i64(3))
+	testing.expect_value(t, tc_q_text(ro, "SELECT agent_role FROM session_stats WHERE source_path = ?1", old_sub), "deckhand.worker")
+	testing.expect_value(t, tc_q_text(ro, "SELECT value FROM meta WHERE key = 'agent_roles_filled'"), "1")
+
+	// The prune: the result expires, the argument text stays; an expired call takes its text along.
+	prune, _ := sq.open_readwrite(db_path)
+	defer sq.close(prune)
+	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text WHERE result IS NOT NULL"), i64(1))
+	testing.expect_value(t, sq.exec(prune, fmt.tprintf(`UPDATE call_text SET ts_ms = %d;
+		INSERT INTO call_text(call_id, ts_ms, args) SELECT id, ts_ms, 'old args' FROM tool_calls WHERE id NOT IN (SELECT call_id FROM call_text);
+		UPDATE tool_calls SET ts_ms = %d WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s');
+		DELETE FROM meta WHERE key = 'tool_calls_last_prune_s';`, (now_s - (CALL_TEXT_RESULT_DAYS + 1) * 86400) * 1000, (now_s - i64(TOOL_CALLS_RETENTION_DAYS + 1) * 86400) * 1000, old)), "")
+	_, perr := memory_prune_expired_tool_calls(prune, now_s)
+	testing.expect_value(t, perr, "")
+	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text WHERE result IS NOT NULL"), i64(0))
+	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text"), i64(2))
+	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text WHERE call_id NOT IN (SELECT id FROM tool_calls)"), i64(0))
+	st, _ := sq.prepare_any(prune, "EXPLAIN QUERY PLAN UPDATE call_text SET result = NULL WHERE result IS NOT NULL AND ts_ms < 1")
+	if st != nil {
+		plan := sq.step(st) == sq.ROW ? sq.column_text(st, 3) : ""
+		testing.expectf(t, strings.contains(plan, "idx_call_text_result_ts"), "the expiry walks idx_call_text_result_ts: %s", plan)
+		sq.finalize(st)
+	}
+}
+
+// The head read behind memory_fill_agent_roles: the tag as pi writes it (escaped in JSON), none,
+// one past the first 16 KB.
+@(test)
+tool_calls_head_agent_role_shapes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := tc_test_dir("headrole")
+	defer os.remove_all(dir)
+	cases := []struct {
+		body, want: string,
+	}{
+		{`{"type":"message","message":{"role":"system","content":"","sections":{"preamble":"<active_agent name=\"deckhand.reviewer\"/>\nx"}}}`, "deckhand.reviewer"},
+		{`{"type":"message","message":{"role":"user","content":"<active_agent name='blender-artist'>"}}`, "blender-artist"},
+		{`{"type":"session","id":"s"}`, ""},
+		{strings.concatenate({strings.repeat("x", 17 * 1024, context.temp_allocator), `<active_agent name=\"deckhand.worker\"/>`}, context.temp_allocator), ""},
+	}
+	for c, i in cases {
+		p := fmt.tprintf("%s/%d.jsonl", dir, i)
+		tk_write(p, c.body)
+		testing.expectf(t, memory_transcript_head_agent_role(p) == c.want, "case %d: want %q", i, c.want)
+	}
+}

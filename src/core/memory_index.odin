@@ -80,8 +80,8 @@ Set_Memory_Fts_Retention :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "12"
-MEMORY_SCHEMA_VERSION_NUM :: 12
+MEMORY_SCHEMA_VERSION :: "13"
+MEMORY_SCHEMA_VERSION_NUM :: 13
 MEMORY_TURN_NUMBERING_VERSION :: "2"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
@@ -729,14 +729,17 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	prev_ver := ""
 	run_migration_body :: proc(db: ^sq.DB, prev_ver: string) -> (did_work: bool, merr: string) {
 		if prev_ver == MEMORY_SCHEMA_VERSION do return false, ""
-		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" {
+		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" || prev_ver == "12" {
 			if prev_ver == "9" {
 				if err := memory_migrate_v9_to_v10(db); err != "" do return false, err
 			}
-			if prev_ver != "11" {
+			if prev_ver == "9" || prev_ver == "10" {
 				if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
 			}
-			if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
+			if prev_ver != "12" {
+				if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
+			}
+			if err := memory_migrate_v12_to_v13(db); err != "" do return false, err
 			return true, ""
 		}
 		if derr := memory_create_schema(db, prev_ver); derr != "" do return false, derr
@@ -767,9 +770,9 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	}
 	if !did_work do return false, ""
 
-	// On destructive schema upgrade (e.g. v7/v8 -> v12), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
-	// outside the transaction. In-place additive v9 -> v10 -> v11 -> v12 keeps existing chunks & FTS live without VACUUM.
-	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != MEMORY_SCHEMA_VERSION {
+	// On destructive schema upgrade (e.g. v7/v8 -> v13), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// outside the transaction. In-place additive v9 -> ... -> v13 keeps existing chunks & FTS live without VACUUM.
+	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != "12" && prev_ver != MEMORY_SCHEMA_VERSION {
 		memory_try_vacuum_if_needed(db)
 	}
 
@@ -799,14 +802,33 @@ MEMORY_TOOL_CALLS_SCHEMA_SQL :: `
 		dur_reliable INTEGER NOT NULL DEFAULT 0,
 		retry_pos INTEGER NOT NULL DEFAULT 0,
 		turn_idx INTEGER NOT NULL DEFAULT 0,
-		is_polling INTEGER NOT NULL DEFAULT 0
+		is_polling INTEGER NOT NULL DEFAULT 0,
+		batch_id INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_source_ts ON tool_calls(source_id, ts_ms);
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_bridge_id ON tool_calls(call_id_hash) WHERE is_bridge_id = 1;
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_err ON tool_calls(ts_ms, tool_id, err_sig_id) WHERE is_error = 1;
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_dur ON tool_calls(ts_ms, op_id, duration_ms) WHERE dur_reliable = 1;
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_ts ON tool_calls(ts_ms);
+	CREATE TABLE IF NOT EXISTS call_text (
+		call_id INTEGER PRIMARY KEY,
+		ts_ms INTEGER NOT NULL DEFAULT 0,
+		args TEXT NOT NULL DEFAULT '',
+		result TEXT
+	);
+	CREATE INDEX IF NOT EXISTS idx_call_text_result_ts ON call_text(ts_ms) WHERE result IS NOT NULL;
 `
+
+// call_text (tool_calls.odin) is one row per tool_calls row that has text: call_id is tool_calls.id,
+// result is NULL unless the call is an error or one of its neighbours from the last
+// CALL_TEXT_RESULT_DAYS. Deletes go through tool_calls' indexes (memory_delete_call_text_sql), so the
+// table needs none of its own. Batch, project, harness and role come by join:
+//   SELECT ct.args, ct.result, tc.batch_id, s.project_root, s.harness, s.role FROM call_text ct
+//   JOIN tool_calls tc ON tc.id = ct.call_id JOIN sources s ON s.source_id = tc.source_id
+@(private = "file")
+memory_delete_call_text_sql :: proc(tool_calls_where: string) -> string {
+	return fmt.tprintf("DELETE FROM call_text WHERE call_id IN (SELECT id FROM tool_calls WHERE %s)", tool_calls_where)
+}
 
 @(private = "file")
 memory_add_column_if_missing :: proc(db: ^sq.DB, table, col, def_sql: string) -> string {
@@ -889,8 +911,37 @@ memory_migrate_v10_to_v11 :: proc(db: ^sq.DB) -> string {
 @(private = "package")
 memory_migrate_v11_to_v12 :: proc(db: ^sq.DB) -> string {
 	if err := sq.exec(db, MEMORY_TOOL_CALLS_SCHEMA_SQL); err != "" do return err
+	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');")
+}
+
+// Additive in-place migration v12 -> v13 (loop v4 facts): tool_calls.batch_id, sources.role (from
+// is_subagent, no re-read) and call_text. Sources keep tool_calls_ver 3, so the sync re-reads the
+// recent ones for batch_id and call_text (TOOL_CALLS_V4_REREAD_DAYS) and fills agent_role from
+// transcript heads (memory_fill_agent_roles). A call_text an older core left behind when it rebuilt
+// a v13 index names ids that now belong to other calls, so it is dropped first.
+@(private = "package")
+memory_migrate_v12_to_v13 :: proc(db: ^sq.DB) -> string {
+	if err := sq.exec(db, "DROP TABLE IF EXISTS call_text;"); err != "" do return err
+	if err := memory_add_column_if_missing(db, "tool_calls", "batch_id", "INTEGER NOT NULL DEFAULT 0"); err != "" do return err
+	// An index without sources (a partial one, as tests make) has no session to give a role.
+	has_sources := false
+	if st, perr := sq.prepare(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sources'"); perr == "" && st != nil {
+		has_sources = sq.step(st) == sq.ROW
+		sq.finalize(st)
+	}
+	if has_sources {
+		if err := memory_add_column_if_missing(db, "sources", "role", "TEXT NOT NULL DEFAULT ''"); err != "" do return err
+		if err := sq.exec(db, MEMORY_SET_ROLE_SQL); err != "" do return err
+	}
+	if err := sq.exec(db, MEMORY_TOOL_CALLS_SCHEMA_SQL); err != "" do return err
+	if err := sq.exec(db, "DELETE FROM meta WHERE key = 'agent_roles_filled';"); err != "" do return err
 	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '" + MEMORY_SCHEMA_VERSION + "');")
 }
+
+// sources.role: what kind of session a transcript is. main (a session someone drives in a tab) or
+// subagent (a pi subagent child run); home and job are reserved for Home and Jobs sessions.
+@(private = "file")
+MEMORY_SET_ROLE_SQL :: "UPDATE sources SET role = CASE WHEN is_subagent = 1 THEN 'subagent' ELSE 'main' END WHERE kind = 'transcript';"
 
 @(private = "file")
 memory_create_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
@@ -920,6 +971,7 @@ memory_create_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 			parent_session_id TEXT NOT NULL DEFAULT '',
 			subagent_run TEXT NOT NULL DEFAULT '',
 			is_subagent INTEGER NOT NULL DEFAULT 0,
+			role TEXT NOT NULL DEFAULT '',
 			tool_calls_ver INTEGER NOT NULL DEFAULT 0,
 			title TEXT NOT NULL,
 			turn_count INTEGER NOT NULL DEFAULT 0,
@@ -1014,6 +1066,7 @@ memory_create_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 	` + MEMORY_TOOL_CALLS_SCHEMA_SQL + `
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '` + MEMORY_SCHEMA_VERSION + `');
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('turn_numbering_version', '` + MEMORY_TURN_NUMBERING_VERSION + `');
+		INSERT OR REPLACE INTO meta(key, value) VALUES ('agent_roles_filled', '1');
 	`)
 }
 
@@ -1024,6 +1077,7 @@ memory_drop_tables :: proc(db: ^sq.DB) -> string {
 		DROP TABLE IF EXISTS curated_fts;
 		DROP TABLE IF EXISTS transcript_fts;
 		DROP TABLE IF EXISTS tool_fts;
+		DROP TABLE IF EXISTS call_text;
 		DROP TABLE IF EXISTS tool_calls;
 		DROP TABLE IF EXISTS tool_strings;
 		DROP TABLE IF EXISTS chunks;
@@ -2018,11 +2072,14 @@ Memory_Write_Stmts :: struct {
 	sel_src_tc_keys:     ^sq.Stmt,
 	sel_tool_str:        ^sq.Stmt,
 	ins_tool_str:        ^sq.Stmt,
+	ins_ct:              ^sq.Stmt,
+	del_ct_by_src:       ^sq.Stmt,
+	del_ct_by_src_since: ^sq.Stmt,
 }
 
 @(private = "file")
 memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: string) {
-	errs: [21]string
+	errs: [24]string
 	// External-content FTS5 delete command MUST run BEFORE deleting from chunks.
 	s.del_curated_fts, errs[0] = sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
 	// Contentless-delete FTS5 (content='', contentless_delete=1) supports direct DELETE by rowid.
@@ -2040,8 +2097,8 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 			path, source_id, kind, harness, account_id, account_label, project_path, canonical_project, project_root,
 			session_id, parent_session_id, subagent_run, is_subagent, tool_calls_ver,
 			title, turn_count, chunks_complete, skipped_oversized_lines, episode_summary,
-			mtime_ns, size, inode, updated_at
-		) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
+			mtime_ns, size, inode, updated_at, role
+		) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
 		ON CONFLICT(path) DO UPDATE SET
 			source_id=excluded.source_id,
 			kind=excluded.kind, harness=excluded.harness, account_id=excluded.account_id,
@@ -2055,7 +2112,7 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 			skipped_oversized_lines=excluded.skipped_oversized_lines,
 			episode_summary=excluded.episode_summary,
 			mtime_ns=excluded.mtime_ns, size=excluded.size, inode=excluded.inode,
-			updated_at=excluded.updated_at
+			updated_at=excluded.updated_at, role=excluded.role
 	`)
 	// Lightweight metadata-only update for tool-calls-only backfill (leaves existing chunks & FTS untouched).
 	s.upd_src_tc_backfill, errs[11] = sq.prepare_any(db, `
@@ -2068,10 +2125,13 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.ins_transcript_fts, errs[14] = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_tool_fts, errs[15] = sq.prepare_any(db, "INSERT INTO tool_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_stats, errs[16] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps, agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)")
-	s.ins_tc, errs[17] = sq.prepare_any(db, "INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, model_id, tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)")
+	s.ins_tc, errs[17] = sq.prepare_any(db, "INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, model_id, tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling, batch_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)")
 	s.sel_src_tc_keys, errs[18] = sq.prepare_any(db, "SELECT call_id_hash, ts_ms, tool_id, arg_hash FROM tool_calls WHERE source_id = ?1")
 	s.sel_tool_str, errs[19] = sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
 	s.ins_tool_str, errs[20] = sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
+	s.ins_ct, errs[21] = sq.prepare_any(db, "INSERT OR REPLACE INTO call_text(call_id, ts_ms, args, result) VALUES (?1, ?2, ?3, ?4)")
+	s.del_ct_by_src, errs[22] = sq.prepare_any(db, memory_delete_call_text_sql("source_id = ?1"))
+	s.del_ct_by_src_since, errs[23] = sq.prepare_any(db, memory_delete_call_text_sql("source_id = ?1 AND ts_ms >= ?2"))
 	for e in errs {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
@@ -2107,6 +2167,9 @@ memory_finalize_write_stmts :: proc(s: ^Memory_Write_Stmts) {
 	fin(&s.sel_src_tc_keys)
 	fin(&s.sel_tool_str)
 	fin(&s.ins_tool_str)
+	fin(&s.ins_ct)
+	fin(&s.del_ct_by_src)
+	fin(&s.del_ct_by_src_since)
 }
 
 // Interns a repeated low-cardinality telemetry string (model, tool_name, op_class, err_sig) into
@@ -2154,6 +2217,7 @@ memory_remove_source_derived :: proc(s: ^Memory_Write_Stmts, p: string) {
 @(private = "file")
 memory_remove_source :: proc(s: ^Memory_Write_Stmts, p: string) {
 	if sid := memory_lookup_source_id(s, p); sid > 0 {
+		sq.reset(s.del_ct_by_src); sq.clear_bindings(s.del_ct_by_src); sq.bind_int64(s.del_ct_by_src, 1, sid); sq.step(s.del_ct_by_src)
 		sq.reset(s.del_tc_by_src); sq.clear_bindings(s.del_tc_by_src); sq.bind_int64(s.del_tc_by_src, 1, sid); sq.step(s.del_tc_by_src)
 	}
 	memory_remove_source_derived(s, p)
@@ -2302,6 +2366,7 @@ memory_index_one :: proc(
 		sq.bind_int64(stmts.ins_src, 21, read_stamp.size)
 		sq.bind_int64(stmts.ins_src, 22, i64(read_stamp.inode))
 		sq.bind_int64(stmts.ins_src, 23, now_s)
+		sq.bind_text(stmts.ins_src, 24, src.kind == "transcript" ? (src.is_subagent ? "subagent" : "main") : "")
 		sq.step(stmts.ins_src)
 	}
 
@@ -2357,6 +2422,10 @@ memory_index_one :: proc(
 		}
 		if stats_row.partial_scan {
 			if stats_row.tail_min_ts_ms > 0 {
+				sq.reset(stmts.del_ct_by_src_since); sq.clear_bindings(stmts.del_ct_by_src_since)
+				sq.bind_int64(stmts.del_ct_by_src_since, 1, source_id)
+				sq.bind_int64(stmts.del_ct_by_src_since, 2, stats_row.tail_min_ts_ms)
+				sq.step(stmts.del_ct_by_src_since)
 				sq.reset(stmts.del_tc_by_src_since); sq.clear_bindings(stmts.del_tc_by_src_since)
 				sq.bind_int64(stmts.del_tc_by_src_since, 1, source_id)
 				sq.bind_int64(stmts.del_tc_by_src_since, 2, stats_row.tail_min_ts_ms)
@@ -2380,11 +2449,15 @@ memory_index_one :: proc(
 			}
 			sq.reset(stmts.sel_src_tc_keys)
 		} else {
+			sq.reset(stmts.del_ct_by_src); sq.clear_bindings(stmts.del_ct_by_src)
+			sq.bind_int64(stmts.del_ct_by_src, 1, source_id)
+			sq.step(stmts.del_ct_by_src)
 			sq.reset(stmts.del_tc_by_src); sq.clear_bindings(stmts.del_tc_by_src)
 			sq.bind_int64(stmts.del_tc_by_src, 1, source_id)
 			sq.step(stmts.del_tc_by_src)
 		}
 
+		result_cutoff_ms := now_s > CALL_TEXT_RESULT_DAYS * 86400 ? (now_s - CALL_TEXT_RESULT_DAYS * 86400) * 1000 : 0
 		for tc in stats_row.tool_call_rows {
 			// Never store ts_ms <= 0 (so every row participates in retention expiry).
 			eff_ts := tc.ts_ms > 0 ? tc.ts_ms : fallback_mtime_ms
@@ -2426,7 +2499,17 @@ memory_index_one :: proc(
 			sq.bind_int64(stmts.ins_tc, 14, i64(tc.retry_pos))
 			sq.bind_int64(stmts.ins_tc, 15, i64(tc.turn_idx))
 			sq.bind_int64(stmts.ins_tc, 16, tc.is_polling ? 1 : 0)
-			sq.step(stmts.ins_tc)
+			sq.bind_int64(stmts.ins_tc, 17, tc.batch_id)
+			if sq.step(stmts.ins_tc) != sq.DONE do continue
+
+			keep_result := tc.result != "" && eff_ts >= result_cutoff_ms
+			if tc.args == "" && !keep_result do continue
+			sq.reset(stmts.ins_ct); sq.clear_bindings(stmts.ins_ct)
+			sq.bind_int64(stmts.ins_ct, 1, sq.last_insert_rowid(db))
+			sq.bind_int64(stmts.ins_ct, 2, eff_ts)
+			sq.bind_text(stmts.ins_ct, 3, tc.args)
+			if keep_result do sq.bind_text(stmts.ins_ct, 4, tc.result)
+			sq.step(stmts.ins_ct)
 		}
 	}
 
@@ -3178,6 +3261,73 @@ memory_transcript_first_ts_ms :: proc(path: string) -> i64 {
 	return end > 0 ? tool_calls_parse_iso_ms(v[:end]) : 0
 }
 
+// The subagent role named by `<active_agent name="..."/>` in a transcript's first 16 KB (pi writes
+// it in the system message's sections, as JSON, so its quotes are escaped), or "". Stack buffers only.
+@(private = "package")
+memory_transcript_head_agent_role :: proc(path: string, alloc := context.temp_allocator) -> string {
+	cpath: [4096]u8
+	if len(path) == 0 || len(path) >= len(cpath) do return ""
+	copy(cpath[:], path)
+	fd := posix.open(cstring(&cpath[0]), {.NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return ""
+	defer posix.close(fd)
+	buf: [16 * 1024]u8
+	n := posix.pread(fd, &buf[0], len(buf), 0)
+	if n <= 0 do return ""
+	head := string(buf[:n])
+	i := strings.index(head, "<active_agent")
+	if i < 0 do return ""
+	tag: [256]u8
+	tn := 0
+	for j := i; j < len(head) && tn < len(tag); j += 1 {
+		if head[j] == '\\' do continue
+		tag[tn] = head[j]
+		tn += 1
+		if head[j] == '>' do break
+	}
+	return subagent_extract_active_agent_tag(string(tag[:tn]), alloc)
+}
+
+// Fills session_stats.agent_role for subagent runs indexed before the parser read pi's sections,
+// from each transcript's head (else its run folder's name), without re-reading them. Runs once
+// after the v13 migration (memory_migrate_v12_to_v13 clears 'agent_roles_filled'), on the sync
+// worker; a pass that stops early leaves the key unset and the next one goes on.
+@(private = "package")
+memory_fill_agent_roles :: proc(db: ^sq.DB) {
+	if memory_read_meta_key(db, "agent_roles_filled") == "1" do return
+	paths, runs := make([dynamic]string, context.temp_allocator), make([dynamic]string, context.temp_allocator)
+	if st, perr := sq.prepare(db, "SELECT s.path, s.subagent_run FROM sources s JOIN session_stats ss ON ss.source_path = s.path WHERE s.is_subagent = 1 AND ss.agent_role = ''"); perr == "" && st != nil {
+		for sq.step(st) == sq.ROW {
+			append(&paths, sq.column_text(st, 0))
+			append(&runs, sq.column_text(st, 1))
+		}
+		sq.finalize(st)
+	}
+	roles := make([]string, len(paths), context.temp_allocator)
+	for p, i in paths {
+		if memory_sync_stopping() do return
+		roles[i] = memory_transcript_head_agent_role(p)
+		if roles[i] == "" do roles[i] = subagent_extract_role_from_path(runs[i] != "" ? runs[i] : p)
+	}
+	if sq.begin_immediate(db) != "" do return
+	st, perr := sq.prepare_any(db, "UPDATE session_stats SET agent_role = ?1 WHERE source_path = ?2 AND agent_role = ''")
+	if perr != "" {
+		sq.rollback(db)
+		return
+	}
+	for p, i in paths {
+		if roles[i] == "" do continue
+		sq.reset(st); sq.clear_bindings(st)
+		sq.bind_text(st, 1, roles[i])
+		sq.bind_text(st, 2, p)
+		_ = sq.step(st)
+	}
+	sq.finalize(st)
+	if sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('agent_roles_filled', '1');") != "" || sq.commit(db) != "" {
+		sq.rollback(db)
+	}
+}
+
 // Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
 // ceiling tool_calls_max_rows (oldest rows first). Runs at most
 // once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
@@ -3202,6 +3352,11 @@ memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: i
 	defer if !ok_tx do sq.rollback(db)
 
 	if cutoff_ms > 0 {
+		if d0, e0 := sq.prepare_any(db, memory_delete_call_text_sql("ts_ms < ?1")); e0 == "" && d0 != nil {
+			sq.bind_int64(d0, 1, cutoff_ms)
+			sq.step(d0)
+			sq.finalize(d0)
+		}
 		if d1, e1 := sq.prepare_any(db, "DELETE FROM tool_calls WHERE ts_ms < ?1"); e1 == "" && d1 != nil {
 			sq.bind_int64(d1, 1, cutoff_ms)
 			sq.step(d1)
@@ -3218,12 +3373,25 @@ memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: i
 		}
 		if cur_rows > i64(max_rows) {
 			excess := cur_rows - i64(max_rows)
+			if dc, ec := sq.prepare_any(db, "DELETE FROM call_text WHERE call_id IN (SELECT id FROM tool_calls ORDER BY ts_ms ASC, id ASC LIMIT ?1)"); ec == "" && dc != nil {
+				sq.bind_int64(dc, 1, excess)
+				sq.step(dc)
+				sq.finalize(dc)
+			}
 			if dt, et := sq.prepare_any(db, "DELETE FROM tool_calls WHERE id IN (SELECT id FROM tool_calls ORDER BY ts_ms ASC, id ASC LIMIT ?1)"); et == "" && dt != nil {
 				sq.bind_int64(dt, 1, excess)
 				sq.step(dt)
 				pruned += int(sq.changes(db))
 				sq.finalize(dt)
 			}
+		}
+	}
+
+	if now_unix > CALL_TEXT_RESULT_DAYS * 86400 {
+		if du, eu := sq.prepare_any(db, "UPDATE call_text SET result = NULL WHERE result IS NOT NULL AND ts_ms < ?1"); eu == "" && du != nil {
+			sq.bind_int64(du, 1, (now_unix - CALL_TEXT_RESULT_DAYS * 86400) * 1000)
+			sq.step(du)
+			sq.finalize(du)
 		}
 	}
 
@@ -3281,6 +3449,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			}
 		}
 	}
+	memory_fill_agent_roles(db)
 
 	Prev :: struct {
 		mtime_ns:       i64,
@@ -3321,6 +3490,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	to_index := make([dynamic]Memory_Source, context.temp_allocator)
 	to_restamp := make([dynamic]string, context.temp_allocator)
 	v2_cutoff_ms := now_disc_ns / 1_000_000 - i64(TOOL_CALLS_V2_RETENTION_DAYS) * 86400 * 1000
+	v4_reread_cutoff_ns := now_disc_ns - i64(TOOL_CALLS_V4_REREAD_DAYS) * 86400 * 1_000_000_000
 	for s0 in sources {
 		s := s0
 		live[s.path] = true
@@ -3341,11 +3511,14 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 				(backfill_cutoff_ns == 0 || s.mtime_ns == 0 || s.mtime_ns >= backfill_cutoff_ns)
 			if !needs_tc_backfill do continue
 			// Stamped 2 (60-day retention): only calls older than now - 60 days are missing, so a
-			// transcript that started after that is complete and is restamped, not re-read.
+			// transcript that started after that has all its calls. Stamped 2 or 3: batch_id and
+			// call_text are missing, re-read only for a transcript modified in the last
+			// TOOL_CALLS_V4_REREAD_DAYS. A transcript missing neither is restamped, not re-read.
 			// Accepted: a pi session forked recently from an older one has a new header but copied
 			// older calls, so it is restamped; those calls are the original session's, which is
 			// re-read, so nothing unique is lost.
-			if prev.tool_calls_ver == 2 && memory_transcript_first_ts_ms(s.path) >= v2_cutoff_ms {
+			if prev.tool_calls_ver >= 2 && s.mtime_ns < v4_reread_cutoff_ns &&
+			   (prev.tool_calls_ver == 3 || memory_transcript_first_ts_ms(s.path) >= v2_cutoff_ms) {
 				append(&to_restamp, s.path)
 				continue
 			}
@@ -3391,7 +3564,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		if berr := sq.begin_immediate(db); berr != "" do return stats, berr
 		ok_tx := false
 		defer if !ok_tx do sq.rollback(db)
-		st, perr := sq.prepare_any(db, "UPDATE sources SET tool_calls_ver = ?1 WHERE path = ?2 AND tool_calls_ver = 2")
+		st, perr := sq.prepare_any(db, "UPDATE sources SET tool_calls_ver = ?1 WHERE path = ?2 AND tool_calls_ver IN (2, 3)")
 		if perr != "" do return stats, perr
 		for p in to_restamp {
 			sq.reset(st); sq.clear_bindings(st)

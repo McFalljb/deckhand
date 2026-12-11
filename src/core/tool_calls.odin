@@ -5,10 +5,14 @@ package core
 // Extracts compact, privacy-safe tool-call records across pi (top-level + nested subagents)
 // and Claude Code (Codex and Copilot extraction follow in a separate PR) into memory-index.db's
 // `tool_calls` and `tool_strings` tables:
-//   - Zero raw arguments or raw tool output stored (only canonical `tool_name`, command template
+//   - `tool_calls` stores no raw arguments or output (only canonical `tool_name`, command template
 //     `op_class`, 64-bit `arg_hash`, normalized `err_sig`, reliable duration, consecutive retry
-//     position `retry_pos`, and prose-anchored `turn_idx`). Evidence is located by `source_id`
-//     and `turn_idx`; excerpts are read from transcripts on disk later.
+//     position `retry_pos`, prose-anchored `turn_idx`, and `batch_id`). Evidence is located by
+//     `source_id` and `turn_idx`; excerpts are read from transcripts on disk later.
+//   - `call_text` (loop v4 step 1) holds what the investigator reads: every call's command or
+//     argument text, and the head and tail of the output of errors and their ±3 neighbours (30
+//     days), both home-scrubbed and redacted with memory_redact. It stays in the local index and is
+//     never loaded into an agent's context.
 //   - Shell chains skip leading setup (`cd`/`export`/etc.) and a closed prep list when a later
 //     non-prep command exists: housekeeping (`echo`/`printf`/`mkdir`/`rm`/`cp`/`mv`/`touch`/
 //     `chmod`/`ln`/`cat`/`date`/`uptime`/`ls`/`pwd`, `sed -i`, `git status|add|rev-parse|
@@ -59,7 +63,10 @@ import "core:strings"
 TOOL_CALLS_NORMALIZER_VER :: 2
 // 3: retention went from 60 to 180 days. A transcript stamped 2 that started before the cutoff of
 // then (now - 60 days) is re-read for its older calls; one that started after is only restamped.
-TOOL_CALLS_SCHEMA_VER :: 3
+// 4: batch_id and call_text. A transcript stamped 3 is re-read when modified in the last
+// TOOL_CALLS_V4_REREAD_DAYS (the windows the loop ranks over); an older one is only restamped.
+TOOL_CALLS_SCHEMA_VER :: 4
+TOOL_CALLS_V4_REREAD_DAYS :: 30
 #assert(TOOL_CALLS_SCHEMA_VER >= TOOL_CALLS_NORMALIZER_VER) // a normaliser bump re-reads, so it bumps both
 TOOL_CALLS_V2_RETENTION_DAYS :: 60
 // Long enough to replay the loop's eval at a past cutoff. After the 60 -> 180 change, until the
@@ -76,6 +83,10 @@ TOOL_USER_WAIT_MIN_MS :: i64(30_000)
 TOOL_USER_WAIT_MAX_MS :: i64(7_200_000)
 TOOL_COMPACTION_STUB_MAX_TOKENS :: i64(5_000_000)
 TOOL_SECRET_REDACTED_OP :: "<secret_redacted>"
+CALL_TEXT_ARGS_MAX_BYTES :: 1024
+CALL_TEXT_RESULT_HALF_BYTES :: 1024 // a kept result is its first and last KB: 2 KB in all
+CALL_TEXT_NEIGHBOURS :: 3 // results kept on each side of an error
+CALL_TEXT_RESULT_DAYS :: 30 // results expire after this; the argument text lives as long as its call
 
 // Read-time bridge deduplication predicate for 1b call-level detectors (expects `tool_calls tc`
 // joined to `sources s ON s.source_id = tc.source_id`). Uses the partial index on
@@ -108,6 +119,9 @@ tool_calls_max_rows := TOOL_CALLS_MAX_ROWS
 @(private = "package")
 Tool_Call_Row :: struct {
 	ts_ms:           i64,
+	batch_id:        i64,    // time (ms) of the assistant message that made the call: siblings share it (0 unknown)
+	args:            string, // call_text.args: redacted command or argument text
+	result:          string, // call_text.result: redacted output head and tail, only near an error
 	call_id_hash:    i64,    // 64-bit FNV-1a + splitmix64 hash of tool_call_id (0 if empty)
 	is_bridge_id:    bool,   // len(tool_call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN
 	model:           string, // normalized model at call time
@@ -130,6 +144,8 @@ Tool_Call_Row :: struct {
 @(private = "file")
 Pending_Call_Meta :: struct {
 	call_ts_ms:      i64,
+	batch_id:        i64,
+	args:            string,
 	turn_batch_n:    int,
 	turn_idx:        int,
 	user_turn_idx:   int,
@@ -172,6 +188,15 @@ Tool_Call_Tracker :: struct {
 	interrupt_turns:   map[int]struct{},
 	correction_turns:  map[int]struct{},
 	error_end_turns:   map[int]struct{},
+	cur_batch_id:      i64,
+	// The bounded raw output of the latest rows with no result text yet, so an error can give its
+	// earlier neighbours theirs; text_after counts the later neighbours still to get it.
+	text_ring:         [CALL_TEXT_NEIGHBOURS]struct {
+		row: int,
+		raw: [dynamic]u8,
+	},
+	text_ring_n:       int,
+	text_after:        int,
 }
 
 @(private = "package")
@@ -197,7 +222,17 @@ tool_tracker_on_gap :: proc(tr: ^Tool_Call_Tracker, is_gap: bool) {
 		tr.past_gap = true
 		clear(&tr.pending)
 		tr.last_asst_ts_ms = 0
+		tr.text_ring_n = 0
+		tr.text_after = 0
 	}
+}
+
+// Starts a batch: the calls of one assistant message (parsers call it once per message that has
+// tool calls, Claude Code's once per message.id). batch_id is the message's time, so it is the same
+// on every re-read and after a partial scan.
+@(private = "package")
+tool_tracker_begin_batch :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64) {
+	tr.cur_batch_id = max(ts_ms, 0)
 }
 
 // Marks earlier calls belonging to the same multi-line parallel assistant message (Claude Code
@@ -1364,13 +1399,15 @@ tool_calls_classify_shell :: proc(cmd: string, alloc := context.temp_allocator) 
 }
 
 // Derives canonical `op_class` for any tool call (shell or non-shell).
-// Credential-file accesses collapse to `<secret_redacted>` (`arg_hash = 0`).
+// Credential-file accesses collapse to `<secret_redacted>` (`arg_hash = 0`). `red_shell_cmd`, when
+// given, receives a shell call's redacted command, so call_text does not redact it again.
 @(private = "package")
 tool_calls_classify_op :: proc(
 	canon_name: string,
 	inp: json.Value,
 	home, real_home: string,
 	alloc := context.temp_allocator,
+	red_shell_cmd: ^string = nil,
 ) -> (op_class: string, arg_hash: i64, is_polling: bool, is_search_cmd: bool) {
 	if tc_is_shell_tool(canon_name) {
 		cmd_str := memory_tool_extract_shell_cmd(inp)
@@ -1378,7 +1415,9 @@ tool_calls_classify_op :: proc(
 			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false
 		}
 		op, poll, srch := tool_calls_classify_shell(cmd_str, alloc)
-		ah := tool_calls_hash_normalized_args(canon_name, cmd_str, inp)
+		red := cmd_str != "" ? memory_redact(cmd_str, context.temp_allocator) : ""
+		if red_shell_cmd != nil do red_shell_cmd^ = red
+		ah := tool_calls_hash_normalized_args(canon_name, red, inp)
 		return op, ah, poll, srch
 	}
 
@@ -1398,15 +1437,14 @@ tool_calls_classify_op :: proc(
 	return strings.clone(cut_utf8(op_raw, TOOL_OP_CLASS_MAX_BYTES), alloc), ah, false, false
 }
 
-// Produces a 64-bit hash of normalized arguments for consecutive retry-loop detection.
-// Never stores raw arguments.
+// Produces a 64-bit hash of normalized arguments for consecutive retry-loop detection (a shell
+// call's command already redacted). Never stores raw arguments.
 @(private = "file")
-tool_calls_hash_normalized_args :: proc(canon_name, shell_cmd: string, inp: json.Value) -> i64 {
+tool_calls_hash_normalized_args :: proc(canon_name, red: string, inp: json.Value) -> i64 {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, canon_name)
 	strings.write_byte(&b, '|')
-	if shell_cmd != "" {
-		red := memory_redact(shell_cmd, context.temp_allocator)
+	if red != "" {
 		in_ws := false
 		for i in 0 ..< len(red) {
 			ch := red[i]
@@ -2377,10 +2415,69 @@ tool_calls_normalize_error :: proc(
 	real_home := "",
 	is_local_target := false,
 ) -> string {
+	return tc_normalize_redacted_error(tool_name, op_class, tc_redact_output(raw_out, home, real_home), alloc, home, real_home, is_local_target)
+}
+
+// A tool's output as stored or read: bounded (memory_tool_bound_output), without ANSI escapes, home
+// paths as `~`, then redacted. Temp.
+@(private = "file")
+tc_redact_output :: proc(raw_out, home, real_home: string) -> string {
 	bounded := memory_tool_bound_output(raw_out)
 	no_ansi := bounded != "" ? tc_strip_ansi(bounded) : ""
 	scrubbed := no_ansi != "" ? tc_scrub_home(no_ansi, home, real_home) : ""
-	red_out := scrubbed != "" ? memory_redact(scrubbed, context.temp_allocator) : ""
+	return scrubbed != "" ? memory_redact(scrubbed, context.temp_allocator) : ""
+}
+
+// The part of an output a neighbour's result is cut from: twice the kept head and tail, so a secret
+// shorter than the kept half that starts inside it ends inside it and is redacted whole (an unclosed
+// PEM header redacts to the end). Slices of out_text; tail "" when it is kept whole.
+@(private = "file")
+tc_result_window :: proc(out_text: string) -> (head, tail: string) {
+	W :: 2 * CALL_TEXT_RESULT_HALF_BYTES
+	if len(out_text) <= 2 * W do return out_text, ""
+	ts := len(out_text) - W
+	for ts < len(out_text) && (out_text[ts] & 0xC0) == 0x80 do ts += 1
+	return cut_utf8(out_text, W), out_text[ts:]
+}
+
+// call_text.result: the first and last CALL_TEXT_RESULT_HALF_BYTES of a redacted output.
+@(private = "file")
+tc_result_head_tail :: proc(red_out: string, alloc: runtime.Allocator) -> string {
+	if len(red_out) <= 2 * CALL_TEXT_RESULT_HALF_BYTES do return strings.clone(red_out, alloc)
+	ts := len(red_out) - CALL_TEXT_RESULT_HALF_BYTES
+	for ts < len(red_out) && (red_out[ts] & 0xC0) == 0x80 do ts += 1
+	return strings.concatenate({cut_utf8(red_out, CALL_TEXT_RESULT_HALF_BYTES), "\n…\n", red_out[ts:]}, alloc)
+}
+
+// call_text.args: a shell call's command; an edit or write's paths, never the text it writes; any
+// other tool's arguments (memory_tool_format_generic_args). A call that touches a secret path is
+// TOOL_SECRET_REDACTED_OP.
+@(private = "file")
+tc_call_args_text :: proc(canon_name, op_class, red_shell_cmd: string, inp: json.Value, home, real_home: string, alloc: runtime.Allocator) -> string {
+	if op_class == TOOL_SECRET_REDACTED_OP do return TOOL_SECRET_REDACTED_OP
+	red := ""
+	if tc_is_shell_tool(canon_name) {
+		red = red_shell_cmd
+	} else if memory_tool_is_edit_write(canon_name) {
+		red = memory_redact(strings.join(memory_tool_extract_edit_paths(inp)[:], ", ", context.temp_allocator), context.temp_allocator)
+	} else {
+		red = memory_tool_format_generic_args(inp, CALL_TEXT_ARGS_MAX_BYTES, precut = true) // redacted
+	}
+	red = strings.trim_space(cut_utf8(red, 4 * CALL_TEXT_ARGS_MAX_BYTES)) // the home folder shortens it, by less than that
+	if red == "" do return ""
+	return strings.clone(cut_utf8(tc_scrub_home(red, home, real_home), CALL_TEXT_ARGS_MAX_BYTES), alloc)
+}
+
+// A result is kept only for a call whose output the memory index would show: not a shell command
+// that prints secrets (env dumps, secret managers: memory_shell_cmd_is_secret_denied), checked on
+// its stored text when a result is due rather than on every call.
+@(private = "file")
+tc_may_keep_result :: proc(r: Tool_Call_Row) -> bool {
+	return r.args != TOOL_SECRET_REDACTED_OP && !(tc_is_shell_tool(r.tool_name) && memory_shell_cmd_is_secret_denied(r.args))
+}
+
+@(private = "file")
+tc_normalize_redacted_error :: proc(tool_name, op_class, red_out: string, alloc: runtime.Allocator, home, real_home: string, is_local_target: bool) -> string {
 	diag := tool_calls_pick_error_line(red_out)
 	low_diag := strings.to_lower(diag, context.temp_allocator)
 	low_full := red_out != "" ? strings.to_lower(cut_utf8(red_out, 2048), context.temp_allocator) : ""
@@ -2432,8 +2529,9 @@ tool_tracker_record_call :: proc(
 	if call_id == "" do return
 	canon_name, _ := tool_calls_canonical_name(raw_tool_name, tr.alloc)
 
+	red_shell_cmd := ""
 	op_class, arg_hash, is_polling, is_search_cmd := tool_calls_classify_op(
-		canon_name, inp, tr.home, tr.real_home, tr.alloc,
+		canon_name, inp, tr.home, tr.real_home, tr.alloc, &red_shell_cmd,
 	)
 
 	is_bg := canon_name == "bash_bg"
@@ -2450,6 +2548,8 @@ tool_tracker_record_call :: proc(
 	}
 	tr.pending[strings.clone(call_id, tr.alloc)] = Pending_Call_Meta{
 		call_ts_ms      = call_ts_ms,
+		batch_id        = tr.cur_batch_id,
+		args            = tc_call_args_text(canon_name, op_class, red_shell_cmd, inp, tr.home, tr.real_home, tr.alloc),
 		turn_batch_n    = max(turn_batch_n, 1),
 		turn_idx        = turn_idx,
 		user_turn_idx   = tr.cur_user_turn_idx,
@@ -2512,9 +2612,15 @@ tool_tracker_record_result :: proc(
 		is_actionable_err = err_raw
 	}
 
-	err_sig := ""
+	err_sig, result := "", ""
+	this := Tool_Call_Row{tool_name = meta.tool_name, args = meta.args}
 	if is_actionable_err {
-		err_sig = tool_calls_normalize_error(meta.tool_name, meta.op_class, out_text, tr.alloc, tr.home, tr.real_home, is_local_target = meta.is_local_target)
+		red_out := tc_redact_output(out_text, tr.home, tr.real_home)
+		err_sig = tc_normalize_redacted_error(meta.tool_name, meta.op_class, red_out, tr.alloc, tr.home, tr.real_home, meta.is_local_target)
+		if tc_may_keep_result(this) do result = tc_result_head_tail(red_out, tr.alloc)
+	} else if tr.text_after > 0 && tc_may_keep_result(this) {
+		head, tail := tc_result_window(out_text)
+		result = tc_result_head_tail(tc_redact_output(tail == "" ? head : strings.concatenate({head, "\n", tail}, context.temp_allocator), tr.home, tr.real_home), tr.alloc)
 	}
 
 	// Consecutive identical-arg failing run (`retry_pos`). Resets on any non-error call in between.
@@ -2565,6 +2671,9 @@ tool_tracker_record_result :: proc(
 
 	append(&tr.rows, Tool_Call_Row{
 		ts_ms           = eff_ts,
+		batch_id        = meta.batch_id,
+		args            = meta.args,
+		result          = result,
 		call_id_hash    = meta.call_id_hash,
 		is_bridge_id    = meta.is_bridge_id,
 		model           = eff_model,
@@ -2583,6 +2692,37 @@ tool_tracker_record_result :: proc(
 		in_tail_section = tr.past_gap,
 	})
 
+	// Neighbours' results: an error gives the rows still in the ring theirs and the next ones theirs;
+	// tool_tracker_finalize drops those an error demoted to a probe no longer justifies.
+	if is_actionable_err {
+		for e in tr.text_ring[:tr.text_ring_n] {
+			if !tc_may_keep_result(tr.rows[e.row]) do continue
+			tr.rows[e.row].result = tc_result_head_tail(tc_redact_output(string(e.raw[:]), tr.home, tr.real_home), tr.alloc)
+		}
+		tr.text_ring_n = 0
+		tr.text_after = CALL_TEXT_NEIGHBOURS
+	} else if tr.text_after > 0 {
+		tr.text_after -= 1
+	} else {
+		if tr.text_ring_n == CALL_TEXT_NEIGHBOURS {
+			oldest := tr.text_ring[0]
+			copy(tr.text_ring[:], tr.text_ring[1:])
+			tr.text_ring[CALL_TEXT_NEIGHBOURS - 1] = oldest // reuse its buffer
+			tr.text_ring_n -= 1
+		}
+		e := &tr.text_ring[tr.text_ring_n]
+		if e.raw == nil do e.raw = make([dynamic]u8, 0, 4 * CALL_TEXT_RESULT_HALF_BYTES + 1, tr.alloc)
+		clear(&e.raw)
+		head, tail := tc_result_window(out_text)
+		append(&e.raw, head)
+		if tail != "" {
+			append(&e.raw, '\n')
+			append(&e.raw, tail)
+		}
+		e.row = len(tr.rows) - 1
+		tr.text_ring_n += 1
+	}
+
 	// Bound one parse pass to the most recent `tool_calls_max_per_parse` calls.
 	cap_n := tool_calls_max_per_parse
 	if cap_n > 0 && len(tr.rows) > cap_n * 2 {
@@ -2590,6 +2730,7 @@ tool_tracker_record_result :: proc(
 		copy(tr.rows[:], tr.rows[drop:])
 		resize(&tr.rows, cap_n)
 		tr.rows_trimmed = true
+		tr.text_ring_n = 0 // its row numbers moved; at most 3 earlier neighbours lose their result
 	}
 	return is_actionable_err, is_benign_miss
 }
@@ -2743,6 +2884,16 @@ tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
 				}
 			}
 		}
+	}
+
+	// Results stay only within CALL_TEXT_NEIGHBOURS rows of an error that is still one.
+	near := make([]bool, len(tr.rows), context.temp_allocator)
+	for r, i in tr.rows {
+		if !r.is_error do continue
+		for j in max(i - CALL_TEXT_NEIGHBOURS, 0) ..= min(i + CALL_TEXT_NEIGHBOURS, len(tr.rows) - 1) do near[j] = true
+	}
+	for &r, i in tr.rows {
+		if !near[i] do r.result = ""
 	}
 
 	cap_n := tool_calls_max_per_parse

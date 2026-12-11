@@ -248,7 +248,7 @@ job_draft_advanced :: proc(c: Job_Draft, f: ^Job_Form) -> (err: string) {
 			if strings.has_prefix(strings.trim_space(l), "```") || note_known_heading(l) do bad = true
 		}
 		if bad {
-			if err == "" do err = "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+			if err == "" do err = "Script: it cannot hold a ``` line or a " + NOTE_HEADINGS
 		} else do f.check = cmd
 	}
 	if v, ok := c.handoff.?; ok {
@@ -256,7 +256,7 @@ job_draft_advanced :: proc(c: Job_Draft, f: ^Job_Form) -> (err: string) {
 		bad := false
 		for l in strings.split_lines(text, context.temp_allocator) do if note_known_heading(l) do bad = true
 		if bad {
-			if err == "" do err = "Handoff: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+			if err == "" do err = "Handoff: it cannot hold a " + NOTE_HEADINGS
 		} else do f.handoff = text
 	}
 	if v, ok := c.script_env.?; ok {

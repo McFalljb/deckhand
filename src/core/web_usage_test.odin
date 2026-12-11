@@ -241,7 +241,7 @@ web_job_draft_advanced :: proc(t: ^testing.T) {
 	bad = base
 	bad.check = "echo hi\n## Recent runs"
 	d = data(job_draft_apply(bad))
-	testing.expect_value(t, wu_str(d, "err"), "Script: it cannot hold a ``` line or a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading")
+	testing.expect_value(t, wu_str(d, "err"), "Script: it cannot hold a ``` line or a " + NOTE_HEADINGS)
 	testing.expect(t, !strings.contains(wu_str(d, "text"), "## Script"), "a script that is not right is not written")
 	bad.check = "```\nrm -rf /\n```"
 	testing.expect(t, strings.has_prefix(wu_str(data(job_draft_apply(bad)), "err"), "Script: "), "a fence in a script")

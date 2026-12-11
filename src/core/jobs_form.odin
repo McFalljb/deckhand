@@ -7,8 +7,10 @@ package core
 // sections. Every other line (unknown keys, comments, `id`, run_agent, `## Recent runs`) stays as
 // it is, and so does a key or section whose value did not change; an empty `## Prompt` or
 // `## Handoff` the form leaves empty goes. A note's `## Check` (the old name of `## Script`) is the
-// form's script too, and keeps its heading. A note with two of one of those sections does not read
-// as a form (job_form_from_note says which): it stays a note.
+// form's script too, and keeps its heading. Only a note of at most one Script, Prompt and Handoff,
+// none of them named, reads as a form (job_form_from_note says why not): a job of more steps (a
+// second Prompt or Script, a Follow-up: docs/ATLAS.md §3.9) stays a note, as does one with two
+// Handoffs or both a Script and a Check.
 //
 // Schedule presets → schedule strings (schedule_parse reads them):
 //   manual → "manual"; hourly → "0 * * * *"; every N hours → "every Nh";
@@ -171,17 +173,16 @@ job_form_from_note :: proc(text: string) -> (f: Job_Form, err: string) {
 	vals, ferr, ok := note_front_values(text)
 	if !ok do return f, ferr
 	_, body, _, _ := note_split(text)
-	// two of a section the form edits: which one it would write is a guess (a ## Check is a Script)
-	seen: [3]bool
-	heads := [3]string{"## Prompt", "## Script", "## Handoff"}
-	for l in strings.split_lines(body, context.temp_allocator) {
-		h := strings.trim_right(l, "\r")
-		if !strings.has_prefix(h, "## ") do continue
-		n := strings.to_lower(strings.trim_space(h[3:]), context.temp_allocator)
-		i := n == "prompt" ? 0 : n == "script" || n == "check" ? 1 : n == "handoff" ? 2 : -1
-		if i < 0 do continue
-		if seen[i] do return f, fmt.tprintf("it has two %s sections", heads[i])
-		seen[i] = true
+	// two of a section the form edits: which one it would write is a guess (a ## Check is a
+	// Script); steps in order (or named ones) the form has no fields for yet
+	shape := note_steps_shape(body)
+	switch {
+	case shape.counts[.Handoff] > 1: return f, "it has two ## Handoff sections"
+	case shape.script_and_check:     return f, "it has two ## Script sections"
+	case shape.named && shape.n == 1: return f, "this job names its step: edit it in the note"
+	case shape.named:                return f, "this job names its steps: edit it in the note"
+	case !shape.legacy && shape.n != 1: return f, fmt.tprintf("this job has %d steps: edit it in the note", shape.n)
+	case !shape.legacy:              return f, "this job's one step is a ## Follow-up: edit it in the note"
 	}
 	f.name = note_title(body, vals["summary"])
 	f.for_project = vals["for_project"]
@@ -212,14 +213,14 @@ job_form_check :: proc(f: Job_Form) -> string {
 	if strings.contains_any(f.name, "\r\n") do return "Name: one line"
 	// no prompt: the script's changes are the report (docs/ATLAS.md §3.3)
 	if strings.trim_space(f.prompt) == "" && strings.trim_space(f.check) == "" do return "Prompt: say what the job should do"
-	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+	for l in strings.split_lines(f.prompt, context.temp_allocator) do if note_known_heading(l) do return "Prompt: it cannot hold a " + NOTE_HEADINGS
 	if chk := strings.trim_space(f.check); chk != "" {
 		for l in strings.split_lines(chk, context.temp_allocator) {
-			if note_known_heading(l) do return "Script: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+			if note_known_heading(l) do return "Script: it cannot hold a " + NOTE_HEADINGS
 			if strings.has_prefix(strings.trim_space(l), "```") do return "Script: do not include ``` fence lines"
 		}
 	}
-	for l in strings.split_lines(f.handoff, context.temp_allocator) do if note_known_heading(l) do return "Handoff: it cannot hold a ## Prompt, ## Script, ## Check, ## Handoff or ## Recent runs heading"
+	for l in strings.split_lines(f.handoff, context.temp_allocator) do if note_known_heading(l) do return "Handoff: it cannot hold a " + NOTE_HEADINGS
 	// names only (the parser says which one is not a name; a ] or a quote would break the list)
 	for n in touches_split(f.script_env) do if strings.contains_any(n, "[]\"'\r\n") do return fmt.tprintf("Script env: %q is not an environment variable name", n)
 	for k in JOB_FORM_KEYS do if strings.contains_any(form_value(f, k), "\r\n") do return fmt.tprintf("%s: one line", k)

@@ -5,8 +5,9 @@ package core
 // A full run gets a connection of its own: DECKHAND_SOCKET and a single-use control token in
 // DECKHAND_CONTROL_TOKEN (socket_job_env), whose caller is {kind = .Control, job_run = the run's
 // ref}, and pi loads the desk extension and the deckhand-desk skill (pi_job_desk_args). `read` and
-// `workspace` runs get none. The token (and the reconnect token its hello gets) is revoked when the
-// run ends, whatever ended it (job_finish; jobs_shutdown at once for quit and a core's handover),
+// `workspace` runs get none. The token (and the reconnect token its hello gets) is revoked when its
+// pi ends (each pi step of a run mints its own: docs/ATLAS.md §3.9) and when the run ends, whatever
+// ended it (job_finish; jobs_shutdown at once for quit and a core's handover),
 // and a command from a run that has ended is refused.
 //
 // What a job caller is (every rule keys on Caller.job_run, never on the token): the same control

@@ -1,11 +1,10 @@
-// The phone's choices that need no DOM (Phone.tsx, Palette.tsx, Files.tsx use them; tests too).
+// The session view's choices that need no DOM (Phone.tsx, Deck.tsx use them; tests too).
 
 import {
   agentTabKind,
   isClaudeFamilyTab,
   isPinnedTab,
   tabKind,
-  isTerminalTab,
   type ActionItem,
   type AgentTabKind,
   type Panel,
@@ -53,7 +52,7 @@ export function isComposerSendKey(e: { key: string; metaKey?: boolean; ctrlKey?:
   return e.key === "Enter" && !e.isComposing && !!(e.metaKey || e.ctrlKey);
 }
 
-// Unsent composer drafts per tab id, surviving tab switches, Files/Changes/Deck navigation, and
+// Unsent composer drafts per tab id, surviving tab switches, Deck navigation, and
 // Atlas drawer switches, and pruned whenever tabs disappear so the map never leaks.
 export class ComposerDrafts {
   private m = new Map<number, string>();
@@ -63,13 +62,6 @@ export class ComposerDrafts {
   set(tabId: number, text: string): void {
     if (text) this.m.set(tabId, text);
     else this.m.delete(tabId);
-  }
-  appendPath(tabId: number, formattedPath: string): string {
-    const cur = this.get(tabId);
-    const sep = cur && !/\s$/.test(cur) ? " " : "";
-    const next = cur + sep + formattedPath;
-    this.set(tabId, next);
-    return next;
   }
   clear(tabId: number): void {
     this.m.delete(tabId);
@@ -190,7 +182,7 @@ export function phoneSessionItems(o: {
 }
 
 // ---- an exited tab ----
-// The bar over a terminal whose process exited, as the desktop's (Panes.tsx): Restart for an agent
+// The bar over a terminal whose process exited, as the window's: Restart for an agent
 // (pi, Claude, Codex: a Claude tab record), Close for any tab but pi's (it closes with its session).
 export function exitBar(tab: Tab): { text: string; restart: string; close: boolean } | null {
   if (tab.status !== "exited") return null;
@@ -203,101 +195,30 @@ export function exitBar(tab: Tab): { text: string; restart: string; close: boole
   };
 }
 
-// ---- the palette ----
-// Entries that change the desktop window's layout or view: on a phone (one tab at a time, no
-// columns) they would only rearrange the Mac's window or a desktop browser's, unseen from here.
-// Show the Deck, Show jobs, Filter and New shell tab stay, phone-local there (Palette.tsx).
-const DESKTOP_ONLY = new Set([
-  "toggle_left",
-  "toggle_right",
-  "split_right",
-  "split_down",
-  "close_pane",
-  "equalize_panes",
-  "zoom_pane",
-  "focus_pane_left",
-  "focus_pane_right",
-  "focus_pane_up",
-  "focus_pane_down",
-  "dim_panes",
-  // a Changes tab placed in the Mac's panes; the left column's sorts and Show hidden (the Mac's
-  // sidebar; the filter and its chips are each browser's own)
-  "show_changes",
-  "show_hidden",
-  "sort_projects",
-  "sort_sessions",
-  "sort_chats",
-]);
-export const paletteShows = (id: string, phone: boolean): boolean => !(phone && DESKTOP_ONLY.has(id));
-
-// ---- Insert path ----
-// A file's path typed into the session's terminal on screen (the focused pane's), by the Mac's drop
-// rule (src/core/files_drops.odin pane_drop_text): a shell's path shell-quoted; an agent's prompt's
-// plain, quoted only when it must be (a space or a quote, or a word starting / ! $ @, which an
-// empty prompt may read as a command or a picker); a space after it, never Enter. Marked
-// generated, as the Mac's drop: the core then applies a Codex composer's rule (no picker, not
-// while it waits). A name with a control character (C0, DEL, C1) is refused: never typed.
-// null: that tab is not a running terminal.
-export type InsertPath = { cmd: { type: "send_text"; tab_id: number; text: string; generated: true } } | { error: string };
-const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
-const MUST_QUOTE = /[ \t'"\\`$]/;
-export function insertPath(tabs: Tab[], active: number, path: string): InsertPath | null {
-  const t = tabs.find((x) => x.id === active);
-  if (!t || !isTerminalTab(t) || t.status !== "running") return null;
-  if (CONTROL.test(path)) return { error: "a name has a control character" };
-  const shell = !isAgentTab(t);
-  const quote = shell || MUST_QUOTE.test(path) || "/!$@".includes(path[0] ?? "");
-  const text = (quote ? "'" + path.replaceAll("'", "'\\''") + "'" : path) + " ";
-  return { cmd: { type: "send_text", tab_id: t.id, text, generated: true } };
-}
-
 // ---- what covers a terminal ----
-// A menu, sheet, the palette, another overlay or the phone's Atlas overlay is over the page:
-// nothing types into or scrolls a terminal's program under it. The phone Atlas overlay's own
-// terminal (inDrawer) is not under it: it types and scrolls (a menu over it still covers it).
-// On desktop, Atlas renders as a regular session inside <SessionPanes> (drawerShown is false),
-// so Atlas's Chat, Shell, and Claude terminals receive full keyboard and scroll input.
-export function covering(o: Overlay, atlasOverlayShown: boolean, inDrawer = false): boolean {
-  return !!(o.menu || o.sheet || o.palette || o.bell || o.link || o.copy || o.job || o.peek || o.panels || o.compactPanels || (o.select !== null && o.select !== undefined) || (atlasOverlayShown && !inDrawer));
-}
-
-// Whether an Atlas overlay drawer covers the underlying view. Only a phone shows Atlas as an overlay
-// (Overlay.atlas, independent of the Mac's current_session / home_open). Desktop renders Atlas
-// directly inside <SessionPanes> like any other session, never as a covering overlay.
-export function drawerShown(phone: boolean, o: Overlay, _homeOpen = false): boolean {
-  return phone && !!o.atlas;
-}
-
-// Atlas shown or hidden from a button or the palette. A phone opens and closes its own (never the
-// core's home_open: the Mac's current session). The desktop toggles Atlas as current_session via set_home.
-export function atlasToggle(phone: boolean, localOpen: boolean, homeOpen: boolean): { atlas: boolean; cmd: { type: "set_home"; open: boolean } | null } {
-  if (phone) return { atlas: !localOpen, cmd: null };
-  return { atlas: false, cmd: { type: "set_home", open: !homeOpen } };
-}
-
-// On desktop, focusing another session already clears home_open in core, and switching sidebar tabs
-// (Files, Jobs, Settings) keeps Atlas active; on a phone, core's home_open is untouched.
-export function desktopLeaveAtlasCmd(_phone: boolean, _homeOpen: boolean): null {
-  return null;
+// A menu, sheet, another overlay or Atlas is over the page: nothing types into or scrolls a
+// terminal's program under it. Atlas's own terminal (inDrawer) is not under it: it types and
+// scrolls (a menu over it still covers it).
+export function covering(o: Overlay, inDrawer = false): boolean {
+  return !!(o.menu || o.sheet || o.bell || o.link || o.copy || o.panels || (o.select !== null && o.select !== undefined) || (o.atlas && !inDrawer));
 }
 
 // Atlas's pi is not running yet (never started, or restored and not started): a phone shows Start
 // Atlas, which sends ATLAS_START.
 export const atlasNeedsStart = (status: string | undefined): boolean => !status || status === "not_started";
 
-// Atlas's button (the phone's home bar, the desktop's top bar, the palette): once Atlas has a
-// session, or before its first start when the core offers it ("web".atlas: pi installed). With no
-// session yet the phone's Atlas screen shows Start Atlas, and the desktop's set_home makes it.
+// Atlas's button (the sidebar's bar): once Atlas has a session, or before its first start when the
+// core offers it ("web".atlas: pi installed). With no session yet Atlas shows Start Atlas.
 export const atlasShown = (homeSession: number, web: WebView | null): boolean => !!homeSession || !!web?.atlas;
 
-// Start Atlas on a phone: the core's start_home starts Atlas's pi and leaves the Mac's drawer and
-// keyboard as they are (set_home would open the drawer at the Mac and take its keyboard).
+// Start Atlas: the core's start_home starts Atlas's pi and leaves the Mac's drawer and keyboard as
+// they are (set_home would open the drawer at the Mac and take its keyboard).
 export const ATLAS_START = { type: "start_home" } as const;
 
-// ---- the right column's panels ----
+// ---- the session's panels ----
 // What the session's agents publish (a pi bridge's panels; a Claude tab's Todos, Subagents and
-// Background: claude_panels.odin), as the desktop's right column lists them (Bars.tsx RightPanels):
-// each tab's in tab order, one per id (the first). A phone shows them in a sheet (Phone.tsx).
+// Background: claude_panels.odin), as the window's right column lists them: each tab's in tab
+// order, one per id (the first), in the Panels sheet (Phone.tsx).
 export function sessionPanels(tabs: Tab[], panelsOf: (tabId: number) => Panel[]): Panel[] {
   const out: Panel[] = [];
   const seen = new Set<string>();
@@ -310,7 +231,7 @@ export function sessionPanels(tabs: Tab[], panelsOf: (tabId: number) => Panel[])
   return out;
 }
 
-// The phone's own folds in its panels sheet, per session (a fold in one session's sheet never
+// The page's own folds in its panels sheet, per session (a fold in one session's sheet never
 // folds another's Todos), never sent to the core (the Mac's folds are set_panel_collapsed).
 export class PanelFolds {
   private m = new Map<number, Set<string>>();
@@ -328,13 +249,6 @@ export class PanelFolds {
 // A panel as drawn: a bridge's first head row is its title ("Todos 3/4"), as the window draws it.
 export function panelView(p: Panel): { head: string; rows: Panel["rows"] } {
   return p.rows[0]?.head ? { head: p.rows[0].text, rows: p.rows.slice(1) } : { head: p.title, rows: p.rows };
-}
-
-// ---- file editing ----
-// The file editor (Code.tsx CodeEdit) on a phone: 16 px text (iOS and Chrome on iOS zoom the page
-// into a field whose text is smaller, and stay zoomed), so a taller line (.code-edit.phone).
-export function codeMetrics(phone: boolean): { cls: string; lineH: number } {
-  return phone ? { cls: "code-edit phone", lineH: 22 } : { cls: "code-edit", lineH: 18 };
 }
 
 // ---- Atlas mobile tabs ----
@@ -358,30 +272,6 @@ export function atlasTabs(phone: boolean): ReadonlyArray<readonly [AtlasTabId, s
         ["insights", "Insights & Problems"],
         ["history", "Activity & Audit"],
       ];
-}
-
-// ---- Bell notification routing ----
-// On a phone, job notifications open the phone's Jobs screen directly without changing the Mac's
-// sidebar tab; on desktop, they switch the left column to Jobs and show home.
-export type BellRoute =
-  | { kind: "session"; sessionId: number; tabId?: number }
-  | { kind: "jobs"; screen: "jobs" | "home"; setLeftTab: boolean }
-  | { kind: "none" };
-
-export function bellNotificationRoute(
-  entry: { session_id?: number; tab_id?: number; job_id?: string },
-  hasSession: boolean,
-  phone: boolean,
-): BellRoute {
-  if (entry.session_id && hasSession) {
-    return { kind: "session", sessionId: entry.session_id, tabId: entry.tab_id || undefined };
-  }
-  if (entry.job_id) {
-    return phone
-      ? { kind: "jobs", screen: "jobs", setLeftTab: false }
-      : { kind: "jobs", screen: "home", setLeftTab: true };
-  }
-  return { kind: "none" };
 }
 
 // ---- phone terminal scroll-back ("↓ Newest") ----
@@ -478,8 +368,7 @@ export async function readClipboardForComposer(opts: {
 }
 
 // ---- attention-first initial phone route ----
-// When the phone web app opens on the default root route (no explicit #s/<id>, #deck, #jobs, or
-// #settings hash), land directly on the Deck once initial state arrives if any session needs
+// When the phone web app opens on the default root route (no explicit #s/<id> or #deck hash), land directly on the Deck once initial state arrives if any session needs
 // attention. One-shot: once resolved or once the user explicitly navigates, never hijack back.
 export function hasDeckAttention(web: WebView | null | undefined): boolean {
   if (!web) return false;
@@ -492,7 +381,7 @@ export function initialPhoneScreen(opts: {
   ready: boolean;
   web: WebView | null;
   hash: string;
-  currentScreen: "home" | "session" | "deck" | "jobs" | "settings" | "usage";
+  currentScreen: "home" | "session" | "deck";
   alreadyResolved: boolean;
 }): { resolved: boolean; nextScreen: "deck" | null } {
   if (opts.alreadyResolved) return { resolved: true, nextScreen: null };
@@ -513,18 +402,13 @@ export function initialPhoneScreen(opts: {
 export function confirmPendingCommand(
   confirmations: readonly PendingConfirmation[],
   token: string,
-): { ok: true; command: Record<string, unknown>; fsChanged: boolean } | { ok: false; stale?: boolean; error?: string } {
+): { ok: true; command: Record<string, unknown> } | { ok: false; stale?: boolean; error?: string } {
   const c = confirmations.find((x) => x.token === token);
   if (!c) return { ok: false, stale: true };
   if (!c.command || typeof c.command !== "object") {
     return { ok: false, error: "This needs a newer page to confirm: cancel it, or confirm it at the Mac" };
   }
-  const cmd = c.command as { type?: string };
-  return {
-    ok: true,
-    command: { ...c.command, confirm: token },
-    fsChanged: cmd.type === "delete_path" || cmd.type === "rename_path",
-  };
+  return { ok: true, command: { ...c.command, confirm: token } };
 }
 
 // Finds a pending confirmation originated by one of this session's tabs (preferring preferredTabId).

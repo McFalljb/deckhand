@@ -3,8 +3,8 @@
 // section is plain JSON in State's own shape: field names as in the Odin structs, enums as
 // lowercased names, unions as {"<variant>": value}.
 //
-// Fixed sections: projects, sessions, view, settings, jobs, confirmations, notifications, reload,
-// claude, live, machines, usage; per open session "tabs:<id>" and "panes:<id>"; per tab "panels:<id>".
+// Fixed sections: projects, sessions, view, settings, confirmations, notifications, reload, claude,
+// live, machines; per open session "tabs:<id>"; per tab "panels:<id>" and "action_items:<id>".
 
 export type Json = any;
 
@@ -19,16 +19,6 @@ export interface Project {
   temp?: boolean;
   repo?: boolean;
   parent?: number;
-}
-
-export interface SessionRow {
-  id: string;
-  path: string;
-  when_: string;
-  title: string;
-  untitled?: string;
-  claude?: boolean;
-  codex?: boolean;
 }
 
 export interface ProgSummary {
@@ -98,60 +88,6 @@ export interface MachineView {
   os?: string;
 }
 
-export interface ModRegisteredAction {
-  mod_id: string;
-  action_id: string;
-  title: string;
-  subtitle?: string;
-}
-
-export interface ModUIPrompt {
-  request_id: number;
-  mod_id: string;
-  kind: "none" | "input" | "pick";
-  prompt: string;
-  placeholder?: string;
-  items?: string[];
-}
-
-export interface ModPanelButton {
-  action_id: string;
-  label: string;
-  tone?: string;
-}
-
-export interface ModPanel {
-  mod_id: string;
-  session_id: number;
-  panel_id: string;
-  kind: "table" | "markdown" | "buttons" | string;
-  title?: string;
-  columns?: string[];
-  rows?: string[][];
-  markdown?: string;
-  buttons?: ModPanelButton[];
-}
-
-export interface ModBar {
-  mod_id: string;
-  session_id: number;
-  bar_id: string;
-  text: string;
-  tone?: string;
-  action_id?: string;
-}
-
-export interface ModStyle {
-  mod_id: string;
-  target_kind: "session" | "file" | string;
-  target_id: string;
-  color?: string;
-  icon?: string;
-  order?: number;
-  has_order?: boolean;
-  hidden?: boolean;
-}
-
 // The browser's sections (src/core/web_view.odin): the views the core computes for a browser,
 // keyed so a delta carries only the rows that changed.
 //   web: the small part; webo:<id> an open session's row; webm other machines; webtree the
@@ -211,7 +147,6 @@ export interface WebView {
   watch: number[];
   new?: WebNewChoices[]; // the New session picker's harnesses, per machine (web_view_new_choices)
   atlas?: boolean; // Atlas is offered (pi installed, or Atlas open or running): its button before its first start
-  atlas_files_dir?: string; // Atlas's folder for the Files tree (home_files_dir: main folder else <data>/atlas)
   filter?: WebFilter; // this browser's own filter and quick filters (web_filters), never the Mac's
 }
 export interface WebFilter {
@@ -240,28 +175,6 @@ export interface WebNewChoices {
   project_rows?: { project: number; rows: WebNewChoice[] }[]; // a project whose picker is not its kind's list (its last used account first)
 }
 
-export interface PaneLeaf {
-  id: number;
-  active: number;
-  slot: number;
-}
-export interface LayoutNode {
-  id: number;
-  leaf: boolean;
-  pane: number;
-  dir: string; // right | down
-  ratio: number;
-  a: number;
-  b: number;
-  parent: number;
-}
-export interface Panes {
-  panes: PaneLeaf[];
-  nodes: LayoutNode[];
-  root: number;
-  focused_pane: number;
-  zoomed_pane: number;
-}
 export interface PanelChip {
   label: string;
   tone?: string;
@@ -394,12 +307,6 @@ export class Store {
   get selectedProject(): number {
     return this.sec("projects").selected_project ?? 0;
   }
-  get sessions(): SessionRow[] {
-    return this.sec("sessions").sessions ?? [];
-  }
-  get chats(): SessionRow[] {
-    return this.sec("sessions").chats ?? [];
-  }
   get openSessions(): OpenSession[] {
     return this.sec("sessions").open_sessions ?? [];
   }
@@ -419,24 +326,6 @@ export class Store {
   get sidebar(): Json {
     return this.sec("view").sidebar ?? {};
   }
-  get modActions(): ModRegisteredAction[] {
-    return this.sec("mods").mod_actions ?? [];
-  }
-  get modPrompt(): ModUIPrompt | null {
-    const p = this.sec("mods").mod_prompt as ModUIPrompt | undefined;
-    if (!p || !p.request_id || !p.kind || p.kind === "none") return null;
-    return p;
-  }
-  get modPanels(): ModPanel[] {
-    return this.sec("mods").mod_panels ?? [];
-  }
-  get modBars(): ModBar[] {
-    return this.sec("mods").mod_bars ?? [];
-  }
-  get modStyles(): ModStyle[] {
-    return this.sec("mods").mod_styles ?? [];
-  }
-
   get web(): WebView | null {
     return this.sections.get("web") ?? null;
   }
@@ -478,14 +367,8 @@ export class Store {
     if (!Array.isArray(ids)) return [];
     return ids.map((id: string) => ({ id, ...(this.sections.get("webc:" + id) ?? {}) }));
   }
-  get layout(): Json {
-    return this.sec("view").layout ?? {};
-  }
   get homeSession(): number {
     return this.sec("sessions").home ?? 0;
-  }
-  get homeOpen(): boolean {
-    return !!this.sec("view").home_open;
   }
   get atlasPending(): number {
     return Number(this.sec("view").atlas_pending ?? 0);
@@ -499,26 +382,6 @@ export class Store {
     const v = this.sec("view");
     return `${v.review_provider_error ?? ""}\u0000${v.auth_paused_model ?? ""}`;
   }
-  get jobs(): Json[] {
-    return this.sec("jobs").jobs ?? [];
-  }
-  get machineJobs(): Json[] {
-    return this.sec("jobs").machine_jobs ?? [];
-  }
-  get jobsUnread(): number {
-    return Number(this.sec("jobs").jobs_unread ?? 0);
-  }
-  // The limits and safety stops of every job (settings.job_limits: 0 = off, or the default).
-  get jobLimits(): Json {
-    return this.settings.job_limits ?? {};
-  }
-  // Each coding-agent account's plan limits and local totals, as its agent reported them (app/usage.ts).
-  get usage(): Json[] {
-    return this.sec("usage").usage ?? [];
-  }
-  get usageSubagents(): Json {
-    return this.sec("usage").usage_subagents ?? {};
-  }
   get notices(): Json {
     return this.sec("notifications").notices ?? {};
   }
@@ -531,13 +394,7 @@ export class Store {
   get reload(): Json {
     return this.sections.get("reload")?.reload ?? {};
   }
-  get holderAsk(): Json {
-    return this.sec("confirmations").holder_ask ?? {};
-  }
 
-  panes(sessionId: number): Panes | null {
-    return this.sections.get("panes:" + sessionId) ?? null;
-  }
   panels(tabId: number): Panel[] {
     return this.sections.get("panels:" + tabId) ?? [];
   }
@@ -644,29 +501,12 @@ export function isTerminalTab(t: Tab): boolean {
   return k === "pi_tab" || k === "shell_tab" || isClaudeFamilyTab(k) || !!t.has_term;
 }
 
-// The folder the Files sidebar shows for a local session (Atlas uses home_files_dir from web view,
-// falling back to s.cwd; remote sessions return "").
-export function sessionFilesDir(store: Store, s: OpenSession | undefined): string {
-  if (!s || s.machine) return "";
-  if (s.home) return store.web?.atlas_files_dir || s.cwd;
-  return s.cwd;
-}
-
 // Compact badge for the pinned Atlas Inbox tab (pending approval count, or "!" when paused).
 export function atlasInboxBadge(store: Store): { label: string; warn: boolean } | null {
   const pending = store.atlasPending;
   if (pending > 0) return { label: pending > 99 ? "99+" : String(pending), warn: true };
   if (store.settings.learning_paused || store.settings.mods_paused) return { label: "!", warn: true };
   return null;
-}
-
-export function sessionTitle(store: Store, s: OpenSession): string {
-  const w = store.webTitle(s.id);
-  if (w?.title) return w.title;
-  if (s.title) return s.title;
-  const p = store.project(s.project_id);
-  if (p) return p.name || p.label;
-  return "Session " + s.id;
 }
 
 // A pane's stream the core closed (Kind.Close: its tab's process went). When the tab runs again

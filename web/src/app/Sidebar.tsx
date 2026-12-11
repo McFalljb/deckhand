@@ -1,27 +1,18 @@
-// The left column (src/ui_sidebar.odin): Sessions | Files | Settings | Jobs, the filter and quick
-// chips, then Open, Projects (a tree, the selected project's sessions under it) and Chats, and each
-// other machine under its name. Rows and their order come from the core's "web" section
-// (src/core/web_view.odin), so they match the window's exactly.
+// The sidebar (src/ui_sidebar.odin's Sessions): the filter and quick chips, then Open, Projects (a
+// tree, the selected project's sessions under it) and Chats, and each other machine under its
+// name. Rows and their order come from the core's "web" section (src/core/web_view.odin), so they
+// match the window's exactly.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agentTabKind, type AgentTabKind, type OpenSession, type Store, type WebProjectRow, type WebSessionRow } from "../state.ts";
 import { sessionView, tabView, type Dot } from "../status.ts";
-import { ago, keysLabel, menuAt, useApp, type App, type MenuItem, shownSession, wished } from "./ctx.ts";
+import { ago, menuAt, useApp, type App, type MenuItem, shownSession, wished } from "./ctx.ts";
 import { narrowTree, ownFilter } from "./treefilter.ts";
 import { newSessionChoices, newSessionPlan, newTabChoices } from "./harness.ts";
 import { HarnessIcon, Icon, StatusMark, dotMark } from "./icons.tsx";
-import { JobsPanel } from "./Jobs.tsx";
-import { openUsage } from "./UsagePage.tsx";
-import { isPlanAccount, localLine, usageAccounts, usageRow } from "./usage.ts";
 import { fold } from "./fold.ts";
-import { cachedJobRows, originLabel } from "./jobs.ts";
-import { FilesPanel } from "./Files.tsx";
-import { modStyleCssColor, resolveModStyle } from "./mods.ts";
 import { Windowed, type WItem } from "./Windowed.tsx";
-import { infoItems, infoMenu, peekItem, renameItem } from "./SessionExtras.tsx";
-import { peekProps } from "./Peek.tsx";
-import { AtlasSidebarButton } from "./AtlasPage.tsx";
-import { atlasShown } from "./phone.ts";
+import { infoItems, infoMenu, renameItem } from "./SessionExtras.tsx";
 
 const SORTS = [
   ["recent", "Recent activity", "Sessions by recent activity"],
@@ -35,123 +26,11 @@ export function openHarness(store: Store, s: OpenSession): AgentTabKind {
   return agentTabKind(store.tabs(s.id)[0]) ?? "claude";
 }
 
-export function Sidebar({
-  width,
-  minWidth = 220,
-  maxWidth = 560,
-  defaultWidth = 300,
-  onResize,
-  forceSessions,
-}: {
-  width: number;
-  minWidth?: number;
-  maxWidth?: number;
-  defaultWidth?: number;
-  onResize: (w: number, done: boolean) => void;
-  forceSessions?: boolean;
-}) {
-  const app = useApp();
-  const { store } = app;
-  const tab = forceSessions ? "sessions" : String(store.layout.left_tab ?? "sessions");
+export function Sidebar() {
   return (
     <aside class="sidebar">
-      <div class="side-top">
-        <IconButton icon="sidebar-left" label={`Hide the left column (${keysLabel({ k: "b" })})`} on run={() => app.run({ type: "set_layout", left_open: false })} />
-        <IconButton icon="compose" label={`New chat (${keysLabel({ k: "n", alt: true })})`} run={() => newChat(app)} />
-      </div>
-      <div class="segmented left-tabs">
-        {(["sessions", "files", "settings", "jobs"] as const).map((t) => (
-          <button
-            type="button"
-            class={(t === "settings" ? app.route.screen === "settings" : t === tab && app.route.screen !== "settings") ? "on" : ""}
-            onClick={() => {
-              if (t === "settings") {
-                app.go({ screen: "settings" });
-              } else {
-                if (app.route.screen === "settings" || app.route.screen === "usage") app.go({ screen: "home" });
-                app.run({ type: "set_left_tab", tab: t });
-              }
-            }}
-          >
-            {t[0].toUpperCase() + t.slice(1)}
-          </button>
-        ))}
-      </div>
-      {!app.phone && atlasShown(store.homeSession, store.web) ? <AtlasSidebarButton /> : null}
-      {tab === "jobs" ? <JobsPanel /> : tab === "files" ? <FilesPanel /> : <SessionsTab />}
-      <UsageSidebarButton />
-      <Divider width={width} minWidth={minWidth} maxWidth={maxWidth} defaultWidth={defaultWidth} onResize={onResize} />
+      <SessionsTab />
     </aside>
-  );
-}
-
-// The column's foot: Usage (the page), with the account nearest its plan limit beside it.
-function UsageSidebarButton() {
-  const app = useApp();
-  const on = app.route.screen === "usage";
-  const list = usageAccounts(app.store.usage);
-  const now = Date.now() / 1000;
-  let brief = "";
-  let top = -1;
-  for (const e of list) {
-    if (!isPlanAccount(e)) continue;
-    const r = usageRow(e, now);
-    const pct = r.fullest >= 0 ? r.bars[r.fullest].percent : -1;
-    if (pct > top) (top = pct), (brief = `${r.bars[r.fullest].label} ${pct}%`);
-  }
-  if (!brief) {
-    const local = list.find((e) => !isPlanAccount(e) && e.month.turns > 0);
-    if (local) brief = localLine(local);
-  }
-  return (
-    <button type="button" class={"side-usage" + (on ? " on" : "")} aria-pressed={on ? "true" : "false"} title="Usage: plan limits, providers and subagents" onClick={() => (on ? app.go({ screen: "home" }) : openUsage(app))}>
-      <Icon name="usage" size={14} />
-      <span class="side-usage-label">Usage</span>
-      {brief ? <span class="side-usage-brief">{brief}</span> : null}
-    </button>
-  );
-}
-
-function Divider({
-  width,
-  minWidth,
-  maxWidth,
-  defaultWidth,
-  onResize,
-}: {
-  width: number;
-  minWidth: number;
-  maxWidth: number;
-  defaultWidth: number;
-  onResize: (w: number, done: boolean) => void;
-}) {
-  const start = useRef<{ x: number; w: number; moved: boolean } | null>(null);
-  const clamp = (raw: number) => Math.max(minWidth, Math.min(maxWidth, raw));
-  return (
-    <div
-      class="col-divider"
-      onPointerDown={(e) => {
-        start.current = { x: e.clientX, w: width, moved: false };
-        (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        if (!start.current) return;
-        if (e.clientX === start.current.x && !start.current.moved) return;
-        start.current.moved = true;
-        onResize(clamp(start.current.w + e.clientX - start.current.x), false);
-      }}
-      onPointerUp={(e) => {
-        const s = start.current;
-        start.current = null;
-        if (s?.moved) onResize(clamp(s.w + e.clientX - s.x), true);
-      }}
-      onPointerCancel={() => {
-        const s = start.current;
-        start.current = null;
-        if (s?.moved) onResize(s.w, true);
-      }}
-      onDblClick={() => onResize(clamp(defaultWidth), true)}
-    />
   );
 }
 
@@ -242,9 +121,7 @@ function FilterField() {
         <button type="button" class="icon-btn small" aria-label="Clear the filter" onClick={() => { setV(""); app.wish("filter", ""); app.run({ type: "set_filter", text: "" }); }}>
           <Icon name="close" size={12} />
         </button>
-      ) : (
-        <span class="keys">{keysLabel({ k: "f", shift: true })}</span>
-      )}
+      ) : null}
     </label>
   );
 }
@@ -329,7 +206,7 @@ function TreeList() {
             <Windowed items={treeItems(app, tree, rowH)} />
           )}
           <div class="section-gap" />
-          <SectionHeader name="CHATS" fold="chats" sort="chats" plus={{ label: `New chat (${keysLabel({ k: "n", alt: true })})`, run: () => newChat(app) }} />
+          <SectionHeader name="CHATS" fold="chats" sort="chats" plus={{ label: "New chat", run: () => newChat(app) }} />
           {chatsFolded || !chats ? null : <Windowed items={chatItems(app, chats.id, rowH)} />}
         </>
       )}
@@ -440,7 +317,7 @@ function addProject(app: App) {
 }
 
 // An open session's row: [project ·] harness, title; its age or "Waiting for you"; its mark.
-export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number; mach?: string; peek?: boolean }) {
+export function OpenRow({ s, from, mach }: { s: OpenSession; from?: number; mach?: string }) {
   const app = useApp();
   const { store } = app;
   const w = store.webTitle(s.id);
@@ -451,16 +328,11 @@ export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number
   let when = age || (w ? (w.at ? ago(w.at) : "new") : "");
   if (v.dot === "waiting") when = v.msg || "Waiting for you";
   const elsewhere = current && !w?.chat && s.project_id !== store.selectedProject;
-  const ms = resolveModStyle(store.modStyles, "session", String(s.id), s.pi_session_id);
-  const modColor = modStyleCssColor(w?.mod_color ?? ms?.color);
-  const modIcon = w?.mod_icon ?? ms?.icon;
-  const origin = originLabel(s, cachedJobRows(store.jobs)); // a job run opened it (the window's "from job X")
   return (
     <div
       class={"row open-row" + (current ? " current" : "")}
       role="button"
       tabIndex={0}
-      {...(peek ? peekProps(app, s.id, from) : {})}
       onClick={() => focusSession(app, s.id, from)}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -470,13 +342,7 @@ export function OpenRow({ s, from, mach, peek }: { s: OpenSession; from?: number
       <Icon name={w?.chat ? "chat" : "folder"} size={14} class={elsewhere ? "accent" : "muted"} />
       {!w?.chat ? <span class={"place" + (elsewhere ? " accent" : "")}>{(w?.place ?? "") + " ·"}</span> : null}
       {s.agent === "files" ? null : <HarnessIcon harness={openHarness(store, s)} />}
-      {modIcon ? <span class="mod-icon" style={modColor ? { color: modColor } : undefined}>{modIcon}</span> : null}
-      <span class="title" style={modColor ? { color: modColor } : undefined}>{w?.title ?? s.title}</span>
-      {origin ? (
-        <span class="origin" title={s.origin_run ? `${origin} (run ${s.origin_run})` : origin}>
-          {origin}
-        </span>
-      ) : null}
+      <span class="title">{w?.title ?? s.title}</span>
       <span class="spacer" />
       {mach ? <span class="mach">{mach}</span> : null}
       <span class={"when" + (v.dot === "waiting" ? " waiting" : "")}>{when}</span>
@@ -511,7 +377,6 @@ export function sessionItems(app: App, s: OpenSession): MenuItem[] {
     items.push(...infoItems(app, s.project_id, s.pi_session_id));
     items.push({ sep: true });
   }
-  items.push(...peekItem(app, s.id));
   items.push({ label: "Mark as unread", run: () => app.run({ type: "set_unread", pi_session_id: s.pi_session_id, unread: true }) });
   if (!s.machine) items.push({ label: hidden ? "Show again" : "Hide", run: () => app.run({ type: "set_hidden", pi_session_id: s.pi_session_id, hidden: !hidden }) });
   items.push({ label: "Close session", run: () => app.run({ type: "close_session", session: s.id }) });
@@ -524,9 +389,8 @@ function ProjectRow({ r, expanded, kidsOpen, mark, onToggle, remote }: { r: WebP
   const p = store.project(r.id);
   if (!p) return null;
   const cs = store.session(shownSession(app));
-  const atlasActive = !app.phone && !!cs?.home;
-  const current = !atlasActive && !!cs && cs.project_id === p.id && !expanded && !store.webTitle(cs.id)?.chat;
-  const highlight = expanded && !atlasActive;
+  const current = !!cs && !cs.home && cs.project_id === p.id && !expanded && !store.webTitle(cs.id)?.chat;
+  const highlight = expanded;
   const n = mark?.n ?? 0;
   return (
     <div
@@ -689,7 +553,6 @@ function SessionRow({ r, projectId, chat, depth }: { r: WebSessionRow; projectId
         <IconButton small icon="more" label="More" run={(e) => menuAt(app, e, sessionRowItems(app, r, projectId, open))} />
         {open ? <IconButton small icon="close" label="Close session" run={() => app.run({ type: "close_session", session: open.id })} /> : null}
       </span>
-      {chat ? null : null}
     </div>
   );
 }
@@ -703,7 +566,6 @@ function sessionRowItems(app: App, r: WebSessionRow, projectId: number, open?: O
   if (r.claude) items.push(renameItem(app, r.id, r.label));
   items.push(...infoItems(app, projectId, r.id));
   items.push({ sep: true });
-  if (open) items.push(...peekItem(app, open.id));
   if (open) items.push({ label: "Mark as unread", run: () => app.run({ type: "set_unread", pi_session_id: r.id, unread: true }) });
   items.push({ label: r.hidden ? "Show again" : "Hide", run: () => app.run({ type: "set_hidden", pi_session_id: r.id, hidden: !r.hidden }) });
   if (open) items.push({ label: "Close session", run: () => app.run({ type: "close_session", session: open.id }) });
@@ -838,7 +700,7 @@ function AttentionList() {
       last = r.group;
       out.push(<div class="nav-header"><span class="nav-title static">{GROUP_TITLE[r.group].toUpperCase()}</span></div>);
     }
-    out.push(<OpenRow s={s} from={r.tab || undefined} mach={s.machine ? store.machineName(s.machine) : ""} peek />);
+    out.push(<OpenRow s={s} from={r.tab || undefined} mach={s.machine ? store.machineName(s.machine) : ""} />);
   }
   return <>{out}</>;
 }

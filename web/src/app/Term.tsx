@@ -6,7 +6,7 @@ import { createTerm, type Fit, type TermView } from "../term.ts";
 import { TermStream } from "../termstream.ts";
 import { ReopenGuard } from "../state.ts";
 import { useApp } from "./ctx.ts";
-import { AT_BOTTOM, covering, drawerShown, nextScrollBackState, type ScrollBackState } from "./phone.ts";
+import { AT_BOTTOM, covering, nextScrollBackState, type ScrollBackState } from "./phone.ts";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { storageGet, storageSet } from "../ui/dom.ts";
 import { barsFor } from "./bars.ts";
@@ -18,7 +18,6 @@ export interface TermHandle {
 
 // The pane that has the keyboard registers here (window.request term_fit, the key bar).
 let focusedHandle: TermHandle | null = null;
-export const focusedTerm = () => focusedHandle;
 export function focusedFit(): Fit | null {
   return focusedHandle?.view.fit() ?? null;
 }
@@ -28,9 +27,6 @@ export function fitFor(tabId: number): Fit | null {
   const h = byTab.get(tabId) ?? focusedHandle;
   return h?.view.fit() ?? null;
 }
-
-// What covers a terminal (a menu, a sheet, the agent drawer…): phone.ts.
-export { covering };
 
 // A phone's own keyboard (its primary pointer a finger): typing goes through the terminal's field
 // (termfield.ts); a stylus phone still counts. A device whose primary pointer is fine (a narrow
@@ -52,7 +48,7 @@ function useTouchTyping(): boolean {
   return on;
 }
 
-export function termFontSize(_phone: boolean): number {
+export function termFontSize(): number {
   const saved = Number(storageGet("deckhand.termFont"));
   if (saved >= TERM_FONT_MIN && saved <= TERM_FONT_MAX) return saved;
   return 13;
@@ -63,7 +59,7 @@ const allViews = new Set<TermHandle>();
 export function setTermFont(px: number): void {
   if (px) px = Math.max(TERM_FONT_MIN, Math.min(TERM_FONT_MAX, px));
   storageSet("deckhand.termFont", px ? String(px) : "");
-  const size = termFontSize(window.matchMedia("(max-width: 760px)").matches);
+  const size = termFontSize();
   for (const t of allViews) {
     t.view.setFontSize(size);
     t.stream.refit();
@@ -145,7 +141,7 @@ export function TermPane(props: {
     return () => {
       ro.disconnect();
       document.removeEventListener("visibilitychange", vis);
-      hide(true); // Deck, Settings, another session: kept for coming back
+      hide(true); // the Deck, another session: kept for coming back
     };
   }, []);
 
@@ -206,9 +202,9 @@ export function TermPane(props: {
 
   // a touch scroll in a TUI sends what the wheel would only into the pane typed into (the phone's
   // one tab takes its text field's typing even when its keys do not go straight in), and not while
-  // a menu, sheet or the palette is over it (a coast stops). setCovered blocks stdin & blurs when
+  // a menu or sheet is over it (a coast stops). setCovered blocks stdin & blurs when
   // covered and re-enables stdin on uncover without stealing focus from newly opened inputs.
-  const covered = covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
+  const covered = covering(app.overlay, !!props.inDrawer);
   const reports = props.focused && !covered;
   useEffect(() => {
     h.current?.view.setCovered(covered);
@@ -261,7 +257,7 @@ const kept = new Map<number, Held>(); // tab id → its terminal, oldest first
 function newHeld(app: ReturnType<typeof useApp>, phone: boolean): Held {
   const el = document.createElement("div");
   el.className = "term-fill";
-  const view = createTerm({ light: document.documentElement.dataset.light === "1", fontSize: termFontSize(phone) });
+  const view = createTerm({ light: document.documentElement.dataset.light === "1", fontSize: termFontSize() });
   const stream = new TermStream(app.link, view);
   const held: Held = {
     view,
@@ -349,6 +345,3 @@ function dropKept(): void {
   for (const v of kept.values()) dropTerm(v);
   kept.clear();
 }
-
-// How many are kept, and for which tabs (tests and the perf runs).
-export const keptTabs = (): number[] => [...kept.keys()];

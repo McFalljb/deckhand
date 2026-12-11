@@ -15,7 +15,6 @@ const EXPORTS = `
   export { AtlasPinned } from "./atlas/Pinned.tsx";
   export { overviewClock, OVERVIEW_RETRY_MS, OVERVIEW_SLOW_RETRY_MS } from "./atlas/overview.ts";
   export { Main } from "./App.tsx";
-  export { SettingsPage } from "./Settings.tsx";
   export * as H from "./atlas/harness.ts";
 `;
 // What an element reads as: its text, with a space where one element ends and the next begins.
@@ -427,8 +426,9 @@ test("Pinned re-reads in a mounted Main (the Atlas session): a pause that starts
       store.applyDelta({ version: store.version + 1, sections: { view: { layout: { left_open: false, right_open: false, left_width: 300, right_width: 320, left_tab: "sessions", collapsed: [] }, ...v } } } as any);
       await flush();
     };
-    await mount(bundle, root, app, bundle.h(bundle.Main, { compact: false })); // mounted once: only the store changes below
-    assert.ok(root.one("atlas-home"), "the Atlas session's wrapper");
+    app.route = { screen: "session", session: 100, project: 0 };
+    await mount(bundle, root, app, bundle.h(bundle.Main, {})); // mounted once: only the store changes below
+    assert.ok(root.one("phone-screen"), "the Atlas session's screen");
     assert.equal(root.one("atlas-pinned"), null);
     assert.equal(reads(), 1);
 
@@ -1082,49 +1082,5 @@ test("Cases › Problem details: a detector Case's atlas_problems row, matched b
     assert.match(text(poll9), /Not in the top 25 detector rows for the last 30 days\./, "rows came back, none of them this Case's");
     assert.doesNotMatch(text(poll9), /No detector rows/);
     assert.deepEqual(toasts, []);
-  });
-});
-
-// ---- Settings › Atlas & Learning ----
-
-test("Settings › Atlas & Learning: Auto-investigate shows its state read-only with the Mac's note, and sends nothing", async () => {
-  const bundle = await loadBundle(EXPORTS);
-  await withDom(bundle, async ({ root }) => {
-    // lane N2's registry row as web_settings.odin sends it: id atlas_auto_investigate, section Atlas,
-    // kind Switch, label "Auto-investigate", command set_atlas_auto_investigate (User_Here, so web
-    // false and here true)
-    const webset = {
-      sections: [{ id: "atlas", name: "Atlas & Learning", group: "Atlas, Autonomy & Automation", note: "", empty: "" }],
-      settings: [
-        {
-          id: "atlas_auto_investigate",
-          section: "atlas",
-          card: "Learning switches",
-          label: "Auto-investigate",
-          hint: "Off by default. At most one budgeted background investigation a day; it only proposes changes for your approval",
-          keywords: "auto investigate investigation investigator background case daily budget propose",
-          kind: "switch",
-          web: false,
-          here: true,
-          applies: "",
-          choices: [],
-          value: true,
-          show: true,
-          button: "",
-          items: [],
-        },
-      ],
-    };
-    const { app, commands } = toastingApp(() => ({ ok: true, data: {} }), { sections: { webset } });
-    await mount(bundle, root, app, bundle.h(bundle.SettingsPage, { onClose() {} }));
-    const sw = root.find((el) => el.getAttribute("role") === "switch" && el.getAttribute("aria-label") === "Auto-investigate")!;
-    assert.equal(sw.getAttribute("aria-checked"), "true");
-    assert.equal(sw.disabled, true);
-    const row = root.all("set-row").find((r) => /Auto-investigate/.test(text(r)))!;
-    assert.match(text(row), /Change this at the Mac/);
-    commands.length = 0;
-    sw.click();
-    await flush();
-    assert.deepEqual(commands, []);
   });
 });

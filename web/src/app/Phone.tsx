@@ -1,27 +1,23 @@
-// The phone's screens (below 760 px): home is the left column full width (or the Deck), a session
-// is one tab at a time. Agent tabs default to a persistent auto-growing multi-line message composer
-// with one-tap switching to raw terminal keys; shell tabs default to raw terminal typing with the
-// key bar. The same components as the desktop underneath.
+// The page's screens: the sidebar (machines, projects, sessions; on a phone, or the Deck) and a
+// session, one tab at a time. On a phone, agent tabs default to a persistent auto-growing
+// multi-line message composer with one-tap switching to raw terminal keys; shell tabs (and every
+// tab on a desktop) type straight into the terminal.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import { agentTabKind, atlasInboxBadge, atlasViewOf, isTerminalTab, sessionFilesDir, tabKind, type OpenSession, type Tab } from "../state.ts";
+import { agentTabKind, atlasInboxBadge, atlasViewOf, isTerminalTab, tabKind, type AgentTabKind, type OpenSession, type Tab } from "../state.ts";
 import { stripView, tabView } from "../status.ts";
-import { menuAt, useApp, wished } from "./ctx.ts";
+import { menuAt, useApp, wished, type App, type MenuItem } from "./ctx.ts";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
 import { focusSession, IconButton, Sidebar } from "./Sidebar.tsx";
-import { ChangesView } from "./Changes.tsx";
 import { Deck } from "./Deck.tsx";
-import { JobsPanel } from "./Jobs.tsx";
-import { ExitedBar, fileTabPath, newTabItems, tabHarness, tabTitle } from "./Panes.tsx";
-import { FilesPanel, FileTab } from "./Files.tsx";
-import { covering, setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
+import { setTermFont, termFontSize, TermPane, type TermHandle } from "./Term.tsx";
 import { applyMods } from "../phoneinput.ts";
 import { ActionItemsSection, agentName, PanelRowView, toggleAtlas } from "./Bars.tsx";
-import { AtlasPage, AtlasViewPanel } from "./AtlasPage.tsx";
+import { AtlasViewPanel } from "./AtlasPage.tsx";
 import { AtlasPinned } from "./atlas/Pinned.tsx";
 import { unreadCount } from "./Bell.tsx";
 import { TabBars } from "./TabBars.tsx";
-import { modeBadge } from "./harness.ts";
+import { modeBadge, newTabChoices } from "./harness.ts";
 import {
   AT_BOTTOM,
   atlasButtonLabel,
@@ -31,8 +27,9 @@ import {
   composerHeight,
   composerModes,
   composeSend,
+  covering,
   detectHeaderSwipe,
-  drawerShown,
+  exitBar,
   insertTextAt,
   isAgentTab,
   isComposerSendKey,
@@ -53,23 +50,24 @@ import {
 const enc = new TextEncoder();
 const SELECT_ROWS = 5000; // Select text: the last rows of the scrollback and the screen
 
+// The sidebar with its bar (Atlas, the bell, the menu); a phone's switches to the Deck, a
+// desktop's shows the Deck beside it.
 export function PhoneHome() {
   const app = useApp();
-  const deck = app.route.screen === "deck";
-  const jobs = app.route.screen === "jobs";
+  const deck = app.phone && app.route.screen === "deck";
   const fleet = app.store.web?.fleet;
   const showAtlas = atlasShown(app.store.homeSession, app.store.web);
   const atlasName = showAtlas ? agentName(app) : "";
   const atlasOpen = !!app.overlay.atlas;
   const atlasStatus = showAtlas ? atlasHeaderStatus(app.store) : null;
   return (
-    <div class="phone-screen">
+    <div class={app.phone ? "phone-screen" : "side-col"}>
       <header class="phone-bar">
         <span class="brand">Deckhand</span>
         <span class="spacer" />
-        <IconButton icon="search" label="Search or run a command" run={() => app.setOverlay({ palette: true })} />
+        {!app.phone ? <IconButton icon="deck" label="Deck" on={!atlasOpen && app.route.screen !== "session"} run={() => (app.setOverlay({ atlas: false }), app.go({ screen: "home" }))} /> : null}
         <IconButton icon="bell" label="Notifications" badge={unreadCount(app)} run={() => app.setOverlay({ bell: true })} />
-        <IconButton icon="sliders" label="Settings" run={() => app.go({ screen: "settings" })} />
+        <IconButton icon="more" label="Menu" run={(e) => menuAt(app, e, [{ label: "Unpair this browser", run: () => app.unpair() }])} />
         {showAtlas && atlasStatus ? (
           <button
             type="button"
@@ -92,20 +90,18 @@ export function PhoneHome() {
           </button>
         ) : null}
       </header>
-      <div class="segmented phone-switch">
-        <button type="button" class={!deck && !jobs ? "on" : ""} onClick={() => app.go({ screen: "home" })}>
-          Sessions
-        </button>
-        <button type="button" class={deck ? "on" : ""} onClick={() => app.go({ screen: "deck" })}>
-          Deck{fleet?.waiting ? ` · ${fleet.waiting}` : ""}
-          {fleet?.waiting ? <span class="chip-dot waiting inline-dot" /> : null}
-        </button>
-        <button type="button" class={jobs ? "on" : ""} onClick={() => app.go({ screen: "jobs" })}>
-          Jobs
-        </button>
-      </div>
-      <div class="phone-body">{deck ? <Deck /> : jobs ? <div class="sidebar"><JobsPanel /></div> : <Sidebar width={0} onResize={() => {}} forceSessions />}</div>
-      {drawerShown(app.phone, app.overlay, !!app.store.homeOpen) ? <AtlasPage phone /> : null}
+      {app.phone ? (
+        <div class="segmented phone-switch">
+          <button type="button" class={!deck ? "on" : ""} onClick={() => app.go({ screen: "home" })}>
+            Sessions
+          </button>
+          <button type="button" class={deck ? "on" : ""} onClick={() => app.go({ screen: "deck" })}>
+            Deck{fleet?.waiting ? ` · ${fleet.waiting}` : ""}
+            {fleet?.waiting ? <span class="chip-dot waiting inline-dot" /> : null}
+          </button>
+        </div>
+      ) : null}
+      <div class="phone-body">{deck ? <Deck /> : <Sidebar />}</div>
     </div>
   );
 }
@@ -120,13 +116,6 @@ export function PhoneSession({ id }: { id: number }) {
   // Per-tab composer/keys mode overrides live in composerModes (pruned with drafts when tabs close).
   const [, setModeTick] = useState(0);
   const [focusComposerReq, setFocusComposerReq] = useState(0);
-  // the session's Files (the desktop's sidebar tab) in place of its tab; a file opened from it
-  // opens in a tab, which then shows
-  const [files, setFiles] = useState(false);
-  const activeTab = store.session(id)?.active_tab ?? 0;
-  useEffect(() => {
-    setFiles(false);
-  }, [activeTab]);
 
   // makes it current at the core, which starts its restored tabs
   useEffect(() => {
@@ -198,7 +187,7 @@ export function PhoneSession({ id }: { id: number }) {
   const w = store.webTitle(s.id);
   const terminal = !!tab && isTerminalTab(tab);
   const activeTabId = tab?.id ?? 0;
-  const defaultCompose = isAgentTab(tab);
+  const defaultCompose = app.phone && isAgentTab(tab);
   const composing = terminal && (composerModes.get(activeTabId) ?? defaultCompose);
   const setComposing = (on: boolean, focus = false) => {
     if (activeTabId) {
@@ -208,7 +197,6 @@ export function PhoneSession({ id }: { id: number }) {
     }
     if (on && focus) setFocusComposerReq((n) => n + 1);
   };
-  const hasFiles = !!sessionFilesDir(store, s);
   const panels = sessionPanels(tabs, (t) => store.panels(t));
   const openActions = sessionActionItems(tabs, (t) => store.actionItems(t), activeTabId);
   const panelsBadge = panels.length + openActions.length;
@@ -224,10 +212,10 @@ export function PhoneSession({ id }: { id: number }) {
       e,
       phoneSessionItems({
         tab,
-        terminal: terminal && !files,
+        terminal,
         composing,
-        smaller: () => setTermFont(termFontSize(true) - 1),
-        larger: () => setTermFont(termFontSize(true) + 1),
+        smaller: () => setTermFont(termFontSize() - 1),
+        larger: () => setTermFont(termFontSize() + 1),
         copy: () => app.setOverlay({ copy: term.current?.view.screenText() ?? "" }),
         select: () => app.setOverlay({ select: term.current?.view.allText(SELECT_ROWS) ?? "" }),
         compose: () => {
@@ -270,64 +258,31 @@ export function PhoneSession({ id }: { id: number }) {
           </button>
         ) : null}
         {panelsBadge ? <IconButton icon="sidebar-right" label="Panels" badge={panelsBadge} run={() => app.setOverlay({ panels: s.id })} /> : null}
-        <IconButton icon="folder" label={files ? "Back to the tab" : "Files"} on={files} run={() => setFiles(!files)} />
         <IconButton icon="more" label="Session menu" run={menu} />
       </header>
       <PhoneStrip s={s} active={tab?.id ?? 0} />
-      {/* the Atlas session's (as the desktop's, App.tsx): every Atlas view; the drawer has its own */}
-      {s.home && !drawerShown(app.phone, app.overlay, !!store.homeOpen) ? <AtlasPinned /> : null}
-      {tab && !files ? <TabBars tab={tab} /> : null}
-      {files ? (
-        <div class="phone-term">
-          <div class="sidebar phone-files">
-            <FilesPanel
-              onOpen={() => setFiles(false)}
-              onInsertPath={
-                composing && tab
-                  ? (formatted) => {
-                      composerDrafts.appendPath(tab.id, formatted);
-                      setFiles(false);
-                      return true;
-                    }
-                  : undefined
-              }
-            />
-          </div>
-        </div>
-      ) : !tab ? (
+      {/* the Atlas session's: every Atlas view; Atlas's own page has its own */}
+      {s.home && !app.overlay.atlas ? <AtlasPinned /> : null}
+      {tab ? <TabBars tab={tab} /> : null}
+      {!tab ? (
         <div class="phone-term">
           <div class="pane-note">No tabs.</div>
         </div>
       ) : terminal ? (
-        <PhoneTerminal
-          tab={tab}
-          term={term}
-          compose={composing}
-          setCompose={setComposing}
-          focusComposerReq={focusComposerReq}
-          onPickFile={hasFiles ? () => setFiles(true) : undefined}
-        />
+        <PhoneTerminal tab={tab} term={term} compose={composing} setCompose={setComposing} focusComposerReq={focusComposerReq} />
       ) : (
         <div class="phone-term">
-          {atlasViewOf(tab) ? (
-            <AtlasViewPanel view={atlasViewOf(tab)!} phone />
-          ) : tabKind(tab) === "changes_tab" ? (
-            <ChangesView s={s} tab={tab} />
-          ) : fileTabPath(tab) ? (
-            <FileTab s={s} tab={tab} path={fileTabPath(tab)} markdown={tabKind(tab) === "markdown_tab"} />
-          ) : (
-            <div class="pane-note">This tab shows in the Deckhand window.</div>
-          )}
+          {atlasViewOf(tab) ? <AtlasViewPanel view={atlasViewOf(tab)!} phone={app.phone} /> : <div class="pane-note">This tab shows in the Deckhand window, at the Mac.</div>}
         </div>
       )}
-      {drawerShown(app.phone, app.overlay, !!store.homeOpen) ? <AtlasPage phone /> : null}
     </div>
   );
 }
 
-// A terminal tab on the phone: agent tabs dock the persistent multi-line composer by default (with
-// a one-tap Keys toggle to switch to raw terminal typing + full key bar); shell tabs keep raw
-// terminal typing (through the terminal's own hidden field: termfield.ts) by default.
+// A terminal tab: on a phone, agent tabs dock the persistent multi-line composer by default (with a
+// one-tap Keys toggle to switch to raw terminal typing + full key bar); shell tabs keep raw
+// terminal typing (through the terminal's own hidden field: termfield.ts) by default. A desktop
+// types into the terminal, with the composer a tap away.
 export function PhoneTerminal(props: {
   tab: Tab;
   term: { current: TermHandle | null };
@@ -335,21 +290,21 @@ export function PhoneTerminal(props: {
   compose?: boolean;
   setCompose?: (on: boolean, focus?: boolean) => void;
   focusComposerReq?: number;
-  onPickFile?: () => void;
 }) {
   const app = useApp();
   const { tab, term } = props;
   const agent = isAgentTab(tab);
+  const composeDefault = agent && app.phone;
   const [, setLocalModeTick] = useState(0);
   const [localFocusReq, setLocalFocusReq] = useState(0);
   const controlled = props.compose !== undefined;
-  const composing = controlled ? !!props.compose : (composerModes.get(tab.id) ?? agent);
+  const composing = controlled ? !!props.compose : (composerModes.get(tab.id) ?? composeDefault);
   const focusReq = controlled ? (props.focusComposerReq ?? 0) : localFocusReq;
   const setComposing = (on: boolean, focus = false) => {
     if (controlled) {
       props.setCompose?.(on, focus);
     } else {
-      if (on === agent) composerModes.clear(tab.id);
+      if (on === composeDefault) composerModes.clear(tab.id);
       else composerModes.set(tab.id, on);
       setLocalModeTick((n) => n + 1);
       if (on && focus) setLocalFocusReq((n) => n + 1);
@@ -373,7 +328,7 @@ export function PhoneTerminal(props: {
   const field = useRef<HTMLTextAreaElement>(null);
   const keybarRef = useRef<HTMLDivElement>(null);
   const waiting = tabView(app.store, tab).dot === "waiting";
-  const covered = covering(app.overlay, drawerShown(app.phone, app.overlay, !!app.store.homeOpen), !!props.inDrawer);
+  const covered = covering(app.overlay, !!props.inDrawer);
 
   // Prune drafts and mode overrides for tabs that have closed so neither map leaks.
   useEffect(() => {
@@ -635,11 +590,6 @@ export function PhoneTerminal(props: {
                 <button type="button" class="composer-pill mono" aria-label="Insert slash command" onPointerDown={(e) => e.preventDefault()} onClick={insertSlash}>
                   /
                 </button>
-                {props.onPickFile ? (
-                  <button type="button" class="composer-pill" aria-label="Insert file path" onPointerDown={(e) => e.preventDefault()} onClick={props.onPickFile}>
-                    @ File
-                  </button>
-                ) : null}
                 <button
                   type="button"
                   class="composer-pill mono"
@@ -703,7 +653,7 @@ export function PhoneTerminal(props: {
         </>
       ) : (
         <>
-          <div class={"keybar-wrap" + (keybarEdge.left ? " more-left" : "") + (keybarEdge.right ? " more-right" : "")}>
+          {app.phone || waiting ? <div class={"keybar-wrap" + (keybarEdge.left ? " more-left" : "") + (keybarEdge.right ? " more-right" : "")}>
             <div class="keybar" ref={keybarRef} onScroll={syncKeybarEdge}>
               {waiting ? (
                 waitingKeys
@@ -723,12 +673,12 @@ export function PhoneTerminal(props: {
                 </>
               )}
             </div>
-          </div>
-          <div class="inputrow">
-            <button type="button" class="btn show-kb" onPointerDown={(e) => e.preventDefault()} onClick={() => term.current?.view.showKeyboard()}>
+          </div> : null}
+          {app.phone || agent ? <div class="inputrow">
+            {app.phone ? <button type="button" class="btn show-kb" onPointerDown={(e) => e.preventDefault()} onClick={() => term.current?.view.showKeyboard()}>
               <Icon name="keyboard" size={18} />
               <span>Show keyboard</span>
-            </button>
+            </button> : null}
             {agent ? (
               <button
                 type="button"
@@ -745,11 +695,54 @@ export function PhoneTerminal(props: {
                 <span>Compose</span>
               </button>
             ) : null}
-          </div>
+          </div> : null}
         </>
       )}
     </>
   );
+}
+
+// An exited terminal's bar (phone.ts exitBar): Restart for an agent, Close but for pi's tab.
+export function ExitedBar({ tab }: { tab: Tab }) {
+  const app = useApp();
+  const b = exitBar(tab);
+  if (!b) return null;
+  return (
+    <div class="exited-bar">
+      <span>{b.text}</span>
+      <span class="spacer" />
+      {b.restart ? (
+        <button type="button" class="btn small" onClick={() => app.run({ type: b.restart, tab_id: tab.id })}>
+          Restart
+        </button>
+      ) : null}
+      {b.close ? (
+        <button type="button" class="btn small" onClick={() => app.run({ type: "close_tab", tab_id: tab.id })}>
+          Close
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+export function tabHarness(t: Tab): AgentTabKind | "shell" | "" {
+  const a = agentTabKind(t);
+  if (a) return a;
+  if (tabKind(t) === "shell_tab") return "shell";
+  return "";
+}
+
+export function tabTitle(t: Tab): string {
+  return t.title || tabKind(t).replace(/_tab$/, "") || "Tab";
+}
+
+// New tab: a shell, and Claude Code, Codex and Copilot while they are there, once per account
+// while there are several (harness.ts).
+export function newTabItems(app: App, s: OpenSession): MenuItem[] {
+  const items: MenuItem[] = [{ label: "Shell", run: () => app.run({ type: "new_shell_tab", session: s.id }) }];
+  for (const h of ["claude", "codex", "copilot"] as const)
+    for (const c of newTabChoices(app.store, s.machine, { session: s.id }, h, h === "claude" ? "Claude Code" : h === "codex" ? "Codex" : "Copilot")) items.push({ label: c.label, run: () => app.run(c.cmd) });
+  return items;
 }
 
 function PhoneStrip({ s, active }: { s: OpenSession; active: number }) {
@@ -789,9 +782,9 @@ function PhoneStrip({ s, active }: { s: OpenSession; active: number }) {
   );
 }
 
-// The right column's panels on a phone (the desktop's RightPanels): a sheet over the session, live
-// as its agents publish. Folding a panel here is the phone's own (never set_panel_collapsed: the
-// Mac's right column keeps its folds).
+// The session's panels (the window's right column): a sheet over the session, live as its agents
+// publish. Folding a panel here is the page's own (never set_panel_collapsed: the Mac's right
+// column keeps its folds).
 export function PanelsSheet() {
   const app = useApp();
   const id = app.overlay.panels;
@@ -808,7 +801,7 @@ export function PanelsSheet() {
       <div class="sheet bottom panels-sheet" role="dialog" aria-label="Panels" onMouseDown={(e) => e.stopPropagation()}>
         <div class="sheet-title">Panels</div>
         <div class="panels-scroll">
-          <ActionItemsSection items={openActions} phone />
+          <ActionItemsSection items={openActions} phone={app.phone} />
           {panels.length === 0 && openActions.length === 0 ? <p class="empty small">The session's agent publishes its todos, subagents and shells here.</p> : null}
           {panels.map((p) => {
             const shut = folds.has(id, p.id);

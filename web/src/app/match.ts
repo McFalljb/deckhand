@@ -1,4 +1,4 @@
-// The palette's match score for a label against a lowercased query: 0 no match, higher better (a
+// The sidebar filter's match score for a label against a lowercased query: 0 no match, higher better (a
 // prefix, then a word start, then anywhere, then the letters in order).
 export function score(label: string, q: string): number {
   if (!q) return 1;

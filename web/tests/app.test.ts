@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { score } from "../src/app/match.ts";
 
-test("palette score: prefix, word start, anywhere, in order, none", () => {
+test("filter score: prefix, word start, anywhere, in order, none", () => {
   assert.equal(score("Split pane right", ""), 1);
   assert.equal(score("Split pane right", "split"), 100);
   assert.ok(score("Split pane right", "pane") > score("Unpaned", "pane"));
@@ -52,99 +52,6 @@ test("fold: a project opened before folds and unfolds with no command; a new one
   assert.deepEqual(sent, [{ type: "web_watch", projects: [9] }]);
 });
 
-import { reviewPrompt } from "../src/app/review.ts";
-
-test("changes: the review prompt is the window's (src/ui_changes.odin changes_review_prompt)", () => {
-  const l = { root: "/r", loading: false, branch: "feat", default_branch: "main", ahead: 2, files: [] };
-  assert.equal(reviewPrompt(l), "Review the uncommitted changes in this checkout (/r): git status and git diff HEAD, and the 2 commits on feat that are not on main (git diff main...HEAD). Point out bugs, risks and unfinished work.");
-  assert.equal(reviewPrompt({ ...l, ahead: 0 }), "Review the uncommitted changes in this checkout (/r): git status and git diff HEAD. Point out bugs, risks and unfinished work.");
-});
-
-import { parseMarkdown, inlines, markdownImagePath, safeHref, TABLE_CELLS_MAX } from "../src/app/markdown.ts";
-
-test("markdown: blocks", () => {
-  const b = parseMarkdown("# Title\n\nSome *em* and **strong** and `code`.\n\n```ts\nlet a = 1;\n```\n\n- [x] done\n- todo\n  - nested\n\n1. one\n2. two\n\n> quoted\n\n| a | b |\n|:--|--:|\n| 1 | 2 |\n\n---\nSetext\n===\n");
-  assert.deepEqual(b.map((x) => x.t), ["h", "p", "code", "list", "list", "quote", "table", "hr", "h"]);
-  const h = b[0] as any;
-  assert.equal(h.id, "title");
-  const l = b[3] as any;
-  assert.equal(l.items[0].task, true);
-  assert.equal(l.items[1].task, null);
-  assert.equal(l.items[1].c[1].t, "list");
-  assert.equal((b[4] as any).ordered, true);
-  assert.deepEqual((b[6] as any).align, ["left", "right"]);
-  assert.equal((b[8] as any).level, 1);
-});
-
-test("markdown: strict: no raw HTML, no script links", () => {
-  const b = parseMarkdown("<script>alert(1)</script>\n\n[x](javascript:alert(1)) [y](data:text/html,hi) [z](https://ok.example/a) [r](docs/a.md) <img src=x onerror=alert(1)>");
-  assert.equal(b[0].t, "html"); // shown as its source text
-  const p = (b[1] as any).c;
-  const links = p.filter((x: any) => x.t === "link").map((x: any) => x.href);
-  assert.deepEqual(links, ["https://ok.example/a", "docs/a.md"]);
-  assert.ok(p.some((x: any) => x.t === "text" && x.s.includes("<img src=x onerror=alert(1)>")), "inline tags stay text");
-  assert.equal(safeHref("JaVaScRiPt:alert(1)"), null);
-  assert.equal(safeHref("//evil.example"), null);
-  assert.equal(safeHref("#section"), "#section");
-});
-
-test("markdown: local images are file paths, never URL sources", () => {
-  const doc = "/project/docs/README.md";
-  for (const [src, expected] of [
-    ["./sub/a.png", "/project/docs/sub/a.png"],
-    ["a%20b.png?size=small#preview", "/project/docs/a b.png"],
-    ["../a%23b.webp#fragment", "/project/a#b.webp"],
-  ]) {
-    const [img] = inlines(`![alt](${src})`);
-    assert.ok(img.t === "img" && img.src);
-    assert.equal(markdownImagePath(doc, img.src), expected);
-  }
-  for (const src of ["https://example.com/a.png", "http://example.com/a.png", "data:image/png;base64,AAA", "file:///a.png",
-    "javascript:x.png", "vbscript:x.png", "c:/a.png", "//example.com/a.png", "/a.png", "%2Fa.png", "https%3a/a.png",
-    "%5c%5chost/a.png", "x%00.png", "a%zz.png", "?x", "#x", ""]) {
-    assert.deepEqual(inlines(`![alt](${src})`), [{ t: "img", alt: "alt" }], src);
-  }
-  assert.deepEqual(inlines("[![alt](shot.png)](https://example.com/)"), [
-    { t: "link", href: "https://example.com/", c: [{ t: "img", alt: "alt", src: "shot.png" }] },
-  ]);
-});
-
-test("markdown: hostile input stays bounded", () => {
-  const t0 = Date.now();
-  parseMarkdown(">".repeat(20000) + " deep");
-  parseMarkdown("- ".repeat(5000) + "x");
-  inlines("*".repeat(20000) + "a");
-  inlines("[".repeat(20000));
-  inlines("`".repeat(5000) + "a");
-  parseMarkdown("word ".repeat(200000));
-  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
-});
-
-test("markdown: a 4 MB file of openers parses in linear time", () => {
-  const t0 = Date.now();
-  for (const c of ["[", "*", "`", "_", "~~", "![", "<", "h", "*a "]) inlines(c.repeat((1 << 20) / c.length) + "x");
-  assert.ok(Date.now() - t0 < 8000, `took ${Date.now() - t0} ms`);
-});
-
-test("markdown: review: fences, tables and images stay linear and bounded", () => {
-  let t0 = Date.now();
-  parseMarkdown("~~~" + "a".repeat(1 << 16) + "`"); // an info string the fence regex backtracked over
-  assert.ok(Date.now() - t0 < 500, `fence: ${Date.now() - t0} ms`);
-  const fenced = parseMarkdown("~~~ js `x`\nlet a\n~~~\n\n```ts\nb\n```");
-  assert.deepEqual(fenced.map((x: any) => [x.t, x.lang, x.s]), [["code", "js", "let a"], ["code", "ts", "b"]]);
-  // a wide header with many short rows: each row is not widened past the cap
-  const w = 20000;
-  t0 = Date.now();
-  const b = parseMarkdown("|" + "a|".repeat(w) + "\n|" + "-|".repeat(w) + "\n" + "|x\n".repeat(20000));
-  const cellsOf = (bs: any[]) => bs.filter((x) => x.t === "table").reduce((n, x) => n + x.head.length + x.rows.length * x.head.length, 0);
-  assert.ok(cellsOf(b) <= TABLE_CELLS_MAX, `${cellsOf(b)} cells`);
-  assert.ok(Date.now() - t0 < 2000, `table: ${Date.now() - t0} ms`);
-  // images nested deep: no deeper than links (no stack overflow)
-  const n = 20000;
-  assert.doesNotThrow(() => inlines("![".repeat(n) + "x" + "]()".repeat(n)));
-  assert.deepEqual(inlines("![a *b*](u.png)"), [{ t: "img", alt: "a b", src: "u.png" }]);
-});
-
 import { narrowTree } from "../src/app/treefilter.ts";
 
 test("filter at once: the tree the page holds, narrowed the core's way, parents kept", () => {
@@ -165,46 +72,6 @@ test("filter at once: the tree the page holds, narrowed the core's way, parents 
   const t0 = performance.now();
   narrowTree(big, "p12");
   assert.ok(performance.now() - t0 < 250, "5,000 rows in well under a keystroke (about 5 ms here; loose for a busy machine)");
-});
-
-import { fileForPath, knowFile, knownFile } from "../src/app/filecache.ts";
-
-test("file tabs: stale Markdown cannot show or resolve embeds against the next path", () => {
-  const a = "/p/a/README.md", b = "/p/b/README.md";
-  const previous = { path: a, markdown: true, text: "![shot](shot.png)", size: 17, mtime: 0, hash: "first" };
-  assert.equal(fileForPath(previous, a), previous);
-  assert.equal(fileForPath(previous, b), null, "useFile hides stale text before the new read starts");
-  const current = { ...previous, path: b, text: "![new](new.png)", hash: "second" };
-  assert.equal(fileForPath(current, b), current);
-});
-
-test("file tabs: the files read last are kept by path, at most 8 and 16 MB of text", () => {
-  const f = (path: string, n: number) => ({ path, size: n, mtime: 0, hash: path, markdown: false, text: "x".repeat(n) });
-  for (let i = 0; i < 10; i++) knowFile("/p/" + i, f("/p/" + i, 10));
-  assert.equal(knownFile("/p/0"), undefined); // the oldest went
-  assert.equal(knownFile("/p/9")?.hash, "/p/9");
-  knowFile("/p/big1", f("/p/big1", 9 << 20));
-  knowFile("/p/big2", f("/p/big2", 9 << 20)); // over 16 MB: the older big one goes, not the newest
-  assert.equal(knownFile("/p/big1"), undefined);
-  assert.equal(knownFile("/p/big2")?.hash, "/p/big2");
-});
-
-import { FileReads } from "../src/app/filecache.ts";
-
-test("file tabs: a read belongs to the path it was made for (#148 review)", () => {
-  const reads = new FileReads();
-  reads.show(); // file A
-  const a = reads.begin(false);
-  assert.notEqual(a, null);
-  assert.equal(reads.begin(false), null, "A's poll waits for A's read");
-  reads.show(); // file B (known: its first read is not forced)
-  const b = reads.begin(false);
-  assert.notEqual(b, null, "B's read is not held up by A's");
-  assert.equal(reads.end(a!), false, "A's reply is dropped under B");
-  assert.equal(reads.begin(false), null, "B's poll waits for B's read");
-  assert.equal(reads.end(b!), true);
-  assert.notEqual(reads.begin(false), null);
-  assert.equal(reads.current(a!), false);
 });
 
 import { newSessionChoices } from "../src/app/harness.ts";
@@ -297,10 +164,11 @@ test("new session: a project whose picker differs (its last used account) gets i
   assert.deepEqual(newSessionChoices(s, 8).map((c) => c.label), ["Claude Code · work", "Claude Code · home"], "another project: its kind's list");
 });
 
-test("status strip: Restart anyway is carried as the core wrote it, never the strip's primary button", () => {
+test("status strip: Restart anyway is carried as the core wrote it, never the strip's primary button; a Settings action is left out", () => {
   const s = new Store();
   const actions = [
     { label: "Restart anyway", command: { type: "claude_restart_anyway", tab_id: 5 } },
+    { label: "Settings…", settings: "harnesses" }, // the window's: a browser has no Settings
     { label: "Later", command: { type: "claude_reload_later" } },
   ];
   s.applyFull({ version: 1, state: { webbars: [{ tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "Restarting Claude — 1 tab waits until idle · Claude: a subagent silent for 2h 05m", actions }] } });
@@ -345,72 +213,16 @@ test("tab badge: auto and an unknown mode get the warning colour; Codex's other 
   assert.equal(modeBadge({ claude_tab: { permission_mode: "codex-read-only" } }), null); // never a safer-sounding Codex badge
 });
 
-import { openDesktopAtlasView } from "../src/app/atlasNav.ts";
+import { textSizeKey } from "../src/app/ctx.ts";
 
-test("openDesktopAtlasView: cold start waits for state stream homeSession + tabs:<hid> before focus_tab", async () => {
-  const s = new Store();
-  s.applyFull({ version: 1, state: { sessions: { current_session: 0, home: 0 } } });
-  const sent: object[] = [];
-  const run = (cmd: object) => {
-    sent.push(cmd);
-    return Promise.resolve({ ok: true });
-  };
-
-  // Start opening Instructions & Skills while homeSession is still 0 (cold start)
-  const pending = openDesktopAtlasView(s, run, "insights", 2000);
-  await Promise.resolve();
-  assert.deepEqual(sent, [{ type: "set_home", open: true }], "set_home sent first; focus_tab waits for tabs");
-
-  // State delta arrives later with home session + pinned Atlas view tabs
-  s.applyDelta({
-    version: 2,
-    sections: {
-      sessions: { current_session: 42, home: 42 },
-      "tabs:42": [
-        { id: 100, kind: { pi_tab: {} }, title: "Chat", status: "running", pinned: true },
-        { id: 101, kind: { atlas_view_tab: { view: "inbox" } }, title: "Inbox", status: "running", pinned: true },
-        { id: 103, kind: { atlas_view_tab: { view: "insights" } }, title: "Insights & Problems", status: "running", pinned: true },
-      ],
-    },
-  });
-
-  const focused = await pending;
-  assert.equal(focused, true, "resolved true once insights tab arrived");
-  assert.deepEqual(sent, [
-    { type: "set_home", open: true },
-    { type: "focus_tab", tab_id: 103 },
-  ]);
-
-  // Further store updates must not re-fire focus_tab (listener cleaned up)
-  s.applyDelta({ version: 3, sections: { sessions: { current_session: 42, home: 42 } } });
-  assert.equal(sent.length, 2, "one-shot listener cleaned up after focus_tab");
-});
-
-test("openDesktopAtlasView: still focuses view tab when set_home returns ok=false with created_id (pi failed to start)", async () => {
-  const s = new Store();
-  s.applyFull({
-    version: 1,
-    state: {
-      sessions: { current_session: 42, home: 42 },
-      "tabs:42": [
-        { id: 99, kind: { pi_tab: {} }, title: "Chat", status: "exited", pinned: true },
-        { id: 103, kind: { atlas_view_tab: { view: "insights" } }, title: "Insights & Problems", status: "running", pinned: true },
-      ],
-    },
-  });
-  const sent: object[] = [];
-  const run = (cmd: object) => {
-    sent.push(cmd);
-    if ((cmd as { type?: string }).type === "set_home") {
-      return Promise.resolve({ ok: false, error: "could not start the agent's pi", created_id: 99 });
-    }
-    return Promise.resolve({ ok: true });
-  };
-
-  const focused = await openDesktopAtlasView(s, run, "insights", 2000);
-  assert.equal(focused, true, "proceeds to focus_tab when Home session exists (created_id present)");
-  assert.deepEqual(sent, [
-    { type: "set_home", open: true },
-    { type: "focus_tab", tab_id: 103 },
-  ]);
+test("terminal text size keys: ⌘= ⌘- ⌘0 on a Mac, Ctrl+Shift elsewhere; nothing else", () => {
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const k = (code: string, o: object = {}) => ({ code, metaKey: mac, ctrlKey: !mac, shiftKey: !mac, altKey: false, ...o }) as KeyboardEvent;
+  assert.equal(textSizeKey(k("Equal")), 1);
+  assert.equal(textSizeKey(k("Minus")), -1);
+  assert.equal(textSizeKey(k("Digit0")), 0);
+  assert.equal(textSizeKey(k("KeyK")), null);
+  assert.equal(textSizeKey(k("Equal", { altKey: true })), null);
+  assert.equal(textSizeKey(k("Equal", { metaKey: false, ctrlKey: false, shiftKey: false })), null, "no modifier: the terminal's");
+  assert.equal(textSizeKey(k("Equal", mac ? { ctrlKey: true } : { shiftKey: false })), null, "Ctrl alone is the terminal's");
 });

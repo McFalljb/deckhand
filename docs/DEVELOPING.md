@@ -762,7 +762,7 @@ core/machine_install.odin, machine_page.odin  install and update a machine's cor
 core/window_sock.odin  the window's and the hub's door on core.sock (sshd check, Allow other machines)
 core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (Changes, files, Settings, jobs)
 coremain/web_cli.odin  `deckhand-core-serve web …`; ui_web.odin  Settings › Machines › Web access
-../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, mods.ts, Bars.tsx)
+../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, Bars.tsx)
 core/handoff.odin, ui_handoff.odin  new session on another machine
 core/pi_handoff.odin  Continue this conversation on <machine>: pi only, this Mac outward (#115)
 coremain/connect.odin  `deckhand-core-serve connect`: the far end of a machine's ssh link

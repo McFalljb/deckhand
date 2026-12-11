@@ -17,7 +17,7 @@
  * - Redacts secret-shaped strings from tool output before the model sees it (always on).
  * - Sibling tool calls in one message (lib/tool-batch.ts, always on, even when the rules step back):
  *   a read that races a sibling bash creating its file waits and reads again; a subagent whose cwd a
- *   sibling bash creates is held back; an oversized subagent input has its long briefs moved to files.
+ *   running sibling bash names is held back; an oversized subagent input has long briefs moved to files.
  *
  * checkCommand() is the one command gate; extensions/shell calls it for its background tools.
  *

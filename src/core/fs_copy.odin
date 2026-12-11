@@ -268,8 +268,8 @@ fs_copy_plan :: proc(from, to: string, unique: bool, caller: Caller, allocator: 
 	return plan, ""
 }
 
-// For a caller other than the user here: a credential (copy_credential), a name file_read refuses
-// (show_secret) or a folder that is a credential place by what it holds refuses the whole copy.
+// For a caller other than the user here: a credential (copy_credential), a name `deckhand show`
+// refuses (show_secret) or a folder that is a credential place by what it holds refuses the whole copy.
 // The user's credentials are left out instead (fs_copy_plan).
 @(private = "file")
 copy_credential_check :: proc(full, rel: string, is_dir, user, full_rule: bool, ids: []Cred_Id, home: string, st: ^posix.stat_t = nil) -> string {

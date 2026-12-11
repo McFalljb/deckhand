@@ -112,6 +112,16 @@ test("sw.js sanitizes cross-origin/protocol-relative URLs and focuses before nav
   await waitP;
   assert.equal(shown[0]?.opts?.data?.url, "/#deck");
 
+  // a job's push leads to the home route (an empty fragment), kept as it is
+  listeners.get("push")!({
+    data: { json: () => ({ title: "Deckhand", body: "Job", url: "/#" }) },
+    waitUntil: (p: Promise<unknown>) => {
+      waitP = p;
+    },
+  });
+  await waitP;
+  assert.equal(shown[1]?.opts?.data?.url, "/#");
+
   // notificationclick rejects //evil.example when opening a new window
   matchedClients = [];
   listeners.get("notificationclick")!({

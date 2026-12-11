@@ -273,8 +273,6 @@ web_view_tick :: proc() {
 		if s.mtime != before do window_state_changed()
 	}
 	for &w in web_watch do if time.tick_since(w.at) >= WEB_WATCH_RESCAN do web_watch_list(&w)
-	changes_web_tick()
-	web_settings_tick()
 	// a bar that came or went with time alone (no command, no section change): a flush
 	if bh := hash.fnv64a(transmute([]u8)web_bars_json()); bh != web_bars_seen {
 		web_bars_seen = bh

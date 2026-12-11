@@ -1,7 +1,7 @@
 package core
 
-// Reads in another checkout of a known project (fs_read.odin): list_dir, find_files and file_read
-// reach a worktree the last scan listed, for the callers that may read the project; never a
+// Reads in another checkout of a known project (fs_read.odin): list_dir and find_files reach a
+// worktree the last scan listed, for the callers that may read the project; never a
 // sibling folder, a worktree of a repository no project is in, a crafted .git file, or one not
 // listed yet; .git stays out; writes there stay refused; a symlinked path resolves as for a root.
 
@@ -105,7 +105,6 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	user := Caller{kind = .UI}
 	web := Caller{kind = .UI, web = true}
 	ls :: proc(path: string, by: Caller) -> Result {return run_command(List_Dir{path = path}, by)}
-	rf :: proc(path: string, by: Caller) -> Result {return run_command(File_Read{path = path}, by)}
 
 	// before git listed it: refused (the scan starts)
 	testing.expect_value(t, ls(wt, web).error, FS_NOT_IN_PROJECT)
@@ -129,12 +128,6 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 		testing.expect(t, f.ok && strings.contains(f.data, `"src/main.odin"`), f.error)
 		testing.expect_value(t, json_path(f.data, "root"), wt)
 	}
-	r := rf(fmt.tprintf("%s/a.txt", wt), web)
-	testing.expect(t, r.ok, r.error)
-	if r.ok {
-		v, _ := json.parse_string(r.data, allocator = context.temp_allocator)
-		testing.expect_value(t, v.(json.Object)["text"].(json.String), "a\n")
-	}
 	// a script or control (list_dir is anyone's): as in the project
 	for by in ([]Caller{{kind = .Script}, {kind = .Control}}) do testing.expect(t, ls(wt, by).ok && run_command(Find_Files{root = wt, query = "a"}, by).ok, "anyone's read")
 	// a pi tab's bridge sends none of these; the check itself: no checkout reads at all, not even
@@ -149,12 +142,9 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	for by in ([]Caller{{}, {kind = .App}, {kind = .Tab_Host}, {kind = .Panel, tab_id = own_tab}}) {
 		testing.expect(t, !ls(proj, by).ok && !ls(wt, by).ok, "not this caller")
 	}
-	testing.expect(t, !rf(fmt.tprintf("%s/a.txt", proj), {kind = .Script}).ok && !rf(fmt.tprintf("%s/a.txt", wt), {kind = .Script}).ok, "file_read: a browser's only")
-	testing.expect(t, !rf(fmt.tprintf("%s/a.txt", wt), user).ok, "file_read: a browser's only")
 
 	// never .git in it
 	testing.expect_value(t, ls(fmt.tprintf("%s/.git", wt), web).error, "not inside .git")
-	testing.expect(t, !rf(fmt.tprintf("%s/.git", wt), web).ok, "its .git file")
 	testing.expect_value(t, run_command(Find_Files{root = fmt.tprintf("%s/src", wt), query = "main"}, web).error, "root must be a project folder")
 
 	// a sibling folder, a worktree of a repository no project is in, a crafted .git file: no
@@ -162,10 +152,8 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	testing.expect_value(t, ls(base, web).error, FS_NOT_IN_PROJECT)
 	testing.expect(t, rd_scan(other) || true)
 	testing.expect_value(t, ls(other_wt, web).error, FS_NOT_IN_PROJECT)
-	testing.expect(t, !rf(fmt.tprintf("%s/o.txt", other_wt), web).ok, "an unknown repository's worktree")
 	testing.expect(t, !run_command(Find_Files{root = other_wt, query = "o"}, web).ok, "an unknown repository's worktree")
 	testing.expect_value(t, ls(fake, web).error, FS_NOT_IN_PROJECT)
-	testing.expect(t, !rf(fmt.tprintf("%s/f.txt", fake), web).ok, "a crafted .git file")
 	// made after the last scan: not until it is listed
 	rd_git(proj, "worktree", "add", "-q", "-b", "late", late)
 	testing.expect_value(t, ls(late, web).error, FS_NOT_IN_PROJECT)
@@ -173,11 +161,9 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	testing.expect(t, ls(late, web).ok, "listed now")
 
 	// a symlinked path resolves as for a root: the worktree's real path
-	r = ls(alias, web)
+	r := ls(alias, web)
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, json_path(r.data, "path"), wt)
-	r = rf(fmt.tprintf("%s/a.txt", alias), web)
-	testing.expect(t, r.ok, r.error)
 
 	// writes there: refused for everyone (reads only), nothing made or changed
 	a := fmt.tprintf("%s/a.txt", wt)
@@ -192,7 +178,6 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	// copying out of it into the project: a browser never (the user here may copy in from anywhere:
 	// fs_copy_outside_source, a Finder drop's rule, not this one)
 	testing.expect(t, refused(run_command(Fs_Copy{from = a, to = fmt.tprintf("%s/c.txt", proj)}, web)), "copy out of it")
-	testing.expect(t, refused(run_command(File_Save{path = a, text = "changed\n", force = true}, web)), "file_save")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/new.txt", wt)) && !os.exists(fmt.tprintf("%s/c.txt", wt)) && !os.exists(fmt.tprintf("%s/c.txt", proj)), "nothing made")
 	data, _ := os.read_entire_file(a, context.temp_allocator)
 	testing.expect_value(t, string(data), "a\n")
@@ -223,7 +208,8 @@ fs_read_only_from_a_repository_top :: proc(t: ^testing.T) {
 	web := Caller{kind = .UI, web = true}
 	user := Caller{kind = .UI}
 	ls :: proc(path: string, by: Caller) -> Result {return run_command(List_Dir{path = path}, by)}
-	rf :: proc(path: string, by: Caller) -> Result {return run_command(File_Read{path = path}, by)}
+	// a file's read check (fs_check_read: the rule list_dir and find_files read by)
+	rf :: proc(path: string, by: Caller) -> Result {_, _, e := fs_check_read(path, by); return {ok = e == "", error = e}}
 
 	// a monorepo: the project is a package folder, with a sibling worktree of the repository
 	mono := fmt.tprintf("%s/mono", base)

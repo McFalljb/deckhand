@@ -937,25 +937,6 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 	sp_mod_check_finalize()
 	testing.expect_value(t, sp_pol.mod_check_oob, 0)
 	testing.expect(t, strings.contains(sp_pol.mod_check_summary, "Mods clean"), "empty out_of_band reports clean")
-
-	// 5. Web Settings empty notes for Mac-only authoring sections
-	v, jerr := json.parse_string(core.web_settings_json(), allocator = context.temp_allocator)
-	testing.expect_value(t, jerr, json.Error.None)
-	if root, ok := v.(json.Object); ok {
-		if secs, sok := root["sections"].(json.Array); sok {
-			found_empty := 0
-			for sv in secs {
-				so, _ := sv.(json.Object)
-				sid, _ := so["id"].(json.String)
-				sempty, _ := so["empty"].(json.String)
-				if sid == "instructions" || sid == "subagents" || sid == "skills" || sid == "policies" {
-					testing.expectf(t, sempty == "Manage this in Deckhand on your Mac.", "web_settings empty note for %s: got %q", sid, sempty)
-					found_empty += 1
-				}
-			}
-			testing.expect_value(t, found_empty, 4)
-		}
-	}
 }
 
 // Policies: a row clicked while the editor holds changes asks "Discard your changes?" in the

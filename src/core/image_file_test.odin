@@ -1,8 +1,7 @@
 package core
 
-// Images in file tabs (image_file.odin): what is an image (extension and first bytes), a
-// browser's file_read image (base64 under file_read's rules), and show_file letting an agent show
-// one (its bytes never come back).
+// Images in file tabs (image_file.odin): what is an image (extension and first bytes), and
+// show_file letting an agent show one (its bytes never come back).
 
 import "base:runtime"
 import "core:encoding/base64"
@@ -32,7 +31,7 @@ image_kinds :: proc(t: ^testing.T) {
 }
 
 @(test)
-image_file_read_and_show :: proc(t: ^testing.T) {
+image_file_show :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	inbox_drain()
 	state = State{}
@@ -45,32 +44,6 @@ image_file_read_and_show :: proc(t: ^testing.T) {
 	put(fmt.tprintf("%s/fake.png", proj), "not an image\n")
 	put(fmt.tprintf("%s/b.bin", proj), "a\x00b\x00c")
 	append(&state.projects, Project{id = new_id(), group = .Projects, cwd = strings.clone(proj)})
-	web := Caller{kind = .UI, web = true}
-
-	// a browser's image read: the bytes as base64 with the type their first bytes say
-	r := run_command(File_Read{path = png, image = true}, web)
-	testing.expect(t, r.ok, r.error)
-	v, _ := json.parse_string(r.data, allocator = context.temp_allocator)
-	o, _ := v.(json.Object)
-	testing.expect(t, o != nil && o["image"].(json.String) == "image/png" && o["text"] == nil, r.data)
-	if o == nil do return
-	raw, _ := base64.decode(o["base64"].(json.String), allocator = context.temp_allocator)
-	testing.expect_value(t, string(raw), TEST_PNG)
-	h := strings.clone(o["hash"].(json.String), context.temp_allocator)
-	same := run_command(File_Read{path = png, image = true, since = h}, web)
-	testing.expect(t, same.ok && strings.contains(same.data, `"same":true`) && !strings.contains(same.data, "base64"), same.data)
-	// as text it stays refused; an image read of a non-image is refused; file_read's rules hold
-	testing.expect(t, !run_command(File_Read{path = png}, web).ok, "an image is not text")
-	fake := run_command(File_Read{path = fmt.tprintf("%s/fake.png", proj), image = true}, web)
-	testing.expect(t, !fake.ok && strings.contains(fake.error, "not an image"), fake.error)
-	testing.expect(t, !run_command(File_Read{path = png, image = true}, Caller{kind = .UI}).ok, "a browser's only")
-	put(fmt.tprintf("%s/png.dat", proj), TEST_PNG)
-	ne := run_command(File_Read{path = fmt.tprintf("%s/png.dat", proj), image = true}, web)
-	testing.expect(t, !ne.ok && strings.contains(ne.error, "not an image"), "an image read needs an image's extension too")
-	big := strings.concatenate({TEST_PNG, strings.repeat("x", WEB_IMAGE_MAX, context.temp_allocator)}, context.temp_allocator)
-	put(fmt.tprintf("%s/big.png", proj), big)
-	tb := run_command(File_Read{path = fmt.tprintf("%s/big.png", proj), image = true}, web)
-	testing.expect(t, !tb.ok && strings.contains(tb.error, "too large"), tb.error)
 
 	// show_file's check: an image passes (a tab shows it), a .png that is text is text, binary is not
 	testing.expect_value(t, show_file_peek(png), "")

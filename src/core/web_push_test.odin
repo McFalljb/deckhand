@@ -821,3 +821,23 @@ web_push_run_group_fast_cancel :: proc(t: ^testing.T) {
 	testing.expectf(t, elapsed < 2 * time.Second, "cancelled child exited promptly (%v)", elapsed)
 }
 } // when TEST_HOOKS
+
+// Where a tapped notice leads: a session's own page, else a route the page has (a job's: the
+// sidebar home, an empty fragment, as the page has no Jobs view; anything else: the Deck).
+@(test)
+web_push_target_routes :: proc(t: ^testing.T) {
+	cases := []struct {
+		n:        Notice,
+		tag, url: string,
+	}{
+		{{kind = .Waiting, session = 42}, "deckhand-s-42", "/#s/42"},
+		{{kind = .Job_Needs_You, session = 7, job_id = "j"}, "deckhand-s-7", "/#s/7"},
+		{{kind = .Job_Failed, job_id = "j"}, "deckhand-jobs", "/#"},
+		{{kind = .Job_Needs_You}, "deckhand-jobs", "/#"},
+		{{kind = .Waiting}, "deckhand-deck", "/#deck"},
+	}
+	for c in cases {
+		tag, url := web_push_target(c.n)
+		testing.expectf(t, tag == c.tag && url == c.url, "%v: %s %s", c.n.kind, tag, url)
+	}
+}

@@ -208,7 +208,7 @@ files_new_row_place :: proc(t: ^testing.T) {
 }
 
 // A credential's name in another case is a credential's name: a case-only rename (auth.json to
-// AUTH.JSON) keeps it, and file_read refuses AUTH.JSON. The target is judged by its name as typed
+// AUTH.JSON) keeps it. The target is judged by its name as typed
 // (on a volume that ignores case, AUTH.JSON's real path is still auth.json until the rename).
 @(test)
 fs_credential_names_ignore_case :: proc(t: ^testing.T) {
@@ -220,28 +220,22 @@ fs_credential_names_ignore_case :: proc(t: ^testing.T) {
 	testing.expect(t, settings_credential(fmt.tprintf("%s/Models-Store.Json", agent)), "Models-Store.Json")
 	testing.expect(t, settings_credential(fmt.tprintf("%s/x/.CODEX/Auth.json", dir)), ".CODEX/Auth.json")
 	testing.expect(t, settings_credential(fmt.tprintf("%s/.CREDENTIALS.JSON", dir)), ".CREDENTIALS.JSON")
-	web := Caller{kind = .UI, web = true}
 	ctl := Caller{kind = .Control}
-	// pi's sign-in spelled otherwise: never read
-	gwrite(fmt.tprintf("%s/AUTH.JSON", agent))
-	r0 := run_command(File_Read{path = fmt.tprintf("%s/AUTH.JSON", agent)}, web)
-	testing.expectf(t, !r0.ok && strings.contains(r0.error, "credentials"), "file_read AUTH.JSON: %q", r0.error)
-	// a credential by name only, case-only renamed: still one, never read, never to a plain name
+	// a credential by name only, case-only renamed: still one, never to a plain name
 	os.make_directory_all(fmt.tprintf("%s/sub", dir))
 	for pair in ([][2]string{{".claude.json.bak", ".CLAUDE.JSON.BAK"}, {".claude.json.old", ".Claude.Json.Old"}}) {
 		from, to := fmt.tprintf("%s/sub/%s", dir, pair[0]), fmt.tprintf("%s/sub/%s", dir, pair[1])
 		gwrite(from)
 		testing.expect_value(t, fs_rename(from, to, ctl), "")
 		testing.expect(t, listed(fmt.tprintf("%s/sub", dir), pair[1]), pair[1])
-		r := run_command(File_Read{path = to}, web)
-		testing.expectf(t, !r.ok && strings.contains(r.error, "credentials"), "file_read %s: %v %q", pair[1], r.ok, r.error)
+		testing.expect(t, settings_credential(to), pair[1])
 		testing.expect_value(t, fs_rename(to, fmt.tprintf("%s/sub/plain.txt", dir), ctl), CREDENTIAL_RENAME_REFUSED)
 		os.remove(to)
 	}
 }
 
-// A project's .env is an ordinary file: listed, read and saved (a browser's editor), opened by
-// `deckhand show`; whoever reaches these can run a shell in the project anyway.
+// A project's .env is an ordinary file: listed, opened by `deckhand show`; whoever reaches these
+// can run a shell in the project anyway.
 @(test)
 fs_env_files_are_ordinary :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -252,13 +246,7 @@ fs_env_files_are_ordinary :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(env, transmute([]u8)string("K=V\n"))
 	data, err := fs_list_json(dir, Caller{kind = .UI}, false)
 	testing.expect(t, err == "" && strings.contains(data, `"name":".env"`), data)
-	web := Caller{kind = .UI, web = true}
-	r := run_command(File_Read{path = env}, web)
-	testing.expect(t, r.ok && strings.contains(r.data, "K=V"), r.error)
-	s := run_command(File_Save{path = env, text = "K=W\n", force = true}, web)
-	testing.expect(t, s.ok, s.error)
-	got, _ := os.read_entire_file(env, context.temp_allocator)
-	testing.expect_value(t, string(got), "K=W\n")
+	testing.expect_value(t, show_file_peek(env), "")
 }
 
 // A folder at or above a place whose files are credentials by where they are (pi's agent dir, a

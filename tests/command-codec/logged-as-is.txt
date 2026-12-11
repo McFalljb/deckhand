@@ -55,9 +55,6 @@ Changes_List.path
 Changes_Op_Done.what
 Changes_Open.path
 Changes_Scan_Done.root
-Changes_Select.path
-Changes_Select.scope
-Changes_Select.status
 Changes_Stage.path
 Changes_Stage.status
 Changes_Stage_Hunk.path
@@ -85,10 +82,6 @@ Delete_Path.path
 Delete_Path.paths
 Describe.command
 File_List_Done.root
-File_Read.path
-File_Read.since
-File_Save.base
-File_Save.path
 Files_Collapse_All.root
 Files_Expand.path
 Files_Reveal.path
@@ -118,8 +111,6 @@ Job_Create.for_project
 Job_Create.name
 Job_Create.schedule
 Job_Delete.job
-Job_Draft.job
-Job_Draft.op
 Job_Mark_Read.job
 Job_Mark_Read.run
 Job_Open.job

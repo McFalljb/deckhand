@@ -1106,7 +1106,7 @@ CREDENTIAL_RENAME_REFUSED :: "credentials file: only you, in Deckhand's window, 
 CREDENTIAL_PLACE_REFUSED :: "a coding agent's sign-in or state is there (by where it is): only you, in Deckhand's window, may move or delete it"
 FS_IN_USE :: "a running terminal tab is in it: close it first"
 
-// A name file_read and `deckhand show` refuse by itself (settings_credential: agents' sign-ins;
+// A name `deckhand show` refuses by itself (settings_credential: agents' sign-ins;
 // show_secret: keys, .netrc…). Renaming one to another name would make it readable.
 fs_credential_named :: proc(path: string) -> bool {return settings_credential(path) || show_secret(path)}
 

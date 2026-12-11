@@ -694,7 +694,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/web_http.odin", "web_pair_body", "jg.parse_string", "", ""}, // a browser's /api/pair body (at most WEB_BODY_MAX)
 		{"src/core/web_http.odin", "web_hello_key", "jg.parse_string", "", ""}, // a browser's first WebSocket message (at most WEB_HELLO_MAX)
 		{"src/core/web_http.odin", "web_ping_reply", "jg.parse_string", "", ""}, // a browser's channel 0 heartbeat ping (at most WEB_PING_MAX)
-		{"src/core/web_jobs.odin", "job_draft_steps", "jg.parse_string", "", ""}, // a browser's job_draft steps (one command, at most WEB_MSG_MAX)
 		{"src/core/web_push.odin", "web_push_subscribe_parse", "jg.parse_string", "", ""}, // /api/push/subscribe body (at most WEB_BODY_MAX)
 		{"src/core/web_push.odin", "web_push_unsubscribe_parse", "jg.parse_string", "", ""}, // /api/push/unsubscribe body (at most WEB_BODY_MAX)
 		{"src/palette.odin", "investigate_apply_locked", "jg.unmarshal_string", "", ""},

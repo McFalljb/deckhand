@@ -104,7 +104,7 @@ All of these run in `./build.sh test`.
 | the fake app (`tests/fake-app`) | builds the app-tab stand-in the scenes need | ~5 s |
 
 Web access has two more layers outside `./build.sh test`. The core's side (`src/core/web*_test.odin`:
-pairing, the HTTP parser, the browser's views, `file_read`/`file_save`) runs in `tests/unit.py`
+pairing, the HTTP parser, the browser's views) runs in `tests/unit.py`
 with the rest.
 
 | Layer | What it protects | Run |

@@ -4319,7 +4319,8 @@ Settings › Notifications:
    Share › **Add to Home Screen**, open the installed Deckhand icon, and pair it.
 3. **Turn it on per browser.** Open the bell in the paired browser and tap **Enable** under
    **Push notifications** at its foot. Use **Test** to verify delivery; tapping a notification
-   jumps straight to the session (`/#s/<id>`) or the Deck (a job's opens the sidebar).
+   jumps straight to its session (`/#s/<id>`); a job's opens the sidebar (`/#`), any other the
+   Deck (`/#deck`).
 4. **Revocation.** Tapping **Disable** removes that browser's push subscription. Unpairing a
    browser or clicking **Revoke** in Settings › Machines › **Paired browsers** also deletes all
    push subscriptions for that browser automatically, and turning **Web access** off pauses push

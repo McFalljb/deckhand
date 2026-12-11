@@ -1,7 +1,7 @@
 package core
 
-// Cached catalog of available pi models for dropdowns (the job sheet's Model picker,
-// Atlas's Menu_Review_Model, and the browser's job_draft).
+// Cached catalog of available pi models for dropdowns (the job sheet's Model picker and
+// Atlas's Menu_Review_Model).
 //
 // Instant local sources (zero subprocess wait, zero secrets):
 //   1. <pi_agent_dir>/settings.json (mtime-cached): ONLY defaultProvider, defaultModel, and

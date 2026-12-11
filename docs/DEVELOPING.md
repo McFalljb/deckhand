@@ -760,7 +760,7 @@ core/machines.odin  other machines over SSH: the registry, the link, statuses (P
 core/machine_mirror.odin, machine_route.odin  their sessions, jobs and bells here; commands run there
 core/machine_install.odin, machine_page.odin  install and update a machine's core; a machine's web page in a local tab
 core/window_sock.odin  the window's and the hub's door on core.sock (sshd check, Allow other machines)
-core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (Changes, files, Settings, jobs)
+core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (the sidebar, the Deck, its push notifications)
 coremain/web_cli.odin  `deckhand-core-serve web …`; ui_web.odin  Settings › Machines › Web access
 ../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, Bars.tsx)
 core/handoff.odin, ui_handoff.odin  new session on another machine

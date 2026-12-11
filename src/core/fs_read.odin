@@ -1,8 +1,7 @@
 package core
 
-// Reads in another checkout of a project (a browser's Files tree switched to a sibling worktree,
-// page state only: never files_set_root). list_dir, find_files and file_read go through
-// fs_check_read: fs_check, and only when that says the path is in no project folder at all, also
+// Reads in another checkout of a project (never files_set_root). list_dir and find_files go
+// through fs_check_read: fs_check, and only when that says the path is in no project folder at all, also
 // inside another checkout of a known project's repository, that checkout's folder then counting as
 // the root. The rule (fs_read_checkout), all of it:
 // - the project (or open session) folder must itself be its repository's top (the folder holding

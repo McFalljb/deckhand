@@ -1,8 +1,7 @@
 package main
 
-// The job sheet's form and the note it writes live in the core (core/jobs_form.odin), so a
-// browser's job sheet (job_form, web/src/app/JobSheet.tsx) writes the same note with the same
-// messages. The window's names for them:
+// The job sheet's form and the note it writes live in the core (core/jobs_form.odin). The
+// window's names for them:
 
 import "core"
 

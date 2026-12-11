@@ -1513,12 +1513,10 @@ settings_poll :: proc() {
 }
 
 // Claude Code's plugins and MCP servers, read on a worker (claude_lists.odin): new rows for the
-// window's Settings page (settings_gen) and a browser's (web_settings_stale). From the window's
-// tick (settings_poll) and a browser's (web_settings_tick, a core without a window too).
+// window's Settings page (settings_gen), from the window's tick (settings_poll).
 claude_lists_poll :: proc() {
 	if !claude_lists_tick() do return
 	settings_gen += 1
-	web_settings_stale()
 	window_state_changed()
 }
 

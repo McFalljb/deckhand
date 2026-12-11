@@ -261,7 +261,7 @@ fs_copy_credentials_and_git :: proc(t: ^testing.T) {
 	_, eC, aC := copy_now(fmt.tprintf("%s/agyc", proj), fmt.tprintf("%s/agyc2", proj), Caller{kind = .Script})
 	defer arena_done(aC)
 	testing.expect_value(t, eC, fmt.tprintf(FS_COPY_CREDENTIAL, "acp_token.json"))
-	// a key by its name (what file_read refuses) too, and the credential itself at the top
+	// a key by its name (what `deckhand show` refuses) too, and the credential itself at the top
 	cwrite(fmt.tprintf("%s/k/server.pem", proj), "k")
 	_, e3, a3 := copy_now(fmt.tprintf("%s/k", proj), fmt.tprintf("%s/k2", proj), Caller{kind = .Control})
 	defer arena_done(a3)

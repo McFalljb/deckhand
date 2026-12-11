@@ -389,10 +389,6 @@ agy_accounts_guard :: proc(t: ^testing.T) {
 		testing.expectf(t, core.settings_credential(p), "%s is refused", p)
 		r := core.run_command(core.Open_File{path = p}, AG_UI) // not even the user, in the editor
 		testing.expectf(t, !r.ok && r.error == core.CREDENTIAL_REFUSED, "%s opened: %v", p, r)
-		for c in ([]core.Caller{AG_UI, {kind = .Control}, {kind = .Script}}) {
-			r = core.run_command(core.File_Read{path = p}, c) // file_read (a browser's, scripts', Atlas's)
-			testing.expectf(t, !r.ok, "%s read by %v", p, c.kind)
-		}
 	}
 	for p in ([]string{fmt.tprintf("%s/GEMINI.md", work), fmt.tprintf("%s/config/skills/s/SKILL.md", work)}) {
 		testing.expectf(t, !core.settings_credential(p), "%s is the user's config", p)

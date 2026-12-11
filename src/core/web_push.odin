@@ -916,21 +916,21 @@ web_push_notify_notice :: proc(n: Notice) {
 		body = notice_label(n)
 	}
 
-	tag, url: string
-	switch {
-	case n.session != 0:
-		tag = fmt.tprintf("deckhand-s-%d", n.session)
-		url = fmt.tprintf("/#s/%d", n.session)
-	case n.job_id != "" || n.kind == .Job_Finished || n.kind == .Job_Needs_You || n.kind == .Job_Failed:
-		tag = "deckhand-jobs"
-		url = "/#jobs"
-	case:
-		tag = "deckhand-deck"
-		url = "/#deck"
-	}
-
+	tag, url := web_push_target(n)
 	payload := web_push_payload_json(title, body, tag, url, context.temp_allocator)
 	web_push_enqueue_payload(payload)
+}
+
+// Where a tapped notice leads in the page: its session; a job's, the home route (an empty
+// fragment: the page has no Jobs view, and a fragment-only change never reloads it); else the Deck.
+web_push_target :: proc(n: Notice) -> (tag, url: string) {
+	switch {
+	case n.session != 0:
+		return fmt.tprintf("deckhand-s-%d", n.session), fmt.tprintf("/#s/%d", n.session)
+	case n.job_id != "" || n.kind == .Job_Finished || n.kind == .Job_Needs_You || n.kind == .Job_Failed:
+		return "deckhand-jobs", "/#"
+	}
+	return "deckhand-deck", "/#deck"
 }
 
 // Enqueues payload for all live paired subscriptions (only_device == "") or only one paired browser's

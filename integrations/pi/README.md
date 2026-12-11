@@ -82,7 +82,7 @@ which keeps every tool here away from the model. The bridge needs no tools: its 
 comments are hooks. With `PI_KIT_READONLY=1`, `shell` registers nothing and `guardrails` (when on)
 blocks edits, writes and mutating bash. A read-only session (`PI_KIT_READONLY=1` or a read-only
 subagent) gets a private scratch folder, `$TMPDIR/deckhand-scratch/<session-id>` (0700), exported
-as `DECKHAND_SCRATCH`; its bash may write there (redirects, `mkdir`, `rm`, `cp`, `mv`, `touch`,
+as `DECKHAND_SCRATCH`; its bash may write there (redirects, `mkdir`, `rm`, plain-file `cp`, `touch`,
 `tee`, only in the command's own shell; `lib/shell-scanner.ts`). Best effort, not a sandbox: interpreters and scripts can still write anywhere.
 
 ## Tests

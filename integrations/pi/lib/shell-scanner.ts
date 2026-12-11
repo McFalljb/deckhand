@@ -32,7 +32,7 @@
  * `$DECKHAND_SCRATCH/...`, `${DECKHAND_SCRATCH}/...` or the literal path, with no `..` segment, no
  * glob, no `{ }`, no `$'...'` quoting, and no symlink leading out of the folder (the nearest
  * existing ancestor, and the target itself when it exists, are resolved with realpath); `rm` of the
- * folder itself is refused. Only in the command's own shell: never inside text a nested shell
+ * folder itself is refused; `cp` copies plain files only, and `mv` is not allowed. Only in the command's own shell: never inside text a nested shell
  * runs (`bash -c`, `eval`, `ssh`, `watch`, `flock -c`, a heredoc fed to a shell, ...), whose
  * environment (or machine) may differ. And not at all when the command names DECKHAND_SCRATCH
  * other than as `$DECKHAND_SCRATCH` / `${DECKHAND_SCRATCH}` (an assignment, `export`, `unset`,
@@ -52,7 +52,9 @@ const MUTATING_COMMANDS = new Set([
 ]);
 const SAFE_OUTPUT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
 // Commands allowed on scratch targets only, with the short flags each may take (any other option refuses).
-const SCRATCH_COMMANDS: Record<string, string> = { mkdir: "pv", rm: "rRfdv", cp: "rRfpPLHanv", mv: "fnv", touch: "acm", tee: "a" };
+// No `mv` and no recursive or link-keeping `cp` (-r -R -a -P): the symlink check runs once, at scan
+// time, so either could carry a symlink under a path checked earlier in the same command.
+const SCRATCH_COMMANDS: Record<string, string> = { mkdir: "pv", rm: "rRfdv", cp: "fpLnv", touch: "acm", tee: "a" };
 
 interface Word {
 	text: string;
@@ -105,7 +107,9 @@ function inScratch(w: Word): string | undefined {
 		if (/[{}]/.test(raw)) return undefined;
 		p = w.text;
 	}
-	if (!path.isAbsolute(p) || /[*?[{}]/.test(p.slice(scratch.given.length)) || p.split("/").includes("..")) return undefined;
+	// a glob after whichever root the path starts with (the root itself may hold such characters)
+	const root = under(p, scratch.given) ? scratch.given : under(p, scratch.real) ? scratch.real : undefined;
+	if (!root || !path.isAbsolute(p) || /[*?[{}]/.test(p.slice(root.length)) || p.split("/").includes("..")) return undefined;
 	p = trimSlash(path.normalize(p));
 	if (!under(p, scratch.given) && !under(p, scratch.real)) return undefined;
 	try {

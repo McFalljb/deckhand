@@ -793,8 +793,8 @@ test("read-only scratch folder: writes under DECKHAND_SCRATCH are allowed, escap
 		"mkdir -p $DECKHAND_SCRATCH/a/b",
 		"rm -rf $DECKHAND_SCRATCH/a",
 		"rm $DECKHAND_SCRATCH/a.txt",
-		"cp -r $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
-		"mv $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp $DECKHAND_SCRATCH/a.txt $DECKHAND_SCRATCH/b.txt",
+		"cp -fp $DECKHAND_SCRATCH/a.txt $DECKHAND_SCRATCH/b.txt",
 		"touch $DECKHAND_SCRATCH/t",
 		"git show HEAD | tee $DECKHAND_SCRATCH/show.txt",
 		"cp $DECKHAND_SCRATCH/a.txt $DECKHAND_SCRATCH", // the folder itself counts as under it
@@ -825,6 +825,13 @@ test("read-only scratch folder: writes under DECKHAND_SCRATCH are allowed, escap
 		"cp --target-directory=/tmp $DECKHAND_SCRATCH/a",
 		"echo /etc/hosts | xargs rm $DECKHAND_SCRATCH/a",
 		"find /etc -exec rm $DECKHAND_SCRATCH/a {} +",
+		// moves and recursive or link-keeping copies could carry a symlink under a path checked earlier
+		"mv $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -r $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -R $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -a $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -fR $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -P $DECKHAND_SCRATCH/out $DECKHAND_SCRATCH/out2",
 		// other mutations stay blocked
 		"ln -s /etc $DECKHAND_SCRATCH/l",
 		"chmod 777 $DECKHAND_SCRATCH/a",
@@ -892,6 +899,28 @@ test("read-only scratch folder: the security review's bypasses are all blocked",
 	]) assert.equal(mutatingReason(c, { scratch: S }), undefined, c);
 });
 
+test("read-only scratch folder: round 2: a symlink moved within one command, a glob after the real path", () => {
+	const S = makeScratch("sec-review-2", TMP_ROOT)!;
+	const victim = mkdtempSync(path.join(TMP_ROOT, "victim-"));
+	mkdirSync(path.join(S, "d"));
+	symlinkSync(victim, path.join(S, "d", "out"));
+	for (const c of [
+		"cp -R $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/e && echo pwn > $DECKHAND_SCRATCH/e/out/x",
+		"mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/e; echo pwn | tee $DECKHAND_SCRATCH/e/out/x",
+		"mkdir $DECKHAND_SCRATCH/q; mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/q/; rm -rf $DECKHAND_SCRATCH/q/d/out/dir",
+	]) assert.ok(mutatingReason(c, { scratch: S }), `scanner allowed: ${c}`);
+	// TMPDIR through a symlink longer than its target: a glob after the real path is still refused
+	const realTmp = mkdtempSync(path.join(TMP_ROOT, "r-"));
+	const longTmp = path.join(TMP_ROOT, "a-much-longer-name-for-the-same-temporary-folder");
+	symlinkSync(realTmp, longTmp);
+	const given = makeScratch("g", longTmp)!;
+	const real = fs.realpathSync(given);
+	assert.ok(real.length < given.length);
+	assert.equal(mutatingReason(`echo x > ${real}/a`, { scratch: given }), undefined, "the real path is the folder too");
+	for (const c of [`echo pwn > ${real}/*`, `echo pwn > ${real}/?nly`, `rm -rf ${real}/[a-z]*`, `echo pwn > ${given}/*`])
+		assert.ok(mutatingReason(c, { scratch: given }), `scanner allowed: ${c}`);
+});
+
 test("read-only scratch folder: a refused write says where scratch files go", () => {
 	const scratch = makeScratch("hint", TMP_ROOT)!;
 	const hint = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
@@ -938,6 +967,19 @@ test("makeScratch: refuses a symlinked or foreign folder, tightens a loose one, 
 	assert.equal(fs.existsSync(d), true);
 	assert.equal(fs.lstatSync(path.join(root, "b")).isSymbolicLink(), true, "a symlink entry is left alone");
 	assert.equal(fs.readFileSync(path.join(elsewhere, "keep"), "utf8"), "k", "the symlink's target is untouched");
+	// one folder that cannot be removed does not stop the rest of the prune
+	const stuck = path.join(root, "a-stuck"), later = path.join(root, "z-old");
+	mkdirSync(path.join(stuck, "locked"), { recursive: true });
+	writeFileSync(path.join(stuck, "locked", "f"), "f");
+	mkdirSync(later);
+	fs.chmodSync(path.join(stuck, "locked"), 0o000);
+	for (const f of [stuck, later]) fs.utimesSync(f, long, long);
+	try {
+		assert.ok(makeScratch("d", tmp));
+		assert.equal(fs.existsSync(later), false, "pruned past a folder it could not remove");
+	} finally {
+		fs.chmodSync(path.join(stuck, "locked"), 0o700);
+	}
 });
 
 test("read-only scratch folder: made at session start and exported as DECKHAND_SCRATCH; not in a writer session", async () => {
@@ -964,6 +1006,15 @@ test("read-only scratch folder: made at session start and exported as DECKHAND_S
 		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
 		assert.equal(await bash("mkdir -p $DECKHAND_SCRATCH/x && echo hi > $DECKHAND_SCRATCH/x/y"), undefined);
 		assert.equal((await bash("echo hi > /tmp/x"))?.block, true);
+		// pruned by another session (or removed): the next command makes it again
+		rmSync(dir, { recursive: true, force: true });
+		assert.equal(await bash("echo hi > $DECKHAND_SCRATCH/y"), undefined, "a scratch write works again");
+		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+		// each command keeps a live session's folder fresh, so another session's prune skips it
+		const long = new Date(Date.now() - 8 * 86400_000);
+		fs.utimesSync(dir, long, long);
+		await bash("git status");
+		assert.ok(Date.now() - fs.statSync(dir).mtimeMs < 86400_000, "the folder's time is refreshed");
 	} finally {
 		for (const [k, v] of [["TMPDIR", saved.tmp], ["DECKHAND_SCRATCH", saved.scratch]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
 	}

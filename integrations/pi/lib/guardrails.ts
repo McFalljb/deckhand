@@ -27,7 +27,7 @@
  * Commands the user types with `!` go through user_bash, not tool_call, and are not gated.
  */
 
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, lutimesSync, mkdirSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
@@ -336,7 +336,7 @@ export const MAX_TESTED = 64 * 1024;
 
 // A refusal for writing a file (a redirect, or a command the scratch folder allows), which the
 // scratch folder may answer.
-const SCRATCH_WRITE_REASON = /^(?:redirects |tee writes |(?:mkdir|rm|cp|mv|touch)$)/;
+const SCRATCH_WRITE_REASON = /^(?:redirects |tee writes |(?:mkdir|rm|cp|touch)$)/;
 const SCRATCH_HINT = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
 const SCRATCH_MAX_AGE_MS = 7 * 86400_000;
 
@@ -433,7 +433,8 @@ export function markerWrite(toolName: string, input: unknown, redactedHere: bool
  * Makes a read-only session's private scratch folder, `<tmp>/deckhand-scratch/<session-id>`, both
  * levels mode 0700, real directories this user (`uid`) owns; a looser mode is tightened. Then
  * removes this user's other session folders there not changed for 7 days (a symlink entry is left
- * alone, and removal never follows one). undefined: it could not be made safely.
+ * alone, and removal never follows one; a live session refreshes its folder's time with each
+ * command, keepScratch). undefined: it could not be made safely.
  */
 export function makeScratch(sessionId: string, tmp = os.tmpdir(), uid = process.getuid?.()): string | undefined {
 	const id = sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128) || `pid-${process.pid}`;
@@ -452,15 +453,33 @@ export function makeScratch(sessionId: string, tmp = os.tmpdir(), uid = process.
 	} catch {
 		return undefined;
 	}
-	try {
-		for (const name of readdirSync(root)) {
-			if (name === id) continue;
-			const d = path.join(root, name);
+	let names: string[] = [];
+	try { names = readdirSync(root); } catch {}
+	for (const name of names) {
+		if (name === id) continue;
+		const d = path.join(root, name);
+		try {
 			const st = lstatSync(d);
 			if (st.isDirectory() && st.uid === uid && Date.now() - st.mtimeMs > SCRATCH_MAX_AGE_MS) rmSync(d, { recursive: true, force: true });
-		}
-	} catch {} // pruning is best effort
+		} catch {} // pruning is best effort, one folder at a time
+	}
 	return path.join(root, id);
+}
+
+/**
+ * Before a read-only session's command: refreshes its scratch folder's time (so another session's
+ * prune leaves it), or makes it again when it is gone. Returns the folder (or the old path if it
+ * could not be made: the scanner then refuses writes there).
+ */
+function keepScratch(scratch: string): string {
+	const now = new Date();
+	try {
+		lutimesSync(scratch, now, now);
+		return scratch;
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code !== "ENOENT") return scratch;
+	}
+	return makeScratch(path.basename(scratch), path.dirname(path.dirname(scratch))) ?? scratch;
 }
 
 export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }): (pi: ExtensionAPI) => void {
@@ -533,6 +552,7 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 				return { block: true, reason: "This is a read-only session; background shell tools are not allowed." };
 			}
 		}
+		if (scratch && event.toolName === "bash") scratch = keepScratch(scratch);
 		if (!standing()) {
 			if (forceReadOnly && readonly && event.toolName === "bash") {
 				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, [], scratch);

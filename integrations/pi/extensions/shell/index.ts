@@ -1012,10 +1012,16 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	// wait) goes in as ONE steer, which pi injects at the next turn start, right after bg_wait's result.
 	// pi steers one queued message per turn, so a second steer would only arrive after the model's next
 	// reply (maybe its report): while one is not injected yet, notices stay held for agent_end as before.
-	pi.on("tool_execution_end", (e) => {
+	// Not when the run is aborting (Esc clears pi's queues, then aborts, which ends bg_wait): a steer then
+	// would sit in pi's queue until the next prompt, besides the aborted agent_end's append of `held`.
+	pi.on("tool_execution_end", (e, ctx) => {
 		const ev = e as { toolName?: string; toolCallId?: string };
 		if (ev.toolName !== "bg_wait" || !bgWaits.delete(ev.toolCallId || "bg_wait")) return;
-		if (!bgWaits.size && held.length && inRun && !steered) flushHeld({ steer: true });
+		let aborting = false;
+		try {
+			aborting = ctx?.signal?.aborted === true;
+		} catch {}
+		if (!bgWaits.size && held.length && inRun && !steered && !aborting) flushHeld({ steer: true });
 	});
 	pi.on("agent_settled", (e, ctx) => {
 		lastCtx = ctx;

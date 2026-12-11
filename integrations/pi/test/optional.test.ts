@@ -1150,6 +1150,37 @@ test("shell bg_wait provider: a steer cleared by Esc before pi injected it is ap
 	);
 });
 
+test("shell bg_wait provider: Esc while a bg_wait is open: the held notice is appended once at the aborted run's end, never also steered", async () => {
+	await withEnv(bgEnv(), () =>
+		withBgRegistry(undefined, async () => {
+			const f = sessionPi("sess-A");
+			await shellIn(f, "deckhand", { fastExitMs: 0 });
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			await f.fire("agent_start");
+			await f.fire("turn_start");
+			const run = new AbortController();
+			f.ctx.signal = run.signal; // pi's ctx.signal: the active run's abort signal
+			await bg("1", { command: "sleep 0.2; echo held-at-esc" }, undefined, undefined, f.ctx);
+			await waitOpen(f, "w1");
+			await exitedAll(f, "sh1 exit");
+			assert.equal(f.sent.length, 0, "held while bg_wait is open");
+			// Esc: pi clears its queues, then aborts the run; the abort ends bg_wait, so its tool_execution_end comes after.
+			run.abort();
+			await waitClose(f, "w1");
+			assert.equal(f.sent.length, 0, "no steer into the aborting run (it would be injected again at the next prompt)");
+			await f.fire("turn_end");
+			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+			await f.fire("agent_settled", { aborted: true });
+			assert.equal(f.sent.length, 1, "exactly one delivery");
+			assert.deepEqual(f.sent[0].options, { triggerTurn: false }, "appended, never starting a run after Esc");
+			assert.match(f.sent[0].content, /sh1 exited with code 0[\s\S]*held-at-esc/);
+			f.ctx.signal = undefined;
+			await f.fire("session_shutdown");
+		}),
+	);
+});
+
 test("shell bg_wait provider: a headless parent still holds at agent_end for its tasks, and pi-subagents' agent_end drain sees none of them", async () => {
 	const { BG_PROVIDER } = await import("../extensions/shell/index.ts");
 	await withEnv(bgEnv(), () =>

@@ -130,7 +130,11 @@ slowest files are dealt over several processes (`SPLIT`; each of their tests mus
 alone), since the slowest process bounds the run. Shards are balanced by `CHUNK_WEIGHTS`, measured
 seconds per process (refresh them from `build/unit-times.json` when a file gets much slower). It fails when a test fails, and when the number of tests that ran differs
 from the number of `@(test)` procs, so a test can't silently drop out. Logs: `build/unit/`. Every
-test process makes and removes its own temp folder (`src/core/tmpdir_test.odin`).
+test process makes and removes its own temp folder (`src/core/tmpdir_test.odin`). Odin's test
+runner polls for its test thread with 1 µs sleeps on the main thread, about a core of system time
+per process; in the two unit test binaries `src/core/test_runner_poll_test.odin` makes those polls
+1 ms (the tests themselves sleep as written). The summary's `unit: CPU` line shows the test
+processes' user and system seconds: system time well above user time means a busy poll is back.
 Each process (including the timing-tests phase) has a wall-clock limit of **600 s** (10 minutes;
 override with `UNIT_TIMEOUT` or `--timeout SECONDS`). On expiry the runner captures a 2 s stack
 sample on macOS (`build/unit/<chunk>.sample.txt`, when `sample` is available), terminates the

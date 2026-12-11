@@ -29,6 +29,7 @@ import json
 import math
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -880,6 +881,7 @@ def main():
     with _live_lock:
         _finished_chunks.clear()
     p0 = time.monotonic()
+    ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     ex = cf.ThreadPoolExecutor(jobs)
     try:
         pending = {
@@ -1015,6 +1017,11 @@ def main():
           f"{par_secs:.1f} s, then the timing tests {timing_secs:.1f} s"
           + (f" (after {wait_secs:.1f} s waiting for the other jobs)" if wait_secs >= 0.1 else "")
           + f"; {time.monotonic() - t_start:.1f} s in all")
+    # the test processes' CPU (and the runner's ps sweeps): system time well above user time is a
+    # busy poll (src/core/test_runner_poll_test.odin)
+    ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    print(f"unit: CPU {ru.ru_utime - ru0.ru_utime:.1f} s user, {ru.ru_stime - ru0.ru_stime:.1f} s system "
+          f"(load {os.getloadavg()[0]:.1f})")
     if failed:
         labels = [
             f"{r[0]} (TIMEOUT)" if r[5] else (f"{r[0]} (LEAK)" if r[7] else r[0])

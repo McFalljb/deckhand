@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs";
-import { checkCommand, commandVerdict, configPaths, describeRules, isMutatingCommand, isShellLog, loadRules, mergeLayers, mutatingReason, parseConfig, PRESETS, redact, warnOnce } from "../lib/guardrails.ts";
+import { checkCommand, commandVerdict, configPaths, describeRules, guardrails, isMutatingCommand, isShellLog, loadRules, makeScratch, mergeLayers, mutatingReason, parseConfig, PRESETS, redact, warnOnce } from "../lib/guardrails.ts";
 import { checkinText, clip, collapseNotice, combineNotices, compilePattern, evictable, footerText, groupAlive, groupGone, groupSize, KEY_REDACTED, keyFilter, lastLines, lineMatcher, MATCH_CAP, MAX_COMBINED_CHARS, MAX_FULL_NOTICES, MAX_LINE, noticeSummary, panelRows, short, splitLines } from "../lib/shell.ts";
 
 // every temp folder this file makes goes in one of its own, removed when its tests end (they were
@@ -774,6 +774,250 @@ test("read-only scanner: table-driven allowed and refused cases with reasons", (
 	assert.ok(secretBlock.includes("[REDACTED]"), secretBlock);
 	const longBlock = commandVerdict(`echo hi > ${"x".repeat(200)}`, true).block!;
 	assert.ok(longBlock.length < READONLY_PREFIX.length + 100, longBlock);
+});
+
+test("read-only scratch folder: writes under DECKHAND_SCRATCH are allowed, escapes are not", () => {
+	const scratch = makeScratch("sess/1", TMP_ROOT)!;
+	assert.equal(scratch, path.join(TMP_ROOT, "deckhand-scratch", "sess_1"));
+	assert.equal(fs.statSync(scratch).mode & 0o777, 0o700);
+	assert.equal(fs.statSync(path.dirname(scratch)).mode & 0o777, 0o700);
+	const outside = mkdtempSync(path.join(TMP_ROOT, "outside-"));
+	symlinkSync(outside, path.join(scratch, "out"));
+	const ok = (c: string) => assert.equal(mutatingReason(c, { scratch }), undefined, c);
+	const no = (c: string) => assert.ok(mutatingReason(c, { scratch }), c);
+	for (const c of [
+		"echo x > $DECKHAND_SCRATCH/a.txt",
+		"echo x >> ${DECKHAND_SCRATCH}/a.txt",
+		'git diff > "$DECKHAND_SCRATCH/my diff.txt" 2>&1',
+		`git log > ${scratch}/log.txt`,
+		"mkdir -p $DECKHAND_SCRATCH/a/b",
+		"rm -rf $DECKHAND_SCRATCH/a",
+		"rm $DECKHAND_SCRATCH/a.txt",
+		"cp $DECKHAND_SCRATCH/a.txt $DECKHAND_SCRATCH/b.txt",
+		"cp -fp $DECKHAND_SCRATCH/a.txt $DECKHAND_SCRATCH/b.txt",
+		"touch $DECKHAND_SCRATCH/t",
+		"git show HEAD | tee $DECKHAND_SCRATCH/show.txt",
+		"cp $DECKHAND_SCRATCH/a.txt $DECKHAND_SCRATCH", // the folder itself counts as under it
+		"command mkdir -p $DECKHAND_SCRATCH/c && cat > $DECKHAND_SCRATCH/c/x <<'EOF'\nhi\nEOF",
+	]) ok(c);
+	for (const c of [
+		// `..` escapes
+		"echo x > $DECKHAND_SCRATCH/../x",
+		"rm -rf $DECKHAND_SCRATCH/a/../../x",
+		`mkdir -p ${scratch}/..`,
+		"echo x > $DECKHAND_SCRATCH/out/../y", // normalizes to inside, but `out` is a symlink: the OS lands outside
+		// a symlink leading out
+		"echo x > $DECKHAND_SCRATCH/out/x",
+		"mkdir -p $DECKHAND_SCRATCH/out/new/dir",
+		// outside the folder
+		"echo x > /tmp/x",
+		"mkdir -p /tmp/x",
+		"rm -rf /tmp/x",
+		"cp $DECKHAND_SCRATCH/a /tmp/x",
+		"mv /etc/hosts $DECKHAND_SCRATCH/h",
+		"echo x > $DECKHAND_SCRATCH_X/a",
+		"echo x > ${DECKHAND_SCRATCH:-/tmp}/a",
+		"echo x > $HOME/a",
+		"echo x > $(echo $DECKHAND_SCRATCH)/a",
+		"rm -rf $DECKHAND_SCRATCH/*",
+		// options that name another path, and commands that get more operands than written
+		"cp -t /tmp $DECKHAND_SCRATCH/a",
+		"cp --target-directory=/tmp $DECKHAND_SCRATCH/a",
+		"echo /etc/hosts | xargs rm $DECKHAND_SCRATCH/a",
+		"find /etc -exec rm $DECKHAND_SCRATCH/a {} +",
+		// moves and recursive or link-keeping copies could carry a symlink under a path checked earlier
+		"mv $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -r $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -R $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -a $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -fR $DECKHAND_SCRATCH/a $DECKHAND_SCRATCH/b",
+		"cp -P $DECKHAND_SCRATCH/out $DECKHAND_SCRATCH/out2",
+		// other mutations stay blocked
+		"ln -s /etc $DECKHAND_SCRATCH/l",
+		"chmod 777 $DECKHAND_SCRATCH/a",
+	]) no(c);
+	// Without a scratch folder (or a non-read-only session), nothing changes.
+	assert.ok(mutatingReason("echo x > $DECKHAND_SCRATCH/a.txt"));
+	assert.ok(mutatingReason(`mkdir -p ${scratch}/a`));
+	assert.ok(mutatingReason(`mkdir -p ${scratch}/a`, { scratch: path.join(scratch, "out") }), "a symlinked scratch root is refused");
+	assert.match(commandVerdict("mkdir -p $DECKHAND_SCRATCH/a", true).block!, /Read-only/);
+	assert.deepEqual(commandVerdict("mkdir -p $DECKHAND_SCRATCH/a", true, [], scratch), { confirm: [] });
+	assert.deepEqual(commandVerdict("echo x > /tmp/x", false, [], scratch), { confirm: [] });
+	assert.deepEqual(commandVerdict("rm -rf /tmp/x", false), { confirm: [] });
+});
+
+test("read-only scratch folder: the security review's bypasses are all blocked", () => {
+	const scratch = makeScratch("sec-review", TMP_ROOT)!;
+	const S = scratch;
+	const bypasses = [
+		// the variable changed or dropped in the same command
+		"DECKHAND_SCRATCH=/victim; echo pwn > $DECKHAND_SCRATCH/c1",
+		"export DECKHAND_SCRATCH=/victim && touch $DECKHAND_SCRATCH/c2",
+		"unset DECKHAND_SCRATCH; mkdir -p $DECKHAND_SCRATCH/tmp/.../c3",
+		"for DECKHAND_SCRATCH in /victim; do echo pwn > $DECKHAND_SCRATCH/c4; done",
+		"read DECKHAND_SCRATCH <<< /victim; echo pwn > $DECKHAND_SCRATCH/c5",
+		"declare DECKHAND_SCRATCH=/victim; touch $DECKHAND_SCRATCH/c5b",
+		"f() { local DECKHAND_SCRATCH=/victim; touch $DECKHAND_SCRATCH/c5c; }; f",
+		"echo ${DECKHAND_SCRATCH:=/victim} > $DECKHAND_SCRATCH/c5d",
+		"IFS=/; rm -rf $DECKHAND_SCRATCH/x",
+		// nested shells: another environment (or another machine)
+		"DECKHAND_SCRATCH=/victim bash -c 'echo pwn > $DECKHAND_SCRATCH/c6'",
+		"env DECKHAND_SCRATCH=/victim sh -c 'echo pwn > $DECKHAND_SCRATCH/c7'",
+		"env -u DECKHAND_SCRATCH /bin/sh -c 'echo pwn > $DECKHAND_SCRATCH/tmp/.../c9'",
+		"ssh root@host 'rm -rf $DECKHAND_SCRATCH/etc/x'",
+		"ssh root@host 'journalctl -n 50 > $DECKHAND_SCRATCH/log'",
+		`ssh root@host 'journalctl -n 50 > ${S}/log'`,
+		"ssh root@host <<'EOF'\necho x > $DECKHAND_SCRATCH/log\nEOF",
+		"bash -c 'echo x > $DECKHAND_SCRATCH/a'",
+		"eval 'echo x > $DECKHAND_SCRATCH/a'",
+		"bash <<'EOF'\necho x > $DECKHAND_SCRATCH/a\nEOF",
+		// operands added at run time, through a nested shell
+		"echo ../../../victim/c13 | xargs -I{} sh -c 'echo pwn > \"$DECKHAND_SCRATCH/{}\"'",
+		"find ../../../victim -maxdepth 0 -exec sh -c 'touch \"$DECKHAND_SCRATCH/{}/c14\"' \\;",
+		"parallel 'touch \"$DECKHAND_SCRATCH/{}\"' ::: ../../../victim/c15",
+		"echo pwn > \"$DECKHAND_SCRATCH/{}\"",
+		// ANSI-C quoting hides `..`
+		`echo pwn > $'${S}/\\x2e\\x2e/\\x2e\\x2e/\\x2e\\x2e/victim/c11'`,
+		`touch $'${S}/\\056\\056/\\056\\056/\\056\\056/victim/c12'`,
+		`touch "$DECKHAND_SCRATCH"$'/\\x2e\\x2e/c12b'`,
+		// removing the folder itself (it could not come back)
+		"rm -rf $DECKHAND_SCRATCH",
+		"rm -rf $DECKHAND_SCRATCH/",
+		"rm -rf \"${DECKHAND_SCRATCH}/.\"",
+		`rm -r ${S}`,
+	];
+	for (const c of bypasses) {
+		assert.ok(mutatingReason(c, { scratch: S }), `scanner allowed: ${c}`);
+		assert.match(commandVerdict(c, true, [], S).block ?? "", /^Read-only session/, `verdict allowed: ${c}`);
+	}
+	// What the folder is for still works, including subshells and command substitution in the same shell.
+	for (const c of [
+		"(mkdir -p $DECKHAND_SCRATCH/a && git log > $DECKHAND_SCRATCH/a/log)",
+		"echo \"$(git rev-parse HEAD)\" > \"$DECKHAND_SCRATCH/head\"",
+		"rg DECKHAND_SCRATCH src", // mentioning the name in a read-only command is fine
+		"rm -rf $DECKHAND_SCRATCH/a",
+	]) assert.equal(mutatingReason(c, { scratch: S }), undefined, c);
+});
+
+test("read-only scratch folder: round 2: a symlink moved within one command, a glob after the real path", () => {
+	const S = makeScratch("sec-review-2", TMP_ROOT)!;
+	const victim = mkdtempSync(path.join(TMP_ROOT, "victim-"));
+	mkdirSync(path.join(S, "d"));
+	symlinkSync(victim, path.join(S, "d", "out"));
+	for (const c of [
+		"cp -R $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/e && echo pwn > $DECKHAND_SCRATCH/e/out/x",
+		"mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/e; echo pwn | tee $DECKHAND_SCRATCH/e/out/x",
+		"mkdir $DECKHAND_SCRATCH/q; mv $DECKHAND_SCRATCH/d $DECKHAND_SCRATCH/q/; rm -rf $DECKHAND_SCRATCH/q/d/out/dir",
+	]) assert.ok(mutatingReason(c, { scratch: S }), `scanner allowed: ${c}`);
+	// TMPDIR through a symlink longer than its target: a glob after the real path is still refused
+	const realTmp = mkdtempSync(path.join(TMP_ROOT, "r-"));
+	const longTmp = path.join(TMP_ROOT, "a-much-longer-name-for-the-same-temporary-folder");
+	symlinkSync(realTmp, longTmp);
+	const given = makeScratch("g", longTmp)!;
+	const real = fs.realpathSync(given);
+	assert.ok(real.length < given.length);
+	assert.equal(mutatingReason(`echo x > ${real}/a`, { scratch: given }), undefined, "the real path is the folder too");
+	for (const c of [`echo pwn > ${real}/*`, `echo pwn > ${real}/?nly`, `rm -rf ${real}/[a-z]*`, `echo pwn > ${given}/*`])
+		assert.ok(mutatingReason(c, { scratch: given }), `scanner allowed: ${c}`);
+});
+
+test("read-only scratch folder: a refused write says where scratch files go", () => {
+	const scratch = makeScratch("hint", TMP_ROOT)!;
+	const hint = 'write scratch files under $DECKHAND_SCRATCH (absolute paths, e.g. > "$DECKHAND_SCRATCH/out.txt")';
+	for (const c of ["echo x > /tmp/x", "mkdir -p /tmp/x", "rm -rf /tmp/x", "touch out.txt", "git log | tee /tmp/l", "cp a /tmp/b"])
+		assert.ok(commandVerdict(c, true, [], scratch).block!.endsWith(hint), c);
+	// Not for other refusals, and not without a scratch folder.
+	assert.ok(!commandVerdict("git commit -m x", true, [], scratch).block!.includes("DECKHAND_SCRATCH"));
+	assert.ok(!commandVerdict("echo x > /tmp/x", true).block!.includes("DECKHAND_SCRATCH"));
+});
+
+test("makeScratch: refuses a symlinked or foreign folder, tightens a loose one, prunes its own old folders", () => {
+	const tmp = mkdtempSync(path.join(TMP_ROOT, "mk-"));
+	// symlinked root
+	const elsewhere = mkdtempSync(path.join(TMP_ROOT, "elsewhere-"));
+	symlinkSync(elsewhere, path.join(tmp, "deckhand-scratch"));
+	assert.equal(makeScratch("a", tmp), undefined, "symlinked deckhand-scratch");
+	rmSync(path.join(tmp, "deckhand-scratch"));
+	// symlinked session folder
+	mkdirSync(path.join(tmp, "deckhand-scratch"), { mode: 0o700 });
+	symlinkSync(elsewhere, path.join(tmp, "deckhand-scratch", "b"));
+	assert.equal(makeScratch("b", tmp), undefined, "symlinked session folder");
+	// another user's folder
+	assert.equal(makeScratch("c", tmp, process.getuid!() + 1), undefined, "wrong owner");
+	// a loose folder of ours is made 0700
+	mkdirSync(path.join(tmp, "deckhand-scratch", "d"));
+	fs.chmodSync(path.join(tmp, "deckhand-scratch", "d"), 0o777);
+	fs.chmodSync(path.join(tmp, "deckhand-scratch"), 0o755);
+	const d = makeScratch("d", tmp)!;
+	assert.equal(fs.statSync(d).mode & 0o777, 0o700);
+	assert.equal(fs.statSync(path.dirname(d)).mode & 0o777, 0o700);
+	// pruning: our folders older than 7 days go; new ones, the current one and symlinks stay (never followed)
+	const root = path.join(tmp, "deckhand-scratch");
+	const old = path.join(root, "old"), fresh = path.join(root, "fresh");
+	for (const f of [old, fresh]) { mkdirSync(path.join(f, "sub"), { recursive: true }); writeFileSync(path.join(f, "sub", "x"), "x"); }
+	writeFileSync(path.join(elsewhere, "keep"), "k");
+	symlinkSync(elsewhere, path.join(old, "link"));
+	const long = new Date(Date.now() - 8 * 86400_000);
+	fs.utimesSync(old, long, long);
+	fs.utimesSync(d, long, long); // the session's own folder is never pruned
+	fs.lutimesSync(path.join(root, "b"), long, long);
+	makeScratch("d", tmp);
+	assert.equal(fs.existsSync(old), false, "old folder pruned");
+	assert.equal(fs.existsSync(fresh), true);
+	assert.equal(fs.existsSync(d), true);
+	assert.equal(fs.lstatSync(path.join(root, "b")).isSymbolicLink(), true, "a symlink entry is left alone");
+	assert.equal(fs.readFileSync(path.join(elsewhere, "keep"), "utf8"), "k", "the symlink's target is untouched");
+	// one folder that cannot be removed does not stop the rest of the prune
+	const stuck = path.join(root, "a-stuck"), later = path.join(root, "z-old");
+	mkdirSync(path.join(stuck, "locked"), { recursive: true });
+	writeFileSync(path.join(stuck, "locked", "f"), "f");
+	mkdirSync(later);
+	fs.chmodSync(path.join(stuck, "locked"), 0o000);
+	for (const f of [stuck, later]) fs.utimesSync(f, long, long);
+	try {
+		assert.ok(makeScratch("d", tmp));
+		assert.equal(fs.existsSync(later), false, "pruned past a folder it could not remove");
+	} finally {
+		fs.chmodSync(path.join(stuck, "locked"), 0o700);
+	}
+});
+
+test("read-only scratch folder: made at session start and exported as DECKHAND_SCRATCH; not in a writer session", async () => {
+	const saved = { tmp: process.env.TMPDIR, scratch: process.env.DECKHAND_SCRATCH };
+	const tmp = mkdtempSync(path.join(TMP_ROOT, "tmpdir-"));
+	process.env.TMPDIR = tmp;
+	try {
+		const start = async (readonly: boolean) => {
+			const handlers = new Map<string, any[]>();
+			const pi = { on: (ev: string, fn: any) => handlers.set(ev, [...(handlers.get(ev) ?? []), fn]), registerCommand() {}, getCommands: () => [], events: { on() {}, emit() {} } };
+			guardrails(readonly)(pi as any);
+			const ctx = { cwd: TMP_ROOT, hasUI: false, ui: { notify() {}, confirm: async () => false }, sessionManager: { getSessionId: () => "abc-123" } };
+			for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+			return async (command: string) => {
+				for (const fn of handlers.get("tool_call") ?? []) { const r = await fn({ toolName: "bash", input: { command } }, ctx); if (r) return r; }
+			};
+		};
+		delete process.env.DECKHAND_SCRATCH;
+		await start(false);
+		assert.equal(process.env.DECKHAND_SCRATCH, undefined, "a writer session gets no scratch folder");
+		const bash = await start(true);
+		const dir = path.join(tmp, "deckhand-scratch", "abc-123");
+		assert.equal(process.env.DECKHAND_SCRATCH, dir);
+		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+		assert.equal(await bash("mkdir -p $DECKHAND_SCRATCH/x && echo hi > $DECKHAND_SCRATCH/x/y"), undefined);
+		assert.equal((await bash("echo hi > /tmp/x"))?.block, true);
+		// pruned by another session (or removed): the next command makes it again
+		rmSync(dir, { recursive: true, force: true });
+		assert.equal(await bash("echo hi > $DECKHAND_SCRATCH/y"), undefined, "a scratch write works again");
+		assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+		// each command keeps a live session's folder fresh, so another session's prune skips it
+		const long = new Date(Date.now() - 8 * 86400_000);
+		fs.utimesSync(dir, long, long);
+		await bash("git status");
+		assert.ok(Date.now() - fs.statSync(dir).mtimeMs < 86400_000, "the folder's time is refreshed");
+	} finally {
+		for (const [k, v] of [["TMPDIR", saved.tmp], ["DECKHAND_SCRATCH", saved.scratch]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+	}
 });
 
 test("read-only scanner: wrapper preservation properties", () => {

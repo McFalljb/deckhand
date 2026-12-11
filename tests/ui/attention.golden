@@ -1,0 +1,357 @@
+# The Attention view (ui_sidebar.odin attention_list, core/needing_you.odin attention_rows): the
+# order (tiers, the longest first, as ⌥⌘A goes), the groups and counts drawn, a row's click, the
+# filter and quick filters, the keyboard, other machines (their column, a title cleaned, an offline
+# one's rows last, their menus), the action and its key, and the layout at the narrowest column.
+
+# -- the order: tiers; within one the longest first, an unknown start after the known ones, a
+# session by its longest tab; ⌥⌘A takes the same list, and a visit moves nothing
+fixture project id=1 label=web cwd=/tmp/av-proj
+fixture session id=100 title="Idle one" tabs=101
+fixture session id=200 title=Schema tabs=201:waiting:3m
+fixture session id=300 title="Login page" tabs="301:waiting:9m:Apply these edits?"
+fixture session id=400 title=Crash tabs=401:error:20m
+fixture session id=500 title="Bump deps" tabs=501:unseen:1m
+fixture session id=600 title=Relay tabs=601:working:12m
+fixture session id=700 title="Unknown start" tabs=701:waiting
+fixture session id=800 title="Two tabs" tabs=801,802:waiting:30m
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  400 Needs_You
+  500 Finished
+  600 Working
+  100 Idle
+  needing: 800 300 200 700 400 500
+  next=800/802
+  sel=0
+check attention_counts
+set current_session 800
+  ~ sessions.current_session = 800
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  400 Needs_You
+  500 Finished
+  600 Working
+  100 Idle
+  needing: 800 300 200 700 400 500
+  next=300/301
+  sel=0
+
+# -- as drawn: headers and counts, IDLE folded, no tree, the footer, a waiting row, the switch
+set layout.left_width 420
+  ~ view.layout.left_width = 420
+set current_session 600
+  ~ sessions.current_session = 600
+> {"type":"set_sidebar_view","view":"attention"}
+  [ui] {"ok":true}
+  ~ view.sidebar.view = "attention"
+snap nav
+  | NEEDS YOU
+  | 5
+  | av-proj ·
+  | Two tabs
+  | 30m · Waiting for you
+  | [Mark_Permission]
+  | av-proj ·
+  | Login page
+  | 9m · Apply these edits?
+  | [Mark_Permission]
+  | av-proj ·
+  | Schema
+  | 3m · Waiting for you
+  | [Mark_Permission]
+  | av-proj ·
+  | Unknown start
+  | Waiting for you
+  | [Mark_Permission]
+  | av-proj ·
+  | Crash
+  | 20m
+  | [Mark_Error]
+  | FINISHED
+  | 1
+  | av-proj ·
+  | Bump deps
+  | 1m
+  | [Mark_Done]
+  | WORKING
+  | 1
+  | av-proj ·
+  | Relay
+  | 12m
+  | [Mark_Working]
+  | IDLE
+  | 1
+rows
+  [800, 300, 200, 700, 400, 500, 600]
+snap viewswitch
+  | By project
+  | Attention
+snap attnfoot
+  | This Mac · By project
+click open 0
+  hit Hit_Open_Row 800
+  ~ panes:800.panes[0].active = 802
+  ~ sessions.current_session = 800
+  ~ sessions.open_sessions[7].active_tab = 802
+  ~ sessions.open_sessions[7].shown_at = <now>
+click attnidle
+  hit Hit_Attention 2
+rows
+  [800, 300, 200, 700, 400, 500, 600, 100]
+hover viewseg 1
+  over Hit_Attention 1
+  tip One list across every machine, by what needs you (⌥⌘.)
+click attnfoot
+  hit Hit_Attention 3
+  ~ view.sidebar.view = "projects"
+rows
+  [800, 700, 300, 200, 600, 500, 400, 100]
+snap attnfoot
+  (not drawn)
+
+# -- the filter and the chips (waiting work always shows; IDLE's matches too, folded); the keys
+# from the filter field (IDLE folded: past its rows)
+> {"type":"set_sidebar_view","view":"attention"}
+  [ui] {"ok":true}
+  ~ view.sidebar.view = "attention"
+click attnidle
+  hit Hit_Attention 2
+> {"type":"set_filter","text":"relay"}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = "relay"
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  600 Working
+  needing: 800 300 200 700 400 500
+  next=300/301
+  sel=0
+> {"type":"set_filter","text":"","running":true}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = ""
+  ~ view.sidebar.only_running = true
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  600 Working
+  needing: 800 300 200 700 400 500
+  next=300/301
+  sel=0
+> {"type":"set_filter","running":false,"waiting":true}
+  [ui] {"ok":true}
+  ~ view.sidebar.only_running = false
+  ~ view.sidebar.only_waiting = true
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  needing: 800 300 200 700 400 500
+  next=300/301
+  sel=0
+> {"type":"set_filter","waiting":false,"text":"idle"}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = "idle"
+  ~ view.sidebar.only_waiting = false
+rows
+  [800, 300, 200, 700, 100]
+> {"type":"set_filter","text":""}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = ""
+key f cmd alt shift
+  ~ view.focus_widget = "sidebar_filter"
+key down
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  400 Needs_You
+  500 Finished
+  600 Working
+  100 Idle
+  needing: 800 300 200 700 400 500
+  next=300/301
+  sel=800
+key down
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  400 Needs_You
+  500 Finished
+  600 Working
+  100 Idle
+  needing: 800 300 200 700 400 500
+  next=300/301
+  sel=300
+key up
+key up
+show attention
+  800 Needs_You
+  300 Needs_You
+  200 Needs_You
+  700 Needs_You
+  400 Needs_You
+  500 Finished
+  600 Working
+  100 Idle
+  needing: 800 300 200 700 400 500
+  next=300/301
+  sel=600
+snap open 2
+  | av-proj ·
+  | Schema
+  | 3m · Waiting for you
+  | [Mark_Permission]
+key period cmd alt
+  ~ view.sidebar.view = "projects"
+key period cmd alt
+  ~ view.sidebar.view = "attention"
+key enter
+  ~ sessions.current_session = 600
+  ~ sessions.open_sessions[5].shown_at = <now>
+  ~ view.focus_widget = ""
+
+# -- a question needs you as a waiting tab does; a row draws the tab that put it in its group
+fixture clear sessions
+fixture session id=100 title="Asks a thing" tabs=101:question:2m
+fixture session id=200 title=Other tabs=201:working:1m
+fixture session id=300 title=Mixed tabs=301:unseen:1m,302:question:5m
+fixture session id=400 title="Two waits" tabs=401:waiting:1m,402:waiting:30m
+> {"type":"set_filter","text":"other"}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = "other"
+show attention
+  400 Needs_You
+  300 Needs_You
+  100 Needs_You
+  200 Working
+  needing: 400 300 100
+  next=400/401
+  sel=600
+> {"type":"set_filter","text":"","waiting":true}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = ""
+  ~ view.sidebar.only_waiting = true
+show attention
+  400 Needs_You
+  300 Needs_You
+  100 Needs_You
+  needing: 400 300 100
+  next=400/401
+  sel=600
+> {"type":"set_filter","waiting":false}
+  [ui] {"ok":true}
+  ~ view.sidebar.only_waiting = false
+snap nav
+  | NEEDS YOU
+  | 3
+  | av-proj ·
+  | Two waits
+  | 30m · Waiting for you
+  | [Mark_Permission]
+  | av-proj ·
+  | Mixed
+  | 5m
+  | [Mark_Question]
+  | av-proj ·
+  | Asks a thing
+  | 2m
+  | [Mark_Question]
+  | WORKING
+  | 1
+  | av-proj ·
+  | Other
+  | 1m
+  | [Mark_Working]
+
+# -- no row matches: Enter opens nothing (not a closed session from the history)
+fixture clear sessions
+fixture session id=500 title=Relay tabs=501:working:1m
+fixture history id=zz title="zebra crossing"
+> {"type":"set_filter","text":"zebra"}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = "zebra"
+key f cmd alt shift
+  ~ view.focus_widget = "sidebar_filter"
+key enter
+  ~ view.focus_widget = ""
+rows
+  []
+> {"type":"set_filter","text":""}
+  [ui] {"ok":true}
+  ~ view.sidebar.filter = ""
+
+# -- nothing open: what to do
+fixture clear sessions
+snap nav
+  | Nothing running. Start a chat or open a project.
+  | Add project…
+snap addproject
+  | Add project…
+audit
+  audit: 0 problems
+
+# -- other machines: their column, a title cleaned, an offline machine's rows last, the menus
+fixture session id=100 title="Login page" tabs=101:working:4m
+fixture machine no=3 name=nuc status=online session=9 title="Sch\x1b]0;owned\x07ema\u202e\nindex" tabs=10:waiting
+fixture machine no=4 name=studio-with-a-long-name status=offline session=9 title="Old one" tabs=10
+set attention_idle_open true
+snap nav
+  | NEEDS YOU
+  | 1
+  | Sch ]0;owned…
+  | Waiting for you
+  | nuc
+  | [Mark_Permission]
+  | WORKING
+  | 1
+  | av-proj ·
+  | Login page
+  | 4m
+  | this Mac
+  | [Mark_Working]
+  | IDLE
+  | 1
+  | Old one
+  | studio-with-a-l…
+  | [Mark_Idle]
+snap attnfoot
+  | 3 machines · By project
+rclick open 0
+  hit Hit_Open_Row 3298534883337
+menu
+  - Mark as unread
+rclick open 2
+  hit Hit_Open_Row 4398046511113
+menu
+  (no menu)
+audit open 0 attnidle 0 viewseg 0
+  audit: 0 problems
+
+# -- the action: ⌥⌘. from the Files tab shows Sessions in the Attention view, and toggles
+fixture clear machines
+show action attention_view
+  Toggle Attention view (⌥⌘.) palette=true menu=true
+> {"type":"set_sidebar_view","view":"projects"}
+  [ui] {"ok":true}
+  ~ view.sidebar.view = "projects"
+set layout.left_tab files
+  ~ view.layout.left_tab = "files"
+key period cmd alt
+  ~ view.layout.left_tab = "sessions"
+  ~ view.sidebar.view = "attention"
+key period cmd alt
+  ~ view.sidebar.view = "projects"

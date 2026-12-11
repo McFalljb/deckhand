@@ -1,0 +1,37 @@
+# The Attention view's command (set_sidebar_view, core/needing_you.odin): the user's at this Mac
+# or in a paired browser, never a control caller's, a script's or a hub's; on the stream; saved
+# only when it is not the default, and restored.
+fixture home
+fixture workspace
+each control script ui:hub ui:web > {"type":"set_sidebar_view","view":"attention"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
+  [ui:hub] {"ok":false,"error":"not allowed for this caller"}
+  [ui:web] {"ok":true}
+  @ workspace.json layout.collapsed.# = 0
+  @ workspace.json layout.left_open = false
+  @ workspace.json layout.left_width = 300
+  @ workspace.json layout.panels.# = 0
+  @ workspace.json layout.right_open = false
+  @ workspace.json layout.right_width = 320
+  @ workspace.json open_sessions.# = 0
+  @ workspace.json projects.# = 0
+  @ workspace.json sidebar.view = "attention"
+  @ workspace.json v = 1
+  ~ view.sidebar.view = "attention"
+> {"type":"set_sidebar_view","view":"projects"}
+  [ui] {"ok":true}
+  @ workspace.json sidebar.view gone
+  ~ view.sidebar.view = "projects"
+> {"type":"set_sidebar_view","view":"attention"}
+  [ui] {"ok":true}
+  @ workspace.json sidebar.view = "attention"
+  ~ view.sidebar.view = "attention"
+set sidebar.view projects
+  ~ view.sidebar.view = "projects"
+set restore
+  ~ view.sidebar.view = "attention"
+> {"type":"set_sidebar_view","view":"projects"}
+  [ui] {"ok":true}
+  @ workspace.json sidebar.view gone
+  ~ view.sidebar.view = "projects"

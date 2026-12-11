@@ -121,6 +121,7 @@ unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = json.loads(timing_json)
 unit.ALONE = json.loads(alone_json)
 unit.SPLIT = json.loads(os.environ.get("UNIT_TEST_SPLIT", "{}"))
+unit.PER_TEST = json.loads(os.environ.get("UNIT_TEST_PER_TEST", "[]"))
 unit.TEST_COSTS = json.loads(os.environ.get("UNIT_TEST_COSTS", "{}"))
 unit.TIMING_AFTER_TIMEOUT = float(os.environ.get("UNIT_TEST_TIMING_AFTER_TIMEOUT", "900"))
 sys.argv = ["tests/unit.py", "--no-build"] + extra
@@ -314,11 +315,36 @@ class UnitRunnerTimeout(unittest.TestCase):
             ran = sorted(fh.read().split())
         self.assertEqual(ran, ["big_1,big_3,big_5", "big_2,big_4", "small_1"])
 
+    def test_per_test_file_runs_each_alone(self):
+        # a PER_TEST file's tests each in a process of its own, however many; --only still picks one
+        names = [f"script_{i}" for i in range(1, 11)]
+        self.write_test_file("script_test.odin", names)
+        self.write_test_file("small_test.odin", ["small_1", "small_2"])
+        env = {"UNIT_TIMEOUT": "5", "UNIT_TEST_PER_TEST": '["script_test"]'}
+        rc, out, _ = self.run_runner(env_extra=env)
+        self.assertEqual(rc, 0, f"per-test run failed:\n{out}")
+        self.assertIn("12/12 tests ran in 11 processes", out)
+        with open(os.path.join(self.tmp, "ran.txt")) as fh:
+            ran = sorted(fh.read().split())
+        self.assertEqual(ran, sorted(names + ["small_1,small_2"]))
+        os.remove(os.path.join(self.tmp, "ran.txt"))
+        rc, out, _ = self.run_runner(env_extra=env, extra_args=["--only", "script_7"])
+        self.assertEqual(rc, 0, f"--only run failed:\n{out}")
+        self.assertIn("1/1 tests ran in 1 process", out)
+        with open(os.path.join(self.tmp, "ran.txt")) as fh:
+            self.assertEqual(fh.read().split(), ["script_7"])
+
+    def test_per_test_names_a_missing_file(self):
+        self.write_test_file("small_test.odin", ["small_1"])
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TEST_PER_TEST": '["gone_test"]'})
+        self.assertNotEqual(rc, 0)
+        self.assertIn("gone_test is listed in SPLIT or PER_TEST", out)
+
     def test_split_names_a_missing_file(self):
         self.write_test_file("small_test.odin", ["small_1"])
         rc, out, _ = self.run_runner(env_extra={"UNIT_TEST_SPLIT": '{"gone_test": 2}'})
         self.assertNotEqual(rc, 0)
-        self.assertIn("gone_test is listed in SPLIT", out)
+        self.assertIn("gone_test is listed in SPLIT or PER_TEST", out)
 
     def test_timing_waits_for_timing_after_file(self):
         # --timing-after: the timing group starts only once the file exists (build.sh's other jobs done)
@@ -651,6 +677,7 @@ unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = []
 unit.ALONE = []
 unit.SPLIT = {}
+unit.PER_TEST = []
 unit.TEST_COSTS = {}
 calls = []
 orig = unit.find_all_chunk_leaks
@@ -690,6 +717,7 @@ unit.PACKAGES = [("src", "build/fake-test-bin", "")]
 unit.TIMING = []
 unit.ALONE = []
 unit.SPLIT = {}
+unit.PER_TEST = []
 unit.TEST_COSTS = {}
 unit.SWEEP_INTERVAL_S = 0.4
 sys.argv = ["tests/unit.py", "--no-build", "-j", "2"]

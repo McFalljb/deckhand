@@ -5,7 +5,8 @@ package main) in parallel processes.
 The tests share the global State, so each process runs one thread; the speed comes from running
 several processes at once, each with its own TMPDIR (temp folders, the control socket's runtime
 dir). One test binary is built per package (the core's links no sokol, Clay or CEF), then every
-file's tests run as one chunk (an ALONE test in its own, a SPLIT file's over several); chunks go to
+file's tests run as one chunk (an ALONE test in its own, a SPLIT file's over several, a PER_TEST
+file's each in its own); chunks go to
 -j workers, the slowest first (build/unit-times.json, from the last run). The timing tests
 (TIMING below) run after the rest, one at a time, so the other chunks' load does not skew them.
 
@@ -111,6 +112,9 @@ SPLIT = {
     "holder_client_test": 2,
     "term_view_stream_test": 2,
 }
+# Files whose every test runs in a process of its own, however many there are: the transcript
+# scripts (docs/TESTING.md, "Transcripts"), so one that panics does not hide the others.
+PER_TEST = ["core/transcript_test", "ui_transcript_test"]
 # Seconds per test run alone on a quiet machine (process start included), for the SPLIT files' tests
 # of ~0.8 s or more; the others count TEST_COST_DEFAULT. Only their ratios within a file matter.
 TEST_COSTS = {
@@ -338,10 +342,11 @@ def wait_for_file(path, watch):
 
 def make_chunks(tests):
     """{chunk name: [test names]} for (stem, name, binary) tests, the TIMING ones left out: one chunk
-    per file, an ALONE test in its own, a SPLIT file's tests dealt out over its parts."""
+    per file, an ALONE test or a PER_TEST file's in its own, a SPLIT file's tests dealt out over its
+    parts."""
     chunks = {}
     for stem, n, _ in tests:
-        if n in ALONE:
+        if n in ALONE or stem in PER_TEST:
             chunks[n] = [n]
         elif n not in TIMING:
             chunks.setdefault(stem, []).append(n)
@@ -748,7 +753,7 @@ def main():
     ap.add_argument("--package", metavar="PKG",
                     help="with --build-only: compile only this package's test binary (src or src/core; CI's unit build jobs)")
     ap.add_argument("--shard", default="1/1", help="run shard I of N of the test chunks (timing tests on shard 1)")
-    ap.add_argument("--only", help="comma-separated test names (still one process per file, or per SPLIT part)")
+    ap.add_argument("--only", help="comma-separated test names (still one process per file, per SPLIT part or per PER_TEST test)")
     ap.add_argument("--timing-after", metavar="FILE",
                     help="start the timing tests only once FILE exists (build.sh: when its other test jobs are done)")
     ap.add_argument("--timing-after-pid", metavar="PID", type=int,
@@ -823,9 +828,9 @@ def main():
         if n not in names:
             sys.exit(f"unit.py: {n} is listed in TIMING or ALONE but is not a test in src/ (renamed? update the list)")
     stems = {s for s, _, _ in tests}
-    for s in SPLIT:
+    for s in list(SPLIT) + PER_TEST:
         if s not in stems:
-            sys.exit(f"unit.py: {s} is listed in SPLIT but is not a test file in src/ (renamed? update the list)")
+            sys.exit(f"unit.py: {s} is listed in SPLIT or PER_TEST but is not a test file in src/ (renamed? update the list)")
     split_tests = {n for s, n, _ in tests if s in SPLIT}
     for n in TEST_COSTS:
         if n not in split_tests:

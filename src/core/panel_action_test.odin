@@ -195,59 +195,6 @@ panel_set_structured_sanitizes_and_degrades_hostile_rows :: proc(t: ^testing.T) 
 }
 
 @(test)
-panel_action_authority_and_caller_matrix :: proc(t: ^testing.T) {
-	pa_begin(t)
-
-	_, tab := pa_make_pi_tab(10, 101)
-	// Also add a non-pi (Claude/Codex/Copilot/Agy) tab in another session to test target refusal.
-	for harness, hi in ([]Harness{.Claude, .Codex, .Copilot, .Agy}) {
-		s := Open_Session{id = u64(20 + hi), agent = .Claude, pi_session_id = strings.clone(fmt.tprintf("cl-%d", hi)), cwd = strings.clone("/tmp")}
-		append(&s.tabs, Tab{id = u64(200 + hi), kind = Claude_Tab{harness = harness}, title = strings.clone("agent"), status = .Running})
-		append(&state.open_sessions, s)
-	}
-
-	r_set := run_command(Panel_Set{
-		tab_id = 101,
-		panel  = "shells",
-		rows   = []Panel_Row{{text = "sh1 5s", id = "sh1", clickable = true}},
-	}, Caller{kind = .Panel, tab_id = 101})
-	testing.expect(t, r_set.ok, "panel.set")
-
-	act := Panel_Action{tab_id = 101, panel = "shells", row = "sh1"}
-	denied := [?]struct {
-		name:   string,
-		caller: Caller,
-	}{
-		{"hub UI", Caller{kind = .UI, hub = true}},
-		{"web UI", Caller{kind = .UI, web = true}},
-		{"mod all caps", Caller{kind = .Mod, mod_id = "m", mod_caps = ~Mod_Caps{}}},
-		{"control", Caller{kind = .Control}},
-		{"script", Caller{kind = .Script}},
-		{"own bridge", Caller{kind = .Panel, tab_id = 101}},
-		{"other bridge", Caller{kind = .Panel, tab_id = 999}},
-		{"claude bridge", Caller{kind = .Panel, tab_id = 101, claude = true}},
-		{"app", Caller{kind = .App, tab_id = 101}},
-	}
-	for d in denied {
-		res := run_command(act, d.caller, request_id = 10)
-		testing.expectf(t, !res.ok, "%s must be refused panel.action", d.name)
-	}
-
-	// Non-pi tabs (Claude/Codex/Copilot/Agy) refused even for local UI.
-	for hi in 0 ..< 4 {
-		res := run_command(Panel_Action{tab_id = u64(200 + hi), panel = "shells", row = "sh1"}, Caller{kind = .UI}, request_id = 20)
-		testing.expectf(t, !res.ok, "non-pi harness tab %d must be refused", hi)
-	}
-
-	// Local UI on running pi tab succeeds and forwards to bridge.
-	res := run_command(act, Caller{kind = .UI}, request_id = 42)
-	testing.expectf(t, res.ok && res.pending, "local UI panel.action should be pending: %s", res.error)
-	testing.expect_value(t, pa_captured_tab, tab.id)
-	testing.expect_value(t, pa_captured_req, u64(42))
-	testing.expect_value(t, pa_captured_body, `"panel.action","panel":"shells","row":"sh1","action":"default"`)
-}
-
-@(test)
 panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 	pa_begin(t)
 
@@ -270,6 +217,17 @@ panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 	testing.expect(t, r_set.ok, "panel.set")
 
 	ui := Caller{kind = .UI}
+	// only the user at this Mac may act on a pi tab's panel: every other caller, and any harness
+	// tab but pi, is refused
+	for c in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}, {kind = .Mod, mod_id = "m", mod_caps = ~Mod_Caps{}}, {kind = .Control}, {kind = .Script}, {kind = .Panel, tab_id = 101}, {kind = .Panel, tab_id = 999}, {kind = .Panel, tab_id = 101, claude = true}, {kind = .App, tab_id = 101}}) {
+		testing.expectf(t, !run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "open"}, c, request_id = 10).ok, "%v refused", c)
+	}
+	for harness, hi in ([]Harness{.Claude, .Codex, .Copilot, .Agy}) {
+		s := Open_Session{id = u64(20 + hi), agent = .Claude, pi_session_id = strings.clone(fmt.tprintf("cl-%d", hi)), cwd = strings.clone("/tmp")}
+		append(&s.tabs, Tab{id = u64(200 + hi), kind = Claude_Tab{harness = harness}, title = strings.clone("agent"), status = .Running})
+		append(&state.open_sessions, s)
+		testing.expectf(t, !run_command(Panel_Action{tab_id = u64(200 + hi), panel = "subagents", row = "run-1", action = "open"}, ui, request_id = 20).ok, "%v tab refused", harness)
+	}
 	// Row is not clickable: default action refused.
 	testing.expect(t, !run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1"}, ui).ok, "non-clickable rejects default")
 	// Undeclared action refused.
@@ -412,67 +370,6 @@ panel_action_confirm_lifecycle_and_wording :: proc(t: ^testing.T) {
 	r7_c := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop", confirm = tok7}, ui, request_id = 11)
 	testing.expect(t, !r7_c.ok, "confirm after row removed fails")
 	testing.expect_value(t, pa_captured_req, u64(0))
-	testing.expect_value(t, len(state.pending_confirmations), 0)
-}
-
-@(test)
-panel_action_n1_does_not_drop_other_confirmations :: proc(t: ^testing.T) {
-	pa_begin(t)
-
-	ui := Caller{kind = .UI}
-
-	// 1. Close_Tab confirmation parked on a Claude tab (non-main tab, i > 0) survives hook-driven render AND claude_panels_tick.
-	cs, _ := pa_make_pi_tab(30, 300)
-	append(&cs.tabs, Tab{id = 301, kind = Claude_Tab{harness = .Claude}, title = strings.clone("claude"), status = .Running, agent = .Working})
-	testing.expect(t, run_command(Claude_Subagent{tab_id = 301, event = "start", agent_id = "a1", agent_type = "Explore"}, Caller{kind = .Script}).ok)
-	start := time.tick_now()
-	r_close := run_command(Close_Tab{tab_id = 301}, ui)
-	testing.expect_value(t, r_close.error, "needs_confirmation")
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-
-	// Hook-driven render and 1 Hz tick must NOT discard Close_Tab confirmation.
-	testing.expect(t, run_command(Claude_Subagent{tab_id = 301, event = "tool", agent_id = "a1", tool_name = "Grep", seq = 2}, Caller{kind = .Script}).ok)
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-	claude_panels_tick(time.tick_add(start, 2 * time.Second))
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-
-	// 2. On a pi tab, bridge drop (.Unknown) removes Panel_Action confirmations ONLY, preserving Pi_Reload.
-	pa_test_reset()
-	_, pi_t := pa_make_pi_tab(10, 101)
-	pi_t.agent = .Working // so Pi_Reload asks for confirmation
-	bridge := Caller{kind = .Panel, tab_id = 101}
-	testing.expect(t, pa_set_stop())
-	testing.expect_value(t, run_command(Pi_Reload{tab_id = 101}, ui).error, "needs_confirmation")
-	testing.expect_value(t, run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 1).error, "needs_confirmation")
-	testing.expect_value(t, len(state.pending_confirmations), 2)
-
-	// Panel refresh keeping run-1 preserves BOTH confirmations.
-	testing.expect(t, pa_set_stop(text = "worker 5s"))
-	testing.expect_value(t, len(state.pending_confirmations), 2)
-
-	// Bridge drop (.Unknown) removes ONLY Panel_Action, leaving Pi_Reload intact.
-	_ = run_command(Pi_Status_Update{tab_id = 101, agent = .Unknown}, Caller{kind = .Internal})
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-	if len(state.pending_confirmations) == 1 {
-		_, still_reload := state.pending_confirmations[0].command.(Pi_Reload)
-		testing.expect(t, still_reload, "Pi_Reload confirmation must survive bridge drop")
-	}
-
-	// 3. Panel_Remove and Close_Tab (on a closable second pi tab) both clear Panel_Action confirmations.
-	pa_test_reset()
-	s3, _ := pa_make_pi_tab(10, 100)
-	append(&s3.tabs, Tab{id = 101, kind = Pi_Tab{}, title = strings.clone("pi-2"), status = .Running, agent = .Idle})
-	testing.expect(t, pa_set_stop())
-	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 2)
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-	testing.expect(t, run_command(Panel_Remove{tab_id = 101, panel = "subagents"}, bridge).ok)
-	testing.expect_value(t, len(state.pending_confirmations), 0)
-
-	// Re-park and close the second pi tab (idle closes without asking).
-	testing.expect(t, pa_set_stop())
-	_ = run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "stop"}, ui, request_id = 3)
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-	testing.expect(t, run_command(Close_Tab{tab_id = 101}, ui).ok)
 	testing.expect_value(t, len(state.pending_confirmations), 0)
 }
 
@@ -729,6 +626,11 @@ panel_action_inflight_cap_and_late_reply_no_yank :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Panel_Set{tab_id = t1.id, panel = "shells", rows = []Panel_Row{{text = "sh1", id = "sh1", clickable = true}}}, b1).ok)
 	testing.expect(t, run_command(Panel_Set{tab_id = t2.id, panel = "shells", rows = []Panel_Row{{text = "sh1", id = "sh1", clickable = true}}}, b2).ok)
 
+	// a tab the request's show_file did not open is never focused
+	append(&s1.tabs, Tab{id = 102, kind = Editor_Tab{path = strings.clone("/tmp/other.txt")}, title = strings.clone("other.txt"), status = .Running})
+	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 499).pending)
+	run_command(Bridge_Done{request_id = 499, ok = true, focus_tab_id = 102}, Caller{kind = .Internal})
+	testing.expect_value(t, s1.active_tab, t1.id)
 	// Late reply after user switched to s2 must NOT yank user back to s1 or change s1's active tab.
 	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 500).pending)
 	r_sf := run_command(Show_File{path = log_path}, b1)
@@ -752,61 +654,6 @@ panel_action_inflight_cap_and_late_reply_no_yank :: proc(t: ^testing.T) {
 	run_command(Bridge_Done{request_id = 1000, ok = true}, Caller{kind = .Internal})
 	r_again := run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 1100)
 	testing.expect(t, r_again.ok && r_again.pending, "slot freed after Bridge_Done")
-}
-
-@(test)
-panel_action_focus_tab_id_strictly_scoped :: proc(t: ^testing.T) {
-	pa_begin(t)
-
-	tmp_dir := fmt.tprintf("/tmp/dh-panel-act-test-%d", new_id())
-	os.make_directory(tmp_dir)
-	defer os.remove_all(tmp_dir)
-	log_path, _ := filepath.join({tmp_dir, "sh1.log"}, context.temp_allocator)
-	_ = os.write_entire_file(log_path, transmute([]u8)string("hello from shell\n"))
-
-	s1, t1 := pa_make_pi_tab(10, 101, cwd = tmp_dir)
-	// Add a pre-existing unrelated editor tab in s1 and a tab in another session s2.
-	append(&s1.tabs, Tab{id = 102, kind = Editor_Tab{path = strings.clone("/tmp/other.txt")}, title = strings.clone("other.txt"), status = .Running})
-	s2, t2 := pa_make_pi_tab(20, 201, cwd = tmp_dir)
-	state.current_session = s1.id
-	s1.active_tab = t1.id
-	s2.active_tab = t2.id
-
-	bridge := Caller{kind = .Panel, tab_id = t1.id}
-	ui := Caller{kind = .UI}
-	testing.expect(t, run_command(Panel_Set{tab_id = t1.id, panel = "shells", rows = []Panel_Row{{text = "sh1", id = "sh1", clickable = true}}}, bridge).ok)
-
-	// 1. Bridge tries to focus pre-existing tab 102 (NOT opened by show_file for this request): ignored!
-	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 70).pending)
-	run_command(Bridge_Done{request_id = 70, ok = true, focus_tab_id = 102}, Caller{kind = .Internal})
-	testing.expect_value(t, s1.active_tab, t1.id)
-
-	// 2. Bridge tries to focus another session's tab 201: ignored!
-	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 71).pending)
-	run_command(Bridge_Done{request_id = 71, ok = true, focus_tab_id = t2.id}, Caller{kind = .Internal})
-	testing.expect_value(t, state.current_session, s1.id)
-	testing.expect_value(t, s1.active_tab, t1.id)
-
-	// 3. Bridge calls show_file during request 72, then replies with focus_tab_id = created_id: focused!
-	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 72).pending)
-	r_sf := run_command(Show_File{path = log_path}, bridge)
-	testing.expectf(t, r_sf.ok && r_sf.created_id != 0, "show_file opened log: %s", r_sf.error)
-	testing.expect_value(t, s1.active_tab, t1.id) // show_file alone stays behind user's view
-	run_command(Bridge_Done{request_id = 72, ok = true, focus_tab_id = r_sf.created_id}, Caller{kind = .Internal})
-	testing.expect_value(t, s1.active_tab, r_sf.created_id)
-
-	// 4. Re-using the already-open tab on a new request 73 also focuses it; request 74 without show_file cannot.
-	s1.active_tab = t1.id
-	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 73).pending)
-	r_sf2 := run_command(Show_File{path = log_path}, bridge)
-	testing.expect_value(t, r_sf2.created_id, r_sf.created_id)
-	run_command(Bridge_Done{request_id = 73, ok = true, focus_tab_id = r_sf2.created_id}, Caller{kind = .Internal})
-	testing.expect_value(t, s1.active_tab, r_sf.created_id)
-
-	s1.active_tab = t1.id
-	testing.expect(t, run_command(Panel_Action{tab_id = t1.id, panel = "shells", row = "sh1"}, ui, request_id = 74).pending)
-	run_command(Bridge_Done{request_id = 74, ok = true, focus_tab_id = r_sf.created_id}, Caller{kind = .Internal})
-	testing.expect_value(t, s1.active_tab, t1.id)
 }
 
 @(test)

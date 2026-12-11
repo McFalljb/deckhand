@@ -132,6 +132,8 @@ Tr_Area :: struct {
 
 // The areas, one line each.
 TR_AREAS := [?]proc() -> Tr_Area {
+	tr_area_window,
+	tr_area_notify,
 }
 
 // The script running (an area's stubs write under its line).

@@ -489,7 +489,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 		term_note(t, why)
 		return false, why
 	}
-	cmd := strings.concatenate({CODEX_ACCOUNT_SH, codex_tab_cmd(bin)}, context.temp_allocator) // the account again after the login profile
+	cmd := strings.concatenate({CODEX_ACCOUNT_SH, NOTES_DIR_SH, codex_tab_cmd(bin)}, context.temp_allocator) // the account and the notes root again after the login profile
 	argv := shell_script_argv(login_shell(), cmd, "codex")
 	append(&argv, ..args)
 	env := make([dynamic]string, context.temp_allocator)

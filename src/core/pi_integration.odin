@@ -33,14 +33,12 @@ package core
 //     pi_integration_extras), and one that differs from the choices now is outdated for the
 //     restart bar (reload_outdated, ui_reload.odin: "pi extensions changed — Restart N idle tabs").
 //   - Atlas also gets `--skill <dir>/skills/deckhand-desk` (pi_integration_atlas_args): Deckhand's
-//     copy of pi-kit's desk skill, which the Atlas prompt names. pi 1.5.0 lists --skill paths after
-//     the user's and packages' skills (resource-loader.js mergePaths(..., additionalSkillPaths))
-//     and keeps the first skill of a name, so it has a name of its own: a same-named one would lose
-//     to pi-kit's `desk`.
+//     desk skill, which the Atlas prompt names. pi 1.5.0 lists --skill paths after the user's and
+//     packages' skills (resource-loader.js mergePaths(..., additionalSkillPaths)) and keeps the
+//     first skill of a name, so it has a name of its own.
 //   - Namespace: a pi tab's environment carries DECKHAND_SOCKET, DECKHAND_TOKEN and
-//     DECKHAND_SHOTS_DIR (Atlas: also DECKHAND_CONTROL_TOKEN), never PI_DESK_SOCKET,
-//     PI_DESK_TOKEN or PI_DESK_CONTROL_TOKEN: pi-kit's desk extensions switch on only with
-//     those, so an installed pi-kit stays inert next to the bundled copy (socket_pi_env).
+//     DECKHAND_SHOTS_DIR (Atlas: also DECKHAND_CONTROL_TOKEN), never the old PI_DESK_SOCKET,
+//     PI_DESK_TOKEN or PI_DESK_CONTROL_TOKEN (socket_pi_env).
 //   - Minimum pi: PI_MIN_VERSION. A pi known (state.reload.pi_version, read from its package
 //     on disk, never run; before a pi tab ran and it was probed, pi as new tabs find it by stat:
 //     pi_version_known) to be older gets no -e; its tabs get a bar saying so (ui_claude.odin's
@@ -351,7 +349,8 @@ pi_integration_args_for :: proc(l: Pi_Launch) -> []string {
 }
 
 // Scheduled jobs load only the optional `memory` extension when enabled (no interactive TUI
-// extensions): gives jobs the frozen USER.md/MEMORY.md snapshot and queued memory_* tools.
+// extensions): gives jobs the frozen USER.md/MEMORY.md snapshot (the core's for a full run, the
+// notes root's files otherwise) and, where the run's tools allow, the memory_* tools.
 pi_job_memory_args :: proc() -> []string {
 	if pi_too_old() || !pi_extension_on("memory") do return nil
 	l := pi_launch_now()

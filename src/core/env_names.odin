@@ -5,8 +5,7 @@ package core
 // every DECKHAND_X below is set with its PI_DESK_X twin, so tools that read the old name keep
 // working (forge's engine reads PI_DESK_SOCKET and PI_DESK_TOKEN). Readers prefer DECKHAND_X and
 // fall back to PI_DESK_X for good: a session held across an update (keep_sessions) keeps the
-// environment it started with. pi tabs and Atlas never get the old names (pi-kit's desk
-// extensions switch on with PI_DESK_SOCKET and PI_DESK_TOKEN: pi_integration.odin).
+// environment it started with. pi tabs and Atlas never get the old names (pi_integration.odin).
 
 import "core:strings"
 
@@ -23,6 +22,7 @@ DESK_SET_ENV := [?]string {
 	"CLAUDE_READONLY", // no longer set (read-only chats are gone); still dropped, so a tab never inherits an old one
 	"STATUSLINE_USER", "STATUSLINE_DEPTH", // a Claude tab's status line (usage_claude.odin) and deckhand statusline's guard
 	"APP", // app tabs
+	"NOTES_DIR", // the notes root again after the login profile (folders.odin NOTES_DIR_SH)
 	"JOB", "RUN", "RUN_DIR", "SCHEDULED_AT", // job runs
 	"NO_TOOLS", // Atlas tool-less background runs (review, synthesis, investigate)
 }

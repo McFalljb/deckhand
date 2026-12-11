@@ -1222,7 +1222,6 @@ memory_notes_dirs :: proc() -> (roots: [dynamic]Memory_Notes_Root) {
 	}
 	main_root := state.settings.home_dir
 	if main_root == "" do main_root = notes_root()
-	if main_root == "" do main_root = notes_env_user()
 
 	if mem := folder_of(.Memory); mem != "" {
 		add_dir(&roots, &seen, mem, "memory", main_root != "" ? main_root : filepath.dir(mem))

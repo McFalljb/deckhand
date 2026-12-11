@@ -2001,8 +2001,8 @@ right_column :: proc(cs: ^core.Open_Session, h: f32) {
 	}
 }
 
-// A panel's header text and its body rows: a leading head row (pi-kit's
-// "Todos 2/5") is the header text.
+// A panel's header text and its body rows: a leading head row ("Todos 2/5")
+// is the header text.
 panel_parts :: proc(p: core.Panel) -> (title: string, rows: []core.Panel_Row) {
 	rows = p.rows[:]
 	title = p.title != "" ? p.title : p.id
@@ -2043,7 +2043,7 @@ tone_color :: proc(t: core.Panel_Tone) -> core.Rgba {
 	th := theme()
 	switch t {
 	case .Normal:  return th.text
-	case .Accent:  return th.running // pi-kit's accent marks running work
+	case .Accent:  return th.running // a producer's accent marks running work
 	case .Muted:   return th.text_secondary
 	case .Dim:     return th.text_muted
 	case .Warning: return th.waiting

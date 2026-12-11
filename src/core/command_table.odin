@@ -204,7 +204,7 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "jobs_sync", does = "the Jobs rows follow the scheduler", who = .Internal},
 	{type = "jobs_tick", does = "the scheduler's timer: due checks and the watchdog while frames are paused", who = .Internal},
 	{type = "job_run_done", args = "run", does = "a job run's pi exited", who = .Internal},
-	{type = "jobs_env", args = "path, notes", does = "the login shell's PATH and PI_KIT_NOTES_DIR", who = .Internal},
+	{type = "jobs_env", args = "path", does = "the login shell's PATH", who = .Internal},
 	{type = "tab_exited", args = "tab_id", does = "a tab's process exited", who = .Internal},
 	{type = "program_status", args = "tab_id", does = "a terminal tab's OSC 7501 status changed", who = .Internal},
 	{type = "rescan_done", args = "request_id", does = "a rescan finished", who = .Internal},

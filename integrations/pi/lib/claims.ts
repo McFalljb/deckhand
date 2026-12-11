@@ -11,15 +11,12 @@
 //   loads first. So no bundled extension registers a tool or flag while loading
 //   (test/conflicts.test.ts). The required ones (desk, browser) register theirs at session_start and
 //   win by load order. The optional shell registers at session_start only when no tool already
-//   loaded has one of its names (loadedTools): next to pi-kit's shell, or anyone's, the user's copy
-//   is the one.
+//   loaded has one of its names (loadedTools): next to another shell, the user's copy is the one.
 // - Command names are not checked: pi keeps every copy and names them `name:1`, `name:2`, … So the
 //   optional extensions register a command at session_start only when its name is free
 //   (loadedCommands), and the user's copy keeps its plain name.
 // - Hooks have no order to win by: every copy's tool_call and turn_end handlers run. So an optional
-//   extension made of hooks (guardrails, notes) also steps back for pi-kit's copy, which makes no
-//   claim, by what that copy positively leaves behind: its /guardrails registered from pi-kit's own
-//   entry file (commandPaths, isKitGuardrails in guardrails.ts), or its reminder message.
+//   extension made of hooks (guardrails, notes) steps back only for a capability claim.
 
 export const CAPS_QUERY = "deckhand:capabilities?";
 export const CAPS_CLAIM = "deckhand:capabilities";
@@ -31,6 +28,8 @@ export const GUARDRAILS_CAP = "guardrails";
 export const NOTES_CAP = "notes";
 /** The optional memory extension's capability: shared Atlas memory tools and prompt snapshot. */
 export const MEMORY_CAP = "memory";
+/** The memory extension's tools: another extension that registered one makes it step back. */
+export const MEMORY_TOOLS = ["memory_search", "memory_open", "memory_sessions", "memory_read_session", "memory_query", "memory_describe", "atlas_problems", "atlas_case_get", "memory_read", "memory_note", "memory_write", "remember", "skill_list", "skill_write"] as const;
 
 export interface Claim {
 	capability: string;
@@ -44,20 +43,6 @@ export function parseClaim(v: unknown): Claim | undefined {
 	if (!c || typeof c !== "object") return undefined;
 	if (typeof c.capability !== "string" || !c.capability || typeof c.owner !== "string" || !c.owner || c.owner === "deckhand") return undefined;
 	return { capability: c.capability, owner: c.owner, version: typeof c.version === "string" ? c.version : "" };
-}
-
-/**
- * The source file of each extension's copy of slash command `name` (pi lists several copies as
- * `name:1`, `name:2`, …: getCommands, from pi's resolveRegisteredCommands; `sourceInfo.path` is the
- * extension's file). [] when pi cannot say.
- */
-export function commandPaths(pi: { getCommands?: () => { name: string; source?: string; sourceInfo?: { path?: string } }[] }, name: string): string[] {
-	const copy = (n: string) => n === name || (n.startsWith(`${name}:`) && /^\d+$/.test(n.slice(name.length + 1)));
-	try {
-		return (pi.getCommands?.() ?? []).filter((c) => c?.source === "extension" && copy(String(c.name))).map((c) => String(c.sourceInfo?.path ?? ""));
-	} catch {
-		return [];
-	}
 }
 
 type Lister = { getAllTools?: () => { name: string; sourceInfo?: { path?: string } }[]; getCommands?: () => { name: string; source?: string; sourceInfo?: { path?: string } }[] };

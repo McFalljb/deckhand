@@ -6,7 +6,8 @@
 # chat); Done makes sessions/, jobs/, memory/, atlas/ in the vault (not
 # chats/), touches nothing else, writes ~/Chats/AGENTS.md; the Jobs tab
 # writes a draft into the vault's jobs/; pi tabs get PI_KIT_NOTES_DIR=<vault>.
-# A second start: no sheet, and the user's own PI_KIT_NOTES_DIR wins.
+# A second start: no sheet, and a PI_KIT_NOTES_DIR in Deckhand's environment or exported by the
+# login profile (a fake login shell) is ignored.
 # Then the Claude accounts step (two found plus one picked and one typed in by hand, one
 # without Claude Code's files) and a home with one account (no step).
 # Screenshots: build/shots/setup/.
@@ -63,14 +64,20 @@ chk "the job draft in the vault" '[ -f "$VAULT/jobs/setup-check.md" ]'
 chk "chat instructions" 'head -1 "$FAKE_HOME/Chats/AGENTS.md" | grep -qx "# Chats"'
 chk "a new chat got PI_KIT_NOTES_DIR" 'grep -qx "$VAULT" "$FAKE_HOME/pi-env.txt"'
 chk "saved" 'grep -q "\"home_dir\":\"$VAULT\"" "$W/data/workspace.json" && grep -q "\"setup_seen\":true" "$W/data/workspace.json"'
-# second start: no sheet; the user's own PI_KIT_NOTES_DIR wins
-mkdir -p "$W/theirs"
+# second start: no sheet; a PI_KIT_NOTES_DIR in Deckhand's environment, or one the login profile
+# exports (the tab's `$SHELL -l -c` runs the profile first: folders.odin NOTES_DIR_SH), never
+# reaches a tab
+mkdir -p "$W/theirs" "$W/profile"
+printf '%s\n' '#!/bin/sh' '# a login shell whose profile exports its own PI_KIT_NOTES_DIR' \
+  'while [ "$1" = -i ] || [ "$1" = -l ]; do shift; done' '[ "$1" = -c ] || exit 2' 'shift' \
+  "PI_KIT_NOTES_DIR='$W/profile'; export PI_KIT_NOTES_DIR" 'exec /bin/sh -c "$@"' > "$W/login-sh"
+chmod +x "$W/login-sh"
 : > "$FAKE_HOME/pi-env.txt"
-PI_KIT_NOTES_DIR="$W/theirs" HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/setup-2.txt DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$R1" DECKHAND_FIRST_RUN=1 \
+PI_KIT_NOTES_DIR="$W/theirs" HOME="$FAKE_HOME" SHELL="$W/login-sh" DECKHAND_SCRIPT=tests/scripts/setup-2.txt DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$R1" DECKHAND_FIRST_RUN=1 \
   DECKHAND_CMD="$CMD" build/deckhand "$PROJ" > "$W/run-2.log" 2>&1 || true
 grep -E "ASSERT FAILED|done:|TIMEOUT|no element|unknown command" "$W/run-2.log" || true
 if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run-2.log" || ! grep -q "done:" "$W/run-2.log"; then fail=1; fi
-chk "theirs wins" 'grep -qx "$W/theirs" "$FAKE_HOME/pi-env.txt" && ! grep -qx "$VAULT" "$FAKE_HOME/pi-env.txt"'
+chk "the main folder, not the inherited one nor the profile's" 'grep -qx "$VAULT" "$FAKE_HOME/pi-env.txt" && ! grep -qx "$W/theirs" "$FAKE_HOME/pi-env.txt" && ! grep -qx "$W/profile" "$FAKE_HOME/pi-env.txt"'
 # Claude Code accounts (claude_accounts.odin), never the user's own: a home with ~/.claude,
 # ~/.claude-work and ~/.config/claude-personal (fake account files: stat only), a folder outside
 # HOME for the picker, a folder without Claude Code's files typed in by hand

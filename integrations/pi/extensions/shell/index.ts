@@ -1,6 +1,5 @@
 /**
- * Deckhand's optional shell extension (Settings → pi extensions; on by default), from pi-kit's
- * extensions/shell. Background shells and monitors, modelled on Claude Code's background Bash,
+ * Deckhand's optional shell extension (Settings → pi extensions; on by default). Background shells and monitors, modelled on Claude Code's background Bash,
  * Monitor and TaskStop.
  *
  * - bash_bg: start a command in its own process group; output goes to a file; a notice wakes the
@@ -11,9 +10,8 @@
  * - shell_stop: kill a task's whole process group (or end only its watch, or cancel a timer).
  *   shell_list and /shells: running and recent tasks (/shells can stop one). A widget above the editor
  *   shows each active task and timer and the footer counts them, except where Deckhand draws panels
- *   (MODE_EVENT: the bundled `panels` publishes them as the Shells panel) or pi-kit's sidebar
- *   shows them (`kit:sidebar`).
- * - Publishes its rows on SHELL_ROWS_EVENT (`kit:shell:rows`, pi-kit's contract): the bundled
+ *   (MODE_EVENT: the bundled `panels` publishes them as the Shells panel).
+ * - Publishes its rows on SHELL_ROWS_EVENT (`kit:shell:rows`): the bundled
  *   `panels` makes them the Shells panel and the bridge reports them as blockers (Deckhand's reload
  *   and restart wait for them: a reload kills every task).
  * - A background-work provider for pi-subagents' `bg_wait` (its docs/extension-api.md, "Background-work
@@ -22,19 +20,19 @@
  *   into the run as one steer when the last open `bg_wait` returns, instead of waiting for agent_end.
  *   Without pi-subagents (or with another registry version) nothing changes.
  *
- * Every command goes through lib/guardrails.ts's checkCommand (the user's opt-in command rules, the
- * same files as pi-kit's guardrails), whether or not the guardrails extension is on. Every
+ * Every command goes through lib/guardrails.ts's checkCommand (the user's opt-in command rules),
+ * whether or not the guardrails extension is on. Every
  * delivered line is redacted like bash output before it is cut, and private key blocks are dropped. Not registered
  * in read-only sessions (PI_KIT_READONLY=1). Tasks belong to this pi process: they are killed
  * when the session ends or reloads and do not survive a restart. Processes left in a task's
  * group after bash exits are reported and stay killable; a process that leaves its group
  * (setsid, a daemonizing server) escapes shell_stop and cleanup.
  *
- * Next to pi-kit's shell (or any extension with one of these tool names): pi refuses to start when
+ * Next to any extension with one of these tool names: pi refuses to start when
  * two extensions register one tool name while loading, so this one registers its tools at
  * session_start, and only when none of them is loaded yet. Otherwise it steps back whole (a notice
  * says so) and publishes nothing, so the Shells panel and the bridge's blockers are the other
- * shell's (`kit:shell:rows`, pi-kit's contract). /shells likewise only when no other is loaded (pi
+ * shell's (`kit:shell:rows`). /shells likewise only when no other is loaded (pi
  * would name two `/shells:1` and `/shells:2`). Its widget, footer and notices use their own keys
  * (`deckhand-shell`).
  */
@@ -91,7 +89,7 @@ const WAKE_MAX = 3600;
 export const FAST_EXIT_MS = 1000; // bash_bg waits this long to return fast commands inline without a notice
 export const MERGE_WINDOW_MS = 250; // idle notices landing within this window combine into one message
 const BUSY_POLL_MS = 100; // fallback poll when held outside a run (e.g. /compact, /tree, settle)
-const KEY = "deckhand-shell"; // the widget, footer status and notice type (pi-kit's copy uses "shell" and "kit-shell")
+const KEY = "deckhand-shell"; // the widget, footer status and notice type
 
 /** pi-subagents' process-wide background-work registry (`Symbol.for`), protocol version 1. */
 const BG_WORK_REGISTRY = Symbol.for("pi-subagents.background-work.v1");
@@ -232,7 +230,6 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	let closed = false;
 	let registered = false; // its tools are registered (session_start)
 	let off = ""; // why it stepped back ("" = it did not): it then publishes nothing
-	let sidebar = false; // pi-kit's sidebar shows the rows and counts instead of the widget and footer
 	let panels = false; // Deckhand draws them as its Shells panel (MODE_EVENT)
 	// Notices sent with triggerTurn that have not reached the conversation yet (their message_end), by
 	// content: while any is queued it will start a turn (or join the run). Appends (triggerTurn: false)
@@ -262,7 +259,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 	/**
 	 * Update the footer and the widget; a 1 s tick keeps them current while anything is active.
 	 * Nothing before session_start has decided whether we stand: the bridge (loaded first) says
-	 * MODE_EVENT during its own session_start, and our tagged rows would hide pi-kit's (shellRows).
+	 * MODE_EVENT during its own session_start, and our tagged rows would hide another shell's (shellRows).
 	 */
 	function refresh() {
 		if (closed || off || !registered) return;
@@ -271,7 +268,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 			pi.events.emit(SHELL_ROWS_EVENT, Object.assign([...rows], { [OUR_SHELL_ROWS]: true })); // tagged: lib/protocol.ts shellRows
 		} catch {}
 		const run = running();
-		const elsewhere = sidebar || panels;
+		const elsewhere = panels;
 		try {
 			ui?.setStatus(KEY, elsewhere ? undefined : footerText({ shells: run.length, monitors: run.filter((t) => t.watch).length, timers: wakes.size, leftovers: [...tasks.values()].filter(leftover).length }));
 			if (mode === "tui" && (!rows.length || elsewhere)) ui?.setWidget(KEY, undefined);
@@ -777,7 +774,7 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 
 	// Registered at session_start, never while loading: pi refuses to start when two extensions register
 	// one tool name while loading (lib/claims.ts). Next to another extension with any of these names
-	// (pi-kit's shell, or anyone's) this copy steps back whole: its tools share their tasks.
+	// this copy steps back whole: its tools share their tasks.
 	function registerTools() {
 		pi.registerTool({
 			name: "bash_bg",
@@ -957,10 +954,6 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 						.filter((t) => t.session && !t.watch && (!sessionIds || sessionIds.includes(t.session)))
 						.map((t) => ({ id: t.id, sessionId: t.session! })),
 		);
-	});
-	pi.events.on("kit:sidebar", (on) => {
-		sidebar = on === true;
-		refresh();
 	});
 	pi.events.on(MODE_EVENT, (on) => {
 		panels = on === true;

@@ -1,6 +1,6 @@
 package deckhand_cli
 
-// A screenshot's PNG, checked rather than trusted (as pi-kit's desk/app.ts shotFile): after
+// A screenshot's PNG, checked rather than trusted: after
 // resolving symlinks it must be directly in realpath(DECKHAND_SHOTS_DIR), named `<tab>-<n>.png`, a
 // regular file (opened without following a link) of at most SHOT_MAX bytes starting with the PNG
 // signature. Only then is its path printed for Claude to Read.

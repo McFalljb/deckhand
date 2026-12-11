@@ -168,8 +168,7 @@ mod_metrics_curator_report_and_30d_archival :: proc(t: ^testing.T) {
 	dir := mm_setup("curator")
 	defer mm_teardown()
 
-	// Isolate home_root and state.settings.home_dir so curator-state.json and notes_root stay inside tmp dir
-	// (preventing PI_KIT_NOTES_DIR env fallback from writing curator-latest.md into a real notes folder).
+	// Isolate home_root and state.settings.home_dir so curator-state.json and notes_root stay inside tmp dir.
 	prev_home := home_root
 	home_root = dir
 	defer home_root = prev_home

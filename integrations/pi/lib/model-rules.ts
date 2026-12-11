@@ -14,7 +14,7 @@ export function isGpt(modelId: string | undefined): boolean {
 
 /**
  * Adds `<gpt_rules>` to pi's system prompt sections when running a GPT model, unless another
- * extension (such as an installed pi-kit) already populated `gpt_rules`.
+ * extension already populated `gpt_rules`.
  */
 export function addGptRules(options: PromptOptionsLike | undefined, modelId: string | undefined, rules: string): boolean {
 	if (!options?.sections || !isGpt(modelId)) return false;

@@ -451,28 +451,51 @@ claude_rows_review_target :: proc(t: ^testing.T) {
 	testing.expect_value(t, label, "Ask pi to review")
 }
 
-// Claude tabs get PI_KIT_NOTES_DIR as pi tabs do (folders.odin notes_env_pi).
+// Claude tabs get PI_KIT_NOTES_DIR as pi tabs do (folders.odin notes_env), and it is Deckhand's
+// even when the login profile exports its own (NOTES_DIR_SH runs after it); with no main folder,
+// none at all. A fake login shell plays the profile.
 @(test)
 claude_rows_notes_env :: proc(t: ^testing.T) {
 	context.allocator = r_reset()
 	defer r_done()
 	dir := r_dir("notes")
-	envf := fmt.tprintf("%s/env", dir)
+	login := fmt.tprintf("%s/login-sh", dir)
+	_ = os.write_entire_file(login, transmute([]u8)string("#!/bin/sh\n[ \"$1\" = -l ] && shift\n[ \"$1\" = -c ] || exit 2\nshift\nPI_KIT_NOTES_DIR=/theirs; export PI_KIT_NOTES_DIR\nexec /bin/sh -c \"$@\"\n"))
+	_ = os.chmod(login, os.perm_number(0o755))
+	os.set_env("SHELL", login)
+	defer os.set_env("SHELL", "/bin/sh")
 	pid := core.run_command(core.Add_Project{cwd = dir}, R_UI).created_id
-	state.settings.home_dir = "/m-notes"
 	defer state.settings.home_dir = ""
-	os.unset_env("PI_KIT_NOTES_DIR")
-	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf("env > %s.tmp; mv %s.tmp %s; exec sleep 30", envf, envf, envf))
-	r_claude_session(t, pid)
-	text := ""
-	for _ in 0 ..< 200 {
-		if data, err := os.read_entire_file(envf, context.temp_allocator); err == nil && len(data) > 0 {
-			text = string(data)
-			break
+	for main, i in ([]string{"/m-notes", ""}) {
+		state.settings.home_dir = main
+		for claude in ([]bool{true, false}) {
+			envf := fmt.tprintf("%s/env-%d-%v", dir, i, claude)
+			dump := fmt.tprintf("env > %s.tmp; mv %s.tmp %s; exec sleep 30", envf, envf, envf)
+			if claude {
+				os.set_env("DECKHAND_CLAUDE_CMD", dump)
+				r_claude_session(t, pid)
+			} else {
+				os.set_env("DECKHAND_CMD", dump)
+				r := core.run_command(core.New_Chat{project_id = pid}, R_UI)
+				testing.expect(t, r.ok, r.error)
+			}
+			text := ""
+			for _ in 0 ..< 200 {
+				if data, err := os.read_entire_file(envf, context.temp_allocator); err == nil && len(data) > 0 {
+					text = string(data)
+					break
+				}
+				time.sleep(20 * time.Millisecond)
+			}
+			what := claude ? "a Claude tab" : "a pi tab"
+			testing.expectf(t, len(text) > 0, "%s started", what)
+			if main != "" do testing.expectf(t, strings.contains(text, "PI_KIT_NOTES_DIR=/m-notes\n"), "%s: the main folder, over the profile's", what)
+			else do testing.expectf(t, !strings.contains(text, "PI_KIT_NOTES_DIR="), "%s: no main folder, none (not the profile's)", what)
+			testing.expectf(t, !strings.contains(text, "DECKHAND_NOTES_DIR"), "%s: the handoff name is gone", what)
 		}
-		time.sleep(20 * time.Millisecond)
 	}
-	testing.expect(t, strings.contains(text, "PI_KIT_NOTES_DIR=/m-notes\n"), "the notes folder")
+	os.set_env("DECKHAND_CMD", "sleep 30")
+	os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")
 }
 
 // `deckhand --claude DIR`: a Claude session there on start; a bare DIR stays a pi chat.

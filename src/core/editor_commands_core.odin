@@ -7,7 +7,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 
-// From src/editor_commands.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/editor_commands.odin: the core uses these, the window keeps
 // the rest of that file.
 
 Editor_Tab :: struct {

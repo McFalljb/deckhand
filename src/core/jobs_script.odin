@@ -109,7 +109,7 @@ job_script_launch :: proc(def: Job_Def, r: ^Job_Run, i: int) {
 		if v := os.get_env(k, context.temp_allocator); v != "" do append(&env, fmt.tprintf("%s=%s", k, v)) // env-read-ok: k from the literal list above
 	}
 	append(&env, fmt.tprintf("PATH=%s", jobs_env_path()))
-	if n := notes_env_job(); n != "" do append(&env, n)
+	if n := notes_env(); n != "" do append(&env, n)
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", def.id), fmt.tprintf("DECKHAND_RUN=%s", r.name), fmt.tprintf("DECKHAND_RUN_DIR=%s", r.dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(r.scheduled_at))}
 	append(&env, ..env_with_legacy(run_env))
 	// the steps' outputs (docs/ATLAS.md §3.9)

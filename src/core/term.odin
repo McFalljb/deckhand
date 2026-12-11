@@ -309,7 +309,7 @@ term_start :: proc(t: ^Term, argv: []string, cwd: string, extra_env: []string = 
 child_env :: proc(extra: []string = nil) -> []string {
 	env := child_base_env() // after "Refresh shell environment", the refreshed one (login_env.odin)
 	out := make([dynamic]string, context.temp_allocator)
-	drop := [?]string{"TERM=", "TERM_PROGRAM", "COLORTERM=", "KITTY_", "GHOSTTY_", "ITERM_", "WEZTERM_", "TMUX", "STY=", "VTE_", "LC_TERMINAL", "PI_KIT_READONLY="} // a read-only job sets its own PI_KIT_READONLY; what Deckhand sets its tabs (env_desk_set, both names) goes below
+	drop := [?]string{"TERM=", "TERM_PROGRAM", "COLORTERM=", "KITTY_", "GHOSTTY_", "ITERM_", "WEZTERM_", "TMUX", "STY=", "VTE_", "LC_TERMINAL", "PI_KIT_READONLY=", "PI_KIT_NOTES_DIR="} // a read-only job sets its own PI_KIT_READONLY, and tabs get Deckhand's PI_KIT_NOTES_DIR (folders.odin notes_env), never an inherited one; what Deckhand sets its tabs (env_desk_set, both names) goes below
 	// a Claude tab's account (claude_accounts.odin): its CLAUDE_CONFIG_DIR replaces the inherited
 	// one; "!CLAUDE_CONFIG_DIR" drops it (a Codex tab's: CODEX_HOME the same way)
 	own_config, own_codex := false, false

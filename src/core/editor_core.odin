@@ -1,6 +1,6 @@
 package core
 
-// From src/editor.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/editor.odin: the core uses these, the window keeps
 // the rest of that file.
 
 // What a tab shows: the file, or a read-only diff of it.

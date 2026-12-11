@@ -162,7 +162,7 @@ home_control_token_bound_to_its_tab :: proc(t: ^testing.T) {
 	h_reset(t, socket = true)
 	defer h_stop()
 	tab, ptok, ctok := h_open_home(t)
-	testing.expect_value(t, len(ptok), 64) // its bridge reports its status (pi-kit's desk-bridge)
+	testing.expect_value(t, len(ptok), 64) // its bridge reports its status
 	testing.expect(t, state.home_open)
 	hs := core.home_session()
 	testing.expect(t, hs != nil && hs.home && hs.project_id == 0)

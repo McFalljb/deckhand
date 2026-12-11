@@ -93,7 +93,7 @@ All of these run in `./build.sh test`.
 | `integrations/pi` tests (`node --test`) | the bundled pi integration, without running pi | ~1 s |
 | `src/holderwire`, `src/corewire`, `src/trust` | the holder wire and the window/core wire (golden vectors, fuzz, transports); who may talk to whom | seconds |
 | `src/holder` | the holder in process with a fake core, and the upgrade with real processes (`build/deckhand-core-hooks`: re-execs under load, refusals, the keeper adopting) | seconds |
-| `scripts/check-core-boundary.sh` and its test, `tests/core-move-verify-test.sh` | the core and holder link no window code; the M2-B move's verifier refuses what it must | <1 s |
+| `scripts/check-core-boundary.sh` and its test | the core and holder link no window code | <1 s |
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |
 | `tests/scripts/install-test.sh` | `scripts/install.sh`'s checks before any download (fake `uname`, `sysctl`, `pgrep`; no network) | ~1 s |
 | `src/*_test.odin`, `src/core/*_test.odin` (`tests/unit.py`) | the command layer: every command, callers, confirmations, persistence (`persist_golden_test`: saved workspaces from released versions read back, `tests/persist/`), the socket, the replica, quit routes, the window's reconnect retries and `run/window.log` (`quit_route_test`, `window_log_test`), the file watcher under a 256-descriptor limit (`watch_fd_test`), idle exit, Claude and pi launches, jobs, the editor, the layout audit, the docs listing every action and command; other machines (`machines*_test`, `machine_install_test`, `machine_page_test`, `machine_route_test`, `machine_mirror_test`, `remote_view_test`, `machine_rows_test`, `machine_header_test`); what needs you and the views over it (`needing_you_test`, `attention_view_test`, `fleet_test`, `deck_view_test`, `deck_modal_test`, `peek_test`, `status_marks_test`, `flash_test`); `keyboard_pack_test`, `pane_motion_test`, `border_draw_test`, `handoff_test`; Codex tabs (`codex_test`), Continue on another machine (`pi_handoff_test`), the Settings page and registry (`settings_page_test`, `settings_registry_test`, `settings_user_here_test`), the Linux unit (`systemd_unit_test`) | ~30–40 s on 6 processes |
@@ -357,5 +357,5 @@ times) is left to the runner's **FLAKY** report. Still open under heavy load: `m
 2. `bridge-e2e`: fix or rewrite. Its shells-panel check needs pi-kit's shell extension, which is
    not bundled.
 3. `app-calls`' default-scale check repeats `test_scale_test.odin` (harmless, a few seconds).
-4. Stale pi-kit wording in test comments (`fake-bridge.sh`, `home_test.odin`, `reload_test.odin`,
-   `buttons_test.odin`).
+4. Stale pi-kit wording in scene comments (`fake-bridge.sh`, `fake-claude.py`, `fake-atlas.py`,
+   `pi-chat-start.sh`, `bridge-e2e`).

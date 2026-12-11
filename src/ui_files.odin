@@ -1719,8 +1719,6 @@ settings_folder_button :: proc(path: string) -> bool {
 	case core.FOLDER_PREV_ROW:
 		ui_do_checked(core.Reveal_In_Finder{path = state.home_dir_prev}, "Reveal")
 		return true
-	case core.FOLDER_ENV_ROW:
-		return true
 	}
 	if k, ok := core.folder_row_kind(path); ok {
 		folder_pick_kind = k

@@ -99,8 +99,7 @@ The first message on a connection is `hello`:
   (caller `panel`, that tab) in `DECKHAND_TOKEN`, with `DECKHAND_SOCKET`, and where app
   screenshots go in `DECKHAND_SHOTS_DIR` (`<data dir>/apps/shots`, absolute; the pi integration
   checks `app_screenshot` files are directly in it; Home gets it too, app tabs' programs do not).
-  pi tabs and Atlas never get the old `PI_DESK_*` names: pi-kit's desk extensions switch on only
-  with those, so they stay inert next to the bundled integration. App tabs keep
+  pi tabs and Atlas never get the old `PI_DESK_*` names. App tabs keep
   `DECKHAND_SOCKET` and `DECKHAND_TOKEN` ([ENGINE-BRIDGE.md](ENGINE-BRIDGE.md)). Shell tabs get none of
   them (they are removed from their environment). `DECKHAND_DATA_DIR` is never passed on and is
   removed from shell and pi tabs: Deckhand reads it, so a test-mode Deckhand an agent starts would
@@ -236,7 +235,7 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `open_session` | `project_id`, `pi_session_id` | resumes it; if already open, focuses it (and starts its pi again in the same tab if it exited, as `pi_restart`; a Claude-only session's main Claude tab, as `claude_restart`) → open session id (Chats: its project id). An agent's never starts a restored Claude tab (it would run with the user's saved flags): it stays `not_started` until the user shows it; the same for `focus_session` and `focus_tab`. A pi session's file is looked for first; a Claude session id of the project's (`claude_sessions`; its row in the left column) resumes it as `claude_resume` does (in a Claude-only session; the saved flags only for the user) → the open session id |
 | `new_chat` | `project_id`, `args`? | starts `pi --session-id <uuid>` → open session id. `args`: pi's extra flags, the user's and scripts' only (refused for agents), checked by pi's rule: `--provider`, `--model`, `--thinking`, `--models`, `--tui-mode`, `--use-theme` (each with its value as the next word), `--offline`, `--verbose`, `--no-mcp`; never a session, extension, print, RPC or tool-switching flag, nor a prompt word; at most 16. A `ui` caller's start gets the default pi flags (`set_harness_flags`) before them. With the Chats entry's id: a chat, full pi run in the Chats folder (`settings.folders.chats.path`: the chats override, else `<home_dir>/chats`, else `~/Chats`; made on the first chat, with its `AGENTS.md` starter) with pi's normal store, so `cd <chats folder> && pi --resume` finds it; full pi (what it may do: the chats folder's `AGENTS.md`) |
 | `set_home_dir` | `path` (absolute or `~/…`; `""` = unset), `create`? | **user only**; the main folder (`src/core/folders.odin`, GUIDE "Your folders"). It must exist unless `create` (then it is made). The missing standard subfolders (`sessions`, `jobs`, `memory`, `atlas`, `chats`; not overridden ones) are made, empty; nothing else is touched or moved. The previous main folder is kept in memory for Settings' **Old main folder** row (Settings › Folders). Atlas's prompt follows (a copy, docs/ATLAS.md §8), jobs are read again, and if the effective chats folder changed: rescan, as `set_folder` chats. Old name: `set_notes_dir` (same arguments, still accepted) |
-| `set_folder` | `kind` (`sessions`, `jobs`, `memory`, `atlas`, `chats`), `path` (absolute or `~/…`; `""` = the default `<home_dir>/<kind>`) | **user only**; a subfolder's override. It must exist (chats: not yet, made on the first chat). A sessions folder must be named `sessions` (pi-kit writes `<PI_KIT_NOTES_DIR>/sessions/`; Deckhand passes its parent). An override equal to the default is stored as the default. Chats: chats already in the old folder stay there, it becomes an ordinary project (rescan), the new folder leaves Projects and gets its `AGENTS.md` starter. Old name for chats: `set_chats_dir` `{path}` (still accepted) |
+| `set_folder` | `kind` (`sessions`, `jobs`, `memory`, `atlas`, `chats`), `path` (absolute or `~/…`; `""` = the default `<home_dir>/<kind>`) | **user only**; a subfolder's override. It must exist (chats: not yet, made on the first chat). A sessions folder must be named `sessions` (session notes go to `<PI_KIT_NOTES_DIR>/sessions/`; Deckhand passes its parent). An override equal to the default is stored as the default. Chats: chats already in the old folder stay there, it becomes an ordinary project (rescan), the new folder leaves Projects and gets its `AGENTS.md` starter. Old name for chats: `set_chats_dir` `{path}` (still accepted) |
 | `setup_sheet` | `open` | **user only**; the first-run sheet: open (step 1), or close. Closing marks `settings.setup_seen`: it does not open by itself again. It opens by itself at start while `home_dir` is unset and `setup_seen` is false (test mode: only with `DECKHAND_FIRST_RUN=1`) |
 | `set_claude_default_flags` | `skip_permissions`, `harness`?, `confirm`? | **this Mac's user only** (`User_Here`: never an agent, a script, a pi tab or another machine's core); default Claude Code flags for each start of a Claude tab the user makes (off by default; Settings › Harnesses & Accounts › Claude Code, the palette). Turning it on is always confirmed by the user (`needs_confirmation` with the warning; resend with `confirm`). `skip_permissions`: `--dangerously-skip-permissions` is added after the tab's flags at the start of a `new_claude_tab`, `new_claude_session` or `claude_resume` whose caller is `ui`, a restored tab when shown, and the user's restart (not when the flags name it or set `--permission-mode`; not past 16 flags). It is never saved into a tab's flags or the history, so turning it off takes it from every later start. Never an agent's, a script's, a panel's or an app's start. Saved; `settings.claude_skip_permissions` in the snapshot. With `"harness": "codex"`: Codex tabs' **Full access in new Codex tabs**, `--dangerously-bypass-approvals-and-sandbox` at the same starts of a Codex tab, the same way (confirmed; not when the tab's flags set `-s`, `-a`, `--approve-for-me`, a `-c` of `approval_policy`, `sandbox_mode` or `sandbox_workspace_write`, or name it); `settings.codex_full_access` |
 | `set_harness_flags` | `harness`, `flags` | **this Mac's user only** (`User_Here`); Settings › Harnesses & Accounts › **Default … flags…**: one line of flags for `harness` (`pi`, `claude`, `codex` or `agy`), split as a shell splits words (quotes honoured, nothing expanded; `""` = none) and checked by that harness's rule (a refusal says why). At each start of that harness whose caller is `ui` (Claude and Codex: the same starts as `set_claude_default_flags`; pi: `new_chat`, `worktree_session`) they go before the tab's own `args`; a default the tab's args name too (Codex: short and long one flag, `-c` by its key) is left out; all of them past 16 flags. Never saved into a tab or the history; never an agent's, a script's, a panel's or an app's start. Saved (`<harness>_flags` in `workspace.json`'s settings); not in `get_state`'s snapshot and blank in a hub's or a paired browser's state stream (flags may hold a secret); in events and the log by length only (`new_chat`'s `args` by count), and a refusal names a flag, never its value |
@@ -1021,17 +1020,18 @@ is an ordinary shell.
               "home_dir": "/Users/me/deckhand", "setup_seen": false,
               "folders": {"sessions": {"path": "/Users/me/deckhand/sessions", "custom": false}, "jobs": {…}, "memory": {…}, "atlas": {…},
                           "chats": {"path": "/Users/me/Chats", "custom": true}},
-              "notes_env": {"value": "/Users/me/deckhand", "yours": false},
+              "notes_env": {"value": "/Users/me/deckhand"},
               "pi_path": "", "jobs_paused": false, "job_limits": {…}},
  "jobs": [{"id": "triage", "name": "Morning triage", …}], "jobs_unread": 0, "jobs_notified": 0}
 ```
 
 `settings.folders`: each subfolder's effective path (its override, else `<home_dir>/<kind>`;
 chats without a main folder: `~/Chats`; `""` = none) and whether it is overridden.
-`settings.notes_env`: the `PI_KIT_NOTES_DIR` pi tabs and job runs get. `yours: true` = the
-user's own environment sets it (Deckhand's environment or the login shell's), and Deckhand
-passes that on unchanged; else Deckhand adds `PI_KIT_NOTES_DIR=<value>` (to Claude tabs too) (the sessions folder's
-parent, normally `home_dir`) to every pi tab and job run (`""` = no main folder: nothing added).
+`settings.notes_env`: the `PI_KIT_NOTES_DIR` pi tabs, Claude tabs and job runs get: Deckhand
+adds `PI_KIT_NOTES_DIR=<value>` (the sessions folder's parent, normally `home_dir`) to each (`""` =
+no main folder: nothing added). One in Deckhand's own environment or exported by the login profile
+never reaches a pi, Claude Code, Codex, Antigravity or Copilot tab (shell tabs keep the profile's). (`yours`,
+once true when the user's own environment set it, is gone.)
 
 `projects` ends with the Chats entry (`"group": "chats"`, `cwd` = the Chats folder, `dir` = that
 folder's directory in pi's store) when Deckhand has a data dir: project-less sessions, listed in
@@ -1429,14 +1429,14 @@ tab.
 | `panel.action` | `panel`, `row`, `action`, `text`? | a local user click or menu action on a structured panel row (command `panel.action`, `who = .User_Here`: never hub, web, mod, control, script, or another tab; only actions the row declared, or `"default"` when `clickable`, are forwarded; optional `text`, max 4096 bytes, carries inline-prompt input for actions declared with `prompt` — required non-empty when `prompt` is set; actions with `confirm: true` ask in Deckhand's confirmation bar first, always confirming in UI under class `panel_action` — Confirm checks that the action's label and `confirm` flag are still unchanged while ignoring live row text, elapsed time, panel title, and session title updates; a bridge disconnect, tab exit/close, or panel update removing the row clears the bar). On pi tabs, the bridge emits `kit:desk:panel_action` (with `text` when supplied) to the owning extension and replies `{"ok": true, "data": {"focus_tab_id"?: N}}` (a `focus_tab_id` is honored only when it names a Markdown/Editor tab opened or re-used by `show_file` during this exact request in the session the user is viewing, including Home when the Atlas page is open). On Claude Code and standalone Antigravity tabs, `panel.action` for `panel: "subagents"` (`"default"` or `"open"`) opens a sanitized, redacted Markdown excerpt (or direct regular file) when the agent reports an allowed non-credential local transcript (paths under credential-guarded profiles such as `~/.gemini/` or `antigravity/profiles/` are never offered as clickable or opened) |
 
 `agent_end` alone is not idle: `wait_idle` answers only when nothing is queued and background
-shells (the integration's `shell` extension, or pi-kit's; `kit:shell:rows`) and pi-subagents'
+shells (the integration's `shell` extension, or another; `kit:shell:rows`) and pi-subagents'
 runs report none running.
 
-**Panels inside pi** (the integration's `pi.events` contract, kept from pi-kit): producers emit
+**Panels inside pi** (the integration's `pi.events` contract): producers emit
 `kit:desk:panels` with a list of `{panel, title, rows}`; the bridge merges them by panel name and
 sends `panel.set` / `panel.remove` at most once a second. After each handshake the bridge emits
 `kit:desk:mode` (`true`: Deckhand draws panels), so a producer stops drawing its own terminal
-column (pi-kit's sidebar does). It says it again once every extension's `session_start` has run
+column. It says it again once every extension's `session_start` has run
 (pi's `resources_discover`, on every session start) and whenever a producer emits
 `kit:desk:mode?`, so a producer that only listens once its own `session_start` ran still hears it;
 the bridge's `session_start` waits for the first handshake (at most 1 s), so such a producer has the

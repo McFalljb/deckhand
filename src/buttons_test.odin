@@ -1119,7 +1119,7 @@ rename_field_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.find_project(201).name, "Pasted name")
 }
 
-// A panel whose only row is its head row (pi-kit's "Todos 3/3" with the
+// A panel whose only row is its head row ("Todos 3/3" with the
 // done items hidden) is just a header: no fold arrow, no empty body, not a
 // toggle. A panel with rows keeps its arrow and folds.
 @(test)

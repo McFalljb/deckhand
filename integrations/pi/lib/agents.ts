@@ -51,9 +51,6 @@ const AGENT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** Atlas's desk skill is passed only to Atlas by core (`pi_integration_atlas_args`), not regular tabs. */
 const ATLAS_SKILL = "deckhand-desk";
 
-/** Skill and prompt names that overlap pi-kit; skipped in `resources_discover` when pi-kit is loaded. */
-const PI_KIT_OVERLAP_SKILLS = new Set(["delegate", "adversarial-review", "worktree-discipline"]);
-const PI_KIT_OVERLAP_PROMPTS = new Set(["delegate.md", "review.md"]);
 
 const YAML_EMPTY_FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n---[ \t]*(?:\r?\n|$)/;
 const YAML_FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n(?![ \t]*\r?\n)([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -2064,10 +2061,9 @@ export function deckhandAgentSpecs(
 
 /**
  * Returns bundled workflow skill and prompt template paths under `integrationDir` for pi's
- * `resources_discover` hook. Excludes Atlas's `deckhand-desk` skill, and skips pi-kit's
- * overlapping names when `piKitLoaded` is true so coexistence produces zero collision warnings.
+ * `resources_discover` hook. Excludes Atlas's `deckhand-desk` skill.
  */
-export function discoverDeckhandResources(integrationDir: string, piKitLoaded: boolean): { skillPaths: string[]; promptPaths: string[] } {
+export function discoverDeckhandResources(integrationDir: string): { skillPaths: string[]; promptPaths: string[] } {
 	const skillPaths: string[] = [];
 	const promptPaths: string[] = [];
 
@@ -2075,7 +2071,7 @@ export function discoverDeckhandResources(integrationDir: string, piKitLoaded: b
 	if (existsSync(skillsDir)) {
 		try {
 			const entries = readdirSync(skillsDir, { withFileTypes: true })
-				.filter((e) => e.isDirectory() && e.name !== ATLAS_SKILL && (!piKitLoaded || !PI_KIT_OVERLAP_SKILLS.has(e.name)))
+				.filter((e) => e.isDirectory() && e.name !== ATLAS_SKILL)
 				.map((e) => e.name)
 				.sort();
 			for (const name of entries) {
@@ -2091,7 +2087,7 @@ export function discoverDeckhandResources(integrationDir: string, piKitLoaded: b
 	if (existsSync(promptsDir)) {
 		try {
 			const files = readdirSync(promptsDir, { withFileTypes: true })
-				.filter((e) => e.isFile() && e.name.endsWith(".md") && (!piKitLoaded || !PI_KIT_OVERLAP_PROMPTS.has(e.name)))
+				.filter((e) => e.isFile() && e.name.endsWith(".md"))
 				.map((e) => e.name)
 				.sort();
 			for (const name of files) promptPaths.push(path.join(promptsDir, name));

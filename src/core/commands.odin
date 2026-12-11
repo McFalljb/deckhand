@@ -3851,7 +3851,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	bin := hook_env(.Cmd) != "" ? "" : harness_path(.Pi) // DECKHAND_CMD replaces pi: none
 	pi_start_bin = bin
 	defer pi_start_bin = ""
-	argv = shell_script_argv(login_shell(), pi_tab_cmd(bin), "pi") // fish and co.: /bin/sh
+	argv = shell_script_argv(login_shell(), strings.concatenate({NOTES_DIR_SH, pi_tab_cmd(bin)}, context.temp_allocator), "pi") // fish and co.: /bin/sh; the notes root again after the profile (folders.odin)
 	// the integration's folder, read once: its -e, Atlas's --skill, DECKHAND_PI_DIR and the tab's
 	// record agree (through core/current when that is this core's: pi_integration.odin)
 	launch := pi_launch_now()

@@ -50,7 +50,7 @@ Setup_State :: struct {
 Setup_Sheet_Op :: enum u8 {
 	Begin, // it opens: back to step 1, the folder found again
 	Clear_Error, // what held it no longer does
-	Detect_Again, // the user's folders may have changed: found again unless they chose
+	Detect_Again, // found again unless they chose (no longer sent; kept for the numbering)
 	Failed, // Done's Set_Home_Dir failed: why
 }
 

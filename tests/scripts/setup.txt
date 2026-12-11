@@ -51,7 +51,6 @@ assert_state settings.folders.jobs.path $homedir/notes/agents-demo/jobs
 assert_state settings.folders.chats.path $homedir/Chats
 assert_state settings.folders.chats.custom true
 assert_state settings.notes_env.value $homedir/notes/agents-demo
-assert_state settings.notes_env.yours false
 # the Jobs tab works: a draft job in the vault's jobs/
 ui_command {"type":"set_pi_path","path":"$homedir/bin/pi"}
 clickid lefttab 3

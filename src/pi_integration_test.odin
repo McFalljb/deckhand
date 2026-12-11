@@ -89,8 +89,8 @@ pi_integration_args_follow_the_manifest :: proc(t: ^testing.T) {
 }
 
 // A pi tab's and Atlas's environment: DECKHAND_SOCKET, DECKHAND_TOKEN (Atlas: also
-// DECKHAND_CONTROL_TOKEN) and DECKHAND_SHOTS_DIR; never pi-kit's PI_DESK_SOCKET, PI_DESK_TOKEN
-// or PI_DESK_CONTROL_TOKEN, so an installed pi-kit's desk extensions stay inert. App tabs get
+// DECKHAND_CONTROL_TOKEN) and DECKHAND_SHOTS_DIR; never the old PI_DESK_SOCKET, PI_DESK_TOKEN
+// or PI_DESK_CONTROL_TOKEN. App tabs get
 // DECKHAND_SOCKET and DECKHAND_TOKEN, and their PI_DESK_ twins (env_names.odin; the app tab's own
 // environment adds those: env_names_test.odin). Inherited ones are dropped.
 @(test)

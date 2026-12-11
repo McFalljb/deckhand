@@ -200,6 +200,7 @@ init :: proc "c" () {
 		}
 	}
 	core.review_install_jobs_launcher()
+	if !core.autotest_active || core.hook_env(.First_Run) == "1" do core.notes_env_migrate() // MIGRATION (folders.odin): the sheet again for an inherited PI_KIT_NOTES_DIR
 	if core.setup_due() && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.run_command(core.Setup_Sheet{open = true})
 	// `deckhand DIR` adds/selects DIR and starts a new chat there.
 	if dir != "" {

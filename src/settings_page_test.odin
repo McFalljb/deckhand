@@ -42,7 +42,6 @@ sp_test_setup :: proc() {
 	os.set_env("HOME", home)
 	os.unset_env("PI_CODING_AGENT_DIR")
 	os.unset_env("XDG_CONFIG_HOME")
-	os.unset_env("PI_KIT_NOTES_DIR")
 	os.unset_env("CLAUDE_CONFIG_DIR")
 	core.home_root = fmt.aprintf("%s/data", base)
 	core.harness_installed_probe[.Pi] = stand_in_installed

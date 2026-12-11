@@ -14,7 +14,7 @@ package core
 // approval was never a note key, and jobs need none).
 //
 // Also here: the run report (§7: `## Summary`, `## Needs you`) and the
-// redaction of summaries (pi-kit's guardrails patterns, §2 Git).
+// redaction of summaries (the guardrails patterns, §2 Git).
 
 import "base:runtime"
 import "core:fmt"
@@ -986,7 +986,7 @@ heartbeat_ok :: proc(text: string) -> bool {
 	return strings.has_prefix(t, "HEARTBEAT_OK") || strings.has_suffix(t, "HEARTBEAT_OK")
 }
 
-// ---- redaction (pi-kit extensions/guardrails/core.ts: TOKEN_PATTERNS + ASSIGNMENT) ----
+// ---- redaction (integrations/pi/lib/guardrails.ts: TOKEN_PATTERNS + ASSIGNMENT) ----
 
 @(private = "file")
 Redaction :: struct {
@@ -1052,7 +1052,7 @@ redactions_all_valid :: proc() -> bool {
 	return true
 }
 
-// s with secret-shaped strings replaced, as pi-kit's guardrails do for
+// s with secret-shaped strings replaced, as the bundled guardrails do for
 // tool output (the key=value rule included: a summary is prose, not code).
 // Temp allocator.
 redact_secrets :: proc(s: string) -> string {

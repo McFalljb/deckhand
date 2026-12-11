@@ -181,7 +181,7 @@ inherits the login environment. Deckhand stores folders and names, never a secre
 |---|---|
 | `.claude-plugin/plugin.json` | name `deckhand` |
 | `.claude-plugin/marketplace.json` | lets the folder be added as a marketplace; **not published** (Deckhand passes `--plugin-dir`, nothing is installed) |
-| `bin/deckhand` (and `bin/pi-desk`, an alias kept for pi-kit and older sessions) | on Claude's Bash PATH: `exec "$DECKHAND_CLI" "$@"`. Outside a Deckhand Claude tab: `hook …` exit 0 silently, anything else prints an error JSON (exit 2) |
+| `bin/deckhand` (and `bin/pi-desk`, an alias kept for older sessions) | on Claude's Bash PATH: `exec "$DECKHAND_CLI" "$@"`. Outside a Deckhand Claude tab: `hook …` exit 0 silently, anything else prints an error JSON (exit 2) |
 | `hooks/hooks.json` | SessionStart → `deckhand hook session-start`; UserPromptSubmit → `prompt-submit`; Stop → `stop`; StopFailure → `stop-failure`; Notification → `notification`; PreToolUse `Bash` → `policy-guard` (sync, 3 s timeout, fail-open); PostToolUseFailure `Bash` → `tool-error-recall` (sync, short timeout); async (§6a): PostModelSwitch → `model`, PostToolUse `TodoWrite` → `todos`, PostToolUse `TaskUpdate` → `task-update`, PostToolUse `Bash` → `bash-bg`, PostToolUse `Skill\|Read` → `skill-use`, TaskCreated → `task-created`, TaskCompleted → `task-completed`, PreToolUse `Agent\|Task` → `agent-launch`, PreToolUse `*` → `agent-tool`, SubagentStart → `subagent-start`, SubagentStop → `subagent-stop` |
 | `skills/deckhand/SKILL.md` | a short stub: what the command is for; `deckhand --skill` prints the manual (`tools/deckhand-cli/manual.md`, embedded in the CLI) |
 
@@ -249,8 +249,8 @@ Claude: errors exit 0 with nothing printed):
 **What the tab gets.** At each start Deckhand mints a fresh 256-bit token (any earlier token of
 the tab is revoked first) and puts it in the claude process's environment as
 `DECKHAND_CLAUDE_TOKEN`, with `DECKHAND_SOCKET`, `DECKHAND_CLI`, `DECKHAND_SHOTS_DIR` and
-`DECKHAND_CLAUDE_TAB`; also `PI_KIT_NOTES_DIR` as pi tabs get it (`notes_env_pi`: the main folder,
-unless the user's own environment sets it). Shell tabs and other children never get these (they are removed from their
+`DECKHAND_CLAUDE_TAB`; also `PI_KIT_NOTES_DIR` as pi tabs get it (`notes_env`: the main folder;
+an inherited one is dropped). Shell tabs and other children never get these (they are removed from their
 environment, `term.odin` `child_env`). The token is never in State, events, replies, the command
 log or the workspace file.
 
@@ -848,7 +848,7 @@ their main windows.
 
 ## 8. Not yet
 
-- Secret redaction of tool output for Claude (pi-kit's guardrails redact; a sync PostToolUse
+- Secret redaction of tool output for Claude (pi's bundled guardrails redact; a sync PostToolUse
   `updatedToolOutput` hook could): not built.
 - **Continue this conversation on <machine>** is pi only: a Claude Code conversation cannot be
   moved to another machine yet ([#115](https://github.com/McFalljb/deckhand/issues/115)).

@@ -401,6 +401,7 @@ Settings :: struct {
 	home_dir:      string, // the main folder: sessions/, jobs/, memory/, atlas/, chats/ ("" = not set)
 	folders:       [Folder_Kind]string, // overrides ("" = <home_dir>/<name>; chats without a main folder: ~/Chats)
 	setup_seen:    bool, // the first-run sheet was done or skipped
+	notes_env_offered: bool, // MIGRATION (folders.odin notes_env_migrate): the sheet was shown again for an inherited PI_KIT_NOTES_DIR
 	pi_path:       string, // the pi the jobs run ("" = pi on jobs_path)
 	jobs_path:     string, // PATH for job runs: the login shell's, read once
 	jobs_paused:   bool, // the kill switch: no new runs

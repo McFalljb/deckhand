@@ -606,7 +606,6 @@ memory_budget_runes :: proc(content: string, max_ref_overhead := MEMORY_MEMORY_R
 memory_notes_root_dir :: proc(allocator := context.temp_allocator) -> string {
 	main_root := state.settings.home_dir
 	if main_root == "" do main_root = notes_root()
-	if main_root == "" do main_root = notes_env_user()
 	if main_root == "" do return ""
 	return strings.clone(strings.trim_right(main_root, "/"), allocator)
 }

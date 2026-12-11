@@ -2,7 +2,7 @@
 # The deckhand command (Deckhand's Claude tabs; docs/GUIDE.md). It runs the CLI that ships inside
 # the Deckhand app running this tab ($DECKHAND_CLI), so plugin and app always match. Outside a
 # Deckhand Claude tab it says so; its hooks then do nothing, so they never disturb Claude.
-# bin/pi-desk is the same command under its old name (pi-kit and older sessions call it).
+# bin/pi-desk is the same command under its old name (older sessions call it).
 if [ -n "${DECKHAND_CLI:-}" ] && [ -x "$DECKHAND_CLI" ]; then
   exec "$DECKHAND_CLI" "$@"
 fi

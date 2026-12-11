@@ -1,8 +1,6 @@
 // Pure helpers for the Deckhand bridge (unit-tested in test/unit.test.ts). The protocol is Deckhand's
 // docs/PROTOCOL.md: NDJSON over a Unix socket, `hello` first, then the pi-tab schema (§4).
-// From pi-kit's extensions/desk-bridge/protocol.ts, in Deckhand's namespace: DECKHAND_* variables,
-// Symbol.for("deckhand.*") tokens and deckhand:* events, so an installed pi-kit's desk extensions
-// (gated on PI_DESK_SOCKET and PI_DESK_TOKEN / PI_DESK_CONTROL_TOKEN) stay inert next to it.
+// Deckhand's namespace: DECKHAND_* variables, Symbol.for("deckhand.*") tokens and deckhand:* events.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { one, type Panel, type Run, runningLeaves, type ShellRow } from "./rows.ts";
@@ -361,8 +359,7 @@ export function promptContent(text: string, images: Image[]): string | ({ type: 
 
 /**
  * The pi.events names of the command RPC: the bridge serves COMMAND_EVENT, desk (Home)
- * CONTROL_EVENT. Deckhand's own: pi-kit's desk-bridge and desk listen to kit:desk:command and
- * kit:desk:control:command even while inert, and would answer "not connected" first.
+ * CONTROL_EVENT.
  */
 export const COMMAND_EVENT = "deckhand:command";
 export const CONTROL_EVENT = "deckhand:control:command";
@@ -370,14 +367,14 @@ export const CONTROL_EVENT = "deckhand:control:command";
 export const CONTROL_READY = "deckhand:control";
 /** The bridge says its tab id after each handshake (desk never targets Home's own tab). */
 export const TAB_EVENT = "deckhand:tab";
-/** The command pi.reload runs (pi-kit's bridge registers /desk-reload whether active or not). */
+/** The command pi.reload runs. */
 export const RELOAD_COMMAND = "deckhand-reload";
 /**
- * The panel contract, kept from pi-kit so its sidebar (or any producer) keeps working: producers
+ * The panel contract: producers
  * emit PANELS_EVENT with a list of panels; the bridge emits MODE_EVENT (true: Deckhand draws
  * panels, after each handshake; false: no Deckhand) and producers stop drawing their own column.
- * A producer may get ready after the handshake (pi-kit's sidebar listens only once its own
- * session_start ran, and the bridge loads first), so the bridge says the mode again once every
+ * A producer may get ready after the handshake (one that listens only once its own session_start
+ * ran: the bridge loads first), so the bridge says the mode again once every
  * session_start handler has run (resources_discover), and whenever MODE_QUERY is emitted.
  */
 export const PANELS_EVENT = "kit:desk:panels";
@@ -385,7 +382,7 @@ export const PANEL_ACTION_EVENT = "kit:desk:panel_action";
 export const MODE_EVENT = "kit:desk:mode";
 export const MODE_QUERY = "kit:desk:mode?";
 /** Background shells and timers as rows (ShellRow[]), from a shell extension (the bundled optional
- *  `shell`, or pi-kit's): the Shells panel (`panels`) and the bridge's blockers. pi-kit's contract. */
+ *  `shell`, or another): the Shells panel (`panels`) and the bridge's blockers. */
 export const SHELL_ROWS_EVENT = "kit:shell:rows";
 /** Emitted by `extensions/antigravity` when `agy` compacted on its own without triggering pi's `session_compact`. */
 export const AGY_COMPACTED_EVENT = "deckhand:antigravity:compacted";
@@ -395,7 +392,7 @@ export const EXT_STEER_EVENT = "deckhand:extension:steer";
 export const OUR_SHELL_ROWS = Symbol.for("deckhand.shell.rows");
 /**
  * A SHELL_ROWS_EVENT's rows to keep, or undefined to ignore it. Ours (OUR_SHELL_ROWS) always count;
- * another producer's only until ours were seen. Next to a shell with our tool names (pi-kit's) ours
+ * another producer's only until ours were seen. Next to a shell with our tool names ours
  * steps back and publishes nothing, so the other's rows count; this guards against any other
  * producer that publishes (empty) rows next to a shell of ours that stands.
  */

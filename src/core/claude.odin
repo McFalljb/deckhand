@@ -528,8 +528,8 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 		return false, why
 	}
 	// the claude found now (harness_path, as the version bar reads it) is the one the tab starts;
-	// the account again after the login profile
-	cmd := strings.concatenate({CLAUDE_ACCOUNT_SH, claude_tab_cmd(harness_path(.Claude))}, context.temp_allocator)
+	// the account and the notes root again after the login profile
+	cmd := strings.concatenate({CLAUDE_ACCOUNT_SH, NOTES_DIR_SH, claude_tab_cmd(harness_path(.Claude))}, context.temp_allocator)
 	fallback := ""
 	argv := shell_script_argv(login_shell(), cmd, "claude") // fish and co.: /bin/sh (commands.odin)
 	append(&argv, "--plugin-dir", staged_plugin)

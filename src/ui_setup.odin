@@ -6,9 +6,8 @@ package main
 //   0. Your coding agents: the harness checklist (ui_harness.odin): each harness installed or not,
 //      its version against the minimum, Deckhand's own integration (built in), the recommended
 //      third-party items, Install and Update on a click in a terminal on the sheet.
-//   1. The main folder: use the notes folder found (PI_KIT_NOTES_DIR, else
-//      a folder named in pi's global AGENTS.md that has sessions/ or a
-//      README.md), create ~/Deckhand, or choose another folder.
+//   1. The main folder: use the notes folder found (a folder named in pi's
+//      global AGENTS.md that has sessions/ or a README.md), create ~/Deckhand, or choose another folder.
 //   2. Chats: inside the main folder (chats/) or a separate folder.
 //   3. Claude Code accounts, only when two or more are found (claude_accounts.odin: config
 //      folders, by stat): tick the ones to use, edit their labels, add folders anywhere (a
@@ -521,8 +520,8 @@ edit_end :: proc(keep: bool) {
 	u.edit = SETUP_EDIT_NONE
 }
 
-// PI_KIT_NOTES_DIR arrived from the login shell (jobs.odin): found again,
-// unless the user chose already.
+// The core asks to find the folder again (an older core did when the login
+// shell answered): found again, unless the user chose already.
 setup_detect_again :: proc() {
 	if !setup_open() || setup_ui.touched do return
 	p, why := core.setup_detect()
@@ -928,7 +927,6 @@ setup_layout :: proc(w, h: f32) {
 					}
 					para("Missing folders are made, empty. Nothing already there is moved or changed.", th.text_secondary)
 					para(core.setup_claude_line(), th.text_secondary)
-					if v := core.notes_env_user(); v != "" do para(fmt.tprintf("Your PI_KIT_NOTES_DIR (%s) stays as it is: pi-kit's notes go there.", core.fs_display(v)), th.text_secondary)
 				}
 				if u.err != "" do para(u.err, th.error)
 			}

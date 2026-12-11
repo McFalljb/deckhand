@@ -1,6 +1,6 @@
 package core
 
-// From src/editor_file.odin (scripts/core-move.py): the core uses these, the window keeps
+// From src/editor_file.odin: the core uses these, the window keeps
 // the rest of that file.
 
 import "core:time"

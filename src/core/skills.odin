@@ -173,7 +173,6 @@ skill_status_ok :: proc(s: string) -> bool {
 skills_store_dir :: proc(allocator := context.temp_allocator) -> string {
 	main_root := state.settings.home_dir
 	if main_root == "" do main_root = notes_root()
-	if main_root == "" do main_root = notes_env_user()
 	if main_root == "" do return ""
 	trimmed := strings.trim_right(main_root, "/")
 	return fmt.aprintf("%s/skills", trimmed, allocator = allocator)

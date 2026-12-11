@@ -25,9 +25,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
-import "core:time"
 
 @(private = "file")
 PG_GOLDEN :: "tests/persist/golden.txt"
@@ -44,19 +42,8 @@ pg_root :: proc() -> string {
 // An empty State, as at launch before the restore.
 @(private = "file")
 pg_reset :: proc() {
-	context.allocator = runtime.heap_allocator()
-	for _, t in terms {
-		term_free(t)
-		free(t)
-	}
-	clear(&terms)
-	inbox_drain()
-	state = State {
-		layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
-	}
-	persist = {}
+	context.allocator = tk_reset()
 	held_holder = "" // (allocated by the restore's allocator: left, as State's strings are)
-	platform = {quit = proc() {}}
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 }
@@ -82,22 +69,12 @@ pg_make_paths :: proc(text, root: string) {
 	}
 }
 
-// A fresh temp folder, resolved (macOS TMPDIR is behind a symlink).
-@(private = "file")
-pg_tmp :: proc(name: string) -> string {
-	d := fmt.tprintf("%s/deckhand-pg-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r), context.temp_allocator) : d
-}
-
 // What a fixture restores to, and what is saved from that.
 // State's sections (state_wire.odin) that differ from an empty State's (base) are written.
 @(private = "file")
-pg_case :: proc(b: ^strings.Builder, name, fixture: string, base: map[string]string) {
+pg_case :: proc(t: ^testing.T, b: ^strings.Builder, name, fixture: string, base: map[string]string) {
 	pg_reset()
-	root := pg_tmp(strings.trim_suffix(name, ".json"))
+	root := tk_dir(t, strings.trim_suffix(name, ".json"))
 	home := strings.concatenate({root, "/home"}, context.temp_allocator)
 	os.make_directory_all(home)
 	saved_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
@@ -149,7 +126,7 @@ persist_golden :: proc(t: ^testing.T) {
 	for name in names {
 		data, rerr := os.read_entire_file(fmt.tprintf("%s/%s", dir, name), context.temp_allocator)
 		if !testing.expectf(t, rerr == nil, "%s: %v", name, rerr) do continue
-		pg_case(&b, name, string(data), base)
+		pg_case(t, &b, name, string(data), base)
 		free_all(context.temp_allocator)
 	}
 	got := strings.to_string(b)

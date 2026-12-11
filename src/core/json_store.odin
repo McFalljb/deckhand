@@ -1,0 +1,238 @@
+package core
+
+// Deckhand's own small JSON files (machines.json, web-devices.json, update.json, ...) as typed
+// structs: json.marshal of the struct out, jg.unmarshal back in (fields by name or `json:` tag,
+// unknown keys skipped). A list whose entries may go bad one at a time is read as []json.Value and
+// each entry decoded with json_store_entry, so one bad entry is skipped rather than the file; the
+// caller says so with json_store_skipped (an entry dropped on purpose is not "skipped").
+//
+// Written through a 0600 temp file beside the file (O_EXCL, O_NOFOLLOW), fsync'd and renamed over
+// it: a crash leaves the old file or the new one. A file that is there but could not be read is
+// never overwritten: the first save after moves it to <name>.unreadable-<unix seconds>. One with
+// entries skipped is copied there first (its good entries are in use). A crashed save's temp file
+// is removed at the next load (each store loads once, before it saves).
+
+import "base:runtime"
+import "core:crypto"
+import "core:encoding/hex"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:time"
+import jg "../jsonguard"
+
+Json_Load :: enum u8 {
+	Ok,
+	Missing, // no file: the store starts empty
+	Unreadable, // there but not readable as the struct: empty, and kept (above)
+}
+
+@(private = "file")
+Json_Aside :: enum u8 {
+	Copy, // entries skipped: copied aside at the next save
+	Move, // unreadable: moved aside at the next save
+}
+
+@(private = "file")
+store: struct {
+	mu:    sync.Mutex,
+	aside: map[string]Json_Aside, // paths (heap)
+}
+
+// Reads path into v: a regular file (nofollow: never one through a link) of at most max_bytes,
+// holding a JSON object. Fields absent from the file keep the values v had; on .Unreadable v is
+// back to those. Strings in allocator.
+json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator) -> Json_Load {
+	json_store_sweep(path)
+	text, got := json_store_read(path, max_bytes, nofollow)
+	if got == .Ok {
+		before := v^
+		if json_store_decode(text, v, allocator) do return .Ok
+		v^ = before
+		got = .Unreadable
+	}
+	if got == .Unreadable do json_store_mark(path, .Move)
+	return got
+}
+
+// An entry of path could not be read, or held a corrupt value: the next save keeps a copy of the
+// file as it is. "" (text not from a file): nothing.
+json_store_skipped :: proc(path: string) {json_store_mark(path, .Copy)}
+
+// path parsed but cannot be used (a key that is no key): the next save moves it aside.
+json_store_unusable :: proc(path: string) {json_store_mark(path, .Move)}
+
+// Removes <path>.tmp-<16 hex> (json_store_write's names) left by a save that never finished: only
+// ones over JSON_STORE_TEMP_STALE old, as another process (the window, the core) may be saving now.
+JSON_STORE_TEMP_STALE :: 60 * time.Second
+
+@(private = "file")
+json_store_sweep :: proc(path: string) {
+	if path == "" do return
+	dir, base := filepath.split(path)
+	f, err := os.open(dir)
+	if err != nil do return
+	defer os.close(f)
+	infos, _ := os.read_dir(f, -1, context.temp_allocator)
+	prefix := strings.concatenate({base, ".tmp-"}, context.temp_allocator)
+	next: for fi in infos {
+		if !strings.has_prefix(fi.name, prefix) || len(fi.name) != len(prefix) + 16 do continue
+		for c in transmute([]u8)fi.name[len(prefix):] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do continue next
+		if time.since(fi.modification_time) <= JSON_STORE_TEMP_STALE do continue
+		posix.unlink(strings.clone_to_cstring(fi.fullpath, context.temp_allocator))
+	}
+}
+
+@(private = "file")
+json_store_mark :: proc(path: string, kind: Json_Aside) {
+	if path == "" do return
+	sync.guard(&store.mu)
+	if store.aside == nil do store.aside = make(map[string]Json_Aside, runtime.heap_allocator())
+	old, had := store.aside[path]
+	if had && old >= kind do return
+	if kind == .Move do log_ln("Deckhand: could not read", path, "(kept: moved aside at the next save)")
+	else do log_ln("Deckhand: skipped entries of", path, "that could not be read (kept: copied aside at the next save)")
+	if !had do store.aside[strings.clone(path, runtime.heap_allocator())] = kind
+	else do store.aside[path] = kind
+}
+
+// The file's text (temp allocator).
+@(private = "file")
+json_store_read :: proc(path: string, max_bytes: int, nofollow: bool) -> (string, Json_Load) {
+	if path == "" do return "", .Missing
+	flags := posix.O_Flags{.CLOEXEC, .NONBLOCK}
+	if nofollow do flags += {.NOFOLLOW}
+	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), flags)
+	if fd < 0 do return "", posix.errno() == .ENOENT ? .Missing : .Unreadable
+	defer posix.close(fd)
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || int(st.st_size) > max_bytes do return "", .Unreadable
+	buf := make([]u8, max_bytes + 1, context.temp_allocator)
+	got := 0
+	for got < len(buf) {
+		room := len(buf) - got
+		n := posix.read(fd, &buf[got], uint(room))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n < 0 do return "", .Unreadable
+		if n == 0 do break
+		got += n
+	}
+	if got > max_bytes do return "", .Unreadable
+	return string(buf[:got]), .Ok
+}
+
+// text as a T (strings in allocator); false: not one (v partly written).
+json_store_decode :: proc(text: string, v: ^$T, allocator := context.allocator) -> bool {
+	return jg.unmarshal_string(text, v, allocator = allocator) == nil
+}
+
+// One entry of a list read as []json.Value, as an E; false (e zeroed): not one.
+json_store_entry :: proc(raw: json.Value, e: ^$E, allocator := context.allocator) -> bool {
+	text, err := json.marshal(raw, {}, context.temp_allocator)
+	if err == nil && json_store_decode(string(text), e, allocator) do return true
+	e^ = {}
+	return false
+}
+
+// v as the file's text (temp allocator): compact, one line, invalid UTF-8 as U+FFFD.
+json_store_encode :: proc(v: $T) -> string {
+	out, err := json.marshal(v, {}, context.temp_allocator)
+	if err != nil do return ""
+	// marshal writes an invalid byte as \xNN, which no JSON reader takes
+	b := strings.builder_make(0, len(out) + 1, context.temp_allocator)
+	for i := 0; i < len(out); i += 1 {
+		if out[i] == '\\' && i + 1 < len(out) {
+			if out[i + 1] == 'x' {
+				strings.write_string(&b, `\ufffd`)
+				i += 3
+			} else {
+				strings.write_bytes(&b, out[i:i + 2])
+				i += 1
+			}
+			continue
+		}
+		strings.write_byte(&b, out[i])
+	}
+	strings.write_byte(&b, '\n')
+	return strings.to_string(b)
+}
+
+// Writes v to path. "" = written, else why not.
+json_store_save :: proc(path: string, v: $T) -> string {
+	text := json_store_encode(v)
+	if text == "" do return "could not encode it"
+	return json_store_write(path, text)
+}
+
+// Writes text (json_store_encode's) to path (above). "" = written, else why not.
+json_store_write :: proc(path, text: string) -> string {
+	if path == "" do return "no path"
+	if why := json_store_set_aside(path); why != "" do return why
+	dir := filepath.dir(path)
+	if !os.is_dir(dir) do if err := os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}); err != nil do return fmt.tprint(err)
+	rnd: [8]u8
+	crypto.rand_bytes(rnd[:])
+	tmp := fmt.tprintf("%s.tmp-%s", path, hex.encode(rnd[:], context.temp_allocator))
+	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
+	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+	if fd < 0 do return fmt.tprintf("cannot write %s", tmp)
+	ok := true
+	for rest := transmute([]u8)text; ok && len(rest) > 0; {
+		n := posix.write(fd, raw_data(rest), uint(len(rest)))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do ok = false
+		else do rest = rest[n:]
+	}
+	ok = ok && posix.fsync(fd) == .OK
+	posix.close(fd)
+	if !ok || posix.rename(ctmp, strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
+		posix.unlink(ctmp)
+		return fmt.tprintf("cannot write %s", path)
+	}
+	return ""
+}
+
+// Moves or copies path aside as json_store_mark asked (once). "" = done or nothing to do.
+@(private = "file")
+json_store_set_aside :: proc(path: string) -> string {
+	sync.guard(&store.mu)
+	kind, marked := store.aside[path]
+	if !marked do return ""
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	aside := fmt.tprintf("%s.unreadable-%d", path, time.to_unix_seconds(time.now()))
+	for n := 2; os.exists(aside); n += 1 do aside = fmt.tprintf("%s.unreadable-%d-%d", path, time.to_unix_seconds(time.now()), n) // never over an earlier one
+	caside := strings.clone_to_cstring(aside, context.temp_allocator)
+	ok := true
+	switch kind {
+	case .Move:
+		ok = posix.rename(cpath, caside) == 0 || posix.errno() == .ENOENT
+	case .Copy:
+		data, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil {
+			ok = !os.exists(path)
+			break
+		}
+		fd := posix.open(caside, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+		ok = fd >= 0
+		for rest := data; ok && len(rest) > 0; {
+			n := posix.write(fd, raw_data(rest), uint(len(rest)))
+			if n < 0 && posix.errno() == .EINTR do continue
+			if n <= 0 do ok = false
+			else do rest = rest[n:]
+		}
+		if fd >= 0 {
+			ok = ok && posix.fsync(fd) == .OK
+			posix.close(fd)
+			if !ok do posix.unlink(caside)
+		}
+	}
+	if !ok do return fmt.tprintf("cannot keep a copy of %s before writing it", path)
+	if os.exists(aside) do log_ln("Deckhand: kept", path, "as it was in", aside)
+	key, _ := delete_key(&store.aside, path)
+	delete(key, runtime.heap_allocator())
+	return ""
+}

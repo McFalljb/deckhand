@@ -1053,9 +1053,7 @@ panel_v2_fields_prompt_text_and_claude_transcript :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(pa_captured_body, `"text":"Focus on tests"`), pa_captured_body)
 
 	// 3. Claude / standalone Agy subagent card click opens validated transcript excerpt in a tab and rejects unsafe paths.
-	tmp_dir := fmt.tprintf("%s/dh-claude-sub-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	_ = os.make_directory_all(tmp_dir)
-	defer os.remove_all(tmp_dir)
+	tmp_dir := tk_dir(t, "dh-claude-sub")
 	jsonl_path := fmt.tprintf("%s/agent-1.jsonl", tmp_dir)
 	_ = os.write_entire_file(jsonl_path, transmute([]u8)string(`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Found the bug in ui_panel.odin"}]}}` + "\n"))
 
@@ -1119,24 +1117,11 @@ panel_subagent_transcript_refuses_agy_and_redacts_secrets :: proc(t: ^testing.T)
 		_ = os.make_directory_all(d)
 	}
 
-	old_home, had_home := os.lookup_env("HOME", context.temp_allocator)
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
-	old_tmp, had_tmp := os.lookup_env("TMPDIR", context.temp_allocator)
-	old_claude, had_claude := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
+	tk_env_keep(t, "HOME", "DECKHAND_DATA_DIR", "TMPDIR", "CLAUDE_CONFIG_DIR")
 	os.set_env("HOME", fake_home)
 	os.set_env("DECKHAND_DATA_DIR", fake_data)
 	os.set_env("TMPDIR", fake_tmp)
 	os.unset_env("CLAUDE_CONFIG_DIR")
-	defer {
-		if had_home do os.set_env("HOME", old_home)
-		else do os.unset_env("HOME")
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
-		if had_tmp do os.set_env("TMPDIR", old_tmp)
-		else do os.unset_env("TMPDIR")
-		if had_claude do os.set_env("CLAUDE_CONFIG_DIR", old_claude)
-		else do os.unset_env("CLAUDE_CONFIG_DIR")
-	}
 
 	excerpt_dir := fmt.tprintf("%s/deckhand-subagents-%d", fake_tmp, u64(posix.getuid()))
 

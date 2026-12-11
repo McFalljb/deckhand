@@ -93,11 +93,8 @@ web_view_new_choices_section :: proc(t: ^testing.T) {
 	state = State{}
 	defer state = State{}
 	// never the developer's own Claude or Codex folders
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	defer os.set_env("HOME", old_home)
-	home := fmt.tprintf("%s/deckhand-web-new-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	os.make_directory_all(home)
-	defer os.remove_all(home)
+	tk_env_keep(t, "HOME")
+	home := tk_dir(t, "deckhand-web-new")
 	os.set_env("HOME", home)
 	os.unset_env("CLAUDE_CONFIG_DIR")
 	harness_installed_probe[.Pi] = proc() -> bool {return true}

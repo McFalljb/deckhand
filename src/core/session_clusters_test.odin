@@ -353,7 +353,7 @@ session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^tes
 
 	old_home_root := home_root
 	old_claude := os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
-	old_data_dir, had_data_dir := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	defer {
 		home_root = old_home_root
 		if old_claude != "" {
@@ -361,8 +361,6 @@ session_clusters_sql_grouping_account_isolation_and_no_raw_paths :: proc(t: ^tes
 		} else {
 			os.unset_env("CLAUDE_CONFIG_DIR")
 		}
-		if had_data_dir do os.set_env("DECKHAND_DATA_DIR", old_data_dir)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 		_ = os.remove_all(root)
 	}
 	home_root = data_d
@@ -459,23 +457,12 @@ session_stats_tail_streams_above_stream_cap_and_resets_streaks :: proc(t: ^testi
 	old_home := home_root
 	old_max_tr := memory_max_transcript_bytes
 	old_max_st := memory_max_stats_stream_bytes
-	old_data_env, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
-	old_pi_env, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	old_cl_env, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
-	old_cx_env, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR", "PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
 	defer {
 		memory_sync_reset()
 		home_root = old_home
 		memory_max_transcript_bytes = old_max_tr
 		memory_max_stats_stream_bytes = old_max_st
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data_env)
-		else do os.unset_env("DECKHAND_DATA_DIR")
-		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
-		else do os.unset_env("PI_CODING_AGENT_DIR")
-		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl_env)
-		else do os.unset_env("CLAUDE_CONFIG_DIR")
-		if had_cx do os.set_env("CODEX_HOME", old_cx_env)
-		else do os.unset_env("CODEX_HOME")
 		_ = os.remove_all(root)
 	}
 
@@ -560,21 +547,10 @@ session_stats_giant_tool_result_preserves_identical_call_streak :: proc(t: ^test
 	os.make_directory_all(repo_d)
 
 	old_home := home_root
-	old_data_env, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
-	old_pi_env, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	old_cl_env, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
-	old_cx_env, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR", "PI_CODING_AGENT_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
 	defer {
 		memory_sync_reset()
 		home_root = old_home
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data_env)
-		else do os.unset_env("DECKHAND_DATA_DIR")
-		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
-		else do os.unset_env("PI_CODING_AGENT_DIR")
-		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl_env)
-		else do os.unset_env("CLAUDE_CONFIG_DIR")
-		if had_cx do os.set_env("CODEX_HOME", old_cx_env)
-		else do os.unset_env("CODEX_HOME")
 		_ = os.remove_all(root)
 	}
 
@@ -617,13 +593,11 @@ session_clusters_window_function_samples_and_index_plan :: proc(t: ^testing.T) {
 	os.make_directory_all(data_d)
 
 	old_home_root := home_root
-	old_data_dir, had_data_dir := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	memory_sync_reset()
 	defer {
 		memory_sync_reset()
 		home_root = old_home_root
-		if had_data_dir do os.set_env("DECKHAND_DATA_DIR", old_data_dir)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 		_ = os.remove_all(root)
 	}
 	home_root = data_d

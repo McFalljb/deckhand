@@ -381,73 +381,27 @@ web_push_write_all :: proc(fd: posix.FD, data: []u8) -> bool {
 	return true
 }
 
-// Writes data atomically with 0600 perms (O_EXCL|O_NOFOLLOW temp file beside target, fsync, rename).
 @(private = "file")
-web_push_write_0600 :: proc(path: string, data: []u8) -> bool {
-	if path == "" do return false
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) == .OK && !posix.S_ISREG(st.st_mode) do return false
-	rnd: [8]u8
-	crypto.rand_bytes(rnd[:])
-	tmp := fmt.tprintf("%s.tmp-%s", path, string(hex.encode(rnd[:], context.temp_allocator)))
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false
-	good := web_push_write_all(fd, data) && posix.fsync(fd) == .OK
-	posix.close(fd)
-	if good do good = posix.rename(ctmp, cpath) == 0
-	if !good {
-		posix.unlink(ctmp)
-		return false
-	}
-	return true
-}
-
-// Reads a regular file (O_NOFOLLOW) up to max_bytes.
-@(private = "file")
-web_push_read_capped :: proc(path: string, max_bytes: int, allocator := context.temp_allocator) -> (text: string, ok: bool) {
-	if path == "" do return "", false
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC, .NONBLOCK})
-	if fd < 0 do return "", false
-	defer posix.close(fd)
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", false
-	if st.st_size <= 0 || int(st.st_size) > max_bytes do return "", false
-	buf := make([]u8, int(st.st_size) + 1, context.temp_allocator)
-	got := 0
-	for got < len(buf) {
-		room := len(buf) - got
-		n := posix.read(fd, &buf[got], uint(room))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", false
-		}
-		if n == 0 do break
-		got += n
-	}
-	if got > max_bytes do return "", false
-	return strings.clone(string(buf[:got]), allocator), true
+Web_Push_Vapid_File :: struct {
+	v:                       int,
+	private_key, public_key: string,
 }
 
 web_push_vapid_encode :: proc(priv: [32]u8, pub: [65]u8) -> string {
-	priv := priv
-	pub := pub
-	priv_b64 := web_push_b64url_encode(priv[:], context.temp_allocator)
-	pub_b64 := web_push_b64url_encode(pub[:], context.temp_allocator)
-	return fmt.tprintf(`{{"v":1,"private_key":"%s","public_key":"%s"}}` + "\n", priv_b64, pub_b64)
+	priv, pub := priv, pub
+	return json_store_encode(Web_Push_Vapid_File{1, web_push_b64url_encode(priv[:], context.temp_allocator), web_push_b64url_encode(pub[:], context.temp_allocator)})
 }
 
 web_push_vapid_decode :: proc(text: string) -> (priv: [32]u8, pub: [65]u8, ok: bool) {
-	if len(text) == 0 || len(text) > WEB_PUSH_VAPID_FILE_MAX do return {}, {}, false
-	v, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
-	if err != nil do return {}, {}, false
-	o, is_obj := v.(json.Object)
-	if !is_obj do return {}, {}, false
-	priv_s, _ := o["private_key"].(json.String)
-	pub_s, _ := o["public_key"].(json.String)
-	priv_raw, pok := web_push_b64url_decode(priv_s, context.temp_allocator)
-	pub_raw, uok := web_push_b64url_decode(pub_s, context.temp_allocator)
+	f: Web_Push_Vapid_File
+	if len(text) > WEB_PUSH_VAPID_FILE_MAX || !json_store_decode(text, &f, context.temp_allocator) do return {}, {}, false
+	return web_push_vapid_of(f)
+}
+
+@(private = "file")
+web_push_vapid_of :: proc(f: Web_Push_Vapid_File) -> (priv: [32]u8, pub: [65]u8, ok: bool) {
+	priv_raw, pok := web_push_b64url_decode(f.private_key, context.temp_allocator)
+	pub_raw, uok := web_push_b64url_decode(f.public_key, context.temp_allocator)
 	if !pok || !uok || len(priv_raw) != 32 || len(pub_raw) != 65 || pub_raw[0] != 0x04 do return {}, {}, false
 	pk: ecdsa.Private_Key
 	defer ecdsa.private_key_clear(&pk)
@@ -460,59 +414,63 @@ web_push_vapid_decode :: proc(text: string) -> (priv: [32]u8, pub: [65]u8, ok: b
 	return priv, pub, true
 }
 
+// web_push_subscriptions.json, and one of its subscriptions.
+@(private = "file")
+Web_Push_Subs_File :: struct($E: typeid) {
+	v:             int,
+	subscriptions: []E,
+}
+@(private = "file")
+Web_Push_Sub_Entry :: struct {
+	device_id, endpoint, p256dh, auth: string,
+	created:                           i64,
+}
+
 web_push_subs_encode :: proc(list: []Web_Push_Sub) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"v":1,"subscriptions":[`)
+	f := Web_Push_Subs_File(Web_Push_Sub_Entry){v = 1, subscriptions = make([]Web_Push_Sub_Entry, len(list), context.temp_allocator)}
 	for &s, i in list {
-		if i > 0 do strings.write_byte(&b, ',')
-		strings.write_string(&b, `{"device_id":`)
-		json_quote(&b, s.device_id)
-		strings.write_string(&b, `,"endpoint":`)
-		json_quote(&b, s.endpoint)
-		p256dh_b64 := web_push_b64url_encode(s.p256dh[:], context.temp_allocator)
-		auth_b64 := web_push_b64url_encode(s.auth[:], context.temp_allocator)
-		fmt.sbprintf(&b, `,"p256dh":"%s","auth":"%s","created":%d}}`, p256dh_b64, auth_b64, s.created)
+		f.subscriptions[i] = {s.device_id, s.endpoint, web_push_b64url_encode(s.p256dh[:], context.temp_allocator), web_push_b64url_encode(s.auth[:], context.temp_allocator), s.created}
 	}
-	strings.write_string(&b, "]}\n")
-	return strings.to_string(b)
+	return json_store_encode(f)
 }
 
 web_push_subs_decode :: proc(text: string, allocator := context.allocator) -> []Web_Push_Sub {
+	f: Web_Push_Subs_File(json.Value)
+	if len(text) > WEB_PUSH_SUBS_FILE_MAX || !json_store_decode(text, &f, context.temp_allocator) do return {}
+	return web_push_subs_of(f.subscriptions, allocator)
+}
+
+@(private = "file")
+web_push_subs_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path := "") -> []Web_Push_Sub {
 	out := make([dynamic]Web_Push_Sub, allocator)
-	if len(text) == 0 || len(text) > WEB_PUSH_SUBS_FILE_MAX do return out[:]
-	v, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
-	if err != nil do return out[:]
-	root, is_obj := v.(json.Object)
-	if !is_obj do return out[:]
-	arr, is_arr := root["subscriptions"].(json.Array)
-	if !is_arr do return out[:]
-	for e in arr {
+	bad := false // an entry not readable or corrupt (json_store_skipped); one dropped on purpose is not
+	for r in raw {
 		if len(out) >= WEB_PUSH_SUBS_MAX do break
-		o, ok := e.(json.Object)
-		if !ok do continue
-		dev_id, _ := o["device_id"].(json.String)
-		endpoint, _ := o["endpoint"].(json.String)
-		p256_s, _ := o["p256dh"].(json.String)
-		auth_s, _ := o["auth"].(json.String)
-		created, _ := o["created"].(json.Integer)
-		if len(dev_id) == 0 || len(dev_id) > 64 do continue
-		if _, eok := web_push_endpoint_origin(endpoint, context.temp_allocator); !eok do continue
-		p256, auth, kok := web_push_validate_keys(p256_s, auth_s)
-		if !kok do continue
+		e: Web_Push_Sub_Entry
+		p256: [65]u8
+		auth: [16]u8
+		kok := false
+		if json_store_entry(r, &e, context.temp_allocator) && len(e.device_id) > 0 && len(e.device_id) <= 64 do p256, auth, kok = web_push_validate_keys(e.p256dh, e.auth)
+		if kok do _, kok = web_push_endpoint_origin(e.endpoint, context.temp_allocator) // subscribe refuses these: one stored is corrupt
+		if !kok {
+			bad = true
+			continue
+		}
 		dup := false
-		for existing in out do if existing.endpoint == endpoint {
+		for existing in out do if existing.endpoint == e.endpoint {
 			dup = true
 			break
 		}
 		if dup do continue
 		append(&out, Web_Push_Sub{
-			device_id = strings.clone(dev_id, allocator),
-			endpoint  = strings.clone(endpoint, allocator),
+			device_id = strings.clone(e.device_id, allocator),
+			endpoint  = strings.clone(e.endpoint, allocator),
 			p256dh    = p256,
 			auth      = auth,
-			created   = created,
+			created   = e.created,
 		})
 	}
+	if bad do json_store_skipped(path)
 	return out[:]
 }
 
@@ -554,17 +512,19 @@ web_push_load_locked :: proc() {
 	web_push.loaded = true
 	heap := runtime.heap_allocator()
 	if web_push.subs == nil do web_push.subs = make([dynamic]Web_Push_Sub, heap)
-	if text, ok := web_push_read_capped(web_push_vapid_path(), WEB_PUSH_VAPID_FILE_MAX, context.temp_allocator); ok {
-		if priv, pub, vok := web_push_vapid_decode(text); vok {
+	vf: Web_Push_Vapid_File
+	if json_store_load(web_push_vapid_path(), &vf, WEB_PUSH_VAPID_FILE_MAX, nofollow = true, allocator = context.temp_allocator) == .Ok {
+		if priv, pub, vok := web_push_vapid_of(vf); vok {
 			web_push.vapid_priv = priv
 			web_push.vapid_pub = pub
 			delete(web_push.vapid_pub_b64, heap)
 			web_push.vapid_pub_b64 = web_push_b64url_encode(pub[:], heap)
 			web_push.has_vapid = true
-		}
+		} else do json_store_unusable(web_push_vapid_path()) // the new pair never replaces it unkept
 	}
-	if text, ok := web_push_read_capped(web_push_subs_path(), WEB_PUSH_SUBS_FILE_MAX, context.temp_allocator); ok {
-		list := web_push_subs_decode(text, heap)
+	sf: Web_Push_Subs_File(json.Value)
+	if json_store_load(web_push_subs_path(), &sf, WEB_PUSH_SUBS_FILE_MAX, nofollow = true, allocator = context.temp_allocator) == .Ok {
+		list := web_push_subs_of(sf.subscriptions, heap, web_push_subs_path())
 		for s in list do append(&web_push.subs, s)
 		delete(list, heap)
 	}
@@ -584,9 +544,7 @@ web_push_save_subs :: proc() {
 		sync.guard(&web_push.mu)
 		text = web_push_subs_encode(web_push.subs[:])
 	}
-	if !web_push_write_0600(path, transmute([]u8)text) {
-		log_ln("Deckhand: cannot write", path)
-	}
+	if why := json_store_write(path, text); why != "" do log_ln("Deckhand:", why)
 }
 
 // Serialized atomic save of web_push_vapid.json (strict lock order: save_mu -> mu -> unlock mu -> disk).
@@ -601,9 +559,7 @@ web_push_save_vapid :: proc() {
 		if !web_push.has_vapid do return
 		text = web_push_vapid_encode(web_push.vapid_priv, web_push.vapid_pub)
 	}
-	if !web_push_write_0600(path, transmute([]u8)text) {
-		log_ln("Deckhand: cannot write", path)
-	}
+	if why := json_store_write(path, text); why != "" do log_ln("Deckhand:", why)
 }
 
 @(private = "file")
@@ -627,15 +583,16 @@ web_push_prune_unpaired_locked :: proc(paired: []string) -> bool {
 }
 
 // Loads persisted push state at startup (or first notice after restart) and prunes any subscriptions
-// belonging to devices that are no longer paired or expired on load. Never nests web.mu and web_push.mu.
+// belonging to devices that are no longer paired or expired on load, once web-devices.json read clean
+// (a device skipped there is not unpaired). Never nests web.mu and web_push.mu.
 web_push_startup_load :: proc(now_unix := i64(0)) {
 	now := now_unix > 0 ? now_unix : time.to_unix_seconds(time.now())
-	paired := web_paired_device_ids(now, context.temp_allocator)
+	paired, clean := web_paired_device_ids(now, context.temp_allocator)
 	pruned := false
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
-		pruned = web_push_prune_unpaired_locked(paired)
+		if clean do pruned = web_push_prune_unpaired_locked(paired)
 	}
 	if pruned do web_push_save_subs()
 }
@@ -981,13 +938,13 @@ web_push_notify_notice :: proc(n: Notice) {
 @(private = "file")
 web_push_enqueue_payload :: proc(payload: string, only_device := "", now_unix := i64(0)) -> (queued: int) {
 	now := now_unix > 0 ? now_unix : time.to_unix_seconds(time.now())
-	paired := web_paired_device_ids(now, context.temp_allocator)
+	paired, clean := web_paired_device_ids(now, context.temp_allocator)
 	vapid_created := false
 	pruned := false
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
-		pruned = web_push_prune_unpaired_locked(paired)
+		if clean do pruned = web_push_prune_unpaired_locked(paired) // else kept for a clean load, and not sent to (below)
 		if len(web_push.subs) == 0 || web_push.stopping {
 			// Skip enqueueing; still persist any pruned orphans outside lock below.
 		} else {
@@ -1000,6 +957,7 @@ web_push_enqueue_payload :: proc(payload: string, only_device := "", now_unix :=
 			if web_push.queue == nil do web_push.queue = make([dynamic]Web_Push_Job, heap)
 			for s in web_push.subs {
 				if only_device != "" && s.device_id != only_device do continue
+				if !web_push_id_in(s.device_id, paired) do continue
 				if len(web_push.queue) >= WEB_PUSH_QUEUE_MAX {
 					web_push_job_free(&web_push.queue[0])
 					ordered_remove(&web_push.queue, 0)

@@ -23,17 +23,7 @@ R2_CONTROL :: core.Caller{kind = .Control}
 
 @(private = "file")
 r2_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in core.terms {
-		core.term_free(t)
-		free(t)
-	}
-	clear(&core.terms)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}}
-	core.persist = {}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	context.allocator = tk_window_reset()
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")

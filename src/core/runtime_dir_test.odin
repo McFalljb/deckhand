@@ -8,19 +8,10 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
-
-@(private = "file")
-rt_dir :: proc(name: string) -> string {
-	d := fmt.tprintf("%s/rt-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(d)
-	return d
-}
 
 @(test)
 runtime_dir_checks :: proc(t: ^testing.T) {
-	d := rt_dir("rt")
-	defer os.remove_all(d)
+	d := tk_dir(t, "rt")
 	// fine: made, and made private
 	ok_dir := fmt.tprintf("%s/run", d)
 	testing.expect_value(t, runtime_dir_prepare(ok_dir, RUNTIME_CORE_NEED), "")

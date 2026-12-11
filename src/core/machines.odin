@@ -47,7 +47,6 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
-import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -169,7 +168,7 @@ Machine :: struct {
 	os:        string,
 	arch:      string,
 	core_path: string, // "~/…" (MACHINE_CORE_PATHS), from os
-	via:       string,
+	via:       string `json:"via,omitempty"`,
 }
 
 MACHINES_FILE :: "machines.json"
@@ -551,64 +550,36 @@ machines_path :: proc() -> string {
 	return fmt.tprintf("%s/%s", strings.trim_right(home_root, "/"), MACHINES_FILE)
 }
 
-// Reads path ("" or missing: none). Strings in allocator.
+MACHINES_FILE_MAX :: 1 << 20
+
+// Reads path ("" or missing: none; a bad entry skipped). ok false: the file is there but could not
+// be read (json_store.odin keeps it). Strings in allocator.
 machines_read :: proc(path: string, allocator := context.allocator) -> (list: [dynamic]Machine, next: u64, ok: bool) {
 	list = make([dynamic]Machine, allocator)
-	next = 1
-	b, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return list, next, !os.exists(path)
-	v, jerr := jg.parse_string(string(b), .JSON, true, context.temp_allocator)
-	if jerr != nil do return list, next, false
-	obj, is := v.(json.Object)
-	if !is do return list, next, false
-	if n, nok := obj["next"].(json.Integer); nok && n >= 1 && n <= MACHINE_NO_MAX + 1 do next = u64(n)
-	arr, _ := obj["machines"].(json.Array)
-	str :: proc(o: json.Object, k: string, a: runtime.Allocator) -> string {
-		s, _ := o[k].(json.String)
-		return strings.clone(s, a)
+	f: struct {
+		next:     i64,
+		machines: []json.Value,
 	}
-	for e in arr {
-		o, eok := e.(json.Object)
-		if !eok do continue
-		no, nok := o["no"].(json.Integer)
-		if !nok || no < 1 || no > MACHINE_NO_MAX do continue
-		m := Machine{no = u64(no), name = str(o, "name", allocator), target = str(o, "target", allocator), os = str(o, "os", allocator), arch = str(o, "arch", allocator), core_path = str(o, "core_path", allocator), via = str(o, "via", allocator)}
+	got := json_store_load(path, &f, MACHINES_FILE_MAX, allocator = context.temp_allocator)
+	next = f.next >= 1 && f.next <= MACHINE_NO_MAX + 1 ? u64(f.next) : 1
+	for raw in f.machines {
+		m: Machine
+		if !json_store_entry(raw, &m, allocator) || m.no < 1 || m.no > MACHINE_NO_MAX {
+			json_store_skipped(path)
+			continue
+		}
 		append(&list, m)
 		if m.no >= next do next = m.no + 1
 	}
-	return list, next, true
+	return list, next, got != .Unreadable
 }
 
-// Writes the registry, 0600, through a temp file and a rename. "" = written.
+// Writes the registry (json_store.odin: 0600, a temp file and a rename). "" = written.
 machines_write :: proc(path: string, list: []Machine, next: u64) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"next":%d,"machines":[`, next)
-	for m, i in list {
-		if i > 0 do strings.write_byte(&b, ',')
-		fmt.sbprintf(&b, `{{"no":%d`, m.no)
-		for kv in ([?][2]string{{"name", m.name}, {"target", m.target}, {"os", m.os}, {"arch", m.arch}, {"core_path", m.core_path}}) {
-			fmt.sbprintf(&b, `,"%s":`, kv[0])
-			json_quote(&b, kv[1])
-		}
-		if m.via != "" {
-			strings.write_string(&b, `,"via":`)
-			json_quote(&b, m.via)
-		}
-		strings.write_byte(&b, '}')
-	}
-	strings.write_string(&b, "]}\n")
-	text := strings.to_string(b)
-	tmp := fmt.tprintf("%s.new", path)
-	os.remove(tmp)
-	fd := posix.open(strings.clone_to_cstring(tmp, context.temp_allocator), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return fmt.tprintf("cannot write %s", tmp)
-	ok := posix.write(fd, raw_data(text), uint(len(text))) == len(text)
-	posix.close(fd)
-	if !ok || posix.rename(strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		os.remove(tmp)
-		return fmt.tprintf("cannot write %s", path)
-	}
-	return ""
+	return json_store_save(path, struct {
+		next:     u64,
+		machines: []Machine,
+	}{next, list})
 }
 
 // ---- the links (main thread) ----

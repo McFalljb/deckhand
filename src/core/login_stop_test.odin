@@ -7,7 +7,6 @@ package core
 
 import "core:fmt"
 import "core:os"
-import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -91,9 +90,7 @@ ls_stop_works :: proc(pid: i32, start: i64, wait: time.Duration) -> bool {return
 // The holder from another login: its socket goes only once the process is gone.
 @(test)
 holder_replace_other_login_keeps_a_live_socket :: proc(t: ^testing.T) {
-	d := fmt.tprintf("%s/lsr-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(d)
-	defer os.remove_all(d)
+	d := tk_dir(t, "lsr")
 	sock := fmt.tprintf("%s/holder-0123abcd.sock", d)
 	pid := ls_orphan(t)
 	if !testing.expect(t, pid > 0) do return

@@ -10,19 +10,10 @@ import "core:time"
 import jg "../jsonguard"
 import sq "../sqlite"
 
-@(private = "file")
-so_make_temp_dir :: proc(t: ^testing.T, prefix: string) -> string {
-	dir, err := os.make_directory_temp("", prefix, context.temp_allocator)
-	testing.expectf(t, err == nil && dir != "", "make temp dir %s: %v", prefix, err)
-	real := fs_real(dir, context.temp_allocator)
-	return real != "" ? real : dir
-}
-
 // 1. Idempotent v10 -> v11 SQLite migration preserves existing rows & adds all 7 new session_stats columns.
 @(test)
 subagent_obs_v10_to_v11_migration_idempotent :: proc(t: ^testing.T) {
-	dir := so_make_temp_dir(t, "dh-so-mig-*")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dh-so-mig")
 	db_path := fmt.tprintf("%s/memory-index.db", dir)
 
 	// Seed a frozen v10 database (without the 7 v11 columns).
@@ -117,8 +108,7 @@ subagent_obs_extraction_and_memory_query_columns :: proc(t: ^testing.T) {
 	testing.expect_value(t, subagent_extract_active_agent_tag(`<active_agent name="blender-artist"/>`), "blender-artist")
 	testing.expect_value(t, subagent_extract_role_from_path("deckhand.reviewer/run-1/session.jsonl"), "deckhand.reviewer")
 
-	root := so_make_temp_dir(t, "dh-so-idx-*")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-so-idx")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	pi_agent := fmt.tprintf("%s/pi-agent", root)
@@ -136,17 +126,12 @@ subagent_obs_extraction_and_memory_query_columns :: proc(t: ^testing.T) {
 	old_cooldown := memory_sync_cooldown
 	memory_sync_cooldown = 0
 	memory_sync_reset()
-	old_data_env, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
-	old_pi_env, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR", "PI_CODING_AGENT_DIR")
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data_env)
-		else do os.unset_env("DECKHAND_DATA_DIR")
-		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi_env)
-		else do os.unset_env("PI_CODING_AGENT_DIR")
 		for &osess in state.open_sessions do delete(osess.tabs)
 		delete(state.open_sessions)
 		delete(state.projects)
@@ -259,8 +244,7 @@ subagent_obs_usage_pi_parent_vs_subagents_and_roles :: proc(t: ^testing.T) {
 	usage_pi_reset_for_test()
 	defer usage_pi_reset_for_test()
 
-	dir := so_make_temp_dir(t, "dh-so-usage-*")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dh-so-usage")
 
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
 	run_w1 := fmt.tprintf("%s/parent-1/run-1", proj)
@@ -359,16 +343,13 @@ subagent_obs_usage_pi_parent_vs_subagents_and_roles :: proc(t: ^testing.T) {
 // 4. Routing telemetry per-role grouping alongside backward-compatible parent routing.
 @(test)
 subagent_obs_routing_telemetry_per_role :: proc(t: ^testing.T) {
-	dir := so_make_temp_dir(t, "dh-so-rt-*")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dh-so-rt")
 
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	memory_sync_reset()
 	os.set_env("DECKHAND_DATA_DIR", dir)
 	defer {
 		memory_sync_reset()
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 	}
 
 	db, oerr := memory_open_db(memory_db_path())
@@ -433,14 +414,13 @@ subagent_obs_routing_telemetry_per_role :: proc(t: ^testing.T) {
 // 5. Session clusters unlock subagent runs with agent_role attribution.
 @(test)
 subagent_obs_session_clusters_on_subagents :: proc(t: ^testing.T) {
-	root := so_make_temp_dir(t, "dh-so-clusters-*")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-so-clusters")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	os.make_directory_all(ddir)
 	os.make_directory_all(notes)
 
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	old_home := home_root
 	memory_sync_reset()
 	home_root = ddir
@@ -448,8 +428,6 @@ subagent_obs_session_clusters_on_subagents :: proc(t: ^testing.T) {
 	defer {
 		memory_sync_reset()
 		home_root = old_home
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 	}
 
 	db, oerr := memory_open_db(memory_db_path())
@@ -487,8 +465,7 @@ when TEST_HOOKS {
 // 6. Problem detectors retry_loop & high_compaction on subagent runs with root-session collapse and role attribution.
 @(test)
 subagent_obs_problem_detectors_retry_loop_and_high_compaction :: proc(t: ^testing.T) {
-	dir := so_make_temp_dir(t, "dh-so-prob-*")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dh-so-prob")
 	db_path := fmt.tprintf("%s/memory-index.db", dir)
 
 	db, oerr := memory_open_db(db_path)
@@ -624,8 +601,7 @@ subagent_obs_problem_detectors_retry_loop_and_high_compaction :: proc(t: ^testin
 //    CAS guard -> approve (ledger-backed) -> undo -> dismiss (with rejection suppression).
 @(test)
 subagent_obs_profile_proposal_lifecycle :: proc(t: ^testing.T) {
-	root := so_make_temp_dir(t, "dh-so-prop-*")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-so-prop")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	run_dir := fmt.tprintf("%s/run", root)
@@ -634,15 +610,13 @@ subagent_obs_profile_proposal_lifecycle :: proc(t: ^testing.T) {
 	os.make_directory_all(run_dir)
 
 	old_state := state
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	pending_proposals_reset_cache_for_test()
 	claude_reload_watch_reset()
 	defer {
 		claude_reload_watch_reset()
 		pending_proposals_reset_cache_for_test()
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 		state = old_state
 	}
 	state = State{}
@@ -786,12 +760,11 @@ subagent_obs_profile_proposal_lifecycle :: proc(t: ^testing.T) {
 //    parent-session clusters; they isolate in their own 'subagent' bucket.
 @(test)
 subagent_obs_r1_unlabelled_subagents_isolated_from_parent_clusters :: proc(t: ^testing.T) {
-	root := so_make_temp_dir(t, "dh-so-r1-cl-*")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-so-r1-cl")
 	ddir := fmt.tprintf("%s/data", root)
 	os.make_directory_all(ddir)
 
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	old_home := home_root
 	memory_sync_reset()
 	home_root = ddir
@@ -799,8 +772,6 @@ subagent_obs_r1_unlabelled_subagents_isolated_from_parent_clusters :: proc(t: ^t
 	defer {
 		memory_sync_reset()
 		home_root = old_home
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 	}
 
 	db, oerr := memory_open_db(memory_db_path())
@@ -856,8 +827,7 @@ subagent_obs_r1_unlabelled_subagents_isolated_from_parent_clusters :: proc(t: ^t
 //    staging and approval for all ops, and must preserve existing frontmatter verbatim on disk.
 @(test)
 subagent_obs_r1_frontmatter_injection_refused_and_preserved :: proc(t: ^testing.T) {
-	root := so_make_temp_dir(t, "dh-so-r1-fm-*")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-so-r1-fm")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	run_dir := fmt.tprintf("%s/run", root)
@@ -866,15 +836,13 @@ subagent_obs_r1_frontmatter_injection_refused_and_preserved :: proc(t: ^testing.
 	os.make_directory_all(run_dir)
 
 	old_state := state
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	pending_proposals_reset_cache_for_test()
 	claude_reload_watch_reset()
 	defer {
 		claude_reload_watch_reset()
 		pending_proposals_reset_cache_for_test()
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 		state = old_state
 	}
 	state = State{}
@@ -984,8 +952,7 @@ subagent_obs_r1_frontmatter_injection_refused_and_preserved :: proc(t: ^testing.
 //     the profile on disk, preview marks stale and approval is refused without overwriting user's file.
 @(test)
 subagent_obs_r1_absent_file_hash_pinning_stale_and_refused :: proc(t: ^testing.T) {
-	root := so_make_temp_dir(t, "dh-so-r1-abs-*")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-so-r1-abs")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	run_dir := fmt.tprintf("%s/run", root)
@@ -994,15 +961,13 @@ subagent_obs_r1_absent_file_hash_pinning_stale_and_refused :: proc(t: ^testing.T
 	os.make_directory_all(run_dir)
 
 	old_state := state
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	pending_proposals_reset_cache_for_test()
 	claude_reload_watch_reset()
 	defer {
 		claude_reload_watch_reset()
 		pending_proposals_reset_cache_for_test()
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 		state = old_state
 	}
 	state = State{}
@@ -1056,18 +1021,15 @@ subagent_obs_r1_absent_file_hash_pinning_stale_and_refused :: proc(t: ^testing.T
 //     review_loop friction), and review_loop subagent_outcomes uses real friction thresholds (>=3 err_streak, >=4 retries, >=3 compactions).
 @(test)
 subagent_obs_r1_reviewer_block_verdict_not_error_and_review_thresholds :: proc(t: ^testing.T) {
-	root := so_make_temp_dir(t, "dh-so-r1-rev-*")
-	defer os.remove_all(root)
+	root := tk_dir(t, "dh-so-r1-rev")
 	ddir := fmt.tprintf("%s/data", root)
 	os.make_directory_all(ddir)
 
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_DATA_DIR")
 	memory_sync_reset()
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	defer {
 		memory_sync_reset()
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
 	}
 
 	db_path := memory_db_path()
@@ -1144,8 +1106,7 @@ subagent_obs_r1_usage_role_ignores_tool_result_and_folds_other_bucket :: proc(t:
 	usage_pi_reset_for_test()
 	defer usage_pi_reset_for_test()
 
-	dir := so_make_temp_dir(t, "dh-so-r1-usage-*")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dh-so-r1-usage")
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
 	now := usage_now()
 	t_today := (now - 120) * 1000
@@ -1176,8 +1137,7 @@ subagent_obs_r1_usage_role_ignores_tool_result_and_folds_other_bucket :: proc(t:
 
 	// 2. Seed 18 distinct custom roles (> USAGE_SUBAGENT_ROLES_MAX=16) -> top 15 + folded "other" bucket = 16 rows
 	//    whose token & cost totals sum cleanly to subagent_month!
-	dir2 := so_make_temp_dir(t, "dh-so-r1-other-*")
-	defer os.remove_all(dir2)
+	dir2 := tk_dir(t, "dh-so-r1-other")
 	proj2 := fmt.tprintf("%s/--Users-test-proj2--", dir2)
 	for i in 0 ..< 18 {
 		rdir := fmt.tprintf("%s/parent-many/run-%d", proj2, i)

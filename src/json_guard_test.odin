@@ -629,14 +629,12 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/usage_claude.odin", "usage_claude_response_id", "jg.parse_string", "", ""}, // a headless claude's stdout line (256 KB cap for the whole run)
 		{"src/core/usage_claude.odin", "usage_claude_parse", "jg.parse_string", "", ""}, // its initialize and get_usage answers (one line each, of that run)
 		{"src/core/usage_pi.odin", "pi_parse_file", "jg.parse", "transcript", ""}, // pi session .jsonl lines (capped at USAGE_PI_FILE_MAX)
-		{"src/core/claude_status.odin", "hints_load", "jg.parse", "", ""},
 		{"src/core/claude_reload.odin", "restart_keys_digest", "jg.parse", "", ""},
 		{"src/core/claude_lists.odin", "read_plugins", "jg.parse", "", ""}, // a Claude settings.json's enabledPlugins (at most 4 MB, on a worker) // a Claude settings file's enabledPlugins (at most 4 MB; only once its stamp changed)
 		{"src/core/ctl.odin", "ctl_main", "jg.parse_string", "", ""},
 		{"src/core/ctl.odin", "json_path", "jg.parse_string", "", ""},
 		{"src/core/files_ops.odin", "files_copy_result", "jg.parse_string", "", ""}, // fs_copy's finished data (the core's)
 		{"src/core/files_ops.odin", "files_trash_result", "jg.parse_string", "", ""}, // delete_path's data (the core's)
-		{"src/core/machines.odin", "machines_read", "jg.parse_string", "", ""},
 		{"src/core/machine_install.odin", "core_tarball_release_size", "jg.parse_string", "", ""}, // the network (bounded: UPDATE_JSON_MAX)
 		{"src/core/machines.odin", "hub_msg_type", "jg.parse_string", "", ""},
 		{"src/core/machine_route.odin", "machine_term_frame", "jg.unmarshal", "", ""}, // a relayed RESIZE (≤ 512 bytes)
@@ -693,18 +691,15 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/socket.odin", "app_conn_line", "json.parse_string", "json_valid", ""},
 		{"src/core/titles.odin", "title_line", "jg.parse", "transcript", ""},
 		{"src/core/claude_panels.odin", "extract_jsonl_entry", "jg.parse_string", "", ""}, // subagent transcript JSONL excerpt (bounded 256 KiB tail)
-		{"src/core/web.odin", "web_devices_decode", "jg.parse_string", "", ""}, // web-devices.json
 		{"src/core/web_http.odin", "web_pair_body", "jg.parse_string", "", ""}, // a browser's /api/pair body (at most WEB_BODY_MAX)
 		{"src/core/web_http.odin", "web_hello_key", "jg.parse_string", "", ""}, // a browser's first WebSocket message (at most WEB_HELLO_MAX)
 		{"src/core/web_http.odin", "web_ping_reply", "jg.parse_string", "", ""}, // a browser's channel 0 heartbeat ping (at most WEB_PING_MAX)
 		{"src/core/web_jobs.odin", "job_draft_steps", "jg.parse_string", "", ""}, // a browser's job_draft steps (one command, at most WEB_MSG_MAX)
-		{"src/core/web_push.odin", "web_push_vapid_decode", "jg.parse_string", "", ""}, // web_push_vapid.json (at most WEB_PUSH_VAPID_FILE_MAX)
-		{"src/core/web_push.odin", "web_push_subs_decode", "jg.parse_string", "", ""}, // web_push_subscriptions.json (at most WEB_PUSH_SUBS_FILE_MAX)
 		{"src/core/web_push.odin", "web_push_subscribe_parse", "jg.parse_string", "", ""}, // /api/push/subscribe body (at most WEB_BODY_MAX)
 		{"src/core/web_push.odin", "web_push_unsubscribe_parse", "jg.parse_string", "", ""}, // /api/push/unsubscribe body (at most WEB_BODY_MAX)
-		{"src/core/update.odin", "update_load", "jg.parse", "", ""},
 		{"src/palette.odin", "investigate_apply_locked", "jg.unmarshal_string", "", ""},
 		{"src/core/update_core.odin", "release_parse", "jg.parse_string", "", ""}, // the network
+		{"src/core/json_store.odin", "json_store_decode", "jg.unmarshal_string", "", ""}, // Deckhand's own files (machines.json, web-devices.json, web_push_*.json, update.json, claude-hints.json), size-capped
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.unmarshal_string", "custom", ""},
 		{"src/core/ledger.odin", "ledger_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count

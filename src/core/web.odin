@@ -102,6 +102,7 @@ Web_Code :: struct {
 web: struct {
 	mu:        sync.Mutex,
 	loaded:    bool,
+	clean:     bool, // the file read whole, no entry skipped (or none), or saved since: unpaired push subscriptions may go
 	devices:   [dynamic]Web_Device,
 	dirty:     bool, // devices changed: the main thread saves
 	code:      Web_Code,
@@ -172,6 +173,20 @@ web_devices_path :: proc() -> string {
 	return fmt.tprintf("%s/%s", strings.trim_right(home_root, "/"), WEB_DEVICES_FILE)
 }
 
+WEB_DEVICES_FILE_MAX :: 1 << 20
+
+// web-devices.json, and one of its devices.
+@(private = "file")
+Web_Devices_File :: struct($E: typeid) {
+	v:       int,
+	devices: []E,
+}
+@(private = "file")
+Web_Device_Entry :: struct {
+	id, name, hash, key: string,
+	paired, last_seen:   i64,
+}
+
 // Reads the paired browsers (web.mu held; once). A token unused for WEB_DEVICE_IDLE_S is dropped.
 @(private = "file")
 web_load_locked :: proc() {
@@ -179,11 +194,12 @@ web_load_locked :: proc() {
 	web.loaded = true
 	heap := runtime.heap_allocator()
 	web.devices = make([dynamic]Web_Device, heap)
-	path := web_devices_path()
-	if path == "" do return
-	b, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return
-	list := web_devices_decode(string(b), heap)
+	f: Web_Devices_File(json.Value)
+	got := json_store_load(web_devices_path(), &f, WEB_DEVICES_FILE_MAX, allocator = context.temp_allocator)
+	web.clean = got == .Missing
+	if got != .Ok do return
+	list, bad := web_devices_of(f.devices, heap, web_devices_path())
+	web.clean = !bad
 	for d in list do append(&web.devices, d)
 	delete(list, heap)
 	if web_expire_locked(time.to_unix_seconds(time.now())) do web.dirty = true
@@ -191,48 +207,45 @@ web_load_locked :: proc() {
 
 // The file's devices (allocator); a malformed entry is skipped.
 web_devices_decode :: proc(text: string, allocator := context.allocator) -> []Web_Device {
+	f: Web_Devices_File(json.Value)
+	if !json_store_decode(text, &f, context.temp_allocator) do return {}
+	list, _ := web_devices_of(f.devices, allocator)
+	return list
+}
+
+@(private = "file")
+// bad: an entry not readable or corrupt (json_store_skipped); one dropped on purpose is not.
+web_devices_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path := "") -> (list: []Web_Device, bad: bool) {
 	out := make([dynamic]Web_Device, allocator)
-	v, jerr := jg.parse_string(text, .JSON, true, context.temp_allocator)
-	if jerr != nil do return out[:]
-	obj, _ := v.(json.Object)
-	arr, _ := obj["devices"].(json.Array)
-	for e in arr {
-		o, ok := e.(json.Object)
-		if !ok || len(out) >= WEB_DEVICES_MAX do continue
-		id, _ := o["id"].(json.String)
-		name, _ := o["name"].(json.String)
-		h, _ := o["hash"].(json.String)
-		k, _ := o["key"].(json.String)
-		paired, _ := o["paired"].(json.Integer)
-		seen, _ := o["last_seen"].(json.Integer)
-		if len(id) != 12 || !hex64_ok(h) || !hex64_ok(k) do continue // no key: paired before keys, pair again
-		d := Web_Device{paired = paired, last_seen = seen}
-		raw, hok := hex.decode(transmute([]u8)h, context.temp_allocator)
-		if !hok || len(raw) != 32 do continue
-		copy(d.hash[:], raw)
-		rawk, kok := hex.decode(transmute([]u8)k, context.temp_allocator)
-		if !kok || len(rawk) != 32 do continue
-		copy(d.key_hash[:], rawk)
-		d.id = strings.clone(id, allocator)
-		d.name = strings.clone(text_clean(name, WEB_NAME_MAX), allocator)
+	for r in raw {
+		if len(out) >= WEB_DEVICES_MAX do break
+		e: Web_Device_Entry
+		if !json_store_entry(r, &e, context.temp_allocator) {
+			bad = true
+			continue
+		}
+		if e.key == "" && len(e.id) == 12 && hex64_ok(e.hash) do continue // no key: paired before keys, pair again
+		d := Web_Device{paired = e.paired, last_seen = e.last_seen}
+		h, hok := hex.decode(transmute([]u8)e.hash, context.temp_allocator)
+		k, kok := hex.decode(transmute([]u8)e.key, context.temp_allocator)
+		if len(e.id) != 12 || !hex64_ok(e.hash) || !hex64_ok(e.key) || !hok || !kok || len(h) != 32 || len(k) != 32 {
+			bad = true
+			continue
+		}
+		copy(d.hash[:], h)
+		copy(d.key_hash[:], k)
+		d.id = strings.clone(e.id, allocator)
+		d.name = strings.clone(text_clean(e.name, WEB_NAME_MAX), allocator)
 		append(&out, d)
 	}
-	return out[:]
+	if bad do json_store_skipped(path)
+	return out[:], bad
 }
 
 web_devices_encode :: proc(list: []Web_Device) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"v":1,"devices":[`)
-	for d, i in list {
-		if i > 0 do strings.write_byte(&b, ',')
-		strings.write_string(&b, `{"id":`)
-		json_quote(&b, d.id)
-		strings.write_string(&b, `,"name":`)
-		json_quote(&b, d.name)
-		fmt.sbprintf(&b, `,"hash":"%s","key":"%s","paired":%d,"last_seen":%d}}`, hex32(d.hash), hex32(d.key_hash), d.paired, d.last_seen)
-	}
-	strings.write_string(&b, "]}\n")
-	return strings.to_string(b)
+	f := Web_Devices_File(Web_Device_Entry){v = 1, devices = make([]Web_Device_Entry, len(list), context.temp_allocator)}
+	for d, i in list do f.devices[i] = {d.id, d.name, hex32(d.hash), hex32(d.key_hash), d.paired, d.last_seen}
+	return json_store_encode(f)
 }
 
 // Drops tokens unused for WEB_DEVICE_IDLE_S (web.mu held). True: one went.
@@ -289,11 +302,13 @@ web_device_is_paired :: proc(device_id: string, now: i64) -> bool {
 }
 
 // Snapshot of all currently paired, non-expired device ids (any thread; never nests web.mu and web_push.mu).
-web_paired_device_ids :: proc(now: i64, allocator := context.temp_allocator) -> []string {
+// clean: web-devices.json read whole (web.clean), so a browser not in ids is really unpaired.
+web_paired_device_ids :: proc(now: i64, allocator := context.temp_allocator) -> (ids: []string, clean: bool) {
 	out := make([dynamic]string, allocator)
 	{
 		sync.guard(&web.mu)
 		web_load_locked()
+		clean = web.clean
 		for d in web.devices {
 			if now - max(d.last_seen, d.paired) <= WEB_DEVICE_IDLE_S {
 				append(&out, strings.clone(d.id, allocator))
@@ -301,7 +316,7 @@ web_paired_device_ids :: proc(now: i64, allocator := context.temp_allocator) -> 
 		}
 	}
 	web_drain_expired_push()
-	return out[:]
+	return out[:], clean
 }
 
 @(private = "file")
@@ -312,7 +327,7 @@ web_device_free :: proc(d: ^Web_Device) {
 	d^ = {}
 }
 
-// Main thread: writes the file when the devices changed (0600, temp file and rename).
+// Main thread: writes the file when the devices changed (json_store.odin).
 @(private = "file")
 web_save :: proc() {
 	sync.lock(&web.mu)
@@ -325,19 +340,13 @@ web_save :: proc() {
 	sync.unlock(&web.mu)
 	path := web_devices_path()
 	if path == "" do return
-	tmp := fmt.tprintf("%s.new", path)
-	os.remove(tmp)
-	fd := posix.open(strings.clone_to_cstring(tmp, context.temp_allocator), {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-	if fd < 0 {
-		log_ln("Deckhand: cannot write", tmp)
+	if why := json_store_write(path, text); why != "" {
+		log_ln("Deckhand:", why)
 		return
 	}
-	ok := posix.write(fd, raw_data(text), uint(len(text))) == len(text)
-	posix.close(fd)
-	if !ok || posix.rename(strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(path, context.temp_allocator)) != 0 {
-		os.remove(tmp)
-		log_ln("Deckhand: cannot write", path)
-	}
+	// the file holds what memory does now (a skipped entry is in the side copy): pruning may go on
+	sync.guard(&web.mu)
+	web.clean = true
 }
 
 // The browser whose cookie holds tok (any thread): its id and name (temp allocator), and last seen
@@ -712,6 +721,7 @@ when TEST_HOOKS {
 		for &d in web.devices do web_device_free(&d)
 		clear(&web.devices)
 		web.loaded = true
+		web.clean = true
 		web.dirty = false
 		web.code = {}
 		for k in web.kick do delete(k, runtime.heap_allocator())

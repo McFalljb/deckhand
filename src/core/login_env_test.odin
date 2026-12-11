@@ -11,15 +11,6 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
-@(private = "file")
-le_dir :: proc(tag: string) -> string {
-	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
-	if tmp == "" do tmp = "/tmp"
-	d := fmt.tprintf("%s/pd-le-%s-%d", tmp, tag, time.now()._nsec)
-	os.make_directory_all(d)
-	return d
-}
-
 // A fake shell: checks it was asked as `-i -l -c CMD`, prints noise around
 // CMD's output, and runs CMD with BIN first on PATH (as ~/.zshrc would).
 @(private = "file")
@@ -70,8 +61,7 @@ login_env_parse_markers :: proc(t: ^testing.T) {
 // A real shell process: asked `-i -l -c`, its rc noise ignored.
 @(test)
 login_env_ask_fake_shell :: proc(t: ^testing.T) {
-	d := le_dir("ask")
-	defer os.remove_all(d)
+	d := tk_dir(t, "ask")
 	sh := le_fake_shell(d, "/le/brew/bin")
 	vars, ok := login_env_ask(sh, LE_ANSWER_TIMEOUT)
 	testing.expect(t, ok)
@@ -89,8 +79,7 @@ login_env_ask_fake_shell :: proc(t: ^testing.T) {
 // as `-l -c` (the login profile only), which answers.
 @(test)
 login_env_ask_exec_away_falls_back :: proc(t: ^testing.T) {
-	d := le_dir("execaway")
-	defer os.remove_all(d)
+	d := tk_dir(t, "execaway")
 	asks := fmt.tprintf("%s/asks", d)
 	sh := le_fake_shell(d, "", fmt.tprintf(
 		"#!/bin/sh\necho \"$1 $2\" >> '%s'\n" +
@@ -114,8 +103,7 @@ login_env_ask_exec_away_falls_back :: proc(t: ^testing.T) {
 // A shell that hangs (a slow or waiting rc file) or fails: no answer, in time.
 @(test)
 login_env_ask_timeout_and_failure :: proc(t: ^testing.T) {
-	d := le_dir("hang")
-	defer os.remove_all(d)
+	d := tk_dir(t, "hang")
 	sh := le_fake_shell(d, "", "#!/bin/sh\necho noise\nexec sleep 30\n")
 	start := time.tick_now()
 	_, ok := login_env_ask(sh, 300 * time.Millisecond)
@@ -131,8 +119,7 @@ login_env_ask_timeout_and_failure :: proc(t: ^testing.T) {
 // The fallback: folders that exist and are not on PATH yet, in order.
 @(test)
 login_env_with_dirs_appends_existing :: proc(t: ^testing.T) {
-	d := le_dir("dirs")
-	defer os.remove_all(d)
+	d := tk_dir(t, "dirs")
 	a := fmt.tprintf("%s/a", d)
 	b := fmt.tprintf("%s/b", d)
 	os.make_directory(a)
@@ -154,11 +141,8 @@ login_env_with_dirs_appends_existing :: proc(t: ^testing.T) {
 // folders; a terminal launch is left alone.
 @(test)
 login_env_fix_applies :: proc(t: ^testing.T) {
-	old_path := strings.clone(os.get_env("PATH", context.temp_allocator), context.temp_allocator)
-	defer os.set_env("PATH", old_path)
-	defer os.unset_env("LE_TEST_FROM_RC")
-	d := le_dir("fix")
-	defer os.remove_all(d)
+	tk_env_keep(t, "PATH", "LE_TEST_FROM_RC")
+	d := tk_dir(t, "fix")
 	fb := fmt.tprintf("%s/fallback", d)
 	os.make_directory(fb)
 	sh := le_fake_shell(d, "/le/brew/bin")
@@ -209,10 +193,7 @@ NIX_PATH_GUI :: "/Users/le/.nix-profile/bin:/run/current-system/sw/bin:/nix/var/
 // then the inherited folders it lacks, each once.
 @(test)
 login_env_gui_nix_path_merges :: proc(t: ^testing.T) {
-	old_path := strings.clone(os.get_env("PATH", context.temp_allocator), context.temp_allocator)
-	defer os.set_env("PATH", old_path)
-	defer os.unset_env("LE_MARKER_PROFILE")
-	defer os.unset_env("LE_INHERITED")
+	tk_env_keep(t, "PATH", "LE_MARKER_PROFILE", "LE_INHERITED")
 	os.set_env("PATH", NIX_PATH_GUI)
 	os.set_env("LE_INHERITED", "from-launchd")
 	testing.expect(t, !path_is_bare(NIX_PATH_GUI))
@@ -258,12 +239,10 @@ login_env_windowless_core_asks :: proc(t: ^testing.T) {
 	testing.expect(t, !login_env_adopt_asks(true, true, true), "a successor: its predecessor's environment")
 	testing.expect(t, !login_env_adopt_asks(true, false, false), "turned off, or test mode")
 	old_path := strings.clone(os.get_env("PATH", context.temp_allocator), context.temp_allocator)
-	old_gui, had_gui := os.lookup_env("DECKHAND_GUI_LAUNCH", context.temp_allocator)
+	tk_env_keep(t, "DECKHAND_GUI_LAUNCH")
 	saved := login_env
 	defer {
 		os.set_env("PATH", old_path)
-		if had_gui do os.set_env("DECKHAND_GUI_LAUNCH", old_gui)
-		else do os.unset_env("DECKHAND_GUI_LAUNCH")
 		os.unset_env("LE_PROFILE_VAR")
 		login_env = saved
 	}
@@ -308,8 +287,7 @@ login_env_gui_detection :: proc(t: ^testing.T) {
 // no answer (or a bare PATH from the shell) is the fallback.
 @(test)
 login_env_compose_rules :: proc(t: ^testing.T) {
-	d := le_dir("compose")
-	defer os.remove_all(d)
+	d := tk_dir(t, "compose")
 	inh := []string{"HOME=/h", "PATH=/a::/usr/bin", "EMPTY="}
 	env, res := login_env_compose(inh, {"PATH=/b:/a:/b", "HOME=/other", "EMPTY=x", "NEW=1"}, true, {d})
 	testing.expect_value(t, res, Login_Env_Result.Shell)
@@ -326,14 +304,10 @@ login_env_compose_rules :: proc(t: ^testing.T) {
 // DECKHAND_* switches never come in.
 @(test)
 login_env_fix_skip_list :: proc(t: ^testing.T) {
-	old_path := strings.clone(os.get_env("PATH", context.temp_allocator), context.temp_allocator)
-	defer os.set_env("PATH", old_path)
-	old_shlvl, had_shlvl := os.lookup_env("SHLVL", context.temp_allocator)
-	defer if had_shlvl do os.set_env("SHLVL", old_shlvl)
+	tk_env_keep(t, "PATH", "SHLVL")
 	os.unset_env("SHLVL")
-	defer os.unset_env("LE_SKIP_OK")
-	d := le_dir("skip")
-	defer os.remove_all(d)
+	tk_env_keep(t, "LE_SKIP_OK")
+	d := tk_dir(t, "skip")
 	sh := le_fake_shell(d, "", fmt.tprintf(
 		"#!/bin/sh\nprintf '%%s' '%s'; printf 'PATH=/le/skip/bin\\0SHLVL=9\\0PWD=/le\\0OLDPWD=/le\\0_=/x\\0DECKHAND_SCRIPT=evil.txt\\0LE_SKIP_OK=1\\0'; printf '%%s' '%s'\n",
 		LOGIN_ENV_MARK, LOGIN_ENV_MARK,
@@ -352,10 +326,8 @@ login_env_fix_skip_list :: proc(t: ^testing.T) {
 // A GUI launch whose shell hangs: killed at the timeout, the fallback folders.
 @(test)
 login_env_fix_timeout_fallback :: proc(t: ^testing.T) {
-	old_path := strings.clone(os.get_env("PATH", context.temp_allocator), context.temp_allocator)
-	defer os.set_env("PATH", old_path)
-	d := le_dir("fixhang")
-	defer os.remove_all(d)
+	tk_env_keep(t, "PATH")
+	d := tk_dir(t, "fixhang")
 	fb := fmt.tprintf("%s/fallback", d)
 	os.make_directory(fb)
 	sh := le_fake_shell(d, "", "#!/bin/sh\ntrap '' TERM\necho noise\nwhile :; do sleep 1; done\n")
@@ -370,9 +342,7 @@ login_env_fix_timeout_fallback :: proc(t: ^testing.T) {
 // agent directory's bin first.
 @(test)
 login_env_dirs_managed :: proc(t: ^testing.T) {
-	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	defer le_restore("PI_CODING_AGENT_DIR", old, had)
-	os.set_env("PI_CODING_AGENT_DIR", "/le/agent/")
+	tk_env(t, "PI_CODING_AGENT_DIR", "/le/agent/")
 	dirs := login_env_dirs("/Users/x")
 	testing.expect_value(t, dirs[0], "/le/agent/bin")
 	for want in ([?]string{"/opt/homebrew/bin", "/usr/local/bin", "/Users/x/.local/bin", "/Users/x/.pi/agent/bin"}) {
@@ -417,8 +387,7 @@ le_fake_bin :: proc(dir, name, tag: string) {
 
 @(test)
 login_env_managed_pi_discovery :: proc(t: ^testing.T) {
-	d := le_dir("managed")
-	defer os.remove_all(d)
+	d := tk_dir(t, "managed")
 	home := fmt.tprintf("%s/home", d)
 	os.make_directory_all(home)
 	// nowhere: 127, and the message says both places were looked at
@@ -449,10 +418,7 @@ login_env_managed_pi_discovery :: proc(t: ^testing.T) {
 	out, _ = le_capture({"/usr/bin/env", "-i", fmt.tprintf("HOME=%s", home), fmt.tprintf("PATH=%s/path:/usr/bin:/bin", d), "/bin/sh", "-c", PI_TAB_CMD, "pi", "x"})
 	testing.expect_value(t, out, "FAKE ONPATH x\n")
 	// Deckhand's own lookup (jobs, the reload probe) finds the same
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
-	defer os.set_env("HOME", old_home)
-	old_cad, had_cad := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	defer le_restore("PI_CODING_AGENT_DIR", old_cad, had_cad)
+	tk_env_keep(t, "HOME", "PI_CODING_AGENT_DIR")
 	os.set_env("HOME", home)
 	os.unset_env("PI_CODING_AGENT_DIR")
 	testing.expect_value(t, pi_managed_path(), fmt.tprintf("%s/.pi/agent/bin/pi", home))
@@ -465,8 +431,7 @@ login_env_managed_pi_discovery :: proc(t: ^testing.T) {
 
 @(test)
 login_env_managed_claude_discovery :: proc(t: ^testing.T) {
-	d := le_dir("claude")
-	defer os.remove_all(d)
+	d := tk_dir(t, "claude")
 	home := fmt.tprintf("%s/home", d)
 	os.make_directory_all(home)
 	out, code := le_run_cmd(CLAUDE_TAB_CMD, "claude", home, "")
@@ -494,8 +459,7 @@ login_env_managed_claude_discovery :: proc(t: ^testing.T) {
 @(test)
 login_env_refresh_action :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	old_shell := strings.clone(os.get_env("SHELL", context.temp_allocator), context.temp_allocator)
-	defer os.set_env("SHELL", old_shell)
+	tk_env_keep(t, "SHELL")
 	saved := login_env
 	defer {
 		if login_env.children != nil && raw_data(login_env.children) != raw_data(saved.children) {
@@ -504,8 +468,7 @@ login_env_refresh_action :: proc(t: ^testing.T) {
 		}
 		login_env = saved
 	}
-	d := le_dir("refresh")
-	defer os.remove_all(d)
+	d := tk_dir(t, "refresh")
 	count := fmt.tprintf("%s/count", d)
 	// each interactive start answers LE_REFRESH_N=<how many times it was asked>; LE_LAUNCH_SEEN: what it inherited
 	sh := le_fake_shell(d, "", fmt.tprintf(
@@ -549,8 +512,7 @@ login_env_refresh_action :: proc(t: ^testing.T) {
 // open /dev/tty from a background group and stop on SIGTTIN).
 @(test)
 login_env_probe_new_session :: proc(t: ^testing.T) {
-	d := le_dir("sid")
-	defer os.remove_all(d)
+	d := tk_dir(t, "sid")
 	sh := le_fake_shell(d, "", fmt.tprintf(
 		"#!/bin/sh\n" +
 		"sid=$(/usr/bin/python3 -I -c 'import os; print(os.getsid(os.getppid()))')\n" +
@@ -579,8 +541,7 @@ LE_STOPPED_WITHIN :: 5 * time.Second
 // pipe): the answer comes when the shell exits, and that process is left alone.
 @(test)
 login_env_probe_background_job :: proc(t: ^testing.T) {
-	d := le_dir("bg")
-	defer os.remove_all(d)
+	d := tk_dir(t, "bg")
 	pidf := fmt.tprintf("%s/bg.pid", d)
 	sh := le_fake_shell(d, "", fmt.tprintf(
 		"#!/bin/sh\n" +
@@ -606,8 +567,7 @@ login_env_probe_background_job :: proc(t: ^testing.T) {
 // ignore SIGTERM: no grace for it).
 @(test)
 login_env_probe_timeout_kills :: proc(t: ^testing.T) {
-	d := le_dir("kill")
-	defer os.remove_all(d)
+	d := tk_dir(t, "kill")
 	sh := le_fake_shell(d, "", "#!/bin/sh\ntrap '' TERM\necho noise\nwhile :; do sleep 1; done\n")
 	start := time.tick_now()
 	_, ok := login_env_ask(sh, 500 * time.Millisecond)
@@ -632,12 +592,9 @@ login_env_quit_kills_probe :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	saved := login_env
 	defer login_env = saved
-	d := le_dir("quit")
-	defer os.remove_all(d)
+	d := tk_dir(t, "quit")
 	sh := le_fake_shell(d, "", "#!/bin/sh\ntrap '' TERM\necho noise\nwhile :; do sleep 1; done\n")
-	old_shell := strings.clone(os.get_env("SHELL", context.temp_allocator), context.temp_allocator)
-	defer os.set_env("SHELL", old_shell)
-	os.set_env("SHELL", sh)
+	tk_env(t, "SHELL", sh)
 	login_env = {gui = true, launch = {"HOME=/le/home", "PATH=/usr/bin:/bin"}}
 	testing.expect(t, login_env_refresh_start(0, timeout = 60 * time.Second))
 	pid: i32
@@ -664,12 +621,6 @@ login_env_quit_kills_probe :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !login_env.running, "the worker answered (no environment)")
 	testing.expect(t, login_env.children == nil)
-}
-
-@(private = "file")
-le_restore :: proc(k, v: string, had: bool) {
-	if had do os.set_env(k, v)
-	else do os.unset_env(k)
 }
 
 @(private = "file")

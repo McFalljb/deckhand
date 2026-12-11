@@ -40,12 +40,11 @@ psetup :: proc(tag: string) -> (home, proj: string, tab: u64) {
 fs_create_refused_in_credential_places :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.allocator)
+	tk_env_keep(t, "PI_CODING_AGENT_DIR")
 	home, proj, tab := psetup("create")
 	defer {
 		os.set_env("HOME", old_home)
 		delete(old_home)
-		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
 		os.remove_all(home)
 		state = State{}
 	}
@@ -80,12 +79,11 @@ fs_create_place_confirmed_by_the_user_still_refused :: proc(t: ^testing.T) {
 	when TEST_HOOKS {
 		context.allocator = runtime.heap_allocator()
 		old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-		old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.allocator)
+		tk_env_keep(t, "PI_CODING_AGENT_DIR")
 		home, proj, _ := psetup("confirm")
 		defer {
 			os.set_env("HOME", old_home)
 			delete(old_home)
-			if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
 			os.remove_all(home)
 			state = State{}
 		}

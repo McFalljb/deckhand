@@ -12,13 +12,6 @@ import "core:testing"
 import "core:time"
 
 @(private = "file")
-hn_dir :: proc(tag: string) -> string {
-	d := fmt.tprintf("%s/deckhand-hn-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	return fs_real(d)
-}
-
-@(private = "file")
 hn_write :: proc(path, text: string, exec := false) {
 	os.make_directory_all(path[:strings.last_index_byte(path, '/')])
 	_ = os.write_entire_file(path, transmute([]u8)text)
@@ -43,8 +36,7 @@ hn_run :: proc(script, home: string) -> (out: string, code: int) {
 // starts it from there (its folder first on PATH: the node next to it too).
 @(test)
 nvm_lazy_found_on_disk :: proc(t: ^testing.T) {
-	d := hn_dir("nvm")
-	defer os.remove_all(d)
+	d := tk_dir(t, "nvm")
 	nvm := fmt.tprintf("%s/.nvm", d)
 	for v in ([]string{"v18.0.0", "v20.1.0", "v22.3.0"}) do os.make_directory_all(fmt.tprintf("%s/versions/node/%s/bin", nvm, v))
 	os.make_directory_all(fmt.tprintf("%s/versions/node/not-a-version", nvm))
@@ -102,8 +94,7 @@ nvm_lazy_found_on_disk :: proc(t: ^testing.T) {
 @(test)
 fnm_multishell_resolved :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // harness_found / harness_where are global state
-	d := hn_dir("fnm")
-	defer os.remove_all(d)
+	d := tk_dir(t, "fnm")
 	fnm := fmt.tprintf("%s/fnm", d)
 	inst := fmt.tprintf("%s/node-versions/v22.0.0/installation", fnm)
 	hn_write(fmt.tprintf("%s/bin/claude", inst), "#!/bin/sh\nexit 1\n", exec = true)
@@ -150,8 +141,7 @@ fnm_multishell_resolved :: proc(t: ^testing.T) {
 // and the shim is never run for one.
 @(test)
 volta_shim_versions :: proc(t: ^testing.T) {
-	d := hn_dir("volta")
-	defer os.remove_all(d)
+	d := tk_dir(t, "volta")
 	volta := fmt.tprintf("%s/.volta", d)
 	ran := fmt.tprintf("%s/shim-ran", d)
 	hn_write(fmt.tprintf("%s/bin/volta-shim", volta), fmt.tprintf("#!/bin/sh\ntouch '%s'\n", ran), exec = true)

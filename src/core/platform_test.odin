@@ -9,8 +9,7 @@ import "core:testing"
 // from the account's home in the user database, never from $HOME: an environment can't move it.
 @(test)
 account_home_ignores_env :: proc(t: ^testing.T) {
-	saved := os.get_env("HOME", context.temp_allocator)
-	defer os.set_env("HOME", saved)
+	tk_env_keep(t, "HOME")
 	a := account_home(context.temp_allocator)
 	testing.expect(t, strings.has_prefix(a, "/") && len(a) > 1, a)
 	os.set_env("HOME", "/tmp/not-the-home")

@@ -78,9 +78,7 @@ window_hears_our_file_changes :: proc(t: ^testing.T) {
 	defer state = State{}
 	if !testing.expect(t, fw_attach()) do return
 	defer core_detach_window()
-	dir := fmt.tprintf("%s/dhx-wpc-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	os.make_directory_all(dir)
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dhx-wpc")
 	dir = fs_real(dir)
 	UI :: Caller{kind = .UI}
 	testing.expect(t, run_command(Add_Project{cwd = dir}, UI).ok)

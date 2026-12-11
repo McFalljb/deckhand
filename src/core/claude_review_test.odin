@@ -23,16 +23,7 @@ RV_CONTROL :: Caller{kind = .Control}
 
 @(private = "file")
 rv_reset :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, t in terms {
-		term_free(t)
-		free(t)
-	}
-	clear(&terms)
-	inbox_drain()
-	state = State{layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT}}
-	persist = {}
-	platform = {quit = proc() {}}
+	context.allocator = tk_reset()
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")
@@ -43,26 +34,17 @@ rv_reset :: proc() -> runtime.Allocator {
 }
 
 @(private = "file")
-rv_dir :: proc(tag: string) -> string {
-	d := fmt.aprintf("%s/deckhand-rv-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r)) : d
-}
-
-@(private = "file")
-rv_project :: proc(tag: string) -> (dir: string, pid: u64) {
-	dir = rv_dir(tag)
+rv_project :: proc(t: ^testing.T, tag: string) -> (dir: string, pid: u64) {
+	dir = tk_dir(t, tag)
 	pid = run_command(Add_Project{cwd = dir}, RV_UI).created_id
 	return
 }
 
 // A project with one pi session file in a pi store under a temp HOME (HOME is set; restore it).
 @(private = "file")
-rv_store_project :: proc(tag, pi_id: string) -> (dir: string, pid: u64) {
-	dir = rv_dir(tag)
-	home := rv_dir(fmt.tprintf("%s-home", tag))
+rv_store_project :: proc(t: ^testing.T, tag, pi_id: string) -> (dir: string, pid: u64) {
+	dir = tk_dir(t, tag)
+	home := tk_dir(t, fmt.tprintf("%s-home", tag))
 	name, _ := strings.replace_all(strings.trim_prefix(dir, "/"), "/", "-", context.temp_allocator)
 	store := fmt.tprintf("%s/.pi/agent/sessions/--%s--", home, name)
 	os.make_directory_all(store)
@@ -98,10 +80,9 @@ rv_keyed :: proc(id: string) -> int {
 @(test)
 rv_collision :: proc(t: ^testing.T) {
 	context.allocator = rv_reset()
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	defer os.set_env("HOME", old_home)
+	tk_env_keep(t, "HOME")
 	P := "rvp-1"
-	_, pid := rv_store_project("col", P)
+	_, pid := rv_store_project(t, "col", P)
 	r := run_command(Open_Session_Cmd{project_id = pid, pi_session_id = P}, RV_UI)
 	testing.expect(t, r.ok, r.error)
 	sid := r.created_id
@@ -137,7 +118,7 @@ rv_collision :: proc(t: ^testing.T) {
 @(test)
 rv_dead_dup :: proc(t: ^testing.T) {
 	context.allocator = rv_reset()
-	dir, pid := rv_project("dead")
+	dir, pid := rv_project(t, "dead")
 	sidc := "d1d1d1d1-0000-4000-8000-000000000001"
 	r := run_command(New_Claude_Session{project_id = pid, args = {"--verbose"}, harness = .Claude}, RV_UI)
 	main := find_session(r.created_id).tabs[0].id
@@ -172,9 +153,9 @@ rv_restore_then_install :: proc(t: ^testing.T) {
 		os.set_env("PATH", old_path)
 		os.set_env("HOME", old_home)
 	}
-	home := rv_dir("inst-home")
+	home := tk_dir(t, "inst-home")
 	os.set_env("HOME", home)
-	_, pid := rv_project("inst")
+	_, pid := rv_project(t, "inst")
 	sidc := "e1e1e1e1-0000-4000-8000-000000000001"
 	r := run_command(New_Claude_Session{project_id = pid, harness = .Claude}, RV_UI)
 	run_command(Claude_Session_Report{tab_id = find_session(r.created_id).tabs[0].id, session_id = sidc}, RV_SCRIPT)
@@ -210,7 +191,7 @@ rv_restore_then_install :: proc(t: ^testing.T) {
 @(test)
 rv_agents_do_not_start_restored :: proc(t: ^testing.T) {
 	context.allocator = rv_reset()
-	dir, pid := rv_project("agents")
+	dir, pid := rv_project(t, "agents")
 	sidc := "f1f1f1f1-0000-4000-8000-000000000001"
 	r := run_command(New_Claude_Session{project_id = pid, args = {"--dangerously-skip-permissions"}, harness = .Claude}, RV_UI)
 	run_command(Claude_Session_Report{tab_id = find_session(r.created_id).tabs[0].id, session_id = sidc}, RV_SCRIPT)

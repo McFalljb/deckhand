@@ -22,15 +22,6 @@ import usig "../updatesig"
 when TEST_HOOKS {
 
 @(private = "file")
-tmp_dir :: proc(tag: string) -> string {
-	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
-	if base == "" do base = "/tmp"
-	d := fmt.tprintf("%s/dkmi-%s-%d-%d", base, tag, posix.getpid(), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(d)
-	return d
-}
-
-@(private = "file")
 sh :: proc(script: string, args: ..string) -> (out: string, code: int) {
 	argv := make([dynamic]string, context.temp_allocator)
 	append(&argv, "/bin/sh", "-c", script, "t")
@@ -122,7 +113,7 @@ machine_install_scripts :: proc(t: ^testing.T) {
 	testing.expect(t, cwhy == "" && strings.contains(c, `.incoming-$n"`) && strings.has_suffix(c, "' dh 0123456789abcdef"), c)
 
 	// the scripts themselves, under /bin/sh with a fake HOME
-	home := tmp_dir("home")
+	home := tk_dir(t, "home")
 	defer remove_tree(home)
 	data := fmt.tprintf("%s/.local/share/deckhand", home)
 	for args in ([][]string{{}, {""}, {"x;rm -rf ~"}, {"$(id)"}, {"0123456789abcdef", "1.2;id"}, {"0123456789abcdef", ""}}) {
@@ -132,7 +123,7 @@ machine_install_scripts :: proc(t: ^testing.T) {
 	}
 	// a good run: the archive unpacked into .incoming-<nonce>, its install run, the dir removed
 	top := core_tarball_top("0.3.0")
-	src := tmp_dir("src")
+	src := tk_dir(t, "src")
 	defer remove_tree(src)
 	os.make_directory_all(fmt.tprintf("%s/%s", src, top))
 	fake := fmt.tprintf("%s/%s/%s", src, top, CORE_SERVE_BIN)
@@ -170,7 +161,7 @@ machine_tarball_checks :: proc(t: ^testing.T) {
 	v := "0.3.0"
 	name, top := core_tarball_name(v), core_tarball_top(v)
 	testing.expect_value(t, name, "deckhand-core-0.3.0-linux-x86_64.tar.gz")
-	d := tmp_dir("tgz")
+	d := tk_dir(t, "tgz")
 	defer remove_tree(d)
 	os.make_directory_all(fmt.tprintf("%s/src/%s/pi", d, top))
 	_ = os.write_entire_file(fmt.tprintf("%s/src/%s/%s", d, top, CORE_SERVE_BIN), transmute([]u8)string("elf"))
@@ -226,7 +217,7 @@ Inst_Fixture :: struct {
 
 @(private = "file")
 fixture_up :: proc(t: ^testing.T) -> (f: Inst_Fixture) {
-	f.dir = tmp_dir("job")
+	f.dir = tk_dir(t, "job")
 	f.home = fmt.aprintf("%s/home", f.dir)
 	os.make_directory_all(f.home)
 	f.saved_root, f.saved_sep, f.saved_on = home_root, core_separate, state.settings.remote_machines
@@ -348,7 +339,7 @@ machine_install_cancel :: proc(t: ^testing.T) {
 // The Linux grant: taken once, only a regular 0600 file of this user's.
 @(test)
 machine_grant_marker :: proc(t: ^testing.T) {
-	d := tmp_dir("grant")
+	d := tk_dir(t, "grant")
 	defer remove_tree(d)
 	p := fmt.tprintf("%s/%s", d, MACHINES_GRANT_FILE)
 	cp := strings.clone_to_cstring(p, context.temp_allocator)

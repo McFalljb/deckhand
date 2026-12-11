@@ -7,20 +7,11 @@ package core
 
 import "core:fmt"
 import "core:os"
-import "core:strings"
 import "core:testing"
 import sq "../sqlite"
 
 @(private = "file")
 SQ_SUMMARIES :: #load("../../tests/agy-sqlite/summaries.db")
-
-@(private = "file")
-sq_dir :: proc(name: string) -> string {
-	d := fmt.tprintf("%s/deckhand-sqlite-%s-%d", os.get_env("TMPDIR", context.temp_allocator), name, os.get_pid())
-	os.remove_all(d)
-	os.make_directory_all(d)
-	return strings.trim_right(d, "/")
-}
 
 @(private = "file")
 sq_files :: proc(dir: string) -> []string {
@@ -39,8 +30,7 @@ sqlite_version_vendored :: proc(t: ^testing.T) {
 
 @(test)
 sqlite_reads_summaries :: proc(t: ^testing.T) {
-	dir := sq_dir("read")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "read")
 	// a folder name a URI would misread unescaped: '?', '#', '%', a space
 	odd := fmt.tprintf("%s/a ?b#c%%41", dir)
 	os.make_directory_all(odd)
@@ -79,8 +69,7 @@ sqlite_reads_summaries :: proc(t: ^testing.T) {
 
 @(test)
 sqlite_never_writes :: proc(t: ^testing.T) {
-	dir := sq_dir("ro")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "ro")
 	path := fmt.tprintf("%s/conversation_summaries.db", dir)
 	testing.expect(t, os.write_entire_file(path, SQ_SUMMARIES) == nil)
 	db, err := sq.open_readonly(path)
@@ -113,8 +102,7 @@ sqlite_never_writes :: proc(t: ^testing.T) {
 
 @(test)
 sqlite_open_refusals :: proc(t: ^testing.T) {
-	dir := sq_dir("missing")
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "missing")
 	// not there: an error, and nothing created
 	missing := fmt.tprintf("%s/none.db", dir)
 	db, err := sq.open_readonly(missing)
@@ -135,8 +123,7 @@ sqlite_open_refusals :: proc(t: ^testing.T) {
 
 @(test)
 sqlite_readwrite_fts5_bm25 :: proc(t: ^testing.T) {
-	dir := fs_real(sq_dir("rw-fts5"))
-	defer os.remove_all(dir)
+	dir := fs_real(tk_dir(t, "rw-fts5"))
 	path := fmt.tprintf("%s/cache.db", dir)
 	db, err := sq.open_readwrite(path)
 	testing.expect_value(t, err, "")

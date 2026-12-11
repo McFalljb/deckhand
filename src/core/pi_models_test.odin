@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "core:time"
 
 @(test)
 pi_models_split_and_join :: proc(t: ^testing.T) {
@@ -99,16 +98,10 @@ pi_models_merge_orders_priority_first :: proc(t: ^testing.T) {
 
 @(test)
 pi_models_settings_ignores_models_json_and_globs :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("%s/dh-pimodels-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(dir)
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dh-pimodels")
 
-	old_dir, had_dir := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	tk_env_keep(t, "PI_CODING_AGENT_DIR")
 	os.set_env("PI_CODING_AGENT_DIR", dir)
-	defer {
-		if had_dir do os.set_env("PI_CODING_AGENT_DIR", old_dir)
-		else do os.unset_env("PI_CODING_AGENT_DIR")
-	}
 
 	old_am := state.settings.agent_model
 	state.settings.agent_model = "openai/atlas-only-model"

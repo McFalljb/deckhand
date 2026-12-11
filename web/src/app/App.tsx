@@ -5,7 +5,8 @@ import { render } from "preact";
 import { useEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
 import { pairKey, unpair, whoami } from "../api.ts";
 import { Link, type LinkStatus, type Result, type WindowRequest } from "../link.ts";
-import { AppCtx, routed, textSizeKey, useApp, wishes, type App, type Overlay, type ToastAction } from "./ctx.ts";
+import { AppCtx, textSizeKey, useApp, wishes, type App, type Overlay, type ToastAction } from "./ctx.ts";
+import { go, listenRoutes, parseHash, type NavSetters } from "./nav.ts";
 import { Deck } from "./Deck.tsx";
 import { Bell } from "./Bell.tsx";
 import { ConfirmBar, CopySheet, LinkSheet, Menu, Sheet, Toasts, type ToastItem } from "./Overlays.tsx";
@@ -34,15 +35,11 @@ function Root() {
   const [overlay, setOverlayState] = useState<Overlay>(NO_OVERLAY);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [phone, setPhone] = useState(() => window.matchMedia(PHONE).matches);
-  const [route, setRoute] = useState<App["route"]>(() => parseHash());
+  const [route, setRoute] = useState<App["route"]>(() => parseHash(location.hash));
   const toastId = useRef(0);
   const initialRouteDone = useRef(false);
-  // every way to a route (go, a link or push tap through hashchange): it shows, over Atlas too
-  const show = (next: App["route"]) => {
-    initialRouteDone.current = true;
-    setRoute(next);
-    setOverlayState(routed);
-  };
+  // every way to a route (go, a link or push tap): it shows, over Atlas too (nav.ts)
+  const nav: NavSetters = { setRoute, setOverlay: setOverlayState, done: () => void (initialRouteDone.current = true) };
   // a browser left in the old saved text-box mode types straight in again, once (phone.ts)
   useEffect(() => {
     if (forgetTypingMode({ get: storageGet, remove: storageRemove }))
@@ -145,6 +142,7 @@ function Root() {
   useEffect(() => {
     const mq = window.matchMedia(PHONE);
     const onMq = () => setPhone(mq.matches);
+    const unlisten = listenRoutes(window, navigator.serviceWorker, nav);
     mq.addEventListener("change", onMq);
     const vv = () => {
       const v = window.visualViewport;
@@ -155,8 +153,6 @@ function Root() {
     window.visualViewport?.addEventListener("scroll", vv);
     window.addEventListener("resize", vv);
     vv();
-    const onHash = () => show(parseHash());
-    window.addEventListener("hashchange", onHash);
     // terminal text size: ⌘= ⌘- ⌘0 (Ctrl+Shift off a Mac), never the page's zoom
     const onKey = (e: KeyboardEvent) => {
       const d = textSizeKey(e);
@@ -171,7 +167,7 @@ function Root() {
       window.visualViewport?.removeEventListener("resize", vv);
       window.visualViewport?.removeEventListener("scroll", vv);
       window.removeEventListener("resize", vv);
-      window.removeEventListener("hashchange", onHash);
+      unlisten();
     };
   }, []);
 
@@ -221,12 +217,7 @@ function Root() {
     overlay,
     setOverlay: (o) => setOverlayState((x) => ({ ...x, ...o })),
     route,
-    go: (r) => {
-      const next = { ...route, ...r };
-      const hash = next.screen === "session" && next.session ? `s/${next.session}` : next.screen === "deck" ? "deck" : "";
-      if (location.hash.slice(1) !== hash) location.hash = hash;
-      show(next);
-    },
+    go: (r) => go(nav, location, route, r),
     fit: focusedFit,
     wish(key, value) {
       wishes.set(key, { v: value, at: performance.now() });
@@ -275,13 +266,6 @@ function Root() {
       <Toasts items={toasts} />
     </AppCtx.Provider>
   );
-}
-
-function parseHash(): App["route"] {
-  const [kind, a] = location.hash.slice(1).split("/");
-  if (kind === "s" && Number(a)) return { screen: "session", session: Number(a), project: 0 };
-  if (kind === "deck") return { screen: kind, session: 0, project: 0 };
-  return { screen: "home", session: 0, project: 0 };
 }
 
 // The look's light or dark variant: the user's setting, "system" following this browser.

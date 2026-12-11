@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { flush, loadBundle, makeApp, withDom } from "./fakedom.ts";
 
-const EXPORTS = `export { Bell } from "./Bell.tsx";`;
+const EXPORTS = `export { Bell, bellAt } from "./Bell.tsx";`;
 
 // A browser that can push (a secure page with a service worker, PushManager and Notification),
 // whose /api/push/config answers with this; put back after.
@@ -42,6 +42,34 @@ test("the bell's popover opens at its button on a desktop, across the top on a p
       const pop = root.one("bell-pop")!;
       assert.equal(pop.style.left || undefined, left, `phone ${phone}`); // unset: none, or cleared to ""
       assert.equal(pop.style.top || undefined, top, `phone ${phone}`);
+    }
+  });
+});
+
+test("the bell's place is its button's foot; across the 760 px line (a phone's width or a desktop's) the popover closes", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  const btn = (r: object | null) => ({ currentTarget: r && { getBoundingClientRect: () => r } }) as unknown as MouseEvent;
+  assert.deepEqual(bundle.bellAt(btn({ left: 210.4, bottom: 47.6 })), { x: 210, y: 48 });
+  assert.equal(bundle.bellAt(btn(null)), true, "no button: the stylesheet's place");
+  assert.equal(bundle.bellAt(), true);
+  await withDom(bundle, async ({ root }) => {
+    for (const [from, to] of [
+      [false, true],
+      [true, false],
+    ]) {
+      const { app } = makeApp({ phone: from });
+      app.overlay.bell = { x: 210, y: 48 };
+      const draw = async () => {
+        bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Bell, {})), root as unknown as Element);
+        await flush();
+      };
+      await draw();
+      await draw();
+      assert.deepEqual(app.overlay.bell, { x: 210, y: 48 }, "a redraw at the same width keeps it");
+      app.phone = to;
+      await draw();
+      assert.equal(app.overlay.bell, false, `phone ${from} → ${to}: closed, never left at the old button's place`);
+      bundle.render(null, root as unknown as Element);
     }
   });
 });

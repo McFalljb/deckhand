@@ -200,7 +200,10 @@ export function PhoneSession({ id }: { id: number }) {
   };
   const panels = sessionPanels(tabs, (t) => store.panels(t));
   const openActions = sessionActionItems(tabs, (t) => store.actionItems(t), activeTabId);
-  const panelsBadge = panels.length + openActions.length + modPanelsForSession(store.modPanels, s.id).length;
+  // the badge counts what the session's agents published (as the Mac's); mod panels only keep the
+  // button there (a global one is on every session)
+  const panelsBadge = panels.length + openActions.length;
+  const hasPanels = panelsBadge > 0 || modPanelsForSession(store.modPanels, s.id).length > 0;
   const nextWaiting = nextWaitingTarget(store.web?.deck, s.id, activeTabId, 1);
   swipeJumpRef.current = (dir: -1 | 1) => {
     const res = nextWaitingTarget(store.web?.deck, s.id, activeTabId, dir);
@@ -258,7 +261,7 @@ export function PhoneSession({ id }: { id: number }) {
             <span>Next{nextWaiting.count > 1 ? ` · ${nextWaiting.count}` : ""}</span>
           </button>
         ) : null}
-        {panelsBadge ? <IconButton icon="sidebar-right" label="Panels" badge={panelsBadge} run={() => app.setOverlay({ panels: s.id })} /> : null}
+        {hasPanels ? <IconButton icon="sidebar-right" label="Panels" badge={panelsBadge} run={() => app.setOverlay({ panels: s.id })} /> : null}
         <IconButton icon="more" label="Session menu" run={menu} />
       </header>
       <PhoneStrip s={s} active={tab?.id ?? 0} />

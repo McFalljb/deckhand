@@ -2,7 +2,7 @@
 // notifications_list; a click goes to its session. The count comes from state
 // (notifications.unread). At its foot, this browser's push notifications.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp, type Overlay } from "./ctx.ts";
 import { Icon, StatusMark } from "./icons.tsx";
 import { focusSession } from "./Sidebar.tsx";
@@ -67,6 +67,11 @@ export function Bell() {
     };
   }, [version]);
   const close = () => app.setOverlay({ bell: false });
+  // the window crossed the phone's width: the button it opened at is elsewhere now, so it closes
+  const openedPhone = useRef(app.phone).current;
+  useEffect(() => {
+    if (app.phone !== openedPhone) close();
+  }, [app.phone]);
   const at = !app.phone && typeof app.overlay.bell === "object" ? app.overlay.bell : null;
   return (
     <div class="scrim clear" onMouseDown={close}>

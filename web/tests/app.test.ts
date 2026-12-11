@@ -248,13 +248,3 @@ test("terminal text size keys: ⌘= ⌘- ⌘0 on a Mac, Ctrl+Shift elsewhere; no
   assert.equal(textSizeKey(k("Equal", { metaKey: false, ctrlKey: false, shiftKey: false })), null, "no modifier: the terminal's");
   assert.equal(textSizeKey(k("Equal", mac ? { ctrlKey: true } : { shiftKey: false })), null, "Ctrl alone is the terminal's");
 });
-
-import { routed } from "../src/app/ctx.ts";
-
-test("going to a route (a sidebar row, New session, the Bell, a link, a push tap) closes Atlas over it, on a desktop as on a phone", () => {
-  const none = { menu: null, bell: false, sheet: null, link: null, copy: null, atlas: false, panels: null, select: null };
-  assert.deepEqual(routed({ ...none, atlas: true }), none);
-  assert.deepEqual(routed({ ...none, atlas: true, panels: 4 }), { ...none, panels: 4 }, "only Atlas closes");
-  const kept = { ...none, panels: 4 };
-  assert.equal(routed(kept), kept, "no Atlas: the same overlay, no redraw");
-});

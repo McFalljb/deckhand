@@ -45,12 +45,6 @@ export interface App {
   wish(key: string, value: unknown): void;
 }
 
-// Going to a route (a sidebar row, New session, the Bell, a link, a push tap): Atlas is drawn over
-// the route, so it closes and what was asked for shows. The other overlays stay.
-export function routed(o: Overlay): Overlay {
-  return o.atlas ? { ...o, atlas: false } : o;
-}
-
 // A toast's button (Undo): text only.
 export interface ToastAction {
   label: string;

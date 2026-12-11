@@ -1612,8 +1612,14 @@ test("desktop: Answer opens the Panels sheet; mod panels (table, markdown, butto
     app.route = { screen: "session", session: 60, project: 0 };
     bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Main, {})), root as unknown as Element);
     await flush();
-    const panelsBtn = root.find((el) => el.localName === "button" && el.getAttribute("aria-label") === "Panels")!;
-    assert.equal(panelsBtn.one("badge")!.textContent, "4", "1 action item + 3 mod panels");
+    const panelsBtn = () => root.find((el) => el.localName === "button" && el.getAttribute("aria-label") === "Panels");
+    assert.equal(panelsBtn()!.one("badge")!.textContent, "1", "the action item: mod panels are reachable, not counted");
+    // only mod panels (a global one is on every session): the button, no number
+    app.store.applyDelta({ version: 3, sections: { [`action_items:${tabId}`]: [] } } as any);
+    bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Main, {})), root as unknown as Element);
+    await flush();
+    assert.ok(panelsBtn(), "the Panels button stays: the mod panels are behind it");
+    assert.equal(panelsBtn()!.one("badge"), null, "no badge for mod panels alone");
     const row = root.one("open-row")!;
     assert.equal(row.one("mod-icon")!.textContent, "★");
     assert.equal(row.one("mod-icon")!.style.color, "var(--accent)");

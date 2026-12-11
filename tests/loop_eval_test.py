@@ -619,6 +619,16 @@ class ReplayTest(unittest.TestCase):
                        [(s, t, tool, e, int(e != 0)) for s, t, tool, e in rows])
         self.assertEqual(rp.placebo_ratio(db, {"class": "err", "key": "bash:python_import_error"}, C_MS, 14, 14), 1.0)
 
+    def test_placebo_rate_needs_three_calls(self):
+        db = fixture_db()
+        self.addCleanup(db.close)
+        cand = {"class": "err", "key": "bash:python_import_error"}
+        for k, err in enumerate((3, 0, 0)):
+            if k == 2:
+                self.assertIsNone(rp.rate(db, cand, C_MS - DAY, C_MS, [1]))  # 2 calls: no data
+            db.execute("INSERT INTO tool_calls(source_id, ts_ms, tool_id, err_sig_id, is_error) VALUES (1, ?, 1, ?, ?)", (C_MS - 1000 * (k + 1), err, int(err != 0)))
+        self.assertAlmostEqual(rp.rate(db, cand, C_MS - DAY, C_MS, [1]), 1000 / 3)
+
     def test_placebo_slow_is_the_population_rank_uses(self):
         db = fixture_db()
         self.addCleanup(db.close)

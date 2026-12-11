@@ -51,6 +51,7 @@ BASELINE_DAYS = 28  # a slow op's own baseline: the 28 days before that window
 RECENT_DAYS = 3  # still happening in the last 3 days: chronicity x RECENT_BONUS
 RECENT_BONUS = 1.25
 MIN_ROOT_SESSIONS = 2  # a candidate spans sessions; one session's loop is that session's problem
+RATE_MIN_CALLS = 3  # placebo: an err or poll rate over fewer calls of the tools is no data (as SLOW_MIN_CUR)
 SLOW_MIN_CUR, SLOW_MIN_BASE = 3, 5  # the existing slow_step rule (atlas_problems.odin): reliable,
 SLOW_RATIO, SLOW_MIN_DELTA_MS = 1.5, 10_000  # non-polling shell calls only (a wait tool waits on purpose)
 SHELL_TOOLS = ("bash", "shell", "run_command", "bash_bg")  # tool_calls.odin TOOL_CALLS_SHELL_TOOLS
@@ -1071,7 +1072,7 @@ def rate(db: sqlite3.Connection, cand: dict, lo: int, hi: int, tools: list[int] 
 		WHERE k.val = ? AND {flag} AND tc.tool_id IN ({ins}) AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (cand["key"], *tools, lo, hi)).fetchone()[0]
     opp = db.execute(f"""SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
 		WHERE tc.tool_id IN ({ins}) AND tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (*tools, lo, hi)).fetchone()[0]
-    return hits * 1000 / opp if opp else None
+    return hits * 1000 / opp if opp >= RATE_MIN_CALLS else None
 
 
 def placebo_ratio(db: sqlite3.Connection, cand: dict, c: int, pre_days: int, post_days: int) -> float | None:

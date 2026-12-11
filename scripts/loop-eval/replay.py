@@ -4,16 +4,19 @@ day, with no record written after that day.
 
 The limit: the index snapshot is frozen after the cutoff, so every tool_calls row was classified by
 code written after it (is_polling, err_sig, dur_reliable, is_benign_err). The events are from before
-the cutoff; how they are grouped and named is today's. check-leak proves no later rows, text, commits
-or files; it cannot prove that classification was not tuned on later knowledge.
+the cutoff; how they are grouped and named is today's. check-leak finds no later rows, text, commits
+or files; it cannot show that classification was not tuned on later knowledge.
 
   prepare     build a replay root from a frozen index snapshot: the index cut at the cutoff, each
               repository as a fresh clone of its main branch as it was then, memory notes and files
-              that existed unchanged then. plans/ and subagent artifacts are never copied.
-  check-leak  check a replay root holds no record from after its cutoff, independently of prepare
-              (exit 1 and one line per leak)
+              that existed unchanged then. plans/ and subagent artifacts are never copied. Last, it
+              writes manifest.json (every path's type, size, sha256 or link target), makes the root
+              read-only and prints the manifest's sha256.
+  check-leak  integrity: the root is exactly what its manifest lists. Cut correctness: no row, text,
+              commit or file dated after the cutoff (exit 1 and one line per leak)
   evidence    the only way the replay's investigator reads: SQL on the cut index, a session's
-              transcript, a regex over the root's files, read-only git in a cut repository
+              transcript, a regex over the root's files, and four git verbs on a cut repository's
+              committed objects (log, show, cat, blame), whose arguments the script builds
   rank        the ranked candidates on the cutoff day (the deterministic baseline step 2 replaces)
   score       where each answer-key item ranks; precision from a labelled sheet
   sheet       the top candidates that are not answer-key items, as a sheet for labelling
@@ -25,12 +28,15 @@ Standard library only. Usage: scripts/loop-eval/replay.py COMMAND --help
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import statistics
 import subprocess
 import sys
@@ -87,6 +93,9 @@ def parse_cutoff(s: str) -> dt.datetime:
 
 def ms(t: dt.datetime) -> int:
     return int(t.timestamp() * 1000)
+
+
+DATED_SQL = "date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'"  # a chunk with no date is never kept
 
 
 def utc_day(t: dt.datetime) -> str:
@@ -164,12 +173,21 @@ def cut_repo_dir(root: str, name: str) -> str:
     return repo
 
 
-def cut_git(root: str, repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    """git on a cut repository only: its own .git, no repository above repos/ found."""
-    p = git_run("--no-pager", "-c", "core.fsmonitor=false", f"--git-dir={os.path.join(repo, '.git')}", f"--work-tree={repo}",
-                *args, cwd=repo, ceiling=os.path.join(root, "repos"))
+def cut_git(root: str, repo: str, *args: str, check: bool = True, objects_only: bool = False,
+            stdin: str | None = None) -> subprocess.CompletedProcess:
+    """git on a cut repository only: its own .git, no repository above repos/ found. objects_only: a
+    bare view with literal pathspecs and no work tree, so git reads committed objects only."""
+    dotgit = os.path.join(repo, ".git")
+    env = git_env(os.path.join(root, "repos"))
+    if objects_only:
+        env["GIT_LITERAL_PATHSPECS"] = "1"
+        base = ["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.bare=true", f"--git-dir={dotgit}"]
+    else:
+        base = ["--no-pager", "-c", "core.fsmonitor=false", f"--git-dir={dotgit}", f"--work-tree={repo}"]
+    p = subprocess.run(["git", *base, *args], cwd=dotgit if objects_only else repo, env=env, input=stdin,
+                       capture_output=True, text=True, errors="replace")
     if check and p.returncode != 0:
-        die(f"git {' '.join(args)}: {p.stderr.strip()}")
+        die(f"git {args[0]}: {p.stderr.strip()}")
     return p
 
 
@@ -198,7 +216,7 @@ def cut_index(snapshot: str, out_db: str, cutoff: dt.datetime) -> dict:
     with db:
         db.execute("INSERT INTO main.meta SELECT * FROM src.meta WHERE key != 'tool_calls_last_prune_s'")
         db.execute("INSERT INTO main.tool_calls SELECT * FROM src.tool_calls WHERE ts_ms > 0 AND ts_ms < ?", (c_ms,))
-        db.execute("INSERT INTO main.chunks SELECT * FROM src.chunks WHERE kind = 'transcript' AND date < ?", (c_day,))
+        db.execute(f"INSERT INTO main.chunks SELECT * FROM src.chunks WHERE kind = 'transcript' AND {DATED_SQL} AND date < ?", (c_day,))
         # sessions: ended before the cutoff, or still running then with rows from before it
         db.execute("""CREATE TEMP TABLE keep AS
 			SELECT s.path, s.source_id, s.date_ts < ? AND s.mtime_s < ? AS whole FROM (
@@ -391,7 +409,7 @@ def cut_memory(mem_dir: str, dest: str, cutoff: dt.datetime) -> dict:
                     kept += bool(MEM_ID.search(line))
                 continue
             text = norm_entry(line)
-            hits = [(ts, act) for ts, act, t in log if t and (text.startswith(t) or t.startswith(text))]
+            hits = [(ts, act) for ts, act, t in log if t and t == text]  # exact: a later extension is not the dated text
             if hits and min(ts for ts, _ in hits) < c and all(ts < c for ts, _ in hits):
                 lines.append(line)
                 kept += 1
@@ -435,6 +453,81 @@ def cut_files(src: str, dest: str, cutoff: dt.datetime, deny: list[str]) -> int:
     return n
 
 
+MANIFEST = "manifest.json"
+
+
+def file_sha256(p: str) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def tree_entries(root: str) -> dict[str, dict]:
+    """Every path under root but the manifest, by its lstat: a folder, a link and its target, a file
+    and its size and sha256."""
+    out = {}
+    for dirpath, dirs, files in os.walk(root):
+        dirs.sort()
+        for n in sorted(dirs + files):
+            p = os.path.join(dirpath, n)
+            rel = os.path.relpath(p, root)
+            if rel == MANIFEST:
+                continue
+            mode = os.lstat(p).st_mode
+            if stat.S_ISLNK(mode):
+                out[rel] = {"type": "link", "target": os.readlink(p)}
+            elif stat.S_ISDIR(mode):
+                out[rel] = {"type": "dir"}
+            elif stat.S_ISREG(mode):
+                out[rel] = {"type": "file", "size": os.lstat(p).st_size, "sha256": file_sha256(p)}
+            else:
+                out[rel] = {"type": "other"}
+    return out
+
+
+def manifest_sha256(root: str) -> str | None:
+    p = os.path.join(root, MANIFEST)
+    return file_sha256(p) if os.path.isfile(p) and not os.path.islink(p) else None
+
+
+def seal_root(root: str) -> str:
+    """Written last: the manifest of everything else, then the whole root read-only. Returns the
+    manifest's sha256, which rank and score print so a result names the root it came from."""
+    write_private(os.path.join(root, MANIFEST), json.dumps({"version": 1, "entries": tree_entries(root)}, indent=1, sort_keys=True) + "\n")
+    for dirpath, dirs, files in os.walk(root, topdown=False):
+        for n in files + dirs:
+            p = os.path.join(dirpath, n)
+            if not os.path.islink(p):
+                os.chmod(p, stat.S_IMODE(os.lstat(p).st_mode) & ~0o222)
+    os.chmod(root, stat.S_IMODE(os.lstat(root).st_mode) & ~0o222)
+    return manifest_sha256(root)
+
+
+def manifest_diffs(root: str) -> list[str]:
+    """Integrity: the root is exactly what its manifest lists, nothing added, gone or changed. This
+    shows the root is still what prepare wrote, not that prepare cut it right."""
+    p = os.path.join(root, MANIFEST)
+    if manifest_sha256(root) is None:
+        return ["integrity: no manifest.json (not a root this prepare sealed)"]
+    try:
+        with open(p) as f:
+            want = json.load(f)["entries"]
+    except (ValueError, KeyError, TypeError):
+        return ["integrity: manifest.json is unreadable"]
+    have = tree_entries(root)
+    out = []
+    for rel in sorted(set(want) | set(have)):
+        if rel not in have:
+            out.append(f"integrity: {rel} is gone")
+        elif rel not in want:
+            out.append(f"integrity: {rel} was added")
+        elif have[rel] != want[rel]:
+            out.append(f"integrity: {rel} changed ({want[rel].get('type')} -> {have[rel].get('type')})")
+    return out
+
+
 def cmd_prepare(a: argparse.Namespace) -> None:
     cfg = load_config(a.config)
     cutoff = parse_cutoff(a.cutoff)
@@ -463,6 +556,7 @@ def cmd_prepare(a: argparse.Namespace) -> None:
         files[name] = 0 if denied(src, deny) or not os.path.isdir(src) else cut_files(src, os.path.join(out, "files", name), cutoff, deny)
     report["files"] = files
     write_private(os.path.join(out, "prepare.json"), json.dumps(report, indent=2) + "\n")
+    report["manifest_sha256"] = seal_root(out)
     print(json.dumps(report, indent=2))
 
 
@@ -475,6 +569,25 @@ def root_cutoff(root: str) -> dt.datetime:
     if not v:
         die(f"{root}: not a replay root")
     return parse_cutoff(v[0])
+
+
+def meta_time_s(v: str) -> float | None:
+    """A meta value read as a time in seconds: an ISO date or time (UTC when it has no offset), or a
+    number of seconds, ms, us or ns; None for anything else (a version number)."""
+    v = v.strip()
+    if re.match(r"\d{4}-\d{2}-\d{2}", v):
+        try:
+            t = dt.datetime.fromisoformat(re.sub(r"(\d\d:\d\d:\d\d)[.,]\d+", r"\1", v.replace("Z", "+00:00")))
+        except ValueError:
+            return float("inf")  # dated but unreadable: count it as late
+        return (t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)).timestamp()
+    if not re.fullmatch(r"\d+(?:\.\d+)?", v):
+        return None
+    x = float(v)
+    for scale, lo in ((1e9, 1e17), (1e6, 1e14), (1e3, 1e11), (1, 1e8)):
+        if x >= lo:
+            return x / scale
+    return None
 
 
 INDEX_TABLES = {"meta", "tool_strings", "tool_calls", "sources", "session_stats", "chunks", "replay_meta", "replay_clamped"}
@@ -491,13 +604,14 @@ def leaks_in_index(db_path: str, cutoff: dt.datetime, snapshot: str | None, toke
         if n not in INDEX_TABLES and n not in fts and not is_shadow(n, fts):
             if rows := q(f'SELECT COUNT(*) FROM "{n}"'):
                 out.append(f"index: {rows} rows in a table check-leak does not know: {n}")
-    for key, val in db.execute("SELECT key, value FROM meta"):  # a time in seconds or ms
-        if re.fullmatch(r"\d{9,14}", str(val).strip()) and (c_s <= int(val) < 10**11 or int(val) >= c_ms):
+    for key, val in db.execute("SELECT key, value FROM meta"):
+        t = meta_time_s(str(val))
+        if t is not None and t >= c_s:
             out.append(f"index: meta {key} holds a time at or after the cutoff")
     if n := q("SELECT COUNT(*) FROM tool_calls WHERE ts_ms >= ? OR ts_ms <= 0", c_ms):
         out.append(f"index: {n} tool_calls at or after the cutoff")
-    if n := q("SELECT COUNT(*) FROM chunks WHERE kind != 'transcript' OR date >= ?", utc_day(cutoff)):
-        out.append(f"index: {n} chunks from the cutoff day or later, or notes and skills as they are now")
+    if n := q(f"SELECT COUNT(*) FROM chunks WHERE kind != 'transcript' OR date IS NULL OR NOT {DATED_SQL} OR date >= ?", utc_day(cutoff)):
+        out.append(f"index: {n} chunks from the cutoff day or later or with no date, or notes and skills as they are now")
     if n := q("SELECT COUNT(*) FROM sources WHERE mtime_ns >= ? OR updated_at >= ? OR size != 0 OR inode != 0", c_s * 1_000_000_000, c_s):
         out.append(f"index: {n} sources with a file stamp, size or index time from after the cutoff")
     if n := q("SELECT COUNT(*) FROM session_stats WHERE date_ts >= ?", c_s):
@@ -577,6 +691,13 @@ def cmd_check_leak(a: argparse.Namespace) -> None:
     root = os.path.abspath(a.root)
     cutoff = root_cutoff(root)
     tokens = cfg.get("answer_key", {}).get("leak_tokens", [])
+    integrity = manifest_diffs(root)
+    for line in integrity[:50]:
+        print(line)
+    if len(integrity) > 50:
+        print(f"integrity: and {len(integrity) - 50} more")
+    sys.stdout.flush()
+    # cut correctness: nothing dated after the cutoff, whatever the manifest says
     leaks = leaks_in_index(os.path.join(root, "index.db"), cutoff, expand(a.snapshot) if a.snapshot else None, tokens)
     repos = os.path.join(root, "repos")
     for r in sorted(os.listdir(repos)) if os.path.isdir(repos) else []:
@@ -597,7 +718,7 @@ def cmd_check_leak(a: argparse.Namespace) -> None:
                 if os.path.islink(p):
                     leaks.append(f"{sub}: a symlink {os.path.relpath(p, root)}")
                     continue
-                if os.lstat(p).st_mtime >= cutoff.timestamp():
+                if os.lstat(p).st_mtime >= cutoff.timestamp():  # circular for memory/: cut_memory sets it
                     leaks.append(f"{sub}: {os.path.relpath(p, root)} changed after the cutoff")
                 with open(p, "rb") as fh:
                     data = fh.read()
@@ -606,51 +727,96 @@ def cmd_check_leak(a: argparse.Namespace) -> None:
                         leaks.append(f"{sub}: answer-key token {tok!r} in {os.path.relpath(p, root)}")
     for line in leaks:
         print(line)
-    print(f"check-leak: {'no leaks' if not leaks else f'{len(leaks)} leaks'} (cutoff {cutoff.isoformat()}, {len(tokens)} answer-key tokens)")
-    sys.exit(1 if leaks else 0)
+    n = len(integrity) + len(leaks)
+    print(f"check-leak: {'no leaks' if not n else f'{n} leaks'} ({len(integrity)} integrity, {len(leaks)} cut; cutoff {cutoff.isoformat()}, "
+          f"{len(tokens)} answer-key tokens, manifest sha256 {manifest_sha256(root)})")
+    sys.exit(1 if n else 0)
 
 
 # ---- evidence ----
 
-# The reads evidence git allows, each with the only options it may take: "--x=" takes a value in the
-# same argument; "-x:" a value attached (-n5) or as the next argument. Anything else is refused, so no
-# option can name a file to read (blame --contents, grep -f, diff --no-index) or a program to run.
-GIT_OPTS = {
-    "log": ["--oneline", "--stat", "--name-only", "--name-status", "-p", "--patch", "--follow", "--first-parent",
-            "--no-merges", "--reverse", "-i", "--format=", "--pretty=", "--date=", "--since=", "--until=",
-            "--author=", "--grep=", "--max-count=", "-n:", "-S:", "-G:"],
-    "show": ["--stat", "--name-only", "--name-status", "-p", "--patch", "-s", "--no-patch", "--format=", "--pretty=", "--date="],
-    "grep": ["-n", "-i", "-w", "-l", "-c", "-E", "-F", "-I", "--heading", "-e:"],
-    "ls-files": ["-s", "--stage"],
-    "blame": ["-w", "-M", "-s", "--date=", "-L:"],
-    "diff": ["--stat", "--name-only", "--name-status", "--numstat", "-w", "-U:"],
-    "rev-list": ["--count", "--first-parent", "--no-merges", "--since=", "--until=", "--max-count=", "-n:"],
-    "cat-file": ["-p", "-t", "-s"],
-}
+# evidence git has four typed verbs, and the script builds every argument git sees. A user's string
+# reaches git only attached to an option the script wrote (--grep=T, -ST, --since=D), after "--",
+# on cat-file's stdin, or as a 40-hex oid rev-parse returned for a hex id. Every verb names a commit,
+# so git reads objects, never a work-tree file; there is no option table to keep in step with git's.
+COMMIT_ID = re.compile(r"[0-9a-f]{7,40}")  # rev-parse resolves names like HEAD@{now} too: hex only
+GIT_LOG_MAX = 1000
 
 
-def git_args_refused(sub: str, args: list[str]) -> str:
-    """Why evidence git refuses these arguments, or "": an option not on the list, or a path that is
-    absolute or climbs with "..". """
-    allowed = GIT_OPTS[sub]
-    i, paths = 0, False
-    while i < len(args):
-        x = args[i]
-        if not paths and x == "--":
-            paths = True
-        elif not paths and x.startswith("-"):
-            if x.startswith("--") and "=" in x:
-                if x.split("=", 1)[0] + "=" not in allowed:
-                    return f"option {x.split('=', 1)[0]} is not allowed"
-            elif x not in allowed:
-                if x[:2] + ":" not in allowed:
-                    return f"option {x} is not allowed"
-                if len(x) == 2:
-                    i += 1  # its value
-        elif x.startswith("/") or ".." in x.split("/"):
-            return f"{x}: an absolute or .. path"
-        i += 1
-    return ""
+def user_text(v: str, what: str, nonempty: bool = False) -> str:
+    if "\0" in v or (nonempty and not v):
+        die(f"{what}: give some text with no NUL")
+    return v
+
+
+def repo_path(p: str) -> str:
+    """A path inside a repository's tree: relative, no "." or ".." part, no newline (cat's stdin is
+    line-framed)."""
+    if not p or "\n" in p or "\0" in p or p.startswith("/") or any(x in ("", ".", "..") for x in p.split("/")):
+        die(f"{p!r}: give a path inside the repository: relative, with no . or .. parts")
+    return p
+
+
+def resolve_commit(root: str, repo: str, sha: str | None) -> str:
+    """The commit a hex id names, as its 40-hex oid; no id: the cut branch's tip."""
+    if sha is None:
+        spec = "refs/heads/replay^{commit}"
+    elif COMMIT_ID.fullmatch(sha):
+        spec = f"{sha}^{{commit}}"
+    else:
+        die(f"{sha!r}: not a commit id (7 to 40 lowercase hex digits)")
+    oid = cut_git(root, repo, "rev-parse", "--verify", "--end-of-options", spec, check=False, objects_only=True).stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", oid):
+        die(f"{sha}: no such commit in the cut repository")
+    return oid
+
+
+def git_log(root: str, name: str, path: str | None = None, grep: str | None = None, pickaxe: str | None = None,
+            since: str | None = None, n: int = 20) -> str:
+    repo = cut_repo_dir(root, name)
+    if not isinstance(n, int) or not 1 <= n <= GIT_LOG_MAX:
+        die(f"-n: 1 to {GIT_LOG_MAX}")
+    args = ["log", "--format=medium", "--stat", f"--max-count={n}"]
+    if grep is not None:
+        args.append("--grep=" + user_text(grep, "--grep"))
+    if pickaxe is not None:
+        args.append("-S" + user_text(pickaxe, "--pickaxe", nonempty=True))  # attached: never the next argument
+    if since is not None:
+        args.append("--since=" + user_text(since, "--since"))
+    args += ["--end-of-options", resolve_commit(root, repo, None), "--"]
+    if path is not None:
+        args.append(repo_path(path))
+    return cut_git(root, repo, *args, objects_only=True).stdout
+
+
+def git_show(root: str, name: str, sha: str) -> str:
+    repo = cut_repo_dir(root, name)
+    oid = resolve_commit(root, repo, sha)
+    return cut_git(root, repo, "show", "--format=medium", "--stat", "-p", "--no-ext-diff", "--no-textconv", "--no-color",
+                   "--end-of-options", oid, "--", objects_only=True).stdout
+
+
+def git_cat(root: str, name: str, sha: str, path: str) -> str:
+    repo = cut_repo_dir(root, name)
+    oid = resolve_commit(root, repo, sha)
+    out = cut_git(root, repo, "cat-file", "--batch", stdin=f"{oid}:{repo_path(path)}\n", objects_only=True).stdout
+    head, _, body = out.partition("\n")
+    kind = head.split(" ")[1] if head.count(" ") == 2 and not head.endswith(" missing") else ""
+    if kind != "blob":
+        die(f"{path}: {'a ' + kind + ', not a file' if kind else 'not in that commit'}")
+    return body[:-1] if body.endswith("\n") else body
+
+
+def git_blame(root: str, name: str, path: str, sha: str | None = None, lines: str | None = None) -> str:
+    repo = cut_repo_dir(root, name)
+    oid = resolve_commit(root, repo, sha)
+    args = ["blame"]
+    if lines is not None:
+        m = re.fullmatch(r"([1-9][0-9]{0,8}),([1-9][0-9]{0,8})", lines)
+        if not m or int(m.group(2)) < int(m.group(1)):
+            die(f"--lines {lines!r}: give A,B with 1 <= A <= B")
+        args.append(f"-L{int(m.group(1))},{int(m.group(2))}")
+    return cut_git(root, repo, *args, oid, "--", repo_path(path), objects_only=True).stdout
 
 
 def inside(root: str, rel: str) -> str:
@@ -667,28 +833,27 @@ def deny_attach(action: int, *_args) -> int:
 
 def cmd_evidence(a: argparse.Namespace) -> None:
     root = os.path.realpath(a.root)
-    if a.kind == "sql":
-        db = open_ro(os.path.join(root, "index.db"))
-        db.set_authorizer(deny_attach)
-        try:
-            cur = db.execute(a.arg)
-        except sqlite3.Error as e:
-            die(f"sql: {e}")
-        names = [d[0] for d in cur.description or []]
-        print("\t".join(names))
-        for row in cur.fetchmany(a.limit):
-            print("\t".join("" if v is None else str(v) for v in row))
-        db.close()
-    elif a.kind == "session":
-        db = open_ro(os.path.join(root, "index.db"))
-        rows = db.execute("SELECT role, date, body FROM chunks WHERE session_id = ? ORDER BY source_path, start_pos", (a.arg,)).fetchall()
-        db.close()
+    if a.kind in ("sql", "session"):
+        with contextlib.closing(open_ro(os.path.join(root, "index.db"))) as db:
+            if a.kind == "sql":
+                db.set_authorizer(deny_attach)
+                try:
+                    cur = db.execute(a.query)
+                    names = [d[0] for d in cur.description or []]
+                    rows = cur.fetchmany(a.limit)
+                except sqlite3.Error as e:
+                    die(f"sql: {e}")
+                print("\t".join(names))
+                for row in rows:
+                    print("\t".join("" if v is None else str(v) for v in row))
+                return
+            rows = db.execute("SELECT role, date, body FROM chunks WHERE session_id = ? ORDER BY source_path, start_pos", (a.session_id,)).fetchall()
         if not rows:
-            die(f"session {a.arg}: not in the replay")
+            die(f"session {a.session_id}: not in the replay")
         for role, date, body in rows[:a.limit]:
             print(f"--- {role} {date}\n{body}")
     elif a.kind == "grep":
-        rx = re.compile(a.arg)
+        rx = re.compile(a.regex)
         base = inside(root, a.path or ".")
         shown = 0
         for dirpath, dirs, files in os.walk(base):
@@ -705,14 +870,14 @@ def cmd_evidence(a: argparse.Namespace) -> None:
                         shown += 1
                         if shown >= a.limit:
                             return
-    elif a.kind == "git":
-        parts = a.arg.split()
-        if len(parts) < 2 or parts[1] not in GIT_OPTS:
-            die(f"git: give REPO and one of {sorted(GIT_OPTS)}")
-        if why := git_args_refused(parts[1], parts[2:]):
-            die(f"git: {why}")
-        repo = cut_repo_dir(root, parts[0])
-        sys.stdout.write(cut_git(root, repo, parts[1], *parts[2:]).stdout)
+    elif a.verb == "log":
+        sys.stdout.write(git_log(root, a.repo, a.path, a.grep, a.pickaxe, a.since, a.n))
+    elif a.verb == "show":
+        sys.stdout.write(git_show(root, a.repo, a.sha))
+    elif a.verb == "cat":
+        sys.stdout.write(git_cat(root, a.repo, a.sha, a.path))
+    elif a.verb == "blame":
+        sys.stdout.write(git_blame(root, a.repo, a.path, a.sha, a.lines))
 
 
 # ---- rank ----
@@ -793,12 +958,15 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20) -> list[dic
 
 def cmd_rank(a: argparse.Namespace) -> None:
     db_path = os.path.join(a.root, "index.db") if a.root else expand(a.db)
-    db = open_ro(db_path)
     cutoff = parse_cutoff(a.cutoff) if a.cutoff else root_cutoff(a.root)
-    rows = rank(db, cutoff, a.top)
+    with contextlib.closing(open_ro(db_path)) as db:
+        rows = rank(db, cutoff, a.top)
+    sealed = manifest_sha256(os.path.abspath(a.root)) if a.root else None
     if a.json:
-        print(json.dumps({"cutoff": cutoff.isoformat(), "candidates": rows}, indent=2))
+        print(json.dumps({"cutoff": cutoff.isoformat(), "manifest_sha256": sealed, "candidates": rows}, indent=2))
         return
+    if a.root:
+        print(f"# root manifest sha256 {sealed}")
     for x in rows:
         print(f"{x['rank']:3d}  {x['score']:10.1f}  {x['class']:4s}  n={x['count']:<5d} sess={x['root_sessions']:<4d} days={x['days']:<2d}  {x['key'][:110]}")
 
@@ -836,13 +1004,15 @@ def cmd_score(a: argparse.Namespace) -> None:
     cfg = load_config(a.config)
     root = os.path.abspath(a.root)
     cutoff = root_cutoff(root)
-    cands = rank(open_ro(os.path.join(root, "index.db")), cutoff, 0)
+    with contextlib.closing(open_ro(os.path.join(root, "index.db"))) as db:
+        cands = rank(db, cutoff, 0)
     res = scored(cfg, cands)
     found = sum(r["top5"] for r in res)
     for r in res:
         where = f"rank {r['rank']}" if r["rank"] else "not ranked"
         print(f"item {r['item']}: {where}{'  (top 5)' if r['top5'] else ''}  {r['title']}{'  [weak match: ' + r['weak'] + ']' if r['weak'] else ''}")
     print(f"score: {found} of {len(res)} items in the top 5 at {cutoff.isoformat()} ({len(cands)} candidates)")
+    print(f"root manifest sha256: {manifest_sha256(root)}")
     if a.sheet and os.path.isfile(a.sheet):
         labels = read_labels(a.sheet)
         real = sum(v == "real-and-worth-fixing" for v in labels.values())
@@ -853,8 +1023,8 @@ def cmd_sheet(a: argparse.Namespace) -> None:
     cfg = load_config(a.config)
     root = os.path.abspath(a.root)
     cutoff = root_cutoff(root)
-    cands = [x for x in rank(open_ro(os.path.join(root, "index.db")), cutoff, 0)
-             if not any(match_item(i, x) for i in cfg["answer_key"]["items"])][:a.n]
+    with contextlib.closing(open_ro(os.path.join(root, "index.db"))) as db:
+        cands = [x for x in rank(db, cutoff, 0) if not any(match_item(i, x) for i in cfg["answer_key"]["items"])][:a.n]
     lines = [f"# Held-out candidates at {cutoff.isoformat()}", "",
              f"The top {len(cands)} ranked candidates that are not retro items. For each, put one label in the",
              f"label column: {', '.join(SHEET_LABELS)}. A note is optional.", "",
@@ -954,9 +1124,9 @@ def placebo(db: sqlite3.Connection, tz: dt.timezone, cls: str, pre_days: int, po
 
 def cmd_placebo(a: argparse.Namespace) -> None:
     exclude = load_config(a.config)["answer_key"]["items"] if a.config else []
-    db = open_ro(os.path.join(a.root, "index.db") if a.root else expand(a.db))
     tz = dt.timezone(dt.timedelta(hours=a.tz_hours))
-    res = [placebo(db, tz, cls, a.pre_days, a.post_days, a.top, exclude, a.step_days) for cls in a.cls]
+    with contextlib.closing(open_ro(os.path.join(a.root, "index.db") if a.root else expand(a.db))) as db:
+        res = [placebo(db, tz, cls, a.pre_days, a.post_days, a.top, exclude, a.step_days) for cls in a.cls]
     print(json.dumps(res, indent=2))
 
 
@@ -976,11 +1146,34 @@ def main(argv: list[str] | None = None) -> None:
     s.set_defaults(fn=cmd_check_leak)
     s = sub.add_parser("evidence", help="read evidence inside a replay root")
     s.add_argument("--root", required=True)
-    s.add_argument("--limit", type=int, default=200)
-    s.add_argument("--path", help="grep: a folder inside the root")
-    s.add_argument("kind", choices=["sql", "session", "grep", "git"])
-    s.add_argument("arg", help="sql: a query; session: a session id; grep: a regex; git: 'REPO SUBCOMMAND ARGS'")
+    s.add_argument("--limit", type=int, default=200, help="rows or lines at most (sql, session, grep)")
     s.set_defaults(fn=cmd_evidence)
+    ev = s.add_subparsers(dest="kind", required=True)
+    ev.add_parser("sql", help="one read-only query on the cut index").add_argument("query")
+    ev.add_parser("session", help="a session's transcript chunks").add_argument("session_id")
+    e = ev.add_parser("grep", help="a regex over the root's files (not .git, not index.db)")
+    e.add_argument("regex")
+    e.add_argument("--path", help="a folder inside the root")
+    gv = ev.add_parser("git", help="a committed object in a cut repository").add_subparsers(dest="verb", required=True)
+    g = gv.add_parser("log", help="the cut branch's history")
+    g.add_argument("repo")
+    g.add_argument("path", nargs="?")
+    g.add_argument("--grep", help="commit messages matching")
+    g.add_argument("--pickaxe", help="commits that change how often this text occurs (git -S)")
+    g.add_argument("--since", help="a date git understands")
+    g.add_argument("-n", type=int, default=20)
+    g = gv.add_parser("show", help="a commit: message, stat and patch")
+    g.add_argument("repo")
+    g.add_argument("sha")
+    g = gv.add_parser("cat", help="a file as a commit has it")
+    g.add_argument("repo")
+    g.add_argument("sha")
+    g.add_argument("path")
+    g = gv.add_parser("blame", help="who last changed each line, as of a commit (default: the cut tip)")
+    g.add_argument("repo")
+    g.add_argument("path")
+    g.add_argument("sha", nargs="?")
+    g.add_argument("--lines", help="A,B")
     s = sub.add_parser("rank", help="the ranked candidates at the cutoff")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--root")

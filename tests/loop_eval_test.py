@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -99,6 +100,8 @@ def make_snapshot(path: str) -> None:
                    (f"c{sid}b", p, sess, h, day(last), f"late words {TOKEN}" if last >= C_MS else f"tool output of {sess}"))
     db.execute("INSERT INTO chunks(chunk_id, source_path, kind, account_id, account_label, project_path, date, title, start_pos, end_pos, body) "
                "VALUES ('m1', '/notes/MEMORY.md', 'memory', '', '', '', '2026-11-01', 'MEMORY', 0, 0, 'a note as it is today')")
+    db.execute("INSERT INTO chunks(chunk_id, source_path, session_id, kind, account_id, account_label, project_path, date, title, start_pos, end_pos, body) "
+               "VALUES ('u1', '/t/a.jsonl', 'sess_a', 'transcript', 'acct', 'acct', '/proj', '', 't', 9, 9, 'undated words')")
     rows = []
 
     def call(sid, t, tool=1, op=1, err=0, polling=0, dur=-1):
@@ -144,6 +147,78 @@ def fixture_db() -> sqlite3.Connection:
         db.execute("INSERT INTO sources(path, kind, harness, account_id, account_label, project_path, session_id, title, mtime_ns, size, updated_at, source_id) "
                    "VALUES (?, 'transcript', ?, '', '', '', ?, '', 0, 0, 0, ?)", (f"/t/{sid}", h, f"s{sid}", sid))
     return db
+
+
+def writable(path: str) -> None:
+    """The owner may write path and everything under it again (prepare seals a root read-only)."""
+    for dirpath, _, files in os.walk(path):
+        for p in [dirpath] + [os.path.join(dirpath, f) for f in files]:
+            if not os.path.islink(p):
+                os.chmod(p, os.lstat(p).st_mode | 0o200)
+
+
+def sha256_of(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+# Strings a hostile investigator could put in any evidence git slot.
+HOSTILE = ["--output=/tmp/x", "--no-index", "-U", "--contents", "-f", "/etc/hosts", "../x", "HEAD@{now}", "HEAD:../../x",
+           ":(top)../x", "a b", "a\nb", "-", "--", "", "--end-of-options", "-S", "..", "x/../../y", "deadbeef\n", "HEAD", "-n5"]
+
+
+def exploits(outside: str, victim: str) -> list[str]:
+    """The escapes earlier reviews ran against the old one-string evidence git, verbatim but for paths."""
+    return [f"proj blame --contents {outside} old.txt", "proj blame --contents /etc/hosts README.md", f"proj grep -f {outside}",
+            f"proj diff --no-index {outside} old.txt", "proj log -- ../../outside.txt", f"proj show HEAD -- {outside}",
+            "proj log --output=x", "proj -C .. log", ". log", ".. log", "proj/.. log",
+            f"proj diff -U --no-index -U {outside} -U --output=leak.txt old.txt", f"proj diff -U --output={victim}",
+            f"proj diff -U {outside} old.txt"]
+
+
+def hostile_calls(name: str, sha: str, values: list[str]):
+    """Each value in every typed slot of every evidence git verb: (verb, args, keywords)."""
+    for v in values:
+        yield "log", (name,), {"path": v}
+        yield "log", (name,), {"grep": v}
+        yield "log", (name,), {"pickaxe": v}
+        yield "log", (name,), {"since": v}
+        yield "log", (v,), {}
+        yield "show", (name, v), {}
+        yield "cat", (name, v, "before.txt"), {}
+        yield "cat", (name, sha, v), {}
+        yield "blame", (name, v), {}
+        yield "blame", (name, "before.txt", v), {}
+        yield "blame", (name, "before.txt"), {"lines": v}
+
+
+def call_verb(root: str, verb: str, args: tuple, kw: dict) -> tuple[int, str]:
+    fn = {"log": rp.git_log, "show": rp.git_show, "cat": rp.git_cat, "blame": rp.git_blame}[verb]
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            out.write(fn(root, *args, **kw))
+        except SystemExit as e:
+            code = e.code or 0
+    return code, out.getvalue() + err.getvalue()
+
+
+FAKE_GIT = """#!{py}
+import json, sys
+argv = sys.argv[1:]
+stdin = sys.stdin.read() if "--batch" in argv else ""
+with open({log!r}, "a") as f:
+    f.write(json.dumps({{"argv": argv, "stdin": stdin}}) + "\\n")
+if "rev-parse" in argv:
+    print("a" * 40)
+elif "--batch" in argv:
+    print("a" * 40 + " blob 3")
+    print("ok")
+    print()
+else:
+    print("ok")
+"""
 
 
 def git(cwd, *args, date=None):
@@ -214,7 +289,8 @@ class ReplayTest(unittest.TestCase):
         os.makedirs(os.path.join(mem, "daily"))
         with open(os.path.join(mem, "MEMORY.md"), "w") as f:
             f.write("# Memory\n- [kind:fact] dated before <!-- ^mem_aaa -->\n- [kind:fact] added after <!-- ^mem_bbb -->\n"
-                    "- [kind:fact] no record <!-- ^mem_ccc -->\nlater prose with no date\n")
+                    "- [kind:fact] no record <!-- ^mem_ccc -->\nlater prose with no date\n"
+                    "- [kind:fact] dated before, extended later <!-- ^mem_eee -->\n")
         with open(os.path.join(mem, "USER.md"), "w") as f:
             f.write("- unchanged since before <!-- ^mem_ddd -->\n")
         set_mtime(os.path.join(mem, "USER.md"), C - dt.timedelta(days=5))
@@ -250,6 +326,7 @@ class ReplayTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        writable(cls.tmp)
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def q(self, sql, *p, db=None):
@@ -263,6 +340,7 @@ class ReplayTest(unittest.TestCase):
         dst = tempfile.mkdtemp(prefix="loop-eval-leak-", dir=self.tmp)
         shutil.rmtree(dst)
         shutil.copytree(self.root, dst, symlinks=True)
+        writable(dst)
         return dst
 
     def test_prepare_cuts_the_index(self):
@@ -273,8 +351,9 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(self.q("SELECT COUNT(*) FROM transcript_fts WHERE transcript_fts MATCH 'early'")[0][0], 5)
         self.assertEqual(self.q("SELECT MAX(size), MAX(inode) FROM sources")[0], (0, 0))
         self.assertEqual(self.q("SELECT COUNT(*) FROM meta WHERE key = 'tool_calls_last_prune_s'")[0][0], 0)
-        self.assertEqual(os.stat(os.path.join(self.root, "index.db")).st_mode & 0o777, 0o600)
-        self.assertEqual(os.stat(self.root).st_mode & 0o777, 0o700)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM chunks WHERE body = 'undated words'")[0][0], 0)
+        self.assertEqual(os.stat(os.path.join(self.root, "index.db")).st_mode & 0o777, 0o400)  # sealed: read-only
+        self.assertEqual(os.stat(self.root).st_mode & 0o777, 0o500)
 
     def test_a_running_session_keeps_only_what_its_kept_rows_show(self):
         row = self.q("SELECT tool_calls, max_err_streak, input_tokens, cost_usd, duration_ms, outcome, ended_in_error, end_error_sig, title "
@@ -302,6 +381,7 @@ class ReplayTest(unittest.TestCase):
         self.assertNotIn("added after", mem)
         self.assertNotIn("no record", mem)
         self.assertNotIn("later prose", mem)
+        self.assertNotIn("extended later", mem)  # its text matches a dated line only as a prefix
         self.assertIn("unchanged since before", read(os.path.join(self.root, "memory", "USER.md")))
         self.assertEqual(os.listdir(os.path.join(self.root, "memory", "daily")), ["2026-11-30.md"])
         for dirpath, _, files in os.walk(os.path.join(self.root, "memory")):
@@ -323,6 +403,7 @@ class ReplayTest(unittest.TestCase):
             "whole-session turn count": "UPDATE sources SET turn_count = 9 WHERE session_id = 'sess_r'",
             "answer-key token": "UPDATE chunks SET body = '%s' WHERE rowid = (SELECT MIN(rowid) FROM chunks)" % TOKEN,
             "tool_strings no kept call uses": "INSERT INTO tool_strings VALUES (99, 'bash:later')",
+            "or with no date": "UPDATE chunks SET date = '' WHERE rowid = (SELECT MIN(rowid) FROM chunks)",
         }
         for want, sql in cases.items():
             with self.subTest(want):
@@ -349,69 +430,182 @@ class ReplayTest(unittest.TestCase):
     def test_evidence_reads_only_inside_the_root(self):
         code, out = run("evidence", "--root", self.root, "sql", "SELECT COUNT(*) AS n FROM sources")
         self.assertEqual((code, out.split()), (0, ["n", "5"]))
-        for sql in ("DELETE FROM sources", f"ATTACH DATABASE '{self.snap}' AS s"):
+        for sql in ("DELETE FROM sources", f"ATTACH DATABASE '{self.snap}' AS s", "SELECT nope FROM sources"):
             code, out = run("evidence", "--root", self.root, "sql", sql)
             self.assertEqual(code, 2, out)
-        code, out = run("evidence", "--root", self.root, "--path", "../", "grep", "x")
+            self.assertNotIn("ResourceWarning", out)
+        code, out = run("evidence", "--root", self.root, "grep", "x", "--path", "../")
         self.assertIn("outside the replay root", out)
-        os.symlink(self.tmp, os.path.join(self.root, "files", "escape"))
-        try:
-            code, out = run("evidence", "--root", self.root, "grep", "no record")
-            self.assertEqual(out, "")
-            code, out = run("evidence", "--root", self.root, "grep", "dated before")
-            self.assertTrue(out.startswith("memory/MEMORY.md:1:- [kind:fact] dated before"), out)
-        finally:
-            os.unlink(os.path.join(self.root, "files", "escape"))
-        code, out = run("evidence", "--root", self.root, "git", "proj log --format=%s")
-        self.assertEqual(out.split(), ["before", "old"])
-        code, out = run("evidence", "--root", self.root, "git", "proj show --output=/tmp/x HEAD")
-        self.assertIn("not allowed", out)
+        root = self.copy_root()
+        os.symlink(self.tmp, os.path.join(root, "files", "escape"))
+        code, out = run("evidence", "--root", root, "grep", "no record")
+        self.assertEqual(out, "")
+        code, out = run("evidence", "--root", root, "grep", "dated before")
+        self.assertTrue(out.startswith("memory/MEMORY.md:1:- [kind:fact] dated before"), out)
         code, out = run("evidence", "--root", self.root, "session", "sess_r")
         self.assertIn("early words of sess_r", out)
 
-    def test_evidence_git_refuses_every_escape(self):
+    def test_evidence_git_verbs_read_committed_objects(self):
+        before = self.shas["before"]
+        code, out = run("evidence", "--root", self.root, "git", "log", "proj")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(re.findall(r"^    (\w+)$", out, re.M), ["before", "old"])
+        code, out = run("evidence", "--root", self.root, "git", "log", "proj", "old.txt", "--grep=ol", "-n", "5")
+        self.assertEqual(re.findall(r"^    (\w+)$", out, re.M), ["old"])
+        code, out = run("evidence", "--root", self.root, "git", "show", "proj", before[:10])
+        self.assertIn("+before", out)
+        code, out = run("evidence", "--root", self.root, "git", "cat", "proj", before, "before.txt")
+        self.assertEqual((code, out), (0, "before\n"))
+        code, out = run("evidence", "--root", self.root, "git", "blame", "proj", "old.txt", "--lines", "1,1")
+        self.assertIn(" old", out)
+        cut = os.path.join(self.copy_root(), "repos", "proj")
+        with open(os.path.join(cut, "before.txt"), "w") as f:
+            f.write("CHANGED IN THE WORK TREE\n")
+        code, out = run("evidence", "--root", os.path.dirname(os.path.dirname(cut)), "git", "blame", "proj", "before.txt")
+        self.assertNotIn("CHANGED", out)
+        for args in (("cat", "proj", before, "nope.txt"), ("show", "proj", self.shas["after"]), ("show", "proj", "HEAD")):
+            code, out = run("evidence", "--root", self.root, "git", *args)
+            self.assertEqual(code, 2, out)
+
+    def test_evidence_git_builds_every_argument(self):
+        fake = tempfile.mkdtemp(prefix="fake-git-", dir=self.tmp)
+        log = os.path.join(fake, "argv.jsonl")
+        with open(os.path.join(fake, "git"), "w") as f:
+            f.write(FAKE_GIT.format(py=sys.executable, log=log))
+        os.chmod(os.path.join(fake, "git"), 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = fake + os.pathsep + old
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        for verb, args, kw in hostile_calls("proj", "a" * 40, HOSTILE + exploits("/x/outside.txt", "/x/victim.txt")):
+            code, out = call_verb(self.root, verb, args, kw)
+            self.assertIn(code, (0, 2), (verb, args, kw, out))
+        with open(log) as f:
+            recs = [json.loads(line) for line in f]
+        self.assertGreater(len(recs), 100)
+        literals = {"--no-pager", "-c", "core.fsmonitor=false", "core.bare=true", "rev-parse", "--verify", "--end-of-options",
+                    "log", "show", "blame", "cat-file", "--batch", "--format=medium", "--stat", "-p", "--no-ext-diff",
+                    "--no-textconv", "--no-color", "refs/heads/replay^{commit}"}
+        attached = ("--grep=", "--since=", "--max-count=", "-S", "-L")
+        gitdir = "--git-dir=" + os.path.join(self.root, "repos", "proj", ".git")
+        for r in recs:
+            argv = r["argv"]
+            head = argv[:argv.index("--")] if "--" in argv else argv
+            self.assertLessEqual(len(argv) - len(head), 2, argv)  # "--" and at most one path
+            for k, x in enumerate(head):
+                ok = (x in literals or x == gitdir or re.fullmatch(r"[0-9a-f]{40}", x) or re.fullmatch(r"[0-9a-f]{7,40}\^\{commit\}", x)
+                      or any(x.startswith(p) and (p.endswith("=") or len(x) > len(p)) for p in attached))
+                self.assertTrue(ok, f"{x!r} in {argv}")
+                if x == "--end-of-options":
+                    self.assertRegex(head[k + 1], r"^([0-9a-f]{40}|[0-9a-f]{7,40}\^\{commit\}|refs/heads/replay\^\{commit\})$")
+                if x == "-c":
+                    self.assertIn(head[k + 1], ("core.fsmonitor=false", "core.bare=true"))
+            self.assertIn(gitdir, head)
+            if "--batch" in argv:
+                self.assertRegex(r["stdin"], r"\A[0-9a-f]{40}:[^\n/][^\n]*\n\Z")
+
+    def test_evidence_git_reads_nothing_outside_and_writes_nothing(self):
+        victim = os.path.join(self.tmp, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("PRECIOUS\n")
         o = self.outside
-        for arg in (f"proj blame --contents {o} old.txt", f"proj grep -f {o}", f"proj diff --no-index {o} old.txt",
-                    "proj log -- ../../outside.txt", f"proj show HEAD -- {o}", "proj log --output=x", "proj -C .. log",
-                    ". log", ".. log", "proj/.. log"):
-            with self.subTest(arg):
-                code, out = run("evidence", "--root", self.root, "git", arg)
-                self.assertEqual(code, 2, out)
-                self.assertNotIn("OUTSIDE_SECRET", out)
-                self.assertRegex(out, r"not allowed|absolute or \.\. path|not a repository name|not a cut repository|give REPO")
-        for arg, want in (("proj grep -n before", "before.txt:1:before"), ("proj show --stat HEAD", "before.txt"),
-                          ("proj blame -L 1,1 before.txt", "before"), ("proj log -n 1 --format=%s", "before")):
-            with self.subTest(arg):
-                code, out = run("evidence", "--root", self.root, "git", arg)
-                self.assertEqual(code, 0, out)
-                self.assertIn(want, out)
+        extra = [o, victim, f"--output={victim}", f"--no-index {o}", f"--contents={o}", "../../outside.txt", f"-U --output={victim}"]
+        outs = []
+        for verb, args, kw in hostile_calls("proj", self.shas["before"], HOSTILE + extra + exploits(o, victim)):
+            code, out = call_verb(self.root, verb, args, kw)
+            self.assertIn(code, (0, 2), (verb, args, kw, out))
+            outs.append(out)
+        for e in exploits(o, victim):
+            for argv in (["git", e], ["git", *e.split()]):
+                code, out = run("evidence", "--root", self.root, *argv)
+                self.assertEqual(code, 2, (argv, out))
+                outs.append(out)
+        self.assertNotIn("OUTSIDE_SECRET", "\n".join(outs))
+        self.assertEqual(read(victim), "PRECIOUS\n")
+        code, out = run("check-leak", "--config", self.cfg, "--root", self.root)
+        self.assertEqual(code, 0, out)  # nothing written in the root either
 
     def test_evidence_git_reads_only_the_cut_repository(self):
         old = os.environ.get("GIT_DIR")
         os.environ["GIT_DIR"] = os.path.join(self.tmp, "src-repo", ".git")  # an inherited GIT_DIR names the live repo
         try:
-            code, out = run("evidence", "--root", self.root, "git", "proj log --format=%s")
+            code, out = run("evidence", "--root", self.root, "git", "log", "proj")
         finally:
             if old is None:
                 os.environ.pop("GIT_DIR")
             else:
                 os.environ["GIT_DIR"] = old
-        self.assertEqual((code, out.split()), (0, ["before", "old"]))
+        self.assertEqual((code, re.findall(r"^    (\w+)$", out, re.M)), (0, ["before", "old"]))
         outer = tempfile.mkdtemp(prefix="outer-", dir=self.tmp)  # a repository above the root
         git(outer, "init", "-q")
         git(outer, "commit", "-q", "--allow-empty", "-m", "outer commit")
         root = os.path.join(outer, "root")
         shutil.copytree(self.root, root, symlinks=True)
+        writable(root)
         os.makedirs(os.path.join(root, "repos", "bare"))
-        code, out = run("evidence", "--root", root, "git", "bare log")
+        code, out = run("evidence", "--root", root, "git", "log", "bare")
         self.assertEqual(code, 2, out)
         self.assertNotIn("outer commit", out)
         shutil.rmtree(os.path.join(root, "repos", "proj", ".git"))
         with open(os.path.join(root, "repos", "proj", ".git"), "w") as f:  # a gitfile naming the live repo
             f.write(f"gitdir: {os.path.join(self.tmp, 'src-repo', '.git')}\n")
-        code, out = run("evidence", "--root", root, "git", "proj log --format=%s")
+        code, out = run("evidence", "--root", root, "git", "log", "proj")
         self.assertEqual(code, 2, out)
         self.assertNotIn("after", out)
+
+    def test_prepare_seals_the_root_with_a_manifest(self):
+        with open(os.path.join(self.root, "manifest.json")) as f:
+            entries = json.load(f)["entries"]
+        self.assertNotIn("manifest.json", entries)
+        self.assertEqual(entries["repos/proj/before.txt"], {"type": "file", "size": 7, "sha256": sha256_of(b"before\n")})
+        for rel in ("index.db", "prepare.json", "repos/proj/.git/HEAD", "memory/MEMORY.md"):
+            self.assertIn(rel, entries)
+        h = self.report["manifest_sha256"]
+        with open(os.path.join(self.root, "manifest.json"), "rb") as f:
+            self.assertEqual(h, sha256_of(f.read()))
+        for dirpath, dirs, files in os.walk(self.root):
+            for p in [dirpath] + [os.path.join(dirpath, f) for f in files]:
+                if not os.path.islink(p):
+                    self.assertEqual(os.lstat(p).st_mode & 0o222, 0, p)
+        self.assertIn(f"# root manifest sha256 {h}", run("rank", "--root", self.root)[1])
+        self.assertIn(f"root manifest sha256: {h}", run("score", "--config", self.cfg, "--root", self.root)[1])
+        self.assertIn(f"manifest sha256 {h}", run("check-leak", "--config", self.cfg, "--root", self.root)[1])
+
+    def test_check_leak_compares_the_root_with_its_manifest(self):
+        elsewhere = tempfile.mkdtemp(prefix="elsewhere-", dir=self.tmp)
+        for where, rel in (("top", "prepare.json"), ("work tree", "repos/proj/before.txt"), (".git", "repos/proj/.git/description")):
+            for kind in ("add", "add a folder", "modify", "delete", "file to symlink"):
+                with self.subTest(f"{kind} in {where}"):
+                    root = self.copy_root()
+                    p = os.path.join(root, rel)
+                    d = os.path.dirname(rel)
+                    if kind == "add":
+                        open(os.path.join(root, d, "later.md"), "w").close()
+                        want = f"integrity: {os.path.join(d, 'later.md')} was added"
+                    elif kind == "add a folder":
+                        os.makedirs(os.path.join(root, d, "extra"))
+                        open(os.path.join(root, d, "extra", "x.md"), "w").close()
+                        want = f"integrity: {os.path.join(d, 'extra', 'x.md')} was added"
+                    elif kind == "modify":
+                        with open(p, "a") as f:
+                            f.write("x")
+                        want = f"integrity: {rel} changed (file -> file)"
+                    elif kind == "delete":
+                        os.remove(p)
+                        want = f"integrity: {rel} is gone"
+                    else:
+                        copy = os.path.join(elsewhere, f"{len(os.listdir(elsewhere))}")
+                        shutil.copyfile(p, copy)
+                        os.remove(p)
+                        os.symlink(copy, p)
+                        want = f"integrity: {rel} changed (file -> link)"
+                    code, out = run("check-leak", "--config", self.cfg, "--root", root)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn(want, out)
+        root = self.copy_root()
+        os.remove(os.path.join(root, "manifest.json"))
+        code, out = run("check-leak", "--config", self.cfg, "--root", root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("integrity: no manifest.json", out)
 
     def test_placebo_one_denominator_for_both_windows(self):
         # 10 errors in 100 calls of bash before and after; after, one more on a busy tool (900 reads)
@@ -450,6 +644,7 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         db = os.path.join(root, "index.db")
         self.assertEqual(self.q("SELECT COUNT(*) FROM chunks WHERE date >= '2026-11-30'", db=db)[0][0], 0)
+        writable(root)
         con = sqlite3.connect(db)
         con.execute("INSERT INTO chunks SELECT * FROM (SELECT 999, 'x9', source_path, session_id, kind, harness, account_id, account_label, project_path, "
                     "canonical_project, role, '2026-11-30', title, 0, 0, 'x' FROM chunks LIMIT 1)")
@@ -495,6 +690,9 @@ class ReplayTest(unittest.TestCase):
             "a symlink out of the root": lambda r: os.symlink("/etc", os.path.join(r, "repos", "proj", "link")),
             "a table check-leak does not know: later": sql("CREATE TABLE later(x); INSERT INTO later VALUES (1);"),
             "meta last_seen_s holds a time": sql(f"INSERT INTO meta VALUES ('last_seen_s', '{C_MS // 1000 + 60}');"),
+            "meta last_iso holds a time": sql("INSERT INTO meta VALUES ('last_iso', '2026-12-09T10:00:00Z');"),
+            "meta last_float holds a time": sql(f"INSERT INTO meta VALUES ('last_float', '{C_MS // 1000 + 60}.5');"),
+            "meta last_ns holds a time": sql(f"INSERT INTO meta VALUES ('last_ns', '{(C_MS + 60_000) * 1_000_000}');"),
             "memory/USER.md changed after the cutoff": lambda r: os.utime(os.path.join(r, "memory", "USER.md")),
             "not a self-contained repository": gitfile,
         }
@@ -507,7 +705,9 @@ class ReplayTest(unittest.TestCase):
                 self.assertIn(want, out)
 
     def test_rank_finds_problems_not_normal_work(self):
-        cands = rp.rank(sqlite3.connect(os.path.join(self.root, "index.db")), C, 0)
+        db = rp.open_ro(os.path.join(self.root, "index.db"))
+        self.addCleanup(db.close)
+        cands = rp.rank(db, C, 0)
         keys = [(x["class"], x["key"]) for x in cands]
         errs = [k for c, k in keys if c == "err"]
         self.assertEqual(errs, ["bash:python_import_error", "bash:python3:exit_1"])
@@ -522,7 +722,7 @@ class ReplayTest(unittest.TestCase):
         # 10 s a step (session_stats: 990 s over 99 calls), 5 of 14 days, still happening: x 1.25
         self.assertEqual((imp["waste_s"], imp["score"]), (90.0, round(90 * 5 / 14 * 1.25, 1)))
         self.assertEqual([x["rank"] for x in cands], list(range(1, len(cands) + 1)))
-        self.assertEqual(cands, rp.rank(sqlite3.connect(os.path.join(self.root, "index.db")), C, 0))
+        self.assertEqual(cands, rp.rank(db, C, 0))
 
     def test_normal_work_list_is_minimal(self):
         self.assertEqual(len(rp.NORMAL_WORK), 3)
@@ -553,15 +753,17 @@ class ReplayTest(unittest.TestCase):
         self.assertIn("held-out precision: 1 of 2 labelled real-and-worth-fixing", out)
 
     def test_placebo_reports_its_windows(self):
-        res = rp.placebo(sqlite3.connect(self.snap), C.tzinfo, "err", 3, 2, 5, [])
+        db = sqlite3.connect(self.snap)
+        self.addCleanup(db.close)
+        res = rp.placebo(db, C.tzinfo, "err", 3, 2, 5, [])
         self.assertEqual((res["pre_days"], res["post_days"]), (3, 2))
         self.assertLessEqual(res["distinct_candidates"], res["samples"])
-        self.assertEqual(rp.placebo(sqlite3.connect(self.snap), C.tzinfo, "slow", 60, 60, 5, [])["p50"], None)
+        self.assertEqual(rp.placebo(db, C.tzinfo, "slow", 60, 60, 5, [])["p50"], None)
         self.assertGreater(res["samples"], 0)
         self.assertLessEqual(res["p20"], res["p50"])
         self.assertLessEqual(res["p50"], res["p80"])
         treated = json.loads(read(self.cfg))["answer_key"]["items"]
-        res2 = rp.placebo(sqlite3.connect(self.snap), C.tzinfo, "err", 3, 2, 5, treated)
+        res2 = rp.placebo(db, C.tzinfo, "err", 3, 2, 5, treated)
         self.assertLess(res2["samples"], res["samples"])
 
     def test_dedup_predicate_matches_the_core(self):

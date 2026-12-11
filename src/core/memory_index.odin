@@ -80,8 +80,8 @@ Set_Memory_Fts_Retention :: struct {
 
 // ---- constants & sync tuning ----
 
-MEMORY_SCHEMA_VERSION :: "11"
-MEMORY_SCHEMA_VERSION_NUM :: 11
+MEMORY_SCHEMA_VERSION :: "12"
+MEMORY_SCHEMA_VERSION_NUM :: 12
 MEMORY_TURN_NUMBERING_VERSION :: "2"
 MEMORY_DB_NAME :: "memory-index.db"
 MEMORY_METRICS_NAME :: "memory-metrics.jsonl"
@@ -729,16 +729,17 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	prev_ver := ""
 	run_migration_body :: proc(db: ^sq.DB, prev_ver: string) -> (did_work: bool, merr: string) {
 		if prev_ver == MEMORY_SCHEMA_VERSION do return false, ""
-		if prev_ver == "9" {
-			if err := memory_migrate_v9_to_v10(db); err != "" do return false, err
-			if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
+		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" {
+			if prev_ver == "9" {
+				if err := memory_migrate_v9_to_v10(db); err != "" do return false, err
+			}
+			if prev_ver != "11" {
+				if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
+			}
+			if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
 			return true, ""
 		}
-		if prev_ver == "10" {
-			if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
-			return true, ""
-		}
-		if derr := memory_create_v11_schema(db, prev_ver); derr != "" do return false, derr
+		if derr := memory_create_schema(db, prev_ver); derr != "" do return false, derr
 		if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
 			if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
 				return false, verr
@@ -766,9 +767,9 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 	}
 	if !did_work do return false, ""
 
-	// On destructive schema upgrade (e.g. v7/v8 -> v11), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
-	// outside the transaction. In-place additive v9 -> v10 -> v11 keeps existing chunks & FTS live without VACUUM.
-	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != MEMORY_SCHEMA_VERSION {
+	// On destructive schema upgrade (e.g. v7/v8 -> v12), run PRAGMA auto_vacuum = INCREMENTAL + VACUUM
+	// outside the transaction. In-place additive v9 -> v10 -> v11 -> v12 keeps existing chunks & FTS live without VACUUM.
+	if !in_tx && prev_ver != "" && prev_ver != "9" && prev_ver != "10" && prev_ver != "11" && prev_ver != MEMORY_SCHEMA_VERSION {
 		memory_try_vacuum_if_needed(db)
 	}
 
@@ -804,6 +805,7 @@ MEMORY_TOOL_CALLS_SCHEMA_SQL :: `
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_bridge_id ON tool_calls(call_id_hash) WHERE is_bridge_id = 1;
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_err ON tool_calls(ts_ms, tool_id, err_sig_id) WHERE is_error = 1;
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_dur ON tool_calls(ts_ms, op_id, duration_ms) WHERE dur_reliable = 1;
+	CREATE INDEX IF NOT EXISTS idx_tool_calls_ts ON tool_calls(ts_ms);
 `
 
 @(private = "file")
@@ -879,11 +881,19 @@ memory_migrate_v10_to_v11 :: proc(db: ^sq.DB) -> string {
 		if err := memory_add_column_if_missing(db, "session_stats", c[0], c[1]); err != "" do return err
 	}
 	if err := sq.exec(db, "CREATE INDEX IF NOT EXISTS idx_session_stats_role ON session_stats(agent_role, date_ts);"); err != "" do return err
+	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '11');")
+}
+
+// Additive in-place migration v11 -> v12: a plain ts_ms index, so the daily expiry delete and the
+// row ceiling walk it instead of scanning and sorting tool_calls inside the write lock.
+@(private = "package")
+memory_migrate_v11_to_v12 :: proc(db: ^sq.DB) -> string {
+	if err := sq.exec(db, MEMORY_TOOL_CALLS_SCHEMA_SQL); err != "" do return err
 	return sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '" + MEMORY_SCHEMA_VERSION + "');")
 }
 
 @(private = "file")
-memory_create_v11_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
+memory_create_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 	if cerr := sq.exec(db, `
 		CREATE TABLE IF NOT EXISTS meta (
 			key TEXT PRIMARY KEY,
@@ -3148,6 +3158,25 @@ memory_prune_transcript_chunk_ceiling :: proc(db: ^sq.DB, max_chunks := -1) -> (
 // Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
 // ceiling tool_calls_max_rows (oldest rows first). Runs at most
 // once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
+// The first "timestamp" in a transcript's first 16 KB, in ms; 0 if none (so it reads as old). Both
+// a pi session header and a Claude Code line carry one, and lines are appended in time order.
+@(private = "file")
+memory_transcript_first_ts_ms :: proc(path: string) -> i64 {
+	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return 0
+	defer posix.close(fd)
+	buf := make([]u8, 16 * 1024, context.temp_allocator)
+	n := posix.pread(fd, raw_data(buf), uint(len(buf)), 0)
+	if n <= 0 do return 0
+	KEY :: `"timestamp":"`
+	head := string(buf[:n])
+	i := strings.index(head, KEY)
+	if i < 0 do return 0
+	v := head[i + len(KEY):]
+	end := strings.index_byte(v, '"')
+	return end > 0 ? tool_calls_parse_iso_ms(v[:end]) : 0
+}
+
 @(private = "package")
 memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: int, err: string) {
 	if db == nil do return 0, ""
@@ -3286,6 +3315,8 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	}
 	live := make(map[string]bool, len(sources), context.temp_allocator)
 	to_index := make([dynamic]Memory_Source, context.temp_allocator)
+	to_restamp := make([dynamic]string, context.temp_allocator)
+	v2_cutoff_ms := now_disc_ns / 1_000_000 - i64(TOOL_CALLS_V2_RETENTION_DAYS) * 86400 * 1000
 	for s0 in sources {
 		s := s0
 		live[s.path] = true
@@ -3305,6 +3336,12 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 				prev.tool_calls_ver < TOOL_CALLS_SCHEMA_VER &&
 				(backfill_cutoff_ns == 0 || s.mtime_ns == 0 || s.mtime_ns >= backfill_cutoff_ns)
 			if !needs_tc_backfill do continue
+			// Stamped 2 (60-day retention): only calls older than now - 60 days are missing, so a
+			// transcript that started after that is complete and is restamped, not re-read.
+			if prev.tool_calls_ver == 2 && memory_transcript_first_ts_ms(s.path) >= v2_cutoff_ms {
+				append(&to_restamp, s.path)
+				continue
+			}
 			s.tc_only_backfill = true
 		}
 		append(&to_index, s)
@@ -3339,6 +3376,23 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		for p in to_remove {
 			memory_remove_source(&stmts, p)
 		}
+		if cerr := sq.commit(db); cerr != "" do return stats, cerr
+		ok_tx = true
+	}
+
+	if len(to_restamp) > 0 && !memory_sync_stopping() {
+		if berr := sq.begin_immediate(db); berr != "" do return stats, berr
+		ok_tx := false
+		defer if !ok_tx do sq.rollback(db)
+		st, perr := sq.prepare_any(db, "UPDATE sources SET tool_calls_ver = ?1 WHERE path = ?2 AND tool_calls_ver = 2")
+		if perr != "" do return stats, perr
+		for p in to_restamp {
+			sq.reset(st); sq.clear_bindings(st)
+			sq.bind_int64(st, 1, TOOL_CALLS_SCHEMA_VER)
+			sq.bind_text(st, 2, p)
+			_ = sq.step(st)
+		}
+		sq.finalize(st)
 		if cerr := sq.commit(db); cerr != "" do return stats, cerr
 		ok_tx = true
 	}

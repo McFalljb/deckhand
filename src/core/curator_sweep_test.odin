@@ -184,7 +184,7 @@ cs_source :: proc(db: ^sq.DB, path: string, now_s: i64) -> i64 {
 	sq.bind_text(st, 1, path)
 	sq.bind_int64(st, 2, sid)
 	sq.bind_text(st, 3, memory_session_id(path, context.temp_allocator))
-	sq.bind_int64(st, 4, i64(TOOL_CALLS_SCHEMA_VER))
+	sq.bind_int64(st, 4, i64(TOOL_CALLS_NORMALIZER_VER))
 	sq.bind_int64(st, 5, now_s * 1_000_000_000)
 	_ = sq.step(st)
 	return sid
@@ -278,7 +278,7 @@ curator_sweep_rate_normalised_verification_verdicts :: proc(t: ^testing.T) {
 	sq.close(db)
 
 	applied := now - 10 * day
-	c_schema := cs_applied_case(t, "schema", "err:npm_fail", 10, 100, applied, normalizer_ver = TOOL_CALLS_SCHEMA_VER - 1)
+	c_schema := cs_applied_case(t, "schema", "err:npm_fail", 10, 100, applied, normalizer_ver = TOOL_CALLS_NORMALIZER_VER - 1)
 	c_verified := cs_applied_case(t, "verified", "err:npm_fail", 10, 100, applied)
 	c_regressed := cs_applied_case(t, "regressed", "err:make_fail", 5, 100, applied)
 	c_unexercised := cs_applied_case(t, "unexercised", "err:cargo_fail", 10, 100, now - 15 * day)
@@ -994,7 +994,7 @@ curator_sweep_papercut_unused_target_is_inconclusive :: proc(t: ^testing.T) {
 	_, _, uerr := atlas_cases_upsert(Atlas_Case{
 		case_id = cid, source_kind = "papercut", severity_tier = ATLAS_CASE_TIER_FRICTION, status = "change_ready",
 		title = "Papercut: tool/fd", target_kind = "tool", target_name = "fd", counter_query = "papercut/tool:fd",
-		normalizer_ver = TOOL_CALLS_SCHEMA_VER, current_hits = 6, current_uses = 6, current_rate = 6,
+		normalizer_ver = TOOL_CALLS_NORMALIZER_VER, current_hits = 6, current_uses = 6, current_rate = 6,
 	}, applied - day)
 	testing.expect_value(t, uerr, "")
 	ok, merr := atlas_cases_mark_applied(cid, 91, "prop_pc_fd", applied)
@@ -1325,7 +1325,7 @@ curator_sweep_fix_brief_approval_starts_verification :: proc(t: ^testing.T) {
 	_, _, uerr := atlas_cases_upsert(Atlas_Case{
 		case_id = cid, source_kind = "tool_problem", severity_tier = ATLAS_CASE_TIER_FRICTION, status = "observed",
 		title = "make fails", target_kind = "tool", target_name = "make", counter_query = "detector=recurring_failure;key=err:make_fail",
-		normalizer_ver = TOOL_CALLS_SCHEMA_VER, current_hits = 5, current_uses = 50, current_rate = 0.1,
+		normalizer_ver = TOOL_CALLS_NORMALIZER_VER, current_hits = 5, current_uses = 50, current_rate = 0.1,
 	}, now - day)
 	testing.expect_value(t, uerr, "")
 	_, _, _, _ = atlas_cases_set_linked_session(cid, "sess_0123456789abcdef", "/work/deckhand")
@@ -1418,7 +1418,7 @@ curator_sweep_no_counter_inconclusive_watermark_and_auto_retire :: proc(t: ^test
 	// Measured Case: make it look stale too; only the no-counter Case retires.
 	_, _, uerr2 := atlas_cases_upsert(Atlas_Case{case_id = measured, source_kind = "tool_problem", severity_tier = 2, title = m.title, counter_query = m.counter_query, last_seen_ts = applied - day}, now)
 	testing.expect_value(t, uerr2, "")
-	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, now + 60, TOOL_CALLS_SCHEMA_VER)
+	_, serr := atlas_cases_sync_from_problems(nil, []Atlas_Problem{}, 100, now + 60, TOOL_CALLS_NORMALIZER_VER)
 	testing.expect_value(t, serr, "")
 	r := cs_case(cid)
 	testing.expectf(t, r.status == "resolved" && r.auto_retired_ts == now + 60, "no-counter inconclusive auto-retires (status=%s retired=%d)", r.status, r.auto_retired_ts)

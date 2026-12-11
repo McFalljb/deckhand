@@ -2366,3 +2366,120 @@ tool_calls_pr3_round2_grep_diag_and_demotion_stats :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(row.episode_summary, "2 errors"), "tool_err_count = 3 - 1 demoted (summary %q)", row.episode_summary)
 	}
 }
+
+// A transcript indexed while retention was 60 days (tool_calls_ver 2) lost only calls older than
+// now - 60 days. One that started before that is re-read and gets them back; one that started after
+// is complete, so it is restamped without being re-read.
+@(test)
+tool_calls_widened_retention_backfills_indexed_transcripts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "widen")
+
+	now_s := time.time_to_unix(time.now())
+	ui := Caller{kind = .UI}
+	write_session :: proc(env: ^Tc_Test_Env, name, id: string, at: i64) -> string {
+		path := fmt.tprintf("%s/sessions/--repo-alpha--/%s.jsonl", env.pi_agent, name)
+		call := fmt.tprintf("toolu_%s_000001", id)
+		ok := tk_write(path, fmt.tprintf(
+			`{{"type":"session","version":3,"id":%q,"timestamp":%q,"cwd":%q}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":%q,"name":"bash","arguments":{{"command":"git status"}}}}]}}}}`+"\n"+
+			`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","timestamp":%d,"toolCallId":%q,"toolName":"bash","isError":false,"content":"ok"}}}}`+"\n",
+			id, tc_iso_at(at), env.proj, tc_iso_at(at + 1), (at + 1) * 1000, call, tc_iso_at(at + 2), (at + 2) * 1000, call,
+		))
+		if !ok do return ""
+		tc_set_mtime(path, at + 2)
+		return fs_real(path)
+	}
+	// "old" started 61 days ago: its call was dropped under 60 days. "recent" started 59 days ago.
+	old_path := write_session(&env, "2026-10-01T10-00-00_old", "old", now_s - 61 * 86400)
+	recent_path := write_session(&env, "2026-10-03T10-00-00_recent", "recent", now_s - 59 * 86400)
+	testing.expect(t, old_path != "" && recent_path != "")
+
+	// The core before this change: 60-day retention, sources stamped with its tool_calls_ver (2).
+	tool_calls_retention_days = 60
+	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
+	rw, oerr := sq.open_readwrite(memory_db_path())
+	testing.expect_value(t, oerr, "")
+	testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1", old_path), i64(0))
+	testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1", recent_path), i64(1))
+	// Drop the recent one's row: a re-read would bring it back, a restamp leaves it gone.
+	testing.expect_value(t, sq.exec(rw, fmt.tprintf("DELETE FROM tool_calls WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s'); UPDATE sources SET tool_calls_ver = 2;", recent_path)), "")
+	sq.close(rw)
+
+	tool_calls_retention_days = TOOL_CALLS_RETENTION_DAYS
+	testing.expect(t, run_command(Memory_Rebuild{full = false}, ui).ok)
+	ro, _ := memory_query_db_get(memory_db_path(), create_if_missing = false)
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1", old_path), i64(1))
+	testing.expect_value(t, tc_q_int(ro, "SELECT COUNT(*) FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1", recent_path), i64(0))
+	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", old_path), i64(TOOL_CALLS_SCHEMA_VER))
+	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", recent_path), i64(TOOL_CALLS_SCHEMA_VER))
+}
+
+// The row ceiling drops the oldest rows first, by ts_ms then id, and walks idx_tool_calls_ts
+// rather than scanning and sorting the table inside the write lock.
+@(test)
+tool_calls_row_ceiling_drops_oldest_ties_by_id :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "ceiling")
+
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+	rw, oerr := sq.open_readwrite(memory_db_path())
+	testing.expect_value(t, oerr, "")
+	defer sq.close(rw)
+	now_s := time.time_to_unix(time.now())
+	tt := (now_s - 86400) * 1000
+	testing.expect_value(t, sq.exec(rw, fmt.tprintf(`DELETE FROM tool_calls;
+		INSERT INTO tool_calls(id, source_id, ts_ms) VALUES (1, 1, %d), (2, 1, %d), (3, 1, %d), (4, 1, %d), (5, 1, %d);
+		DELETE FROM meta WHERE key = 'tool_calls_last_prune_s';`, tt, tt, tt + 1, tt, tt + 2)), "")
+
+	tool_calls_max_rows = 3
+	pruned, perr := memory_prune_expired_tool_calls(rw, now_s)
+	testing.expect_value(t, perr, "")
+	testing.expect_value(t, pruned, 2)
+	if st, _ := sq.prepare(rw, "SELECT group_concat(id, ',') FROM (SELECT id FROM tool_calls ORDER BY id)"); st != nil {
+		if sq.step(st) == sq.ROW do testing.expect_value(t, sq.column_text(st, 0), "3,4,5")
+		sq.finalize(st)
+	}
+
+	plan :: proc(db: ^sq.DB, q: string) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		st, _ := sq.prepare_any(db, strings.concatenate({"EXPLAIN QUERY PLAN ", q}, context.temp_allocator))
+		if st == nil do return ""
+		defer sq.finalize(st)
+		for sq.step(st) == sq.ROW {
+			strings.write_string(&b, sq.column_text(st, 3))
+			strings.write_byte(&b, ';')
+		}
+		return strings.to_string(b)
+	}
+	p_del := plan(rw, "DELETE FROM tool_calls WHERE ts_ms < 1")
+	testing.expectf(t, strings.contains(p_del, "idx_tool_calls_ts"), "the expiry delete uses idx_tool_calls_ts: %s", p_del)
+	p_cap := plan(rw, "SELECT id FROM tool_calls ORDER BY ts_ms ASC, id ASC LIMIT 1")
+	testing.expectf(t, strings.contains(p_cap, "idx_tool_calls_ts") && !strings.contains(p_cap, "TEMP B-TREE"), "the ceiling walks idx_tool_calls_ts without a sort: %s", p_cap)
+}
+
+// A v11 index gains idx_tool_calls_ts in place: rows kept, no rebuild.
+@(test)
+tool_calls_v11_to_v12_adds_ts_index_in_place :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "v12")
+
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+	db_path := memory_db_path()
+	{
+		raw, _ := sq.open_readwrite(db_path)
+		testing.expect_value(t, sq.exec(raw, `DROP INDEX IF EXISTS idx_tool_calls_ts;
+			INSERT INTO tool_calls(source_id, ts_ms) VALUES (1, 1000);
+			INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '11');`), "")
+		sq.close(raw)
+	}
+	rw, oerr := memory_open_db(db_path)
+	testing.expect_value(t, oerr, "")
+	if rw != nil {
+		testing.expect_value(t, memory_read_schema_version(rw), MEMORY_SCHEMA_VERSION)
+		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls"), i64(1))
+		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_tool_calls_ts'"), i64(1))
+		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM meta WHERE key = 'needs_vacuum'"), i64(0))
+		sq.close(rw)
+	}
+}

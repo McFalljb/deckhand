@@ -1828,7 +1828,7 @@ atlas_problems_detect_ex :: proc(
 	rst, rerr := sq.prepare(db, "SELECT 1 FROM sources WHERE kind = 'transcript' AND harness IN ('pi', 'claude') AND tool_calls_ver < ?1 AND mtime_ns >= ?2 LIMIT 1")
 	if rerr != "" || rst == nil do return problems, false, rerr != "" ? rerr : "failed to prepare reindexing_check query"
 	defer sq.finalize(rst)
-	sq.bind_int64(rst, 1, TOOL_CALLS_SCHEMA_VER)
+	sq.bind_int64(rst, 1, TOOL_CALLS_NORMALIZER_VER)
 	sq.bind_int64(rst, 2, (now_s - i64(ret_days) * 86400) * 1_000_000_000)
 	if rrc := sq.step(rst); rrc == sq.ROW do reindexing = true
 	else if rrc != sq.DONE do return problems, false, atlas_prob_step_err(db, "reindexing_check")
@@ -2028,7 +2028,7 @@ atlas_problem_state_merge :: proc(
 	prev: Atlas_Problem_State,
 	detected: []Atlas_Problem,
 	now_unix: i64,
-	normaliser_ver := TOOL_CALLS_SCHEMA_VER,
+	normaliser_ver := TOOL_CALLS_NORMALIZER_VER,
 	scope_accounts_hash := "",
 	allocator := context.temp_allocator,
 	retention_days := 0,
@@ -2292,7 +2292,7 @@ atlas_problems_refresh_state_with_snap :: proc(
 	completed_gen: u64,
 	now_unix: i64 = 0,
 	force := false,
-	normaliser_ver := TOOL_CALLS_SCHEMA_VER,
+	normaliser_ver := TOOL_CALLS_NORMALIZER_VER,
 	cancel_flag: ^bool = nil,
 ) -> (updated: bool, err: string) {
 	sync.lock(&atlas_problems_state_mu)
@@ -2379,12 +2379,12 @@ atlas_problems_refresh_state_with_snap :: proc(
 @(private = "package")
 atlas_problems_refresh_state_from_worker :: proc(snap: Atlas_Problems_Refresh_Snap, completed_gen: u64, cancel_flag: ^bool) -> (updated: bool, err: string) {
 	if snap.skip || snap.db_path == "" do return false, ""
-	return atlas_problems_refresh_state_with_snap(snap, completed_gen, 0, false, TOOL_CALLS_SCHEMA_VER, cancel_flag)
+	return atlas_problems_refresh_state_with_snap(snap, completed_gen, 0, false, TOOL_CALLS_NORMALIZER_VER, cancel_flag)
 }
 
 // Direct single-writer refresh helper (used by unit tests to drive refresh with explicit gen/clock).
 @(private = "package")
-atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 0, force := false, normaliser_ver := TOOL_CALLS_SCHEMA_VER) -> (updated: bool, err: string) {
+atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 0, force := false, normaliser_ver := TOOL_CALLS_NORMALIZER_VER) -> (updated: bool, err: string) {
 	sc, serr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{})
 	if serr != "" do return false, serr
 	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
@@ -2455,7 +2455,7 @@ atlas_problems_apply_status :: proc(problems: ^[dynamic]Atlas_Problem, st: Atlas
 @(private = "file")
 atlas_problems_marshal_json :: proc(generated_ts: i64, window_days: int, state_derived, resolved_ignored, indexing, reindexing: bool, problems: []Atlas_Problem, limit: int) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"generated_ts":%d,"window_days":%d,"normaliser_ver":%d,"state_derived":%s`, generated_ts, window_days, TOOL_CALLS_SCHEMA_VER, state_derived ? "true" : "false")
+	fmt.sbprintf(&b, `{{"generated_ts":%d,"window_days":%d,"normaliser_ver":%d,"state_derived":%s`, generated_ts, window_days, TOOL_CALLS_NORMALIZER_VER, state_derived ? "true" : "false")
 	if resolved_ignored do strings.write_string(&b, `,"resolved_ignored":true`)
 	if indexing do strings.write_string(&b, `,"indexing":true`)
 	if reindexing do strings.write_string(&b, `,"reindexing":true`)

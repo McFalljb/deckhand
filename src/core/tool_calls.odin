@@ -38,8 +38,8 @@ package core
 // A MERGE that keeps one real problem in one group (python3, a test-runner summary line,
 // a wrapper target) is not a defect. A new command shape, wrapper, wording or family is
 // not added because an example exists. It is added when a 1b detector's top 10 on real
-// data shows the need, with a TOOL_CALLS_SCHEMA_VER bump (the retention window is
-// re-normalised in the background; transcripts stay on disk).
+// data shows the need, with a TOOL_CALLS_NORMALIZER_VER and TOOL_CALLS_SCHEMA_VER bump (the
+// retention window is re-normalised in the background; transcripts stay on disk).
 //
 // The shell tokenizer below stays separate from memory_shell_tokenize/memory_shell_extract_segments
 // so normaliser changes can never perturb secret-detection parsing.
@@ -53,7 +53,14 @@ import "core:strings"
 
 // ---- constants ----
 
-TOOL_CALLS_SCHEMA_VER :: 2
+// What a row means (the normaliser above). Cases and problem state key on it, so it moves only
+// when rows change meaning; TOOL_CALLS_SCHEMA_VER (sources.tool_calls_ver) also moves when only
+// what is kept changes, so the indexer re-reads what it skipped.
+TOOL_CALLS_NORMALIZER_VER :: 2
+// 3: retention went from 60 to 180 days. A transcript stamped 2 that started before the cutoff of
+// then (now - 60 days) is re-read for its older calls; one that started after is only restamped.
+TOOL_CALLS_SCHEMA_VER :: 3
+TOOL_CALLS_V2_RETENTION_DAYS :: 60
 TOOL_CALLS_RETENTION_DAYS :: 180 // long enough to replay the loop's eval at a past cutoff
 TOOL_CALLS_MAX_PER_PARSE :: 5_000
 TOOL_CALLS_MAX_ROWS :: 3_000_000 // about 180 days at 100k calls a week, about 400 MB

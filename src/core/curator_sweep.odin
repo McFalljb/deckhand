@@ -433,7 +433,7 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 		vc.pc_stamps, _ = atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
 	}
 
-	cur_ver := TOOL_CALLS_SCHEMA_VER
+	cur_ver := TOOL_CALLS_NORMALIZER_VER
 	for c in applied {
 		if curator_cancelled(opts.cancel) do break
 		if c.applied_ts <= 0 do continue

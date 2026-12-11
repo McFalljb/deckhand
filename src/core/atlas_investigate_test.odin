@@ -248,7 +248,7 @@ inv_insert_src :: proc(db: ^sq.DB, path, proj, parent_path, sub_run: string, mti
 	if err == "" && st != nil {
 		sq.bind_text(st, 1, path); sq.bind_int64(st, 2, sid_num); sq.bind_text(st, 3, proj)
 		sq.bind_text(st, 4, sess_id); sq.bind_text(st, 5, parent_sid); sq.bind_text(st, 6, sub_run)
-		sq.bind_int64(st, 7, is_sub); sq.bind_int64(st, 8, i64(TOOL_CALLS_SCHEMA_VER)); sq.bind_int64(st, 9, mtime_s * 1_000_000_000)
+		sq.bind_int64(st, 7, is_sub); sq.bind_int64(st, 8, i64(TOOL_CALLS_NORMALIZER_VER)); sq.bind_int64(st, 9, mtime_s * 1_000_000_000)
 		_ = sq.step(st); sq.finalize(st)
 	}
 	return sid_num, strings.clone(sess_id, runtime.heap_allocator())
@@ -361,7 +361,7 @@ atlas_investigate_nothing_to_investigate_refusals :: proc(t: ^testing.T) {
 	os.make_directory_all(fmt.tprintf("%s/metrics", env.root))
 	_ = os.write_entire_file(atlas_problem_state_path(context.temp_allocator), transmute([]u8)fmt.tprintf(
 		`{{"version":1,"normaliser_ver":%d,"last_run_ts":%d,"problems":[{{"id":%q,"detector":"recurring_failure","status":"resolved","first_seen_ts":%d,"last_seen_ts":%d,"peak_score":10.0}}]}}`,
-		TOOL_CALLS_SCHEMA_VER, now_s, res_pid, now_s - 20 * 86400, now_s - 15 * 86400))
+		TOOL_CALLS_NORMALIZER_VER, now_s, res_pid, now_s - 20 * 86400, now_s - 15 * 86400))
 
 	cases := []struct { pid, want: string }{
 		{atlas_problem_id("recurring_failure", "bash:never_seen_err", context.temp_allocator), "unknown problem_id"},
@@ -1031,7 +1031,7 @@ atlas_investigate_secondary_account_problem :: proc(t: ^testing.T) {
 			) VALUES (?1, ?2, 'transcript', 'claude', ?3, 'Work', ?4, ?4, ?4, ?5, '', '', 0, ?6, 'work test', 2, 1, 0, '', ?7, 200, 1, ?7)`)
 		if err == "" && st != nil {
 			sq.bind_text(st, 1, path); sq.bind_int64(st, 2, sid_num); sq.bind_text(st, 3, acct)
-			sq.bind_text(st, 4, proj); sq.bind_text(st, 5, sess_id); sq.bind_int64(st, 6, i64(TOOL_CALLS_SCHEMA_VER))
+			sq.bind_text(st, 4, proj); sq.bind_text(st, 5, sess_id); sq.bind_int64(st, 6, i64(TOOL_CALLS_NORMALIZER_VER))
 			sq.bind_int64(st, 7, mtime_s * 1_000_000_000)
 			_ = sq.step(st); sq.finalize(st)
 		}

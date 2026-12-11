@@ -1230,7 +1230,7 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 			}
 			// Freeze the counter's normalizer version at apply time (a Case without one could never verify).
 			if c.normalizer_ver <= 0 && c.source_kind != "hygiene" {
-				c.normalizer_ver = TOOL_CALLS_SCHEMA_VER
+				c.normalizer_ver = TOOL_CALLS_NORMALIZER_VER
 			}
 			c.verified_ts = 0
 			c.verified_summary = ""
@@ -2547,7 +2547,7 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 			target_name            = cl.target_name,
 			counter_query          = cquery,
 			// Freeze the normalizer recorded at apply time (verification guard, Spec §3.6.B).
-			normalizer_ver         = had_prev && prev.applied_ts > 0 && prev.normalizer_ver > 0 ? prev.normalizer_ver : TOOL_CALLS_SCHEMA_VER,
+			normalizer_ver         = had_prev && prev.applied_ts > 0 && prev.normalizer_ver > 0 ? prev.normalizer_ver : TOOL_CALLS_NORMALIZER_VER,
 			current_hits           = hits,
 			current_uses           = uses,
 			current_rate           = rate,
@@ -2722,7 +2722,7 @@ atlas_cases_sync_from_problems :: proc(
 ) -> (synced: int, err: string) {
 	_ = db
 	now := now_s > 0 ? now_s : time.time_to_unix(time.now())
-	nver := normalizer_ver > 0 ? normalizer_ver : TOOL_CALLS_SCHEMA_VER
+	nver := normalizer_ver > 0 ? normalizer_ver : TOOL_CALLS_NORMALIZER_VER
 
 	// Deduplicate redundant lower-specificity problems if caller passed a mixed slice directly.
 	// The generic `session:rate_limit` Case is dropped only when hotspot buckets cover all of its runs.

@@ -38,8 +38,9 @@ BASELINE_DAYS = 28  # a slow op's own baseline: the 28 days before that window
 RECENT_DAYS = 3  # still happening in the last 3 days: chronicity x RECENT_BONUS
 RECENT_BONUS = 1.25
 MIN_ROOT_SESSIONS = 2  # a candidate spans sessions; one session's loop is that session's problem
-SLOW_MIN_CUR, SLOW_MIN_BASE = 3, 5  # the existing slow_step rule (atlas_problems.odin)
-SLOW_RATIO, SLOW_MIN_DELTA_MS = 1.5, 10_000
+SLOW_MIN_CUR, SLOW_MIN_BASE = 3, 5  # the existing slow_step rule (atlas_problems.odin): reliable,
+SLOW_RATIO, SLOW_MIN_DELTA_MS = 1.5, 10_000  # non-polling shell calls only (a wait tool waits on purpose)
+SHELL_TOOLS = ("bash", "shell", "run_command", "bash_bg")  # tool_calls.odin TOOL_CALLS_SHELL_TOOLS
 DEFAULT_STEP_S = 30.0  # seconds per model step when session_stats has no durations
 
 # Normal work, never a candidate (is_benign_err already drops benign no-match exits in the index).
@@ -633,8 +634,9 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20) -> list[dic
 
     durs: dict[str, list[tuple]] = {}
     for ts, root, op, d in db.execute(f"""SELECT tc.ts_ms, {ROOT_SQL}, op.val, tc.duration_ms
-			{frm} JOIN tool_strings op ON op.id = tc.op_id {where} AND tc.dur_reliable = 1""",
-                                      (lo - BASELINE_DAYS * DAY_MS, c)):
+			{frm} JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings tl ON tl.id = tc.tool_id
+			{where} AND tc.dur_reliable = 1 AND tc.is_polling = 0 AND tl.val IN ({','.join('?' * len(SHELL_TOOLS))})""",
+                                      (lo - BASELINE_DAYS * DAY_MS, c, *SHELL_TOOLS)):
         durs.setdefault(op, []).append((ts, root, d))
     for op, rows in durs.items():
         before = [d for ts, _, d in rows if ts < lo]

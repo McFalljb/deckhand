@@ -64,7 +64,7 @@ CREATE VIRTUAL TABLE tool_fts USING fts5(title, body, content='', contentless_de
 STRINGS = {1: "bash", 2: "read", 3: "bash:python_import_error", 4: "bash:grep:exit_1",
            5: "bash:finished <n> tests in <n>ms. <n> test failed", 6: "bash:the user doesn't want to proceed with this tool use",
            7: "bash:" + TOKEN, 8: "bash:sleep", 9: "bash:buildslot.sh > build.sh test", 10: "read:enoent", 11: "bash:python3:exit_1",
-           12: "model-x"}
+           12: "model-x", 13: "ask_user"}
 
 
 def day(t_ms: int) -> str:
@@ -117,6 +117,8 @@ def make_snapshot(path: str) -> None:
     for d in (1, 2, 3):
         call(1, C_MS - d * DAY, op=9, dur=40_000)
         call(2, C_MS - d * DAY, op=9, dur=40_000)
+    for d in (16, 20, 24, 28, 32, 1, 2, 3):  # a wait tool slowing the same way is not a candidate
+        call(1 + d % 2, C_MS - d * DAY, tool=13, op=13, dur=10_000 if d > 10 else 60_000)
     call(3, C_MS - 6 * DAY, tool=2, op=2, err=10)
     call(3, C_MS - 6 * DAY + 1, tool=2, op=2, err=10)  # one session only: not a candidate
     call(4, C_MS - DAY + 1000, err=3)
@@ -346,7 +348,7 @@ class ReplayTest(unittest.TestCase):
         errs = [k for c, k in keys if c == "err"]
         self.assertEqual(errs, ["bash:python_import_error", "bash:python3:exit_1"])
         self.assertIn(("poll", "bash:sleep"), keys)
-        slow = next(x for x in cands if x["class"] == "slow")
+        slow, = [x for x in cands if x["class"] == "slow"]
         self.assertEqual((slow["key"], slow["baseline_p50_s"], slow["p50_s"]), ("bash:buildslot.sh > build.sh test", 10.0, 40.0))
         for gone in ("bash:grep:exit_1", "bash:finished <n> tests in <n>ms. <n> test failed",
                      "bash:the user doesn't want to proceed with this tool use", "read:enoent"):

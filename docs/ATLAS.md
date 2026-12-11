@@ -888,8 +888,8 @@ controlled by the local user from the Atlas Page and CLI.
     Codex/Copilot) newest-first in byte- and count-capped transactions within 5 s automatic
     background passes (re-kicked after 60 s while paused on budget). Long-lived sessions crossing
     the 64 MB partial header+tail scan preserve pre-tail `tool_calls` rows across sync passes and
-    transient read errors (capped at 5,000 calls per parse and 3,000,000 rows globally, oldest
-    dropped first; expired rows older than 180 days are pruned at most once a day via
+    transient read errors (capped at 5,000 calls per parse and 3,000,000 rows globally, about
+    450 MB with the table's indexes, oldest dropped first; expired rows older than 180 days are pruned at most once a day via
     `meta.tool_calls_last_prune_s`).
   - **Cross-session problem detectors (`src/core/atlas_problems.odin`, `atlas_problems`):** read-only
     deterministic SQL + Odin detectors over `tool_calls`. Default scope is the **active default

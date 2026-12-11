@@ -1294,7 +1294,9 @@ atlas_root_session_map_scoped_matches_full :: proc(t: ^testing.T) {
 	`), "")
 	full := atlas_root_session_map_build(db, false, context.temp_allocator)
 	ids := []string{"sess_cl_low", "sess_cl_hi", "sess_cl_tie", "sess_cl_hi_sub", "sess_pi_2_sub", "p2", "sess_unknown"}
-	scoped := atlas_root_session_map_build(db, false, context.temp_allocator, only_session_ids = ids)
+	scoped := atlas_root_session_map_build(db, false, context.temp_allocator, scoped = true, only_session_ids = ids)
+	none := atlas_root_session_map_build(db, false, context.temp_allocator, scoped = true)
+	testing.expect_value(t, len(none.by_session_id), 0)
 	for id in ids {
 		testing.expect_value(t, atlas_root_session_map_lookup(&scoped, id, "", ""), atlas_root_session_map_lookup(&full, id, "", ""))
 	}

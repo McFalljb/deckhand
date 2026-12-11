@@ -1873,10 +1873,10 @@ Atlas_Source_Row :: struct {
 //    transitive parent_session_id chain up to 8 hops with cycle detection).
 // 3. Collapses subagent lineage to root session when preserve_subagent == false; preserves each
 //    subagent run's own key when preserve_subagent == true (for per-role swarm health).
-// only_session_ids (non-nil): resolve only rows carrying one of those ids (session id or path
-// alias), checking bridge twins per Claude source met on the way instead of scanning every
-// bridge call; their lookups answer as the full map's do.
-atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, allocator := context.temp_allocator, only_session_ids: []string = nil) -> Atlas_Root_Session_Map {
+// scoped: resolve only rows carrying one of only_session_ids (session id or path alias), checking
+// bridge twins per Claude source met on the way instead of scanning every bridge call; their
+// lookups answer as the full map's do.
+atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, allocator := context.temp_allocator, scoped := false, only_session_ids: []string = nil) -> Atlas_Root_Session_Map {
 	m := Atlas_Root_Session_Map{
 		by_session_id     = make(map[string]string, 32, allocator),
 		by_source_path    = make(map[string]string, 32, allocator),
@@ -1944,7 +1944,6 @@ atlas_root_session_map_build :: proc(db: ^sq.DB, preserve_subagent := false, all
 	// Map Claude bridge mirror source_ids -> matching Pi source_ids via shared bridge call_id_hash.
 	// Mirrors TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL: require matched_bridge_calls * 2 >= total_claude_bridge_calls
 	// and pick the Pi source with highest matched count (tie-breaking by lowest source_id).
-	scoped := only_session_ids != nil
 	wanted := make(map[string]struct{}, len(only_session_ids), context.temp_allocator)
 	for id in only_session_ids {
 		if v := strings.trim_space(id); v != "" do wanted[v] = {}
@@ -2410,7 +2409,7 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 			append(&root_ids, sp.root_session_key)
 		}
 	}
-	root_map := atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator, only_session_ids = root_ids[:])
+	root_map := atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator, scoped = true, only_session_ids = root_ids[:])
 
 	// Snapshot active pending proposal IDs once so stale change_ready Cases whose proposal was
 	// dropped/evicted from pending-proposals.json are reset cleanly back to "observed".

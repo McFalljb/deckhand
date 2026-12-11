@@ -3155,18 +3155,19 @@ memory_prune_transcript_chunk_ceiling :: proc(db: ^sq.DB, max_chunks := -1) -> (
 	return pruned, ""
 }
 
-// Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
-// ceiling tool_calls_max_rows (oldest rows first). Runs at most
-// once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
 // The first "timestamp" in a transcript's first 16 KB, in ms; 0 if none (so it reads as old). Both
 // a pi session header and a Claude Code line carry one, and lines are appended in time order.
-@(private = "file")
+// Stack buffers only: it runs once per source in a pass's planning.
+@(private = "package")
 memory_transcript_first_ts_ms :: proc(path: string) -> i64 {
-	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .CLOEXEC})
+	cpath: [4096]u8
+	if len(path) == 0 || len(path) >= len(cpath) do return 0
+	copy(cpath[:], path)
+	fd := posix.open(cstring(&cpath[0]), {.NOFOLLOW, .CLOEXEC})
 	if fd < 0 do return 0
 	defer posix.close(fd)
-	buf := make([]u8, 16 * 1024, context.temp_allocator)
-	n := posix.pread(fd, raw_data(buf), uint(len(buf)), 0)
+	buf: [16 * 1024]u8
+	n := posix.pread(fd, &buf[0], len(buf), 0)
 	if n <= 0 do return 0
 	KEY :: `"timestamp":"`
 	head := string(buf[:n])
@@ -3177,6 +3178,9 @@ memory_transcript_first_ts_ms :: proc(path: string) -> i64 {
 	return end > 0 ? tool_calls_parse_iso_ms(v[:end]) : 0
 }
 
+// Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
+// ceiling tool_calls_max_rows (oldest rows first). Runs at most
+// once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
 @(private = "package")
 memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: int, err: string) {
 	if db == nil do return 0, ""
@@ -3338,6 +3342,9 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			if !needs_tc_backfill do continue
 			// Stamped 2 (60-day retention): only calls older than now - 60 days are missing, so a
 			// transcript that started after that is complete and is restamped, not re-read.
+			// Accepted: a pi session forked recently from an older one has a new header but copied
+			// older calls, so it is restamped; those calls are the original session's, which is
+			// re-read, so nothing unique is lost.
 			if prev.tool_calls_ver == 2 && memory_transcript_first_ts_ms(s.path) >= v2_cutoff_ms {
 				append(&to_restamp, s.path)
 				continue

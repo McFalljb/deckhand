@@ -2415,6 +2415,40 @@ tool_calls_widened_retention_backfills_indexed_transcripts :: proc(t: ^testing.T
 	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", recent_path), i64(TOOL_CALLS_SCHEMA_VER))
 }
 
+// The restamp check's first timestamp, on the shapes a transcript can start with: none in the first
+// 16 KB, a future one, Claude Code's summary line and its snapshot with a nested timestamp.
+@(test)
+tool_calls_first_ts_of_transcript_shapes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := tc_test_dir("firstts")
+	defer os.remove_all(dir)
+	now_s := time.time_to_unix(time.now())
+	at :: proc(dir, name, body: string) -> string {
+		p := fmt.tprintf("%s/%s.jsonl", dir, name)
+		tk_write(p, body)
+		return p
+	}
+	old, future := now_s - 90 * 86400, now_s + 30 * 86400
+	cases := []struct {
+		name, body: string,
+		want:       i64,
+	}{
+		{"pi", fmt.tprintf(`{{"type":"session","version":3,"id":"p","timestamp":%q,"cwd":"/x"}}`+"\n", tc_iso_at(old)), old * 1000},
+		{"summary", fmt.tprintf(`{{"type":"summary","summary":"s","leafUuid":"u"}}`+"\n"+`{{"type":"user","uuid":"a","timestamp":%q}}`+"\n", tc_iso_at(old)), old * 1000},
+		{"snapshot", fmt.tprintf(`{{"type":"file-history-snapshot","messageId":"m","snapshot":{{"messageId":"m","trackedFileBackups":{{}},"timestamp":%q}}}}`+"\n", tc_iso_at(old)), old * 1000},
+		{"future", fmt.tprintf(`{{"type":"session","id":"f","timestamp":%q}}`+"\n", tc_iso_at(future)), future * 1000},
+		{"none", `{"type":"summary","summary":"no time here"}` + "\n", 0},
+		{"late", fmt.tprintf(`{{"type":"summary","summary":%q}}`+"\n"+`{{"timestamp":%q}}`+"\n", strings.repeat("x", 17 * 1024, context.temp_allocator), tc_iso_at(old)), 0},
+	}
+	for c in cases {
+		testing.expectf(t, memory_transcript_first_ts_ms(at(dir, c.name, c.body)) == c.want, "%s: want %d", c.name, c.want)
+	}
+	link := fmt.tprintf("%s/link.jsonl", dir)
+	testing.expect_value(t, os.symlink(fmt.tprintf("%s/pi.jsonl", dir), link), nil)
+	testing.expect_value(t, memory_transcript_first_ts_ms(link), i64(0))
+	testing.expect_value(t, memory_transcript_first_ts_ms(strings.repeat("a", 5000, context.temp_allocator)), i64(0))
+}
+
 // The row ceiling drops the oldest rows first, by ts_ms then id, and walks idx_tool_calls_ts
 // rather than scanning and sorting the table inside the write lock.
 @(test)

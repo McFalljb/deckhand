@@ -2254,7 +2254,7 @@ test("analyzeTodoBranch: staleness window (40), compaction/tree boundaries, full
 	assert.equal(afterSecondCompact.reason, "compaction");
 });
 
-test("isSubagentChild: only pi-subagents' async runner itself, never a process a child starts with the marks inherited", async () => {
+test("isSubagentChild: only pi-subagents' async runner itself (or a pre-0.79 one, with no runner pid), never a process a child starts with the marks inherited", async () => {
 	const { isSubagentChild } = await import("../lib/subagent-child.ts");
 	const saved = { child: process.env.PI_SUBAGENT_CHILD, pid: process.env.PI_SUBAGENT_RUNNER_PID };
 	const set = (child: string | undefined, pid: string | undefined) => {
@@ -2271,9 +2271,12 @@ test("isSubagentChild: only pi-subagents' async runner itself, never a process a
 		// a parent pi, which hosts local foreground children as well: neither mark
 		set(undefined, undefined);
 		assert.equal(isSubagentChild(), false);
-		// a mark alone is not enough
+		// pi-subagents before 0.79 sets PI_SUBAGENT_CHILD alone: no runner pid (unset or empty) is its runner
 		set("1", undefined);
-		assert.equal(isSubagentChild(), false);
+		assert.equal(isSubagentChild(), true);
+		set("1", "");
+		assert.equal(isSubagentChild(), true);
+		// the runner pid alone, or a child mark other than 1, is no child
 		set(undefined, String(process.pid));
 		assert.equal(isSubagentChild(), false);
 		set("0", String(process.pid));
@@ -2304,8 +2307,14 @@ test("isSubagentChild is the only reader of pi-subagents' child marks in the int
 			const full = path.join(dir, ent.name);
 			return ent.isDirectory() ? walk(full) : /\.(?:ts|mjs|js)$/.test(ent.name) ? [full] : [];
 		});
+	// An access, not a mention (no comment stripping, which a "/*" in a string would fool): env.NAME,
+	// env?.NAME, ["NAME"] in any quotes, or a destructured NAME ({ NAME }, { a, NAME: b }, one per line).
+	const NAME = String.raw`PI_SUBAGENT_(?:CHILD|RUNNER_PID)\b`;
+	const access = new RegExp(String.raw`\benv\s*\??\.\s*${NAME}|\[\s*["'\`]${NAME}["'\`]\s*\]|(?:^|[{,])\s*${NAME}\s*[,}:=]`);
+	assert.ok(["process.env.PI_SUBAGENT_CHILD", "process.env?.PI_SUBAGENT_RUNNER_PID", 'process.env["PI_SUBAGENT_CHILD"]', "env[`PI_SUBAGENT_RUNNER_PID`]", "const { PI_SUBAGENT_CHILD } = process.env", "const { HOME, PI_SUBAGENT_CHILD: c } = process.env", "\tPI_SUBAGENT_RUNNER_PID,"].every((x) => access.test(x)));
+	assert.ok(!access.test("// PI_SUBAGENT_CHILD=1 and PI_SUBAGENT_RUNNER_PID to its own pid"));
 	const readers = [...walk(path.join(piRoot, "extensions")), ...walk(path.join(piRoot, "lib"))]
-		.filter((file) => /\bPI_SUBAGENT_(?:CHILD|RUNNER_PID)\b/.test(fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1")))
+		.filter((file) => fs.readFileSync(file, "utf8").split("\n").some((line) => access.test(line)))
 		.map((file) => path.relative(piRoot, file));
 	assert.deepEqual(readers, ["lib/subagent-child.ts"]);
 });

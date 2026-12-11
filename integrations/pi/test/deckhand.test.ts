@@ -789,3 +789,28 @@ test("panels todo restatement (N3): deferred Antigravity flag is cleared by unfi
 		assert.equal(afterShutdown.find((r) => r?.message), undefined, "session_shutdown resets deferred agy flag");
 	});
 });
+
+test("notes: a pi a subagent child starts (the child marks inherited, the runner's pid not its own) reminds as any pi; the runner's own children get no reminder", async () => {
+	const saved = process.env.PI_KIT_NOTES_REMIND_PERCENT;
+	delete process.env.PI_KIT_NOTES_REMIND_PERCENT;
+	try {
+		for (const [env, reminds] of [
+			[{ PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid + 1) }, true],
+			[SUBAGENT_CHILD, false],
+		] as const) {
+			const f = fakePi();
+			await withEnv(env, async () => {
+				const { default: notes } = await import("../extensions/notes/index.ts");
+				notes(f.pi);
+				const c = f.ctx({ getContextUsage: () => ({ percent: 80 }) });
+				await f.fire("session_start", {}, c);
+				await f.fire("turn_end", { toolResults: [{}] }, c);
+				await f.fire("turn_start", {}, c);
+			});
+			assert.deepEqual(f.sent.map((m) => m.message.customType), reminds ? ["deckhand-notes"] : [], JSON.stringify(env));
+			assert.equal(f.handlers.size > 0, reminds, `${JSON.stringify(env)}: hooks registered`);
+		}
+	} finally {
+		if (saved !== undefined) process.env.PI_KIT_NOTES_REMIND_PERCENT = saved;
+	}
+});

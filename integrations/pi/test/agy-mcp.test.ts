@@ -3130,6 +3130,24 @@ test("r1-item1: antigravity delegate tool is omitted in PI_SUBAGENT_CHILD=1 (pro
 		assert.equal(start.deckhandFirst, undefined);
 		assert.equal(d.path, null);
 	});
+
+	// 4. A pi a subagent child starts: the child marks inherited, the runner's pid not its own. An
+	// ordinary session (lib/subagent-child.ts): the tool is offered, and neither the tool's agy nor
+	// the provider's gets nodelegate: lines.
+	await runExt({ PI_SUBAGENT_CHILD: "1", PI_SUBAGENT_RUNNER_PID: String(process.pid + 1), PI_KIT_READONLY: undefined }, async ({ tools, provider, ctx, readLog }) => {
+		const tool = tools.get("antigravity");
+		assert.ok(tool, "a spawned pi is offered the antigravity delegate tool");
+		const res = await tool.execute("c4", { task: "read-deny-list" }, undefined, undefined, ctx);
+		const d = JSON.parse(res.content[0].text.replace(/^deny-list:/, ""));
+		const start = readLog().find((m) => m.argv);
+		assert.deepEqual(start.deckhandEnv, ["DECKHAND_AGY_ACP"]);
+		assert.equal(start.deckhandFirst, undefined);
+		assert.equal(d.path, null, "no nodelegate: deny file for the tool's agy");
+		const t = await drive(provider.streamSimple(MODEL, { messages: [user("read-deny-list")] }, { sessionId: "r1-spawned-prov" }));
+		assert.equal(t.msg.stopReason, "stop", t.msg.errorMessage);
+		const pd = JSON.parse(textOf(t.msg).replace(/^deny-list:/, ""));
+		assert.equal(pd.path, null, "no nodelegate: deny file for the provider's agy");
+	});
 });
 
 test("r1-item2: fail closed when first deny-file write throws in no-delegation sessions (standalone, bridge, delegate tool); agy never spawned; ordinary sessions stay fail-open", async () => {

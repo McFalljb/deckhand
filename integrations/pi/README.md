@@ -70,8 +70,9 @@ keeps pi-kit's extension API usage. The differences:
   `DECKHAND_WORKER_BRIEF_FILE` (the path of a `0600` read-only worker brief, no secret) in
   `process.env` for pi-subagents' async runner, which pi-subagents spawns with a copy of it.
 - **Subagent children.** `isSubagentChild()` (`lib/subagent-child.ts`) is the one test every
-  extension uses: `PI_SUBAGENT_CHILD=1` and `PI_SUBAGENT_RUNNER_PID` equal to `process.pid`, true
-  only in pi-subagents' async runner, which hosts the background children. A `pi` or `agy` a child
+  extension uses: `PI_SUBAGENT_CHILD=1` and `PI_SUBAGENT_RUNNER_PID` equal to `process.pid` (or
+  unset, as pi-subagents before 0.79 leaves it), true only in pi-subagents' async runner, which
+  hosts the background children. A `pi` or `agy` a child
   runs from its bash inherits both variables with a pid of its own and is an ordinary session that
   never reads the brief. A local foreground child runs inside the parent pi and counts as the
   parent (docs/HARNESSES.md, "Subagent children").

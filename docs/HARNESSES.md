@@ -105,14 +105,18 @@ does, in load order.
 `redact`, `duration`).
 
 **Subagent children** (`lib/subagent-child.ts`). "A pi-subagents child" above and below means
-`isSubagentChild()`: `PI_SUBAGENT_CHILD=1` and `PI_SUBAGENT_RUNNER_PID` equal to this process's
-pid, every extension asking through it. pi-subagents (0.84.0) sets both only in its async runner,
-the process that hosts every background child session. A process a child starts (a `pi`, `agy` or
-test run from its bash) inherits both with a pid of its own, so it is an ordinary session: its
-memory tools, action items, panels and `antigravity` tool are those of a pi started anywhere else.
+`isSubagentChild()`: `PI_SUBAGENT_CHILD=1`, and `PI_SUBAGENT_RUNNER_PID` either unset (or empty)
+or equal to this process's pid, every extension asking through it. pi-subagents (0.84.0) sets both
+only in its async runner, the process that hosts every background child session. A process a child
+starts (a `pi`, `agy` or test run from its bash) inherits both with a pid of its own, so it is an
+ordinary session: its memory tools, action items, panels and `antigravity` tool are those of a pi
+started anywhere else. `PI_SUBAGENT_RUNNER_PID` first appears in pi-subagents 0.79.0; an older one
+sets `PI_SUBAGENT_CHILD` alone, so with no runner pid the mark still means a child, and a process
+such a child starts is taken for one too, as before (Deckhand recommends 0.84.0).
 A local foreground child runs inside the parent pi, which has neither mark, so it counts as the
-parent, as it always has: it gets only the agent's `subagentOnlyExtensions` (`guardrails`,
-`shell`, `model-rules`, `antigravity`), and `antigravity` offers its delegate tool there. Telling a
+parent, as it always has: it gets only the agent's `subagentOnlyExtensions` (a writer role
+`guardrails`, `shell`, `model-rules` and `antigravity`; a read-only role `guardrails/readonly.ts`,
+`model-rules` and `antigravity`, no `shell`), and `antigravity` offers its delegate tool there. Telling a
 foreground Deckhand worker apart per session (its `<active_agent name="deckhand.…">` prompt) is a
 possible follow-up. A pane child (herdr, rex) is a pi started with neither mark; an external CLI
 child (Claude Code, Codex) is not pi. `DECKHAND_WORKER_BRIEF_FILE`, the only `DECKHAND_*`

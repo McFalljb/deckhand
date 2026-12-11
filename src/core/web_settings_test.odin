@@ -8,7 +8,6 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "core:time"
 
 @(private = "file")
 obj_of :: proc(v: json.Value) -> json.Object {o, _ := v.(json.Object); return o}
@@ -142,12 +141,8 @@ web_job_draft :: proc(t: ^testing.T) {
 	_, null := data(r)["form"].(json.Null)
 	testing.expect(t, null && strings.has_prefix(str_of(data(r), "form_err"), "Stays a note: "), "a text that is not a form stays a note")
 	// open: no main folder, the window's words; a new one's form and owners
-	old_pi_dir, had_pi_dir := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+	tk_env_keep(t, "PI_CODING_AGENT_DIR")
 	os.set_env("PI_CODING_AGENT_DIR", "/nonexistent-deckhand-test-pi-dir")
-	defer {
-		if had_pi_dir do os.set_env("PI_CODING_AGENT_DIR", old_pi_dir)
-		else do os.unset_env("PI_CODING_AGENT_DIR")
-	}
 	testing.expect_value(t, job_draft_apply({op = "open"}).error, "no main folder (Set up Deckhand…, in the Jobs tab)")
 	state.settings.home_dir = "/nonexistent-deckhand-test"
 	r = job_draft_apply({op = "open"})
@@ -164,13 +159,6 @@ web_job_draft :: proc(t: ^testing.T) {
 	testing.expect_value(t, job_draft_apply({op = "x"}).error, "op: open, write or read")
 }
 
-@(private = "file")
-ws_dir :: proc(tag: string) -> string {
-	d := fmt.tprintf("%s/dh-webset-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	return d
-}
-
 // A draft is its caller's only: no command event carries it and commands.log keeps none of it, as
 // file_read (a control subscriber may not call job_draft).
 @(test)
@@ -179,7 +167,7 @@ web_job_draft_not_in_events :: proc(t: ^testing.T) {
 	inbox_drain()
 	state = State{}
 	defer state = State{}
-	dir := ws_dir("log")
+	dir := tk_dir(t, "log")
 	event_log_open(dir)
 	r := run_command(Job_Draft{op = "write", id = "abc123", date = "2026-11-16", name = "Secret job", prompt = "PROMPT-TEXT-XYZ", preset = "manual"}, {kind = .UI, web = true})
 	run_command(Job_Draft{op = "read", text = "---\ntype: job\n---\n# NOTE-TEXT-XYZ\n"}, {kind = .UI, web = true})
@@ -231,7 +219,7 @@ web_job_draft_no_link :: proc(t: ^testing.T) {
 	inbox_drain()
 	state = State{}
 	defer state = State{}
-	dir := ws_dir("link")
+	dir := tk_dir(t, "link")
 	secret := fmt.tprintf("%s/secret.txt", dir)
 	_ = os.write_entire_file(secret, transmute([]u8)string("SECRET-BYTES"))
 	note := fmt.tprintf("%s/job.md", dir)

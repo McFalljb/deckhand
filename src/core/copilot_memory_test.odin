@@ -2,8 +2,7 @@ package core
 
 // Copilot CLI transcript indexing (memory_index.odin memory_walk_copilot, memory_parsers.odin
 // memory_chunk_copilot_transcript) and copilot scoping in memory_search / memory_open.
-// Temp dirs only; never starts a real copilot. Every test sets context.allocator to the heap and
-// keeps saved env values on the heap so single-threaded runs (ODIN_TEST_THREADS=1) stay clean.
+// Temp dirs only; never starts a real copilot.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -12,15 +11,6 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import jg "../jsonguard"
-
-@(private = "file")
-cpm_dir :: proc(name: string) -> string {
-	d := fmt.tprintf("%s/deckhand-cpm-%s-%d", os.get_env("TMPDIR", context.temp_allocator), name, os.get_pid())
-	os.remove_all(d)
-	os.make_directory_all(d)
-	r := fs_real(d)
-	return strings.trim_right(r != "" ? r : d, "/")
-}
 
 @(private = "file")
 cpm_write :: proc(path, content: string) -> bool {
@@ -47,33 +37,6 @@ cpm_total :: proc(t: ^testing.T, r: Result) -> int {
 	return int(o["total"].(json.Float))
 }
 
-// Saved environment variables (heap-allocated), restored on cpm_env_restore.
-@(private = "file")
-Cpm_Env :: struct {
-	name: string,
-	val:  string,
-	had:  bool,
-}
-
-@(private = "file")
-cpm_env_set :: proc(saved: ^[dynamic]Cpm_Env, name, val: string) {
-	heap := runtime.heap_allocator()
-	old, had := os.lookup_env(name, heap)
-	append(saved, Cpm_Env{name = name, val = old, had = had})
-	os.set_env(name, val)
-}
-
-@(private = "file")
-cpm_env_restore :: proc(saved: ^[dynamic]Cpm_Env) {
-	heap := runtime.heap_allocator()
-	#reverse for e in saved^ {
-		if e.had do os.set_env(e.name, e.val)
-		else do os.unset_env(e.name)
-		delete(e.val, heap)
-	}
-	delete(saved^)
-}
-
 @(private = "file")
 cpm_event :: proc(typ, ts, data: string) -> string {
 	return strings.concatenate({`{"type":"`, typ, `","id":"e","timestamp":"`, ts, `","parentId":null,"data":`, data, "}\n"}, context.temp_allocator)
@@ -89,8 +52,7 @@ cpm_q :: proc(s: string) -> string {
 @(test)
 copilot_memory_index_search_open_and_scoping :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	root := cpm_dir("index")
-	defer os.remove_all(root)
+	root := tk_dir(t, "index")
 
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
@@ -107,16 +69,14 @@ copilot_memory_index_search_open_and_scoping :: proc(t: ^testing.T) {
 	old_cooldown := memory_sync_cooldown
 	memory_sync_cooldown = 0
 	memory_sync_reset()
-	saved := make([dynamic]Cpm_Env, runtime.heap_allocator())
-	cpm_env_set(&saved, "DECKHAND_DATA_DIR", ddir)
-	cpm_env_set(&saved, "CLAUDE_CONFIG_DIR", claude_a)
-	cpm_env_set(&saved, "PI_CODING_AGENT_DIR", pi_agent)
-	cpm_env_set(&saved, "CODEX_HOME", codex_home)
-	cpm_env_set(&saved, "COPILOT_HOME", cp_home)
+	tk_env(t, "DECKHAND_DATA_DIR", ddir)
+	tk_env(t, "CLAUDE_CONFIG_DIR", claude_a)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_agent)
+	tk_env(t, "CODEX_HOME", codex_home)
+	tk_env(t, "COPILOT_HOME", cp_home)
 	defer {
 		memory_sync_cooldown = old_cooldown
 		memory_sync_reset()
-		cpm_env_restore(&saved)
 		state = old_state
 		claude_accounts_gen += 1
 	}
@@ -313,8 +273,7 @@ copilot_memory_index_search_open_and_scoping :: proc(t: ^testing.T) {
 @(test)
 copilot_memory_notes_walk_credential_guard :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	root := cpm_dir("cred")
-	defer os.remove_all(root)
+	root := tk_dir(t, "cred")
 	ddir := fmt.tprintf("%s/data", root)
 	cp_home := fmt.tprintf("%s/Copilot-Home", root)
 	os.make_directory_all(ddir)
@@ -322,10 +281,8 @@ copilot_memory_notes_walk_credential_guard :: proc(t: ^testing.T) {
 		os.make_directory_all(fmt.tprintf("%s/%s", cp_home, d))
 	}
 
-	saved := make([dynamic]Cpm_Env, runtime.heap_allocator())
-	cpm_env_set(&saved, "DECKHAND_DATA_DIR", ddir)
-	cpm_env_set(&saved, "COPILOT_HOME", cp_home)
-	defer cpm_env_restore(&saved)
+	tk_env(t, "DECKHAND_DATA_DIR", ddir)
+	tk_env(t, "COPILOT_HOME", cp_home)
 
 	job := memory_sync_job_make(false)
 	defer memory_sync_job_free(job)
@@ -361,8 +318,7 @@ copilot_memory_notes_walk_credential_guard :: proc(t: ^testing.T) {
 @(test)
 copilot_memory_parser_tolerates_malformed_and_oversized_lines :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	root := cpm_dir("parse")
-	defer os.remove_all(root)
+	root := tk_dir(t, "parse")
 	ss := fmt.tprintf("%s/session-state", root)
 	sdir := fmt.tprintf("%s/55555555-5555-4555-8555-555555555555", ss)
 	os.make_directory_all(sdir)
@@ -430,8 +386,7 @@ copilot_memory_parser_tolerates_malformed_and_oversized_lines :: proc(t: ^testin
 @(test)
 copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	root := cpm_dir("skills")
-	defer os.remove_all(root)
+	root := tk_dir(t, "skills")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
 	ss := fmt.tprintf("%s/copilot/session-state", root)
@@ -445,14 +400,13 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	prev_state := state
 	prev_home := home_root
 	prev_cooldown := memory_sync_cooldown
-	saved := make([dynamic]Cpm_Env, runtime.heap_allocator())
-	cpm_env_set(&saved, "DECKHAND_DATA_DIR", ddir)
-	cpm_env_set(&saved, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/claude", root))
-	cpm_env_set(&saved, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi-agent", root))
-	cpm_env_set(&saved, "CODEX_HOME", fmt.tprintf("%s/codex-home", root))
+	tk_env(t, "DECKHAND_DATA_DIR", ddir)
+	tk_env(t, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/claude", root))
+	tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi-agent", root))
+	tk_env(t, "CODEX_HOME", fmt.tprintf("%s/codex-home", root))
 	// Not <root>/copilot: the direct parser calls below read its session-state without the
 	// indexer's credential snapshot, which copilot_credential would (rightly) refuse.
-	cpm_env_set(&saved, "COPILOT_HOME", fmt.tprintf("%s/copilot-home", root))
+	tk_env(t, "COPILOT_HOME", fmt.tprintf("%s/copilot-home", root))
 	memory_sync_cooldown = 0
 	memory_sync_reset()
 	ledger_reset(ddir)
@@ -461,7 +415,6 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 		memory_sync_reset()
 		ledger_reset()
 		memory_sync_cooldown = prev_cooldown
-		cpm_env_restore(&saved)
 		state = prev_state
 		home_root = prev_home
 		skills_snapshot_reset_for_test()
@@ -567,7 +520,7 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	testing.expect(t, os.symlink(fmt.tprintf("%s/copilot/skills/cp-never-used", root), dotdot_link) == nil)
 	defer os.remove(dotdot_link)
 	// "~/" paths resolve against HOME (here root), never the working directory.
-	cpm_env_set(&saved, "HOME", root)
+	tk_env(t, "HOME", root)
 	home_esc := fmt.tprintf("~/%s/SKILL.md", esc_link[len(root) + 1:])
 	bad_events := []string{
 		strings.concatenate({`{"name":"cp-never-used","path":`, cpm_q(fmt.tprintf("%s/skills/ext/../cp-never-used/SKILL.md", notes)), `}`}, context.temp_allocator),
@@ -634,8 +587,7 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 @(test)
 copilot_memory_loaded_recent_session_handle :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	root := cpm_dir("loaded")
-	defer os.remove_all(root)
+	root := tk_dir(t, "loaded")
 
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
@@ -647,18 +599,16 @@ copilot_memory_loaded_recent_session_handle :: proc(t: ^testing.T) {
 	old_cooldown := memory_sync_cooldown
 	memory_sync_cooldown = 0
 	memory_sync_reset()
-	saved := make([dynamic]Cpm_Env, runtime.heap_allocator())
-	cpm_env_set(&saved, "DECKHAND_DATA_DIR", ddir)
-	cpm_env_set(&saved, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/claude", root))
-	cpm_env_set(&saved, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi-agent", root))
-	cpm_env_set(&saved, "CODEX_HOME", fmt.tprintf("%s/codex-home", root))
-	cpm_env_set(&saved, "COPILOT_HOME", cp_home)
+	tk_env(t, "DECKHAND_DATA_DIR", ddir)
+	tk_env(t, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/claude", root))
+	tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi-agent", root))
+	tk_env(t, "CODEX_HOME", fmt.tprintf("%s/codex-home", root))
+	tk_env(t, "COPILOT_HOME", cp_home)
 	ledger_reset(ddir)
 	defer {
 		memory_sync_reset()
 		ledger_reset()
 		memory_sync_cooldown = old_cooldown
-		cpm_env_restore(&saved)
 		state = old_state
 		claude_accounts_gen += 1
 	}

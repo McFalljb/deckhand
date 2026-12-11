@@ -4,22 +4,12 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
 @(private = "file")
-mm_tmp_dir :: proc(tag: string) -> string {
-	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
-	if base == "" do base = "/tmp"
-	dir := fmt.tprintf("%s/dh-mm-%s-%d-%d", base, tag, posix.getpid(), time.now()._nsec % 1_000_000_000)
-	_ = os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User})
-	return dir
-}
-
-@(private = "file")
-mm_setup :: proc(tag: string) -> string {
-	dir := mm_tmp_dir(tag)
+mm_setup :: proc(t: ^testing.T, tag: string) -> string {
+	dir := tk_dir(t, tag)
 	ledger_reset(dir)
 	mod_host_reset(dir, no_spawn = true)
 	harness_overlays_reset(dir)
@@ -43,7 +33,7 @@ mm_teardown :: proc() {
 
 @(test)
 mod_metrics_manifest_claim_metric_and_mod_list :: proc(t: ^testing.T) {
-	dir := mm_setup("manifest")
+	dir := mm_setup(t, "manifest")
 	defer mm_teardown()
 
 	// 1. Valid claim, metric, and baseline_metric parse & sanitize cleanly.
@@ -121,7 +111,7 @@ capabilities = ["display", "read_state"]
 
 @(test)
 mod_metrics_max_20_active_agent_mods_cap :: proc(t: ^testing.T) {
-	_ = mm_setup("cap20")
+	_ = mm_setup(t, "cap20")
 	defer mm_teardown()
 
 	// Create 20 active agent-authored display-only mods (auto-accepted under Balanced).
@@ -165,7 +155,7 @@ mod_metrics_max_20_active_agent_mods_cap :: proc(t: ^testing.T) {
 
 @(test)
 mod_metrics_curator_report_and_30d_archival :: proc(t: ^testing.T) {
-	dir := mm_setup("curator")
+	dir := mm_setup(t, "curator")
 	defer mm_teardown()
 
 	// Isolate home_root and state.settings.home_dir so curator-state.json and notes_root stay inside tmp dir.
@@ -232,7 +222,7 @@ mod_metrics_curator_report_and_30d_archival :: proc(t: ^testing.T) {
 
 @(test)
 mod_metrics_undo_circuit_breaker_and_resume_watermark :: proc(t: ^testing.T) {
-	dir := mm_setup("breaker")
+	dir := mm_setup(t, "breaker")
 	defer mm_teardown()
 
 	// Record 5 agent mod proposals (v1 -> v2 updates) and revert 1 (20%): must NOT trip.
@@ -275,7 +265,7 @@ mod_metrics_undo_circuit_breaker_and_resume_watermark :: proc(t: ^testing.T) {
 
 @(test)
 mod_metrics_debounced_state_save :: proc(t: ^testing.T) {
-	dir := mm_setup("debounce")
+	dir := mm_setup(t, "debounce")
 	defer mm_teardown()
 
 	toml := "id = \"deb_mod\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n"
@@ -305,7 +295,7 @@ mod_metrics_debounced_state_save :: proc(t: ^testing.T) {
 
 @(test)
 mod_metrics_revert_backup_does_not_dilute_circuit_breaker :: proc(t: ^testing.T) {
-	_ = mm_setup("revert_dilute")
+	_ = mm_setup(t, "revert_dilute")
 	defer mm_teardown()
 
 	// Agent creates 3 mods + updates each once (6 agent changes total, each with a backup).
@@ -330,7 +320,7 @@ mod_metrics_revert_backup_does_not_dilute_circuit_breaker :: proc(t: ^testing.T)
 
 @(test)
 mod_metrics_startup_over_cap_preserves_approval_and_unarchive_refreshes_clock :: proc(t: ^testing.T) {
-	dir := mm_setup("overcap_unarch")
+	dir := mm_setup(t, "overcap_unarch")
 	defer mm_teardown()
 
 	prev_home := home_root
@@ -364,7 +354,7 @@ mod_metrics_startup_over_cap_preserves_approval_and_unarchive_refreshes_clock ::
 
 	// 2. Startup over-cap preserves has_approved and holds disabled instead of wiping approved_hash.
 	// Create 20 active agent mods (plus arch_mod is already active -> let's start fresh in a subdir).
-	dir2 := mm_setup("overcap_startup")
+	dir2 := mm_setup(t, "overcap_startup")
 	for i in 0 ..< MOD_MAX_ACTIVE_AGENT_MODS {
 		id := fmt.tprintf("cap_m_%02d", i)
 		toml := fmt.tprintf("id = %q\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", id)

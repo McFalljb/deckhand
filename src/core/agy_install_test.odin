@@ -28,13 +28,6 @@ GOOD_URL :: AGY_DOWNLOAD_PREFIX + "1.5.18-6386224290725888/darwin-arm/cli_mac_ar
 FAKE_AGY :: "#!/bin/sh\necho 'fixture agy (tests): never run' >&2\nexit 1\n"
 
 @(private = "file")
-ai_dir :: proc(tag: string) -> string {
-	d := fmt.tprintf("%s/deckhand-ai-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	return fs_real(d)
-}
-
-@(private = "file")
 ai_write :: proc(path, text: string, mode := 0o644) {
 	os.make_directory_all(path[:strings.last_index_byte(path, '/')])
 	_ = os.write_entire_file(path, transmute([]u8)text)
@@ -120,8 +113,7 @@ path_kind_l_test :: proc(p: string) -> Path_Kind {
 // already there as it was, an earlier run's leftovers left). No fixture: bsdtar's flags are macOS's.
 @(private = "file")
 ai_linux_refuses :: proc(t: ^testing.T, tag: string, update := false, loc := #caller_location) {
-	root := ai_dir(tag)
-	defer os.remove_all(root)
+	root := tk_dir(t, tag)
 	j := Agy_Job {
 		manifest_url = fmt.tprintf("file://%s/rel/manifests/%s.json", root, TP.name),
 		prefix = fmt.tprintf("file://%s/rel/antigravity-cli/", root),
@@ -244,8 +236,7 @@ agy_real_signature_refuses :: proc(t: ^testing.T) {
 		testing.expect_value(t, agy_sign_check("/bin/true"), "Install agy is for macOS only")
 		return
 	}
-	root := ai_dir("sig")
-	defer os.remove_all(root)
+	root := tk_dir(t, "sig")
 	script := upath(root, "script")
 	ai_write(script, FAKE_AGY, 0o755)
 	testing.expect(t, strings.contains(agy_sign_check(script), "not signed with Google's Developer ID"), "unsigned")
@@ -272,8 +263,7 @@ agy_install_success :: proc(t: ^testing.T) {
 		ai_linux_refuses(t, "ok")
 		return
 	}
-	root := ai_dir("ok")
-	defer os.remove_all(root)
+	root := tk_dir(t, "ok")
 	j := ai_release(root, ai_src(root), {AGY_MEMBER})
 	v, err := agy_install_run(j)
 	testing.expectf(t, v == "1.5.18" && err == "", "installed: %q %q", v, err)
@@ -311,8 +301,7 @@ agy_install_refusals :: proc(t: ^testing.T) {
 		ai_linux_refuses(t, "refuse")
 		return
 	}
-	root := ai_dir("refuse")
-	defer os.remove_all(root)
+	root := tk_dir(t, "refuse")
 	src := ai_src(root)
 	// the SHA-512 does not match
 	ai_refused(t, ai_release(upath(root, "sha"), src, {AGY_MEMBER}, sha = SHA_ZERO), "does not match the SHA-512")
@@ -380,8 +369,7 @@ agy_update_runs :: proc(t: ^testing.T) {
 		ai_linux_refuses(t, "update", update = true)
 		return
 	}
-	root := ai_dir("update")
-	defer os.remove_all(root)
+	root := tk_dir(t, "update")
 	src := ai_src(root)
 	old :: "#!/bin/sh\n# the old fixture agy (tests): never run\nexit 1\n"
 	setup :: proc(root, src, name: string) -> Agy_Job {
@@ -434,8 +422,7 @@ agy_install_sweeps_leftovers :: proc(t: ^testing.T) {
 		ai_linux_refuses(t, "sweep", update = true)
 		return
 	}
-	root := ai_dir("sweep")
-	defer os.remove_all(root)
+	root := tk_dir(t, "sweep")
 	j := ai_release(root, ai_src(root), {AGY_MEMBER})
 	ai_write(upath(j.dir, AGY_TEMP_PREFIX + "abc123", "agy.tar.gz"), "left over")
 	ai_write(upath(j.dir, "other-tool"), "#!/bin/sh\n", 0o755)
@@ -449,8 +436,7 @@ agy_install_sweeps_leftovers :: proc(t: ^testing.T) {
 
 @(test)
 agy_offer_rules :: proc(t: ^testing.T) {
-	root := ai_dir("offer")
-	defer os.remove_all(root)
+	root := tk_dir(t, "offer")
 	saved := agy_test_dir
 	defer agy_test_dir = saved
 	row := 0
@@ -516,8 +502,7 @@ agy_install_command :: proc(t: ^testing.T) {
 	when ODIN_OS != .Darwin {
 		// nothing offered: the user's command is refused without asking, nothing runs
 		// (a when block is no scope: its names are its own)
-		lroot := ai_dir("cmd")
-		defer os.remove_all(lroot)
+		lroot := tk_dir(t, "cmd")
 		lsaved := agy_test_dir
 		defer {
 			agy_test_dir = lsaved
@@ -530,8 +515,7 @@ agy_install_command :: proc(t: ^testing.T) {
 		testing.expect(t, path_kind_l_test(upath(lroot, "bin", "agy")) == .Missing, "nothing installed")
 		return
 	}
-	root := ai_dir("cmd")
-	defer os.remove_all(root)
+	root := tk_dir(t, "cmd")
 	j := ai_release(root, ai_src(root), {AGY_MEMBER})
 	saved_dir, saved_rel, saved_signed, saved_probe, saved_seen := agy_test_dir, agy_test_release, agy_test_signed, harness_facts_probe, agy_test_seen_root
 	defer {

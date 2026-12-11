@@ -5,39 +5,13 @@ package core
 // Every launch path goes through pi_tab_cmd / claude_tab_cmd (tabs, restore, Atlas, dead-tab
 // restarts) or job_pi_path (jobs' runner).
 
-import "base:runtime"
 import "core:os"
 import "core:strings"
 import "core:testing"
 
-@(private = "file")
-Saved_Env :: struct {
-	k, v: string,
-	had:  bool,
-}
-
-@(private = "file")
-save_env :: proc(keys: ..string) -> []Saved_Env {
-	out := make([]Saved_Env, len(keys), runtime.heap_allocator())
-	for k, i in keys {
-		v, ok := os.lookup_env(k, runtime.heap_allocator())
-		out[i] = {k, v, ok}
-	}
-	return out
-}
-
-@(private = "file")
-restore_env :: proc(s: []Saved_Env) {
-	for e in s {
-		if e.had do os.set_env(e.k, e.v)
-		else do os.unset_env(e.k)
-	}
-}
-
 @(test)
 test_mode_refuses_real_binaries :: proc(t: ^testing.T) {
-	saved := save_env("DECKHAND_SCRIPT", "DECKHAND_CMD", "DECKHAND_CLAUDE_CMD", "DECKHAND_REAL_PI")
-	defer restore_env(saved)
+	tk_env_keep(t, "DECKHAND_SCRIPT", "DECKHAND_CMD", "DECKHAND_CLAUDE_CMD", "DECKHAND_REAL_PI")
 	os.unset_env("DECKHAND_CMD")
 	os.unset_env("DECKHAND_CLAUDE_CMD")
 	os.unset_env("DECKHAND_REAL_PI")

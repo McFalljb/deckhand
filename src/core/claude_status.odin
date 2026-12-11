@@ -30,10 +30,7 @@ package core
 // The bars (ui_claude.odin) are the user's: Dismiss hides the hooks bar for that run of the tab
 // and the version bar for that version (saved in <data>/claude-hints.json).
 
-import "core:encoding/json"
-import jg "../jsonguard"
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import "core:time"
 
@@ -96,19 +93,18 @@ hints_path :: proc() -> string {
 }
 
 @(private = "file")
+Hints_File :: struct {
+	version_dismissed: string,
+}
+
+@(private = "file")
 hints_load :: proc() {
 	if hints_loaded do return
 	hints_loaded = true
-	p := hints_path()
-	if p == "" do return
-	data, err := os.read_entire_file(p, context.temp_allocator)
-	if err != nil do return
-	v, jerr := jg.parse(data, .JSON, allocator = context.temp_allocator) // hints_save writes it
-	o, ok := v.(json.Object)
-	if jerr != nil || !ok do return
-	if s, sok := o["version_dismissed"].(json.String); sok && len(s) <= 40 {
+	f: Hints_File
+	if json_store_load(hints_path(), &f, 4096, allocator = context.temp_allocator) == .Ok && len(f.version_dismissed) <= 40 {
 		delete(version_dismissed)
-		version_dismissed = strings.clone(s)
+		version_dismissed = strings.clone(f.version_dismissed)
 	}
 }
 
@@ -116,11 +112,7 @@ hints_load :: proc() {
 hints_save :: proc() {
 	p := hints_path()
 	if p == "" do return
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"version_dismissed":`)
-	json_quote(&b, version_dismissed)
-	strings.write_string(&b, "}\n")
-	if e := write_atomic(p, strings.to_string(b)); e != "" do log_ln("Deckhand: could not save", p, ":", e)
+	if e := json_store_save(p, Hints_File{version_dismissed}); e != "" do log_ln("Deckhand: could not save", p, ":", e)
 }
 
 // This run's record of a tab (a restart starts a new one).

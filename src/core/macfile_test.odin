@@ -7,14 +7,6 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
-
-@(private = "file")
-mf_dir :: proc(t: ^testing.T, name: string) -> string {
-	d := fmt.tprintf("%s/pd-mac-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, time.now()._nsec % 1_000_000_000)
-	testing.expect(t, os.make_directory_all(d, {.Read_User, .Write_User, .Execute_User}) == nil, d)
-	return d
-}
 
 @(private = "file")
 mf_key :: proc(b: u8) -> (k: [32]u8) {
@@ -39,7 +31,7 @@ mf_put :: proc(path, text: string) {
 
 @(test)
 macfile_round_trip :: proc(t: ^testing.T) {
-	d := mf_dir(t, "rt")
+	d := tk_dir(t, "rt")
 	p := fmt.tprintf("%s/tokens.json", d)
 	key := mf_key(1)
 	ok, why := macfile_write(p, "tokens", `{"v":1}`, key[:])
@@ -64,7 +56,7 @@ macfile_round_trip :: proc(t: ^testing.T) {
 
 @(test)
 macfile_fails_closed :: proc(t: ^testing.T) {
-	d := mf_dir(t, "fc")
+	d := tk_dir(t, "fc")
 	p := fmt.tprintf("%s/f.json", d)
 	key, other := mf_key(1), mf_key(9)
 	refused :: proc(t: ^testing.T, p, kind: string, key: []u8, want: string, loc := #caller_location) {
@@ -123,7 +115,7 @@ macfile_fails_closed :: proc(t: ^testing.T) {
 
 @(test)
 macfile_refuses_symlinks :: proc(t: ^testing.T) {
-	d := mf_dir(t, "ln")
+	d := tk_dir(t, "ln")
 	p := fmt.tprintf("%s/tokens.json", d)
 	target := fmt.tprintf("%s/elsewhere", d)
 	key := mf_key(1)

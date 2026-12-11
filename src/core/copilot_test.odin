@@ -414,15 +414,7 @@ copilot_start_session_id_sync_and_no_leak_on_failure :: proc(t: ^testing.T) {
 		delete(old_shell)
 	}
 
-	for _, tm in terms {
-		term_free(tm)
-		free(tm)
-	}
-	clear(&terms)
-	inbox_drain()
-	state = State{layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT}}
-	persist = {}
-	platform = {quit = proc() {}}
+	context.allocator = tk_reset()
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_COPILOT_CMD", "sleep 30")
 	wd, _ := os.get_working_directory(context.temp_allocator)

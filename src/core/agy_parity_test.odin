@@ -8,7 +8,6 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -48,9 +47,7 @@ test_tokens_load_agy_round_trip :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)
 
-	tmp := fmt.tprintf("%s/dh-agy-tok-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	_ = os.make_directory_all(tmp)
-	defer os.remove_all(tmp)
+	tmp := tk_dir(t, "dh-agy-tok")
 
 	tpath := fmt.tprintf("%s/tokens.json", tmp)
 	key: [MACFILE_KEY_LEN]u8

@@ -379,7 +379,7 @@ pi_handoff_part_forks :: proc(t: ^testing.T) {
 	os.set_env("SHELL", "/bin/sh")
 	args := fmt.tprintf("%s/args", f.root)
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, args, args, args))
-	defer os.unset_env("DECKHAND_CMD")
+	tk_env_keep(t, "DECKHAND_CMD")
 	copy := strings.concatenate({ph_header("orig-7", "/Users/me/api"), ph_lines(3000)}, context.temp_allocator)
 	sum: [32]u8
 	hash.hash_string_to_buffer(.SHA256, copy, sum[:])

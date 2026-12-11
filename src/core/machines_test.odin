@@ -15,9 +15,7 @@ import cw "../corewire"
 
 @(test)
 machines_registry_round_trip :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("%s/dkm-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory(dir)
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dkm")
 	path := fmt.tprintf("%s/%s", dir, MACHINES_FILE)
 	none, next0, ok0 := machines_read(path, context.temp_allocator)
 	testing.expect(t, ok0 && len(none) == 0 && next0 == 1, "no file: none, numbers from 1")

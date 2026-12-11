@@ -74,9 +74,7 @@ core_peer_check_refuses_a_fake_core :: proc(t: ^testing.T) {
 // window.token: 64 hex, 0600, this user's; anything else is no token.
 @(test)
 window_token_file_rules :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("%s/dkwt-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory(dir)
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dkwt")
 	testing.expect_value(t, window_token_read(dir), "")
 	testing.expect(t, window_token_publish(dir), "publish")
 	tok := window_token_read(dir)
@@ -295,9 +293,7 @@ hub_hello_refusal_table :: proc(t: ^testing.T) {
 // the core's identifier, from outside, with the token, it is let in.
 @(test)
 hub_door_refusals :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("%s/dkhub-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory(dir)
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dkhub")
 	testing.expect(t, window_token_publish(dir), "publish")
 	defer {window_door_stop(); socket_framed_handler = nil}
 	token := window_token_read(dir)
@@ -390,9 +386,7 @@ hub_via_sshd_walk :: proc(t: ^testing.T) {
 // The real check: closed by default, then sshd, then self.
 @(test)
 hub_door_round1 :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("%s/dkhr1-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory(dir)
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dkhr1")
 	testing.expect(t, window_token_publish(dir), "publish")
 	defer {window_door_stop(); socket_framed_handler = nil}
 	token := window_token_read(dir)
@@ -434,9 +428,7 @@ hub_door_round1 :: proc(t: ^testing.T) {
 // macOS's `/usr/bin/login -f $USER` is setuid root and asks the same user for no password.
 @(test)
 web_admin_from_outside :: proc(t: ^testing.T) {
-	dir := fmt.tprintf("%s/dkwa-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory(dir)
-	defer os.remove_all(dir)
+	dir := tk_dir(t, "dkwa")
 	testing.expect(t, window_token_publish(dir), "publish")
 	defer {window_door_stop(); socket_framed_handler = nil}
 	token := window_token_read(dir)

@@ -1,0 +1,114 @@
+package core
+
+// The shared test kit: a temp folder and environment changes that end with the test
+// (testing.cleanup runs them even when it fails), and the reset of the core's globals.
+// The window's tests use it as core.tk_*.
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sys/posix"
+import "core:testing"
+
+// A new folder in the test process's TMPDIR (tmpdir_test.odin), private, symlinks resolved;
+// removed when t ends. Lives as long as t.
+tk_dir :: proc(t: ^testing.T, tag := "t") -> string {
+	heap := runtime.heap_allocator()
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if base == "" do base = "/tmp"
+	tmpl := fmt.ctprintf("%s/%s-XXXXXX", base, tag)
+	made := posix.mkdtemp(([^]u8)(tmpl))
+	if !testing.expectf(t, made != nil, "mkdtemp %s: %v", tmpl, posix.errno()) do return ""
+	real := fs_real(string(made))
+	dir := strings.clone(real != "" ? real : string(made), heap)
+	testing.cleanup(t, proc(p: rawptr) {
+		dir := (^string)(p)
+		os.remove_all(dir^)
+		heap := runtime.heap_allocator()
+		delete(dir^, heap)
+		free(dir, heap)
+	}, new_clone(dir, heap))
+	return dir
+}
+
+// Sets an environment variable until t ends.
+tk_env :: proc(t: ^testing.T, name, value: string) {
+	tk_env_keep(t, name)
+	os.set_env(name, value)
+}
+
+// Unsets an environment variable until t ends.
+tk_env_unset :: proc(t: ^testing.T, name: string) {
+	tk_env_keep(t, name)
+	os.unset_env(name)
+}
+
+// The variables as they are now (set or not) come back when t ends, whatever changes them.
+tk_env_keep :: proc(t: ^testing.T, names: ..string) {
+	for name in names do tk_env_keep_one(t, name)
+}
+
+@(private = "file")
+Tk_Env :: struct {
+	name, value: string,
+	had:         bool,
+}
+
+@(private = "file")
+tk_env_keep_one :: proc(t: ^testing.T, name: string) {
+	heap := runtime.heap_allocator()
+	e := new(Tk_Env, heap)
+	e.name = strings.clone(name, heap)
+	e.value, e.had = os.lookup_env(name, heap)
+	testing.cleanup(t, proc(p: rawptr) {
+		e := (^Tk_Env)(p)
+		if e.had do os.set_env(e.name, e.value)
+		else do os.unset_env(e.name)
+		heap := runtime.heap_allocator()
+		delete(e.name, heap)
+		delete(e.value, heap)
+		free(e, heap)
+	}, e)
+}
+
+// The core's globals as a new process has them: no terminals, an empty inbox, a new State,
+// nothing saved, a platform that does nothing. Returns the heap allocator, which State's strings
+// use: `context.allocator = tk_reset()`.
+tk_reset :: proc() -> runtime.Allocator {
+	context.allocator = runtime.heap_allocator()
+	for _, x in terms {
+		term_free(x)
+		free(x)
+	}
+	clear(&terms)
+	inbox_drain()
+	state = State {
+		layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
+	}
+	persist = {}
+	platform = {quit = proc() {}}
+	return runtime.heap_allocator()
+}
+
+@(test)
+tk_undoes_at_the_end :: proc(t: ^testing.T) {
+	os.set_env("DECKHAND_TK_SET", "before")
+	os.unset_env("DECKHAND_TK_UNSET")
+	defer os.unset_env("DECKHAND_TK_SET")
+	sub: testing.T
+	dir := tk_dir(&sub, "tk")
+	testing.expect(t, os.is_dir(dir) && dir == fs_real(dir), dir)
+	tk_env(&sub, "DECKHAND_TK_SET", "one")
+	tk_env(&sub, "DECKHAND_TK_SET", "two")
+	tk_env(&sub, "DECKHAND_TK_UNSET", "x")
+	tk_env_unset(&sub, "DECKHAND_TK_SET")
+	_, set := os.lookup_env("DECKHAND_TK_SET", context.temp_allocator)
+	testing.expect(t, !set)
+	#reverse for c in sub.cleanups do c.procedure(c.user_data) // as the runner does when a test ends
+	delete(sub.cleanups)
+	testing.expect(t, !os.exists(dir), dir)
+	testing.expect_value(t, os.get_env("DECKHAND_TK_SET", context.temp_allocator), "before")
+	_, unset := os.lookup_env("DECKHAND_TK_UNSET", context.temp_allocator)
+	testing.expect(t, !unset)
+}

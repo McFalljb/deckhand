@@ -5,7 +5,6 @@ import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -13,17 +12,8 @@ import "core:time"
 mod_surf_panel_action_seen: bool
 
 @(private = "file")
-mod_surf_tmp_dir :: proc(tag: string) -> string {
-	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
-	if base == "" do base = "/tmp"
-	dir := fmt.tprintf("%s/dh-modsurf-%s-%d-%d", base, tag, posix.getpid(), time.now()._nsec % 1_000_000_000)
-	_ = os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User})
-	return dir
-}
-
-@(private = "file")
-mod_surf_setup :: proc(tag: string, no_spawn := true) -> string {
-	dir := mod_surf_tmp_dir(tag)
+mod_surf_setup :: proc(t: ^testing.T, tag: string, no_spawn := true) -> string {
+	dir := tk_dir(t, tag)
 	ledger_reset(dir)
 	mod_host_reset(dir, no_spawn = no_spawn)
 	state.settings.mods_enabled = true
@@ -300,7 +290,7 @@ mod_surfaces_hiding_lever_invariant :: proc(t: ^testing.T) {
 
 @(test)
 mod_surfaces_lifecycle_cleanup_and_notify :: proc(t: ^testing.T) {
-	dir := mod_surf_setup("surfclean")
+	dir := mod_surf_setup(t, "surfclean")
 	defer {
 		mod_surf_reset()
 	}
@@ -364,7 +354,7 @@ mod_surfaces_lifecycle_cleanup_and_notify :: proc(t: ^testing.T) {
 @(test)
 mod_surfaces_files_hidden_selection_and_cache_invalidation :: proc(t: ^testing.T) {
 	mod_surf_reset()
-	dir := mod_surf_tmp_dir("fileshide")
+	dir := tk_dir(t, "fileshide")
 	f_keep := fmt.tprintf("%s/alpha.txt", dir)
 	f_hide := fmt.tprintf("%s/secret.txt", dir)
 	_ = os.write_entire_file(f_keep, transmute([]u8)string("keep"))
@@ -546,14 +536,14 @@ mod_dogfood_e2e_real_host_finished_and_bell :: proc(t: ^testing.T) {
 	bin, bin_ok := mod_test_require_host_bin(t)
 	if !bin_ok do return
 
-	_ = mod_surf_setup("dogfood", no_spawn = false)
+	_ = mod_surf_setup(t, "dogfood", no_spawn = false)
 	defer {
 		socket_stop()
 		mod_surf_reset()
 	}
 	mod_host_set_bin_override(bin)
 
-	rdir := mod_surf_tmp_dir("dogfoodsock")
+	rdir := tk_dir(t, "dogfoodsock")
 	testing.expect(t, socket_start(rdir), "socket_start failed")
 
 	// Install blocked-permission-bell and finished-sessions-panel from examples/mods/

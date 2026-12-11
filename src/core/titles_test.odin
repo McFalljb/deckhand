@@ -13,13 +13,6 @@ import "core:time"
 import "core:unicode/utf8"
 
 @(private = "file")
-tt_dir :: proc(tag: string) -> string {
-	d := fmt.tprintf("%s/pd-titles-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	return d
-}
-
-@(private = "file")
 HEADER :: `{"type":"session","version":3,"id":"t","cwd":"/tmp"}` + "\n"
 
 @(private = "file")
@@ -77,7 +70,7 @@ tt_title :: proc(path: string) -> string {
 @(test)
 title_rules :: proc(t: ^testing.T) {
 	titles_clear()
-	dir := tt_dir("rules")
+	dir := tk_dir(t, "rules")
 	// a name early in a long file (beyond any head or tail window)
 	p := tt_write(dir, "early.jsonl", HEADER, tt_user("first prompt"), tt_name("Early name"), tt_noise_total(600_000))
 	testing.expect_value(t, tt_title(p), "Early name")
@@ -119,7 +112,7 @@ title_rules :: proc(t: ^testing.T) {
 @(test)
 title_bad_bytes :: proc(t: ^testing.T) {
 	titles_clear()
-	dir := tt_dir("bytes")
+	dir := tk_dir(t, "bytes")
 	bad := "bad\xff\xfe utf"
 	// a garbage line, then a prompt holding invalid UTF-8
 	p := tt_write(dir, "bad.jsonl", HEADER, "\xff\xfe not json\n", tt_user(bad))
@@ -133,7 +126,7 @@ title_bad_bytes :: proc(t: ^testing.T) {
 @(test)
 title_incremental :: proc(t: ^testing.T) {
 	titles_clear()
-	dir := tt_dir("incr")
+	dir := tk_dir(t, "incr")
 	p := tt_write(dir, "s.jsonl", HEADER, tt_user("the prompt"), tt_noise_total(300_000))
 	testing.expect_value(t, tt_title(p), "the prompt")
 	before := sync.atomic_load(&title_bytes_read)
@@ -161,7 +154,7 @@ title_incremental :: proc(t: ^testing.T) {
 title_worker :: proc(t: ^testing.T) {
 	context.allocator = reset_for_titles()
 	titles_clear()
-	home := tt_dir("worker-home")
+	home := tk_dir(t, "worker-home")
 	os.set_env("HOME", home)
 	store := fmt.tprintf("%s/.pi/agent/sessions/--w--", home)
 	os.make_directory_all(store)
@@ -188,8 +181,8 @@ title_worker :: proc(t: ^testing.T) {
 @(test)
 title_cache_saved :: proc(t: ^testing.T) {
 	titles_clear()
-	dir := tt_dir("saved")
-	data := tt_dir("saved-data")
+	dir := tk_dir(t, "saved")
+	data := tk_dir(t, "saved-data")
 	titles_load(data)
 	a := tt_write(dir, "a.jsonl", HEADER, tt_user("prompt a"), tt_name("Name a"))
 	b := tt_write(dir, "b.jsonl", HEADER, tt_user("prompt b"))
@@ -215,19 +208,8 @@ title_cache_saved :: proc(t: ^testing.T) {
 
 @(private = "file")
 reset_for_titles :: proc() -> runtime.Allocator {
-	context.allocator = runtime.heap_allocator()
-	for _, x in terms {
-		term_free(x)
-		free(x)
-	}
-	clear(&terms)
-	inbox_drain()
-	state = State {
-		layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
-	}
+	context.allocator = tk_reset()
 	home_root = ""
-	persist = {}
-	platform = {quit = proc() {}}
 	return runtime.heap_allocator()
 }
 
@@ -236,7 +218,7 @@ reset_for_titles :: proc() -> runtime.Allocator {
 @(test)
 title_rewrite_detected :: proc(t: ^testing.T) {
 	titles_clear()
-	dir := tt_dir("rewrite")
+	dir := tk_dir(t, "rewrite")
 	p := tt_write(dir, "same.jsonl", HEADER, tt_user("aaaa"), tt_name("Old"))
 	testing.expect_value(t, tt_title(p), "Old")
 	tt_write(dir, "same.jsonl", HEADER, tt_user("bbbb"), tt_name("New"))
@@ -255,7 +237,7 @@ title_rewrite_detected :: proc(t: ^testing.T) {
 @(test)
 title_short_read_continues :: proc(t: ^testing.T) {
 	titles_clear()
-	dir := tt_dir("short")
+	dir := tk_dir(t, "short")
 	p := tt_write(dir, "s.jsonl", HEADER, tt_user("first"))
 	fi, _ := os.stat(p, context.temp_allocator)
 	name := tt_name("Named")
@@ -272,7 +254,7 @@ title_short_read_continues :: proc(t: ^testing.T) {
 title_refresh_keeps_unchanged :: proc(t: ^testing.T) {
 	context.allocator = reset_for_titles()
 	titles_clear()
-	home := tt_dir("refresh-home")
+	home := tk_dir(t, "refresh-home")
 	os.set_env("HOME", home)
 	store := fmt.tprintf("%s/.pi/agent/sessions/--r--", home)
 	os.make_directory_all(store)
@@ -290,9 +272,9 @@ title_refresh_keeps_unchanged :: proc(t: ^testing.T) {
 title_budget_per_rescan :: proc(t: ^testing.T) {
 	context.allocator = reset_for_titles()
 	titles_clear()
-	home := tt_dir("budget-home")
+	home := tk_dir(t, "budget-home")
 	os.set_env("HOME", home)
-	home_root = tt_dir("budget-data")
+	home_root = tk_dir(t, "budget-data")
 	proj := fmt.tprintf("%s/code/p", home)
 	chats := fmt.tprintf("%s/Chats", home)
 	os.make_directory_all(proj)
@@ -320,12 +302,12 @@ title_budget_per_rescan :: proc(t: ^testing.T) {
 @(test)
 data_dir_private :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // the log's path stays
-	dir := fmt.tprintf("%s/new", tt_dir("private"))
+	dir := fmt.tprintf("%s/new", tk_dir(t, "private"))
 	event_log_open(dir)
 	event_log_close()
 	fi, err := os.stat(dir, context.temp_allocator)
 	testing.expect(t, err == nil && fi.mode & {.Read_Group, .Write_Group, .Execute_Group, .Read_Other, .Write_Other, .Execute_Other} == {}, "created 0700")
-	loose := tt_dir("loose")
+	loose := tk_dir(t, "loose")
 	os.chmod(loose, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other})
 	event_log_open(loose)
 	event_log_close()
@@ -340,7 +322,7 @@ title_set_name_immediate_and_incremental :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	titles_clear()
 	defer titles_clear()
-	dir := tt_dir("set-name")
+	dir := tk_dir(t, "set-name")
 	big := tt_noise_total(TITLE_INLINE + 100_000)
 	p := tt_write(dir, "big.jsonl", HEADER, tt_user("first"), big, tt_name("Old"))
 	_ = tt_title(p)

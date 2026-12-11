@@ -57,11 +57,10 @@ fs_rename_case_only :: proc(t: ^testing.T) {
 // pi's agent folder inside a project (PI_CODING_AGENT_DIR), for the tests below; restored by the
 // returned proc's caller.
 @(private = "file")
-agent_in :: proc(dir: string) -> (agent: string, old: string, had: bool) {
-	old, had = os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
+agent_in :: proc(t: ^testing.T, dir: string) -> (agent: string) {
 	agent = fmt.tprintf("%s/agent", dir)
 	os.make_directory_all(agent)
-	os.set_env("PI_CODING_AGENT_DIR", agent)
+	tk_env(t, "PI_CODING_AGENT_DIR", agent)
 	return
 }
 
@@ -98,8 +97,7 @@ fs_rename_keeps_credential_names :: proc(t: ^testing.T) {
 	gwrite(env)
 	testing.expect_value(t, fs_rename(env, fmt.tprintf("%s/env.txt", dir), Caller{kind = .Control}), "")
 	// pi's sign-in in its agent folder: the folder is a credential place (fs_credential_places_one_rule)
-	agent, aold, had := agent_in(dir)
-	defer {if had do os.set_env("PI_CODING_AGENT_DIR", aold); else do os.unset_env("PI_CODING_AGENT_DIR")}
+	agent := agent_in(t, dir)
 	gwrite(fmt.tprintf("%s/auth.json", agent))
 	testing.expect_value(t, fs_rename(fmt.tprintf("%s/auth.json", agent), fmt.tprintf("%s/a.txt", dir), Caller{kind = .Control}), CREDENTIAL_PLACE_REFUSED)
 }
@@ -217,8 +215,7 @@ fs_credential_names_ignore_case :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := gsetup("credcase")
 	defer {os.remove_all(dir); state = State{}}
-	agent, old, had := agent_in(dir)
-	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
+	agent := agent_in(t, dir)
 	testing.expect(t, settings_credential(fmt.tprintf("%s/AUTH.JSON", agent)), "AUTH.JSON")
 	testing.expect(t, settings_credential(fmt.tprintf("%s/Models-Store.Json", agent)), "Models-Store.Json")
 	testing.expect(t, settings_credential(fmt.tprintf("%s/x/.CODEX/Auth.json", dir)), ".CODEX/Auth.json")
@@ -271,8 +268,7 @@ fs_rename_keeps_credential_places :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := gsetup("credplace")
 	defer {os.remove_all(dir); state = State{}}
-	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
+	tk_env_keep(t, "PI_CODING_AGENT_DIR")
 	os.make_directory_all(fmt.tprintf("%s/tools/agent", dir))
 	os.set_env("PI_CODING_AGENT_DIR", fmt.tprintf("%s/tools/agent", dir))
 	gwrite(fmt.tprintf("%s/tools/agent/auth.json", dir))
@@ -307,9 +303,7 @@ fs_check_git_any_case :: proc(t: ^testing.T) {
 @(test)
 fs_trash_xdg_makes_parents :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	scratch := fmt.tprintf("%s/dhx-xdgp-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
-	os.make_directory_all(scratch)
-	defer os.remove_all(scratch)
+	scratch := tk_dir(t, "dhx-xdgp")
 	old := os.get_env("XDG_DATA_HOME", context.temp_allocator)
 	os.set_env("XDG_DATA_HOME", fmt.tprintf("%s/fresh/.local/share", scratch))
 	defer {if old != "" do os.set_env("XDG_DATA_HOME", old); else do os.unset_env("XDG_DATA_HOME")}
@@ -332,8 +326,7 @@ fs_credential_places_one_rule :: proc(t: ^testing.T) {
 	home := gsetup("homeproj") // the project is the (fake) home folder
 	defer {os.set_env("HOME", old_home); delete(old_home); os.remove_all(home); state = State{}}
 	os.set_env("HOME", home)
-	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
+	tk_env_keep(t, "PI_CODING_AGENT_DIR")
 	os.unset_env("PI_CODING_AGENT_DIR")
 	for d in ([]string{".pi/agent/sessions", ".claude/projects", ".codex/sessions", "work/prof", "proj"}) do os.make_directory_all(fmt.tprintf("%s/%s", home, d))
 	gwrite(fmt.tprintf("%s/.pi/agent/sessions/s.jsonl", home))

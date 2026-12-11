@@ -179,8 +179,7 @@ delete_batch_checks_every_path_first :: proc(t: ^testing.T) {
 	r := run_command(Delete_Path{paths = {a, fmt.tprintf("%s/src", dir)}}, UI)
 	testing.expectf(t, !r.ok && strings.contains(r.error, "build shell") && os.exists(a), "running tab: %q", r.error)
 	// a credential place, for anyone but the user here (pi's agent folder)
-	old, had := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	defer {if had do os.set_env("PI_CODING_AGENT_DIR", old); else do os.unset_env("PI_CODING_AGENT_DIR")}
+	tk_env_keep(t, "PI_CODING_AGENT_DIR")
 	os.set_env("PI_CODING_AGENT_DIR", fmt.tprintf("%s/agent", dir))
 	bwrite(dir, "agent/auth.json")
 	state.settings.confirm[.Control][.Delete] = .Auto

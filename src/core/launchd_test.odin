@@ -15,13 +15,6 @@ import "core:time"
 
 TEST_LABEL_PREFIX :: "dev.deckhand.test."
 
-@(private = "file")
-lt_dir :: proc(name: string) -> string {
-	d := fmt.tprintf("%s/lt-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(d)
-	return d
-}
-
 // A tiny C program at out (cc), signed ad hoc with identifier id ("" = left as the linker signed it).
 @(private = "file")
 lt_cc :: proc(t: ^testing.T, code, out, id: string) -> bool {
@@ -43,8 +36,7 @@ LT_MAIN :: "int main(void) { return 0; }\n"
 
 @(test)
 holder_install_copies :: proc(t: ^testing.T) {
-	d := lt_dir("inst")
-	defer os.remove_all(d)
+	d := tk_dir(t, "inst")
 	bin := fmt.tprintf("%s/deckhand-core", d)
 	if !lt_cc(t, LT_MAIN, bin, HOLDER_ID) do return
 	_, xst := run_group({"/usr/bin/xattr", "-w", QUARANTINE_XATTR, "0081;00000000;Test;", bin}, 10 * time.Second)
@@ -89,8 +81,7 @@ holder_install_copies :: proc(t: ^testing.T) {
 
 @(test)
 holder_install_refuses :: proc(t: ^testing.T) {
-	d := lt_dir("tamper")
-	defer os.remove_all(d)
+	d := tk_dir(t, "tamper")
 	bin := fmt.tprintf("%s/deckhand-core", d)
 	if !lt_cc(t, LT_MAIN, bin, HOLDER_ID) do return
 	// tampered after signing: one byte of the code changed
@@ -143,8 +134,7 @@ lt_core_app :: proc(t: ^testing.T, dir, id: string, ret := 0) -> string {
 // then unquarantined, under core/<rev>-<sha12>/; the holder runs from the copy.
 @(test)
 holder_install_core_app :: proc(t: ^testing.T) {
-	d := lt_dir("app")
-	defer os.remove_all(d)
+	d := tk_dir(t, "app")
 	src := fmt.tprintf("%s/src", d)
 	bin := lt_core_app(t, src, HOLDER_ID)
 	if bin == "" do return
@@ -197,8 +187,7 @@ holder_install_core_app :: proc(t: ^testing.T) {
 // known to the core only, which collects once it has adopted them (core_collect_after_adopt).
 @(test)
 core_install_app_collects_nothing :: proc(t: ^testing.T) {
-	d := lt_dir("nocollect")
-	defer os.remove_all(d)
+	d := tk_dir(t, "nocollect")
 	src := fmt.tprintf("%s/src", d)
 	bin := lt_core_app(t, src, HOLDER_ID)
 	if bin == "" do return
@@ -223,8 +212,7 @@ core_install_app_collects_nothing :: proc(t: ^testing.T) {
 // <run>/holder.log, nothing blocked.
 @(test)
 holder_direct_spawn :: proc(t: ^testing.T) {
-	d := lt_dir("direct")
-	defer os.remove_all(d)
+	d := tk_dir(t, "direct")
 	run := fmt.tprintf("%s/run", d)
 	data := fmt.tprintf("%s/data", d)
 	os.make_directory_all(run)
@@ -342,8 +330,7 @@ lt_holder_fresh :: proc(bin: string) -> bool {
 
 @(test)
 launchd_launch_real :: proc(t: ^testing.T) {
-	d := lt_dir("ld")
-	defer os.remove_all(d)
+	d := tk_dir(t, "ld")
 	run := fmt.tprintf("%s/run", d)
 	data := fmt.tprintf("%s/data", d)
 	testing.expect_value(t, runtime_dir_prepare(run, RUNTIME_HOLDER_NEED), "")
@@ -487,8 +474,7 @@ launchd_launch_real :: proc(t: ^testing.T) {
 // every path after the attempt. A stand-in launchctl records the calls; launchd is not touched.
 @(test)
 launchd_bootout_after_failed_bootstrap :: proc(t: ^testing.T) {
-	d := lt_dir("lfail")
-	defer os.remove_all(d)
+	d := tk_dir(t, "lfail")
 	run := fmt.tprintf("%s/run", d)
 	testing.expect_value(t, runtime_dir_prepare(run, RUNTIME_HOLDER_NEED), "")
 	calls := fmt.tprintf("%s/calls", d)
@@ -518,8 +504,7 @@ holder_install_tmp_unique :: proc(t: ^testing.T) {
 // core alike, and login_gone is set (a core then exits). A stand-in launchctl; launchd untouched.
 @(test)
 launchd_login_gone_no_fallback :: proc(t: ^testing.T) {
-	d := lt_dir("lgone")
-	defer os.remove_all(d)
+	d := tk_dir(t, "lgone")
 	run := fmt.tprintf("%s/run", d)
 	testing.expect_value(t, runtime_dir_prepare(run, RUNTIME_HOLDER_NEED), "")
 	fake := fmt.tprintf("%s/launchctl", d)

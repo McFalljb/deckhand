@@ -173,8 +173,7 @@ fs_copy_outside_source_secrets :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	proj, outside := osetup("secrets")
 	defer {os.remove_all(tdir(proj)); state = State{}}
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	defer os.set_env("HOME", old_home)
+	tk_env_keep(t, "HOME")
 	home := fmt.tprintf("%s/home", outside)
 	os.set_env("HOME", home)
 	owrite(fmt.tprintf("%s/.aws/credentials", home), "[default]")

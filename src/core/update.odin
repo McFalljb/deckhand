@@ -899,38 +899,34 @@ update_path :: proc() -> string {
 	return d != "" ? upath(d, UPDATE_FILE) : ""
 }
 
+UPDATE_FILE_MAX :: 64 * 1024
+
+@(private = "file")
+Update_File :: struct {
+	checks:                   bool,
+	last_ok, last_try:        i64,
+	skip, backup, backup_for: string,
+	backup_starts:            int,
+	staged:                   string,
+}
+
 update_load :: proc() {
-	p := update_path()
-	if p == "" do return
-	data, err := os.read_entire_file(p, context.temp_allocator)
-	if err != nil do return
-	v, jerr := jg.parse(data, .JSON, parse_integers = true, allocator = context.temp_allocator) // update_save writes it
-	o, ok := v.(json.Object)
-	if jerr != nil || !ok do return
-	if b, bok := o["checks"].(json.Boolean); bok do upd.checks_off = !bool(b)
-	if n, nok := o["last_ok"].(json.Integer); nok do upd.last_ok = i64(n)
-	if n, nok := o["last_try"].(json.Integer); nok do upd.last_try = i64(n)
-	if s, sok := o["skip"].(json.String); sok && len(s) <= 32 do update_set(&upd.skipped, s)
-	if s, sok := o["backup"].(json.String); sok && strings.has_prefix(s, "/") do update_set(&upd.backup, s)
-	if s, sok := o["backup_for"].(json.String); sok && len(s) <= 32 do update_set(&upd.backup_for, s)
-	if n, nok := o["backup_starts"].(json.Integer); nok do upd.backup_starts = int(clamp(n, 0, 100))
-	if s, sok := o["staged"].(json.String); sok && strings.has_prefix(s, "/") do update_set(&upd.staged, s)
+	f := Update_File{checks = true}
+	if json_store_load(update_path(), &f, UPDATE_FILE_MAX, allocator = context.temp_allocator) != .Ok do return
+	upd.checks_off = !f.checks
+	upd.last_ok, upd.last_try = f.last_ok, f.last_try
+	if len(f.skip) <= 32 do update_set(&upd.skipped, f.skip)
+	if strings.has_prefix(f.backup, "/") do update_set(&upd.backup, f.backup)
+	if len(f.backup_for) <= 32 do update_set(&upd.backup_for, f.backup_for)
+	upd.backup_starts = clamp(f.backup_starts, 0, 100)
+	if strings.has_prefix(f.staged, "/") do update_set(&upd.staged, f.staged)
 }
 
 update_save :: proc() {
 	p := update_path()
 	if p == "" do return
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"checks":%v,"last_ok":%d,"last_try":%d,"skip":`, !upd.checks_off, upd.last_ok, upd.last_try)
-	json_quote(&b, upd.skipped)
-	strings.write_string(&b, `,"backup":`)
-	json_quote(&b, upd.backup)
-	strings.write_string(&b, `,"backup_for":`)
-	json_quote(&b, upd.backup_for)
-	fmt.sbprintf(&b, `,"backup_starts":%d,"staged":`, upd.backup_starts)
-	json_quote(&b, upd.staged)
-	strings.write_string(&b, "}\n")
-	if e := write_atomic(p, strings.to_string(b)); e != "" do log_ln("Deckhand: could not save", p, ":", e)
+	f := Update_File{!upd.checks_off, upd.last_ok, upd.last_try, upd.skipped, upd.backup, upd.backup_for, upd.backup_starts, upd.staged}
+	if e := json_store_save(p, f); e != "" do log_ln("Deckhand: could not save", p, ":", e)
 }
 
 // ---- the wire ----

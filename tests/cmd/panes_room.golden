@@ -1,0 +1,291 @@
+# The panes' room and ratios from the centre's size the window sent (set centre: framebuffer px
+# and the scale; pane_has_room, pane_ratio_kept in panes_commands.odin). The commands themselves:
+# tests/cmd/panes.cmd.
+
+# -- split_pane's room from the centre's size the window sent: two across need 2 × 240 + 1 px at scale 1, twice that at scale 2; down 2 × 140 + 1; three across 3 × 240 + 2, and the split pane itself room for two; not laid out, always
+fixture session id=100 title=one tabs=1001:pi.idle,1002,1003
+set centre 480 1000 1
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1002}
+  [ui] {"ok":false,"error":"not enough room"}
+> {"type":"split_pane","pane":$pane(1001),"direction":"down","tab_id":1002}
+  [ui] {"ok":true,"created_id":2}
+  ~ panes:100.focused_pane = 2
+  ~ panes:100.nodes.# = 3
+  ~ panes:100.nodes[0].a = 1
+  ~ panes:100.nodes[0].b = 2
+  ~ panes:100.nodes[0].dir = "down"
+  ~ panes:100.nodes[0].id = 3
+  ~ panes:100.nodes[0].leaf = false
+  ~ panes:100.nodes[0].pane = 0
+  ~ panes:100.nodes[0].ratio = 0.5
+  ~ panes:100.nodes[1] = {a = 0, b = 0, dir = "right", id = 1, leaf = true, pane = 1, parent = 0, ratio = 0}
+  ~ panes:100.nodes[2] = {a = 0, b = 0, dir = "right", id = 2, leaf = true, pane = 2, parent = 0, ratio = 0}
+  ~ panes:100.pane_mru.# = 2
+  ~ panes:100.pane_mru[1] = 2
+  ~ panes:100.panes.# = 2
+  ~ panes:100.panes[1] = {active = 1002, id = 2, slot = 1}
+  ~ sessions.current_session = 100
+  ~ sessions.open_sessions[0].active_tab = 1002
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:100[1].id = 1003
+  ~ tabs:100[1].title = "tab 1003"
+  ~ tabs:100[2].id = 1002
+  ~ tabs:100[2].pane = 2
+  ~ tabs:100[2].title = "tab 1002"
+> {"type":"move_tab","tab_id":1002,"pane":$pane(1001)}
+  [ui] {"ok":true}
+  ~ panes:100.focused_pane = 1
+  ~ panes:100.nodes.# = 1
+  ~ panes:100.nodes[0].a = 0
+  ~ panes:100.nodes[0].b = 0
+  ~ panes:100.nodes[0].dir = "right"
+  ~ panes:100.nodes[0].id = 1
+  ~ panes:100.nodes[0].leaf = true
+  ~ panes:100.nodes[0].pane = 1
+  ~ panes:100.nodes[0].ratio = 0
+  ~ panes:100.nodes[1] gone
+  ~ panes:100.nodes[2] gone
+  ~ panes:100.pane_mru.# = 1
+  ~ panes:100.pane_mru[1] gone
+  ~ panes:100.panes.# = 1
+  ~ panes:100.panes[0].active = 1002
+  ~ panes:100.panes[1] gone
+  ~ tabs:100[2].pane = 1
+set centre 481 280 1
+> {"type":"split_pane","pane":$pane(1001),"direction":"down","tab_id":1002}
+  [ui] {"ok":false,"error":"not enough room"}
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1002}
+  [ui] {"ok":true,"created_id":4}
+  ~ panes:100.focused_pane = 4
+  ~ panes:100.nodes.# = 3
+  ~ panes:100.nodes[0].a = 1
+  ~ panes:100.nodes[0].b = 2
+  ~ panes:100.nodes[0].id = 5
+  ~ panes:100.nodes[0].leaf = false
+  ~ panes:100.nodes[0].pane = 0
+  ~ panes:100.nodes[0].ratio = 0.5
+  ~ panes:100.nodes[1] = {a = 0, b = 0, dir = "right", id = 1, leaf = true, pane = 1, parent = 0, ratio = 0}
+  ~ panes:100.nodes[2] = {a = 0, b = 0, dir = "right", id = 4, leaf = true, pane = 4, parent = 0, ratio = 0}
+  ~ panes:100.pane_mru.# = 2
+  ~ panes:100.pane_mru[1] = 4
+  ~ panes:100.panes.# = 2
+  ~ panes:100.panes[0].active = 1003
+  ~ panes:100.panes[1] = {active = 1002, id = 4, slot = 1}
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:100[2].pane = 4
+> {"type":"move_tab","tab_id":1002,"pane":$pane(1001)}
+  [ui] {"ok":true}
+  ~ panes:100.focused_pane = 1
+  ~ panes:100.nodes.# = 1
+  ~ panes:100.nodes[0].a = 0
+  ~ panes:100.nodes[0].b = 0
+  ~ panes:100.nodes[0].id = 1
+  ~ panes:100.nodes[0].leaf = true
+  ~ panes:100.nodes[0].pane = 1
+  ~ panes:100.nodes[0].ratio = 0
+  ~ panes:100.nodes[1] gone
+  ~ panes:100.nodes[2] gone
+  ~ panes:100.pane_mru.# = 1
+  ~ panes:100.pane_mru[1] gone
+  ~ panes:100.panes.# = 1
+  ~ panes:100.panes[0].active = 1002
+  ~ panes:100.panes[1] gone
+  ~ tabs:100[2].pane = 1
+set centre 900 600 2
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1002}
+  [ui] {"ok":false,"error":"not enough room"}
+set centre 1000 600 1
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1002}
+  [ui] {"ok":true,"created_id":6}
+  ~ panes:100.focused_pane = 6
+  ~ panes:100.nodes.# = 3
+  ~ panes:100.nodes[0].a = 1
+  ~ panes:100.nodes[0].b = 2
+  ~ panes:100.nodes[0].id = 7
+  ~ panes:100.nodes[0].leaf = false
+  ~ panes:100.nodes[0].pane = 0
+  ~ panes:100.nodes[0].ratio = 0.5
+  ~ panes:100.nodes[1] = {a = 0, b = 0, dir = "right", id = 1, leaf = true, pane = 1, parent = 0, ratio = 0}
+  ~ panes:100.nodes[2] = {a = 0, b = 0, dir = "right", id = 6, leaf = true, pane = 6, parent = 0, ratio = 0}
+  ~ panes:100.pane_mru.# = 2
+  ~ panes:100.pane_mru[1] = 6
+  ~ panes:100.panes.# = 2
+  ~ panes:100.panes[0].active = 1003
+  ~ panes:100.panes[1] = {active = 1002, id = 6, slot = 1}
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:100[2].pane = 6
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1003}
+  [ui] {"ok":true,"created_id":8}
+  ~ panes:100.focused_pane = 8
+  ~ panes:100.nodes.# = 5
+  ~ panes:100.nodes[1].a = 3
+  ~ panes:100.nodes[1].b = 4
+  ~ panes:100.nodes[1].id = 9
+  ~ panes:100.nodes[1].leaf = false
+  ~ panes:100.nodes[1].pane = 0
+  ~ panes:100.nodes[1].ratio = 0.5
+  ~ panes:100.nodes[3] = {a = 0, b = 0, dir = "right", id = 1, leaf = true, pane = 1, parent = 1, ratio = 0}
+  ~ panes:100.nodes[4] = {a = 0, b = 0, dir = "right", id = 8, leaf = true, pane = 8, parent = 1, ratio = 0}
+  ~ panes:100.pane_mru.# = 3
+  ~ panes:100.pane_mru[2] = 8
+  ~ panes:100.panes.# = 3
+  ~ panes:100.panes[0].active = 1001
+  ~ panes:100.panes[1].active = 1003
+  ~ panes:100.panes[1].id = 8
+  ~ panes:100.panes[2] = {active = 1002, id = 6, slot = 2}
+  ~ sessions.open_sessions[0].active_tab = 1003
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:100[1].id = 1002
+  ~ tabs:100[1].pane = 6
+  ~ tabs:100[1].title = "tab 1002"
+  ~ tabs:100[2].id = 1003
+  ~ tabs:100[2].pane = 8
+  ~ tabs:100[2].title = "tab 1003"
+> {"type":"move_tab","tab_id":1003,"pane":$pane(1001)}
+  [ui] {"ok":true}
+  ~ panes:100.focused_pane = 1
+  ~ panes:100.nodes.# = 3
+  ~ panes:100.nodes[1].a = 0
+  ~ panes:100.nodes[1].b = 0
+  ~ panes:100.nodes[1].id = 1
+  ~ panes:100.nodes[1].leaf = true
+  ~ panes:100.nodes[1].pane = 1
+  ~ panes:100.nodes[1].ratio = 0
+  ~ panes:100.nodes[3] gone
+  ~ panes:100.nodes[4] gone
+  ~ panes:100.pane_mru.# = 2
+  ~ panes:100.pane_mru[0] = 6
+  ~ panes:100.pane_mru[1] = 1
+  ~ panes:100.pane_mru[2] gone
+  ~ panes:100.panes.# = 2
+  ~ panes:100.panes[0].active = 1003
+  ~ panes:100.panes[1].active = 1002
+  ~ panes:100.panes[1].id = 6
+  ~ panes:100.panes[2] gone
+  ~ tabs:100[1].id = 1003
+  ~ tabs:100[1].pane = 1
+  ~ tabs:100[1].title = "tab 1003"
+  ~ tabs:100[2].id = 1002
+  ~ tabs:100[2].pane = 6
+  ~ tabs:100[2].title = "tab 1002"
+> {"type":"set_split","split":$split(1001),"ratio":0.3}
+  [ui] {"ok":true}
+  ~ panes:100.nodes[0].ratio = 0.3
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1003}
+  [ui] {"ok":false,"error":"not enough room"}
+> {"type":"set_split","split":$split(1001),"ratio":0.5}
+  [ui] {"ok":true}
+  ~ panes:100.nodes[0].ratio = 0.5
+set centre 700 600 1
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1003}
+  [ui] {"ok":false,"error":"not enough room"}
+set centre 0 0 0
+> {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1003}
+  [ui] {"ok":true,"created_id":10}
+  ~ panes:100.focused_pane = 10
+  ~ panes:100.nodes.# = 5
+  ~ panes:100.nodes[1].a = 3
+  ~ panes:100.nodes[1].b = 4
+  ~ panes:100.nodes[1].id = 11
+  ~ panes:100.nodes[1].leaf = false
+  ~ panes:100.nodes[1].pane = 0
+  ~ panes:100.nodes[1].ratio = 0.5
+  ~ panes:100.nodes[3] = {a = 0, b = 0, dir = "right", id = 1, leaf = true, pane = 1, parent = 1, ratio = 0}
+  ~ panes:100.nodes[4] = {a = 0, b = 0, dir = "right", id = 10, leaf = true, pane = 10, parent = 1, ratio = 0}
+  ~ panes:100.pane_mru.# = 3
+  ~ panes:100.pane_mru[2] = 10
+  ~ panes:100.panes.# = 3
+  ~ panes:100.panes[0].active = 1001
+  ~ panes:100.panes[1].active = 1003
+  ~ panes:100.panes[1].id = 10
+  ~ panes:100.panes[2] = {active = 1002, id = 6, slot = 2}
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:100[1].id = 1002
+  ~ tabs:100[1].pane = 6
+  ~ tabs:100[1].title = "tab 1002"
+  ~ tabs:100[2].id = 1003
+  ~ tabs:100[2].pane = 10
+  ~ tabs:100[2].title = "tab 1003"
+check panes
+
+# -- set_split's ratio keeps the panes' least sizes at the split's size from the sent centre: in 1001 px across a pane is at least 240 px (0.1 becomes 0.24); not laid out, no room for both, or a session not on screen: the ratio as given; a nested split's size is its place in the tree
+fixture clear sessions
+fixture session id=110 title=one tabs=1101:pi.idle,1102,1103
+> {"type":"split_pane","pane":$pane(1101),"direction":"right","tab_id":1102}
+  [ui] {"ok":true,"created_id":13}
+  ~ panes:110.focused_pane = 13
+  ~ panes:110.nodes.# = 3
+  ~ panes:110.nodes[0].a = 1
+  ~ panes:110.nodes[0].b = 2
+  ~ panes:110.nodes[0].id = 14
+  ~ panes:110.nodes[0].leaf = false
+  ~ panes:110.nodes[0].pane = 0
+  ~ panes:110.nodes[0].ratio = 0.5
+  ~ panes:110.nodes[1] = {a = 0, b = 0, dir = "right", id = 12, leaf = true, pane = 12, parent = 0, ratio = 0}
+  ~ panes:110.nodes[2] = {a = 0, b = 0, dir = "right", id = 13, leaf = true, pane = 13, parent = 0, ratio = 0}
+  ~ panes:110.pane_mru.# = 2
+  ~ panes:110.pane_mru[1] = 13
+  ~ panes:110.panes.# = 2
+  ~ panes:110.panes[1] = {active = 1102, id = 13, slot = 1}
+  ~ sessions.current_session = 110
+  ~ sessions.open_sessions[0].active_tab = 1102
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:110[1].id = 1103
+  ~ tabs:110[1].title = "tab 1103"
+  ~ tabs:110[2].id = 1102
+  ~ tabs:110[2].pane = 13
+  ~ tabs:110[2].title = "tab 1102"
+> {"type":"set_split","split":$split(1101),"ratio":0.1}
+  [ui] {"ok":true}
+  ~ panes:110.nodes[0].ratio = 0.1
+set centre 1001 600 1
+> {"type":"set_split","split":$split(1101),"ratio":0.1}
+  [ui] {"ok":true}
+  ~ panes:110.nodes[0].ratio = 0.24
+> {"type":"set_split","split":$split(1101),"ratio":0.95}
+  [ui] {"ok":true}
+  ~ panes:110.nodes[0].ratio = 0.76
+> {"type":"set_split","split":$split(1101),"ratio":0.5}
+  [ui] {"ok":true}
+  ~ panes:110.nodes[0].ratio = 0.5
+set centre 901 600 2
+> {"type":"set_split","split":$split(1101),"ratio":0.1}
+  [ui] {"ok":true}
+  ~ panes:110.nodes[0].ratio = 0.1
+set centre 1001 600 1
+> {"type":"set_split","split":$split(1101),"ratio":0.5}
+  [ui] {"ok":true}
+  ~ panes:110.nodes[0].ratio = 0.5
+> {"type":"split_pane","pane":$pane(1102),"direction":"down","tab_id":1103}
+  [ui] {"ok":true,"created_id":15}
+  ~ panes:110.focused_pane = 15
+  ~ panes:110.nodes.# = 5
+  ~ panes:110.nodes[2].a = 3
+  ~ panes:110.nodes[2].b = 4
+  ~ panes:110.nodes[2].dir = "down"
+  ~ panes:110.nodes[2].id = 16
+  ~ panes:110.nodes[2].leaf = false
+  ~ panes:110.nodes[2].pane = 0
+  ~ panes:110.nodes[2].ratio = 0.5
+  ~ panes:110.nodes[3] = {a = 0, b = 0, dir = "right", id = 13, leaf = true, pane = 13, parent = 2, ratio = 0}
+  ~ panes:110.nodes[4] = {a = 0, b = 0, dir = "right", id = 15, leaf = true, pane = 15, parent = 2, ratio = 0}
+  ~ panes:110.pane_mru.# = 3
+  ~ panes:110.pane_mru[2] = 15
+  ~ panes:110.panes.# = 3
+  ~ panes:110.panes[2] = {active = 1103, id = 15, slot = 2}
+  ~ sessions.open_sessions[0].active_tab = 1103
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:110[1].id = 1102
+  ~ tabs:110[1].pane = 13
+  ~ tabs:110[1].title = "tab 1102"
+  ~ tabs:110[2].id = 1103
+  ~ tabs:110[2].pane = 15
+  ~ tabs:110[2].title = "tab 1103"
+> {"type":"set_split","split":$split(1103),"ratio":0.05}
+  [ui] {"ok":true}
+  ~ panes:110.nodes[2].ratio = 0.23372287
+fixture session id=120 title=behind tabs=1201:pi.idle,1202 panes=1201|1202*
+> {"type":"set_split","split":$split(1201),"ratio":0.1}
+  [ui] {"ok":true}
+  ~ panes:120.nodes[0].ratio = 0.1
+check panes

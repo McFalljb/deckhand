@@ -1806,3 +1806,9 @@ cmd_subagent_lint :: proc(t: ^testing.T) {cmdlog(t, "subagent_lint")}
 
 @(test)
 cmd_comments :: proc(t: ^testing.T) {cmdlog(t, "comments")}
+
+@(test)
+cmd_panes :: proc(t: ^testing.T) {cmdlog(t, "panes")}
+
+@(test)
+cmd_panes_room :: proc(t: ^testing.T) {cmdlog(t, "panes_room")}

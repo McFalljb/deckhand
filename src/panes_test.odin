@@ -6,7 +6,8 @@ package main
 // screen" means any pane's, and that the bell, the keyboard's targets, the tab keys and a close
 // pick the right tab. Every command any unit test runs is followed by session_check
 // (after_command_check, set below). Same rules as core_test.odin: shared global State, one
-// thread.
+// thread. The pane commands themselves (split, close, focus, move a tab, the dividers, the room
+// and ratios from the sent centre): tests/cmd/panes.cmd, tests/cmd/panes_room.cmd.
 
 import "base:runtime"
 import "core:fmt"
@@ -462,50 +463,6 @@ func_focus :: proc(cmd: core.Command, ok: bool) -> u64 {
 	return is ? f.tab_id : 0
 }
 
-// A closed tab hands over within its pane; the last tab of a pane closes it; focus_tab focuses
-// the tab's pane.
-@(test)
-panes_close_hands_over_within_the_pane :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	// no runtime for the closes below (the stand-ins are not real ones to free)
-	pt_two_done(x)
-	core.platform, win_os = {}, {}
-	win_os = {}
-	// B shows its browser (the middle one): its next tab, the app, takes over; A keeps its shell
-	r := core.run_command(core.Close_Tab{tab_id = x.browser}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	testing.expect_value(t, core.session_pane(x.s, x.b).active, x.app_id)
-	testing.expect_value(t, core.session_pane(x.s, x.a).active, x.shell)
-	testing.expect_value(t, x.s.active_tab, x.app_id)
-	// the last tab of B: the one before it
-	core.run_command(core.Close_Tab{tab_id = x.app_id}, {kind = .UI})
-	testing.expect_value(t, core.session_pane(x.s, x.b).active, x.editor)
-	// focus_tab on A's pi tab focuses A
-	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = x.pi}, {kind = .UI}).ok, "focus")
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	testing.expect_value(t, x.s.active_tab, x.pi)
-	testing.expect_value(t, core.session_pane(x.s, x.b).active, x.editor)
-	// closing a tab hidden in an unfocused pane changes nothing shown
-	core.run_command(core.Close_Tab{tab_id = x.shell}, {kind = .UI})
-	testing.expect_value(t, core.session_pane(x.s, x.a).active, x.pi)
-	// B's only tab, closed while B is not focused: B goes, A stays focused
-	core.run_command(core.Close_Tab{tab_id = x.editor}, {kind = .UI})
-	testing.expect(t, core.session_pane(x.s, x.b) == nil, "the emptied pane closed")
-	testing.expect_value(t, len(x.s.panes), 1)
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	testing.expect_value(t, core.session_check(x.s), "")
-	// and when the focused pane empties, focus goes to the pane focused before it
-	b := core.pane_split(x.s, x.a, .Right)
-	tab := core.pane_add_tab(x.s, core.Tab{id = core.new_id(), kind = core.Editor_Tab{path = "/tmp/pt/b.txt"}, title = "b.txt", status = .Running}, pane = b)
-	core.session_show_tab(x.s, tab.id)
-	testing.expect_value(t, x.s.focused_pane, b)
-	core.run_command(core.Close_Tab{tab_id = tab.id}, {kind = .UI})
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	testing.expect_value(t, x.s.active_tab, x.pi)
-	testing.expect_value(t, core.session_check(x.s), "")
-}
-
 // An agent's open goes behind: into its own pane (after its tab), never shown, never focused,
 // whichever pane the user looks at.
 @(test)
@@ -743,31 +700,6 @@ panes_editor_keys_before_its_first_draw :: proc(t: ^testing.T) {
 	testing.expectf(t, e.top > 0 && e.top < 100, "one page down: top %d", e.top)
 }
 
-// A tab with no pane in a session that has panes (added around pane_add_tab) is adopted by the
-// focused pane: focus_tab shows it, closing it hands over, s.active_tab never names a closed tab.
-@(test)
-panes_orphan_tab_adopted :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	s := pt_one(1)
-	saved := core.after_command_check
-	core.after_command_check = nil // the orphan breaks the check until adopted
-	defer core.after_command_check = saved
-	orphan := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = "orphan", status = .Running}
-	append(&s.tabs, orphan)
-	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = orphan.id}, {kind = .UI}).ok, "focus")
-	testing.expect_value(t, s.active_tab, orphan.id)
-	testing.expect_value(t, s.panes[0].active, orphan.id)
-	testing.expect_value(t, core.session_check(s), "")
-	// another orphan named by s.active_tab (written around session_show_tab), then closed
-	o2 := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = "o2", status = .Running}
-	append(&s.tabs, o2)
-	s.active_tab = o2.id
-	testing.expect(t, core.run_command(core.Close_Tab{tab_id = o2.id}, {kind = .UI}).ok, "close")
-	_, gone, _ := core.find_tab(s.active_tab)
-	testing.expect(t, gone != nil, "s.active_tab names an open tab")
-	testing.expect_value(t, core.session_check(s), "")
-}
-
 // pidi packs slot and index without collisions; slot 0 is clay.ID(name, i), as before panes.
 @(test)
 panes_pidi_no_collisions :: proc(t: ^testing.T) {
@@ -790,199 +722,6 @@ panes_pidi_no_collisions :: proc(t: ^testing.T) {
 // ---- P2: the pane commands ----
 
 PT_UI :: core.Caller{kind = .UI}
-
-// split_pane with a tab: the tab moves into the new pane, which gets the keyboard; created_id is
-// the pane. Directions: left/up put the new pane first. Refusals: no such pane, a pane's only
-// tab, Home, PANES_MAX.
-@(test)
-panes_cmd_split :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	defer pt_two_done(x)
-	r := core.run_command(core.Split_Pane{pane = x.b, direction = .Down, tab_id = x.editor}, PT_UI)
-	testing.expectf(t, r.ok, "split: %s", r.error)
-	np := r.created_id
-	testing.expect_value(t, len(x.s.panes), 3)
-	testing.expect_value(t, x.s.focused_pane, np)
-	_, ed, _ := core.find_tab(x.editor)
-	testing.expect_value(t, ed.pane, np)
-	testing.expect_value(t, core.session_focused_id(x.s), x.editor)
-	testing.expect_value(t, core.pane_neighbour(x.s, x.b, .Down), np)
-	// left: the new pane comes first, the keyboard stays with focus: false
-	r = core.run_command(core.Split_Pane{pane = x.a, direction = .Left, tab_id = x.shell, no_focus = true}, PT_UI)
-	testing.expectf(t, r.ok, "split left: %s", r.error)
-	testing.expect_value(t, core.pane_leaf_order(x.s)[0], r.created_id)
-	testing.expect_value(t, x.s.focused_pane, np)
-	// refusals
-	testing.expect_value(t, core.run_command(core.Split_Pane{pane = 12345, direction = .Right}, PT_UI).error, "no such pane")
-	testing.expect_value(t, core.run_command(core.Split_Pane{pane = r.created_id, direction = .Right, tab_id = x.shell}, PT_UI).error, "a pane's only tab cannot move to a new pane")
-	// PANES_MAX
-	s := pt_one(core.PANES_MAX + 1)
-	ids: [core.PANES_MAX + 2]u64
-	for tab, i in s.tabs do ids[i] = tab.id
-	first := s.focused_pane
-	for i in 1 ..< core.PANES_MAX do testing.expectf(t, core.run_command(core.Split_Pane{pane = first, direction = .Down, tab_id = ids[i + 1]}, PT_UI).ok, "split %d", i)
-	testing.expect_value(t, len(s.panes), core.PANES_MAX)
-	testing.expect_value(t, core.run_command(core.Split_Pane{pane = first, direction = .Right, tab_id = ids[1]}, PT_UI).error, fmt.tprintf("at most %d panes", core.PANES_MAX))
-}
-
-// Callers: Anyone, so control callers may; a pi or Claude tab's bridge (panel) and an app may
-// not. Home has one pane.
-@(test)
-panes_cmd_callers_and_home :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	defer pt_two_done(x)
-	r := core.run_command(core.Focus_Pane{pane = x.a}, {kind = .Control})
-	testing.expectf(t, r.ok, "control: %s", r.error)
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	// Home supports split panes, focus, move_tab, and equalize
-	hs := core.Open_Session{id = core.new_id(), home = true, cwd = strings.clone("/tmp/pt")}
-	append(&hs.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "Chat", status = .Running, pinned = true})
-	core.home_ensure_pinned_tabs(&hs)
-	hs.active_tab = hs.tabs[0].id
-	core.session_panes_init(&hs)
-	hp := hs.panes[0].id
-	append(&state.open_sessions, hs)
-	state.home = hs.id
-	x.s = &state.open_sessions[0]
-	h := &state.open_sessions[1]
-	r_sp := core.run_command(core.Split_Pane{pane = hp, direction = .Right, tab_id = h.tabs[1].id}, PT_UI)
-	testing.expectf(t, r_sp.ok && r_sp.created_id != 0, "Home splits: %s", r_sp.error)
-	testing.expect_value(t, len(h.panes), 2)
-	testing.expect(t, core.run_command(core.Focus_Pane{pane = hp}, PT_UI).ok)
-	testing.expect(t, core.run_command(core.Move_Tab{tab_id = h.tabs[1].id, pane = hp, index = -1}, PT_UI).ok)
-	testing.expect_value(t, len(h.panes), 1)
-	testing.expect(t, core.run_command(core.Equalize_Panes{session = h.id}, PT_UI).ok)
-	// unknown ids
-	testing.expect_value(t, core.run_command(core.Close_Pane{pane = 999}, PT_UI).error, "no such pane")
-	testing.expect_value(t, core.run_command(core.Focus_Pane{pane = 999}, PT_UI).error, "no such pane")
-	testing.expect_value(t, core.run_command(core.Move_Tab{tab_id = 999, pane = x.a, index = -1}, PT_UI).error, "no such tab")
-	testing.expect_value(t, core.run_command(core.Move_Tab{tab_id = x.shell, pane = hp, index = -1}, PT_UI).error, "not a pane of the tab's session")
-	testing.expect_value(t, core.run_command(core.Set_Split{split = 999, ratio = 0.5}, PT_UI).error, "no such split")
-	testing.expect_value(t, core.run_command(core.Equalize_Panes{session = 999}, PT_UI).error, "no such session")
-}
-
-// close_pane: non-destructive, its tabs join the neighbour (nothing stops); the last pane stays.
-// The pane's shown tab stays shown there; focus goes to the most recently used pane.
-@(test)
-panes_cmd_close :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	defer pt_two_done(x)
-	n := len(x.s.tabs)
-	r := core.run_command(core.Close_Pane{pane = x.b}, PT_UI)
-	testing.expectf(t, r.ok, "close: %s", r.error)
-	testing.expect_value(t, len(x.s.panes), 1)
-	testing.expect_value(t, len(x.s.tabs), n)
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	for tab in x.s.tabs do testing.expect_value(t, tab.pane, x.a)
-	testing.expect_value(t, x.s.tabs[0].id, x.pi)
-	testing.expect_value(t, core.run_command(core.Close_Pane{pane = x.a}, PT_UI).error, "a session's last pane cannot close")
-}
-
-// A pane collapses when its last tab closes; the keyboard goes to the most recently used pane.
-@(test)
-panes_last_tab_closes_its_pane :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	defer pt_two_done(x)
-	// three panes: A, B, and C (the shell); focus order A, then C
-	r := core.run_command(core.Split_Pane{pane = x.a, direction = .Down, tab_id = x.shell}, PT_UI)
-	c := r.created_id
-	core.run_command(core.Focus_Pane{pane = x.b}, PT_UI)
-	core.run_command(core.Focus_Pane{pane = x.a}, PT_UI)
-	core.run_command(core.Focus_Pane{pane = c}, PT_UI)
-	delete_key(&core.terms, x.shell) // closes without a terminal
-	rc := core.run_command(core.Close_Tab{tab_id = x.shell, confirm = "", comments = .Drop}, PT_UI)
-	testing.expectf(t, rc.ok, "close tab: %s", rc.error)
-	testing.expect_value(t, len(x.s.panes), 2)
-	testing.expect(t, core.session_pane(x.s, c) == nil, "C collapsed")
-	testing.expect_value(t, x.s.focused_pane, x.a) // the most recently used before C
-}
-
-// focus_pane: by id or direction (left/right/up/down, next/prev cycle); the pane's tab gets the
-// keyboard; nothing that way is refused.
-@(test)
-panes_cmd_focus :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	defer pt_two_done(x)
-	testing.expect(t, core.run_command(core.Focus_Pane{direction = "left"}, PT_UI).ok, "left of B: A")
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	testing.expect_value(t, core.session_focused_id(x.s), x.shell)
-	testing.expect_value(t, core.run_command(core.Focus_Pane{direction = "left"}, PT_UI).error, "no pane that way")
-	testing.expect_value(t, core.run_command(core.Focus_Pane{direction = "up"}, PT_UI).error, "no pane that way")
-	testing.expect(t, core.run_command(core.Focus_Pane{direction = "next"}, PT_UI).ok, "next")
-	testing.expect_value(t, x.s.focused_pane, x.b)
-	testing.expect(t, core.run_command(core.Focus_Pane{direction = "next"}, PT_UI).ok, "next wraps")
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	testing.expect(t, core.run_command(core.Focus_Pane{direction = "prev"}, PT_UI).ok, "prev wraps")
-	testing.expect_value(t, x.s.focused_pane, x.b)
-	testing.expect_value(t, core.run_command(core.Focus_Pane{direction = "sideways"}, PT_UI).error, "direction: left, right, up, down, next or prev")
-	testing.expect_value(t, core.run_command(core.Focus_Pane{pane = x.a, direction = "left"}, PT_UI).error, "pane or direction, not both")
-	testing.expect(t, core.run_command(core.Focus_Pane{pane = x.a}, PT_UI).ok, "by id")
-	testing.expect_value(t, x.s.focused_pane, x.a)
-}
-
-// move_tab: into another pane at an index or the end, or a reorder within its pane; the pi tab
-// moves but stays tabs[0]; nothing lands before it; the keyboard follows the focused tab; a pane
-// it leaves empty closes.
-@(test)
-panes_cmd_move_tab :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	defer pt_two_done(x)
-	// the browser (focused) to A at index 0: never before the pi tab (tabs[0])
-	testing.expect(t, core.run_command(core.Move_Tab{tab_id = x.browser, pane = x.a, index = 0}, PT_UI).ok, "browser to A")
-	testing.expect_value(t, x.s.focused_pane, x.a) // the keyboard followed it
-	testing.expect_value(t, core.session_focused_id(x.s), x.browser)
-	testing.expect_value(t, pt_strip_titles(x.s, x.a), "pi,Browser,shell 1")
-	testing.expect_value(t, x.s.tabs[0].id, x.pi)
-	// the pi tab to B: it moves (B shows it) but stays tabs[0]; the keyboard stays in A
-	testing.expect(t, core.run_command(core.Move_Tab{tab_id = x.pi, pane = x.b, index = -1}, PT_UI).ok, "pi to B")
-	testing.expect_value(t, x.s.tabs[0].id, x.pi)
-	testing.expect_value(t, core.pane_of_tab(x.s, x.pi).id, x.b)
-	testing.expect_value(t, core.session_pane(x.s, x.b).active, x.pi)
-	testing.expect_value(t, x.s.focused_pane, x.a)
-	testing.expect_value(t, pt_strip_titles(x.s, x.a), "Browser,shell 1")
-	// a reorder within A
-	testing.expect(t, core.run_command(core.Move_Tab{tab_id = x.browser, pane = x.a, index = -1}, PT_UI).ok, "reorder")
-	testing.expect_value(t, pt_strip_titles(x.s, x.a), "shell 1,Browser")
-	testing.expect_value(t, x.s.tabs[0].id, x.pi)
-	// A's tabs all go to B: A closes
-	core.run_command(core.Move_Tab{tab_id = x.browser, pane = x.b, index = -1}, PT_UI)
-	core.run_command(core.Move_Tab{tab_id = x.shell, pane = x.b, index = -1}, PT_UI)
-	testing.expect_value(t, len(x.s.panes), 1)
-	testing.expect(t, core.session_pane(x.s, x.a) == nil, "A closed")
-}
-
-// set_split clamps to [RATIO_MIN, 1-RATIO_MIN] (bad ratios refused); equalize_panes gives equal
-// panes equal room along each direction.
-@(test)
-panes_cmd_set_split_equalize :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	x := pt_two()
-	defer pt_two_done(x)
-	split := x.s.nodes[x.s.root].id
-	testing.expect(t, core.run_command(core.Set_Split{split = split, ratio = 0.7}, PT_UI).ok, "set")
-	testing.expect_value(t, x.s.nodes[x.s.root].ratio, f32(0.7))
-	testing.expect(t, core.run_command(core.Set_Split{split = split, ratio = 0.999}, PT_UI).ok, "clamped")
-	testing.expect_value(t, x.s.nodes[x.s.root].ratio, f32(1 - core.RATIO_MIN))
-	testing.expect_value(t, core.run_command(core.Set_Split{split = split, ratio = 1.5}, PT_UI).error, "ratio: between 0 and 1")
-	testing.expect_value(t, core.run_command(core.Set_Split{split = split, ratio = -1}, PT_UI).error, "ratio: between 0 and 1")
-	// A | B | C (B split right again): the root gives A a third
-	core.run_command(core.Split_Pane{pane = x.b, direction = .Right, tab_id = x.app_id}, PT_UI)
-	testing.expect(t, core.run_command(core.Equalize_Panes{}, PT_UI).ok, "equalize")
-	root := x.s.nodes[x.s.root]
-	testing.expectf(t, abs(root.ratio - f32(1.0 / 3.0)) < 0.001, "root %v", root.ratio)
-	testing.expectf(t, abs(x.s.nodes[root.b].ratio - 0.5) < 0.001, "inner %v", x.s.nodes[root.b].ratio)
-	// a split across (down) counts as one along the other way
-	core.run_command(core.Split_Pane{pane = x.a, direction = .Down, tab_id = x.shell}, PT_UI)
-	core.run_command(core.Equalize_Panes{}, PT_UI)
-	root = x.s.nodes[x.s.root]
-	testing.expectf(t, abs(root.ratio - f32(1.0 / 3.0)) < 0.001, "root %v after a down split", root.ratio)
-}
 
 // The snapshot: per session focused_pane, panes (id, slot, active_tab, tabs) and the layout tree;
 // per tab its pane and on_screen.
@@ -1066,7 +805,6 @@ panes_split_layout :: proc(t: ^testing.T) {
 	centre_reset()
 }
 
-
 // H3: a press in unfocused pane A's terminal focuses A synchronously and its own drag survives the
 // focus change; capture keeps the press's pane for moves over another pane until the release.
 @(test)
@@ -1089,7 +827,6 @@ panes_press_keeps_its_drag :: proc(t: ^testing.T) {
 	k := sapp.Event{type = .KEY_DOWN}
 	testing.expect_value(t, event_pane(&k).id, x.a) // keys: the focused pane
 }
-
 
 // The panes' actions: ⌘D splits right (a new shell: the command, not run here), ⌃⇧⌘arrows move
 // the tab to the neighbour or split that way; ⇧⌘W closes the pane; ⌃⌘arrows only where a pane is.
@@ -1151,7 +888,6 @@ panes_split_in_menus :: proc(t: ^testing.T) {
 	cs, ok := items[len(items) - 1].cmd.(core.Close_Session)
 	testing.expect(t, ok && cs.ask, "a pi tab's close asks, as its × does")
 }
-
 
 // A pane divider: hit DIVIDER_HIT wide across its line; a drag follows the pointer live (the
 // layout's ratio) and sets the split once, on release, kept off the panes' minimum; a
@@ -1689,83 +1425,6 @@ panes_pointer_leaves_for_a_column :: proc(t: ^testing.T) {
 centre_reset :: proc() {
 	app.centre = {}
 	core.pane_centre = {}
-}
-
-// split_pane's room check from the centre size the window sent (no Clay, no layout): at scale 1
-// two panes across need 2 * 240 + 1 px, at scale 2 twice that; down, 2 * 140 + 1.
-@(test)
-pane_room_from_the_sent_centre :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	defer centre_reset()
-	s := pt_one(3)
-	p := s.panes[0].id
-	core.pane_centre_set(480, 1000, 1)
-	testing.expect(t, !core.pane_has_room(s, p, .Right))
-	testing.expect(t, core.pane_has_room(s, p, .Down))
-	core.pane_centre_set(481, 280, 1)
-	testing.expect(t, core.pane_has_room(s, p, .Right))
-	testing.expect(t, !core.pane_has_room(s, p, .Down))
-	core.pane_centre_set(900, 600, 2) // 450 logical px: no room across
-	testing.expect(t, !core.pane_has_room(s, p, .Right))
-	r := core.run_command(core.Split_Pane{pane = p, direction = .Right}, PT_UI)
-	testing.expect_value(t, r.error, "not enough room")
-	core.pane_centre_set(1000, 600, 1)
-	r = core.run_command(core.Split_Pane{pane = p, direction = .Right, tab_id = s.tabs[1].id}, PT_UI)
-	testing.expectf(t, r.ok, "split: %s", r.error)
-	// two across in 1000: each ~500; a third beside either needs 3 * 240 + 2 = 722 across: yes,
-	// but the 500 px pane itself has room for two halves (481) too
-	testing.expect(t, core.pane_has_room(s, s.panes[0].id, .Right))
-	core.pane_centre_set(700, 600, 1) // 3 * 240 + 2 = 722 > 700
-	testing.expect(t, !core.pane_has_room(s, s.panes[0].id, .Right))
-	// not laid out: every split has room
-	core.pane_centre = {}
-	testing.expect(t, core.pane_has_room(s, s.panes[0].id, .Right))
-}
-
-// set_split's ratio is kept off the panes' minimums at the split's size from the sent centre
-// (no Clay): in 1001 px across (1000 + the divider), a pane is at least 240 px, so 0.1 becomes 0.24.
-@(test)
-pane_ratio_from_the_sent_centre :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	defer centre_reset()
-	s := pt_one(2)
-	r := core.run_command(core.Split_Pane{pane = s.panes[0].id, direction = .Right, tab_id = s.tabs[1].id}, PT_UI)
-	testing.expectf(t, r.ok, "split: %s", r.error)
-	split := s.nodes[s.root].id
-	// not laid out: the ratio as given
-	r = core.run_command(core.Set_Split{split = split, ratio = 0.1})
-	testing.expect(t, r.ok)
-	testing.expect(t, abs(s.nodes[s.root].ratio - 0.1) < 1e-4)
-	core.pane_centre_set(1001, 600, 1)
-	r = core.run_command(core.Set_Split{split = split, ratio = 0.1})
-	testing.expect(t, r.ok)
-	testing.expectf(t, abs(s.nodes[s.root].ratio - 0.24) < 1e-4, "kept: %v", s.nodes[s.root].ratio)
-	r = core.run_command(core.Set_Split{split = split, ratio = 0.95})
-	testing.expectf(t, abs(s.nodes[s.root].ratio - 0.76) < 1e-4, "kept: %v", s.nodes[s.root].ratio)
-	r = core.run_command(core.Set_Split{split = split, ratio = 0.5})
-	testing.expect(t, abs(s.nodes[s.root].ratio - 0.5) < 1e-4)
-	// scale 2: 901 framebuffer px is 450 logical: no room for both, the ratio alone decides
-	core.pane_centre_set(901, 600, 2)
-	r = core.run_command(core.Set_Split{split = split, ratio = 0.1})
-	testing.expect(t, abs(s.nodes[s.root].ratio - 0.1) < 1e-4)
-	// a nested split's size is its place in the tree: the right half of 1001 at 0.5 is 500 px
-	core.pane_centre_set(1001, 600, 1)
-	core.run_command(core.Set_Split{split = split, ratio = 0.5})
-	right := s.nodes[s.nodes[s.root].b].pane // child b of the root
-	np := core.pane_split(s, right, .Down)
-	testing.expect(t, np != 0)
-	left := s.nodes[s.nodes[s.root].a].pane
-	mv: u64 // the shell beside the pi tab in the left pane
-	for tab in s.tabs[1:] do if tab.pane == left do mv = tab.id
-	testing.expect(t, core.pane_move_tab(s, mv, np))
-	inner: u64
-	for n in s.nodes do if !n.leaf && n.dir == .Down do inner = n.id
-	rect, ok := core.pane_split_rect(s, inner, {0, 0, 1001, 600}, 1, 240, 140)
-	testing.expect(t, ok)
-	testing.expectf(t, abs(rect.z - 500) < 0.5 && abs(rect.w - 600) < 0.5, "inner split: %v", rect)
-	r = core.run_command(core.Set_Split{split = inner, ratio = 0.05}) // 599 px down: at least 140 / 599
-	testing.expect(t, r.ok)
-	for n in s.nodes do if n.id == inner do testing.expectf(t, abs(n.ratio - 140.0 / 599) < 1e-3, "inner kept: %v", n.ratio)
 }
 
 // Pane unit fixtures must never spawn real pi/shell PTYs (which leak reader threads and child

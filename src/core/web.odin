@@ -102,6 +102,7 @@ Web_Code :: struct {
 web: struct {
 	mu:        sync.Mutex,
 	loaded:    bool,
+	clean:     bool, // the file read whole, no entry skipped (or none): unpaired push subscriptions may go
 	devices:   [dynamic]Web_Device,
 	dirty:     bool, // devices changed: the main thread saves
 	code:      Web_Code,
@@ -194,8 +195,11 @@ web_load_locked :: proc() {
 	heap := runtime.heap_allocator()
 	web.devices = make([dynamic]Web_Device, heap)
 	f: Web_Devices_File(json.Value)
-	if json_store_load(web_devices_path(), &f, WEB_DEVICES_FILE_MAX, allocator = context.temp_allocator) != .Ok do return
-	list := web_devices_of(f.devices, heap, web_devices_path())
+	got := json_store_load(web_devices_path(), &f, WEB_DEVICES_FILE_MAX, allocator = context.temp_allocator)
+	web.clean = got == .Missing
+	if got != .Ok do return
+	list, bad := web_devices_of(f.devices, heap, web_devices_path())
+	web.clean = !bad
 	for d in list do append(&web.devices, d)
 	delete(list, heap)
 	if web_expire_locked(time.to_unix_seconds(time.now())) do web.dirty = true
@@ -205,29 +209,37 @@ web_load_locked :: proc() {
 web_devices_decode :: proc(text: string, allocator := context.allocator) -> []Web_Device {
 	f: Web_Devices_File(json.Value)
 	if !json_store_decode(text, &f, context.temp_allocator) do return {}
-	return web_devices_of(f.devices, allocator)
+	list, _ := web_devices_of(f.devices, allocator)
+	return list
 }
 
 @(private = "file")
-web_devices_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path := "") -> []Web_Device {
+// bad: an entry not readable or corrupt (json_store_skipped); one dropped on purpose is not.
+web_devices_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path := "") -> (list: []Web_Device, bad: bool) {
 	out := make([dynamic]Web_Device, allocator)
 	for r in raw {
+		if len(out) >= WEB_DEVICES_MAX do break
 		e: Web_Device_Entry
-		if len(out) >= WEB_DEVICES_MAX || !json_store_entry(r, &e, context.temp_allocator) do continue
-		if len(e.id) != 12 || !hex64_ok(e.hash) || !hex64_ok(e.key) do continue // no key: paired before keys, pair again
+		if !json_store_entry(r, &e, context.temp_allocator) {
+			bad = true
+			continue
+		}
+		if e.key == "" && len(e.id) == 12 && hex64_ok(e.hash) do continue // no key: paired before keys, pair again
 		d := Web_Device{paired = e.paired, last_seen = e.last_seen}
-		raw, hok := hex.decode(transmute([]u8)e.hash, context.temp_allocator)
-		if !hok || len(raw) != 32 do continue
-		copy(d.hash[:], raw)
-		rawk, kok := hex.decode(transmute([]u8)e.key, context.temp_allocator)
-		if !kok || len(rawk) != 32 do continue
-		copy(d.key_hash[:], rawk)
+		h, hok := hex.decode(transmute([]u8)e.hash, context.temp_allocator)
+		k, kok := hex.decode(transmute([]u8)e.key, context.temp_allocator)
+		if len(e.id) != 12 || !hex64_ok(e.hash) || !hex64_ok(e.key) || !hok || !kok || len(h) != 32 || len(k) != 32 {
+			bad = true
+			continue
+		}
+		copy(d.hash[:], h)
+		copy(d.key_hash[:], k)
 		d.id = strings.clone(e.id, allocator)
 		d.name = strings.clone(text_clean(e.name, WEB_NAME_MAX), allocator)
 		append(&out, d)
 	}
-	json_store_skipped(path, len(out), len(raw))
-	return out[:]
+	if bad do json_store_skipped(path)
+	return out[:], bad
 }
 
 web_devices_encode :: proc(list: []Web_Device) -> string {
@@ -290,11 +302,13 @@ web_device_is_paired :: proc(device_id: string, now: i64) -> bool {
 }
 
 // Snapshot of all currently paired, non-expired device ids (any thread; never nests web.mu and web_push.mu).
-web_paired_device_ids :: proc(now: i64, allocator := context.temp_allocator) -> []string {
+// clean: web-devices.json read whole (web.clean), so a browser not in ids is really unpaired.
+web_paired_device_ids :: proc(now: i64, allocator := context.temp_allocator) -> (ids: []string, clean: bool) {
 	out := make([dynamic]string, allocator)
 	{
 		sync.guard(&web.mu)
 		web_load_locked()
+		clean = web.clean
 		for d in web.devices {
 			if now - max(d.last_seen, d.paired) <= WEB_DEVICE_IDLE_S {
 				append(&out, strings.clone(d.id, allocator))
@@ -302,7 +316,7 @@ web_paired_device_ids :: proc(now: i64, allocator := context.temp_allocator) -> 
 		}
 	}
 	web_drain_expired_push()
-	return out[:]
+	return out[:], clean
 }
 
 @(private = "file")
@@ -699,6 +713,7 @@ when TEST_HOOKS {
 		for &d in web.devices do web_device_free(&d)
 		clear(&web.devices)
 		web.loaded = true
+		web.clean = true
 		web.dirty = false
 		web.code = {}
 		for k in web.kick do delete(k, runtime.heap_allocator())

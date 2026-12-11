@@ -254,6 +254,11 @@ json_store_update :: proc(t: ^testing.T) {
 	testing.expect(t, upd.checks_off && upd.last_ok == 1765000000 && upd.skipped == "0.1.2" && upd.backup_starts == 2)
 	update_save()
 	testing.expect_value(t, js_get(js_update_path()), js_escaped(FIXTURE))
+	// null: as if absent (checks stay on)
+	upd = {}
+	js_put(js_update_path(), `{"checks":null,"skip":"0.1.3"}`)
+	update_load()
+	testing.expect(t, !upd.checks_off && upd.skipped == "0.1.3")
 	// unreadable: defaults (checks on), kept when saved
 	upd = {}
 	js_put(js_update_path(), `{"checks":"no"}`)
@@ -294,4 +299,135 @@ json_store_claude_hints :: proc(t: ^testing.T) {
 	n, kept := js_aside(path)
 	testing.expect(t, n == 1 && kept == `{"version_dismissed":1}`)
 	testing.expect_value(t, js_get(path), FIXTURE)
+}
+
+// Leftover temp files of a crashed save (<name>.tmp-<16 hex>) go at the load; nothing else does.
+@(test)
+json_store_temp_litter_swept :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "jst")
+	path := fmt.tprintf("%s/%s", dir, MACHINES_FILE)
+	js_put(path, `{"next":1,"machines":[]}`)
+	gone := fmt.tprintf("%s.tmp-0123456789abcdef", path)
+	kept := []string{fmt.tprintf("%s.tmp-0123456789abcde", path), fmt.tprintf("%s.tmp-0123456789abcdefa", path), fmt.tprintf("%s.tmp-0123456789abcdeg", path), fmt.tprintf("%s.new", path), fmt.tprintf("%s/other.json.tmp-0123456789abcdef", dir)}
+	js_put(gone, "partial")
+	for k in kept do js_put(k, "x")
+	_, _, ok := machines_read(path, context.temp_allocator)
+	testing.expect(t, ok)
+	testing.expect(t, !os.exists(gone), gone)
+	for k in kept do testing.expect(t, os.exists(k), k)
+}
+
+when TEST_HOOKS { // web_reset_for_test and the like
+	@(private = "file")
+	js_web_begin :: proc(t: ^testing.T, tag: string) -> (now: i64) {
+		home_root = tk_dir(t, tag)
+		web_reset_for_test()
+		web_push_reload_for_test()
+		return time.to_unix_seconds(time.now())
+	}
+
+	@(private = "file")
+	js_web_end :: proc() {
+		web_push_reset_for_test()
+		web_reset_for_test()
+	}
+
+	@(private = "file")
+	js_sub :: proc(id, ep: string, created: i64) -> string {
+		_, pub, _ := web_push_vapid_generate()
+		auth := [16]u8{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+		return fmt.tprintf(`{{"device_id":"%s","endpoint":"%s","p256dh":"%s","auth":"%s","created":%d}}`, id, ep, web_push_b64url_encode(pub[:]), web_push_b64url_encode(auth[:]), created)
+	}
+
+	@(private = "file")
+	js_device :: proc(id: string, now: i64, key := true) -> string {
+		H :: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+		if !key do return fmt.tprintf(`{{"id":"%s","name":"old","hash":"%s","paired":%d,"last_seen":%d}}`, id, H, now, now)
+		return fmt.tprintf(`{{"id":"%s","name":"d","hash":"%s","key":"%s","paired":%d,"last_seen":%d}}`, id, H, H, now, now)
+	}
+
+	// web-devices.json not read whole: no subscription is pruned (saved) until a clean load.
+	@(test)
+	json_store_push_prune_waits_for_clean_devices :: proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		saved_home := home_root
+		defer {
+			js_web_end()
+			home_root = saved_home
+		}
+		now := js_web_begin(t, "jsq")
+		subs := fmt.tprintf(`{{"v":1,"subscriptions":[%s]}}`, js_sub("0123456789ab", "https://web.push.apple.com/a", now))
+		for devices in ([]string{"{oops", fmt.tprintf(`{{"v":1,"devices":[{{"id":"0123456789ab","paired":"x"}},%s]}}`, js_device("ba9876543210", now))}) {
+			js_put(web_devices_path(), devices)
+			js_put(web_push_subs_path(), subs)
+			web_reload_for_test()
+			web_push_reload_for_test()
+			web_push_startup_load(now)
+			testing.expect_value(t, web_push_sub_count_for_test(), 1)
+			testing.expect_value(t, js_get(web_push_subs_path()), subs)
+			_, _, queued := web_push_send_test("0123456789ab", now) // an unpaired browser: never sent to
+			testing.expect_value(t, queued, 0)
+			testing.expect_value(t, js_get(web_push_subs_path()), subs)
+			js_aside(web_devices_path())
+		}
+		// a clean load: the unpaired subscription goes
+		js_put(web_devices_path(), fmt.tprintf(`{{"v":1,"devices":[%s]}}`, js_device("ba9876543210", now)))
+		web_reload_for_test()
+		web_push_reload_for_test()
+		web_push_startup_load(now)
+		testing.expect_value(t, web_push_sub_count_for_test(), 0)
+	}
+
+	// A VAPID file that parses but holds unusable keys is moved aside before a new pair is saved.
+	@(test)
+	json_store_vapid_unusable_kept :: proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		saved_home := home_root
+		defer {
+			js_web_end()
+			home_root = saved_home
+		}
+		now := js_web_begin(t, "jsv")
+		BAD :: `{"v":1,"private_key":"","public_key":""}`
+		js_put(web_push_vapid_path(), BAD)
+		code, _ := web_code_open(now)
+		_, tok, _ := web_pair_try(code, "Phone", now)
+		dev, _, _ := web_token_device(tok, now)
+		_, _, _, ok := web_push_config_for(dev)
+		testing.expect(t, ok)
+		n, kept := js_aside(web_push_vapid_path())
+		testing.expect(t, n == 1 && kept == BAD)
+		testing.expect(t, js_get(web_push_vapid_path()) != BAD)
+	}
+
+	// Entries the code means to forget make no copy: a device paired before keys, a duplicate
+	// endpoint, an endpoint outside the allowlist.
+	@(test)
+	json_store_intentional_drops_no_copy :: proc(t: ^testing.T) {
+		context.allocator = runtime.heap_allocator()
+		saved_home := home_root
+		defer {
+			js_web_end()
+			home_root = saved_home
+		}
+		now := js_web_begin(t, "jsi")
+		js_put(web_devices_path(), fmt.tprintf(`{{"v":1,"devices":[%s,%s]}}`, js_device("0123456789ab", now, key = false), js_device("ba9876543210", now)))
+		a, b := js_sub("ba9876543210", "https://web.push.apple.com/a", now), js_sub("ba9876543210", "https://printer.local/x", now)
+		js_put(web_push_subs_path(), fmt.tprintf(`{{"v":1,"subscriptions":[%s,%s,%s]}}`, a, a, b))
+		web_reload_for_test()
+		web_push_reload_for_test()
+		web_push_startup_load(now)
+		testing.expect_value(t, web_device_count_for_test(), 1)
+		testing.expect_value(t, web_push_sub_count_for_test(), 1)
+		code, _ := web_code_open(now)
+		_, tok, _ := web_pair_try(code, "Pad", now)
+		testing.expect(t, tok != "")
+		web_tick()
+		web_push_revoke_device("ba9876543210") // saves the subscriptions
+		n, _ := js_aside(web_devices_path())
+		testing.expect_value(t, n, 0)
+		n, _ = js_aside(web_push_subs_path())
+		testing.expect_value(t, n, 0)
+		testing.expect_value(t, web_push_sub_count_for_test(), 0)
+	}
 }

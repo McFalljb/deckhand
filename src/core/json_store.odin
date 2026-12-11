@@ -4,12 +4,13 @@ package core
 // structs: json.marshal of the struct out, jg.unmarshal back in (fields by name or `json:` tag,
 // unknown keys skipped). A list whose entries may go bad one at a time is read as []json.Value and
 // each entry decoded with json_store_entry, so one bad entry is skipped rather than the file; the
-// caller says so with json_store_skipped.
+// caller says so with json_store_skipped (an entry dropped on purpose is not "skipped").
 //
 // Written through a 0600 temp file beside the file (O_EXCL, O_NOFOLLOW), fsync'd and renamed over
 // it: a crash leaves the old file or the new one. A file that is there but could not be read is
 // never overwritten: the first save after moves it to <name>.unreadable-<unix seconds>. One with
-// entries skipped is copied there first (its good entries are in use).
+// entries skipped is copied there first (its good entries are in use). A crashed save's temp file
+// is removed at the next load (each store loads once, before it saves).
 
 import "base:runtime"
 import "core:crypto"
@@ -46,6 +47,7 @@ store: struct {
 // holding a JSON object. Fields absent from the file keep the values v had; on .Unreadable v is
 // back to those. Strings in allocator.
 json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator) -> Json_Load {
+	json_store_sweep(path)
 	text, got := json_store_read(path, max_bytes, nofollow)
 	if got == .Ok {
 		before := v^
@@ -57,9 +59,29 @@ json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false,
 	return got
 }
 
-// Fewer entries kept than path holds (one not readable, a value refused, past a cap): the next
-// save keeps a copy of the file as it is. "" (text not from a file) or none skipped: nothing.
-json_store_skipped :: proc(path: string, kept, read: int) {if kept < read do json_store_mark(path, .Copy)}
+// An entry of path could not be read, or held a corrupt value: the next save keeps a copy of the
+// file as it is. "" (text not from a file): nothing.
+json_store_skipped :: proc(path: string) {json_store_mark(path, .Copy)}
+
+// path parsed but cannot be used (a key that is no key): the next save moves it aside.
+json_store_unusable :: proc(path: string) {json_store_mark(path, .Move)}
+
+// Removes <path>.tmp-<16 hex> (json_store_write's names) left by a save that never finished.
+@(private = "file")
+json_store_sweep :: proc(path: string) {
+	if path == "" do return
+	dir, base := filepath.split(path)
+	f, err := os.open(dir)
+	if err != nil do return
+	defer os.close(f)
+	infos, _ := os.read_dir(f, -1, context.temp_allocator)
+	prefix := strings.concatenate({base, ".tmp-"}, context.temp_allocator)
+	next: for fi in infos {
+		if !strings.has_prefix(fi.name, prefix) || len(fi.name) != len(prefix) + 16 do continue
+		for c in transmute([]u8)fi.name[len(prefix):] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do continue next
+		posix.unlink(strings.clone_to_cstring(fi.fullpath, context.temp_allocator))
+	}
+}
 
 @(private = "file")
 json_store_mark :: proc(path: string, kind: Json_Aside) {

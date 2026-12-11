@@ -903,7 +903,7 @@ UPDATE_FILE_MAX :: 64 * 1024
 
 @(private = "file")
 Update_File :: struct {
-	checks:                   bool,
+	checks:                   Maybe(bool), // null or absent: as it was (on)
 	last_ok, last_try:        i64,
 	skip, backup, backup_for: string,
 	backup_starts:            int,
@@ -911,9 +911,9 @@ Update_File :: struct {
 }
 
 update_load :: proc() {
-	f := Update_File{checks = true}
+	f: Update_File
 	if json_store_load(update_path(), &f, UPDATE_FILE_MAX, allocator = context.temp_allocator) != .Ok do return
-	upd.checks_off = !f.checks
+	if c, ok := f.checks.?; ok do upd.checks_off = !c
 	upd.last_ok, upd.last_try = f.last_ok, f.last_try
 	if len(f.skip) <= 32 do update_set(&upd.skipped, f.skip)
 	if strings.has_prefix(f.backup, "/") do update_set(&upd.backup, f.backup)

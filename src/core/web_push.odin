@@ -443,14 +443,19 @@ web_push_subs_decode :: proc(text: string, allocator := context.allocator) -> []
 @(private = "file")
 web_push_subs_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path := "") -> []Web_Push_Sub {
 	out := make([dynamic]Web_Push_Sub, allocator)
+	bad := false // an entry not readable or corrupt (json_store_skipped); one dropped on purpose is not
 	for r in raw {
 		if len(out) >= WEB_PUSH_SUBS_MAX do break
 		e: Web_Push_Sub_Entry
-		if !json_store_entry(r, &e, context.temp_allocator) do continue
-		if len(e.device_id) == 0 || len(e.device_id) > 64 do continue
-		if _, eok := web_push_endpoint_origin(e.endpoint, context.temp_allocator); !eok do continue
-		p256, auth, kok := web_push_validate_keys(e.p256dh, e.auth)
-		if !kok do continue
+		p256: [65]u8
+		auth: [16]u8
+		kok := false
+		if json_store_entry(r, &e, context.temp_allocator) && len(e.device_id) > 0 && len(e.device_id) <= 64 do p256, auth, kok = web_push_validate_keys(e.p256dh, e.auth)
+		if !kok {
+			bad = true
+			continue
+		}
+		if _, eok := web_push_endpoint_origin(e.endpoint, context.temp_allocator); !eok do continue // a host push may not reach
 		dup := false
 		for existing in out do if existing.endpoint == e.endpoint {
 			dup = true
@@ -465,7 +470,7 @@ web_push_subs_of :: proc(raw: []json.Value, allocator: runtime.Allocator, path :
 			created   = e.created,
 		})
 	}
-	json_store_skipped(path, len(out), len(raw))
+	if bad do json_store_skipped(path)
 	return out[:]
 }
 
@@ -515,7 +520,7 @@ web_push_load_locked :: proc() {
 			delete(web_push.vapid_pub_b64, heap)
 			web_push.vapid_pub_b64 = web_push_b64url_encode(pub[:], heap)
 			web_push.has_vapid = true
-		}
+		} else do json_store_unusable(web_push_vapid_path()) // the new pair never replaces it unkept
 	}
 	sf: Web_Push_Subs_File(json.Value)
 	if json_store_load(web_push_subs_path(), &sf, WEB_PUSH_SUBS_FILE_MAX, nofollow = true, allocator = context.temp_allocator) == .Ok {
@@ -578,15 +583,16 @@ web_push_prune_unpaired_locked :: proc(paired: []string) -> bool {
 }
 
 // Loads persisted push state at startup (or first notice after restart) and prunes any subscriptions
-// belonging to devices that are no longer paired or expired on load. Never nests web.mu and web_push.mu.
+// belonging to devices that are no longer paired or expired on load, once web-devices.json read clean
+// (a device skipped there is not unpaired). Never nests web.mu and web_push.mu.
 web_push_startup_load :: proc(now_unix := i64(0)) {
 	now := now_unix > 0 ? now_unix : time.to_unix_seconds(time.now())
-	paired := web_paired_device_ids(now, context.temp_allocator)
+	paired, clean := web_paired_device_ids(now, context.temp_allocator)
 	pruned := false
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
-		pruned = web_push_prune_unpaired_locked(paired)
+		if clean do pruned = web_push_prune_unpaired_locked(paired)
 	}
 	if pruned do web_push_save_subs()
 }
@@ -932,13 +938,13 @@ web_push_notify_notice :: proc(n: Notice) {
 @(private = "file")
 web_push_enqueue_payload :: proc(payload: string, only_device := "", now_unix := i64(0)) -> (queued: int) {
 	now := now_unix > 0 ? now_unix : time.to_unix_seconds(time.now())
-	paired := web_paired_device_ids(now, context.temp_allocator)
+	paired, clean := web_paired_device_ids(now, context.temp_allocator)
 	vapid_created := false
 	pruned := false
 	{
 		sync.guard(&web_push.mu)
 		web_push_load_locked()
-		pruned = web_push_prune_unpaired_locked(paired)
+		if clean do pruned = web_push_prune_unpaired_locked(paired) // else kept for a clean load, and not sent to (below)
 		if len(web_push.subs) == 0 || web_push.stopping {
 			// Skip enqueueing; still persist any pruned orphans outside lock below.
 		} else {
@@ -951,6 +957,7 @@ web_push_enqueue_payload :: proc(payload: string, only_device := "", now_unix :=
 			if web_push.queue == nil do web_push.queue = make([dynamic]Web_Push_Job, heap)
 			for s in web_push.subs {
 				if only_device != "" && s.device_id != only_device do continue
+				if !web_push_id_in(s.device_id, paired) do continue
 				if len(web_push.queue) >= WEB_PUSH_QUEUE_MAX {
 					web_push_job_free(&web_push.queue[0])
 					ordered_remove(&web_push.queue, 0)

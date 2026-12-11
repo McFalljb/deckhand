@@ -19,7 +19,7 @@ tk_dir :: proc(t: ^testing.T, tag := "t") -> string {
 	if base == "" do base = "/tmp"
 	tmpl := fmt.ctprintf("%s/%s-XXXXXX", base, tag)
 	made := posix.mkdtemp(([^]u8)(tmpl))
-	if !testing.expectf(t, made != nil, "mkdtemp %s: %v", tmpl, posix.errno()) do return ""
+	if made == nil do testing.fail_now(t, fmt.tprintf("mkdtemp %s: %v", tmpl, posix.errno()))
 	real := fs_real(string(made))
 	dir := strings.clone(real != "" ? real : string(made), heap)
 	testing.cleanup(t, proc(p: rawptr) {

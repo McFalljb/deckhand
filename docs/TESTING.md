@@ -201,9 +201,17 @@ no processes, sockets or sleeps.
   what went out through a stub (`! bridge ...`) and the files written under the fixture home
   (`@ ...`). After every line a replica applies the stream's delta and must write the changed
   sections back unchanged; at the end of the script it must write every section back unchanged.
-  `never TEXT` (a secret: never written, never in a file, never in what the command log keeps)
-  and `check NAME` (a relation, such as two counts that must agree) fail the test themselves. The
-  script language is at the top of `transcript_test.odin`.
+  `never TEXT` (a secret: never written, never in a reply, a file or what the command log keeps)
+  and `check NAME` (a relation, such as two counts that must agree) fail the test themselves.
+  Some lines pick what is written, never what runs:
+  - `reply GLOB..`: a reply's data as `= path = value` lines, the fields the globs pick (`-GLOB`:
+    not those); `reply` alone: the whole reply on one line again;
+  - `files GLOB..`: the `@` lines for those files only (`files -data/ledger.json`);
+  - `mask NAME REGEX`: what is random (a backup's name) written as `<NAME>`.
+
+  In a `>` line `$last(PATH)` is a field of the last reply that had data, as JSON (a hash to
+  compare and swap, an id to undo); `$HOME` in any line is the fixture home. The script language
+  is at the top of `transcript_test.odin`.
 - **UI transcripts:** `tests/ui/NAME.ui`, run by `uisnap` (`src/ui_transcript_test.odin`) in the
   window's test binary against `ui_layout`. They take every command-transcript line, plus the
   scenes' verbs `click`, `rclick`, `hover`, `key` and `type`, and these:
@@ -235,7 +243,9 @@ no processes, sockets or sleeps.
   - milliseconds and seconds say so: `<now:ms>`, `<now-1h:s>`.
 
   Nothing is hidden: a clock that moves from one time to another writes a line, and one that moves
-  but reads the same (two moments both `<now>`) is followed by `(changed)`. A product stamp made
+  but reads the same (two moments both `<now>`) is followed by `(changed)`; not one in seconds or
+  milliseconds, which is written only when its text moves (whether two writes fall within one
+  second is the machine's speed, so a `(changed)` there would come and go). A product stamp made
   relative to the product's own now (an hour ahead of a command) reads to the second from the
   script's start, so it holds while the script reaches that line in under half a second. A number
   in the window that is not a clock (a hash, an id a script chose) is written as it is after
@@ -291,7 +301,9 @@ and leaves nothing behind.
 built on the test kit (`tk_*`): State in memory, and a temp folder only for `fixture home`.
 - `project`; `session` with tabs in a given state (`tabs=301:waiting:9m,302:pi.working`: see
   `tr_tab`); `history`; `machine` (another machine and a mirrored session);
-- `home`, `file`, `workspace` (the workspace saved in the home);
+- `home`, `file` (`n=N`: N of them), `dir`, `link` (a symlink), `rm`, `workspace` (the workspace
+  saved in the home), `notes` (a notes folder, data dir and user's home under the home, the
+  ledger's files there, no index built behind the script);
 - `clear sessions|machines`.
 
 To add one, add a row to the table (its name, the `k=` keys it takes, how many words, its proc),

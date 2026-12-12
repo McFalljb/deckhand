@@ -161,7 +161,7 @@ sheet_hint :: proc(f: Sheet_Field) -> string {
 	return SHEET_STEP_HINTS[job_sheet.step_kind[i]]
 }
 
-JOB_ACCESS_CHOICES := [?]string{"read", "full"}
+JOB_ACCESS_CHOICES := [?]string{"read", "full", "research"} // research last: the indexes before it keep their meaning
 JOB_NOTIFY_CHOICES := [?]string{"always", "attention", "never"}
 SHEET_THINKING_VALUES := [?]string{"", "off", "minimal", "low", "medium", "high", "xhigh"}
 SHEET_THINKING_LABELS := [?]string{"Default", "Off", "Minimal", "Low", "Medium", "High", "XHigh"}
@@ -384,7 +384,8 @@ sheet_fill :: proc(form: Job_Form) {
 	fset(.Every_N, n != "" ? n : "2")
 	fset(.At, at != "" ? at : "07:00")
 	fset(.Custom, p == .Custom ? f.schedule : "")
-	u.access = f.access == "full" ? 1 : 0
+	u.access = 0
+	for c, i in JOB_ACCESS_CHOICES do if c == f.access do u.access = i
 	u.notify = 0
 	for c, i in JOB_NOTIFY_CHOICES do if c == f.notify do u.notify = i
 	fset(.Model, f.model)
@@ -1273,7 +1274,7 @@ sheet_form :: proc(lw, form_w: f32) {
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Access", lw)
-		sheet_chips(.Access, {"Read (look only)", "Full (pi's tools)"}, u.access, ctrl_w)
+		sheet_chips(.Access, {"Read (look only)", "Full (pi's tools)", "Research (read, sandboxed shell)"}, u.access, ctrl_w)
 	}
 	if clay.UI()(row("", lw)) {
 		sheet_label("Notify", lw)

@@ -14,13 +14,13 @@ import path from "node:path";
 import { dataRoot, profileDirs, profileMarked } from "./agy-accounts.ts";
 
 /** pi's sign-ins at the top of its agent dir (cursor-sdk*.json and intercom/ apart). */
-const PI_SIGN_IN_FILES = new Set(["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"]);
+export const PI_SIGN_IN_FILES = new Set(["auth.json", "oauth.json", "mcp-auth.json", "models-store.json"]);
 /** Folders (lower case) whose files are secrets: named for them, or where tools keep theirs. */
-const SECRET_FOLDERS = new Set(["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"]);
+export const SECRET_FOLDERS = new Set(["credential", "credentials", "secret", "secrets", "token", "tokens", ".secret", ".secrets", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube", ".git", ".password-store"]);
 /** Dotfiles (lower case) that hold secrets, besides .env and .env.*. */
-const SECRET_DOTFILES = new Set([".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".dockercfg", ".s3cfg", ".boto"]);
+export const SECRET_DOTFILES = new Set([".npmrc", ".netrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".dockercfg", ".s3cfg", ".boto"]);
 /** Extensions of data files: there a name with token, secret or credential is taken for one. */
-const DATA_EXTENSIONS = new Set(["", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"]);
+export const DATA_EXTENSIONS = new Set(["", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".toml", ".ini", ".env", ".conf", ".cfg"]);
 /** Claude Code's own config in its folder: these files at the top, these folders. */
 const CLAUDE_CONFIG_FILES = new Set(["settings.json", "settings.local.json", "CLAUDE.md", "keybindings.json"]);
 const CLAUDE_CONFIG_FOLDERS = new Set(["agents", "skills", "commands", "output-styles", "rules", "hooks", "themes", "workflows"]);
@@ -64,7 +64,7 @@ export function canonical(p: string): string | undefined {
 const under = (p: string, dir: string) => dir !== "" && p.length > dir.length && p.startsWith(dir) && p[dir.length] === "/";
 const isFile = (p: string) => fs.statSync(p, { throwIfNoEntry: false })?.isFile() === true;
 const expandHome = (d: string, home: string) => (d === "~" ? home : d.startsWith("~/") ? path.join(home, d.slice(2)) : d);
-const both = (d: string) => [...new Set([d, canonical(d) ?? d])];
+export const both = (d: string) => [...new Set([d, canonical(d) ?? d])];
 /** A user's home folder (another user's, or this one's when HOME is elsewhere). */
 const userHome = (d: string) => {
 	const parent = path.dirname(d);

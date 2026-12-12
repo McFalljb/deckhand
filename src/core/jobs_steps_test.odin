@@ -29,6 +29,7 @@ Stx :: struct {
 STX_PI :: `#!/bin/sh
 D=@D@
 { printf '%s\n' "$@"; echo '-- end'; } >> $D/pi.args
+{ env | grep -E '^PI_KIT_(READONLY|RESEARCH)=' | sort; echo '-- end'; } >> $D/pi.env
 echo x >> $D/pi.ran
 sdir=''; sid=''; prev=''
 for a; do
@@ -602,4 +603,65 @@ jobs_steps_named_runs_in_order :: proc(t: ^testing.T) {
 	calls := stx_pi_calls(fx)
 	testing.expect_value(t, r.last_status, "ok")
 	if testing.expect(t, len(calls) > 0) do testing.expect_value(t, stx_prompt(calls[len(calls) - 1]), fmt.tprintf("read %s/steps/found.out", stx_run_dir(fx, "s4", r)))
+}
+
+// A research job (`access: research`, jobs_research_test.odin): pi gets its guardrails' -e (the
+// integration's readonly.ts), the research tools and PI_KIT_READONLY with PI_KIT_RESEARCH; a read
+// job's run is as before. Without the guardrails a research run never starts pi: its shell would
+// be unsandboxed.
+@(test)
+jobs_steps_research_run :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := stx_setup()
+	defer stx_done(fx)
+	integ := fmt.tprintf("%s/integration", fx.dir)
+	os.make_directory_all(fmt.tprintf("%s/extensions/guardrails", integ))
+	_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", integ), transmute([]u8)string(`{"extensions":[]}`))
+	_ = os.write_entire_file(fmt.tprintf("%s/extensions/guardrails/readonly.ts", integ), transmute([]u8)string("export default () => {};\n"))
+	saved_ov := pi_integration_override
+	defer {pi_integration_override = saved_ov; pi_integration_forget()}
+	pi_integration_override = integ
+	pi_integration_forget()
+	note := proc(fx: Stx, id, access: string) {
+		_ = os.write_entire_file(fmt.tprintf("%s/jobs/%s.md", fx.notes, id), transmute([]u8)fmt.tprintf("---\nid: %s\nenabled: true\nschedule: manual\naccess: %s\n---\n# Job %s\n\n## Prompt\nlook\n", id, access, id))
+		jobs_scan(true)
+		run_command(Jobs_Sync{})
+	}
+	note(fx, "rs1", "research")
+	r := stx_run(t, "rs1")
+	testing.expect_value(t, r.last_status, "ok")
+	calls := stx_pi_calls(fx)
+	testing.expect_value(t, len(calls), 1)
+	if len(calls) == 1 {
+		testing.expect_value(t, stx_arg(calls[0], "-e"), fmt.tprintf("%s/extensions/guardrails/readonly.ts", integ))
+		testing.expect_value(t, stx_arg(calls[0], "--tools"), "read,find,ls,bash")
+	}
+	envs := stx_read(fmt.tprintf("%s/pi.env", fx.dir))
+	testing.expect_value(t, envs, "PI_KIT_READONLY=1\nPI_KIT_RESEARCH=1\n-- end\n")
+	testing.expect(t, strings.contains(stx_read(fmt.tprintf("%s/preamble.md", stx_run_dir(fx, "rs1", r))), "Your access: research: read-only tools, and a bash that runs sandboxed"), "the preamble says what it may do")
+	// a read job: as before (no guardrails -e, no research variable)
+	note(fx, "rd1", "read")
+	r = stx_run(t, "rd1")
+	testing.expect_value(t, r.last_status, "ok")
+	calls = stx_pi_calls(fx)
+	if len(calls) == 2 {
+		testing.expect_value(t, stx_arg(calls[1], "--tools"), "read,grep,find,ls")
+		testing.expect(t, !strings.contains(calls[1], "readonly.ts"), calls[1])
+	}
+	testing.expect_value(t, stx_read(fmt.tprintf("%s/pi.env", fx.dir)), "PI_KIT_READONLY=1\nPI_KIT_RESEARCH=1\n-- end\nPI_KIT_READONLY=1\n-- end\n")
+	// a pi known too old for the read-only flags: failed, pi never started (as a read job)
+	saved_v := state.reload.pi_version
+	defer state.reload.pi_version = saved_v
+	state.reload.pi_version = "1.0.3"
+	r = stx_run(t, "rs1")
+	testing.expect_value(t, r.last_status, "failed")
+	testing.expect_value(t, r.last_headline, PI_READONLY_JOB_TOO_OLD)
+	state.reload.pi_version = saved_v
+	// no guardrails (no integration): failed, pi never started
+	pi_integration_override = ""
+	pi_integration_forget()
+	r = stx_run(t, "rs1")
+	testing.expect_value(t, r.last_status, "failed")
+	testing.expect_value(t, r.last_headline, JOB_RESEARCH_NO_GUARDRAILS)
+	testing.expect_value(t, stx_pi_runs(fx), 2)
 }

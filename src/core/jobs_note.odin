@@ -28,6 +28,7 @@ Job_Access :: enum u8 {
 	Read, // PI_KIT_READONLY=1
 	Workspace, // step 4 (PI_KIT_WRITE_ROOTS): refused for now
 	Full,
+	Research, // read, plus a sandboxed shell and a scratch folder (PI_KIT_RESEARCH=1; jobs.odin job_argv)
 }
 
 // A step of a job (jobs.odin job_step_start).
@@ -599,10 +600,11 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 	switch acc {
 	case "", "read": d.access = .Read
 	case "full":     d.access = .Full
+	case "research": d.access = .Research
 	case "workspace":
 		d.access = .Workspace
-		bad(&d, "access: workspace is not supported yet (a later Deckhand step); use read or full")
-	case: bad(&d, "access: read or full")
+		bad(&d, "access: workspace is not supported yet (a later Deckhand step); use read, research or full")
+	case: bad(&d, "access: read, research or full")
 	}
 	if wt, _ := str(vals, "worktree"); wt == "true" do bad(&d, "worktree: true is not supported yet (a later Deckhand step)")
 	else if wt != "" && wt != "false" do bad(&d, "worktree: true or false")
@@ -755,8 +757,8 @@ job_parse :: proc(text, path: string, allocator: runtime.Allocator) -> (d: Job_D
 		bad(&d, "## Handoff is empty: write the prompt each session gets")
 	case d.handoff != "" && len(d.steps) < 2:
 		bad(&d, "## Handoff needs a ## Script or a ## Prompt that lists its items")
-	case d.handoff != "" && pi_lists && d.access == .Read:
-		bad(&d, "## Handoff with a ## Prompt needs access: full (a read-only run cannot write handoff.json)")
+	case d.handoff != "" && pi_lists && (d.access == .Read || d.access == .Research):
+		bad(&d, "## Handoff with a ## Prompt needs access: full (a read-only or research run cannot write handoff.json)")
 	}
 	if d.handoff == "" && (st_set(vals, "max_sessions") || st_set(vals, "handoff_model")) do append(&warns, "max_sessions and handoff_model do nothing without a ## Handoff")
 	if d.prompt == "" && d.script == "" do bad(&d, "## Prompt is empty")

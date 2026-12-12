@@ -221,6 +221,18 @@ job_sheet_open_in_editor_discard_guard :: proc(t: ^testing.T) {
 	sheet_click({what = .Open_Editor})
 	core.inbox_drain()
 	testing.expect(t, !job_sheet_open(), "sheet closed on second Open_Editor click")
+
+	// a research job opens with its Access chip and saves as research (never quietly as read)
+	f.name, f.access = "Research test", "research"
+	rnote, rerr := job_form_new_note(f, "rs1234", "2026-11-30")
+	testing.expect_value(t, rerr, "")
+	testing.expect(t, core.run_command(core.Job_Save{text = rnote}, ui).ok)
+	core.jobs_rows_build()
+	testing.expect(t, core.run_command(core.Job_Sheet{open = true, job = "rs1234"}, ui).ok)
+	testing.expect_value(t, JOB_ACCESS_CHOICES[job_sheet.access], "research")
+	text, terr := job_sheet_note()
+	testing.expect_value(t, terr, "")
+	testing.expect(t, strings.contains(text, "\naccess: research\n"), text)
 }
 
 // PR 6 review: the keyboard never edits or saves a form the sheet does not show. On the Run History

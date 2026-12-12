@@ -1138,7 +1138,7 @@ job_preamble :: proc(j: ^Job, scheduled: i64) -> string {
 - Never write to protected paths: .git, .pi/, AGENTS.md, CLAUDE.md, shell rc files, and Deckhand's jobs and atlas folders.
 - Your access: %s.
 - End your answer with "## Summary" (its first line: a one-line headline) and, only if something needs the user, "## Needs you" with one item per line.
-`, j.def.name, j.def.id, iso_local(scheduled), j.def.access == .Full ? "full (pi's normal guardrails)" : "read-only (PI_KIT_READONLY)")
+`, j.def.name, j.def.id, iso_local(scheduled), JOB_ACCESS_PREAMBLE[j.def.access])
 }
 
 // Starts a run of j for the tick `scheduled`. "" = started (or recorded
@@ -1407,12 +1407,22 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 	dir, name, scheduled := r.dir, r.name, r.scheduled_at
 	r.agent_started = jobs_now()
 	pi := job_pi_path()
-	if j.def.access == .Read && pi_readonly_too_old() {
+	if (j.def.access == .Read || j.def.access == .Research) && pi_readonly_too_old() {
 		// its read-only flags would not hold on this pi: never started
 		r.spawn_error = strings.clone(PI_READONLY_JOB_TOO_OLD)
 		r.exit_code = -1
 		j.run = r
 		sched_log("%s: %s (pi %s)", j.def.id, PI_READONLY_JOB_TOO_OLD, state.reload.pi_version)
+		job_finish(r)
+		return ""
+	}
+	// a research run's shell is safe only under its guardrails (their sandbox): never started without them
+	research := j.def.access == .Research ? job_research_args() : nil
+	if j.def.access == .Research && research == nil {
+		r.spawn_error = strings.clone(JOB_RESEARCH_NO_GUARDRAILS)
+		r.exit_code = -1
+		j.run = r
+		sched_log("%s: %s", j.def.id, JOB_RESEARCH_NO_GUARDRAILS)
 		job_finish(r)
 		return ""
 	}
@@ -1443,7 +1453,7 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 		delete(r.session_id)
 		r.session_id = new_uuid()
 	}
-	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), r.session_id, strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(job_step_text(j.def, r, i), r, i), j.def.access, desk)
+	argv := job_argv(pi, fmt.tprintf("%s/sessions", jd), r.session_id, strings.trim_space(j.def.model), job_atlas_prompt(), preamble, job_script_prompt(job_step_text(j.def, r, i), r, i), j.def.access, j.def.access == .Research ? research : desk)
 	// this pi's own watch (the loop and stall detectors; the limits count across the run)
 	sync.lock(&r.mu)
 	r.exit_code, r.same_calls, r.last_call, r.killed = 0, 0, 0, false
@@ -1455,7 +1465,8 @@ job_agent_start :: proc(j: ^Job, r: ^Job_Run, i: int) -> string {
 	}
 	append(&env, fmt.tprintf("PATH=%s", jobs_env_path()))
 	if n := notes_env(); n != "" do append(&env, n) // the main folder (folders.odin)
-	if j.def.access == .Read do append(&env, "PI_KIT_READONLY=1")
+	if j.def.access == .Read || j.def.access == .Research do append(&env, "PI_KIT_READONLY=1")
+	if j.def.access == .Research do append(&env, "PI_KIT_RESEARCH=1") // the guardrails' research mode (job_research_args)
 	run_env := []string{fmt.tprintf("DECKHAND_JOB=%s", j.def.id), fmt.tprintf("DECKHAND_RUN=%s", name), fmt.tprintf("DECKHAND_RUN_DIR=%s", dir), fmt.tprintf("DECKHAND_SCHEDULED_AT=%s", iso_local(scheduled))}
 	append(&env, ..env_with_legacy(run_env)) // and their PI_DESK_ twins (env_names.odin)
 	append(&env, ..control_env) // never PI_DESK_ twins (env_names.odin)
@@ -1513,20 +1524,55 @@ job_steps_preamble :: proc(r: ^Job_Run, i: int, to_handoff: bool) -> string {
 // `--`, so it is never read as an option; pi still reads an argument
 // starting with "@" there as a file to attach, so such a prompt starts with
 // a newline. Read jobs get pi's built-in read tools only and no MCP tools
-// (PI_READONLY_ARGS), on top of PI_KIT_READONLY.
+// (PI_READONLY_ARGS), on top of PI_KIT_READONLY. Research jobs get JOB_RESEARCH_TOOLS: `desk` is
+// then their guardrails (job_research_args).
 job_argv :: proc(pi, session_dir, session_id, model, atlas_prompt, preamble, prompt: string, access: Job_Access, desk: []string = nil) -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	append(&argv, pi, "--mode", "json", "--session-dir", session_dir, "--session-id", session_id)
 	append(&argv, ..pi_job_memory_args())
-	append(&argv, ..desk) // access: full: the desk extension and skill (pi_job_desk_args)
+	append(&argv, ..desk) // access: full: the desk extension and skill (pi_job_desk_args); research: its guardrails
 	if model != "" do append(&argv, "--model", model)
-	if access == .Read {
+	#partial switch access {
+	case .Read:
 		ro := PI_READONLY_ARGS
 		append(&argv, ..ro[:])
+	case .Research:
+		rt := JOB_RESEARCH_TOOLS
+		append(&argv, ..rt[:])
 	}
 	if atlas_prompt != "" do append(&argv, "--append-system-prompt", atlas_prompt)
 	append(&argv, "--append-system-prompt", preamble, "--", strings.has_prefix(prompt, "@") ? strings.concatenate({"\n", prompt}, context.temp_allocator) : prompt)
 	return argv[:]
+}
+
+// A research run's tools (`access: research`): pi's read, find and ls, and bash, which its
+// guardrails run sandboxed (integrations/pi/lib/research.ts: no network, writes only in the
+// scratch folder, credential files unreadable). Not pi's grep: it searches hidden files in pi's own
+// process, outside the sandbox (searches go through bash: rg, grep). No MCP. Last in argv, as
+// PI_READONLY_ARGS (pi keeps the last --tools).
+JOB_RESEARCH_TOOLS :: [?]string{"--tools", "read,find,ls,bash", "--exclude-tools", "mcp__*", "--no-mcp"}
+
+JOB_RESEARCH_NO_GUARDRAILS :: "Research jobs need Deckhand's pi integration (its read-only guardrails sandbox the shell); it was not found, or pi is too old for it"
+
+// The preamble's "Your access" per level (job_preamble).
+JOB_ACCESS_PREAMBLE := [Job_Access]string {
+	.Read      = "read-only (PI_KIT_READONLY)",
+	.Workspace = "read-only (PI_KIT_READONLY)",
+	.Full      = "full (pi's normal guardrails)",
+	.Research  = "research: read-only tools, and a bash that runs sandboxed (no network; writes only under $DECKHAND_SCRATCH; credential files unreadable). Search with rg or grep in bash",
+}
+
+// A research run's guardrails: `-e <integration>/extensions/guardrails/readonly.ts`, which with
+// PI_KIT_RESEARCH=1 sandboxes the shell (integrations/pi/lib/research.ts). Through the same folder
+// as the memory extension (pi_launch_now). nil without the integration or that file, or on a pi too
+// old for -e: the run is then refused (JOB_RESEARCH_NO_GUARDRAILS). Temp-allocated.
+job_research_args :: proc() -> []string {
+	if pi_too_old() do return nil
+	l := pi_launch_now()
+	if l.dir == "" || path_kind(fmt.tprintf("%s/extensions/guardrails/readonly.ts", l.dir)) != .File do return nil
+	out := make([]string, 2, context.temp_allocator)
+	out[0], out[1] = "-e", fmt.tprintf("%s/extensions/guardrails/readonly.ts", l.given)
+	return out
 }
 
 // ---- finishing a run ----

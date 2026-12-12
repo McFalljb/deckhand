@@ -156,7 +156,7 @@ hours: "07-22"                 # optional: only start inside these local hours
 model: anthropic/claude-sonnet-4-5   # optional; else Atlas's agent_model, else pi's default
 folder: ~/code                 # the run's cwd and scope; default the home folder
 for_project: ~/code/pi-kit     # optional: who it belongs to (a project's folder or name, atlas, chats, none); else its folder decides
-access: read                   # read | workspace | full (§4.1)
+access: read                   # read | research | workspace | full (§4.1)
 worktree: false                # true: run in a fresh git worktree of `folder` (§3.7)
 touches: [outside, private]    # optional: outside content / private data / act (§4.3)
 notify: always                 # always | attention | never (§7)
@@ -587,6 +587,7 @@ Per-job `access`, set in the job's note (Proposal).
 | `read` (default) | read, read-only commands, daily memory notes | `PI_KIT_READONLY=1` |
 | `workspace` | edit under `folder` (or the worktree) and write memory | new pi-kit `PI_KIT_WRITE_ROOTS=<root>`: edit/write refused outside; mutating bash only with cwd inside. Best-effort (**Decided**) |
 | `full` | what an interactive pi may do | normal guardrails |
+| `research` | read, plus a shell sandboxed by `sandbox-exec` (no network, writes only in the scratch folder, no credential reads) | `PI_KIT_READONLY=1` `PI_KIT_RESEARCH=1`, `-e guardrails/readonly.ts`, `--tools read,find,ls,bash` (`integrations/pi/lib/research.ts`; GUIDE "What a job may do") |
 
 At every level, including `full`: the guardrails' dangerous list (force push, push to main,
 merges, deploys, `rm -rf`, infra changes, alert silencing, destructive SQL, publishing) is

@@ -3694,7 +3694,7 @@ definition: the form only writes it.
   is wrong) under it as you type; **Model** (provider-grouped, fuzzy-searchable floating picker of
   your configured pi models, pi's default, **Use custom: `<query>`** for unlisted model IDs, or
   Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
-  is chosen); **Steps** (below); **Access** (read or full); **Notify**
+  is chosen); **Steps** (below); **Access** (read, full or research); **Notify**
   (always, attention, never); **Advanced** (folded; open when one of its settings is set): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and the scripts' and the handoff's settings:
   - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
     (`script_env`: the names of the environment variables the scripts get from Deckhand's
@@ -3779,7 +3779,7 @@ id: 7f3a2c
 enabled: true
 schedule: "0 7 * * 1-5"      # cron, "every 2h", "at 2026-11-03 09:00" or "manual"
 folder: ~/code/api            # where pi runs
-access: read                  # read (look only) or full (pi's normal tools)
+access: read                  # read (look only), research (read and a sandboxed shell) or full (pi's normal tools)
 notify: always                # always, attention or never
 for_project: ~/code/api       # who it belongs to (see The Jobs tab)
 # optional: hours: "07-22", model: provider/id, max_cost: 0.50, timeout: 20m, max_turns: 40
@@ -4101,6 +4101,23 @@ hooks) still runs, an extension tool named like a read tool replaces it, and a `
 adds its own `--tools` could widen the list. It needs pi 1.0.4 or newer: on an older pi
 a read job fails with that message instead of starting. `access: full` runs pi with its normal tools and guardrails: an action the guardrails
 would ask you about is blocked instead, and the run reports it under "Needs you".
+
+`access: research` is a read job with a shell, for jobs that read untrusted text (transcripts, logs)
+and need `rg`, `git log` or `sqlite3` to do it. pi gets read, find, ls and bash
+(`--tools read,find,ls,bash --exclude-tools 'mcp__*' --no-mcp`; not pi's grep, which would search
+secret files outside the sandbox: search with `rg` or `grep` in bash), `PI_KIT_READONLY=1`,
+`PI_KIT_RESEARCH=1` and Deckhand's read-only guardrails. Every bash command runs under macOS's
+`sandbox-exec`: no network (Deckhand's socket included), writes only in the run's scratch folder
+(`$DECKHAND_SCRATCH`, also its `TMPDIR`), and no reading credential files (`.ssh`, `.aws`, `.env`,
+`.netrc`, keys, pi's, Claude's, Codex's and agy's sign-ins, the keychains, Deckhand's tokens); what
+the commands start is sandboxed too. `read` refuses those files as well, and `ls` and `find` their
+folders. Before the sandbox, the shell guard refuses `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync`,
+`nc`, `osascript`, `open`, `security`, `git push`/`fetch`/`pull`/`clone`/`remote`, `npm`, `pnpm`,
+`pip`, `brew`, `nix` and `deckhand`, and `sqlite3` unless it starts with `-readonly` and has `-safe`
+(`sqlite3 -readonly -safe index.db 'select …'`). With no sandbox (Linux), the shell is off and the
+read tools still work. It needs pi 1.0.4 or newer and Deckhand's pi integration: without them the run
+fails instead of starting. A research job cannot hand off work after its prompt (it cannot write
+`handoff.json`).
 
 **Deckhand control (`access: full` only).** A full run also gets Atlas's desk tools (`desk_state`,
 `desk_run`, `desk_prompt`, `desk_wait`) on a connection of its own. Read runs get none. It is the

@@ -5,63 +5,27 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
-sv_test_mu: sync.Mutex
-
-@(private = "file")
-SV_Env :: struct {
-	root:          string,
-	notes:         string,
-	data_root:     string,
-	old_state:     State,
-	old_home_root: string,
-	old_data_env:  string,
-}
-
-@(private = "file")
-sv_env_begin :: proc(t: ^testing.T, label: string) -> SV_Env {
+sv_env_begin :: proc(t: ^testing.T, label: string) -> Tk_Atlas_Home {
 	_ = skill_verify_wait_for_idle()
 	skill_verify_cache_clear()
-	e: SV_Env
-	dir, err := os.make_directory_temp("", fmt.tprintf("deckhand-sv-%s-*", label), context.temp_allocator)
-	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
-	e.root = dir
-	e.notes = fmt.tprintf("%s/notes", dir)
-	e.data_root = fmt.tprintf("%s/data", dir)
+	e := tk_atlas_dirs(t, fmt.tprintf("deckhand-sv-%s", label))
 	os.make_directory_all(fmt.tprintf("%s/skills", e.notes))
-	os.make_directory_all(e.data_root)
-
-	e.old_state = state
-	e.old_home_root = home_root
-	e.old_data_env = strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
-
-	os.set_env("DECKHAND_DATA_DIR", e.data_root)
-	home_root = e.data_root
+	tk_atlas_use(t, e)
 	ledger_reset(e.data_root)
-	state = State{}
-	state.settings.home_dir = e.notes
-	state.settings.atlas_learns = true
+	testing.cleanup(t, proc(_: rawptr) {
+		skill_verify_shutdown()
+		_ = skill_verify_wait_for_idle()
+		skill_verify_cache_clear()
+		ledger_reset()
+	}, nil)
+	tk_atlas_state(e.notes)
 	return e
-}
-
-@(private = "file")
-sv_env_end :: proc(e: ^SV_Env) {
-	skill_verify_shutdown()
-	_ = skill_verify_wait_for_idle()
-	skill_verify_cache_clear()
-	ledger_reset()
-	home_root = e.old_home_root
-	state = e.old_state
-	if e.old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", e.old_data_env)
-	else do os.unset_env("DECKHAND_DATA_DIR")
-	delete(e.old_data_env, runtime.heap_allocator())
-	os.remove_all(e.root)
 }
 
 @(private = "file")
@@ -147,12 +111,8 @@ sv_preview_digest :: proc(t: ^testing.T, name, project_root: string) -> (digest:
 // (a) Strict .User_Here authority: .Panel, .Mod, .Control, .Script, and remote .UI (hub/web) refused.
 @(test)
 skill_verify_refuses_non_local_callers :: proc(t: ^testing.T) {
-	sync.lock(&sv_test_mu)
-	defer sync.unlock(&sv_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sv_env_begin(t, "auth")
-	defer sv_env_end(&env)
 
 	sv_write_skill(t, env.notes, "auth-demo",
 		"---\nname: auth-demo\ndescription: Auth check skill\n---\n\n1. Run `git status` and verify exit 0.\n2. Run `make test` and confirm exit 0.\n\n## Verify\nverify: `make test`\n\n## Error Recovery\n- Failure: inspect test output.\n")
@@ -303,12 +263,8 @@ skill_verify_validator_allowlist_and_round2_bypasses :: proc(t: ^testing.T) {
 // missing-script detection, lint failure, and symlink rejection.
 @(test)
 skill_verify_static_preview_zero_exec :: proc(t: ^testing.T) {
-	sync.lock(&sv_test_mu)
-	defer sync.unlock(&sv_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sv_env_begin(t, "static")
-	defer sv_env_end(&env)
 
 	proj := fmt.tprintf("%s/proj", env.root)
 	scripts_dir := fmt.tprintf("%s/scripts", proj)
@@ -374,12 +330,8 @@ skill_verify_static_preview_zero_exec :: proc(t: ^testing.T) {
 // and bounded 32-entry cache eviction.
 @(test)
 skill_verify_shared_clone_confirm_digest_and_invariants :: proc(t: ^testing.T) {
-	sync.lock(&sv_test_mu)
-	defer sync.unlock(&sv_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sv_env_begin(t, "clone")
-	defer sv_env_end(&env)
 
 	repo := fmt.tprintf("%s/repo", env.root)
 	sv_init_git_repo(t, repo)
@@ -555,12 +507,8 @@ skill_verify_shared_clone_confirm_digest_and_invariants :: proc(t: ^testing.T) {
 // waits for the worker's `defer os.remove_all(tmp_dir)` to delete the temp clone directory.
 @(test)
 skill_verify_shutdown_kills_child_and_cleans_tmp_clone :: proc(t: ^testing.T) {
-	sync.lock(&sv_test_mu)
-	defer sync.unlock(&sv_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sv_env_begin(t, "shutdown")
-	defer sv_env_end(&env)
 
 	repo := fmt.tprintf("%s/repo", env.root)
 	sv_init_git_repo(t, repo)
@@ -625,12 +573,8 @@ skill_verify_shutdown_kills_child_and_cleans_tmp_clone :: proc(t: ^testing.T) {
 // detached HEAD, and linked worktree) + bounded redacted diagnostic output + lingering grandchild.
 @(test)
 skill_verify_head_staleness_diag_output_and_grandchild :: proc(t: ^testing.T) {
-	sync.lock(&sv_test_mu)
-	defer sync.unlock(&sv_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sv_env_begin(t, "p2-polish")
-	defer sv_env_end(&env)
 
 	repo := fmt.tprintf("%s/repo", env.root)
 	sv_init_git_repo(t, repo)

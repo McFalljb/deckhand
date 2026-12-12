@@ -17,7 +17,6 @@ import "core:mem"
 import "core:os"
 import "core:reflect"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -537,9 +536,7 @@ atlas_wire_decode_edge_cases :: proc(t: ^testing.T) {
 
 @(test)
 atlas_wire_writers_overview_inbox_history :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	env := wire_env_begin(t, "wire-inbox")
 	defer wire_env_end(&env)
 	notes, data := env.ir.notes, env.ir.data_root
@@ -740,9 +737,7 @@ atlas_wire_writers_overview_inbox_history :: proc(t: ^testing.T) {
 
 @(test)
 atlas_wire_writers_memory :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	env := wire_env_begin(t, "wire-memory")
 	defer wire_env_end(&env)
 	notes := env.ir.notes
@@ -850,9 +845,7 @@ atlas_wire_writers_memory :: proc(t: ^testing.T) {
 
 @(test)
 atlas_wire_writers_policy_check_and_mods :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	env := wire_env_begin(t, "wire-policy-mods")
 	defer wire_env_end(&env)
 	ui := Caller{kind = .UI}
@@ -927,9 +920,7 @@ atlas_wire_writers_policy_check_and_mods :: proc(t: ^testing.T) {
 
 @(test)
 atlas_wire_writers_review_synthesis_problems :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	env := wire_env_begin(t, "wire-review")
 	defer wire_env_end(&env)
 	state.settings.review_model = "test/review-model"
@@ -979,9 +970,7 @@ atlas_wire_writers_review_synthesis_problems :: proc(t: ^testing.T) {
 // atlas_fix_session_test and atlas_investigate_test check the Fix Session and investigation replies.
 @(test)
 atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	env := wire_env_begin(t, "wire-cases")
 	defer wire_env_end(&env)
 	atlas_cases_reset_for_test()
@@ -1139,9 +1128,7 @@ atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
 
 @(test)
 atlas_wire_writers_customization :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	env := wire_env_begin(t, "wire-custom")
 	defer wire_env_end(&env)
 	notes, home := env.ir.notes, env.home

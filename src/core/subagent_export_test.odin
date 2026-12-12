@@ -1,11 +1,9 @@
 package core
 
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -36,9 +34,7 @@ se_find_entry :: proc(entries: []Subagent_Export_Entry, slug: string) -> (Subage
 
 @(test)
 subagent_export_collector_harnesses_projects_and_trust :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subexp-collect")
@@ -143,9 +139,7 @@ subagent_export_collector_harnesses_projects_and_trust :: proc(t: ^testing.T) {
 
 @(test)
 subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subexp-claude")
@@ -262,9 +256,7 @@ subagent_export_claude_plugin_custom_agents_and_agents_json :: proc(t: ^testing.
 
 @(test)
 subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subexp-agy")
@@ -416,9 +408,7 @@ subagent_export_agy_plugin_strict_tools_tiers_and_managed_link :: proc(t: ^testi
 
 @(test)
 subagent_export_copilot_plugin_frontmatter_30k_cap_and_gc :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subexp-copilot")
@@ -522,9 +512,7 @@ subagent_export_copilot_plugin_frontmatter_30k_cap_and_gc :: proc(t: ^testing.T)
 
 @(test)
 subagent_export_codex_strict_toml_escaping_flags_gate_and_gc :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subexp-codex")
@@ -640,9 +628,7 @@ subagent_export_codex_strict_toml_escaping_flags_gate_and_gc :: proc(t: ^testing
 // (not exported here: its collect has no production caller), which the text says.
 @(test)
 subagent_export_gating_errors_not_exported :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subexp-gate")

@@ -8,6 +8,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -181,4 +182,61 @@ tk_shell_session :: proc(cwd: string) {
 	session_panes_init(&s)
 	append(&state.open_sessions, s)
 	state.current_session = 10
+}
+
+@(private = "package")
+ir_test_mu: sync.Mutex
+
+// The Atlas fixtures change the same globals. Keep the lock until their cleanups run,
+// even if a fatal assertion skips the rest of the test.
+@(private = "package")
+tk_atlas_lock :: proc(t: ^testing.T) -> runtime.Allocator {
+	sync.lock(&ir_test_mu)
+	testing.cleanup(t, proc(_: rawptr) {sync.unlock(&ir_test_mu)}, nil)
+	return runtime.heap_allocator()
+}
+
+@(private = "package")
+Tk_Atlas_Home :: struct {
+	root, notes, data_root: string,
+}
+
+@(private = "package")
+tk_atlas_dirs :: proc(t: ^testing.T, tag: string) -> Tk_Atlas_Home {
+	root := tk_dir(t, tag)
+	return {root, fmt.tprintf("%s/notes", root), fmt.tprintf("%s/data", root)}
+}
+
+// Save before switching homes; install the fresh State only after the suite's worker
+// and ledger resets. Heap storage survives a change of temp allocator.
+@(private = "package")
+tk_atlas_keep_state :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(p: rawptr) {
+		state = (^State)(p)^
+		free(p, runtime.heap_allocator())
+	}, new_clone(state, runtime.heap_allocator()))
+}
+
+@(private = "package")
+tk_atlas_use :: proc(t: ^testing.T, home: Tk_Atlas_Home) {
+	os.make_directory_all(home.data_root)
+	tk_atlas_keep_state(t)
+	tk_env(t, "DECKHAND_DATA_DIR", home.data_root)
+	tk_home(t, home.data_root)
+}
+
+@(private = "package")
+tk_atlas_state :: proc(notes: string) {
+	state = State{}
+	state.settings.home_dir = notes
+	state.settings.atlas_learns = true
+}
+
+@(private = "package")
+tk_atlas_memory :: proc(home: Tk_Atlas_Home) {
+	memory_sync_cooldown = 0
+	memory_sync_reset()
+	ledger_reset(home.data_root)
+	tk_atlas_state(home.notes)
+	state.settings.dial_atlas_skills = .Balanced
 }

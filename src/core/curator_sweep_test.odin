@@ -22,7 +22,7 @@ CS_HARNESS_ENVS :: [4]string{"CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_
 
 @(private = "file")
 cs_begin :: proc(t: ^testing.T, label: string) -> IR_Env {
-	sync.lock(&ir_test_mu)
+	tk_atlas_lock(t) // callers already use the heap allocator
 	e := ir_env_begin(t, label)
 	// Resolve /tmp -> /private/tmp so SQLite and O_NOFOLLOW paths open, and isolate harness folders.
 	if real := fs_real(e.root); real != "" && real != e.root {
@@ -66,7 +66,6 @@ cs_end :: proc(e: ^IR_Env) {
 		cs_old_env[i] = ""
 	}
 	ir_env_end(e)
-	sync.unlock(&ir_test_mu)
 }
 
 @(private = "file")
@@ -125,7 +124,7 @@ cs_obj :: proc(t: ^testing.T, raw: string) -> json.Object {
 	return o
 }
 
-// Non-panicking JSON lookups (a panicking test would skip cs_end and leave ir_test_mu locked).
+// Non-panicking JSON lookups (a panicking test would skip cs_end).
 @(private = "file")
 cs_int :: proc(o: json.Object, k: string) -> int {
 	if v, ok := o[k].(json.Integer); ok do return int(v)

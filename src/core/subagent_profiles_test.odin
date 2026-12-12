@@ -8,7 +8,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -25,9 +24,7 @@ sp_custom_home :: proc(t: ^testing.T, home: string) {
 
 @(test)
 subagent_frontmatter_helpers :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	// the raw slug check (file stems, adopt and skills are not lowercased first, as create is)
@@ -105,9 +102,7 @@ subagent_frontmatter_helpers :: proc(t: ^testing.T) {
 // folder reached by a link), and a profile file is a restart for the reload watch.
 @(test)
 subagent_claude_staged_plugin_and_reload :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subprof-stage")
@@ -144,9 +139,7 @@ subagent_claude_staged_plugin_and_reload :: proc(t: ^testing.T) {
 
 @(test)
 subagent_claude_staged_gc_grace_and_live_tabs :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subprof-gc")
@@ -205,9 +198,7 @@ subagent_claude_staged_gc_grace_and_live_tabs :: proc(t: ^testing.T) {
 // Seeding a role's default text or resetting it unchanged is no restart for Claude tabs; an edit is.
 @(test)
 subagent_claude_reload_effective_digest_no_false_restart :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "subprof-reload-digest")

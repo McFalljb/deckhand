@@ -26,8 +26,10 @@ package core
 //                           pi.attach's attachment_id); $keep(NAME) what `keep` kept; $pane(TAB) the
 //                           id of the pane that holds tab TAB, $split(TAB) of the split right above
 //                           it. Ids from the shared counter are named this way, never written.
-//                           $last(token) the confirmation token a reply gave last (every token is
-//                           written <token>). Nothing may follow the JSON object
+//                           $last(token) the confirmation token a reply gave last, written under
+//                           the line as <token#N> (N: its order seen; a token sent again shows its
+//                           number again); none parked yet, or the last parked one the user's
+//                           only: the line fails. Nothing may follow the JSON object
 //   keep NAME TEXT          TEXT ($last, $sent, ... expanded) as $keep(NAME) from here on
 //   $HOME                   in any line: the fixture home
 //   each C1 C2 .. > JSON    the same command as each caller in turn
@@ -104,7 +106,9 @@ Tr :: struct {
 	picks:     [dynamic]string, // reply GLOB..: the reply's data fields written (-GLOB: not those)
 	masks:     [dynamic]Tr_Mask, // mask NAME REGEX: what is random (a backup's name) written as <NAME>
 	last:      map[string]string, // the data of the last reply that had some, flattened ($last(PATH))
-	tokens:    [dynamic]string, // the confirmation tokens replies gave, the last one last ($last(token)): written <token>
+	tokens:    [dynamic]string, // every confirmation token seen (a reply's, State's), in order: written <token#N>, N its place
+	parked:    bool, // a reply parked a confirmation ($last(token) has one to give)
+	last_token: string, // the last parked reply's token (one of tokens); "": it gave none (only the user confirms)
 	files_shown: [dynamic]string, // files GLOB..: the files under the home `@` lines write (-GLOB: not those)
 	mod_tokens: map[string]u64, // mod:ID:token: the token the mods' host minted for that mod, at its first use
 }
@@ -459,7 +463,7 @@ TR_SETS := [?]Tr_Verb {
 	// restore: the workspace as the home's workspace.json holds it now (workspace_restore)
 	{"restore", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		text, _ := os.read_entire_file(persist.path, context.temp_allocator)
-		if err := workspace_restore(string(text)); err != "" do fmt.sbprintf(&tr.out, "  restore: %s\n", err)
+		if err := workspace_restore(string(text)); err != "" do tr_write(tr, fmt.tprintf("restore: %s", err))
 		else do tr.poked = true
 	}},
 }
@@ -562,7 +566,7 @@ tr_need :: proc(kv: map[string]string, k: string) -> string {
 
 @(private = "file")
 tr_bridge :: proc(tab_id, request_id: u64, body: string) -> bool {
-	fmt.sbprintf(&tr_cur.out, "  ! bridge tab=%d req=%d up=%v {{%s}}\n", tab_id, request_id, tr_cur.bridge_up, body)
+	tr_write(tr_cur, fmt.tprintf("! bridge tab=%d req=%d up=%v {{%s}}", tab_id, request_id, tr_cur.bridge_up, body))
 	tr_cur.stubbed[.Bridge] = request_id
 	return tr_cur.bridge_up
 }
@@ -570,7 +574,7 @@ tr_bridge :: proc(tab_id, request_id: u64, body: string) -> bool {
 
 @(private = "file")
 tr_notify :: proc(title, body: string) {
-	fmt.sbprintf(&tr_cur.out, "  ! notify %q %q\n", title, body)
+	tr_write(tr_cur, fmt.tprintf("! notify %q %q", title, body))
 }
 
 // ---- the runner ----
@@ -744,8 +748,9 @@ tr_last :: proc(tr: ^Tr, s: string) -> string {
 		path := rest[i + 6:i + end]
 		v, ok := tr.last[path]
 		if path == "token" {
-			v, ok = len(tr.tokens) > 0 ? fmt.tprintf("%q", tr.tokens[len(tr.tokens) - 1]) : "", len(tr.tokens) > 0
-			if !ok do tr_fail(tr, "$last(token): no reply gave a token")
+			v, ok = fmt.tprintf("%q", tr.last_token), tr.last_token != ""
+			if !tr.parked do tr_fail(tr, "$last(token): no reply parked a confirmation")
+			else if !ok do tr_fail(tr, "$last(token): the last reply that parked one gave no token (only the user confirms it)")
 			else do fmt.sbprintf(&tr.out, "  %s\n", tr_masked(tr, fmt.tprintf("$last(%s) = %s", path, v)))
 		} else if len(tr.last) == 0 do tr_fail(tr, fmt.tprintf("$last(%s): the last reply had no data", path))
 		else if !ok do tr_fail(tr, fmt.tprintf("$last(%s): no such field in the last reply", path))
@@ -973,6 +978,7 @@ tr_changes :: proc(tr: ^Tr, quiet := false) {
 		gone := make(map[string]bool, context.temp_allocator)
 		for name, sec in secs {
 			append(&names, name)
+			if tr_browser_only(name) do continue // a paired browser's views: not the window's (below)
 			old := &tr.flat[name]
 			if old == nil {
 				tr.flat[strings.clone(name)] = {}
@@ -1019,8 +1025,17 @@ tr_replica_check :: proc(tr: ^Tr, delta: string, names: []string, gone: map[stri
 			}
 			back = all[name]
 		}
-		if back != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS: %s", name))
+		if !tr_browser_only(name) && back != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS: %s", name))
 	}
+}
+
+// A section the core makes for a paired browser only (web_view.odin: its views, and the projects as
+// the page reads them while the link is a browser's): the browser's client reads it (web/tests),
+// not a window's replica, so it is neither written nor checked against the replica (it holds this
+// Mac's name, too).
+@(private = "file")
+tr_browser_only :: proc(name: string) -> bool {
+	return strings.has_prefix(name, "web") || (name == "projects" && window_link_web())
 }
 
 // Every section of the replica against what was sent (a delta that damaged a section it did not
@@ -1033,7 +1048,7 @@ tr_replica_all :: proc(tr: ^Tr) {
 	for name in tr.sent.sections do append(&names, name)
 	for name in back do if name not_in tr.sent.sections do append(&names, name)
 	slice.sort(names[:])
-	for name in names do if back[name] != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS at the end: %s", name))
+	for name in names do if !tr_browser_only(name) && back[name] != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS at the end: %s", name))
 }
 
 // Section name of the replica r, written as state_sections writes it; false: a section this does
@@ -1140,7 +1155,7 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 	}
 	cmd, err := tr_parse(expanded, caller.kind == .Internal)
 	if err != "" {
-		fmt.sbprintf(&tr.out, "  [%s] parse: %s\n", who, err)
+		tr_write(tr, fmt.tprintf("[%s] parse: %s", who, err))
 		return
 	}
 	log := command_json(cmd, redact = true)
@@ -1149,14 +1164,13 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 	r := run_command(cmd, caller, tr.req)
 	inbox_drain()
 	data := r.data
-	for s in tr.nevers do if strings.contains(data, s) do tr_fail(tr, fmt.tprintf("never %q: in the reply", s))
+	if len(tr.picks) > 0 do for s in tr.nevers do if strings.contains(data, s) do tr_fail(tr, fmt.tprintf("never %q: in the reply", s)) // all of it, as reply writes only some
 	now := make(map[string]string, context.temp_allocator) // none: $last has nothing fresh
 	if v, err := json.parse_string(data, .JSON, true, context.temp_allocator); data != "" && err == nil do tr_flatten("", v, &now)
 	if r.created_id != 0 do now["created_id"] = fmt.tprint(r.created_id) // $last(created_id): what the command made
-	if r.confirm_token != "" do append(&tr.tokens, strings.clone(r.confirm_token))
 	tr_keep(&tr.last, now)
 	if len(tr.picks) > 0 do r.data = ""
-	fmt.sbprintf(&tr.out, "  [%s] %s\n", who, tr_masked(tr, result_json(r)))
+	tr_reply(tr, who, r)
 	if len(tr.picks) > 0 && data != "" do tr_reply_fields(tr, data)
 	tr_changes(tr)
 }
@@ -1166,7 +1180,7 @@ tr_command :: proc(tr: ^Tr, who: string, text: string) {
 tr_reply_fields :: proc(tr: ^Tr, data: string) {
 	v, err := json.parse_string(data, .JSON, true, context.temp_allocator)
 	if err != nil {
-		fmt.sbprintf(&tr.out, "  = %s\n", data)
+		tr_write(tr, fmt.tprintf("= %s", data))
 		return
 	}
 	all := make(map[string]string, context.temp_allocator)
@@ -1190,13 +1204,45 @@ tr_picked :: proc(globs: []string, s: string) -> bool {
 	return keep
 }
 
+// A reply the script caused (a command's, a poke's): a confirmation it parked noted ($last(token),
+// its token numbered), never's texts looked for in its data, written masked as `[WHO] {...}`.
+tr_reply :: proc(tr: ^Tr, who: string, r: Result) {
+	for s in tr.nevers do if strings.contains(r.data, s) do tr_fail(tr, fmt.tprintf("never %q: in the reply", s))
+	tr_parked(tr, r)
+	fmt.sbprintf(&tr.out, "  [%s] %s\n", who, tr_masked(tr, result_json(r)))
+}
+
+// A reply that parked a confirmation: the last one $last(token) gives (none: only the user
+// confirms it).
+tr_parked :: proc(tr: ^Tr, r: Result) {
+	if r.confirm_summary == "" do return
+	tr.parked = true
+	tr.last_token = tr_token_seen(tr, r.confirm_token)
+}
+
+// A confirmation token the script saw, numbered from 1 in the order seen (tokens owns it); "": none.
+@(private = "file")
+tr_token_seen :: proc(tr: ^Tr, tok: string) -> string {
+	if tok == "" do return ""
+	for x in tr.tokens do if x == tok do return x
+	append(&tr.tokens, strings.clone(tok))
+	return tr.tokens[len(tr.tokens) - 1]
+}
+
+// A line of what left the core (a stub's, the fake window's): masked as every line is, so a token
+// in it is <token#N> and a never a mask would hide fails.
+tr_write :: proc(tr: ^Tr, line: string) {
+	fmt.sbprintf(&tr.out, "  %s\n", tr_masked(tr, line))
+}
+
 // s with each mask's matches written as <NAME>; a never text a mask would hide fails the script
 // (what is written is checked after the mask, tr_never).
 tr_masked :: proc(tr: ^Tr, s: string) -> string {
 	out := s
-	// a confirmation token: one a reply gave, or one State holds (another caller's, the user's)
-	for tok in tr.tokens do out, _ = strings.replace_all(out, tok, "<token>", context.temp_allocator)
-	for p in state.pending_confirmations do if p.token != "" do out, _ = strings.replace_all(out, p.token, "<token>", context.temp_allocator)
+	// a confirmation token: one a reply gave, or one State holds (another caller's, the user's),
+	// numbered in the order the script saw them
+	for p in state.pending_confirmations do tr_token_seen(tr, p.token)
+	for tok, i in tr.tokens do out, _ = strings.replace_all(out, tok, fmt.tprintf("<token#%d>", i + 1), context.temp_allocator)
 	for m in tr.masks {
 		b := strings.builder_make(context.temp_allocator)
 		rest := out
@@ -1217,7 +1263,7 @@ tr_masked :: proc(tr: ^Tr, s: string) -> string {
 // The fixture, set, show and check names defined more than once across the window's tables
 // (extra), the core's and the areas' (" set ping, show x"); "" when each is once. A line runs the
 // first one found, so a name twice would hide the other: tr_begin and ui_run fail on any.
-tr_verbs_twice :: proc(tr: ^Tr, extra := Tr_Tables{}) -> string {
+tr_verbs_twice :: proc(tr: ^Tr, extra := Tr_Tables{}, extra_lines: []string = nil) -> string {
 	pick :: proc(t: Tr_Tables, verb: string) -> []Tr_Verb {
 		switch verb {
 		case "fixture": return t.fixtures
@@ -1237,6 +1283,13 @@ tr_verbs_twice :: proc(tr: ^Tr, extra := Tr_Tables{}) -> string {
 			seen[v.name] = true
 		}
 	}
+	// a line's first word: the window's own (extra_lines, run before tr_line) against the core's
+	seen := make(map[string]bool, context.temp_allocator)
+	for l in TR_LINE_VERBS do seen[l] = true
+	for l in extra_lines {
+		if seen[l] do fmt.sbprintf(&b, "%s line %s", strings.builder_len(b) > 0 ? "," : "", l)
+		seen[l] = true
+	}
 	return strings.to_string(b)
 }
 
@@ -1254,6 +1307,9 @@ tr_parse :: proc(text: string, internal: bool) -> (Command, string) {
 	defer for name in added do delete_key(&command_by_name, name)
 	return parse_command(text, context.temp_allocator)
 }
+
+// The first words of the lines tr_line runs (cmd_harness_line_verbs holds it to tr_line's switch).
+TR_LINE_VERBS :: [?]string{"as", ">", "each", "never", "mask", "reply", "files", "raw", "keep", "fixture", "set", "show", "check"}
 
 @(private = "file")
 tr_find :: proc(name: string, tables: ..[]Tr_Verb) -> ^Tr_Verb {
@@ -1471,8 +1527,9 @@ tr_line :: proc(tr: ^Tr, line_in: string, extra := Tr_Tables{}) -> bool {
 			err, tr.poked = tr_set_path(args[0], args[1])
 			if err != "" do tr_fail(tr, fmt.tprintf("set %s: %s", args[0], err))
 		} else do tr_fail(tr, fmt.tprintf("no %s %s", verb, args[0]))
-		if verb == "fixture" do tr.settle = true
-		else if verb == "set" {
+		if verb == "fixture" {
+			tr.settle = true
+		} else if verb == "set" {
 			if tr.poked do after_change(nil) // as run_command after a command that changed State
 			tr_changes(tr)
 		}
@@ -1918,30 +1975,39 @@ cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
 	testing.expect(t, tr_picked({"-x*"}, "y") && !tr_picked({"-x*"}, "xy") && !tr_picked({"x*"}, "y") && tr_picked({"*", "-x*", "xy"}, "xy"), "picks")
 }
 
-// $last(token) is the token a reply gave last, whatever replies came since; every token is written
-// <token> (the reply's, the one $last uses, State's), also once it is used; one used again is
-// refused; none given yet fails the script.
+// $last(token) is the token the last reply that parked a confirmation gave, whatever replies came
+// since (a used one can be sent again, and is refused); none parked yet, or the last parked only
+// for the user (no token), fails the script. Every token is written <token#N>, N the order the
+// script saw it (a reply's, the one $last uses, one only State holds), so with two parked the
+// golden says which was sent.
 @(test)
 cmd_harness_last_token :: proc(t: ^testing.T) {
 	tr: Tr
 	context.allocator = tr_begin(&tr, t)
 	defer tr_stop(&tr)
 	tr_run(&tr, {
-		"fixture session id=5 title=a tabs=51:pi.idle,52",
+		"fixture session id=5 title=a tabs=51:pi.idle,52,53,54",
 		"as ui",
 		`> {"type":"close_tab","tab_id":51,"confirm":$last(token)}`,
 		`> {"type":"set_close_confirm","tab_kind":"shell","rule":"always"}`,
 		`> {"type":"close_tab","tab_id":52}`,
-		`> {"type":"close_tab","tab_id":52,"confirm":$last(token)}`,
-		`> {"type":"close_tab","tab_id":52,"confirm":$last(token)}`,
+		`> {"type":"close_tab","tab_id":53}`,
+		`> {"type":"close_tab","tab_id":53,"confirm":$last(token)}`,
+		`> {"type":"close_tab","tab_id":53,"confirm":$last(token)}`,
+		"as control",
+		`> {"type":"close_tab","tab_id":54}`,
+		`> {"type":"close_tab","tab_id":54,"confirm":$last(token)}`,
 	})
 	out := strings.to_string(tr.out)
 	re, _ := regex.create("[0-9a-f]{8}-[0-9a-f]{4}")
 	defer regex.destroy(re)
 	_, raw := regex.match_and_allocate_capture(re, out, context.temp_allocator)
-	testing.expectf(t, tr.failures == 1 && strings.contains(out, "FAILED: $last(token): no reply gave a token") && !raw, "no token written: %s", out)
-	testing.expectf(t, strings.contains(out, `"needs_confirmation":{"token":"<token>"`) && strings.count(out, "  $last(token) = \"<token>\"\n") == 2 && strings.contains(out, "confirmations.pending_confirmations[0] = {") && strings.contains(out, "token = \"<token>\""), "<token>: %s", out)
-	testing.expectf(t, strings.contains(out, "tabs:5.# = 1") && strings.count(out, `"ok":false`) == 2, "used once, then refused: %s", out)
+	testing.expectf(t, !raw, "no token written: %s", out)
+	testing.expectf(t, tr.failures == 2 && strings.contains(out, "FAILED: $last(token): no reply parked a confirmation") && strings.contains(out, "FAILED: $last(token): the last reply that parked one gave no token"), "fails: %s", out)
+	// 52 parked <token#1>, 53 <token#2>; the second is the one sent, twice; the first stays parked
+	testing.expectf(t, strings.contains(out, `"needs_confirmation":{"token":"<token#1>"`) && strings.contains(out, `"needs_confirmation":{"token":"<token#2>"`) && strings.count(out, "  $last(token) = \"<token#2>\"\n") == 2, "numbered: %s", out)
+	testing.expectf(t, strings.contains(out, "tabs:5.# = 3") && strings.contains(out, `"by":"user"`), "53 closed once, 54 parked for the user: %s", out)
+	testing.expect(t, len(state.pending_confirmations) == 2 && len(tr.tokens) == 3, "52's and 54's parked; three tokens seen (54's from State)")
 }
 
 // An area's verbs (fixture, set, show, check) are looked up after the core's (one of its own
@@ -2056,6 +2122,35 @@ cmd_harness_home_and_centre :: proc(t: ^testing.T) {
 	testing.expectf(t, tr.failures == 0, "%s", out)
 	testing.expectf(t, strings.contains(out, "[ui] {\"ok\":false,\"error\":\"not enough room\"}\nset centre 0 0 0\n") && strings.contains(out, "[ui] {\"ok\":true,\"created_id\""), "the room check reads it:\n%s", out)
 	testing.expectf(t, s.panes[0].id != s.panes[1].id && s.nodes[s.root].ratio == 0.7, "$pane and $split name them:\n%s", out)
+}
+
+// tr_begin fails every script while an area defines a name the core does (here `set bridge`), and
+// a line's first word the window takes itself must not be one tr_line runs.
+@(test)
+cmd_harness_names_twice :: proc(t: ^testing.T) {
+	saved := TR_AREAS[0]
+	TR_AREAS[0] = proc() -> Tr_Area {return {tables = {sets = TR_TWICE_SETS[:]}}}
+	defer TR_AREAS[0] = saved
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	lines := tr_verbs_twice(&tr, {}, {"size", "raw", "snap"})
+	out := strings.clone(strings.to_string(tr.out), context.temp_allocator)
+	tr_stop(&tr)
+	testing.expectf(t, tr.failures == 1 && strings.contains(out, "FAILED: defined twice (the core's, TR_AREAS'): set bridge"), "%s", out)
+	testing.expect_value(t, lines, " set bridge, line raw")
+}
+
+@(private = "file")
+TR_TWICE_SETS := [?]Tr_Verb{{"bridge", "", 0, proc(_: ^Tr, _: []string, _: map[string]string) {}}}
+
+// TR_LINE_VERBS is what tr_line runs: each of them it takes, another word it leaves to the window.
+@(test)
+cmd_harness_line_verbs :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	for v in TR_LINE_VERBS do testing.expectf(t, tr_line(&tr, fmt.tprintf("%s x", v)), "%s: tr_line's", v)
+	testing.expect(t, !tr_line(&tr, "snap x") && !tr_line(&tr, "bogus x"), "the window's, or nobody's")
 }
 
 // One test per script (here or in an area's transcript_AREA_test.odin), so each runs alone

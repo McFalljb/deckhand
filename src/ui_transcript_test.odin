@@ -224,6 +224,9 @@ ui_mods :: proc(tr: ^core.Tr, names: []string) -> (mods: u32, ok: bool) {
 	return mods, true
 }
 
+// The first words of the lines ui_run takes before the core's tr_line (none may be one of its).
+UI_LINE_VERBS := [?]string{"size", "snap", "rows", "audit", "click", "rclick", "hover", "key", "type", "menu"}
+
 // The lines of a UI script, each echoed then run.
 @(private = "file")
 ui_run :: proc(tr: ^core.Tr, script: []string) {
@@ -233,7 +236,7 @@ ui_run :: proc(tr: ^core.Tr, script: []string) {
 	core.tr_changes(tr, quiet = true)
 	u := Ui{w = 1600, h = 900, stale = true}
 	tables := core.Tr_Tables{shows = UI_SHOWS[:], sets = UI_SETS[:]}
-	if twice := core.tr_verbs_twice(tr, tables); twice != "" do core.tr_fail(tr, fmt.tprintf("defined twice (UI_SHOWS, UI_SETS, the core's, TR_AREAS'):%s", twice))
+	if twice := core.tr_verbs_twice(tr, tables, UI_LINE_VERBS[:]); twice != "" do core.tr_fail(tr, fmt.tprintf("defined twice (UI_SHOWS, UI_SETS, UI_LINE_VERBS, the core's, TR_AREAS'):%s", twice))
 	temp := runtime.default_temp_allocator_temp_begin()
 	defer runtime.default_temp_allocator_temp_end(temp)
 	for line in script {
@@ -362,6 +365,26 @@ ui_harness_reports :: proc(t: ^testing.T) {
 		if c.name == "clean" do testing.expectf(t, ok && tr.failures == 0, "clean: %s", msg)
 		else do testing.expectf(t, !ok && tr.failures > 0 && strings.contains(msg, c.want), "%s: not reported as %q:\n%s", c.name, c.want, out)
 	}
+}
+
+// ui_run fails a script while a name is defined twice: here an area's show named as a window's.
+@(test)
+ui_harness_names_twice :: proc(t: ^testing.T) {
+	tk_window_reset()
+	tr: core.Tr
+	context.allocator = core.tr_begin(&tr, t)
+	if !audit_ui() {
+		core.tr_stop(&tr)
+		testing.expect(t, false, "fonts")
+		return
+	}
+	ui_tr_reset()
+	defer ui_tr_reset()
+	append(&tr.areas, core.Tr_Area{tables = {shows = UI_SHOWS[:1]}})
+	ui_run(&tr, {"rows"})
+	out := strings.clone(strings.to_string(tr.out), context.temp_allocator)
+	core.tr_stop(&tr)
+	testing.expectf(t, tr.failures == 1 && strings.contains(out, "FAILED: defined twice (UI_SHOWS, UI_SETS, UI_LINE_VERBS, the core's, TR_AREAS'): show attention_keys\n"), "%s", out)
 }
 
 // One test per script, so each runs alone (--only ui_NAME) and a script cannot be left out.

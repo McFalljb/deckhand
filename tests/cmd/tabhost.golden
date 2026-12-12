@@ -297,7 +297,7 @@ as panel:101
 set host refuse
 > {"type":"browser_open","url":"https://x.example/q"}
   ! host call browser_open tab=17 req=92 caller=panel
-  [panel:101] {"ok":false,"error":"the window says no","created_id":17}
+  [panel:101] {"ok":false,"error":"the window says no"}
 > {"type":"browser_navigate","tab_id":102,"url":"https://moved.example/"}
   ! host call browser_navigate tab=0 req=93 caller=panel
   [panel:101] {"ok":false,"error":"the window says no"}
@@ -385,7 +385,7 @@ set host_clock tick
 set host pending end_first
 > {"type":"browser_read","tab_id":102}
   ! host call browser_read tab=0 req=105 caller=script
-  ! finished req=105 {"ok":true,"data":{"early":true}}
+  ! finished req=105 private {"ok":true,"data":{"early":true}}
   [script] {"ok":true,"pending":true}
 show host
   waiting=0 answers=0
@@ -446,8 +446,9 @@ as control
   ! window parked "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running." by_user
   [control] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.","by":"user","id":20}}
   ~ confirmations.pending_confirmations.# = 1
-  ~ confirmations.pending_confirmations[0] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "control", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 102, command.type = "close_tab", id = 20, key = "", summary = "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.", token = "<token>"}
+  ~ confirmations.pending_confirmations[0] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "control", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 102, command.type = "close_tab", id = 20, key = "", summary = "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.", token = "<token#1>"}
 set as_host {"close_tab":{"tab_id":102,"confirm":"$token"}}
+  $token = "<token#1>"
   [tab_host] {"ok":false,"error":"not allowed for this caller"}
 as ui
 > {"type":"set_confirm_policy","caller":"tab_host","class":"tab_close","mode":"auto"}
@@ -465,7 +466,7 @@ set as_host {"browser_popup_open":{"opener":101,"url":"https://pop.example/"}}
 set window send {"v":1,"type":"tab_host.event","id":"e1","now":true,"command":{"set_theme":{"name":"warm"}}}
   ! window {"id":"e1","v":1,"type":"result","result":{"ok":false,"error":"tab_host.event: set_theme is not one this link carries"}}
 set report {"browser_update":{"tab_id":102,"what":["title"],"title":"From the page"}}
-  ! window {"id":"e1","v":1,"type":"result","request_id":1,"result":{"ok":true}}
+  ! window {"id":"e1","v":1,"type":"result","request_id":"<inbox>","result":{"ok":true}}
   ~ tabs:10[1].title = "From the page"
 set report {"close_tab":{"tab_id":102}}
   ! host cannot send close_tab

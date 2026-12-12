@@ -56,7 +56,7 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 (those that test the window process's own core loop, such as `hidden-window`).
 
 **CI.** `ci.yml` runs path-aware lanes on pull requests (pure `web/`, `integrations/pi/`, and non-embedded docs changes skip unrelated macOS/Linux builds) and the full set on pushes to `main` and manual runs:
-- `paths`: classifies changed files (`native`, `web`, `pi`, `cef`) on pull requests (diffing `HEAD^1` on the synthetic merge commit so moving `main` cannot break path filtering);
+- `paths`: classifies changed files (`native`, `web`, `pi`, `cef`) on pull requests (diffing `HEAD^1` on the synthetic merge commit so moving `main` cannot break path filtering), and records which scenes `tests/scenes.py --changed` would select for the pull request (job summary and the `scene-selection` artifact, kept 90 days; nothing gates on it), so a later change to what pull requests run can first be checked against the failures `main` and the nightly run actually saw;
 - `holder-rev`: the holder's code changed only with a `HOLDER_REV` bump;
 - `core-boundary`: the core and holder link no window code, plus the scoped-kills guard;
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);

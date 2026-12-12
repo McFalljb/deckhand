@@ -120,8 +120,9 @@ atlas_inbox_invalidate :: proc() {
 	if atlas_cases.inbox_case != "" do atlas_case_inbox_clear()
 	else do atlas_inbox_disarm()
 	slot := &atlas_page.res[.Proposals]
+	interrupted := slot.loaded || slot.load.async.active || slot.load.err != ""
 	atlas_load_clear(&slot.load, abandon = true)
-	if slot.loaded do atlas_load_set_err(&slot.load, "Refresh Inbox to check pending proposals.")
+	if interrupted do atlas_load_set_err(&slot.load, "Refresh Inbox to check pending proposals.")
 	slot.loaded = false
 	atlas_page.proposals = nil
 }
@@ -149,28 +150,41 @@ atlas_inbox_case_index :: proc(case_id, proposal_id: string) -> int {
 	for p, i in atlas_page.proposals {
 		if p.id != proposal_id do continue
 		if idx >= 0 || p.case_id != case_id do return -1
-		if p.linked_case.case_id != case_id || p.linked_case.status != "change_ready" do return -1
+		if p.linked_case.case_id != case_id || p.linked_case.status != "change_ready" || !p.linked_case.links_proposal do return -1
 		idx = i
 	}
 	return idx
 }
 
 // Layout has now included the selected page. Keep the heading visible even for a very tall card.
-atlas_inbox_reveal :: proc() -> bool {
+atlas_inbox_reveal :: proc() -> (moved: bool) {
 	if atlas_cases.inbox_case == "" || atlas_cases.inbox_focus.active || atlas_page.res[.Cases].load.async.active || atlas_page.res[.Proposals].load.async.active do return false
 	revealed := false
-	defer atlas_case_inbox_clear(revealed)
-	if av, ok := atlas_active_view(); !ok || av != .Inbox do return false
+	defer if !moved do atlas_case_inbox_clear(revealed)
+	if av, ok := atlas_active_view(); !ok || av != .Inbox || atlas_inbox_decisions_blocked() do return false
 	i := atlas_page.inbox_selected
 	if i < 0 || i >= len(atlas_page.proposals) || i != atlas_page.inbox_expanded do return false
 	p := atlas_page.proposals[i]
 	if p.id != atlas_cases.inbox_proposal || p.case_id != atlas_cases.inbox_case do return false
+	sid := atlas_scroll_id(.Inbox)
+	view := clay.GetElementData(sid)
+	scroll := clay.GetScrollContainerData(sid)
+	if !view.found || !scroll.found || scroll.scrollPosition == nil do return false
 	row := clay.GetElementData(clay.ID("atlas_prop", u32(i)))
-	if !row.found do return false
-	revealed = true
-	box := row.boundingBox
-	box.height = min(box.height, px(160))
-	return scroll_keep_rect_visible(atlas_scroll_id(.Inbox), box, px(SP_4))
+	header := clay.GetElementData(clay.ID("atlas_prop_hdr", u32(i)))
+	if !row.found || !header.found do return false
+	clip, box, hdr := view.boundingBox, row.boundingBox, header.boundingBox
+	// Scroll changes the next frame, not this one. Never ask a small pane to fit an
+	// oversized rectangle, and never treat a failed scroll as proof of visibility.
+	pad := px(SP_4)
+	box.height = min(box.height, px(160), clip.height - 2 * pad)
+	if hdr.width <= 0 || hdr.height <= 0 || hdr.y + hdr.height > box.y + box.height do return false
+	if scroll_keep_rect_visible(sid, box, pad) {
+		atlas_page.inbox_revision += 1 // reject hits from before the scroll
+		return true
+	}
+	revealed = hdr.y >= clip.y && hdr.y + hdr.height <= clip.y + clip.height
+	return false
 }
 
 atlas_proposals_refresh :: proc(force := false) {

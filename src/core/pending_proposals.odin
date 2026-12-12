@@ -1886,8 +1886,10 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 // A proposal's linked Case as its Inbox card shows it: measured cost, clickable sess_#turn
 // citations and what the weekly verification watches (`watching`: the counter and its baseline).
 @(private = "file")
-proposal_write_case_card :: proc(b: ^strings.Builder, c: Atlas_Case) {
+proposal_write_case_card :: proc(b: ^strings.Builder, c: Atlas_Case, proposal_id: string) {
 	strings.write_string(b, `{"case_id":`); json_quote(b, c.case_id)
+	// The Case ID can recur. Prove the backlink without disclosing another proposal's ID.
+	if proposal_id != "" && c.linked_proposal_id == proposal_id do strings.write_string(b, `,"links_proposal":true`)
 	strings.write_string(b, `,"status":`); json_quote(b, c.status)
 	strings.write_string(b, `,"title":`); json_quote(b, c.title)
 	fmt.sbprintf(b, `,"severity_tier":%d,"friction_minutes":%.2f,"distinct_root_sessions":%d,"distinct_projects":%d`,
@@ -2096,7 +2098,7 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		}
 		if lc, ok := linked[p.case_id]; ok && p.case_id != "" {
 			strings.write_string(&b, `,"case":`)
-			proposal_write_case_card(&b, lc)
+			proposal_write_case_card(&b, lc, p.id)
 		}
 		fmt.sbprintf(&b, `,"created_ts":%d}`, p.created_ts)
 	}

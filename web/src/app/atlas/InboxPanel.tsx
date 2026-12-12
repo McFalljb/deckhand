@@ -90,7 +90,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange, target }: {
     const matches = proposals.filter((p) => p.id === target.linked_proposal_id);
     const p = matches[0];
     const linked = matches.length === 1 && p.case_id === target.case_id &&
-      p.case?.case_id === target.case_id && p.case.status === "change_ready";
+      p.case?.case_id === target.case_id && p.case.status === "change_ready" && p.case.links_proposal === true;
     return (
       <div class="atlas-prop-details">
         <div class="small atlas-mac-note">Inbox · Read-only here. Approve or dismiss in Deckhand on your Mac.</div>
@@ -187,8 +187,9 @@ export function AtlasInboxPanel({ phone, onWaitingChange, target }: {
   );
 }
 
-function InboxCard({ p, phone, open, toggle }: { p: ProposalItem; phone?: boolean; open: boolean; toggle: () => void }) {
+function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phone?: boolean; open: boolean; toggle: () => void }) {
   const v2 = V2_KINDS.has(p.kind);
+  const open = expanded && !v2; // only legacy details replace the warning line
   const pl = p.payload ?? {};
   const title = proposalTitle(p);
   const target = proposalTarget(p);
@@ -261,7 +262,7 @@ function InboxCard({ p, phone, open, toggle }: { p: ProposalItem; phone?: boolea
           </button>
         )}
       </div>
-      {open && !v2 ? (
+      {open ? (
         <div class="atlas-prop-details">
           {targetFile ? (
             <div class="small muted">

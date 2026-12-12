@@ -833,7 +833,8 @@ test("Inbox › fix brief: Unverified source only for an unverified Case's brief
 // ---- Cases ----
 
 const READY = caseRow({ case_id: "ready", status: "change_ready", linked_proposal_id: "p1", target_kind: "deckhand" });
-const LINKED = prop("p1", "memory", "Same", { case_id: "ready", case: READY, preview: "exact body" });
+const JOINED = { ...PCASE, case_id: "ready", links_proposal: true };
+const LINKED = prop("p1", "memory", "Same", { case_id: "ready", case: JOINED, preview: "exact body" });
 
 test("Cases → Inbox: missing, conflicting, stale and partial joins never open", async () => {
   const bundle = await loadBundle(EXPORTS);
@@ -842,8 +843,10 @@ test("Cases → Inbox: missing, conflicting, stale and partial joins never open"
     const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "atlas_cases_list" ? { cases: [READY] } : c.type === "proposal_list" ? { proposals } : {} }));
     await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights" }));
     for (proposals of [
-      [{ ...LINKED, case: undefined }], [{ ...LINKED, case: { ...READY, status: "applied" } }],
-      [{ ...LINKED, case: { ...READY, case_id: "other" } }], [{ ...LINKED, case_id: "other" }],
+      [{ ...LINKED, case: { ...PCASE, case_id: "ready" } }], // older core, no backlink proof
+      [{ ...LINKED, case: { ...JOINED, links_proposal: false } }, { ...LINKED, id: "p2" }],
+      [{ ...LINKED, case: undefined }], [{ ...LINKED, case: { ...JOINED, status: "applied" } }],
+      [{ ...LINKED, case: { ...JOINED, case_id: "other" } }], [{ ...LINKED, case_id: "other" }],
       [{ ...LINKED, id: "p10" }], [LINKED, LINKED], [],
     ]) {
       root.button("View in Inbox")!.click();
@@ -852,6 +855,24 @@ test("Cases → Inbox: missing, conflicting, stale and partial joins never open"
       assert.equal(kindCard(root, "memory"), null);
       root.button("Hide proposal")!.click();
       await flush();
+    }
+    noMacOnly(commands);
+  });
+});
+
+test("Cases → Inbox: linked V2 cards retain conflict and similarity warnings", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  for (const phone of [false, true]) await withDom(bundle, async ({ root }) => {
+    const lesson = { ...LINKED, kind: "triggered_lesson", conflict_note: "Conflicts with a rule", similar_to: "Similar to a note" };
+    const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "atlas_cases_list" ? { cases: [READY] } : { proposals: [lesson] } }));
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights", phone }));
+    for (const warning of ["Conflicts with a rule", "Similar to a note"]) {
+      root.button("View in Inbox")!.click();
+      await flush();
+      assert.ok(text(kindCard(root, "triggered_lesson")).includes(warning));
+      root.button("Hide proposal")!.click();
+      await flush();
+      lesson.conflict_note = "";
     }
     noMacOnly(commands);
   });
@@ -920,7 +941,7 @@ test("Cases → Inbox: a superseded reply cannot replace the newer proposal or s
     await flush();
     card(root, "b").button("View in Inbox")!.click();
     await flush();
-    replies[1]({ ok: true, data: { proposals: [{ ...LINKED, id: "b", case_id: "b", case: cases[1], preview: "newer" }] } });
+    replies[1]({ ok: true, data: { proposals: [{ ...LINKED, id: "b", case_id: "b", case: { ...JOINED, case_id: "b" }, preview: "newer" }] } });
     await flush();
     replies[0]({ ok: true, data: { proposals: [LINKED] } });
     await flush();

@@ -332,6 +332,7 @@ Atlas_Wire_Proposal_Payload :: struct {
 // The Case behind a proposal, for its Inbox card.
 Atlas_Wire_Proposal_Case :: struct {
 	case_id:                string   `json:"case_id"`,
+	links_proposal:         bool     `json:"links_proposal,omitempty"`, // this Case currently links to this proposal
 	status:                 string   `json:"status"`,
 	title:                  string   `json:"title"`,
 	severity_tier:          int      `json:"severity_tier"`,

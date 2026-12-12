@@ -497,6 +497,11 @@ atlas_cases_on_event :: proc(ev: core.Event) {
 // Per frame (atlas_page_tick): first replies over a separate core, and finished investigations.
 atlas_cases_tick :: proc() -> bool {
 	changed := false
+	// A failed Cases read (including timeout) invalidates this selection, not the rest of Inbox.
+	if atlas_page.inbox_selected_case != "" && atlas_page.res[.Cases].load.err != "" {
+		atlas_inbox_disarm()
+		changed = true
+	}
 	if atlas_cases.inbox_focus.active {
 		status, r := client_async_poll(&atlas_cases.inbox_focus, ATLAS_ACTION_TIMEOUT)
 		if status != .Pending {

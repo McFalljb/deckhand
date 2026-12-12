@@ -187,6 +187,43 @@ atlas_inbox_card_case_join_and_verifying :: proc(t: ^testing.T) {
 	testing.expect(t, ov.ok && strings.contains(ov.data, fmt.tprintf(`"verifying":[{{"case_id":%q`, cid)), ov.data)
 }
 
+// A recreated Case may share the old Case's deterministic ID while both proposals are pending.
+@(test)
+atlas_inbox_only_current_proposal_has_backlink :: proc(t: ^testing.T) {
+	e := ui_data_setup()
+	defer ui_data_teardown(e)
+	cid := atlas_case_make_id("pc", {"deckhand", "drawer"})
+	_, _, err := atlas_cases_upsert({case_id = cid, source_kind = "papercut", status = "observed", title = "Drawer"})
+	if !testing.expect_value(t, err, "") do return
+	ids: [2]string
+	for &id, i in ids {
+		id, _, err = pending_proposals_stage({
+			kind = "memory", case_id = cid, signature = fmt.tprintf("mem_drawer%d", i),
+			summary = "Drawer", mem_text = fmt.tprintf("Note %d", i), mem_kind = "lesson",
+		})
+		if !testing.expect(t, id != "" && err == "", err) do return
+		ok, why := atlas_cases_end_investigation(cid, "", "", "", "", id)
+		if !testing.expect(t, ok, why) do return
+	}
+	for web in ([2]bool{false, true}) {
+		r := run_command(Proposal_List{brief = true}, Caller{kind = .UI, web = web})
+		if !testing.expect(t, r.ok, r.error) do return
+		props, _ := ui_data_obj(t, r.data)["proposals"].(json.Array)
+		if !testing.expect_value(t, len(props), 2) do return
+		for pv in props {
+			po, _ := pv.(json.Object)
+			id, _ := po["id"].(json.String)
+			card, _ := po["case"].(json.Object)
+			linked, _ := card["links_proposal"].(json.Boolean)
+			case_id, _ := card["case_id"].(json.String)
+			status, _ := card["status"].(json.String)
+			testing.expect(t, string(case_id) == cid && string(status) == "change_ready", "both join the same ready Case")
+			testing.expect_value(t, bool(linked), string(id) == ids[1])
+			testing.expect(t, "linked_proposal_id" not_in card, "do not disclose another proposal ID")
+		}
+	}
+}
+
 // Copy / Draft Issue: deckhand-targeted only, re-scanned, no session handles, never posted.
 @(test)
 atlas_case_issue_draft_text :: proc(t: ^testing.T) {

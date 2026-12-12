@@ -163,9 +163,19 @@ state_json_public_snapshot :: proc(t: ^testing.T) {
 	testing.expect_value(t, i, len(ordered))
 
 	// json_path returns bare strings: keep numbers and booleans in the raw checks.
-	appearance := `"theme":"warm","reduce_motion":true,"dim_panes":true,"terminal_text_size":0,` +
-	              `"appearance":"system","light":true,"text_size":"default"`
-	testing.expect(t, strings.contains(settings, appearance), appearance)
+	members, ok = core.json_members_raw(settings)
+	testing.expect(t, ok)
+	appearance := [?]core.Json_Member {
+		{"theme", `"warm"`}, {"reduce_motion", "true"}, {"dim_panes", "true"},
+		{"terminal_text_size", "0"}, {"appearance", `"system"`}, {"light", "true"}, {"text_size", `"default"`},
+	}
+	i = 0
+	for m in members {
+		if i == len(appearance) || m.key != appearance[i].key do continue
+		testing.expectf(t, m.raw == appearance[i].raw, "settings.%s: got %s want %s", m.key, m.raw, appearance[i].raw)
+		i += 1
+	}
+	testing.expect_value(t, i, len(appearance))
 	testing.expect_value(t, core.json_path(settings, "confirm.control.tab_close"), "trusted")
 	testing.expect_value(t, core.json_path(settings, "confirm.panel.delete"), "auto")
 	testing.expect_value(t, core.json_path(settings, "confirm.script.app_quit"), "ask")

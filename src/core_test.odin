@@ -50,18 +50,25 @@ script :: core.Caller{kind = .Script}
 
 // Every command's JSON both ways, its redaction and its parser's field errors are pinned in
 // tests/command-codec/golden.txt (core/command_golden_test.odin); its samples hold no control byte
-// other than \n and \t, so that escape is checked here.
+// other than \n and \t, so that escape is checked here, with a sparse layout and a dim panel row.
 @(test)
 command_json_round_trip :: proc(t: ^testing.T) {
 	context.allocator = reset()
-	c: core.Command = core.Send_Text{tab_id = 8, text = "line1\nline2\t\x01end"}
-	text := core.command_json(c)
-	back, err := core.parse_command(text, context.temp_allocator)
-	testing.expectf(t, err == "", "%s: %s", text, err)
-	testing.expectf(t, core.command_json(back) == text, "round trip: %s -> %s", text, core.command_json(back))
+	cmds := [?]core.Command {
+		core.Send_Text{tab_id = 8, text = "line1\nline2\t\x01end"},
+		core.Set_Layout{right_width = 333.5},
+		core.Panel_Set{tab_id = 2, panel = "todos", title = "Todos", rows = {{text = "Todos 1/2", head = true}, {text = "✓ \"done\"", tone = .Dim}, {text = "○ next"}}},
+	}
+	for c in cmds {
+		text := core.command_json(c)
+		back, err := core.parse_command(text, context.temp_allocator)
+		testing.expectf(t, err == "", "%s: %s", text, err)
+		testing.expectf(t, core.command_json(back) == text, "round trip: %s -> %s", text, core.command_json(back))
+	}
 }
 
-// Before any command's fields (those: tests/command-codec/golden.txt's parse digest).
+// Before any command's fields, and three wrong types the golden's mutations do not try (the rest:
+// tests/command-codec/golden.txt's parse digest).
 @(test)
 command_parse_errors :: proc(t: ^testing.T) {
 	context.allocator = reset()
@@ -71,6 +78,9 @@ command_parse_errors :: proc(t: ^testing.T) {
 		{`{"tab_id":1}`, "missing field type"},
 		{`{"type":"nope"}`, "unknown command nope"},
 		{`{"type":"tab_exited","tab_id":1}`, "unknown command tab_exited"}, // internal only
+		{`{"type":"close_tab","tab_id":"1"}`, "tab_id must be a non-negative integer"},
+		{`{"type":"set_layout","right_open":1}`, "right_open must be a boolean"},
+		{`{"type":"set_reduce_motion","on":"yes"}`, "on must be a boolean"},
 	}
 	for b in bad {
 		_, err := core.parse_command(b[0], context.temp_allocator)

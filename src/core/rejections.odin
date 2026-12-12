@@ -21,7 +21,6 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import jg "../jsonguard"
 
 // ---- commands ----
 
@@ -54,15 +53,8 @@ Rejection_Entry :: struct {
 
 @(private = "file")
 Rejection_Store_Cache :: struct {
-	valid:      bool,
-	arena_init: bool,
-	arena:      virtual.Arena,
-	path:       string,
-	exists:     bool,
-	mtime_sec:  i64,
-	mtime_nsec: i64,
-	size:       i64,
-	entries:    [dynamic]Rejection_Entry,
+	meta:    Learning_Store_Cache,
+	entries: [dynamic]Rejection_Entry,
 }
 
 @(private = "file")
@@ -125,24 +117,13 @@ rejection_clean_rate :: proc(r: f64) -> f64 {
 }
 
 @(private = "file")
-rejection_cache_store_locked :: proc(path: string, exists: bool, mtime_sec, mtime_nsec, size: i64, src: []Rejection_Entry) {
-	if !rejection_cache.arena_init {
-		_ = virtual.arena_init_growing(&rejection_cache.arena)
-		rejection_cache.arena_init = true
-	} else {
-		virtual.arena_free_all(&rejection_cache.arena)
-	}
-	ca := virtual.arena_allocator(&rejection_cache.arena)
-	rejection_cache.path = strings.clone(path, ca)
-	rejection_cache.exists = exists
-	rejection_cache.mtime_sec = mtime_sec
-	rejection_cache.mtime_nsec = mtime_nsec
-	rejection_cache.size = size
+rejection_cache_store_locked :: proc(file: Learning_Store_File, src: []Rejection_Entry) {
+	ca := learning_store_cache_reset(&rejection_cache.meta, file)
 	rejection_cache.entries = make([dynamic]Rejection_Entry, 0, len(src), ca)
 	for e in src {
 		append(&rejection_cache.entries, rejection_entry_clone(e, ca))
 	}
-	rejection_cache.valid = true
+	rejection_cache.meta.valid = true
 }
 
 @(private = "file")
@@ -226,32 +207,20 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 	path := rejection_store_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
-	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
-	if !is_sym &&
-	   rejection_cache.valid &&
-	   rejection_cache.path == path &&
-	   rejection_cache.exists == ex &&
-	   rejection_cache.mtime_sec == mms &&
-	   rejection_cache.mtime_nsec == mmn &&
-	   rejection_cache.size == sz {
+	file, is_sym := learning_store_stat(path)
+	if !is_sym && rejection_cache.meta.valid && rejection_cache.meta.file == file {
 		for e in rejection_cache.entries {
 			append(&entries, rejection_entry_clone(e, allocator))
 		}
 		return entries, ""
 	}
 
-	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+	root, empty, rerr := learning_store_read(path, "rejected-proposals.json", REJECTION_STORE_MAX_BYTES)
 	if rerr != "" do return entries, rerr
-	if !exists || strings.trim_space(raw) == "" {
-		rejection_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
+	if empty {
+		rejection_cache_store_locked(file, entries[:])
 		return entries, ""
 	}
-	if len(raw) > REJECTION_STORE_MAX_BYTES do return entries, "rejected-proposals.json exceeds max size"
-
-	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
-	if perr != nil do return entries, "rejected-proposals.json is corrupt JSON"
-	root, rok := v.(json.Object)
-	if !rok do return entries, "rejected-proposals.json root must be a JSON object"
 	arr, aok := root["entries"].(json.Array)
 	if !aok do return entries, "rejected-proposals.json missing entries array"
 
@@ -299,7 +268,7 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (ent
 			baseline_rate_at_suppress = brate,
 		})
 	}
-	rejection_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
+	rejection_cache_store_locked(file, entries[:])
 	return entries, ""
 }
 
@@ -345,12 +314,10 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry, now_override: i6
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}\n")
-	wok, werr := memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
+	wok, werr := learning_store_write(&rejection_cache.meta, real_dir, path, strings.to_string(b))
 	if wok {
-		ex, _, mms, mmn, sz := file_stat_sig(path)
-		rejection_cache_store_locked(path, ex, mms, mmn, sz, kept[start:])
-	} else {
-		rejection_cache.valid = false
+		file, _ := learning_store_stat(path)
+		rejection_cache_store_locked(file, kept[start:])
 	}
 	return wok, werr
 }

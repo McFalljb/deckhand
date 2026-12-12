@@ -16,14 +16,12 @@ import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
-import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import jg "../jsonguard"
 import sq "../sqlite"
 
 // ---- commands ----
@@ -175,15 +173,8 @@ Atlas_Cases_Store :: struct {
 
 @(private = "file")
 Atlas_Cases_Cache :: struct {
-	valid:      bool,
-	arena_init: bool,
-	arena:      virtual.Arena,
-	path:       string,
-	exists:     bool,
-	mtime_sec:  i64,
-	mtime_nsec: i64,
-	size:       i64,
-	store:      Atlas_Cases_Store,
+	meta:  Learning_Store_Cache,
+	store: Atlas_Cases_Store,
 }
 
 @(private = "file")
@@ -394,21 +385,10 @@ atlas_cases_update_fast_counters_locked :: proc(store: ^Atlas_Cases_Store) {
 }
 
 @(private = "file")
-atlas_cases_cache_store_locked :: proc(path: string, exists: bool, mtime_sec, mtime_nsec, size: i64, src: Atlas_Cases_Store) {
-	if !atlas_cases_cache.arena_init {
-		_ = virtual.arena_init_growing(&atlas_cases_cache.arena)
-		atlas_cases_cache.arena_init = true
-	} else {
-		virtual.arena_free_all(&atlas_cases_cache.arena)
-	}
-	ca := virtual.arena_allocator(&atlas_cases_cache.arena)
-	atlas_cases_cache.path = strings.clone(path, ca)
-	atlas_cases_cache.exists = exists
-	atlas_cases_cache.mtime_sec = mtime_sec
-	atlas_cases_cache.mtime_nsec = mtime_nsec
-	atlas_cases_cache.size = size
+atlas_cases_cache_store_locked :: proc(file: Learning_Store_File, src: Atlas_Cases_Store) {
+	ca := learning_store_cache_reset(&atlas_cases_cache.meta, file)
 	atlas_cases_cache.store = atlas_cases_store_clone(src, ca)
-	atlas_cases_cache.valid = true
+	atlas_cases_cache.meta.valid = true
 	atlas_cases_update_fast_counters_locked(&atlas_cases_cache.store)
 }
 
@@ -452,7 +432,7 @@ atlas_cases_io_counts_for_test :: proc() -> (reads, writes: int) {
 atlas_cases_reset_for_test :: proc() {
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
-	atlas_cases_cache.valid = false
+	atlas_cases_cache.meta.valid = false
 	atlas_cases_count_cached = 0
 	atlas_cases_open_count_cached = 0
 	atlas_cases_last_curator_scan_ts_cached = 0
@@ -520,30 +500,18 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 	path := atlas_cases_path(context.temp_allocator)
 	if path == "" do return store, "metrics directory unavailable"
 
-	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
-	if !is_sym &&
-	   atlas_cases_cache.valid &&
-	   atlas_cases_cache.path == path &&
-	   atlas_cases_cache.exists == ex &&
-	   atlas_cases_cache.mtime_sec == mms &&
-	   atlas_cases_cache.mtime_nsec == mmn &&
-	   atlas_cases_cache.size == sz {
+	file, is_sym := learning_store_stat(path)
+	if !is_sym && atlas_cases_cache.meta.valid && atlas_cases_cache.meta.file == file {
 		return atlas_cases_store_clone(atlas_cases_cache.store, allocator), ""
 	}
 
 	atlas_cases_disk_reads += 1
-	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+	root, empty, rerr := learning_store_read(path, "atlas-cases.json", ATLAS_CASES_MAX_BYTES)
 	if rerr != "" do return store, rerr
-	if !exists || strings.trim_space(raw) == "" {
-		atlas_cases_cache_store_locked(path, ex, mms, mmn, sz, store)
+	if empty {
+		atlas_cases_cache_store_locked(file, store)
 		return store, ""
 	}
-	if len(raw) > ATLAS_CASES_MAX_BYTES do return store, "atlas-cases.json exceeds max size"
-
-	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
-	if perr != nil do return store, "atlas-cases.json is corrupt JSON"
-	root, rok := v.(json.Object)
-	if !rok do return store, "atlas-cases.json root must be a JSON object"
 
 	str_of :: proc(o: json.Object, k: string, alloc: runtime.Allocator) -> string {
 		if s, ok := o[k].(json.String); ok do return strings.clone(string(s), alloc)
@@ -750,7 +718,7 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 		append(&store.cases, c)
 	}
 
-	atlas_cases_cache_store_locked(path, ex, mms, mmn, sz, store)
+	atlas_cases_cache_store_locked(file, store)
 	return store, ""
 }
 
@@ -940,14 +908,11 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 	}
 	strings.write_string(&b, footer)
 
-	dest := fmt.tprintf("%s/%s", real_dir, filepath.base(path))
-	wok, werr := memory_write_atomic(real_dir, dest, strings.to_string(b))
+	wok, werr := learning_store_write(&atlas_cases_cache.meta, real_dir, path, strings.to_string(b))
 	if wok {
 		atlas_cases_disk_writes += 1
-		ex, _, mms, mmn, sz := file_stat_sig(path)
-		atlas_cases_cache_store_locked(path, ex, mms, mmn, sz, store^)
-	} else {
-		atlas_cases_cache.valid = false
+		file, _ := learning_store_stat(path)
+		atlas_cases_cache_store_locked(file, store^)
 	}
 	return wok, werr
 }
@@ -2310,14 +2275,8 @@ atlas_cases_stamped_papercuts_snapshot :: proc(allocator := context.temp_allocat
 	if path == "" do return stamps, "metrics directory unavailable"
 
 	// Fast path: if cache is warm and file metadata matches, copy only stamped_papercuts without cloning all cases.
-	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
-	if !is_sym &&
-	   atlas_cases_cache.valid &&
-	   atlas_cases_cache.path == path &&
-	   atlas_cases_cache.exists == ex &&
-	   atlas_cases_cache.mtime_sec == mms &&
-	   atlas_cases_cache.mtime_nsec == mmn &&
-	   atlas_cases_cache.size == sz {
+	file, is_sym := learning_store_stat(path)
+	if !is_sym && atlas_cases_cache.meta.valid && atlas_cases_cache.meta.file == file {
 		for sp in atlas_cases_cache.store.stamped_papercuts {
 			stamps[strings.clone(sp.id, allocator)] = atlas_stamped_papercut_clone(sp, allocator)
 		}

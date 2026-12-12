@@ -18,14 +18,12 @@ import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
-import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import jg "../jsonguard"
 
 // ---- commands ----
 
@@ -148,15 +146,8 @@ Pending_Proposal :: struct {
 
 @(private = "file")
 Pending_Proposals_Cache :: struct {
-	valid:      bool,
-	arena_init: bool,
-	arena:      virtual.Arena,
-	path:       string,
-	exists:     bool,
-	mtime_sec:  i64,
-	mtime_nsec: i64,
-	size:       i64,
-	entries:    [dynamic]Pending_Proposal,
+	meta:    Learning_Store_Cache,
+	entries: [dynamic]Pending_Proposal,
 }
 
 @(private = "file")
@@ -181,7 +172,7 @@ pending_proposals_io_counts_for_test :: proc() -> (reads, writes: int) {
 pending_proposals_reset_cache_for_test :: proc() {
 	sync.lock(&pending_proposals_mu)
 	defer sync.unlock(&pending_proposals_mu)
-	pending_proposals_cache.valid = false
+	pending_proposals_cache.meta.valid = false
 	pending_proposals_disk_reads = 0
 	pending_proposals_disk_writes = 0
 }
@@ -258,24 +249,13 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 }
 
 @(private = "file")
-pending_proposals_cache_store_locked :: proc(path: string, exists: bool, mtime_sec, mtime_nsec, size: i64, src: []Pending_Proposal) {
-	if !pending_proposals_cache.arena_init {
-		_ = virtual.arena_init_growing(&pending_proposals_cache.arena)
-		pending_proposals_cache.arena_init = true
-	} else {
-		virtual.arena_free_all(&pending_proposals_cache.arena)
-	}
-	ca := virtual.arena_allocator(&pending_proposals_cache.arena)
-	pending_proposals_cache.path = strings.clone(path, ca)
-	pending_proposals_cache.exists = exists
-	pending_proposals_cache.mtime_sec = mtime_sec
-	pending_proposals_cache.mtime_nsec = mtime_nsec
-	pending_proposals_cache.size = size
+pending_proposals_cache_store_locked :: proc(file: Learning_Store_File, src: []Pending_Proposal) {
+	ca := learning_store_cache_reset(&pending_proposals_cache.meta, file)
 	pending_proposals_cache.entries = make([dynamic]Pending_Proposal, 0, len(src), ca)
 	for p in src {
 		append(&pending_proposals_cache.entries, pending_proposal_clone(p, ca))
 	}
-	pending_proposals_cache.valid = true
+	pending_proposals_cache.meta.valid = true
 }
 
 // Fast in-memory count of pending review proposals (ZERO disk I/O — safe for core_tick).
@@ -537,14 +517,8 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 	path := pending_proposals_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
-	ex, is_sym, mms, mmn, sz := file_stat_sig(path)
-	if !is_sym &&
-	   pending_proposals_cache.valid &&
-	   pending_proposals_cache.path == path &&
-	   pending_proposals_cache.exists == ex &&
-	   pending_proposals_cache.mtime_sec == mms &&
-	   pending_proposals_cache.mtime_nsec == mmn &&
-	   pending_proposals_cache.size == sz {
+	file, is_sym := learning_store_stat(path)
+	if !is_sym && pending_proposals_cache.meta.valid && pending_proposals_cache.meta.file == file {
 		for p in pending_proposals_cache.entries {
 			append(&entries, pending_proposal_clone(p, allocator))
 		}
@@ -553,19 +527,13 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 	}
 
 	pending_proposals_disk_reads += 1
-	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+	root, empty, rerr := learning_store_read(path, "pending-proposals.json", PENDING_PROPOSALS_MAX_BYTES)
 	if rerr != "" do return entries, rerr
-	if !exists || strings.trim_space(raw) == "" {
+	if empty {
 		pending_proposals_count_cached = 0
-		pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
+		pending_proposals_cache_store_locked(file, entries[:])
 		return entries, ""
 	}
-	if len(raw) > PENDING_PROPOSALS_MAX_BYTES do return entries, "pending-proposals.json exceeds max size"
-
-	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
-	if perr != nil do return entries, "pending-proposals.json is corrupt JSON"
-	root, rok := v.(json.Object)
-	if !rok do return entries, "pending-proposals.json root must be a JSON object"
 	arr, aok := root["proposals"].(json.Array)
 	if !aok do return entries, "pending-proposals.json missing proposals array"
 
@@ -753,7 +721,7 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 		append(&entries, np)
 	}
 	pending_proposals_count_cached = len(entries)
-	pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[:])
+	pending_proposals_cache_store_locked(file, entries[:])
 	return entries, ""
 }
 
@@ -978,15 +946,12 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 		strings.write_string(&b, serialized[i])
 	}
 	strings.write_string(&b, footer)
-	dest := fmt.tprintf("%s/%s", real_dir, filepath.base(path))
-	wok, werr := memory_write_atomic(real_dir, dest, strings.to_string(b))
+	wok, werr := learning_store_write(&pending_proposals_cache.meta, real_dir, path, strings.to_string(b))
 	if wok {
 		pending_proposals_disk_writes += 1
 		pending_proposals_count_cached = kept
-		ex, _, mms, mmn, sz := file_stat_sig(path)
-		pending_proposals_cache_store_locked(path, ex, mms, mmn, sz, entries[keep_from:])
-	} else {
-		pending_proposals_cache.valid = false
+		file, _ := learning_store_stat(path)
+		pending_proposals_cache_store_locked(file, entries[keep_from:])
 	}
 	return wok, werr
 }

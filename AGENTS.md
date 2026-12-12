@@ -25,6 +25,19 @@ beside shells, an editor, browser tabs and files. The app is Odin (`src/`, the c
 - Never run scenes in the `paid` tier (they start a real pi against paid models), and never start
   a real `pi`, `claude` or `codex` from a test.
 
+## Testing rules (anti-lock-in)
+
+1. Test a requirement, reported bug or independent invariant, not the code you just wrote. Reuse
+   an existing check first.
+2. Prefer observable results through the owning public API, command, wire or file format. Read
+   internals only for setup or a named property the surface cannot establish.
+3. Prefer a compact case, relation, model or replayable seeded sequence to another fixture or
+   scenario. Prove the intended branch or effect actually ran.
+4. Delete true duplicates. Replace unique coverage only after showing equivalent failure detection
+   at the same blocking tier and on the same platforms. Never weaken bounds or quarantine failures.
+5. Report test footprint, elapsed time and faults caught as evidence, not quotas. Make failures
+   actionable and independently reproducible. See [Testing practices](docs/TESTING.md#testing-practices).
+
 ## Rules (from CONTRIBUTING.md and DEVELOPING.md)
 
 - One change per pull request; a bug fix comes with a test that failed before the fix.

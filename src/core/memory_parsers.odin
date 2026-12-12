@@ -374,7 +374,8 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 // dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
 // assign_ok (call_text, which redacts assignments' values itself): an `export` that only assigns
 // (`export A=1 B`) and an `env` that only sets variables for a command (`env -i -u X A=1 cmd`, the
-// command still judged) are not denied; a bare `env`, `export`, `export -p` and the rest still are.
+// command still judged) are not denied; a bare `env`, `export`, `export -p` and the rest still are,
+// and so is any of them nested in `sh -c`, `su -c` or `ssh` (the redaction does not look inside).
 @(private = "package")
 memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0, assign_ok := false) -> bool {
 	if cmd == "" do return false
@@ -563,13 +564,13 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0, assign_ok := 
 		case "bash", "sh", "zsh", "dash", "fish":
 			for a, ai in args {
 				if (a == "-c" || a == "-lc" || a == "-cl" || a == "--command") && ai + 1 < len(args) {
-					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1, assign_ok) do return true
+					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
 				}
 			}
 		case "su":
 			for a, ai in args {
 				if (a == "-c" || a == "--command") && ai + 1 < len(args) {
-					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1, assign_ok) do return true
+					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
 				}
 			}
 		case "ssh":
@@ -585,7 +586,7 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0, assign_ok := 
 			if ai < len(args) do ai += 1 // destination host
 			if ai < len(args) {
 				remote := strings.join(args[ai:], " ", context.temp_allocator)
-				if memory_shell_cmd_is_secret_denied(remote, depth + 1, assign_ok) do return true
+				if memory_shell_cmd_is_secret_denied(remote, depth + 1) do return true
 			}
 		}
 	}

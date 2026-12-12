@@ -3099,6 +3099,13 @@ tool_calls_call_text_assignments :: proc(t: ^testing.T) {
 		{"export FOO=a13v; printenv", TOOL_SECRET_REDACTED_OP},
 		{"env FOO=a14v printenv", TOOL_SECRET_REDACTED_OP},
 		{"env -0", TOOL_SECRET_REDACTED_OP},
+		// Forms the assignment pass does not read as the denylist does: kept whole <secret_redacted>.
+		{"export 'FOO=a16v'; make", TOOL_SECRET_REDACTED_OP},
+		{"env 'FOO=a17v' make", TOOL_SECRET_REDACTED_OP},
+		{"sh -c 'export FOO=a18v; make'", TOOL_SECRET_REDACTED_OP},
+		{"echo $(export FOO=a19v; make)", TOOL_SECRET_REDACTED_OP},
+		{`export "FOO"=a20v; make`, TOOL_SECRET_REDACTED_OP},
+		{`bash -lc "env FOO=a21v make"`, TOOL_SECRET_REDACTED_OP},
 	}
 	b := strings.builder_make()
 	fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"cta","timestamp":%q,"cwd":%q}}`+"\n", tc_iso_at(t0), env.proj)
@@ -3117,7 +3124,7 @@ tool_calls_call_text_assignments :: proc(t: ^testing.T) {
 		testing.expectf(t, got == c[1], "%q: stored %q, want %q", c[0], got, c[1])
 		testing.expectf(t, (res == "<null>") == (c[1] == TOOL_SECRET_REDACTED_OP), "%q: result %q", c[0], res)
 	}
-	for v in ([?]string{"a1v", "a2v", "a3v", "a4v", "a5v", "a6v", "a7v", "a8v", "a9v", "a11v", "a12v", "a13v", "a14v", "a15v"}) {
+	for v in ([?]string{"a1v", "a2v", "a3v", "a4v", "a5v", "a6v", "a7v", "a8v", "a9v", "a11v", "a12v", "a13v", "a14v", "a15v", "a16v", "a17v", "a18v", "a19v", "a20v", "a21v"}) {
 		testing.expectf(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text WHERE instr(args, ?1) > 0", v) == 0, "call_text kept the value %q", v)
 	}
 }

@@ -2463,9 +2463,9 @@ tc_result_head_tail :: proc(mem_red_out: string, alloc: runtime.Allocator) -> st
 @(private = "file")
 tc_call_args_text :: proc(canon_name, op_class, red_shell_cmd: string, inp: json.Value, home, real_home: string, alloc: runtime.Allocator) -> string {
 	if op_class == TOOL_SECRET_REDACTED_OP do return TOOL_SECRET_REDACTED_OP
-	red := ""
+	red, cmd := "", ""
 	if tc_is_shell_tool(canon_name) {
-		cmd := memory_tool_extract_shell_cmd(inp)
+		cmd = memory_tool_extract_shell_cmd(inp)
 		if memory_shell_cmd_is_secret_denied(cmd, assign_ok = true) || memory_shell_cmd_has_secret_path(cmd, home, real_home, tc_path_is_secret_wide) {
 			return TOOL_SECRET_REDACTED_OP
 		}
@@ -2480,7 +2480,32 @@ tc_call_args_text :: proc(canon_name, op_class, red_shell_cmd: string, inp: json
 	}
 	red = strings.trim_space(cut_utf8(red, 4 * CALL_TEXT_ARGS_MAX_BYTES)) // the home folder shortens it, by less than that
 	if red == "" do return ""
-	return strings.clone(cut_utf8(tc_redact_call_text(tc_scrub_home(red, home, real_home)), CALL_TEXT_ARGS_MAX_BYTES), alloc)
+	out := cut_utf8(tc_redact_call_text(tc_scrub_home(red, home, real_home)), CALL_TEXT_ARGS_MAX_BYTES)
+	if (strings.contains(cmd, "export") || strings.contains(cmd, "env")) && tc_ct_assignment_left(cmd, out) do return TOOL_SECRET_REDACTED_OP
+	return strings.clone(out, alloc)
+}
+
+// The denylist reads a command's unquoted tokens, and inside $(...); the assignment pass reads its
+// raw words. A value an `export` or `env` sets, as the denylist reads it, that is still in the
+// stored text means they read it differently (`export 'A=x'`, `echo $(export A=x)`): the call is
+// kept whole <secret_redacted> rather than parsed further. A value that is there by coincidence only
+// suppresses more.
+@(private = "file")
+tc_ct_assignment_left :: proc(cmd, stored: string) -> bool {
+	segs := make([dynamic]string, 0, 8, context.temp_allocator)
+	memory_shell_extract_segments(cmd, &segs)
+	for seg in segs {
+		toks := memory_shell_tokenize(seg)
+		fi := memory_shell_cmd_start_idx(toks[:])
+		if fi >= len(toks) do continue
+		base := strings.to_lower(toks[fi][strings.last_index_byte(toks[fi], '/') + 1:], context.temp_allocator)
+		if base != "export" && base != "env" do continue
+		for tok in toks[fi + 1:] {
+			eq := strings.index_byte(tok, '=')
+			if eq > 0 && eq + 1 < len(tok) && !tc_ct_env_allowed(tok[:eq]) && strings.contains(stored, tok[eq + 1:]) do return true
+		}
+	}
+	return false
 }
 
 // A result is kept only for a call whose output the memory index would show (tc_call_args_text).

@@ -55,7 +55,7 @@ wt_ensure_template :: proc(t: ^testing.T) {
 	gone := fmt.tprintf("%s/proj-gone", root)
 	unmerged := fmt.tprintf("%s/proj-unmerged", root)
 	if os.make_directory_all(main) != nil do testing.fail_now(t, main)
-	wt_git(t, main, "init", "-q")
+	wt_git(t, main, "init", "-q", "-b", "main")
 	wt_write(t, fmt.tprintf("%s/a.txt", main), "a\n")
 	wt_write(t, fmt.tprintf("%s/.gitignore", main), "node_modules/\ndist/\n.env*\n")
 	wt_git(t, main, "add", ".")
@@ -110,9 +110,14 @@ wt_write :: proc(t: ^testing.T, path, text: string) {
 // the main checkout. ok = false without git.
 @(private = "file")
 wt_setup :: proc(t: ^testing.T, full := false) -> (f: Wt_Fixture, ok: bool) {
-	context.allocator = tk_window_reset()
-	core.files_refresh()
-	for dir in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) {
+	// git_run uses posix_spawnp from the test process's cwd (git changes
+	// directories later, with -C). Empty PATH entries also mean that cwd.
+	path, set := os.lookup_env("PATH", context.temp_allocator)
+	if !set do path = "/usr/bin:/bin"
+	cwd, err := os.get_working_directory(context.temp_allocator)
+	if err != nil do testing.fail_now(t, "cannot resolve PATH for git")
+	for entry in strings.split(path == "" ? "." : path, ":", context.temp_allocator) {
+		dir := strings.has_prefix(entry, "/") ? entry : fmt.tprintf("%s/%s", cwd, entry)
 		if !core.exe_in(dir, "git") do continue
 		ok = true
 		break
@@ -122,6 +127,20 @@ wt_setup :: proc(t: ^testing.T, full := false) -> (f: Wt_Fixture, ok: bool) {
 	parent := core.tk_dir(t, "deckhand-wt-test")
 	core.tk_env(t, "HOME", parent)
 	core.tk_env(t, "GIT_CONFIG_NOSYSTEM", "1")
+	// A fake HOME alone doesn't stop inherited Git settings redirecting
+	// writes outside the fixture. Dropping COUNT disables all key/value pairs.
+	for name in ([]string{
+		"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH",
+		"GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_NO_REPLACE_OBJECTS",
+		"GIT_NAMESPACE", "GIT_PREFIX", "GIT_INTERNAL_SUPER_PREFIX",
+		"GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "XDG_CONFIG_HOME",
+		"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_EXEC_PATH",
+	}) {
+		core.tk_env_unset(t, name)
+	}
+	context.allocator = tk_window_reset()
+	core.files_refresh()
 	wt_ensure_template(t)
 	f.root = fmt.aprintf("%s/repo", parent)
 	if !wt_clone_dir(full ? wt_tmpl_root : wt_tmpl_linked, f.root) do testing.fail_now(t, "copy worktree fixture")

@@ -22,6 +22,7 @@ Atlas_Cases_List.source_kind
 Atlas_Cases_List.status
 Atlas_Fix_Session_Open.case_id
 Atlas_Fix_Session_Open.expected_prompt_hash
+Atlas_Fix_Session_Open.isolate_hash
 Atlas_Fix_Session_Preview.case_id
 Atlas_Investigate.case_id
 Atlas_Investigate.problem_id

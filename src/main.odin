@@ -1517,6 +1517,8 @@ confirm_action_feedback :: proc(cmd: core.Command) -> (label, done: string) {
 		return "Discard changes", ""
 	case core.Quit:
 		return "Quit", ""
+	case core.Atlas_Fix_Session_Open: // a new isolated worktree: made on the core's worker, the session opens once it is ready
+		return "Open Fix Session", "Preparing the worktree…"
 	}
 	return "Confirm", ""
 }
@@ -1554,6 +1556,7 @@ confirm_pending :: proc(token: string) {
 		case core.Rename_Path: cmd = core.Rename_Path{from = c.from, to = c.to, confirm = token}
 		case core.Fs_Copy:     cmd = core.Fs_Copy{from = c.from, to = c.to, unique = c.unique, confirm = token}
 		case core.Worktree_Cleanup: cmd = core.Worktree_Cleanup{path = c.path, confirm = token}
+		case core.Atlas_Fix_Session_Open: cmd = core.Atlas_Fix_Session_Open{case_id = c.case_id, project_id = c.project_id, expected_prompt_hash = c.expected_prompt_hash, isolate_hash = c.isolate_hash, confirm = token}
 		case core.Job_Delete:  cmd = core.Job_Delete{job = c.job, confirm = token}
 		case core.Changes_Discard: cmd = core.Changes_Discard{tab_id = c.tab_id, path = c.path, status = c.status, second = c.second, confirm = token}
 		case core.Markdown_Follow: cmd = core.Markdown_Follow{tab_id = c.tab_id, url = c.url, confirm = token}

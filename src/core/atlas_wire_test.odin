@@ -148,6 +148,7 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Case_Issue_Draft,
 	Atlas_Wire_Fix_Session_Preview,
 	Atlas_Wire_Fix_Session_Project,
+	Atlas_Wire_Fix_Session_Isolate,
 	Atlas_Wire_Fix_Session_Open,
 	Atlas_Wire_Health_Retry,
 	Atlas_Wire_Investigate_Queued,
@@ -1792,6 +1793,10 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	}
 	fo: Atlas_Wire_Fix_Session_Open
 	_ = wire_check(t, "atlas_fix_session_open", `{"case_id":"case_pc_0123456789ab","project_id":3,"session":7,"tab_id":12,"pi_session_id":"0a1b2c3d-pi","prompt_hash":"9f2c0e11","submits":false}`, &fo, &marks)
+	fi: Atlas_Wire_Fix_Session_Preview // with isolate: a worktree that can be made, one that is blocked, and none
+	_ = wire_check(t, "atlas_fix_session_preview isolate", `{"case_id":"case_pc_0123456789ab","prompt":"Fix Session","prompt_hash":"9f2c0e11","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi-subagents","project_id":3,"suggested_project_id":0,"projects":[],"isolate":{"destination":"/w/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_branch":"main","base_commit":"0123456789abcdef0123456789abcdef01234567","blocked":"its branch is already there","hash":"5d41402a"}}`, &fi, &marks)
+	_ = wire_check(t, "atlas_fix_session_preview isolate error", `{"case_id":"case_pc_0123456789ab","prompt":"Fix Session","prompt_hash":"9f2c0e11","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi-subagents","project_id":3,"suggested_project_id":0,"projects":[],"isolate":{"error":"the project is not a git repository"}}`, &fi, &marks)
+	_ = wire_check(t, "atlas_fix_session_open isolate", `{"case_id":"case_pc_0123456789ab","project_id":3,"session":0,"tab_id":0,"pi_session_id":"","preparing":true,"branch":"fix/fix-0123456789ab","prompt_hash":"9f2c0e11","submits":false}`, &fo, &marks)
 	hr: Atlas_Wire_Health_Retry
 	_ = wire_check(t, "atlas_health_retry", `{"retried":true,"was_paused":true,"model":"test/review-model","kind":"auth"}`, &hr, &marks)
 	pa: Atlas_Wire_Proposal_Approve

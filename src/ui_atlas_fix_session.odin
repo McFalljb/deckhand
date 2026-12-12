@@ -8,6 +8,11 @@ package main
 // changed since its preview, one still opening...) shows the core's reason and previews again, so
 // the drawer always holds the text Open would send; nothing depends on the reason's wording.
 // Changing the project previews again too.
+//
+// "Open in a new isolated worktree…" (opt-in) previews again with isolate: the drawer then shows
+// the new folder, the new branch and the exact base commit, and Open sends the preview's isolate
+// hash. The core asks in the confirmation bar first; once confirmed it makes the worktree on a
+// worker and opens the session there (its toasts say when).
 
 import "base:runtime"
 import "core:fmt"
@@ -23,6 +28,7 @@ Atlas_Fix_State :: struct {
 	preview:     core.Atlas_Wire_Fix_Session_Preview, // in arena
 	has_preview: bool,
 	project_id:  u64, // Fix in: the picked project (0 = none yet)
+	isolate:     bool, // in a new isolated worktree of that project (the preview has its isolate block)
 	seq:         u64, // the newest preview asked for (older replies go nowhere)
 	note:        string, // heap: why it was previewed again, still opening, or an error
 	note_err:    bool,
@@ -61,8 +67,9 @@ atlas_fix_preview :: proc(case_id: string, project_id: u64) {
 	f := &atlas_cases.fix
 	f.seq += 1
 	f.has_preview = false
+	if project_id == 0 do f.isolate = false
 	cid := strings.clone(case_id, context.temp_allocator)
-	_ = atlas_op_start(.Fix_Session_Preview, core.Atlas_Fix_Session_Preview{case_id = cid, project_id = project_id}, key = cid, uval = f.seq)
+	_ = atlas_op_start(.Fix_Session_Preview, core.Atlas_Fix_Session_Preview{case_id = cid, project_id = project_id, isolate = f.isolate}, key = cid, uval = f.seq)
 }
 
 atlas_fix_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
@@ -108,13 +115,18 @@ atlas_fix_open_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string,
 	_ = atlas_decode_temp(r.data, &w)
 	if w.tab_id != 0 do ui_do(core.Focus_Tab{w.tab_id}) // its text is pasted, never submitted (w.submits is false)
 	if atlas_fix_drawer_case() == key do atlas_drawer_clear()
-	toast_show("Fix Session opened. Its text is in the pi input, not sent: read it, then press Enter.")
+	if w.preparing do toast_show("Preparing the worktree… The Fix Session opens there once it is ready.")
+	else do toast_show("Fix Session opened. Its text is in the pi input, not sent: read it, then press Enter.")
 	return true
 }
 
 @(private = "file")
 atlas_fix_open_fail :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string, _: u64, _: bool) -> bool {
 	msg := r.error != "" ? r.error : "The Fix Session did not open"
+	if r.error == "needs_confirmation" { // an isolated worktree: the bar asks (main.odin's confirm_pending resends it)
+		atlas_fix_set_note(key, "Confirm it in the bar at the top: only then is the worktree made and the session opened there.")
+		return true
+	}
 	if atlas_fix_drawer_case() != key {
 		toast_show(msg, err = true)
 		return true
@@ -188,6 +200,17 @@ atlas_fix_drawer :: proc(d: Atlas_Drawer_Fix_Session, w: f32) {
 			if f.note_err do ui_err_line(f.note, iw, max_lines = 3)
 			else do atlas_wrap_text(f.note, iw, th.waiting, 3)
 		}
+		if f.isolate && f.has_preview {
+			iso := f.preview.isolate
+			if iso.error != "" do ui_err_line(iso.error, iw, max_lines = 3)
+			else {
+				atlas_wrap_text("Makes a new worktree, then opens the session there. Nothing in the project's folder changes.", iw, th.text_secondary, 2)
+				atlas_wrap_text(fmt.tprintf("Folder (new): %s", iso.destination), iw, th.text, 3)
+				atlas_wrap_text(fmt.tprintf("Branch (new): %s", iso.branch), iw, th.text, 2)
+				atlas_wrap_text(fmt.tprintf("Base: %s at %s", iso.base_branch, iso.base_commit), iw, th.text, 3)
+				if iso.blocked != "" do ui_err_line(fmt.tprintf("Cannot make it now: %s", iso.blocked), iw, max_lines = 3)
+			}
+		}
 		atlas_wrap_text("The text a new pi session's input is pre-filled with:", iw, th.text_secondary, 2)
 		if clay.UI(clay.ID("atlas_fix_prompt"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(SP_2))}, backgroundColor = cc(th.bg_app), cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM))}) {
 			if f.has_preview {
@@ -196,9 +219,11 @@ atlas_fix_drawer :: proc(d: Atlas_Drawer_Fix_Session, w: f32) {
 				clay.Text("Building the text…", txt_single(th.text_muted, FONT_UI_SMALL))
 			}
 		}
-		can_open := f.has_preview && f.project_id != 0 && !opening
-		acts := [2]Atlas_Case_Action{
-			{id = clay.ID("atlas_fix_open"), label = opening ? "Opening…" : "Open Fix Session", hit = {what = .Case_Fix_Open}, active = can_open, disabled = !can_open},
+		can_open := f.has_preview && f.project_id != 0 && !opening && (!f.isolate || atlas_fix_isolate_ready())
+		open_lbl := f.isolate ? "Open in a new isolated worktree" : "Open Fix Session"
+		acts := [3]Atlas_Case_Action{
+			{id = clay.ID("atlas_fix_open"), label = opening ? "Opening…" : open_lbl, hit = {what = .Case_Fix_Open}, active = can_open, disabled = !can_open},
+			{id = clay.ID("atlas_fix_isolate"), label = f.isolate ? "In the project's folder instead" : "Open in a new isolated worktree…", hit = {what = .Case_Fix_Isolate}, disabled = opening || f.project_id == 0},
 			{id = clay.ID("atlas_fix_cancel"), label = "Cancel", hit = {what = .Case_Drawer_Close}, disabled = opening},
 		}
 		atlas_cases_actions(acts[:], iw)
@@ -230,13 +255,28 @@ atlas_fix_click :: proc(h: Hit_Atlas) -> bool {
 	case .Case_Fix_Open:
 		cid := atlas_fix_drawer_case()
 		if cid == "" || !f.has_preview || f.project_id == 0 || atlas_op_in_flight(.Fix_Session_Open) do break
+		if f.isolate && !atlas_fix_isolate_ready() do break
 		cid = strings.clone(cid, context.temp_allocator)
 		hash := strings.clone(f.preview.prompt_hash, context.temp_allocator)
+		ihash := f.isolate ? strings.clone(f.preview.isolate.hash, context.temp_allocator) : ""
 		atlas_fix_set_note(cid, "")
-		_ = atlas_op_start(.Fix_Session_Open, core.Atlas_Fix_Session_Open{case_id = cid, project_id = f.project_id, expected_prompt_hash = hash}, key = cid)
+		_ = atlas_op_start(.Fix_Session_Open, core.Atlas_Fix_Session_Open{case_id = cid, project_id = f.project_id, expected_prompt_hash = hash, isolate_hash = ihash}, key = cid)
+	case .Case_Fix_Isolate:
+		cid := atlas_fix_drawer_case()
+		if cid == "" || f.project_id == 0 || atlas_op_in_flight(.Fix_Session_Open) do break
+		f.isolate = !f.isolate
+		atlas_fix_set_note(cid, "")
+		atlas_fix_preview(cid, f.project_id)
 	case:
 		return false
 	}
 	app.redraw = true
 	return true
+}
+
+// The isolate preview names a worktree that can be made now.
+@(private = "file")
+atlas_fix_isolate_ready :: proc() -> bool {
+	iso := atlas_cases.fix.preview.isolate
+	return atlas_cases.fix.has_preview && iso.error == "" && iso.blocked == "" && iso.hash != ""
 }

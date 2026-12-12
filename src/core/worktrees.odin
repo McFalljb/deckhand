@@ -101,6 +101,7 @@ Wt_Repo :: struct {
 	arena:          virtual.Arena, // everything below
 	main:           string, // the main checkout's folder ("" = a bare repository)
 	default_branch: string, // what "merged" and ahead/behind compare with ("" = none found)
+	default_head:   string, // its full commit id at the scan ("" = unknown; an isolated Fix Session's base)
 	checkouts:      [dynamic]Wt_Checkout,
 	branches:       [dynamic]Wt_Branch,
 	err:            string,
@@ -359,7 +360,7 @@ wt_within :: proc(path, root: string) -> bool {
 
 // ---- the scan (any thread; temp allocator) ----
 
-// Lines of fields split by \x1f: "R main default", "W path branch head
+// Lines of fields split by \x1f: "R main default default_head", "W path branch head
 // flags dirty", "B name upstream track date ahead behind merged subject",
 // "E message". Values holding a line break or \x1f are left out.
 wt_scan :: proc(common, dir: string) -> string {
@@ -409,15 +410,16 @@ wt_scan :: proc(common, dir: string) -> string {
 	// local branches: name, upstream, its track, last commit date and subject
 	Br :: struct {
 		name, upstream, track, date, subject: string,
+		head:                                 string, // its commit id
 		ab:                                   string, // "A B" vs the default branch
 		merged:                               bool,
 	}
 	brs := make([dynamic]Br, context.temp_allocator)
-	if refs, rok := git_run(at, "for-each-ref", "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)", "refs/heads"); rok {
+	if refs, rok := git_run(at, "for-each-ref", "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(objectname)%00%(subject)", "refs/heads"); rok {
 		for l in strings.split_lines(refs, context.temp_allocator) {
 			f := strings.split(l, "\x00", context.temp_allocator)
-			if len(f) < 5 || f[0] == "" do continue
-			append(&brs, Br{name = f[0], upstream = f[1], track = f[2], date = f[3], subject = f[4]})
+			if len(f) < 6 || f[0] == "" do continue
+			append(&brs, Br{name = f[0], upstream = f[1], track = f[2], date = f[3], head = f[4], subject = f[5]})
 		}
 	}
 	has_local :: proc(brs: []Br, name: string) -> bool {
@@ -453,7 +455,9 @@ wt_scan :: proc(common, dir: string) -> string {
 			for l in strings.split_lines(m, context.temp_allocator) do for &x in brs do if x.name == l do x.merged = true
 		}
 	}
-	line(&b, "R", clean(main) ? main : "", clean(def) ? def : "")
+	def_head := ""
+	for x in brs do if x.name == def do def_head = x.head
+	line(&b, "R", clean(main) ? main : "", clean(def) ? def : "", clean(def_head) ? def_head : "")
 	for w, i in wts {
 		if i >= WT_MAX || !clean(w.path) || !clean(w.branch) do continue
 		flags := strings.builder_make(context.temp_allocator)
@@ -549,7 +553,7 @@ worktrees_done :: proc(c: Worktrees_Done) -> bool {
 	a := virtual.arena_allocator(&r.arena)
 	r.checkouts = make([dynamic]Wt_Checkout, a)
 	r.branches = make([dynamic]Wt_Branch, a)
-	r.main, r.default_branch, r.err = "", "", ""
+	r.main, r.default_branch, r.default_head, r.err = "", "", "", ""
 	num :: proc(s: string) -> int {
 		n, ok := strconv.parse_int(s)
 		return ok ? n : -1
@@ -563,6 +567,7 @@ worktrees_done :: proc(c: Worktrees_Done) -> bool {
 			if len(f) < 3 do continue
 			r.main = strings.clone(f[1], a)
 			r.default_branch = strings.clone(f[2], a)
+			if len(f) > 3 do r.default_head = strings.clone(f[3], a)
 		case "W":
 			if len(f) < 8 do continue
 			fl := f[4]

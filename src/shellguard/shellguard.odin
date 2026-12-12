@@ -1,8 +1,9 @@
 package shellguard
 
-// The deterministic shell command matcher (zero regex, zero arbitrary rules) for the fixed
-// command_guard rules, shared by the core's runtime policies (src/core/runtime_policies.odin) and
-// the CLI's PreToolUse hook (tools/deckhand-cli/hooks.odin). A leaf package: core:strings only.
+// The deterministic shell command matcher (zero regex, zero arbitrary rules): guard specs of
+// literal words, numbers and globs (guard.odin) and the fixed command_guard rules as four built-in
+// specs, shared by the core's runtime policies (src/core/runtime_policies.odin) and the CLI's
+// PreToolUse hook (tools/deckhand-cli/hooks.odin). A leaf package: core packages only.
 
 import "core:strings"
 
@@ -39,13 +40,12 @@ cmd_basename :: proc(tok: string) -> string {
 	return s
 }
 
+// Where the command word starts: past leading env assignments (FOO=bar), shell keywords and the
+// vetted wrappers (command, env, sudo, timeout, xargs, …). wait_cap: `timeout N cmd` waits at most N
+// seconds. i == len(tokens): no command.
 @(private)
-segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool) -> bool {
-	if len(tokens) == 0 do return false
-	wait_cap := f64(1e18) // `timeout N cmd` waits at most N seconds
-
-	// Skip leading env assignments (FOO=bar) and common command wrappers/keywords.
-	i := 0
+skip_wrappers :: proc(tokens: []string, quoted: []bool) -> (i: int, wait_cap: f64) {
+	wait_cap = 1e18
 	for i < len(tokens) {
 		tok := tokens[i]
 		if tok == "" {
@@ -146,47 +146,73 @@ segment_matches_rule :: proc(rule: string, tokens: []string, quoted: []bool) -> 
 		}
 		break
 	}
+	return
+}
 
-	if i >= len(tokens) do return false
-	cmd := cmd_basename(tokens[i])
-
-	switch rule {
-	case RULE_PREFER_RG:
-		return cmd == "grep" || cmd == "egrep" || cmd == "fgrep"
-	case RULE_PREFER_FD:
-		return cmd == "find"
-	case RULE_TESTS_BEFORE_PUSH:
-		if cmd != "git" do return false
-		// Skip global git flags (e.g. git -C /repo --no-pager -c k=v push ...)
-		j := i + 1
-		for j < len(tokens) && strings.has_prefix(tokens[j], "-") {
-			fl := tokens[j]
-			if fl == "--" {
-				j += 1
-				break
-			}
-			j += 1
-			switch fl {
-			case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix":
-				if j < len(tokens) do j += 1
-			}
+// Value-taking global flags skipped before a command's subcommand (git -C /repo push). Other
+// commands: leading flags are skipped one token each.
+@(private)
+flag_takes_value :: proc(cmd, flag: string) -> bool {
+	switch cmd {
+	case "git":
+		switch flag {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix":
+			return true
 		}
-		if j >= len(tokens) || tokens[j] != "push" do return false
-		// Exclude --dry-run / -n
-		for k := j + 1; k < len(tokens); k += 1 {
-			arg := tokens[k]
-			if arg == "--" do break
-			if arg == "--dry-run" || arg == "-n" do return false
-		}
-		return true
-	case RULE_NO_FOREGROUND_SLEEP:
-		if cmd != "sleep" do return false
-		secs, ok := sleep_seconds(tokens[i + 1:])
-		return ok && min(secs, wait_cap) >= SLEEP_MIN_SECS
-	case SEG_WAIT:
-		return cmd == "wait"
 	}
 	return false
+}
+
+// One segment against a shell spec: the command word (after wrappers) is one of spec.commands; then
+// its first operand after global flags is one of spec.subcommand (when set); the arguments after
+// that, up to a `--`, hold a word of args_any (when set) and none of args_none; and they parse as a
+// sleep-style duration of at least duration_min_s (when set), capped by a `timeout` wrapper.
+@(private)
+segment_matches :: proc(spec: ^Shell_Spec, tokens: []string, quoted: []bool) -> bool {
+	if len(tokens) == 0 do return false
+	i, wait_cap := skip_wrappers(tokens, quoted)
+	if i >= len(tokens) do return false
+	cmd := cmd_basename(tokens[i])
+	if !has_word(spec.commands, cmd) do return false
+	j := i + 1
+	if len(spec.subcommand) > 0 {
+		for j < len(tokens) && strings.has_prefix(tokens[j], "-") {
+			fl := tokens[j]
+			j += 1
+			if fl == "--" do break
+			if flag_takes_value(cmd, fl) && j < len(tokens) do j += 1
+		}
+		if j >= len(tokens) || !has_word(spec.subcommand, tokens[j]) do return false
+		j += 1
+	}
+	if len(spec.args_any) > 0 || len(spec.args_none) > 0 {
+		any_hit := len(spec.args_any) == 0
+		for k in j ..< len(tokens) {
+			arg := tokens[k]
+			if arg == "--" do break
+			if has_word(spec.args_none, arg) do return false
+			if has_word(spec.args_any, arg) do any_hit = true
+		}
+		if !any_hit do return false
+	}
+	if spec.duration_min_s > 0 {
+		secs, ok := sleep_seconds(tokens[j:])
+		if !ok || min(secs, wait_cap) < spec.duration_min_s do return false
+	}
+	return true
+}
+
+@(private)
+has_word :: proc(words: []string, w: string) -> bool {
+	for x in words do if x == w do return true
+	return false
+}
+
+// The segment runs `wait`: it waits for what the list before it backgrounded.
+@(private)
+segment_is_wait :: proc(tokens: []string, quoted: []bool) -> bool {
+	i, _ := skip_wrappers(tokens, quoted)
+	return i < len(tokens) && cmd_basename(tokens[i]) == "wait"
 }
 
 // The seconds `sleep` waits for its operands (N, N.N, with an s/m/h/d suffix; summed; `infinity`),
@@ -228,10 +254,6 @@ sleep_seconds :: proc(args: []string) -> (secs: f64, ok: bool) {
 	}
 	return
 }
-
-// A pseudo-rule for segment_matches_rule: the segment runs `wait`.
-@(private)
-SEG_WAIT :: "(wait)"
 
 @(private)
 Sleep_Sep :: enum {
@@ -277,11 +299,11 @@ sleep_close :: proc(st: ^Sleep_State) {
 	if f.any do st.frames[len(st.frames) - 1].list = true
 }
 
-// no_foreground_sleep: one segment and the separator after it. A hit is held on its AND-OR list,
-// and on each enclosing group or compound command, until the list's terminator shows whether a
-// lone `&` backgrounds it. true: a foreground hit at the top level.
+// foreground_only: one segment and the separator after it. A hit is held on its AND-OR list, and
+// on each enclosing group or compound command, until the list's terminator shows whether a lone `&`
+// backgrounds it. true: a foreground hit at the top level.
 @(private)
-sleep_step :: proc(st: ^Sleep_State, tokens: []string, quoted: []bool, sep: Sleep_Sep) -> bool {
+sleep_step :: proc(spec: ^Shell_Spec, st: ^Sleep_State, tokens: []string, quoted: []bool, sep: Sleep_Sep) -> bool {
 	first := ""
 	for t, k in tokens {
 		if t == "" do continue
@@ -296,7 +318,7 @@ sleep_step :: proc(st: ^Sleep_State, tokens: []string, quoted: []bool, sep: Slee
 	case "fi", "done", "esac":
 		if st.frames[len(st.frames) - 1].kind != 0 do sleep_close(st)
 	}
-	if segment_matches_rule(RULE_NO_FOREGROUND_SLEEP, tokens, quoted) || (st.bg_seen && segment_matches_rule(SEG_WAIT, tokens, quoted)) {
+	if segment_matches(spec, tokens, quoted) || (st.bg_seen && segment_is_wait(tokens, quoted)) {
 		st.frames[len(st.frames) - 1].list = true
 	}
 	switch sep {
@@ -425,17 +447,22 @@ skip_heredocs :: proc(s: string, start: int, specs: []Heredoc_Spec) -> int {
 	return idx
 }
 
-// Deterministic, word-bounded shell command matcher for fixed vetted command_guard rules.
+// One of the four vetted command_guard rules: its built-in spec (builtin_guard) through match_shell.
+// An unknown rule never matches.
+match_command_guard :: proc(rule, command_text: string) -> bool {
+	g, ok := builtin_guard(rule)
+	if !ok do return false
+	spec, has_shell := g.shell.?
+	return has_shell && match_shell(spec, command_text)
+}
+
+// Deterministic, word-bounded shell command matcher for one shell spec (segment_matches).
 // Splits command segments on unquoted &&, ||, ;, |, newlines, subshells, and command
 // substitutions while skipping heredoc bodies, preserving ${...} parameter expansions,
 // and ignoring quoted strings, comments, flags like `--grep`, and benign commands.
-match_command_guard :: proc(rule, command_text: string) -> bool {
-	switch rule {
-	case RULE_PREFER_RG, RULE_PREFER_FD, RULE_TESTS_BEFORE_PUSH, RULE_NO_FOREGROUND_SLEEP:
-	case:
-		return false
-	}
-	if strings.trim_space(command_text) == "" do return false
+match_shell :: proc(spec: Shell_Spec, command_text: string) -> bool {
+	spec := spec
+	if len(spec.commands) == 0 || strings.trim_space(command_text) == "" do return false
 
 	tokens := make([dynamic]string, 0, 16, context.temp_allocator)
 	quoted := make([dynamic]bool, 0, 16, context.temp_allocator)
@@ -448,7 +475,7 @@ match_command_guard :: proc(rule, command_text: string) -> bool {
 	param_brace_depth := 0
 	arith_depth := 0
 	arith_paren_depth := 0
-	sleep_rule := rule == RULE_NO_FOREGROUND_SLEEP
+	fg_only := spec.foreground_only
 	sleep_st := Sleep_State{frames = make([dynamic]Sleep_Frame, 0, 4, context.temp_allocator)}
 	append(&sleep_st.frames, Sleep_Frame{})
 
@@ -661,7 +688,7 @@ match_command_guard :: proc(rule, command_text: string) -> bool {
 
 		if is_sep {
 			flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
-			if sleep_rule {
+			if fg_only {
 				sep: Sleep_Sep
 				switch c {
 				case '\n', ';': sep = .Term
@@ -670,8 +697,8 @@ match_command_guard :: proc(rule, command_text: string) -> bool {
 				case ')', '}': sep = .Close
 				case: sep = .Pipe
 				}
-				if sleep_step(&sleep_st, tokens[:], quoted[:], sep) do return true
-			} else if segment_matches_rule(rule, tokens[:], quoted[:]) {
+				if sleep_step(&spec, &sleep_st, tokens[:], quoted[:], sep) do return true
+			} else if segment_matches(&spec, tokens[:], quoted[:]) {
 				return true
 			}
 			clear(&tokens)
@@ -690,6 +717,6 @@ match_command_guard :: proc(rule, command_text: string) -> bool {
 	}
 
 	flush_tok(&tokens, &quoted, &cur, &in_tok, &tok_quoted)
-	if sleep_rule do return sleep_step(&sleep_st, tokens[:], quoted[:], .End)
-	return segment_matches_rule(rule, tokens[:], quoted[:])
+	if fg_only do return sleep_step(&spec, &sleep_st, tokens[:], quoted[:], .End)
+	return segment_matches(&spec, tokens[:], quoted[:])
 }

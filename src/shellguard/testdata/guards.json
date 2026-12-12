@@ -1,0 +1,177 @@
+{
+  "//": "Guard spec cases for src/shellguard (match_guard). builtin: the four vetted command_guard rules as guard records' match objects (each must parse to builtin_guard's spec) and commands that must and must not match, through match_command_guard and match_guard alike (no_foreground_sleep's main cases are integrations/pi/test/fixtures/no-foreground-sleep.json). specs: the primitives on other commands and tools; a case's call is {tool, command, paths, arg_bytes}. invalid: match objects parse_guard_match must refuse.",
+  "builtin": [
+    {
+      "rule": "prefer_rg_over_grep",
+      "match": { "tools": ["shell", "shell_bg"], "shell": { "commands": ["grep", "egrep", "fgrep"] } },
+      "yes": ["grep -rn foo src", "ls | egrep x", "fgrep -l x *.md", "env LC_ALL=C grep x f", "cd src && /usr/bin/grep x ."],
+      "no": ["rg foo", "git log --grep foo", "echo grep", "cat grep.txt", "grepx foo"]
+    },
+    {
+      "rule": "prefer_fd_over_find",
+      "match": { "tools": ["shell", "shell_bg"], "shell": { "commands": ["find"] } },
+      "yes": ["find . -name '*.odin'", "sudo find / -name x", "ls | xargs -n 1 find"],
+      "no": ["fd -e odin", "echo find", "vim find.odin", "findutils --version"]
+    },
+    {
+      "rule": "require_tests_before_push",
+      "match": { "tools": ["shell", "shell_bg"], "shell": { "commands": ["git"], "subcommand": ["push"], "args_none": ["--dry-run", "-n"] } },
+      "yes": ["git push", "git -C /repo push origin main", "make test && git push", "git push -- -n"],
+      "no": ["git push --dry-run", "git push -n origin main", "git pushx", "git status", "git commit -m 'git push'"]
+    },
+    {
+      "rule": "no_foreground_sleep",
+      "match": { "tools": ["shell"], "shell": { "commands": ["sleep"], "duration_min_s": 15, "foreground_only": true } },
+      "yes": ["sleep 15", "sleep 60 & wait", "timeout 30 sleep 60"],
+      "no": ["sleep 14", "sleep 60 &", "timeout 5 sleep 60"]
+    }
+  ],
+  "specs": [
+    {
+      "name": "git stash drop, pop or clear: subcommand and args_any",
+      "match": { "tools": ["shell", "shell_bg"], "shell": { "commands": ["git"], "subcommand": ["stash"], "args_any": ["drop", "pop", "clear"] } },
+      "cases": [
+        { "call": { "tool": "shell", "command": "git stash drop" }, "want": true },
+        { "call": { "tool": "shell", "command": "git stash pop stash@{0}" }, "want": true },
+        { "call": { "tool": "shell", "command": "git -C /repo stash clear" }, "want": true },
+        { "call": { "tool": "shell_bg", "command": "cd x && sudo git stash drop" }, "want": true },
+        { "call": { "tool": "shell", "command": "git stash push -m drop" }, "want": true, "note": "args_any is any argument word, not only the first" },
+        { "call": { "tool": "shell", "command": "git stash" }, "want": false },
+        { "call": { "tool": "shell", "command": "git stash list" }, "want": false },
+        { "call": { "tool": "shell", "command": "git stash -- drop" }, "want": false, "note": "the scan ends at --" },
+        { "call": { "tool": "shell", "command": "git log --grep drop" }, "want": false },
+        { "call": { "tool": "shell", "command": "echo git stash drop" }, "want": false },
+        { "call": { "tool": "shell", "command": "git commit -m 'git stash drop'" }, "want": false },
+        { "call": { "tool": "read", "command": "git stash drop" }, "want": false }
+      ]
+    },
+    {
+      "name": "rebase or merge --continue: several subcommands",
+      "match": { "tools": ["shell"], "shell": { "commands": ["git"], "subcommand": ["rebase", "merge", "cherry-pick", "revert"], "args_any": ["--continue"] } },
+      "cases": [
+        { "call": { "tool": "shell", "command": "git rebase --continue" }, "want": true },
+        { "call": { "tool": "shell", "command": "git add -A && git cherry-pick --continue" }, "want": true },
+        { "call": { "tool": "shell", "command": "git --no-pager merge --continue" }, "want": true },
+        { "call": { "tool": "shell", "command": "git rebase --abort" }, "want": false },
+        { "call": { "tool": "shell", "command": "git commit --continue" }, "want": false },
+        { "call": { "tool": "shell_bg", "command": "git rebase --continue" }, "want": false }
+      ]
+    },
+    {
+      "name": "rm -rf without -i: args_any and args_none on a command with no subcommand",
+      "match": { "tools": ["shell"], "shell": { "commands": ["rm"], "args_any": ["-rf", "-fr"], "args_none": ["-i", "--interactive"] } },
+      "cases": [
+        { "call": { "tool": "shell", "command": "rm -rf build" }, "want": true },
+        { "call": { "tool": "shell", "command": "ls; /bin/rm -fr /tmp/x" }, "want": true },
+        { "call": { "tool": "shell", "command": "rm -rf -i build" }, "want": false },
+        { "call": { "tool": "shell", "command": "rm -r build" }, "want": false },
+        { "call": { "tool": "shell", "command": "rm -- -rf" }, "want": false },
+        { "call": { "tool": "shell", "command": "rm -rf -- -i" }, "want": true, "note": "args_none is read up to --" }
+      ]
+    },
+    {
+      "name": "tail -f in the foreground: foreground_only on another command",
+      "match": { "tools": ["shell", "shell_bg"], "shell": { "commands": ["tail"], "args_any": ["-f", "-F"], "foreground_only": true } },
+      "cases": [
+        { "call": { "tool": "shell", "command": "tail -f build.log" }, "want": true },
+        { "call": { "tool": "shell", "command": "make & tail -F build.log" }, "want": true },
+        { "call": { "tool": "shell", "command": "tail -f build.log & wait" }, "want": true },
+        { "call": { "tool": "shell", "command": "for f in a b; do tail -f $f; done" }, "want": true },
+        { "call": { "tool": "shell", "command": "tail -f build.log &" }, "want": false },
+        { "call": { "tool": "shell", "command": "(tail -f build.log) &" }, "want": false },
+        { "call": { "tool": "shell", "command": "{ tail -f a; tail -f b; } &" }, "want": false },
+        { "call": { "tool": "shell", "command": "for f in a b; do tail -f $f; done &" }, "want": false },
+        { "call": { "tool": "shell", "command": "tail -n 50 build.log" }, "want": false },
+        { "call": { "tool": "shell_bg", "command": "tail -f build.log" }, "want": false, "note": "foreground_only skips a background shell tool" }
+      ]
+    },
+    {
+      "name": "a long sleep anywhere: duration_min_s without foreground_only",
+      "match": { "tools": ["shell", "shell_bg"], "shell": { "commands": ["sleep"], "duration_min_s": 300 } },
+      "cases": [
+        { "call": { "tool": "shell", "command": "sleep 300 &" }, "want": true },
+        { "call": { "tool": "shell_bg", "command": "sleep 5m" }, "want": true },
+        { "call": { "tool": "shell", "command": "timeout 60 sleep 600" }, "want": false },
+        { "call": { "tool": "shell", "command": "sleep 299" }, "want": false },
+        { "call": { "tool": "shell", "command": "sleep $N" }, "want": false }
+      ]
+    },
+    {
+      "name": "lock files: path globs on edit and write",
+      "match": { "tools": ["edit", "write"], "path": { "globs": ["**/*.lock", "package-lock.json"] } },
+      "cases": [
+        { "call": { "tool": "edit", "paths": ["Cargo.lock"] }, "want": true },
+        { "call": { "tool": "write", "paths": ["src/a.odin", "vendor/x/y.lock"] }, "want": true },
+        { "call": { "tool": "edit", "paths": ["package-lock.json"] }, "want": true },
+        { "call": { "tool": "edit", "paths": ["web/package-lock.json"] }, "want": false, "note": "a glob is matched against the whole path" },
+        { "call": { "tool": "edit", "paths": ["Cargo.locks"] }, "want": false },
+        { "call": { "tool": "edit", "paths": ["./Cargo.lock"] }, "want": true, "note": "paths are normalized lexically: ./, // and an inner .." },
+        { "call": { "tool": "edit", "paths": ["src//../package-lock.json"] }, "want": true },
+        { "call": { "tool": "edit", "paths": ["/home/x/Cargo.lock"] }, "want": false, "note": "a relative glob never matches an absolute path" },
+        { "call": { "tool": "edit", "paths": ["../Cargo.lock"] }, "want": false, "note": "nor one that leaves the project root" },
+        { "call": { "tool": "write", "paths": ["src/../../x/Cargo.lock"] }, "want": false },
+        { "call": { "tool": "edit", "paths": [] }, "want": false },
+        { "call": { "tool": "read", "paths": ["Cargo.lock"] }, "want": false }
+      ]
+    },
+    {
+      "name": "docker run: a value-taking global flag before the subcommand is known for git only",
+      "match": { "tools": ["shell"], "shell": { "commands": ["docker"], "subcommand": ["run"] } },
+      "cases": [
+        { "call": { "tool": "shell", "command": "docker run alpine" }, "want": true },
+        { "call": { "tool": "shell", "command": "docker --host=tcp://h run alpine" }, "want": true },
+        { "call": { "tool": "shell", "command": "docker -H tcp://h run alpine" }, "want": false, "note": "the flag's value reads as the subcommand: a known miss" }
+      ]
+    },
+    {
+      "name": "a huge subagent brief: arg_bytes_min",
+      "match": { "tools": ["subagent"], "arg_bytes_min": 16384 },
+      "cases": [
+        { "call": { "tool": "subagent", "arg_bytes": 16384 }, "want": true },
+        { "call": { "tool": "subagent", "arg_bytes": 16383 }, "want": false },
+        { "call": { "tool": "shell", "command": "x", "arg_bytes": 99999 }, "want": false }
+      ]
+    },
+    {
+      "name": "every MCP call: tools alone",
+      "match": { "tools": ["mcp"] },
+      "cases": [
+        { "call": { "tool": "mcp" }, "want": true },
+        { "call": { "tool": "fetch" }, "want": false }
+      ]
+    }
+  ],
+  "invalid": [
+    null,
+    [],
+    {},
+    { "tools": [] },
+    { "tools": ["bash"] },
+    { "tools": ["shell", 1] },
+    { "tools": ["shell"], "regex": "gr.p" },
+    { "tools": ["read"], "shell": { "commands": ["grep"] } },
+    { "tools": ["shell"], "shell": {} },
+    { "tools": ["shell"], "shell": { "commands": [] } },
+    { "tools": ["shell"], "shell": { "commands": ["grep"], "pattern": "x" } },
+    { "tools": ["shell"], "shell": { "commands": ["git push"] } },
+    { "tools": ["shell"], "shell": { "commands": [""] } },
+    { "tools": ["shell"], "shell": { "commands": ["a\tb"] } },
+    { "tools": ["shell"], "shell": { "commands": "grep" } },
+    { "tools": ["shell"], "shell": { "commands": ["sleep"], "duration_min_s": -1 } },
+    { "tools": ["shell"], "shell": { "commands": ["sleep"], "duration_min_s": "15" } },
+    { "tools": ["shell"], "shell": { "commands": ["sleep"], "foreground_only": 1 } },
+    { "tools": ["shell"], "path": { "globs": ["*.lock"] } },
+    { "tools": ["edit"], "path": { "globs": [] } },
+    { "tools": ["edit"], "path": { "regex": "x" } },
+    { "tools": ["edit"], "path": {} },
+    { "tools": ["edit"], "path": { "globs": ["./x.lock"] } },
+    { "tools": ["edit"], "path": { "globs": ["src/../x.lock"] } },
+    { "tools": ["edit"], "path": { "globs": ["../**"] } },
+    { "tools": ["edit"], "path": { "globs": ["src//x.lock"] } },
+    { "tools": ["edit"], "path": { "globs": ["src/"] } },
+    { "tools": ["shell"], "shell": { "commands": ["/usr/bin/grep"] } },
+    { "tools": ["shell"], "shell": { "commands": ["bin/grep"] } },
+    { "tools": ["subagent"], "arg_bytes_min": 1.5 },
+    { "tools": ["subagent"], "arg_bytes_min": -1 }
+  ]
+}

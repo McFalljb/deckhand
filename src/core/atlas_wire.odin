@@ -1650,3 +1650,110 @@ Atlas_Wire_Investigation_Routing :: struct {
 	proposal_id: string `json:"proposal_id"`,
 	note:        string `json:"note"`,
 }
+
+// ---- loop_findings_list, loop_finding_get ----
+
+Atlas_Wire_Findings_List :: struct {
+	findings: []Atlas_Wire_Finding `json:"findings"`,
+	reasons:  []string             `json:"reasons"`, // canonical Not this choices
+}
+
+Atlas_Wire_Finding_Filters :: struct {
+	harness: string `json:"harness"`,
+	role:    string `json:"role"`,
+}
+
+Atlas_Wire_Finding_Target :: struct {
+	key:     string                     `json:"key"`,
+	filters: Atlas_Wire_Finding_Filters `json:"filters"`,
+	tools:   []string                   `json:"tools"`,
+	version: int                        `json:"version"`,
+}
+
+Atlas_Wire_Fix_PR :: struct {
+	number:     int    `json:"number"`,
+	url:        string `json:"url"`,
+	head_sha:   string `json:"head_sha"`,
+	size_known: bool   `json:"size_known"`,
+	additions:  int    `json:"additions"`,
+	deletions:  int    `json:"deletions"`,
+	ci:         string `json:"ci"`,
+	ci_sha:     string `json:"ci_sha"`,
+	review:     string `json:"review"`,
+	review_sha: string `json:"review_sha"`,
+}
+
+Atlas_Wire_Fix_Attempt :: struct {
+	n:          int                    `json:"n"`,
+	revert:     bool                   `json:"revert"`,
+	reverts:    string                 `json:"reverts"`,
+	started_at: i64                    `json:"started_at"`,
+	ended_at:   i64                    `json:"ended_at"`,
+	end:        string                 `json:"end"`,
+	pr:         Atlas_Wire_Fix_PR      `json:"pr"`,
+	merged_sha: string                 `json:"merged_sha"`,
+	merged_at:  i64                    `json:"merged_at"`,
+	live:       Atlas_Wire_Fix_Live    `json:"live"`,
+	outcome:    Atlas_Wire_Fix_Outcome `json:"outcome"`,
+}
+
+Atlas_Wire_Fix_Live :: struct {
+	at:       i64    `json:"at"`,
+	verified: bool   `json:"verified"`,
+	how:      string `json:"how"`,
+}
+
+Atlas_Wire_Fix_Window :: struct {
+	from:          i64 `json:"from"`,
+	to:            i64 `json:"to"`,
+	hits:          int `json:"hits"`,
+	opportunities: int `json:"opportunities"`,
+}
+
+Atlas_Wire_Fix_Verdict :: struct {
+	verdict: string                `json:"verdict"`,
+	why:     string                `json:"why"`,
+	post:    Atlas_Wire_Fix_Window `json:"post"`,
+	at:      i64                   `json:"at"`,
+}
+
+Atlas_Wire_Fix_Outcome :: struct {
+	pre:       Atlas_Wire_Fix_Window    `json:"pre"`,
+	frozen_at: i64                      `json:"frozen_at"`,
+	verdicts:  []Atlas_Wire_Fix_Verdict `json:"verdicts"`,
+}
+
+Atlas_Wire_Fix_Decision :: struct {
+	kind:   string `json:"kind"`,
+	reason: string `json:"reason"`,
+	note:   string `json:"note"`,
+	until:  i64    `json:"until"`,
+	at:     i64    `json:"at"`,
+}
+
+Atlas_Wire_Finding_Event :: struct {
+	at:   i64    `json:"at"`,
+	what: string `json:"what"`,
+	by:   string `json:"by"`,
+}
+
+Atlas_Wire_Finding :: struct {
+	id:                 string                     `json:"id"`,
+	v:                  u64                        `json:"v"`,
+	created_at:         i64                        `json:"created_at"`,
+	updated_at:         i64                        `json:"updated_at"`,
+	case_id:            string                     `json:"case_id"`,
+	seed:               string                     `json:"seed"`,
+	title:              string                     `json:"title"`,
+	cause:              string                     `json:"cause"`,
+	change:             string                     `json:"change"`,
+	repo:               string                     `json:"repo"`,
+	target:             Atlas_Wire_Finding_Target  `json:"target"`,
+	attempts:           []Atlas_Wire_Fix_Attempt   `json:"attempts"`,
+	decision:           Atlas_Wire_Fix_Decision    `json:"decision"`,
+	history:            []Atlas_Wire_Finding_Event `json:"history"`,
+	status:             string                     `json:"status"`,
+	group:              string                     `json:"group"`, // active | put_off | dismissed | done
+	actions:            []string                   `json:"actions"`, // later | not_this | restore | keep | untracked
+	merge_ready_reason: string                     `json:"merge_ready_reason"`, // blocker for an open attempt, otherwise empty
+}

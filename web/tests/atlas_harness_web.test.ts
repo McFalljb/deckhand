@@ -14,6 +14,7 @@ const EXPORTS = `
   export { AtlasViewPanel, AtlasPage } from "./AtlasPage.tsx";
   export { AtlasPinned } from "./atlas/Pinned.tsx";
   export { atlasOverview, overviewClock, OVERVIEW_RETRY_MS, OVERVIEW_SLOW_RETRY_MS } from "./atlas/overview.ts";
+  export { Deck } from "./Deck.tsx";
   export { Main } from "./App.tsx";
   export * as H from "./atlas/harness.ts";
 `;
@@ -1253,5 +1254,104 @@ test("Cases › Problem details: a detector Case's atlas_problems row, matched b
     assert.match(text(poll9), /Not in the top 25 detector rows for the last 30 days\./, "rows came back, none of them this Case's");
     assert.doesNotMatch(text(poll9), /No detector rows/);
     assert.deepEqual(toasts, []);
+  });
+});
+
+const finding = (overrides: object = {}) => ({
+  id: "f_0123456789ab", v: 2, case_id: "case_pc", title: "Retry loop", group: "active", status: "found", actions: ["later", "not_this"],
+  cause: "Timed out", change: "Back off", repo: "tools", attempts: [],
+  target: { key: "poll:build", filters: { harness: "pi", role: "worker" }, tools: ["build"] }, ...overrides,
+});
+const deckSections = { web: { watch: [], deck: [] } };
+
+test("Findings: Deck prefers one actionable card; inspection is read-only, Later is single flight and a stale decision refreshes", async () => {
+  const b = await loadBundle(EXPORTS);
+  await withDom(b, async ({ root }) => {
+    let finish!: (r: object) => void;
+    const held = new Promise<object>((resolve) => { finish = resolve; });
+    const attempt = { n: 1, pr: { url: "https://github.com/o/r/pull/7", number: 7, ci: "pending", review: "approve" }, live: {}, outcome: { verdicts: [] } };
+    const inProgress = finding({ id: "f_abcde0123456", actions: [], title: "Active attempt", status: "fixing", attempts: [attempt], merge_ready_reason: "CI pending" });
+    let rows = [inProgress, finding()];
+    const { app, commands, toasts } = makeApp({ phone: true, sections: deckSections, onRun: (c) => c.type === "loop_finding_decide" ? held : { ok: true, data: { findings: rows, reasons: ["wrong_fix"] } } });
+    await mount(b, root, app, b.h(b.Deck, {}));
+    assert.equal(root.all("finding").length, 1);
+    assert.match(text(root), /Retry loop/);
+    root.button("Details")!.click();
+    await flush();
+    for (const label of ["Timed out", "Back off", "tools", "poll:build", "worker", "Tools: build"]) assert.ok(text(root).includes(label), label);
+    assert.deepEqual(commands.map((c) => c.type), ["loop_findings_list"]);
+    const later = root.button("Later")!;
+    later.click();
+    later.click();
+    assert.deepEqual(commands.slice(1), [{ type: "loop_finding_decide", id: "f_0123456789ab", v: 2, kind: "later" }]);
+    rows = [inProgress];
+    finish({ ok: false, error: "changed since you looked" });
+    await flush();
+    assert.match(toasts.join(""), /changed since you looked/);
+    assert.match(text(root), /Active attempt/);
+    assert.equal(root.button("Later"), null);
+    root.button("Details")!.click();
+    await flush();
+    assert.match(text(root), /PR #7 .*CI: pending .*Review: approve .*Merge blocked: CI pending/);
+    assert.equal(root.querySelector("a")?.getAttribute("href"), "https://github.com/o/r/pull/7/files");
+    for (const label of ["Merge", "Fix it", "Not this"]) assert.equal(root.button(label), null);
+  });
+});
+
+test("Findings: a phone Not this with note and the Atlas Restore act on the same Case; closed groups and the empty Deck", async () => {
+  const b = await loadBundle(EXPORTS);
+  await withDom(b, async ({ root }) => {
+    let row = finding();
+    const { app, commands } = makeApp({ phone: true, sections: deckSections, onRun: (c) => {
+      if (c.type === "loop_finding_decide") row = c.kind === "not_this" ? finding({ group: "dismissed", status: "not_this", actions: ["restore"], v: 3 }) : finding({ v: 4 });
+      if (c.type === "atlas_cases_list") return { ok: true, data: { cases: [caseRow({ case_id: "case_pc", title: "Source Case" })] } };
+      if (c.type !== "loop_findings_list") return { ok: true, data: {} };
+      const closed = [finding({ group: "done", title: "Kept change", status: "kept", id: "done", actions: [] }), finding({ group: "put_off", title: "Deferred", status: "later", id: "later", actions: ["restore"] })];
+      return { ok: true, data: { findings: c.include_closed ? [row, ...closed] : row.group === "active" ? [row] : [], reasons: ["wrong_fix"] } };
+    } });
+    await mount(b, root, app, b.h("div", {}, b.h(b.Deck, {}), b.h(b.AtlasViewPanel, { view: "insights", phone: true })));
+    const deck = root.one("deck")!;
+    deck.button("Not this")!.click();
+    await flush();
+    deck.querySelector("input")!.typeIn("try caching");
+    await flush();
+    deck.button("wrong fix")!.click();
+    await flush();
+    assert.equal(deck.one("finding"), null);
+    assert.equal(root.one("finding"), null);
+    for (const label of ["Dismissed (1)", "Put off (1)", "Done (1)"]) {
+      root.button(label)!.click();
+      await flush();
+    }
+    assert.equal(root.all("finding").length, 3);
+    const dismissed = root.all("finding").find((el) => text(el).includes("Retry loop"))!;
+    assert.match(text(dismissed), /Source Case/);
+    dismissed.button("Restore")!.click();
+    await flush();
+    assert.ok(deck.button("Later"));
+    assert.deepEqual(commands.filter((c) => c.type === "loop_finding_decide"), [
+      { type: "loop_finding_decide", id: row.id, v: 2, kind: "not_this", reason: "wrong_fix", note: "try caching" },
+      { type: "loop_finding_decide", id: row.id, v: 3, kind: "restore" },
+    ]);
+  });
+});
+
+test("Findings: a reconnect drops late reads; only the allowed action and a validated diff can appear", async () => {
+  const b = await loadBundle(EXPORTS);
+  await withDom(b, async ({ root }) => {
+    let finish!: (r: object) => void;
+    const held = new Promise<object>((resolve) => { finish = resolve; });
+    const attempts = ["javascript:alert(1)", "http://github.com/o/r/pull/1", "https://github.com@evil.invalid/o/r/pull/1", "https://github.com/o/../pull/1"].map((url, n) => ({ n, pr: { number: 1, url }, live: {}, outcome: { verdicts: [] } }));
+    const { app } = makeApp({ phone: true, sections: deckSections, onRun: () => app.link.serial === 1 ? held : { ok: true, data: { findings: [finding({ title: "Fresh", status: "didnt_help", actions: ["keep"], attempts })] } } });
+    await mount(b, root, app, b.h(b.Deck, {}));
+    app.link.serial++;
+    await mount(b, root, app, b.h(b.Deck, {}));
+    finish({ ok: true, data: { findings: [finding()] } });
+    await flush();
+    assert.ok(root.button("Keep"));
+    assert.equal(root.button("Later"), null);
+    root.button("Details")!.click();
+    await flush();
+    assert.equal(root.querySelector("a"), null);
   });
 });

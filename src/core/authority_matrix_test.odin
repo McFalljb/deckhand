@@ -292,6 +292,20 @@ pi_reports_listed_as_allowed :: proc(t: ^testing.T) {
 }
 
 @(test)
+findings_owner_gate :: proc(t: ^testing.T) {
+	authority_probing = true
+	defer authority_probing = false
+	for cmd in ([]Command{Loop_Findings_List{}, Loop_Finding_Get{}, Loop_Finding_Decide{}}) {
+		for c in ([]Caller{{kind = .UI}, {kind = .UI, web = true}}) {
+			testing.expect_value(t, run_command(cmd, c).data, AUTHORITY_PROBED)
+		}
+		job := Caller{kind = .Control, job_run = 45}
+		testing.expect(t, !caller_may(job, cmd), "a job is refused independently of run lifetime")
+		testing.expect(t, !run_command(cmd, job).ok)
+	}
+}
+
+@(test)
 authority_matrix :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
 	settings_defaults()

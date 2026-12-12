@@ -155,6 +155,18 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Investigation_Ref,
 	Atlas_Wire_Investigation_Fix,
 	Atlas_Wire_Investigation_Routing,
+	Atlas_Wire_Findings_List,
+	Atlas_Wire_Finding_Filters,
+	Atlas_Wire_Finding_Target,
+	Atlas_Wire_Fix_PR,
+	Atlas_Wire_Fix_Attempt,
+	Atlas_Wire_Fix_Live,
+	Atlas_Wire_Fix_Window,
+	Atlas_Wire_Fix_Verdict,
+	Atlas_Wire_Fix_Outcome,
+	Atlas_Wire_Fix_Decision,
+	Atlas_Wire_Finding_Event,
+	Atlas_Wire_Finding,
 }
 
 // ---- the checker ----
@@ -287,7 +299,7 @@ wire_check :: proc(t: ^testing.T, label, data: string, out: ^$T, marks: ^Wire_Ma
 }
 
 // Runs a command as the local user and checks its data against T.
-@(private = "file")
+@(private = "package")
 wire_run :: proc(t: ^testing.T, cmd: Command, out: ^$T, loc := #caller_location) -> bool {
 	r := run_command(cmd, Caller{kind = .UI})
 	label := command_type(cmd)
@@ -1809,6 +1821,17 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 		testing.expect_value(t, ig.finding.evidence_refs[0].verified, true)
 		testing.expect_value(t, ig.routing.outcome, "staged")
 	}
+
+	fl: Atlas_Wire_Findings_List
+	_ = wire_check(t, "loop_findings_list", `{"reasons":["wrong_repo"],"findings":[{
+		"id":"f_0123456789ab","v":3,"created_at":5,"updated_at":10,"case_id":"case_pc_0123456789ab","seed":"a","title":"Retry loop","cause":"timeouts","change":"back off","repo":"tools",
+		"target":{"key":"poll:build","filters":{"harness":"pi","role":"worker"},"tools":["build"],"version":1},
+		"attempts":[{"n":2,"revert":true,"reverts":"b","started_at":6,"ended_at":9,"end":"merged","merged_sha":"a","merged_at":8,
+		"pr":{"number":2,"url":"https://github.com/o/r/pull/2","head_sha":"c","size_known":true,"additions":2,"deletions":3,"ci":"success","ci_sha":"c","review":"approve","review_sha":"c"},
+		"live":{"at":9,"verified":true,"how":"running"},"outcome":{"pre":{"from":1,"to":4,"hits":3,"opportunities":7},"frozen_at":9,
+		"verdicts":[{"verdict":"worked","why":"quiet","post":{"from":9,"to":10,"hits":1,"opportunities":4},"at":10}]}}],
+		"decision":{"kind":"not_this","reason":"wrong_repo","note":"fork","until":11,"at":10},"history":[{"at":10,"what":"added","by":"core"}],
+		"status":"not_this","group":"dismissed","actions":["restore"],"merge_ready_reason":"no PR yet"}]}`, &fl, &marks)
 
 	// every field of every struct decoded a non-zero value from some fixture
 	for id in WIRE_TYPES {

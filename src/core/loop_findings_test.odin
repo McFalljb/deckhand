@@ -622,6 +622,10 @@ loop_findings_oversized :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(path, padded))
 	loop_store_reset_for_test()
 
+	for cmd in ([]Command{Loop_Findings_List{}, Loop_Finding_Get{id}}) {
+		r := run_command(cmd, Caller{kind = .UI})
+		testing.expect(t, !r.ok && strings.contains(r.error, "2 MiB"), "an unreadable store is not an empty list")
+	}
 	again, err := loop_fix_seed(seed)
 	testing.expectf(t, again == "" && strings.contains(err, "2 MiB") && strings.contains(err, "restart"), "reseed: id %q, error %q", again, err)
 	_, add_err := loop_finding_add(lf_new("err:new"))
@@ -781,4 +785,68 @@ loop_findings_load_capacity :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)
 	}
 	testing.expectf(t, rec.biggest <= limit, "allocated %d bytes at once (limit %d)", rec.biggest, limit)
+}
+
+@(test)
+loop_owner_decisions :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, "err:read")
+	mac, web := Caller{kind = .UI}, Caller{kind = .UI, web = true}
+	list: Atlas_Wire_Findings_List
+	r := run_command(Loop_Findings_List{}, web)
+	if !wire_check(t, "open", r.data, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	f := list.findings[0]
+	testing.expect_value(t, f.id, id)
+	testing.expect_value(t, f.status, "found")
+	testing.expect_value(t, strings.join(f.actions, ",", context.temp_allocator), "later,not_this")
+	testing.expect_value(t, strings.join(list.reasons, ",", context.temp_allocator), "not_a_problem,already_handled,not_worth_it,wrong_fix,wrong_repo")
+	testing.expect(t, !run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "not_this", reason = "other"}, web).ok)
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "later", until = T}, web).ok)
+	testing.expect_value(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "restore"}, mac).error, "changed since you looked")
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.group == "put_off" && f.decision.until == T && f.history[len(f.history) - 1].by == "user (web)")
+	testing.expect(t, !run_command(Loop_Finding_Decide{id = id, v = f.v}, mac).ok, "omitting the kind cannot restore")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "not_this", reason = "wrong_fix", note = "try caching"}, mac).ok)
+	if !wire_run(t, Loop_Findings_List{}, &list) do return
+	testing.expect_value(t, len(list.findings), 0)
+	second := lf_add(t, "poll:read")
+	if !wire_run(t, Loop_Findings_List{include_closed = true, limit = 1}, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	testing.expect_value(t, list.findings[0].id, id)
+	if !wire_run(t, Loop_Findings_List{case_id = lf_case("poll:read"), include_closed = true}, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	testing.expect_value(t, list.findings[0].id, second)
+	if !wire_run(t, Loop_Findings_List{case_id = f.case_id, include_closed = true}, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	f = list.findings[0]
+	testing.expect(t, f.group == "dismissed" && f.decision.note == "try caching" && f.history[len(f.history) - 1].by == "user (mac)")
+	testing.expect_value(t, strings.join(f.actions, ",", context.temp_allocator), "restore")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "restore"}, web).ok)
+	testing.expect_value(t, lf_status(id), Fix_Status.Found)
+}
+
+@(test)
+loop_owner_attempts :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, "err:build")
+	testing.expect_value(t, loop_fix_start(id, 1, false, "core"), "")
+	testing.expect_value(t, loop_fix_pr(id, 2, lf_pr(4, lf_sha("a"), 401), "core"), "")
+	f: Atlas_Wire_Finding
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.status == "fixing" && len(f.actions) == 0 && f.merge_ready_reason == "over 400 changed lines")
+	testing.expect_value(t, lf_merged(id, lf_sha("b"), NOW), "")
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.status == "merged" && f.merge_ready_reason == "" && len(f.actions) == 1 && f.actions[0] == "untracked")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "untracked"}, Caller{kind = .UI}).ok)
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.group == "done" && len(f.actions) == 1 && f.actions[0] == "restore")
+	other := lf_new("other")
+	other.target.key = "err:build"
+	_, err := loop_finding_add(other)
+	testing.expect_value(t, err, "")
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, len(f.actions) == 0, "Restore conflicts with another open finding")
+	id = lf_didnt_help(t, "poll:status", lf_sha("c"))
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect_value(t, strings.join(f.actions, ",", context.temp_allocator), "later,not_this,keep")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "keep"}, Caller{kind = .UI, web = true}).ok)
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.status == "kept" && len(f.actions) == 0)
 }

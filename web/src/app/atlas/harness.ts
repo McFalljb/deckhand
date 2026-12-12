@@ -2,11 +2,12 @@
 // plain-English labels and lines the window shows for Cases, Inbox cards, the Harness Health banner,
 // Receipts and the fixes being verified, and the "at your Mac" notes for what a browser may not do.
 // A browser is read-mostly: it reads (atlas_overview, proposal_list, atlas_cases_list) and may ask
-// for the Draft Issue text and the Fix Session preview; every other harness action is this Mac's
+// for the Draft Issue text and the Fix Session preview; aside from finding decisions, other harness actions are this Mac's
 // user's only, so the page shows its note and never sends it.
 
 import type {
   AtlasWireCase,
+  AtlasWireFixPR,
   AtlasWireHarnessHealth,
   AtlasWireOverview,
   AtlasWireProposal,
@@ -372,4 +373,15 @@ export function sha256Hex(s: string): string {
     H[7] += h;
   }
   return Array.from(H, (x) => x.toString(16).padStart(8, "0")).join("");
+}
+
+export const findingLabels = new Map([
+  ["later", "Later"], ["not_this", "Not this"], ["restore", "Restore"], ["keep", "Keep"], ["untracked", "End tracking"],
+]);
+
+// Mirror Core's restricted PR grammar; never resolve an arbitrary stored URL against this page.
+export function findingDiff(pr: AtlasWireFixPR): string {
+  const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,9})$/.exec(pr.url);
+  if (!m || m[0] !== pr.url || [m[1], m[2]].some((s) => s === "." || s === "..") || !pr.number || Number(m[3]) !== pr.number) return "";
+  return pr.url + "/files";
 }

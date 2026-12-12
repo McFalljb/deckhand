@@ -43,10 +43,11 @@ Atlas_Resource :: enum u8 {
 	Mem_Browse,
 	Mem_Search,
 	Mem_Open,
+	Findings,
 	Cases, // atlas_cases_list include_muted (ui_atlas_cases.odin)
 }
 
-ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
+ATLAS_STANDARD_RESOURCES :: [15]Atlas_Resource{
 	.Overview,
 	.Proposals,
 	.Rejections,
@@ -61,6 +62,7 @@ ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
 	.Problems,
 	.Curator,
 	.Cases,
+	.Findings,
 }
 
 Atlas_Resource_Slot :: struct {
@@ -127,6 +129,7 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Prune,
 	Health_Retry, // the Harness Health banner's Retry (ui_atlas_banner.odin)
 	// Cases (ui_atlas_cases.odin, ui_atlas_fix_session.odin: atlas_cases_op_spec)
+	Finding_Decide,
 	Case_Mute,
 	Case_Unmute,
 	Case_Issue_Draft,
@@ -157,7 +160,7 @@ Atlas_Async_Op :: struct {
 
 // Operations on the same non-empty row key interlock, including during a refresh hold.
 // None leaves admission to the caller (e.g. single-flight, supersession or a Settings guard).
-Atlas_Op_Row :: enum u8 {None, Mod, Skill, Rule, Subprof}
+Atlas_Op_Row :: enum u8 {None, Mod, Skill, Rule, Subprof, Finding}
 
 Atlas_Op_Spec :: struct {
 	fail_msg:           string,
@@ -427,6 +430,7 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
 	case .Curator:      return {} // never loaded on its own: Curator_Report records a run; Run Curator Report's reply fills it (atlas_curator_res_apply)
+	case .Findings:     return {proc() -> core.Command {return core.Loop_Findings_List{include_closed = true}}, atlas_findings_apply, "findings"}
 	case .Cases:        return {proc() -> core.Command {return core.Atlas_Cases_List{include_muted = true, evidence = atlas_cases.want_evidence}}, atlas_cases_apply, "cases"}
 	}
 	return {}
@@ -610,6 +614,7 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 		// After Undo, atlas_cases_apply reloads the open detector even if it completes inline.
 		recovering := atlas_cases.invalidated
 		atlas_res_refresh(.Cases, force, evidence = opening)
+		atlas_res_refresh(.Findings, force)
 		atlas_res_refresh(.Rules, force)
 		if !recovering && atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force)
 	}
@@ -826,6 +831,8 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not queue pruning proposals", refresh_all = true, on_done = atlas_rule_prune_done}
 	case .Health_Retry:
 		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, refresh_on_err = true, on_done = atlas_health_retry_done}
+	case .Finding_Decide:
+		return {row = .Finding, fail_msg = "Could not record the decision", invalidates = {.Findings}, refresh_on_err = true, hold_until_refresh = true}
 	case .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Fix_Session_Preview, .Fix_Session_Open:
 		return atlas_cases_op_spec(kind)
 	case .Skill_Purge, .Skill_Removed_Restore, .Adoption_Purge:

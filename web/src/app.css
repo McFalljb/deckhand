@@ -719,9 +719,18 @@ a { color: inherit; }
 .atlas-start { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 16px; text-align: center; }
 
 .deck { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px 32px; }
+.empty-deck:only-child { min-height: 100%; }
 .empty-deck { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--text-muted); text-align: center; }
 .empty-deck h2 { margin: 4px 0 0; font-size: 16px; color: var(--text); }
 .empty-deck p { margin: 0 0 8px; }
+.finding { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.card.finding { cursor: default; }
+.finding .field { width: 100%; min-width: 0; }
+.finding a { color: var(--accent); }
+@media (max-width: 390px) {
+  .finding .atlas-btn-row { flex-wrap: wrap; gap: 6px; }
+  .finding .btn { min-height: var(--tap); white-space: normal; max-width: 100%; }
+}
 .deck-group { margin-bottom: 20px; }
 .deck-title { margin: 0 0 8px; font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
 .deck-title .count { margin-left: 4px; }

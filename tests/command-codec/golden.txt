@@ -4298,6 +4298,41 @@ Mod_Exec_Cancel.a	log	{"type":"mod_exec_cancel","exec_id":12}
 Mod_Exec_Cancel.a	var	{"mod_exec_cancel":{"exec_id":12}}
 Mod_Exec_Cancel.b	log	{"type":"mod_exec_cancel","exec_id":5000001311}
 Mod_Exec_Cancel.b	var	{"mod_exec_cancel":{"exec_id":5000001311}}
+Loop_Findings_List.zero	log	{"type":"loop_findings_list"}
+Loop_Findings_List.zero	var	{"loop_findings_list":{"include_closed":false,"case_id":"","limit":0}}
+Loop_Findings_List.a	log	{"type":"loop_findings_list","include_closed":true,"case_id":"s1315 \"q\\\" \n\t ✓","limit":17}
+Loop_Findings_List.a	var	{"loop_findings_list":{"include_closed":true,"case_id":"s1315 \"q\\\" \n\t ✓","limit":17}}
+Loop_Findings_List.b	log	{"type":"loop_findings_list","case_id":"shell sh1315: run it"}
+Loop_Findings_List.b	var	{"loop_findings_list":{"include_closed":false,"case_id":"shell sh1315: run it","limit":-3}}
+Loop_Findings_List.b	dump	Loop_Findings_List{include_closed=false, case_id="shell sh1315: run it", limit=-3}
+Loop_Findings_List.b	p.wire	ok Loop_Findings_List{include_closed=false, case_id="shell sh1315: run it", limit=0}
+Loop_Findings_List.c	log	{"type":"loop_findings_list","case_id":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag"}
+Loop_Findings_List.c	var	{"loop_findings_list":{"include_closed":false,"case_id":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag","limit":-3}}
+Loop_Findings_List.c	dump	Loop_Findings_List{include_closed=false, case_id="https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag", limit=-3}
+Loop_Findings_List.c	p.wire	ok Loop_Findings_List{include_closed=false, case_id="https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag", limit=0}
+Loop_Finding_Get.zero	log	{"type":"loop_finding_get","id":""}
+Loop_Finding_Get.zero	var	{"loop_finding_get":{"id":""}}
+Loop_Finding_Get.a	log	{"type":"loop_finding_get","id":"s1317 \"q\\\" \n\t ✓"}
+Loop_Finding_Get.a	var	{"loop_finding_get":{"id":"s1317 \"q\\\" \n\t ✓"}}
+Loop_Finding_Get.b	log	{"type":"loop_finding_get","id":"subagent"}
+Loop_Finding_Get.b	var	{"loop_finding_get":{"id":"subagent"}}
+Loop_Finding_Get.c	log	{"type":"loop_finding_get","id":"https://user:pass@host1317.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1317#frag"}
+Loop_Finding_Get.c	var	{"loop_finding_get":{"id":"https://user:pass@host1317.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1317#frag"}}
+Loop_Finding_Decide.zero	log	{"type":"loop_finding_decide","id":"","v":0,"kind":""}
+Loop_Finding_Decide.zero	var	{"loop_finding_decide":{"id":"","v":0,"kind":"","reason":"","note":"","until":0}}
+Loop_Finding_Decide.a	log	{"type":"loop_finding_decide","id":"s1320 \"q\\\" \n\t ✓","v":22,"kind":"s1322 \"q\\\" \n\t ✓","reason":"s1323 \"q\\\" \n\t ✓","note":"s1324 \"q\\\" \n\t ✓","until":26}
+Loop_Finding_Decide.a	red	{"type":"loop_finding_decide","id":"s1320 \"q\\\" \n\t ✓","v":22,"kind":"s1322 \"q\\\" \n\t ✓","reason":"s1323 \"q\\\" \n\t ✓","note":"<redacted 17 bytes>","until":26}
+Loop_Finding_Decide.a	var	{"loop_finding_decide":{"id":"s1320 \"q\\\" \n\t ✓","v":22,"kind":"s1322 \"q\\\" \n\t ✓","reason":"s1323 \"q\\\" \n\t ✓","note":"s1324 \"q\\\" \n\t ✓","until":26}}
+Loop_Finding_Decide.b	log	{"type":"loop_finding_decide","id":"shell sh1320: run it","v":5000001321,"kind":"subagent","reason":"timer wk1323: wait","note":"user:pw@bare1324.example/x"}
+Loop_Finding_Decide.b	red	{"type":"loop_finding_decide","id":"shell sh1320: run it","v":5000001321,"kind":"subagent","reason":"timer wk1323: wait","note":"<redacted 26 bytes>"}
+Loop_Finding_Decide.b	var	{"loop_finding_decide":{"id":"shell sh1320: run it","v":5000001321,"kind":"subagent","reason":"timer wk1323: wait","note":"user:pw@bare1324.example/x","until":-3}}
+Loop_Finding_Decide.b	dump	Loop_Finding_Decide{id="shell sh1320: run it", v=5000001321, kind="subagent", reason="timer wk1323: wait", note="user:pw@bare1324.example/x", until=-3}
+Loop_Finding_Decide.b	p.wire	ok Loop_Finding_Decide{id="shell sh1320: run it", v=5000001321, kind="subagent", reason="timer wk1323: wait", note="user:pw@bare1324.example/x", until=0}
+Loop_Finding_Decide.c	log	{"type":"loop_finding_decide","id":"https://user:pass@host1320.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1320#frag","v":5000001321,"kind":"https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag","reason":"https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag","note":"https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag"}
+Loop_Finding_Decide.c	red	{"type":"loop_finding_decide","id":"https://user:pass@host1320.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1320#frag","v":5000001321,"kind":"https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag","reason":"https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag","note":"<redacted 119 bytes>"}
+Loop_Finding_Decide.c	var	{"loop_finding_decide":{"id":"https://user:pass@host1320.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1320#frag","v":5000001321,"kind":"https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag","reason":"https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag","note":"https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag","until":-3}}
+Loop_Finding_Decide.c	dump	Loop_Finding_Decide{id="https://user:pass@host1320.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1320#frag", v=5000001321, kind="https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag", reason="https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag", note="https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag", until=-3}
+Loop_Finding_Decide.c	p.wire	ok Loop_Finding_Decide{id="https://user:pass@host1320.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1320#frag", v=5000001321, kind="https://user:pass@host1322.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1322#frag", reason="https://user:pass@host1323.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1323#frag", note="https://user:pass@host1324.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1324#frag", until=0}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	45d004bea0a3a721 21
@@ -4726,6 +4761,9 @@ pi_tab_open	parse.digest	d157f4c8e0fc709b 51
 pi_tab_status	parse.digest	a7de8956ada041ae 21
 pi_tab_send	parse.digest	5be7e0aaa4886a5b 31
 pi_tab_close	parse.digest	042d1fdbbe6af1e8 21
+loop_findings_list	parse.digest	d053d1852261fea2 41
+loop_finding_get	parse.digest	898442de110d8aba 21
+loop_finding_decide	parse.digest	cc42dfb6725a8d70 71
 atlas_cases_list	parse.digest	4f485702763a3328 61
 atlas_case_get	parse.digest	e5bdc7f1e57acaee 21
 atlas_case_mute	parse.digest	d4defefbfe535ff8 41

@@ -2902,6 +2902,7 @@ memory_sync_test_in_pass_gate :: proc() {
 // Requests the background sync worker to stop cleanly and waits for it to exit.
 // Fails any remaining pending waiters and frees waiter/completed queues.
 memory_sync_shutdown :: proc() {
+	defer atlas_fix_watch_db(nil, 0, 0)
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync.shutdown = true

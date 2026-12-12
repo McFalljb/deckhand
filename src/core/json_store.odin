@@ -14,6 +14,7 @@ package core
 
 import "base:runtime"
 import "core:crypto"
+import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
@@ -292,9 +293,25 @@ learning_store_cache_reset :: proc(cache: ^Learning_Store_Cache, file: Learning_
 }
 
 @(private = "package")
-learning_store_read :: proc(path: string, $name: string, max_bytes: int) -> (root: json.Object, empty: bool, err: string) {
+learning_store_digest :: proc(body: string) -> (digest: [32]u8) {
+	hash.hash_string_to_buffer(.SHA256, body, digest[:])
+	return
+}
+
+// Compare actual bytes, not only the cache stat: an external replacement
+// can have identical size and mtime. Zero denotes a missing file only.
+@(private = "package")
+learning_store_matches :: proc(path: string, digest: [32]u8) -> bool {
+	body, exists, err := memory_read_text_nofollow(path, context.temp_allocator)
+	if err != "" do return false
+	return exists ? body != "" && learning_store_digest(body) == digest : digest == {}
+}
+
+@(private = "package")
+learning_store_read :: proc(path: string, $name: string, max_bytes: int, digest: ^[32]u8 = nil) -> (root: json.Object, empty: bool, err: string) {
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 	if rerr != "" do return nil, false, rerr
+	if digest != nil do digest^ = exists ? learning_store_digest(raw) : [32]u8{}
 	if !exists || strings.trim_space(raw) == "" do return nil, true, ""
 	if len(raw) > max_bytes do return nil, false, name + " exceeds max size"
 	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)

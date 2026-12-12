@@ -678,7 +678,7 @@ atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atl
 //   with kind="failures" + warning notice.
 // - Any successful run ("ok" with no structured error) on `model` immediately clears pause & failure count.
 @(private = "package")
-atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: string) {
+atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: string, private_detail := false) {
 	m := strings.trim_space(model)
 	if m == "" do return
 	switch status {
@@ -699,6 +699,7 @@ atlas_health_record_outcome :: proc(model, status, ndjson_stdout, err_msg: strin
 	raw_detail := nd.message
 	if raw_detail == "" do raw_detail = err_msg
 	if raw_detail == "" do raw_detail = status
+	if private_detail do raw_detail = "runner failure"
 	detail := cut_utf8(memory_clean_single_line(redact_secrets(raw_detail)), 200)
 	if detail == "" do detail = "runner failure"
 
@@ -884,6 +885,12 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	}
 	alloc := runtime.heap_allocator()
 	if r.investigate_ctx != nil {
+		if r.investigate_ctx.fix.capture != 0 {
+			_ = os.remove(r.prompt_path)
+			_ = os.remove(r.meta_path)
+			_ = os.remove(r.stderr_path)
+			_ = os.remove(r.run_dir)
+		}
 		investigate_async_context_free(r.investigate_ctx)
 		r.investigate_ctx = nil
 	}
@@ -1043,6 +1050,7 @@ review_spawn_pi_process :: proc(
 	env_vars: []string,
 	json_mode := false,
 	provider_ext := "",
+	fix_run: ^Review_Async_Run = nil,
 	loc := #caller_location,
 ) -> (pid: posix.pid_t, out_fd, err_fd: posix.FD, err: string) {
 	out_fd = -1
@@ -1089,17 +1097,29 @@ review_spawn_pi_process :: proc(
 	posix_spawn_file_actions_adddup2(&fa, i32(err_fds[1]), 2)
 	posix_spawn_file_actions_addchdir_np(&fa, strings.clone_to_cstring(run_dir, context.temp_allocator))
 
-	spawn_pid: posix.pid_t
-	sync.rw_mutex_shared_lock(&fork_lock)
-	spawn_err := posix.posix_spawn(&spawn_pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
-	sync.rw_mutex_shared_unlock(&fork_lock)
-
-	posix.close(in_fd)
-	posix.close(out_fds[1])
-	posix.close(err_fds[1])
-	if spawn_err != .NONE {
+	defer posix.close(in_fd)
+	defer posix.close(out_fds[1])
+	defer posix.close(err_fds[1])
+	defer if out_fd < 0 {
 		posix.close(out_fds[0])
 		posix.close(err_fds[0])
+	}
+	spawn_pid: posix.pid_t
+	if fix_run != nil {
+		// No file IO or blocking waits under fork_lock. Refuse contention
+		// rather than waiting with a checked but possibly stale snapshot.
+		if why := investigate_fix_check(fix_run.investigate_ctx, worker = true, final_use = true); why != "" do return 0, -1, -1, why
+		if !sync.rw_mutex_try_shared_lock(&fork_lock) do return 0, -1, -1, ATLAS_FIX_STALE
+	} else {
+		sync.rw_mutex_shared_lock(&fork_lock)
+	}
+	defer sync.rw_mutex_shared_unlock(&fork_lock)
+	if fix_run != nil {
+		if sync.atomic_load(&fix_run.stop_requested) || !investigate_fix_generation(fix_run.investigate_ctx) do return 0, -1, -1, ATLAS_FIX_STALE
+		when ODIN_TEST { if investigate_scripted do return 0, -1, -1, "" }
+	}
+	spawn_err := posix.posix_spawn(&spawn_pid, c_argv[0], &fa, &attr, raw_data(c_argv), raw_data(c_env))
+	if spawn_err != .NONE {
 		return 0, -1, -1, "could not start review pi process"
 	}
 	return spawn_pid, out_fds[0], err_fds[0], ""
@@ -1229,10 +1249,10 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	}
 
 	stdout_str := string(stdout_buf[:])
-	summary_text := redact_secrets(stdout_str)
-	stderr_text := redact_secrets(string(stderr_buf[:]))
-	_, _ = memory_write_atomic(r.run_dir, r.summary_path, summary_text)
-	_, _ = memory_write_atomic(r.run_dir, r.stderr_path, stderr_text)
+	if r.investigate_ctx == nil || r.investigate_ctx.fix.capture == 0 {
+		_, _ = memory_write_atomic(r.run_dir, r.summary_path, redact_secrets(stdout_str))
+		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(string(stderr_buf[:])))
+	}
 
 	final_status := "ok"
 	switch {
@@ -1355,6 +1375,12 @@ atlas_runner_is_live_current_locked :: proc(key: string) -> bool {
 @(private = "file")
 atlas_runner_dequeue_refusal :: proc(r: ^Review_Async_Run) -> string {
 	if !atlas_learning_active() do return "Atlas learning is off or paused"
+	if ctx := r.investigate_ctx; ctx != nil && ctx.fix.capture != 0 {
+		if why := investigate_fix_check(ctx); why != "" {
+			ctx.err_msg = ATLAS_FIX_STALE
+			return why
+		}
+	}
 	if r.priority == .Auto_Investigate { // an on-demand join promotes the priority: no auto gates then
 		if !state.settings.atlas_auto_investigate do return "auto-investigation was turned off"
 		if atlas_health_is_paused_for(r.model) do return "Harness Health is paused for the investigator model"
@@ -1375,7 +1401,9 @@ atlas_runner_start_next_locked :: proc(refused: ^[dynamic]^Review_Async_Run) {
 		head := atlas_runner_queue[0]
 		ordered_remove(&atlas_runner_queue, 0)
 		if why := atlas_runner_dequeue_refusal(head); why != "" {
-			log_fln("atlas runner: not starting queued run %s: %s", head.queue_key, why)
+			if head.investigate_ctx == nil || head.investigate_ctx.fix.capture == 0 {
+				log_fln("atlas runner: not starting queued run %s: %s", head.queue_key, why)
+			}
 			append(refused, head)
 			continue
 		}
@@ -1385,7 +1413,10 @@ atlas_runner_start_next_locked :: proc(refused: ^[dynamic]^Review_Async_Run) {
 	if r == nil do return
 	review_current_run = r
 	sync.atomic_store(&review_run_active, true)
-	when ODIN_TEST { if atlas_runner_test_on_start != nil do atlas_runner_test_on_start(r) }
+	when ODIN_TEST {
+		if atlas_runner_test_on_start != nil do atlas_runner_test_on_start(r)
+		if investigate_scripted && r.investigate_ctx != nil do return
+	}
 	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
 	if r.th == nil {
 		ended := time.now()._nsec / 1_000_000_000
@@ -1542,6 +1573,15 @@ atlas_runner_finalize_unstarted :: proc(r: ^Review_Async_Run, why: string, emit 
 	atlas_runner_harvest_one(r)
 }
 
+@(private = "file")
+atlas_runner_deliver :: proc(ctx: ^Investigate_Async_Context, id: u64, res: Result) {
+	if ctx != nil && ctx.fix.capture != 0 {
+		window_link_fix_finished(ctx, id, res)
+		return
+	}
+	emit_event(Finished_Event{request_id = id, result = res, private = true})
+}
+
 // Per-kind core-thread harvest, waiter Finished_Events, and free. Never touches the queue.
 @(private = "file")
 atlas_runner_harvest_one :: proc(r: ^Review_Async_Run) {
@@ -1559,7 +1599,7 @@ atlas_runner_harvest_one :: proc(r: ^Review_Async_Run) {
 		review_harvest_run(r)
 	}
 	if has_res {
-		for w in r.waiters do emit_event(Finished_Event{request_id = w, result = res, private = true})
+		for w in r.waiters do atlas_runner_deliver(r.investigate_ctx, w, res)
 	}
 	review_async_run_free(r)
 }
@@ -1623,6 +1663,7 @@ atlas_runner_cancel_key :: proc(key: string) -> bool {
 atlas_runner_cancel_request :: proc(request_id: u64, closed: bool) -> bool {
 	if request_id == 0 do return false
 	cancel_key := ""
+	ctx: ^Investigate_Async_Context
 	found := false
 	sync.lock(&review_runner_mu)
 	drop :: proc(r: ^Review_Async_Run, id: u64) -> bool {
@@ -1632,12 +1673,12 @@ atlas_runner_cancel_request :: proc(request_id: u64, closed: bool) -> bool {
 		return false
 	}
 	if review_current_run != nil && drop(review_current_run, request_id) {
-		found = true
+		found, ctx = true, review_current_run.investigate_ctx
 		if !closed && len(review_current_run.waiters) == 0 do cancel_key = strings.clone(review_current_run.queue_key, context.temp_allocator)
 	} else {
 		for q in atlas_runner_queue {
 			if drop(q, request_id) {
-				found = true
+				found, ctx = true, q.investigate_ctx
 				if !closed && len(q.waiters) == 0 do cancel_key = strings.clone(q.queue_key, context.temp_allocator)
 				break
 			}
@@ -1647,7 +1688,7 @@ atlas_runner_cancel_request :: proc(request_id: u64, closed: bool) -> bool {
 	if !found do return false
 	// Every explicitly cancelled request gets its own Finished_Event (it left the waiter list, so
 	// the run's own harvest will not answer it); a closed connection needs no reply.
-	if !closed do emit_event(Finished_Event{request_id = request_id, result = fail("investigation cancelled"), private = true})
+	if !closed do atlas_runner_deliver(ctx, request_id, fail("investigation cancelled"))
 	if cancel_key != "" do _ = atlas_runner_cancel_key(cancel_key)
 	return true
 }
@@ -1670,7 +1711,7 @@ review_shutdown :: proc() {
 		}
 		if r.investigate_ctx != nil {
 			res := investigate_harvest_run(r)
-			for w in r.waiters do emit_event(Finished_Event{request_id = w, result = res, private = true})
+			for w in r.waiters do atlas_runner_deliver(r.investigate_ctx, w, res)
 		}
 		review_async_run_free(r)
 	}

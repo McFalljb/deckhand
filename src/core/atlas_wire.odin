@@ -1460,6 +1460,7 @@ Atlas_Wire_Cases_List :: struct {
 // One Case row. The fields from dismissed_at_hits on are written only when set.
 Atlas_Wire_Case :: struct {
 	observed_hits:          int      `json:"observed_hits,omitempty"`,
+	observed_opportunities: int      `json:"observed_opportunities,omitempty"`,
 	observed_days:          int      `json:"observed_days,omitempty"`,
 	case_id:                string   `json:"case_id"`,
 	source_kind:            string   `json:"source_kind"`,                      // tool_problem, papercut, recurring_correction, skill_friction, hygiene, swarm_health

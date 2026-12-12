@@ -527,7 +527,7 @@ client_on_frames :: proc() {
 			fmt.eprintln("Deckhand: a message from the core the window cannot read:", perr)
 			continue
 		}
-		if client.log && m.kind != .Case_Offer && m.kind != .Case_Snapshot && m.kind != .Case_Reject && !strings.contains(text, `"observed_tick_ns"`) {
+		if client.log && m.case_watch == 0 && m.kind != .Case_Offer && m.kind != .Case_Snapshot && m.kind != .Case_Reject && !strings.contains(text, `"observed_tick_ns"`) {
 			fmt.eprintfln("[proto] core -> window %s", text[:min(len(text), 300)])
 		}
 		switch m.kind {
@@ -568,6 +568,12 @@ client_on_frames :: proc() {
 				client.pending[strings.clone(m.id, heap)] = m.request_id
 			}
 		case .Finished:
+			if m.case_watch > 0 {
+				if client_separate() && m.case_watch == atlas_cases.watch.id {
+					atlas_cases_on_event(core.Finished_Event{request_id = m.request_id, result = m.result})
+				}
+				continue
+			}
 			core.window_test_event(core.Finished_Event{request_id = m.request_id, result = m.result}) // test mode's script waits for it (autotest_on_event)
 		case .Toast:
 			toast_show(m.text, m.err)

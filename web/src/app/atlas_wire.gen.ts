@@ -1406,6 +1406,7 @@ export interface AtlasWireCasesList {
 // One Case row. The fields from dismissed_at_hits on are written only when set.
 export interface AtlasWireCase {
   observed_hits?: number;
+  observed_opportunities?: number;
   observed_days?: number;
   case_id: string;
   source_kind: string; // tool_problem, papercut, recurring_correction, skill_friction, hygiene, swarm_health

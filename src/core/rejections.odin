@@ -53,6 +53,9 @@ Rejection_Entry :: struct {
 
 @(private = "file")
 Rejection_Store_Cache :: struct {
+	digest: [32]u8,
+	revision: u64,
+	complete: bool,
 	meta:    Learning_Store_Cache,
 	entries: [dynamic]Rejection_Entry,
 }
@@ -125,6 +128,7 @@ rejection_entries_clone :: proc(src: []Rejection_Entry, allocator: runtime.Alloc
 
 @(private = "file")
 rejection_cache_store_locked :: proc(file: Learning_Store_File, src: []Rejection_Entry) {
+	sync.atomic_add(&rejection_cache.revision, 1)
 	ca := learning_store_cache_reset(&rejection_cache.meta, file)
 	rejection_cache.entries = rejection_entries_clone(src, ca)
 	rejection_cache.meta.valid = true
@@ -219,9 +223,11 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator, borrow_
 	}
 
 	entries = make([dynamic]Rejection_Entry, allocator)
-	root, empty, rerr := learning_store_read(path, "rejected-proposals.json", REJECTION_STORE_MAX_BYTES)
+	digest: [32]u8
+	root, empty, rerr := learning_store_read(path, "rejected-proposals.json", REJECTION_STORE_MAX_BYTES, &digest)
 	if rerr != "" do return entries, rerr
 	if empty {
+		rejection_cache.digest, rejection_cache.complete = digest, !file.exists
 		rejection_cache_store_locked(file, entries[:])
 		return entries, ""
 	}
@@ -272,6 +278,7 @@ rejection_store_load_locked :: proc(allocator := context.temp_allocator, borrow_
 			baseline_rate_at_suppress = brate,
 		})
 	}
+	rejection_cache.digest, rejection_cache.complete = digest, len(entries) == len(arr)
 	rejection_cache_store_locked(file, entries[:])
 	return entries, ""
 }
@@ -321,6 +328,7 @@ rejection_store_save_locked :: proc(entries: []Rejection_Entry, now_override: i6
 	wok, werr := learning_store_write(&rejection_cache.meta, real_dir, path, strings.to_string(b))
 	if wok {
 		file, _ := learning_store_stat(path)
+		rejection_cache.digest, rejection_cache.complete = learning_store_digest(strings.to_string(b)), true
 		rejection_cache_store_locked(file, kept[start:])
 	}
 	return wok, werr
@@ -623,6 +631,22 @@ rejection_mute_case :: proc(
 		return {}, false, werr
 	}
 	return rejection_entry_clone(ne, allocator), true, ""
+}
+
+// A scoped run never lifts a mute or adopts a new rejection revision.
+@(private = "package")
+rejection_fix_revision :: proc(c: Atlas_Case) -> u64 {
+	sync.guard(&rejection_mu)
+	entries, err := rejection_store_load_locked(borrow_cached = true)
+	if err != "" || !rejection_cache.complete || !learning_store_matches(rejection_cache.meta.file.path, rejection_cache.digest) do return 0
+	idx, lift := rejection_case_match(entries[:], c.case_id, c.current_rate, time.time_to_unix(time.now()), c.severity_tier)
+	if idx >= 0 && lift == "" do return 0
+	return sync.atomic_load(&rejection_cache.revision)
+}
+
+@(private = "package")
+rejection_fix_current :: proc(revision: u64) -> bool {
+	return revision != 0 && revision == sync.atomic_load(&rejection_cache.revision)
 }
 
 // One owned snapshot for the private list, not a separate store read per row.

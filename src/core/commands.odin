@@ -1067,6 +1067,7 @@ Caller_Kind :: enum {
 	Mod, // a sandboxed mod or `deckhand do` run (mod_caller.odin): per-mod token & Mod_Caps bitset
 }
 Caller :: struct {
+	case_fix:   Atlas_Fix_Request, // private native frame only; never a command argument
 	kind:       Caller_Kind,
 	tab_id:     u64,
 	claude:     bool, // kind panel: a Claude tab's plugin and CLI (claude.odin), not a pi tab's bridge

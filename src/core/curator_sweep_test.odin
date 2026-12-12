@@ -490,7 +490,7 @@ cs_skill :: proc(t: ^testing.T, name, created_by: string, pinned, locked: bool, 
 }
 
 // Dead weight never flags Loaded entries or user/pinned/locked skills; at most 2 cards; priority
-// (d) > (a) > (c) > (b); overflow stays observed; migration appears on the first scan only.
+// (d) > (a) > (b); overflow stays observed; migration appears on the first scan only.
 @(test)
 curator_sweep_cap_priority_dead_weight_and_first_scan_migration :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -508,9 +508,6 @@ curator_sweep_cap_priority_dead_weight_and_first_scan_migration :: proc(t: ^test
 		"- [kind:lesson v:1 src:agent] Prefer the staging cluster for load tests and the benchmarks <!-- ^mem_dd000002 -->\n")
 
 	repo := cs_git_repo(t, fmt.tprintf("%s/repo", env.root))
-	cs_write(t, fmt.tprintf("%s/recall/fact.md", mem), fmt.tprintf(
-		"- [kind:fact v:1 src:user_approved] Run the core boundary script after editing core packages [scope: projects=%s] <!-- ^mem_ab000001 -->\n" +
-		"- [kind:fact v:1 src:user_approved] Regenerate the protocol goldens after changing a command schema [scope: projects=%s] <!-- ^mem_ab000002 -->\n", repo, repo))
 
 	cs_skill(t, "agent-unused", "agent", false, false, old)
 	cs_skill(t, "user-unused", "user", false, false, old)
@@ -523,21 +520,18 @@ curator_sweep_cap_priority_dead_weight_and_first_scan_migration :: proc(t: ^test
 	testing.expect_value(t, res.cards_staged, 2)
 	_, has_mig := cs_pending("migrate_recall")
 	_, has_dedup := cs_pending("dedup_merge")
-	_, has_amd := cs_pending("agents_md_promo")
 	_, has_dead := cs_pending("archive_stale")
 	testing.expect(t, has_mig && has_dedup, "(d) and (a) take the two slots")
-	testing.expect(t, !has_amd && !has_dead, "(c) and (b) overflow")
+	testing.expect(t, !has_dead, "(b) overflows")
 	dead_cid := atlas_case_make_id("hygiene", {"archive_stale"})
-	amd_cid := atlas_case_make_id("hygiene", {"agents_md_promo", repo})
 	testing.expect_value(t, cs_case(dead_cid).status, "observed")
-	testing.expect_value(t, cs_case(amd_cid).status, "observed")
 	testing.expect_value(t, cs_case(dead_cid).severity_tier, ATLAS_CASE_TIER_HYGIENE)
 
 	// Within 7 days the pass is a no-op.
 	r_again, _ := cs_run(now + 86400, roots = {repo}, force = false)
 	testing.expect_value(t, r_again.skipped_reason, "not_due")
 
-	// Dismiss the migration card, keep dedup pending (it holds one slot): the next pass offers (c) only,
+	// Dismiss the migration card, keep dedup pending (it holds one slot): the next pass offers (b) only,
 	// and never re-offers the one-time migration.
 	mig, _ := cs_pending("migrate_recall")
 	dr := run_command(Proposal_Dismiss{id = mig.id}, ui)
@@ -546,19 +540,13 @@ curator_sweep_cap_priority_dead_weight_and_first_scan_migration :: proc(t: ^test
 	testing.expect_value(t, err2, "")
 	testing.expect(t, !res2.first_scan, "second scan")
 	testing.expect_value(t, res2.cards_staged, 1)
-	amd, has_amd2 := cs_pending("agents_md_promo")
-	_, has_dead2 := cs_pending("archive_stale")
 	_, has_mig2 := cs_pending("migrate_recall")
-	testing.expect(t, has_amd2 && !has_dead2 && !has_mig2, "(c) outranks (b); migration is first-scan only")
-	testing.expect_value(t, amd.case_id, amd_cid)
+	testing.expect(t, !has_mig2, "migration is first-scan only")
 
 	// Dead-weight checklist: agent-created unused skill only; Loaded/user/pinned/locked never flagged.
-	dd, _ := cs_pending("dedup_merge")
-	testing.expect(t, run_command(Proposal_Dismiss{id = dd.id}, ui).ok, "dismiss dedup")
-	testing.expect(t, run_command(Proposal_Dismiss{id = amd.id}, ui).ok, "dismiss amd")
-	cs_run(now + 16 * 86400, roots = {repo}, force = false)
 	dead, has_dead3 := cs_pending("archive_stale")
-	if !testing.expect(t, has_dead3, "dead-weight card staged once slots free up") do return
+	if !testing.expect(t, has_dead3, "dead-weight card staged once a slot frees up") do return
+	testing.expect_value(t, dead.case_id, dead_cid)
 	testing.expect(t, strings.contains(dead.cleanup_preview, "agent-unused"), dead.cleanup_preview)
 	for bad in ([]string{"user-unused", "agent-pinned", "agent-locked", "mem_a1000001", "mem_a2000001"}) {
 		testing.expectf(t, !strings.contains(dead.cleanup_preview, bad), "%s flagged: %s", bad, dead.cleanup_preview)
@@ -566,9 +554,10 @@ curator_sweep_cap_priority_dead_weight_and_first_scan_migration :: proc(t: ^test
 	}
 }
 
-// A stale digest on agents_md_promo approval fails closed (AGENTS.md is never overwritten).
+// AGENTS.md promotion was removed (loop v4, X1): a sweep never stages one, and a card staged by an
+// older version stays in the queue, refuses approval without touching AGENTS.md, and dismisses.
 @(test)
-curator_sweep_agents_md_promo_stale_digest_fails_closed :: proc(t: ^testing.T) {
+curator_sweep_agents_md_promo_removed_old_card_refuses :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := cs_begin(t, "cs-amd")
 	defer cs_end(&env)
@@ -579,27 +568,34 @@ curator_sweep_agents_md_promo_stale_digest_fails_closed :: proc(t: ^testing.T) {
 	repo := cs_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	cs_write(t, fmt.tprintf("%s/recall/fact.md", mem), fmt.tprintf(
 		"- [kind:fact v:1 src:user_approved] Run the core boundary script after editing core packages [scope: projects=%s] <!-- ^mem_ab000001 -->\n" +
-		"- [kind:fact v:1 src:user_approved] Regenerate the protocol goldens after changing a command schema [scope: projects=%s] <!-- ^mem_ab000002 -->\n" +
-		"- [kind:fact v:1 src:job] Untrusted job draft must never reach AGENTS.md [scope: projects=%s] <!-- ^mem_ab000003 -->\n", repo, repo, repo))
+		"- [kind:fact v:1 src:user_approved] Regenerate the protocol goldens after changing a command schema [scope: projects=%s] <!-- ^mem_ab000002 -->\n", repo, repo))
 	// Not a first scan: keep the one-time migration card out of this test.
 	atlas_cases_set_last_curator_scan_ts(now - 30 * 86400)
 
 	_, err := cs_run(now, roots = {repo})
 	testing.expect_value(t, err, "")
-	p, found := cs_pending("agents_md_promo")
-	if !testing.expect(t, found, "agents_md_promo card staged") do return
-	testing.expect(t, !strings.contains(p.promo_diff_preview, "Untrusted job draft"), p.promo_diff_preview)
-	testing.expectf(t, len(p.promo_mem_ids) == 2, "promo_mem_ids %v", p.promo_mem_ids)
+	_, staged := cs_pending("agents_md_promo")
+	testing.expect(t, !staged, "a sweep no longer stages an AGENTS.md promotion")
 
 	agents := fmt.tprintf("%s/AGENTS.md", repo)
-	edited := "# Edited by the user after the card was staged\n"
-	cs_write(t, agents, edited)
-	ar := run_command(Proposal_Approve{id = p.id}, ui)
-	testing.expect(t, !ar.ok, "stale digest must fail closed")
-	testing.expect(t, strings.contains(ar.error, "digest"), ar.error)
-	testing.expect_value(t, cs_read(agents), edited)
+	orig := "# The user's own AGENTS.md\n"
+	cs_write(t, agents, orig)
+	mem_ids := make([dynamic]string, context.temp_allocator)
+	append(&mem_ids, "mem_ab000001")
+	id, _, serr := pending_proposals_stage(Pending_Proposal{
+		kind = "agents_md_promo", signature = proposal_agents_md_promo_signature(repo, "deadbeef"),
+		summary = "Promote 1 approved lesson(s)", promo_project_root = repo, promo_expected_digest = "deadbeef",
+		promo_diff_preview = "+ - Run the core boundary script", promo_mem_ids = mem_ids,
+	})
+	if !testing.expectf(t, serr == "" && id != "", "stage an old card: %s", serr) do return
+	ar := run_command(Proposal_Approve{id = id}, ui)
+	testing.expect(t, !ar.ok && strings.contains(ar.error, "removed"), ar.error)
+	testing.expect_value(t, cs_read(agents), orig)
 	_, still := cs_pending("agents_md_promo")
-	testing.expect(t, still, "card stays pending after a refused approval")
+	testing.expect(t, still, "the card stays pending after a refused approval")
+	testing.expect(t, run_command(Proposal_Dismiss{id = id}, ui).ok, "an old card dismisses")
+	_, gone := cs_pending("agents_md_promo")
+	testing.expect(t, !gone, "dismissed")
 }
 
 // Timer: zero I/O on the core-thread check, no-op while learning is off or paused, once per 7 days,

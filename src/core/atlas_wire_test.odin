@@ -959,11 +959,6 @@ atlas_wire_writers_review_synthesis_problems :: proc(t: ^testing.T) {
 		testing.expect(t, rr.job_spec.estimated_tokens > 0 && !rr.busy, "a job spec, never busy")
 	}
 
-	// synthesis_run: pattern synthesis was retired (Harness v3 PR 7a); the command stays registered
-	// and always refuses, so the window and web learn why instead of decoding a run.
-	syn := run_command(Synthesis_Run{}, Caller{kind = .UI})
-	testing.expect(t, !syn.ok && strings.contains(syn.error, "retired"), syn.error)
-
 	// atlas_problems over an index with no tool calls
 	memory_sync_wait()
 	atlas_problems_reset_for_test()

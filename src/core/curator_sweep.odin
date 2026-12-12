@@ -40,7 +40,6 @@ CURATOR_SWEEP_MAX_CARDS :: 2
 CURATOR_VERIFY_MIN_SECS :: i64(7 * 86400)
 CURATOR_VERIFY_FINAL_SECS :: i64(14 * 86400)
 CURATOR_DEAD_WEIGHT_DAYS :: 60
-CURATOR_AGENTS_MD_MIN_LESSONS :: 2
 CURATOR_AGENTS_MD_ACTIVE_DAYS :: 30
 CURATOR_DEDUP_MAX_ENTRIES :: 600
 CURATOR_CARD_MAX_ITEMS :: 40
@@ -54,7 +53,6 @@ CURATOR_INDEX_KEYS_MAX :: 5000
 
 CURATOR_HYGIENE_PRIO_MIGRATION :: 0
 CURATOR_HYGIENE_PRIO_DEDUP :: 1
-CURATOR_HYGIENE_PRIO_AGENTS_MD :: 2
 CURATOR_HYGIENE_PRIO_DEAD_WEIGHT :: 3
 CURATOR_HYGIENE_PRIO_KEYED_LESSON :: 4
 
@@ -281,10 +279,6 @@ curator_sweep_run :: proc(opts: Curator_Sweep_Opts) -> (res: Curator_Sweep_Resul
 	}
 	curator_scan_keyed_lessons(err_sigs, op_classes, &cands)
 	curator_scan_duplicates(&cands)
-	for root in opts.project_roots {
-		if curator_cancelled(opts.cancel) do break
-		curator_scan_agents_md(root, &cands)
-	}
 	curator_scan_dead_weight(now, &cands)
 	if curator_cancelled(opts.cancel) {
 		res.skipped_reason = "cancelled"
@@ -798,36 +792,6 @@ curator_scan_duplicates :: proc(cands: ^[dynamic]Curator_Hygiene_Candidate) {
 			},
 		})
 	}
-}
-
-// ---- 3c. Repo AGENTS.md Promotion ----
-
-@(private = "file")
-curator_scan_agents_md :: proc(root: string, cands: ^[dynamic]Curator_Hygiene_Candidate) {
-	real_root, added, _, diff, digest, err, mem_ids := agents_md_preview(root)
-	if err != "" || added < CURATOR_AGENTS_MD_MIN_LESSONS do return
-	for c in cands {
-		if c.proposal.kind == "agents_md_promo" && c.proposal.promo_project_root == real_root do return
-	}
-	title := fmt.tprintf("Promote %d approved lesson(s) to %s/AGENTS.md", added, real_root)
-	append(cands, Curator_Hygiene_Candidate{
-		priority    = CURATOR_HYGIENE_PRIO_AGENTS_MD,
-		case_id     = atlas_case_make_id("hygiene", {"agents_md_promo", real_root}),
-		title       = title,
-		summary     = "User-approved project lessons not yet in the repo's AGENTS.md (digest re-checked at approval)",
-		target_name = fmt.tprintf("agents_md_promo:%s", real_root),
-		items       = added,
-		proposal    = Pending_Proposal{
-			kind                  = "agents_md_promo",
-			signature             = proposal_agents_md_promo_signature(real_root, digest),
-			summary               = title,
-			why                   = "Weekly curator: >= 2 user-approved lessons scoped to this repository are missing from AGENTS.md",
-			promo_project_root    = real_root,
-			promo_expected_digest = digest,
-			promo_diff_preview    = diff,
-			promo_mem_ids         = mem_ids,
-		},
-	})
 }
 
 // ---- 3b. Dead-Weight Archive (Recall notes & agent-created skills only) ----

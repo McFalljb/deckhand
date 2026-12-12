@@ -6,7 +6,7 @@ package main
 //   - + New skill (skill_write add, then its SKILL.md opened behind the page), Open in editor (the
 //     description, body and models are the file's: settings_open_file, and an editor save is what
 //     changes them), Lock, Pin, Atlas patches, Activate, the harness and project
-//     (sp_project_picker_open) scopes, Lint and Verify;
+//     (sp_project_picker_open) scopes, Lint;
 //   - Delete… on a Deckhand skill archives it (skill_write archive); a native one's is
 //     skill_remove kind=native, which keeps a backup. Archived lists both: archived skills
 //     (Restore: skill_write unarchive; Delete permanently: skill_purge) and removed skills'
@@ -53,19 +53,6 @@ Sp_Wire_Skill_Lint :: struct {
 	issues: []string `json:"issues"`,
 }
 
-Sp_Wire_Skill_Verify :: struct {
-	ok:               bool       `json:"ok"`,
-	name:             string     `json:"name"`,
-	status:           string     `json:"status"`,
-	lint_ok:          bool       `json:"lint_ok"`,
-	commands_found:   []string   `json:"commands_found"`,
-	commands_missing: []string   `json:"commands_missing"`,
-	checks_digest:    string     `json:"checks_digest"`,
-	verified:         bool       `json:"verified"`,
-	summary:          string     `json:"summary"`,
-	lint_issues:      []string   `json:"lint_issues"`,
-}
-
 Sp_Skill_State :: struct {
 	search_field:      Text_Field,
 	filter:            Sp_Skill_Filter,
@@ -90,13 +77,11 @@ Sp_Skill_State :: struct {
 	// Lock, Pin, Atlas patches and scope updates (async)
 	write_op:          Client_Async,
 	write_label:       string, // heap
-	// Verify / Lint async & latest result
+	// Lint async & latest result
 	verify_op:         Client_Async,
 	verify_for_skill:  string, // heap
-	verify_is_lint:    bool,
 	verify_ok:         bool,
 	verify_summary:    string, // heap
-	verify_digest:     string, // heap
 	verify_issues:     [dynamic]string, // heap items
 	verify_has_result: bool,
 }
@@ -286,12 +271,11 @@ sp_skill_clear_verify :: proc() {
 	sp_skill.verify_ok = false
 	sp_sections_set_str(&sp_skill.verify_for_skill, "")
 	sp_sections_set_str(&sp_skill.verify_summary, "")
-	sp_sections_set_str(&sp_skill.verify_digest, "")
 	for s in sp_skill.verify_issues do delete(s, heap)
 	clear(&sp_skill.verify_issues)
 }
 
-// ---- Async ops for + New Skill, Lock/Unlock, scopes, Verify/Lint ----
+// ---- Async ops for + New Skill, Lock/Unlock, scopes, Lint ----
 
 sp_skill_new_open :: proc() {
 	sp_skill.new_open = true
@@ -438,76 +422,34 @@ sp_skill_run_lint :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
 	}
 	sp_skill_clear_verify()
 	sp_sections_set_str(&sp_skill.verify_for_skill, sk.name)
-	sp_skill.verify_is_lint = true
 	r, ready, err := client_async_start(&sp_skill.verify_op, core.Skill_Lint{content = raw})
 	if err != "" {
 		toast_show(err, err = true)
 		return
 	}
-	if ready do sp_skill_verify_apply(r, true)
+	if ready do sp_skill_verify_apply(r)
 	app.redraw = true
 }
 
-sp_skill_run_verify :: proc(sk: core.Atlas_Wire_Deckhand_Skill, run_checks: bool) {
-	if sp_skill.verify_op.active do return
-	proj := atlas_focused_project_root(context.temp_allocator)
-	if run_checks && proj == "" {
-		toast_show("Focus a local git project before running skill verification checks", err = true)
-		return
-	}
-	digest := run_checks ? strings.clone(sp_skill.verify_digest, context.temp_allocator) : ""
-	sp_sections_set_str(&sp_skill.verify_for_skill, sk.name)
-	sp_skill.verify_is_lint = false
-	r, ready, err := client_async_start(&sp_skill.verify_op, core.Skill_Verify{
-		name           = sk.name,
-		project_root   = proj,
-		run_checks     = run_checks,
-		confirm_digest = digest,
-	})
-	if err != "" {
-		toast_show(err, err = true)
-		return
-	}
-	if ready do sp_skill_verify_apply(r, false)
-	app.redraw = true
-}
-
-sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
+sp_skill_verify_apply :: proc(r: core.Result) {
 	heap := runtime.heap_allocator()
 	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Skill verification failed", err = true)
+		toast_show(r.error != "" ? r.error : "Skill lint failed", err = true)
 		return
 	}
 	for s in sp_skill.verify_issues do delete(s, heap)
 	clear(&sp_skill.verify_issues)
-	if is_lint {
-		wire: Sp_Wire_Skill_Lint
-		if ok, _ := core.atlas_wire_decode(r.data, &wire, context.temp_allocator); ok {
-			sp_skill.verify_has_result = true
-			sp_skill.verify_ok = wire.ok
-			sp_sections_set_str(&sp_skill.verify_summary, wire.ok ? "Lint passed (0 issues)" : fmt.tprintf("Lint found %d issue(s)", len(wire.issues)))
-			for iss in wire.issues do append(&sp_skill.verify_issues, strings.clone(iss, heap))
-		} else {
-			sp_skill.verify_has_result = true
-			sp_skill.verify_ok = false
-			sp_sections_set_str(&sp_skill.verify_summary, "Could not parse skill lint response")
-			toast_show("Could not parse skill lint response", err = true)
-		}
+	wire: Sp_Wire_Skill_Lint
+	if ok, _ := core.atlas_wire_decode(r.data, &wire, context.temp_allocator); ok {
+		sp_skill.verify_has_result = true
+		sp_skill.verify_ok = wire.ok
+		sp_sections_set_str(&sp_skill.verify_summary, wire.ok ? "Lint passed (0 issues)" : fmt.tprintf("Lint found %d issue(s)", len(wire.issues)))
+		for iss in wire.issues do append(&sp_skill.verify_issues, strings.clone(iss, heap))
 	} else {
-		wire: Sp_Wire_Skill_Verify
-		if ok, _ := core.atlas_wire_decode(r.data, &wire, context.temp_allocator); ok {
-			sp_skill.verify_has_result = true
-			sp_skill.verify_ok = wire.verified
-			sp_sections_set_str(&sp_skill.verify_summary, wire.summary != "" ? wire.summary : (wire.verified ? "Verified" : "Verification failed"))
-			sp_sections_set_str(&sp_skill.verify_digest, wire.checks_digest)
-			for iss in wire.lint_issues do append(&sp_skill.verify_issues, strings.clone(iss, heap))
-			for cm in wire.commands_missing do append(&sp_skill.verify_issues, strings.clone(fmt.tprintf("Missing command: %s", cm), heap))
-		} else {
-			sp_skill.verify_has_result = true
-			sp_skill.verify_ok = false
-			sp_sections_set_str(&sp_skill.verify_summary, "Could not parse skill verification response")
-			toast_show("Could not parse skill verification response", err = true)
-		}
+		sp_skill.verify_has_result = true
+		sp_skill.verify_ok = false
+		sp_sections_set_str(&sp_skill.verify_summary, "Could not parse skill lint response")
+		toast_show("Could not parse skill lint response", err = true)
 	}
 	app.redraw = true
 }
@@ -533,11 +475,10 @@ sp_skill_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 	}
 	if status, r := client_async_poll(&sp_skill.verify_op, timeout); status != .Idle && status != .Pending {
 		changed = true
-		is_lint := sp_skill.verify_is_lint
 		#partial switch status {
-		case .Done:      sp_skill_verify_apply(r, is_lint)
+		case .Done:      sp_skill_verify_apply(r)
 		case .Lost:      toast_show(LOST_NOTE, err = true)
-		case .Timed_Out: toast_show("Timed out verifying skill", err = true)
+		case .Timed_Out: toast_show("Timed out linting skill", err = true)
 		}
 	}
 	return changed
@@ -699,10 +640,6 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 		}
 	case .Skill_Lint_Run:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_run_lint(atlas_page.skills[h.idx])
-	case .Skill_Verify_Run:
-		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_run_verify(atlas_page.skills[h.idx], run_checks = false)
-	case .Skill_Verify_Exec:
-		if h.idx >= 0 && h.idx < len(atlas_page.skills) do sp_skill_run_verify(atlas_page.skills[h.idx], run_checks = true)
 	case .Skill_Open_Editor:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			settings_open_file(atlas_page.skills[h.idx].path)

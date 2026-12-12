@@ -1038,7 +1038,7 @@ controlled by the local user from the Atlas Page and CLI.
   persisted; Receipts = verified in the last 14 days); papercut staging never touches an
   `investigating` Case. A pass also syncs Hygiene Cases (`source_kind
   "hygiene"`, tier 4, stable `case_id`) staging at most 2 v2 cards per pass, priority migration (first
-  scan only) > `dedup_merge` > `agents_md_promo` > `archive_stale` > keyed lessons (standard
+  scan only) > `dedup_merge` > `archive_stale` > keyed lessons (standard
   `triggered_lesson` cards). The verification counter is op-scoped
   (`atlas_problems_count_case_window`): the op set that produced the err_sig in the 14 days before
   apply is the denominator for both the baseline and the post-apply window; an empty op set or a
@@ -1089,9 +1089,8 @@ controlled by the local user from the Atlas Page and CLI.
   the origin project. A pi that exited, or whose session closed, before it reported is unlinked,
   and the link its open evicted comes back. Preview, open and issue draft are never broadcast in an
   event (`command_sends_no_event`). The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
-  Case. Pattern synthesis is retired: `synthesis_run` always refuses ("pattern synthesis was
-  retired; use Investigate on a Case"), its runner, `synth-state.json` handling and budget share
-  are gone, and the zero-LLM recurring-correction grouping lives in `recurring_corrections.odin`.
+  Case. Pattern synthesis is gone (its `synthesis_run` command too); the zero-LLM
+  recurring-correction grouping lives in `recurring_corrections.odin`.
 
 ## 7. Delivery
 

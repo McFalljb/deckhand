@@ -591,7 +591,6 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 
 atlas_clear_tab_scope_filter :: proc() {
 	f := &atlas_page.tab_scope_filter
-	if f.active && f.project_root != "" do sp_inst_drop_proposal() // Instructions follows its own project again
 	delete(f.project_root)
 	delete(f.harness)
 	delete(f.model)
@@ -664,7 +663,6 @@ atlas_open_applied_to_tab :: proc() {
 	settings_page_open(.Instructions) // a fresh open clears an earlier filter (sp_open)
 	if !spage.on && !spage.open_op.active do return // it did not open: its error toast stays, no filter
 	atlas_set_tab_scope_filter(cwd, harness, model)
-	sp_inst_drop_proposal() // the page's project is the tab's now (sp_inst_effective_project)
 	toast_show(fmt.tprintf("Settings: showing what applies to %s", atlas_page.tab_scope_filter.label))
 	app.redraw = true
 }

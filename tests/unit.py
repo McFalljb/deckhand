@@ -166,7 +166,6 @@ CHUNK_WEIGHTS = {
     "core/fs_read_test": 3.7,
     "files_test": 3.4,
     "socket_test": 3.4,
-    "core/skill_verify_test": 3.4,
     "settings_page_test": 3.2,
     "diff_view_test": 3.2,
     "settings_ia_test": 3.0,

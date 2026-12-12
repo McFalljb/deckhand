@@ -211,9 +211,14 @@ no processes, sockets or sleeps.
     mask would hide fails the script.
 
   In a `>` line `$last(PATH)` is a field of the last reply, as JSON (a hash to compare and swap,
-  an id to undo), written under the line (`$last(PATH) = value`); after a reply with no data
-  there is none, and using one fails the script. `$HOME` in any line is the fixture home. The script language
-  is at the top of `transcript_test.odin`.
+  an id to undo; `created_id` too), written under the line (`$last(PATH) = value`); after a reply
+  with no data there is none, and using one fails the script. An id from the shared counter is
+  never written as a number: `keep NAME TEXT` holds one for later lines as `$keep(NAME)`,
+  `$sent(STUB)` is what a stub was last sent (a request id, an attachment id), and
+  `$pane(TAB)` / `$split(TAB)` are the pane holding a tab and the split above it. `as control:TAB`
+  is a control caller bound to a tab (Atlas's control token), for the guards on a caller's own
+  tab or session. `$HOME` in any line is the fixture home. The script language is at the top of
+  `transcript_test.odin`.
 - **UI transcripts:** `tests/ui/NAME.ui`, run by `uisnap` (`src/ui_transcript_test.odin`) in the
   window's test binary against `ui_layout`. They take every command-transcript line, plus the
   scenes' verbs `click`, `rclick`, `hover`, `key` and `type`, and these:

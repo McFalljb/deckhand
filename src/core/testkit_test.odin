@@ -121,6 +121,7 @@ tk_reset :: proc() -> runtime.Allocator {
 		layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
 	}
 	persist = {}
+	pane_centre = {} // not laid out (set centre)
 	platform = {quit = proc() {}}
 	return runtime.heap_allocator()
 }

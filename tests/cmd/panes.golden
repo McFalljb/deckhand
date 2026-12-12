@@ -1,0 +1,1183 @@
+# Split panes' commands (panes_commands.odin, panes.odin): split, close, focus, move a tab, the
+# dividers; a closed tab hands over within its pane, and a pane its last tab leaves closes. Most
+# parts start from a session split in two: pane A (left) holds the pi tab and a shell and shows
+# the shell, pane B holds an editor, a browser and an app, shows the browser and has the keyboard.
+# Who may run them: tests/authority/matrix.golden. The room and ratios from the centre's size the
+# window sent: tests/cmd/panes_room.cmd. What the window draws from them (the bell, keys, a
+# Markdown preview): src/panes_test.odin.
+
+# -- split_pane with a tab: it moves into the new pane, which gets the keyboard (created_id: the pane); left and up put the new pane first; refusals
+fixture session id=10 title=two tabs=101:pi.idle,102,103:editor,104:browser,105:app panes=101,102*|103,104*,105
+> {"type":"split_pane","pane":$pane(103),"direction":"down","tab_id":103}
+  [ui] {"ok":true,"created_id":4}
+  ~ panes:10.focused_pane = 4
+  ~ panes:10.nodes.# = 5
+  ~ panes:10.nodes[2].a = 3
+  ~ panes:10.nodes[2].b = 4
+  ~ panes:10.nodes[2].dir = "down"
+  ~ panes:10.nodes[2].id = 5
+  ~ panes:10.nodes[2].leaf = false
+  ~ panes:10.nodes[2].pane = 0
+  ~ panes:10.nodes[2].ratio = 0.5
+  ~ panes:10.nodes[3] = {a = 0, b = 0, dir = "right", id = 2, leaf = true, pane = 2, parent = 2, ratio = 0}
+  ~ panes:10.nodes[4] = {a = 0, b = 0, dir = "right", id = 4, leaf = true, pane = 4, parent = 2, ratio = 0}
+  ~ panes:10.pane_mru.# = 3
+  ~ panes:10.pane_mru[2] = 4
+  ~ panes:10.panes.# = 3
+  ~ panes:10.panes[2] = {active = 103, id = 4, slot = 2}
+  ~ sessions.current_session = 10
+  ~ sessions.open_sessions[0].active_tab = 103
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:10[2].id = 104
+  ~ tabs:10[2].kind.browser_tab.blocked_popup = ""
+  ~ tabs:10[2].kind.browser_tab.can_back = false
+  ~ tabs:10[2].kind.browser_tab.can_forward = false
+  ~ tabs:10[2].kind.browser_tab.loading = false
+  ~ tabs:10[2].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:10[2].kind.editor_tab.path gone
+  ~ tabs:10[2].kind.editor_tab.preview gone
+  ~ tabs:10[2].kind.editor_tab.view gone
+  ~ tabs:10[2].title = "tab 104"
+  ~ tabs:10[3].id = 105
+  ~ tabs:10[3].kind.app_tab.app_status = "starting"
+  ~ tabs:10[3].kind.app_tab.argv.# = 0
+  ~ tabs:10[3].kind.app_tab.cwd = ""
+  ~ tabs:10[3].kind.app_tab.exit_code = -1
+  ~ tabs:10[3].kind.browser_tab.blocked_popup gone
+  ~ tabs:10[3].kind.browser_tab.can_back gone
+  ~ tabs:10[3].kind.browser_tab.can_forward gone
+  ~ tabs:10[3].kind.browser_tab.loading gone
+  ~ tabs:10[3].kind.browser_tab.url gone
+  ~ tabs:10[3].title = "tab 105"
+  ~ tabs:10[4].id = 103
+  ~ tabs:10[4].kind.app_tab.app_status gone
+  ~ tabs:10[4].kind.app_tab.argv.# gone
+  ~ tabs:10[4].kind.app_tab.cwd gone
+  ~ tabs:10[4].kind.app_tab.exit_code gone
+  ~ tabs:10[4].kind.editor_tab.path = "/tmp/proj/103.txt"
+  ~ tabs:10[4].kind.editor_tab.preview = false
+  ~ tabs:10[4].kind.editor_tab.view = "file"
+  ~ tabs:10[4].pane = 4
+  ~ tabs:10[4].title = "tab 103"
+> {"type":"split_pane","pane":$pane(101),"direction":"left","tab_id":102,"focus":false}
+  [ui] {"ok":true,"created_id":6}
+  ~ panes:10.nodes.# = 7
+  ~ panes:10.nodes[1].a = 6
+  ~ panes:10.nodes[1].b = 5
+  ~ panes:10.nodes[1].id = 7
+  ~ panes:10.nodes[1].leaf = false
+  ~ panes:10.nodes[1].pane = 0
+  ~ panes:10.nodes[1].ratio = 0.5
+  ~ panes:10.nodes[5] = {a = 0, b = 0, dir = "right", id = 1, leaf = true, pane = 1, parent = 1, ratio = 0}
+  ~ panes:10.nodes[6] = {a = 0, b = 0, dir = "right", id = 6, leaf = true, pane = 6, parent = 1, ratio = 0}
+  ~ panes:10.panes.# = 4
+  ~ panes:10.panes[0].id = 6
+  ~ panes:10.panes[1].active = 101
+  ~ panes:10.panes[1].id = 1
+  ~ panes:10.panes[2].active = 104
+  ~ panes:10.panes[2].id = 2
+  ~ panes:10.panes[3] = {active = 103, id = 4, slot = 3}
+  ~ tabs:10[1].id = 104
+  ~ tabs:10[1].kind.browser_tab.blocked_popup = ""
+  ~ tabs:10[1].kind.browser_tab.can_back = false
+  ~ tabs:10[1].kind.browser_tab.can_forward = false
+  ~ tabs:10[1].kind.browser_tab.loading = false
+  ~ tabs:10[1].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:10[1].pane = 2
+  ~ tabs:10[1].title = "tab 104"
+  ~ tabs:10[2].id = 105
+  ~ tabs:10[2].kind.app_tab.app_status = "starting"
+  ~ tabs:10[2].kind.app_tab.argv.# = 0
+  ~ tabs:10[2].kind.app_tab.cwd = ""
+  ~ tabs:10[2].kind.app_tab.exit_code = -1
+  ~ tabs:10[2].kind.browser_tab.blocked_popup gone
+  ~ tabs:10[2].kind.browser_tab.can_back gone
+  ~ tabs:10[2].kind.browser_tab.can_forward gone
+  ~ tabs:10[2].kind.browser_tab.loading gone
+  ~ tabs:10[2].kind.browser_tab.url gone
+  ~ tabs:10[2].title = "tab 105"
+  ~ tabs:10[3].id = 103
+  ~ tabs:10[3].kind.app_tab.app_status gone
+  ~ tabs:10[3].kind.app_tab.argv.# gone
+  ~ tabs:10[3].kind.app_tab.cwd gone
+  ~ tabs:10[3].kind.app_tab.exit_code gone
+  ~ tabs:10[3].kind.editor_tab.path = "/tmp/proj/103.txt"
+  ~ tabs:10[3].kind.editor_tab.preview = false
+  ~ tabs:10[3].kind.editor_tab.view = "file"
+  ~ tabs:10[3].pane = 4
+  ~ tabs:10[3].title = "tab 103"
+  ~ tabs:10[4].id = 102
+  ~ tabs:10[4].kind.editor_tab.path gone
+  ~ tabs:10[4].kind.editor_tab.preview gone
+  ~ tabs:10[4].kind.editor_tab.view gone
+  ~ tabs:10[4].pane = 6
+  ~ tabs:10[4].title = "tab 102"
+> {"type":"split_pane","pane":$pane(105),"direction":"up","tab_id":105}
+  [ui] {"ok":true,"created_id":8}
+  ~ panes:10.focused_pane = 8
+  ~ panes:10.nodes.# = 9
+  ~ panes:10.nodes[3].a = 8
+  ~ panes:10.nodes[3].b = 7
+  ~ panes:10.nodes[3].dir = "down"
+  ~ panes:10.nodes[3].id = 9
+  ~ panes:10.nodes[3].leaf = false
+  ~ panes:10.nodes[3].pane = 0
+  ~ panes:10.nodes[3].ratio = 0.5
+  ~ panes:10.nodes[7] = {a = 0, b = 0, dir = "right", id = 2, leaf = true, pane = 2, parent = 3, ratio = 0}
+  ~ panes:10.nodes[8] = {a = 0, b = 0, dir = "right", id = 8, leaf = true, pane = 8, parent = 3, ratio = 0}
+  ~ panes:10.pane_mru.# = 4
+  ~ panes:10.pane_mru[3] = 8
+  ~ panes:10.panes.# = 5
+  ~ panes:10.panes[2].active = 105
+  ~ panes:10.panes[2].id = 8
+  ~ panes:10.panes[3].active = 104
+  ~ panes:10.panes[3].id = 2
+  ~ panes:10.panes[4] = {active = 103, id = 4, slot = 4}
+  ~ sessions.open_sessions[0].active_tab = 105
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:10[2].id = 103
+  ~ tabs:10[2].kind.app_tab.app_status gone
+  ~ tabs:10[2].kind.app_tab.argv.# gone
+  ~ tabs:10[2].kind.app_tab.cwd gone
+  ~ tabs:10[2].kind.app_tab.exit_code gone
+  ~ tabs:10[2].kind.editor_tab.path = "/tmp/proj/103.txt"
+  ~ tabs:10[2].kind.editor_tab.preview = false
+  ~ tabs:10[2].kind.editor_tab.view = "file"
+  ~ tabs:10[2].pane = 4
+  ~ tabs:10[2].title = "tab 103"
+  ~ tabs:10[3].id = 102
+  ~ tabs:10[3].kind.editor_tab.path gone
+  ~ tabs:10[3].kind.editor_tab.preview gone
+  ~ tabs:10[3].kind.editor_tab.view gone
+  ~ tabs:10[3].pane = 6
+  ~ tabs:10[3].title = "tab 102"
+  ~ tabs:10[4].id = 105
+  ~ tabs:10[4].kind.app_tab.app_status = "starting"
+  ~ tabs:10[4].kind.app_tab.argv.# = 0
+  ~ tabs:10[4].kind.app_tab.cwd = ""
+  ~ tabs:10[4].kind.app_tab.exit_code = -1
+  ~ tabs:10[4].pane = 8
+  ~ tabs:10[4].title = "tab 105"
+> {"type":"split_pane","pane":999999,"direction":"right"}
+  [ui] {"ok":false,"error":"no such pane"}
+> {"type":"split_pane","pane":$pane(102),"direction":"right","tab_id":102}
+  [ui] {"ok":false,"error":"a pane's only tab cannot move to a new pane"}
+check panes
+
+# -- Home splits, focuses, moves a tab back and evens its dividers like any session, for the user only (Atlas's boundary: not a control caller, nor Atlas's own, bound to Home's pi tab); unknown ids, another session's tab or pane are refused
+fixture session id=30 title=home tabs=301:pi.idle,302 home=1
+> {"type":"split_pane","pane":$pane(302),"direction":"right","tab_id":302}
+  [ui] {"ok":true,"created_id":307}
+  ~ panes:30.focused_pane = 307
+  ~ panes:30.nodes.# = 3
+  ~ panes:30.nodes[0].a = 1
+  ~ panes:30.nodes[0].b = 2
+  ~ panes:30.nodes[0].id = 308
+  ~ panes:30.nodes[0].leaf = false
+  ~ panes:30.nodes[0].pane = 0
+  ~ panes:30.nodes[0].ratio = 0.5
+  ~ panes:30.nodes[1] = {a = 0, b = 0, dir = "right", id = 10, leaf = true, pane = 10, parent = 0, ratio = 0}
+  ~ panes:30.nodes[2] = {a = 0, b = 0, dir = "right", id = 307, leaf = true, pane = 307, parent = 0, ratio = 0}
+  ~ panes:30.pane_mru.# = 2
+  ~ panes:30.pane_mru[1] = 307
+  ~ panes:30.panes.# = 2
+  ~ panes:30.panes[1] = {active = 302, id = 307, slot = 1}
+  ~ sessions.current_session = 30
+  ~ sessions.open_sessions[1].active_tab = 302
+  ~ sessions.open_sessions[1].shown_at = <now>
+  ~ tabs:30[5].pane = 307
+  ~ view.home_open = true
+as control
+> {"type":"split_pane","pane":$pane(301),"direction":"down","tab_id":302}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+> {"type":"close_pane","pane":$pane(302)}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+> {"type":"focus_pane","pane":$pane(301)}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+> {"type":"move_tab","tab_id":302,"pane":$pane(301)}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+> {"type":"set_split","split":$split(301),"ratio":0.7}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+> {"type":"equalize_panes","session":30}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+as control:301
+> {"type":"split_pane","pane":$pane(301),"direction":"down","tab_id":302}
+  [control:301] {"ok":false,"error":"only the user shows or acts on Atlas"}
+as ui
+> {"type":"focus_pane","pane":$pane(301)}
+  [ui] {"ok":true}
+  ~ panes:30.focused_pane = 10
+  ~ panes:30.pane_mru[0] = 307
+  ~ panes:30.pane_mru[1] = 10
+  ~ sessions.open_sessions[1].active_tab = 301
+  ~ sessions.open_sessions[1].shown_at = <now> (changed)
+> {"type":"move_tab","tab_id":302,"pane":$pane(301)}
+  [ui] {"ok":true}
+  ~ panes:30.nodes.# = 1
+  ~ panes:30.nodes[0].a = 0
+  ~ panes:30.nodes[0].b = 0
+  ~ panes:30.nodes[0].id = 10
+  ~ panes:30.nodes[0].leaf = true
+  ~ panes:30.nodes[0].pane = 10
+  ~ panes:30.nodes[0].ratio = 0
+  ~ panes:30.nodes[1] gone
+  ~ panes:30.nodes[2] gone
+  ~ panes:30.pane_mru.# = 1
+  ~ panes:30.pane_mru[0] = 10
+  ~ panes:30.pane_mru[1] gone
+  ~ panes:30.panes.# = 1
+  ~ panes:30.panes[0].active = 302
+  ~ panes:30.panes[1] gone
+  ~ sessions.open_sessions[1].active_tab = 302
+  ~ tabs:30[5].pane = 10
+> {"type":"equalize_panes","session":30}
+  [ui] {"ok":true}
+> {"type":"close_pane","pane":999999}
+  [ui] {"ok":false,"error":"no such pane"}
+> {"type":"focus_pane","pane":999999}
+  [ui] {"ok":false,"error":"no such pane"}
+> {"type":"move_tab","tab_id":999999,"pane":$pane(101)}
+  [ui] {"ok":false,"error":"no such tab"}
+> {"type":"move_tab","tab_id":102,"pane":$pane(301)}
+  [ui] {"ok":false,"error":"not a pane of the tab's session"}
+> {"type":"split_pane","pane":$pane(101),"direction":"right","tab_id":302}
+  [ui] {"ok":false,"error":"no such tab in this pane's session"}
+> {"type":"set_split","split":999999,"ratio":0.5}
+  [ui] {"ok":false,"error":"no such split"}
+> {"type":"equalize_panes","session":999999}
+  [ui] {"ok":false,"error":"no such session"}
+check panes
+
+# -- at most PANES_MAX (8)
+fixture clear sessions
+fixture session id=20 title=many tabs=201:pi.idle,202,203,204,205,206,207,208,209
+> {"type":"split_pane","pane":$pane(201),"direction":"down","tab_id":202}
+  [ui] {"ok":true,"created_id":310}
+  ~ panes:20.focused_pane = 310
+  ~ panes:20.nodes.# = 3
+  ~ panes:20.nodes[0].a = 1
+  ~ panes:20.nodes[0].b = 2
+  ~ panes:20.nodes[0].dir = "down"
+  ~ panes:20.nodes[0].id = 311
+  ~ panes:20.nodes[0].leaf = false
+  ~ panes:20.nodes[0].pane = 0
+  ~ panes:20.nodes[0].ratio = 0.5
+  ~ panes:20.nodes[1] = {a = 0, b = 0, dir = "right", id = 309, leaf = true, pane = 309, parent = 0, ratio = 0}
+  ~ panes:20.nodes[2] = {a = 0, b = 0, dir = "right", id = 310, leaf = true, pane = 310, parent = 0, ratio = 0}
+  ~ panes:20.pane_mru.# = 2
+  ~ panes:20.pane_mru[1] = 310
+  ~ panes:20.panes.# = 2
+  ~ panes:20.panes[1] = {active = 202, id = 310, slot = 1}
+  ~ sessions.current_session = 20
+  ~ sessions.open_sessions[0].active_tab = 202
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:20[1].id = 203
+  ~ tabs:20[1].title = "tab 203"
+  ~ tabs:20[2].id = 204
+  ~ tabs:20[2].title = "tab 204"
+  ~ tabs:20[3].id = 205
+  ~ tabs:20[3].title = "tab 205"
+  ~ tabs:20[4].id = 206
+  ~ tabs:20[4].title = "tab 206"
+  ~ tabs:20[5].id = 207
+  ~ tabs:20[5].title = "tab 207"
+  ~ tabs:20[6].id = 208
+  ~ tabs:20[6].title = "tab 208"
+  ~ tabs:20[7].id = 209
+  ~ tabs:20[7].title = "tab 209"
+  ~ tabs:20[8].id = 202
+  ~ tabs:20[8].pane = 310
+  ~ tabs:20[8].title = "tab 202"
+  ~ view.home_open = false
+> {"type":"split_pane","pane":$pane(201),"direction":"down","tab_id":203}
+  [ui] {"ok":true,"created_id":312}
+  ~ panes:20.focused_pane = 312
+  ~ panes:20.nodes.# = 5
+  ~ panes:20.nodes[1].a = 3
+  ~ panes:20.nodes[1].b = 4
+  ~ panes:20.nodes[1].dir = "down"
+  ~ panes:20.nodes[1].id = 313
+  ~ panes:20.nodes[1].leaf = false
+  ~ panes:20.nodes[1].pane = 0
+  ~ panes:20.nodes[1].ratio = 0.5
+  ~ panes:20.nodes[3] = {a = 0, b = 0, dir = "right", id = 309, leaf = true, pane = 309, parent = 1, ratio = 0}
+  ~ panes:20.nodes[4] = {a = 0, b = 0, dir = "right", id = 312, leaf = true, pane = 312, parent = 1, ratio = 0}
+  ~ panes:20.pane_mru.# = 3
+  ~ panes:20.pane_mru[2] = 312
+  ~ panes:20.panes.# = 3
+  ~ panes:20.panes[1].active = 203
+  ~ panes:20.panes[1].id = 312
+  ~ panes:20.panes[2] = {active = 202, id = 310, slot = 2}
+  ~ sessions.open_sessions[0].active_tab = 203
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:20[1].id = 204
+  ~ tabs:20[1].title = "tab 204"
+  ~ tabs:20[2].id = 205
+  ~ tabs:20[2].title = "tab 205"
+  ~ tabs:20[3].id = 206
+  ~ tabs:20[3].title = "tab 206"
+  ~ tabs:20[4].id = 207
+  ~ tabs:20[4].title = "tab 207"
+  ~ tabs:20[5].id = 208
+  ~ tabs:20[5].title = "tab 208"
+  ~ tabs:20[6].id = 209
+  ~ tabs:20[6].title = "tab 209"
+  ~ tabs:20[7].id = 202
+  ~ tabs:20[7].pane = 310
+  ~ tabs:20[7].title = "tab 202"
+  ~ tabs:20[8].id = 203
+  ~ tabs:20[8].pane = 312
+  ~ tabs:20[8].title = "tab 203"
+> {"type":"split_pane","pane":$pane(201),"direction":"down","tab_id":204}
+  [ui] {"ok":true,"created_id":314}
+  ~ panes:20.focused_pane = 314
+  ~ panes:20.nodes.# = 7
+  ~ panes:20.nodes[3].a = 5
+  ~ panes:20.nodes[3].b = 6
+  ~ panes:20.nodes[3].dir = "down"
+  ~ panes:20.nodes[3].id = 315
+  ~ panes:20.nodes[3].leaf = false
+  ~ panes:20.nodes[3].pane = 0
+  ~ panes:20.nodes[3].ratio = 0.5
+  ~ panes:20.nodes[5] = {a = 0, b = 0, dir = "right", id = 309, leaf = true, pane = 309, parent = 3, ratio = 0}
+  ~ panes:20.nodes[6] = {a = 0, b = 0, dir = "right", id = 314, leaf = true, pane = 314, parent = 3, ratio = 0}
+  ~ panes:20.pane_mru.# = 4
+  ~ panes:20.pane_mru[3] = 314
+  ~ panes:20.panes.# = 4
+  ~ panes:20.panes[1].active = 204
+  ~ panes:20.panes[1].id = 314
+  ~ panes:20.panes[2].active = 203
+  ~ panes:20.panes[2].id = 312
+  ~ panes:20.panes[3] = {active = 202, id = 310, slot = 3}
+  ~ sessions.open_sessions[0].active_tab = 204
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:20[1].id = 205
+  ~ tabs:20[1].title = "tab 205"
+  ~ tabs:20[2].id = 206
+  ~ tabs:20[2].title = "tab 206"
+  ~ tabs:20[3].id = 207
+  ~ tabs:20[3].title = "tab 207"
+  ~ tabs:20[4].id = 208
+  ~ tabs:20[4].title = "tab 208"
+  ~ tabs:20[5].id = 209
+  ~ tabs:20[5].title = "tab 209"
+  ~ tabs:20[6].id = 202
+  ~ tabs:20[6].pane = 310
+  ~ tabs:20[6].title = "tab 202"
+  ~ tabs:20[7].id = 203
+  ~ tabs:20[7].pane = 312
+  ~ tabs:20[7].title = "tab 203"
+  ~ tabs:20[8].id = 204
+  ~ tabs:20[8].pane = 314
+  ~ tabs:20[8].title = "tab 204"
+> {"type":"split_pane","pane":$pane(201),"direction":"down","tab_id":205}
+  [ui] {"ok":true,"created_id":316}
+  ~ panes:20.focused_pane = 316
+  ~ panes:20.nodes.# = 9
+  ~ panes:20.nodes[5].a = 7
+  ~ panes:20.nodes[5].b = 8
+  ~ panes:20.nodes[5].dir = "down"
+  ~ panes:20.nodes[5].id = 317
+  ~ panes:20.nodes[5].leaf = false
+  ~ panes:20.nodes[5].pane = 0
+  ~ panes:20.nodes[5].ratio = 0.5
+  ~ panes:20.nodes[7] = {a = 0, b = 0, dir = "right", id = 309, leaf = true, pane = 309, parent = 5, ratio = 0}
+  ~ panes:20.nodes[8] = {a = 0, b = 0, dir = "right", id = 316, leaf = true, pane = 316, parent = 5, ratio = 0}
+  ~ panes:20.pane_mru.# = 5
+  ~ panes:20.pane_mru[4] = 316
+  ~ panes:20.panes.# = 5
+  ~ panes:20.panes[1].active = 205
+  ~ panes:20.panes[1].id = 316
+  ~ panes:20.panes[2].active = 204
+  ~ panes:20.panes[2].id = 314
+  ~ panes:20.panes[3].active = 203
+  ~ panes:20.panes[3].id = 312
+  ~ panes:20.panes[4] = {active = 202, id = 310, slot = 4}
+  ~ sessions.open_sessions[0].active_tab = 205
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:20[1].id = 206
+  ~ tabs:20[1].title = "tab 206"
+  ~ tabs:20[2].id = 207
+  ~ tabs:20[2].title = "tab 207"
+  ~ tabs:20[3].id = 208
+  ~ tabs:20[3].title = "tab 208"
+  ~ tabs:20[4].id = 209
+  ~ tabs:20[4].title = "tab 209"
+  ~ tabs:20[5].id = 202
+  ~ tabs:20[5].pane = 310
+  ~ tabs:20[5].title = "tab 202"
+  ~ tabs:20[6].id = 203
+  ~ tabs:20[6].pane = 312
+  ~ tabs:20[6].title = "tab 203"
+  ~ tabs:20[7].id = 204
+  ~ tabs:20[7].pane = 314
+  ~ tabs:20[7].title = "tab 204"
+  ~ tabs:20[8].id = 205
+  ~ tabs:20[8].pane = 316
+  ~ tabs:20[8].title = "tab 205"
+> {"type":"split_pane","pane":$pane(201),"direction":"down","tab_id":206}
+  [ui] {"ok":true,"created_id":318}
+  ~ panes:20.focused_pane = 318
+  ~ panes:20.nodes.# = 11
+  ~ panes:20.nodes[10] = {a = 0, b = 0, dir = "right", id = 318, leaf = true, pane = 318, parent = 7, ratio = 0}
+  ~ panes:20.nodes[7].a = 9
+  ~ panes:20.nodes[7].b = 10
+  ~ panes:20.nodes[7].dir = "down"
+  ~ panes:20.nodes[7].id = 319
+  ~ panes:20.nodes[7].leaf = false
+  ~ panes:20.nodes[7].pane = 0
+  ~ panes:20.nodes[7].ratio = 0.5
+  ~ panes:20.nodes[9] = {a = 0, b = 0, dir = "right", id = 309, leaf = true, pane = 309, parent = 7, ratio = 0}
+  ~ panes:20.pane_mru.# = 6
+  ~ panes:20.pane_mru[5] = 318
+  ~ panes:20.panes.# = 6
+  ~ panes:20.panes[1].active = 206
+  ~ panes:20.panes[1].id = 318
+  ~ panes:20.panes[2].active = 205
+  ~ panes:20.panes[2].id = 316
+  ~ panes:20.panes[3].active = 204
+  ~ panes:20.panes[3].id = 314
+  ~ panes:20.panes[4].active = 203
+  ~ panes:20.panes[4].id = 312
+  ~ panes:20.panes[5] = {active = 202, id = 310, slot = 5}
+  ~ sessions.open_sessions[0].active_tab = 206
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:20[1].id = 207
+  ~ tabs:20[1].title = "tab 207"
+  ~ tabs:20[2].id = 208
+  ~ tabs:20[2].title = "tab 208"
+  ~ tabs:20[3].id = 209
+  ~ tabs:20[3].title = "tab 209"
+  ~ tabs:20[4].id = 202
+  ~ tabs:20[4].pane = 310
+  ~ tabs:20[4].title = "tab 202"
+  ~ tabs:20[5].id = 203
+  ~ tabs:20[5].pane = 312
+  ~ tabs:20[5].title = "tab 203"
+  ~ tabs:20[6].id = 204
+  ~ tabs:20[6].pane = 314
+  ~ tabs:20[6].title = "tab 204"
+  ~ tabs:20[7].id = 205
+  ~ tabs:20[7].pane = 316
+  ~ tabs:20[7].title = "tab 205"
+  ~ tabs:20[8].id = 206
+  ~ tabs:20[8].pane = 318
+  ~ tabs:20[8].title = "tab 206"
+> {"type":"split_pane","pane":$pane(201),"direction":"down","tab_id":207}
+  [ui] {"ok":true,"created_id":320}
+  ~ panes:20.focused_pane = 320
+  ~ panes:20.nodes.# = 13
+  ~ panes:20.nodes[11] = {a = 0, b = 0, dir = "right", id = 309, leaf = true, pane = 309, parent = 9, ratio = 0}
+  ~ panes:20.nodes[12] = {a = 0, b = 0, dir = "right", id = 320, leaf = true, pane = 320, parent = 9, ratio = 0}
+  ~ panes:20.nodes[9].a = 11
+  ~ panes:20.nodes[9].b = 12
+  ~ panes:20.nodes[9].dir = "down"
+  ~ panes:20.nodes[9].id = 321
+  ~ panes:20.nodes[9].leaf = false
+  ~ panes:20.nodes[9].pane = 0
+  ~ panes:20.nodes[9].ratio = 0.5
+  ~ panes:20.pane_mru.# = 7
+  ~ panes:20.pane_mru[6] = 320
+  ~ panes:20.panes.# = 7
+  ~ panes:20.panes[1].active = 207
+  ~ panes:20.panes[1].id = 320
+  ~ panes:20.panes[2].active = 206
+  ~ panes:20.panes[2].id = 318
+  ~ panes:20.panes[3].active = 205
+  ~ panes:20.panes[3].id = 316
+  ~ panes:20.panes[4].active = 204
+  ~ panes:20.panes[4].id = 314
+  ~ panes:20.panes[5].active = 203
+  ~ panes:20.panes[5].id = 312
+  ~ panes:20.panes[6] = {active = 202, id = 310, slot = 6}
+  ~ sessions.open_sessions[0].active_tab = 207
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:20[1].id = 208
+  ~ tabs:20[1].title = "tab 208"
+  ~ tabs:20[2].id = 209
+  ~ tabs:20[2].title = "tab 209"
+  ~ tabs:20[3].id = 202
+  ~ tabs:20[3].pane = 310
+  ~ tabs:20[3].title = "tab 202"
+  ~ tabs:20[4].id = 203
+  ~ tabs:20[4].pane = 312
+  ~ tabs:20[4].title = "tab 203"
+  ~ tabs:20[5].id = 204
+  ~ tabs:20[5].pane = 314
+  ~ tabs:20[5].title = "tab 204"
+  ~ tabs:20[6].id = 205
+  ~ tabs:20[6].pane = 316
+  ~ tabs:20[6].title = "tab 205"
+  ~ tabs:20[7].id = 206
+  ~ tabs:20[7].pane = 318
+  ~ tabs:20[7].title = "tab 206"
+  ~ tabs:20[8].id = 207
+  ~ tabs:20[8].pane = 320
+  ~ tabs:20[8].title = "tab 207"
+> {"type":"split_pane","pane":$pane(201),"direction":"down","tab_id":208}
+  [ui] {"ok":true,"created_id":322}
+  ~ panes:20.focused_pane = 322
+  ~ panes:20.nodes.# = 15
+  ~ panes:20.nodes[11].a = 13
+  ~ panes:20.nodes[11].b = 14
+  ~ panes:20.nodes[11].dir = "down"
+  ~ panes:20.nodes[11].id = 323
+  ~ panes:20.nodes[11].leaf = false
+  ~ panes:20.nodes[11].pane = 0
+  ~ panes:20.nodes[11].ratio = 0.5
+  ~ panes:20.nodes[13] = {a = 0, b = 0, dir = "right", id = 309, leaf = true, pane = 309, parent = 11, ratio = 0}
+  ~ panes:20.nodes[14] = {a = 0, b = 0, dir = "right", id = 322, leaf = true, pane = 322, parent = 11, ratio = 0}
+  ~ panes:20.pane_mru.# = 8
+  ~ panes:20.pane_mru[7] = 322
+  ~ panes:20.panes.# = 8
+  ~ panes:20.panes[1].active = 208
+  ~ panes:20.panes[1].id = 322
+  ~ panes:20.panes[2].active = 207
+  ~ panes:20.panes[2].id = 320
+  ~ panes:20.panes[3].active = 206
+  ~ panes:20.panes[3].id = 318
+  ~ panes:20.panes[4].active = 205
+  ~ panes:20.panes[4].id = 316
+  ~ panes:20.panes[5].active = 204
+  ~ panes:20.panes[5].id = 314
+  ~ panes:20.panes[6].active = 203
+  ~ panes:20.panes[6].id = 312
+  ~ panes:20.panes[7] = {active = 202, id = 310, slot = 7}
+  ~ sessions.open_sessions[0].active_tab = 208
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:20[1].id = 209
+  ~ tabs:20[1].title = "tab 209"
+  ~ tabs:20[2].id = 202
+  ~ tabs:20[2].pane = 310
+  ~ tabs:20[2].title = "tab 202"
+  ~ tabs:20[3].id = 203
+  ~ tabs:20[3].pane = 312
+  ~ tabs:20[3].title = "tab 203"
+  ~ tabs:20[4].id = 204
+  ~ tabs:20[4].pane = 314
+  ~ tabs:20[4].title = "tab 204"
+  ~ tabs:20[5].id = 205
+  ~ tabs:20[5].pane = 316
+  ~ tabs:20[5].title = "tab 205"
+  ~ tabs:20[6].id = 206
+  ~ tabs:20[6].pane = 318
+  ~ tabs:20[6].title = "tab 206"
+  ~ tabs:20[7].id = 207
+  ~ tabs:20[7].pane = 320
+  ~ tabs:20[7].title = "tab 207"
+  ~ tabs:20[8].id = 208
+  ~ tabs:20[8].pane = 322
+  ~ tabs:20[8].title = "tab 208"
+> {"type":"split_pane","pane":$pane(201),"direction":"right","tab_id":209}
+  [ui] {"ok":false,"error":"at most 8 panes"}
+check panes
+
+# -- close_pane: its tabs join the neighbour's nearest pane, which shows the tab it showed and takes the keyboard (not the pane used before); the pi tab still first (nothing stops); the last pane stays
+fixture clear sessions
+fixture session id=40 title=two tabs=401:pi.idle,402,403:editor,404:browser,405:app panes=401,402*|403,404*,405
+> {"type":"split_pane","pane":$pane(405),"direction":"down","tab_id":405}
+  [ui] {"ok":true,"created_id":327}
+  ~ panes:40.focused_pane = 327
+  ~ panes:40.nodes.# = 5
+  ~ panes:40.nodes[2].a = 3
+  ~ panes:40.nodes[2].b = 4
+  ~ panes:40.nodes[2].dir = "down"
+  ~ panes:40.nodes[2].id = 328
+  ~ panes:40.nodes[2].leaf = false
+  ~ panes:40.nodes[2].pane = 0
+  ~ panes:40.nodes[2].ratio = 0.5
+  ~ panes:40.nodes[3] = {a = 0, b = 0, dir = "right", id = 325, leaf = true, pane = 325, parent = 2, ratio = 0}
+  ~ panes:40.nodes[4] = {a = 0, b = 0, dir = "right", id = 327, leaf = true, pane = 327, parent = 2, ratio = 0}
+  ~ panes:40.pane_mru.# = 3
+  ~ panes:40.pane_mru[2] = 327
+  ~ panes:40.panes.# = 3
+  ~ panes:40.panes[2] = {active = 405, id = 327, slot = 2}
+  ~ sessions.current_session = 40
+  ~ sessions.open_sessions[0].active_tab = 405
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:40[4].pane = 327
+> {"type":"focus_pane","pane":$pane(401)}
+  [ui] {"ok":true}
+  ~ panes:40.focused_pane = 324
+  ~ panes:40.pane_mru[0] = 325
+  ~ panes:40.pane_mru[1] = 327
+  ~ panes:40.pane_mru[2] = 324
+  ~ sessions.open_sessions[0].active_tab = 402
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","pane":$pane(405)}
+  [ui] {"ok":true}
+  ~ panes:40.focused_pane = 327
+  ~ panes:40.pane_mru[1] = 324
+  ~ panes:40.pane_mru[2] = 327
+  ~ sessions.open_sessions[0].active_tab = 405
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"close_pane","pane":$pane(405)}
+  [ui] {"ok":true}
+  ~ panes:40.focused_pane = 325
+  ~ panes:40.nodes.# = 3
+  ~ panes:40.nodes[2].a = 0
+  ~ panes:40.nodes[2].b = 0
+  ~ panes:40.nodes[2].dir = "right"
+  ~ panes:40.nodes[2].id = 325
+  ~ panes:40.nodes[2].leaf = true
+  ~ panes:40.nodes[2].pane = 325
+  ~ panes:40.nodes[2].ratio = 0
+  ~ panes:40.nodes[3] gone
+  ~ panes:40.nodes[4] gone
+  ~ panes:40.pane_mru.# = 2
+  ~ panes:40.pane_mru[0] = 324
+  ~ panes:40.pane_mru[1] = 325
+  ~ panes:40.pane_mru[2] gone
+  ~ panes:40.panes.# = 2
+  ~ panes:40.panes[1].active = 405
+  ~ panes:40.panes[2] gone
+  ~ tabs:40[4].pane = 325
+> {"type":"focus_tab","tab_id":403}
+  [ui] {"ok":true}
+  ~ panes:40.panes[1].active = 403
+  ~ sessions.open_sessions[0].active_tab = 403
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"close_pane","pane":$pane(403)}
+  [ui] {"ok":true}
+  ~ panes:40.focused_pane = 324
+  ~ panes:40.nodes.# = 1
+  ~ panes:40.nodes[0].a = 0
+  ~ panes:40.nodes[0].b = 0
+  ~ panes:40.nodes[0].id = 324
+  ~ panes:40.nodes[0].leaf = true
+  ~ panes:40.nodes[0].pane = 324
+  ~ panes:40.nodes[0].ratio = 0
+  ~ panes:40.nodes[1] gone
+  ~ panes:40.nodes[2] gone
+  ~ panes:40.pane_mru.# = 1
+  ~ panes:40.pane_mru[1] gone
+  ~ panes:40.panes.# = 1
+  ~ panes:40.panes[0].active = 403
+  ~ panes:40.panes[1] gone
+  ~ tabs:40[2].pane = 324
+  ~ tabs:40[3].pane = 324
+  ~ tabs:40[4].pane = 324
+> {"type":"close_pane","pane":$pane(401)}
+  [ui] {"ok":false,"error":"a session's last pane cannot close"}
+check panes
+
+# -- the last tab of a pane closes it; the keyboard goes to the pane used before it
+fixture clear sessions
+fixture session id=50 title=two tabs=501:pi.idle,502,503:editor,504:browser,505:app panes=501,502*|503,504*,505
+> {"type":"split_pane","pane":$pane(502),"direction":"down","tab_id":502}
+  [ui] {"ok":true,"created_id":332}
+  ~ panes:50.focused_pane = 332
+  ~ panes:50.nodes.# = 5
+  ~ panes:50.nodes[1].a = 3
+  ~ panes:50.nodes[1].b = 4
+  ~ panes:50.nodes[1].dir = "down"
+  ~ panes:50.nodes[1].id = 333
+  ~ panes:50.nodes[1].leaf = false
+  ~ panes:50.nodes[1].pane = 0
+  ~ panes:50.nodes[1].ratio = 0.5
+  ~ panes:50.nodes[3] = {a = 0, b = 0, dir = "right", id = 329, leaf = true, pane = 329, parent = 1, ratio = 0}
+  ~ panes:50.nodes[4] = {a = 0, b = 0, dir = "right", id = 332, leaf = true, pane = 332, parent = 1, ratio = 0}
+  ~ panes:50.pane_mru.# = 3
+  ~ panes:50.pane_mru[2] = 332
+  ~ panes:50.panes.# = 3
+  ~ panes:50.panes[0].active = 501
+  ~ panes:50.panes[1].active = 502
+  ~ panes:50.panes[1].id = 332
+  ~ panes:50.panes[2] = {active = 504, id = 330, slot = 2}
+  ~ sessions.current_session = 50
+  ~ sessions.open_sessions[0].active_tab = 502
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:50[1].id = 503
+  ~ tabs:50[1].kind.editor_tab.path = "/tmp/proj/503.txt"
+  ~ tabs:50[1].kind.editor_tab.preview = false
+  ~ tabs:50[1].kind.editor_tab.view = "file"
+  ~ tabs:50[1].pane = 330
+  ~ tabs:50[1].title = "tab 503"
+  ~ tabs:50[2].id = 504
+  ~ tabs:50[2].kind.browser_tab.blocked_popup = ""
+  ~ tabs:50[2].kind.browser_tab.can_back = false
+  ~ tabs:50[2].kind.browser_tab.can_forward = false
+  ~ tabs:50[2].kind.browser_tab.loading = false
+  ~ tabs:50[2].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:50[2].kind.editor_tab.path gone
+  ~ tabs:50[2].kind.editor_tab.preview gone
+  ~ tabs:50[2].kind.editor_tab.view gone
+  ~ tabs:50[2].title = "tab 504"
+  ~ tabs:50[3].id = 505
+  ~ tabs:50[3].kind.app_tab.app_status = "starting"
+  ~ tabs:50[3].kind.app_tab.argv.# = 0
+  ~ tabs:50[3].kind.app_tab.cwd = ""
+  ~ tabs:50[3].kind.app_tab.exit_code = -1
+  ~ tabs:50[3].kind.browser_tab.blocked_popup gone
+  ~ tabs:50[3].kind.browser_tab.can_back gone
+  ~ tabs:50[3].kind.browser_tab.can_forward gone
+  ~ tabs:50[3].kind.browser_tab.loading gone
+  ~ tabs:50[3].kind.browser_tab.url gone
+  ~ tabs:50[3].title = "tab 505"
+  ~ tabs:50[4].id = 502
+  ~ tabs:50[4].kind.app_tab.app_status gone
+  ~ tabs:50[4].kind.app_tab.argv.# gone
+  ~ tabs:50[4].kind.app_tab.cwd gone
+  ~ tabs:50[4].kind.app_tab.exit_code gone
+  ~ tabs:50[4].pane = 332
+  ~ tabs:50[4].title = "tab 502"
+> {"type":"focus_pane","pane":$pane(503)}
+  [ui] {"ok":true}
+  ~ panes:50.focused_pane = 330
+  ~ panes:50.pane_mru[1] = 332
+  ~ panes:50.pane_mru[2] = 330
+  ~ sessions.open_sessions[0].active_tab = 504
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","pane":$pane(501)}
+  [ui] {"ok":true}
+  ~ panes:50.focused_pane = 329
+  ~ panes:50.pane_mru[0] = 332
+  ~ panes:50.pane_mru[1] = 330
+  ~ panes:50.pane_mru[2] = 329
+  ~ sessions.open_sessions[0].active_tab = 501
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","pane":$pane(502)}
+  [ui] {"ok":true}
+  ~ panes:50.focused_pane = 332
+  ~ panes:50.pane_mru[0] = 330
+  ~ panes:50.pane_mru[1] = 329
+  ~ panes:50.pane_mru[2] = 332
+  ~ sessions.open_sessions[0].active_tab = 502
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"close_tab","tab_id":502,"comments":"drop"}
+  [ui] {"ok":true}
+  ~ panels:502 gone
+  ~ panes:50.focused_pane = 329
+  ~ panes:50.nodes.# = 3
+  ~ panes:50.nodes[1].a = 0
+  ~ panes:50.nodes[1].b = 0
+  ~ panes:50.nodes[1].dir = "right"
+  ~ panes:50.nodes[1].id = 329
+  ~ panes:50.nodes[1].leaf = true
+  ~ panes:50.nodes[1].pane = 329
+  ~ panes:50.nodes[1].ratio = 0
+  ~ panes:50.nodes[3] gone
+  ~ panes:50.nodes[4] gone
+  ~ panes:50.pane_mru.# = 2
+  ~ panes:50.pane_mru[2] gone
+  ~ panes:50.panes.# = 2
+  ~ panes:50.panes[1].active = 504
+  ~ panes:50.panes[1].id = 330
+  ~ panes:50.panes[2] gone
+  ~ sessions.open_sessions[0].active_tab = 501
+  ~ tabs:50.# = 4
+  ~ tabs:50[4] gone
+check panes
+
+# -- a closed tab hands over within its pane (its next, else the one before); focus_tab focuses its pane; a hidden tab closed changes nothing shown; a pane emptied while not focused goes, the focused one stays
+fixture clear sessions
+fixture session id=60 title=two tabs=601:pi.idle,602,603:browser,604:browser,605:app panes=601,602*|603,604*,605
+> {"type":"close_tab","tab_id":604}
+  [ui] {"ok":true}
+  ~ panels:604 gone
+  ~ panes:60.panes[1].active = 605
+  ~ sessions.open_sessions[0].active_tab = 605
+  ~ tabs:60.# = 4
+  ~ tabs:60[3].id = 605
+  ~ tabs:60[3].kind.app_tab.app_status = "starting"
+  ~ tabs:60[3].kind.app_tab.argv.# = 0
+  ~ tabs:60[3].kind.app_tab.cwd = ""
+  ~ tabs:60[3].kind.app_tab.exit_code = -1
+  ~ tabs:60[3].kind.browser_tab.blocked_popup gone
+  ~ tabs:60[3].kind.browser_tab.can_back gone
+  ~ tabs:60[3].kind.browser_tab.can_forward gone
+  ~ tabs:60[3].kind.browser_tab.loading gone
+  ~ tabs:60[3].kind.browser_tab.url gone
+  ~ tabs:60[3].title = "tab 605"
+  ~ tabs:60[4] gone
+> {"type":"close_tab","tab_id":605}
+  [ui] {"ok":true}
+  ~ panels:605 gone
+  ~ panes:60.panes[1].active = 603
+  ~ sessions.open_sessions[0].active_tab = 603
+  ~ tabs:60.# = 3
+  ~ tabs:60[3] gone
+> {"type":"focus_tab","tab_id":601}
+  [ui] {"ok":true}
+  ~ panes:60.focused_pane = 334
+  ~ panes:60.pane_mru[0] = 335
+  ~ panes:60.pane_mru[1] = 334
+  ~ panes:60.panes[0].active = 601
+  ~ sessions.current_session = 60
+  ~ sessions.open_sessions[0].active_tab = 601
+  ~ sessions.open_sessions[0].shown_at = <now>
+> {"type":"close_tab","tab_id":602}
+  [ui] {"ok":true}
+  ~ panels:602 gone
+  ~ tabs:60.# = 2
+  ~ tabs:60[1].id = 603
+  ~ tabs:60[1].kind.browser_tab.blocked_popup = ""
+  ~ tabs:60[1].kind.browser_tab.can_back = false
+  ~ tabs:60[1].kind.browser_tab.can_forward = false
+  ~ tabs:60[1].kind.browser_tab.loading = false
+  ~ tabs:60[1].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:60[1].pane = 335
+  ~ tabs:60[1].title = "tab 603"
+  ~ tabs:60[2] gone
+> {"type":"close_tab","tab_id":603}
+  [ui] {"ok":true}
+  ~ panels:603 gone
+  ~ panes:60.nodes.# = 1
+  ~ panes:60.nodes[0].a = 0
+  ~ panes:60.nodes[0].b = 0
+  ~ panes:60.nodes[0].id = 334
+  ~ panes:60.nodes[0].leaf = true
+  ~ panes:60.nodes[0].pane = 334
+  ~ panes:60.nodes[0].ratio = 0
+  ~ panes:60.nodes[1] gone
+  ~ panes:60.nodes[2] gone
+  ~ panes:60.pane_mru.# = 1
+  ~ panes:60.pane_mru[0] = 334
+  ~ panes:60.pane_mru[1] gone
+  ~ panes:60.panes.# = 1
+  ~ panes:60.panes[1] gone
+  ~ tabs:60.# = 1
+  ~ tabs:60[1] gone
+check panes
+
+# -- focus_pane: by id or direction (left, right, up, down, each taken and, at an edge, refused; next and prev wrap); the pane's tab gets the keyboard
+fixture clear sessions
+fixture session id=70 title=two tabs=701:pi.idle,702,703:editor,704:browser,705:app panes=701,702*|703,704*,705
+set current_session 70
+  ~ sessions.current_session = 70
+> {"type":"focus_pane","direction":"left"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 337
+  ~ panes:70.pane_mru[0] = 338
+  ~ panes:70.pane_mru[1] = 337
+  ~ sessions.open_sessions[0].active_tab = 702
+  ~ sessions.open_sessions[0].shown_at = <now>
+> {"type":"focus_pane","direction":"left"}
+  [ui] {"ok":false,"error":"no pane that way"}
+> {"type":"focus_pane","direction":"up"}
+  [ui] {"ok":false,"error":"no pane that way"}
+> {"type":"focus_pane","direction":"right"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 338
+  ~ panes:70.pane_mru[0] = 337
+  ~ panes:70.pane_mru[1] = 338
+  ~ sessions.open_sessions[0].active_tab = 704
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","direction":"left"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 337
+  ~ panes:70.pane_mru[0] = 338
+  ~ panes:70.pane_mru[1] = 337
+  ~ sessions.open_sessions[0].active_tab = 702
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","direction":"next"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 338
+  ~ panes:70.pane_mru[0] = 337
+  ~ panes:70.pane_mru[1] = 338
+  ~ sessions.open_sessions[0].active_tab = 704
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","direction":"next"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 337
+  ~ panes:70.pane_mru[0] = 338
+  ~ panes:70.pane_mru[1] = 337
+  ~ sessions.open_sessions[0].active_tab = 702
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","direction":"prev"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 338
+  ~ panes:70.pane_mru[0] = 337
+  ~ panes:70.pane_mru[1] = 338
+  ~ sessions.open_sessions[0].active_tab = 704
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","direction":"sideways"}
+  [ui] {"ok":false,"error":"direction: left, right, up, down, next or prev"}
+> {"type":"focus_pane","pane":$pane(701),"direction":"left"}
+  [ui] {"ok":false,"error":"pane or direction, not both"}
+> {"type":"focus_pane","pane":$pane(701)}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 337
+  ~ panes:70.pane_mru[0] = 338
+  ~ panes:70.pane_mru[1] = 337
+  ~ sessions.open_sessions[0].active_tab = 702
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"split_pane","pane":$pane(705),"direction":"down","tab_id":705}
+  [ui] {"ok":true,"created_id":340}
+  ~ panes:70.focused_pane = 340
+  ~ panes:70.nodes.# = 5
+  ~ panes:70.nodes[2].a = 3
+  ~ panes:70.nodes[2].b = 4
+  ~ panes:70.nodes[2].dir = "down"
+  ~ panes:70.nodes[2].id = 341
+  ~ panes:70.nodes[2].leaf = false
+  ~ panes:70.nodes[2].pane = 0
+  ~ panes:70.nodes[2].ratio = 0.5
+  ~ panes:70.nodes[3] = {a = 0, b = 0, dir = "right", id = 338, leaf = true, pane = 338, parent = 2, ratio = 0}
+  ~ panes:70.nodes[4] = {a = 0, b = 0, dir = "right", id = 340, leaf = true, pane = 340, parent = 2, ratio = 0}
+  ~ panes:70.pane_mru.# = 3
+  ~ panes:70.pane_mru[2] = 340
+  ~ panes:70.panes.# = 3
+  ~ panes:70.panes[2] = {active = 705, id = 340, slot = 2}
+  ~ sessions.open_sessions[0].active_tab = 705
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:70[4].pane = 340
+> {"type":"focus_pane","direction":"up"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 338
+  ~ panes:70.pane_mru[0] = 337
+  ~ panes:70.pane_mru[1] = 340
+  ~ panes:70.pane_mru[2] = 338
+  ~ sessions.open_sessions[0].active_tab = 704
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+> {"type":"focus_pane","direction":"down"}
+  [ui] {"ok":true}
+  ~ panes:70.focused_pane = 340
+  ~ panes:70.pane_mru[1] = 338
+  ~ panes:70.pane_mru[2] = 340
+  ~ sessions.open_sessions[0].active_tab = 705
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+
+# -- move_tab: into another pane at an index or the end, or a reorder within its pane; the pi tab moves but stays first; nothing lands before it; the keyboard follows the focused tab; a pane it leaves empty closes
+fixture clear sessions
+fixture session id=80 title=two tabs=801:pi.idle,802,803:editor,804:browser,805:app panes=801,802*|803,804*,805
+> {"type":"move_tab","tab_id":804,"pane":$pane(801),"index":0}
+  [ui] {"ok":true}
+  ~ panes:80.focused_pane = 342
+  ~ panes:80.pane_mru[0] = 343
+  ~ panes:80.pane_mru[1] = 342
+  ~ panes:80.panes[0].active = 804
+  ~ panes:80.panes[1].active = 805
+  ~ tabs:80[1].id = 804
+  ~ tabs:80[1].kind.browser_tab.blocked_popup = ""
+  ~ tabs:80[1].kind.browser_tab.can_back = false
+  ~ tabs:80[1].kind.browser_tab.can_forward = false
+  ~ tabs:80[1].kind.browser_tab.loading = false
+  ~ tabs:80[1].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:80[1].title = "tab 804"
+  ~ tabs:80[2].id = 802
+  ~ tabs:80[2].kind.editor_tab.path gone
+  ~ tabs:80[2].kind.editor_tab.preview gone
+  ~ tabs:80[2].kind.editor_tab.view gone
+  ~ tabs:80[2].pane = 342
+  ~ tabs:80[2].title = "tab 802"
+  ~ tabs:80[3].id = 803
+  ~ tabs:80[3].kind.browser_tab.blocked_popup gone
+  ~ tabs:80[3].kind.browser_tab.can_back gone
+  ~ tabs:80[3].kind.browser_tab.can_forward gone
+  ~ tabs:80[3].kind.browser_tab.loading gone
+  ~ tabs:80[3].kind.browser_tab.url gone
+  ~ tabs:80[3].kind.editor_tab.path = "/tmp/proj/803.txt"
+  ~ tabs:80[3].kind.editor_tab.preview = false
+  ~ tabs:80[3].kind.editor_tab.view = "file"
+  ~ tabs:80[3].title = "tab 803"
+> {"type":"move_tab","tab_id":801,"pane":$pane(803)}
+  [ui] {"ok":true}
+  ~ panes:80.panes[1].active = 801
+  ~ tabs:80[0].pane = 343
+> {"type":"move_tab","tab_id":804,"pane":$pane(802)}
+  [ui] {"ok":true}
+  ~ tabs:80[1].id = 802
+  ~ tabs:80[1].kind.browser_tab.blocked_popup gone
+  ~ tabs:80[1].kind.browser_tab.can_back gone
+  ~ tabs:80[1].kind.browser_tab.can_forward gone
+  ~ tabs:80[1].kind.browser_tab.loading gone
+  ~ tabs:80[1].kind.browser_tab.url gone
+  ~ tabs:80[1].title = "tab 802"
+  ~ tabs:80[2].id = 804
+  ~ tabs:80[2].kind.browser_tab.blocked_popup = ""
+  ~ tabs:80[2].kind.browser_tab.can_back = false
+  ~ tabs:80[2].kind.browser_tab.can_forward = false
+  ~ tabs:80[2].kind.browser_tab.loading = false
+  ~ tabs:80[2].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:80[2].title = "tab 804"
+> {"type":"move_tab","tab_id":804,"pane":$pane(803)}
+  [ui] {"ok":true}
+  ~ panes:80.focused_pane = 343
+  ~ panes:80.pane_mru[0] = 342
+  ~ panes:80.pane_mru[1] = 343
+  ~ panes:80.panes[0].active = 802
+  ~ panes:80.panes[1].active = 804
+  ~ tabs:80[2].id = 803
+  ~ tabs:80[2].kind.browser_tab.blocked_popup gone
+  ~ tabs:80[2].kind.browser_tab.can_back gone
+  ~ tabs:80[2].kind.browser_tab.can_forward gone
+  ~ tabs:80[2].kind.browser_tab.loading gone
+  ~ tabs:80[2].kind.browser_tab.url gone
+  ~ tabs:80[2].kind.editor_tab.path = "/tmp/proj/803.txt"
+  ~ tabs:80[2].kind.editor_tab.preview = false
+  ~ tabs:80[2].kind.editor_tab.view = "file"
+  ~ tabs:80[2].pane = 343
+  ~ tabs:80[2].title = "tab 803"
+  ~ tabs:80[3].id = 805
+  ~ tabs:80[3].kind.app_tab.app_status = "starting"
+  ~ tabs:80[3].kind.app_tab.argv.# = 0
+  ~ tabs:80[3].kind.app_tab.cwd = ""
+  ~ tabs:80[3].kind.app_tab.exit_code = -1
+  ~ tabs:80[3].kind.editor_tab.path gone
+  ~ tabs:80[3].kind.editor_tab.preview gone
+  ~ tabs:80[3].kind.editor_tab.view gone
+  ~ tabs:80[3].title = "tab 805"
+  ~ tabs:80[4].id = 804
+  ~ tabs:80[4].kind.app_tab.app_status gone
+  ~ tabs:80[4].kind.app_tab.argv.# gone
+  ~ tabs:80[4].kind.app_tab.cwd gone
+  ~ tabs:80[4].kind.app_tab.exit_code gone
+  ~ tabs:80[4].kind.browser_tab.blocked_popup = ""
+  ~ tabs:80[4].kind.browser_tab.can_back = false
+  ~ tabs:80[4].kind.browser_tab.can_forward = false
+  ~ tabs:80[4].kind.browser_tab.loading = false
+  ~ tabs:80[4].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:80[4].title = "tab 804"
+> {"type":"move_tab","tab_id":802,"pane":$pane(803)}
+  [ui] {"ok":true}
+  ~ panes:80.nodes.# = 1
+  ~ panes:80.nodes[0].a = 0
+  ~ panes:80.nodes[0].b = 0
+  ~ panes:80.nodes[0].id = 343
+  ~ panes:80.nodes[0].leaf = true
+  ~ panes:80.nodes[0].pane = 343
+  ~ panes:80.nodes[0].ratio = 0
+  ~ panes:80.nodes[1] gone
+  ~ panes:80.nodes[2] gone
+  ~ panes:80.pane_mru.# = 1
+  ~ panes:80.pane_mru[0] = 343
+  ~ panes:80.pane_mru[1] gone
+  ~ panes:80.panes.# = 1
+  ~ panes:80.panes[0].id = 343
+  ~ panes:80.panes[1] gone
+  ~ sessions.open_sessions[0].active_tab = 802
+  ~ tabs:80[1].id = 803
+  ~ tabs:80[1].kind.editor_tab.path = "/tmp/proj/803.txt"
+  ~ tabs:80[1].kind.editor_tab.preview = false
+  ~ tabs:80[1].kind.editor_tab.view = "file"
+  ~ tabs:80[1].pane = 343
+  ~ tabs:80[1].title = "tab 803"
+  ~ tabs:80[2].id = 805
+  ~ tabs:80[2].kind.app_tab.app_status = "starting"
+  ~ tabs:80[2].kind.app_tab.argv.# = 0
+  ~ tabs:80[2].kind.app_tab.cwd = ""
+  ~ tabs:80[2].kind.app_tab.exit_code = -1
+  ~ tabs:80[2].kind.editor_tab.path gone
+  ~ tabs:80[2].kind.editor_tab.preview gone
+  ~ tabs:80[2].kind.editor_tab.view gone
+  ~ tabs:80[2].title = "tab 805"
+  ~ tabs:80[3].id = 804
+  ~ tabs:80[3].kind.app_tab.app_status gone
+  ~ tabs:80[3].kind.app_tab.argv.# gone
+  ~ tabs:80[3].kind.app_tab.cwd gone
+  ~ tabs:80[3].kind.app_tab.exit_code gone
+  ~ tabs:80[3].kind.browser_tab.blocked_popup = ""
+  ~ tabs:80[3].kind.browser_tab.can_back = false
+  ~ tabs:80[3].kind.browser_tab.can_forward = false
+  ~ tabs:80[3].kind.browser_tab.loading = false
+  ~ tabs:80[3].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:80[3].title = "tab 804"
+  ~ tabs:80[4].id = 802
+  ~ tabs:80[4].kind.browser_tab.blocked_popup gone
+  ~ tabs:80[4].kind.browser_tab.can_back gone
+  ~ tabs:80[4].kind.browser_tab.can_forward gone
+  ~ tabs:80[4].kind.browser_tab.loading gone
+  ~ tabs:80[4].kind.browser_tab.url gone
+  ~ tabs:80[4].title = "tab 802"
+check panes
+
+# -- set_split clamps to RATIO_MIN (bad ratios refused); equalize_panes gives equal panes equal room along each direction, a split across counting as one
+fixture clear sessions
+fixture session id=90 title=two tabs=901:pi.idle,902,903:editor,904:browser,905:app panes=901,902*|903,904*,905
+set current_session 90
+  ~ sessions.current_session = 90
+> {"type":"set_split","split":$split(901),"ratio":0.7}
+  [ui] {"ok":true}
+  ~ panes:90.nodes[0].ratio = 0.7
+> {"type":"set_split","split":$split(901),"ratio":0.999}
+  [ui] {"ok":true}
+  ~ panes:90.nodes[0].ratio = 0.95
+> {"type":"set_split","split":$split(901),"ratio":1.5}
+  [ui] {"ok":false,"error":"ratio: between 0 and 1"}
+> {"type":"set_split","split":$split(901),"ratio":-1}
+  [ui] {"ok":false,"error":"ratio: between 0 and 1"}
+> {"type":"split_pane","pane":$pane(905),"direction":"right","tab_id":905}
+  [ui] {"ok":true,"created_id":348}
+  ~ panes:90.focused_pane = 348
+  ~ panes:90.nodes.# = 5
+  ~ panes:90.nodes[2].a = 3
+  ~ panes:90.nodes[2].b = 4
+  ~ panes:90.nodes[2].id = 349
+  ~ panes:90.nodes[2].leaf = false
+  ~ panes:90.nodes[2].pane = 0
+  ~ panes:90.nodes[2].ratio = 0.5
+  ~ panes:90.nodes[3] = {a = 0, b = 0, dir = "right", id = 346, leaf = true, pane = 346, parent = 2, ratio = 0}
+  ~ panes:90.nodes[4] = {a = 0, b = 0, dir = "right", id = 348, leaf = true, pane = 348, parent = 2, ratio = 0}
+  ~ panes:90.pane_mru.# = 3
+  ~ panes:90.pane_mru[2] = 348
+  ~ panes:90.panes.# = 3
+  ~ panes:90.panes[2] = {active = 905, id = 348, slot = 2}
+  ~ sessions.open_sessions[0].active_tab = 905
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:90[4].pane = 348
+> {"type":"equalize_panes"}
+  [ui] {"ok":true}
+  ~ panes:90.nodes[0].ratio = 0.33333334
+> {"type":"split_pane","pane":$pane(902),"direction":"down","tab_id":902}
+  [ui] {"ok":true,"created_id":350}
+  ~ panes:90.focused_pane = 350
+  ~ panes:90.nodes.# = 7
+  ~ panes:90.nodes[1].a = 5
+  ~ panes:90.nodes[1].b = 6
+  ~ panes:90.nodes[1].dir = "down"
+  ~ panes:90.nodes[1].id = 351
+  ~ panes:90.nodes[1].leaf = false
+  ~ panes:90.nodes[1].pane = 0
+  ~ panes:90.nodes[1].ratio = 0.5
+  ~ panes:90.nodes[5] = {a = 0, b = 0, dir = "right", id = 345, leaf = true, pane = 345, parent = 1, ratio = 0}
+  ~ panes:90.nodes[6] = {a = 0, b = 0, dir = "right", id = 350, leaf = true, pane = 350, parent = 1, ratio = 0}
+  ~ panes:90.pane_mru.# = 4
+  ~ panes:90.pane_mru[3] = 350
+  ~ panes:90.panes.# = 4
+  ~ panes:90.panes[0].active = 901
+  ~ panes:90.panes[1].active = 902
+  ~ panes:90.panes[1].id = 350
+  ~ panes:90.panes[2].active = 904
+  ~ panes:90.panes[2].id = 346
+  ~ panes:90.panes[3] = {active = 905, id = 348, slot = 3}
+  ~ sessions.open_sessions[0].active_tab = 902
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:90[1].id = 903
+  ~ tabs:90[1].kind.editor_tab.path = "/tmp/proj/903.txt"
+  ~ tabs:90[1].kind.editor_tab.preview = false
+  ~ tabs:90[1].kind.editor_tab.view = "file"
+  ~ tabs:90[1].pane = 346
+  ~ tabs:90[1].title = "tab 903"
+  ~ tabs:90[2].id = 904
+  ~ tabs:90[2].kind.browser_tab.blocked_popup = ""
+  ~ tabs:90[2].kind.browser_tab.can_back = false
+  ~ tabs:90[2].kind.browser_tab.can_forward = false
+  ~ tabs:90[2].kind.browser_tab.loading = false
+  ~ tabs:90[2].kind.browser_tab.url = "file:///x.html"
+  ~ tabs:90[2].kind.editor_tab.path gone
+  ~ tabs:90[2].kind.editor_tab.preview gone
+  ~ tabs:90[2].kind.editor_tab.view gone
+  ~ tabs:90[2].title = "tab 904"
+  ~ tabs:90[3].id = 905
+  ~ tabs:90[3].kind.app_tab.app_status = "starting"
+  ~ tabs:90[3].kind.app_tab.argv.# = 0
+  ~ tabs:90[3].kind.app_tab.cwd = ""
+  ~ tabs:90[3].kind.app_tab.exit_code = -1
+  ~ tabs:90[3].kind.browser_tab.blocked_popup gone
+  ~ tabs:90[3].kind.browser_tab.can_back gone
+  ~ tabs:90[3].kind.browser_tab.can_forward gone
+  ~ tabs:90[3].kind.browser_tab.loading gone
+  ~ tabs:90[3].kind.browser_tab.url gone
+  ~ tabs:90[3].pane = 348
+  ~ tabs:90[3].title = "tab 905"
+  ~ tabs:90[4].id = 902
+  ~ tabs:90[4].kind.app_tab.app_status gone
+  ~ tabs:90[4].kind.app_tab.argv.# gone
+  ~ tabs:90[4].kind.app_tab.cwd gone
+  ~ tabs:90[4].kind.app_tab.exit_code gone
+  ~ tabs:90[4].pane = 350
+  ~ tabs:90[4].title = "tab 902"
+> {"type":"equalize_panes"}
+  [ui] {"ok":true}
+check panes

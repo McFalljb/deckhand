@@ -93,15 +93,6 @@ TN_SETS := [?]Tr_Verb {
 		tr.req += 1
 		fmt.sbprintf(&tr.out, "  [internal] %s\n", result_json(run_command(Notify_Post{job = j}, {kind = .Internal}, tr.req)))
 	}},
-	// exited TAB: the tab's process exited (Tab_Exited, Deckhand's: not on the wire); its reply written
-	{"exited", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if len(args) != 1 {
-			tr_fail(tr, "set exited TAB")
-			return
-		}
-		tr.req += 1
-		fmt.sbprintf(&tr.out, "  [internal] %s\n", result_json(run_command(Tab_Exited{tab_id = tr_u64(args[0])}, {kind = .Internal}, tr.req)))
-	}},
 	// remote KIND title=T: another machine's entry (machine 7, nuc), as its mirror posts it
 	{"remote", "title", 1, proc(tr: ^Tr, args: []string, kv: map[string]string) {
 		n := Notice{machine = 7, title = strings.clone(tr_need(kv, "title")), place = strings.clone("nuc")}
@@ -132,14 +123,6 @@ TN_SHOWS := [?]Tr_Verb {
 				fmt.sbprintf(&tr.out, " %s bell=%v os=%v sound=%v", front ? "front" : "behind", c.bell, c.os, c.sound)
 			}
 			fmt.sbprintf(&tr.out, "\n")
-		}
-	}},
-	// snapshot PATH...: those paths of the snapshot agents and the web read (state_json)
-	{"snapshot", "", 16, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		for p in args {
-			v := json_path(state_json(), p)
-			if v == "<missing>" || v == "<invalid json>" do tr_fail(tr, fmt.tprintf("show snapshot: no %s (%s)", p, v))
-			else do fmt.sbprintf(&tr.out, "  %s = %s\n", p, v)
 		}
 	}},
 	// seen SESSION: whether the window coming to the front marks something of it read

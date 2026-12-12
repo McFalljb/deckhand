@@ -2271,16 +2271,23 @@ fg_unhold :: proc(s: ^core.Open_Session) {
 	for tab in s.tabs do if x := core.term_of(tab.id); x != nil do x.pty.held, x.running = 0, false // never a RELEASE from a test
 }
 
+// Set (atomic) when fg_asked_locked gave up without seeing the question: the helper then acted
+// before the check asked, so what the test checks did not happen. The test fails on it.
+@(private = "file")
+fg_unasked: bool
+
 // Takes hc.mu once the check under way has asked: its FOREGROUND for terminal 3 is out and it
-// waits for the answer on hc.cond (hc.mu free). Polls for at most about a second.
+// waits for the answer on hc.cond (hc.mu free). Polls for at most 5 s (an upper bound, not a
+// timing requirement); past it, fg_unasked says so.
 @(private = "file")
 fg_asked_locked :: proc() {
 	sync.lock(&core.hc.mu)
-	for i := 0; i < 1000 && !core.hc.held[3].fg_out; i += 1 {
+	for i := 0; i < 5000 && !core.hc.held[3].fg_out; i += 1 {
 		sync.unlock(&core.hc.mu)
 		time.sleep(time.Millisecond)
 		sync.lock(&core.hc.mu)
 	}
+	if !core.hc.held[3].fg_out do sync.atomic_store(&fg_unasked, true)
 }
 
 @(private = "file")
@@ -2348,17 +2355,21 @@ holder_shell_busy_check :: proc(t: ^testing.T) {
 	sync.atomic_store(&f.fg_pgid, pid)
 	testing.expect(t, !core.close_needs_confirm(s.tabs[1]), "at the prompt again")
 	sync.atomic_store(&f.fg_pgid, 0)
+	sync.atomic_store(&fg_unasked, false)
 	th := thread.create_and_start(reattach_soon)
 	x := core.term_of(sh)
 	testing.expect_value(t, core.pty_foreground(&x.pty), core.Foreground.Unknown)
 	thread.join(th)
 	thread.destroy(th)
+	testing.expect(t, !sync.atomic_load(&fg_unasked), "the reattach came before the check's FOREGROUND was seen")
 
 	// an answer taken in only after the deadline does not count
+	sync.atomic_store(&fg_unasked, false)
 	th = thread.create_and_start(answer_late)
 	testing.expect_value(t, core.pty_foreground(&x.pty), core.Foreground.Unknown)
 	thread.join(th)
 	thread.destroy(th)
+	testing.expect(t, !sync.atomic_load(&fg_unasked), "the late answer came before the check's FOREGROUND was seen")
 
 	// a session's close: many unanswered terminals, one deadline (not 200 ms each)
 	ids := make([dynamic]u32, context.temp_allocator)

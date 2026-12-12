@@ -2852,6 +2852,8 @@ tool_calls_call_text_secret_shapes :: proc(t: ^testing.T) {
 		{"git checkout 3f2a9c1d8e7b6a5f4c3d2e1f0a9b8c7d6e5f4a3b", ""},
 		{"ls ~/.pi/agent/sessions/941f68eb-2736-8361-89cc-2e1f28d8f963", ""},
 		{"cargo test --test TestCallTextBatchesAndRoles2 -- tool_calls_call_text", ""},
+		{"ls src/core/ ../ docs/", ""},
+		{"python3 - <<'EOF'\n#!/usr/bin/env python3\nfor x in []:\n    pass\nEOF", ""},
 	}
 	SECRETS :: [?]string{
 		"s01hunterhunter", "s02short", "s03base", "s04hunt", "s05hunt", "s06abc", "s07", "s08hunt", "s09hunt", "s10hunt",
@@ -2915,11 +2917,11 @@ tool_calls_call_text_secret_shapes :: proc(t: ^testing.T) {
 	testing.expect_value(t, args(db, "cts_long"), TOOL_SECRET_REDACTED_OP)
 	testing.expect_value(t, args(db, "cts_read"), TOOL_SECRET_REDACTED_OP)
 	testing.expect_value(t, result(db, "cts_read"), "<null>")
-	out := result(db, fmt.tprintf("cts_%d", len(CMDS) - 4))
+	out := result(db, fmt.tprintf("cts_%d", len(CMDS) - 6))
 	testing.expectf(t, strings.contains(out, "OPENAI_API_KEY=[REDACTED]") && strings.contains(out, "password: [REDACTED]") && strings.contains(out, "FAILED"), "output kept, redacted: %q", out)
-	testing.expect_value(t, args(db, fmt.tprintf("cts_%d", len(CMDS) - 3)), CMDS[len(CMDS) - 3][0])
-	testing.expect_value(t, args(db, fmt.tprintf("cts_%d", len(CMDS) - 2)), CMDS[len(CMDS) - 2][0])
-	testing.expect_value(t, args(db, fmt.tprintf("cts_%d", len(CMDS) - 1)), CMDS[len(CMDS) - 1][0])
+	for i in len(CMDS) - 5 ..< len(CMDS) {
+		testing.expect_value(t, args(db, fmt.tprintf("cts_%d", i)), CMDS[i][0])
+	}
 	testing.expect_value(t, args(db, "cts_7"), `psql "host=db password=[REDACTED] dbname=app"`)
 	testing.expect_value(t, args(db, "cts_20"), `curl -H "X-Api-Key: [REDACTED]" -H "X-Auth-Token: [REDACTED]" https://api.example.test`)
 

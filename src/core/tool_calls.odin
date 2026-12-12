@@ -2497,7 +2497,9 @@ tc_path_is_secret_wide :: proc(raw_tok, home, real_home: string) -> bool {
 	if memory_tool_path_is_secret(raw_tok, home, real_home) do return true
 	tok := strings.trim(raw_tok, " \t\r\n\"'`()[],;:.")
 	if eq := strings.index_byte(tok, '='); eq >= 0 do tok = tok[eq + 1:]
+	tok = strings.trim_right(tok, "/") // a folder: its own name (memory_basename_is_secret_for_summary takes "" as secret)
 	if tok == "" || tok[0] == '-' || (strings.index_byte(tok, '/') < 0 && strings.index_byte(tok, '.') < 0) do return false
+	if b := tok[strings.last_index_byte(tok, '/') + 1:]; b == "" || b == "." || b == ".." do return false
 	if memory_basename_is_secret_for_summary(tok, home, real_home) do return true
 	low := strings.to_lower(tok, context.temp_allocator)
 	if strings.contains(low, ".config/gcloud/") || strings.has_suffix(low, ".config/gcloud") || strings.contains(low, ".terraform.d/credentials") do return true

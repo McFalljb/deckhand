@@ -388,6 +388,7 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 		fi := memory_shell_cmd_start_idx(toks[:])
 		if fi >= len(toks) do continue
 		raw_exe := toks[fi]
+		if strings.has_prefix(raw_exe, "#") do continue // a comment or a heredoc's shebang line, not a command
 		sl := strings.last_index_byte(raw_exe, '/')
 		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
 		args := toks[fi + 1:]
@@ -458,7 +459,8 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 				}
 			}
 		case "pass", "gopass", "passage":
-			return true
+			// Not a bare `pass` (it lists names; also Python's statement in a heredoc).
+			if len(args) > 0 && !strings.has_prefix(args[0], "#") do return true
 		case "heroku":
 			for a in args {
 				la := strings.to_lower(a, context.temp_allocator)

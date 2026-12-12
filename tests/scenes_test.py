@@ -294,6 +294,9 @@ class RunnerLimits(unittest.TestCase):
         sample = patch.object(scenes.Runner, "sample_memory", return_value=None)
         sample.start()
         self.addCleanup(sample.stop)
+        discovery = patch.object(scenes.subprocess, "run", return_value=SimpleNamespace(stdout=""))
+        self.discovery = discovery.start()
+        self.addCleanup(discovery.stop)
 
     def tearDown(self):
         import shutil
@@ -335,17 +338,76 @@ class RunnerLimits(unittest.TestCase):
             return 0
 
         self.sweep.side_effect = sweep
+        self.discovery.side_effect = OSError("discovery unavailable")
         with patch.object(scenes, "time", wraps=time) as clock, patch.object(subprocess, "Popen", launch), \
                 contextlib.redirect_stdout(io.StringIO()):
             clock.monotonic.return_value = 0
-            r.run()
-        self.assertEqual(len(children), 1)
+            try:
+                r.run()
+                self.assertEqual(len(children), 1)
+                self.assertEqual(children[0].returncode, -signal.SIGKILL)
+            finally:
+                for p in children:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait(timeout=2)
+        with open(os.path.join(self.tmp, "a.log")) as fh:
+            self.assertIn("discovery unavailable", fh.read())
         self.assertEqual(children[0].wait.call_args_list[0].args, (1 / 32,))
-        self.assertEqual(children[0].returncode, -signal.SIGKILL)
         self.assertEqual(r.results["a"]["result"], "FAIL")
         self.assertTrue(r.results["a"]["killed"])
         self.assertEqual(r.results["b"]["result"], "NOT RUN")
         self.assertEqual(r.results["b"]["times"], [])
+
+    def test_unconfirmed_child_stops_dispatch(self):
+        import contextlib, io, signal, subprocess
+        child = Mock(pid=123, returncode=None)
+        child.wait.side_effect = subprocess.TimeoutExpired("synthetic", 1)
+        self.discovery.return_value.stdout = "123 10\n124 123\n125 124\n126 10\n"
+        r = scenes.Runner([self.scene("a", "false"), self.scene("b", "true")], 1, 1, 1, 1)
+        with patch.object(subprocess, "Popen", return_value=child) as launch, patch.object(os, "kill") as kill, \
+                contextlib.redirect_stdout(io.StringIO()):
+            r.run()
+        self.assertEqual(launch.call_count, 1)
+        self.assertCountEqual([c.args for c in kill.call_args_list], [(124, signal.SIGKILL), (125, signal.SIGKILL)])
+        child.kill.assert_called_once()
+        self.assertIsNotNone(child.wait.call_args.kwargs.get("timeout"))
+        self.assertEqual(r.results["a"]["result"], "FAIL")
+        self.assertIn("unconfirmed", r.results["a"]["step"])
+        self.assertEqual(r.results["b"]["result"], "NOT RUN")
+        self.assertNotIn("budget", r.results["b"]["step"])
+
+    def test_missing_logs_and_soft_failures(self):
+        import contextlib, io
+        cmd = "sh -c 'echo ${DECKHAND_SCRIPT_STEP##*/} > \"$DECKHAND_SCRIPT_STEP\"; exit 1'"
+        chosen = [self.scene("missing", "true"), self.scene("retry", cmd)]
+
+        def sweep(scene=None, *after):
+            if scene and scene.name == "missing":
+                raise OSError("setup failed before log creation")
+            return 0
+
+        replace = os.replace
+
+        def fail_promotion(src, dst):
+            if src.endswith(".retry.log"):
+                raise OSError("promotion failed")
+            replace(src, dst)
+
+        self.sweep.side_effect = sweep
+        argv = ["scenes.py", "--all", "--no-build", "-j", "1", "--soft-tier", "full"]
+        with patch.object(scenes, "load", return_value=(chosen, {})), patch.object(sys, "argv", argv), \
+                patch.object(scenes, "select", return_value=chosen), patch.object(os, "umask"), \
+                patch.object(scenes, "TIMES", self.tmp), patch.object(scenes, "GHA", True), patch.object(os, "chdir"), \
+                patch.object(os, "replace", fail_promotion), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            scenes.main()
+        self.assertIn("log unavailable", out.getvalue())
+        self.assertIn("::warning::scene retry failed", out.getvalue())
+        self.assertIn("retry.retry.step; runner: promotion failed", out.getvalue())
+        for name in ("retry.log", "retry.retry.log"):
+            with open(os.path.join(self.tmp, name)) as fh:
+                self.assertIn("exit 1 after", fh.read())
 
     def test_budget_expires_during_setup(self):
         import io, contextlib, subprocess, time

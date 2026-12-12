@@ -246,10 +246,13 @@ pr6_insights_case_problem_details_occurrences_and_prune :: proc(t: ^testing.T) {
 	// the detector once the Case is known again.
 	atlas_page.tab = .Insights
 	atlas_ledger_undo_refresh()
+	p6_reply(&h, atlas_page.res[.Cases].load.async.req_id, `"ok":false,"error":"cases unavailable"`)
+	atlas_insights_click({what = .Prob_Refresh})
 	p6_reply(&h, atlas_page.res[.Cases].load.async.req_id, `"ok":true,"data":{"cases":[{"case_id":"case_poll_aaaaaaaaaaaa","source_kind":"tool_problem","status":"observed","counter_query":"detector=polling_loop;key=sleep 5"}]}`)
 	testing.expect(t, atlas_cases_details_problem(0) == nil, "no pre-Undo telemetry")
 	id, q = p6_cmd(&h, "atlas_problems")
 	if !testing.expect(t, strings.contains(q, `"detector":"polling_loop"`), "reload the expanded detector") do return
+	if !testing.expect(t, p6_none(&h, "atlas_problems"), "recovering Insights reads the detector only once") do return
 	p6_reply(&h, id, `"ok":true,"data":{"problems":[{"id":"prob_poll_b557777951fc","detector":"polling_loop","count":13}]}`)
 	p = atlas_cases_details_problem(0)
 	testing.expect(t, p != nil && p.count == 13, "updated detector details")

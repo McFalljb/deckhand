@@ -556,10 +556,11 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 	case .History_Safety:
 		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do atlas_res_refresh(res, force)
 	case .Insights:
-		// not the curator report (only its buttons run it); routing shows the overview's summary until then;
-		// a detector Case's Problem details reload only while one is open
+		// Not the curator report (only its buttons run it); routing shows the overview's summary until then.
+		// After Undo, atlas_cases_apply reloads the open detector even if it completes inline.
+		recovering := atlas_cases.invalidated
 		for res in ([2]Atlas_Resource{.Cases, .Rules}) do atlas_res_refresh(res, force)
-		if atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force)
+		if !recovering && atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force)
 	}
 }
 

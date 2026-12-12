@@ -145,16 +145,16 @@ test("Activity: a partial Undo invalidates receipts, Cases and the current filte
   });
 });
 
-test("Activity: an Inbox read from before Undo cannot roll back the waiting badge after navigation", async () => {
+test("Activity: navigation keeps a valid Inbox badge update but Undo invalidates an earlier read", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     let finish!: (r: object) => void;
     const stale = new Promise<object>((resolve) => { finish = resolve; });
-    let undone = false;
+    let overview = stale;
     const { app } = toastingApp((c) => {
-      if (c.type === "atlas_overview") return undone ? { ok: true, data: { total_pending: 2 } } : stale;
+      if (c.type === "atlas_overview") return overview;
       if (c.type === "ledger_list") return { ok: true, data: { changes: [CHANGE] } };
-      if (c.type === "ledger_undo") undone = true;
+      if (c.type === "ledger_undo") overview = Promise.resolve({ ok: true, data: { total_pending: 2 } });
       return { ok: true, data: {} };
     });
     const counts: number[] = [];
@@ -172,7 +172,13 @@ test("Activity: an Inbox read from before Undo cannot roll back the waiting badg
     assert.equal(counts.at(-1), 2);
     finish({ ok: true, data: { total_pending: 9 } });
     await flush();
-    assert.equal(counts.at(-1), 2);
+    assert.deepEqual(counts, [2]);
+    overview = new Promise<object>((resolve) => { finish = resolve; });
+    root.button("Refresh")!.click();
+    await mount(bundle, root, app, "memory");
+    finish({ ok: true, data: { total_pending: 3 } });
+    await flush();
+    assert.deepEqual(counts, [2, 3]);
   });
 });
 

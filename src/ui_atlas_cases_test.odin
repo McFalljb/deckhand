@@ -535,7 +535,8 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 
 	atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
 	id, _ := ct_cmd(&h, "atlas_case_issue_draft")
-	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","title":"T","body":"B","posted":false}`)
+	DRAFT :: `"ok":true,"data":{"case_id":"case_cut_000000000001","title":"T","body":"B","posted":false}`
+	ct_reply(&h, id, DRAFT)
 	_, is_draft := atlas_page.drawer.(Atlas_Drawer_Case_Issue)
 	testing.expect(t, is_draft, "the draft")
 	reload(&h, list(100), undo = true)
@@ -559,6 +560,23 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(atlas_cases.fix.note, "Not opened"), "and its note")
 	reload(&h, EMPTY)
 	testing.expect(t, atlas_page.drawer == nil, "a Case gone from the list closes it")
+
+	// The draft was requested before invalidation, but may arrive either side of
+	// recovery. Only an unchanged Case may keep or open it after a failed read.
+	for draft_first in ([2]bool{true, false}) {
+		for reply, i in ([3]string{list(100), list(200), EMPTY}) {
+			reload(&h, list(100))
+			atlas_cases_click({what = .Case_Issue_Draft, idx = 0})
+			did, _ := ct_cmd(&h, "atlas_case_issue_draft")
+			reload(&h, `"ok":false,"error":"cases unavailable"`, undo = true)
+			if draft_first do ct_reply(&h, did, DRAFT)
+			reload(&h, reply, undo = true)
+			if !draft_first do ct_reply(&h, did, DRAFT)
+			_, shown := atlas_page.drawer.(Atlas_Drawer_Case_Issue)
+			testing.expectf(t, shown == (i == 0), "draft first=%v, Cases reply=%d", draft_first, i)
+			atlas_drawer_clear()
+		}
+	}
 	atlas_cases_cleanup()
 }
 

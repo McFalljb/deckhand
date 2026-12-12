@@ -91,7 +91,7 @@ Atlas_Cases_Kbd :: struct {
 Atlas_Cases_State :: struct {
 	list:            core.Atlas_Wire_Cases_List, // in res[.Cases].arena
 	invalidated:     bool, // awaiting the first good Cases read after Undo
-	drawer_ts:       i64,  // the open Case's updated_ts before invalidation
+	previous_cases:  []core.Atlas_Wire_Case, // borrowed from the same arena; timestamp comparisons only
 	show_muted:      bool,
 	show_closed:     bool,
 	details_case_id: string, // heap: the detector Case whose Problem details are open
@@ -220,16 +220,15 @@ atlas_case_at :: proc(idx: int) -> ^core.Atlas_Wire_Case {
 // ---- the resource, cleanup ----
 
 @(private = "file")
-atlas_case_timestamp :: proc(id: string) -> (i64, bool) {
-	for c in atlas_cases.list.cases do if c.case_id == id do return c.updated_ts, true
+atlas_case_timestamp :: proc(cases: []core.Atlas_Wire_Case, id: string) -> (i64, bool) {
+	if id == "" do return 0, false
+	for c in cases do if c.case_id == id do return c.updated_ts, true
 	return 0, false
 }
 
 atlas_cases_after_undo :: proc() {
 	// Keep the drawer and the expanded Case, but no actionable rows or telemetry.
-	if !atlas_cases.invalidated {
-		atlas_cases.drawer_ts, _ = atlas_case_timestamp(atlas_cases_drawer_case())
-	}
+	if !atlas_cases.invalidated do atlas_cases.previous_cases = atlas_cases.list.cases
 	atlas_cases.invalidated = true
 	atlas_cases.list = {}
 	atlas_page.res[.Cases].loaded = false
@@ -245,13 +244,20 @@ atlas_cases_after_undo :: proc() {
 }
 
 atlas_cases_apply :: proc(r: core.Result) {
-	// the drawer's Case as it was (the old list's arena goes with the decode)
+	// A draft reply can arrive either side of this read. Compare both IDs against
+	// the last good list, before a successful decode destroys its arena.
+	previous := atlas_cases.invalidated ? atlas_cases.previous_cases : atlas_cases.list.cases
 	open_id := atlas_cases_drawer_case()
-	old_ts, had := atlas_case_timestamp(open_id)
-	if atlas_cases.invalidated do old_ts, had = atlas_cases.drawer_ts, true
+	old_ts, had := atlas_case_timestamp(previous, open_id)
+	issue_ts, had_issue := atlas_case_timestamp(previous, atlas_cases.issue_req)
 	wire: core.Atlas_Wire_Cases_List
 	if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); ok {
+		atlas_cases.previous_cases = nil
 		atlas_cases.list = wire
+		if atlas_cases.issue_req != "" {
+			now_ts, has := atlas_case_timestamp(wire.cases, atlas_cases.issue_req)
+			if !has || (had_issue && now_ts != issue_ts) do atlas_load_str_set(&atlas_cases.issue_req, "")
+		}
 		if atlas_cases.invalidated {
 			atlas_cases.invalidated = false
 			if atlas_cases_details_detector() != "" {
@@ -262,7 +268,7 @@ atlas_cases_apply :: proc(r: core.Result) {
 		// A Case that left the list or changed closes its preview or draft (its text may be
 		// stale); an unchanged one keeps it, with any note. Not while Open runs: its reply decides.
 		if open_id == "" || atlas_op_in_flight(.Fix_Session_Open) do return
-		now_ts, has := atlas_case_timestamp(open_id)
+		now_ts, has := atlas_case_timestamp(wire.cases, open_id)
 		if !has || (had && now_ts != old_ts) do atlas_drawer_clear()
 	}
 }

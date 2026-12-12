@@ -76,7 +76,6 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
 
   useEffect(() => {
     void loadProposals();
-    return () => { seqRef.current++; };
   }, []);
 
   const atlasLearns = !!store.settings.atlas_learns;

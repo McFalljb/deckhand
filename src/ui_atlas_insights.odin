@@ -560,10 +560,7 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
 	case .Prob_Refresh:
-		atlas_res_refresh(.Cases, force = true) // not the curator report: only its button runs it
-		if atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force = true)
-		atlas_res_refresh(.Rules, force = true)
-		atlas_overview_refresh(force = true)
+		atlas_refresh_tab(.Insights, force = true)
 	case .Prob_Occ_Toggle:
 		if p := atlas_cases_details_problem(h.idx); p != nil {
 			if atlas_page.prob_occ_id == p.id {

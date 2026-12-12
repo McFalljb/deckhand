@@ -605,6 +605,8 @@ loop_findings_file :: proc(t: ^testing.T) {
 	tk_write(other, newer)
 	testing.expect(t, os.symlink(other, path) == nil)
 	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)
+	_, link_err := loop_finding_add(lf_new("err:link"))
+	testing.expect(t, strings.contains(link_err, "restart"), "do not replace the link")
 }
 
 // A valid history just over the read limit must not become a fresh, writable ledger.
@@ -629,6 +631,20 @@ loop_findings_oversized :: proc(t: ^testing.T) {
 	testing.expect(t, string(after) == padded, "history unchanged")
 	n, _ := lf_aside(path)
 	testing.expect_value(t, n, 0)
+
+	// A writable folder still permits replacement when open fails before the size check.
+	if posix.geteuid() != 0 {
+		testing.expect(t, os.chmod(path, {}) == nil)
+		loop_store_reset_for_test()
+		again, err = loop_fix_seed(seed)
+		testing.expectf(t, again == "" && strings.contains(err, "read") && strings.contains(err, "restart"), "unreadable reseed: id %q, error %q", again, err)
+		testing.expect_value(t, loop_fix_start(id, 1, false, "core"), err)
+		testing.expect(t, os.chmod(path, {.Read_User, .Write_User}) == nil)
+		after, _ = os.read_entire_file(path, context.temp_allocator)
+		testing.expect(t, string(after) == padded, "unreadable history unchanged")
+		n, _ = lf_aside(path)
+		testing.expect_value(t, n, 0)
+	}
 
 	// Back at the exact limit after a restart: no move was queued for the next save.
 	testing.expect(t, tk_write(path, padded[:LOOP_FINDINGS_FILE_MAX]))

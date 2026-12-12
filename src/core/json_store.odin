@@ -32,6 +32,9 @@ Json_Load :: enum u8 {
 	Unreadable, // there but not readable as the struct: empty, and kept (above)
 }
 
+@(private = "package")
+Json_Read_Error :: enum u8 {None, IO, Too_Large}
+
 @(private = "file")
 Json_Aside :: enum u8 {
 	Copy, // entries skipped: copied aside at the next save
@@ -46,14 +49,17 @@ store: struct {
 
 // Reads path into v: a regular file (nofollow: never one through a link) of at most max_bytes,
 // holding a JSON object. Fields absent from the file keep the values v had; on .Unreadable v is
-// back to those. Strings in allocator. A caller that supplies oversized takes responsibility
-// for refusing writes on that error: the file is not marked for moving aside.
-json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator, oversized: ^bool = nil) -> Json_Load {
+// back to those. Strings in allocator. A caller supplying read_error refuses writes itself
+// on I/O or size errors. Only a file read in full but not decoded is then marked for moving.
+json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator, read_error: ^Json_Read_Error = nil) -> Json_Load {
 	json_store_sweep(path)
 	text, got, too_large := json_store_read(path, max_bytes, nofollow)
-	if oversized != nil {
-		oversized^ = too_large
-		if too_large do return .Unreadable
+	if read_error != nil {
+		read_error^ = .None
+		if got == .Unreadable {
+			read_error^ = too_large ? .Too_Large : .IO
+			return .Unreadable
+		}
 	}
 	if got == .Ok {
 		before := v^

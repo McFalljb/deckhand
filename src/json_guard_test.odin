@@ -706,7 +706,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/mod_exec.odin", "mod_exec_env", "jg.parse_string", "", ""}, // mod_exec's env: an object the command parser already read (a socket line, socket_line_max)
 		{"src/core/harness_overlay.odin", "overlay_store_load_locked", "jg.parse_string", "", ""}, // <data_dir>/harness-overlays.json (0600, HARNESS_OVERLAYS_MAX_BYTES)
 		{"src/core/atlas_runner.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
-		{"src/core/review_loop.odin", "review_watermarks_load_map", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-watermarks.json (0600, REVIEW_WATERMARKS_FILE_MAX)
 		{"src/core/review_loop.odin", "review_parse_typed_payload", "jg.unmarshal_string", "", ""}, // /learn typed proposals JSON (REVIEW_TYPED_JSON_MAX_BYTES)
 		{"src/core/atlas_case_sources.odin", "atlas_skill_uses_in_note", "jg.parse_string", "", ""}, // a Skill-tool call's argument object from an indexed transcript window (MEMORY_CHUNK_MAX_BYTES-bounded note)
 		{"src/core/atlas_runner.odin", "atlas_classify_ndjson_error", "jg.parse_string", "", ""}, // structured NDJSON error events from runner stdout (REVIEW_RUN_STDOUT_CAP / INVESTIGATE_STDOUT_CAP)

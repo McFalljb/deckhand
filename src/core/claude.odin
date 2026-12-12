@@ -1268,7 +1268,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		claude_work_session(tab, c.source) // a new conversation: its todos and subagents start empty
 		out_data := claude_rows_session(ct, c, caller) // transcript, model; the user's title back (claude_rows.odin)
 		if rec, _ := claude_record(c.session_id); rec != nil && rec.transcript != "" {
-			review_session_record_activity(s.id, harness_word(ct.harness), cwd, rec.transcript, 0, 0)
+			review_session_record_activity(s.id, harness_word(ct.harness), cwd, rec.transcript)
 		}
 		return {ok = true, data = out_data}, true
 	case Claude_Turn_Report:

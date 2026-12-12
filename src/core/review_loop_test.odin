@@ -430,13 +430,13 @@ review_budget_prompt_seeding_and_restricted_job_spec :: proc(t: ^testing.T) {
 	//    while session.closed still cleans up tracking and records review_last_closed.
 	_, _ = apply_set_review_budget(Set_Review_Budget{tokens = 50_000})
 	t0 := time.now()
-	review_session_record_activity(42, "claude", "/work/deckhand", tr_path, 2, 0, now = t0)
+	review_session_record_activity(42, "claude", "/work/deckhand", tr_path, now = t0)
 	review_idle_tick(now = time.time_add(t0, 10 * time.Minute))
 	testing.expect_value(t, hook_calls, 1)
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
 	testing.expect_value(t, hook_calls, 1)
 
-	review_session_record_activity(43, "claude", "/work/deckhand", tr_path, 1, 1, now = t0)
+	review_session_record_activity(43, "claude", "/work/deckhand", tr_path, now = t0)
 	review_on_session_closed(43, "claude", "/work/deckhand")
 	testing.expect_value(t, hook_calls, 1)
 	_, still_tracked := review_sessions[43]
@@ -769,8 +769,8 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	defer { review_launch_hook = nil }
 
 	t0 := time.now()
-	review_session_record_activity(501, "claude", "/work/deckhand", tr_path, 2, 0, now = t0)
-	review_session_record_activity(502, "claude", "/work/deckhand", tr_path, 2, 0, now = t0)
+	review_session_record_activity(501, "claude", "/work/deckhand", tr_path, now = t0)
+	review_session_record_activity(502, "claude", "/work/deckhand", tr_path, now = t0)
 	t_due := time.time_add(t0, 31 * time.Minute)
 	review_idle_tick(now = t_due)
 	review_idle_tick(now = t_due)
@@ -1104,7 +1104,7 @@ cat "%s"
 
 	t0 := time.now()
 	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
-	review_session_record_activity(801, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_session_record_activity(801, "claude", "/work/deckhand", tr_path, now = t_due)
 
 	old_pi_ver := state.reload.pi_version
 	state.reload.pi_version = "0.9.0"
@@ -1153,14 +1153,14 @@ cat "%s"
 		fail_hook_calls += 1
 		return 0, false, "spawn failed"
 	}
-	review_session_record_activity(802, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_session_record_activity(802, "claude", "/work/deckhand", tr_path, now = t_due)
 	review_idle_tick(t0)
 	review_idle_tick(t0)
 	testing.expect_value(t, fail_hook_calls, 0)
 }
 
 @(test)
-review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
+review_busy_close_and_idle_tick_never_auto_launch :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
@@ -1184,14 +1184,15 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
 
 	// 1. Session 701 closed while slot active -> v3 NEVER enqueues or auto-launches, still tracks review_last_closed.
-	review_session_record_activity(701, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_session_record_activity(701, "claude", "/work/deckhand", tr_path, now = t_due)
 	review_on_session_closed(701, "claude", "/work/deckhand")
 	testing.expect_value(t, len(queue_dispatched), 0)
-	testing.expect_value(t, len(review_pending_queue), 0)
+	queued_busy, _, _ := atlas_runner_queue_stats()
+	testing.expect_value(t, queued_busy, 0)
 	testing.expect_value(t, review_last_closed.session_id, "701")
 
 	// 2. Session 702 open & idle -> v3 NEVER auto-launches even after slot becomes free.
-	review_session_record_activity(702, "claude", "/work/deckhand", tr_path, 2, 0, now = t_due)
+	review_session_record_activity(702, "claude", "/work/deckhand", tr_path, now = t_due)
 	review_idle_tick(t0)
 	testing.expect_value(t, len(queue_dispatched), 0)
 
@@ -1200,7 +1201,8 @@ review_pending_queue_and_busy_idle_tick_retry :: proc(t: ^testing.T) {
 	review_idle_tick(t0)
 	testing.expect(t, !review_is_running(), "placeholder harvested on idle tick")
 	testing.expect_value(t, len(queue_dispatched), 0)
-	testing.expect_value(t, len(review_pending_queue), 0)
+	queued_idle, _, _ := atlas_runner_queue_stats()
+	testing.expect_value(t, queued_idle, 0)
 }
 
 @(test)
@@ -1578,7 +1580,7 @@ review_on_session_closed_runs_digest_off_core_thread_and_learn_ignores_phrasing 
 
 	before_sync := review_digest_sync_count_for_test()
 	// v3: review_on_session_closed must NOT auto-spawn background review, but still tracks review_last_closed.
-	review_session_record_activity(991, "claude", "/work/deckhand", empty_tr, 2, 0)
+	review_session_record_activity(991, "claude", "/work/deckhand", empty_tr)
 	review_on_session_closed(991, "claude", "/work/deckhand")
 	testing.expect(t, !review_is_running(), "v3: review_on_session_closed must not auto-spawn")
 	testing.expect_value(t, review_last_closed.transcript_path, empty_tr)
@@ -1704,16 +1706,15 @@ review_signal_word_boundaries_automated_notices_and_non_human :: proc(t: ^testin
 }
 
 @(test)
-review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
+review_learn_rereviews_full_transcript_and_codex_zst_digest :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
-	// Install the real production async launcher with a fake pi script that counts invocations
-	// and returns 0 typed proposals (`pi --mode json` NDJSON) so we prove watermarks advance on
-	// real completed runs even when 0 proposals are emitted!
+	// The real production async launcher with a fake pi script that counts invocations and
+	// returns 0 typed proposals (`pi --mode json` NDJSON).
 	review_install_jobs_launcher()
-	count_file := fmt.tprintf("%s/wm-pi-calls.txt", env.root)
-	fake_pi := fmt.tprintf("%s/fake-wm-pi.sh", env.root)
+	count_file := fmt.tprintf("%s/learn-pi-calls.txt", env.root)
+	fake_pi := fmt.tprintf("%s/fake-learn-pi.sh", env.root)
 	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\n", count_file)
 	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
 	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
@@ -1725,68 +1726,41 @@ review_watermarks_incremental_skip_and_codex_zst_digest :: proc(t: ^testing.T) {
 		return len(b)
 	}
 
-	tr_path := fmt.tprintf("%s/wm-session.jsonl", env.claude_dir)
+	tr_path := fmt.tprintf("%s/learn-session.jsonl", env.claude_dir)
 	turn1 := strings.concatenate({strings.join({
 		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run ./build.sh test before committing"}}`,
 		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Will do."}]}}`,
 	}, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)turn1)
 
-	// 1. First incremental review scans full file, spawns fake pi (0 proposals), and persists watermark!
-	out_w1 := review_dispatch_internal("601", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
-	testing.expect(t, out_w1.ok && out_w1.launched, out_w1.err)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "first incremental review must finish")
-	testing.expect_value(t, pi_call_count(count_file), 1)
-
-	wm1, has_wm1 := review_watermark_get(tr_path, context.temp_allocator)
-	testing.expect(t, has_wm1, "watermark must be persisted after first ok review (even with 0 proposals)")
-	testing.expect_value(t, wm1.last_byte_offset, i64(len(turn1)))
-	testing.expect(t, wm1.last_digest_hash != "", "digest hash must be persisted")
-
-	// 2. Second incremental review on unchanged file skips with 0 tokens burned and 0 pi spawns!
+	// 1. An explicit /learn queues on the shared runner, spawns pi once and charges budget, even for
+	//    one prompt with no tool calls (no activity gate).
 	budget_before, _ := review_budget_used_24h()
-	out_w2 := review_dispatch_internal("602", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
-	testing.expect(t, out_w2.ok && out_w2.launched, out_w2.err)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "second incremental review must finish")
+	r1, _ := review_run_apply(Review_Run{session_id = "601", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r1.ok && strings.contains(r1.data, `"launched":true`), "first /learn: %s %s", r1.error, r1.data)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "first /learn must finish")
 	testing.expect_value(t, pi_call_count(count_file), 1)
-	budget_after2, _ := review_budget_used_24h()
-	testing.expect_value(t, budget_after2, budget_before)
+	budget_after1, _ := review_budget_used_24h()
+	testing.expect(t, budget_after1 > budget_before, "a reviewed transcript charges budget")
 
-	// 3. Appending a line without phrasing cues is new activity: an incremental run now reviews it
-	//    (Harness v3 PR 4 removed the REVIEW_SIGNAL_CUES gate; only an unchanged digest skips).
-	turn2_nosig := strings.concatenate({turn1, `{"type":"user","message":{"role":"user","content":"Thanks, looks good!"}}`, "\n"}, context.temp_allocator)
-	_ = os.write_entire_file(tr_path, transmute([]u8)turn2_nosig)
-	out_w3 := review_dispatch_internal("603", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
-	testing.expect(t, out_w3.ok && out_w3.launched, out_w3.err)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "non-signal append incremental review must finish")
+	// 2. /learn again on the unchanged transcript re-reviews on demand (nothing skips it).
+	r2, _ := review_run_apply(Review_Run{session_id = "602", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r2.ok && strings.contains(r2.data, `"launched":true`), "second /learn: %s %s", r2.error, r2.data)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "second /learn must finish")
 	testing.expect_value(t, pi_call_count(count_file), 2)
-	budget_after3, _ := review_budget_used_24h()
-	testing.expect(t, budget_after3 > budget_before, "a reviewed delta charges budget")
 
-	// 4. Appending a NEW signal line scans ONLY the new delta (preserving metadata from leading header) and launches!
-	turn3_sig := strings.concatenate({turn2_nosig, `{"type":"user","message":{"role":"user","content":"Never bypass scripts/check-core-boundary.sh in core edits"}}`, "\n"}, context.temp_allocator)
-	_ = os.write_entire_file(tr_path, transmute([]u8)turn3_sig)
-	d_inc, inc_err := review_build_digest_with_env("wm-4", "", "", tr_path, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = wm1.last_byte_offset)
-	testing.expect_value(t, inc_err, "")
-	testing.expect_value(t, d_inc.harness, "claude")
-	testing.expect_value(t, d_inc.session_model, "claude-sonnet-4-5")
-	testing.expect_value(t, len(d_inc.user_messages), 1)
-	testing.expect(t, strings.contains(d_inc.user_messages[0], "check-core-boundary.sh"), "delta must include only new signal")
+	// 3. After an append, the digest scans the whole transcript: the old and the new prompt, with
+	//    the harness and model from its first lines.
+	turn2 := strings.concatenate({turn1, `{"type":"user","message":{"role":"user","content":"Never bypass scripts/check-core-boundary.sh in core edits"}}`, "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(tr_path, transmute([]u8)turn2)
+	d_full, full_err := review_build_digest("learn-3", "", "", tr_path, context.temp_allocator)
+	testing.expect_value(t, full_err, "")
+	testing.expect_value(t, d_full.harness, "claude")
+	testing.expect_value(t, d_full.session_model, "claude-sonnet-4-5")
+	testing.expect_value(t, len(d_full.user_messages), 2)
+	testing.expect(t, strings.contains(d_full.user_messages[1], "check-core-boundary.sh"), "the appended prompt is in the digest")
 
-	out_w4 := review_dispatch_internal("604", "claude", "/work/deckhand", tr_path, dry_run = false, incremental = true)
-	testing.expect(t, out_w4.ok && out_w4.launched, out_w4.err)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "new-signal incremental review must finish")
-	testing.expect_value(t, pi_call_count(count_file), 3)
-	wm2, has_wm2 := review_watermark_get(tr_path, context.temp_allocator)
-	testing.expect(t, has_wm2 && wm2.last_byte_offset == i64(len(turn3_sig)), "watermark must advance to new EOF")
-
-	// 5. Explicit manual review_run_apply bypasses watermark so users can re-review on demand!
-	r_manual, _ := review_run_apply(Review_Run{session_id = "wm-manual", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
-	testing.expectf(t, r_manual.ok && strings.contains(r_manual.data, `"launched":true`), "manual review_run must not be blocked by watermark: %s %s", r_manual.error, r_manual.data)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "manual review must finish")
-	testing.expect_value(t, pi_call_count(count_file), 4)
-
-	// 6. Codex .jsonl.zst digest works end-to-end!
+	// 4. Codex .jsonl.zst digest works end-to-end!
 	zst_dir := fmt.tprintf("%s/sessions/2026/04/01", env.codex_dir)
 	os.make_directory_all(zst_dir)
 	zst_id := "33333333-3333-3333-3333-333333333333"
@@ -1908,39 +1882,26 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
 	testing.expect_value(t, one_turn_calls, 0) // v3: automatic idle reviews are disabled
 
-	// 5. Regression (P2): stale papercuts recorded at or before `since_ts` do NOT re-trigger incremental reviews!
-	d_pc_inc, pc_inc_err := review_build_digest_with_env(
-		"77", "pi", "/work/deckhand", pi_tr,
-		review_digest_env_capture(context.temp_allocator),
-		context.temp_allocator,
-		since_offset = 0,
-		since_ts = time.now()._nsec / 1_000_000_000 + 60,
-	)
-	testing.expect_value(t, pc_inc_err, "")
-	testing.expect_value(t, len(d_pc_inc.papercuts), 0)
-	testing.expect(t, !d_pc_inc.should_review, "stale papercut before since_ts must not re-trigger incremental review")
-
-	// 6. Regression (P2): newline-aligned watermark offset re-reads a partial trailing JSONL line once completed!
+	// 5. A partial trailing JSONL line (a transcript still being written) is skipped, and read once completed.
 	part_tr := fmt.tprintf("%s/partial-line.jsonl", env.claude_dir)
 	line1 := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run checks before merging"}}` + "\n"
 	partial_line2 := `{"type":"user","message":{"role":"user","content":"Never skip`
 	_ = os.write_entire_file(part_tr, transmute([]u8)strings.concatenate({line1, partial_line2}, context.temp_allocator))
-	d_part1, p1_err := review_build_digest_with_env("p-1", "claude", "", part_tr, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = 0)
+	d_part1, p1_err := review_build_digest("p-1", "claude", "", part_tr, context.temp_allocator)
 	testing.expect_value(t, p1_err, "")
-	testing.expect_value(t, d_part1.scanned_offset, i64(len(line1)))
+	testing.expect_value(t, len(d_part1.user_messages), 1)
 
 	full_line2 := `{"type":"user","message":{"role":"user","content":"Never skip boundary checks in core"}}` + "\n"
 	_ = os.write_entire_file(part_tr, transmute([]u8)strings.concatenate({line1, full_line2}, context.temp_allocator))
-	d_part2, p2_err := review_build_digest_with_env("p-2", "claude", "", part_tr, review_digest_env_capture(context.temp_allocator), context.temp_allocator, since_offset = d_part1.scanned_offset)
+	d_part2, p2_err := review_build_digest("p-2", "claude", "", part_tr, context.temp_allocator)
 	testing.expect_value(t, p2_err, "")
-	testing.expect_value(t, len(d_part2.user_messages), 1)
-	testing.expect(t, strings.contains(d_part2.user_messages[0], "Never skip boundary checks"), "completed partial line must be parsed on next incremental scan")
-	testing.expect_value(t, d_part2.scanned_offset, i64(len(line1) + len(full_line2)))
+	testing.expect_value(t, len(d_part2.user_messages), 2)
+	testing.expect(t, strings.contains(d_part2.user_messages[1], "Never skip boundary checks"), "the completed line is parsed")
 
-	// 7. Regression (P2): review_idle_tick does ZERO core-thread digest I/O before 30m idle threshold or when Atlas is off!
+	// 6. Regression (P2): review_idle_tick does ZERO core-thread digest I/O before 30m idle threshold or when Atlas is off!
 	sync_before := review_digest_sync_count_for_test()
 	t_recent := time.now()
-	review_session_record_activity(89, "claude", "/work/deckhand", tool_tr, 1, 0, now = t_recent)
+	review_session_record_activity(89, "claude", "/work/deckhand", tool_tr, now = t_recent)
 	emit_event(Turn_Finished_Event{session_id = 89, tab_id = 890, harness = "claude", status = "idle", ts = t_recent})
 	review_idle_tick(now = time.time_add(t_recent, 5 * time.Minute))
 	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
@@ -1948,141 +1909,6 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	review_idle_tick(now = time.time_add(t_recent, 35 * time.Minute))
 	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
 	state.settings.atlas_learns = true
-}
-
-@(test)
-review_p2_round2_regressions :: proc(t: ^testing.T) {
-	env := review_test_setup(t)
-	defer review_test_teardown(env)
-	defer {
-		review_shutdown()
-		review_launch_hook = nil
-	}
-
-	// Fake pi that records each invocation and holds the first call open via a gate file
-	// (deterministic synchronization for both pending-queue and in-flight papercut tests).
-	count_file := fmt.tprintf("%s/pi-r2-calls.txt", env.root)
-	started_file := fmt.tprintf("%s/pi-r2-started", env.root)
-	gate_file := fmt.tprintf("%s/pi-r2-gate", env.root)
-	fake_pi := fmt.tprintf("%s/fake-pi-r2.sh", env.root)
-	fake_pi_src := fmt.tprintf(
-		"#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nif [ ! -f %q ]; then\n  touch %q.tmp && mv %q.tmp %q\n  i=0; while [ ! -f %q ] && [ \"$i\" -lt 500 ]; do sleep 0.02; i=$((i+1)); done\nfi\necho 1 >> %q\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\n",
-		count_file, started_file, started_file, started_file, gate_file, count_file,
-	)
-	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_pi_src)
-	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
-	state.settings.pi_path = fake_pi
-	review_install_jobs_launcher()
-
-	pi_call_count :: proc(path: string) -> int {
-		raw, err := os.read_entire_file(path, context.temp_allocator)
-		if err != nil do return 0
-		n := 0
-		for b in raw {
-			if b == '\n' do n += 1
-		}
-		return n
-	}
-
-	// 1 & 4. Regressions (P2 #1 + P2 #5):
-	//   - Start an in-flight async review (session 90, sleeps 2s).
-	//   - While busy, close a 1-prompt 0-tool session (session 91) -> queued with require_tool_calls=true.
-	//   - Mid-flight (at +1.1s), file a papercut for session 90 -> ts > digest_started_ts, < finished_ts.
-	//   - After session 90 finishes, drain pending queue -> session 91 must skip (0 tools), NOT spawn pi!
-	//   - Verify session 90's watermark ts < inflight papercut ts and next incremental digest captures it!
-	inflight_tr := fmt.tprintf("%s/inflight-papercut.jsonl", env.claude_dir)
-	inflight_body := strings.concatenate({
-		`{"type":"user","sessionId":"sess-inflight-90","cwd":"/work/deckhand","message":{"role":"user","content":"Always verify migrations before deploy"}}` + "\n",
-		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}` + "\n",
-	}, context.temp_allocator)
-	_ = os.write_entire_file(inflight_tr, transmute([]u8)inflight_body)
-
-	no_tool_tr := fmt.tprintf("%s/one-prompt-no-tools.jsonl", env.claude_dir)
-	no_tool_body := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run unit tests before commit"}}` + "\n"
-	_ = os.write_entire_file(no_tool_tr, transmute([]u8)no_tool_body)
-
-	out90 := review_dispatch_internal("90", "claude", "/work/deckhand", inflight_tr, dry_run = false, incremental = true)
-	testing.expect(t, out90.ok && out90.launched, out90.err)
-	for _ in 0 ..< 1000 {
-		if os.exists(started_file) do break
-		time.sleep(5 * time.Millisecond)
-	}
-	testing.expect(t, os.exists(started_file), "session 90 fake pi must start before filing inflight papercut")
-	started_sec := time.now()._nsec / 1_000_000_000
-
-	// Wait just until the wall-clock second ticks past started_sec (>= digest_started_ts), then
-	// file a papercut while session 90 is still held open on gate_file.
-	for time.now()._nsec / 1_000_000_000 <= started_sec {
-		time.sleep(10 * time.Millisecond)
-	}
-	pc_ts := time.now()._nsec / 1_000_000_000
-	pc_res, _ := papercut_report_apply(Papercut_Report{
-		target_kind = "tool",
-		target_name = "inflight-check",
-		project     = "deckhand",
-		harness     = "claude",
-		session_id  = "sess-inflight-90",
-		what_tried  = "Ran check while review in flight",
-		expected    = "Captured next review",
-		actual      = "Filed during review",
-	}, Caller{kind = .UI})
-	testing.expectf(t, pc_res.ok, "papercut_report_apply: %s", pc_res.error)
-	_ = os.write_entire_file(gate_file, transmute([]u8)string("go\n"))
-
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "session 90 review must finish")
-	testing.expect_value(t, pi_call_count(count_file), 1)
-
-	// Dispatching a 1-prompt 0-tool transcript with require_tool_calls=true must skip (0 pi calls added).
-	out91 := review_dispatch_internal("91", "claude", "/work/deckhand", no_tool_tr, dry_run = false, incremental = true, require_tool_calls = true)
-	testing.expect(t, out91.ok && out91.launched, out91.err)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "1-prompt check must finish")
-	testing.expect_value(t, pi_call_count(count_file), 1)
-
-	// Check session 90 watermark timestamp < inflight papercut ts and next incremental digest picks it up.
-	wm, wm_ok := review_watermark_get_path(review_watermarks_path(context.temp_allocator), inflight_tr, context.temp_allocator)
-	testing.expect(t, wm_ok, "completed async review must persist watermark")
-	testing.expectf(t, wm.last_reviewed_ts < pc_ts, "watermark ts (%d) must be digest_started_ts < inflight papercut ts (%d)", wm.last_reviewed_ts, pc_ts)
-
-	d_next, next_err := review_build_digest_with_env(
-		"90", "claude", "/work/deckhand", inflight_tr,
-		review_digest_env_capture(context.temp_allocator),
-		context.temp_allocator,
-		since_offset = wm.last_byte_offset,
-		since_ts = wm.last_reviewed_ts,
-	)
-	testing.expect_value(t, next_err, "")
-	testing.expect_value(t, len(d_next.papercuts), 1)
-	testing.expect(t, d_next.should_review, "papercut filed while review was in flight must trigger next incremental review")
-
-	// Explicit review_run_apply on no_tool_tr (require_tool_calls=false) runs cleanly (count becomes 2).
-	r92, _ := review_run_apply(Review_Run{session_id = "92", harness = "claude", project = "/work/deckhand", transcript_path = no_tool_tr}, Caller{kind = .UI})
-	testing.expectf(t, r92.ok, "explicit review_run failed: %s", r92.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "explicit review_run must finish")
-	testing.expect_value(t, pi_call_count(count_file), 2)
-
-	// 3. Regression (P2 #3): incremental scan on a >64 KiB metadata-heavy Claude transcript must not let
-	// a later `entrypoint:"sdk-ts"` delta line drop an already-watermarked human session!
-	big_hdr_tr := fmt.tprintf("%s/big-header-claude.jsonl", env.claude_dir)
-	hb := strings.builder_make(context.temp_allocator)
-	pad := strings.repeat("x", 1024, context.temp_allocator)
-	for _ in 0 ..< 70 {
-		fmt.sbprintf(&hb, `{{"type":"progress","cwd":"/work/deckhand","data":%q}}`+"\n", pad)
-	}
-	strings.write_string(&hb, `{"type":"user","entrypoint":"cli","cwd":"/work/deckhand","message":{"role":"user","content":"Initial human prompt"}}`+"\n")
-	prefix_bytes := strings.builder_len(hb)
-	strings.write_string(&hb, `{"type":"user","entrypoint":"sdk-ts","cwd":"/work/deckhand","message":{"role":"user","content":"<pi_subagents_notice>done</pi_subagents_notice>"}}`+"\n")
-	strings.write_string(&hb, `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Never skip boundary checks before committing"}}`+"\n")
-	_ = os.write_entire_file(big_hdr_tr, transmute([]u8)strings.to_string(hb))
-
-	d_inc, inc_err := review_build_digest_with_env(
-		"inc-big-hdr", "claude", "/work/deckhand", big_hdr_tr,
-		review_digest_env_capture(context.temp_allocator),
-		context.temp_allocator,
-		since_offset = i64(prefix_bytes),
-	)
-	testing.expect_value(t, inc_err, "")
-	testing.expect(t, d_inc.should_review, "already-watermarked human session with >64 KiB header must not be dropped by sdk-ts delta line")
-	testing.expect_value(t, len(d_inc.user_messages), 1)
 }
 
 @(test)
@@ -2205,14 +2031,14 @@ review_p02_inventory_recall_dedup_and_exclusions :: proc(t: ^testing.T) {
 	))
 	t_idle := time.unix(1700000000, 0)
 	state.settings.review_model = ""
-	review_session_record_activity(777, "pi", proj_a, idle_tr, 2, 0, now = t_idle)
+	review_session_record_activity(777, "pi", proj_a, idle_tr, now = t_idle)
 	review_idle_tick(now = time.time_add(t_idle, 31 * time.Minute))
 	testing.expect_value(t, idle_retry_calls, 0)
 	state.settings.review_model = "test/review-model"
 	review_idle_tick(now = time.time_add(t_idle, 32 * time.Minute))
 	testing.expect_value(t, idle_retry_calls, 0)
 
-	review_session_record_activity(778, "pi", proj_a, idle_tr, 2, 0, now = t_idle)
+	review_session_record_activity(778, "pi", proj_a, idle_tr, now = t_idle)
 	review_on_session_closed(778, "pi", proj_a)
 	review_idle_tick(now = time.time_add(t_idle, 33 * time.Minute))
 	testing.expect_value(t, idle_retry_calls, 0)
@@ -2942,7 +2768,7 @@ review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^
 	home_tr := fmt.tprintf("%s/home.jsonl", claude_proj)
 	_ = os.write_entire_file(home_tr, transmute([]u8)string(`{"type":"user","message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n"))
 	append(&state.open_sessions, Open_Session{id = 9501, home = true, cwd = home_dir})
-	review_session_record_activity(9501, "pi", home_dir, home_tr, 2, 1, now = time.Time{_nsec = 5_000_000_000})
+	review_session_record_activity(9501, "pi", home_dir, home_tr, now = time.Time{_nsec = 5_000_000_000})
 
 	review_launch_hook = review_jobs_launch_spec
 	r_empty, _ := review_run_apply(Review_Run{}, ui)
@@ -2979,9 +2805,9 @@ review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^
 	append(&state.open_sessions, Open_Session{id = 9502, agent = .Claude, cwd = proj_old})
 	append(&state.open_sessions, Open_Session{id = 9503, agent = .Claude, cwd = proj_new})
 	append(&state.open_sessions, Open_Session{id = 9504, agent = .Claude, cwd = proj_chats})
-	review_session_record_activity(9502, "claude", proj_old, tr_old, 2, 1, now = t_old)
-	review_session_record_activity(9503, "claude", proj_new, tr_new, 2, 1, now = t_new)
-	review_session_record_activity(9504, "claude", proj_chats, tr_chats, 2, 1, now = t_chats)
+	review_session_record_activity(9502, "claude", proj_old, tr_old, now = t_old)
+	review_session_record_activity(9503, "claude", proj_new, tr_new, now = t_new)
+	review_session_record_activity(9504, "claude", proj_chats, tr_chats, now = t_chats)
 
 	// dry_run=true exercises review_resolve_session_target + digest building synchronously.
 	r_pick, _ := review_run_apply(Review_Run{dry_run = true}, ui)
@@ -2998,7 +2824,7 @@ review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^
 	_ = os.chtimes(tr_stale, t_stale, t_stale)
 	proj_stale := fmt.tprintf("%s/repo-stale", env.root)
 	_ = os.make_directory_all(proj_stale)
-	review_session_record_activity(9506, "claude", proj_stale, tr_stale, 2, 1, now = t_stale)
+	review_session_record_activity(9506, "claude", proj_stale, tr_stale, now = t_stale)
 	state.settings.learning_paused = true
 	review_on_session_closed(9506, "claude", proj_stale, clean_eligible = false)
 	state.settings.learning_paused = false
@@ -3015,10 +2841,10 @@ review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^
 	_ = os.chtimes(tr_closed, t_closed_new, t_closed_new)
 	proj_closed := fmt.tprintf("%s/repo-closed", env.root)
 	_ = os.make_directory_all(proj_closed)
-	review_session_record_activity(9505, "claude", proj_closed, tr_closed, 2, 1, now = t_closed_new)
+	review_session_record_activity(9505, "claude", proj_closed, tr_closed, now = t_closed_new)
 	state.settings.learning_paused = true
 	review_on_session_closed(9505, "claude", proj_closed, clean_eligible = false)
-	review_session_record_activity(9507, "claude", proj_stale, tr_stale, 2, 1, now = t_stale)
+	review_session_record_activity(9507, "claude", proj_stale, tr_stale, now = t_stale)
 	review_on_session_closed(9507, "claude", proj_stale, clean_eligible = false)
 	state.settings.learning_paused = false
 
@@ -3224,10 +3050,7 @@ atlas_harness_health_ndjson_auth_and_three_strike_breaker :: proc(t: ^testing.T)
 	testing.expect(t, !strings.contains(state.review_provider_error, "sk-proj-secret1234567890abcdef"), "pause reason must redact secrets")
 	testing.expect(t, len(state.notices.items) > notices_before, "auth pause must emit Atlas warning notice")
 
-	// Background dispatch refuses while paused, while atlas_overview exposes auth_paused_model & harness_health immediately!
-	bg_out := review_dispatch_internal("s-bg", "claude", "/work/deckhand", "", dry_run = false, is_background = true)
-	testing.expect(t, !bg_out.ok && bg_out.skipped, "background dispatch must be paused while auth_paused_model matches")
-
+	// atlas_overview exposes auth_paused_model & harness_health immediately!
 	ov_res, _ := atlas_overview_apply(Atlas_Overview{}, ui)
 	testing.expectf(t, ov_res.ok, "atlas_overview failed: %s", ov_res.error)
 	v_ov, jerr := json.parse_string(ov_res.data, .JSON, false, context.temp_allocator)

@@ -14,7 +14,7 @@ package core
 //   - Sessions 15–17 (Memory/Review): (superseded ...) exclusion from memory_loaded, REVIEW_INVENTORY
 //                    filtering (src:user_approved + Recall + legacy vs src:job/src:web), symmetric
 //                    Jaccard >= 0.70 dedup skipping < 3-token directives (@AGENTS.md), Recall
-//                    delivery, and persisted review watermarks preventing unchanged re-reviews.
+//                    delivery, and a closed session reviewed only by an explicit /learn.
 //   - Sessions 18–20 (Attribution/Safety): ~15% deterministic holdout suppression with session_hash
 //                    privacy (ZERO raw session_id in JSONL), z-tested quarantine (neutral protected,
 //                    harmful flagged, 1-click undoable, never re-quarantined after undo), native
@@ -684,7 +684,7 @@ atlas_replay_sessions_11_to_14_codex_zst_and_skill_usage :: proc(t: ^testing.T) 
 // ---- Sessions 15–17: Dedup, Watermarks, REVIEW_INVENTORY, & Recall Delivery ----
 
 @(test)
-atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: ^testing.T) {
+atlas_replay_sessions_15_to_17_dedup_inventory_and_recall :: proc(t: ^testing.T) {
 	sync.lock(&atlas_replay_mu)
 	defer sync.unlock(&atlas_replay_mu)
 	context.allocator = runtime.heap_allocator()
@@ -798,8 +798,8 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 	testing.expect(t, ls16.ok && !strings.contains(ls16.data, "quartz_recall_gate_15"), "suppressed duplicate must not be staged")
 	testing.expect(t, strings.contains(ls16.data, "nix clang linker mismatches"), "distinct specific lesson must be staged")
 
-	// === Session 17: Persisted review watermarks prevent re-reviewing unchanged transcript offsets ===
-	// Uses a local 3-line /bin/sh stub (NEVER starts a real pi binary!) to verify production watermark persistence & skip.
+	// === Session 17: closing a session never auto-reviews it; an explicit /learn of it runs once ===
+	// Uses a local 3-line /bin/sh stub (NEVER starts a real pi binary!) behind the production launcher.
 	review_install_jobs_launcher()
 	wm_calls_file := fmt.tprintf("%s/s17-wm-calls.txt", env.root)
 	fake_pi := fmt.tprintf("%s/fake-s17-pi.sh", env.root)
@@ -825,41 +825,16 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 
 	// v3: review_on_session_closed MUST NOT auto-spawn background single-session reviews,
 	// while still recording review_last_closed for explicit /learn (`review_run`).
-	review_session_record_activity(1700, "claude", env.repo_main, s17_path, 2, 0)
+	review_session_record_activity(1700, "claude", env.repo_main, s17_path)
 	review_on_session_closed(1700, "claude", env.repo_main)
 	testing.expect(t, !review_is_running(), "v3: review_on_session_closed must not auto-spawn background reviews")
 	testing.expect_value(t, call_count(wm_calls_file), 0)
 
-	// Run 1 (incremental dispatch): scans full file, persists watermark at EOF.
-	out1 := review_dispatch_internal("1701", "claude", env.repo_main, s17_path, dry_run = false, incremental = true)
-	testing.expect(t, out1.ok && out1.launched, out1.err)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 first review finishes")
+	// An explicit /learn of the closed session queues on the shared runner and spawns pi once.
+	r17, _ := review_run_apply(Review_Run{session_id = "1701", harness = "claude", project = env.repo_main, transcript_path = s17_path}, ui)
+	testing.expectf(t, r17.ok && strings.contains(r17.data, `"launched":true`), "s17 /learn: %s %s", r17.error, r17.data)
+	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 review finishes")
 	testing.expect_value(t, call_count(wm_calls_file), 1)
-
-	wm1, has_wm1 := review_watermark_get(s17_path, context.temp_allocator)
-	testing.expect(t, has_wm1 && wm1.last_byte_offset == i64(len(s17_turn1)), "watermark persisted at EOF")
-
-	// Run 2 on unchanged transcript offset: skips cleanly with 0 spawns and 0 tokens burned!
-	budget_before, _ := review_budget_used_24h()
-	out2 := review_dispatch_internal("1702", "claude", env.repo_main, s17_path, dry_run = false, incremental = true)
-	testing.expect(t, out2.ok && out2.launched, out2.err)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 unchanged review finishes")
-	testing.expect_value(t, call_count(wm_calls_file), 1)
-	budget_after, _ := review_budget_used_24h()
-	testing.expect_value(t, budget_after, budget_before)
-
-	// Run 3 after appending a NEW signal: incremental digest scans only the delta and advances watermark!
-	s17_turn2 := strings.concatenate({
-		s17_turn1,
-		`{"type":"user","message":{"role":"user","content":"Never bypass scripts/check-env-reads.py in core changes"}}`, "\n",
-	}, context.temp_allocator)
-	_ = atlas_replay_write_file(t, s17_path, s17_turn2)
-	out3 := review_dispatch_internal("1703", "claude", env.repo_main, s17_path, dry_run = false, incremental = true)
-	testing.expect(t, out3.ok && out3.launched, out3.err)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 delta review finishes")
-	testing.expect_value(t, call_count(wm_calls_file), 2)
-	wm2, has_wm2 := review_watermark_get(s17_path, context.temp_allocator)
-	testing.expect(t, has_wm2 && wm2.last_byte_offset == i64(len(s17_turn2)), "watermark advances to new EOF")
 }
 
 // ---- Sessions 18–20: Holdout Attribution, Z-Tested Quarantine, Native Memory Safety & Skill Grounding ----

@@ -43,6 +43,16 @@ tk_temp :: proc(prefix, tag: string) -> string {
 	return r != nil ? strings.clone(string(r)) : d
 }
 
+// Runs the terminals' upkeep (pump_all) until the tab's process is reported gone; false after ~5 s.
+tk_wait_exited :: proc(tab_id: u64) -> bool {
+	for _ in 0 ..< 500 {
+		pump_all()
+		if _, tab, _ := find_tab(tab_id); tab != nil && tab.status == .Exited do return true
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
 // home_root is path until t ends.
 tk_home :: proc(t: ^testing.T, path: string) {
 	tk_home_keep(t)

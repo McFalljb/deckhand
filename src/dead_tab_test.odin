@@ -54,17 +54,6 @@ d_home :: proc() -> (project: u64) {
 	return 0
 }
 
-// Runs the frame's terminal upkeep until the tab's process is reported gone.
-@(private = "file")
-d_wait_exit :: proc(tab_id: u64) -> bool {
-	for _ in 0 ..< 500 {
-		core.pump_all()
-		if _, tab, _ := core.find_tab(tab_id); tab != nil && tab.status == .Exited do return true
-		time.sleep(10 * time.Millisecond)
-	}
-	return false
-}
-
 // A tab's terminal running sh -c `cmd` (in place of its pi).
 @(private = "file")
 d_term :: proc(tab_id: u64, cmd: string) {
@@ -113,7 +102,7 @@ dead_tab_open_restarts :: proc(t: ^testing.T) {
 	r := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "dddd-1"}, D_SCRIPT)
 	sess := r.created_id
 	tab := core.find_session(sess).tabs[0].id
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 
 	// the listed session's row (and the palette, the bell, open_session)
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, args, args, args))
@@ -140,7 +129,7 @@ dead_tab_open_restarts :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.term_of(tab).pty.pid, pid1)
 	core.drop_term(tab) // the old pi goes
 	d_term(tab, "exit 1")
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	core.run_command(core.Focus_Session{session = sess}, D_UI)
 	_, tb, _ := core.find_tab(tab)
@@ -168,7 +157,7 @@ pi_restart_command :: proc(t: ^testing.T) {
 	defer os.remove(out)
 	core.drop_term(tab)
 	d_term(tab, "exit 1")
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 	os.set_env("DECKHAND_CMD", fmt.tprintf("stty raw -echo; exec cat > '%s'", out))
 	r2 := core.run_command(core.Pi_Restart{tab_id = tab, pick_model = true}, D_UI)
 	testing.expect(t, r2.ok, r2.error)
@@ -188,7 +177,7 @@ pi_restart_command :: proc(t: ^testing.T) {
 	d_term(tab, "exit 1")
 	_, tb, _ := core.find_tab(tab)
 	tb.agent = .Unknown
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	core.run_command(core.Pi_Restart{tab_id = tab, pick_model = true}, D_UI)
 	core.dead_tab_tick(time.tick_add(time.tick_now(), core.PICKER_WAIT + time.Second))
@@ -208,7 +197,7 @@ dead_tab_bell_restarts :: proc(t: ^testing.T) {
 	sess := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "dddd-1"}, D_SCRIPT).created_id
 	tab := core.find_session(sess).tabs[0].id
 	state.current_session = 0 // not on screen: the exit makes an entry
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 	testing.expect_value(t, len(state.notices.items), 1)
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	bell_activate(state.notices.items[0].id)
@@ -228,7 +217,7 @@ dead_tab_failed_restart_keeps_it :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CMD", "exit 4")
 	sess := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "dddd-1"}, D_SCRIPT).created_id
 	tab := core.find_session(sess).tabs[0].id
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 	old := core.term_of(tab)
 	os.set_env("SHELL", "/nonexistent/shell") // pty_spawn fails
 	defer os.set_env("SHELL", "/bin/sh")
@@ -295,7 +284,7 @@ dead_tab_unknown_exit_waits :: proc(t: ^testing.T) {
 	}
 	child := core.term_of(tab).pty.pid
 	start := time.tick_now()
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 	testing.expect(t, time.tick_since(start) >= core.EXIT_REAP_WAIT, "waited for it to exit first")
 	_, tb, _ := core.find_tab(tab)
 	testing.expect_value(t, tb.exit, core.Exit_Info{})
@@ -344,7 +333,7 @@ dead_tab_pickers_per_tab :: proc(t: ^testing.T) {
 		os.set_env("DECKHAND_CMD", "exit 1")
 		sess := core.run_command(core.New_Chat{project_id = state.selected_project}, D_SCRIPT).created_id
 		tabs[i] = core.find_session(sess).tabs[0].id
-		testing.expect(t, d_wait_exit(tabs[i]))
+		testing.expect(t, core.tk_wait_exited(tabs[i]))
 	}
 	defer for o in outs do os.remove(o)
 	for i in 0 ..< 2 {
@@ -378,7 +367,7 @@ dead_tab_restart_clears_program_status :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CMD", "exit 1")
 	r := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "dddd-1"}, D_SCRIPT)
 	tab := core.find_session(r.created_id).tabs[0].id
-	testing.expect(t, d_wait_exit(tab))
+	testing.expect(t, core.tk_wait_exited(tab))
 	_, tb, _ := core.find_tab(tab)
 	core.prog_summary_set(&tb.prog, {state = .Error, app = "pi", msg = "boom", records = 1})
 	os.set_env("DECKHAND_CMD", "exec sleep 30")

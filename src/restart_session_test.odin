@@ -79,16 +79,6 @@ rs_wait_running :: proc(tab_id: u64) -> bool {
 	return false
 }
 
-@(private = "file")
-rs_wait_exit :: proc(tab_id: u64) -> bool {
-	for _ in 0 ..< 500 {
-		core.pump_all()
-		if _, tab, _ := core.find_tab(tab_id); tab != nil && tab.status == .Exited do return true
-		time.sleep(10 * time.Millisecond)
-	}
-	return false
-}
-
 @(test)
 restart_session_idle_pi_immediate_and_preserves_tabs :: proc(t: ^testing.T) {
 	context.allocator = rs_reset()
@@ -226,7 +216,7 @@ restart_session_exited_pi_immediate :: proc(t: ^testing.T) {
 	if !testing.expect(t, r.ok, r.error) do return
 	sid := r.created_id
 	tab_id := core.session_pi_tab(core.find_session(sid)).id
-	testing.expect(t, rs_wait_exit(tab_id), "pi exited")
+	testing.expect(t, core.tk_wait_exited(tab_id), "pi exited")
 
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	rr := core.run_command(core.Restart_Session{session = sid}, RS_UI)

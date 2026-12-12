@@ -79,16 +79,6 @@ r_claude_session :: proc(t: ^testing.T, pid: u64) -> (sess, tab: u64) {
 	return
 }
 
-@(private = "file")
-r_wait_exit :: proc(tab_id: u64) -> bool {
-	for _ in 0 ..< 500 {
-		core.pump_all()
-		if _, tab, _ := core.find_tab(tab_id); tab != nil && tab.status == .Exited do return true
-		time.sleep(10 * time.Millisecond)
-	}
-	return false
-}
-
 // SessionStart's transcript_path is kept only under Claude's config dir's projects/ (real paths:
 // no `..`, no symlink out, a .jsonl file); its model is kept, one clean token.
 @(test)
@@ -353,7 +343,7 @@ claude_rows_exit_bell :: proc(t: ^testing.T) {
 		id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, R_UI).created_id
 		state.current_session = 0 // not on screen
 		before := len(state.notices.items)
-		testing.expect(t, r_wait_exit(id), "exited")
+		testing.expect(t, core.tk_wait_exited(id), "exited")
 		got := len(state.notices.items) - before
 		if code == 3 {
 			testing.expect_value(t, got, 1)

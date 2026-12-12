@@ -61,16 +61,6 @@ x_session :: proc(t: ^testing.T, tag: string) -> (dir: string, sess: u64) {
 }
 
 @(private = "file")
-x_wait_exit :: proc(tab_id: u64) -> bool {
-	for _ in 0 ..< 500 {
-		core.pump_all()
-		if _, tab, _ := core.find_tab(tab_id); tab != nil && tab.status == .Exited do return true
-		time.sleep(10 * time.Millisecond)
-	}
-	return false
-}
-
-@(private = "file")
 x_file_has :: proc(path, want: string) -> bool {
 	for _ in 0 ..< 300 {
 		data, _ := os.read_entire_file(path, context.temp_allocator)
@@ -110,7 +100,7 @@ claude_dead_tab_bar :: proc(t: ^testing.T) {
 	_, sess := x_session(t, "dead")
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 3")
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, X_UI).created_id
-	testing.expect(t, x_wait_exit(id), "the fake exited")
+	testing.expect(t, core.tk_wait_exited(id), "the fake exited")
 	_, tab, _ := core.find_tab(id)
 	testing.expect(t, core.tab_is_dead(tab), "a dead Claude tab shows the bar")
 	testing.expect_value(t, core.dead_tab_tip(tab), "Claude exited (code 3)")
@@ -136,7 +126,7 @@ claude_restart_resumes :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 1")
 	id := core.run_command(core.New_Claude_Tab{session = sess, args = {"--model", "opus"}, harness = .Claude}, X_UI).created_id
 	core.run_command(core.Claude_Session_Report{tab_id = id, session_id = "0c1a0de0-aaaa-4222-8333-444455556666", source = "startup"}, X_SCRIPT)
-	testing.expect(t, x_wait_exit(id))
+	testing.expect(t, core.tk_wait_exited(id))
 	// refusals
 	testing.expect_value(t, core.run_command(core.Claude_Restart{tab_id = 999}, X_UI).error, "no such Claude tab")
 	testing.expect_value(t, core.run_command(core.Claude_Restart{tab_id = core.find_session(sess).tabs[0].id}, X_UI).error, "no such Claude tab")
@@ -154,7 +144,7 @@ claude_restart_resumes :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 1")
 	cwd := tab.cwd != "" ? tab.cwd : core.find_session(sess).cwd
 	core.claude_start(core.find_session(sess), core.new_term(id), id, ct, cwd)
-	testing.expect(t, x_wait_exit(id))
+	testing.expect(t, core.tk_wait_exited(id))
 	os.remove(args)
 	os.set_env("DECKHAND_CLAUDE_CMD", x_args_cmd(args))
 	r = core.run_command(core.Claude_Restart{tab_id = id}, X_CONTROL)
@@ -165,7 +155,7 @@ claude_restart_resumes :: proc(t: ^testing.T) {
 	// a tab without a session id: a plain claude
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 1")
 	id2 := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, X_UI).created_id
-	testing.expect(t, x_wait_exit(id2))
+	testing.expect(t, core.tk_wait_exited(id2))
 	os.remove(args)
 	os.set_env("DECKHAND_CLAUDE_CMD", x_args_cmd(args))
 	testing.expect(t, core.run_command(core.Claude_Restart{tab_id = id2}, X_UI).ok)
@@ -188,7 +178,7 @@ claude_restart_not_installed :: proc(t: ^testing.T) {
 	_, sess := x_session(t, "c127")
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 127")
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, X_UI).created_id
-	testing.expect(t, x_wait_exit(id))
+	testing.expect(t, core.tk_wait_exited(id))
 	_, tab, _ := core.find_tab(id)
 	testing.expect_value(t, tab.exit, core.Exit_Info{known = true, code = 127})
 	old := core.term_of(id)
@@ -227,7 +217,7 @@ claude_dead_reopen_and_bell :: proc(t: ^testing.T) {
 	args := fmt.tprintf("%s/args", dir)
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 2")
 	id := core.run_command(core.New_Claude_Tab{session = sess, args = {"--verbose"}, harness = .Claude}, X_UI).created_id
-	testing.expect(t, x_wait_exit(id))
+	testing.expect(t, core.tk_wait_exited(id))
 	os.set_env("DECKHAND_CLAUDE_CMD", x_args_cmd(args))
 	core.run_command(core.Focus_Session{session = sess}, X_UI)
 	_, tab, _ := core.find_tab(id)
@@ -241,7 +231,7 @@ claude_dead_reopen_and_bell :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 2")
 	_, _, ct := core.claude_tab_of(id)
 	core.claude_start(core.find_session(sess), core.new_term(id), id, ct, core.find_session(sess).cwd)
-	testing.expect(t, x_wait_exit(id))
+	testing.expect(t, core.tk_wait_exited(id))
 	pitab := core.find_session(sess).tabs[0].id
 	core.run_command(core.Focus_Tab{tab_id = pitab}, X_UI)
 	core.run_command(core.Focus_Session{session = sess, reopen = true}, X_UI)
@@ -282,7 +272,7 @@ claude_restart_waits_for_old :: proc(t: ^testing.T) {
 		sync.unlock(&r.mu)
 	}
 	child := core.term_of(id).pty.pid
-	testing.expect(t, x_wait_exit(id))
+	testing.expect(t, core.tk_wait_exited(id))
 	core.pty_reap()
 	testing.expect(t, core.pty_dying(child), "hung up on, still running")
 	r := core.run_command(core.Claude_Restart{tab_id = id}, X_UI)
@@ -705,7 +695,7 @@ claude_restart_refused_unchanged :: proc(t: ^testing.T) {
 	_, sess := x_session(t, "rrefused")
 	os.set_env("DECKHAND_CLAUDE_CMD", "exit 127")
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, X_UI).created_id
-	testing.expect(t, x_wait_exit(id))
+	testing.expect(t, core.tk_wait_exited(id))
 	core.harness_installed_probe[.Claude] = proc() -> bool {return false}
 	v := state.version
 	testing.expect(t, !core.run_command(core.Claude_Restart{tab_id = id}, X_UI).ok)

@@ -53,16 +53,6 @@ dv_tracked :: proc(t: ^testing.T, loc := #caller_location) -> mem.Allocator {
 	return mem.tracking_allocator(&d.track)
 }
 
-@(private = "file")
-dv_temp_repo :: proc(tag: string, a: mem.Allocator) -> (dir, repo: string) {
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	dir = fmt.aprintf("%s/deckhand-%s-%d", strings.trim_right(tmp, "/"), tag, time.now()._nsec, allocator = a)
-	_ = os.make_directory_all(dir)
-	repo = core.fs_real(dir, a)
-	return
-}
-
 @(test)
 diff_word_spans_cases :: proc(t: ^testing.T) {
 	a := dv_tracked(t)
@@ -186,12 +176,7 @@ diff_split_row_alignment :: proc(t: ^testing.T) {
 diff_hunk_stage_and_unstage_roundtrip :: proc(t: ^testing.T) {
 	a := dv_tracked(t)
 
-	dir, repo := dv_temp_repo("diff-hunk-test", a)
-	defer {
-		_ = os.remove_all(dir)
-		delete(dir, a)
-		delete(repo, a)
-	}
+	repo := core.tk_dir(t, "diff-hunk-test")
 	_, ok := dv_git(repo, "init", "-q")
 	if !testing.expect(t, ok, "git init") do return
 
@@ -310,12 +295,7 @@ diff_syntax_highlight_bounded :: proc(t: ^testing.T) {
 diff_hunk_empty_file_edits :: proc(t: ^testing.T) {
 	a := dv_tracked(t)
 
-	dir, repo := dv_temp_repo("diff-empty-test", a)
-	defer {
-		_ = os.remove_all(dir)
-		delete(dir, a)
-		delete(repo, a)
-	}
+	repo := core.tk_dir(t, "diff-empty-test")
 	_, ok := dv_git(repo, "init", "-q")
 	if !testing.expect(t, ok, "git init") do return
 
@@ -357,12 +337,7 @@ diff_hunk_empty_file_edits :: proc(t: ^testing.T) {
 diff_hunk_unstage_one_hunk_of_staged_rename :: proc(t: ^testing.T) {
 	a := dv_tracked(t)
 
-	dir, repo := dv_temp_repo("diff-rename-hunk", a)
-	defer {
-		_ = os.remove_all(dir)
-		delete(dir, a)
-		delete(repo, a)
-	}
+	repo := core.tk_dir(t, "diff-rename-hunk")
 	_, ok := dv_git(repo, "init", "-q")
 	if !testing.expect(t, ok, "git init") do return
 
@@ -418,12 +393,7 @@ diff_hunk_unstage_one_hunk_of_staged_rename :: proc(t: ^testing.T) {
 diff_hunk_non_ascii_and_hostile_git_config :: proc(t: ^testing.T) {
 	a := dv_tracked(t)
 
-	dir, repo := dv_temp_repo("diff-hostile-cfg", a)
-	defer {
-		_ = os.remove_all(dir)
-		delete(dir, a)
-		delete(repo, a)
-	}
+	repo := core.tk_dir(t, "diff-hostile-cfg")
 	_, ok := dv_git(repo, "init", "-q")
 	if !testing.expect(t, ok, "git init") do return
 	_, _ = dv_git(repo, "config", "core.quotePath", "true")
@@ -471,7 +441,7 @@ diff_hunk_non_ascii_and_hostile_git_config :: proc(t: ^testing.T) {
 diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
 	context.allocator = tk_window_reset()
 
-	dir, repo := dv_temp_repo("diff-exec-cmd", context.allocator)
+	repo := core.tk_dir(t, "diff-exec-cmd")
 	defer {
 		for &s in state.open_sessions do for tab in s.tabs do core.drop_term(tab.id)
 		for r in core.changes_repos {
@@ -481,9 +451,6 @@ diff_hunk_command_unstage_exec_delete_preserves_mode :: proc(t: ^testing.T) {
 			}
 		}
 		clear(&core.changes_repos)
-		_ = os.remove_all(dir)
-		delete(dir)
-		delete(repo)
 	}
 
 	_, ok := dv_git(repo, "init", "-q")
@@ -682,12 +649,7 @@ diff_doc_ensure_skips_unchanged_rebuild :: proc(t: ^testing.T) {
 code_comment_nested_repo_and_cache_roundtrip :: proc(t: ^testing.T) {
 	a := dv_tracked(t)
 
-	dir, root := dv_temp_repo("comment-nested", a)
-	defer {
-		_ = os.remove_all(dir)
-		delete(dir, a)
-		delete(root, a)
-	}
+	root := core.tk_dir(t, "comment-nested")
 	outer := fmt.aprintf("%s/outer", root, allocator = a)
 	sub := fmt.aprintf("%s/sub", outer, allocator = a)
 	x_file := fmt.aprintf("%s/x.c", sub, allocator = a)

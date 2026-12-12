@@ -815,27 +815,31 @@ skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
 	backup_id := rule_gen_id("rm", context.temp_allocator)
 	source, source_err := adoption_capture(skill_dir, "SKILL.md")
 	if source_err != "" || source.digest != (prev_exists ? ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator) : "missing") do return fail("skill changed before removal"), false
+	archive: Adoption_Archive
+	// Refresh the live tree after releasing writer exclusion, even when
+	// publication was uncertain or the original could not be moved back.
+	defer if archive.payload.path != archive.payload.origin {
+		skills_snapshot_invalidate_locked()
+		memory_sync_trigger()
+		_, _ = skills_sync_harnesses_locked()
+	}
 	{
 		d, err := ledger_begin_admission()
 		defer ledger_end_admission()
 		if err != "" do return fail(err), false
 		drop, why := ledger_plan_drop(&d, fmt.tprintf("skill:%s", name), .Skill, skill_dir, "user removed skill", fmt.tprintf("removed skills/%s (backup %s)", name, backup_id))
 		if why != "" do return fail(why), false
-		a, aerr := adoption_prepare_archive(&d, source, {id = backup_id, kind = "skill_removed", harness = "deckhand", account = "default", source_path = skill_dir})
-		if aerr != "" do return fail(aerr), false
-		data, derr := skill_archive_data(&d, name, a.entry)
+		archive, err = adoption_prepare_archive(&d, source, {id = backup_id, kind = "skill_removed", harness = "deckhand", account = "default", source_path = skill_dir})
+		if err != "" do return fail(err), false
+		data, derr := skill_archive_data(&d, name, archive.entry)
 		if derr != "" do return fail(derr), false
-		if why := adoption_execute_archive(&a); why != "" do return fail(why), false
+		if why := adoption_execute_archive(&archive); why != "" do return fail(why), false
 		uncertain := false
 		why = skill_archive_write(&data)
 		if why == "" do why = ledger_publish_drop(drop, &uncertain)
-		if uncertain do return fail(fmt.tprintf("%s; archived at %s", why, a.entry)), false
-		if why != "" do return fail(adoption_cancel_archive(&a, skill_archive_cancel(data, why))), false
+		if uncertain do return fail(fmt.tprintf("%s; archived at %s", why, archive.entry)), false
+		if why != "" do return fail(adoption_cancel_archive(&archive, skill_archive_cancel(data, why))), false
 	}
-
-	skills_snapshot_invalidate_locked()
-	memory_sync_trigger()
-	_, _ = skills_sync_harnesses_locked()
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"kind":"deckhand","name":`); json_quote(&b, name)
@@ -881,6 +885,11 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 
 	source, source_err := adoption_capture(skill_dir, "SKILL.md")
 	if source_err != "" || source.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) do return fail("skill changed before purge"), false
+	defer if source.path != source.origin {
+		skills_snapshot_invalidate_locked()
+		memory_sync_trigger()
+		_, _ = skills_sync_harnesses_locked()
+	}
 	id := rule_gen_id("sk")
 	stage := fmt.tprintf("%s/.pending-%s", real_sdir, id)
 	trash := fmt.tprintf("%s/.purge-%s", real_sdir, id)
@@ -906,10 +915,6 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 		if why := adoption_move(&source, trash); why != "" do return fail(fmt.tprintf("removed but cannot confirm cleanup: %s; inspect %s", why, source.path)), false
 		purge_remove_tree_nofollow(real_sdir, trash)
 	}
-
-	skills_snapshot_invalidate_locked()
-	memory_sync_trigger()
-	_, _ = skills_sync_harnesses_locked()
 
 	if os.exists(trash) || memory_is_symlink_path(trash) {
 		// out of the list, its manifests, stats, exports and ledger entry gone: only files stayed
@@ -1675,8 +1680,13 @@ skill_adopt_verify :: proc(it: ^Bulk_Adopt_Plan_Item) -> bool {
 	defer virtual.arena_destroy(&arena)
 	context.temp_allocator = virtual.arena_allocator(&arena)
 	if !adoption_matches(it.source) || fs_real_resolve(it.ns.source_path) != it.real_s do return false
-	raw, exists, err := memory_read_text_nofollow(fmt.tprintf("%s/SKILL.md", it.real_s))
-	if err != "" || !exists do return false
+	marker := fmt.tprintf("%s/SKILL.md", it.real_s)
+	if it.linked_marker.path != "" {
+		if fs_real_resolve(marker) != it.linked_marker.path || !adoption_matches(it.linked_marker) do return false
+		marker = it.linked_marker.path
+	}
+	raw, exists, regular, err := customization_read_native_bounded(marker, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = true)
+	if err != "" || !exists || !regular do return false
 	scan, why := skill_scan_assets(it.real_s, context.temp_allocator)
 	return why == "" && skill_adopt_combined_digest(raw, scan.manifest_sha256) == it.digest
 }
@@ -1738,10 +1748,22 @@ skill_adopt_selection :: proc(selected: []Bulk_Adopt_Plan_Item, sdir: string, ha
 		_, _ = skills_sync_harnesses_locked()
 	}
 	for &it in selected {
-		source, why := adoption_capture(it.real_s, "SKILL.md")
+		item_archive := archive && it.can_archive
+		marker := "SKILL.md"
+		path := fmt.tprintf("%s/%s", it.real_s, marker)
+		if !it.can_archive && memory_is_symlink_path(path) {
+			// Copy only: bind both the directory and the resolved regular
+			// file. Never follow the link when moving a native source.
+			real := fs_real(path)
+			if real == "" || customization_is_deckhand_owned_path(real) || customization_is_agy_profile_path(real) || settings_credential_name(real) || settings_credential(real) do return "refused linked skill source"
+			linked, err := adoption_capture(real)
+			if err != "" || !posix.S_ISREG(linked.object.st_mode) do return "invalid linked skill source"
+			it.linked_marker = linked
+			marker = ""
+		}
+		source, why := adoption_capture(it.real_s, marker)
 		if why != "" do return why
 		it.source = source
-		item_archive := archive && it.can_archive
 		if item_archive && cleanup && len(it.ns.linked_paths) > 0 {
 			planned, kept := customization_prepare_alias_symlinks(it.real_s, it.ns.linked_paths[:])
 			it.links, it.kept = planned[:], kept[:]
@@ -1799,6 +1821,7 @@ skill_adopt_selection :: proc(selected: []Bulk_Adopt_Plan_Item, sdir: string, ha
 @(private = "file")
 Bulk_Adopt_Plan_Item :: struct {
 	source:            Adoption_Object,
+	linked_marker:     Adoption_Object,
 	archive:           Adoption_Archive,
 	plan:              Ledger_File_Plan,
 	links:             []Adoption_Removed_Symlink,

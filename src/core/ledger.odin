@@ -946,6 +946,19 @@ ledger_reserved :: proc(id: string, path := "", policy := false) -> bool {
 	return ledger_write_refusal(&ledger_store.data, id, path, policy) != ""
 }
 
+// Emergency overlay cleanup requires writer exclusion and a reservation
+// check, not capacity for another audit. Enable already owns an admission.
+@(private = "package")
+ledger_install_overlay_removal :: proc(target: Ledger_Target, body: string, admitted: ^Ledger_Data) -> bool {
+	if admitted == nil do sync.lock(&ledger_store.write_mu)
+	defer if admitted == nil do sync.unlock(&ledger_store.write_mu)
+	if admitted != nil {
+		if ledger_write_refusal(admitted, "", target.path) != "" do return false
+	} else if ledger_reserved("", target.path) do return false
+	_, err := ledger_install(target, body)
+	return err == ""
+}
+
 // Superseding one available member retires that entire Undo, not just a
 // suffix. An interrupted operation instead reserves every member until done.
 @(private = "file")
@@ -1536,6 +1549,7 @@ ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, conten
 			fd, st, _, ok, why := ledger_open_checked(item.path, &cred, expect_canon = canon)
 			if ok {
 				posix.close(fd)
+				if edits != nil && !edits[i].exists do return {}, "destination already exists"
 				if !posix.S_ISREG(st.st_mode) do return {}, "not a regular file"
 			} else if why != "missing" do return {}, why
 			else if ledger_path_is_secret(canon, &cred, a) do return {}, "credential or secret path refused"
@@ -2154,20 +2168,10 @@ ledger_record_undoable_removal_internal :: proc(
 	plan, reason := ledger_plan_snapshot(&d, item, .Removal, original.digest, LEDGER_REMOVED_HASH)
 	if reason != "" do return 0, false, reason
 	e := plan.entries[0]
-	archive, copy: Ledger_Target
 	if archive_path != "" {
 		if ledger_payload_hash(LEDGER_FILE_DOMAIN, archive_body, context.temp_allocator) != original.digest do return 0, false, "archive input changed"
 		if reason := ledger_write_refusal(&d, "", fs_real_resolve(archive_path)); reason != "" do return 0, false, reason
-		parent, perr := memory_ensure_dir_nofollow(filepath.dir(archive_path))
-		if perr != "" do return 0, false, perr
-		archive, reason = ledger_capture_target(fmt.tprintf("%s/%s", parent, filepath.base(archive_path)))
-		if reason != "" || archive.digest != "missing" do return 0, false, "archive destination unavailable"
-		copy, reason = ledger_install(archive, archive_body)
 	}
-	defer if !ok && copy.path != "" {
-		if !ledger_matches_target(pfd, original) || ledger_rollback(copy, archive, "") != "" do err = fmt.tprintf("%s; check archive at %s", err, copy.path)
-	}
-	if reason != "" do return 0, false, reason
 	bdfd, opened, open_err := ledger_open_backups_dir()
 	if !opened do return 0, false, open_err
 	defer posix.close(bdfd)
@@ -2180,6 +2184,19 @@ ledger_record_undoable_removal_internal :: proc(
 	synced := hashed && digest == original.digest && posix.fsync(bak) == .OK
 	posix.close(bak)
 	if !synced || !ledger_sync_directory_fd(bdfd) do return 0, false, "cannot sync backup snapshot"
+	if !ledger_matches_target(pfd, original) do return 0, false, "profile changed before removal"
+	archive, copy: Ledger_Target
+	if archive_path != "" {
+		parent, perr := memory_ensure_dir_nofollow(filepath.dir(archive_path))
+		if perr != "" do return 0, false, perr
+		archive, reason = ledger_capture_target(fmt.tprintf("%s/%s", parent, filepath.base(archive_path)))
+		if reason != "" || archive.digest != "missing" do return 0, false, "archive destination unavailable"
+		copy, reason = ledger_install(archive, archive_body)
+	}
+	defer if !ok && copy.path != "" {
+		if !ledger_matches_target(pfd, original) || ledger_rollback(copy, archive, "") != "" do err = fmt.tprintf("%s; check archive at %s", err, copy.path)
+	}
+	if reason != "" do return 0, false, reason
 	outcome, save_err := ledger_commit_prepared(plan, durable = true)
 	keep = outcome != .Rejected
 	if outcome == .Rejected do return 0, false, fmt.tprintf("cannot save ledger: %s", save_err)
@@ -3008,7 +3025,7 @@ ledger_install :: proc(t: Ledger_Target, body: string, backup: posix.FD = -1, ex
 	name := strings.clone_to_cstring(filepath.base(t.path), context.temp_allocator)
 	if !ledger_matches_target(pfd, t) || !ledger_same_file(pfd, tmp, st) do return {}, "target or staged file changed"
 	if t.digest == "missing" {
-		if !rename_exclusive_at(pfd, tmp, name) do return {}, "cannot install without overwriting"
+		if rename_exclusive_at(pfd, tmp, name) != .Ok do return {}, "cannot install without overwriting"
 	} else if posix.renameat(pfd, tmp, pfd, name) != .OK do return {}, "cannot replace target"
 	installed = Ledger_Target{path = t.path, digest = want, parent = t.parent, file = st}
 	return installed, ledger_confirm_target(installed)

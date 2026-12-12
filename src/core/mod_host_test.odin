@@ -1566,3 +1566,76 @@ mod_disable_all_unreadable_overlay_cannot_revive_on_refresh :: proc(t: ^testing.
 	harness_overlays_reset(dir)
 	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
 }
+
+@(private = "file")
+mod_undo_writes: int
+
+@(private = "file")
+mod_test_active_pin :: proc(t: ^testing.T) -> (dir: string, row: Harness_Row) {
+	dir = mod_test_setup(t, "overlay-undo")
+	tk_home(t, dir)
+	harness_overlays_reset(dir)
+	state.settings.dial_mods = .Free
+	ui := Caller{kind = .UI}
+	toml := "id = \"pins\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"harness_overlay\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "pins", manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	// A pre-existing overlay has no ledger alias to prevent Undo of the new edit.
+	row, _ = harness_row("pi-subagents")
+	body := `{"v":1,"overlays":[{"overlay_id":"ov1","owner_kind":"mod","mod_id":"pins","harness":"pi","row_id":"pi-subagents","status":"active","min_version":"0.95.0"}]}`
+	testing.expect(t, tk_write(fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE), body))
+	testing.expect_value(t, harness_effective_row(row).min_version, "0.95.0")
+	return
+}
+
+@(test)
+mod_disable_undo_unrelated_overlay_never_restores_revoked_owner :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir, row := mod_test_active_pin(t)
+	defer ledger_reset()
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, HARNESS_OVERLAYS_FILE)})
+	r := run_command(Mod_Disable{id = "pins"}, ui)
+	testing.expect(t, r.ok && strings.contains(r.data, "Overlay removal not saved."))
+	set := Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.96.0"}
+	testing.expect(t, !run_command(set, ui).ok)
+	memory_write_set_fail_hook(nil)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+	r = run_command(set, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	u := run_command(Ledger_Undo{id = fmt.tprintf("mod:overlay:%s", json_path(r.data, "overlay_id"))}, ui)
+	testing.expect(t, u.ok, u.error)
+	harness_overlays_reset(dir)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+	testing.expect(t, !strings.contains(run_command(Harness_Overlay_List{}, ui).data, "pins"))
+}
+
+@(test)
+mod_disable_held_overlay_preserves_finalization :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir, row := mod_test_active_pin(t)
+	defer ledger_reset()
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	path := fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)
+	before, _ := os.read_entire_file(path, context.temp_allocator)
+	r := run_command(Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.96.0"}, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	undo := Ledger_Undo{id = fmt.tprintf("mod:overlay:%s", json_path(r.data, "overlay_id"))}
+	mod_undo_writes = 0
+	ledger_write_fail_hook = proc() -> bool {mod_undo_writes += 1; return mod_undo_writes == 3}
+	r = run_command(undo, ui)
+	ledger_write_fail_hook = nil
+	if !testing.expect(t, !r.ok && strings.contains(r.error, "finalization"), r.error) do return
+	r = run_command(Mod_Disable{id = "pins"}, ui)
+	testing.expect(t, r.ok && strings.contains(r.data, "Overlay removal not saved.") && !mod_should_run(mod_host.mods["pins"]), r.data)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+	testing.expect(t, !run_command(Mod_Approve{id = "pins"}, ui).ok)
+	after, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(after), string(before))
+	r = run_command(undo, ui)
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+}

@@ -197,7 +197,12 @@ purge_profile_refuses_before_deleting_archive :: proc(t: ^testing.T) {
 	active := fmt.tprintf("%s/instructions/agents/example.md", env.notes)
 	archive := fmt.tprintf("%s/instructions/agents/.archived/example.md", env.notes)
 	testing.expect(t, tk_write(active, "original"))
-	r := run_command(Subagent_Profile_Archive{role = "example", archived = true}, {kind = .UI})
+	cmd := Subagent_Profile_Archive{role = "example", archived = true}
+	ledger_sync_fail_hook = proc() -> bool {return true}
+	refused := run_command(cmd, {kind = .UI})
+	ledger_sync_fail_hook = nil
+	testing.expect(t, !refused.ok && read(active) == "original" && !os.exists(fmt.tprintf("%s/instructions/agents/.archived", env.notes)), refused.error)
+	r := run_command(cmd, {kind = .UI})
 	if !testing.expect(t, r.ok, r.error) do return
 	body, _ := strings.replace(read(ledger_file_path()), `"next_change_id":1`, `"next_change_id":9223372036854775807`, 1, context.temp_allocator)
 	testing.expect(t, tk_write(ledger_file_path(), body))
@@ -321,4 +326,27 @@ purge_staged_change_and_uncertain_publication_retain_originals :: proc(t: ^testi
 		}
 		testing.expect(t, kept, r.error)
 	}
+}
+
+@(test)
+skill_uncertain_remove_and_restore_refresh_harness_exports :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "uncertain-export")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+	file := fmt.tprintf("%s/skills/example/SKILL.md", env.notes)
+	export := fmt.tprintf("%s/pi/example/SKILL.md", skills_harness_export_root())
+	testing.expect(t, tk_write(file, "---\nname: example\ndescription: Example\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# Example\n"))
+	_, tracked, why := ledger_record_internal("skill:example", .Skill, file, "user", "", "")
+	if !testing.expect(t, tracked, why) do return
+	_, _ = skills_sync_harnesses()
+	if !testing.expect(t, os.exists(export)) do return
+	ledger_sync_fail_hook = proc() -> bool {return true}
+	defer ledger_sync_fail_hook = nil
+	r := run_command(Skill_Remove{kind = "deckhand", name = "example"}, ui)
+	testing.expect(t, !r.ok && !os.exists(file) && !os.exists(export), r.error)
+	entries, _ := os.read_all_directory_by_path(adoption_backups_root(), context.temp_allocator)
+	if !testing.expect(t, len(entries) == 1) do return
+	r = run_command(Adoption_Restore{id = entries[0].name}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "completion uncertain") && os.exists(file) && os.exists(export), r.error)
 }

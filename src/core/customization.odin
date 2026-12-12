@@ -1022,10 +1022,11 @@ adoption_move :: proc(t: ^Adoption_Object, destination: string) -> string {
 	if dst == t.origin && (parent.st_dev != t.origin_parent.st_dev || parent.st_ino != t.origin_parent.st_ino) do return "original parent changed"
 	from_name := strings.clone_to_cstring(filepath.base(t.path), context.temp_allocator)
 	to_name := strings.clone_to_cstring(filepath.base(dst), context.temp_allocator)
-	if t.object.st_dev == parent.st_dev {
-		if !rename_exclusive_at(from, from_name, to_name, to) do return "cannot move without overwriting destination"
+	// Bind mounts can require a cross-device copy even with equal st_dev.
+	#partial switch rename_exclusive_at(from, from_name, to_name, to) {
+	case .Ok:
 		t.path, t.parent = dst, parent
-	} else {
+	case .Other_Disk:
 		if !posix.S_ISREG(t.object.st_mode) do return "cross-device directory move not supported"
 		raw, exists, err := memory_read_text_nofollow(t.path)
 		if err != "" || !exists || ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) != t.digest do return "source changed before cross-device copy"
@@ -1036,6 +1037,8 @@ adoption_move :: proc(t: ^Adoption_Object, destination: string) -> string {
 			return "cannot safely complete cross-device move"
 		}
 		t.path, t.parent, t.object, t.file = dst, parent, installed.file, installed.file
+	case:
+		return "cannot move without overwriting destination"
 	}
 	if !adoption_matches(t^) do return fmt.tprintf("moved object changed; inspect %s", dst)
 	return ""
@@ -1851,8 +1854,8 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		obj.tree_hash = hash
 	}
 
-	changed := false
-	defer if changed {
+	archive: Adoption_Archive
+	defer if payload.path != payload.origin || copy.path != copy.origin || archive.payload.path != archive.payload.origin {
 		if is_deckhand_skill_restore || copy_target.kind == .Skill {
 			skills_snapshot_invalidate_locked()
 			memory_sync_trigger()
@@ -1890,7 +1893,6 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		if why := adoption_preflight(&d, clean_src); why != "" do return fail(why), false
 		if why := adoption_preflight(&d, payload.path); why != "" do return fail(why), false
 		if !adoption_matches(payload) do return fail("backup changed"), false
-		archive: Adoption_Archive
 		if is_deckhand_skill_restore && displaced.path != "" {
 			archive, err = adoption_prepare_archive(&d, displaced, {id = rule_gen_id("rm"), kind = "skill_removed", harness = "deckhand", account = "default", source_path = clean_src})
 			if err != "" do return fail(err), false
@@ -1962,7 +1964,6 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			else do err = adoption_return(&displaced, err)
 			return fail(err), false
 		}
-		changed = !uncertain
 		removed_copy = copy.path != ""
 		if !uncertain do err = adoption_write_update(&manifest)
 		if err != "" {

@@ -1117,3 +1117,65 @@ adoption_bulk_trust_failure_reports_committed_prefix :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(fmt.tprintf("%s/skills/beta/SKILL.md", env.notes)))
 	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/third", env.notes)))
 }
+
+@(test)
+adoption_symlinked_marker_is_copy_only_in_single_and_bulk :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "copy-marker")
+	defer ir_env_end(&env)
+	old := customization_home_override
+	customization_home_override = fmt.tprintf("%s/home", env.root)
+	defer customization_home_override = old
+	root := fmt.tprintf("%s/.agents/skills", customization_home_override)
+	linked := fmt.tprintf("%s/linked", root)
+	marker := fmt.tprintf("%s/SKILL.md", linked)
+	target := fmt.tprintf("%s/native.md", env.root)
+	testing.expect(t, tk_write(target, "# Linked guide\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/guide.txt", linked), "asset"))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(target, context.temp_allocator), strings.clone_to_cstring(marker, context.temp_allocator)) == .OK)
+	testing.expect(t, tk_write(fmt.tprintf("%s/normal/SKILL.md", root), "# Normal guide\n"))
+	ui := Caller{kind = .UI}
+	one := Skill_Adopt{source_path = linked, name = "single"}
+	dry := cba_parse_data(t, run_command(one, ui))
+	one.expected_digest = cba_str(dry, "digest")
+	one.archive_source = true
+	testing.expect(t, !run_command(one, ui).ok)
+	one.archive_source = false
+	r := run_command(one, ui)
+	testing.expect(t, r.ok, r.error)
+	dry = cba_parse_data(t, run_command(Skills_Adopt_All{}, ui))
+	testing.expect_value(t, cba_int(dry, "count"), 2)
+	r = run_command(Skills_Adopt_All{archive_source = true, expected_digest = cba_str(dry, "digest")}, ui)
+	testing.expect(t, r.ok && json_path(r.data, "adopted_count") == "2", r.error)
+	for name in ([]string{"single", "linked"}) {
+		b, _ := os.read_entire_file(fmt.tprintf("%s/skills/%s/SKILL.md", env.notes, name), context.temp_allocator)
+		testing.expect(t, strings.contains(string(b), "Linked guide"))
+	}
+	testing.expect(t, memory_is_symlink_path(marker) && os.exists(target) && !os.exists(fmt.tprintf("%s/normal", root)))
+}
+
+@(test)
+adoption_subagents_destination_appears_before_admission :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "dest-race")
+	defer ir_env_end(&env)
+	old := customization_home_override
+	customization_home_override = fmt.tprintf("%s/home", env.root)
+	defer customization_home_override = old
+	for name in ([]string{"alpha", "beta"}) {
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/agents/%s.md", customization_home_override, name), "Native assistant.\n"))
+	}
+	subagent_test_before_bulk_admission = proc(last: string) {_ = tk_write(last, "new occupant")}
+	defer subagent_test_before_bulk_admission = nil
+	r := run_command(Subagents_Adopt_All{archive_native = true}, {kind = .UI})
+	testing.expect(t, !r.ok && strings.contains(r.error, "destination already exists"), r.error)
+	occupied := 0
+	for name in ([]string{"alpha", "beta"}) {
+		testing.expect(t, os.exists(fmt.tprintf("%s/.claude/agents/%s.md", customization_home_override, name)))
+		body, err := os.read_entire_file(fmt.tprintf("%s/instructions/agents/%s.md", env.notes, name), context.temp_allocator)
+		if err == nil {
+			testing.expect_value(t, string(body), "new occupant")
+			occupied += 1
+		}
+	}
+	testing.expect_value(t, occupied, 1)
+	testing.expect(t, !os.exists(adoption_backups_root()) && !os.exists(ledger_file_path()))
+}

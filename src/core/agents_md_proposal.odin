@@ -35,6 +35,7 @@ import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -148,17 +149,18 @@ agents_md_read_from_dirfd :: proc(
 // Unlinks `AGENTS.md` inside pinned `dir_fd` ONLY if `fstatat(AT_SYMLINK_NOFOLLOW)` still
 // matches the recorded `(st_dev, st_ino)`, so rollback never deletes a concurrently replaced file.
 @(private = "package")
-agents_md_unlink_if_same_inode :: proc(dir_fd: posix.FD, expected: Agents_Md_File_Id, body := "") -> bool {
-	if dir_fd < 0 || !expected.valid do return false
+agents_md_unlink_if_same_inode :: proc(dir_fd: posix.FD, expected: Agents_Md_File_Id, body := "", filename := "AGENTS.md") -> bool {
+	if dir_fd < 0 || !expected.valid || !strings.equal_fold(filename, "AGENTS.md") do return false
+	cname := strings.clone_to_cstring(filename, context.temp_allocator)
 	st: posix.stat_t
-	if posix.fstatat(dir_fd, "AGENTS.md", &st, {.SYMLINK_NOFOLLOW}) != .OK {
+	if posix.fstatat(dir_fd, cname, &st, {.SYMLINK_NOFOLLOW}) != .OK {
 		return false
 	}
-	raw, exists, links, err := agents_md_read_from_dirfd(dir_fd, "AGENTS.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
+	raw, exists, links, err := agents_md_read_from_dirfd(dir_fd, filename, AGENTS_MD_MAX_BYTES, context.temp_allocator)
 	if err != "" || !exists || links != 1 || raw != body || st.st_dev != expected.dev || st.st_ino != expected.ino {
 		return false
 	}
-	return posix.unlinkat(dir_fd, "AGENTS.md", {}) == .OK
+	return posix.unlinkat(dir_fd, cname, {}) == .OK
 }
 
 @(private = "file")
@@ -189,14 +191,17 @@ agents_md_write_atomic_nofollow_dirfd :: proc(
 	check_prev := false,
 	expected_prev_raw := "",
 	rollback_id: Agents_Md_File_Id = {},
+	filename := "AGENTS.md",
 ) -> (written_id: Agents_Md_File_Id, ok: bool, err: string) {
 	if dir_fd < 0 do return {}, false, "invalid directory descriptor"
+	if !strings.equal_fold(filename, "AGENTS.md") do return {}, false, "invalid filename"
+	cname := strings.clone_to_cstring(filename, context.temp_allocator)
 	if len(body) > AGENTS_MD_MAX_BYTES do return {}, false, "AGENTS.md exceeds 256 KiB limit"
 
 	// Refuse symlink, non-regular, or hard-linked existing AGENTS.md; preserve safe mode bits.
 	mode: posix.mode_t = {.IRUSR, .IWUSR, .IRGRP, .IROTH}
 	st: posix.stat_t
-	if posix.fstatat(dir_fd, "AGENTS.md", &st, {.SYMLINK_NOFOLLOW}) == .OK {
+	if posix.fstatat(dir_fd, cname, &st, {.SYMLINK_NOFOLLOW}) == .OK {
 		if !check_prev do return {}, false, "AGENTS.md appeared concurrently; preview again"
 		if !posix.S_ISREG(st.st_mode) {
 			return {}, false, "refused symlink or non-regular AGENTS.md"
@@ -238,7 +243,7 @@ agents_md_write_atomic_nofollow_dirfd :: proc(
 
 	// Re-check target right before renameat (closes symlink swap, hard-link, and concurrent-edit races).
 	st2: posix.stat_t
-	if posix.fstatat(dir_fd, "AGENTS.md", &st2, {.SYMLINK_NOFOLLOW}) == .OK {
+	if posix.fstatat(dir_fd, cname, &st2, {.SYMLINK_NOFOLLOW}) == .OK {
 		if !posix.S_ISREG(st2.st_mode) {
 			posix.unlinkat(dir_fd, ctmp, {})
 			return {}, false, "refused symlink or non-regular AGENTS.md"
@@ -264,7 +269,7 @@ agents_md_write_atomic_nofollow_dirfd :: proc(
 	}
 
 	if check_prev {
-		cur_raw, cur_exists, cur_nlink, cur_err := agents_md_read_from_dirfd(dir_fd, "AGENTS.md", AGENTS_MD_MAX_BYTES, context.temp_allocator)
+		cur_raw, cur_exists, cur_nlink, cur_err := agents_md_read_from_dirfd(dir_fd, filename, AGENTS_MD_MAX_BYTES, context.temp_allocator)
 		if cur_err != "" || !cur_exists {
 			posix.unlinkat(dir_fd, ctmp, {})
 			return {}, false, "AGENTS.md changed concurrently; preview again"
@@ -280,11 +285,11 @@ agents_md_write_atomic_nofollow_dirfd :: proc(
 	}
 
 	if !check_prev {
-		if !rename_exclusive_at(dir_fd, ctmp, "AGENTS.md") {
+		if rename_exclusive_at(dir_fd, ctmp, cname) != .Ok {
 			posix.unlinkat(dir_fd, ctmp, {})
 			return {}, false, "AGENTS.md appeared concurrently; preview again"
 		}
-	} else if posix.renameat(dir_fd, ctmp, dir_fd, "AGENTS.md") != .OK {
+	} else if posix.renameat(dir_fd, ctmp, dir_fd, cname) != .OK {
 		e := fmt.tprintf("cannot replace AGENTS.md: %s", posix.strerror(posix.errno()))
 		posix.unlinkat(dir_fd, ctmp, {})
 		return {}, false, e
@@ -781,18 +786,19 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 		stage_err := ledger_stage_files(files, &stage)
 		defer ledger_end_files(&stage)
 		if stage_err != "" do return fail(stage_err), false
-		written_id, wok, werr := agents_md_write_atomic_nofollow_dirfd(dir_fd, next_raw, check_prev = prev_exists, expected_prev_raw = prev_raw)
-		if !wok do return fail(werr), false
 		entry := files.edit.entries[0]
+		filename := prev_exists ? filepath.base(entry.path) : "AGENTS.md"
+		written_id, wok, werr := agents_md_write_atomic_nofollow_dirfd(dir_fd, next_raw, check_prev = prev_exists, expected_prev_raw = prev_raw, filename = filename)
+		if !wok do return fail(werr), false
 		current, err := ledger_capture_target(entry.path)
 		if err == "" && (current.digest != entry.hash || current.file.st_dev != written_id.dev || current.file.st_ino != written_id.ino || current.file.st_nlink != 1) do err = "AGENTS.md changed after installation"
 		if err == "" do err = ledger_publish_files(files, &stage)
 		if err != "" {
 			rolled_back := false
 			if prev_exists {
-				_, rolled_back, _ = agents_md_write_atomic_nofollow_dirfd(dir_fd, prev_raw, check_prev = true, expected_prev_raw = next_raw, rollback_id = written_id)
+				_, rolled_back, _ = agents_md_write_atomic_nofollow_dirfd(dir_fd, prev_raw, check_prev = true, expected_prev_raw = next_raw, rollback_id = written_id, filename = filename)
 			} else {
-				rolled_back = agents_md_unlink_if_same_inode(dir_fd, written_id, next_raw)
+				rolled_back = agents_md_unlink_if_same_inode(dir_fd, written_id, next_raw, filename)
 			}
 			stage.retain = !rolled_back
 			if !rolled_back do return fail(fmt.tprintf("%s; cannot safely restore AGENTS.md, backups retained", err)), false

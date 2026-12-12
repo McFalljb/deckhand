@@ -423,7 +423,7 @@ overlay_write_entry_json :: proc(b: ^strings.Builder, e: Harness_Overlay_Entry) 
 }
 
 @(private = "file")
-overlay_store_save_locked :: proc() -> bool {
+overlay_store_save_locked :: proc(admitted: ^Ledger_Data = nil) -> bool {
 	base := overlay_base_dir(context.temp_allocator)
 	if base == "" || !private_dir(base) do return false
 
@@ -434,7 +434,7 @@ overlay_store_save_locked :: proc() -> bool {
 	want := overlay_store.image == "" ? "missing" : ledger_payload_hash(LEDGER_FILE_DOMAIN, overlay_store.image, context.temp_allocator)
 	if target.digest != want do return false
 	body := overlay_body(overlay_store.entries[:])
-	if _, why := ledger_install(target, body); why != "" do return false
+	if !ledger_install_overlay_removal(target, body, admitted) do return false
 	overlay_store_saved_locked(body)
 	return true
 }
@@ -465,6 +465,11 @@ overlay_body :: proc(entries: []Harness_Overlay_Entry) -> string {
 overlay_commit_locked :: proc(entries: []Harness_Overlay_Entry, oid, actor, why, summary: string, status: Ledger_Status, action: Ledger_Action) -> string {
 	path := overlay_file_path()
 	if !overlay_store.loaded do return "unreadable or invalid harness overlay store"
+	// The Undo pre-image must not reintroduce a revoked owner. The caller
+	// stages its proposal separately so this flush saves only the removal.
+	if overlay_store.pending_remove_all || len(overlay_store.pending_removals) != 0 {
+		if !overlay_store_save_locked() do return "cannot save pending overlay removal"
+	}
 	previous := overlay_store.image
 	body := overlay_body(entries)
 	if len(body) > HARNESS_OVERLAYS_MAX_BYTES || len(entries) > 2 * HARNESS_OVERLAY_MAX_COUNT do return "overlay capacity exceeded"
@@ -675,7 +680,7 @@ overlay_admit_mod_approval :: proc(mod_id, dir, caps: string) -> string {
 	}
 	if mod_id in overlay_store.pending_removals {
 		overlay_store_load_locked()
-		if !overlay_store_save_locked() do return "Cannot enable this mod because its overlay removal was not saved. Restore write access and retry Enable."
+		if !overlay_store_save_locked(&d) do return "Cannot enable this mod because its overlay removal was not saved. Restore write access and retry Enable."
 	}
 	return ledger_publish_batch(plan)
 }
@@ -881,14 +886,16 @@ apply_harness_overlay_set :: proc(c: Harness_Overlay_Set, caller: Caller) -> (Re
 	}
 	diff_summary := overlay_diff_summary(entry, context.temp_allocator)
 	l_status: Ledger_Status = ov_status == .Active ? .Active : .Pending
-	append(&overlay_store.entries, entry)
-	if err := overlay_commit_locked(overlay_store.entries[:], oid, ledger_who, why, diff_summary, l_status, .Recorded); err != "" {
-		_ = pop(&overlay_store.entries)
+	proposed := make([dynamic]Harness_Overlay_Entry, 0, len(overlay_store.entries) + 1, context.temp_allocator)
+	append(&proposed, ..overlay_store.entries[:])
+	append(&proposed, entry)
+	if err := overlay_commit_locked(proposed[:], oid, ledger_who, why, diff_summary, l_status, .Recorded); err != "" {
 		overlay_entry_free(&entry)
 		overlay_store.seq -= 1
 		sync.unlock(&overlay_store.mu)
 		return fail(err), false
 	}
+	append(&overlay_store.entries, entry)
 	res_b := strings.builder_make(context.temp_allocator)
 	overlay_write_entry_json(&res_b, entry)
 	res_json := strings.to_string(res_b)
@@ -956,12 +963,13 @@ apply_harness_overlay_approve :: proc(c: Harness_Overlay_Approve) -> (Result, bo
 		return fail(verr), false
 	}
 
-	e.status = .Active
-	if err := overlay_commit_locked(overlay_store.entries[:], oid_tmp, "user", "approved harness overlay", diff_summary, .Active, .Approved); err != "" {
-		e.status = .Pending
+	proposed := slice.clone(overlay_store.entries[:], context.temp_allocator)
+	proposed[idx].status = .Active
+	if err := overlay_commit_locked(proposed, oid_tmp, "user", "approved harness overlay", diff_summary, .Active, .Approved); err != "" {
 		sync.unlock(&overlay_store.mu)
 		return fail(err), false
 	}
+	e.status = .Active
 	res_b := strings.builder_make(context.temp_allocator)
 	overlay_write_entry_json(&res_b, e^)
 	res_json := strings.to_string(res_b)

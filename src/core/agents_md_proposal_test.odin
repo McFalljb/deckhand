@@ -773,3 +773,33 @@ agents_md_propose_preserves_crlf_line_endings :: proc(t: ^testing.T) {
 	restored_raw, rerr := os.read_entire_file(agents_path, context.temp_allocator)
 	testing.expect(t, rerr == nil && string(restored_raw) == orig_crlf, "Ledger_Undo must restore exact original CRLF bytes")
 }
+
+@(test)
+agents_md_propose_preserves_lowercase_on_case_insensitive_volume :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := am_env_begin(t, "lowercase")
+	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
+	path := fmt.tprintf("%s/agents.md", repo)
+	original := "# Repo Rules\n"
+	testing.expect(t, tk_write(path, original))
+	if !os.exists(fmt.tprintf("%s/AGENTS.md", repo)) do return // case-sensitive volume
+	mem := memory_format_entry(Memory_Entry{
+		id = "mem_92000001", kind = "fact", version = 1, source = "user_approved",
+		text = fmt.tprintf("Preserve the project's existing file names [scope: projects=%s]", repo),
+	})
+	testing.expect(t, tk_write(fmt.tprintf("%s/MEMORY.md", env.mem_dir), fmt.tprintf("%s\n", mem)))
+	ui := Caller{kind = .UI}
+	preview := am_parse_data(t, run_command(Agents_Md_Propose{project_root = repo}, ui))
+	testing.expect_value(t, am_int(preview, "added_count"), 1)
+	apply := Agents_Md_Propose{project_root = repo, apply = true, expected_digest = am_str(preview, "preview_digest")}
+	ledger_write_fail_hook = proc() -> bool {return true}
+	r := run_command(apply, ui)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !r.ok && strings.contains(r.error, "injected write failure"), r.error)
+	testing.expect_value(t, fs_real(path), path)
+	body, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(body), original)
+	r = run_command(apply, ui)
+	testing.expect(t, r.ok, r.error)
+	testing.expect_value(t, fs_real(path), path)
+}

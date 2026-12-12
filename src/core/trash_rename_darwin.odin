@@ -27,7 +27,12 @@ trash_rename :: proc(from, to: cstring) -> Trash_Rename {
 	return .Failed
 }
 
-rename_exclusive_at :: proc(dir: posix.FD, from, to: cstring, destination: posix.FD = -1) -> bool {
+rename_exclusive_at :: proc(dir: posix.FD, from, to: cstring, destination: posix.FD = -1) -> Trash_Rename {
 	dst := destination < 0 ? dir : destination
-	return renameatx_np(dir, from, dst, to, RENAME_EXCL) == 0
+	if renameatx_np(dir, from, dst, to, RENAME_EXCL) == 0 do return .Ok
+	#partial switch posix.errno() {
+	case .EXDEV:  return .Other_Disk
+	case .EEXIST: return .Exists
+	case:         return .Failed
+	}
 }

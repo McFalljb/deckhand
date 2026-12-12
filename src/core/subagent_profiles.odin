@@ -2701,6 +2701,9 @@ subagent_adopt_apply :: proc(c: Subagent_Adopt, caller: Caller) -> (Result, bool
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
+@(private = "package")
+subagent_test_before_bulk_admission: proc(last: string)
+
 subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Result, bool) {
 	if !memory_is_local_user(caller) {
 		return fail("only the local user can adopt native subagents"), false
@@ -2771,6 +2774,9 @@ subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Re
 		}
 		reserved[tp.abs_path] = true
 		append(&selected, item)
+	}
+	when ODIN_TEST {
+		if len(selected) > 0 && subagent_test_before_bulk_admission != nil do subagent_test_before_bulk_admission(selected[len(selected)-1].result.dest_path)
 	}
 	count, err := subagent_adopt_selected_locked(selected[:])
 	if count < 0 do return fail(err), false

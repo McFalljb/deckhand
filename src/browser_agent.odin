@@ -171,6 +171,7 @@ Agent_Op :: struct {
 	next_try:   time.Tick,
 	msg_id:     c.int, // a CDP call in flight (0 = none)
 	cef:        c.int, // the browser it went to
+	ctx:        i64, // the overlay context it ran in
 	reply:      string, // owned: its result ("" = none yet)
 	reply_ok:   bool,
 	rect:       core.App_Rect,
@@ -1074,6 +1075,14 @@ op_step :: proc(op: ^Agent_Op, now: time.Tick) -> (done: bool, r: core.Result, p
 	bt, _ := tab.kind.(core.Browser_Tab)
 	late := time.tick_diff(op.deadline, now) > 0
 	waited := int(time.duration_milliseconds(time.tick_diff(op.started, now)))
+	a := annot_of(op.tab_id)
+	ctx := a != nil && a.cef == b.cef ? a.ctx : 0
+	// The old document's answer may never come, or already be queued. Drop both the call
+	// and its answer; the normal gates below still apply to the new document.
+	if (op.kind == .Read || op.kind == .Wait) && (op.msg_id != 0 || op.reply != "") && (op.cef != b.cef || op.ctx != ctx) {
+		delete(op.reply)
+		op.msg_id, op.reply, op.reply_ok = 0, "", false
+	}
 	// the page: an unloaded tab loads into a free slot (never another tab's); a closed one fails
 	if b.cef == 0 {
 		if b.lazy {
@@ -1085,8 +1094,6 @@ op_step :: proc(op: ^Agent_Op, now: time.Tick) -> (done: bool, r: core.Result, p
 		return false, {}, false
 	}
 	if op.kind == .Shot && op.checked do return shot_step(op, b, now, late)
-	a := annot_of(op.tab_id)
-	ctx := a != nil && a.cef == b.cef ? a.ctx : 0
 	t := agent_tab(op.tab_id)
 	// an answer
 	if op.reply != "" {
@@ -1178,7 +1185,7 @@ op_step :: proc(op: ^Agent_Op, now: time.Tick) -> (done: bool, r: core.Result, p
 	strings.write_string(&p, `{"expression":`)
 	core.json_quote(&p, strings.to_string(args))
 	fmt.sbprintf(&p, `,"contextId":%d,"returnByValue":true,"silent":true}}`, ctx)
-	op.cef = b.cef
+	op.cef, op.ctx = b.cef, ctx
 	op.msg_id = cdp_send(t, b.cef, "Runtime.evaluate", strings.to_string(p))
 	if op.msg_id == 0 do op.next_try = time.tick_add(now, AGENT_POLL) // not sent: again soon
 	return false, {}, false

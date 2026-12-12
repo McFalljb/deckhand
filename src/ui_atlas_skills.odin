@@ -882,7 +882,7 @@ atlas_skill_remove_confirm :: proc() {
 	rc, active := atlas_page.drawer.(Atlas_Drawer_Skill_Remove)
 	if !active do return
 	if rc.kind == "deckhand" {
-		if rc.name == "" || atlas_skill_mutating(rc.name) do return
+		if rc.name == "" do return
 		sname := strings.clone(rc.name, context.temp_allocator)
 		_ = atlas_op_start(.Skill_Remove, core.Skill_Remove{
 			kind             = "deckhand",
@@ -904,7 +904,7 @@ atlas_skill_remove_native :: proc(ns: core.Atlas_Wire_Native_Skill) {
 
 @(private = "file")
 atlas_skill_remove_native_path :: proc(source_path, name: string, is_symlink, cleanup_symlinks: bool) {
-	if source_path == "" || atlas_row_mutating(.Skill_Remove, source_path) do return
+	if source_path == "" do return
 	spath := strings.clone(source_path, context.temp_allocator)
 	sname := strings.clone(name, context.temp_allocator)
 	_ = atlas_op_start(.Skill_Remove, core.Skill_Remove{
@@ -966,21 +966,19 @@ atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 	case .Skill_Graduate:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
-			if atlas_skill_mutating(sk.name) do break
 			sname := strings.clone(sk.name, context.temp_allocator)
 			_ = atlas_op_start(.Skill_Graduate, core.Skill_Graduate{name = sname, expected_version = sk.version}, key = sname)
 		}
 	case .Skill_Archive:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
-			if atlas_skill_mutating(sk.name) do break
 			sname := strings.clone(sk.name, context.temp_allocator)
 			_ = atlas_op_start(.Skill_Archive, core.Skill_Write{op = "archive", name = sname, expected_version = sk.version}, key = sname)
 		}
 	case .Skill_Unarchive:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
-			if sk.status != "archived" || atlas_skill_mutating(sk.name) do break
+			if sk.status != "archived" do break
 			sname := strings.clone(sk.name, context.temp_allocator)
 			_ = atlas_op_start(.Skill_Unarchive, core.Skill_Write{op = "unarchive", name = sname, expected_version = sk.version}, key = sname)
 		}
@@ -1005,7 +1003,7 @@ atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 	case .Skill_Trust_Assets:
 		if h.idx >= 0 && h.idx < len(atlas_page.skills) {
 			sk := atlas_page.skills[h.idx]
-			if !sk.assets.dirty || atlas_skill_mutating(sk.name) do break
+			if !sk.assets.dirty do break
 			sname := strings.clone(sk.name, context.temp_allocator)
 			_ = atlas_op_start(.Skill_Trust_Assets, core.Skill_Trust_Assets{name = sname}, key = sname)
 		}
@@ -1061,14 +1059,14 @@ atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 	case .Rule_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
 			p := atlas_page.rule_proposals[h.idx]
-			if p.status != "pending" || atlas_rule_mutating(p.id) do break
+			if p.status != "pending" do break
 			pid := strings.clone(p.id, context.temp_allocator)
 			_ = atlas_op_start(.Rule_Approve, core.Rule_Approve{proposal_id = pid, reject = false}, key = pid)
 		}
 	case .Rule_Reject:
 		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
 			p := atlas_page.rule_proposals[h.idx]
-			if p.status != "pending" || atlas_rule_mutating(p.id) do break
+			if p.status != "pending" do break
 			pid := strings.clone(p.id, context.temp_allocator)
 			_ = atlas_op_start(.Rule_Reject, core.Rule_Approve{proposal_id = pid, reject = true}, key = pid)
 		}

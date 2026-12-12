@@ -156,6 +156,12 @@ syntax_large_parse :: proc(t: ^testing.T) {
 // via their tree-sitter language grammars, and inline code / bold / links / HTML comments.
 @(test)
 syntax_markdown_enriched :: proc(t: ^testing.T) {
+	// The injected grammars' queries first (syntax_queries_compile tests compiling them): a
+	// cold compile inside the shared injection budget on a busy machine is plain text, not wrong tokens
+	for name in ([]string{"yaml", "odin", "json", "shell", "python"}) {
+		l := language_by_name(name)
+		testing.expectf(t, l != nil && language_load(l), "%s: %s", name, l.error if l != nil else "no such language")
+	}
 	// 1. YAML frontmatter (--- ... ---) + heading + inline spans
 	src := `---
 name: atlas-helper

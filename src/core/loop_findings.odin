@@ -346,8 +346,8 @@ loop_finding_add :: proc(f: Finding) -> (id: string, err: string) {
 	case:
 		return "", fmt.tprintf("a new finding cannot start %s", loop_state_label(n.state, n.phase))
 	}
-	for g in loop_store.findings do if loop_finding_open(g) && loop_same_target(g.target, n.target) {
-		return "", fmt.tprintf("already a finding for %s (%s)", n.target.key, g.id)
+	for g in loop_store.findings do if (loop_finding_open(g) || n.source.kind == "seed" && g.source.kind == "seed") && loop_same_target(g.target, n.target) {
+		return "", fmt.tprintf("already a finding for %s (%s)", n.target.key, g.id) // a seed: once, even after its verdict
 	}
 	now := loop_now()
 	n.id = loop_new_id()
@@ -366,9 +366,9 @@ loop_finding_add :: proc(f: Finding) -> (id: string, err: string) {
 }
 
 // Edits a finding's fields (compare-and-set on v); edit returns "" to keep its change, else why
-// not. Its id, state, phase and history are the store's: an edit that changes them is refused
-// (state moves through loop_transition). edit runs under the store's lock: it must not call the
-// store.
+// not. Its id, state, phase, history, lane.attempt and lane.revert_of are the store's: an edit
+// that changes them is refused (state moves through loop_transition). edit runs under the store's
+// lock: it must not call the store.
 loop_finding_update :: proc(id: string, v: u64, edit: proc(f: ^Finding, data: rawptr) -> string, data: rawptr) -> string {
 	return loop_write(id, v, nil, "", "", "", edit, data)
 }
@@ -397,11 +397,27 @@ loop_write :: proc(id: string, v: u64, to: ^Finding_State, phase, by, why: strin
 	if to != nil {
 		e = loop_edge(from, old.phase, to^, phase)
 		if e == nil do return fmt.tprintf("cannot %s a %s fix", loop_verb(to^, phase), LOOP_STATE_NAMES[from])
+		if e.fresh {
+			if loop_reverting(old) do return "a roll back cannot become a fix"
+			// a new attempt: nothing of the last one's PR, lane, probe pass, change or outcome
+			// (its moves stay in history)
+			n.pr, n.data_change, n.outcome, n.effective_at = {}, {}, {}, 0
+			n.lane = {attempt = old.lane.attempt}
+			n.probe = {kind = old.probe.kind, argv = old.probe.argv, expect_exit = old.probe.expect_exit}
+		}
+		if e.revert {
+			// a revert lane for the merged fix, which stays merged and live (its probe, dates and
+			// outcome kept) until the revert merges
+			if old.pr.merged_sha == "" do return "no merge commit to revert"
+			n.pr = {}
+			n.lane = {attempt = old.lane.attempt, revert_of = old.pr.merged_sha}
+		}
 	}
 	if edit != nil {
+		lane := n.lane // the attempt count and the commit a roll back reverts are the store's
 		if w := edit(&n, data); w != "" do return w
-		if n.id != old.id || n.state != old.state || n.phase != old.phase || !slice.equal(n.history, old.history) || n.created_at != old.created_at {
-			return "an edit cannot change a finding's id, state, phase or history"
+		if n.id != old.id || n.state != old.state || n.phase != old.phase || !slice.equal(n.history, old.history) || n.created_at != old.created_at || n.lane.attempt != lane.attempt || n.lane.revert_of != lane.revert_of {
+			return "an edit cannot change a finding's id, state, phase, history, attempts or revert"
 		}
 	}
 	now := loop_now()
@@ -410,7 +426,7 @@ loop_write :: proc(id: string, v: u64, to: ^Finding_State, phase, by, why: strin
 			if n.lane.attempt >= LOOP_ATTEMPTS_MAX do return fmt.tprintf("tried %d times already", n.lane.attempt)
 			n.lane.attempt += 1
 		}
-		if w := loop_edge_guard(e.guard, n, to^, phase); w != "" do return w
+		if w := loop_edge_guard(e.guard, old, n, to^, phase, now); w != "" do return w
 		if from == .Found && old.phase == "held" && to^ == .Found do n.surfaced_at = now
 		n.state, n.phase = LOOP_STATE_NAMES[to^], phase
 		hist := make([dynamic]Finding_Event, 0, len(n.history) + 1, context.temp_allocator)
@@ -442,15 +458,17 @@ Loop_Guard :: enum u8 {
 	None,
 	Kind_Pr, // fix.kind = pr
 	Not_Pr, // data_write or guard (their Roll back is direct)
-	Direct, // 3a, 3b: a data_write applied (its ledger change recorded, probe ledger_change passed, effective_at set), or a guard turned on
+	Direct, // 3a, 3b: a data_write applied (a new ledger change recorded, probe ledger_change passed), or a guard on (probe guard_live passed); effective_at set, new, not to come
 	Guard_On, // 3b: fix.kind = guard
-	Ready_Facts, // 8, 11: CI and the reviewer passed at the PR's head; ≤ LOOP_MERGE_LINES_MAX lines
+	Ready_Facts, // 8, 11: CI and the reviewer passed at the PR's head; its size known and ≤ LOOP_MERGE_LINES_MAX lines
 	Merged_Sha, // 12: pr.merged_sha recorded
-	Probe_Live, // 13: the probe passed, effective_at set
+	Probe_Live, // 13: the probe passed (a guard's: guard_live), effective_at set and not to come; not a revert lane's merge
 	Pre_Frozen, // 14: outcome.pre recorded
-	Verdict, // 15, 16: outcome.verdict = the state it moves to
-	Revert, // a Roll back lane's PR merged
+	Verdict, // 15: outcome.verdict = the state it moves to
+	Recheck, // 16: as Verdict, and a new one (verdict_at after the first window's)
+	Revert, // a Roll back lane's PR merged: a merge commit other than the one it reverts
 	Later_Mode, // 19: later.mode = the phase
+	Not_Revert, // 9, 23: not a revert lane (the fix it reverts is still merged)
 }
 
 @(private = "file")
@@ -461,15 +479,17 @@ Loop_Edge :: struct {
 	to_phases:   []string, // nil: any of to's
 	guard:       Loop_Guard,
 	attempt:     bool, // a lane start: lane.attempt + 1, refused past LOOP_ATTEMPTS_MAX
+	fresh:       bool, // a new attempt: the last one's PR, lane, probe pass, change and outcome are cleared
+	revert:      bool, // a Roll back lane starts: lane.revert_of = the merge commit, the PR cleared
 }
 
 // Rows as numbered in §1.3. Within a row, "core" moves are the workers'; "user" ones the commands'.
 @(private = "file")
 LOOP_EDGES := [?]Loop_Edge {
 	{from = .Found, from_phases = {"held"}, to = .Found, to_phases = {""}}, // 2: the daily cap surfaces it
-	{from = .Found, from_phases = {"", "stale_closed"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true}, // 3: Fix it
-	{from = .Found, from_phases = {"", "stale_closed"}, to = .Live, guard = .Direct}, // 3a: Apply; 3b: Turn on
-	{from = .Found, from_phases = {"", "stale_closed"}, to = .Merged, to_phases = {"waiting_update"}, guard = .Guard_On}, // 3b
+	{from = .Found, from_phases = {"", "stale_closed"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true, fresh = true}, // 3: Fix it
+	{from = .Found, from_phases = {"", "stale_closed"}, to = .Live, guard = .Direct, fresh = true}, // 3a: Apply; 3b: Turn on
+	{from = .Found, from_phases = {"", "stale_closed"}, to = .Merged, to_phases = {"waiting_update"}, guard = .Guard_On, fresh = true}, // 3b
 	{from = .Fixing, from_phases = {"queued"}, to = .Fixing, to_phases = {"waiting_wip", "lane_open", "lane_failed"}}, // 4, 5
 	{from = .Fixing, from_phases = {"waiting_wip"}, to = .Fixing, to_phases = {"queued", "lane_open"}}, // a slot freed
 	{from = .Fixing, from_phases = {"lane_open", "rolling_back"}, to = .Fixing, to_phases = {"pr_open", "ci_running", "lane_failed"}}, // 6; the watchdog
@@ -478,9 +498,9 @@ LOOP_EDGES := [?]Loop_Edge {
 	{from = .Fixing, from_phases = {"ci_failed", "reviewing", "changes_requested"}, to = .Fixing, to_phases = {"ci_running"}}, // a new push restarts CI and review
 	{from = .Fixing, from_phases = {"reviewing"}, to = .Fixing, to_phases = {"changes_requested"}}, // 8
 	{from = .Fixing, from_phases = {"reviewing"}, to = .Ready, to_phases = {""}, guard = .Ready_Facts}, // 8
-	{from = .Fixing, to = .Found, to_phases = {""}}, // 9: Stop
-	{from = .Fixing, from_phases = {"lane_failed", "ci_failed", "changes_requested"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true}, // 10: Fix again
-	{from = .Ready, from_phases = {"", "merge_failed"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true}, // 10
+	{from = .Fixing, to = .Found, to_phases = {""}, guard = .Not_Revert}, // 9: Stop
+	{from = .Fixing, from_phases = {"lane_failed", "ci_failed", "changes_requested"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true, fresh = true}, // 10: Fix again
+	{from = .Ready, from_phases = {"", "merge_failed"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true, fresh = true}, // 10
 	{from = .Ready, from_phases = {"", "merge_failed"}, to = .Fixing, to_phases = {"ci_running"}}, // a new push
 	{from = .Ready, from_phases = {""}, to = .Ready, to_phases = {"merging"}, guard = .Ready_Facts}, // 11: Merge
 	{from = .Ready, from_phases = {"merge_failed"}, to = .Ready, to_phases = {""}}, // the poll found it mergeable again
@@ -492,17 +512,17 @@ LOOP_EDGES := [?]Loop_Edge {
 	{from = .Live, to = .Measuring, guard = .Pre_Frozen}, // 14
 	{from = .Measuring, to = .Worked, to_phases = {""}, guard = .Verdict}, // 15
 	{from = .Measuring, to = .Didnt_Help, to_phases = {"", "worse"}, guard = .Verdict}, // 15
-	{from = .Measuring, to = .Inconclusive, guard = .Verdict}, // 15
-	{from = .Inconclusive, from_phases = {"recheck"}, to = .Worked, to_phases = {""}, guard = .Verdict}, // 16
-	{from = .Inconclusive, from_phases = {"recheck"}, to = .Didnt_Help, to_phases = {"", "worse"}, guard = .Verdict}, // 16
-	{from = .Inconclusive, from_phases = {"recheck"}, to = .Inconclusive, to_phases = {"final"}, guard = .Verdict}, // 16
+	{from = .Measuring, to = .Inconclusive, to_phases = {"recheck"}, guard = .Verdict}, // 15: one more window before final
+	{from = .Inconclusive, from_phases = {"recheck"}, to = .Worked, to_phases = {""}, guard = .Recheck}, // 16
+	{from = .Inconclusive, from_phases = {"recheck"}, to = .Didnt_Help, to_phases = {"", "worse"}, guard = .Recheck}, // 16
+	{from = .Inconclusive, from_phases = {"recheck"}, to = .Inconclusive, to_phases = {"final"}, guard = .Recheck}, // 16
 	{from = .Worked, from_phases = {""}, to = .Worked, to_phases = {"came_back"}}, // 17
-	{from = .Worked, from_phases = {"came_back"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true}, // came back: Fix again
-	{from = .Didnt_Help, from_phases = {"", "worse", "rolled_back"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true}, // Fix again
-	{from = .Measuring, to = .Fixing, to_phases = {"rolling_back"}, guard = .Kind_Pr}, // 18: Roll back
-	{from = .Worked, to = .Fixing, to_phases = {"rolling_back"}, guard = .Kind_Pr}, // 18
-	{from = .Didnt_Help, from_phases = {"", "worse"}, to = .Fixing, to_phases = {"rolling_back"}, guard = .Kind_Pr}, // 18
-	{from = .Fixing, from_phases = {"rolling_back"}, to = .Didnt_Help, to_phases = {"rolled_back"}}, // 18: the revert landed
+	{from = .Worked, from_phases = {"came_back"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true, fresh = true}, // came back: Fix again
+	{from = .Didnt_Help, from_phases = {"", "worse", "rolled_back"}, to = .Fixing, to_phases = {"queued"}, guard = .Kind_Pr, attempt = true, fresh = true}, // Fix again
+	{from = .Measuring, to = .Fixing, to_phases = {"rolling_back"}, guard = .Kind_Pr, revert = true}, // 18: Roll back
+	{from = .Worked, to = .Fixing, to_phases = {"rolling_back"}, guard = .Kind_Pr, revert = true}, // 18
+	{from = .Didnt_Help, from_phases = {"", "worse"}, to = .Fixing, to_phases = {"rolling_back"}, guard = .Kind_Pr, revert = true}, // 18
+	{from = .Fixing, from_phases = {"rolling_back"}, to = .Didnt_Help, to_phases = {"rolled_back"}, guard = .Revert}, // 18: the revert landed (merged by hand)
 	{from = .Measuring, to = .Didnt_Help, to_phases = {"rolled_back"}, guard = .Not_Pr}, // 18a
 	{from = .Worked, to = .Didnt_Help, to_phases = {"rolled_back"}, guard = .Not_Pr}, // 18a
 	{from = .Didnt_Help, from_phases = {"", "worse"}, to = .Didnt_Help, to_phases = {"rolled_back"}, guard = .Not_Pr}, // 18a
@@ -515,7 +535,7 @@ LOOP_EDGES := [?]Loop_Edge {
 	{from = .Later, to = .Not_This, to_phases = {"not_a_problem", "already_handled", "not_worth_it", "wrong_fix", "wrong_repo"}}, // 21
 	{from = .Didnt_Help, to = .Not_This, to_phases = {"not_a_problem", "already_handled", "not_worth_it", "wrong_fix", "wrong_repo"}}, // 21
 	{from = .Not_This, to = .Found, to_phases = {""}}, // 22: Restore
-	{from = .Ready, from_phases = {"", "merge_failed"}, to = .Found, to_phases = {"stale_closed"}}, // 23: 14 days unmerged
+	{from = .Ready, from_phases = {"", "merge_failed"}, to = .Found, to_phases = {"stale_closed"}, guard = .Not_Revert}, // 23: 14 days unmerged
 	{from = .Didnt_Help, from_phases = {"", "worse"}, to = .Didnt_Help, to_phases = {"kept"}}, // 24: Keep
 }
 
@@ -544,9 +564,18 @@ loop_move_allowed :: proc(from: Finding_State, from_phase: string, to: Finding_S
 	return loop_edge(from, from_phase, to, phase) != nil
 }
 
-// "" = the guard holds for n (its fields after the edit), else why not.
+// A revert lane under way (a Roll back's lane, its PR or its merge): the fix it reverts is still
+// merged. Done (rolled_back) or a new attempt (which clears revert_of) ends it.
 @(private = "file")
-loop_edge_guard :: proc(g: Loop_Guard, n: Finding, to: Finding_State, phase: string) -> string {
+loop_reverting :: proc(f: Finding) -> bool {
+	s, _ := loop_state(f)
+	return f.lane.revert_of != "" && (s == .Fixing || s == .Ready || s == .Merged)
+}
+
+// "" = the guard holds for n (its fields after the edit; old: before this write), else why not.
+@(private = "file")
+loop_edge_guard :: proc(g: Loop_Guard, old, n: Finding, to: Finding_State, phase: string, now: i64) -> string {
+	live_at_ok := n.effective_at > 0 && n.effective_at <= now // when the probe passed: a real time, not one to come
 	switch g {
 	case .None:
 	case .Kind_Pr:
@@ -554,10 +583,14 @@ loop_edge_guard :: proc(g: Loop_Guard, n: Finding, to: Finding_State, phase: str
 	case .Not_Pr:
 		if n.fix.kind != "data_write" && n.fix.kind != "guard" do return "a code fix is rolled back with a revert"
 	case .Direct:
+		// this attempt's own proof: a date after any earlier attempt's (the fresh edge cleared it)
+		fresh := live_at_ok && n.effective_at > old.effective_at
 		switch n.fix.kind {
 		case "guard":
+			if n.probe.kind != "guard_live" || !n.probe.passed || !fresh do return "the guard is not live"
 		case "data_write":
-			if n.data_change.ledger_change_id == 0 || n.probe.kind != "ledger_change" || !n.probe.passed || n.effective_at == 0 do return "the change is not recorded"
+			id := n.data_change.ledger_change_id
+			if id == 0 || id == old.data_change.ledger_change_id || n.probe.kind != "ledger_change" || !n.probe.passed || !fresh do return "the change is not recorded"
 		case:
 			return "a code fix goes through a lane"
 		}
@@ -567,19 +600,26 @@ loop_edge_guard :: proc(g: Loop_Guard, n: Finding, to: Finding_State, phase: str
 		p := n.pr
 		if p.head_sha == "" || p.ci != "success" || p.ci_sha != p.head_sha do return "CI has not passed at the PR's head"
 		if p.review != "approve" || p.review_sha != p.head_sha do return "the reviewer has not approved the PR's head"
+		if p.additions < 0 || p.deletions < 0 || p.additions + p.deletions == 0 do return "the PR's size is not known"
 		if p.additions + p.deletions > LOOP_MERGE_LINES_MAX do return fmt.tprintf("over %d changed lines", LOOP_MERGE_LINES_MAX)
 	case .Merged_Sha:
 		if n.pr.merged_sha == "" do return "no merge commit recorded"
 	case .Probe_Live:
-		if !n.probe.passed || n.effective_at == 0 do return "the probe has not passed"
+		if loop_reverting(n) do return "a revert does not make the fix live"
+		if !n.probe.passed || !live_at_ok || n.fix.kind == "guard" && n.probe.kind != "guard_live" do return "the probe has not passed"
 	case .Pre_Frozen:
 		if n.outcome.pre.to == 0 do return "the before window is not recorded"
 	case .Verdict:
 		if n.outcome.verdict != LOOP_STATE_NAMES[to] do return "the verdict does not say so"
+	case .Recheck:
+		if n.outcome.verdict != LOOP_STATE_NAMES[to] do return "the verdict does not say so"
+		if n.outcome.verdict_at <= old.outcome.verdict_at do return "the recheck has no new verdict"
 	case .Revert:
-		if n.lane.revert_of == "" || n.pr.merged_sha == "" do return "no revert merged"
+		if n.lane.revert_of == "" || n.pr.merged_sha == "" || n.pr.merged_sha == n.lane.revert_of do return "no revert merged"
 	case .Later_Mode:
 		if n.later.mode != phase do return "Later needs grows or date"
+	case .Not_Revert:
+		if loop_reverting(n) do return "a roll back cannot be stopped yet: the fix is still merged"
 	}
 	return ""
 }
@@ -827,7 +867,8 @@ Fix_Seed :: struct {
 }
 
 // Adds a fix made before the loop (source.kind = seed): live when its effective_at is known, else
-// merged waiting for its probe. A target already open is refused (seeding twice adds nothing).
+// merged waiting for its probe. A target already open, or seeded before (even with its verdict),
+// is refused: seeding twice adds nothing.
 loop_fix_seed :: proc(s: Fix_Seed) -> (id: string, err: string) {
 	if !loop_in(LOOP_PROBE_KINDS, s.probe.kind) do return "", "the probe must be deckhand_build, merged, argv, guard_live or ledger_change"
 	if s.merged_sha != "" && !loop_sha_ok(s.merged_sha) do return "", "merged_sha is not a commit"

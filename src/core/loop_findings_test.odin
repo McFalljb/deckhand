@@ -2,7 +2,8 @@ package core
 
 // Loop v4's finding store (loop_findings.odin): the transition table (every move §1.3 lists is
 // allowed, every other refused), its guards, compare-and-set, the file (unreadable kept aside,
-// one bad entry skipped, a newer Deckhand's file not lost, the 300 cap, pruning) and fix_seed.
+// one bad entry skipped, a newer Deckhand's file not lost, the 300 cap, pruning) and fix_seed; a
+// new attempt starts with none of the last one's facts, and a roll back needs its own revert.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -97,7 +98,7 @@ loop_transition_table :: proc(t: ^testing.T) {
 		"merged/waiting_update -> live", "merged/waiting_manual -> live", "merged/waiting_merge_probe -> live", // 13
 		"merged/waiting_update -> didnt_help/rolled_back", "merged/waiting_manual -> didnt_help/rolled_back", "merged/waiting_merge_probe -> didnt_help/rolled_back", // 18: the revert merged
 		"live -> measuring", // 14
-		"measuring -> worked", "measuring -> didnt_help", "measuring -> didnt_help/worse", "measuring -> inconclusive/recheck", "measuring -> inconclusive/final", // 15
+		"measuring -> worked", "measuring -> didnt_help", "measuring -> didnt_help/worse", "measuring -> inconclusive/recheck", // 15 (inconclusive: one more window first)
 		"inconclusive/recheck -> worked", "inconclusive/recheck -> didnt_help", "inconclusive/recheck -> didnt_help/worse", "inconclusive/recheck -> inconclusive/final", // 16
 		"worked -> worked/came_back", // 17
 		"worked/came_back -> fixing/queued", "didnt_help -> fixing/queued", "didnt_help/worse -> fixing/queued", "didnt_help/rolled_back -> fixing/queued", // Fix again
@@ -164,6 +165,10 @@ loop_transition_moves_and_refuses :: proc(t: ^testing.T) {
 	testing.expect_value(t, lf_move(id, .Fixing, "lane_failed"), "")
 	testing.expect_value(t, lf_move(id, .Fixing, "queued"), "tried 3 times already")
 	testing.expect_value(t, lf_get(id).phase, "lane_failed")
+	reset :: proc(f: ^Finding, _: rawptr) -> string {f.lane.attempt = 0; return ""}
+	testing.expect_value(t, loop_finding_update(id, lf_get(id).v, reset, nil), "an edit cannot change a finding's id, state, phase, history, attempts or revert")
+	testing.expect_value(t, lf_move(id, .Fixing, "queued", reset), "an edit cannot change a finding's id, state, phase, history, attempts or revert")
+	testing.expect_value(t, lf_get(id).lane.attempt, 3)
 
 	// Fix it on a data change goes through Apply, not a lane
 	dw := lf_add(t, lf_held("poll:sleep", "data_write"))
@@ -192,7 +197,7 @@ loop_transition_moves_and_refuses :: proc(t: ^testing.T) {
 	testing.expect_value(t, lf_get(g).title, "problem err:git:push")
 	// an edit may not move the state itself
 	sneaky :: proc(f: ^Finding, _: rawptr) -> string {f.state = "worked"; return ""}
-	testing.expect_value(t, loop_finding_update(g, v, sneaky, nil), "an edit cannot change a finding's id, state, phase or history")
+	testing.expect_value(t, loop_finding_update(g, v, sneaky, nil), "an edit cannot change a finding's id, state, phase, history, attempts or revert")
 	fine :: proc(f: ^Finding, _: rawptr) -> string {f.cause = "because"; return ""}
 	testing.expect_value(t, loop_finding_update(g, v, fine, nil), "")
 	testing.expect(t, lf_get(g).cause == "because" && lf_get(g).v == v + 1)
@@ -240,7 +245,7 @@ loop_transition_guards :: proc(t: ^testing.T) {
 	testing.expect_value(t, lf_move(id, .Merged, "waiting_update", merged), "")
 	testing.expect_value(t, lf_move(id, .Live, ""), "the probe has not passed")
 	testing.expect_value(t, lf_move(id, .Didnt_Help, "rolled_back"), "no revert merged")
-	live :: proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "deckhand_build", passed = true}; f.effective_at = 1765500000; return ""}
+	live :: proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "deckhand_build", passed = true}; f.effective_at = 1765400000; return ""}
 	testing.expect_value(t, lf_move(id, .Live, "", live), "")
 	pre :: proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre = {from = 1, to = 1765500000, hits = 9}; return ""}
 	testing.expect_value(t, lf_move(id, .Measuring, "", pre), "")
@@ -380,7 +385,8 @@ lf_done :: proc(t: ^testing.T, key: string) -> string {
 	id, err := loop_fix_seed({title = "seeded", target = {key = key}, probe = {kind = "merged"}, effective_at = 1765000000})
 	testing.expect_value(t, err, "")
 	testing.expect_value(t, lf_move(id, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765000000; return ""}), "")
-	testing.expect_value(t, lf_move(id, .Inconclusive, "final", proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict = "inconclusive"; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Inconclusive, "recheck", proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict = "inconclusive"; f.outcome.verdict_at = 1765100000; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Inconclusive, "final", proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict_at = 1765200000; return ""}), "")
 	return id
 }
 
@@ -472,6 +478,13 @@ loop_fix_seed_retro :: proc(t: ^testing.T) {
 	// the seeds survive a restart
 	loop_store_reset_for_test()
 	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 7)
+	// a seed that has its verdict is not seeded again
+	testing.expect_value(t, lf_move(ids[1], .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765000000; return ""}), "")
+	testing.expect_value(t, lf_move(ids[1], .Worked, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict = "worked"; return ""}), "")
+	testing.expect(t, loop_finding_done(lf_get(ids[1])), "done")
+	_, err = loop_fix_seed(seeds[1])
+	testing.expect_value(t, err, fmt.tprintf("already a finding for poll:sleep (%s)", ids[1]))
+	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 7)
 }
 
 // What is checked is what the file reads back: an invalid byte is stored as U+FFFD (3 bytes), so
@@ -526,7 +539,7 @@ loop_finding_edit_target_and_history :: proc(t: ^testing.T) {
 		return ""
 	}
 	v := lf_get(a).v
-	testing.expect_value(t, loop_finding_update(a, v, forge, nil), "an edit cannot change a finding's id, state, phase or history")
+	testing.expect_value(t, loop_finding_update(a, v, forge, nil), "an edit cannot change a finding's id, state, phase, history, attempts or revert")
 	testing.expect(t, lf_get(a).v == v && lf_get(a).history[0].by == "investigator", "history unchanged")
 }
 
@@ -568,4 +581,231 @@ loop_findings_load_capacity :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)
 	}
 	testing.expectf(t, rec.biggest <= limit, "allocated %d bytes at once (limit %d)", rec.biggest, limit)
+}
+
+// Walks a pr finding from wherever it is through a lane to ready (CI and review at head), using
+// head as the PR's head.
+@(private = "file")
+lf_to_ready :: proc(t: ^testing.T, id: string, head: string) {
+	for step in ([]struct {
+			s: Finding_State,
+			p: string,
+		}{{.Fixing, "lane_open"}, {.Fixing, "pr_open"}, {.Fixing, "ci_running"}, {.Fixing, "reviewing"}}) {
+		testing.expect_value(t, lf_move(id, step.s, step.p), "")
+	}
+	facts :: proc(f: ^Finding, data: rawptr) -> string {
+		h := (^string)(data)^
+		f.pr = {number = 7, head_sha = h, ci = "success", ci_sha = h, review = "approve", review_sha = h, additions = 10}
+		return ""
+	}
+	h := head
+	testing.expect_value(t, loop_transition(id, lf_get(id).v, .Ready, "", "core", "", facts, &h), "")
+}
+
+// A new attempt starts with no PR, CI, review, merge, probe pass, effective date or outcome from
+// the last one; its history is kept.
+@(test)
+loop_attempt_starts_fresh :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, lf_held("err:a"))
+	testing.expect_value(t, lf_move(id, .Found, ""), "")
+	testing.expect_value(t, lf_move(id, .Fixing, "queued"), "")
+	lf_to_ready(t, id, "aaaaaaa")
+	testing.expect_value(t, lf_move(id, .Ready, "merging"), "")
+	testing.expect_value(t, lf_move(id, .Merged, "waiting_update", proc(f: ^Finding, _: rawptr) -> string {f.pr.merged_sha = "ccccccc"; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe.passed = true; f.probe.kind = "merged"; f.effective_at = 1765300000; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765300000; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Didnt_Help, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict = "didnt_help"; f.outcome.verdict_at = 1765390000; return ""}), "")
+	hist := len(lf_get(id).history)
+	// Fix again: nothing of the last attempt carries over
+	testing.expect_value(t, lf_move(id, .Fixing, "queued"), "")
+	f := lf_get(id)
+	testing.expect_value(t, f.lane.attempt, 2)
+	testing.expect(t, f.pr == {} && !f.probe.passed && f.probe.kind == "merged" && f.effective_at == 0, "no PR or probe pass")
+	testing.expect(t, f.outcome.verdict == "" && f.outcome.pre.to == 0 && f.outcome.verdict_at == 0, "no outcome")
+	testing.expect_value(t, len(f.history), hist + 1)
+	testing.expect_value(t, f.history[0].to, "found/held")
+	// every guard needs the new attempt's own facts
+	for step in ([]struct {
+			s: Finding_State,
+			p: string,
+		}{{.Fixing, "lane_open"}, {.Fixing, "pr_open"}, {.Fixing, "ci_running"}, {.Fixing, "reviewing"}}) {
+		testing.expect_value(t, lf_move(id, step.s, step.p), "")
+	}
+	testing.expect_value(t, lf_move(id, .Ready, ""), "CI has not passed at the PR's head")
+	testing.expect_value(t, lf_move(id, .Fixing, "ci_running"), "")
+	testing.expect_value(t, lf_move(id, .Fixing, "reviewing"), "")
+	h := "bbbbbbb"
+	facts :: proc(f: ^Finding, data: rawptr) -> string {
+		h := (^string)(data)^
+		f.pr = {number = 8, head_sha = h, ci = "success", ci_sha = h, review = "approve", review_sha = h, additions = 10}
+		return ""
+	}
+	testing.expect_value(t, loop_transition(id, lf_get(id).v, .Ready, "", "core", "", facts, &h), "")
+	testing.expect_value(t, lf_move(id, .Ready, "merging"), "")
+	testing.expect_value(t, lf_move(id, .Merged, "waiting_update"), "no merge commit recorded")
+	testing.expect_value(t, lf_move(id, .Merged, "waiting_update", proc(f: ^Finding, _: rawptr) -> string {f.pr.merged_sha = "ddddddd"; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Live, ""), "the probe has not passed")
+	// a date still to come is not when it went live
+	testing.expect_value(t, lf_move(id, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe.passed = true; f.effective_at = 1765400001; return ""}), "the probe has not passed")
+	testing.expect_value(t, lf_move(id, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe.passed = true; f.effective_at = 1765400000; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Measuring, ""), "the before window is not recorded")
+	testing.expect_value(t, lf_move(id, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765400000; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Didnt_Help, ""), "the verdict does not say so")
+
+	// a data change applied again needs a new change, probe pass and date
+	dw := lf_add(t, lf_held("poll:sleep", "data_write"))
+	testing.expect_value(t, lf_move(dw, .Found, ""), "")
+	applied :: proc(f: ^Finding, _: rawptr) -> string {
+		f.data_change.ledger_change_id = 42
+		f.probe = {kind = "ledger_change", passed = true}
+		f.effective_at = 1765300000
+		return ""
+	}
+	testing.expect_value(t, lf_move(dw, .Live, "", applied), "")
+	testing.expect_value(t, lf_move(dw, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765300000; return ""}), "")
+	testing.expect_value(t, lf_move(dw, .Didnt_Help, "rolled_back"), "")
+	testing.expect_value(t, lf_move(dw, .Not_This, "wrong_fix"), "")
+	testing.expect_value(t, lf_move(dw, .Found, ""), "")
+	testing.expect_value(t, lf_move(dw, .Live, ""), "the change is not recorded")
+	testing.expect_value(t, lf_move(dw, .Live, "", applied), "the change is not recorded") // the same change and date
+	testing.expect_value(t, lf_move(dw, .Live, "", proc(f: ^Finding, _: rawptr) -> string {
+		f.data_change.ledger_change_id = 43
+		f.probe = {kind = "ledger_change", passed = true}
+		f.effective_at = 1765400000
+		return ""
+	}), "")
+}
+
+// A guard is live only once its guard_live probe passed, at a real time.
+@(test)
+loop_guard_needs_its_probe :: proc(t: ^testing.T) {
+	lf_setup(t)
+	g := lf_add(t, lf_held("err:git:push", "guard"))
+	testing.expect_value(t, lf_move(g, .Found, ""), "")
+	testing.expect_value(t, lf_move(g, .Live, ""), "the guard is not live")
+	testing.expect_value(t, lf_move(g, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "merged", passed = true}; f.effective_at = 1765400000; return ""}), "the guard is not live")
+	testing.expect_value(t, lf_move(g, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "guard_live", passed = true}; f.effective_at = 1765400001; return ""}), "the guard is not live")
+	testing.expect_value(t, lf_move(g, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "guard_live", passed = false}; f.effective_at = 1765400000; return ""}), "the guard is not live")
+	testing.expect_value(t, lf_move(g, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "guard_live", passed = true}; f.effective_at = 1765400000; return ""}), "")
+	// turned on and waiting: the same proof to go live
+	g2 := lf_add(t, lf_held("err:git:pull", "guard"))
+	testing.expect_value(t, lf_move(g2, .Found, ""), "")
+	testing.expect_value(t, lf_move(g2, .Merged, "waiting_update"), "")
+	testing.expect_value(t, lf_move(g2, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "merged", passed = true}; f.effective_at = 1765400000; return ""}), "the probe has not passed")
+	testing.expect_value(t, lf_move(g2, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe = {kind = "guard_live", passed = true}; f.effective_at = 1765400000; return ""}), "")
+}
+
+// Roll back of a code fix: a revert lane for the merged commit; rolled back only once a distinct
+// revert merged; it cannot be stopped, made a fix, or made live while the fix is still merged.
+@(test)
+loop_rollback_needs_its_revert :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, lf_held("err:a"))
+	testing.expect_value(t, lf_move(id, .Found, ""), "")
+	testing.expect_value(t, lf_move(id, .Fixing, "queued"), "")
+	lf_to_ready(t, id, "aaaaaaa")
+	testing.expect_value(t, lf_move(id, .Ready, "merging"), "")
+	testing.expect_value(t, lf_move(id, .Merged, "waiting_update", proc(f: ^Finding, _: rawptr) -> string {f.pr.merged_sha = "ccccccc"; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe.passed = true; f.effective_at = 1765300000; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765300000; return ""}), "")
+	testing.expect_value(t, lf_move(id, .Fixing, "rolling_back"), "")
+	f := lf_get(id)
+	testing.expect(t, f.lane.revert_of == "ccccccc" && f.pr == {} && f.lane.attempt == 1, "a revert lane for the merge")
+	testing.expect(t, f.effective_at == 1765300000 && f.outcome.pre.to == 1765300000, "the live fix's facts kept")
+	// no revert yet: not rolled back, not stopped (the fix is still live)
+	testing.expect_value(t, lf_move(id, .Didnt_Help, "rolled_back"), "no revert merged")
+	testing.expect_value(t, lf_move(id, .Didnt_Help, "rolled_back", proc(f: ^Finding, _: rawptr) -> string {f.pr.merged_sha = "ccccccc"; return ""}), "no revert merged")
+	testing.expect_value(t, lf_move(id, .Found, ""), "a roll back cannot be stopped yet: the fix is still merged")
+	// a failed revert lane is not retried as a fix
+	testing.expect_value(t, lf_move(id, .Fixing, "lane_failed"), "")
+	testing.expect_value(t, lf_move(id, .Fixing, "queued"), "a roll back cannot become a fix")
+	testing.expect_value(t, lf_move(id, .Found, ""), "a roll back cannot be stopped yet: the fix is still merged")
+	unrevert :: proc(f: ^Finding, _: rawptr) -> string {f.lane.revert_of = ""; return ""}
+	testing.expect_value(t, lf_move(id, .Found, "", unrevert), "an edit cannot change a finding's id, state, phase, history, attempts or revert")
+	testing.expect_value(t, loop_finding_update(id, lf_get(id).v, unrevert, nil), "an edit cannot change a finding's id, state, phase, history, attempts or revert")
+	testing.expect_value(t, lf_get(id).phase, "lane_failed")
+
+	// a revert PR through to its merge
+	id2 := lf_add(t, lf_held("err:b"))
+	testing.expect_value(t, lf_move(id2, .Found, ""), "")
+	testing.expect_value(t, lf_move(id2, .Fixing, "queued"), "")
+	lf_to_ready(t, id2, "aaaaaaa")
+	testing.expect_value(t, lf_move(id2, .Ready, "merging"), "")
+	testing.expect_value(t, lf_move(id2, .Merged, "waiting_update", proc(f: ^Finding, _: rawptr) -> string {f.pr.merged_sha = "ccccccc"; return ""}), "")
+	testing.expect_value(t, lf_move(id2, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe.passed = true; f.effective_at = 1765300000; return ""}), "")
+	testing.expect_value(t, lf_move(id2, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765300000; return ""}), "")
+	testing.expect_value(t, lf_move(id2, .Fixing, "rolling_back"), "")
+	testing.expect_value(t, lf_move(id2, .Fixing, "pr_open"), "")
+	testing.expect_value(t, lf_move(id2, .Fixing, "ci_running"), "")
+	testing.expect_value(t, lf_move(id2, .Fixing, "reviewing"), "")
+	h := "eeeeeee"
+	facts :: proc(f: ^Finding, data: rawptr) -> string {
+		h := (^string)(data)^
+		f.pr = {number = 9, head_sha = h, ci = "success", ci_sha = h, review = "approve", review_sha = h, deletions = 10}
+		return ""
+	}
+	testing.expect_value(t, loop_transition(id2, lf_get(id2).v, .Ready, "", "core", "", facts, &h), "")
+	testing.expect_value(t, lf_move(id2, .Found, "stale_closed"), "a roll back cannot be stopped yet: the fix is still merged")
+	testing.expect_value(t, lf_move(id2, .Fixing, "queued"), "a roll back cannot become a fix")
+	testing.expect_value(t, lf_move(id2, .Ready, "merging"), "")
+	testing.expect_value(t, lf_move(id2, .Merged, "waiting_merge_probe", proc(f: ^Finding, _: rawptr) -> string {f.pr.merged_sha = "fffffff"; return ""}), "")
+	testing.expect_value(t, lf_move(id2, .Live, "", proc(f: ^Finding, _: rawptr) -> string {f.probe.passed = true; f.effective_at = 1765400000; return ""}), "a revert does not make the fix live")
+	testing.expect_value(t, lf_move(id2, .Didnt_Help, "rolled_back"), "")
+	// Fix again after it: a new fix lane, no revert left on it
+	testing.expect_value(t, lf_move(id2, .Fixing, "queued"), "")
+	testing.expect_value(t, lf_get(id2).lane.revert_of, "")
+	lf_to_ready(t, id2, "1111111")
+	testing.expect_value(t, lf_move(id2, .Ready, "merging"), "")
+	testing.expect_value(t, lf_move(id2, .Merged, "waiting_update", proc(f: ^Finding, _: rawptr) -> string {f.pr.merged_sha = "2222222"; return ""}), "")
+	testing.expect_value(t, lf_move(id2, .Didnt_Help, "rolled_back"), "no revert merged")
+
+	// a seed with no merge commit has nothing to revert
+	s, err := loop_fix_seed({title = "seeded", target = {key = "err:s"}, probe = {kind = "merged"}, effective_at = 1765000000})
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, lf_move(s, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765000000; return ""}), "")
+	testing.expect_value(t, lf_move(s, .Fixing, "rolling_back"), "no merge commit to revert")
+}
+
+// The recheck: inconclusive from the first window is always recheck, and the recheck's verdict is
+// a new one.
+@(test)
+loop_recheck_needs_a_new_verdict :: proc(t: ^testing.T) {
+	lf_setup(t)
+	s, err := loop_fix_seed({title = "seeded", target = {key = "err:r"}, probe = {kind = "merged"}, effective_at = 1765000000})
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, lf_move(s, .Measuring, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.pre.to = 1765000000; return ""}), "")
+	first :: proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict = "inconclusive"; f.outcome.verdict_at = 1765100000; return ""}
+	testing.expect_value(t, lf_move(s, .Inconclusive, "final", first), "cannot judge a measuring fix")
+	testing.expect_value(t, lf_move(s, .Inconclusive, "recheck", first), "")
+	testing.expect_value(t, lf_move(s, .Inconclusive, "final"), "the recheck has no new verdict")
+	testing.expect_value(t, lf_move(s, .Worked, "", proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict = "worked"; return ""}), "the recheck has no new verdict")
+	testing.expect_value(t, lf_move(s, .Inconclusive, "final", proc(f: ^Finding, _: rawptr) -> string {f.outcome.verdict_at = 1765200000; return ""}), "")
+}
+
+// The PR's size must be known to pass the 400-line gate.
+@(test)
+loop_pr_size_must_be_known :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, lf_held("err:a"))
+	for step in ([]struct {
+			s: Finding_State,
+			p: string,
+		}{{.Found, ""}, {.Fixing, "queued"}, {.Fixing, "lane_open"}, {.Fixing, "pr_open"}, {.Fixing, "ci_running"}, {.Fixing, "reviewing"}}) {
+		testing.expect_value(t, lf_move(id, step.s, step.p), "")
+	}
+	Size :: struct {
+		add, del: int,
+	}
+	set :: proc(f: ^Finding, data: rawptr) -> string {
+		x := (^Size)(data)
+		f.pr = {number = 1, head_sha = "aaaaaaa", ci = "success", ci_sha = "aaaaaaa", review = "approve", review_sha = "aaaaaaa", additions = x.add, deletions = x.del}
+		return ""
+	}
+	for bad in ([]Size{{0, 0}, {-1, 5}, {5, -1}, {-500, 600}}) {
+		x := bad
+		testing.expect_value(t, loop_transition(id, lf_get(id).v, .Ready, "", "core", "", set, &x), "the PR's size is not known")
+	}
+	x := Size{0, 3}
+	testing.expect_value(t, loop_transition(id, lf_get(id).v, .Ready, "", "core", "", set, &x), "")
 }

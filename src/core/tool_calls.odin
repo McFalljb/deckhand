@@ -2466,7 +2466,8 @@ tc_call_args_text :: proc(canon_name, op_class, red_shell_cmd: string, inp: json
 	red, cmd := "", ""
 	if tc_is_shell_tool(canon_name) {
 		cmd = memory_tool_extract_shell_cmd(inp)
-		if memory_shell_cmd_is_secret_denied(cmd, assign_ok = true) || memory_shell_cmd_has_secret_path(cmd, home, real_home, tc_path_is_secret_wide) {
+		if memory_shell_cmd_is_secret_denied(cmd, assign_ok = true) || memory_shell_cmd_has_secret_path(cmd, home, real_home, tc_path_is_secret_wide) ||
+		   ((strings.contains(cmd, "export") || strings.contains(cmd, "env")) && tc_ct_assignment_ambiguous(cmd)) {
 			return TOOL_SECRET_REDACTED_OP
 		}
 		red = tc_ct_assignments(red_shell_cmd)
@@ -2480,29 +2481,44 @@ tc_call_args_text :: proc(canon_name, op_class, red_shell_cmd: string, inp: json
 	}
 	red = strings.trim_space(cut_utf8(red, 4 * CALL_TEXT_ARGS_MAX_BYTES)) // the home folder shortens it, by less than that
 	if red == "" do return ""
-	out := cut_utf8(tc_redact_call_text(tc_scrub_home(red, home, real_home)), CALL_TEXT_ARGS_MAX_BYTES)
-	if (strings.contains(cmd, "export") || strings.contains(cmd, "env")) && tc_ct_assignment_left(cmd, out) do return TOOL_SECRET_REDACTED_OP
-	return strings.clone(out, alloc)
+	return strings.clone(cut_utf8(tc_redact_call_text(tc_scrub_home(red, home, real_home)), CALL_TEXT_ARGS_MAX_BYTES), alloc)
 }
 
-// The denylist reads a command's unquoted tokens, and inside $(...); the assignment pass reads its
-// raw words. A value an `export` or `env` sets, as the denylist reads it, that is still in the
-// stored text means they read it differently (`export 'A=x'`, `echo $(export A=x)`): the call is
-// kept whole <secret_redacted> rather than parsed further. A value that is there by coincidence only
-// suppresses more.
+// An `export` or `env` the assignment pass (tc_ct_assignments, on raw words, not inside $(...) or
+// backticks) may read differently from the denylist (on unquoted tokens, inside them too), judged
+// on the raw command before anything is redacted or cut: one nested in a substitution, or with a
+// NAME=... token not written plainly at the start of a word (`export 'A=x'`, `export "A"=x`,
+// `env $'A=x' cmd`). Such a call is kept whole <secret_redacted>.
 @(private = "file")
-tc_ct_assignment_left :: proc(cmd, stored: string) -> bool {
-	segs := make([dynamic]string, 0, 8, context.temp_allocator)
-	memory_shell_extract_segments(cmd, &segs)
-	for seg in segs {
+tc_ct_assignment_ambiguous :: proc(cmd: string) -> bool {
+	all := make([dynamic]string, 0, 8, context.temp_allocator)
+	memory_shell_extract_segments(cmd, &all)
+	top := make(map[string]int, 8, context.temp_allocator) // depth 4: no recursion into substitutions
+	{
+		t := make([dynamic]string, 0, 8, context.temp_allocator)
+		memory_shell_extract_segments(cmd, &t, 4)
+		for seg in t do top[seg] += 1
+	}
+	for seg in all {
 		toks := memory_shell_tokenize(seg)
 		fi := memory_shell_cmd_start_idx(toks[:])
 		if fi >= len(toks) do continue
 		base := strings.to_lower(toks[fi][strings.last_index_byte(toks[fi], '/') + 1:], context.temp_allocator)
 		if base != "export" && base != "env" do continue
+		if top[seg] <= 0 do return true // nested in a substitution
+		top[seg] -= 1
 		for tok in toks[fi + 1:] {
 			eq := strings.index_byte(tok, '=')
-			if eq > 0 && eq + 1 < len(tok) && !tc_ct_env_allowed(tok[:eq]) && strings.contains(stored, tok[eq + 1:]) do return true
+			if eq <= 0 do continue
+			plain := false
+			for from := 0; !plain; {
+				k := strings.index(seg[from:], tok[:eq + 1])
+				if k < 0 do break
+				k += from
+				plain = k == 0 || seg[k - 1] == ' ' || seg[k - 1] == '\t'
+				from = k + 1
+			}
+			if !plain do return true
 		}
 	}
 	return false

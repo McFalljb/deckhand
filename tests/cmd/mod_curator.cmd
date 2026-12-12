@@ -45,6 +45,8 @@ reply mods[*].id mods[*].archived mods[*].hold
 # its files stay on disk
 show file data/mods/stale_agent/mod.toml
 show file data/mods/stale_agent/init.lua
+show file data/mods/edge_30/mod.toml
+show file data/mods/edge_30/init.lua
 # an archived mod is no candidate again
 reply first_run_report_only applied_archival mods_summary.archive* mods_summary.mods[*].id mods_summary.mods[*].archive_candidate mods_summary.mods[*].archived mods_summary.mods[*].idle_days
 > {"type":"curator_report","apply_archival":true}

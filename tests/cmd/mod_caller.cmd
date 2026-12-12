@@ -51,5 +51,8 @@ as ui
 > {"type":"mod.action","mod_id":"untrusted-mod","action_id":"../x"}
 > {"type":"mod.action","mod_id":"untrusted-mod","action_id":"click","payload_len":-1}
 > {"type":"mod.action","mod_id":"untrusted-mod","action_id":"click","payload_len":65536}
+# 65537 is clamped to 65536 at parse (the codec's max) and accepted, while -1 is refused there:
+# mod_action_apply's own `> MOD_ARGS_MAX` refusal cannot be reached from the wire (as found; not
+# changed here)
 > {"type":"mod.action","mod_id":"untrusted-mod","action_id":"click","payload_len":65537}
 each script control panel:7 mod:attacker:all > {"type":"mod.action","mod_id":"other","action_id":"click"}

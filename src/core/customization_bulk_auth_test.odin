@@ -3,6 +3,7 @@ package core
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -955,4 +956,164 @@ test_customization_single_item_adopt_skips_unrelated_projects :: proc(t: ^testin
 		if ns.source_path == other_copilot_skill do found_o_s = true
 	}
 	testing.expect(t, found_m_s && found_o_s, "full skill discovery still scans all projects")
+}
+
+@(test)
+adoption_bulk_capacity_refuses_both_commands_before_archive :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "bulk-boundary")
+	defer ir_env_end(&env)
+	old := customization_home_override
+	customization_home_override = fmt.tprintf("%s/home", env.root)
+	defer customization_home_override = old
+	ui := Caller{kind = .UI}
+	for name in ([]string{"alpha", "beta"}) {
+		testing.expect(t, tk_write(fmt.tprintf("%s/.agents/skills/%s/SKILL.md", customization_home_override, name), "# Native skill\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/.claude/agents/%s.md", customization_home_override, name), "Native assistant.\n"))
+	}
+	full := `{"v":1,"next_change_id":9223372036854775806,"entries":[],"changes":[]}`
+	testing.expect(t, tk_write(ledger_file_path(), full))
+	ledger_reset(env.data_root)
+	dry := cba_parse_data(t, run_command(Skills_Adopt_All{}, ui))
+	testing.expect_value(t, cba_int(dry, "count"), 2)
+	r := run_command(Skills_Adopt_All{archive_source = true, expected_digest = cba_str(dry, "digest")}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "capacity"), r.error)
+	body, _ := os.read_entire_file(ledger_file_path(), context.temp_allocator)
+	testing.expect(t, string(body) == full)
+	r = run_command(Subagents_Adopt_All{archive_native = true}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "capacity"), r.error)
+	for name in ([]string{"alpha", "beta"}) {
+		testing.expect(t, os.exists(fmt.tprintf("%s/.agents/skills/%s/SKILL.md", customization_home_override, name)))
+		testing.expect(t, os.exists(fmt.tprintf("%s/.claude/agents/%s.md", customization_home_override, name)))
+		testing.expect(t, !os.exists(fmt.tprintf("%s/skills/%s", env.notes, name)))
+		testing.expect(t, !os.exists(fmt.tprintf("%s/instructions/agents/%s.md", env.notes, name)))
+	}
+	testing.expect(t, !os.exists(adoption_backups_root()) && !os.exists(fmt.tprintf("%s/ledger-backups", env.data_root)))
+}
+
+@(private = "file")
+adopt_fail_path: string
+@(private = "file")
+adopt_fail_count: int
+
+@(test)
+adoption_bulk_late_failure_preserves_sibling_and_stops :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "bulk-late")
+	defer ir_env_end(&env)
+	old := customization_home_override
+	customization_home_override = fmt.tprintf("%s/home", env.root)
+	defer customization_home_override = old
+	ui := Caller{kind = .UI}
+	for name in ([]string{"alpha", "beta", "third"}) {
+		testing.expect(t, tk_write(fmt.tprintf("%s/.agents/skills/%s/SKILL.md", customization_home_override, name), "# Native skill\n"))
+	}
+	testing.expect(t, tk_write(fmt.tprintf("%s/.agents/skills/beta/a.txt", customization_home_override), "original"))
+	dry := cba_parse_data(t, run_command(Skills_Adopt_All{}, ui))
+	adopt_fail_path = fmt.tprintf("%s/skills/beta", env.notes)
+	defer adopt_fail_path = ""
+	adopt_fail_count = 0
+	ledger_write_fail_hook = proc() -> bool {
+		adopt_fail_count += 1
+		if adopt_fail_count != 2 do return false
+		_ = tk_write(fmt.tprintf("%s/added.txt", adopt_fail_path), "external")
+		_ = tk_write(fmt.tprintf("%s/a.txt", adopt_fail_path), "edited")
+		return true
+	}
+	defer ledger_write_fail_hook = nil
+	r := run_command(Skills_Adopt_All{archive_source = true, expected_digest = cba_str(dry, "digest")}, ui)
+	testing.expect(t, r.ok && json_path(r.data, "adopted_count") == "1", r.error)
+	testing.expect_value(t, adopt_fail_count, 2)
+	for file in ([]string{"added.txt", "a.txt"}) do testing.expect(t, os.exists(fmt.tprintf("%s/%s", adopt_fail_path, file)))
+	testing.expect(t, os.exists(fmt.tprintf("%s/.agents/skills/beta/SKILL.md", customization_home_override)))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/third", env.notes)))
+}
+
+@(test)
+instruction_held_override_refuses_before_archive :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "override-held")
+	defer ir_env_end(&env)
+	old := customization_home_override
+	customization_home_override = fmt.tprintf("%s/home", env.root)
+	defer customization_home_override = old
+	src := fmt.tprintf("%s/.pi/agent/AGENTS.md", customization_home_override)
+	testing.expect(t, tk_write(src, "# Native rules\n"))
+	path := fmt.tprintf("%s/instructions/overrides.json", env.notes)
+	for body in ([]string{`{"pi":"inherit"}`, `{"pi":"append"}`}) {
+		testing.expect(t, tk_write(path, body))
+		_, ok, err := ledger_record_internal("override", .Prompt, path, "user", "", "")
+		if !testing.expect(t, ok, err) do return
+	}
+	adopt_fail_count = 0
+	ledger_write_fail_hook = proc() -> bool {adopt_fail_count += 1; return adopt_fail_count == 3}
+	ui := Caller{kind = .UI}
+	r := run_command(Ledger_Undo{id = "override"}, ui)
+	ledger_write_fail_hook = nil
+	if !testing.expect(t, !r.ok && adopt_fail_count == 3, r.error) do return
+	c := Instructions_Adopt{source_path = src, target = "pi", archive_source = true, mode = "replace"}
+	c.expected_digest = cba_str(cba_parse_data(t, run_command(c, ui)), "digest")
+	r = run_command(c, ui)
+	testing.expect(t, !r.ok && os.exists(src) && !os.exists(adoption_backups_root()), "refuse before source move")
+	testing.expect(t, !run_command(Instructions_Set{target = "pi", mode = "append"}, ui).ok)
+	b, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(b), `{"pi":"inherit"}`)
+}
+
+@(test)
+adoption_restore_keeps_copy_until_drop_and_manifest :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "restore-copy")
+	defer ir_env_end(&env)
+	old := customization_home_override
+	customization_home_override = fmt.tprintf("%s/home", env.root)
+	defer customization_home_override = old
+	ui := Caller{kind = .UI}
+	src := fmt.tprintf("%s/.pi/agent/AGENTS.md", customization_home_override)
+	testing.expect(t, tk_write(src, "# Native rules\n"))
+	adopt := Instructions_Adopt{source_path = src, target = "pi", mode = "replace", archive_source = true}
+	adopt.expected_digest = cba_str(cba_parse_data(t, run_command(adopt, ui)), "digest")
+	a := cba_parse_data(t, run_command(adopt, ui))
+	cmd := Adoption_Restore{id = cba_str(a, "adopt_id"), remove_deckhand_copy = true}
+	payload := fmt.tprintf("%s/%s/payload/AGENTS.md", adoption_backups_root(), cmd.id)
+	dest := cba_str(a, "dest_path")
+	ledger_write_fail_hook = proc() -> bool {return true}
+	r := run_command(cmd, ui)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !r.ok && os.exists(payload) && os.exists(dest) && !os.exists(src), r.error)
+	testing.expect_value(t, instruction_override_mode("pi"), Instruction_Override_Mode.Replace)
+	memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, "/manifest.json")})
+	r = run_command(cmd, ui)
+	memory_write_set_fail_hook(nil)
+	testing.expect(t, !r.ok && os.exists(src) && !os.exists(dest) && strings.contains(r.error, "do not retry"), r.error)
+	entries, _ := os.read_all_directory_by_path(filepath.dir(dest), context.temp_allocator)
+	kept := false
+	for e in entries {
+		bytes, _ := os.read_entire_file(fmt.tprintf("%s/%s", filepath.dir(dest), e.name), context.temp_allocator)
+		if string(bytes) == "# Native rules\n" && strings.contains(r.error, e.name) do kept = true
+	}
+	testing.expect(t, kept)
+}
+
+@(test)
+adoption_bulk_trust_failure_reports_committed_prefix :: proc(t: ^testing.T) {
+	env := ir_env_begin(t, "trust-prefix")
+	defer ir_env_end(&env)
+	old := customization_home_override
+	customization_home_override = fmt.tprintf("%s/home", env.root)
+	defer customization_home_override = old
+	ui := Caller{kind = .UI}
+	for name in ([]string{"alpha", "beta", "third"}) {
+		dir := fmt.tprintf("%s/.agents/skills/%s", customization_home_override, name)
+		testing.expect(t, tk_write(fmt.tprintf("%s/SKILL.md", dir), "# Native skill\n"))
+		testing.expect(t, tk_write(fmt.tprintf("%s/docs/a.txt", dir), "sample"))
+	}
+	dry := cba_parse_data(t, run_command(Skills_Adopt_All{}, ui))
+	adopt_fail_count = 0
+	memory_write_set_fail_hook(proc(path: string) -> bool {
+		if !strings.has_suffix(path, "skill-asset-manifests.json") do return false
+		adopt_fail_count += 1
+		return adopt_fail_count == 2
+	})
+	defer memory_write_set_fail_hook(nil)
+	r := run_command(Skills_Adopt_All{expected_digest = cba_str(dry, "digest")}, ui)
+	testing.expect(t, r.ok && json_path(r.data, "adopted_count") == "2" && strings.contains(r.data, "trust save failed"), r.error)
+	testing.expect(t, os.exists(fmt.tprintf("%s/skills/beta/SKILL.md", env.notes)))
+	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/third", env.notes)))
 }

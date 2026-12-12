@@ -105,9 +105,11 @@ Harness_Overlay_Store :: struct {
 	mu:               sync.Mutex,
 	init:             bool,
 	loaded:           bool,
+	image:            string, // exact checked source; empty only for a missing store
 	seq:              u64,
 	dir_override:     string,
 	entries:          [dynamic]Harness_Overlay_Entry,
+	pending_remove_all: bool, // Disable All could not read the set of owners
 	pending_removals: map[string]bool, // heap-owned mod IDs removed in memory but not yet on disk
 }
 
@@ -203,6 +205,7 @@ overlay_store_ensure_init_locked :: proc() {
 overlay_clear_removals_locked :: proc() {
 	for id in overlay_store.pending_removals do delete(id, runtime.heap_allocator())
 	clear(&overlay_store.pending_removals)
+	overlay_store.pending_remove_all = false
 }
 
 @(private = "file")
@@ -233,6 +236,8 @@ harness_overlays_reset :: proc(dir_override := "") {
 		overlay_store.init = false
 	}
 	overlay_store.loaded = false
+	delete(overlay_store.image, a)
+	overlay_store.image = ""
 	overlay_store.seq = 0
 	delete(overlay_store.dir_override, a)
 	overlay_store.dir_override = dir_override != "" ? strings.clone(dir_override, a) : ""
@@ -257,66 +262,73 @@ status_mark_from_name :: proc(s: string) -> (Status_Mark, bool) {
 @(private = "file")
 overlay_store_load_locked :: proc() {
 	overlay_store_ensure_init_locked()
-	if overlay_store.loaded do return
-	overlay_store.loaded = true
-
-	p := overlay_file_path(context.temp_allocator)
-	if p == "" do return
-	cpath := strings.clone_to_cstring(p, context.temp_allocator)
-	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 do return
-	defer posix.close(fd)
-
-	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_size <= 0 || int(st.st_size) > HARNESS_OVERLAYS_MAX_BYTES {
+	// Undo and external edits do not own this mutex. Refresh before
+	// effective reads as well as edits; never merge against newer bytes.
+	p := overlay_file_path()
+	raw, exists, read_err := memory_read_text_nofollow(p)
+	if overlay_store.loaded && read_err == "" && exists == (overlay_store.image != "") && raw == overlay_store.image do return
+	for &e in overlay_store.entries do overlay_entry_free(&e)
+	clear(&overlay_store.entries)
+	overlay_store.loaded = false
+	delete(overlay_store.image, runtime.heap_allocator())
+	overlay_store.image = ""
+	if read_err != "" do return
+	if !exists {
+		overlay_store.pending_remove_all = false
+		overlay_store.loaded = true
 		return
 	}
-	buf := make([]u8, int(st.st_size), context.temp_allocator)
-	got := 0
-	for got < len(buf) {
-		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return
-		}
-		if n == 0 do break
-		got += int(n)
+	if raw == "" || len(raw) > HARNESS_OVERLAYS_MAX_BYTES do return
+	defer if !overlay_store.loaded {
+		for &e in overlay_store.entries do overlay_entry_free(&e)
+		clear(&overlay_store.entries)
 	}
 
-	v, perr := jg.parse_string(string(buf[:got]), .JSON, true, context.temp_allocator)
+	v, perr := jg.parse_string(raw, .JSON, true, context.temp_allocator)
 	if perr != nil do return
 	root, rok := v.(json.Object)
 	if !rok do return
+	if version, ok := root["v"].(json.Integer); !ok || version != 1 do return
 	arr, aok := root["overlays"].(json.Array)
-	if !aok do return
+	if !aok || len(arr) > 2 * HARNESS_OVERLAY_MAX_COUNT do return
 
 	a := runtime.heap_allocator()
 	for item in arr {
-		if len(overlay_store.entries) >= 2 * HARNESS_OVERLAY_MAX_COUNT do break
 		o, ook := item.(json.Object)
-		if !ook do continue
+		if !ook do return
 		oid, ok1 := o["overlay_id"].(json.String)
 		mid, ok2 := o["mod_id"].(json.String)
 		hs, ok3 := o["harness"].(json.String)
 		rid, ok4 := o["row_id"].(json.String)
 		sts, ok5 := o["status"].(json.String)
-		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 do continue
+		if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 do return
 		h, hok := harness_from_name(string(hs))
-		if !hok do continue
-		if _, row_ok := harness_row(string(rid)); !row_ok do continue
+		if !hok do return
+		if row, row_ok := harness_row(string(rid)); !row_ok || row.harness != h do return
 
 		ov_status: Harness_Overlay_Status = .Pending
 		if string(sts) == "active" do ov_status = .Active
 		else if string(sts) == "pending" do ov_status = .Pending
-		else do continue
+		else do return
 
 		owner_kind := "user"
-		if ok_s, ok_has := o["owner_kind"].(json.String); ok_has && (string(ok_s) == "user" || string(ok_s) == "mod") {
-			owner_kind = string(ok_s)
+		if value, present := o["owner_kind"]; present {
+			kind, valid := value.(json.String)
+			if !valid || (kind != "user" && kind != "mod") do return
+			owner_kind = string(kind)
 		} else if string(mid) != "" && string(mid) != "user" {
 			owner_kind = "mod"
 		}
 
+		if owner_kind == "mod" && !mod_id_ok(string(mid)) do return
+		if owner_kind == "user" && mid != "" && mid != "user" do return
+		for field in ([]string{"min_version", "install_cmd", "update_cmd", "expanded_install_cmd", "expanded_update_cmd", "why"}) {
+			if value, present := o[field]; present {
+				if _, ok := value.(json.String); !ok do return
+			}
+		}
+		if string(oid) == "" do return
+		for prev in overlay_store.entries do if prev.overlay_id == string(oid) do return
 		e := Harness_Overlay_Entry{
 			overlay_id   = strings.clone(string(oid), a),
 			owner_kind   = strings.clone(owner_kind, a),
@@ -326,10 +338,11 @@ overlay_store_load_locked :: proc() {
 			status       = ov_status,
 			status_rules = make([dynamic]Harness_Status_Rule, 0, 2, a),
 		}
+		defer if e.overlay_id != "" do overlay_entry_free(&e)
 		if s, sok := o["min_version"].(json.String); sok && string(s) != "" {
-			if sv, svok := harness_semver_parse(string(s)); svok {
-				e.min_version = harness_semver_canonical(sv, a)
-			}
+			sv, valid := harness_semver_parse(string(s))
+			if !valid do return
+			e.min_version = harness_semver_canonical(sv, a)
 		}
 		if s, sok := o["install_cmd"].(json.String); sok do e.install_cmd = strings.clone(string(s), a)
 		if s, sok := o["update_cmd"].(json.String); sok do e.update_cmd = strings.clone(string(s), a)
@@ -347,16 +360,18 @@ overlay_store_load_locked :: proc() {
 		if ts, tok := o["created_ts"].(json.Integer); tok && ts >= 0 do e.created_ts = i64(ts)
 		else if tsf, tfok := o["created_ts"].(json.Float); tfok && tsf >= 0 do e.created_ts = i64(tsf)
 
-		if rarr, rok2 := o["status_rules"].(json.Array); rok2 {
+		if value, present := o["status_rules"]; present {
+			rarr, valid := value.(json.Array)
+			if !valid do return
 			for rv in rarr {
-				if len(e.status_rules) >= HARNESS_OVERLAY_RULES_MAX do break
+				if len(e.status_rules) >= HARNESS_OVERLAY_RULES_MAX do return
 				ro, rook := rv.(json.Object)
-				if !rook do continue
+				if !rook do return
 				mt, mok := ro["match_text"].(json.String)
 				ts_s, tsok := ro["target_status"].(json.String)
-				if !mok || !tsok || string(mt) == "" do continue
+				if !mok || !tsok || string(mt) == "" do return
 				tm, tmok := status_mark_from_name(string(ts_s))
-				if !tmok || tm == .None do continue
+				if !tmok || tm == .None do return
 				append(&e.status_rules, Harness_Status_Rule{
 					match_text    = strings.clone(string(mt), a),
 					target_status = tm,
@@ -364,8 +379,23 @@ overlay_store_load_locked :: proc() {
 			}
 		}
 		append(&overlay_store.entries, e)
+		e = {}
 		overlay_store.seq += 1
 	}
+	// Only a complete valid image can narrow an unreadable Disable All
+	// to the affected owners. Filter before exposing any active entries.
+	#reverse for &e, i in overlay_store.entries {
+		if e.owner_kind != "mod" do continue
+		if overlay_store.pending_remove_all && e.mod_id not_in overlay_store.pending_removals {
+			overlay_store.pending_removals[e.mod_id] = true
+			e.mod_id = ""
+		} else if e.mod_id not_in overlay_store.pending_removals do continue
+		overlay_entry_free(&e)
+		ordered_remove(&overlay_store.entries, i)
+	}
+	overlay_store.pending_remove_all = false
+	overlay_store.image = strings.clone(raw, a)
+	overlay_store.loaded = true
 }
 
 @(private = "file")
@@ -398,9 +428,22 @@ overlay_store_save_locked :: proc() -> bool {
 	if base == "" || !private_dir(base) do return false
 
 	full := fmt.tprintf("%s/%s", base, HARNESS_OVERLAYS_FILE)
-	ok, _ := memory_write_atomic(base, full, overlay_body(overlay_store.entries[:]))
-	if ok do overlay_clear_removals_locked() // every write publishes the whole store
-	return ok
+	if !overlay_store.loaded || memory_is_symlink_path(full) do return false
+	target, err := ledger_capture_target(fs_real_resolve(full))
+	if err != "" do return false
+	want := overlay_store.image == "" ? "missing" : ledger_payload_hash(LEDGER_FILE_DOMAIN, overlay_store.image, context.temp_allocator)
+	if target.digest != want do return false
+	body := overlay_body(overlay_store.entries[:])
+	if _, why := ledger_install(target, body); why != "" do return false
+	overlay_store_saved_locked(body)
+	return true
+}
+
+@(private = "file")
+overlay_store_saved_locked :: proc(body: string) {
+	delete(overlay_store.image, runtime.heap_allocator())
+	overlay_store.image = strings.clone(body, runtime.heap_allocator())
+	overlay_clear_removals_locked()
 }
 
 @(private = "file")
@@ -421,16 +464,16 @@ overlay_body :: proc(entries: []Harness_Overlay_Entry) -> string {
 @(private = "file")
 overlay_commit_locked :: proc(entries: []Harness_Overlay_Entry, oid, actor, why, summary: string, status: Ledger_Status, action: Ledger_Action) -> string {
 	path := overlay_file_path()
-	previous, exists, read_err := memory_read_text_nofollow(path)
-	if read_err != "" do return read_err
+	if !overlay_store.loaded do return "unreadable or invalid harness overlay store"
+	previous := overlay_store.image
 	body := overlay_body(entries)
 	if len(body) > HARNESS_OVERLAYS_MAX_BYTES || len(entries) > 2 * HARNESS_OVERLAY_MAX_COUNT do return "overlay capacity exceeded"
 	_, err := ledger_commit_files([]Ledger_File_Edit{{
-		root = overlay_base_dir(), before = previous, exists = exists, after = body,
+		root = overlay_base_dir(), before = previous, exists = previous != "", after = body,
 		item = {id = fmt.tprintf("mod:overlay:%s", oid), kind = .Mod, path = path, who = actor, why = why,
 		        diff_summary = summary, status = status, action = action},
 	}})
-	if err == "" do overlay_clear_removals_locked()
+	if err == "" do overlay_store_saved_locked(body)
 	return err
 }
 
@@ -612,8 +655,8 @@ harness_effective_row :: proc(r: Harness_Row, allocator := context.temp_allocato
 	return eff
 }
 
-// Retry only this owner's failed removal before allowing it to run again. Never
-// load or modify any entries as a side effect of checking an approval.
+// Retry only this owner's failed removal before allowing it to run again.
+// An unreadable Disable All must first rediscover the affected owners.
 @(private = "package")
 overlay_admit_mod_approval :: proc(mod_id, dir, caps: string) -> string {
 	sync.lock(&overlay_store.mu)
@@ -626,7 +669,14 @@ overlay_admit_mod_approval :: proc(mod_id, dir, caps: string) -> string {
 		diff_summary = fmt.tprintf("approved mod %s caps=%s", mod_id, caps),
 	}}, nil)
 	if why != "" do return why
-	if mod_id in overlay_store.pending_removals && !overlay_store_save_locked() do return "Cannot enable this mod because its overlay removal was not saved. Restore write access and retry Enable."
+	if overlay_store.pending_remove_all {
+		overlay_store_load_locked()
+		if !overlay_store.loaded do return "Cannot enable: cannot verify prior overlay removal. Restore read access and retry Enable."
+	}
+	if mod_id in overlay_store.pending_removals {
+		overlay_store_load_locked()
+		if !overlay_store_save_locked() do return "Cannot enable this mod because its overlay removal was not saved. Restore write access and retry Enable."
+	}
 	return ledger_publish_batch(plan)
 }
 
@@ -646,6 +696,11 @@ overlay_deactivate_mod_owned :: proc(only_id: string) -> bool {
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
 	overlay_store_load_locked()
+	if !overlay_store.loaded {
+		if only_id == "" do overlay_store.pending_remove_all = true
+		if only_id != "" && only_id not_in overlay_store.pending_removals do overlay_store.pending_removals[strings.clone(only_id, runtime.heap_allocator())] = true
+		return false
+	}
 
 	#reverse for &e, i in overlay_store.entries {
 		if e.owner_kind != "mod" || (only_id != "" && e.mod_id != only_id) do continue

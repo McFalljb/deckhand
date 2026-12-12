@@ -291,16 +291,19 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 // ---- trusted asset manifest store (<data_dir>/skill-asset-manifests.json) ----
 
 @(private = "package")
-skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator, path_override := "") -> map[string]Skill_Asset_Manifest {
+skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator, path_override := "", read_error: ^bool = nil) -> map[string]Skill_Asset_Manifest {
 	out := make(map[string]Skill_Asset_Manifest, 16, allocator)
 	p := path_override != "" ? path_override : skills_asset_manifests_path(context.temp_allocator)
 	if p == "" do return out
 	raw, exists, rerr := memory_read_text_nofollow(p, context.temp_allocator)
-	if rerr != "" || !exists || strings.trim_space(raw) == "" do return out
+	if rerr == "" && !exists do return out
+	if read_error != nil do read_error^ = true
+	if rerr != "" || strings.trim_space(raw) == "" do return out
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return out
 	root, ok := val.(json.Object)
 	if !ok do return out
+	if read_error != nil do read_error^ = false
 	for k, v in root {
 		if !skill_name_ok(k) do continue
 		o, is_obj := v.(json.Object)
@@ -631,7 +634,7 @@ skill_write_file_nofollow_mode :: proc(path: string, data: []u8, mode: posix.mod
 }
 
 @(private = "package")
-skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool) -> (ok: bool, err: string) {
+skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool, created: ^Ledger_Target = nil) -> (ok: bool, err: string) {
 	csrc := strings.clone_to_cstring(src_path, context.temp_allocator)
 	sfd := posix.open(csrc, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if sfd < 0 do return false, "cannot open source skill asset"
@@ -672,11 +675,17 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	}
 
 	mode: posix.mode_t = executable ? {.IRUSR, .IWUSR, .IXUSR} : {.IRUSR, .IWUSR}
+	if created != nil {
+		original, why := ledger_capture_target(dst_path)
+		if why != "" || original.digest != "missing" do return false, "asset destination changed"
+		created^, why = ledger_install(original, string(data), restore_mode = mode)
+		return why == "", why
+	}
 	return skill_write_file_nofollow_mode(dst_path, data, mode)
 }
 
 @(private = "package")
-skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string) -> (ok: bool, err: string) {
+skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string, owned: ^[dynamic]Adoption_Object = nil) -> (ok: bool, err: string) {
 	if rel_dir == "" || rel_dir == "." do return true, ""
 	cur := base_dir
 	for seg in strings.split(rel_dir, "/", context.temp_allocator) {
@@ -691,9 +700,13 @@ skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string) -> (ok: bool, err: s
 			continue
 		}
 		if posix.mkdir(ccur, {.IRUSR, .IWUSR, .IXUSR}) != .OK {
-			if posix.errno() != .EEXIST {
+			if owned != nil || posix.errno() != .EEXIST {
 				return false, fmt.tprintf("cannot create export staging subdir: %s", posix.strerror(posix.errno()))
 			}
+		} else if owned != nil {
+			t, err := adoption_capture(cur)
+			if err != "" do return false, err
+			append(owned, t)
 		}
 	}
 	return true, ""

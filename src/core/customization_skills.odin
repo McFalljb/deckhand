@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -812,76 +813,24 @@ skill_remove_deckhand :: proc(c: Skill_Remove) -> (Result, bool) {
 	}
 
 	backup_id := rule_gen_id("rm", context.temp_allocator)
-	backup_entry_dir: string
+	source, source_err := adoption_capture(skill_dir, "SKILL.md")
+	if source_err != "" || source.digest != (prev_exists ? ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator) : "missing") do return fail("skill changed before removal"), false
 	{
 		d, err := ledger_begin_admission()
 		defer ledger_end_admission()
 		if err != "" do return fail(err), false
 		drop, why := ledger_plan_drop(&d, fmt.tprintf("skill:%s", name), .Skill, skill_dir, "user removed skill", fmt.tprintf("removed skills/%s (backup %s)", name, backup_id))
 		if why != "" do return fail(why), false
-		real_broot, berr := memory_ensure_dir_nofollow(backups_root)
-		if berr != "" do return fail(berr), false
-
-		backup_entry_dir = fmt.tprintf("%s/%s", real_broot, backup_id)
-		payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
-		if _, perr := memory_ensure_dir_nofollow(payload_dir); perr != "" {
-			return fail(perr), false
-		}
-		backup_dst := fmt.tprintf("%s/%s", payload_dir, name)
-		if merr := adoption_move_path(skill_dir, backup_dst); merr != "" {
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			return fail(merr), false
-		}
-
-		now := time.now()._nsec / 1_000_000_000
-		manifest := Adoption_Manifest{
-			id          = backup_id,
-			kind        = "skill_removed",
-			harness     = "deckhand",
-			account     = "default",
-			source_path = skill_dir,
-			dest_path   = "",
-			archived    = true,
-			backup_rel  = fmt.tprintf("payload/%s", name),
-			ts          = now,
-			restored    = false,
-			restored_ts = 0,
-		}
-		mb := strings.builder_make(context.temp_allocator)
-		adoption_write_manifest_json(&mb, manifest)
-		strings.write_byte(&mb, '\n')
-		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
-		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
-			_ = adoption_move_path(backup_dst, skill_dir)
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			return fail(merr2), false
-		}
-
-		if why := ledger_publish_drop(drop); why != "" {
-			if !os.exists(skill_dir) && !memory_is_symlink_path(skill_dir) && adoption_move_path(backup_dst, skill_dir) == "" do _ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			return fail(why), false
-		}
-	}
-
-	// Preserve asset trust manifest entry in backup dir before pruning from live store.
-	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
-	if saved_m, has_m := manifests[name]; has_m {
-		one_m := make(map[string]Skill_Asset_Manifest, 1, context.temp_allocator)
-		one_m[name] = saved_m
-		_, _ = memory_write_atomic(backup_entry_dir, fmt.tprintf("%s/asset-manifest.json", backup_entry_dir), skills_asset_manifests_format_json(one_m, context.temp_allocator))
-		delete_key(&manifests, name)
-		_, _ = skills_asset_manifests_save_locked(manifests)
-	}
-
-	// Preserve skill usage/graduation stats in backup dir and purge live entry so a future op=add
-	// under the same slug can never inherit stale graduation state.
-	stats := skills_stats_load_locked(context.temp_allocator)
-	if saved_st, has_st := stats[name]; has_st {
-		one_st := make(map[string]Skill_Stat, 1, context.temp_allocator)
-		one_st[name] = saved_st
-		_, _ = memory_write_atomic(backup_entry_dir, fmt.tprintf("%s/skill-stats.json", backup_entry_dir), skills_stats_format_json(one_st, context.temp_allocator))
-		delete_key(&stats, name)
-		_, _ = skills_stats_save_locked(stats)
+		a, aerr := adoption_prepare_archive(&d, source, {id = backup_id, kind = "skill_removed", harness = "deckhand", account = "default", source_path = skill_dir})
+		if aerr != "" do return fail(aerr), false
+		data, derr := skill_archive_data(&d, name, a.entry)
+		if derr != "" do return fail(derr), false
+		if why := adoption_execute_archive(&a); why != "" do return fail(why), false
+		uncertain := false
+		why = skill_archive_write(&data)
+		if why == "" do why = ledger_publish_drop(drop, &uncertain)
+		if uncertain do return fail(fmt.tprintf("%s; archived at %s", why, a.entry)), false
+		if why != "" do return fail(adoption_cancel_archive(&a, skill_archive_cancel(data, why))), false
 	}
 
 	skills_snapshot_invalidate_locked()
@@ -930,34 +879,34 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 		return fail(fmt.tprintf("version mismatch for skill %q (expected v%d, current is v%d)", name, c.expected_version, meta.version)), false
 	}
 
-	// Out of the list in one rename (a dot name is never a skill), then removed without following
-	// symlinks out of the skills folder.
-	trash := fmt.tprintf("%s/.purge-%s", real_sdir, rule_gen_id("sk", context.temp_allocator))
+	source, source_err := adoption_capture(skill_dir, "SKILL.md")
+	if source_err != "" || source.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) do return fail("skill changed before purge"), false
+	id := rule_gen_id("sk")
+	stage := fmt.tprintf("%s/.pending-%s", real_sdir, id)
+	trash := fmt.tprintf("%s/.purge-%s", real_sdir, id)
 	{
 		d, err := ledger_begin_admission()
 		defer ledger_end_admission()
 		if err != "" do return fail(err), false
 		drop, why := ledger_plan_drop(&d, fmt.tprintf("skill:%s", name), .Skill, skill_dir, "user permanently deleted archived skill", fmt.tprintf("deleted skills/%s permanently", name), purge = true)
 		if why != "" do return fail(why), false
-		purge_sweep_leftovers(real_sdir)
-		if merr := adoption_move_path(skill_dir, trash); merr != "" do return fail(merr), false
-		if why := ledger_publish_drop(drop); why != "" {
-			if !os.exists(skill_dir) && !memory_is_symlink_path(skill_dir) do _ = adoption_move_path(trash, skill_dir)
+		data, derr := skill_archive_data(&d, name, "")
+		if derr != "" do return fail(derr), false
+		if why := adoption_move(&source, stage); why != "" do return fail(why), false
+		uncertain := false
+		why = skill_archive_write(&data)
+		if why == "" do why = ledger_publish_drop(drop, &uncertain)
+		if uncertain do return fail(fmt.tprintf("%s; retained at %s", why, stage)), false
+		if why != "" {
+			why = skill_archive_cancel(data, why)
+			if err := adoption_move(&source, skill_dir); err != "" do return fail(fmt.tprintf("%s; %s; retained at %s", why, err, stage)), false
 			return fail(why), false
 		}
+		purge_sweep_leftovers(real_sdir)
+		if why := adoption_move(&source, trash); why != "" do return fail(fmt.tprintf("removed but cannot confirm cleanup: %s; inspect %s", why, source.path)), false
+		purge_remove_tree_nofollow(real_sdir, trash)
 	}
-	purge_remove_tree_nofollow(real_sdir, trash)
 
-	manifests := skills_asset_manifests_load_locked(context.temp_allocator)
-	if _, has_m := manifests[name]; has_m {
-		delete_key(&manifests, name)
-		_, _ = skills_asset_manifests_save_locked(manifests)
-	}
-	stats := skills_stats_load_locked(context.temp_allocator)
-	if _, has_st := stats[name]; has_st {
-		delete_key(&stats, name)
-		_, _ = skills_stats_save_locked(stats)
-	}
 	skills_snapshot_invalidate_locked()
 	memory_sync_trigger()
 	_, _ = skills_sync_harnesses_locked()
@@ -970,6 +919,83 @@ skill_purge_apply :: proc(c: Skill_Purge, caller: Caller) -> (Result, bool) {
 	strings.write_string(&b, `{"ok":true,"name":`); json_quote(&b, name)
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// Files paired with a removed or restored skill. Save the previous trust
+// and stats in its archive before replacing either live entry.
+@(private = "package")
+Skill_Archive_Data :: struct {
+	trust, stats, saved_trust, saved_stats: Adoption_Update,
+}
+
+@(private = "package")
+skill_archive_data :: proc(d: ^Ledger_Data, name, save_dir: string, restore_dir := "", payload := "") -> (data: Skill_Archive_Data, err: string) {
+	data.trust, err = adoption_prepare_update(d, skills_asset_manifests_path())
+	if err != "" do return {}, err
+	data.stats, err = adoption_prepare_update(d, skills_stats_path())
+	if err != "" do return {}, err
+	bad: bool
+	manifests := skills_asset_manifests_load_locked(read_error = &bad)
+	if bad do return {}, "cannot read skill trust manifest"
+	stats := skills_stats_load_locked(read_error = &bad)
+	if bad do return {}, "cannot read skill stats"
+	for u in ([2]Adoption_Update{data.trust, data.stats}) {
+		if u.original.parent.st_ino != 0 && ledger_confirm_target(u.original) != "" do return {}, "skill metadata changed"
+	}
+	prior_m, has_m := manifests[name]
+	prior_s, has_s := stats[name]
+	if has_m && save_dir != "" {
+		data.saved_trust, err = adoption_prepare_update(d, fmt.tprintf("%s/asset-manifest.json", save_dir))
+		if err != "" do return {}, err
+		one := make(map[string]Skill_Asset_Manifest, 1, context.temp_allocator)
+		one[name] = prior_m
+		data.saved_trust.after = skills_asset_manifests_format_json(one)
+	}
+	if has_s && save_dir != "" {
+		data.saved_stats, err = adoption_prepare_update(d, fmt.tprintf("%s/skill-stats.json", save_dir))
+		if err != "" do return {}, err
+		one := make(map[string]Skill_Stat, 1, context.temp_allocator)
+		one[name] = prior_s
+		data.saved_stats.after = skills_stats_format_json(one)
+	}
+	delete_key(&manifests, name)
+	delete_key(&stats, name)
+	if restore_dir != "" {
+		saved_m := skills_asset_manifests_load_locked(path_override = fmt.tprintf("%s/asset-manifest.json", restore_dir), read_error = &bad)
+		if bad do return {}, "cannot read archived skill trust"
+		saved_s := skills_stats_load_locked(path_override = fmt.tprintf("%s/skill-stats.json", restore_dir), read_error = &bad)
+		if bad do return {}, "cannot read archived skill stats"
+		if m, ok := saved_m[name]; ok {
+			scan, why := skill_scan_assets(payload, context.temp_allocator)
+			if why == "" && len(scan.files) == m.file_count && scan.manifest_sha256 == m.manifest_sha256 {
+				manifests[name] = m
+				has_m = true
+			}
+		}
+		if st, ok := saved_s[name]; ok {
+			stats[name] = st
+			has_s = true
+		}
+	}
+	if has_m do data.trust.after = skills_asset_manifests_format_json(manifests)
+	if has_s do data.stats.after = skills_stats_format_json(stats)
+	return
+}
+
+@(private = "package")
+skill_archive_write :: proc(data: ^Skill_Archive_Data) -> string {
+	for u in ([4]^Adoption_Update{&data.saved_trust, &data.saved_stats, &data.trust, &data.stats}) {
+		if err := adoption_write_update(u); err != "" do return err
+	}
+	return ""
+}
+
+@(private = "package")
+skill_archive_cancel :: proc(data: Skill_Archive_Data, reason: string) -> string {
+	why := adoption_cancel_update(data.stats, reason)
+	why = adoption_cancel_update(data.trust, why)
+	if why != reason do return why
+	return adoption_cancel_update(data.saved_trust, adoption_cancel_update(data.saved_stats, why))
 }
 
 @(private = "file")
@@ -1026,8 +1052,8 @@ skill_remove_native :: proc(c: Skill_Remove) -> (Result, bool) {
 
 	backups_root := adoption_backups_root(context.temp_allocator)
 	if backups_root == "" do return fail("data directory is not available for reversible backup"), false
-	real_broot, berr := memory_ensure_dir_nofollow(backups_root)
-	if berr != "" do return fail(berr), false
+	if memory_is_symlink_path(backups_root) do return fail("refused symlink backup directory"), false
+	real_broot := fs_real_resolve(backups_root)
 
 	csrc := strings.clone_to_cstring(src_dir, context.temp_allocator)
 	st: posix.stat_t
@@ -1053,13 +1079,9 @@ skill_remove_native :: proc(c: Skill_Remove) -> (Result, bool) {
 			return fail("cannot read symlink target"), false
 		}
 		raw_target := string(buf[:n])
-		if _, berr2 := memory_ensure_dir_nofollow(backup_entry_dir); berr2 != "" {
-			return fail(berr2), false
-		}
-		if posix.unlink(csrc) != .OK {
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			return fail(fmt.tprintf("cannot unlink symlink: %s", posix.strerror(posix.errno()))), false
-		}
+		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
+		update, why := adoption_prepare_update(&draft, mpath)
+		if why != "" || os.exists(backup_entry_dir) do return fail("cannot reserve symlink backup"), false
 		rem_syms := [1]Adoption_Removed_Symlink{{link_path = src_dir, target = raw_target}}
 		manifest := Adoption_Manifest{
 			id               = backup_id,
@@ -1075,15 +1097,11 @@ skill_remove_native :: proc(c: Skill_Remove) -> (Result, bool) {
 			restored_ts      = 0,
 			removed_symlinks = rem_syms[:],
 		}
-		mb := strings.builder_make(context.temp_allocator)
-		adoption_write_manifest_json(&mb, manifest)
-		strings.write_byte(&mb, '\n')
-		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
-		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
-			ctgt := strings.clone_to_cstring(raw_target, context.temp_allocator)
-			_ = posix.symlink(ctgt, csrc)
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			return fail(merr2), false
+		update.after = adoption_manifest_body(manifest)
+		if why := adoption_write_update(&update); why != "" do return fail(why), false
+		current: posix.stat_t
+		if posix.lstat(csrc, &current) != .OK || current.st_ino != st.st_ino || current.st_dev != st.st_dev || !posix.S_ISLNK(current.st_mode) || posix.unlink(csrc) != .OK {
+			return fail(adoption_cancel_update(update, "cannot unlink changed symlink")), false
 		}
 
 		b := strings.builder_make(context.temp_allocator)
@@ -1132,46 +1150,15 @@ skill_remove_native :: proc(c: Skill_Remove) -> (Result, bool) {
 		planned_symlinks, kept_symlinks = customization_prepare_alias_symlinks(real_s, cand_links[:], context.temp_allocator)
 	}
 
-	payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
-	if _, perr := memory_ensure_dir_nofollow(payload_dir); perr != "" {
-		return fail(perr), false
-	}
-	base := filepath.base(src_dir)
-	backup_dst := fmt.tprintf("%s/%s", payload_dir, base)
-	if merr := adoption_move_path(src_dir, backup_dst); merr != "" {
-		_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-		return fail(merr), false
-	}
-
-	removed_symlinks: [dynamic]Adoption_Removed_Symlink
-	if c.cleanup_symlinks && len(planned_symlinks) > 0 {
-		removed_symlinks = customization_unlink_alias_symlinks(planned_symlinks[:], context.temp_allocator)
-	}
-
-	manifest := Adoption_Manifest{
-		id               = backup_id,
-		kind             = "native_skill_removed",
-		harness          = matched_ns.harness,
-		account          = matched_ns.account,
-		source_path      = src_dir,
-		dest_path        = "",
-		archived         = true,
-		backup_rel       = fmt.tprintf("payload/%s", base),
-		ts               = now,
-		restored         = false,
-		restored_ts      = 0,
-		removed_symlinks = removed_symlinks[:],
-	}
-	mb := strings.builder_make(context.temp_allocator)
-	adoption_write_manifest_json(&mb, manifest)
-	strings.write_byte(&mb, '\n')
-	mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
-	if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
-		_ = adoption_move_path(backup_dst, src_dir)
-		_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
-		_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-		return fail(merr2), false
-	}
+	source, source_err := adoption_capture(real_s, "SKILL.md")
+	if source_err != "" || source.object.st_dev != st.st_dev || source.object.st_ino != st.st_ino do return fail("native skill changed"), false
+	a, why := adoption_prepare_archive(&draft, source, {
+		id = backup_id, kind = "native_skill_removed", harness = matched_ns.harness, account = matched_ns.account,
+		source_path = src_dir, removed_symlinks = planned_symlinks[:],
+	})
+	if why != "" do return fail(why), false
+	if why := adoption_execute_archive(&a); why != "" do return fail(why), false
+	removed_symlinks := a.manifest.removed_symlinks
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"kind":"native","name":`); json_quote(&b, matched_ns.name)
@@ -1593,31 +1580,14 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 		planned_symlinks, kept_symlinks = customization_prepare_alias_symlinks(real_s, cand_links[:], context.temp_allocator)
 	}
 
-	created_by := "user"
-	if !memory_is_local_user(caller) && !customization_is_writable_harness_path(src_dir) {
-		created_by = "agent"
-	}
-
-	out, exec_err := skill_adopt_commit_one(
-		sdir_raw,
-		src_dir,
-		slug,
-		desc,
-		body,
-		parsed_meta.extra_frontmatter,
-		parsed_harnesses,
-		parsed_projects,
-		harness_lbl,
-		account_lbl,
-		asset_scan,
-		c.archive_source,
-		c.cleanup_symlinks,
-		planned_symlinks[:],
-		sync_harnesses = true,
-		ledger_who = customization_ledger_who(caller),
-		created_by = created_by,
-	)
-	if exec_err != "" do return fail(exec_err), false
+	items := []Bulk_Adopt_Plan_Item{{
+		ns = {source_path = src_dir, harness = harness_lbl, account = account_lbl}, slug = slug, desc = desc, body = body,
+		extra_frontmatter = parsed_meta.extra_frontmatter, real_s = real_s, asset_scan = asset_scan, digest = digest,
+		can_archive = can_archive, links = planned_symlinks[:],
+	}}
+	if why := skill_adopt_selection(items, sdir_raw, parsed_harnesses, parsed_projects, caller, c.archive_source, false); why != "" do return fail(why), false
+	if items[0].failure != "" do return fail(items[0].failure), false
+	out := items[0].result
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"dry_run":false,"adopt_id":`); json_quote(&b, out.adopt_id)
@@ -1657,204 +1627,184 @@ Skill_Adopt_Commit_Result :: struct {
 	archived:         bool,
 	assets_trusted:   bool,
 	change_id:        u64,
-	removed_symlinks: [dynamic]Adoption_Removed_Symlink,
+	removed_symlinks: []Adoption_Removed_Symlink,
+}
+
+// The caller owns skills_mu and one admission across the whole selection.
+// Preparation never creates a destination or moves a native source.
+@(private = "file")
+skill_adopt_prepare :: proc(d: ^Ledger_Data, it: ^Bulk_Adopt_Plan_Item, sdir: string, harnesses, projects: []string, who, created_by: string, archive: bool, links: []Adoption_Removed_Symlink) -> string {
+	dir := fmt.tprintf("%s/%s", fs_real_resolve(sdir), it.slug)
+	if os.exists(dir) || memory_is_symlink_path(dir) do return fmt.tprintf("skill %q already exists in Deckhand; pass a different name or archive the existing skill first", it.slug)
+	if err := adoption_preflight(d, dir); err != "" do return err
+	path := fmt.tprintf("%s/SKILL.md", dir)
+	if err := adoption_preflight(d, path); err != "" do return err
+	for asset in it.asset_scan.files {
+		if err := adoption_preflight(d, fmt.tprintf("%s/%s", dir, asset.rel_path)); err != "" do return err
+	}
+	if len(it.asset_scan.files) > 0 {
+		if err := adoption_preflight(d, skills_asset_manifests_path()); err != "" do return err
+	}
+	if fs_real_resolve(it.ns.source_path) != it.real_s do return "native skill moved since preview"
+	why: string
+	if archive {
+		it.archive, why = adoption_prepare_archive(d, it.source, Adoption_Manifest{
+			id = rule_gen_id("adopt"), kind = "skill", harness = it.ns.harness, account = it.ns.account,
+			source_path = it.ns.source_path, dest_path = dir, backup_rel = fmt.tprintf("payload/%s", it.slug), removed_symlinks = links,
+		})
+		if why != "" do return why
+	}
+	next := skill_format_markdown(Skill_Meta{
+		name = it.slug, description = it.desc, version = 1, created_by = created_by, status = "active",
+		allow_atlas_patches_set = true, scope = {harnesses = harnesses, projects = projects}, extra_frontmatter = it.extra_frontmatter,
+	}, it.body, context.temp_allocator)
+	if err := memory_scan_write_text_opts(next, SKILL_BODY_MAX, allow_tabs = true); err != "" do return err
+	it.plan, why = ledger_plan_files(d, []Ledger_File_Edit{{
+		root = fs_real_resolve(sdir), after = next,
+		item = {id = fmt.tprintf("skill:%s", it.slug), kind = .Skill, path = path, who = who,
+		        why = fmt.tprintf("adopted skill from %s", it.ns.source_path),
+		        diff_summary = fmt.tprintf("adopted skill %s (%d sibling files)", it.slug, len(it.asset_scan.files))},
+	}})
+	return why
 }
 
 @(private = "file")
-skill_adopt_commit_one :: proc(
-	sdir_raw: string,
-	src_dir: string,
-	slug: string,
-	desc: string,
-	body: string,
-	extra_frontmatter: [dynamic]string,
-	parsed_harnesses: []string,
-	parsed_projects: []string,
-	harness_lbl: string,
-	account_lbl: string,
-	asset_scan: Skill_Asset_Scan,
-	archive_source: bool,
-	cleanup_symlinks: bool,
-	planned_symlinks: []Adoption_Removed_Symlink,
-	sync_harnesses: bool,
-	ledger_who := "user_direct",
-	created_by := "user",
-) -> (res: Skill_Adopt_Commit_Result, err: string) {
+skill_adopt_verify :: proc(it: ^Bulk_Adopt_Plan_Item) -> bool {
+	arena: virtual.Arena
+	_ = virtual.arena_init_growing(&arena)
+	defer virtual.arena_destroy(&arena)
+	context.temp_allocator = virtual.arena_allocator(&arena)
+	if !adoption_matches(it.source) || fs_real_resolve(it.ns.source_path) != it.real_s do return false
+	raw, exists, err := memory_read_text_nofollow(fmt.tprintf("%s/SKILL.md", it.real_s))
+	if err != "" || !exists do return false
+	scan, why := skill_scan_assets(it.real_s, context.temp_allocator)
+	return why == "" && skill_adopt_combined_digest(raw, scan.manifest_sha256) == it.digest
+}
+
+@(private = "file")
+skill_adopt_execute :: proc(it: ^Bulk_Adopt_Plan_Item, trust: ^Ledger_Target, manifests: ^map[string]Skill_Asset_Manifest) -> (res: Skill_Adopt_Commit_Result, err: string) {
+	if !skill_adopt_verify(it) do return {}, "native skill changed since preview"
+	entry := it.plan.edit.entries[0]
+	dir := filepath.dir(entry.path)
+	if _, why := memory_ensure_dir_nofollow(filepath.dir(dir)); why != "" do return {}, why
+	if posix.mkdir(strings.clone_to_cstring(dir, context.temp_allocator), posix.S_IRWXU) != .OK do return {}, "cannot create new skill directory"
+	root, root_err := adoption_capture(dir)
+	if root_err != "" do return {}, root_err
+	owned_dirs := make([dynamic]Adoption_Object, context.temp_allocator)
+	append(&owned_dirs, root)
+	copied := make([]Ledger_Target, len(it.asset_scan.files), context.temp_allocator)
+	defer if res.change_id == 0 {
+		#reverse for t in copied {
+			if t.path != "" && ledger_rollback(t, {path = t.path, parent = t.parent, digest = "missing"}, "") != "" do err = fmt.tprintf("%s; retained changed asset at %s", err, t.path)
+		}
+		#reverse for created in owned_dirs {
+			p := strings.clone_to_cstring(created.path, context.temp_allocator)
+			st: posix.stat_t
+			if posix.lstat(p, &st) == .OK && st.st_dev == created.object.st_dev && st.st_ino == created.object.st_ino do posix.rmdir(p)
+		}
+	}
+	for asset, i in it.asset_scan.files {
+		if ok, why := skill_mkdir_rel_nofollow(dir, filepath.dir(asset.rel_path), &owned_dirs); !ok do return {}, why
+		dst := fmt.tprintf("%s/%s", dir, asset.rel_path)
+		if ok, why := skill_copy_verified_asset_nofollow(asset.abs_path, dst, asset.sha256, asset.executable, &copied[i]); !ok do return {}, why
+	}
+	archive := it.archive
+	if !skill_adopt_verify(it) do return {}, "native skill changed during copy"
+	if why := adoption_execute_archive(&archive); why != "" do return {}, why
+	if why := ledger_execute_files(it.plan); why != "" do return {}, adoption_cancel_archive(&archive, why)
+	res = Skill_Adopt_Commit_Result{
+		adopt_id = it.archive.manifest.id, dest_dir = dir, archived = it.archive.entry != "", change_id = entry.change_id,
+		removed_symlinks = archive.manifest.removed_symlinks,
+	}
+	if len(copied) == 0 do return res, ""
+	for t in copied do if ledger_confirm_target(t) != "" do return res, "adopted, but sibling asset changed; trust not saved"
+	manifests^[it.slug] = Skill_Asset_Manifest{manifest_sha256 = it.asset_scan.manifest_sha256, file_count = len(copied), updated_ts = time.time_to_unix(time.now())}
+	installed, why := ledger_install(trust^, skills_asset_manifests_format_json(manifests^))
+	if why != "" do return res, fmt.tprintf("adopted, but trust save failed: %s", why)
+	trust^ = installed
+	res.assets_trusted = true
+	return res, ""
+}
+
+@(private = "file")
+skill_adopt_selection :: proc(selected: []Bulk_Adopt_Plan_Item, sdir: string, harnesses, projects: []string, caller: Caller, archive, cleanup: bool) -> string {
+	if len(selected) == 0 do return ""
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
-
-	real_sdir, derr := memory_ensure_dir_nofollow(sdir_raw)
-	if derr != "" do return res, derr
-
-	dest_skill_dir := fmt.tprintf("%s/%s", real_sdir, slug)
-	if memory_is_symlink_path(dest_skill_dir) do return res, "target skill directory is a symlink"
-	if os.exists(dest_skill_dir) {
-		return res, fmt.tprintf("skill %q already exists in Deckhand; pass a different name or archive the existing skill first", slug)
+	changed := false
+	defer if changed {
+		skills_snapshot_invalidate_locked()
+		memory_sync_trigger()
+		_, _ = skills_sync_harnesses_locked()
 	}
-	dest_md := fmt.tprintf("%s/SKILL.md", dest_skill_dir)
-
-	adopted_meta := Skill_Meta{
-		name                    = slug,
-		description             = desc,
-		version                 = 1,
-		created_by              = created_by != "" ? created_by : "user",
-		status                  = "active",
-		allow_atlas_patches     = false,
-		allow_atlas_patches_set = true,
-		scope                   = Artifact_Scope{
-			harnesses = parsed_harnesses,
-			projects  = parsed_projects,
-		},
-		extra_frontmatter       = extra_frontmatter,
-	}
-	next_md := skill_format_markdown(adopted_meta, body, context.temp_allocator)
-	if serr := memory_scan_write_text_opts(next_md, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
-		return res, serr
-	}
-	draft, begin_err := ledger_begin_admission()
-	admitting := true
-	defer if admitting do ledger_end_admission()
-	if begin_err != "" do return res, begin_err
-	if archive_source {
-		if why := ledger_write_refusal(&draft, "", fs_real_resolve(src_dir)); why != "" do return res, why
-	}
-	summary := fmt.tprintf("adopted skill %s (%d sibling files)", slug, len(asset_scan.files))
-	plan, plan_err := ledger_plan_files(&draft, []Ledger_File_Edit{{
-		root = real_sdir, after = next_md,
-		item = {id = fmt.tprintf("skill:%s", slug), kind = .Skill, path = dest_md,
-		        who = ledger_who != "" ? ledger_who : "user_direct", why = fmt.tprintf("adopted skill from %s", src_dir), diff_summary = summary},
-	}})
-	if plan_err != "" do return res, plan_err
-	if posix.mkdir(strings.clone_to_cstring(dest_skill_dir, context.temp_allocator), posix.S_IRWXU) != .OK do return res, "cannot create new skill directory"
-	real_dest_dir := dest_skill_dir
-
-	// Copy all safe sibling assets first (O_NOFOLLOW, st_nlink == 1, verified SHA-256, 0700 exec / 0600 data).
-	for asset in asset_scan.files {
-		rel_dir := filepath.dir(asset.rel_path)
-		if rel_dir != "" && rel_dir != "." {
-			if mok, merr := skill_mkdir_rel_nofollow(real_dest_dir, rel_dir); !mok {
-				_ = adoption_remove_recursive_nofollow(real_dest_dir)
-				return res, merr
-			}
-		}
-		dst_asset := fmt.tprintf("%s/%s", real_dest_dir, asset.rel_path)
-		if cok, cerr := skill_copy_verified_asset_nofollow(asset.abs_path, dst_asset, asset.sha256, asset.executable); !cok {
-			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return res, cerr
+	for &it in selected {
+		source, why := adoption_capture(it.real_s, "SKILL.md")
+		if why != "" do return why
+		it.source = source
+		item_archive := archive && it.can_archive
+		if item_archive && cleanup && len(it.ns.linked_paths) > 0 {
+			planned, kept := customization_prepare_alias_symlinks(it.real_s, it.ns.linked_paths[:])
+			it.links, it.kept = planned[:], kept[:]
 		}
 	}
-
-	// Archive native skill directory BEFORE final ledger commit if requested (rolling back cleanly on error).
-	adopt_id := ""
-	archived := false
-	backup_entry_dir := ""
-	backup_dst := ""
-	removed_symlinks: [dynamic]Adoption_Removed_Symlink
-	if archive_source {
-		backups_root := adoption_backups_root(context.temp_allocator)
-		if backups_root == "" {
-			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return res, "data directory is not available for adoption backup"
-		}
-		real_broot, berr := memory_ensure_dir_nofollow(backups_root)
-		if berr != "" {
-			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return res, berr
-		}
-
-		adopt_id = rule_gen_id("adopt", context.temp_allocator)
-		backup_entry_dir = fmt.tprintf("%s/%s", real_broot, adopt_id)
-		payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
-		if _, perr2 := memory_ensure_dir_nofollow(payload_dir); perr2 != "" {
-			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return res, perr2
-		}
-		backup_dst = fmt.tprintf("%s/%s", payload_dir, slug)
-		if merr := adoption_move_path(src_dir, backup_dst); merr != "" {
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return res, merr
-		}
-		if cleanup_symlinks && len(planned_symlinks) > 0 {
-			removed_symlinks = customization_unlink_alias_symlinks(planned_symlinks, context.temp_allocator)
-		}
-		now := time.now()._nsec / 1_000_000_000
-		manifest := Adoption_Manifest{
-			id               = adopt_id,
-			kind             = "skill",
-			harness          = harness_lbl,
-			account          = account_lbl,
-			source_path      = src_dir,
-			dest_path        = real_dest_dir,
-			archived         = true,
-			backup_rel       = fmt.tprintf("payload/%s", slug),
-			ts               = now,
-			restored         = false,
-			restored_ts      = 0,
-			removed_symlinks = removed_symlinks[:],
-		}
-		mb := strings.builder_make(context.temp_allocator)
-		adoption_write_manifest_json(&mb, manifest)
-		strings.write_byte(&mb, '\n')
-		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
-		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
-			_ = adoption_move_path(backup_dst, src_dir)
-			_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			_ = adoption_remove_recursive_nofollow(real_dest_dir)
-			return res, merr2
-		}
-		archived = true
+	d, begin_err := ledger_begin_admission()
+	defer ledger_end_admission()
+	if begin_err != "" do return begin_err
+	needs_trust := false
+	for &it in selected {
+		item_archive := archive && it.can_archive
+		created_by := !memory_is_local_user(caller) && !customization_is_writable_harness_path(it.ns.source_path) ? "agent" : "user"
+		if why := skill_adopt_prepare(&d, &it, sdir, harnesses, projects, customization_ledger_who(caller), created_by, item_archive, it.links); why != "" do return why
+		if len(it.asset_scan.files) > 0 do needs_trust = true
 	}
-
-	if cerr := ledger_execute_files(plan); cerr != "" {
-		if archived && !os.exists(src_dir) && !memory_is_symlink_path(src_dir) && adoption_move_path(backup_dst, src_dir) == "" {
-			_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-		}
-		if !os.exists(dest_md) && !memory_is_symlink_path(dest_md) do _ = adoption_remove_recursive_nofollow(real_dest_dir)
-		return res, cerr
+	trust: Ledger_Target
+	manifests: map[string]Skill_Asset_Manifest
+	if needs_trust {
+		trust, begin_err = ledger_capture_target(fs_real_resolve(skills_asset_manifests_path()))
+		if begin_err != "" do return begin_err
+		bad: bool
+		manifests = skills_asset_manifests_load_locked(read_error = &bad)
+		if bad do return "cannot read skill trust manifest"
+		if why := ledger_confirm_target(trust); why != "" do return why
 	}
-	ledger_end_admission()
-	admitting = false
-	cid := plan.edit.entries[0].change_id
-	skills_snapshot_invalidate_locked()
-	memory_sync_trigger()
-	if sync_harnesses do _, _ = skills_sync_harnesses_locked()
-
-	// Save the asset trust manifest ONLY AFTER archive + commit succeed (never leaving an orphan
-	// manifest on failure), then re-sync harness-skills if requested.
-	assets_trusted := false
-	if len(asset_scan.files) > 0 {
-		manifests := skills_asset_manifests_load_locked(context.temp_allocator)
-		manifests[slug] = Skill_Asset_Manifest{
-			manifest_sha256 = asset_scan.manifest_sha256,
-			file_count      = len(asset_scan.files),
-			updated_ts      = time.time_to_unix(time.now()),
-		}
-		if sok, swerr := skills_asset_manifests_save_locked(manifests); !sok {
-			return res, swerr
-		}
-		if sync_harnesses {
-			_, _ = skills_sync_harnesses_locked()
-		}
-		assets_trusted = true
+	for &it in selected {
+		if !skill_adopt_verify(&it) do return "native skill changed since preview"
 	}
-
-	return Skill_Adopt_Commit_Result{
-		adopt_id         = adopt_id,
-		dest_dir         = real_dest_dir,
-		archived         = archived,
-		assets_trusted   = assets_trusted,
-		change_id        = cid,
-		removed_symlinks = removed_symlinks,
-	}, ""
+	for &it in selected {
+		// Copy and snapshot scratch is per item. Only the result's aliases
+		// and error escape; IDs and paths already belong to the plan.
+		owner := context.temp_allocator
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		context.temp_allocator = virtual.arena_allocator(&arena)
+		it.result, it.failure = skill_adopt_execute(&it, &trust, &manifests)
+		it.failure = strings.clone(it.failure, owner)
+		it.result.dest_dir = strings.clone(it.result.dest_dir, owner)
+		it.result.removed_symlinks = slice.clone(it.result.removed_symlinks, owner)
+		for &link in it.result.removed_symlinks {
+			link.link_path = strings.clone(link.link_path, owner)
+			link.target = strings.clone(link.target, owner)
+		}
+		if it.result.assets_trusted do trust.digest = strings.clone(trust.digest, owner)
+		context.temp_allocator = owner
+		if it.result.change_id != 0 do changed = true
+		if it.failure != "" do break
+	}
+	return ""
 }
 
 // ---- bulk adoption & bulk asset trust ----
 
 @(private = "file")
 Bulk_Adopt_Plan_Item :: struct {
+	source:            Adoption_Object,
+	archive:           Adoption_Archive,
+	plan:              Ledger_File_Plan,
+	links:             []Adoption_Removed_Symlink,
+	kept:              []string,
+	result:            Skill_Adopt_Commit_Result,
+	failure:           string,
 	ns:                Native_Skill_Item,
 	slug:              string,
 	desc:              string,
@@ -2072,41 +2022,11 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 	adopted := make([dynamic]Adopted_Entry, 0, len(selected), context.temp_allocator)
 	failed := make([dynamic]Failed_Entry, 0, 4, context.temp_allocator)
 
+	if err := skill_adopt_selection(selected[:], sdir_raw, parsed_harnesses, nil, caller, c.archive_source, c.cleanup_symlinks); err != "" do return fail(err), false
 	for it in selected {
-		// Copy-only automatically for agy or symlinked items so they never fail the batch.
-		item_archive := c.archive_source && it.can_archive
-		planned_syms: [dynamic]Adoption_Removed_Symlink
-		kept_syms: [dynamic]string
-		if item_archive && c.cleanup_symlinks && len(it.ns.linked_paths) > 0 {
-			planned_syms, kept_syms = customization_prepare_alias_symlinks(it.real_s, it.ns.linked_paths[:], context.temp_allocator)
-		}
-		item_created_by := "user"
-		if !memory_is_local_user(caller) && !customization_is_writable_harness_path(it.ns.source_path) {
-			item_created_by = "agent"
-		}
-		out, cerr := skill_adopt_commit_one(
-			sdir_raw,
-			it.ns.source_path,
-			it.slug,
-			it.desc,
-			it.body,
-			it.extra_frontmatter,
-			parsed_harnesses,
-			nil,
-			it.ns.harness,
-			it.ns.account,
-			it.asset_scan,
-			item_archive,
-			c.cleanup_symlinks,
-			planned_syms[:],
-			sync_harnesses = false,
-			ledger_who = customization_ledger_who(caller),
-			created_by = item_created_by,
-		)
-		if cerr != "" {
-			append(&failed, Failed_Entry{slug = it.slug, source_path = it.ns.source_path, error = cerr})
-			continue
-		}
+		out := it.result
+		if it.failure != "" do append(&failed, Failed_Entry{slug = it.slug, source_path = it.ns.source_path, error = it.failure})
+		if out.change_id == 0 do break
 		append(&adopted, Adopted_Entry{
 			slug             = it.slug,
 			adopt_id         = out.adopt_id,
@@ -2116,16 +2036,9 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 			assets_trusted   = out.assets_trusted,
 			file_count       = len(it.asset_scan.files),
 			removed_symlinks = out.removed_symlinks[:],
-			kept_symlinks    = kept_syms[:],
+			kept_symlinks    = it.kept,
 		})
 	}
-
-	if len(adopted) > 0 {
-		sync.lock(&skills_mu)
-		_, _ = skills_sync_harnesses_locked()
-		sync.unlock(&skills_mu)
-	}
-
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"dry_run":false,"digest":`); json_quote(&b, batch_digest)
 	fmt.sbprintf(&b, `,"adopted_count":%d,"adopted":[`, len(adopted))

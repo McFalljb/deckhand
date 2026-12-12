@@ -596,3 +596,31 @@ harness_overlay_per_mod_cap_separate_from_user :: proc(t: ^testing.T) {
 	}, {kind = .UI})
 	testing.expectf(t, r_user.ok, "local user overlay must succeed independently of mod cap: %s", r_user.error)
 }
+
+@(test)
+harness_overlay_undo_keeps_approval_pending :: proc(t: ^testing.T) {
+	dir := ho_setup("undo")
+	defer ho_teardown()
+	defer ledger_reset()
+	ui := Caller{kind = .UI}
+	mod := Caller{kind = .Mod, mod_id = "example", mod_caps = {.Harness_Overlay}}
+	row, _ := harness_row("pi-subagents")
+	r := run_command(Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.92.0"}, mod)
+	oid := json_path(r.data, "overlay_id")
+	if !testing.expect(t, r.ok && run_command(Harness_Overlay_Approve{overlay_id = oid}, ui).ok) do return
+	testing.expect_value(t, harness_effective_row(row).min_version, "0.92.0")
+	u := run_command(Ledger_Undo{id = fmt.tprintf("mod:overlay:%s", oid)}, ui)
+	testing.expect(t, u.ok, u.error)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+	other := Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.94.0"}
+	testing.expect(t, run_command(other, ui).ok)
+	path := fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)
+	body, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(body), `"status":"pending"`))
+	for invalid in ([]string{"not JSON", `{"v":9,"overlays":[]}`, `{"v":1,"overlays":[{"overlay_id":"o","owner_kind":"unknown","mod_id":"example","harness":"pi","row_id":"pi-subagents","status":"active"}]}`}) {
+		testing.expect(t, tk_write(path, invalid))
+		testing.expect(t, !run_command(other, ui).ok)
+		body, _ = os.read_entire_file(path, context.temp_allocator)
+		testing.expect_value(t, string(body), invalid)
+	}
+}

@@ -269,17 +269,26 @@ instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
 // Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).
 // Returns a map of harness ("pi", "claude", "codex") -> mode for entries explicitly present.
 @(private = "package")
-instruction_read_overrides_map :: proc(allocator := context.temp_allocator) -> map[string]Instruction_Override_Mode {
+instruction_read_overrides_map :: proc(allocator := context.temp_allocator, input: ^string = nil, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
 	out := make(map[string]Instruction_Override_Mode, 4, allocator)
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return out
-	opath := fmt.tprintf("%s/overrides.json", idir)
-	raw, exists, err := memory_read_text_nofollow(opath, context.temp_allocator)
-	if err != "" || !exists || len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
+	raw: string
+	if input != nil {
+		raw = input^
+	} else {
+		idir := rule_instructions_dir(context.temp_allocator)
+		if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return out
+		opath := fmt.tprintf("%s/overrides.json", idir)
+		exists: bool
+		err: string
+		raw, exists, err = memory_read_text_nofollow(opath, context.temp_allocator)
+		if err != "" || !exists do return out
+	}
+	if len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return out
 	obj, ok := val.(json.Object)
 	if !ok do return out
+	if valid != nil do valid^ = true
 	for h in ([5]string{"pi", "claude", "codex", "agy", "copilot"}) {
 		if s, sok := obj[h].(json.String); sok {
 			if m, mok := instruction_parse_mode(s); mok {

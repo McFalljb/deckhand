@@ -1536,3 +1536,33 @@ mod_rejected_install_restores_executable_digest :: proc(t: ^testing.T) {
 	after, _, _, _ := ledger_hash_path(dir)
 	testing.expect(t, before == after, "executable mode participates in the directory digest")
 }
+
+@(test)
+mod_disable_all_unreadable_overlay_cannot_revive_on_refresh :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "disable-invalid")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	state.settings.dial_mods = .Free
+	ui := Caller{kind = .UI}
+	toml := "id = \"pins\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"harness_overlay\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "pins", manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	mc := Caller{kind = .Mod, mod_id = "pins", mod_caps = {.Harness_Overlay}}
+	row, _ := harness_row("pi-subagents")
+	testing.expect(t, run_command(Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.95.0"}, mc).ok)
+	path := fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)
+	before, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, tk_write(path, "not JSON"))
+	r := run_command(Mod_Disable{all = true}, ui)
+	testing.expect(t, r.ok && strings.contains(r.data, "warning") && !mod_should_run(mod_host.mods["pins"]))
+	r = run_command(Mod_Approve{id = "pins"}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "cannot verify"), r.error)
+	testing.expect(t, tk_write(path, string(before)))
+	testing.expect(t, !strings.contains(run_command(Harness_Overlay_List{}, ui).data, "pins"))
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	harness_overlays_reset(dir)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+}

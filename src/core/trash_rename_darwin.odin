@@ -27,6 +27,7 @@ trash_rename :: proc(from, to: cstring) -> Trash_Rename {
 	return .Failed
 }
 
-rename_exclusive_at :: proc(dir: posix.FD, from, to: cstring) -> bool {
-	return renameatx_np(dir, from, dir, to, RENAME_EXCL) == 0
+rename_exclusive_at :: proc(dir: posix.FD, from, to: cstring, destination: posix.FD = -1) -> bool {
+	dst := destination < 0 ? dir : destination
+	return renameatx_np(dir, from, dst, to, RENAME_EXCL) == 0
 }

@@ -1590,14 +1590,17 @@ ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, conten
 // Stream the checked target into its reserved snapshot and require the
 // planned identity, never substitute a different file or a different hash.
 @(private = "package")
-ledger_publish_batch :: proc(plan: Ledger_Record_Plan) -> (err: string) {
+ledger_publish_batch :: proc(plan: Ledger_Record_Plan, uncertain: ^bool = nil) -> (err: string) {
 	if len(plan.entries) == 0 do return ""
 	if plan.admission == 0 || plan.admission != ledger_store.admission do return "expired ledger admission"
 	defer if err != "" do ledger_store.admission += 1
 	bdfd: posix.FD = -1
 	defer if bdfd >= 0 do posix.close(bdfd)
-	created := make([dynamic]cstring, context.temp_allocator)
-	defer if err != "" do for name in created do posix.unlinkat(bdfd, name, {})
+	created := make([dynamic]Ledger_Target, context.temp_allocator)
+	defer if err != "" && (uncertain == nil || !uncertain^) do for t in created {
+		name := strings.clone_to_cstring(t.path, context.temp_allocator)
+		if ledger_same_file(bdfd, name, t.file) do posix.unlinkat(bdfd, name, {})
+	}
 	for e, i in plan.entries {
 		bak: posix.FD = -1
 		if e.snapshot_path != "" {
@@ -1610,19 +1613,28 @@ ledger_publish_batch :: proc(plan: Ledger_Record_Plan) -> (err: string) {
 			name := strings.clone_to_cstring(e.snapshot_path, context.temp_allocator)
 			bak = posix.openat(bdfd, name, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
 			if bak < 0 do return "cannot create backup snapshot"
-			append(&created, name)
 		}
 		digest, is_dir, ok, why := ledger_hash_path(plan.items[i].path, expect_canon = e.path, backup_fd = bak)
 		if bak >= 0 {
 			synced := ok && posix.fsync(bak) == .OK
+			st: posix.stat_t
+			verified := posix.fstat(bak, &st) == .OK && ledger_same_file(bdfd, strings.clone_to_cstring(e.snapshot_path, context.temp_allocator), st)
 			posix.close(bak)
+			if !verified do return "backup snapshot changed"
+			append(&created, Ledger_Target{path = e.snapshot_path, file = st})
 			if ok && !synced do return "cannot sync backup snapshot"
 		}
 		if !ok do return why
 		if is_dir != (e.snapshot_path == "") || digest != e.hash do return "ledger target changed after planning"
 	}
 
-	if outcome, why := ledger_commit_prepared(plan); outcome == .Rejected do return fmt.tprintf("cannot save ledger: %s", why)
+	if uncertain != nil && bdfd >= 0 && posix.fsync(bdfd) != .OK do return "cannot sync backup directory"
+	outcome, why := ledger_commit_prepared(plan, durable = uncertain != nil)
+	if outcome == .Rejected do return fmt.tprintf("cannot save ledger: %s", why)
+	if uncertain != nil && outcome != .Durable {
+		uncertain^ = true
+		return fmt.tprintf("cannot confirm ledger: %s", why)
+	}
 	ledger_drop_unused(plan.dropped[:])
 	return ""
 }
@@ -2098,14 +2110,19 @@ ledger_plan_drop :: proc(d: ^Ledger_Data, id: string, kind: Ledger_Kind, path, w
 }
 
 @(private = "package")
-ledger_publish_drop :: proc(plan: Ledger_Drop) -> string {
+ledger_publish_drop :: proc(plan: Ledger_Drop, uncertain: ^bool) -> string {
 	if plan.change.change_id == 0 do return ""
 	{
 		sync.lock(&ledger_store.mu)
 		defer sync.unlock(&ledger_store.mu)
 		if plan.admission != ledger_store.admission || ledger_store.data.next_change_id + 1 != plan.change.change_id do return "expired removal admission"
 		ledger_apply_drop(&ledger_store.data, plan.change, ledger_arena_alloc_locked())
-		if outcome, why := ledger_commit_locked(); outcome == .Rejected do return fmt.tprintf("cannot save ledger: %s", why)
+		outcome, why := ledger_commit_locked(durable = true)
+		if outcome == .Rejected do return fmt.tprintf("cannot save ledger: %s", why)
+		if outcome != .Durable {
+			uncertain^ = true
+			return fmt.tprintf("cannot confirm removal ledger: %s", why)
+		}
 	}
 	snaps := plan.snapshots
 	if snaps != {} do ledger_drop_unused(snaps[:])
@@ -2147,7 +2164,9 @@ ledger_record_undoable_removal_internal :: proc(
 		if reason != "" || archive.digest != "missing" do return 0, false, "archive destination unavailable"
 		copy, reason = ledger_install(archive, archive_body)
 	}
-	defer if !ok && copy.path != "" && ledger_matches_target(pfd, original) do _ = ledger_rollback(copy, archive, "")
+	defer if !ok && copy.path != "" {
+		if !ledger_matches_target(pfd, original) || ledger_rollback(copy, archive, "") != "" do err = fmt.tprintf("%s; check archive at %s", err, copy.path)
+	}
 	if reason != "" do return 0, false, reason
 	bdfd, opened, open_err := ledger_open_backups_dir()
 	if !opened do return 0, false, open_err
@@ -2913,7 +2932,7 @@ ledger_capture_target :: proc(path: string) -> (Ledger_Target, string) {
 	return t, why
 }
 
-@(private = "file")
+@(private = "package")
 ledger_pin_parent :: proc(t: Ledger_Target) -> posix.FD {
 	parent := filepath.dir(t.path)
 	fd := posix.open(strings.clone_to_cstring(parent, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})

@@ -1388,11 +1388,12 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 			out.capacity_note = ""
 		}
 
-	case "skill":
+	case "skill", "skill_patch":
+		v2_patch := p.kind == "skill_patch"
 		slug := strings.trim_space(p.skill_name)
-		if slug == "" do slug = "draft-skill"
+		if slug == "" do slug = v2_patch ? "skill" : "draft-skill"
 		out.target_file = fmt.tprintf("skills/%s/SKILL.md", slug)
-		if p.skill_op != "" {
+		if v2_patch || p.skill_op != "" {
 			// Additive skill patch: look up current skill in warm skills_snapshot (0 disk reads)
 			// and recompute diff via skill_patch_project so preview bytes == applied bytes.
 			found := false
@@ -1424,7 +1425,8 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 				out.target_locked = rec.meta.locked
 				hash_changed := p.skill_base_hash != "" && rec.body_hash != p.skill_base_hash
 				out.stale = hash_changed || rec.meta.locked
-				if rec.meta.locked {
+				// Only legacy skill edits add a lock warning to the conflict note.
+				if !v2_patch && rec.meta.locked {
 					lock_msg := fmt.tprintf("Target skill %q is locked — unlock it before applying this edit.", slug)
 					if out.conflict_note == "" {
 						out.conflict_note = lock_msg
@@ -1745,52 +1747,6 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 			}
 		}
 		out.preview = strings.to_string(pb)
-
-	case "skill_patch":
-		slug := strings.trim_space(p.skill_name)
-		if slug == "" do slug = "skill"
-		out.target_file = fmt.tprintf("skills/%s/SKILL.md", slug)
-		found := false
-		rec: Skill_Record
-		for sr in skills_snap {
-			if sr.meta.name == slug {
-				rec = sr
-				found = true
-				break
-			}
-		}
-		op_label := p.skill_op == "append_recovery" ? "appends an error recovery bullet to" : "appends a numbered step to"
-		ver := found ? rec.meta.version : p.skill_base_version
-		out.delivery = fmt.tprintf("If you turn this on: %s %s (v%d).", op_label, slug, ver)
-		if !found {
-			out.stale = true
-			out.patch_error = fmt.tprintf("Target skill %q no longer exists.", slug)
-			out.conflict_note = out.patch_error
-		} else if rec.meta.status == "archived" || rec.effective_status == "archived" {
-			out.stale = true
-			out.skill_locked = rec.meta.locked
-			out.skill_created_by = rec.meta.created_by
-			out.patch_error = fmt.tprintf("Target skill %q is archived and cannot be patched.", slug)
-			out.conflict_note = out.patch_error
-		} else {
-			out.current_body_hash = rec.body_hash
-			out.skill_locked = rec.meta.locked
-			out.skill_created_by = rec.meta.created_by
-			out.target_locked = rec.meta.locked
-			hash_changed := p.skill_base_hash != "" && rec.body_hash != p.skill_base_hash
-			out.stale = hash_changed || rec.meta.locked
-			_, diff_lines, perr := skill_patch_project(rec.body, p.skill_op, p.skill_patch_text, context.temp_allocator)
-			if perr != "" {
-				out.stale = true
-				out.patch_error = perr
-				if out.conflict_note == "" {
-					out.conflict_note = fmt.tprintf("Cannot apply edit to current skill: %s", perr)
-				}
-			} else {
-				out.patch_diff = diff_lines
-				out.preview = strings.join(diff_lines, "\n", context.temp_allocator)
-			}
-		}
 
 	case "rule_proposal":
 		rid := strings.trim_space(p.rule_id)

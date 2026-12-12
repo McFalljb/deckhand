@@ -3211,17 +3211,18 @@ cli_core_subcommands_reply :: proc(t: ^testing.T) {
 		usage:       string,
 		bad:         []string, // a usage error
 		timeout_ms:  int,
+		bad_name, bad_error: string, // its reply's command and error
 	}
 	cases := []Case {
-		{{"memory", "search", "x"}, "memory search", "memory_search", MEMORY_USAGE, {"memory", "search"}, DEFAULT_TIMEOUT_MS},
-		{{"memory", "rebuild"}, "memory rebuild", "memory_rebuild", MEMORY_USAGE, {"memory", "nope"}, 300_000},
-		{{"memory", "query", "SELECT 1"}, "memory query", "memory_query", MEMORY_USAGE, {"memory", "query"}, 60_000},
-		{{"memory", "read-session", "s1"}, "memory read-session", "memory_read_session", MEMORY_USAGE, {"memory", "read-session"}, 60_000},
-		{{"papercut", "list"}, "papercut list", "papercut_list", PAPERCUT_USAGE, {"papercut", "list", "--target", "bogus"}, DEFAULT_TIMEOUT_MS},
-		{{"review", "status"}, "review status", "review_digest", REVIEW_USAGE, {"review", "bogus"}, DEFAULT_TIMEOUT_MS},
-		{{"skill", "list"}, "skill list", "skill_list", SKILL_USAGE, {"skill", "nope"}, DEFAULT_TIMEOUT_MS},
-		{{"curator", "report"}, "curator report", "curator_report", CURATOR_USAGE, {"curator", "nope"}, DEFAULT_TIMEOUT_MS},
-		{{"rules", "list"}, "rules list", "rule_list", RULES_USAGE, {"rules", "nope"}, DEFAULT_TIMEOUT_MS},
+		{{"memory", "search", "x"}, "memory search", "memory_search", MEMORY_USAGE, {"memory", "search"}, DEFAULT_TIMEOUT_MS, "memory search", "QUERY is required: `deckhand memory search <query>`"},
+		{{"memory", "rebuild"}, "memory rebuild", "memory_rebuild", MEMORY_USAGE, {"memory", "nope"}, 300_000, "memory", fmt.tprintf("unknown memory subcommand %q\n%s", "nope", MEMORY_USAGE)},
+		{{"memory", "query", "SELECT 1"}, "memory query", "memory_query", MEMORY_USAGE, {"memory", "query"}, 60_000, "memory query", "SQL is required: `deckhand memory query <sql> [--session ID] [--limit N] [--account NAME] [--all-accounts]`"},
+		{{"memory", "read-session", "s1"}, "memory read-session", "memory_read_session", MEMORY_USAGE, {"memory", "read-session"}, 60_000, "memory read-session", "SESSION_ID is required: `deckhand memory read-session <sess_id> [--from N] [--to M] [--include-tools]`"},
+		{{"papercut", "list"}, "papercut list", "papercut_list", PAPERCUT_USAGE, {"papercut", "list", "--target", "bogus"}, DEFAULT_TIMEOUT_MS, "papercut list", "--target must be skill, tool, or deckhand"},
+		{{"review", "status"}, "review status", "review_digest", REVIEW_USAGE, {"review", "bogus"}, DEFAULT_TIMEOUT_MS, "review", `unknown review subcommand "bogus" (expected digest, run, or status)`},
+		{{"skill", "list"}, "skill list", "skill_list", SKILL_USAGE, {"skill", "nope"}, DEFAULT_TIMEOUT_MS, "skill", fmt.tprintf("unknown skill subcommand %q\n%s", "nope", SKILL_USAGE)},
+		{{"curator", "report"}, "curator report", "curator_report", CURATOR_USAGE, {"curator", "nope"}, DEFAULT_TIMEOUT_MS, "curator", fmt.tprintf("unknown curator subcommand %q\n%s", "nope", CURATOR_USAGE)},
+		{{"rules", "list"}, "rules list", "rule_list", RULES_USAGE, {"rules", "nope"}, DEFAULT_TIMEOUT_MS, "rules", fmt.tprintf("unknown rules subcommand %q\n%s", "nope", RULES_USAGE)},
 	}
 	for tc in cases {
 		ok_f: Fake
@@ -3248,7 +3249,9 @@ cli_core_subcommands_reply :: proc(t: ^testing.T) {
 		bad_c := test_ctx(&bad_f)
 		testing.expectf(t, run(&bad_c, tc.bad) == 2, "%s: usage", tc.name)
 		bad := out_obj(&bad_c)
-		testing.expectf(t, !is_true(bad, "ok") && get_text(bad, "usage") == tc.usage && get_text(bad, "error") != "", "%s: %s", tc.name, strings.to_string(bad_c.out))
+		testing.expectf(t, !is_true(bad, "ok") && get_text(bad, "usage") == tc.usage, "%s: %s", tc.name, strings.to_string(bad_c.out))
+		testing.expect_value(t, get_text(bad, "command"), tc.bad_name)
+		testing.expect_value(t, get_text(bad, "error"), tc.bad_error)
 		testing.expect_value(t, len(bad_f.sent), 0)
 	}
 }

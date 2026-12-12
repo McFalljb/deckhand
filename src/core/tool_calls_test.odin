@@ -1262,6 +1262,9 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(ref_p, ref_v1))
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 	r_find := run_command(Memory_Search{query = "refresh_path_id_canary_v1"}, ui)
+	// r_find kicked a sync since cooldown == 0; wait before mutating disk (a pass that walks
+	// ref_p mid-rewrite sees 0 bytes and drops its source, so Memory_Open finds nothing).
+	memory_sync_wait()
 	testing.expect(t, r_find.ok && strings.contains(r_find.data, `"id":"`), r_find.data)
 	chunk_id := ""
 	if id_pos := strings.index(r_find.data, `"id":"`); id_pos >= 0 {

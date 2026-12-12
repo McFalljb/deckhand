@@ -47,12 +47,12 @@ TN_FIXTURES := [?]Tr_Verb {
 	// notify_meta: an OS notification is written with its metadata (platform.notify_rich)
 	{"notify_meta", "", 0, proc(_: ^Tr, _: []string, _: map[string]string) {
 		platform.notify_rich = proc(title, body: string, m: Notify_Meta) {
-			fmt.sbprintf(&tr_cur.out, "  ! notify %q %q kind=%s session=%d tab=%d item=%q rev=%d job=%q front=%v\n", title, body, m.kind, m.session_id, m.tab_id, m.action_item_id, m.action_item_rev, m.job_id, m.front)
+			tr_write(tr_cur, fmt.tprintf("! notify %q %q kind=%s session=%d tab=%d item=%q rev=%d job=%q front=%v", title, body, m.kind, m.session_id, m.tab_id, m.action_item_id, m.action_item_rev, m.job_id, m.front))
 		}
 	}},
 	// notify_front: one asked to show while Deckhand is in front is written as such
 	{"notify_front", "", 0, proc(_: ^Tr, _: []string, _: map[string]string) {
-		platform.notify_front = proc(title, body: string) {fmt.sbprintf(&tr_cur.out, "  ! notify_front %q %q\n", title, body)}
+		platform.notify_front = proc(title, body: string) {tr_write(tr_cur, fmt.tprintf("! notify_front %q %q", title, body))}
 	}},
 }
 
@@ -91,7 +91,7 @@ TN_SETS := [?]Tr_Verb {
 		}
 		j.job_id = args[0]
 		tr.req += 1
-		fmt.sbprintf(&tr.out, "  [internal] %s\n", result_json(run_command(Notify_Post{job = j}, {kind = .Internal}, tr.req)))
+		tr_reply(tr, "internal", run_command(Notify_Post{job = j}, {kind = .Internal}, tr.req))
 	}},
 	// remote KIND title=T: another machine's entry (machine 7, nuc), as its mirror posts it
 	{"remote", "title", 1, proc(tr: ^Tr, args: []string, kv: map[string]string) {

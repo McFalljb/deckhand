@@ -1,0 +1,825 @@
+# The tab host (tabhost_route.odin): the commands a window hosts (browser, app, editor and Markdown
+# tabs, a terminal's link) go to it as tab_host.call; records change in the core from its answer;
+# no window, or a hub's, answers at once; a late answer ends the request, a missing one times out;
+# the tab host's own caller sends its reports and nothing else.
+
+# -- no window: every hosted command answers no_window at once (never pending); nothing changes
+fixture home
+fixture file new.txt "x\n"
+fixture file new.md "# x\n"
+fixture file other.txt "y\n"
+fixture session id=10 title=alpha tabs=101:pi.idle
+fixture tab 102 session=10 kind=browser url=https://a.example/
+fixture tab 103 session=10 kind=app
+fixture tab 104 session=10 kind=editor path=/tmp/x.txt
+fixture tab 105 session=10 kind=markdown path=/tmp/x.md
+fixture session id=20 title=beta tabs=201:pi.idle
+fixture tab 202 session=20 kind=browser url=https://b.example/
+set current_session 10
+  ~ sessions.current_session = 10
+as ui
+> {"type":"browser_open","session":10,"url":"https://x.example/"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_navigate","tab_id":102,"url":"https://y.example/"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_reload","tab_id":102}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_stop","tab_id":102}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_zoom","tab_id":102,"step":"in"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_find","tab_id":102,"text":"x"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_tabs","session":10}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_read","tab_id":102}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_screenshot","tab_id":102}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_wait","tab_id":102,"for":"load"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_console","tab_id":102}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_click","tab_id":102,"selector":"#b"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_type","tab_id":102,"text":"hi"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"browser_agent_stop","tab_id":102}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"new_app_tab","session":10,"argv":["/bin/true"]}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_restart","tab_id":103}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_input","tab_id":103,"events":[{"event":"x"}]}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_call","tab_id":103,"method":"tab.describe"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_screenshot","tab_id":103}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_inspect","tab_id":103,"on":true}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"open_file","path":"$HOME/new.txt","session":10}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"editor_state","tab_id":104}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"save_file","tab_id":104}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"goto","tab_id":104,"line":1}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"set_wrap","tab_id":104,"on":true}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"markdown_open","path":"$HOME/new.md","session":10}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"markdown_view","tab_id":105,"source":true}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"markdown_scroll","tab_id":105,"line":2}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"terminal_link","tab_id":101,"url":"https://z.example/"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+show host
+  waiting=0 answers=0
+
+# what the core keeps itself works without a window: an app's record (its process started, as the
+# window reports it), its events, keeping a tab
+set as_host {"app_update":{"tab_id":103,"status":"running"}}
+  [tab_host] {"ok":true}
+  ~ tabs:10[2].kind.app_tab.app_status = "running"
+as script
+> {"type":"app_events","tab_id":103,"topic":"log"}
+  [script] {"ok":true,"data":{"events":[],"next":0}}
+> {"type":"keep_tab","tab_id":104}
+  [script] {"ok":true}
+
+# -- a hub's window (this core's sessions viewed from another machine) hosts none of them: a
+# browser command answers browser_not_here, the rest no_window; nothing goes to it, no call and no
+# view of a tab (its path, its address)
+fixture window
+set window hub
+as ui
+> {"type":"browser_open","session":10,"url":"https://x.example/"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_navigate","tab_id":102,"url":"https://y.example/"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_reload","tab_id":102}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_stop","tab_id":102}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_zoom","tab_id":102,"step":"in"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_find","tab_id":102,"text":"x"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_tabs","session":10}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_read","tab_id":102}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_screenshot","tab_id":102}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_wait","tab_id":102,"for":"load"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_console","tab_id":102}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_click","tab_id":102,"selector":"#b"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_type","tab_id":102,"text":"hi"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_agent_stop","tab_id":102}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"new_app_tab","session":10,"argv":["/bin/true"]}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_restart","tab_id":103}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_input","tab_id":103,"events":[{"event":"x"}]}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_call","tab_id":103,"method":"tab.describe"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_screenshot","tab_id":103}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"app_inspect","tab_id":103,"on":true}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"open_file","path":"$HOME/new.txt","session":10}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"editor_state","tab_id":104}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"save_file","tab_id":104}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"goto","tab_id":104,"line":1}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"set_wrap","tab_id":104,"on":true}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"markdown_open","path":"$HOME/new.md","session":10}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"markdown_view","tab_id":105,"source":true}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"markdown_scroll","tab_id":105,"line":2}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"terminal_link","tab_id":101,"url":"https://z.example/"}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+show host
+  waiting=0 answers=0
+set views 102
+set views 104
+
+# -- a paired browser's link (the web client) hosts none of them either: a browser command answers
+# browser_not_here, the rest no_window; nothing goes to it
+set window web
+> {"type":"browser_open","session":10,"url":"https://x.example/"}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"browser_reload","tab_id":102}
+  [ui] {"ok":false,"error":"no browser here: browser tabs run only on the machine they belong to, in its own Deckhand window, and this machine has none (its sessions are viewed from another machine, or it has no window)","data":{"code":"browser_not_here"}}
+> {"type":"app_restart","tab_id":103}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+> {"type":"open_file","path":"$HOME/new.txt","session":10}
+  [ui] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+show host
+  waiting=0 answers=0
+
+# -- this Mac's window: each one goes to it as one call, and its answer comes back
+set window here
+> {"type":"browser_open","session":10,"url":"https://x.example/"}
+  ! host call browser_open tab=13 req=66 caller=ui
+  [ui] {"ok":true,"created_id":13}
+  ~ panels:13.# = 0
+  ~ panes:10.panes[0].active = 13
+  ~ sessions.open_sessions[0].active_tab = 13
+  ~ tabs:10.# = 6
+  ~ tabs:10[5] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 13, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+> {"type":"browser_navigate","tab_id":102,"url":"https://y.example/"}
+  ! host call browser_navigate tab=0 req=67 caller=ui
+  [ui] {"ok":true}
+  ~ tabs:10[1].kind.browser_tab.url = "https://y.example/"
+> {"type":"browser_reload","tab_id":102}
+  ! host call browser_reload tab=0 req=68 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_stop","tab_id":102}
+  ! host call browser_stop tab=0 req=69 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_zoom","tab_id":102,"step":"in"}
+  ! host call browser_zoom tab=0 req=70 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_find","tab_id":102,"text":"x"}
+  ! host call browser_find tab=0 req=71 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_tabs","session":10}
+  ! host call browser_tabs tab=0 req=72 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=73 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_screenshot","tab_id":102}
+  ! host call browser_screenshot tab=0 req=74 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_wait","tab_id":102,"for":"load"}
+  ! host call browser_wait tab=0 req=75 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_console","tab_id":102}
+  ! host call browser_console tab=0 req=76 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_click","tab_id":102,"selector":"#b"}
+  ! host call browser_click tab=0 req=77 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_type","tab_id":102,"text":"hi"}
+  ! host call browser_type tab=0 req=78 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_agent_stop","tab_id":102}
+  ! host call browser_agent_stop tab=0 req=79 caller=ui
+  [ui] {"ok":true}
+> {"type":"new_app_tab","session":10,"argv":["/bin/true"]}
+  ! host call new_app_tab tab=14 req=80 caller=ui
+  [ui] {"ok":true,"created_id":14}
+  ~ panels:14.# = 0
+  ~ panes:10.panes[0].active = 14
+  ~ sessions.open_sessions[0].active_tab = 14
+  ~ sessions.open_sessions[0].shown_at = <now>
+  ~ tabs:10.# = 7
+  ~ tabs:10[6] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 14, kind.app_tab.app_status = "starting", kind.app_tab.argv.# = 1, kind.app_tab.argv[0] = "/bin/true", kind.app_tab.cwd = "/tmp/proj", kind.app_tab.exit_code = -1, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "true", unseen = false, waiting = false}
+> {"type":"app_restart","tab_id":103}
+  ! host call app_restart tab=0 req=81 caller=ui
+  [ui] {"ok":true}
+  ~ tabs:10[2].kind.app_tab.app_status = "starting"
+> {"type":"app_input","tab_id":103,"events":[{"event":"x"}]}
+  ! host call app_input tab=0 req=82 caller=ui
+  [ui] {"ok":true}
+> {"type":"app_call","tab_id":103,"method":"tab.describe"}
+  ! host call app_call tab=0 req=83 caller=ui
+  [ui] {"ok":true}
+> {"type":"app_screenshot","tab_id":103}
+  ! host call app_screenshot tab=0 req=84 caller=ui
+  [ui] {"ok":true}
+> {"type":"app_inspect","tab_id":103,"on":true}
+  ! host call app_inspect tab=0 req=85 caller=ui
+  [ui] {"ok":true}
+> {"type":"open_file","path":"$HOME/new.txt","session":10}
+  ! host call open_file tab=15 req=86 caller=ui
+  [ui] {"ok":true,"created_id":15}
+  ~ panels:15.# = 0
+  ~ panes:10.panes[0].active = 15
+  ~ sessions.open_sessions[0].active_tab = 15
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:10.# = 8
+  ~ tabs:10[7] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 15, kind.editor_tab.path = "$HOME/new.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "file", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "new.txt", unseen = false, waiting = false}
+> {"type":"editor_state","tab_id":104}
+  ! host call editor_state tab=0 req=87 caller=ui
+  [ui] {"ok":true}
+> {"type":"save_file","tab_id":104}
+  ! host call save_file tab=0 req=88 caller=ui
+  [ui] {"ok":true}
+> {"type":"goto","tab_id":104,"line":1}
+  ! host call goto tab=0 req=89 caller=ui
+  [ui] {"ok":true}
+> {"type":"set_wrap","tab_id":104,"on":true}
+  ! host call set_wrap tab=0 req=90 caller=ui
+  [ui] {"ok":true}
+> {"type":"markdown_open","path":"$HOME/new.md","session":10}
+  ! host call markdown_open tab=16 req=91 caller=ui
+  [ui] {"ok":true,"created_id":16}
+  ~ panels:16.# = 0
+  ~ panes:10.panes[0].active = 16
+  ~ sessions.open_sessions[0].active_tab = 16
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:10.# = 9
+  ~ tabs:10[8] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 16, kind.markdown_tab.path = "$HOME/new.md", kind.markdown_tab.source = false, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "new.md", unseen = false, waiting = false}
+> {"type":"markdown_view","tab_id":105,"source":true}
+  ! host call markdown_view tab=0 req=92 caller=ui
+  [ui] {"ok":true}
+  ~ tabs:10[4].kind.markdown_tab.source = true
+> {"type":"markdown_scroll","tab_id":105,"line":2}
+  ! host call markdown_scroll tab=0 req=93 caller=ui
+  [ui] {"ok":true}
+> {"type":"terminal_link","tab_id":101,"url":"https://z.example/"}
+  ! host call terminal_link tab=17 req=94 caller=ui
+  [ui] {"ok":true,"created_id":17}
+  ~ panels:17.# = 0
+  ~ panes:10.panes[0].active = 17
+  ~ sessions.open_sessions[0].active_tab = 17
+  ~ tabs:10.# = 10
+  ~ tabs:10[9] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 17, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://z.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+show host
+  waiting=0 answers=0
+
+# -- records follow the answer: an agent's new tab in its own session, under the id the core gave
+# it, its address without the user name and password, the user's screen unmoved; refused: no
+# record, the URL kept; the core's checks come before any call
+set current_session 20
+  ~ sessions.current_session = 20
+as panel:101
+> {"type":"browser_open","url":"https://user:pw@x.example/p"}
+  ! host call browser_open tab=18 req=95 caller=panel
+  [panel:101] {"ok":true,"created_id":18}
+  ~ panels:18.# = 0
+  ~ tabs:10.# = 11
+  ~ tabs:10[10] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 18, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/p", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+set host refuse
+> {"type":"browser_open","url":"https://x.example/q"}
+  ! host call browser_open tab=19 req=96 caller=panel
+  [panel:101] {"ok":false,"error":"the window says no"}
+> {"type":"browser_navigate","tab_id":102,"url":"https://moved.example/"}
+  ! host call browser_navigate tab=0 req=97 caller=panel
+  [panel:101] {"ok":false,"error":"the window says no"}
+set host ok
+> {"type":"browser_navigate","tab_id":102,"url":"https://moved.example/"}
+  ! host call browser_navigate tab=0 req=98 caller=panel
+  [panel:101] {"ok":true}
+  ~ tabs:10[1].kind.browser_tab.url = "https://moved.example/"
+> {"type":"browser_read","tab_id":202}
+  [panel:101] {"ok":false,"error":"a pi tab drives only its own session's browser tabs"}
+> {"type":"browser_navigate","tab_id":102,"url":"file:///etc/passwd"}
+  [panel:101] {"ok":false,"error":"file: addresses are opened by the user only"}
+as ui
+> {"type":"new_app_tab","session":10,"argv":["/bin/true"],"title":"t"}
+  ! host call new_app_tab tab=20 req=101 caller=ui
+  [ui] {"ok":true,"created_id":20}
+  ~ panels:20.# = 0
+  ~ panes:10.panes[0].active = 20
+  ~ sessions.current_session = 10
+  ~ sessions.open_sessions[0].active_tab = 20
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ tabs:10.# = 12
+  ~ tabs:10[11] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 20, kind.app_tab.app_status = "starting", kind.app_tab.argv.# = 1, kind.app_tab.argv[0] = "/bin/true", kind.app_tab.cwd = "/tmp/proj", kind.app_tab.exit_code = -1, live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "t", unseen = false, waiting = false}
+
+# -- late answers (the window does not answer at once): pending, then finished with the record;
+# never answered: timeout at the deadline; answered pending: the window's finished ends it, one
+# for a request nobody waits for is dropped; the window going ends what it had with no_window
+set host silent
+as script
+> {"type":"browser_open","session":10,"url":"https://late.example/"}
+  ! host call browser_open tab=21 req=102 caller=script
+  [script] {"ok":true,"pending":true}
+set answer
+  ! finished req=102 {"ok":true,"created_id":21}
+  ~ panels:21.# = 0
+  ~ panes:10.panes[0].active = 21
+  ~ sessions.open_sessions[0].active_tab = 21
+  ~ tabs:10.# = 13
+  ~ tabs:10[12] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 21, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://late.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+> {"type":"browser_reload","tab_id":102}
+  ! host call browser_reload tab=0 req=103 caller=script
+  [script] {"ok":true,"pending":true}
+set host_clock tick
+set host_clock expire
+  ! finished req=103 {"ok":false,"error":"the window did not answer in time","data":{"code":"timeout"}}
+show host
+  waiting=0 answers=0
+set host pending
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=104 caller=script
+  [script] {"ok":true,"pending":true}
+show host
+  waiting=1 answers=0
+set done 999 data={"text":"stolen"}
+set done last private data={"text":"hi"}
+  ! finished req=104 private {"ok":true,"data":{"text":"hi"}}
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=105 caller=script
+  [script] {"ok":true,"pending":true}
+set window detach
+  ! finished req=105 {"ok":false,"error":"the window went away before it answered","data":{"code":"no_window"}}
+> {"type":"browser_read","tab_id":102}
+  [script] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+fixture window
+
+# -- the window's own wait (an upload's bar) is the core's backstop too; ended while its call ran:
+# one finished, never a timeout after it; ended before the core read the call's answer: once, a
+# read's text private; a late console or network answer private; a late answer that is pending
+# waits on; answers to calls nobody runs not kept; a link that refuses the call: no_window at once
+set host pending wait=180s
+> {"type":"browser_click","tab_id":102,"selector":"#b"}
+  ! host call browser_click tab=0 req=107 caller=script
+  [script] {"ok":true,"pending":true}
+set host_clock 90s
+set host_clock tick
+set done last
+  ! finished req=107 {"ok":true}
+set host pending
+> {"type":"browser_click","tab_id":102,"selector":"#b"}
+  ! host call browser_click tab=0 req=108 caller=script
+  [script] {"ok":true,"pending":true}
+set host_clock 90s
+set host_clock tick
+  ! finished req=108 {"ok":false,"error":"the window did not answer in time","data":{"code":"timeout"}}
+set host pending end_first
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=109 caller=script
+  ! finished req=109 private {"ok":true,"data":{"early":true}}
+  [script] {"ok":true,"pending":true}
+show host
+  waiting=0 answers=0
+# known gap: the core adds no privacy of its own on this branch; only the window's flag protects
+# it (PR body, Found, not changed)
+set host pending end_first public
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=110 caller=script
+  ! finished req=110 {"ok":true,"data":{"early":true}}
+  [script] {"ok":true,"pending":true}
+show host
+  waiting=0 answers=0
+set host_clock expire
+set host silent
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=111 caller=script
+  [script] {"ok":true,"pending":true}
+set done last data={"text":"hi"}
+  ! finished req=111 private {"ok":true,"data":{"text":"hi"}}
+set answer pending
+set host_clock expire
+show host
+  waiting=0 answers=0
+> {"type":"browser_console","tab_id":102}
+  ! host call browser_console tab=0 req=112 caller=script
+  [script] {"ok":true,"pending":true}
+set answer private data={"lines":["secret"]}
+  ! finished req=112 private {"ok":true,"data":{"lines":["secret"]}}
+> {"type":"browser_network","tab_id":102}
+  ! host call browser_network tab=0 req=113 caller=script
+  [script] {"ok":true,"pending":true}
+set answer data={"requests":["secret"]}
+  ! finished req=113 private {"ok":true,"data":{"requests":["secret"]}}
+set host silent
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=114 caller=script
+  [script] {"ok":true,"pending":true}
+set answer pending
+show host
+  waiting=1 answers=0
+set done last data={"text":"later"}
+  ! finished req=114 private {"ok":true,"data":{"text":"later"}}
+set answer_id h99999 data={"x":1}
+set answer
+show host
+  waiting=0 answers=0
+set host ok
+set window close
+> {"type":"browser_reload","tab_id":102}
+  [script] {"ok":false,"error":"no window: this tab's page, app or file view lives in Deckhand's window, and none is attached","data":{"code":"no_window"}}
+show host
+  waiting=0 answers=0
+set window detach
+fixture window
+
+# -- the tab host's caller (a page's or an app's reports) sends nothing else: a parked
+# confirmation stays parked, its policy is fixed; a popup opens in its opener's session (beta's
+# page, alpha on screen), never from a tab that is not a browser's; over the link a report runs,
+# anything else is refused before it runs, and the window cannot even send one
+set current_session 10
+as ui
+> {"type":"set_close_confirm","tab_kind":"browser","rule":"always"}
+  [ui] {"ok":true}
+  ~ settings.settings.confirm_close.browser = "always"
+as control
+> {"type":"close_tab","tab_id":102}
+  ! window parked "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running." by_user
+  [control] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.","by":"user","id":22}}
+  ~ confirmations.pending_confirmations.# = 1
+  ~ confirmations.pending_confirmations[0] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "control", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 102, command.type = "close_tab", id = 22, key = "", summary = "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.", token = "<token#1>"}
+set as_host {"close_tab":{"tab_id":102,"confirm":"$token"}}
+  $token = "<token#1>"
+  [tab_host] {"ok":false,"error":"not allowed for this caller"}
+as ui
+> {"type":"set_confirm_policy","caller":"tab_host","class":"tab_close","mode":"auto"}
+  [ui] {"ok":false,"error":"ui, internal, tab_host and mod callers have fixed policies"}
+set as_host {"browser_popup_open":{"opener":202,"url":"https://pop.example/"}}
+  ! window View_Open tab_id=23 kind=Browser_Tab{url = "https://pop.example/", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
+  [tab_host] {"ok":true,"created_id":23}
+  ~ panels:23.# = 0
+  ~ panes:20.panes[0].active = 23
+  ~ sessions.open_sessions[1].active_tab = 23
+  ~ tabs:20.# = 3
+  ~ tabs:20[2] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 23, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+set as_host {"browser_popup_open":{"opener":101,"url":"https://pop.example/"}}
+  [tab_host] {"ok":false,"error":"not a browser tab"}
+set window send {"v":1,"type":"tab_host.event","id":"e1","now":true,"command":{"set_theme":{"name":"warm"}}}
+  ! window {"id":"e1","v":1,"type":"result","result":{"ok":false,"error":"tab_host.event: set_theme is not one this link carries"}}
+set report {"browser_update":{"tab_id":102,"what":["title"],"title":"From the page"}}
+  ! window {"id":"e1","v":1,"type":"result","request_id":"<inbox>","result":{"ok":true}}
+  ~ tabs:10[1].title = "From the page"
+set report {"close_tab":{"tab_id":102}}
+  ! host cannot send close_tab
+
+# -- links are checked in the core whatever the window answers: a Markdown link leaves Deckhand
+# only as http, https or mailto; a web page's popup never to a file: address, a file: page's may
+set host ok data={"follow":"external"}
+> {"type":"markdown_link","tab_id":105,"url":"file:///etc/passwd"}
+  ! host call markdown_link tab=0 req=122 caller=ui
+  [ui] {"ok":false,"error":"only http, https and mailto links open outside Deckhand"}
+> {"type":"markdown_link","tab_id":105,"url":"javascript:alert(1)"}
+  ! host call markdown_link tab=0 req=123 caller=ui
+  [ui] {"ok":false,"error":"only http, https and mailto links open outside Deckhand"}
+> {"type":"markdown_link","tab_id":105,"url":"x-app://do"}
+  ! host call markdown_link tab=0 req=124 caller=ui
+  [ui] {"ok":false,"error":"only http, https and mailto links open outside Deckhand"}
+> {"type":"markdown_link","tab_id":105,"url":"/etc/hosts"}
+  ! host call markdown_link tab=0 req=125 caller=ui
+  [ui] {"ok":false,"error":"only http, https and mailto links open outside Deckhand"}
+> {"type":"markdown_link","tab_id":105,"url":"https://ok.example/"}
+  ! host call markdown_link tab=0 req=126 caller=ui
+  ! window Open_Url text="https://ok.example/"
+  [ui] {"ok":true}
+> {"type":"markdown_link","tab_id":105,"url":"mailto:a@example.invalid"}
+  ! host call markdown_link tab=0 req=127 caller=ui
+  ! window Open_Url text="mailto:a@example.invalid"
+  [ui] {"ok":true}
+set host ok
+set as_host {"browser_popup_open":{"opener":202,"url":"file:///etc/passwd"}}
+  [tab_host] {"ok":false,"error":"file: addresses open from a file: page only"}
+set as_host {"browser_popup_open":{"opener":202,"url":"https://pop.example/"}}
+  ! window View_Open tab_id=24 kind=Browser_Tab{url = "https://pop.example/", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
+  [tab_host] {"ok":true,"created_id":24}
+  ~ panels:24.# = 0
+  ~ panes:20.panes[0].active = 24
+  ~ sessions.open_sessions[1].active_tab = 24
+  ~ tabs:20.# = 4
+  ~ tabs:20[3] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 24, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+fixture tab 106 session=10 kind=browser url=file:///tmp/a.html
+set as_host {"browser_popup_open":{"opener":106,"url":"file:///tmp/b.html"}}
+  ! window View_Open tab_id=25 kind=Browser_Tab{url = "file:///tmp/b.html", loading = false, can_back = false, can_forward = false, blocked_popup = ""}
+  [tab_host] {"ok":true,"created_id":25}
+  ~ panels:25.# = 0
+  ~ panes:10.panes[0].active = 25
+  ~ sessions.open_sessions[0].active_tab = 25
+  ~ tabs:10.# = 15
+  ~ tabs:10[14] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 25, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "file:///tmp/b.html", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+
+# -- open_file in the background (the window's Settings page over alpha: no current session,
+# alpha shown before): the new tab in alpha's focused pane, shown there, the screen unmoved; an
+# open tab to the front there, still behind; without background the session focused
+> {"type":"focus_tab","tab_id":101}
+  [ui] {"ok":true}
+  ~ panes:10.panes[0].active = 101
+  ~ sessions.open_sessions[0].active_tab = 101
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+set current_session 0
+  ~ sessions.current_session = 0
+set shown_before 10
+  ~ sessions.shown_before = 10
+> {"type":"open_file","path":"$HOME/other.txt","session":10,"background":true}
+  ! host call open_file tab=26 req=132 caller=ui
+  [ui] {"ok":true,"created_id":26}
+  ~ panels:26.# = 0
+  ~ panes:10.panes[0].active = 26
+  ~ sessions.open_sessions[0].active_tab = 26
+  ~ tabs:10.# = 16
+  ~ tabs:10[15] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 26, kind.editor_tab.path = "$HOME/other.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "file", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "other.txt", unseen = false, waiting = false}
+> {"type":"focus_tab","tab_id":101}
+  [ui] {"ok":true}
+  ~ panes:10.panes[0].active = 101
+  ~ sessions.current_session = 10
+  ~ sessions.open_sessions[0].active_tab = 101
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ sessions.shown_before = 0
+set current_session 0
+  ~ sessions.current_session = 0
+set shown_before 10
+  ~ sessions.shown_before = 10
+> {"type":"open_file","path":"$HOME/other.txt","session":10,"background":true}
+  [ui] {"ok":true,"created_id":26}
+  ~ panes:10.panes[0].active = 26
+  ~ sessions.open_sessions[0].active_tab = 26
+> {"type":"open_file","path":"$HOME/other.txt","session":10}
+  [ui] {"ok":true,"created_id":26}
+  ~ sessions.current_session = 10
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+  ~ sessions.shown_before = 0
+
+# -- the core's checks inside the commands: a pi tab opens browser tabs in its own session only,
+# and drives only browser tabs; a control caller names the session
+as panel:101
+> {"type":"browser_open","session":20,"url":"https://x.example/"}
+  [panel:101] {"ok":false,"error":"a pi tab opens browser tabs in its own session only"}
+> {"type":"browser_navigate","tab_id":103,"url":"https://x.example/"}
+  [panel:101] {"ok":false,"error":"not a browser tab"}
+> {"type":"browser_navigate","tab_id":202,"url":"https://x.example/"}
+  [panel:101] {"ok":false,"error":"a pi tab drives only its own session's browser tabs"}
+as control
+> {"type":"browser_open","url":"https://x.example/"}
+  [control] {"ok":false,"error":"session is needed (which session the browser tab belongs to)"}
+> {"type":"browser_open","session":20,"url":"https://x.example/"}
+  ! host call browser_open tab=27 req=140 caller=control
+  [control] {"ok":true,"created_id":27}
+  ~ panels:27.# = 0
+  ~ tabs:20.# = 5
+  ~ tabs:20[4] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 27, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 2, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+
+# -- Home (Atlas's session): a caller outside it opens and drives nothing there; its own pi tab and
+# the user may
+fixture session id=30 title=atlas tabs=301:pi.idle
+set session:30.home true
+  ~ sessions.open_sessions[2].home = true
+set home 30
+  ~ sessions.home = 30
+fixture tab 302 session=30 kind=browser url=https://h.example/
+as control
+> {"type":"browser_open","session":30,"url":"https://x.example/"}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+> {"type":"browser_reload","tab_id":302}
+  [control] {"ok":false,"error":"only the user shows or acts on Atlas"}
+as panel:101
+> {"type":"browser_reload","tab_id":302}
+  [panel:101] {"ok":false,"error":"only the user shows or acts on Atlas"}
+as panel:301
+> {"type":"browser_open","url":"https://x.example/"}
+  ! host call browser_open tab=29 req=144 caller=panel
+  [panel:301] {"ok":true,"created_id":29}
+  ~ panels:29.# = 0
+  ~ tabs:30.# = 3
+  ~ tabs:30[2] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 29, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 28, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+> {"type":"browser_reload","tab_id":302}
+  ! host call browser_reload tab=0 req=145 caller=panel
+  [panel:301] {"ok":true}
+as ui
+> {"type":"browser_open","session":30,"url":"https://x.example/"}
+  ! host call browser_open tab=30 req=146 caller=ui
+  [ui] {"ok":true,"created_id":30}
+  ~ panels:30.# = 0
+  ~ panes:30.panes[0].active = 30
+  ~ sessions.open_sessions[2].active_tab = 30
+  ~ tabs:30.# = 4
+  ~ tabs:30[3] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 30, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://x.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 28, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+
+# -- the browser bar's commands: back and forward only with history, the popup bar only with a
+# blocked popup (opened in the opener's session, or just closed), the rest go to the window
+set as_host {"browser_update":{"tab_id":102,"what":["nav"],"can_back":false,"can_forward":false}}
+  [tab_host] {"ok":true}
+> {"type":"browser_back","tab_id":102}
+  [ui] {"ok":false,"error":"nothing to go back to"}
+> {"type":"browser_forward","tab_id":102}
+  [ui] {"ok":false,"error":"nothing to go forward to"}
+> {"type":"browser_popup","tab_id":102,"open":true}
+  [ui] {"ok":false,"error":"no popup was blocked"}
+set as_host {"browser_update":{"tab_id":102,"what":["nav","blocked"],"can_back":true,"can_forward":true,"blocked":"https://pop.example/"}}
+  [tab_host] {"ok":true}
+  ~ tabs:10[1].kind.browser_tab.blocked_popup = "https://pop.example/"
+  ~ tabs:10[1].kind.browser_tab.can_back = true
+  ~ tabs:10[1].kind.browser_tab.can_forward = true
+> {"type":"browser_back","tab_id":102}
+  ! host call browser_back tab=0 req=152 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_forward","tab_id":102}
+  ! host call browser_forward tab=0 req=153 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_popup","tab_id":102,"open":true}
+  ! host call browser_popup tab=31 req=154 caller=ui
+  [ui] {"ok":true,"created_id":31}
+  ~ panels:31.# = 0
+  ~ panes:10.panes[0].active = 31
+  ~ sessions.open_sessions[0].active_tab = 31
+  ~ tabs:10.# = 17
+  ~ tabs:10[16] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 31, kind.browser_tab.blocked_popup = "", kind.browser_tab.can_back = false, kind.browser_tab.can_forward = false, kind.browser_tab.loading = false, kind.browser_tab.url = "https://pop.example/", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "Browser", unseen = false, waiting = false}
+  ~ tabs:10[1].kind.browser_tab.blocked_popup = ""
+set as_host {"browser_update":{"tab_id":102,"what":["blocked"],"blocked":"https://pop2.example/"}}
+  [tab_host] {"ok":true}
+  ~ tabs:10[1].kind.browser_tab.blocked_popup = "https://pop2.example/"
+> {"type":"browser_popup","tab_id":102,"open":false}
+  ! host call browser_popup tab=0 req=156 caller=ui
+  [ui] {"ok":true}
+  ~ tabs:10[1].kind.browser_tab.blocked_popup = ""
+> {"type":"browser_comments","session":10}
+  ! host call browser_comments tab=0 req=157 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_download","download_id":7,"op":"reveal"}
+  ! host call browser_download tab=0 req=158 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_upload_answer","tab_id":102,"allow":true}
+  ! host call browser_upload_answer tab=0 req=159 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_find_close","tab_id":102}
+  ! host call browser_find_close tab=0 req=160 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_dialog","tab_id":102,"ok":true}
+  ! host call browser_dialog tab=0 req=161 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_permission","tab_id":102,"allow":false}
+  ! host call browser_permission tab=0 req=162 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_edit","tab_id":102,"op":"copy"}
+  ! host call browser_edit tab=0 req=163 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_devtools","tab_id":102}
+  ! host call browser_devtools tab=0 req=164 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_external","tab_id":102}
+  ! host call browser_external tab=0 req=165 caller=ui
+  [ui] {"ok":true}
+> {"type":"browser_upload_answer","tab_id":103,"allow":true}
+  [ui] {"ok":false,"error":"not a browser tab"}
+
+# -- the editor's: a diff tab per file and kind (asked again: the same tab), against head or disk
+# only; reload asks another caller first (unsaved changes unknown with no answer about them);
+# keep_buffer goes to the window
+as ui
+> {"type":"diff_file","tab_id":104,"against":"head"}
+  ! host call diff_file tab=32 req=167 caller=ui
+  [ui] {"ok":true,"created_id":32}
+  ~ panels:32.# = 0
+  ~ panes:10.panes[0].active = 32
+  ~ sessions.open_sessions[0].active_tab = 32
+  ~ tabs:10.# = 18
+  ~ tabs:10[17] = {agent = "unknown", blockers.# = 0, bridge_at = 0, cwd = "", exit.code = 0, exit.known = false, exit.signal = 0, has_term = false, held = 0, held_away = 0, id = 32, kind.editor_tab.path = "/tmp/x.txt", kind.editor_tab.preview = false, kind.editor_tab.view = "diff_head", live.app_connected = false, live.away = 0, live.changes_busy = "", live.changes_notice = "", live.changes_notice_err = false, live.claude_background = 0, live.claude_quiet = false, live.claude_restart = "idle", live.claude_status = "", live.claude_typed = false, live.claude_wait = "none", live.codex_signed_out = false, live.dead = false, live.held = false, live.held_term = 0, live.holder_degraded = false, live.holder_lost = false, live.inexact = false, live.pid = 0, live.restart_wait = false, machine = 0, nudge_notice = "", output_recent = false, pane = 1, pinned = false, prog.app = "", prog.at = 0, prog.id = "", prog.kind = "none", prog.msg = "", prog.progress = 0, prog.records = 0, prog.state = "none", prog.title = "", question = false, reload.all = false, reload.extras = 0, reload.flags = false, reload.integration_stale = false, reload.note = "", reload.queued = "none", reload.stale = false, reload.stale_gen = 0, reload.started = false, reload.step = "none", reload.version = "", status = "running", status_key = 0, status_since = 0, title = "x.txt ↔ HEAD", unseen = false, waiting = false}
+> {"type":"diff_file","tab_id":104,"against":"head"}
+  ! host call diff_file tab=32 req=168 caller=ui
+  [ui] {"ok":true,"created_id":32}
+> {"type":"diff_file","tab_id":104,"against":"file"}
+  [ui] {"ok":false,"error":"against: head or disk"}
+> {"type":"reload_file","tab_id":104}
+  ! host call reload_file tab=0 req=170 caller=ui
+  [ui] {"ok":true}
+as script
+> {"type":"reload_file","tab_id":104}
+  ! window parked "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?" by_user
+  [script] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?","by":"user","id":33}}
+  ~ confirmations.pending_confirmations.# = 2
+  ~ confirmations.pending_confirmations[1] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "script", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 104, command.type = "reload_file", id = 33, key = "", summary = "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?", token = "<token#2>"}
+> {"type":"keep_buffer","tab_id":104}
+  ! host call keep_buffer tab=0 req=172 caller=script
+  [script] {"ok":true}
+
+# -- app_close is close_tab's: the user's close rule asks; confirmed once with its token it
+# closes; the same token again (the tab gone, or another tab) closes nothing
+as ui
+fixture tab 107 session=10 kind=app
+fixture tab 108 session=10 kind=app
+> {"type":"set_close_confirm","tab_kind":"app","rule":"always"}
+  [ui] {"ok":true}
+  ~ settings.settings.confirm_close.app = "always"
+> {"type":"app_close","tab_id":107}
+  ! window parked "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running."
+  [ui] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"token":"<token#3>","summary":"Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.","by":"caller","id":34}}
+  ~ confirmations.pending_confirmations.# = 3
+  ~ confirmations.pending_confirmations[2] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "ui", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 107, command.type = "close_tab", id = 34, key = "", summary = "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.", token = "<token#3>"}
+> {"type":"app_close","tab_id":107,"confirm":$last(token)}
+  $last(token) = "<token#3>"
+  ! window View_Drop tab_id=107
+  [ui] {"ok":true}
+  ~ confirmations.pending_confirmations.# = 2
+  ~ confirmations.pending_confirmations[2] gone
+  ~ panels:107 gone
+  ~ tabs:10.# = 19
+  ~ tabs:10[18].id = 108
+  ~ tabs:10[18].title = "tab 108"
+  ~ tabs:10[19] gone
+> {"type":"app_close","tab_id":107,"confirm":$last(token)}
+  $last(token) = "<token#3>"
+  [ui] {"ok":false,"error":"no such app tab"}
+> {"type":"app_close","tab_id":108,"confirm":$last(token)}
+  $last(token) = "<token#3>"
+  [ui] {"ok":false,"error":"unknown or expired confirmation token"}
+
+# -- a terminal's link: external (the user's ⌘-click) or mailto goes to the default browser (the
+# window's open_url), never a tab; any other scheme is refused
+> {"type":"terminal_link","tab_id":101,"url":"https://ext.example/","external":true}
+  ! window Open_Url text="https://ext.example/"
+  [ui] {"ok":true}
+> {"type":"terminal_link","tab_id":101,"url":"mailto:a@example.invalid"}
+  ! window Open_Url text="mailto:a@example.invalid"
+  [ui] {"ok":true}
+> {"type":"terminal_link","tab_id":101,"url":"javascript:alert(1)"}
+  [ui] {"ok":false,"error":"only http, https and mailto links open from a terminal"}
+
+# -- a request's own timeout is the core's backstop for it (an app call's exactly, a page wait's
+# at least the default), and every wait past its deadline ends at once
+set host pending
+> {"type":"app_call","tab_id":103,"method":"slow","timeout_ms":200000}
+  ! host call app_call tab=0 req=181 caller=ui
+  [ui] {"ok":true,"pending":true}
+> {"type":"app_call","tab_id":103,"method":"quick","timeout_ms":5000}
+  ! host call app_call tab=0 req=182 caller=ui
+  [ui] {"ok":true,"pending":true}
+> {"type":"browser_wait","tab_id":102,"for":"load","timeout_ms":200000}
+  ! host call browser_wait tab=0 req=183 caller=ui
+  [ui] {"ok":true,"pending":true}
+> {"type":"browser_wait","tab_id":102,"for":"load","timeout_ms":5000}
+  ! host call browser_wait tab=0 req=184 caller=ui
+  [ui] {"ok":true,"pending":true}
+set host_clock 30s
+set host_clock tick
+  ! finished req=182 {"ok":false,"error":"the window did not answer in time","data":{"code":"timeout"}}
+show host
+  waiting=3 answers=0
+set host_clock 60s
+set host_clock tick
+  ! finished req=184 {"ok":false,"error":"the window did not answer in time","data":{"code":"timeout"}}
+show host
+  waiting=2 answers=0
+set host_clock 60s
+set host_clock tick
+show host
+  waiting=2 answers=0
+set host_clock expire
+  ! finished req=183 {"ok":false,"error":"the window did not answer in time","data":{"code":"timeout"}}
+  ! finished req=181 {"ok":false,"error":"the window did not answer in time","data":{"code":"timeout"}}
+show host
+  waiting=0 answers=0
+
+# -- cancelled: the requester cancels a call the window has not answered; its late answer finishes
+# nothing
+set host silent
+> {"type":"browser_read","tab_id":102}
+  ! host call browser_read tab=0 req=185 caller=ui
+  [ui] {"ok":true,"pending":true}
+set host ok
+set cancel last
+  ! host call request_cancel tab=0 req=186 caller=internal
+  [internal] {"ok":true}
+show host
+  waiting=0 answers=0
+set answer data={"text":"late"}
+show host
+  waiting=0 answers=0

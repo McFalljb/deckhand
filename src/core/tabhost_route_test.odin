@@ -1,9 +1,9 @@
 package core
 
-// Tab host routing (tabhost_route.odin; design §10.2, M3-G), with a fake window: the core sends
-// tab_host.call and takes the window's finished; records change in the core from the answer; no
-// window answers no_window at once; a late answer completes the request, a missing one times out;
-// the tab_host caller sends its reports and nothing else.
+// Tab host routing (tabhost_route.odin; design §10.2, M3-G) by hand: what tests/cmd/tabhost.cmd
+// cannot show. A call's message round trip (the window's side), the tab host's caller with no
+// token, open_file's Atlas fallback, which starts a stand-in pi, and the answer with no window
+// off macOS (the script runs on macOS only).
 
 import "base:runtime"
 import "core:encoding/json"
@@ -136,281 +136,31 @@ fh_done :: proc() {
 	fh_dir = ""
 }
 
-@(private = "file")
-fh_argv := [?]string{"/bin/true"}
-@(private = "file")
-fh_events := [?]string{`{"event":"x"}`}
-
-// The commands a window hosts, one of each, aimed at alpha's tabs (as a script: the user's rights).
-@(private = "file")
-fh_routed :: proc(a, ta, app, ed, md, pa: u64) -> []Command {
-	list := [?]Command {
-		Browser_Open{session = a, url = "https://x.example/"},
-		Browser_Navigate{tab_id = ta, url = "https://y.example/"},
-		Browser_Reload{tab_id = ta},
-		Browser_Stop{tab_id = ta},
-		Browser_Zoom{tab_id = ta},
-		Browser_Find{tab_id = ta, text = "x"},
-		Browser_Tabs{session = a},
-		Browser_Read{tab_id = ta},
-		Browser_Screenshot{tab_id = ta},
-		Browser_Page_Wait{tab_id = ta},
-		Browser_Console{tab_id = ta},
-		Browser_Click{tab_id = ta, target = {selector = "#b"}},
-		Browser_Type{tab_id = ta, text = "hi"},
-		Browser_Agent_Stop{tab_id = ta},
-		New_App_Tab{session = a, argv = fh_argv[:]},
-		App_Restart{tab_id = app},
-		App_Input{tab_id = app, events = fh_events[:]},
-		App_Call{tab_id = app, method = "tab.describe"},
-		App_Screenshot{tab_id = app},
-		App_Inspect{tab_id = app, on = true},
-		Open_File{path = fmt.tprintf("%s/new.txt", fh_dir), session = a},
-		Editor_State{tab_id = ed},
-		Save_File{tab_id = ed},
-		Goto_Line{tab_id = ed, line = 1},
-		Set_Wrap{tab_id = ed, on = true},
-		Markdown_Open{path = fmt.tprintf("%s/new.md", fh_dir), session = a},
-		Markdown_Set_View{tab_id = md, source = true},
-		Markdown_Scroll{tab_id = md, line = 2},
-		Terminal_Link{tab_id = pa, url = "https://z.example/"},
-	}
-	return slice_clone_temp(list[:])
-}
-
-@(private = "file")
-slice_clone_temp :: proc(x: []Command) -> []Command {
-	out := make([]Command, len(x), context.temp_allocator)
-	copy(out, x)
-	return out
-}
-
-// No window: every routed command answers no_window at once (never a hang), and nothing changes.
+// No window: a routed command answers at once, nothing changes. Off macOS a browser command
+// answers browser_not_here (no window ever runs a browser there), the rest no_window; on macOS
+// both no_window. (tests/cmd/tabhost.cmd runs on macOS only: this is the other half.)
 @(test)
-tab_host_no_window :: proc(t: ^testing.T) {
+tab_host_absent_off_macos :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	a, _, pa, ta, app, ed, md, _, _ := fh_begin(attach = false)
+	a, _, _, ta, _, ed, _, _, _ := fh_begin(attach = false)
 	defer fh_done()
-	for c in fh_routed(a, ta, app, ed, md, pa) {
-		before := len(find_session(a).tabs)
-		v := state.version
-		r := run_command(c, {kind = .UI}, 77)
-		want := "no_window"
-		when ODIN_OS != .Darwin do if strings.has_prefix(command_type(c), "browser_") do want = "browser_not_here" // no window ever runs there
-		testing.expectf(t, !r.ok && json_path(r.data, "code") == want, "%s: %v, want %s", command_type(c), r, want)
-		testing.expectf(t, !r.pending, "%s: never pending without a window", command_type(c))
-		testing.expectf(t, len(find_session(a).tabs) == before && state.version == v, "%s: nothing changed", command_type(c))
-	}
-	testing.expect_value(t, tab_host_waiting(), 0)
-	// what the core keeps itself still works without a window: records and the project's files
-	r := run_command(App_Update{tab_id = app, status = .Running}, {kind = .Internal})
-	testing.expect(t, r.ok)
-	_, tab, _ := find_tab(app)
-	testing.expect_value(t, tab.kind.(App_Tab).app_status, App_Status.Running)
-	r = run_command(App_Events{tab_id = app}, {kind = .Script})
-	testing.expectf(t, r.ok, "app_events without a window: %v", r)
-	r = run_command(Keep_Tab{tab_id = ed}, {kind = .Script})
-	testing.expectf(t, r.ok, "keep_tab is the record's: %v", r)
-}
-
-// Another machine's window (a hub: this core's sessions are viewed from there) hosts none of this
-// core's tabs (§8.2): nothing goes to it as a tab_host.call. Browser commands answer
-// browser_not_here (this machine has no Deckhand browser now), the rest no_window; never pending,
-// nothing changes. (A core with no window on this Mac still answers no_window: one may come back.)
-@(test)
-tab_host_hub_hosts_nothing :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, pa, ta, app, ed, md, _, _ := fh_begin()
-	defer fh_done()
-	window_link_for_test().hub = true
-	defer window_link_for_test().hub = false
-	for c in fh_routed(a, ta, app, ed, md, pa) {
-		before := len(find_session(a).tabs)
-		v := state.version
-		r := run_command(c, {kind = .UI}, 77)
-		want := strings.has_prefix(command_type(c), "browser_") ? "browser_not_here" : "no_window"
-		testing.expectf(t, !r.ok && json_path(r.data, "code") == want, "%s: %v, want %s", command_type(c), r, want)
-		if want == "browser_not_here" do testing.expectf(t, strings.contains(r.error, "only on the machine"), "%s: %q", command_type(c), r.error)
-		testing.expectf(t, !r.pending, "%s: never pending", command_type(c))
-		testing.expectf(t, len(find_session(a).tabs) == before && state.version == v, "%s: nothing changed", command_type(c))
-	}
-	testing.expectf(t, len(fh.calls) == 0, "nothing went to the hub: %v", fh.calls)
-	testing.expect_value(t, tab_host_waiting(), 0)
-	// nor any view of this core's tabs (their paths and addresses stay here), nor a link to open
-	window_view_open(ta, Browser_Tab{url = "https://a.example/"})
-	window_view_open(ed, Editor_Tab{path = "/tmp/x.txt"})
-	window_view_goto(ed, 3, "")
-	window_view_moved(ed, "/tmp/y.txt")
-	window_view_drop(ed)
-	testing.expectf(t, fh.requests == 0, "no window.request went to the hub: %d", fh.requests)
-}
-
-// With a window: each routed command goes to it as one tab_host.call, and its answer comes back.
-@(test)
-tab_host_routes_every_command :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, pa, ta, app, ed, md, _, _ := fh_begin()
-	defer fh_done()
-	cmds := fh_routed(a, ta, app, ed, md, pa)
-	for c in cmds {
-		n := len(fh.calls)
-		r := run_command(c, {kind = .UI}, 88)
-		testing.expectf(t, len(fh.calls) == n + 1 && fh.calls[n] == command_type(c), "%s: one call: %v", command_type(c), fh.calls[n:])
-		testing.expectf(t, r.ok, "%s: %v", command_type(c), r)
+	browser := "no_window"
+	when ODIN_OS != .Darwin do browser = "browser_not_here"
+	for c in ([]struct {cmd: Command, want: string}{{Browser_Reload{tab_id = ta}, browser}, {Browser_Open{session = a, url = "https://x.example/"}, browser}, {Reload_File{tab_id = ed}, "no_window"}}) {
+		before, v := len(find_session(a).tabs), state.version
+		r := run_command(c.cmd, {kind = .UI}, 77)
+		testing.expectf(t, !r.ok && !r.pending && json_path(r.data, "code") == c.want, "%s: %v, want %s", command_type(c.cmd), r, c.want)
+		testing.expectf(t, len(find_session(a).tabs) == before && state.version == v, "%s: nothing changed", command_type(c.cmd))
 	}
 	testing.expect_value(t, tab_host_waiting(), 0)
 }
 
-// Records change in the core, from the window's answer: a new tab only when the window made its
-// view, under the id the core gave it; a refused navigation leaves the URL.
+// The tab host's caller has no socket token, and its confirmations are never automatic (no
+// command it may send asks: tests/cmd/tabhost.cmd's reports).
 @(test)
-tab_host_records_follow_the_answer :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, b, pa, ta, _, _, _, _, _ := fh_begin()
-	defer fh_done()
-	state.current_session = b // on screen: beta
-	agent := Caller{kind = .Panel, tab_id = pa}
-	r := run_command(Browser_Open{url = "https://user:pw@x.example/p"}, agent)
-	testing.expectf(t, r.ok && r.created_id == fh.last_tab && r.created_id != 0, "%v (call tab %d)", r, fh.last_tab)
-	s, tab, _ := find_tab(r.created_id)
-	testing.expect(t, s != nil && s.id == a, "in the agent's own session")
-	testing.expect_value(t, tab.kind.(Browser_Tab).url, "https://x.example/p") // no user name or password
-	testing.expect_value(t, state.current_session, b) // an agent never changes what the user sees
-	// the window refuses: no record
-	fh.refuse = true
-	n := len(find_session(a).tabs)
-	r = run_command(Browser_Open{url = "https://x.example/q"}, agent)
-	testing.expect(t, !r.ok)
-	testing.expect_value(t, len(find_session(a).tabs), n)
-	r = run_command(Browser_Navigate{tab_id = ta, url = "https://moved.example/"}, agent)
-	testing.expect(t, !r.ok)
-	_, tab, _ = find_tab(ta)
-	testing.expect_value(t, tab.kind.(Browser_Tab).url, "https://a.example/")
-	fh.refuse = false
-	r = run_command(Browser_Navigate{tab_id = ta, url = "https://moved.example/"}, agent)
-	testing.expect(t, r.ok)
-	_, tab, _ = find_tab(ta)
-	testing.expect_value(t, tab.kind.(Browser_Tab).url, "https://moved.example/")
-	// the checks are the core's, before any call: another session's tab, a file: address
-	calls := len(fh.calls)
-	r = run_command(Browser_Read{tab_id = state.open_sessions[1].tabs[1].id}, agent)
-	testing.expect_value(t, r.error, "a pi tab drives only its own session's browser tabs")
-	r = run_command(Browser_Navigate{tab_id = ta, url = "file:///etc/passwd"}, agent)
-	testing.expect_value(t, r.error, "file: addresses are opened by the user only")
-	testing.expect_value(t, len(fh.calls), calls)
-	// an app the window started: its record (status) in the core
-	r = run_command(New_App_Tab{session = a, argv = []string{"/bin/true"}, title = "t"}, {kind = .UI})
-	testing.expect(t, r.ok && r.created_id != 0)
-	_, tab, _ = find_tab(r.created_id)
-	at, is := tab.kind.(App_Tab)
-	testing.expect(t, is && at.exit_code == -1 && len(at.argv) == 1 && at.argv[0] == "/bin/true", "the app tab's record")
-}
-
-// The window does not answer at once (M4): the agent hears pending, then finished when the answer
-// comes (with the record), or timeout at the deadline; a request answered pending ends with the
-// window's finished, and only one the core waits for.
-@(test)
-tab_host_late_answers_and_timeouts :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, ta, _, _, _, _, _ := fh_begin()
-	defer fh_done()
-	fh.silent = true
-	r := run_command(Browser_Open{session = a, url = "https://late.example/"}, {kind = .Script}, 501)
-	testing.expect(t, r.ok && r.pending, "pending until the window answers")
-	tab_id := fh.last_tab
-	_, tab, _ := find_tab(tab_id)
-	testing.expect(t, tab == nil, "no record yet")
-	fh_send(tab_host_msg_finished(fh.last_id, {ok = true, created_id = tab_id}, true))
-	window_link_pump()
-	if testing.expect_value(t, len(fh.events), 1) {
-		testing.expect_value(t, fh.events[0].request_id, 501)
-		testing.expect(t, fh.events[0].result.ok && fh.events[0].result.created_id == tab_id)
-	}
-	_, tab, _ = find_tab(tab_id)
-	testing.expect(t, tab != nil, "the record, once the window answered")
-	// never answered: timeout
-	r = run_command(Browser_Reload{tab_id = ta}, {kind = .Script}, 502)
-	testing.expect(t, r.pending)
-	tab_host_tick()
-	testing.expect_value(t, len(fh.events), 1) // not yet
-	tab_host_expire_for_test()
-	tab_host_tick()
-	if testing.expect_value(t, len(fh.events), 2) {
-		testing.expect_value(t, fh.events[1].request_id, 502)
-		testing.expect_value(t, json_path(fh.events[1].result.data, "code"), "timeout")
-	}
-	testing.expect_value(t, tab_host_waiting(), 0)
-	// answered pending: the window's finished ends it; one for a request nobody waits for is dropped
-	fh.silent, fh.pending = false, true
-	r = run_command(Browser_Read{tab_id = ta}, {kind = .Script}, 503)
-	testing.expect(t, r.ok && r.pending)
-	testing.expect_value(t, tab_host_waiting(), 1)
-	fh_send(tab_host_msg_done(999, {ok = true, data = `{"text":"stolen"}`}))
-	fh_send(tab_host_msg_done(503, {ok = true, data = `{"text":"hi"}`}, private = true))
-	window_link_pump()
-	if testing.expect_value(t, len(fh.events), 3) {
-		testing.expect_value(t, fh.events[2].request_id, 503)
-		testing.expect(t, fh.events[2].private)
-		testing.expect_value(t, json_path(fh.events[2].result.data, "text"), "hi")
-	}
-	// the window goes with a request in flight: it ends with no_window
-	r = run_command(Browser_Read{tab_id = ta}, {kind = .Script}, 504)
-	testing.expect(t, r.pending)
-	core_detach_window()
-	if testing.expect_value(t, len(fh.events), 4) {
-		testing.expect_value(t, fh.events[3].request_id, 504)
-		testing.expect_value(t, json_path(fh.events[3].result.data, "code"), "no_window")
-	}
-	r = run_command(Browser_Read{tab_id = ta}, {kind = .Script}, 505)
-	testing.expect_value(t, json_path(r.data, "code"), ODIN_OS == .Darwin ? "no_window" : "browser_not_here") // no window ever runs on Linux
-}
-
-// The tab_host caller (a page's or an app's reports): TAB_HOST_COMMANDS and nothing else, so it
-// can never confirm a parked confirmation, change a setting or open a tab in another session.
-@(test)
-tab_host_caller_is_reports_only :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, b, pa, ta, _, _, _, _, tb := fh_begin()
-	defer fh_done()
-	page := Caller{kind = .Tab_Host}
-	// every command type but the reports: refused (tests/authority/matrix.golden, host); no spec lists it
-	for s in COMMAND_SPECS do testing.expectf(t, !who_allows(.Tab_Host, s.who), "%s: listed for tab_host", s.type)
-	// a parked confirmation stays parked
-	state.settings.confirm_close[.Browser] = .Always
-	r := run_command(Close_Tab{tab_id = ta}, {kind = .Control})
-	testing.expect_value(t, r.error, "needs_confirmation")
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-	tok := state.pending_confirmations[0].token
-	r = run_command(Close_Tab{tab_id = ta, confirm = tok}, page)
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-	_, tab, _ := find_tab(ta)
-	testing.expect(t, tab != nil, "the tab is still open")
-	// its policy is fixed
-	r = run_command(Set_Confirm_Policy{caller = .Tab_Host, class = .Tab_Close, mode = .Auto}, {kind = .UI})
-	testing.expect(t, !r.ok, "tab_host's policy is fixed")
-	testing.expect_value(t, confirm_mode(page, .Tab_Close), Confirm_Mode.Ask)
-	// a popup opens in its opener's session (beta's page, alpha on screen), never another
-	r = run_command(Browser_Popup_Open{opener = tb, url = "https://pop.example/"}, page)
-	testing.expect(t, r.ok && r.created_id != 0)
-	s, _, _ := find_tab(r.created_id)
-	testing.expect(t, s != nil && s.id == b, "in the opener's session")
-	testing.expect_value(t, state.current_session, a)
-	r = run_command(Browser_Popup_Open{opener = pa, url = "https://pop.example/"}, page)
-	testing.expect_value(t, r.error, "not a browser tab")
-	// over the link: a report runs as tab_host; anything else is refused before it runs
-	fh_send(`{"v":1,"type":"tab_host.event","id":"e1","now":true,"command":{"set_theme":{"name":"warm"}}}`)
-	window_link_pump()
-	testing.expect(t, state.settings.theme != .Warm)
-	text, ok := tab_host_msg_event(Browser_Update{tab_id = ta, what = {.Title}, title = "From the page"}, "e2", now = true)
-	testing.expect(t, ok)
-	fh_send(text)
-	window_link_pump()
-	_, tab, _ = find_tab(ta)
-	testing.expect_value(t, tab.title, "From the page")
-	_, ok = tab_host_msg_event(Close_Tab{tab_id = ta}, "e3")
-	testing.expect(t, !ok, "the window cannot even encode another command as a report")
-	// and no socket token stands for it
-	testing.expect(t, !token_caller_ok({kind = .Tab_Host}))
+tab_host_caller_has_no_token_or_policy :: proc(t: ^testing.T) {
+	testing.expect(t, !token_caller_ok({kind = .Tab_Host}), "no socket token stands for it")
+	testing.expect_value(t, confirm_mode({kind = .Tab_Host}, .Tab_Close), Confirm_Mode.Ask)
 }
 
 // A call's message round trip: the window reads the command and the caller the core sent.
@@ -433,152 +183,6 @@ tab_host_call_message_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, rerr, "")
 	testing.expect(t, r.ok && r.created_id == 5 && r.data == `{"a":[1,2]}`)
 	_ = time.Second
-}
-
-// Round 1 of the G+H review: a window's own wait (an upload's bar) is the core's backstop too; a
-// request the window ended during its own call, or before the core read the call's answer, ends
-// once; a late answer keeps private; answers to calls nobody runs are dropped; a link that
-// refuses the call answers no_window at once.
-@(test)
-tab_host_waits_and_ends_once :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	_, _, _, ta, _, _, _, _, _ := fh_begin()
-	defer fh_done()
-	// an upload's bar may wait 120 s for the user: 90 s on, the core still waits
-	fh.pending, fh.wait = true, 180 * time.Second
-	r := run_command(Browser_Click{tab_id = ta, target = {selector = "#b"}}, {kind = .Script}, 601)
-	testing.expect(t, r.ok && r.pending)
-	tab_host_age_for_test(90 * time.Second)
-	tab_host_tick()
-	testing.expect_value(t, len(fh.events), 0)
-	fh_send(tab_host_msg_done(601, {ok = true}))
-	window_link_pump()
-	if testing.expect_value(t, len(fh.events), 1) do testing.expect(t, fh.events[0].result.ok, "the window's own end")
-	// without a wait of its own: the command's (70 s) — 90 s on, timeout
-	fh.wait = 0
-	r = run_command(Browser_Click{tab_id = ta, target = {selector = "#b"}}, {kind = .Script}, 602)
-	tab_host_age_for_test(90 * time.Second)
-	tab_host_tick()
-	if testing.expect_value(t, len(fh.events), 2) do testing.expect_value(t, json_path(fh.events[1].result.data, "code"), "timeout")
-	// ended while its call ran, then answered pending: one finished, never a timeout after it
-	fh.end_first = true
-	r = run_command(Browser_Read{tab_id = ta}, {kind = .Script}, 603)
-	testing.expect(t, r.pending)
-	testing.expect_value(t, tab_host_waiting(), 0)
-	tab_host_expire_for_test()
-	tab_host_tick()
-	if testing.expect_value(t, len(fh.events), 3) do testing.expect_value(t, json_path(fh.events[2].result.data, "early"), "true")
-	fh.end_first = false
-	// M4: the finished comes before the core read the call's answer; then the answer, pending
-	fh.silent = true
-	r = run_command(Browser_Read{tab_id = ta}, {kind = .Script}, 604)
-	id := strings.clone(fh.last_id, context.temp_allocator)
-	fh_send(tab_host_msg_done(604, {ok = true, data = `{"text":"hi"}`}))
-	window_link_pump()
-	if testing.expect_value(t, len(fh.events), 4) {
-		testing.expect_value(t, fh.events[3].request_id, 604)
-		testing.expect(t, fh.events[3].private, "a read's text is private")
-	}
-	fh_send(tab_host_msg_finished(id, {ok = true, pending = true}, false))
-	window_link_pump()
-	tab_host_expire_for_test()
-	tab_host_tick()
-	testing.expect_value(t, len(fh.events), 4)
-	testing.expect_value(t, tab_host_waiting(), 0)
-	// a late answer with a page's content: private (the window says so; the core knows it too)
-	r = run_command(Browser_Console{tab_id = ta}, {kind = .Script}, 605)
-	fh_send(tab_host_msg_finished(fh.last_id, {ok = true, data = `{"lines":["secret"]}`}, false, private = true))
-	r = run_command(Browser_Network{tab_id = ta}, {kind = .Script}, 606)
-	fh_send(tab_host_msg_finished(fh.last_id, {ok = true, data = `{"requests":["secret"]}`}, false))
-	window_link_pump()
-	if testing.expect_value(t, len(fh.events), 6) {
-		testing.expect(t, fh.events[4].request_id == 605 && fh.events[4].private, "console: private")
-		testing.expect(t, fh.events[5].request_id == 606 && fh.events[5].private, "network: private")
-	}
-	// answers to calls nobody runs (timed out, never sent) are not kept
-	fh_send(tab_host_msg_finished("h99999", {ok = true, data = `{"x":1}`}, false))
-	fh_send(tab_host_msg_finished(id, {ok = true}, false))
-	window_link_pump()
-	testing.expect_value(t, tab_host_answers_for_test(), 0)
-	// the link refuses the call (closed): no_window at once, nothing waits
-	fh.silent = false
-	cw.mem_close(fh.end)
-	r = run_command(Browser_Reload{tab_id = ta}, {kind = .Script}, 607)
-	testing.expect(t, !r.pending, "not pending")
-	testing.expect_value(t, json_path(r.data, "code"), "no_window")
-	testing.expect_value(t, tab_host_waiting(), 0)
-}
-
-// Defence in depth: whatever the window answers, a Markdown link leaves Deckhand only as http,
-// https or mailto, and a page's popup opens a file: address only from a file: page.
-@(test)
-tab_host_links_checked_in_core :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, _, _, _, _, md, _, tb := fh_begin()
-	defer fh_done()
-	opened := &fh.opened // the window opens them (window.request open_url)
-	fh.data = `{"follow":"external"}`
-	for u in ([]string{"file:///etc/passwd", "javascript:alert(1)", "x-app://do", "/etc/hosts"}) {
-		r := run_command(Markdown_Follow{tab_id = md, url = u}, {kind = .UI})
-		testing.expectf(t, !r.ok, "%s: refused", u)
-	}
-	testing.expect_value(t, len(opened^), 0)
-	r := run_command(Markdown_Follow{tab_id = md, url = "https://ok.example/"}, {kind = .UI})
-	testing.expect(t, r.ok)
-	r = run_command(Markdown_Follow{tab_id = md, url = "mailto:a@example.invalid"}, {kind = .UI})
-	testing.expect(t, r.ok)
-	testing.expect_value(t, len(opened^), 2)
-	fh.data = ""
-	page := Caller{kind = .Tab_Host}
-	r = run_command(Browser_Popup_Open{opener = tb, url = "file:///etc/passwd"}, page)
-	testing.expect(t, !r.ok, "a web page's popup to a file: address")
-	r = run_command(Browser_Popup_Open{opener = tb, url = "https://pop.example/"}, page)
-	testing.expect(t, r.ok)
-	// a file: page may (the user opened it)
-	s := &state.open_sessions[0]
-	_ = a
-	for &tab in s.tabs do if bt, is := &tab.kind.(Browser_Tab); is {
-		delete(bt.url)
-		bt.url = strings.clone("file:///tmp/a.html")
-		r = run_command(Browser_Popup_Open{opener = tab.id, url = "file:///tmp/b.html"}, page)
-		testing.expect(t, r.ok, "from a file: page")
-		break
-	}
-}
-
-// open_file background (the window's Settings page, shown over alpha: current_session 0,
-// shown_before alpha): the new tab opens in alpha's focused pane and is its shown tab, and an
-// open tab comes to the front there, with current_session and shown_before as they were;
-// without background the session is focused.
-@(test)
-tab_host_open_file_background :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	a, _, pa, _, _, _, _, _, _ := fh_begin()
-	defer fh_done()
-	state.shown_before, state.current_session = a, 0 // what show_no_session leaves
-	n := len(find_session(a).tabs)
-	path := fmt.tprintf("%s/new.txt", fh_dir)
-	r := run_command(Open_File{path = path, session = a, background = true}, {kind = .UI})
-	testing.expectf(t, r.ok && r.created_id != 0, "%v", r)
-	s := find_session(a)
-	testing.expect_value(t, len(s.tabs), n + 1)
-	testing.expect_value(t, s.active_tab, r.created_id)
-	testing.expect_value(t, session_focused_id(s), r.created_id) // in the session's focused pane, shown there
-	testing.expect_value(t, state.current_session, 0)
-	testing.expect_value(t, state.shown_before, a)
-	// an open tab: to the front, still behind
-	opened := r.created_id
-	session_show_tab(find_session(a), pa)
-	r = run_command(Open_File{path = path, session = a, background = true}, {kind = .UI})
-	testing.expectf(t, r.ok && r.created_id == opened, "%v", r)
-	testing.expect_value(t, session_focused_id(find_session(a)), opened)
-	testing.expect_value(t, len(find_session(a).tabs), n + 1)
-	testing.expect_value(t, state.current_session, 0)
-	testing.expect_value(t, state.shown_before, a)
-	// without background: the session focused
-	r = run_command(Open_File{path = path, session = a}, {kind = .UI})
-	testing.expect(t, r.ok)
-	testing.expect_value(t, state.current_session, a)
 }
 
 // open_file background with no session, from the user (the window's Settings page over no

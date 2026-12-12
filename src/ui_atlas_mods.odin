@@ -112,21 +112,18 @@ atlas_mods_click :: proc(h: Hit_Atlas) -> bool {
 	case .Mod_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			m := atlas_page.mods[h.idx]
-			if atlas_mod_mutating(m.id) do break
 			mid := strings.clone(m.id, context.temp_allocator)
 			_ = atlas_op_start(.Mod_Approve, core.Mod_Approve{id = mid, hash = m.hash}, key = mid)
 		}
 	case .Mod_Disable:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			m := atlas_page.mods[h.idx]
-			if atlas_mod_mutating(m.id) do break
 			mid := strings.clone(m.id, context.temp_allocator)
 			_ = atlas_op_start(.Mod_Disable, core.Mod_Disable{id = mid}, key = mid)
 		}
 	case .Mod_Revert:
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			m := atlas_page.mods[h.idx]
-			if atlas_mod_mutating(m.id) do break
 			mid := strings.clone(m.id, context.temp_allocator)
 			_ = atlas_op_start(.Mod_Revert, core.Mod_Revert{id = mid}, key = mid)
 		}

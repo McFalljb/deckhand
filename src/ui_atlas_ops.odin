@@ -147,6 +147,10 @@ Atlas_Async_Op :: struct {
 	bval:      bool,   // refresh / next_enabled / broad_projects
 }
 
+// Operations on the same non-empty row key interlock, including during a refresh hold.
+// None leaves admission to the caller (e.g. single-flight, supersession or a Settings guard).
+Atlas_Op_Row :: enum u8 {None, Mod, Skill, Rule, Subprof}
+
 Atlas_Op_Spec :: struct {
 	fail_msg:           string,
 	ok_msg:             string,
@@ -155,6 +159,7 @@ Atlas_Op_Spec :: struct {
 	refresh_on_err:     bool,
 	hold_until_refresh: bool, // keep derived mutating true after ok reply until invalidated resource refresh lands
 	silent_err:         bool,
+	row:                Atlas_Op_Row,
 	// Optional hooks:
 	//   on_raw: takes full ownership of applying r (including !r.ok / r.pending)
 	//   on_done: runs on r.ok && !r.pending; returns true if it already toasted (suppresses ok_msg)
@@ -644,25 +649,29 @@ atlas_row_mutating :: proc(kind: Atlas_Op_Kind, key := "", uval: u64 = 0) -> boo
 	return atlas_op_in_flight(kind, key, uval)
 }
 
+@(private = "file")
+atlas_group_mutating :: proc(row: Atlas_Op_Row, key: string) -> bool {
+	if row == .None || key == "" do return false
+	for &op in atlas_page.ops {
+		if op.key == key && atlas_op_spec(op.kind).row == row do return true
+	}
+	return false
+}
+
 atlas_mod_mutating :: proc(id: string) -> bool {
-	return id != "" && (atlas_op_in_flight(.Mod_Approve, id) || atlas_op_in_flight(.Mod_Disable, id) || atlas_op_in_flight(.Mod_Revert, id))
+	return atlas_group_mutating(.Mod, id)
 }
 
 atlas_skill_mutating :: proc(name: string) -> bool {
-	return name != "" && (
-		atlas_op_in_flight(.Skill_Graduate, name) ||
-		atlas_op_in_flight(.Skill_Archive, name) ||
-		atlas_op_in_flight(.Skill_Unarchive, name) ||
-		atlas_op_in_flight(.Skill_Remove, name) ||
-		atlas_op_in_flight(.Skill_Trust_Assets, name))
+	return atlas_group_mutating(.Skill, name)
 }
 
 atlas_rule_mutating :: proc(id: string) -> bool {
-	return id != "" && (atlas_op_in_flight(.Rule_Approve, id) || atlas_op_in_flight(.Rule_Reject, id))
+	return atlas_group_mutating(.Rule, id)
 }
 
 atlas_subprof_mutating :: proc(pk: string) -> bool {
-	return pk != "" && (atlas_op_in_flight(.Subprof_Reset, pk) || atlas_op_in_flight(.Subprof_Patch, pk) || atlas_op_in_flight(.Subprof_Delete, pk))
+	return atlas_group_mutating(.Subprof, pk)
 }
 
 atlas_weekly_mutating :: proc(id: string, change_id: u64) -> bool {
@@ -709,15 +718,15 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Subprof_Edit_Create:
 		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_edit_create_done, on_fail = atlas_subprof_edit_create_fail}
 	case .Subprof_Reset:
-		return {fail_msg = "Could not reset subagent profile", ok_msg = "Reset subagent profile to built-in default", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
+		return {row = .Subprof, fail_msg = "Could not reset subagent profile", ok_msg = "Reset subagent profile to built-in default", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
 	case .Subprof_Patch:
-		return {fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done, on_fail = sp_sub_patch_fail}
+		return {row = .Subprof, fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done, on_fail = sp_sub_patch_fail}
 	case .Subprof_Create:
 		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_create_done, on_fail = atlas_subprof_create_fail}
 	case .Subprof_Clone:
 		return {fail_msg = "Could not clone subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_clone_done, on_fail = atlas_subprof_clone_fail}
 	case .Subprof_Delete:
-		return {fail_msg = "Could not delete subagent profile", ok_msg = "Deleted subagent profile (undoable in Change Log)", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
+		return {row = .Subprof, fail_msg = "Could not delete subagent profile", ok_msg = "Deleted subagent profile (undoable in Change Log)", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
 	case .Subprof_Adopt:
 		return {fail_msg = "Could not adopt native subagent", ok_msg = "Adopted native subagent into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_done, on_fail = atlas_subprof_adopt_fail}
 	case .Subprof_Adopt_All:
@@ -739,27 +748,27 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Mod_Restart_Safe:
 		return {fail_msg = "Restart without mods failed", ok_msg = "Mods paused & hosts stopped", invalidates = {.Mods, .Overview}, refresh_all = true}
 	case .Mod_Approve:
-		return {fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
+		return {row = .Mod, fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Mod_Disable:
-		return {fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
+		return {row = .Mod, fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Mod_Revert:
-		return {fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
+		return {row = .Mod, fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Skill_Graduate:
-		return {fail_msg = "Graduate failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+		return {row = .Skill, fail_msg = "Graduate failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
 	case .Skill_Archive:
-		return {fail_msg = "Archive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+		return {row = .Skill, fail_msg = "Archive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
 	case .Skill_Unarchive:
-		return {fail_msg = "Unarchive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+		return {row = .Skill, fail_msg = "Unarchive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
 	case .Skill_Remove:
-		return {fail_msg = "Could not remove skill", invalidates = {.Skills, .Adoptions}, on_done = atlas_skill_remove_done, on_fail = atlas_skill_remove_fail}
+		return {row = .Skill, fail_msg = "Could not remove skill", invalidates = {.Skills, .Adoptions}, on_done = atlas_skill_remove_done, on_fail = atlas_skill_remove_fail}
 	case .Skill_Trust_Assets:
-		return {fail_msg = "Could not sync skill files", invalidates = {.Skills}, on_done = atlas_skill_trust_done}
+		return {row = .Skill, fail_msg = "Could not sync skill files", invalidates = {.Skills}, on_done = atlas_skill_trust_done}
 	case .Inst_Set_Mode:
 		return {fail_msg = "Could not update instruction mode", invalidates = {.Instructions}, on_done = atlas_inst_set_mode_done}
 	case .Rule_Approve:
-		return {fail_msg = "Approve failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
+		return {row = .Rule, fail_msg = "Approve failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
 	case .Rule_Reject:
-		return {fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
+		return {row = .Rule, fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
 	case .Rule_Prune:
 		return {fail_msg = "Could not queue pruning proposals", refresh_all = true, on_done = atlas_rule_prune_done}
 	case .Health_Retry:
@@ -777,6 +786,12 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 }
 
 atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false, now := false) -> bool {
+	// Native removal checks only other removals by source path, not skills by name.
+	if kind == .Skill_Remove && arg1 == "native" {
+		if atlas_op_in_flight(kind, key) do return false
+	} else if len(atlas_page.ops) > 0 && atlas_group_mutating(atlas_op_spec(kind).row, key) {
+		return false
+	}
 	heap := runtime.heap_allocator()
 	key_t := strings.clone(key, context.temp_allocator)
 	arg1_t := strings.clone(arg1, context.temp_allocator)

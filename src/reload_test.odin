@@ -258,6 +258,9 @@ reload_version_change :: proc(t: ^testing.T) {
 	ids := r_reset("alpha", "beta")
 	defer r_done()
 	dir := core.tk_dir(t, "pd-reload")
+	// Only the idle tab actually starts a process on restart.
+	delete(state.open_sessions[0].cwd)
+	state.open_sessions[0].cwd = strings.clone(core.tk_dir(t, "pd-reload-alpha"))
 	pkg := fmt.tprintf("%s/package.json", dir)
 	_ = os.write_entire_file(pkg, transmute([]u8)string(`{"name":"pi","version":"1.0.0"}`))
 	core.tk_env(t, "DECKHAND_PI_PACKAGE", pkg)

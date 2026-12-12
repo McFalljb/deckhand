@@ -598,6 +598,7 @@ new_sessions_are_listed :: proc(t: ^testing.T) {
 	os.set_env("HOME", home)
 	chats := fmt.tprintf("%s/Chats", home)
 	proj := fmt.tprintf("%s/code/alpha", home)
+	testing.expect(t, os.make_directory_all(proj) == nil)
 	sb_session(store_dir(home, chats), chats, "chat-1", "Plan a trip", 1, time.Hour)
 	sb_session(store_dir(home, proj), proj, "a1", "Write the notes", 1, time.Hour)
 	core.rescan_now()

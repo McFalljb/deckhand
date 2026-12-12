@@ -58,8 +58,15 @@ palette_fuzzy_score :: proc(t: ^testing.T) {
 @(test)
 palette_search_ranking :: proc(t: ^testing.T) {
 	context.allocator = reset()
-	core.run_command(core.Add_Project{cwd = "/tmp/recipe-box"})
-	core.run_command(core.Add_Project{cwd = "/tmp/garden"})
+	dir := core.tk_dir(t, "pd-palette")
+	recipe := fmt.tprintf("%s/recipe-box", dir)
+	garden := fmt.tprintf("%s/garden", dir)
+	testing.expect(t, os.make_directory_all(recipe) == nil)
+	testing.expect(t, os.make_directory_all(garden) == nil)
+	recipe_key := fmt.tprintf("project:%s", recipe)
+	garden_key := fmt.tprintf("project:%s", garden)
+	core.run_command(core.Add_Project{cwd = recipe})
+	core.run_command(core.Add_Project{cwd = garden})
 	sess := core.run_command(core.New_Chat{project_id = state.selected_project}).created_id
 	testing.expect(t, sess != 0)
 
@@ -68,12 +75,12 @@ palette_search_ranking :: proc(t: ^testing.T) {
 	testing.expect_value(t, all[0].key, "action:new_session") // no data dir, so no Chats: New chat is not offered
 	testing.expect(t, index_of(all, "action:close_tab") < 0, "close tab is not offered on a pi tab")
 	tab_at := index_of(all, fmt.tprintf("tab:%d", core.find_session(sess).tabs[0].id))
-	proj_at := index_of(all, "project:/tmp/garden")
+	proj_at := index_of(all, garden_key)
 	testing.expect(t, tab_at > 0 && proj_at > tab_at, "tabs before projects")
 
 	// best match first; every word must match title or detail
 	testing.expect_value(t, palette_search("ghost")[0].key, "action:look_ghostty")
-	testing.expect_value(t, palette_search("garden")[0].key, "project:/tmp/garden")
+	testing.expect_value(t, palette_search("garden")[0].key, garden_key)
 	testing.expect_value(t, len(palette_search("look zzz")), 0)
 	two := palette_search("look warm")
 	testing.expect_value(t, two[0].key, "action:look_warm")
@@ -83,9 +90,9 @@ palette_search_ranking :: proc(t: ^testing.T) {
 	palette_remember("action:new_shell_tab")
 	testing.expect_value(t, palette_search("")[0].key, "action:new_shell_tab")
 	testing.expect_value(t, palette_search("new")[0].key, "action:new_shell_tab")
-	palette_remember("project:/tmp/recipe-box")
+	palette_remember(recipe_key)
 	r := palette_search("")
-	testing.expect_value(t, r[0].key, "project:/tmp/recipe-box")
+	testing.expect_value(t, r[0].key, recipe_key)
 	testing.expect_value(t, r[1].key, "action:new_shell_tab")
 	for _ in 0 ..< PALETTE_RECENT_MAX + 3 do palette_remember("action:rescan")
 	testing.expect_value(t, len(palette.recent), 3) // no duplicates

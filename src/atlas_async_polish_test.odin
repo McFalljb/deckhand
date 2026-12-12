@@ -98,6 +98,27 @@ ap_send_reply :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, payload: str
 	cw.sock_flush(sock_core)
 }
 
+// The fake core has not answered yet: a frame must leave this exact operation pending.
+// A socket wakeup may deliver an unrelated result, so wait for our ID before applying it.
+@(private = "file")
+ap_complete :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, id, result: string) {
+	_ = atlas_page_tick()
+	testing.expect_value(t, toast.text, "")
+	testing.expectf(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].async.active && atlas_page.ops[0].async.req_id == id, "expected pending Atlas request %s", id)
+	ap_send_reply(t, sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":%s}}`, id, result))
+	start := time.tick_now()
+	for {
+		client_io(10)
+		if id in client.results || client.lost || time.tick_since(start) >= time.Second do break
+		_ = atlas_page_tick()
+		testing.expect_value(t, toast.text, "")
+		cw.sock_flush(sock_core)
+	}
+	if !testing.expectf(t, id in client.results, "missing Atlas reply for %s", id) do return
+	_ = atlas_page_tick()
+	testing.expectf(t, !(id in client.results) && len(atlas_page.ops) == 0, "Atlas did not consume reply %s", id)
+}
+
 @(private = "file")
 ap_atlas_cleanup :: proc() {
 	atlas_page_cleanup()
@@ -159,42 +180,38 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	_ = atlas_res_reset_arena(.Rules)
 
 	// 1. atlas_ledger_undo: non-blocking, no false "Reverted" toast while pending, double-click guarded, error reply shows error.
-	t0 := time.tick_now()
+	// The core cannot answer during dispatch. A synchronous client_wait would give up;
+	// time descheduled on a busy test host is not a client wait.
+	gave_up := client_wait_gave_up
 	_ = atlas_ledger_undo(42)
-	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "atlas_ledger_undo must not block")
+	testing.expectf(t, client_wait_gave_up == gave_up, "atlas_ledger_undo must not block")
 	testing.expect_value(t, toast.text, "")
 	_ = atlas_ledger_undo(42) // duplicate while in flight ignored
 	undo_ids := ap_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
 	testing.expect_value(t, len(undo_ids), 1)
 	if len(undo_ids) == 1 {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"already reverted"}}}}`, undo_ids[0]))
-		client_io(50)
-		_ = atlas_page_tick()
+		ap_complete(t, &sock_core, undo_ids[0], `{"ok":false,"error":"already reverted"}`)
 		testing.expect_value(t, toast.text, "already reverted")
 		testing.expect(t, toast.err, "undo failure is error toast")
 	}
 	toast_clear()
 	_ = atlas_ledger_undo(43)
 	testing.expect_value(t, toast.text, "")
-	if uid := ap_read_cmd_id(&sock_core, `"ledger_undo"`); uid != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, uid))
-		client_io(50)
-		_ = atlas_page_tick()
+	if uid := ap_read_cmd_id(&sock_core, `"ledger_undo"`); testing.expect(t, uid != "", "ledger_undo sent") {
+		ap_complete(t, &sock_core, uid, `{"ok":true}`)
 		testing.expect_value(t, toast.text, "Reverted change #43")
 		testing.expect(t, !toast.err, "undo success is normal toast")
 	}
 
 	// 2. atlas_ledger_check: non-blocking, no toast while pending, parses counts on late reply.
 	toast_clear()
-	t1 := time.tick_now()
+	gave_up = client_wait_gave_up
 	atlas_ledger_check()
-	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "atlas_ledger_check must not block")
+	testing.expectf(t, client_wait_gave_up == gave_up, "atlas_ledger_check must not block")
 	testing.expect_value(t, toast.text, "")
 	testing.expect(t, !atlas_page.led_checked, "led_checked stays false until reply arrives")
-	if cid := ap_read_cmd_id(&sock_core, `"ledger_check"`); cid != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"checked":5,"clean":4}}}}}}`, cid))
-		client_io(50)
-		_ = atlas_page_tick()
+	if cid := ap_read_cmd_id(&sock_core, `"ledger_check"`); testing.expect(t, cid != "", "ledger_check sent") {
+		ap_complete(t, &sock_core, cid, `{"ok":true,"data":{"checked":5,"clean":4}}`)
 		testing.expect(t, atlas_page.led_checked, "led_checked set on reply")
 		testing.expect_value(t, atlas_page.led_oob_count, 1)
 		testing.expect_value(t, toast.text, "1 out-of-band edit(s) found")
@@ -206,10 +223,8 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	atlas_drift_lint_run()
 	testing.expect_value(t, toast.text, "")
 	testing.expect_value(t, atlas_page.drift_summary, "")
-	if did := ap_read_cmd_id(&sock_core, `"rule_drift_lint"`); did != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"files_scanned":3,"warning_count":0}}}}}}`, did))
-		client_io(50)
-		_ = atlas_page_tick()
+	if did := ap_read_cmd_id(&sock_core, `"rule_drift_lint"`); testing.expect(t, did != "", "rule_drift_lint sent") {
+		ap_complete(t, &sock_core, did, `{"ok":true,"data":{"files_scanned":3,"warning_count":0}}`)
 		testing.expect_value(t, atlas_page.drift_summary, "Drift lint clean (3 files scanned)")
 		testing.expect_value(t, toast.text, "Drift lint clean (3 files scanned)")
 	}
@@ -218,10 +233,8 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	toast_clear()
 	atlas_curator_run()
 	testing.expect_value(t, toast.text, "")
-	if cur_id := ap_read_cmd_id(&sock_core, `"curator_report"`); cur_id != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"skills_summary":{{"stale_candidates":2}}}}}}}}`, cur_id))
-		client_io(50)
-		_ = atlas_page_tick()
+	if cur_id := ap_read_cmd_id(&sock_core, `"curator_report"`); testing.expect(t, cur_id != "", "curator_report sent") {
+		ap_complete(t, &sock_core, cur_id, `{"ok":true,"data":{"skills_summary":{"stale_candidates":2}}}`)
 		testing.expect_value(t, toast.text, "Curator report ready (2 stale skill candidate(s))")
 	}
 
@@ -229,10 +242,8 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	toast_clear()
 	atlas_review_run()
 	testing.expect_value(t, toast.text, "")
-	if rid := ap_read_cmd_id(&sock_core, `"review_run"`); rid != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"skipped":true,"skip_reason":"no new sessions"}}}}}}`, rid))
-		client_io(50)
-		_ = atlas_page_tick()
+	if rid := ap_read_cmd_id(&sock_core, `"review_run"`); testing.expect(t, rid != "", "review_run sent") {
+		ap_complete(t, &sock_core, rid, `{"ok":true,"data":{"skipped":true,"skip_reason":"no new sessions"}}`)
 		testing.expect_value(t, toast.text, "Review skipped: no new sessions")
 	}
 
@@ -240,10 +251,8 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	toast_clear()
 	atlas_policy_suggest_run()
 	testing.expect_value(t, toast.text, "")
-	if psid := ap_read_cmd_id(&sock_core, `"policy_suggest"`); psid != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"staged":3}}}}}}`, psid))
-		client_io(50)
-		_ = atlas_page_tick()
+	if psid := ap_read_cmd_id(&sock_core, `"policy_suggest"`); testing.expect(t, psid != "", "policy_suggest sent") {
+		ap_complete(t, &sock_core, psid, `{"ok":true,"data":{"staged":3}}`)
 		testing.expect_value(t, toast.text, "Found 3 recurring loop pattern(s) — added to Inbox")
 	}
 
@@ -308,9 +317,9 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 
 	// 1. Inbox approve (A): non-blocking, marks mutating, NO toast while pending, double-submit guarded.
 	atlas_inbox_set_selected(0)
-	t0 := time.tick_now()
+	gave_up := client_wait_gave_up
 	testing.expect(t, atlas_inbox_triage("approve"), "approve dispatched")
-	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "inbox triage must not block")
+	testing.expectf(t, client_wait_gave_up == gave_up, "inbox triage must not block")
 	testing.expect(t, atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "proposal marked mutating while in flight")
 	testing.expect_value(t, len(atlas_page.proposals), 3)
 	testing.expect_value(t, toast.text, "")
@@ -324,9 +333,7 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 	// Error reply clears mutating and leaves card intact.
 	toast_clear()
 	if len(app_ids) == 1 {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"stale proposal"}}}}`, app_ids[0]))
-		client_io(50)
-		_ = atlas_page_tick()
+		ap_complete(t, &sock_core, app_ids[0], `{"ok":false,"error":"stale proposal"}`)
 		testing.expect(t, !atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "mutating cleared on error")
 		testing.expect_value(t, len(atlas_page.proposals), 3)
 		testing.expect_value(t, toast.text, "stale proposal")
@@ -337,16 +344,15 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 	toast_clear()
 	testing.expect(t, atlas_inbox_triage("dismiss"), "dismiss dispatched")
 	testing.expect_value(t, toast.text, "")
-	if did := ap_read_cmd_id(&sock_core, `"proposal_dismiss"`); did != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, did))
-		client_io(50)
-		_ = atlas_page_tick()
+	if did := ap_read_cmd_id(&sock_core, `"proposal_dismiss"`); testing.expect(t, did != "", "proposal_dismiss sent") {
+		ap_complete(t, &sock_core, did, `{"ok":true}`)
 		testing.expect_value(t, len(atlas_page.proposals), 2)
 		testing.expect_value(t, atlas_page.proposals[0].id, "p-2")
 		testing.expect(t, strings.contains(toast.text, "Activity & Audit"), "dismiss toast shown after reply")
 	}
 
 	// 2. Policy_Check superseding: rapid toggle abandons first request, applies second reply cleanly.
+	toast_clear()
 	atlas_proposal_set_broad_projects(0, true)
 	pc1 := ap_read_cmd_id(&sock_core, `"policy_check"`)
 	testing.expect(t, pc1 != "", "first policy_check sent")
@@ -355,9 +361,8 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 	testing.expect(t, pc2 != "" && pc2 != pc1, "second policy_check sent")
 	testing.expect(t, pc1 in client.abandoned, "superseded policy_check abandoned")
 	ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"summary_text":"stale broad"}}}}}}`, pc1))
-	ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"summary_text":"2 of 25 sessions"}}}}}}`, pc2))
-	client_io(50)
-	_ = atlas_page_tick()
+	ap_complete(t, &sock_core, pc2, `{"ok":true,"data":{"summary_text":"2 of 25 sessions"}}`)
+	testing.expect(t, !(pc1 in client.results) && !(pc1 in client.abandoned), "stale policy_check reply discarded")
 	testing.expect_value(t, atlas_prop_ui_get(atlas_page.proposals[0].id).live_check_summary, "2 of 25 sessions")
 
 	// 3. Link loss clears mutating on in-flight dismiss_once (X) and surfaces LOST_NOTE.
@@ -807,9 +812,7 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 	aid := ap_read_cmd_id(&sock_core, `"proposal_approve"`)
 	testing.expect(t, aid != "", "proposal_approve sent to core")
 	if aid != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, aid))
-		client_io(50)
-		_ = atlas_page_tick()
+		ap_complete(t, &sock_core, aid, `{"ok":true}`)
 		testing.expect_value(t, len(atlas_page.proposals), 2)
 		testing.expect_value(t, atlas_page.proposals[1].id, "p-2")
 		testing.expect_value(t, atlas_page.inbox_selected, 1)

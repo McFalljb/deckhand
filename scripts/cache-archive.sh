@@ -87,8 +87,10 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
   # A key alone cannot prove that the installed archive belongs to that writer.
   if [ "$reuse" = 1 ] && [ -s "$out" ] && [ -s "$stamp" ]; then
     stored=$(cat "$stamp" 2>/dev/null || :)
-    digest=$(archive_digest < "$out")
-    if [ "$stored" = "$key $digest" ]; then exit 0; fi
+    if [ "${stored%% *}" = "$key" ] && digest=$(archive_digest 2>/dev/null < "$out") &&
+       [ -n "$digest" ] && [ "$stored" = "$key $digest" ]; then
+      exit 0
+    fi
   fi
   if [ "$cache" != 0 ] && [ -s "$cache/$key.a" ] && cp "$cache/$key.a" "$tmp/archive.a"; then
     echo "restored $out (vendor cache)"

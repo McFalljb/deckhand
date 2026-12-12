@@ -1115,7 +1115,7 @@ markdown_image_resized_pixels :: proc(t: ^testing.T) {
 markdown_image_reads_bounded_a_frame :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png) ![b](b.png)\n")
-	// Tall screenshots: still 4.4 MB each, but they fit the column without a resize.
+	// Tall screenshots: still 4.4 MB each, but the height cap makes the resize target narrower.
 	for name in ([]string{"a.png", "b.png"}) do md_big_bmp(t, dir, name, 820, 5400)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)

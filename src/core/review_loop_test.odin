@@ -319,8 +319,8 @@ review_circuit_breaker_threshold_and_notification :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
-	// Record 10 agent memory changes, undoing 2 of them (20% <= 30%): must NOT trip
-	for i in 0 ..< 10 {
+	// Replay one ledger history: 2/10 undos must not pause learning, then 4/12 must.
+	for i in 0 ..< 12 {
 		r, _ := memory_write_apply(Memory_Write{
 			op     = "add",
 			target = "recall",
@@ -329,29 +329,21 @@ review_circuit_breaker_threshold_and_notification :: proc(t: ^testing.T) {
 			text   = fmt.tprintf("Circuit breaker agent fact number %d for testing", i),
 		}, Caller{kind = .Control})
 		testing.expectf(t, r.ok, "memory_write %d failed: %s", i, r.error)
-		if i == 1 || i == 2 {
+		if i == 1 || i == 2 || i >= 10 {
 			ru, _ := apply_ledger_undo(Ledger_Undo{id = "memory:recall/fact.md"}, Caller{kind = .UI})
 			testing.expectf(t, ru.ok, "undo %d failed: %s", i, ru.error)
 		}
-	}
-	st20 := review_check_circuit_breaker(apply_pause = true)
-	testing.expect(t, !st20.tripped, "20% undo rate must not trip circuit breaker")
-	testing.expect(t, !state.settings.learning_paused, "learning must remain unpaused at 20%")
-
-	// Now record 2 more agent changes and undo both -> 4/12 (33.3% > 30%): MUST trip, auto-pause learning, and emit notice!
-	for i in 10 ..< 12 {
-		r, _ := memory_write_apply(Memory_Write{
-			op     = "add",
-			target = "recall",
-			kind   = "fact",
-			source = "agent",
-			text   = fmt.tprintf("Circuit breaker extra fact %d for testing", i),
-		}, Caller{kind = .Control})
-		testing.expectf(t, r.ok, "memory_write %d failed: %s", i, r.error)
-		ru, _ := apply_ledger_undo(Ledger_Undo{id = "memory:recall/fact.md"}, Caller{kind = .UI})
-		testing.expectf(t, ru.ok, "undo %d failed: %s", i, ru.error)
+		if i == 9 {
+			st20 := review_check_circuit_breaker(apply_pause = true)
+			testing.expect_value(t, st20.total_agent_changes, 10)
+			testing.expect_value(t, st20.reverted_changes, 2)
+			testing.expect(t, !st20.tripped, "20% undo rate must not trip circuit breaker")
+			testing.expect(t, !state.settings.learning_paused, "learning must remain unpaused at 20%")
+		}
 	}
 	st_trip := review_check_circuit_breaker(apply_pause = true)
+	testing.expect_value(t, st_trip.total_agent_changes, 12)
+	testing.expect_value(t, st_trip.reverted_changes, 4)
 	testing.expect(t, st_trip.tripped, "33.3% undo rate must trip circuit breaker")
 	testing.expect(t, state.settings.learning_paused, "circuit breaker must auto-pause learning")
 	testing.expect(t, len(state.notices.items) > 0, "circuit breaker must emit prominent notification")

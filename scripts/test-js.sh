@@ -25,7 +25,7 @@ mkdir -p build
 log=build/pi-integration-tests.log
 if ! (cd integrations/pi && node --test --test-timeout=120000 --import ./test/subagent-env.ts test/unit.test.ts test/deckhand.test.ts test/kit.test.ts \
   test/optional.test.ts test/conflicts.test.ts test/mode.test.ts test/antigravity.test.ts \
-  test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts test/action-items.test.ts test/panel-action.test.ts test/subagent-cards.test.ts test/peer-pi.test.ts test/runtime-policies.test.ts test/tool-batch.test.ts) > "$log" 2>&1; then
+  test/agy-approvals.test.ts test/agy-mcp.test.ts test/agents.test.ts test/memory.test.ts test/action-items.test.ts test/panel-action.test.ts test/subagent-cards.test.ts test/peer-pi.test.ts test/runtime-policies.test.ts test/tool-batch.test.ts test/research.test.ts) > "$log" 2>&1; then
   grep -n -A 12 -E '^not ok |^  ✖' "$log" | head -80 || true
   tail -40 "$log"
   echo "integrations/pi tests failed ($log)"

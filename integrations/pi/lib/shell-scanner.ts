@@ -39,6 +39,13 @@
  * `read`, `for`, `declare`, `env -u`, `${DECKHAND_SCRATCH:=...}`) or mentions IFS: such a command
  * could change what the variable expands to. Obfuscated changes (a name built at run time) are out
  * of scope, like interpreters.
+ *
+ * Research mode (mutatingReason's `research`; a job's `access: research`, PI_KIT_RESEARCH=1): the
+ * session reads untrusted transcripts, so the scanner also refuses the command words in
+ * `RESEARCH_REFUSED` (network, GitHub, Deckhand, package managers), `git` subcommands in
+ * `RESEARCH_GIT`, and `sqlite3` unless its first option is `-readonly` and it has `-safe` (sqlite's
+ * mode without .shell, .system, .output, ATTACH or writefile). Still an accident guard: the boundary
+ * for a research job's shell is its sandbox (lib/research.ts), which this list does not replace.
  */
 
 import { lstatSync, realpathSync } from "node:fs";
@@ -50,6 +57,12 @@ const MAX_WRAPPERS = 64;
 const MUTATING_COMMANDS = new Set([
 	"sudo", "doas", "rm", "mv", "cp", "scp", "chmod", "chown", "touch", "mkdir", "rmdir", "ln", "truncate", "install", "trash",
 ]);
+// Research mode (see the header): refused command words, git subcommands, and sqlite3's options.
+const RESEARCH_REFUSED = new Set([
+	"gh", "curl", "wget", "ssh", "scp", "rsync", "nc", "osascript", "open", "security", "npm", "pnpm", "pip", "pip3", "brew", "nix", "deckhand",
+]);
+const RESEARCH_GIT = new Set(["push", "fetch", "pull", "clone", "remote"]);
+const SQLITE_UNSAFE = new Set(["-nonce", "--nonce", "-unsafe-testing", "--unsafe-testing"]);
 const SAFE_OUTPUT_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr"]);
 // Commands allowed on scratch targets only, with the short flags each may take (any other option refuses).
 // No `mv` and no recursive or link-keeping `cp` (-r -R -a -P): the symlink check runs once, at scan
@@ -78,6 +91,8 @@ const EMPTY_STDIN: StdinInfo = { piped: false, hereStrings: [], heredocs: [] };
 const baseName = (s: string) => s.slice(s.lastIndexOf("/") + 1);
 // The scratch root for the scan in progress (mutatingReason sets it; scans are synchronous).
 let scratch: { given: string; real: string } | undefined;
+// Research mode for the scan in progress (mutatingReason sets it), nested text included.
+let research = false;
 /** Runs `fn` with no scratch exemption: for text another shell runs (see the header). */
 function withoutScratch<T>(fn: () => T): T {
 	const saved = scratch;
@@ -363,6 +378,21 @@ const GIT_RULES: Record<string, (args: Word[]) => string | undefined> = {
 	bundle: (a) => (parseOpts(a, {}).operands[0]?.text === "create" ? "git bundle create" : undefined),
 };
 
+/** Why research mode refuses `cmd args` (after wrappers), or undefined. */
+function researchReason(cmd: string, args: Word[]): string | undefined {
+	if (RESEARCH_REFUSED.has(cmd)) return `research: ${cmd}`;
+	if (cmd === "git") {
+		const sub = parseOpts(args, GIT_GLOBAL_OPTS).operands[0];
+		if (sub && (sub.hasExpansion || RESEARCH_GIT.has(sub.text))) return `research: git ${sub.text}`;
+	}
+	if (cmd === "sqlite3") {
+		const plain = (w: Word | undefined, names: string[]) => !!w && !w.hasExpansion && !w.hasCmdSubst && names.includes(w.text);
+		if (!plain(args[0], ["-readonly", "--readonly"]) || !args.some((w) => plain(w, ["-safe", "--safe"])) || args.some((w) => SQLITE_UNSAFE.has(w.text)))
+			return "research: sqlite3 needs -readonly first and -safe";
+	}
+	return undefined;
+}
+
 function checkGit(words: Word[]): string | undefined {
 	const top = parseOpts(words, GIT_GLOBAL_OPTS);
 	if (top.operands.length === 0) return undefined;
@@ -510,6 +540,7 @@ function checkSimpleCommand(words: Word[], depth: number, stdin: StdinInfo, appe
 			}
 			continue;
 		}
+		if (research) { const r = researchReason(cmd, cur.slice(start + 1)); if (r) return r; }
 		if (!appendsArgs && Object.hasOwn(SCRATCH_COMMANDS, cmd) && scratchCommandOk(cmd, cur.slice(start + 1))) return undefined;
 		if (MUTATING_COMMANDS.has(cmd)) return cmd;
 		return Object.hasOwn(TOOL_CHECKERS, cmd) ? TOOL_CHECKERS[cmd](cur.slice(start + 1), depth, curStdin) : undefined;
@@ -860,9 +891,10 @@ function scanShellInner(src: string, depth: number, mode: "command" | "heredoc")
 /**
  * Returns a short reason why `cmd` is mutating (or could not be parsed safely) in a read-only
  * session, or `undefined` when the command is read-only. Never throws. `opts.scratch`: the
- * session's scratch folder, where writes are allowed (see the header).
+ * session's scratch folder, where writes are allowed (see the header). `opts.research`: research
+ * mode's refusals too (see the header), each reason starting "research: ".
  */
-export function mutatingReason(cmd: string, opts?: { scratch?: string }): string | undefined {
+export function mutatingReason(cmd: string, opts?: { scratch?: string; research?: boolean }): string | undefined {
 	let real: string | undefined;
 	// The folder itself must be a directory, not a symlink (its parents may be: /var -> /private/var).
 	try { if (opts?.scratch && path.isAbsolute(opts.scratch) && lstatSync(opts.scratch).isDirectory()) real = realpathSync(opts.scratch); } catch {}
@@ -871,7 +903,8 @@ export function mutatingReason(cmd: string, opts?: { scratch?: string }): string
 	const named = cmd.replace(/\$DECKHAND_SCRATCH(?![A-Za-z0-9_])|\$\{DECKHAND_SCRATCH\}/g, "").includes("DECKHAND_SCRATCH");
 	if (named || /\bIFS\b/.test(cmd)) real = undefined;
 	scratch = real ? { given: trimSlash(path.normalize(opts!.scratch!)), real } : undefined;
-	try { return scanShell(cmd, 0); } finally { scratch = undefined; }
+	research = opts?.research === true;
+	try { return scanShell(cmd, 0); } finally { scratch = undefined; research = false; }
 }
 
 /** Whether `cmd` is mutating (or fails closed) for a read-only session. */

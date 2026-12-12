@@ -37,7 +37,7 @@ Job_Form :: struct {
 	folder:      string, // as written (~/… or absolute)
 	schedule:    string,
 	prompt:      string,
-	access:      string, // read | full
+	access:      string, // read | research | full
 	notify:      string, // always | attention | never
 	model:       string, // the advanced ones: "" = not set
 	hours:       string,

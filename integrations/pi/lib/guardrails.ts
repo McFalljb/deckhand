@@ -21,7 +21,11 @@
  *
  * checkCommand() is the one command gate; extensions/shell calls it for its background tools.
  *
- * Entry point: extensions/guardrails/index.ts (read-only when PI_KIT_READONLY=1).
+ * - Research jobs (`research`; lib/research.ts): read-only, plus the scanner's research list, the
+ *   read tools' credential refusals, and every bash command run in a sandbox (the boundary).
+ *
+ * Entry points: extensions/guardrails/index.ts (read-only when PI_KIT_READONLY=1), and readonly.ts
+ * (always read-only; a research job's when PI_KIT_RESEARCH=1).
  *
  * Pattern matching on shell text is bypassable (aliases, scripts, eval, base64). For a real
  * boundary run pi in a container or VM; see pi's docs/security.md and docs/containerization.md.
@@ -34,6 +38,7 @@ import path from "node:path";
 // Type-only import, so the pure functions here load under plain node for test/unit.test.ts.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, loadedCommands, parseClaim } from "./claims.ts";
+import { researchToolBlock, sandboxedCommand } from "./research.ts";
 import { isMutatingCommand, mutatingReason } from "./shell-scanner.ts";
 import { registerToolBatch } from "./tool-batch.ts";
 
@@ -345,14 +350,16 @@ const SCRATCH_MAX_AGE_MS = 7 * 86400_000;
 /**
  * Pure verdict for one shell command against the active rules: a block reason, or the reasons it
  * needs confirmation. Read-only sessions block mutating commands whatever the rules say, except
- * writes under `scratch` (the session's scratch folder, makeScratch).
+ * writes under `scratch` (the session's scratch folder, makeScratch). `research`: a research job's
+ * refusals too (shell-scanner.ts).
  */
-export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [], scratch?: string): { block?: string; confirm: string[] } {
+export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [], scratch?: string, research = false): { block?: string; confirm: string[] } {
 	if (readonly) {
-		const reason = mutatingReason(cmd, { scratch });
+		const reason = mutatingReason(cmd, { scratch, research });
 		if (reason) {
 			const clean = redact(reason, true).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 			const clipped = clean.length > 80 ? `${clean.slice(0, 79)}…` : clean;
+			if (reason.startsWith("research: ")) return { block: `Research job: no network, GitHub, Deckhand or package tools, and sqlite3 only with -readonly -safe. (${clipped.slice(10)}) The data you need is in the job's input.`, confirm: [] };
 			const hint = scratch && SCRATCH_WRITE_REASON.test(reason) ? ` ${SCRATCH_HINT}` : "";
 			return { block: `Read-only session: mutating commands are not allowed. (${clipped})${hint}`, confirm: [] };
 		}
@@ -370,10 +377,10 @@ export function commandVerdict(cmd: string, readonly: boolean, rules: Rule[] = [
  * tools in extensions/shell). Returns a block reason, or undefined when the command may run.
  * Rules come from the config files (configPaths), read again for each command.
  */
-export async function checkCommand(cmd: string, readonly: boolean, ctx: Pick<ExtensionContext, "hasUI" | "ui" | "cwd">, scratch?: string): Promise<string | undefined> {
+export async function checkCommand(cmd: string, readonly: boolean, ctx: Pick<ExtensionContext, "hasUI" | "ui" | "cwd">, scratch?: string, research = false): Promise<string | undefined> {
 	const { rules, warnings } = loadRules(configPaths(ctx.cwd));
 	warnOnce(warnings, ctx);
-	const v = commandVerdict(cmd, readonly, rules, scratch);
+	const v = commandVerdict(cmd, readonly, rules, scratch, research);
 	if (v.block) return v.block;
 	if (v.confirm.length === 0) return undefined;
 	const why = v.confirm.join("; ");
@@ -471,11 +478,11 @@ function keepScratch(scratch: string): string {
 	return makeScratch(path.basename(scratch), path.dirname(path.dirname(scratch))) ?? scratch;
 }
 
-export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean }): (pi: ExtensionAPI) => void {
-	return (pi) => register(pi, readonly, opts?.forceReadOnly === true);
+export function guardrails(readonly: boolean, opts?: { forceReadOnly?: boolean; research?: boolean }): (pi: ExtensionAPI) => void {
+	return (pi) => register(pi, readonly, opts?.forceReadOnly === true, readonly && opts?.forceReadOnly === true && opts?.research === true);
 }
 
-function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): void {
+function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean, research: boolean): void {
 	// First, so a read it runs again is redacted by the tool_result hook below.
 	registerToolBatch(pi);
 	// Why this copy stepped back ("" = it acts). Another guardrails extension's hooks would run next
@@ -539,6 +546,22 @@ function register(pi: ExtensionAPI, readonly: boolean, forceReadOnly: boolean): 
 			}
 		}
 		if (scratch && event.toolName === "bash") scratch = keepScratch(scratch);
+		// A research job (lib/research.ts), whether or not this copy stands: the read tools' credential
+		// refusals; bash scanned (the rules too, when standing), then rewritten to run sandboxed.
+		if (research) {
+			const why = researchToolBlock(event.toolName, event.input, ctx.cwd);
+			if (why) return { block: true, reason: why };
+			if (event.toolName === "bash") {
+				const input = event.input as { command?: unknown };
+				const cmd = String(input.command ?? "");
+				const reason = standing() ? await checkCommand(cmd, true, ctx, scratch, true) : commandVerdict(cmd, true, [], scratch, true).block;
+				if (reason) return { block: true, reason };
+				const s = sandboxedCommand(cmd, scratch ?? "");
+				if (!s.command) return { block: true, reason: s.refuse ?? "Research job: the shell is off." };
+				input.command = s.command;
+				return undefined;
+			}
+		}
 		if (!standing()) {
 			if (forceReadOnly && readonly && event.toolName === "bash") {
 				const v = commandVerdict(String((event.input as { command?: unknown }).command ?? ""), true, [], scratch);

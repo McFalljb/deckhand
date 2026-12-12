@@ -2887,10 +2887,11 @@ memory_chunk_claude_transcript :: proc(
 			if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
 		}
 
+		is_assistant := typ == "assistant" && role == "assistant"
 		msg_id := ""
-		if role == "assistant" {
+		if is_assistant {
 			if mid, mok := msg["id"].(json.String); mok do msg_id = string(mid)
-			if msg_id == "" || msg_id != c.cur_msg_id do clear(&c.tools.batch_writes)
+			if msg_id == "" || msg_id != c.cur_msg_id do tool_tracker_clear_batch(c.tools)
 		}
 		tool_use_batch := 0
 		if arr, aok := msg["content"].(json.Array); aok {
@@ -2898,7 +2899,7 @@ memory_chunk_claude_transcript :: proc(
 				if po, pok := part.(json.Object); pok {
 					if pt, _ := po["type"].(json.String); pt == "tool_use" {
 						tool_use_batch += 1
-						if typ == "assistant" && role == "assistant" do tool_tracker_batch_write(c.tools, po)
+						if is_assistant do tool_tracker_batch_target(c.tools, po, track_reads = msg_id != "")
 					}
 				}
 			}
@@ -2907,7 +2908,7 @@ memory_chunk_claude_transcript :: proc(
 		// Claude Code writes each parallel tool_use on its own JSONL line sharing `message.id`.
 		// Track calls per `message.id` so parallel calls never get `dur_reliable = true`.
 		eff_batch := tool_use_batch
-		if role == "assistant" {
+		if is_assistant {
 			if tool_use_batch > 0 && msg_id != "" {
 				if msg_id == c.cur_msg_id {
 					eff_batch = len(c.cur_msg_call_ids) + tool_use_batch
@@ -2939,10 +2940,10 @@ memory_chunk_claude_transcript :: proc(
 				case "tool_use":
 					tid, _ := po["id"].(json.String)
 					tname, _ := po["name"].(json.String)
-					if role == "assistant" && msg_id != "" && string(tid) != "" {
+					if is_assistant && msg_id != "" && string(tid) != "" {
 						append(&c.cur_msg_call_ids, strings.clone(string(tid), c.alloc))
 					}
-					transcript_record_tool_call(&c.output, string(tid), string(tname), po["input"], collect_turns, line_ts_ms, eff_batch, typ == "assistant" && role == "assistant")
+					transcript_record_tool_call(&c.output, string(tid), string(tname), po["input"], collect_turns, line_ts_ms, eff_batch, is_assistant)
 				case "tool_result":
 					tid, _ := po["tool_use_id"].(json.String)
 					is_err, has_status := po["is_error"].(json.Boolean)
@@ -3168,13 +3169,13 @@ memory_chunk_pi_transcript :: proc(
 			case "user", "assistant":
 				call_batch := 0
 				if role == "assistant" {
-					clear(&c.tools.batch_writes)
+					tool_tracker_clear_batch(c.tools)
 					if arr, aok := msg["content"].(json.Array); aok {
 						for part in arr {
 							if po, pok := part.(json.Object); pok {
 								if pt, _ := po["type"].(json.String); pt == "toolCall" || pt == "tool_use" {
 									call_batch += 1
-									tool_tracker_batch_write(c.tools, po)
+									tool_tracker_batch_target(c.tools, po)
 								}
 							}
 						}

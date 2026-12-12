@@ -138,9 +138,11 @@ tool_call_facts_check :: proc(f: Tool_Call_Facts) -> bool {
 	   f.destination > .External_Path {
 		return false
 	}
+	if f.coverage == .Missing_Result && f.outcome == .Success do return false
 	if f.provenance == .Unknown || f.provenance == .Transcript_Inferred {
 		return f.outcome == .Unknown && f.mechanism == .Unknown && f.destination == .Unknown
 	}
+	if f.coverage == .Unsupported_Producer do return false
 	if (f.outcome == .Policy_Denial) != (f.provenance == .Guard_Event) ||
 	   (f.outcome == .Validation_Refusal) != (f.provenance == .Validator_Event) ||
 	   (f.destination != .Unknown && f.outcome != .Policy_Denial) {
@@ -227,6 +229,7 @@ Tool_Call_Tracker :: struct {
 	real_home:         string,
 	pending:           map[string]Pending_Call_Meta,
 	batch_writes:      map[i64]bool, // extraction-only; cleared at each assistant message
+	batch_reads:       map[i64]i64,  // Claude split messages only: call id hash -> target hash
 	last_shell_list:   bool,
 	rows:              [dynamic]Tool_Call_Row,
 	past_gap:          bool,
@@ -266,7 +269,7 @@ tool_tracker_init :: proc(tr: ^Tool_Call_Tracker, home, real_home: string, alloc
 @(private = "package")
 tool_tracker_on_gap :: proc(tr: ^Tool_Call_Tracker, is_gap: bool) {
 	tr.saw_overflow = true
-	clear(&tr.batch_writes)
+	tool_tracker_clear_batch(tr)
 	tr.last_shell_list = false
 	tr.cur_retry_pos = 0
 	tr.last_fail_tool = ""
@@ -285,17 +288,18 @@ tool_tracker_on_gap :: proc(tr: ^Tool_Call_Tracker, is_gap: bool) {
 tool_tracker_mark_batch_multi :: proc(tr: ^Tool_Call_Tracker, call_ids: []string) {
 	for cid in call_ids {
 		if cid == "" do continue
+		h := tool_calls_hash64(cid)
+		sibling_write := tr.batch_writes[tr.batch_reads[h]]
 		if m, ok := &tr.pending[cid]; ok {
 			if m.turn_batch_n < 2 do m.turn_batch_n = 2
-			tool_fact_mark_parallel(&m.facts)
+			tool_fact_mark_parallel(&m.facts, sibling_write)
 		}
-		h := tool_calls_hash64(cid)
 		if h != 0 {
 			for i := len(tr.rows) - 1; i >= 0; i -= 1 {
 				if tr.rows[i].call_id_hash == h {
 					tr.rows[i].dur_reliable = false
 					f := &tr.rows[i].facts
-					tool_fact_mark_parallel(f)
+					tool_fact_mark_parallel(f, sibling_write)
 					if f.coverage == .Complete do f.coverage = .Partial_Timing
 					break
 				}
@@ -2517,17 +2521,31 @@ tool_fact_target :: proc(inp: json.Value) -> i64 {
 	return tool_calls_hash64(clean)
 }
 
-// Called during the parser's existing batch-count pass, before any reads.
 @(private = "package")
-tool_tracker_batch_write :: proc(tr: ^Tool_Call_Tracker, part: json.Object) {
+tool_tracker_clear_batch :: proc(tr: ^Tool_Call_Tracker) {
+	clear(&tr.batch_writes)
+	clear(&tr.batch_reads)
+}
+
+// The batch-count pass sees all same-line writes before recording calls. For
+// Claude, remember reads too so a later line of the same message can match.
+@(private = "package")
+tool_tracker_batch_target :: proc(tr: ^Tool_Call_Tracker, part: json.Object, track_reads := false) {
 	name, _ := part["name"].(json.String)
-	if name != "write" && name != "Write" do return
+	read := track_reads && (name == "read" || name == "Read")
+	if !read && name != "write" && name != "Write" do return
 	id, _ := part["id"].(json.String)
 	if id == "" do return
 	inp := part["arguments"]
 	if inp != nil && part["input"] != nil do return
 	if inp == nil do inp = part["input"]
-	if key := tool_fact_target(inp); key != 0 && len(tr.batch_writes) < STATS_CALL_MAP_CAP {
+	key := tool_fact_target(inp)
+	if key == 0 do return
+	if read {
+		if len(tr.batch_reads) >= STATS_CALL_MAP_CAP do return
+		if tr.batch_reads == nil do tr.batch_reads = make(map[i64]i64, tr.alloc)
+		tr.batch_reads[tool_calls_hash64(string(id))] = key
+	} else if len(tr.batch_writes) < STATS_CALL_MAP_CAP {
 		if tr.batch_writes == nil do tr.batch_writes = make(map[i64]bool, tr.alloc)
 		tr.batch_writes[key] = true
 	}
@@ -2565,13 +2583,16 @@ tool_call_observation :: proc(tr: ^Tool_Call_Tracker, name: string, inp: json.Va
 }
 
 @(private = "file")
-tool_fact_mark_parallel :: proc(f: ^Tool_Call_Facts) {
+tool_fact_mark_parallel :: proc(f: ^Tool_Call_Facts, sibling_write: bool) {
 	if f.execution_mode == .Foreground {
 		f.execution_mode = .Parallel_Batch
 		if f.mechanism == .Repeated_Foreground_Poll {
 			f.phase = .Unknown
 			f.mechanism = .Unknown
 		}
+	}
+	if sibling_write && f.execution_mode == .Parallel_Batch && f.phase == .Search_Read {
+		f.mechanism = .Batch_Write_Read
 	}
 }
 
@@ -2798,7 +2819,7 @@ tool_tracker_record_user_correction :: proc(tr: ^Tool_Call_Tracker, turn_idx: in
 // `tool_calls_max_per_parse` rows), and computes `tail_min_ts_ms` strictly from KEPT tail rows.
 @(private = "package")
 tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
-	clear(&tr.batch_writes)
+	tool_tracker_clear_batch(tr)
 	tr.probes_demoted = 0
 	if len(tr.rows) > 0 {
 		row_eff_turn :: proc(tr: ^Tool_Call_Tracker, r: Tool_Call_Row) -> int {
@@ -2942,7 +2963,7 @@ tool_tracker_finalize :: proc(tr: ^Tool_Call_Tracker) {
 // between-turn human wait gaps (30s..2h) in top-level sessions.
 @(private = "package")
 tool_tracker_record_user_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, is_subagent: bool) {
-	clear(&tr.batch_writes)
+	tool_tracker_clear_batch(tr)
 	tr.last_shell_list = false
 	tr.cur_user_turn_idx += 1
 	tr.saw_user_turn = true

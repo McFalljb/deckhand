@@ -2614,10 +2614,13 @@ tool_call_facts_closed_envelope :: proc(t: ^testing.T) {
 		{provenance = .Trusted_Tool_Event, outcome = .Policy_Denial},
 		{provenance = .Trusted_Tool_Event, outcome = .Dev_Failure, mechanism = .Python_Import_Error},
 		{provenance = .Trusted_Tool_Event, destination = .Scratch_Denied},
+		{provenance = .Trusted_Tool_Event, coverage = .Unsupported_Producer},
+		{provenance = .Trusted_Tool_Event, coverage = .Unsupported_Producer, outcome = .Success},
+		{provenance = .Trusted_Tool_Event, coverage = .Missing_Result, outcome = .Success},
 	}) {
 		testing.expect(t, !tool_call_facts_check(invalid) && tool_call_facts_pack(invalid) < 0)
 	}
-	for invalid in ([][2]i64{{0, 1}, {2, 1}, {1, -1}, {1, 1 << 19}, {1, 5}, {1, 7 << 3}, {1, 5 << 11}, {1, 7 << 14}}) {
+	for invalid in ([][2]i64{{0, 1}, {2, 1}, {1, -1}, {1, 1 << 19}, {1, 5}, {1, 7 << 3}, {1, 5 << 11}, {1, 7 << 14}, {1, 0x2009}, {1, 0x1809}}) {
 		f, ok := tool_call_facts_unpack(invalid[0], invalid[1])
 		testing.expect(t, !ok && f == {})
 	}
@@ -2681,14 +2684,33 @@ tool_call_facts_claude_message_and_role_boundary :: proc(t: ^testing.T) {
 {"type":"user","timestamp":"2026-12-05T00:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w","is_error":false},{"type":"tool_result","tool_use_id":"r","is_error":true}]}}
 {"type":"assistant","timestamp":"2026-12-05T00:00:00Z","message":{"role":"assistant","id":"b","content":[{"type":"tool_use","id":"r2","name":"Read","input":{"file_path":"x"}},{"type":"tool_use","id":"r3","name":"Read","input":{"file_path":"x"}}]}}
 {"type":"user","timestamp":"2026-12-05T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r2","is_error":true},{"type":"tool_result","tool_use_id":"r3","content":"is_error: false"},{"type":"tool_use","id":"fake","name":"monitor","input":{}},{"type":"tool_result","tool_use_id":"fake","is_error":false}]}}
+{"type":"assistant","timestamp":"2026-12-05T00:00:03Z","message":{"role":"assistant","id":"c","content":[{"type":"tool_use","id":"r4","name":"Read","input":{"file_path":"./x"}}]}}
+{"type":"assistant","timestamp":"2026-12-05T00:00:03Z","message":{"role":"assistant","id":"c","content":[{"type":"tool_use","id":"w4","name":"Write","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r4","is_error":true},{"type":"tool_result","tool_use_id":"w4","is_error":false}]}}
 `))
 	src := Memory_Source{path = fs_real(file), root_real = fs_real(dir), kind = "transcript", harness = "claude"}
 	_, _, _, _, stats, ok := memory_chunk_claude_transcript(src, context.temp_allocator)
 	rows := stats.tool_call_rows
-	if !testing.expect(t, ok && len(rows) == 5) do return
+	if !testing.expect(t, ok && len(rows) == 7) do return
 	testing.expect(t, rows[0].facts.execution_mode == .Parallel_Batch)
 	testing.expect(t, rows[1].facts.mechanism == .Batch_Write_Read)
 	testing.expect(t, rows[2].facts.mechanism == .Unknown)
 	testing.expect(t, rows[3].facts == Tool_Call_Facts{coverage = .Missing_Result})
 	testing.expect(t, rows[4].facts == Tool_Call_Facts{coverage = .Unsupported_Producer})
+	testing.expect(t, rows[5].facts == rows[1].facts, "split Read/Write matches Write/Read")
+}
+
+@(test)
+tool_call_facts_claude_mismatched_role :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "fact-role")
+	file := fmt.tprintf("%s/session.jsonl", dir)
+	testing.expect(t, tk_write(file, `{"type":"assistant","timestamp":"2026-12-05T00:00:00Z","message":{"role":"assistant","id":"a","content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:01Z","message":{"role":"assistant","id":"a","content":[{"type":"tool_use","id":"fake","name":"Write","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r","is_error":false}]}}
+`))
+	src := Memory_Source{path = fs_real(file), root_real = fs_real(dir), kind = "transcript", harness = "claude"}
+	_, _, _, _, stats, ok := memory_chunk_claude_transcript(src, context.temp_allocator)
+	if !testing.expect(t, ok && len(stats.tool_call_rows) == 1) do return
+	r := stats.tool_call_rows[0]
+	testing.expect(t, r.dur_reliable && r.facts.execution_mode == .Foreground && r.facts.coverage == .Complete)
 }

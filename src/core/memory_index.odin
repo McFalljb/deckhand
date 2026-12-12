@@ -717,11 +717,22 @@ memory_read_meta_key :: proc(db: ^sq.DB, key: string) -> string {
 	return val
 }
 
+// A pre-facts schema-12 rebuild can recreate tool_calls without its fact
+// columns while retaining the activation marker. Check both without a write lock.
+@(private = "file")
+memory_tool_facts_ready :: proc(db: ^sq.DB) -> bool {
+	if memory_read_meta_key(db, "tool_fact_start_ms") == "" do return false
+	st, err := sq.prepare(db, "SELECT count(*) FROM pragma_table_info('tool_calls') WHERE name IN ('fact_ver', 'fact_bits')")
+	if err != "" || st == nil do return false
+	defer sq.finalize(st)
+	return sq.step(st) == sq.ROW && sq.column_int64(st, 0) == 2
+}
+
 @(private = "file")
 memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err: string) {
 	// Fast read-only check: when schema is already at MEMORY_SCHEMA_VERSION, return without a write lock.
 	cur_ver := memory_read_schema_version(db)
-	if cur_ver == MEMORY_SCHEMA_VERSION && memory_read_meta_key(db, "tool_fact_start_ms") != "" do return false, ""
+	if cur_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
 
 	// On a brand-new empty DB, configure incremental auto_vacuum before the first CREATE TABLE
 	// so it takes effect immediately without needing VACUUM or a write transaction on every open.
@@ -731,7 +742,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 
 	prev_ver := ""
 	run_migration_body :: proc(db: ^sq.DB, prev_ver: string) -> (did_work: bool, merr: string) {
-		if prev_ver == MEMORY_SCHEMA_VERSION && memory_read_meta_key(db, "tool_fact_start_ms") != "" do return false, ""
+		if prev_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
 		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" {
 			if prev_ver == "9" {
 				if err := memory_migrate_v9_to_v10(db); err != "" do return false, err

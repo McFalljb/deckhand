@@ -3389,3 +3389,29 @@ memory_index_prospective_tool_facts :: proc(t: ^testing.T) {
 	testing.expect_value(t, pruned, 3)
 	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(0))
 }
+
+@(test)
+memory_index_fact_columns_after_downgrade :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "facts-downgrade")
+	db, err := memory_open_db(memory_db_path(), from_worker = true)
+	if err != "" do testing.fail_now(t, err)
+	defer sq.close(db)
+	// An older schema-12 build rebuilt tool_calls, but kept the activation marker.
+	testing.expect_value(t, sq.exec(db, `ALTER TABLE tool_calls DROP COLUMN fact_ver;
+		ALTER TABLE tool_calls DROP COLUMN fact_bits;`), "")
+	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
+	testing.expect(t, activation > 0)
+	file := fmt.tprintf("%s/sessions/--repo--/fresh.jsonl", env.pi_agent)
+	testing.expect(t, tk_write(file, fmt.tprintf(`{{"type":"session","id":"fresh","cwd":%q}}
+{{"type":"message","message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"r","name":"read","arguments":{{"path":"x"}}}}]}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"r","isError":false}}}}
+`, env.proj, activation, activation)))
+	job := memory_sync_job_make(full = false)
+	defer memory_sync_job_free(job)
+	stats, sync_err := memory_sync_run_job(job)
+	testing.expect_value(t, sync_err, "")
+	testing.expect_value(t, stats.indexed, 1)
+	testing.expect_value(t, tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'"), activation)
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=1 AND fact_bits>0"), i64(1))
+}

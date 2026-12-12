@@ -975,7 +975,6 @@ tr_changes :: proc(tr: ^Tr, quiet := false) {
 		v, _ := json.parse_string(delta, .JSON, true, context.temp_allocator)
 		secs := v.(json.Object)["sections"].(json.Object)
 		names := make([dynamic]string, context.temp_allocator)
-		gone := make(map[string]bool, context.temp_allocator)
 		for name, sec in secs {
 			append(&names, name)
 			if tr_browser_only(name) do continue // a paired browser's views: not the window's (below)
@@ -985,7 +984,6 @@ tr_changes :: proc(tr: ^Tr, quiet := false) {
 				old = &tr.flat[name]
 			}
 			if _, null := sec.(json.Null); null {
-				gone[name] = true
 				append(&lines, fmt.tprintf("~ %s gone", name))
 				tr_keep(old, {})
 				continue
@@ -995,7 +993,7 @@ tr_changes :: proc(tr: ^Tr, quiet := false) {
 			tr_diff(tr, &lines, "~ ", old^, now)
 			tr_keep(old, now)
 		}
-		tr_replica_check(tr, delta, names[:], gone)
+		tr_replica_check(tr, delta, names[:])
 	}
 	if persist.path != "" && persist_dirty() do persist_save()
 	if tr.home != "" do tr_files(tr, &lines)
@@ -1004,29 +1002,14 @@ tr_changes :: proc(tr: ^Tr, quiet := false) {
 	if !quiet do for l in lines do fmt.sbprintf(&tr.out, "  %s\n", l)
 }
 
-// The replica applies delta and must write each of names (the sections it carries) back as
-// they were sent: only those (tr_replica_all at the end checks all of them).
+// Apply even a version-only delta, then check just the sections the line carried.
 @(private = "file")
-tr_replica_check :: proc(tr: ^Tr, delta: string, names: []string, gone: map[string]bool) {
+tr_replica_check :: proc(tr: ^Tr, delta: string, names: []string) {
 	if err := replica_apply(&tr.replica, delta); err != "" {
 		tr_fail(tr, fmt.tprintf("REPLICA REFUSED: %s", err))
 		return
 	}
-	// each as state_sections writes it (all of them, once, for one that went or one this does not
-	// write itself)
-	all: map[string]string
-	slice.sort(names)
-	for name in names {
-		back, ok := tr_replica_section(&tr.replica, name)
-		if !ok || gone[name] {
-			if all == nil {
-				all = make(map[string]string, context.temp_allocator)
-				for x in state_sections(&tr.replica) do all[x[0]] = x[1]
-			}
-			back = all[name]
-		}
-		if !tr_browser_only(name) && back != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS: %s", name))
-	}
+	if len(names) > 0 do tr_replica_compare(tr, names)
 }
 
 // A section the core makes for a paired browser only (web_view.odin: its views, and the projects as
@@ -1038,51 +1021,27 @@ tr_browser_only :: proc(name: string) -> bool {
 	return strings.has_prefix(name, "web") || (name == "projects" && window_link_web())
 }
 
-// Every section of the replica against what was sent (a delta that damaged a section it did not
-// carry shows here).
+// Write the replica back through the production encoder. At the end check both sets of
+// sections in full: a delta might have damaged a section it did not carry.
 @(private = "file")
-tr_replica_all :: proc(tr: ^Tr) {
-	back := make(map[string]string, context.temp_allocator)
-	for x in state_sections(&tr.replica) do back[x[0]] = x[1]
-	names := make([dynamic]string, context.temp_allocator)
-	for name in tr.sent.sections do append(&names, name)
-	for name in back do if name not_in tr.sent.sections do append(&names, name)
-	slice.sort(names[:])
-	for name in names do if !tr_browser_only(name) && back[name] != (tr.sent.sections[name] or_else "") do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS at the end: %s", name))
-}
-
-// Section name of the replica r, written as state_sections writes it; false: a section this does
-// not write (claude's own split, a session or tab r does not have).
-@(private = "file")
-tr_replica_section :: proc(r: ^State, name: string) -> (string, bool) {
-	b := strings.builder_make(context.temp_allocator)
-	for sec in STATE_SECTIONS do if sec.name == name {
-		if name == "claude" do return "", false
-		wire_write_fields(&b, r, type_info_of(State), sec.fields)
-		return strings.to_string(b), true
+tr_replica_compare :: proc(tr: ^Tr, changed: []string, at_end := false) {
+	secs := state_sections(&tr.replica)
+	back := make(map[string]string, len(secs), context.temp_allocator)
+	for x in secs do back[x[0]] = x[1]
+	names := changed
+	if at_end {
+		all := make([dynamic]string, context.temp_allocator)
+		for name in tr.sent.sections do append(&all, name)
+		for name in back do if name not_in tr.sent.sections do append(&all, name)
+		names = all[:]
 	}
-	i := strings.index_byte(name, ':')
-	if i < 0 do return "", false
-	id, _ := strconv.parse_u64(name[i + 1:], 10)
-	for &os in r.open_sessions {
-		switch name[:i + 1] {
-		case SECTION_TABS:
-			if os.id != id do continue
-			wire_write(&b, &os.tabs, type_info_of(type_of(os.tabs)))
-			return strings.to_string(b), true
-		case SECTION_PANES:
-			if os.id != id do continue
-			wire_write_fields(&b, &os, type_info_of(Open_Session), SESSION_PANE_FIELDS[:])
-			return strings.to_string(b), true
-		case SECTION_PANELS, SECTION_ACTION_ITEMS:
-			for &t in os.tabs do if t.id == id {
-				if name[:i + 1] == SECTION_PANELS do wire_write(&b, &t.panels, type_info_of(type_of(t.panels)))
-				else do wire_write(&b, &t.action_items, type_info_of(type_of(t.action_items)))
-				return strings.to_string(b), true
-			}
-		}
+	slice.sort(names)
+	for name in names {
+		if tr_browser_only(name) do continue
+		got, present := back[name]
+		want, sent := tr.sent.sections[name]
+		if present != sent || got != want do tr_fail(tr, fmt.tprintf("REPLICA DIFFERS%s: %s", at_end ? " at the end" : "", name))
 	}
-	return "", false
 }
 
 // The files under the home that changed since the last line: JSON ones field by field, a symlink
@@ -1610,7 +1569,7 @@ tr_stop :: proc(tr: ^Tr) {
 // golden) or the golden differs; msg says how.
 tr_finish :: proc(tr: ^Tr, kind, name: string) -> (ok: bool, msg: string) {
 	tr_settle(tr)
-	tr_replica_all(tr)
+	tr_replica_compare(tr, {}, at_end = true)
 	for x in tr.raws do if x.hits == 0 do tr_fail(tr, fmt.tprintf("raw %s: no field written there", x.path))
 	tr_stop(tr)
 	got := strings.to_string(tr.out)
@@ -1770,11 +1729,11 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"set a field of no mod", "no such mod", {"fixture home", "fixture notes", "fixture mods", "set mod:nope.use_count 1"}, nil},
 		{"set a field of no project", "no such project", {"set project:9.missing true"}, nil},
 		{"a mod's token when it has none", "no caller \"mod:ghost:token\"", {"as mod:ghost:token"}, nil},
-		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
+		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {})}},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			names := []string{"view"}
 			delta := strings.concatenate({`{"v":1,"type":"state.delta","version":`, fmt.tprint(state.version), `,"sections":{"view":{"focus_widget":"zzz"}}}`}, context.temp_allocator)
-			tr_replica_check(tr, delta, names, {})
+			tr_replica_check(tr, delta, names)
 		}},
 		{"replica damaged where no delta went", "REPLICA DIFFERS at the end: view", {S}, proc(tr: ^Tr) {tr.replica.sidebar.view = .Attention}},
 	}

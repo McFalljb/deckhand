@@ -1383,22 +1383,6 @@ Atlas_Wire_Review_Run_Circuit :: struct {
 	reason:              string `json:"reason,omitempty"`,
 }
 
-// ---- synthesis_run (Synthesis_Run, not dry_run) ----
-
-// Retired: synthesis_run always refuses and no client calls it; the struct
-// stays as the decoder's Maybe(T) case. What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
-// not started (reason says why).
-Atlas_Wire_Synthesis_Run :: struct {
-	launched:       bool       `json:"launched"`,
-	started:        bool       `json:"started"`,
-	busy:           bool       `json:"busy,omitempty"`,
-	step2_llm:      bool       `json:"step2_llm,omitempty"`,
-	eligible_count: Maybe(int) `json:"eligible_count,omitempty"`, // absent: not reported
-	total_clusters: int        `json:"total_clusters,omitempty"`,
-	cluster_sig:    string     `json:"cluster_sig,omitempty"`,
-	reason:         string     `json:"reason,omitempty"`,
-}
-
 // ---- atlas_problems (Atlas_Problems) ----
 
 Atlas_Wire_Problems :: struct {

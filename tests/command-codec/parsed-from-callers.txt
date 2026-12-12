@@ -385,6 +385,11 @@ List_Dir.ignored
 List_Dir.path
 List_Dir.since
 List_Worktrees.path
+Loop_Candidates.account
+Loop_Candidates.all_accounts
+Loop_Candidates.class
+Loop_Candidates.project_id
+Loop_Candidates.top
 Machine_Add.name
 Machine_Add.target
 Machine_Add.via
@@ -1000,7 +1005,6 @@ Subagent_Profile_Set.tools
 Subagents_Adopt_All.archive_native
 Subagents_Adopt_All.project_cwd
 Subagents_Adopt_All.scope
-Synthesis_Run.dry_run
 Terminal_Link.external
 Terminal_Link.tab_id
 Terminal_Link.url

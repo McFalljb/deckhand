@@ -105,8 +105,8 @@ ap_atlas_cleanup :: proc() {
 
 // Separate-core socketpair tests proving the 6 false-success actions (ledger undo/check, drift
 // lint, curator, review, policy suggest) dispatch without blocking, NEVER toast success while in
-// flight, and toast/refresh accurately when the late reply arrives. (Pattern synthesis was retired:
-// the window no longer sends synthesis_run.)
+// flight, and toast/refresh accurately when the late reply arrives. (Pattern synthesis was retired and
+// its synthesis_run command removed.)
 @(test)
 atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

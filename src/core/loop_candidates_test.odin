@@ -334,6 +334,12 @@ loop_candidates_parity_with_replay :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
+lc_bool :: proc(o: json.Object, k: string) -> bool {
+	b, _ := o[k].(json.Boolean)
+	return bool(b)
+}
+
+@(private = "file")
 slice_has :: proc(xs: []string, s: string) -> bool {
 	for x in xs do if x == s do return true
 	return false
@@ -519,4 +525,103 @@ loop_candidates_bench :: proc(t: ^testing.T) {
 				LOOP_BENCH_ROWS, built, i + 1, time.tick_since(t1), len(v.candidates), v.calls, err)
 		}
 	}
+}
+
+// loop_candidates: the default scope is the worker's list from memory; session handles only for
+// this machine's own callers; another scope ranks on the pool (here on the calling thread).
+@(test)
+loop_candidates_command :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+	loop_candidates_test_reset()
+	defer loop_candidates_test_reset()
+	dir := lc_dir("cmd")
+	defer {os.remove_all(dir); delete(dir, heap)}
+	ddir := fmt.tprintf("%s/data", dir)
+	acct := fmt.tprintf("%s/claude", dir)
+	for d in ([]string{ddir, acct, fmt.tprintf("%s/pi", dir), fmt.tprintf("%s/codex", dir), fmt.tprintf("%s/copilot", dir)}) do os.make_directory_all(d)
+	old_state, old_home_root, old_cooldown := state, home_root, memory_sync_cooldown
+	envs := []string{"DECKHAND_DATA_DIR", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_HOME", "COPILOT_HOME"}
+	old_env := make([]string, len(envs), heap)
+	for e, i in envs do old_env[i] = strings.clone(os.get_env(e, context.temp_allocator), heap)
+	defer {
+		memory_sync_reset()
+		memory_sync_cooldown, home_root, state = old_cooldown, old_home_root, old_state
+		for e, i in envs {
+			if old_env[i] != "" do os.set_env(e, old_env[i])
+			else do os.unset_env(e)
+			delete(old_env[i], heap)
+		}
+		delete(old_env, heap)
+	}
+	memory_sync_reset()
+	memory_sync_cooldown = 1 * time.Hour
+	os.set_env("DECKHAND_DATA_DIR", ddir)
+	os.set_env("CLAUDE_CONFIG_DIR", acct)
+	os.set_env("PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi", dir))
+	os.set_env("CODEX_HOME", fmt.tprintf("%s/codex", dir))
+	os.set_env("COPILOT_HOME", fmt.tprintf("%s/copilot", dir))
+	home_root = ddir
+	state = State{}
+	state.settings.home_dir = fmt.tprintf("%s/notes", dir)
+
+	run :: proc(t: ^testing.T, c: Loop_Candidates, caller: Caller) -> json.Object {
+		r, _ := loop_candidates_apply(c, caller, 0)
+		if !testing.expectf(t, r.ok, "loop_candidates: %s", r.error) do return {}
+		v, err := jg.parse_string(r.data, .JSON, true, context.temp_allocator)
+		testing.expectf(t, err == nil, "not JSON: %s", r.data)
+		return v.(json.Object)
+	}
+	local := Caller{kind = .Control}
+
+	// no pass yet: nothing ranked; the read kicks a sync (the index is updating)
+	o := run(t, {}, local)
+	testing.expect(t, lc_bool(o, "updating"))
+	memory_sync_wait() // then no other sync for an hour: one would drop the fixture's sources (no transcripts on disk)
+	path := memory_db_path(context.temp_allocator)
+	f, ok := lc_open(t, path)
+	if !ok do return
+	lc_fixture(&f)
+	lc_close(&f)
+	testing.expectf(t, !lc_bool(o, "ready") && !lc_bool(o, "scoped") && len(o["candidates"].(json.Array)) == 0, "%v", o)
+	testing.expect(t, !lc_bool(o, "ready") && !lc_bool(o, "scoped") && len(o["candidates"].(json.Array)) == 0)
+
+	def, _ := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{})
+	testing.expect_value(t, loop_candidates_pass(path, fmt.tprintf("%s/metrics", ddir), LC_C, LC_OFF, def), "")
+	mem := loop_candidates_latest()
+	o = run(t, {}, local)
+	cands := o["candidates"].(json.Array)
+	testing.expect(t, lc_bool(o, "ready") && lc_bool(o, "fenced") && o["window_days"].(json.Integer) == LOOP_WINDOW_DAYS)
+	testing.expect_value(t, len(cands), min(len(mem.candidates), LOOP_CANDIDATES_DEFAULT_TOP))
+	first := cands[0].(json.Object)
+	testing.expect_value(t, first["id"].(json.String), mem.candidates[0].id)
+	testing.expect(t, first["key"] == nil, "the raw key stays in the core")
+	testing.expect(t, strings.contains(string(first["title"].(json.String)), MEMORY_FENCE_START))
+	_, has_sessions := first["counted"].(json.Object)["sessions"]
+	testing.expect(t, has_sessions)
+
+	// never session handles to a hub, the browser or a mod
+	for caller in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}, {kind = .Mod}}) {
+		for x in run(t, {}, caller)["candidates"].(json.Array) {
+			_, leaked := x.(json.Object)["counted"].(json.Object)["sessions"]
+			testing.expectf(t, !leaked, "sessions for %v", caller.kind)
+		}
+	}
+
+	o = run(t, {class = "slow", top = 1}, local)
+	testing.expect_value(t, len(o["candidates"].(json.Array)), 1)
+	testing.expect_value(t, o["candidates"].(json.Array)[0].(json.Object)["class"].(json.String), "slow")
+	r, _ := loop_candidates_apply({class = "nope"}, local, 0)
+	testing.expect(t, !r.ok)
+
+	// all accounts: another scope, ranked on its own handle, counting the other account's session
+	sync.atomic_store(&atlas_problems_test_now_s, LC_C / 1000)
+	defer sync.atomic_store(&atlas_problems_test_now_s, 0)
+	o = run(t, {all_accounts = true, top = 50}, local)
+	testing.expect(t, lc_bool(o, "scoped") && lc_bool(o, "ready"))
+	imp: json.Object
+	for x in o["candidates"].(json.Array) {
+		if strings.contains(string(x.(json.Object)["title"].(json.String)), "python_import_error") do imp = x.(json.Object)
+	}
+	testing.expect_value(t, imp["counted"].(json.Object)["root_sessions"].(json.Integer), 4)
 }

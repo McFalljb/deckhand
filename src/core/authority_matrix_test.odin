@@ -113,6 +113,9 @@ AM_VARIANTS := [?]Am_Variant {
 	{"atlas_problem_occurrences", "all_accounts", "true"},
 	{"atlas_problem_occurrences", "account", "other"},
 	{"atlas_problem_occurrences", "project_id", "2"},
+	{"loop_candidates", "all_accounts", "true"},
+	{"loop_candidates", "account", "other"},
+	{"loop_candidates", "project_id", "2"},
 }
 
 // Sets the top-level field of cmd's variant by its name, from text; false if it has none.

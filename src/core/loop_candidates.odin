@@ -454,14 +454,19 @@ loop_json_strings :: proc(b: ^strings.Builder, xs: []string) {
 	strings.write_byte(b, ']')
 }
 
-// The product's shape (the state file; the command's later): COUNTED and ESTIMATED apart.
-loop_candidate_json :: proc(b: ^strings.Builder, x: Loop_Candidate) {
+// The product's shape: COUNTED and ESTIMATED apart. wire (the loop_candidates command): no raw
+// key, the title inside the memory fence; sessions: the root session handles (never for a hub,
+// the browser or a mod).
+loop_candidate_json :: proc(b: ^strings.Builder, x: Loop_Candidate, wire := false, sessions := true) {
 	strings.write_string(b, `{"id":`)
 	json_quote(b, x.id)
-	fmt.sbprintf(b, `,"class":"%s","key":`, LOOP_CLASS_NAMES[x.class])
-	json_quote(b, x.key)
+	fmt.sbprintf(b, `,"class":"%s"`, LOOP_CLASS_NAMES[x.class])
+	if !wire {
+		strings.write_string(b, `,"key":`)
+		json_quote(b, x.key)
+	}
 	strings.write_string(b, `,"title":`)
-	json_quote(b, x.title)
+	json_quote(b, wire ? memory_fence(x.title) : x.title)
 	fmt.sbprintf(b, `,"rank":%d,"score":%v,"chronicity":%v`, x.rank, x.score, x.chronicity)
 	k := x.counted
 	fmt.sbprintf(b, `,"counted":{{"hits":%d,"root_sessions":%d,"days":%d,"last_ts":%d,"opportunities":%d,"rate_per_1k":`, k.hits, k.root_sessions, k.days, k.last_ts, k.opportunities)
@@ -473,8 +478,10 @@ loop_candidate_json :: proc(b: ^strings.Builder, x: Loop_Candidate) {
 	loop_json_f64(b, k.p50_ms)
 	strings.write_string(b, `,"baseline_p50_ms":`)
 	loop_json_f64(b, k.baseline_p50_ms)
-	strings.write_string(b, `,"sessions":`)
-	loop_json_strings(b, k.sessions)
+	if sessions {
+		strings.write_string(b, `,"sessions":`)
+		loop_json_strings(b, k.sessions)
+	}
 	fmt.sbprintf(b, `}},"estimated":{{"waste_s":%v,"basis":`, x.estimated.waste_s)
 	json_quote(b, x.estimated.basis)
 	strings.write_string(b, `,"step_s":`)
@@ -536,6 +543,153 @@ loop_rank_offline :: proc(db_path, cutoff: string, top: int) -> (out: string, er
 	if rerr != "" do return "", rerr
 	if top > 0 && len(cands) > top do cands = cands[:top]
 	return loop_rank_replay_json(cutoff, cands), ""
+}
+
+// ---- loop_candidates: the command ----
+
+// The ranked list. The default scope (this Mac's default accounts and pi, every project) is the
+// worker's finished list, read from memory on the core thread. Any other scope (a project tab,
+// project_id, account, all_accounts) ranks on the atlas_problems worker pool: pending, then
+// finished; when the pool is busy it fails at once (`too many concurrent atlas_problems requests`,
+// or one already in flight for this caller), as atlas_problems does. request_id 0 runs it on the
+// calling thread (tests).
+Loop_Candidates :: struct {
+	top:          int    `cmd:"omit,nonneg,max=50"`,
+	class:        string `cmd:"omit"`, // "", "err", "poll", "slow"
+	project_id:   u64    `cmd:"omit"`,
+	account:      string `cmd:"omit"`,
+	all_accounts: bool   `cmd:"omit"`,
+}
+
+LOOP_CANDIDATES_DEFAULT_TOP :: 20
+
+loop_caller_may_candidates :: proc(caller: Caller, c: Loop_Candidates) -> bool {
+	return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
+}
+
+// Root session handles go to this machine's own callers only: never to a hub, the browser or a mod.
+@(private = "file")
+loop_caller_may_see_sessions :: proc(caller: Caller) -> bool {
+	return !caller.hub && !caller_from_web(caller) && !(caller.kind == .UI && window_link_hub()) && caller.kind != .Mod
+}
+
+// {computed_at, window_days, calls, ready, updating, scoped, error?, top5_changed_at, fenced, note,
+// candidates}: ready = a ranking has finished (else candidates is empty); updating = the index is
+// syncing (the list, if any, is from computed_at).
+@(private = "file")
+loop_candidates_marshal :: proc(v: Loop_Candidates_View, class: string, top: int, sessions, updating, scoped: bool) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"computed_at":%d,"window_days":%d,"calls":%d,"ready":%v,"updating":%v,"scoped":%v`, v.computed_at_ms, LOOP_WINDOW_DAYS, v.calls, v.ready, updating, scoped)
+	if v.error != "" {
+		strings.write_string(&b, `,"error":`)
+		json_quote(&b, v.error)
+	}
+	fmt.sbprintf(&b, `,"top5_changed_at":%d,"fenced":true,"note":`, v.top5_changed_at_ms)
+	json_quote(&b, ATLAS_PROBLEMS_DATA_NOTE)
+	strings.write_string(&b, `,"candidates":[`)
+	n := 0
+	for x in v.candidates {
+		if n >= top do break
+		if class != "" && LOOP_CLASS_NAMES[x.class] != class do continue
+		if n > 0 do strings.write_byte(&b, ',')
+		loop_candidate_json(&b, x, wire = true, sessions = sessions)
+		n += 1
+	}
+	strings.write_string(&b, "]}")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+Loop_Job :: struct {
+	db_path:             string, // heap
+	scope:               Memory_Scope, // heap strings
+	class:               string, // heap
+	cutoff_ms, tz_off_ms: i64,
+	top:                 int,
+	sessions, updating:  bool,
+}
+
+@(private = "file")
+loop_job_free :: proc(ctx: rawptr) {
+	job := (^Loop_Job)(ctx)
+	heap := runtime.heap_allocator()
+	delete(job.db_path, heap)
+	delete(job.scope.project_path, heap)
+	delete(job.scope.claude_account, heap)
+	delete(job.scope.codex_account, heap)
+	delete(job.scope.copilot_account, heap)
+	delete(job.class, heap)
+	free(job, heap)
+}
+
+@(private = "file")
+loop_run_job :: proc(ctx: rawptr, cancelled: ^bool, allocator: runtime.Allocator) -> (data: string, err: string) {
+	job := (^Loop_Job)(ctx)
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	prev_temp := context.temp_allocator
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	defer context.temp_allocator = prev_temp
+
+	v := Loop_Candidates_View{computed_at_ms = job.cutoff_ms}
+	db, status, oerr := atlas_prob_open_ro_db(job.db_path)
+	if status == .Invalid do return "", strings.clone(oerr != "" ? oerr : "failed to open memory index database", allocator)
+	if status == .Ready {
+		defer sq.close(db)
+		if cancelled != nil do sq.progress_handler(db, 10_000, atlas_prob_cancel_progress_cb, rawptr(cancelled))
+		cands, calls, rerr := loop_rank(db, job.cutoff_ms, job.tz_off_ms, job.scope, context.temp_allocator)
+		if cancelled != nil && sync.atomic_load(cancelled) do return "", strings.clone("cancelled", allocator)
+		if rerr != "" do return "", strings.clone(rerr, allocator)
+		v.ready, v.candidates, v.calls = true, cands, calls
+	}
+	return strings.clone(loop_candidates_marshal(v, job.class, job.top, job.sessions, job.updating || status != .Ready, true), allocator), ""
+}
+
+loop_candidates_apply :: proc(c: Loop_Candidates, caller: Caller, request_id: u64 = 0) -> (r: Result, changed: bool) {
+	t0 := time.tick_now()
+	class := strings.trim_space(c.class)
+	if class != "" && class != "err" && class != "poll" && class != "slow" do return fail("class must be err, poll or slow"), false
+	sc, serr := memory_resolve_search_scope(caller, Memory_Search{project_id = c.project_id, account = c.account, all_accounts = c.all_accounts})
+	if serr != "" do return fail(serr), false
+	db_path := memory_db_path(context.temp_allocator)
+	if db_path == "" do return fail("data directory is not available"), false
+	top := c.top > 0 ? min(c.top, LOOP_KEEP) : LOOP_CANDIDATES_DEFAULT_TOP
+	updating := memory_sync_kick_if_needed(db_path)
+	sessions := loop_caller_may_see_sessions(caller)
+
+	// No project, account or all_accounts asked, and not a project tab: the default scope the worker
+	// ranks (default accounts and pi), from memory. As atlas_problems' state, an Atlas caller's own
+	// default (every account) is narrowed to it; all_accounts ranks every account on the pool.
+	if !sc.is_project_tab && sc.project_path == "" && c.account == "" && !c.all_accounts {
+		return {ok = true, data = loop_candidates_marshal(loop_candidates_latest(), class, top, sessions, updating, false)}, false
+	}
+
+	now_s := time.time_to_unix(time.now())
+	when ODIN_TEST {
+		if override := sync.atomic_load(&atlas_problems_test_now_s); override > 0 do now_s = override
+	}
+	heap := runtime.heap_allocator()
+	job := new(Loop_Job, heap)
+	job^ = Loop_Job{
+		db_path = strings.clone(db_path, heap),
+		scope = Memory_Scope{
+			is_project_tab  = sc.is_project_tab,
+			project_path    = strings.clone(sc.project_path, heap),
+			claude_account  = strings.clone(sc.claude_account, heap),
+			codex_account   = strings.clone(sc.codex_account, heap),
+			copilot_account = strings.clone(sc.copilot_account, heap),
+			allow_pi        = sc.allow_pi,
+			all_accounts    = sc.all_accounts,
+		},
+		class = strings.clone(class, heap),
+		cutoff_ms = now_s * 1000,
+		tz_off_ms = atlas_prob_local_tz_offset_s(now_s) * 1000,
+		top = top,
+		sessions = sessions,
+		updating = updating,
+	}
+	return async_job_pool_submit(&atlas_problems_pool, request_id, caller, t0, rawptr(job), loop_run_job, loop_job_free), false
 }
 
 // ---- the live list: the worker pass and the core thread's read ----

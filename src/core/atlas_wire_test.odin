@@ -137,7 +137,6 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Review_Run_Budget,
 	Atlas_Wire_Review_Job_Spec,
 	Atlas_Wire_Review_Run_Circuit,
-	Atlas_Wire_Synthesis_Run,
 	Atlas_Wire_Problems,
 	Atlas_Wire_Problem,
 	Atlas_Wire_Problem_Op,
@@ -492,7 +491,18 @@ atlas_wire_decode_edge_cases :: proc(t: ^testing.T) {
 
 	// Maybe: absent and null are nil, a present zero is a value
 	{
-		sr: Atlas_Wire_Synthesis_Run
+		// no wire struct has a Maybe field since synthesis_run went; the decoder still takes one
+		Maybe_Probe :: struct {
+			launched:       bool       `json:"launched"`,
+			started:        bool       `json:"started"`,
+			busy:           bool       `json:"busy,omitempty"`,
+			step2_llm:      bool       `json:"step2_llm,omitempty"`,
+			eligible_count: Maybe(int) `json:"eligible_count,omitempty"`,
+			total_clusters: int        `json:"total_clusters,omitempty"`,
+			cluster_sig:    string     `json:"cluster_sig,omitempty"`,
+			reason:         string     `json:"reason,omitempty"`,
+		}
+		sr: Maybe_Probe
 		ok, _ := atlas_wire_decode(`{"launched":false,"started":false,"busy":true,"reason":"busy"}`, &sr)
 		_, has := sr.eligible_count.?
 		testing.expect(t, ok && !has && sr.busy && sr.reason == "busy", "an absent eligible_count is nil")
@@ -958,11 +968,6 @@ atlas_wire_writers_review_synthesis_problems :: proc(t: ^testing.T) {
 		testing.expect(t, !rr.skipped && rr.skip_reason == "" && rr.signal_count == 0, "nothing flagged, still reviewed")
 		testing.expect(t, rr.job_spec.estimated_tokens > 0 && !rr.busy, "a job spec, never busy")
 	}
-
-	// synthesis_run: pattern synthesis was retired (Harness v3 PR 7a); the command stays registered
-	// and always refuses, so the window and web learn why instead of decoding a run.
-	syn := run_command(Synthesis_Run{}, Caller{kind = .UI})
-	testing.expect(t, !syn.ok && strings.contains(syn.error, "retired"), syn.error)
 
 	// atlas_problems over an index with no tool calls
 	memory_sync_wait()
@@ -1746,15 +1751,6 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	rr: Atlas_Wire_Review_Run
 	if wire_check(t, "review_run", WIRE_FIX_REVIEW_RUN, &rr, &marks) do testing.expect_value(t, rr.circuit_breaker.dismissal_rate, 0.7)
 	if wire_check(t, "review_run skipped", WIRE_FIX_REVIEW_SKIPPED, &rr, &marks) do testing.expect(t, rr.skipped && rr.job_spec == {} && rr.circuit_breaker.reason == "", "skipped: no job spec")
-	sr: Atlas_Wire_Synthesis_Run
-	for fix in ([]string {
-		`{"launched":false,"started":false,"busy":true,"reason":"busy"}`,
-		`{"launched":false,"started":false,"eligible_count":0,"total_clusters":4,"reason":"no eligible clusters (need >= 3 sessions and outside cooldown)"}`,
-		`{"launched":false,"started":false,"busy":false,"cluster_sig":"cl_9","reason":"cannot start: \"pi\" not found"}`,
-		`{"launched":true,"started":true,"step2_llm":true,"eligible_count":2,"cluster_sig":"cl_9"}`,
-	}) {
-		_ = wire_check(t, "synthesis_run", fix, &sr, &marks)
-	}
 	pr: Atlas_Wire_Problems
 	if wire_check(t, "atlas_problems", WIRE_FIX_PROBLEMS, &pr, &marks) {
 		testing.expect_value(t, pr.problems[0].score, 12.75)

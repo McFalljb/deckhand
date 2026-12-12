@@ -474,7 +474,6 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "policy_trigger_record", data_schema = `{"type":"object","properties":{"recorded":{"type":"boolean"},"policy_id":{"type":"string"},"kind":{"type":"string"},"triggers_in_session":{"type":"integer","minimum":1},"auto_paused":{"type":"boolean"},"capped":{"type":"boolean"},"shadow":{"type":"boolean"},"notice":{"type":"string"}},"required":["recorded","policy_id","kind","triggers_in_session","auto_paused","notice"]}`},
 	{type = "policy_check", data_schema = `{"type":"object","properties":{"total_sessions":{"type":"integer","minimum":0},"would_fire":{"type":"integer","minimum":0},"clean_sessions":{"type":"integer","minimum":0},"enough_data":{"type":"boolean"},"summary_text":{"type":"string"}},"required":["total_sessions","would_fire","clean_sessions","enough_data","summary_text"]}`},
 	{type = "policy_suggest", data_schema = `{"type":"object","properties":{"checked_clusters":{"type":"integer","minimum":0},"staged":{"type":"integer","minimum":0},"already_pending":{"type":"integer","minimum":0},"skipped_rejected":{"type":"integer","minimum":0},"skipped_covered":{"type":"integer","minimum":0}},"required":["checked_clusters","staged","already_pending","skipped_rejected","skipped_covered"]}`},
-	{type = "synthesis_run", data_schema = `{"type":"object"}`},
 	{type = "atlas_investigate", data_schema = `{"type":"object"}`},
 	// Self-Improving Harness v3 PR 7 (atlas_fix_session.odin, atlas_cases.odin, atlas_runner.odin)
 	{type = "atlas_fix_session_preview", data_schema = `{"type":"object","properties":{"case_id":{"type":"string"},"prompt":{"type":"string"},"prompt_hash":{"type":"string"},"submits":{"type":"boolean","const":false},"core_stamped":{"type":"boolean"},"target_kind":{"type":"string"},"target_name":{"type":"string"},"project_id":{"type":"integer","minimum":0},"suggested_project_id":{"type":"integer","minimum":0},"projects":{"type":"array","items":{"type":"object","properties":{"project_id":{"type":"integer","minimum":1},"label":{"type":"string"},"remembered":{"type":"boolean"}},"required":["project_id","label","remembered"]}}},"required":["case_id","prompt","prompt_hash","submits","target_kind","target_name","suggested_project_id","projects"]}`},
@@ -580,6 +579,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "set_investigator_model", example = `{"type":"set_investigator_model","model":"anthropic/claude-opus-4-1"}`},
 	{type = "atlas_overview", example = `{"type":"atlas_overview"}`},
 	{type = "atlas_problems", example = `{"type":"atlas_problems","days":14,"limit":20}`},
+	{type = "loop_candidates", example = `{"type":"loop_candidates","top":20,"class":"err"}`},
 	{type = "atlas_investigate", example = `{"type":"atlas_investigate","case_id":"case_tool_0123456789ab"}`},
 	{type = "curator_report", example = `{"type":"curator_report"}`},
 	{type = "rule_list", example = `{"type":"rule_list","status":"pending"}`},
@@ -633,7 +633,6 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "policy_trigger_record", example = `{"type":"policy_trigger_record","policy_id":"pol_err_streak","triggers_in_session":1,"auto_paused":false}`},
 	{type = "policy_check", example = `{"type":"policy_check","kind":"error_streak_redirect","threshold":3,"days":30}`},
 	{type = "policy_suggest", example = `{"type":"policy_suggest","days":30,"min_support":2}`},
-	{type = "synthesis_run", example = `{"type":"synthesis_run","dry_run":true}`},
 }
 
 // Concrete valid JSON command object string for any non-Internal command (temp allocator).

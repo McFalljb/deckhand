@@ -550,13 +550,16 @@ jobs_steps_timeout_across_pi_steps :: proc(t: ^testing.T) {
 	if !testing.expect(t, run != nil && pid == 0 && stx_pi_runs(fx) == 1, "first pi ran and was reaped") do return
 	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("x"))
 	jobs_clock_offset += run.agent_started + 2 - jobs_now()
+	earliest := jobs_now() // draining the first completion starts the second pi
 	for time.tick_since(start) < 15 * time.Second {
 		inbox_drain()
 		if stx_pi_runs(fx) == 2 do break
 		sync.sema_wait_with_timeout(&stx_wake, 20 * time.Millisecond)
 	}
+	latest := jobs_now()
 	run, _ = job_run_by_ref(ref)
 	if !testing.expect(t, run != nil && run.step == 1 && stx_pi_runs(fx) == 2, "second pi started") do return
+	if !testing.expect(t, earliest <= run.agent_started && run.agent_started <= latest, "second pi timed from its own start") do return
 	// jobs_now rounds to seconds. Use the actual first charge and give the watchdog
 	// exact samples either side of the boundary, independent of a wall-clock tick.
 	if !testing.expect(t, run.agent_secs >= 2 && run.agent_secs < 5, "first pi charged") do return

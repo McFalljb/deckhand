@@ -28,72 +28,19 @@ pt_caps := []string{"ui.rows", "state.read"}
 pt_pending_caps := []string{"ui.rows", "net.fetch"}
 
 @(private = "file")
-pt_setup :: proc() -> (base, proj: string) {
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	atlas_page_cleanup()
-	settings_page_async_clear(abandon = false)
-	sp_edit_end()
-	sp_clear_active_field()
-	sp_md_confirm_close()
-	sp_pol.editing = false
+pt_setup :: proc(t: ^testing.T) -> (base, proj: string) {
+	base, _, proj = sp_test_fresh(t)
 	sp_sections_set_str(&sp_pol.selected_id, "")
 	sp_sections_set_str(&sp_pol.err, "")
 	tf_set(&sp_pol.search, "")
 	sp_sections_set_str(&sp_mods.selected_id, "")
 	tf_set(&sp_mods.search, "")
-	sp_overlays.loaded = false
-	sp_sections_set_str(&sp_overlays.err, "")
-	toast_clear()
-
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = false}}
-	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
-	app.window_active = true
-	ui_hover = nil
-	deck = {cards = deck.cards}
-	spage.on, spage.sel, spage.section = false, -1, .Appearance
-	tf_set(&spage.search, "")
-	state.settings.reduce_motion = true
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	base = fmt.aprintf("%s/dh-sp-l45-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	home := fmt.tprintf("%s/home", base)
-	proj = fmt.aprintf("%s/code/proj", base)
-	os.make_directory_all(fmt.tprintf("%s/.pi/agent", home))
-	os.make_directory_all(fmt.tprintf("%s/.git", proj))
-	os.set_env("HOME", home)
-	os.unset_env("PI_CODING_AGENT_DIR")
-	os.unset_env("XDG_CONFIG_HOME")
-	os.unset_env("CLAUDE_CONFIG_DIR")
-	core.home_root = fmt.aprintf("%s/data", base)
-	os.make_directory_all(core.home_root)
-	state.settings.home_dir = strings.clone(fmt.tprintf("%s/notes", base))
-	core.harness_installed_probe[.Pi] = stand_in_installed
-	core.harness_installed_probe[.Claude] = stand_in_installed
-	core.harness_checklist_forget()
-	append(&state.projects, core.Project{id = 1, group = .Projects, cwd = strings.clone(proj), label = strings.clone("proj")})
-	state.selected_project = 1
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(proj), title = strings.clone("Work")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
-	sp_rows.built = false
+	// Detach the synthetic lists before the shared Atlas cleanup.
+	testing.cleanup(t, proc(_: rawptr) {
+		atlas_page.policies = {}
+		atlas_page.mods = nil
+	}, nil)
 	return
-}
-
-@(private = "file")
-pt_teardown :: proc(base: string) {
-	sp_md_confirm_close()
-	spage.on = false
-	sp_clear_active_field()
-	sp_pol.editing = false
-	atlas_page.policies = {}
-	atlas_page.mods = nil
-	atlas_page_cleanup()
-	toast_clear()
-	os.remove_all(base)
 }
 
 // 25 policies and 25 mods, as loaded (their loads marked done, so nothing replaces them).
@@ -184,7 +131,7 @@ pt_check_md :: proc(t: ^testing.T, where_: string, w, h: f32, ids: []string) {
 settings_polish_policies_mods_measured :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _ := pt_setup()
+	pt_setup(t)
 	frames0 := core.app_frames_called
 	core.app_frames_called = max(frames0, 1)
 	defer {
@@ -192,7 +139,6 @@ settings_polish_policies_mods_measured :: proc(t: ^testing.T) {
 		fonts_apply(theme_font_config(theme()), 1)
 		core.app_frames_called = frames0
 		sp_rows.built = false
-		pt_teardown(base)
 	}
 	pt_fixtures()
 	testing.expect(t, sp_section_is_master_detail(.Policies) && sp_section_is_master_detail(.Mods), "both sections use the layout")
@@ -278,8 +224,7 @@ pt_key :: proc(k: sapp.Keycode) -> sapp.Event {return {type = .KEY_DOWN, key_cod
 settings_polish_folders_remove_missing :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _ := pt_setup()
-	defer pt_teardown(base)
+	base, _ := pt_setup(t)
 	settings_page_open(.Sessions)
 	core.inbox_drain()
 	pt_lay(1440, 900)
@@ -365,8 +310,7 @@ settings_polish_folders_remove_missing :: proc(t: ^testing.T) {
 settings_polish_sidebar_link_opens_folders :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _ := pt_setup()
-	defer pt_teardown(base)
+	base, _ := pt_setup(t)
 	append(&state.projects, core.Project{id = 2, group = .Projects, cwd = strings.clone(fmt.tprintf("%s/gone", base)), label = strings.clone("gone"), missing = true})
 	pt_lay(1440, 900)
 	_, shown := pt_box("forgetmissing")
@@ -404,8 +348,7 @@ settings_polish_sidebar_link_opens_folders :: proc(t: ^testing.T) {
 settings_polish_restart_without_mods_confirms :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _ := pt_setup()
-	defer pt_teardown(base)
+	pt_setup(t)
 	pt_fixtures()
 	settings_page_open(.Mods)
 	core.inbox_drain()
@@ -447,8 +390,7 @@ settings_polish_restart_without_mods_confirms :: proc(t: ^testing.T) {
 settings_polish_overlay_confirmations :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _ := pt_setup()
-	defer pt_teardown(base)
+	pt_setup(t)
 	settings_page_open(.Agents)
 	core.inbox_drain()
 	r := core.run_command(core.Harness_Overlay_Set{harness = .Claude, row_id = "claude", min_version = "9.9.9", why = "test overlay"}, {kind = .UI})
@@ -489,11 +431,7 @@ settings_polish_overlay_confirmations :: proc(t: ^testing.T) {
 settings_polish_policy_picker_and_escape :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, proj := pt_setup()
-	defer {
-		if picker_open() do picker_close(cancelled = true)
-		pt_teardown(base)
-	}
+	base, proj := pt_setup(t)
 	pt_fixtures()
 	append(&state.projects, core.Project{id = 2, group = .Projects, cwd = strings.clone(fmt.tprintf("%s/gone", base)), label = strings.clone("gone"), missing = true})
 	settings_page_open(.Policies)

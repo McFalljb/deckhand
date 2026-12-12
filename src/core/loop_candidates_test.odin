@@ -584,46 +584,100 @@ loop_discovery_partial_schema :: proc(t: ^testing.T) {
 	testing.expect_value(t, int(f["exclusions"].(json.Object)["missing_schema"].(json.Integer)), 2)
 }
 
-// A scoped rank reads only its scope: rows from another account, another project or pi (scope
-// without pi) change nothing in it, not the mean step and not whether a signature is new.
+// Neither physical row order nor unrelated calls can promote a scoped candidate.
+// Out-of-scope rows change only the discovery window and exclusion counts.
 @(test)
 loop_candidates_scope_isolation :: proc(t: ^testing.T) {
-	dir := lc_dir("scope")
-	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	dir := tk_dir(t, "scope")
 	f, ok := lc_open(t, fmt.tprintf("%s/memory-index.db", dir))
 	if !ok do return
 	defer lc_close(&f)
 	sc := Memory_Scope{is_project_tab = true, project_path = "/p", claude_account = "acct1"}
-	ranked := proc(t: ^testing.T, db: ^sq.DB, scope: Maybe(Memory_Scope)) -> string {
-		cs, _, err := loop_rank(db, LC_C, LC_OFF, scope, context.temp_allocator)
+	ranked :: proc(t: ^testing.T, db: ^sq.DB, scope: Maybe(Memory_Scope)) -> (string, i64) {
+		cs, calls, err := loop_rank(db, LC_C, LC_OFF, scope, context.temp_allocator)
 		testing.expectf(t, err == "", "rank: %s", err)
 		b := strings.builder_make(context.temp_allocator)
-		for x in cs do loop_candidate_json(&b, x)
-		return strings.to_string(b)
+		seen: bit_set[Loop_Class]
+		for x in cs {
+			seen += {x.class}
+			loop_candidate_json(&b, x)
+		}
+		testing.expectf(t, seen == {.Err, .Poll, .Slow}, "classes reached: %v", seen)
+		return strings.to_string(b), calls
 	}
 
-	// in scope: ten root sessions failing in the last hour, 2 s a step
+	// In scope: ten root sessions failing in the last hour, 2 s a step. Tied root counts
+	// must yield the same examples, including when a poll and an error share a timestamp.
+	at := LC_C - 3_600_000
 	for i in 0 ..< 10 {
-		lc_source(&f, 300 + i64(i), fmt.tprintf("in_%d", i), "", "claude", "acct1")
-		lc_call(&f, 300 + i64(i), LC_C - 3_600_000, {err = "bash:fresh"})
+		sid := 300 + i64(i)
+		lc_source(&f, sid, fmt.tprintf("in_%d", i), "", "claude", "acct1")
+		lc_call(&f, sid, at, {err = "bash:fresh"})
+		lc_call(&f, sid, at, {op = "bash:wait", polling = true})
+		lc_call(&f, sid, at, {op = "bash:build", dur = 30_000})
 	}
+	for i in 0 ..< 5 do lc_call(&f, 300, LC_C - 20 * LC_DAY + i64(i), {op = "bash:build", dur = 5_000})
 	lc_stats(&f, "/t/300.jsonl", LC_C / 1000 - 86400, 4_000, 2)
-	before := ranked(t, f.db, sc)
-	unscoped := ranked(t, f.db, nil)
+	miss := Lc_Call{tool = "rg", op = "rg", err = "rg:exit_1"}
+	lc_call(&f, 300, at, miss)
+	before, calls := ranked(t, f.db, sc)
+	unscoped, _ := ranked(t, f.db, nil)
 	testing.expectf(t, strings.contains(before, `"breakage":true`) && strings.contains(before, `"step_s":2}`), "in scope: %s", before)
+	root, raw := lc_discovery(t, f.db, sc)
+	funnel := root["funnel"].(json.Object)
+	testing.expect_value(t, len(root["packets"].(json.Array)), 3)
 
-	// out of it, each by one rule: in the window, a slow session, and the same signature 30 days ago
+	// Preserve every id. Also reverse unordered scans: SQLite can otherwise read the
+	// reinserted rows in primary-key order regardless of the order of the writes.
+	testing.expect_value(t, sq.exec(f.db, `CREATE TEMP TABLE saved AS SELECT * FROM tool_calls;
+		DELETE FROM tool_calls; INSERT INTO tool_calls SELECT * FROM saved ORDER BY id DESC;
+		PRAGMA reverse_unordered_selects = ON`), "")
+	permuted, n := ranked(t, f.db, sc)
+	testing.expect_value(t, n, calls)
+	testing.expect_value(t, permuted, before)
+	_, reversed := lc_discovery(t, f.db, sc)
+	testing.expect_value(t, reversed, raw)
+
+	// Out of scope, each by one rule: hit all three groups, skew the step cost, and
+	// repeat the signature 30 days ago (which would take away its breakage flag).
 	lc_source(&f, 400, "out_pi", "")
 	lc_source(&f, 401, "out_acct", "", "claude", "other")
 	lc_source(&f, 402, "out_proj", "", "claude", "acct1", "/q")
 	for sid in ([]i64{400, 401, 402}) {
 		lc_stats(&f, fmt.tprintf("/t/%d.jsonl", sid), LC_C / 1000 - 86400, 9_000_000, 1)
 		lc_call(&f, sid, LC_C - 30 * LC_DAY, {err = "bash:fresh"})
-		lc_call(&f, sid, LC_C - 3_600_000, {err = "bash:fresh"})
+		lc_call(&f, sid, at, {err = "bash:fresh"})
+		lc_call(&f, sid, at, {op = "bash:wait", polling = true})
+		lc_call(&f, sid, at, {op = "bash:build", dur = 90_000})
 	}
-	testing.expectf(t, ranked(t, f.db, nil) != unscoped, "the rows out of scope are not in the index")
-	after := ranked(t, f.db, sc)
-	testing.expectf(t, after == before, "rows out of scope changed the scoped list:\nbefore %s\nafter  %s", before, after)
+	all_rows, _ := ranked(t, f.db, nil)
+	testing.expect(t, all_rows != unscoped, "the rows out of scope are not in the index")
+	after, scoped_calls := ranked(t, f.db, sc)
+	testing.expect_value(t, scoped_calls, calls)
+	testing.expect_value(t, after, before)
+	outside, _ := lc_discovery(t, f.db, sc)
+	added := outside["funnel"].(json.Object)
+	testing.expect_value(t, added["total_in_window"].(json.Integer), funnel["total_in_window"].(json.Integer) + 9)
+	testing.expect_value(t, int(added["exclusions"].(json.Object)["out_of_scope"].(json.Integer)), 9)
+	for k, v in funnel {
+		if count, ok := v.(json.Integer); ok && k != "total_in_window" do testing.expect_value(t, added[k].(json.Integer), count)
+	}
+	for item in outside["packets"].(json.Array) {
+		p := item.(json.Object)
+		testing.expect(t, p["eligible_observations"].(json.Integer) == 10 && p["distinct_roots"].(json.Integer) == 10)
+		testing.expect(t, p["reliable_timing"].(json.Integer) + p["missing_timing"].(json.Integer) == 10)
+	}
+
+	// A second root would qualify a real error. This miss is normal work, and a
+	// different tool, so it cannot change even the ranked tools' opportunities.
+	lc_call(&f, 301, at, miss)
+	duplicated, total := ranked(t, f.db, sc)
+	testing.expect_value(t, total, calls + 1)
+	testing.expect_value(t, duplicated, before)
+	more, _ := lc_discovery(t, f.db, sc)
+	last := more["funnel"].(json.Object)
+	testing.expect_value(t, int(last["exclusions"].(json.Object)["normal_work"].(json.Integer)), 2)
+	testing.expect_value(t, last["eligible"].(json.Integer), funnel["eligible"].(json.Integer))
 }
 
 @(private = "file")

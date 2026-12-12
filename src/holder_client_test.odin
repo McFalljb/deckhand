@@ -1371,6 +1371,24 @@ holder_quit_during_rejoin_says_goodbye :: proc(t: ^testing.T) {
 	testing.expect(t, said, "the GOODBYE{shutdown} never reached the holder after the reattach")
 }
 
+// INPUT alone bypasses the held table. Also check what a reader of the original
+// terminal sees: neither lost nor EOF, and the fake received the bytes after HELLO #2.
+@(private = "file")
+expect_rejoined_terminal :: proc(t: ^testing.T, f: ^core.Fake_Holder, input: string) {
+	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
+	r: core.Reader
+	core.holder_pull(3, &r)
+	defer delete(r.inbox)
+	testing.expect(t, !core.holder_term_lost(3) && !r.eof, "terminal 3 lost or ended")
+	for _ in 0 ..< 200 {
+		for g in core.fake_holder_got(f) {
+			if g.kind == .Input && g.terminal == 3 && g.conn == 2 && g.payload == input do return
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expectf(t, false, "%q never reached terminal 3 on connection 2 after HELLO", input)
+}
+
 // Review #117, 2: an upgrade asked for while the core reattaches is refused at once (try again),
 // never sent ahead of the new connection's HELLO, and leaves nothing upgrading: input flows after.
 @(test)
@@ -1388,15 +1406,8 @@ holder_upgrade_during_rejoin_refused :: proc(t: ^testing.T) {
 	testing.expect(t, !core.holder_upgrading(), "left upgrading")
 	testing.expect(t, core.wait_until(3000, proc() -> bool {return !sync.atomic_load(&core.hc.rejoining) && core.hc.on}), "not reattached")
 	core.holder_input(3, transmute([]u8)string("after"))
-	fp := &f
-	typed := false
-	for _ in 0 ..< 200 {
-		for g in core.fake_holder_got(fp) do if g.kind == .Input && g.conn == 2 do typed = true
-		if typed do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect(t, typed, "input did not flow after the refused upgrade")
-	testing.expect_value(t, core.fake_holder_count(fp, .Upgrade), 0)
+	expect_rejoined_terminal(t, &f, "after")
+	testing.expect_value(t, core.fake_holder_count(&f, .Upgrade), 0)
 }
 
 // Review #117, 2: an UPGRADE the holder never took (it dropped this core, unread) is answered on the
@@ -1590,11 +1601,8 @@ holder_upgrade_racing_reader_drop_keeps_holder :: proc(t: ^testing.T) {
 	testing.expect(t, !core.holder_upgrading(), "left upgrading")
 	testing.expect(t, !sync.atomic_load(&core.hc.rejoining), "left rejoining")
 	testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
-	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
-	sync.lock(&core.hc.mu)
-	h := core.hc.held[3]
-	testing.expect(t, h != nil && !h.lost && !h.eof, "kept terminal 3 lost")
-	sync.unlock(&core.hc.mu)
+	core.holder_input(3, transmute([]u8)string("after"))
+	expect_rejoined_terminal(t, &f, "after")
 }
 
 // Behaviour check: when the reader has already entered rejoin and closed the dead socket, a
@@ -1639,11 +1647,8 @@ holder_upgrade_refused_while_rejoin_paused_after_close :: proc(t: ^testing.T) {
 	}), "rejoin did not finish")
 	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder lost")
 	testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
-	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
-	sync.lock(&core.hc.mu)
-	h := core.hc.held[3]
-	testing.expect(t, h != nil && !h.lost && !h.eof, "kept terminal 3 lost")
-	sync.unlock(&core.hc.mu)
+	core.holder_input(3, transmute([]u8)string("after"))
+	expect_rejoined_terminal(t, &f, "after")
 }
 
 // A failed UPGRADE write (!sent) must settle and clear hc.upgrading
@@ -1743,16 +1748,7 @@ holder_upgrade_failed_write_does_not_corrupt_rejoin_pending :: proc(t: ^testing.
 	}), "rejoin did not complete")
 	testing.expect(t, !sync.atomic_load(&core.hc.lost) && !core.holder_upgrading(), "lost or left upgrading")
 
-	// Queued frame must arrive on connection 2 AFTER conn 2's HELLO (never dropped, never ahead of HELLO).
-	fp := &f
-	got_input := false
-	for _ in 0 ..< 200 {
-		for g in core.fake_holder_got(fp) do if g.kind == .Input && g.terminal == 3 && g.conn == 2 && strings.contains(g.payload, "queued-during-rejoin") do got_input = true
-		if got_input do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect(t, got_input, "input queued during rejoin never arrived on connection 2 after HELLO")
-	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
+	expect_rejoined_terminal(t, &f, "queued-during-rejoin")
 }
 
 // Behaviour check: when the peer half-closes the connection (shutdown(SHUT_WR)) so the reader sees
@@ -1810,11 +1806,8 @@ holder_upgrade_reattach_after_half_close :: proc(t: ^testing.T) {
 	testing.expect(t, !core.holder_upgrading(), "left upgrading after reattach")
 	testing.expect(t, !sync.atomic_load(&core.hc.rejoining), "left rejoining")
 	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder not attached after reattach")
-	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
-	sync.lock(&core.hc.mu)
-	h := core.hc.held[3]
-	testing.expect(t, h != nil && !h.lost && !h.eof, "kept terminal 3 lost")
-	sync.unlock(&core.hc.mu)
+	core.holder_input(3, transmute([]u8)string("after"))
+	expect_rejoined_terminal(t, &f, "after")
 }
 
 // Review #117, 3: a tab closed while the holder is dropping this core: its RELEASE sat unread when

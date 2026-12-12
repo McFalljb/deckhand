@@ -105,8 +105,22 @@
         { "call": { "tool": "edit", "paths": ["package-lock.json"] }, "want": true },
         { "call": { "tool": "edit", "paths": ["web/package-lock.json"] }, "want": false, "note": "a glob is matched against the whole path" },
         { "call": { "tool": "edit", "paths": ["Cargo.locks"] }, "want": false },
+        { "call": { "tool": "edit", "paths": ["./Cargo.lock"] }, "want": true, "note": "paths are normalized lexically: ./, // and an inner .." },
+        { "call": { "tool": "edit", "paths": ["src//../package-lock.json"] }, "want": true },
+        { "call": { "tool": "edit", "paths": ["/home/x/Cargo.lock"] }, "want": false, "note": "a relative glob never matches an absolute path" },
+        { "call": { "tool": "edit", "paths": ["../Cargo.lock"] }, "want": false, "note": "nor one that leaves the project root" },
+        { "call": { "tool": "write", "paths": ["src/../../x/Cargo.lock"] }, "want": false },
         { "call": { "tool": "edit", "paths": [] }, "want": false },
         { "call": { "tool": "read", "paths": ["Cargo.lock"] }, "want": false }
+      ]
+    },
+    {
+      "name": "docker run: a value-taking global flag before the subcommand is known for git only",
+      "match": { "tools": ["shell"], "shell": { "commands": ["docker"], "subcommand": ["run"] } },
+      "cases": [
+        { "call": { "tool": "shell", "command": "docker run alpine" }, "want": true },
+        { "call": { "tool": "shell", "command": "docker --host=tcp://h run alpine" }, "want": true },
+        { "call": { "tool": "shell", "command": "docker -H tcp://h run alpine" }, "want": false, "note": "the flag's value reads as the subcommand: a known miss" }
       ]
     },
     {
@@ -149,6 +163,14 @@
     { "tools": ["shell"], "path": { "globs": ["*.lock"] } },
     { "tools": ["edit"], "path": { "globs": [] } },
     { "tools": ["edit"], "path": { "regex": "x" } },
+    { "tools": ["edit"], "path": {} },
+    { "tools": ["edit"], "path": { "globs": ["./x.lock"] } },
+    { "tools": ["edit"], "path": { "globs": ["src/../x.lock"] } },
+    { "tools": ["edit"], "path": { "globs": ["../**"] } },
+    { "tools": ["edit"], "path": { "globs": ["src//x.lock"] } },
+    { "tools": ["edit"], "path": { "globs": ["src/"] } },
+    { "tools": ["shell"], "shell": { "commands": ["/usr/bin/grep"] } },
+    { "tools": ["shell"], "shell": { "commands": ["bin/grep"] } },
     { "tools": ["subagent"], "arg_bytes_min": 1.5 },
     { "tools": ["subagent"], "arg_bytes_min": -1 }
   ]

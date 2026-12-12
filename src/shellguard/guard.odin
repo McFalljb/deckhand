@@ -35,8 +35,11 @@ TOOL_CLASS_NAMES := [Tool_Class]string {
 
 // A shell command, segment by segment (segment_matches). Empty lists and a zero duration are unset.
 Shell_Spec :: struct {
-	commands:        []string, // the command word's basename, after wrappers (env, sudo, timeout, xargs, …); required
-	subcommand:      []string, // the first operand after the command's global flags (git: -C, -c, …)
+	commands:        []string, // the command word's basename, after wrappers (env, sudo, timeout, xargs, …); required; never a `/`
+	// The first operand after the command's leading flags. Only git's value-taking global flags (-C,
+	// -c, --git-dir, …: flag_takes_value) skip their value; any other command's flags are one token
+	// each, so `docker -H host run` reads `host` as the subcommand (a miss; `--host=host` works).
+	subcommand:      []string,
 	args_any:        []string, // at least one of these words among the arguments (up to a `--`)
 	args_none:       []string, // none of these words among the arguments (up to a `--`)
 	duration_min_s:  f64, // the arguments are a sleep-style duration this long or longer (`timeout N` caps it)
@@ -47,7 +50,7 @@ Shell_Spec :: struct {
 Guard_Match :: struct {
 	tools:         bit_set[Tool_Class], // the call's class is one of these; empty matches nothing
 	shell:         Maybe(Shell_Spec), // only shell and shell_bg calls can match it
-	path_globs:    []string, // one of the call's paths matches one of these (glob_match)
+	path_globs:    []string, // one of the call's paths matches one of these (glob_match); normal globs only
 	arg_bytes_min: int, // the call's arguments are at least this many bytes
 }
 
@@ -159,10 +162,15 @@ tool_class :: proc(harness, name: string, background := false) -> (Tool_Class, b
 
 // A literal glob over a whole path: `*` is any run within one path segment, `?` one character but
 // `/`, and a `**` segment is any number of segments (none included). Everything else is literal.
+// The path is normalized lexically first (normal_path); a relative glob never matches an absolute
+// path or one that leaves the root, and an absolute glob never matches a relative path. The pattern
+// is taken as written: parse_guard_match accepts only normal ones (no empty, `.` or `..` segment).
 glob_match :: proc(pattern, path: string) -> bool {
-	if pattern == "" do return path == ""
-	pat := strings.split(pattern, "/", context.temp_allocator)
-	segs := strings.split(path, "/", context.temp_allocator)
+	abs := strings.has_prefix(pattern, "/")
+	segs, normal := normal_path(path, abs)
+	if !normal do return false
+	rest := pattern[1:] if abs else pattern
+	pat := strings.split(rest, "/", context.temp_allocator) if rest != "" else nil
 	// ok[j]: pat[:i] matches segs[:j], row by row
 	ok := make([]bool, len(segs) + 1, context.temp_allocator)
 	next := make([]bool, len(segs) + 1, context.temp_allocator)
@@ -178,6 +186,26 @@ glob_match :: proc(pattern, path: string) -> bool {
 		ok, next = next, ok
 	}
 	return ok[len(segs)]
+}
+
+// The path's segments without empty and `.` ones, each `..` taking the one before it off (`/..` is
+// `/`). Not ok: the path is absolute and abs is not, or the other way round, or a relative path's
+// `..` leaves its root.
+@(private = "file")
+normal_path :: proc(path: string, abs: bool) -> (segs: []string, ok: bool) {
+	if strings.has_prefix(path, "/") != abs do return nil, false
+	out := make([dynamic]string, 0, 8, context.temp_allocator)
+	for s in strings.split(path, "/", context.temp_allocator) {
+		switch s {
+		case "", ".":
+		case "..":
+			if len(out) > 0 do pop(&out)
+			else if !abs do return nil, false
+		case:
+			append(&out, s)
+		}
+	}
+	return out[:], true
 }
 
 // One path segment: `*` any run, `?` one character, the rest literal (greedy, with one backtrack
@@ -220,8 +248,10 @@ GUARD_ARG_BYTES_MAX :: 64 << 20
 GUARD_DURATION_MAX_S :: 1e9
 
 // A guard record's "match" object: {"tools": [...], "shell": {...}, "path": {"globs": [...]},
-// "arg_bytes_min": N}. Strict: an unknown key, class or type, an empty or oversized list, or a word
-// with a space or control character is an error. The strings are the parsed value's.
+// "arg_bytes_min": N}. Strict: an unknown key, class or type, an empty or oversized list, a word
+// with a space or control character, a non-finite number, a command with a `/`, or a glob with an
+// empty, `.` or `..` segment is an error. The strings are the parsed value's. Parse the text as
+// strict JSON (json.parse_string's spec .JSON; its default is JSON5, which reads NaN and Infinity).
 parse_guard_match :: proc(v: json.Value, allocator := context.allocator) -> (m: Guard_Match, err: string) {
 	obj, is_obj := v.(json.Object)
 	if !is_obj do return {}, "match is not an object"
@@ -260,7 +290,7 @@ parse_guard_match :: proc(v: json.Value, allocator := context.allocator) -> (m: 
 					}
 				case "duration_min_s":
 					d, is_num := json_number(sv)
-					if !is_num || d < 0 || d > GUARD_DURATION_MAX_S do return {}, "match.shell.duration_min_s is not a number in range"
+					if !is_num || !(d >= 0 && d <= GUARD_DURATION_MAX_S) do return {}, "match.shell.duration_min_s is not a number in range" // NaN too
 					spec.duration_min_s = d
 				case "foreground_only":
 					b, is_bool := sv.(json.Boolean)
@@ -271,6 +301,7 @@ parse_guard_match :: proc(v: json.Value, allocator := context.allocator) -> (m: 
 				}
 			}
 			if len(spec.commands) == 0 do return {}, "match.shell.commands is empty"
+			for c in spec.commands do if strings.contains_rune(c, '/') do return {}, "match.shell.commands has a path: only the basename is matched"
 			m.shell = spec
 		case "path":
 			po, ok := val.(json.Object)
@@ -279,11 +310,18 @@ parse_guard_match :: proc(v: json.Value, allocator := context.allocator) -> (m: 
 				if pk != "globs" do return {}, "match.path has an unknown key"
 				globs, gerr := parse_words(pv, allocator)
 				if gerr != "" do return {}, gerr
+				for g in globs {
+					rest := g[1:] if strings.has_prefix(g, "/") else g
+					for seg in strings.split(rest, "/", context.temp_allocator) {
+						if seg == "" || seg == "." || seg == ".." do return {}, "match.path.globs has an empty, . or .. segment"
+					}
+				}
 				m.path_globs = globs
 			}
+			if len(m.path_globs) == 0 do return {}, "match.path.globs is missing"
 		case "arg_bytes_min":
 			n, is_num := json_number(val)
-			if !is_num || n < 0 || n > GUARD_ARG_BYTES_MAX || n != f64(int(n)) do return {}, "match.arg_bytes_min is not a whole number in range"
+			if !is_num || !(n >= 0 && n <= GUARD_ARG_BYTES_MAX) || n != f64(int(n)) do return {}, "match.arg_bytes_min is not a whole number in range"
 			m.arg_bytes_min = int(n)
 		case:
 			return {}, "match has an unknown key"

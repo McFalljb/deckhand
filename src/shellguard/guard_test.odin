@@ -13,7 +13,7 @@ LEGACY_SLEEP_CASES :: #load("../../integrations/pi/test/fixtures/no-foreground-s
 
 @(private = "file")
 load_cases :: proc(t: ^testing.T, text: string) -> json.Object {
-	v, err := json.parse_string(text, allocator = context.temp_allocator)
+	v, err := json.parse_string(text, .JSON, allocator = context.temp_allocator)
 	testing.expectf(t, err == nil, "fixture: %v", err)
 	return v.(json.Object)
 }
@@ -141,7 +141,7 @@ guard_invalid_specs :: proc(t: ^testing.T) {
 	}
 	// list and word caps
 	parse_text :: proc(text: string) -> string {
-		v, perr := json.parse_string(text, allocator = context.temp_allocator)
+		v, perr := json.parse_string(text, .JSON, allocator = context.temp_allocator)
 		if perr != nil do return "not JSON"
 		_, err := parse_guard_match(v, context.temp_allocator)
 		return err
@@ -157,6 +157,20 @@ guard_invalid_specs :: proc(t: ^testing.T) {
 	testing.expect(t, parse_text(commands(strings.concatenate({`"`, long, `"`}, context.temp_allocator))) != "", "a 129-byte word parsed")
 	e128 := parse_text(commands(strings.concatenate({`"`, long[1:], `"`}, context.temp_allocator)))
 	testing.expectf(t, e128 == "", "a 128-byte word was refused: %s", e128)
+
+	// a non-finite number is refused even from a lenient (JSON5) parse; strict JSON has none
+	for num in ([]string{"NaN", "Infinity", "-Infinity"}) {
+		for text in ([]string {
+				strings.concatenate({`{"tools":["shell"],"shell":{"commands":["sleep"],"duration_min_s":`, num, "}}"}, context.temp_allocator),
+				strings.concatenate({`{"tools":["subagent"],"arg_bytes_min":`, num, "}"}, context.temp_allocator),
+			}) {
+			testing.expectf(t, parse_text(text) == "not JSON", "strict JSON parsed %s", text)
+			v, perr := json.parse_string(text, .JSON5, allocator = context.temp_allocator)
+			testing.expectf(t, perr == nil, "JSON5 refused %s: %v", text, perr)
+			_, err := parse_guard_match(v, context.temp_allocator)
+			testing.expectf(t, err != "", "a non-finite number parsed: %s", text)
+		}
+	}
 }
 
 @(test)
@@ -177,9 +191,29 @@ guard_glob_match :: proc(t: ^testing.T) {
 		{"src/**/test/*.odin", "src/x/y/test/a.odin", true},
 		{"src/**/test/*.odin", "src/x/y/test/a/b.odin", false},
 		{"**", "", true},
-		{"**", "/abs/path", true},
+		{"/**", "/abs/path", true},
 		{"/etc/*", "/etc/hosts", true},
 		{"/etc/*", "etc/hosts", false},
+		// one lexical normalization of the path: ./, //, a trailing / and an inner .. (misses before)
+		{"*.lock", "./Cargo.lock", true},
+		{"src/*.lock", "src//a.lock", true},
+		{"src/*.lock", "src/./a.lock", true},
+		{"src/*.lock", "src/x/../a.lock", true},
+		{"src/*", "src/a/", true},
+		{"/etc/*", "/etc/../etc/hosts", true},
+		{"/etc/*", "/../etc/hosts", true}, // `/..` is `/`
+		{"/etc/*", "//etc/hosts", true},
+		// a relative glob never matches an absolute path, nor one that leaves the root (overmatches before)
+		{"**", "/abs/path", false},
+		{"**/*.lock", "/etc/x.lock", false},
+		{"*", "..", false},
+		{"**", "../x", false},
+		{"**/*.lock", "../x.lock", false},
+		{"**/*.lock", "a/../../x.lock", false},
+		{"src/**", "src/../../etc/passwd", false},
+		{"**", "a/../..", false},
+		{"**", "a/..", true}, // the root itself
+		{"/**", "x", false}, // nor an absolute glob a relative path
 		{"a?c", "abc", true},
 		{"a?c", "a/c", false},
 		{"a?c", "aéc", true}, // `?` is one character, not one byte
@@ -188,7 +222,7 @@ guard_glob_match :: proc(t: ^testing.T) {
 		{"a**b", "ax/xb", false},
 		{"[ab].txt", "a.txt", false}, // no classes: brackets are literal
 		{"[ab].txt", "[ab].txt", true},
-		{"*", "", true},
+		{"*", "", false}, // the root has no segment
 		{"", "", true},
 		{"", "a", false},
 		{"x", "", false},

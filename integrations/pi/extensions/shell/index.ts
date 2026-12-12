@@ -608,8 +608,9 @@ export default function (pi: ExtensionAPI, opts: ShellOptions = {}) {
 		const status = t.reason ? `${t.reason} (${t.signal ?? `code ${t.code}`})` : t.signal ? `killed by ${t.signal}` : `exited with code ${t.code}`;
 		let text = `Background shell ${t.id} ${status} after ${duration(t.ended! - t.started)}: \`${clip(t.command)}\`\nOutput: ${t.out}`;
 		if (leftover && !t.reason) {
-			const n = groupSize(t.pid); // 0: emptied since the check; undefined: no pgrep
-			if (n !== 0) text += `\n${n ? `${n} process${n === 1 ? " is" : "es are"}` : "Processes are"} still running in its group; shell_stop ${t.id} kills them.`;
+			const n = groupSize(t.pid);
+			// On macOS pgrep can miss a process during exec. A zero count alone doesn't mean the group emptied.
+			if (n !== 0 || !groupGone(t)) text += `\n${n ? `${n} process${n === 1 ? " is" : "es are"}` : "Processes are"} still running in its group; shell_stop ${t.id} kills them.`;
 		}
 		if (failed) text += `\nMonitor ended early: ${failed}.`;
 		if (left.length) text += `\nUndelivered monitor lines:\n${left.join("\n")}`;

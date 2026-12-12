@@ -512,6 +512,32 @@ test("shell: fast-finishing bash_bg returns inline with no notice (exit 0, non-z
 	});
 });
 
+test("shell: a live group still gets an inline warning when pgrep misses its process", async () => {
+	const bin = mkdtempSync(path.join(TMP_ROOT, "bin-"));
+	const pgrep = path.join(bin, "pgrep");
+	writeFileSync(pgrep, '#!/bin/sh\n: > "$0.called"\nexit 1\n', { mode: 0o700 });
+	await withEnv({ ...bgEnv(), PATH: `${bin}${path.delimiter}${process.env.PATH}` }, async () => {
+		const f = fakePi();
+		const ft = fakeTimers();
+		await shellIn(f, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		try {
+			await f.fire("session_start");
+			const bg = f.tools.get("bash_bg")!.tool.execute;
+			const stop = f.tools.get("shell_stop")!.tool.execute;
+			const r = await bg("c1", { command: "sleep 30 &" }, undefined, undefined, f.ctx);
+			assert.ok(existsSync(`${pgrep}.called`));
+			assert.match(r.content[0].text, /^Background shell sh1 exited with code 0 after /);
+			assert.match(r.content[0].text, /\nProcesses are still running in its group; shell_stop sh1 kills them\./);
+			assert.equal(f.sent.length, 0);
+			const rows = f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1];
+			assert.ok(rows.some((r: any) => r.id === "sh1" && r.warn));
+			await stop("s1", { id: "sh1" }, undefined, undefined, f.ctx);
+		} finally {
+			await f.fire("session_shutdown");
+		}
+	});
+});
+
 test("shell: notices during a run coalesce into one combined message on agent_end, in order, with one-line summary", async () => {
 	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
 	await withEnv(env, async () => {

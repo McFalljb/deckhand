@@ -45,6 +45,11 @@ subagent_frontmatter_helpers :: proc(t: ^testing.T) {
 	for c in ([][2]string{{"---\n---\nHello", "Hello"}, {"\xef\xbb\xbf---\r\nname: reviewer\r\ntools: Bash\r\n---\r\nBody line", "Body line"}, {hr, hr}, {no_key, no_key}}) {
 		testing.expect_value(t, subagent_strip_yaml_frontmatter(c[0]), c[1])
 	}
+	// the fence may end in blanks and tabs; a key may hold digits, `_` and `-` and have blanks before
+	// its colon, but not start with a digit or `-` or be indented
+	for c in ([][2]string{{"--- \t\nexclude-tools_2 \t: a\n---\t\nBody", "Body"}, {"---x\nname: a\n---\nB", "---x\nname: a\n---\nB"}, {"---\n2name: a\n---\nB", "---\n2name: a\n---\nB"}, {"---\n-name: a\n---\nB", "---\n-name: a\n---\nB"}, {"---\n  name: a\n---\nB", "---\n  name: a\n---\nB"}, {"---\nname a\n---\nB", "---\nname a\n---\nB"}}) {
+		testing.expect_value(t, subagent_strip_yaml_frontmatter(c[0]), c[1])
+	}
 
 	// a round trip keeps comments, unknown keys and every field
 	src := "---\n# User comment preserved\nname: blender-artist\ndescription: \"3D scene artist: lighting & shaders\"\nmode: writer\nmodel: antigravity/gemini-4-neon\nthinking: high\nfallbackModels:\n  - claude-bridge/claude-opus-5-5\n  - openai-codex/gpt-5.4\ncrossProvider: false\ntools: read, search, edit\nexcludeTools: [bash]\nskills: [blender-lighting, mesh-check]\nmcpServers: [blender]\nharnesses: [pi, claude, agy]\nprojects: [/Users/me/proj-a]\nasync: true\ntimeoutMs: 120000\ncustomFlag: keep-me\n---\n\nBuild clean scenes and verify lighting.\n"

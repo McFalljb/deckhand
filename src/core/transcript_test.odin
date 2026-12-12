@@ -156,6 +156,8 @@ TR_AREAS := [?]proc() -> Tr_Area {
 	tr_area_window,
 	tr_area_notify,
 	tr_area_comments,
+	tr_area_mods,
+	tr_area_archive,
 }
 
 // The script running (an area's stubs write under its line).
@@ -263,23 +265,6 @@ TR_FIXTURES := [?]Tr_Verb {
 			ledger_reset()
 			memory_sync_reset()
 			customization_home_override = ""
-		}, nil)
-	}},
-	// mods: the mods' host on the notes fixture's data dir (mods/, mod-state.json), none spawned;
-	// mods on, not paused, the Safety Dial balanced
-	{"mods", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
-		data := fmt.tprintf("%s/data", tr.home)
-		if tr.home == "" || home_root != data {
-			tr_fail(tr, "mods: after fixture notes")
-			return
-		}
-		mod_host_reset(data, no_spawn = true)
-		harness_overlays_reset(data)
-		state.settings.mods_enabled, state.settings.mods_paused, state.settings.mods_resumed_ts = true, false, 0
-		state.settings.dial_mods = .Balanced
-		testing.cleanup(tr.t, proc(_: rawptr) {
-			mod_host_reset()
-			harness_overlays_reset()
 		}, nil)
 	}},
 	// dir PATH: a folder under the home
@@ -468,39 +453,6 @@ TR_SETS := [?]Tr_Verb {
 		if len(args) != 1 || (args[0] != "fail" && args[0] != "ok") do tr_fail(tr, "set ledger fail|ok")
 		else do ledger_write_fail_hook = args[0] == "fail" ? proc() -> bool {return true} : nil
 	}},
-	// mods restart | stop: a new core's mods (metrics flushed, the host reset on the same dir,
-	// mod_host_on_startup); the hosts stopped (as at a quit or pause: dirty metrics saved)
-	{"mods", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		switch args[0] if len(args) == 1 else "" {
-		case "restart":
-			dir := strings.clone(mod_host.dir_override, context.temp_allocator)
-			mod_host_flush_metrics()
-			mod_host_reset(dir, no_spawn = true)
-			mod_host_on_startup()
-		case "stop": mod_host_stop_all()
-		case: tr_fail(tr, "set mods restart|stop")
-		}
-	}},
-	// mod_age ID DAYS: the mod first seen DAYS ago and never used (what the curator archives)
-	{"mod_age", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		m := mod_host.mods[args[0]] if len(args) == 2 else nil
-		if m == nil {
-			tr_fail(tr, "set mod_age ID DAYS: a mod")
-			return
-		}
-		m.first_seen_ts, m.last_used_ts = tr_now()._nsec / 1e9 - i64(tr_u64(args[1])) * 86400, 0
-	}},
-	// ledger_ago SECONDS: every ledger change made SECONDS ago (the mods' undo circuit breaker's
-	// 7-day window; before a resume, its watermark after them)
-	{"ledger_ago", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		n, ok := strconv.parse_i64(args[0] if len(args) == 1 else "", 10)
-		if !ok || n <= 0 do tr_fail(tr, "set ledger_ago SECONDS")
-		else do ledger_set_change_ts_for_test("", time.now()._nsec / 1e9 - n)
-	}},
-	// skills_sync: the skills exported to the harnesses again (skills_sync_harnesses, as at a start)
-	{"skills_sync", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
-		if _, err := skills_sync_harnesses(); err != "" do tr_fail(tr, fmt.tprintf("skills_sync: %s", err))
-	}},
 	// restore: the workspace as the home's workspace.json holds it now (workspace_restore)
 	{"restore", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		text, _ := os.read_entire_file(persist.path, context.temp_allocator)
@@ -544,21 +496,6 @@ TR_SHOWS := [?]Tr_Verb {
 		m, ok := subagent_role_meta(args[0] if len(args) > 0 else "")
 		if !ok do tr_fail(tr, "show claude_agent ROLE: a built-in role")
 		else do for l in strings.split_lines(strings.trim_suffix(subagent_render_claude_agent_md(m), "\n"), context.temp_allocator) do fmt.sbprintf(&tr.out, "  | %s\n", tr_masked(tr, l))
-	}},
-	// subagent_export HARNESS [CWD]: the subagents a harness's export gets (global, or the project's)
-	{"subagent_export", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if len(args) == 0 {
-			tr_fail(tr, "show subagent_export HARNESS [CWD]")
-			return
-		}
-		fmt.sbprintf(&tr.out, "  %s:", args[0])
-		for e in subagent_collect_for_harness(args[0], args[1] if len(args) > 1 else "") do fmt.sbprintf(&tr.out, " %s", e.slug)
-		fmt.sbprintf(&tr.out, "\n")
-	}},
-	// mod_breaker: the mods' undo circuit breaker (mod_check_circuit_breaker, nothing paused)
-	{"mod_breaker", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
-		cb := mod_check_circuit_breaker(apply_pause = false)
-		fmt.sbprintf(&tr.out, "  tripped=%v agent_changes=%d reverted=%d\n", cb.tripped, cb.total_agent_changes, cb.reverted_changes)
 	}},
 	// fleet: the counts the title bar's pill shows
 	{"fleet", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
@@ -1760,15 +1697,9 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"rm what is not there", "rm nothing: not there", {"fixture home", "fixture rm nothing"}, nil},
 		{"rm an absolute path", "rm PATH: under a fixture home", {"fixture home", "fixture rm /tmp/x"}, nil},
 		{"show file outside the home", "show file PATH: under a fixture home", {"fixture home", "show file a/../../x"}, nil},
-		{"mods before notes", "mods: after fixture notes", {"fixture home", "fixture mods"}, nil},
-		{"set mods sideways", "set mods restart|stop", {"set mods sideways"}, nil},
-		{"set mod_age of no mod", "set mod_age ID DAYS: a mod", {"fixture home", "fixture notes", "fixture mods", "set mod_age nope 3"}, nil},
 		{"set a field of no mod", "no such mod", {"fixture home", "fixture notes", "fixture mods", "set mod:nope.use_count 1"}, nil},
 		{"set a field of no project", "no such project", {"set project:9.missing true"}, nil},
-		{"show subagent_export of no harness", "show subagent_export HARNESS [CWD]", {"show subagent_export"}, nil},
-		{"ledger_ago without seconds", "set ledger_ago SECONDS", {"set ledger_ago soon"}, nil},
 		{"a mod's token when it has none", "no caller \"mod:ghost:token\"", {"as mod:ghost:token"}, nil},
-		{"skills_sync that fails", "skills_sync:", {"fixture home", "fixture notes", "fixture file data/harness-skills x", "set skills_sync"}, nil},
 		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			names := []string{"view"}
@@ -1819,52 +1750,27 @@ cmd_harness_rm :: proc(t: ^testing.T) {
 	testing.expect_value(t, tr.failures, 0)
 }
 
-// The mods' and the settings archive's rows do what they say, checked here where a golden update
-// cannot take a mistake: the mod: and project: paths, set mods|mod_age, show mod_breaker and
-// subagent_export, the fixtures' tr_disk, and a symlink's @ line.
+// What the core's harness grew for the mods' and archive's scripts does what it says, checked where
+// a golden update cannot take a mistake: the mod: and project: paths, the fixtures' tr_disk, a
+// symlink's @ line and the mod:ID:token caller (the areas' own rows: cmd_harness_mods,
+// cmd_harness_archive).
 @(test)
-cmd_harness_area_rows :: proc(t: ^testing.T) {
+cmd_harness_core_rows :: proc(t: ^testing.T) {
 	tr: Tr
 	context.allocator = tr_begin(&tr, t)
 	defer tr_stop(&tr)
 	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","init_lua":"return 1"}`
 	tr_run(&tr, {"fixture home", "fixture notes", "fixture mods", "fixture project id=3 label=p cwd=$HOME/p", "fixture project id=7 label=q cwd=$HOME/q", "as control", PROPOSE})
 	testing.expectf(t, tr.failures == 0 && mod_host.mods["m1"] != nil, "%s", strings.to_string(tr.out))
-	// fixture mods: the host on the notes' data dir, mods on and not paused
-	testing.expect(t, mod_host.dir_override == fmt.tprintf("%s/data", tr.home) && state.settings.mods_enabled && !state.settings.mods_paused)
 
 	tr_run(&tr, {"set mod:m1.use_count 7", "set project:7.missing true"})
 	testing.expect(t, mod_host.mods["m1"].use_count == 7 && find_project(7).missing && !find_project(3).missing, "mod: and project: paths")
-
-	tr_run(&tr, {"set mod_age m1 31"})
-	m := mod_host.mods["m1"]
-	testing.expect_value(t, tr_now()._nsec / 1e9 - m.first_seen_ts, 31 * 86400)
-	testing.expect_value(t, m.last_used_ts, 0)
-
-	// stop saves the dirty metrics; restart reads them back from disk (not from memory)
-	mod_host.metrics_dirty = true
-	tr_run(&tr, {"set mods stop"})
-	saved, _ := os.read_entire_file(fmt.tprintf("%s/data/mod-state.json", tr.home), context.temp_allocator)
-	testing.expectf(t, strings.contains(string(saved), `"use_count":7`), "mod-state.json: %s", saved)
-	mod_host.mods["m1"].use_count = 0
-	mod_host.metrics_dirty = false
-	tr_run(&tr, {"set mod:m1.last_error boom", "set mods restart"}) // last_error: in memory only
-	testing.expect(t, mod_host.mods["m1"] != nil && mod_host.mods["m1"].use_count == 7 && mod_host.mods["m1"].last_error == "", "restart: a new host, mod-state.json read again")
-
-	tr_run(&tr, {`fixture file notes/instructions/agents/c1.md "---\ndescription: d\nharnesses: [claude]\n---\nb\n"`})
-	mark := len(tr.out.buf)
-	tr_run(&tr, {"show mod_breaker", "show subagent_export claude", "show subagent_export pi"})
-	cb := mod_check_circuit_breaker(apply_pause = false)
-	roles := strings.builder_make(context.temp_allocator)
-	for r in SUBAGENT_ROLES do fmt.sbprintf(&roles, " %s", r.role)
-	want := fmt.tprintf("show mod_breaker\n  tripped=false agent_changes=%d reverted=0\nshow subagent_export claude\n  claude:%s c1\nshow subagent_export pi\n  pi:%s\n", cb.total_agent_changes, strings.to_string(roles), strings.to_string(roles))
-	testing.expectf(t, cb.total_agent_changes == 1 && string(tr.out.buf[mark:]) == want, "%q", string(tr.out.buf[mark:]))
 
 	// a file fixture's edit is seen by the next command at once (the skills' snapshot read again;
 	// on its own it looks at a skill's file at most every 2 s)
 	tr_run(&tr, {"as ui", "reply skills[*].description", `fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: first\nstatus: active\nversion: 1\n---\nbody\n"`, `> {"type":"skill_list"}`})
 	tr_run(&tr, {`fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: second\nstatus: active\nversion: 1\n---\nbody\n"`})
-	mark = len(tr.out.buf)
+	mark := len(tr.out.buf)
 	tr_run(&tr, {`> {"type":"skill_list"}`})
 	testing.expectf(t, strings.contains(string(tr.out.buf[mark:]), `"second"`), "%s", string(tr.out.buf[mark:]))
 
@@ -1877,12 +1783,6 @@ cmd_harness_area_rows :: proc(t: ^testing.T) {
 	testing.expectf(t, len(lines) == 1 && lines[0] == fmt.tprintf("@ l1 -> %s", long), "%v", lines)
 	_, ok := tr_link_target(fmt.tprintf("%s/data/mod-state.json", tr.home))
 	testing.expect(t, !ok, "a file that is not a link: no target")
-
-	// set ledger_ago: the ledger's changes that old (the breaker's 7-day window sees it)
-	tr_run(&tr, {"set ledger_ago 518400"})
-	testing.expect_value(t, mod_check_circuit_breaker(apply_pause = false).total_agent_changes, 1)
-	tr_run(&tr, {"set ledger_ago 691200"})
-	testing.expect_value(t, mod_check_circuit_breaker(apply_pause = false).total_agent_changes, 0)
 
 	// mod:ID:token: the token the mods' host minted for the mod; revoked, still that one
 	host_tok, has_tok := socket_mod_token_id_for_test("m1")
@@ -2162,27 +2062,3 @@ cmd_panes :: proc(t: ^testing.T) {cmdlog(t, "panes")}
 
 @(test)
 cmd_panes_room :: proc(t: ^testing.T) {cmdlog(t, "panes_room")}
-
-@(test)
-cmd_settings_archive :: proc(t: ^testing.T) {cmdlog(t, "settings_archive")}
-
-@(test)
-cmd_settings_archive_profiles :: proc(t: ^testing.T) {cmdlog(t, "settings_archive_profiles")}
-
-@(test)
-cmd_projects_forget :: proc(t: ^testing.T) {cmdlog(t, "projects_forget")}
-
-@(test)
-cmd_mod_metrics :: proc(t: ^testing.T) {cmdlog(t, "mod_metrics")}
-
-@(test)
-cmd_mod_limits :: proc(t: ^testing.T) {cmdlog(t, "mod_limits")}
-
-@(test)
-cmd_mod_curator :: proc(t: ^testing.T) {cmdlog(t, "mod_curator")}
-
-@(test)
-cmd_mod_breaker :: proc(t: ^testing.T) {cmdlog(t, "mod_breaker")}
-
-@(test)
-cmd_mod_caller :: proc(t: ^testing.T) {cmdlog(t, "mod_caller")}

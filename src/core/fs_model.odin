@@ -134,8 +134,10 @@ fs_real :: proc(path: string, allocator := context.temp_allocator) -> string {
 @(thread_local)
 fs_real_memo: ^map[string]string
 
-@(private = "file")
-fs_real_resolve :: proc(path: string, allocator: runtime.Allocator) -> string {
+// A best-effort canonical path can still be returned after an access error.
+// Transcript discovery needs to distinguish that from a nonexistent suffix.
+@(private = "package")
+fs_real_resolve :: proc(path: string, allocator := context.temp_allocator, incomplete: ^bool = nil) -> string {
 	if path == "" do return ""
 	p := path
 	if !filepath.is_abs(p) {
@@ -150,6 +152,7 @@ fs_real_resolve :: proc(path: string, allocator: runtime.Allocator) -> string {
 			posix.free(r)
 			return s
 		}
+		if incomplete != nil && posix.errno() != .ENOENT && posix.errno() != .ENOTDIR do incomplete^ = true
 		if p == "/" || p == "" do break
 		d, base := filepath.split(p)
 		rest = rest == "" ? base : strings.concatenate({base, "/", rest}, context.temp_allocator)

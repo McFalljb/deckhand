@@ -78,6 +78,7 @@ WINDOW_COMMANDS := [?]typeid {
 // What a frame from the core is (window_msg_parse).
 Window_Msg_Kind :: enum u8 {
 	Unknown, // a newer core's: ignored
+	Case_Reject, // native socket only; never establishes availability
 	State, // state.full or state.delta: replica_apply takes the text
 	Result,
 	Toast,
@@ -90,6 +91,7 @@ Window_Msg_Kind :: enum u8 {
 
 Window_Msg :: struct {
 	kind:   Window_Msg_Kind,
+	case_reject_ns: i64,
 	id:     string, // Result: the command's id
 	request_id: u64, // Result, Finished: the core's id for it
 	result: Result, // Result, Finished (temp allocator)
@@ -107,6 +109,7 @@ Window_Link :: struct {
 	on_drain:   proc(), // in process: a top-level inbox drain starts (the window frees what its replica retired)
 	subscribed: bool,
 	held_off:   bool, // test mode over core.sock: detach_window's window plays gone, its link kept for the script (script_core_line)
+	case_reject_sent: Maybe(i64), // nil until the first explicit native request
 	sent:       State_Sent, // what the window's replica holds
 	dirty:      bool, // window_state_changed since the last delta
 	replies:    [dynamic]^Link_Reply, // queued commands' replies, freed once delivered
@@ -170,6 +173,11 @@ window_attached :: proc() -> bool {return link != nil && !link.held_off}
 // A window is attached, not a hub (another machine's core) nor a paired browser.
 window_link_is_window :: proc() -> bool {return window_attached() && !link.hub && !link.web}
 
+@(private = "package")
+atlas_case_window :: proc() -> bool {
+	return core_separate && window_link_is_sock() && window_link_is_window() && link.subscribed
+}
+
 // Attaches the window: the only way to get the ui caller (main.odin's client, at init). Returns
 // the window's end of the transport. on_frames is called after the core sends it anything.
 // Main thread.
@@ -226,6 +234,7 @@ window_link_orphans_for_test :: proc() -> int {return len(link_orphans)}
 // end (link_close_overflowed): the transport is closed, not freed, so its sends fail instead.
 core_detach_window :: proc(keep_transport := false) {
 	if link == nil do return
+	if core_separate && link.sock != nil && !link.hub && !link.web do atlas_case_reject()
 	heap := runtime.heap_allocator()
 	term_streams_window_gone() // its terminal streams end (term_stream.odin)
 	link_free_replies() // the delivered ones; the inbox may still hold the others
@@ -328,6 +337,23 @@ window_link_flush :: proc(sweep := false) {
 	tab_term_facts_tick(time.tick_now()) // a terminal made or gone this tick goes with this delta
 	core_live_tick() // over core.sock: what a command did to the runtime goes with its delta (core_live.odin)
 	tab_live_tick() // ...and to each tab's (core_loop.odin)
+	// A revocation is not a State delta: it must get through even when State
+	// cannot fit. No disk reads or Case lock here. A refused control frame
+	// means the socket is unusable; leave its teardown to the regular pump.
+	if atlas_case_window() {
+		if snap := atlas_case_inputs; snap != nil && snap.observed_tick._nsec > atlas_case_rejected_through() &&
+		   (snap.accounts_gen != claude_accounts_gen || !atlas_learning_active()) {
+			atlas_case_reject()
+		}
+		ns := atlas_case_rejected_through()
+		if sent, active := link.case_reject_sent.(i64); active && ns > sent {
+			if !link_send(fmt.tprintf(`{{"v":%d,"type":"case.reject","through_ns":%d}}`, PROTOCOL_VERSION, ns)) {
+				cw.sock_close(link.sock)
+				return
+			}
+			link.case_reject_sent = ns
+		}
+	}
 	link_free_replies()
 	// an over-limit state.full is built again only once State changed (not on every frame's sweep)
 	if link.need_full && link.too_large && !link.dirty && state.version == link.too_large_version do return
@@ -722,6 +748,9 @@ window_msg_parse :: proc(text: string) -> (m: Window_Msg, err: string) {
 	if !ok do return {}, "not an object"
 	type, _ := obj["type"].(json.String)
 	switch type {
+	case "case.reject":
+		m.kind = .Case_Reject
+		m.case_reject_ns = i64(obj["through_ns"].(json.Integer) or_else 0)
 	case STATE_FULL, STATE_DELTA:
 		m.kind = .State
 	case "term.attached", "term.scroll":
@@ -1078,6 +1107,9 @@ link_message :: proc(text: string) -> (command: bool) {
 		// a browser's New session (its picker, web/src/app/harness.ts): that harness goes first next
 		// time, as the native picker's harness_used (a browser sends no window.command)
 		web_note_harness(cmd, caller)
+		if c, ok := cmd.(Atlas_Cases_List); ok && c.evidence && atlas_case_window() && link.case_reject_sent == nil {
+			link.case_reject_sent = atlas_case_rejected_through()
+		}
 		link_run(cmd, caller, id, now, menu)
 	case "window.reply":
 		link_reply_in(obj)
@@ -1092,6 +1124,7 @@ link_message :: proc(text: string) -> (command: bool) {
 		was_active := link.has_facts && link.facts.active
 		wire_free(&link.facts, type_info_of(Window_Facts), heap)
 		link.facts, link.has_facts = f, true
+		if atlas_case_window() do atlas_case_reject(f.case_reject_ns)
 		hello_set(&f)
 		if f.active && !was_active do rescan_when_active() // sessions started outside Deckhand (commands.odin)
 		if link.sock != nil do link_layout_apply(&link.facts) // in process the layout writes them itself

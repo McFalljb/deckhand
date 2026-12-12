@@ -584,7 +584,7 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 	}
 	atlas_page.last_memory_sync_gen = state.memory_sync_gen
 	atlas_page.last_atlas_pending = state.atlas_pending
-	atlas_refresh_tab(tab)
+	atlas_refresh_tab(tab, opening = true)
 	app.redraw = true
 }
 
@@ -759,19 +759,22 @@ atlas_page_sync :: proc() {
 
 	ov_slot := &atlas_page.res[.Overview]
 	if !ov_slot.loaded {
-		if ov_slot.load.async.active do return
+		if ov_slot.load.async.active {
+			if .Insights in newly_shown do atlas_res_refresh(.Cases, evidence = true)
+			return
+		}
 		if ov_slot.load.err == "" {
 			atlas_page.last_memory_sync_gen = state.memory_sync_gen
 			atlas_page.last_atlas_pending = state.atlas_pending
 			atlas_overview_refresh()
-			for v in cur_views do atlas_refresh_tab(atlas_view_to_tab(v), refresh_overview = false)
+			for v in cur_views do atlas_refresh_tab(atlas_view_to_tab(v), refresh_overview = false, opening = v in newly_shown)
 			return
 		}
 	}
 	atlas_banner_sync() // a pause or model change: the overview again, for the Harness Health banner
 	for v in newly_shown {
 		if v == .Inbox do atlas_page.inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE
-		atlas_refresh_tab(atlas_view_to_tab(v))
+		atlas_refresh_tab(atlas_view_to_tab(v), opening = true)
 	}
 	if state.atlas_pending != atlas_page.last_atlas_pending {
 		atlas_page.last_atlas_pending = state.atlas_pending

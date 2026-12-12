@@ -128,6 +128,7 @@ Window_Reply :: struct {
 // ---- window.facts and window.tab_facts: what only the window knows ----
 
 Window_Facts :: struct {
+	case_reject_ns:       i64, // local effective-default observation; never an account identifier
 	active:               bool, // the window has the keyboard
 	dpi:                  f32, // framebuffer px per logical px (0 = not known)
 	fps:                  int, // the screen it is on: its maximum frames per second (0 = not known)

@@ -2202,6 +2202,8 @@ Atlas_Problems_Refresh_Snap :: struct {
 	tz_off_s:        i64,
 	retention_days:  int,
 	learning_active: bool,
+	observed_tick:   time.Tick,
+	accounts_gen:    u64,
 	skip:            bool,
 }
 
@@ -2229,6 +2231,7 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 		tz_off_s        = atlas_prob_local_tz_offset_s(now_s),
 		retention_days  = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
 		learning_active = atlas_learning_active(),
+		accounts_gen    = claude_accounts_gen,
 		skip            = autotest_active,
 	}
 	if psc, pserr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{}); pserr == "" {
@@ -2244,6 +2247,7 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 	} else {
 		snap.skip = true
 	}
+	if core_separate && (snap.skip || !snap.learning_active) do atlas_case_reject()
 	// Weekly curator sweep (curator_sweep.odin): zero-I/O 7-day check on this (core) thread; the pass
 	// itself runs on memory_sync_worker after the post-pass problem refresh.
 	curator_sweep_capture_request(now_s, snap.learning_active)
@@ -2268,6 +2272,8 @@ atlas_problems_refresh_snap_clone :: proc(src: Atlas_Problems_Refresh_Snap, db_p
 		tz_off_s        = src.tz_off_s,
 		retention_days  = src.retention_days,
 		learning_active = src.learning_active,
+		observed_tick   = src.observed_tick,
+		accounts_gen    = src.accounts_gen,
 		skip            = src.skip,
 	}
 }
@@ -2281,6 +2287,48 @@ atlas_problems_refresh_snap_free :: proc(snap: ^Atlas_Problems_Refresh_Snap, all
 	delete(snap.scope.codex_account, alloc)
 	delete(snap.scope.copilot_account, alloc)
 	snap^ = {}
+}
+
+// S0 step estimate over the same closed window and scope as the hits. Only pi and
+// Claude produce tool calls. Zero sums are the explicit fallback, not a query failure.
+@(private = "package")
+atlas_case_step_totals :: proc(db: ^sq.DB, sc: Memory_Scope, now_s: i64) -> (ms, calls: i64, ok: bool) {
+	start_s := now_s - ATLAS_PROBLEMS_DEFAULT_DAYS * 86400
+	// Tool-only backfill updates session_stats without replacing source markers.
+	PARTIAL :: `(s.turn_count < 0 OR COALESCE(st.turn_count, 0) < 0 OR s.skipped_oversized_lines > 0)`
+	// A session mirror can still supply unmatched detector calls. CASE keeps
+	// SQLite from probing every source's calls before checking partial flags.
+	{
+		where_, binds := atlas_prob_scope_and_dedup(sc, 2)
+		st, err := sq.prepare(db, fmt.tprintf(`SELECT 1
+			FROM sources s LEFT JOIN session_stats st ON s.path = st.source_path
+			WHERE s.kind = 'transcript' AND CASE WHEN %s THEN EXISTS (
+				SELECT 1 FROM tool_calls tc WHERE tc.source_id = s.source_id
+				AND tc.ts_ms BETWEEN ?1 AND ?2%s) END LIMIT 1`, PARTIAL, where_))
+		if err != "" || st == nil do return
+		defer sq.finalize(st)
+		sq.bind_int64(st, 1, start_s * 1000)
+		sq.bind_int64(st, 2, now_s * 1000)
+		atlas_prob_bind_text(st, binds[:], 2)
+		if sq.step(st) != sq.DONE do return
+	}
+	// Timing uses session-level mirrors. Check coverage even for zero sums.
+	where_, binds := atlas_prob_scope_and_mirror_dedup(sc, 2)
+	st, err := sq.prepare(db, fmt.tprintf(`SELECT
+		SUM(CASE WHEN st.duration_ms > 0 AND st.tool_calls > 0 THEN st.duration_ms END),
+		SUM(CASE WHEN st.duration_ms > 0 AND st.tool_calls > 0 THEN st.tool_calls END),
+		MAX(%s)
+		FROM session_stats st JOIN sources s ON s.path = st.source_path
+		WHERE s.kind = 'transcript' AND s.harness IN ('pi','claude')
+		AND st.date_ts BETWEEN ?1 AND ?2%s`, PARTIAL, where_))
+	if err != "" || st == nil do return
+	defer sq.finalize(st)
+	sq.bind_int64(st, 1, start_s)
+	sq.bind_int64(st, 2, now_s)
+	atlas_prob_bind_text(st, binds[:], 2)
+	if sq.step(st) != sq.ROW || sq.column_int64(st, 2) != 0 do return
+	ms, calls = sq.column_int64(st, 0), sq.column_int64(st, 1)
+	return ms, calls, sq.step(st) == sq.DONE
 }
 
 // Single-writer refresh implementation using a snapshotted scope/paths and a dedicated read-only
@@ -2307,6 +2355,10 @@ atlas_problems_refresh_state_with_snap :: proc(
 	atlas_problems_has_refreshed = true
 	sync.unlock(&atlas_problems_state_mu)
 
+	// A throttled no-op above keeps the last observation. An attempted pass must
+	// replace it successfully, even if the detected set was unchanged or empty.
+	synced := false
+	defer if !synced do atlas_case_reject(snap.observed_tick._nsec)
 	if snap.state_path == "" do return false, "metrics directory unavailable"
 
 	// Check newer-version and unusable-file (symlink/non-regular/unreadable) conditions BEFORE detection.
@@ -2314,6 +2366,13 @@ atlas_problems_refresh_state_with_snap :: proc(
 	if pre_newer do return false, "" // never overwrite a newer build's state file
 	if !pre_exists && pre_lerr != "" do return false, pre_lerr
 
+	obs: Atlas_Case_Observation
+	if snap.observed_tick._nsec > atlas_case_rejected_through() && snap.learning_active && normaliser_ver == TOOL_CALLS_NORMALIZER_VER && snap.retention_days >= ATLAS_PROBLEMS_DEFAULT_DAYS {
+		if sb, ok := memory_lstat(snap.db_path); ok && posix.S_ISREG(sb.st_mode) {
+			obs.snap = snap
+			obs.inode = u64(sb.st_ino)
+		}
+	}
 	ro_db, db_status, oerr := atlas_prob_open_ro_db(snap.db_path)
 	if db_status == .Missing || db_status == .Old_Schema do return false, ""
 	if db_status != .Ready || ro_db == nil do return false, oerr
@@ -2331,10 +2390,18 @@ atlas_problems_refresh_state_with_snap :: proc(
 	atlas_problems_test_before_detect_gate()
 	now_s := now_unix > 0 ? now_unix : (snap.now_s > 0 ? snap.now_s : time.time_to_unix(time.now()))
 	cur_tot_calls: i64 = 0
+	if berr := sq.exec(ro_db, "BEGIN DEFERRED"); berr != "" do return false, berr
 	detected, reindexing, derr := atlas_problems_detect_ex(
 		ro_db, snap.scope, ATLAS_PROBLEMS_DEFAULT_DAYS, "", now_s, snap.tz_off_s, snap.retention_days, context.temp_allocator,
-		out_cur_tot = &cur_tot_calls,
+		manage_txn = false, out_cur_tot = &cur_tot_calls,
 	)
+	if obs.inode != 0 && derr == "" && !reindexing {
+		if ms, calls, ok := atlas_case_step_totals(ro_db, snap.scope, now_s); ok {
+			obs.step_fallback = calls == 0
+			obs.step_s = calls > 0 ? f64(ms) / 1000 / f64(calls) : LOOP_DEFAULT_STEP_S
+		}
+	}
+	sq.rollback(ro_db)
 	atlas_problems_test_record_detect_err(derr)
 	if cancel_flag != nil && sync.atomic_load(cancel_flag) do return false, ""
 	if derr != "" do return false, derr
@@ -2369,7 +2436,8 @@ atlas_problems_refresh_state_with_snap :: proc(
 	// Skip while reindexing (avoid stamping partial v1 backfill noise as v2) or when learning is off/paused;
 	// run even when len(detected) == 0 so stale observed Cases retire cleanly.
 	if !reindexing && snap.learning_active {
-		_, _ = atlas_cases_sync_from_problems(ro_db, detected[:], cur_tot_calls, now_s, normaliser_ver)
+		_, sync_err := atlas_cases_sync_from_problems(ro_db, detected[:], cur_tot_calls, now_s, normaliser_ver, obs)
+		synced = obs.step_s > 0 && sync_err == ""
 		_, _, _ = atlas_case_sources_sync(ro_db, now_s, cancel_flag) // PR 4: recurring_correction + skill_friction
 	}
 	return true, ""

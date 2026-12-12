@@ -384,6 +384,7 @@ client_facts :: proc() {
 	heap := runtime.heap_allocator()
 	sent := false
 	f := core.Window_Facts{active = app.window_active, dpi = app.dpi, job_sheet_open = job_sheet_open(), unsaved = tab_views_unsaved_paths()}
+	if client_separate() do f.case_reject_ns = core.atlas_case_rejected_through()
 	f.hidden = app_is_hidden() || window_minimised() || window_occluded() // nobody sees it: usage is not read (core usage.odin)
 	f.usage_visible = usage_visible_now() // the USAGE section drawn unfolded (ui_usage.odin)
 	f.fps, f.scale = platform_display()
@@ -521,6 +522,11 @@ client_on_frames :: proc() {
 			continue
 		}
 		switch m.kind {
+		case .Case_Reject:
+			if client_separate() {
+				core.atlas_case_reject(m.case_reject_ns)
+				app.redraw = true
+			}
 		case .State:
 			if e := core.replica_apply(client.sock != nil ? &core.state : &client.replica, text, deferred_allocator(&client.deferred)); e != "" { // separate: core.state is the replica
 				fmt.eprintln("Deckhand: the window's state did not apply:", e, "(asking for all of it)")

@@ -1207,6 +1207,8 @@ tool_calls_retry_after_claude_account_read_failure :: proc(t: ^testing.T) {
 		defer memory_sync_job_free(job)
 		blocked := pass.dir == alias
 		if blocked {
+			// Discovered alias is no longer the default; the retained source still is.
+			job.chosen_claude = acct
 			// Refuse this synthetic inode at open, independently of chmod or process privileges.
 			append(&job.cred_ids, Cred_Id{dev = u64(sb.st_dev), inode = u64(sb.st_ino)})
 		}
@@ -1221,6 +1223,7 @@ tool_calls_retry_after_claude_account_read_failure :: proc(t: ^testing.T) {
 		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(1))
 		testing.expect_value(t, tc_q_int(db, "SELECT source_id FROM sources JOIN tool_calls USING(source_id)"), memory_source_id_for_path(path))
 		if blocked {
+			testing.expect(t, stats.incomplete, "failed reindex retained calls owned by the previous default")
 			testing.expect_value(t, tc_q_int(db, "SELECT inode FROM sources"), i64(sb.st_ino))
 			// Inspect the failed pass without letting memory_sessions launch a fresh sync.
 			memory_sync_shutdown()

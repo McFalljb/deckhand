@@ -121,7 +121,7 @@ atlas_ledger_bulk_undo_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, arg1, _
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 atlas_fmt_local_ts :: proc(unix_s: i64) -> string {
 	if unix_s <= 0 do return ""
 	c, _ := core.unix_to_local(unix_s)

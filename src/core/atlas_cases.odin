@@ -21,6 +21,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:time"
 import sq "../sqlite"
 
@@ -30,6 +31,7 @@ Atlas_Cases_List :: struct {
 	status:        string `cmd:"omit"`,
 	source_kind:   string `cmd:"omit"`,
 	include_muted: bool   `cmd:"omit"`,
+	evidence:      bool   `cmd:"ui,omit"`,
 	limit:         int    `cmd:"omit,nonneg,max=500"`,
 }
 
@@ -95,6 +97,7 @@ Atlas_Case :: struct {
 	baseline_uses:          int,
 	baseline_rate:          f64,
 	current_hits:           int,
+	observed_days:          int, // transient: only the detector which set current_hits may set this
 	current_uses:           int,
 	current_rate:           f64,
 	friction_minutes:       f64,
@@ -169,6 +172,16 @@ Atlas_Cases_Store :: struct {
 	stamped_papercuts:       [dynamic]Atlas_Stamped_Papercut,
 	target_project_maps:     [dynamic]Atlas_Target_Project_Map,
 	cases:                   [dynamic]Atlas_Case,
+	observation:             Atlas_Case_Observation, // cache only, never serialized
+}
+
+// One successful detection, not part of the persisted Case or its historical counters.
+@(private = "package")
+Atlas_Case_Observation :: struct {
+	snap:          Atlas_Problems_Refresh_Snap,
+	inode:         u64,
+	step_s:        f64, // zero only when unavailable
+	step_fallback: bool,
 }
 
 @(private = "file")
@@ -366,6 +379,10 @@ atlas_cases_store_clone :: proc(src: Atlas_Cases_Store, a: runtime.Allocator) ->
 		target_project_maps     = make([dynamic]Atlas_Target_Project_Map, 0, len(src.target_project_maps), a),
 		cases                   = make([dynamic]Atlas_Case, 0, len(src.cases), a),
 	}
+	if src.observation.step_s > 0 {
+		out.observation = src.observation
+		out.observation.snap = atlas_problems_refresh_snap_clone(src.observation.snap, src.observation.snap.db_path, a)
+	}
 	for ts in src.papercut_inbox_promo_ts do append(&out.papercut_inbox_promo_ts, ts)
 	for sp in src.stamped_papercuts do append(&out.stamped_papercuts, atlas_stamped_papercut_clone(sp, a))
 	for tm in src.target_project_maps do append(&out.target_project_maps, atlas_target_project_map_clone(tm, a))
@@ -432,6 +449,7 @@ atlas_cases_io_counts_for_test :: proc() -> (reads, writes: int) {
 atlas_cases_reset_for_test :: proc() {
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
+	atlas_case_reject()
 	atlas_cases_cache.meta.valid = false
 	atlas_cases_count_cached = 0
 	atlas_cases_open_count_cached = 0
@@ -505,6 +523,10 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 		return atlas_cases_store_clone(atlas_cases_cache.store, allocator), ""
 	}
 
+	// A store replaced outside this process cannot keep an old list binding.
+	if atlas_cases_cache.meta.valid && atlas_cases_cache.store.observation.snap.observed_tick._nsec > atlas_case_rejected_through() {
+		atlas_case_reject()
+	}
 	atlas_cases_disk_reads += 1
 	root, empty, rerr := learning_store_read(path, "atlas-cases.json", ATLAS_CASES_MAX_BYTES)
 	if rerr != "" do return store, rerr
@@ -964,6 +986,7 @@ atlas_cases_upsert :: proc(
 	if lerr != "" do return {}, false, lerr
 
 	norm := c
+	norm.observed_days = 0 // upserts are not detector observations
 	norm.case_id = cid
 	norm.severity_tier = atlas_case_clamp_tier(c.severity_tier)
 	norm.status = st
@@ -2741,6 +2764,71 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 
 // ---- Problem Detector -> Unified Case Sync & Verification Freeze (PR 3, Spec §§3.2.B, 3.6.B, 5.1 #11) ----
 
+// Rejection only: an old worker can neither publish nor undo a revocation.
+// A failed job rejects through its own capture, a scope change through now.
+@(private = "file")
+atlas_case_cutoff_ns: i64
+
+atlas_case_rejected_through :: proc() -> i64 {return sync.atomic_load(&atlas_case_cutoff_ns)}
+
+atlas_case_reject :: proc(through := time.tick_now()._nsec) {
+	for old := atlas_case_rejected_through(); old < through; {
+		prev, ok := sync.atomic_compare_exchange_strong(&atlas_case_cutoff_ns, old, through)
+		if ok do break
+		old = prev
+	}
+}
+
+// A core-thread-only view of the existing detector inputs. The worker clones
+// these; only the core replaces them. No lock or I/O from account observers.
+@(thread_local, private = "package")
+atlas_case_inputs: ^Atlas_Problems_Refresh_Snap
+
+// The core and replica each track unresolved choices from existing account
+// reads. Only Claude and Codex have explicit defaults in the detector scope.
+@(thread_local, private = "file")
+atlas_case_last_default: [Harness]struct {seen, fallback: bool, digest: [32]u8}
+
+atlas_case_fallback_active :: proc() -> bool {
+	return atlas_case_last_default[.Claude].fallback || atlas_case_last_default[.Codex].fallback
+}
+
+@(private = "package")
+atlas_case_default_observed :: proc(h: Harness, dir: string, chosen := "") {
+	last := &atlas_case_last_default[h]
+	fallback := chosen != "" && chosen != dir
+	// Revoke on both edges, even if the effective directory stayed the same.
+	transition := last.fallback != fallback
+	last.fallback = fallback
+	if replica_process {
+		ctx: sha2.Context_256
+		sha2.init_256(&ctx)
+		sha2.update(&ctx, transmute([]u8)dir)
+		digest: [32]u8
+		sha2.final(&ctx, digest[:])
+		if transition || (last.seen && last.digest != digest) do atlas_case_reject()
+		last.seen, last.digest = true, digest
+		return
+	}
+	if core_separate && transition do atlas_case_reject()
+	if atlas_case_inputs == nil || atlas_case_inputs.observed_tick._nsec <= atlas_case_rejected_through() do return
+	sc := &atlas_case_inputs.scope
+	if (h == .Claude && dir != sc.claude_account) || (h == .Codex && dir != sc.codex_account) ||
+	   (h == .Copilot && dir != sc.copilot_account) {
+		atlas_case_reject()
+	}
+}
+
+// The native window and core share the same Mac's monotonic clock. Both ages
+// start at detector capture, never at list delivery, even after a clock change.
+atlas_case_observation_current :: proc(cutoff, tick_ns: i64) -> bool {
+	if atlas_case_fallback_active() do return false
+	age := time.tick_since(time.Tick{_nsec = tick_ns})
+	now := time.time_to_unix(time.now())
+	return tick_ns > atlas_case_rejected_through() && age >= 0 && age < ATLAS_PROB_STATE_REFRESH_INTERVAL &&
+	       cutoff > 0 && cutoff <= now && now - cutoff < i64(ATLAS_PROB_STATE_REFRESH_INTERVAL / time.Second)
+}
+
 // Syncs detected cross-session Atlas_Problems into the single-writer atlas-cases.json store in ONE
 // atomic read-modify-write under `atlas_cases_mu` (at most one disk write per sync pass, zero writes
 // when unchanged). Preserves workflow statuses (`change_ready`, `investigating`, `applied`, `verified`,
@@ -2755,6 +2843,7 @@ atlas_cases_sync_from_problems :: proc(
 	cur_tot_calls: i64,
 	now_s: i64,
 	normalizer_ver: int,
+	observation: Atlas_Case_Observation = {},
 ) -> (synced: int, err: string) {
 	_ = db
 	now := now_s > 0 ? now_s : time.time_to_unix(time.now())
@@ -2787,8 +2876,10 @@ atlas_cases_sync_from_problems :: proc(
 		return 0, lerr
 	}
 
+	store.observation = observation
 	idx_by_id := make(map[string]int, len(store.cases) + len(detected), context.temp_allocator)
-	for existing, i in store.cases {
+	for &existing, i in store.cases {
+		existing.observed_days = 0
 		idx_by_id[existing.case_id] = i
 	}
 
@@ -2922,6 +3013,11 @@ atlas_cases_sync_from_problems :: proc(
 			})
 			dirty = true
 		}
+		// Set on the exact row whose detector, full counter query and hits were
+		// accepted above, even when no persistent field changed.
+		if observation.step_s > 0 && p.detector == "recurring_failure" && p.group_key != "" {
+			store.cases[idx_by_id[cid]].observed_days = p.days
+		}
 		synced += 1
 		append(&lift_checks, Auto_Lift_Check{cid = cid, rate = rate, tier = tier})
 	}
@@ -2955,6 +3051,12 @@ atlas_cases_sync_from_problems :: proc(
 		if wok, werr := atlas_cases_store_save_locked(&store); !wok {
 			save_err = werr
 		}
+	} else if observation.step_s > 0 || atlas_cases_cache.store.observation.step_s > 0 {
+		// A successful unchanged (including empty) detection replaces the
+		// cache without writing. The cache reset frees its old file path.
+		file := atlas_cases_cache.meta.file
+		file.path = strings.clone(file.path, context.temp_allocator)
+		atlas_cases_cache_store_locked(file, store)
 	}
 	sync.unlock(&atlas_cases_mu)
 	if save_err != "" do return synced, save_err
@@ -3040,6 +3142,19 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 	sync.unlock(&atlas_cases_mu)
 	if lerr != "" do return fail(lerr), false
 
+	obs := store.observation
+	evidence := false
+	if c.evidence && atlas_case_window() && caller.kind == .UI && caller.tab_id == 0 &&
+	   !caller_from_hub(caller) && !caller_from_web(caller) && obs.step_s > 0 && obs.snap.observed_tick._nsec > atlas_case_rejected_through() {
+		sc, err := memory_resolve_search_scope({kind = .Internal}, {})
+		path := memory_db_path()
+		sb, ok := memory_lstat(path)
+		evidence = err == "" && sc == obs.snap.scope && !sc.all_accounts && !sc.is_project_tab && sc.project_path == "" && sc.allow_pi &&
+		           path == obs.snap.db_path && ok && posix.S_ISREG(sb.st_mode) && u64(sb.st_ino) == obs.inode && atlas_learning_active() &&
+		           obs.snap.accounts_gen == claude_accounts_gen && atlas_case_observation_current(obs.snap.now_s, obs.snap.observed_tick._nsec)
+		if !evidence do atlas_case_reject(obs.snap.observed_tick._nsec)
+	}
+
 	cases := make([dynamic]Atlas_Case, 0, len(store.cases), context.temp_allocator)
 	for item in store.cases {
 		if status_filter != "" && item.status != status_filter do continue
@@ -3086,6 +3201,9 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 	atlas_cases_write_receipts_json(&b, store.cases[:], now)
 	strings.write_string(&b, `,"verifying":`)
 	atlas_cases_write_verifying_json(&b, store.cases[:], now)
+	if evidence {
+		fmt.sbprintf(&b, `,"observed_at":%d,"observed_tick_ns":%d,"step_s":%.9f,"step_fallback":%v`, obs.snap.now_s, obs.snap.observed_tick._nsec, obs.step_s, obs.step_fallback)
+	}
 	strings.write_string(&b, `,"cases":[`)
 	for i in 0 ..< out_count {
 		if i > 0 do strings.write_byte(&b, ',')
@@ -3097,6 +3215,12 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 		// Splice live mute metadata before closing '}'.
 		strings.write_string(&b, raw_obj[:len(raw_obj) - 1])
 		fmt.sbprintf(&b, `,"muted":%v`, row.muted)
+		item := row.c
+		if evidence && !row.muted && item.status == "observed" && item.source_kind == "tool_problem" &&
+		   item.target_kind == "recurring_failure" && item.normalizer_ver == TOOL_CALLS_NORMALIZER_VER &&
+		   !item.unverified_source && !item.core_stamped && item.origin_project_id == 0 && item.observed_days > 0 {
+			fmt.sbprintf(&b, `,"observed_hits":%d,"observed_days":%d`, item.current_hits, item.observed_days)
+		}
 		if row.muted {
 			fmt.sbprintf(&b, `,"mute_expires_ts":%d`, row.mute_entry.expires_ts)
 			if row.mute_entry.reason != "" {

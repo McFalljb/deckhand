@@ -1441,6 +1441,11 @@ Atlas_Wire_Problem_Op :: struct {
 // ---- atlas_cases_list (Atlas_Cases_List) ----
 
 Atlas_Wire_Cases_List :: struct {
+	// Transient, separate local window only. Estimated seconds per hit, not measured latency.
+	observed_at:          i64                          `json:"observed_at,omitempty"`,
+	observed_tick_ns:     i64                          `json:"observed_tick_ns,omitempty"`,
+	step_s:               f64                          `json:"step_s,omitempty"`,
+	step_fallback:        bool                         `json:"step_fallback,omitempty"`,
 	count:                int                          `json:"count"`,                // rows in cases
 	total:                int                          `json:"total"`,                // Cases that match the filters, muted ones included
 	muted_count:          int                          `json:"muted_count"`,          // of total; listed only with include_muted
@@ -1453,6 +1458,8 @@ Atlas_Wire_Cases_List :: struct {
 
 // One Case row. The fields from dismissed_at_hits on are written only when set.
 Atlas_Wire_Case :: struct {
+	observed_hits:          int      `json:"observed_hits,omitempty"`,
+	observed_days:          int      `json:"observed_days,omitempty"`,
 	case_id:                string   `json:"case_id"`,
 	source_kind:            string   `json:"source_kind"`,                      // tool_problem, papercut, recurring_correction, skill_friction, hygiene, swarm_health
 	severity_tier:          int      `json:"severity_tier"`,                    // 1 (breakage: never muted) .. 4 (hygiene)

@@ -89,6 +89,8 @@ Atlas_Cases_Kbd :: struct {
 }
 
 Atlas_Cases_State :: struct {
+	want_evidence:   bool, // explicit opening coalesced behind an ordinary load
+	asked_evidence:  bool, // the request currently in flight
 	list:            core.Atlas_Wire_Cases_List, // in res[.Cases].arena
 	invalidated:     bool, // awaiting the first good Cases read after Undo
 	previous_cases:  []core.Atlas_Wire_Case, // borrowed from the same arena; timestamp comparisons only
@@ -219,6 +221,14 @@ atlas_case_at :: proc(idx: int) -> ^core.Atlas_Wire_Case {
 
 // ---- the resource, cleanup ----
 
+// Drop the old socket's list evidence and request. Investigation tracking has
+// its own lost-link behavior.
+atlas_cases_reattached :: proc() {
+	atlas_load_clear(&atlas_page.res[.Cases].load)
+	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
+	atlas_cases.list.observed_tick_ns = 0
+}
+
 @(private = "file")
 atlas_case_timestamp :: proc(cases: []core.Atlas_Wire_Case, id: string) -> (i64, bool) {
 	if id == "" do return 0, false
@@ -227,6 +237,8 @@ atlas_case_timestamp :: proc(cases: []core.Atlas_Wire_Case, id: string) -> (i64,
 }
 
 atlas_cases_after_undo :: proc() {
+	// Undo supersedes both the current read and any coalesced opening.
+	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
 	// Keep the drawer and the expanded Case, but no actionable rows or telemetry.
 	if !atlas_cases.invalidated do atlas_cases.previous_cases = atlas_cases.list.cases
 	atlas_cases.invalidated = true
@@ -253,6 +265,9 @@ atlas_cases_apply :: proc(r: core.Result) {
 	wire: core.Atlas_Wire_Cases_List
 	if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); ok {
 		atlas_cases.previous_cases = nil
+		if !atlas_cases.asked_evidence || client.lost || !core.atlas_case_observation_current(wire.observed_at, wire.observed_tick_ns) {
+			wire.observed_tick_ns = 0
+		}
 		atlas_cases.list = wire
 		if atlas_cases.issue_req != "" {
 			now_ts, has := atlas_case_timestamp(wire.cases, atlas_cases.issue_req)
@@ -469,6 +484,11 @@ atlas_cases_on_event :: proc(ev: core.Event) {
 // Per frame (atlas_page_tick): first replies over a separate core, and finished investigations.
 atlas_cases_tick :: proc() -> bool {
 	changed := false
+	list := &atlas_cases.list
+	if list.observed_tick_ns != 0 && (client.lost || !core.atlas_case_observation_current(list.observed_at, list.observed_tick_ns)) {
+		list.observed_tick_ns = 0
+		changed = true
+	}
 	sending := false
 	for i := 0; i < len(atlas_cases.invs); i += 1 {
 		e := &atlas_cases.invs[i]
@@ -788,6 +808,9 @@ atlas_cases_section :: proc(w: f32) {
 		atlas_cases_btn(clay.ID("atlas_prob_refresh"), "Refresh", {what = .Prob_Refresh})
 	}
 	atlas_wrap_text("Problems Deckhand keeps seeing, most serious first. Nothing changes until you approve it.", w, th.text_muted, 3)
+	if client_separate() && !client.lost && core.atlas_case_fallback_active() {
+		atlas_wrap_text("Counts hidden until the chosen account is confirmed. Run ⌘K → Refresh settings files, then refresh Cases after the next detector pass.", w, th.text_muted, 5)
+	}
 	atlas_res_err(.Cases, "cases", w)
 	if n[.Main] == 0 {
 		if !slot.loaded && slot.load.async.active {
@@ -883,6 +906,16 @@ atlas_case_row :: proc(i: int, w: f32) {
 			atlas_wrap_text("Lifts by itself if its rate doubles", inner, th.text_muted, 1)
 		}
 		atlas_case_inv_panel(i, c^, inner)
+		list := &atlas_cases.list
+		if client_separate() && !client.lost &&
+		   core.atlas_case_observation_current(list.observed_at, list.observed_tick_ns) &&
+		   list.step_s > 0 && c.observed_hits > 0 && c.observed_days > 0 && c.status == "observed" && sec == .Main {
+			basis := list.step_fallback ? fmt.tprintf("%.0f s/hit fallback (no timed sessions)", list.step_s) :
+				fmt.tprintf("%.2f s/hit from session time ÷ tool calls", list.step_s)
+			atlas_wrap_text(fmt.tprintf("Case evidence · %d indexed hits on %d days · 14 days through %s · all projects, default accounts at cutoff + pi",
+				c.observed_hits, c.observed_days, atlas_fmt_local_ts(list.observed_at)), inner, th.text_secondary, 4)
+			atlas_wrap_text(fmt.tprintf("Estimated step cost: %.1f s total · %s", list.step_s * f64(c.observed_hits), basis), inner, th.text_secondary, 3)
+		}
 
 		acts := make([dynamic]Atlas_Case_Action, 0, 6, context.temp_allocator)
 		if sec == .Muted {

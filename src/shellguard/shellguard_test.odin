@@ -19,7 +19,8 @@ RULES := [Rule]string {
 	.Sleep = RULE_NO_FOREGROUND_SLEEP,
 }
 
-// Every command against every rule; an unknown or empty rule never matches. The expected sets are
+// Every command against every rule, through match_command_guard and the rule's spec (match_guard);
+// an unknown or empty rule never matches. The expected sets are
 // what the core's and the CLI hook's copies of the matcher (which this package replaced) both
 // returned, row for row, including the known miss `nice sleep 60` (nice is not a wrapper here);
 // the rows after "lookalikes" pin this package's answers for inputs a security review asked about.
@@ -361,6 +362,8 @@ match_command_guard_table :: proc(t: ^testing.T) {
 		for r in Rule {
 			want := r in c.want
 			testing.expectf(t, match_command_guard(RULES[r], c.cmd) == want, "%s on %q: want %v", RULES[r], c.cmd, want)
+			g, _ := builtin_guard(RULES[r])
+			testing.expectf(t, match_guard(g, {tool = .Shell, command = c.cmd}) == want, "%s's spec on %q: want %v", RULES[r], c.cmd, want)
 		}
 		testing.expectf(t, !match_command_guard("unknown_rule", c.cmd) && !match_command_guard("", c.cmd), "an unknown rule matched %q", c.cmd)
 	}

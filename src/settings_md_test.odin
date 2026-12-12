@@ -29,6 +29,7 @@ md_demo: struct {
 	drawer:   bool, // the section's own drawer (its Esc hook closes it)
 	body:     string,
 	step_n:   int,
+	frames0:  u64, // core.app_frames_called before md_setup
 }
 
 @(private = "file")
@@ -91,6 +92,7 @@ md_setup :: proc() -> (base: string) {
 	spage.on, spage.sel, spage.section = false, -1, .Appearance
 	sp_edit_end()
 	sp_clear_active_field()
+	when ODIN_TEST do sp_md_reset() // the window files are in the app build too: the hook is test-only
 	tf_set(&spage.search, "")
 	state.settings.reduce_motion = true
 	tmp := os.get_env("TMPDIR", context.temp_allocator)
@@ -125,11 +127,18 @@ md_setup :: proc() -> (base: string) {
 	md_demo.sel, md_demo.drawer, md_demo.step_n = 0, false, 0
 	tf_set(&md_demo.filter, "")
 	sp_md_demo, sp_md_demo_section = md_demo_section, .Skills
+	// layout only, nothing on disk changes: the page's rows built once, as between the app's frames
+	// (sp_rows_now builds them at every layout until a frame has run)
+	md_demo.frames0 = core.app_frames_called
+	core.app_frames_called = max(md_demo.frames0, 1)
+	sp_rows.built = false
 	return
 }
 
 @(private = "file")
 md_teardown :: proc(base: string) {
+	core.app_frames_called = md_demo.frames0
+	sp_rows.built = false
 	sp_md_demo = nil
 	sp_md_confirm_close()
 	spage.on = false
@@ -153,8 +162,8 @@ md_within :: proc(b, v: clay.BoundingBox) -> bool {
 
 // Lays out a few times (the last layout's boxes feed keep-in-view and the persisted scrolls).
 @(private = "file")
-md_lay :: proc(w, h: f32) {
-	for _ in 0 ..< 4 do _ = ui_layout(w, h)
+md_lay :: proc(w, h: f32, loc := #caller_location) {
+	_ = ui_settle(w, h, 4, loc)
 }
 
 @(test)
@@ -162,14 +171,9 @@ settings_md_layout_measured :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	base := md_setup()
-	frames0 := core.app_frames_called
-	core.app_frames_called = max(frames0, 1)
-	sp_rows.built = false
 	defer {
 		app.dpi = 1
 		fonts_apply(theme_font_config(theme()), 1)
-		core.app_frames_called = frames0
-		sp_rows.built = false
 		md_teardown(base)
 	}
 	settings_page_open(.Skills)
@@ -425,14 +429,9 @@ settings_md_nav_fits_small_windows :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	base := md_setup()
-	frames0 := core.app_frames_called
-	core.app_frames_called = max(frames0, 1)
-	sp_rows.built = false
 	defer {
 		app.dpi = 1
 		fonts_apply(theme_font_config(theme()), 1)
-		core.app_frames_called = frames0
-		sp_rows.built = false
 		md_teardown(base)
 	}
 	sp_md_demo = nil

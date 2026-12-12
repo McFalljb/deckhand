@@ -4,11 +4,16 @@ package main
 // core.tk_dir, core.tk_env, core.tk_env_keep, core.tk_reset.
 
 import "base:runtime"
+import "core:log"
+import "core:math"
+import "core:mem"
+import "core:os"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core"
 import cw "corewire"
+import clay "../build/clay-odin"
 
 // The core's globals (core.tk_reset) and the window's OS hooks as a new process has them; no
 // clipboard. Returns the heap allocator: `context.allocator = tk_window_reset()`.
@@ -72,4 +77,75 @@ tk_ui_fonts :: proc() -> bool {
 	ui_init()
 	ready = true
 	return true
+}
+
+// Lays the window out until it stops changing, as the app's frames would: at least twice, at most
+// max_passes times, and stops at the first pass that draws the frame before it (ui_frame_fp) and
+// asks for no other frame (app.redraw: the layout's own "draw again", such as a selected row still
+// being scrolled into view). A call that used to lay out a fixed max_passes times gets the same
+// frame for less: a layout feeds the next (scroll offsets, the boxes a popover anchors to) until
+// nothing moves. DECKHAND_SETTLE_VERIFY=1 runs the passes left and fails, at the caller, naming the
+// pass, if any of them drew another frame or asked for one.
+ui_settle :: proc(w, h: f32, max_passes: int, loc := #caller_location) -> clay.ClayArray(clay.RenderCommand) {
+	@(static) verify := -1
+	if verify < 0 do verify = os.get_env("DECKHAND_SETTLE_VERIFY", context.temp_allocator) == "1" ? 1 : 0
+	asked := app.redraw
+	defer app.redraw = asked
+	prev: u64
+	cmds: clay.ClayArray(clay.RenderCommand)
+	for i in 0 ..< max_passes {
+		app.redraw = false
+		cmds = ui_layout(w, h)
+		again := app.redraw
+		asked ||= again
+		fp := ui_frame_fp(cmds)
+		if i == 0 || fp != prev || again {
+			prev = fp
+			continue
+		}
+		if verify == 1 {
+			for k in i + 1 ..< max_passes {
+				app.redraw = false
+				cmds = ui_layout(w, h)
+				asked ||= app.redraw
+				if app.redraw do log.errorf("ui_settle: settled after %d of %d passes, but pass %d asked for another frame", i + 1, max_passes, k + 1, location = loc)
+				if ui_frame_fp(cmds) != fp do log.errorf("ui_settle: settled after %d of %d passes, but pass %d drew another frame", i + 1, max_passes, k + 1, location = loc)
+			}
+		}
+		break
+	}
+	return cmds
+}
+
+// A frame's fingerprint: every render command's kind, id, box (to half a pixel), text and look.
+ui_frame_fp :: proc(frame: clay.ClayArray(clay.RenderCommand)) -> u64 {
+	mix :: proc(h: ^u64, b: []u8) {for x in b do h^ = (h^ ~ u64(x)) * 0x100000001b3}
+	cmds := frame
+	h: u64 = 0xcbf29ce484222325
+	for i in 0 ..< int(cmds.length) {
+		c := clay.RenderCommandArray_Get(&cmds, i32(i))
+		b := c.boundingBox
+		key := [6]i32{i32(c.commandType), i32(c.id), i32(math.round(b.x * 2)), i32(math.round(b.y * 2)), i32(math.round(b.width * 2)), i32(math.round(b.height * 2))}
+		mix(&h, mem.slice_to_bytes(key[:]))
+		#partial switch c.commandType {
+		case .Text:
+			td := c.renderData.text
+			if td.stringContents.length > 0 do mix(&h, ([^]u8)(td.stringContents.chars)[:td.stringContents.length])
+			td.stringContents = {}
+			mix(&h, mem.ptr_to_bytes(&td))
+		case .Rectangle:
+			mix(&h, mem.ptr_to_bytes(&c.renderData.rectangle))
+		case .Border:
+			mix(&h, mem.ptr_to_bytes(&c.renderData.border))
+		case .Image:
+			im := c.renderData.image
+			im.imageData = nil
+			mix(&h, mem.ptr_to_bytes(&im))
+		case .ScissorStart, .ScissorEnd:
+			mix(&h, mem.ptr_to_bytes(&c.renderData.clip))
+		case .OverlayColorStart, .OverlayColorEnd:
+			mix(&h, mem.ptr_to_bytes(&c.renderData.overlayColor))
+		}
+	}
+	return h
 }

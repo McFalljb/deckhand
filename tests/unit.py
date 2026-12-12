@@ -98,16 +98,14 @@ TIMING = [
 # chunk bounds the parallel phase
 ALONE = [
     "layout_no_overlap_1", "layout_no_overlap_2", "layout_no_overlap_3", "layout_no_overlap_4",
-    "markdown_preview_audit", "settings_md_wheel_one_scroller",
-    "settings_ia_all_12_sections_layout_and_legacy_aliases", "state_wire_decode_is_bounded",
+    "markdown_preview_audit", "state_wire_decode_is_bounded",
 ]
 # Slow files whose tests run in N processes instead of one (chunks "<stem>.1" to "<stem>.N"), for the
 # same reason. Their tests must not depend on one another's order or leftovers: each passes run alone
 # (-tests:NAME). The tests are dealt out by TEST_COSTS, the costliest first, each to the part with
 # the least so far (deterministic: every shard agrees), and run in file order within a part.
 SPLIT = {
-    "settings_skills_test": 3,
-    "settings_md_test": 3,
+    "settings_skills_test": 2,
     "settings_subagents_test": 2,
     "changes_test": 2,
     "holder_client_test": 2,
@@ -121,9 +119,7 @@ PER_TEST_AREA = re.compile(r"(^|/)transcript_\w+_test$")
 # Seconds per test run alone on a quiet machine (process start included), for the SPLIT files' tests
 # of ~0.8 s or more; the others count TEST_COST_DEFAULT. Only their ratios within a file matter.
 TEST_COSTS = {
-    "settings_skills_file_read_once": 2.3, "settings_skills_header_badges_fit": 1.8,
-    "settings_skills_archived_restore_purge": 1.7, "settings_skills_esc_and_open_in_editor": 0.9,
-    "settings_md_escape_order": 1.9, "settings_md_keys_and_scroll": 1.7, "settings_md_resize_keeps_selected": 1.2,
+    "settings_skills_archived_restore_purge": 0.8, "settings_skills_file_read_once": 0.6,
     "settings_subagents_pick_and_fallback": 2.4, "settings_subagents_keys": 1.9,
     "settings_subagents_layout_measured": 1.0, "settings_subagents_archived_restore_purge_refusal": 0.9,
     "settings_subagents_delete_archives_and_builtins_reset": 0.8,
@@ -140,17 +136,16 @@ TEST_COST_DEFAULT = 0.3
 # and as the LPT scheduling fallback when build/unit-times.json is absent.
 CHUNK_WEIGHTS = {
     # a SPLIT file's weight is shared by its parts (by TEST_COSTS); an ALONE test's own is left out of its file's
-    "settings_skills_test": 35.7,
-    "settings_md_wheel_one_scroller": 19.6,
+    "settings_skills_test": 21.9,
     "settings_subagents_test": 13.0,
     "settings_files_test": 12.1,
     "changes_test": 11.5,
     "markdown_preview_audit": 10.9,
     "holder_client_test": 10.4,
     "palette_test": 9.2,
-    "settings_md_test": 8.5,
+    "settings_md_test": 2.3,
     "core/customization_bulk_auth_test": 7.7,
-    "settings_polish_test": 7.5,
+    "settings_polish_test": 5.9,
     "worktrees_test": 7.2,
     "core/atlas_investigate_test": 6.8,
     "state_wire_decode_is_bounded": 5.9,
@@ -159,7 +154,6 @@ CHUNK_WEIGHTS = {
     "claude_accounts_test": 4.9,
     "codex_test": 4.7,
     "editor_test": 4.1,
-    "settings_ia_all_12_sections_layout_and_legacy_aliases": 4.0,
     "core/agy_install_test": 3.9,
     "agent_test": 3.7,
     "core/launchd_test": 3.7,
@@ -169,7 +163,7 @@ CHUNK_WEIGHTS = {
     "core/skill_verify_test": 3.4,
     "settings_page_test": 3.2,
     "diff_view_test": 3.2,
-    "settings_ia_test": 3.0,
+    "settings_ia_test": 4.3,
     "dead_tab_test": 3.0,
     "layout_no_overlap_4": 3.0,
     "json_guard_test": 3.0,

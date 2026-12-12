@@ -519,6 +519,10 @@ then `tests/wait_audit.py --apply build/<scene>/*.log` and review the diff. It c
 when every check after it failed before the wait and passed after it in every run seen; it never
 converts a script's first wait, a wait before an action, or one before a negative check.
 
+A window unit test that lays out until the frame stops changing calls `ui_settle(w, h, max)`
+(`src/testkit_test.odin`): at least two layouts, at most `max`, ending at the first one equal to the one
+before and asking for no other frame; `DECKHAND_SETTLE_VERIFY=1` runs the rest and fails at the caller, naming the pass, if one draws another frame or asks for one.
+
 ## Timing tests
 
 Time budgets report; they rarely gate. They are there to catch an accidentally quadratic change,

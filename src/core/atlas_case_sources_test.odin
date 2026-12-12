@@ -203,8 +203,11 @@ atlas_case_sources_skill_friction :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := cs_setup("skfr")
 	defer cs_teardown(&env)
+	defer memory_sync_reset()
 	w, _ := skill_write_apply(Skill_Write{op = "add", name = "widget-deploy", description = "Widget deploy checklist", body = "1. Run `widget-cli check`.\n2. Run `widget-cli run`."}, Caller{kind = .UI})
 	if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+	// The skill write starts an index sync that would prune our manually inserted transcripts.
+	if !testing.expect(t, memory_sync_wait_refresh(), "skill index sync timed out") do return
 	skills_snapshot_reset_for_test()
 	skill_md := fmt.tprintf("%s/skills/widget-deploy/SKILL.md", env.notes)
 
@@ -479,8 +482,11 @@ atlas_case_sources_skill_friction_fix_uses_event_time :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := cs_setup("skfrfix")
 	defer cs_teardown(&env)
+	defer memory_sync_reset()
 	w, _ := skill_write_apply(Skill_Write{op = "add", name = "widget-deploy", description = "Widget deploy checklist", body = "1. Run `widget-cli check`.\n2. Run `widget-cli run`."}, Caller{kind = .UI})
 	if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+	// The skill write starts an index sync that would prune our manually inserted transcripts.
+	if !testing.expect(t, memory_sync_wait_refresh(), "skill index sync timed out") do return
 	skills_snapshot_reset_for_test()
 	skill_md := fmt.tprintf("%s/skills/widget-deploy/SKILL.md", env.notes)
 	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))

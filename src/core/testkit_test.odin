@@ -10,6 +10,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 
 // A new folder in the test process's TMPDIR (tmpdir_test.odin), private, symlinks resolved;
 // removed when t ends. Lives as long as t.
@@ -30,6 +31,26 @@ tk_dir :: proc(t: ^testing.T, tag := "t") -> string {
 		free(dir, heap)
 	}, new_clone(dir, heap))
 	return dir
+}
+
+// A new folder <TMPDIR>/<prefix>-<tag>-<ns>, symlinks resolved, in context.allocator; it stays until
+// the test process's TMPDIR goes (tmpdir_test.odin). For a helper with no t (tk_dir's goes with t).
+tk_temp :: proc(prefix, tag: string) -> string {
+	d := fmt.aprintf("%s/%s-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), prefix, tag, time.now()._nsec)
+	os.make_directory_all(d)
+	buf: [posix.PATH_MAX]u8
+	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
+	return r != nil ? strings.clone(string(r)) : d
+}
+
+// Runs the terminals' upkeep (pump_all) until the tab's process is reported gone; false after ~5 s.
+tk_wait_exited :: proc(tab_id: u64) -> bool {
+	for _ in 0 ..< 500 {
+		pump_all()
+		if _, tab, _ := find_tab(tab_id); tab != nil && tab.status == .Exited do return true
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
 }
 
 // home_root is path until t ends.
@@ -146,4 +167,18 @@ tk_undoes_at_the_end :: proc(t: ^testing.T) {
 	testing.expect_value(t, os.get_env("DECKHAND_TK_SET", context.temp_allocator), "before")
 	_, unset := os.lookup_env("DECKHAND_TK_UNSET", context.temp_allocator)
 	testing.expect(t, !unset)
+}
+
+// Project 1 at cwd, and session 10 in it on screen with one exited shell tab (11): a desk the editor
+// and the project search open files on. Strings from context.allocator.
+tk_shell_session :: proc(cwd: string) {
+	p := Project{id = 1, group = .Projects, cwd = strings.clone(cwd), label = strings.clone("proj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+	s := Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(cwd), title = strings.clone("Work")}
+	append(&s.tabs, Tab{id = 11, kind = Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
+	s.active_tab = 11
+	session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = 10
 }

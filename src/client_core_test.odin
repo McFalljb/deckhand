@@ -148,45 +148,16 @@ test_read_cmd_id :: proc(sock_core: ^cw.Sock_Transport, want_type: string) -> st
 @(test)
 atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer atlas_page_cleanup()
@@ -205,7 +176,7 @@ atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(atlas_page.native_skills), 0)
 
 	// Fake core reads the window.command frame and extracts its id.
-	cmd_id := test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	cmd_id := test_read_cmd_id(&fc.core, `"skills_inventory"`)
 	testing.expect(t, cmd_id != "", "fake core received skills_inventory command with id")
 
 	// Wait past CLIENT_WAIT before sending the late reply: must still be pending and not abandoned.
@@ -220,8 +191,8 @@ atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 		`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"alpha-skill","description":"Deckhand alpha","status":"active","created_by":"user","version":1,"usage_count":2,"locked":false,"pinned":false,"allow_atlas_patches":true,"scope_harnesses":[],"scope_projects":[],"scope_models":[],"scope_invalid":false,"path":"/tmp/alpha/SKILL.md","assets":{{"file_count":0,"total_bytes":0,"has_assets":false,"trusted":true,"dirty":false}},"shadowed_by":[]}}],"native_skills":[{{"name":"beta-native","description":"Native beta","harness":"pi","also_codex":true,"account":"default","source_path":"/tmp/beta","is_symlink":false,"has_symlink_ancestor":false,"can_archive":true,"file_count":1,"asset_files":["scripts/run.sh"],"linked_paths":[],"already_in_deckhand":false}}]}}}}}}`,
 		cmd_id,
 	)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)payload), cw.Send_Error.None)
-	cw.sock_flush(&sock_core)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)payload), cw.Send_Error.None)
+	cw.sock_flush(&fc.core)
 
 	client_io(100)
 	_ = atlas_page_tick()
@@ -238,11 +209,11 @@ atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_page.res[.Skills].load.async.active, "refresh sets loading")
 	testing.expect_value(t, len(atlas_page.skills), 1)
 	testing.expect_value(t, len(atlas_page.native_skills), 1)
-	err_id := test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	err_id := test_read_cmd_id(&fc.core, `"skills_inventory"`)
 	testing.expect(t, err_id != "", "received second skills_inventory id")
 	err_payload := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"disk busy"}}}}`, err_id)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)err_payload), cw.Send_Error.None)
-	cw.sock_flush(&sock_core)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)err_payload), cw.Send_Error.None)
+	cw.sock_flush(&fc.core)
 	client_io(100)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.res[.Skills].load.async.active, "loading clears on error")
@@ -252,7 +223,7 @@ atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 
 	// 3. A request that never arrives past ATLAS_LOAD_TIMEOUT sets an error and preserves rows.
 	atlas_skills_refresh()
-	timeout_id := test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	timeout_id := test_read_cmd_id(&fc.core, `"skills_inventory"`)
 	testing.expect(t, timeout_id != "", "received third skills_inventory id")
 	atlas_page.res[.Skills].load.async.sent_at = time.tick_add(time.tick_now(), -(ATLAS_LOAD_TIMEOUT + time.Second))
 	_ = atlas_page_tick()
@@ -272,16 +243,16 @@ atlas_skills_pending_then_late_result :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_page.res[.Instructions].loaded && atlas_page.res[.Instructions].load.async.active, "instructions loading")
 	testing.expect(t, !atlas_page.res[.Adoptions].loaded && atlas_page.res[.Adoptions].load.async.active, "adoptions loading")
 
-	inst_id := test_read_cmd_id(&sock_core, `"instructions_get"`)
-	sk_id := test_read_cmd_id(&sock_core, `"skills_inventory"`)
-	ad_id := test_read_cmd_id(&sock_core, `"adoption_list"`)
+	inst_id := test_read_cmd_id(&fc.core, `"instructions_get"`)
+	sk_id := test_read_cmd_id(&fc.core, `"skills_inventory"`)
+	ad_id := test_read_cmd_id(&fc.core, `"adoption_list"`)
 	testing.expect(t, inst_id != "" && sk_id != "" && ad_id != "", "all three commands dispatched without waiting")
 
 	inst_reply := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{"path":"/tmp/AGENTS.md","exists":true,"text":"hi","bytes":2,"lines":1,"hash":"abc","estimated_tokens":1}},"harnesses":{{}}}}}}}}`, inst_id)
 	ad_reply := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"adoptions":[{{"id":"a1","kind":"skill","harness":"pi","account":"default","source_path":"/tmp/src","dest_path":"/tmp/dst","archived":true,"restored":false,"ts":1,"restored_ts":0}}]}}}}}}`, ad_id)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)inst_reply), cw.Send_Error.None)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)ad_reply), cw.Send_Error.None)
-	cw.sock_flush(&sock_core)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)inst_reply), cw.Send_Error.None)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)ad_reply), cw.Send_Error.None)
+	cw.sock_flush(&fc.core)
 	client_io(100)
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_page.res[.Instructions].loaded && atlas_page.instructions.global.exists, "instructions late reply applied")
@@ -325,65 +296,36 @@ test_read_cmd_ids_now :: proc(sock_core: ^cw.Sock_Transport, want_type: string) 
 @(test)
 atlas_skills_force_refresh_abandon_and_link_lost :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer atlas_page_cleanup()
 
 	// (a) Refresh, then explicit force-refresh before reply 1 arrives.
 	atlas_skills_refresh()
-	id1 := test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	id1 := test_read_cmd_id(&fc.core, `"skills_inventory"`)
 	testing.expect(t, id1 != "", "received first skills_inventory id")
 
 	atlas_skills_refresh(force = true)
-	id2 := test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	id2 := test_read_cmd_id(&fc.core, `"skills_inventory"`)
 	testing.expect(t, id2 != "" && id2 != id1, "received distinct second skills_inventory id")
 	testing.expect(t, id1 in client.abandoned, "first id abandoned on explicit force-refresh")
 
 	// Send reply 1 (1 skill) then reply 2 (2 skills).
 	r1 := test_skills_reply_json(id1, 1)
 	r2 := test_skills_reply_json(id2, 2)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r1), cw.Send_Error.None)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r2), cw.Send_Error.None)
-	cw.sock_flush(&sock_core)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)r1), cw.Send_Error.None)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)r2), cw.Send_Error.None)
+	cw.sock_flush(&fc.core)
 
 	client_io(100)
 	_ = atlas_page_tick()
@@ -398,7 +340,7 @@ atlas_skills_force_refresh_abandon_and_link_lost :: proc(t: ^testing.T) {
 	// (b) Link lost while a load is in flight -> err == LOST_NOTE and loading cleared.
 	atlas_skills_refresh()
 	testing.expect(t, atlas_page.res[.Skills].load.async.active, "load in flight before disconnect")
-	_ = test_read_cmd_id(&sock_core, `"skills_inventory"`)
+	_ = test_read_cmd_id(&fc.core, `"skills_inventory"`)
 	client.lost = true
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.res[.Skills].load.err, LOST_NOTE)
@@ -411,45 +353,16 @@ atlas_skills_force_refresh_abandon_and_link_lost :: proc(t: ^testing.T) {
 @(test)
 atlas_skills_coalesce_dirty_refreshes :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer atlas_page_cleanup()
@@ -460,7 +373,7 @@ atlas_skills_coalesce_dirty_refreshes :: proc(t: ^testing.T) {
 	atlas_skills_refresh()
 	atlas_skills_refresh()
 
-	ids1 := test_read_cmd_ids_now(&sock_core, `"skills_inventory"`)
+	ids1 := test_read_cmd_ids_now(&fc.core, `"skills_inventory"`)
 	testing.expect_value(t, len(ids1), 1)
 	testing.expect(t, atlas_page.res[.Skills].load.async.active, "first load stays in flight")
 	testing.expect(t, atlas_page.res[.Skills].load.dirty, "section marked dirty while in flight")
@@ -468,8 +381,8 @@ atlas_skills_coalesce_dirty_refreshes :: proc(t: ^testing.T) {
 
 	// Reply 1 arrives -> applies 1 skill and sends exactly ONE follow-up request.
 	r1 := test_skills_reply_json(ids1[0], 1)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r1), cw.Send_Error.None)
-	cw.sock_flush(&sock_core)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)r1), cw.Send_Error.None)
+	cw.sock_flush(&fc.core)
 	client_io(100)
 	_ = atlas_page_tick()
 
@@ -477,22 +390,22 @@ atlas_skills_coalesce_dirty_refreshes :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_page.res[.Skills].load.async.active, "follow-up load is now in flight")
 	testing.expect(t, !atlas_page.res[.Skills].load.dirty, "dirty cleared once follow-up sent")
 
-	ids2 := test_read_cmd_ids_now(&sock_core, `"skills_inventory"`)
+	ids2 := test_read_cmd_ids_now(&fc.core, `"skills_inventory"`)
 	testing.expect_value(t, len(ids2), 1)
 	if len(ids2) == 1 {
 		testing.expect(t, ids2[0] != ids1[0], "follow-up has a fresh id")
 
 		// Reply 2 arrives -> applies 2 skills and sends NO further requests.
 		r2 := test_skills_reply_json(ids2[0], 2)
-		testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)r2), cw.Send_Error.None)
-		cw.sock_flush(&sock_core)
+		testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)r2), cw.Send_Error.None)
+		cw.sock_flush(&fc.core)
 		client_io(100)
 		_ = atlas_page_tick()
 
 		testing.expect_value(t, len(atlas_page.skills), 2)
 		testing.expect(t, !atlas_page.res[.Skills].load.async.active, "loading cleared after follow-up reply")
 		testing.expect(t, !atlas_page.res[.Skills].load.dirty, "dirty remains false")
-		ids3 := test_read_cmd_ids_now(&sock_core, `"skills_inventory"`)
+		ids3 := test_read_cmd_ids_now(&fc.core, `"skills_inventory"`)
 		testing.expect_value(t, len(ids3), 0)
 	}
 
@@ -502,50 +415,20 @@ atlas_skills_coalesce_dirty_refreshes :: proc(t: ^testing.T) {
 @(test)
 client_call_wait_abandons_on_timeout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
-	defer client = saved_client
-
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	r, _ := client_call_wait(core.Instructions_Get{}, 20 * time.Millisecond)
 	testing.expect(t, !r.ok, "client_call_wait fails on timeout")
 
-	id := test_read_cmd_id(&sock_core, `"instructions_get"`)
+	id := test_read_cmd_id(&fc.core, `"instructions_get"`)
 	testing.expect(t, id != "", "fake core received timed-out instructions_get")
 	testing.expect(t, id in client.abandoned, "timed-out id marked abandoned so late reply does not leak")
 
 	late := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{}}}}}}}}`, id)
-	testing.expect_value(t, cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)late), cw.Send_Error.None)
-	cw.sock_flush(&sock_core)
+	testing.expect_value(t, cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)late), cw.Send_Error.None)
+	cw.sock_flush(&fc.core)
 	client_io(100)
 
 	testing.expect(t, !(id in client.results), "late reply dropped instead of leaking in client.results")
@@ -588,45 +471,16 @@ test_atlas_page_cleanup :: proc() {
 @(test)
 atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Browse}
 	defer test_atlas_page_cleanup()
@@ -651,12 +505,12 @@ atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_page.res[.Mem_Browse].loaded && atlas_page.res[.Mem_Browse].load.async.active, "mem browse loading without premature loaded")
 	testing.expect(t, !atlas_page.mem_searched && atlas_page.res[.Mem_Search].load.async.active, "mem search loading without premature searched")
 
-	ov_id := test_read_cmd_id(&sock_core, `"atlas_overview"`)
-	prop_id := test_read_cmd_id(&sock_core, `"proposal_list"`)
-	rej_id := test_read_cmd_id(&sock_core, `"rejection_list"`)
-	mod_id := test_read_cmd_id(&sock_core, `"mod_list"`)
-	mb_id := test_read_cmd_id(&sock_core, `"memory_list"`)
-	ms_id := test_read_cmd_id(&sock_core, `"memory_search"`)
+	ov_id := test_read_cmd_id(&fc.core, `"atlas_overview"`)
+	prop_id := test_read_cmd_id(&fc.core, `"proposal_list"`)
+	rej_id := test_read_cmd_id(&fc.core, `"rejection_list"`)
+	mod_id := test_read_cmd_id(&fc.core, `"mod_list"`)
+	mb_id := test_read_cmd_id(&fc.core, `"memory_list"`)
+	ms_id := test_read_cmd_id(&fc.core, `"memory_search"`)
 	testing.expect(t, ov_id != "" && prop_id != "" && rej_id != "" && mod_id != "" && mb_id != "" && ms_id != "", "all six commands dispatched")
 
 	// Wait past CLIENT_WAIT before sending late replies: none abandoned, none prematurely loaded.
@@ -670,12 +524,12 @@ atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 	testing.expect(t, !(mb_id in client.abandoned), "memory_list not abandoned at CLIENT_WAIT")
 	testing.expect(t, !(ms_id in client.abandoned), "memory_search not abandoned at CLIENT_WAIT")
 
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"pending_proposals":3,"total_pending":3,"paths":{{"user_md":"/tmp/USER.md"}}}}}}}}`, ov_id))
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[{{"id":"p1","kind":"memory","summary":"Use rg","mem_text":"Use rg"}}]}}}}}`, prop_id))
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"entries":[{{"id":"r1","signature":"sig1","target_surface":"memory","summary":"Dismissed one"}}]}}}}}`, rej_id))
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"mods":[{{"id":"m1","name":"Mod One","status":"loaded","hash":"h1"}}]}}}}}`, mod_id))
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":1,"has_more":false,"next_cursor":"","items":[{{"id":"mem_1","version":1,"tier":"loaded","kind":"fact","preview":"Remember X","text":"Remember X"}}]}}}}}`, mb_id))
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"h1","kind":"memory","title":"Hit One","excerpt":"alpha excerpt"}}]}}}}}`, ms_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"pending_proposals":3,"total_pending":3,"paths":{{"user_md":"/tmp/USER.md"}}}}}}}}`, ov_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[{{"id":"p1","kind":"memory","summary":"Use rg","mem_text":"Use rg"}}]}}}}}`, prop_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"entries":[{{"id":"r1","signature":"sig1","target_surface":"memory","summary":"Dismissed one"}}]}}}}}`, rej_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"mods":[{{"id":"m1","name":"Mod One","status":"loaded","hash":"h1"}}]}}}}}`, mod_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":1,"has_more":false,"next_cursor":"","items":[{{"id":"mem_1","version":1,"tier":"loaded","kind":"fact","preview":"Remember X","text":"Remember X"}}]}}}}}`, mb_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"h1","kind":"memory","title":"Hit One","excerpt":"alpha excerpt"}}]}}}}}`, ms_id))
 
 	client_io(100)
 	_ = atlas_page_tick()
@@ -689,8 +543,8 @@ atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 
 	// A failed subsequent refresh must preserve existing rows and surface the error.
 	atlas_proposals_refresh()
-	prop_err_id := test_read_cmd_id(&sock_core, `"proposal_list"`)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"proposals busy"}}}}`, prop_err_id))
+	prop_err_id := test_read_cmd_id(&fc.core, `"proposal_list"`)
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"proposals busy"}}}}`, prop_err_id))
 	client_io(100)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.res[.Proposals].load.err, "proposals busy")
@@ -702,13 +556,13 @@ atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 		atlas_memory_open_hit(0)
 		testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "atlas_memory_open_hit blocked")
 		testing.expect(t, atlas_page.mem_open_id == "" && atlas_page.res[.Mem_Open].load.async.active, "memory_open loading without premature open")
-		open_id := test_read_cmd_id(&sock_core, `"memory_open"`)
+		open_id := test_read_cmd_id(&fc.core, `"memory_open"`)
 		testing.expect(t, open_id != "", "memory_open dispatched")
 		time.sleep(CLIENT_WAIT + 30 * time.Millisecond)
 		client_io(0)
 		_ = atlas_page_tick()
 		testing.expect(t, !(open_id in client.abandoned), "memory_open not abandoned at CLIENT_WAIT")
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"Full hit body"}}}}}}`, open_id))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"Full hit body"}}}}}}`, open_id))
 		client_io(100)
 		_ = atlas_page_tick()
 		testing.expect(t, !atlas_page.res[.Mem_Open].load.async.active && atlas_page.res[.Mem_Open].load.err == "", "memory_open finished cleanly")
@@ -718,7 +572,7 @@ atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 
 	// Link loss clears loading and records LOST_NOTE while keeping existing rows.
 	atlas_mods_refresh()
-	_ = test_read_cmd_id(&sock_core, `"mod_list"`)
+	_ = test_read_cmd_id(&fc.core, `"mod_list"`)
 	testing.expect(t, atlas_page.res[.Mods].load.async.active, "mods loading before disconnect")
 	client.lost = true
 	_ = atlas_page_tick()
@@ -731,47 +585,18 @@ atlas_other_loaders_pending_then_late_result :: proc(t: ^testing.T) {
 @(test)
 atlas_overview_sync_in_flight_guard :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	saved_home := state.home_open
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 		state.home_open = saved_home
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	hs := core.Open_Session{id = 9001, home = true, cwd = "/tmp"}
 	append(&hs.tabs, core.Tab{id = 9010, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
@@ -807,29 +632,29 @@ atlas_overview_sync_in_flight_guard :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_page.res[.Overview].loaded && atlas_page.res[.Overview].load.async.active, "overview stays unloaded & loading while in flight")
 	testing.expect(t, !atlas_page.res[.Overview].load.dirty, "atlas_page_sync must not mark ov_load dirty every frame")
 
-	ids := test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)
+	ids := test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)
 	testing.expect_value(t, len(ids), 1)
 	if len(ids) == 1 {
 		// Error before initial load must not trigger a retry loop on subsequent atlas_page_sync frames.
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"temporary error"}}}}`, ids[0]))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"temporary error"}}}}`, ids[0]))
 		client_io(100)
 		for _ in 0 ..< 3 {
 			atlas_page_sync()
 		}
 		testing.expect(t, !atlas_page.res[.Overview].loaded && atlas_page.res[.Overview].load.err == "temporary error", "initial overview error recorded")
-		retry_loop := test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)
+		retry_loop := test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)
 		testing.expect_value(t, len(retry_loop), 0)
 
 		// Explicit force refresh restarts and loads overview cleanly.
 		atlas_refresh_all(force = true)
-		ids2 := test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)
+		ids2 := test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)
 		testing.expect_value(t, len(ids2), 1)
 		if len(ids2) == 1 {
-			test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"pending_proposals":2,"total_pending":2}}}}}}`, ids2[0]))
+			test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"pending_proposals":2,"total_pending":2}}}}}}`, ids2[0]))
 			client_io(100)
 			_ = atlas_page_tick()
 			testing.expect(t, atlas_page.res[.Overview].loaded && atlas_page.overview.pending_proposals == 2, "overview applied")
-			extra := test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)
+			extra := test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)
 			testing.expect_value(t, len(extra), 0)
 		}
 	}
@@ -840,45 +665,16 @@ atlas_overview_sync_in_flight_guard :: proc(t: ^testing.T) {
 @(test)
 atlas_memory_search_supersede_both_orders :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Search}
 	defer test_atlas_page_cleanup()
@@ -886,20 +682,20 @@ atlas_memory_search_supersede_both_orders :: proc(t: ^testing.T) {
 	// Order 1: A in flight, B issued, replies arrive A then B -> rows are B's.
 	tf_set(&atlas_page.mem_field, "query-a")
 	atlas_memory_do_search()
-	id_a := test_read_cmd_id(&sock_core, `"memory_search"`)
+	id_a := test_read_cmd_id(&fc.core, `"memory_search"`)
 	testing.expect(t, id_a != "", "query A dispatched")
 
 	tf_set(&atlas_page.mem_field, "query-b")
 	atlas_memory_do_search()
-	id_b := test_read_cmd_id(&sock_core, `"memory_search"`)
+	id_b := test_read_cmd_id(&fc.core, `"memory_search"`)
 	testing.expect(t, id_b != "" && id_b != id_a, "query B dispatched with fresh id")
 	testing.expect(t, id_a in client.abandoned, "superseded query A abandoned")
 
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-a","title":"Result A"}}]}}}}}`, id_a))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-a","title":"Result A"}}]}}}}}`, id_a))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_hits), 0) // A must not show under query B
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-b","title":"Result B"}}]}}}}}`, id_b))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-b","title":"Result B"}}]}}}}}`, id_b))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_hits), 1)
@@ -908,16 +704,16 @@ atlas_memory_search_supersede_both_orders :: proc(t: ^testing.T) {
 	// Order 2: A2 in flight, B2 issued, replies arrive B2 then A2 -> rows are B2's.
 	tf_set(&atlas_page.mem_field, "query-a2")
 	atlas_memory_do_search()
-	id_a2 := test_read_cmd_id(&sock_core, `"memory_search"`)
+	id_a2 := test_read_cmd_id(&fc.core, `"memory_search"`)
 	tf_set(&atlas_page.mem_field, "query-b2")
 	atlas_memory_do_search()
-	id_b2 := test_read_cmd_id(&sock_core, `"memory_search"`)
+	id_b2 := test_read_cmd_id(&fc.core, `"memory_search"`)
 	testing.expect(t, id_a2 != "" && id_b2 != "" && id_b2 != id_a2, "A2 and B2 dispatched")
 
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-b2","title":"Result B2"}}]}}}}}`, id_b2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-b2","title":"Result B2"}}]}}}}}`, id_b2))
 	client_io(50)
 	_ = atlas_page_tick()
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-a2","title":"Result A2"}}]}}}}}`, id_a2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-a2","title":"Result A2"}}]}}}}}`, id_a2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_hits), 1)
@@ -929,76 +725,47 @@ atlas_memory_search_supersede_both_orders :: proc(t: ^testing.T) {
 @(test)
 atlas_memory_browse_load_more_after_reset :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Browse}
 	defer test_atlas_page_cleanup()
 
 	// Load page 1 with has_more=true.
 	atlas_memory_browse_refresh(reset = true)
-	id_p1 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_p1 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_p1 != "", "page 1 dispatched")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":true,"next_cursor":"c1","items":[{{"id":"m1","version":1,"tier":"loaded","kind":"fact","preview":"One","text":"One"}},{{"id":"m2","version":1,"tier":"loaded","kind":"fact","preview":"Two","text":"Two"}}]}}}}}}`, id_p1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":true,"next_cursor":"c1","items":[{{"id":"m1","version":1,"tier":"loaded","kind":"fact","preview":"One","text":"One"}},{{"id":"m2","version":1,"tier":"loaded","kind":"fact","preview":"Two","text":"Two"}}]}}}}}}`, id_p1))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_items), 2)
 
 	// Start load-more, then reset before load-more replies.
 	atlas_memory_browse_refresh(reset = false)
-	id_more := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_more := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_more != "", "load-more dispatched")
 
 	atlas_memory_browse_refresh(reset = true)
-	id_reset := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_reset := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_reset != "" && id_reset != id_more, "reset dispatched with fresh id")
 
 	// Arm Forget while reset is in flight -> landing reset must disarm Forget confirmation.
 	atlas_page.mem_forget_confirm_id = strings.clone("m1")
 
 	// Reset reply arrives first, then stale load-more reply arrives late: must NOT append m3/m4.
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":true,"next_cursor":"c2","items":[{{"id":"m10","version":1,"tier":"loaded","kind":"fact","preview":"Fresh","text":"Fresh"}}]}}}}}}`, id_reset))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":true,"next_cursor":"c2","items":[{{"id":"m10","version":1,"tier":"loaded","kind":"fact","preview":"Fresh","text":"Fresh"}}]}}}}}}`, id_reset))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.mem_forget_confirm_id, "")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":false,"next_cursor":"","items":[{{"id":"m3","version":1,"tier":"loaded","kind":"fact","preview":"Old3","text":"Old3"}},{{"id":"m4","version":1,"tier":"loaded","kind":"fact","preview":"Old4","text":"Old4"}}]}}}}}}`, id_more))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":false,"next_cursor":"","items":[{{"id":"m3","version":1,"tier":"loaded","kind":"fact","preview":"Old3","text":"Old3"}},{{"id":"m4","version":1,"tier":"loaded","kind":"fact","preview":"Old4","text":"Old4"}}]}}}}}}`, id_more))
 	client_io(50)
 	_ = atlas_page_tick()
 
@@ -1007,13 +774,13 @@ atlas_memory_browse_load_more_after_reset :: proc(t: ^testing.T) {
 
 	// Reverse order too: load-more reply arrives BEFORE reset reply -> dropped, reset wins cleanly.
 	atlas_memory_browse_refresh(reset = false)
-	id_more2 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_more2 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	atlas_memory_browse_refresh(reset = true)
-	id_reset2 := test_read_cmd_id(&sock_core, `"memory_list"`)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":false,"next_cursor":"","items":[{{"id":"m99","version":1,"tier":"loaded","kind":"fact","preview":"Stale","text":"Stale"}}]}}}}}}`, id_more2))
+	id_reset2 := test_read_cmd_id(&fc.core, `"memory_list"`)
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":false,"next_cursor":"","items":[{{"id":"m99","version":1,"tier":"loaded","kind":"fact","preview":"Stale","text":"Stale"}}]}}}}}}`, id_more2))
 	client_io(50)
 	_ = atlas_page_tick()
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":true,"next_cursor":"cp1","items":[{{"id":"m20","version":1,"tier":"loaded","kind":"fact","preview":"Twenty","text":"Twenty"}},{{"id":"m21","version":1,"tier":"loaded","kind":"fact","preview":"TwentyOne","text":"TwentyOne"}}]}}}}}}`, id_reset2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":true,"next_cursor":"cp1","items":[{{"id":"m20","version":1,"tier":"loaded","kind":"fact","preview":"Twenty","text":"Twenty"}},{{"id":"m21","version":1,"tier":"loaded","kind":"fact","preview":"TwentyOne","text":"TwentyOne"}}]}}}}}}`, id_reset2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_items), 2)
@@ -1024,14 +791,14 @@ atlas_memory_browse_load_more_after_reset :: proc(t: ^testing.T) {
 
 	// Async preserve_pages across 2 pages: with 2 items loaded, reset+preserve_pages fetches page 1 (1 item, has_more) then page 2 (1 item).
 	atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
-	pp_id1 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	pp_id1 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, pp_id1 != "", "preserve_pages page 1 sent")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":true,"next_cursor":"pp_c1","items":[{{"id":"m20","version":2,"tier":"loaded","kind":"fact","preview":"Twenty v2","text":"Twenty v2"}}]}}}}}}`, pp_id1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":true,"next_cursor":"pp_c1","items":[{{"id":"m20","version":2,"tier":"loaded","kind":"fact","preview":"Twenty v2","text":"Twenty v2"}}]}}}}}}`, pp_id1))
 	client_io(50)
 	_ = atlas_page_tick()
-	pp_id2 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	pp_id2 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, pp_id2 != "" && pp_id2 != pp_id1, "preserve_pages page 2 sent automatically")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":false,"next_cursor":"","items":[{{"id":"m20","version":2,"tier":"loaded","kind":"fact","preview":"Dup","text":"Dup"}},{{"id":"m21","version":1,"tier":"loaded","kind":"fact","preview":"TwentyOne","text":"TwentyOne"}}]}}}}}}`, pp_id2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":2,"has_more":false,"next_cursor":"","items":[{{"id":"m20","version":2,"tier":"loaded","kind":"fact","preview":"Dup","text":"Dup"}},{{"id":"m21","version":1,"tier":"loaded","kind":"fact","preview":"TwentyOne","text":"TwentyOne"}}]}}}}}}`, pp_id2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_items), 2)
@@ -1046,45 +813,16 @@ atlas_memory_browse_load_more_after_reset :: proc(t: ^testing.T) {
 @(test)
 atlas_memory_open_hit_late_earlier_reply_dropped :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Search}
 	defer test_atlas_page_cleanup()
@@ -1098,16 +836,16 @@ atlas_memory_open_hit_late_earlier_reply_dropped :: proc(t: ^testing.T) {
 
 	// Click hit 1 then hit 2 before reply 1 arrives.
 	atlas_memory_open_hit(0)
-	id1 := test_read_cmd_id(&sock_core, `"memory_open"`)
+	id1 := test_read_cmd_id(&fc.core, `"memory_open"`)
 	atlas_memory_open_hit(1)
-	id2 := test_read_cmd_id(&sock_core, `"memory_open"`)
+	id2 := test_read_cmd_id(&fc.core, `"memory_open"`)
 	testing.expect(t, id1 != "" && id2 != "" && id2 != id1, "both memory_open commands dispatched")
 
 	// Reply 2 arrives first, reply 1 arrives last -> must keep hit 2's content.
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"body-for-hit-2"}}}}}}`, id2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"body-for-hit-2"}}}}}}`, id2))
 	client_io(50)
 	_ = atlas_page_tick()
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"body-for-hit-1"}}}}}}`, id1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"body-for-hit-1"}}}}}}`, id1))
 	client_io(50)
 	_ = atlas_page_tick()
 
@@ -1117,15 +855,15 @@ atlas_memory_open_hit_late_earlier_reply_dropped :: proc(t: ^testing.T) {
 	// Hit 1 open -> click hit 2 (starts loading) -> click hit 1 while hit 2 loads:
 	// must cancel hit 2 and leave hit 1 open (not close everything).
 	atlas_memory_open_hit(0)
-	id_h1 := test_read_cmd_id(&sock_core, `"memory_open"`)
+	id_h1 := test_read_cmd_id(&fc.core, `"memory_open"`)
 	testing.expect(t, id_h1 != "", "hit 1 memory_open dispatched")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"body-1"}}}}}}`, id_h1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"body-1"}}}}}}`, id_h1))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
 
 	atlas_memory_open_hit(1)
-	id_h2 := test_read_cmd_id(&sock_core, `"memory_open"`)
+	id_h2 := test_read_cmd_id(&fc.core, `"memory_open"`)
 	testing.expect(t, id_h2 != "", "hit 2 memory_open dispatched")
 	testing.expect(t, atlas_page.res[.Mem_Open].load.async.active && atlas_page.mem_open_req_id == "hit-2", "hit 2 loading")
 
@@ -1134,7 +872,7 @@ atlas_memory_open_hit_late_earlier_reply_dropped :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
 	testing.expect_value(t, atlas_page.mem_open_body, "body-1")
 	// Late reply for cancelled hit 2 must be dropped.
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"late-body-2"}}}}}}`, id_h2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"late-body-2"}}}}}}`, id_h2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
@@ -1142,11 +880,11 @@ atlas_memory_open_hit_late_earlier_reply_dropped :: proc(t: ^testing.T) {
 
 	// Clicking the hit that is currently loading cancels it.
 	atlas_memory_open_hit(1)
-	id_h2_cancel := test_read_cmd_id(&sock_core, `"memory_open"`)
+	id_h2_cancel := test_read_cmd_id(&fc.core, `"memory_open"`)
 	testing.expect(t, id_h2_cancel != "" && atlas_page.res[.Mem_Open].load.async.active && atlas_page.mem_open_req_id == "hit-2", "hit 2 loading again")
 	atlas_memory_open_hit(1)
 	testing.expect(t, !atlas_page.res[.Mem_Open].load.async.active && atlas_page.mem_open_req_id == "", "clicking loading hit 2 cancels it")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"cancelled-body-2"}}}}}}`, id_h2_cancel))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"content":"cancelled-body-2"}}}}}}`, id_h2_cancel))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.mem_open_id, "hit-1")
@@ -1157,45 +895,16 @@ atlas_memory_open_hit_late_earlier_reply_dropped :: proc(t: ^testing.T) {
 @(test)
 atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Skills_Rules, inbox_expanded = -1}
 	defer test_atlas_page_cleanup()
@@ -1215,22 +924,22 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 
 	// --- 1. Policy_Toggle: Gap (a) in-flight async mutation + Gap (b) stale in-flight Policy_List ---
 	atlas_page_click({what = .Policy_Toggle, idx = 0})
-	first_ps_ids := test_read_cmd_ids_now(&sock_core, `"policy_set"`)
+	first_ps_ids := test_read_cmd_ids_now(&fc.core, `"policy_set"`)
 	testing.expect_value(t, len(first_ps_ids), 1)
 	testing.expect(t, atlas_row_mutating(.Policy_Toggle, atlas_page.policies[0].id), "policy marked mutating while in flight")
 	atlas_page_click({what = .Policy_Toggle, idx = 0})
-	second_ps_ids := test_read_cmd_ids_now(&sock_core, `"policy_set"`)
+	second_ps_ids := test_read_cmd_ids_now(&fc.core, `"policy_set"`)
 	testing.expect_value(t, len(second_ps_ids), 0)
 
 	// Complete the in-flight Policy_Toggle -> triggers follow-up policy_list; apply reply so row unlocks.
 	if len(first_ps_ids) == 1 {
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policy":{{"id":"pol1","enabled":false}}}}}}}}`, first_ps_ids[0]))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policy":{{"id":"pol1","enabled":false}}}}}}}}`, first_ps_ids[0]))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
 	pol_req := strings.clone(atlas_page.res[.Policies].load.async.req_id, context.temp_allocator)
 	testing.expect(t, pol_req != "", "policy_list follow-up in flight after Policy_Toggle completes")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policies":[{{"id":"pol1","kind":"error_streak_redirect","enabled":false,"threshold":3}}]}}}}}}`, pol_req))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policies":[{{"id":"pol1","kind":"error_streak_redirect","enabled":false,"threshold":3}}]}}}}}}`, pol_req))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.policies[0].enabled && !atlas_row_mutating(.Policy_Toggle, atlas_page.policies[0].id), "policy updated to false & unlocked after refresh")
@@ -1239,25 +948,25 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	atlas_policies_refresh()
 	id_stale := strings.clone(atlas_page.res[.Policies].load.async.req_id, context.temp_allocator)
 	testing.expect(t, id_stale != "", "stale policy_list in flight")
-	// Drain buffered frames from sock_core so subsequent reads are clean.
-	_ = test_read_cmd_ids_now(&sock_core, `"policy_list"`)
+	// Drain buffered frames from fc.core so subsequent reads are clean.
+	_ = test_read_cmd_ids_now(&fc.core, `"policy_list"`)
 
 	next_ps_id := fmt.tprintf("w%d", client.next + 1)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policy":{{"id":"pol1","enabled":true}}}}}}}}`, next_ps_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policy":{{"id":"pol1","enabled":true}}}}}}}}`, next_ps_id))
 	atlas_page_click({what = .Policy_Toggle, idx = 0})
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_page.policies[0].enabled, "policy updated in place to true")
 
 	// Stale pre-mutation Policy_List (enabled=false) arrives: must NOT revert enabled to false!
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policies":[{{"id":"pol1","kind":"error_streak_redirect","enabled":false,"threshold":3}}]}}}}}}`, id_stale))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policies":[{{"id":"pol1","kind":"error_streak_redirect","enabled":false,"threshold":3}}]}}}}}}`, id_stale))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_page.policies[0].enabled, "stale in-flight policy_list must not revert in-place toggle")
 
 	id_fresh := strings.clone(atlas_page.res[.Policies].load.async.req_id, context.temp_allocator)
 	testing.expect(t, id_fresh != "" && id_fresh != id_stale, "follow-up policy_list sent after stale reply")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policies":[{{"id":"pol1","kind":"error_streak_redirect","enabled":true,"threshold":3}}]}}}}}}`, id_fresh))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"policies":[{{"id":"pol1","kind":"error_streak_redirect","enabled":true,"threshold":3}}]}}}}}}`, id_fresh))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_page.policies[0].enabled && !atlas_page.res[.Policies].load.async.active, "follow-up applied and loading cleared")
@@ -1266,28 +975,28 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	// Drain any skills_load (and coalesced follow-up) left over from Policy_Toggle's atlas_refresh_all().
 	for atlas_page.res[.Skills].load.async.req_id != "" {
 		sk_drain := strings.clone(atlas_page.res[.Skills].load.async.req_id, context.temp_allocator)
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_drain))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_drain))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
-	_ = test_read_cmd_ids_now(&sock_core, `"skill_trust_assets"`)
+	_ = test_read_cmd_ids_now(&fc.core, `"skill_trust_assets"`)
 
 	atlas_page_click({what = .Skill_Trust_Assets, idx = 0}) // in flight
-	sk_mut_1 := test_read_cmd_ids_now(&sock_core, `"skill_trust_assets"`)
+	sk_mut_1 := test_read_cmd_ids_now(&fc.core, `"skill_trust_assets"`)
 	testing.expect_value(t, len(sk_mut_1), 1)
 	atlas_page_click({what = .Skill_Trust_Assets, idx = 0}) // must ignore while mutating
-	sk_mut_2 := test_read_cmd_ids_now(&sock_core, `"skill_trust_assets"`)
+	sk_mut_2 := test_read_cmd_ids_now(&fc.core, `"skill_trust_assets"`)
 	testing.expect_value(t, len(sk_mut_2), 0)
 
 	// Finish the in-flight mutation and refresh so sk1 unlocks (with dirty=true) to test Gap (b).
 	if len(sk_mut_1) == 1 {
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, sk_mut_1[0]))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, sk_mut_1[0]))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
 	for atlas_page.res[.Skills].load.async.req_id != "" {
 		sk_req := strings.clone(atlas_page.res[.Skills].load.async.req_id, context.temp_allocator)
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_req))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_req))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
@@ -1295,13 +1004,13 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	atlas_skills_refresh()
 	sk_stale := strings.clone(atlas_page.res[.Skills].load.async.req_id, context.temp_allocator)
 	next_sk_id := fmt.tprintf("w%d", client.next + 1)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_sk_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_sk_id))
 	atlas_page_click({what = .Skill_Trust_Assets, idx = 0})
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.skills[0].assets.dirty && atlas_page.skills[0].assets.trusted, "skill assets updated in place")
 	// Stale skills_inventory (dirty=true) arrives -> must NOT revert assets_dirty to true!
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_stale))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"sk1","status":"active","assets":{{"has_assets":true,"dirty":true,"trusted":false}}}}],"native_skills":[]}}}}}}`, sk_stale))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_page.skills[0].assets.dirty, "stale skills_inventory must not revert assets_dirty")
@@ -1309,27 +1018,27 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	// --- 3. Inst_Set_Mode: Gap (a) in-flight async + Gap (b) stale in-flight Instructions_Get ---
 	for atlas_page.res[.Instructions].load.async.req_id != "" {
 		in_drain := strings.clone(atlas_page.res[.Instructions].load.async.req_id, context.temp_allocator)
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_drain))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_drain))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
-	_ = test_read_cmd_ids_now(&sock_core, `"instructions_set"`)
+	_ = test_read_cmd_ids_now(&fc.core, `"instructions_set"`)
 
 	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // pi -> append (in flight)
-	in_mut_1 := test_read_cmd_ids_now(&sock_core, `"instructions_set"`)
+	in_mut_1 := test_read_cmd_ids_now(&fc.core, `"instructions_set"`)
 	testing.expect_value(t, len(in_mut_1), 1)
 	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // must ignore while mutating
-	in_mut_2 := test_read_cmd_ids_now(&sock_core, `"instructions_set"`)
+	in_mut_2 := test_read_cmd_ids_now(&fc.core, `"instructions_set"`)
 	testing.expect_value(t, len(in_mut_2), 0)
 
 	if len(in_mut_1) == 1 {
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, in_mut_1[0]))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, in_mut_1[0]))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
 	for atlas_page.res[.Instructions].load.async.req_id != "" {
 		in_req := strings.clone(atlas_page.res[.Instructions].load.async.req_id, context.temp_allocator)
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_req))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_req))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
@@ -1337,13 +1046,13 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	atlas_instructions_refresh()
 	in_stale := strings.clone(atlas_page.res[.Instructions].load.async.req_id, context.temp_allocator)
 	next_in_id := fmt.tprintf("w%d", client.next + 1)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_in_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_in_id))
 	atlas_page_click({what = .Inst_Set_Mode, idx = 1}) // pi -> append
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.instructions.harnesses.pi.mode, "append")
 	// Stale instructions_get (mode=inherit) arrives -> must NOT revert mode to inherit!
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_stale))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"global":{{}},"harnesses":{{"pi":{{"mode":"inherit"}}}}}}}}}}`, in_stale))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.instructions.harnesses.pi.mode, "append")
@@ -1357,14 +1066,14 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	atlas_proposals_refresh()
 	pr_stale := strings.clone(atlas_page.res[.Proposals].load.async.req_id, context.temp_allocator)
 	next_pr_id := fmt.tprintf("w%d", client.next + 1)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_pr_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_pr_id))
 	atlas_page_click({what = .Proposal_Approve, idx = 0})
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.proposals), 1)
 	if len(atlas_page.proposals) == 1 do testing.expect_value(t, atlas_page.proposals[0].id, "p2")
 	// Stale proposal_list still containing p1 & p2 arrives -> must NOT resurrect p1!
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[{{"id":"p1","kind":"memory","summary":"One"}},{{"id":"p2","kind":"memory","summary":"Two"}}]}}}}}}`, pr_stale))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[{{"id":"p1","kind":"memory","summary":"One"}},{{"id":"p2","kind":"memory","summary":"Two"}}]}}}}}}`, pr_stale))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.proposals), 1)
@@ -1376,45 +1085,16 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 @(test)
 atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Browse}
 	defer test_atlas_page_cleanup()
@@ -1422,13 +1102,13 @@ atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 	// Seed 3 items loaded over 2 pages (page 1 = m1,m2; load-more page 2 = m3) so mem_rows has 4 rows
 	// (1 Header + 3 Entries); shrinking to 1 item + Load_More (3 rows) would clamp mem_scroll.
 	atlas_memory_browse_refresh(reset = true)
-	id_init1 := test_read_cmd_id(&sock_core, `"memory_list"`)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":true,"next_cursor":"c1","items":[{{"id":"m1","version":1,"tier":"loaded","kind":"fact","preview":"One v1","text":"One v1"}},{{"id":"m2","version":1,"tier":"loaded","kind":"fact","preview":"Two v1","text":"Two v1"}}]}}}}}}`, id_init1))
+	id_init1 := test_read_cmd_id(&fc.core, `"memory_list"`)
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":true,"next_cursor":"c1","items":[{{"id":"m1","version":1,"tier":"loaded","kind":"fact","preview":"One v1","text":"One v1"}},{{"id":"m2","version":1,"tier":"loaded","kind":"fact","preview":"Two v1","text":"Two v1"}}]}}}}}}`, id_init1))
 	client_io(50)
 	_ = atlas_page_tick()
 	atlas_memory_browse_refresh(reset = false)
-	id_init2 := test_read_cmd_id(&sock_core, `"memory_list"`)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":false,"next_cursor":"","items":[{{"id":"m3","version":1,"tier":"loaded","kind":"fact","preview":"Three v1","text":"Three v1"}}]}}}}}}`, id_init2))
+	id_init2 := test_read_cmd_id(&fc.core, `"memory_list"`)
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":false,"next_cursor":"","items":[{{"id":"m3","version":1,"tier":"loaded","kind":"fact","preview":"Three v1","text":"Three v1"}}]}}}}}}`, id_init2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_items), 3)
@@ -1443,14 +1123,14 @@ atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 
 	// Start preserve_pages refresh, then issue a second non-forced preserve_pages refresh (coalesced dirty).
 	atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
-	id_chain1_p1 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_chain1_p1 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_chain1_p1 != "", "first preserve page 1 dispatched")
 
 	atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
 	testing.expect(t, atlas_page.res[.Mem_Browse].load.dirty, "second preserve refresh coalesced as dirty")
 
 	// Reply page 1 of the first (now dirty) chain with 1 item + has_more=true.
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":true,"next_cursor":"c1","items":[{{"id":"m1","version":2,"tier":"loaded","kind":"fact","preview":"One v2","text":"One v2"}}]}}}}}}`, id_chain1_p1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":true,"next_cursor":"c1","items":[{{"id":"m1","version":2,"tier":"loaded","kind":"fact","preview":"One v2","text":"One v2"}}]}}}}}}`, id_chain1_p1))
 	client_io(50)
 	_ = atlas_page_tick()
 
@@ -1460,9 +1140,9 @@ atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_mid1, saved_scroll)
 
 	// Coalesced follow-up starts page 1 with preserved target_count=3; reply with 1 item + has_more=true.
-	id_chain2_p1 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_chain2_p1 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_chain2_p1 != "" && id_chain2_p1 != id_chain1_p1, "follow-up preserve page 1 dispatched")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":true,"next_cursor":"c2","items":[{{"id":"m1","version":3,"tier":"loaded","kind":"fact","preview":"One v3","text":"One v3"}}]}}}}}}`, id_chain2_p1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":3,"has_more":true,"next_cursor":"c2","items":[{{"id":"m1","version":3,"tier":"loaded","kind":"fact","preview":"One v3","text":"One v3"}}]}}}}}}`, id_chain2_p1))
 	client_io(50)
 	_ = atlas_page_tick()
 
@@ -1473,9 +1153,9 @@ atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_mid2, saved_scroll)
 
 	// Expect page 2 request for the follow-up chain, then complete with 3 items (has_more=true so we also verify Load More after staged swap).
-	id_chain2_p2 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_chain2_p2 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_chain2_p2 != "" && id_chain2_p2 != id_chain2_p1, "follow-up preserve page 2 dispatched")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":true,"next_cursor":"c3","items":[{{"id":"m2","version":3,"tier":"loaded","kind":"fact","preview":"Two v3","text":"Two v3"}},{{"id":"m3","version":3,"tier":"loaded","kind":"fact","preview":"Three v3","text":"Three v3"}}]}}}}}}`, id_chain2_p2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":true,"next_cursor":"c3","items":[{{"id":"m2","version":3,"tier":"loaded","kind":"fact","preview":"Two v3","text":"Two v3"}},{{"id":"m3","version":3,"tier":"loaded","kind":"fact","preview":"Three v3","text":"Three v3"}}]}}}}}}`, id_chain2_p2))
 	client_io(50)
 	_ = atlas_page_tick()
 
@@ -1492,25 +1172,25 @@ atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 
 	// Load More after staged swap must append cleanly using the swapped arena allocator.
 	atlas_memory_browse_refresh(reset = false)
-	id_after_swap_more := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_after_swap_more := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_after_swap_more != "", "load-more dispatched after staged swap")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":false,"next_cursor":"","items":[{{"id":"m4","version":3,"tier":"loaded","kind":"fact","preview":"Four v3","text":"Four v3"}}]}}}}}}`, id_after_swap_more))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":false,"next_cursor":"","items":[{{"id":"m4","version":3,"tier":"loaded","kind":"fact","preview":"Four v3","text":"Four v3"}}]}}}}}}`, id_after_swap_more))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_items), 4)
 
 	// Chain errors on page 2: visible list stays unchanged (4 items at v3) and error is surfaced.
 	atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
-	id_err_p1 := test_read_cmd_id(&sock_core, `"memory_list"`)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":true,"next_cursor":"ce1","items":[{{"id":"m1","version":4,"tier":"loaded","kind":"fact","preview":"One v4","text":"One v4"}}]}}}}}}`, id_err_p1))
+	id_err_p1 := test_read_cmd_id(&fc.core, `"memory_list"`)
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"total":4,"has_more":true,"next_cursor":"ce1","items":[{{"id":"m1","version":4,"tier":"loaded","kind":"fact","preview":"One v4","text":"One v4"}}]}}}}}}`, id_err_p1))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.mem_items), 4)
 	testing.expect_value(t, atlas_page.mem_items[0].version, 3)
 
-	id_err_p2 := test_read_cmd_id(&sock_core, `"memory_list"`)
+	id_err_p2 := test_read_cmd_id(&fc.core, `"memory_list"`)
 	testing.expect(t, id_err_p2 != "", "page 2 dispatched before error")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"page 2 boom"}}}}`, id_err_p2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"page 2 boom"}}}}`, id_err_p2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.res[.Mem_Browse].load.err, "page 2 boom")
@@ -1528,49 +1208,20 @@ atlas_memory_browse_preserve_pages_staging_and_errors :: proc(t: ^testing.T) {
 @(test)
 atlas_overview_error_does_not_block_sync :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	saved_home := state.home_open
 	saved_pending := state.atlas_pending
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 		state.home_open = saved_home
 		state.atlas_pending = saved_pending
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	hs := core.Open_Session{id = 9002, home = true, cwd = "/tmp"}
 	append(&hs.tabs, core.Tab{id = 9020, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
@@ -1606,19 +1257,19 @@ atlas_overview_error_does_not_block_sync :: proc(t: ^testing.T) {
 	rules_id1 := strings.clone(atlas_page.res[.Rules].load.async.req_id, context.temp_allocator)
 	mods_id1 := strings.clone(atlas_page.res[.Mods].load.async.req_id, context.temp_allocator)
 	testing.expect(t, ov_id1 != "" && prop_id1 != "", "initial overview and proposals dispatched")
-	_ = test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)
+	_ = test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)
 
 	// Overview fails, proposals/rules/mods succeed.
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"overview failed"}}}}`, ov_id1))
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[]}}}}}}`, prop_id1))
-	if rules_id1 != "" do test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[],"rules":[]}}}}}}`, rules_id1))
-	if mods_id1 != "" do test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"mods":[]}}}}}}`, mods_id1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"overview failed"}}}}`, ov_id1))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[]}}}}}}`, prop_id1))
+	if rules_id1 != "" do test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[],"rules":[]}}}}}}`, rules_id1))
+	if mods_id1 != "" do test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"mods":[]}}}}}}`, mods_id1))
 	client_io(100)
 	for _ in 0 ..< 3 {
 		atlas_page_sync()
 	}
 	testing.expect(t, !atlas_page.res[.Overview].loaded && atlas_page.res[.Overview].load.err == "overview failed", "overview error recorded without retry loop")
-	testing.expect_value(t, len(test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)), 0)
+	testing.expect_value(t, len(test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)), 0)
 
 	// Later atlas_pending change must still refresh the open Inbox tab AND retry overview once (not per frame).
 	state.atlas_pending = 2
@@ -1627,18 +1278,18 @@ atlas_overview_error_does_not_block_sync :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, atlas_page.res[.Overview].load.async.active, "overview retried on atlas_pending change")
 	testing.expect(t, atlas_page.res[.Proposals].load.async.active, "open tab refreshed on atlas_pending change despite prior overview error")
-	ov_ids_after := test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)
+	ov_ids_after := test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)
 	testing.expect_value(t, len(ov_ids_after), 1)
 	testing.expect(t, !atlas_page.res[.Overview].load.dirty, "overview not re-requested per frame")
 
 	// Even if that overview retry fails again, subsequent frames do not loop.
 	if len(ov_ids_after) == 1 {
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"still failed"}}}}`, ov_ids_after[0]))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"still failed"}}}}`, ov_ids_after[0]))
 		client_io(100)
 		for _ in 0 ..< 3 {
 			atlas_page_sync()
 		}
-		testing.expect_value(t, len(test_read_cmd_ids_now(&sock_core, `"atlas_overview"`)), 0)
+		testing.expect_value(t, len(test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)), 0)
 	}
 
 	client.sock = nil
@@ -1647,45 +1298,16 @@ atlas_overview_error_does_not_block_sync :: proc(t: ^testing.T) {
 @(test)
 atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Inbox, inbox_expanded = -1}
 	defer test_atlas_page_cleanup()
@@ -1705,21 +1327,21 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 
 	// Failed Weekly_Learned_Undo via change_id must NOT leave mutating=true.
 	fail_undo_id := fmt.tprintf("w%d", client.next + 1)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot undo"}}}}`, fail_undo_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot undo"}}}}`, fail_undo_id))
 	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "failed weekly_learned undo must not disable row")
-	_ = test_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
+	_ = test_read_cmd_ids_now(&fc.core, `"ledger_undo"`)
 
 	// Second click retries: while in flight derived mutating is true, and after ok reply it stays
 	// mutating until the follow-up overview refresh lands (preventing double-click on stale row).
 	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
 	testing.expect(t, atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "weekly_learned row mutating while in flight")
-	retry_undo_ids := test_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
+	retry_undo_ids := test_read_cmd_ids_now(&fc.core, `"ledger_undo"`)
 	testing.expect_value(t, len(retry_undo_ids), 1)
 	if len(retry_undo_ids) == 1 {
-		test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, retry_undo_ids[0]))
+		test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, retry_undo_ids[0]))
 		client_io(50)
 		_ = atlas_page_tick()
 	}
@@ -1727,7 +1349,7 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "successful weekly_learned undo keeps row mutating until overview refresh lands")
 	// Once overview refresh completes, the held mutating op clears cleanly.
 	ov_req := strings.clone(atlas_page.res[.Overview].load.async.req_id, context.temp_allocator)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[]}}}}}}`, ov_req))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[]}}}}}}`, ov_req))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_weekly_mutating("", 42), "mutating clears once overview refresh lands")
@@ -1735,7 +1357,7 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 
 	// Failed Mod_Approve must NOT leave mutating=true.
 	fail_mod_id := fmt.tprintf("w%d", client.next + 1)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"mod changed"}}}}`, fail_mod_id))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"mod changed"}}}}`, fail_mod_id))
 	atlas_page_click({what = .Mod_Approve, idx = 0})
 	client_io(50)
 	_ = atlas_page_tick()
@@ -1747,45 +1369,16 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 @(test)
 atlas_memory_search_hides_stale_hits_on_new_query :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
-	saved_client := client
 	saved_atlas := atlas_page
 	saved_redraw := app.redraw
 	defer {
-		client = saved_client
 		atlas_page = saved_atlas
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
 
 	atlas_page = {tab = .Memory, inbox_expanded = -1, mem_mode = .Search}
 	defer test_atlas_page_cleanup()
@@ -1793,17 +1386,17 @@ atlas_memory_search_hides_stale_hits_on_new_query :: proc(t: ^testing.T) {
 	// Search query A and populate hits.
 	tf_set(&atlas_page.mem_field, "query-a")
 	atlas_memory_do_search()
-	id_a := test_read_cmd_id(&sock_core, `"memory_search"`)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-a","title":"Result A"}}]}}}}}`, id_a))
+	id_a := test_read_cmd_id(&fc.core, `"memory_search"`)
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-a","title":"Result A"}}]}}}}}`, id_a))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_memory_search_hits_visible(), "query A hits visible after load")
 
 	// Identical-query refresh keeps showing query A hits while loading and on error.
 	atlas_memory_do_search(force = true)
-	id_a2 := test_read_cmd_id(&sock_core, `"memory_search"`)
+	id_a2 := test_read_cmd_id(&fc.core, `"memory_search"`)
 	testing.expect(t, atlas_page.res[.Mem_Search].load.async.active && atlas_memory_search_hits_visible(), "identical-query refresh keeps A hits visible while loading")
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"temporary"}}}}`, id_a2))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"temporary"}}}}`, id_a2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_page.res[.Mem_Search].load.err == "temporary" && atlas_memory_search_hits_visible(), "identical-query error keeps A hits visible")
@@ -1811,11 +1404,11 @@ atlas_memory_search_hides_stale_hits_on_new_query :: proc(t: ^testing.T) {
 	// New query B: must hide A's hits while loading AND after B fails.
 	tf_set(&atlas_page.mem_field, "query-b")
 	atlas_memory_do_search()
-	id_b := test_read_cmd_id(&sock_core, `"memory_search"`)
+	id_b := test_read_cmd_id(&fc.core, `"memory_search"`)
 	testing.expect(t, atlas_page.res[.Mem_Search].load.async.active, "query B loading")
 	testing.expect(t, !atlas_memory_search_hits_visible(), "old query A hits hidden while query B loads")
 
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"search boom"}}}}`, id_b))
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"search boom"}}}}`, id_b))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.res[.Mem_Search].load.err, "search boom")
@@ -1823,8 +1416,8 @@ atlas_memory_search_hides_stale_hits_on_new_query :: proc(t: ^testing.T) {
 
 	// Retrying query B succeeds -> B's hits become visible.
 	atlas_memory_do_search(force = true)
-	id_b2 := test_read_cmd_id(&sock_core, `"memory_search"`)
-	test_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-b","title":"Result B"}}]}}}}}`, id_b2))
+	id_b2 := test_read_cmd_id(&fc.core, `"memory_search"`)
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"note":"","hits":[{{"id":"hit-b","title":"Result B"}}]}}}}}`, id_b2))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect(t, atlas_memory_search_hits_visible() && len(atlas_page.mem_hits) == 1 && atlas_page.mem_hits[0].id == "hit-b", "query B hits shown once B succeeds")

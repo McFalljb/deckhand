@@ -57,13 +57,7 @@ r_done :: proc() {
 }
 
 @(private = "file")
-r_dir :: proc(tag: string) -> string {
-	d := fmt.aprintf("%s/deckhand-cr-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r)) : d
-}
+r_dir :: proc(tag: string) -> string {return core.tk_temp("deckhand-cr", tag)}
 
 // A Claude config dir (CLAUDE_CONFIG_DIR) with a transcript for sid under projects/.
 @(private = "file")
@@ -83,16 +77,6 @@ r_claude_session :: proc(t: ^testing.T, pid: u64) -> (sess, tab: u64) {
 	sess = r.created_id
 	if s := core.find_session(sess); s != nil && len(s.tabs) > 0 do tab = s.tabs[0].id
 	return
-}
-
-@(private = "file")
-r_wait_exit :: proc(tab_id: u64) -> bool {
-	for _ in 0 ..< 500 {
-		core.pump_all()
-		if _, tab, _ := core.find_tab(tab_id); tab != nil && tab.status == .Exited do return true
-		time.sleep(10 * time.Millisecond)
-	}
-	return false
 }
 
 // SessionStart's transcript_path is kept only under Claude's config dir's projects/ (real paths:
@@ -359,7 +343,7 @@ claude_rows_exit_bell :: proc(t: ^testing.T) {
 		id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, R_UI).created_id
 		state.current_session = 0 // not on screen
 		before := len(state.notices.items)
-		testing.expect(t, r_wait_exit(id), "exited")
+		testing.expect(t, core.tk_wait_exited(id), "exited")
 		got := len(state.notices.items) - before
 		if code == 3 {
 			testing.expect_value(t, got, 1)

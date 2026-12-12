@@ -29,20 +29,6 @@ bt_reset :: proc() -> runtime.Allocator {
 	return runtime.heap_allocator()
 }
 
-// Fonts and Clay once, at 1x, without a window (layout only, no drawing).
-@(private = "file")
-bt_ui :: proc() -> bool {
-	@(static) ready: bool
-	if ready do return true
-	app.dpi = 1
-	font.size = ATLAS_MIN
-	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
-	if !fonts_apply(theme_font_config(theme()), 1) do return false
-	ui_init()
-	ready = true
-	return true
-}
-
 // Lays out a window, then reports what a click at element `name`'s centre hits.
 @(private = "file")
 hit_at :: proc(name: string, index: u32 = 0) -> (Hit, bool) {
@@ -120,7 +106,7 @@ buttons_name_actions_once :: proc(t: ^testing.T) {
 @(test)
 buttons_reachable_in_layout :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	dir := core.tk_dir(t, "pd-bt")
 	// Chats (New chat, ⌘N) needs a data dir; an empty pi store under a temp HOME
 	core.tk_env(t, "HOME", fmt.tprintf("%s/home", dir))
@@ -310,7 +296,7 @@ hide_left_during_drag_keeps_width :: proc(t: ^testing.T) {
 @(test)
 drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	core.home_root = fmt.aprintf("%s/pd-atlas-page-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	os.make_directory_all(core.home_root)
 	defer {
@@ -357,7 +343,7 @@ drawer_edge_resizes_not_terminal :: proc(t: ^testing.T) {
 @(test)
 atlas_inbox_clears_agent_focus_and_sync_recovers_chat :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	core.home_root = fmt.aprintf("%s/pd-atlas-focus-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	os.make_directory_all(core.home_root)
 	defer {
@@ -398,7 +384,7 @@ atlas_inbox_clears_agent_focus_and_sync_recovers_chat :: proc(t: ^testing.T) {
 @(test)
 atlas_restart_button_restarts_process_not_reload :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	old_cmd := os.get_env("DECKHAND_CMD", context.temp_allocator)
 	os.set_env("DECKHAND_CMD", "sleep 30")
 	core.home_root = fmt.aprintf("%s/pd-atlas-restart-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
@@ -481,7 +467,7 @@ atlas_restart_button_restarts_process_not_reload :: proc(t: ^testing.T) {
 @(test)
 atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	dir := fmt.aprintf("%s/pd-atlas-ftab-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	os.make_directory_all(dir)
 	old_home := core.home_root
@@ -552,7 +538,7 @@ atlas_file_tab_opens_inside_atlas_without_closing :: proc(t: ^testing.T) {
 @(test)
 atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	dir := fmt.aprintf("%s/pd-atlas-inb-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	notes_root := fmt.aprintf("%s/notes", dir)
 	_ = os.make_directory_all(notes_root)
@@ -707,7 +693,7 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 @(test)
 atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	dir := fmt.aprintf("%s/pd-atlas-retarget-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	notes_root := fmt.aprintf("%s/notes", dir)
 	_ = os.make_directory_all(notes_root)
@@ -843,7 +829,7 @@ atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 @(test)
 atlas_ime_chat_no_hidden_leak_and_no_hidden_editor_bars :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	@(static) got_proj: [dynamic]u8
 	@(static) got_home: [dynamic]u8
@@ -949,7 +935,7 @@ atlas_ime_chat_no_hidden_leak_and_no_hidden_editor_bars :: proc(t: ^testing.T) {
 @(test)
 divider_bare_click_and_pinned_panels :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer {
 		state.home_open = false
 		divider = {}
@@ -980,7 +966,7 @@ divider_bare_click_and_pinned_panels :: proc(t: ^testing.T) {
 @(test)
 job_sheet_ime_anchor_follows_caret :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer {
 		job_sheet.open, job_sheet.focus, job_sheet.n_steps = false, .Name, 0
 		tf_set(&job_sheet.fields[sheet_step_field(0)], "")
@@ -1027,7 +1013,7 @@ job_sheet_ime_anchor_follows_caret :: proc(t: ^testing.T) {
 @(test)
 rename_field_keeps_tree_indent :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer {
 		state.focus_widget = ""
 		clear(&state.projects)
@@ -1112,7 +1098,7 @@ rename_field_keys :: proc(t: ^testing.T) {
 @(test)
 panel_head_only_is_not_a_dropdown :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	s := core.Open_Session{id = core.new_id(), pi_session_id = "pi-x", cwd = "/pd-test"}
 	pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi"}
 	todos := core.Panel{id = strings.clone("todos"), title = strings.clone("Todos")}
@@ -1167,7 +1153,7 @@ panel_head_only_is_not_a_dropdown :: proc(t: ^testing.T) {
 @(test)
 panels_scroll_follows_shorter_content :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	session :: proc(pi_id: string, rows: int) -> core.Open_Session {
 		s := core.Open_Session{id = core.new_id(), pi_session_id = pi_id, cwd = "/pd-test"}
 		pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi"}
@@ -1236,7 +1222,7 @@ panels_scroll_follows_shorter_content :: proc(t: ^testing.T) {
 @(test)
 new_chat_button_picker_at_button :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !bt_ui() {
+	if !tk_ui_fonts() {
 		testing.fail_now(t, "no fonts")
 	}
 	core.harness_installed_probe[.Pi] = proc() -> bool {return true}
@@ -1273,7 +1259,7 @@ new_chat_button_picker_at_button :: proc(t: ^testing.T) {
 @(test)
 harness_command_breaks_long_paths :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	cmd := "$ /Users/someone/workspace/projects/deckhand-harness-setup/build/harness-setup/home-old/.pi/agent/bin/pi update --self"
 	room := text_width("$ /Users/someone/workspace/projects/", .Mono)
 	shown := break_long_words(cmd, room, .Mono)
@@ -1295,7 +1281,7 @@ harness_command_breaks_long_paths :: proc(t: ^testing.T) {
 @(test)
 atlas_instructions_and_skills_ui_helpers :: proc(t: ^testing.T) {
 	context.allocator = bt_reset()
-	if !testing.expect(t, bt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	dir := fmt.aprintf("%s/pd-atlas-is-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	notes_root := fmt.aprintf("%s/notes", dir)

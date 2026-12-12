@@ -15,6 +15,30 @@ import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
+// The app's window hooks until t ends, no editors, tk_window_reset with the left column open.
+@(private = "file")
+sym_reset :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(p: rawptr) {
+		core.window = (^core.Window_Hooks)(p)^
+		free(p, runtime.heap_allocator())
+	}, new_clone(core.window, runtime.heap_allocator()))
+	core.window = window_hooks_app()
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+}
+
+// sym_reset, and tk_shell_session on a new folder: returns the folder (its real path).
+@(private = "file")
+sym_desk :: proc(t: ^testing.T, tag: string) -> string {
+	sym_reset(t)
+	dir := core.tk_dir(t, tag)
+	core.tk_shell_session(dir)
+	return dir
+}
+
 @(private = "file")
 has_symbol :: proc(syms: []Document_Symbol, name: string, kind: Symbol_Kind, line: int) -> bool {
 	for s in syms {
@@ -237,35 +261,7 @@ int main(void) { return 0; }
 symbols_palette_at_prefix_and_goto_symbol_action :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 
-	saved_win := core.window
-	defer core.window = saved_win
-	core.window = window_hooks_app()
-
-	ids := make([dynamic]u64, context.temp_allocator)
-	for id, _ in editors do append(&ids, id)
-	for id in ids do editor_drop(id)
-	context.allocator = tk_window_reset()
-	state.layout.left_open = true
-
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	dir := fmt.aprintf("%s/deckhand-sym-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	os.make_directory_all(dir)
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
-	real_dir := core.fs_real(dir)
-
-	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("symproj")}
-	append(&state.projects, p)
-	state.selected_project = p.id
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s-sym"), cwd = strings.clone(real_dir), title = strings.clone("Sym")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
+	real_dir := sym_desk(t, "deckhand-sym-test")
 
 	// No editor tab active: goto_symbol MUST be disabled!
 	testing.expect(t, !action_ok("goto_symbol"), "goto_symbol disabled without active editor")
@@ -380,37 +376,7 @@ symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
 		state.home_open = false
 	}
 
-	saved_win := core.window
-	defer core.window = saved_win
-	core.window = window_hooks_app()
-
-	ids := make([dynamic]u64, context.temp_allocator)
-	for id, _ in editors do append(&ids, id)
-	for id in ids do editor_drop(id)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
-
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	dir := fmt.aprintf("%s/deckhand-sym-atlas-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	os.make_directory_all(dir)
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
-	real_dir := core.fs_real(dir)
-
-	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("symproj")}
-	append(&state.projects, p)
-	state.selected_project = p.id
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s-sym"), cwd = strings.clone(real_dir), title = strings.clone("Sym")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
+	real_dir := sym_desk(t, "deckhand-sym-atlas")
 
 	// Open a project editor tab (cursor starts at line 1).
 	proj_file := fmt.tprintf("%s/proj.odin", real_dir)
@@ -620,37 +586,7 @@ symbols_breadcrumbs_bar_and_outline_popover :: proc(t: ^testing.T) {
 		ui_init()
 	}
 
-	saved_win := core.window
-	defer core.window = saved_win
-	core.window = window_hooks_app()
-
-	ids := make([dynamic]u64, context.temp_allocator)
-	for id, _ in editors do append(&ids, id)
-	for id in ids do editor_drop(id)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
-
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	dir := fmt.aprintf("%s/deckhand-outline-ui-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	os.make_directory_all(dir)
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
-	real_dir := core.fs_real(dir)
-
-	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("outproj")}
-	append(&state.projects, p)
-	state.selected_project = p.id
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s-out"), cwd = strings.clone(real_dir), title = strings.clone("Out")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
+	real_dir := sym_desk(t, "deckhand-outline-ui")
 
 	path := fmt.tprintf("%s/app.py", real_dir)
 	src := "class Service:\n    def alpha(self):\n        pass\n\n    def beta(self):\n        pass\n"
@@ -784,17 +720,7 @@ symbols_split_pane_per_editor_cache_no_uaf_or_thrash :: proc(t: ^testing.T) {
 		ui_init()
 	}
 
-	saved_win := core.window
-	defer core.window = saved_win
-	core.window = window_hooks_app()
-
-	ids := make([dynamic]u64, context.temp_allocator)
-	for id, _ in editors do append(&ids, id)
-	for id in ids do editor_drop(id)
-	core.inbox_drain()
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}}
-	core.platform = {quit = proc() {}}
-	win_os = {set_clipboard = proc(s: string) {}}
+	sym_reset(t)
 
 	pa, pb := core.new_id(), core.new_id()
 	split := core.new_id()

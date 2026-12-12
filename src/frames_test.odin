@@ -420,10 +420,7 @@ app_spawn_check_separate_order :: proc(t: ^testing.T, while_facting: bool, check
 	when ODIN_OS == .Darwin {
 		context.allocator = runtime.heap_allocator()
 		heap := runtime.heap_allocator()
-		fds: [2]posix.FD
-		testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 
-		saved_client := client
 		saved_frames_ok := frames_ok
 		saved_root := core.home_root
 		tmp_root := fmt.aprintf("%s/dh-appspawn-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), time.now()._nsec % 1_000_000_000)
@@ -433,19 +430,9 @@ app_spawn_check_separate_order :: proc(t: ^testing.T, while_facting: bool, check
 		dh_frames_test_serve_start()
 		frames_ok = 1
 
-		client = {}
-		client.attached = true
-		client.main = sync.current_thread_id()
+		fc: Tk_Fake_Client
+		tk_fake_client(t, &fc)
 		client.facting = while_facting
-		client.results = make(map[string]core.Result, heap)
-		client.abandoned = make(map[string]bool, heap)
-		client.tab_facts_sent = make(map[u64]string, heap)
-
-		sock_win: cw.Sock_Transport
-		sock_core: cw.Sock_Transport
-		cw.sock_open(&sock_win, fds[0])
-		cw.sock_open(&sock_core, fds[1])
-		client.sock = &sock_win
 
 		TAB :: u64(0x7E57_0000_0077)
 		a := new(App_Proc)
@@ -457,19 +444,7 @@ app_spawn_check_separate_order :: proc(t: ^testing.T, while_facting: bool, check
 			if TAB in apps do app_drop(TAB)
 			dh_frames_test_serve_stop()
 			client.sock = nil
-			cw.sock_destroy(&sock_win)
-			cw.sock_destroy(&sock_core)
-			for k, r in client.results {
-				delete(k, heap)
-				core.result_free(r)
-			}
-			delete(client.results)
-			for k in client.abandoned do delete(k, heap)
-			delete(client.abandoned)
-			for _, v in client.tab_facts_sent do delete(v, heap)
-			delete(client.tab_facts_sent)
-			delete(client.facts_sent, heap)
-			client = saved_client
+			tk_fake_client_done(&fc)
 			frames_ok = saved_frames_ok
 			core.home_root = saved_root
 			os.remove_all(tmp_root)
@@ -484,8 +459,8 @@ app_spawn_check_separate_order :: proc(t: ^testing.T, while_facting: bool, check
 		// Read every message written to core.sock in exact FIFO order.
 		msgs := make([dynamic]string, context.temp_allocator)
 		for _ in 0 ..< 16 {
-			if !cw.sock_wait(&sock_core, 50) do break
-			f, err := cw.sock_recv(&sock_core, context.temp_allocator)
+			if !cw.sock_wait(&fc.core, 50) do break
+			f, err := cw.sock_recv(&fc.core, context.temp_allocator)
 			if err != .None do break
 			append(&msgs, strings.clone(string(f.payload), context.temp_allocator))
 		}
@@ -522,7 +497,7 @@ app_spawn_check_separate_order :: proc(t: ^testing.T, while_facting: bool, check
 			mint_id := strings.clone(a.mint_id, heap)
 			client.results[mint_id] = {ok = false, error = strings.clone("refused", heap)}
 			// Reply ok to the App_Update tab_host.event so tab_host_report_now returns immediately.
-			responder := thread.create_and_start_with_poly_data(&sock_core, proc(sc: ^cw.Sock_Transport) {
+			responder := thread.create_and_start_with_poly_data(&fc.core, proc(sc: ^cw.Sock_Transport) {
 				if !cw.sock_wait(sc, 2000) do return
 				f, err := cw.sock_recv(sc, context.temp_allocator)
 				if err != .None do return

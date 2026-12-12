@@ -204,10 +204,6 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 @(test)
 browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
 	saved_client := client
 	saved_toast := toast
 	saved_redraw := app.redraw
@@ -231,32 +227,9 @@ browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 		autotest.last_created = saved_last
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
 
 	// 1. browser_open_async: non-blocking, error reply surfaces toast, script_wait records created_id.
 	t0 := time.tick_now()
@@ -264,8 +237,8 @@ browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "browser_open_async must not block")
 	testing.expect(t, !ready && err == "", "dispatched asynchronously")
 	testing.expect_value(t, toast.text, "")
-	if bid := ua_read_cmd_id(&sock_core, `"browser_open"`); bid != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"blocked url"}}}}`, bid))
+	if bid := ua_read_cmd_id(&fc.core, `"browser_open"`); bid != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"blocked url"}}}}`, bid))
 		client_io(50)
 		testing.expect(t, browser_async_tick(), "browser_async_tick applied error")
 		testing.expect_value(t, toast.text, "blocked url")
@@ -278,8 +251,8 @@ browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 	_, ready2, err2 := browser_open_async(10, "https://example.test/ok", script_wait = true)
 	testing.expect(t, !ready2 && err2 == "")
 	testing.expect_value(t, browser_wait.kind, "open")
-	if bid2 := ua_read_cmd_id(&sock_core, `"browser_open"`); bid2 != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":512}}}}`, bid2))
+	if bid2 := ua_read_cmd_id(&fc.core, `"browser_open"`); bid2 != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":512}}}}`, bid2))
 		client_io(50)
 		failed := false
 		testing.expect(t, browser_wait_done(proc(msg: string) {}), "wait completed on reply")
@@ -306,8 +279,8 @@ browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 	testing.expect_value(t, cid, u64(0))
 	testing.expect_value(t, aerr, "")
 	testing.expect_value(t, len(annot_markers), 0) // no bogus id-0 marker while in flight
-	if caid := ua_read_cmd_id(&sock_core, `"comment_add"`); caid != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":777}}}}`, caid))
+	if caid := ua_read_cmd_id(&fc.core, `"comment_add"`); caid != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"created_id":777}}}}`, caid))
 		client_io(50)
 		testing.expect(t, annot_async_tick(), "annot_async_tick applied reply")
 		m, ok := annot_markers[777]
@@ -326,8 +299,8 @@ browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(crop_path), "crop exists before dispatch")
 	_, _ = annot_pick_add(42, &pick, "Broken", crop_path)
 	testing.expect(t, os.exists(crop_path), "crop kept while request in flight")
-	if caid2 := ua_read_cmd_id(&sock_core, `"comment_add"`); caid2 != "" {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"comment limit reached"}}}}`, caid2))
+	if caid2 := ua_read_cmd_id(&fc.core, `"comment_add"`); caid2 != "" {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"comment limit reached"}}}}`, caid2))
 		client_io(50)
 		testing.expect(t, annot_async_tick(), "annot_async_tick applied error")
 		testing.expect(t, !os.exists(crop_path), "crop removed on refusal")
@@ -338,13 +311,13 @@ browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 	// 4. Timeout and link-loss cleanup (0 leaks).
 	toast_clear()
 	_, _ = annot_pick_add(42, &pick, "Will time out", "")
-	_ = ua_read_cmd_id(&sock_core, `"comment_add"`)
+	_ = ua_read_cmd_id(&fc.core, `"comment_add"`)
 	testing.expect(t, annot_async_tick(timeout = 0), "annot timeout handled")
 	testing.expect(t, strings.contains(toast.text, "Timed out"), toast.text)
 
 	toast_clear()
 	_, _, _ = browser_open_async(10, "https://example.test/lost")
-	_ = ua_read_cmd_id(&sock_core, `"browser_open"`)
+	_ = ua_read_cmd_id(&fc.core, `"browser_open"`)
 	client.lost = true
 	testing.expect(t, browser_async_tick(), "browser link loss handled")
 	testing.expect_value(t, toast.text, LOST_NOTE)
@@ -355,10 +328,6 @@ browser_open_and_annotate_async_ops :: proc(t: ^testing.T) {
 @(test)
 job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-
 	dir := fmt.aprintf("%s/dh-jsasync-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
 	defer {
 		os.remove_all(dir)
@@ -400,39 +369,16 @@ job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
 		app.redraw = saved_redraw
 	}
 
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	defer {
-		for k, r in client.results {
-			core.result_free(r)
-			delete(k, heap)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-	}
-
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	defer cw.sock_destroy(&sock_win)
-	defer cw.sock_destroy(&sock_core)
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
 
 	// 1. Opening the job sheet on a separate core must NOT block on Focus_Take.
 	t0 := time.tick_now()
 	r, changed := job_sheet_apply(core.Job_Sheet{open = true}, {kind = .UI})
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "job_sheet_apply(open=true) must not block on Focus_Take")
 	testing.expect(t, r.ok && changed && job_sheet_open(), "job sheet opened")
-	testing.expect(t, ua_has_cmd(&sock_core, `"focus_take"`), "Focus_Take sent asynchronously")
+	testing.expect(t, ua_has_cmd(&fc.core, `"focus_take"`), "Focus_Take sent asynchronously")
 
 	// 2. sheet_save dispatches Job_Save non-blockingly and guards double-submit.
 	fset_name := &job_sheet.fields[.Name]
@@ -444,12 +390,12 @@ job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
 	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "sheet_save must not block")
 	testing.expect(t, job_sheet.save_op.active, "save_op active")
 	sheet_click({what = .Save}) // double-submit ignored while in flight
-	sids := ua_read_cmd_ids_now(&sock_core, `"job_save"`)
+	sids := ua_read_cmd_ids_now(&fc.core, `"job_save"`)
 	testing.expect_value(t, len(sids), 1)
 
 	// Error reply surfaces on job_sheet.err and clears save_op.
 	if len(sids) == 1 {
-		ua_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"disk full"}}}}`, sids[0]))
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"disk full"}}}}`, sids[0]))
 		client_io(50)
 		testing.expect(t, job_sheet_tick(), "job_sheet_tick handled error")
 		testing.expect_value(t, job_sheet.err, "disk full")
@@ -459,7 +405,7 @@ job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
 	// 3. Timeout on Job_Save surfaces error and leaks 0 bytes.
 	toast_clear()
 	sheet_click({what = .Save})
-	_ = ua_read_cmd_id(&sock_core, `"job_save"`)
+	_ = ua_read_cmd_id(&fc.core, `"job_save"`)
 	testing.expect(t, job_sheet_tick(timeout = 0), "timeout handled")
 	testing.expect(t, strings.contains(job_sheet.err, "Timed out"), job_sheet.err)
 	testing.expect(t, toast.err)
@@ -469,7 +415,7 @@ job_sheet_async_focus_and_save_guard :: proc(t: ^testing.T) {
 	r2, _ := job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
 	testing.expectf(t, time.tick_since(t2) < CLIENT_WAIT, "job_sheet_apply(open=false) must not block on Focus_Release")
 	testing.expect(t, r2.ok && !job_sheet_open())
-	testing.expect(t, ua_has_cmd(&sock_core, `"focus_release"`), "Focus_Release sent asynchronously")
+	testing.expect(t, ua_has_cmd(&fc.core, `"focus_release"`), "Focus_Release sent asynchronously")
 
 	client.sock = nil
 }

@@ -2358,26 +2358,79 @@ test("pi's summary: Esc while its agy still starts ends it at once (no prompt se
 	}
 });
 
-test("pi's summary: the time limit is on agy's silence (each update resets it), within four times that overall", async () => {
-	// updates 0.1 s apart against a 1 s limit: room for a loaded machine (agy's start counts as silence too)
-	const ok = rig({ FAKE_AGY_SUMMARY: "trickle:12" }, { ...QUICK_CLOSE, compactTimeoutMs: 1000 });
-	try {
-		const { msg } = await summaryOf(ok);
-		assert.equal(msg.stopReason, "stop", msg.errorMessage);
-		assert.match(textOfMsg(msg), /^part 1\. [^]*part 12\. ## Goal/, "1.2 s of answer, never 1 s without an update");
-	} finally {
-		killFakes(ok.f);
-		await ok.ag.closeAll();
-	}
-	const cap = rig({ FAKE_AGY_SUMMARY: "trickle:60" }, { ...QUICK_CLOSE, compactTimeoutMs: 1000 });
-	try {
-		const { msg } = await summaryOf(cap);
-		assert.deepEqual([msg.stopReason, msg.errorMessage], ["error", "Antigravity could not write pi's summary: no answer within 4 s"]);
-	} finally {
-		killFakes(cap.f);
-		await cap.ag.closeAll();
-	}
-});
+for (const how of ["trickle:2", "trickle:5:stall"]) {
+	test(`pi's summary: the time limit is on agy's silence (each update resets it), within four times that overall: ${how}`, async (t) => {
+		// Keep agy's real trickle over ACP, but count 900 ms between updates. Only the summary's
+		// deadlines run on this clock: startup, cancellation, close and the hang guard use real timers.
+		let elapsed = 0, arming = false, firedAt: number | undefined;
+		const reachedCap = Promise.withResolvers<void>();
+		const onClock = <T>(run: () => T) => {
+			arming = true;
+			try {
+				return run();
+			} finally {
+				arming = false;
+			}
+		};
+		const armed: number[] = [];
+		const pending = new Map<() => void, number>();
+		const now = Date.now, timeout = globalThis.setTimeout, clear = globalThis.clearTimeout;
+		t.mock.method(Date, "now", () => arming ? elapsed : now());
+		t.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number, ...args: any[]) => {
+			if (!arming || ms > 1000) return timeout(fn, ms, ...args);
+			armed.push(elapsed + ms);
+			pending.set(fn, elapsed + ms);
+			return fn;
+		});
+		t.mock.method(globalThis, "clearTimeout", (timer: any) => {
+			if (!pending.delete(timer)) clear(timer);
+		});
+		const open = AgySession.open;
+		t.mock.method(AgySession, "open", (o: Parameters<typeof open>[0]) => open({
+			...o,
+			onUpdate: (p) => {
+				onClock(() => o.onUpdate?.(p));
+				elapsed += 900;
+				for (const [fire, due] of pending) {
+					if (due > elapsed) continue;
+					pending.delete(fire);
+					firedAt = due;
+					fire();
+				}
+				if (elapsed >= 4000) reachedCap.resolve();
+			},
+		}));
+		const cap = how.endsWith(":stall");
+		const r = rig({ FAKE_AGY_SUMMARY: how }, { ...QUICK_CLOSE, compactTimeoutMs: 1000 });
+		try {
+			const output = settlesWithin(onClock(() => summaryOf(r)), HANG_MS);
+			if (cap) {
+				// No more chunks after 3.6 s. A missing cap must fail here, not leave agy waiting.
+				await Promise.race([output, reachedCap.promise]);
+				assert.equal(firedAt, 4000, "overall cap, not silence");
+			}
+			const result: any = await output;
+			assert.notEqual(result, "hung");
+			assert.ifError(result.err);
+			const { msg } = result.ok;
+			if (cap) {
+				assert.deepEqual(armed, [1000, 1000, 1900, 2800, 3700, 4000]);
+				assert.deepEqual([msg.stopReason, msg.errorMessage], ["error", "Antigravity could not write pi's summary: no answer within 4 s"]);
+			} else {
+				assert.equal(msg.stopReason, "stop", msg.errorMessage);
+				assert.match(textOfMsg(msg), /^part 1\. part 2\. ## Goal/);
+				assert.deepEqual(armed, [1000, 1000, 1900, 2800]);
+				assert.equal(firedAt, undefined);
+			}
+			assert.equal(pending.size, 0, "summary deadline cleared");
+			assert.ok(await untilGone(await summaryAgy(r.f)), "summary agy stopped");
+			assert.equal(methods(r.f.read()).includes("session/cancel"), cap);
+		} finally {
+			killFakes(r.f);
+			await r.ag.closeAll();
+		}
+	});
+}
 
 test("pi's summary of a prompt over half the model's window: the conversation's end kept (pi's markers), and the stored summary says its start is not in it", async () => {
 	assert.equal(boundSummaryPrompt("short", 100), "short");
@@ -2448,7 +2501,7 @@ test("pi's real compact(): a summary agy did not finish (it asked to act, used a
 	}
 });
 
-test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s idle limit (here shortened), and its agy process is stopped; closeAll and killAll stop one too", { skip: NO_PI }, async () => {
+test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s idle limit (here shortened), and its agy process is stopped; closeAll and killAll stop one too", { skip: NO_PI }, async (ctx) => {
 	const quick = { cancelWaitMs: 200, closeTimes: { stdinWaitMs: 150, termGraceMs: 250 } };
 	// pi's abort (Esc): cancel, then agy stops after cancelWaitMs, as a turn's would
 	const a = rig({ FAKE_AGY_SUMMARY: "stall" }, quick);
@@ -2466,15 +2519,24 @@ test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s i
 		await a.ag.closeAll();
 	}
 	// no answer within the limit: an error, so pi's compaction fails (no cut) and Deckhand's own one is cleared
+	// Let the idle timer expire only once the prompt has arrived, even on a slow start. The
+	// provider-only idle test above also covers the real timer expiring during startup.
+	const prompted = Promise.withResolvers<void>();
+	const timeout = globalThis.setTimeout;
+	const timer = ctx.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number, ...args: any[]) =>
+		ms === 300 ? timeout(() => prompted.promise.then(fn), ms) : timeout(fn, ms, ...args));
 	const t = rig({ FAKE_AGY_SUMMARY: "stall" }, { ...quick, compactTimeoutMs: 300 });
 	try {
-		const compaction = piCompact(t.ag, PI_CONVERSATION());
+		const settled = settlesWithin(piCompact(t.ag, PI_CONVERSATION()), HANG_MS);
 		const pid = await summaryAgy(t.f);
-		const out = await settlesWithin(compaction, HANG_MS);
+		prompted.resolve();
+		const out = await settled;
 		assert.notEqual(out, "hung");
 		assert.match((out as { err: Error }).err?.message ?? "", /^Summarization failed: Antigravity could not write pi's summary: nothing from agy for 0\.3 s$/);
 		assert.ok(await untilGone(pid));
+		assert.ok(methods(t.f.read()).includes("session/cancel"));
 	} finally {
+		timer.mock.restore();
 		killFakes(t.f);
 		await t.ag.closeAll();
 	}

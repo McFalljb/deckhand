@@ -92,6 +92,10 @@ Atlas_Cases_State :: struct {
 	want_evidence:   bool, // explicit opening coalesced behind an ordinary load
 	asked_evidence:  bool, // the request currently in flight
 	list:            core.Atlas_Wire_Cases_List, // in res[.Cases].arena
+	revision:        u64,    // reject a Case link hit from an earlier list
+	inbox_case:      string, // heap: both ends of the pending jump, never a row number
+	inbox_proposal:  string,
+	inbox_focus:     Client_Async, // this jump's Focus_Tab, independent of the proposal read
 	invalidated:     bool, // awaiting the first good Cases read after Undo
 	previous_cases:  []core.Atlas_Wire_Case, // borrowed from the same arena; timestamp comparisons only
 	show_muted:      bool,
@@ -224,6 +228,9 @@ atlas_case_at :: proc(idx: int) -> ^core.Atlas_Wire_Case {
 // Drop the old socket's list evidence and request. Investigation tracking has
 // its own lost-link behavior.
 atlas_cases_reattached :: proc() {
+	atlas_inbox_invalidate()
+	atlas_cases.revision += 1
+	atlas_page.res[.Cases].loaded = false // old rows cannot navigate until refreshed
 	atlas_load_clear(&atlas_page.res[.Cases].load)
 	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
 	atlas_cases.list.observed_tick_ns = 0
@@ -237,6 +244,7 @@ atlas_case_timestamp :: proc(cases: []core.Atlas_Wire_Case, id: string) -> (i64,
 }
 
 atlas_cases_after_undo :: proc() {
+	atlas_inbox_invalidate()
 	// Undo supersedes both the current read and any coalesced opening.
 	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
 	// Keep the drawer and the expanded Case, but no actionable rows or telemetry.
@@ -269,6 +277,10 @@ atlas_cases_apply :: proc(r: core.Result) {
 			wire.observed_tick_ns = 0
 		}
 		atlas_cases.list = wire
+		atlas_cases.revision += 1
+		if atlas_page.inbox_selected_case != "" && atlas_inbox_case_index(atlas_page.inbox_selected_case, atlas_page.inbox_selected_id) < 0 {
+			atlas_inbox_disarm()
+		}
 		if atlas_cases.issue_req != "" {
 			now_ts, has := atlas_case_timestamp(wire.cases, atlas_cases.issue_req)
 			if !has || (had_issue && now_ts != issue_ts) do atlas_load_str_set(&atlas_cases.issue_req, "")
@@ -301,6 +313,7 @@ atlas_cases_cleanup :: proc() {
 	for f in atlas_cases.finished do core.result_free(f.result)
 	delete(atlas_cases.finished)
 	sync.unlock(&atlas_cases.finished_mu)
+	atlas_case_inbox_clear()
 	delete(atlas_cases.details_case_id, heap)
 	delete(atlas_cases.issue_req, heap)
 	delete(atlas_cases.kbd.items)
@@ -484,6 +497,16 @@ atlas_cases_on_event :: proc(ev: core.Event) {
 // Per frame (atlas_page_tick): first replies over a separate core, and finished investigations.
 atlas_cases_tick :: proc() -> bool {
 	changed := false
+	if atlas_cases.inbox_focus.active {
+		status, r := client_async_poll(&atlas_cases.inbox_focus, ATLAS_ACTION_TIMEOUT)
+		if status != .Pending {
+			if status != .Done || !r.ok || r.pending {
+				atlas_case_inbox_clear()
+				toast_show("Could not open Inbox. Try again.", err = true)
+			}
+			changed = true
+		}
+	}
 	list := &atlas_cases.list
 	if list.observed_tick_ns != 0 && (client.lost || !core.atlas_case_observation_current(list.observed_at, list.observed_tick_ns)) {
 		list.observed_tick_ns = 0
@@ -613,6 +636,50 @@ atlas_cases_drawer_case :: proc() -> string {
 	return ""
 }
 
+atlas_case_inbox_blocked :: proc() -> bool {
+	slot := &atlas_page.res[.Cases]
+	return client.lost || !slot.loaded || slot.load.err != "" || slot.load.async.active || atlas_inbox_undo_pending()
+}
+
+atlas_case_inbox_clear :: proc(revealed := false) {
+	if atlas_cases.inbox_case == "" do return
+	client_async_drop(&atlas_cases.inbox_focus)
+	if !revealed do atlas_inbox_disarm()
+	atlas_load_str_set(&atlas_cases.inbox_case, "")
+	atlas_load_str_set(&atlas_cases.inbox_proposal, "")
+}
+
+// Only select in the active Inbox. A reply never focuses a tab. Retain both IDs through layout.
+atlas_case_inbox_poll :: proc() {
+	if atlas_cases.inbox_case == "" do return
+	av, ok := atlas_active_view()
+	if !ok || client.lost || atlas_inbox_undo_pending() {
+		atlas_case_inbox_clear()
+		return
+	}
+	if av == .Insights && atlas_cases.inbox_focus.active do return // the initiating pane, before focus arrives
+	if av != .Inbox {
+		atlas_case_inbox_clear()
+		return
+	}
+	cs, ps := &atlas_page.res[.Cases], &atlas_page.res[.Proposals]
+	if atlas_cases.inbox_focus.active || cs.load.async.active || ps.load.async.active do return
+	if !cs.loaded || !ps.loaded || cs.load.err != "" || ps.load.err != "" {
+		atlas_case_inbox_clear()
+		toast_show("Could not check the proposal. Refresh Cases and try again.", err = true)
+		return
+	}
+	if idx := atlas_inbox_case_index(atlas_cases.inbox_case, atlas_cases.inbox_proposal); idx >= 0 {
+		atlas_page.inbox_revision += 1 // reject clicks from the pending layout
+		atlas_inbox_set_selected(idx)
+		atlas_inbox_set_expanded(idx)
+		atlas_load_str_set(&atlas_page.inbox_selected_case, atlas_cases.inbox_case)
+		return
+	}
+	atlas_case_inbox_clear()
+	toast_show("This proposal is no longer available for this Case. Refresh Cases to check again.", err = true)
+}
+
 // ---- keyboard ----
 
 atlas_cases_kbd_begin :: proc() {
@@ -631,6 +698,10 @@ atlas_cases_in_drawer :: proc(h: Hit_Atlas) -> bool {
 @(private = "file")
 atlas_cases_kbd_key :: proc(hit: Hit_Atlas) -> u64 {
 	#partial switch hit.what {
+	case .Case_Inbox:
+		if c := atlas_case_at(hit.idx); c != nil {
+			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%s", c.case_id, c.linked_proposal_id)) | 1
+		}
 	case .Case_Investigate, .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Case_Fix_Preview, .Case_Details_Toggle, .Prob_Open_Finding, .Prob_Occ_Toggle:
 		if c := atlas_case_at(hit.idx); c != nil do return hash.fnv64a(transmute([]u8)c.case_id) | 1
 	case .Evidence_Open:
@@ -918,6 +989,13 @@ atlas_case_row :: proc(i: int, w: f32) {
 		}
 
 		acts := make([dynamic]Atlas_Case_Action, 0, 6, context.temp_allocator)
+		if atlas_page.res[.Cases].loaded && c.status == "change_ready" && c.case_id != "" && c.linked_proposal_id != "" {
+			busy := atlas_cases.inbox_case == c.case_id
+			append(&acts, Atlas_Case_Action{
+				id = clay.ID("atlas_case_inbox", u32(i)), label = busy ? "Checking Inbox…" : "View in Inbox",
+				hit = {what = .Case_Inbox, idx = i, uval = atlas_cases.revision}, disabled = busy || atlas_case_inbox_blocked(),
+			})
+		}
 		if sec == .Muted {
 			append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_unmute", u32(i)), label = atlas_op_in_flight(.Case_Unmute, c.case_id) ? "Unmuting…" : "Unmute", hit = {what = .Case_Unmute, idx = i}, disabled = atlas_op_in_flight(.Case_Unmute, c.case_id)})
 		} else {
@@ -1109,6 +1187,23 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_cases.show_muted = !atlas_cases.show_muted
 	case .Case_Closed_Toggle:
 		atlas_cases.show_closed = !atlas_cases.show_closed
+	case .Case_Inbox:
+		if !atlas_view_visible(.Insights) || atlas_case_inbox_blocked() || h.uval != atlas_cases.revision do break
+		c := atlas_case_at(h.idx)
+		if c == nil || c.status != "change_ready" || c.case_id == "" || c.linked_proposal_id == "" || atlas_cases.inbox_case == c.case_id do break
+		tab := core.home_view_tab(.Inbox)
+		if tab == nil do break // never create or start a session for a Case link
+		// No default decision target until this jump is verified. Per-card edits stay keyed by ID.
+		atlas_inbox_disarm()
+		atlas_load_str_set(&atlas_cases.inbox_case, c.case_id)
+		atlas_load_str_set(&atlas_cases.inbox_proposal, c.linked_proposal_id)
+		r, ready, err := client_async_start(&atlas_cases.inbox_focus, core.Focus_Tab{tab.id})
+		if err != "" || (ready && (!r.ok || r.pending)) {
+			atlas_case_inbox_clear()
+			toast_show("Could not open Inbox. Try again.", err = true)
+			break
+		}
+		atlas_proposals_refresh(force = true) // supersede a stale read, including in a split pane
 	case .Case_Details_Toggle:
 		atlas_cases_details_toggle(h.idx)
 	case .Case_Investigate:

@@ -13,7 +13,7 @@ import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from
 const EXPORTS = `
   export { AtlasViewPanel, AtlasPage } from "./AtlasPage.tsx";
   export { AtlasPinned } from "./atlas/Pinned.tsx";
-  export { overviewClock, OVERVIEW_RETRY_MS, OVERVIEW_SLOW_RETRY_MS } from "./atlas/overview.ts";
+  export { atlasOverview, overviewClock, OVERVIEW_RETRY_MS, OVERVIEW_SLOW_RETRY_MS } from "./atlas/overview.ts";
   export { Main } from "./App.tsx";
   export * as H from "./atlas/harness.ts";
 `;
@@ -831,6 +831,154 @@ test("Inbox › fix brief: Unverified source only for an unverified Case's brief
 });
 
 // ---- Cases ----
+
+const READY = caseRow({ case_id: "ready", status: "change_ready", linked_proposal_id: "p1", target_kind: "deckhand" });
+const LINKED = prop("p1", "memory", "Same", { case_id: "ready", case: READY, preview: "exact body" });
+
+test("Cases → Inbox: missing, conflicting, stale and partial joins never open", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    let proposals: object[] = [];
+    const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "atlas_cases_list" ? { cases: [READY] } : c.type === "proposal_list" ? { proposals } : {} }));
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights" }));
+    for (proposals of [
+      [{ ...LINKED, case: undefined }], [{ ...LINKED, case: { ...READY, status: "applied" } }],
+      [{ ...LINKED, case: { ...READY, case_id: "other" } }], [{ ...LINKED, case_id: "other" }],
+      [{ ...LINKED, id: "p10" }], [LINKED, LINKED], [],
+    ]) {
+      root.button("View in Inbox")!.click();
+      await flush();
+      assert.match(text(root), /no longer available/);
+      assert.equal(kindCard(root, "memory"), null);
+      root.button("Hide proposal")!.click();
+      await flush();
+    }
+    noMacOnly(commands);
+  });
+});
+
+test("Cases → Inbox: late reads never steal focus or discard the Case draft on desktop and phone", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  for (const phone of [false, true]) await withDom(bundle, async ({ root }) => {
+    const cases = [READY, caseRow({ case_id: "empty", status: "change_ready" }), caseRow({ case_id: "old", status: "applied", linked_proposal_id: "p1" })];
+    let finish!: (r: object) => void;
+    const { app, commands } = toastingApp((c) => {
+      if (c.type === "atlas_cases_list") return { ok: true, data: { cases } };
+      if (c.type === "atlas_case_issue_draft") return { ok: true, data: { title: "Draft", body: "keep this open" } };
+      if (c.type === "proposal_list") return new Promise((resolve) => { finish = resolve; });
+    }, { phone });
+    await mount(bundle, root, app, bundle.h(bundle.AtlasPage, { phone }));
+    root.button(phone ? "Insights" : "Insights & Problems")!.click();
+    await flush();
+    assert.equal(card(root, "empty").button("View in Inbox"), null);
+    assert.equal(card(root, "old").button("View in Inbox"), null);
+    const origin = card(root, "ready");
+    origin.button("Draft Issue")!.click();
+    await flush();
+    const before = commands.length;
+    const button = origin.button("View in Inbox")!;
+    button.focus();
+    button.click();
+    await flush();
+    const elsewhere = root.ownerDocument.createElement("input");
+    elsewhere.focus();
+    finish({ ok: true, data: { proposals: [{ ...LINKED, id: "p10", preview: "wrong body" }, LINKED] } });
+    await flush();
+    await flush();
+    assert.equal(root.ownerDocument.activeElement, elsewhere, "the read must not take focus back");
+    assert.equal(card(root, "ready"), origin, "same Case and scroll container");
+    assert.deepEqual(commands.slice(before), [{ type: "proposal_list", brief: true }]);
+    assert.match(text(origin), /exact body/);
+    assert.doesNotMatch(text(origin), /wrong body/);
+    assert.match(text(origin), /Approve or dismiss at your Mac/);
+    assert.equal(origin.button("Hide proposal"), button);
+    button.focus();
+    button.click();
+    await flush();
+    assert.equal(root.ownerDocument.activeElement, button);
+    assert.match(text(origin), /keep this open/);
+    button.click();
+    await flush();
+    finish({ ok: false, error: "Inbox offline" });
+    await flush();
+    assert.match(text(origin), /Inbox offline/);
+    assert.match(text(origin), /keep this open/);
+    assert.doesNotMatch(text(origin), /exact body/);
+    noMacButtons(root);
+    noMacOnly(commands);
+  });
+});
+
+test("Cases → Inbox: a superseded reply cannot replace the newer proposal or survive Undo", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const cases = [READY, { ...READY, case_id: "b", linked_proposal_id: "b" }];
+    const replies: ((r: any) => void)[] = [];
+    const { app, commands } = toastingApp((c) => c.type === "proposal_list" ? new Promise((resolve) => replies.push(resolve)) : { ok: true, data: { cases } });
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights", phone: true }));
+    card(root, "ready").button("View in Inbox")!.click();
+    await flush();
+    card(root, "b").button("View in Inbox")!.click();
+    await flush();
+    replies[1]({ ok: true, data: { proposals: [{ ...LINKED, id: "b", case_id: "b", case: cases[1], preview: "newer" }] } });
+    await flush();
+    replies[0]({ ok: true, data: { proposals: [LINKED] } });
+    await flush();
+    assert.match(text(root), /newer/);
+    assert.doesNotMatch(text(root), /exact body/);
+    bundle.atlasOverview(app).afterUndo();
+    await Promise.resolve(); // the render before the reload effect runs
+    assert.doesNotMatch(text(root), /newer/);
+    await flush();
+    noMacOnly(commands);
+  });
+});
+
+test("Cases → Inbox: reconnect invalidates a held phone read; recovery is read-only", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const replies: ((r: any) => void)[] = [];
+    const { app, store, commands } = toastingApp((c) => c.type === "proposal_list" ? new Promise((resolve) => replies.push(resolve)) : { ok: true, data: { cases: [READY] } }, { phone: true });
+    const page = () => mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights", phone: true }));
+    await page();
+    root.button("View in Inbox")!.click();
+    await flush();
+    app.link.serial++;
+    store.applyDelta({ version: store.version + 1, sections: {} } as any);
+    // The old panel's reply can resolve before the parent re-renders on the next frame.
+    replies[0]({ ok: true, data: { proposals: [LINKED] } });
+    await flush();
+    assert.doesNotMatch(text(root), /exact body/);
+    await page();
+    assert.equal(root.button("View in Inbox"), null);
+    root.button("Refresh")!.click();
+    await flush();
+    root.button("View in Inbox")!.click();
+    await flush();
+    replies[1]({ ok: true, data: { proposals: [LINKED] } });
+    await flush();
+    assert.match(text(root), /exact body/);
+    for (const c of commands.filter((c) => c.type === "atlas_cases_list")) assert.deepEqual(c, { type: "atlas_cases_list", include_muted: true });
+    noMacOnly(commands);
+    noMacButtons(root);
+  });
+});
+
+test("Cases → Inbox: an old Cases response cannot borrow the next Undo generation", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    const { app, commands } = toastingApp(() => ({ ok: true, data: { cases: [READY] } }));
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights" }));
+    const old = root.button("View in Inbox")!;
+    bundle.atlasOverview(app).afterUndo();
+    await Promise.resolve(); // before the passive effect clears and reloads Cases
+    assert.equal(root.button("View in Inbox"), null);
+    old.click();
+    await flush();
+    assert.ok(root.button("View in Inbox"));
+    assert.equal(commands.filter((c) => c.type === "proposal_list").length, 0);
+  });
+});
 
 test("Cases: each row's tier, source, reach, cause, last finding, refs and Watching; Investigate, Mute and Unmute are notes; Muted (N) lists expiry, reason and auto-lift", async () => {
   const bundle = await loadBundle(EXPORTS);

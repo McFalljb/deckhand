@@ -1067,7 +1067,7 @@ atlas_mutation_pending_and_stale_inflight_guards :: proc(t: ^testing.T) {
 	pr_stale := strings.clone(atlas_page.res[.Proposals].load.async.req_id, context.temp_allocator)
 	next_pr_id := fmt.tprintf("w%d", client.next + 1)
 	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, next_pr_id))
-	atlas_page_click({what = .Proposal_Approve, idx = 0})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, len(atlas_page.proposals), 1)

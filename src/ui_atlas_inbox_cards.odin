@@ -204,7 +204,7 @@ atlas_proposal_card :: proc(p: core.Atlas_Wire_Proposal, i: int, w: f32, selecte
 	border_col := selected ? th.accent : (has_warn ? with_alpha(th.waiting, 0.75) : th.border)
 
 	card_id := clay.ID("atlas_prop", u32(i))
-	ui_hit_reg(card_id, Hit_Atlas{what = .Proposal_Select, idx = i})
+	ui_hit_reg(card_id, atlas_proposal_hit(.Proposal_Select, i))
 	if clay.UI(card_id)(atlas_card_cfg(SP_3, SP_2, bg = selected ? mix(th.bg_elevated, th.accent, 0.06) : th.bg_elevated, border_col = border_col)) {
 		atlas_card_header(p, i, inner_w)
 
@@ -274,7 +274,7 @@ atlas_card_header :: proc(p: core.Atlas_Wire_Proposal, i: int, w: f32) {
 	cost_below := cost != "" && text_w(line, FONT_UI_SMALL) > room
 	if cost_below do line = target
 	hdr_id := clay.ID("atlas_prop_hdr", u32(i))
-	ui_hit_reg(hdr_id, Hit_Atlas{what = .Proposal_Toggle_Details, idx = i})
+	ui_hit_reg(hdr_id, atlas_proposal_hit(.Proposal_Toggle_Details, i))
 	if clay.UI(hdr_id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		ui_badge(badge, badge_col, max_w = px(140))
 		if line != "" do clay.TextDynamic(clip(line, room, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
@@ -474,8 +474,8 @@ atlas_card_legacy_body :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32
 				for idx in r[0] ..< r[1] {
 					switch idx {
 					case 0: clay.Text("When agents see it:", txt_single(th.text_secondary, FONT_UI_SMALL))
-					case 1: atlas_pill_btn(clay.ID("atlas_prop_tgt_loaded", u32(i)), l1, {what = .Proposal_Target_Loaded, idx = i}, active = is_loaded)
-					case 2: atlas_pill_btn(clay.ID("atlas_prop_tgt_recall", u32(i)), l2, {what = .Proposal_Target_Recall, idx = i}, active = !is_loaded)
+					case 1: atlas_pill_btn(clay.ID("atlas_prop_tgt_loaded", u32(i)), l1, atlas_proposal_hit(.Proposal_Target_Loaded, i), active = is_loaded)
+					case 2: atlas_pill_btn(clay.ID("atlas_prop_tgt_recall", u32(i)), l2, atlas_proposal_hit(.Proposal_Target_Recall, i), active = !is_loaded)
 					}
 				}
 			}
@@ -495,8 +495,8 @@ atlas_card_legacy_body :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32
 					for idx in r[0] ..< r[1] {
 						switch idx {
 						case 0: clay.Text("Where:", txt_single(th.text_secondary, FONT_UI_SMALL))
-						case 1: atlas_pill_btn(clay.ID("atlas_prop_sc_proj", u32(i)), p_only, {what = .Proposal_Scope_Project, idx = i}, active = !ui.broad_projects)
-						case 2: atlas_pill_btn(clay.ID("atlas_prop_sc_all", u32(i)), p_all, {what = .Proposal_Scope_All, idx = i}, active = ui.broad_projects)
+						case 1: atlas_pill_btn(clay.ID("atlas_prop_sc_proj", u32(i)), p_only, atlas_proposal_hit(.Proposal_Scope_Project, i), active = !ui.broad_projects)
+						case 2: atlas_pill_btn(clay.ID("atlas_prop_sc_all", u32(i)), p_all, atlas_proposal_hit(.Proposal_Scope_All, i), active = ui.broad_projects)
 						case 3: clay.Text("(suggested: All projects)", txt_single(th.text_muted, FONT_UI_SMALL))
 						}
 					}
@@ -514,7 +514,7 @@ atlas_card_legacy_body :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32
 						if idx == 0 {
 							clay.Text("Agent:", txt_single(th.text_secondary, FONT_UI_SMALL))
 						} else {
-							atlas_pill_btn(clay.ID("atlas_prop_har", u32(i)), hlbl, {what = .Proposal_Harness_Toggle, idx = i})
+							atlas_pill_btn(clay.ID("atlas_prop_har", u32(i)), hlbl, atlas_proposal_hit(.Proposal_Harness_Toggle, i))
 						}
 					}
 				}
@@ -529,6 +529,7 @@ atlas_card_legacy_body :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32
 @(private = "file")
 atlas_card_actions :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32, expanded, mutating, patch_disabled: bool) {
 	th := theme()
+	checking := (atlas_cases.inbox_case != "" && atlas_page.inbox_selected < 0) || atlas_inbox_decisions_blocked()
 	ok_lbl := fmt.tprintf("%s  A", atlas_card_approve_label(p))
 	off_lbl := fmt.tprintf("%s (unavailable)", atlas_card_approve_label(p))
 	det_lbl := expanded ? "Enter to hide details" : "Enter for details"
@@ -550,7 +551,7 @@ atlas_card_actions :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32, ex
 				if idx == det_idx {
 					if len(act_rows) == 1 do spacer()
 					det_id := clay.ID("atlas_prop_det", u32(i))
-					det_hit := Hit_Atlas{what = .Proposal_Toggle_Details, idx = i}
+					det_hit := atlas_proposal_hit(.Proposal_Toggle_Details, i)
 					ui_hit_reg(det_id, det_hit)
 					det_hov := atlas_hovered(det_hit)
 					if clay.UI(det_id)({
@@ -575,12 +576,12 @@ atlas_card_actions :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32, ex
 								clay.TextDynamic(off_lbl, txt_single(th.text_muted, FONT_UI_SMALL))
 							}
 						} else {
-							atlas_pill_btn(clay.ID("atlas_prop_ok", u32(i)), ok_lbl, {what = .Proposal_Approve, idx = i}, active = true)
+							atlas_pill_btn(clay.ID("atlas_prop_ok", u32(i)), ok_lbl, atlas_proposal_hit(.Proposal_Approve, i), active = true, disabled = checking)
 						}
 					case 1:
-						atlas_pill_btn(clay.ID("atlas_prop_dismiss", u32(i)), "Dismiss  D", {what = .Proposal_Dismiss, idx = i})
+						atlas_pill_btn(clay.ID("atlas_prop_dismiss", u32(i)), "Dismiss  D", atlas_proposal_hit(.Proposal_Dismiss, i), disabled = checking)
 					case 2:
-						atlas_pill_btn(clay.ID("atlas_prop_not_now", u32(i)), "Not now  X", {what = .Proposal_Dismiss_Once, idx = i})
+						atlas_pill_btn(clay.ID("atlas_prop_not_now", u32(i)), "Not now  X", atlas_proposal_hit(.Proposal_Dismiss_Once, i), disabled = checking)
 					}
 				}
 			}

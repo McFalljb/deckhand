@@ -9,6 +9,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -140,14 +141,14 @@ ct_texts :: proc(cmds_in: clay.ClayArray(clay.RenderCommand)) -> string {
 	return strings.to_string(b)
 }
 
-// The Insights pane at width w (tall enough for everything), its text.
+// An Atlas pane at width w (by default, Insights tall enough for everything), its text.
 @(private = "file")
-ct_render :: proc(w: f32 = 1100, hgt: f32 = 6000) -> string {
+ct_render :: proc(w: f32 = 1100, hgt: f32 = 6000, view: core.Atlas_View = .Insights) -> string {
 	ui_hit_reset()
 	clay.SetLayoutDimensions({w, hgt})
 	clay.BeginLayout()
 	if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(hgt)}, layoutDirection = .TopToBottom}}) {
-		atlas_view_pane_layout(.Insights, w)
+		atlas_view_pane_layout(view, w)
 	}
 	return ct_texts(clay.EndLayout(0))
 }
@@ -709,6 +710,393 @@ cases_enter_after_list_change_presses_nothing :: proc(t: ^testing.T) {
 	atlas_cases_cleanup()
 }
 
+@(private = "file")
+ct_home_begin :: proc() -> core.State {
+	saved := state^
+	state^ = {}
+	hs := core.Open_Session{id = 81, home = true, active_tab = 812}
+	append(&hs.tabs, core.Tab{id = 811, kind = core.Atlas_View_Tab{view = .Inbox}, pinned = true})
+	append(&hs.tabs, core.Tab{id = 812, kind = core.Atlas_View_Tab{view = .Insights}, pinned = true})
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	state.home, state.current_session, state.home_open = 81, 81, true
+	atlas_page.res[.Overview].loaded = true
+	atlas_page.res[.Cases].loaded = true
+	return saved
+}
+
+@(private = "file")
+ct_home_end :: proc(saved: core.State) {
+	core.session_panes_free(core.home_session())
+	delete(state.open_sessions[0].tabs)
+	delete(state.open_sessions)
+	state^ = saved
+}
+
+// The last layout had Inbox focused. A press in the other pane focuses Insights immediately;
+// the jump back to Inbox and the proposal list both await the separate core.
+@(test)
+cases_inbox_interlocks_decisions_until_reveal :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	hs := core.home_session()
+	side := core.pane_split(hs, hs.focused_pane, .Right)
+	_ = core.pane_move_tab(hs, 812, side)
+	atlas_page.visible_views = {.Inbox, .Insights}
+	atlas_cases.list.cases = []core.Atlas_Wire_Case{{case_id = "c", status = "change_ready", linked_proposal_id = "b"}}
+	_ = atlas_prop_reset_arena()
+	for i in 0 ..< ATLAS_INBOX_PAGE_SIZE do append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = fmt.tprintf("old%d", i), kind = "memory"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "a", kind = "memory"})
+	atlas_inbox_set_selected(ATLAS_INBOX_PAGE_SIZE)
+	atlas_inbox_set_expanded(ATLAS_INBOX_PAGE_SIZE)
+	core.session_show_tab(core.home_session(), 811)
+	atlas_page_sync()
+	old := atlas_proposal_hit(.Proposal_Approve, 0)
+	core.pane_focus(core.home_session(), side)
+	atlas_page_click({what = .Case_Inbox})
+	focus, _ := ct_cmd(&h, "focus_tab")
+	list, _ := ct_cmd(&h, "proposal_list")
+	atlas_page_sync()
+	testing.expect(t, atlas_cases.inbox_proposal == "b", "the intervening Insights layout keeps the jump")
+	core.session_show_tab(core.home_session(), 811)
+	if !testing.expect(t, focus != "" && list != "", "tracked focus and brief list") do return
+	ct_reply(&h, focus, `"ok":true`)
+	atlas_page_sync()
+	e := sapp.Event{type = .KEY_DOWN, key_code = .ENTER, key_repeat = true}
+	_ = atlas_page_event(&e)
+	e.key_code = .DOWN
+	_ = atlas_page_event(&e)
+	e = {type = .KEY_DOWN, key_code = .Q}
+	_ = atlas_page_event(&e)
+	testing.expect(t, atlas_cases.inbox_proposal == "b", "repeat and unrelated keys leave the interlock armed")
+	for key in ([]sapp.Keycode{.A, .X, .D}) {
+		e = {type = .KEY_DOWN, key_code = key}
+		testing.expect(t, atlas_page_event(&e), "consume decision")
+	}
+	e = {type = .KEY_DOWN, key_code = .D, modifiers = sapp.MODIFIER_SHIFT}
+	_ = atlas_page_event(&e)
+	for id in ([]string{"atlas_inbox_approve", "atlas_inbox_dismiss", "atlas_inbox_dismiss_once"}) {
+		testing.expect(t, action_ok(id), "exercise the palette action")
+		action_run(id)
+	}
+	for what, i in ([]Atlas_Hit_Kind{.Proposal_Approve, .Proposal_Dismiss, .Proposal_Dismiss_Once}) do atlas_page_click(atlas_proposal_hit(what, i))
+	testing.expect(t, atlas_cases.inbox_proposal == "b" && atlas_page.inbox_selected == -1 && atlas_page.inbox_expanded == -1, "no other card selected or expanded")
+	for sent in ct_sent(&h) do testing.expect(t, !strings.contains(sent, "proposal_approve") && !strings.contains(sent, "proposal_dismiss"), "no mutation while waiting for B")
+	VALID :: `"ok":true,"data":{"proposals":[{"id":"a","kind":"memory"},{"id":"b","kind":"memory","case_id":"c","case":{"case_id":"c","status":"change_ready"}}]}`
+	ct_reply(&h, list, VALID)
+	atlas_page_sync()
+	testing.expect(t, atlas_page.inbox_selected_id == "b" && atlas_page.inbox_expanded_id == "b", "only the requested card opens")
+	_ = ct_render(460, 480, .Inbox)
+	action_run("atlas_inbox_approve")
+	atlas_page_click(atlas_proposal_hit(.Proposal_Dismiss, 0))
+	testing.expect(t, len(ct_sent(&h)) == 0 && atlas_page.inbox_selected_id == "b", "still guarded before reveal")
+	_ = atlas_inbox_reveal()
+	atlas_page_click(old)
+	testing.expect(t, len(ct_sent(&h)) == 0 && atlas_page.inbox_selected_id == "b", "old hit cannot change the decision target")
+	e = {type = .KEY_DOWN, key_code = .A}
+	_ = atlas_page_event(&e)
+	decision, cmd := ct_cmd(&h, "proposal_approve")
+	testing.expect(t, strings.contains(cmd, `"id":"b"`), "after reveal only a fresh decision acts on B")
+	ct_reply(&h, decision, `"ok":false,"error":"test rejection"`)
+
+	// The other order: a good list alone never establishes focus. A failed or uncertain
+	// focus leaves no selection, even after a refresh. Only explicit selection supersedes it.
+	for reply in ([]string{`"ok":false,"error":"denied"`, `"ok":true,"pending":true`}) {
+		atlas_page_click({what = .Case_Inbox})
+		focus, _ = ct_cmd(&h, "focus_tab")
+		list, _ = ct_cmd(&h, "proposal_list")
+		ct_reply(&h, list, VALID)
+		atlas_page_sync()
+		testing.expect(t, !atlas_inbox_reveal() && atlas_cases.inbox_proposal == "b" && atlas_page.inbox_selected == -1, "wait for focus")
+		ct_reply(&h, focus, reply)
+		atlas_page_sync()
+		_ = atlas_page_event(&e)
+		testing.expect(t, len(ct_sent(&h)) == 0 && atlas_cases.inbox_case == "" && atlas_page.inbox_selected == -1, "no decision after failed focus")
+	}
+	atlas_page_click({what = .Case_Inbox})
+	focus, _ = ct_cmd(&h, "focus_tab")
+	list, _ = ct_cmd(&h, "proposal_list")
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	ct_reply(&h, focus, `"ok":true`)
+	ct_reply(&h, list, VALID)
+	atlas_page_sync()
+	testing.expect(t, atlas_cases.inbox_case == "" && atlas_page.inbox_selected_id == "a", "explicit selection wins")
+	atlas_proposals_refresh()
+	list, _ = ct_cmd(&h, "proposal_list")
+	ct_reply(&h, list, `"ok":true,"data":{"proposals":[{"id":"b","kind":"memory"}]}`)
+	_ = atlas_page_event(&e)
+	testing.expect(t, len(ct_sent(&h)) == 0 && atlas_page.inbox_selected == -1, "a vanished selection does not authorize the card at its old index")
+	atlas_page_click({what = .Case_Inbox})
+	client.lost = true
+	_ = atlas_page_tick()
+	testing.expect(t, atlas_cases.inbox_case == "" && atlas_page.inbox_selected == -1, "link loss disarms the jump")
+}
+
+// A Case read and a proposal read own different arenas and can finish in either order.
+@(test)
+cases_inbox_invalidated_by_undo_and_reattach :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	hs := core.home_session()
+	side := core.pane_split(hs, hs.focused_pane, .Right)
+	_ = core.pane_move_tab(hs, 812, side)
+	atlas_page.visible_views = {.Inbox, .Insights}
+	atlas_page_sync()
+	CASES :: `"ok":true,"data":{"cases":[{"case_id":"c","status":"change_ready","linked_proposal_id":"p"}]}`
+	LIST :: `"ok":true,"data":{"proposals":[{"id":"p","kind":"memory","case_id":"c","case":{"case_id":"c","status":"change_ready"}}]}`
+	refresh :: proc(h: ^CT_Harness, t: ^testing.T) {
+		atlas_page_click({what = .Prob_Refresh})
+		id, q := ct_cmd(h, "atlas_cases_list")
+		testing.expect(t, strings.contains(q, `"evidence":true`), "only explicit refresh requests evidence")
+		_ = ct_sent(h)
+		ct_reply(h, id, CASES)
+	}
+	jump :: proc(h: ^CT_Harness, t: ^testing.T) -> (string, string) {
+		atlas_page_click({what = .Case_Inbox, uval = atlas_cases.revision})
+		focus, _ := ct_cmd(h, "focus_tab")
+		list, _ := ct_cmd(h, "proposal_list")
+		testing.expect(t, focus != "" && list != "" && len(ct_sent(h)) == 0, "a jump sends no Cases request")
+		core.session_show_tab(core.home_session(), 811)
+		return focus, list
+	}
+	refresh(&h, t)
+	atlas_prop_ui_set("p", {broad_projects = true})
+	focus, list := jump(&h, t)
+	atlas_page_click({what = .Prob_Refresh})
+	evidence, _ := ct_cmd(&h, "atlas_cases_list")
+	_ = ct_sent(&h)
+	_ = atlas_ledger_undo(9)
+	undo, _ := ct_cmd(&h, "ledger_undo")
+	ct_reply(&h, focus, `"ok":true`)
+	ct_reply(&h, list, LIST)
+	ct_reply(&h, evidence, CASES)
+	atlas_page_sync()
+	_ = ct_render(460, 480, .Inbox)
+	_ = atlas_inbox_reveal()
+	action_run("atlas_inbox_approve")
+	testing.expect(t, ct_none(&h, "proposal_approve") && atlas_page.inbox_selected == -1, "no decision while Undo is pending")
+	old := atlas_proposal_hit(.Proposal_Dismiss, 0)
+	ct_reply(&h, undo, `"ok":false,"error":"partial restore"`)
+	for msg in ct_sent(&h) do testing.expect(t, !strings.contains(msg, `"evidence":true`), "Undo never requests counts")
+	atlas_page_click(old)
+	testing.expect(t, ct_none(&h, "proposal_dismiss"), "a pre-Undo click must not act during the reload")
+
+	refresh(&h, t)
+	focus, list = jump(&h, t)
+	ct_reply(&h, list, LIST)
+	ct_reply(&h, focus, `"ok":true`)
+	atlas_page_sync()
+	_ = ct_render(460, 480, .Inbox)
+	_ = atlas_inbox_reveal()
+	testing.expect(t, atlas_page.inbox_selected_id == "p" && atlas_prop_ui_get("p").broad_projects, "explicit recovery retains edits")
+	atlas_proposals_refresh()
+	reload, _ := ct_cmd(&h, "proposal_list")
+	ct_reply(&h, reload, `"ok":true,"data":{"proposals":[{"id":"p","kind":"memory","case_id":"other","case":{"case_id":"other","status":"change_ready"}}]}`)
+	action_run("atlas_inbox_dismiss_once")
+	testing.expect(t, ct_none(&h, "proposal_dismiss") && atlas_page.inbox_selected == -1, "a background read cannot transfer the selection to another owner")
+
+	// Reattach without a frame observing client.lost, as on a fast reconnect.
+	focus, list = jump(&h, t)
+	ct_reply(&h, list, LIST)
+	old_link := Hit_Atlas{what = .Case_Inbox, uval = atlas_cases.revision}
+	client.lost = true
+	old_try := client_reconnect_try
+	defer client_reconnect_try = old_try
+	client_reconnect_try = proc() -> (why: string, final: bool) {client.lost = false; return "", false}
+	client_core_tick()
+	ct_reply(&h, focus, `"ok":true`)
+	atlas_page_sync()
+	testing.expect(t, atlas_cases.inbox_case == "" && atlas_page.inbox_selected == -1, "a previous connection's focus cannot complete a jump")
+	atlas_page_click(old_link)
+	testing.expect(t, len(ct_sent(&h)) == 0, "a disconnected Case cannot navigate")
+	refresh(&h, t)
+	focus, list = jump(&h, t)
+	ct_reply(&h, focus, `"ok":true`)
+	ct_reply(&h, list, LIST)
+	atlas_page_sync()
+	_ = ct_render(460, 480, .Inbox)
+	_ = atlas_inbox_reveal()
+	testing.expect(t, atlas_page.inbox_selected_id == "p" && atlas_page.inbox_expanded_id == "p", "fresh link after reconnect")
+}
+
+// The inline client completes both commands before the click returns. No session is started.
+@(test)
+cases_inbox_inline_focus_and_read :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	dir := fmt.tprintf("%s/case-inbox-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	os.make_directory_all(dir)
+	old := core.home_root
+	core.home_root, state.settings.home_dir = dir, dir
+	defer {
+		core.home_root = old
+		os.remove_all(dir)
+	}
+	cid := core.atlas_case_make_id("pc", {"deckhand", "tabs"})
+	pid, _, err := core.pending_proposals_stage({kind = "fix_brief", case_id = cid, signature = core.proposal_fix_brief_signature(cid, "deckhand", "tabs"), summary = "Example", fix_target_kind = "deckhand", fix_target_name = "tabs"})
+	if !testing.expect(t, err == "" && pid != "", err) do return
+	_, _, err = core.atlas_cases_upsert({case_id = cid, source_kind = "papercut", severity_tier = 2, status = "change_ready", title = "Example", linked_proposal_id = pid})
+	if !testing.expect(t, err == "", err) do return
+	atlas_cases.list.cases = []core.Atlas_Wire_Case{{case_id = cid, status = "change_ready", linked_proposal_id = pid}}
+	atlas_page_click({what = .Case_Inbox})
+	atlas_case_inbox_poll()
+	_ = ct_render(460, 480, .Inbox)
+	_ = atlas_inbox_reveal()
+	testing.expect(t, atlas_cases.inbox_case == "" && atlas_page.inbox_selected_id == pid && atlas_page.inbox_expanded_id == pid, "inline reveal")
+}
+
+@(test)
+cases_view_inbox_checks_both_ids_before_selecting :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+
+	cases := []core.Atlas_Wire_Case{
+		{case_id = "ready", status = "change_ready", linked_proposal_id = "p1"},
+		{case_id = "other", status = "change_ready", linked_proposal_id = "p2"},
+		{case_id = "empty", status = "change_ready"},
+		{case_id = "old", status = "applied", linked_proposal_id = "p1"},
+	}
+	atlas_cases.list.cases = cases
+	_ = ct_render(px(CENTRE_MIN))
+	testing.expect(t, ct_found("atlas_case_inbox", 0) && !ct_found("atlas_case_inbox", 2) && !ct_found("atlas_case_inbox", 3), "only a linked, ready Case")
+	hit := Hit_Atlas{what = .Case_Inbox, idx = 0}
+	testing.expect(t, ct_tab_to(hit), "Tab reaches View in Inbox")
+	cases[0].linked_proposal_id = "replaced"
+	_ = ct_key(.ENTER)
+	testing.expect(t, ct_none(&h, "proposal_list"), "a changed link is not activated")
+	cases[0].linked_proposal_id = "p1"
+	_ = ct_render()
+	testing.expect(t, ct_tab_to(hit) && ct_key(.ENTER), "Enter checks the link")
+	fid, focus := ct_cmd(&h, "focus_tab")
+	testing.expect(t, strings.contains(focus, "811") && !strings.contains(focus, "ready"), "only the click focuses the existing Inbox")
+	id, cmd := ct_cmd(&h, "proposal_list")
+	testing.expect(t, strings.contains(cmd, `"brief":true`), cmd)
+	ui_do(core.Focus_Tab{813}) // newer intent, no replica delta yet
+	_ = ct_sent(&h)
+	VALID :: `"ok":true,"data":{"proposals":[{"id":"p1","case_id":"ready","case":{"case_id":"ready","status":"change_ready"}}]}`
+	ct_reply(&h, id, VALID)
+	ct_reply(&h, fid, `"ok":true`)
+	atlas_page.visible_views = {.Insights}
+	atlas_page_sync()
+	testing.expect(t, ct_none(&h, "focus_tab") && atlas_page.inbox_expanded == -1, "no late focus or selection after newer navigation")
+
+	// A fresh visit after interrupted navigation must still fetch the Inbox.
+	core.session_show_tab(core.home_session(), 811)
+	atlas_page_sync()
+	ordinary, _ := ct_cmd(&h, "proposal_list")
+	testing.expect(t, ordinary != "", "normal Inbox refresh not skipped")
+	ct_reply(&h, ordinary, VALID)
+	atlas_page_sync()
+	testing.expect(t, !atlas_inbox_reveal() && atlas_page.inbox_expanded == -1, "an interrupted jump is not replayed")
+
+	jump :: proc(h: ^CT_Harness, hit: Hit_Atlas) -> string {
+		core.session_show_tab(core.home_session(), 812)
+		atlas_page_click(hit)
+		focus, _ := ct_cmd(h, "focus_tab")
+		list, _ := ct_cmd(h, "proposal_list")
+		core.session_show_tab(core.home_session(), 811)
+		ct_reply(h, focus, `"ok":true`)
+		return list
+	}
+	atlas_page_click(hit)
+	testing.expect(t, ct_none(&h, "focus_tab"), "a hit from hidden Insights cannot claim focus")
+	// Never use an old result under a failed read.
+	atlas_inbox_set_expanded(0)
+	for reply in ([]string{
+		`"ok":false,"error":"offline"`,
+		`"ok":true,"data":{"proposals":[{"id":"p10","case_id":"ready"},{"id":"p1","case_id":"other"}]}`,
+		`"ok":true,"data":{"proposals":[{"id":"p1","case_id":"ready"}]}`,
+		`"ok":true,"data":{"proposals":[{"id":"p1","case_id":"ready","case":{"case_id":"other","status":"change_ready"}}]}`,
+		`"ok":true,"data":{"proposals":[{"id":"p1","case_id":"ready","case":{"case_id":"ready","status":"applied"}}]}`,
+	}) {
+		toast_clear()
+		check := jump(&h, hit)
+		ct_reply(&h, check, reply)
+		atlas_page_sync()
+		testing.expect(t, toast.err && !atlas_inbox_reveal() && atlas_page.inbox_selected == -1 && atlas_page.inbox_expanded == -1, "no failed, partial, orphaned, stale or conflicting join")
+	}
+	stale := jump(&h, hit)
+	latest := jump(&h, {what = .Case_Inbox, idx = 1})
+	ct_reply(&h, latest, `"ok":true,"data":{"proposals":[]}`)
+	ct_reply(&h, stale, VALID)
+	atlas_page_sync()
+	testing.expect(t, ct_none(&h, "focus_tab") && atlas_page.inbox_expanded == -1, "missing or superseded")
+
+	changed := jump(&h, hit)
+	cases[0].linked_proposal_id = "replacement"
+	ct_reply(&h, changed, VALID)
+	atlas_page_sync()
+	testing.expect(t, atlas_page.inbox_expanded == -1, "a changed Case link cancels the pending jump")
+	cases[0].linked_proposal_id = "p1"
+
+	// Leave Inbox and come back while a read is pending. The manual visit owns its own refresh.
+	interrupted := jump(&h, hit)
+	core.session_show_tab(core.home_session(), 812)
+	atlas_page_sync()
+	testing.expect(t, atlas_cases.inbox_case == "", "returning to Insights cancels the selection")
+	ct_reply(&h, interrupted, VALID)
+	reload, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, reload, `"ok":true,"data":{"cases":[{"case_id":"ready","status":"change_ready","linked_proposal_id":"p1"}]}`)
+	atlas_page_click(hit)
+	testing.expect(t, ct_none(&h, "proposal_list"), "a click from the old layout is stale")
+	hit.uval = atlas_cases.revision
+	core.session_show_tab(core.home_session(), 811)
+	atlas_page_sync()
+	manual, _ := ct_cmd(&h, "proposal_list")
+	ct_reply(&h, manual, VALID)
+	atlas_page_sync()
+	testing.expect(t, atlas_page.inbox_expanded == -1, "no deferred reveal on a manual visit")
+
+	atlas_prop_ui_set("p1", {broad_projects = true})
+	atlas_drawer_set(Atlas_Drawer_Ledger_Bulk_Undo{window_label = "Last 1h"})
+	fresh := jump(&h, hit)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `"ok":true,"data":{"proposals":[`)
+	for i in 0 ..< ATLAS_INBOX_PAGE_SIZE do fmt.sbprintf(&b, `{{"id":"p1%d","case_id":"ready","summary":"Same"}},`, i)
+	strings.write_string(&b, `{"id":"p1","case_id":"ready","summary":"Same","case":{"case_id":"ready","status":"change_ready"}}]}`)
+	ct_reply(&h, fresh, strings.to_string(b))
+	atlas_page_sync()
+	testing.expect_value(t, atlas_page.inbox_selected_id, "p1")
+	testing.expect_value(t, atlas_page.inbox_expanded, ATLAS_INBOX_PAGE_SIZE)
+	testing.expect(t, atlas_prop_ui_get("p1").broad_projects && atlas_page.drawer != nil, "keep edits and other drawers")
+	testing.expect(t, atlas_page.inbox_visible_limit > ATLAS_INBOX_PAGE_SIZE, "the selected page is visible")
+	_ = ct_render(460, 480, .Inbox)
+	testing.expect(t, atlas_inbox_reveal(), "scroll to the selected card")
+	_ = ct_render(460, 480, .Inbox)
+	row := clay.GetElementData(clay.ID("atlas_prop", ATLAS_INBOX_PAGE_SIZE))
+	testing.expect(t, row.found && row.boundingBox.y >= 0 && row.boundingBox.y < 480, "the selected heading is on screen")
+	atlas_inbox_set_expanded(-1)
+	core.session_show_tab(core.home_session(), 812)
+	atlas_page_click(hit)
+	pre_focus, _ := ct_cmd(&h, "focus_tab")
+	pre_undo, _ := ct_cmd(&h, "proposal_list")
+	atlas_cases_after_undo()
+	ct_reply(&h, pre_focus, `"ok":true`)
+	ct_reply(&h, pre_undo, VALID)
+	atlas_page_sync()
+	testing.expect(t, !atlas_inbox_reveal() && atlas_page.inbox_expanded == -1 && atlas_cases.inbox_case == "", "Undo cancels the jump")
+	for sent in ct_sent(&h) do testing.expect(t, !strings.contains(sent, "proposal_approve") && !strings.contains(sent, "proposal_dismiss"), "navigation only")
+}
+
 // Overlapping Draft Issue requests: only the latest one's reply opens.
 @(test)
 cases_overlapping_drafts_latest_wins :: proc(t: ^testing.T) {
@@ -1089,7 +1477,7 @@ cases_layout_audit_narrow_and_wide :: proc(t: ^testing.T) {
 	defer atlas_page_cleanup()
 	long := "A very long Case title that keeps going so it has to wrap at the narrowest pane: Averyveryverylongwordwithoutanyspaces"
 	cases := make([]core.Atlas_Wire_Case, 4, context.temp_allocator)
-	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "observed", title = long, target_kind = "mcp", target_name = "blender-mcp-server-with-a-long-name", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 2, counter_query = "detector=recurring_failure;key=mcp:blender:a-long-group-key", baseline_hits = 12, baseline_uses = 18, evidence_refs = []string{"sess_8879d3a3aaaa0000#14", "sess_941f68ebbbbb0000#6", "sess_3f21a904cccc0000#9"}, cause = long, last_finding_summary = long, last_confidence = "high", last_investigated_ts = 1}
+	cases[0] = {case_id = "case_mcp_000000000001", source_kind = "tool_problem", severity_tier = 1, status = "change_ready", linked_proposal_id = "p1", title = long, target_kind = "mcp", target_name = "blender-mcp-server-with-a-long-name", friction_minutes = 52, distinct_root_sessions = 3, distinct_projects = 2, counter_query = "detector=recurring_failure;key=mcp:blender:a-long-group-key", baseline_hits = 12, baseline_uses = 18, evidence_refs = []string{"sess_8879d3a3aaaa0000#14", "sess_941f68ebbbbb0000#6", "sess_3f21a904cccc0000#9"}, cause = long, last_finding_summary = long, last_confidence = "high", last_investigated_ts = 1}
 	cases[1] = {case_id = "case_cut_000000000002", source_kind = "papercut", severity_tier = 2, status = "applied", title = long, target_kind = "deckhand", target_name = "pi-subagents", friction_minutes = 38, distinct_root_sessions = 2, core_stamped = true}
 	cases[2] = {case_id = "case_mut_000000000003", source_kind = "papercut", severity_tier = 3, status = "observed", title = long, muted = true, mute_reason = long, mute_expires_ts = time.now()._nsec / 1_000_000_000 + 86400 * 5}
 	cases[3] = {case_id = "case_ver_000000000004", source_kind = "skill_friction", severity_tier = 2, status = "verified", title = long, verified_summary = long}

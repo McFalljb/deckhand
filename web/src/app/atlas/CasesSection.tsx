@@ -1,6 +1,7 @@
 // Atlas › Insights & Problems › Cases (one atlas_cases_list {include_muted}, split here into the
 // main list, "Muted (N)" and "Closed (N)": harness.ts caseSection), as a browser may see it. Each Case shows its tier, source, status, reach, cause, last finding, evidence
 // refs and what it watches. A browser may:
+//   - View in Inbox (the linked proposal of a change-ready Case, read-only);
 //   - Draft Issue (atlas_case_issue_draft, a Deckhand-targeted Case only): the title and body with
 //     Copy (never posted);
 //   - Preview Fix Session (atlas_fix_session_preview, a core-stamped Case only; any other says
@@ -22,7 +23,7 @@ import type {
   AtlasWireProblems,
 } from "../atlas_wire.gen.ts";
 import { fmtMs, relTs, stripFence } from "./shared.ts";
-import { EvidenceRefs } from "./InboxPanel.tsx";
+import { AtlasInboxPanel, EvidenceRefs } from "./InboxPanel.tsx";
 import { atlasOverview, useAtlasOverview } from "./overview.ts";
 import {
   MAC_FIX_OPEN,
@@ -48,7 +49,11 @@ import {
 
 export function CasesSection() {
   const app = useApp();
-  const [data, setData] = useState<AtlasWireCasesList | null>(null);
+  const { undoGen } = useAtlasOverview(app);
+  const [read, setRead] = useState<{ data: AtlasWireCasesList; gen: number; serial: number }>();
+  // Hide pre-Undo rows in the very first render, before the reload effect runs.
+  const data = read?.gen === undoGen ? read.data : null;
+  const [linked, setLinked] = useState<AtlasWireCase>();
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [mutedOpen, setMutedOpen] = useState(false);
@@ -58,25 +63,43 @@ export function CasesSection() {
 
   const load = async () => {
     const n = ++seq.current;
+    const gen = atlasOverview(app).state.undoGen;
+    const serial = app.link.serial;
+    setLinked(undefined);
     setLoading(true);
     setLoads((x) => x + 1);
     const r = await app.link.run({ type: "atlas_cases_list", include_muted: true });
-    if (n !== seq.current) return;
+    if (n !== seq.current || gen !== atlasOverview(app).state.undoGen) return;
     setLoading(false);
     if (!r.ok) {
-      setData(null); // never the last list's rows under a failed read
+      setRead(undefined); // never the last list's rows under a failed read
       setErr(r.error || "Could not load Cases");
       return;
     }
     setErr("");
-    setData((r.data || null) as AtlasWireCasesList | null);
+    setRead({ data: (r.data || {}) as AtlasWireCasesList, gen, serial });
   };
-  const { undoGen } = useAtlasOverview(app);
   useEffect(() => {
-    setData(null);
     void load();
   }, [undoGen]);
 
+  // The same Inbox card in either browser view. Keep the Case, any draft, and the toggle mounted.
+  const viewProposal = (c: AtlasWireCase) => {
+    if (!read || !app.link.up || read.serial !== app.link.serial || c.status !== "change_ready" || !c.case_id || !c.linked_proposal_id) return null;
+    const shown = linked === c;
+    return (
+      <div>
+        <button type="button" class="btn small" disabled={loading} aria-expanded={shown ? "true" : "false"}
+          onClick={() => {
+            if (app.link.up && read.serial === app.link.serial && read.gen === atlasOverview(app).state.undoGen) setLinked(shown ? undefined : c);
+          }}
+        >
+          {shown ? "Hide proposal" : "View in Inbox"}
+        </button>
+        {shown ? <AtlasInboxPanel phone={app.phone} target={c} /> : null}
+      </div>
+    );
+  };
   const all = Array.isArray(data?.cases) ? data!.cases : [];
   const verifying = Array.isArray(data?.verifying) ? data!.verifying : [];
   const open = all.filter((c) => caseSection(c) === "main");
@@ -109,7 +132,9 @@ export function CasesSection() {
       {open.length ? (
         <div class="atlas-list">
           {open.map((c) => (
-            <CaseCard key={`${c.case_id}:${loads}`} c={c} chip={caseStatusChip(c, verifying)} />
+            <CaseCard key={`${c.case_id}:${loads}`} c={c} chip={caseStatusChip(c, verifying)}>
+              {viewProposal(c)}
+            </CaseCard>
           ))}
         </div>
       ) : null}
@@ -132,6 +157,7 @@ export function CasesSection() {
                   </div>
                   {c.mute_reason ? <div class="small muted atlas-wrap-text">Reason: {c.mute_reason}</div> : null}
                   <div class="small muted">{MUTE_AUTO_LIFT}</div>
+                  {viewProposal(c)}
                 </div>
               ))
             : null}
@@ -163,7 +189,7 @@ export function CasesSection() {
 
 type Panel = "" | "issue" | "fix" | "problems";
 
-function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
+function CaseCard({ c, chip, children }: { c: AtlasWireCase; chip: string; children: preact.ComponentChildren }) {
   const app = useApp();
   const [panel, setPanel] = useState<Panel>("");
   const [busy, setBusy] = useState<Panel>("");
@@ -221,6 +247,7 @@ function CaseCard({ c, chip }: { c: AtlasWireCase; chip: string }) {
       ) : null}
       {refs.length ? <EvidenceRefs refs={refs} /> : null}
       {watching ? <div class="small muted atlas-wrap-text">Watching: {watching}</div> : null}
+      {children}
       <div class="atlas-btn-row">
         {det ? (
           <button type="button" class="btn small" disabled={!!busy} aria-expanded={panel === "problems" ? "true" : "false"} onClick={() => void toggleProblems!()}>

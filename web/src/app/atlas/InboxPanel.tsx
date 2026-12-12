@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
+import type { AtlasWireCase } from "../atlas_wire.gen.ts";
 import {
   type ProposalItem,
   type ProposalListData,
@@ -41,16 +42,20 @@ import {
 // The kinds whose body is their payload (shown on the card); the older kinds keep Details.
 const V2_KINDS = new Set(["skill_patch", "rule_proposal", "triggered_lesson", "fix_brief", "hygiene_cleanup", "agents_md_promo"]);
 
-export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; onWaitingChange?: (n: number) => void }) {
+export function AtlasInboxPanel({ phone, onWaitingChange, target }: {
+  phone?: boolean;
+  onWaitingChange?: (n: number) => void;
+  target?: AtlasWireCase;
+}) {
   const app = useApp();
   const { store } = app;
   const [proposals, setProposals] = useState<ProposalItem[]>([]);
-  const [propLoading, setPropLoading] = useState(false);
+  const [propLoading, setPropLoading] = useState(!!target);
   const [propMsg, setPropMsg] = useState("");
   const shared = useAtlasOverview(app);
   const overview: AtlasOverviewData | null = shared.ov;
   const ovErr = shared.err;
-  const [expandedPropId, setExpandedPropId] = useState<string | null>(null);
+  const [expandedPropId, setExpandedPropId] = useState<string | null>(target?.linked_proposal_id ?? null);
   const seqRef = useRef(0);
 
   const loadProposals = async () => {
@@ -58,9 +63,11 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
     setPropLoading(true);
     const loader = atlasOverview(app);
     const gen = loader.state.undoGen;
-    const [r] = await Promise.all([app.link.run({ type: "proposal_list", brief: true }), loader.load()]);
+    const serial = app.link.serial;
+    const [r] = await Promise.all([app.link.run({ type: "proposal_list", brief: true }), target ? undefined : loader.load()]);
     if (seq !== seqRef.current) return;
     setPropLoading(false);
+    if (target && (!app.link.up || app.link.serial !== serial || loader.state.undoGen !== gen || r.pending)) return;
     if (!r.ok) {
       setProposals([]); // never the last list under a failed read
       setPropMsg(r.error || "Could not load Inbox suggestions");
@@ -77,6 +84,26 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
   useEffect(() => {
     void loadProposals();
   }, []);
+
+  // A Case link needs the live join. A pending row can retain case_id after its Case is gone.
+  if (target) {
+    const matches = proposals.filter((p) => p.id === target.linked_proposal_id);
+    const p = matches[0];
+    const linked = matches.length === 1 && p.case_id === target.case_id &&
+      p.case?.case_id === target.case_id && p.case.status === "change_ready";
+    return (
+      <div class="atlas-prop-details">
+        <div class="small atlas-mac-note">Inbox · Read-only here. Approve or dismiss in Deckhand on your Mac.</div>
+        {propLoading ? <span role="status">Checking Inbox…</span> : linked ? (
+          <InboxCard p={p} phone={phone} open={expandedPropId === p.id} toggle={() => setExpandedPropId(expandedPropId === p.id ? null : p.id)} />
+        ) : (
+          <div role="status" class="small atlas-warn-line atlas-wrap-text">
+            {propMsg || "This proposal is no longer available for this Case. Refresh Cases to check again."}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const atlasLearns = !!store.settings.atlas_learns;
   const inboxWaiting = overview?.total_pending !== undefined ? Number(overview.total_pending) : proposals.length;

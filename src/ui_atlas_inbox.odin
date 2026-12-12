@@ -73,10 +73,11 @@ atlas_prop_reset_arena :: proc() -> runtime.Allocator {
 }
 
 atlas_inbox_set_selected :: proc(idx: int) {
-	if len(atlas_page.proposals) == 0 {
-		atlas_page.inbox_selected = 0
+	if idx < 0 || len(atlas_page.proposals) == 0 {
+		atlas_page.inbox_selected = idx < 0 ? -1 : 0
 		delete(atlas_page.inbox_selected_id)
 		atlas_page.inbox_selected_id = ""
+		atlas_load_str_set(&atlas_page.inbox_selected_case, "")
 		return
 	}
 	c := clamp(idx, 0, len(atlas_page.proposals) - 1)
@@ -86,6 +87,7 @@ atlas_inbox_set_selected :: proc(idx: int) {
 	}
 	id := atlas_page.proposals[c].id
 	if atlas_page.inbox_selected_id != id {
+		atlas_load_str_set(&atlas_page.inbox_selected_case, "")
 		delete(atlas_page.inbox_selected_id)
 		atlas_page.inbox_selected_id = strings.clone(id)
 	}
@@ -104,6 +106,71 @@ atlas_inbox_set_expanded :: proc(idx: int) {
 		delete(atlas_page.inbox_expanded_id)
 		atlas_page.inbox_expanded_id = strings.clone(id)
 	}
+}
+
+// A failed jump or a vanished selection must not silently hand its decisions to another card.
+atlas_inbox_disarm :: proc() {
+	atlas_inbox_set_selected(-1)
+	atlas_inbox_set_expanded(-1)
+	atlas_page.inbox_revision += 1
+}
+
+// A pre-Undo or pre-reconnect reply must not restore a decision target. Keep edits by ID.
+atlas_inbox_invalidate :: proc() {
+	if atlas_cases.inbox_case != "" do atlas_case_inbox_clear()
+	else do atlas_inbox_disarm()
+	slot := &atlas_page.res[.Proposals]
+	atlas_load_clear(&slot.load, abandon = true)
+	if slot.loaded do atlas_load_set_err(&slot.load, "Refresh Inbox to check pending proposals.")
+	slot.loaded = false
+	atlas_page.proposals = nil
+}
+
+atlas_inbox_undo_pending :: proc() -> bool {
+	return atlas_op_in_flight(.Ledger_Undo) || atlas_op_in_flight(.Ledger_Bulk_Undo)
+}
+
+atlas_inbox_decisions_blocked :: proc() -> bool {
+	cs, ps := &atlas_page.res[.Cases], &atlas_page.res[.Proposals]
+	if client.lost || atlas_inbox_undo_pending() || ps.load.err != "" do return true
+	return atlas_page.inbox_selected_case != "" && (ps.load.async.active || cs.load.async.active || cs.load.err != "")
+}
+
+// Require both ends of the same live join, even when either list has been replaced.
+atlas_inbox_case_index :: proc(case_id, proposal_id: string) -> int {
+	found := false
+	for c in atlas_cases.list.cases {
+		if c.case_id != case_id do continue
+		if found || c.status != "change_ready" || c.linked_proposal_id != proposal_id do return -1
+		found = true
+	}
+	if !found do return -1
+	idx := -1
+	for p, i in atlas_page.proposals {
+		if p.id != proposal_id do continue
+		if idx >= 0 || p.case_id != case_id do return -1
+		if p.linked_case.case_id != case_id || p.linked_case.status != "change_ready" do return -1
+		idx = i
+	}
+	return idx
+}
+
+// Layout has now included the selected page. Keep the heading visible even for a very tall card.
+atlas_inbox_reveal :: proc() -> bool {
+	if atlas_cases.inbox_case == "" || atlas_cases.inbox_focus.active || atlas_page.res[.Cases].load.async.active || atlas_page.res[.Proposals].load.async.active do return false
+	revealed := false
+	defer atlas_case_inbox_clear(revealed)
+	if av, ok := atlas_active_view(); !ok || av != .Inbox do return false
+	i := atlas_page.inbox_selected
+	if i < 0 || i >= len(atlas_page.proposals) || i != atlas_page.inbox_expanded do return false
+	p := atlas_page.proposals[i]
+	if p.id != atlas_cases.inbox_proposal || p.case_id != atlas_cases.inbox_case do return false
+	row := clay.GetElementData(clay.ID("atlas_prop", u32(i)))
+	if !row.found do return false
+	revealed = true
+	box := row.boundingBox
+	box.height = min(box.height, px(160))
+	return scroll_keep_rect_visible(atlas_scroll_id(.Inbox), box, px(SP_4))
 }
 
 atlas_proposals_refresh :: proc(force := false) {
@@ -130,26 +197,32 @@ atlas_proposals_apply :: proc(r: core.Result) {
 		list[i] = p
 	}
 	atlas_page.proposals = list
+	atlas_page.inbox_revision += 1
 	atlas_prop_ui_prune()
+	if atlas_page.inbox_selected < 0 do return // a reload must not silently re-arm a failed jump
 
-	if len(atlas_page.proposals) == 0 {
-		atlas_inbox_set_selected(0)
-		atlas_inbox_set_expanded(-1)
-		return
-	}
-	found_sel := -1
-	if atlas_page.inbox_selected_id != "" {
+	if atlas_page.inbox_selected_case != "" {
+		idx := atlas_inbox_case_index(atlas_page.inbox_selected_case, atlas_page.inbox_selected_id)
+		if idx < 0 {
+			atlas_inbox_disarm()
+			return
+		}
+		atlas_inbox_set_selected(idx)
+	} else if atlas_page.inbox_selected_id != "" {
+		found := -1
 		for row, i in atlas_page.proposals {
 			if row.id == atlas_page.inbox_selected_id {
-				found_sel = i
+				found = i
 				break
 			}
 		}
-	}
-	if found_sel >= 0 {
-		atlas_inbox_set_selected(found_sel)
+		if found < 0 {
+			atlas_inbox_disarm()
+			return
+		}
+		atlas_inbox_set_selected(found)
 	} else {
-		atlas_inbox_set_selected(clamp(atlas_page.inbox_selected, 0, len(atlas_page.proposals) - 1))
+		atlas_inbox_set_selected(atlas_page.inbox_selected)
 	}
 
 	found_exp := -1
@@ -487,7 +560,9 @@ atlas_tab_inbox :: proc(w: f32) {
 				}
 			}
 		}
-		if pending_props > 0 {
+		if atlas_cases.inbox_case != "" && atlas_page.inbox_selected < 0 {
+			atlas_wrap_text("Checking the linked proposal…", w, th.text_muted, 2)
+		} else if pending_props > 0 {
 			atlas_wrap_text("↑/↓ select · Enter details · A Approve · D Dismiss · X Not now", w, th.text_muted, 2)
 		}
 	}
@@ -628,8 +703,13 @@ atlas_weekly_learned_section :: proc(w: f32) {
 // ---- Inbox triage ----
 
 atlas_inbox_triage :: proc(verb: string) -> bool {
+	if atlas_cases.inbox_case != "" || atlas_inbox_decisions_blocked() do return true // keyboard and palette
 	if len(atlas_page.proposals) == 0 do return false
-	idx := clamp(atlas_page.inbox_selected, 0, len(atlas_page.proposals) - 1)
+	idx := atlas_page.inbox_selected
+	if idx < 0 || idx >= len(atlas_page.proposals) {
+		toast_show("Select a proposal first")
+		return true
+	}
 	p := atlas_page.proposals[idx]
 	if atlas_row_mutating(.Proposal_Triage, p.id) {
 		toast_show("Already updating this item…")
@@ -706,6 +786,7 @@ atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, ve
 		was_selected := atlas_page.inbox_selected == cur_idx || (atlas_page.inbox_selected_id != "" && atlas_page.inbox_selected_id == prop_id)
 		was_expanded := atlas_page.inbox_expanded == cur_idx || (atlas_page.inbox_expanded_id != "" && atlas_page.inbox_expanded_id == prop_id)
 		ordered_remove(&atlas_page.proposals, cur_idx)
+		atlas_page.inbox_revision += 1
 		if was_expanded {
 			atlas_inbox_set_expanded(-1)
 		} else if atlas_page.inbox_expanded > cur_idx {
@@ -722,7 +803,20 @@ atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, ve
 
 // ---- Inbox click handler ----
 
+atlas_proposal_hit :: proc(what: Atlas_Hit_Kind, idx: int) -> Hit_Atlas {
+	return {what = what, idx = idx, uval = atlas_page.inbox_revision}
+}
+
 atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
+	// Check the drawn list before selecting or acting. Only deliberate selection supersedes a jump.
+	if h.what >= .Proposal_Select && h.what <= .Proposal_Dismiss {
+		if h.uval != atlas_page.inbox_revision || h.idx < 0 || h.idx >= len(atlas_page.proposals) do return true
+		if atlas_inbox_decisions_blocked() do return true
+		if atlas_cases.inbox_case != "" {
+			if h.what != .Proposal_Select && h.what != .Proposal_Toggle_Details do return true
+			atlas_case_inbox_clear()
+		}
+	}
 	#partial switch h.what {
 	case .Proposal_Select:
 		if h.idx >= 0 && h.idx < len(atlas_page.proposals) do atlas_inbox_set_selected(h.idx)

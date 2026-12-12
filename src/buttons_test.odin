@@ -646,8 +646,8 @@ atlas_inbox_keyboard_triage_and_applied_to_tab :: proc(t: ^testing.T) {
 
 	// Remaining card is p1 (mem_target="recall", scope_projects="/tmp/deckhand").
 	// Switch target to "loaded" (Every session) and scope to "All projects", then Turn on (A).
-	atlas_page_click({what = .Proposal_Target_Loaded, idx = 0})
-	atlas_page_click({what = .Proposal_Scope_All, idx = 0})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Loaded, 0))
+	atlas_page_click(atlas_proposal_hit(.Proposal_Scope_All, 0))
 	p0_ui := atlas_prop_ui_get(atlas_page.proposals[0].id)
 	testing.expect_value(t, p0_ui.override_target, "loaded")
 	testing.expect_value(t, p0_ui.broad_projects, true)
@@ -789,12 +789,12 @@ atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 	// Re-clicking Every session on id_mem_pref preserves mem_target="memory" and writes to MEMORY.md.
 	sel := atlas_page.inbox_selected
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "MEMORY.md")
-	atlas_page_click({what = .Proposal_Target_Recall, idx = sel})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Recall, sel))
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "recall/preference.md")
-	atlas_page_click({what = .Proposal_Target_Loaded, idx = sel})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Loaded, sel))
 	testing.expect_value(t, atlas_prop_ui_get(atlas_page.proposals[sel].id).override_target, "")
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "MEMORY.md")
-	atlas_page_click({what = .Proposal_Approve, idx = sel})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, sel))
 	mem_bytes, merr := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes_root), context.temp_allocator)
 	testing.expect(t, merr == nil && strings.contains(string(mem_bytes), "Project preference stored in MEMORY"), "wrote to MEMORY.md")
 
@@ -803,9 +803,9 @@ atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 	for p, i in atlas_page.proposals do if p.id == id_user_fact do idx_uf = i
 	testing.expect(t, idx_uf >= 0, "found id_user_fact")
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[idx_uf]), "USER.md")
-	atlas_page_click({what = .Proposal_Target_Loaded, idx = idx_uf})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Loaded, idx_uf))
 	testing.expect_value(t, atlas_prop_ui_get(atlas_page.proposals[idx_uf].id).override_target, "")
-	atlas_page_click({what = .Proposal_Approve, idx = idx_uf})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, idx_uf))
 	user_bytes, uerr := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_root), context.temp_allocator)
 	testing.expect(t, uerr == nil && strings.contains(string(user_bytes), "Personal fact stored in USER"), "wrote to USER.md")
 
@@ -813,9 +813,9 @@ atlas_inbox_retargeting_supersede_flip_and_id_pinning :: proc(t: ^testing.T) {
 	idx_sup := -1
 	for p, i in atlas_page.proposals do if p.id == id_sup do idx_sup = i
 	testing.expect(t, idx_sup >= 0, "found id_sup")
-	atlas_page_click({what = .Proposal_Target_Recall, idx = idx_sup})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Recall, idx_sup))
 	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[idx_sup]), "recall/preference.md")
-	atlas_page_click({what = .Proposal_Approve, idx = idx_sup})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, idx_sup))
 	rec_bytes, rerr := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", notes_root), context.temp_allocator)
 	testing.expect(t, rerr == nil && strings.contains(string(rec_bytes), "Flipped supersede goes to recall"), "wrote flipped supersede to recall/preference.md")
 	user_bytes2, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", notes_root), context.temp_allocator)

@@ -128,7 +128,8 @@ tidy_hiding :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
 	home := core.tk_dir(t, "pd-tidy-home")
 	os.set_env("HOME", home)
-	w := core.tk_dir(t, "pd-tidy-w")
+	// Keep random ancestors out of the fuzzy label, but make the label match both leaf names.
+	w := fmt.tprintf("%s/r-u-n-x-y-z-u-n-p-l-u-g-g-e-d", home)
 	tmp := fmt.tprintf("%s/tmp", w)
 	roots := []string{tmp}
 	core.temp_roots_override = roots
@@ -155,10 +156,11 @@ tidy_hiding :: proc(t: ^testing.T) {
 	core.write_state(&b, state^)
 	js := strings.to_string(b)
 	testing.expect(t, strings.contains(js, `"hidden_reason":"temp"`) && strings.contains(js, `"hidden_reason":"missing"`) && strings.contains(js, `"tidy_projects":true`), js)
-	// the filter finds a temp folder and a missing one
-	core.run_command(core.Set_Filter{text = "run-xyz"})
+	// Start at the unique HOME folder so a long TMPDIR can't push the partial names past FILTER_MAX.
+	root := strings.trim_prefix(w, core.parent_dir(home))
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/tmp/run-x", root)})
 	testing.expect_value(t, tt_rows(), "run-xyz")
-	core.run_command(core.Set_Filter{text = "unplugged"})
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/unplug", root)})
 	testing.expect_value(t, tt_rows(), "unplugged")
 	core.run_command(core.Set_Filter{text = ""})
 	// pinned shows
@@ -206,9 +208,10 @@ tidy_tree :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
 	core.nesting_off_for_tests = false
 	defer core.nesting_off_for_tests = true
-	home := core.tk_dir(t, "pd-tidy-home")
+	// Even with ~/w/... labels the filter searches the full cwd. Put both leaf names in HOME.
+	home := core.tk_dir(t, "pd-tidy-home-YaK-ZuLu")
 	os.set_env("HOME", home)
-	w := fmt.tprintf("%s/w", home) // short labels (~/w/...): the filter also matches paths
+	w := fmt.tprintf("%s/w", home)
 	// github/ with two repositories and two plain folders below it
 	gh := fmt.tprintf("%s/a/github", w) // (github and projects in different folders: else a group row)
 	tt_session(home, gh, "gh-1", 1, 5 * time.Hour)
@@ -309,9 +312,10 @@ tidy_tree :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(tt_rows(), "+notes"), tt_rows())
 
 	// the filter searches nested rows and opens the rows above a match
-	core.run_command(core.Set_Filter{text = "zulu"})
+	parent := core.parent_dir(home) // keep the unique HOME folder, not the unbounded temp path
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/_scratch/ev-03/zulu", strings.trim_prefix(ws, parent))})
 	testing.expect_value(t, tt_rows(), "projects,+_scratch/(1),++ev-03,+++zulu")
-	core.run_command(core.Set_Filter{text = "yak"})
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/notes/yak", strings.trim_prefix(gh, parent))})
 	testing.expect_value(t, tt_rows(), "github,+notes,++yak")
 	core.run_command(core.Set_Filter{text = ""})
 

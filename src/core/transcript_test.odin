@@ -521,14 +521,8 @@ tr_show_attention :: proc(tr: ^Tr) {
 }
 
 TR_CHECKS := [?]Tr_Verb {
-	// panes: every open session's panes are whole (session_check), and no tab id is two tabs'.
 	{"panes", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
-		for &s in state.open_sessions do if why := session_check(&s); why != "" do tr_fail(tr, fmt.tprintf("panes of session %d: %s", s.id, why))
-		seen := make(map[u64]bool, context.temp_allocator) // and no id twice (find_tab finds one)
-		for s in state.open_sessions do for tab in s.tabs {
-			if tab.id in seen do tr_fail(tr, fmt.tprintf("tab %d twice", tab.id))
-			seen[tab.id] = true
-		}
+		if why := workspace_panes_check(); why != "" do tr_fail(tr, why)
 	}},
 	// attention_counts: each group's rows are the fleet's count of it (no filter)
 	{"attention_counts", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {

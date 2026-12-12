@@ -1411,14 +1411,16 @@ codex_disk_source_filter :: proc(t: ^testing.T) {
 codex_disk_cache_saved :: proc(t: ^testing.T) {
 	context.allocator = cx_reset()
 	defer cx_done()
-	home, dir, pid := cx_disk_setup("saved")
-	defer os.unset_env("CODEX_HOME")
+	home, dir := cx_dir("saved"), cx_dir("saved-proj")
+	core.tk_env(t, "CODEX_HOME", home)
 	defer cx_cache_clear()
 	data := cx_dir("saved-data")
 	core.codex_disk_cache_at(data)
 	a := cx_rollout(home, "2026/11/10", cx_id(1), dir, `"cli"`)
 	b := cx_rollout(home, "2026/11/11", cx_id(2), dir, `"vscode"`)
 	c := cx_rollout(home, "2026/11/12", cx_id(3), dir, `"exec"`)
+	// Adding the project starts the first scan: have the cache path and rollouts ready first.
+	pid := core.run_command(core.Add_Project{cwd = dir}, CX_UI).created_id
 	cx_disk_show(pid)
 	testing.expect_value(t, len(cx_found()), 2)
 	file := fmt.tprintf("%s/codex-sessions.tsv", data)

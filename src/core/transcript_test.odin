@@ -2045,3 +2045,6 @@ cmd_mod_curator :: proc(t: ^testing.T) {cmdlog(t, "mod_curator")}
 
 @(test)
 cmd_mod_breaker :: proc(t: ^testing.T) {cmdlog(t, "mod_breaker")}
+
+@(test)
+cmd_mod_caller :: proc(t: ^testing.T) {cmdlog(t, "mod_caller")}

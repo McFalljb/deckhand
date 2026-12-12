@@ -14,7 +14,7 @@ as ui
 > {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nclaim = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n", "init_lua": "return 1"}
 > {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\n", "init_lua": "return 1"}
 > {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nbaseline_metric = -1\n", "init_lua": "return 1"}
-> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\nclaim = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\nbaseline_metric = 0\n", "init_lua": "return 1"}
+> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\nclaim = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\nbaseline_metric = 0\ncapabilities = [\"display\", \"send_text\"]\n", "init_lua": "return 1"}
 
 # -- use: mod.action and a mod's command count; registering an action and reporting ok do not.
 # current_metric: the metric's count in commands.log
@@ -31,7 +31,7 @@ as mod:focus_helper:display
 > {"type":"mod_register_action","action_id":"act1","title":"Act"}
 > {"type":"mod_report_error","kind":"ok","error":""}
 as ui
-reply mods[*].id mods[*].claim mods[*].metric mods[*].use_count mods[*].baseline_metric mods[*].current_metric mods[*].archived
+reply mods[*].*caps* mods[*].id mods[*].claim mods[*].metric mods[*].use_count mods[*].baseline_metric mods[*].current_metric mods[*].archived
 > {"type":"mod_list"}
 # a new core: what mod-state.json kept
 set mods restart

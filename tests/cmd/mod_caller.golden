@@ -1,0 +1,90 @@
+# Mods as callers (mod_caller.odin): a mod lists and describes only what its capabilities admit; it
+# calls its own mod.<id>.* namespace only, and a mod command's args are never kept in the log;
+# mod.action from the window only emits an event, never runs the core command its action names.
+# Which caller may run which command is the authority matrix's (tests/authority/matrix.golden).
+never SUPER_SECRET_12345
+
+# -- a reader (read_state) lists only read_state commands; describe refuses the others
+as mod:reader:read_state
+reply commands[*].type
+> {"type":"list_commands"}
+  [mod:reader:read_state] {"ok":true}
+  = commands[0].type = "get_state"
+  = commands[10].type = "job_runs"
+  = commands[11].type = "notifications_list"
+  = commands[12].type = "changes_list"
+  = commands[13].type = "app_declared"
+  = commands[14].type = "app_events"
+  = commands[15].type = "app_screenshot"
+  = commands[16].type = "claude_wait_idle"
+  = commands[17].type = "memory_search"
+  = commands[18].type = "memory_open"
+  = commands[1].type = "list_commands"
+  = commands[2].type = "describe"
+  = commands[3].type = "session_info"
+  = commands[4].type = "pi_wait_idle"
+  = commands[5].type = "editor_state"
+  = commands[6].type = "list_dir"
+  = commands[7].type = "find_files"
+  = commands[8].type = "list_worktrees"
+  = commands[9].type = "job_list"
+reply ok
+> {"type":"describe","command":"get_state"}
+  [mod:reader:read_state] {"ok":true}
+reply
+> {"type":"describe","command":"focus_tab"}
+  [mod:reader:read_state] {"ok":false,"error":"unknown command \"focus_tab\""}
+> {"type":"describe","command":"set_web_access"}
+  [mod:reader:read_state] {"ok":false,"error":"unknown command \"set_web_access\""}
+> {"type":"memory_search","query":"hello","all_accounts":true}
+  [mod:reader:read_state] {"ok":false,"error":"not allowed for this caller"}
+as mod:reader:all
+> {"type":"memory_search","query":"hello","all_accounts":true}
+  [mod:reader:all] {"ok":false,"error":"not allowed for this caller"}
+
+# -- its own namespace only (the args reach the mod, never the log)
+as mod:mod-a:display
+> {"type":"mod.mod-a.ping","args":{"token":"SUPER_SECRET_12345","n":7}}
+  [mod:mod-a:display] {"ok":true,"data":{"mod_id":"mod-a","action":"ping","args_bytes":36}}
+> {"type":"mod.mod-b.ping","args":{"x":1}}
+  [mod:mod-a:display] {"ok":false,"error":"not allowed for this caller"}
+
+# -- mod.<id>.* names: anything else is not one; core commands are never shadowed; args at most 64 KiB
+> {"type":"mod."}
+  [mod:mod-a:display] parse: invalid mod command mod.
+> {"type":"mod.onlyone"}
+  [mod:mod-a:display] parse: invalid mod command mod.onlyone
+> {"type":"mod.a.b.c"}
+  [mod:mod-a:display] parse: invalid mod command mod.a.b.c
+> {"type":"mod.BadCase.act"}
+  [mod:mod-a:display] parse: invalid mod command mod.BadCase.act
+> {"type":"mod.a.-bad"}
+  [mod:mod-a:display] parse: invalid mod command mod.a.-bad
+> {"type":"mod.a/b.act"}
+  [mod:mod-a:display] parse: invalid mod command mod.a/b.act
+> {"type":"mod.a.act","args":"not_an_object"}
+  [mod:mod-a:display] parse: args must be an object
+> {"type":"mod.mod-a.big","args":{"blob":[$rep(6000,"0123456789")]}}
+  [mod:mod-a:display] parse: mod command args exceed 64 KiB limit
+
+# -- mod.action from the window: an action named like a core command runs nothing but its event
+fixture home
+fixture workspace
+as ui
+> {"type":"mod.action","mod_id":"untrusted-mod","action_id":"set_web_access","payload_len":12}
+  [ui] {"ok":true,"data":{"mod_id":"untrusted-mod","action_id":"set_web_access","payload_len":12}}
+> {"type":"mod.action","mod_id":"../evil","action_id":"click"}
+  [ui] {"ok":false,"error":"invalid mod_id"}
+> {"type":"mod.action","mod_id":"untrusted-mod","action_id":"../x"}
+  [ui] {"ok":false,"error":"invalid action_id"}
+> {"type":"mod.action","mod_id":"untrusted-mod","action_id":"click","payload_len":-1}
+  [ui] parse: payload_len must be a non-negative integer
+> {"type":"mod.action","mod_id":"untrusted-mod","action_id":"click","payload_len":65536}
+  [ui] {"ok":true,"data":{"mod_id":"untrusted-mod","action_id":"click","payload_len":65536}}
+> {"type":"mod.action","mod_id":"untrusted-mod","action_id":"click","payload_len":65537}
+  [ui] {"ok":true,"data":{"mod_id":"untrusted-mod","action_id":"click","payload_len":65536}}
+each script control panel:7 mod:attacker:all > {"type":"mod.action","mod_id":"other","action_id":"click"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+  [panel:7] {"ok":false,"error":"not allowed for this caller"}
+  [mod:attacker:all] {"ok":false,"error":"not allowed for this caller"}

@@ -17,8 +17,8 @@ as ui
   [ui] {"ok":false,"error":"invalid metric in mod.toml"}
 > {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\nbaseline_metric = -1\n", "init_lua": "return 1"}
   [ui] {"ok":false,"error":"baseline_metric must be a finite non-negative number"}
-> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\nclaim = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\nbaseline_metric = 0\n", "init_lua": "return 1"}
-  [ui] {"ok":true,"data":{"id":"x","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "x", "manifest_toml": "id = \"x\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\nclaim = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\nmetric = \"mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm\"\nbaseline_metric = 0\ncapabilities = [\"display\", \"send_text\"]\n", "init_lua": "return 1"}
+  [ui] {"ok":true,"data":{"id":"x","status":"loaded","host_mode":"isolated"}}
   @ data/mod-state.json mods.x.approved_hash = "<hash>"
   @ data/mod-state.json mods.x.archived = false
   @ data/mod-state.json mods.x.baseline_metric = 0
@@ -68,22 +68,30 @@ as mod:focus_helper:display
 > {"type":"mod_report_error","kind":"ok","error":""}
   [mod:focus_helper:display] {"ok":true,"data":{"mod_id":"focus_helper","disabled":false}}
 as ui
-reply mods[*].id mods[*].claim mods[*].metric mods[*].use_count mods[*].baseline_metric mods[*].current_metric mods[*].archived
+reply mods[*].*caps* mods[*].id mods[*].claim mods[*].metric mods[*].use_count mods[*].baseline_metric mods[*].current_metric mods[*].archived
 > {"type":"mod_list"}
   [ui] {"ok":true}
   = mods[0].archived = false
   = mods[0].baseline_metric = 12.5
+  = mods[0].caps.# = 2
+  = mods[0].caps[0] = "display"
+  = mods[0].caps[1] = "read_state"
   = mods[0].claim = "Cuts wait time in half"
   = mods[0].current_metric = 3
   = mods[0].id = "focus_helper"
   = mods[0].metric = "commands.open_session"
+  = mods[0].pending_caps.# = 0
   = mods[0].use_count = 2
   = mods[1].archived = false
   = mods[1].baseline_metric = 0
+  = mods[1].caps.# = 2
+  = mods[1].caps[0] = "display"
+  = mods[1].caps[1] = "send_text"
   = mods[1].claim = "<hash><hash><hash>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   = mods[1].current_metric = -1
   = mods[1].id = "x"
   = mods[1].metric = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+  = mods[1].pending_caps.# = 0
   = mods[1].use_count = 0
 # a new core: what mod-state.json kept
 set mods restart
@@ -98,17 +106,25 @@ set mods restart
   [ui] {"ok":true}
   = mods[0].archived = false
   = mods[0].baseline_metric = 12.5
+  = mods[0].caps.# = 2
+  = mods[0].caps[0] = "display"
+  = mods[0].caps[1] = "read_state"
   = mods[0].claim = "Cuts wait time in half"
   = mods[0].current_metric = 3
   = mods[0].id = "focus_helper"
   = mods[0].metric = "commands.open_session"
+  = mods[0].pending_caps.# = 0
   = mods[0].use_count = 2
   = mods[1].archived = false
   = mods[1].baseline_metric = 0
+  = mods[1].caps.# = 2
+  = mods[1].caps[0] = "display"
+  = mods[1].caps[1] = "send_text"
   = mods[1].claim = "<hash><hash><hash>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   = mods[1].current_metric = -1
   = mods[1].id = "x"
   = mods[1].metric = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+  = mods[1].pending_caps.# = 0
   = mods[1].use_count = 0
 
 # -- metrics are saved debounced: use alone does not write mod-state.json; stopping the hosts does

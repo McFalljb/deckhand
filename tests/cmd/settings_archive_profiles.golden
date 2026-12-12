@@ -100,9 +100,15 @@ reply profiles.# archived[*].role archived[*].scope_kind archived[*].path archiv
   = profiles.# = 4
 show subagent_export claude
   claude: worker reviewer researcher simplifier
+show subagent_export claude $HOME/proj
+  claude: worker reviewer researcher simplifier
+show subagent_export pi
+  pi: worker reviewer researcher simplifier
 show subagent_export pi $HOME/proj
   pi: worker reviewer researcher simplifier
 show subagent_export codex
+  codex: worker reviewer researcher simplifier
+show subagent_export codex $HOME/proj
   codex: worker reviewer researcher simplifier
 reply subagent_issues.#
 > {"type":"rule_drift_lint"}
@@ -148,6 +154,21 @@ reply
   @ notes/instructions/agents/api-reviewer.md = "---\nname: api-reviewer\ndescription: \"Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.\"\nmode: read-only\nthinking: high\ncrossProvider: true\ntools: [read, " (562 bytes)
 show subagent_export claude
   claude: worker reviewer researcher simplifier api-reviewer
+# the same bytes: its hash is the one it had when archived (bf9a7551..)
+reply profiles[*].role profiles[*].hash
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = profiles[0].hash = ""
+  = profiles[0].role = "worker"
+  = profiles[1].hash = ""
+  = profiles[1].role = "reviewer"
+  = profiles[2].hash = ""
+  = profiles[2].role = "researcher"
+  = profiles[3].hash = ""
+  = profiles[3].role = "simplifier"
+  = profiles[4].hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"
+  = profiles[4].role = "api-reviewer"
+reply
 > {"type":"ledger_check","id":"rule:agents/api-reviewer.md"}
   [ui] {"ok":true,"data":{"ok":true,"checked":1,"clean":1,"out_of_band":[]}}
 

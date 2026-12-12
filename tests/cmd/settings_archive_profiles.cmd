@@ -40,8 +40,11 @@ reply
 reply profiles.# archived[*].role archived[*].scope_kind archived[*].path archived[*].archived_ts archived[*].hash archived[*].mode archived[*].description custom_files[*].already_in_deckhand
 > {"type":"subagent_profiles_get"}
 show subagent_export claude
+show subagent_export claude $HOME/proj
+show subagent_export pi
 show subagent_export pi $HOME/proj
 show subagent_export codex
+show subagent_export codex $HOME/proj
 reply subagent_issues.#
 > {"type":"rule_drift_lint"}
 
@@ -59,6 +62,10 @@ reply
 > {"type":"subagent_profile_archive","role":"api-reviewer","archived":false,"expected_hash":"wronghash"}
 > {"type":"subagent_profile_archive","role":"api-reviewer","archived":false}
 show subagent_export claude
+# the same bytes: its hash is the one it had when archived (bf9a7551..)
+reply profiles[*].role profiles[*].hash
+> {"type":"subagent_profiles_get"}
+reply
 > {"type":"ledger_check","id":"rule:agents/api-reviewer.md"}
 
 # -- purge: gone for good, with its ledger snapshots; not undoable

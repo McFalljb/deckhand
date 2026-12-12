@@ -636,7 +636,7 @@ atlas_problems_recurring_failure_sql :: proc(scope_dedup: string, allocator := c
 	return fmt.aprintf(`
 		SELECT es.val, COALESCE(op.val, ''), s.session_id,
 		       tc.ts_ms, tc.duration_ms, tc.dur_reliable,
-		       s.path, s.parent_session_id, tc.turn_idx, tc.tool_id
+		       s.path, s.parent_session_id, tc.turn_idx, tc.tool_id, tc.id, tc.call_id_hash
 		FROM tool_calls tc
 		JOIN sources s ON s.source_id = tc.source_id
 		JOIN tool_strings es ON es.id = tc.err_sig_id
@@ -696,6 +696,7 @@ Op_Accum :: struct { count: int, total_ms: i64 }
 @(private = "file")
 Prob_Group_Accum :: struct {
 	hit_tool: i64, // recurring_failure only; zero if missing or mixed
+	hit_rows: [INVESTIGATE_MAX_SESSIONS]i64,
 	cur_calls, prev_calls, unreliable_calls: int,
 	reliable_ms, min_ts_ms, max_ts_ms:       i64,
 	sessions:                                map[string]struct{},
@@ -765,6 +766,11 @@ atlas_prob_scan_groups :: proc(ctx: ^Prob_Ctx, sql_fn: proc(string, runtime.Allo
 				parent_sid := sq.column_text(st, 7)
 				turn_idx := int(sq.column_int64(st, 8))
 				if rsid := atlas_prob_root_key(ctx, sid, spath, parent_sid); rsid != "" {
+					// Freeze only row identities, one per distinct detector root. This
+					// sample must never cap the numerator or denominator.
+					if track_ops && len(g.sessions) < len(g.hit_rows) && rsid not_in g.sessions && sq.column_int64(st, 11) != 0 {
+						g.hit_rows[len(g.sessions)] = sq.column_int64(st, 10)
+					}
 					g.sessions[rsid] = {}
 				}
 				atlas_prob_add_evidence_ref(&g.evidence_refs, sid, spath, turn_idx)
@@ -918,7 +924,7 @@ atlas_detect_recurring_failure :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_Prob
 			g.min_ts_ms, g.max_ts_ms, f64(g.cur_calls) * ATLAS_PROB_ERR_MINS_PER_CALL, g.ops, alloc,
 			sessions_map = g.sessions, ev_refs = g.evidence_refs[:],
 		)
-		out[len(out^) - 1].fix.tool_id = g.hit_tool
+		out[len(out^) - 1].fix = {tool_id = g.hit_tool, hit_rows = g.hit_rows}
 	}
 	return ""
 }
@@ -2349,11 +2355,14 @@ Atlas_Fix_Target :: struct {
 	key, tool:                  string,
 	tool_id:                    i64,
 	hits, opportunities:        int,
+	hit_rows:                   [INVESTIGATE_MAX_SESSIONS]i64,
 	row:                        [32]u8, // filled only on the exact Case row during sync
 }
 
 // One grouped scan for all surviving groups, in the combined detector's
 // transaction. Never substitute total calls or the weekly op denominator.
+// chunks_complete tracks FTS, deliberately off for subagents. The source
+// and stats partial-scan checks (atlas_case_step_totals) cover tool data.
 @(private = "package")
 atlas_fix_capture :: proc(db: ^sq.DB, snap: Atlas_Problems_Refresh_Snap, detected: []Atlas_Problem, total: i64) -> bool {
 	sc := snap.scope
@@ -2369,7 +2378,7 @@ atlas_fix_capture :: proc(db: ^sq.DB, snap: Atlas_Problems_Refresh_Snap, detecte
 			WHERE tc.ts_ms BETWEEN ?1 AND ?2 AND s.kind = 'transcript'%s
 			GROUP BY tc.tool_id, s.source_id)
 		SELECT c.tool_id, t.val, SUM(c.n), MAX(
-			s.tool_calls_ver != ?%d OR s.chunks_complete != 1 OR s.inode = 0 OR s.mtime_ns <= 0 OR s.size <= 0
+			s.tool_calls_ver != ?%d OR s.turn_count < 0 OR s.skipped_oversized_lines != 0 OR s.inode = 0 OR s.mtime_ns <= 0 OR s.size <= 0
 			OR s.harness NOT IN ('pi','claude') OR s.session_id = ''
 			OR EXISTS (SELECT 1 FROM sources x WHERE x.source_id = s.source_id AND x.path != s.path)
 			OR EXISTS (SELECT 1 FROM sources x WHERE x.session_id = s.session_id AND x.path != s.path))
@@ -2396,7 +2405,7 @@ atlas_fix_capture :: proc(db: ^sq.DB, snap: Atlas_Problems_Refresh_Snap, detecte
 		t := tools[p.fix.tool_id]
 		if p.detector != "recurring_failure" || p.group_key == "" || len(p.group_key) > TOOL_ERR_SIG_MAX_BYTES || t.count < p.count do continue
 		p.fix = {policy = ATLAS_FIX_POLICY, schema = TOOL_CALLS_SCHEMA_VER, normalizer = TOOL_CALLS_NORMALIZER_VER,
-		         key = p.group_key, tool = t.name, tool_id = p.fix.tool_id, hits = p.count, opportunities = t.count}
+		         key = p.group_key, tool = t.name, tool_id = p.fix.tool_id, hits = p.count, opportunities = t.count, hit_rows = p.fix.hit_rows}
 		eligible = true
 	}
 	return eligible
@@ -2441,7 +2450,7 @@ atlas_problems_refresh_state_with_snap :: proc(
 	if snap.observed_tick._nsec > atlas_case_rejected_through() && snap.learning_active && normaliser_ver == TOOL_CALLS_NORMALIZER_VER && snap.retention_days >= ATLAS_PROBLEMS_DEFAULT_DAYS {
 		if sb, ok := memory_lstat(snap.db_path); ok && posix.S_ISREG(sb.st_mode) {
 			obs.snap = snap
-			obs.inode = u64(sb.st_ino)
+			obs.inode, obs.device = u64(sb.st_ino), u64(sb.st_dev)
 		}
 	}
 	ro_db, db_status, oerr := atlas_prob_open_ro_db(snap.db_path)
@@ -2847,8 +2856,6 @@ atlas_problems_apply :: proc(c: Atlas_Problems, caller: Caller, request_id: u64 
 
 @(private = "package")
 Atlas_Problem_Occurrence :: struct {
-	stamp: Disk_Stamp, // internal, for scoped Investigator only
-	source_id: i64,
 	session_id, parent_session_id, subagent_run, agent_role, harness, project, op: string,
 	turn_idx, retry_pos, turn_count:                                               int,
 	ts, duration_ms:                                                               i64,
@@ -3168,7 +3175,7 @@ atlas_prob_occ_query :: proc(
 		SELECT s.session_id, s.path, s.parent_session_id, s.subagent_run, s.is_subagent,
 		       s.harness, s.canonical_project, s.project_path,
 		       tc.turn_idx, tc.ts_ms, COALESCE(op.val, ''), tc.duration_ms, tc.retry_pos,
-		       COALESCE(s.turn_count, 0), COALESCE(st.agent_role, ''), s.size, s.mtime_ns, s.inode, s.source_id
+		       COALESCE(s.turn_count, 0), COALESCE(st.agent_role, '')
 		%s
 		ORDER BY tc.ts_ms DESC, tc.id DESC
 		LIMIT %d OFFSET %d
@@ -3201,8 +3208,6 @@ atlas_prob_occ_query :: proc(
 			project           = mq_project_label_from_snap(canon != "" ? canon : raw_proj, job.project_labels[:]),
 			turn_idx          = int(sq.column_int64(pst, 8)),
 			turn_count        = int(sq.column_int64(pst, 13)),
-			source_id         = memory_session_id_valid(raw_sid) ? sq.column_int64(pst, 18) : 0,
-			stamp             = {size = sq.column_int64(pst, 15), mtime = sq.column_int64(pst, 16), inode = u64(sq.column_int64(pst, 17))},
 			ts                = sq.column_int64(pst, 9) / 1000,
 			op                = atlas_problem_sanitize_text(sq.column_text(pst, 10), TOOL_OP_CLASS_MAX_BYTES),
 			duration_ms       = sq.column_int64(pst, 11),

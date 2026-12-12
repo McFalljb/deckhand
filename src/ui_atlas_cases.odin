@@ -641,7 +641,7 @@ atlas_case_inv_done :: proc(i: int, r: core.Result) {
 	e := &atlas_cases.invs[i]
 	if !r.ok || r.data == "" {
 		atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", r.error != "" ? r.error : "it did not finish"))
-		atlas_res_refresh(.Cases)
+		if e.fix_capture == 0 do atlas_res_refresh(.Cases)
 		return
 	}
 	if !atlas_cases.inv_arena_init {
@@ -654,7 +654,7 @@ atlas_case_inv_done :: proc(i: int, r: core.Result) {
 		return
 	}
 	if (w.routing.outcome == "unverified") != (e.fix_capture != 0) ||
-	   (e.fix_capture != 0 && (!atlas_case_fix_current(e) || w.case_id != e.case_id || w.routing.proposal_id != "")) {
+	   (e.fix_capture != 0 && (!atlas_case_fix_current(e) || w.case_id != e.case_id || w.routing.proposal_id != "" || w.finding_md_path != "" || w.finding_json_path != "")) {
 		atlas_case_inv_fail(i, "Observation changed. Refresh Cases and try again.")
 		return
 	}
@@ -1294,7 +1294,10 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 		ui_err_line(e.err, w, max_lines = 3)
 	case .Done:
 		if !atlas_case_fix_current(e) do return
-		if e.fix_capture != 0 do atlas_wrap_text("Fix investigation · unverified · not tracked", w, th.text_secondary, 2)
+		if e.fix_capture != 0 {
+			atlas_wrap_text("Temporary Fix investigation · unverified · not tracked", w, th.text_secondary, 2)
+			atlas_wrap_text(fmt.tprintf("%d observed hits / %d eligible calls · 14 days through %s · all projects, default accounts at cutoff + Pi", c.observed_hits, c.observed_opportunities, atlas_fmt_local_ts(atlas_cases.list.observed_at)), w, th.text_secondary, 4)
+		}
 		f := &e.result.finding
 		fw := max(px(60), w - px(2 * SP_2))
 		if clay.UI(clay.ID("atlas_case_find", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel, border_col = with_alpha(th.accent, 0.45))) {
@@ -1322,9 +1325,12 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 			refs := make([dynamic]string, 0, len(f.evidence_refs), context.temp_allocator)
 			for ref in f.evidence_refs {
 				if !ref.verified do continue
+				if e.fix_capture != 0 && ref.why != "" {
+					atlas_wrap_text(fmt.tprintf("Hit at turn %d: %s", ref.from_turn, ref.why), fw, th.text_secondary, 3)
+				}
 				append(&refs, ref.from_turn == ref.to_turn ? fmt.tprintf("%s#%d", ref.session_id, ref.from_turn) : fmt.tprintf("%s#%d-%d", ref.session_id, ref.from_turn, ref.to_turn))
 			}
-			atlas_case_ref_chips(refs[:], fmt.tprintf("%s·finding", c.case_id), fw, "atlas_ev_casef", u32(i), label = e.fix_capture != 0 ? "Cited hit turns:" : "Verified evidence:")
+			atlas_case_ref_chips(refs[:], fmt.tprintf("%s·finding", c.case_id), fw, "atlas_ev_casef", u32(i), label = e.fix_capture != 0 ? "Cited hits (open context):" : "Verified evidence:")
 			if e.result.total_citations > 0 {
 				atlas_wrap_text(fmt.tprintf("%d of %d citations checked against the sessions", e.result.verified_citations, e.result.total_citations), fw, th.text_muted, 1)
 			}

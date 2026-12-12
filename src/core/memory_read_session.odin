@@ -532,6 +532,16 @@ memory_compact_tool_output :: proc(raw_out: string, alloc: runtime.Allocator) ->
 	return strings.clone(red, alloc)
 }
 
+// Optional private Investigator selector. The index's turn is the count
+// BEFORE assistant prose on the call line. Citation turns are the reader's
+// anchors AFTER prose. Only return the exact, unique pair, never its neighbours.
+@(private = "package")
+Memory_Hit :: struct {
+	call_hash, ts_ms: i64,
+	indexed_turn:     int,
+	tool, key:        string,
+}
+
 // Streams prose turns [from_turn..to_turn] (and optional redacted tool calls/results anchored to
 // those turns) directly from an already-validated posix.FD (zero TOCTOU). Supports both plain
 // .jsonl (with bounded turn->byte-offset checkpoint cache) and Codex .jsonl.zst (hard 64 MiB
@@ -547,6 +557,7 @@ memory_read_transcript_turn_window :: proc(
 	include_tools: bool,
 	cancel_flag: ^bool,
 	alloc: runtime.Allocator,
+	hit: ^Memory_Hit = nil,
 ) -> Memory_Turn_Window_Result {
 	res := Memory_Turn_Window_Result{
 		turns = make([dynamic]Memory_Window_Turn, 0, min(to_turn - from_turn + 1, 32), alloc),
@@ -563,7 +574,7 @@ memory_read_transcript_turn_window :: proc(
 	start_turn := 0
 	start_offset: i64 = 0
 	start_prov: Claude_Session_Provenance
-	if !is_zst && from_turn > 1 {
+	if hit == nil && !is_zst && from_turn > 1 {
 		if cp, found := memory_turn_cache_lookup(cache_key, from_turn); found && cp.offset > 0 && cp.offset < stamp.size {
 			if posix.lseek(fd, posix.off_t(cp.offset), .SET) >= 0 {
 				start_turn = cp.turn
@@ -574,6 +585,11 @@ memory_read_transcript_turn_window :: proc(
 	}
 
 	Scan_Ctx :: struct {
+		hit:                     ^Memory_Hit,
+		tracker:                 Tool_Call_Tracker,
+		call_id, failure:        string,
+		call_turn, result_turn:  int,
+		ambiguous:               bool,
 		alloc:                   runtime.Allocator,
 		harness:                 string,
 		from_turn:               int,
@@ -602,15 +618,43 @@ memory_read_transcript_turn_window :: proc(
 		harness            = harness,
 		from_turn          = from_turn,
 		to_turn            = to_turn,
-		include_tools      = include_tools,
+		include_tools      = include_tools && hit == nil,
+		hit                = hit,
 		turn_idx           = start_turn,
 		prov               = start_prov,
 		prov_before_line   = start_prov,
 		turns              = &res.turns,
 		pending_pre_tools  = make([dynamic]string, 0, 4, alloc),
 		new_checkpoints    = make([dynamic]Memory_Turn_Checkpoint, 0, 8, alloc),
-		record_checkpoints = !is_zst,
+		record_checkpoints = !is_zst && hit == nil,
 		last_cp_turn       = start_turn,
+	}
+
+	if hit != nil {
+		if hit.call_hash == 0 || !include_tools || (harness != "claude" && harness != "pi") do return res
+		tool_tracker_init(&sctx.tracker, "", "", alloc)
+	}
+	match_call :: proc(c: ^Scan_Ctx, part: json.Object, inp: json.Value, ts: i64) {
+		id := string(part["id"].(json.String) or_else "")
+		if tool_calls_hash64(id) != c.hit.call_hash do return
+		name := string(part["name"].(json.String) or_else "")
+		if c.call_id != "" || id == "" || name == "" || c.turn_idx != c.hit.indexed_turn {
+			c.ambiguous = true
+			return
+		}
+		c.call_id = strings.clone(id, c.alloc)
+		tool_tracker_record_call(&c.tracker, id, name, inp, ts, 1, c.turn_idx, "")
+		c.call_turn = -1
+	}
+	match_result :: proc(c: ^Scan_Ctx, id, text: string, is_err: bool, ts: i64) {
+		if tool_calls_hash64(id) != c.hit.call_hash do return
+		if c.call_id != id || c.call_turn <= 0 || c.result_turn != 0 {
+			c.ambiguous = true
+			return
+		}
+		_, _ = tool_tracker_record_result(&c.tracker, id, "", is_err, text, ts, c.turn_idx, "")
+		c.failure = memory_compact_tool_output(text, c.alloc)
+		c.result_turn = -1
 	}
 
 	attach_tool :: proc(c: ^Scan_Ctx, note: string) {
@@ -642,6 +686,7 @@ memory_read_transcript_turn_window :: proc(
 		}
 
 		c.turn_idx += 1
+		if c.hit != nil do return true // scan through EOF for duplicate identities
 		if c.turn_idx > c.to_turn {
 			c.saw_more_after_to = true
 			return false // stop scanning immediately
@@ -668,6 +713,12 @@ memory_read_transcript_turn_window :: proc(
 	process_line :: proc(c: ^Scan_Ctx, line: string, line_start_offset: i64, line_alloc: runtime.Allocator) -> bool {
 		o, o_ok := memory_parse_jsonl_object(line, line_alloc)
 		if !o_ok do return true
+		ts: i64
+		if c.hit != nil do ts = tool_calls_parse_iso_ms(string(o["timestamp"].(json.String) or_else ""))
+		defer if c.hit != nil {
+			if c.call_turn == -1 do c.call_turn = c.turn_idx
+			if c.result_turn == -1 do c.result_turn = c.turn_idx
+		}
 
 		switch c.harness {
 		case "claude":
@@ -701,6 +752,7 @@ memory_read_transcript_turn_window :: proc(
 							strings.write_string(&tb, string(txt))
 						}
 					case "tool_use":
+						if c.hit != nil && role == "assistant" do match_call(c, po, po["input"], ts)
 						if c.include_tools {
 							tname, _ := po["name"].(json.String)
 							args := memory_compact_tool_args(po["input"], c.alloc)
@@ -708,7 +760,7 @@ memory_read_transcript_turn_window :: proc(
 							append(&line_tools, note)
 						}
 					case "tool_result":
-						if c.include_tools {
+						if c.include_tools || c.hit != nil {
 							is_err, _ := po["is_error"].(json.Boolean)
 							out_txt := ""
 							#partial switch rc in po["content"] {
@@ -725,6 +777,10 @@ memory_read_transcript_turn_window :: proc(
 									}
 								}
 								out_txt = strings.to_string(rb)
+							}
+							if c.hit != nil {
+								if role == "user" do match_result(c, string(po["tool_use_id"].(json.String) or_else ""), out_txt, bool(is_err), ts)
+								continue
 							}
 							status := is_err ? "error" : "ok"
 							comp := memory_compact_tool_output(out_txt, c.alloc)
@@ -759,6 +815,12 @@ memory_read_transcript_turn_window :: proc(
 			msg, msg_ok := o["message"].(json.Object)
 			if !msg_ok do return true
 			role, _ := msg["role"].(json.String)
+			if c.hit != nil && ts <= 0 {
+				#partial switch x in msg["timestamp"] {
+				case json.Integer: ts = tool_calls_norm_ts_ms(i64(x))
+				case json.Float: ts = tool_calls_norm_ts_ms(i64(x))
+				}
+			}
 			switch role {
 			case "user", "assistant":
 				tb := strings.builder_make(line_alloc)
@@ -778,10 +840,11 @@ memory_read_transcript_turn_window :: proc(
 								strings.write_string(&tb, string(txt))
 							}
 						case "toolCall", "tool_use":
-							if c.include_tools && role == "assistant" {
+							if (c.include_tools || c.hit != nil) && role == "assistant" {
 								tname, _ := po["name"].(json.String)
 								inp := po["arguments"]
 								if inp == nil do inp = po["input"]
+								if c.hit != nil { match_call(c, po, inp, ts); continue }
 								args := memory_compact_tool_args(inp, c.alloc)
 								note := args != "" ? fmt.aprintf("[tool_call: %s] %s", string(tname), args, allocator = c.alloc) : fmt.aprintf("[tool_call: %s]", string(tname), allocator = c.alloc)
 								append(&line_tools, note)
@@ -806,7 +869,7 @@ memory_read_transcript_turn_window :: proc(
 				return keep
 
 			case "toolResult":
-				if c.include_tools {
+				if c.include_tools || c.hit != nil {
 					tname, _ := msg["toolName"].(json.String)
 					is_err, _ := msg["isError"].(json.Boolean)
 					out_txt := ""
@@ -824,6 +887,10 @@ memory_read_transcript_turn_window :: proc(
 							}
 						}
 						out_txt = strings.to_string(rb)
+					}
+					if c.hit != nil {
+						match_result(c, string(msg["toolCallId"].(json.String) or_else ""), out_txt, bool(is_err), ts)
+						return true
 					}
 					status := is_err ? "error" : "ok"
 					comp := memory_compact_tool_output(out_txt, c.alloc)
@@ -1224,6 +1291,16 @@ memory_read_transcript_turn_window :: proc(
 		return res
 	}
 
+	if hit != nil {
+		if sctx.ambiguous || res.scan_capped || sctx.skipped_oversized_lines != 0 || len(sctx.tracker.rows) != 1 ||
+		   sctx.result_turn != sctx.call_turn || sctx.call_turn < 1 { return res }
+		row := sctx.tracker.rows[0]
+		if !row.is_error || row.is_benign_err || row.tool_name != hit.tool || row.err_sig != hit.key || row.ts_ms != hit.ts_ms { return res }
+		notes := make([dynamic]string, 0, 2, alloc)
+		append(&notes, fmt.aprintf("[tool_call: %s]", hit.tool, allocator = alloc))
+		append(&notes, fmt.aprintf("[tool_result: error] %s", sctx.failure, allocator = alloc))
+		append(&res.turns, Memory_Window_Turn{turn_idx = sctx.call_turn, tool_notes = notes})
+	}
 	res.skipped_oversized_lines = sctx.skipped_oversized_lines
 	res.saw_more_after_to = sctx.saw_more_after_to
 	res.ok = true

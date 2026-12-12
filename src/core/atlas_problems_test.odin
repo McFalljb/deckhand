@@ -4974,6 +4974,7 @@ atlas_fix_capture_closed_window_and_bridge :: proc(t: ^testing.T) {
 	ap_insert_call(db, {source_id = other, ts_ms = start})
 	ap_insert_call(db, {source_id = pi, ts_ms = start-1})
 	ap_insert_call(db, {source_id = pi, ts_ms = now*1000+1})
+	testing.expect_value(t, sq.exec(db, fmt.tprintf("UPDATE sources SET is_subagent=1,chunks_complete=0 WHERE source_id=%d", cl)), "")
 	for n in ([]int{0, 20_000}) {
 		if n > 0 {
 			testing.expect_value(t, sq.exec(db, fmt.tprintf(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<%d)

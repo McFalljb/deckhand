@@ -116,6 +116,7 @@ Window_Link :: struct {
 		visible_serial: u64, // only after this window explicitly reported hidden:false
 		nonce: i64, // belongs to the connection; replacing or cancelling a watch never resets it
 		id, capture: i64, // one replaceable offer; capture stays on this end
+		insights_tab: u64, // the native tab visible when this watch was registered
 		fix_revision: u64, // rejection snapshot of the latest completed native projection
 		available: bool,
 	},
@@ -203,7 +204,7 @@ link_case_visible :: proc() -> bool {
 
 @(private = "package")
 Atlas_Fix_Request :: struct {
-	mount: u64,
+	mount, serial: u64,
 	watch, capture: i64,
 }
 
@@ -211,8 +212,20 @@ Atlas_Fix_Request :: struct {
 atlas_fix_mount: u64 // atomic: worker checks revocation without dereferencing a window
 
 @(private = "package")
+atlas_fix_insights_tab :: proc() -> u64 {
+	s := cur_view()
+	if s == nil || !s.home || s.machine != 0 do return 0
+	for t in s.tabs {
+		if v, ok := t.kind.(Atlas_View_Tab); ok && v.view == .Insights && session_tab_shown(s, t.id) do return t.id
+	}
+	return 0
+}
+
+@(private = "package")
 atlas_fix_native_current :: proc(req: Atlas_Fix_Request) -> bool {
-	return atlas_case_window() && link_case_visible() && req.mount == sync.atomic_load(&atlas_fix_mount) && req.watch > 0 &&
+	return atlas_case_window() && link_case_visible() && link.serial == req.serial &&
+	       link.case_watch.insights_tab != 0 && link.case_watch.insights_tab == atlas_fix_insights_tab() &&
+	       req.mount == sync.atomic_load(&atlas_fix_mount) && req.watch > 0 &&
 	       link.case_watch.id == req.watch && req.capture > 0 && link.case_watch.capture == req.capture
 }
 
@@ -241,7 +254,7 @@ link_case_read :: proc(caller: Caller, watch, nonce: i64) {
 		if atlas_learning_active() && !atlas_case_fallback_active() &&
 		   capture == sync.atomic_load(&atlas_case_synced_ns) && capture > atlas_case_rejected_through() {
 			native := caller
-			native.case_fix = {sync.atomic_load(&atlas_fix_mount), watch, capture}
+			native.case_fix = {sync.atomic_load(&atlas_fix_mount), link.serial, watch, capture}
 			r := atlas_cases_project({include_muted = true, evidence = true}, native, "", "", capture)
 			if !r.ok || len(r.data) > ATLAS_CASE_SNAPSHOT_MAX_BYTES {
 				atlas_case_reject(capture)
@@ -359,7 +372,14 @@ core_detach_window :: proc(keep_transport := false) {
 window_link_drain_starts :: proc() {if link != nil && link.on_drain != nil do link.on_drain()}
 
 // Something the window shows changed (window_state_changed): the next flush looks.
-window_link_dirty :: proc() {if link != nil do link.dirty = true}
+window_link_dirty :: proc() {
+	if link == nil do return
+	link.dirty = true
+	if link.case_watch.insights_tab != 0 && link.case_watch.insights_tab != atlas_fix_insights_tab() {
+		link.case_watch.insights_tab, link.case_watch.fix_revision = 0, 0
+		sync.atomic_add(&atlas_fix_mount, 1)
+	}
+}
 
 Waiting_Toast :: struct {
 	text: string, // heap
@@ -868,8 +888,12 @@ window_msg_parse :: proc(text: string) -> (m: Window_Msg, err: string) {
 		m.kind = .State
 	case "term.attached", "term.scroll":
 		m.kind = .Term
-	case "result", "finished":
-		m.kind = type == "result" ? .Result : .Finished
+	case "result", "finished", "case.result", "case.finished":
+		m.kind = (type == "result" || type == "case.result") ? .Result : .Finished
+		if type == "case.finished" || type == "case.result" {
+			m.case_watch = i64(obj["watch"].(json.Integer) or_else 0)
+			if m.case_watch <= 0 do return {}, "missing watch"
+		}
 		m.id, _ = obj["id"].(json.String)
 		if n, is := obj["request_id"].(json.Integer); is && n >= 0 do m.request_id = u64(n)
 		ro, rok := obj["result"].(json.Object)
@@ -1126,6 +1150,32 @@ link_follow :: proc(r: Result, request_id: u64) {
 	link.following[request_id] = true
 }
 
+@(private = "file")
+link_fix_frame :: proc(id: u64, watch: i64, result: Result, request := "") -> string {
+	b := strings.builder_make(context.temp_allocator)
+	kind := request == "" ? "case.finished" : "case.result"
+	fmt.sbprintf(&b, `{{"v":%d,"type":"%s","watch":%d,"request_id":%d,"id":`, PROTOCOL_VERSION, kind, watch, id)
+	json_quote(&b, request)
+	strings.write_string(&b, `,"result":`)
+	write_result(&b, result)
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
+// Scoped diagnoses and failures are not events. Only the native connection
+// that requested this investigation can receive its single terminal frame.
+@(private = "package")
+window_link_fix_finished :: proc(ctx: ^Investigate_Async_Context, id: u64, res: Result) {
+	if !atlas_case_window() || link.serial != ctx.fix.serial do return
+	if _, had := delete_key(&link.following, id); !had do return
+	text := link_fix_frame(id, ctx.fix.watch, res)
+	if res.ok {
+		if why := investigate_fix_check(ctx, final_use = true); why != "" do text = link_fix_frame(id, ctx.fix.watch, fail(ATLAS_FIX_STALE))
+	}
+	if !atlas_case_window() || link.serial != ctx.fix.serial do return
+	if !link_send(text) do cw.sock_close(link.sock)
+}
+
 // Every event (emit_event): a finished the window follows, as
 // {"type":"finished","request_id":N,"result":{...}}. Main thread.
 window_link_finished :: proc(ev: Event) {
@@ -1204,12 +1254,15 @@ link_message :: proc(text: string) -> (command: bool) {
 			link_reply_now(id, fail(ATLAS_FIX_STALE), 0)
 			return
 		}
-		caller.case_fix = {sync.atomic_load(&atlas_fix_mount), i64(obj["watch"].(json.Integer) or_else 0), i64(obj["capture"].(json.Integer) or_else 0)}
+		caller.case_fix = {sync.atomic_load(&atlas_fix_mount), link.serial, i64(obj["watch"].(json.Integer) or_else 0), i64(obj["capture"].(json.Integer) or_else 0)}
 		if !atlas_fix_native_current(caller.case_fix) || link.case_watch.fix_revision == 0 {
 			link_reply_now(id, fail(ATLAS_FIX_STALE), 0)
 			return
 		}
-		link_run(Atlas_Investigate{case_id = cid}, caller, id, true, "")
+		res, rid := inbox_run_now(Atlas_Investigate{case_id = cid}, caller)
+		if !atlas_case_window() || link.serial != caller.case_fix.serial do return
+		link_follow(res, rid)
+		if !link_send(link_fix_frame(rid, caller.case_fix.watch, res, id)) do cw.sock_close(link.sock)
 	case "case.read":
 		caller := link_command_caller(obj)
 		if !link_case_native(obj, caller) do return
@@ -1261,7 +1314,8 @@ link_message :: proc(text: string) -> (command: bool) {
 				if watch > 0 {
 					w := &link.case_watch
 					w.id, w.capture, w.available, w.fix_revision = watch, sync.atomic_load(&atlas_case_synced_ns), false, 0
-					caller.case_fix = {sync.atomic_add(&atlas_fix_mount, 1) + 1, watch, w.capture}
+					w.insights_tab = atlas_fix_insights_tab()
+					caller.case_fix = {sync.atomic_add(&atlas_fix_mount, 1) + 1, link.serial, watch, w.capture}
 				}
 				if link.case_reject_sent == nil do link.case_reject_sent = atlas_case_rejected_through()
 			}

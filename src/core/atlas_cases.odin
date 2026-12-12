@@ -181,7 +181,7 @@ Atlas_Cases_Store :: struct {
 @(private = "package")
 Atlas_Case_Observation :: struct {
 	snap:          Atlas_Problems_Refresh_Snap,
-	inode:         u64,
+	inode, device: u64,
 	step_s:        f64, // zero only when unavailable
 	step_fallback: bool,
 }
@@ -3224,12 +3224,61 @@ atlas_case_fix_eligible :: proc(c: Atlas_Case) -> bool {
 	       c.normalizer_ver == TOOL_CALLS_NORMALIZER_VER && c.linked_proposal_id == "" && c.observed_days > 0 &&
 	       !c.unverified_source && !c.core_stamped && c.origin_project_id == 0 && f.row != {} &&
 	       f.policy == ATLAS_FIX_POLICY && f.schema == TOOL_CALLS_SCHEMA_VER && f.normalizer == c.normalizer_ver &&
-	       f.hits == c.current_hits && f.opportunities >= f.hits && f.hits > 0 && f.key != "" && f.tool != "" &&
+	       f.hit_rows[0] > 0 && f.hits == c.current_hits && f.opportunities >= f.hits && f.hits > 0 && f.key != "" && f.tool != "" &&
 	       c.counter_query == fmt.tprintf("detector=recurring_failure;key=%s", f.key)
 }
 
 @(private = "package")
 ATLAS_FIX_STALE :: "The detector observation changed or expired. Refresh Cases after the next detector pass."
+
+// Resolve the bounded detector sample through the very same connection.
+// No second database open (or all-account query) occurs on a scoped worker.
+@(private = "package")
+atlas_fix_load_hits :: proc(ctx: ^Investigate_Async_Context, alloc: runtime.Allocator) -> bool {
+	sync.guard(&atlas_cases_mu)
+	if !atlas_fix_db_current_locked(ctx.fix.capture) do return false
+	st, err := sq.prepare(atlas_cases_cache.fix_db, `
+		SELECT s.source_id,s.path,s.session_id,s.harness,s.project_path,s.size,s.mtime_ns,s.inode,
+		       tc.call_id_hash,tc.ts_ms,tc.turn_idx,tc.tool_id,es.val
+		FROM tool_calls tc JOIN sources s ON s.source_id=tc.source_id
+		JOIN tool_strings es ON es.id=tc.err_sig_id WHERE tc.id=?1`)
+	if err != "" || st == nil do return false
+	defer sq.finalize(st)
+	target := ctx.case_snap.fix
+	for id in target.hit_rows {
+		if id == 0 do continue
+		sq.reset(st)
+		sq.bind_int64(st, 1, id)
+		if sq.step(st) != sq.ROW do return false
+		path, sid := sq.column_text(st, 1), sq.column_text(st, 2)
+		if sq.column_int64(st, 0) != memory_source_id_for_path(path) || sid != memory_session_id(path) ||
+		   sq.column_int64(st, 11) != target.tool_id || sq.column_text(st, 12) != target.key { return false }
+		if review_path_matches_exclusions(sq.column_text(st, 4), path, ctx.exclusions) do continue
+		ctx.fix_sources[ctx.fix_count] = {
+			path = strings.clone(path, alloc), harness = strings.clone(sq.column_text(st, 3), alloc), sid = strings.clone(sid, alloc),
+			stamp = {size = sq.column_int64(st, 5), mtime = sq.column_int64(st, 6), inode = u64(sq.column_int64(st, 7))},
+			hit = {sq.column_int64(st, 8), sq.column_int64(st, 9), int(sq.column_int64(st, 10)), target.tool, target.key},
+		}
+		ctx.fix_count += 1
+		if sq.step(st) != sq.DONE do return false
+	}
+	return ctx.fix_count > 0
+}
+
+// Last sampled guard after store reads, health bookkeeping and all other
+// blocking work. data_version is never compared across connections.
+@(private = "package")
+atlas_fix_current :: proc(ctx: ^Investigate_Async_Context) -> bool {
+	sync.guard(&atlas_cases_mu)
+	obs := &atlas_cases_cache.store.observation
+	if obs.snap.observed_tick._nsec != ctx.fix.capture || !atlas_cases_cache.meta.valid do return false
+	sb, ok := memory_lstat(ctx.db_path)
+	if !ok || !posix.S_ISREG(sb.st_mode) || u64(sb.st_ino) != obs.inode || u64(sb.st_dev) != obs.device do return false
+	for c in atlas_cases_cache.store.cases {
+		if c.case_id == ctx.case_id do return c.fix == ctx.case_snap.fix && atlas_fix_db_current_locked(ctx.fix.capture)
+	}
+	return false
+}
 
 // Core thread at dispatch, dequeue and harvest; the worker checks the
 // immutable scope and atomic revocation barriers, not the live account UI.

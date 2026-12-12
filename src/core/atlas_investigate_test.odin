@@ -2173,6 +2173,11 @@ atlas_typed_staging_project_rule_signature_scoped :: proc(t: ^testing.T) {
 	testing.expectf(t, rl.proposal_id == legacy_id && rl.note == "already pending", "the older card still matches its own project: %v (want %s)", rl, legacy_id)
 }
 
+@(private = "package")
+inv_fix_before_use: proc()
+@(private = "file")
+inv_fix_write_db: ^sq.DB
+
 @(test)
 atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	when ODIN_OS != .Darwin do return
@@ -2220,26 +2225,25 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	defer sq.close(db)
 	now := time.time_to_unix(time.now())
 	sync.atomic_store(&atlas_problems_test_now_s, now)
-	key :: "bash:build:exit_2"
+	key :: "bash:error: build failed"
 	cid := atlas_case_make_id("err", {"recurring_failure", key}, context.temp_allocator)
+	job := Memory_Sync_Job{db_path = env.db_path, home = env.root, real_home = env.root, pi_sessions_dir = fmt.tprintf("%s/sessions", env.root), retention_days = 30}
+	root := fmt.tprintf("%s/--synthetic--", job.pi_sessions_dir)
+	sub := fmt.tprintf("%s/source-0/example/run-1", root)
+	os.make_directory_all(sub)
 	for i in 0 ..< 3 {
-		path := fmt.tprintf("%s/source-%d.jsonl", env.root, i)
-		inv_write_pi_transcript(path, i == 2 ? "foreign input" : "default input", "test", "error")
-		id, sid := inv_insert_src(db, path, i == 0 ? env.proj_a : env.proj_b, "", "", now)
-		delete(sid)
-		sb, _ := memory_lstat(path)
-		stamp := stamp_of_stat(&sb)
-		testing.expect_value(t, sq.exec(db, fmt.tprintf("UPDATE sources SET tool_calls_ver=%d,mtime_ns=%d,size=%d,inode=%d WHERE source_id=%d", TOOL_CALLS_SCHEMA_VER, stamp.mtime, stamp.size, stamp.inode, id)), "")
-		if i == 2 {
-			testing.expect_value(t, sq.exec(db, fmt.tprintf("UPDATE sources SET harness='claude',account_id='foreign' WHERE source_id=%d", id)), "")
-			continue
+		path := i == 2 ? fmt.tprintf("%s/session.jsonl", sub) : fmt.tprintf("%s/source-%d.jsonl", root, i)
+		body := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&body, `{{"type":"session","id":"test","cwd":%q}}` + "\n", i == 0 ? env.proj_a : env.proj_b)
+		fmt.sbprintf(&body, `{{"type":"message","message":{{"role":"user","content":%q}}}}` + "\n", "adjacent prose")
+		for j in 0 ..< (i == 0 ? 2 : 1) {
+			fmt.sbprintf(&body, `{{"type":"message","message":{{"role":"assistant","content":[%s{{"type":"toolCall","name":"bash","id":"call-%d","arguments":{{"command":"build"}}}}]}}}}` + "\n", i == 0 ? `{"type":"text","text":"running"},` : "", j)
+			fmt.sbprintf(&body, `{{"type":"message","message":{{"role":"toolResult","toolCallId":"call-%d","timestamp":%d,"isError":%v,"content":%q}}}}` + "\n", j, (now-i64(i%2)*14*86400-i64(j))*1000, i != 2, i == 2 ? "success" : "error: build failed")
 		}
-		inv_insert_tc(db, id, (now - i64(i)*14*86400)*1000, key, "build", 1)
-		if i == 0 do inv_insert_tc(db, id, (now - 1)*1000, key, "build", 1)
+		_ = os.write_entire_file(path, strings.to_string(body))
 	}
-	testing.expect_value(t, sq.exec(db, `INSERT INTO tool_calls(source_id,ts_ms,tool_id,is_polling,turn_idx) SELECT source_id,ts_ms,tool_id,1,1 FROM tool_calls`), "")
-	testing.expect_value(t, sq.exec(db, `INSERT INTO tool_strings(val) VALUES ('read');
-		INSERT INTO tool_calls(source_id,ts_ms,tool_id,turn_idx) SELECT source_id,ts_ms,(SELECT id FROM tool_strings WHERE val='read'),1 FROM tool_calls LIMIT 1`), "")
+	stats, index_err := memory_sync_run_job(&job)
+	if !testing.expectf(t, index_err == "" && stats.indexed == 3, "synthetic index: %d %s", stats.indexed, index_err) do return
 	refresh :: proc(t: ^testing.T, path: string, gen: u64) -> i64 {
 		tick := time.tick_now()
 		snap := atlas_problems_refresh_snap_capture(context.temp_allocator)
@@ -2252,7 +2256,22 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	capture := refresh(t, env.db_path, 1)
 	list := send(&win, watch)
 	testing.expectf(t, strings.contains(list, `"observed_hits":3`), "no observation: %s", list)
-	testing.expect(t, strings.contains(list, `"observed_opportunities":6`), "missing denominator")
+	testing.expect(t, !strings.contains(list, `"observed_opportunities"`), "no Insights tab")
+	prev_sessions, prev_current, prev_home, prev_open := state.open_sessions, state.current_session, state.home, state.home_open
+	state.open_sessions, state.current_session, state.home, state.home_open = nil, 81, 81, true
+	hs := Open_Session{id = 81, home = true, active_tab = 811}
+	append(&hs.tabs, Tab{id = 811, kind = Atlas_View_Tab{view = .Inbox}})
+	append(&hs.tabs, Tab{id = 812, kind = Atlas_View_Tab{view = .Insights}})
+	append(&state.open_sessions, hs)
+	defer {
+		delete(hs.tabs); delete(state.open_sessions)
+		state.open_sessions, state.current_session, state.home, state.home_open = prev_sessions, prev_current, prev_home, prev_open
+	}
+	testing.expect(t, !strings.contains(send(&win, watch), `"observed_opportunities"`), "another tab")
+	state.open_sessions[0].active_tab = 812
+	window_state_changed()
+	list = send(&win, watch)
+	testing.expect(t, strings.contains(list, `"observed_opportunities":4`), "eligible successful subagent call: %s", list)
 	for caller in ([]Caller{{kind = .UI}, {kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Control}, {kind = .Internal}}) {
 		plain, _ := atlas_cases_list_apply({evidence = true}, caller)
 		one, _ := atlas_case_get_apply({case_id = cid}, caller)
@@ -2269,42 +2288,149 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 		testing.expect(t, !ctx.scope.all_accounts && ctx.scope.allow_pi && ctx.scope.project_path == "" && ctx.single_proj == "")
 		testing.expect(t, ctx.case_snap.fix.policy == ATLAS_FIX_POLICY && ctx.fix.capture != 0 && len(ctx.sent_windows) == 2)
 		prompt, _, _ := memory_read_text_nofollow(r.prompt_path, context.temp_allocator)
-		testing.expect(t, strings.contains(prompt, "count: 3") && !strings.contains(prompt, "foreign input") && !strings.contains(prompt, "### Evidence:"))
+		testing.expect(t, strings.contains(prompt, "3 hits in ") && strings.contains(prompt, "error: build failed") && !strings.contains(prompt, "adjacent prose") && !strings.contains(prompt, "foreign input") && !strings.contains(prompt, "### Evidence:"))
 		return r
 	}
-	finish :: proc(t: ^testing.T, r: ^Review_Async_Run, turn := 1) -> Result {
+	finish :: proc(t: ^testing.T, win: ^cw.Sock_Transport, r: ^Review_Async_Run, wrong := false, hidden := false, auth := false) -> Result {
 		ctx := r.investigate_ctx
 		sid := ctx.sent_windows[0].session_id
-		answer := fmt.tprintf(`{{"verdict":"real_problem","confidence":"high","summary":"Test diagnosis","cause":"Test cause","fix":{{"kind":"fix_brief","content":"Try this change"}},"evidence_refs":[{{"session_id":%q,"from_turn":%d,"to_turn":%d,"why":"hit"}}]}}`, sid, turn, turn)
-		r.stdout_raw = strings.clone(string(inv_ndjson_for(answer)), runtime.heap_allocator())
+		turn := wrong ? 99 : ctx.sent_windows[0].from_turn
+		answer := fmt.tprintf(`{{"verdict":"real_problem","confidence":"high","summary":"Test diagnosis","cause":"Test cause","fix":{{"kind":%q,"content":"Try this change"}},"evidence_refs":[{{"session_id":%q,"from_turn":%d,"to_turn":%d,"why":"hit"}}]}}`, hidden ? "nothing_to_do" : "fix_brief", sid, turn, turn)
+		raw := auth ? `{"type":"error","status":401,"message":"Rejected input: PRIVATE_CASE_MARKER"}` : string(inv_ndjson_for(answer))
+		r.stdout_raw = strings.clone(raw, runtime.heap_allocator())
+		r.runner_spawned = auth
 		r.final_status, r.json_mode = "ok", true
 		investigate_worker_finish(r)
 		rid := r.waiters[0]
 		sync.atomic_store(&r.done, true)
 		testing.expect(t, review_harvest_finished())
-		f, ok := inv_test_find_fin(rid)
-		testing.expect(t, ok && f.private)
-		return f.result
+		_, shared := inv_test_find_fin(rid)
+		testing.expect(t, !shared, "private result escaped to shared events")
+		for _ in 0 ..< 16 {
+			frame, err := cw.sock_recv(win, context.temp_allocator)
+			if err != .None do break
+			m, _ := window_msg_parse(string(frame.payload))
+			if m.request_id == rid && m.kind == .Finished && m.case_watch == 9 do return m.result
+		}
+		testing.expect(t, false, "missing private terminal reply")
+		return {}
 	}
-	before, _, _ := memory_read_text_nofollow(atlas_cases_path(), context.temp_allocator)
 	same := window_msg_case_fix("trial", cid, 9, capture)
+	started := time.tick_now()
+	r := begin(t, &win, same)
+	if r == nil do return
+	fmt.printf("Scoped dispatch and prepare (scripted, two roots): %v\n", time.tick_since(started))
+	// Prompt and run metadata are not sessions. An actual no-op incremental
+	// pass must retain the observation while the runner is active.
+	stats, index_err = memory_sync_run_job(&job)
+	fmt.printf("Incremental sync with private run files: indexed=%d, %dms\n", stats.indexed, stats.build_ms)
+	testing.expectf(t, index_err == "" && stats.indexed == 0 && finish(t, &win, r).ok, "self-invalidation: %v %s", stats, index_err)
+	r = begin(t, &win, same)
+	if r == nil do return
+	_ = os.write_entire_file(fmt.tprintf("%s/another.jsonl", root), `{"type":"session","id":"unrelated"}` + "\n")
+	stats, index_err = memory_sync_run_job(&job)
+	fmt.printf("Incremental sync with a new session: indexed=%d, %dms\n", stats.indexed, stats.build_ms)
+	testing.expect(t, index_err == "" && stats.indexed == 1 && !finish(t, &win, r).ok, "unrelated transcript commit must invalidate")
+	other_path := fmt.tprintf("%s/foreign.jsonl", env.root)
+	inv_write_pi_transcript(other_path, "foreign input", "test", "error")
+	other, other_sid := inv_insert_src(db, other_path, env.proj_b, "", "", now)
+	delete(other_sid)
+	testing.expect_value(t, sq.exec(db, fmt.tprintf("UPDATE sources SET harness='claude',account_id='foreign',tool_calls_ver=%d WHERE source_id=%d", TOOL_CALLS_SCHEMA_VER, other)), "")
+	testing.expect_value(t, sq.exec(db, `INSERT INTO tool_calls(source_id,ts_ms,tool_id,is_polling,turn_idx) SELECT source_id,ts_ms,tool_id,1,1 FROM tool_calls WHERE is_error=1 LIMIT 2`), "")
+	testing.expect_value(t, sq.exec(db, `INSERT INTO tool_strings(val) VALUES ('read');
+		INSERT INTO tool_calls(source_id,ts_ms,tool_id,turn_idx) SELECT source_id,ts_ms,(SELECT id FROM tool_strings WHERE val='read'),1 FROM tool_calls LIMIT 1`), "")
+	capture = refresh(t, env.db_path, 101)
+	list = send(&win, watch)
+	testing.expect(t, strings.contains(list, `"observed_opportunities":6`))
+	before, _, _ := memory_read_text_nofollow(atlas_cases_path(), context.temp_allocator)
+	same = window_msg_case_fix("trial", cid, 9, capture)
 	forwarded, _ := strings.replace_all(same, `"type":`, `"as":{},"type":`, context.temp_allocator)
 	for refused in ([]string{window_msg_case_fix("trial", cid, 8, capture), window_msg_case_fix("trial", cid, 9, capture-1),
 		forwarded}) {
 		testing.expect(t, strings.contains(send(&win, refused), `"ok":false`) && review_current_run == nil)
 	}
-	r := begin(t, &win, same)
+	r = begin(t, &win, same)
 	if r == nil do return
 	testing.expect(t, strings.contains(send(&win, same), `"ok":false`) && len(r.waiters) == 1)
-	res := finish(t, r)
+	res := finish(t, &win, r)
 	testing.expectf(t, res.ok && strings.contains(res.data, `"outcome":"unverified"`) && strings.contains(res.data, "Try this change"), "result: %s %s", res.error, res.data)
 	after, _, _ := memory_read_text_nofollow(atlas_cases_path(), context.temp_allocator)
 	testing.expect(t, before == after && !strings.contains(after, "opportunities") && !strings.contains(list, "tool_id"))
 	wire: Atlas_Wire_Investigation
 	if ok, _ := atlas_wire_decode(res.data, &wire, context.temp_allocator); testing.expect(t, ok) {
-		md, _, _ := memory_read_text_nofollow(wire.finding_md_path, context.temp_allocator)
-		testing.expect(t, strings.contains(md, "Unverified Fix investigation") && strings.contains(md, "not tracked") && wire.routing.proposal_id == "")
+		testing.expect(t, wire.finding_md_path == "" && wire.finding_json_path == "" && wire.run_dir == "" && wire.routing.proposal_id == "")
 	}
+	r = begin(t, &win, same)
+	if r == nil do return
+	testing.expect(t, !finish(t, &win, r, hidden = true).ok, "nothing_to_do carried a hidden proposal")
+	atlas_health_reset()
+	r = begin(t, &win, same)
+	if r == nil do return
+	refused := finish(t, &win, r, auth = true)
+	health := atlas_health_snapshot()
+	testing.expect(t, !refused.ok && health.paused && health.kind == "auth")
+	testing.expect(t, !strings.contains(health.reason, "PRIVATE_CASE_MARKER") && !strings.contains(refused.error, "PRIVATE_CASE_MARKER"))
+	atlas_health_reset()
+
+	// Explicit cancellation follows the same private reply route.
+	r = begin(t, &win, same)
+	if r == nil do return
+	cancelled := r.waiters[0]
+	testing.expect(t, atlas_runner_cancel_request(cancelled, false) && sync.atomic_load(&r.stop_requested))
+	_, shared_cancel := inv_test_find_fin(cancelled)
+	testing.expect(t, !shared_cancel)
+	review_shutdown()
+
+	// The last gate comes AFTER rejection/Case reads and health bookkeeping.
+	// A same-count edit here must block both the actual spawn and final reply.
+	inv_fix_write_db = db
+	defer { inv_fix_write_db = nil; inv_fix_before_use = nil }
+	for phase, i in ([]string{"spawn", "delivery"}) {
+		inv_fix_before_use = nil
+		if phase == "delivery" {
+			r = begin(t, &win, same)
+			if r == nil do return
+		} else {
+			if !testing.expect(t, strings.contains(send(&win, same), `"pending":true`)) do return
+			r = review_current_run
+		}
+		inv_fix_before_use = proc() {
+			_ = sq.exec(inv_fix_write_db, "UPDATE tool_calls SET turn_idx=turn_idx+1 WHERE is_error=1")
+			inv_fix_before_use = nil
+		}
+		if phase == "spawn" {
+			testing.expect(t, !investigate_worker_prepare(r) && !r.runner_spawned)
+			review_shutdown()
+		} else {
+			late := finish(t, &win, r)
+			testing.expect(t, !late.ok && late.data == "", "stale success was delivered")
+		}
+		testing.expect(t, inv_fix_before_use == nil)
+		testing.expect_value(t, sq.exec(db, "UPDATE tool_calls SET turn_idx=turn_idx-1 WHERE is_error=1"), "")
+		capture = refresh(t, env.db_path, u64(201+i))
+		_ = send(&win, watch)
+		same = window_msg_case_fix("trial", cid, 9, capture)
+	}
+
+	// Replace the pathname after dequeue with a separate index containing
+	// identical calls indexed from different session paths.
+	alt := job
+	alt.db_path = fmt.tprintf("%s/other.db", env.root)
+	alt.pi_sessions_dir = fmt.tprintf("%s/other-sessions", env.root)
+	alt_root := fmt.tprintf("%s/--other--", alt.pi_sessions_dir)
+	os.make_directory_all(alt_root)
+	for i in 0 ..< 2 {
+		body, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/source-%d.jsonl", root, i))
+		_ = os.write_entire_file(fmt.tprintf("%s/twin-%d.jsonl", alt_root, i), body)
+	}
+	stats, index_err = memory_sync_run_job(&alt)
+	if !testing.expect(t, index_err == "" && stats.indexed == 2 && strings.contains(send(&win, same), `"pending":true`)) do return
+	backup := fmt.tprintf("%s/original.db", env.root)
+	if !testing.expect(t, os.rename(env.db_path, backup) == nil && os.rename(alt.db_path, env.db_path) == nil) do return
+	r = review_current_run
+	testing.expect(t, r != nil && !investigate_worker_prepare(r) && len(r.investigate_ctx.sent_windows) == 0)
+	if !testing.expect(t, os.rename(env.db_path, alt.db_path) == nil && os.rename(backup, env.db_path) == nil) do return
+	review_shutdown()
 	ordinary := run_command(Atlas_Investigate{case_id = cid}, {kind = .UI}, 501)
 	if !testing.expectf(t, ordinary.ok && ordinary.pending && review_current_run != nil, "ordinary: %s", ordinary.error) do return
 	r = review_current_run
@@ -2313,7 +2439,6 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	testing.expect(t, r.investigate_ctx.scope.all_accounts && strings.contains(prompt, "count: 3"), "coincident count, ordinary scope")
 	testing.expect(t, strings.contains(send(&win, same), `"ok":false`) && len(r.waiters) == 1)
 	review_shutdown()
-	other := memory_source_id_for_path(fmt.tprintf("%s/source-2.jsonl", env.root))
 	inv_insert_tc(db, other, now*1000, key, "build", 1)
 	capture = refresh(t, env.db_path, 2)
 	list = send(&win, watch)
@@ -2321,17 +2446,17 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	fix := window_msg_case_fix("trial", cid, 9, capture)
 	r = begin(t, &win, fix)
 	if r == nil do return
-	testing.expect(t, finish(t, r).ok, "foreign fourth hit excluded")
+	testing.expect(t, finish(t, &win, r).ok, "foreign fourth hit excluded")
 	r = begin(t, &win, fix)
 	if r == nil do return
-	testing.expect(t, !finish(t, r, 2).ok, "nearby non-hit citation")
+	testing.expect(t, !finish(t, &win, r, wrong = true).ok, "nearby non-hit citation")
 
 	// An ordinary request during a scoped run must queue its own all-account
 	// investigation. Its Case transition supersedes the private result.
 	r = begin(t, &win, fix)
 	if r == nil do return
 	ordinary = run_command(Atlas_Investigate{case_id = cid}, {kind = .UI}, 502)
-	testing.expect(t, ordinary.pending && len(r.waiters) == 1 && !finish(t, r).ok)
+	testing.expect(t, ordinary.pending && len(r.waiters) == 1 && !finish(t, &win, r).ok)
 	r = review_current_run
 	if !testing.expect(t, r != nil && r.investigate_ctx.fix == {} && investigate_worker_prepare(r)) do return
 	prompt, _, _ = memory_read_text_nofollow(r.prompt_path, context.temp_allocator)
@@ -2350,20 +2475,27 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	testing.expect_value(t, sq.exec(db, `UPDATE tool_calls SET tool_id=(SELECT id FROM tool_strings WHERE val='read') WHERE is_error=1`), "")
 	capture = refresh(t, env.db_path, 4)
 	after, _, _ = memory_read_text_nofollow(atlas_cases_path(), context.temp_allocator)
-	testing.expect(t, before == after && !finish(t, r).ok, "late completion attached to identical Case")
+	testing.expect(t, before == after && !finish(t, &win, r).ok, "late completion attached to identical Case")
 	testing.expect(t, strings.contains(send(&win, watch), `"observed_opportunities":4`))
 	testing.expect(t, strings.contains(send(&win, fix), `"ok":false`), "cross-list replay")
 	fix = window_msg_case_fix("trial", cid, 9, capture)
+	testing.expect(t, strings.contains(send(&win, fix), `"pending":true`))
+	if !testing.expect(t, review_current_run != nil) do return
+	testing.expect(t, !investigate_worker_prepare(review_current_run), "source did not contain substituted tool")
+	review_shutdown()
+	testing.expect_value(t, sq.exec(db, `UPDATE tool_calls SET tool_id=(SELECT id FROM tool_strings WHERE val='bash') WHERE is_error=1`), "")
+	capture = refresh(t, env.db_path, 100)
+	_ = send(&win, watch)
+	fix = window_msg_case_fix("trial", cid, 9, capture)
 	r = begin(t, &win, fix)
 	if r == nil do return
-	testing.expect(t, r.investigate_ctx.case_snap.fix.tool == "read")
-	testing.expect_value(t, sq.exec(db, `UPDATE tool_calls SET turn_idx=2 WHERE is_error=1; UPDATE tool_calls SET turn_idx=1 WHERE is_error=1`), "")
-	testing.expect(t, !finish(t, r).ok, "same bytes after two WAL commits")
+	testing.expect_value(t, sq.exec(db, `UPDATE tool_calls SET turn_idx=turn_idx+1 WHERE is_error=1; UPDATE tool_calls SET turn_idx=turn_idx-1 WHERE is_error=1`), "")
+	testing.expect(t, !finish(t, &win, r).ok, "same bytes after two WAL commits")
 	// Neither mixed hit tools nor an incomplete contributor may supply a denominator.
 	for sql, i in ([]string{
-		`UPDATE tool_calls SET tool_id=(SELECT id FROM tool_strings WHERE val='bash') WHERE id=1`,
-		`UPDATE tool_calls SET tool_id=(SELECT id FROM tool_strings WHERE val='read') WHERE id=1; UPDATE sources SET chunks_complete=0`,
-		`UPDATE sources SET chunks_complete=1,skipped_oversized_lines=1`,
+		`UPDATE tool_calls SET tool_id=(SELECT id FROM tool_strings WHERE val='read') WHERE id=(SELECT MIN(id) FROM tool_calls WHERE is_error=1)`,
+		`UPDATE tool_calls SET tool_id=(SELECT id FROM tool_strings WHERE val='bash') WHERE id=(SELECT MIN(id) FROM tool_calls WHERE is_error=1); UPDATE sources SET turn_count=-1`,
+		`UPDATE sources SET turn_count=5,skipped_oversized_lines=1`,
 	}) {
 		testing.expect_value(t, sq.exec(db, sql), "")
 		capture = refresh(t, env.db_path, u64(5+i))
@@ -2371,7 +2503,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(send(&win, window_msg_case_fix("trial", cid, 9, capture)), `"ok":false`))
 	}
 	testing.expect_value(t, sq.exec(db, `UPDATE sources SET skipped_oversized_lines=0`), "")
-	for trial, i in ([]string{"mute", "account", "fallback", "hide", "restart"}) {
+	for trial, i in ([]string{"mute", "account", "fallback", "hide", "tab", "restart"}) {
 		capture = refresh(t, env.db_path, u64(8+i))
 		_ = send(&win, watch)
 		fix = window_msg_case_fix("trial", cid, 9, capture)
@@ -2392,12 +2524,18 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 			_ = send(&win, window_msg_facts(&facts))
 			facts.hidden = false
 			_ = send(&win, window_msg_facts(&facts))
+		case "tab":
+			state.open_sessions[0].active_tab = 811
+			window_state_changed()
+			state.open_sessions[0].active_tab = 812
+			window_state_changed()
+			testing.expect(t, strings.contains(send(&win, fix), `"ok":false`))
 		case "restart": atlas_cases_reset_for_test()
 		}
-		testing.expectf(t, !finish(t, r).ok, "late result survived %s", trial)
+		testing.expectf(t, !finish(t, &win, r).ok, "late result survived %s", trial)
 	}
 	// Replace a queued request's watch while another user run owns the slot.
-	capture = refresh(t, env.db_path, 13)
+	capture = refresh(t, env.db_path, 113)
 	_ = send(&win, watch)
 	fix = window_msg_case_fix("trial", cid, 9, capture)
 	busy := atlas_runner_occupy_for_test()
@@ -2423,7 +2561,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	times[1].tv_sec, times[1].tv_nsec = posix.time_t(stat.mtime_sec), auto_cast stat.mtime_nsec
 	testing.expect(t, posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(path, context.temp_allocator), &times, {}) == .OK)
 	changed, _ := learning_store_stat(path)
-	testing.expect(t, stat == changed && !finish(t, r).ok)
+	testing.expect(t, stat == changed && !finish(t, &win, r).ok)
 	testing.expect(t, !strings.contains(send(&win, watch), "observed_opportunities"))
 	_ = os.write_entire_file(path, transmute([]u8)orig)
 	_ = send(&win, watch)
@@ -2451,7 +2589,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(send(&win, fix), `"pending":true`))
 	r = review_current_run
 	if !testing.expect(t, r != nil && len(r.investigate_ctx.case_snap.evidence_refs) > 0) do return
-	inv_write_pi_transcript(fmt.tprintf("%s/source-0.jsonl", env.root), "changed after capture", "test", "error")
+	inv_write_pi_transcript(fmt.tprintf("%s/source-0.jsonl", root), "changed after capture", "test", "error")
 	testing.expect(t, !investigate_worker_prepare(r) && len(r.investigate_ctx.sent_windows) == 0)
 	review_shutdown()
 	atlas_cases_reset_for_test()
@@ -2474,4 +2612,50 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	if !testing.expect(t, picked == atlas_case_make_id("err", {"recurring_failure", broken}) && review_current_run != nil) do return
 	auto := review_current_run.investigate_ctx
 	testing.expect(t, auto.was_auto && auto.scope.all_accounts && auto.fix == {} && auto.case_snap.fix.policy == 0)
+}
+
+// The index counts a call before the assistant prose on that line. The
+// session reader attaches it afterwards. Never certify nearby prose alone.
+@(test)
+atlas_investigate_hit_pair :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("hit-pair")
+	defer inv_test_teardown(&env)
+	for harness in ([]string{"pi", "claude"}) {
+		for mixed in ([]bool{true, false}) {
+			path := fmt.tprintf("%s/%s-%v.jsonl", env.root, harness, mixed)
+			body := strings.concatenate({`{"type":"message","message":{"role":"user","content":"adjacent prose"}}` + "\n" +
+			        `{"type":"message","message":{"role":"assistant","content":[`,
+			        (mixed ? `{"type":"text","text":"running"},` : ""),
+			        `{"type":"toolCall","name":"bash","id":"call-a","arguments":{"command":"test"}}]}}` + "\n" +
+			        `{"type":"message","message":{"role":"toolResult","timestamp":1797000000000,"toolCallId":"call-a","isError":true,"content":"error: build failed"}}` + "\n"}, context.temp_allocator)
+			if harness == "claude" {
+				body = strings.concatenate({`{"type":"user","message":{"role":"user","content":"adjacent prose"}}` + "\n" +
+				       `{"type":"assistant","message":{"role":"assistant","content":[`,
+				       (mixed ? `{"type":"text","text":"running"},` : ""),
+				       `{"type":"tool_use","name":"Bash","id":"call-a","input":{"command":"test"}}]}}` + "\n" +
+				       `{"type":"user","timestamp":"2026-12-11T01:00:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-a","is_error":true,"content":"error: build failed"}]}}` + "\n"}, context.temp_allocator)
+			}
+			_ = os.write_entire_file(path, transmute([]u8)body)
+			src := Memory_Source{path = path, root_real = env.root, kind = "transcript", harness = harness}
+			parse := harness == "pi" ? memory_chunk_pi_transcript : memory_chunk_claude_transcript
+			_, _, _, stamp, stats, ok := parse(src, context.temp_allocator, true, nil, "", "")
+			if !testing.expect(t, ok && len(stats.tool_call_rows) == 1) do return
+			row := stats.tool_call_rows[0]
+			testing.expect(t, row.turn_idx == 1 && row.is_error && row.err_sig != "")
+			fd, _, _ := memory_open_regular_fd(path, false)
+			hit := Memory_Hit{row.call_id_hash, row.ts_ms, row.turn_idx, row.tool_name, row.err_sig}
+			win := memory_read_transcript_turn_window(fd, stamp, harness, path, 1, 1, true, nil, context.temp_allocator, &hit)
+			posix.close(fd)
+			if !testing.expect(t, win.ok && len(win.turns) == 1) do return
+			turn := win.turns[0]
+			testing.expect(t, turn.prose_body == "" && !strings.contains(turn.tool_notes[0], "command"))
+			_ = os.write_entire_file(path, strings.concatenate({body, body}, context.temp_allocator))
+			fd, stamp, _ = memory_open_regular_fd(path, false)
+			dup := memory_read_transcript_turn_window(fd, stamp, harness, path, 1, 1, true, nil, context.temp_allocator, &hit)
+			posix.close(fd)
+			testing.expect(t, !dup.ok && len(dup.turns) == 0, "ambiguous duplicate pair")
+			testing.expectf(t, turn.turn_idx == (mixed ? 2 : 1) && len(turn.tool_notes) == 2 && strings.contains(turn.tool_notes[1], "error: build failed"), "%s mixed=%v: wrong citation %d", harness, mixed, turn.turn_idx)
+		}
+	}
 }

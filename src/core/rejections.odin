@@ -128,7 +128,7 @@ rejection_entries_clone :: proc(src: []Rejection_Entry, allocator: runtime.Alloc
 
 @(private = "file")
 rejection_cache_store_locked :: proc(file: Learning_Store_File, src: []Rejection_Entry) {
-	rejection_cache.revision += 1
+	sync.atomic_add(&rejection_cache.revision, 1)
 	ca := learning_store_cache_reset(&rejection_cache.meta, file)
 	rejection_cache.entries = rejection_entries_clone(src, ca)
 	rejection_cache.meta.valid = true
@@ -641,7 +641,12 @@ rejection_fix_revision :: proc(c: Atlas_Case) -> u64 {
 	if err != "" || !rejection_cache.complete || !learning_store_matches(rejection_cache.meta.file.path, rejection_cache.digest) do return 0
 	idx, lift := rejection_case_match(entries[:], c.case_id, c.current_rate, time.time_to_unix(time.now()), c.severity_tier)
 	if idx >= 0 && lift == "" do return 0
-	return rejection_cache.revision
+	return sync.atomic_load(&rejection_cache.revision)
+}
+
+@(private = "package")
+rejection_fix_current :: proc(revision: u64) -> bool {
+	return revision != 0 && revision == sync.atomic_load(&rejection_cache.revision)
 }
 
 // One owned snapshot for the private list, not a separate store read per row.

@@ -85,7 +85,8 @@ Investigate_Async_Context :: struct {
 	arena:            virtual.Arena,
 	fix:              Atlas_Fix_Request, // zero on every ordinary or automatic investigation
 	fix_rejection:    u64,
-	fix_sources:      [INVESTIGATE_MAX_SESSIONS]struct {path: string, stamp: Disk_Stamp},
+	fix_sources:      [INVESTIGATE_MAX_SESSIONS]struct {path, harness, sid: string, stamp: Disk_Stamp, hit: Memory_Hit},
+	fix_count:        int,
 	problem_id, detector, db_path, state_path, err_msg: string,
 	case_id:          string,
 	has_case:         bool,
@@ -234,15 +235,25 @@ investigate_case_for_problem :: proc(pid: string, allocator := context.temp_allo
 }
 
 @(private = "package")
-investigate_fix_check :: proc(ctx: ^Investigate_Async_Context, worker := false) -> string {
+investigate_fix_generation :: proc(ctx: ^Investigate_Async_Context) -> bool {
+	return ctx.fix.mount == sync.atomic_load(&atlas_fix_mount) && ctx.fix.capture == sync.atomic_load(&atlas_case_synced_ns) &&
+	       rejection_fix_current(ctx.fix_rejection) && atlas_case_observation_current(ctx.now_s, ctx.fix.capture)
+}
+
+@(private = "package")
+investigate_fix_check :: proc(ctx: ^Investigate_Async_Context, worker := false, final_use := false) -> string {
 	c, snap, revision, err := atlas_case_fix_read(ctx.case_id, ctx.fix, worker)
 	if err != "" do return err
 	if !ctx.has_case || ctx.was_auto || ctx.case_snap.fix != c.fix || revision != ctx.fix_rejection || ctx.scope != snap.scope || ctx.db_path != snap.db_path ||
 	   ctx.now_s != snap.now_s || ctx.tz_off_s != snap.tz_off_s || ctx.retention_days != snap.retention_days { return ATLAS_FIX_STALE }
+	when ODIN_TEST {
+		if final_use && inv_fix_before_use != nil do inv_fix_before_use()
+	}
 	for src in ctx.fix_sources[:len(ctx.sent_windows)] {
 		sb, ok := memory_lstat(src.path)
 		if !ok || !posix.S_ISREG(sb.st_mode) || stamp_of_stat(&sb) != src.stamp do return ATLAS_FIX_STALE
 	}
+	if !atlas_fix_current(ctx) || !investigate_fix_generation(ctx) do return ATLAS_FIX_STALE
 	return ""
 }
 
@@ -259,16 +270,20 @@ investigate_fix_apply :: proc(cid: string, req: Atlas_Fix_Request, request_id: u
 	for k in ([]string{key, fmt.tprintf("investigate:%s", cid), fmt.tprintf("investigate:%s", pid)}) {
 		if atlas_runner_key_pending_other(k, nil) do return fail("Another investigation is active. Wait for it to finish and refresh Cases."), false
 	}
-	r, dir, why := investigate_build_run(cs, true, pid, "recurring_failure", snap.scope, false, fix = req)
-	if why != "" do return fail(why), false
+	r, _, why := investigate_build_run(cs, true, pid, "recurring_failure", snap.scope, false, fix = req)
+	if why != "" do return fail("Could not prepare a private run. Check the data directory and retry."), false
 	ctx := r.investigate_ctx
+	if !atlas_fix_load_hits(ctx, virtual.arena_allocator(&ctx.arena)) {
+		atlas_runner_finalize_unstarted(r, "no eligible hits", emit = false)
+		return fail("No readable matching hits. Check exclusions and refresh Cases after indexing."), false
+	}
 	ctx.fix_rejection = revision
 	ctx.now_s, ctx.tz_off_s, ctx.retention_days = snap.now_s, snap.tz_off_s, snap.retention_days
 	pos, _, qerr := atlas_runner_submit(r, .On_Demand_Investigate, key, request_id)
 	if qerr != "" do return fail(qerr), false
 	// An immediate dequeue refusal can precede window_link's pending subscription.
 	if !atlas_runner_key_pending_other(key, nil) do return fail(ATLAS_FIX_STALE), false
-	return investigate_queued_result(pid, cid, dir, pos), false
+	return investigate_queued_result(pid, cid, "", pos), false
 }
 
 @(private = "package")
@@ -496,22 +511,27 @@ investigate_clean_evidence :: proc(s: string, max_bytes: int) -> string {
 @(private = "file")
 investigate_append_window :: proc(
 	r: ^Review_Async_Run, ctx: ^Investigate_Async_Context, ev_b: ^strings.Builder,
-	header, session_id, harness, source_path: string, from_t, to_t: int, expected: Disk_Stamp = {},
+	header, session_id, harness, source_path: string, from_t, to_t: int, hit: ^Memory_Hit = nil,
 ) -> (sent_from, sent_to: int) {
 	fd, stamp, open_ok := memory_open_regular_fd(source_path, check_cred = true, has_cred_snapshot = true, cred_ids = ctx.cred_ids[:])
 	if !open_ok do return 0, 0
-	if ctx.fix.capture != 0 && (stamp.size != expected.size || stamp.mtime != expected.mtime || stamp.inode != expected.inode) {
+	expected := ctx.fix_sources[len(ctx.sent_windows)].stamp
+	if hit != nil && (stamp.size != expected.size || stamp.mtime != expected.mtime || stamp.inode != expected.inode) {
 		posix.close(fd)
 		return 0, 0
 	}
-	wres := memory_read_transcript_turn_window(fd, stamp, harness, source_path, from_t, to_t, include_tools = true, cancel_flag = &r.stop_requested, alloc = context.temp_allocator)
+	wres := memory_read_transcript_turn_window(fd, stamp, harness, source_path, from_t, to_t, include_tools = true, cancel_flag = &r.stop_requested, alloc = context.temp_allocator, hit = hit)
 	posix.close(fd)
 	if !wres.ok || len(wres.turns) == 0 do return 0, 0
 	rem := INVESTIGATE_TOTAL_WINDOWS_BYTES - strings.builder_len(ev_b^)
 	if rem < 128 do return 0, 0
 	win_lim := min(INVESTIGATE_WINDOW_BYTES, rem)
 	win_b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&win_b, header)
+	if hit != nil {
+		fmt.sbprintf(&win_b, "### Matched error: session=%s turn=%d harness=%s", session_id, wres.turns[0].turn_idx, harness)
+	} else {
+		strings.write_string(&win_b, header)
+	}
 	strings.write_byte(&win_b, '\n')
 	af, at := 0, 0
 	for tn in wres.turns {
@@ -529,9 +549,9 @@ investigate_append_window :: proc(
 		}
 	}
 	if af == 0 do return 0, 0
-	if ctx.fix.capture != 0 {
-		if af != from_t || at != to_t || strings.builder_len(win_b) > win_lim do return 0, 0
-		ctx.fix_sources[len(ctx.sent_windows)] = {strings.clone(source_path, virtual.arena_allocator(&ctx.arena)), stamp}
+	if hit != nil {
+		if af != at || strings.builder_len(win_b) > win_lim do return 0, 0
+		ctx.fix_sources[len(ctx.sent_windows)].stamp = stamp
 	}
 	strings.write_string(ev_b, cut_utf8(strings.to_string(win_b), win_lim)); strings.write_byte(ev_b, '\n')
 	a := virtual.arena_allocator(&ctx.arena)
@@ -569,6 +589,12 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	label := ctx.has_case ? ctx.case_id : ctx.problem_id
 	fail_prep :: proc(r: ^Review_Async_Run, ctx: ^Investigate_Async_Context, label, msg: string) -> bool {
 		ended := time.now()._nsec / 1_000_000_000
+		if ctx.fix.capture != 0 {
+			clear(&ctx.sent_windows)
+			ctx.err_msg = ATLAS_FIX_STALE
+			r.final_status, r.exit_code, r.finished_ts = "failed", -1, ended
+			return false
+		}
 		ctx.err_msg = strings.clone(msg, virtual.arena_allocator(&ctx.arena))
 		_, _ = memory_write_atomic(r.run_dir, r.stderr_path, redact_secrets(msg))
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(label, r.model, "failed", ended, -1, 0, 0, 0, false, 0, "", 0, 0, msg))
@@ -589,17 +615,22 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	a := virtual.arena_allocator(&ctx.arena)
 
 	scoped := ctx.fix.capture != 0
-	if scoped {
-		if err := investigate_fix_check(ctx, worker = true); err != "" do return fail_prep(r, ctx, label, err)
+	ro_db: ^sq.DB
+	root_map: Atlas_Root_Session_Map
+	defer if ro_db != nil {
+		sq.rollback(ro_db)
+		sq.progress_handler(ro_db, 0, nil, nil)
+		sq.close(ro_db)
 	}
-	ro_db, db_status, oerr := atlas_prob_open_ro_db(ctx.db_path)
-	if db_status == .Invalid do return fail_prep(r, ctx, label, oerr != "" ? oerr : "failed to open memory index database")
-	if db_status != .Ready || ro_db == nil do return fail_prep(r, ctx, label, ctx.problem_id != "" ? "unknown problem_id (memory index is empty)" : "memory index is empty")
-	defer sq.close(ro_db)
-	sq.progress_handler(ro_db, 10_000, atlas_prob_cancel_progress_cb, rawptr(&r.stop_requested)); defer sq.progress_handler(ro_db, 0, nil, nil)
-	if berr := sq.exec(ro_db, "BEGIN DEFERRED"); berr != "" do return fail_prep(r, ctx, label, berr)
-	defer sq.rollback(ro_db)
-	root_map := atlas_root_session_map_build(ro_db, false, context.temp_allocator)
+	if !scoped {
+		db, db_status, oerr := atlas_prob_open_ro_db(ctx.db_path)
+		if db_status == .Invalid do return fail_prep(r, ctx, label, oerr != "" ? oerr : "failed to open memory index database")
+		if db_status != .Ready || db == nil do return fail_prep(r, ctx, label, ctx.problem_id != "" ? "unknown problem_id (memory index is empty)" : "memory index is empty")
+		ro_db = db
+		sq.progress_handler(ro_db, 10_000, atlas_prob_cancel_progress_cb, rawptr(&r.stop_requested))
+		if berr := sq.exec(ro_db, "BEGIN DEFERRED"); berr != "" do return fail_prep(r, ctx, label, berr)
+		root_map = atlas_root_session_map_build(ro_db, false, context.temp_allocator)
+	}
 
 	ev_b := strings.builder_make(context.temp_allocator)
 	single_proj := ""; multi_proj := false
@@ -612,17 +643,17 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	have_problem := false
 	last_3d, prior_11d := 0, 0
 
-	if ctx.problem_id != "" && ctx.detector != "" {
-		detector := scoped ? "" : ctx.detector
-		probs, reindexing, derr := atlas_problems_detect_ex(ro_db, ctx.scope, INVESTIGATE_WINDOW_DAYS, detector, ctx.now_s, ctx.tz_off_s, ctx.retention_days, context.temp_allocator, manage_txn = false)
+	if scoped {
+		if err := investigate_fix_check(ctx, worker = true); err != "" do return fail_prep(r, ctx, label, err)
+		for &src in ctx.fix_sources[:ctx.fix_count] {
+			sf, _ := investigate_append_window(r, ctx, &ev_b, "", src.sid, src.harness, src.path, src.hit.indexed_turn, src.hit.indexed_turn, &src.hit)
+			if sf == 0 do return fail_prep(r, ctx, label, "A matching hit is missing or ambiguous. Refresh Cases after indexing.")
+		}
+	} else if ctx.problem_id != "" && ctx.detector != "" {
+		probs, _, derr := atlas_problems_detect_ex(ro_db, ctx.scope, INVESTIGATE_WINDOW_DAYS, ctx.detector, ctx.now_s, ctx.tz_off_s, ctx.retention_days, context.temp_allocator, manage_txn = false)
 		if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx, label)
 		if derr != "" do return fail_prep(r, ctx, label, derr)
 		for p in probs do if p.id == ctx.problem_id { matched, have_problem = p, true; break }
-		if scoped {
-			f := ctx.case_snap.fix
-			if reindexing || !have_problem || matched.detector != "recurring_failure" || matched.group_key != f.key ||
-			   matched.fix.tool_id != f.tool_id || matched.count != f.hits { return fail_prep(r, ctx, label, ATLAS_FIX_STALE) }
-		}
 		if !have_problem && !ctx.has_case {
 			if ctx.state_path != "" {
 				if st, ex, _, serr := atlas_problem_state_load_path(ctx.state_path, context.temp_allocator); serr == "" && ex {
@@ -644,7 +675,6 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 		raw_occs, total_occ, l3, qerr := atlas_prob_occ_query(ro_db, &occ_job, matched)
 		if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx, label)
 		if qerr != "" do return fail_prep(r, ctx, label, qerr)
-		if scoped && total_occ != ctx.case_snap.fix.hits do return fail_prep(r, ctx, label, ATLAS_FIX_STALE)
 		last_3d, prior_11d = l3, max(0, total_occ - l3)
 		seen_roots := make(map[string]bool, INVESTIGATE_MAX_SESSIONS, context.temp_allocator)
 		excluded_n := 0
@@ -654,14 +684,7 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 			root := atlas_root_session_map_lookup(&root_map, occ.session_id, occ.source_path, occ.parent_session_id)
 			if seen_roots[root] do continue
 			from_t, to_t: int
-			if scoped {
-				// Send only the hit turn; a citation of a nearby turn cannot stand in for it.
-				if occ.turn_idx < 1 || occ.source_id == 0 || occ.source_id != memory_source_id_for_path(occ.source_path) ||
-				   occ.session_id != memory_session_id(occ.source_path) {
-					return fail_prep(r, ctx, label, ATLAS_FIX_STALE)
-				}
-				from_t, to_t = occ.turn_idx, occ.turn_idx
-			} else if matched.detector == "session_error_end" {
+			if matched.detector == "session_error_end" {
 				to_t = occ.turn_count > 0 ? occ.turn_count : max(occ.turn_idx, 1); from_t = max(1, to_t - 3)
 			} else {
 				tidx := max(occ.turn_idx, 1); from_t, to_t = max(1, tidx - 2), tidx + 1
@@ -672,12 +695,10 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 			if occ.subagent_run != "" do fmt.sbprintf(&hb, " subagent=%s", investigate_neutralize_text(occ.subagent_run, 64))
 			if occ.op != "" do fmt.sbprintf(&hb, " op=%s", investigate_neutralize_text(occ.op, 64))
 			if occ.duration_ms > 0 do fmt.sbprintf(&hb, " duration_ms=%d", occ.duration_ms)
-			sf, _ := investigate_append_window(r, ctx, &ev_b, strings.to_string(hb), occ.session_id, occ.harness, occ.source_path, from_t, to_t, occ.stamp)
+			sf, _ := investigate_append_window(r, ctx, &ev_b, strings.to_string(hb), occ.session_id, occ.harness, occ.source_path, from_t, to_t)
 			if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx, label)
-			if sf == 0 && scoped do return fail_prep(r, ctx, label, "A matching hit turn is missing or changed. Refresh Cases after indexing.")
 			if sf == 0 do continue
 			seen_roots[root] = true
-			if scoped do continue
 			note_proj(&single_proj, &multi_proj, occ.canon_proj != "" ? occ.canon_proj : scope_canonical_repo_root(occ.project_path, context.temp_allocator))
 		}
 		if len(raw_occs) > 0 && len(ctx.sent_windows) == 0 && excluded_n == len(raw_occs) do return fail_prep(r, ctx, label, INVESTIGATE_ALL_EXCLUDED_MSG)
@@ -788,12 +809,10 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 		if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx, label)
 		if prov_err != "" do return fail_prep(r, ctx, label, prov_err)
 	}
-	if scoped {
-		if err := investigate_fix_check(ctx, worker = true); err != "" do return fail_prep(r, ctx, label, err)
-	}
-	if scripted do return true
-	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, json_mode = true, provider_ext = provider_ext)
+	if scripted && !scoped do return true
+	pid, out_fd, err_fd, serr := review_spawn_pi_process(r.pi_path, r.model, r.run_dir, r.prompt_path, r.worker_env_vars, json_mode = true, provider_ext = provider_ext, fix_run = scoped ? r : nil)
 	if serr != "" do return fail_prep(r, ctx, label, serr)
+	if scripted do return true
 	r.pid, r.out_fd, r.err_fd = pid, out_fd, err_fd
 	r.runner_spawned = true
 	r.json_mode = true
@@ -1030,7 +1049,6 @@ investigate_format_finding_md :: proc(f: Investigate_Finding, rt: Investigate_Ro
 	b := strings.builder_make(allocator)
 	verified_n := 0; for ref in f.evidence_refs do if ref.verified do verified_n += 1
 	strings.write_string(&b, "# Atlas Investigation\n\n")
-	if rt.outcome == "unverified" do fmt.sbprintf(&b, "**Unverified Fix investigation — not tracked.** %s\n\n", rt.note)
 	if case_id != "" do fmt.sbprintf(&b, "- **Case:** `%s`\n", case_id)
 	fmt.sbprintf(&b, "- **Verdict:** `%s`\n- **Confidence:** `%s`\n\n## Summary\n\n", f.verdict, f.confidence)
 	investigate_write_inert_block(&b, f.summary)
@@ -1075,7 +1093,10 @@ investigate_fix_result_check :: proc(ctx: ^Investigate_Async_Context) -> string 
 		if !ref.verified do return "The Investigator cited a turn outside the matched hits. Try again or use Investigate."
 	}
 	if f.fix.trigger_key != "" || f.fix.trigger_kind != "" || f.fix.op != "" do return "The suggestion is not a Fix brief. Use ordinary Investigate instead."
-	if f.fix.kind == "nothing_to_do" do return ""
+	if f.fix.kind == "nothing_to_do" {
+		if f.fix.target != "" || f.fix.content != "" do return "Unexpected proposed change. Try again or use Investigate."
+		return ""
+	}
 	if f.fix.kind != "fix_brief" || f.fix.content == "" do return "This suggestion requires ordinary Investigate. Nothing staged."
 	cs := ctx.case_snap
 	sig := proposal_fix_brief_signature(cs.case_id, cs.target_kind, cs.target_name, context.temp_allocator)
@@ -1084,6 +1105,28 @@ investigate_fix_result_check :: proc(ctx: ^Investigate_Async_Context) -> string 
 		return "Fix brief suppressed. Check rejection history and refresh Cases."
 	}
 	return ""
+}
+
+// Only the in-memory finding is delivered, directly to its native requester.
+// Never write a finding or forward a provider diagnostic into an event.
+@(private = "file")
+investigate_fix_result :: proc(r: ^Review_Async_Run) -> Result {
+	ctx := r.investigate_ctx
+	ok := r.final_status == "ok" && ctx.err_msg == "" && ctx.pi_err == "" && !sync.atomic_load(&r.stop_requested)
+	if ok && atlas_classify_ndjson_error(r.stdout_raw).kind != .None do ok = false
+	if r.runner_spawned {
+		status := ok ? (ctx.parsed ? "ok" : "invalid_output") : (r.final_status == "ok" ? "failed" : r.final_status)
+		atlas_health_record_outcome(r.model, status, r.stdout_raw, "", private_detail = true)
+	}
+	if !ok {
+		if r.final_status == "stopped" do return fail("Fix investigation cancelled. Refresh Cases to try again.")
+		return fail("No current matching result. Check the Investigator and refresh Cases after indexing.")
+	}
+	if why := investigate_fix_result_check(ctx); why != "" do return fail(why)
+	f, err := json.marshal(ctx.finding, allocator = context.temp_allocator)
+	if err != nil do return fail("Could not read the Fix diagnosis. Try again.")
+	n := len(ctx.finding.evidence_refs)
+	return {ok = true, data = fmt.tprintf(`{{"case_id":%q,"finding":%s,"routing":{{"outcome":"unverified","note":"Nothing staged or applied."}},"verified_citations":%d,"total_citations":%d,"tokens":%d}}`, ctx.case_id, string(f), n, n, ctx.tok_total)}
 }
 
 // Core-thread harvest: records tokens, routes the finding (staging at most one proposal),
@@ -1100,6 +1143,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	}
 	ti, to, tt, cost, has_cost := ctx.tok_in, ctx.tok_out, ctx.tok_total, ctx.cost_usd, ctx.has_cost
 	if tt > 0 && r.budget_path != "" do _, _ = review_budget_record_kind_path(r.budget_path, tt, label, "investigate")
+	if ctx.fix.capture != 0 do return investigate_fix_result(r)
 	promoted := ctx.was_auto && !sync.atomic_load(&ctx.is_auto) // a user request joined it
 	no_evidence := ctx.err_msg == INVESTIGATE_NO_EVIDENCE_CASE_MSG || ctx.err_msg == INVESTIGATE_NO_EVIDENCE_PROBLEM_MSG || ctx.err_msg == INVESTIGATE_ALL_EXCLUDED_MSG
 	if ctx.was_auto && !r.runner_spawned {
@@ -1115,7 +1159,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	}
 	// A user-requested run (on-demand, or an auto run a user joined) that was cancelled: the auto
 	// tick must not relaunch that Case within 24h.
-	if ctx.fix.capture == 0 && ctx.has_case && r.final_status == "stopped" && !sync.atomic_load(&ctx.is_auto) {
+	if ctx.has_case && r.final_status == "stopped" && !sync.atomic_load(&ctx.is_auto) {
 		atlas_auto_investigate_note_cancelled(ctx.case_id, time.now()._nsec / 1_000_000_000)
 	}
 	// Another run for the same Case is already queued (re-investigate during the kill grace of
@@ -1123,7 +1167,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	ctx.superseded = ctx.has_case && atlas_runner_key_pending_other(r.queue_key, r)
 	mark_no_evidence := ctx.was_auto && no_evidence
 	end_case :: proc(ctx: ^Investigate_Async_Context, f: Investigate_Finding = {}, staged_id := "", record_finding := true, mark_investigated := false) {
-		if !ctx.has_case || ctx.fix.capture != 0 do return
+		if !ctx.has_case do return
 		_, _ = atlas_cases_end_investigation(ctx.case_id, f.verdict, f.summary, f.cause, f.confidence, staged_id, record_finding = record_finding, mark_investigated = mark_investigated, superseded = ctx.superseded)
 	}
 
@@ -1131,7 +1175,6 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	if r.final_status != "ok" || ctx.err_msg != "" || ctx.pi_err != "" {
 		to_msg := r.timeout_override < time.Second ? fmt.tprintf("investigation timed out after %dms", int(r.timeout_override / time.Millisecond)) : fmt.tprintf("investigation timed out after %ds", int(r.timeout_override / time.Second))
 		msg := r.final_status == "stopped" ? "investigation cancelled" : (r.final_status == "timeout" ? to_msg : (ctx.err_msg != "" ? ctx.err_msg : (ctx.pi_err != "" ? ctx.pi_err : "investigator process failed")))
-		if ctx.fix.capture != 0 && ctx.err_msg != "" do msg = ctx.err_msg
 		eff_status := r.final_status != "ok" ? r.final_status : "failed"
 		if r.runner_spawned do atlas_health_record_outcome(r.model, eff_status, ndjson_out, msg)
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(label, r.model, eff_status, r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
@@ -1144,15 +1187,6 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(label, r.model, "failed", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
 		end_case(ctx)
 		return fail(msg)
-	}
-	if ctx.fix.capture != 0 {
-		// Refusing stale user evidence is not a provider failure or a Case change.
-		why := investigate_fix_result_check(ctx)
-		if sync.atomic_load(&r.stop_requested) do why = ATLAS_FIX_STALE
-		if why != "" {
-			_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(label, r.model, "failed", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, why))
-			return fail(why)
-		}
 	}
 	if !ctx.parsed {
 		verr := ctx.finding_err
@@ -1170,26 +1204,20 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	}
 	if r.runner_spawned do atlas_health_record_outcome(r.model, "ok", ndjson_out, "")
 	f := ctx.finding
-	rt: Investigate_Route
-	if ctx.fix.capture != 0 {
-		target := ctx.case_snap.fix
-		rt = {outcome = "unverified", note = fmt.tprintf("14 days through Unix %d · default accounts at cutoff + Pi · all projects · %d observed hits / %d eligible calls of the affected tool. Nothing staged or applied.", ctx.now_s, target.hits, target.opportunities)}
-	} else {
-		record_finding := true
-		if ctx.has_case {
-			// Route against the live Case (mutes, status and linked proposal may have changed while
-			// queued / running). A muted Case keeps its verdict: only last_investigated_ts is recorded.
-			if live, found, _ := atlas_cases_get(ctx.case_id, virtual.arena_allocator(&ctx.arena)); found {
-				ctx.dismissed_mid_run = ctx.case_snap.linked_proposal_id != "" && live.linked_proposal_id == "" && live.dismissed_at_hits > 0
-				ctx.case_snap = live
-			}
-			if muted, _, _, _, merr := rejection_case_is_muted(ctx.case_id, ctx.case_snap.current_rate, severity_tier = ctx.case_snap.severity_tier, read_only = true); muted || merr != "" {
-				record_finding = false
-			}
+	record_finding := true
+	if ctx.has_case {
+		// Route against the live Case (mutes, status and linked proposal may have changed while
+		// queued / running). A muted Case keeps its verdict: only last_investigated_ts is recorded.
+		if live, found, _ := atlas_cases_get(ctx.case_id, virtual.arena_allocator(&ctx.arena)); found {
+			ctx.dismissed_mid_run = ctx.case_snap.linked_proposal_id != "" && live.linked_proposal_id == "" && live.dismissed_at_hits > 0
+			ctx.case_snap = live
 		}
-		rt = investigate_route_finding(f, ctx)
-		end_case(ctx, f, rt.outcome == "staged" ? rt.proposal_id : "", record_finding)
+		if muted, _, _, _, merr := rejection_case_is_muted(ctx.case_id, ctx.case_snap.current_rate, severity_tier = ctx.case_snap.severity_tier, read_only = true); muted || merr != "" {
+			record_finding = false
+		}
 	}
+	rt := investigate_route_finding(f, ctx)
+	end_case(ctx, f, rt.outcome == "staged" ? rt.proposal_id : "", record_finding)
 
 	vn := 0; for ref in f.evidence_refs do if ref.verified do vn += 1
 	fj_bytes, _ := json.marshal(f, allocator = context.temp_allocator)
@@ -1201,9 +1229,8 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	strings.write_byte(&rb_route, '}')
 	route_json := strings.to_string(rb_route)
 	fjson_path, fmd_path := fmt.tprintf("%s/finding.json", r.run_dir), fmt.tprintf("%s/finding.md", r.run_dir)
-	json_ok, _ := memory_write_atomic(r.run_dir, fjson_path, fmt.tprintf("{{\"case_id\":%q,\"finding\":%s,\"routing\":%s}}\n", ctx.case_id, string(fj_bytes), route_json))
-	md_ok, _ := memory_write_atomic(r.run_dir, fmd_path, investigate_format_finding_md(f, rt, ctx.case_id, r.model, ti, to, tt, cost, has_cost, r.run_dir, context.temp_allocator))
-	if ctx.fix.capture != 0 && (!json_ok || !md_ok) do return fail("Could not save the unverified finding. Check the data directory and retry.")
+	_, _ = memory_write_atomic(r.run_dir, fjson_path, fmt.tprintf("{{\"case_id\":%q,\"finding\":%s,\"routing\":%s}}\n", ctx.case_id, string(fj_bytes), route_json))
+	_, _ = memory_write_atomic(r.run_dir, fmd_path, investigate_format_finding_md(f, rt, ctx.case_id, r.model, ti, to, tt, cost, has_cost, r.run_dir, context.temp_allocator))
 	_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(label, r.model, "ok", r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, f.verdict, vn, len(f.evidence_refs), ""))
 
 	rb := strings.builder_make(context.temp_allocator)

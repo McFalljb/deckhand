@@ -38,6 +38,8 @@ ui_command_fill :: proc(i, round: int) -> Command {
 		c.args = `{"k":[1,"two"]}`
 	case Mod_Exec:
 		c.env = `{"K":"v"}`
+	case Guard_Set:
+		c.match, c.message, c.rewrite, c.scope, c.limits = `{"tools":["shell"]}`, `{"default":"x"}`, `{"op":"prepend_env"}`, `{"roles":["main"]}`, `{"min_hits":2}`
 	case App_Input:
 		// one key each: the parser re-marshals each event, and a JSON object's keys have no order
 		ev := make([]string, 2, context.temp_allocator) // not a literal: it outlives this frame

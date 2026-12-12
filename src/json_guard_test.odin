@@ -730,6 +730,9 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/atlas_wire.odin", "atlas_wire_decode", "jg.unmarshal_string", "", ""}, // Atlas result payloads, written by the core itself
 		{"src/core/runtime_policies.odin", "runtime_policies_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/runtime-policies.json (0600, RUNTIME_POLICIES_MAX_BYTES)
 		{"src/core/runtime_policies.odin", "runtime_policy_parse_snapshot_json", "jg.parse_string", "", ""}, // per-policy ledger backup snapshot (0600, LEDGER_BACKUP_MAX)
+		{"src/core/guards.odin", "guards_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/guards.json (0600, GUARDS_MAX_BYTES)
+		{"src/core/guards.odin", "guard_restore_snapshot", "jg.parse_string", "", ""}, // per-guard ledger backup snapshot (0600, LEDGER_BACKUP_MAX)
+		{"src/core/guards.odin", "guard_set_apply", "jg.parse_string", "", ""}, // guard_set's raw parts, from the local user (the command's size limit)
 		{"src/core/socket.odin", "tokens_load", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},

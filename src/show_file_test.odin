@@ -254,30 +254,6 @@ show_file_callers_and_no_agent_edits :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.current_session, b)
 }
 
-// The wire: show_file parses, and lists for a pi tab and a Claude tab.
-@(test)
-show_file_wire :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	cmd, err := core.parse_command(`{"type":"show_file","path":"docs/a.md","anchor":"setup","line":4,"session":9}`)
-	testing.expect_value(t, err, "")
-	sf, is := cmd.(core.Show_File)
-	testing.expect(t, is, "a Show_File")
-	testing.expect_value(t, sf.path, "docs/a.md")
-	testing.expect_value(t, sf.anchor, "setup")
-	testing.expect_value(t, sf.line, 4)
-	testing.expect_value(t, sf.session, u64(9))
-	testing.expect_value(t, core.command_type(cmd), "show_file")
-	b := strings.builder_make(context.temp_allocator)
-	core.write_command(&b, cmd)
-	out := strings.to_string(b)
-	testing.expectf(t, strings.contains(out, `"path":"docs/a.md"`) && strings.contains(out, `"line":4`) && strings.contains(out, `"anchor":"setup"`), "written back: %s", out)
-	c2 := core.command_clone(cmd, context.allocator)
-	testing.expect_value(t, c2.(core.Show_File).path, "docs/a.md")
-	core.command_free(c2, context.allocator)
-	spec := core.command_spec("show_file")
-	testing.expect(t, spec != nil && spec.who == .Own_Session, "own session, as browser_open")
-}
-
 @(private = "file")
 sf_refused :: proc(t: ^testing.T, r: core.Result, code: string, loc := #caller_location) {
 	testing.expectf(t, !r.ok && core.json_path(r.data, "code") == code, "refused %s: %s %s", code, r.error, r.data, loc = loc)

@@ -48,61 +48,20 @@ fake_home :: proc(cwds: []string, ids: []string) -> string {
 @(private = "file")
 script :: core.Caller{kind = .Script}
 
+// Every command's JSON both ways, its redaction and its parser's field errors are pinned in
+// tests/command-codec/golden.txt (core/command_golden_test.odin); its samples hold no control byte
+// other than \n and \t, so that escape is checked here.
 @(test)
 command_json_round_trip :: proc(t: ^testing.T) {
 	context.allocator = reset()
-	cmds := [?]core.Command {
-		core.Add_Project{cwd = `/tmp/a "b"\c`},
-		core.Select_Project{project_id = 3},
-		core.Rename_Project{project_id = 3, name = "naïve ✓ name"},
-		core.Open_Session_Cmd{project_id = 3, pi_session_id = "0b0c-uuid"},
-		core.New_Chat{project_id = 9},
-		core.Focus_Session{session = 4},
-		core.New_Shell_Tab{session = 4},
-		core.Close_Tab{tab_id = 7},
-		core.Close_Tab{tab_id = 7, confirm = "tok"},
-		core.Focus_Tab{tab_id = 8},
-		core.Copy_Selection{tab_id = 8},
-		core.Terminal_Link{tab_id = 8, url = "https://example.com/a?b=1"},
-		core.Terminal_Link{tab_id = 8, url = "mailto:a@example.invalid", external = true},
-		core.Send_Text{tab_id = 8, text = "line1\nline2\t\x01end"},
-		core.Set_Focus{widget = "rename_project"},
-		core.Set_Focus{},
-		core.Set_Layout{left_width = 280, right_open = true},
-		core.Set_Layout{left_open = false},
-		core.Set_Layout{right_width = 333.5},
-		core.Set_Panel{panel = "todos", open = true},
-		core.Cancel_Confirmation{token = "tok"},
-		core.Rescan{},
-		core.Quit{},
-		core.Quit{confirm = "tok"},
-		core.Get_State{},
-		core.Set_Confirm_Policy{caller = .Control, class = .Tab_Close, mode = .Trusted},
-		core.Set_Close_Confirm{tab_kind = .Shell, rule = .Never},
-		core.Set_Theme{name = .Ghostty},
-		core.Set_Reduce_Motion{on = true},
-		core.Set_Terminal_Text_Size{pt = 16},
-		core.Set_Appearance{mode = .Light},
-		core.Set_Appearance{mode = .System},
-		core.Panel_Set{tab_id = 2, panel = "todos", title = "Todos", rows = {{text = "Todos 1/2", head = true}, {text = "✓ \"done\"", tone = .Dim}, {text = "○ next"}}},
-		core.Panel_Remove{tab_id = 2, panel = "todos"},
-		core.Set_Panel_Collapsed{panel = "shells", collapsed = true},
-	}
-	for c in cmds {
-		text := core.command_json(c)
-		back, err := core.parse_command(text, context.temp_allocator)
-		testing.expectf(t, err == "", "%s: %s", text, err)
-		testing.expectf(t, core.command_json(back) == text, "round trip: %s -> %s", text, core.command_json(back))
-	}
-	// redaction for events
-	red := core.command_json(core.Send_Text{tab_id = 1, text = "secret"}, redact = true)
-	testing.expect(t, !strings.contains(red, "secret") && strings.contains(red, "redacted 6 bytes"), red)
-	red = core.command_json(core.Panel_Set{tab_id = 1, panel = "todos", rows = {{text = "secret row"}}}, redact = true)
-	testing.expect(t, !strings.contains(red, "secret") && strings.contains(red, "redacted 1 rows"), red)
-	red = core.command_json(core.Close_Tab{tab_id = 1, confirm = "tok"}, redact = true)
-	testing.expect(t, !strings.contains(red, "tok\""), red)
+	c: core.Command = core.Send_Text{tab_id = 8, text = "line1\nline2\t\x01end"}
+	text := core.command_json(c)
+	back, err := core.parse_command(text, context.temp_allocator)
+	testing.expectf(t, err == "", "%s: %s", text, err)
+	testing.expectf(t, core.command_json(back) == text, "round trip: %s -> %s", text, core.command_json(back))
 }
 
+// Before any command's fields (those: tests/command-codec/golden.txt's parse digest).
 @(test)
 command_parse_errors :: proc(t: ^testing.T) {
 	context.allocator = reset()
@@ -112,15 +71,6 @@ command_parse_errors :: proc(t: ^testing.T) {
 		{`{"tab_id":1}`, "missing field type"},
 		{`{"type":"nope"}`, "unknown command nope"},
 		{`{"type":"tab_exited","tab_id":1}`, "unknown command tab_exited"}, // internal only
-		{`{"type":"close_tab"}`, "missing field tab_id"},
-		{`{"type":"close_tab","tab_id":-1}`, "tab_id must be a non-negative integer"},
-		{`{"type":"close_tab","tab_id":"1"}`, "tab_id must be a non-negative integer"},
-		{`{"type":"send_text","tab_id":1,"text":5}`, "text must be a string"},
-		{`{"type":"set_layout","right_open":1}`, "right_open must be a boolean"},
-		{`{"type":"set_confirm_policy","caller":"control","class":"tab_close","mode":"yolo"}`, "unknown mode yolo"},
-		{`{"type":"set_theme","name":"neon"}`, "unknown name neon"},
-		{`{"type":"set_theme"}`, "missing field name"},
-		{`{"type":"set_reduce_motion","on":"yes"}`, "on must be a boolean"},
 	}
 	for b in bad {
 		_, err := core.parse_command(b[0], context.temp_allocator)

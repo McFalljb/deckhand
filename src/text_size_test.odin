@@ -1,7 +1,7 @@
 package main
 
-// The gear's text size (Settings.text_size): the command, its JSON, saving and
-// restoring it, the fonts it opens, proportional measuring at each size (text
+// The gear's text size (Settings.text_size): the command (its JSON: tests/command-codec/golden.txt),
+// saving and restoring it, the fonts it opens, proportional measuring at each size (text
 // field caret and clicks, ellipsis), the gear's keyboard order. The layout at
 // every size is checked in layout_audit_test.odin.
 
@@ -26,16 +26,6 @@ text_size_command :: proc(t: ^testing.T) {
 	state^ = core.State{}
 	core.persist = {}
 	defer state.settings.text_size = .Default
-	// JSON both ways
-	for c in ([]core.Command{core.Set_Text_Size{.Small}, core.Set_Text_Size{.Medium}, core.Set_Text_Size{.Default}, core.Set_Text_Size{.Large}}) {
-		text := core.command_json(c)
-		back, err := core.parse_command(text, context.temp_allocator)
-		testing.expectf(t, err == "", "%s: %s", text, err)
-		testing.expectf(t, core.command_json(back) == text, "round trip: %s -> %s", text, core.command_json(back))
-	}
-	testing.expect_value(t, core.command_json(core.Set_Text_Size{.Large}), `{"type":"set_text_size","size":"large"}`)
-	_, err := core.parse_command(`{"type":"set_text_size","size":"huge"}`, context.temp_allocator)
-	testing.expect_value(t, err, "unknown size huge")
 	// anyone but a panel; unchanged = no new version
 	v := state.version
 	r := core.run_command(core.Set_Text_Size{.Large}, core.Caller{kind = .Script})

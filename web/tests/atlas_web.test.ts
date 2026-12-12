@@ -8,6 +8,7 @@ import { flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom
 
 const EXPORTS = `
   export { AtlasViewPanel } from "./AtlasPage.tsx";
+  export { AtlasPinned } from "./atlas/Pinned.tsx";
   export { LEDGER_KINDS } from "./atlas/ActivityPanel.tsx";
   export { pruneMessage } from "./atlas/InsightsPanel.tsx";
 `;
@@ -69,9 +70,12 @@ test("Activity: each kind chip sends a kind ledger_list takes (rule is a prompt)
 test("Activity: Undo since is at the Mac (no buttons, no confirmation); one change's Undo stays, and its failure toasts once", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
-    const { app, commands, toasts } = toastingApp((c) =>
-      c.type === "ledger_list" ? { ok: true, data: { changes: [CHANGE] } } : c.type === "ledger_undo" ? { ok: false, error: "snapshot missing" } : { ok: true, data: {} },
-    );
+    let succeed = false;
+    const { app, commands, toasts } = toastingApp((c) => {
+      if (c.type === "ledger_list") return { ok: true, data: { changes: succeed ? [] : [CHANGE] } };
+      if (c.type === "ledger_undo" && !succeed) return { ok: false, error: "snapshot missing" };
+      return { ok: true, data: {} };
+    });
     await mount(bundle, root, app, "history_safety");
     for (const label of ["Last 1h", "Last 24h", "Last 7d", "Confirm Undo"]) assert.equal(root.button(label), null, `no ${label}`);
     assert.equal(root.find((el) => el.getAttribute("role") === "alertdialog"), null);
@@ -80,6 +84,61 @@ test("Activity: Undo since is at the Mac (no buttons, no confirmation); one chan
     await flush();
     assert.deepEqual(commands.filter((c) => c.type === "ledger_undo"), [{ type: "ledger_undo", change_id: 7 }]);
     assert.deepEqual(toasts, [{ text: "snapshot missing", err: true }], "app.run's toast only");
+    await flush();
+    succeed = true;
+    root.button("Undo")!.click();
+    await flush();
+    await flush();
+    assert.deepEqual(toasts.slice(1), [{ text: "Reverted change #7", err: false }]);
+    assert.match(text(root), /No recorded changes yet/);
+  });
+});
+
+test("Activity: a partial Undo invalidates receipts, Cases and the current filter even if fresh reads fail", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    let finishUndo!: (r: object) => void;
+    let finishStale!: (r: object) => void;
+    const undo = new Promise<object>((resolve) => { finishUndo = resolve; });
+    const stale = new Promise<object>((resolve) => { finishStale = resolve; });
+    const old = { ok: true, data: { receipts: { items: [{ case_id: "a", title: "Old fix", post_uses: 6 }] } } };
+    let stage = "before";
+    const { app, commands, toasts } = toastingApp((c) => {
+      if (c.type === "ledger_undo") return undo;
+      if (stage === "after") return { ok: false, error: `${c.type} unavailable` };
+      if (c.type === "atlas_overview") return stage === "pending" ? stale : old;
+      if (c.type === "atlas_cases_list") return { ok: true, data: { cases: [{ case_id: "a", status: "verified" }] } };
+      if (c.type === "ledger_list") return { ok: true, data: { changes: [CHANGE] } };
+      return { ok: true, data: {} };
+    });
+    const { h } = bundle;
+    bundle.render(h(bundle.AppCtx.Provider, { value: app }, h(bundle.AtlasPinned, {}),
+      h(bundle.AtlasViewPanel, { view: "history" }), h(bundle.AtlasViewPanel, { view: "insights" }),
+      h(bundle.AtlasViewPanel, { view: "memory" })), root);
+    await flush();
+    await flush();
+    assert.ok(root.one("atlas-receipts") && root.button("Closed (1)"));
+    root.button("Undo")!.click();
+    stage = "pending";
+    root.button("memory")!.click(); // leave a pre-Undo overview in flight
+    await flush();
+    commands.length = 0;
+    stage = "after";
+    finishUndo({ ok: false, error: "ledger commit failed" });
+    await flush();
+    await flush();
+    finishStale(old);
+    await flush();
+    assert.equal(root.one("atlas-receipts"), null, "no stale receipt");
+    assert.equal(root.button("Closed (1)"), null, "no stale verified Case");
+    assert.doesNotMatch(text(root), /memory:a/);
+    assert.equal(root.button("memory")!.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(commands.filter((c) => c.type === "ledger_list"), [{ type: "ledger_list", limit: 50, kind: "memory" }]);
+    for (const type of ["atlas_overview", "atlas_cases_list", "memory_list", "ledger_list"]) {
+      assert.equal(commands.filter((c) => c.type === type).length, 1, type);
+      assert.ok(text(root).includes(`${type} unavailable`), type);
+    }
+    assert.deepEqual(toasts, [{ text: "ledger commit failed", err: true }]);
   });
 });
 

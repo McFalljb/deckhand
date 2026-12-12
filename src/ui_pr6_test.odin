@@ -399,6 +399,50 @@ pr6_activity_ledger_kind_filter_and_bulk_undo_gate :: proc(t: ^testing.T) {
 }
 
 @(test)
+pr6_undo_failure_reloads_atlas_after_partial_restore :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for bulk in ([2]bool{false, true}) {
+		h: P6_Harness
+		if !testing.expect(t, p6_begin(&h), "socketpair") do return
+		defer p6_end(&h)
+		atlas_page.tab = .History_Safety
+		atlas_page.led_kind_filter = "memory"
+		atlas_ledger_apply({ok = true, data = `{"changes":[{"change_id":7,"undoable":true}]}`})
+		atlas_overview_apply({ok = true, data = `{"receipts":{"items":[{"case_id":"a","post_uses":6}]}}`})
+		atlas_cases_apply({ok = true, data = `{"cases":[{"case_id":"a","status":"verified"}]}`})
+		testing.expect_value(t, atlas_receipts_shown(atlas_page.overview.receipts), 1)
+		testing.expect_value(t, len(atlas_cases.list.cases), 1)
+		atlas_overview_refresh()
+		old_id, _ := p6_cmd(&h, "atlas_overview")
+		if bulk {
+			_ = atlas_history_click({what = .Ledger_Bulk_Undo_Pick, idx = 0})
+			_ = atlas_history_click({what = .Ledger_Bulk_Undo_Confirm})
+		} else {
+			_ = atlas_history_click({what = .Ledger_Undo, uval = 7})
+		}
+		id, _ := p6_cmd(&h, "ledger_undo")
+		// Leave Activity with the undo still pending.
+		atlas_page.tab = .Memory
+		p6_reply(&h, id, `"ok":false,"error":"ledger commit failed"`)
+		testing.expect(t, toast.err && toast.text == "ledger commit failed", toast.text)
+		testing.expect_value(t, atlas_page.tab, Atlas_Tab.Memory)
+		testing.expect_value(t, atlas_page.led_kind_filter, "memory")
+		for res in ([4]Atlas_Resource{.Overview, .Cases, .Ledger, .Mem_Browse}) {
+			load := &atlas_page.res[res].load
+			if testing.expectf(t, load.async.active, "reload %v after failed Undo (bulk=%v)", res, bulk) {
+				p6_reply(&h, load.async.req_id, `"ok":false,"error":"reload failed"`)
+				testing.expect_value(t, load.err, "reload failed")
+			}
+		}
+		p6_reply(&h, old_id, `"ok":true,"data":{"receipts":{"items":[{"case_id":"a","post_uses":6}]}}`)
+		testing.expect_value(t, atlas_receipts_shown(atlas_page.overview.receipts), 0)
+		testing.expect_value(t, len(atlas_cases.list.cases), 0)
+		testing.expect_value(t, len(atlas_page.led_changes), 0)
+		testing.expect_value(t, toast.text, "ledger commit failed")
+	}
+}
+
+@(test)
 pr6_job_sheet_new_job_stays_enabled_and_run_history :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	h: P6_Harness

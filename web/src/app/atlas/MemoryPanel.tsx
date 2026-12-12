@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
+import { useAtlasOverview } from "./overview.ts";
 import { Windowed, type WItem } from "../Windowed.tsx";
 import {
   type MemoryHit,
@@ -43,7 +44,7 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
     const cmd: Record<string, unknown> = { type: "memory_list", limit: 100 };
     if (tier) cmd.tier = tier;
     if (after) cmd.after = after;
-    const r = await app.run(cmd);
+    const r = await app.link.run(cmd); // list failures show inline, including a refresh after Undo
     if (seq !== browseSeqRef.current) return;
     setMemBrowseLoading(false);
     if (!r.ok) {
@@ -78,10 +79,26 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
   };
 
   const memorySyncGen = store.memorySyncGen;
+  const { undoGen } = useAtlasOverview(app);
 
   useEffect(() => {
+    // Discard pre-Undo reads without submitting any unfinished search text.
+    browseSeqRef.current++;
+    searchSeqRef.current++;
+    openSeqRef.current++;
+    setMemBrowseItems([]);
+    setMemBrowseTotal(0);
+    setMemBrowseHasMore(false);
+    setMemHits([]);
+    setMemNote("");
+    setMemBusy(false);
+    setMemSearched(false);
+    setOpenHitId(null);
+    setOpenHitBody("");
+  }, [undoGen]);
+  useEffect(() => {
     if (memMode === "browse") void loadMemoryBrowse(true);
-  }, [memMode, memorySyncGen]);
+  }, [memMode, memorySyncGen, undoGen]);
 
   const runSearch = async (e?: Event) => {
     e?.preventDefault();
@@ -300,6 +317,7 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
                         ),
                       });
                     }
+                    if (wItems.length === 0 && memBrowseErr) return null;
                     return wItems.length === 0 && !memBrowseLoading ? (
                       <p class="muted small">No memory entries yet. Atlas will show what it remembers here.</p>
                     ) : (

@@ -69,18 +69,41 @@ atlas_ledger_check_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: strin
 	return true
 }
 
-atlas_ledger_undo :: proc(change_id: u64, refresh := true, from_weekly := false) -> bool {
+atlas_ledger_undo :: proc(change_id: u64, from_weekly := false) -> bool {
 	if change_id == 0 || atlas_op_in_flight(.Ledger_Undo, uval = change_id) do return false
-	return atlas_op_start(.Ledger_Undo, core.Ledger_Undo{change_id = change_id}, arg1 = from_weekly ? "weekly" : "", uval = change_id, bval = refresh)
+	return atlas_op_start(.Ledger_Undo, core.Ledger_Undo{change_id = change_id}, arg1 = from_weekly ? "weekly" : "", uval = change_id)
 }
 
-atlas_ledger_undo_done :: proc(_: Atlas_Op_Kind, _: core.Result, _, arg1, _: string, change_id: u64, refresh: bool) -> bool {
-	if arg1 == "weekly" {
-		atlas_load_mark_mutated(&atlas_page.res[.Overview].load)
+// A restore can precede a failed ledger commit. Drop claims that cannot survive a failed
+// reread, and supersede pre-Undo requests even if the user has moved to another view.
+atlas_ledger_undo_refresh :: proc() {
+	atlas_page.overview.receipts = {}
+	atlas_page.overview.verifying = nil
+	atlas_page.overview.weekly_learned = nil
+	// Once the list is gone its timestamps can no longer validate a draft or preview.
+	atlas_drawer_clear_if(Atlas_Drawer_Case_Issue)
+	if !atlas_op_in_flight(.Fix_Session_Open) do atlas_drawer_clear_if(Atlas_Drawer_Fix_Session)
+	atlas_cases.list = {}
+	atlas_page.res[.Cases].loaded = false
+	atlas_page.led_changes = nil
+	atlas_page.res[.Ledger].loaded = false
+	atlas_page.led_checked = false
+
+	// Keep the active tab's usual refresh, including Overview. Memory handles its own
+	// refresh so a draft search is never submitted by an Undo.
+	if atlas_page.tab == .Memory {
+		atlas_overview_refresh(force = true)
+	} else {
+		atlas_refresh_all(force = true)
 	}
-	atlas_load_mark_mutated(&atlas_page.res[.Ledger].load)
+	if atlas_page.tab != .Insights do atlas_res_refresh(.Cases, force = true)
+	if atlas_page.tab != .History_Safety && atlas_page.tab != .Skills_Rules do atlas_res_refresh(.Ledger, force = true)
+	if settings_page_shown() && atlas_page.tab != .Skills_Rules do atlas_res_refresh(.Policies, force = true)
+	atlas_memory_after_undo()
+}
+
+atlas_ledger_undo_done :: proc(_: Atlas_Op_Kind, _: core.Result, _, _, _: string, change_id: u64, _: bool) -> bool {
 	toast_show(fmt.tprintf("Reverted change #%d", change_id))
-	if refresh do atlas_refresh_all()
 	return true
 }
 
@@ -99,7 +122,6 @@ atlas_ledger_bulk_undo_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, arg1, _
 	} else {
 		toast_show(fmt.tprintf("Undid %d change%s (%s)%s", wire.undone, wire.undone == 1 ? "" : "s", lbl, skipped))
 	}
-	atlas_load_mark_mutated(&atlas_page.res[.Ledger].load)
 	return true
 }
 

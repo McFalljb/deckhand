@@ -11,6 +11,7 @@ import type { AtlasWireOverview } from "../atlas_wire.gen.ts";
 type Result = { ok: boolean; data?: unknown; error?: string };
 export interface OverviewState {
   ov: AtlasWireOverview | null;
+  undoGen: number; // mounted views reload even if Undo finished on another tab
   err: string;
   pinned: boolean; // a strip shows: it says the error, so a view need not say it again
 }
@@ -24,7 +25,7 @@ export const overviewClock = {
 };
 
 export class OverviewLoader {
-  state: OverviewState = { ov: null, err: "", pinned: false };
+  state: OverviewState = { ov: null, undoGen: 0, err: "", pinned: false };
   private listeners = new Set<() => void>();
   private inflight: Promise<Result> | null = null;
   private failures = 0;
@@ -35,10 +36,18 @@ export class OverviewLoader {
   };
   constructor(private run: (cmd: object) => Promise<Result>) {}
 
+  // Even a failed Undo may have restored files. Never reuse a read started before its reply.
+  afterUndo() {
+    this.inflight = null;
+    this.set({ ov: null, undoGen: this.state.undoGen + 1 });
+    void this.load();
+  }
+
   load(): Promise<Result> {
     if (this.inflight) return this.inflight;
     this.clearRetry();
     const p = this.run({ type: "atlas_overview" }).then((r) => {
+      if (this.inflight !== p) return r;
       this.inflight = null;
       if (r.ok) {
         this.failures = 0;

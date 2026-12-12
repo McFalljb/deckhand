@@ -232,6 +232,7 @@ atlas_fmt_ms :: proc(ms: i64) -> string {
 // ---- Insights & Problems tab layout ----
 
 atlas_tab_insights :: proc(w: f32) {
+	atlas_res_err(.Overview, "Atlas overview", w)
 	atlas_cases_kbd_begin()
 	atlas_cases_section(w)
 	atlas_insights_routing_row(w)

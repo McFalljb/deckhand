@@ -691,7 +691,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Ledger_Undo:
 		return {fail_msg = "Undo failed", on_done = atlas_ledger_undo_done}
 	case .Ledger_Bulk_Undo:
-		return {fail_msg = "Bulk undo failed", invalidates = {.Ledger, .Overview}, refresh_all = true, on_done = atlas_ledger_bulk_undo_done}
+		return {fail_msg = "Bulk undo failed", on_done = atlas_ledger_bulk_undo_done}
 	case .Inst_Edit_Refresh:
 		return {on_raw = atlas_inst_edit_refresh_raw}
 	case .Inst_Edit_Create:
@@ -875,6 +875,7 @@ atlas_ops_poll :: proc() -> bool {
 				}
 			}
 		case .Lost:
+			if op.kind == .Ledger_Undo || op.kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, LOST_NOTE)
 			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, LOST_NOTE)
@@ -888,7 +889,8 @@ atlas_ops_poll :: proc() -> bool {
 			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, msg, err = true)
 			if !spec.silent_err {
 				toast_show(msg, err = true)
-				atlas_refresh_all()
+				if op.kind == .Ledger_Undo || op.kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
+				else do atlas_refresh_all()
 			}
 		case .Idle, .Pending:
 		}
@@ -899,6 +901,7 @@ atlas_ops_poll :: proc() -> bool {
 
 atlas_op_apply :: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool {
 	spec := atlas_op_spec(kind)
+	if kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
 	if spec.on_raw != nil {
 		return spec.on_raw(r, key, arg1, arg2, uval, bval)
 	}

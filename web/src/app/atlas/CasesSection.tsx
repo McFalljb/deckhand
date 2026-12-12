@@ -23,7 +23,7 @@ import type {
 } from "../atlas_wire.gen.ts";
 import { fmtMs, relTs, stripFence } from "./shared.ts";
 import { EvidenceRefs } from "./InboxPanel.tsx";
-import { atlasOverview } from "./overview.ts";
+import { atlasOverview, useAtlasOverview } from "./overview.ts";
 import {
   MAC_FIX_OPEN,
   MAC_UNMUTE,
@@ -71,9 +71,11 @@ export function CasesSection() {
     setErr("");
     setData((r.data || null) as AtlasWireCasesList | null);
   };
+  const { undoGen } = useAtlasOverview(app);
   useEffect(() => {
+    setData(null);
     void load();
-  }, []);
+  }, [undoGen]);
 
   const all = Array.isArray(data?.cases) ? data!.cases : [];
   const verifying = Array.isArray(data?.verifying) ? data!.verifying : [];

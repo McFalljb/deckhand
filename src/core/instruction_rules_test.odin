@@ -5,7 +5,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -13,73 +12,67 @@ import jg "../jsonguard"
 import sq "../sqlite"
 
 @(private = "package")
-ir_test_mu: sync.Mutex
-
-@(private = "package")
 IR_Env :: struct {
-	root:          string,
-	notes:         string,
-	data_root:     string,
-	proj_dir:      string,
-	old_state:     State,
-	old_home_root: string,
-	old_cooldown:  type_of(memory_sync_cooldown),
-	old_data_env:  string,
+	using home: Tk_Atlas_Home,
+	proj_dir:   string,
+	old:        ^IR_Saved,
+}
+
+@(private = "file")
+IR_Saved :: struct {
+	state:    State,
+	home:     string,
+	cooldown: type_of(memory_sync_cooldown),
+	data:     string,
+	had_data: bool,
+	ended:    bool,
 }
 
 @(private = "package")
 ir_env_begin :: proc(t: ^testing.T, label: string) -> IR_Env {
-	e: IR_Env
-	dir, err := os.make_directory_temp("", fmt.tprintf("deckhand-ir-%s-*", label), context.temp_allocator)
-	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
-	e.root = dir
-	e.notes = fmt.tprintf("%s/notes", e.root)
-	e.data_root = fmt.tprintf("%s/data", e.root)
+	e := IR_Env{home = tk_atlas_dirs(t, fmt.tprintf("deckhand-ir-%s", label))}
 	e.proj_dir = fmt.tprintf("%s/proj", e.root)
-	os.make_directory_all(e.notes)
-	os.make_directory_all(e.data_root)
-	os.make_directory_all(e.proj_dir)
+	for d in ([]string{e.notes, e.data_root, e.proj_dir}) do os.make_directory_all(d)
 
-	e.old_state = state
-	e.old_home_root = home_root
-	e.old_cooldown = memory_sync_cooldown
-	e.old_data_env = strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
-
+	// Other suites need the original globals immediately after ir_env_end, before
+	// their own defers finish. Also restore on a fatal test that skips those defers.
+	heap := runtime.heap_allocator()
+	e.old = new_clone(IR_Saved{state = state, home = home_root, cooldown = memory_sync_cooldown}, heap)
+	e.old.data, e.old.had_data = os.lookup_env("DECKHAND_DATA_DIR", heap)
+	testing.cleanup(t, proc(p: rawptr) {
+		old := (^IR_Saved)(p)
+		ir_env_restore(old)
+		free(old, runtime.heap_allocator())
+	}, e.old)
 	os.set_env("DECKHAND_DATA_DIR", e.data_root)
 	home_root = e.data_root
-	memory_sync_cooldown = 0
-	memory_sync_reset()
-	ledger_reset(e.data_root)
-
-	state = State{}
-	state.settings.home_dir = e.notes
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = false
-	state.settings.dial_atlas_skills = .Balanced
+	tk_atlas_memory(e.home)
 	state.settings.dial_atlas_memory = .Balanced
-	state.projects = make([dynamic]Project, 0, 2, runtime.heap_allocator())
-	append(&state.projects, Project{
-		id   = 42,
-		name = "demo",
-		cwd  = e.proj_dir,
-	})
+	state.projects = make([dynamic]Project, 0, 2, heap)
+	append(&state.projects, Project{id = 42, name = "demo", cwd = e.proj_dir})
 	return e
 }
 
 @(private = "package")
 ir_env_end :: proc(e: ^IR_Env) {
+	ir_env_restore(e.old)
+}
+
+@(private = "file")
+ir_env_restore :: proc(old: ^IR_Saved) {
+	if old.ended do return
+	old.ended = true
 	for &n in state.notices.items do notice_free(&n)
 	delete(state.notices.items)
 	delete(state.projects)
 	memory_sync_reset()
 	ledger_reset()
-	home_root = e.old_home_root
-	memory_sync_cooldown = e.old_cooldown
-	state = e.old_state
-	if e.old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", e.old_data_env)
+	home_root = old.home
+	memory_sync_cooldown = old.cooldown
+	state = old.state
+	if old.had_data do os.set_env("DECKHAND_DATA_DIR", old.data)
 	else do os.unset_env("DECKHAND_DATA_DIR")
-	delete(e.old_data_env, runtime.heap_allocator())
-	os.remove_all(e.root)
+	delete(old.data, runtime.heap_allocator())
 }
 
 @(private = "file")
@@ -113,12 +106,8 @@ ir_bool :: proc(o: json.Object, k: string) -> bool {
 
 @(test)
 rule_weekly_cap_and_line_budgets :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "cap-budget")
-	defer ir_env_end(&env)
 
 	agent := Caller{kind = .Control}
 	ui := Caller{kind = .UI}
@@ -209,12 +198,8 @@ rule_weekly_cap_and_line_budgets :: proc(t: ^testing.T) {
 
 @(test)
 rule_safety_loosening_requires_user_here_even_on_free_dial :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "safety-loosen")
-	defer ir_env_end(&env)
 
 	// Set Safety Dial to Free!
 	state.settings.dial_atlas_skills = .Free
@@ -284,12 +269,8 @@ rule_safety_loosening_requires_user_here_even_on_free_dial :: proc(t: ^testing.T
 
 @(test)
 rule_path_containment_ledger_check_and_undo :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "containment")
-	defer ir_env_end(&env)
 
 	ui := Caller{kind = .UI}
 
@@ -381,12 +362,8 @@ rule_path_containment_ledger_check_and_undo :: proc(t: ^testing.T) {
 
 @(test)
 rule_prune_90d_and_non_improving_friction :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := ir_env_begin(t, "prune")
-	defer ir_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	ir_env_begin(t, "prune")
 
 	ui := Caller{kind = .UI}
 	now := time.now()._nsec / 1_000_000_000
@@ -422,12 +399,8 @@ rule_prune_90d_and_non_improving_friction :: proc(t: ^testing.T) {
 
 @(test)
 rule_drift_lint_duplicates_contradictions_and_budget :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "drift-lint")
-	defer ir_env_end(&env)
 
 	ui := Caller{kind = .UI}
 	idir := fmt.tprintf("%s/instructions", env.notes)
@@ -461,12 +434,8 @@ rule_drift_lint_duplicates_contradictions_and_budget :: proc(t: ^testing.T) {
 
 @(test)
 curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := ir_env_begin(t, "curator")
-	defer ir_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	ir_env_begin(t, "curator")
 
 	ui := Caller{kind = .UI}
 	agent := Caller{kind = .Control}
@@ -611,12 +580,8 @@ curator_weekly_report_stale_archival_and_prompt_protection :: proc(t: ^testing.T
 
 @(test)
 rule_caller_project_scoping_and_global_no_auto_apply :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "caller-scope")
-	defer ir_env_end(&env)
 
 	proj_b := fmt.tprintf("%s/proj-b", env.root)
 	os.make_directory_all(proj_b)
@@ -668,12 +633,8 @@ rule_caller_project_scoping_and_global_no_auto_apply :: proc(t: ^testing.T) {
 
 @(test)
 rule_reject_embedded_newlines :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := ir_env_begin(t, "embedded-nl")
-	defer ir_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	ir_env_begin(t, "embedded-nl")
 
 	ui := Caller{kind = .UI}
 
@@ -729,12 +690,8 @@ rule_reject_embedded_newlines :: proc(t: ^testing.T) {
 
 @(test)
 rule_safety_loosening_remove_and_add_lines :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "safety-both")
-	defer ir_env_end(&env)
 
 	state.settings.dial_atlas_skills = .Free
 	idir := fmt.tprintf("%s/instructions", env.notes)
@@ -777,12 +734,8 @@ rule_safety_loosening_remove_and_add_lines :: proc(t: ^testing.T) {
 
 @(test)
 rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := ir_env_begin(t, "rate-cite")
-	defer ir_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	ir_env_begin(t, "rate-cite")
 
 	ui := Caller{kind = .UI}
 	now := time.now()._nsec / 1_000_000_000
@@ -848,12 +801,8 @@ rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
 
 @(test)
 rule_prune_approve_after_undo_and_add_remove_pruning :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "undo-prune")
-	defer ir_env_end(&env)
 
 	ui := Caller{kind = .UI}
 	now := time.now()._nsec / 1_000_000_000
@@ -944,12 +893,8 @@ rule_prune_approve_after_undo_and_add_remove_pruning :: proc(t: ^testing.T) {
 
 @(test)
 rule_store_dir_unwritable_fails_before_disk_mutation :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "unwritable-store")
-	defer ir_env_end(&env)
 
 	ui := Caller{kind = .UI}
 	idir := fmt.tprintf("%s/instructions", env.notes)
@@ -981,12 +926,8 @@ rule_store_dir_unwritable_fails_before_disk_mutation :: proc(t: ^testing.T) {
 
 @(test)
 rule_instructions_dir_protected_from_non_local_writes :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "instr-protect")
-	defer ir_env_end(&env)
 
 	idir := fmt.tprintf("%s/instructions", env.notes)
 	os.make_directory_all(idir)
@@ -1006,12 +947,8 @@ rule_instructions_dir_protected_from_non_local_writes :: proc(t: ^testing.T) {
 
 @(test)
 rule_weekly_cap_excludes_curator_and_prune_warns_on_safety :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := ir_env_begin(t, "curator-cap")
-	defer ir_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	ir_env_begin(t, "curator-cap")
 
 	ui := Caller{kind = .UI}
 	agent := Caller{kind = .Control}
@@ -1051,12 +988,8 @@ rule_weekly_cap_excludes_curator_and_prune_warns_on_safety :: proc(t: ^testing.T
 
 @(test)
 curator_usage_log_tail_read_over_2mib :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := ir_env_begin(t, "usage-tail")
-	defer ir_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	ir_env_begin(t, "usage-tail")
 
 	sdir := skills_store_dir()
 	tdir := fmt.tprintf("%s/tail-target", sdir)
@@ -1092,12 +1025,8 @@ curator_usage_log_tail_read_over_2mib :: proc(t: ^testing.T) {
 
 @(test)
 curator_never_used_skill_preserves_idle_clock_across_stale :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := ir_env_begin(t, "idle-clock")
-	defer ir_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	ir_env_begin(t, "idle-clock")
 
 	sdir := skills_store_dir()
 	dir := fmt.tprintf("%s/never-used-agent", sdir)
@@ -1132,12 +1061,8 @@ curator_never_used_skill_preserves_idle_clock_across_stale :: proc(t: ^testing.T
 
 @(test)
 rule_round2_safety_rewording_crlf_noop_and_graduate_clock :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "round2-polish")
-	defer ir_env_end(&env)
 
 	ui := Caller{kind = .UI}
 
@@ -1213,12 +1138,8 @@ rule_round2_safety_rewording_crlf_noop_and_graduate_clock :: proc(t: ^testing.T)
 
 @(test)
 curator_report_is_report_only_and_writes_no_markdown_or_job :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "curator-report-only")
-	defer ir_env_end(&env)
 
 	// The weekly zero-LLM sweep (curator_sweep.odin) replaced the opt-in markdown curator job:
 	// curator_report stays (report-only first run) but no longer writes memory/curator-latest.md, and
@@ -1237,12 +1158,8 @@ curator_report_is_report_only_and_writes_no_markdown_or_job :: proc(t: ^testing.
 
 @(test)
 rule_automatic_post_rule_friction_remeasurement :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "friction-remeasure")
-	defer ir_env_end(&env)
 
 	// Reference "now": 2026-11-29 12:00:00 UTC.
 	now_ts := i64(days_from_civil(2026, 11, 29)) * 86400 + 12 * 3600
@@ -1343,12 +1260,8 @@ rule_automatic_post_rule_friction_remeasurement :: proc(t: ^testing.T) {
 
 @(test)
 rule_friction_word_boundary_unregistered_project_and_hand_set_rate :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "friction-tight")
-	defer ir_env_end(&env)
 
 	now_ts := i64(days_from_civil(2026, 11, 29)) * 86400 + 12 * 3600
 	applied_ts := now_ts - 21 * 86400 // 3 weeks ago
@@ -1409,12 +1322,8 @@ rule_friction_word_boundary_unregistered_project_and_hand_set_rate :: proc(t: ^t
 
 @(test)
 rule_managed_instructions_delivery_and_free_guard :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := ir_env_begin(t, "managed-inst-delivery")
-	defer ir_env_end(&env)
 
 	idir := fmt.tprintf("%s/instructions", env.notes)
 	os.make_directory_all(idir)

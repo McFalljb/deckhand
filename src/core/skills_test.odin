@@ -6,22 +6,11 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
-
-@(private = "file")
-sk_test_mu: sync.Mutex
-
-@(private = "file")
-sk_test_dir :: proc(t: ^testing.T, label: string) -> string {
-	dir, err := os.make_directory_temp("", fmt.tprintf("deckhand-sk-%s-*", label), context.temp_allocator)
-	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
-	return dir
-}
 
 @(private = "file")
 sk_parse_data :: proc(t: ^testing.T, r: Result) -> json.Object {
@@ -64,68 +53,30 @@ SK_GOOD_BODY :: `1. Run ` + "`./build.sh test`" + ` and verify exit 0.
 `
 
 @(private = "file")
-SK_Env :: struct {
-	root:          string,
-	notes:         string,
-	data_root:     string,
-	old_state:     State,
-	old_home_root: string,
-	old_cooldown:  type_of(memory_sync_cooldown),
-	old_cap:       int,
-	old_data_env:  string,
-}
-
-@(private = "file")
-sk_env_begin :: proc(t: ^testing.T, label: string) -> SK_Env {
-	e: SK_Env
-	e.root = sk_test_dir(t, label)
-	e.notes = fmt.tprintf("%s/notes", e.root)
-	e.data_root = fmt.tprintf("%s/data", e.root)
+sk_env_begin :: proc(t: ^testing.T, label: string) -> Tk_Atlas_Home {
+	e := tk_atlas_dirs(t, fmt.tprintf("deckhand-sk-%s", label))
 	os.make_directory_all(e.notes)
-	os.make_directory_all(e.data_root)
-
-	e.old_state = state
-	e.old_home_root = home_root
-	e.old_cooldown = memory_sync_cooldown
-	e.old_cap = skill_daily_agent_cap
-	e.old_data_env = strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
-
-	os.set_env("DECKHAND_DATA_DIR", e.data_root)
-	home_root = e.data_root
-	memory_sync_cooldown = 0
-	memory_sync_reset()
-	ledger_reset(e.data_root)
-
-	state = State{}
-	state.settings.home_dir = e.notes
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = false
-	state.settings.dial_atlas_skills = .Balanced
+	tk_atlas_use(t, e)
+	Saved :: struct {
+		cooldown: type_of(memory_sync_cooldown),
+		cap:      int,
+	}
+	testing.cleanup(t, proc(p: rawptr) {
+		memory_sync_reset()
+		ledger_reset()
+		old := (^Saved)(p)
+		memory_sync_cooldown = old.cooldown
+		skill_daily_agent_cap = old.cap
+		free(old, runtime.heap_allocator())
+	}, new_clone(Saved{memory_sync_cooldown, skill_daily_agent_cap}, runtime.heap_allocator()))
+	tk_atlas_memory(e)
 	return e
-}
-
-@(private = "file")
-sk_env_end :: proc(e: ^SK_Env) {
-	memory_sync_reset()
-	ledger_reset()
-	home_root = e.old_home_root
-	memory_sync_cooldown = e.old_cooldown
-	skill_daily_agent_cap = e.old_cap
-	state = e.old_state
-	if e.old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", e.old_data_env)
-	else do os.unset_env("DECKHAND_DATA_DIR")
-	delete(e.old_data_env, runtime.heap_allocator())
-	os.remove_all(e.root)
 }
 
 @(test)
 skill_write_and_linter_rules :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "write")
-	defer sk_env_end(&env)
 
 	agent_caller := Caller{kind = .Control}
 	ui_caller := Caller{kind = .UI}
@@ -313,12 +264,8 @@ skill_write_and_linter_rules :: proc(t: ^testing.T) {
 
 @(test)
 skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := sk_env_begin(t, "usage")
-	defer sk_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	sk_env_begin(t, "usage")
 
 	agent_caller := Caller{kind = .Control}
 	ui_caller := Caller{kind = .UI}
@@ -464,12 +411,8 @@ skill_usage_events_graduation_and_harness_sync :: proc(t: ^testing.T) {
 
 @(test)
 memory_recall_scoping_redaction_and_switches :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "recall")
-	defer sk_env_end(&env)
 
 	proj_a := fmt.tprintf("%s/proj-alpha", env.root)
 	proj_b := fmt.tprintf("%s/proj-beta", env.root)
@@ -587,12 +530,8 @@ memory_recall_scoping_redaction_and_switches :: proc(t: ^testing.T) {
 // comparing prompt-time recall hit rate WITH memory_recall vs WITHOUT (baseline: only active always-listed skills).
 @(test)
 skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "ab-bench")
-	defer sk_env_end(&env)
 
 	proj_main := fmt.tprintf("%s/proj-main", env.root)
 	proj_other := fmt.tprintf("%s/proj-other", env.root)
@@ -815,12 +754,8 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 
 @(test)
 skill_handwritten_defaults_folder_identity_and_symlink_safety :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "hardening")
-	defer sk_env_end(&env)
 
 	agent_caller := Caller{kind = .Control}
 	ui_caller := Caller{kind = .UI}
@@ -877,12 +812,8 @@ skill_handwritten_defaults_folder_identity_and_symlink_safety :: proc(t: ^testin
 
 @(test)
 skill_scoped_write_list_recall_and_fail_closed :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "scoped")
-	defer sk_env_end(&env)
 	state.settings.prompt_recall_enabled = true
 
 	ui_caller := Caller{kind = .UI}
@@ -1038,12 +969,8 @@ skill_scoped_write_list_recall_and_fail_closed :: proc(t: ^testing.T) {
 
 @(test)
 skill_invalid_scope_never_fails_open_on_rewrite :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "invalid-rewrite")
-	defer sk_env_end(&env)
 
 	ui_caller := Caller{kind = .UI}
 
@@ -1118,12 +1045,8 @@ skill_invalid_scope_never_fails_open_on_rewrite :: proc(t: ^testing.T) {
 
 @(test)
 skill_recall_allowlist_and_harness_sync_scoping :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "allowlist-sync")
-	defer sk_env_end(&env)
 	state.settings.prompt_recall_enabled = true
 
 	ui_caller := Caller{kind = .UI}
@@ -1195,12 +1118,8 @@ skill_recall_allowlist_and_harness_sync_scoping :: proc(t: ^testing.T) {
 
 @(test)
 memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "recall-pr1")
-	defer sk_env_end(&env)
 	state.settings.prompt_recall_enabled = true
 
 	ui_caller := Caller{kind = .UI}
@@ -1337,46 +1256,21 @@ memory_recall_allowlist_precision_gate_and_clean_packing :: proc(t: ^testing.T) 
 
 @(test)
 memory_recall_queries_curated_fts_only_never_transcripts :: proc(t: ^testing.T) {
-	root := sk_test_dir(t, "recall-curated-only")
-	defer os.remove_all(root)
-
-	ddir := fmt.tprintf("%s/data", root)
-	notes := fmt.tprintf("%s/notes", root)
-	pi_agent := fmt.tprintf("%s/pi-agent", root)
+	e := tk_atlas_dirs(t, "deckhand-sk-recall-curated-only")
+	pi_agent := fmt.tprintf("%s/pi-agent", e.root)
 	pi_sess := fmt.tprintf("%s/sessions/proj", pi_agent)
-	repo := fmt.tprintf("%s/repo", root)
-	for d in ([]string{ddir, notes, pi_sess, fmt.tprintf("%s/.git", repo)}) do os.make_directory_all(d)
+	repo := fmt.tprintf("%s/repo", e.root)
+	for d in ([]string{e.data_root, e.notes, pi_sess, fmt.tprintf("%s/.git", repo)}) do os.make_directory_all(d)
 
-	old_state := state
-	old_home := home_root
-	old_data, had_data := os.lookup_env("DECKHAND_DATA_DIR", context.temp_allocator)
-	old_pi, had_pi := os.lookup_env("PI_CODING_AGENT_DIR", context.temp_allocator)
-	old_cl, had_cl := os.lookup_env("CLAUDE_CONFIG_DIR", context.temp_allocator)
-	old_cx, had_cx := os.lookup_env("CODEX_HOME", context.temp_allocator)
+	tk_atlas_keep_state(t)
 	memory_sync_reset()
-	defer {
-		memory_sync_reset()
-		state = old_state
-		home_root = old_home
-		if had_data do os.set_env("DECKHAND_DATA_DIR", old_data)
-		else do os.unset_env("DECKHAND_DATA_DIR")
-		if had_pi do os.set_env("PI_CODING_AGENT_DIR", old_pi)
-		else do os.unset_env("PI_CODING_AGENT_DIR")
-		if had_cl do os.set_env("CLAUDE_CONFIG_DIR", old_cl)
-		else do os.unset_env("CLAUDE_CONFIG_DIR")
-		if had_cx do os.set_env("CODEX_HOME", old_cx)
-		else do os.unset_env("CODEX_HOME")
-	}
-
-	os.set_env("DECKHAND_DATA_DIR", ddir)
-	os.set_env("PI_CODING_AGENT_DIR", pi_agent)
-	os.set_env("CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", root))
-	os.set_env("CODEX_HOME", fmt.tprintf("%s/no-codex", root))
-	home_root = ddir
-	state = {}
-	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = false
+	tk_env(t, "DECKHAND_DATA_DIR", e.data_root)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_agent)
+	tk_env(t, "CLAUDE_CONFIG_DIR", fmt.tprintf("%s/no-claude", e.root))
+	tk_env(t, "CODEX_HOME", fmt.tprintf("%s/no-codex", e.root))
+	tk_home(t, e.data_root)
+	testing.cleanup(t, proc(_: rawptr) {memory_sync_reset()}, nil)
+	tk_atlas_state(e.notes)
 	state.settings.prompt_recall_enabled = true
 
 	ui_caller := Caller{kind = .UI}
@@ -1428,8 +1322,7 @@ memory_recall_queries_curated_fts_only_never_transcripts :: proc(t: ^testing.T) 
 
 @(test)
 skills_snapshot_warm_zero_reopen_body_hash_and_invalidation :: proc(t: ^testing.T) {
-	env := sk_env_begin(t, "snap-cache")
-	defer sk_env_end(&env)
+	sk_env_begin(t, "snap-cache")
 
 	ui_caller := Caller{kind = .UI}
 	agent_caller := Caller{kind = .Panel, tab_id = 1}
@@ -1484,7 +1377,6 @@ skills_snapshot_warm_zero_reopen_body_hash_and_invalidation :: proc(t: ^testing.
 @(test)
 skills_snapshot_detects_external_fix_to_missing_or_malformed_skill_md :: proc(t: ^testing.T) {
 	env := sk_env_begin(t, "snap-missing-fix")
-	defer sk_env_end(&env)
 
 	// 1. Create skills/foo/ with NO SKILL.md yet, and scan -> caches the miss.
 	foo_dir := fmt.tprintf("%s/skills/foo", env.notes)
@@ -1524,7 +1416,6 @@ skills_snapshot_detects_external_fix_to_missing_or_malformed_skill_md :: proc(t:
 @(test)
 skills_snapshot_no_dangling_temp_allocator_strings :: proc(t: ^testing.T) {
 	env := sk_env_begin(t, "snap-no-temp-uaf")
-	defer sk_env_end(&env)
 
 	foo_dir := fmt.tprintf("%s/skills/temp-check", env.notes)
 	os.make_directory_all(foo_dir)
@@ -1567,19 +1458,13 @@ skills_snapshot_no_dangling_temp_allocator_strings :: proc(t: ^testing.T) {
 
 @(test)
 memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "recall-p12")
-	defer sk_env_end(&env)
 	exposure_log_reset("")
 	state.settings.prompt_recall_enabled = true
 
 	ui_caller := Caller{kind = .UI}
-	proj_root, perr := os.make_directory_temp("", "deckhand-p12-proj-*", context.temp_allocator)
-	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
-	defer os.remove_all(proj_root)
+	proj_root := tk_dir(t, "deckhand-p12-proj")
 	proj_dir := fmt.tprintf("%s/proj-telemetry", proj_root)
 	os.make_directory_all(fmt.tprintf("%s/.git", proj_dir))
 	real_proj := fs_real(proj_dir)
@@ -1720,21 +1605,15 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 
 @(test)
 memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := sk_env_begin(t, "recall-holdout")
-	defer sk_env_end(&env)
+	context.allocator = tk_atlas_lock(t)
+	sk_env_begin(t, "recall-holdout")
 	exposure_log_reset("")
 	state.settings.atlas_learns = true
 	state.settings.learning_paused = false
 	state.settings.prompt_recall_enabled = true
 
 	ui_caller := Caller{kind = .UI}
-	proj_root, perr := os.make_directory_temp("", "deckhand-holdout-proj-*", context.temp_allocator)
-	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
-	defer os.remove_all(proj_root)
+	proj_root := tk_dir(t, "deckhand-holdout-proj")
 	proj_dir := fmt.tprintf("%s/proj-holdout", proj_root)
 	os.make_directory_all(fmt.tprintf("%s/.git", proj_dir))
 	real_proj := fs_real(proj_dir)
@@ -1892,22 +1771,14 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 
 @(test)
 memory_recall_project_and_model_scoped_skill_delivery_across_harnesses :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "recall-p21-scoped")
-	defer sk_env_end(&env)
 	exposure_log_reset("")
 	state.settings.prompt_recall_enabled = true
 
 	ui_caller := Caller{kind = .UI}
 
-	proj_tmp, perr := os.make_directory_temp("", "deckhand-p21-proj-*", context.temp_allocator)
-	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
-	defer os.remove_all(proj_tmp)
-	real_root := fs_real(proj_tmp)
-	if real_root == "" do real_root = proj_tmp
+	real_root := tk_dir(t, "deckhand-p21-proj")
 	repo_a := fmt.tprintf("%s/repo-a", real_root)
 	repo_b := fmt.tprintf("%s/repo-b", real_root)
 	os.make_directory_all(fmt.tprintf("%s/.git", repo_a))
@@ -1996,10 +1867,7 @@ memory_recall_project_and_model_scoped_skill_delivery_across_harnesses :: proc(t
 
 @(test)
 skill_frontmatter_multiline_and_lossless_export :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	// 1. Folded multiline description (`>-`) + harness-native single-line and multi-line keys.
 	folded_raw := `---
 name: native-deploy
@@ -2091,12 +1959,8 @@ custom-list:
 
 @(test)
 skill_multifile_assets_provenance_security_and_cleanup :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "multifile")
-	defer sk_env_end(&env)
 
 	ui_caller := Caller{kind = .UI}
 	agent_caller := Caller{kind = .Control}
@@ -2235,12 +2099,8 @@ skill_multifile_assets_provenance_security_and_cleanup :: proc(t: ^testing.T) {
 
 @(test)
 skill_deterministic_projections_launch_dirs_and_codex_catalog :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "export")
-	defer sk_env_end(&env)
 
 	ui_caller := Caller{kind = .UI}
 
@@ -2371,12 +2231,8 @@ skill_deterministic_projections_launch_dirs_and_codex_catalog :: proc(t: ^testin
 
 @(test)
 skill_phase2a_security_and_edge_case_regressions :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "p2a-sec")
-	defer sk_env_end(&env)
 
 	ui_caller := Caller{kind = .UI}
 	agent_caller := Caller{kind = .Control}
@@ -2581,12 +2437,8 @@ skill_phase2a_security_and_edge_case_regressions :: proc(t: ^testing.T) {
 
 @(test)
 memory_recall_v3_narrowed_prompt_and_post_tool_error_delivery :: proc(t: ^testing.T) {
-	sync.lock(&sk_test_mu)
-	defer sync.unlock(&sk_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := sk_env_begin(t, "recall-v3-pr5")
-	defer sk_env_end(&env)
 	exposure_log_reset("")
 	state.settings.atlas_learns = true
 	state.settings.learning_paused = false
@@ -2595,11 +2447,7 @@ memory_recall_v3_narrowed_prompt_and_post_tool_error_delivery :: proc(t: ^testin
 	ui_caller := Caller{kind = .UI}
 	agent_caller := Caller{kind = .Control}
 
-	proj_tmp, perr := os.make_directory_temp("", "deckhand-pr5-proj-*", context.temp_allocator)
-	testing.expectf(t, perr == nil, "make proj temp dir: %v", perr)
-	defer os.remove_all(proj_tmp)
-	real_proj_root := fs_real(proj_tmp)
-	if real_proj_root == "" do real_proj_root = proj_tmp
+	real_proj_root := tk_dir(t, "deckhand-pr5-proj")
 	repo_deckhand := fmt.tprintf("%s/deckhand", real_proj_root)
 	repo_other := fmt.tprintf("%s/other-repo", real_proj_root)
 	os.make_directory_all(fmt.tprintf("%s/.git", repo_deckhand))

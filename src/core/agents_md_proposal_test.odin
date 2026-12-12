@@ -1,67 +1,34 @@
 package core
 
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import jg "../jsonguard"
 
 @(private = "file")
-am_test_mu: sync.Mutex
-
-@(private = "file")
 AM_Env :: struct {
-	root:          string,
-	notes:         string,
-	mem_dir:       string,
-	recall_dir:    string,
-	data_root:     string,
-	old_state:     State,
-	old_home_root: string,
-	old_data_env:  string,
+	using home:          Tk_Atlas_Home,
+	mem_dir, recall_dir: string,
 }
 
 @(private = "file")
 am_env_begin :: proc(t: ^testing.T, label: string) -> AM_Env {
-	e: AM_Env
-	dir, err := os.make_directory_temp("", fmt.tprintf("deckhand-am-%s-*", label), context.temp_allocator)
-	testing.expectf(t, err == nil, "make_directory_temp: %v", err)
-	e.root = dir
-	e.notes = fmt.tprintf("%s/notes", dir)
+	e := AM_Env{home = tk_atlas_dirs(t, fmt.tprintf("deckhand-am-%s", label))}
 	e.mem_dir = fmt.tprintf("%s/memory", e.notes)
 	e.recall_dir = fmt.tprintf("%s/recall", e.mem_dir)
-	e.data_root = fmt.tprintf("%s/data", dir)
 	os.make_directory_all(e.recall_dir)
-	os.make_directory_all(e.data_root)
-
-	e.old_state = state
-	e.old_home_root = home_root
-	e.old_data_env = strings.clone(os.get_env("DECKHAND_DATA_DIR", context.temp_allocator), runtime.heap_allocator())
-
-	os.set_env("DECKHAND_DATA_DIR", e.data_root)
-	home_root = e.data_root
+	tk_atlas_use(t, e.home)
 	ledger_reset(e.data_root)
 	scope_canonical_project_cache_reset()
-	state = State{}
-	state.settings.home_dir = e.notes
-	state.settings.atlas_learns = true
+	testing.cleanup(t, proc(_: rawptr) {
+		ledger_reset()
+		scope_canonical_project_cache_reset()
+	}, nil)
+	tk_atlas_state(e.notes)
 	return e
-}
-
-@(private = "file")
-am_env_end :: proc(e: ^AM_Env) {
-	ledger_reset()
-	scope_canonical_project_cache_reset()
-	home_root = e.old_home_root
-	state = e.old_state
-	if e.old_data_env != "" do os.set_env("DECKHAND_DATA_DIR", e.old_data_env)
-	else do os.unset_env("DECKHAND_DATA_DIR")
-	delete(e.old_data_env, runtime.heap_allocator())
-	os.remove_all(e.root)
 }
 
 @(private = "file")
@@ -121,12 +88,8 @@ am_bool :: proc(o: json.Object, k: string) -> bool {
 // (a) Strict .User_Here authority: non-local callers refused.
 @(test)
 agents_md_propose_refuses_non_local_callers :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "auth")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	spec := command_spec("agents_md_propose")
@@ -155,12 +118,8 @@ agents_md_propose_refuses_non_local_callers :: proc(t: ^testing.T) {
 // secrets/already-covered lines, strips inline [scope: ...] / ^mem_..., and makes ZERO disk writes.
 @(test)
 agents_md_propose_dry_run_filters_and_zero_writes :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "dryrun")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	other_repo := am_init_git_repo(t, fmt.tprintf("%s/other", env.root))
@@ -350,12 +309,8 @@ agents_md_propose_dry_run_filters_and_zero_writes :: proc(t: ^testing.T) {
 // (added_count == 0), never auto-commits, and Ledger_Undo restores prior AGENTS.md cleanly.
 @(test)
 agents_md_propose_apply_idempotent_and_ledger_undo :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "apply")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	orig_agents := "# Repo Rules\n\n- Keep diffs surgical.\n"
@@ -441,12 +396,8 @@ agents_md_propose_apply_idempotent_and_ledger_undo :: proc(t: ^testing.T) {
 // O_CREAT|O_EXCL so Ledger_Undo works cleanly.
 @(test)
 agents_md_propose_brand_new_file_and_ledger_undo :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "brandnew")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	agents_path := fmt.tprintf("%s/AGENTS.md", repo)
@@ -496,12 +447,8 @@ agents_md_propose_brand_new_file_and_ledger_undo :: proc(t: ^testing.T) {
 // refuses atomic replace so the hard link is never broken and inodes/contents remain identical.
 @(test)
 agents_md_propose_hardlinked_claude_md_works :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "hardlink")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	agents_path := fmt.tprintf("%s/AGENTS.md", repo)
@@ -560,12 +507,8 @@ agents_md_propose_hardlinked_claude_md_works :: proc(t: ^testing.T) {
 // (f) Symlinked AGENTS.md, symlinked project_root, and non-git directories are refused fail-closed.
 @(test)
 agents_md_propose_refuses_symlink_and_non_git :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "symlink")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	outside := fmt.tprintf("%s/outside.md", env.root)
@@ -608,12 +551,8 @@ agents_md_propose_refuses_symlink_and_non_git :: proc(t: ^testing.T) {
 // preview) is refused cleanly without touching disk or the ledger.
 @(test)
 agents_md_propose_refuses_missing_or_stale_expected_digest :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "digest")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	orig_agents := "# Repo Rules\n\n- Keep diffs small.\n"
@@ -686,12 +625,8 @@ agents_md_propose_refuses_missing_or_stale_expected_digest :: proc(t: ^testing.T
 // O_CREAT|O_EXCL (and via preview_digest mismatch end-to-end), leaving the user's file untouched.
 @(test)
 agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "concurrent")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	agents_path := fmt.tprintf("%s/AGENTS.md", repo)
@@ -779,12 +714,8 @@ agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) 
 // (i) Existing CRLF (`\r\n`) AGENTS.md preserves CRLF line endings on apply and restores cleanly on undo.
 @(test)
 agents_md_propose_preserves_crlf_line_endings :: proc(t: ^testing.T) {
-	sync.lock(&am_test_mu)
-	defer sync.unlock(&am_test_mu)
-	context.allocator = runtime.heap_allocator()
-
+	context.allocator = tk_atlas_lock(t)
 	env := am_env_begin(t, "crlf")
-	defer am_env_end(&env)
 
 	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
 	orig_crlf := "# Repo Rules\r\n\r\n- Keep diffs surgical.\r\n"

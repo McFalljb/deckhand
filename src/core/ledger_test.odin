@@ -6,6 +6,8 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -1014,4 +1016,515 @@ ledger_undo_since_is_local_only :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok, "the local window's Undo since: %s", r.error)
 	now, _ := os.read_entire_file(f, context.temp_allocator)
 	testing.expect_value(t, string(now), "one\n")
+}
+
+@(private = "file")
+lt_group :: proc(t: ^testing.T, dir, tag: string, count: int) -> []Ledger_Entry {
+	items := make([]Ledger_Record_Item, count, context.temp_allocator)
+	for &item, i in items {
+		id := fmt.tprintf("%s-%d", tag, i)
+		item = {id = id, kind = .Prompt, path = fmt.tprintf("%s/%s", dir, id), link_group = true}
+		testing.expect(t, lt_write_file(item.path, "before"))
+	}
+	_, ok, err := ledger_record_batch_internal(items)
+	testing.expect(t, ok, err)
+	for item in items do testing.expect(t, lt_write_file(item.path, "after"))
+	entries, saved, why := ledger_record_batch_internal(items)
+	testing.expect(t, saved, why)
+	return entries
+}
+
+@(private = "file")
+lt_fail_at: int
+
+@(private = "file")
+lt_fail_write :: proc() -> bool {
+	lt_fail_at -= 1
+	return lt_fail_at == 0
+}
+
+@(private = "file")
+lt_read :: proc(path: string) -> string {
+	b, _ := os.read_entire_file(path, context.temp_allocator)
+	return string(b)
+}
+
+@(test)
+ledger_interrupted_pair_retries_original_handle :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("retry")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	pair := lt_group(t, dir, "pair", 2)
+	lt_fail_at = 2
+	ledger_write_fail_hook = lt_fail_write
+	cmd := Ledger_Undo{change_id = pair[0].change_id}
+	r, _ := apply_ledger_undo(cmd, {kind = .UI})
+	testing.expect(t, !r.ok)
+	ledger_reset(dir)
+	for e in pair {
+		testing.expect_value(t, lt_read(e.path), "before")
+		for name in ([2]string{e.prev_snapshot_path, e.snapshot_path}) {
+			testing.expect(t, os.exists(fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, name)), "both snapshots retained")
+		}
+	}
+	retry, _ := apply_ledger_undo(cmd, {kind = .UI})
+	testing.expect(t, retry.ok && strings.contains(retry.data, `"undone":2`), retry.error)
+}
+
+@(test)
+ledger_undo_refuses_unreadable_counter_before_restore :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("counter")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	pair := lt_group(t, dir, "pair", 2)
+	path := ledger_file_path()
+	body, _ := strings.replace_all(lt_read(path), `"next_change_id":4`, `"next_change_id":9223372036854775806`, context.temp_allocator)
+	testing.expect(t, lt_write_file(path, body))
+	ledger_reset(dir)
+	r, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect(t, !r.ok && strings.contains(r.error, "capacity"), r.error)
+	for e in pair do testing.expect_value(t, lt_read(e.path), "after")
+	testing.expect(t, lt_read(path) == body, "readable ledger unchanged")
+}
+
+@(private = "file")
+lt_v1 :: proc(body: string) -> string {
+	at := strings.index(body, `,"undo_v1":`)
+	return at < 0 ? body : fmt.tprintf("%s}", body[:at])
+}
+
+@(private = "file")
+lt_edit_at_marker: string
+
+@(private = "file")
+lt_edit_during_undo :: proc() -> bool {
+	if lt_fail_write() do _ = lt_write_file(lt_edit_at_marker, "intervening")
+	return false
+}
+
+@(test)
+ledger_bulk_stops_at_partial_group_and_rechecks_restored_members :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("partial")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	last := lt_group(t, dir, "oldest", 1)[0]
+	middle := lt_group(t, dir, "middle", 3)
+	first := lt_group(t, dir, "newest", 1)[0]
+	// All three are genuine legacy groups. Intervene after planning, during
+	// the second group's marker. Two of its three files will be restored.
+	path := ledger_file_path()
+	testing.expect(t, lt_write_file(path, lt_v1(lt_read(path))))
+	ledger_reset(dir)
+	lt_edit_at_marker, lt_fail_at = middle[2].path, 3
+	defer lt_edit_at_marker = ""
+	ledger_write_fail_hook = lt_edit_during_undo
+	r, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect(t, !r.ok && strings.contains(r.error, "completed groups: 1"), r.error)
+	testing.expect_value(t, lt_read(first.path), "before")
+	testing.expect_value(t, lt_read(last.path), "after")
+	testing.expect_value(t, lt_read(middle[0].path), "before")
+	testing.expect_value(t, lt_read(middle[1].path), "before")
+	testing.expect_value(t, lt_read(middle[2].path), "intervening")
+	ledger_reset(dir)
+	_, _ = apply_ledger_check({id = middle[0].id})
+	_, ok, _ := ledger_record_internal(middle[0].id, .Prompt, middle[0].path, "user", "", "")
+	testing.expect(t, !ok, "an interrupted member is reserved")
+	testing.expect(t, lt_write_file(middle[0].path, "newer"))
+	testing.expect(t, lt_write_file(middle[2].path, "after"))
+	ledger_reset(dir)
+	retry, _ := apply_ledger_undo({change_id = middle[1].change_id}, {kind = .UI})
+	testing.expect(t, !retry.ok)
+	testing.expect_value(t, lt_read(middle[0].path), "newer")
+	testing.expect_value(t, lt_read(middle[2].path), "after")
+	for e in middle {
+		for name in ([2]string{e.prev_snapshot_path, e.snapshot_path}) {
+			testing.expect(t, os.exists(fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, name)))
+		}
+	}
+	testing.expect(t, lt_write_file(middle[0].path, "before"))
+	ledger_reset(dir)
+	again, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect(t, again.ok && strings.contains(again.data, `"undone":4`) && !strings.contains(again.data, first.id), again.error)
+	for e in middle do testing.expect_value(t, lt_read(e.path), "before")
+	testing.expect_value(t, lt_read(last.path), "before")
+}
+
+@(test)
+ledger_bulk_failure_at_each_publication_boundary :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for n in 1 ..= 6 {
+		dir := lt_tmp_dir("boundary")
+		defer os.remove_all(dir)
+		ledger_reset(dir)
+		defer ledger_reset()
+		groups: [3][]Ledger_Entry
+		#reverse for &g, i in groups do g = lt_group(t, dir, fmt.tprintf("batch%d", i), i + 1)
+		lt_fail_at = n
+		ledger_write_fail_hook = lt_fail_write
+		r, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+		testing.expect(t, !r.ok && lt_fail_at == 0, "first failed publication stops the batch")
+		ledger_reset(dir)
+		for g, i in groups {
+			for e in g do testing.expect_value(t, lt_read(e.path), i < n / 2 ? "before" : "after")
+			if i < (n - 1) / 2 {
+				repeat, _ := apply_ledger_undo({id = g[0].id}, {kind = .UI})
+				testing.expect(t, !repeat.ok, "completed group was consumed")
+			}
+		}
+		g := groups[(n - 1) / 2]
+		retry, _ := apply_ledger_undo({change_id = g[len(g) - 1].change_id}, {kind = .UI})
+		testing.expect(t, retry.ok, retry.error)
+		for e in g do testing.expect_value(t, lt_read(e.path), "before")
+	}
+}
+
+@(test)
+ledger_interrupted_downgrade_and_damaged_history :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("downgrade")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	pair := lt_group(t, dir, "move", 2)
+	path := ledger_file_path()
+	legacy := lt_v1(lt_read(path))
+	broken, _ := strings.replace_all(legacy, `,"linked_change_id":3`, "", context.temp_allocator)
+	testing.expect(t, broken != legacy && lt_write_file(path, broken))
+	ledger_reset(dir)
+	for e in pair {
+		r, _ := apply_ledger_undo({change_id = e.change_id}, {kind = .UI})
+		testing.expect(t, !r.ok, "nonreciprocal pair")
+	}
+	_, _ = apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	for e in pair do testing.expect_value(t, lt_read(e.path), "after")
+	testing.expect(t, lt_write_file(path, legacy))
+	ledger_reset(dir)
+	lt_fail_at = 2
+	ledger_write_fail_hook = lt_fail_write
+	r, _ := apply_ledger_undo({id = pair[0].id}, {kind = .UI})
+	testing.expect(t, !r.ok && lt_fail_at == 0)
+	body := lt_read(path)
+	stripped := lt_v1(body)
+	for e in pair {
+		testing.expect(t, !strings.contains(stripped, e.prev_snapshot_path) && !strings.contains(stripped, e.snapshot_path), "no legacy overwrite handles")
+	}
+	damaged, _ := strings.replace_all(body, pair[0].snapshot_path, "bad.bak", context.temp_allocator)
+	for variant in ([2]string{damaged, stripped}) {
+		testing.expect(t, variant != body && lt_write_file(path, variant))
+		testing.expect(t, lt_write_file(pair[0].path, "intervening"))
+		ledger_reset(dir)
+		_, _ = apply_ledger_check({})
+		for cmd in ([3]Ledger_Undo{{id = pair[0].id}, {change_id = pair[1].change_id}, {since_ts = 1}}) {
+			u, _ := apply_ledger_undo(cmd, {kind = .UI})
+			testing.expect(t, !u.ok || strings.contains(u.data, `"undone":0`))
+		}
+		testing.expect_value(t, lt_read(pair[0].path), "intervening")
+	}
+}
+
+@(test)
+ledger_removal_cannot_overwrite_a_recreation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("removed")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := fmt.tprintf("%s/custom", dir)
+	testing.expect(t, lt_write_file(path, "original"))
+	cid, ok, err := ledger_record_undoable_removal_internal("custom", .Prompt, path, "user", "reset", "")
+	testing.expect(t, ok && !os.exists(path), err)
+	lt_edit_at_marker, lt_fail_at = path, 1
+	defer lt_edit_at_marker = ""
+	ledger_write_fail_hook = lt_edit_during_undo
+	r, _ := apply_ledger_undo({change_id = cid}, {kind = .UI})
+	testing.expect(t, !r.ok)
+	ledger_reset(dir)
+	_, _ = apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect_value(t, lt_read(path), "intervening")
+	os.remove(path)
+	u, _ := apply_ledger_undo({id = "custom"}, {kind = .UI})
+	testing.expect(t, u.ok, u.error)
+	testing.expect_value(t, lt_read(path), "original")
+}
+
+// 512 entries and 498 changes. Enough room for one revert, not the pair
+// that follows it. Include escaped punctuation inside strings so a byte or
+// delimiter approximation is not equivalent to the reader's shape guard.
+@(test)
+ledger_legacy_shape_budget_admits_all_or_none :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("shape")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	pair := lt_group(t, dir, "linked", 2)
+	first := lt_group(t, dir, "single", 1)[0]
+	path := ledger_file_path()
+	legacy := lt_v1(lt_read(path))
+	at := strings.index(legacy, `],"changes":[`)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"v":1,"next_change_id":1010,"entries":[`)
+	strings.write_string(&b, legacy[strings.index(legacy, `[{`) + 1:at])
+	for i in 0 ..< 509 {
+		fmt.sbprintf(&b, `,{{"id":"pad%d","kind":"prompt","path":"/unused%d","hash":"%s","status":"out_of_band","who":"user","why":"\":,","diff_summary":"","prev_hash":"","prev_snapshot_path":"","snapshot_path":"a.bak","last_oob":"missing","pre_oob_status":"pending","ts":0,"change_id":%d}}`, i, i, first.hash, 500 + i)
+	}
+	strings.write_string(&b, legacy[at:len(legacy)-2])
+	for i in 0 ..< 492 {
+		fmt.sbprintf(&b, `,{{"change_id":%d,"entry_id":"pad%d","kind":"prompt","action":"recorded","who":"user","why":"","diff_summary":"","ts":0,"undoable":false`, 500 + i, i)
+		if i < 84 do fmt.sbprintf(&b, `,"linked_change_id":%d`, 500 + (i ~ 1))
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, "]}")
+	body := strings.to_string(b)
+	testing.expect(t, json_shape_ok(body, 24_493) && !json_shape_ok(body, 24_492), "exact old-reader boundary fixture")
+	testing.expect(t, lt_write_file(path, body))
+	ledger_reset(dir)
+	for cmd in ([2]Ledger_Undo{{since_ts = 1}, {change_id = pair[0].change_id}}) {
+		r, _ := apply_ledger_undo(cmd, {kind = .UI})
+		testing.expect(t, !r.ok && strings.contains(r.error, "capacity"), r.error)
+		testing.expect(t, lt_read(path) == body, "no prefix published")
+		for e in pair do testing.expect_value(t, lt_read(e.path), "after")
+		testing.expect_value(t, lt_read(first.path), "after")
+	}
+	u, _ := apply_ledger_undo({id = first.id}, {kind = .UI})
+	testing.expect(t, u.ok, u.error)
+	full := lt_read(path)
+	testing.expect(t, json_shape_ok(full, 24_511) && !json_shape_ok(full, 24_510))
+	ledger_reset(dir)
+	_, saved, err := ledger_record_internal(first.id, .Prompt, first.path, "user", "", "")
+	testing.expect(t, !saved && strings.contains(err, "capacity"), err)
+	testing.expect(t, lt_read(path) == full, "ordinary publication cannot evict old-readable history")
+	ledger_reset(dir)
+	testing.expect(t, ledger_has_entry(first.id) && ledger_has_entry(pair[1].id))
+}
+
+@(test)
+ledger_rolloff_preserves_proven_pair_after_later_stop :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("rolloff")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	pair := lt_group(t, dir, "legacy", 2)
+	first := lt_group(t, dir, "first", 3)
+	path := ledger_file_path()
+	legacy := lt_v1(lt_read(path))
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, legacy[:len(legacy)-2])
+	for i in 11 ..= 500 do fmt.sbprintf(&b, `,{{"change_id":%d,"entry_id":"other","kind":"prompt","action":"recorded","who":"user","why":"","diff_summary":"","ts":0,"undoable":false}}`, i)
+	strings.write_string(&b, "]}")
+	body, _ := strings.replace_all(strings.to_string(b), `"next_change_id":10`, `"next_change_id":500`, context.temp_allocator)
+	// The early group would fit and evict the legacy pair's first row,
+	// but admitting the following completion exhausts the signed counter.
+	full, _ := strings.replace_all(body, `"next_change_id":500`, `"next_change_id":9223372036854775804`, context.temp_allocator)
+	testing.expect(t, lt_write_file(path, full))
+	ledger_reset(dir)
+	refused, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect(t, !refused.ok && strings.contains(refused.error, "capacity") && lt_read(path) == full)
+	for e in first do testing.expect_value(t, lt_read(e.path), "after")
+	for e in pair do testing.expect_value(t, lt_read(e.path), "after")
+	testing.expect(t, lt_write_file(path, body))
+	ledger_reset(dir)
+	lt_fail_at = 3
+	ledger_write_fail_hook = lt_fail_write
+	r, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect(t, !r.ok && lt_fail_at == 0, r.error)
+	for e in first do testing.expect_value(t, lt_read(e.path), "before")
+	for e in pair do testing.expect_value(t, lt_read(e.path), "after")
+	ledger_reset(dir)
+	d, loaded, why := ledger_parse(lt_read(path), context.temp_allocator)
+	testing.expect(t, loaded && len(d.changes) == 500 && d.changes[0].change_id == 4, why)
+	retry, _ := apply_ledger_undo({change_id = pair[0].change_id}, {kind = .UI})
+	testing.expect(t, retry.ok, retry.error)
+	for e in pair do testing.expect_value(t, lt_read(e.path), "before")
+}
+
+@(test)
+ledger_directory_sync_failure_keeps_group_recoverable :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for n in 1 ..= 2 {
+		dir := lt_tmp_dir("sync")
+		defer os.remove_all(dir)
+		ledger_reset(dir)
+		defer ledger_reset()
+		pair := lt_group(t, dir, "sync", 2)
+		lt_fail_at = n
+		ledger_sync_fail_hook = lt_fail_write
+		r, _ := apply_ledger_undo({id = pair[1].id}, {kind = .UI})
+		testing.expect(t, !r.ok && strings.contains(r.error, "sync"), r.error)
+		for e in pair do testing.expect_value(t, lt_read(e.path), n == 1 ? "after" : "before")
+		ledger_reset(dir)
+		retry, _ := apply_ledger_undo({change_id = pair[0].change_id}, {kind = .UI})
+		testing.expect(t, retry.ok, retry.error)
+	}
+}
+
+@(private = "file")
+lt_skill_committing: sync.Sema
+
+@(test)
+ledger_skill_writer_lock_order :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("lock-order")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := fmt.tprintf("%s/skill.md", dir)
+	for text in ([2]string{"before", "after"}) {
+		testing.expect(t, lt_write_file(path, text))
+		_, ok, err := ledger_record_internal("skill:order", .Skill, path, "user", "", "")
+		testing.expect(t, ok, err)
+	}
+	lt_fail_at = 2
+	ledger_write_fail_hook = proc() -> bool {
+		if lt_fail_write() do sync.sema_post(&lt_skill_committing)
+		return false
+	}
+	// An ordinary skill writer owns skills_mu before entering the ledger.
+	// Undo must not wait for that lock before releasing the ledger writer.
+	sync.lock(&skills_mu)
+	undone := false
+	th := thread.create_and_start_with_data(&undone, proc(p: rawptr) {
+		r, _ := apply_ledger_undo({id = "skill:order"}, {kind = .UI})
+		(^bool)(p)^ = r.ok
+	})
+	sync.sema_wait(&lt_skill_committing)
+	_, saved, why := ledger_record_internal("skill:order", .Skill, path, "user", "", "")
+	sync.unlock(&skills_mu)
+	thread.join(th)
+	thread.destroy(th)
+	testing.expect(t, undone && saved, why)
+}
+
+@(test)
+ledger_ambiguous_legacy_refusal_is_local :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("legacy")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	unknown := lt_group(t, dir, "old", 1)[0]
+	single := lt_group(t, dir, "single", 1)[0]
+	pair := lt_group(t, dir, "pair", 2)
+	oob := lt_group(t, dir, "repair", 1)[0]
+	testing.expect(t, lt_write_file(oob.path, "manual"))
+	_, _ = apply_ledger_check({id = oob.id})
+	path := ledger_file_path()
+	legacy := lt_v1(lt_read(path))
+	// The first entry still has both snapshots, but no surviving proof
+	// that its old change was independent rather than half a move.
+	start := strings.index(legacy, `"changes":[`) + len(`"changes":[`)
+	third := strings.index(legacy, `{"change_id":3,"entry_id":`)
+	if !testing.expect(t, third > start) do return
+	body := strings.concatenate({legacy[:start], legacy[third:]}, context.temp_allocator)
+	testing.expect(t, lt_write_file(path, body))
+	ledger_reset(dir)
+	for cmd in ([2]Ledger_Undo{{id = unknown.id}, {change_id = unknown.change_id}}) {
+		r, _ := apply_ledger_undo(cmd, {kind = .UI})
+		testing.expect(t, !r.ok && strings.contains(r.error, "membership") && lt_read(path) == body, r.error)
+	}
+	u, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect(t, u.ok && strings.contains(u.data, `"undone":4`) && strings.contains(u.data, `"skipped":["old-0"]`), u.data)
+	testing.expect_value(t, lt_read(single.path), "before")
+	for e in pair do testing.expect_value(t, lt_read(e.path), "before")
+	testing.expect_value(t, lt_read(oob.path), "after")
+	testing.expect_value(t, lt_read(unknown.path), "after")
+	testing.expect_value(t, lt_read(fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, unknown.prev_snapshot_path)), "before")
+}
+
+@(test)
+ledger_public_conflicts_preserve_independent_groups :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for missing in ([2]bool{false, true}) {
+		dir := lt_tmp_dir("conflict")
+		defer os.remove_all(dir)
+		ledger_reset(dir)
+		defer ledger_reset()
+		pair := lt_group(t, dir, "bad", 2)
+		safe := lt_group(t, dir, "safe", 1)[0]
+		path := ledger_file_path()
+		body := lt_read(path)
+		changed, _ := strings.replace(body, pair[0].prev_snapshot_path, "bad.bak", 1, context.temp_allocator)
+		if missing {
+			start := strings.index(body, `{"id":"bad-0"`)
+			end := strings.index(body, `{"id":"bad-1"`)
+			changed = strings.concatenate({body[:start], body[end:]}, context.temp_allocator)
+		}
+		testing.expect(t, changed != body && lt_write_file(path, changed))
+		ledger_reset(dir)
+		r, _ := apply_ledger_undo({id = pair[1].id}, {kind = .UI})
+		testing.expect(t, !r.ok && lt_read(path) == changed)
+		u, _ := apply_ledger_undo({change_id = safe.change_id}, {kind = .UI})
+		testing.expect(t, u.ok, u.error)
+		ledger_reset(dir)
+		_, saved, why := ledger_record_internal(safe.id, .Prompt, safe.path, "user", "", "")
+		testing.expect(t, saved, why)
+		ledger_reset(dir)
+		for e in pair {
+			testing.expect_value(t, lt_read(e.path), "after")
+			testing.expect(t, strings.contains(lt_read(path), e.prev_snapshot_path))
+			testing.expect_value(t, lt_read(fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e.prev_snapshot_path)), "before")
+		}
+	}
+}
+
+@(test)
+ledger_unverifiable_register_preserves_exact_history :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("checksum")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	pair := lt_group(t, dir, "pair", 2)
+	other := lt_group(t, dir, "other", 1)[0]
+	path := ledger_file_path()
+	damaged, _ := strings.replace_all(lt_read(path), `"undo_v1":"`, `"undo_v1":"!`, context.temp_allocator)
+	testing.expect(t, lt_write_file(path, damaged))
+	ledger_reset(dir)
+	list, _ := apply_ledger_list({}, {kind = .UI})
+	testing.expect(t, list.ok && strings.contains(list.data, pair[0].id) && !strings.contains(list.data, "undo_v1"))
+	u, _ := apply_ledger_undo({id = other.id}, {kind = .UI})
+	testing.expect(t, !u.ok && strings.contains(u.error, "manual recovery"), u.error)
+	_, saved, _ := ledger_record_internal("new", .Prompt, other.path, "user", "", "")
+	testing.expect(t, !saved)
+	_, removed, _ := ledger_record_undoable_removal_internal(other.id, .Prompt, other.path, "user", "", "")
+	testing.expect(t, !removed && lt_read(path) == damaged)
+	testing.expect_value(t, lt_read(other.path), "after")
+	for e in pair do testing.expect_value(t, lt_read(e.path), "after")
+}
+
+@(test)
+ledger_failed_removal_rollback_preserves_edit_and_backup :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("rollback")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := fmt.tprintf("%s/file", dir)
+	testing.expect(t, lt_write_file(path, "original"))
+	lt_edit_at_marker = path
+	defer lt_edit_at_marker = ""
+	lt_fail_at = 2
+	ledger_write_fail_hook = proc() -> bool {
+		if lt_fail_write() do return true
+		return !lt_write_file(lt_edit_at_marker, "intervening")
+	}
+	_, removed, _ := ledger_record_undoable_removal_internal("file", .Prompt, path, "user", "", "")
+	testing.expect(t, !removed && lt_fail_at == 0)
+	ledger_reset(dir)
+	d, loaded, why := ledger_parse(lt_read(ledger_file_path()), context.temp_allocator)
+	if !testing.expect(t, loaded && len(d.entries) == 1, why) do return
+	e := d.entries[0]
+	u, _ := apply_ledger_undo({id = e.id}, {kind = .UI})
+	testing.expect(t, !u.ok)
+	_, _ = apply_ledger_check({})
+	_, _ = apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect_value(t, lt_read(path), "intervening")
+	testing.expect_value(t, lt_read(fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e.prev_snapshot_path)), "original")
 }

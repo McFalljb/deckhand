@@ -934,6 +934,10 @@ skill_stats_reconcile_after_undo :: proc(name, abs_path: string, is_patch_undo: 
 
 	skills_snapshot_invalidate_locked()
 	if abs_path == "" do return
+	// Reconciliation runs after releasing the ledger writer lock. Do not
+	// apply a stale graduation decision over a newer skill publication.
+	_, clean, status := ledger_entry_verify(fmt.tprintf("skill:%s", name), abs_path)
+	if !clean || status != .Reverted do return
 	raw, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
 	if rerr != "" || !exists do return
 	restored_meta, _, fm_ok, _ := skill_parse_frontmatter(raw, context.temp_allocator)
@@ -1895,7 +1899,7 @@ skill_lint_apply :: proc(c: Skill_Lint, caller: Caller) -> (Result, bool) {
 }
 
 @(private = "package")
-skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, sync_harnesses := true) -> (cid: u64, err: string) {
+skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, sync_harnesses := true, patch := false) -> (cid: u64, err: string) {
 	lid := fmt.tprintf("skill:%s", name)
 
 	// Phase 0: baseline snapshot for pre-existing untracked files so one-click Undo works.
@@ -1926,6 +1930,7 @@ skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_
 		who          = who,
 		why          = why,
 		diff_summary = summary,
+		skill_patch  = patch,
 	}}
 	entries, lok, lerr := ledger_record_batch_internal(items[:])
 	if !lok {
@@ -2305,7 +2310,7 @@ skill_patch_approve :: proc(
 	}
 
 	summary := fmt.tprintf("patch skill:%s %s v%d", clean_name, clean_op, next_meta.version)
-	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary)
+	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary, patch = true)
 	if cerr != "" do return fail(cerr)
 
 	// Preserve usage-graduation for graduated drafts across version bump, and reset curator idle clock.

@@ -363,7 +363,8 @@ class RunnerLimits(unittest.TestCase):
                     return 0
 
                 self.sweep.side_effect = sweep
-                r = scenes.Runner([self.scene("late", "false")], 1, 1, 1, 0, budget=1.0)
+                cmd = "sh -c 'echo original > \"$DECKHAND_SCRIPT_STEP\"; exit 1'"
+                r = scenes.Runner([self.scene("late", cmd)], 1, 1, 1, 0, budget=1.0)
                 r.run()
                 self.assertEqual(launch.call_count, started)
                 res = r.results["late"]
@@ -371,10 +372,52 @@ class RunnerLimits(unittest.TestCase):
                 self.assertEqual(len(res["times"]), started)
                 log = os.path.join(self.tmp, "late.log")
                 if started:
+                    self.assertEqual(res["step"], "original")
+                    self.assertEqual(scenes.last_step("late"), "original")
                     with open(log) as fh:
                         self.assertIn("exit 1", fh.read())
                 else:
                     self.assertFalse(os.path.exists(log))
+
+    def test_cancellation_file_errors_release_the_worker(self):
+        import io, contextlib, time
+        # Call the worker directly: a missed notify must fail, not hang the scheduler.
+        for retry in (False, True):
+            with self.subTest(retry=retry), patch.object(scenes, "time", wraps=time) as clock, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                clock.monotonic.return_value = 0
+                cmd = "sh -c 'echo original > \"$DECKHAND_SCRIPT_STEP\"; exit 1'"
+                scene = self.scene("race", cmd)
+                r = scenes.Runner([scene], 1, 1, 1, 1, budget=1.0)
+                r.running[scene.name] = r.pending.pop()
+                remove = os.remove
+                self.sweep.reset_mock()
+
+                def expire_during_header():
+                    if not retry or self.sweep.call_count == 3:  # before, after, before retry
+                        clock.monotonic.return_value = 1
+                    return (0, 0, 0)
+
+                def cleanup(path):
+                    if path.endswith(".log"):
+                        if retry:
+                            raise PermissionError("cleanup refused")
+                        remove(path)  # already gone when the worker removes it
+                    remove(path)
+
+                with patch.object(os, "getloadavg", expire_during_header), patch.object(os, "remove", cleanup), \
+                        patch.object(r.cv, "notify_all", wraps=r.cv.notify_all) as notify:
+                    r.run_one(scene)
+                self.assertFalse(r.running)
+                notify.assert_called_once()
+                res = r.results[scene.name]
+                self.assertEqual(res["result"], "FAIL" if retry else "NOT RUN")
+                self.assertEqual(len(res["times"]), int(retry))
+                if retry:
+                    self.assertIn("cleanup refused", res["step"])
+                    self.assertEqual(scenes.last_step("race"), "original")
+                    with open(os.path.join(self.tmp, "race.log")) as fh:
+                        self.assertIn("exit 1", fh.read())
 
     def test_default_short_tmp_runtime_dir_and_cleanup(self):
         import io, contextlib, shlex

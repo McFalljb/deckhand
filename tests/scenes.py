@@ -565,7 +565,8 @@ def mem_need(s):
 def last_step(name):
     """The script line the scene was on (DECKHAND_SCRIPT_STEP: src/autotest.odin), or ""."""
     try:
-        return open(os.path.join(LOGS, name + ".step"), errors="replace").read().strip()
+        with open(os.path.join(LOGS, name + ".step"), errors="replace") as fh:
+            return fh.read().strip()
     except OSError:
         return ""
 
@@ -615,14 +616,11 @@ class Runner:
     def remaining(self):
         return self.budget - (time.monotonic() - self.t0) if self.budget else float("inf")
 
-    def attempt(self, s, log):
+    def attempt(self, s, name):
         t0 = time.monotonic()
         own = self.timeout or max(TIMEOUT_MIN, TIMEOUT_X * max(s.secs, self.last.get(s.name, 0)))
-        step = os.path.join(LOGS, s.name + ".step")
-        try:
-            os.remove(step)
-        except FileNotFoundError:
-            pass
+        step = os.path.join(LOGS, name + ".step")
+        log = os.path.join(LOGS, name + ".log")
         rt_dir = None
         try:
             if not os.environ.get("DECKHAND_RUNTIME_DIR"):
@@ -638,13 +636,22 @@ class Runner:
                 env.update(DECKHAND_SEPARATE_CORE=self.core_env)
             if self.separate:
                 core_sweep(s)  # an earlier attempt's
+            # Dispatch and setup (especially core_sweep) can exhaust the budget.
+            if self.remaining() <= 0:
+                return None, 0
+            try:
+                os.remove(step)
+            except FileNotFoundError:
+                pass
             with open(log, "w") as fh:
                 fh.write(f"# {s.name}: {s.command}   (started {time.strftime('%H:%M:%S')}, load {os.getloadavg()[0]:.1f}, "
-                         f"timeout {min(own, self.remaining()):.0f} s)\n")
+                         f"timeout {min(own, self.remaining()):.3g} s)\n")
                 fh.flush()
-                # Dispatch and setup (especially core_sweep) can exhaust the budget.
                 if self.remaining() <= 0:
-                    os.remove(log)
+                    try:
+                        os.remove(log)
+                    except FileNotFoundError:
+                        pass
                     return None, 0
                 # in the runner's process group: whatever stops or limits the runner (a CI timeout,
                 # a memory guard) reaches the scenes too
@@ -657,14 +664,14 @@ class Runner:
                     kill_tree(p.pid)
                     p.wait()
                     rc = 124
-                    fh.write(f"\n# scenes.py: killed after {timeout:.0f} s ("
+                    fh.write(f"\n# scenes.py: killed after {time.monotonic() - t0:.2f} s (wait limit {timeout:.3g} s, "
                              f"{'the run budget (--max-minutes)' if self.budget and timeout < own else '--timeout' if self.timeout else f'{TIMEOUT_X:g}x its typical time, at least {TIMEOUT_MIN} s'})\n"
-                             f"# last script step: {last_step(s.name) or '(none: before the app ran a script line)'}\n")
+                             f"# last script step: {last_step(name) or '(none: before the app ran a script line)'}\n")
                 secs = time.monotonic() - t0
                 if self.separate and core_sweep(s, rt_dir):
                     fh.write("\n# scenes.py: killed the background cores and holders it left running\n")
-                if rc != 0 and rc != 124 and last_step(s.name):
-                    fh.write(f"\n# last script step: {last_step(s.name)}\n")
+                if rc != 0 and rc != 124 and last_step(name):
+                    fh.write(f"\n# last script step: {last_step(name)}\n")
                 fh.write(f"\n# {s.name}: exit {rc} after {secs:.1f} s (load {os.getloadavg()[0]:.1f})\n")
         finally:
             if rt_dir:
@@ -677,41 +684,48 @@ class Runner:
         print(f"NOT RUN {s.name} (the run's {self.budget:.0f} s budget was used up)", flush=True)
 
     def run_one(self, s):
-        log = os.path.join(LOGS, s.name + ".log")
-        rc, secs = self.attempt(s, log)
-        if rc is None:
-            with self.cv:
-                del self.running[s.name]
-                self.not_run(s)
-                self.cv.notify_all()
-            return
-        times = [secs]
-        result = "pass" if rc == 0 else "FAIL"
-        killed = rc == 124
-        step = last_step(s.name) if rc != 0 else ""
-        # a scene killed for its timeout is not tried again: it would most likely hang as long
-        if rc != 0 and rc != 124 and self.retries and self.remaining() > 0:
-            first = os.path.join(LOGS, s.name + ".1.log")
-            os.replace(log, first)
-            rc, secs2 = self.attempt(s, log)
-            if rc is None:  # no retry started: keep the first failure and its log
-                os.replace(first, log)
-            else:
-                times.append(secs2)
-                result = "FLAKY" if rc == 0 else "FAIL"
+        base = os.path.join(LOGS, s.name)
+        log = base + ".log"
+        times, step, killed, result = [], "", False, "NOT RUN"
+        try:
+            for name in (s.name, s.name + ".retry"):
+                rc, secs = self.attempt(s, name)
+                if rc is None:
+                    break
+                times.append(secs)
                 killed = rc == 124
-                step = last_step(s.name) if rc != 0 else step
+                # Keep the first failure intact until a retry actually ran.
+                if name != s.name:
+                    os.replace(log, base + ".1.log")
+                    os.replace(base + ".retry.log", log)
+                    if os.path.exists(base + ".retry.step"):
+                        os.replace(base + ".retry.step", base + ".step")
+                    elif os.path.exists(base + ".step"):
+                        os.remove(base + ".step")
+                if rc == 0:
+                    result = "pass" if len(times) == 1 else "FLAKY"
+                    break
+                result, step = "FAIL", last_step(s.name)
+                if killed or not self.retries or self.remaining() <= 0:
+                    break  # never retry a timeout
+        except Exception as e:
+            # A worker error (e.g. a disappearing log) must also release the slot and wake the scheduler.
+            result = "FAIL"
+            step = f"{step + '; ' if step else ''}runner: {e}"
         with self.cv:
+            del self.running[s.name]
+            self.cv.notify_all()
+            if result == "NOT RUN":
+                self.not_run(s)
+                return
             self.results[s.name] = {"result": result, "times": times, "log": os.path.relpath(log, ROOT),
                                     "killed": killed and result == "FAIL", "step": step}
-            del self.running[s.name]
             done = len(self.results)
             total = done + len(self.pending) + len(self.running)
             extra = (" (2 tries)" if len(times) > 1 else "") + (" KILLED (timeout)" if killed and result == "FAIL" else "")
             if result == "FAIL" and step:
                 extra += f"  at {step}"
             print(f"[{done}/{total}] {result:5} {s.name} {sum(times):.0f}s{extra}", flush=True)
-            self.cv.notify_all()
 
     def sample_memory(self):
         """The peak total RSS of the runner's process group (every scene's processes)."""

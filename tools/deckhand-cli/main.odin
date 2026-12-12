@@ -175,6 +175,46 @@ command :: proc(c: ^Ctx, args: []string) -> (string, int) {
 	return format_ok(c, &req, result)
 }
 
+// memory, papercut, review, skill, curator and rules: one command sent and its reply printed as
+// {ok, command, data}; a usage error (uerr) exits 2 and sends nothing, a failure exits 1
+run_core_subcommand :: proc(c: ^Ctx, name, cmd, uerr, usage: string, timeout_ms := DEFAULT_TIMEOUT_MS) -> int {
+	if uerr != "" {
+		w := jw_begin()
+		jw_bool(&w, "ok", false)
+		jw_str(&w, "command", name)
+		jw_str(&w, "error", uerr)
+		jw_str(&w, "usage", usage)
+		println_out(c, jw_end(&w))
+		return 2
+	}
+	t, terr := transport(c)
+	if terr != "" {
+		println_out(c, local_error(name, terr))
+		return 1
+	}
+	result, err := t.call(t, cmd, timeout_ms)
+	if err != "" {
+		println_out(c, local_error(name, err))
+		return 1
+	}
+	if !is_true(result, "ok") {
+		req := Req{name = name}
+		println_out(c, error_out(&req, result))
+		return 1
+	}
+	data := get_obj(result, "data")
+	w := jw_begin()
+	jw_bool(&w, "ok", true)
+	jw_str(&w, "command", name)
+	if data != nil {
+		if raw, merr := json.marshal(data); merr == nil {
+			jw_raw(&w, "data", string(raw))
+		}
+	}
+	println_out(c, jw_end(&w))
+	return 0
+}
+
 format_ok :: proc(c: ^Ctx, req: ^Req, result: json.Object) -> (string, int) {
 	d := get_obj(result, "data")
 	switch req.kind {

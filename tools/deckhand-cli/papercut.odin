@@ -10,7 +10,6 @@ package deckhand_cli
 // Prints one JSON object per call matching the rest of `deckhand`.
 // Exit status: 0 ok, 1 command/transport error, 2 usage.
 
-import "core:encoding/json"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
@@ -162,52 +161,13 @@ parse_review_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	}
 }
 
-@(private = "file")
-run_simple_core_cli :: proc(c: ^Ctx, name, cmd, uerr, usage: string) -> int {
-	if uerr != "" {
-		w := jw_begin()
-		jw_bool(&w, "ok", false)
-		jw_str(&w, "command", name)
-		jw_str(&w, "error", uerr)
-		jw_str(&w, "usage", usage)
-		println_out(c, jw_end(&w))
-		return 2
-	}
-	t, terr := transport(c)
-	if terr != "" {
-		println_out(c, local_error(name, terr))
-		return 1
-	}
-	result, err := t.call(t, cmd, DEFAULT_TIMEOUT_MS)
-	if err != "" {
-		println_out(c, local_error(name, err))
-		return 1
-	}
-	if !is_true(result, "ok") {
-		req := Req{name = name}
-		println_out(c, error_out(&req, result))
-		return 1
-	}
-	data := get_obj(result, "data")
-	w := jw_begin()
-	jw_bool(&w, "ok", true)
-	jw_str(&w, "command", name)
-	if data != nil {
-		if raw, merr := json.marshal(data); merr == nil {
-			jw_raw(&w, "data", string(raw))
-		}
-	}
-	println_out(c, jw_end(&w))
-	return 0
-}
-
 run_papercut :: proc(c: ^Ctx, args: []string) -> int {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		println_out(c, PAPERCUT_USAGE)
 		return 0
 	}
 	name, cmd, uerr := parse_papercut_cli(args)
-	return run_simple_core_cli(c, name, cmd, uerr, PAPERCUT_USAGE)
+	return run_core_subcommand(c, name, cmd, uerr, PAPERCUT_USAGE)
 }
 
 run_review :: proc(c: ^Ctx, args: []string) -> int {
@@ -216,5 +176,5 @@ run_review :: proc(c: ^Ctx, args: []string) -> int {
 		return 0
 	}
 	name, cmd, uerr := parse_review_cli(args)
-	return run_simple_core_cli(c, name, cmd, uerr, REVIEW_USAGE)
+	return run_core_subcommand(c, name, cmd, uerr, REVIEW_USAGE)
 }

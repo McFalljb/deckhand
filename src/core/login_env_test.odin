@@ -5,6 +5,7 @@ package core
 
 import "base:runtime"
 import "core:fmt"
+import "core:io"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
@@ -372,9 +373,13 @@ le_capture :: proc(argv: []string, cwd := "") -> (string, int) {
 	p, err := os.process_start({command = argv, working_dir = cwd, stdout = w, stderr = w})
 	os.close(w)
 	if err != nil do return "", -1
-	data, _ := os.read_entire_file(r, context.temp_allocator)
-	st, _ := os.process_wait(p)
-	return string(data), st.exit_code
+	// On macOS read_entire_file can take the pipe's queued bytes (just the install
+	// notice) for its final size. Read through EOF to include the fake's output too.
+	out := strings.builder_make(context.temp_allocator)
+	_, read_err := io.copy(strings.to_writer(&out), os.to_reader(r))
+	st, wait_err := os.process_wait(p)
+	if read_err != nil || wait_err != nil do return "", -1
+	return strings.to_string(out), st.exit_code
 }
 
 @(private = "file")

@@ -366,10 +366,13 @@ memory_fence :: proc(s: string) -> string {
 
 // ---- safe POSIX file helpers ----
 
-@(private = "file")
-memory_lstat :: proc(path: string) -> (sb: posix.stat_t, ok: bool) {
+@(private = "package")
+memory_lstat :: proc(path: string, incomplete: ^bool = nil) -> (sb: posix.stat_t, ok: bool) {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	if posix.lstat(cpath, &sb) != .OK do return {}, false
+	if posix.lstat(cpath, &sb) != .OK {
+		if incomplete != nil && posix.errno() != .ENOENT && posix.errno() != .ENOTDIR do incomplete^ = true
+		return {}, false
+	}
 	return sb, true
 }
 
@@ -1270,10 +1273,11 @@ memory_notes_match :: proc(path: string) -> (rel_title, root_real: string, ok: b
 
 // Verifies dir itself is a real non-symlink directory and returns its canonical path.
 @(private = "file")
-memory_real_dir_nofollow :: proc(dir: string) -> string {
+memory_real_dir_nofollow :: proc(dir: string, incomplete: ^bool = nil) -> string {
 	if dir == "" do return ""
-	sb, ok := memory_lstat(dir)
+	sb, ok := memory_lstat(dir, incomplete)
 	if !ok || posix.S_ISLNK(sb.st_mode) || !posix.S_ISDIR(sb.st_mode) do return ""
+	if incomplete != nil do return fs_real_resolve(dir, incomplete = incomplete)
 	return fs_real(dir)
 }
 
@@ -1533,7 +1537,7 @@ Pi_Subagent_Root :: struct {
 }
 
 @(private = "file")
-memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Memory_Source, scan_truncated: bool) {
+memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Memory_Source, scan_truncated, tool_truncated: bool) {
 	out = make([dynamic]Memory_Source, context.temp_allocator)
 	seen := make(map[string]bool, 64, context.temp_allocator)
 	total_visited := 0
@@ -1542,11 +1546,14 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 
 	// 1. Markdown memory notes & skills
 	for r in job.notes_roots {
-		if memory_sync_stopping() { scan_truncated = true; return out, scan_truncated }
-		if total_visited >= max_total { scan_truncated = true; return out, scan_truncated }
+		if memory_sync_stopping() { scan_truncated, tool_truncated = true, true; return }
+		if total_visited >= max_total { scan_truncated, tool_truncated = true, true; return }
 		memory_walk_notes(r.dir, r.dir, r.base, r.kind, job, &total_visited, max_entries, max_total, &scan_truncated, &out)
 	}
 	for s in out do seen[s.path] = true
+
+	// Metadata failures withhold observations but must not change the deletion guard.
+	metadata_failed := false
 
 	// 2. Top-level pi transcripts under <pi_agent_dir>/sessions/<encoded-cwd>/*.jsonl.
 	//    Collect parent-session subagent directories here, but walk them AFTER Claude/Codex/Copilot
@@ -1565,29 +1572,29 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 	}
 	if job.pi_sessions_dir != "" && !memory_sync_stopping() {
 		if total_visited >= max_total {
-			scan_truncated = true
-		} else if pi_root_real := memory_real_dir_nofollow(job.pi_sessions_dir); pi_root_real != "" {
-			slugs := memory_read_dir_names_bounded(pi_root_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
+			tool_truncated = true
+		} else if pi_root_real := memory_real_dir_nofollow(job.pi_sessions_dir, &metadata_failed); pi_root_real != "" {
+			slugs := memory_read_dir_names_bounded(pi_root_real, max_entries, &total_visited, max_total, &tool_truncated, context.temp_allocator)
 			for sl_name in slugs {
-				if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
+				if memory_sync_stopping() || total_visited >= max_total { tool_truncated = true; break }
 				if len(sl_name) == 0 || sl_name[0] == '.' do continue
 				sdir := fmt.tprintf("%s/%s", pi_root_real, sl_name)
-				dsb, dlok := memory_lstat(sdir)
+				dsb, dlok := memory_lstat(sdir, &metadata_failed)
 				if !dlok || posix.S_ISLNK(dsb.st_mode) || !posix.S_ISDIR(dsb.st_mode) do continue
-				sdir_real := fs_real(sdir)
+				sdir_real := fs_real_resolve(sdir, incomplete = &metadata_failed)
 				if sdir_real != pi_root_real && !within(sdir_real, pi_root_real) do continue
-				entries := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
+				entries := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, &tool_truncated, context.temp_allocator)
 				for e_name in entries {
-					if memory_sync_stopping() { scan_truncated = true; break }
+					if memory_sync_stopping() { tool_truncated = true; break }
 					if len(e_name) == 0 || e_name[0] == '.' do continue
 					full := fmt.tprintf("%s/%s", sdir_real, e_name)
-					fsb, flok := memory_lstat(full)
+					fsb, flok := memory_lstat(full, &metadata_failed)
 					if !flok || posix.S_ISLNK(fsb.st_mode) do continue
 					if posix.S_ISDIR(fsb.st_mode) {
 						if e_name == "subagent-artifacts" || memory_skip_dir_name(e_name) do continue
 						dir_st := stamp_of_stat(&fsb)
 						if sub_dir_cutoff_ns > 0 && dir_st.mtime > 0 && dir_st.mtime < sub_dir_cutoff_ns do continue
-						sub_real := fs_real(full)
+						sub_real := fs_real_resolve(full, incomplete = &metadata_failed)
 						if sub_real == "" || !within(sub_real, pi_root_real) do continue
 						append(&pi_sub_roots, Pi_Subagent_Root{
 							dir          = sub_real,
@@ -1603,7 +1610,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 					if memory_cred_inode_in(u64(fsb.st_dev), u64(fsb.st_ino), job.cred_ids[:]) do continue
 					st := stamp_of_stat(&fsb)
 					if st.size <= 0 do continue
-					real := fs_real(full)
+					real := fs_real_resolve(full, incomplete = &metadata_failed)
 					if !within(real, pi_root_real) do continue
 					if real in seen do continue
 					seen[real] = true
@@ -1621,34 +1628,43 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 		}
 	}
 
+	scan_truncated = scan_truncated || tool_truncated
+	tool_truncated = tool_truncated || metadata_failed
+
 	// 3. Claude transcripts across all snapshotted Claude accounts
 	for a in job.accounts {
-		if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
-		acct_real := fs_real(a.dir)
+		// Keep the global deletion guard independent of evidence coverage.
+		acct_truncated, acct_failed := false, false
+		defer {
+			scan_truncated = scan_truncated || acct_truncated
+			if a.dir == job.chosen_claude && (acct_truncated || acct_failed) do tool_truncated = true
+		}
+		if memory_sync_stopping() || total_visited >= max_total { acct_truncated = true; continue }
+		acct_real := fs_real_resolve(a.dir, incomplete = &acct_failed)
 		if acct_real == "" do continue
 		proj_root := fmt.tprintf("%s/projects", strings.trim_right(a.dir, "/"))
-		proj_root_real := memory_real_dir_nofollow(proj_root)
+		proj_root_real := memory_real_dir_nofollow(proj_root, &acct_failed)
 		if proj_root_real == "" || !within(proj_root_real, acct_real) do continue
-		slugs := memory_read_dir_names_bounded(proj_root_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
+		slugs := memory_read_dir_names_bounded(proj_root_real, max_entries, &total_visited, max_total, &acct_truncated, context.temp_allocator)
 		for sl_name in slugs {
-			if memory_sync_stopping() || total_visited >= max_total { scan_truncated = true; break }
+			if memory_sync_stopping() || total_visited >= max_total { acct_truncated = true; break }
 			if len(sl_name) == 0 || sl_name[0] == '.' do continue
 			sdir := fmt.tprintf("%s/%s", proj_root_real, sl_name)
-			dsb, dlok := memory_lstat(sdir)
+			dsb, dlok := memory_lstat(sdir, &acct_failed)
 			if !dlok || !posix.S_ISDIR(dsb.st_mode) do continue
-			sdir_real := fs_real(sdir)
+			sdir_real := fs_real_resolve(sdir, incomplete = &acct_failed)
 			if sdir_real != proj_root_real && !within(sdir_real, proj_root_real) do continue
-			files := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, &scan_truncated, context.temp_allocator)
+			files := memory_read_dir_names_bounded(sdir_real, max_entries, &total_visited, max_total, &acct_truncated, context.temp_allocator)
 			for f_name in files {
-				if memory_sync_stopping() { scan_truncated = true; break }
+				if memory_sync_stopping() { acct_truncated = true; break }
 				if !strings.has_suffix(f_name, ".jsonl") do continue
 				if strings.has_prefix(f_name, "agent-") do continue // subagent transcript
 				full := fmt.tprintf("%s/%s", sdir_real, f_name)
-				fsb, flok := memory_lstat(full)
+				fsb, flok := memory_lstat(full, &acct_failed)
 				if !flok || !posix.S_ISREG(fsb.st_mode) do continue
 				st := stamp_of_stat(&fsb)
 				if st.size <= 0 do continue
-				real := fs_real(full)
+				real := fs_real_resolve(full, incomplete = &acct_failed)
 				if !within(real, proj_root_real) do continue
 				if real in seen do continue
 				seen[real] = true
@@ -1764,14 +1780,14 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 				if memory_sync_stopping() { sub_truncated^ = true; return }
 				if len(name) == 0 || name[0] == '.' do continue
 				full := fmt.tprintf("%s/%s", dir, name)
-				sb, lok := memory_lstat(full)
+				sb, lok := memory_lstat(full, sub_truncated)
 				if !lok || posix.S_ISLNK(sb.st_mode) do continue
 				if posix.S_ISDIR(sb.st_mode) {
 					if name == "subagent-artifacts" || memory_skip_dir_name(name) do continue
 					// Skip old run folders before descending using folder mtime.
 					dir_st := stamp_of_stat(&sb)
 					if sub_dir_cutoff_ns > 0 && dir_st.mtime > 0 && dir_st.mtime < sub_dir_cutoff_ns do continue
-					real := fs_real(full)
+					real := fs_real_resolve(full, incomplete = sub_truncated)
 					if real == "" || !within(real, pi_root_real) do continue
 					next_rel := rel_prefix != "" ? fmt.tprintf("%s/%s", rel_prefix, name) : name
 					memory_walk_pi_subagents(real, sdir_real, pi_root_real, parent_stem, next_rel, job, sub_visited, sub_max_entries, sub_max_total, sub_truncated, seen, out, sub_cutoff_ns, sub_dir_cutoff_ns, depth + 1)
@@ -1782,7 +1798,7 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 				st := stamp_of_stat(&sb)
 				if st.size <= 0 do continue
 				if sub_cutoff_ns > 0 && st.mtime > 0 && st.mtime < sub_cutoff_ns do continue
-				real := fs_real(full)
+				real := fs_real_resolve(full, incomplete = sub_truncated)
 				if real == "" || !within(real, pi_root_real) do continue
 				if real in seen^ do continue
 				seen^[real] = true
@@ -1806,9 +1822,10 @@ memory_discover_sources_from :: proc(job: ^Memory_Sync_Job) -> (out: [dynamic]Me
 			if memory_sync_stopping() || sub_visited >= sub_max_total { sub_truncated = true; break }
 			memory_walk_pi_subagents(r.dir, r.sdir_real, r.pi_root_real, r.parent_stem, "", job, &sub_visited, sub_max_entries, sub_max_total, &sub_truncated, &seen, &out, sub_cutoff_ns, sub_dir_cutoff_ns, 1)
 		}
+		tool_truncated = tool_truncated || sub_truncated
 	}
 
-	return out, scan_truncated
+	return
 }
 
 // Adds <state_dir>/<session>/events.jsonl for one Copilot home. Never follows a symlinked
@@ -1993,6 +2010,7 @@ Memory_Sync_Stats :: struct {
 	build_ms:      i64,
 	db_bytes:      i64,
 	budget_paused: bool,
+	incomplete:    bool, // truncated discovery or a failed tool-call source; not evidence-ready
 }
 
 @(private = "file")
@@ -2486,12 +2504,14 @@ memory_pi_sessions_dir :: proc() -> string {
 // by the background sync worker (which never reads any core globals).
 @(private = "package")
 Memory_Sync_Job :: struct {
+	observed_tick:          time.Tick, // immutable even if the global refresh inputs are replaced
 	db_path:                string,
 	metrics_path:           string,
 	home:                   string,
 	real_home:              string,
 	notes_roots:            [dynamic]Memory_Notes_Root,
 	accounts:               [dynamic]Memory_Account_Snap,
+	chosen_claude:          string, // borrows the chosen entry in accounts
 	pi_sessions_dir:        string,
 	codex_accounts:         [dynamic]Memory_Codex_Account_Snap,
 	copilot_accounts:       [dynamic]Memory_Copilot_Account_Snap,
@@ -2515,6 +2535,7 @@ Memory_Sync_Job :: struct {
 memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job {
 	heap := runtime.heap_allocator()
 	job := new(Memory_Sync_Job, heap)
+	if core_separate do job.observed_tick = time.tick_now()
 	job.db_path = memory_db_path(heap)
 	job.metrics_path = memory_metrics_path(heap)
 	home := os.get_env("HOME", context.temp_allocator)
@@ -2534,6 +2555,7 @@ memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job 
 			dir   = strings.clone(a.dir, heap),
 			label = strings.clone(a.label, heap),
 		})
+		if a.chosen do job.chosen_claude = job.accounts[len(job.accounts) - 1].dir
 	}
 	if pi_sdir := memory_pi_sessions_dir(); pi_sdir != "" {
 		job.pi_sessions_dir = strings.clone(pi_sdir, heap)
@@ -2752,16 +2774,34 @@ memory_sync_stopping :: proc() -> bool {
 }
 
 @(private = "file")
-memory_sync_replace_problem_snap_locked :: proc(snap: Atlas_Problems_Refresh_Snap) {
+memory_sync_replace_problem_snap_locked :: proc(snap: Atlas_Problems_Refresh_Snap, job: ^Memory_Sync_Job = nil) {
+	when ODIN_TEST {
+		if memory_sync_test_before_install != nil do memory_sync_test_before_install()
+	}
 	heap := runtime.heap_allocator()
+	// A live scope change revokes through now. An already rejected predecessor
+	// must not also revoke an independently captured successor at installation.
+	if core_separate && memory_sync.problem_snap_valid && memory_sync.problem_snap.observed_tick._nsec > atlas_case_rejected_through() &&
+	   (snap.scope != memory_sync.problem_snap.scope || snap.accounts_gen != memory_sync.problem_snap.accounts_gen) {
+		atlas_case_reject()
+	}
 	atlas_problems_refresh_snap_free(&memory_sync.problem_snap, heap)
 	memory_sync.problem_snap = snap
 	memory_sync.problem_snap_valid = true
+	if core_separate {
+		if job != nil do memory_sync.problem_snap.observed_tick = job.observed_tick
+		// No evidence stamp while a chosen account is unresolved, even when
+		// both processes happen to see the same fallback. Detection still runs.
+		if atlas_case_fallback_active() do memory_sync.problem_snap.observed_tick = {}
+		atlas_case_inputs = &memory_sync.problem_snap
+	}
 }
 
 @(private = "package")
 memory_sync_mark_dirty :: proc() {
+	started := time.tick_now()
 	snap := atlas_problems_refresh_snap_capture(runtime.heap_allocator())
+	if core_separate do snap.observed_tick = started
 	sync.lock(&memory_sync.mu)
 	memory_sync.dirty = true
 	memory_sync_replace_problem_snap_locked(snap)
@@ -2778,6 +2818,8 @@ memory_sync_wait :: proc() {
 }
 
 when ODIN_TEST {
+	@(private = "package")
+	memory_sync_test_before_install: proc()
 	@(private = "file")
 	memory_sync_test_pass_mu: sync.Mutex
 	@(private = "file")
@@ -2915,6 +2957,7 @@ memory_sync_shutdown :: proc() {
 // Resets sync state between tests (shuts down and waits for any active worker first).
 memory_sync_reset :: proc() {
 	memory_sync_shutdown()
+	atlas_case_reject()
 	review_shutdown()
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
@@ -2952,6 +2995,7 @@ memory_sync_reset :: proc() {
 	}
 	atlas_problems_refresh_snap_free(&memory_sync.problem_snap, heap)
 	memory_sync.problem_snap_valid = false
+	atlas_case_inputs = nil
 	sync.unlock(&memory_sync.mu)
 	atlas_problems_reset_for_test()
 }
@@ -3303,7 +3347,8 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	existing := make(map[string]Prev, 64, context.temp_allocator)
 	if !job.full {
 		if st, perr := sq.prepare(db, "SELECT path, mtime_ns, size, inode, account_label, harness, tool_calls_ver, is_subagent, account_id FROM sources"); perr == "" && st != nil {
-			for sq.step(st) == sq.ROW {
+			rc := sq.step(st)
+			for ; rc == sq.ROW; rc = sq.step(st) {
 				p := sq.column_text(st, 0)
 				existing[p] = Prev{
 					mtime_ns       = sq.column_int64(st, 1),
@@ -3316,11 +3361,18 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					account_id     = sq.column_text(st, 8),
 				}
 			}
+			stats.incomplete = rc != sq.DONE
 			sq.finalize(st)
+		} else {
+			stats.incomplete = true
 		}
 	}
 
-	sources, scan_truncated := memory_discover_sources_from(job)
+	sources, scan_truncated, tool_truncated := memory_discover_sources_from(job)
+	stats.incomplete = stats.incomplete || tool_truncated
+	contributes :: proc(harness, account, chosen: string) -> bool {
+		return harness == "pi" || (harness == "claude" && account == chosen)
+	}
 	now_disc_ns := time.now()._nsec
 	backfill_cutoff_ns: i64 = 0
 	if tool_calls_retention_days > 0 {
@@ -3370,7 +3422,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	for p, prev in existing {
 		if p in live do continue
 		if prev.is_subagent {
-			sb, lok := memory_lstat(p)
+			sb, lok := memory_lstat(p, &stats.incomplete)
 			if !lok || !posix.S_ISREG(sb.st_mode) {
 				append(&to_remove, p)
 			} else {
@@ -3379,8 +3431,12 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					append(&to_remove, p)
 				}
 			}
-		} else {
-			if !scan_truncated do append(&to_remove, p)
+		} else if !scan_truncated {
+			append(&to_remove, p)
+		} else if contributes(prev.harness, prev.account_id, job.chosen_claude) {
+			// A truncated unrelated walk still inhibits deletion. A retained stale
+			// source in the detector's scope makes this snapshot unsafe to present.
+			stats.incomplete = true
 		}
 	}
 
@@ -3479,6 +3535,12 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 				) {
 					stats.indexed += 1
 					if s.kind == "transcript" && !s.tc_only_backfill do transcript_indexed_in_window = true
+				} else {
+					// A failed ownership change can leave the previous account's calls in place.
+					prev := existing[s.path]
+					if contributes(s.harness, s.account_id, job.chosen_claude) || contributes(prev.harness, prev.account_id, job.chosen_claude) {
+						stats.incomplete = true
+					}
 				}
 			}
 
@@ -3564,6 +3626,7 @@ memory_sync_worker :: proc() {
 		sync.unlock(&memory_sync.mu)
 
 		stats, err := memory_sync_run_job(job)
+		if err != "" || stats.budget_paused || stats.incomplete do atlas_case_reject(job.observed_tick._nsec)
 
 		if err == "" && job.metrics_path != "" {
 			memory_metrics_append_to(job.metrics_path, fmt.tprintf(
@@ -3671,6 +3734,9 @@ memory_sync_worker :: proc() {
 			sync.unlock(&memory_sync.mu)
 			if platform.wake != nil do platform.wake()
 
+			// Coverage gates only the temporary evidence, never detection, ranking or verification.
+			if refresh_snap.observed_tick != {} do refresh_snap.observed_tick = job.observed_tick
+			if job.chosen_claude != refresh_snap.scope.claude_account do atlas_case_reject(job.observed_tick._nsec)
 			memory_sync_job_free(job)
 			_, _ = atlas_problems_refresh_state_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic)
 			loop_candidates_refresh_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic) // the ranked list (loop_candidates.odin)
@@ -3748,7 +3814,7 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 		atlas_problems_refresh_snap_free(&snap, runtime.heap_allocator())
 		return true
 	}
-	memory_sync_replace_problem_snap_locked(snap)
+	memory_sync_replace_problem_snap_locked(snap, job)
 	memory_sync.next_gen += 1
 	memory_sync.active_gen = memory_sync.next_gen
 	memory_sync.running = true
@@ -3796,7 +3862,7 @@ memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_
 		atlas_problems_refresh_snap_free(&snap, heap)
 		return "memory index is shutting down"
 	}
-	memory_sync_replace_problem_snap_locked(snap)
+	memory_sync_replace_problem_snap_locked(snap, job)
 	if memory_sync.waiters.allocator.procedure == nil {
 		memory_sync.waiters = make([dynamic]Memory_Rebuild_Waiter, heap)
 	}
@@ -4070,7 +4136,7 @@ memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: 
 		atlas_problems_refresh_snap_free(&snap, heap)
 		return {}, "memory index is shutting down"
 	}
-	memory_sync_replace_problem_snap_locked(snap)
+	memory_sync_replace_problem_snap_locked(snap, job)
 	if memory_sync.running {
 		if memory_sync.pending_job != nil do memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = job
@@ -4520,7 +4586,10 @@ memory_default_account_for :: proc(h: Harness) -> (dir, label: string) {
 		// fall back to the real ~/.copilot: they must set COPILOT_HOME.
 		when TEST_HOOKS {
 			if ODIN_TEST || test_mode() {
-				if os.get_env("COPILOT_HOME", context.temp_allocator) == "" do return "", ""
+				if os.get_env("COPILOT_HOME", context.temp_allocator) == "" {
+					atlas_case_default_observed(.Copilot, "")
+					return "", ""
+				}
 			}
 		}
 		d := copilot_home()

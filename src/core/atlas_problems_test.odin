@@ -4393,3 +4393,471 @@ atlas_problems_pr3_round2_reopen_and_ratelim_coverage :: proc(t: ^testing.T) {
 	_, gen_case_full, _ := atlas_cases_get(gen_cid, context.temp_allocator)
 	testing.expect(t, !gen_case_full, "full coverage: generic session:rate_limit Case suppressed when hotspots cover every run")
 }
+
+// A budget pause affects evidence eligibility only, never detector or sweep scheduling.
+@(test)
+atlas_case_observation_worker :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := ap_test_dir("case-observation")
+	defer { os.remove_all(dir); delete(dir) }
+	old_state, old_root, old_separate := state, home_root, core_separate
+	old_budget, old_bytes := memory_sync_pass_budget, memory_sync_batch_max_bytes
+	old_limit, old_cooldown := memory_dir_max_entries, memory_sync_cooldown
+	memory_sync_cooldown = time.Hour
+	curator_sweep_reset_for_test()
+	atlas_case_sources_reset_for_test()
+	memory_sync_reset()
+	atlas_cases_reset_for_test()
+	defer {
+		atlas_problems_test_set_hold_before_detect(false)
+		memory_sync_reset()
+		atlas_cases_reset_for_test()
+		memory_sync_pass_budget, memory_sync_batch_max_bytes = old_budget, old_bytes
+		memory_dir_max_entries, memory_sync_cooldown = old_limit, old_cooldown
+		curator_sweep_reset_for_test()
+		atlas_case_sources_reset_for_test()
+		state, home_root, core_separate = old_state, old_root, old_separate
+		claude_accounts_gen += 1
+	}
+	state, home_root, core_separate = {}, dir, true
+	state.settings.home_dir = fmt.tprintf("%s/notes", dir)
+	state.settings.atlas_learns = true
+	keys := [?]string{"HOME", "DECKHAND_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR"}
+	old: [len(keys)]string
+	for k, i in keys {
+		old[i] = os.get_env(k, context.temp_allocator)
+		os.set_env(k, k == "DECKHAND_DATA_DIR" ? dir : fmt.tprintf("%s/%s", dir, k))
+	}
+	defer for k, i in keys {
+		if old[i] == "" do os.unset_env(k)
+		else do os.set_env(k, old[i])
+	}
+	// An explicitly chosen account which can fall back without an account command.
+	chosen := fmt.tprintf("%s/chosen", dir)
+	os.make_directory_all(chosen)
+	append(&state.settings.claude_accounts, Claude_Account_Setting{dir = chosen, added = true})
+	defer delete(state.settings.claude_accounts)
+	state.settings.claude_account_default = chosen
+	claude_accounts_gen += 1
+	root := fmt.tprintf("%s/PI_CODING_AGENT_DIR/sessions/--example--", dir)
+	os.make_directory_all(root)
+	now := time.time_to_unix(time.now())
+	sync.atomic_store(&atlas_problems_test_now_s, now)
+	for i in 1 ..= 3 {
+		header := fmt.tprintf(`{{"type":"session","id":"case-%d","cwd":%q}}` + "\n", i, dir)
+		_ = os.write_entire_file(fmt.tprintf("%s/%d.jsonl", root, i), transmute([]u8)header)
+	}
+	sync.atomic_store(&atlas_problems_test_enable_worker_refresh, true)
+	memory_sync_pass_budget, memory_sync_batch_max_bytes = 1, 1
+	db_path := memory_db_path()
+	_ = memory_sync_kick_if_needed(db_path)
+	if !testing.expect(t, memory_sync_wait_refresh()) do return
+	_, stats, _ := memory_sync_stats_snapshot()
+	testing.expect(t, stats.budget_paused)
+	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), 1)
+	testing.expect_value(t, sync.atomic_load(&curator_sweep_test_worker_runs), 1)
+	testing.expect(t, !curator_sweep_is_pending())
+	// Resuming completes indexing, but cannot force detection past its throttle.
+	memory_sync_pass_budget = 0
+	_ = memory_sync_kick_if_needed(db_path)
+	if !testing.expect(t, memory_sync_wait_refresh()) do return
+	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), 1)
+	atlas_problems_test_set_refresh_interval(0)
+	memory_sync_mark_dirty()
+	atlas_problems_test_set_hold_before_detect(true)
+	_ = memory_sync_kick_if_needed(db_path)
+	if !testing.expect(t, atlas_problems_test_wait_before_detect()) do return
+	testing.expect(t, !memory_sync_is_running())
+	attach :: proc(t: ^testing.T, win: ^cw.Sock_Transport) -> bool {
+		fds: [2]posix.FD
+		if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK) do return false
+		if !testing.expect(t, core_attach_window_sock(fds[0], nil, trust.peer_read(fds[0]))) do return false
+		cw.sock_open(win, fds[1])
+		return true
+	}
+	win: cw.Sock_Transport
+	if !attach(t, &win) do return
+	defer { core_detach_window(); cw.sock_destroy(&win) }
+	exchange := proc(win: ^cw.Sock_Transport, msg, want: string) -> string {
+		if msg != "" {
+			cw.sock_send(win, cw.JSON_CHANNEL, .Data, transmute([]u8)msg)
+			cw.sock_flush(win)
+			window_link_pump()
+		}
+		inbox_drain()
+		window_link_io()
+		for _ in 0 ..< 8 {
+			cw.sock_wait(win, 50)
+			f, e := cw.sock_recv(win, context.temp_allocator)
+			if e != .None do break
+			if strings.contains(string(f.payload), want) do return string(f.payload)
+		}
+		return ""
+	}
+	full := exchange(&win, window_msg_subscribe(), "state.full")
+	testing.expect(t, full != "" && !strings.contains(full, "case_ready"))
+	cmd := window_msg_command(Atlas_Cases_List{include_muted = true, evidence = true}, "cases")
+	before := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, before != "" && !strings.contains(before, "observed_tick_ns"))
+	// Inject normalized calls into the real indexed sources. Their stamps stay
+	// unchanged on the next incremental pass. Both cutoff endpoints are hits.
+	{
+		db, err := memory_open_db(db_path, from_worker = true)
+		if !testing.expect(t, err == "" && db != nil) do return
+		defer sq.close(db)
+		for i in 1 ..= 2 {
+			path := fmt.tprintf("%s/%d.jsonl", root, i)
+			ts := i == 1 ? now - 14 * 86400 : now
+			ap_insert_session_stats(db, path, "pi", "", dir, ts, false, "")
+			for j in 0 ..< 3 {
+				at := ts * 1000
+				if j == 2 do at += i == 1 ? -1 : 1
+				ap_insert_call(db, {source_id = memory_source_id_for_path(path), ts_ms = at, turn_idx = j, is_error = true, err_sig = "bash:build:exit_2"})
+			}
+		}
+		testing.expect_value(t, sq.exec(db, `UPDATE session_stats SET duration_ms = 15000`), "")
+	}
+	atlas_problems_test_set_hold_before_detect(false)
+	if !testing.expect(t, memory_sync_wait_refresh()) do return
+	window_link_flush()
+	cutoff := atlas_case_rejected_through()
+	ordinary := exchange(&win, window_msg_command(Atlas_Cases_List{include_muted = true}, "plain"), `"id":"plain"`)
+	testing.expect(t, ordinary != "" && !strings.contains(ordinary, "observed_hits"), "ordinary reload acquired evidence")
+	result := exchange(&win, cmd, `"id":"cases"`)
+	for part in ([]string{`"observed_tick_ns":`, `"observed_hits":4`, `"observed_days":2`, `"step_s":3.0`, `"step_fallback":false`}) {
+		testing.expectf(t, strings.contains(result, part), "missing %s", part)
+	}
+	no_evidence :: proc(t: ^testing.T, data: string) {
+		for field in ([]string{"observed_hits", "observed_days", "observed_tick_ns", "observed_at", "step_s", "step_fallback"}) {
+			testing.expectf(t, !strings.contains(data, fmt.tprintf(`"%s":`, field)), "unexpected evidence field: %s", field)
+		}
+	}
+	raw, read_err := os.read_entire_file(atlas_cases_path(), context.temp_allocator)
+	testing.expect(t, read_err == nil && !strings.contains(string(raw), chosen))
+	no_evidence(t, string(raw))
+	core_separate = false
+	in_process, _ := atlas_cases_list_apply({evidence = true}, {kind = .UI})
+	testing.expect(t, !strings.contains(in_process.data, "observed_tick_ns") && !strings.contains(state_full_json(&state), "case_ready"))
+	core_separate = true
+	old_ticks := core_loop.ticks
+	defer core_loop.ticks = old_ticks
+	for caller in ([]Caller{{kind = .UI, tab_id = 1}, {kind = .UI, hub = true}, {kind = .UI, web = true}, {kind = .Control}, {kind = .Internal}, {kind = .Mod}}) {
+		r, _ := atlas_cases_list_apply({evidence = true}, caller)
+		testing.expect(t, r.ok && strings.contains(r.data, "recurring_failure"))
+		no_evidence(t, r.data)
+	}
+	when TEST_HOOKS {
+		for web in ([]bool{true, false}) {
+			fake := Window_Link{web = web, hub = !web, sock = &win, subscribed = true}
+			prev := window_link_swap_for_test(&fake)
+			nonlocal, _ := atlas_cases_list_apply({evidence = true}, {kind = .UI})
+			no_evidence(t, nonlocal.data)
+			_ = window_link_swap_for_test(prev)
+		}
+	}
+	refresh :: proc(t: ^testing.T, path: string) -> bool {
+		memory_sync_mark_dirty()
+		if !testing.expect(t, memory_sync_kick_if_needed(path) && memory_sync_wait_refresh()) do return false
+		window_link_flush()
+		return true
+	}
+	// A no-op sync retains the dated observation. Neither schedule is driven by it.
+	atlas_problems_test_set_refresh_interval(time.Hour)
+	curator_sweep_capture_request(now + 8 * 86400, true)
+	testing.expect(t, curator_sweep_is_pending())
+	if !refresh(t, db_path) do return
+	testing.expect(t, !curator_sweep_is_pending())
+	testing.expect_value(t, sync.atomic_load(&curator_sweep_test_worker_runs), 2)
+	testing.expect_value(t, atlas_case_rejected_through(), cutoff)
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), `"observed_hits":4`))
+	testing.expect_value(t, sync.atomic_load(&atlas_problems_test_detect_runs), 2)
+	atlas_problems_test_set_refresh_interval(0)
+	// A -> B -> A after collecting inputs, before installing them. Neither
+	// a job nor a dirty-only capture may acquire a new lifetime at install.
+	when ODIN_TEST {
+		aba :: proc() {
+			atlas_case_default_observed(.Claude, "other")
+			atlas_case_default_observed(.Claude, state.settings.claude_account_default)
+		}
+		memory_sync_test_before_install = aba
+		memory_sync_mark_dirty()
+		memory_sync_test_before_install = nil
+		testing.expect(t, atlas_case_inputs.observed_tick._nsec <= atlas_case_rejected_through(), "dirty capture escaped ABA")
+		memory_sync_mark_dirty() // fresh A
+		memory_sync_test_before_install = aba
+		started := memory_sync_kick_if_needed(db_path)
+		memory_sync_test_before_install = nil
+		if !testing.expect(t, started && memory_sync_wait_refresh()) do return
+		aba_reply := exchange(&win, cmd, `"id":"cases"`)
+		testing.expect(t, aba_reply != "" && !strings.contains(aba_reply, "observed_tick_ns"), "job escaped capture ABA")
+	}
+	// The same scope at capture and delivery is insufficient. Invalidate while
+	// held via A -> B -> A, a native fallback, then a reconnect. None of
+	// the held workers may restore evidence.
+	for revoke in ([]string{"core", "window", "disconnect"}) {
+		atlas_problems_test_set_hold_before_detect(true)
+		memory_sync_mark_dirty()
+		_ = memory_sync_kick_if_needed(db_path)
+		if !testing.expect(t, atlas_problems_test_wait_before_detect()) do return
+		if revoke == "window" {
+			facts := Window_Facts{case_reject_ns = time.tick_now()._nsec}
+			_ = exchange(&win, window_msg_facts(&facts), "case.reject")
+			testing.expect(t, atlas_case_rejected_through() >= facts.case_reject_ns)
+		} else if revoke == "disconnect" {
+			core_detach_window()
+			cw.sock_destroy(&win)
+			if !attach(t, &win) do return
+			testing.expect(t, exchange(&win, window_msg_subscribe(), "state.full") != "")
+		} else {
+			_ = os.remove(chosen)
+			core_loop.ticks += 1
+			testing.expect(t, memory_default_account_dir(.Claude) != chosen)
+			os.make_directory_all(chosen)
+			core_loop.ticks += 1
+			testing.expect_value(t, memory_default_account_dir(.Claude), chosen)
+			window_link_flush()
+			testing.expect(t, atlas_case_rejected_through() > cutoff)
+		}
+		atlas_problems_test_set_hold_before_detect(false)
+		if !testing.expect(t, memory_sync_wait_refresh()) do return
+		stale := exchange(&win, cmd, `"id":"cases"`)
+		testing.expectf(t, stale != "" && !strings.contains(stale, "observed_tick_ns"), "held worker republished after %s", revoke)
+	}
+	_, writes := atlas_cases_io_counts_for_test()
+	if !refresh(t, db_path) do return
+	_, after := atlas_cases_io_counts_for_test()
+	testing.expect_value(t, after, writes)
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), `"observed_hits":4`), "unchanged Cases get fresh facts without a disk write")
+	{
+		db, err := memory_open_db(db_path, from_worker = true)
+		if !testing.expect(t, err == "" && db != nil) do return
+		defer sq.close(db)
+		testing.expect_value(t, sq.exec(db, `UPDATE session_stats SET duration_ms = 0`), "")
+		ap_insert_call(db, {source_id = memory_source_id_for_path(fmt.tprintf("%s/1.jsonl", root)), ts_ms = now * 1000, turn_idx = 7, is_error = true, err_sig = "bash:build:exit_2"})
+	}
+	if !refresh(t, db_path) do return
+	changed := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, strings.contains(changed, `"observed_hits":5`) && strings.contains(changed, `"step_fallback":true`))
+	// The independent rejection must still arrive after State exceeds its limit.
+	old_payload := link_max_payload
+	defer link_max_payload = old_payload
+	link_max_payload = 1
+	window_link_resync()
+	// No account generation bump on a silent filesystem fallback.
+	_ = os.remove(chosen)
+	core_loop.ticks += 1
+	before_gen := memory_sync_completed_gen()
+	r, _ := atlas_problems_apply({days = 30}, {kind = .UI})
+	testing.expect_value(t, memory_sync_completed_gen(), before_gen)
+	testing.expect(t, r.ok && !memory_sync_is_running(), "Problem details during cooldown")
+	delta := exchange(&win, "", `"case.reject"`)
+	m, perr := window_msg_parse(delta)
+	testing.expect(t, perr == "" && m.kind == .Case_Reject && m.case_reject_ns == atlas_case_rejected_through(), "revoke despite oversized state")
+	no_evidence(t, delta)
+	link_max_payload = old_payload
+	window_link_resync()
+	// Even when the detector and list agree on the fallback, the user's
+	// explicit choice is missing. Keep Cases, but not their evidence.
+	cutoff = atlas_case_rejected_through()
+	fallback_pass, _ := memory_rebuild_apply({async = true}, {kind = .UI})
+	if !testing.expect(t, fallback_pass.ok && memory_sync_wait_refresh()) do return
+	fallback_list := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, strings.contains(fallback_list, "recurring_failure") && !strings.contains(fallback_list, "observed_tick_ns"), "matching Claude fallback must not authorize evidence")
+	no_evidence(t, fallback_list)
+	testing.expect_value(t, atlas_case_rejected_through(), cutoff) // no rejection loop on a stable fallback
+	// Clearing the choice leaves exactly the same effective directory. Require
+	// a fresh capture rather than reusing the one made during fallback.
+	fallback_dir := memory_default_account_dir(.Claude)
+	state.settings.claude_account_default = ""
+	core_loop.ticks += 1
+	testing.expect_value(t, memory_default_account_dir(.Claude), fallback_dir)
+	no_evidence(t, exchange(&win, cmd, `"id":"cases"`))
+	fresh, _ := memory_rebuild_apply({async = true}, {kind = .UI})
+	if !testing.expect(t, fresh.ok && memory_sync_wait_refresh()) do return
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), `"observed_hits":5`), "valid new scope")
+	// Codex can also fall back to the same directory that was in the scope.
+	// The request itself is the first read of the changed choice.
+	state.settings.codex_account_default = fmt.tprintf("%s/missing-codex", dir)
+	core_loop.ticks += 1
+	codex_list := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, strings.contains(codex_list, "recurring_failure") && !strings.contains(codex_list, "observed_tick_ns"), "Codex fallback at serve time")
+	if !refresh(t, db_path) do return
+	no_evidence(t, exchange(&win, cmd, `"id":"cases"`))
+	state.settings.codex_account_default = fmt.tprintf("%s/CODEX_HOME", dir)
+	core_loop.ticks += 1
+	testing.expect_value(t, memory_default_account_dir(.Codex), state.settings.codex_account_default)
+	no_evidence(t, exchange(&win, cmd, `"id":"cases"`))
+	// Codex walking is capped, but it supplies neither hits nor step timings.
+	codex := fmt.tprintf("%s/CODEX_HOME/sessions", dir)
+	os.make_directory_all(codex)
+	for i in 0 ..< 6 do os.make_directory_all(fmt.tprintf("%s/%d", codex, i))
+	memory_dir_max_entries = 4
+	if !refresh(t, db_path) do return
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), `"observed_hits":5`))
+	// But a global cap also keeps missing files in the index. If one is a
+	// participating source we cannot prove coverage, even after a complete pi walk.
+	_ = os.remove(fmt.tprintf("%s/3.jsonl", root))
+	if !refresh(t, db_path) do return
+	no_evidence(t, exchange(&win, cmd, `"id":"cases"`))
+	memory_dir_max_entries = old_limit
+	if !refresh(t, db_path) do return
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), "observed_tick_ns"))
+	os.set_env("COPILOT_HOME", fmt.tprintf("%s/other", dir))
+	_ = memory_default_account_dir(.Copilot)
+	window_link_flush()
+	without := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, without != "" && !strings.contains(without, "observed_tick_ns"))
+	// Even a zero-duration partial scan is not an empty timing sample. Persisted
+	// flags must suppress the fallback again on an unchanged incremental pass.
+	for sample in ([]struct{sql: string, eligible: bool}{
+		{"UPDATE session_stats SET turn_count = -1", false},
+		{"UPDATE session_stats SET turn_count = 0", true},
+		{"UPDATE sources SET turn_count = -1", false},
+		{"UPDATE sources SET turn_count = 0, skipped_oversized_lines = 1", false},
+		{"UPDATE sources SET skipped_oversized_lines = 0", true},
+	}) {
+		db, err := memory_open_db(db_path, from_worker = true)
+		if !testing.expect(t, err == "" && db != nil) do return
+		testing.expect_value(t, sq.exec(db, sample.sql), "")
+		sq.close(db)
+		for _ in 0 ..< 2 {
+			if !refresh(t, db_path) do return
+			msg := exchange(&win, cmd, `"id":"cases"`)
+			testing.expectf(t, msg != "" && strings.contains(msg, "observed_hits") == sample.eligible, "partial coverage: %s", sample.sql)
+		}
+	}
+	// A paused predecessor cannot reject a queued, complete manual rebuild.
+	for i in 4 ..= 6 {
+		testing.expect(t, tk_write(fmt.tprintf("%s/%d.jsonl", root, i), `{"type":"session","id":"queued"}` + "\n"))
+	}
+	memory_sync_pass_budget = 1
+	memory_sync_test_set_hold_in_pass(true)
+	defer memory_sync_test_set_hold_in_pass(false)
+	memory_sync_mark_dirty()
+	_ = memory_sync_kick_if_needed(db_path)
+	if !testing.expect(t, memory_sync_test_wait_in_pass()) do return
+	queued, _ := memory_rebuild_apply({async = true}, {kind = .UI})
+	testing.expect(t, queued.ok)
+	memory_sync_test_set_hold_in_pass(false)
+	if !testing.expect(t, memory_sync_wait_refresh()) do return
+	memory_sync_pass_budget = 0
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), `"observed_hits":5`), "queued successor rejected")
+	// Canonicalization and lstat errors (ELOOP, independent of permissions)
+	// are not the same as absent accounts or empty transcript roots.
+	loop := fmt.tprintf("%s/cycle", dir)
+	testing.expect(t, os.symlink(loop, loop) == nil)
+	for k in ([]string{"CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"}) {
+		os.set_env(k, loop)
+		core_loop.ticks += 1
+		if !refresh(t, db_path) do return
+		_, failed_stats, _ := memory_sync_stats_snapshot()
+		testing.expectf(t, failed_stats.incomplete, "metadata error in %s", k)
+		no_evidence(t, exchange(&win, cmd, `"id":"cases"`))
+		if k == "PI_CODING_AGENT_DIR" do testing.expect_value(t, failed_stats.docs, 0) // unchanged deletion guard
+		os.set_env(k, fmt.tprintf("%s/%s", dir, k))
+		core_loop.ticks += 1
+	}
+	// An empty detection is authoritative even while historical Cases remain.
+	{
+		db, err := memory_open_db(db_path, from_worker = true)
+		if !testing.expect(t, err == "" && db != nil) do return
+		defer sq.close(db)
+		testing.expect_value(t, sq.exec(db, `DELETE FROM tool_calls`), "")
+	}
+	if !refresh(t, db_path) do return
+	empty := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, strings.contains(empty, "observed_tick_ns") && strings.contains(empty, "recurring_failure") && !strings.contains(empty, "observed_hits"))
+	cutoff = atlas_case_rejected_through()
+	claude_accounts_gen += 1 // account/environment refresh, before any new list request
+	window_link_flush()
+	testing.expect(t, atlas_case_rejected_through() > cutoff)
+	if !refresh(t, db_path) do return
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), "observed_tick_ns"))
+	// Another list read never resets a snapshot's age, even on a fresh worker.
+	sync.atomic_store(&atlas_problems_test_now_s, now - 15 * 60)
+	if !refresh(t, db_path) do return
+	expired := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, expired != "" && !strings.contains(expired, "observed_tick_ns"))
+	sync.atomic_store(&atlas_problems_test_now_s, now)
+	if !refresh(t, db_path) do return
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), "observed_tick_ns"))
+	// A refused Case sync is not a successful empty result.
+	_ = os.write_entire_file(atlas_cases_path(), `{"version":9999}`)
+	cutoff = atlas_case_rejected_through()
+	if !refresh(t, db_path) do return
+	testing.expect(t, atlas_case_rejected_through() > cutoff)
+	_ = os.write_entire_file(atlas_cases_path(), raw)
+	if !refresh(t, db_path) do return
+	testing.expect(t, strings.contains(exchange(&win, cmd, `"id":"cases"`), "observed_tick_ns"))
+	atlas_cases_reset_for_test()
+	restarted := exchange(&win, cmd, `"id":"cases"`)
+	testing.expect(t, strings.contains(restarted, "recurring_failure") && !strings.contains(restarted, "observed_tick_ns"))
+	core_detach_window()
+}
+
+@(test)
+atlas_case_observation_scope_and_timing :: proc(t: ^testing.T) {
+	dir := ap_test_dir("case-timing")
+	defer { os.remove_all(dir); delete(dir, runtime.heap_allocator()) }
+	db, err := memory_open_db(fmt.tprintf("%s/index.db", dir), from_worker = true)
+	if !testing.expect(t, err == "" && db != nil) do return
+	defer sq.close(db)
+	now := time.time_to_unix(time.now())
+	scope := Memory_Scope{allow_pi = true, claude_account = "a", codex_account = "code", copilot_account = "cop"}
+	rows := []struct{path, harness, account: string, ts: i64}{
+		{"one", "claude", "a", now}, {"two", "claude", "a", now - 14 * 86400},
+		{"other", "claude", "b", now}, {"codex", "codex", "code", now}, {"copilot", "copilot", "cop", now},
+		{"before", "pi", "", now - 14 * 86400 - 1}, {"after", "pi", "", now + 1},
+		{"bridge", "claude", "a", now}, {"original", "pi", "", now},
+	}
+	for r, i in rows {
+		sid := ap_insert_source(db, {path = r.path, harness = r.harness, account_id = r.account})
+		ap_insert_session_stats(db, r.path, r.harness, r.account, "", r.ts, false, "")
+		if i < 3 {
+			for j in 0 ..< 2 do ap_insert_call(db, {source_id = sid, ts_ms = r.ts * 1000, turn_idx = j, is_error = true, err_sig = "bash:build:exit_2"})
+		}
+		if i >= 7 do ap_insert_call(db, {source_id = sid, ts_ms = now * 1000, is_bridge_id = true, call_id_hash = 123})
+	}
+	testing.expect_value(t, sq.exec(db, `UPDATE session_stats SET
+		duration_ms = CASE source_path WHEN 'one' THEN 6000 WHEN 'two' THEN 4000 WHEN 'original' THEN 0 ELSE 80000 END,
+		tool_calls = CASE source_path WHEN 'one' THEN 2 WHEN 'two' THEN 8 ELSE 1 END`), "")
+	probs, _, derr := atlas_problems_detect_ex(db, scope, 14, "recurring_failure", now, 0, TOOL_CALLS_RETENTION_DAYS)
+	if !testing.expect(t, derr == "" && len(probs) == 1) do return
+	testing.expect_value(t, probs[0].count, 4)
+	ms, calls, ok := atlas_case_step_totals(db, scope, now)
+	testing.expectf(t, ok && ms == 10000 && calls == 10, "duration/calls: %d/%d", ms, calls)
+	testing.expect_value(t, sq.exec(db, `UPDATE sources SET turn_count = -1 WHERE path IN ('other','bridge','before')`), "")
+	_, _, outside := atlas_case_step_totals(db, scope, now)
+	testing.expect(t, outside, "out-of-scope, mirrored and older partial sources do not participate")
+	// A Claude session with half its bridge IDs matched is a timing mirror,
+	// but its unmatched error still contributes to the call-level detector.
+	ap_insert_call(db, {source_id = memory_source_id_for_path("bridge"), ts_ms = now * 1000, is_bridge_id = true, call_id_hash = 456, is_error = true, err_sig = "bash:build:exit_2"})
+	mixed, _, mixed_err := atlas_problems_detect_ex(db, scope, 14, "recurring_failure", now, 0, TOOL_CALLS_RETENTION_DAYS)
+	if !testing.expect(t, mixed_err == "" && len(mixed) == 1 && mixed[0].count == 5) do return
+	_, _, half := atlas_case_step_totals(db, scope, now)
+	testing.expect(t, !half, "half-mirrored partial source contributed a detector hit")
+	testing.expect_value(t, sq.exec(db, `UPDATE sources SET turn_count = 0 WHERE path = 'bridge'`), "")
+	ms, calls, ok = atlas_case_step_totals(db, scope, now)
+	testing.expect(t, ok && ms == 10000 && calls == 10, "complete half-mirror remains excluded from timing")
+	// A tool-only backfill can update the stats without changing the source.
+	testing.expect_value(t, sq.exec(db, `UPDATE session_stats SET turn_count = -1 WHERE source_path = 'bridge'`), "")
+	_, _, stats_call := atlas_case_step_totals(db, scope, now)
+	testing.expect(t, !stats_call, "stats-only partial marker missed on contributing call")
+	testing.expect_value(t, sq.exec(db, `UPDATE session_stats SET turn_count = 0 WHERE source_path = 'bridge'`), "")
+	ap_insert_source(db, {path = "timing", harness = "pi"})
+	ap_insert_session_stats(db, "timing", "pi", "", "", now, false, "")
+	testing.expect_value(t, sq.exec(db, `UPDATE session_stats SET duration_ms = 90000, tool_calls = 1, turn_count = -1 WHERE source_path = 'timing'`), "")
+	_, _, stats_time := atlas_case_step_totals(db, scope, now)
+	testing.expect(t, !stats_time, "stats-only partial marker missed on measured session with no indexed calls")
+	testing.expect_value(t, sq.exec(db, `DELETE FROM session_stats WHERE source_path = 'timing'`), "")
+	ap_insert_call(db, {source_id = memory_source_id_for_path("before"), ts_ms = now * 1000, is_error = true, err_sig = "bash:build:exit_2"})
+	_, _, late := atlas_case_step_totals(db, scope, now)
+	testing.expect(t, !late, "an older partial session still contributed a recent call")
+	testing.expect_value(t, sq.exec(db, `UPDATE sources SET turn_count = 0 WHERE path = 'before'`), "")
+	testing.expect_value(t, sq.exec(db, `UPDATE sources SET turn_count = -1 WHERE path = 'one'`), "")
+	_, _, partial := atlas_case_step_totals(db, scope, now)
+	testing.expect(t, !partial, "partial session duration must not be divided by sampled calls")
+	testing.expect_value(t, sq.exec(db, `DROP TABLE session_stats`), "")
+	_, _, valid := atlas_case_step_totals(db, scope, now)
+	testing.expect(t, !valid, "query failure must not become a 30-second estimate")
+}

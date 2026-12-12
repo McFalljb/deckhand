@@ -1132,3 +1132,186 @@ cases_layout_audit_narrow_and_wide :: proc(t: ^testing.T) {
 	atlas_drawer_clear()
 	atlas_cases_cleanup()
 }
+
+@(test)
+cases_observation_socket_lifecycle :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	old := core.state
+	core.state = {current_session = 1, home = 1, home_open = true}
+	s := core.Open_Session{id = 1, home = true, active_tab = 2}
+	append(&s.tabs, core.Tab{id = 2, kind = core.Atlas_View_Tab{view = .Insights}})
+	append(&core.state.open_sessions, s)
+	defer { delete(s.tabs); delete(core.state.open_sessions); core.state = old }
+	atlas_page.res[.Overview].loaded = true
+	atlas_page.visible_views = {.Insights}
+	reject := proc(h: ^CT_Harness, through: i64) {
+		ct_send(h, fmt.tprintf(`{{"type":"case.reject","through_ns":%d}}`, through))
+		atlas_page_sync()
+	}
+	result := proc(tick: i64, hits, step: int, fallback: bool) -> string {
+		return fmt.tprintf(`"ok":true,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":%d,"step_fallback":%v,"cases":[{{"case_id":"case_err_000000000001","source_kind":"tool_problem","title":"Recurring error","status":"observed","severity_tier":2,"observed_hits":%d,"observed_days":2}}]}}`, time.time_to_unix(time.now()), tick, step, fallback, hits)
+	}
+	atlas_res_refresh(.Cases)
+	initial, plain := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, !strings.contains(plain, `"evidence":true`))
+	atlas_page.visible_views = {}
+	atlas_page_sync() // opening coalesces behind the ordinary request
+	ct_reply(&h, initial, `"ok":true,"data":{"cases":[]}`)
+	id, opening := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, id != "" && strings.contains(opening, `"evidence":true`), "coalesced opening lost intent")
+	held := time.tick_now()._nsec
+	reject(&h, held) // scope changed while the old reply was outstanding
+	ct_reply(&h, id, result(held, 99, 30, true))
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence") && len(ct_sent(&h)) == 0)
+	atlas_insights_click({what = .Prob_Refresh})
+	next, explicit := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, strings.contains(explicit, `"evidence":true`))
+	_ = ct_sent(&h) // Rules and overview
+	fresh := time.tick_now()._nsec
+	ct_reply(&h, next, result(fresh, 4, 3, false))
+	text := ct_render()
+	for part in ([]string{"Case evidence", "4 indexed hits on 2 days", "14 days through", "all projects, default accounts at cutoff + pi", "Estimated step cost: 12.0 s total", "3.00 s/hit"}) {
+		testing.expectf(t, strings.contains(text, part), "missing %s: %s", part, text)
+	}
+	reject(&h, held)
+	testing.expect(t, strings.contains(ct_render(), "Case evidence") && len(ct_sent(&h)) == 0, "older rejection cannot revoke a successor")
+	reject(&h, fresh)
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence") && len(ct_sent(&h)) == 0, "revoke an already visible snapshot without polling")
+	core.state.atlas_pending += 1
+	atlas_page_sync()
+	auto, payload := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, auto != "" && !strings.contains(payload, `"evidence":true`), "automatic refresh requested evidence")
+	ct_reply(&h, auto, result(time.tick_now()._nsec, 4, 3, false))
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence"), "ordinary reply must not opt in")
+	atlas_res_refresh(.Cases, evidence = true)
+	bound, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, bound, result(time.tick_now()._nsec, 4, 3, false))
+	testing.expect(t, strings.contains(ct_render(), "4 indexed hits on 2 days"))
+	// Hold an explicit request over the first native fallback read. A new
+	// capture could arrive from a core that did not see the missing choice.
+	atlas_res_refresh(.Cases, evidence = true)
+	pending, _ := ct_cmd(&h, "atlas_cases_list")
+	old_replica, old_frames := core.replica_process, core.app_frames_called
+	core.replica_process = true
+	defer {core.replica_process, core.app_frames_called = old_replica, old_frames}
+	core.state.settings.claude_account_default = "/missing-synthetic-account"
+	_ = core.claude_accounts(.Claude)
+	fallback := core.atlas_case_rejected_through()
+	testing.expect(t, fallback > fresh && !strings.contains(ct_render(), "Case evidence"))
+	client_facts()
+	facts := strings.join(ct_sent(&h), "", context.temp_allocator)
+	testing.expect(t, strings.contains(facts, fmt.tprintf(`"case_reject_ns":%d`, fallback)) && !strings.contains(facts, "missing-synthetic-account"))
+	during := time.tick_now()._nsec
+	ct_reply(&h, pending, result(during, 77, 3, false))
+	core.app_frames_called += 1
+	_ = core.claude_accounts(.Claude)
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence"), "repeated fallback straddled a new core capture")
+	client_facts()
+	testing.expect(t, core.atlas_case_rejected_through() == fallback && len(ct_sent(&h)) == 0, "stable fallback sent another rejection")
+	// Overlapping explicit requests still load ordinary Cases. Clearing one
+	// unresolved choice must not lift the other harness's fallback.
+	atlas_insights_click({what = .Prob_Refresh})
+	first, first_payload := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, first != "" && !strings.contains(first_payload, `"evidence":true`), "requested evidence during Claude fallback")
+	core.state.settings.codex_account_default = "/missing-synthetic-codex"
+	_ = core.claude_accounts(.Codex)
+	core.state.settings.claude_account_default = ""
+	_ = core.claude_accounts(.Claude)
+	atlas_insights_click({what = .Prob_Refresh})
+	second, second_payload := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, second != "" && second != first && !strings.contains(second_payload, `"evidence":true`), "requested evidence during Codex fallback")
+	ct_reply(&h, first, result(time.tick_now()._nsec, 78, 3, false))
+	ct_reply(&h, second, result(time.tick_now()._nsec, 79, 3, false))
+	testing.expect(t, len(atlas_cases.list.cases) == 1 && !strings.contains(ct_render(), "Case evidence"), "ordinary Cases without ambiguous counts")
+	// The replica's settings can recover without its account list being read.
+	// Cases Refresh alone must not clear either remembered fallback.
+	core.state.settings.claude_account_default = "/missing-synthetic-account"
+	_ = core.claude_accounts(.Claude)
+	core.state.settings.claude_account_default, core.state.settings.codex_account_default = "", ""
+	atlas_insights_click({what = .Prob_Refresh})
+	still, cached := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, still != "" && !strings.contains(cached, `"evidence":true`))
+	ct_reply(&h, still, result(time.tick_now()._nsec, 79, 3, false))
+	testing.expect(t, strings.contains(ct_render(), "Refresh settings files"), "missing recovery action while the window still sees fallback")
+	before_exit := time.tick_now()._nsec
+	// Run the actual palette action. The Settings layout rebuilds account rows
+	// for Claude and for detected Codex; never probe a real installation.
+	{
+		old_probe, old_facts := core.harness_installed_probe[.Codex], core.harness_facts_probe
+		core.harness_installed_probe[.Codex] = proc() -> bool {return true}
+		core.harness_facts_probe = proc() -> core.Harness_Facts {return {}}
+		defer {
+			core.harness_installed_probe[.Codex], core.harness_facts_probe = old_probe, old_facts
+			core.harness_checklist_forget()
+			sp_rows.built = false
+		}
+		action_run("settings_refresh")
+		if !testing.expect(t, spage.open_op.active, "palette asked to show Settings") do return
+		core.state.current_session = 0
+		ct_reply(&h, spage.open_op.req_id, `"ok":true`)
+		_ = settings_page_tick()
+		testing.expect(t, settings_page_shown())
+		core.app_frames_called += 1
+		_ = ui_layout(1280, 900)
+		testing.expect(t, !core.atlas_case_fallback_active() && core.atlas_case_rejected_through() > before_exit, "Settings did not recheck both defaults")
+		settings_page_off()
+		core.state.current_session = 1
+	}
+	// Reopening Cases cannot reuse a capture from before recovery.
+	atlas_page_sync()
+	retry, retry_payload := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, strings.contains(retry_payload, `"evidence":true`))
+	ct_reply(&h, retry, result(before_exit, 80, 3, false))
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence"), "reused pre-recovery capture")
+	testing.expect(t, !strings.contains(ct_render(), "Refresh settings files"), "recovery hint remained after verification")
+	// Hold a genuinely opted-in reply across entry and recovery without a
+	// change of effective directory. Neither old reply nor its capture revives.
+	atlas_res_refresh(.Cases, evidence = true)
+	aba_id, aba_cmd := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, strings.contains(aba_cmd, `"evidence":true`))
+	core.state.settings.claude_account_default = "/missing-synthetic-account"
+	_ = core.claude_accounts(.Claude)
+	aba_tick := time.tick_now()._nsec
+	core.state.settings.claude_account_default = ""
+	_ = core.claude_accounts(.Claude)
+	ct_reply(&h, aba_id, result(aba_tick, 81, 3, false))
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence"), "held reply escaped fallback ABA")
+	atlas_res_refresh(.Cases, evidence = true)
+	show, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, show, result(time.tick_now()._nsec, 4, 3, false))
+	testing.expect(t, strings.contains(ct_render(), "4 indexed hits on 2 days"))
+	core.replica_process = old_replica
+	atlas_res_refresh(.Cases, evidence = true)
+	_, _ = ct_cmd(&h, "atlas_cases_list")
+	// Swap the transport without resetting the page. Stub only the dial, leaving
+	// the reconnect success path and the native list load on the real client.
+	client.lost = true
+	cw.sock_destroy(&h.sock_win)
+	cw.sock_destroy(&h.sock_core)
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &h.fds) == .OK) do return
+	cw.sock_open(&h.sock_win, h.fds[0])
+	cw.sock_open(&h.sock_core, h.fds[1])
+	old_try := client_reconnect_try
+	defer client_reconnect_try = old_try
+	client_reconnect_try = proc() -> (why: string, final: bool) {client.lost = false; return "", false}
+	client_core_tick()
+	testing.expect(t, !atlas_page.res[.Cases].load.async.active && !strings.contains(ct_render(), "Case evidence"))
+	reject(&h, held) // no automatic reload on reconnect
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence") && len(ct_sent(&h)) == 0)
+	atlas_res_refresh(.Cases, evidence = true)
+	new_id, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, new_id, result(time.tick_now()._nsec, 3, 30, true))
+	text = ct_render()
+	testing.expect(t, strings.contains(text, "90.0 s total") && strings.contains(text, "30 s/hit fallback"))
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	_, q := ct_cmd(&h, "atlas_investigate")
+	testing.expect(t, strings.contains(q, `"case_id":"case_err_000000000001"`) && !strings.contains(q, "observed") && !strings.contains(q, "account"))
+	atlas_res_refresh(.Cases, evidence = true)
+	expired, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, expired, fmt.tprintf(`"ok":true,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":30,"cases":[{{"status":"observed","observed_hits":3,"observed_days":2}}]}}`, time.time_to_unix(time.now()), time.tick_add(time.tick_now(), -15 * time.Minute)._nsec))
+	testing.expect(t, !strings.contains(ct_render(), "Case evidence") && len(ct_sent(&h)) == 0)
+}

@@ -397,7 +397,7 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
 	case .Curator:      return {} // never loaded on its own: Curator_Report records a run; Run Curator Report's reply fills it (atlas_curator_res_apply)
-	case .Cases:        return {proc() -> core.Command {return core.Atlas_Cases_List{include_muted = true}}, atlas_cases_apply, "cases"}
+	case .Cases:        return {proc() -> core.Command {return core.Atlas_Cases_List{include_muted = true, evidence = atlas_cases.want_evidence}}, atlas_cases_apply, "cases"}
 	}
 	return {}
 }
@@ -457,15 +457,21 @@ atlas_res_ensure :: proc(res: Atlas_Resource) {
 	}
 }
 
-atlas_res_refresh :: proc(res: Atlas_Resource, force := false) {
+atlas_res_refresh :: proc(res: Atlas_Resource, force := false, evidence := false) {
 	if res == .Subagents {
 		atlas_drawer_clear_if(Atlas_Drawer_Subprof_Reset)
 	}
 	spec := atlas_res_spec(res)
 	if spec.make_cmd == nil || spec.apply == nil do return
-	if r, ready := atlas_load_start(&atlas_page.res[res].load, spec.make_cmd(), force); ready {
-		spec.apply(r)
+	load := &atlas_page.res[res].load
+	if res == .Cases {
+		atlas_cases.want_evidence = client_separate() && !client.lost && !core.atlas_case_fallback_active() && (evidence || atlas_cases.want_evidence)
 	}
+	r, ready := atlas_load_start(load, spec.make_cmd(), force)
+	if res == .Cases && !load.dirty {
+		atlas_cases.asked_evidence, atlas_cases.want_evidence = atlas_cases.want_evidence, false
+	}
+	if ready do spec.apply(r)
 }
 
 atlas_res_invalidate :: proc(set: bit_set[Atlas_Resource], refresh := false, force := false) {
@@ -533,7 +539,7 @@ atlas_res_poll_all :: proc() -> bool {
 }
 
 // Lazy active-tab refresh: refreshes overview + ONLY the active tab's resources.
-atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := true) {
+atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := true, opening := false) {
 	if refresh_overview do atlas_overview_refresh(force)
 	switch tab {
 	case .Chat, .Jobs:
@@ -559,7 +565,8 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 		// Not the curator report (only its buttons run it); routing shows the overview's summary until then.
 		// After Undo, atlas_cases_apply reloads the open detector even if it completes inline.
 		recovering := atlas_cases.invalidated
-		for res in ([2]Atlas_Resource{.Cases, .Rules}) do atlas_res_refresh(res, force)
+		atlas_res_refresh(.Cases, force, evidence = opening)
+		atlas_res_refresh(.Rules, force)
 		if !recovering && atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force)
 	}
 }

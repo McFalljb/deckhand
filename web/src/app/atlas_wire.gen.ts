@@ -31,7 +31,7 @@ export interface AtlasWireOverview {
   paths: AtlasWireOverviewPaths;
 }
 
-// Harness Health (Harness v3 PR 1): the background model's pause, for the pinned banner.
+// Harness Health: the background model's pause, for the pinned banner.
 export interface AtlasWireHarnessHealth {
   paused: boolean;
   model: string;
@@ -42,7 +42,7 @@ export interface AtlasWireHarnessHealth {
   since_ts: number; // 0 when not paused
 }
 
-// Live skill and papercut counts from the weekly curator sweep (Harness v3 PR 6).
+// Live skill and papercut counts from the weekly curator sweep.
 export interface AtlasWireCuratorInventory {
   skills: number;
   agent_skills: number;
@@ -50,7 +50,7 @@ export interface AtlasWireCuratorInventory {
   ts: number; // the sweep that counted them; 0 before the first
 }
 
-// Verified fixes in the last window_days (Harness v3 PR 6): only measured wins (post_uses >= 5).
+// Verified fixes in the last window_days: only measured wins (post_uses >= 5).
 export interface AtlasWireReceipts {
   window_days: number;
   verified_count: number;
@@ -69,7 +69,7 @@ export interface AtlasWireReceipt {
   summary: string;
 }
 
-// A fix being verified (Harness v3 PR 7a), for the honest empty state.
+// A fix being verified, for the honest empty state.
 export interface AtlasWireVerifying {
   case_id: string;
   title: string;
@@ -1331,7 +1331,7 @@ export interface AtlasWireReviewRunCircuit {
 
 // ---- synthesis_run (Synthesis_Run, not dry_run) ----
 
-// Retired (Harness v3 PR 7a): synthesis_run always refuses and no client calls it; the struct
+// Retired: synthesis_run always refuses and no client calls it; the struct
 // stays as the decoder's Maybe(T) case. What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
 // not started (reason says why).
 export interface AtlasWireSynthesisRun {
@@ -1387,6 +1387,11 @@ export interface AtlasWireProblemOp {
 // ---- atlas_cases_list (Atlas_Cases_List) ----
 
 export interface AtlasWireCasesList {
+  // Transient, separate local window only. Estimated seconds per hit, not measured latency.
+  observed_at?: number;
+  observed_tick_ns?: number;
+  step_s?: number;
+  step_fallback?: boolean;
   count: number; // rows in cases
   total: number; // Cases that match the filters, muted ones included
   muted_count: number; // of total; listed only with include_muted
@@ -1399,6 +1404,8 @@ export interface AtlasWireCasesList {
 
 // One Case row. The fields from dismissed_at_hits on are written only when set.
 export interface AtlasWireCase {
+  observed_hits?: number;
+  observed_days?: number;
   case_id: string;
   source_kind: string; // tool_problem, papercut, recurring_correction, skill_friction, hygiene, swarm_health
   severity_tier: number; // 1 (breakage: never muted) .. 4 (hygiene)

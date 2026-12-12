@@ -4123,17 +4123,22 @@ Set_Atlas_Model.b	var	{"set_atlas_model":{"model":"shell sh1260: run it"}}
 Set_Atlas_Model.c	log	{"type":"set_atlas_model","model":"https://user:pass@host1260.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1260#frag"}
 Set_Atlas_Model.c	var	{"set_atlas_model":{"model":"https://user:pass@host1260.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1260#frag"}}
 Atlas_Cases_List.zero	log	{"type":"atlas_cases_list"}
-Atlas_Cases_List.zero	var	{"atlas_cases_list":{"status":"","source_kind":"","include_muted":false,"limit":0}}
-Atlas_Cases_List.a	log	{"type":"atlas_cases_list","status":"s1263 \"q\\\" \n\t ✓","source_kind":"s1264 \"q\\\" \n\t ✓","include_muted":true,"limit":17}
-Atlas_Cases_List.a	var	{"atlas_cases_list":{"status":"s1263 \"q\\\" \n\t ✓","source_kind":"s1264 \"q\\\" \n\t ✓","include_muted":true,"limit":17}}
+Atlas_Cases_List.zero	var	{"atlas_cases_list":{"status":"","source_kind":"","include_muted":false,"evidence":false,"limit":0}}
+Atlas_Cases_List.a	log	{"type":"atlas_cases_list","status":"s1263 \"q\\\" \n\t ✓","source_kind":"s1264 \"q\\\" \n\t ✓","include_muted":true,"limit":18}
+Atlas_Cases_List.a	wire	{"type":"atlas_cases_list","status":"s1263 \"q\\\" \n\t ✓","source_kind":"s1264 \"q\\\" \n\t ✓","include_muted":true,"limit":18,"evidence":true}
+Atlas_Cases_List.a	var	{"atlas_cases_list":{"status":"s1263 \"q\\\" \n\t ✓","source_kind":"s1264 \"q\\\" \n\t ✓","include_muted":true,"evidence":true,"limit":18}}
+Atlas_Cases_List.a	dump	Atlas_Cases_List{status="s1263 \"q\\\" \n\t ✓", source_kind="s1264 \"q\\\" \n\t ✓", include_muted=true, evidence=true, limit=18}
+Atlas_Cases_List.a	p.wire	ok Atlas_Cases_List{status="s1263 \"q\\\" \n\t ✓", source_kind="s1264 \"q\\\" \n\t ✓", include_muted=true, evidence=false, limit=18}
+Atlas_Cases_List.a	p.log	ok Atlas_Cases_List{status="s1263 \"q\\\" \n\t ✓", source_kind="s1264 \"q\\\" \n\t ✓", include_muted=true, evidence=false, limit=18}
+Atlas_Cases_List.a	ui.wire	ok Atlas_Cases_List{status="s1263 \"q\\\" \n\t ✓", source_kind="s1264 \"q\\\" \n\t ✓", include_muted=true, evidence=true, limit=18}
 Atlas_Cases_List.b	log	{"type":"atlas_cases_list","status":"timer wk1263: wait","source_kind":"user:pw@bare1264.example/x"}
-Atlas_Cases_List.b	var	{"atlas_cases_list":{"status":"timer wk1263: wait","source_kind":"user:pw@bare1264.example/x","include_muted":false,"limit":-3}}
-Atlas_Cases_List.b	dump	Atlas_Cases_List{status="timer wk1263: wait", source_kind="user:pw@bare1264.example/x", include_muted=false, limit=-3}
-Atlas_Cases_List.b	p.wire	ok Atlas_Cases_List{status="timer wk1263: wait", source_kind="user:pw@bare1264.example/x", include_muted=false, limit=0}
+Atlas_Cases_List.b	var	{"atlas_cases_list":{"status":"timer wk1263: wait","source_kind":"user:pw@bare1264.example/x","include_muted":false,"evidence":false,"limit":-3}}
+Atlas_Cases_List.b	dump	Atlas_Cases_List{status="timer wk1263: wait", source_kind="user:pw@bare1264.example/x", include_muted=false, evidence=false, limit=-3}
+Atlas_Cases_List.b	p.wire	ok Atlas_Cases_List{status="timer wk1263: wait", source_kind="user:pw@bare1264.example/x", include_muted=false, evidence=false, limit=0}
 Atlas_Cases_List.c	log	{"type":"atlas_cases_list","status":"https://user:pass@host1263.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1263#frag","source_kind":"https://user:pass@host1264.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1264#frag"}
-Atlas_Cases_List.c	var	{"atlas_cases_list":{"status":"https://user:pass@host1263.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1263#frag","source_kind":"https://user:pass@host1264.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1264#frag","include_muted":false,"limit":-3}}
-Atlas_Cases_List.c	dump	Atlas_Cases_List{status="https://user:pass@host1263.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1263#frag", source_kind="https://user:pass@host1264.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1264#frag", include_muted=false, limit=-3}
-Atlas_Cases_List.c	p.wire	ok Atlas_Cases_List{status="https://user:pass@host1263.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1263#frag", source_kind="https://user:pass@host1264.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1264#frag", include_muted=false, limit=0}
+Atlas_Cases_List.c	var	{"atlas_cases_list":{"status":"https://user:pass@host1263.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1263#frag","source_kind":"https://user:pass@host1264.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1264#frag","include_muted":false,"evidence":false,"limit":-3}}
+Atlas_Cases_List.c	dump	Atlas_Cases_List{status="https://user:pass@host1263.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1263#frag", source_kind="https://user:pass@host1264.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1264#frag", include_muted=false, evidence=false, limit=-3}
+Atlas_Cases_List.c	p.wire	ok Atlas_Cases_List{status="https://user:pass@host1263.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1263#frag", source_kind="https://user:pass@host1264.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1264#frag", include_muted=false, evidence=false, limit=0}
 Atlas_Case_Get.zero	log	{"type":"atlas_case_get","case_id":""}
 Atlas_Case_Get.zero	var	{"atlas_case_get":{"case_id":""}}
 Atlas_Case_Get.a	log	{"type":"atlas_case_get","case_id":"s1266 \"q\\\" \n\t ✓"}
@@ -4721,7 +4726,7 @@ pi_tab_open	parse.digest	d157f4c8e0fc709b 51
 pi_tab_status	parse.digest	a7de8956ada041ae 21
 pi_tab_send	parse.digest	5be7e0aaa4886a5b 31
 pi_tab_close	parse.digest	042d1fdbbe6af1e8 21
-atlas_cases_list	parse.digest	cd2c83d21dfdc4fd 51
+atlas_cases_list	parse.digest	4f485702763a3328 61
 atlas_case_get	parse.digest	e5bdc7f1e57acaee 21
 atlas_case_mute	parse.digest	d4defefbfe535ff8 41
 atlas_case_unmute	parse.digest	7ebdddb4241a3b97 21

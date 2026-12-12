@@ -363,6 +363,7 @@ accounts_make :: proc(harness: Harness) -> []Claude_Account {
 	chosen := 0
 	for a, i in out do if i > 0 && a.dir == chosen_of(harness)^ do chosen = i
 	if len(out) > 0 do out[chosen].chosen = true
+	atlas_case_default_observed(harness, len(out) > 0 ? out[chosen].dir : "", chosen_of(harness)^)
 	return out[:]
 }
 

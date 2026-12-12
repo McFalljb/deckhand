@@ -113,7 +113,12 @@ settings_ia_all_12_sections_layout_and_legacy_aliases :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	frames0 := core.app_frames_called
+	core.app_frames_called = max(frames0, 1) // layout only: the page's rows built once, as between frames
+	defer {
+		core.app_frames_called = frames0
+		sp_ia_test_setup()
+	}
 
 	testing.expect_value(t, len(core.Setting_Section), 13) // 12 pages + .Project
 	settings_page_open(.Appearance)
@@ -261,7 +266,7 @@ settings_ia_global_search_indexes_registry_and_live_entities :: proc(t: ^testing
 		_ = ui_layout(800, 600)
 		sp_md_back()
 		settings_ex_click(jump)
-		for _ in 0 ..< 3 do _ = ui_layout(800, 600)
+		_ = ui_settle(800, 600, 3)
 		testing.expectf(t, sp_md_showing_detail(), "%v: narrow, the detail", jump.kind)
 		_, back := sk_box_ia("sp_md_back")
 		testing.expectf(t, back, "%v: ← Back shown", jump.kind)
@@ -1058,8 +1063,7 @@ settings_ia_policies_new_asks_and_waits :: proc(t: ^testing.T) {
 // Every text the last layout drew, one per line.
 @(private = "file")
 ia_texts :: proc(w, h: f32) -> string {
-	for _ in 0 ..< 3 do _ = ui_layout(w, h)
-	cmds := ui_layout(w, h)
+	cmds := ui_settle(w, h, 4)
 	b := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< int(cmds.length) {
 		c := clay.RenderCommandArray_Get(&cmds, i32(i))
@@ -1181,7 +1185,7 @@ settings_ia_subagent_new_clone_and_open_in_editor_keep_settings :: proc(t: ^test
 	core.inbox_drain()
 	atlas_subprof_refresh(force = true)
 	W, H :: 1440, 900
-	lay :: proc() {for _ in 0 ..< 4 do _ = ui_layout(W, H)}
+	lay :: proc(loc := #caller_location) {_ = ui_settle(W, H, 4, loc)}
 	lay()
 	ses := core.find_session(10)
 	ntabs := len(ses.tabs)

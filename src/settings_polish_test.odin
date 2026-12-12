@@ -154,8 +154,8 @@ pt_within :: proc(b, v: clay.BoundingBox) -> bool {
 }
 
 @(private = "file")
-pt_lay :: proc(w, h: f32) {
-	for _ in 0 ..< 4 do _ = ui_layout(w, h)
+pt_lay :: proc(w, h: f32, loc := #caller_location) {
+	_ = ui_settle(w, h, 4, loc)
 }
 
 // The page body, the panes and the boxes named: each inside the body and the window.

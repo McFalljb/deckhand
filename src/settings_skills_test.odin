@@ -4,10 +4,11 @@ package main
 // Deckhand skills (one with a 400-line body) and 20 native ones at 2560×1410, 1440×900, 1000×700
 // and 800×600, the sidebar open and closed, at scale 1 and 2: the page body does not scroll, no
 // pane is taller than the window, the selected skill's Save and Delete… and the open confirmation
-// are in view. Then what each button sends the core (a real one, in-process, under a temp HOME):
+// are in view; Raw shows the whole file; a locked, Atlas learned skill's header trims the badges
+// that don't fit. Then what each button sends the core (a real one, in-process, under a temp HOME):
 // Delete… archives with the skill's version, a locked skill can't be deleted, Archived lists
 // archived skills and removed-skill backups (Deckhand and native), Restore and Delete
-// permanently, Raw shows the whole file, both project pickers are sp_project_options', Esc
+// permanently, both project pickers are sp_project_options', Esc
 // cancels a confirmation. The user's real files are never read.
 
 import "base:runtime"
@@ -28,6 +29,11 @@ SK_N :: 120
 sk_setup :: proc() -> (base, notes, proj: string) {
 	context.allocator = runtime.heap_allocator()
 	core.inbox_drain()
+	// editors a test opened (Open in editor, a problem's Open) go: the next test's tab ids start
+	// over with its state and would find them (editor_of)
+	ids := make([dynamic]u64, context.temp_allocator)
+	for id, _ in editors do append(&ids, id)
+	for id in ids do editor_drop(id)
 	atlas_page_cleanup()
 	settings_page_async_clear(abandon = false)
 	sp_edit_end()
@@ -110,8 +116,8 @@ sk_within :: proc(b, v: clay.BoundingBox) -> bool {
 }
 
 @(private = "file")
-sk_lay :: proc(w, h: f32) {
-	for _ in 0 ..< 4 do _ = ui_layout(w, h)
+sk_lay :: proc(w, h: f32, loc := #caller_location) {
+	_ = ui_settle(w, h, 4, loc)
 }
 
 // Every text the last layout drew, one per line.
@@ -197,6 +203,8 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 	settings_page_open(.Skills)
 	core.inbox_drain()
 	last := SK_N - 1
+	badges := 51 // locked (51 % 17), Atlas learned (51 % 3): more badges than a narrow header holds
+	if !testing.expect(t, atlas_page.skills[badges].locked && atlas_page.skills[badges].created_by == "agent", "the fixture's skill") do return
 	sizes := [4][2]f32{{2560, 1410}, {1440, 900}, {1000, 700}, {800, 600}}
 	for scale in ([]f32{1, 2}) {
 		app.dpi = scale
@@ -267,30 +275,42 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 				body, _ = sk_box("spbody")
 				testing.expectf(t, sk_within(body, win), "%s: still no page scroll", where_)
 				for p in audit(ui_layout(w, h), where_, w, h = h) do testing.expectf(t, false, "%s", p)
+				// Raw: the whole SKILL.md in the detail's scroll, no cut at 40 lines or 3,500 bytes
+				sp_md_confirm_close()
+				sp_skill.view_mode = .Raw
+				sk_lay(w, h)
+				rsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
+				testing.expectf(t, rsc.found && rsc.contentDimensions.height > 400 * px(10), "%s: Raw: all 400 lines in the detail's scroll (%v)", where_, rsc.contentDimensions.height)
+				testing.expectf(t, !clay.GetScrollContainerData(clay.ID("sp_sk_raw")).found, "%s: Raw has no scroll of its own", where_)
+				if rsc.found do rsc.scrollPosition.y = -rsc.contentDimensions.height
+				sk_lay(w, h)
+				testing.expectf(t, strings.contains(sk_texts(w, h), "400. Run `./scripts/step-399.sh"), "%s: Raw: the last line shows at the detail's end", where_)
+				sp_skill.view_mode = .Summary
+				// the badges skill picked: its header trims the badges that don't fit (sp_md_header)
+				// instead of pushing them past the pane
+				sp_md_confirm_close()
+				settings_ex_click({kind = .Skill_Select_Deckhand, idx = badges})
+				sp_md_selected()
+				sk_lay(w, h)
+				cmds := ui_layout(w, h)
+				head, hok := sk_box("sp_md_head")
+				if !testing.expectf(t, hok, "%s: the badges skill's header", where_) do continue
+				row, rok = sk_box("sp_md_row") // a fixed width: the pane can't grow past it
+				if !testing.expectf(t, rok, "%s: the badges skill's row", where_) do continue
+				right := row.x + row.width - px(SP_3) // the detail pane's padding
+				testing.expectf(t, head.x + head.width <= right + 0.5, "%s: the header (%v) past the pane (%v)", where_, head, right)
+				for i in 0 ..< int(cmds.length) {
+					c := clay.RenderCommandArray_Get(&cmds, i32(i))
+					if c.commandType != .Text && c.commandType != .Rectangle do continue
+					b := c.boundingBox
+					cy := b.y + b.height / 2
+					if cy < head.y || cy > head.y + head.height || b.x < head.x - 0.5 || b.x > head.x + head.width do continue
+					what := c.commandType == .Text ? string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]) : "a box"
+					testing.expectf(t, b.x + b.width <= right + 0.5, "%s: %q (%v) past the pane's right edge (%v)", where_, what, b, right)
+				}
 			}
 		}
 	}
-}
-
-// Raw shows the whole SKILL.md, in the detail's scroll: no cut at 40 lines or 3,500 bytes.
-@(test)
-settings_skills_raw_not_truncated :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
-	defer sk_teardown(base)
-	sk_fixture(base)
-	settings_page_open(.Skills)
-	core.inbox_drain()
-	sp_skill_select_deckhand_idx(SK_N - 1)
-	sp_skill.view_mode = .Raw
-	sk_lay(1440, 900)
-	dsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
-	testing.expectf(t, dsc.found && dsc.contentDimensions.height > 400 * px(10), "all 400 lines in the detail's scroll (%v)", dsc.contentDimensions.height)
-	testing.expect(t, !clay.GetScrollContainerData(clay.ID("sp_sk_raw")).found, "Raw has no scroll of its own")
-	if dsc.found do dsc.scrollPosition.y = -dsc.contentDimensions.height
-	sk_lay(1440, 900)
-	testing.expect(t, strings.contains(sk_texts(1440, 900), "400. Run `./scripts/step-399.sh"), "the last line shows at the detail's end")
 }
 
 // Both project pickers (a new skill's, a skill's own) are the one project picker: one entry per
@@ -710,47 +730,6 @@ settings_skills_file_read_once :: proc(t: ^testing.T) {
 	}
 }
 
-// The detail's header keeps its badges inside it: a locked, Atlas learned skill (more badges than
-// a narrow header holds) at 800×600 and 1000×700, the sidebar open and closed, trims the ones that
-// don't fit (sp_md_header) instead of pushing them past the pane.
-@(test)
-settings_skills_header_badges_fit :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
-	defer sk_teardown(base)
-	sk_fixture(base)
-	idx := 51 // locked (51 % 17), Atlas learned (51 % 3)
-	if !testing.expect(t, atlas_page.skills[idx].locked && atlas_page.skills[idx].created_by == "agent", "the fixture's skill") do return
-	settings_page_open(.Skills)
-	core.inbox_drain()
-	for sz in ([][2]f32{{800, 600}, {1000, 700}}) {
-		for sidebar in ([]bool{true, false}) {
-			state.layout.left_open = sidebar
-			sk_lay(sz[0], sz[1])
-			settings_ex_click({kind = .Skill_Select_Deckhand, idx = idx})
-			sp_md_selected()
-			sk_lay(sz[0], sz[1])
-			cmds := ui_layout(sz[0], sz[1])
-			head, ok := sk_box("sp_md_head")
-			if !testing.expectf(t, ok, "%v: the header", sz) do continue
-			row, rok := sk_box("sp_md_row") // a fixed width: the pane can't grow past it
-			if !testing.expectf(t, rok, "%v: the row", sz) do continue
-			right := row.x + row.width - px(SP_3) // the detail pane's padding
-			testing.expectf(t, head.x + head.width <= right + 0.5, "%v sidebar %v: the header (%v) past the pane (%v)", sz, sidebar, head, right)
-			for i in 0 ..< int(cmds.length) {
-				c := clay.RenderCommandArray_Get(&cmds, i32(i))
-				if c.commandType != .Text && c.commandType != .Rectangle do continue
-				b := c.boundingBox
-				cy := b.y + b.height / 2
-				if cy < head.y || cy > head.y + head.height || b.x < head.x - 0.5 || b.x > head.x + head.width do continue
-				what := c.commandType == .Text ? string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]) : "a box"
-				testing.expectf(t, b.x + b.width <= right + 0.5, "%v sidebar %v: %q (%v) past the pane's right edge (%v)", sz, sidebar, what, b, right)
-			}
-		}
-	}
-}
-
 // One vertical scroller per pane: one wheel step over the body text, or at the detail's top (the
 // description), moves the detail by exactly one step, down and back
 // up, at 800×600 and 800×480 and after a Skills → Subagents → Skills switch (which reorders Clay's
@@ -760,7 +739,13 @@ settings_md_wheel_one_scroller :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	base, _, _ := sk_setup()
-	defer sk_teardown(base)
+	frames0 := core.app_frames_called
+	core.app_frames_called = max(frames0, 1) // layout only: the page's rows built once, as between frames
+	defer {
+		core.app_frames_called = frames0
+		sp_rows.built = false
+		sk_teardown(base)
+	}
 	sk_fixture(base)
 	settings_page_open(.Skills)
 	core.inbox_drain()

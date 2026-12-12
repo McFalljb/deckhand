@@ -159,6 +159,8 @@ sub_within :: proc(b, v: clay.BoundingBox) -> bool {
 	return b.x >= v.x - e && b.y >= v.y - e && b.x + b.width <= v.x + v.width + e && b.y + b.height <= v.y + v.height + e
 }
 
+// Four layouts, not ui_settle: the fake core's replies land between layouts here, so two equal
+// frames in a row do not mean the page is done (DECKHAND_SETTLE_VERIFY=1 saw the frame change after).
 @(private = "file")
 sub_lay :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	for _ in 0 ..< 3 do _ = ui_layout(w, h)

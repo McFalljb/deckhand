@@ -24,15 +24,17 @@ pp_reset :: proc() -> runtime.Allocator {
 @(private = "file")
 pp_dir :: proc(tag: string) -> string {return core.tk_temp("deckhand-pp", tag)}
 
-// A fake pi store under a temp HOME with session aaaa-1 in a new project folder; the folder.
+// A fake pi store under a temp HOME with the given sessions in a new project folder; the folder.
 @(private = "file")
-pp_home :: proc() -> string {
+pp_home :: proc(ids: []string = {"aaaa-1"}) -> string {
 	home, a := pp_dir("home"), pp_dir("a")
 	name, _ := strings.replace_all(strings.trim_prefix(a, "/"), "/", "-", context.temp_allocator)
 	dir := fmt.tprintf("%s/.pi/agent/sessions/--%s--", home, name)
 	os.make_directory_all(dir)
-	header := fmt.tprintf(`{{"type":"session","version":3,"id":"aaaa-1","cwd":"%s"}}`+"\n", a)
-	_ = os.write_entire_file(fmt.tprintf("%s/2026-10-30T10-00-00-000Z_aaaa-1.jsonl", dir), transmute([]u8)header)
+	for id in ids {
+		header := fmt.tprintf(`{{"type":"session","version":3,"id":"%s","cwd":"%s"}}`+"\n", id, a)
+		_ = os.write_entire_file(fmt.tprintf("%s/2026-10-30T10-00-00-000Z_%s.jsonl", dir, id), transmute([]u8)header)
+	}
 	os.set_env("HOME", home)
 	return a
 }
@@ -306,4 +308,140 @@ panes_saved_drop_empty_ends :: proc(t: ^testing.T) {
 	core.panes_drop_empty(&s)
 	testing.expect_value(t, len(s.panes), 2)
 	testing.expect(t, core.session_check(&s) != "", "refused")
+}
+
+// A two-strip model, not a second layout tree. Splitting off the last tab, moving the
+// boundary tab to the front of the right strip and closing from the end keep the global
+// order pi, 1, 2, 3. So a single cut (left) gives every tab's pane, even after a restart.
+@(test)
+panes_saved_model :: proc(t: ^testing.T) {
+	context.allocator = pp_reset()
+	defer pp_reset()
+	ids := []string{"aaaa-1", "bbbb-2"}
+	pp_home(ids)
+	core.rescan_now()
+	Model :: struct {
+		n, left, focus: int,
+		shown:          [2]int,
+		ratio:          f32,
+		zoom:           bool,
+	}
+	// pp_desc observes the tree in leaf order at the file's three-decimal precision.
+	// Also compare the flat tab order: equal strips alone can hide a reordering.
+	check :: proc(model: []Model, ids: []string, current: int) -> string {
+		if why := core.workspace_panes_check(); why != "" do return why
+		if len(state.open_sessions) != len(model) do return fmt.tprintf("want %d sessions, got %d", len(model), len(state.open_sessions))
+		for &s, i in state.open_sessions {
+			x := model[i]
+			titles := [4]string{"pi", "shell 1", "shell 2", "shell 3"}
+			if len(s.tabs) != x.n do return fmt.tprintf("session %d: want %d tabs, got %d", i, x.n, len(s.tabs))
+			for tab, j in s.tabs do if tab.title != titles[j] do return fmt.tprintf("session %d tab %d: want %s, got %s", i, j, titles[j], tab.title)
+			for j in 0 ..< (x.left == x.n ? 1 : 2) do titles[x.shown[j]] = fmt.tprintf("%s*", titles[x.shown[j]])
+			layout := fmt.tprintf("%s[%s]", x.focus == 0 ? "@" : "", strings.join(titles[:x.left], ",", context.temp_allocator))
+			if x.left < x.n {
+				right := strings.join(titles[x.left:x.n], ",", context.temp_allocator)
+				layout = fmt.tprintf("right(%.3f %s %s[%s])", x.ratio, layout, x.focus == 1 ? "@" : "", right)
+			}
+			want := fmt.tprintf("%s current=%v zoom=%d %s", ids[i], current == i, x.zoom ? s.focused_pane : 0, layout)
+			got := fmt.tprintf("%s current=%v zoom=%d %s", s.pi_session_id, state.current_session == s.id, s.zoomed_pane, pp_desc(&s))
+			if want != got do return fmt.tprintf("want %s, got %s", want, got)
+		}
+		return ""
+	}
+	model: [2]Model
+	current, opened := 0, 0
+	seed :: 31
+	setup :: 8 // open two sessions with three shells each
+	steps :: setup + 24
+	rng := u32(seed)
+	trace := strings.builder_make(context.temp_allocator)
+	Op :: enum {Switch, Focus, Tab, Zoom, Ratio, Move, Close, Refuse, Split, Open, Shell}
+	reached: bit_set[Op]
+	collapsed, stripped := false, false
+	for step in 0 ..< steps {
+		m := &model[current]
+		s := core.cur()
+		op: Op
+		if step < setup {
+			op = step % 4 == 0 ? .Open : .Shell
+		} else {
+			rng = 1664525 * rng + 1013904223
+			op = Op((rng >> 16) % u32(Op.Split)) // Switch through Refuse
+			if m.left == m.n && m.n > 1 do op = .Split
+			else if m.n == 1 || (op == .Move && m.left == 1) do op = .Refuse
+		}
+		cmd: core.Command
+		old_focus := m.focus
+		switch op {
+		case .Open:
+			current = opened
+			opened += 1
+			cmd = core.Open_Session_Cmd{project_id = state.projects[0].id, pi_session_id = ids[current]}
+			model[current] = {n = 1, left = 1}
+		case .Shell:
+			cmd = core.New_Shell_Tab{session = s.id}
+			m.n += 1
+			m.left, m.shown[0] = m.n, m.n - 1
+		case .Switch:
+			current = 1 - current
+			cmd = core.Focus_Session{session = state.open_sessions[current].id}
+		case .Split, .Move:
+			m.left -= 1
+			tab := s.tabs[m.left].id
+			if op == .Split {
+				cmd = core.Split_Pane{direction = .Right, tab_id = tab}
+				m.focus, m.ratio = 1, 0.5
+			} else {
+				cmd = core.Move_Tab{tab_id = tab, pane = s.panes[1].id, index = 0}
+				if m.shown[m.focus] == m.left do m.focus = 1 // keyboard follows the tab
+			}
+			m.shown = {min(m.shown[0], m.left - 1), m.left}
+		case .Focus:
+			cmd = core.Focus_Pane{direction = "next"}
+			m.focus = 1 - m.focus
+		case .Tab:
+			i := int(rng >> 19) % m.n
+			cmd = core.Focus_Tab{tab_id = s.tabs[i].id}
+			m.focus = i < m.left ? 0 : 1
+			m.shown[m.focus] = i
+		case .Zoom:
+			cmd = core.Zoom_Pane{}
+			m.zoom = !m.zoom
+		case .Ratio:
+			m.ratio = 0.2 + f32(rng % 6000) / 10000
+			cmd = core.Set_Split{split = s.nodes[s.root].id, ratio = m.ratio}
+		case .Close:
+			m.n -= 1
+			cmd = core.Close_Tab{tab_id = s.tabs[m.n].id}
+			m.shown[1] = min(m.shown[1], m.n - 1)
+			if m.n == m.left do m.focus, m.zoom = 0, false
+		case .Refuse:
+			cmd = core.Close_Tab{tab_id = s.tabs[0].id} // cannot close the main tab
+		}
+		if old_focus != m.focus do m.zoom = false
+		fmt.sbprintf(&trace, "\n%d: %s", step, core.command_wire_json(cmd))
+		where_ := fmt.tprintf("seed %d step %d%s", seed, step, strings.to_string(trace))
+		result := core.run_command(cmd)
+		if !testing.expectf(t, result.ok == (op != .Refuse), "%s: want ok=%v, got %v (%s)", where_, op != .Refuse, result.ok, result.error) do return
+		if why := check(model[:opened], ids, current); !testing.expectf(t, why == "", "%s: %s", where_, why) do return
+
+		if step >= setup && (step + 1 - setup) % 12 == 0 {
+			strings.write_string(&trace, " -> reload")
+			saved := strings.clone(core.workspace_json(), context.temp_allocator)
+			pp_reset()
+			core.rescan_now()
+			err := core.workspace_restore(saved)
+			if !testing.expectf(t, err == "", "%s: restore failed: %s", where_, err) do return
+			core.persist_after_layout(skip = false)
+			for &x in model {
+				if x.zoom do stripped = true
+				x.zoom = false // transient, unlike the focused pane
+			}
+			if why := check(model[:opened], ids, current); !testing.expectf(t, why == "", "%s -> reload: %s", where_, why) do return
+		}
+		reached += {op}
+		if op == .Close && m.left == m.n do collapsed = true
+	}
+	testing.expectf(t, reached == bit_set[Op]{.Open, .Shell, .Split, .Move, .Focus, .Tab, .Ratio, .Close, .Refuse, .Switch, .Zoom} && collapsed && stripped,
+		"seed %d through step %d%s: want all operations, collapse and unzoom on reload; got %v collapse=%v stripped=%v", seed, steps - 1, strings.to_string(trace), reached, collapsed, stripped)
 }

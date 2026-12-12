@@ -4,7 +4,7 @@ package main
 // session split in two built directly in State (no UI, no commands that split: those come with
 // the plan's P2), to check that every focused accessor means the focused pane's tab, that "on
 // screen" means any pane's, and that the bell, the keyboard's targets, the tab keys and a close
-// pick the right tab. Every command any unit test runs is followed by session_check
+// pick the right tab. Every command any unit test runs is followed by workspace_panes_check
 // (after_command_check, set below). Same rules as core_test.odin: shared global State, one
 // thread. The pane commands themselves (split, close, focus, move a tab, the dividers, the room
 // and ratios from the sent centre): tests/cmd/panes.cmd, tests/cmd/panes_room.cmd.
@@ -29,11 +29,10 @@ import sapp "../vendor/sokol-odin/sokol/app"
 // A test's own tracking allocator is fine when the heap is under it.
 @(init)
 pt_check_every_command :: proc "contextless" () {
+	when !core.TEST_HOOKS || !ODIN_TEST do return
 	core.after_command_check = proc(cmd: core.Command) {
 		if !pt_on_heap(context.allocator) do log.errorf("%v ran on the test runner's allocator (freed when the test ends): set context.allocator = runtime.heap_allocator() first", reflect.union_variant_typeid(cmd))
-		for &s in state.open_sessions {
-			if why := core.session_check(&s); why != "" do log.errorf("panes broken after %v: session %d: %s", reflect.union_variant_typeid(cmd), s.id, why)
-		}
+		if why := core.workspace_panes_check(); why != "" do log.errorf("panes broken after %v: %s", reflect.union_variant_typeid(cmd), why)
 	}
 }
 
@@ -198,7 +197,6 @@ panes_split_remove_collapse :: proc(t: ^testing.T) {
 	order := core.pane_leaf_order(s)
 	testing.expect_value(t, len(order), 4)
 	testing.expect(t, order[0] == d && order[1] == a && order[2] == b && order[3] == c, "leaf order d a b c")
-	for p, i in s.panes do testing.expect_value(t, p.slot, i)
 	// neighbours by the tree's geometry
 	testing.expect_value(t, core.pane_neighbour(s, a, .Left), d)
 	testing.expect_value(t, core.pane_neighbour(s, a, .Right), b) // b's centre is nearer than c's

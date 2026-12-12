@@ -1167,8 +1167,10 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 			}
 		}
 	}
-	if after_command_check != nil do after_command_check(cmd) // the unit tests' (panes_test.odin)
 	if changed do after_change(cmd)
+	when TEST_HOOKS && ODIN_TEST {
+		if after_command_check != nil do after_command_check(cmd) // check the derived state, also after refusals
+	}
 	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
 	return r
 }

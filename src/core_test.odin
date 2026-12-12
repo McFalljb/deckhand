@@ -135,47 +135,41 @@ state_json_public_snapshot :: proc(t: ^testing.T) {
 		{"projects", `[{"id":2,"cwd":"/a","label":"~/a","name":"A","dir":"/s/--a--"}]`},
 		{"selected_project", "2"},
 		{"sessions", `[{"id":"u1","path":"/s/--a--/x_u1.jsonl","when":"2026-10-30 10:00","title":"say \"hi\""}]`},
-		{"chats", "[]"}, {"current_session", "5"}, {"shown_before", "0"},
+		{"chats", "[]"},
+		{"open_sessions", `[{"id":5,"agent":"pi","pi_session_id":"u1","session_dir":"","session_file":"",` +
+			`"project_id":2,"cwd":"/a","active_tab":7,"focused_pane":0,"panes":[{"id":0,"slot":0,"active_tab":7,"tabs":[6,7]}],` +
+			`"comments":[],"agent_status":"working","tabs":[` +
+			`{"id":6,"kind":"pi","title":"pi","status":"running","pane":0,"on_screen":false,` +
+			`"agent_status":{"dot":"working","source":"bridge","unseen":false},` +
+			`"agent":"working","waiting":false,"question":false,"blockers":[],` +
+			`"reload":{"stale":false,"queued":"","step":"","version":"","note":""},` +
+			`"panels":[{"panel":"todos","title":"Todos","rows":[{"text":"Todos 1/2","head":true},` +
+			`{"text":"✓ a","tone":"dim"},{"text":"▸ b","tone":"accent"},{"text":""}]},{"panel":"shells","title":"Shells","rows":[]}]},` +
+			`{"id":7,"kind":"shell","title":"shell 1","status":"exited","pane":0,"on_screen":true,` +
+			`"agent_status":{"dot":"none","source":"none","unseen":false}}]}]`},
+		{"current_session", "5"}, {"shown_before", "0"},
 		{"focus", `{"kind":"widget","id":"rename_project"}`},
 		{"layout", `{"left_width":280,"right_width":300,"left_open":false,"right_open":true,"drawer_width":0,"drawer_pinned":false,"panels":["todos","workers"],"collapsed":["shells"],"left_tab":"sessions"}`},
 		{"pending_confirmations", `[{"summary":"Close?","caller":"script","class":"app_quit","id":0,"command":{"type":"quit"}}]`},
 	}
+	settings: string
 	i := 0
 	for m in members {
+		if m.key == "settings" do settings = m.raw
 		if i == len(ordered) || m.key != ordered[i].key do continue
 		testing.expectf(t, m.raw == ordered[i].raw, "%s: got %s want %s", m.key, m.raw, ordered[i].raw)
 		i += 1
 	}
 	testing.expect_value(t, i, len(ordered))
 
-	paths := [?][2]string {
-		{"open_sessions.#", "1"}, {"open_sessions.0.id", "5"}, {"open_sessions.0.agent", "pi"},
-		{"open_sessions.0.pi_session_id", "u1"}, {"open_sessions.0.project_id", "2"},
-		{"open_sessions.0.cwd", "/a"}, {"open_sessions.0.active_tab", "7"},
-		{"open_sessions.0.panes.0.active_tab", "7"}, {"open_sessions.0.tabs.#", "2"},
-		{"open_sessions.0.tabs.0.id", "6"}, {"open_sessions.0.tabs.0.kind", "pi"},
-		{"open_sessions.0.tabs.0.title", "pi"}, {"open_sessions.0.tabs.0.status", "running"},
-		{"open_sessions.0.tabs.0.agent", "working"}, {"open_sessions.0.tabs.0.panels.#", "2"},
-		{"open_sessions.0.tabs.0.panels.0.panel", "todos"}, {"open_sessions.0.tabs.0.panels.0.title", "Todos"},
-		{"open_sessions.0.tabs.0.panels.0.rows.#", "4"},
-		{"open_sessions.0.tabs.0.panels.0.rows.0.text", "Todos 1/2"}, {"open_sessions.0.tabs.0.panels.0.rows.0.head", "true"},
-		{"open_sessions.0.tabs.0.panels.0.rows.1.text", "✓ a"}, {"open_sessions.0.tabs.0.panels.0.rows.1.tone", "dim"},
-		{"open_sessions.0.tabs.0.panels.0.rows.2.text", "▸ b"}, {"open_sessions.0.tabs.0.panels.0.rows.2.tone", "accent"},
-		{"open_sessions.0.tabs.0.panels.0.rows.3.text", ""},
-		{"open_sessions.0.tabs.0.panels.1.panel", "shells"}, {"open_sessions.0.tabs.0.panels.1.title", "Shells"},
-		{"open_sessions.0.tabs.0.panels.1.rows.#", "0"},
-		{"open_sessions.0.tabs.1.id", "7"}, {"open_sessions.0.tabs.1.kind", "shell"},
-		{"open_sessions.0.tabs.1.title", "shell 1"}, {"open_sessions.0.tabs.1.status", "exited"},
-		{"settings.confirm.control.tab_close", "trusted"}, {"settings.confirm.panel.delete", "auto"},
-		{"settings.confirm.script.app_quit", "ask"}, {"settings.confirm_close.shell", "never"},
-		{"settings.theme", "warm"}, {"settings.reduce_motion", "true"}, {"settings.dim_panes", "true"},
-		{"settings.appearance", "system"}, {"settings.light", "true"},
-		{"settings.text_size", "default"}, {"settings.terminal_text_size", "0"},
-	}
-	for p in paths {
-		got := core.json_path(text, p[0])
-		testing.expectf(t, got == p[1], "%s: got %q want %q", p[0], got, p[1])
-	}
+	// json_path returns bare strings: keep numbers and booleans in the raw checks.
+	appearance := `"theme":"warm","reduce_motion":true,"dim_panes":true,"terminal_text_size":0,` +
+	              `"appearance":"system","light":true,"text_size":"default"`
+	testing.expect(t, strings.contains(settings, appearance), appearance)
+	testing.expect_value(t, core.json_path(settings, "confirm.control.tab_close"), "trusted")
+	testing.expect_value(t, core.json_path(settings, "confirm.panel.delete"), "auto")
+	testing.expect_value(t, core.json_path(settings, "confirm.script.app_quit"), "ask")
+	testing.expect_value(t, core.json_path(settings, "confirm_close.shell"), "never")
 }
 
 // Rows are capped per tab across its panels (a max-size set would overflow

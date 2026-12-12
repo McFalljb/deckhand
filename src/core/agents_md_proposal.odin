@@ -773,7 +773,7 @@ agents_md_propose_apply :: proc(c: Agents_Md_Propose, caller: Caller) -> (Result
 		d, begin_err := ledger_begin_admission()
 		defer ledger_end_admission()
 		if begin_err != "" do return fail(begin_err), false
-		tracked, clean, _ := ledger_entry_verify(lid, target_path)
+		tracked, clean, _ := ledger_entry_verify(lid, fs_real_resolve(target_path))
 		files, plan_err := ledger_plan_files(&d, []Ledger_File_Edit{{
 			root = real_root, before = prev_raw, exists = prev_exists, after = next_raw, seed_empty = true,
 			force_baseline = !prev_exists || !tracked || !clean,

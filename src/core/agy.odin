@@ -35,6 +35,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:time"
 
@@ -257,9 +258,17 @@ agy_sync_managed_plugin_link :: proc(profile_dir, link_name, target_dir: string)
 agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 	exp_root := skills_harness_export_root(context.temp_allocator)
 	if exp_root == "" do return false
-	plugin_dir := fmt.tprintf("%s/agy-plugin", strings.trim_right(exp_root, "/"))
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	held, ready := ledger_held_skills()
+	root := fs_real_resolve(exp_root)
+	plugin_dir := fmt.tprintf("%s/agy-plugin", root)
+	if !ready || memory_is_symlink_path(exp_root) || !skills_mount_ready_locked(root, fmt.tprintf("%s/skills", plugin_dir), held[:]) {
+		_ = agy_remove_managed_plugin_link(profile_dir, "deckhand-skills")
+		return false
+	}
 	if !os.is_file(fmt.tprintf("%s/plugin.json", plugin_dir)) || !os.is_file(fmt.tprintf("%s/hooks.json", plugin_dir)) {
-		_, _ = skills_sync_harnesses()
+		_, _ = skills_sync_harnesses_locked()
 	}
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-skills", plugin_dir)
 }
@@ -341,7 +350,16 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		run_dir = acct.dir
 		if acct.source == .Default || acct.source == .Profile {
 			os.make_directory_all(acct.dir, {.Read_User, .Write_User, .Execute_User})
-			_ = agy_sync_profile_plugin_link(acct.dir)
+			if !agy_sync_profile_plugin_link(acct.dir) {
+				// Do not launch through a previous managed link if unlink failed.
+				link := fmt.tprintf("%s/config/plugins/deckhand-skills", acct.dir)
+				st: posix.stat_t
+				if posix.lstat(strings.clone_to_cstring(link, context.temp_allocator), &st) == .OK ? posix.S_ISLNK(st.st_mode) : posix.errno() != .ENOENT {
+					why = "Antigravity cannot start until the managed skill link can be checked."
+					term_note(t, why)
+					return false, why
+				}
+			}
 			_ = agy_sync_subagents_plugin_link(acct.dir, tab_id)
 		}
 		if acct.method == "oauth-personal" && !acct.keyring && !agy_signed_in_file(acct.dir) && agy_keychain_exists() {

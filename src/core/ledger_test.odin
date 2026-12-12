@@ -11,6 +11,7 @@ import "core:thread"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import "core:mem/virtual"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -91,21 +92,22 @@ ledger_persists_across_restart_and_recovers_corrupt_file :: proc(t: ^testing.T) 
 	testing.expect(t, rc.ok, "control may call ledger_list")
 	testing.expect(t, !strings.contains(rc.data, `"prev_snapshot_path"`), "control does not see prev_snapshot_path")
 
-	// Corrupt ledger.json -> moved aside to ledger.json.bad-*, surfaced in ledger_list, recording continues!
-	testing.expect(t, lt_write_file(lpath, "{not valid json!!!"), "corrupt ledger.json")
-	ledger_reset(dir)
-	r_rec := run_command(Ledger_List{}, {kind = .UI})
-	testing.expect(t, r_rec.ok, "ledger_list succeeds after corrupt recovery")
-	testing.expect(t, strings.contains(r_rec.data, `"recovered_from":"ledger.json.bad-`), r_rec.data)
-	testing.expect(t, strings.contains(r_rec.data, `"reject_reason":"invalid JSON"`), r_rec.data)
+	// Unavailable authority is not first use. Preserve evidence and retry at the next operation.
+	good := lt_read(lpath)
+	for bad in ([2]string{"{not valid json!!!", `{"v":99}`}) {
+		testing.expect(t, lt_write_file(lpath, bad))
+		ledger_reset(dir)
+		rejected := run_command(Ledger_List{}, {kind = .UI})
+		testing.expect(t, rejected.ok && strings.contains(rejected.data, `"rejected":true`) && strings.contains(rejected.data, `"reject_reason"`))
+		rec := run_command(Ledger_Record{id = "memory:fresh", kind = .Memory, path = target}, {kind = .UI})
+		check := run_command(Ledger_Check{}, {kind = .Control})
+		tracked, clean, _ := ledger_entry_verify("memory:note.md", target)
+		testing.expect(t, !rec.ok && !check.ok && tracked && !clean && lt_read(lpath) == bad)
+		testing.expect(t, lt_write_file(lpath, good))
+		retry := run_command(Ledger_List{}, {kind = .UI})
+		testing.expect(t, retry.ok && strings.contains(retry.data, `"undoable":true`) && !strings.contains(retry.data, `"reject_reason"`))
+	}
 
-	// Recording and checking continue cleanly after move_aside recovery
-	rec_after := run_command(Ledger_Record{id = "memory:fresh", kind = .Memory, path = target}, {kind = .UI})
-	testing.expectf(t, rec_after.ok, "ledger_record works after recovery: %s", rec_after.error)
-	chk_after := run_command(Ledger_Check{}, {kind = .Control})
-	testing.expectf(t, chk_after.ok && strings.contains(chk_after.data, `"ok":true`), "ledger_check works after recovery: %s", chk_after.data)
-
-	// Symlinked ledger.json -> moved aside cleanly on load without following symlink; refused on write
 	real_target := fmt.tprintf("%s/real.json", dir)
 	testing.expect(t, lt_write_file(real_target, "keep me intact"), "write real target")
 	os.remove(lpath)
@@ -113,6 +115,7 @@ ledger_persists_across_restart_and_recovers_corrupt_file :: proc(t: ^testing.T) 
 	ledger_reset(dir)
 	r_sym := run_command(Ledger_List{}, {kind = .UI})
 	testing.expect(t, r_sym.ok && strings.contains(r_sym.data, `"reject_reason":"symlink refused"`), r_sym.data)
+	testing.expect(t, memory_is_symlink_path(lpath))
 	real_after, _ := os.read_entire_file(real_target, context.temp_allocator)
 	testing.expect_value(t, string(real_after), "keep me intact")
 }
@@ -1564,7 +1567,7 @@ ledger_skill_admits_baseline_and_final_before_writes :: proc(t: ^testing.T) {
 		return false
 	})
 	defer memory_write_set_fail_hook(nil)
-	cid, err := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false, patch = true)
+	cid, err := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false, patch = .Skill_Patch)
 	testing.expect(t, cid == 0 && strings.contains(err, "capacity"), err)
 	testing.expect_value(t, lt_skill_writes, 0)
 	testing.expect_value(t, lt_read(file), "before")
@@ -1679,7 +1682,7 @@ ledger_skill_rejected_change_preserves_history_and_unsafe_rollback_backup :: pro
 	testing.expect(t, lt_write_file(file, "before"))
 	lt_fail_at = 1
 	ledger_write_fail_hook = lt_fail_write
-	cid, err := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false, patch = true)
+	cid, err := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false, patch = .Skill_Patch)
 	testing.expect(t, cid == 0 && strings.contains(err, "injected"), err)
 	testing.expect_value(t, lt_read(file), "before")
 	ledger_reset(dir)
@@ -2314,4 +2317,338 @@ ledger_seeded_rejection_never_publishes_a_prefix :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(ledger_file_path()) && !ledger_has_entry("memory:note"))
 	r, _ := apply_ledger_check({id = "memory:note"})
 	testing.expect(t, r.ok && strings.contains(r.data, `"out_of_band":[]`), r.data)
+}
+
+@(test)
+ledger_legacy_reused_successor_and_rowless_eviction :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("legacy-proof")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	triple := lt_group(t, dir, "run", 3)
+	path := ledger_file_path()
+	d, ok, _ := ledger_parse(lt_v1(lt_read(path)), context.temp_allocator)
+	testing.expect(t, ok)
+	_, clean := ledger_undo_group(&d, triple[0])
+	testing.expect_value(t, clean, "")
+	// Row 7 could be a missing fourth member followed by a permanent removal reusing 7.
+	d.next_change_id = 7
+	append(&d.changes, Ledger_Change{entry_id = "gone", change_id = 7, action = .Reverted})
+	_, bad := ledger_undo_group(&d, triple[0])
+	testing.expect(t, bad != "")
+	d.changes[6].action = .Recorded
+	_, good := ledger_undo_group(&d, triple[0])
+	testing.expect_value(t, good, "")
+
+	removed := fmt.tprintf("%s/removed", dir)
+	testing.expect(t, lt_write_file(removed, "original"))
+	cid, saved, why := ledger_record_undoable_removal_internal("removed", .Prompt, removed, "user", "", "")
+	testing.expect(t, saved, why)
+	original := lt_v1(lt_read(path))
+	for mode in 0 ..< 3 {
+		prior, parsed, _ := ledger_parse(original, context.temp_allocator)
+		testing.expect(t, parsed)
+		clear(&prior.changes)
+		for i in 0 ..< LEDGER_MAX_CHANGES {
+			if i == 0 && mode == 2 do continue // first reaches capacity
+			row := Ledger_Change{entry_id = "other", change_id = cid + 1 + u64(i), kind = .Prompt}
+			if i == 0 && mode == 0 do row.change_id = cid - 1
+			if i == 0 && mode == 1 do row.entry_id = "removed"
+			append(&prior.changes, row)
+		}
+		prior.next_change_id = cid + LEDGER_MAX_CHANGES
+		testing.expect(t, lt_write_file(path, ledger_serialize(&prior)))
+		ledger_reset(dir)
+		_, recorded, err := ledger_record_internal("other", .Prompt, triple[0].path, "user", "", "")
+		testing.expect(t, recorded, err)
+		ledger_reset(dir)
+		r, _ := apply_ledger_undo({change_id = cid}, {kind = .UI})
+		u, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+		testing.expectf(t, !r.ok && u.ok && !os.exists(removed), "rowless denial %d survives restart", mode)
+		if os.exists(removed) do os.remove(removed)
+	}
+}
+
+@(test)
+ledger_malformed_policy_store_refuses_rewrite_not_file_undo :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("policy-malformed")
+	defer os.remove_all(dir)
+	prev := home_root
+	home_root = dir
+	defer home_root = prev
+	ledger_reset(dir)
+	defer ledger_reset()
+	for id in ([2]string{"target", "unrelated"}) {
+		_, err := policy_set_internal(id, POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "", "user")
+		testing.expect(t, err == "", err)
+	}
+	path := runtime_policies_path()
+	good := lt_read(path)
+	offset := strings.index(good, `"id":"unrelated"`)
+	for pair in ([][2]string{
+		{`"threshold":3`, `"threshold":"3"`}, {`"threshold":3`, `"threshold":3.1`},
+		{`"threshold":3`, `"threshold":0`}, {`"scope_harnesses":"pi"`, `"scope_harnesses":42`},
+		{`"shadow_mode":false`, `"shadow_mode":0`}, {`"version":1`, `"version":2`},
+		{`"id":"unrelated"`, `"id":"target"`},
+	}) {
+		start := pair[0] == `"version":1` ? 0 : offset
+		tail, _ := strings.replace_all(good[start:], pair[0], pair[1], context.temp_allocator)
+		bad := fmt.tprintf("%s%s", good[:start], tail)
+		testing.expect(t, bad != good && lt_write_file(path, bad))
+		active, _ := policy_active_apply({}, {kind = .UI})
+		testing.expect(t, !active.ok || !strings.contains(active.data, "unrelated"))
+		_, err := policy_set_internal("new", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "", "user")
+		u, _ := apply_ledger_undo({id = "policy:target"}, {kind = .UI})
+		testing.expect(t, err != "" && !u.ok && lt_read(path) == bad)
+	}
+	independent := lt_group(t, dir, "valid", 1)[0]
+	bulk, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
+	testing.expect(t, bulk.ok && lt_read(independent.path) == "before")
+	legacy, _ := strings.replace_all(good, `,"shadow_mode":false,"shadow_until_ts":0`, "", context.temp_allocator)
+	testing.expect(t, lt_write_file(path, legacy))
+	_, err := policy_set_internal("new", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "", "user")
+	testing.expect(t, err == "" && strings.contains(lt_read(path), `"id":"unrelated"`), err)
+}
+
+@(test)
+ledger_held_store_alias_blocks_logical_undo :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("store-alias")
+	defer os.remove_all(dir)
+	prev := home_root
+	// Use a parent alias, like /tmp -> /private/tmp, not a symlink leaf.
+	alias := fmt.tprintf("%s/alias", dir)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(dir, context.temp_allocator), strings.clone_to_cstring(alias, context.temp_allocator)) == .OK)
+	home_root = fmt.tprintf("%s/data", alias)
+	defer home_root = prev
+	os.make_directory_all(home_root)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := fmt.tprintf("%s/data/runtime-policies.json", dir)
+	_, err := policy_set_internal("one", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "", "user")
+	testing.expect(t, err == "", err)
+	original := lt_read(path)
+	for bytes in ([2]string{original, fmt.tprintf("%s\n", original)}) {
+		testing.expect(t, lt_write_file(path, bytes))
+		_, saved, why := ledger_record_internal("whole", .Prompt, path, "user", "", "")
+		testing.expect(t, saved, why)
+	}
+	// Reproduce an interrupted whole-file owner predating the logical alias.
+	body := lt_read(ledger_file_path())
+	d, ok, _ := ledger_parse(body, context.temp_allocator)
+	testing.expect(t, ok)
+	for &g in d.groups do if g.members[0].entry.id == "whole" {
+		g.phase, g.actor, g.completed = .Held, "user", 1
+		for &e in d.entries do if e.id == "whole" do e.snapshot_path, e.prev_snapshot_path = "", ""
+	}
+	testing.expect(t, lt_write_file(path, original) && lt_write_file(ledger_file_path(), ledger_serialize(&d)))
+	ledger_reset(dir)
+	u, _ := apply_ledger_undo({id = "policy:one"}, {kind = .UI})
+	testing.expect(t, !u.ok && lt_read(path) == original)
+	owner, _ := apply_ledger_undo({id = "whole"}, {kind = .UI})
+	testing.expect(t, owner.ok, owner.error)
+}
+
+@(test)
+ledger_held_skill_rechecks_raw_and_cold_exports :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "cold-skill")
+	defer ir_env_end(&env)
+	path := fmt.tprintf("%s/skills/recheck/SKILL.md", env.notes)
+	raw := "---\nname: recheck\ndescription: example\nversion: 1\nstatus: active\ncreated_by: user\n---\n\n# Test\n"
+	for bytes in ([2]string{raw, fmt.tprintf("%supdated", raw)}) {
+		tk_write(path, bytes)
+		_, ok, why := ledger_record_internal("skill:recheck", .Skill, path, "user", "", "")
+		testing.expect(t, ok, why)
+	}
+	tk_write(fmt.tprintf("%s/skills/sibling/SKILL.md", env.notes), "---\nname: sibling\ndescription: example\nstatus: active\ncreated_by: user\n---\n\n# Test\n")
+	_, err := skills_sync_harnesses()
+	testing.expect(t, err == "", err)
+	root := skills_harness_export_root()
+	profile := fmt.tprintf("%s/test", agy_profiles_root())
+	os.make_directory_all(profile)
+	testing.expect(t, agy_sync_profile_plugin_link(profile))
+	// A non-removable export stops the install, even with Restoring durable.
+	blocked := fmt.tprintf("%s/pi-explicit/recheck", root)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(env.notes, context.temp_allocator), strings.clone_to_cstring(blocked, context.temp_allocator)) == .OK)
+	stop, _ := apply_ledger_undo({id = "skill:recheck"}, {kind = .UI})
+	testing.expect(t, !stop.ok && strings.contains(stop.error, "withdraw") && ledger_reserved("skill:recheck"))
+	testing.expect_value(t, lt_read(path), fmt.tprintf("%supdated", raw))
+	os.remove(blocked)
+	lt_fail_at, lt_edit_at_marker = 2, path
+	ledger_write_fail_hook = lt_edit_during_undo
+	r, _ := apply_ledger_undo({id = "skill:recheck"}, {kind = .UI})
+	testing.expect(t, !r.ok && ledger_reserved("skill:recheck"), "editor replacement at Held must not release")
+	ledger_reset(env.data_root)
+	project := fmt.tprintf("pi-projects/%s", skill_project_hash(skills_canonical_cwd(env.root)))
+	mounts := []string{"pi", project, "agy-plugin/skills", "pi-explicit"}
+	for mount in mounts do tk_write(fmt.tprintf("%s/%s/recheck/SKILL.md", root, mount), "stale")
+	testing.expect(t, len(skills_launch_dirs_for("pi", env.root)) == 1)
+	testing.expect(t, agy_sync_profile_plugin_link(profile))
+	for mount in mounts do testing.expect(t, !os.exists(fmt.tprintf("%s/%s/recheck/SKILL.md", root, mount)), mount)
+	good := lt_read(ledger_file_path())
+	manifest := skills_asset_manifests_path()
+	trust := `{"missing":{"manifest_sha256":"abc","file_count":1,"updated_ts":1}}`
+	tk_write(manifest, trust)
+	tk_write(ledger_file_path(), "broken")
+	ledger_reset(env.data_root)
+	testing.expect(t, len(skills_launch_dirs_for("pi", env.root)) == 0 && !agy_sync_profile_plugin_link(profile))
+	_, sync_err := skills_sync_harnesses()
+	testing.expect(t, sync_err != "" && os.exists(fmt.tprintf("%s/pi/sibling/SKILL.md", root)))
+	testing.expect(t, lt_read(manifest) == trust && !memory_is_symlink_path(fmt.tprintf("%s/config/plugins/deckhand-skills", profile)))
+	tk_write(ledger_file_path(), good)
+	tk_write(path, raw)
+	u, _ := apply_ledger_undo({id = "skill:recheck"}, {kind = .UI})
+	testing.expect(t, u.ok && os.exists(fmt.tprintf("%s/pi/recheck/SKILL.md", root)), u.error)
+}
+
+// Four actions, every length-three trace, real policy writes, restart and
+// publication failures. The reference has only a step count per logical key,
+// a readability bit and a FIFO head; it does not inspect the private register.
+@(test)
+ledger_small_scope_recovery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("small-scope")
+	defer os.remove_all(dir)
+	prev := home_root
+	home_root = dir
+	defer home_root = prev
+	ledger_reset(dir)
+	defer ledger_reset()
+	ids := [2]string{"policy:a", "policy:b"}
+	for id in ids {
+		_, err := policy_set_internal(id[7:], POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "", "user")
+		if !testing.expect(t, err == "", err) do return
+	}
+	alias := fmt.tprintf("%s/alias", dir)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(dir, context.temp_allocator), strings.clone_to_cstring(alias, context.temp_allocator)) == .OK)
+	whole := fmt.tprintf("%s/runtime-policies.json", alias)
+	path := ledger_file_path()
+	store := lt_read(whole)
+	d, ok, _ := ledger_parse(lt_v1(lt_read(path)), context.temp_allocator)
+	if !testing.expect(t, ok) do return
+	for len(d.changes) < LEDGER_MAX_CHANGES {
+		d.next_change_id += 1
+		append(&d.changes, Ledger_Change{entry_id = "gone", change_id = d.next_change_id, kind = .Prompt})
+	}
+	seed := ledger_serialize(&d)
+	backups := make(map[string]string, context.temp_allocator)
+	for e in d.entries {
+		for name in ([2]string{e.snapshot_path, e.prev_snapshot_path}) {
+			file := fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, name)
+			backups[file] = lt_read(file)
+		}
+	}
+	Witness :: enum {Restoring, Held, Released, Both, Eviction, Alias, Offline, Recovered}
+	sometimes: bit_set[Witness]
+	for trace in 0 ..< 64 {
+		arena: virtual.Arena
+		_ = virtual.arena_init_growing(&arena)
+		defer virtual.arena_destroy(&arena)
+		context.temp_allocator = virtual.arena_allocator(&arena)
+		testing.expect(t, lt_write_file(path, seed) && lt_write_file(whole, store))
+		for file, body in backups do testing.expect(t, lt_write_file(file, body))
+		ledger_reset(dir)
+		step: [2]int
+		head := u64(1)
+		saved := ""
+		for depth in 0 ..< 3 {
+			action := (trace >> uint(2 * depth)) & 3
+			switch action {
+			case 0, 1:
+				lt_fail_at = step[action] == 0 ? 2 : 3
+				ledger_write_fail_hook = lt_fail_write
+				r, _ := apply_ledger_undo({id = ids[action]}, {kind = .UI})
+				ledger_write_fail_hook = nil
+				testing.expectf(t, r.ok == (saved == "" && step[action] == 2), "trace %d depth %d: %s", trace, depth, r.error)
+				if saved == "" {
+					step[action] += 1
+					if step[action] == 3 do head += 1
+				}
+			case 2:
+				_, err := policy_set_internal("a", POLICY_KIND_ERROR_STREAK, true, 4 + depth, 3, "", "pi", "", "", "user")
+				allowed := saved == "" && step[0] == 0
+				testing.expectf(t, (err == "") == allowed, "trace %d depth %d: %s", trace, depth, err)
+				if allowed do head += 1
+			case 3:
+				if saved == "" {
+					saved = lt_read(path)
+					testing.expect(t, lt_write_file(path, "broken"))
+					ledger_reset(dir)
+				} else {
+					testing.expect(t, lt_write_file(path, saved)) // retry without reset
+					saved = ""
+					if step[0] + step[1] > 0 do sometimes += {.Recovered}
+				}
+			}
+			if saved != "" {
+				testing.expect(t, ledger_reserved("whole", whole) && lt_read(path) == "broken")
+				sometimes += {.Offline}
+				continue
+			}
+			_, ready := ledger_authority()
+			testing.expect(t, ready)
+			ledger_reset(dir)
+			current, valid, _ := ledger_parse(lt_read(path), context.temp_allocator)
+			if !testing.expect(t, valid && !current.groups_invalid && current.changes[0].change_id == head) do return
+			pending := 0
+			for id, i in ids {
+				busy := step[i] == 1 || step[i] == 2
+				testing.expect(t, ledger_reserved(id, whole, true) == busy)
+				if busy do pending += 1
+				g, why := ledger_undo_group(&current, current.entries[i])
+				if step[i] == 3 {
+					testing.expect(t, why != "")
+					sometimes += {.Released}
+				} else {
+					want := [3]Ledger_Phase{.Available, .Restoring, .Held}
+					testing.expectf(t, why == "" && g.phase == want[step[i]], "trace %d depth %d: %s", trace, depth, why)
+					if g.phase == .Restoring do sometimes += {.Restoring}
+					if g.phase == .Held do sometimes += {.Held}
+				}
+			}
+			blocked := ledger_reserved("whole", whole)
+			testing.expect(t, blocked == (pending > 0))
+			if blocked do sometimes += {.Alias}
+			if pending == 2 do sometimes += {.Both}
+			if head > 1 && pending > 0 do sometimes += {.Eviction}
+		}
+	}
+	testing.expect_value(t, sometimes, bit_set[Witness]{.Restoring, .Held, .Released, .Both, .Eviction, .Alias, .Offline, .Recovered})
+}
+
+@(test)
+ledger_explicit_skill_projection_and_identity :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "profile-only")
+	defer ir_env_end(&env)
+	root := skills_harness_export_root()
+	project := skills_canonical_cwd(env.root)
+	for slug in ([]string{"named", "local", "archived", "other"}) {
+		status := slug == "archived" ? "archived" : "draft"
+		scope := slug == "local" ? fmt.tprintf("scope_projects: %s\n", project) : (slug == "other" ? "scope_harnesses: claude\n" : "")
+		tk_write(skill_file_path(slug), fmt.tprintf("---\nname: %s\ndescription: test\nstatus: %s\ncreated_by: agent\n%s---\n\n# Test\n", slug, status, scope))
+	}
+	tk_write(skill_file_path("broken"), "# No frontmatter")
+	profiles := make([dynamic]string, context.temp_allocator)
+	auto := skills_launch_dirs_for("pi", project, context.temp_allocator, &profiles)
+	testing.expect_value(t, len(auto), 0)
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi-explicit/named/SKILL.md", root)))
+	for slug in ([]string{"local", "archived", "other", "broken"}) do testing.expect(t, !os.exists(fmt.tprintf("%s/pi-explicit/%s/SKILL.md", root, slug)), slug)
+	matching := false
+	for dir in profiles do if os.exists(fmt.tprintf("%s/local/SKILL.md", dir)) do matching = true
+	testing.expect(t, matching)
+	// A generic record cannot change managed stats merely by naming the ID and kind.
+	stats := `{"named":{"usage_count":42,"graduated_version":2,"last_version":2}}`
+	tk_write(skills_stats_path(), stats)
+	file := fmt.tprintf("%s/unrelated.md", env.root)
+	for body in ([2]string{"before", "after"}) {
+		tk_write(file, body)
+		_, saved, why := ledger_record_internal("skill:named", .Skill, file, "user", "", "")
+		testing.expect(t, saved, why)
+	}
+	r, _ := apply_ledger_undo({id = "skill:named"}, {kind = .UI})
+	testing.expect(t, r.ok && lt_read(file) == "before" && lt_read(skills_stats_path()) == stats, r.error)
 }

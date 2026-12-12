@@ -363,23 +363,28 @@ runtime_policy_write_json :: proc(
 
 @(private = "file")
 runtime_policy_parse_obj :: proc(o: json.Object, allocator := context.temp_allocator) -> (p: Runtime_Policy, ok: bool) {
+	// Store and backup representations must be losslessly writable. Legacy
+	// v1 predates shadow settings and command_guard's optional rule.
+	for k, v in o {
+		switch k {
+		case "id", "kind", "rule", "scope_projects", "scope_harnesses", "scope_models", "why", "created_by":
+			if _, typed := v.(json.String); !typed do return {}, false
+		case "enabled", "shadow_mode":
+			if _, typed := v.(json.Boolean); !typed do return {}, false
+		case "threshold", "max_triggers_per_session", "created_ts", "updated_ts", "shadow_until_ts":
+			if n, typed := v.(json.Integer); !typed || n < 0 do return {}, false
+		case: return {}, false
+		}
+	}
+	for k in ([]string{"id", "kind", "enabled", "threshold", "max_triggers_per_session", "scope_projects", "scope_harnesses", "scope_models", "why", "created_by", "created_ts", "updated_ts"}) {
+		if k not_in o do return {}, false
+	}
+	if ("shadow_mode" in o) != ("shadow_until_ts" in o) do return {}, false
+	if o["threshold"].(json.Integer) == 0 || o["max_triggers_per_session"].(json.Integer) == 0 do return {}, false
+	if len(o["why"].(json.String)) > POLICY_WHY_MAX do return {}, false
 	str_of :: proc(o: json.Object, k: string, alloc: runtime.Allocator) -> string {
 		if s, sok := o[k].(json.String); sok do return strings.clone(string(s), alloc)
 		return ""
-	}
-	int_of :: proc(o: json.Object, k: string) -> int {
-		#partial switch v in o[k] {
-		case json.Integer: return int(v)
-		case json.Float:   return int(v)
-		}
-		return 0
-	}
-	i64_of :: proc(o: json.Object, k: string) -> i64 {
-		#partial switch v in o[k] {
-		case json.Integer: return i64(v)
-		case json.Float:   return i64(v)
-		}
-		return 0
 	}
 
 	id := str_of(o, "id", context.temp_allocator)
@@ -389,18 +394,13 @@ runtime_policy_parse_obj :: proc(o: json.Object, allocator := context.temp_alloc
 	rule, rerr := policy_validate_rule(kind, str_of(o, "rule", context.temp_allocator))
 	if rerr != "" do return {}, false
 
-	thresh, terr := policy_validate_threshold(kind, int_of(o, "threshold"))
+	thresh, terr := policy_validate_threshold(kind, int(o["threshold"].(json.Integer)))
 	if terr != "" do return {}, false
-	max_t, merr := policy_validate_max_triggers(int_of(o, "max_triggers_per_session"))
+	max_t, merr := policy_validate_max_triggers(int(o["max_triggers_per_session"].(json.Integer)))
 	if merr != "" do return {}, false
 
-	en := false
-	if b, bok := o["enabled"].(json.Boolean); bok do en = bool(b)
-
-	shadow_mode := false
-	if sb, sbok := o["shadow_mode"].(json.Boolean); sbok do shadow_mode = bool(sb)
-	shadow_until_ts := i64_of(o, "shadow_until_ts")
-	if shadow_until_ts < 0 do shadow_until_ts = 0
+	shadow, _ := o["shadow_mode"].(json.Boolean)
+	until, _ := o["shadow_until_ts"].(json.Integer)
 
 	// Fail closed: reject invalid harness or invalid scope stored on disk.
 	sh_raw := str_of(o, "scope_harnesses", context.temp_allocator)
@@ -408,7 +408,7 @@ runtime_policy_parse_obj :: proc(o: json.Object, allocator := context.temp_alloc
 	if herr != "" do return {}, false
 	sp := str_of(o, "scope_projects", context.temp_allocator)
 	sm := str_of(o, "scope_models", context.temp_allocator)
-	if _, serr := scope_parse_csv_fields(sp, sh_norm, sm, context.temp_allocator); serr != "" {
+	if sc, serr := scope_parse_csv_fields(sp, sh_norm, sm, context.temp_allocator); serr != "" || sc.invalid {
 		return {}, false
 	}
 
@@ -416,18 +416,18 @@ runtime_policy_parse_obj :: proc(o: json.Object, allocator := context.temp_alloc
 		id                       = strings.clone(id, allocator),
 		kind                     = strings.clone(kind, allocator),
 		rule                     = strings.clone(rule, allocator),
-		enabled                  = en,
+		enabled                  = bool(o["enabled"].(json.Boolean)),
 		threshold                = thresh,
 		max_triggers_per_session = max_t,
 		scope_projects           = strings.clone(sp, allocator),
 		scope_harnesses          = strings.clone(sh_norm, allocator),
 		scope_models             = strings.clone(sm, allocator),
-		shadow_mode              = shadow_mode,
-		shadow_until_ts          = shadow_until_ts,
+		shadow_mode              = bool(shadow),
+		shadow_until_ts          = i64(until),
 		why                      = str_of(o, "why", allocator),
 		created_by               = str_of(o, "created_by", allocator),
-		created_ts               = i64_of(o, "created_ts"),
-		updated_ts               = i64_of(o, "updated_ts"),
+		created_ts               = i64(o["created_ts"].(json.Integer)),
+		updated_ts               = i64(o["updated_ts"].(json.Integer)),
 	}, true
 }
 
@@ -452,14 +452,15 @@ runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict
 		return policies, "runtime policy byte capacity exceeded"
 	}
 
-	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
+	v, perr := jg.parse_string(raw, .JSON, true, context.temp_allocator)
 	if perr != nil do return policies, "runtime-policies.json is corrupt JSON"
 	root, rok := v.(json.Object)
 	if !rok do return policies, "runtime-policies.json root must be a JSON object"
+	if version, ok := root["version"].(json.Integer); !ok || version != 1 || len(root) != 2 do return policies, "unsupported runtime policy store"
 	arr, aok := root["policies"].(json.Array)
 	if !aok do return policies, "runtime-policies.json missing policies array"
 
-	if strict && len(arr) > RUNTIME_POLICIES_MAX {
+	if len(arr) > RUNTIME_POLICIES_MAX {
 		if capacity != nil do capacity^ = true
 		return policies, "runtime policy count capacity exceeded; refusing to overwrite"
 	}
@@ -476,10 +477,7 @@ runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict
 			if strict do return policies, "runtime-policies.json contains an unknown or invalid policy entry; refusing to overwrite"
 			continue
 		}
-		if strict {
-			if _, enabled := o["enabled"].(json.Boolean); !enabled do return policies, "invalid policy state; refusing to overwrite"
-			for prev in policies do if prev.id == p.id do return policies, "duplicate policy; refusing to overwrite"
-		}
+		for prev in policies do if prev.id == p.id do return policies, "duplicate policy; refusing to overwrite"
 		append(&policies, p)
 	}
 	return policies, ""
@@ -521,11 +519,11 @@ runtime_policy_snapshot :: proc(policies: []Runtime_Policy, policy_id: string, a
 
 @(private = "file")
 runtime_policy_parse_snapshot_json :: proc(snap_json: string, allocator := context.temp_allocator) -> (p: Runtime_Policy, absent: bool, err: string) {
-	v, perr := jg.parse_string(snap_json, .JSON, false, context.temp_allocator)
+	v, perr := jg.parse_string(snap_json, .JSON, true, context.temp_allocator)
 	if perr != nil do return {}, false, "policy backup snapshot is corrupt JSON"
 	o, ok := v.(json.Object)
 	if !ok do return {}, false, "policy backup snapshot must be a JSON object"
-	if ab, aok := o["absent"].(json.Boolean); aok && bool(ab) {
+	if ab, aok := o["absent"].(json.Boolean); aok && bool(ab) && len(o) == 1 {
 		return {}, true, ""
 	}
 	parsed, pok := runtime_policy_parse_obj(o, allocator)
@@ -1061,6 +1059,7 @@ policy_active_apply :: proc(c: Policy_Active, caller: Caller) -> (Result, bool) 
 	strings.write_string(&b, `{"policies":[`)
 	written := 0
 	store := fs_real_resolve(runtime_policies_path())
+	if _, ready := ledger_authority(); !ready do return fail(LEDGER_RECOVERY_ERROR), false
 	for p in policies {
 		if !p.enabled || ledger_reserved(fmt.tprintf("policy:%s", p.id), store, true) do continue
 		sc, serr := scope_parse_csv_fields(p.scope_projects, p.scope_harnesses, p.scope_models, context.temp_allocator)

@@ -1391,6 +1391,11 @@ skill_adopt_combined_digest :: proc(skill_md_text, assets_manifest_sha: string, 
 	return strings.clone(string(hex.encode(digest[:], context.temp_allocator)), allocator)
 }
 
+@(private = "file")
+customization_refused_skill_marker :: proc(path: string) -> bool {
+	return path == "" || customization_is_deckhand_owned_path(path) || customization_is_agy_profile_path(path) || settings_credential_name(path) || settings_credential(path)
+}
+
 skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 	if !customization_caller_may_mutate(caller) {
 		return fail("only the local user or local agent can adopt native skills"), false
@@ -1426,6 +1431,7 @@ skill_adopt_apply :: proc(c: Skill_Adopt, caller: Caller) -> (Result, bool) {
 	has_sym_anc := path_has_symlink_ancestor(src_dir, stop_at_home = true) || path_has_symlink_ancestor(skill_md_path, stop_at_home = true)
 	any_sym := is_sym || has_sym_anc
 
+	if any_sym && customization_refused_skill_marker(fs_real(skill_md_path)) do return fail("refused linked skill source"), false
 	src_text, src_exists, src_is_reg, rerr := customization_read_native_bounded(
 		skill_md_path,
 		CUSTOMIZATION_INSTRUCTION_MAX_BYTES,
@@ -1755,7 +1761,7 @@ skill_adopt_selection :: proc(selected: []Bulk_Adopt_Plan_Item, sdir: string, ha
 			// Copy only: bind both the directory and the resolved regular
 			// file. Never follow the link when moving a native source.
 			real := fs_real(path)
-			if real == "" || customization_is_deckhand_owned_path(real) || customization_is_agy_profile_path(real) || settings_credential_name(real) || settings_credential(real) do return "refused linked skill source"
+			if customization_refused_skill_marker(real) do return "refused linked skill source"
 			linked, err := adoption_capture(real)
 			if err != "" || !posix.S_ISREG(linked.object.st_mode) do return "invalid linked skill source"
 			it.linked_marker = linked
@@ -1903,6 +1909,10 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 
 		skill_md_path := fmt.tprintf("%s/SKILL.md", ns.source_path)
 		any_sym := ns.is_symlink || ns.has_symlink_ancestor
+		if any_sym && customization_refused_skill_marker(fs_real(skill_md_path)) {
+			append(&skipped, Bulk_Adopt_Skip{name = slug, source_path = ns.source_path, harness = ns.harness, reason = "refused_realpath"})
+			continue
+		}
 		src_text, src_exists, src_is_reg, rderr := customization_read_native_bounded(
 			skill_md_path,
 			CUSTOMIZATION_INSTRUCTION_MAX_BYTES,

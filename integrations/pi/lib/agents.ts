@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { redact } from "./guardrails.ts";
 import { integrationDir } from "./integration-dir.ts";
-import { deskSocket } from "./protocol.ts";
+import { deckhandEnv } from "./protocol.ts";
 
 export const RUNTIME_AGENT_REGISTER_EVENT = "pi-subagents:runtime-agent-register:v1";
 export const RUNTIME_AGENT_REGISTER_VERSION = 1;
@@ -1747,6 +1747,16 @@ export function agentProfilesSignature(notesDir?: string, cwd?: string, projectT
 			segs.push(dirSignature("proj", path.dirname(projAgents), projAgents));
 		}
 	}
+	// Core atomically rotates and withdraws slug directories. Include the
+	// parent stamps so an unchanged profile drops (or regains) its selection.
+	for (const dir of managedSkillDirs()) {
+		try {
+			const st = lstatSync(dir, { bigint: true });
+			segs.push(`skills:${dir}:${st.dev}:${st.ino}:${st.mtimeNs}`);
+		} catch {
+			segs.push(`skills:${dir}:missing`);
+		}
+	}
 	const piFiles = piConfiguredAgentFiles(cwd, projectTrusted).map((file) => `${file.path}:${file.sig}`);
 	if (piFiles.length > 0) segs.push(`pi:${piFiles.join("|")}`);
 	return segs.join("||");
@@ -1754,24 +1764,27 @@ export function agentProfilesSignature(notesDir?: string, cwd?: string, projectT
 
 // ---- Tool & skill compilation ----
 
-function defaultDataDir(): string {
-	const sock = deskSocket();
-	if (sock && path.basename(path.dirname(sock)) === "run") {
-		return path.dirname(path.dirname(sock));
+// Only core may grant managed mounts. In particular, never reconstruct a
+// capability from a socket, a default data directory or a mutable Notes path.
+function managedSkillDirs(dataDir?: string): string[] {
+	if (dataDir?.trim()) return ["pi", "pi-explicit"].map((d) => path.join(dataDir, "harness-skills", d));
+	try {
+		const dirs: unknown = JSON.parse(deckhandEnv("DECKHAND_PI_SKILL_DIRS") || "[]");
+		return Array.isArray(dirs) ? dirs.filter((d) => typeof d === "string" && path.isAbsolute(d)) : [];
+	} catch {
+		return [];
 	}
-	if (process.platform === "darwin") {
-		return path.join(os.homedir(), "Library", "Application Support", "Deckhand");
-	}
-	return path.join(os.homedir(), ".local", "share", "deckhand");
 }
 
-function isSkillDirSafe(dir: string): boolean {
+function isSkillDirSafe(dir: string, notesDir?: string): boolean {
 	try {
 		const lst = lstatSync(dir);
-		if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+		if (lst.isSymbolicLink() || !lst.isDirectory() || lstatSync(path.dirname(dir)).isSymbolicLink()) return false;
+		// A trusted project or bundled parent can itself alias Notes.
+		if (notesDir && realpathSync(dir).startsWith(canonicalPath(path.join(notesDir, "skills")) + path.sep)) return false;
 		const md = path.join(dir, "SKILL.md");
 		const mdSt = lstatSync(md);
-		return !mdSt.isSymbolicLink() && mdSt.isFile();
+		return !mdSt.isSymbolicLink() && mdSt.isFile() && mdSt.nlink === 1;
 	} catch {
 		return false;
 	}
@@ -1793,22 +1806,21 @@ function resolveSkillPaths(
 		const projAgents = findProjectAgentsDir(cwd);
 		projRoot = projAgents ? path.dirname(path.dirname(projAgents)) : cwd?.trim() ? path.resolve(cwd.trim()) : undefined;
 	}
-	const effDataDir = dataDir?.trim() || defaultDataDir();
+	const managed = managedSkillDirs(dataDir);
 
 	for (const raw of skills) {
 		const slug = raw.trim();
 		if (!isValidAgentSlug(slug)) continue;
-		if (!outSkills.includes(slug)) outSkills.push(slug);
 
 		const candidates = [
 			projRoot ? path.join(projRoot, ".deckhand", "skills", slug) : undefined,
-			notesDir?.trim() ? path.join(notesDir.trim(), "skills", slug) : undefined,
-			effDataDir ? path.join(effDataDir, "harness-skills", "pi", slug) : undefined,
+			...managed.map((dir) => path.join(dir, slug)),
 			path.resolve(integrationDir, "skills", slug),
 		];
 		for (const cand of candidates) {
 			if (!cand) continue;
-			if (isSkillDirSafe(cand)) {
+			if (isSkillDirSafe(cand, notesDir)) {
+				if (!outSkills.includes(slug)) outSkills.push(slug);
 				if (!seenPaths.has(cand)) {
 					seenPaths.add(cand);
 					outPaths.push(cand);

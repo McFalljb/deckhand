@@ -802,4 +802,16 @@ agents_md_propose_preserves_lowercase_on_case_insensitive_volume :: proc(t: ^tes
 	r = run_command(apply, ui)
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, fs_real(path), path)
+	first := am_u64(am_parse_data(t, r), "change_id")
+	second := memory_format_entry(Memory_Entry{
+		id = "mem_92000002", kind = "fact", version = 1, source = "user_approved",
+		text = fmt.tprintf("Verify Linux cross-compile target before opening a PR [scope: projects=%s]", repo),
+	})
+	testing.expect(t, tk_write(fmt.tprintf("%s/MEMORY.md", env.mem_dir), fmt.tprintf("%s\n%s\n", mem, second)))
+	memory_snapshot_invalidate()
+	preview = am_parse_data(t, run_command(Agents_Md_Propose{project_root = repo}, ui))
+	testing.expect_value(t, am_int(preview, "added_count"), 1)
+	apply.expected_digest = am_str(preview, "preview_digest")
+	next := am_parse_data(t, run_command(apply, ui))
+	testing.expect_value(t, am_u64(next, "change_id"), first + 1) // no redundant baseline
 }

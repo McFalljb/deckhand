@@ -1005,8 +1005,16 @@ pending_proposals_stage_one_locked :: proc(
 		return "", false, false, fmt.tprintf("customization command payload exceeds %d-byte limit", PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES)
 	}
 
+	// Older scoped lessons have no key. Compare their saved scope without rewriting the card.
+	dedup_scope_key :: proc(card: Pending_Proposal) -> string {
+		if card.kind != "triggered_lesson" || card.scope_key != "" do return card.scope_key
+		return proposal_scope_key(card.scope_projects, card.scope_harnesses, card.scope_models)
+	}
 	for &existing in entries^ {
-		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
+		if existing.signature != p.signature || existing.kind != p.kind do continue
+		// Approval and dismissal update only the card's Case. /learn has no owning Case.
+		if p.kind == "triggered_lesson" && existing.case_id != p.case_id do continue
+		if dedup_scope_key(existing) == dedup_scope_key(p) {
 			// Memory-like cards (incl. a re-proposed triggered lesson) consolidate sessions and citations.
 			if p.kind == "memory" || p.kind == "triggered_lesson" {
 				if p.session_id != "" {

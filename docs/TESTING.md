@@ -185,6 +185,15 @@ output hold private data and live outside the repository.
   classification having learnt from later problems. An index entry with no timestamp of its own
   takes its session's start date, so one written after the cutoff in a session started before it
   cannot be told apart.
+- **The product ranks the same way.** The core's ranked list (`src/core/loop_candidates.odin`)
+  implements `rank`'s rules, which stay frozen in `replay.py`.
+  `deckhand-core-serve rank --db PATH --cutoff ISO [--top N]` prints the product's list for any
+  index file, in `rank --json`'s shape plus each candidate's id and rate per 1k calls. It opens
+  that one file read-only and reads nothing else. `replay.py compare --root ROOT --candidates FILE`
+  (or `--db PATH --cutoff ISO`) prints one line per difference from `rank`, and exits 1 if there
+  is any. `loop_candidates_test` does the same on a made-up index in CI. It covers each rule and
+  each place today's detectors differ from `replay.py`: even-count medians, root sessions,
+  polling rows with no op, the exclusions, local days and rounding ties.
 
 For local-only search telemetry inspection, `python3 tests/memory_bench.py --metrics-report` summarizes 7d/30d zero-hit rate, search-to-open ratio, and latency percentiles from `<data_dir>/memory-metrics.jsonl` (and its `.1` sibling) without committing or printing private query strings.
 

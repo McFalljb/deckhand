@@ -18,6 +18,8 @@ or files; it cannot show that classification was not tuned on later knowledge.
               transcript, a regex over the root's files, and four git verbs on a cut repository's
               committed objects (log, show, cat, blame), whose arguments the script builds
   rank        the ranked candidates on the cutoff day (the deterministic baseline step 2 replaces)
+  compare     the product's ranked list (deckhand-core-serve rank) against rank on the same index:
+              one line per difference, exit 1 on any
   score       where each answer-key item ranks; precision from a labelled sheet
   sheet       the top candidates that are not answer-key items, as a sheet for labelling
   placebo     how much untreated candidates drop on their own, per class
@@ -972,6 +974,59 @@ def cmd_rank(a: argparse.Namespace) -> None:
         print(f"{x['rank']:3d}  {x['score']:10.1f}  {x['class']:4s}  n={x['count']:<5d} sess={x['root_sessions']:<4d} days={x['days']:<2d}  {x['key'][:110]}")
 
 
+COMPARED = ("rank", "class", "key", "count", "root_sessions", "days", "waste_s", "chronicity", "score", "sessions",
+            "baseline_p50_s", "p50_s")
+
+
+def compare(db: sqlite3.Connection, cutoff: dt.datetime, ours: list[dict], theirs: dict) -> list[str]:
+    """Every difference between rank()'s candidates and another list in rank --json's shape. A
+    rate_per_1k in theirs is checked against placebo's rate over the window (none for slow)."""
+    out = []
+    if not isinstance(theirs, dict) or not isinstance(theirs.get("candidates"), list):
+        return ["candidates: not rank --json's shape"]
+    if "cutoff" in theirs and parse_cutoff(theirs["cutoff"]) != cutoff:
+        out.append(f"cutoff: replay {cutoff.isoformat()}, candidates {theirs['cutoff']}")
+    cands = theirs["candidates"]
+    if len(cands) != len(ours):
+        out.append(f"length: replay {len(ours)}, candidates {len(cands)}")
+    c = ms(cutoff)
+    lo = c - WINDOW_DAYS * DAY_MS
+    for i, (x, y) in enumerate(zip(ours, cands), 1):
+        if not isinstance(y, dict):
+            out.append(f"#{i}: not an object")
+            continue
+        for k in COMPARED:
+            if x.get(k) != y.get(k):
+                out.append(f"#{i} {k}: replay {x.get(k)!r}, candidates {y.get(k)!r}")
+        try:
+            same_last = dt.datetime.fromisoformat(y["last"]) == dt.datetime.fromisoformat(x["last"])
+        except (KeyError, TypeError, ValueError):
+            same_last = False
+        if not same_last:
+            out.append(f"#{i} last: replay {x['last']!r}, candidates {y.get('last')!r}")
+        if "rate_per_1k" in y:
+            want = None if x["class"] == "slow" else rate(db, x, lo, c, hit_tools(db, x, lo, c))
+            if want != y["rate_per_1k"]:
+                out.append(f"#{i} rate_per_1k: replay {want!r}, candidates {y['rate_per_1k']!r}")
+    return out
+
+
+def cmd_compare(a: argparse.Namespace) -> None:
+    db_path = os.path.join(a.root, "index.db") if a.root else expand(a.db)
+    cutoff = parse_cutoff(a.cutoff) if a.cutoff else root_cutoff(a.root)
+    with open(a.candidates) as f:
+        theirs = json.load(f)
+    with contextlib.closing(open_ro(db_path)) as db:
+        ours = rank(db, cutoff, a.top)
+        diffs = compare(db, cutoff, ours, theirs)
+    for d in diffs:
+        print(d)
+    if diffs:
+        print(f"compare: {len(diffs)} differences")
+        sys.exit(1)
+    print(f"compare: {len(ours)} candidates equal")
+
+
 # ---- score and sheet ----
 
 def match_item(item: dict, cand: dict) -> bool:
@@ -1183,6 +1238,14 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--top", type=int, default=20)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_rank)
+    s = sub.add_parser("compare", help="another ranked list (deckhand-core-serve rank) against rank, exit 1 on a difference")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--root")
+    g.add_argument("--db", help="any index database; needs --cutoff")
+    s.add_argument("--cutoff")
+    s.add_argument("--candidates", required=True, help="rank --json's shape")
+    s.add_argument("--top", type=int, default=20, help="as the list was made with (0: all)")
+    s.set_defaults(fn=cmd_compare)
     s = sub.add_parser("score", help="where each answer-key item ranks")
     s.add_argument("--config", required=True)
     s.add_argument("--root", required=True)
@@ -1207,8 +1270,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--tz-hours", type=float, default=-5, help="UTC offset for day boundaries")
     s.set_defaults(fn=cmd_placebo)
     a = p.parse_args(argv)
-    if a.cmd == "rank" and a.db and not a.cutoff:
-        die("rank --db needs --cutoff")
+    if a.cmd in ("rank", "compare") and a.db and not a.cutoff:
+        die(f"{a.cmd} --db needs --cutoff")
     a.fn(a)
 
 

@@ -2312,7 +2312,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Copy_Control_Token:
 		if !socket_running() do return fail("Deckhand's control socket is not running"), false
 		// onto this Mac's own window's clipboard only: no token minted for a hub, a browser or no window
-		if !window_attached() || window_link_hub() || window_link_web() do return fail("only Deckhand's window on this Mac copies a control token"), false
+		if !window_link_is_window() do return fail("only Deckhand's window on this Mac copies a control token"), false
 		// multi-use (each `deckhand --ctl` says hello with it anew), so the clipboard is the risk:
 		// marked concealed and transient, and cleared after CONTROL_TOKEN_CLIP_TTL if still there
 		tok := socket_mint_token({kind = .Control}, context.temp_allocator)

@@ -189,8 +189,8 @@ set host_clock tick
 set host pending end_first
 > {"type":"browser_read","tab_id":102}
 show host
-# known gap: the core adds no privacy of its own on this branch; only the window's flag protects
-# it (PR body, Found, not changed)
+# the window ends it without its private flag: the core forces a page read's finished private
+# itself (Host_Calling.data_private)
 set host pending end_first public
 > {"type":"browser_read","tab_id":102}
 show host

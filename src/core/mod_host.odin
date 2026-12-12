@@ -2147,7 +2147,7 @@ mod_prompt_clear_state :: proc() {
 @(private = "file")
 mod_has_ui_window :: proc() -> bool {
 	if mod_host.test_window_set do return mod_host.test_window_present
-	return window_attached()
+	return window_link_is_window() // a hub or a browser may not answer it (mod_ui_prompt_reply is User_Here)
 }
 
 @(private = "file")

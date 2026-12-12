@@ -1975,7 +1975,7 @@ an event: `web_pair`'s result goes to its caller only.
 `web_may_run`): every `Anyone` and `User` command, and of the `User_Here` ones only the view
 state `show_no_session`, `set_sidebar_view` and `machine_connect`; never `copy_control_token` nor
 web access's own commands, nor a pi tab's reports (`pi.session`, `pi.status`), nor
-`core_handover`. Its hello's `methods`, `list_commands` and `describe` name only what it may send. Its commands on other linked machines' ids are forwarded as the
+`core_handover`. Its hello's `methods`, `list_commands` and `describe` leave out what the gate refuses it; `core_handover` is still named there (it is refused when it runs). Its commands on other linked machines' ids are forwarded as the
 user's (unlike a hub's). Caps as a hub's: `window.facts`, `window.tab_facts`, `window.command`,
 `tab_host.event`, `finished` and `script.core` are refused; no `tab_host.call` (browser, app,
 Markdown and editor views: `no_window`; agents' browser commands `browser_not_here`); of the

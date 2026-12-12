@@ -340,7 +340,7 @@ cmd_harness_tabhost :: proc(t: ^testing.T) {
 		"  ! host call browser_open tab=4 req=3 caller=ui\n  [ui] {\"ok\":true,\"pending\":true}\n",
 		"set answer bogus\n  FAILED: not a flag: bogus", "set answer req=99\n  FAILED: set answer: no call", "set answer req=3\n  ! finished req=3 {\"ok\":true,\"created_id\":4}",
 		"set done last pending\n  FAILED: set done: not pending", "set done last\n  ! finished req=5 private {\"ok\":true}",
-		`  ! finished req=6 private {"ok":true,"data":{"early":true}}`, `  ! finished req=7 {"ok":true,"data":{"early":true}}`,
+		`  ! finished req=6 private {"ok":true,"data":{"early":true}}`, `  ! finished req=7 private {"ok":true,"data":{"early":true}}`, // public: the core forces a read private itself
 		"set host pending end_first private\n  FAILED: set host ok|refuse",
 		"  $token = \"<token#1>\"\n  [tab_host] {\"ok\":false,\"error\":\"not allowed for this caller\"}",
 		"FAILED: tab_host.call: ",

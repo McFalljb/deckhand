@@ -38,7 +38,8 @@ set exited 201
 show snapshot notifications.unread
 
 # -- the list: newest first, 20 by default, a limit, at most all; control sees no job summary and
-# no run folder (and is not shown the user's clear), the user sees the summary; marking and clearing
+# no run folder (and is not shown the user's clear), the user sees the summary; marking and clearing;
+# notify_post is Deckhand's (and a mod's): the user, control, a script and a pi tab are refused
 set job j1 needs_you title=Nightly summary="secret-ish detail" run_dir=/tmp/run
 as control
 > {"type":"notifications_list","limit":2}
@@ -51,7 +52,7 @@ as ui
 > {"type":"notifications_mark_read"}
 > {"type":"notifications_clear"}
 each control script panel:101 > {"type":"set_focus","widget":"notifications"}
-> {"type":"notify_post","job_id":"x"}
+each ui control script panel:101 > {"type":"notify_post","title":"x"}
 
 # -- coalescing: within 10 s one entry per session, the latest wins, one OS notification; the same
 # kind again within 10 s of the entry it replaces raises none (though 12 s after the first); past it
@@ -186,6 +187,9 @@ set session:41.pi_session_id s40
 # -- a session without a pi session id marks only its own entries (not a job's, which has none)
 fixture session id=96 title=nopi tabs=961:pi.idle
 set session:96.pi_session_id ""
+set later 11s
+as panel:961
+> {"type":"pi.status","tab_id":961,"agent":"error","waiting":false}
 set job j3 needs_you title=Other
 as internal
 > {"type":"notifications_mark_read","session":96}
@@ -303,6 +307,34 @@ set remote waiting title=c
 set later 11s
 set job nightly-audit needs_you title=Nightly summary="check deps"
 
+# -- a job's run that failed is its own kind (macOS by default), one that finished too (the bell
+# only); with Jobs off a failed one makes no entry but still notifies, as its row says
+set later 11s
+set job f1 failed title=Deploy
+set later 11s
+set job f2 finished title=Report
+> {"type":"set_notifications","jobs":false}
+set later 11s
+set job f3 failed title=Quiet
+> {"type":"set_notifications","jobs":true}
+
+# -- a session's finished run is its own kind on the banner (its buttons, its grouping): behind
+# with Finished set to notify, and in front with always
+fixture session id=47 title=zeta tabs=471:pi.working
+set later 11s
+as panel:471
+> {"type":"pi.status","tab_id":471,"agent":"idle","waiting":false}
+as ui
+> {"type":"set_notifications","macos":{"finished":"always"}}
+set window front
+set later 11s
+as panel:471
+> {"type":"pi.status","tab_id":471,"agent":"working","waiting":false}
+> {"type":"pi.status","tab_id":471,"agent":"idle","waiting":false}
+as ui
+> {"type":"set_notifications","macos":{"finished":"background"}}
+set window behind
+
 # -- a waiting entry's notification names a sole open action item that takes text (its rev), not a
 # choice without text, not one of two
 fixture session id=90 title=iota tabs=901:pi.idle
@@ -332,6 +364,9 @@ fixture workspace
 as ui
 > {"type":"set_notifications","finished":false,"jobs":false,"os":false}
 show snapshot settings.bell.finished settings.bell.jobs settings.bell.os settings.bell.macos.finished settings.bell.macos.waiting settings.bell.sound.errors settings.bell.sound.waiting
+set fresh_settings
+set restore
+show channels
 > {"type":"set_notifications","macos":{"finished":"always","waiting":"background"},"sound":{"errors":"basso","waiting":"glass"}}
 show snapshot settings.bell.finished settings.bell.jobs settings.bell.os settings.bell.macos.finished settings.bell.macos.waiting settings.bell.sound.errors settings.bell.sound.waiting
 set fresh_settings

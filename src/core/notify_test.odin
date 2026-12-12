@@ -1,9 +1,10 @@
 package core
 
 // The bell (notify.odin) by hand: what its transcript (tests/cmd/notify.cmd) cannot show. The
-// bound on entries (200 of them), refused settings changing nothing, an older core's switch, a
-// default choice on the wire and the defaults saving no bell (an empty object has no lines to
-// diff). Same rules as core_test.odin: shared global State, one thread.
+// bound on entries (200 of them), refused settings changing nothing, a job's summary kept from
+// control (a golden line could be written over a leak), an older core's switch, a default choice
+// on the wire and the defaults saving no bell (an empty object has no lines to diff). Same rules
+// as core_test.odin: shared global State, one thread.
 
 import "base:runtime"
 import "core:fmt"
@@ -19,6 +20,19 @@ n_reset :: proc(t: ^testing.T) {
 	context.allocator = tk_reset()
 	testing.cleanup(t, proc(_: rawptr) {notice_test_now = {}}, nil)
 	notice_test_now = time.now()
+}
+
+// Control's list holds a job's entry but not its summary or run folder; the user's holds its
+// summary.
+@(test)
+bell_control_list_redacts_jobs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	n_reset(t)
+	testing.expect(t, run_command(Notify_Post{job = {job_id = "j1", title = "Nightly", status = .Needs_You, summary = "secret-ish detail", run_dir = "/tmp/run"}}).ok)
+	c := run_command(Notifications_List{}, Caller{kind = .Control})
+	testing.expectf(t, c.ok && strings.contains(c.data, "Nightly") && !strings.contains(c.data, "secret-ish") && !strings.contains(c.data, "/tmp/run"), "control: %s", c.data)
+	u := run_command(Notifications_List{}, N_UI)
+	testing.expectf(t, strings.contains(u.data, "secret-ish detail"), "the user: %s", u.data)
 }
 
 @(test)

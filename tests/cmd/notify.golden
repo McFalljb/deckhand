@@ -217,7 +217,8 @@ show snapshot notifications.unread
   notifications.unread = 6
 
 # -- the list: newest first, 20 by default, a limit, at most all; control sees no job summary and
-# no run folder (and is not shown the user's clear), the user sees the summary; marking and clearing
+# no run folder (and is not shown the user's clear), the user sees the summary; marking and clearing;
+# notify_post is Deckhand's (and a mod's): the user, control, a script and a pi tab are refused
 set job j1 needs_you title=Nightly summary="secret-ish detail" run_dir=/tmp/run
   [internal] {"ok":true}
   ~ notifications.notices.items.# = 7
@@ -380,8 +381,11 @@ each control script panel:101 > {"type":"set_focus","widget":"notifications"}
   [control] {"ok":false,"error":"only the user opens the palette, settings, shortcuts, notifications and setup"}
   [script] {"ok":false,"error":"only the user opens the palette, settings, shortcuts, notifications and setup"}
   [panel:101] {"ok":false,"error":"not allowed for this caller"}
-> {"type":"notify_post","job_id":"x"}
-  [ui] parse: missing field title
+each ui control script panel:101 > {"type":"notify_post","title":"x"}
+  [ui] {"ok":false,"error":"not allowed for this caller"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
+  [panel:101] {"ok":false,"error":"not allowed for this caller"}
 
 # -- coalescing: within 10 s one entry per session, the latest wins, one OS notification; the same
 # kind again within 10 s of the entry it replaces raises none (though 12 s after the first); past it
@@ -1316,29 +1320,56 @@ set session:41.pi_session_id s40
 fixture session id=96 title=nopi tabs=961:pi.idle
 set session:96.pi_session_id ""
   ~ sessions.open_sessions[8].pi_session_id = ""
-set job j3 needs_you title=Other
-  [internal] {"ok":true}
+set later 11s
+as panel:961
+> {"type":"pi.status","tab_id":961,"agent":"error","waiting":false}
+  [panel:961] {"ok":true}
   ~ notifications.notices.items.# = 7
-  ~ notifications.notices.items[6].at = 1577836991500000000
+  ~ notifications.notices.items[6].at = 1577837002500000000
   ~ notifications.notices.items[6].claude = false
   ~ notifications.notices.items[6].codex = false
   ~ notifications.notices.items[6].from_mod = false
   ~ notifications.notices.items[6].id = 40
-  ~ notifications.notices.items[6].job_id = "j3"
-  ~ notifications.notices.items[6].kind = "job_needs_you"
+  ~ notifications.notices.items[6].job_id = ""
+  ~ notifications.notices.items[6].kind = "error"
   ~ notifications.notices.items[6].machine = 0
   ~ notifications.notices.items[6].pi_session_id = ""
-  ~ notifications.notices.items[6].place = ""
+  ~ notifications.notices.items[6].place = "/tmp/proj"
   ~ notifications.notices.items[6].project_id = 0
   ~ notifications.notices.items[6].read = false
   ~ notifications.notices.items[6].run_dir = ""
-  ~ notifications.notices.items[6].session = 0
+  ~ notifications.notices.items[6].session = 96
   ~ notifications.notices.items[6].summary = ""
-  ~ notifications.notices.items[6].tab_id = 0
-  ~ notifications.notices.items[6].title = "Other"
+  ~ notifications.notices.items[6].tab_id = 961
+  ~ notifications.notices.items[6].title = "Untitled session"
+  ~ tabs:96[0].agent = "error"
+  ~ tabs:96[0].bridge_at = <now>
+  ~ tabs:96[0].status_key = 4
+  ~ tabs:96[0].status_since = <now>
+set job j3 needs_you title=Other
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 8
+  ~ notifications.notices.items[7].at = 1577837002500000000
+  ~ notifications.notices.items[7].claude = false
+  ~ notifications.notices.items[7].codex = false
+  ~ notifications.notices.items[7].from_mod = false
+  ~ notifications.notices.items[7].id = 41
+  ~ notifications.notices.items[7].job_id = "j3"
+  ~ notifications.notices.items[7].kind = "job_needs_you"
+  ~ notifications.notices.items[7].machine = 0
+  ~ notifications.notices.items[7].pi_session_id = ""
+  ~ notifications.notices.items[7].place = ""
+  ~ notifications.notices.items[7].project_id = 0
+  ~ notifications.notices.items[7].read = false
+  ~ notifications.notices.items[7].run_dir = ""
+  ~ notifications.notices.items[7].session = 0
+  ~ notifications.notices.items[7].summary = ""
+  ~ notifications.notices.items[7].tab_id = 0
+  ~ notifications.notices.items[7].title = "Other"
 as internal
 > {"type":"notifications_mark_read","session":96}
   [internal] {"ok":true}
+  ~ notifications.notices.items[6].read = true
 as ui
 
 # -- quitting: pi processes ending make no entries and no OS notifications
@@ -1369,26 +1400,26 @@ as panel:451
   ! notify_front "/tmp/proj · epsilon" "Waiting for you"
   ! window Sound text="Tink"
   [panel:451] {"ok":true}
-  ~ notifications.notices.items.# = 8
-  ~ notifications.notices.items[7].at = 1577837002500000000
-  ~ notifications.notices.items[7].claude = false
-  ~ notifications.notices.items[7].codex = false
-  ~ notifications.notices.items[7].from_mod = false
-  ~ notifications.notices.items[7].id = 42
-  ~ notifications.notices.items[7].job_id = ""
-  ~ notifications.notices.items[7].kind = "waiting"
-  ~ notifications.notices.items[7].machine = 0
-  ~ notifications.notices.items[7].pi_session_id = "s45"
-  ~ notifications.notices.items[7].place = "/tmp/proj"
-  ~ notifications.notices.items[7].project_id = 0
-  ~ notifications.notices.items[7].read = false
-  ~ notifications.notices.items[7].run_dir = ""
-  ~ notifications.notices.items[7].session = 45
-  ~ notifications.notices.items[7].summary = ""
-  ~ notifications.notices.items[7].tab_id = 451
-  ~ notifications.notices.items[7].title = "epsilon"
+  ~ notifications.notices.items.# = 9
+  ~ notifications.notices.items[8].at = 1577837013500000000
+  ~ notifications.notices.items[8].claude = false
+  ~ notifications.notices.items[8].codex = false
+  ~ notifications.notices.items[8].from_mod = false
+  ~ notifications.notices.items[8].id = 43
+  ~ notifications.notices.items[8].job_id = ""
+  ~ notifications.notices.items[8].kind = "waiting"
+  ~ notifications.notices.items[8].machine = 0
+  ~ notifications.notices.items[8].pi_session_id = "s45"
+  ~ notifications.notices.items[8].place = "/tmp/proj"
+  ~ notifications.notices.items[8].project_id = 0
+  ~ notifications.notices.items[8].read = false
+  ~ notifications.notices.items[8].run_dir = ""
+  ~ notifications.notices.items[8].session = 45
+  ~ notifications.notices.items[8].summary = ""
+  ~ notifications.notices.items[8].tab_id = 451
+  ~ notifications.notices.items[8].title = "epsilon"
   ~ notifications.notices.os_sent = 11
-  ~ notifications.notices.sound_at = 1577837002500000000
+  ~ notifications.notices.sound_at = 1577837013500000000
   ~ notifications.notices.sounds = 5
   ~ tabs:45[0].bridge_at = <now>
   ~ tabs:45[0].status_key = 2
@@ -1501,41 +1532,6 @@ set later 11s
 as panel:801
 > {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
   [panel:801] {"ok":true}
-  ~ notifications.notices.items.# = 9
-  ~ notifications.notices.items[8].at = 1577837013500000000
-  ~ notifications.notices.items[8].claude = false
-  ~ notifications.notices.items[8].codex = false
-  ~ notifications.notices.items[8].from_mod = false
-  ~ notifications.notices.items[8].id = 45
-  ~ notifications.notices.items[8].job_id = ""
-  ~ notifications.notices.items[8].kind = "waiting"
-  ~ notifications.notices.items[8].machine = 0
-  ~ notifications.notices.items[8].pi_session_id = "s80"
-  ~ notifications.notices.items[8].place = "/tmp/proj"
-  ~ notifications.notices.items[8].project_id = 0
-  ~ notifications.notices.items[8].read = false
-  ~ notifications.notices.items[8].run_dir = ""
-  ~ notifications.notices.items[8].session = 80
-  ~ notifications.notices.items[8].summary = ""
-  ~ notifications.notices.items[8].tab_id = 801
-  ~ notifications.notices.items[8].title = "theta"
-  ~ tabs:80[0].bridge_at = <now>
-  ~ tabs:80[0].status_key = 2
-  ~ tabs:80[0].status_since = <now>
-  ~ tabs:80[0].waiting = true
-set window behind
-set later 11s
-> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
-  [panel:801] {"ok":true}
-  ~ tabs:80[0].agent = "working"
-  ~ tabs:80[0].bridge_at = <now> (changed)
-  ~ tabs:80[0].status_key = 1
-  ~ tabs:80[0].status_since = <now> (changed)
-  ~ tabs:80[0].waiting = false
-> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
-  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=false
-  ! window Sound text="Tink"
-  [panel:801] {"ok":true}
   ~ notifications.notices.items.# = 10
   ~ notifications.notices.items[9].at = 1577837024500000000
   ~ notifications.notices.items[9].claude = false
@@ -1554,8 +1550,43 @@ set later 11s
   ~ notifications.notices.items[9].summary = ""
   ~ notifications.notices.items[9].tab_id = 801
   ~ notifications.notices.items[9].title = "theta"
+  ~ tabs:80[0].bridge_at = <now>
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now>
+  ~ tabs:80[0].waiting = true
+set window behind
+set later 11s
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].waiting = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=false
+  ! window Sound text="Tink"
+  [panel:801] {"ok":true}
+  ~ notifications.notices.items.# = 11
+  ~ notifications.notices.items[10].at = 1577837035500000000
+  ~ notifications.notices.items[10].claude = false
+  ~ notifications.notices.items[10].codex = false
+  ~ notifications.notices.items[10].from_mod = false
+  ~ notifications.notices.items[10].id = 47
+  ~ notifications.notices.items[10].job_id = ""
+  ~ notifications.notices.items[10].kind = "waiting"
+  ~ notifications.notices.items[10].machine = 0
+  ~ notifications.notices.items[10].pi_session_id = "s80"
+  ~ notifications.notices.items[10].place = "/tmp/proj"
+  ~ notifications.notices.items[10].project_id = 0
+  ~ notifications.notices.items[10].read = false
+  ~ notifications.notices.items[10].run_dir = ""
+  ~ notifications.notices.items[10].session = 80
+  ~ notifications.notices.items[10].summary = ""
+  ~ notifications.notices.items[10].tab_id = 801
+  ~ notifications.notices.items[10].title = "theta"
   ~ notifications.notices.os_sent = 12
-  ~ notifications.notices.sound_at = 1577837024500000000
+  ~ notifications.notices.sound_at = 1577837035500000000
   ~ notifications.notices.sounds = 6
   ~ tabs:80[0].agent = "idle"
   ~ tabs:80[0].bridge_at = <now> (changed)
@@ -1574,24 +1605,24 @@ set later 11s
   ~ tabs:80[0].waiting = false
 > {"type":"pi.status","tab_id":801,"agent":"idle","waiting":false}
   [panel:801] {"ok":true}
-  ~ notifications.notices.items.# = 11
-  ~ notifications.notices.items[10].at = 1577837035500000000
-  ~ notifications.notices.items[10].claude = false
-  ~ notifications.notices.items[10].codex = false
-  ~ notifications.notices.items[10].from_mod = false
-  ~ notifications.notices.items[10].id = 47
-  ~ notifications.notices.items[10].job_id = ""
-  ~ notifications.notices.items[10].kind = "finished"
-  ~ notifications.notices.items[10].machine = 0
-  ~ notifications.notices.items[10].pi_session_id = "s80"
-  ~ notifications.notices.items[10].place = "/tmp/proj"
-  ~ notifications.notices.items[10].project_id = 0
-  ~ notifications.notices.items[10].read = false
-  ~ notifications.notices.items[10].run_dir = ""
-  ~ notifications.notices.items[10].session = 80
-  ~ notifications.notices.items[10].summary = ""
-  ~ notifications.notices.items[10].tab_id = 801
-  ~ notifications.notices.items[10].title = "theta"
+  ~ notifications.notices.items.# = 12
+  ~ notifications.notices.items[11].at = 1577837046500000000
+  ~ notifications.notices.items[11].claude = false
+  ~ notifications.notices.items[11].codex = false
+  ~ notifications.notices.items[11].from_mod = false
+  ~ notifications.notices.items[11].id = 48
+  ~ notifications.notices.items[11].job_id = ""
+  ~ notifications.notices.items[11].kind = "finished"
+  ~ notifications.notices.items[11].machine = 0
+  ~ notifications.notices.items[11].pi_session_id = "s80"
+  ~ notifications.notices.items[11].place = "/tmp/proj"
+  ~ notifications.notices.items[11].project_id = 0
+  ~ notifications.notices.items[11].read = false
+  ~ notifications.notices.items[11].run_dir = ""
+  ~ notifications.notices.items[11].session = 80
+  ~ notifications.notices.items[11].summary = ""
+  ~ notifications.notices.items[11].tab_id = 801
+  ~ notifications.notices.items[11].title = "theta"
   ~ tabs:80[0].agent = "idle"
   ~ tabs:80[0].bridge_at = <now> (changed)
   ~ tabs:80[0].status_key = 6
@@ -1609,26 +1640,26 @@ set later 11s
   ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=false
   ! window Sound text="Tink"
   [panel:801] {"ok":true}
-  ~ notifications.notices.items.# = 12
-  ~ notifications.notices.items[11].at = 1577837046500000000
-  ~ notifications.notices.items[11].claude = false
-  ~ notifications.notices.items[11].codex = false
-  ~ notifications.notices.items[11].from_mod = false
-  ~ notifications.notices.items[11].id = 48
-  ~ notifications.notices.items[11].job_id = ""
-  ~ notifications.notices.items[11].kind = "waiting"
-  ~ notifications.notices.items[11].machine = 0
-  ~ notifications.notices.items[11].pi_session_id = "s80"
-  ~ notifications.notices.items[11].place = "/tmp/proj"
-  ~ notifications.notices.items[11].project_id = 0
-  ~ notifications.notices.items[11].read = false
-  ~ notifications.notices.items[11].run_dir = ""
-  ~ notifications.notices.items[11].session = 80
-  ~ notifications.notices.items[11].summary = ""
-  ~ notifications.notices.items[11].tab_id = 801
-  ~ notifications.notices.items[11].title = "theta"
+  ~ notifications.notices.items.# = 13
+  ~ notifications.notices.items[12].at = 1577837057500000000
+  ~ notifications.notices.items[12].claude = false
+  ~ notifications.notices.items[12].codex = false
+  ~ notifications.notices.items[12].from_mod = false
+  ~ notifications.notices.items[12].id = 49
+  ~ notifications.notices.items[12].job_id = ""
+  ~ notifications.notices.items[12].kind = "waiting"
+  ~ notifications.notices.items[12].machine = 0
+  ~ notifications.notices.items[12].pi_session_id = "s80"
+  ~ notifications.notices.items[12].place = "/tmp/proj"
+  ~ notifications.notices.items[12].project_id = 0
+  ~ notifications.notices.items[12].read = false
+  ~ notifications.notices.items[12].run_dir = ""
+  ~ notifications.notices.items[12].session = 80
+  ~ notifications.notices.items[12].summary = ""
+  ~ notifications.notices.items[12].tab_id = 801
+  ~ notifications.notices.items[12].title = "theta"
   ~ notifications.notices.os_sent = 13
-  ~ notifications.notices.sound_at = 1577837046500000000
+  ~ notifications.notices.sound_at = 1577837057500000000
   ~ notifications.notices.sounds = 7
   ~ tabs:80[0].agent = "idle"
   ~ tabs:80[0].bridge_at = <now> (changed)
@@ -1648,24 +1679,24 @@ as panel:701
   ! notify "/tmp/proj · eta" "Waiting for you" kind=waiting session=70 tab=701 item="" rev=0 job="" front=false
   [panel:701] {"ok":true}
   ~ notifications.notices.burst_need = 2
-  ~ notifications.notices.items.# = 13
-  ~ notifications.notices.items[12].at = 1577837047000000000
-  ~ notifications.notices.items[12].claude = false
-  ~ notifications.notices.items[12].codex = false
-  ~ notifications.notices.items[12].from_mod = false
-  ~ notifications.notices.items[12].id = 49
-  ~ notifications.notices.items[12].job_id = ""
-  ~ notifications.notices.items[12].kind = "waiting"
-  ~ notifications.notices.items[12].machine = 0
-  ~ notifications.notices.items[12].pi_session_id = "s70"
-  ~ notifications.notices.items[12].place = "/tmp/proj"
-  ~ notifications.notices.items[12].project_id = 0
-  ~ notifications.notices.items[12].read = false
-  ~ notifications.notices.items[12].run_dir = ""
-  ~ notifications.notices.items[12].session = 70
-  ~ notifications.notices.items[12].summary = ""
-  ~ notifications.notices.items[12].tab_id = 701
-  ~ notifications.notices.items[12].title = "eta"
+  ~ notifications.notices.items.# = 14
+  ~ notifications.notices.items[13].at = 1577837058000000000
+  ~ notifications.notices.items[13].claude = false
+  ~ notifications.notices.items[13].codex = false
+  ~ notifications.notices.items[13].from_mod = false
+  ~ notifications.notices.items[13].id = 50
+  ~ notifications.notices.items[13].job_id = ""
+  ~ notifications.notices.items[13].kind = "waiting"
+  ~ notifications.notices.items[13].machine = 0
+  ~ notifications.notices.items[13].pi_session_id = "s70"
+  ~ notifications.notices.items[13].place = "/tmp/proj"
+  ~ notifications.notices.items[13].project_id = 0
+  ~ notifications.notices.items[13].read = false
+  ~ notifications.notices.items[13].run_dir = ""
+  ~ notifications.notices.items[13].session = 70
+  ~ notifications.notices.items[13].summary = ""
+  ~ notifications.notices.items[13].tab_id = 701
+  ~ notifications.notices.items[13].title = "eta"
   ~ notifications.notices.os_sent = 14
   ~ tabs:70[0].agent = "idle"
   ~ tabs:70[0].bridge_at = <now> (changed)
@@ -1691,56 +1722,6 @@ as panel:801
   ! window Sound text="Tink"
   [panel:801] {"ok":true}
   ~ notifications.notices.burst_need = 1
-  ~ notifications.notices.items.# = 14
-  ~ notifications.notices.items[13].at = 1577837058000000000
-  ~ notifications.notices.items[13].claude = false
-  ~ notifications.notices.items[13].codex = false
-  ~ notifications.notices.items[13].from_mod = false
-  ~ notifications.notices.items[13].id = 50
-  ~ notifications.notices.items[13].job_id = ""
-  ~ notifications.notices.items[13].kind = "waiting"
-  ~ notifications.notices.items[13].machine = 0
-  ~ notifications.notices.items[13].pi_session_id = "s80"
-  ~ notifications.notices.items[13].place = "/tmp/proj"
-  ~ notifications.notices.items[13].project_id = 0
-  ~ notifications.notices.items[13].read = false
-  ~ notifications.notices.items[13].run_dir = ""
-  ~ notifications.notices.items[13].session = 80
-  ~ notifications.notices.items[13].summary = ""
-  ~ notifications.notices.items[13].tab_id = 801
-  ~ notifications.notices.items[13].title = "theta"
-  ~ notifications.notices.sound_at = 1577837058000000000
-  ~ notifications.notices.sounds = 8
-  ~ tabs:80[0].agent = "idle"
-  ~ tabs:80[0].bridge_at = <now> (changed)
-  ~ tabs:80[0].status_key = 2
-  ~ tabs:80[0].status_since = <now> (changed)
-  ~ tabs:80[0].unseen = true
-  ~ tabs:80[0].waiting = true
-as ui
-> {"type":"set_notifications","macos":{"waiting":"always"}}
-  [ui] {"ok":true}
-  ~ settings.settings.bell_os.waiting = "always"
-set window front
-> {"type":"focus_session","session":70}
-  [ui] {"ok":true}
-  ~ notifications.notices.items[12].read = true
-  ~ sessions.open_sessions[10].shown_at = <now>
-  ~ tabs:70[0].unseen = false
-set later 11s
-as panel:801
-> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
-  [panel:801] {"ok":true}
-  ~ tabs:80[0].agent = "working"
-  ~ tabs:80[0].bridge_at = <now> (changed)
-  ~ tabs:80[0].status_key = 1
-  ~ tabs:80[0].status_since = <now> (changed)
-  ~ tabs:80[0].unseen = false
-  ~ tabs:80[0].waiting = false
-> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
-  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=true
-  ! window Sound text="Tink"
-  [panel:801] {"ok":true}
   ~ notifications.notices.items.# = 15
   ~ notifications.notices.items[14].at = 1577837069000000000
   ~ notifications.notices.items[14].claude = false
@@ -1759,8 +1740,58 @@ as panel:801
   ~ notifications.notices.items[14].summary = ""
   ~ notifications.notices.items[14].tab_id = 801
   ~ notifications.notices.items[14].title = "theta"
-  ~ notifications.notices.os_sent = 15
   ~ notifications.notices.sound_at = 1577837069000000000
+  ~ notifications.notices.sounds = 8
+  ~ tabs:80[0].agent = "idle"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = true
+  ~ tabs:80[0].waiting = true
+as ui
+> {"type":"set_notifications","macos":{"waiting":"always"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.waiting = "always"
+set window front
+> {"type":"focus_session","session":70}
+  [ui] {"ok":true}
+  ~ notifications.notices.items[13].read = true
+  ~ sessions.open_sessions[10].shown_at = <now>
+  ~ tabs:70[0].unseen = false
+set later 11s
+as panel:801
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = false
+  ~ tabs:80[0].waiting = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=true
+  ! window Sound text="Tink"
+  [panel:801] {"ok":true}
+  ~ notifications.notices.items.# = 16
+  ~ notifications.notices.items[15].at = 1577837080000000000
+  ~ notifications.notices.items[15].claude = false
+  ~ notifications.notices.items[15].codex = false
+  ~ notifications.notices.items[15].from_mod = false
+  ~ notifications.notices.items[15].id = 52
+  ~ notifications.notices.items[15].job_id = ""
+  ~ notifications.notices.items[15].kind = "waiting"
+  ~ notifications.notices.items[15].machine = 0
+  ~ notifications.notices.items[15].pi_session_id = "s80"
+  ~ notifications.notices.items[15].place = "/tmp/proj"
+  ~ notifications.notices.items[15].project_id = 0
+  ~ notifications.notices.items[15].read = false
+  ~ notifications.notices.items[15].run_dir = ""
+  ~ notifications.notices.items[15].session = 80
+  ~ notifications.notices.items[15].summary = ""
+  ~ notifications.notices.items[15].tab_id = 801
+  ~ notifications.notices.items[15].title = "theta"
+  ~ notifications.notices.os_sent = 15
+  ~ notifications.notices.sound_at = 1577837080000000000
   ~ notifications.notices.sounds = 9
   ~ tabs:80[0].agent = "idle"
   ~ tabs:80[0].bridge_at = <now> (changed)
@@ -1773,34 +1804,8 @@ set later 11s
 set remote waiting title=t
   ! notify "nuc · t" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=true
   ! window Sound text="Tink"
-  ~ notifications.notices.items.# = 16
-  ~ notifications.notices.items[15].at = 1577837080000000000
-  ~ notifications.notices.items[15].claude = false
-  ~ notifications.notices.items[15].codex = false
-  ~ notifications.notices.items[15].from_mod = false
-  ~ notifications.notices.items[15].id = 52
-  ~ notifications.notices.items[15].job_id = ""
-  ~ notifications.notices.items[15].kind = "waiting"
-  ~ notifications.notices.items[15].machine = 7
-  ~ notifications.notices.items[15].pi_session_id = ""
-  ~ notifications.notices.items[15].place = "nuc"
-  ~ notifications.notices.items[15].project_id = 0
-  ~ notifications.notices.items[15].read = false
-  ~ notifications.notices.items[15].run_dir = ""
-  ~ notifications.notices.items[15].session = 0
-  ~ notifications.notices.items[15].summary = ""
-  ~ notifications.notices.items[15].tab_id = 0
-  ~ notifications.notices.items[15].title = "t"
-  ~ notifications.notices.os_sent = 16
-  ~ notifications.notices.sound_at = 1577837080000000000
-  ~ notifications.notices.sounds = 10
-set later 1s
-set remote waiting title=u
-  ! notify "nuc · u" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=true
-  ! window Sound text="Tink"
-  ~ notifications.notices.burst_need = 2
   ~ notifications.notices.items.# = 17
-  ~ notifications.notices.items[16].at = 1577837081000000000
+  ~ notifications.notices.items[16].at = 1577837091000000000
   ~ notifications.notices.items[16].claude = false
   ~ notifications.notices.items[16].codex = false
   ~ notifications.notices.items[16].from_mod = false
@@ -1816,9 +1821,35 @@ set remote waiting title=u
   ~ notifications.notices.items[16].session = 0
   ~ notifications.notices.items[16].summary = ""
   ~ notifications.notices.items[16].tab_id = 0
-  ~ notifications.notices.items[16].title = "u"
+  ~ notifications.notices.items[16].title = "t"
+  ~ notifications.notices.os_sent = 16
+  ~ notifications.notices.sound_at = 1577837091000000000
+  ~ notifications.notices.sounds = 10
+set later 1s
+set remote waiting title=u
+  ! notify "nuc · u" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=true
+  ! window Sound text="Tink"
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.items.# = 18
+  ~ notifications.notices.items[17].at = 1577837092000000000
+  ~ notifications.notices.items[17].claude = false
+  ~ notifications.notices.items[17].codex = false
+  ~ notifications.notices.items[17].from_mod = false
+  ~ notifications.notices.items[17].id = 54
+  ~ notifications.notices.items[17].job_id = ""
+  ~ notifications.notices.items[17].kind = "waiting"
+  ~ notifications.notices.items[17].machine = 7
+  ~ notifications.notices.items[17].pi_session_id = ""
+  ~ notifications.notices.items[17].place = "nuc"
+  ~ notifications.notices.items[17].project_id = 0
+  ~ notifications.notices.items[17].read = false
+  ~ notifications.notices.items[17].run_dir = ""
+  ~ notifications.notices.items[17].session = 0
+  ~ notifications.notices.items[17].summary = ""
+  ~ notifications.notices.items[17].tab_id = 0
+  ~ notifications.notices.items[17].title = "u"
   ~ notifications.notices.os_sent = 17
-  ~ notifications.notices.sound_at = 1577837081000000000
+  ~ notifications.notices.sound_at = 1577837092000000000
   ~ notifications.notices.sounds = 11
 as ui
 > {"type":"set_notifications","sound":{"waiting":"none","errors":"basso"},"macos":{"waiting":"default"},"errors":false}
@@ -1842,24 +1873,24 @@ as panel:801
   ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=false
   [panel:801] {"ok":true}
   ~ notifications.notices.burst_need = 1
-  ~ notifications.notices.items.# = 18
-  ~ notifications.notices.items[17].at = 1577837092000000000
-  ~ notifications.notices.items[17].claude = false
-  ~ notifications.notices.items[17].codex = false
-  ~ notifications.notices.items[17].from_mod = false
-  ~ notifications.notices.items[17].id = 54
-  ~ notifications.notices.items[17].job_id = ""
-  ~ notifications.notices.items[17].kind = "waiting"
-  ~ notifications.notices.items[17].machine = 0
-  ~ notifications.notices.items[17].pi_session_id = "s80"
-  ~ notifications.notices.items[17].place = "/tmp/proj"
-  ~ notifications.notices.items[17].project_id = 0
-  ~ notifications.notices.items[17].read = false
-  ~ notifications.notices.items[17].run_dir = ""
-  ~ notifications.notices.items[17].session = 80
-  ~ notifications.notices.items[17].summary = ""
-  ~ notifications.notices.items[17].tab_id = 801
-  ~ notifications.notices.items[17].title = "theta"
+  ~ notifications.notices.items.# = 19
+  ~ notifications.notices.items[18].at = 1577837103000000000
+  ~ notifications.notices.items[18].claude = false
+  ~ notifications.notices.items[18].codex = false
+  ~ notifications.notices.items[18].from_mod = false
+  ~ notifications.notices.items[18].id = 55
+  ~ notifications.notices.items[18].job_id = ""
+  ~ notifications.notices.items[18].kind = "waiting"
+  ~ notifications.notices.items[18].machine = 0
+  ~ notifications.notices.items[18].pi_session_id = "s80"
+  ~ notifications.notices.items[18].place = "/tmp/proj"
+  ~ notifications.notices.items[18].project_id = 0
+  ~ notifications.notices.items[18].read = false
+  ~ notifications.notices.items[18].run_dir = ""
+  ~ notifications.notices.items[18].session = 80
+  ~ notifications.notices.items[18].summary = ""
+  ~ notifications.notices.items[18].tab_id = 801
+  ~ notifications.notices.items[18].title = "theta"
   ~ notifications.notices.os_sent = 18
   ~ tabs:80[0].agent = "idle"
   ~ tabs:80[0].bridge_at = <now> (changed)
@@ -1873,7 +1904,7 @@ set later 11s
   ! window Sound text="Basso"
   [panel:801] {"ok":true}
   ~ notifications.notices.os_sent = 19
-  ~ notifications.notices.sound_at = 1577837103000000000
+  ~ notifications.notices.sound_at = 1577837114000000000
   ~ notifications.notices.sounds = 12
   ~ tabs:80[0].agent = "error"
   ~ tabs:80[0].bridge_at = <now> (changed)
@@ -1887,43 +1918,6 @@ set later 11s
 set failed "Send to Atlas" "Atlas waits for you: copied to the clipboard"
   ! notify "Send to Atlas · Atlas waits for you: copied to the clipboard" "Did not work" kind=error session=0 tab=0 item="" rev=0 job="" front=false
   ! window Sound text="Basso"
-  ~ notifications.notices.items.# = 19
-  ~ notifications.notices.items[18].at = 1577837114000000000
-  ~ notifications.notices.items[18].claude = false
-  ~ notifications.notices.items[18].codex = false
-  ~ notifications.notices.items[18].from_mod = false
-  ~ notifications.notices.items[18].id = 55
-  ~ notifications.notices.items[18].job_id = ""
-  ~ notifications.notices.items[18].kind = "error"
-  ~ notifications.notices.items[18].machine = 0
-  ~ notifications.notices.items[18].pi_session_id = ""
-  ~ notifications.notices.items[18].place = "Send to Atlas"
-  ~ notifications.notices.items[18].project_id = 0
-  ~ notifications.notices.items[18].read = false
-  ~ notifications.notices.items[18].run_dir = ""
-  ~ notifications.notices.items[18].session = 0
-  ~ notifications.notices.items[18].summary = ""
-  ~ notifications.notices.items[18].tab_id = 0
-  ~ notifications.notices.items[18].title = "Atlas waits for you: copied to the clipboard"
-  ~ notifications.notices.os_sent = 20
-  ~ notifications.notices.sound_at = 1577837114000000000
-  ~ notifications.notices.sounds = 13
-set exited 801
-  ! notify "/tmp/proj · theta" "pi exited" kind=exited session=80 tab=801 item="" rev=0 job="" front=false
-  [internal] {"ok":true}
-  ~ notifications.notices.burst_need = 2
-  ~ notifications.notices.os_sent = 21
-  ~ tabs:80[0].status = "exited"
-  ~ tabs:80[0].status_key = 5
-  ~ tabs:80[0].status_since = <now> (changed)
-as ui
-> {"type":"set_notifications","macos":{"errors":"never"}}
-  [ui] {"ok":true}
-  ~ settings.settings.bell_os.errors = "never"
-set later 11s
-set failed "Send to Atlas" "pi took too long: copied to the clipboard"
-  ! window Sound text="Basso"
-  ~ notifications.notices.burst_need = 1
   ~ notifications.notices.items.# = 20
   ~ notifications.notices.items[19].at = 1577837125000000000
   ~ notifications.notices.items[19].claude = false
@@ -1941,8 +1935,45 @@ set failed "Send to Atlas" "pi took too long: copied to the clipboard"
   ~ notifications.notices.items[19].session = 0
   ~ notifications.notices.items[19].summary = ""
   ~ notifications.notices.items[19].tab_id = 0
-  ~ notifications.notices.items[19].title = "pi took too long: copied to the clipboard"
+  ~ notifications.notices.items[19].title = "Atlas waits for you: copied to the clipboard"
+  ~ notifications.notices.os_sent = 20
   ~ notifications.notices.sound_at = 1577837125000000000
+  ~ notifications.notices.sounds = 13
+set exited 801
+  ! notify "/tmp/proj · theta" "pi exited" kind=exited session=80 tab=801 item="" rev=0 job="" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.os_sent = 21
+  ~ tabs:80[0].status = "exited"
+  ~ tabs:80[0].status_key = 5
+  ~ tabs:80[0].status_since = <now> (changed)
+as ui
+> {"type":"set_notifications","macos":{"errors":"never"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.errors = "never"
+set later 11s
+set failed "Send to Atlas" "pi took too long: copied to the clipboard"
+  ! window Sound text="Basso"
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 21
+  ~ notifications.notices.items[20].at = 1577837136000000000
+  ~ notifications.notices.items[20].claude = false
+  ~ notifications.notices.items[20].codex = false
+  ~ notifications.notices.items[20].from_mod = false
+  ~ notifications.notices.items[20].id = 57
+  ~ notifications.notices.items[20].job_id = ""
+  ~ notifications.notices.items[20].kind = "error"
+  ~ notifications.notices.items[20].machine = 0
+  ~ notifications.notices.items[20].pi_session_id = ""
+  ~ notifications.notices.items[20].place = "Send to Atlas"
+  ~ notifications.notices.items[20].project_id = 0
+  ~ notifications.notices.items[20].read = false
+  ~ notifications.notices.items[20].run_dir = ""
+  ~ notifications.notices.items[20].session = 0
+  ~ notifications.notices.items[20].summary = ""
+  ~ notifications.notices.items[20].tab_id = 0
+  ~ notifications.notices.items[20].title = "pi took too long: copied to the clipboard"
+  ~ notifications.notices.sound_at = 1577837136000000000
   ~ notifications.notices.sounds = 14
 > {"type":"set_notifications","macos":{"errors":"default"},"errors":true}
   [ui] {"ok":true}
@@ -1958,29 +1989,8 @@ set later 11s
 set remote finished title=s0
   ! notify "nuc · s0" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
   ~ notifications.notices.burst_need = 0
-  ~ notifications.notices.items.# = 21
-  ~ notifications.notices.items[20].at = 1577837136000000000
-  ~ notifications.notices.items[20].claude = false
-  ~ notifications.notices.items[20].codex = false
-  ~ notifications.notices.items[20].from_mod = false
-  ~ notifications.notices.items[20].id = 57
-  ~ notifications.notices.items[20].job_id = ""
-  ~ notifications.notices.items[20].kind = "finished"
-  ~ notifications.notices.items[20].machine = 7
-  ~ notifications.notices.items[20].pi_session_id = ""
-  ~ notifications.notices.items[20].place = "nuc"
-  ~ notifications.notices.items[20].project_id = 0
-  ~ notifications.notices.items[20].read = false
-  ~ notifications.notices.items[20].run_dir = ""
-  ~ notifications.notices.items[20].session = 0
-  ~ notifications.notices.items[20].summary = ""
-  ~ notifications.notices.items[20].tab_id = 0
-  ~ notifications.notices.items[20].title = "s0"
-  ~ notifications.notices.os_sent = 22
-set remote finished title=s1
-  ! notify "nuc · s1" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
   ~ notifications.notices.items.# = 22
-  ~ notifications.notices.items[21].at = 1577837136000000000
+  ~ notifications.notices.items[21].at = 1577837147000000000
   ~ notifications.notices.items[21].claude = false
   ~ notifications.notices.items[21].codex = false
   ~ notifications.notices.items[21].from_mod = false
@@ -1996,12 +2006,12 @@ set remote finished title=s1
   ~ notifications.notices.items[21].session = 0
   ~ notifications.notices.items[21].summary = ""
   ~ notifications.notices.items[21].tab_id = 0
-  ~ notifications.notices.items[21].title = "s1"
-  ~ notifications.notices.os_sent = 23
-set remote finished title=s2
-  ! notify "Deckhand" "3 sessions finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.items[21].title = "s0"
+  ~ notifications.notices.os_sent = 22
+set remote finished title=s1
+  ! notify "nuc · s1" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
   ~ notifications.notices.items.# = 23
-  ~ notifications.notices.items[22].at = 1577837136000000000
+  ~ notifications.notices.items[22].at = 1577837147000000000
   ~ notifications.notices.items[22].claude = false
   ~ notifications.notices.items[22].codex = false
   ~ notifications.notices.items[22].from_mod = false
@@ -2017,13 +2027,12 @@ set remote finished title=s2
   ~ notifications.notices.items[22].session = 0
   ~ notifications.notices.items[22].summary = ""
   ~ notifications.notices.items[22].tab_id = 0
-  ~ notifications.notices.items[22].title = "s2"
-  ~ notifications.notices.os_sent = 24
-set later 6s
-set remote finished title=a
-  ! notify "nuc · a" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.items[22].title = "s1"
+  ~ notifications.notices.os_sent = 23
+set remote finished title=s2
+  ! notify "Deckhand" "3 sessions finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
   ~ notifications.notices.items.# = 24
-  ~ notifications.notices.items[23].at = 1577837142000000000
+  ~ notifications.notices.items[23].at = 1577837147000000000
   ~ notifications.notices.items[23].claude = false
   ~ notifications.notices.items[23].codex = false
   ~ notifications.notices.items[23].from_mod = false
@@ -2039,19 +2048,19 @@ set remote finished title=a
   ~ notifications.notices.items[23].session = 0
   ~ notifications.notices.items[23].summary = ""
   ~ notifications.notices.items[23].tab_id = 0
-  ~ notifications.notices.items[23].title = "a"
-  ~ notifications.notices.os_sent = 25
-set remote waiting title=b
-  ! notify "nuc · b" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=false
-  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items[23].title = "s2"
+  ~ notifications.notices.os_sent = 24
+set later 6s
+set remote finished title=a
+  ! notify "nuc · a" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
   ~ notifications.notices.items.# = 25
-  ~ notifications.notices.items[24].at = 1577837142000000000
+  ~ notifications.notices.items[24].at = 1577837153000000000
   ~ notifications.notices.items[24].claude = false
   ~ notifications.notices.items[24].codex = false
   ~ notifications.notices.items[24].from_mod = false
   ~ notifications.notices.items[24].id = 61
   ~ notifications.notices.items[24].job_id = ""
-  ~ notifications.notices.items[24].kind = "waiting"
+  ~ notifications.notices.items[24].kind = "finished"
   ~ notifications.notices.items[24].machine = 7
   ~ notifications.notices.items[24].pi_session_id = ""
   ~ notifications.notices.items[24].place = "nuc"
@@ -2061,13 +2070,13 @@ set remote waiting title=b
   ~ notifications.notices.items[24].session = 0
   ~ notifications.notices.items[24].summary = ""
   ~ notifications.notices.items[24].tab_id = 0
-  ~ notifications.notices.items[24].title = "b"
-  ~ notifications.notices.os_sent = 26
-set remote waiting title=c
-  ! notify "Deckhand" "2 sessions need you, 1 finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
-  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.items[24].title = "a"
+  ~ notifications.notices.os_sent = 25
+set remote waiting title=b
+  ! notify "nuc · b" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.burst_need = 1
   ~ notifications.notices.items.# = 26
-  ~ notifications.notices.items[25].at = 1577837142000000000
+  ~ notifications.notices.items[25].at = 1577837153000000000
   ~ notifications.notices.items[25].claude = false
   ~ notifications.notices.items[25].codex = false
   ~ notifications.notices.items[25].from_mod = false
@@ -2083,32 +2092,194 @@ set remote waiting title=c
   ~ notifications.notices.items[25].session = 0
   ~ notifications.notices.items[25].summary = ""
   ~ notifications.notices.items[25].tab_id = 0
-  ~ notifications.notices.items[25].title = "c"
-  ~ notifications.notices.os_sent = 27
-set later 11s
-set job nightly-audit needs_you title=Nightly summary="check deps"
-  ! notify "Nightly" "Job needs you" kind=job session=0 tab=0 item="" rev=0 job="nightly-audit" front=false
-  [internal] {"ok":true}
-  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items[25].title = "b"
+  ~ notifications.notices.os_sent = 26
+set remote waiting title=c
+  ! notify "Deckhand" "2 sessions need you, 1 finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.burst_need = 2
   ~ notifications.notices.items.# = 27
   ~ notifications.notices.items[26].at = 1577837153000000000
   ~ notifications.notices.items[26].claude = false
   ~ notifications.notices.items[26].codex = false
   ~ notifications.notices.items[26].from_mod = false
   ~ notifications.notices.items[26].id = 63
-  ~ notifications.notices.items[26].job_id = "nightly-audit"
-  ~ notifications.notices.items[26].kind = "job_needs_you"
-  ~ notifications.notices.items[26].machine = 0
+  ~ notifications.notices.items[26].job_id = ""
+  ~ notifications.notices.items[26].kind = "waiting"
+  ~ notifications.notices.items[26].machine = 7
   ~ notifications.notices.items[26].pi_session_id = ""
-  ~ notifications.notices.items[26].place = ""
+  ~ notifications.notices.items[26].place = "nuc"
   ~ notifications.notices.items[26].project_id = 0
   ~ notifications.notices.items[26].read = false
   ~ notifications.notices.items[26].run_dir = ""
   ~ notifications.notices.items[26].session = 0
-  ~ notifications.notices.items[26].summary = "check deps"
+  ~ notifications.notices.items[26].summary = ""
   ~ notifications.notices.items[26].tab_id = 0
-  ~ notifications.notices.items[26].title = "Nightly"
+  ~ notifications.notices.items[26].title = "c"
+  ~ notifications.notices.os_sent = 27
+set later 11s
+set job nightly-audit needs_you title=Nightly summary="check deps"
+  ! notify "Nightly" "Job needs you" kind=job session=0 tab=0 item="" rev=0 job="nightly-audit" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 28
+  ~ notifications.notices.items[27].at = 1577837164000000000
+  ~ notifications.notices.items[27].claude = false
+  ~ notifications.notices.items[27].codex = false
+  ~ notifications.notices.items[27].from_mod = false
+  ~ notifications.notices.items[27].id = 64
+  ~ notifications.notices.items[27].job_id = "nightly-audit"
+  ~ notifications.notices.items[27].kind = "job_needs_you"
+  ~ notifications.notices.items[27].machine = 0
+  ~ notifications.notices.items[27].pi_session_id = ""
+  ~ notifications.notices.items[27].place = ""
+  ~ notifications.notices.items[27].project_id = 0
+  ~ notifications.notices.items[27].read = false
+  ~ notifications.notices.items[27].run_dir = ""
+  ~ notifications.notices.items[27].session = 0
+  ~ notifications.notices.items[27].summary = "check deps"
+  ~ notifications.notices.items[27].tab_id = 0
+  ~ notifications.notices.items[27].title = "Nightly"
   ~ notifications.notices.os_sent = 28
+
+# -- a job's run that failed is its own kind (macOS by default), one that finished too (the bell
+# only); with Jobs off a failed one makes no entry but still notifies, as its row says
+set later 11s
+set job f1 failed title=Deploy
+  ! notify "Deploy" "Job failed" kind=job session=0 tab=0 item="" rev=0 job="f1" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 29
+  ~ notifications.notices.items[28].at = 1577837175000000000
+  ~ notifications.notices.items[28].claude = false
+  ~ notifications.notices.items[28].codex = false
+  ~ notifications.notices.items[28].from_mod = false
+  ~ notifications.notices.items[28].id = 65
+  ~ notifications.notices.items[28].job_id = "f1"
+  ~ notifications.notices.items[28].kind = "job_failed"
+  ~ notifications.notices.items[28].machine = 0
+  ~ notifications.notices.items[28].pi_session_id = ""
+  ~ notifications.notices.items[28].place = ""
+  ~ notifications.notices.items[28].project_id = 0
+  ~ notifications.notices.items[28].read = false
+  ~ notifications.notices.items[28].run_dir = ""
+  ~ notifications.notices.items[28].session = 0
+  ~ notifications.notices.items[28].summary = ""
+  ~ notifications.notices.items[28].tab_id = 0
+  ~ notifications.notices.items[28].title = "Deploy"
+  ~ notifications.notices.os_sent = 29
+set later 11s
+set job f2 finished title=Report
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 30
+  ~ notifications.notices.items[29].at = 1577837186000000000
+  ~ notifications.notices.items[29].claude = false
+  ~ notifications.notices.items[29].codex = false
+  ~ notifications.notices.items[29].from_mod = false
+  ~ notifications.notices.items[29].id = 66
+  ~ notifications.notices.items[29].job_id = "f2"
+  ~ notifications.notices.items[29].kind = "job_finished"
+  ~ notifications.notices.items[29].machine = 0
+  ~ notifications.notices.items[29].pi_session_id = ""
+  ~ notifications.notices.items[29].place = ""
+  ~ notifications.notices.items[29].project_id = 0
+  ~ notifications.notices.items[29].read = false
+  ~ notifications.notices.items[29].run_dir = ""
+  ~ notifications.notices.items[29].session = 0
+  ~ notifications.notices.items[29].summary = ""
+  ~ notifications.notices.items[29].tab_id = 0
+  ~ notifications.notices.items[29].title = "Report"
+> {"type":"set_notifications","jobs":false}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 1
+  ~ settings.settings.bell_off[0] = "jobs"
+set later 11s
+set job f3 failed title=Quiet
+  ! notify "Quiet" "Job failed" kind=job session=0 tab=0 item="" rev=0 job="f3" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.os_sent = 30
+> {"type":"set_notifications","jobs":true}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+
+# -- a session's finished run is its own kind on the banner (its buttons, its grouping): behind
+# with Finished set to notify, and in front with always
+fixture session id=47 title=zeta tabs=471:pi.working
+set later 11s
+as panel:471
+> {"type":"pi.status","tab_id":471,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · zeta" "Finished" kind=finished session=47 tab=471 item="" rev=0 job="" front=false
+  [panel:471] {"ok":true}
+  ~ notifications.notices.burst_need = 0
+  ~ notifications.notices.items.# = 31
+  ~ notifications.notices.items[30].at = 1577837208000000000
+  ~ notifications.notices.items[30].claude = false
+  ~ notifications.notices.items[30].codex = false
+  ~ notifications.notices.items[30].from_mod = false
+  ~ notifications.notices.items[30].id = 68
+  ~ notifications.notices.items[30].job_id = ""
+  ~ notifications.notices.items[30].kind = "finished"
+  ~ notifications.notices.items[30].machine = 0
+  ~ notifications.notices.items[30].pi_session_id = "s47"
+  ~ notifications.notices.items[30].place = "/tmp/proj"
+  ~ notifications.notices.items[30].project_id = 0
+  ~ notifications.notices.items[30].read = false
+  ~ notifications.notices.items[30].run_dir = ""
+  ~ notifications.notices.items[30].session = 47
+  ~ notifications.notices.items[30].summary = ""
+  ~ notifications.notices.items[30].tab_id = 471
+  ~ notifications.notices.items[30].title = "zeta"
+  ~ notifications.notices.os_sent = 31
+  ~ tabs:47[0].agent = "idle"
+  ~ tabs:47[0].bridge_at = <now>
+  ~ tabs:47[0].status_key = 6
+  ~ tabs:47[0].status_since = <now>
+  ~ tabs:47[0].unseen = true
+as ui
+> {"type":"set_notifications","macos":{"finished":"always"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.finished = "always"
+set window front
+set later 11s
+as panel:471
+> {"type":"pi.status","tab_id":471,"agent":"working","waiting":false}
+  [panel:471] {"ok":true}
+  ~ tabs:47[0].agent = "working"
+  ~ tabs:47[0].bridge_at = <now> (changed)
+  ~ tabs:47[0].status_key = 1
+  ~ tabs:47[0].status_since = <now> (changed)
+  ~ tabs:47[0].unseen = false
+> {"type":"pi.status","tab_id":471,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · zeta" "Finished" kind=finished session=47 tab=471 item="" rev=0 job="" front=true
+  [panel:471] {"ok":true}
+  ~ notifications.notices.items.# = 32
+  ~ notifications.notices.items[31].at = 1577837219000000000
+  ~ notifications.notices.items[31].claude = false
+  ~ notifications.notices.items[31].codex = false
+  ~ notifications.notices.items[31].from_mod = false
+  ~ notifications.notices.items[31].id = 69
+  ~ notifications.notices.items[31].job_id = ""
+  ~ notifications.notices.items[31].kind = "finished"
+  ~ notifications.notices.items[31].machine = 0
+  ~ notifications.notices.items[31].pi_session_id = "s47"
+  ~ notifications.notices.items[31].place = "/tmp/proj"
+  ~ notifications.notices.items[31].project_id = 0
+  ~ notifications.notices.items[31].read = false
+  ~ notifications.notices.items[31].run_dir = ""
+  ~ notifications.notices.items[31].session = 47
+  ~ notifications.notices.items[31].summary = ""
+  ~ notifications.notices.items[31].tab_id = 471
+  ~ notifications.notices.items[31].title = "zeta"
+  ~ notifications.notices.os_sent = 32
+  ~ tabs:47[0].agent = "idle"
+  ~ tabs:47[0].bridge_at = <now> (changed)
+  ~ tabs:47[0].status_key = 6
+  ~ tabs:47[0].status_since = <now> (changed)
+  ~ tabs:47[0].unseen = true
+as ui
+> {"type":"set_notifications","macos":{"finished":"background"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.finished = "background"
+set window behind
 
 # -- a waiting entry's notification names a sole open action item that takes text (its rev), not a
 # choice without text, not one of two
@@ -2140,25 +2311,26 @@ set later 11s
 > {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
   ! notify "/tmp/proj · iota" "Waiting for you: Deploy to prod?" kind=waiting session=90 tab=901 item="ai-open" rev=1 job="" front=false
   [panel:901] {"ok":true}
-  ~ notifications.notices.items.# = 28
-  ~ notifications.notices.items[27].at = 1577837164000000000
-  ~ notifications.notices.items[27].claude = false
-  ~ notifications.notices.items[27].codex = false
-  ~ notifications.notices.items[27].from_mod = false
-  ~ notifications.notices.items[27].id = 65
-  ~ notifications.notices.items[27].job_id = ""
-  ~ notifications.notices.items[27].kind = "waiting"
-  ~ notifications.notices.items[27].machine = 0
-  ~ notifications.notices.items[27].pi_session_id = "s90"
-  ~ notifications.notices.items[27].place = "/tmp/proj"
-  ~ notifications.notices.items[27].project_id = 0
-  ~ notifications.notices.items[27].read = false
-  ~ notifications.notices.items[27].run_dir = ""
-  ~ notifications.notices.items[27].session = 90
-  ~ notifications.notices.items[27].summary = ""
-  ~ notifications.notices.items[27].tab_id = 901
-  ~ notifications.notices.items[27].title = "iota"
-  ~ notifications.notices.os_sent = 29
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 33
+  ~ notifications.notices.items[32].at = 1577837230000000000
+  ~ notifications.notices.items[32].claude = false
+  ~ notifications.notices.items[32].codex = false
+  ~ notifications.notices.items[32].from_mod = false
+  ~ notifications.notices.items[32].id = 71
+  ~ notifications.notices.items[32].job_id = ""
+  ~ notifications.notices.items[32].kind = "waiting"
+  ~ notifications.notices.items[32].machine = 0
+  ~ notifications.notices.items[32].pi_session_id = "s90"
+  ~ notifications.notices.items[32].place = "/tmp/proj"
+  ~ notifications.notices.items[32].project_id = 0
+  ~ notifications.notices.items[32].read = false
+  ~ notifications.notices.items[32].run_dir = ""
+  ~ notifications.notices.items[32].session = 90
+  ~ notifications.notices.items[32].summary = ""
+  ~ notifications.notices.items[32].tab_id = 901
+  ~ notifications.notices.items[32].title = "iota"
+  ~ notifications.notices.os_sent = 33
   ~ tabs:90[0].agent = "idle"
   ~ tabs:90[0].bridge_at = <now> (changed)
   ~ tabs:90[0].status_key = 3
@@ -2186,25 +2358,25 @@ set later 11s
 > {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
   ! notify "/tmp/proj · iota" "Waiting for you" kind=waiting session=90 tab=901 item="" rev=0 job="" front=false
   [panel:901] {"ok":true}
-  ~ notifications.notices.items.# = 29
-  ~ notifications.notices.items[28].at = 1577837175000000000
-  ~ notifications.notices.items[28].claude = false
-  ~ notifications.notices.items[28].codex = false
-  ~ notifications.notices.items[28].from_mod = false
-  ~ notifications.notices.items[28].id = 66
-  ~ notifications.notices.items[28].job_id = ""
-  ~ notifications.notices.items[28].kind = "waiting"
-  ~ notifications.notices.items[28].machine = 0
-  ~ notifications.notices.items[28].pi_session_id = "s90"
-  ~ notifications.notices.items[28].place = "/tmp/proj"
-  ~ notifications.notices.items[28].project_id = 0
-  ~ notifications.notices.items[28].read = false
-  ~ notifications.notices.items[28].run_dir = ""
-  ~ notifications.notices.items[28].session = 90
-  ~ notifications.notices.items[28].summary = ""
-  ~ notifications.notices.items[28].tab_id = 901
-  ~ notifications.notices.items[28].title = "iota"
-  ~ notifications.notices.os_sent = 30
+  ~ notifications.notices.items.# = 34
+  ~ notifications.notices.items[33].at = 1577837241000000000
+  ~ notifications.notices.items[33].claude = false
+  ~ notifications.notices.items[33].codex = false
+  ~ notifications.notices.items[33].from_mod = false
+  ~ notifications.notices.items[33].id = 72
+  ~ notifications.notices.items[33].job_id = ""
+  ~ notifications.notices.items[33].kind = "waiting"
+  ~ notifications.notices.items[33].machine = 0
+  ~ notifications.notices.items[33].pi_session_id = "s90"
+  ~ notifications.notices.items[33].place = "/tmp/proj"
+  ~ notifications.notices.items[33].project_id = 0
+  ~ notifications.notices.items[33].read = false
+  ~ notifications.notices.items[33].run_dir = ""
+  ~ notifications.notices.items[33].session = 90
+  ~ notifications.notices.items[33].summary = ""
+  ~ notifications.notices.items[33].tab_id = 901
+  ~ notifications.notices.items[33].title = "iota"
+  ~ notifications.notices.os_sent = 34
   ~ tabs:90[0].agent = "idle"
   ~ tabs:90[0].bridge_at = <now> (changed)
   ~ tabs:90[0].status_key = 3
@@ -2248,25 +2420,25 @@ set later 11s
 > {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
   ! notify "/tmp/proj · iota" "Waiting for you: Pick or explain" kind=waiting session=90 tab=901 item="ai-single-ft" rev=2 job="" front=false
   [panel:901] {"ok":true}
-  ~ notifications.notices.items.# = 30
-  ~ notifications.notices.items[29].at = 1577837186000000000
-  ~ notifications.notices.items[29].claude = false
-  ~ notifications.notices.items[29].codex = false
-  ~ notifications.notices.items[29].from_mod = false
-  ~ notifications.notices.items[29].id = 67
-  ~ notifications.notices.items[29].job_id = ""
-  ~ notifications.notices.items[29].kind = "waiting"
-  ~ notifications.notices.items[29].machine = 0
-  ~ notifications.notices.items[29].pi_session_id = "s90"
-  ~ notifications.notices.items[29].place = "/tmp/proj"
-  ~ notifications.notices.items[29].project_id = 0
-  ~ notifications.notices.items[29].read = false
-  ~ notifications.notices.items[29].run_dir = ""
-  ~ notifications.notices.items[29].session = 90
-  ~ notifications.notices.items[29].summary = ""
-  ~ notifications.notices.items[29].tab_id = 901
-  ~ notifications.notices.items[29].title = "iota"
-  ~ notifications.notices.os_sent = 31
+  ~ notifications.notices.items.# = 35
+  ~ notifications.notices.items[34].at = 1577837252000000000
+  ~ notifications.notices.items[34].claude = false
+  ~ notifications.notices.items[34].codex = false
+  ~ notifications.notices.items[34].from_mod = false
+  ~ notifications.notices.items[34].id = 73
+  ~ notifications.notices.items[34].job_id = ""
+  ~ notifications.notices.items[34].kind = "waiting"
+  ~ notifications.notices.items[34].machine = 0
+  ~ notifications.notices.items[34].pi_session_id = "s90"
+  ~ notifications.notices.items[34].place = "/tmp/proj"
+  ~ notifications.notices.items[34].project_id = 0
+  ~ notifications.notices.items[34].read = false
+  ~ notifications.notices.items[34].run_dir = ""
+  ~ notifications.notices.items[34].session = 90
+  ~ notifications.notices.items[34].summary = ""
+  ~ notifications.notices.items[34].tab_id = 901
+  ~ notifications.notices.items[34].title = "iota"
+  ~ notifications.notices.os_sent = 35
   ~ tabs:90[0].agent = "idle"
   ~ tabs:90[0].bridge_at = <now> (changed)
   ~ tabs:90[0].status_key = 3
@@ -2296,25 +2468,25 @@ set later 11s
 > {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
   ! notify "/tmp/proj · iota" "Waiting for you" kind=waiting session=90 tab=901 item="" rev=0 job="" front=false
   [panel:901] {"ok":true}
-  ~ notifications.notices.items.# = 31
-  ~ notifications.notices.items[30].at = 1577837197000000000
-  ~ notifications.notices.items[30].claude = false
-  ~ notifications.notices.items[30].codex = false
-  ~ notifications.notices.items[30].from_mod = false
-  ~ notifications.notices.items[30].id = 68
-  ~ notifications.notices.items[30].job_id = ""
-  ~ notifications.notices.items[30].kind = "waiting"
-  ~ notifications.notices.items[30].machine = 0
-  ~ notifications.notices.items[30].pi_session_id = "s90"
-  ~ notifications.notices.items[30].place = "/tmp/proj"
-  ~ notifications.notices.items[30].project_id = 0
-  ~ notifications.notices.items[30].read = false
-  ~ notifications.notices.items[30].run_dir = ""
-  ~ notifications.notices.items[30].session = 90
-  ~ notifications.notices.items[30].summary = ""
-  ~ notifications.notices.items[30].tab_id = 901
-  ~ notifications.notices.items[30].title = "iota"
-  ~ notifications.notices.os_sent = 32
+  ~ notifications.notices.items.# = 36
+  ~ notifications.notices.items[35].at = 1577837263000000000
+  ~ notifications.notices.items[35].claude = false
+  ~ notifications.notices.items[35].codex = false
+  ~ notifications.notices.items[35].from_mod = false
+  ~ notifications.notices.items[35].id = 74
+  ~ notifications.notices.items[35].job_id = ""
+  ~ notifications.notices.items[35].kind = "waiting"
+  ~ notifications.notices.items[35].machine = 0
+  ~ notifications.notices.items[35].pi_session_id = "s90"
+  ~ notifications.notices.items[35].place = "/tmp/proj"
+  ~ notifications.notices.items[35].project_id = 0
+  ~ notifications.notices.items[35].read = false
+  ~ notifications.notices.items[35].run_dir = ""
+  ~ notifications.notices.items[35].session = 90
+  ~ notifications.notices.items[35].summary = ""
+  ~ notifications.notices.items[35].tab_id = 901
+  ~ notifications.notices.items[35].title = "iota"
+  ~ notifications.notices.os_sent = 36
   ~ tabs:90[0].agent = "idle"
   ~ tabs:90[0].bridge_at = <now> (changed)
   ~ tabs:90[0].status_key = 3
@@ -2363,6 +2535,36 @@ show snapshot settings.bell.finished settings.bell.jobs settings.bell.os setting
   settings.bell.macos.waiting = never
   settings.bell.sound.errors = basso
   settings.bell.sound.waiting = none
+set fresh_settings
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_off[1] gone
+  ~ settings.settings.bell_os.errors = "default"
+  ~ settings.settings.bell_os.finished = "default"
+  ~ settings.settings.bell_os.jobs = "default"
+  ~ settings.settings.bell_os.waiting = "default"
+  ~ settings.settings.bell_os_off = false
+  ~ settings.settings.bell_sound.errors = "default"
+  ~ settings.settings.bell_sound.waiting = "default"
+set restore
+  @ workspace.json settings.bell.macos.finished gone
+  ~ settings.settings.bell_off.# = 2
+  ~ settings.settings.bell_off[0] = "finished"
+  ~ settings.settings.bell_off[1] = "jobs"
+  ~ settings.settings.bell_os.errors = "never"
+  ~ settings.settings.bell_os.jobs = "never"
+  ~ settings.settings.bell_os.waiting = "never"
+  ~ settings.settings.bell_os_off = true
+  ~ settings.settings.bell_sound.errors = "basso"
+  ~ settings.settings.bell_sound.waiting = "none"
+show channels
+  Finished: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Waiting: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Error: behind bell=true os=false sound=Basso front bell=true os=false sound=None
+  Exited: behind bell=true os=false sound=Basso front bell=true os=false sound=None
+  Job_Finished: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Needs_You: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Failed: behind bell=false os=false sound=None front bell=false os=false sound=None
 > {"type":"set_notifications","macos":{"finished":"always","waiting":"background"},"sound":{"errors":"basso","waiting":"glass"}}
   [ui] {"ok":true}
   @ workspace.json settings.bell.macos.finished = "always"

@@ -27,7 +27,7 @@ when ODIN_OS == .Darwin {
 }
 
 @(private = "file")
-wt_tmpl_root: string
+wt_tmpl_root, wt_tmpl_linked: string
 
 @(private = "file")
 wt_clone_dir :: proc(src, dst: string) -> bool {
@@ -42,98 +42,109 @@ wt_clone_dir :: proc(src, dst: string) -> bool {
 }
 
 @(private = "file")
-wt_ensure_template :: proc(tmp: string) -> bool {
-	if wt_tmpl_root != "" && os.is_dir(wt_tmpl_root) do return true
-	root := fmt.aprintf("%s/deckhand-wt-tmpl-%d-%d", strings.trim_right(tmp, "/"), posix.getpid(), time.now()._nsec)
-	os.make_directory_all(fmt.tprintf("%s/home", root))
-	os.set_env("HOME", fmt.tprintf("%s/home", root))
-	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
+wt_ensure_template :: proc(t: ^testing.T) {
+	if wt_tmpl_root != "" do return
+	// Only immutable sources outlive this test, under the test process's private TMPDIR.
+	if core.test_tmp_root == "" do testing.fail_now(t, "no test process temp folder")
+	root := fmt.aprintf("%s/deckhand-wt-tmpl-%d", core.test_tmp_root, time.now()._nsec)
+	linked := fmt.aprintf("%s-linked", root)
 	main := fmt.tprintf("%s/proj", root)
 	merged := fmt.tprintf("%s/proj-merged", root)
 	dirty := fmt.tprintf("%s/proj-dirty", root)
 	detached := fmt.tprintf("%s/proj-detached", root)
 	gone := fmt.tprintf("%s/proj-gone", root)
 	unmerged := fmt.tprintf("%s/proj-unmerged", root)
-	os.make_directory_all(main)
-	if !git_ok(main, "init", "-q") do return false
-	wt_write(fmt.tprintf("%s/a.txt", main), "a\n")
-	wt_write(fmt.tprintf("%s/.gitignore", main), "node_modules/\ndist/\n.env*\n")
-	git_ok(main, "add", ".")
-	git_ok(main, "commit", "-qm", "init")
-	git_ok(main, "branch", "-M", "main")
+	if os.make_directory_all(main) != nil do testing.fail_now(t, main)
+	wt_git(t, main, "init", "-q")
+	wt_write(t, fmt.tprintf("%s/a.txt", main), "a\n")
+	wt_write(t, fmt.tprintf("%s/.gitignore", main), "node_modules/\ndist/\n.env*\n")
+	wt_git(t, main, "add", ".")
+	wt_git(t, main, "commit", "-qm", "init")
+	wt_git(t, main, "worktree", "add", "-q", "-b", "merged-wt", merged)
+	wt_git(t, main, "worktree", "add", "-q", "-b", "feature", dirty)
+	wt_write(t, fmt.tprintf("%s/f.txt", dirty), "f\n")
+	wt_git(t, dirty, "add", ".")
+	wt_git(t, dirty, "commit", "-qm", "feature work")
+	wt_write(t, fmt.tprintf("%s/a.txt", dirty), "changed\n") // dirty
+	wt_write(t, fmt.tprintf("%s/new.txt", dirty), "untracked\n")
+	// Most tests need real links but not the extra checkouts (each costs git
+	// status on every scan, and a detached HEAD also costs git rev-list).
+	if !wt_clone_dir(root, linked) do testing.fail_now(t, "copy linked worktree template")
 	// a branch without a worktree, one commit ahead of main
-	git_ok(main, "checkout", "-q", "-b", "topic")
-	wt_write(fmt.tprintf("%s/t.txt", main), "t\n")
-	git_ok(main, "add", ".")
-	git_ok(main, "commit", "-qm", "topic work")
-	git_ok(main, "checkout", "-q", "main")
-	git_ok(main, "branch", "lonely") // merged, no worktree
-	git_ok(main, "worktree", "add", "-q", "-b", "merged-wt", merged)
-	git_ok(main, "worktree", "add", "-q", "-b", "feature", dirty)
-	wt_write(fmt.tprintf("%s/f.txt", dirty), "f\n")
-	git_ok(dirty, "add", ".")
-	git_ok(dirty, "commit", "-qm", "feature work")
-	wt_write(fmt.tprintf("%s/a.txt", dirty), "changed\n") // dirty
-	wt_write(fmt.tprintf("%s/new.txt", dirty), "untracked\n")
-	git_ok(main, "worktree", "add", "-q", "--detach", detached, "HEAD")
-	git_ok(main, "worktree", "add", "-q", "-b", "gone-wt", gone)
-	os.remove_all(gone)
-	git_ok(main, "worktree", "add", "-q", "-b", "unmerged", unmerged)
-	wt_write(fmt.tprintf("%s/u.txt", unmerged), "u\n")
-	git_ok(unmerged, "add", ".")
-	git_ok(unmerged, "commit", "-qm", "unmerged work")
-	wt_tmpl_root = root
-	return true
+	wt_git(t, main, "checkout", "-q", "-b", "topic")
+	wt_write(t, fmt.tprintf("%s/t.txt", main), "t\n")
+	wt_git(t, main, "add", ".")
+	wt_git(t, main, "commit", "-qm", "topic work")
+	wt_git(t, main, "checkout", "-q", "main")
+	wt_git(t, main, "branch", "lonely") // merged, no worktree
+	wt_git(t, main, "worktree", "add", "-q", "--detach", detached, "HEAD")
+	wt_git(t, main, "worktree", "add", "-q", "-b", "gone-wt", gone)
+	if os.remove_all(gone) != nil do testing.fail_now(t, gone)
+	wt_git(t, main, "worktree", "add", "-q", "-b", "unmerged", unmerged)
+	wt_write(t, fmt.tprintf("%s/u.txt", unmerged), "u\n")
+	wt_git(t, unmerged, "add", ".")
+	wt_git(t, unmerged, "commit", "-qm", "unmerged work")
+	wt_tmpl_root, wt_tmpl_linked = root, linked
 }
 
 @(private = "file")
 Wt_Fixture :: struct {
 	root, main, merged, dirty, detached, gone, unmerged: string,
-	old_home:                                           string,
 }
 
 @(private = "file")
-git_ok :: proc(dir: string, args: ..string) -> bool {
+wt_git :: proc(t: ^testing.T, dir: string, args: ..string) {
 	full := make([dynamic]string, context.temp_allocator)
 	append(&full, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main")
 	append(&full, ..args)
 	_, ok := core.git_run(dir, ..full[:])
-	return ok
+	if !ok do testing.fail_now(t, fmt.tprintf("git %v failed in %s", args, dir))
 }
 
 @(private = "file")
-wt_write :: proc(path, text: string) {_ = os.write_entire_file(path, transmute([]u8)text)}
+wt_write :: proc(t: ^testing.T, path, text: string) {
+	if os.write_entire_file(path, transmute([]u8)text) != nil do testing.fail_now(t, path)
+}
 
 // A clean State with the repository as a project and an open session in
 // the main checkout. ok = false without git.
 @(private = "file")
-wt_setup :: proc() -> (f: Wt_Fixture, ok: bool) {
+wt_setup :: proc(t: ^testing.T, full := false) -> (f: Wt_Fixture, ok: bool) {
 	context.allocator = tk_window_reset()
 	core.files_refresh()
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	made := fmt.tprintf("%s/deckhand-wt-test-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	// a fake HOME: git reads no user config here
-	f.old_home = strings.clone(os.get_env("HOME", context.temp_allocator))
-	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
-	if !wt_ensure_template(tmp) || !wt_clone_dir(wt_tmpl_root, made) do return f, false
-	f.root = core.fs_real(made, context.allocator)
-	ensure(strings.contains(f.root, "/deckhand-wt-test-") && os.is_directory(f.root), "worktree tests: no temp folder")
-	os.make_directory_all(fmt.tprintf("%s/home", f.root))
-	os.set_env("HOME", fmt.tprintf("%s/home", f.root))
+	for dir in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) {
+		if !core.exe_in(dir, "git") do continue
+		ok = true
+		break
+	}
+	if !ok do return f, false
+	// Register cleanup before anything can fail, including a partial clone.
+	parent := core.tk_dir(t, "deckhand-wt-test")
+	core.tk_env(t, "HOME", parent)
+	core.tk_env(t, "GIT_CONFIG_NOSYSTEM", "1")
+	wt_ensure_template(t)
+	f.root = fmt.aprintf("%s/repo", parent)
+	if !wt_clone_dir(full ? wt_tmpl_root : wt_tmpl_linked, f.root) do testing.fail_now(t, "copy worktree fixture")
+	if !strings.contains(f.root, "/deckhand-wt-test-") || !os.is_directory(f.root) do testing.fail_now(t, "worktree tests: no temp folder")
+	home := fmt.tprintf("%s/home", f.root)
+	if os.make_directory_all(home) != nil do testing.fail_now(t, home)
+	os.set_env("HOME", home)
 	f.main = fmt.aprintf("%s/proj", f.root)
 	f.merged = fmt.aprintf("%s/proj-merged", f.root)
 	f.dirty = fmt.aprintf("%s/proj-dirty", f.root)
-	f.detached = fmt.aprintf("%s/proj-detached", f.root)
-	f.gone = fmt.aprintf("%s/proj-gone", f.root)
-	f.unmerged = fmt.aprintf("%s/proj-unmerged", f.root)
-	// git worktrees store absolute paths in only two tiny files per worktree: rewrite them
-	// to this test's cloned root so every test gets a fresh, isolated 6-worktree repo.
+	// Git stores absolute paths in two tiny files per linked checkout. Repoint
+	// both to this test's private copy before running any commands in it.
 	for name in ([]string{"proj-merged", "proj-dirty", "proj-detached", "proj-unmerged"}) {
-		wt_write(fmt.tprintf("%s/%s/.git", f.root, name), fmt.tprintf("gitdir: %s/.git/worktrees/%s\n", f.main, name))
-		wt_write(fmt.tprintf("%s/.git/worktrees/%s/gitdir", f.main, name), fmt.tprintf("%s/%s/.git\n", f.root, name))
+		if !full && (name == "proj-detached" || name == "proj-unmerged") do continue
+		wt_write(t, fmt.tprintf("%s/%s/.git", f.root, name), fmt.tprintf("gitdir: %s/.git/worktrees/%s\n", f.main, name))
+		wt_write(t, fmt.tprintf("%s/.git/worktrees/%s/gitdir", f.main, name), fmt.tprintf("%s/%s/.git\n", f.root, name))
 	}
-	wt_write(fmt.tprintf("%s/.git/worktrees/proj-gone/gitdir", f.main), fmt.tprintf("%s/proj-gone/.git\n", f.root))
+	if full {
+		f.detached = fmt.aprintf("%s/proj-detached", f.root)
+		f.gone = fmt.aprintf("%s/proj-gone", f.root)
+		f.unmerged = fmt.aprintf("%s/proj-unmerged", f.root)
+		wt_write(t, fmt.tprintf("%s/.git/worktrees/proj-gone/gitdir", f.main), fmt.tprintf("%s/.git\n", f.gone))
+	}
 	append(&state.projects, core.Project{id = core.new_id(), cwd = strings.clone(f.main), label = "proj"})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("w-1"), project_id = state.projects[0].id, cwd = strings.clone(f.main)}
 	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Exited})
@@ -144,15 +155,12 @@ wt_setup :: proc() -> (f: Wt_Fixture, ok: bool) {
 }
 
 @(private = "file")
-wt_teardown :: proc(f: Wt_Fixture) {
-	os.set_env("HOME", f.old_home)
-	os.unset_env("GIT_CONFIG_NOSYSTEM")
+wt_teardown :: proc() {
 	for _, t in core.terms {
 		core.term_free(t)
 		free(t)
 	}
 	clear(&core.terms)
-	os.remove_all(f.root)
 }
 
 // Scans the repository holding dir now (no gap) and waits for the result.
@@ -175,8 +183,8 @@ wt_scan_now :: proc(dir: string) -> ^core.Wt_Repo {
 @(test)
 wt_scan_lists_checkouts_and_branches :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t, full = true)
+	defer wt_teardown()
 	if !ok do return // no git here
 	r := wt_scan_now(f.main)
 	if !testing.expect(t, r != nil && r.loaded, "scanned") do return
@@ -259,8 +267,8 @@ wt_scan_lists_checkouts_and_branches :: proc(t: ^testing.T) {
 @(test)
 wt_detected_from_inside_a_worktree :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t, full = true)
+	defer wt_teardown()
 	if !ok do return
 	// the session runs in the dirty worktree (a project of its own)
 	s := &state.open_sessions[0]
@@ -284,15 +292,15 @@ wt_detected_from_inside_a_worktree :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.wt_where(fmt.tprintf("%s/sub", f.dirty)).top, f.dirty)
 	// not a repository
 	plain := fmt.tprintf("%s/plain", f.root)
-	os.make_directory_all(plain)
+	if os.make_directory_all(plain) != nil do testing.fail_now(t, plain)
 	testing.expect_value(t, core.wt_where(plain).common, "")
 }
 
 @(test)
 wt_files_set_root :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t)
+	defer wt_teardown()
 	if !ok do return
 	testing.expect_value(t, core.files_root(), f.main)
 	// a script before the scan: refused until git listed the worktrees
@@ -309,7 +317,7 @@ wt_files_set_root :: proc(t: ^testing.T) {
 	// refusals: not a checkout of this repository; a base that is not a project
 	other := fmt.tprintf("%s/other", f.root)
 	os.make_directory_all(other)
-	git_ok(other, "init", "-q")
+	wt_git(t, other, "init", "-q")
 	testing.expect_value(t, core.run_command(core.Files_Set_Root{path = other}, {kind = .Script}).error, "not a checkout of the project's repository")
 	testing.expect_value(t, core.run_command(core.Files_Set_Root{path = fmt.tprintf("%s/d", f.merged)}, {kind = .Script}).error, "not a checkout of the project's repository")
 	testing.expect_value(t, core.run_command(core.Files_Set_Root{base = f.dirty, path = f.merged}, {kind = .Script}).error, "base must be a project or session folder")
@@ -325,14 +333,14 @@ wt_files_set_root :: proc(t: ^testing.T) {
 	core.run_command(core.Files_Set_Root{path = f.merged}, {kind = .Script})
 	os.remove_all(f.merged)
 	testing.expect_value(t, core.files_root(), f.main)
-	git_ok(f.main, "worktree", "prune")
+	wt_git(t, f.main, "worktree", "prune")
 	wt_scan_now(f.main)
 	for c in state.files.checkouts do testing.expect(t, c.path != f.merged, "dropped")
 	// a window process with a separate core: the choice is the core's State, so the scan asks the
 	// core to drop it (Files_Set_Root back to the project) and leaves the replica alone
 	testing.expect(t, core.run_command(core.Files_Set_Root{path = f.dirty}, {kind = .Script}).ok)
 	os.remove_all(f.dirty)
-	git_ok(f.main, "worktree", "prune")
+	wt_git(t, f.main, "worktree", "prune")
 	@(static) asked: string
 	asked = ""
 	core.replica_process = true
@@ -367,8 +375,8 @@ cleanup :: proc(path: string, token := "") -> (err, summary, tok: string) {
 @(test)
 wt_cleanup_refusals_and_confirmation :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t, full = true)
+	defer wt_teardown()
 	if !ok do return
 	wt_scan_now(f.main)
 	// never for scripts, agents or pi tabs (tests/authority/matrix.golden)
@@ -390,13 +398,13 @@ wt_cleanup_refusals_and_confirmation :: proc(t: ^testing.T) {
 	hooks := fmt.tprintf("%s/.git/hooks", f.main)
 	os.make_directory_all(hooks)
 	marker := fmt.tprintf("%s/hook-ran", f.root)
-	wt_write(fmt.tprintf("%s/reference-transaction", hooks), fmt.tprintf("#!/bin/sh\ntouch '%s'\n", marker))
-	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/reference-transaction", hooks), context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	wt_write(t, fmt.tprintf("%s/reference-transaction", hooks), fmt.tprintf("#!/bin/sh\ntouch '%s'\n", marker))
+	if posix.chmod(fmt.ctprintf("%s/reference-transaction", hooks), {.IRUSR, .IWUSR, .IXUSR}) != .OK do testing.fail_now(t, "make hook executable")
 	// ignored files go too: listed in the question
 	os.make_directory_all(fmt.tprintf("%s/node_modules/pkg", f.merged))
-	wt_write(fmt.tprintf("%s/node_modules/pkg/index.js", f.merged), "x")
+	wt_write(t, fmt.tprintf("%s/node_modules/pkg/index.js", f.merged), "x")
 	os.make_directory_all(fmt.tprintf("%s/dist", f.merged))
-	wt_write(fmt.tprintf("%s/dist/app.js", f.merged), "x")
+	wt_write(t, fmt.tprintf("%s/dist/app.js", f.merged), "x")
 	// the user: the checks run on a worker (pending; the row shows it), then the confirmation bar asks
 	pr := core.run_command(core.Worktree_Cleanup{path = f.merged}, {kind = .UI})
 	testing.expect(t, pr.ok && pr.pending, "checked on a worker")
@@ -425,20 +433,22 @@ wt_cleanup_refusals_and_confirmation :: proc(t: ^testing.T) {
 @(test)
 wt_cleanup_refuses_secrets_and_unsaved_edits :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t)
+	defer wt_teardown()
 	if !ok do return
 	wt_scan_now(f.main)
 	err :: proc(path: string) -> string {e, _, _ := cleanup(path); return e}
 	// an ignored .env: never deleted with the worktree
-	wt_write(fmt.tprintf("%s/.env", f.merged), "TOKEN=dummy\n")
-	testing.expect(t, strings.contains(err(f.merged), "secret"), err(f.merged))
-	os.remove(fmt.tprintf("%s/.env", f.merged))
+	wt_write(t, fmt.tprintf("%s/.env", f.merged), "TOKEN=dummy\n")
+	e := err(f.merged)
+	testing.expect(t, strings.contains(e, "secret"), e)
+	if os.remove(fmt.tprintf("%s/.env", f.merged)) != nil do testing.fail_now(t, "remove ignored file")
 	// also inside an ignored folder
 	os.make_directory_all(fmt.tprintf("%s/dist/conf", f.merged))
-	wt_write(fmt.tprintf("%s/dist/conf/.env.local", f.merged), "TOKEN=dummy\n")
-	testing.expect(t, strings.contains(err(f.merged), "secret"), err(f.merged))
-	os.remove_all(fmt.tprintf("%s/dist", f.merged))
+	wt_write(t, fmt.tprintf("%s/dist/conf/.env.local", f.merged), "TOKEN=dummy\n")
+	e = err(f.merged)
+	testing.expect(t, strings.contains(e, "secret"), e)
+	if os.remove_all(fmt.tprintf("%s/dist", f.merged)) != nil do testing.fail_now(t, "remove ignored folder")
 	// an editor tab with unsaved changes under it
 	testing.expect(t, core.run_command(core.Files_Set_Root{path = f.merged}, {kind = .UI}).ok)
 	r := core.run_command(core.Open_File{path = fmt.tprintf("%s/a.txt", f.merged)}, {kind = .UI})
@@ -452,11 +462,11 @@ wt_cleanup_refuses_secrets_and_unsaved_edits :: proc(t: ^testing.T) {
 @(test)
 wt_full_refs :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t, full = true)
+	defer wt_teardown()
 	if !ok do return
 	// a tag named like the default branch, at the unmerged branch's commit
-	git_ok(f.main, "tag", "main", "unmerged")
+	wt_git(t, f.main, "tag", "main", "unmerged")
 	r := wt_scan_now(f.main)
 	if c := core.wt_checkout(r, f.unmerged); testing.expect(t, c != nil) {
 		testing.expect(t, !c.merged, "not merged into the branch main")
@@ -469,14 +479,14 @@ wt_full_refs :: proc(t: ^testing.T) {
 @(test)
 wt_crafted_git_file_is_not_a_checkout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t)
+	defer wt_teardown()
 	if !ok do return
 	wt_scan_now(f.main)
 	// a folder whose .git file claims the merged worktree's gitdir
 	fake := fmt.tprintf("%s/fake", f.root)
 	os.make_directory_all(fake)
-	wt_write(fmt.tprintf("%s/.git", fake), fmt.tprintf("gitdir: %s/.git/worktrees/proj-merged\n", f.main))
+	wt_write(t, fmt.tprintf("%s/.git", fake), fmt.tprintf("gitdir: %s/.git/worktrees/proj-merged\n", f.main))
 	testing.expect(t, !core.run_command(core.Files_Set_Root{path = fake}, {kind = .Script}).ok, "crafted .git file")
 	testing.expect(t, !core.run_command(core.Files_Set_Root{path = fake}, {kind = .UI}).ok, "crafted .git file (user)")
 	testing.expect(t, !core.run_command(core.New_Shell_Tab{session = state.open_sessions[0].id, cwd = fake}, {kind = .Script}).ok, "no shell there")
@@ -485,11 +495,11 @@ wt_crafted_git_file_is_not_a_checkout :: proc(t: ^testing.T) {
 	// a .git symlink to the project's .git
 	link := fmt.tprintf("%s/link", f.root)
 	os.make_directory_all(link)
-	posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/.git", f.main), context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/.git", link), context.temp_allocator))
+	if posix.symlink(fmt.ctprintf("%s/.git", f.main), fmt.ctprintf("%s/.git", link)) != .OK do testing.fail_now(t, "symlink .git")
 	testing.expect(t, !core.run_command(core.Files_Set_Root{path = link}, {kind = .Script}).ok, ".git symlink")
 	// a worktree made after the last scan: a script waits for the scan to list it
 	late := fmt.tprintf("%s/proj-late", f.root)
-	git_ok(f.main, "worktree", "add", "-q", "-b", "late", late)
+	wt_git(t, f.main, "worktree", "add", "-q", "-b", "late", late)
 	testing.expect(t, !core.run_command(core.Files_Set_Root{path = late}, {kind = .Script}).ok, "not listed yet")
 	wt_scan_now(f.main)
 	r := core.run_command(core.Files_Set_Root{path = late}, {kind = .Script})
@@ -499,14 +509,14 @@ wt_crafted_git_file_is_not_a_checkout :: proc(t: ^testing.T) {
 @(test)
 wt_list_from_a_pi_tab_is_its_own_project :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t)
+	defer wt_teardown()
 	if !ok do return
 	pitab := state.open_sessions[0].tabs[0].id
 	// another project's session is on screen
 	other := fmt.tprintf("%s/other", f.root)
 	os.make_directory_all(other)
-	git_ok(other, "init", "-q")
+	wt_git(t, other, "init", "-q")
 	append(&state.projects, core.Project{id = core.new_id(), cwd = strings.clone(other), label = "other"})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("o-1"), project_id = state.projects[1].id, cwd = strings.clone(other)}
 	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Exited})
@@ -523,8 +533,8 @@ wt_list_from_a_pi_tab_is_its_own_project :: proc(t: ^testing.T) {
 @(test)
 wt_restore_session_once :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t)
+	defer wt_teardown()
 	if !ok do return
 	p := state.projects[0]
 	r1 := core.run_command(core.Restore_Session{project_id = p.id, pi_session_id = "wt-s", cwd = f.dirty})
@@ -537,10 +547,10 @@ wt_restore_session_once :: proc(t: ^testing.T) {
 @(test)
 wt_session_in_a_worktree :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t, full = true)
+	defer wt_teardown()
 	if !ok do return
-	os.set_env("SHELL", "/bin/sh")
+	core.tk_env(t, "SHELL", "/bin/sh")
 	core.tk_env(t, "DECKHAND_CMD", "sleep 5")
 	wt_scan_now(f.main)
 	p := state.projects[0]
@@ -564,14 +574,15 @@ wt_session_in_a_worktree :: proc(t: ^testing.T) {
 @(test)
 wt_claude_session_in_a_worktree :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	f, ok := wt_setup()
-	defer wt_teardown(f)
+	f, ok := wt_setup(t)
+	defer wt_teardown()
 	if !ok do return
-	os.set_env("SHELL", "/bin/sh")
-	os.set_env("DECKHAND_CLAUDE_CMD", "sleep 5")
-	defer os.set_env("DECKHAND_CLAUDE_CMD", "sleep 30")
+	core.tk_env(t, "SHELL", "/bin/sh")
+	core.tk_env(t, "DECKHAND_CLAUDE_CMD", "sleep 5")
 	wd, _ := os.get_working_directory(context.temp_allocator)
-	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
+	core.tk_env(t, "DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
+	found := core.harness_found[.Claude]
+	defer core.harness_found[.Claude] = found
 	core.harness_found[.Claude] = .Yes
 	wt_scan_now(f.main)
 	p := state.projects[0]

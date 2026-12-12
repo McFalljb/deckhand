@@ -15,7 +15,8 @@ package core
 //                           its count of words (Tr_Verb); any other is the script's mistake
 //   as CALLER               ui | ui:web | ui:hub | control | control:hub | control:TAB (bound to a tab
 //                           there is, as Atlas's control token) | script | internal | panel:TAB[:claude] |
-//                           app:TAB | mod:ID[:CAP,CAP..] (Mod_Cap names, all: every one; default display)
+//                           app:TAB | mod:ID[:CAP,CAP..] (Mod_Cap names, all: every one; default display) |
+//                           mod:ID:token (the mod's own socket token, its host's: revoked, refused)
 //   > JSON                  run as the caller; $rep(N,TEXT) is TEXT N times, comma-joined (%d = 1..N;
 //                           TEXT ends at the first `)` and must be whole: no `)` inside it; in a
 //                           fixture, set, show or check line too); $last(PATH) the field at PATH of
@@ -103,6 +104,7 @@ Tr :: struct {
 	masks:     [dynamic]Tr_Mask, // mask NAME REGEX: what is random (a backup's name) written as <NAME>
 	last:      map[string]string, // the data of the last reply that had some, flattened ($last(PATH))
 	files_shown: [dynamic]string, // files GLOB..: the files under the home `@` lines write (-GLOB: not those)
+	mod_tokens: map[string]u64, // mod:ID:token: the token the mods' host minted for that mod, at its first use
 }
 
 // The stubs $sent names: the action-items bridge's request, Send now's prompt's request, the last
@@ -480,6 +482,13 @@ TR_SETS := [?]Tr_Verb {
 		}
 		m.first_seen_ts, m.last_used_ts = tr_now()._nsec / 1e9 - i64(tr_u64(args[1])) * 86400, 0
 	}},
+	// ledger_ago SECONDS: every ledger change made SECONDS ago (the mods' undo circuit breaker's
+	// 7-day window; before a resume, its watermark after them)
+	{"ledger_ago", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
+		n, ok := strconv.parse_i64(args[0] if len(args) == 1 else "", 10)
+		if !ok || n <= 0 do tr_fail(tr, "set ledger_ago SECONDS")
+		else do ledger_set_change_ts_for_test("", time.now()._nsec / 1e9 - n)
+	}},
 	// skills_sync: the skills exported to the harnesses again (skills_sync_harnesses, as at a start)
 	{"skills_sync", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
 		if _, err := skills_sync_harnesses(); err != "" do tr_fail(tr, fmt.tprintf("skills_sync: %s", err))
@@ -658,7 +667,15 @@ tr_caller :: proc(tr: ^Tr, s: string) -> (c: Caller, ok: bool) {
 	case "mod":
 		ok = (n == 2 || n == 3) && p[1] != ""
 		c = {kind = .Mod, mod_id = p[1], mod_caps = {.Display}}
-		if ok && n == 3 {
+		if ok && n == 3 && p[2] == "token" {
+			// the mod's own socket token (its host's, its manifest's caps): revoked, it stays so
+			id, had := tr.mod_tokens[p[1]]
+			if !had {
+				id, ok = socket_mod_token_id_for_test(p[1])
+				if ok do tr.mod_tokens[strings.clone(p[1])] = id
+			}
+			c.mod_caps, c.mod_token_id = MOD_CAPS_ALL, id
+		} else if ok && n == 3 {
 			c.mod_caps = {}
 			for name in strings.split(p[2], ",", context.temp_allocator) {
 				if name == "all" {
@@ -671,7 +688,7 @@ tr_caller :: proc(tr: ^Tr, s: string) -> (c: Caller, ok: bool) {
 			}
 		}
 	}
-	if !ok do tr_fail(tr, fmt.tprintf("no caller %q: ui[:web|:hub] control[:hub|:TAB] script internal panel:TAB[:claude] app:TAB mod:ID[:CAP,..]", s))
+	if !ok do tr_fail(tr, fmt.tprintf("no caller %q: ui[:web|:hub] control[:hub|:TAB] script internal panel:TAB[:claude] app:TAB mod:ID[:CAP,..|:token]", s))
 	return
 }
 
@@ -1565,6 +1582,8 @@ tr_stop :: proc(tr: ^Tr) {
 		regex.destroy(m.re)
 	}
 	delete(tr.masks)
+	for id, _ in tr.mod_tokens do delete(id)
+	delete(tr.mod_tokens)
 	ledger_write_fail_hook = nil // set ledger fail
 	action_item_bridge_send = socket_bridge_send_raw
 	platform.notify = nil
@@ -1738,6 +1757,8 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"set a field of no mod", "no such mod", {"fixture home", "fixture notes", "fixture mods", "set mod:nope.use_count 1"}, nil},
 		{"set a field of no project", "no such project", {"set project:9.missing true"}, nil},
 		{"show subagent_export of no harness", "show subagent_export HARNESS [CWD]", {"show subagent_export"}, nil},
+		{"ledger_ago without seconds", "set ledger_ago SECONDS", {"set ledger_ago soon"}, nil},
+		{"a mod's token when it has none", "no caller \"mod:ghost:token\"", {"as mod:ghost:token"}, nil},
 		{"skills_sync that fails", "skills_sync:", {"fixture home", "fixture notes", "fixture file data/harness-skills x", "set skills_sync"}, nil},
 		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
@@ -1830,6 +1851,21 @@ cmd_harness_area_rows :: proc(t: ^testing.T) {
 	testing.expectf(t, len(lines) == 1 && lines[0] == fmt.tprintf("@ l1 -> %s", long), "%v", lines)
 	_, ok := tr_link_target(fmt.tprintf("%s/data/mod-state.json", tr.home))
 	testing.expect(t, !ok, "a file that is not a link: no target")
+
+	// set ledger_ago: the ledger's changes that old (the breaker's 7-day window sees it)
+	tr_run(&tr, {"set ledger_ago 518400"})
+	testing.expect_value(t, mod_check_circuit_breaker(apply_pause = false).total_agent_changes, 1)
+	tr_run(&tr, {"set ledger_ago 691200"})
+	testing.expect_value(t, mod_check_circuit_breaker(apply_pause = false).total_agent_changes, 0)
+
+	// mod:ID:token: the token the mods' host minted for the mod; revoked, still that one
+	host_tok, has_tok := socket_mod_token_id_for_test("m1")
+	c, cok := tr_caller(&tr, "mod:m1:token")
+	testing.expect(t, has_tok && cok && c.mod_token_id == host_tok && c.mod_caps == MOD_CAPS_ALL, "the host's token")
+	socket_revoke_mod_token("m1")
+	c, cok = tr_caller(&tr, "mod:m1:token")
+	_, alive := socket_mod_token_live(c.mod_token_id)
+	testing.expect(t, cok && c.mod_token_id == host_tok && !alive, "revoked: the same token, refused")
 	testing.expect_value(t, tr.failures, 0)
 }
 

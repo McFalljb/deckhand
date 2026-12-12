@@ -4,6 +4,7 @@ package core
 // allowed, every other refused), its guards, compare-and-set, the file (unreadable kept aside,
 // one bad entry skipped, a newer Deckhand's file not lost, the 300 cap, pruning) and fix_seed.
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -471,4 +472,100 @@ loop_fix_seed_retro :: proc(t: ^testing.T) {
 	// the seeds survive a restart
 	loop_store_reset_for_test()
 	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 7)
+}
+
+// What is checked is what the file reads back: an invalid byte is stored as U+FFFD (3 bytes), so
+// a 119-byte title and 0xff is refused (the old record kept), not written and lost at the reload.
+@(test)
+loop_findings_checked_as_stored :: proc(t: ^testing.T) {
+	path := lf_setup(t)
+	f := lf_held("err:a")
+	f.title = strings.concatenate({strings.repeat("x", 119, context.temp_allocator), "\xff"}, context.temp_allocator)
+	_, err := loop_finding_add(f)
+	testing.expect_value(t, err, "the title must be one line of at most 120 bytes")
+	testing.expect(t, !os.exists(path), "nothing written")
+	id := lf_add(t, lf_held("err:a"))
+	v := lf_get(id).v
+	bad :: proc(f: ^Finding, _: rawptr) -> string {
+		f.title = strings.concatenate({strings.repeat("x", 119, context.temp_allocator), "\xff"}, context.temp_allocator)
+		return ""
+	}
+	testing.expect_value(t, loop_finding_update(id, v, bad, nil), "the title must be one line of at most 120 bytes")
+	testing.expect(t, lf_get(id).v == v && lf_get(id).title == "problem err:a", "the old record")
+	// a short one is stored as it reads back: the cache and the file agree
+	short :: proc(f: ^Finding, _: rawptr) -> string {f.title = "bad \xff byte"; return ""}
+	testing.expect_value(t, loop_finding_update(id, v, short, nil), "")
+	testing.expect_value(t, lf_get(id).title, "bad \uFFFD byte")
+	loop_store_reset_for_test()
+	testing.expect_value(t, lf_get(id).title, "bad \uFFFD byte")
+	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 1)
+}
+
+// An edit may not give an open finding the target another open one has, nor rewrite its history.
+@(test)
+loop_finding_edit_target_and_history :: proc(t: ^testing.T) {
+	lf_setup(t)
+	a := lf_add(t, lf_held("err:a"))
+	b := lf_add(t, lf_held("err:b"))
+	to_a :: proc(f: ^Finding, _: rawptr) -> string {f.target.key = "err:a"; return ""}
+	testing.expect_value(t, loop_finding_update(b, lf_get(b).v, to_a, nil), fmt.tprintf("already a finding for err:a (%s)", a))
+	testing.expect_value(t, lf_move(b, .Found, "", to_a), fmt.tprintf("already a finding for err:a (%s)", a))
+	testing.expect(t, lf_get(b).target.key == "err:b" && lf_get(b).phase == "held", "b unchanged")
+	to_c :: proc(f: ^Finding, _: rawptr) -> string {f.target.key = "err:c"; return ""}
+	testing.expect_value(t, loop_finding_update(b, lf_get(b).v, to_c, nil), "")
+	// a dismissed finding may take the open one's target (it is not open)
+	testing.expect_value(t, lf_move(b, .Found, ""), "")
+	testing.expect_value(t, lf_move(b, .Not_This, "not_a_problem"), "")
+	testing.expect_value(t, loop_finding_update(b, lf_get(b).v, to_a, nil), "")
+	// the history's length kept, its contents changed: refused
+	forge :: proc(f: ^Finding, _: rawptr) -> string {
+		h := make([]Finding_Event, len(f.history), context.temp_allocator)
+		copy(h, f.history)
+		h[0].by = "user (phone)"
+		f.history = h
+		return ""
+	}
+	v := lf_get(a).v
+	testing.expect_value(t, loop_finding_update(a, v, forge, nil), "an edit cannot change a finding's id, state, phase or history")
+	testing.expect(t, lf_get(a).v == v && lf_get(a).history[0].by == "investigator", "history unchanged")
+}
+
+@(private = "file")
+Lf_Biggest :: struct {
+	inner:   runtime.Allocator,
+	biggest: int,
+	limit:   int,
+}
+
+// Records the biggest request; refuses one over limit (so a test does not allocate it).
+@(private = "file")
+lf_biggest_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	b := (^Lf_Biggest)(data)
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed {
+		b.biggest = max(b.biggest, size)
+		if size > b.limit do return nil, .Out_Of_Memory
+	}
+	return b.inner.procedure(b.inner.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// A file of many tiny entries: the loader's list is sized by the 300 cap, not by the raw count.
+@(test)
+loop_findings_load_capacity :: proc(t: ^testing.T) {
+	path := lf_setup(t)
+	N :: 100_000
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"findings":[`)
+	for i in 0 ..< N do strings.write_string(&b, i == 0 ? "0" : ",0")
+	strings.write_string(&b, "]}")
+	tk_write(path, strings.to_string(b))
+	// the raw count's worth of Findings would be N * size_of(Finding); the parse's own list of N
+	// json.Values is far smaller
+	limit := N * size_of(Finding) / 4
+	testing.expect(t, 2 * N * size_of(json.Value) < limit, "the parse fits under the limit")
+	rec := Lf_Biggest{inner = context.temp_allocator, limit = limit}
+	{
+		context.temp_allocator = runtime.Allocator{lf_biggest_proc, &rec}
+		testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)
+	}
+	testing.expectf(t, rec.biggest <= limit, "allocated %d bytes at once (limit %d)", rec.biggest, limit)
 }

@@ -17,6 +17,7 @@ import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -356,7 +357,7 @@ loop_finding_add :: proc(f: Finding) -> (id: string, err: string) {
 	n.history = make([]Finding_Event, 1, context.temp_allocator)
 	n.history[0] = {at = now, to = loop_state_label(n.state, n.phase), by = n.source.kind == "" ? "core" : n.source.kind}
 	if why := loop_finding_check(n); why != "" do return "", why
-	if !loop_finding_storable(n) do return "", "the finding cannot be stored"
+	if why := loop_finding_storable(n); why != "" do return "", why
 	list := make([dynamic]Finding, 0, len(loop_store.findings) + 1, context.temp_allocator)
 	append(&list, ..loop_store.findings[:])
 	append(&list, n)
@@ -399,7 +400,7 @@ loop_write :: proc(id: string, v: u64, to: ^Finding_State, phase, by, why: strin
 	}
 	if edit != nil {
 		if w := edit(&n, data); w != "" do return w
-		if n.id != old.id || n.state != old.state || n.phase != old.phase || len(n.history) != len(old.history) || n.created_at != old.created_at {
+		if n.id != old.id || n.state != old.state || n.phase != old.phase || !slice.equal(n.history, old.history) || n.created_at != old.created_at {
 			return "an edit cannot change a finding's id, state, phase or history"
 		}
 	}
@@ -412,21 +413,22 @@ loop_write :: proc(id: string, v: u64, to: ^Finding_State, phase, by, why: strin
 		if w := loop_edge_guard(e.guard, n, to^, phase); w != "" do return w
 		if from == .Found && old.phase == "held" && to^ == .Found do n.surfaced_at = now
 		n.state, n.phase = LOOP_STATE_NAMES[to^], phase
-		if !loop_finding_open(old) && loop_finding_open(n) {
-			for g, j in loop_store.findings do if j != i && loop_finding_open(g) && loop_same_target(g.target, n.target) {
-				return fmt.tprintf("already a finding for %s (%s)", n.target.key, g.id)
-			}
-		}
 		hist := make([dynamic]Finding_Event, 0, len(n.history) + 1, context.temp_allocator)
 		start := max(0, len(n.history) + 1 - LOOP_HISTORY_MAX) // the oldest dropped
 		append(&hist, ..n.history[start:])
 		append(&hist, Finding_Event{at = now, from = loop_state_label(old.state, old.phase), to = loop_state_label(n.state, n.phase), by = by, why = why})
 		n.history = hist[:]
 	}
+	// one open finding per target: reopened, or its target edited
+	if loop_finding_open(n) && (!loop_finding_open(old) || !loop_same_target(old.target, n.target)) {
+		for g, j in loop_store.findings do if j != i && loop_finding_open(g) && loop_same_target(g.target, n.target) {
+			return fmt.tprintf("already a finding for %s (%s)", n.target.key, g.id)
+		}
+	}
 	n.v = old.v + 1
 	n.updated_at = now
 	if w := loop_finding_check(n); w != "" do return w
-	if !loop_finding_storable(n) do return "the finding cannot be stored"
+	if w := loop_finding_storable(n); w != "" do return w
 	list := make([]Finding, len(loop_store.findings), context.temp_allocator)
 	copy(list, loop_store.findings[:])
 	list[i] = n
@@ -681,13 +683,17 @@ loop_finding_clone :: proc(f: Finding, allocator: runtime.Allocator) -> (Finding
 	return out, true
 }
 
-// Whether n reads back from the file: as an entry of the file's list, at the depth the file is read.
+// "" = n reads back from the file (an entry of the file's list, at the depth the file is read)
+// and passes loop_finding_check as read back (invalid UTF-8 is stored as U+FFFD), else why not.
 @(private = "file")
-loop_finding_storable :: proc(n: Finding) -> bool {
+loop_finding_storable :: proc(n: Finding) -> string {
 	text := json_store_encode(n)
-	if text == "" do return false
+	if text == "" do return "the finding cannot be stored"
 	out: Loop_Findings_File(Finding)
-	return json_store_decode(strings.concatenate({`{"version":1,"findings":[`, strings.trim_right(text, "\n"), "]}"}, context.temp_allocator), &out, context.temp_allocator)
+	if !json_store_decode(strings.concatenate({`{"version":1,"findings":[`, strings.trim_right(text, "\n"), "]}"}, context.temp_allocator), &out, context.temp_allocator) || len(out.findings) != 1 {
+		return "the finding cannot be stored"
+	}
+	return loop_finding_check(out.findings[0])
 }
 
 @(private = "file")
@@ -715,7 +721,7 @@ loop_store_load_locked :: proc() {
 		log_ln("Deckhand:", path, "is from a newer Deckhand: read as far as it goes, kept as it is")
 		json_store_skipped(path)
 	}
-	list := make([dynamic]Finding, 0, len(f.findings), context.temp_allocator)
+	list := make([dynamic]Finding, 0, min(len(f.findings), LOOP_FINDINGS_MAX), context.temp_allocator)
 	next: for raw in f.findings {
 		e: Finding
 		if !json_store_entry(raw, &e, context.temp_allocator) || loop_finding_check(e) != "" || len(list) >= LOOP_FINDINGS_MAX {

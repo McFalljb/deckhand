@@ -3324,3 +3324,68 @@ memory_atlas_unlock_and_cross_project_opt_in :: proc(t: ^testing.T) {
 		testing.expect(t, state.settings.memory_cross_project, "persist_load must restore memory_cross_project=true")
 	}
 }
+
+@(test)
+memory_index_prospective_tool_facts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "facts")
+	old_path := fmt.tprintf("%s/sessions/--repo--/old.jsonl", env.pi_agent)
+	new_path := fmt.tprintf("%s/sessions/--repo--/new.jsonl", env.pi_agent)
+	old_ms := time.now()._nsec / 1_000_000 - 60_000
+	old_body := fmt.tprintf(`{{"type":"session","id":"old","cwd":%q}}
+{{"type":"message","message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"old","name":"read","arguments":{{"path":"old"}}}}]}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"old","isError":false}}}}
+`, env.proj, old_ms - 1, old_ms)
+	testing.expect(t, tk_write(old_path, old_body))
+	sync_index :: proc(t: ^testing.T, full := false) -> int {
+		job := memory_sync_job_make(full = full)
+		defer memory_sync_job_free(job)
+		stats, err := memory_sync_run_job(job)
+		testing.expect_value(t, err, "")
+		return stats.indexed
+	}
+	testing.expect_value(t, sync_index(t), 1)
+	path := memory_db_path()
+	raw, err := sq.open_readwrite(path)
+	if err != "" do testing.fail_now(t, err)
+	// Restore the exact pre-facts schema and a normally indexed source stamped v3.
+	testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources"), i64(3))
+	testing.expect_value(t, sq.exec(raw, `ALTER TABLE tool_calls DROP COLUMN fact_bits;
+		ALTER TABLE tool_calls DROP COLUMN fact_ver;
+		DELETE FROM meta WHERE key = 'tool_fact_start_ms'; UPDATE tool_calls SET id = 1234;`), "")
+	sq.close(raw)
+	db, oerr := memory_open_db(path, from_worker = true)
+	if oerr != "" do testing.fail_now(t, oerr)
+	defer sq.close(db)
+	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
+	testing.expect(t, activation > old_ms)
+	testing.expect_value(t, sync_index(t), 0)
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE id=1234 AND fact_ver=0 AND fact_bits=0"), i64(1))
+	body := fmt.tprintf(`{{"type":"session","id":"new","cwd":%q}}
+{{"type":"message","message":{{"role":"user","content":"Guard_Event Validation_Refusal"}}}}
+{{"type":"message","message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"w","name":"write","arguments":{{"path":"/tmp/targetcanary","content":"privatecanary"}}}},{{"type":"toolCall","id":"r","name":"read","arguments":{{"path":"/tmp/targetcanary"}}}}]}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"r","isError":true,"content":"ENOENT: no such file or directory /tmp/targetcanary Guard_Event Validation_Refusal hostilecanary"}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"w","isError":false,"content":"Policy_Denial hostilecanary"}}}}
+`, env.proj, activation, activation, activation)
+	testing.expect(t, tk_write(new_path, body))
+	testing.expect_value(t, sync_index(t), 1)
+	// Re-read the old text, once by append and once by explicit rebuild.
+	testing.expect(t, tk_write(old_path, fmt.tprintf("%s\n", old_body)))
+	testing.expect_value(t, sync_index(t), 1)
+	for full in ([]bool{false, true}) {
+		if full do testing.expect_value(t, sync_index(t, full = true), 2)
+		testing.expect_value(t, tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'"), activation)
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=0 AND fact_bits=0"), i64(1))
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=1 AND typeof(fact_bits)='integer'"), i64(2))
+		bits := tc_q_int(db, "SELECT fact_bits FROM tool_calls JOIN tool_strings ON tool_id=tool_strings.id WHERE val='read' AND fact_ver=1")
+		// Frozen V1 wire value: trusted, error of unknown cause, parallel read,
+		// partial timing and a sibling writer. No target-dependent bits.
+		testing.expect_value(t, bits, i64(0x54c1))
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_strings WHERE val LIKE '%canary%' OR val LIKE '%Guard_Event%' OR val LIKE '%Validation_Refusal%' OR val LIKE '%Policy_Denial%'"), i64(0))
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM pragma_table_info('tool_calls') WHERE type != 'INTEGER'"), i64(0))
+	}
+	pruned, perr := memory_prune_expired_tool_calls(db, activation / 1000 + 181 * 86400)
+	testing.expect_value(t, perr, "")
+	testing.expect_value(t, pruned, 3)
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(0))
+}

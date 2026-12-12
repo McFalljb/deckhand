@@ -2722,11 +2722,12 @@ transcript_record_tool_call :: proc(
 	collect_turns: bool,
 	ts_ms: i64 = 0,
 	batch := 0,
+	assistant := true,
 ) {
 	stats_record_tool_call(&out.acc, id, name, inp, out.alloc)
 	stats_record_edited_files(&out.acc, name, inp, out.home, out.real_home, out.alloc)
 	if out.tools != nil {
-		tool_tracker_record_call(out.tools, id, name, inp, ts_ms, batch, out.turn_idx, out.acc.model)
+		tool_tracker_record_call(out.tools, id, name, inp, ts_ms, batch, out.turn_idx, out.acc.model, assistant)
 	}
 	if collect_turns {
 		memory_tool_record_call(&out.pending_tools, id, name, inp, out.home, out.real_home, out.alloc)
@@ -2742,9 +2743,10 @@ transcript_record_tool_result :: proc(
 	collect_turns: bool,
 	ts_ms: i64 = 0,
 	explicit_dur_ms: i64 = -1,
+	has_status := false,
 ) {
 	if tr := out.tools; tr != nil {
-		_, benign_miss := tool_tracker_record_result(tr, id, fallback_name, is_err, text, ts_ms, out.turn_idx, out.acc.model, explicit_dur_ms)
+		_, benign_miss := tool_tracker_record_result(tr, id, fallback_name, is_err, text, ts_ms, out.turn_idx, out.acc.model, explicit_dur_ms, has_status)
 		if stats_err_has_interrupt_or_denial(text) {
 			tool_tracker_record_user_interrupt(tr, tr.saw_user_turn ? tr.cur_user_turn_idx : out.turn_idx)
 		}
@@ -2885,12 +2887,18 @@ memory_chunk_claude_transcript :: proc(
 			if d := date_from_str(string(ts)); d != "" do ts_date = strings.clone(d, c.alloc)
 		}
 
+		msg_id := ""
+		if role == "assistant" {
+			if mid, mok := msg["id"].(json.String); mok do msg_id = string(mid)
+			if msg_id == "" || msg_id != c.cur_msg_id do clear(&c.tools.batch_writes)
+		}
 		tool_use_batch := 0
 		if arr, aok := msg["content"].(json.Array); aok {
 			for part in arr {
 				if po, pok := part.(json.Object); pok {
 					if pt, _ := po["type"].(json.String); pt == "tool_use" {
 						tool_use_batch += 1
+						if typ == "assistant" && role == "assistant" do tool_tracker_batch_write(c.tools, po)
 					}
 				}
 			}
@@ -2899,9 +2907,7 @@ memory_chunk_claude_transcript :: proc(
 		// Claude Code writes each parallel tool_use on its own JSONL line sharing `message.id`.
 		// Track calls per `message.id` so parallel calls never get `dur_reliable = true`.
 		eff_batch := tool_use_batch
-		msg_id := ""
 		if role == "assistant" {
-			if mid, mok := msg["id"].(json.String); mok do msg_id = string(mid)
 			if tool_use_batch > 0 && msg_id != "" {
 				if msg_id == c.cur_msg_id {
 					eff_batch = len(c.cur_msg_call_ids) + tool_use_batch
@@ -2936,10 +2942,10 @@ memory_chunk_claude_transcript :: proc(
 					if role == "assistant" && msg_id != "" && string(tid) != "" {
 						append(&c.cur_msg_call_ids, strings.clone(string(tid), c.alloc))
 					}
-					transcript_record_tool_call(&c.output, string(tid), string(tname), po["input"], collect_turns, line_ts_ms, eff_batch)
+					transcript_record_tool_call(&c.output, string(tid), string(tname), po["input"], collect_turns, line_ts_ms, eff_batch, typ == "assistant" && role == "assistant")
 				case "tool_result":
 					tid, _ := po["tool_use_id"].(json.String)
-					is_err, _ := po["is_error"].(json.Boolean)
+					is_err, has_status := po["is_error"].(json.Boolean)
 					out_txt := ""
 					#partial switch rc in po["content"] {
 					case json.String:
@@ -2956,7 +2962,7 @@ memory_chunk_claude_transcript :: proc(
 						}
 						out_txt = strings.to_string(rb)
 					}
-					transcript_record_tool_result(&c.output, string(tid), "", bool(is_err), out_txt, ts_date, collect_turns, line_ts_ms)
+					transcript_record_tool_result(&c.output, string(tid), "", bool(is_err), out_txt, ts_date, collect_turns, line_ts_ms, has_status = has_status && typ == "user" && role == "user")
 				}
 			}
 		}
@@ -3162,11 +3168,13 @@ memory_chunk_pi_transcript :: proc(
 			case "user", "assistant":
 				call_batch := 0
 				if role == "assistant" {
+					clear(&c.tools.batch_writes)
 					if arr, aok := msg["content"].(json.Array); aok {
 						for part in arr {
 							if po, pok := part.(json.Object); pok {
 								if pt, _ := po["type"].(json.String); pt == "toolCall" || pt == "tool_use" {
 									call_batch += 1
+									tool_tracker_batch_write(c.tools, po)
 								}
 							}
 						}
@@ -3241,7 +3249,7 @@ memory_chunk_pi_transcript :: proc(
 			case "toolResult":
 				tid, _ := msg["toolCallId"].(json.String)
 				tname, _ := msg["toolName"].(json.String)
-				is_err, _ := msg["isError"].(json.Boolean)
+				is_err, has_status := msg["isError"].(json.Boolean)
 				explicit_dur_ms: i64 = -1
 				#partial switch dv in msg["durationMs"] {
 				case json.Integer:
@@ -3275,7 +3283,7 @@ memory_chunk_pi_transcript :: proc(
 					}
 					out_txt = strings.to_string(rb)
 				}
-				transcript_record_tool_result(&c.output, string(tid), string(tname), bool(is_err), out_txt, ts_date, collect_turns, entry_ts_ms, explicit_dur_ms)
+				transcript_record_tool_result(&c.output, string(tid), string(tname), bool(is_err), out_txt, ts_date, collect_turns, entry_ts_ms, explicit_dur_ms, has_status)
 			}
 		}
 		return true

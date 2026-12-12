@@ -117,12 +117,16 @@ rejection_clean_rate :: proc(r: f64) -> f64 {
 }
 
 @(private = "file")
+rejection_entries_clone :: proc(src: []Rejection_Entry, allocator: runtime.Allocator) -> [dynamic]Rejection_Entry {
+	entries := make([dynamic]Rejection_Entry, 0, len(src), allocator)
+	for e in src do append(&entries, rejection_entry_clone(e, allocator))
+	return entries
+}
+
+@(private = "file")
 rejection_cache_store_locked :: proc(file: Learning_Store_File, src: []Rejection_Entry) {
 	ca := learning_store_cache_reset(&rejection_cache.meta, file)
-	rejection_cache.entries = make([dynamic]Rejection_Entry, 0, len(src), ca)
-	for e in src {
-		append(&rejection_cache.entries, rejection_entry_clone(e, ca))
-	}
+	rejection_cache.entries = rejection_entries_clone(src, ca)
 	rejection_cache.meta.valid = true
 }
 
@@ -201,20 +205,20 @@ rejection_clean_text :: proc(s: string, max_len: int, allocator := context.temp_
 
 // ---- persistence (0600, O_NOFOLLOW, atomic rename, jsonguard) ----
 
+// With borrow_cached, entries are read-only and valid only until the next cache
+// reset or unlock of rejection_mu, whichever comes first. A save resets the cache.
 @(private = "file")
-rejection_store_load_locked :: proc(allocator := context.temp_allocator) -> (entries: [dynamic]Rejection_Entry, err: string) {
-	entries = make([dynamic]Rejection_Entry, allocator)
+rejection_store_load_locked :: proc(allocator := context.temp_allocator, borrow_cached := false) -> (entries: [dynamic]Rejection_Entry, err: string) {
 	path := rejection_store_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
 	file, is_sym := learning_store_stat(path)
 	if !is_sym && rejection_cache.meta.valid && rejection_cache.meta.file == file {
-		for e in rejection_cache.entries {
-			append(&entries, rejection_entry_clone(e, allocator))
-		}
-		return entries, ""
+		if borrow_cached do return rejection_cache.entries, ""
+		return rejection_entries_clone(rejection_cache.entries[:], allocator), ""
 	}
 
+	entries = make([dynamic]Rejection_Entry, allocator)
 	root, empty, rerr := learning_store_read(path, "rejected-proposals.json", REJECTION_STORE_MAX_BYTES)
 	if rerr != "" do return entries, rerr
 	if empty {
@@ -641,7 +645,7 @@ rejection_case_is_muted :: proc(
 	sync.lock(&rejection_mu)
 	defer sync.unlock(&rejection_mu)
 
-	entries, lerr := rejection_store_load_locked(context.temp_allocator)
+	entries, lerr := rejection_store_load_locked(borrow_cached = true)
 	if lerr != "" do return false, false, "", {}, lerr
 
 	idx := -1
@@ -671,8 +675,10 @@ rejection_case_is_muted :: proc(
 		if read_only {
 			return false, false, reason, cloned, ""
 		}
-		ordered_remove(&entries, idx)
-		if wok, werr := rejection_store_save_locked(entries[:], now); !wok {
+		// The store can be borrowed. Own both the edit and its strings before saving.
+		owned := rejection_entries_clone(entries[:], context.temp_allocator)
+		ordered_remove(&owned, idx)
+		if wok, werr := rejection_store_save_locked(owned[:], now); !wok {
 			return false, false, "", {}, werr
 		}
 		return false, true, reason, cloned, ""

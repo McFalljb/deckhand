@@ -633,18 +633,26 @@ loop_findings_oversized :: proc(t: ^testing.T) {
 	testing.expect_value(t, n, 0)
 
 	// A writable folder still permits replacement when open fails before the size check.
-	if posix.geteuid() != 0 {
+	// Probe the file: an inherited ACL or elevated privileges may still allow reads.
+	{
 		testing.expect(t, os.chmod(path, {}) == nil)
-		loop_store_reset_for_test()
-		again, err = loop_fix_seed(seed)
-		testing.expectf(t, again == "" && strings.contains(err, "read") && strings.contains(err, "restart"), "unreadable reseed: id %q, error %q", again, err)
-		testing.expect_value(t, loop_fix_start(id, 1, false, "core"), err)
-		testing.expect(t, os.chmod(path, {.Read_User, .Write_User}) == nil)
-		after, _ = os.read_entire_file(path, context.temp_allocator)
-		testing.expect(t, string(after) == padded, "unreadable history unchanged")
-		n, _ = lf_aside(path)
-		testing.expect_value(t, n, 0)
+		defer testing.expect(t, os.chmod(path, {.Read_User, .Write_User}) == nil)
+		fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.CLOEXEC, .NONBLOCK, .NOFOLLOW})
+		if fd >= 0 {
+			posix.close(fd)
+		} else if why := posix.errno(); why == .EACCES || why == .EPERM {
+			loop_store_reset_for_test()
+			again, err = loop_fix_seed(seed)
+			testing.expectf(t, again == "" && strings.contains(err, "read") && strings.contains(err, "restart"), "unreadable reseed: id %q, error %q", again, err)
+			testing.expect_value(t, loop_fix_start(id, 1, false, "core"), err)
+		} else {
+			testing.expectf(t, false, "unexpected open error: %v", why)
+		}
 	}
+	after, _ = os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, string(after) == padded, "history unchanged after permission probe")
+	n, _ = lf_aside(path)
+	testing.expect_value(t, n, 0)
 
 	// Back at the exact limit after a restart: no move was queued for the next save.
 	testing.expect(t, tk_write(path, padded[:LOOP_FINDINGS_FILE_MAX]))

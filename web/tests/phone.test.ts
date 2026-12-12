@@ -30,6 +30,7 @@ import {
   sessionPendingConfirmation,
   waitingBarKeys,
 } from "../src/app/phone.ts";
+import { sessionView, tabView } from "../src/status.ts";
 import { Store, type ActionItem, type PendingConfirmation, type Tab, type WebAttention, type WebView } from "../src/state.ts";
 
 const tab = (id: number, kind: string, status = "running", extra: Partial<Tab> = {}): Tab => ({
@@ -529,26 +530,12 @@ test("Deck inline actions: confirmation caller-only matching, open action items 
     class: "tab_close",
     caller: { kind: "panel", tab_id: 11 },
   };
-  const confOtherTab: PendingConfirmation = {
-    token: "tok-10",
-    summary: "Run panel action?",
-    command: { type: "panel_action", tab_id: 10 },
-    class: "panel_action",
-    caller: { kind: "panel", tab_id: 10 },
-  };
   const fsConf: PendingConfirmation = {
     token: "tok-fs",
     summary: "Move to Trash?",
     command: { type: "delete_path", session: 5, path: "a.ts" },
     class: "fs_delete",
     caller: { kind: "ui" },
-  };
-  const foreignCallerConf: PendingConfirmation = {
-    token: "tok-foreign",
-    summary: "Close tab 11 from another session?",
-    command: { type: "close_tab", tab_id: 11, session: 5 },
-    class: "tab_close",
-    caller: { kind: "panel", tab_id: 999 },
   };
   const modCallerConf: PendingConfirmation = {
     token: "tok-mod",
@@ -577,14 +564,6 @@ test("Deck inline actions: confirmation caller-only matching, open action items 
   assert.deepEqual(confirmPendingCommand([confOwn], "gone"), { ok: false, stale: true });
   assert.equal(confirmPendingCommand([badConf], "tok-bad").ok, false);
 
-  // Matching confirmation uses caller.tab_id ONLY (prefers preferredTabId, never foreign/target callers).
-  assert.equal(sessionPendingConfirmation([confOtherTab, confOwn], new Set([10, 11]), 11), confOwn);
-  assert.equal(sessionPendingConfirmation([confOtherTab], new Set([10, 11]), 11), confOtherTab);
-  assert.equal(
-    sessionPendingConfirmation([foreignCallerConf], new Set([10, 11]), 11),
-    null,
-    "confirmation from another session's caller targeting session B's tab must NOT attach to session B's card",
-  );
   assert.equal(
     sessionPendingConfirmation([modCallerConf, fsConf], new Set([10, 11]), 11),
     null,
@@ -796,4 +775,72 @@ test("atlasHeaderStatus & atlasButtonLabel: reflects waiting/error/working/unsee
   s.applyFull({ version: 5, state: baseState({ unseen: true }, ["unseen", "done", -1], 0) });
   assert.deepEqual(atlasHeaderStatus(s), { dot: "unseen", unread: 0 });
   assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, finished");
+});
+
+test("phone DFS: confirmations follow callers across status changes, never the target session", () => {
+  const sometimes = { pending: 0, preferred: 0, fallback: 0, foreign: 0, stale: 0, cleared: 0 };
+  const ids = [10, 11, 20, 21];
+  const tabs = (id: number) => [tab(id * 10, "pi_tab"), tab(id * 10 + 1, "shell_tab")];
+  const sessions = [1, 2].map((id) => ({ id, active_tab: id * 10 + 1 }));
+  // Toggle a request from any tab. Each one targets the other session's active tab.
+  function visit(path: number[]) {
+    if (path.length < 4) {
+      for (const id of ids) visit([...path, id]);
+      return;
+    }
+    const s = new Store();
+    s.applyFull({ version: 1, state: { sessions: { open_sessions: sessions }, "tabs:1": tabs(1), "tabs:2": tabs(2) } });
+    const pending = new Map<number, string>();
+    for (const [step, caller] of path.entries()) {
+      const trace = path.slice(0, step + 1).join(" → ");
+      const old = pending.get(caller);
+      if (old) pending.delete(caller);
+      else pending.set(caller, `request-${step}`);
+      const confirmations = [...pending].map(([id, token]) => ({
+        caller: { kind: "panel", tab_id: id }, token, command: { type: "close_tab", tab_id: id < 20 ? 21 : 11, session: id < 20 ? 2 : 1 },
+      }));
+      const owner = caller < 20 ? 1 : 2;
+      const waiting = tabs(owner).filter((t) => pending.has(t.id));
+      const marks = Object.fromEntries(waiting.map((t) => [t.id, ["waiting", "permission", -1, pending.get(t.id)]]));
+      assert.ok(s.applyDelta({ version: step + 2, sections: {
+        confirmations: { pending_confirmations: confirmations },
+        [`webst:${owner}`]: waiting.length ? { from: waiting[0].id, tabs: marks } : null,
+      } }));
+      if (old) {
+        assert.deepEqual(confirmPendingCommand(s.confirmations, old), { ok: false, stale: true }, trace);
+        sometimes.stale++;
+      }
+      for (const session of s.openSessions) {
+        const [first, active] = s.tabs(session.id);
+        const preferred = pending.get(active.id), fallback = pending.get(first.id);
+        const token = preferred ?? fallback;
+        const view = sessionView(s, session);
+        assert.equal(view.msg, fallback ?? preferred ?? "", trace);
+        assert.equal(view.dot, token ? "waiting" : "none", trace);
+        for (const t of [first, active]) assert.equal(tabView(s, t).msg, pending.get(t.id) ?? "", trace);
+        const match = sessionPendingConfirmation(s.confirmations, new Set([first.id, active.id]), active.id);
+        assert.equal(match, confirmations.find((c) => c.token === token) ?? null, trace);
+        const action = deckCardAction({
+          group: "needs_you", tabs: [first, active], targetTab: active,
+          confirmations: s.confirmations, tabBars: [], openActionItems: [], dot: view.dot, phone: true,
+        });
+        if (token) {
+          assert.ok(action.kind === "confirmation", trace);
+          assert.equal(action.confirmation.token, token, trace);
+          assert.deepEqual(confirmPendingCommand(s.confirmations, token), {
+            ok: true, command: { type: "close_tab", tab_id: session.id === 1 ? 21 : 11, session: 3 - session.id, confirm: token },
+          }, trace);
+          sometimes.pending++;
+          if (preferred && fallback) sometimes.preferred++;
+          if (!preferred) sometimes.fallback++;
+        } else {
+          assert.deepEqual(action, { kind: "jump", label: "Reply" }, trace);
+          if (pending.size) sometimes.foreign++;
+          if (!pending.size) sometimes.cleared++;
+        }
+      }
+    }
+  }
+  visit([]);
+  for (const [branch, n] of Object.entries(sometimes)) assert.ok(n, branch);
 });

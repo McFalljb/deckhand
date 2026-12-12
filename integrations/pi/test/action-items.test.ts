@@ -984,3 +984,71 @@ test("A3: end-to-end bridge test (pi.action_item_answer -> action_items.set befo
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("lib DFS: two questions retain revisions, pending answers and terminal states across reload", () => {
+	type Question = { id: string; title: string; rev: number; status: string; answerRev: number };
+	const sometimes = { pair: 0, update: 0, answer: 0, edit: 0, deliver: 0, withdraw: 0, reloadPending: 0, refused: 0, stale: 0 };
+	const ops = ["update1", "update2", "answer1", "answer2", "withdraw1", "withdraw2", "stale1", "stale2", "create", "reload", "deliver"];
+	function visit(state: ReturnType<typeof emptyState>, model: Question[], path: string[]) {
+		if (path.length === 4) return;
+		for (const op of ops) {
+			if (op === "create" && model.length === 2) continue;
+			const steps = [...path, op], trace = steps.join(" → ");
+			const next = model.map((q) => ({ ...q }));
+			let s = structuredClone(state);
+			if (op === "create") {
+				const id = `ai-${next.length + 1}`;
+				assert.ok(createItem(s, { title: id }).item, trace);
+				next.push({ id, title: id, rev: 1, status: "open", answerRev: 0 });
+				if (next.length === 2) sometimes.pair++;
+			} else if (op === "reload") {
+				const data = JSON.parse(JSON.stringify(snapshotState(s)));
+				s = stateFromBranch([{ type: "custom", customType: ACTION_ITEMS_ENTRY_TYPE, data }]);
+				assert.deepEqual(wireItems(s), wireItems(state), trace);
+				if (pendingAnswers(s).length) sometimes.reloadPending++;
+			} else if (op === "deliver") {
+				// A delayed receipt for the first answer cannot consume a later edit.
+				const batch = next.filter((q) => q.status === "answered_pending" && q.answerRev === 1);
+				const refs = next.map(({ id }) => ({ id, answerRev: 1 }));
+				assert.equal(markDelivered(s, refs), batch.length, trace);
+				for (const q of batch) q.status = "answered";
+				sometimes.deliver += batch.length;
+			} else {
+				const index = Number(op.at(-1)), id = `ai-${index}`, q = next[index - 1];
+				const action = op.slice(0, -1), title = `revision ${steps.length}`;
+				const rev = action === "stale" ? 1 : q?.rev;
+				if (action === "stale" && (!q || q.rev === 1)) continue;
+				const result = action === "update" ? updateItem(s, { id, title })
+					: action === "withdraw" ? withdrawItem(s, id)
+					: recordUserAnswer(s, { item_id: id, rev, text: `answer ${steps.length}` });
+				if (action === "stale" || !(q?.status === "open" || (action === "answer" && q?.status === "answered_pending"))) {
+					assert.ok(result.error, trace);
+					assert.deepEqual(s, state, trace);
+					sometimes.refused++;
+					if (action === "stale" && q.status === "open") sometimes.stale++;
+				} else {
+					assert.ok(result.item, trace);
+					if (action === "update") {
+						q.title = title;
+						q.rev++;
+						sometimes.update++;
+					} else if (action === "withdraw") {
+						q.status = "withdrawn";
+						sometimes.withdraw++;
+					} else {
+						q.status = "answered_pending";
+						if (++q.answerRev > 1) sometimes.edit++;
+						sometimes.answer++;
+					}
+				}
+			}
+			const actual = s.items.map(({ id, title, rev, status, answer }) => ({ id, title, rev, status, answerRev: answer?.answerRev ?? 0 }));
+			assert.deepEqual(actual, next, trace);
+			assert.equal(new Set(s.items.map((it) => it.id)).size, next.length, trace);
+			assert.deepEqual(wireItems(s).map((it) => it.id), next.filter((q) => ["open", "answered_pending"].includes(q.status)).map((q) => q.id), trace);
+			visit(s, next, steps);
+		}
+	}
+	visit(emptyState(), [], []);
+	for (const [branch, n] of Object.entries(sometimes)) assert.ok(n, branch);
+});

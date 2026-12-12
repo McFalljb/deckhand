@@ -2376,11 +2376,12 @@ for (const how of ["trickle:2", "trickle:5:stall"]) {
 		const pending = new Map<() => void, number>();
 		const now = Date.now, timeout = globalThis.setTimeout, clear = globalThis.clearTimeout;
 		t.mock.method(Date, "now", () => arming ? elapsed : now());
-		t.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number, ...args: any[]) => {
+		t.mock.method(globalThis, "setTimeout", (fn: (...args: any[]) => void, ms: number, ...args: any[]) => {
 			if (!arming || ms > 1000) return timeout(fn, ms, ...args);
+			const handle = () => fn(...args); // each registration is distinct, even for the same callback
 			armed.push(elapsed + ms);
-			pending.set(fn, elapsed + ms);
-			return fn;
+			pending.set(handle, elapsed + ms);
+			return handle;
 		});
 		t.mock.method(globalThis, "clearTimeout", (timer: any) => {
 			if (!pending.delete(timer)) clear(timer);
@@ -2522,10 +2523,19 @@ test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s i
 	// Let the idle timer expire only once the prompt has arrived, even on a slow start. The
 	// provider-only idle test above also covers the real timer expiring during startup.
 	const prompted = Promise.withResolvers<void>();
-	const timeout = globalThis.setTimeout;
-	const timer = ctx.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number, ...args: any[]) =>
-		ms === 300 ? timeout(() => prompted.promise.then(fn), ms) : timeout(fn, ms, ...args));
 	const t = rig({ FAKE_AGY_SUMMARY: "stall" }, { ...quick, compactTimeoutMs: 300 });
+	const stream = t.ag.provider.streamSimple;
+	ctx.mock.method(t.ag.provider, "streamSimple", (...options: Parameters<typeof stream>) => {
+		// Only gate the initial deadline armed synchronously by the provider, never pi's timers.
+		const timeout = globalThis.setTimeout;
+		const timer = ctx.mock.method(globalThis, "setTimeout", (fn: (...args: any[]) => void, ms: number, ...args: any[]) =>
+			ms === 300 ? timeout(() => prompted.promise.then(() => fn(...args)), ms) : timeout(fn, ms, ...args), { times: 1 });
+		try {
+			return stream(...options);
+		} finally {
+			timer.mock.restore();
+		}
+	});
 	try {
 		const settled = settlesWithin(piCompact(t.ag, PI_CONVERSATION()), HANG_MS);
 		const pid = await summaryAgy(t.f);
@@ -2536,7 +2546,6 @@ test("pi's real compact(): a stalled summary ends at pi's abort or at the 90 s i
 		assert.ok(await untilGone(pid));
 		assert.ok(methods(t.f.read()).includes("session/cancel"));
 	} finally {
-		timer.mock.restore();
 		killFakes(t.f);
 		await t.ag.closeAll();
 	}

@@ -1498,6 +1498,18 @@ export interface AtlasWireFixSessionPreview {
   project_id: number; // the request's; 0: none asked
   suggested_project_id: number; // the remembered project; 0: the user picks
   projects: AtlasWireFixSessionProject[]; // the remembered one first
+  isolate?: AtlasWireFixSessionIsolate; // asked with isolate only (this Mac's user)
+}
+
+// The new isolated worktree an open with its hash makes (atlas_fix_session_open's isolate_hash).
+export interface AtlasWireFixSessionIsolate {
+  destination?: string; // <parent>/<repo>-worktrees/<slug>, a new folder
+  branch?: string; // fix/<slug>, a new branch
+  base_branch?: string; // the default branch
+  base_commit?: string; // its full commit id: the new branch starts there
+  blocked?: string; // why it cannot be made now ("" = it can)
+  hash?: string; // atlas_fix_session_open's isolate_hash
+  error?: string; // no worktree for this project (and nothing else)
 }
 
 export interface AtlasWireFixSessionProject {
@@ -1515,6 +1527,8 @@ export interface AtlasWireFixSessionOpen {
   pi_session_id: string;
   prompt_hash: string;
   submits: boolean; // always false
+  preparing?: boolean; // isolate_hash: the worktree is being made (no session yet; it opens once ready)
+  branch?: string; // isolate_hash: the new worktree's branch
 }
 
 // ---- atlas_health_retry (Atlas_Health_Retry) ----

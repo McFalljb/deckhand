@@ -1552,6 +1552,18 @@ Atlas_Wire_Fix_Session_Preview :: struct {
 	project_id:           u64                              `json:"project_id"`,           // the request's; 0: none asked
 	suggested_project_id: u64                              `json:"suggested_project_id"`, // the remembered project; 0: the user picks
 	projects:             []Atlas_Wire_Fix_Session_Project `json:"projects"`,             // the remembered one first
+	isolate:              Atlas_Wire_Fix_Session_Isolate   `json:"isolate,omitempty"`,    // asked with isolate only (this Mac's user)
+}
+
+// The new isolated worktree an open with its hash makes (atlas_fix_session_open's isolate_hash).
+Atlas_Wire_Fix_Session_Isolate :: struct {
+	destination: string `json:"destination,omitempty"`, // <parent>/<repo>-worktrees/<slug>, a new folder
+	branch:      string `json:"branch,omitempty"`,      // fix/<slug>, a new branch
+	base_branch: string `json:"base_branch,omitempty"`, // the default branch
+	base_commit: string `json:"base_commit,omitempty"`, // its full commit id: the new branch starts there
+	blocked:     string `json:"blocked,omitempty"`,     // why it cannot be made now ("" = it can)
+	hash:        string `json:"hash,omitempty"`,        // atlas_fix_session_open's isolate_hash
+	error:       string `json:"error,omitempty"`,       // no worktree for this project (and nothing else)
 }
 
 Atlas_Wire_Fix_Session_Project :: struct {
@@ -1569,6 +1581,8 @@ Atlas_Wire_Fix_Session_Open :: struct {
 	pi_session_id: string `json:"pi_session_id"`,
 	prompt_hash:   string `json:"prompt_hash"`,
 	submits:       bool   `json:"submits"`,       // always false
+	preparing:     bool   `json:"preparing,omitempty"`,     // isolate_hash: the worktree is being made (no session yet; it opens once ready)
+	branch:        string `json:"branch,omitempty"`, // isolate_hash: the new worktree's branch
 }
 
 // ---- atlas_health_retry (Atlas_Health_Retry) ----

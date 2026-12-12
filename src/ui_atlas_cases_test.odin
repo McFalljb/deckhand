@@ -506,6 +506,85 @@ cases_fix_session_preview_open_and_never_submitted :: proc(t: ^testing.T) {
 	atlas_cases = {}
 }
 
+// Open in a new isolated worktree (opt-in): previewed again with isolate, the drawer shows the new
+// folder, branch and full base commit; Open sends the isolate hash, and the core's confirmation
+// leaves a note (no preview again); back in the project's folder, Open is the default one.
+@(test)
+cases_fix_session_isolated_worktree :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	cases := make([]core.Atlas_Wire_Case, 1, context.temp_allocator)
+	cases[0] = ct_case("case_cut_000000000001", "observed")
+	cases[0].core_stamped = true
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	_ = ct_render()
+	PV :: `"ok":true,"data":{"case_id":"case_cut_000000000001","prompt":"the text","prompt_hash":"h1","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi","project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]`
+	BASE :: "0123456789abcdef0123456789abcdef01234567"
+
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	id, q := ct_cmd(&h, "atlas_fix_session_preview")
+	testing.expect(t, !strings.contains(q, `"isolate"`), q) // the default preview asks for no worktree
+	ct_reply(&h, id, PV + "}")
+	shown := ct_render()
+	testing.expect(t, strings.contains(shown, "Open in a new isolated worktree…") && strings.contains(shown, "Open Fix Session"), shown)
+
+	// opt in: previewed again with isolate, for the picked project
+	atlas_page_click({what = .Case_Fix_Isolate})
+	id, q = ct_cmd(&h, "atlas_fix_session_preview")
+	testing.expect(t, strings.contains(q, `"isolate":true`) && strings.contains(q, `"project_id":5`), q)
+	ct_reply(&h, id, PV + `,"isolate":{"destination":"/w/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_branch":"main","base_commit":"` + BASE + `","blocked":"","hash":"i1"}}`)
+	shown = ct_render()
+	for s in ([]string{"/w/deckhand-worktrees/fix-0123456789ab", "fix/fix-0123456789ab", BASE, "Open in a new isolated worktree", "In the project's folder instead"}) do testing.expectf(t, strings.contains(shown, s), "%q", s)
+
+	// Open sends both hashes; the core asks first: a note, no preview again, nothing else sent
+	atlas_page_click({what = .Case_Fix_Open})
+	id, q = ct_cmd(&h, "atlas_fix_session_open")
+	testing.expect(t, strings.contains(q, `"expected_prompt_hash":"h1"`) && strings.contains(q, `"isolate_hash":"i1"`) && !strings.contains(q, `"confirm"`), q)
+	ct_reply(&h, id, `"ok":false,"error":"needs_confirmation","confirm_summary":"Make a worktree…"`)
+	testing.expect(t, strings.contains(atlas_cases.fix.note, "Confirm it in the bar") && !atlas_cases.fix.note_err, atlas_cases.fix.note)
+	testing.expect(t, ct_none(&h, "atlas_fix_session_preview"), "no preview again after the question")
+	testing.expect(t, atlas_fix_drawer_open(), "the drawer stays")
+
+	// the bar's Confirm resends it with its token; once taken, the toast says the worktree is prepared
+	append(&state.pending_confirmations, core.Pending_Confirmation{token = "tok-1", summary = "Make a worktree…", class = .Fs_Write, caller = {kind = .UI},
+		command = core.Atlas_Fix_Session_Open{case_id = "case_cut_000000000001", project_id = 5, expected_prompt_hash = "h1", isolate_hash = "i1"}})
+	defer clear(&state.pending_confirmations)
+	toast_clear()
+	confirm_pending("tok-1")
+	id, q = ct_cmd(&h, "atlas_fix_session_open")
+	testing.expect(t, strings.contains(q, `"isolate_hash":"i1"`) && strings.contains(q, `"expected_prompt_hash":"h1"`) && strings.contains(q, `"confirm":"tok-1"`), q)
+	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","project_id":5,"session":0,"tab_id":0,"pi_session_id":"","preparing":true,"branch":"fix/fix-0123456789ab","prompt_hash":"h1","submits":false}`)
+	_ = checked_ops_tick()
+	testing.expect_value(t, toast.text, "Preparing the worktree…")
+
+	// blocked: Open is off and sends nothing
+	atlas_page_click({what = .Case_Fix_Isolate})
+	id, _ = ct_cmd(&h, "atlas_fix_session_preview") // back to the project's folder
+	ct_reply(&h, id, PV + "}")
+	atlas_page_click({what = .Case_Fix_Isolate})
+	id, _ = ct_cmd(&h, "atlas_fix_session_preview")
+	ct_reply(&h, id, PV + `,"isolate":{"destination":"/w/x","branch":"fix/x","base_branch":"main","base_commit":"` + BASE + `","blocked":"its branch is already there","hash":"i2"}}`)
+	testing.expect(t, strings.contains(ct_render(), "its branch is already there"), "the reason")
+	atlas_page_click({what = .Case_Fix_Open})
+	testing.expect(t, ct_none(&h, "atlas_fix_session_open"), "blocked: nothing sent")
+
+	// back in the project's folder: the default Open, no isolate hash
+	atlas_page_click({what = .Case_Fix_Isolate})
+	id, q = ct_cmd(&h, "atlas_fix_session_preview")
+	testing.expect(t, !strings.contains(q, `"isolate"`), q)
+	ct_reply(&h, id, PV + "}")
+	atlas_page_click({what = .Case_Fix_Open})
+	id, q = ct_cmd(&h, "atlas_fix_session_open")
+	testing.expect(t, !strings.contains(q, "isolate_hash"), q)
+	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","project_id":5,"session":9,"tab_id":42,"pi_session_id":"u-1","prompt_hash":"h1","submits":false}`)
+	testing.expect(t, atlas_page.drawer == nil, "opened: the drawer closed")
+	atlas_cases = {}
+}
+
 // A reloaded Cases list closes a Case's preview or draft only when that Case changed (updated_ts)
 // or left the list; an unchanged one keeps it, with its note.
 @(test)
@@ -996,7 +1075,7 @@ cases_drawer_keyboard_and_esc :: proc(t: ^testing.T) {
 	id, _ := ct_cmd(&h, "atlas_fix_session_preview")
 	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","prompt":"p","prompt_hash":"h1","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi","project_id":0,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
 	_ = ct_render()
-	for it in atlas_cases.kbd.items do testing.expectf(t, it.hit.what == .Case_Fix_Project_Pick || it.hit.what == .Case_Fix_Open || it.hit.what == .Case_Drawer_Close, "Tab stays in the drawer: %v", it.hit.what)
+	for it in atlas_cases.kbd.items do testing.expectf(t, it.hit.what == .Case_Fix_Project_Pick || it.hit.what == .Case_Fix_Open || it.hit.what == .Case_Fix_Isolate || it.hit.what == .Case_Drawer_Close, "Tab stays in the drawer: %v", it.hit.what)
 	testing.expect(t, ct_tab_to({what = .Case_Fix_Open}), "Tab reaches Open Fix Session")
 	_ = ct_key(.ENTER)
 	oid, _ := ct_cmd(&h, "atlas_fix_session_open")

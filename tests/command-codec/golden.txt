@@ -4174,21 +4174,24 @@ Atlas_Case_Resolve.b	var	{"atlas_case_resolve":{"case_id":"shell sh1275: run it"
 Atlas_Case_Resolve.c	log	{"type":"atlas_case_resolve","case_id":"https://user:pass@host1275.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1275#frag"}
 Atlas_Case_Resolve.c	var	{"atlas_case_resolve":{"case_id":"https://user:pass@host1275.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1275#frag"}}
 Atlas_Fix_Session_Preview.zero	log	{"type":"atlas_fix_session_preview","case_id":""}
-Atlas_Fix_Session_Preview.zero	var	{"atlas_fix_session_preview":{"case_id":"","project_id":0}}
-Atlas_Fix_Session_Preview.a	log	{"type":"atlas_fix_session_preview","case_id":"s1278 \"q\\\" \n\t ✓","project_id":30}
-Atlas_Fix_Session_Preview.a	var	{"atlas_fix_session_preview":{"case_id":"s1278 \"q\\\" \n\t ✓","project_id":30}}
+Atlas_Fix_Session_Preview.zero	var	{"atlas_fix_session_preview":{"case_id":"","project_id":0,"isolate":false}}
+Atlas_Fix_Session_Preview.a	log	{"type":"atlas_fix_session_preview","case_id":"s1278 \"q\\\" \n\t ✓","project_id":30,"isolate":true}
+Atlas_Fix_Session_Preview.a	var	{"atlas_fix_session_preview":{"case_id":"s1278 \"q\\\" \n\t ✓","project_id":30,"isolate":true}}
 Atlas_Fix_Session_Preview.b	log	{"type":"atlas_fix_session_preview","case_id":"timer wk1278: wait","project_id":5000001279}
-Atlas_Fix_Session_Preview.b	var	{"atlas_fix_session_preview":{"case_id":"timer wk1278: wait","project_id":5000001279}}
+Atlas_Fix_Session_Preview.b	var	{"atlas_fix_session_preview":{"case_id":"timer wk1278: wait","project_id":5000001279,"isolate":false}}
 Atlas_Fix_Session_Preview.c	log	{"type":"atlas_fix_session_preview","case_id":"https://user:pass@host1278.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1278#frag","project_id":5000001279}
-Atlas_Fix_Session_Preview.c	var	{"atlas_fix_session_preview":{"case_id":"https://user:pass@host1278.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1278#frag","project_id":5000001279}}
+Atlas_Fix_Session_Preview.c	var	{"atlas_fix_session_preview":{"case_id":"https://user:pass@host1278.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1278#frag","project_id":5000001279,"isolate":false}}
 Atlas_Fix_Session_Open.zero	log	{"type":"atlas_fix_session_open","case_id":"","project_id":0,"expected_prompt_hash":""}
-Atlas_Fix_Session_Open.zero	var	{"atlas_fix_session_open":{"case_id":"","project_id":0,"expected_prompt_hash":""}}
-Atlas_Fix_Session_Open.a	log	{"type":"atlas_fix_session_open","case_id":"s1281 \"q\\\" \n\t ✓","project_id":33,"expected_prompt_hash":"s1283 \"q\\\" \n\t ✓"}
-Atlas_Fix_Session_Open.a	var	{"atlas_fix_session_open":{"case_id":"s1281 \"q\\\" \n\t ✓","project_id":33,"expected_prompt_hash":"s1283 \"q\\\" \n\t ✓"}}
-Atlas_Fix_Session_Open.b	log	{"type":"atlas_fix_session_open","case_id":"https://user:pw@host1281.example/p?q=1#f","project_id":5000001282,"expected_prompt_hash":"timer wk1283: wait"}
-Atlas_Fix_Session_Open.b	var	{"atlas_fix_session_open":{"case_id":"https://user:pw@host1281.example/p?q=1#f","project_id":5000001282,"expected_prompt_hash":"timer wk1283: wait"}}
-Atlas_Fix_Session_Open.c	log	{"type":"atlas_fix_session_open","case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","project_id":5000001282,"expected_prompt_hash":"https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag"}
-Atlas_Fix_Session_Open.c	var	{"atlas_fix_session_open":{"case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","project_id":5000001282,"expected_prompt_hash":"https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag"}}
+Atlas_Fix_Session_Open.zero	var	{"atlas_fix_session_open":{"case_id":"","project_id":0,"expected_prompt_hash":"","isolate_hash":"","confirm":""}}
+Atlas_Fix_Session_Open.a	log	{"type":"atlas_fix_session_open","case_id":"s1281 \"q\\\" \n\t ✓","project_id":33,"expected_prompt_hash":"s1283 \"q\\\" \n\t ✓","isolate_hash":"s1284 \"q\\\" \n\t ✓","confirm":"s1285 \"q\\\" \n\t ✓"}
+Atlas_Fix_Session_Open.a	red	{"type":"atlas_fix_session_open","case_id":"s1281 \"q\\\" \n\t ✓","project_id":33,"expected_prompt_hash":"s1283 \"q\\\" \n\t ✓","isolate_hash":"s1284 \"q\\\" \n\t ✓","confirm":"<redacted>"}
+Atlas_Fix_Session_Open.a	var	{"atlas_fix_session_open":{"case_id":"s1281 \"q\\\" \n\t ✓","project_id":33,"expected_prompt_hash":"s1283 \"q\\\" \n\t ✓","isolate_hash":"s1284 \"q\\\" \n\t ✓","confirm":"s1285 \"q\\\" \n\t ✓"}}
+Atlas_Fix_Session_Open.b	log	{"type":"atlas_fix_session_open","case_id":"https://user:pw@host1281.example/p?q=1#f","project_id":5000001282,"expected_prompt_hash":"timer wk1283: wait","isolate_hash":"user:pw@bare1284.example/x","confirm":"shell sh1285: run it"}
+Atlas_Fix_Session_Open.b	red	{"type":"atlas_fix_session_open","case_id":"https://user:pw@host1281.example/p?q=1#f","project_id":5000001282,"expected_prompt_hash":"timer wk1283: wait","isolate_hash":"user:pw@bare1284.example/x","confirm":"<redacted>"}
+Atlas_Fix_Session_Open.b	var	{"atlas_fix_session_open":{"case_id":"https://user:pw@host1281.example/p?q=1#f","project_id":5000001282,"expected_prompt_hash":"timer wk1283: wait","isolate_hash":"user:pw@bare1284.example/x","confirm":"shell sh1285: run it"}}
+Atlas_Fix_Session_Open.c	log	{"type":"atlas_fix_session_open","case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","project_id":5000001282,"expected_prompt_hash":"https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag","isolate_hash":"https://user:pass@host1284.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1284#frag","confirm":"https://user:pass@host1285.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1285#frag"}
+Atlas_Fix_Session_Open.c	red	{"type":"atlas_fix_session_open","case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","project_id":5000001282,"expected_prompt_hash":"https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag","isolate_hash":"https://user:pass@host1284.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1284#frag","confirm":"<redacted>"}
+Atlas_Fix_Session_Open.c	var	{"atlas_fix_session_open":{"case_id":"https://user:pass@host1281.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1281#frag","project_id":5000001282,"expected_prompt_hash":"https://user:pass@host1283.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1283#frag","isolate_hash":"https://user:pass@host1284.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1284#frag","confirm":"https://user:pass@host1285.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1285#frag"}}
 Atlas_Case_Issue_Draft.zero	log	{"type":"atlas_case_issue_draft","case_id":""}
 Atlas_Case_Issue_Draft.zero	var	{"atlas_case_issue_draft":{"case_id":""}}
 Atlas_Case_Issue_Draft.a	log	{"type":"atlas_case_issue_draft","case_id":"s1284 \"q\\\" \n\t ✓"}
@@ -4726,8 +4729,8 @@ atlas_case_get	parse.digest	e5bdc7f1e57acaee 21
 atlas_case_mute	parse.digest	d4defefbfe535ff8 41
 atlas_case_unmute	parse.digest	7ebdddb4241a3b97 21
 atlas_case_resolve	parse.digest	73aff1c44ef8d32e 21
-atlas_fix_session_preview	parse.digest	b62e0e3cc8169849 31
-atlas_fix_session_open	parse.digest	56138177b8792ad9 41
+atlas_fix_session_preview	parse.digest	2f632968f64cf64c 41
+atlas_fix_session_open	parse.digest	0881a1ffafc728ea 61
 atlas_case_issue_draft	parse.digest	5c252df1a80c6a39 21
 atlas_health_retry	parse.digest	d7d0cb41aa06a58c 11
 set_chats_dir	parse.digest	6910cc79477aff59 11

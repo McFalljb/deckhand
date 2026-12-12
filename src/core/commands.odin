@@ -3246,6 +3246,9 @@ same_target :: proc(a, b: Command) -> bool {
 	case Worktree_Cleanup:
 		y, ok := b.(Worktree_Cleanup)
 		return ok && x.path == y.path
+	case Atlas_Fix_Session_Open: // parked with its preview's hashes (atlas_fix_session.odin)
+		y, ok := b.(Atlas_Fix_Session_Open)
+		return ok && x.case_id == y.case_id && x.project_id == y.project_id && x.expected_prompt_hash == y.expected_prompt_hash && x.isolate_hash == y.isolate_hash
 	case Job_Delete:
 		y, ok := b.(Job_Delete)
 		return ok && x.job == y.job

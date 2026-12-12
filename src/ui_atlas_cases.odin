@@ -569,7 +569,7 @@ atlas_cases_kbd_begin :: proc() {
 @(private = "file")
 atlas_cases_in_drawer :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
-	case .Case_Issue_Copy, .Case_Drawer_Close, .Case_Fix_Project_Pick, .Case_Fix_Open: return true
+	case .Case_Issue_Copy, .Case_Drawer_Close, .Case_Fix_Project_Pick, .Case_Fix_Open, .Case_Fix_Isolate: return true
 	}
 	return false
 }
@@ -1092,7 +1092,7 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 		}
 	case .Case_Drawer_Close:
 		if atlas_cases_drawer_case() != "" && !atlas_op_in_flight(.Fix_Session_Open) do atlas_drawer_clear()
-	case .Case_Fix_Preview, .Case_Fix_Project_Pick, .Case_Fix_Open:
+	case .Case_Fix_Preview, .Case_Fix_Project_Pick, .Case_Fix_Open, .Case_Fix_Isolate:
 		return atlas_fix_click(h)
 	case:
 		return false

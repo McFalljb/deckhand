@@ -198,6 +198,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Case_Fix_Preview,
 	Case_Fix_Project_Pick,
 	Case_Fix_Open,
+	Case_Fix_Isolate, // the drawer: in a new isolated worktree, or back to the project's folder
 	Case_Details_Toggle,
 	Case_Muted_Toggle,
 	Case_Closed_Toggle,

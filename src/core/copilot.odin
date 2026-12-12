@@ -434,10 +434,10 @@ copilot_path_in_home :: proc(p: string) -> bool {
 // user config. Fail-closed allowlist mirroring codex_credential (case-insensitive for APFS).
 copilot_credential :: proc(p: string) -> bool {
 	lp := strings.to_lower(p, context.temp_allocator)
-	rp := fs_real(p)
-	lrp := rp != "" ? strings.to_lower(rp, context.temp_allocator) : ""
 	// Even if COPILOT_HOME is set to HOME or above, protect its sensitive top-level files and folders directly.
 	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+		rp := fs_real(p)
+		lrp := rp != "" ? strings.to_lower(rp, context.temp_allocator) : ""
 		ch, _ := filepath.clean(h, context.temp_allocator)
 		base := strings.trim_right(ch, "/")
 		for f in COPILOT_SENSITIVE_FILES {

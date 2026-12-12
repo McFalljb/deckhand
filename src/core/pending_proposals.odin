@@ -380,6 +380,13 @@ proposal_is_known_kind :: proc(kind: string) -> bool {
 	return proposal_is_v2_kind(kind)
 }
 
+// A v2 patch is still a patch without an op. Only a legacy skill with an empty
+// op is a new skill; leave malformed ops to patch validation.
+@(private = "file")
+proposal_is_skill_patch :: proc(p: Pending_Proposal) -> bool {
+	return p.kind == "skill_patch" || (p.kind == "skill" && p.skill_op != "")
+}
+
 @(private = "file")
 proposal_counts_for_quality :: proc(kind: string) -> bool {
 	switch kind {
@@ -1393,7 +1400,7 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		slug := strings.trim_space(p.skill_name)
 		if slug == "" do slug = v2_patch ? "skill" : "draft-skill"
 		out.target_file = fmt.tprintf("skills/%s/SKILL.md", slug)
-		if v2_patch || p.skill_op != "" {
+		if proposal_is_skill_patch(p) {
 			// Additive skill patch: look up current skill in warm skills_snapshot (0 disk reads)
 			// and recompute diff via skill_patch_project so preview bytes == applied bytes.
 			found := false
@@ -1932,8 +1939,7 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 	skills_snap: []Skill_Record
 	need_skills_snap := false
 	for p in entries {
-		if (p.kind == "skill" && p.skill_op != "") ||
-		   p.kind == "skill_patch" ||
+		if proposal_is_skill_patch(p) ||
 		   (p.kind == "customization" && (p.custom_cmd_type == "skills_adopt_all" || p.custom_cmd_type == "skills_trust_all")) {
 			need_skills_snap = true
 			break
@@ -2002,6 +2008,7 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			strings.write_string(&b, `,"loaded_preview":`); json_quote(&b, pres.loaded_preview)
 		}
 		fmt.sbprintf(&b, `,"target_locked":%v`, pres.target_locked)
+		is_skill_patch := proposal_is_skill_patch(p)
 		if p.kind == "memory" {
 			strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
 			strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
@@ -2011,14 +2018,16 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 				strings.write_string(&b, `,"mem_refs":`); json_quote(&b, p.mem_refs)
 			}
 			strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
-		} else if p.kind == "skill" {
+		} else if p.kind == "skill" || is_skill_patch {
 			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
-			strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
-			if !c.brief {
-				strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
+			if p.kind == "skill" {
+				strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
+				if !c.brief {
+					strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
+				}
+				strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
 			}
-			strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
-			if p.skill_op != "" {
+			if is_skill_patch {
 				strings.write_string(&b, `,"skill_op":`); json_quote(&b, p.skill_op)
 				strings.write_string(&b, `,"skill_patch_text":`); json_quote(&b, p.skill_patch_text)
 				fmt.sbprintf(&b, `,"skill_base_version":%d`, p.skill_base_version)
@@ -2065,24 +2074,6 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 				strings.write_string(&b, `,"profile_thinking":`); json_quote(&b, p.profile_thinking)
 			}
 			fmt.sbprintf(&b, `,"stale":%v`, pres.stale)
-		} else if p.kind == "skill_patch" {
-			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
-			strings.write_string(&b, `,"skill_op":`); json_quote(&b, p.skill_op)
-			strings.write_string(&b, `,"skill_patch_text":`); json_quote(&b, p.skill_patch_text)
-			fmt.sbprintf(&b, `,"skill_base_version":%d`, p.skill_base_version)
-			strings.write_string(&b, `,"skill_base_hash":`); json_quote(&b, p.skill_base_hash)
-			strings.write_string(&b, `,"current_body_hash":`); json_quote(&b, pres.current_body_hash)
-			fmt.sbprintf(&b, `,"stale":%v,"skill_locked":%v`, pres.stale, pres.skill_locked)
-			strings.write_string(&b, `,"skill_created_by":`); json_quote(&b, pres.skill_created_by)
-			strings.write_string(&b, `,"patch_diff":[`)
-			for dl, di in pres.patch_diff {
-				if di > 0 do strings.write_byte(&b, ',')
-				json_quote(&b, dl)
-			}
-			strings.write_byte(&b, ']')
-			if pres.patch_error != "" {
-				strings.write_string(&b, `,"patch_error":`); json_quote(&b, pres.patch_error)
-			}
 		} else if p.kind == "rule_proposal" {
 			fmt.sbprintf(&b, `,"stale":%v`, pres.stale)
 		}
@@ -2243,24 +2234,22 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				refs    = eff_refs,
 			}, caller, ledger_who = "atlas")
 		}
+	} else if proposal_is_skill_patch(p) {
+		pin_hash := strings.trim_space(c.base_hash)
+		if pin_hash == "" do pin_hash = p.skill_base_hash
+		apply_res = skill_patch_approve(p.skill_name, p.skill_op, p.skill_patch_text, pin_hash, p.why, context.temp_allocator)
 	} else if p.kind == "skill" {
-		if p.skill_op != "" {
-			pin_hash := strings.trim_space(c.base_hash)
-			if pin_hash == "" do pin_hash = p.skill_base_hash
-			apply_res = skill_patch_approve(p.skill_name, p.skill_op, p.skill_patch_text, pin_hash, p.why, context.temp_allocator)
-		} else {
-			apply_res, _ = skill_write_apply(Skill_Write{
-				op              = "add",
-				name            = p.skill_name,
-				description     = p.skill_description,
-				body            = p.skill_body,
-				evidence        = p.skill_evidence,
-				why             = p.why,
-				scope_projects  = eff_projects,
-				scope_harnesses = eff_harnesses,
-				scope_models    = eff_models,
-			}, caller, agent_proposed = true)
-		}
+		apply_res, _ = skill_write_apply(Skill_Write{
+			op              = "add",
+			name            = p.skill_name,
+			description     = p.skill_description,
+			body            = p.skill_body,
+			evidence        = p.skill_evidence,
+			why             = p.why,
+			scope_projects  = eff_projects,
+			scope_harnesses = eff_harnesses,
+			scope_models    = eff_models,
+		}, caller, agent_proposed = true)
 	} else if p.kind == "policy" {
 		norm_h, herr := policy_validate_harnesses(eff_harnesses, context.temp_allocator)
 		if herr != "" {
@@ -2404,10 +2393,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			return fail("unsupported subagent_profile op"), false
 		}
 		apply_res, _ = subagent_profile_set_apply_ex(cmd, caller, ledger_who = "atlas", ledger_why = p.why)
-	} else if p.kind == "skill_patch" {
-		pin_hash := strings.trim_space(c.base_hash)
-		if pin_hash == "" do pin_hash = p.skill_base_hash
-		apply_res = skill_patch_approve(p.skill_name, p.skill_op, p.skill_patch_text, pin_hash, p.why, context.temp_allocator)
 	} else if p.kind == "rule_proposal" {
 		if strings.trim_space(p.rule_id) != "" {
 			apply_res, _ = rule_approve_apply(Rule_Approve{proposal_id = p.rule_id}, caller)
@@ -2627,7 +2612,7 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	if c.remember {
 		rej_surface := removed.kind
 		rej_summary := removed.summary
-		if (removed.kind == "skill" && removed.skill_op != "") || removed.kind == "skill_patch" {
+		if proposal_is_skill_patch(removed) {
 			rej_surface = "skill_patch"
 			pt := removed.skill_patch_text != "" ? removed.skill_patch_text : removed.summary
 			rej_summary = fmt.tprintf("%s/%s: %s", removed.skill_name, removed.skill_op, pt)

@@ -3,8 +3,8 @@ package core
 // Recurring user corrections (Self-Improving Harness v3, spec §3.2.D): the zero-LLM detector that
 // groups the same correction across distinct root sessions (same polarity, >= 3 shared meaningful
 // tokens, Jaccard >= 0.50). atlas_case_sources.odin feeds it one digest per root session and turns
-// each group into a recurring_correction Case. It came from the retired pattern synthesis pipeline
-// (pattern_synthesis.odin), whose model-spawning half was deleted in PR 7; the names are kept.
+// each group into a recurring_correction Case. It came from the retired pattern synthesis pipeline,
+// whose model-spawning half was deleted in PR 7 and its synthesis_run command in loop v4; the names are kept.
 
 import "core:fmt"
 import "core:strings"

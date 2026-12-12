@@ -2866,9 +2866,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   complete and when background indexing updates `session_stats`) stage
   policy proposals into the pending inbox where they always require local approval (never
   auto-applied, even in `free` mode).
-  Pattern synthesis is retired (Harness v3 PR 7): `synthesis_run` (local user only) stays for older
-  clients and always refuses with "pattern synthesis was retired; use Investigate on a Case",
-  reading, spawning and changing nothing; nothing starts it in the background. Recurring
+  Pattern synthesis is retired (Harness v3 PR 7), and its `synthesis_run` command is gone: an
+  older client that sends it gets an unknown-command error. Recurring
   same-polarity corrections across sessions now become Atlas Cases with zero LLM tokens, and you
   diagnose a Case with **Investigate**. An old `<data_dir>/metrics/synth-state.json` is left on disk
   unread.

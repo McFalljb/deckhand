@@ -1329,22 +1329,6 @@ export interface AtlasWireReviewRunCircuit {
   reason?: string;
 }
 
-// ---- synthesis_run (Synthesis_Run, not dry_run) ----
-
-// Retired (Harness v3 PR 7a): synthesis_run always refuses and no client calls it; the struct
-// stays as the decoder's Maybe(T) case. What a synthesis run did: launched; busy; nothing eligible (eligible_count present and 0); or
-// not started (reason says why).
-export interface AtlasWireSynthesisRun {
-  launched: boolean;
-  started: boolean;
-  busy?: boolean;
-  step2_llm?: boolean;
-  eligible_count?: number; // absent: not reported
-  total_clusters?: number;
-  cluster_sig?: string;
-  reason?: string;
-}
-
 // ---- atlas_problems (Atlas_Problems) ----
 
 export interface AtlasWireProblems {

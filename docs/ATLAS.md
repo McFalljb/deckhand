@@ -1089,9 +1089,8 @@ controlled by the local user from the Atlas Page and CLI.
   the origin project. A pi that exited, or whose session closed, before it reported is unlinked,
   and the link its open evicted comes back. Preview, open and issue draft are never broadcast in an
   event (`command_sends_no_event`). The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
-  Case. Pattern synthesis is retired: `synthesis_run` always refuses ("pattern synthesis was
-  retired; use Investigate on a Case"), its runner, `synth-state.json` handling and budget share
-  are gone, and the zero-LLM recurring-correction grouping lives in `recurring_corrections.odin`.
+  Case. Pattern synthesis is retired: its `synthesis_run` command, runner, `synth-state.json`
+  handling and budget share are gone, and the zero-LLM recurring-correction grouping lives in `recurring_corrections.odin`.
 
 ## 7. Delivery
 

@@ -1005,7 +1005,6 @@ Subagent_Profile_Set.tools
 Subagents_Adopt_All.archive_native
 Subagents_Adopt_All.project_cwd
 Subagents_Adopt_All.scope
-Synthesis_Run.dry_run
 Terminal_Link.external
 Terminal_Link.tab_id
 Terminal_Link.url

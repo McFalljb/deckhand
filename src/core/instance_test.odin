@@ -162,12 +162,7 @@ instance_guard_whole :: proc(t: ^testing.T) {
 	run := fmt.tprintf("%s/run", d)
 	macos := fmt.tprintf("%s/old/pi-desk.app/Contents/MacOS", d)
 	for x in ([]string{data, run, macos}) do os.make_directory_all(x)
-	saved := strings.clone(os.get_env("DECKHAND_RUNTIME_DIR", context.temp_allocator), context.temp_allocator)
-	os.set_env("DECKHAND_RUNTIME_DIR", run)
-	defer {
-		if saved == "" do os.unset_env("DECKHAND_RUNTIME_DIR")
-		else do os.set_env("DECKHAND_RUNTIME_DIR", saved)
-	}
+	tk_env(t, "DECKHAND_RUNTIME_DIR", run)
 
 	// a stand-in pi-desk 0.1.x that only sleeps (a copy of /bin/sleep is killed: Apple's
 	// signature is for its own path)

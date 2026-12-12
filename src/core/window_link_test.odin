@@ -270,13 +270,8 @@ window_link_refused_send :: proc(t: ^testing.T) {
 window_link_socket_never_ui :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := fmt.tprintf("%s/wl-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	saved := strings.clone(os.get_env("DECKHAND_RUNTIME_DIR", context.temp_allocator), context.temp_allocator)
-	os.set_env("DECKHAND_RUNTIME_DIR", dir)
-	defer {
-		if saved != "" do os.set_env("DECKHAND_RUNTIME_DIR", saved)
-		else do os.unset_env("DECKHAND_RUNTIME_DIR")
-		os.remove_all(dir)
-	}
+	tk_env(t, "DECKHAND_RUNTIME_DIR", dir)
+	defer os.remove_all(dir)
 	rdir, rok := sock_runtime_dir(context.temp_allocator)
 	if !testing.expect(t, rok && socket_start(rdir), "socket_start") do return
 	defer socket_stop(proc() {inbox_drain()})

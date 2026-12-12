@@ -9,6 +9,15 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
+// The "now" a usage test scans at: local noon of usage_now()'s day. Its "today" turns, a few
+// minutes before it, are on the same local day (usage_local_day_start) at whatever time the tests
+// run; a real now just after midnight put them on yesterday.
+usage_test_noon :: proc() -> i64 {
+	c, _ := unix_to_local(usage_now())
+	noon, _ := local_to_unix({c.year, c.month, c.day, 12, 0})
+	return noon
+}
+
 @(test)
 usage_pi_formatting :: proc(t: ^testing.T) {
 	testing.expect_value(t, usage_tokens_text(0), "0")
@@ -44,7 +53,7 @@ usage_pi_scan_and_rows :: proc(t: ^testing.T) {
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
 	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
 
-	now := usage_now()
+	now := usage_test_noon()
 	ts_today := now - 120 // 2 minutes ago
 	ts_week := now - 3 * 86400 // 3 days ago
 	ts_month := now - 15 * 86400 // 15 days ago
@@ -129,7 +138,7 @@ usage_pi_prefers_agy_actual :: proc(t: ^testing.T) {
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
 	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
 
-	now := usage_now()
+	now := usage_test_noon()
 	ms := (now - 60) * 1000
 	s := strings.concatenate({
 		// scaled to a 184k context, really 655,853 + 14,862,409 + 4,000 output
@@ -176,7 +185,7 @@ usage_pi_agy_actual_fallback_and_summaries :: proc(t: ^testing.T) {
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
 	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
 
-	now := usage_now()
+	now := usage_test_noon()
 	ms := (now - 60) * 1000
 	y, mo, d := time.date(time.unix(now - 60, 0))
 	h, mi, sc := time.clock(time.unix(now - 60, 0))
@@ -233,7 +242,7 @@ usage_pi_incremental_cache :: proc(t: ^testing.T) {
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
 	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
 
-	now := usage_now()
+	now := usage_test_noon()
 	f1 := fmt.tprintf("%s/sess1.jsonl", proj)
 	line1 := fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","provider":"anthropic","model":"claude-sonnet-4-5","timestamp":%d,"usage":{{"input":1000,"output":200,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0.05}}}}}}}}` + "\n", (now - 60) * 1000)
 	testing.expect(t, os.write_entire_file_from_bytes(f1, transmute([]u8)line1) == nil, "write 1")
@@ -334,7 +343,7 @@ usage_pi_nested_subagents_and_safety :: proc(t: ^testing.T) {
 	testing.expect(t, os.make_directory_all(too_deep) == nil, "too_deep")
 	testing.expect(t, os.make_directory_all(artifacts_dir) == nil, "artifacts_dir")
 
-	now := usage_now()
+	now := usage_test_noon()
 	ts := (now - 60) * 1000
 	mk := proc(ts_ms: i64, prov, model: string, inp, outp: i64, cost: f64) -> string {
 		return fmt.tprintf(
@@ -402,7 +411,7 @@ usage_pi_nested_incremental_cache_and_cap :: proc(t: ^testing.T) {
 	run1 := fmt.tprintf("%s/parent-1/run-1", proj)
 	testing.expect(t, os.make_directory_all(run1) == nil, "run1 dir")
 
-	now := usage_now()
+	now := usage_test_noon()
 	line := fmt.tprintf(
 		`{{"type":"message","message":{{"role":"assistant","provider":"antigravity","model":"gemini-4-neon","timestamp":%d,"usage":{{"input":500,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0}}}}}}}}` + "\n",
 		(now - 60) * 1000,
@@ -475,7 +484,7 @@ usage_pi_subagent_budget_and_newest_first :: proc(t: ^testing.T) {
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
 	testing.expect(t, os.make_directory_all(proj) == nil, "proj dir")
 
-	now := usage_now()
+	now := usage_test_noon()
 	mk := proc(ts_s: i64, prov, model: string) -> string {
 		return fmt.tprintf(
 			`{{"type":"message","message":{{"role":"assistant","provider":"%s","model":"%s","timestamp":%d,"usage":{{"input":500,"output":100,"cacheRead":0,"cacheWrite":0,"cost":{{"total":0.01}}}}}}}}` + "\n",

@@ -252,7 +252,7 @@ subagent_obs_usage_pi_parent_vs_subagents_and_roles :: proc(t: ^testing.T) {
 	run_r1 := fmt.tprintf("%s/parent-1/run-3", proj)
 	for d in ([]string{proj, run_w1, run_w2, run_r1}) do os.make_directory_all(d)
 
-	now := usage_now()
+	now := usage_test_noon()
 	t_today := (now - 120) * 1000
 	t_week := (now - 3 * 86400) * 1000
 
@@ -1099,7 +1099,7 @@ subagent_obs_r1_usage_role_ignores_tool_result_and_folds_other_bucket :: proc(t:
 
 	dir := tk_dir(t, "dh-so-r1-usage")
 	proj := fmt.tprintf("%s/--Users-test-proj--", dir)
-	now := usage_now()
+	now := usage_test_noon()
 	t_today := (now - 120) * 1000
 
 	mk_turn :: proc(ts_ms: i64, inp, outp: i64, cost: f64) -> string {

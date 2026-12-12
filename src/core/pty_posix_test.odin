@@ -54,6 +54,29 @@ pt_end :: proc(p: ^Pty) {
 	}
 }
 
+@(test)
+pty_spawn_cwd_failure :: proc(t: ^testing.T) {
+	dir, err := os.make_directory_temp("", "ptycwd-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	if err != nil do return
+	defer os.remove_all(dir)
+	marker := fmt.tprintf("%s/ran", dir)
+	for cwd in ([]string{"/bin/sh", ""}) { // not a directory; then intentionally inherit
+		p, ok := pty_spawn({"/bin/sh", "-c", `: > "$1"`, "sh", marker}, cwd, PT_ENV, 80, 24)
+		if ok {
+			defer pt_end(&p)
+			start := time.tick_now()
+			for time.tick_since(start) < 3 * time.Second {
+				if _, reaped := pty_try_reap(&p); reaped do break
+				time.sleep(5 * time.Millisecond)
+			}
+			testing.expect_value(t, p.pid, 0)
+		}
+		testing.expect_value(t, ok, cwd == "")
+		testing.expect_value(t, os.exists(marker), cwd == "")
+	}
+}
+
 // A shell started after another terminal holds neither that terminal's
 // master nor a job's run lock: /dev/fd/N is open in the child only for fds
 // it inherited (the shell's -c script opens none of its own).

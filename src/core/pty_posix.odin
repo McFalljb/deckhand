@@ -72,8 +72,8 @@ pty_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, l
 	for e, i in env do c_env[i] = strings.clone_to_cstring(e, context.temp_allocator)
 	c_cwd := strings.clone_to_cstring(cwd, context.temp_allocator)
 
-	// A close-on-exec pipe tells us whether execve worked: a successful exec
-	// closes it (read gets EOF), a failed one writes a byte first. Both ends
+	// A close-on-exec pipe tells us whether startup worked: a successful exec
+	// closes it (read gets EOF), a failed chdir or exec writes a byte first. Both ends
 	// close-on-exec, so no other child holds them.
 	exec_pipe: [2]c.int
 	ws := Winsize{ws_row = rows, ws_col = cols}
@@ -99,8 +99,9 @@ pty_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, l
 	}
 	if pid == 0 {
 		close(exec_pipe[0])
-		chdir(c_cwd)
-		execve(c_argv[0], raw_data(c_argv), raw_data(c_env))
+		if cwd == "" || chdir(c_cwd) == 0 {
+			execve(c_argv[0], raw_data(c_argv), raw_data(c_env))
+		}
 		failed: u8 = 1
 		write(exec_pipe[1], &failed, 1)
 		_exit(127)

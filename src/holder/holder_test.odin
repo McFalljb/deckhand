@@ -305,6 +305,40 @@ exited_while_grandchild_holds_pty :: proc(t: ^testing.T) {
 }
 
 @(test)
+spawn_cwd_failure :: proc(t: ^testing.T) {
+	h := new_test_holder(t)
+	defer holder_free(h, true)
+	f := fake_connect(t, h)
+	defer fake_free(f)
+	hello(t, h, f)
+	dir, err := os.make_directory_temp("", "holdercwd-*", context.temp_allocator)
+	testing.expect(t, err == nil)
+	if err != nil do return
+	defer os.remove_all(dir)
+	marker := fmt.tprintf("%s/ran", dir)
+	req := holderwire.Spawn{
+		argv = {"/bin/sh", "-c", `: > "$1"`, "sh", marker}, cwd = "/bin/sh", cols = 80, rows = 24,
+	}
+	fake_send(f, .Spawn, 1, req)
+	g, failed := wait_for(h, f, .Spawn_Failed, 1)
+	m: holderwire.Spawn_Failed
+	testing.expect(t, failed && decode_got(g, .Spawn_Failed, &m), "no SPAWN_FAILED for a non-directory cwd")
+	testing.expect_value(t, m.error, fmt.tprintf("exec: errno %d", int(posix.Errno.ENOTDIR)))
+	for frame in f.frames do testing.expect(t, frame.kind != .Spawned, "unexpected SPAWNED for a non-directory cwd")
+	start := time.tick_now()
+	for len(h.terms) > 0 && time.tick_since(start) < 3 * time.Second do pump(h, 5 * time.Millisecond, f)
+	testing.expect_value(t, len(h.terms), 0)
+	testing.expect(t, !os.exists(marker), "the command ran despite chdir failure")
+
+	req.cwd = "" // intentionally inherit
+	fake_send(f, .Spawn, 2, req)
+	_, ok := wait_for(h, f, .Spawned, 2)
+	testing.expect(t, ok)
+	_, exited := exited_of(t, h, f, 2)
+	testing.expect(t, exited && os.exists(marker))
+}
+
+@(test)
 spawn_failures_and_bad_sizes :: proc(t: ^testing.T) {
 	h := new_test_holder(t)
 	defer holder_free(h, true)

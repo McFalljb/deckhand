@@ -49,8 +49,8 @@ spawn_pty :: proc(argv, env: []string, cwd: string, ws: Winsize, gate: c.int = 0
 	c_cwd := strings.clone_to_cstring(cwd, context.temp_allocator)
 	ws := ws
 
-	// A close-on-exec pipe tells whether execve worked: a successful exec closes it (read gets
-	// EOF), a failed one writes errno first.
+	// A close-on-exec pipe tells whether startup worked: a successful exec closes it (read gets
+	// EOF), a failed chdir or exec writes errno first.
 	exec_pipe: [2]c.int
 	sync.mutex_lock(&fork_lock)
 	if pipe(&exec_pipe) != 0 {
@@ -78,8 +78,9 @@ spawn_pty :: proc(argv, env: []string, cwd: string, ws: Winsize, gate: c.int = 0
 			b: u8
 			read(gate, &b, 1)
 		}
-		if cwd != "" do chdir(c_cwd)
-		execve(c_argv[0], raw_data(c_argv), raw_data(c_env))
+		if cwd == "" || chdir(c_cwd) == 0 {
+			execve(c_argv[0], raw_data(c_argv), raw_data(c_env))
+		}
 		e := errno()
 		write(exec_pipe[1], &e, size_of(e))
 		_exit(127)

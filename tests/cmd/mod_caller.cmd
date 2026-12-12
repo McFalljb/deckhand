@@ -17,6 +17,16 @@ reply
 as mod:reader:all
 > {"type":"memory_search","query":"hello","all_accounts":true}
 
+# -- every cap: still no user, user_here or internal command listed or described (the hard
+# ceiling; the matrix checks the gate, this the listing)
+as mod:x:all
+reply commands[*].type
+> {"type":"list_commands"}
+reply
+> {"type":"describe","command":"set_web_access"}
+> {"type":"describe","command":"web_pair"}
+> {"type":"describe","command":"quit"}
+
 # -- its own namespace only (the args reach the mod, never the log)
 as mod:mod-a:display
 > {"type":"mod.mod-a.ping","args":{"token":"SUPER_SECRET_12345","n":7}}

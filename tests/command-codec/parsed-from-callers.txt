@@ -20,10 +20,6 @@ Adoption_Purge.id
 Adoption_Restore.force_overwrite
 Adoption_Restore.id
 Adoption_Restore.remove_deckhand_copy
-Agents_Md_Propose.apply
-Agents_Md_Propose.expected_digest
-Agents_Md_Propose.max_items
-Agents_Md_Propose.project_root
 App_Call.method
 App_Call.params
 App_Call.tab_id
@@ -914,10 +910,6 @@ Skill_Set_Scope.name
 Skill_Set_Scope.projects
 Skill_Trust_Assets.expected_manifest_sha256
 Skill_Trust_Assets.name
-Skill_Verify.confirm_digest
-Skill_Verify.name
-Skill_Verify.project_root
-Skill_Verify.run_checks
 Skill_Write.body
 Skill_Write.description
 Skill_Write.evidence
@@ -1000,7 +992,6 @@ Subagent_Profile_Set.tools
 Subagents_Adopt_All.archive_native
 Subagents_Adopt_All.project_cwd
 Subagents_Adopt_All.scope
-Synthesis_Run.dry_run
 Terminal_Link.external
 Terminal_Link.tab_id
 Terminal_Link.url

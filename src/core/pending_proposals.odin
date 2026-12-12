@@ -2569,11 +2569,8 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		// never touches FORGOTTEN.md or locked/pinned entries, and never mints user-approved survivors.
 		apply_res = curator_hygiene_cleanup_approve(p, caller)
 	} else if p.kind == "agents_md_promo" {
-		apply_res, _ = agents_md_propose_apply(Agents_Md_Propose{
-			project_root    = p.promo_project_root,
-			apply           = true,
-			expected_digest = p.promo_expected_digest,
-		}, caller)
+		// AGENTS.md promotion was removed (loop v4, X1); a card staged before stays dismissable
+		return fail("AGENTS.md promotion was removed; dismiss this card"), false
 	} else if p.kind == "fix_brief" {
 		// Safety invariant: approving/resolving a fix_brief NEVER auto-executes shell or agent commands.
 		apply_res = {ok = true, data = fmt.tprintf(`{{"acknowledged":true,"target":%q,"commands_executed":0}}`,

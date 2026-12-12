@@ -9,7 +9,7 @@ package core
 //   (b) safe system stand-ins (`/bin/sleep`, `/bin/cat`, `/usr/bin/true`, `/bin/true`, `/usr/bin/false`, `/bin/false`)
 //   (c) a path whose `realpath(argv[0])` is strictly inside the test's `TMPDIR` or fake `HOME`
 //   (d) a non-existent absolute path with no `..` (failed-launch tests)
-// Shared utility runners (`run_bounded_exit`, `run_group`, `skill_verify_run_argv`) additionally
+// Shared utility runners (`run_bounded_exit`, `run_group`) additionally
 // allow a fixed list of non-harness build/git/OS utilities (and unwrap `/usr/bin/env`).
 // Compiles to nothing in non-test and release builds.
 

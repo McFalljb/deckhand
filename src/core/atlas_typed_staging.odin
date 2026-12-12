@@ -119,7 +119,7 @@ atlas_stage_typed_fix :: proc(f: Atlas_Typed_Fix) -> Investigate_Route {
 
 	case "rule_proposal":
 		// Strictly through instruction_rules.odin rule_propose (line budgets, 5/week agent cap,
-		// write scans, safety-loosening highlight); never agents_md_propose.
+		// write scans, safety-loosening highlight).
 		tgt := strings.to_lower(strings.trim_space(f.target), context.temp_allocator)
 		if col := strings.index_byte(tgt, ':'); col > 0 do tgt = tgt[:col]
 		if tgt == "" || tgt == "agents.md" do tgt = "global"

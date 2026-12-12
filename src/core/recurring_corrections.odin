@@ -4,7 +4,7 @@ package core
 // groups the same correction across distinct root sessions (same polarity, >= 3 shared meaningful
 // tokens, Jaccard >= 0.50). atlas_case_sources.odin feeds it one digest per root session and turns
 // each group into a recurring_correction Case. It came from the retired pattern synthesis pipeline
-// (pattern_synthesis.odin), whose model-spawning half was deleted in PR 7; the names are kept.
+// (its model-spawning half was deleted in PR 7, its command in loop v4); the names are kept.
 
 import "core:fmt"
 import "core:strings"

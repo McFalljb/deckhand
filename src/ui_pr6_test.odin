@@ -536,7 +536,7 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	testing.expect(t, sf.active && sf.harness == "pi" && sf.model == "qwen-x", "the filter is the tab's (pi, qwen-x)")
 	testing.expect_value(t, toast.text, "Settings: showing what applies to pr6-applied · pi · qwen-x")
 	testing.expect(t, sf.project_root != "" && sp_inst_effective_project() == sf.project_root, "the page's project is the tab's, not the one picked before")
-	testing.expect_value(t, sp_inst_propose.selected_project, "/tmp/pr6-stale-picked") // the pick is never written
+	testing.expect_value(t, sp_inst_selected_project, "/tmp/pr6-stale-picked") // the pick is never written
 	_ = ui_layout(1280, 800)
 	testing.expect_value(t, chip_text(), "Applied to: pr6-applied") // Instructions filters by the project only
 
@@ -611,7 +611,7 @@ pr6_applied_to_tab_scope_chip_filters_settings_and_clears :: proc(t: ^testing.T)
 	settings_page_open(.Instructions)
 	core.inbox_drain()
 	testing.expect(t, settings_page_shown() && !atlas_page.tab_scope_filter.active, "a normal open")
-	testing.expect_value(t, sp_inst_propose.selected_project, "")
+	testing.expect_value(t, sp_inst_selected_project, "")
 	testing.expect_value(t, sp_inst_effective_project(), core.scope_canonical_project("/tmp/pr6-other"))
 }
 

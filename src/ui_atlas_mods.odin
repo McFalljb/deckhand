@@ -101,6 +101,13 @@ atlas_mod_card :: proc(m: core.Atlas_Wire_Mod, i: int, w: f32, ns: string) {
 	}
 }
 
+atlas_mod_disable_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
+	wire: struct {warning: string}
+	if !atlas_decode_temp(r.data, &wire) || wire.warning == "" do return false
+	toast_show(wire.warning, err = true)
+	return true
+}
+
 atlas_mods_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
 	case .Mod_Reload_All:

@@ -41,6 +41,7 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	settings_page_async_clear(abandon = false)
 	sp_edit_end()
 	sp_clear_active_field()
+	when ODIN_TEST do sp_md_reset() // the window files are in the app build too: the hook is test-only
 	sp_agy_add.open = false
 	sp_atlas_budget.editing = false
 	sp_job_limit_edit.open = false

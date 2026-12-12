@@ -92,6 +92,7 @@ md_setup :: proc() -> (base: string) {
 	spage.on, spage.sel, spage.section = false, -1, .Appearance
 	sp_edit_end()
 	sp_clear_active_field()
+	when ODIN_TEST do sp_md_reset() // the window files are in the app build too: the hook is test-only
 	tf_set(&spage.search, "")
 	state.settings.reduce_motion = true
 	tmp := os.get_env("TMPDIR", context.temp_allocator)

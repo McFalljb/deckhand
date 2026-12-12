@@ -84,8 +84,8 @@ tk_ui_fonts :: proc() -> bool {
 // asks for no other frame (app.redraw: the layout's own "draw again", such as a selected row still
 // being scrolled into view). A call that used to lay out a fixed max_passes times gets the same
 // frame for less: a layout feeds the next (scroll offsets, the boxes a popover anchors to) until
-// nothing moves. DECKHAND_SETTLE_VERIFY=1 runs the passes left and fails, at the caller, if the
-// frame still changed after it settled.
+// nothing moves. DECKHAND_SETTLE_VERIFY=1 runs the passes left and fails, at the caller, naming the
+// pass, if any of them drew another frame or asked for one.
 ui_settle :: proc(w, h: f32, max_passes: int, loc := #caller_location) -> clay.ClayArray(clay.RenderCommand) {
 	@(static) verify := -1
 	if verify < 0 do verify = os.get_env("DECKHAND_SETTLE_VERIFY", context.temp_allocator) == "1" ? 1 : 0
@@ -104,8 +104,13 @@ ui_settle :: proc(w, h: f32, max_passes: int, loc := #caller_location) -> clay.C
 			continue
 		}
 		if verify == 1 {
-			for _ in i + 1 ..< max_passes do cmds = ui_layout(w, h)
-			if ui_frame_fp(cmds) != fp do log.errorf("ui_settle: settled after %d of %d passes, but the frame changed after", i + 1, max_passes, location = loc)
+			for k in i + 1 ..< max_passes {
+				app.redraw = false
+				cmds = ui_layout(w, h)
+				asked ||= app.redraw
+				if app.redraw do log.errorf("ui_settle: settled after %d of %d passes, but pass %d asked for another frame", i + 1, max_passes, k + 1, location = loc)
+				if ui_frame_fp(cmds) != fp do log.errorf("ui_settle: settled after %d of %d passes, but pass %d drew another frame", i + 1, max_passes, k + 1, location = loc)
+			}
 		}
 		break
 	}

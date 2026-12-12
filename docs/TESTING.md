@@ -521,7 +521,7 @@ converts a script's first wait, a wait before an action, or one before a negativ
 
 A window unit test that lays out until the frame stops changing calls `ui_settle(w, h, max)`
 (`src/testkit_test.odin`): at least two layouts, at most `max`, ending at the first one equal to the one
-before; `DECKHAND_SETTLE_VERIFY=1` runs the rest and fails at the caller if the frame changed after.
+before and asking for no other frame; `DECKHAND_SETTLE_VERIFY=1` runs the rest and fails at the caller, naming the pass, if one draws another frame or asks for one.
 
 ## Timing tests
 

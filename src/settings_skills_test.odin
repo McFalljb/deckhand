@@ -38,7 +38,7 @@ sk_setup :: proc() -> (base, notes, proj: string) {
 	settings_page_async_clear(abandon = false)
 	sp_edit_end()
 	sp_clear_active_field()
-	sp_md_confirm_close()
+	when ODIN_TEST do sp_md_reset() // the window files are in the app build too: the hook is test-only
 	sp_skill.new_open = false
 	sp_skill.filter = .All
 	sp_skill.view_mode = .Summary
@@ -275,9 +275,10 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 				body, _ = sk_box("spbody")
 				testing.expectf(t, sk_within(body, win), "%s: still no page scroll", where_)
 				for p in audit(ui_layout(w, h), where_, w, h = h) do testing.expectf(t, false, "%s", p)
-				// Raw: the whole SKILL.md in the detail's scroll, no cut at 40 lines or 3,500 bytes
+				// Raw, picked as its button does (the file read again, cold): the whole SKILL.md in
+				// the detail's scroll, no cut at 40 lines or 3,500 bytes
 				sp_md_confirm_close()
-				sp_skill.view_mode = .Raw
+				settings_ex_click({kind = .Skill_View_Mode, idx = 1})
 				sk_lay(w, h)
 				rsc := clay.GetScrollContainerData(sp_md_scroll_id(.Detail))
 				testing.expectf(t, rsc.found && rsc.contentDimensions.height > 400 * px(10), "%s: Raw: all 400 lines in the detail's scroll (%v)", where_, rsc.contentDimensions.height)
@@ -285,7 +286,7 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 				if rsc.found do rsc.scrollPosition.y = -rsc.contentDimensions.height
 				sk_lay(w, h)
 				testing.expectf(t, strings.contains(sk_texts(w, h), "400. Run `./scripts/step-399.sh"), "%s: Raw: the last line shows at the detail's end", where_)
-				sp_skill.view_mode = .Summary
+				settings_ex_click({kind = .Skill_View_Mode, idx = 0})
 				// the badges skill picked: its header trims the badges that don't fit (sp_md_header)
 				// instead of pushing them past the pane
 				sp_md_confirm_close()

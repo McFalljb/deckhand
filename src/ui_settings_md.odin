@@ -143,6 +143,22 @@ Sp_Md_State :: struct {
 @(private = "file")
 sp_md: Sp_Md_State
 
+when ODIN_TEST {
+	// The master-detail state as a new process has it: each test starts from it. Its two owned
+	// strings (confirm, detail_key) freed as sp_md_confirm_close and sp_md_set_key free them; every
+	// section's panes back at their top (Clay keeps a scroll by id, from the last layout).
+	sp_md_reset :: proc() {
+		sp_md_confirm_close()
+		for sec in core.Setting_Section {
+			sp_md.section = sec
+			scroll_reset(sp_md_scroll_id(.List))
+			scroll_reset(sp_md_scroll_id(.Detail))
+		}
+		delete(sp_md.detail_key)
+		sp_md = {}
+	}
+}
+
 // Clay ids of the panes' scrolls; one list scroll per section, so each keeps its own (chrome_scroll.odin).
 sp_md_scroll_id :: proc(pane: Sp_Md_Pane) -> clay.ElementId {
 	return clay.ID(pane == .List ? "sp_md_list" : "sp_md_detail", u32(sp_md.section))

@@ -264,6 +264,7 @@ Atlas_Page_State :: struct {
 	rejections:     [dynamic]core.Atlas_Wire_Rejection,
 	mods:           []core.Atlas_Wire_Mod,
 	adoptions:      []core.Atlas_Wire_Adoption,
+	rules_revision: u64, // an in-process refresh can replace the rule list before the next layout
 	rule_proposals: [dynamic]core.Atlas_Wire_Rule_Proposal,
 	tracked_rules:  []core.Atlas_Wire_Tracked_Rule,
 	drift_summary:  string, // in res[.Rules].arena

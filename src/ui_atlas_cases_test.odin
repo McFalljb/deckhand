@@ -733,6 +733,69 @@ ct_home_end :: proc(saved: core.State) {
 	state^ = saved
 }
 
+// In process, a Refresh press can replace the Rules arena before the next mouse-down,
+// while Clay still has the previous layout. Use the socketpair only to observe decisions.
+@(test)
+inbox_rule_decisions_belong_to_the_drawn_list :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	for reject in ([]bool{false, true}) {
+		h: CT_Harness
+		if !testing.expect(t, ct_begin(&h), "socketpair") do return
+		defer ct_end(&h)
+		saved := ct_home_begin()
+		defer ct_home_end(saved)
+		core.session_show_tab(core.home_session(), 811)
+		atlas_page.tab = .Inbox
+		scroll_reset(atlas_scroll_id(.Inbox)) // Clay keeps a previous test's scroll to a linked proposal.
+		atlas_page.res[.Proposals].loaded, atlas_page.res[.Mods].loaded = true, true
+		A :: `{"id":"rulep_a","status":"pending","why":"First"}`
+		B :: `{"id":"rulep_b","status":"pending","why":"Second"}`
+		load :: proc(rows: string) {atlas_rules_apply({ok = true, data = fmt.tprintf(`{{"proposals":[%s]}}`, rows)})}
+		click :: proc(pt: [2]f32) {
+			e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = pt.x, mouse_y = pt.y}
+			event(&e)
+			e.type = .MOUSE_UP
+			event(&e)
+		}
+		center :: proc(t: ^testing.T, reject: bool) -> [2]f32 {
+			el := clay.GetElementData(clay.ID(reject ? "atlas_inb_rp_no" : "atlas_inb_rp_ok", 0))
+			testing.expect(t, el.found, "drawn rule decision")
+			box := el.boundingBox
+			return {box.x + box.width / 2, box.y + box.height / 2}
+		}
+		load(A)
+		for rows in ([]string{B, A + "," + B, B + "," + A, B + "," + A}) {
+			_ = ct_render(view = .Inbox)
+			pt := center(t, reject)
+			load(rows) // replacement, insertion, reorder, identical reload
+			old, ok := chrome_hit(pt).(Hit_Atlas)
+			if !testing.expect(t, ok && old.idx == 0 && old.what == (reject ? .Rule_Reject : .Rule_Approve), "old button still hit") do return
+			click(pt)
+			if !testing.expect(t, ct_none(&h, "rule_approve") && len(atlas_page.ops) == 0, "no decision from the old geometry") do return
+		}
+		_ = ct_render(view = .Inbox)
+		pt := center(t, reject)
+		hit := chrome_hit(pt)
+		_ = ct_render(view = .Inbox)
+		testing.expect(t, hit != nil && chrome_hit(pt) == hit, "ordinary repaint keeps the hit")
+		click(pt)
+		id, cmd := ct_cmd(&h, "rule_approve")
+		if !testing.expect(t, id != "" && strings.contains(cmd, `"proposal_id":"rulep_b"`) && strings.contains(cmd, `"reject":true`) == reject, cmd) do return
+		click(pt)
+		click(center(t, !reject))
+		testing.expect(t, atlas_rule_mutating("rulep_b") && ct_none(&h, "rule_approve"), "one decision at a time")
+		ct_reply(&h, id, `"ok":false,"error":"refused"`)
+		testing.expect(t, !atlas_rule_mutating("rulep_b") && atlas_page.rule_proposals[0].status == "pending", "failure permits retry")
+		click(pt)
+		retry, _ := ct_cmd(&h, "rule_approve")
+		if !testing.expect(t, retry != "", "retry sent") do return
+		load(A + "," + B)
+		ct_reply(&h, retry, `"ok":true`)
+		testing.expect(t, atlas_page.rule_proposals[0].status == "pending" && atlas_page.rule_proposals[1].status == (reject ? "rejected" : "approved"), "completion follows the rule, not the row")
+	}
+}
+
 // The last layout had Inbox focused. A press in the other pane focuses Insights immediately;
 // the jump back to Inbox and the proposal list both await the separate core.
 @(test)

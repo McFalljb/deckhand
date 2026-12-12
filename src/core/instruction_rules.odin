@@ -2108,9 +2108,10 @@ rule_approve_apply :: proc(c: Rule_Approve, caller: Caller) -> (Result, bool) {
 
 	idx := -1
 	for p, i in store.proposals {
-		if p.id == pid {
+		// Commands trim IDs. A padded stored ID can alias this decision but is never a valid target.
+		if strings.trim_space(p.id) == pid {
+			if p.id != pid || idx >= 0 do return fail("ambiguous rule proposal ID"), false
 			idx = i
-			break
 		}
 	}
 	if idx < 0 do return fail("proposal not found"), false

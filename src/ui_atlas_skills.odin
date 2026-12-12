@@ -95,6 +95,7 @@ atlas_rules_apply :: proc(r: core.Result) {
 	if !ok do return
 	props := make([dynamic]core.Atlas_Wire_Rule_Proposal, len(wire.proposals), len(wire.proposals), a)
 	copy(props[:], wire.proposals)
+	atlas_page.rules_revision += 1
 	atlas_page.rule_proposals = props
 	atlas_page.tracked_rules = wire.rules
 	atlas_page.drift_summary = ""
@@ -952,8 +953,8 @@ atlas_rule_proposal_card :: proc(p: core.Atlas_Wire_Rule_Proposal, i: int, w: f3
 			if mutating {
 				atlas_updating_label()
 			} else {
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i)), "Turn on", {what = .Rule_Approve, idx = i}, active = true)
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Reject", {what = .Rule_Reject, idx = i})
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i)), "Turn on", {what = .Rule_Approve, idx = i, uval = atlas_page.rules_revision}, active = true)
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Reject", {what = .Rule_Reject, idx = i, uval = atlas_page.rules_revision})
 			}
 		}
 	}
@@ -1056,20 +1057,13 @@ atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_drawer_clear_if(Atlas_Drawer_Skills_Adopt_All)
 	case .Skills_Trust_All:
 		atlas_skills_trust_all_run()
-	case .Rule_Approve:
-		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
-			p := atlas_page.rule_proposals[h.idx]
-			if p.status != "pending" do break
-			pid := strings.clone(p.id, context.temp_allocator)
-			_ = atlas_op_start(.Rule_Approve, core.Rule_Approve{proposal_id = pid, reject = false}, key = pid)
-		}
-	case .Rule_Reject:
-		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
-			p := atlas_page.rule_proposals[h.idx]
-			if p.status != "pending" do break
-			pid := strings.clone(p.id, context.temp_allocator)
-			_ = atlas_op_start(.Rule_Reject, core.Rule_Approve{proposal_id = pid, reject = true}, key = pid)
-		}
+	case .Rule_Approve, .Rule_Reject:
+		if h.uval != atlas_page.rules_revision || h.idx < 0 || h.idx >= len(atlas_page.rule_proposals) do break
+		p := atlas_page.rule_proposals[h.idx]
+		if p.status != "pending" do break
+		pid := strings.clone(p.id, context.temp_allocator)
+		reject := h.what == .Rule_Reject
+		_ = atlas_op_start(reject ? .Rule_Reject : .Rule_Approve, core.Rule_Approve{proposal_id = pid, reject = reject}, key = pid)
 	case .Rule_Drift_Lint:
 		atlas_drift_lint_run()
 	case .Rule_Prune:

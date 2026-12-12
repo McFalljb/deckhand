@@ -287,116 +287,6 @@ skill_quote_yaml :: proc(s: string, allocator := context.temp_allocator) -> stri
 }
 
 @(private = "file")
-skill_yaml_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_indent: int, ok: bool) {
-	if len(v) == 0 do return false, 0, false
-	if v[0] != '>' && v[0] != '|' do return false, 0, false
-	folded = v[0] == '>'
-	rest := v[1:]
-	seen_chomp := false
-	seen_indent := false
-	i := 0
-	for i < len(rest) {
-		c := rest[i]
-		if (c == '-' || c == '+') && !seen_chomp {
-			seen_chomp = true
-			i += 1
-		} else if c >= '1' && c <= '9' && !seen_indent {
-			seen_indent = true
-			explicit_indent = int(c - '0')
-			i += 1
-		} else {
-			break
-		}
-	}
-	tail := strings.trim_space(rest[i:])
-	if tail != "" && !strings.has_prefix(tail, "#") {
-		return false, 0, false
-	}
-	return folded, explicit_indent, true
-}
-
-@(private = "file")
-skill_parse_yaml_block_scalar :: proc(lines: []string, start_idx: int, folded: bool, explicit_indent: int, allocator: runtime.Allocator) -> (val: string, next_idx: int) {
-	j := start_idx
-	for j < len(lines) {
-		l := lines[j]
-		if strings.trim_space(l) == "" {
-			j += 1
-			continue
-		}
-		if l[0] == ' ' || l[0] == '\t' {
-			j += 1
-			continue
-		}
-		break
-	}
-	next_idx = j
-
-	// Exclude trailing blank lines from scalar content.
-	last := j
-	for last > start_idx && strings.trim_space(lines[last - 1]) == "" {
-		last -= 1
-	}
-	if last <= start_idx {
-		return "", next_idx
-	}
-
-	base_indent := explicit_indent
-	if base_indent <= 0 {
-		min_ind := -1
-		for k in start_idx ..< last {
-			l := lines[k]
-			if strings.trim_space(l) == "" do continue
-			ind := 0
-			for ind < len(l) && (l[ind] == ' ' || l[ind] == '\t') do ind += 1
-			if min_ind < 0 || ind < min_ind do min_ind = ind
-		}
-		base_indent = max(0, min_ind)
-	}
-
-	b := strings.builder_make(allocator)
-	if folded {
-		prev_was_text := false
-		blank_count := 0
-		for k in start_idx ..< last {
-			l := lines[k]
-			if strings.trim_space(l) == "" {
-				if prev_was_text do blank_count += 1
-				continue
-			}
-			strip := min(base_indent, len(l))
-			// Only strip leading whitespace up to base_indent.
-			s_idx := 0
-			for s_idx < strip && (l[s_idx] == ' ' || l[s_idx] == '\t') do s_idx += 1
-			content := l[s_idx:]
-			if prev_was_text {
-				if blank_count == 0 {
-					strings.write_byte(&b, ' ')
-				} else {
-					for _ in 0 ..< blank_count {
-						strings.write_byte(&b, '\n')
-					}
-				}
-			}
-			strings.write_string(&b, content)
-			prev_was_text = true
-			blank_count = 0
-		}
-	} else {
-		for k in start_idx ..< last {
-			if k > start_idx do strings.write_byte(&b, '\n')
-			l := lines[k]
-			if strings.trim_space(l) == "" do continue
-			strip := min(base_indent, len(l))
-			s_idx := 0
-			for s_idx < strip && (l[s_idx] == ' ' || l[s_idx] == '\t') do s_idx += 1
-			strings.write_string(&b, l[s_idx:])
-		}
-	}
-	return strings.to_string(b), next_idx
-}
-
-@(private = "file")
 skill_write_description_yaml :: proc(b: ^strings.Builder, desc: string) {
 	if strings.index_byte(desc, '\n') >= 0 {
 		// Always emit explicit indentation indicator (|-2) so leading spaces on line 1
@@ -533,8 +423,8 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 			meta.name = skill_unquote_yaml(v, allocator)
 			i += 1
 		case "description":
-			if folded, exp_ind, is_blk := skill_yaml_block_scalar_header(v); is_blk {
-				meta.description, i = skill_parse_yaml_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
+			if folded, exp_ind, is_blk := frontmatter_block_scalar_header(v); is_blk {
+				meta.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
 			} else {
 				meta.description = skill_unquote_yaml(v, allocator)
 				i += 1
@@ -577,39 +467,12 @@ skill_parse_frontmatter :: proc(raw: string, allocator := context.temp_allocator
 			has_allow_atlas_patches = true
 			i += 1
 		case:
-			// Preserve unknown / harness-native frontmatter entry verbatim (single-line or multi-line block/list).
-			j := i + 1
-			allow_zero_list := v == ""
-			for j < len(fm_lines) {
-				nl := fm_lines[j]
-				nlt := strings.trim_space(nl)
-				if nlt == "" {
-					j += 1
-					continue
-				}
-				if nl[0] == ' ' || nl[0] == '\t' {
-					j += 1
-					continue
-				}
-				if allow_zero_list && (strings.has_prefix(nlt, "- ") || nlt == "-") {
-					j += 1
-					continue
-				}
-				break
-			}
-			last := j
-			for last > i + 1 && strings.trim_space(fm_lines[last - 1]) == "" {
-				last -= 1
-			}
 			if meta.extra_frontmatter == nil {
 				meta.extra_frontmatter = make([dynamic]string, 0, 4, allocator)
 			}
-			if last == i + 1 {
-				append(&meta.extra_frontmatter, strings.clone(l, allocator))
-			} else {
-				append(&meta.extra_frontmatter, strings.join(fm_lines[i:last], "\n", allocator))
-			}
-			i = j
+			entry, next := frontmatter_extra_entry(fm_lines, i, v, allocator)
+			append(&meta.extra_frontmatter, entry)
+			i = next
 		}
 	}
 

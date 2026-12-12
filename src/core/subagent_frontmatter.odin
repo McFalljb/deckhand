@@ -348,8 +348,10 @@ subagent_fm_parse_block_list :: proc(lines: []string, start_idx: int, allocator 
 	return out[:], j
 }
 
-@(private = "file")
-subagent_fm_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_indent: int, ok: bool) {
+// Shared by skill and subagent descriptions. Accept chomp indicators but
+// always discard trailing blank lines, regardless of the indicator.
+@(private = "package")
+frontmatter_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_indent: int, ok: bool) {
 	if len(v) == 0 do return false, 0, false
 	if v[0] != '>' && v[0] != '|' do return false, 0, false
 	folded = v[0] == '>'
@@ -375,8 +377,8 @@ subagent_fm_block_scalar_header :: proc(v: string) -> (folded: bool, explicit_in
 	return folded, explicit_indent, true
 }
 
-@(private = "file")
-subagent_fm_parse_block_scalar :: proc(lines: []string, start_idx: int, folded: bool, explicit_indent: int, allocator: runtime.Allocator) -> (val: string, next_idx: int) {
+@(private = "package")
+frontmatter_parse_block_scalar :: proc(lines: []string, start_idx: int, folded: bool, explicit_indent: int, allocator: runtime.Allocator) -> (val: string, next_idx: int) {
 	j := start_idx
 	for j < len(lines) {
 		l := lines[j]
@@ -447,6 +449,37 @@ subagent_fm_parse_block_scalar :: proc(lines: []string, start_idx: int, folded: 
 		}
 	}
 	return strings.to_string(b), next_idx
+}
+
+// Preserve an unknown key and its continuation lines verbatim, including
+// unindented list items only when the key has no inline value.
+@(private = "package")
+frontmatter_extra_entry :: proc(fm_lines: []string, i: int, v: string, allocator: runtime.Allocator) -> (entry: string, next_idx: int) {
+	j := i + 1
+	allow_zero_list := v == ""
+	for j < len(fm_lines) {
+		nl := fm_lines[j]
+		nlt := strings.trim_space(nl)
+		if nlt == "" {
+			j += 1
+			continue
+		}
+		if nl[0] == ' ' || nl[0] == '\t' {
+			j += 1
+			continue
+		}
+		if allow_zero_list && (strings.has_prefix(nlt, "- ") || nlt == "-") {
+			j += 1
+			continue
+		}
+		break
+	}
+	last := j
+	for last > i + 1 && strings.trim_space(fm_lines[last - 1]) == "" {
+		last -= 1
+	}
+	if last == i + 1 do return strings.clone(fm_lines[i], allocator), j
+	return strings.join(fm_lines[i:last], "\n", allocator), j
 }
 
 // Parses a canonical Deckhand subagent markdown file into structured YAML frontmatter + body.
@@ -543,8 +576,8 @@ subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator) -> (
 			fm.name = subagent_fm_unquote(v, allocator)
 			i += 1
 		case "description":
-			if folded, exp_ind, is_blk := subagent_fm_block_scalar_header(v); is_blk {
-				fm.description, i = subagent_fm_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
+			if folded, exp_ind, is_blk := frontmatter_block_scalar_header(v); is_blk {
+				fm.description, i = frontmatter_parse_block_scalar(fm_lines, i + 1, folded, exp_ind, allocator)
 			} else {
 				fm.description = subagent_fm_unquote(v, allocator)
 				i += 1
@@ -607,36 +640,9 @@ subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator) -> (
 			}
 			i += 1
 		case:
-			// Preserve unknown frontmatter entry verbatim (single-line or multi-line block/list).
-			j := i + 1
-			allow_zero_list := v == ""
-			for j < len(fm_lines) {
-				nl := fm_lines[j]
-				nlt := strings.trim_space(nl)
-				if nlt == "" {
-					j += 1
-					continue
-				}
-				if nl[0] == ' ' || nl[0] == '\t' {
-					j += 1
-					continue
-				}
-				if allow_zero_list && (strings.has_prefix(nlt, "- ") || nlt == "-") {
-					j += 1
-					continue
-				}
-				break
-			}
-			last := j
-			for last > i + 1 && strings.trim_space(fm_lines[last - 1]) == "" {
-				last -= 1
-			}
-			if last == i + 1 {
-				append(&extra, strings.clone(l, allocator))
-			} else {
-				append(&extra, strings.join(fm_lines[i:last], "\n", allocator))
-			}
-			i = j
+			entry, next := frontmatter_extra_entry(fm_lines, i, v, allocator)
+			append(&extra, entry)
+			i = next
 		}
 	}
 	if len(extra) > 0 {

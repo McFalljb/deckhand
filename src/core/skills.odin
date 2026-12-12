@@ -3703,7 +3703,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 								if e.trigger_kind == "err_sig" do prio = 0
 								else if e.trigger_kind == "op_class" do prio = 1
 								append(&tcands, Trig_Cand{
-									identity = {e.trigger_kind, e.trigger_key, e.project, e.text},
+									identity = {e.trigger_kind, strings.to_lower(e.trigger_key, context.temp_allocator), e.project, e.text},
 									priority = prio,
 									key_len  = len(e.trigger_key),
 									id       = e.id,

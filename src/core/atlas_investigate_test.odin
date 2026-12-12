@@ -2107,7 +2107,7 @@ atlas_typed_lesson_separate_approvals_recall_and_undo :: proc(t: ^testing.T) {
 		for ref, i in refs {
 			owned := case_first == (i == 0)
 			rt := atlas_stage_typed_fix(Atlas_Typed_Fix{
-				kind = "triggered_lesson", trigger_kind = "err_sig", trigger_key = "bash:widget_err", content = "Pass --safe to widget-cli.",
+				kind = "triggered_lesson", trigger_kind = "err_sig", trigger_key = owned ? "BASH:Widget_Err" : "bash:widget_err", content = "Pass --safe to widget-cli.",
 				project_root = env.proj_a, refs = []string{ref}, has_case = owned, case_snap = cs, session_id = owned ? "" : "review-1",
 			})
 			if !testing.expectf(t, rt.outcome == "staged", "stage: %v", rt) do return

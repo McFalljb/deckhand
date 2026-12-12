@@ -272,10 +272,16 @@ loop_median :: proc(xs: []i64) -> f64 {
 // deferred transaction; candidates and their strings in allocator, scratch in the temp allocator.
 // scope nil: every source (the eval); else that scope (the live list).
 loop_rank :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(Memory_Scope) = nil, allocator := context.allocator) -> (cands: []Loop_Candidate, calls: i64, err: string) {
-	ctx := Loop_Ctx{c = cutoff_ms, lo = cutoff_ms - LOOP_WINDOW_DAYS * LOOP_DAY_MS, off = tz_off_ms, alloc = allocator}
-	ctx.out = make([dynamic]Loop_Candidate, allocator)
 	if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" do return nil, 0, fmt.tprintf("loop candidates: %s", berr)
 	defer sq.rollback(db)
+	return loop_rank_snapshot(db, cutoff_ms, tz_off_ms, scope, allocator)
+}
+
+// Offline discovery reads the same snapshot as the rank it accounts for. No extra scans live.
+@(private = "file")
+loop_rank_snapshot :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(Memory_Scope), allocator: runtime.Allocator) -> (cands: []Loop_Candidate, calls: i64, err: string) {
+	ctx := Loop_Ctx{c = cutoff_ms, lo = cutoff_ms - LOOP_WINDOW_DAYS * LOOP_DAY_MS, off = tz_off_ms, alloc = allocator}
+	ctx.out = make([dynamic]Loop_Candidate, allocator)
 
 	binds := make([dynamic]string, 0, 8, context.temp_allocator)
 	append(&binds, "", "")
@@ -438,6 +444,194 @@ loop_seen_before :: proc(db: ^sq.DB, sig_id, ts: i64, scope_only: string, binds:
 	case sq.DONE: return false, ""
 	}
 	return false, loop_step_err(db, "breakage")
+}
+
+// ---- offline discovery (replay.py discovery); never part of live state or the wire ----
+
+@(private = "file")
+Loop_Funnel :: struct {
+	evidence_status: string,
+	total_in_window, eligible: int,
+	exclusions: struct {
+		out_of_scope, bridge_duplicate, missing_schema, missing_key: int,
+		benign_demoted, normal_work, below_group_threshold, not_excess: int,
+		unreliable_timing, not_applicable: int,
+	},
+	missing_schema_sources, unsupported_harness_sources: int,
+	eligible_groups, passing_groups, ranked_groups, top_20, top_5: int,
+}
+
+// Only aggregate fields and closed labels cross this boundary. Never serialize a Loop_Candidate
+// here, even with its key scrubbed: its order, estimates and examples would unblind the packet.
+@(private = "file")
+Loop_Packet :: struct {
+	mechanism, key: string,
+	eligible_observations, distinct_roots, distinct_days: int,
+	opportunity_definition: string,
+	denominator, counterexamples: json.Value,
+	reliable_timing, missing_timing: int,
+	reliable_fraction: f64,
+	missing_schema_sources, unsupported_harness_sources: int,
+	evidence_status, avoidability: string,
+}
+
+@(private = "file")
+loop_blind_key :: proc(class: Loop_Class, key: string) -> string {
+	if class == .Err {
+		for family in ERR_SIG_FAMILIES {
+			if strings.has_suffix(key, fmt.tprintf(":%s", family.name)) do return family.name
+		}
+	} else {
+		switch key {
+		case "bash:sleep": return "sleep"
+		case "bash:build": return "build"
+		case "bash:test":  return "test"
+		case "bash:wait":  return "wait"
+		}
+	}
+	return "other"
+}
+
+// A call can hit several mechanisms, but counts only once in the funnel. Packet populations
+// overlap: error hits (no provable denominator), all same-op calls for polling, and non-polling
+// shell calls of the same op for slow (only the reliably timed ones are opportunities).
+@(private = "file")
+loop_discovery_scan :: proc(db: ^sq.DB, lo, hi: i64, scope: Maybe(Memory_Scope), cs: []Loop_Candidate, f: ^Loop_Funnel, packets: []Loop_Packet) -> string {
+	binds := make([dynamic]string, 0, 8, context.temp_allocator)
+	append(&binds, "", "")
+	cond, scope_only := loop_where(scope, &binds)
+	// Source counts are window context, not additional observations. Include sessions with
+	// stats but no tool rows: an unsupported transcript is not a session with zero failures.
+	{
+		sql := fmt.tprintf(`SELECT SUM(s.harness IN ('pi','claude') AND s.tool_calls_ver < %d),
+			SUM(s.harness NOT IN ('pi','claude')) FROM sources s WHERE s.kind = 'transcript'%s AND (
+			EXISTS (SELECT 1 FROM tool_calls t WHERE t.source_id = s.source_id AND t.ts_ms >= ?1 AND t.ts_ms < ?2)
+			OR EXISTS (SELECT 1 FROM session_stats st WHERE st.source_path = s.path
+			AND st.date_ts * 1000 >= ?1 AND st.date_ts * 1000 < ?2))`, TOOL_CALLS_SCHEMA_VER, scope_only)
+		st, err := loop_prepare(db, sql, lo, hi, binds[:])
+		if err != "" do return err
+		defer sq.finalize(st)
+		if sq.step(st) != sq.ROW do return loop_step_err(db, "coverage")
+		f.missing_schema_sources = int(sq.column_int64(st, 0))
+		f.unsupported_harness_sources = int(sq.column_int64(st, 1))
+	}
+	Key :: struct {class: Loop_Class, key: string}
+	groups := make(map[Key]bool, context.temp_allocator)
+	ranked := make(map[Key]int, context.temp_allocator)
+	for x, i in cs do ranked[Key{x.class, x.key}] = i
+	sql := fmt.tprintf(`SELECT CASE WHEN s.source_id IS NULL THEN 1 WHEN NOT (1%s) THEN 2 WHEN NOT (1%s) THEN 3 ELSE 0 END,
+		tc.is_error, tc.is_benign_err, tc.is_polling, tc.dur_reliable, tc.duration_ms, es.val, op.val, tl.val
+		FROM tool_calls tc LEFT JOIN sources s ON s.source_id = tc.source_id
+		LEFT JOIN tool_strings es ON es.id = tc.err_sig_id LEFT JOIN tool_strings op ON op.id = tc.op_id
+		LEFT JOIN tool_strings tl ON tl.id = tc.tool_id WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2`, scope_only, cond)
+	st, err := loop_prepare(db, sql, lo, hi, binds[:])
+	if err != "" do return err
+	defer sq.finalize(st)
+	e := &f.exclusions
+	rc: i32
+	for rc = sq.step(st); rc == sq.ROW; rc = sq.step(st) {
+		f.total_in_window += 1
+		switch sq.column_int64(st, 0) {
+		case 1: e.missing_schema += 1; continue
+		case 2: e.out_of_scope += 1; continue
+		case 3: e.bridge_duplicate += 1; continue
+		}
+		failed, benign := sq.column_int64(st, 1) == 1, sq.column_int64(st, 2) == 1
+		poll, rel := sq.column_int64(st, 3) == 1, sq.column_int64(st, 4) == 1
+		no_sig, no_op := sq.column_type(st, 6) == sq.NULL, sq.column_type(st, 7) == sq.NULL
+		sig, op := sq.column_text(st, 6), sq.column_text(st, 7)
+		shell := !poll && tc_is_shell_tool(sq.column_text(st, 8))
+		normal := failed && loop_normal_work(sig)
+		hit, grouped, not_excess := false, false, false
+		for class in Loop_Class {
+			key := Key{class, class == .Err ? sig : op}
+			if class == .Err ? no_sig || !failed || normal : no_op do continue
+			if class == .Slow && !shell do continue
+			i, passes := ranked[key]
+			if passes {
+				if rel do packets[i].reliable_timing += 1
+				else do packets[i].missing_timing += 1
+			}
+			if class == .Poll && !poll || class == .Slow && !rel do continue
+			groups[key] = passes
+			grouped = true
+			if !passes do continue
+			if class == .Slow && f64(sq.column_int64(st, 5)) <= cs[i].counted.baseline_p50_ms.? {
+				not_excess = true
+			} else do hit = true
+		}
+		// First matching disposition wins, including on an error that was also a poll.
+		switch {
+		case hit: f.eligible += 1
+		case benign: e.benign_demoted += 1
+		case normal: e.normal_work += 1
+		case failed && no_sig || (poll || shell && rel) && no_op: e.missing_key += 1
+		case not_excess: e.not_excess += 1
+		case grouped: e.below_group_threshold += 1
+		case shell && !rel: e.unreliable_timing += 1
+		case: e.not_applicable += 1
+		}
+	}
+	if rc != sq.DONE do return loop_step_err(db, "discovery")
+	f.eligible_groups = len(groups)
+	for _, passes in groups do if passes do f.passing_groups += 1
+	f.ranked_groups, f.top_20, f.top_5 = len(cs), min(20, len(cs)), min(5, len(cs))
+	partial := f.missing_schema_sources + f.unsupported_harness_sources + e.missing_schema + e.missing_key > 0
+	f.evidence_status = partial ? "partial" : "observed"
+	if f.total_in_window == e.out_of_scope + e.missing_schema do f.evidence_status = "unknown"
+	for x, i in cs {
+		p := &packets[i]
+		switch x.class {
+		case .Err:  p.mechanism, p.opportunity_definition = "recurring_error", "unknown"
+		case .Poll: p.mechanism, p.opportunity_definition = "polling", "indexed_same_op"
+		case .Slow: p.mechanism, p.opportunity_definition = "slow_op", "reliable_nonpoll_shell_same_op"
+		}
+		p.key = loop_blind_key(x.class, x.key)
+		p.eligible_observations, p.distinct_roots, p.distinct_days = x.counted.hits, x.counted.root_sessions, x.counted.days
+		p.denominator, p.counterexamples = json.String("unknown"), json.String("unknown")
+		n := p.reliable_timing + p.missing_timing
+		if n == 0 do return "loop discovery: missing candidate population"
+		p.reliable_fraction = f64(p.reliable_timing) / f64(n)
+		p.missing_schema_sources, p.unsupported_harness_sources = f.missing_schema_sources, f.unsupported_harness_sources
+		p.evidence_status = partial || p.missing_timing > 0 || x.class == .Err ? "partial" : "observed"
+		p.avoidability = "unknown"
+		if !partial && x.class != .Err {
+			den := x.class == .Slow ? p.reliable_timing : n
+			p.denominator, p.counterexamples = json.Integer(den), json.Integer(den - x.counted.hits)
+		}
+	}
+	return ""
+}
+
+// Internal only. Sort serialized, closed packets, not candidates (even their order is blind).
+loop_discovery_json :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(Memory_Scope) = nil) -> (out, err: string) {
+	if err = sq.exec(db, "BEGIN DEFERRED"); err != "" do return
+	defer sq.rollback(db)
+	lo := cutoff_ms - LOOP_WINDOW_DAYS * LOOP_DAY_MS
+	f: Loop_Funnel
+	cs, _, rerr := loop_rank_snapshot(db, cutoff_ms, tz_off_ms, scope, context.temp_allocator)
+	packets := make([]Loop_Packet, len(cs), context.temp_allocator)
+	if rerr == "" do rerr = loop_discovery_scan(db, lo, cutoff_ms, scope, cs, &f, packets)
+	if rerr != "" {
+		if !strings.contains(rerr, "no such column:") && !strings.contains(rerr, "no such table:") do return "", rerr
+		st, perr := loop_prepare(db, "SELECT COUNT(*) FROM tool_calls WHERE ts_ms >= ?1 AND ts_ms < ?2", lo, cutoff_ms, {"", ""})
+		if perr != "" do return "", "loop discovery: unknown window (missing schema)"
+		defer sq.finalize(st)
+		if sq.step(st) != sq.ROW do return "", loop_step_err(db, "window")
+		f = {evidence_status = "unknown", total_in_window = int(sq.column_int64(st, 0))}
+		f.exclusions.missing_schema = f.total_in_window
+		packets = nil
+	}
+	encoded := make([]string, len(packets), context.temp_allocator)
+	for p, i in packets {
+		raw, merr := json.marshal(p, {}, context.temp_allocator)
+		if merr != nil do return "", "loop discovery: cannot encode packet"
+		encoded[i] = string(raw)
+	}
+	slice.sort(encoded)
+	raw, merr := json.marshal(f, {}, context.temp_allocator)
+	if merr != nil do return "", "loop discovery: cannot encode funnel"
+	return fmt.tprintf(`{{"funnel":%s,"packets":[%s]}}`, string(raw), strings.join(encoded, ",", context.temp_allocator)), ""
 }
 
 // ---- JSON ----

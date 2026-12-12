@@ -63,6 +63,7 @@ Atlas_Case_Issue_Draft :: struct {
 ATLAS_CASES_STORE_VERSION :: 1
 ATLAS_CASES_MAX_CASES :: 500
 ATLAS_CASES_MAX_BYTES :: 2 * 1024 * 1024
+ATLAS_CASE_SNAPSHOT_MAX_BYTES :: 2 * ATLAS_CASES_MAX_BYTES // includes receipts, verification and mute metadata
 ATLAS_CASES_MAX_ROOT_SESSIONS :: 32
 ATLAS_CASES_MAX_EVIDENCE_REFS :: 12
 ATLAS_CASES_MAX_LINKED_SESSIONS :: 4 // Fix Sessions that may read a Case (linked_session_ids)
@@ -507,7 +508,7 @@ atlas_cases_merge_strings_bounded :: proc(dst: ^[dynamic]string, add: []string, 
 }
 
 @(private = "file")
-atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (store: Atlas_Cases_Store, err: string) {
+atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator, cached_only := false) -> (store: Atlas_Cases_Store, err: string) {
 	store = Atlas_Cases_Store{
 		version                 = ATLAS_CASES_STORE_VERSION,
 		papercut_inbox_promo_ts = make([dynamic]i64, allocator),
@@ -519,9 +520,11 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator) -> (s
 	if path == "" do return store, "metrics directory unavailable"
 
 	file, is_sym := learning_store_stat(path)
-	if !is_sym && atlas_cases_cache.meta.valid && atlas_cases_cache.meta.file == file {
+	if !is_sym && atlas_cases_cache.meta.valid && atlas_cases_cache.meta.file == file && (!cached_only || file.size <= ATLAS_CASES_MAX_BYTES) {
 		return atlas_cases_store_clone(atlas_cases_cache.store, allocator), ""
 	}
+	// A private pull cannot reconstruct the observation from disk or refresh the cache.
+	if cached_only do return store, "Case observation unavailable"
 
 	// A store replaced outside this process cannot keep an old list binding.
 	if atlas_cases_cache.meta.valid && atlas_cases_cache.store.observation.snap.observed_tick._nsec > atlas_case_rejected_through() {
@@ -2772,8 +2775,18 @@ atlas_case_cutoff_ns: i64
 atlas_case_rejected_through :: proc() -> i64 {return sync.atomic_load(&atlas_case_cutoff_ns)}
 
 atlas_case_reject :: proc(through := time.tick_now()._nsec) {
-	for old := atlas_case_rejected_through(); old < through; {
-		prev, ok := sync.atomic_compare_exchange_strong(&atlas_case_cutoff_ns, old, through)
+	atlas_case_advance(&atlas_case_cutoff_ns, through)
+}
+
+// Independent monotonic watermarks: a success never undoes rejection, nor is
+// a new index job (including a dirty successor) evidence that Case sync finished.
+@(private = "package")
+atlas_case_synced_ns: i64
+
+@(private = "package")
+atlas_case_advance :: proc(mark: ^i64, through: i64) {
+	for old := sync.atomic_load(mark); old < through; {
+		prev, ok := sync.atomic_compare_exchange_strong(mark, old, through)
 		if ok do break
 		old = prev
 	}
@@ -3136,24 +3149,39 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 
 	// Best-effort refresh of disk papercuts (re-scanned + stamp-verified; zero writes if unchanged).
 	_, _, _ = atlas_cases_ingest_papercuts()
+	return atlas_cases_project(c, caller, status_filter, kind_filter), false
+}
 
+// Private native pulls share the whole projection, never the mutating command.
+// Clone the observation and rows together, before resolving scope or checking mutes.
+@(private = "package")
+atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, kind_filter: string, capture: i64 = 0) -> Result {
+	read_only := capture != 0
 	sync.lock(&atlas_cases_mu)
-	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	store, lerr := atlas_cases_store_load_locked(context.temp_allocator, cached_only = read_only)
 	sync.unlock(&atlas_cases_mu)
-	if lerr != "" do return fail(lerr), false
+	if lerr != "" do return fail(lerr)
 
 	obs := store.observation
+	if read_only && (obs.snap.observed_tick._nsec != capture || len(store.cases) > ATLAS_CASES_MAX_CASES ||
+	                  !obs.snap.learning_active || obs.snap.retention_days < ATLAS_PROBLEMS_DEFAULT_DAYS) {
+		return {}
+	}
 	evidence := false
 	if c.evidence && atlas_case_window() && caller.kind == .UI && caller.tab_id == 0 &&
 	   !caller_from_hub(caller) && !caller_from_web(caller) && obs.step_s > 0 && obs.snap.observed_tick._nsec > atlas_case_rejected_through() {
 		sc, err := memory_resolve_search_scope({kind = .Internal}, {})
-		path := memory_db_path()
-		sb, ok := memory_lstat(path)
-		evidence = err == "" && sc == obs.snap.scope && !sc.all_accounts && !sc.is_project_tab && sc.project_path == "" && sc.allow_pi &&
+		// Unlike memory_db_path, this never creates the data directory.
+		dir := data_dir(context.temp_allocator)
+		if dir != "" do dir = fs_real(dir)
+		path := fmt.tprintf("%s/%s", dir, MEMORY_DB_NAME)
+		sb, ok := memory_lstat(obs.snap.db_path)
+		evidence = dir != "" && err == "" && sc == obs.snap.scope && !sc.all_accounts && !sc.is_project_tab && sc.project_path == "" && sc.allow_pi &&
 		           path == obs.snap.db_path && ok && posix.S_ISREG(sb.st_mode) && u64(sb.st_ino) == obs.inode && atlas_learning_active() &&
 		           obs.snap.accounts_gen == claude_accounts_gen && atlas_case_observation_current(obs.snap.now_s, obs.snap.observed_tick._nsec)
 		if !evidence do atlas_case_reject(obs.snap.observed_tick._nsec)
 	}
+	if read_only && !evidence do return {}
 
 	cases := make([dynamic]Atlas_Case, 0, len(store.cases), context.temp_allocator)
 	for item in store.cases {
@@ -3177,8 +3205,8 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 	muted_count := 0
 	for item in cases {
 		rate := item.current_rate > 0 ? item.current_rate : item.baseline_rate
-		muted, lifted, lreason, mentry, merr := rejection_case_is_muted(item.case_id, rate, now, context.temp_allocator, severity_tier = item.severity_tier)
-		if merr != "" do return fail(merr), false
+		muted, lifted, lreason, mentry, merr := rejection_case_is_muted(item.case_id, rate, now, context.temp_allocator, severity_tier = item.severity_tier, read_only = read_only)
+		if merr != "" do return fail(merr)
 		if muted {
 			muted_count += 1
 			if !c.include_muted do continue
@@ -3234,7 +3262,8 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `]}`)
-	return {ok = true, data = strings.to_string(b)}, false
+	if read_only && !atlas_case_observation_current(obs.snap.now_s, capture) do return {}
+	return {ok = true, data = strings.to_string(b)}
 }
 
 @(private = "package")

@@ -1781,3 +1781,34 @@ cases_observation_socket_lifecycle :: proc(t: ^testing.T) {
 	ct_reply(&h, expired, fmt.tprintf(`"ok":true,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":30,"cases":[{{"status":"observed","observed_hits":3,"observed_days":2}}]}}`, time.time_to_unix(time.now()), time.tick_add(time.tick_now(), -15 * time.Minute)._nsec))
 	testing.expect(t, !strings.contains(ct_render(), "Case evidence") && len(ct_sent(&h)) == 0)
 }
+
+// A rejected predecessor (even with a matching request id) cannot clear or
+// replace a newer observation. The next genuinely empty sync does clear it.
+@(test)
+cases_observation_preserves_successor :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	atlas_res_refresh(.Cases, evidence = true)
+	id, cmd := ct_cmd(&h, "atlas_cases_list")
+	watch := atlas_cases.watch.id
+	if !testing.expect(t, watch > 0 && strings.contains(cmd, `"case_watch"`)) do return
+	ct_reply(&h, id, `"ok":true,"data":{"cases":[]}`)
+	old := time.tick_now()._nsec
+	ct_send(&h, fmt.tprintf(`{{"type":"case.reject","through_ns":%d}}`, old))
+	for n in 1 ..= 3 {
+		ct_send(&h, fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":%d}}`, watch, n))
+		reads := ct_sent(&h)
+		if !testing.expect(t, len(reads) == 1 && reads[0] == core.window_msg_case(watch, i64(n))) do return
+		tick := n == 2 ? old : time.tick_now()._nsec
+		hits := n == 1 ? 4 : 0
+		ct_send(&h, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":%d,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":1,"total":1,"cases":[{{"case_id":"c","source_kind":"tool_problem","status":"observed","observed_hits":%d,"observed_days":2}}]}}}}`, watch, n, time.time_to_unix(time.now()), tick, hits))
+		testing.expect(t, strings.contains(ct_render(), "4 indexed hits") == (n != 3))
+	}
+}

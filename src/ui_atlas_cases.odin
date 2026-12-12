@@ -89,6 +89,15 @@ Atlas_Cases_Kbd :: struct {
 }
 
 Atlas_Cases_State :: struct {
+	want_watch:      i64, // visible opening, possibly coalesced behind a list load
+	observed_through: i64, // last presented capture or local barrier; survives expiry
+	watch: struct {
+		id, newest, sent: i64,
+		link: rawptr,
+		learning: bool,
+		sent_at: time.Tick,
+		reply: string, // one private response, heap; never in client.results
+	},
 	want_evidence:   bool, // explicit opening coalesced behind an ordinary load
 	asked_evidence:  bool, // the request currently in flight
 	list:            core.Atlas_Wire_Cases_List, // in res[.Cases].arena
@@ -225,9 +234,104 @@ atlas_case_at :: proc(idx: int) -> ^core.Atlas_Wire_Case {
 
 // ---- the resource, cleanup ----
 
+// A watch belongs to this mount, including an unfocused visible split pane.
+// Check actual visibility too: page_tick can precede visibility bookkeeping.
+atlas_cases_watch_visible :: proc() -> bool {
+	return client.attached && client_separate() && !client.lost && !client.hidden &&
+	       .Insights in atlas_page.visible_views && atlas_view_visible(.Insights)
+}
+
+atlas_cases_watch_cancel :: proc() {
+	w := &atlas_cases.watch
+	w.sent_at = {}
+	atlas_load_str_set(&w.reply, "")
+}
+
+atlas_cases_watch_stop :: proc() {
+	w := &atlas_cases.watch
+	if w.id == 0 && atlas_cases.want_watch == 0 do return
+	if w.id > 0 && client.attached && !client.lost && client_separate() && rawptr(client.sock) == w.link {
+		_ = client_send_raw(core.window_msg_case(w.id, 0))
+	}
+	atlas_cases_watch_cancel()
+	w^ = {}
+	atlas_cases.want_watch = 0
+	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
+	atlas_cases.list.observed_tick_ns = 0
+}
+
+// Keep the mount, not its offers. Neither an old reply nor a late worker
+// captured before a mutation can restore the previous figures.
+atlas_cases_watch_barrier :: proc() {
+	atlas_cases_watch_cancel()
+	atlas_cases.watch.sent = atlas_cases.watch.newest
+	atlas_cases.asked_evidence = false
+	atlas_cases.observed_through = time.tick_now()._nsec
+	atlas_cases.list.observed_tick_ns = 0
+}
+
+atlas_cases_watch_check :: proc() {
+	w := &atlas_cases.watch
+	if w.id == 0 && atlas_cases.want_watch == 0 do return
+	if !atlas_cases_watch_visible() || (w.id > 0 && rawptr(client.sock) != w.link) {
+		atlas_cases_watch_stop()
+	} else if w.id > 0 && w.learning != core.atlas_learning_active() {
+		w.learning = core.atlas_learning_active()
+		atlas_cases_watch_barrier()
+	} else if core.atlas_case_fallback_active() {
+		atlas_cases_watch_cancel()
+		w.sent = w.newest
+		atlas_cases.list.observed_tick_ns = 0
+	}
+}
+
+// The receive loop only records the newest offer and a matching answer.
+// A late or abandoned frame owns no result slot and needs no tombstone.
+atlas_cases_watch_frame :: proc(m: core.Window_Msg) {
+	w := &atlas_cases.watch
+	if w.id == 0 || m.case_watch != w.id || m.case_nonce <= 0 || w.link != rawptr(client.sock) || !atlas_cases_watch_visible() do return
+	if m.kind == .Case_Offer {
+		w.newest = max(w.newest, m.case_nonce)
+	} else if w.sent_at != {} && m.case_nonce == w.sent && w.reply == "" {
+		text := m.text == "" || len(m.text) > core.ATLAS_CASE_SNAPSHOT_MAX_BYTES ? "null" : m.text
+		atlas_load_str_set(&w.reply, text)
+	}
+	app.redraw = true
+}
+
+// Outside layout, after ordinary reads and mutations. One outstanding read;
+// a burst behind it costs at most one follow-up, never a replay or a poll.
+atlas_cases_watch_tick :: proc() -> bool {
+	w := &atlas_cases.watch
+	if w.id == 0 || (w.sent_at == {} && w.newest <= w.sent) do return false
+	if !atlas_cases_watch_visible() || !core.atlas_learning_active() || core.atlas_case_fallback_active() ||
+	   atlas_cases.invalidated || atlas_page.res[.Cases].load.async.active || atlas_inbox_undo_pending() ||
+	   atlas_op_in_flight(.Case_Mute) || atlas_op_in_flight(.Case_Unmute) || atlas_op_in_flight(.Fix_Session_Open) {
+		return false
+	}
+	for e in atlas_cases.invs do if e.phase == .Sending || e.phase == .Queued do return false
+	if w.sent_at != {} {
+		timed_out := time.tick_since(w.sent_at) >= ATLAS_LOAD_TIMEOUT
+		if w.reply == "" && !timed_out do return false
+		if w.sent == w.newest {
+			if timed_out do atlas_cases.list.observed_tick_ns = 0
+			else do atlas_cases_replace({ok = true, data = w.reply}, automatic = true)
+		}
+		atlas_cases_watch_cancel()
+	}
+	if w.newest > w.sent {
+		w.sent = w.newest
+		if client_send_raw(core.window_msg_case(w.id, w.sent)) do w.sent_at = time.tick_now()
+		else do atlas_cases.list.observed_tick_ns = 0
+	}
+	return true
+}
+
 // Drop the old socket's list evidence and request. Investigation tracking has
 // its own lost-link behavior.
 atlas_cases_reattached :: proc() {
+	atlas_cases.watch.link = nil // never send the old watch to a replacement peer
+	atlas_cases_watch_stop()
 	atlas_inbox_invalidate()
 	atlas_cases.revision += 1
 	atlas_page.res[.Cases].loaded = false // old rows cannot navigate until refreshed
@@ -244,6 +348,8 @@ atlas_case_timestamp :: proc(cases: []core.Atlas_Wire_Case, id: string) -> (i64,
 }
 
 atlas_cases_after_undo :: proc() {
+	atlas_cases_watch_barrier()
+	atlas_cases.want_watch = 0
 	atlas_inbox_invalidate()
 	// Undo supersedes both the current read and any coalesced opening.
 	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
@@ -264,6 +370,11 @@ atlas_cases_after_undo :: proc() {
 }
 
 atlas_cases_apply :: proc(r: core.Result) {
+	atlas_cases_replace(r, automatic = false)
+}
+
+@(private = "file")
+atlas_cases_replace :: proc(r: core.Result, automatic: bool) {
 	// A draft reply can arrive either side of this read. Compare both IDs against
 	// the last good list, before a successful decode destroys its arena.
 	previous := atlas_cases.invalidated ? atlas_cases.previous_cases : atlas_cases.list.cases
@@ -271,36 +382,56 @@ atlas_cases_apply :: proc(r: core.Result) {
 	old_ts, had := atlas_case_timestamp(previous, open_id)
 	issue_ts, had_issue := atlas_case_timestamp(previous, atlas_cases.issue_req)
 	wire: core.Atlas_Wire_Cases_List
-	if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); ok {
-		atlas_cases.previous_cases = nil
-		if !atlas_cases.asked_evidence || client.lost || !core.atlas_case_observation_current(wire.observed_at, wire.observed_tick_ns) {
+	if automatic {
+		// Validate before destroying the live list, its drafts or selection.
+		next: virtual.Arena
+		_ = virtual.arena_init_growing(&next)
+		ok, _ := core.atlas_wire_decode(r.data, &wire, virtual.arena_allocator(&next))
+		if ok && wire.observed_tick_ns > 0 && wire.observed_tick_ns <= atlas_cases.observed_through {
+			virtual.arena_destroy(&next)
+			return
+		}
+		if !ok || wire.count != len(wire.cases) || wire.total != wire.count || wire.count > core.ATLAS_CASES_MAX_CASES ||
+		   wire.step_s <= 0 || !core.atlas_case_observation_current(wire.observed_at, wire.observed_tick_ns) {
+			virtual.arena_destroy(&next)
+			atlas_cases.list.observed_tick_ns = 0
+			return
+		}
+		atlas_res_install(&atlas_page.res[.Cases], next)
+	} else {
+		if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); !ok do return
+		if !atlas_cases.asked_evidence || client.lost || wire.observed_tick_ns < atlas_cases.observed_through ||
+		   !core.atlas_case_observation_current(wire.observed_at, wire.observed_tick_ns) {
 			wire.observed_tick_ns = 0
 		}
-		atlas_cases.list = wire
-		atlas_cases.revision += 1
-		if atlas_page.inbox_selected_case != "" && atlas_inbox_case_index(atlas_page.inbox_selected_case, atlas_page.inbox_selected_id) < 0 {
-			atlas_inbox_disarm()
-		}
-		if atlas_cases.issue_req != "" {
-			now_ts, has := atlas_case_timestamp(wire.cases, atlas_cases.issue_req)
-			if !has || (had_issue && now_ts != issue_ts) do atlas_load_str_set(&atlas_cases.issue_req, "")
-		}
-		if atlas_cases.invalidated {
-			atlas_cases.invalidated = false
-			if atlas_cases_details_detector() != "" {
-				atlas_res_refresh(.Problems, force = true)
-				if atlas_page.prob_occ_id != "" do atlas_problem_occ_fetch(atlas_page.prob_occ_id)
-			}
-		}
-		// A Case that left the list or changed closes its preview or draft (its text may be
-		// stale); an unchanged one keeps it, with any note. Not while Open runs: its reply decides.
-		if open_id == "" || atlas_op_in_flight(.Fix_Session_Open) do return
-		now_ts, has := atlas_case_timestamp(wire.cases, open_id)
-		if !has || (had && now_ts != old_ts) do atlas_drawer_clear()
 	}
+	atlas_cases.previous_cases = nil
+	atlas_cases.observed_through = max(atlas_cases.observed_through, wire.observed_tick_ns)
+	atlas_cases.list = wire
+	atlas_cases.revision += 1
+	if atlas_page.inbox_selected_case != "" && atlas_inbox_case_index(atlas_page.inbox_selected_case, atlas_page.inbox_selected_id) < 0 {
+		atlas_inbox_disarm()
+	}
+	if atlas_cases.issue_req != "" {
+		now_ts, has := atlas_case_timestamp(wire.cases, atlas_cases.issue_req)
+		if !has || (had_issue && now_ts != issue_ts) do atlas_load_str_set(&atlas_cases.issue_req, "")
+	}
+	if atlas_cases.invalidated {
+		atlas_cases.invalidated = false
+		if atlas_cases_details_detector() != "" {
+			atlas_res_refresh(.Problems, force = true)
+			if atlas_page.prob_occ_id != "" do atlas_problem_occ_fetch(atlas_page.prob_occ_id)
+		}
+	}
+	// A Case that left the list or changed closes its preview or draft (its text may be
+	// stale); an unchanged one keeps it, with any note. Not while Open runs: its reply decides.
+	if open_id == "" || atlas_op_in_flight(.Fix_Session_Open) do return
+	now_ts, has := atlas_case_timestamp(wire.cases, open_id)
+	if !has || (had && now_ts != old_ts) do atlas_drawer_clear()
 }
 
 atlas_cases_cleanup :: proc() {
+	atlas_cases_watch_stop()
 	heap := runtime.heap_allocator()
 	for &e in atlas_cases.invs {
 		client_async_drop(&e.async, abandon = false)
@@ -422,6 +553,7 @@ atlas_case_investigate :: proc(idx: int) {
 	e.phase, e.request_id, e.position, e.result = .Sending, 0, 0, {}
 	cmd := core.Atlas_Investigate{case_id = cid}
 	if client_separate() {
+		atlas_cases_watch_barrier()
 		_, _, err := client_async_start(&e.async, cmd)
 		if err != "" do atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", err))
 		return

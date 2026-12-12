@@ -4792,6 +4792,23 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 	atlas_cases_reset_for_test()
 	restarted := exchange(&win, cmd, `"id":"cases"`)
 	testing.expect(t, strings.contains(restarted, "recurring_failure") && !strings.contains(restarted, "observed_tick_ns"))
+	when ODIN_OS == .Darwin {
+		// Pause and resume between flushes. A held offer must not acquire the
+		// old observation even though both endpoints see learning enabled.
+		watch := window_msg_command(Atlas_Cases_List{include_muted = true, evidence = true}, "cases", case_watch = 7)
+		_ = exchange(&win, watch, `"id":"cases"`)
+		for nonce in 1 ..= 2 {
+			if !refresh(t, db_path) do return
+			offer, e := window_msg_parse(exchange(&win, "", "case.offer"))
+			if !testing.expect(t, e == "" && offer.case_watch == 7 && offer.case_nonce == i64(nonce)) do return
+			if nonce == 1 {
+				_, _ = apply_set_atlas_learns({on = false})
+				_, _ = apply_set_atlas_learns({on = true})
+			}
+			reply := exchange(&win, window_msg_case(7, offer.case_nonce), "case.snapshot")
+			testing.expect(t, reply != "" && strings.contains(reply, "observed_tick_ns") == (nonce == 2), "only the new empty sync is eligible")
+		}
+	}
 	core_detach_window()
 }
 

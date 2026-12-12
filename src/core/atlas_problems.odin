@@ -2438,6 +2438,7 @@ atlas_problems_refresh_state_with_snap :: proc(
 	if !reindexing && snap.learning_active {
 		_, sync_err := atlas_cases_sync_from_problems(ro_db, detected[:], cur_tot_calls, now_s, normaliser_ver, obs)
 		synced = obs.step_s > 0 && sync_err == ""
+		if synced do atlas_case_advance(&atlas_case_synced_ns, snap.observed_tick._nsec)
 		_, _, _ = atlas_case_sources_sync(ro_db, now_s, cancel_flag) // PR 4: recurring_correction + skill_friction
 	}
 	return true, ""

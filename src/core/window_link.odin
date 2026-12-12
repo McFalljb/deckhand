@@ -79,6 +79,7 @@ WINDOW_COMMANDS := [?]typeid {
 Window_Msg_Kind :: enum u8 {
 	Unknown, // a newer core's: ignored
 	Case_Reject, // native socket only; never establishes availability
+	Case_Offer, Case_Snapshot, // private to a mounted native Insights view
 	State, // state.full or state.delta: replica_apply takes the text
 	Result,
 	Toast,
@@ -92,6 +93,7 @@ Window_Msg_Kind :: enum u8 {
 Window_Msg :: struct {
 	kind:   Window_Msg_Kind,
 	case_reject_ns: i64,
+	case_watch, case_nonce: i64,
 	id:     string, // Result: the command's id
 	request_id: u64, // Result, Finished: the core's id for it
 	result: Result, // Result, Finished (temp allocator)
@@ -110,6 +112,11 @@ Window_Link :: struct {
 	subscribed: bool,
 	held_off:   bool, // test mode over core.sock: detach_window's window plays gone, its link kept for the script (script_core_line)
 	case_reject_sent: Maybe(i64), // nil until the first explicit native request
+	case_watch: struct {
+		serial: u64,
+		id, nonce, capture: i64, // one replaceable offer; capture stays on this end
+		available: bool,
+	},
 	sent:       State_Sent, // what the window's replica holds
 	dirty:      bool, // window_state_changed since the last delta
 	replies:    [dynamic]^Link_Reply, // queued commands' replies, freed once delivered
@@ -176,6 +183,41 @@ window_link_is_window :: proc() -> bool {return window_attached() && !link.hub &
 @(private = "package")
 atlas_case_window :: proc() -> bool {
 	return core_separate && window_link_is_sock() && window_link_is_window() && link.subscribed
+}
+
+// Only a local window can register a watch or pull an offer. In particular
+// a forwarded command's UI caller is not the native window.
+@(private = "file")
+link_case_native :: proc(obj: json.Object, caller: Caller) -> bool {
+	when ODIN_OS != .Darwin do return false
+	if !atlas_case_window() || "as" in obj || "on_behalf" in obj do return false
+	return caller.kind == .UI && caller.tab_id == 0 && !caller_from_hub(caller) && !caller_from_web(caller)
+}
+
+// A read is never a command, even to an old peer. Consume the exact offer
+// once. A superseded request still gets an empty answer to release the slot.
+@(private = "file")
+link_case_read :: proc(caller: Caller, watch, nonce: i64) {
+	w := &link.case_watch
+	if watch <= 0 || w.id != watch || w.serial != link.serial || nonce <= 0 || nonce > w.nonce do return
+	data := "null"
+	if nonce == w.nonce && w.available {
+		w.available = false
+		capture := w.capture
+		if !link.facts.hidden && atlas_learning_active() && !atlas_case_fallback_active() &&
+		   capture == sync.atomic_load(&atlas_case_synced_ns) && capture > atlas_case_rejected_through() {
+			r := atlas_cases_project({include_muted = true, evidence = true}, caller, "", "", capture)
+			if !r.ok || len(r.data) > ATLAS_CASE_SNAPSHOT_MAX_BYTES {
+				atlas_case_reject(capture)
+			} else if capture == sync.atomic_load(&atlas_case_synced_ns) && capture > atlas_case_rejected_through() {
+				data = r.data
+			}
+		}
+	}
+	if !atlas_case_window() || w.serial != link.serial || w.id != watch do return
+	if !link_send(fmt.tprintf(`{{"v":%d,"type":"case.snapshot","watch":%d,"nonce":%d,"data":%s}}`, PROTOCOL_VERSION, watch, nonce, data)) {
+		cw.sock_close(link.sock)
+	}
 }
 
 // Attaches the window: the only way to get the ui caller (main.odin's client, at init). Returns
@@ -352,6 +394,17 @@ window_link_flush :: proc(sweep := false) {
 				return
 			}
 			link.case_reject_sent = ns
+		}
+		w := &link.case_watch
+		if w.id > 0 && w.serial == link.serial && !link.facts.hidden && atlas_learning_active() && !atlas_case_fallback_active() {
+			if capture := sync.atomic_load(&atlas_case_synced_ns); capture > max(w.capture, ns) {
+				w.nonce += 1
+				w.capture, w.available = capture, true
+				if !link_send(fmt.tprintf(`{{"v":%d,"type":"case.offer","watch":%d,"nonce":%d}}`, PROTOCOL_VERSION, w.id, w.nonce)) {
+					cw.sock_close(link.sock)
+					return
+				}
+			}
 		}
 	}
 	link_free_replies()
@@ -659,11 +712,12 @@ window_link_resync :: proc() {
 // ---- the window's side of the encoding (client.odin calls these; the window has no codec) ----
 
 // A ui command as the window sends it. id "": no reply.
-window_msg_command :: proc(cmd: Command, id: string, now := false, menu := "", as: Caller = {}) -> string {
+window_msg_command :: proc(cmd: Command, id: string, now := false, menu := "", as: Caller = {}, case_watch: i64 = 0) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"command","id":`, PROTOCOL_VERSION)
 	json_quote(&b, id)
 	if now do strings.write_string(&b, `,"now":true`)
+	if case_watch > 0 do fmt.sbprintf(&b, `,"case_watch":%d`, case_watch)
 	// test mode's script: its line's caller (script, control, panel); the core honours it only in test mode
 	if name := SCRIPT_AS_NAMES[as.kind]; name != "" do fmt.sbprintf(&b, `,"as":{{"kind":"%s","tab_id":%d}}`, name, as.tab_id)
 	if menu != "" {
@@ -736,6 +790,11 @@ window_request_parse :: proc(text: string) -> (id: string, r: Window_Request, er
 	return id, r, ""
 }
 
+// Nonce zero ends the watch; positive acknowledges one offer with a pull.
+window_msg_case :: proc(watch, nonce: i64) -> string {
+	return fmt.tprintf(`{{"v":%d,"type":"case.read","watch":%d,"nonce":%d}}`, PROTOCOL_VERSION, watch, nonce)
+}
+
 window_msg_subscribe :: proc() -> string {
 	return fmt.tprintf(`{{"v":%d,"type":"state.subscribe"}}`, PROTOCOL_VERSION)
 }
@@ -748,6 +807,15 @@ window_msg_parse :: proc(text: string) -> (m: Window_Msg, err: string) {
 	if !ok do return {}, "not an object"
 	type, _ := obj["type"].(json.String)
 	switch type {
+	case "case.offer", "case.snapshot":
+		m.kind = type == "case.offer" ? .Case_Offer : .Case_Snapshot
+		m.case_watch = i64(obj["watch"].(json.Integer) or_else 0)
+		m.case_nonce = i64(obj["nonce"].(json.Integer) or_else 0)
+		if m.kind == .Case_Snapshot {
+			if members, ok := json_members_raw(strings.trim_space(text)); ok {
+				for member in members do if member.key == "data" do m.text = member.raw
+			}
+		}
 	case "case.reject":
 		m.kind = .Case_Reject
 		m.case_reject_ns = i64(obj["through_ns"].(json.Integer) or_else 0)
@@ -1081,6 +1149,17 @@ link_message :: proc(text: string) -> (command: bool) {
 			case Editor_Tab, Markdown_Tab, Browser_Tab: window_view_open(t.id, t.kind)
 			}
 		}
+	case "case.read":
+		caller := link_command_caller(obj)
+		if !link_case_native(obj, caller) do return
+		watch := i64(obj["watch"].(json.Integer) or_else 0)
+		nonce := i64(obj["nonce"].(json.Integer) or_else -1)
+		if nonce == 0 && watch == link.case_watch.id {
+			link.case_watch = {}
+		} else if nonce > 0 {
+			link_case_read(caller, watch, nonce)
+			command = true // counts against the pump budget
+		}
 	case "command":
 		command = true
 		menu := string(obj["menu"].(json.String) or_else "")
@@ -1107,8 +1186,15 @@ link_message :: proc(text: string) -> (command: bool) {
 		// a browser's New session (its picker, web/src/app/harness.ts): that harness goes first next
 		// time, as the native picker's harness_used (a browser sends no window.command)
 		web_note_harness(cmd, caller)
-		if c, ok := cmd.(Atlas_Cases_List); ok && c.evidence && atlas_case_window() && link.case_reject_sent == nil {
-			link.case_reject_sent = atlas_case_rejected_through()
+		if c, ok := cmd.(Atlas_Cases_List); ok && atlas_case_window() {
+			// Outer envelope only, never part of Atlas_Cases_List. Register BEFORE
+			// dispatch: a pre-captured worker can finish during this very read.
+			watch := i64(obj["case_watch"].(json.Integer) or_else 0)
+			if watch > 0 && id != "" && !link.facts.hidden && link_case_native(obj, caller) &&
+			   c.include_muted && c.status == "" && c.source_kind == "" && c.limit == 0 {
+				link.case_watch = {serial = link.serial, id = watch, capture = sync.atomic_load(&atlas_case_synced_ns)}
+			}
+			if (c.evidence || link.case_watch.id > 0) && link.case_reject_sent == nil do link.case_reject_sent = atlas_case_rejected_through()
 		}
 		link_run(cmd, caller, id, now, menu)
 	case "window.reply":

@@ -2319,7 +2319,7 @@ review_supervisor_skips_progress_update_and_readonly_actions :: proc(t: ^testing
 }
 
 @(test)
-review_human_digest_strict_isolation :: proc(t: ^testing.T) {
+review_full_digest_signals_and_preview :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
@@ -2336,15 +2336,7 @@ review_human_digest_strict_isolation :: proc(t: ^testing.T) {
 	}, Caller{kind = .UI})
 	testing.expectf(t, r_pc.ok, "papercut_report_apply: %s", r_pc.error)
 
-	// 2. Build a pi transcript containing:
-	//    - eligible <=400B single-line user correction (MUST appear in human digest)
-	//    - multi-line user turn with cue words (MUST be excluded from human digest)
-	//    - >400B user turn with cue words (MUST be excluded from human digest)
-	//    - paste-marked turn with cue words (MUST be excluded)
-	//    - fence-marked turn with cue words (MUST be excluded)
-	//    - tool output with injection cue words + fail-then-succeed (MUST be excluded)
-	//    - assistant text with injection cue words (MUST be excluded)
-	//    - supervisor Q&A with injection cue words (MUST be excluded)
+	// 2. Mix genuine user signals with untrusted paste, assistant text and tool results.
 	long_turn := fmt.tprintf("Please always remember LONG_TURN_CANARY %s", strings.repeat("x", 410, context.temp_allocator))
 	pi_lines := []string{
 		`{"type":"session","id":"iso-1","cwd":"/work/deckhand"}`,
@@ -2366,71 +2358,69 @@ review_human_digest_strict_isolation :: proc(t: ^testing.T) {
 
 	d, derr := review_build_digest("iso-1", "pi", "/work/deckhand", pi_path, context.temp_allocator)
 	testing.expect_value(t, derr, "")
-	testing.expect(t, d.transcript_interactive_human, "normal pi session must be confirmed interactive human")
-	testing.expect_value(t, len(d.human_lines), 1)
-	testing.expect(t, strings.contains(d.human_digest_text, "Always run ./build.sh test before committing."), d.human_digest_text)
-
-	// Verify ZERO leakage into human digest from multi-line, >400B, paste, fence, assistant, tool, supervisor, or papercut.
-	for forbidden in ([]string{
-		"MULTILINE_CANARY",
-		"LONG_TURN_CANARY",
-		"PASTE_CANARY",
-		"FENCE_CANARY",
-		"ASSISTANT_CANARY",
-		"TOOL_CMD_CANARY",
-		"TOOL_OUTPUT_INJECT_CANARY",
-		"SUPERVISOR_Q_CANARY",
-		"SUPERVISOR_A_CANARY",
-		"PAPERCUT_INJECT_CANARY",
-		"Commands Failed Then Succeeded",
-		"Supervisor Decisions",
-		"Session Papercuts",
-	}) {
-		testing.expectf(t, !strings.contains(d.human_digest_text, forbidden), "human digest leaked forbidden text %q:\n%s", forbidden, d.human_digest_text)
+	testing.expect_value(t, len(d.user_messages), 4)
+	for signal in ([]string{"Always run ./build.sh test", "MULTILINE_CANARY", "LONG_TURN_CANARY", "FENCE_CANARY"}) {
+		testing.expect(t, strings.contains(d.digest_text, signal), signal)
 	}
-	// Full digest still captures fail-to-succeed, supervisor, and papercut for Inbox review.
+	for forbidden in ([]string{"PASTE_CANARY", "ASSISTANT_CANARY", "<<<BAD>>>"}) {
+		testing.expect(t, !strings.contains(d.digest_text, forbidden), forbidden)
+	}
 	testing.expect(t, strings.contains(d.digest_text, "SUPERVISOR_A_CANARY"), "full digest keeps supervisor decision")
 	testing.expect(t, strings.contains(d.digest_text, "PAPERCUT_INJECT_CANARY"), "full digest keeps papercut")
 
-	// 4. Non-human transcripts fail closed across Claude, Codex, and pi.
-	// 4a. Claude sidechain / sdk-ts / non-cli entrypoint ("exec")
-	cl_sdk := fmt.tprintf("%s/sdk-only.jsonl", env.claude_dir)
-	_ = os.write_entire_file(cl_sdk, transmute([]u8)string(
-		`{"type":"user","entrypoint":"sdk-ts","cwd":"/work/deckhand","message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n",
+	preview, _ := review_digest_apply(Review_Digest{session_id = "iso-1", harness = "pi", project = "/work/deckhand", transcript_path = pi_path}, Caller{kind = .UI})
+	testing.expect(t, preview.ok, preview.error)
+	obj, ok := memory_parse_jsonl_object(preview.data, context.temp_allocator)
+	testing.expect(t, ok)
+	digest, _ := obj["digest"].(json.String)
+	testing.expect_value(t, string(digest), d.digest_text)
+}
+
+@(test)
+review_full_digest_transcript_provenance :: proc(t: ^testing.T) {
+	env := review_test_setup(t)
+	defer review_test_teardown(env)
+
+	// Claude rejects sidechains, not every non-CLI entrypoint.
+	cl_side := fmt.tprintf("%s/sidechain.jsonl", env.claude_dir)
+	_ = os.write_entire_file(cl_side, transmute([]u8)string(
+		`{"type":"user","isSidechain":true,"message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n",
 	))
-	d_sdk, _ := review_build_digest("cl-sdk", "claude", "/work/deckhand", cl_sdk, context.temp_allocator)
-	testing.expect(t, !d_sdk.transcript_interactive_human, "Claude sdk-ts must fail closed")
-	testing.expect_value(t, len(d_sdk.human_lines), 0)
+	d_side, side_err := review_build_digest("cl-side", "claude", "/work/deckhand", cl_side)
+	testing.expect_value(t, side_err, "")
+	testing.expect(t, !d_side.should_review, "Claude sidechains must be excluded")
 
 	cl_exec := fmt.tprintf("%s/exec-only.jsonl", env.claude_dir)
 	_ = os.write_entire_file(cl_exec, transmute([]u8)string(
 		`{"type":"user","entrypoint":"exec","cwd":"/work/deckhand","message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n",
 	))
-	d_exec, _ := review_build_digest("cl-exec", "claude", "/work/deckhand", cl_exec, context.temp_allocator)
-	testing.expect(t, !d_exec.transcript_interactive_human, "Claude non-cli entrypoint (exec) must fail closed")
-	testing.expect_value(t, len(d_exec.human_lines), 0)
+	d_exec, exec_err := review_build_digest("cl-exec", "claude", "/work/deckhand", cl_exec)
+	testing.expect_value(t, exec_err, "")
+	testing.expect_value(t, d_exec.signal_count, 1)
 
-	// 4b. Codex exec & subagent
+	// Codex accepts a string source but rejects subagent metadata, even after a signal.
 	cx_exec := fmt.tprintf("%s/codex-exec.jsonl", env.codex_dir)
 	_ = os.write_entire_file(cx_exec, transmute([]u8)string(
 		`{"type":"session_meta","payload":{"id":"cx-exec","cwd":"/work/deckhand","source":"exec","originator":"codex_exec"}}` + "\n" +
 		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Always use rg instead of grep."}]}}` + "\n",
 	))
-	d_cx_exec, _ := review_build_digest("cx-exec", "codex", "/work/deckhand", cx_exec, context.temp_allocator)
-	testing.expect(t, !d_cx_exec.transcript_interactive_human, "codex exec must fail closed")
-	testing.expect_value(t, len(d_cx_exec.human_lines), 0)
+	d_cx_exec, cx_err := review_build_digest("cx-exec", "codex", "/work/deckhand", cx_exec)
+	testing.expect_value(t, cx_err, "")
+	testing.expect_value(t, d_cx_exec.signal_count, 1)
 
 	cx_sub := fmt.tprintf("%s/codex-sub.jsonl", env.codex_dir)
 	_ = os.write_entire_file(cx_sub, transmute([]u8)string(
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Always use rg instead of grep."}]}}` + "\n" +
 		`{"type":"session_meta","payload":{"id":"cx-sub","cwd":"/work/deckhand","source":{"subagent":"worker"}}}` + "\n" +
-		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Always use rg instead of grep."}]}}` + "\n",
+		`{"type":"event_msg","payload":{"type":"user_message","message":"Always run tests before pushing."}}` + "\n",
 	))
-	d_cx_sub, _ := review_build_digest("cx-sub", "codex", "/work/deckhand", cx_sub, context.temp_allocator)
-	testing.expect(t, !d_cx_sub.transcript_interactive_human, "codex subagent must fail closed")
-	testing.expect_value(t, len(d_cx_sub.human_lines), 0)
+	d_cx_sub, sub_err := review_build_digest("cx-sub", "codex", "/work/deckhand", cx_sub)
+	testing.expect_value(t, sub_err, "")
+	testing.expect_value(t, d_cx_sub.user_turns, 0)
 	testing.expect_value(t, d_cx_sub.signal_count, 0)
+	testing.expect(t, !d_cx_sub.should_review, "Codex subagent rollouts must be excluded")
 
-	// 4c. Pi nested subagent folder & non-interactive mode
+	// Nested pi transcripts remain available for explicit review.
 	pi_sub_dir := fmt.tprintf("%s/sessions/--work-deckhand--/2026-12-01_sub1", env.pi_dir)
 	_ = os.make_directory_all(pi_sub_dir)
 	pi_sub := fmt.tprintf("%s/child.jsonl", pi_sub_dir)
@@ -2438,9 +2428,9 @@ review_human_digest_strict_isolation :: proc(t: ^testing.T) {
 		`{"type":"session","id":"pi-sub","cwd":"/work/deckhand"}` + "\n" +
 		`{"type":"message","message":{"role":"user","content":"Always use rg instead of grep."}}` + "\n",
 	))
-	d_pi_sub, _ := review_build_digest("pi-sub", "pi", "/work/deckhand", pi_sub, context.temp_allocator)
-	testing.expect(t, !d_pi_sub.transcript_interactive_human, "nested pi-subagents transcript must fail closed")
-	testing.expect_value(t, len(d_pi_sub.human_lines), 0)
+	d_pi_sub, pi_err := review_build_digest("pi-sub", "pi", "/work/deckhand", pi_sub)
+	testing.expect_value(t, pi_err, "")
+	testing.expect_value(t, d_pi_sub.signal_count, 1)
 }
 
 @(test)

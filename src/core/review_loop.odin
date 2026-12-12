@@ -50,8 +50,6 @@ REVIEW_DIGEST_MAX_SUPERVISOR :: 6
 REVIEW_DIGEST_SUPERVISOR_Q_MAX :: 120
 REVIEW_DIGEST_SUPERVISOR_A_MAX :: 140
 REVIEW_DIGEST_MAX_BYTES :: 8192
-REVIEW_HUMAN_TURN_MAX_BYTES :: 400
-REVIEW_HUMAN_DIGEST_MAX_BYTES :: 3072
 REVIEW_DIGEST_FENCE_START :: "<<<REVIEW_DIGEST_START>>>"
 REVIEW_DIGEST_FENCE_END :: "<<<REVIEW_DIGEST_END>>>"
 REVIEW_INVENTORY_FENCE_START :: "<<<REVIEW_INVENTORY_START>>>"
@@ -733,13 +731,6 @@ Review_Digest_Data :: struct {
 	papercuts:            [dynamic]string,
 	subagent_outcomes:    [dynamic]string,
 	surfaced_skills:      [dynamic]string,
-	// Human-only input-isolation fields (eligible <=400B single-line non-pasted user turns ONLY):
-	human_user_messages:          [dynamic]string,
-	human_post_interrupts:        [dynamic]string,
-	human_repeated_prompts:       [dynamic]string,
-	human_lines:                  [dynamic]string,
-	human_digest_text:            string,
-	transcript_interactive_human: bool,
 	signal_count:     int,
 	should_review:    bool,
 	user_turns:       int,
@@ -815,88 +806,6 @@ review_project_root_is_concrete_repo :: proc(def_projects: string) -> bool {
 	st: posix.stat_t
 	if posix.lstat(strings.clone_to_cstring(g, context.temp_allocator), &st) != .OK do return false
 	return posix.S_ISDIR(st.st_mode) || posix.S_ISREG(st.st_mode)
-}
-
-// Returns true iff raw_txt is a short (<= 400B after trimming leading/trailing spaces),
-// strictly single-line (no \n or \r) human turn with no paste markers, no fence markers,
-// and not an interrupt or automated notice.
-@(private = "package")
-review_is_eligible_human_turn :: proc(raw_txt: string) -> bool {
-	if strings.contains_any(raw_txt, "\n\r") do return false
-	if review_has_untrusted_paste(raw_txt) do return false
-	if strings.contains(raw_txt, "<<<") || strings.contains(raw_txt, ">>>") || strings.contains(raw_txt, "```") do return false
-	trimmed := strings.trim(raw_txt, " \t")
-	if len(trimmed) == 0 || len(trimmed) > REVIEW_HUMAN_TURN_MAX_BYTES do return false
-	if review_is_interrupt_text(trimmed) || transcript_is_automated_notice(trimmed) do return false
-	return true
-}
-
-// Builds a compact, data-fenced digest containing ONLY the three human-only sections
-// (User Corrections & Preferences, Turns After Interrupt or Denied Permission, and
-// Repeated Prompts Across Sessions) from eligible <=400B single-line user turns.
-// ZERO tool output, assistant text, fail-then-succeed commands, error snippets,
-// supervisor Q&A, or papercuts.
-@(private = "package")
-review_build_human_digest :: proc(d: ^Review_Digest_Data, alloc := context.temp_allocator) -> string {
-	if d == nil do return ""
-	total := len(d.human_user_messages) + len(d.human_post_interrupts) + len(d.human_repeated_prompts)
-	if total == 0 do return ""
-
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, REVIEW_DIGEST_FENCE_START)
-	strings.write_byte(&b, '\n')
-	fmt.sbprintf(&b, "session=%s harness=%s project=%s signals=%d\n",
-		d.session_id != "" ? review_neutralize_fences(d.session_id) : "unknown",
-		d.harness != "" ? review_neutralize_fences(d.harness) : "unknown",
-		d.project != "" ? review_neutralize_fences(d.project) : "unknown",
-		total,
-	)
-
-	Human_Sec :: struct {
-		heading:     string,
-		items:       []string,
-		reserve_cap: int,
-	}
-	secs := [3]Human_Sec{
-		{"User Corrections & Preferences", d.human_user_messages[:], 1280},
-		{"Turns After Interrupt or Denied Permission", d.human_post_interrupts[:], 896},
-		{"Repeated Prompts Across Sessions", d.human_repeated_prompts[:], 512},
-	}
-	est_bytes :: proc(s: Human_Sec) -> int {
-		if len(s.items) == 0 do return 0
-		n := len(s.heading) + 5
-		for it in s.items do n += len(it) + 3
-		return n
-	}
-	end_guard := len(REVIEW_DIGEST_FENCE_END) + 16
-	for sec, si in secs {
-		if len(sec.items) == 0 do continue
-		reserved_after := 0
-		for j in si + 1 ..< len(secs) {
-			if len(secs[j].items) == 0 do continue
-			reserved_after += min(est_bytes(secs[j]), secs[j].reserve_cap)
-		}
-		avail := REVIEW_HUMAN_DIGEST_MAX_BYTES - end_guard - strings.builder_len(b) - reserved_after
-		hdr := fmt.tprintf("\n## %s\n", sec.heading)
-		first_need := len(hdr) + len(sec.items[0]) + 3
-		if first_need > avail || strings.builder_len(b) + first_need + end_guard > REVIEW_HUMAN_DIGEST_MAX_BYTES {
-			continue
-		}
-		sec_start := strings.builder_len(b)
-		strings.write_string(&b, hdr)
-		for it in sec.items {
-			need := len(it) + 3
-			used_sec := strings.builder_len(b) - sec_start
-			if used_sec + need > avail || strings.builder_len(b) + need + end_guard > REVIEW_HUMAN_DIGEST_MAX_BYTES {
-				break
-			}
-			strings.write_string(&b, "- ")
-			strings.write_string(&b, it)
-			strings.write_byte(&b, '\n')
-		}
-	}
-	strings.write_string(&b, REVIEW_DIGEST_FENCE_END)
-	return strings.clone(strings.to_string(b), alloc)
 }
 
 @(private = "file")
@@ -1761,10 +1670,6 @@ review_build_digest_with_env :: proc(
 	d.papercuts = make([dynamic]string, alloc)
 	d.subagent_outcomes = make([dynamic]string, alloc)
 	d.surfaced_skills = make([dynamic]string, alloc)
-	d.human_user_messages = make([dynamic]string, alloc)
-	d.human_post_interrupts = make([dynamic]string, alloc)
-	d.human_repeated_prompts = make([dynamic]string, alloc)
-	d.human_lines = make([dynamic]string, alloc)
 
 	transcript_real := ""
 	alt_session_ids := make([dynamic]string, 0, 4, context.temp_allocator)
@@ -1778,62 +1683,7 @@ review_build_digest_with_env :: proc(
 	}
 	recall_surfaced := make([dynamic]string, context.temp_allocator)
 	claude_prov: Claude_Session_Provenance
-	claude_non_interactive := false
-	saw_pi_session := false
-	pi_non_interactive := false
-	saw_codex_meta := false
-	codex_source := ""
-	codex_non_interactive := false
 	non_human_session := false
-
-	check_claude_non_interactive_ep :: proc(o: json.Object) -> bool {
-		if ep, has_ep := o["entrypoint"].(json.String); has_ep {
-			low_ep := strings.to_lower(strings.trim_space(string(ep)), context.temp_allocator)
-			if low_ep != "" && low_ep != "cli" {
-				return true
-			}
-		}
-		return false
-	}
-
-	check_pi_session_non_interactive :: proc(o: json.Object) -> bool {
-		if sb, has_sb := o["subagent"].(json.Boolean); has_sb && bool(sb) do return true
-		if ss, has_ss := o["subagent"].(json.String); has_ss && strings.trim_space(string(ss)) != "" do return true
-		if isb, has_isb := o["isSubagent"].(json.Boolean); has_isb && bool(isb) do return true
-		if m, has_m := o["mode"].(json.String); has_m {
-			lm := strings.to_lower(strings.trim_space(string(m)), context.temp_allocator)
-			switch lm {
-			case "print", "exec", "json", "rpc", "sdk", "subagent":
-				return true
-			}
-		}
-		if ep, has_ep := o["entrypoint"].(json.String); has_ep {
-			lep := strings.to_lower(strings.trim_space(string(ep)), context.temp_allocator)
-			if strings.has_prefix(lep, "sdk") || lep == "print" || lep == "exec" || lep == "rpc" || lep == "subagent" {
-				return true
-			}
-		}
-		return false
-	}
-
-	check_codex_meta :: proc(pl: json.Object, saw_meta, non_human, non_interactive: ^bool, source_out: ^string) {
-		saw_meta^ = true
-		if src_val, has_src := pl["source"]; has_src {
-			if src_s, is_str := src_val.(json.String); is_str {
-				source_out^ = strings.to_lower(strings.trim_space(string(src_s)), context.temp_allocator)
-			} else {
-				// Non-string source (e.g. {"subagent": ...}) is a subagent rollout: exclude completely.
-				non_human^ = true
-				non_interactive^ = true
-			}
-		}
-		if orig_v, has_orig := pl["originator"].(json.String); has_orig {
-			lo := strings.to_lower(strings.trim_space(string(orig_v)), context.temp_allocator)
-			if strings.contains(lo, "exec") || strings.contains(lo, "sdk") || strings.contains(lo, "subagent") {
-				non_interactive^ = true
-			}
-		}
-	}
 
 	if transcript_path != "" {
 		data, real_p, rerr := review_read_transcript_contained_with_env(transcript_path, env, context.temp_allocator)
@@ -1843,24 +1693,6 @@ review_build_digest_with_env :: proc(
 		transcript_real = real_p
 		d.transcript_real = strings.clone(real_p, alloc)
 		review_transcript_session_aliases(real_p, &alt_session_ids)
-
-		low_real := strings.to_lower(real_p, context.temp_allocator)
-		if strings.contains(low_real, "/subagents/") || strings.contains(low_real, "/subagent") {
-			claude_non_interactive = true
-			pi_non_interactive = true
-			codex_non_interactive = true
-		}
-		if sidx := strings.index(low_real, "/sessions/"); sidx >= 0 {
-			after_sess := low_real[sidx + len("/sessions/"):]
-			slashes := 0
-			for ch in after_sess {
-				if ch == '/' do slashes += 1
-			}
-			// pi-subagents stores child transcripts in a nested subfolder under sessions/<project>/<sub-dir>/<file>.jsonl
-			if slashes >= 2 {
-				pi_non_interactive = true
-			}
-		}
 
 		h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
 		if h == "" {
@@ -1901,7 +1733,6 @@ review_build_digest_with_env :: proc(
 			recall_surfaced: ^[dynamic]string,
 			alloc: runtime.Allocator,
 		) {
-			human_ok := review_is_eligible_human_turn(raw_txt)
 			txt := strings.trim_space(raw_txt)
 			if txt == "" do return
 			if review_has_untrusted_paste(txt) {
@@ -1932,19 +1763,11 @@ review_build_digest_with_env :: proc(
 				reason := pending_interrupt_reason^ != "" ? pending_interrupt_reason^ : "interrupt/denied"
 				pi_item := fmt.aprintf("After %s: %s", reason, san, allocator = alloc)
 				review_append_unique(&d.post_interrupts, pi_item)
-				if human_ok {
-					review_append_unique(&d.human_post_interrupts, pi_item)
-					review_append_unique(&d.human_lines, pi_item, REVIEW_DIGEST_MAX_PER_CAT * 3)
-				}
 				pending_interrupt^ = false
 				pending_interrupt_reason^ = ""
 			}
 			if review_user_message_is_signal(txt) {
 				review_append_unique(&d.user_messages, san)
-				if human_ok {
-					review_append_unique(&d.human_user_messages, san)
-					review_append_unique(&d.human_lines, san, REVIEW_DIGEST_MAX_PER_CAT * 3)
-				}
 			}
 		}
 
@@ -2040,9 +1863,6 @@ review_build_digest_with_env :: proc(
 					break
 				}
 				if skip_ln do continue
-				if (typ == "user" || typ == "assistant") && check_claude_non_interactive_ep(o) {
-					claude_non_interactive = true
-				}
 				if sid_v, sok := o["sessionId"].(json.String); sok && sid_v != "" {
 					add_alt_sid(&alt_session_ids, string(sid_v))
 				}
@@ -2157,8 +1977,6 @@ review_build_digest_with_env :: proc(
 			case "pi":
 				switch typ {
 				case "session":
-					saw_pi_session = true
-					if check_pi_session_non_interactive(o) do pi_non_interactive = true
 					if id_v, iok := o["id"].(json.String); iok && id_v != "" {
 						add_alt_sid(&alt_session_ids, string(id_v))
 					}
@@ -2294,8 +2112,13 @@ review_build_digest_with_env :: proc(
 				if !pl_ok do continue
 				switch typ {
 				case "session_meta":
-					check_codex_meta(pl, &saw_codex_meta, &non_human_session, &codex_non_interactive, &codex_source)
-					if non_human_session do break
+					// A non-string source (e.g. {"subagent": ...}) marks a subagent rollout.
+					if src, present := pl["source"]; present {
+						if _, is_string := src.(json.String); !is_string {
+							non_human_session = true
+							break
+						}
+					}
 					if id_v, iok := pl["id"].(json.String); iok && id_v != "" {
 						add_alt_sid(&alt_session_ids, string(id_v))
 					}
@@ -2414,18 +2237,6 @@ review_build_digest_with_env :: proc(
 			non_human_session = true
 		}
 
-		// Fail-closed interactive-human transcript confirmation for Human_Lessons pass.
-		if !non_human_session {
-			switch h {
-			case "claude":
-				d.transcript_interactive_human = !claude_non_interactive && claude_prov.decided_ep && !claude_prov.is_sdk_only && !claude_prov.is_sidechain
-			case "pi":
-				d.transcript_interactive_human = saw_pi_session && !pi_non_interactive
-			case "codex":
-				d.transcript_interactive_human = saw_codex_meta && !codex_non_interactive && codex_source == "cli"
-			}
-		}
-
 		if non_human_session {
 			clear(&d.user_messages)
 			clear(&d.post_interrupts)
@@ -2434,19 +2245,9 @@ review_build_digest_with_env :: proc(
 			clear(&d.repeated_prompts)
 			clear(&d.papercuts)
 			clear(&d.surfaced_skills)
-			clear(&d.human_user_messages)
-			clear(&d.human_post_interrupts)
-			clear(&d.human_repeated_prompts)
-			clear(&d.human_lines)
 			clear(&all_user_prompts)
 			d.user_turns = 0
 			d.tool_calls = 0
-			d.transcript_interactive_human = false
-		} else if !d.transcript_interactive_human {
-			clear(&d.human_user_messages)
-			clear(&d.human_post_interrupts)
-			clear(&d.human_repeated_prompts)
-			clear(&d.human_lines)
 		}
 
 	} else {
@@ -2592,9 +2393,6 @@ review_build_digest_with_env :: proc(
 	}
 	strings.write_string(&b, REVIEW_DIGEST_FENCE_END)
 	d.digest_text = strings.clone(strings.to_string(b), alloc)
-	if d.transcript_interactive_human && len(d.human_lines) > 0 {
-		d.human_digest_text = review_build_human_digest(&d, alloc)
-	}
 	return d, ""
 }
 

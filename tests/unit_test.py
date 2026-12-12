@@ -485,6 +485,9 @@ class UnitRunnerTimeout(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(pid_alive(child_pid))
         self.assertFalse(pid_alive(grandchild_pid))
+        # Both members of this group obey SIGTERM. The token sweep would also kill them
+        # if the group kill failed, but would report them as leaks.
+        self.assertNotIn("unit: LEAK: timing:", out)
 
     def test_invalid_timeout_rejected(self):
         self.write_test_file("fast_test.odin", ["fast_one"])

@@ -1135,6 +1135,16 @@ cases_view_inbox_checks_both_ids_before_selecting :: proc(t: ^testing.T) {
 	_ = ct_render(460, 480, .Inbox)
 	between := atlas_proposal_hit(.Proposal_Dismiss, 0)
 	testing.expect(t, atlas_inbox_reveal(), "scroll to the selected card")
+	for key in ([]sapp.Keycode{.UP, .K, .DOWN, .J}) {
+		move := sapp.Event{type = .KEY_DOWN, key_code = key}
+		testing.expect(t, atlas_page_event(&move), "consume navigation before the new layout")
+		testing.expect(t, atlas_cases.inbox_proposal == "p1" && atlas_page.inbox_selected_id == "p1", "navigation cannot select an unseen row")
+		for verb in ([]sapp.Keycode{.A, .D}) {
+			decision := sapp.Event{type = .KEY_DOWN, key_code = verb}
+			_ = atlas_page_event(&decision)
+		}
+		testing.expect(t, len(ct_sent(&h)) == 0, "no decision between scrolling and reveal")
+	}
 	e := sapp.Event{type = .KEY_DOWN, key_code = .A}
 	_ = atlas_page_event(&e)
 	action_run("atlas_inbox_dismiss_once")

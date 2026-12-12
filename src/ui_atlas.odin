@@ -1479,8 +1479,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 		if no_mod && (len(atlas_page.proposals) > 0 || atlas_cases.inbox_case != "") {
 			#partial switch e.key_code {
 			case .UP, .K, .DOWN, .J:
-				if atlas_inbox_decisions_blocked() || len(atlas_page.proposals) == 0 || (e.key_repeat && atlas_cases.inbox_case != "") do return true
-				atlas_case_inbox_clear()
+				if atlas_cases.inbox_case != "" || atlas_inbox_decisions_blocked() do return true
 				delta := e.key_code == .UP || e.key_code == .K ? -1 : 1
 				atlas_inbox_set_selected(max(0, atlas_page.inbox_selected + delta))
 				app.redraw = true

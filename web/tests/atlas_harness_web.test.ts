@@ -864,12 +864,14 @@ test("Cases → Inbox: linked V2 cards retain conflict and similarity warnings",
   const bundle = await loadBundle(EXPORTS);
   for (const phone of [false, true]) await withDom(bundle, async ({ root }) => {
     const lesson = { ...LINKED, kind: "triggered_lesson", conflict_note: "Conflicts with a rule", similar_to: "Similar to a note" };
-    const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "atlas_cases_list" ? { cases: [READY] } : { proposals: [lesson] } }));
+    const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "atlas_cases_list" ? { cases: [READY] } : { proposals: [lesson] } }), { phone });
     await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights", phone }));
     for (const warning of ["Conflicts with a rule", "Similar to a note"]) {
       root.button("View in Inbox")!.click();
       await flush();
-      assert.ok(text(kindCard(root, "triggered_lesson")).includes(warning));
+      const body = text(kindCard(root, "triggered_lesson"));
+      assert.equal(body.includes("Take Back first"), phone);
+      assert.ok(body.includes(warning));
       root.button("Hide proposal")!.click();
       await flush();
       lesson.conflict_note = "";

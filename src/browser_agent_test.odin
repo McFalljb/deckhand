@@ -41,14 +41,18 @@ ba_reset :: proc() -> (a, b, pa, pb, ta, tb: u64) {
 @(private = "file")
 ba_clear :: proc() {browser_agent_reset()}
 
+// ba_clear, and the browser tabs gone: the end of every test.
+@(private = "file")
+ba_done :: proc() {
+	ba_clear()
+	for id, _ in browsers do browser_drop(id)
+}
+
 @(test)
 browser_agent_session_scope :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	a, b, pa, pb, ta, tb := ba_reset()
-	defer {
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
-	}
+	defer ba_done()
 	pi_a := core.Caller{kind = .Panel, tab_id = pa}
 	OWN :: "a pi tab drives only its own session's browser tabs"
 	// another session's tab: every reading command is refused for a pi tab
@@ -104,10 +108,7 @@ browser_agent_session_scope :: proc(t: ^testing.T) {
 browser_agent_args_and_caps :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	_, _, pa, _, ta, _ := ba_reset()
-	defer {
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
-	}
+	defer ba_done()
 	pi_a := core.Caller{kind = .Panel, tab_id = pa}
 	// read: at most 200000 characters, at least 100, 20000 by default
 	testing.expect_value(t, agent_read_max(0), AGENT_READ_MAX)
@@ -146,10 +147,7 @@ browser_agent_args_and_caps :: proc(t: ^testing.T) {
 browser_agent_recording_off_by_default :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	_, _, pa, _, ta, _ := ba_reset()
-	defer {
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
-	}
+	defer ba_done()
 	pi_a := core.Caller{kind = .Panel, tab_id = pa}
 	// nothing to send while nothing is wanted
 	calls, con, net := agent_capture_calls(false, false, false, false)
@@ -198,10 +196,7 @@ browser_agent_recording_off_by_default :: proc(t: ^testing.T) {
 browser_agent_page_text_stays_private :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	_, _, pa, _, ta, _ := ba_reset()
-	defer {
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
-	}
+	defer ba_done()
 	ev := core.Finished_Event{request_id = 9, result = {ok = true, data = `{"text":"secret page text"}`}, private = true}
 	logged := core.event_json(ev)
 	testing.expect(t, !strings.contains(logged, "secret") && strings.contains(logged, `"private_bytes":`), logged)
@@ -216,10 +211,7 @@ browser_agent_page_text_stays_private :: proc(t: ^testing.T) {
 browser_agent_strip_state :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	a, _, pa, _, ta, tb := ba_reset()
-	defer {
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
-	}
+	defer ba_done()
 	_ = a
 	tab_json :: proc(tab_id: u64) -> string {
 		b := strings.builder_make(context.temp_allocator)
@@ -249,10 +241,7 @@ browser_agent_strip_state :: proc(t: ^testing.T) {
 browser_agent_selector_grammar :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	_, _, pa, _, ta, _ := ba_reset()
-	defer {
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
-	}
+	defer ba_done()
 	pi_a := core.Caller{kind = .Panel, tab_id = pa}
 	accepted := []string{"div.card > a#buy", "main article p", "ref=e12", "#form", "a#x.y-z_1", "div>p", "h1", "my-el .a-b", " #a ", ".-a", "#_x", "div#a.b.c > p.d"}
 	for sel in accepted {
@@ -332,8 +321,7 @@ browser_agent_url_masking :: proc(t: ^testing.T) {
 		delete_key(&annots, ta)
 		free(a)
 		autotest.bg_request, autotest.bg_done = 0, false
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
+		ba_done()
 	}
 	pi_a := core.Caller{kind = .Panel, tab_id = pa}
 	core.run_command(core.Browser_Network{tab_id = ta}, pi_a)
@@ -382,8 +370,7 @@ browser_agent_retry_no_redraw :: proc(t: ^testing.T) {
 	b := browser_of(ta)
 	defer {
 		b.cef = 0
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
+		ba_done()
 	}
 	core.run_command(core.Browser_Console{tab_id = ta}, {kind = .Panel, tab_id = pa})
 	at := agent_tab_of(ta)
@@ -403,8 +390,7 @@ browser_agent_recording_forgets :: proc(t: ^testing.T) {
 	b := browser_of(ta)
 	defer {
 		b.cef = 0
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
+		ba_done()
 	}
 	pi_a := core.Caller{kind = .Panel, tab_id = pa}
 	core.run_command(core.Browser_Console{tab_id = ta}, pi_a)
@@ -470,8 +456,7 @@ browser_agent_recording_edges :: proc(t: ^testing.T) {
 	b := browser_of(ta)
 	defer {
 		b.cef = 0
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
+		ba_done()
 	}
 	pi_a := core.Caller{kind = .Panel, tab_id = pa}
 	_, tab, _ := core.find_tab(ta)
@@ -514,8 +499,7 @@ browser_agent_retry_waits :: proc(t: ^testing.T) {
 		b.cef = 0
 		delete_key(&annots, ta)
 		free(a)
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
+		ba_done()
 	}
 	r := core.run_command(core.Browser_Read{tab_id = ta}, {kind = .Panel, tab_id = pa})
 	testing.expect(t, r.pending)
@@ -535,10 +519,7 @@ browser_agent_retry_waits :: proc(t: ^testing.T) {
 browser_agent_open_marks_navigation :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	a, _, pa, _, _, _ := ba_reset()
-	defer {
-		ba_clear()
-		for id, _ in browsers do browser_drop(id)
-	}
+	defer ba_done()
 	r := core.run_command(core.Browser_Open{session = a, url = "https://c.example"}, {kind = .Panel, tab_id = pa})
 	testing.expect(t, r.ok)
 	at := agent_tab_of(r.created_id)

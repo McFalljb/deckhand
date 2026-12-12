@@ -93,7 +93,7 @@ command_parse_errors :: proc(t: ^testing.T) {
 }
 
 @(test)
-state_json_round_trip :: proc(t: ^testing.T) {
+state_json_public_snapshot :: proc(t: ^testing.T) {
 	context.allocator = reset()
 	s := core.State {
 		version          = 12,
@@ -125,16 +125,61 @@ state_json_round_trip :: proc(t: ^testing.T) {
 	b := strings.builder_make(context.temp_allocator)
 	core.write_state(&b, s)
 	text := strings.to_string(b)
-	testing.expect(t, !strings.contains(text, "secret-token"), "tokens stay out of the snapshot")
-	back, err := core.state_from_json(text)
-	testing.expect_value(t, err, "")
-	b2 := strings.builder_make(context.temp_allocator)
-	core.write_state(&b2, back)
-	testing.expect_value(t, strings.to_string(b2), text)
-	testing.expect_value(t, back.open_sessions[0].tabs[1].status, core.Tab_Status.Exited)
-	testing.expect_value(t, back.open_sessions[0].tabs[0].panels[0].rows[2].tone, core.Panel_Tone.Accent)
-	testing.expect_value(t, core.json_path(text, "open_sessions.0.tabs.0.panels.0.rows.0.head"), "true")
-	testing.expect_value(t, core.json_path(text, "layout.collapsed.0"), "shells")
+	testing.expect(t, !strings.contains(text, s.pending_confirmations[0].token), "tokens stay out of the snapshot")
+
+	// Pin order and escaping for stable members, not machine-specific fields like pi_installed.
+	members, ok := core.json_members_raw(text)
+	testing.expect(t, ok)
+	ordered := [?]core.Json_Member {
+		{"version", "12"}, {"next_id", "40"},
+		{"projects", `[{"id":2,"cwd":"/a","label":"~/a","name":"A","dir":"/s/--a--"}]`},
+		{"selected_project", "2"},
+		{"sessions", `[{"id":"u1","path":"/s/--a--/x_u1.jsonl","when":"2026-10-30 10:00","title":"say \"hi\""}]`},
+		{"chats", "[]"},
+		{"open_sessions", `[{"id":5,"agent":"pi","pi_session_id":"u1","session_dir":"","session_file":"",` +
+			`"project_id":2,"cwd":"/a","active_tab":7,"focused_pane":0,"panes":[{"id":0,"slot":0,"active_tab":7,"tabs":[6,7]}],` +
+			`"comments":[],"agent_status":"working","tabs":[` +
+			`{"id":6,"kind":"pi","title":"pi","status":"running","pane":0,"on_screen":false,` +
+			`"agent_status":{"dot":"working","source":"bridge","unseen":false},` +
+			`"agent":"working","waiting":false,"question":false,"blockers":[],` +
+			`"reload":{"stale":false,"queued":"","step":"","version":"","note":""},` +
+			`"panels":[{"panel":"todos","title":"Todos","rows":[{"text":"Todos 1/2","head":true},` +
+			`{"text":"✓ a","tone":"dim"},{"text":"▸ b","tone":"accent"},{"text":""}]},{"panel":"shells","title":"Shells","rows":[]}]},` +
+			`{"id":7,"kind":"shell","title":"shell 1","status":"exited","pane":0,"on_screen":true,` +
+			`"agent_status":{"dot":"none","source":"none","unseen":false}}]}]`},
+		{"current_session", "5"}, {"shown_before", "0"},
+		{"focus", `{"kind":"widget","id":"rename_project"}`},
+		{"layout", `{"left_width":280,"right_width":300,"left_open":false,"right_open":true,"drawer_width":0,"drawer_pinned":false,"panels":["todos","workers"],"collapsed":["shells"],"left_tab":"sessions"}`},
+		{"pending_confirmations", `[{"summary":"Close?","caller":"script","class":"app_quit","id":0,"command":{"type":"quit"}}]`},
+	}
+	settings: string
+	i := 0
+	for m in members {
+		if m.key == "settings" do settings = m.raw
+		if i == len(ordered) || m.key != ordered[i].key do continue
+		testing.expectf(t, m.raw == ordered[i].raw, "%s: got %s want %s", m.key, m.raw, ordered[i].raw)
+		i += 1
+	}
+	testing.expect_value(t, i, len(ordered))
+
+	// json_path returns bare strings: keep numbers and booleans in the raw checks.
+	members, ok = core.json_members_raw(settings)
+	testing.expect(t, ok)
+	appearance := [?]core.Json_Member {
+		{"theme", `"warm"`}, {"reduce_motion", "true"}, {"dim_panes", "true"},
+		{"terminal_text_size", "0"}, {"appearance", `"system"`}, {"light", "true"}, {"text_size", `"default"`},
+	}
+	i = 0
+	for m in members {
+		if i == len(appearance) || m.key != appearance[i].key do continue
+		testing.expectf(t, m.raw == appearance[i].raw, "settings.%s: got %s want %s", m.key, m.raw, appearance[i].raw)
+		i += 1
+	}
+	testing.expect_value(t, i, len(appearance))
+	testing.expect_value(t, core.json_path(settings, "confirm.control.tab_close"), "trusted")
+	testing.expect_value(t, core.json_path(settings, "confirm.panel.delete"), "auto")
+	testing.expect_value(t, core.json_path(settings, "confirm.script.app_quit"), "ask")
+	testing.expect_value(t, core.json_path(settings, "confirm_close.shell"), "never")
 }
 
 // Rows are capped per tab across its panels (a max-size set would overflow

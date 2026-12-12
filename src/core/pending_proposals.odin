@@ -1006,7 +1006,18 @@ pending_proposals_stage_one_locked :: proc(
 	}
 
 	for &existing in entries^ {
-		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
+		if existing.signature != p.signature || existing.kind != p.kind do continue
+		same_scope := existing.scope_key == p.scope_key
+		if p.kind == "triggered_lesson" {
+			// Decisions update only the card's Case. Keep the empty rejection key used by the
+			// curator, but consolidate by the scope approval actually uses. Never trust a stale key.
+			if existing.case_id != p.case_id do continue
+			key := proposal_scope_key(p.scope_projects, p.scope_harnesses, p.scope_models)
+			same_scope = (p.scope_key == "" || p.scope_key == key) &&
+			             (existing.scope_key == "" || existing.scope_key == key) &&
+			             proposal_scope_key(existing.scope_projects, existing.scope_harnesses, existing.scope_models) == key
+		}
+		if same_scope {
 			// Memory-like cards (incl. a re-proposed triggered lesson) consolidate sessions and citations.
 			if p.kind == "memory" || p.kind == "triggered_lesson" {
 				if p.session_id != "" {

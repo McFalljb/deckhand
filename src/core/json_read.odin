@@ -119,12 +119,6 @@ opt_bool :: proc(r: ^Rd, k: string) -> Maybe(bool) {
 }
 
 @(private = "file")
-opt_index :: proc(r: ^Rd, k: string) -> Maybe(int) {
-	if _, ok := r.obj[k]; !ok do return nil
-	return int(min(get_u64(r, k), 1 << 30))
-}
-
-@(private = "file")
 opt_u64 :: proc(r: ^Rd, k: string) -> u64 {
 	if _, ok := r.obj[k]; !ok do return 0
 	return get_u64(r, k)
@@ -879,17 +873,6 @@ harness_claude_tab :: proc(r: ^Rd) -> Harness {
 	return .Claude
 }
 
-// An enum from its wire name (json_write.odin tables).
-@(private = "file")
-get_enum :: proc(r: ^Rd, k: string, names: [$E]string) -> E {
-	v, ok := need(r, k)
-	if !ok do return {}
-	s, _ := v.(json.String)
-	for name, e in names do if name == s do return e
-	if r.err == "" do r.err = strings.concatenate({"unknown ", k, " ", s}, context.temp_allocator)
-	return {}
-}
-
 JSON_MAX_DEPTH :: jg.MAX_DEPTH // 64
 
 // Whether s is exactly one RFC 8259 JSON value (whitespace around it only),
@@ -1220,7 +1203,7 @@ cmd_read_codec :: proc(r: ^Rd, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cmd
 			put(data, App_Rect{x.?, y.?, w.?, h.?})
 			put(cmd_sibling(info, cmd, "has_rect"), true)
 		}
-	case "enum_of": // an enum by its names, its error not get_enum's
+	case "enum_of": // an enum by its names
 		if !has && f.opt do return true
 		v, set := need(r, k)
 		if !set do return true
@@ -1346,231 +1329,6 @@ parse_request :: proc(line: string, allocator := context.allocator) -> (m: Reque
 		return m, "unknown request type"
 	}
 	return m, r.err
-}
-
-// The state snapshot back into a State (for clients, tests and, later,
-// restoring a saved workspace). Runtime-only parts are not in the snapshot.
-state_from_json :: proc(text: string, allocator := context.allocator) -> (s: State, err: string) {
-	v, jerr := jg.parse_string(text, .JSON, true, context.temp_allocator)
-	if jerr != nil do return {}, "invalid JSON"
-	obj, ok := v.(json.Object)
-	if !ok do return {}, "state must be an object"
-	context.allocator = allocator
-	r := Rd{obj = obj, a = allocator}
-	s.version = get_u64(&r, "version")
-	s.next_id = get_u64(&r, "next_id")
-	s.selected_project = get_u64(&r, "selected_project")
-	s.current_session = get_u64(&r, "current_session")
-	s.shown_before = get_u64(&r, "shown_before")
-	s.auth_paused_model = get_str(&r, "auth_paused_model", optional = true)
-	for pv in arr(obj, "projects") {
-		p := Rd{obj = pv.(json.Object) or_else nil, a = allocator}
-		group := get_str(&p, "group", optional = true) == "chats" ? Sidebar_Group.Chats : .Projects
-		append(&s.projects, Project{id = get_u64(&p, "id"), group = group, cwd = get_str(&p, "cwd"), label = get_str(&p, "label"), name = get_str(&p, "name"), dir = get_str(&p, "dir"), missing = opt_bool(&p, "missing").? or_else false, repo = opt_bool(&p, "repo").? or_else false, temp = opt_bool(&p, "temp").? or_else false, parent = opt_u64(&p, "parent"), group_dir = get_str(&p, "group_dir", optional = true), group_in = opt_u64(&p, "group_in"), group_up = get_str(&p, "group_up", optional = true)})
-		if p.err != "" do return s, p.err
-	}
-	for list, li in ([2]string{"sessions", "chats"}) {
-		for xv in arr(obj, list) {
-			x := Rd{obj = xv.(json.Object) or_else nil, a = allocator}
-			ses := Session{id = get_str(&x, "id"), path = get_str(&x, "path"), when_ = get_str(&x, "when"), title = get_str(&x, "title")}
-			append(li == 0 ? &s.sessions : &s.chats, ses)
-			if x.err != "" do return s, x.err
-		}
-	}
-	if sbv, ok := obj["sidebar"].(json.Object); ok {
-		sr := Rd{obj = sbv, a = allocator}
-		sb := &s.sidebar
-		for v in get_strings(&sr, "pinned_projects") do append(&sb.pinned_projects, v)
-		for v in get_strings(&sr, "pinned_sessions") do append(&sb.pinned_sessions, v)
-		for v in get_strings(&sr, "hidden_projects") do append(&sb.hidden_projects, v)
-		for v in get_strings(&sr, "hidden_sessions") do append(&sb.hidden_sessions, v)
-		if so, sok := sbv["sort"].(json.Object); sok {
-			r2 := Rd{obj = so, a = allocator}
-			for sec in Sort_Section do if _, has := so[enum_wire_name(sec)]; has do sb.sort[sec] = get_enum(&r2, enum_wire_name(sec), enum_wire_name([Sort_By]string)^)
-			if r2.err != "" do return s, r2.err
-		}
-		if fo, fok := sbv["folded"].(json.Object); fok {
-			for f in Sidebar_Fold do if b, has := fo[enum_wire_name(f)].(json.Boolean); has do sb.folded[f] = bool(b)
-		}
-		if _, has := sbv["view"]; has do sb.view = get_enum(&sr, "view", enum_wire_name([Sidebar_View]string)^)
-		sb.show_hidden = opt_bool(&sr, "show_hidden").? or_else false
-		for v in get_strings(&sr, "expanded") do append(&sb.expanded, v)
-		if fl, flok := sbv["filter"].(json.Object); flok {
-			fr := Rd{obj = fl, a = allocator}
-			sb.filter = get_str(&fr, "text", optional = true)
-			sb.only_running = opt_bool(&fr, "running").? or_else false
-			sb.only_waiting = opt_bool(&fr, "waiting").? or_else false
-			sb.only_pinned = opt_bool(&fr, "pinned").? or_else false
-		}
-		if sr.err != "" do return s, sr.err
-	}
-	for ov in arr(obj, "open_sessions") {
-		oo := ov.(json.Object) or_else nil
-		o := Rd{obj = oo, a = allocator}
-		os := Open_Session {
-			id            = get_u64(&o, "id"),
-			pi_session_id = get_str(&o, "pi_session_id"),
-			session_dir   = get_str(&o, "session_dir", optional = true),
-			session_file  = get_str(&o, "session_file", optional = true),
-			project_id    = get_u64(&o, "project_id"),
-			cwd           = get_str(&o, "cwd"),
-			active_tab    = get_u64(&o, "active_tab"),
-			missing       = opt_bool(&o, "missing").? or_else false,
-		}
-		if a, has := oo["agent"].(json.String); has && a == "claude" do os.agent = .Claude
-		for tv in arr(oo, "tabs") {
-			t := Rd{obj = tv.(json.Object) or_else nil, a = allocator}
-			tab := Tab{id = get_u64(&t, "id"), title = get_str(&t, "title"), cwd = get_str(&t, "cwd", optional = true)}
-			kind, _ := t.obj["kind"].(json.String)
-			switch kind {
-			case "pi":    tab.kind = Pi_Tab{}
-			case "shell": tab.kind = Shell_Tab{}
-			case "editor":
-				et := Editor_Tab{path = get_str(&t, "path")}
-				if v, has := t.obj["view"].(json.String); has do for name, k in EDITOR_VIEW_NAMES do if name == v do et.view = k
-				tab.kind = et
-			case "markdown":
-				tab.kind = Markdown_Tab{path = get_str(&t, "path"), source = opt_bool(&t, "source").? or_else false}
-			case "browser":
-				bt := Browser_Tab{url = get_str(&t, "url", optional = true), blocked_popup = get_str(&t, "blocked_popup", optional = true)}
-				bt.loading = opt_bool(&t, "loading").? or_else false
-				bt.can_back = opt_bool(&t, "can_back").? or_else false
-				bt.can_forward = opt_bool(&t, "can_forward").? or_else false
-				tab.kind = bt
-			case "claude":
-				tab.kind = Claude_Tab{session_id = get_str(&t, "claude_session_id", optional = true), harness = harness_claude_tab(&t)}
-			case "app":
-				at := App_Tab{argv = get_strings(&t, "argv"), cwd = get_str(&t, "app_cwd", optional = true), exit_code = -1}
-				if s, has := t.obj["app_status"].(json.String); has do for name, k in enum_wire_name([App_Status]string)^ do if name == s do at.app_status = k
-				if _, has := t.obj["exit_code"]; has do at.exit_code = int(get_u64(&t, "exit_code"))
-				tab.kind = at
-			case "atlas_view":
-				av: Atlas_View_Tab
-				if v, has := t.obj["view"].(json.String); has do for name, k in enum_wire_name([Atlas_View]string)^ do if name == v do av.view = k
-				tab.kind = av
-			case:         return s, "unknown tab kind"
-			}
-			if p, has := t.obj["pinned"].(json.Boolean); has do tab.pinned = bool(p)
-			status, _ := t.obj["status"].(json.String)
-			for name, st in enum_wire_name([Tab_Status]string)^ do if name == status do tab.status = st
-			if _, has := t.obj["agent"]; has do tab.agent = get_enum(&t, "agent", enum_wire_name([Agent_State]string)^)
-			if w, has := t.obj["waiting"].(json.Boolean); has do tab.waiting = bool(w)
-			if q, has := t.obj["question"].(json.Boolean); has do tab.question = bool(q)
-			for b in get_strings(&t, "blockers") do append(&tab.blockers, b)
-			for pv in arr(t.obj, "panels") {
-				pr := Rd{obj = pv.(json.Object) or_else nil, a = allocator}
-				p := Panel{id = get_str(&pr, "panel"), title = get_str(&pr, "title", optional = true)}
-				for row in get_rows(&pr, "rows") do append(&p.rows, row)
-				append(&tab.panels, p)
-				if pr.err != "" do return s, pr.err
-			}
-			append(&os.tabs, tab)
-			if t.err != "" do return s, t.err
-		}
-		append(&s.open_sessions, os)
-		if o.err != "" do return s, o.err
-	}
-	if f, fok := obj["focus"].(json.Object); fok {
-		if k, _ := f["kind"].(json.String); k == "widget" {
-			fr := Rd{obj = f, a = allocator}
-			s.focus_widget = get_str(&fr, "id")
-		}
-	}
-	if l, lok := obj["layout"].(json.Object); lok {
-		lr := Rd{obj = l, a = allocator}
-		s.layout.left_width = opt_f32(&lr, "left_width").? or_else LEFT_WIDTH_DEFAULT
-		s.layout.right_width = opt_f32(&lr, "right_width").? or_else RIGHT_WIDTH_DEFAULT
-		s.layout.left_open = opt_bool(&lr, "left_open").? or_else true
-		s.layout.right_open = opt_bool(&lr, "right_open").? or_else false
-		s.layout.drawer_width = opt_f32(&lr, "drawer_width").? or_else DRAWER_WIDTH_DEFAULT
-		s.layout.drawer_pinned = opt_bool(&lr, "drawer_pinned").? or_else false
-		for pv in arr(l, "panels") do if p, is := pv.(json.String); is do append(&s.layout.panels, strings.clone(p))
-		for pv in arr(l, "collapsed") do if p, is := pv.(json.String); is do append(&s.layout.collapsed, strings.clone(p))
-	}
-	for pv in arr(obj, "pending_confirmations") {
-		po := pv.(json.Object) or_else nil
-		p := Rd{obj = po, a = allocator}
-		pc := Pending_Confirmation{summary = get_str(&p, "summary")}
-		ck, _ := po["caller"].(json.String)
-		for k in Caller_Kind do if caller_kind_name(k) == ck do pc.caller.kind = k
-		cerr: string
-		pc.class = get_enum(&p, "class", enum_wire_name([Command_Class]string)^)
-		pc.command, cerr = command_from_value(po["command"], allocator)
-		if cerr != "" do return s, cerr
-		if p.err != "" do return s, p.err
-		append(&s.pending_confirmations, pc)
-	}
-	if st, sok := obj["settings"].(json.Object); sok {
-		if cf, cok := st["confirm"].(json.Object); cok {
-			for k in Caller_Kind {
-				ko, kok := cf[enum_wire_name(k)].(json.Object)
-				if !kok do continue
-				kr := Rd{obj = ko, a = allocator}
-				for cl in Command_Class do if _, has := ko[enum_wire_name(cl)]; has do s.settings.confirm[k][cl] = get_enum(&kr, enum_wire_name(cl), enum_wire_name([Confirm_Mode]string)^)
-				if kr.err != "" do return s, kr.err
-			}
-		}
-		if cc, cok := st["confirm_close"].(json.Object); cok {
-			cr := Rd{obj = cc, a = allocator}
-			for k in Tab_Kind_Id do if _, has := cc[enum_wire_name(k)]; has do s.settings.confirm_close[k] = get_enum(&cr, enum_wire_name(k), enum_wire_name([Close_Confirm]string)^)
-			if cr.err != "" do return s, cr.err
-		}
-		sr := Rd{obj = st, a = allocator}
-		if _, has := st["theme"]; has do s.settings.theme = get_enum(&sr, "theme", enum_wire_name([Theme_Id]string)^)
-		s.settings.reduce_motion = opt_bool(&sr, "reduce_motion").? or_else false
-		s.settings.dim_panes_off = !(opt_bool(&sr, "dim_panes").? or_else true)
-		s.settings.term_text_pt = opt_index(&sr, "terminal_text_size").? or_else 0
-		if _, has := st["appearance"]; has do s.settings.appearance = get_enum(&sr, "appearance", enum_wire_name([Appearance]string)^)
-		if s.settings.appearance == .System do s.system_light = opt_bool(&sr, "light").? or_else false
-		if _, has := st["text_size"]; has do s.settings.text_size = get_enum(&sr, "text_size", enum_wire_name([Text_Size]string)^)
-		s.settings.home_dir = get_str(&sr, "home_dir", optional = true)
-		s.settings.setup_seen = opt_bool(&sr, "setup_seen").? or_else false
-		if fo, fok := st["folders"].(json.Object); fok {
-			for f in Folder_Kind {
-				fe, eok := fo[enum_wire_name(f)].(json.Object)
-				if !eok do continue
-				er := Rd{obj = fe, a = allocator}
-				if opt_bool(&er, "custom").? or_else false do s.settings.folders[f] = get_str(&er, "path", optional = true)
-				if er.err != "" do return s, er.err
-			}
-		}
-		s.settings.claude_skip_permissions = opt_bool(&sr, "claude_skip_permissions").? or_else false
-		s.settings.codex_full_access = opt_bool(&sr, "codex_full_access").? or_else false
-		s.settings.claude_usage_statusline_off = !(opt_bool(&sr, "claude_usage_statusline").? or_else true)
-		s.settings.claude_usage_background_off = !(opt_bool(&sr, "claude_usage_background").? or_else true)
-		s.settings.agent_name = get_str(&sr, "agent_name", optional = true)
-		s.settings.agent_model = get_str(&sr, "agent_model", optional = true)
-		s.settings.atlas_model = get_str(&sr, "atlas_model", optional = true)
-		s.settings.review_model = get_str(&sr, "review_model", optional = true)
-		if s.settings.atlas_model == "" && s.settings.review_model != "" {
-			s.settings.atlas_model = strings.clone(s.settings.review_model, allocator)
-		}
-		s.settings.investigator_model = get_str(&sr, "investigator_model", optional = true)
-		s.settings.notify_off = !(opt_bool(&sr, "notify").? or_else true)
-		s.settings.tidy_off = !(opt_bool(&sr, "tidy_projects").? or_else true)
-		s.settings.keep_sessions = opt_bool(&sr, "keep_sessions").? or_else false
-		if bo, bok := st["bell"].(json.Object); bok {
-			br := Rd{obj = bo, a = allocator}
-			for g in Bell_Group do if !(opt_bool(&br, enum_wire_name(g)).? or_else true) do s.settings.bell_off += {g}
-			// what applies per group, kept as Default where it is the default (notify.odin)
-			mac, sound := bell_choices(&br, "macos", OS_WHEN_NAMES), bell_choices(&br, "sound", BELL_SOUND_NAMES)
-			for g in Bell_Group {
-				if v, ok := mac[g].?; ok && v != BELL_OS_DEFAULT[g] do s.settings.bell_os[g] = v
-				if v, ok := sound[g].?; ok && v != BELL_SOUND_DEFAULT[g] do s.settings.bell_sound[g] = v
-			}
-			s.settings.bell_dock_off = !(opt_bool(&br, "dock").? or_else true)
-			if br.err != "" do return s, br.err
-		}
-		if sr.err != "" do return s, sr.err
-	}
-	return s, r.err
-}
-
-@(private = "file")
-arr :: proc(obj: json.Object, k: string) -> json.Array {
-	if obj == nil do return nil
-	a, _ := obj[k].(json.Array)
-	return a
 }
 
 // An action's target: selector, or x and y (browser_act.odin checks which).

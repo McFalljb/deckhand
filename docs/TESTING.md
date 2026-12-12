@@ -8,13 +8,14 @@ which the runner reads. How test mode works: [DEVELOPING.md](DEVELOPING.md#test-
 
 1. [What to run](#what-to-run)
 2. [Test layers](#test-layers)
-3. [Transcripts](#transcripts)
-4. [Scenes](#scenes)
-5. [Running scenes in parallel](#running-scenes-in-parallel)
-6. [Waits](#waits)
-7. [Timing tests](#timing-tests)
-8. [Flakes](#flakes)
-9. [Open clean-ups](#open-clean-ups)
+3. [Testing practices](#testing-practices)
+4. [Transcripts](#transcripts)
+5. [Scenes](#scenes)
+6. [Running scenes in parallel](#running-scenes-in-parallel)
+7. [Waits](#waits)
+8. [Timing tests](#timing-tests)
+9. [Flakes](#flakes)
+10. [Open clean-ups](#open-clean-ups)
 
 ## What to run
 
@@ -196,6 +197,40 @@ output hold private data and live outside the repository.
   polling rows with no op, the exclusions, local days and rounding ties.
 
 For local-only search telemetry inspection, `python3 tests/memory_bench.py --metrics-report` summarizes 7d/30d zero-hit rate, search-to-open ratio, and latency percentiles from `<data_dir>/memory-metrics.jsonl` (and its `.1` sibling) without committing or printing private query strings.
+
+## Testing practices
+
+**Start with what must hold.** Name the requirement, reported bug or independent invariant. Look
+for a check to extend before writing another. For a bug, show the test failing before the fix.
+A reply's exact wording is worth pinning only if it is part of the contract.
+
+**Test where the behaviour belongs.** For a core command use a [transcript](#transcripts): send
+wire JSON and check the reply, the stream or the file written. For the window, click or type and
+check what is drawn. For the TypeScript web client and pi integration, exercise the public API or
+messages the other end sees. Read structs only for setup or a property the surface cannot show;
+name it (for example, who owns a buffer after a copy).
+
+**Pair checks across paths.** Put an invariant in a `*_check` proc beside the code that owns it
+and have commands and tests run it automatically. For example, `session_check` in
+`src/core/panes.odin` checks that the focused pane shows the session's active tab. The window
+unit tests install it through `after_command_check` (`src/panes_test.odin`); restore checks it too.
+The transcript's `check panes` also checks tab ids across sessions. At a save/reload checkpoint
+compare what the file promises to keep, not the whole `State`, which includes transient fields.
+
+**Keep cases small and independent.** Start fresh with `tk_state` (`src/core/testkit_test.odin`)
+and just the fixtures needed, not a shared mutable starting state. Prefer a row, relation, small
+model or replayable sequence to another scenario. Extend the transcript areas registered in
+`src/core/transcript_test.odin`, the authority and codec matrices (`tests/authority/`, `tests/command-codec/`),
+wire vectors or seeded runs such as `stream_determinism` rather than building a parallel runner.
+Prove the effect happened: a split must produce a second pane before testing focus; a refusal
+must reach the intended gate, not just fail to parse. For a generated failure report the seed,
+shortest reproducing steps you found, expected and actual results, and how to rerun it alone.
+
+**Keep the protection.** Delete true duplicates. Before replacing unique coverage, show that the
+replacement catches the same faults (for example, run both against the broken revision) at the
+same blocking tier on the same platforms. Never loosen bounds or quarantine a failure to get a
+pass. Report changes in test footprint (including fixtures and goldens), coupling to internals,
+elapsed time on comparable runs and faults caught. These are trends for review, not quotas.
 
 ## Transcripts
 

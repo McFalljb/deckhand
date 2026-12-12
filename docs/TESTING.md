@@ -255,6 +255,11 @@ no processes, sockets or sleeps.
 - **Zero values.** A field a script line brings in is written with its value, zero ones too, so
   `""` and `null`, an empty list and none, and `answer_selected[0] = 0` all show. What fixtures
   set up is not written (the stream is read quietly before the next line that is not a fixture).
+- **List elements.** A list's element that is new is one line holding every field it has, zero
+  ones and lists inside it too (`~ notifications.notices.items[6] = {at = …, id = 40, kind =
+  "error", read = false, …}`, fields sorted); one that went is one line (`~ …items[6] gone`). A
+  field that changed in an element that was there is its own line, as any field. The same holds
+  for a reply's `=` lines and a JSON file's `@` lines (`cmd_harness_elements`).
 - **`set`.** `set PATH VALUE` (or a named poke such as `set restore`) changes State directly.
   When State changed, it then calls `after_change` (`commands.odin`), the same proc `run_command`
   calls after a command that changed State: the tidy project list, a tab's `status_since`, the
@@ -307,9 +312,10 @@ session, a job run's) stay in that command's tests. `DECKHAND_GOLDEN_UPDATE=1` w
   Keep it short, beside the module's script.
 
 **Adding a script.** Write `tests/cmd/NAME.cmd` (or `tests/ui/NAME.ui`) and add its one-line test
-beside the others at the end of the harness's file: `cmd_NAME` (`cmdlog(t, "NAME")`) or `ui_NAME`
-(`uisnap(t, "NAME")`). `cmd_scripts_have_tests` and `ui_scripts_have_tests` fail on a script that
-has no test. Each script is its own test, so `python3 -I tests/unit.py --only cmd_NAME` runs one,
+beside the others at the end of the harness's file, or of its area's file (below): `cmd_NAME`
+(`cmdlog(t, "NAME")`) or `ui_NAME` (`uisnap(t, "NAME")`). `cmd_scripts_have_tests` and
+`ui_scripts_have_tests` fail on a script that has no test. Each script is its own test, so
+`python3 -I tests/unit.py --only cmd_NAME` runs one,
 and `tests/unit.py` runs each in its own process (`PER_TEST`, however many scripts there are), so
 one that panics does not hide the others.
 Then make its golden, as below. Keep scripts independent: each starts from a new State (`tk_state`)
@@ -329,6 +335,19 @@ a comment line with its arguments, and a proc beside
 `tr_session` when hand-written tests need it too. Pokes (`set PATH VALUE` sets any State field by
 path), views (`show`) and checks (`check`) are tables too; the window adds its own (`UI_SHOWS`,
 `UI_SETS`).
+
+**Areas.** A module's own fixtures, pokes, views, stubs and `!` lines live in its area's file,
+`src/core/transcript_AREA_test.odin`, not in `transcript_test.odin`. An area is a `Tr_Area`: its tables, looked up after the core's, and
+`begin` and `stop` procs that set up and undo its stubs (run at the end of `tr_begin` and, in
+reverse, at the start of `tr_stop`). It is registered with one line in `TR_AREAS`, and its file
+has its own `cmd_harness_AREA` test proving its verbs refuse what they cannot read.
+- A script that does not use an area must run as if it were not there. So `begin` only notes the
+  hooks it may change and `stop` puts them back as they were; a stub or clock goes in with the
+  fixture that asks for it (`fixture window`, `fixture bell_clock`).
+- A fixture, `set`, `show` or `check` name is defined once across the core's tables, every
+  area's and the window's (`UI_SHOWS`, `UI_SETS`): a line runs the first one found, so a second
+  would be hidden. `tr_begin` (and `ui_run`) fail every script while one is defined twice
+  (`tr_verbs_twice`).
 
 **Updating and reviewing a golden.** A run writes its text to `build/cmd/NAME.out` (or
 `build/ui/`). A failure prints the first differing lines. When the change is meant, run the test

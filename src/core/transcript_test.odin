@@ -37,7 +37,9 @@ package core
 // What is written, under a line:
 //   [CALLER] {reply}        the command's result (`parse: ERROR` when the parser refused it)
 //   ~ SECTION.path = value  a stream field that changed (zero values too); `~ path gone`,
-//                           `~ SECTION gone`. A clock (tr_render) is written relative to the
+//                           `~ SECTION gone`. A list's new element is one line of all its fields
+//                           (`~ x.items[3] = {a = 0, b = ""}`), one that went `~ x.items[3] gone`
+//                           (a reply's `=` lines and a file's `@` lines too). A clock (tr_render) is written relative to the
 //                           script's start: <now>, <now-3m>, <now:s>; `(changed)` after it when it
 //                           moved but reads the same
 //   ! STUB ...              what left the core through a stub (the pi bridge, an OS notification)
@@ -74,6 +76,7 @@ Tr :: struct {
 	nevers:    [dynamic]string,
 	home:      string, // the fixture home ("" until `fixture home`)
 	files:     map[string]string, // under home: path -> content, as last seen
+	areas:     [dynamic]Tr_Area, // TR_AREAS', begun
 	bridge_up: bool,
 	mirrors:   [dynamic]^Tr_Mirror,
 	mark:      int, // where the current line's output starts (never)
@@ -121,7 +124,21 @@ Tr_Tables :: struct {
 	fixtures, sets, shows, checks: []Tr_Verb,
 }
 
-@(private = "file")
+// An area's own verbs, stubs and setup (src/core/transcript_AREA_test.odin): its tables are looked
+// up after the core's; begin runs at the end of tr_begin (its stubs in), stop at the start of
+// tr_stop (its stubs back).
+Tr_Area :: struct {
+	tables:      Tr_Tables,
+	begin, stop: proc(tr: ^Tr),
+}
+
+// The areas, one line each.
+TR_AREAS := [?]proc() -> Tr_Area {
+	tr_area_window,
+	tr_area_notify,
+}
+
+// The script running (an area's stubs write under its line).
 tr_cur: ^Tr
 
 // ---- fixtures: state built in memory (a temp folder only for `fixture home`) ----
@@ -675,10 +692,24 @@ tr_glob :: proc(p, s: string) -> bool {
 }
 
 // One section's (or file's) fields now against before: the lines that say what changed, every
-// field that is new included (zero ones too: "" and null differ, as an item's [0] = 0 does).
-// prefix: "~ " or "@ FILE ".
+// field that is new included (zero ones too: "" and null differ, as an item's [0] = 0 does). A
+// list's element that is new is one line of all its fields (`x[3] = {a = 0, b = ""}`), one that
+// went one `x[3] gone`. prefix: "~ " or "@ FILE ".
 @(private = "file")
 tr_diff :: proc(tr: ^Tr, lines: ^[dynamic]string, prefix: string, old: map[string]string, cur: map[string]string) {
+	// the elements (each path up to a ]) the fields of m are in
+	elems :: proc(m: map[string]string) -> map[string]bool {
+		set := make(map[string]bool, context.temp_allocator)
+		for k in m do for i in 0 ..< len(k) do if k[i] == ']' do set[k[:i + 1]] = true
+		return set
+	}
+	// the outermost element of k's path that set does not hold, else ""
+	outside :: proc(k: string, set: map[string]bool) -> string {
+		for i in 0 ..< len(k) do if k[i] == ']' && !set[k[:i + 1]] do return k[:i + 1]
+		return ""
+	}
+	was_in, now_in := elems(old), elems(cur)
+	new_elems := make(map[string][dynamic]string, context.temp_allocator)
 	for k, v in cur {
 		was, had := old[k]
 		if had && was == v do continue
@@ -693,9 +724,23 @@ tr_diff :: proc(tr: ^Tr, lines: ^[dynamic]string, prefix: string, old: map[strin
 			r = tr_render(tr.now, v)
 			if had && tr_render(tr.now, was) == r do r = fmt.tprintf("%s (changed)", r)
 		}
-		append(lines, fmt.tprintf("%s%s = %s", prefix, k, r))
+		if e := outside(k, was_in); e != "" && e != k {
+			fs := new_elems[e] or_else make([dynamic]string, context.temp_allocator)
+			append(&fs, fmt.tprintf("%s = %s", strings.trim_prefix(k[len(e):], "."), r))
+			new_elems[e] = fs
+		} else do append(lines, fmt.tprintf("%s%s = %s", prefix, k, r))
 	}
-	for k in old do if k not_in cur do append(lines, fmt.tprintf("%s%s gone", prefix, k))
+	for e, fs in new_elems {
+		slice.sort(fs[:])
+		append(lines, fmt.tprintf("%s%s = {{%s}}", prefix, e, strings.join(fs[:], ", ", context.temp_allocator)))
+	}
+	gone := make(map[string]bool, context.temp_allocator)
+	for k in old do if k not_in cur {
+		g := outside(k, now_in)
+		if g == "" do g = k
+		if !gone[g] do append(lines, fmt.tprintf("%s%s gone", prefix, g))
+		gone[g] = true
+	}
 }
 
 @(private = "file")
@@ -935,6 +980,32 @@ tr_masked :: proc(tr: ^Tr, s: string) -> string {
 	return out
 }
 
+// The fixture, set, show and check names defined more than once across the window's tables
+// (extra), the core's and the areas' (" set ping, show x"); "" when each is once. A line runs the
+// first one found, so a name twice would hide the other: tr_begin and ui_run fail on any.
+tr_verbs_twice :: proc(tr: ^Tr, extra := Tr_Tables{}) -> string {
+	pick :: proc(t: Tr_Tables, verb: string) -> []Tr_Verb {
+		switch verb {
+		case "fixture": return t.fixtures
+		case "set":     return t.sets
+		case "show":    return t.shows
+		}
+		return t.checks
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for verb in ([]string{"fixture", "set", "show", "check"}) {
+		tables := make([dynamic]Tr_Tables, context.temp_allocator)
+		append(&tables, extra, Tr_Tables{TR_FIXTURES[:], TR_SETS[:], TR_SHOWS[:], TR_CHECKS[:]})
+		for a in tr.areas do append(&tables, a.tables)
+		seen := make(map[string]bool, context.temp_allocator)
+		for t in tables do for v in pick(t, verb) {
+			if seen[v.name] do fmt.sbprintf(&b, "%s %s %s", strings.builder_len(b) > 0 ? "," : "", verb, v.name)
+			seen[v.name] = true
+		}
+	}
+	return strings.to_string(b)
+}
+
 @(private = "file")
 tr_find :: proc(name: string, tables: ..[]Tr_Verb) -> ^Tr_Verb {
 	for table in tables do for &v in table do if v.name == name do return &v
@@ -1022,6 +1093,9 @@ tr_begin :: proc(tr: ^Tr, t: ^testing.T) -> runtime.Allocator {
 	settings_defaults() // as a core starts
 	action_item_bridge_send = tr_bridge
 	platform.notify = tr_notify
+	for area in TR_AREAS do append(&tr.areas, area())
+	if twice := tr_verbs_twice(tr); twice != "" do tr_fail(tr, fmt.tprintf("defined twice (the core's, TR_AREAS'):%s", twice))
+	for a in tr.areas do if a.begin != nil do a.begin(tr)
 	full := state_full_json(&state, &tr.sent)
 	if err := replica_apply(&tr.replica, full); err != "" do tr_fail(tr, fmt.tprintf("REPLICA REFUSED state.full: %s", err))
 	for name, text in tr.sent.sections {
@@ -1111,6 +1185,14 @@ tr_line :: proc(tr: ^Tr, line_in: string, extra := Tr_Tables{}) -> bool {
 		case "show":    v = tr_find(args[0], extra.shows, TR_SHOWS[:])
 		case "check":   v = tr_find(args[0], extra.checks, TR_CHECKS[:])
 		}
+		for &a in tr.areas do if v == nil {
+			switch verb {
+			case "fixture": v = tr_find(args[0], a.tables.fixtures)
+			case "set":     v = tr_find(args[0], a.tables.sets)
+			case "show":    v = tr_find(args[0], a.tables.shows)
+			case "check":   v = tr_find(args[0], a.tables.checks)
+			}
+		}
 		tr.poked = false
 		if v != nil {
 			if bad := tr_misuse(v, args[1:], kv); bad != "" do tr_fail(tr, fmt.tprintf("%s %s: %s", verb, args[0], bad))
@@ -1169,6 +1251,8 @@ tr_script :: proc(tr: ^Tr, kind, name, ext: string) -> []string {
 
 // The stubs back, another machine's mirrors gone, the replica freed.
 tr_stop :: proc(tr: ^Tr) {
+	#reverse for a in tr.areas do if a.stop != nil do a.stop(tr)
+	delete(tr.areas)
 	tr_mirrors_free(tr)
 	state_sent_free(&tr.sent)
 	replica_free(&tr.replica, runtime.heap_allocator())
@@ -1235,7 +1319,6 @@ tr_end :: proc(tr: ^Tr, kind, name: string) {
 }
 
 // Each line echoed, then run (its temp memory goes with it).
-@(private = "file")
 tr_run :: proc(tr: ^Tr, lines: []string) {
 	for line in lines {
 		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
@@ -1465,13 +1548,82 @@ cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
 	testing.expect(t, tr_picked({"-x*"}, "y") && !tr_picked({"-x*"}, "xy") && !tr_picked({"x*"}, "y") && tr_picked({"*", "-x*", "xy"}, "xy"), "picks")
 }
 
-// One test per script, so each runs alone (--only cmd_NAME) and a script cannot be left out.
+// An area's verbs (fixture, set, show, check) are looked up after the core's (one of its own
+// fails as the core's do, a key it does not take too), its stub writes under the line that reached
+// it, and its stop runs at the end. A name the core, an area or the window defines twice fails.
+@(test)
+cmd_harness_areas :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	testing.expect_value(t, tr.failures, 0) // the core's and TR_AREAS' names are each defined once
+	@(static) stopped: bool
+	stopped = false
+	say :: proc(tr: ^Tr, args: []string, _: map[string]string) {
+		if len(args) != 1 do tr_fail(tr, "ping WORD")
+		else do fmt.sbprintf(&tr.out, "  ! pong %s\n", args[0])
+	}
+	area := Tr_Area {
+		tables = {
+			fixtures = []Tr_Verb{{"ping", "loud", 1, say}},
+			sets = []Tr_Verb{{"ping", "", 1, say}},
+			shows = []Tr_Verb{{"ping", "", 1, say}},
+			checks = []Tr_Verb{{"ping", "", 1, say}},
+		},
+		stop = proc(_: ^Tr) {stopped = true},
+	}
+	append(&tr.areas, area)
+	testing.expect_value(t, tr_verbs_twice(&tr), "")
+	tr_run(&tr, {"fixture ping f", "set ping a", "show ping s", "check ping c", "set ping", "fixture ping", "fixture ping x quiet=1", "set nonsense"})
+	out := strings.clone(strings.to_string(tr.out), context.temp_allocator)
+	failures := tr.failures
+	// another area, the core and the window naming one of them again
+	append(&tr.areas, Tr_Area{tables = {sets = []Tr_Verb{{"ping", "", 0, say}}, fixtures = []Tr_Verb{{"session", "", 0, say}}}})
+	twice := tr_verbs_twice(&tr, {checks = []Tr_Verb{{"ping", "", 0, say}}})
+	tr_stop(&tr)
+	for l in ([]string{"fixture ping f\n  ! pong f\n", "set ping a\n  ! pong a\n", "show ping s\n  ! pong s\n", "check ping c\n  ! pong c\n", "set ping\n  FAILED: ping WORD\n", "fixture ping\n  FAILED: ping WORD\n", "FAILED: fixture ping: no key quiet= (it takes: loud)", "FAILED: no set nonsense"}) {
+		testing.expectf(t, strings.contains(out, l), "%q in\n%s", l, out)
+	}
+	testing.expect_value(t, failures, 4)
+	testing.expect_value(t, twice, " fixture session, set ping, check ping")
+	testing.expect(t, stopped, "the area's stop ran")
+}
+
+// A list's new element is one line of every field it has (zero ones too: 0, "" and null stay
+// apart; a list inside it too), a removed one one gone line; a changed field of an element that
+// was there is its own line, as before.
+@(test)
+cmd_harness_elements :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	fields :: proc(kv: ..string) -> map[string]string {
+		m := make(map[string]string, context.temp_allocator)
+		for i := 0; i + 1 < len(kv); i += 2 do m[kv[i]] = kv[i + 1]
+		return m
+	}
+	old := fields("s.xs.#", "1", "s.xs[0].a", "1", "s.xs[0].b", `""`, "s.ys.#", "1", "s.ys[0]", `"k"`, "s.zs.#", "1", "s.zs[0].n", "0", "s.zs[0].m", `"q"`)
+	cur := fields("s.xs.#", "2", "s.xs[0].a", "2", "s.xs[0].b", `""`, "s.xs[1].a", "0", "s.xs[1].b", `""`, "s.xs[1].c", "null", "s.xs[1].d.#", "1", "s.xs[1].d[0].e", "1", "s.ys.#", "2", "s.ys[0]", `"k"`, "s.ys[1]", `"m"`, "s.zs.#", "0")
+	lines := make([dynamic]string, context.temp_allocator)
+	tr_diff(&tr, &lines, "~ ", old, cur)
+	slice.sort(lines[:])
+	want := []string{`~ s.xs.# = 2`, `~ s.xs[0].a = 2`, `~ s.xs[1] = {a = 0, b = "", c = null, d.# = 1, d[0].e = 1}`, `~ s.ys.# = 2`, `~ s.ys[1] = "m"`, `~ s.zs.# = 0`, `~ s.zs[0] gone`}
+	testing.expectf(t, slice.equal(lines[:], want), "%#v", lines)
+}
+
+// One test per script (here or in an area's transcript_AREA_test.odin), so each runs alone
+// (--only cmd_NAME) and a script cannot be left out.
 @(test)
 cmd_scripts_have_tests :: proc(t: ^testing.T) {
 	list, _ := os.read_all_directory_by_path(fmt.tprintf("%s/tests/cmd", tr_root()), context.temp_allocator)
-	src, _ := os.read_entire_file(#file, context.temp_allocator)
+	srcs, _ := os.read_all_directory_by_path(#directory, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	for f in srcs do if strings.has_prefix(f.name, "transcript") && strings.has_suffix(f.name, "_test.odin") {
+		text, _ := os.read_entire_file(f.fullpath, context.temp_allocator)
+		strings.write_string(&b, string(text))
+	}
+	src := strings.to_string(b)
 	for f in list do if strings.has_suffix(f.name, ".cmd") {
-		testing.expectf(t, strings.contains(string(src), fmt.tprintf("cmdlog(t, %q)", f.name[:len(f.name) - 4])), "tests/cmd/%s has no @(test) in %s", f.name, #file)
+		testing.expectf(t, strings.contains(src, fmt.tprintf("cmdlog(t, %q)", f.name[:len(f.name) - 4])), "tests/cmd/%s has no @(test) in src/core/transcript*_test.odin", f.name)
 	}
 }
 

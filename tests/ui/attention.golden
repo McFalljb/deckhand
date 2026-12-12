@@ -14,7 +14,7 @@ fixture session id=500 title="Bump deps" tabs=501:unseen:1m
 fixture session id=600 title=Relay tabs=601:working:12m
 fixture session id=700 title="Unknown start" tabs=701:waiting
 fixture session id=800 title="Two tabs" tabs=801,802:waiting:30m
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -29,7 +29,7 @@ show attention
 check attention_counts
 set current_session 800
   ~ sessions.current_session = 800
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -125,7 +125,7 @@ click attnidle
 > {"type":"set_filter","text":"relay"}
   [ui] {"ok":true}
   ~ view.sidebar.filter = "relay"
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -138,7 +138,7 @@ show attention
   [ui] {"ok":true}
   ~ view.sidebar.filter = ""
   ~ view.sidebar.only_running = true
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -151,7 +151,7 @@ show attention
   [ui] {"ok":true}
   ~ view.sidebar.only_running = false
   ~ view.sidebar.only_waiting = true
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -171,7 +171,7 @@ rows
 key f cmd alt shift
   ~ view.focus_widget = "sidebar_filter"
 key down
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -184,7 +184,7 @@ show attention
   next=300/301
   sel=800
 key down
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -198,7 +198,7 @@ show attention
   sel=300
 key up
 key up
-show attention
+show attention_keys
   800 Needs_You
   300 Needs_You
   200 Needs_You
@@ -233,7 +233,7 @@ fixture session id=400 title="Two waits" tabs=401:waiting:1m,402:waiting:30m
 > {"type":"set_filter","text":"other"}
   [ui] {"ok":true}
   ~ view.sidebar.filter = "other"
-show attention
+show attention_keys
   400 Needs_You
   300 Needs_You
   100 Needs_You
@@ -245,7 +245,7 @@ show attention
   [ui] {"ok":true}
   ~ view.sidebar.filter = ""
   ~ view.sidebar.only_waiting = true
-show attention
+show attention_keys
   400 Needs_You
   300 Needs_You
   100 Needs_You

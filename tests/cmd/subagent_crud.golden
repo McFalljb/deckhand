@@ -42,20 +42,13 @@ reply templates.# templates[*].id templates[*].mode
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
   = templates.# = 7
-  = templates[0].id = "blank"
-  = templates[0].mode = "writer"
-  = templates[1].id = "worker"
-  = templates[1].mode = "writer"
-  = templates[2].id = "security-auditor"
-  = templates[2].mode = "read-only"
-  = templates[3].id = "test-writer"
-  = templates[3].mode = "writer"
-  = templates[4].id = "blender-artist"
-  = templates[4].mode = "writer"
-  = templates[5].id = "docs-writer"
-  = templates[5].mode = "writer"
-  = templates[6].id = "migration-worker"
-  = templates[6].mode = "writer"
+  = templates[0] = {id = "blank", mode = "writer"}
+  = templates[1] = {id = "worker", mode = "writer"}
+  = templates[2] = {id = "security-auditor", mode = "read-only"}
+  = templates[3] = {id = "test-writer", mode = "writer"}
+  = templates[4] = {id = "blender-artist", mode = "writer"}
+  = templates[5] = {id = "docs-writer", mode = "writer"}
+  = templates[6] = {id = "migration-worker", mode = "writer"}
 
 # -- create from a template with overrides; the slug must be new, not a role's, valid; the template known
 reply
@@ -94,40 +87,7 @@ show file notes/instructions/agents/sec-audit.md
 reply profiles[4].* -*.text -*.default_text
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[4].async = false
-  = profiles[4].bytes = 615
-  = profiles[4].cross_provider = true
-  = profiles[4].customized = true
-  = profiles[4].description = "Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth."
-  = profiles[4].estimated_tokens = 154
-  = profiles[4].exclude_tools.# = 0
-  = profiles[4].exists = true
-  = profiles[4].fallback_models.# = 0
-  = profiles[4].harnesses.# = 2
-  = profiles[4].harnesses[0] = "pi"
-  = profiles[4].harnesses[1] = "claude"
-  = profiles[4].hash = "9463cd8c9ad8f26b66195a407666a8f9453c6a28cd56f97b30c25c58d6fd1c41"
-  = profiles[4].is_builtin = false
-  = profiles[4].lines = 16
-  = profiles[4].mcp_servers.# = 0
-  = profiles[4].mode = "read-only"
-  = profiles[4].model = "antigravity/gemini-4-neon"
-  = profiles[4].path = "$HOME/notes/instructions/agents/sec-audit.md"
-  = profiles[4].project_path = ""
-  = profiles[4].projects.# = 0
-  = profiles[4].read_only = true
-  = profiles[4].role = "sec-audit"
-  = profiles[4].scope_kind = "global"
-  = profiles[4].shadowed_by.# = 0
-  = profiles[4].skills.# = 0
-  = profiles[4].slug = "sec-audit"
-  = profiles[4].thinking = "high"
-  = profiles[4].timeout_ms = 0
-  = profiles[4].title = "Sec Audit"
-  = profiles[4].tools.# = 3
-  = profiles[4].tools[0] = "read"
-  = profiles[4].tools[1] = "search"
-  = profiles[4].tools[2] = "execute"
+  = profiles[4] = {async = false, bytes = 615, cross_provider = true, customized = true, description = "Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.", estimated_tokens = 154, exclude_tools.# = 0, exists = true, fallback_models.# = 0, harnesses.# = 2, harnesses[0] = "pi", harnesses[1] = "claude", hash = "9463cd8c9ad8f26b66195a407666a8f9453c6a28cd56f97b30c25c58d6fd1c41", is_builtin = false, lines = 16, mcp_servers.# = 0, mode = "read-only", model = "antigravity/gemini-4-neon", path = "$HOME/notes/instructions/agents/sec-audit.md", project_path = "", projects.# = 0, read_only = true, role = "sec-audit", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "sec-audit", thinking = "high", timeout_ms = 0, title = "Sec Audit", tools.# = 3, tools[0] = "read", tools[1] = "search", tools[2] = "execute"}
 
 # -- clone a role: the copy names itself
 reply
@@ -144,10 +104,7 @@ reply
 reply profiles[6].slug profiles[6].scope_kind profiles[6].project_path profiles[6].mode
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[6].mode = "writer"
-  = profiles[6].project_path = "$HOME/proj"
-  = profiles[6].scope_kind = "project"
-  = profiles[6].slug = "proj-bot"
+  = profiles[6] = {mode = "writer", project_path = "$HOME/proj", scope_kind = "project", slug = "proj-bot"}
 reply
 > {"type":"subagent_profile_set","role":"proj-bot","scope":"project","project_cwd":"$HOME/proj","mode":"read-only"}
   [ui] {"ok":true,"data":{"role":"proj-bot","scope_kind":"project","project_path":"$HOME/proj","path":"$HOME/proj/.deckhand/agents/proj-bot.md","exists":true,"customized":true,"hash":"a72b4d075b3f542e14e2e9fa389a84b8544c9d26f648c1e633eef1fa86ac6e25","bytes":453,"lines":13,"estimated_tokens":114,"change_id":4}}
@@ -203,51 +160,20 @@ fixture session id=101 project=42 tabs=501:pi.idle
 reply profiles[*].slug profiles[*].project_path custom_files[*].name custom_files[*].path profiles[*].shadowed_by*
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = custom_files[0].name = "alpha-native"
-  = custom_files[0].path = "$HOME/proj/.claude/agents/alpha-native.md"
-  = custom_files[1].name = "beta-native"
-  = custom_files[1].path = "$HOME/proj-b/.claude/agents/beta-native.md"
-  = custom_files[2].name = "reviewer"
-  = custom_files[2].path = "$HOME/proj-b/.pi/agents/reviewer.md"
-  = profiles[0].project_path = ""
-  = profiles[0].shadowed_by.# = 0
-  = profiles[0].slug = "worker"
-  = profiles[10].project_path = "$HOME/proj-b"
-  = profiles[10].shadowed_by.# = 0
-  = profiles[10].slug = "beta-secret"
-  = profiles[1].project_path = ""
-  = profiles[1].shadowed_by.# = 1
-  = profiles[1].shadowed_by[0].account = "proj-b"
-  = profiles[1].shadowed_by[0].harness = "pi"
-  = profiles[1].shadowed_by[0].pi_native_wins = true
-  = profiles[1].shadowed_by[0].reason = "shadows_deckhand"
-  = profiles[1].shadowed_by[0].scope_kind = "project"
-  = profiles[1].shadowed_by[0].source_path = "$HOME/proj-b/.pi/agents/reviewer.md"
-  = profiles[1].slug = "reviewer"
-  = profiles[2].project_path = ""
-  = profiles[2].shadowed_by.# = 0
-  = profiles[2].slug = "researcher"
-  = profiles[3].project_path = ""
-  = profiles[3].shadowed_by.# = 0
-  = profiles[3].slug = "simplifier"
-  = profiles[4].project_path = ""
-  = profiles[4].shadowed_by.# = 0
-  = profiles[4].slug = "api-reviewer"
-  = profiles[5].project_path = ""
-  = profiles[5].shadowed_by.# = 0
-  = profiles[5].slug = "global-shared"
-  = profiles[6].project_path = ""
-  = profiles[6].shadowed_by.# = 0
-  = profiles[6].slug = "proj-b-only-global"
-  = profiles[7].project_path = ""
-  = profiles[7].shadowed_by.# = 0
-  = profiles[7].slug = "sec-audit"
-  = profiles[8].project_path = "$HOME/proj"
-  = profiles[8].shadowed_by.# = 0
-  = profiles[8].slug = "alpha-bot"
-  = profiles[9].project_path = "$HOME/proj"
-  = profiles[9].shadowed_by.# = 0
-  = profiles[9].slug = "proj-bot"
+  = custom_files[0] = {name = "alpha-native", path = "$HOME/proj/.claude/agents/alpha-native.md"}
+  = custom_files[1] = {name = "beta-native", path = "$HOME/proj-b/.claude/agents/beta-native.md"}
+  = custom_files[2] = {name = "reviewer", path = "$HOME/proj-b/.pi/agents/reviewer.md"}
+  = profiles[0] = {project_path = "", shadowed_by.# = 0, slug = "worker"}
+  = profiles[10] = {project_path = "$HOME/proj-b", shadowed_by.# = 0, slug = "beta-secret"}
+  = profiles[1] = {project_path = "", shadowed_by.# = 1, shadowed_by[0].account = "proj-b", shadowed_by[0].harness = "pi", shadowed_by[0].pi_native_wins = true, shadowed_by[0].reason = "shadows_deckhand", shadowed_by[0].scope_kind = "project", shadowed_by[0].source_path = "$HOME/proj-b/.pi/agents/reviewer.md", slug = "reviewer"}
+  = profiles[2] = {project_path = "", shadowed_by.# = 0, slug = "researcher"}
+  = profiles[3] = {project_path = "", shadowed_by.# = 0, slug = "simplifier"}
+  = profiles[4] = {project_path = "", shadowed_by.# = 0, slug = "api-reviewer"}
+  = profiles[5] = {project_path = "", shadowed_by.# = 0, slug = "global-shared"}
+  = profiles[6] = {project_path = "", shadowed_by.# = 0, slug = "proj-b-only-global"}
+  = profiles[7] = {project_path = "", shadowed_by.# = 0, slug = "sec-audit"}
+  = profiles[8] = {project_path = "$HOME/proj", shadowed_by.# = 0, slug = "alpha-bot"}
+  = profiles[9] = {project_path = "$HOME/proj", shadowed_by.# = 0, slug = "proj-bot"}
 never beta-secret
 never BETA_SECRET_PROMPT
 never beta-native
@@ -255,76 +181,29 @@ never proj-b-only-global
 never $HOME/proj-b
 each panel:501 panel:999 control:hub > {"type":"subagent_profiles_get"}
   [panel:501] {"ok":true}
-  = custom_files[0].name = "alpha-native"
-  = custom_files[0].path = "$HOME/proj/.claude/agents/alpha-native.md"
-  = profiles[0].project_path = ""
-  = profiles[0].shadowed_by.# = 0
-  = profiles[0].slug = "worker"
-  = profiles[1].project_path = ""
-  = profiles[1].shadowed_by.# = 0
-  = profiles[1].slug = "reviewer"
-  = profiles[2].project_path = ""
-  = profiles[2].shadowed_by.# = 0
-  = profiles[2].slug = "researcher"
-  = profiles[3].project_path = ""
-  = profiles[3].shadowed_by.# = 0
-  = profiles[3].slug = "simplifier"
-  = profiles[4].project_path = ""
-  = profiles[4].shadowed_by.# = 0
-  = profiles[4].slug = "api-reviewer"
-  = profiles[5].project_path = ""
-  = profiles[5].shadowed_by.# = 0
-  = profiles[5].slug = "global-shared"
-  = profiles[6].project_path = ""
-  = profiles[6].shadowed_by.# = 0
-  = profiles[6].slug = "sec-audit"
-  = profiles[7].project_path = "$HOME/proj"
-  = profiles[7].shadowed_by.# = 0
-  = profiles[7].slug = "alpha-bot"
-  = profiles[8].project_path = "$HOME/proj"
-  = profiles[8].shadowed_by.# = 0
-  = profiles[8].slug = "proj-bot"
+  = custom_files[0] = {name = "alpha-native", path = "$HOME/proj/.claude/agents/alpha-native.md"}
+  = profiles[0] = {project_path = "", shadowed_by.# = 0, slug = "worker"}
+  = profiles[1] = {project_path = "", shadowed_by.# = 0, slug = "reviewer"}
+  = profiles[2] = {project_path = "", shadowed_by.# = 0, slug = "researcher"}
+  = profiles[3] = {project_path = "", shadowed_by.# = 0, slug = "simplifier"}
+  = profiles[4] = {project_path = "", shadowed_by.# = 0, slug = "api-reviewer"}
+  = profiles[5] = {project_path = "", shadowed_by.# = 0, slug = "global-shared"}
+  = profiles[6] = {project_path = "", shadowed_by.# = 0, slug = "sec-audit"}
+  = profiles[7] = {project_path = "$HOME/proj", shadowed_by.# = 0, slug = "alpha-bot"}
+  = profiles[8] = {project_path = "$HOME/proj", shadowed_by.# = 0, slug = "proj-bot"}
   [panel:999] {"ok":true}
-  = profiles[0].project_path = ""
-  = profiles[0].shadowed_by.# = 0
-  = profiles[0].slug = "worker"
-  = profiles[1].project_path = ""
-  = profiles[1].shadowed_by.# = 0
-  = profiles[1].slug = "reviewer"
-  = profiles[2].project_path = ""
-  = profiles[2].shadowed_by.# = 0
-  = profiles[2].slug = "researcher"
-  = profiles[3].project_path = ""
-  = profiles[3].shadowed_by.# = 0
-  = profiles[3].slug = "simplifier"
-  = profiles[4].project_path = ""
-  = profiles[4].shadowed_by.# = 0
-  = profiles[4].slug = "api-reviewer"
-  = profiles[5].project_path = ""
-  = profiles[5].shadowed_by.# = 0
-  = profiles[5].slug = "global-shared"
-  = profiles[6].project_path = ""
-  = profiles[6].shadowed_by.# = 0
-  = profiles[6].slug = "sec-audit"
+  = profiles[0] = {project_path = "", shadowed_by.# = 0, slug = "worker"}
+  = profiles[1] = {project_path = "", shadowed_by.# = 0, slug = "reviewer"}
+  = profiles[2] = {project_path = "", shadowed_by.# = 0, slug = "researcher"}
+  = profiles[3] = {project_path = "", shadowed_by.# = 0, slug = "simplifier"}
+  = profiles[4] = {project_path = "", shadowed_by.# = 0, slug = "api-reviewer"}
+  = profiles[5] = {project_path = "", shadowed_by.# = 0, slug = "global-shared"}
+  = profiles[6] = {project_path = "", shadowed_by.# = 0, slug = "sec-audit"}
   [control:hub] {"ok":true}
-  = profiles[0].project_path = ""
-  = profiles[0].shadowed_by.# = 0
-  = profiles[0].slug = "worker"
-  = profiles[1].project_path = ""
-  = profiles[1].shadowed_by.# = 0
-  = profiles[1].slug = "reviewer"
-  = profiles[2].project_path = ""
-  = profiles[2].shadowed_by.# = 0
-  = profiles[2].slug = "researcher"
-  = profiles[3].project_path = ""
-  = profiles[3].shadowed_by.# = 0
-  = profiles[3].slug = "simplifier"
-  = profiles[4].project_path = ""
-  = profiles[4].shadowed_by.# = 0
-  = profiles[4].slug = "api-reviewer"
-  = profiles[5].project_path = ""
-  = profiles[5].shadowed_by.# = 0
-  = profiles[5].slug = "global-shared"
-  = profiles[6].project_path = ""
-  = profiles[6].shadowed_by.# = 0
-  = profiles[6].slug = "sec-audit"
+  = profiles[0] = {project_path = "", shadowed_by.# = 0, slug = "worker"}
+  = profiles[1] = {project_path = "", shadowed_by.# = 0, slug = "reviewer"}
+  = profiles[2] = {project_path = "", shadowed_by.# = 0, slug = "researcher"}
+  = profiles[3] = {project_path = "", shadowed_by.# = 0, slug = "simplifier"}
+  = profiles[4] = {project_path = "", shadowed_by.# = 0, slug = "api-reviewer"}
+  = profiles[5] = {project_path = "", shadowed_by.# = 0, slug = "global-shared"}
+  = profiles[6] = {project_path = "", shadowed_by.# = 0, slug = "sec-audit"}

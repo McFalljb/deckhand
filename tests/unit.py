@@ -114,8 +114,10 @@ SPLIT = {
     "term_view_stream_test": 2,
 }
 # Files whose every test runs in a process of its own, however many there are: the transcript
-# scripts (docs/TESTING.md, "Transcripts"), so one that panics does not hide the others.
+# scripts (docs/TESTING.md, "Transcripts"), so one that panics does not hide the others; an area's
+# file (core/transcript_AREA_test) is one of them too.
 PER_TEST = ["core/transcript_test", "ui_transcript_test"]
+PER_TEST_AREA = re.compile(r"(^|/)transcript_\w+_test$")
 # Seconds per test run alone on a quiet machine (process start included), for the SPLIT files' tests
 # of ~0.8 s or more; the others count TEST_COST_DEFAULT. Only their ratios within a file matter.
 TEST_COSTS = {
@@ -346,7 +348,7 @@ def make_chunks(tests):
     parts."""
     chunks = {}
     for stem, n, _ in tests:
-        if n in ALONE or stem in PER_TEST:
+        if n in ALONE or stem in PER_TEST or PER_TEST_AREA.search(stem):
             chunks[n] = [n]
         elif n not in TIMING:
             chunks.setdefault(stem, []).append(n)

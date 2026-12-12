@@ -37,119 +37,10 @@ reply profiles* -*.text -*.default_text -*.description templates.# custom_files.
   = archived.# = 0
   = custom_files.# = 0
   = profiles.# = 4
-  = profiles[0].async = false
-  = profiles[0].bytes = 1421
-  = profiles[0].cross_provider = false
-  = profiles[0].customized = false
-  = profiles[0].estimated_tokens = 356
-  = profiles[0].exclude_tools.# = 0
-  = profiles[0].exists = false
-  = profiles[0].fallback_models.# = 0
-  = profiles[0].harnesses.# = 0
-  = profiles[0].hash = ""
-  = profiles[0].is_builtin = true
-  = profiles[0].lines = 13
-  = profiles[0].mcp_servers.# = 0
-  = profiles[0].mode = "writer"
-  = profiles[0].model = ""
-  = profiles[0].path = "$HOME/notes/instructions/agents/worker.md"
-  = profiles[0].project_path = ""
-  = profiles[0].projects.# = 0
-  = profiles[0].read_only = false
-  = profiles[0].role = "worker"
-  = profiles[0].scope_kind = "global"
-  = profiles[0].shadowed_by.# = 0
-  = profiles[0].skills.# = 1
-  = profiles[0].skills[0] = "worktree-discipline"
-  = profiles[0].slug = "worker"
-  = profiles[0].thinking = "medium"
-  = profiles[0].timeout_ms = 0
-  = profiles[0].title = "Worker"
-  = profiles[0].tools.# = 0
-  = profiles[1].async = false
-  = profiles[1].bytes = 1164
-  = profiles[1].cross_provider = true
-  = profiles[1].customized = false
-  = profiles[1].estimated_tokens = 291
-  = profiles[1].exclude_tools.# = 0
-  = profiles[1].exists = false
-  = profiles[1].fallback_models.# = 0
-  = profiles[1].harnesses.# = 0
-  = profiles[1].hash = ""
-  = profiles[1].is_builtin = true
-  = profiles[1].lines = 11
-  = profiles[1].mcp_servers.# = 0
-  = profiles[1].mode = "read-only"
-  = profiles[1].model = ""
-  = profiles[1].path = "$HOME/notes/instructions/agents/reviewer.md"
-  = profiles[1].project_path = ""
-  = profiles[1].projects.# = 0
-  = profiles[1].read_only = true
-  = profiles[1].role = "reviewer"
-  = profiles[1].scope_kind = "global"
-  = profiles[1].shadowed_by.# = 0
-  = profiles[1].skills.# = 0
-  = profiles[1].slug = "reviewer"
-  = profiles[1].thinking = "high"
-  = profiles[1].timeout_ms = 0
-  = profiles[1].title = "Reviewer"
-  = profiles[1].tools.# = 0
-  = profiles[2].async = true
-  = profiles[2].bytes = 1295
-  = profiles[2].cross_provider = false
-  = profiles[2].customized = false
-  = profiles[2].estimated_tokens = 324
-  = profiles[2].exclude_tools.# = 0
-  = profiles[2].exists = false
-  = profiles[2].fallback_models.# = 0
-  = profiles[2].harnesses.# = 0
-  = profiles[2].hash = ""
-  = profiles[2].is_builtin = true
-  = profiles[2].lines = 9
-  = profiles[2].mcp_servers.# = 0
-  = profiles[2].mode = "read-only"
-  = profiles[2].model = ""
-  = profiles[2].path = "$HOME/notes/instructions/agents/researcher.md"
-  = profiles[2].project_path = ""
-  = profiles[2].projects.# = 0
-  = profiles[2].read_only = true
-  = profiles[2].role = "researcher"
-  = profiles[2].scope_kind = "global"
-  = profiles[2].shadowed_by.# = 0
-  = profiles[2].skills.# = 0
-  = profiles[2].slug = "researcher"
-  = profiles[2].thinking = "high"
-  = profiles[2].timeout_ms = 0
-  = profiles[2].title = "Researcher"
-  = profiles[2].tools.# = 0
-  = profiles[3].async = false
-  = profiles[3].bytes = 1374
-  = profiles[3].cross_provider = false
-  = profiles[3].customized = false
-  = profiles[3].estimated_tokens = 344
-  = profiles[3].exclude_tools.# = 0
-  = profiles[3].exists = false
-  = profiles[3].fallback_models.# = 0
-  = profiles[3].harnesses.# = 0
-  = profiles[3].hash = ""
-  = profiles[3].is_builtin = true
-  = profiles[3].lines = 9
-  = profiles[3].mcp_servers.# = 0
-  = profiles[3].mode = "read-only"
-  = profiles[3].model = ""
-  = profiles[3].path = "$HOME/notes/instructions/agents/simplifier.md"
-  = profiles[3].project_path = ""
-  = profiles[3].projects.# = 0
-  = profiles[3].read_only = true
-  = profiles[3].role = "simplifier"
-  = profiles[3].scope_kind = "global"
-  = profiles[3].shadowed_by.# = 0
-  = profiles[3].skills.# = 0
-  = profiles[3].slug = "simplifier"
-  = profiles[3].thinking = "high"
-  = profiles[3].timeout_ms = 0
-  = profiles[3].title = "Simplifier"
-  = profiles[3].tools.# = 0
+  = profiles[0] = {async = false, bytes = 1421, cross_provider = false, customized = false, estimated_tokens = 356, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 13, mcp_servers.# = 0, mode = "writer", model = "", path = "$HOME/notes/instructions/agents/worker.md", project_path = "", projects.# = 0, read_only = false, role = "worker", scope_kind = "global", shadowed_by.# = 0, skills.# = 1, skills[0] = "worktree-discipline", slug = "worker", thinking = "medium", timeout_ms = 0, title = "Worker", tools.# = 0}
+  = profiles[1] = {async = false, bytes = 1164, cross_provider = true, customized = false, estimated_tokens = 291, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 11, mcp_servers.# = 0, mode = "read-only", model = "", path = "$HOME/notes/instructions/agents/reviewer.md", project_path = "", projects.# = 0, read_only = true, role = "reviewer", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "reviewer", thinking = "high", timeout_ms = 0, title = "Reviewer", tools.# = 0}
+  = profiles[2] = {async = true, bytes = 1295, cross_provider = false, customized = false, estimated_tokens = 324, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 9, mcp_servers.# = 0, mode = "read-only", model = "", path = "$HOME/notes/instructions/agents/researcher.md", project_path = "", projects.# = 0, read_only = true, role = "researcher", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "researcher", thinking = "high", timeout_ms = 0, title = "Researcher", tools.# = 0}
+  = profiles[3] = {async = false, bytes = 1374, cross_provider = false, customized = false, estimated_tokens = 344, exclude_tools.# = 0, exists = false, fallback_models.# = 0, harnesses.# = 0, hash = "", is_builtin = true, lines = 9, mcp_servers.# = 0, mode = "read-only", model = "", path = "$HOME/notes/instructions/agents/simplifier.md", project_path = "", projects.# = 0, read_only = true, role = "simplifier", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "simplifier", thinking = "high", timeout_ms = 0, title = "Simplifier", tools.# = 0}
   = templates.# = 7
 
 # -- seeding the default text writes the file, which is not a customization
@@ -166,9 +57,7 @@ reply exists customized hash path
 reply profiles[1].exists profiles[1].customized profiles[1].hash
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1].customized = false
-  = profiles[1].exists = true
-  = profiles[1].hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"
+  = profiles[1] = {customized = false, exists = true, hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"}
 
 # -- compare-and-swap: a stale hash is refused; frontmatter kept, NULs dropped, CRLF made LF
 reply exists customized hash
@@ -177,7 +66,7 @@ reply exists customized hash
 reply profiles[1].hash
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1].hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"
+  = profiles[1] = {hash = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"}
 reply exists customized hash
 > {"type":"subagent_profile_set","role":"reviewer","text":"---\r\nname: reviewer\r\nmode: writer\r\nmodel: sonnet\r\nthinking: low\r\ncrossProvider: false\r\ntools: [read, search, edit]\r\n---\r\nCheck \u0000concurrency and locking carefully.\r\n","expected_hash":$last(profiles[1].hash)}
   $last(profiles[1].hash) = "5f27f2417218ee8cdc7e51c5e89759313fb6903a18354e6e035725db25ad32cd"
@@ -190,38 +79,7 @@ reply exists customized hash
 reply profiles[1].* -*.default_text -*.description
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1].async = false
-  = profiles[1].bytes = 153
-  = profiles[1].cross_provider = false
-  = profiles[1].customized = true
-  = profiles[1].estimated_tokens = 39
-  = profiles[1].exclude_tools.# = 0
-  = profiles[1].exists = true
-  = profiles[1].fallback_models.# = 0
-  = profiles[1].harnesses.# = 0
-  = profiles[1].hash = "824a0894d4b532e569fd0bbcbe72aaf2dca585fbfa163de6d8284378ba48fb6f"
-  = profiles[1].is_builtin = true
-  = profiles[1].lines = 9
-  = profiles[1].mcp_servers.# = 0
-  = profiles[1].mode = "writer"
-  = profiles[1].model = "sonnet"
-  = profiles[1].path = "$HOME/notes/instructions/agents/reviewer.md"
-  = profiles[1].project_path = ""
-  = profiles[1].projects.# = 0
-  = profiles[1].read_only = false
-  = profiles[1].role = "reviewer"
-  = profiles[1].scope_kind = "global"
-  = profiles[1].shadowed_by.# = 0
-  = profiles[1].skills.# = 0
-  = profiles[1].slug = "reviewer"
-  = profiles[1].text = "---\nname: reviewer\nmode: writer\nmodel: sonnet\nthinking: low\ncrossProvider: false\ntools: [read, search, edit]\n---\nCheck concurrency and locking carefully."
-  = profiles[1].thinking = "low"
-  = profiles[1].timeout_ms = 0
-  = profiles[1].title = "Reviewer"
-  = profiles[1].tools.# = 3
-  = profiles[1].tools[0] = "read"
-  = profiles[1].tools[1] = "search"
-  = profiles[1].tools[2] = "edit"
+  = profiles[1] = {async = false, bytes = 153, cross_provider = false, customized = true, estimated_tokens = 39, exclude_tools.# = 0, exists = true, fallback_models.# = 0, harnesses.# = 0, hash = "824a0894d4b532e569fd0bbcbe72aaf2dca585fbfa163de6d8284378ba48fb6f", is_builtin = true, lines = 9, mcp_servers.# = 0, mode = "writer", model = "sonnet", path = "$HOME/notes/instructions/agents/reviewer.md", project_path = "", projects.# = 0, read_only = false, role = "reviewer", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "reviewer", text = "---\nname: reviewer\nmode: writer\nmodel: sonnet\nthinking: low\ncrossProvider: false\ntools: [read, search, edit]\n---\nCheck concurrency and locking carefully.", thinking = "low", timeout_ms = 0, title = "Reviewer", tools.# = 3, tools[0] = "read", tools[1] = "search", tools[2] = "edit"}
 
 # -- bounds: 64 KiB, a known role, a valid mode and harness, no control characters
 reply
@@ -244,7 +102,7 @@ reply
 reply profiles[1].hash
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1].hash = "824a0894d4b532e569fd0bbcbe72aaf2dca585fbfa163de6d8284378ba48fb6f"
+  = profiles[1] = {hash = "824a0894d4b532e569fd0bbcbe72aaf2dca585fbfa163de6d8284378ba48fb6f"}
 reply exists customized change_id
 > {"type":"subagent_profile_set","role":"reviewer","reset":true,"expected_hash":$last(profiles[1].hash)}
   $last(profiles[1].hash) = "824a0894d4b532e569fd0bbcbe72aaf2dca585fbfa163de6d8284378ba48fb6f"
@@ -310,9 +168,8 @@ show file notes/instructions/agents/reviewer.md
 reply profiles[1].mode profiles[1].cross_provider profiles[2].async
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1].cross_provider = true
-  = profiles[1].mode = "read-only"
-  = profiles[2].async = true
+  = profiles[1] = {cross_provider = true, mode = "read-only"}
+  = profiles[2] = {async = true}
 reply exists customized
 > {"type":"subagent_profile_set","role":"reviewer","mode":"writer","model":"antigravity/gemini-4-neon","thinking":"medium","fallback_models":["claude-bridge/claude-opus-5-5"],"cross_provider":false,"mcp_servers":["blender"],"timeout_ms":90000}
   [ui] {"ok":true}
@@ -335,17 +192,7 @@ show file notes/instructions/agents/reviewer.md
 reply profiles[1].customized profiles[1].mode profiles[1].read_only profiles[1].model profiles[1].thinking profiles[1].cross_provider profiles[1].timeout_ms profiles[1].fallback_models* profiles[1].mcp_servers*
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[1].cross_provider = false
-  = profiles[1].customized = true
-  = profiles[1].fallback_models.# = 1
-  = profiles[1].fallback_models[0] = "claude-bridge/claude-opus-5-5"
-  = profiles[1].mcp_servers.# = 1
-  = profiles[1].mcp_servers[0] = "blender"
-  = profiles[1].mode = "writer"
-  = profiles[1].model = "antigravity/gemini-4-neon"
-  = profiles[1].read_only = false
-  = profiles[1].thinking = "medium"
-  = profiles[1].timeout_ms = 90000
+  = profiles[1] = {cross_provider = false, customized = true, fallback_models.# = 1, fallback_models[0] = "claude-bridge/claude-opus-5-5", mcp_servers.# = 1, mcp_servers[0] = "blender", mode = "writer", model = "antigravity/gemini-4-neon", read_only = false, thinking = "medium", timeout_ms = 90000}
 
 # -- the Claude tab's agent file: a writer is not held to read-only tools; thinking is its effort
 show claude_agent reviewer
@@ -411,37 +258,7 @@ reply profiles[4].*  -*.default_text profiles.#
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
   = profiles.# = 5
-  = profiles[4].async = false
-  = profiles[4].bytes = 125
-  = profiles[4].cross_provider = false
-  = profiles[4].customized = true
-  = profiles[4].description = "3D artist"
-  = profiles[4].estimated_tokens = 32
-  = profiles[4].exclude_tools.# = 0
-  = profiles[4].exists = true
-  = profiles[4].fallback_models.# = 0
-  = profiles[4].harnesses.# = 0
-  = profiles[4].hash = "82ac8fca07ed9589b2415359cef36703f1c8523a8eb12853565f481e9d5fae8e"
-  = profiles[4].is_builtin = false
-  = profiles[4].lines = 7
-  = profiles[4].mcp_servers.# = 1
-  = profiles[4].mcp_servers[0] = "blender"
-  = profiles[4].mode = "read-only"
-  = profiles[4].model = "opus"
-  = profiles[4].path = "$HOME/notes/instructions/agents/blender-artist.md"
-  = profiles[4].project_path = ""
-  = profiles[4].projects.# = 0
-  = profiles[4].read_only = true
-  = profiles[4].role = "blender-artist"
-  = profiles[4].scope_kind = "global"
-  = profiles[4].shadowed_by.# = 0
-  = profiles[4].skills.# = 0
-  = profiles[4].slug = "blender-artist"
-  = profiles[4].text = "---\ndescription: '3D artist' # trailing note\nmodel: \"opus\" # pinned\nmode: read-only\nmcpServers: [blender]\n---\nInspect scenes."
-  = profiles[4].thinking = ""
-  = profiles[4].timeout_ms = 0
-  = profiles[4].title = "Blender Artist"
-  = profiles[4].tools.# = 0
+  = profiles[4] = {async = false, bytes = 125, cross_provider = false, customized = true, description = "3D artist", estimated_tokens = 32, exclude_tools.# = 0, exists = true, fallback_models.# = 0, harnesses.# = 0, hash = "82ac8fca07ed9589b2415359cef36703f1c8523a8eb12853565f481e9d5fae8e", is_builtin = false, lines = 7, mcp_servers.# = 1, mcp_servers[0] = "blender", mode = "read-only", model = "opus", path = "$HOME/notes/instructions/agents/blender-artist.md", project_path = "", projects.# = 0, read_only = true, role = "blender-artist", scope_kind = "global", shadowed_by.# = 0, skills.# = 0, slug = "blender-artist", text = "---\ndescription: '3D artist' # trailing note\nmodel: \"opus\" # pinned\nmode: read-only\nmcpServers: [blender]\n---\nInspect scenes.", thinking = "", timeout_ms = 0, title = "Blender Artist", tools.# = 0}
 reply
 > {"type":"subagent_profile_set","role":"blender-artist","mode":"writer"}
   [ui] {"ok":true,"data":{"role":"blender-artist","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/blender-artist.md","exists":true,"customized":true,"hash":"a110e3faef7fcf7e57b616bc352c9fb457af79da01bd44bd9f59144c10cac1fd","bytes":94,"lines":8,"estimated_tokens":24,"change_id":10}}
@@ -451,11 +268,7 @@ reply
 reply profiles[4].slug profiles[4].mode profiles[4].read_only profiles[4].model profiles[4].description
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[4].description = "3D artist"
-  = profiles[4].mode = "writer"
-  = profiles[4].model = "opus"
-  = profiles[4].read_only = false
-  = profiles[4].slug = "blender-artist"
+  = profiles[4] = {description = "3D artist", mode = "writer", model = "opus", read_only = false, slug = "blender-artist"}
 
 # -- symlinks: a role's file that is a link is not read, written or reset; nor is a link for the
 # agents folder; a harness's agent file that is a link is not listed
@@ -464,8 +277,7 @@ fixture link notes/instructions/agents/worker.md $HOME/outside.md
 reply profiles[0].exists profiles[0].customized
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[0].customized = false
-  = profiles[0].exists = false
+  = profiles[0] = {customized = false, exists = false}
 reply
 > {"type":"subagent_profile_set","role":"worker","text":"overwrite"}
   [ui] {"ok":false,"error":"target subagent profile is a symlink"}
@@ -488,11 +300,8 @@ fixture link real-notes/instructions/agents/worker.md $HOME/outside.md
 reply profiles[0].exists profiles[0].customized profiles[2].exists profiles[2].customized profiles[2].text
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[0].customized = false
-  = profiles[0].exists = false
-  = profiles[2].customized = true
-  = profiles[2].exists = true
-  = profiles[2].text = "Verify primary RFCs first."
+  = profiles[0] = {customized = false, exists = false}
+  = profiles[2] = {customized = true, exists = true, text = "Verify primary RFCs first."}
 reply
 > {"type":"subagent_profile_set","role":"worker","text":"x"}
   [ui] {"ok":false,"error":"target subagent profile is a symlink"}
@@ -506,8 +315,7 @@ set settings.home_dir $HOME/other-notes
 reply profiles[3].exists profiles[3].customized
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[3].customized = false
-  = profiles[3].exists = false
+  = profiles[3] = {customized = false, exists = false}
 reply
 > {"type":"subagent_profile_set","role":"simplifier","text":"x"}
   [ui] {"ok":false,"error":"agents directory is a symlink"}
@@ -534,5 +342,5 @@ reply profiles.# profiles[4].slug profiles[67].slug
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
   = profiles.# = 68
-  = profiles[4].slug = "aa-00"
-  = profiles[67].slug = "aa-63"
+  = profiles[4] = {slug = "aa-00"}
+  = profiles[67] = {slug = "aa-63"}

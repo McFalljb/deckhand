@@ -1,0 +1,1545 @@
+# The bell (notify.odin): which status changes make entries, coalescing and bursts, focus marks
+# read, OS notifications and sounds per group, the settings and how they are saved, who reads the
+# list. The bell's clock is 2020-01-01 (`fixture bell_clock`), moved on by `set later`.
+
+# -- status changes: the session on screen makes none; a background one finished, then waiting, an
+# error, a question; unknown and idle again make none; the current session counts when the window
+# is behind; pi exiting
+fixture bell_clock
+fixture window
+show snapshot settings.bell.os settings.bell.macos.waiting
+  settings.bell.os = true
+  settings.bell.macos.waiting = background
+fixture session id=10 title=alpha tabs=101:pi.idle
+fixture session id=20 title=beta tabs=201:pi.idle
+set current_session 10
+  ~ sessions.current_session = 10
+as panel:101
+> {"type":"pi.status","tab_id":101,"agent":"working","waiting":false}
+  [panel:101] {"ok":true}
+  ~ tabs:10[0].agent = "working"
+  ~ tabs:10[0].bridge_at = <now>
+  ~ tabs:10[0].status_key = 1
+  ~ tabs:10[0].status_since = <now>
+> {"type":"pi.status","tab_id":101,"agent":"idle","waiting":false}
+  [panel:101] {"ok":true}
+  ~ tabs:10[0].agent = "idle"
+  ~ tabs:10[0].bridge_at = <now> (changed)
+  ~ tabs:10[0].status_key = 0
+  ~ tabs:10[0].status_since = <now> (changed)
+as panel:201
+> {"type":"pi.status","tab_id":201,"agent":"working","waiting":false}
+  [panel:201] {"ok":true}
+  ~ tabs:20[0].agent = "working"
+  ~ tabs:20[0].bridge_at = <now>
+  ~ tabs:20[0].status_key = 1
+  ~ tabs:20[0].status_since = <now>
+> {"type":"pi.status","tab_id":201,"agent":"idle","waiting":false}
+  [panel:201] {"ok":true}
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0] = {at = 1577836800000000000, claude = false, codex = false, from_mod = false, id = 3, job_id = "", kind = "finished", machine = 0, pi_session_id = "s20", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 20, summary = "", tab_id = 201, title = "beta"}
+  ~ tabs:20[0].agent = "idle"
+  ~ tabs:20[0].bridge_at = <now> (changed)
+  ~ tabs:20[0].status_key = 6
+  ~ tabs:20[0].status_since = <now> (changed)
+  ~ tabs:20[0].unseen = true
+set later 11s
+> {"type":"pi.status","tab_id":201,"agent":"idle","waiting":true}
+  [panel:201] {"ok":true}
+  ~ notifications.notices.items.# = 2
+  ~ notifications.notices.items[1] = {at = 1577836811000000000, claude = false, codex = false, from_mod = false, id = 4, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s20", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 20, summary = "", tab_id = 201, title = "beta"}
+  ~ tabs:20[0].bridge_at = <now> (changed)
+  ~ tabs:20[0].status_key = 2
+  ~ tabs:20[0].status_since = <now> (changed)
+  ~ tabs:20[0].waiting = true
+set later 11s
+> {"type":"pi.status","tab_id":201,"agent":"error","waiting":false}
+  [panel:201] {"ok":true}
+  ~ notifications.notices.items.# = 3
+  ~ notifications.notices.items[2] = {at = 1577836822000000000, claude = false, codex = false, from_mod = false, id = 5, job_id = "", kind = "error", machine = 0, pi_session_id = "s20", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 20, summary = "", tab_id = 201, title = "beta"}
+  ~ tabs:20[0].agent = "error"
+  ~ tabs:20[0].bridge_at = <now> (changed)
+  ~ tabs:20[0].status_key = 4
+  ~ tabs:20[0].status_since = <now> (changed)
+  ~ tabs:20[0].waiting = false
+set later 11s
+> {"type":"pi.status","tab_id":201,"agent":"working","waiting":false}
+  [panel:201] {"ok":true}
+  ~ tabs:20[0].agent = "working"
+  ~ tabs:20[0].bridge_at = <now> (changed)
+  ~ tabs:20[0].status_key = 1
+  ~ tabs:20[0].status_since = <now> (changed)
+  ~ tabs:20[0].unseen = false
+> {"type":"pi.status","tab_id":201,"agent":"idle","waiting":false,"question":true}
+  [panel:201] {"ok":true}
+  ~ notifications.notices.items.# = 4
+  ~ notifications.notices.items[3] = {at = 1577836833000000000, claude = false, codex = false, from_mod = false, id = 6, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s20", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 20, summary = "", tab_id = 201, title = "beta"}
+  ~ tabs:20[0].agent = "idle"
+  ~ tabs:20[0].bridge_at = <now> (changed)
+  ~ tabs:20[0].question = true
+  ~ tabs:20[0].status_key = 3
+  ~ tabs:20[0].status_since = <now> (changed)
+  ~ tabs:20[0].unseen = true
+> {"type":"pi.status","tab_id":201,"agent":"idle","waiting":false}
+  [panel:201] {"ok":true}
+  ~ tabs:20[0].bridge_at = <now> (changed)
+  ~ tabs:20[0].question = false
+  ~ tabs:20[0].status_key = 6
+  ~ tabs:20[0].status_since = <now> (changed)
+as internal
+> {"type":"pi.status","tab_id":201,"agent":"unknown","waiting":false}
+  [internal] {"ok":true}
+  ~ tabs:20[0].agent = "unknown"
+set window behind
+set later 11s
+as panel:101
+> {"type":"pi.status","tab_id":101,"agent":"working","waiting":false}
+  [panel:101] {"ok":true}
+  ~ tabs:10[0].agent = "working"
+  ~ tabs:10[0].bridge_at = <now> (changed)
+  ~ tabs:10[0].status_key = 1
+  ~ tabs:10[0].status_since = <now> (changed)
+> {"type":"pi.status","tab_id":101,"agent":"idle","waiting":false}
+  [panel:101] {"ok":true}
+  ~ notifications.notices.items.# = 5
+  ~ notifications.notices.items[4] = {at = 1577836844000000000, claude = false, codex = false, from_mod = false, id = 7, job_id = "", kind = "finished", machine = 0, pi_session_id = "s10", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 10, summary = "", tab_id = 101, title = "alpha"}
+  ~ tabs:10[0].agent = "idle"
+  ~ tabs:10[0].bridge_at = <now> (changed)
+  ~ tabs:10[0].status_key = 6
+  ~ tabs:10[0].status_since = <now> (changed)
+  ~ tabs:10[0].unseen = true
+set window front
+set later 11s
+set exited 201
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 6
+  ~ notifications.notices.items[5] = {at = 1577836855000000000, claude = false, codex = false, from_mod = false, id = 8, job_id = "", kind = "exited", machine = 0, pi_session_id = "s20", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 20, summary = "", tab_id = 201, title = "beta"}
+  ~ tabs:20[0].status = "exited"
+  ~ tabs:20[0].status_key = 5
+  ~ tabs:20[0].status_since = <now> (changed)
+show snapshot notifications.unread
+  notifications.unread = 6
+
+# -- the list: newest first, 20 by default, a limit, at most all; control sees no job summary and
+# no run folder (and is not shown the user's clear), the user sees the summary; marking and clearing;
+# notify_post is Deckhand's (and a mod's): the user, control, a script and a pi tab are refused
+set job j1 needs_you title=Nightly summary="secret-ish detail" run_dir=/tmp/run
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 7
+  ~ notifications.notices.items[6] = {at = 1577836855000000000, claude = false, codex = false, from_mod = false, id = 9, job_id = "j1", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "/tmp/run", session = 0, summary = "secret-ish detail", tab_id = 0, title = "Nightly"}
+as control
+> {"type":"notifications_list","limit":2}
+  [control] {"ok":true,"data":{"unread":7,"notifications":[{"id":9,"time":"2020-01-01T00:00:55Z","kind":"job","read":false,"title":"Nightly","job_id":"j1","status":"needs_you"},{"id":8,"time":"2020-01-01T00:00:55Z","kind":"exited","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"}]}}
+> {"type":"describe","command":"notifications_clear"}
+  [control] {"ok":false,"error":"unknown command \"notifications_clear\""}
+as ui
+> {"type":"notifications_list","limit":1}
+  [ui] {"ok":true,"data":{"unread":7,"notifications":[{"id":9,"time":"2020-01-01T00:00:55Z","kind":"job","read":false,"title":"Nightly","job_id":"j1","status":"needs_you","summary":"secret-ish detail"}]}}
+> {"type":"notifications_list"}
+  [ui] {"ok":true,"data":{"unread":7,"notifications":[{"id":9,"time":"2020-01-01T00:00:55Z","kind":"job","read":false,"title":"Nightly","job_id":"j1","status":"needs_you","summary":"secret-ish detail"},{"id":8,"time":"2020-01-01T00:00:55Z","kind":"exited","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":7,"time":"2020-01-01T00:00:44Z","kind":"finished","read":false,"title":"alpha","project":"/tmp/proj","session_id":10,"tab_id":101,"pi_session_id":"s10"},{"id":6,"time":"2020-01-01T00:00:33Z","kind":"waiting","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":5,"time":"2020-01-01T00:00:22Z","kind":"error","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":4,"time":"2020-01-01T00:00:11Z","kind":"waiting","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":3,"time":"2020-01-01T00:00:00Z","kind":"finished","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"}]}}
+> {"type":"notifications_list","limit":100000}
+  [ui] {"ok":true,"data":{"unread":7,"notifications":[{"id":9,"time":"2020-01-01T00:00:55Z","kind":"job","read":false,"title":"Nightly","job_id":"j1","status":"needs_you","summary":"secret-ish detail"},{"id":8,"time":"2020-01-01T00:00:55Z","kind":"exited","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":7,"time":"2020-01-01T00:00:44Z","kind":"finished","read":false,"title":"alpha","project":"/tmp/proj","session_id":10,"tab_id":101,"pi_session_id":"s10"},{"id":6,"time":"2020-01-01T00:00:33Z","kind":"waiting","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":5,"time":"2020-01-01T00:00:22Z","kind":"error","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":4,"time":"2020-01-01T00:00:11Z","kind":"waiting","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"},{"id":3,"time":"2020-01-01T00:00:00Z","kind":"finished","read":false,"title":"beta","project":"/tmp/proj","session_id":20,"tab_id":201,"pi_session_id":"s20"}]}}
+> {"type":"notifications_mark_read","id":999999}
+  [ui] {"ok":false,"error":"no such notification"}
+> {"type":"notifications_mark_read"}
+  [ui] {"ok":false,"error":"give id, session or all"}
+> {"type":"notifications_clear"}
+  [ui] {"ok":true}
+  ~ notifications.notices.items.# = 0
+  ~ notifications.notices.items[0] gone
+  ~ notifications.notices.items[1] gone
+  ~ notifications.notices.items[2] gone
+  ~ notifications.notices.items[3] gone
+  ~ notifications.notices.items[4] gone
+  ~ notifications.notices.items[5] gone
+  ~ notifications.notices.items[6] gone
+each control script panel:101 > {"type":"set_focus","widget":"notifications"}
+  [control] {"ok":false,"error":"only the user opens the palette, settings, shortcuts, notifications and setup"}
+  [script] {"ok":false,"error":"only the user opens the palette, settings, shortcuts, notifications and setup"}
+  [panel:101] {"ok":false,"error":"not allowed for this caller"}
+each ui control script panel:101 > {"type":"notify_post","title":"x"}
+  [ui] {"ok":false,"error":"not allowed for this caller"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+  [script] {"ok":false,"error":"not allowed for this caller"}
+  [panel:101] {"ok":false,"error":"not allowed for this caller"}
+
+# -- coalescing: within 10 s one entry per session, the latest wins, one OS notification; the same
+# kind again within 10 s of the entry it replaces raises none (though 12 s after the first); past it
+# a new one; another session's does not coalesce with it
+fixture clear sessions
+fixture session id=30 title=gamma tabs=301:pi.idle
+fixture session id=40 title=delta tabs=401:pi.idle
+set current_session 30
+  ~ sessions.current_session = 30
+set window behind
+set later 11s
+as panel:401
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now>
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now>
+> {"type":"pi.status","tab_id":401,"agent":"error","waiting":false}
+  ! notify "/tmp/proj · delta" "Stopped with an error"
+  [panel:401] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0] = {at = 1577836866000000000, claude = false, codex = false, from_mod = false, id = 12, job_id = "", kind = "error", machine = 0, pi_session_id = "s40", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 40, summary = "", tab_id = 401, title = "delta"}
+  ~ notifications.notices.os_sent = 1
+  ~ tabs:40[0].agent = "error"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 4
+  ~ tabs:40[0].status_since = <now> (changed)
+set later 2s
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now> (changed)
+> {"type":"pi.status","tab_id":401,"agent":"error","waiting":false}
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items[0].at = 1577836868000000000
+  ~ notifications.notices.items[0].id = 13
+  ~ tabs:40[0].agent = "error"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 4
+  ~ tabs:40[0].status_since = <now> (changed)
+set later 2s
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now> (changed)
+> {"type":"pi.status","tab_id":401,"agent":"idle","waiting":true}
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items[0].at = 1577836870000000000
+  ~ notifications.notices.items[0].id = 14
+  ~ notifications.notices.items[0].kind = "waiting"
+  ~ tabs:40[0].agent = "idle"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 2
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = true
+  ~ tabs:40[0].waiting = true
+set later 8s
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = false
+  ~ tabs:40[0].waiting = false
+> {"type":"pi.status","tab_id":401,"agent":"idle","waiting":true}
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items[0].at = 1577836878000000000
+  ~ notifications.notices.items[0].id = 15
+  ~ tabs:40[0].agent = "idle"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 2
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = true
+  ~ tabs:40[0].waiting = true
+set later 11s
+> {"type":"pi.status","tab_id":401,"agent":"error","waiting":false}
+  ! notify "/tmp/proj · delta" "Stopped with an error"
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items.# = 2
+  ~ notifications.notices.items[1] = {at = 1577836889000000000, claude = false, codex = false, from_mod = false, id = 16, job_id = "", kind = "error", machine = 0, pi_session_id = "s40", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 40, summary = "", tab_id = 401, title = "delta"}
+  ~ notifications.notices.os_sent = 2
+  ~ tabs:40[0].agent = "error"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 4
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].waiting = false
+as ui
+> {"type":"focus_session","session":40}
+  [ui] {"ok":true}
+  ~ sessions.current_session = 40
+  ~ sessions.open_sessions[1].shown_at = <now>
+as panel:301
+> {"type":"pi.status","tab_id":301,"agent":"working","waiting":false}
+  [panel:301] {"ok":true}
+  ~ tabs:30[0].agent = "working"
+  ~ tabs:30[0].bridge_at = <now>
+  ~ tabs:30[0].status_key = 1
+  ~ tabs:30[0].status_since = <now>
+> {"type":"pi.status","tab_id":301,"agent":"error","waiting":false}
+  ! notify "/tmp/proj · gamma" "Stopped with an error"
+  [panel:301] {"ok":true}
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.items.# = 3
+  ~ notifications.notices.items[2] = {at = 1577836889000000000, claude = false, codex = false, from_mod = false, id = 17, job_id = "", kind = "error", machine = 0, pi_session_id = "s30", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 30, summary = "", tab_id = 301, title = "gamma"}
+  ~ notifications.notices.os_sent = 3
+  ~ tabs:30[0].agent = "error"
+  ~ tabs:30[0].bridge_at = <now> (changed)
+  ~ tabs:30[0].status_key = 4
+  ~ tabs:30[0].status_since = <now> (changed)
+
+# -- one OS notification per session per 10 s whatever the kind; a burst of 3 or more needing the
+# user within a few seconds becomes one summary; after it one at a time again
+set later 11s
+as panel:401
+> {"type":"pi.status","tab_id":401,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · delta" "Waiting for you"
+  ! window Sound text="Tink"
+  [panel:401] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 4
+  ~ notifications.notices.items[3] = {at = 1577836900000000000, claude = false, codex = false, from_mod = false, id = 18, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s40", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 40, summary = "", tab_id = 401, title = "delta"}
+  ~ notifications.notices.os_sent = 4
+  ~ notifications.notices.sound_at = 1577836900000000000
+  ~ notifications.notices.sounds = 1
+  ~ tabs:40[0].agent = "idle"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 2
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].waiting = true
+set later 2s
+> {"type":"pi.status","tab_id":401,"agent":"error","waiting":false}
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items[3].at = 1577836902000000000
+  ~ notifications.notices.items[3].id = 19
+  ~ notifications.notices.items[3].kind = "error"
+  ~ tabs:40[0].agent = "error"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 4
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].waiting = false
+set later 11s
+fixture session id=51 title=b1 tabs=511:pi.idle
+fixture session id=52 title=b2 tabs=521:pi.idle
+fixture session id=53 title=b3 tabs=531:pi.idle
+fixture session id=54 title=b4 tabs=541:pi.idle
+fixture session id=55 title=after tabs=551:pi.idle
+as panel:511
+> {"type":"pi.status","tab_id":511,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · b1" "Waiting for you"
+  ! window Sound text="Tink"
+  [panel:511] {"ok":true}
+  ~ notifications.notices.items.# = 5
+  ~ notifications.notices.items[4] = {at = 1577836913000000000, claude = false, codex = false, from_mod = false, id = 25, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s51", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 51, summary = "", tab_id = 511, title = "b1"}
+  ~ notifications.notices.os_sent = 5
+  ~ notifications.notices.sound_at = 1577836913000000000
+  ~ notifications.notices.sounds = 2
+  ~ tabs:51[0].bridge_at = <now>
+  ~ tabs:51[0].status_key = 2
+  ~ tabs:51[0].status_since = <now>
+  ~ tabs:51[0].waiting = true
+set later 500ms
+as panel:521
+> {"type":"pi.status","tab_id":521,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · b2" "Waiting for you"
+  [panel:521] {"ok":true}
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.items.# = 6
+  ~ notifications.notices.items[5] = {at = 1577836913500000000, claude = false, codex = false, from_mod = false, id = 26, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s52", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 52, summary = "", tab_id = 521, title = "b2"}
+  ~ notifications.notices.os_sent = 6
+  ~ tabs:52[0].bridge_at = <now>
+  ~ tabs:52[0].status_key = 2
+  ~ tabs:52[0].status_since = <now>
+  ~ tabs:52[0].waiting = true
+set later 500ms
+as panel:531
+> {"type":"pi.status","tab_id":531,"agent":"idle","waiting":true}
+  ! notify "Deckhand" "3 sessions need you"
+  ! window Sound text="Tink"
+  [panel:531] {"ok":true}
+  ~ notifications.notices.burst_need = 3
+  ~ notifications.notices.items.# = 7
+  ~ notifications.notices.items[6] = {at = 1577836914000000000, claude = false, codex = false, from_mod = false, id = 27, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s53", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 53, summary = "", tab_id = 531, title = "b3"}
+  ~ notifications.notices.os_sent = 7
+  ~ notifications.notices.sound_at = 1577836914000000000
+  ~ notifications.notices.sounds = 3
+  ~ tabs:53[0].bridge_at = <now>
+  ~ tabs:53[0].status_key = 2
+  ~ tabs:53[0].status_since = <now>
+  ~ tabs:53[0].waiting = true
+set later 500ms
+as panel:541
+> {"type":"pi.status","tab_id":541,"agent":"idle","waiting":true}
+  [panel:541] {"ok":true}
+  ~ notifications.notices.burst_need = 4
+  ~ notifications.notices.items.# = 8
+  ~ notifications.notices.items[7] = {at = 1577836914500000000, claude = false, codex = false, from_mod = false, id = 28, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s54", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 54, summary = "", tab_id = 541, title = "b4"}
+  ~ tabs:54[0].bridge_at = <now>
+  ~ tabs:54[0].status_key = 2
+  ~ tabs:54[0].status_since = <now>
+  ~ tabs:54[0].waiting = true
+set later 11s
+as panel:551
+> {"type":"pi.status","tab_id":551,"agent":"error","waiting":false}
+  ! notify "/tmp/proj · after" "Stopped with an error"
+  [panel:551] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 9
+  ~ notifications.notices.items[8] = {at = 1577836925500000000, claude = false, codex = false, from_mod = false, id = 29, job_id = "", kind = "error", machine = 0, pi_session_id = "s55", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 55, summary = "", tab_id = 551, title = "after"}
+  ~ notifications.notices.os_sent = 8
+  ~ tabs:55[0].agent = "error"
+  ~ tabs:55[0].bridge_at = <now>
+  ~ tabs:55[0].status_key = 4
+  ~ tabs:55[0].status_since = <now>
+
+# -- a bridge that reconnects reports its state again: not a change
+set later 11s
+as internal
+> {"type":"pi.status","tab_id":401,"agent":"unknown","waiting":false}
+  [internal] {"ok":true}
+  ~ tabs:40[0].agent = "unknown"
+  ~ tabs:40[0].status_key = 6
+  ~ tabs:40[0].status_since = <now> (changed)
+as panel:401
+> {"type":"pi.status","tab_id":401,"agent":"error","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "error"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 4
+  ~ tabs:40[0].status_since = <now> (changed)
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = false
+> {"type":"pi.status","tab_id":401,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · delta" "Waiting for you"
+  ! window Sound text="Tink"
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items.# = 10
+  ~ notifications.notices.items[9] = {at = 1577836936500000000, claude = false, codex = false, from_mod = false, id = 30, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s40", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 40, summary = "", tab_id = 401, title = "delta"}
+  ~ notifications.notices.os_sent = 9
+  ~ notifications.notices.sound_at = 1577836936500000000
+  ~ notifications.notices.sounds = 4
+  ~ tabs:40[0].agent = "idle"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 2
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = true
+  ~ tabs:40[0].waiting = true
+set later 11s
+> {"type":"pi.status","tab_id":401,"agent":"idle","waiting":true}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].bridge_at = <now> (changed)
+
+# -- focus marks read: not while the window is behind; the window coming to the front marks the
+# session on screen; focusing a session or its pi tab while in front; one entry (the job's), then all
+as ui
+> {"type":"notifications_clear"}
+  [ui] {"ok":true}
+  ~ notifications.notices.items.# = 0
+  ~ notifications.notices.items[0] gone
+  ~ notifications.notices.items[1] gone
+  ~ notifications.notices.items[2] gone
+  ~ notifications.notices.items[3] gone
+  ~ notifications.notices.items[4] gone
+  ~ notifications.notices.items[5] gone
+  ~ notifications.notices.items[6] gone
+  ~ notifications.notices.items[7] gone
+  ~ notifications.notices.items[8] gone
+  ~ notifications.notices.items[9] gone
+> {"type":"focus_session","session":30}
+  [ui] {"ok":true}
+  ~ sessions.current_session = 30
+  ~ sessions.open_sessions[0].shown_at = <now>
+set later 11s
+as panel:401
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = false
+  ~ tabs:40[0].waiting = false
+> {"type":"pi.status","tab_id":401,"agent":"idle","waiting":false}
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0] = {at = 1577836958500000000, claude = false, codex = false, from_mod = false, id = 31, job_id = "", kind = "finished", machine = 0, pi_session_id = "s40", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 40, summary = "", tab_id = 401, title = "delta"}
+  ~ tabs:40[0].agent = "idle"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 6
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = true
+set job j2 needs_you title=Backup
+  ! notify "Backup" "Job needs you"
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 2
+  ~ notifications.notices.items[1] = {at = 1577836958500000000, claude = false, codex = false, from_mod = false, id = 32, job_id = "j2", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "Backup"}
+  ~ notifications.notices.os_sent = 10
+as ui
+> {"type":"focus_session","session":40}
+  [ui] {"ok":true}
+  ~ sessions.current_session = 40
+  ~ sessions.open_sessions[1].shown_at = <now> (changed)
+show seen 40
+  wants_seen=true
+set window front
+show seen 40
+  wants_seen=true
+show seen 0
+  wants_seen=false
+as internal
+> {"type":"notifications_mark_read","session":40}
+  [internal] {"ok":true}
+  ~ notifications.notices.items[0].read = true
+show seen 40
+  wants_seen=false
+as ui
+> {"type":"focus_session","session":30}
+  [ui] {"ok":true}
+  ~ sessions.current_session = 30
+  ~ sessions.open_sessions[0].shown_at = <now> (changed)
+set later 11s
+as panel:401
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = false
+> {"type":"pi.status","tab_id":401,"agent":"error","waiting":false}
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items.# = 3
+  ~ notifications.notices.items[2] = {at = 1577836969500000000, claude = false, codex = false, from_mod = false, id = 33, job_id = "", kind = "error", machine = 0, pi_session_id = "s40", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 40, summary = "", tab_id = 401, title = "delta"}
+  ~ tabs:40[0].agent = "error"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 4
+  ~ tabs:40[0].status_since = <now> (changed)
+as ui
+> {"type":"focus_tab","tab_id":401}
+  [ui] {"ok":true}
+  ~ notifications.notices.items[2].read = true
+  ~ sessions.current_session = 40
+  ~ sessions.open_sessions[1].shown_at = <now> (changed)
+> {"type":"notifications_list","limit":2}
+  [ui] {"ok":true,"data":{"unread":1,"notifications":[{"id":33,"time":"2020-01-01T00:02:49Z","kind":"error","read":true,"title":"delta","project":"/tmp/proj","session_id":40,"tab_id":401,"pi_session_id":"s40"},{"id":32,"time":"2020-01-01T00:02:38Z","kind":"job","read":false,"title":"Backup","job_id":"j2","status":"needs_you"}]}}
+> {"type":"notifications_mark_read","id":$last(notifications[1].id)}
+  $last(notifications[1].id) = 32
+  [ui] {"ok":true}
+  ~ notifications.notices.items[1].read = true
+set later 11s
+as panel:301
+> {"type":"pi.status","tab_id":301,"agent":"working","waiting":false}
+  [panel:301] {"ok":true}
+  ~ tabs:30[0].agent = "working"
+  ~ tabs:30[0].bridge_at = <now> (changed)
+  ~ tabs:30[0].status_key = 1
+  ~ tabs:30[0].status_since = <now> (changed)
+> {"type":"pi.status","tab_id":301,"agent":"error","waiting":false}
+  [panel:301] {"ok":true}
+  ~ notifications.notices.items.# = 4
+  ~ notifications.notices.items[3] = {at = 1577836980500000000, claude = false, codex = false, from_mod = false, id = 34, job_id = "", kind = "error", machine = 0, pi_session_id = "s30", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 30, summary = "", tab_id = 301, title = "gamma"}
+  ~ tabs:30[0].agent = "error"
+  ~ tabs:30[0].bridge_at = <now> (changed)
+  ~ tabs:30[0].status_key = 4
+  ~ tabs:30[0].status_since = <now> (changed)
+as ui
+> {"type":"notifications_mark_read","all":true}
+  [ui] {"ok":true}
+  ~ notifications.notices.items[3].read = true
+
+# -- on screen means its pi tab: a shell tab of the current session shows, so nothing is read; the
+# shell exiting makes no entry
+fixture session id=60 title=shelly tabs=601:pi.idle,602
+set current_session 60
+  ~ sessions.current_session = 60
+as ui
+> {"type":"focus_tab","tab_id":602}
+  [ui] {"ok":true}
+  ~ panes:60.panes[0].active = 602
+  ~ sessions.open_sessions[7].active_tab = 602
+  ~ sessions.open_sessions[7].shown_at = <now>
+as panel:601
+> {"type":"pi.status","tab_id":601,"agent":"working","waiting":false}
+  [panel:601] {"ok":true}
+  ~ tabs:60[0].agent = "working"
+  ~ tabs:60[0].bridge_at = <now>
+  ~ tabs:60[0].status_key = 1
+  ~ tabs:60[0].status_since = <now>
+> {"type":"pi.status","tab_id":601,"agent":"idle","waiting":false}
+  [panel:601] {"ok":true}
+  ~ notifications.notices.items.# = 5
+  ~ notifications.notices.items[4] = {at = 1577836980500000000, claude = false, codex = false, from_mod = false, id = 36, job_id = "", kind = "finished", machine = 0, pi_session_id = "s60", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 60, summary = "", tab_id = 601, title = "shelly"}
+  ~ tabs:60[0].agent = "idle"
+  ~ tabs:60[0].bridge_at = <now> (changed)
+  ~ tabs:60[0].status_key = 6
+  ~ tabs:60[0].status_since = <now> (changed)
+  ~ tabs:60[0].unseen = true
+as ui
+> {"type":"focus_session","session":60}
+  [ui] {"ok":true}
+  ~ sessions.open_sessions[7].shown_at = <now> (changed)
+show seen 60
+  wants_seen=false
+set exited 602
+  [internal] {"ok":true}
+  ~ tabs:60[1].status = "exited"
+> {"type":"focus_tab","tab_id":601}
+  [ui] {"ok":true}
+  ~ notifications.notices.items[4].read = true
+  ~ panes:60.panes[0].active = 601
+  ~ sessions.open_sessions[7].active_tab = 601
+  ~ sessions.open_sessions[7].shown_at = <now> (changed)
+  ~ tabs:60[0].status_key = 0
+  ~ tabs:60[0].status_since = <now> (changed)
+  ~ tabs:60[0].unseen = false
+
+# -- a session closed and opened again (the same pi session): its old entries are read with it
+set later 11s
+as panel:401
+> {"type":"pi.status","tab_id":401,"agent":"working","waiting":false}
+  [panel:401] {"ok":true}
+  ~ tabs:40[0].agent = "working"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 1
+  ~ tabs:40[0].status_since = <now> (changed)
+> {"type":"pi.status","tab_id":401,"agent":"idle","waiting":false}
+  [panel:401] {"ok":true}
+  ~ notifications.notices.items.# = 6
+  ~ notifications.notices.items[5] = {at = 1577836991500000000, claude = false, codex = false, from_mod = false, id = 37, job_id = "", kind = "finished", machine = 0, pi_session_id = "s40", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 40, summary = "", tab_id = 401, title = "delta"}
+  ~ tabs:40[0].agent = "idle"
+  ~ tabs:40[0].bridge_at = <now> (changed)
+  ~ tabs:40[0].status_key = 6
+  ~ tabs:40[0].status_since = <now> (changed)
+  ~ tabs:40[0].unseen = true
+as ui
+> {"type":"close_session","session":40}
+  ! window View_Drop tab_id=401
+  [ui] {"ok":true}
+  ~ panels:401 gone
+  ~ panes:40 gone
+  ~ sessions.open_sessions.# = 7
+  ~ sessions.open_sessions[1].active_tab = 511
+  ~ sessions.open_sessions[1].id = 51
+  ~ sessions.open_sessions[1].pi_session_id = "s51"
+  ~ sessions.open_sessions[1].shown_at = 51
+  ~ sessions.open_sessions[1].title = "b1"
+  ~ sessions.open_sessions[2].active_tab = 521
+  ~ sessions.open_sessions[2].id = 52
+  ~ sessions.open_sessions[2].pi_session_id = "s52"
+  ~ sessions.open_sessions[2].shown_at = 52
+  ~ sessions.open_sessions[2].title = "b2"
+  ~ sessions.open_sessions[3].active_tab = 531
+  ~ sessions.open_sessions[3].id = 53
+  ~ sessions.open_sessions[3].pi_session_id = "s53"
+  ~ sessions.open_sessions[3].shown_at = 53
+  ~ sessions.open_sessions[3].title = "b3"
+  ~ sessions.open_sessions[4].active_tab = 541
+  ~ sessions.open_sessions[4].id = 54
+  ~ sessions.open_sessions[4].pi_session_id = "s54"
+  ~ sessions.open_sessions[4].shown_at = 54
+  ~ sessions.open_sessions[4].title = "b4"
+  ~ sessions.open_sessions[5].active_tab = 551
+  ~ sessions.open_sessions[5].id = 55
+  ~ sessions.open_sessions[5].pi_session_id = "s55"
+  ~ sessions.open_sessions[5].shown_at = 55
+  ~ sessions.open_sessions[5].title = "after"
+  ~ sessions.open_sessions[6].active_tab = 601
+  ~ sessions.open_sessions[6].id = 60
+  ~ sessions.open_sessions[6].pi_session_id = "s60"
+  ~ sessions.open_sessions[6].shown_at = <now>
+  ~ sessions.open_sessions[6].title = "shelly"
+  ~ sessions.open_sessions[7] gone
+  ~ tabs:40 gone
+fixture session id=41 title=delta tabs=411:pi.idle
+set session:41.pi_session_id s40
+  ~ sessions.open_sessions[7].pi_session_id = "s40"
+> {"type":"focus_session","session":41}
+  [ui] {"ok":true}
+  ~ notifications.notices.items[5].read = true
+  ~ sessions.current_session = 41
+  ~ sessions.open_sessions[7].shown_at = <now>
+
+# -- a session without a pi session id marks only its own entries (not a job's, which has none)
+fixture session id=96 title=nopi tabs=961:pi.idle
+set session:96.pi_session_id ""
+  ~ sessions.open_sessions[8].pi_session_id = ""
+set later 11s
+as panel:961
+> {"type":"pi.status","tab_id":961,"agent":"error","waiting":false}
+  [panel:961] {"ok":true}
+  ~ notifications.notices.items.# = 7
+  ~ notifications.notices.items[6] = {at = 1577837002500000000, claude = false, codex = false, from_mod = false, id = 40, job_id = "", kind = "error", machine = 0, pi_session_id = "", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 96, summary = "", tab_id = 961, title = "Untitled session"}
+  ~ tabs:96[0].agent = "error"
+  ~ tabs:96[0].bridge_at = <now>
+  ~ tabs:96[0].status_key = 4
+  ~ tabs:96[0].status_since = <now>
+set job j3 needs_you title=Other
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 8
+  ~ notifications.notices.items[7] = {at = 1577837002500000000, claude = false, codex = false, from_mod = false, id = 41, job_id = "j3", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "Other"}
+as internal
+> {"type":"notifications_mark_read","session":96}
+  [internal] {"ok":true}
+  ~ notifications.notices.items[6].read = true
+as ui
+
+# -- quitting: pi processes ending make no entries and no OS notifications
+set window behind
+set quitting on
+set exited 411
+  [internal] {"ok":true}
+  ~ tabs:41[0].status = "exited"
+  ~ tabs:41[0].status_key = 5
+  ~ tabs:41[0].status_since = <now>
+set exited 601
+  [internal] {"ok":true}
+  ~ tabs:60[0].status = "exited"
+  ~ tabs:60[0].status_key = 5
+  ~ tabs:60[0].status_since = <now> (changed)
+set quitting off
+
+# -- one asked to show while Deckhand is in front (needs you: always) goes to the front banner
+fixture notify_front
+fixture session id=45 title=epsilon tabs=451:pi.idle
+set window front
+> {"type":"set_notifications","macos":{"waiting":"always"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.waiting = "always"
+set later 11s
+as panel:451
+> {"type":"pi.status","tab_id":451,"agent":"idle","waiting":true}
+  ! notify_front "/tmp/proj · epsilon" "Waiting for you"
+  ! window Sound text="Tink"
+  [panel:451] {"ok":true}
+  ~ notifications.notices.items.# = 9
+  ~ notifications.notices.items[8] = {at = 1577837013500000000, claude = false, codex = false, from_mod = false, id = 43, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s45", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 45, summary = "", tab_id = 451, title = "epsilon"}
+  ~ notifications.notices.os_sent = 11
+  ~ notifications.notices.sound_at = 1577837013500000000
+  ~ notifications.notices.sounds = 5
+  ~ tabs:45[0].bridge_at = <now>
+  ~ tabs:45[0].status_key = 2
+  ~ tabs:45[0].status_since = <now>
+  ~ tabs:45[0].waiting = true
+as ui
+> {"type":"set_notifications","macos":{"waiting":"default"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.waiting = "default"
+
+# -- where each kind goes: the defaults (behind: macOS for needs you, errors, exits, jobs that need
+# you or failed; Tink for needs you; in front the bell only); then each choice
+fixture notify_meta
+show channels
+  Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Waiting: behind bell=true os=true sound=Tink front bell=true os=false sound=None
+  Error: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Exited: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Job_Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Needs_You: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Job_Failed: behind bell=true os=true sound=None front bell=true os=false sound=None
+> {"type":"set_notifications","macos":{"errors":"always","finished":"never","waiting":"never","jobs":"always"},"sound":{"errors":"basso","finished":"glass","waiting":"none","jobs":"pop"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.errors = "always"
+  ~ settings.settings.bell_os.jobs = "always"
+  ~ settings.settings.bell_os.waiting = "never"
+  ~ settings.settings.bell_sound.errors = "basso"
+  ~ settings.settings.bell_sound.finished = "glass"
+  ~ settings.settings.bell_sound.jobs = "pop"
+  ~ settings.settings.bell_sound.waiting = "none"
+show channels
+  Finished: behind bell=true os=false sound=Glass front bell=true os=false sound=None
+  Waiting: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Error: behind bell=true os=true sound=Basso front bell=true os=true sound=Basso
+  Exited: behind bell=true os=true sound=Basso front bell=true os=true sound=Basso
+  Job_Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Needs_You: behind bell=true os=true sound=Pop front bell=true os=true sound=Pop
+  Job_Failed: behind bell=true os=true sound=Pop front bell=true os=true sound=Pop
+> {"type":"set_notifications","errors":false}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 1
+  ~ settings.settings.bell_off[0] = "errors"
+show channels
+  Finished: behind bell=true os=false sound=Glass front bell=true os=false sound=None
+  Waiting: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Error: behind bell=false os=true sound=Basso front bell=false os=true sound=Basso
+  Exited: behind bell=false os=true sound=Basso front bell=false os=true sound=Basso
+  Job_Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Needs_You: behind bell=true os=true sound=Pop front bell=true os=true sound=Pop
+  Job_Failed: behind bell=true os=true sound=Pop front bell=true os=true sound=Pop
+> {"type":"set_notifications","macos":{"errors":"default","finished":"default","waiting":"default","jobs":"default"},"sound":{"errors":"default","finished":"default","waiting":"default","jobs":"default"},"errors":true}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_os.errors = "default"
+  ~ settings.settings.bell_os.jobs = "default"
+  ~ settings.settings.bell_os.waiting = "default"
+  ~ settings.settings.bell_sound.errors = "default"
+  ~ settings.settings.bell_sound.finished = "default"
+  ~ settings.settings.bell_sound.jobs = "default"
+  ~ settings.settings.bell_sound.waiting = "default"
+> {"type":"set_notifications","os":false}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.errors = "never"
+  ~ settings.settings.bell_os.finished = "never"
+  ~ settings.settings.bell_os.jobs = "never"
+  ~ settings.settings.bell_os.waiting = "never"
+  ~ settings.settings.bell_os_off = true
+show channels
+  Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Waiting: behind bell=true os=false sound=Tink front bell=true os=false sound=None
+  Error: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Exited: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Needs_You: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Failed: behind bell=true os=false sound=None front bell=true os=false sound=None
+> {"type":"set_notifications","macos":{"errors":"background"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.errors = "default"
+  ~ settings.settings.bell_os_off = false
+show channels
+  Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Waiting: behind bell=true os=false sound=Tink front bell=true os=false sound=None
+  Error: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Exited: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Job_Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Needs_You: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Failed: behind bell=true os=false sound=None front bell=true os=false sound=None
+> {"type":"set_notifications","os":true}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.finished = "default"
+  ~ settings.settings.bell_os.jobs = "default"
+  ~ settings.settings.bell_os.waiting = "default"
+> {"type":"set_notifications","sound":{"waiting":"Submarine"}}
+  [ui] parse: unknown sound waiting
+> {"type":"set_notifications","macos":{"nope":"never"}}
+  [ui] parse: unknown macos nope
+> {"type":"set_notifications","macos":"never"}
+  [ui] parse: macos must be an object
+
+# -- OS notifications and sounds: behind only by default, paced, never two sounds within a second
+# (a second apart: both);
+# a group off is not collected but still notifies and plays as its row says
+fixture session id=70 title=eta tabs=701:pi.idle
+fixture session id=80 title=theta tabs=801:pi.idle
+set current_session 70
+  ~ sessions.current_session = 70
+set window front
+set later 11s
+as panel:801
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  [panel:801] {"ok":true}
+  ~ notifications.notices.items.# = 10
+  ~ notifications.notices.items[9] = {at = 1577837024500000000, claude = false, codex = false, from_mod = false, id = 46, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s80", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 80, summary = "", tab_id = 801, title = "theta"}
+  ~ tabs:80[0].bridge_at = <now>
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now>
+  ~ tabs:80[0].waiting = true
+set window behind
+set later 11s
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].waiting = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=false
+  ! window Sound text="Tink"
+  [panel:801] {"ok":true}
+  ~ notifications.notices.items.# = 11
+  ~ notifications.notices.items[10] = {at = 1577837035500000000, claude = false, codex = false, from_mod = false, id = 47, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s80", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 80, summary = "", tab_id = 801, title = "theta"}
+  ~ notifications.notices.os_sent = 12
+  ~ notifications.notices.sound_at = 1577837035500000000
+  ~ notifications.notices.sounds = 6
+  ~ tabs:80[0].agent = "idle"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = true
+  ~ tabs:80[0].waiting = true
+set later 11s
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = false
+  ~ tabs:80[0].waiting = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":false}
+  [panel:801] {"ok":true}
+  ~ notifications.notices.items.# = 12
+  ~ notifications.notices.items[11] = {at = 1577837046500000000, claude = false, codex = false, from_mod = false, id = 48, job_id = "", kind = "finished", machine = 0, pi_session_id = "s80", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 80, summary = "", tab_id = 801, title = "theta"}
+  ~ tabs:80[0].agent = "idle"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 6
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = true
+set later 11s
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=false
+  ! window Sound text="Tink"
+  [panel:801] {"ok":true}
+  ~ notifications.notices.items.# = 13
+  ~ notifications.notices.items[12] = {at = 1577837057500000000, claude = false, codex = false, from_mod = false, id = 49, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s80", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 80, summary = "", tab_id = 801, title = "theta"}
+  ~ notifications.notices.os_sent = 13
+  ~ notifications.notices.sound_at = 1577837057500000000
+  ~ notifications.notices.sounds = 7
+  ~ tabs:80[0].agent = "idle"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = true
+  ~ tabs:80[0].waiting = true
+set later 500ms
+as panel:701
+> {"type":"pi.status","tab_id":701,"agent":"working","waiting":false}
+  [panel:701] {"ok":true}
+  ~ tabs:70[0].agent = "working"
+  ~ tabs:70[0].bridge_at = <now>
+  ~ tabs:70[0].status_key = 1
+  ~ tabs:70[0].status_since = <now>
+> {"type":"pi.status","tab_id":701,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · eta" "Waiting for you" kind=waiting session=70 tab=701 item="" rev=0 job="" front=false
+  [panel:701] {"ok":true}
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.items.# = 14
+  ~ notifications.notices.items[13] = {at = 1577837058000000000, claude = false, codex = false, from_mod = false, id = 50, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s70", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 70, summary = "", tab_id = 701, title = "eta"}
+  ~ notifications.notices.os_sent = 14
+  ~ tabs:70[0].agent = "idle"
+  ~ tabs:70[0].bridge_at = <now> (changed)
+  ~ tabs:70[0].status_key = 2
+  ~ tabs:70[0].status_since = <now> (changed)
+  ~ tabs:70[0].unseen = true
+  ~ tabs:70[0].waiting = true
+as ui
+> {"type":"set_notifications","macos":{"waiting":"never"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.waiting = "never"
+set later 11s
+as panel:801
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = false
+  ~ tabs:80[0].waiting = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  ! window Sound text="Tink"
+  [panel:801] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 15
+  ~ notifications.notices.items[14] = {at = 1577837069000000000, claude = false, codex = false, from_mod = false, id = 51, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s80", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 80, summary = "", tab_id = 801, title = "theta"}
+  ~ notifications.notices.sound_at = 1577837069000000000
+  ~ notifications.notices.sounds = 8
+  ~ tabs:80[0].agent = "idle"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = true
+  ~ tabs:80[0].waiting = true
+as ui
+> {"type":"set_notifications","macos":{"waiting":"always"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.waiting = "always"
+set window front
+> {"type":"focus_session","session":70}
+  [ui] {"ok":true}
+  ~ notifications.notices.items[13].read = true
+  ~ sessions.open_sessions[10].shown_at = <now>
+  ~ tabs:70[0].unseen = false
+set later 11s
+as panel:801
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = false
+  ~ tabs:80[0].waiting = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=true
+  ! window Sound text="Tink"
+  [panel:801] {"ok":true}
+  ~ notifications.notices.items.# = 16
+  ~ notifications.notices.items[15] = {at = 1577837080000000000, claude = false, codex = false, from_mod = false, id = 52, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s80", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 80, summary = "", tab_id = 801, title = "theta"}
+  ~ notifications.notices.os_sent = 15
+  ~ notifications.notices.sound_at = 1577837080000000000
+  ~ notifications.notices.sounds = 9
+  ~ tabs:80[0].agent = "idle"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = true
+  ~ tabs:80[0].waiting = true
+set window behind
+set later 11s
+set remote waiting title=t
+  ! notify "nuc · t" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=true
+  ! window Sound text="Tink"
+  ~ notifications.notices.items.# = 17
+  ~ notifications.notices.items[16] = {at = 1577837091000000000, claude = false, codex = false, from_mod = false, id = 53, job_id = "", kind = "waiting", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "t"}
+  ~ notifications.notices.os_sent = 16
+  ~ notifications.notices.sound_at = 1577837091000000000
+  ~ notifications.notices.sounds = 10
+set later 1s
+set remote waiting title=u
+  ! notify "nuc · u" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=true
+  ! window Sound text="Tink"
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.items.# = 18
+  ~ notifications.notices.items[17] = {at = 1577837092000000000, claude = false, codex = false, from_mod = false, id = 54, job_id = "", kind = "waiting", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "u"}
+  ~ notifications.notices.os_sent = 17
+  ~ notifications.notices.sound_at = 1577837092000000000
+  ~ notifications.notices.sounds = 11
+as ui
+> {"type":"set_notifications","sound":{"waiting":"none","errors":"basso"},"macos":{"waiting":"default"},"errors":false}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 1
+  ~ settings.settings.bell_off[0] = "errors"
+  ~ settings.settings.bell_os.waiting = "default"
+  ~ settings.settings.bell_sound.errors = "basso"
+  ~ settings.settings.bell_sound.waiting = "none"
+set later 11s
+as panel:801
+> {"type":"pi.status","tab_id":801,"agent":"working","waiting":false}
+  [panel:801] {"ok":true}
+  ~ tabs:80[0].agent = "working"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 1
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = false
+  ~ tabs:80[0].waiting = false
+> {"type":"pi.status","tab_id":801,"agent":"idle","waiting":true}
+  ! notify "/tmp/proj · theta" "Waiting for you" kind=waiting session=80 tab=801 item="" rev=0 job="" front=false
+  [panel:801] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 19
+  ~ notifications.notices.items[18] = {at = 1577837103000000000, claude = false, codex = false, from_mod = false, id = 55, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s80", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 80, summary = "", tab_id = 801, title = "theta"}
+  ~ notifications.notices.os_sent = 18
+  ~ tabs:80[0].agent = "idle"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 2
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].unseen = true
+  ~ tabs:80[0].waiting = true
+set later 11s
+> {"type":"pi.status","tab_id":801,"agent":"error","waiting":false}
+  ! notify "/tmp/proj · theta" "Stopped with an error" kind=error session=80 tab=801 item="" rev=0 job="" front=false
+  ! window Sound text="Basso"
+  [panel:801] {"ok":true}
+  ~ notifications.notices.os_sent = 19
+  ~ notifications.notices.sound_at = 1577837114000000000
+  ~ notifications.notices.sounds = 12
+  ~ tabs:80[0].agent = "error"
+  ~ tabs:80[0].bridge_at = <now> (changed)
+  ~ tabs:80[0].status_key = 4
+  ~ tabs:80[0].status_since = <now> (changed)
+  ~ tabs:80[0].waiting = false
+
+# -- what Deckhand could not do for the user is said with Errors off; a session's error is not;
+# Errors' macOS never: the bell entry only
+set later 11s
+set failed "Send to Atlas" "Atlas waits for you: copied to the clipboard"
+  ! notify "Send to Atlas · Atlas waits for you: copied to the clipboard" "Did not work" kind=error session=0 tab=0 item="" rev=0 job="" front=false
+  ! window Sound text="Basso"
+  ~ notifications.notices.items.# = 20
+  ~ notifications.notices.items[19] = {at = 1577837125000000000, claude = false, codex = false, from_mod = false, id = 56, job_id = "", kind = "error", machine = 0, pi_session_id = "", place = "Send to Atlas", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "Atlas waits for you: copied to the clipboard"}
+  ~ notifications.notices.os_sent = 20
+  ~ notifications.notices.sound_at = 1577837125000000000
+  ~ notifications.notices.sounds = 13
+set exited 801
+  ! notify "/tmp/proj · theta" "pi exited" kind=exited session=80 tab=801 item="" rev=0 job="" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.os_sent = 21
+  ~ tabs:80[0].status = "exited"
+  ~ tabs:80[0].status_key = 5
+  ~ tabs:80[0].status_since = <now> (changed)
+as ui
+> {"type":"set_notifications","macos":{"errors":"never"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.errors = "never"
+set later 11s
+set failed "Send to Atlas" "pi took too long: copied to the clipboard"
+  ! window Sound text="Basso"
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 21
+  ~ notifications.notices.items[20] = {at = 1577837136000000000, claude = false, codex = false, from_mod = false, id = 57, job_id = "", kind = "error", machine = 0, pi_session_id = "", place = "Send to Atlas", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "pi took too long: copied to the clipboard"}
+  ~ notifications.notices.sound_at = 1577837136000000000
+  ~ notifications.notices.sounds = 14
+> {"type":"set_notifications","macos":{"errors":"default"},"errors":true}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_os.errors = "default"
+
+# -- a burst's summary says what it holds; a job's notification names the job
+set later 11s
+> {"type":"set_notifications","macos":{"finished":"background"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.finished = "background"
+set remote finished title=s0
+  ! notify "nuc · s0" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.burst_need = 0
+  ~ notifications.notices.items.# = 22
+  ~ notifications.notices.items[21] = {at = 1577837147000000000, claude = false, codex = false, from_mod = false, id = 58, job_id = "", kind = "finished", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "s0"}
+  ~ notifications.notices.os_sent = 22
+set remote finished title=s1
+  ! notify "nuc · s1" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.items.# = 23
+  ~ notifications.notices.items[22] = {at = 1577837147000000000, claude = false, codex = false, from_mod = false, id = 59, job_id = "", kind = "finished", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "s1"}
+  ~ notifications.notices.os_sent = 23
+set remote finished title=s2
+  ! notify "Deckhand" "3 sessions finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.items.# = 24
+  ~ notifications.notices.items[23] = {at = 1577837147000000000, claude = false, codex = false, from_mod = false, id = 60, job_id = "", kind = "finished", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "s2"}
+  ~ notifications.notices.os_sent = 24
+set later 6s
+set remote finished title=a
+  ! notify "nuc · a" "Finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.items.# = 25
+  ~ notifications.notices.items[24] = {at = 1577837153000000000, claude = false, codex = false, from_mod = false, id = 61, job_id = "", kind = "finished", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "a"}
+  ~ notifications.notices.os_sent = 25
+set remote waiting title=b
+  ! notify "nuc · b" "Waiting for you" kind=waiting session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 26
+  ~ notifications.notices.items[25] = {at = 1577837153000000000, claude = false, codex = false, from_mod = false, id = 62, job_id = "", kind = "waiting", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "b"}
+  ~ notifications.notices.os_sent = 26
+set remote waiting title=c
+  ! notify "Deckhand" "2 sessions need you, 1 finished" kind=info session=0 tab=0 item="" rev=0 job="" front=false
+  ~ notifications.notices.burst_need = 2
+  ~ notifications.notices.items.# = 27
+  ~ notifications.notices.items[26] = {at = 1577837153000000000, claude = false, codex = false, from_mod = false, id = 63, job_id = "", kind = "waiting", machine = 7, pi_session_id = "", place = "nuc", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "c"}
+  ~ notifications.notices.os_sent = 27
+set later 11s
+set job nightly-audit needs_you title=Nightly summary="check deps"
+  ! notify "Nightly" "Job needs you" kind=job session=0 tab=0 item="" rev=0 job="nightly-audit" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 28
+  ~ notifications.notices.items[27] = {at = 1577837164000000000, claude = false, codex = false, from_mod = false, id = 64, job_id = "nightly-audit", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "check deps", tab_id = 0, title = "Nightly"}
+  ~ notifications.notices.os_sent = 28
+
+# -- a job's run that failed is its own kind (macOS by default), one that finished too (the bell
+# only); with Jobs off a failed one makes no entry but still notifies, as its row says
+set later 11s
+set job f1 failed title=Deploy
+  ! notify "Deploy" "Job failed" kind=job session=0 tab=0 item="" rev=0 job="f1" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 29
+  ~ notifications.notices.items[28] = {at = 1577837175000000000, claude = false, codex = false, from_mod = false, id = 65, job_id = "f1", kind = "job_failed", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "Deploy"}
+  ~ notifications.notices.os_sent = 29
+set later 11s
+set job f2 finished title=Report
+  [internal] {"ok":true}
+  ~ notifications.notices.items.# = 30
+  ~ notifications.notices.items[29] = {at = 1577837186000000000, claude = false, codex = false, from_mod = false, id = 66, job_id = "f2", kind = "job_finished", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "Report"}
+> {"type":"set_notifications","jobs":false}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 1
+  ~ settings.settings.bell_off[0] = "jobs"
+set later 11s
+set job f3 failed title=Quiet
+  ! notify "Quiet" "Job failed" kind=job session=0 tab=0 item="" rev=0 job="f3" front=false
+  [internal] {"ok":true}
+  ~ notifications.notices.os_sent = 30
+> {"type":"set_notifications","jobs":true}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+
+# -- a session's finished run is its own kind on the banner (its buttons, its grouping): behind
+# with Finished set to notify, and in front with always
+fixture session id=47 title=zeta tabs=471:pi.working
+set later 11s
+as panel:471
+> {"type":"pi.status","tab_id":471,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · zeta" "Finished" kind=finished session=47 tab=471 item="" rev=0 job="" front=false
+  [panel:471] {"ok":true}
+  ~ notifications.notices.burst_need = 0
+  ~ notifications.notices.items.# = 31
+  ~ notifications.notices.items[30] = {at = 1577837208000000000, claude = false, codex = false, from_mod = false, id = 68, job_id = "", kind = "finished", machine = 0, pi_session_id = "s47", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 47, summary = "", tab_id = 471, title = "zeta"}
+  ~ notifications.notices.os_sent = 31
+  ~ tabs:47[0].agent = "idle"
+  ~ tabs:47[0].bridge_at = <now>
+  ~ tabs:47[0].status_key = 6
+  ~ tabs:47[0].status_since = <now>
+  ~ tabs:47[0].unseen = true
+as ui
+> {"type":"set_notifications","macos":{"finished":"always"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.finished = "always"
+set window front
+set later 11s
+as panel:471
+> {"type":"pi.status","tab_id":471,"agent":"working","waiting":false}
+  [panel:471] {"ok":true}
+  ~ tabs:47[0].agent = "working"
+  ~ tabs:47[0].bridge_at = <now> (changed)
+  ~ tabs:47[0].status_key = 1
+  ~ tabs:47[0].status_since = <now> (changed)
+  ~ tabs:47[0].unseen = false
+> {"type":"pi.status","tab_id":471,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · zeta" "Finished" kind=finished session=47 tab=471 item="" rev=0 job="" front=true
+  [panel:471] {"ok":true}
+  ~ notifications.notices.items.# = 32
+  ~ notifications.notices.items[31] = {at = 1577837219000000000, claude = false, codex = false, from_mod = false, id = 69, job_id = "", kind = "finished", machine = 0, pi_session_id = "s47", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 47, summary = "", tab_id = 471, title = "zeta"}
+  ~ notifications.notices.os_sent = 32
+  ~ tabs:47[0].agent = "idle"
+  ~ tabs:47[0].bridge_at = <now> (changed)
+  ~ tabs:47[0].status_key = 6
+  ~ tabs:47[0].status_since = <now> (changed)
+  ~ tabs:47[0].unseen = true
+as ui
+> {"type":"set_notifications","macos":{"finished":"background"}}
+  [ui] {"ok":true}
+  ~ settings.settings.bell_os.finished = "background"
+set window behind
+
+# -- a waiting entry's notification names a sole open action item that takes text (its rev), not a
+# choice without text, not one of two
+fixture session id=90 title=iota tabs=901:pi.idle
+as panel:901
+> {"type":"action_items.set","tab_id":901,"items":[{"id":"ai-open","rev":1,"title":"Deploy to prod?","mode":"open","allow_free_text":true}]}
+  [panel:901] {"ok":true}
+  ~ action_items:901.# = 1
+  ~ action_items:901[0] = {allow_free_text = true, answer_selected.# = 0, answer_text = "", context = "", default_plan = "", id = "ai-open", mode = "open", options.# = 0, rev = 1, status = "open", title = "Deploy to prod?"}
+  ~ tabs:90[0].status_key = 3
+  ~ tabs:90[0].status_since = <now>
+set later 11s
+> {"type":"pi.status","tab_id":901,"agent":"working","waiting":false}
+  [panel:901] {"ok":true}
+  ~ tabs:90[0].agent = "working"
+  ~ tabs:90[0].bridge_at = <now>
+  ~ tabs:90[0].status_key = 1
+  ~ tabs:90[0].status_since = <now> (changed)
+> {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · iota" "Waiting for you: Deploy to prod?" kind=waiting session=90 tab=901 item="ai-open" rev=1 job="" front=false
+  [panel:901] {"ok":true}
+  ~ notifications.notices.burst_need = 1
+  ~ notifications.notices.items.# = 33
+  ~ notifications.notices.items[32] = {at = 1577837230000000000, claude = false, codex = false, from_mod = false, id = 71, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s90", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 90, summary = "", tab_id = 901, title = "iota"}
+  ~ notifications.notices.os_sent = 33
+  ~ tabs:90[0].agent = "idle"
+  ~ tabs:90[0].bridge_at = <now> (changed)
+  ~ tabs:90[0].status_key = 3
+  ~ tabs:90[0].status_since = <now> (changed)
+  ~ tabs:90[0].unseen = true
+> {"type":"action_items.set","tab_id":901,"items":[{"id":"ai-strict","rev":1,"title":"Pick one","mode":"single","options":[{"label":"A"},{"label":"B"}]}]}
+  [panel:901] {"ok":true}
+  ~ action_items:901[0].allow_free_text = false
+  ~ action_items:901[0].id = "ai-strict"
+  ~ action_items:901[0].mode = "single"
+  ~ action_items:901[0].options.# = 2
+  ~ action_items:901[0].options[0] = {description = "", label = "A"}
+  ~ action_items:901[0].options[1] = {description = "", label = "B"}
+  ~ action_items:901[0].title = "Pick one"
+set later 11s
+> {"type":"pi.status","tab_id":901,"agent":"working","waiting":false}
+  [panel:901] {"ok":true}
+  ~ tabs:90[0].agent = "working"
+  ~ tabs:90[0].bridge_at = <now> (changed)
+  ~ tabs:90[0].status_key = 1
+  ~ tabs:90[0].status_since = <now> (changed)
+  ~ tabs:90[0].unseen = false
+> {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · iota" "Waiting for you" kind=waiting session=90 tab=901 item="" rev=0 job="" front=false
+  [panel:901] {"ok":true}
+  ~ notifications.notices.items.# = 34
+  ~ notifications.notices.items[33] = {at = 1577837241000000000, claude = false, codex = false, from_mod = false, id = 72, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s90", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 90, summary = "", tab_id = 901, title = "iota"}
+  ~ notifications.notices.os_sent = 34
+  ~ tabs:90[0].agent = "idle"
+  ~ tabs:90[0].bridge_at = <now> (changed)
+  ~ tabs:90[0].status_key = 3
+  ~ tabs:90[0].status_since = <now> (changed)
+  ~ tabs:90[0].unseen = true
+> {"type":"action_items.set","tab_id":901,"items":[{"id":"ai-done","rev":1,"title":"Done","mode":"open","allow_free_text":true,"status":"answered_pending","answer_text":"x"},{"id":"ai-single-ft","rev":2,"title":"Pick or explain","mode":"single","options":[{"label":"A"}],"allow_free_text":true}]}
+  [panel:901] {"ok":true}
+  ~ action_items:901.# = 2
+  ~ action_items:901[0].allow_free_text = true
+  ~ action_items:901[0].answer_text = "x"
+  ~ action_items:901[0].id = "ai-done"
+  ~ action_items:901[0].mode = "open"
+  ~ action_items:901[0].options.# = 0
+  ~ action_items:901[0].options[0] gone
+  ~ action_items:901[0].options[1] gone
+  ~ action_items:901[0].status = "answered_pending"
+  ~ action_items:901[0].title = "Done"
+  ~ action_items:901[1] = {allow_free_text = true, answer_selected.# = 0, answer_text = "", context = "", default_plan = "", id = "ai-single-ft", mode = "single", options.# = 1, options[0].description = "", options[0].label = "A", rev = 2, status = "open", title = "Pick or explain"}
+set later 11s
+> {"type":"pi.status","tab_id":901,"agent":"working","waiting":false}
+  [panel:901] {"ok":true}
+  ~ tabs:90[0].agent = "working"
+  ~ tabs:90[0].bridge_at = <now> (changed)
+  ~ tabs:90[0].status_key = 1
+  ~ tabs:90[0].status_since = <now> (changed)
+  ~ tabs:90[0].unseen = false
+> {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · iota" "Waiting for you: Pick or explain" kind=waiting session=90 tab=901 item="ai-single-ft" rev=2 job="" front=false
+  [panel:901] {"ok":true}
+  ~ notifications.notices.items.# = 35
+  ~ notifications.notices.items[34] = {at = 1577837252000000000, claude = false, codex = false, from_mod = false, id = 73, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s90", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 90, summary = "", tab_id = 901, title = "iota"}
+  ~ notifications.notices.os_sent = 35
+  ~ tabs:90[0].agent = "idle"
+  ~ tabs:90[0].bridge_at = <now> (changed)
+  ~ tabs:90[0].status_key = 3
+  ~ tabs:90[0].status_since = <now> (changed)
+  ~ tabs:90[0].unseen = true
+> {"type":"action_items.set","tab_id":901,"items":[{"id":"ai-a","rev":1,"title":"Q1","mode":"open","allow_free_text":true},{"id":"ai-b","rev":1,"title":"Q2","mode":"open","allow_free_text":true}]}
+  [panel:901] {"ok":true}
+  ~ action_items:901[0].answer_text = ""
+  ~ action_items:901[0].id = "ai-a"
+  ~ action_items:901[0].status = "open"
+  ~ action_items:901[0].title = "Q1"
+  ~ action_items:901[1].id = "ai-b"
+  ~ action_items:901[1].mode = "open"
+  ~ action_items:901[1].options.# = 0
+  ~ action_items:901[1].options[0] gone
+  ~ action_items:901[1].rev = 1
+  ~ action_items:901[1].title = "Q2"
+set later 11s
+> {"type":"pi.status","tab_id":901,"agent":"working","waiting":false}
+  [panel:901] {"ok":true}
+  ~ tabs:90[0].agent = "working"
+  ~ tabs:90[0].bridge_at = <now> (changed)
+  ~ tabs:90[0].status_key = 1
+  ~ tabs:90[0].status_since = <now> (changed)
+  ~ tabs:90[0].unseen = false
+> {"type":"pi.status","tab_id":901,"agent":"idle","waiting":false}
+  ! notify "/tmp/proj · iota" "Waiting for you" kind=waiting session=90 tab=901 item="" rev=0 job="" front=false
+  [panel:901] {"ok":true}
+  ~ notifications.notices.items.# = 36
+  ~ notifications.notices.items[35] = {at = 1577837263000000000, claude = false, codex = false, from_mod = false, id = 74, job_id = "", kind = "waiting", machine = 0, pi_session_id = "s90", place = "/tmp/proj", project_id = 0, read = false, run_dir = "", session = 90, summary = "", tab_id = 901, title = "iota"}
+  ~ notifications.notices.os_sent = 36
+  ~ tabs:90[0].agent = "idle"
+  ~ tabs:90[0].bridge_at = <now> (changed)
+  ~ tabs:90[0].status_key = 3
+  ~ tabs:90[0].status_since = <now> (changed)
+  ~ tabs:90[0].unseen = true
+
+# -- saved: only what differs from the defaults, the old switch beside the groups for an older
+# build; read back; an old file's switch off is every group never, its kinds off stay quiet; the
+# defaults again save no bell
+fixture home
+fixture workspace
+as ui
+> {"type":"set_notifications","finished":false,"jobs":false,"os":false}
+  [ui] {"ok":true}
+  @ workspace.json layout.collapsed.# = 0
+  @ workspace.json layout.left_open = false
+  @ workspace.json layout.left_width = 300
+  @ workspace.json layout.panels.# = 0
+  @ workspace.json layout.right_open = false
+  @ workspace.json layout.right_width = 320
+  @ workspace.json open_sessions.# = 0
+  @ workspace.json projects.# = 0
+  @ workspace.json settings.bell.finished = false
+  @ workspace.json settings.bell.jobs = false
+  @ workspace.json settings.bell.macos.errors = "never"
+  @ workspace.json settings.bell.macos.finished = "never"
+  @ workspace.json settings.bell.macos.jobs = "never"
+  @ workspace.json settings.bell.macos.waiting = "never"
+  @ workspace.json settings.bell.os = false
+  @ workspace.json settings.bell.sound.errors = "basso"
+  @ workspace.json settings.bell.sound.waiting = "none"
+  @ workspace.json v = 1
+  ~ settings.settings.bell_off.# = 2
+  ~ settings.settings.bell_off[0] = "finished"
+  ~ settings.settings.bell_off[1] = "jobs"
+  ~ settings.settings.bell_os.errors = "never"
+  ~ settings.settings.bell_os.finished = "never"
+  ~ settings.settings.bell_os.jobs = "never"
+  ~ settings.settings.bell_os.waiting = "never"
+  ~ settings.settings.bell_os_off = true
+show snapshot settings.bell.finished settings.bell.jobs settings.bell.os settings.bell.macos.finished settings.bell.macos.waiting settings.bell.sound.errors settings.bell.sound.waiting
+  settings.bell.finished = false
+  settings.bell.jobs = false
+  settings.bell.os = false
+  settings.bell.macos.finished = never
+  settings.bell.macos.waiting = never
+  settings.bell.sound.errors = basso
+  settings.bell.sound.waiting = none
+set fresh_settings
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_off[1] gone
+  ~ settings.settings.bell_os.errors = "default"
+  ~ settings.settings.bell_os.finished = "default"
+  ~ settings.settings.bell_os.jobs = "default"
+  ~ settings.settings.bell_os.waiting = "default"
+  ~ settings.settings.bell_os_off = false
+  ~ settings.settings.bell_sound.errors = "default"
+  ~ settings.settings.bell_sound.waiting = "default"
+set restore
+  @ workspace.json settings.bell.macos.finished gone
+  ~ settings.settings.bell_off.# = 2
+  ~ settings.settings.bell_off[0] = "finished"
+  ~ settings.settings.bell_off[1] = "jobs"
+  ~ settings.settings.bell_os.errors = "never"
+  ~ settings.settings.bell_os.jobs = "never"
+  ~ settings.settings.bell_os.waiting = "never"
+  ~ settings.settings.bell_os_off = true
+  ~ settings.settings.bell_sound.errors = "basso"
+  ~ settings.settings.bell_sound.waiting = "none"
+show channels
+  Finished: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Waiting: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Error: behind bell=true os=false sound=Basso front bell=true os=false sound=None
+  Exited: behind bell=true os=false sound=Basso front bell=true os=false sound=None
+  Job_Finished: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Needs_You: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Failed: behind bell=false os=false sound=None front bell=false os=false sound=None
+> {"type":"set_notifications","macos":{"finished":"always","waiting":"background"},"sound":{"errors":"basso","waiting":"glass"}}
+  [ui] {"ok":true}
+  @ workspace.json settings.bell.macos.finished = "always"
+  @ workspace.json settings.bell.macos.waiting gone
+  @ workspace.json settings.bell.os gone
+  @ workspace.json settings.bell.sound.waiting = "glass"
+  ~ settings.settings.bell_os.finished = "always"
+  ~ settings.settings.bell_os.waiting = "default"
+  ~ settings.settings.bell_os_off = false
+  ~ settings.settings.bell_sound.waiting = "glass"
+show snapshot settings.bell.finished settings.bell.jobs settings.bell.os settings.bell.macos.finished settings.bell.macos.waiting settings.bell.sound.errors settings.bell.sound.waiting
+  settings.bell.finished = false
+  settings.bell.jobs = false
+  settings.bell.os = true
+  settings.bell.macos.finished = always
+  settings.bell.macos.waiting = background
+  settings.bell.sound.errors = basso
+  settings.bell.sound.waiting = glass
+set fresh_settings
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_off[1] gone
+  ~ settings.settings.bell_os.errors = "default"
+  ~ settings.settings.bell_os.finished = "default"
+  ~ settings.settings.bell_os.jobs = "default"
+  ~ settings.settings.bell_sound.errors = "default"
+  ~ settings.settings.bell_sound.waiting = "default"
+set restore
+  ~ settings.settings.bell_off.# = 2
+  ~ settings.settings.bell_off[0] = "finished"
+  ~ settings.settings.bell_off[1] = "jobs"
+  ~ settings.settings.bell_os.errors = "never"
+  ~ settings.settings.bell_os.finished = "always"
+  ~ settings.settings.bell_os.jobs = "never"
+  ~ settings.settings.bell_sound.errors = "basso"
+  ~ settings.settings.bell_sound.waiting = "glass"
+show channels
+  Finished: behind bell=false os=true sound=None front bell=false os=true sound=None
+  Waiting: behind bell=true os=true sound=Glass front bell=true os=false sound=None
+  Error: behind bell=true os=false sound=Basso front bell=true os=false sound=None
+  Exited: behind bell=true os=false sound=Basso front bell=true os=false sound=None
+  Job_Finished: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Needs_You: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Failed: behind bell=false os=false sound=None front bell=false os=false sound=None
+fixture file workspace.json "{\"v\":1,\"settings\":{\"bell\":{\"os\":false,\"jobs\":false}}}"
+set fresh_settings
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_off[1] gone
+  ~ settings.settings.bell_os.errors = "default"
+  ~ settings.settings.bell_os.finished = "default"
+  ~ settings.settings.bell_os.jobs = "default"
+  ~ settings.settings.bell_sound.errors = "default"
+  ~ settings.settings.bell_sound.waiting = "default"
+set restore
+  @ workspace.json layout.collapsed.# = 0
+  @ workspace.json layout.left_open = false
+  @ workspace.json layout.left_width = 300
+  @ workspace.json layout.panels.# = 0
+  @ workspace.json layout.right_open = false
+  @ workspace.json layout.right_width = 320
+  @ workspace.json open_sessions.# = 0
+  @ workspace.json projects.# = 0
+  @ workspace.json settings.bell.macos.errors = "never"
+  @ workspace.json settings.bell.macos.finished = "never"
+  @ workspace.json settings.bell.macos.jobs = "never"
+  @ workspace.json settings.bell.macos.waiting = "never"
+  ~ settings.settings.bell_off.# = 1
+  ~ settings.settings.bell_off[0] = "jobs"
+  ~ settings.settings.bell_os.errors = "never"
+  ~ settings.settings.bell_os.finished = "never"
+  ~ settings.settings.bell_os.jobs = "never"
+  ~ settings.settings.bell_os.waiting = "never"
+  ~ settings.settings.bell_os_off = true
+show channels
+  Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Waiting: behind bell=true os=false sound=Tink front bell=true os=false sound=None
+  Error: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Exited: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Finished: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Needs_You: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Job_Failed: behind bell=false os=false sound=None front bell=false os=false sound=None
+fixture file workspace.json "{\"v\":1,\"settings\":{\"bell\":{\"waiting\":false}}}"
+set fresh_settings
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_os.errors = "default"
+  ~ settings.settings.bell_os.finished = "default"
+  ~ settings.settings.bell_os.jobs = "default"
+  ~ settings.settings.bell_os.waiting = "default"
+  ~ settings.settings.bell_os_off = false
+set restore
+  @ workspace.json layout.collapsed.# = 0
+  @ workspace.json layout.left_open = false
+  @ workspace.json layout.left_width = 300
+  @ workspace.json layout.panels.# = 0
+  @ workspace.json layout.right_open = false
+  @ workspace.json layout.right_width = 320
+  @ workspace.json open_sessions.# = 0
+  @ workspace.json projects.# = 0
+  @ workspace.json settings.bell.macos.waiting = "never"
+  @ workspace.json settings.bell.sound.waiting = "none"
+  ~ settings.settings.bell_off.# = 1
+  ~ settings.settings.bell_off[0] = "waiting"
+  ~ settings.settings.bell_os.waiting = "never"
+  ~ settings.settings.bell_sound.waiting = "none"
+show channels
+  Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Waiting: behind bell=false os=false sound=None front bell=false os=false sound=None
+  Error: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Exited: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Job_Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Needs_You: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Job_Failed: behind bell=true os=true sound=None front bell=true os=false sound=None
+fixture file workspace.json "{\"v\":1,\"settings\":{\"bell\":{\"os\":true}}}"
+set fresh_settings
+  ~ settings.settings.bell_off.# = 0
+  ~ settings.settings.bell_off[0] gone
+  ~ settings.settings.bell_os.waiting = "default"
+  ~ settings.settings.bell_sound.waiting = "default"
+set restore
+show channels
+  Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Waiting: behind bell=true os=true sound=Tink front bell=true os=false sound=None
+  Error: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Exited: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Job_Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
+  Job_Needs_You: behind bell=true os=true sound=None front bell=true os=false sound=None
+  Job_Failed: behind bell=true os=true sound=None front bell=true os=false sound=None
+> {"type":"set_notifications","dock":false}
+  [ui] {"ok":true}
+  @ workspace.json layout.collapsed.# = 0
+  @ workspace.json layout.left_open = false
+  @ workspace.json layout.left_width = 300
+  @ workspace.json layout.panels.# = 0
+  @ workspace.json layout.right_open = false
+  @ workspace.json layout.right_width = 320
+  @ workspace.json open_sessions.# = 0
+  @ workspace.json projects.# = 0
+  @ workspace.json settings.bell.dock = false
+  @ workspace.json settings.bell.os gone
+  ~ settings.settings.bell_dock_off = true
+> {"type":"set_notifications","dock":true}
+  [ui] {"ok":true}
+  @ workspace.json settings.bell.dock gone
+  ~ settings.settings.bell_dock_off = false

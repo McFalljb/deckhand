@@ -749,7 +749,7 @@ lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `d
 ../tools/deckhand-mod-host/  supervised Lua mod host child process
 ../examples/mods/   dogfood Lua mods (blocked-permission-bell, finished-sessions-panel, worktree-session, git-fetch-all)
 core/jobs*.odin, ui_jobs.odin, ui_job_sheet.odin  jobs
-core/loop_findings.odin  loop v4's findings: the store (<data dir>/loop/findings.json), the states and the only move between them (loop_transition), seeding the retro fixes
+core/loop_findings.odin  loop v4's findings: the store (<data dir>/loop/findings.json) of each Case's fix facts (PR attempts, the change seen live, the measurement; status derived), its typed operations, seeding the retro fixes
 core/update*.odin, ui_update.odin  Deckhand's own updates
 core/agent_status.odin  each terminal tab's status (OSC 7501, the bridge), unread, roll-ups
 core/notify.odin, ui_bell.odin  the bell

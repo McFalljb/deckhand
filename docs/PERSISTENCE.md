@@ -290,12 +290,18 @@ Other files of the core and the window:
   one is refused until it is fixed or removed. Their status, version and linger are not saved:
   each link finds them again.
 - `<data dir>/loop/findings.json` (`0600`): loop v4's findings (`src/core/loop_findings.odin`):
-  `{"version": 1, "findings": [{id, v, state, phase, …}]}`, at most 300 and 2 MiB; a Done one
-  goes 180 days after its last change, or sooner, oldest first, when the list or the file is full.
-  Every change bumps the finding's `v` and is written atomically; a state changes only by a move
-  the transition table lists. An entry that cannot be read is skipped and the file copied aside
-  (`.unreadable-<time>`) before the next write; one that cannot be read at all is moved aside; a
-  file from a newer Deckhand (`version` above 1) is read as far as it goes and copied aside too.
+  `{"version": 1, "findings": [{id, v, case_id, seed, target, attempts (each with its PR, merge,
+  when it was seen live and its measurement), decision, history, …}], "seeded": [merge commits]}`.
+  One finding per Case, per seed and per open target; at most 300 and 2 MiB; a Done one goes 180
+  days after its last change, or sooner, oldest first, when the list or the file is full; `seeded`
+  keeps every seeded commit, so a pruned seed is not seeded again. Facts are written only by the
+  store's operations: a merge is not taken as live until that commit is seen running, and a fix seen
+  live stays recorded while other attempts start, fail, stop or are reverted. Every change bumps the
+  finding's `v`, is read back as a restart would read it and checked before it is written
+  atomically; a refused change writes nothing. An entry that cannot be read is skipped and the file
+  copied aside (`.unreadable-<time>`) before the next write; one that cannot be read at all is moved
+  aside; a file from a newer Deckhand (`version` above 1) is read as far as it goes and copied aside
+  too.
 - `<data dir>/machine-install/`: temporary downloads of an install or update on another machine
   (`machine_install`), removed when it ends and at the next start.
 - `<data dir>/core/`: the installed copies of Deckhand Core.app, `current` and `previous`, and

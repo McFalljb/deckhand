@@ -768,7 +768,7 @@ atlas_prob_scan_groups :: proc(ctx: ^Prob_Ctx, sql_fn: proc(string, runtime.Allo
 				if rsid := atlas_prob_root_key(ctx, sid, spath, parent_sid); rsid != "" {
 					// Freeze only row identities, one per distinct detector root. This
 					// sample must never cap the numerator or denominator.
-					if track_ops && len(g.sessions) < len(g.hit_rows) && rsid not_in g.sessions && sq.column_int64(st, 11) != 0 {
+					if track_ops && len(g.sessions) < len(g.hit_rows) && rsid not_in g.sessions {
 						g.hit_rows[len(g.sessions)] = sq.column_int64(st, 10)
 					}
 					g.sessions[rsid] = {}
@@ -787,7 +787,7 @@ atlas_prob_scan_groups :: proc(ctx: ^Prob_Ctx, sql_fn: proc(string, runtime.Allo
 					tool := sq.column_int64(st, 9)
 					if g.cur_calls == 1 do g.hit_tool = tool
 					else if tool != g.hit_tool do g.hit_tool = 0
-					if turn_idx < 1 || !memory_session_id_valid(sid) do g.hit_tool = 0
+					if turn_idx < 1 || !memory_session_id_valid(sid) || sq.column_int64(st, 11) == 0 do g.hit_tool = 0
 					if op := sq.column_text(st, 1); op != "" {
 						op_k := strings.clone(op, context.temp_allocator)
 						oa := g.ops[op_k]

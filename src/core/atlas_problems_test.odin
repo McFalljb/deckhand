@@ -4966,7 +4966,7 @@ atlas_fix_capture_closed_window_and_bridge :: proc(t: ^testing.T) {
 	start := (now - 14*86400)*1000
 	for tool in ([]string{"bash", "read"}) {
 		for i in 0 ..< 3 {
-			ap_insert_call(db, {source_id = i == 0 ? pi : peer, ts_ms = i == 0 ? start : now*1000, tool_name = tool, is_error = true, err_sig = fmt.tprintf("%s:exit_2", tool), turn_idx = 1})
+			ap_insert_call(db, {source_id = i == 0 ? pi : peer, ts_ms = i == 0 ? start : now*1000, call_id_hash = i64(i+1), tool_name = tool, is_error = true, err_sig = fmt.tprintf("%s:exit_2", tool), turn_idx = 1})
 		}
 	}
 	for src in ([]i64{pi, cl}) do ap_insert_call(db, {source_id = src, ts_ms = start, call_id_hash = 42, is_bridge_id = true, is_polling = true})
@@ -4996,5 +4996,32 @@ atlas_fix_capture_closed_window_and_bridge :: proc(t: ^testing.T) {
 			testing.expect_value(t, p.fix.opportunities, p.fix.tool == "bash" ? n+5 : 3)
 		}
 		testing.expect_value(t, got, 2)
+	}
+}
+
+// An unidentifiable hit disqualifies the whole Fix group, not the ordinary
+// recurring failure, regardless of which root the detector sees first.
+@(test)
+atlas_fix_capture_rejects_unidentified_hits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := ap_test_dir("fix-missing-id")
+	defer { os.remove_all(dir); delete(dir) }
+	db, err := memory_open_db(fmt.tprintf("%s/index.db", dir), from_worker = true)
+	if !testing.expect(t, err == "" && db != nil) do return
+	defer sq.close(db)
+	now := time.time_to_unix(time.now())
+	snap := Atlas_Problems_Refresh_Snap{scope = {allow_pi = true}, now_s = now}
+	for i in 0 ..< 3 {
+		src := ap_insert_source(db, {path = fmt.tprintf("%s/%d", dir, i), harness = "pi", tool_calls_ver = TOOL_CALLS_SCHEMA_VER})
+		ap_insert_call(db, {source_id = src, ts_ms = (now - i64(2-i)*86400)*1000, call_id_hash = i64(i+1), is_error = true, err_sig = "bash:exit_2", turn_idx = 1})
+	}
+	for missing in 1 ..= 2 {
+		testing.expect_value(t, sq.exec(db, fmt.tprintf("UPDATE tool_calls SET call_id_hash=CASE WHEN id=%d THEN 0 ELSE id END", missing)), "")
+		testing.expect_value(t, sq.exec(db, "BEGIN DEFERRED"), "")
+		defer sq.rollback(db)
+		probs, _, why := atlas_problems_detect_ex(db, snap.scope, 14, "", now, 0, TOOL_CALLS_RETENTION_DAYS, manage_txn = false)
+		p, found := ap_find_problem(probs[:], "recurring_failure", "bash:exit_2")
+		if !testing.expect(t, why == "" && found && p.count == 3) do return
+		testing.expectf(t, !atlas_fix_capture(db, snap, probs[:], 3), "missing call hash at position %d was accepted", missing)
 	}
 }

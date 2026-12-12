@@ -3235,6 +3235,10 @@ ATLAS_FIX_STALE :: "The detector observation changed or expired. Refresh Cases a
 // No second database open (or all-account query) occurs on a scoped worker.
 @(private = "package")
 atlas_fix_load_hits :: proc(ctx: ^Investigate_Async_Context, alloc: runtime.Allocator) -> bool {
+	// Snapshot the same normalization inputs as memory_sync_job_make on the
+	// core thread. The worker must not resolve a different home mid-run.
+	home := os.get_env("HOME", alloc)
+	real_home := strings.clone(fs_real(home), alloc)
 	sync.guard(&atlas_cases_mu)
 	if !atlas_fix_db_current_locked(ctx.fix.capture) do return false
 	st, err := sq.prepare(atlas_cases_cache.fix_db, `
@@ -3257,7 +3261,7 @@ atlas_fix_load_hits :: proc(ctx: ^Investigate_Async_Context, alloc: runtime.Allo
 		ctx.fix_sources[ctx.fix_count] = {
 			path = strings.clone(path, alloc), harness = strings.clone(sq.column_text(st, 3), alloc), sid = strings.clone(sid, alloc),
 			stamp = {size = sq.column_int64(st, 5), mtime = sq.column_int64(st, 6), inode = u64(sq.column_int64(st, 7))},
-			hit = {sq.column_int64(st, 8), sq.column_int64(st, 9), int(sq.column_int64(st, 10)), target.tool, target.key},
+			hit = {sq.column_int64(st, 8), sq.column_int64(st, 9), int(sq.column_int64(st, 10)), target.tool, target.key, home, real_home},
 		}
 		ctx.fix_count += 1
 		if sq.step(st) != sq.DONE do return false

@@ -2621,6 +2621,8 @@ atlas_investigate_hit_pair :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := inv_test_setup("hit-pair")
 	defer inv_test_teardown(&env)
+	home := fmt.tprintf("%s/fakeacct", env.root)
+	real_home := fmt.tprintf("%s/resolved", env.root)
 	for harness in ([]string{"pi", "claude"}) {
 		for mixed in ([]bool{true, false}) {
 			path := fmt.tprintf("%s/%s-%v.jsonl", env.root, harness, mixed)
@@ -2636,15 +2638,16 @@ atlas_investigate_hit_pair :: proc(t: ^testing.T) {
 				       `{"type":"tool_use","name":"Bash","id":"call-a","input":{"command":"test"}}]}}` + "\n" +
 				       `{"type":"user","timestamp":"2026-12-11T01:00:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-a","is_error":true,"content":"error: build failed"}]}}` + "\n"}, context.temp_allocator)
 			}
+			body, _ = strings.replace_all(body, "error: build failed", fmt.tprintf("error: build failed for fakeacct in %s and %s", home, real_home), context.temp_allocator)
 			_ = os.write_entire_file(path, transmute([]u8)body)
 			src := Memory_Source{path = path, root_real = env.root, kind = "transcript", harness = harness}
 			parse := harness == "pi" ? memory_chunk_pi_transcript : memory_chunk_claude_transcript
-			_, _, _, stamp, stats, ok := parse(src, context.temp_allocator, true, nil, "", "")
+			_, _, _, stamp, stats, ok := parse(src, context.temp_allocator, true, nil, home, real_home)
 			if !testing.expect(t, ok && len(stats.tool_call_rows) == 1) do return
 			row := stats.tool_call_rows[0]
-			testing.expect(t, row.turn_idx == 1 && row.is_error && row.err_sig != "")
+			testing.expect(t, row.turn_idx == 1 && row.is_error && strings.contains(row.err_sig, "<user>") && strings.contains(row.err_sig, "~ and ~"))
 			fd, _, _ := memory_open_regular_fd(path, false)
-			hit := Memory_Hit{row.call_id_hash, row.ts_ms, row.turn_idx, row.tool_name, row.err_sig}
+			hit := Memory_Hit{row.call_id_hash, row.ts_ms, row.turn_idx, row.tool_name, row.err_sig, home, real_home}
 			win := memory_read_transcript_turn_window(fd, stamp, harness, path, 1, 1, true, nil, context.temp_allocator, &hit)
 			posix.close(fd)
 			if !testing.expect(t, win.ok && len(win.turns) == 1) do return

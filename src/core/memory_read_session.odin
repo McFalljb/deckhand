@@ -540,6 +540,7 @@ Memory_Hit :: struct {
 	call_hash, ts_ms: i64,
 	indexed_turn:     int,
 	tool, key:        string,
+	home, real_home:  string,
 }
 
 // Streams prose turns [from_turn..to_turn] (and optional redacted tool calls/results anchored to
@@ -632,7 +633,7 @@ memory_read_transcript_turn_window :: proc(
 
 	if hit != nil {
 		if hit.call_hash == 0 || !include_tools || (harness != "claude" && harness != "pi") do return res
-		tool_tracker_init(&sctx.tracker, "", "", alloc)
+		tool_tracker_init(&sctx.tracker, hit.home, hit.real_home, alloc)
 	}
 	match_call :: proc(c: ^Scan_Ctx, part: json.Object, inp: json.Value, ts: i64) {
 		id := string(part["id"].(json.String) or_else "")

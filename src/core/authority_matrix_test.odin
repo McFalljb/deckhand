@@ -178,8 +178,8 @@ am_row :: proc(t: ^testing.T, b: ^strings.Builder, row: string, cmd: Command, co
 // What no golden update may loosen: nobody's caller and an app's program send nothing; another
 // machine never sends this Mac's user's commands; agents, scripts, tabs, apps, pages and mods never
 // send the user's or Deckhand's own (the tab host its reports, TAB_HOST_COMMANDS, and those only);
-// every machine_* command is this Mac's user's, and so is copy_control_token; a browser or another
-// machine never sends a pi tab's reports (pi.session, pi.status).
+// every machine_* command is this Mac's user's, and so are copy_control_token and AM_USER_HERE; a
+// browser or another machine never sends a pi tab's reports (pi.session, pi.status).
 @(private = "file")
 am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who, cells: map[string]string) {
 	refused :: proc(t: ^testing.T, row: string, cells: map[string]string, why: string, cols: ..string) {
@@ -197,10 +197,98 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	testing.expectf(t, (cells["host"] == "Y") == listed, "%s: the tab host sends TAB_HOST_COMMANDS and nothing else (host %s)", row, cells["host"])
 	if strings.has_prefix(command_type(cmd), "machine_") do testing.expectf(t, who == .User_Here, "%s: a machine_* command is this Mac's user's (who %v)", row, who)
 	if row == "copy_control_token" do testing.expectf(t, who == .User_Here, "%s: a control token is this Mac's user's (who %v)", row, who)
+	for x in AM_USER_HERE do if row == x do testing.expectf(t, who == .User_Here, "%s: this Mac's user's, never a hub's or a browser's (who %v)", row, who)
 	if who == .Report do refused(t, row, cells, "a pi tab's report", "hub", "lhub", "web")
 	// a mod, whatever its caps: nothing above its ceiling, nothing denied to mods (mod_caller.odin)
 	if who != .Query && who != .Anyone && who != .Own_Session do refused(t, row, cells, "above a mod's ceiling", "modall", "mod")
 	for d in MOD_DENIED_COMMANDS do if d == command_type(cmd) do refused(t, row, cells, "denied to mods", "modall", "mod")
+}
+
+// What bounds what other machines and agents may do here (the confirmation policy, the pi jobs
+// run, the folders, a job's sheet, the accounts new tabs start with, the session holder, update
+// checks, notifications), a mod's prompt and the browser bars: this Mac's user's.
+@(private = "file")
+AM_USER_HERE := [?]string {
+	"set_confirm_policy", "set_pi_path", "set_home_dir", "set_folder", "job_save",
+	"add_claude_account", "set_claude_account_default", "add_antigravity_account", "set_antigravity_account_default",
+	"holder_replace", "set_update_check", "set_notify", "mod_ui_prompt_reply",
+	"browser_permission", "browser_dialog", "browser_upload_answer", "browser_popup", "browser_download", "browser_external", "browser_agent_take_over",
+}
+
+// AM_USER_HERE run for real (no probe) by a hub's caller, by this Mac's ui while a hub holds the
+// link, and by a browser: each refused at the gate, and nothing changes (no setting, no file).
+@(test)
+user_here_refused_changes_nothing :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	settings_defaults()
+	dir := tk_dir(t, "dh-uh")
+	cmds := []Command {
+		Set_Confirm_Policy{caller = .Control, class = .Delete, mode = .Auto},
+		Set_Pi_Path{path = "/tmp/planted-pi"},
+		Set_Home_Dir{path = dir},
+		Set_Folder{kind = .Jobs, path = dir},
+		Job_Save{path = fmt.tprintf("%s/job.md", dir), text = "---\nname: x\n---\n"},
+		Add_Claude_Account{dir = dir, harness = .Claude},
+		Set_Claude_Account_Default{account = dir, harness = .Claude},
+		Add_Antigravity_Account{dir = dir},
+		Set_Antigravity_Account_Default{account = dir},
+		Holder_Replace{stop = true},
+		Set_Update_Check{on = false},
+		Set_Notify{on = false},
+		Mod_UI_Prompt_Reply{request_id = 1, accepted = true},
+		Browser_Permission{tab_id = 101, allow = true},
+		Browser_Dialog{tab_id = 101, ok = true},
+		Browser_Upload_Answer{tab_id = 101, allow = true},
+		Browser_Popup{tab_id = 101, open = true},
+		Browser_Download{download_id = 1, op = .Allow},
+		Browser_External{tab_id = 101},
+		Browser_Agent_Take_Over{tab_id = 101, on = true},
+	}
+	testing.expect_value(t, len(cmds), len(AM_USER_HERE))
+	@(static) hub_link: Window_Link
+	hub_link = {hub = true}
+	Case :: struct {
+		caller:   Caller,
+		link_hub: bool,
+	}
+	for c in ([]Case{{{kind = .UI, hub = true}, false}, {{kind = .UI}, true}, {{kind = .UI, web = true}, false}}) {
+		for cmd in cmds {
+			v := state.version
+			old := window_link_swap_for_test(c.link_hub ? &hub_link : nil)
+			r := run_command(cmd, c.caller)
+			window_link_swap_for_test(old)
+			testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%s as %v (link a hub's %v): %v", command_type(cmd), c.caller, c.link_hub, r)
+			testing.expectf(t, state.version == v, "%s: State changed", command_type(cmd))
+		}
+	}
+	testing.expect_value(t, state.settings.confirm[.Control][.Delete], Confirm_Mode.Ask)
+	testing.expect_value(t, state.settings.pi_path, "")
+	testing.expect(t, state.settings.home_dir != dir && state.settings.folders[.Jobs] != dir, "no folder moved")
+	testing.expect(t, !state.settings.notify_off, "notifications still on")
+	entries, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+	testing.expectf(t, len(entries) == 0, "nothing written: %v", entries)
+}
+
+// What a hub's or a browser's caller is listed (list_commands, describe, the hellos' methods) is
+// what the gate lets it send: never a pi tab's reports. This Mac's ui: listed.
+@(test)
+pi_reports_listed_as_allowed :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	@(static) hub_link: Window_Link
+	hub_link = {hub = true}
+	web := web_hello_data("Phone")
+	for type in ([]string{"pi.session", "pi.status"}) {
+		spec := command_spec(type)^
+		testing.expectf(t, caller_may_list({kind = .UI}, spec) && hello_method({kind = .UI}, spec), "%s: this Mac's ui", type)
+		testing.expectf(t, !caller_may_list({kind = .UI, hub = true}, spec), "%s: listed for a hub", type)
+		testing.expectf(t, !caller_may_list({kind = .UI, web = true}, spec), "%s: listed for a browser", type)
+		old := window_link_swap_for_test(&hub_link)
+		by_link := caller_may_list({kind = .UI}, spec)
+		window_link_swap_for_test(old)
+		testing.expectf(t, !by_link, "%s: listed for a hub by the link", type)
+		testing.expectf(t, !hello_method({kind = .UI, hub = true}, spec), "%s: in a hub's hello", type)
+		testing.expectf(t, !strings.contains(web, fmt.tprintf(`"%s"`, type)), "%s: in a browser's hello: %s", type, web)
+	}
 }
 
 @(test)

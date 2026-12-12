@@ -250,6 +250,24 @@ core_handover_refusals :: proc(t: ^testing.T) {
 	testing.expect(t, !r.ok && strings.contains(r.error, "no current core"), r.error)
 	r = run_command(Core_Handover{to = "/bin/sh"}, {kind = .UI})
 	testing.expect(t, !r.ok && strings.contains(r.error, "unknown target"), r.error)
+	// a browser never hands this core over; another machine only to current (its Update's), never
+	// to previous (it sticks: a quiet downgrade) or anything else, by its caller or the link alone
+	r = run_command(Core_Handover{to = "current"}, {kind = .UI, web = true})
+	testing.expect(t, !r.ok && r.error == "not allowed for this caller", r.error)
+	for to in ([]string{"previous", "self"}) {
+		r = run_command(Core_Handover{to = to}, {kind = .UI, hub = true})
+		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%s: %s", to, r.error)
+		when TEST_HOOKS {
+			@(static) hub_link: Window_Link
+			hub_link = {hub = true}
+			old := window_link_swap_for_test(&hub_link)
+			r = run_command(Core_Handover{to = to}, {kind = .UI})
+			window_link_swap_for_test(old)
+			testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%s by the link: %s", to, r.error)
+		}
+	}
+	r = run_command(Core_Handover{to = "current"}, {kind = .UI, hub = true})
+	testing.expect(t, !r.ok && strings.contains(r.error, "no current core"), r.error) // past the caller's check
 	testing.expect(t, !core_handover_pending())
 }
 

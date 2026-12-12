@@ -1523,6 +1523,18 @@ socket_copy_control_token :: proc(t: ^testing.T) {
 		r := core.run_command(core.Copy_Control_Token{}, c)
 		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%v: %v", c, r)
 	}
+	// only onto this Mac's own window's clipboard: with a browser's link (Deckhand's own caller,
+	// past the gate) or no window, no token is minted and nothing says it was copied
+	when core.TEST_HOOKS {
+		l := core.window_link_swap_for_test(nil)
+		rn := core.run_command(core.Copy_Control_Token{}, sk_ui)
+		testing.expectf(t, !rn.ok, "no window: %v", rn)
+		core.window_link_swap_for_test(l)
+		l.web = true
+		rn = core.run_command(core.Copy_Control_Token{}, {kind = .Internal})
+		l.web = false
+		testing.expectf(t, !rn.ok, "a browser's link: %v", rn)
+	}
 	testing.expect_value(t, clip, "")
 	r := core.run_command(core.Copy_Control_Token{}, sk_ui)
 	testing.expect(t, r.ok, r.error)

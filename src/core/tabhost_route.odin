@@ -105,9 +105,10 @@ Host_Wait :: struct {
 
 @(private = "file")
 Host_Calling :: struct {
-	id:         string, // the call's (temp)
-	request_id: u64,
-	ended:      bool, // the window ended the request while its call ran: no wait after a pending answer
+	id:           string, // the call's (temp)
+	request_id:   u64,
+	ended:        bool, // the window ended the request while its call ran: no wait after a pending answer
+	data_private: bool, // tab_host_data_private of its command: its finished is private whatever the window says
 }
 
 @(private = "file")
@@ -139,7 +140,7 @@ tab_host_call :: proc(cmd: Command, caller: Caller, request_id: u64, tab_id: u64
 	if host.calling == nil do host.calling = make([dynamic]Host_Calling, heap)
 	host.next += 1
 	id := fmt.tprintf("h%d", host.next)
-	append(&host.calling, Host_Calling{id = id, request_id = request_id})
+	append(&host.calling, Host_Calling{id = id, request_id = request_id, data_private = tab_host_data_private(cmd)})
 	window_link_flush() // what earlier commands changed reaches the replica first: the window's part reads it
 	sent := window_link_send(tab_host_msg_call(id, cmd, caller, request_id, tab_id))
 	// in process the window answered while it was sent: pump past the per-pump cap until its answer;
@@ -281,7 +282,7 @@ tab_host_finished_msg :: proc(obj: json.Object, text: string) {
 	// after that answer, so no second finished
 	for i := len(host.calling) - 1; i >= 0; i -= 1 do if c := &host.calling[i]; c.request_id == rid && !c.ended {
 		c.ended = true
-		emit_event(Finished_Event{request_id = rid, result = r, private = private})
+		emit_event(Finished_Event{request_id = rid, result = r, private = private || c.data_private})
 		return
 	}
 	// one the window ended before the core read its call's answer (M4: the finished came first):

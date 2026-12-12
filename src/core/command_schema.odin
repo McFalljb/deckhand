@@ -23,9 +23,20 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if caller.job_run != 0 && job_command_type(s.type) do return false // a job run's connection (jobs_control.odin)
 	if s.who == .User_Here && caller_from_hub(caller) do return false
 	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
+	if s.who == .Report && pi_report_refused(caller) do return false
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
 	if caller.kind == .Panel && (s.who == .Claude) != caller.claude && (s.who == .Claude || s.who == .Report || s.who == .Bridge) do return false
 	if caller.kind == .Panel && caller.claude && strings.has_prefix(s.type, "pi_tab_") do return false
+	return true
+}
+
+// Whether a hello's methods name `s` for its caller: a framed connection's (hub: another machine's
+// core) or a paired browser's (web). A hello is answered on a connection's thread: the caller's own
+// flags only, never the attached link's.
+hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
+	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
+	if caller.web && !web_may_run(s.type, s.who) do return false
+	if s.who == .Report && (caller.hub || caller.web) do return false // a pi tab's reports (pi_report_refused)
 	return true
 }
 

@@ -135,15 +135,10 @@ claude_reload_counts :: proc(update: bool, harness := Harness.Claude) -> (n: Rel
 
 claude_bar_shows :: proc(update: bool, harness := Harness.Claude) -> bool {
 	switch harness {
-	case .Codex:
-		info := state.reload.codex
+	case .Codex, .Copilot:
+		info := harness == .Codex ? state.reload.codex : state.reload.copilot
 		if update || info.dismissed do return false
-		n := claude_reload_counts(false, .Codex)
-		return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || info.from_save
-	case .Copilot:
-		info := state.reload.copilot
-		if update || info.dismissed do return false
-		n := claude_reload_counts(false, .Copilot)
+		n := claude_reload_counts(false, harness)
 		return n.idle + n.busy + n.no_bridge + n.queued + n.reloading > 0 || info.from_save
 	case .Agy: return false // no settings bar yet
 	case .Claude, .Pi: // Claude Code's bars, below
@@ -175,9 +170,8 @@ claude_reload_silent_tab :: proc(update: bool) -> (tab: ^Tab, why: string) {
 // The bar's text, and whether its Restart button shows.
 claude_reload_message :: proc(update: bool, harness := Harness.Claude) -> (msg: string, can: bool) {
 	switch harness {
-	case .Codex:   return codex_reload_message()
-	case .Copilot: return copilot_reload_message()
-	case .Agy:     return "", false
+	case .Codex, .Copilot: return start_only_reload_message(harness)
+	case .Agy:             return "", false
 	case .Claude, .Pi: // Claude Code's, below
 	}
 	n := claude_reload_counts(update)
@@ -205,49 +199,28 @@ claude_reload_message :: proc(update: bool, harness := Harness.Claude) -> (msg: 
 	return fmt.tprintf("%s — new Claude tabs use it", head), false
 }
 
-// The Codex bar's text (changed Codex files a running Codex reads only at start), and whether its
-// Restart button shows.
-codex_reload_message :: proc() -> (msg: string, can: bool) {
-	n := claude_reload_counts(false, .Codex)
-	head := "Codex settings changed"
+// The Codex or Copilot bar's text (changed files a running one reads only at start), and whether
+// its Restart button shows.
+@(private = "file")
+start_only_reload_message :: proc(harness: Harness) -> (msg: string, can: bool) {
+	n := claude_reload_counts(false, harness)
+	name := harness_short(harness)
+	head := fmt.tprintf("%s settings changed", name)
 	switch {
 	case n.idle > 0:
-		msg = fmt.tprintf("%s — Restart %d idle Codex %s", head, n.idle, tabs_word(n.idle))
+		msg = fmt.tprintf("%s — Restart %d idle %s %s", head, n.idle, name, tabs_word(n.idle))
 		if n.busy > 0 do msg = fmt.tprintf("%s · %d busy when idle", msg, n.busy)
 		return msg, true
 	case n.busy > 0:
-		return fmt.tprintf("%s — %d busy Codex %s restart when idle", head, n.busy, tabs_word(n.busy)), true
+		return fmt.tprintf("%s — %d busy %s %s restart when idle", head, n.busy, name, tabs_word(n.busy)), true
 	case n.queued > 0:
-		return fmt.tprintf("Restarting Codex — %d %s wait until idle", n.queued, tabs_word(n.queued)), false
+		return fmt.tprintf("Restarting %s — %d %s wait until idle", name, n.queued, tabs_word(n.queued)), false
 	case n.reloading > 0:
-		return fmt.tprintf("Restarting %d Codex %s…", n.reloading, tabs_word(n.reloading)), false
+		return fmt.tprintf("Restarting %d %s %s…", n.reloading, name, tabs_word(n.reloading)), false
 	case n.no_bridge > 0:
 		// no conversation yet (SessionStart comes with the first prompt), or hooks not running
 		one := n.no_bridge == 1
-		return fmt.tprintf("%s — %d Codex %s %s no conversation yet: new settings apply when you restart %s", head, n.no_bridge, tabs_word(n.no_bridge), one ? "has" : "have", one ? "it" : "them"), false
+		return fmt.tprintf("%s — %d %s %s %s no conversation yet: new settings apply when you restart %s", head, n.no_bridge, name, tabs_word(n.no_bridge), one ? "has" : "have", one ? "it" : "them"), false
 	}
-	return fmt.tprintf("%s — new Codex tabs use it", head), false
-}
-
-// The Copilot bar's text (changed Copilot files a running Copilot reads only at start), and whether
-// its Restart button shows.
-copilot_reload_message :: proc() -> (msg: string, can: bool) {
-	n := claude_reload_counts(false, .Copilot)
-	head := "Copilot settings changed"
-	switch {
-	case n.idle > 0:
-		msg = fmt.tprintf("%s — Restart %d idle Copilot %s", head, n.idle, tabs_word(n.idle))
-		if n.busy > 0 do msg = fmt.tprintf("%s · %d busy when idle", msg, n.busy)
-		return msg, true
-	case n.busy > 0:
-		return fmt.tprintf("%s — %d busy Copilot %s restart when idle", head, n.busy, tabs_word(n.busy)), true
-	case n.queued > 0:
-		return fmt.tprintf("Restarting Copilot — %d %s wait until idle", n.queued, tabs_word(n.queued)), false
-	case n.reloading > 0:
-		return fmt.tprintf("Restarting %d Copilot %s…", n.reloading, tabs_word(n.reloading)), false
-	case n.no_bridge > 0:
-		one := n.no_bridge == 1
-		return fmt.tprintf("%s — %d Copilot %s %s no conversation yet: new settings apply when you restart %s", head, n.no_bridge, tabs_word(n.no_bridge), one ? "has" : "have", one ? "it" : "them"), false
-	}
-	return fmt.tprintf("%s — new Copilot tabs use it", head), false
+	return fmt.tprintf("%s — new %s tabs use it", head, name), false
 }

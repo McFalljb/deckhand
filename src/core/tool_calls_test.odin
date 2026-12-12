@@ -1190,6 +1190,7 @@ tool_calls_retry_after_claude_account_read_failure :: proc(t: ^testing.T) {
 	path := fmt.tprintf("%s/projects/sample/session.jsonl", acct)
 	now := time.time_to_unix(time.now())
 	testing.expect(t, tk_write(path, fmt.tprintf(
+		`{{"type":"custom-title","customTitle":"Retry session"}}`+"\n"+
 		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"retryneedle"}}}}`+"\n"+
 		`{{"type":"assistant","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":"toolu_retry_001","name":"Bash","input":{{"command":"ls"}}}}]}}}}`+"\n"+
 		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_retry_001","content":"ok"}}]}}}}`+"\n",
@@ -1219,6 +1220,21 @@ tool_calls_retry_after_claude_account_read_failure :: proc(t: ^testing.T) {
 		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM session_stats"), blocked ? i64(0) : i64(1))
 		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(1))
 		testing.expect_value(t, tc_q_int(db, "SELECT source_id FROM sources JOIN tool_calls USING(source_id)"), memory_source_id_for_path(path))
+		if blocked {
+			testing.expect_value(t, tc_q_int(db, "SELECT inode FROM sources"), i64(sb.st_ino))
+			// Inspect the failed pass without letting memory_sessions launch a fresh sync.
+			memory_sync_shutdown()
+			defer memory_sync_reset()
+			ui := Caller{kind = .UI}
+			day := date_from_ns(stamp_of_stat(&sb).mtime)
+			scoped := run_command(Memory_Sessions{harness = "claude"}, ui)
+			testing.expect(t, scoped.ok && strings.contains(scoped.data, `"total":0`), "alias must not see the original account's session")
+			all := run_command(Memory_Sessions{all_accounts = true}, ui)
+			testing.expect(t, all.ok && strings.contains(all.data, "Retry session"))
+			testing.expect(t, strings.contains(all.data, fmt.tprintf(`"date":%q`, day)), "titled session should retain its file date without stats")
+			since := run_command(Memory_Sessions{all_accounts = true, since = day}, ui)
+			testing.expect(t, since.ok && strings.contains(since.data, `"total":1`), "since filter should use the retained file date")
+		}
 	}
 	r := run_command(Memory_Search{query = "retryneedle", harness = "claude"}, Caller{kind = .UI})
 	testing.expect(t, r.ok && strings.contains(r.data, `"total":1`), "original account should find the recovered transcript")

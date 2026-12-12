@@ -2073,7 +2073,8 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.sel_src_tc_keys, errs[18] = sq.prepare_any(db, "SELECT call_id_hash, ts_ms, tool_id, arg_hash FROM tool_calls WHERE source_id = ?1")
 	s.sel_tool_str, errs[19] = sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
 	s.ins_tool_str, errs[20] = sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
-	s.invalidate_src, errs[21] = sq.prepare_any(db, "UPDATE sources SET mtime_ns = 0, size = 0, inode = 0 WHERE path = ?1")
+	// Discovery skips empty files, so size alone forces a retry and preserves the session's fallback date.
+	s.invalidate_src, errs[21] = sq.prepare_any(db, "UPDATE sources SET size = 0 WHERE path = ?1")
 	for e in errs {
 		if e != "" {
 			memory_finalize_write_stmts(&s)

@@ -1071,6 +1071,135 @@ def discovery(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
     return dict(funnel=f, packets=sorted(packets, key=json.dumps))
 
 
+# ---- preregistered offline challenger (loop_challenger.odin); never used by rank ----
+
+TOOL_CALL_FACT_VER = 1
+FACT_FIELDS = (  # shift, mask, enum names indexed by the packed value (tool_calls.odin)
+    (0, 7, ('Unknown', 'Trusted_Tool_Event', 'Transcript_Inferred', 'Guard_Event', 'Validator_Event')),
+    (3, 7, ('Unknown', 'Success', 'Dev_Failure', 'User_Cancel', 'Policy_Denial', 'Validation_Refusal', 'Runtime_Failure')),
+    (6, 3, ('Unknown', 'Foreground', 'Background', 'Parallel_Batch')),
+    (8, 7, ('Unknown', 'Setup_Worktree', 'Build', 'Test', 'Search_Read', 'Edit_Write', 'Wait_Watch', 'Control_Guard')),
+    (11, 7, ('Unknown', 'Complete', 'Partial_Timing', 'Missing_Result', 'Unsupported_Producer')),
+    (14, 7, ('Unknown', 'Batch_Write_Read', 'Explicit_Watch_Wait', 'Repeated_Foreground_Poll',
+             'Pre_Dispatch_Refusal', 'Missing_Runtime_Prerequisite', 'Python_Import_Error')),
+    (17, 3, ('Unknown', 'Repo_Write_Protected', 'Scratch_Denied', 'External_Path')),
+)
+
+
+def unpack_facts(ver: int, bits: int) -> tuple | None:
+    """V1 only. Reject the entire observation on a reserved enum or contradiction."""
+    if not isinstance(ver, int) or ver != TOOL_CALL_FACT_VER or not isinstance(bits, int) or not 0 <= bits < 1 << 19:
+        return None
+    try:
+        fields = tuple(names[(bits >> shift) & mask] for shift, mask, names in FACT_FIELDS)
+    except IndexError:
+        return None
+    source, result, mode, phase, coverage, mechanism, dest = fields
+    if coverage == 'Missing_Result' and result == 'Success':
+        return None
+    if source in ('Unknown', 'Transcript_Inferred'):
+        return fields if result == mechanism == dest == 'Unknown' else None
+    if (coverage == 'Unsupported_Producer' or (source == 'Guard_Event') != (result == 'Policy_Denial')
+            or (source == 'Validator_Event') != (result == 'Validation_Refusal')
+            or dest != 'Unknown' and result != 'Policy_Denial'):
+        return None
+    if mechanism == 'Batch_Write_Read' and (mode != 'Parallel_Batch' or phase != 'Search_Read'):
+        return None
+    if mechanism in ('Explicit_Watch_Wait', 'Repeated_Foreground_Poll') and phase != 'Wait_Watch':
+        return None
+    if mechanism == 'Repeated_Foreground_Poll' and mode != 'Foreground':
+        return None
+    if mechanism == 'Pre_Dispatch_Refusal' and result != 'Validation_Refusal':
+        return None
+    if mechanism in ('Missing_Runtime_Prerequisite', 'Python_Import_Error') and result != 'Runtime_Failure':
+        return None
+    return fields
+
+
+def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
+    """One read snapshot. One episode per root/local day, regardless of retry count."""
+    hi, off = ms(cutoff), tz_ms(cutoff)
+    window = (hi - WINDOW_DAYS * DAY_MS, hi)
+    groups, strata = {}, {}
+    total = unknown = 0
+    db.execute('BEGIN DEFERRED')
+    try:
+        missing = not {'fact_ver', 'fact_bits'} <= {r[1] for r in db.execute('PRAGMA table_info(tool_calls)')}
+        source = f"""FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
+            WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2 AND {DEDUP_PREDICATE_SQL}"""
+        if missing:
+            try:
+                count, = db.execute(f'SELECT COUNT(*) {source}', window).fetchone()
+            except sqlite3.OperationalError as exc:
+                if not str(exc).startswith(('no such table:', 'no such column:')):
+                    raise
+                count = 'unknown'
+            return dict(evidence_status='unknown', missing_fact_schema=True, unknown_or_untrusted=count,
+                        ranked=[], blind_packets=[])
+        # Include unsupported transcripts even if they produced only session stats.
+        incomplete, = db.execute(f"""SELECT EXISTS (SELECT 1 FROM sources s WHERE s.kind = 'transcript'
+            AND (s.harness NOT IN ('pi','claude') OR s.tool_calls_ver < {TOOL_CALLS_SCHEMA_VER}) AND (
+            EXISTS (SELECT 1 FROM tool_calls t WHERE t.source_id = s.source_id AND t.ts_ms >= ?1 AND t.ts_ms < ?2)
+            OR EXISTS (SELECT 1 FROM session_stats st WHERE st.source_path = s.path
+            AND st.date_ts * 1000 >= ?1 AND st.date_ts * 1000 < ?2)))""", window).fetchone()
+        rows = db.execute(f"""SELECT tc.fact_ver, tc.fact_bits, tc.op_id, tc.tool_id, {ROOT_SQL},
+            tc.ts_ms, tc.dur_reliable, tc.duration_ms {source}""", window)
+        for ver, bits, op, tool, root, ts, reliable, duration in rows:
+            total += 1
+            key = (op, 0) if op else (0, tool)
+            counts = strata.setdefault(key, [0, 0])  # unknown, clean
+            f = unpack_facts(ver, bits)
+            if (not f or f[0] not in ('Trusted_Tool_Event', 'Guard_Event', 'Validator_Event')
+                    or f[4] == 'Missing_Result' or not root or not (op or tool)):
+                counts[0] += 1
+                unknown += 1
+                continue
+            _, outcome, _, _, coverage, mechanism, _ = f
+            if outcome in ('Policy_Denial', 'Validation_Refusal', 'Runtime_Failure'):
+                name = outcome.lower()
+            elif mechanism in ('Batch_Write_Read', 'Repeated_Foreground_Poll'):
+                name = mechanism.lower()
+            elif outcome == 'Success':
+                counts[1] += 1
+                continue
+            else:
+                counts[0] += 1
+                unknown += 1
+                continue
+            if name not in groups:
+                groups[name] = dict(keys=set(), episodes=set(), calls=0, duration=0, missing=0)
+            g = groups[name]
+            g['keys'].add(key)
+            g['episodes'].add((root, (ts + off) // DAY_MS))
+            g['calls'] += 1
+            if coverage == 'Complete' and reliable == 1 and isinstance(duration, int) and 0 <= duration <= 7_200_000:
+                g['duration'] += duration
+            else:
+                g['missing'] += 1
+    finally:
+        db.rollback()
+
+    ranked = []
+    for name, g in groups.items():
+        episodes = len(g['episodes'])
+        roots = len({r for r, d in g['episodes']})
+        days = len({d for r, d in g['episodes']})
+        if episodes < 3 or roots < 2 or days < 2:
+            continue
+        unseen = sum(strata[k][0] for k in g['keys'])
+        clean = sum(strata[k][1] for k in g['keys'])
+        partial = incomplete or unseen or g['missing']
+        ranked.append(dict(mechanism=name, supporting_calls=g['calls'], supporting_episodes=episodes,
+                           distinct_roots=roots, distinct_days=days, counterexamples='unknown' if partial else clean,
+                           unknown_observations=unseen, reliable_duration_ms=g['duration'], missing_timing=g['missing'],
+                           evidence_status='partial' if partial else 'observed', avoidability='unknown'))
+    ranked.sort(key=lambda p: (-p['supporting_episodes'], -p['reliable_duration_ms'], p['mechanism']))
+    partial = incomplete or unknown or any(g['missing'] for g in groups.values())
+    status = 'unknown' if total == unknown else 'partial' if partial else 'observed'
+    return dict(evidence_status=status, missing_fact_schema=missing, unknown_or_untrusted=unknown,
+                ranked=ranked, blind_packets=sorted(ranked, key=json.dumps))
+
+
 def cmd_rank(a: argparse.Namespace) -> None:
     db_path = os.path.join(a.root, "index.db") if a.root else expand(a.db)
     cutoff = parse_cutoff(a.cutoff) if a.cutoff else root_cutoff(a.root)

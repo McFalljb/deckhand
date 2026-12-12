@@ -397,18 +397,53 @@ overlay_store_save_locked :: proc() -> bool {
 	base := overlay_base_dir(context.temp_allocator)
 	if base == "" || !private_dir(base) do return false
 
+	full := fmt.tprintf("%s/%s", base, HARNESS_OVERLAYS_FILE)
+	ok, _ := memory_write_atomic(base, full, overlay_body(overlay_store.entries[:]))
+	if ok do overlay_clear_removals_locked() // every write publishes the whole store
+	return ok
+}
+
+@(private = "file")
+overlay_body :: proc(entries: []Harness_Overlay_Entry) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"v":1,"overlays":[`)
-	for e, i in overlay_store.entries {
+	for e, i in entries {
 		if i > 0 do strings.write_byte(&b, ',')
 		overlay_write_entry_json(&b, e)
 	}
 	strings.write_string(&b, "]}\n")
 
-	full := fmt.tprintf("%s/%s", base, HARNESS_OVERLAYS_FILE)
-	ok, _ := memory_write_atomic(base, full, strings.to_string(b))
-	if ok do overlay_clear_removals_locked() // every write publishes the whole store
-	return ok
+	return strings.to_string(b)
+}
+
+// Emergency owner revocation above must never depend on audit capacity.
+// User and mod edits publish the proposed image before activating it.
+@(private = "file")
+overlay_commit_locked :: proc(entries: []Harness_Overlay_Entry, oid, actor, why, summary: string, status: Ledger_Status, action: Ledger_Action) -> string {
+	path := overlay_file_path()
+	previous, exists, read_err := memory_read_text_nofollow(path)
+	if read_err != "" do return read_err
+	body := overlay_body(entries)
+	if len(body) > HARNESS_OVERLAYS_MAX_BYTES || len(entries) > 2 * HARNESS_OVERLAY_MAX_COUNT do return "overlay capacity exceeded"
+	_, err := ledger_commit_files([]Ledger_File_Edit{{
+		root = overlay_base_dir(), before = previous, exists = exists, after = body,
+		item = {id = fmt.tprintf("mod:overlay:%s", oid), kind = .Mod, path = path, who = actor, why = why,
+		        diff_summary = summary, status = status, action = action},
+	}})
+	if err == "" do overlay_clear_removals_locked()
+	return err
+}
+
+@(private = "file")
+overlay_remove_locked :: proc(idx: int, actor, why: string) -> string {
+	entries := make([dynamic]Harness_Overlay_Entry, context.temp_allocator)
+	append(&entries, ..overlay_store.entries[:])
+	ordered_remove(&entries, idx)
+	e := &overlay_store.entries[idx]
+	if err := overlay_commit_locked(entries[:], e.overlay_id, actor, why, overlay_diff_summary(e^, context.temp_allocator), .Reverted, .Reverted); err != "" do return err
+	overlay_entry_free(e)
+	ordered_remove(&overlay_store.entries, idx)
+	return ""
 }
 
 // ---- validation helpers ----
@@ -579,10 +614,20 @@ harness_effective_row :: proc(r: Harness_Row, allocator := context.temp_allocato
 
 // Retry only this owner's failed removal before allowing it to run again. Never
 // load or modify any entries as a side effect of checking an approval.
-harness_overlays_retry_removal :: proc(mod_id: string) -> bool {
+@(private = "package")
+overlay_admit_mod_approval :: proc(mod_id, dir, caps: string) -> string {
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
-	return mod_id not_in overlay_store.pending_removals || overlay_store_save_locked()
+	d, err := ledger_begin_admission()
+	defer ledger_end_admission()
+	if err != "" do return err
+	plan, why := ledger_plan_batch(&d, []Ledger_Record_Item{{
+		id = fmt.tprintf("mod:%s", mod_id), kind = .Mod, path = dir, who = "user", why = "approved mod", action = .Approved,
+		diff_summary = fmt.tprintf("approved mod %s caps=%s", mod_id, caps),
+	}}, nil)
+	if why != "" do return why
+	if mod_id in overlay_store.pending_removals && !overlay_store_save_locked() do return "Cannot enable this mod because its overlay removal was not saved. Restore write access and retry Enable."
+	return ledger_publish_batch(plan)
 }
 
 harness_overlays_deactivate_for_mod :: proc(mod_id: string) -> bool {
@@ -779,31 +824,21 @@ apply_harness_overlay_set :: proc(c: Harness_Overlay_Set, caller: Caller) -> (Re
 		why                  = strings.clone(why, a),
 		created_ts           = now,
 	}
-	append(&overlay_store.entries, entry)
-	overlay_store_save_locked()
-
 	diff_summary := overlay_diff_summary(entry, context.temp_allocator)
-	overlay_path := overlay_file_path(context.temp_allocator)
+	l_status: Ledger_Status = ov_status == .Active ? .Active : .Pending
+	append(&overlay_store.entries, entry)
+	if err := overlay_commit_locked(overlay_store.entries[:], oid, ledger_who, why, diff_summary, l_status, .Recorded); err != "" {
+		_ = pop(&overlay_store.entries)
+		overlay_entry_free(&entry)
+		overlay_store.seq -= 1
+		sync.unlock(&overlay_store.mu)
+		return fail(err), false
+	}
 	res_b := strings.builder_make(context.temp_allocator)
 	overlay_write_entry_json(&res_b, entry)
 	res_json := strings.to_string(res_b)
 	oid_tmp := strings.clone(entry.overlay_id, context.temp_allocator)
 	sync.unlock(&overlay_store.mu)
-
-	// Record in shared ledger with verbatim expanded install/update command (Guard 1).
-	if overlay_path != "" {
-		l_status: Ledger_Status = ov_status == .Active ? .Active : .Pending
-		_, _, _ = ledger_record_internal(
-			fmt.tprintf("mod:overlay:%s", oid_tmp),
-			.Mod,
-			overlay_path,
-			ledger_who,
-			why,
-			diff_summary,
-			l_status,
-			.Recorded,
-		)
-	}
 
 	if ov_status == .Pending {
 		notify_failed(
@@ -848,26 +883,10 @@ apply_harness_overlay_approve :: proc(c: Harness_Overlay_Approve) -> (Result, bo
 
 	oid_tmp := strings.clone(e.overlay_id, context.temp_allocator)
 	diff_summary := overlay_diff_summary(e^, context.temp_allocator)
-	overlay_path := overlay_file_path(context.temp_allocator)
-
 	if c.reject {
-		overlay_entry_free(e)
-		ordered_remove(&overlay_store.entries, idx)
-		overlay_store_save_locked()
+		err := overlay_remove_locked(idx, "user", "rejected harness overlay")
 		sync.unlock(&overlay_store.mu)
-
-		if overlay_path != "" {
-			_, _, _ = ledger_record_internal(
-				fmt.tprintf("mod:overlay:%s", oid_tmp),
-				.Mod,
-				overlay_path,
-				"user",
-				"rejected harness overlay",
-				diff_summary,
-				.Reverted,
-				.Reverted,
-			)
-		}
+		if err != "" do return fail(err), false
 		return {ok = true, data = fmt.tprintf(`{{"overlay_id":"%s","status":"rejected"}}`, oid_tmp)}, true
 	}
 
@@ -883,24 +902,16 @@ apply_harness_overlay_approve :: proc(c: Harness_Overlay_Approve) -> (Result, bo
 	}
 
 	e.status = .Active
-	overlay_store_save_locked()
+	if err := overlay_commit_locked(overlay_store.entries[:], oid_tmp, "user", "approved harness overlay", diff_summary, .Active, .Approved); err != "" {
+		e.status = .Pending
+		sync.unlock(&overlay_store.mu)
+		return fail(err), false
+	}
 	res_b := strings.builder_make(context.temp_allocator)
 	overlay_write_entry_json(&res_b, e^)
 	res_json := strings.to_string(res_b)
 	sync.unlock(&overlay_store.mu)
 
-	if overlay_path != "" {
-		_, _, _ = ledger_record_internal(
-			fmt.tprintf("mod:overlay:%s", oid_tmp),
-			.Mod,
-			overlay_path,
-			"user",
-			"approved harness overlay",
-			diff_summary,
-			.Active,
-			.Approved,
-		)
-	}
 	return {ok = true, data = res_json}, true
 }
 
@@ -936,26 +947,9 @@ apply_harness_overlay_remove :: proc(c: Harness_Overlay_Remove, caller: Caller) 
 	}
 
 	oid_tmp := strings.clone(e.overlay_id, context.temp_allocator)
-	diff_summary := overlay_diff_summary(e^, context.temp_allocator)
-	overlay_path := overlay_file_path(context.temp_allocator)
 	actor := is_mod ? fmt.tprintf("mod:%s", caller.mod_id) : "user"
-
-	overlay_entry_free(e)
-	ordered_remove(&overlay_store.entries, idx)
-	overlay_store_save_locked()
+	err := overlay_remove_locked(idx, actor, "removed harness overlay")
 	sync.unlock(&overlay_store.mu)
-
-	if overlay_path != "" {
-		_, _, _ = ledger_record_internal(
-			fmt.tprintf("mod:overlay:%s", oid_tmp),
-			.Mod,
-			overlay_path,
-			actor,
-			"removed harness overlay",
-			diff_summary,
-			.Reverted,
-			.Reverted,
-		)
-	}
+	if err != "" do return fail(err), false
 	return {ok = true, data = fmt.tprintf(`{{"overlay_id":"%s","removed":true}}`, oid_tmp)}, true
 }

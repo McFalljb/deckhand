@@ -486,19 +486,6 @@ runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict
 }
 
 @(private = "file")
-runtime_policies_save_locked :: proc(policies: []Runtime_Policy) -> (ok: bool, err: string) {
-	path := runtime_policies_path(context.temp_allocator)
-	if path == "" do return false, "data directory unavailable"
-	dir := filepath.dir(path)
-	real_dir, derr := memory_ensure_dir_nofollow(dir)
-	if derr != "" do return false, derr
-
-	body := runtime_policies_body(policies)
-	if len(body) > RUNTIME_POLICIES_MAX_BYTES do return false, "runtime policy size limit reached"
-	return memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), body)
-}
-
-@(private = "file")
 runtime_policies_body :: proc(policies: []Runtime_Policy) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"version":1,"policies":[`)
@@ -544,17 +531,6 @@ runtime_policy_parse_snapshot_json :: proc(snap_json: string, allocator := conte
 	parsed, pok := runtime_policy_parse_obj(o, allocator)
 	if !pok do return {}, false, "policy backup snapshot is invalid"
 	return parsed, false, ""
-}
-
-// Restores ONLY `policy_id` in runtime-policies.json from its isolated per-policy ledger
-// snapshot, leaving every other policy untouched.
-@(private = "package")
-runtime_policy_restore_snapshot_locked :: proc(policy_id, snap_json: string) -> (ok: bool, err: string) {
-	policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
-	if lerr != "" do return false, lerr
-
-	if err := runtime_policy_replace(&policies, policy_id, snap_json); err != "" do return false, err
-	return runtime_policies_save_locked(policies[:])
 }
 
 @(private = "file")
@@ -757,10 +733,20 @@ policy_set_internal :: proc(
 	existed := false
 	sync.lock(&runtime_policies_mu)
 	defer sync.unlock(&runtime_policies_mu)
-	if ledger_reserved(fmt.tprintf("policy:%s", pid), fs_real_resolve(store_path), true) do return {}, "finish policy Undo before editing"
+	d, begin_err := ledger_begin_admission()
+	defer ledger_end_admission()
+	if begin_err != "" do return {}, begin_err
+	if store_path == "" || memory_is_symlink_path(filepath.dir(store_path)) || memory_is_symlink_path(store_path) do return {}, "invalid policy path"
+	parent, perr := memory_ensure_dir_nofollow(filepath.dir(store_path))
+	if perr != "" do return {}, perr
+	target, store_err := ledger_capture_target(fmt.tprintf("%s/%s", parent, filepath.base(store_path)))
+	if store_err != "" do return {}, store_err
+	original, exists, read_err := memory_read_text_nofollow(store_path)
+	if read_err != "" do return {}, read_err
+	if exists != (target.digest != "missing") || (exists && ledger_payload_hash(LEDGER_FILE_DOMAIN, original, context.temp_allocator) != target.digest) do return {}, "policy store changed before write"
+	body: string
 	{
-
-		policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
+		policies, lerr := runtime_policies_load_locked(strict = true, expected = target.digest)
 		if lerr != "" do return {}, lerr
 
 		idx := -1
@@ -814,8 +800,8 @@ policy_set_internal :: proc(
 		runtime_policy_write_json(&new_b, np)
 		after_json = strings.to_string(new_b)
 
-		wok, werr := runtime_policies_save_locked(policies[:])
-		if !wok do return {}, werr
+		body = runtime_policies_body(policies[:])
+		if len(body) > RUNTIME_POLICIES_MAX_BYTES do return {}, "runtime policy size limit reached"
 
 		saved = Runtime_Policy{
 			id                       = strings.clone(np.id, allocator),
@@ -837,13 +823,7 @@ policy_set_internal :: proc(
 	}
 
 	diff_summary := fmt.tprintf("%s policy %s (%s, threshold=%d, enabled=%v, shadow=%v)", existed ? "updated" : "created", pid, k, thresh, enabled, shadow_mode)
-	_, lok, lerr := ledger_record_policy_snapshot(pid, store_path, before_json, after_json, actor, clean_why, diff_summary)
-	if !lok {
-		// Roll back policy on ledger failure so ledger provenance never drifts.
-		_, _ = runtime_policy_restore_snapshot_locked(pid, before_json)
-		return {}, fmt.tprintf("failed to record policy in ledger: %s", lerr)
-	}
-
+	if err := ledger_commit_policy(&d, target, original, body, pid, before_json, after_json, actor, clean_why, diff_summary); err != "" do return {}, err
 	return saved, ""
 }
 

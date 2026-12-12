@@ -1573,6 +1573,20 @@ ledger_skill_admits_baseline_and_final_before_writes :: proc(t: ^testing.T) {
 	ledger_reset(dir)
 	testing.expect(t, ledger_has_entry("pad511") && !ledger_has_entry("skill:example"))
 
+	// Repeated rejected skill transitions in a sweep must not retain
+	// even one detached history in the outer temporary allocator.
+	{
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, runtime.heap_allocator())
+		defer mem.tracking_allocator_destroy(&track)
+		context.temp_allocator = mem.tracking_allocator(&track)
+		for _ in 0 ..< 10 {
+			_, reject := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false)
+			testing.expect(t, strings.contains(reject, "capacity"))
+		}
+		testing.expect(t, track.peak_memory_allocated < i64(len(body)))
+	}
+
 	// A caller cannot publish a prefix after rejecting the later save.
 	{
 		d, why := ledger_begin_admission()
@@ -2090,4 +2104,167 @@ ledger_held_policy_excludes_delivery_not_independent_updates :: proc(t: ^testing
 	testing.expect(t, u.ok, u.error)
 	both, _ := policy_active_apply({}, {kind = .UI})
 	testing.expect(t, both.ok && strings.contains(both.data, `"id":"held"`) && strings.contains(both.data, `"id":"other"`), both.data)
+}
+
+@(test)
+ledger_producer_capacity_before_first_write :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer ledger_reset()
+	memory_write_set_fail_hook(proc(_: string) -> bool {lt_skill_writes += 1; return false})
+	defer memory_write_set_fail_hook(nil)
+	for producer in ([]string{"memory", "rule", "removal"}) {
+		dir := lt_tmp_dir(producer)
+		defer os.remove_all(dir)
+		ledger_reset(dir)
+		file := fmt.tprintf("%s/note", dir)
+		if producer != "memory" do testing.expect(t, lt_write_file(file, "before"))
+		limit := producer == "removal" ? "9223372036854775807" : "9223372036854775806"
+		body := fmt.tprintf(`{{"v":1,"next_change_id":%s,"entries":[],"changes":[]}}`, limit)
+		testing.expect(t, lt_write_file(ledger_file_path(), body))
+		lt_skill_writes = 0
+		err: string
+		switch producer {
+		case "memory":
+			b := Memory_File_Batch{mem_dir = dir, caller = {kind = .UI}, seed_empty_baseline = true}
+			i, _ := memory_batch_load(&b, "note", file)
+			memory_batch_mark_dirty(&b, i, "after", "edit", true)
+			_, err = memory_batch_commit(&b, "user", "edit")
+		case "rule":
+			_, err = rule_commit_file_and_ledger(dir, file, "note", "after", "before", true, "user", "edit", "edit")
+		case "removal":
+			_, _, err = ledger_record_undoable_removal_internal("note", .Prompt, file, "user", "remove", "")
+		}
+		testing.expect(t, strings.contains(err, "capacity"), producer)
+		testing.expect_value(t, lt_skill_writes, 0)
+		testing.expect(t, lt_read(ledger_file_path()) == body, producer)
+		testing.expect(t, !os.is_dir(fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)), producer)
+		testing.expect(t, producer == "memory" ? !os.exists(file) : lt_read(file) == "before", producer)
+	}
+}
+
+@(test)
+ledger_producer_reader_limits_and_baseline_edit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("producer-limits")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	file := fmt.tprintf("%s/SKILL.md", dir)
+	testing.expect(t, lt_write_file(file, strings.repeat("a", 5*1024*1024, context.temp_allocator)))
+	_, saved, why := ledger_record_internal("large", .Prompt, file, "user", "", "")
+	testing.expect(t, !saved && strings.contains(why, "backup"), why)
+	testing.expect(t, !os.is_dir(fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)))
+	testing.expect(t, lt_write_file(file, "before"))
+	lt_fail_at = 2
+	ledger_write_fail_hook = lt_fail_write
+	_, err := skill_commit_ledger_and_sync(dir, file, "note", strings.repeat("a", MEMORY_WRITE_FILE_MAX+1, context.temp_allocator), "before", true, "user", "edit", "edit", false)
+	testing.expect(t, err != "" && lt_fail_at == 2 && !os.exists(ledger_file_path()), "must refuse before baseline")
+	testing.expect(t, lt_read(file) == "before")
+}
+
+@(test)
+ledger_skill_intervening_baseline_and_memory_rollback :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("intervening")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	lt_edit_at_marker = fmt.tprintf("%s/a", dir)
+	defer lt_edit_at_marker = ""
+	testing.expect(t, lt_write_file(lt_edit_at_marker, "before"))
+	ledger_write_fail_hook = proc() -> bool {
+		if lt_fail_write() do return true
+		_ = lt_write_file(lt_edit_at_marker, "intervening")
+		return false
+	}
+	lt_fail_at = 2
+	_, err := skill_commit_ledger_and_sync(dir, lt_edit_at_marker, "note", "after", "before", true, "user", "edit", "edit", false)
+	testing.expect(t, err != "" && lt_read(lt_edit_at_marker) == "intervening", "skill changed during baseline")
+	ledger_write_fail_hook = nil
+	b := Memory_File_Batch{mem_dir = dir, caller = {kind = .UI}, link_pair = true}
+	for name in ([]string{"a", "b"}) {
+		file := fmt.tprintf("%s/%s", dir, name)
+		testing.expect(t, lt_write_file(file, "before"))
+		i, _ := memory_batch_load(&b, name, file)
+		memory_batch_mark_dirty(&b, i, "after", "edit", i == 0)
+	}
+	memory_write_set_fail_hook(proc(path: string) -> bool {
+		if !strings.has_suffix(path, "/b") do return false
+		_ = lt_write_file(lt_edit_at_marker, "intervening")
+		return true
+	})
+	defer memory_write_set_fail_hook(nil)
+	_, err = memory_batch_commit(&b, "user", "edit")
+	testing.expect(t, err != "" && lt_read(lt_edit_at_marker) == "intervening", "rollback must preserve intervening edit")
+}
+
+@(test)
+ledger_ordinary_policy_preserves_other_edit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("policy-write")
+	defer os.remove_all(dir)
+	prev := home_root
+	home_root = dir
+	defer home_root = prev
+	ledger_reset(dir)
+	defer ledger_reset()
+	_, err := policy_set_internal("b", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "b", "user")
+	testing.expect(t, err == "", err)
+	body := lt_read(ledger_file_path())
+	memory_write_set_fail_hook(proc(path: string) -> bool {
+		if path == runtime_policies_path() {
+			raw, _ := strings.replace_all(lt_read(path), `"why":"b"`, `"why":"intervening"`, context.temp_allocator)
+			_ = lt_write_file(path, raw)
+		}
+		return false
+	})
+	defer memory_write_set_fail_hook(nil)
+	_, err = policy_set_internal("a", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "a", "user")
+	testing.expect(t, err != "" && lt_read(ledger_file_path()) == body)
+	testing.expect(t, strings.contains(lt_read(runtime_policies_path()), "intervening"))
+}
+
+@(private = "file")
+lt_check_start, lt_check_ready: sync.Sema
+
+@(test)
+ledger_check_does_not_observe_failed_memory_install :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("check-barrier")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	b := Memory_File_Batch{mem_dir = dir, caller = {kind = .UI}, link_pair = true}
+	for name in ([]string{"left", "right"}) {
+		path := fmt.tprintf("%s/%s", dir, name)
+		testing.expect(t, lt_write_file(path, "before"))
+		i, _ := memory_batch_load(&b, name, path)
+		memory_batch_mark_dirty(&b, i, "after", "edit", i == 0)
+		_, saved, err := ledger_record_internal(fmt.tprintf("memory:%s", name), .Memory, path, "user", "", "")
+		if !testing.expect(t, saved, err) do return
+	}
+	body := lt_read(ledger_file_path())
+	clean := false
+	th := thread.create_and_start_with_data(&clean, proc(p: rawptr) {
+		sync.sema_wait(&lt_check_start)
+		sync.sema_post(&lt_check_ready)
+		r, _ := apply_ledger_check({id = "memory:left"})
+		(^bool)(p)^ = r.ok && strings.contains(r.data, `"out_of_band":[]`)
+	})
+	memory_write_set_fail_hook(proc(path: string) -> bool {
+		if strings.has_suffix(path, "/right") && lt_read(path) == "before" {
+			sync.sema_post(&lt_check_start) // left installed, right staged
+			sync.sema_wait(&lt_check_ready)
+		}
+		return false
+	})
+	defer memory_write_set_fail_hook(nil)
+	lt_fail_at = 1
+	ledger_write_fail_hook = lt_fail_write
+	_, err := memory_batch_commit(&b, "user", "edit")
+	thread.join(th)
+	thread.destroy(th)
+	testing.expect(t, strings.contains(err, "injected") && clean, err)
+	testing.expect(t, lt_read(ledger_file_path()) == body)
+	for i in 0 ..< b.count do testing.expect_value(t, lt_read(b.files[i].abs), "before")
 }

@@ -184,3 +184,25 @@ projects_drop_forgotten_keeps_added :: proc(t: ^testing.T) {
 		if p.cwd == named do testing.expect(t, p.added == t1, "the scan's row: its added time")
 	}
 }
+
+@(test)
+purge_profile_refuses_before_deleting_archive :: proc(t: ^testing.T) {
+	read :: proc(path: string) -> string {
+		b, _ := os.read_entire_file(path, context.temp_allocator)
+		return string(b)
+	}
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "profile-admission")
+	defer ir_env_end(&env)
+	active := fmt.tprintf("%s/instructions/agents/example.md", env.notes)
+	archive := fmt.tprintf("%s/instructions/agents/.archived/example.md", env.notes)
+	testing.expect(t, tk_write(active, "original"))
+	r := run_command(Subagent_Profile_Archive{role = "example", archived = true}, {kind = .UI})
+	if !testing.expect(t, r.ok, r.error) do return
+	body, _ := strings.replace(read(ledger_file_path()), `"next_change_id":1`, `"next_change_id":9223372036854775807`, 1, context.temp_allocator)
+	testing.expect(t, tk_write(ledger_file_path(), body))
+	ledger_reset(env.data_root)
+	purged := run_command(Subagent_Profile_Purge{role = "example"}, {kind = .UI})
+	testing.expect(t, !purged.ok && read(ledger_file_path()) == body)
+	testing.expect_value(t, read(archive), "original")
+}

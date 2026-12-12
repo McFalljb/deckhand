@@ -688,7 +688,7 @@ memory_write_all_fd :: proc(fd: posix.FD, data: []u8) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 memory_path_has_dotdot :: proc(path: string) -> bool {
 	for seg in strings.split(path, "/", context.temp_allocator) {
 		if seg == ".." do return true
@@ -740,15 +740,6 @@ memory_write_atomic :: proc(mem_dir, path, body: string) -> (ok: bool, err: stri
 		return false, e
 	}
 	return true, ""
-}
-
-@(private = "package")
-memory_restore_file :: proc(mem_dir, path, prev_raw: string, prev_exists: bool) {
-	if prev_exists {
-		_, _ = memory_write_atomic(mem_dir, path, prev_raw)
-	} else {
-		_ = posix.unlink(strings.clone_to_cstring(path, context.temp_allocator))
-	}
 }
 
 // ---- write safety scans & FORGOTTEN.md ----
@@ -1341,78 +1332,23 @@ memory_locate_for_cas :: proc(mem_dir, id: string, version: int, is_local: bool)
 memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary_cid: u64, err: string) {
 	if b.dirty_count == 0 do return 0, ""
 
-	// Phase 0: record baselines for pre-existing untracked files in ONE atomic ledger batch BEFORE mutating any file.
-	// For paired undo (e.g. move into a newly created destination), seed an empty baseline file so undo can restore both sides.
-	baselines := make([dynamic]Ledger_Record_Item, 0, b.dirty_count, context.temp_allocator)
-	for i in 0 ..< b.dirty_count {
-		f := &b.files[b.dirty_order[i]]
-		lid := fmt.tprintf("memory:%s", f.rel)
-		if ledger_has_entry(lid) do continue
-		if !f.prev_exists {
-			if !b.link_pair && !b.link_group && !b.seed_empty_baseline do continue
-			if wok, werr := memory_write_atomic(b.mem_dir, f.abs, ""); !wok {
-				return 0, werr
-			}
-		}
-		append(&baselines, Ledger_Record_Item{
-			id           = lid,
-			kind         = .Memory,
-			path         = f.abs,
-			who          = "baseline",
-			why          = "initial pre-write snapshot",
-			diff_summary = "baseline",
-		})
-	}
-	if len(baselines) > 0 {
-		if _, bok, berr := ledger_record_batch_internal(baselines[:]); !bok {
-			return 0, berr
-		}
-	}
-
-	// Phase 1: write dirty files in crash-safe dirty_order; rollback 0..k-1 on failure.
-	for k in 0 ..< b.dirty_count {
-		f := &b.files[b.dirty_order[k]]
-		if !review_prompt_write_allowed(b.caller, f.abs) {
-			for j := k - 1; j >= 0; j -= 1 {
-				prev := &b.files[b.dirty_order[j]]
-				memory_restore_file(b.mem_dir, prev.abs, prev.prev_raw, prev.prev_exists)
-			}
-			return 0, "only the local user can modify Atlas review prompts under prompts/"
-		}
-		if wok, werr := memory_write_atomic(b.mem_dir, f.abs, f.next_raw); !wok {
-			for j := k - 1; j >= 0; j -= 1 {
-				prev := &b.files[b.dirty_order[j]]
-				memory_restore_file(b.mem_dir, prev.abs, prev.prev_raw, prev.prev_exists)
-			}
-			return 0, werr
-		}
-	}
-
-	// Phase 2: record all dirty files in ONE atomic ledger batch; rollback ALL files on failure.
-	items := make([dynamic]Ledger_Record_Item, 0, b.dirty_count, context.temp_allocator)
+	edits := make([]Ledger_File_Edit, b.dirty_count, context.temp_allocator)
 	primary_pos := 0
-	for k in 0 ..< b.dirty_count {
+	for &edit, k in edits {
 		f := &b.files[b.dirty_order[k]]
+		if !review_prompt_write_allowed(b.caller, f.abs) do return 0, "only the local user can modify Atlas review prompts under prompts/"
 		if f.primary do primary_pos = k
-		append(&items, Ledger_Record_Item{
-			id           = fmt.tprintf("memory:%s", f.rel),
-			kind         = .Memory,
-			path         = f.abs,
-			who          = who,
-			why          = why,
-			diff_summary = f.summary,
-			link_pair    = b.link_pair && b.dirty_count == 2,
-			link_group   = b.link_group && b.dirty_count >= 2,
-		})
-	}
-	entries, lok, lerr := ledger_record_batch_internal(items[:])
-	if !lok {
-		for j := b.dirty_count - 1; j >= 0; j -= 1 {
-			prev := &b.files[b.dirty_order[j]]
-			memory_restore_file(b.mem_dir, prev.abs, prev.prev_raw, prev.prev_exists)
+		edit = Ledger_File_Edit{
+			root = b.mem_dir, before = f.prev_raw, after = f.next_raw, exists = f.prev_exists,
+			baseline_why = "initial pre-write snapshot",
+			seed_empty = b.seed_empty_baseline || b.link_pair || b.link_group,
+			item = {id = fmt.tprintf("memory:%s", f.rel), kind = .Memory, path = f.abs,
+			        who = who, why = why, diff_summary = f.summary,
+			        link_pair = b.link_pair && b.dirty_count == 2, link_group = b.link_group && b.dirty_count >= 2},
 		}
-		return 0, lerr
 	}
+	primary_cid, err = ledger_commit_files(edits, primary_pos)
+	if err != "" do return 0, err
 
 	// Phase 3: write-through memory_snapshot cache, bump memory_sync_gen, kick background index sync, and return primary change_id.
 	for k in 0 ..< b.dirty_count {
@@ -1425,7 +1361,6 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 		window_state_changed()
 	}
 	memory_sync_trigger()
-	if primary_pos < len(entries) do primary_cid = entries[primary_pos].change_id
 	return primary_cid, ""
 }
 

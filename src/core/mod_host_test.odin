@@ -1480,3 +1480,40 @@ capabilities = ["display", "run_process"]
 	testing.expect(t, .Run_Process in rec.approved.manifest.capabilities, "v2 caps active")
 	testing.expect_value(t, rec.approved.hash, v2_hash)
 }
+
+@(test)
+mod_admission_precedes_install_approval_revert_and_overlay :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "admission")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	proposal := Mod_Propose{id = "example", manifest_toml = "id = \"example\"\nversion = \"1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", init_lua = "return 1"}
+	state.settings.dial_mods = .Strict
+	testing.expect(t, run_command(proposal, {kind = .Control}).ok)
+	path := ledger_file_path()
+	body := `{"v":1,"next_change_id":9223372036854775807,"entries":[],"changes":[]}`
+	testing.expect(t, tk_write(path, body))
+	ledger_reset(dir)
+	// The same parked candidate is a genuine no-op, not a new save.
+	testing.expect(t, run_command(proposal, {kind = .Control}).ok)
+	new_proposal := proposal
+	new_proposal.id = "unwritten"
+	new_proposal.manifest_toml, _ = strings.replace_all(proposal.manifest_toml, "example", new_proposal.id, context.temp_allocator)
+	testing.expect(t, !run_command(new_proposal, ui).ok && !os.exists(fmt.tprintf("%s/mods/unwritten", dir)))
+	r := mod_host.mods["example"]
+	testing.expect(t, !run_command(Mod_Approve{id = "example"}, ui).ok && r.has_candidate && !r.has_approved)
+	proposal.init_lua = "return 2"
+	testing.expect(t, !run_command(proposal, ui).ok)
+	bytes, _ := os.read_entire_file(fmt.tprintf("%s/%s", r.dir, MOD_ENTRY_FILE), context.temp_allocator)
+	testing.expect_value(t, string(bytes), "return 1")
+	testing.expect(t, !run_command(Mod_Revert{id = "example"}, ui).ok && r.hold == .None)
+	testing.expect(t, !run_command(Harness_Overlay_Set{harness = .Pi, row_id = "pi-subagents", install_cmd = "pi install example"}, ui).ok)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)))
+	disabled := run_command(Mod_Disable{id = "example"}, ui)
+	testing.expect(t, disabled.ok && r.hold == .Disabled && strings.contains(disabled.data, "Not recorded"))
+	bytes, _ = os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, string(bytes) == body)
+}

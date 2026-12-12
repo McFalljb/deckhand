@@ -517,6 +517,12 @@ instruction_write_overrides_locked :: proc(updates: map[string]Instruction_Overr
 	real_dir, derr := memory_ensure_dir_nofollow(idir)
 	if derr != "" do return false, derr
 
+	opath := fmt.tprintf("%s/overrides.json", real_dir)
+	return memory_write_atomic(real_dir, opath, instruction_overrides_body(updates))
+}
+
+@(private = "file")
+instruction_overrides_body :: proc(updates: map[string]Instruction_Override_Mode) -> string {
 	merged := instruction_read_overrides_map(context.temp_allocator)
 	for k, v in updates {
 		merged[k] = v
@@ -536,8 +542,7 @@ instruction_write_overrides_locked :: proc(updates: map[string]Instruction_Overr
 	}
 	strings.write_string(&b, "}\n")
 
-	opath := fmt.tprintf("%s/overrides.json", real_dir)
-	return memory_write_atomic(real_dir, opath, strings.to_string(b))
+	return strings.to_string(b)
 }
 
 // ---- read-only native discovery scanner ----
@@ -1351,6 +1356,23 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 		planned_symlinks, kept_symlinks = customization_prepare_alias_symlinks(real_src, cand_links[:], context.temp_allocator)
 	}
 
+	draft, begin_err := ledger_begin_admission()
+	admitting := true
+	defer if admitting do ledger_end_admission()
+	if begin_err != "" do return fail(begin_err), false
+	if c.archive_source {
+		if why := ledger_write_refusal(&draft, "", real_src); why != "" do return fail(why), false
+	}
+	rel_key := fmt.tprintf("global/%s", fname)
+	summary := fmt.tprintf("adopted %s into %s", filepath.base(src_path), rel_key)
+	plan, plan_err := ledger_plan_files(&draft, []Ledger_File_Edit{{
+		root = real_dir, before = prev_raw, after = src_text, exists = prev_exists,
+		baseline_why = "initial pre-write instruction snapshot",
+		item = {id = fmt.tprintf("rule:%s", rel_key), kind = .Prompt, path = dest_path,
+		        who = customization_ledger_who(caller), why = fmt.tprintf("adopted from %s", src_path), diff_summary = summary},
+	}})
+	if plan_err != "" do return fail(plan_err), false
+
 	// When archiving, move source into backup + write manifest BEFORE committing the
 	// Deckhand copy / overrides.json, so a failed archive never leaves partial state,
 	// and a failed Deckhand commit cleanly rolls back the archive.
@@ -1410,31 +1432,33 @@ instructions_adopt_apply :: proc(c: Instructions_Adopt, caller: Caller) -> (Resu
 		archived = true
 	}
 
-	rel_key := fmt.tprintf("global/%s", fname)
-	summary := fmt.tprintf("adopted %s into %s", filepath.base(src_path), rel_key)
-	cid, cerr := rule_commit_file_and_ledger(real_dir, dest_path, rel_key, src_text, prev_raw, prev_exists, customization_ledger_who(caller), fmt.tprintf("adopted from %s", src_path), summary)
+	// Stage the optional override only after admission. A failed edit can
+	// roll back this exact installation, never a later external save.
+	override, installed: Ledger_Target
+	old_mode, cerr: string
+	if has_mode {
+		path := fmt.tprintf("%s/overrides.json", real_dir)
+		override, cerr = ledger_capture_target(path)
+		if cerr == "" do old_mode, _, cerr = memory_read_text_nofollow(path)
+		if cerr == "" {
+			updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
+			updates[target] = new_mode
+			installed, cerr = ledger_install(override, instruction_overrides_body(updates))
+		}
+	}
+	if cerr == "" do cerr = ledger_execute_files(plan)
 	if cerr != "" {
-		if archived {
-			_ = adoption_move_path(backup_dst, src_path)
+		if installed.path != "" && ledger_rollback(installed, override, old_mode) != "" do cerr = fmt.tprintf("%s; cannot restore override", cerr)
+		if archived && !os.exists(src_path) && !memory_is_symlink_path(src_path) && adoption_move_path(backup_dst, src_path) == "" {
 			_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
 			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
 		}
 		return fail(cerr), false
 	}
-
-	if has_mode {
-		updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
-		updates[target] = new_mode
-		if wok, werr := instruction_write_overrides_locked(updates); !wok {
-			memory_restore_file(real_dir, dest_path, prev_raw, prev_exists)
-			if archived {
-				_ = adoption_move_path(backup_dst, src_path)
-				_ = customization_recreate_alias_symlinks(removed_symlinks[:], false)
-				_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			}
-			return fail(werr), false
-		}
-	}
+	ledger_end_admission()
+	admitting = false
+	memory_sync_trigger()
+	cid := plan.edit.entries[0].change_id
 
 	eff_mode := target == "global" ? "" : INSTRUCTION_OVERRIDE_MODE_NAMES[instruction_override_mode(target)]
 	b := strings.builder_make(context.temp_allocator)
@@ -1518,6 +1542,11 @@ adoption_purge_apply :: proc(c: Adoption_Purge, caller: Caller) -> (Result, bool
 	if !os.is_dir(entry_dir) do return fail("adoption backup not found"), false
 	if strings.trim_right(fs_real(entry_dir), "/") != entry_dir do return fail("adoption backup is outside the backups directory"), false
 
+	d, err := ledger_begin_admission()
+	defer ledger_end_admission()
+	if err != "" do return fail(err), false
+	if why := ledger_write_refusal(&d, "", entry_dir); why != "" do return fail(why), false
+
 	// Out of adoption_list in one rename (a dot name is never an id), then removed without
 	// following symlinks out of the backups folder.
 	trash := fmt.tprintf("%s/.purge-%s", real_broot, id)
@@ -1531,6 +1560,42 @@ adoption_purge_apply :: proc(c: Adoption_Purge, caller: Caller) -> (Result, bool
 	strings.write_string(&b, `{"ok":true,"id":`); json_quote(&b, id)
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// Resolve the optional Deckhand copy once, before moving the source. The
+// same validated path and id drive both admission and removal.
+@(private = "file")
+adoption_copy_target :: proc(m: Adoption_Manifest) -> Ledger_Record_Item {
+	nroot := memory_notes_root_dir(context.temp_allocator)
+	if nroot == "" || m.dest_path == "" || memory_is_symlink_path(m.dest_path) || customization_path_has_dotdot(m.dest_path) do return {}
+	path, _ := filepath.clean(m.dest_path, context.temp_allocator)
+	root := strings.trim_right(fs_real(nroot), "/")
+	base := filepath.base(path)
+	parent := filepath.dir(path)
+	if parent == fmt.tprintf("%s/skills", root) || parent == fmt.tprintf("%s/skills", nroot) {
+		if !skill_name_ok(base) do return {}
+		return {id = fmt.tprintf("skill:%s", base), kind = .Skill, path = path,
+		        why = fmt.tprintf("removed Deckhand skill copy on restore of %s", m.id), diff_summary = fmt.tprintf("removed skills/%s on adoption restore", base)}
+	}
+	if m.kind != "subagent" {
+		if parent != fmt.tprintf("%s/instructions", root) && parent != fmt.tprintf("%s/instructions", nroot) do return {}
+		if base != "AGENTS.md" && base != "pi.md" && base != "CLAUDE.md" && base != "codex.md" && base != "agy.md" && base != "copilot.md" do return {}
+		return {id = fmt.tprintf("rule:global/%s", base), kind = .Prompt, path = path,
+		        why = fmt.tprintf("removed Deckhand copy on restore of %s", m.id), diff_summary = fmt.tprintf("removed global/%s on adoption restore", base)}
+	}
+	if !strings.has_suffix(base, ".md") || path_has_symlink_ancestor(path, stop_at_home = false) do return {}
+	slug := strings.trim_suffix(base, ".md")
+	if !subagent_slug_valid(slug) do return {}
+	if parent == fmt.tprintf("%s/instructions/agents", root) || parent == fmt.tprintf("%s/instructions/agents", nroot) {
+		return {id = fmt.tprintf("rule:agents/%s.md", slug), kind = .Prompt, path = path,
+		        why = fmt.tprintf("removed Deckhand subagent copy on restore of %s", m.id), diff_summary = fmt.tprintf("removed agents/%s.md on adoption restore", slug)}
+	}
+	project := filepath.dir(filepath.dir(parent))
+	if id, real, ok := subagent_resolve_registered_project(project, context.temp_allocator); ok && path == fmt.tprintf("%s/.deckhand/agents/%s.md", real, slug) {
+		return {id = fmt.tprintf("rule:project:%d/agents/%s.md", id, slug), kind = .Prompt, path = path,
+		        why = fmt.tprintf("removed project Deckhand subagent copy on restore of %s", m.id), diff_summary = fmt.tprintf("removed project:%d/agents/%s.md on adoption restore", id, slug)}
+	}
+	return {}
 }
 
 adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, bool) {
@@ -1608,12 +1673,41 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		}
 	}
 
-	skills_locked := false
-	if is_deckhand_skill_restore {
-		sync.lock(&skills_mu)
-		skills_locked = true
+	copy_target: Ledger_Record_Item
+	if c.remove_deckhand_copy do copy_target = adoption_copy_target(m)
+	if copy_target.id != "" && copy_target.kind == .Prompt {
+		sync.lock(&rules_mu)
 	}
-	defer if skills_locked do sync.unlock(&skills_mu)
+	defer if copy_target.id != "" && copy_target.kind == .Prompt do sync.unlock(&rules_mu)
+	if is_deckhand_skill_restore || copy_target.kind == .Skill do sync.lock(&skills_mu)
+	defer if is_deckhand_skill_restore || copy_target.kind == .Skill do sync.unlock(&skills_mu)
+
+	d, begin_err := ledger_begin_admission()
+	admitting := true
+	defer if admitting do ledger_end_admission()
+	if begin_err != "" do return fail(begin_err), false
+	for path in ([2]string{entry_dir, clean_src}) {
+		if why := ledger_write_refusal(&d, "", fs_real_resolve(path)); why != "" do return fail(why), false
+	}
+	retrack: Ledger_Record_Plan
+	if is_deckhand_skill_restore {
+		payload_md := fmt.tprintf("%s/%s/SKILL.md", entry_dir, m.backup_rel)
+		text, found, err := memory_read_text_nofollow(payload_md)
+		if err != "" do return fail(err), false
+		if found {
+			retrack, err = ledger_plan_batch(&d, []Ledger_Record_Item{{
+				id = fmt.tprintf("skill:%s", restored_skill_slug), kind = .Skill, path = fmt.tprintf("%s/SKILL.md", clean_src),
+				who = "user_direct", why = fmt.tprintf("restored removed skill from backup %s", m.id),
+				diff_summary = fmt.tprintf("restored skills/%s from backup", restored_skill_slug),
+			}}, []string{text})
+			if err != "" do return fail(err), false
+		}
+	}
+	drop: Ledger_Drop
+	if copy_target.id != "" {
+		drop, begin_err = ledger_plan_drop(&d, copy_target.id, copy_target.kind, copy_target.path, copy_target.why, copy_target.diff_summary)
+		if begin_err != "" do return fail(begin_err), false
+	}
 
 	restored_symlinks := 0
 	if symlink_only {
@@ -1765,6 +1859,17 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 		}
 	}
 
+	if why := ledger_publish_batch(retrack); why != "" do return fail(fmt.tprintf("restored payload but ledger update failed: %s", why)), false
+	removed_copy := false
+	if copy_target.id != "" {
+		if memory_is_symlink_path(copy_target.path) || path_has_symlink_ancestor(copy_target.path, stop_at_home = false) do return fail("refused changed copy path"), false
+		if why := adoption_remove_recursive_nofollow(copy_target.path); why != "" do return fail(fmt.tprintf("restored source but cannot remove copy: %s", why)), false
+		if why := ledger_publish_drop(drop); why != "" do return fail(fmt.tprintf("removed copy but ledger update failed: %s", why)), false
+		removed_copy = true
+	}
+	ledger_end_admission()
+	admitting = false
+
 	// If we restored a removed Deckhand skill directory under <notes_root>/skills/<slug>,
 	// restore verified asset manifest & saved stats, re-track SKILL.md in the ledger, and re-sync harness exports.
 	if is_deckhand_skill_restore {
@@ -1793,132 +1898,30 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			_, _ = skills_stats_save_locked(stats)
 		}
 
-		skill_md := fmt.tprintf("%s/SKILL.md", clean_src)
-		if os.exists(skill_md) && !memory_is_symlink_path(skill_md) {
-			items := [1]Ledger_Record_Item{{
-				id           = fmt.tprintf("skill:%s", restored_skill_slug),
-				kind         = .Skill,
-				path         = skill_md,
-				who          = "user_direct",
-				why          = fmt.tprintf("restored removed skill from backup %s", m.id),
-				diff_summary = fmt.tprintf("restored skills/%s from backup", restored_skill_slug),
-			}}
-			_, _, _ = ledger_record_batch_internal(items[:])
-		}
+	}
+	if is_deckhand_skill_restore || (removed_copy && copy_target.kind == .Skill) {
 		skills_snapshot_invalidate_locked()
 		memory_sync_trigger()
 		_, _ = skills_sync_harnesses_locked()
-		sync.unlock(&skills_mu)
-		skills_locked = false
 	}
-
-	removed_copy := false
-	if c.remove_deckhand_copy && m.dest_path != "" {
-		// Strictly verify dest_path is inside <notes_root>/instructions/ or <notes_root>/skills/.
-		nroot := memory_notes_root_dir(context.temp_allocator)
-		if nroot != "" && !memory_is_symlink_path(m.dest_path) {
-			real_nroot := strings.trim_right(fs_real(nroot), "/")
-			clean_dest, _ := filepath.clean(m.dest_path, context.temp_allocator)
-			inst_prefix := fmt.tprintf("%s/instructions/", real_nroot)
-			skill_prefix := fmt.tprintf("%s/skills/", real_nroot)
-			raw_inst_prefix := fmt.tprintf("%s/instructions/", nroot)
-			raw_skill_prefix := fmt.tprintf("%s/skills/", nroot)
-			in_inst := (real_nroot != "" && strings.has_prefix(clean_dest, inst_prefix)) || strings.has_prefix(clean_dest, raw_inst_prefix)
-			in_skills := (real_nroot != "" && strings.has_prefix(clean_dest, skill_prefix)) || strings.has_prefix(clean_dest, raw_skill_prefix)
-			if in_inst && !customization_path_has_dotdot(clean_dest) && (m.kind != "subagent" || !path_has_symlink_ancestor(clean_dest, stop_at_home = false)) {
-				sync.lock(&rules_mu)
-				defer sync.unlock(&rules_mu)
-				if adoption_remove_recursive_nofollow(clean_dest) == "" {
-					removed_copy = true
-					base := filepath.base(clean_dest)
-					if m.kind == "subagent" && strings.has_suffix(base, ".md") {
-						slug := strings.trim_suffix(base, ".md")
-						if subagent_slug_valid(slug) {
-							_, _ = ledger_record_removal_internal(
-								fmt.tprintf("rule:agents/%s.md", slug),
-								.Prompt,
-								"user_direct",
-								fmt.tprintf("removed Deckhand subagent copy on restore of %s", m.id),
-								fmt.tprintf("removed agents/%s.md on adoption restore", slug),
-							)
-							memory_sync_trigger()
-							claude_reload_note_save(clean_dest)
-						}
-					} else if base == "AGENTS.md" || base == "pi.md" || base == "CLAUDE.md" || base == "codex.md" || base == "agy.md" || base == "copilot.md" {
-						_, _ = ledger_record_removal_internal(
-							fmt.tprintf("rule:global/%s", base),
-							.Prompt,
-							"user_direct",
-							fmt.tprintf("removed Deckhand copy on restore of %s", m.id),
-							fmt.tprintf("removed global/%s on adoption restore", base),
-						)
-						// If removing a harness override file while overrides.json has it set to replace/append,
-						// reset that harness back to "inherit" so it continues receiving Global AGENTS.md.
-						h_reset := ""
-						switch base {
-						case "pi.md":      h_reset = "pi"
-						case "CLAUDE.md":  h_reset = "claude"
-						case "codex.md":   h_reset = "codex"
-						case "agy.md":     h_reset = "agy"
-						case "copilot.md": h_reset = "copilot"
-						}
-						if h_reset != "" {
-							cur_mode := instruction_override_mode(h_reset)
-							if cur_mode == .Replace || cur_mode == .Append {
-								updates := make(map[string]Instruction_Override_Mode, 2, context.temp_allocator)
-								updates[h_reset] = .Inherit
-								_, _ = instruction_write_overrides_locked(updates)
-							}
-						}
-					}
-				}
-			} else if in_skills && !customization_path_has_dotdot(clean_dest) {
-				sync.lock(&skills_mu)
-				defer sync.unlock(&skills_mu)
-				if adoption_remove_recursive_nofollow(clean_dest) == "" {
-					removed_copy = true
-					slug := filepath.base(clean_dest)
-					if skill_name_ok(slug) {
-						_, _ = ledger_record_removal_internal(
-							fmt.tprintf("skill:%s", slug),
-							.Skill,
-							"user_direct",
-							fmt.tprintf("removed Deckhand skill copy on restore of %s", m.id),
-							fmt.tprintf("removed skills/%s on adoption restore", slug),
-						)
-					}
-					skills_snapshot_invalidate_locked()
-					memory_sync_trigger()
-					_, _ = skills_sync_harnesses_locked()
-				}
-			} else if m.kind == "subagent" && !customization_path_has_dotdot(clean_dest) && !path_has_symlink_ancestor(clean_dest, stop_at_home = false) {
-				// Also allow removing a project-scoped Deckhand agent (<proj>/.deckhand/agents/<slug>.md) on restore.
-				base := filepath.base(clean_dest)
-				if strings.has_suffix(base, ".md") {
-					slug := strings.trim_suffix(base, ".md")
-					ag_dir := strings.trim_right(filepath.dir(clean_dest), "/")
-					dh_dir := strings.trim_right(filepath.dir(ag_dir), "/")
-					proj_dir := strings.trim_right(filepath.dir(dh_dir), "/")
-					if subagent_slug_valid(slug) && filepath.base(ag_dir) == "agents" && filepath.base(dh_dir) == ".deckhand" && !memory_is_symlink_path(dh_dir) && !memory_is_symlink_path(ag_dir) {
-						if proj_id, real_proj, pok := subagent_resolve_registered_project(proj_dir, context.temp_allocator); pok {
-							if clean_dest == fmt.tprintf("%s/.deckhand/agents/%s.md", real_proj, slug) {
-								sync.lock(&rules_mu)
-								defer sync.unlock(&rules_mu)
-								if !path_has_symlink_ancestor(clean_dest, stop_at_home = false) && adoption_remove_recursive_nofollow(clean_dest) == "" {
-									removed_copy = true
-									_, _ = ledger_record_removal_internal(
-										fmt.tprintf("rule:project:%d/agents/%s.md", proj_id, slug),
-										.Prompt,
-										"user_direct",
-										fmt.tprintf("removed project Deckhand subagent copy on restore of %s", m.id),
-										fmt.tprintf("removed project:%d/agents/%s.md on adoption restore", proj_id, slug),
-									)
-									memory_sync_trigger()
-								}
-							}
-						}
-					}
-				}
+	if removed_copy && copy_target.kind == .Prompt {
+		if m.kind == "subagent" {
+			memory_sync_trigger()
+			if strings.has_prefix(copy_target.id, "rule:agents/") do claude_reload_note_save(copy_target.path)
+		} else {
+			// A removed override must no longer suppress global instructions.
+			h := ""
+			switch filepath.base(copy_target.path) {
+			case "pi.md":      h = "pi"
+			case "CLAUDE.md":  h = "claude"
+			case "codex.md":   h = "codex"
+			case "agy.md":     h = "agy"
+			case "copilot.md": h = "copilot"
+			}
+			if h != "" && instruction_override_mode(h) != .Inherit {
+				updates := make(map[string]Instruction_Override_Mode, 1, context.temp_allocator)
+				updates[h] = .Inherit
+				_, _ = instruction_write_overrides_locked(updates)
 			}
 		}
 	}

@@ -1064,41 +1064,12 @@ rule_commit_file_and_ledger :: proc(
 ) -> (cid: u64, err: string) {
 	lid := fmt.tprintf("rule:%s", rel_key)
 
-	// Phase 0: baseline snapshot for pre-existing untracked files so one-click ledger_undo works.
-	if prev_exists && !ledger_has_entry(lid) {
-		base_items := [1]Ledger_Record_Item{{
-			id           = lid,
-			kind         = .Prompt,
-			path         = abs_path,
-			who          = "baseline",
-			why          = "initial pre-write instruction snapshot",
-			diff_summary = "baseline",
-		}}
-		if _, bok, berr := ledger_record_batch_internal(base_items[:]); !bok {
-			return 0, berr
-		}
-	}
-
-	// Phase 1: atomic 0600 O_NOFOLLOW write.
-	if wok, werr := memory_write_atomic(base_dir, abs_path, next_raw); !wok {
-		return 0, werr
-	}
-
-	// Phase 2: record in shared ledger; rollback file on failure.
-	items := [1]Ledger_Record_Item{{
-		id           = lid,
-		kind         = .Prompt,
-		path         = abs_path,
-		who          = who,
-		why          = why,
-		diff_summary = summary,
-	}}
-	entries, lok, lerr := ledger_record_batch_internal(items[:])
-	if !lok {
-		memory_restore_file(base_dir, abs_path, prev_raw, prev_exists)
-		return 0, lerr
-	}
-	if len(entries) > 0 do cid = entries[0].change_id
+	cid, err = ledger_commit_files([]Ledger_File_Edit{{
+		root = base_dir, before = prev_raw, after = next_raw, exists = prev_exists,
+		baseline_why = "initial pre-write instruction snapshot",
+		item = {id = lid, kind = .Prompt, path = abs_path, who = who, why = why, diff_summary = summary},
+	}})
+	if err != "" do return 0, err
 
 	// Phase 3: refresh FTS5 index.
 	memory_sync_trigger()

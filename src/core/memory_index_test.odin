@@ -423,6 +423,68 @@ memory_index_incremental_and_date_filters :: proc(t: ^testing.T) {
 }
 
 @(test)
+memory_index_incremental_claude_account_alias :: proc(t: ^testing.T) {
+	home := tk_atlas_dirs(t, "account-alias")
+	tk_atlas_use(t, home)
+	tk_env(t, "HOME", home.root)
+	tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi", home.root))
+	tk_env(t, "CODEX_HOME", fmt.tprintf("%s/codex", home.root))
+	tk_env_unset(t, "COPILOT_HOME")
+	memory_sync_reset()
+	defer memory_sync_reset()
+	tk_atlas_state(home.notes)
+
+	acct := fmt.tprintf("%s/default", home.root)
+	alias := fmt.tprintf("%s/alias", home.root)
+	other := fmt.tprintf("%s/.claude", home.root)
+	for dir, i in ([]string{acct, other}) {
+		testing.expect(t, tk_write(fmt.tprintf("%s/projects/sample/session.jsonl", dir), fmt.tprintf(
+			`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":%q}}}}` + "\n",
+			home.root, log_stamp(time.now()), i == 0 ? "aliasneedle" : "otherneedle",
+		)))
+	}
+	testing.expect(t, os.symlink(acct, alias) == nil)
+	// Only the account root is an alias; a linked project must not import another account's transcript.
+	testing.expect(t, os.symlink(fmt.tprintf("%s/projects/sample", other), fmt.tprintf("%s/projects/linked", acct)) == nil)
+
+	// Change only the default account's spelling, not its label or the canonical file and stamp.
+	passes := [?]struct{dir: string, indexed: int}{{acct, 2}, {alias, 1}, {alias, 0}}
+	for pass in passes {
+		tk_env(t, "CLAUDE_CONFIG_DIR", pass.dir)
+		job := memory_sync_job_make(full = false)
+		defer memory_sync_job_free(job)
+		testing.expect_value(t, job.accounts[0].dir, pass.dir)
+		testing.expect_value(t, job.accounts[0].label, harness_short(.Claude))
+		stats, err := memory_sync_run_job(job)
+		testing.expectf(t, err == "", "incremental sync: %s", err)
+		testing.expect_value(t, stats.indexed, pass.indexed)
+		testing.expect_value(t, stats.docs, 2)
+		testing.expect_value(t, stats.chunks, 2)
+	}
+
+	db, err := memory_query_db_get(memory_db_path())
+	if err != "" do testing.fail_now(t, err)
+	for table in ([]string{"sources", "chunks", "session_stats"}) {
+		st, perr := sq.prepare(db, fmt.tprintf("SELECT count(*), sum(account_id = ?1), sum(account_id = ?2) FROM %s", table))
+		if perr != "" do testing.fail_now(t, perr)
+		defer sq.finalize(st)
+		sq.bind_text(st, 1, alias)
+		sq.bind_text(st, 2, other)
+		testing.expect_value(t, sq.step(st), sq.ROW)
+		testing.expect_value(t, sq.column_int64(st, 0), 2)
+		testing.expect_value(t, sq.column_int64(st, 1), 1)
+		testing.expect_value(t, sq.column_int64(st, 2), 1)
+	}
+	for account in ([]string{"", other}) {
+		r := run_command(Memory_Search{query = "aliasneedle", account = account, harness = "claude"}, Caller{kind = .UI})
+		testing.expectf(t, r.ok, "scoped search: %s", r.error)
+		if o, ok := mem_parse_data(t, r.data); ok {
+			testing.expect_value(t, int(o["total"].(json.Float)), account == "" ? 1 : 0)
+		}
+	}
+}
+
+@(test)
 memory_index_bm25_benchmark :: proc(t: ^testing.T) {
 	root := mem_test_dir("bench")
 	defer os.remove_all(root)

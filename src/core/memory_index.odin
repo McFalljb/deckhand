@@ -2002,6 +2002,7 @@ Memory_Write_Stmts :: struct {
 	del_tool_fts:        ^sq.Stmt,
 	del_chk:             ^sq.Stmt,
 	del_src:             ^sq.Stmt,
+	invalidate_src:      ^sq.Stmt,
 	del_stats:           ^sq.Stmt,
 	del_tc_by_src:       ^sq.Stmt,
 	del_tc_by_src_since: ^sq.Stmt,
@@ -2022,7 +2023,7 @@ Memory_Write_Stmts :: struct {
 
 @(private = "file")
 memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: string) {
-	errs: [21]string
+	errs: [22]string
 	// External-content FTS5 delete command MUST run BEFORE deleting from chunks.
 	s.del_curated_fts, errs[0] = sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
 	// Contentless-delete FTS5 (content='', contentless_delete=1) supports direct DELETE by rowid.
@@ -2072,6 +2073,8 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.sel_src_tc_keys, errs[18] = sq.prepare_any(db, "SELECT call_id_hash, ts_ms, tool_id, arg_hash FROM tool_calls WHERE source_id = ?1")
 	s.sel_tool_str, errs[19] = sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
 	s.ins_tool_str, errs[20] = sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
+	// Discovery skips empty files, so size alone forces a retry and preserves the session's fallback date.
+	s.invalidate_src, errs[21] = sq.prepare_any(db, "UPDATE sources SET size = 0 WHERE path = ?1")
 	for e in errs {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
@@ -2091,6 +2094,7 @@ memory_finalize_write_stmts :: proc(s: ^Memory_Write_Stmts) {
 	fin(&s.del_tool_fts)
 	fin(&s.del_chk)
 	fin(&s.del_src)
+	fin(&s.invalidate_src)
 	fin(&s.del_stats)
 	fin(&s.del_tc_by_src)
 	fin(&s.del_tc_by_src_since)
@@ -2216,6 +2220,10 @@ memory_index_one :: proc(
 			memory_remove_source(stmts, src.path)
 		} else {
 			memory_remove_source_derived(stmts, src.path)
+			// Retry even if the account reverts and the file itself never changed.
+			sq.reset(stmts.invalidate_src); sq.clear_bindings(stmts.invalidate_src)
+			sq.bind_text(stmts.invalidate_src, 1, src.path)
+			sq.step(stmts.invalidate_src)
 		}
 		return false
 	}
@@ -3290,10 +3298,11 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		harness:        string,
 		tool_calls_ver: i64,
 		is_subagent:    bool,
+		account_id:     string,
 	}
 	existing := make(map[string]Prev, 64, context.temp_allocator)
 	if !job.full {
-		if st, perr := sq.prepare(db, "SELECT path, mtime_ns, size, inode, account_label, harness, tool_calls_ver, is_subagent FROM sources"); perr == "" && st != nil {
+		if st, perr := sq.prepare(db, "SELECT path, mtime_ns, size, inode, account_label, harness, tool_calls_ver, is_subagent, account_id FROM sources"); perr == "" && st != nil {
 			for sq.step(st) == sq.ROW {
 				p := sq.column_text(st, 0)
 				existing[p] = Prev{
@@ -3304,6 +3313,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					harness        = sq.column_text(st, 5),
 					tool_calls_ver = sq.column_int64(st, 6),
 					is_subagent    = sq.column_int64(st, 7) != 0,
+					account_id     = sq.column_text(st, 8),
 				}
 			}
 			sq.finalize(st)
@@ -3328,6 +3338,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			prev.mtime_ns == s.mtime_ns &&
 			prev.size == s.size &&
 			prev.inode == s.inode &&
+			prev.account_id == s.account_id &&
 			prev.account_label == s.account_label &&
 			prev.harness == s.harness {
 			// Additive backfill / re-normalisation: only re-parse harnesses that extract tool_calls

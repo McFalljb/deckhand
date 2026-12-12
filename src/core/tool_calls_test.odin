@@ -1179,6 +1179,67 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	testing.expect_value(t, tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_cx), i64(0))
 }
 
+@(test)
+tool_calls_retry_after_claude_account_read_failure :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "account-retry")
+	tk_env(t, "HOME", env.root)
+	acct := fs_real(env.claude_a)
+	alias := fmt.tprintf("%s/alias", fs_real(env.root))
+	testing.expect(t, os.symlink(acct, alias) == nil)
+	path := fmt.tprintf("%s/projects/sample/session.jsonl", acct)
+	now := time.time_to_unix(time.now())
+	testing.expect(t, tk_write(path, fmt.tprintf(
+		`{{"type":"custom-title","customTitle":"Retry session"}}`+"\n"+
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"retryneedle"}}}}`+"\n"+
+		`{{"type":"assistant","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":"toolu_retry_001","name":"Bash","input":{{"command":"ls"}}}}]}}}}`+"\n"+
+		`{{"type":"user","timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_retry_001","content":"ok"}}]}}}}`+"\n",
+		env.proj, tc_iso_at(now - 3), tc_iso_at(now - 2), tc_iso_at(now - 1),
+	)))
+	sb: posix.stat_t
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &sb) == .OK)
+
+	// The failed pass clears derived rows but must keep history and retry even if the account reverts.
+	passes := [?]struct{dir: string, indexed: int}{{acct, 1}, {alias, 0}, {acct, 1}, {acct, 0}}
+	for pass in passes {
+		os.set_env("CLAUDE_CONFIG_DIR", pass.dir)
+		job := memory_sync_job_make(full = false)
+		defer memory_sync_job_free(job)
+		blocked := pass.dir == alias
+		if blocked {
+			// Refuse this synthetic inode at open, independently of chmod or process privileges.
+			append(&job.cred_ids, Cred_Id{dev = u64(sb.st_dev), inode = u64(sb.st_ino)})
+		}
+		stats, err := memory_sync_run_job(job)
+		testing.expectf(t, err == "", "incremental sync: %s", err)
+		testing.expect_value(t, stats.indexed, pass.indexed)
+		testing.expect_value(t, stats.docs, 1)
+		testing.expect_value(t, stats.chunks > 0, !blocked)
+		db, derr := memory_query_db_get(memory_db_path(), create_if_missing = false)
+		if derr != "" do testing.fail_now(t, derr)
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM session_stats"), blocked ? i64(0) : i64(1))
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(1))
+		testing.expect_value(t, tc_q_int(db, "SELECT source_id FROM sources JOIN tool_calls USING(source_id)"), memory_source_id_for_path(path))
+		if blocked {
+			testing.expect_value(t, tc_q_int(db, "SELECT inode FROM sources"), i64(sb.st_ino))
+			// Inspect the failed pass without letting memory_sessions launch a fresh sync.
+			memory_sync_shutdown()
+			defer memory_sync_reset()
+			ui := Caller{kind = .UI}
+			day := date_from_ns(stamp_of_stat(&sb).mtime)
+			scoped := run_command(Memory_Sessions{harness = "claude"}, ui)
+			testing.expect(t, scoped.ok && strings.contains(scoped.data, `"total":0`), "alias must not see the original account's session")
+			all := run_command(Memory_Sessions{all_accounts = true}, ui)
+			testing.expect(t, all.ok && strings.contains(all.data, "Retry session"))
+			testing.expect(t, strings.contains(all.data, fmt.tprintf(`"date":%q`, day)), "titled session should retain its file date without stats")
+			since := run_command(Memory_Sessions{all_accounts = true, since = day}, ui)
+			testing.expect(t, since.ok && strings.contains(since.data, `"total":1`), "since filter should use the retained file date")
+		}
+	}
+	r := run_command(Memory_Search{query = "retryneedle", harness = "claude"}, Caller{kind = .UI})
+	testing.expect(t, r.ok && strings.contains(r.data, `"total":1`), "original account should find the recovered transcript")
+}
+
 // 10. Integrity edges: per-parse cap preserves tail history, transient read error keeps history,
 //     refresh-path deterministic source_id, source_id collision skip, and subagent removal by lstat/age while truncated.
 @(test)

@@ -10,7 +10,6 @@ package deckhand_cli
 // Prints one JSON object per call matching the rest of `deckhand`.
 // Exit status: 0 ok, 1 command/transport error, 2 usage.
 
-import "core:encoding/json"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
@@ -361,42 +360,8 @@ run_memory :: proc(c: ^Ctx, args: []string) -> int {
 		return 0
 	}
 	name, cmd, uerr := parse_memory_cli(args)
-	if uerr != "" {
-		w := jw_begin()
-		jw_bool(&w, "ok", false)
-		jw_str(&w, "command", name)
-		jw_str(&w, "error", uerr)
-		jw_str(&w, "usage", MEMORY_USAGE)
-		println_out(c, jw_end(&w))
-		return 2
-	}
-	t, terr := transport(c)
-	if terr != "" {
-		println_out(c, local_error(name, terr))
-		return 1
-	}
 	timeout_ms := DEFAULT_TIMEOUT_MS
 	if name == "memory rebuild" do timeout_ms = 300_000
 	else if name == "memory read-session" || name == "memory query" do timeout_ms = 60_000
-	result, err := t.call(t, cmd, timeout_ms)
-	if err != "" {
-		println_out(c, local_error(name, err))
-		return 1
-	}
-	if !is_true(result, "ok") {
-		req := Req{name = name}
-		println_out(c, error_out(&req, result))
-		return 1
-	}
-	data := get_obj(result, "data")
-	w := jw_begin()
-	jw_bool(&w, "ok", true)
-	jw_str(&w, "command", name)
-	if data != nil {
-		if raw, merr := json.marshal(data); merr == nil {
-			jw_raw(&w, "data", string(raw))
-		}
-	}
-	println_out(c, jw_end(&w))
-	return 0
+	return run_core_subcommand(c, name, cmd, uerr, MEMORY_USAGE, timeout_ms)
 }

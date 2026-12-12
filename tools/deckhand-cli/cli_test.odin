@@ -3200,3 +3200,58 @@ hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f_en.sent), 2)
 	testing.expect_value(t, get_text(get_obj(out_obj(&c_en), "hookSpecificOutput"), "additionalContext"), nudge)
 }
+
+// memory, papercut, review, skill, curator and rules send one command and print its reply the
+// same way (run_core_subcommand): usage 2, a transport or core error 1, ok 0 with the data
+@(test)
+cli_core_subcommands_reply :: proc(t: ^testing.T) {
+	Case :: struct {
+		args:        []string,
+		name, type:  string,
+		usage:       string,
+		bad:         []string, // a usage error
+		timeout_ms:  int,
+		bad_name, bad_error: string, // its reply's command and error
+	}
+	cases := []Case {
+		{{"memory", "search", "x"}, "memory search", "memory_search", MEMORY_USAGE, {"memory", "search"}, DEFAULT_TIMEOUT_MS, "memory search", "QUERY is required: `deckhand memory search <query>`"},
+		{{"memory", "rebuild"}, "memory rebuild", "memory_rebuild", MEMORY_USAGE, {"memory", "nope"}, 300_000, "memory", fmt.tprintf("unknown memory subcommand %q\n%s", "nope", MEMORY_USAGE)},
+		{{"memory", "query", "SELECT 1"}, "memory query", "memory_query", MEMORY_USAGE, {"memory", "query"}, 60_000, "memory query", "SQL is required: `deckhand memory query <sql> [--session ID] [--limit N] [--account NAME] [--all-accounts]`"},
+		{{"memory", "read-session", "s1"}, "memory read-session", "memory_read_session", MEMORY_USAGE, {"memory", "read-session"}, 60_000, "memory read-session", "SESSION_ID is required: `deckhand memory read-session <sess_id> [--from N] [--to M] [--include-tools]`"},
+		{{"papercut", "list"}, "papercut list", "papercut_list", PAPERCUT_USAGE, {"papercut", "list", "--target", "bogus"}, DEFAULT_TIMEOUT_MS, "papercut list", "--target must be skill, tool, or deckhand"},
+		{{"review", "status"}, "review status", "review_digest", REVIEW_USAGE, {"review", "bogus"}, DEFAULT_TIMEOUT_MS, "review", `unknown review subcommand "bogus" (expected digest, run, or status)`},
+		{{"skill", "list"}, "skill list", "skill_list", SKILL_USAGE, {"skill", "nope"}, DEFAULT_TIMEOUT_MS, "skill", fmt.tprintf("unknown skill subcommand %q\n%s", "nope", SKILL_USAGE)},
+		{{"curator", "report"}, "curator report", "curator_report", CURATOR_USAGE, {"curator", "nope"}, DEFAULT_TIMEOUT_MS, "curator", fmt.tprintf("unknown curator subcommand %q\n%s", "nope", CURATOR_USAGE)},
+		{{"rules", "list"}, "rules list", "rule_list", RULES_USAGE, {"rules", "nope"}, DEFAULT_TIMEOUT_MS, "rules", fmt.tprintf("unknown rules subcommand %q\n%s", "nope", RULES_USAGE)},
+	}
+	for tc in cases {
+		ok_f: Fake
+		ok_f.replies[tc.type] = `{"ok":true,"data":{"n":1}}`
+		ok_c := test_ctx(&ok_f)
+		testing.expectf(t, run(&ok_c, tc.args) == 0, "%s: ok", tc.name)
+		testing.expect_value(t, strings.trim_space(strings.to_string(ok_c.out)), fmt.tprintf(`{{"ok":true,"command":"%s","data":{{"n":1}}}}`, tc.name))
+		testing.expect_value(t, len(ok_f.sent), 1)
+		if len(ok_f.timeouts) == 1 do testing.expectf(t, ok_f.timeouts[0] == tc.timeout_ms, "%s: timeout %d", tc.name, ok_f.timeouts[0])
+
+		no_f: Fake
+		no_f.replies[tc.type] = `{"ok":false,"error":"refused here"}`
+		no_c := test_ctx(&no_f)
+		testing.expectf(t, run(&no_c, tc.args) == 1, "%s: core error", tc.name)
+		no := out_obj(&no_c)
+		testing.expectf(t, !is_true(no, "ok") && get_text(no, "command") == tc.name && strings.contains(get_text(no, "content"), "refused here"), "%s: %s", tc.name, strings.to_string(no_c.out))
+
+		down_f := Fake{fail = "Deckhand is not running"}
+		down_c := test_ctx(&down_f)
+		testing.expectf(t, run(&down_c, tc.args) == 1, "%s: transport error", tc.name)
+		testing.expect_value(t, strings.trim_space(strings.to_string(down_c.out)), local_error(tc.name, "Deckhand is not running"))
+
+		bad_f: Fake
+		bad_c := test_ctx(&bad_f)
+		testing.expectf(t, run(&bad_c, tc.bad) == 2, "%s: usage", tc.name)
+		bad := out_obj(&bad_c)
+		testing.expectf(t, !is_true(bad, "ok") && get_text(bad, "usage") == tc.usage, "%s: %s", tc.name, strings.to_string(bad_c.out))
+		testing.expect_value(t, get_text(bad, "command"), tc.bad_name)
+		testing.expect_value(t, get_text(bad, "error"), tc.bad_error)
+		testing.expect_value(t, len(bad_f.sent), 0)
+	}
+}

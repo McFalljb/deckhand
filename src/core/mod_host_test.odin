@@ -204,13 +204,16 @@ mod_disable_overlay_write_failure_and_dirty_metrics :: proc(t: ^testing.T) {
 		testing.expect_value(t, harness_effective_row(row).min_version, "0.95.0")
 		_, active := harness_overlay_eval_status(.Pi, .Idle, "CHECK")
 		testing.expect(t, active && mod_host.metrics_dirty)
-		memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, HARNESS_OVERLAYS_FILE)})
+		block :: proc(path: string) -> bool {return strings.has_suffix(path, HARNESS_OVERLAYS_FILE)}
+		memory_write_set_fail_hook(block)
 		seq := mod_host.tmp_seq
 		uses := mod_host.mods["pins"].use_count
-		r := run_command(Mod_Disable{id = "pins", all = all}, ui)
+		disable := Mod_Disable{id = "pins", all = all}
+		r := run_command(disable, ui)
 		testing.expect(t, r.ok && r.error == "")
 		testing.expect_value(t, json_path(r.data, "warning"), all ? "All mods disabled. Overlay removal not saved." : "Disabled. Overlay removal not saved.")
 		testing.expect(t, mod_host.tmp_seq - seq == 1, "one mod-state write includes the dirty metrics")
+		testing.expect_value(t, run_command(disable, ui).data, r.data)
 		for cold in ([]bool{false, true}) {
 			if cold {
 				harness_overlays_reset(dir)
@@ -224,6 +227,106 @@ mod_disable_overlay_write_failure_and_dirty_metrics :: proc(t: ^testing.T) {
 			testing.expect(t, !matched)
 		}
 		memory_write_set_fail_hook(nil)
+		retried := run_command(disable, ui)
+		testing.expect(t, retried.ok && !strings.contains(retried.data, "warning"))
+		// Enable cannot mask a missed retry: block writes again, then start cold while enabled.
+		memory_write_set_fail_hook(block)
+		testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+		harness_overlays_reset(dir)
+		mod_host_reset(dir, no_spawn = true)
+		mod_host_on_startup()
+		testing.expect(t, mod_should_run(mod_host.mods["pins"]))
+		testing.expect_value(t, harness_effective_row(row).min_version, "0.90.0")
+		memory_write_set_fail_hook(nil)
+	}
+}
+
+@(test)
+mod_enable_retries_only_own_pending_overlay_removal :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "enable-overlay")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	defer memory_write_set_fail_hook(nil)
+	state.settings.dial_mods = .Free
+	ui := Caller{kind = .UI}
+	for id in ([]string{"pins", "other"}) {
+		toml := fmt.tprintf("id = \"%s\"\nversion = \"1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"harness_overlay\"]\n", id)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1"}, {kind = .Control}).ok)
+	}
+	mc := Caller{kind = .Mod, mod_id = "pins", mod_caps = {.Harness_Overlay}}
+	row, _ := harness_row("pi-subagents")
+	testing.expect(t, run_command(Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.95.0"}, mc).ok)
+	block :: proc(path: string) -> bool {return strings.has_suffix(path, HARNESS_OVERLAYS_FILE)}
+	memory_write_set_fail_hook(block)
+	testing.expect(t, run_command(Mod_Disable{id = "pins"}, ui).ok)
+	state.settings.dial_mods = .Strict
+	r := mod_host.mods["pins"]
+	testing.expect(t, run_command(Mod_Propose{id = "pins", manifest_toml = r.approved.toml_src, init_lua = "return 2"}, {kind = .Control}).ok)
+	old := strings.clone(r.approved.hash, context.temp_allocator)
+	candidate := strings.clone(r.candidate.hash, context.temp_allocator)
+	testing.expect(t, old != "" && candidate != "" && candidate != old)
+	// With storage recovered, a no-match Disable must not publish another owner's removal.
+	memory_write_set_fail_hook(nil)
+	testing.expect_value(t, run_command(Mod_Disable{id = "other"}, ui).data, `{"id":"other","status":"disabled"}`)
+	memory_write_set_fail_hook(block)
+	testing.expect(t, run_command(Mod_Approve{id = "other"}, ui).ok)
+	for hash in ([]string{old, candidate}) {
+		refused := run_command(Mod_Approve{id = "pins", hash = hash}, ui)
+		testing.expect(t, !refused.ok && strings.contains(refused.error, "overlay removal") && strings.contains(refused.error, "retry Enable"))
+		testing.expect(t, r.hold == .Disabled && r.approved.hash == old && r.has_candidate && r.candidate.hash == candidate)
+	}
+	memory_write_set_fail_hook(nil)
+	testing.expect(t, run_command(Mod_Approve{id = "pins", hash = old}, ui).ok)
+	testing.expect(t, mod_should_run(r) && r.approved.hash == old && r.candidate.hash == candidate)
+	harness_overlays_reset(dir)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+
+	// An unreadable store with no known removals must not be replaced by an empty store.
+	path := fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)
+	testing.expect(t, tk_write(path, "not JSON"))
+	harness_overlays_reset(dir)
+	testing.expect(t, run_command(Mod_Disable{all = true}, ui).ok)
+	bytes, err := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, err == nil && string(bytes) == "not JSON")
+}
+
+@(test)
+mod_disable_preserves_unrelated_dirty_metrics_on_save_failure :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "disable-metrics")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	for id in ([]string{"target", "other"}) {
+		toml := fmt.tprintf("id = \"%s\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n", id)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+	}
+	// Fail first at private_dir (a regular file), then at the atomic write (a directory).
+	blocked := fmt.tprintf("%s/blocked", dir)
+	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", blocked, MOD_STATE_FILE)) == nil)
+	for bad in ([]string{mod_state_path(), blocked}) {
+		mod_host_record_use("other", 17)
+		uses := mod_host.mods["other"].use_count
+		base := mod_host.dir_override
+		mod_host.dir_override = bad
+		mod_host.last_metrics_save = {}
+		r := run_command(Mod_Disable{id = "target"}, ui)
+		mod_host.dir_override = base
+		testing.expect(t, r.ok && strings.contains(r.data, "restart"))
+		testing.expect(t, mod_host.metrics_dirty && mod_host.last_metrics_save != {})
+		mod_host_tick()
+		testing.expect(t, mod_host.metrics_dirty, "failed writes are debounced")
+		mod_host_flush_metrics()
+		testing.expect(t, !mod_host.metrics_dirty)
+		mod_host_reset(dir, no_spawn = true)
+		mod_host_on_startup()
+		testing.expect_value(t, mod_host.mods["other"].use_count, uses)
+		testing.expect(t, mod_should_run(mod_host.mods["other"]) && !mod_should_run(mod_host.mods["target"]))
 	}
 }
 

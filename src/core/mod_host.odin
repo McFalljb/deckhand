@@ -1513,6 +1513,7 @@ mod_state_load :: proc() -> (persisted_hashes: map[string]string) {
 // Atomically persists <data_dir>/mod-state.json with mode 0600.
 @(private = "file")
 mod_state_save :: proc() -> bool {
+	defer mod_host.last_metrics_save = time.now() // debounce failed attempts too
 	base := mod_base_dir(context.temp_allocator)
 	if base == "" || !private_dir(base) do return false
 
@@ -1544,8 +1545,7 @@ mod_state_save :: proc() -> bool {
 	// Keep the startup reader's fail-closed quarantine for oversized state rather than
 	// leaving stale active approvals on disk. Don't promise a readable hold in that case.
 	ok, _ := mod_write_file_atomic(base, MOD_STATE_FILE, body)
-	mod_host.metrics_dirty = false
-	mod_host.last_metrics_save = time.now()
+	if ok do mod_host.metrics_dirty = false
 	return ok && len(body) <= MOD_STATE_MAX
 }
 
@@ -2520,6 +2520,9 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 	if mod_would_exceed_agent_cap(r, next_manifest, .None) {
 		return fail(MOD_AGENT_CAP_ERROR), false
 	}
+	if !harness_overlays_retry_removal(c.id) {
+		return fail("Cannot enable this mod because its overlay removal was not saved. Restore write access and retry Enable."), false
+	}
 
 	a := runtime.heap_allocator()
 	if promote_candidate {
@@ -2582,6 +2585,7 @@ apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
 
 	// The unconditional hold save below includes metrics. Suppress the earlier flush
 	// during stop-all (also reached via a shared host's reconcile).
+	was_dirty := mod_host.metrics_dirty
 	mod_host.metrics_dirty = false
 	overlays_saved: bool
 	if c.all {
@@ -2601,6 +2605,7 @@ apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
 	}
 
 	// Finish the emergency stop for every target before any best-effort audit I/O.
+	mod_host.metrics_dirty = was_dirty || mod_host.metrics_dirty
 	saved := mod_state_save()
 	recorded := true
 	if c.all {

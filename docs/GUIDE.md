@@ -3282,7 +3282,8 @@ unapproved. Your own local mods load as today.
 
 **Disable** stops the mod even if Undo history is full. When disabling one or all mods,
 Deckhand warns if it couldn't record every stop, save overlay removals, or keep the mods
-disabled across restarts.
+disabled across restarts. If an overlay removal couldn't be saved, **Disable** and **Enable**
+retry it. Restore write access and retry **Enable** to run that mod again.
 
 ### Harness overlays
 

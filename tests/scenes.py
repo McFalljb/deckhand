@@ -83,22 +83,23 @@ class Scene:
 
 def load():
     scenes, special = [], {}
-    for n, line in enumerate(open(DATA, encoding="utf-8"), 1):
-        line = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
-        if not line.strip():
-            continue
-        cols = [c.strip() for c in line.rstrip("\n").split("|")]
-        cols += [""] * (6 - len(cols))
-        name, tier, tags, secs, areas, command = cols[:6]
-        if name.startswith("@"):
-            special[name] = areas.split()
-            continue
-        if tier not in TIERS:
-            sys.exit(f"scenes.txt:{n}: {name}: tier {tier!r} is not one of {', '.join(TIERS)}")
-        tagset = {t for t in tags.replace(",", " ").split()}
-        if tagset - TAGS:
-            sys.exit(f"scenes.txt:{n}: {name}: unknown tags {', '.join(sorted(tagset - TAGS))}")
-        scenes.append(Scene(name, tier, tagset, float(secs or 30), areas.split(), command))
+    with open(DATA, encoding="utf-8") as fh:
+        for n, line in enumerate(fh, 1):
+            line = line.split("#", 1)[0] if line.lstrip().startswith("#") else line
+            if not line.strip():
+                continue
+            cols = [c.strip() for c in line.rstrip("\n").split("|")]
+            cols += [""] * (6 - len(cols))
+            name, tier, tags, secs, areas, command = cols[:6]
+            if name.startswith("@"):
+                special[name] = areas.split()
+                continue
+            if tier not in TIERS:
+                sys.exit(f"scenes.txt:{n}: {name}: tier {tier!r} is not one of {', '.join(TIERS)}")
+            tagset = {t for t in tags.replace(",", " ").split()}
+            if tagset - TAGS:
+                sys.exit(f"scenes.txt:{n}: {name}: unknown tags {', '.join(sorted(tagset - TAGS))}")
+            scenes.append(Scene(name, tier, tagset, float(secs or 30), areas.split(), command))
     names = [s.name for s in scenes]
     dup = {x for x in names if names.count(x) > 1}
     if dup:
@@ -548,7 +549,8 @@ def stale_input(out, inputs):
         return f"no {out}"
     files = input_files(inputs)
     try:
-        last = open(list_file(out)).read().split("\n")
+        with open(list_file(out)) as fh:
+            last = fh.read().split("\n")
     except OSError:
         last = None
     if last != files:

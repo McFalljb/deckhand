@@ -747,6 +747,7 @@ inbox_rule_decisions_belong_to_the_drawn_list :: proc(t: ^testing.T) {
 		defer ct_home_end(saved)
 		core.session_show_tab(core.home_session(), 811)
 		atlas_page.tab = .Inbox
+		scroll_reset(atlas_scroll_id(.Inbox)) // Clay keeps a previous test's scroll to a linked proposal.
 		atlas_page.res[.Proposals].loaded, atlas_page.res[.Mods].loaded = true, true
 		A :: `{"id":"rulep_a","status":"pending","why":"First"}`
 		B :: `{"id":"rulep_b","status":"pending","why":"Second"}`

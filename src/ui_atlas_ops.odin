@@ -750,7 +750,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Mod_Approve:
 		return {row = .Mod, fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Mod_Disable:
-		return {row = .Mod, fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
+		return {row = .Mod, fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true, on_done = atlas_mod_disable_done}
 	case .Mod_Revert:
 		return {row = .Mod, fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
 	case .Skill_Graduate:

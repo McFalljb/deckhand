@@ -983,22 +983,22 @@ ledger_ensure_loaded_locked :: proc() {
 	if !ledger_store.loaded do ledger_load_locked()
 }
 
-// Writes ledger_store.data atomically, then compacts/reloads into a fresh virtual.Arena.
-// On write failure, reloads from disk so in-memory state always matches disk.
+// Validate the exact bytes with the startup reader before replacing readable history.
+// Path and body live outside the store arena; either failure reloads the prior disk state.
 @(private = "file")
 ledger_commit_locked :: proc() -> (ok: bool, why: string) {
 	path := ledger_file_path(context.temp_allocator)
 	if path == "" do return false, "no data dir"
 	body := ledger_serialize(&ledger_store.data, context.temp_allocator)
-	if wok, wwhy := ledger_write_atomic(path, body); !wok {
-		ledger_load_locked()
-		return false, wwhy
-	}
 	a := ledger_arena_reset_locked()
 	parsed, pok, pwhy := ledger_parse(body, a)
 	if !pok {
 		ledger_load_locked()
 		return false, pwhy
+	}
+	if wok, wwhy := ledger_write_atomic(path, body); !wok {
+		ledger_load_locked()
+		return false, wwhy
 	}
 	ledger_store.data = parsed
 	return true, ""

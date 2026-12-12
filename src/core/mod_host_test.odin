@@ -30,6 +30,232 @@ mod_test_teardown :: proc() {
 }
 
 @(test)
+mod_disable_audit_failure_and_partial_all :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "disable")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	for id in ([]string{"first", "second"}) {
+		toml := fmt.tprintf("id = \"%s\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\", \"harness_overlay\"]\n", id)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+		testing.expect(t, run_command(Mod_Approve{id = id}, ui).ok)
+	}
+	// Track inert hosts (no processes or descriptors) alongside the test kit's real revocable tokens.
+	for id in mod_host.mods {
+		ids := make([dynamic]string)
+		append(&ids, strings.clone(id))
+		append(&mod_host.hosts, Mod_Host_Proc{keepalive_fd = -1, mod_ids = ids})
+	}
+	tid, live := socket_mod_token_id_for_test("first")
+	testing.expect(t, live)
+	mc := Caller{kind = .Mod, mod_id = "first", mod_caps = {.Display, .Harness_Overlay}, mod_token_id = tid}
+	action := Mod_Register_Action{action_id = "ping", title = "Ping"}
+	overlay := Harness_Overlay_Set{harness = .Pi, row_id = "pi-subagents", min_version = "0.92.0"}
+	testing.expect(t, run_command(action, mc).ok && run_command(overlay, mc).ok)
+	one := Mod_Disable{id = "first"}
+	all := Mod_Disable{all = true}
+	testing.expect(t, !run_command(one, mc).ok && !run_command(all, {kind = .Control}).ok)
+	testing.expect(t, !run_command(Mod_Disable{id = "missing"}, ui).ok && !run_command(Mod_Disable{id = "../bad"}, ui).ok)
+	testing.expect(t, mod_should_run(mod_host.mods["first"]))
+
+	before := run_command(Ledger_List{}, ui).data
+	ledger_write_fail_hook = proc() -> bool {return true}
+	r := run_command(one, {kind = .UI, web = true})
+	ledger_write_fail_hook = nil
+	testing.expect(t, r.ok && r.error == "")
+	testing.expect_value(t, r.data, `{"id":"first","status":"disabled","warning":"Disabled. Not recorded in Undo history."}`)
+	testing.expect(t, !run_command(action, mc).ok, "a queued action cannot reuse the revoked token")
+	testing.expect(t, !mod_should_run(mod_host.mods["first"]) && mod_should_run(mod_host.mods["second"]))
+	testing.expect_value(t, len(mod_host.hosts), 1)
+	testing.expect_value(t, len(state.mod_actions), 0)
+	testing.expect_value(t, json_path(run_command(Harness_Overlay_List{}, ui).data, "total"), "0")
+	testing.expect(t, run_command(Ledger_List{}, ui).data == before)
+	ledger_reset(dir)
+	mod_host_reset(dir, no_spawn = true)
+	mod_host_on_startup()
+	testing.expect(t, run_command(Ledger_List{}, ui).data == before)
+	testing.expect_value(t, mod_host.mods["first"].hold, Mod_Hold.Disabled)
+	testing.expect(t, mod_should_run(mod_host.mods["second"]))
+
+	// Fail only the first audit, and only if both mods have already lost access.
+	testing.expect(t, run_command(Mod_Approve{id = "first"}, ui).ok)
+	mc.mod_token_id, live = socket_mod_token_id_for_test("first")
+	testing.expect(t, live && run_command(action, mc).ok && run_command(overlay, mc).ok)
+	append(&mod_host.hosts, Mod_Host_Proc{keepalive_fd = -1})
+	ledger_write_fail_hook = proc() -> bool {
+		ledger_write_fail_hook = nil
+		for id in mod_host.mods {
+			if _, live := socket_mod_token_id_for_test(id); live do return false
+		}
+		overlays, _ := apply_harness_overlay_list({})
+		return len(state.mod_actions) == 0 && len(mod_host.hosts) == 0 && json_path(overlays.data, "total") == "0"
+	}
+	ra := run_command(all, ui)
+	testing.expect(t, ra.ok && ra.error == "")
+	testing.expect_value(t, ra.data, `{"disabled":"all","warning":"All mods disabled. Undo history incomplete."}`)
+	ledger_reset(dir)
+	mod_host_reset(dir, no_spawn = true)
+	mod_host_on_startup()
+	testing.expect_value(t, len(mod_host.mods), 2)
+	for _, m in mod_host.mods do testing.expect(t, m.hold == .Disabled && !mod_should_run(m))
+	testing.expect_value(t, strings.count(run_command(Ledger_List{}, ui).data, `"action":"paused"`), 1)
+	testing.expect_value(t, run_command(all, ui).data, `{"disabled":"all"}`)
+	testing.expect_value(t, run_command(one, ui).data, `{"id":"first","status":"disabled"}`)
+	ledger_reset(dir)
+	testing.expect_value(t, strings.count(run_command(Ledger_List{}, ui).data, `"action":"paused"`), 4)
+
+	// A failed hold save is distinct from a failed history write.
+	state_path := fmt.tprintf("%s/%s", dir, MOD_STATE_FILE)
+	_ = os.remove(state_path)
+	testing.expect(t, os.make_directory_all(state_path) == nil)
+	testing.expect_value(t, json_path(run_command(one, ui).data, "warning"), "Disabled. May not stay disabled after restart.")
+	ledger_write_fail_hook = proc() -> bool {return true}
+	testing.expect_value(t, json_path(run_command(all, ui).data, "warning"), "All mods disabled. Undo history incomplete. May not stay disabled after restart.")
+}
+
+@(test)
+mod_disable_preserves_full_history_and_backup :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "full")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	for id in ([]string{"existing", "new"}) {
+		toml := fmt.tprintf("id = \"%s\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n", id)
+		testing.expect(t, run_command(Mod_Propose{id = id, manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+	}
+
+	// 512 entries with internal fields, 499 changes (41 grouped): 24,511 structural
+	// separators. Even replacing an existing entry now overflows the reader's 24,512.
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"v":1,"next_change_id":512,"entries":[`)
+	for i in 0 ..< LEDGER_MAX_ENTRIES {
+		if i > 0 do strings.write_byte(&b, ',')
+		id := i == 0 ? "mod:existing" : fmt.tprintf("memory:%d", i)
+		fmt.sbprintf(&b, `{{"id":"%s","kind":"mod","path":"/test","hash":"%s","status":"out_of_band","who":"user","why":"","diff_summary":"","prev_hash":"","prev_snapshot_path":"","snapshot_path":"%d.bak","last_oob":"missing","pre_oob_status":"pending","ts":1,"change_id":%d}}`, id, LEDGER_REMOVED_HASH, i, i+1)
+	}
+	strings.write_string(&b, `],"changes":[`)
+	for i in 1 ..< LEDGER_MAX_CHANGES {
+		if i > 1 do strings.write_byte(&b, ',')
+		group := i <= 41 ? fmt.tprintf(`,"linked_change_id":%d,"group_id":2`, LEDGER_LINK_POISON) : ""
+		fmt.sbprintf(&b, `{{"change_id":%d,"entry_id":"memory:%d","kind":"mod","action":"recorded","who":"user","why":"","diff_summary":"","ts":1,"undoable":false%s}}`, i+1, i, group)
+	}
+	strings.write_string(&b, `]}`)
+	body := strings.to_string(b)
+	if _, ok, why := ledger_parse(body, context.temp_allocator); !testing.expect(t, ok, why) do return
+	path := ledger_file_path()
+	backup := fmt.tprintf("%s/%s/0.bak", dir, LEDGER_BACKUPS_DIR)
+	testing.expect(t, tk_write(path, body) && tk_write(backup, "original"))
+	ledger_reset(dir)
+	before := run_command(Ledger_List{}, ui).data
+	for id in ([]string{"new", "existing"}) {
+		r := run_command(Mod_Disable{id = id}, ui)
+		testing.expect(t, r.ok && json_path(r.data, "warning") == "Disabled. Not recorded in Undo history.")
+		testing.expect_value(t, mod_host.mods[id].hold, Mod_Hold.Disabled)
+		testing.expect(t, run_command(Ledger_List{}, ui).data == before)
+		bytes, err := os.read_entire_file(path, context.temp_allocator)
+		testing.expect(t, err == nil && string(bytes) == body)
+		ledger_reset(dir)
+		testing.expect(t, run_command(Ledger_List{}, ui).data == before)
+	}
+	bak, err := os.read_entire_file(backup, context.temp_allocator)
+	testing.expect(t, err == nil && string(bak) == "original")
+
+	// Same entry count with room in the shape budget: update the existing entry,
+	// refuse the new one and report the partial result, regardless of map order.
+	room, _ := strings.replace_all(body, `,"group_id":2`, "", context.temp_allocator)
+	testing.expect(t, tk_write(path, room))
+	ledger_reset(dir)
+	all := run_command(Mod_Disable{all = true}, ui)
+	testing.expect(t, all.ok && json_path(all.data, "warning") == "All mods disabled. Undo history incomplete.")
+	ledger_reset(dir)
+	list := run_command(Ledger_List{}, ui)
+	testing.expect(t, strings.contains(list.data, `"entry_id":"mod:existing"`) && !strings.contains(list.data, "mod:new"))
+	testing.expect_value(t, run_command(Mod_Disable{id = "existing"}, ui).data, `{"id":"existing","status":"disabled"}`)
+}
+
+@(test)
+mod_disable_overlay_write_failure_and_dirty_metrics :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "disable-overlay")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	defer memory_write_set_fail_hook(nil)
+	state.settings.dial_mods = .Free
+	ui := Caller{kind = .UI}
+	toml := "id = \"pins\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"harness_overlay\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "pins", manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+	row, _ := harness_row("pi-subagents")
+	testing.expect(t, run_command(Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.90.0"}, ui).ok)
+	for all in ([]bool{false, true}) {
+		testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+		mc := Caller{kind = .Mod, mod_id = "pins", mod_caps = {.Harness_Overlay}}
+		testing.expect(t, run_command(Harness_Overlay_Set{
+			harness = .Pi, row_id = row.id, min_version = "0.95.0",
+			status_rules = {{match_text = "CHECK", target_status = .Permission}},
+		}, mc).ok)
+		testing.expect_value(t, harness_effective_row(row).min_version, "0.95.0")
+		_, active := harness_overlay_eval_status(.Pi, .Idle, "CHECK")
+		testing.expect(t, active && mod_host.metrics_dirty)
+		memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, HARNESS_OVERLAYS_FILE)})
+		seq := mod_host.tmp_seq
+		uses := mod_host.mods["pins"].use_count
+		r := run_command(Mod_Disable{id = "pins", all = all}, ui)
+		testing.expect(t, r.ok && r.error == "")
+		testing.expect_value(t, json_path(r.data, "warning"), all ? "All mods disabled. Overlay removal not saved." : "Disabled. Overlay removal not saved.")
+		testing.expect(t, mod_host.tmp_seq - seq == 1, "one mod-state write includes the dirty metrics")
+		for cold in ([]bool{false, true}) {
+			if cold {
+				harness_overlays_reset(dir)
+				mod_host_reset(dir, no_spawn = true)
+				mod_host_on_startup()
+			}
+			testing.expect(t, !mod_should_run(mod_host.mods["pins"]))
+			testing.expect_value(t, mod_host.mods["pins"].use_count, uses)
+			testing.expect(t, harness_effective_row(row).min_version == "0.90.0", "user overlay survives, mod overlay stays off")
+			_, matched := harness_overlay_eval_status(.Pi, .Idle, "CHECK")
+			testing.expect(t, !matched)
+		}
+		memory_write_set_fail_hook(nil)
+	}
+}
+
+@(test)
+mod_oversized_state_does_not_revive_blamed_mod :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "oversize-state")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	toml := "id = \"faulty\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "faulty", manifest_toml = toml, init_lua = "return 1"}, {kind = .UI}).ok)
+	// Compact, readable old state expands past MOD_STATE_MAX when metrics are serialized.
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"v":1,"mods":{{"faulty":{{"hold":"none","approved_hash":"%s"}}`, mod_host.mods["faulty"].approved.hash)
+	for i in 0 ..< 5000 do fmt.sbprintf(&b, `,"held%d":{{"hold":"disabled"}}`, i)
+	strings.write_string(&b, "}}")
+	testing.expect(t, tk_write(mod_state_path(), strings.to_string(b)))
+	mod_host_reset(dir, no_spawn = true)
+	mod_host_on_startup()
+	testing.expect(t, mod_should_run(mod_host.mods["faulty"]))
+	mod_host.mods["faulty"].error_count = MOD_BLAME_LIMIT - 1
+	mod_host_record_use("faulty")
+	testing.expect(t, mod_record_error("faulty", "third error"))
+	testing.expect(t, !mod_host.metrics_dirty && mod_host.last_metrics_save != {})
+	mod_host_reset(dir, no_spawn = true)
+	mod_host_on_startup()
+	testing.expect(t, !mod_should_run(mod_host.mods["faulty"]), "the stale approval must not revive a blamed mod")
+}
+
+@(test)
 mod_manifest_parse_and_symlink_escape :: proc(t: ^testing.T) {
 	good := `
 id = "hello_mod"

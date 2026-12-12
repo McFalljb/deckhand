@@ -3280,6 +3280,10 @@ setting (Free too). The version you approved keeps running until Deckhand restar
 restart the mod waits until you approve (or reject) the pending version, and never runs it
 unapproved. Your own local mods load as today.
 
+**Disable** stops the mod even if Undo history is full. When disabling one or all mods,
+Deckhand warns if it couldn't record every stop, save overlay removals, or keep the mods
+disabled across restarts.
+
 ### Harness overlays
 
 Under **Settings › Harnesses & Accounts**, **Harness overlays** lists what mods add to a coding

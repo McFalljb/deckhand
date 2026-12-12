@@ -382,10 +382,9 @@ overlay_write_entry_json :: proc(b: ^strings.Builder, e: Harness_Overlay_Entry) 
 }
 
 @(private = "file")
-overlay_store_save_locked :: proc() {
+overlay_store_save_locked :: proc() -> bool {
 	base := overlay_base_dir(context.temp_allocator)
-	if base == "" do return
-	if !private_dir(base) do return
+	if base == "" || !private_dir(base) do return false
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"v":1,"overlays":[`)
@@ -396,7 +395,8 @@ overlay_store_save_locked :: proc() {
 	strings.write_string(&b, "]}\n")
 
 	full := fmt.tprintf("%s/%s", base, HARNESS_OVERLAYS_FILE)
-	_, _ = memory_write_atomic(base, full, strings.to_string(b))
+	ok, _ := memory_write_atomic(base, full, strings.to_string(b))
+	return ok
 }
 
 // ---- validation helpers ----
@@ -568,8 +568,8 @@ harness_effective_row :: proc(r: Harness_Row, allocator := context.temp_allocato
 // Automatically removes/deactivates all mod-owned overlays owned by `mod_id` (called when a mod is
 // disabled, blamed, reverted, archived, or deleted from disk). Always loads the store first so
 // deactivation works even before Settings / harness_effective_row has been called.
-harness_overlays_deactivate_for_mod :: proc(mod_id: string) {
-	if mod_id == "" do return
+harness_overlays_deactivate_for_mod :: proc(mod_id: string) -> bool {
+	if mod_id == "" do return true
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
 	overlay_store_load_locked()
@@ -585,12 +585,12 @@ harness_overlays_deactivate_for_mod :: proc(mod_id: string) {
 		}
 		i += 1
 	}
-	if removed do overlay_store_save_locked()
+	return !removed || overlay_store_save_locked()
 }
 
 // Deactivates all mod-owned overlays (preserving user-owned overlays); called on restart_without_mods.
 // Always loads the store first so deactivation works even on a fresh core start.
-harness_overlays_deactivate_all_mod_owned :: proc() {
+harness_overlays_deactivate_all_mod_owned :: proc() -> bool {
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
 	overlay_store_load_locked()
@@ -606,7 +606,7 @@ harness_overlays_deactivate_all_mod_owned :: proc() {
 		}
 		i += 1
 	}
-	if removed do overlay_store_save_locked()
+	return !removed || overlay_store_save_locked()
 }
 
 // ---- command handlers ----

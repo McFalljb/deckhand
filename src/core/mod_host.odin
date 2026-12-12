@@ -32,6 +32,7 @@ import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -1511,10 +1512,9 @@ mod_state_load :: proc() -> (persisted_hashes: map[string]string) {
 
 // Atomically persists <data_dir>/mod-state.json with mode 0600.
 @(private = "file")
-mod_state_save :: proc() {
+mod_state_save :: proc() -> bool {
 	base := mod_base_dir(context.temp_allocator)
-	if base == "" do return
-	if !private_dir(base) do return
+	if base == "" || !private_dir(base) do return false
 
 	ids := make([dynamic]string, 0, len(mod_host.mods), context.temp_allocator)
 	for id, r in mod_host.mods {
@@ -1540,9 +1540,13 @@ mod_state_save :: proc() {
 			r.use_count, r.error_count_total, r.total_ms, r.last_used_ts, r.first_seen_ts, r.baseline_metric, r.current_metric, r.archived)
 	}
 	strings.write_string(&b, "}}\n")
-	_, _ = mod_write_file_atomic(base, MOD_STATE_FILE, strings.to_string(b))
+	body := strings.to_string(b)
+	// Keep the startup reader's fail-closed quarantine for oversized state rather than
+	// leaving stale active approvals on disk. Don't promise a readable hold in that case.
+	ok, _ := mod_write_file_atomic(base, MOD_STATE_FILE, body)
 	mod_host.metrics_dirty = false
 	mod_host.last_metrics_save = time.now()
+	return ok && len(body) <= MOD_STATE_MAX
 }
 
 mod_host_flush_metrics :: proc() {
@@ -1950,6 +1954,11 @@ mod_host_scan_disk :: proc() {
 				}
 			}
 		}
+	}
+	// A prior overlay removal may have failed on disk. Reapply persisted holds before
+	// hosts start, even if the overlay store is still unwritable.
+	for id, r in mod_host.mods {
+		if r.hold != .None do harness_overlays_deactivate_for_mod(id)
 	}
 	if mod_host.state_corrupt || mod_host.metrics_dirty {
 		mod_state_save()
@@ -2552,41 +2561,64 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 	}, true
 }
 
+@(private = "file")
+mod_record_disable :: proc(r: ^Mod_Record, why: string) -> bool {
+	if r.dir == "" do return false
+	// Disable All can parse a full ledger per mod. Release each attempt's scratch promptly.
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	_, ok, _ := ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, "user", why, "held disabled by user", .Active, .Paused)
+	return ok
+}
+
 apply_mod_disable :: proc(c: Mod_Disable) -> (Result, bool) {
 	mod_host_ensure_init()
+	if !c.all {
+		if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
+		if c.id not_in mod_host.mods do return fail("unknown mod"), false
+	}
+
+	// The unconditional hold save below includes metrics. Suppress the earlier flush
+	// during stop-all (also reached via a shared host's reconcile).
+	mod_host.metrics_dirty = false
+	overlays_saved: bool
+	if c.all {
+		for _, r in mod_host.mods do r.hold = .Disabled
+		mod_host_pause_all()
+		overlays_saved = harness_overlays_deactivate_all_mod_owned()
+	} else {
+		r := mod_host.mods[c.id]
+		r.hold = .Disabled
+		r.host_mode = .None
+		mod_prompt_cancel_for_mod(c.id)
+		socket_revoke_mod_token(c.id)
+		mod_actions_remove_for_mod(c.id)
+		mod_host_stop_mod_host(c.id)
+		overlays_saved = harness_overlays_deactivate_for_mod(c.id)
+		mod_history_push(r, "disabled by user")
+	}
+
+	// Finish the emergency stop for every target before any best-effort audit I/O.
+	saved := mod_state_save()
+	recorded := true
 	if c.all {
 		for _, r in mod_host.mods {
-			r.hold = .Disabled
-			r.host_mode = .None
+			if !mod_record_disable(r, "disabled all mods") do recorded = false
 		}
-		mod_state_save()
-		mod_host_stop_all()
-		for id, r in mod_host.mods {
-			socket_revoke_mod_token(id)
-			harness_overlays_deactivate_for_mod(id)
-			if r.dir != "" {
-				_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", id), .Mod, r.dir, "user", "disabled all mods", "held disabled by user", .Active, .Paused)
-			}
-		}
-		mod_actions_clear_all()
-		return {ok = true, data = `{"disabled":"all"}`}, true
+	} else {
+		recorded = mod_record_disable(mod_host.mods[c.id], "disabled mod")
 	}
-	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
-	r, has := mod_host.mods[c.id]
-	if !has do return fail("unknown mod"), false
-	r.hold = .Disabled
-	r.host_mode = .None
-	mod_state_save()
-	mod_prompt_cancel_for_mod(c.id)
-	socket_revoke_mod_token(c.id)
-	mod_actions_remove_for_mod(c.id)
-	mod_host_stop_mod_host(c.id)
-	harness_overlays_deactivate_for_mod(c.id)
-	if r.dir != "" {
-		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", c.id), .Mod, r.dir, "user", "disabled mod", "held disabled by user", .Active, .Paused)
+	warning := ""
+	if !recorded || !overlays_saved || !saved {
+		what := c.all ? "All mods disabled." : "Disabled."
+		audit := c.all ? " Undo history incomplete." : " Not recorded in Undo history."
+		warning = fmt.tprintf(`,"warning":"%s%s%s%s"`, what, recorded ? "" : audit,
+			overlays_saved ? "" : " Overlay removal not saved.", saved ? "" : " May not stay disabled after restart.")
 	}
-	mod_history_push(r, "disabled by user")
-	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"disabled"}}`, c.id)}, true
+	data := c.all ? fmt.tprintf(`{{"disabled":"all"%s}}`, warning) : fmt.tprintf(`{{"id":"%s","status":"disabled"%s}}`, c.id, warning)
+	return {ok = true, data = data}, true
 }
 
 apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {

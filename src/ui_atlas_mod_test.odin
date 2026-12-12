@@ -211,6 +211,17 @@ atlas_mod_derived_mutating_lifecycle :: proc(t: ^testing.T) {
 	_ = atlas_page_tick()
 	testing.expect(t, !atlas_mod_mutating("mod-x"), "mod-x mutating cleared after timeout")
 
+	// Disable succeeded but its audit failed: surface the warning and refresh normally.
+	toast_clear()
+	_ = atlas_mod_disable_done(.Mod_Disable, {ok = true, data = `{"id":"mod-x","status":"disabled"}`}, "mod-x", "", "", 0, false)
+	testing.expect_value(t, toast.text, "")
+	atlas_page_click({what = .Mod_Disable, idx = 0})
+	req3 := strings.clone(atlas_page.ops[0].async.req_id, heap)
+	client.results[req3] = core.Result{ok = true, data = strings.clone(`{"id":"mod-x","status":"disabled","warning":"Disabled. Not recorded in Undo history."}`, heap)}
+	_ = atlas_page_tick()
+	testing.expect_value(t, toast.text, "Disabled. Not recorded in Undo history.")
+	testing.expect(t, atlas_page.res[.Mods].load.async.active && atlas_mod_mutating("mod-x"))
+
 	client.sock = nil
 }
 

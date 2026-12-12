@@ -3290,10 +3290,11 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		harness:        string,
 		tool_calls_ver: i64,
 		is_subagent:    bool,
+		account_id:     string,
 	}
 	existing := make(map[string]Prev, 64, context.temp_allocator)
 	if !job.full {
-		if st, perr := sq.prepare(db, "SELECT path, mtime_ns, size, inode, account_label, harness, tool_calls_ver, is_subagent FROM sources"); perr == "" && st != nil {
+		if st, perr := sq.prepare(db, "SELECT path, mtime_ns, size, inode, account_label, harness, tool_calls_ver, is_subagent, account_id FROM sources"); perr == "" && st != nil {
 			for sq.step(st) == sq.ROW {
 				p := sq.column_text(st, 0)
 				existing[p] = Prev{
@@ -3304,6 +3305,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					harness        = sq.column_text(st, 5),
 					tool_calls_ver = sq.column_int64(st, 6),
 					is_subagent    = sq.column_int64(st, 7) != 0,
+					account_id     = sq.column_text(st, 8),
 				}
 			}
 			sq.finalize(st)
@@ -3328,6 +3330,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			prev.mtime_ns == s.mtime_ns &&
 			prev.size == s.size &&
 			prev.inode == s.inode &&
+			prev.account_id == s.account_id &&
 			prev.account_label == s.account_label &&
 			prev.harness == s.harness {
 			// Additive backfill / re-normalisation: only re-parse harnesses that extract tool_calls

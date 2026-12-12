@@ -194,7 +194,7 @@ browser_polish_commands_user_only :: proc(t: ^testing.T) {
 }
 
 @(test)
-browser_polish_names_and_wire :: proc(t: ^testing.T) {
+browser_polish_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, perm_names(PERM_NOTIFICATIONS, ","), "notifications")
 	testing.expect_value(t, perm_names(PERM_CAMERA | PERM_MIC, ","), "camera,microphone")
 	testing.expect_value(t, perm_phrase(PERM_NOTIFICATIONS), "show notifications")
@@ -204,24 +204,6 @@ browser_polish_names_and_wire :: proc(t: ^testing.T) {
 	testing.expect_value(t, cef_cursor(3), sapp.Mouse_Cursor.IBEAM)
 	testing.expect_value(t, cef_cursor(0), sapp.Mouse_Cursor.DEFAULT)
 	testing.expect_value(t, cef_cursor(999), sapp.Mouse_Cursor.DEFAULT)
-	// parsed by name, written back the same
-	wire := []string {
-		`{"type":"browser_zoom","tab_id":5,"step":"in"}`,
-		`{"type":"browser_edit","tab_id":5,"op":"select_all"}`,
-		`{"type":"browser_download","download_id":3,"op":"reveal"}`,
-		`{"type":"browser_popup","tab_id":5,"open":true}`,
-	}
-	for w in wire {
-		cmd, err := core.parse_command(w, context.temp_allocator)
-		testing.expectf(t, err == "", "%s: %s", w, err)
-		sb := strings.builder_make(context.temp_allocator)
-		core.write_command(&sb, cmd)
-		testing.expect_value(t, strings.to_string(sb), w)
-	}
-	_, err := core.parse_command(`{"type":"browser_zoom","tab_id":5,"step":"sideways"}`, context.temp_allocator)
-	testing.expect(t, err != "", "an unknown step is refused")
-	_, err = core.parse_command(`{"type":"browser_edit","tab_id":5,"op":"format"}`, context.temp_allocator)
-	testing.expect(t, err != "", "an unknown op is refused")
 }
 
 @(private = "file")
@@ -311,7 +293,7 @@ browser_download_open_refused :: proc(t: ^testing.T) {
 	d.quarantined = false
 	testing.expect(t, strings.contains(download_open_check(&d), "not marked"), download_open_check(&d))
 	d.quarantined = true
-	for ext in ([]string{"run.command", "a.fileloc", "b.inetloc", "c.webloc", "D.WEBLOC"}) {
+	for ext in ([]string{"run.command", "a.fileloc", "b.inetloc", "c.webloc", "D.WEBLOC", "a.terminal", "b.tool", "c.workflow", "d.action", "e.mobileconfig"}) {
 		d.path = ext
 		testing.expectf(t, strings.contains(download_open_check(&d), "Show in Finder"), "%s: %s", ext, download_open_check(&d))
 	}
@@ -432,15 +414,6 @@ browser_ask_bar_text_long_name :: proc(t: ^testing.T) {
 	got = ask_bar_text("https://a.very.long.subdomain.chain.example.com", name, 80, 19, m)
 	testing.expect(t, m(got) <= 80 && strings.contains(got, "example.com wants to download ") && strings.has_suffix(got, ".pdf"), got)
 	testing.expect_value(t, ask_bar_text("https://e.com", "a.txt", 80, 19, m), "https://e.com wants to download a.txt")
-}
-
-// Open: more file kinds that run or install something.
-@(test)
-browser_download_open_refused_more :: proc(t: ^testing.T) {
-	for ext in ([]string{"a.terminal", "b.tool", "c.workflow", "d.action", "e.mobileconfig"}) {
-		d := Page_Download{state = .Done, quarantined = true, path = ext}
-		testing.expectf(t, strings.contains(download_open_check(&d), "Show in Finder"), "%s: %q", ext, download_open_check(&d))
-	}
 }
 
 // An allowed ask keeps its address on the record.

@@ -273,7 +273,8 @@ shell_script_argv_posix_or_not :: proc(t: ^testing.T) {
 		argv := core.shell_script_argv(sh, "exec pi \"$@\"", "pi")
 		testing.expect_value(t, strings.join(argv[:], " ", context.temp_allocator), fmt.tprintf("%s -l -c exec pi \"$@\" pi", sh))
 	}
-	for sh in ([]string{"/opt/homebrew/bin/fish", "/usr/local/bin/nu", "/Users/x/.local/bin/xonsh", "/bin/tcsh", "/bin/csh", "/opt/homebrew/bin/elvish", "/usr/local/bin/pwsh", ""}) {
+	testing.expect(t, core.shell_is_posix("/usr/local/bin/osh"), "osh is POSIX")
+	for sh in ([]string{"/opt/homebrew/bin/fish", "/usr/local/bin/nu", "/Users/x/.local/bin/xonsh", "/bin/tcsh", "/bin/csh", "/opt/homebrew/bin/elvish", "/usr/local/bin/pwsh", "/usr/local/bin/pwsh-preview", "/Users/x/.local/bin/ysh", ""}) {
 		if sh != "" do testing.expect(t, !core.shell_is_posix(sh), sh)
 	}
 	for sh in ([]string{"/opt/homebrew/bin/fish", "/usr/local/bin/nu", "/Users/x/.local/bin/xonsh"}) {
@@ -784,12 +785,6 @@ atlas_palette_needs_pi :: proc(t: ^testing.T) {
 	testing.expect(t, !pop_item_shown(.Agent_Model), "the gear's Atlas model row")
 	core.harness_installed_probe[.Pi] = proc() -> bool {return true}
 	for id in ([]string{"toggle_agent", "ask_agent", "agent_model"}) do testing.expect(t, action_ok(id), id)
-}
-
-@(test)
-shell_is_posix_more :: proc(t: ^testing.T) {
-	for sh in ([]string{"/usr/local/bin/pwsh-preview", "/Users/x/.local/bin/ysh"}) do testing.expect(t, !core.shell_is_posix(sh), sh)
-	testing.expect(t, core.shell_is_posix("/usr/local/bin/osh"), "osh is POSIX")
 }
 
 

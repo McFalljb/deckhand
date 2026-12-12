@@ -78,16 +78,23 @@ lf_pr :: proc(number: int, head: string, lines := 10) -> Fix_PR {
 	return {number = number, url = fmt.tprintf("https://github.com/o/r/pull/%d", number), head_sha = head, size_known = true, additions = lines, ci = "success", ci_sha = head, review = "approve", review_sha = head}
 }
 
+// Records the merge of id's attempt under way, at its recorded head.
+@(private = "file")
+lf_merged :: proc(id, sha: string, at: i64) -> string {
+	f := lf_get(id)
+	return loop_fix_merged(id, f.v, f.attempts[len(f.attempts) - 1].pr.head_sha, sha, at, "core")
+}
+
 // A finding whose fix merged as sha at NOW, went live and didn't help; the clock is then T.
 @(private = "file")
 lf_didnt_help :: proc(t: ^testing.T, key, sha: string) -> string {
 	id := lf_add(t, key)
 	testing.expect_value(t, loop_fix_start(id, lf_v(id), false, "user (phone)"), "")
 	testing.expect_value(t, loop_fix_pr(id, lf_v(id), lf_pr(12, lf_sha("a")), "core"), "")
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), sha, NOW, "core"), "")
+	testing.expect_value(t, lf_merged(id, sha, NOW), "")
 	loop_now_for_test = T
 	testing.expect_value(t, loop_fix_observed(id, lf_v(id), sha, NOW + 10, "in this build", "core"), "")
-	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 1000, to = NOW + 10, hits = 9, opportunities = 40}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 1000, to = NOW, hits = 9, opportunities = 40}, "core"), "")
 	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "didnt_help", "", {from = NOW + 10, to = T, hits = 9, opportunities = 40}, "core"), "")
 	testing.expect_value(t, lf_status(id), Fix_Status.Didnt_Help)
 	return id
@@ -104,7 +111,7 @@ loop_fix_lifecycle :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_fix_status(f), Fix_Status.Found)
 	testing.expect_value(t, loop_fix_start(id, 7, false, "core"), "changed since you looked")
 	testing.expect_value(t, loop_fix_start("f_000000000000", 1, false, "core"), "no such fix")
-	testing.expect_value(t, loop_fix_merged(id, 1, lf_sha("c"), NOW, "core"), "no fix under way")
+	testing.expect_value(t, loop_fix_merged(id, 1, lf_sha("a"), lf_sha("c"), NOW, "core"), "no fix under way")
 	testing.expect_value(t, loop_fix_start(id, 1, true, "core"), "nothing merged to revert")
 	testing.expect_value(t, loop_fix_start(id, 1, false, "user (phone)"), "")
 	testing.expect_value(t, lf_status(id), Fix_Status.Fixing)
@@ -151,10 +158,12 @@ loop_fix_lifecycle :: proc(t: ^testing.T) {
 	q = p; q.additions, q.ci = 5000, "failure"
 	testing.expect_value(t, loop_fix_pr(id, lf_v(id), q, "core"), "")
 	M := lf_sha("c")
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), M[:7], NOW, "core"), "the merge is not a full commit")
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), M, NOW + 1, "core"), "not when it merged")
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), M, NOW - 100, "core"), "not when it merged") // before it started
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), M, NOW, "core"), "")
+	testing.expect_value(t, lf_merged(id, M[:7], NOW), "the merge is not a full commit")
+	testing.expect_value(t, lf_merged(id, M, NOW + 1), "not when it merged")
+	testing.expect_value(t, lf_merged(id, M, NOW - 100), "not when it merged") // before it started
+	testing.expect_value(t, loop_fix_merged(id, lf_v(id), B, M, NOW, "core"), "") // merged at a head nothing was seen at
+	p0 := lf_get(id).attempts[0].pr
+	testing.expect(t, p0.number == 12 && p0.head_sha == B && p0.ci == "" && p0.review == "" && !p0.size_known, "no CI, review or size claimed for that head")
 	testing.expect_value(t, lf_status(id), Fix_Status.Merged) // not live
 	testing.expect_value(t, loop_fix_merge_ready(lf_get(id)), "no fix under way")
 	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = 0, to = NOW}, "core"), "no fix is live")
@@ -171,12 +180,13 @@ loop_fix_lifecycle :: proc(t: ^testing.T) {
 
 	// measured: a before window that ends before it went live; after windows that follow it
 	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW + 60, to = NOW + 3600}, "core"), "the before window is not frozen")
-	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 86400, to = NOW + 61, hits = 20, opportunities = 100}, "core"), "the before window must end before it could have been live")
-	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 86400, to = NOW + 60, hits = 20, opportunities = 100}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 86400, to = NOW + 1, hits = 20, opportunities = 100}, "core"), "the before window must end before it could have been live") // by the merge
+	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 86400, to = NOW, hits = 20, opportunities = 100}, "core"), "")
 	testing.expect_value(t, lf_status(id), Fix_Status.Measuring)
 	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW + 59, to = NOW + 600}, "core"), "the after window must follow it going live (and the last window), and be over")
 	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW + 60, to = NOW + 3601}, "core"), "the after window must follow it going live (and the last window), and be over")
 	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "great", "", {from = NOW + 60, to = NOW + 600}, "core"), "not a verdict")
+	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW + 60, to = NOW + 600}, "core"), "no uses to judge by: inconclusive at most")
 	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "inconclusive", "too few uses", {from = NOW + 60, to = NOW + 600}, "core"), "")
 	testing.expect_value(t, lf_status(id), Fix_Status.Inconclusive)
 	testing.expect(t, loop_finding_open(lf_get(id)), "a recheck is still to come")
@@ -212,7 +222,7 @@ loop_fix_retry_keeps_live :: proc(t: ^testing.T) {
 	testing.expect(t, json_store_encode(f.attempts[0]) == first, "what is live, and its measurement, kept")
 	// its own PR at its own head; the last attempt's merge is not its own
 	testing.expect_value(t, loop_fix_pr(id, lf_v(id), lf_pr(14, lf_sha("d")), "core"), "")
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), M, T, "core"), "that commit is already recorded")
+	testing.expect_value(t, lf_merged(id, M, T), "that commit is already recorded")
 	testing.expect_value(t, loop_fix_end(id, lf_v(id), "merged", "core"), "an attempt ends stopped, failed or closed")
 	testing.expect_value(t, loop_fix_end(id, lf_v(id), "stopped", "user (mac)"), "")
 	f = lf_get(id)
@@ -247,13 +257,13 @@ loop_fix_revert :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_fix_start(id, lf_v(id), true, "user (phone)"), "")
 	testing.expect_value(t, loop_fix_pr(id, lf_v(id), lf_pr(15, lf_sha("f")), "core"), "")
 	// its merge must be another commit, named in full
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), M, T, "core"), "that commit is already recorded")
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), M[:12], T, "core"), "the merge is not a full commit")
-	testing.expect_value(t, loop_fix_merged(id, lf_v(id), R, T, "core"), "")
+	testing.expect_value(t, lf_merged(id, M, T), "that commit is already recorded")
+	testing.expect_value(t, lf_merged(id, M[:12], T), "the merge is not a full commit")
+	testing.expect_value(t, lf_merged(id, R, T), "")
 	f = lf_get(id)
 	testing.expect(t, loop_fix_status(f) == .Reverted && json_store_encode(f.attempts[0]) == first && loop_finding_open(f), "reverted, not yet seen live")
-	testing.expect_value(t, loop_fix_start(id, lf_v(id), true, "core"), "nothing merged to revert")
-	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = 0, to = 1}, "core"), "the before window is already frozen")
+	testing.expect_value(t, loop_fix_start(id, lf_v(id), true, "core"), "a revert has merged but is not seen live yet")
+	testing.expect_value(t, loop_fix_start(id, lf_v(id), false, "core"), "a revert has merged but is not seen live yet")
 	loop_now_for_test = T + 60
 	testing.expect_value(t, loop_fix_observed(id, lf_v(id), M, T + 60, "in this build", "core"), "already seen live")
 	testing.expect_value(t, loop_fix_observed(id, lf_v(id), R, T + 60, "in this build", "core"), "")
@@ -275,12 +285,13 @@ loop_fix_revert :: proc(t: ^testing.T) {
 	step :: proc(t: ^testing.T, s: string, revert: bool, sha: string) {
 		testing.expect_value(t, loop_fix_start(s, lf_v(s), revert, "user (phone)"), "")
 		testing.expect_value(t, loop_fix_pr(s, lf_v(s), lf_pr(20 + len(lf_get(s).attempts), lf_sha("a")), "core"), "")
-		testing.expect_value(t, loop_fix_merged(s, lf_v(s), sha, loop_now_for_test, "core"), "")
+		testing.expect_value(t, lf_merged(s, sha, loop_now_for_test), "")
 		loop_now_for_test += 10
 		testing.expect_value(t, loop_fix_observed(s, lf_v(s), sha, loop_now_for_test, "in this build", "core"), "")
 	}
 	step(t, s, false, M2)
 	testing.expect_value(t, lf_status(s), Fix_Status.Live) // the second fix, not yet measured
+	testing.expect_value(t, loop_fix_baseline(s, lf_v(s), {from = NOW + 9, to = T + 1, opportunities = 5}, "core"), "the before window must not reach back to another attempt's merge")
 	step(t, s, true, R2)
 	f = lf_get(s)
 	testing.expect(t, f.attempts[2].reverts == M2 && loop_fix_status(f) == .Didnt_Help && json_store_encode(f.attempts[0]) == first, "the first fix again")
@@ -312,7 +323,7 @@ loop_fix_seed_replay :: proc(t: ^testing.T) {
 		ids[i] = id
 	}
 	f := lf_get(ids[0])
-	testing.expect(t, loop_fix_status(f) == .Live && f.seed == lf_sha("1") && f.case_id == "" && f.attempts[0].pr.number == 461 && f.attempts[0].live == {at = NOW - 8000, how = "release 0.23.1"})
+	testing.expect(t, loop_fix_status(f) == .Live && f.seed == lf_sha("1") && f.case_id == "" && f.attempts[0].pr.number == 461 && f.attempts[0].live == {at = NOW - 8000, verified = true, how = "release 0.23.1"})
 	testing.expect_value(t, lf_status(ids[1]), Fix_Status.Merged)
 	testing.expect_value(t, len(loop_findings_list({.Merged, .Live})), 7)
 	for s in seeds {
@@ -339,15 +350,20 @@ loop_fix_seed_replay :: proc(t: ^testing.T) {
 	// not known when it went live: first seen is uncertain, and the before window ends at the merge
 	loop_now_for_test = NOW + 60
 	testing.expect_value(t, loop_fix_observed(ids[1], lf_v(ids[1]), lf_sha("2"), NOW + 60, "in this build", "core"), "")
-	testing.expect(t, lf_get(ids[1]).attempts[0].live.uncertain, "uncertain")
+	testing.expect(t, !lf_get(ids[1]).attempts[0].live.verified, "a sighting, not a date it went live")
 	testing.expect_value(t, loop_fix_baseline(ids[1], lf_v(ids[1]), {from = NOW - 20000, to = NOW - 8999}, "core"), "the before window must end before it could have been live")
 	testing.expect_value(t, loop_fix_baseline(ids[1], lf_v(ids[1]), {from = NOW - 20000, to = NOW - 9000}, "core"), "")
 	// and no merge date either: no clean before window at all
 	testing.expect_value(t, loop_fix_observed(ids[2], lf_v(ids[2]), lf_sha("3"), NOW + 60, "in this build", "core"), "")
 	testing.expect_value(t, loop_fix_baseline(ids[2], lf_v(ids[2]), {from = 0, to = 1}, "core"), "no clean before window: when it went live is not known")
+	// the owner's way out: tracking ended, which is neither a win nor a roll back; it frees the target
+	testing.expect_value(t, loop_fix_decide(ids[2], lf_v(ids[2]), "untracked", "", "no merge date", 0, "user (mac)"), "")
+	testing.expect(t, lf_status(ids[2]) == .Untracked && loop_finding_done(lf_get(ids[2])), "untracked")
+	sf := lf_add(t, "slow:find")
+	testing.expect_value(t, loop_fix_decide(ids[2], lf_v(ids[2]), "", "", "", 0, "user (mac)"), fmt.tprintf("already a finding for slow:find (%s): put that one off or resolve it first", sf))
 
 	// a seed with its verdict, pruned 181 days on, is still not seeded again, after a restart too
-	testing.expect_value(t, loop_fix_baseline(ids[0], lf_v(ids[0]), {from = NOW - 20000, to = NOW - 8000, hits = 5, opportunities = 30}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(ids[0], lf_v(ids[0]), {from = NOW - 20000, to = NOW - 9000, hits = 5, opportunities = 30}, "core"), "")
 	testing.expect_value(t, loop_fix_verdict(ids[0], lf_v(ids[0]), "worked", "", {from = NOW - 8000, to = NOW, hits = 0, opportunities = 30}, "core"), "")
 	loop_now_for_test += 181 * 86400
 	testing.expect_value(t, loop_fix_decide(ids[3], lf_v(ids[3]), "not_this", "not_a_problem", "", 0, "user (mac)"), "cannot dismiss this")
@@ -357,7 +373,7 @@ loop_fix_seed_replay :: proc(t: ^testing.T) {
 	loop_store_reset_for_test()
 	_, err := loop_fix_seed(seeds[0])
 	testing.expect_value(t, err, "already seeded")
-	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 6)
+	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 6) // five seeds (the untracked one was Done too) and slow:find's
 }
 
 // A refused write changes nothing; uniqueness is checked on what the file reads back; Later, Not
@@ -380,6 +396,16 @@ loop_fix_writes_whole :: proc(t: ^testing.T) {
 	n.target.key = "err:\xff"
 	_, err = loop_finding_add(n)
 	testing.expect_value(t, err, fmt.tprintf("already a finding for err:\uFFFD (%s)", u))
+	// a field over its bound is refused before anything is encoded: no copy of it is made
+	big := lf_new("err:big")
+	big.change = strings.repeat("x", 3 << 20, context.temp_allocator)
+	rec := Lf_Biggest{inner = context.temp_allocator, limit = 1 << 20}
+	{
+		context.temp_allocator = runtime.Allocator{lf_biggest_proc, &rec}
+		_, err = loop_finding_add(big)
+	}
+	testing.expect_value(t, err, "the cause or the change is too long")
+	testing.expectf(t, rec.biggest <= 1 << 20, "allocated %d bytes at once", rec.biggest)
 	// one finding per Case
 	n = lf_new("err:c")
 	n.case_id = lf_case("err:a")
@@ -405,10 +431,16 @@ loop_fix_writes_whole :: proc(t: ^testing.T) {
 	a2, _ := loop_finding_add(n) // the target is free while it is put off
 	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "not_this", "vibes", "", 0, "user (mac)"), "not a reason")
 	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "not_this", "wrong_fix", "a note", 0, "user (mac)"), "")
-	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "", "", "", 0, "user (mac)"), fmt.tprintf("already a finding for err:a (%s)", a2))
+	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "", "", "", 0, "user (mac)"), fmt.tprintf("already a finding for err:a (%s): put that one off or resolve it first", a2))
 	testing.expect_value(t, loop_fix_decide(a2, lf_v(a2), "not_this", "already_handled", "", 0, "user (mac)"), "")
 	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "", "", "", 0, "user (mac)"), "")
 	testing.expect(t, lf_status(a) == .Found && lf_get(a).decision == {}, "restored")
+	// a Done fix with a successor open for its target: its roll back waits for that one
+	x := lf_done(t, "err:x", lf_sha("9"))
+	y := lf_add(t, "err:x")
+	testing.expect_value(t, loop_fix_start(x, lf_v(x), true, "user (phone)"), fmt.tprintf("already a finding for err:x (%s): put that one off or resolve it first, or revert by hand on the Mac", y))
+	testing.expect_value(t, loop_fix_decide(y, lf_v(y), "later", "", "", 0, "user (phone)"), "")
+	testing.expect_value(t, loop_fix_start(x, lf_v(x), true, "user (phone)"), "")
 	// Keep: only once it didn't help, and then it is done
 	k := lf_didnt_help(t, "err:k", lf_sha("c"))
 	testing.expect_value(t, loop_fix_decide(k, lf_v(k), "keep", "", "", 0, "user (mac)"), "")
@@ -477,6 +509,40 @@ loop_findings_file :: proc(t: ^testing.T) {
 	n, kept = lf_aside(path)
 	testing.expect(t, n == 1 && kept == newer, "the newer file kept")
 
+	// damage a restart mends or drops, the file kept aside: a second finding for a Case or for an
+	// open target is dropped (the first kept); a seeded finding missing from `seeded` is added to
+	// it, so its commit is not seeded again once that finding is pruned; a decision beside work
+	// under way is dropped, the work kept; an entry with a longer list than any finding has is
+	// dropped before it is decoded
+	S := lf_sha("5")
+	long := strings.repeat(",{}", 1000, context.temp_allocator)[1:]
+	damaged := strings.concatenate({`{"version":1,"findings":[`,
+		`{"id":"f_00000000000a","v":1,"case_id":"case_t_00000000000a","title":"t","target":{"key":"err:p"}},`,
+		`{"id":"f_00000000000b","v":1,"case_id":"case_t_00000000000a","title":"t","target":{"key":"err:q"}},`,
+		`{"id":"f_00000000000c","v":1,"title":"t","target":{"key":"err:p"}},`,
+		`{"id":"f_00000000000d","v":1,"updated_at":1748120000,"seed":"`, S, `","title":"t","target":{"key":"err:s"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S,
+		`","live":{"at":1},"outcome":{"pre":{"from":0,"to":1},"frozen_at":1,"verdicts":[{"verdict":"worked","post":{"from":1,"to":2},"at":2}]}}]},`, // Done 200 days ago
+		`{"id":"f_00000000000e","v":1,"case_id":"case_t_00000000000e","title":"t","target":{"key":"err:k"},"attempts":[{"n":1}],"decision":{"kind":"keep"}},`,
+		`{"id":"f_00000000000f","v":1,"title":"t","target":{"key":"err:z"},"history":[`, long, `]}`,
+		`],"seeded":[]}`}, context.temp_allocator)
+	tk_write(path, damaged)
+	loop_store_reset_for_test()
+	list = loop_findings_list(LF_ALL)
+	testing.expect(t, len(list) == 3 && list[0].id == "f_00000000000a" && list[1].id == "f_00000000000d" && list[2].id == "f_00000000000e", "the first of each kept")
+	testing.expect(t, lf_status("f_00000000000e") == .Fixing && lf_get("f_00000000000e").decision == {}, "the work kept, the decision dropped")
+	testing.expect_value(t, lf_status("f_00000000000d"), Fix_Status.Worked)
+	testing.expect_value(t, loop_fix_end("f_00000000000e", 1, "stopped", "user (mac)"), "") // prunes the old seed
+	n, kept = lf_aside(path)
+	testing.expect(t, n == 1 && kept == damaged, "kept aside before the first save")
+	_, ok = loop_finding_get("f_00000000000d")
+	testing.expect(t, !ok, "pruned")
+	_, err := loop_fix_seed({title = "again", target = {key = "err:s2"}, merged_sha = S})
+	testing.expect_value(t, err, "already seeded")
+	loop_store_reset_for_test()
+	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 2)
+	n, _ = lf_aside(path)
+	testing.expect_value(t, n, 0) // mended: nothing more to keep aside
+
 	// a link is not followed
 	loop_store_reset_for_test()
 	os.remove(path)
@@ -491,21 +557,32 @@ loop_findings_file :: proc(t: ^testing.T) {
 lf_done :: proc(t: ^testing.T, key, sha: string) -> string {
 	id, err := loop_fix_seed({title = "seeded", target = {key = key}, merged_sha = sha, merged_at = NOW - 9000, live_at = NOW - 8000})
 	testing.expect_value(t, err, "")
-	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = 0, to = NOW - 8000}, "core"), "")
-	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW - 8000, to = loop_now_for_test}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = 0, to = NOW - 9000, opportunities = 10}, "core"), "")
+	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW - 8000, to = loop_now_for_test, opportunities = 10}, "core"), "")
 	return id
 }
 
 // At most 300: when full, Done findings make room, oldest first; nothing else is dropped.
 @(test)
 loop_findings_cap :: proc(t: ^testing.T) {
-	lf_setup(t)
+	path := lf_setup(t)
 	old := lf_done(t, "err:old", lf_sha("1"))
 	loop_now_for_test += 10
 	young := lf_done(t, "err:young", lf_sha("2"))
 	later := lf_add(t, "err:later")
 	testing.expect_value(t, loop_fix_decide(later, lf_v(later), "later", "", "", NOW + 86400, "user (mac)"), "")
-	for i in 3 ..< LOOP_FINDINGS_MAX do lf_add(t, fmt.tprintf("err:%d", i))
+	// the rest written to the file directly (as many writes through the store would be slow)
+	text, _ := os.read_entire_file(path, context.temp_allocator)
+	cut := strings.index(string(text), `],"seeded"`)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, string(text[:cut]))
+	for i in 3 ..< LOOP_FINDINGS_MAX {
+		fmt.sbprintf(&b, `,{{"id":"f_%012d","v":1,"created_at":%d,"updated_at":%d,"case_id":"%s","title":"t","target":{{"key":"err:%d"}}}}`, i, NOW, NOW, lf_case(fmt.tprintf("err:%d", i)), i)
+	}
+	strings.write_string(&b, string(text[cut:]))
+	tk_write(path, strings.to_string(b))
+	loop_store_reset_for_test()
+	testing.expect_value(t, len(loop_findings_list(LF_ALL)), LOOP_FINDINGS_MAX)
 	lf_add(t, "err:one-more")
 	_, ok := loop_finding_get(old)
 	testing.expect(t, !ok, "the oldest Done one went")
@@ -572,6 +649,21 @@ loop_findings_load_capacity :: proc(t: ^testing.T) {
 	limit := N * size_of(Finding) / 2
 	testing.expect(t, 2 * N * size_of(json.Value) < limit, "the parse fits under the limit")
 	rec := Lf_Biggest{inner = context.temp_allocator, limit = limit}
+	{
+		context.temp_allocator = runtime.Allocator{lf_biggest_proc, &rec}
+		testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)
+	}
+	testing.expectf(t, rec.biggest <= limit, "allocated %d bytes at once (limit %d)", rec.biggest, limit)
+
+	// one entry with a list of N: dropped before its typed decode (N * size_of(Fix_Attempt))
+	b = strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"version":1,"findings":[{"id":"f_0000000000aa","v":1,"title":"t","target":{"key":"k"},"attempts":[`)
+	for i in 0 ..< N do strings.write_string(&b, i == 0 ? "{}" : ",{}")
+	strings.write_string(&b, "]}]}")
+	tk_write(path, strings.to_string(b))
+	loop_store_reset_for_test()
+	limit = N * size_of(Fix_Attempt) / 2
+	rec = Lf_Biggest{inner = context.temp_allocator, limit = limit}
 	{
 		context.temp_allocator = runtime.Allocator{lf_biggest_proc, &rec}
 		testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)

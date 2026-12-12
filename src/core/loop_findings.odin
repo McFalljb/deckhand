@@ -21,8 +21,15 @@ package core
 // merge is recorded as it happened (by Deckhand or by hand) and is not "live": only an observation
 // of that commit running (loop_fix_observed) says so, and the measurement belongs to that attempt.
 // A revert is an attempt like a fix, for the newest merged fix not yet reverted; a failed or stopped
-// one leaves things as they were, and can be tried again. The fix in effect is the newest merged fix
-// that no revert seen live has undone, so rolling back a second fix shows the first one again.
+// one leaves things as they were, and can be tried again (up to LOOP_ATTEMPTS_MAX; past that, revert
+// by hand on the Mac and end the tracking). The fix in effect is the newest merged fix that no
+// revert seen live has undone, so rolling back a second fix shows the first one again. Nothing is
+// inferred from what was merged later: no attempt starts while a merged revert is not yet seen live.
+//
+// Measurement is conservative: the before window ends by the merge, both windows stay clear of the
+// other attempts' merges and wait until every merge is seen live, and a verdict other than
+// inconclusive needs uses in both windows. Where that cannot be had, the owner ends the tracking
+// (Untracked): neither a win nor a roll back.
 
 import "base:runtime"
 import "core:crypto"
@@ -41,7 +48,8 @@ LOOP_HISTORY_MAX :: 40
 LOOP_ATTEMPTS_MAX :: 3 // fix attempts per finding, and revert attempts apart
 LOOP_MERGE_LINES_MAX :: 400
 
-// Derived from the facts (loop_fix_status). Done: Worked, Inconclusive_Final, Rolled_Back, Kept.
+// Derived from the facts (loop_fix_status). Done: Worked, Inconclusive_Final, Rolled_Back, Kept,
+// Untracked.
 Fix_Status :: enum u8 {
 	Found,
 	Fixing, // a fix attempt under way
@@ -58,6 +66,7 @@ Fix_Status :: enum u8 {
 	Later,
 	Not_This,
 	Kept, // didn't help, and the owner keeps it
+	Untracked, // the owner ended the tracking: no clean measure or live proof to be had
 }
 
 Finding_Filters :: struct {
@@ -97,8 +106,8 @@ Fix_Attempt :: struct {
 }
 
 Fix_Live :: struct {
-	at:        i64, // when it went live, or (uncertain) when it was first seen live; 0: not seen
-	uncertain: bool, // merged before Deckhand watched it: it may have gone live before `at`
+	at:        i64, // when it was first seen live (verified: when it went live); 0: not seen
+	verified:  bool, // a seed's trustworthy date, not a sighting
 	how:       string,
 }
 
@@ -191,6 +200,7 @@ loop_fix_status :: proc(f: Finding) -> Fix_Status {
 	case "later":    return .Later
 	case "not_this": return .Not_This
 	case "keep":     return .Kept
+	case "untracked": return .Untracked
 	}
 	return loop_fix_progress(f)
 }
@@ -218,7 +228,7 @@ loop_fix_progress :: proc(f: Finding) -> Fix_Status {
 
 loop_finding_done :: proc(f: Finding) -> bool {
 	s := loop_fix_status(f)
-	return s == .Worked || s == .Inconclusive_Final || s == .Rolled_Back || s == .Kept
+	return s == .Worked || s == .Inconclusive_Final || s == .Rolled_Back || s == .Kept || s == .Untracked
 }
 
 // Open: neither Done, put off nor dismissed. One open finding per target.
@@ -360,7 +370,7 @@ loop_fix_seed :: proc(s: Fix_Seed) -> (id: string, err: string) {
 		if !ok do return "", "pr_url is not a GitHub pull request"
 		a.pr = {number = num, url = s.pr_url}
 	}
-	if s.live_at > 0 do a.live = {at = s.live_at, how = s.how}
+	if s.live_at > 0 do a.live = {at = s.live_at, verified = true, how = s.how}
 	attempts := []Fix_Attempt{a}
 	return loop_add(Finding{seed = s.merged_sha, title = s.title, target = s.target, attempts = attempts}, "seeded")
 }
@@ -381,9 +391,10 @@ loop_fix_end :: proc(id: string, v: u64, end: string, by: string) -> string {
 	return loop_op(id, v, Loop_End{end}, by)
 }
 
-// Records that the attempt under way's PR merged as sha at `at` (Deckhand's merge or one by hand).
-loop_fix_merged :: proc(id: string, v: u64, sha: string, at: i64, by: string) -> string {
-	return loop_op(id, v, Loop_Merged{sha, at}, by)
+// Records that the attempt under way's PR merged, at head, as sha at `at` (Deckhand's merge or one
+// by hand). A head other than the one recorded clears the CI, review and size seen for that one.
+loop_fix_merged :: proc(id: string, v: u64, head, sha: string, at: i64, by: string) -> string {
+	return loop_op(id, v, Loop_Merged{head, sha, at}, by)
 }
 
 // Records that merge commit sha (of this finding) was seen running at `at`, and how.
@@ -404,7 +415,8 @@ loop_fix_verdict :: proc(id: string, v: u64, verdict, why: string, post: Fix_Win
 }
 
 // The owner's decision: later (until a date, or 0: until it grows), not_this (a reason), keep (it
-// didn't help, and stays), or "" (Restore).
+// didn't help, and stays), untracked (end the tracking of a merge with no clean measure or live
+// proof), or "" (Restore).
 loop_fix_decide :: proc(id: string, v: u64, kind, reason, note: string, until: i64, by: string) -> string {
 	return loop_op(id, v, Loop_Decide{kind, reason, note, until}, by)
 }
@@ -412,7 +424,7 @@ loop_fix_decide :: proc(id: string, v: u64, kind, reason, note: string, until: i
 @(private = "file") Loop_Start :: struct {revert: bool}
 @(private = "file") Loop_PR :: struct {pr: Fix_PR}
 @(private = "file") Loop_End :: struct {end: string}
-@(private = "file") Loop_Merged :: struct {sha: string, at: i64}
+@(private = "file") Loop_Merged :: struct {head, sha: string, at: i64}
 @(private = "file") Loop_Observed :: struct {sha: string, at: i64, how: string}
 @(private = "file") Loop_Baseline :: struct {pre: Fix_Window}
 @(private = "file") Loop_Verdict :: struct {verdict, why: string, post: Fix_Window}
@@ -468,7 +480,13 @@ loop_op :: proc(id: string, v: u64, op: Loop_Op, by: string) -> string {
 	list := make([]Finding, len(loop_store.snap.findings), context.temp_allocator)
 	copy(list, loop_store.snap.findings)
 	list[i] = n
-	return loop_commit_locked(list, loop_store.snap.seeded, n.id, false)
+	why = loop_commit_locked(list, loop_store.snap.seeded, n.id, false)
+	if strings.has_prefix(why, "already a finding for") {
+		// one open finding per target: the other one goes first
+		st, is_start := op.(Loop_Start)
+		why = strings.concatenate({why, ": put that one off or resolve it first", is_start && st.revert ? ", or revert by hand on the Mac" : ""}, context.temp_allocator)
+	}
+	return why
 }
 
 // Applies op to n (a detached copy): (what happened, for history; "" or why not).
@@ -479,6 +497,7 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 	case Loop_Start:
 		if k >= 0 do return "", "a fix is already under way"
 		if n.decision.kind != "" do return "", "it is put off or decided: restore it first"
+		for b in n.attempts do if b.revert && b.end == "merged" && b.live.at == 0 do return "", "a revert has merged but is not seen live yet"
 		a := Fix_Attempt{n = len(n.attempts) + 1, revert = o.revert, started_at = now}
 		if o.revert {
 			c := loop_fix_current(n^, merged = true)
@@ -517,9 +536,10 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		if k < 0 do return "", "no fix under way"
 		a := &n.attempts[k]
 		if a.pr.number == 0 do return "", "no PR recorded"
-		if !loop_sha_full(o.sha) do return "", "the merge is not a full commit"
+		if !loop_sha_full(o.sha) || !loop_sha_full(o.head) do return "", "the merge is not a full commit"
 		if o.at <= 0 || o.at > now || o.at < a.started_at do return "", "not when it merged"
 		for b in n.attempts do if b.merged_sha == o.sha || b.reverts == o.sha do return "", "that commit is already recorded"
+		if o.head != a.pr.head_sha do a.pr = {number = a.pr.number, url = a.pr.url, head_sha = o.head} // nothing seen at that head
 		a.merged_sha, a.merged_at, a.end, a.ended_at = o.sha, o.at, "merged", now
 		return fmt.tprintf("%s %d merged as %s", a.revert ? "revert" : "fix", a.n, o.sha[:12]), ""
 	case Loop_Observed:
@@ -530,17 +550,20 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		b := &n.attempts[j]
 		if b.live.at != 0 do return "", "already seen live"
 		if o.at <= 0 || o.at > now || o.at < b.merged_at do return "", "not when it was seen live"
-		b.live = {at = o.at, uncertain = b.merged_at == 0 || b.merged_at < n.created_at, how = o.how}
+		b.live = {at = o.at, how = o.how}
 		return fmt.tprintf("%s live (%s)", o.sha[:12], o.how), ""
 	case Loop_Baseline:
 		c := loop_fix_current(n^)
 		if c < 0 || n.attempts[c].live.at == 0 do return "", "no fix is live"
 		a := &n.attempts[c]
 		if a.outcome.frozen_at != 0 do return "", "the before window is already frozen"
-		// a date it may have gone live after is no clean end: then the window ends at the merge
-		end := a.live.uncertain ? a.merged_at : a.live.at
+		if w := loop_settled(n^); w != "" do return "", w
+		// it could have gone live from its merge on; a seed's verified date only stands in for an unknown merge time
+		end := a.merged_at > 0 ? a.merged_at : a.live.verified ? a.live.at : 0
 		if end <= 0 do return "", "no clean before window: when it went live is not known"
+		lo, _ := loop_quiet(n^, c)
 		w := o.pre
+		if w.from < lo do return "", "the before window must not reach back to another attempt's merge"
 		if w.from < 0 || w.to <= w.from || w.to > end || w.hits < 0 || w.opportunities < 0 do return "", "the before window must end before it could have been live"
 		a.outcome = {pre = w, frozen_at = now}
 		return fmt.tprintf("before window frozen: %d in %d", w.hits, w.opportunities), ""
@@ -551,9 +574,13 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		vs := a.outcome.verdicts
 		if len(vs) == 2 || len(vs) == 1 && vs[0].verdict != "inconclusive" do return "", "already judged"
 		if !loop_in(LOOP_VERDICTS, o.verdict) do return "", "not a verdict"
+		if w := loop_settled(n^); w != "" do return "", w
 		from := len(vs) == 1 ? vs[0].post.to : a.live.at
+		_, hi := loop_quiet(n^, c)
 		w := o.post
 		if w.from < from || w.to <= w.from || w.to > now || w.hits < 0 || w.opportunities < 0 do return "", "the after window must follow it going live (and the last window), and be over"
+		if w.to > hi do return "", "the after window must end before another attempt's merge"
+		if o.verdict != "inconclusive" && (a.outcome.pre.opportunities == 0 || w.opportunities == 0) do return "", "no uses to judge by: inconclusive at most"
 		list := make([]Fix_Verdict, len(vs) + 1, context.temp_allocator)
 		copy(list, vs)
 		list[len(vs)] = {verdict = o.verdict, why = o.why, post = w, at = now}
@@ -571,8 +598,10 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 			if !loop_in(LOOP_REASONS, o.reason) do return "", "not a reason"
 		case "keep":
 			if d != "" || s != .Didnt_Help do return "", "nothing to keep"
+		case "untracked":
+			if d != "" || !loop_untrackable(s) do return "", "nothing to stop tracking"
 		case "":
-			if d != "later" && d != "not_this" do return "", "nothing to restore"
+			if d != "later" && d != "not_this" && d != "untracked" do return "", "nothing to restore"
 		case:
 			return "", "not a decision"
 		}
@@ -601,34 +630,36 @@ loop_find_locked :: proc(id: string) -> int {
 	return -1
 }
 
-// Writes list (with the seeded commits) and makes it, as read back, the snapshot. Done findings
-// past LOOP_DONE_KEEP_SECS are dropped, and more of them, oldest first, while the list is over
-// LOOP_FINDINGS_MAX (adding) or the file over LOOP_FINDINGS_FILE_MAX; changed is never dropped.
-// "" = written; else nothing changed.
+// Writes list (with the seeded commits) and makes it, as read back, the snapshot. The changed
+// finding is checked first, so nothing unbounded is encoded. Done findings past
+// LOOP_DONE_KEEP_SECS are dropped, and (adding) the oldest Done one while the list is over
+// LOOP_FINDINGS_MAX; changed is never dropped. A file that would be over LOOP_FINDINGS_FILE_MAX is
+// refused. "" = written; else nothing changed.
 @(private = "file")
 loop_commit_locked :: proc(list: []Finding, seeded: []string, changed: string, adding: bool) -> string {
+	for f in list do if f.id == changed {
+		if w := loop_check(f); w != "" do return w
+		if !loop_decision_ok(f) do return "a decision beside work under way"
+	}
 	now := loop_now()
 	kept := make([dynamic]Finding, 0, len(list), context.temp_allocator)
 	for f in list do if f.id == changed || !(loop_finding_done(f) && now - f.updated_at > LOOP_DONE_KEEP_SECS) do append(&kept, f)
-	text: string
-	for {
-		text = json_store_encode(Loop_File(Finding){LOOP_FINDINGS_VERSION, kept[:], seeded})
-		if text == "" do return "could not encode the findings"
-		over_count := adding && len(kept) > LOOP_FINDINGS_MAX
-		if !over_count && len(text) <= LOOP_FINDINGS_FILE_MAX do break
+	for adding && len(kept) > LOOP_FINDINGS_MAX {
 		oldest := -1
 		for f, i in kept do if f.id != changed && loop_finding_done(f) && (oldest < 0 || f.updated_at < kept[oldest].updated_at) do oldest = i
-		if oldest < 0 do return over_count ? fmt.tprintf("already %d findings", LOOP_FINDINGS_MAX) : "the findings file would be over 2 MiB"
+		if oldest < 0 do return fmt.tprintf("already %d findings", LOOP_FINDINGS_MAX)
 		ordered_remove(&kept, oldest)
 	}
+	text := json_store_encode(Loop_File(Finding){LOOP_FINDINGS_VERSION, kept[:], seeded})
+	if text == "" do return "could not encode the findings"
+	if len(text) > LOOP_FINDINGS_FILE_MAX do return "the findings file would be over 2 MiB"
 	// read it back as a restart would: nothing may be dropped, and the checks run on what was read
 	raw: Loop_File(json.Value)
 	if !json_store_decode(text, &raw, context.temp_allocator) do return "the finding cannot be stored"
 	arena: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil do return "out of memory"
-	snap, why, skipped := loop_entries(raw, virtual.arena_allocator(&arena))
+	snap, why, skipped := loop_entries(raw, virtual.arena_allocator(&arena), changed)
 	if !skipped && (len(snap.findings) != len(kept) || len(snap.seeded) != len(seeded)) do why = "the finding cannot be stored"
-	if why == "" do why = loop_unique(snap.findings, changed)
 	path := loop_findings_path()
 	if why == "" && path == "" do why = "no data folder"
 	if why == "" do why = json_store_write(path, text)
@@ -640,60 +671,128 @@ loop_commit_locked :: proc(list: []Finding, seeded: []string, changed: string, a
 	return ""
 }
 
-// "" = the changed finding is the only open one for its target (as stored: invalid UTF-8 read back
-// as U+FFFD) and the only one for its Case and its seed.
+// "" = e may stand beside the findings in list: its own id, Case and seed, and (open) the only open
+// one for its target. The message names the other finding, or e if that one is changed.
 @(private = "file")
-loop_unique :: proc(list: []Finding, changed: string) -> string {
-	c: Finding
-	for f in list do if f.id == changed do c = f
-	if c.id == "" do return ""
-	open := loop_finding_open(c)
-	for g in list do if g.id != c.id {
-		if open && loop_finding_open(g) && g.target.key == c.target.key && g.target.filters == c.target.filters {
-			return fmt.tprintf("already a finding for %s (%s)", c.target.key, g.id)
+loop_conflict :: proc(list: []Finding, e: Finding, changed: string) -> string {
+	open := loop_finding_open(e)
+	for g in list {
+		other := g.id == changed ? e.id : g.id
+		switch {
+		case g.id == e.id:
+			return "two findings with one id"
+		case e.case_id != "" && g.case_id == e.case_id:
+			return fmt.tprintf("already a finding for this Case (%s)", other)
+		case e.seed != "" && g.seed == e.seed:
+			return fmt.tprintf("already seeded (%s)", other)
+		case open && loop_finding_open(g) && g.target.key == e.target.key && g.target.filters == e.target.filters:
+			return fmt.tprintf("already a finding for %s (%s)", e.target.key, other)
 		}
-		if c.case_id != "" && g.case_id == c.case_id do return fmt.tprintf("already a finding for this Case (%s)", g.id)
-		if c.seed != "" && g.seed == c.seed do return fmt.tprintf("already seeded (%s)", g.id)
 	}
 	return ""
 }
 
-// The file's entries that are findings (and commits that are seeds), as a restart reads them
-// (allocator): why is the first refusal; skipped if any was dropped. The lists are sized by the
-// caps, not by the file's count.
+// A decision only where the operations allow one: nothing under way; Keep once it didn't help;
+// Later and Not this while found or after it didn't help.
 @(private = "file")
-loop_entries :: proc(raw: Loop_File(json.Value), allocator: runtime.Allocator) -> (snap: Loop_Snapshot, why: string, skipped: bool) {
-	list := make([dynamic]Finding, 0, min(len(raw.findings), LOOP_FINDINGS_MAX), context.temp_allocator)
-	next: for r in raw.findings {
-		e: Finding
-		w := ""
-		if len(list) >= LOOP_FINDINGS_MAX do w = fmt.tprintf("already %d findings", LOOP_FINDINGS_MAX)
-		else if !json_store_entry(r, &e, allocator) do w = "the finding cannot be stored"
-		else do w = loop_check(e)
-		if w == "" do for g in list do if g.id == e.id {
-			w = "two findings with one id"
-			break
-		}
-		if w != "" {
-			if why == "" do why = w
-			skipped = true
-			continue next
-		}
-		append(&list, e)
+loop_decision_ok :: proc(f: Finding) -> bool {
+	if f.decision.kind == "" do return true
+	if loop_open_attempt(f) >= 0 do return false
+	p := loop_fix_progress(f)
+	switch f.decision.kind {
+	case "keep":      return p == .Didnt_Help
+	case "untracked": return loop_untrackable(p)
+	}
+	return p == .Found || p == .Didnt_Help
+}
+
+// Waiting on a merge to be seen live or on a measure: what the owner may stop tracking.
+@(private = "file")
+loop_untrackable :: proc(p: Fix_Status) -> bool {
+	return p == .Merged || p == .Live || p == .Measuring || p == .Inconclusive || p == .Reverted
+}
+
+// "" = every merge on the finding is seen live (so no window spans one that may or may not be).
+@(private = "file")
+loop_settled :: proc(f: Finding) -> string {
+	for a in f.attempts do if a.end == "merged" && a.live.at == 0 do return "another merge is not seen live yet"
+	return ""
+}
+
+// The span attempt c's windows must stay in: after the other attempts merged before it were seen
+// live, and before those merged after it merged.
+@(private = "file")
+loop_quiet :: proc(f: Finding, c: int) -> (lo, hi: i64) {
+	hi = max(i64)
+	m := f.attempts[c].merged_at
+	for a, i in f.attempts do if i != c && a.end == "merged" {
+		if a.merged_at <= m do lo = max(lo, a.merged_at, a.live.at)
+		else do hi = min(hi, a.merged_at)
+	}
+	return
+}
+
+// A raw entry no finding could be: a list longer than any a finding has, or deeper. Checked before
+// the typed decode, so such an entry costs nothing more than its parse.
+@(private = "file")
+loop_raw_ok :: proc(v: json.Value, depth := 0) -> bool {
+	if depth > 8 do return false
+	#partial switch x in v {
+	case json.Array:
+		if len(x) > LOOP_HISTORY_MAX do return false
+		for y in x do if !loop_raw_ok(y, depth + 1) do return false
+	case json.Object:
+		for _, y in x do if !loop_raw_ok(y, depth + 1) do return false
+	}
+	return true
+}
+
+// The file's entries that are findings, as a restart reads them and as a write is checked (copies
+// in allocator): each bounded before its typed decode, checked, and free of conflicts with the ones
+// before it (the first kept). A decision beside work under way is dropped, the work kept; a seeded
+// finding missing from `seeded` is added to it. why is the first problem; skipped if anything was
+// dropped or mended (so a load keeps the file aside, and a write is refused). The lists are sized by
+// the caps, not by the file's count.
+@(private = "file")
+loop_entries :: proc(raw: Loop_File(json.Value), allocator: runtime.Allocator, changed := "") -> (snap: Loop_Snapshot, why: string, skipped: bool) {
+	note :: proc(why: ^string, skipped: ^bool, w: string) {
+		if why^ == "" do why^ = w
+		skipped^ = true
 	}
 	seeds := make([dynamic]string, 0, min(len(raw.seeded), LOOP_FINDINGS_MAX), context.temp_allocator)
 	for s in raw.seeded {
-		if !loop_sha_full(s) || len(seeds) >= LOOP_FINDINGS_MAX {
-			if why == "" do why = "not a seeded commit"
-			skipped = true
+		if !loop_sha_full(s) || len(seeds) >= LOOP_FINDINGS_MAX || loop_in(seeds[:], s) do note(&why, &skipped, "not a seeded commit")
+		else do append(&seeds, s)
+	}
+	list := make([dynamic]Finding, 0, min(len(raw.findings), LOOP_FINDINGS_MAX), context.temp_allocator)
+	for r in raw.findings {
+		e: Finding
+		w := ""
+		switch {
+		case len(list) >= LOOP_FINDINGS_MAX: w = fmt.tprintf("already %d findings", LOOP_FINDINGS_MAX)
+		case !loop_raw_ok(r) || !json_store_entry(r, &e, context.temp_allocator): w = "the finding cannot be stored"
+		case: w = loop_check(e)
+		}
+		if w == "" && !loop_decision_ok(e) {
+			e.decision = {}
+			note(&why, &skipped, "a decision beside work under way")
+		}
+		if w == "" do w = loop_conflict(list[:], e, changed)
+		if w != "" {
+			note(&why, &skipped, w)
 			continue
 		}
-		append(&seeds, strings.clone(s, allocator))
+		if e.seed != "" && !loop_in(seeds[:], e.seed) {
+			append(&seeds, e.seed)
+			note(&why, &skipped, "a seeded finding missing from the seeded list")
+		}
+		append(&list, e)
 	}
+	// only what was kept reaches allocator (a dropped entry leaves nothing behind)
 	snap.findings = make([]Finding, len(list), allocator)
-	copy(snap.findings, list[:])
+	for f, i in list do snap.findings[i], _ = loop_finding_clone(f, allocator)
 	snap.seeded = make([]string, len(seeds), allocator)
-	copy(snap.seeded, seeds[:])
+	for s, i in seeds do snap.seeded[i] = strings.clone(s, allocator)
 	return snap, why, skipped
 }
 
@@ -711,7 +810,7 @@ loop_store_load_locked :: proc() {
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	snap, _, skipped := loop_entries(raw, virtual.arena_allocator(&arena))
-	if skipped do json_store_skipped(path)
+	if skipped do json_store_skipped(path) // kept aside before the next save
 	loop_store_publish_locked(path, arena, snap)
 }
 
@@ -784,7 +883,7 @@ loop_check :: proc(f: Finding) -> string {
 	if fixes > LOOP_ATTEMPTS_MAX || reverts > LOOP_ATTEMPTS_MAX do return "too many attempts"
 	dc := f.decision
 	switch dc.kind {
-	case "", "later", "keep":
+	case "", "later", "keep", "untracked":
 	case "not_this":
 		if !loop_in(LOOP_REASONS, dc.reason) do return "not a reason"
 	case:

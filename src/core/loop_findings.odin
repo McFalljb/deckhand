@@ -290,8 +290,9 @@ Loop_File :: struct($E: typeid) {
 
 @(private = "file")
 Loop_Snapshot :: struct {
-	findings: []Finding,
-	seeded:   []string,
+	findings:   []Finding,
+	seeded:     []string,
+	load_error: string, // refuse writes until the history can be read
 }
 
 @(private = "file")
@@ -437,6 +438,7 @@ loop_add :: proc(n: Finding, what: string) -> (id: string, err: string) {
 	loop_store_load_locked()
 	n := n
 	snap := loop_store.snap
+	if snap.load_error != "" do return "", snap.load_error
 	seeded := snap.seeded
 	if n.seed != "" {
 		for s in snap.seeded do if s == n.seed {
@@ -467,6 +469,7 @@ loop_add :: proc(n: Finding, what: string) -> (id: string, err: string) {
 loop_op :: proc(id: string, v: u64, op: Loop_Op, by: string) -> string {
 	sync.guard(&loop_store.mu)
 	loop_store_load_locked()
+	if loop_store.snap.load_error != "" do return loop_store.snap.load_error
 	i := loop_find_locked(id)
 	if i < 0 do return "no such fix"
 	old := loop_store.snap.findings[i]
@@ -812,13 +815,21 @@ loop_store_load_locked :: proc() {
 	path := loop_findings_path()
 	if loop_store.loaded && loop_store.path == path do return
 	raw: Loop_File(json.Value)
-	got := json_store_load(path, &raw, LOOP_FINDINGS_FILE_MAX, nofollow = true, allocator = context.temp_allocator)
+	oversized: bool
+	got := json_store_load(path, &raw, LOOP_FINDINGS_FILE_MAX, nofollow = true, allocator = context.temp_allocator, oversized = &oversized)
 	if got == .Ok && raw.version > LOOP_FINDINGS_VERSION {
 		log_ln("Deckhand:", path, "is from a newer Deckhand: read as far as it goes, kept as it is")
 		json_store_skipped(path)
 	}
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
+	if oversized {
+		// The history may be valid: never replace it with a fresh seed ledger.
+		why := "findings.json exceeds 2 MiB; restore a copy within the limit and restart Deckhand"
+		log_ln("Deckhand:", why)
+		loop_store_publish_locked(path, arena, {load_error = why})
+		return
+	}
 	snap, _, skipped := loop_entries(raw, virtual.arena_allocator(&arena))
 	if skipped do json_store_skipped(path) // kept aside before the next save
 	loop_store_publish_locked(path, arena, snap)

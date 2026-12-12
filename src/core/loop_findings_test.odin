@@ -607,6 +607,39 @@ loop_findings_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)
 }
 
+// A valid history just over the read limit must not become a fresh, writable ledger.
+@(test)
+loop_findings_oversized :: proc(t: ^testing.T) {
+	path := lf_setup(t)
+	id := lf_add(t, "err:active")
+	seed := Fix_Seed{title = "existing", target = {key = "err:seed"}, merged_sha = lf_sha("a")}
+	_, seed_err := loop_fix_seed(seed)
+	testing.expect_value(t, seed_err, "")
+	text, _ := os.read_entire_file(path, context.temp_allocator)
+	padded := strings.concatenate({string(text), strings.repeat(" ", LOOP_FINDINGS_FILE_MAX + 1 - len(text), context.temp_allocator)}, context.temp_allocator)
+	testing.expect(t, tk_write(path, padded))
+	loop_store_reset_for_test()
+
+	again, err := loop_fix_seed(seed)
+	testing.expectf(t, again == "" && strings.contains(err, "2 MiB") && strings.contains(err, "restart"), "reseed: id %q, error %q", again, err)
+	_, add_err := loop_finding_add(lf_new("err:new"))
+	testing.expect(t, add_err != "" && add_err == err, "add refused")
+	testing.expect_value(t, loop_fix_start(id, 1, false, "core"), err)
+	after, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, string(after) == padded, "history unchanged")
+	n, _ := lf_aside(path)
+	testing.expect_value(t, n, 0)
+
+	// Back at the exact limit after a restart: no move was queued for the next save.
+	testing.expect(t, tk_write(path, padded[:LOOP_FINDINGS_FILE_MAX]))
+	loop_store_reset_for_test()
+	_, err = loop_fix_seed(seed)
+	testing.expect(t, strings.has_prefix(err, "already seeded"), err)
+	testing.expect_value(t, loop_fix_start(id, 1, false, "core"), "")
+	n, _ = lf_aside(path)
+	testing.expect_value(t, n, 0)
+}
+
 // A seeded fix taken to its verdict (Done).
 @(private = "file")
 lf_done :: proc(t: ^testing.T, key, sha: string) -> string {

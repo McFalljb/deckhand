@@ -25,18 +25,29 @@ beside shells, an editor, browser tabs and files. The app is Odin (`src/`, the c
 - Never run scenes in the `paid` tier (they start a real pi against paid models), and never start
   a real `pi`, `claude` or `codex` from a test.
 
-## Testing rules (anti-lock-in)
+## Verification & testing rules
 
-1. Test a requirement, reported bug or independent invariant, not the code you just wrote. Reuse
-   an existing check first.
-2. Prefer observable results through the owning public API, command, wire or file format. Read
-   internals only for setup or a named property the surface cannot establish.
-3. Prefer a compact case, relation, model or replayable seeded sequence to another fixture or
-   scenario. Prove the intended branch or effect actually ran.
-4. Delete true duplicates. Replace unique coverage only after showing equivalent failure detection
-   at the same blocking tier and on the same platforms. Never weaken bounds or quarantine failures.
-5. Report test footprint, elapsed time and faults caught as evidence, not quotas. Make failures
-   actionable and independently reproducible. See [Testing practices](docs/TESTING.md#testing-practices).
+1. **Put invariants in production code first.** Pair O(1) write-site assertions with a `*_check()`
+   beside the owning state. Run it automatically in tests and simulations.
+2. **Prove before sampling; sample before exemplifying.** Sweep small domains or use Z3 (SMT) for
+   bounds, arithmetic and bit-packing. Prefer round-trips, idempotence, unchanged state on refusal
+   or agreement with a simple reference model to dozens of examples.
+3. **Test observable contracts.** Use the real command, wire, file or UI, not mocks that mirror
+   internals. A behaviour-preserving refactor must not break the test.
+4. **Specify before testing.** State the requirement or invariant from the docs or bug report before
+   reading internals. Extend an existing check first. Show it fails on the bug or a deliberate fault.
+5. **Pair `always` with `sometimes`.** In properties, fuzzers and simulations, assert safety at each
+   step and count hits to prove hard branches, refusals and recovery actually ran.
+6. **Exhaust small state machines before mocking.** In compiled code enumerate all sequences over
+   2–3 objects to depth 2–4. Run `*_check()` and compare with a tiny reference twin after each step.
+7. **Bind formal specs to CI.** Model one aspect of concurrency or crash recovery (~100–250 lines)
+   using observable events. Replay Quint ITF traces or validate real traces in CI. No unbound specs.
+8. **Use metamorphic relations and resource counters.** For UI and search, prefer toggle-off
+   identity, monotonicity, subset or permutation laws and exact counts to brittle snapshots.
+9. **Shrink and prune.** Pin only minimal reproductions. Delete subsumed examples in the same
+   commit once equivalent fault detection is shown at the same blocking tier on the same platforms.
+   Never weaken bounds or quarantine failures. Report footprint, runtime and faults caught as trends,
+   not quotas. See [Testing practices](docs/TESTING.md#testing-practices).
 
 ## Rules (from CONTRIBUTING.md and DEVELOPING.md)
 

@@ -1425,6 +1425,44 @@ curator_sweep_no_counter_inconclusive_watermark_and_auto_retire :: proc(t: ^test
 	testing.expect_value(t, cs_case(measured).status, "inconclusive")
 }
 
+// If approval couldn't remove the pending card, dismissing it while a source scan is in
+// flight must not invalidate the occurrence count: the next scan already knows these roots.
+@(test)
+curator_sweep_leftover_card_dismissal_keeps_verification :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-leftover")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	cid := "case_corr_00aa11bb22cc"
+	obs := Atlas_Case{
+		case_id = cid, source_kind = "recurring_correction", severity_tier = 2, status = "change_ready",
+		title = "Repeated correction", target_kind = "user_preference", linked_proposal_id = "prop_corr",
+		root_session_keys = make([dynamic]string, context.temp_allocator),
+	}
+	append(&obs.root_session_keys, "old")
+	_, _, err := atlas_cases_upsert(obs, now - 3 * 86400)
+	testing.expect_value(t, err, "")
+	ok, merr := atlas_cases_mark_applied(cid, 0, "prop_corr", now - 2 * 86400, stamp_watermark = true)
+	if !testing.expectf(t, ok, "mark_applied: %s", merr) do return
+	applied := cs_case(cid)
+
+	append(&obs.root_session_keys, "new1", "new2")
+	_, _, err = atlas_cases_upsert(obs, now - 1, replace_sets = true)
+	testing.expect_value(t, err, "")
+	dismissed, derr := atlas_cases_on_proposal_dismissed(cid, "prop_corr", now)
+	testing.expectf(t, dismissed, "dismiss leftover: %s", derr)
+	roots := make(map[string]i64, context.temp_allocator)
+	roots["new1"], roots["new2"] = now - 1, now - 1
+	n := atlas_case_source_new_fix_roots(applied, obs.root_session_keys[:], roots)
+	total, counted := atlas_cases_add_fix_occurrences(applied, n)
+	testing.expect(t, counted && total == 2, "the in-flight scan counts both roots")
+	current := cs_case(cid)
+	testing.expect_value(t, current.linked_proposal_id, "prop_corr")
+	testing.expect_value(t, current.dismissed_at_sessions, 1)
+	testing.expect_value(t, current.post_hits, 2)
+	testing.expect_value(t, atlas_case_source_new_fix_roots(current, obs.root_session_keys[:], roots), 0)
+}
+
 // Finish work captured before a re-apply. Each changed field alone identifies a new window,
 // including a same-second brief on a reopened Case that keeps the previous real change id.
 @(test)

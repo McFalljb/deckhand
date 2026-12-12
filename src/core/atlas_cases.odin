@@ -1383,6 +1383,9 @@ atlas_cases_on_proposal_dismissed :: proc(case_id, proposal_id: string, now_over
 
 	for &c in store.cases {
 		if c.case_id == cid {
+			// Approval can leave a card in the queue if removal fails. Its link now identifies
+			// the application being verified, not a pending change.
+			if c.status == "applied" do return true, ""
 			changed := false
 			if pid == "" || c.linked_proposal_id == pid {
 				if c.linked_proposal_id != "" {

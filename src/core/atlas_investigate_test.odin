@@ -2003,6 +2003,136 @@ atlas_auto_investigate_no_evidence_case_yields_pick :: proc(t: ^testing.T) {
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "second auto run finishes")
 }
 
+@(test)
+atlas_typed_staging_lesson_scope_and_case_ownership :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := inv_test_setup("lesson-owner")
+	defer inv_test_teardown(&env)
+	atlas_cases_reset_for_test(); defer atlas_cases_reset_for_test()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+
+	learn := Atlas_Typed_Fix{
+		kind = "triggered_lesson", trigger_kind = "err_sig", trigger_key = "bash:widget_err", content = "Pass --safe to widget-cli.",
+		project_root = env.proj_a, session_id = "review-1", refs = []string{"sess_1111111111111111"}, label = "Atlas /learn",
+	}
+	// A stale key says project A, but approval would use the absent scope fields (global).
+	legacy := Pending_Proposal{
+		kind = learn.kind, signature = proposal_triggered_lesson_signature(learn.trigger_kind, learn.trigger_key, learn.content),
+		trigger_kind = learn.trigger_kind, trigger_key = learn.trigger_key, mem_text = learn.content, scope_key = proposal_scope_key(env.proj_a, "", ""),
+	}
+	stale_id, _, serr := pending_proposals_stage(legacy)
+	if !testing.expectf(t, serr == "", "inconsistent card: %s", serr) do return
+	a := atlas_stage_typed_fix(learn)
+	if !testing.expectf(t, a.outcome == "staged", "first /learn: %v", a) do return
+	testing.expect(t, a.proposal_id != stale_id, "a stale scope key must not absorb project evidence")
+	learn.project_root, learn.session_id, learn.refs = "", "review-global", []string{"sess_4444444444444444"}
+	global := atlas_stage_typed_fix(learn)
+	testing.expect(t, global.outcome == "staged" && global.proposal_id != stale_id, "an inconsistent card must not absorb global evidence either")
+	// An older /learn card has a project but no scope_key. Reuse it only for that project.
+	legacy.scope_key, legacy.scope_projects = "", env.proj_b
+	legacy_id, _, lerr := pending_proposals_stage(legacy)
+	if !testing.expectf(t, lerr == "", "legacy card: %s", lerr) do return
+	pending_proposals_reset_cache_for_test()
+	learn.project_root, learn.session_id, learn.refs = env.proj_b, "review-2", []string{"sess_2222222222222222"}
+	b := atlas_stage_typed_fix(learn)
+	testing.expectf(t, b.outcome == "staged" && b.proposal_id != a.proposal_id, "another project needs its own card: %v", b)
+	testing.expect_value(t, b.proposal_id, legacy_id)
+	learn.project_root, learn.session_id, learn.refs = env.proj_a, "review-3", []string{"sess_3333333333333333"}
+	again := atlas_stage_typed_fix(learn)
+	testing.expect_value(t, again.proposal_id, a.proposal_id)
+
+	// Neither Case has a linked card yet. The Investigator must not link either one to /learn or to its peer.
+	cases := [2]string{"case_tool_aaaaaaaaaaaa", "case_tool_bbbbbbbbbbbb"}
+	ids: [2]string
+	for cid, i in cases {
+		cs := Atlas_Case{case_id = cid, source_kind = "tool_problem", status = "observed", title = "widget failure"}
+		_, _, _ = atlas_cases_upsert(cs)
+		ctx := inv_route_ctx(cs, "evidence")
+		defer investigate_async_context_free(ctx)
+		ctx.single_proj = env.proj_a
+		f := inv_real_finding(learn.kind, "", "", learn.trigger_kind, learn.trigger_key, learn.content)
+		f.evidence_refs[0].from_turn = i + 1
+		ctx.dup_note = investigate_dedup_hit(learn.content, ctx)
+		rt := investigate_route_finding(f, ctx)
+		if !testing.expectf(t, rt.outcome == "staged", "route: %v", rt) do return
+		ids[i] = rt.proposal_id
+		_, _ = atlas_cases_end_investigation(cid, f.verdict, f.summary, f.cause, f.confidence, rt.proposal_id)
+	}
+	pending_proposals_reset_cache_for_test()
+	snap, err := pending_proposals_snapshot(context.temp_allocator)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, len(snap), 6)
+	for p in snap {
+		if p.id == stale_id do testing.expect_value(t, p.mem_refs, "")
+		if p.id == a.proposal_id {
+			testing.expect_value(t, p.seen_session_ids, "review-1,review-3")
+			testing.expect_value(t, p.mem_refs, "sess_1111111111111111,sess_3333333333333333")
+		}
+		for id, i in ids do if p.id == id {
+			testing.expect_value(t, p.case_id, cases[i])
+			testing.expect_value(t, p.mem_refs, fmt.tprintf("sess_0123456789abcdef#%d-3", i + 1))
+		}
+	}
+	ui := Caller{kind = .UI}
+	dis := run_command(Proposal_Dismiss{id = ids[0], remember = true}, ui)
+	testing.expectf(t, dis.ok, "dismiss: %s", dis.error)
+	blocked, rerr := rejection_is_blocked(legacy.signature, learn.kind, "")
+	testing.expectf(t, blocked && rerr == "", "curator must see remembered dismissal: %s", rerr)
+	ap := run_command(Proposal_Approve{id = ids[1]}, ui)
+	testing.expectf(t, ap.ok, "approve: %s", ap.error)
+	dismissed, _, _ := atlas_cases_get(cases[0])
+	approved, _, _ := atlas_cases_get(cases[1])
+	testing.expect_value(t, dismissed.status, "observed")
+	testing.expect_value(t, approved.status, "applied")
+}
+
+@(test)
+atlas_typed_lesson_separate_approvals_recall_and_undo :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	ui := Caller{kind = .UI}
+	for case_first in ([]bool{false, true}) {
+		env := inv_test_setup("lesson-approvals")
+		defer inv_test_teardown(&env)
+		ledger_reset(env.root); defer ledger_reset()
+		atlas_cases_reset_for_test(); defer atlas_cases_reset_for_test()
+		pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+		path := fmt.tprintf("%s/recall/lesson.md", env.mem_dir)
+		baseline := "- [kind:lesson v:1 src:user_approved trigger:err_sig=bash:widget_err] Check widget settings. <!-- ^mem_aaaaaaaa -->\n" +
+		            "- [kind:lesson v:1 src:user_approved trigger:err_sig=bash:io_err] Check available space. <!-- ^mem_bbbbbbbb -->\n"
+		_ = os.write_entire_file(path, transmute([]u8)baseline)
+		cs := Atlas_Case{case_id = "case_tool_aaaaaaaaaaaa", source_kind = "tool_problem", status = "observed", title = "widget failure"}
+		_, _, _ = atlas_cases_upsert(cs)
+		refs := [2]string{"sess_1111111111111111", "sess_2222222222222222"}
+		ids: [2]string
+		for ref, i in refs {
+			owned := case_first == (i == 0)
+			rt := atlas_stage_typed_fix(Atlas_Typed_Fix{
+				kind = "triggered_lesson", trigger_kind = "err_sig", trigger_key = owned ? "BASH:Widget_Err" : "bash:widget_err", content = "Pass --safe to widget-cli.",
+				project_root = env.proj_a, refs = []string{ref}, has_case = owned, case_snap = cs, session_id = owned ? "" : "review-1",
+			})
+			if !testing.expectf(t, rt.outcome == "staged", "stage: %v", rt) do return
+			ids[i] = rt.proposal_id
+			if owned do _, _ = atlas_cases_end_investigation(cs.case_id, "real_problem", "s", "c", "high", rt.proposal_id)
+		}
+		latest: u64
+		for id in ids {
+			ap := run_command(Proposal_Approve{id = id}, ui)
+			if !testing.expectf(t, ap.ok, "approve: %s", ap.error) do return
+			latest = proposal_extract_json_u64(json_path(ap.data, "detail"), "change_id")
+		}
+		for undo in ([]bool{false, true}) {
+			if undo {
+				u := run_command(Ledger_Undo{change_id = latest}, ui)
+				if !testing.expectf(t, u.ok, "undo latest approval: %s", u.error) do return
+			}
+			raw, _ := os.read_entire_file(path, context.temp_allocator)
+			testing.expect(t, strings.contains(string(raw), refs[0]) && strings.contains(string(raw), refs[1]) != undo, "Undo removes only the latest citation")
+			rr := run_command(Memory_Recall{prompt = "bash:widget_err bash:io_err", project_id = 9001, trigger = "post_tool_error"}, ui)
+			testing.expectf(t, rr.ok && strings.count(rr.data, "Pass --safe") == 1 && strings.contains(rr.data, "Check widget settings") && strings.contains(rr.data, "Check available space"), "one hint per match, room for other hints: %s %s", rr.error, rr.data)
+		}
+	}
+}
+
 // Round 2 P2 #5: a project rule's Inbox signature names its project (repo A never joins repo B's
 // card); global signatures and a card staged under the older project signature stay stable.
 @(test)

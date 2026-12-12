@@ -20,13 +20,7 @@ import gh "ghostty"
 HF_UI :: core.Caller{kind = .UI}
 
 @(private = "file")
-hf_dir :: proc(tag: string) -> string {
-	d := fmt.aprintf("%s/deckhand-hf-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r)) : d
-}
+hf_dir :: proc(tag: string) -> string {return core.tk_temp("deckhand-hf", tag)}
 
 // A fresh state; pi's and claude's argv go to <argf>.pi and <argf>.claude at each start.
 @(private = "file")

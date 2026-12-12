@@ -32,17 +32,11 @@ cs_reset :: proc() -> runtime.Allocator {
 	return runtime.heap_allocator()
 }
 
+// not "deckhand-": its e-c-n-d plus an s in TMPDIR's random part made the "secnd" filter
+// below match every row by its path (claude_session_rows, a flake after the rename; the
+// rest of the path could still match, so that test names its project)
 @(private = "file")
-cs_dir :: proc(tag: string) -> string {
-	// not "deckhand-": its e-c-n-d plus an s in TMPDIR's random part made the "secnd" filter
-	// below match every row by its path (claude_session_rows, a flake after the rename; the
-	// rest of the path could still match, so that test names its project)
-	d := fmt.aprintf("%s/dhx-cs-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r)) : d
-}
+cs_dir :: proc(tag: string) -> string {return core.tk_temp("dhx-cs", tag)}
 
 @(private = "file")
 cs_project :: proc(tag: string) -> (dir: string, pid: u64) {

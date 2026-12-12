@@ -34,13 +34,7 @@ r2_reset :: proc() -> runtime.Allocator {
 }
 
 @(private = "file")
-r2_dir :: proc(tag: string) -> string {
-	d := fmt.aprintf("%s/deckhand-r2-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r)) : d
-}
+r2_dir :: proc(tag: string) -> string {return core.tk_temp("deckhand-r2", tag)}
 
 @(private = "file")
 r2_claude_tabs :: proc(id: string) -> int {

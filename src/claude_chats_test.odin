@@ -24,13 +24,7 @@ CH_SCRIPT :: core.Caller{kind = .Script}
 CH_CONTROL :: core.Caller{kind = .Control}
 
 @(private = "file")
-ch_dir :: proc(tag: string) -> string {
-	d := fmt.aprintf("%s/deckhand-ch-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r)) : d
-}
+ch_dir :: proc(tag: string) -> string {return core.tk_temp("deckhand-ch", tag)}
 
 // A fresh state with a Chats entry (temp HOME and data dir); claude's argv goes to argf at each
 // start.

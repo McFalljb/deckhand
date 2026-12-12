@@ -10,6 +10,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 
 // A new folder in the test process's TMPDIR (tmpdir_test.odin), private, symlinks resolved;
 // removed when t ends. Lives as long as t.
@@ -30,6 +31,16 @@ tk_dir :: proc(t: ^testing.T, tag := "t") -> string {
 		free(dir, heap)
 	}, new_clone(dir, heap))
 	return dir
+}
+
+// A new folder <TMPDIR>/<prefix>-<tag>-<ns>, symlinks resolved, in context.allocator; it stays until
+// the test process's TMPDIR goes (tmpdir_test.odin). For a helper with no t (tk_dir's goes with t).
+tk_temp :: proc(prefix, tag: string) -> string {
+	d := fmt.aprintf("%s/%s-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), prefix, tag, time.now()._nsec)
+	os.make_directory_all(d)
+	buf: [posix.PATH_MAX]u8
+	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
+	return r != nil ? strings.clone(string(r)) : d
 }
 
 // home_root is path until t ends.

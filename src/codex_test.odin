@@ -26,13 +26,7 @@ CX_CONTROL :: core.Caller{kind = .Control}
 CX_CLI :: `/tmp/De"ck h=and/it's\x/deckhand-cli`
 
 @(private = "file")
-cx_dir :: proc(tag: string) -> string {
-	d := fmt.aprintf("%s/deckhand-codex-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), tag, time.now()._nsec)
-	os.make_directory_all(d)
-	buf: [posix.PATH_MAX]u8
-	r := posix.realpath(strings.clone_to_cstring(d, context.temp_allocator), raw_data(buf[:]))
-	return r != nil ? strings.clone(string(r)) : d
-}
+cx_dir :: proc(tag: string) -> string {return core.tk_temp("deckhand-codex", tag)}
 
 // A fake npm install of codex at version v under dir: <dir>/bin/codex -> the package's bin/codex.js.
 @(private = "file")

@@ -19,9 +19,23 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
   esac
   compiler=$($cc --version)
   machine=$(uname -sm)
-  # Do not reuse artifacts when non-default include paths can inject untracked headers.
+  # /usr/bin/python3 can export the default SDK and /usr/local/include to tests/unit.py.
+  # Only accept that pair with Apple's driver and a provably empty include directory.
+  # -A includes dotfiles; -q prevents a newline-only name disappearing in $(...).
   reuse=1
-  if [ -n "${CPATH:-}${C_INCLUDE_PATH:-}${OBJC_INCLUDE_PATH:-}${SDKROOT:-}" ]; then cache=0; reuse=0; fi
+  if [ -z "$compiler" ] || [ -n "${C_INCLUDE_PATH:-}${OBJC_INCLUDE_PATH:-}${CCC_OVERRIDE_OPTIONS:-}" ]; then
+    reuse=0
+  elif [ -n "${CPATH:-}${SDKROOT:-}" ]; then
+    reuse=0
+    if [ -n "$sdk_version" ] && [ -d "$sdk" ] && [ "$sdk" -ef "${SDKROOT:-}" ] &&
+       [ "$cc" = clang ] && [ "$(command -v clang)" = /usr/bin/clang ] &&
+       [ "$(command -v xcrun)" = /usr/bin/xcrun ] &&
+       [ "${CPATH:-}" = /usr/local/include ] && [ -d "$CPATH" ] &&
+       entries=$(LC_ALL=C /bin/ls -Aq "$CPATH") && [ -z "$entries" ]; then
+      reuse=1
+    fi
+  fi
+  if [ "$reuse" = 0 ]; then cache=0; fi
   stamp="build/vendor-keys/$(printf '%s' "$out" | tr / _)"
   mkdir -p "$(dirname "$out")" build/vendor-keys
   tmp=$(mktemp -d "$(dirname "$out")/.archive.XXXXXX")
@@ -65,6 +79,7 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
   fi
   key=$({
     printf '%s\n' "$out" "$machine" "$cc" "$compiler" "$sdk" "$sdk_version" "${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+    printf '%s\n' "${SDKROOT:-}" "${CPATH:-}"
     cat "$tmp/inputs"
   } | archive_digest)
   key=${key%% *}

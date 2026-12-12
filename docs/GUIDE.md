@@ -2750,11 +2750,29 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   or applying future proposals. Meanwhile the background transcript indexer runs automatically on
   startup (or after first-run setup), on schema upgrades, and every 15 minutes, recording
   lightweight per-session counters (zero prompt/output text) into `memory-index.db`'s
-  `session_stats` table (schema v12: including per-role `agent_role`, `input_tokens`,
+  `session_stats` table (schema v13: including per-role `agent_role`, `input_tokens`,
   `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, and structured `outcome`) plus
   normalized per-tool-call telemetry (zero raw arguments, tool outputs,
   or error sample lines; kept for 180 days and pruned daily) into `tool_calls` for pi (including
-  nested subagent runs) and Claude Code transcripts—using deterministic path-hash source IDs,
+  nested subagent runs) and Claude Code transcripts, with each call's batch (the assistant
+  message that made it, so sibling calls show; unique within a session) and each session's
+  `role` (`main` or `subagent`). Beside it, `call_text` keeps each call's command or arguments
+  for 60 days (an edit's or write's paths only, never the text it writes), and the first and last
+  KB of the output of a failed call and its three neighbours on each side for 30 days. A call that
+  touches a secret path (judged by its text, so a symlink to one is not caught), or a command that
+  prints or sets secrets (such as a bare `env`, `export -p`, `sops -d`, `aws configure get`,
+  `vault read`, `terraform output` or `kubectl create secret`), is kept as `<secret_redacted>`
+  with no output. A command that only sets variables (`export A=1`, `env A=1 cmd`, `A=1 cmd`) is
+  kept with each value redacted, unless the variable is one that never holds a secret (such as
+  `PATH`, `LANG` or `RUST_LOG`); the rest has home paths as `~` and secrets redacted (key, token
+  and password values whatever their length, auth headers and cookies, URL passwords, webhook
+  URLs, and long random-looking strings, though not hex up to 40 characters such as git hashes).
+  Commands that print or set secrets, `export` and `env` included, also stay out of memory
+  search's tool index. `call_text` stays in this local file and is never given to an
+  agent. The indexer fills it for transcripts changed in the last 30 days once after the upgrade,
+  in its usual background passes. Only the indexer upgrades the index's schema: a search made
+  before it has answers that the index is updating, or why the indexer could not upgrade it—using
+  deterministic path-hash source IDs,
   deduplicating `claude-bridge` mirror rows at read time without hiding Claude conversations from
   search, and excluding benign no-match exits from search tools (`rg`, `grep`, `pgrep`, `git grep`,
   `git diff --quiet`) so they do not inflate error streaks (streaming >16 MB transcripts up to

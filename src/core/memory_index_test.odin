@@ -1086,8 +1086,8 @@ memory_index_round2_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(r_upem_open.data, "MIIEowIBAAKCAQEAunclosedsecretbody906"), "unclosed PEM body must not leak in open")
 	testing.expect(t, strings.contains(r_upem_open.data, "[REDACTED PRIVATE KEY]"))
 
-	// Verify (7): schema version 12 (11: subagent role/token/cost/duration/outcome columns on session_stats; 12: idx_tool_calls_ts)
-	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "12")
+	// Verify (7): schema version 13 (11: subagent role/token/cost/duration/outcome columns on session_stats; 12: idx_tool_calls_ts; 13: batch_id, sources.role, call_text)
+	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "13")
 }
 
 @(test)

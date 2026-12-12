@@ -367,14 +367,21 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 	return i
 }
 
-// Defensive fail-closed denylist for secret-dumping shell commands across pipes, chains,
-// subshells `$(...)` / `` `...` ``, wrappers (`sudo`, `doas`, `nice`, `stdbuf`, `su`, `ssh`, `command`),
-// inline env dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
+// Defensive fail-closed denylist for shell commands that print or set secrets (env dumps, secret
+// managers, cloud CLIs' tokens and keys, deploy tools' config and secrets, Terraform state and
+// outputs, container inspection, a secret piped to a login) across pipes, chains, subshells `$(...)`
+// / `` `...` ``, wrappers (`sudo`, `doas`, `nice`, `stdbuf`, `su`, `ssh`, `command`), inline env
+// dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
+// assign_ok (call_text, which redacts assignments' values itself): an `export` that only assigns
+// (`export A=1 B`) and an `env` that only sets variables for a command (`env -i -u X A=1 cmd`, the
+// command still judged) are not denied; a bare `env`, `export`, `export -p` and the rest still are,
+// and so is any of them nested in `sh -c`, `su -c` or `ssh` (the redaction does not look inside).
 @(private = "package")
-memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
+memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0, assign_ok := false) -> bool {
 	if cmd == "" do return false
 	if depth > 4 do return true
-	if strings.contains(cmd, "process.env") || strings.contains(cmd, "os.environ") || strings.contains(cmd, "ENV[") {
+	if strings.contains(cmd, "process.env") || strings.contains(cmd, "os.environ") || strings.contains(cmd, "ENV[") ||
+	   strings.contains(cmd, "--password-stdin") || strings.contains(cmd, "--with-token") {
 		return true
 	}
 	segs := make([dynamic]string, 0, 8, context.temp_allocator)
@@ -384,7 +391,41 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 		if len(toks) == 0 do continue
 		fi := memory_shell_cmd_start_idx(toks[:])
 		if fi >= len(toks) do continue
+		if assign_ok {
+			env_loop: for fi < len(toks) && strings.to_lower(toks[fi][strings.last_index_byte(toks[fi], '/') + 1:], context.temp_allocator) == "env" {
+				j := fi + 1
+				for j < len(toks) {
+					a := toks[j]
+					switch {
+					case a == "-i" || a == "-" || a == "--ignore-environment":
+						j += 1
+					case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir":
+						j += 2
+					case strings.has_prefix(a, "-u") || strings.has_prefix(a, "--unset=") || strings.has_prefix(a, "--chdir="):
+						j += 1
+					case strings.has_prefix(a, "-"):
+						break env_loop // another flag (-0, -S, ...): judged as env
+					case memory_shell_is_assignment(a):
+						j += 1
+					case:
+						fi = j + memory_shell_cmd_start_idx(toks[j:])
+						continue env_loop
+					}
+				}
+				break // no command: it prints the environment
+			}
+			if fi >= len(toks) do continue
+			if strings.to_lower(toks[fi][strings.last_index_byte(toks[fi], '/') + 1:], context.temp_allocator) == "export" && fi + 1 < len(toks) {
+				only_names := true
+				for a in toks[fi + 1:] {
+					eq := strings.index_byte(a, '=')
+					if !memory_shell_is_name(eq >= 0 ? a[:eq] : a) do only_names = false // also -p, -n, -f
+				}
+				if only_names do continue
+			}
+		}
 		raw_exe := toks[fi]
+		if strings.has_prefix(raw_exe, "#") do continue // a comment or a heredoc's shebang line, not a command
 		sl := strings.last_index_byte(raw_exe, '/')
 		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
 		args := toks[fi + 1:]
@@ -406,7 +447,7 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 		case "security":
 			for a in args {
 				la := strings.to_lower(a, context.temp_allocator)
-				if strings.has_prefix(la, "find-") || la == "dump-keychain" do return true
+				if strings.has_prefix(la, "find-") || strings.has_prefix(la, "add-") || la == "dump-keychain" do return true
 			}
 		case "sops":
 			for a in args {
@@ -423,18 +464,88 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 			saw_auth := false
 			for a in args {
 				la := strings.to_lower(a, context.temp_allocator)
+				if la == "secret" do return true
 				if la == "auth" do saw_auth = true
 				else if saw_auth && (la == "token" || la == "--show-token" || la == "-t") do return true
 			}
 		case "aws":
-			for a in args {
+			for a, ai in args {
 				la := strings.to_lower(a, context.temp_allocator)
-				if la == "sts" || la == "secretsmanager" || la == "ssm" do return true
+				switch la {
+				case "sts", "secretsmanager", "ssm", "get-login-password", "export-credentials", "create-access-key", "get-authorization-token", "get-role-credentials", "decrypt":
+					return true
+				case "get":
+					if ai > 0 && strings.equal_fold(args[ai - 1], "configure") do return true
+				}
 			}
-		case "kubectl", "oc":
-			saw_get := false
+		case "gcloud":
 			for a in args {
 				la := strings.to_lower(a, context.temp_allocator)
+				if la == "secrets" || strings.has_prefix(la, "print-") && strings.has_suffix(la, "-token") do return true
+			}
+		case "az":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "get-access-token" || la == "keyvault" || la == "keys" || la == "show-connection-string" do return true
+			}
+		case "vault", "bao":
+			for a in args {
+				switch strings.to_lower(a, context.temp_allocator) {
+				case "read", "kv", "token", "login", "write", "unwrap", "print":
+					return true
+				}
+			}
+		case "pass", "gopass", "passage":
+			// Not a bare `pass` (it lists names; also Python's statement in a heredoc).
+			if len(args) > 0 && !strings.has_prefix(args[0], "#") do return true
+		case "heroku":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if strings.has_prefix(la, "config") || strings.has_prefix(la, "auth:token") || strings.has_prefix(la, "authorizations") do return true
+			}
+		case "terraform", "tofu", "terragrunt":
+			for a in args {
+				switch strings.to_lower(a, context.temp_allocator) {
+				case "output", "show", "console", "pull":
+					return true
+				}
+			}
+		case "docker", "podman", "nerdctl":
+			for a in args {
+				switch strings.to_lower(a, context.temp_allocator) {
+				case "inspect", "secret", "config":
+					return true
+				}
+			}
+		case "fly", "flyctl":
+			saw_auth := false
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "secrets" || (saw_auth && la == "token") do return true
+				if la == "auth" do saw_auth = true
+			}
+		case "vercel", "netlify", "wrangler":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "env" || la == "secret" || la == "secrets" do return true
+			}
+		case "npm", "pnpm", "yarn":
+			for a in args do if strings.equal_fold(a, "token") do return true
+		case "gpg", "gpg2":
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if strings.has_prefix(la, "--export-secret") || la == "--decrypt" || la == "-d" do return true
+			}
+		case "git":
+			for a in args do if strings.equal_fold(a, "credential") do return true
+		case "kubectl", "oc":
+			saw_get, saw_view, saw_create := false, false, false
+			for a in args {
+				la := strings.to_lower(a, context.temp_allocator)
+				if saw_view && (la == "--raw" || la == "--flatten") do return true
+				if saw_create && (la == "secret" || la == "token") do return true
+				if la == "view" do saw_view = true
+				if la == "create" do saw_create = true
 				if la == "get" || la == "describe" {
 					saw_get = true
 				} else if saw_get {
@@ -482,14 +593,32 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 	return false
 }
 
+// A shell variable name: [A-Za-z_][A-Za-z0-9_]*.
 @(private = "package")
-memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string) -> bool {
+memory_shell_is_name :: proc(s: string) -> bool {
+	if s == "" || (s[0] >= '0' && s[0] <= '9') do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') do return false
+	}
+	return true
+}
+
+// NAME=value with a valid NAME.
+@(private = "package")
+memory_shell_is_assignment :: proc(tok: string) -> bool {
+	eq := strings.index_byte(tok, '=')
+	return eq > 0 && memory_shell_is_name(tok[:eq])
+}
+
+@(private = "package")
+memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string, is_secret := memory_tool_path_is_secret) -> bool {
 	if cmd == "" do return false
 	segs := make([dynamic]string, 0, 8, context.temp_allocator)
 	memory_shell_extract_segments(cmd, &segs)
 	for seg in segs {
 		for tok in memory_shell_tokenize(seg) {
-			if memory_tool_path_is_secret(tok, home, real_home) do return true
+			if is_secret(tok, home, real_home) do return true
 		}
 	}
 	return false
@@ -644,7 +773,7 @@ memory_tool_is_shell :: proc(tool_name: string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 memory_tool_is_edit_write :: proc(tool_name: string) -> bool {
 	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
 	switch tn {
@@ -702,20 +831,20 @@ memory_basename_is_secret_for_summary :: proc(path, home, real_home: string) -> 
 }
 
 @(private = "package")
-memory_tool_json_has_secret_path :: proc(v: json.Value, home, real_home: string, depth := 0) -> bool {
+memory_tool_json_has_secret_path :: proc(v: json.Value, home, real_home: string, is_secret := memory_tool_path_is_secret, depth := 0) -> bool {
 	if v == nil || depth > 8 do return false
 	#partial switch x in v {
 	case json.String:
 		s := string(x)
-		if memory_tool_path_is_secret(s, home, real_home) do return true
+		if is_secret(s, home, real_home) do return true
 		// Check whitespace tokens inside path/command strings (bounded to first 4 KiB).
 		scan := len(s) > 4096 ? s[:4096] : s
 		for tok in strings.fields(scan, context.temp_allocator) {
-			if memory_tool_path_is_secret(tok, home, real_home) do return true
+			if is_secret(tok, home, real_home) do return true
 		}
 	case json.Array:
 		for el in x {
-			if memory_tool_json_has_secret_path(el, home, real_home, depth + 1) do return true
+			if memory_tool_json_has_secret_path(el, home, real_home, is_secret, depth + 1) do return true
 		}
 	case json.Object:
 		for k, val in x {
@@ -724,7 +853,7 @@ memory_tool_json_has_secret_path :: proc(v: json.Value, home, real_home: string,
 			if lk == "content" || lk == "new_string" || lk == "old_string" || lk == "new_str" || lk == "old_str" || lk == "replacement" || lk == "target" {
 				continue
 			}
-			if memory_tool_json_has_secret_path(val, home, real_home, depth + 1) do return true
+			if memory_tool_json_has_secret_path(val, home, real_home, is_secret, depth + 1) do return true
 		}
 	}
 	return false
@@ -783,7 +912,7 @@ memory_tool_extract_shell_cmd :: proc(v: json.Value) -> string {
 	return ""
 }
 
-@(private = "file")
+@(private = "package")
 memory_tool_extract_edit_paths :: proc(v: json.Value) -> (paths: [dynamic]string) {
 	paths = make([dynamic]string, 0, 4, context.temp_allocator)
 	add_p :: proc(paths: ^[dynamic]string, raw: string) {
@@ -824,11 +953,15 @@ memory_tool_extract_edit_paths :: proc(v: json.Value) -> (paths: [dynamic]string
 }
 
 // Formats a parsed, JSON-unescaped tool argument value into a compact redacted single-line signature.
+// `precut` (call_text) skips the redaction of each string and keeps only the final pass over the
+// joined text, cut first to max_bytes + 1 KB: a long brief costs what its kept part does. A secret
+// that starts in the kept part ends inside the cut, and an unclosed PEM header redacts to the end.
+// Off for arg_hash, whose input must not change.
 @(private = "package")
-memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string {
+memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int, precut := false) -> string {
 	if v == nil do return ""
 	b := strings.builder_make(context.temp_allocator)
-	write_val :: proc(b: ^strings.Builder, v: json.Value, max_bytes: int, depth: int) {
+	write_val :: proc(b: ^strings.Builder, v: json.Value, max_bytes: int, depth: int, precut: bool) {
 		if strings.builder_len(b^) >= max_bytes || depth > 4 do return
 		switch x in v {
 		case json.Null:
@@ -841,7 +974,7 @@ memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string
 			fmt.sbprintf(b, "%g", x)
 		case json.String:
 			// Redact the parsed, JSON-unescaped string FIRST so \"Bearer ...\" or \n PEM blocks are caught!
-			red := memory_redact(string(x), context.temp_allocator)
+			red := precut ? cut_utf8(string(x), max_bytes + 1024) : memory_redact(string(x), context.temp_allocator)
 			one := strings.trim_space(one_line(red, context.temp_allocator))
 			rem := max_bytes - strings.builder_len(b^)
 			if rem > 0 do strings.write_string(b, cut_utf8(one, rem))
@@ -850,7 +983,7 @@ memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string
 			for el, i in x {
 				if strings.builder_len(b^) >= max_bytes do break
 				if i > 0 do strings.write_string(b, ", ")
-				write_val(b, el, max_bytes, depth + 1)
+				write_val(b, el, max_bytes, depth + 1, precut)
 			}
 			strings.write_byte(b, ']')
 		case json.Object:
@@ -867,12 +1000,12 @@ memory_tool_format_generic_args :: proc(v: json.Value, max_bytes: int) -> string
 				if written > 0 do strings.write_string(b, ", ")
 				strings.write_string(b, k)
 				strings.write_byte(b, '=')
-				write_val(b, x[k], max_bytes, depth + 1)
+				write_val(b, x[k], max_bytes, depth + 1, precut)
 				written += 1
 			}
 		}
 	}
-	write_val(&b, v, max_bytes + 64, 0)
+	write_val(&b, v, precut ? max_bytes + 1024 : max_bytes + 64, 0, precut)
 	// Final redaction pass on the joined key=value string catches e.g. `password=shortsecret` across key+value.
 	final_red := memory_redact(strings.trim_space(one_line(strings.to_string(b), context.temp_allocator)), context.temp_allocator)
 	return cut_utf8(final_red, max_bytes)
@@ -2763,7 +2896,10 @@ memory_chunk_claude_transcript :: proc(
 				} else {
 					c.cur_msg_id = strings.clone(msg_id, c.alloc)
 					clear(&c.cur_msg_call_ids)
+					tool_tracker_begin_batch(&c.tools, line_ts_ms)
 				}
+			} else if tool_use_batch > 0 {
+				tool_tracker_begin_batch(&c.tools, line_ts_ms)
 			}
 		}
 
@@ -3087,6 +3223,19 @@ memory_chunk_pi_transcript :: proc(
 			switch role {
 			case "system", "developer":
 				if c.is_subagent && c.acc.agent_role == "" {
+					// Current pi leaves content empty and puts the prompt in sections (the tag in preamble).
+					if secs, sok := msg["sections"].(json.Object); sok {
+						for _, sv in secs {
+							if txt, tok := sv.(json.String); tok {
+								if r := subagent_extract_active_agent_tag(string(txt), c.alloc); r != "" {
+									c.acc.agent_role = r
+									break
+								}
+							}
+						}
+					}
+				}
+				if c.is_subagent && c.acc.agent_role == "" {
 					#partial switch content in msg["content"] {
 					case json.String:
 						if r := subagent_extract_active_agent_tag(string(content), c.alloc); r != "" {
@@ -3117,6 +3266,7 @@ memory_chunk_pi_transcript :: proc(
 							}
 						}
 					}
+					if call_batch > 0 do tool_tracker_begin_batch(&c.tools, entry_ts_ms)
 				}
 				tb := strings.builder_make(line_alloc)
 				#partial switch content in msg["content"] {

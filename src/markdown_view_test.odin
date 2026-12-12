@@ -637,7 +637,8 @@ markdown_image_decoded_again_when_shown_larger :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	N :: 3
 	dir, tab := md_setup(t, "a.md", "![a](0.png)\n\n![b](1.png)\n\n![c](2.png)\n")
-	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), 1800, 1350)
+	// Wide banners: both widths require a resize, without filtering a full photo six times.
+	for i in 0 ..< N do md_big_bmp(t, dir, fmt.tprintf("%d.png", i), 1800, 300)
 	testing.expect(t, N > MD_EMBED_QUEUE_MAX, "more than one frame")
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
@@ -1114,8 +1115,8 @@ markdown_image_resized_pixels :: proc(t: ^testing.T) {
 markdown_image_reads_bounded_a_frame :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir, tab := md_setup(t, "a.md", "![a](a.png) ![b](b.png)\n")
-	md_big_bmp(t, dir, "a.png", 2100, 2100) // 4.4 MB each
-	md_big_bmp(t, dir, "b.png", 2100, 2100)
+	// Tall screenshots: still 4.4 MB each, but the height cap makes the resize target narrower.
+	for name in ([]string{"a.png", "b.png"}) do md_big_bmp(t, dir, name, 820, 5400)
 	v, e := md_view_of(tab), editor_of(tab)
 	md_embeds_check_disk(v, e)
 	md_layout_now(t, tab)
@@ -1129,7 +1130,7 @@ markdown_image_reads_bounded_a_frame :: proc(t: ^testing.T) {
 	testing.expect(t, !more && md_queued() == 2 && v.embeds[1].job != 0, "the other at the next frame")
 	md_images_pause(false)
 	md_settle(v, 0, bottom)
-	testing.expect(t, v.embeds[0].pic.w == 2100 && v.embeds[1].pic.w == 2100, "both decoded")
+	testing.expect(t, v.embeds[0].pic.w == 820 && v.embeds[1].pic.w == 820, "both decoded")
 }
 
 // The document changes, or the tab closes, while a decode is running: its result arrives, is freed

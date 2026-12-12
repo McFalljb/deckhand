@@ -38,7 +38,6 @@ import sq "../sqlite"
 REVIEW_DAILY_TOKEN_BUDGET_DEFAULT :: 50_000
 REVIEW_DAILY_TOKEN_BUDGET_MAX :: 10_000_000
 REVIEW_ALLOWED_TOOLS :: "memory_write,skill_write"
-REVIEW_IDLE_TIMEOUT :: 30 * time.Minute
 REVIEW_CIRCUIT_BREAKER_MIN_CHANGES :: 5
 REVIEW_CIRCUIT_BREAKER_UNDO_RATIO :: 0.30
 REVIEW_BUDGET_FILE_MAX :: 256 * 1024
@@ -2677,14 +2676,9 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 	return st
 }
 
-// ---- restricted review job spec, triggers & idle timer ----
-
-Review_Run_Kind :: enum u8 {
-	Full,
-}
+// ---- restricted review job spec ----
 
 Review_Job_Spec :: struct {
-	kind:             Review_Run_Kind,
 	session_id:       string,
 	transcript_real:  string, // canonical transcript path for deterministic sess_<16hex> L2 refs
 	harness:          string,
@@ -2702,9 +2696,10 @@ Review_Job_Spec :: struct {
 	estimated_tokens: int,
 }
 
-// Test hook for restricted review job dispatch (never spawns a real LLM in tests).
-@(private)
-review_launch_hook: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string)
+// Set at startup by review_install_jobs_launcher (main.odin, serve.odin): without it a non-dry
+// /learn fails closed, so a unit test queues a run only when it installs the launcher itself.
+@(private = "package")
+review_runner_installed: bool
 
 
 // Off-core-thread prepare step for an explicit /learn (`review_run`) run: builds the digest,
@@ -2751,7 +2746,7 @@ review_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 		delete(r.transcript_real, alloc)
 		r.transcript_real = strings.clone(d.transcript_real, alloc)
 	}
-	if r.kind == .Full && len(d.surfaced_skills) > 0 {
+	if len(d.surfaced_skills) > 0 {
 		for sk in r.surfaced_skills do delete(sk, alloc)
 		delete(r.surfaced_skills, alloc)
 		r.surfaced_skills = make([]string, len(d.surfaced_skills), alloc)
@@ -3534,7 +3529,7 @@ review_loop_reset :: proc(budget_dir_override := "") {
 		clear(&review_sessions)
 	}
 	review_last_closed_free()
-	review_launch_hook = nil
+	review_runner_installed = false
 	papercut_daily_agent_cap = PAPERCUT_DAILY_AGENT_CAP
 	review_oversized_header_bytes = REVIEW_OVERSIZED_HEADER_BYTES
 	review_oversized_tail_bytes = REVIEW_OVERSIZED_TAIL_BYTES
@@ -3772,8 +3767,7 @@ review_on_session_closed :: proc(session_id: u64, harness, cwd: string, clean_el
 // Called from core_loop.odin tick: unconditionally harvests any finished async run
 // (explicit review_run, atlas_investigate) on the core thread.
 // v3: NEVER launches or drains automatic idle/closed single-session reviews.
-review_idle_tick :: proc(now := time.Time{}) {
-	_ = now
+review_idle_tick :: proc() {
 	_ = review_harvest_finished()
 	_ = atlas_auto_investigate_tick() // opt-in, off by default; throttled to one check per 5 minutes
 }
@@ -3782,13 +3776,10 @@ review_idle_tick :: proc(now := time.Time{}) {
 Review_Dispatch_Outcome :: struct {
 	ok:              bool,
 	err:             string,
-	busy:            bool,
 	skipped:         bool,
 	skip_reason:     string,
-	launched:        bool,
-	async_queued:    bool,
+	launched:        bool, // queued on the shared Atlas runner (never on a dry run)
 	dry_run:         bool,
-	tokens_used:     int,
 	digest:          Review_Digest_Data,
 	spec:            Review_Job_Spec,
 	budget_used:     int,
@@ -3838,9 +3829,13 @@ review_dispatch_internal :: proc(
 
 	prompt_file := "" // /learn uses the Odin-owned REVIEW_TYPED_PROMPT (no prompts/review.md)
 
-	// Production async path: snapshot core-thread inputs (< 1 ms) and build the digest + spawn pi
-	// entirely on review_run_worker so explicit review runs NEVER block the core thread!
-	if !dry_run && review_launch_hook == review_jobs_launch_spec {
+	// A real /learn: snapshot core-thread inputs (< 1 ms) and queue the run on the shared Atlas
+	// runner; review_run_worker builds the digest and spawns pi, so the core thread never blocks.
+	if !dry_run {
+		if !review_runner_installed {
+			out.err = "no review runner configured; pass dry_run=true to preview digest"
+			return out
+		}
 		if transcript_path == "" {
 			out.ok = true
 			out.skipped = true
@@ -3876,7 +3871,6 @@ review_dispatch_internal :: proc(
 		}
 		out.queue_position = qpos
 		out.spec = Review_Job_Spec{
-			kind          = .Full,
 			session_id    = strings.clone(papercut_sanitize_name(session_id), context.temp_allocator),
 			harness       = strings.clone(harness, context.temp_allocator),
 			model         = strings.clone(review_effective_model(), context.temp_allocator),
@@ -3886,11 +3880,11 @@ review_dispatch_internal :: proc(
 			prompt_file   = strings.clone(prompt_file, context.temp_allocator),
 		}
 		out.launched = true
-		out.async_queued = true
 		out.ok = true
 		return out
 	}
 
+	// A dry run: the digest and the restricted job spec, built here, with the budget it would use.
 	d, derr := review_build_digest(session_id, harness, project_cwd, transcript_path, context.temp_allocator)
 	if derr != "" {
 		out.err = derr
@@ -3911,55 +3905,7 @@ review_dispatch_internal :: proc(
 		out.err = fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, limit)
 		return out
 	}
-
-	if dry_run {
-		out.ok = true
-		out.launched = false
-		return out
-	}
-
-	if review_launch_hook != nil {
-		// Harvest any completed run first (the synchronous launch hook never fails busy).
-		_ = review_harvest_finished()
-		// Run preflight checks before charging budget when using the built-in runner
-		// (custom test hooks may omit pi_path).
-		if review_launch_hook == review_jobs_launch_spec {
-			if pre_err := review_launch_preflight(); pre_err != "" {
-				out.err = pre_err
-				return out
-			}
-		}
-
-		// Fail closed: record estimated tokens on dispatch before invoking the runner.
-		if rok, rerr := review_budget_record(out.spec.estimated_tokens, d.session_id); !rok {
-			out.err = fmt.tprintf("failed to persist review budget: %s", rerr)
-			return out
-		}
-		toks, lok, lerr := review_launch_hook(out.spec)
-		if !lok {
-			out.err = lerr != "" ? lerr : "review job launcher failed"
-			return out
-		}
-		if toks <= 0 do toks = out.spec.estimated_tokens
-		if toks > out.spec.estimated_tokens {
-			if rok2, rerr2 := review_budget_record(toks - out.spec.estimated_tokens, d.session_id); !rok2 {
-				out.err = fmt.tprintf("failed to persist review budget delta: %s", rerr2)
-				return out
-			}
-		} else {
-			toks = out.spec.estimated_tokens
-		}
-		out.tokens_used = toks
-		out.budget_used = used + out.tokens_used
-		out.launched = true
-		out.ok = true
-		return out
-	}
-
-	// Production fail-closed when no restricted review runner is configured.
-	out.ok = false
-	out.launched = false
-	out.err = "no review runner configured; pass dry_run=true to preview digest"
+	out.ok = true
 	return out
 }
 
@@ -4146,9 +4092,10 @@ review_run_apply :: proc(c: Review_Run, caller: Caller) -> (Result, bool) {
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"launched":%v,"dry_run":%v,"skipped":%v,"signal_count":%d,"tokens_used":%d,"busy":false`,
-		out.launched, out.dry_run, out.skipped, out.digest.signal_count, out.tokens_used)
-	if out.async_queued {
+	// tokens_used stays 0: a queued run charges the budget from its worker (review_worker_prepare)
+	fmt.sbprintf(&b, `{{"launched":%v,"dry_run":%v,"skipped":%v,"signal_count":%d,"tokens_used":0,"busy":false`,
+		out.launched, out.dry_run, out.skipped, out.digest.signal_count)
+	if out.launched {
 		fmt.sbprintf(&b, `,"queued":%v,"position":%d`, out.queue_position > 0, out.queue_position)
 	}
 	if out.skip_reason != "" {

@@ -150,7 +150,7 @@ the runner itself cannot be caught, so child test groups may outlive a hard-kill
 the docs check, after one `./build.sh`); `--no-build` skips the test build.
 
 Atlas's deterministic 20-session offline replay regression suite (`src/core/atlas_replay_eval_test.odin`) runs in `tests/unit.py` over isolated synthetic pi, Claude Code, and Codex (`.jsonl`/`.jsonl.zst`) fixtures with no network or real agent processes.
-It guards noise filtering, worktree canonicalization, prose-to-guardrail escalation, Codex skill usage, review inventory/dedup/watermarks, holdout attribution, z-tested quarantine undo, native importer safety, and skill command grounding.
+It guards noise filtering, worktree canonicalization, prose-to-guardrail escalation, Codex skill usage, review inventory/dedup, holdout attribution, z-tested quarantine undo, native importer safety, and skill command grounding.
 
 Atlas's real-engine memory retrieval, scent, long-horizon, and isolation evaluation suite (`src/core/memory_eval_test.odin`) also runs in `tests/unit.py`, asserting CL-Bench-style `tool_fts` schema-migration `recall@5 == 1.0` without prose BM25 dilution, deep-offset & Porter-stemmed `scent@5 == 1.0`, >365d/>600-turn/oversized/`.jsonl.zst`/`stale_ref`/fail-closed checks, and unified `q3 = true` / privilege isolation + bounded `memory_query` cache teardown.
 The self-improving loop's eval (`scripts/loop-eval/replay.py`, a tool, not a test) replays a past

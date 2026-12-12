@@ -115,6 +115,26 @@ review_test_teardown :: proc(env: Review_Test_Env) {
 	_ = os.remove_all(env.root)
 }
 
+// The production /learn runner with a stand-in pi (pi_path): each run it spawns appends one byte
+// to runs_file and answers like `pi --mode json` with no proposals.
+@(private = "file")
+review_test_install_fake_pi :: proc(env: Review_Test_Env) -> (runs_file: string) {
+	review_install_jobs_launcher()
+	runs_file = fmt.tprintf("%s/fake-pi-runs.txt", env.root)
+	fake_pi := fmt.tprintf("%s/fake-pi-runs.sh", env.root)
+	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\n", runs_file)
+	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
+	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	state.settings.pi_path = fake_pi
+	return runs_file
+}
+
+@(private = "file")
+review_test_fake_pi_runs :: proc(runs_file: string) -> int {
+	b, err := os.read_entire_file(runs_file, context.temp_allocator)
+	return err == nil ? len(b) : 0
+}
+
 @(test)
 papercut_report_scans_recall_only_grouping_and_fts :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
@@ -395,50 +415,57 @@ review_budget_prompt_seeding_and_restricted_job_spec :: proc(t: ^testing.T) {
 	testing.expect(t, !r_dis.ok, "must refuse when review_enabled=false")
 	_, _ = apply_set_review_enabled(Set_Review_Enabled{on = true})
 
-	// 4. Mock launcher hook + daily token budget enforcement
-	@(static) hook_calls: int
-	@(static) last_tools: string
-	@(static) last_no_shell: bool
-	@(static) last_no_net: bool
-	hook_calls = 0
-	last_tools = ""
-	last_no_shell = false
-	last_no_net = false
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		hook_calls += 1
-		last_tools = spec.allowed_tools
-		last_no_shell = spec.no_shell
-		last_no_net = spec.no_network
-		return 1500, true, ""
-	}
-	defer { review_launch_hook = nil }
-
-	_, _ = apply_set_review_budget(Set_Review_Budget{tokens = 2000})
+	// 4. A real /learn on the production runner: its result carries the restricted job spec and
+	//    its run charges the daily token budget; once the budget is used up the next is refused
+	//    before anything is queued or spawned.
+	runs := review_test_install_fake_pi(env)
 	r_run1, _ := review_run_apply(Review_Run{session_id = "s-1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
-	testing.expectf(t, r_run1.ok, "first review_run failed: %s", r_run1.error)
-	testing.expect_value(t, hook_calls, 1)
-	testing.expect_value(t, last_tools, REVIEW_ALLOWED_TOOLS)
-	testing.expect(t, last_no_shell && last_no_net, "must set no_shell and no_network")
+	testing.expectf(t, r_run1.ok && strings.contains(r_run1.data, `"launched":true`), "first review_run failed: %s %s", r_run1.error, r_run1.data)
+	testing.expect(t, strings.contains(r_run1.data, `"allowed_tools":"memory_write,skill_write"`), r_run1.data)
+	testing.expect(t, strings.contains(r_run1.data, `"no_shell":true`) && strings.contains(r_run1.data, `"no_network":true`), r_run1.data)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "first /learn must finish")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 1)
+	used1, _ := review_budget_used_24h()
+	testing.expect(t, used1 > 0, "a /learn run charges the budget")
 
-	// Second run exceeds 2000-token daily budget (1500 used + >=600 est > 2000) -> refused!
+	// One token left: the run queues, but its worker refuses the estimate before spawning pi.
+	_, _ = apply_set_review_budget(Set_Review_Budget{tokens = used1 + 1})
+	r_short, _ := review_run_apply(Review_Run{session_id = "s-short", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
+	testing.expectf(t, r_short.ok, "short-budget review_run failed: %s", r_short.error)
+	testing.expect(t, review_wait_for_idle(20 * time.Second), "short-budget /learn must finish")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 1)
+	short_refused := false
+	if entries, derr := os.read_all_directory_by_path(fmt.tprintf("%s/jobs/atlas-review/runs", env.data_dir), context.temp_allocator); derr == nil {
+		for e in entries {
+			if eb, eerr := os.read_entire_file(fmt.tprintf("%s/stderr.log", e.fullpath), context.temp_allocator); eerr == nil && strings.contains(string(eb), "budget exhausted") do short_refused = true
+		}
+	}
+	testing.expect(t, short_refused, "the worker records the budget refusal in the run's stderr.log")
+	used_short, _ := review_budget_used_24h()
+	testing.expect_value(t, used_short, used1)
+	r_short_dry, _ := review_run_apply(Review_Run{session_id = "s-short", harness = "claude", transcript_path = tr_path, dry_run = true}, Caller{kind = .UI})
+	testing.expect(t, !r_short_dry.ok && strings.contains(r_short_dry.error, "budget"), "a dry run refuses an estimate over the budget left")
+	used_short_dry, _ := review_budget_used_24h()
+	testing.expect_value(t, used_short_dry, used1)
+	testing.expect(t, !review_is_running(), "a dry run queues nothing")
+
+	_, _ = apply_set_review_budget(Set_Review_Budget{tokens = used1})
 	r_run2, _ := review_run_apply(Review_Run{session_id = "s-2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expect(t, !r_run2.ok, "must refuse when daily token budget exhausted")
 	testing.expect(t, strings.contains(r_run2.error, "budget"), r_run2.error)
-	testing.expect_value(t, hook_calls, 1)
+	testing.expect(t, !review_is_running(), "a refused /learn queues nothing")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 1)
 
 	// 5. v3: Idle tick and session.closed MUST NOT auto-launch background single-session reviews,
 	//    while session.closed still cleans up tracking and records review_last_closed.
 	_, _ = apply_set_review_budget(Set_Review_Budget{tokens = 50_000})
-	t0 := time.now()
-	review_session_record_activity(42, "claude", "/work/deckhand", tr_path, now = t0)
-	review_idle_tick(now = time.time_add(t0, 10 * time.Minute))
-	testing.expect_value(t, hook_calls, 1)
-	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
-	testing.expect_value(t, hook_calls, 1)
-
-	review_session_record_activity(43, "claude", "/work/deckhand", tr_path, now = t0)
+	review_session_record_activity(42, "claude", "/work/deckhand", tr_path)
+	review_idle_tick()
+	review_session_record_activity(43, "claude", "/work/deckhand", tr_path)
 	review_on_session_closed(43, "claude", "/work/deckhand")
-	testing.expect_value(t, hook_calls, 1)
+	review_idle_tick()
+	testing.expect(t, !review_is_running(), "idle tick and close queue nothing")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 1)
 	_, still_tracked := review_sessions[43]
 	testing.expect(t, !still_tracked, "review_on_session_closed must still clean up review_sessions[session_id]")
 	testing.expect_value(t, review_last_closed.session_id, "43")
@@ -615,7 +642,7 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 	testing.expect(t, !r_cf.ok, "Create_File from .Control inside prompts/ must be refused")
 	testing.expect(t, !os.exists(new_prompt), "injected prompt file must not be created")
 
-	// 2. Production dispatch without review_launch_hook and dry_run=false fails closed (ok=false).
+	// 2. Dispatch before review_install_jobs_launcher with dry_run=false fails closed (ok=false).
 	tr_path := fmt.tprintf("%s/prod-tr.jsonl", env.claude_dir)
 	tr_body := `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Never skip unit tests before pushing"}}` + "\n"
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
@@ -625,13 +652,7 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 	testing.expect(t, strings.contains(r_nohook.error, "no review runner configured"), r_nohook.error)
 
 	// 3. Real emit_event(Prompt_Submitted_Event / Turn_Finished_Event) wires review_session_record_activity.
-	@(static) trig_calls: int
-	trig_calls = 0
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		trig_calls += 1
-		return 700, true, ""
-	}
-	defer { review_launch_hook = nil }
+	runs := review_test_install_fake_pi(env)
 
 	s := Open_Session{id = 77, project_id = 99, cwd = "/work/deckhand", pi_session_id = "cl-ev-1", agent = .Claude}
 	append(&s.tabs, Tab{id = 770, kind = Claude_Tab{session_id = "cl-ev-1", harness = .Claude}})
@@ -653,15 +674,15 @@ review_production_triggers_prompt_protection_and_fail_closed_dispatch :: proc(t:
 	}
 
 	t0 := time.now()
-	// v3: automatic idle reviews are permanently disabled (even after >=2 user turns + 31m idle).
+	// v3: automatic idle reviews are permanently disabled (even after >=2 user turns).
 	emit_event(Prompt_Submitted_Event{session_id = 77, tab_id = 770, harness = "claude", title = "fix", ts = t0})
 	emit_event(Turn_Finished_Event{session_id = 77, tab_id = 770, harness = "claude", status = "idle", ts = t0})
-	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
-	testing.expect_value(t, trig_calls, 0)
-	t1 := time.time_add(t0, 32 * time.Minute)
-	emit_event(Prompt_Submitted_Event{session_id = 77, tab_id = 770, harness = "claude", title = "fix 2", ts = t1})
-	review_idle_tick(now = time.time_add(t1, 31 * time.Minute))
-	testing.expect_value(t, trig_calls, 0)
+	emit_event(Prompt_Submitted_Event{session_id = 77, tab_id = 770, harness = "claude", title = "fix 2", ts = t0})
+	tr77, tracked := review_sessions[77]
+	testing.expect(t, tracked && tr77.transcript_path == tr_path && tr77.last_activity == t0, "prompt/turn events record the session's activity and transcript")
+	review_idle_tick()
+	testing.expect(t, !review_is_running(), "the idle tick queues nothing")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 0)
 }
 
 @(test)
@@ -760,31 +781,26 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	testing.expect_value(t, len(d.post_interrupts), 0)
 
 	// 3. v3: Idle tick and session close NEVER auto-dispatch background reviews, while close cleans up tracking.
-	@(static) idle_calls: int
-	idle_calls = 0
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		idle_calls += 1
-		return 700, true, ""
-	}
-	defer { review_launch_hook = nil }
-
-	t0 := time.now()
-	review_session_record_activity(501, "claude", "/work/deckhand", tr_path, now = t0)
-	review_session_record_activity(502, "claude", "/work/deckhand", tr_path, now = t0)
-	t_due := time.time_add(t0, 31 * time.Minute)
-	review_idle_tick(now = t_due)
-	review_idle_tick(now = t_due)
+	runs := review_test_install_fake_pi(env)
+	review_session_record_activity(501, "claude", "/work/deckhand", tr_path)
+	review_session_record_activity(502, "claude", "/work/deckhand", tr_path)
+	review_idle_tick()
 	review_on_session_closed(501, "claude", "/work/deckhand")
 	review_on_session_closed(502, "claude", "/work/deckhand")
-	testing.expect_value(t, idle_calls, 0)
+	testing.expect(t, !review_is_running(), "idle tick and close queue nothing")
 	testing.expect_value(t, review_last_closed.session_id, "502")
 
-	// 4. Budget fail-closed on corrupt JSON and symlink.
+	// 4. A real /learn fails closed on a corrupt or symlinked budget file, before queueing a run.
 	bpath := review_budget_path()
 	_ = os.make_directory_all(fmt.tprintf("%s/metrics", env.data_dir))
 	_ = os.write_entire_file(bpath, transmute([]u8)string("{corrupt json"))
 	r_corrupt, _ := review_run_apply(Review_Run{session_id = "s-b1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expect(t, !r_corrupt.ok, "corrupt budget file must fail closed")
+	testing.expect(t, strings.contains(r_corrupt.error, "budget"), r_corrupt.error)
+	r_corrupt_dry, _ := review_run_apply(Review_Run{session_id = "s-b1", harness = "claude", transcript_path = tr_path, dry_run = true}, Caller{kind = .UI})
+	testing.expect(t, !r_corrupt_dry.ok && strings.contains(r_corrupt_dry.error, "budget"), "a dry run fails closed on a corrupt budget file")
+	corrupt_b, _ := os.read_entire_file(bpath, context.temp_allocator)
+	testing.expect_value(t, string(corrupt_b), "{corrupt json") // nothing charged over it
 
 	_ = os.remove(bpath)
 	target_f := fmt.tprintf("%s/other.json", env.root)
@@ -792,6 +808,9 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	_ = posix.symlink(strings.clone_to_cstring(target_f, context.temp_allocator), strings.clone_to_cstring(bpath, context.temp_allocator))
 	r_sym, _ := review_run_apply(Review_Run{session_id = "s-b2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expect(t, !r_sym.ok, "symlink budget file must fail closed")
+	testing.expect(t, strings.contains(r_sym.error, "budget"), r_sym.error)
+	testing.expect(t, !review_is_running(), "a refused /learn queues nothing")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 0)
 }
 
 @(test)
@@ -1102,13 +1121,11 @@ cat "%s"
 	write_fake_pi(fake_pi_empty, payload_empty)
 	state.settings.pi_path = fake_pi_empty
 
-	t0 := time.now()
-	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
-	review_session_record_activity(801, "claude", "/work/deckhand", tr_path, now = t_due)
+	review_session_record_activity(801, "claude", "/work/deckhand", tr_path)
 
 	old_pi_ver := state.reload.pi_version
 	state.reload.pi_version = "0.9.0"
-	review_idle_tick(t0)
+	review_idle_tick()
 	state.reload.pi_version = old_pi_ver
 
 	used_after_preflight_fail, berr_pf := review_budget_used_24h()
@@ -1116,7 +1133,7 @@ cat "%s"
 	testing.expect_value(t, used_after_preflight_fail, 0)
 
 	// Without new activity, the already-failed idle session is NOT retried on the next tick.
-	review_idle_tick(t0)
+	review_idle_tick()
 	used_after_second_tick, berr_pf2 := review_budget_used_24h()
 	testing.expect_value(t, berr_pf2, "")
 	testing.expect_value(t, used_after_second_tick, 0)
@@ -1145,18 +1162,6 @@ cat "%s"
 		}
 	}
 	testing.expect(t, found_redacted_skill, "rejected kind in applied.json must redact secrets and parse past earlier fences")
-
-	// 5. v3: review_idle_tick never invokes review_launch_hook automatically (only explicit review_run does).
-	@(static) fail_hook_calls: int
-	fail_hook_calls = 0
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		fail_hook_calls += 1
-		return 0, false, "spawn failed"
-	}
-	review_session_record_activity(802, "claude", "/work/deckhand", tr_path, now = t_due)
-	review_idle_tick(t0)
-	review_idle_tick(t0)
-	testing.expect_value(t, fail_hook_calls, 0)
 }
 
 @(test)
@@ -1164,45 +1169,42 @@ review_busy_close_and_idle_tick_never_auto_launch :: proc(t: ^testing.T) {
 	env := review_test_setup(t)
 	defer review_test_teardown(env)
 
+	// A prompt, a tool call and its result: real work a review could learn from.
 	tr_path := fmt.tprintf("%s/queue-session.jsonl", env.claude_dir)
 	tr_body := strings.join({
 		`{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always run tests before merging."}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"ok"}]}}`,
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Sure."}]}}`,
 	}, "\n", context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
 
-	// Track dispatched session IDs; simulate busy via real review_run_active atomic flag.
-	@(static) queue_dispatched: [dynamic]string
-	queue_dispatched = make([dynamic]string, 0, 8, context.temp_allocator)
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		append(&queue_dispatched, strings.clone(spec.session_id, context.temp_allocator))
-		return 100, true, ""
-	}
+	// The production runner, ready to spawn; busy via the real runner slot. Activity is aged past
+	// the 30 minutes after which the old automatic review fired.
+	runs := review_test_install_fake_pi(env)
 	occ := atlas_runner_occupy_for_test()
-
-	t0 := time.now()
-	t_due := time.Time{t0._nsec - i64(REVIEW_IDLE_TIMEOUT) - i64(5 * time.Second)}
+	aged := time.Time{time.now()._nsec - i64(31 * time.Minute)}
 
 	// 1. Session 701 closed while slot active -> v3 NEVER enqueues or auto-launches, still tracks review_last_closed.
-	review_session_record_activity(701, "claude", "/work/deckhand", tr_path, now = t_due)
+	review_session_record_activity(701, "claude", "/work/deckhand", tr_path, now = aged)
 	review_on_session_closed(701, "claude", "/work/deckhand")
-	testing.expect_value(t, len(queue_dispatched), 0)
 	queued_busy, _, _ := atlas_runner_queue_stats()
 	testing.expect_value(t, queued_busy, 0)
 	testing.expect_value(t, review_last_closed.session_id, "701")
 
 	// 2. Session 702 open & idle -> v3 NEVER auto-launches even after slot becomes free.
-	review_session_record_activity(702, "claude", "/work/deckhand", tr_path, now = t_due)
-	review_idle_tick(t0)
-	testing.expect_value(t, len(queue_dispatched), 0)
+	review_session_record_activity(702, "claude", "/work/deckhand", tr_path, now = aged)
+	review_idle_tick()
+	queued_open, _, _ := atlas_runner_queue_stats()
+	testing.expect_value(t, queued_open, 0)
 
 	atlas_runner_release_for_test(occ)
-	review_idle_tick(t0)
-	review_idle_tick(t0)
+	review_idle_tick()
+	review_idle_tick()
 	testing.expect(t, !review_is_running(), "placeholder harvested on idle tick")
-	testing.expect_value(t, len(queue_dispatched), 0)
 	queued_idle, _, _ := atlas_runner_queue_stats()
 	testing.expect_value(t, queued_idle, 0)
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 0)
 }
 
 @(test)
@@ -1712,19 +1714,7 @@ review_learn_rereviews_full_transcript_and_codex_zst_digest :: proc(t: ^testing.
 
 	// The real production async launcher with a fake pi script that counts invocations and
 	// returns 0 typed proposals (`pi --mode json` NDJSON).
-	review_install_jobs_launcher()
-	count_file := fmt.tprintf("%s/learn-pi-calls.txt", env.root)
-	fake_pi := fmt.tprintf("%s/fake-learn-pi.sh", env.root)
-	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\nprintf '{{\"type\":\"message_end\",\"message\":{{\"role\":\"assistant\",\"content\":\"{{}}\"}}}}\\n'\n", count_file)
-	_ = os.write_entire_file(fake_pi, transmute([]u8)fake_script)
-	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
-	state.settings.pi_path = fake_pi
-
-	pi_call_count :: proc(p: string) -> int {
-		b, err := os.read_entire_file(p, context.temp_allocator)
-		if err != nil do return 0
-		return len(b)
-	}
+	count_file := review_test_install_fake_pi(env)
 
 	tr_path := fmt.tprintf("%s/learn-session.jsonl", env.claude_dir)
 	turn1 := strings.concatenate({strings.join({
@@ -1739,7 +1729,7 @@ review_learn_rereviews_full_transcript_and_codex_zst_digest :: proc(t: ^testing.
 	r1, _ := review_run_apply(Review_Run{session_id = "601", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r1.ok && strings.contains(r1.data, `"launched":true`), "first /learn: %s %s", r1.error, r1.data)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "first /learn must finish")
-	testing.expect_value(t, pi_call_count(count_file), 1)
+	testing.expect_value(t, review_test_fake_pi_runs(count_file), 1)
 	budget_after1, _ := review_budget_used_24h()
 	testing.expect(t, budget_after1 > budget_before, "a reviewed transcript charges budget")
 
@@ -1747,7 +1737,7 @@ review_learn_rereviews_full_transcript_and_codex_zst_digest :: proc(t: ^testing.
 	r2, _ := review_run_apply(Review_Run{session_id = "602", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expectf(t, r2.ok && strings.contains(r2.data, `"launched":true`), "second /learn: %s %s", r2.error, r2.data)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "second /learn must finish")
-	testing.expect_value(t, pi_call_count(count_file), 2)
+	testing.expect_value(t, review_test_fake_pi_runs(count_file), 2)
 
 	// 3. After an append, the digest scans the whole transcript: the old and the new prompt, with
 	//    the harness and model from its first lines.
@@ -1841,14 +1831,8 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	testing.expect_value(t, len(d_pc.papercuts), 1)
 	testing.expect(t, d_pc.should_review, "joined pi papercut must trigger should_review")
 
-	// 3. One-prompt tool-activity trigger: 1 prompt + Turn_Finished_Event + transcript with tool_use triggers on idle!
-	@(static) one_turn_calls: int
-	one_turn_calls = 0
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		one_turn_calls += 1
-		return 600, true, ""
-	}
-	defer { review_launch_hook = nil }
+	// 3. One prompt + Turn_Finished_Event + a transcript with tool_use: v3 never reviews it on idle.
+	runs := review_test_install_fake_pi(env)
 
 	tool_tr := fmt.tprintf("%s/one-prompt-tool.jsonl", env.claude_dir)
 	tool_body := strings.concatenate({strings.join({
@@ -1879,8 +1863,9 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	t0 := time.now()
 	emit_event(Prompt_Submitted_Event{session_id = 88, tab_id = 880, harness = "claude", title = "fix", ts = t0})
 	emit_event(Turn_Finished_Event{session_id = 88, tab_id = 880, harness = "claude", status = "idle", ts = t0})
-	review_idle_tick(now = time.time_add(t0, 31 * time.Minute))
-	testing.expect_value(t, one_turn_calls, 0) // v3: automatic idle reviews are disabled
+	review_idle_tick()
+	testing.expect(t, !review_is_running(), "v3: automatic idle reviews are disabled")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 0)
 
 	// 5. A partial trailing JSONL line (a transcript still being written) is skipped, and read once completed.
 	part_tr := fmt.tprintf("%s/partial-line.jsonl", env.claude_dir)
@@ -1898,15 +1883,14 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	testing.expect_value(t, len(d_part2.user_messages), 2)
 	testing.expect(t, strings.contains(d_part2.user_messages[1], "Never skip boundary checks"), "the completed line is parsed")
 
-	// 6. Regression (P2): review_idle_tick does ZERO core-thread digest I/O before 30m idle threshold or when Atlas is off!
+	// 6. Regression (P2): review_idle_tick does ZERO core-thread digest I/O.
 	sync_before := review_digest_sync_count_for_test()
-	t_recent := time.now()
-	review_session_record_activity(89, "claude", "/work/deckhand", tool_tr, now = t_recent)
-	emit_event(Turn_Finished_Event{session_id = 89, tab_id = 890, harness = "claude", status = "idle", ts = t_recent})
-	review_idle_tick(now = time.time_add(t_recent, 5 * time.Minute))
+	review_session_record_activity(89, "claude", "/work/deckhand", tool_tr)
+	emit_event(Turn_Finished_Event{session_id = 89, tab_id = 890, harness = "claude", status = "idle", ts = time.now()})
+	review_idle_tick()
 	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
 	state.settings.atlas_learns = false
-	review_idle_tick(now = time.time_add(t_recent, 35 * time.Minute))
+	review_idle_tick()
 	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
 	state.settings.atlas_learns = true
 }
@@ -2013,14 +1997,7 @@ review_p02_inventory_recall_dedup_and_exclusions :: proc(t: ^testing.T) {
 	testing.expect(t, !review_path_excluded_default(proj_a, fmt.tprintf("%s/s.jsonl", env.pi_dir)), "normal project dir must NOT be excluded")
 
 	// 4. v3: review_idle_tick and review_on_session_closed NEVER auto-dispatch whether atlas_model is empty or set.
-	@(static) idle_retry_calls: int
-	idle_retry_calls = 0
-	old_hook := review_launch_hook
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		idle_retry_calls += 1
-		return 100, true, ""
-	}
-	defer { review_launch_hook = old_hook }
+	runs := review_test_install_fake_pi(env)
 
 	idle_tr := fmt.tprintf("%s/idle-retry.jsonl", env.pi_dir)
 	_ = os.write_entire_file(idle_tr, transmute([]u8)fmt.tprintf(
@@ -2029,20 +2006,17 @@ review_p02_inventory_recall_dedup_and_exclusions :: proc(t: ^testing.T) {
 		`{{"type":"message","message":{{"role":"user","content":"Second prompt"}}}}`+"\n",
 		proj_a,
 	))
-	t_idle := time.unix(1700000000, 0)
 	state.settings.review_model = ""
-	review_session_record_activity(777, "pi", proj_a, idle_tr, now = t_idle)
-	review_idle_tick(now = time.time_add(t_idle, 31 * time.Minute))
-	testing.expect_value(t, idle_retry_calls, 0)
+	review_session_record_activity(777, "pi", proj_a, idle_tr)
+	review_idle_tick()
 	state.settings.review_model = "test/review-model"
-	review_idle_tick(now = time.time_add(t_idle, 32 * time.Minute))
-	testing.expect_value(t, idle_retry_calls, 0)
+	review_idle_tick()
 
-	review_session_record_activity(778, "pi", proj_a, idle_tr, now = t_idle)
+	review_session_record_activity(778, "pi", proj_a, idle_tr)
 	review_on_session_closed(778, "pi", proj_a)
-	review_idle_tick(now = time.time_add(t_idle, 33 * time.Minute))
-	testing.expect_value(t, idle_retry_calls, 0)
-
+	review_idle_tick()
+	testing.expect(t, !review_is_running(), "idle tick and close queue nothing")
+	testing.expect_value(t, review_test_fake_pi_runs(runs), 0)
 }
 
 @(test)
@@ -2484,67 +2458,47 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
 
-	@(static) kinds_seen: [8]Review_Run_Kind
-	@(static) kinds_count: int
-	kinds_count = 0
-	review_launch_hook = proc(spec: Review_Job_Spec) -> (int, bool, string) {
-		if kinds_count < len(kinds_seen) {
-			kinds_seen[kinds_count] = spec.kind
-			kinds_count += 1
-		}
-		return 300, true, ""
+	// /learn is one single pass for every target below (Human_Lessons auto-write is deleted): each
+	// resolves to its transcript and queues exactly one run on the production runner, which spawns
+	// the stand-in pi once.
+	runs := review_test_install_fake_pi(env)
+	learn_once :: proc(t: ^testing.T, runs: string, c: Review_Run, what: string) {
+		before := review_test_fake_pi_runs(runs)
+		r, _ := review_run_apply(c, Caller{kind = .UI})
+		testing.expectf(t, r.ok && strings.contains(r.data, `"launched":true`), "%s /learn: %s %s", what, r.error, r.data)
+		testing.expectf(t, review_wait_for_idle(20 * time.Second), "%s /learn must finish", what)
+		testing.expectf(t, review_test_fake_pi_runs(runs) == before + 1, "%s /learn spawns pi exactly once", what)
 	}
-	defer { review_launch_hook = nil }
 
-	// 1. Manual review_run transcript_path=... MUST fail closed (NO Human_Lessons run, Full only).
-	r_manual, _ := review_run_apply(Review_Run{session_id = "s-manual", harness = "claude", project = repo, transcript_path = tr_path}, Caller{kind = .UI})
-	testing.expectf(t, r_manual.ok, "manual review_run failed: %s", r_manual.error)
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	// 1. Manual review_run transcript_path=...
+	learn_once(t, runs, Review_Run{session_id = "s-manual", harness = "claude", project = repo, transcript_path = tr_path}, "manual")
 
-	// 2. Unknown session (only in claude_history, NOT live in open_sessions) MUST fail closed.
-	kinds_count = 0
+	// 2. Unknown session (only in claude_history, NOT live in open_sessions).
 	append(&state.claude_history, Claude_Record{
 		id = "hist-only-1", cwd = repo, project = repo, transcript = tr_path, harness = .Claude,
 	})
-	r_hist, _ := review_run_apply(Review_Run{session_id = "hist-only-1"}, Caller{kind = .UI})
-	testing.expectf(t, r_hist.ok, "history-only review_run failed: %s", r_hist.error)
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	learn_once(t, runs, Review_Run{session_id = "hist-only-1"}, "history-only")
 
-	// 3. v3: Even on a live local untainted interactive Open_Session in Balanced mode,
-	//    explicit review_run is strictly SINGLE-PASS (.Full only — Human_Lessons auto-write is permanently deleted!).
-	kinds_count = 0
+	// 3. A live local untainted interactive Open_Session in Balanced mode.
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	tabs := make([dynamic]Tab, context.temp_allocator)
 	append(&tabs, Tab{id = 9101, status = .Running, kind = Claude_Tab{session_id = "hist-only-1", harness = .Claude}})
 	append(&state.open_sessions, Open_Session{
 		id = 9100, agent = .Claude, pi_session_id = "hist-only-1", cwd = repo, tabs = tabs,
 	})
-	r_live, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
-	testing.expectf(t, r_live.ok, "live review_run failed: %s", r_live.error)
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "live")
 
-	// 4. Restored session (post-restart) AND resumed/existing-file/handed-off session MUST fail closed (Full only).
-	kinds_count = 0
+	// 4. Restored session (post-restart) AND resumed/existing-file/handed-off session.
 	state.open_sessions[0].restored = true
-	r_rest, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
-	testing.expectf(t, r_rest.ok, "restored review_run failed: %s", r_rest.error)
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "restored")
 	state.open_sessions[0].restored = false
 
-	kinds_count = 0
 	state.open_sessions[0].opened_existing_transcript = true
 	testing.expect(t, !review_session_is_clean_eligible(&state.open_sessions[0]), "resumed/existing/handed-off session must NOT be clean_eligible")
-	r_resumed, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
-	testing.expectf(t, r_resumed.ok, "resumed review_run failed: %s", r_resumed.error)
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "resumed")
 	state.open_sessions[0].opened_existing_transcript = false
 
-	// 4b. Claude non-cli entrypoint ("exec") on an otherwise clean live session MUST NOT run Human_Lessons!
+	// 4b. Claude non-cli entrypoint ("exec") on an otherwise clean live session.
 	tr_exec_path := fmt.tprintf("%s/live-claude-exec.jsonl", env.claude_dir)
 	tr_exec_body := fmt.tprintf(
 		`{{"type":"user","entrypoint":"exec","cwd":%q,"message":{{"role":"user","content":"Always run ./build.sh test before opening a PR."}}}}` + "\n" +
@@ -2553,31 +2507,20 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	)
 	_ = os.write_entire_file(tr_exec_path, transmute([]u8)tr_exec_body)
 	state.claude_history[0].transcript = tr_exec_path
-	kinds_count = 0
-	r_exec, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
-	testing.expectf(t, r_exec.ok, "exec-entrypoint review_run failed: %s", r_exec.error)
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "exec-entrypoint")
 	state.claude_history[0].transcript = tr_path
 
-	// 5. Safety Dial Strict (Careful) or Free MUST NOT run Human_Lessons.
-	kinds_count = 0
+	// 5. Safety Dial Strict (Careful).
 	state.settings.dial_atlas_memory = .Strict
-	_, _ = review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "Strict dial")
 	state.settings.dial_atlas_memory = .Balanced
 
-	// 6. Non-local Claude_Prompt (.Control) sets agent_text_delivered = true -> NO Human_Lessons run!
+	// 6. Non-local Claude_Prompt (.Control) sets agent_text_delivered = true.
 	cp_res, _ := claude_apply(Claude_Prompt{tab_id = 9101, text = "Agent prompt injected"}, Caller{kind = .Control}, 0)
 	testing.expectf(t, cp_res.ok, "Claude_Prompt failed: %s", cp_res.error)
 	testing.expect(t, state.open_sessions[0].agent_text_delivered, "Control Claude_Prompt must set agent_text_delivered")
 
-	kinds_count = 0
-	r_tainted, _ := review_run_apply(Review_Run{session_id = "9100"}, Caller{kind = .UI})
-	testing.expectf(t, r_tainted.ok, "tainted review_run failed: %s", r_tainted.error)
-	testing.expect_value(t, kinds_count, 1)
-	testing.expect_value(t, kinds_seen[0], Review_Run_Kind.Full)
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "tainted")
 
 	// 7. Remote hub .UI caller on Claude_Prompt also taints (uses canonical memory_is_local_user).
 	state.open_sessions[0].agent_text_delivered = false
@@ -2770,7 +2713,7 @@ review_run_empty_target_picks_most_recent_eligible_session_or_skips :: proc(t: ^
 	append(&state.open_sessions, Open_Session{id = 9501, home = true, cwd = home_dir})
 	review_session_record_activity(9501, "pi", home_dir, home_tr, now = time.Time{_nsec = 5_000_000_000})
 
-	review_launch_hook = review_jobs_launch_spec
+	review_install_jobs_launcher()
 	r_empty, _ := review_run_apply(Review_Run{}, ui)
 	testing.expectf(t, r_empty.ok, "empty Review_Run with no eligible session should return ok+skipped: %s", r_empty.error)
 	testing.expect(t, strings.contains(r_empty.data, `"skipped":true`), r_empty.data)
@@ -2879,7 +2822,6 @@ review_learn_triggered_lesson_refs_staging_persistence_consolidation_and_approva
 	_ = os.make_directory_all(run_dir)
 	state.settings.dial_atlas_memory = .Balanced
 	run1 := Review_Async_Run{
-		kind            = .Full,
 		run_dir         = run_dir,
 		meta_path       = fmt.tprintf("%s/meta1.json", run_dir),
 		applied_path    = fmt.tprintf("%s/applied1.json", run_dir),
@@ -2908,7 +2850,6 @@ review_learn_triggered_lesson_refs_staging_persistence_consolidation_and_approva
 
 	// 4. Duplicate proposal from second session consolidates mem_refs to "sid1,sid2".
 	run2 := Review_Async_Run{
-		kind            = .Full,
 		run_dir         = run_dir,
 		meta_path       = fmt.tprintf("%s/meta2.json", run_dir),
 		applied_path    = fmt.tprintf("%s/applied2.json", run_dir),
@@ -2944,7 +2885,6 @@ review_learn_triggered_lesson_refs_staging_persistence_consolidation_and_approva
 	state.settings.dial_atlas_memory = .Free
 	_ = os.remove(fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir))
 	run_free := Review_Async_Run{
-		kind            = .Full,
 		run_dir         = run_dir,
 		meta_path       = fmt.tprintf("%s/meta3.json", run_dir),
 		applied_path    = fmt.tprintf("%s/applied3.json", run_dir),

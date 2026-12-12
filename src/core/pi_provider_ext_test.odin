@@ -19,7 +19,7 @@ Ppe_Test_Env :: struct {
 	prev_pi_integ, prev_review_home_ov, prev_pi_env, prev_claude_env: string,
 	prev_has_pi_env, prev_has_claude_env: bool,
 	prev_learns, prev_paused, prev_rev_dis: bool,
-	prev_launch_hook: proc(spec: Review_Job_Spec) -> (int, bool, string),
+	prev_runner_installed: bool,
 	prev_events:      proc(Event),
 	prev_test_now:    i64,
 	prev_probe_to:    time.Duration,
@@ -149,7 +149,7 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 		prev_learns         = state.settings.atlas_learns,
 		prev_paused         = state.settings.learning_paused,
 		prev_rev_dis        = state.settings.review_disabled,
-		prev_launch_hook    = review_launch_hook,
+		prev_runner_installed = review_runner_installed,
 		prev_events         = window.test_event,
 		prev_test_now       = sync.atomic_load(&atlas_problems_test_now_s),
 		prev_probe_to       = pi_provider_probe_timeout,
@@ -251,7 +251,7 @@ ppe_teardown :: proc(env: Ppe_Test_Env) {
 	ppe_clear_events()
 	window.test_event = env.prev_events
 	sync.atomic_store(&atlas_problems_test_now_s, env.prev_test_now)
-	review_launch_hook = env.prev_launch_hook
+	review_runner_installed = env.prev_runner_installed
 	home_root = env.prev_home_root
 	review_home_dir_override = env.prev_review_home_ov
 	pi_integration_override = env.prev_pi_integ

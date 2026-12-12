@@ -10,25 +10,12 @@ import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
-@(private = "file")
-cs_ui :: proc() -> bool {
-	@(static) ready: bool
-	if ready do return true
-	app.dpi = 1
-	font.size = ATLAS_MIN
-	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
-	if !fonts_apply(theme_font_config(theme()), 1) do return false
-	ui_init()
-	ready = true
-	return true
-}
-
 @(test)
 sidebar_trackpad_scroll_is_monotonic :: proc(t: ^testing.T) {
 	context.allocator = tk_window_reset()
 	state.layout.left_open = true
 	state.layout.right_open = true
-	if !testing.expect(t, cs_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	for i in 0 ..< 150 do append(&state.projects, core.Project{id = u64(1000 + i), group = .Projects, cwd = fmt.aprintf("/pd-test/p%d", i), label = fmt.aprintf("project %d", i)})
 	defer clear(&state.projects)
 	_ = ui_layout(1400, 860)
@@ -58,7 +45,7 @@ sidebar_trackpad_scroll_is_monotonic :: proc(t: ^testing.T) {
 @(test)
 chrome_scroll_forward_once :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, cs_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	// 0: nothing; 1: the field alone; 2: the field in the list
 	lay :: proc(what: int) {
 		clay.SetLayoutDimensions({800, 600})

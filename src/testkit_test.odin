@@ -60,3 +60,16 @@ tk_fake_client_done :: proc(fc: ^Tk_Fake_Client, restore := true) {
 	delete(client.focus_wait, heap)
 	if restore do client = fc.saved
 }
+
+// Fonts and Clay once, at 1x, without a window (layout only, no drawing); false if the fonts fail.
+tk_ui_fonts :: proc() -> bool {
+	@(static) ready: bool
+	if ready do return true
+	app.dpi = 1
+	font.size = ATLAS_MIN
+	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
+	if !fonts_apply(theme_font_config(theme()), 1) do return false
+	ui_init()
+	ready = true
+	return true
+}

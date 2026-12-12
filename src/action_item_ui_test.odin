@@ -69,19 +69,6 @@ ai_ui_test_reset :: proc() -> runtime.Allocator {
 }
 
 @(private = "file")
-ai_ui_fonts :: proc() -> bool {
-	@(static) ready: bool
-	if ready do return true
-	app.dpi = 1
-	font.size = ATLAS_MIN
-	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
-	if !fonts_apply(theme_font_config(theme()), 1) do return false
-	ui_init()
-	ready = true
-	return true
-}
-
-@(private = "file")
 ai_ui_make_session :: proc(sid, tid: u64) -> ^core.Tab {
 	s := core.Open_Session {
 		id            = sid,
@@ -139,7 +126,7 @@ ai_ui_bridge_stub :: proc(tab_id: u64, request_id: u64, body: string) -> bool {
 action_item_sidebar_ordering_folding_and_clipping :: proc(t: ^testing.T) {
 	context.allocator = ai_ui_test_reset()
 	defer ai_ui_test_reset()
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	_ = ai_ui_make_session(1, 101)
 	bridge := core.Caller{kind = .Panel, tab_id = 101}
@@ -206,7 +193,7 @@ action_item_overlay_interactions_and_error_retention :: proc(t: ^testing.T) {
 		ai_ui_stub_body = ""
 		ai_ui_test_reset()
 	}
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	tab := ai_ui_make_session(2, 201)
 	bridge := core.Caller{kind = .Panel, tab_id = 201}
@@ -337,7 +324,7 @@ action_item_overlay_interactions_and_error_retention :: proc(t: ^testing.T) {
 action_item_markdown_context_is_inert_data :: proc(t: ^testing.T) {
 	context.allocator = ai_ui_test_reset()
 	defer ai_ui_test_reset()
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	hostile_md := strings.join({
 		"# Review details",
@@ -398,7 +385,7 @@ action_item_markdown_context_is_inert_data :: proc(t: ^testing.T) {
 action_item_overlay_layout_long_content_keeps_footer_visible :: proc(t: ^testing.T) {
 	context.allocator = ai_ui_test_reset()
 	defer ai_ui_test_reset()
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	_ = ai_ui_make_session(4, 401)
 	bridge := core.Caller{kind = .Panel, tab_id = 401}
@@ -449,7 +436,7 @@ action_item_overlay_layout_long_content_keeps_footer_visible :: proc(t: ^testing
 action_item_draw_order_and_over_overlay :: proc(t: ^testing.T) {
 	context.allocator = ai_ui_test_reset()
 	defer ai_ui_test_reset()
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	_ = ai_ui_make_session(5, 501)
 	bridge := core.Caller{kind = .Panel, tab_id = 501}
@@ -479,7 +466,7 @@ action_item_stale_question_clears_ticks_keeps_text_and_notifies :: proc(t: ^test
 		ai_ui_stub_body = ""
 		ai_ui_test_reset()
 	}
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	_ = ai_ui_make_session(6, 601)
 	bridge := core.Caller{kind = .Panel, tab_id = 601}
@@ -544,7 +531,7 @@ action_item_outside_click_drafts_esc_while_sending_and_long_unbroken :: proc(t: 
 		ai_ui_stub_body = ""
 		ai_ui_test_reset()
 	}
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	_ = ai_ui_make_session(7, 701)
 	bridge := core.Caller{kind = .Panel, tab_id = 701}
@@ -645,7 +632,7 @@ action_item_one_pending_submit_ime_cap_footer_and_draft_grace :: proc(t: ^testin
 		ai_ui_stub_body = ""
 		ai_ui_test_reset()
 	}
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	tab := ai_ui_make_session(8, 801)
 	bridge := core.Caller{kind = .Panel, tab_id = 801}
@@ -808,7 +795,7 @@ action_item_window_submit_before_new_state_refused_then_resyncs :: proc(t: ^test
 		ai_ui_test_reset()
 	}
 	if !testing.expect(t, client.attached, "attached to core via window link") do return
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	// Seed session + pi tab + rev=1 item in core.state and sync to the window's replica.
 	s := core.Open_Session{
@@ -890,7 +877,7 @@ action_item_window_submit_before_new_state_refused_then_resyncs :: proc(t: ^test
 action_item_multiline_wraps_without_horizontal_clip :: proc(t: ^testing.T) {
 	context.allocator = ai_ui_test_reset()
 	defer ai_ui_test_reset()
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 
 	_ = ai_ui_make_session(10, 1001)
 	bridge := core.Caller{kind = .Panel, tab_id = 1001}
@@ -974,7 +961,7 @@ action_item_multiline_wraps_without_horizontal_clip :: proc(t: ^testing.T) {
 action_item_stress_layout_wraps_and_scrolls_to_field :: proc(t: ^testing.T) {
 	context.allocator = ai_ui_test_reset()
 	defer ai_ui_test_reset()
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	win_os.get_clipboard = proc() -> string {return "pasted-line-with-an-unbroken-token-0123456789abcdefghijklmnopqrstuvwxyz"}
 
 	_ = ai_ui_make_session(20, 2001)
@@ -1160,7 +1147,7 @@ action_item_stress_layout_wraps_and_scrolls_to_field :: proc(t: ^testing.T) {
 action_item_caret_line_matches_clay_word_wrap :: proc(t: ^testing.T) {
 	context.allocator = ai_ui_test_reset()
 	defer ai_ui_test_reset()
-	if !testing.expect(t, ai_ui_fonts(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	_ = ai_ui_make_session(21, 2101)
 	r := core.run_command(core.Action_Items_Set{tab_id = 2101, items = []core.Action_Item_In{{id = "ai-wrap", title = "Wrap", mode = .Open, status = .Open}}}, core.Caller{kind = .Panel, tab_id = 2101})
 	if !testing.expect(t, r.ok, r.error) do return

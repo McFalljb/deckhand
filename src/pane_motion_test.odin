@@ -165,7 +165,7 @@ pane_zoom_authority :: proc(t: ^testing.T) {
 @(test)
 pane_zoom_layout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	s := pt_one(2)
 	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
@@ -242,7 +242,7 @@ pane_zoom_layout :: proc(t: ^testing.T) {
 @(test)
 pane_zoom_action_and_menus :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	s := pt_one(1)
 	testing.expect(t, !action_ok("zoom_pane"), "one pane: no zoom")
@@ -290,7 +290,7 @@ menubar_find_action :: proc(id: string) -> bool {
 @(test)
 pane_dim_overlay :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	saved_rm := state.settings.reduce_motion
 	defer state.settings.reduce_motion = saved_rm
@@ -375,7 +375,7 @@ pane_dim_overlay :: proc(t: ^testing.T) {
 @(test)
 pane_focus_glide :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	saved_rm := state.settings.reduce_motion
 	defer state.settings.reduce_motion = saved_rm
@@ -448,7 +448,7 @@ pane_focus_glide :: proc(t: ^testing.T) {
 @(test)
 pane_zoom_outline :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	saved_rm := state.settings.reduce_motion
 	defer state.settings.reduce_motion = saved_rm
@@ -514,7 +514,7 @@ pane_zoom_outline :: proc(t: ^testing.T) {
 @(test)
 pane_zoom_small_windows :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	s := pt_one(3)
 	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
@@ -545,7 +545,7 @@ pane_zoom_small_windows :: proc(t: ^testing.T) {
 @(test)
 pane_zoom_restore_clamped :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	defer clear(&term_fits)
 	s := pt_one(2)

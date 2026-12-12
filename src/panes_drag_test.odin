@@ -171,7 +171,7 @@ tab_drop_previews :: proc(t: ^testing.T) {
 @(test)
 tab_drag_on_the_window :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	defer tab_drag = {}
 	s := pt_one(2) // pi, shell 1, shell 2
@@ -344,7 +344,7 @@ tab_drop_not_under_the_drawer :: proc(t: ^testing.T) {
 @(test)
 tab_drag_ends_when_its_tab_goes :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	defer tab_drag = {}
 	s := pt_one(2)
@@ -369,7 +369,7 @@ tab_drag_ends_when_its_tab_goes :: proc(t: ^testing.T) {
 @(test)
 tab_drag_owns_the_pointer_in_event :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	defer tab_drag = {}
 	x := pt_two()

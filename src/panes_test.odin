@@ -630,26 +630,13 @@ panes_tab_rect :: proc(t: ^testing.T) {
 	testing.expect_value(t, tab_rect(s.tabs[1].id), app.pane)
 }
 
-// Fonts and Clay once, at 1x, without a window (layout only, no drawing): as buttons_test.odin.
-pt_ui :: proc() -> bool {
-	@(static) ready: bool
-	if ready do return true
-	app.dpi = 1
-	font.size = ATLAS_MIN
-	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
-	if !fonts_apply(theme_font_config(theme()), 1) do return false
-	ui_init()
-	ready = true
-	return true
-}
-
 // An editor only takes hits where it was drawn in the last frame drawn: Markdown tab M shown as
 // source (its editor drawn), then editor E, then M's preview (M's editor not drawn): the pointer
 // over M's preview is not over M's text (no I-beam, the chrome's hover stays).
 @(test)
 panes_editor_hits_only_where_drawn :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	s := pt_one(2)
 	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}
 	_ = ui_layout(1400, 860)
@@ -679,7 +666,7 @@ panes_editor_hits_only_where_drawn :: proc(t: ^testing.T) {
 @(test)
 panes_editor_keys_before_its_first_draw :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	s := pt_one(1)
 	saved := app.pane
 	defer app.pane = saved
@@ -749,7 +736,7 @@ panes_snapshot :: proc(t: ^testing.T) {
 @(test)
 panes_split_layout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	s := pt_one(2)
 	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
 	ids := [3]u64{s.tabs[0].id, s.tabs[1].id, s.tabs[2].id}
@@ -895,7 +882,7 @@ panes_split_in_menus :: proc(t: ^testing.T) {
 @(test)
 panes_divider_drag :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	s := pt_one(1)
 	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
@@ -952,7 +939,7 @@ panes_press_focuses_its_pane :: proc(t: ^testing.T) {
 @(test)
 panes_changes_not_refreshed_every_layout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	s := pt_one(1)
 	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
@@ -989,7 +976,7 @@ panes_changes_not_refreshed_every_layout :: proc(t: ^testing.T) {
 @(test)
 panes_field_in_second_pane :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)
@@ -1067,7 +1054,7 @@ panes_markdown_preview_of_the_pane :: proc(t: ^testing.T) {
 @(test)
 panes_room_and_ratio_keep_minimums :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	s := pt_one(3)
 	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
@@ -1198,7 +1185,7 @@ panes_bars_guard_per_tab :: proc(t: ^testing.T) {
 @(test)
 panes_bars_never_widen_a_pane :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)
@@ -1227,7 +1214,7 @@ pane_width_of :: proc(s: ^core.Open_Session, pane: u64) -> f32 {
 @(test)
 panes_bars_hit_only_inside_their_pane :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)
@@ -1270,7 +1257,7 @@ panes_bars_hit_only_inside_their_pane :: proc(t: ^testing.T) {
 @(test)
 panes_agent_strip_buttons_fit_a_narrow_pane :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)
@@ -1331,7 +1318,7 @@ clear_inbox_for_test :: proc() {
 @(test)
 panes_pointer_leaves_its_pane :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)
@@ -1358,7 +1345,7 @@ panes_pointer_leaves_its_pane :: proc(t: ^testing.T) {
 @(test)
 panes_field_press_only_inside_its_pane :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)
@@ -1388,7 +1375,7 @@ panes_field_press_only_inside_its_pane :: proc(t: ^testing.T) {
 @(test)
 panes_pointer_leaves_for_a_column :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, pt_ui(), "fonts") do return
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
 	defer centre_reset()
 	x := pt_two()
 	defer pt_two_done(x)

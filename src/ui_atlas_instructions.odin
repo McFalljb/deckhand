@@ -15,12 +15,6 @@ import clay "../build/clay-odin"
 ATLAS_HARNESS_COUNT :: 5
 ATLAS_HARNESS_KEYS := [ATLAS_HARNESS_COUNT]string{"pi", "claude", "codex", "agy", "copilot"}
 
-Atlas_Inst_Adopt_Op :: enum u8 {
-	None,
-	Preview,
-	Confirm,
-}
-
 atlas_inst_harness :: proc(hi: int) -> ^core.Atlas_Wire_Harness_Instructions {
 	hs := &atlas_page.instructions.harnesses
 	switch hi {
@@ -58,49 +52,19 @@ atlas_instructions_apply :: proc(r: core.Result) {
 	atlas_page.inst_all_native_files = all
 }
 
-// ---- Native instructions adoption (Client_Async + Atlas_Drawer_Inst_Adopt) ----
-
-atlas_inst_adopt_op_clear :: proc(abandon := false) {
-	client_async_drop(&atlas_page.inst_adopt_async, abandon = abandon)
-	atlas_page.inst_adopt_op = .None
-	atlas_load_str_set(&atlas_page.inst_adopt_req_source, "")
-	atlas_load_str_set(&atlas_page.inst_adopt_req_target, "")
-}
+// ---- Native instructions adoption ----
 
 atlas_inst_adopt_preview :: proc(source_path, target: string) {
-	if source_path == "" do return
-	if atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm do return
+	if source_path == "" || atlas_op_in_flight(.Inst_Adopt_Confirm) do return
+	atlas_op_cancel(.Inst_Adopt_Preview)
 	if !atlas_drawer_can_replace(Atlas_Drawer_Inst_Adopt) do atlas_drawer_clear()
-	tgt := target != "" ? target : "global"
-	atlas_page.inst_adopt_op = .Preview
-	atlas_load_str_set(&atlas_page.inst_adopt_req_source, source_path)
-	atlas_load_str_set(&atlas_page.inst_adopt_req_target, "")
-	r, ready, err := client_async_start(&atlas_page.inst_adopt_async, core.Instructions_Adopt{
-		source_path     = source_path,
-		target          = tgt,
-		archive_source  = false,
-		expected_digest = "",
-	})
-	if err != "" {
-		atlas_inst_adopt_op_clear(abandon = false)
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		atlas_inst_adopt_op_clear(abandon = false)
-		atlas_inst_adopt_preview_apply(r)
-	}
+	_ = atlas_op_start(.Inst_Adopt_Preview, core.Instructions_Adopt{
+		source_path = source_path,
+		target      = target != "" ? target : "global",
+	}, key = source_path)
 }
 
 atlas_inst_adopt_preview_apply :: proc(r: core.Result) {
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not preview adoption", err = true)
-		return
-	}
-	if r.pending || r.data == "" {
-		toast_show("Could not preview adoption — background core reply did not finish", err = true)
-		return
-	}
 	wire: core.Atlas_Wire_Instructions_Adopt_Preview
 	if !atlas_decode_temp(r.data, &wire) {
 		toast_show("Could not parse adoption preview", err = true)
@@ -126,7 +90,7 @@ atlas_inst_adopt_preview_apply :: proc(r: core.Result) {
 
 atlas_inst_adopt_confirm :: proc() {
 	ia, active := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt)
-	if !active || atlas_page.inst_adopt_async.active do return
+	if !active || atlas_op_in_flight(.Inst_Adopt_Preview) || atlas_op_in_flight(.Inst_Adopt_Confirm) do return
 	mode_arg := ""
 	if ia.target != "global" {
 		if hh := atlas_inst_harness_by_key(ia.target); hh == nil || hh.mode == "" || hh.mode == "inherit" {
@@ -134,69 +98,21 @@ atlas_inst_adopt_confirm :: proc() {
 		}
 	}
 	arch := ia.can_archive && ia.archive_source
-	target := strings.clone(ia.target, context.temp_allocator)
-	atlas_page.inst_adopt_op = .Confirm
-	atlas_load_str_set(&atlas_page.inst_adopt_req_source, "")
-	atlas_load_str_set(&atlas_page.inst_adopt_req_target, target)
-	r, ready, err := client_async_start(&atlas_page.inst_adopt_async, core.Instructions_Adopt{
+	_ = atlas_op_start(.Inst_Adopt_Confirm, core.Instructions_Adopt{
 		source_path      = ia.source_path,
 		target           = ia.target,
 		mode             = mode_arg,
 		archive_source   = arch,
 		cleanup_symlinks = arch,
 		expected_digest  = ia.digest,
-	})
-	if err != "" {
-		atlas_inst_adopt_op_clear(abandon = false)
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		atlas_inst_adopt_op_clear(abandon = false)
-		atlas_inst_adopt_confirm_apply(r, target)
-	}
+	}, key = ia.target)
 }
 
-@(private = "file")
-atlas_inst_adopt_confirm_apply :: proc(r: core.Result, target: string) {
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not adopt instructions", err = true)
-		return
-	}
-	if r.pending {
-		toast_show("Could not adopt instructions — background core reply did not finish", err = true)
-		return
-	}
+atlas_inst_adopt_done :: proc(_: Atlas_Op_Kind, _: core.Result, target, _, _: string, _: u64, _: bool) -> bool {
 	toast_show(fmt.tprintf("Adopted instructions into %s", target))
 	atlas_drawer_clear_if(Atlas_Drawer_Inst_Adopt)
 	atlas_res_invalidate({.Instructions, .Adoptions})
 	atlas_refresh_all()
-}
-
-atlas_inst_adopt_poll :: proc() -> bool {
-	status, r := client_async_poll(&atlas_page.inst_adopt_async, ATLAS_ACTION_TIMEOUT)
-	if status == .Idle || status == .Pending do return false
-	op := atlas_page.inst_adopt_op
-	target := strings.clone(atlas_page.inst_adopt_req_target, context.temp_allocator)
-	atlas_inst_adopt_op_clear(abandon = false)
-	#partial switch status {
-	case .Done:
-		switch op {
-		case .Preview: atlas_inst_adopt_preview_apply(r)
-		case .Confirm: atlas_inst_adopt_confirm_apply(r, target)
-		case .None:
-		}
-	case .Lost:
-		toast_show(LOST_NOTE, err = true)
-	case .Timed_Out:
-		if op == .Confirm {
-			atlas_drawer_clear_if(Atlas_Drawer_Inst_Adopt)
-			toast_show("Still running in the background — refreshing")
-			atlas_refresh_all()
-		} else {
-			toast_show("Timed out loading preview", err = true)
-		}
-	}
 	return true
 }
 
@@ -446,7 +362,7 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 					spacer()
 					clay.TextDynamic(atlas_fmt_bytes(i64(nf.bytes)), txt_single(th.text_muted, FONT_UI_SMALL))
 					atlas_pill_btn(clay.ID("atlas_inst_nat_open", u32(ni)), "Open", {what = .Inst_Native_Open, idx = ni})
-					prev_this := atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Preview && atlas_page.inst_adopt_req_source == nf.source_path
+					prev_this := atlas_op_in_flight(.Inst_Adopt_Preview, nf.source_path)
 					atlas_pill_btn(clay.ID("atlas_inst_nat_adopt", u32(ni)), prev_this ? "Previewing…" : "Adopt…", {what = .Inst_Adopt_Start, idx = ni}, active = !prev_this)
 				}
 				if linked := atlas_join_csv(nf.linked_paths); linked != "" {
@@ -476,8 +392,8 @@ atlas_instructions_section :: proc(w: f32, q: string) {
 			if ia.conflict {
 				atlas_wrap_text("Target file already has content — confirming will overwrite it (undoable in History & Safety).", inner_w, th.waiting, 2)
 			}
-			busy_conf := atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm
-			busy_prev := atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Preview
+			busy_conf := atlas_op_in_flight(.Inst_Adopt_Confirm)
+			busy_prev := atlas_op_in_flight(.Inst_Adopt_Preview)
 			ok_lbl := busy_conf ? "Adopting…" : (busy_prev ? "Previewing…" : "Confirm Adopt")
 			if !ia.can_archive {
 				why := ia.has_symlink_ancestor ? "Archive disabled: inside a symlinked folder (copy-only)" : "Archive disabled: source is read-only (copy-only)"
@@ -544,7 +460,7 @@ atlas_instructions_click :: proc(h: Hit_Atlas) -> bool {
 			atlas_inst_adopt_preview(atlas_page.inst_all_native_files[h.idx].source_path, "global")
 		}
 	case .Inst_Adopt_Set_Target:
-		if ia, ok := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt); ok && !(atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm) {
+		if ia, ok := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt); ok && !atlas_op_in_flight(.Inst_Adopt_Confirm) {
 			src := strings.clone(ia.source_path, context.temp_allocator)
 			tgt := h.idx == 0 ? "global" : strings.clone(ia.harness, context.temp_allocator)
 			if tgt == "global" || atlas_inst_harness_by_key(tgt) != nil {
@@ -552,14 +468,14 @@ atlas_instructions_click :: proc(h: Hit_Atlas) -> bool {
 			}
 		}
 	case .Inst_Adopt_Toggle_Archive:
-		if ia, ok := &atlas_page.drawer.(Atlas_Drawer_Inst_Adopt); ok && ia.can_archive && !(atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm) {
+		if ia, ok := &atlas_page.drawer.(Atlas_Drawer_Inst_Adopt); ok && ia.can_archive && !atlas_op_in_flight(.Inst_Adopt_Confirm) {
 			ia.archive_source = !ia.archive_source
 		}
 	case .Inst_Adopt_Confirm:
 		atlas_inst_adopt_confirm()
 	case .Inst_Adopt_Cancel:
-		if atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm do break
-		if atlas_page.inst_adopt_op == .Preview do atlas_inst_adopt_op_clear(abandon = true)
+		if atlas_op_in_flight(.Inst_Adopt_Confirm) do break
+		atlas_op_cancel(.Inst_Adopt_Preview)
 		atlas_drawer_clear_if(Atlas_Drawer_Inst_Adopt)
 	case:
 		return false

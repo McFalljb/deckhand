@@ -953,3 +953,44 @@ settings_skills_open_in_editor_keeps_settings :: proc(t: ^testing.T) {
 	testing.expect_value(t, lsc.scrollPosition.y, list_y)
 	core.run_command(core.Close_Tab{tab_id = ed}, {kind = .UI})
 }
+
+// In-process replies take the same apply path without ever entering the polling queue.
+@(test)
+settings_skills_native_adopt_sync_ready :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	base, notes, _ := sk_setup()
+	defer sk_teardown(base)
+	atlas_page.tab = .Skills_Rules
+	inst := fmt.tprintf("%s/home/.pi/agent/AGENTS.md", base)
+	_ = os.write_entire_file(inst, transmute([]u8)string("# Local instructions\n"))
+	atlas_inst_adopt_preview(inst, "global")
+	_, ia := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt)
+	if !testing.expect(t, ia, toast.text) do return
+	atlas_inst_adopt_confirm()
+	testing.expect_value(t, toast.text, "Adopted instructions into global")
+	testing.expect(t, atlas_page.drawer == nil && os.exists(fmt.tprintf("%s/instructions/AGENTS.md", notes)), "instructions adopted inline")
+
+	for name in ([]string{"one", "two"}) {
+		dir := fmt.tprintf("%s/home/.claude/skills/%s", base, name)
+		os.make_directory_all(dir)
+		body := fmt.tprintf("---\nname: %s\ndescription: Native skill\n---\nBody\n", name)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir), transmute([]u8)body)
+	}
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	atlas_skill_adopt_preview(fmt.tprintf("%s/home/.claude/skills/one", base))
+	_, sa := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)
+	if !testing.expect(t, sa, toast.text) do return
+	settings_ex_click({kind = .Skill_Adopt_Confirm})
+	testing.expect_value(t, toast.text, "Adopted skill one into Deckhand")
+	testing.expect(t, atlas_page.drawer == nil && sk_idx("one") >= 0, "single skill adopted inline")
+	atlas_skills_adopt_all_preview()
+	_, ba := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All)
+	if !testing.expect(t, ba, toast.text) do return
+	settings_ex_click({kind = .Skill_Adopt_All_Confirm})
+	testing.expect_value(t, toast.text, "Adopted 1 native skill(s) into Deckhand")
+	testing.expect(t, atlas_page.drawer == nil && sk_idx("two") >= 0, "remaining skill adopted inline")
+	settings_ex_click({kind = .Skill_Trust_All})
+	testing.expect_value(t, toast.text, "All skill files are already synced")
+	testing.expect_value(t, len(atlas_page.ops), 0)
+}

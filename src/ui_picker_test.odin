@@ -1014,15 +1014,17 @@ ui_picker_exact_match_outranks_earlier_group_prefix_and_selects_exact :: proc(t:
 @(test)
 ui_picker_skill_scope_reply_does_not_clobber_open_adopt_picker :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	saved_projs := state.projects
-	saved_atlas := atlas_page
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	saved_projs, saved_atlas, saved_toast, saved_redraw := state.projects, atlas_page, toast, app.redraw
+	toast = {}
 	defer {
 		if picker_open() do picker_close(cancelled = true)
 		picker_destroy()
-		atlas_drawer_clear()
-		atlas_skill_picker_clear()
-		atlas_page = saved_atlas
-		state.projects = saved_projs
+		atlas_page_cleanup()
+		toast_clear()
+		state.projects, atlas_page, toast, app.redraw = saved_projs, saved_atlas, saved_toast, saved_redraw
 	}
 
 	projs := make([dynamic]core.Project, 0, 2, context.temp_allocator)
@@ -1036,15 +1038,22 @@ ui_picker_skill_scope_reply_does_not_clobber_open_adopt_picker :: proc(t: ^testi
 		projects    = strings.clone(""),
 	}
 
-	// Open Adopt picker while a prior Deckhand skill-scope reply arrives.
-	atlas_skill_picker_open_for_adopt({40, 40, 160, 24})
-	testing.expect(t, picker_is(.Skill_Scope), "adopt scope picker opened")
-	testing.expect(t, atlas_page.skill_picker.mode == .Adopt_Single, "adopt mode active")
-
-	// Completing the async Deckhand scope request must NOT close or clear the open Adopt picker.
-	atlas_skill_scope_apply(core.Result{ok = false, error = "stale version"}, "other-skill", "Global", "fallback")
-	testing.expect(t, picker_is(.Skill_Scope), "adopt picker stays open after unrelated scope reply")
-	testing.expect(t, atlas_page.skill_picker.mode == .Adopt_Single, "adopt mode preserved after scope reply")
+	// The old inventory needs a follow-up on either result, but only a successful
+	// scope mutation makes it stale. Neither result owns the newer Adopt picker.
+	for ok in ([]bool{false, true}) {
+		atlas_skills_refresh(force = true)
+		atlas_skill_toggle_harness({name = "other-skill"}, 1)
+		if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+		atlas_skill_picker_open_for_adopt({40, 40, 160, 24})
+		testing.expect(t, picker_is(.Skill_Scope), "adopt scope picker opened")
+		client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {ok = ok}
+		_ = atlas_page_tick()
+		testing.expect(t, atlas_page.res[.Skills].load.dirty, "skills refresh queued")
+		testing.expect_value(t, atlas_page.res[.Skills].load.mutated, ok)
+		testing.expect(t, picker_is(.Skill_Scope), "adopt picker stays open after unrelated scope reply")
+		testing.expect(t, atlas_page.skill_picker.mode == .Adopt_Single, "adopt mode preserved after scope reply")
+		atlas_skill_picker_clear()
+	}
 }
 
 // The picker's search field around the shared editing keys (tf_edit_key): the rows follow the

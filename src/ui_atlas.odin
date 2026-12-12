@@ -358,10 +358,6 @@ Atlas_Page_State :: struct {
 	inst_all_native_files: [dynamic]core.Atlas_Wire_Native_Instruction_File, // in res[.Instructions].arena
 	inst_preview_open:     bool,
 	inst_preview_harness:  int,
-	inst_adopt_async:      Client_Async,
-	inst_adopt_op:         Atlas_Inst_Adopt_Op,
-	inst_adopt_req_source: string, // heap
-	inst_adopt_req_target: string, // heap
 
 	// Subagent profiles
 	subagent_profiles:    core.Atlas_Wire_Subagent_Profiles,
@@ -373,14 +369,6 @@ Atlas_Page_State :: struct {
 	native_skills:          [dynamic]core.Atlas_Wire_Native_Skill,
 	skill_problems:         []core.Skill_Problem, // SKILL.md files with a problem (core.skills_problems), read with skills
 	skill_filter:           Atlas_Skill_Filter,
-	skill_adopt_async:      Client_Async,
-	skill_adopt_op:         Atlas_Skill_Adopt_Op,
-	skill_adopt_req_source: string, // heap
-	skill_adopt_req_slug:   string, // heap
-	skill_adopt_req_count:  int,
-	skills_trust_all_async: Client_Async,
-	skill_scope_async:      Client_Async,
-	skill_scope_req:        Atlas_Skill_Scope_Req,
 	skill_picker:           Atlas_Skill_Scope_Picker,
 
 	// Adoption restore one-shot action
@@ -804,14 +792,15 @@ atlas_page_sync :: proc() {
 	}
 }
 
+atlas_cancel_adopt_previews :: proc() {
+	atlas_op_cancel(.Inst_Adopt_Preview)
+	atlas_op_cancel(.Skill_Adopt_Preview)
+	atlas_op_cancel(.Skills_Adopt_All_Preview)
+}
+
 atlas_page_close :: proc() {
 	atlas_case_inbox_clear()
-	if atlas_page.inst_adopt_op == .Preview {
-		atlas_inst_adopt_op_clear(abandon = true)
-	}
-	if atlas_page.skill_adopt_op == .Single_Preview || atlas_page.skill_adopt_op == .Bulk_Preview {
-		atlas_skill_adopt_op_clear(abandon = true)
-	}
+	atlas_cancel_adopt_previews()
 	atlas_op_cancel(.Policy_Check)
 	atlas_skill_picker_clear()
 	atlas_drawer_clear_if(Atlas_Drawer_Skill_Remove)
@@ -881,19 +870,12 @@ atlas_is_managed_path :: proc(path: string) -> bool {
 }
 
 atlas_after_file_tab_change :: proc() {
-	keep_inst := atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm
-	keep_skill := atlas_page.skill_adopt_async.active && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm)
-	if !keep_inst && atlas_page.inst_adopt_op == .Preview {
-		atlas_inst_adopt_op_clear(abandon = true)
-	}
-	if !keep_skill && (atlas_page.skill_adopt_op == .Single_Preview || atlas_page.skill_adopt_op == .Bulk_Preview) {
-		atlas_skill_adopt_op_clear(abandon = true)
-	}
+	atlas_cancel_adopt_previews()
 	switch _ in atlas_page.drawer {
 	case Atlas_Drawer_Inst_Adopt:
-		if !keep_inst do atlas_drawer_clear()
+		if !atlas_op_in_flight(.Inst_Adopt_Confirm) do atlas_drawer_clear()
 	case Atlas_Drawer_Skill_Adopt, Atlas_Drawer_Skills_Adopt_All:
-		if !keep_skill do atlas_drawer_clear()
+		if !atlas_skill_adopt_confirming() do atlas_drawer_clear()
 	case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset:
 		atlas_drawer_clear()
 	case Atlas_Drawer_Adopt_Restore, Atlas_Drawer_Subprof_Adopt, Atlas_Drawer_Subprof_Adopt_All,
@@ -1522,14 +1504,14 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 			can_clear := true
 			switch _ in atlas_page.drawer {
 			case Atlas_Drawer_Inst_Adopt:
-				if atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm do can_clear = false
-				else if atlas_page.inst_adopt_op == .Preview do atlas_inst_adopt_op_clear(abandon = true)
+				if atlas_op_in_flight(.Inst_Adopt_Confirm) do can_clear = false
+				else do atlas_op_cancel(.Inst_Adopt_Preview)
 			case Atlas_Drawer_Skill_Adopt:
-				if atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm do can_clear = false
-				else if atlas_page.skill_adopt_op == .Single_Preview do atlas_skill_adopt_op_clear(abandon = true)
+				if atlas_op_in_flight(.Skill_Adopt_Confirm) do can_clear = false
+				else do atlas_op_cancel(.Skill_Adopt_Preview)
 			case Atlas_Drawer_Skills_Adopt_All:
-				if atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm do can_clear = false
-				else if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
+				if atlas_op_in_flight(.Skills_Adopt_All_Confirm) do can_clear = false
+				else do atlas_op_cancel(.Skills_Adopt_All_Preview)
 			case Atlas_Drawer_Adopt_Restore:
 				if atlas_page.adopt_restore_async.active do can_clear = false
 			case Atlas_Drawer_Ledger_Bulk_Undo: // as its Cancel: not while the undo runs

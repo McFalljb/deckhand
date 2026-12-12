@@ -133,8 +133,7 @@ atlas_adopt_previews_async_no_parse_error :: proc(t: ^testing.T) {
 	t0 := time.tick_now()
 	atlas_inst_adopt_preview("/tmp/home/.claude/CLAUDE.md", "global")
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "atlas_inst_adopt_preview must not block for CLIENT_WAIT")
-	testing.expect(t, atlas_page.inst_adopt_async.active, "inst adopt preview loading")
-	testing.expect_value(t, atlas_page.inst_adopt_op, Atlas_Inst_Adopt_Op.Preview)
+	testing.expect(t, atlas_op_in_flight(.Inst_Adopt_Preview, "/tmp/home/.claude/CLAUDE.md"), "inst adopt preview loading")
 	testing.expect_value(t, toast.text, "")
 	inst_id1 := aa_read_cmd_id(&sock_core, `"instructions_adopt"`)
 	testing.expect(t, inst_id1 != "", "received first instructions_adopt preview")
@@ -150,12 +149,12 @@ atlas_adopt_previews_async_no_parse_error :: proc(t: ^testing.T) {
 	client_io(50)
 	_ = atlas_page_tick()
 	_, ia_stale := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt)
-	testing.expect(t, !ia_stale && atlas_page.inst_adopt_async.active, "stale first preview reply ignored")
+	testing.expect(t, !ia_stale && atlas_op_in_flight(.Inst_Adopt_Preview), "stale first preview reply ignored")
 
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":true,"source_path":"/tmp/home/.pi/agent/AGENTS.md","dest_path":"/tmp/notes/pi.md","target":"pi","harness":"pi","account":"default","digest":"fresh2","bytes":42,"conflict":true,"has_symlink_ancestor":false,"can_archive":true}}}}}}`, inst_id2))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_page.inst_adopt_async.active, "inst adopt preview loading cleared")
+	testing.expect(t, !atlas_op_in_flight(.Inst_Adopt_Preview), "inst adopt preview loading cleared")
 	if ia_d, ia_ok := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt); testing.expect(t, ia_ok, "inst adopt preview banner active") {
 		testing.expect_value(t, ia_d.digest, "fresh2")
 		testing.expect_value(t, ia_d.target, "pi")
@@ -168,8 +167,7 @@ atlas_adopt_previews_async_no_parse_error :: proc(t: ^testing.T) {
 	t1 := time.tick_now()
 	atlas_skill_adopt_preview("/tmp/home/.agents/skills/tdd")
 	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "atlas_skill_adopt_preview must not block for CLIENT_WAIT")
-	testing.expect(t, atlas_page.skill_adopt_async.active, "skill adopt preview loading")
-	testing.expect_value(t, atlas_page.skill_adopt_op, Atlas_Skill_Adopt_Op.Single_Preview)
+	testing.expect(t, atlas_op_in_flight(.Skill_Adopt_Preview), "skill adopt preview loading")
 	testing.expect_value(t, toast.text, "")
 	sk_id := aa_read_cmd_id(&sock_core, `"skill_adopt"`)
 	testing.expect(t, sk_id != "", "received skill_adopt preview")
@@ -177,7 +175,7 @@ atlas_adopt_previews_async_no_parse_error :: proc(t: ^testing.T) {
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":true,"source_path":"/tmp/home/.agents/skills/tdd","slug":"tdd","description":"Test driven","harness":"pi","account":"default","digest":"skdig1","file_count":1,"asset_files":["scripts/run.sh"],"conflict":false,"has_symlink_ancestor":false,"can_archive":true}}}}}}`, sk_id))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_page.skill_adopt_async.active, "skill adopt preview loading cleared")
+	testing.expect(t, !atlas_op_in_flight(.Skill_Adopt_Preview), "skill adopt preview loading cleared")
 	if sa_d, sa_ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); testing.expect(t, sa_ok, "skill adopt banner active") {
 		testing.expect_value(t, sa_d.slug, "tdd")
 		testing.expect_value(t, sa_d.digest, "skdig1")
@@ -185,13 +183,17 @@ atlas_adopt_previews_async_no_parse_error :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, toast.text, "")
 
-	// 3. Bulk skills adopt-all preview: non-blocking dispatch, double-click ignored while in flight,
-	//    late reply populates skills_adopt_all and clears single skill_adopt without parse error toast.
+	// 3. Single and bulk previews supersede each other, but a second bulk click is ignored.
+	atlas_skills_adopt_all_preview()
+	old_bulk := aa_read_cmd_id(&sock_core, `"skills_adopt_all"`)
+	atlas_skill_adopt_preview("/tmp/demo")
+	old_single := aa_read_cmd_id(&sock_core, `"skill_adopt"`)
+	testing.expect(t, old_bulk in client.abandoned, "single preview supersedes bulk")
 	t2 := time.tick_now()
 	atlas_skills_adopt_all_preview()
 	testing.expectf(t, time.tick_since(t2) < CLIENT_WAIT, "atlas_skills_adopt_all_preview must not block for CLIENT_WAIT")
-	testing.expect(t, atlas_page.skill_adopt_async.active, "bulk adopt preview loading")
-	testing.expect_value(t, atlas_page.skill_adopt_op, Atlas_Skill_Adopt_Op.Bulk_Preview)
+	testing.expect(t, old_single in client.abandoned, "bulk preview supersedes single")
+	testing.expect(t, atlas_op_in_flight(.Skills_Adopt_All_Preview), "bulk adopt preview loading")
 	testing.expect_value(t, toast.text, "")
 
 	// Double-click while in flight must NOT dispatch a second skills_adopt_all command.
@@ -202,7 +204,7 @@ atlas_adopt_previews_async_no_parse_error :: proc(t: ^testing.T) {
 		aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":true,"count":3,"digest":"bulkdig1","skipped":[{{"name":"dup"}}]}}}}}}`, bulk_ids[0]))
 		client_io(50)
 		_ = atlas_page_tick()
-		testing.expect(t, !atlas_page.skill_adopt_async.active, "bulk preview loading cleared")
+		testing.expect(t, !atlas_op_in_flight(.Skills_Adopt_All_Preview), "bulk preview loading cleared")
 		_, single_still := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)
 		testing.expect(t, !single_still, "single skill adopt banner cleared by bulk preview")
 		if ba_d, ba_ok := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); testing.expect(t, ba_ok, "bulk adopt banner active") {
@@ -280,7 +282,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 	t0 := time.tick_now()
 	atlas_page_click({what = .Inst_Adopt_Confirm})
 	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "Inst_Adopt_Confirm must not block")
-	testing.expect(t, atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm, "inst confirm in flight")
+	testing.expect(t, atlas_op_in_flight(.Inst_Adopt_Confirm), "inst confirm in flight")
 	testing.expect(t, !atlas_page.res[.Instructions].load.async.active, "refresh must NOT start before confirm completes")
 
 	// Double-click confirm and cancel must both be ignored while confirm is in flight.
@@ -295,7 +297,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 		client_io(50)
 		_ = atlas_page_tick()
 		_, ia_after := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt)
-		testing.expect(t, !ia_after && !atlas_page.inst_adopt_async.active, "inst adopt cleared after confirm reply")
+		testing.expect(t, !ia_after && !atlas_op_in_flight(.Inst_Adopt_Confirm), "inst adopt cleared after confirm reply")
 		testing.expect_value(t, toast.text, "Adopted instructions into global")
 		testing.expect(t, !toast.err, "no error toast on confirm success")
 		testing.expect(t, atlas_page.res[.Instructions].load.async.active, "instructions refresh triggered after confirm reply")
@@ -324,7 +326,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 		client_io(50)
 		_ = atlas_page_tick()
 		_, sa_after := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)
-		testing.expect(t, !sa_after && !atlas_page.skill_adopt_async.active, "skill adopt cleared")
+		testing.expect(t, !sa_after && !atlas_op_in_flight(.Skill_Adopt_Confirm), "skill adopt cleared")
 		testing.expect_value(t, toast.text, "Adopted skill tdd into Deckhand")
 		testing.expect(t, atlas_page.res[.Skills].load.async.active, "skills refresh triggered after confirm reply")
 	}
@@ -348,7 +350,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 		client_io(50)
 		_ = atlas_page_tick()
 		_, ba_after := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All)
-		testing.expect(t, !ba_after && !atlas_page.skill_adopt_async.active, "bulk adopt cleared")
+		testing.expect(t, !ba_after && !atlas_op_in_flight(.Skills_Adopt_All_Confirm), "bulk adopt cleared")
 		testing.expect_value(t, toast.text, "Adopted 2 native skill(s) into Deckhand")
 		testing.expect(t, !toast.err, "bulk adopt ok toast")
 		testing.expect(t, atlas_page.res[.Skills].load.async.active, "skills refresh triggered after bulk confirm")
@@ -360,7 +362,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 	toast_clear()
 	atlas_skills_trust_all_run()
 	atlas_skills_trust_all_run() // duplicate ignored
-	testing.expect(t, atlas_page.skills_trust_all_async.active, "trust-all loading")
+	testing.expect(t, atlas_op_in_flight(.Skills_Trust_All), "trust-all loading")
 	testing.expect_value(t, toast.text, "")
 	testing.expect(t, !atlas_page.res[.Skills].load.async.active, "skills refresh waits for trust-all reply")
 	tr_ids := aa_read_cmd_ids_now(&sock_core, `"skills_trust_all"`)
@@ -369,7 +371,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 		aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"trusted_count":3,"failed":[]}}}}}}`, tr_ids[0]))
 		client_io(50)
 		_ = atlas_page_tick()
-		testing.expect(t, !atlas_page.skills_trust_all_async.active, "trust-all cleared")
+		testing.expect(t, !atlas_op_in_flight(.Skills_Trust_All), "trust-all cleared")
 		testing.expect_value(t, toast.text, "Synced updated files for 3 skill(s)")
 		testing.expect(t, !toast.err, "trust-all ok toast")
 		testing.expect(t, atlas_page.res[.Skills].load.async.active, "skills refresh triggered after trust-all")
@@ -437,7 +439,7 @@ atlas_adopt_confirms_and_trust_all_async :: proc(t: ^testing.T) {
 		aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"name":"demo-sk","version":2}}}}}}`, sc_ids[0]))
 		client_io(50)
 		_ = atlas_page_tick()
-		testing.expect(t, !atlas_page.skill_scope_async.active, "skill scope cleared")
+		testing.expect(t, !atlas_op_in_flight(.Skill_Scope), "skill scope cleared")
 		testing.expect_value(t, toast.text, "demo-sk → pi")
 		testing.expect(t, atlas_page.res[.Skills].load.async.active, "skills refresh started after scope update")
 	}
@@ -507,7 +509,7 @@ atlas_adopt_async_errors_cancel_and_timeouts :: proc(t: ^testing.T) {
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"expected_digest mismatch"}}}}`, err_id))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_page.skill_adopt_async.active, "loading cleared on error")
+	testing.expect(t, !atlas_op_in_flight(.Skills_Adopt_All_Confirm), "loading cleared on error")
 	_, ba_open := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All)
 	testing.expect(t, ba_open, "banner kept open on error so user can cancel or retry")
 	testing.expect(t, toast.err && toast.text == "expected_digest mismatch", "error toast shown")
@@ -519,7 +521,7 @@ atlas_adopt_async_errors_cancel_and_timeouts :: proc(t: ^testing.T) {
 	cancel_id := aa_read_cmd_id(&sock_core, `"skill_adopt"`)
 	testing.expect(t, cancel_id != "", "sent skill preview")
 	atlas_page_click({what = .Native_Skill_Adopt_Cancel})
-	testing.expect(t, !atlas_page.skill_adopt_async.active, "cancel cleared preview loading")
+	testing.expect(t, !atlas_op_in_flight(.Skill_Adopt_Preview), "cancel cleared preview loading")
 	testing.expect(t, cancel_id in client.abandoned, "cancelled preview request abandoned")
 	aa_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"dry_run":true,"source_path":"/tmp/home/.agents/skills/late","slug":"late","digest":"d1","can_archive":true}}}}}}`, cancel_id))
 	client_io(50)
@@ -532,9 +534,9 @@ atlas_adopt_async_errors_cancel_and_timeouts :: proc(t: ^testing.T) {
 	atlas_skills_trust_all_run()
 	to_id := aa_read_cmd_id(&sock_core, `"skills_trust_all"`)
 	testing.expect(t, to_id != "", "sent trust-all")
-	atlas_page.skills_trust_all_async.sent_at = time.tick_add(time.tick_now(), -(ATLAS_ACTION_TIMEOUT + time.Second))
+	atlas_page.ops[0].async.sent_at = time.tick_add(time.tick_now(), -(ATLAS_ACTION_TIMEOUT + time.Second))
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_page.skills_trust_all_async.active, "trust-all loading cleared on timeout")
+	testing.expect(t, !atlas_op_in_flight(.Skills_Trust_All), "trust-all loading cleared on timeout")
 	testing.expect(t, to_id in client.abandoned, "timed-out action abandoned")
 	testing.expect(t, !toast.err && toast.text == "Still running in the background — refreshing", "background refresh toast shown")
 
@@ -544,8 +546,7 @@ atlas_adopt_async_errors_cancel_and_timeouts :: proc(t: ^testing.T) {
 	_ = aa_read_cmd_id(&sock_core, `"instructions_adopt"`)
 	client.lost = true
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_page.inst_adopt_async.active, "inst adopt loading cleared on link loss")
-	testing.expect_value(t, atlas_page.inst_adopt_op, Atlas_Inst_Adopt_Op.None)
+	testing.expect(t, !atlas_op_in_flight(.Inst_Adopt_Preview), "inst adopt loading cleared on link loss")
 	testing.expect(t, toast.err && toast.text == LOST_NOTE, "link-loss toast shown")
 
 	client.sock = nil
@@ -738,7 +739,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	testing.expect(t, picker_event(&enter_ev), "Enter applies floating multi-select picker")
 	testing.expect(t, !picker_open(), "floating picker closes on Apply")
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
-	testing.expect(t, atlas_page.skill_scope_async.active, "skill_set_scope in flight")
+	testing.expect(t, atlas_op_in_flight(.Skill_Scope), "skill_set_scope in flight")
 
 	sc_id, sc_payload := aa_read_cmd_frame(&sock_core, `"skill_set_scope"`)
 	testing.expect(t, sc_id != "", "sent skill_set_scope")
@@ -749,7 +750,7 @@ atlas_skill_scope_picker_scale_ordering_and_apply :: proc(t: ^testing.T) {
 	client_io(50)
 	_ = atlas_page_tick()
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
-	testing.expect(t, !atlas_page.skill_scope_async.active, "scope load cleared")
+	testing.expect(t, !atlas_op_in_flight(.Skill_Scope), "scope load cleared")
 	testing.expect(t, strings.contains(toast.text, "multi-sk"), toast.text)
 	_ = aa_read_cmd_ids_now(&sock_core, `"type":"command"`)
 	aa_load_clear(&atlas_page.res[.Skills].load)
@@ -1069,7 +1070,7 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 	testing.expect(t, picker_event(&enter_ev), "Enter applies skill scope")
 	testing.expect(t, !picker_open(), "floating picker closed on Apply")
 	testing.expect_value(t, atlas_page.skill_picker.mode, Atlas_Skill_Scope_Picker_Mode.None)
-	testing.expect(t, atlas_page.skill_scope_async.active, "Skill_Set_Scope in flight")
+	testing.expect(t, atlas_op_in_flight(.Skill_Scope), "Skill_Set_Scope in flight")
 
 	// While Apply is in flight, reopening Scope picker must be ignored.
 	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
@@ -1127,7 +1128,7 @@ atlas_skills_review_regressions :: proc(t: ^testing.T) {
 
 	// Start Single_Confirm -> in flight!
 	atlas_page_click({what = .Native_Skill_Adopt_Confirm})
-	testing.expect(t, atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm, "Single_Confirm in flight")
+	testing.expect(t, atlas_op_in_flight(.Skill_Adopt_Confirm), "Single_Confirm in flight")
 
 	// Attempts to open scope picker or mutate adopt scope while Single_Confirm is in flight MUST be ignored!
 	atlas_page_click({what = .Native_Skill_Adopt_Scope_Pick})
@@ -1294,4 +1295,146 @@ archived_skills_count :: proc(q: string) -> int {
 		n += 1
 	}
 	return n
+}
+
+@(test)
+atlas_native_action_failures :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	saved_atlas, saved_toast, saved_redraw := atlas_page, toast, app.redraw
+	atlas_page = {}
+	toast = {}
+	defer {
+		atlas_page_cleanup()
+		toast_clear()
+		atlas_page, toast, app.redraw = saved_atlas, saved_toast, saved_redraw
+	}
+
+	for action in ([]struct {
+		kind:  Atlas_Op_Kind,
+		fail:  string,
+		start: proc(),
+	}{
+		{.Inst_Adopt_Preview, "Could not preview adoption", proc() {atlas_inst_adopt_preview("/tmp/AGENTS.md", "global")}},
+		{.Skill_Adopt_Preview, "Could not preview skill adoption", proc() {atlas_skill_adopt_preview("/tmp/demo")}},
+		{.Skills_Adopt_All_Preview, "Could not preview bulk skill adoption", atlas_skills_adopt_all_preview},
+		{.Inst_Adopt_Confirm, "Could not adopt instructions", proc() {
+			atlas_drawer_set(Atlas_Drawer_Inst_Adopt{target = strings.clone("global")})
+			atlas_inst_adopt_confirm()
+		}},
+		{.Skill_Adopt_Confirm, "Could not adopt skill", proc() {
+			atlas_drawer_set(Atlas_Drawer_Skill_Adopt{slug = strings.clone("demo")})
+			atlas_skill_adopt_confirm()
+		}},
+		{.Skills_Adopt_All_Confirm, "Could not bulk adopt skills", proc() {
+			atlas_drawer_set(Atlas_Drawer_Skills_Adopt_All{count = 2})
+			atlas_skills_adopt_all_confirm()
+		}},
+		{.Skills_Trust_All, "Could not sync skill files", atlas_skills_trust_all_run},
+		{.Skill_Scope, "Could not update skill harnesses", proc() {atlas_skill_toggle_harness({name = "demo"}, 1)}},
+	}) {
+		for failure in enum {Error, Pending, Lost, Timeout} {
+			toast_clear()
+			action.start()
+			if !testing.expectf(t, atlas_op_in_flight(action.kind), "%v not dispatched", action.kind) do return
+			armed := atlas_page.drawer != nil
+			req := &atlas_page.ops[0].async
+			id := strings.clone(req.req_id, context.temp_allocator)
+			want := action.fail
+			background := false
+			switch failure {
+			case .Error:
+				client.results[strings.clone(id)] = {}
+			case .Pending:
+				client.results[strings.clone(id)] = {ok = true, pending = true}
+				want = fmt.tprintf("%s — background core reply did not finish", action.fail)
+			case .Lost:
+				client.lost = true
+				want = LOST_NOTE
+			case .Timeout:
+				req.sent_at = time.tick_add(time.tick_now(), -(ATLAS_ACTION_TIMEOUT + time.Second))
+				background = armed || action.kind == .Skills_Trust_All
+				want = background ? "Still running in the background — refreshing" : "Timed out loading preview"
+				if action.kind == .Skill_Scope do want = "Timed out waiting for Deckhand's background core"
+			}
+			_ = atlas_page_tick()
+			client.lost = false
+			testing.expectf(t, toast.err == !background && toast.text == want, "%v %v: %s", action.kind, failure, toast.text)
+			testing.expect_value(t, len(atlas_page.ops), 0)
+			testing.expect_value(t, id in client.abandoned, failure == .Timeout)
+			testing.expect_value(t, atlas_page.drawer != nil, armed && !background)
+			testing.expect_value(t, atlas_page.res[.Overview].load.async.active, background)
+			testing.expect_value(t, atlas_page.res[.Skills].load.async.active, action.kind == .Skill_Scope && (failure == .Error || failure == .Pending))
+			atlas_page_cleanup()
+		}
+	}
+}
+
+@(test)
+atlas_adopt_preview_and_confirm_navigation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	saved_atlas, saved_state, saved_redraw := atlas_page, state^, app.redraw
+	atlas_page = {tab = .Skills_Rules}
+	state^ = {home = 1, current_session = 1, home_open = true}
+	hs := core.Open_Session{id = 1, home = true, active_tab = 2}
+	append(&hs.tabs, core.Tab{id = 2, kind = core.Atlas_View_Tab{view = .Skills_Rules}})
+	core.session_panes_init(&hs)
+	append(&state.open_sessions, hs)
+	defer {
+		delete(hs.tabs)
+		delete(hs.panes)
+		delete(hs.nodes)
+		delete(hs.pane_mru)
+		delete(state.open_sessions)
+		atlas_page_cleanup()
+		atlas_page, state^, app.redraw = saved_atlas, saved_state, saved_redraw
+	}
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+	for pair in ([]struct {
+		section:          core.Setting_Section,
+		arm:              proc(),
+		preview, confirm: proc(),
+	}{
+		{.Instructions, proc() {atlas_drawer_set(Atlas_Drawer_Inst_Adopt{})}, proc() {atlas_inst_adopt_preview("/tmp/AGENTS.md", "global")}, atlas_inst_adopt_confirm},
+		{.Skills, proc() {atlas_drawer_set(Atlas_Drawer_Skill_Adopt{})}, proc() {atlas_skill_adopt_preview("/tmp/demo")}, atlas_skill_adopt_confirm},
+		{.Skills, proc() {atlas_drawer_set(Atlas_Drawer_Skills_Adopt_All{})}, atlas_skills_adopt_all_preview, atlas_skills_adopt_all_confirm},
+	}) {
+		for nav in enum {Atlas_Esc, Settings_Esc, Tab_Change} {
+			pair.arm()
+			pair.preview()
+			pair.confirm() // blocked during preview
+			if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+			id := strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
+			switch nav {
+			case .Atlas_Esc:    testing.expect(t, atlas_page_event(&esc))
+			case .Settings_Esc: testing.expect(t, sp_md_escape(pair.section))
+			case .Tab_Change:   atlas_after_file_tab_change()
+			}
+			testing.expectf(t, atlas_page.drawer == nil && id in client.abandoned && len(atlas_page.ops) == 0, "%v cancels preview", nav)
+		}
+
+		pair.arm()
+		pair.confirm()
+		if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+		id := strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
+		pair.preview()
+		if pair.section == .Skills {
+			atlas_skills_adopt_all_preview()
+			atlas_skill_adopt_preview("/tmp/other")
+		}
+		testing.expect(t, atlas_page_event(&esc))
+		testing.expect(t, sp_md_escape(pair.section))
+		atlas_after_file_tab_change()
+		testing.expect(t, atlas_page.drawer != nil, "confirm stays armed")
+		atlas_drawer_set(Atlas_Drawer_Skill_Remove{})
+		if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+		testing.expect_value(t, atlas_page.ops[0].async.req_id, id)
+		testing.expect(t, id not_in client.abandoned, "confirm survives navigation and drawer replacement")
+		atlas_page_cleanup()
+	}
 }

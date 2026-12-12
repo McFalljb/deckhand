@@ -3,7 +3,7 @@ package main
 // Atlas async infrastructure:
 //   - Atlas_Async_Load built directly on Client_Async (client_async.odin)
 //   - Atlas_Resource table driving refresh, arena reset, wire decode, invalidation, and poll
-//   - Atlas_Op_Spec table driving all 38 non-blocking Atlas mutations with derived row mutating state
+//   - Atlas_Op_Spec table driving non-blocking Atlas actions with derived row mutating state
 //   - Atlas_Drawer tagged union unifying all mutually-exclusive inline drawers & confirmations
 
 import "base:runtime"
@@ -113,6 +113,14 @@ Atlas_Op_Kind :: enum u8 {
 	Skill_Unarchive,
 	Skill_Remove,
 	Skill_Trust_Assets,
+	Skills_Trust_All,
+	Skill_Scope,
+	Skill_Adopt_Preview,
+	Skill_Adopt_Confirm,
+	Skills_Adopt_All_Preview,
+	Skills_Adopt_All_Confirm,
+	Inst_Adopt_Preview,
+	Inst_Adopt_Confirm,
 	Inst_Set_Mode,
 	Rule_Approve,
 	Rule_Reject,
@@ -164,9 +172,11 @@ Atlas_Op_Spec :: struct {
 	//   on_raw: takes full ownership of applying r (including !r.ok / r.pending)
 	//   on_done: runs on r.ok && !r.pending; returns true if it already toasted (suppresses ok_msg)
 	//   on_fail: runs on !r.ok || r.pending; returns true if it already toasted (suppresses default error toast)
-	on_raw:  proc(r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
-	on_done: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
-	on_fail: proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
+	//   on_timeout: replaces the default timeout error and refresh
+	on_timeout: proc(kind: Atlas_Op_Kind),
+	on_raw:     proc(r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
+	on_done:    proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
+	on_fail:    proc(kind: Atlas_Op_Kind, r: core.Result, key, arg1, arg2: string, uval: u64, bval: bool) -> bool,
 }
 
 // ---- Unified inline drawers (at most one inline confirm/authoring drawer open at a time) ----
@@ -632,11 +642,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_memory_open_poll() do changed = true
 	if atlas_problem_occ_poll() do changed = true
 	if atlas_cases_tick() do changed = true
-	if atlas_inst_adopt_poll() do changed = true
-	if atlas_skill_adopt_poll() do changed = true
-	if atlas_skills_trust_all_poll() do changed = true
 	if atlas_adopt_restore_poll() do changed = true
-	if atlas_skill_scope_poll() do changed = true
 	if atlas_ops_poll() do changed = true
 	if atlas_cases_watch_tick() do changed = true
 	if atlas_evidence_poll() do changed = true
@@ -794,6 +800,22 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {row = .Skill, fail_msg = "Could not remove skill", invalidates = {.Skills, .Adoptions}, on_done = atlas_skill_remove_done, on_fail = atlas_skill_remove_fail}
 	case .Skill_Trust_Assets:
 		return {row = .Skill, fail_msg = "Could not sync skill files", invalidates = {.Skills}, on_done = atlas_skill_trust_done}
+	case .Skills_Trust_All:
+		return {fail_msg = "Could not sync skill files", invalidates = {.Skills}, on_done = atlas_skills_trust_all_done, on_timeout = atlas_background_timeout}
+	case .Skill_Scope:
+		return {on_raw = atlas_skill_scope_apply, on_timeout = atlas_skill_scope_timeout}
+	case .Skill_Adopt_Preview:
+		return {fail_msg = "Could not preview skill adoption", on_done = atlas_adopt_preview_done, on_timeout = atlas_adopt_preview_timeout}
+	case .Skill_Adopt_Confirm:
+		return {fail_msg = "Could not adopt skill", on_done = atlas_skill_adopt_done, on_timeout = atlas_background_timeout}
+	case .Skills_Adopt_All_Preview:
+		return {fail_msg = "Could not preview bulk skill adoption", on_done = atlas_adopt_preview_done, on_timeout = atlas_adopt_preview_timeout}
+	case .Skills_Adopt_All_Confirm:
+		return {fail_msg = "Could not bulk adopt skills", on_done = atlas_skills_adopt_all_done, on_timeout = atlas_background_timeout}
+	case .Inst_Adopt_Preview:
+		return {fail_msg = "Could not preview adoption", on_done = atlas_adopt_preview_done, on_timeout = atlas_adopt_preview_timeout}
+	case .Inst_Adopt_Confirm:
+		return {fail_msg = "Could not adopt instructions", on_done = atlas_inst_adopt_done, on_timeout = atlas_background_timeout}
 	case .Inst_Set_Mode:
 		return {fail_msg = "Could not update instruction mode", invalidates = {.Instructions}, on_done = atlas_inst_set_mode_done}
 	case .Rule_Approve:
@@ -814,6 +836,39 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return sp_sections_op_spec(kind)
 	}
 	return {}
+}
+
+@(private = "file")
+atlas_adopt_preview_done :: proc(kind: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
+	if r.data == "" {
+		toast_show(fmt.tprintf("%s — background core reply did not finish", atlas_op_spec(kind).fail_msg), err = true)
+		return true
+	}
+	#partial switch kind {
+	case .Inst_Adopt_Preview:       atlas_inst_adopt_preview_apply(r)
+	case .Skill_Adopt_Preview:      atlas_skill_adopt_preview_apply(r)
+	case .Skills_Adopt_All_Preview: atlas_skills_adopt_all_preview_apply(r)
+	}
+	return false
+}
+
+@(private = "file")
+atlas_adopt_preview_timeout :: proc(_: Atlas_Op_Kind) {
+	toast_show("Timed out loading preview", err = true)
+}
+
+@(private = "file")
+atlas_background_timeout :: proc(kind: Atlas_Op_Kind) {
+	#partial switch kind {
+	case .Inst_Adopt_Confirm:
+		atlas_drawer_clear_if(Atlas_Drawer_Inst_Adopt)
+	case .Skill_Adopt_Confirm, .Skills_Adopt_All_Confirm:
+		atlas_drawer_clear_if(Atlas_Drawer_Skill_Adopt)
+		atlas_drawer_clear_if(Atlas_Drawer_Skills_Adopt_All)
+	case .Skills_Trust_All:
+	}
+	toast_show("Still running in the background — refreshing")
+	atlas_refresh_all()
 }
 
 atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false, now := false) -> bool {
@@ -944,6 +999,10 @@ atlas_ops_poll :: proc() -> bool {
 			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, LOST_NOTE, err = true)
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
 		case .Timed_Out:
+			if spec.on_timeout != nil {
+				spec.on_timeout(op.kind)
+				break
+			}
 			msg := "Timed out waiting for Deckhand's background core"
 			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, msg)
@@ -1017,11 +1076,7 @@ atlas_page_cleanup :: proc() {
 	atlas_skill_picker_clear()
 	atlas_clear_tab_scope_filter()
 	atlas_prop_ui_clear()
-	atlas_inst_adopt_op_clear(abandon = false)
-	atlas_skill_adopt_op_clear(abandon = false)
-	client_async_drop(&atlas_page.skills_trust_all_async, abandon = false)
 	atlas_adopt_restore_op_clear(abandon = false)
-	atlas_skill_scope_op_clear(abandon = false)
 	for res in Atlas_Resource {
 		slot := &atlas_page.res[res]
 		if slot.arena_init do virtual.arena_destroy(&slot.arena)

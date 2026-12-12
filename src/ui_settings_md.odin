@@ -522,18 +522,18 @@ sp_md_drawer_escape :: proc(sec: core.Setting_Section) -> bool {
 	#partial switch d in atlas_page.drawer {
 	case Atlas_Drawer_Skill_Adopt:
 		if sec != .Skills do return false
-		if atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm do return true
-		if atlas_page.skill_adopt_op == .Single_Preview do atlas_skill_adopt_op_clear(abandon = true)
+		if atlas_op_in_flight(.Skill_Adopt_Confirm) do return true
+		atlas_op_cancel(.Skill_Adopt_Preview)
 	case Atlas_Drawer_Skills_Adopt_All:
 		if sec != .Skills do return false
-		if atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm do return true
-		if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
+		if atlas_op_in_flight(.Skills_Adopt_All_Confirm) do return true
+		atlas_op_cancel(.Skills_Adopt_All_Preview)
 	case Atlas_Drawer_Skill_Remove:
 		if sec != .Skills do return false
 	case Atlas_Drawer_Inst_Adopt:
 		if sec != .Instructions do return false
-		if atlas_page.inst_adopt_async.active && atlas_page.inst_adopt_op == .Confirm do return true
-		if atlas_page.inst_adopt_op == .Preview do atlas_inst_adopt_op_clear(abandon = true)
+		if atlas_op_in_flight(.Inst_Adopt_Confirm) do return true
+		atlas_op_cancel(.Inst_Adopt_Preview)
 	case:
 		return false
 	}

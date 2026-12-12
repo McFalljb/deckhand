@@ -439,7 +439,7 @@ sp_skill_native_detail :: proc(md: Sp_Md, idx: int) {
 @(private = "file")
 sp_skill_adopt_panel :: proc(sa: Atlas_Drawer_Skill_Adopt, inner: f32) {
 	th := theme()
-	busy := atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm
+	busy := atlas_op_in_flight(.Skill_Adopt_Confirm)
 	if clay.UI(clay.ID("sp_sk_adopt_panel"))(atlas_card_cfg(SP_2, SP_2, bg = with_alpha(th.accent, 0.08), border_col = with_alpha(th.accent, 0.6))) {
 		w := inner - px(2 * SP_2)
 		tl, _ := wrap_clip(fmt.tprintf("Adopt as %s: Deckhand gets its own copy, for every harness you pick.", sa.slug), w, 2, FONT_UI_SMALL)
@@ -544,7 +544,7 @@ sp_skill_new_detail :: proc(md: Sp_Md) {
 @(private = "file")
 sp_skill_adopt_all_detail :: proc(md: Sp_Md, aa: Atlas_Drawer_Skills_Adopt_All) {
 	th := theme()
-	busy := atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm
+	busy := atlas_op_in_flight(.Skills_Adopt_All_Confirm)
 	actions := []Sp_Md_Action{
 		{id = clay.ID("sp_sk_aa_ok"), label = busy ? "Adopting…" : "Adopt all", hit = {kind = .Skill_Adopt_All_Confirm}, primary = true, disabled = busy || aa.count == 0},
 		{id = clay.ID("sp_sk_aa_no"), label = "Cancel", hit = {kind = .Skill_Adopt_All_Cancel}, disabled = busy, tip = "Esc"},

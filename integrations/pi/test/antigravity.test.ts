@@ -3,13 +3,14 @@
 import { assertTempData } from "./temp-home.ts"; // first: HOME and XDG_DATA_HOME in a temp folder
 import "./typebox-stub.ts"; // before the extension: typebox comes with pi
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { AcpConnection, agyEnv, agyTooOld, answerAgentRequest, CLIENT_INFO, CLOSE_STDIN_WAIT_MS, CLOSE_TERM_GRACE_MS, findAgy, initializeParams, NOT_FOUND, parseAgyVersion, RESOURCE_NOT_FOUND, SignInRequired, signInLink } from "../lib/acp.ts";
 import { AgySession, agyVersion, modelsOf, probeModels, SIGN_IN_HINT } from "../lib/agy.ts";
 import { agyEnvFor, cachedModels, claimListing, dataRoot, DECKHAND_NOTOOLS_AGENT_NAME, linkUserConfig, loadAccounts, noteAgySeen, noteModels, noteModelThinking, PLANS_URL, profileOf, riderReason, seenAgyVersion, storedAccounts, supportsNoToolsFlags, sweepRunDirs, updateAccounts } from "../lib/agy-accounts.ts";
@@ -675,25 +676,74 @@ test("/antigravity path: an absolute executable is kept in accounts.json and use
 	});
 });
 
-test("finding 4: closing agy: its stdin first, SIGTERM only when it stays, SIGKILL after the grace", async () => {
-	const events = (f: any) => f.read().filter((m: any) => m.event);
+const HANG_MS = 30_000;
+
+// Keep the real pipes, signals and exits. Only the parent's clock controls escalation: the child
+// may not run its EOF or SIGTERM handler before SIGKILL, let alone timestamp them on schedule.
+function shutdownFixture(t: TestContext) {
+	const children: ChildProcess[] = [];
+	const spawnImpl = ((...args: Parameters<typeof spawn>) => {
+		const child = spawn(...args);
+		children.push(child);
+		t.after(async () => {
+			if (child.exitCode !== null || child.signalCode !== null) return;
+			const exited = once(child, "exit");
+			child.kill("SIGKILL"); // an assertion failed before close finished
+			await exited;
+		});
+		return child;
+	}) as typeof spawn;
+	return { spawnImpl, children };
+}
+
+async function checkEscalation(t: TestContext, children: ChildProcess[], times: { stdinWaitMs: number; termGraceMs: number }, close: () => Promise<void>) {
+	const kill = t.mock.method(process, "kill");
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const finished = children.map((child) => once(child.stdin!, "finish"));
+	const closing = close().then(() => children.map((child) => child.signalCode));
+	await Promise.all(finished); // all stdin streams ended without advancing either grace
+	const advance = async (ms: number, ...expected: string[]) => {
+		t.mock.timers.tick(ms);
+		await new Promise<void>((resolve) => setImmediate(resolve)); // let the timer's continuations run
+		const sent = kill.mock.calls.filter((c) => c.arguments[1] !== 0);
+		assert.equal(sent.length, children.length * expected.length);
+		for (const child of children) {
+			const group = sent.filter((c) => c.arguments[0] === -child.pid! && c.result);
+			assert.deepEqual(group.map((c) => c.arguments[1]), expected);
+		}
+	};
+	await advance(times.stdinWaitMs - 1);
+	await advance(1, "SIGTERM");
+	await advance(times.termGraceMs - 1, "SIGTERM");
+	await advance(1, "SIGTERM", "SIGKILL");
+	assert.deepEqual(await closing, children.map(() => "SIGKILL"), "close awaited every child's exit");
+}
+
+test("finding 4: closing agy: its stdin first, SIGTERM only when it stays, SIGKILL after the grace", { timeout: HANG_MS }, async (t) => {
+	const { spawnImpl } = shutdownFixture(t);
 	const f = fake();
-	const c = new AcpConnection(FAKE, ["acp"], { cwd: f.cwd, env: f.env });
+	const c = new AcpConnection(FAKE, ["acp"], { cwd: f.cwd, env: f.env, spawnImpl });
 	c.start();
 	await c.request("initialize", initializeParams());
+	const kill = t.mock.method(process, "kill");
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	await c.close();
-	assert.deepEqual(events(f).map((e: any) => e.event), ["stdin closed"], "an agy that ends on its own gets no signal");
+	assert.deepEqual(await c.exited, { code: 0, signal: null });
+	assert.deepEqual(f.read().filter((m) => m.event).map((m) => m.event), ["stdin closed"]);
+	assert.deepEqual(kill.mock.calls.filter((c) => c.arguments[1] !== 0), [], "an agy that ends on its own gets no signal");
+	kill.mock.restore();
+	t.mock.timers.reset();
+
 	const h = fake({ FAKE_AGY_HOLD_ON: "1" });
-	const d = new AcpConnection(FAKE, ["acp"], { cwd: h.cwd, env: h.env });
+	const { spawnImpl: spawnHeld, children } = shutdownFixture(t);
+	const dir = mkdtempSync(path.join(TMP_ROOT, "run-"));
+	const d = new AcpConnection(FAKE, ["acp"], { cwd: h.cwd, env: h.env, spawnImpl: spawnHeld, makeRunDir: () => dir });
 	d.start();
 	await d.request("initialize", initializeParams());
-	const t0 = Date.now();
-	await d.close({ stdinWaitMs: 150, termGraceMs: 200 });
-	const e = events(h);
-	assert.deepEqual(e.map((x: any) => x.event), ["stdin closed", "sigterm"]);
-	assert.ok(e[1].t - e[0].t >= 120, `SIGTERM ${e[1].t - e[0].t} ms after stdin closed`);
+	const times = { stdinWaitMs: 150, termGraceMs: 200 };
+	await checkEscalation(t, children, times, () => d.close(times));
 	assert.equal((await d.exited).signal, "SIGKILL");
-	assert.ok(Date.now() - t0 >= 330);
+	assert.ok(!existsSync(dir), "close cleaned up the run folder after SIGKILL");
 });
 
 test("finding 4: each agy process has its own TMPDIR folder, gone when it ends; leftovers of dead processes are swept, live ones never", async () => {
@@ -811,7 +861,6 @@ const pidAlive = (pid: number) => {
 	}
 };
 /** Waits for `f` (an event in a log, a process's end); HANG_MS only catches a hang, never paces a test. */
-const HANG_MS = 30_000;
 const until = async (f: () => boolean, ms = HANG_MS) => {
 	const end = Date.now() + ms;
 	while (!f() && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
@@ -958,24 +1007,16 @@ test("gap A3: each launch's sweep prunes session records unused for 30 days and 
 	}
 });
 
-test("gap A4: ending pi's session closes its agy processes in parallel within about 3 s, even ones that ignore stdin and SIGTERM", async (t) => {
+test("gap A4: ending pi's session closes its agy processes in parallel within about 3 s, even ones that ignore stdin and SIGTERM", { timeout: HANG_MS }, async (t) => {
 	assert.equal(CLOSE_STDIN_WAIT_MS, 1000);
 	assert.equal(CLOSE_TERM_GRACE_MS, 2000);
-	// Scale the 1 s + 2 s default grace down to 150 ms + 250 ms = 400 ms so parallel vs sequential
-	// (400 ms vs >=800 ms) is still cleanly separated without burning 3 s of real wall time.
-	const r = rig({ FAKE_AGY_HOLD_ON: "1" }, { closeTimes: { stdinWaitMs: 150, termGraceMs: 250 } });
+	const { spawnImpl, children } = shutdownFixture(t);
+	const closeTimes = { stdinWaitMs: 150, termGraceMs: 250 };
+	const r = rig({ FAKE_AGY_HOLD_ON: "1" }, { closeTimes, spawnImpl });
 	await r.turn("one", { sessionId: "pi-1" });
 	await r.turn("two", { sessionId: "pi-2" });
-	const kill = t.mock.method(process, "kill");
-	const t0 = Date.now();
-	await r.ag.closeAll();
-	const took = Date.now() - t0;
-	const signals = kill.mock.calls.map((c) => c.arguments[1]).filter((sig) => sig === "SIGTERM" || sig === "SIGKILL");
-	kill.mock.restore();
-	assert.ok(took >= 320, `waited out both graces: ${took} ms`);
-	// in parallel: both got SIGTERM before either got SIGKILL (in turn would be TERM, KILL, TERM, KILL)
-	assert.deepEqual(signals, ["SIGTERM", "SIGTERM", "SIGKILL", "SIGKILL"]);
-	assert.equal(r.f.read().filter((m) => m.event === "sigterm").length, 2, "both got SIGTERM after their stdin closed");
+	assert.equal(children.length, 2);
+	await checkEscalation(t, children, closeTimes, () => r.ag.closeAll());
 });
 
 test("gap A5: an agy run folder is made only when agy starts, and removed when it ends or fails to start", async () => {

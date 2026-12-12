@@ -625,6 +625,39 @@ rejection_mute_case :: proc(
 	return rejection_entry_clone(ne, allocator), true, ""
 }
 
+// One owned snapshot for the private list, not a separate store read per row.
+@(private = "package")
+rejection_case_snapshot :: proc() -> ([dynamic]Rejection_Entry, string) {
+	sync.guard(&rejection_mu)
+	return rejection_store_load_locked()
+}
+
+// First matching entry, and the lift that would apply without changing it.
+@(private = "package")
+rejection_case_match :: proc(entries: []Rejection_Entry, cid: string, current_rate: f64, now: i64, severity_tier: int) -> (idx: int, reason: string) {
+	idx = -1
+	for e, i in entries {
+		if e.target_surface == "case" && e.signature == cid {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 do return
+
+	e := entries[idx]
+	if severity_tier == 1 {
+		reason = "tier1_escalation"
+	} else if rejection_entry_is_expired(e, now) {
+		reason = "expired"
+	} else if !math.is_nan(current_rate) && !math.is_inf(current_rate, 0) && current_rate >= 0 {
+		brate := rejection_clean_rate(e.baseline_rate_at_suppress)
+		if (brate > 0 && current_rate >= brate * 2.0) || (brate <= 0 && current_rate >= 2.0) {
+			reason = "rate_spike_2x"
+		}
+	}
+	return
+}
+
 // Checks whether a Case is actively muted in rejected-proposals.json.
 // Automatically lifts and removes the mute entry (unless read_only == true) on:
 // - tier 1 escalation (severity_tier == 1: Harness / MCP Breakage can never remain muted),
@@ -648,27 +681,9 @@ rejection_case_is_muted :: proc(
 	entries, lerr := rejection_store_load_locked(borrow_cached = true)
 	if lerr != "" do return false, false, "", {}, lerr
 
-	idx := -1
-	for e, i in entries {
-		if e.target_surface == "case" && e.signature == cid {
-			idx = i
-			break
-		}
-	}
+	idx, reason := rejection_case_match(entries[:], cid, current_rate, now, severity_tier)
 	if idx < 0 do return false, false, "", {}, ""
-
 	e := entries[idx]
-	reason := ""
-	if severity_tier == 1 {
-		reason = "tier1_escalation"
-	} else if rejection_entry_is_expired(e, now) {
-		reason = "expired"
-	} else if !math.is_nan(current_rate) && !math.is_inf(current_rate, 0) && current_rate >= 0 {
-		brate := rejection_clean_rate(e.baseline_rate_at_suppress)
-		if (brate > 0 && current_rate >= brate * 2.0) || (brate <= 0 && current_rate >= 2.0) {
-			reason = "rate_spike_2x"
-		}
-	}
 
 	if reason != "" {
 		cloned := rejection_entry_clone(e, allocator)

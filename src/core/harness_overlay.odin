@@ -102,12 +102,13 @@ Harness_Overlay_Entry :: struct {
 
 @(private = "file")
 Harness_Overlay_Store :: struct {
-	mu:           sync.Mutex,
-	init:         bool,
-	loaded:       bool,
-	seq:          u64,
-	dir_override: string,
-	entries:      [dynamic]Harness_Overlay_Entry,
+	mu:               sync.Mutex,
+	init:             bool,
+	loaded:           bool,
+	seq:              u64,
+	dir_override:     string,
+	entries:          [dynamic]Harness_Overlay_Entry,
+	pending_removals: map[string]bool, // heap-owned mod IDs removed in memory but not yet on disk
 }
 
 @(private = "file")
@@ -194,7 +195,14 @@ overlay_entry_free :: proc(e: ^Harness_Overlay_Entry) {
 overlay_store_ensure_init_locked :: proc() {
 	if overlay_store.init do return
 	overlay_store.entries = make([dynamic]Harness_Overlay_Entry, 0, 4, runtime.heap_allocator())
+	overlay_store.pending_removals = make(map[string]bool, runtime.heap_allocator())
 	overlay_store.init = true
+}
+
+@(private = "file")
+overlay_clear_removals_locked :: proc() {
+	for id in overlay_store.pending_removals do delete(id, runtime.heap_allocator())
+	clear(&overlay_store.pending_removals)
 }
 
 @(private = "file")
@@ -219,6 +227,9 @@ harness_overlays_reset :: proc(dir_override := "") {
 	if overlay_store.init {
 		for &e in overlay_store.entries do overlay_entry_free(&e)
 		delete(overlay_store.entries)
+		overlay_clear_removals_locked()
+		delete(overlay_store.pending_removals)
+		overlay_store.pending_removals = nil
 		overlay_store.init = false
 	}
 	overlay_store.loaded = false
@@ -382,10 +393,9 @@ overlay_write_entry_json :: proc(b: ^strings.Builder, e: Harness_Overlay_Entry) 
 }
 
 @(private = "file")
-overlay_store_save_locked :: proc() {
+overlay_store_save_locked :: proc() -> bool {
 	base := overlay_base_dir(context.temp_allocator)
-	if base == "" do return
-	if !private_dir(base) do return
+	if base == "" || !private_dir(base) do return false
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"v":1,"overlays":[`)
@@ -396,7 +406,9 @@ overlay_store_save_locked :: proc() {
 	strings.write_string(&b, "]}\n")
 
 	full := fmt.tprintf("%s/%s", base, HARNESS_OVERLAYS_FILE)
-	_, _ = memory_write_atomic(base, full, strings.to_string(b))
+	ok, _ := memory_write_atomic(base, full, strings.to_string(b))
+	if ok do overlay_clear_removals_locked() // every write publishes the whole store
+	return ok
 }
 
 // ---- validation helpers ----
@@ -565,48 +577,42 @@ harness_effective_row :: proc(r: Harness_Row, allocator := context.temp_allocato
 	return eff
 }
 
-// Automatically removes/deactivates all mod-owned overlays owned by `mod_id` (called when a mod is
-// disabled, blamed, reverted, archived, or deleted from disk). Always loads the store first so
-// deactivation works even before Settings / harness_effective_row has been called.
-harness_overlays_deactivate_for_mod :: proc(mod_id: string) {
-	if mod_id == "" do return
+// Retry only this owner's failed removal before allowing it to run again. Never
+// load or modify any entries as a side effect of checking an approval.
+harness_overlays_retry_removal :: proc(mod_id: string) -> bool {
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
-	overlay_store_load_locked()
-
-	removed := false
-	i := 0
-	for i < len(overlay_store.entries) {
-		if overlay_store.entries[i].owner_kind == "mod" && overlay_store.entries[i].mod_id == mod_id {
-			overlay_entry_free(&overlay_store.entries[i])
-			ordered_remove(&overlay_store.entries, i)
-			removed = true
-			continue
-		}
-		i += 1
-	}
-	if removed do overlay_store_save_locked()
+	return mod_id not_in overlay_store.pending_removals || overlay_store_save_locked()
 }
 
-// Deactivates all mod-owned overlays (preserving user-owned overlays); called on restart_without_mods.
-// Always loads the store first so deactivation works even on a fresh core start.
-harness_overlays_deactivate_all_mod_owned :: proc() {
+harness_overlays_deactivate_for_mod :: proc(mod_id: string) -> bool {
+	if mod_id == "" do return true
+	return overlay_deactivate_mod_owned(mod_id)
+}
+
+harness_overlays_deactivate_all_mod_owned :: proc() -> bool {
+	return overlay_deactivate_mod_owned("")
+}
+
+// Load even before Settings has been opened. Remove immediately, but keep the
+// owner pending until publication succeeds so a repeated Disable retries the save.
+@(private = "file")
+overlay_deactivate_mod_owned :: proc(only_id: string) -> bool {
 	sync.lock(&overlay_store.mu)
 	defer sync.unlock(&overlay_store.mu)
 	overlay_store_load_locked()
 
-	removed := false
-	i := 0
-	for i < len(overlay_store.entries) {
-		if overlay_store.entries[i].owner_kind == "mod" {
-			overlay_entry_free(&overlay_store.entries[i])
-			ordered_remove(&overlay_store.entries, i)
-			removed = true
-			continue
+	#reverse for &e, i in overlay_store.entries {
+		if e.owner_kind != "mod" || (only_id != "" && e.mod_id != only_id) do continue
+		if e.mod_id not_in overlay_store.pending_removals {
+			overlay_store.pending_removals[e.mod_id] = true
+			e.mod_id = "" // transfer the heap-owned ID before freeing the entry
 		}
-		i += 1
+		overlay_entry_free(&e)
+		ordered_remove(&overlay_store.entries, i)
 	}
-	if removed do overlay_store_save_locked()
+	pending := only_id == "" ? len(overlay_store.pending_removals) > 0 : only_id in overlay_store.pending_removals
+	return !pending || overlay_store_save_locked()
 }
 
 // ---- command handlers ----

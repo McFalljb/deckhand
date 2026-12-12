@@ -19,9 +19,23 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
   esac
   compiler=$($cc --version)
   machine=$(uname -sm)
-  # Do not reuse artifacts when non-default include paths can inject untracked headers.
+  # /usr/bin/python3 can export the default SDK and /usr/local/include to tests/unit.py.
+  # Only accept that pair with Apple's driver and an empty include directory.
+  # -A includes dotfiles; -q prevents a newline-only name disappearing in $(...).
   reuse=1
-  if [ -n "${CPATH:-}${C_INCLUDE_PATH:-}${OBJC_INCLUDE_PATH:-}${SDKROOT:-}" ]; then cache=0; reuse=0; fi
+  if [ -z "$compiler" ] || [ -n "${C_INCLUDE_PATH:-}${OBJC_INCLUDE_PATH:-}${CCC_OVERRIDE_OPTIONS:-}" ]; then
+    reuse=0
+  elif [ -n "${CPATH:-}${SDKROOT:-}" ]; then
+    reuse=0
+    if [ -n "$sdk_version" ] && [ -d "$sdk" ] && [ "$sdk" -ef "${SDKROOT:-}" ] &&
+       [ "$cc" = clang ] && [ "$(command -v clang)" = /usr/bin/clang ] &&
+       [ "$(command -v xcrun)" = /usr/bin/xcrun ] &&
+       [ "${CPATH:-}" = /usr/local/include ] && [ -d "$CPATH" ] &&
+       entries=$(LC_ALL=C /bin/ls -Aq "$CPATH") && [ -z "$entries" ]; then
+      reuse=1
+    fi
+  fi
+  if [ "$reuse" = 0 ]; then cache=0; fi
   stamp="build/vendor-keys/$(printf '%s' "$out" | tr / _)"
   mkdir -p "$(dirname "$out")" build/vendor-keys
   tmp=$(mktemp -d "$(dirname "$out")/.archive.XXXXXX")
@@ -65,16 +79,25 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
   fi
   key=$({
     printf '%s\n' "$out" "$machine" "$cc" "$compiler" "$sdk" "$sdk_version" "${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+    printf '%s\n' "${SDKROOT:-}" "${CPATH:-}"
     cat "$tmp/inputs"
   } | archive_digest)
   key=${key%% *}
-  if [ "$reuse" = 1 ] && [ -s "$out" ] && [ "$(cat "$stamp" 2>/dev/null || :)" = "$key" ]; then
-    exit 0
+  # Two writers to the same output can interleave the archive and stamp renames.
+  # A key alone cannot prove that the installed archive belongs to that writer.
+  if [ "$reuse" = 1 ] && [ -s "$out" ] && [ -s "$stamp" ]; then
+    stored=$(cat "$stamp" 2>/dev/null || :)
+    if [ "${stored%% *}" = "$key" ] && digest=$(archive_digest 2>/dev/null < "$out") &&
+       [ -n "$digest" ] && [ "$stored" = "$key $digest" ]; then
+      exit 0
+    fi
   fi
   if [ "$cache" != 0 ] && [ -s "$cache/$key.a" ] && cp "$cache/$key.a" "$tmp/archive.a"; then
     echo "restored $out (vendor cache)"
   else
     echo "building $out"
+    # Keep SDKROOT but exclude the checked directory even if a header appears later.
+    if [ "$reuse" = 1 ] && [ -n "${CPATH:-}" ]; then unset CPATH; fi
     "$recipe" "$tmp/archive.a" "$tmp"
     if [ "$cache" != 0 ]; then
       # A missing/unwritable cache should not fail the build. Two worktrees may publish the
@@ -84,11 +107,12 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
       fi
     fi
   fi
-  mv -f "$tmp/archive.a" "$out"
   if [ "$reuse" = 1 ]; then
-    printf '%s\n' "$key" > "$tmp/key"
-    mv -f "$tmp/key" "$stamp"
-  else
-    rm -f "$stamp"
+    digest=$(archive_digest < "$tmp/archive.a")
+    printf '%s %s\n' "$key" "$digest" > "$tmp/key"
   fi
+  # An interruption after replacing the output must not leave the previous stamp.
+  rm -f "$stamp"
+  mv -f "$tmp/archive.a" "$out"
+  if [ "$reuse" = 1 ]; then mv -f "$tmp/key" "$stamp"; fi
 )

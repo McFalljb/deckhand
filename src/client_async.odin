@@ -53,7 +53,7 @@ client_async_drop :: proc(a: ^Client_Async, taken := false, abandon := true) {
 
 // Dispatches cmd. When ready=true, r holds the synchronous result (in-process / tests).
 // When ready=false and err=="", the request is in flight on client.sock and must be polled.
-client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, kind: core.Caller_Kind = .UI) -> (r: core.Result, ready: bool, err: string) {
+client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, kind: core.Caller_Kind = .UI, case_watch: i64 = 0) -> (r: core.Result, ready: bool, err: string) {
 	assert(kind == .UI || kind == .Internal)
 	if !client.attached || client.sock == nil {
 		client_async_drop(a)
@@ -76,7 +76,7 @@ client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, ki
 	id := client_next_id()
 	text: string
 	if kind == .UI {
-		text = core.window_msg_command(cmd, id, now = now)
+		text = core.window_msg_command(cmd, id, now = now, case_watch = case_watch)
 	} else {
 		ok: bool
 		text, ok = core.window_msg_internal(cmd, id, now = now)

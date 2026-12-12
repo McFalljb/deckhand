@@ -2446,6 +2446,7 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 			atlas_runner_stop_learning_runs()
 			state.settings.learning_paused = true
 			if !was_paused {
+				if core_separate do atlas_case_reject()
 				if !undo_tripped && dismiss_tripped {
 					review_quality_set_auto_paused(true, now)
 				}

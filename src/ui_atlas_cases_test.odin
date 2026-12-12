@@ -1781,3 +1781,169 @@ cases_observation_socket_lifecycle :: proc(t: ^testing.T) {
 	ct_reply(&h, expired, fmt.tprintf(`"ok":true,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":30,"cases":[{{"status":"observed","observed_hits":3,"observed_days":2}}]}}`, time.time_to_unix(time.now()), time.tick_add(time.tick_now(), -15 * time.Minute)._nsec))
 	testing.expect(t, !strings.contains(ct_render(), "Case evidence") && len(ct_sent(&h)) == 0)
 }
+
+// A rejected predecessor (even with a matching request id) cannot clear or
+// replace a newer observation. The next genuinely empty sync does clear it.
+@(test)
+cases_observation_preserves_successor :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	atlas_res_refresh(.Cases, evidence = true)
+	id, cmd := ct_cmd(&h, "atlas_cases_list")
+	watch := atlas_cases.watch.id
+	if !testing.expect(t, watch > 0 && strings.contains(cmd, `"case_watch"`)) do return
+	ct_reply(&h, id, `"ok":true,"data":{"cases":[]}`)
+	old := time.tick_now()._nsec
+	ct_send(&h, fmt.tprintf(`{{"type":"case.reject","through_ns":%d}}`, old))
+	for n in 1 ..= 3 {
+		ct_send(&h, fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":%d}}`, watch, n))
+		reads := ct_sent(&h)
+		if !testing.expect(t, len(reads) == 1 && reads[0] == core.window_msg_case(watch, i64(n))) do return
+		tick := n == 2 ? old : time.tick_now()._nsec
+		hits := n == 1 ? 4 : 0
+		ct_send(&h, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":%d,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":1,"total":1,"cases":[{{"case_id":"c","source_kind":"tool_problem","status":"observed","observed_hits":%d,"observed_days":2}}]}}}}`, watch, n, time.time_to_unix(time.now()), tick, hits))
+		testing.expect(t, strings.contains(ct_render(), "4 indexed hits") == (n != 3))
+	}
+}
+
+@(test)
+cases_watch_recovery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	atlas_res_refresh(.Cases, evidence = true)
+	id, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, id, `"ok":true,"data":{"cases":[]}`)
+	watch := atlas_cases.watch.id
+	// The core resumed and synced before the replica observed the change.
+	state.settings.learning_paused = true
+	_ = atlas_page_tick()
+	cutoff := time.tick_now()._nsec
+	ct_send(&h, fmt.tprintf(`{{"type":"case.reject","through_ns":%d}}`, cutoff))
+	tick := time.tick_now()._nsec
+	state.settings.learning_paused = false
+	_ = atlas_page_tick()
+	ct_send(&h, fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":1}}`, watch))
+	reads := ct_sent(&h)
+	if !testing.expect(t, len(reads) == 1 && reads[0] == core.window_msg_case(watch, 1)) do return
+	sample :: proc(tick: i64, id := "c", hits := 5) -> string {
+		return fmt.tprintf(`{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":1,"total":1,"cases":[{{"case_id":"%s","source_kind":"tool_problem","status":"observed","observed_hits":%d,"observed_days":2}}]}}`, time.time_to_unix(time.now()), tick, id, hits)
+	}
+	data := sample(tick)
+	ct_send(&h, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":1,"data":%s}}`, watch, data))
+	testing.expect(t, strings.contains(ct_render(), "5 indexed hits"), "a post-resume capture predates replica receipt")
+	// Refusal is not a scope change. Explicit Refresh may show the same capture.
+	data = sample(time.tick_now()._nsec)
+	atlas_res_refresh(.Cases, evidence = true)
+	first, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, first, fmt.tprintf(`"ok":true,"data":%s`, data))
+	testing.expect(t, strings.contains(ct_render(), "5 indexed hits"), "explicit after resume")
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	inv, _ := ct_cmd(&h, "atlas_investigate")
+	ct_reply(&h, inv, `"ok":false,"error":"refused"`)
+	atlas_res_refresh(.Cases, evidence = true)
+	second, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, second, fmt.tprintf(`"ok":true,"data":%s`, data))
+	testing.expect(t, inv != "" && strings.contains(ct_render(), "5 indexed hits"), "refusal must not reject a valid capture")
+	// A Refresh already on the wire may finish either side of a refusal.
+	// It must show its own count, never the prior list or a retry.
+	hits := 5
+	for mute in ([]bool{false, true}) {
+		for list_first in ([]bool{false, true}) {
+			hits += 1
+			atlas_res_refresh(.Cases, evidence = true)
+			read, _ := ct_cmd(&h, "atlas_cases_list")
+			fresh := fmt.tprintf(`"ok":true,"data":%s`, sample(time.tick_now()._nsec, hits = hits))
+			atlas_cases_click({what = mute ? .Case_Mute : .Case_Investigate, idx = 0})
+			action, _ := ct_cmd(&h, mute ? "atlas_case_mute" : "atlas_investigate")
+			if !testing.expect(t, read != "" && action != "") do return
+			if list_first do ct_reply(&h, read, fresh)
+			testing.expect(t, !strings.contains(ct_render(), "Case evidence"), "pending action")
+			ct_reply(&h, action, `"ok":false,"error":"refused"`)
+			if !list_first do ct_reply(&h, read, fresh)
+			testing.expectf(t, strings.contains(ct_render(), fmt.tprintf("%d indexed hits", hits)), "mute=%v list_first=%v", mute, list_first)
+			testing.expect(t, len(ct_sent(&h)) == 0, "no extra read on refusal")
+		}
+	}
+	// An unexpected pending result is not a definitive refusal. A successful
+	// Mute must also revoke the overlapping list even if its reload fails.
+	for accepted in ([]bool{false, true}) {
+		atlas_res_refresh(.Cases, evidence = true)
+		read, _ := ct_cmd(&h, "atlas_cases_list")
+		atlas_cases_click({what = .Case_Mute, idx = 0})
+		action, _ := ct_cmd(&h, "atlas_case_mute")
+		ct_reply(&h, read, fmt.tprintf(`"ok":true,"data":%s`, sample(time.tick_now()._nsec)))
+		ct_reply(&h, action, accepted ? `"ok":true,"data":{}` : `"ok":false,"pending":true`)
+		if accepted {
+			status, _ := ct_cmd(&h, "atlas_cases_list")
+			testing.expect(t, status != "" && !strings.contains(ct_render(), "Case evidence"))
+			ct_reply(&h, status, `"ok":false,"error":"unavailable"`)
+		}
+		testing.expect(t, !atlas_op_in_flight(.Case_Mute) && !strings.contains(ct_render(), "Case evidence"))
+	}
+	// The queued run loses its finished event. This must not block the list.
+	atlas_res_refresh(.Cases, evidence = true)
+	overlap, _ := ct_cmd(&h, "atlas_cases_list")
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	pending, _ := ct_cmd(&h, "atlas_investigate")
+	ct_reply(&h, pending, `"ok":true,"pending":true`, 100)
+	ct_reply(&h, overlap, fmt.tprintf(`"ok":true,"data":%s`, sample(time.tick_now()._nsec)))
+	reload, _ := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, reload != "" && !strings.contains(ct_render(), "Case evidence"), "queued run, stalled reload")
+	ct_reply(&h, reload, `"ok":true,"data":{"cases":[]}`)
+	for i in 0 ..= ATLAS_CASES_EARLY_MAX do atlas_cases_on_event(core.Finished_Event{request_id = 100 + u64(i)})
+	watch = atlas_cases.watch.id
+	ct_send(&h, fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":2}}`, watch))
+	reads = ct_sent(&h)
+	testing.expect(t, len(reads) == 1 && reads[0] == core.window_msg_case(watch, 2), "lost completion blocked other Cases")
+	ct_send(&h, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":2,"data":%s}}`, watch, sample(time.tick_now()._nsec, "other")))
+	testing.expect(t, strings.contains(ct_render(), "5 indexed hits"), "the unrelated Case is shown")
+}
+
+@(test)
+cases_watch_rapid_remount :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	deferred_init(&client.deferred)
+	defer {
+		core.replica_free(state, deferred_allocator(&client.deferred))
+		deferred_release(&client.deferred)
+		deferred_release(&client.deferred)
+		for r in client.deferred.retired do delete(r)
+		state^ = saved
+	}
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	atlas_res_refresh(.Cases, evidence = true)
+	id, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, id, `"ok":true,"data":{"cases":[]}`)
+	watch := atlas_cases.watch.id
+	// Two replica frames before a single layout: leave Insights and return.
+	away := state^
+	away.current_session = 0
+	for text in ([]string{core.state_full_json(&away), core.state_full_json(state)}) {
+		_ = cw.sock_send(&h.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)text)
+	}
+	_, _ = cw.sock_flush(&h.sock_core)
+	client_io(50)
+	atlas_page_sync()
+	fresh, cmd := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, fresh != "" && strings.contains(cmd, `"case_watch"`) && atlas_cases.watch.id > watch, "visible again without a watch")
+}

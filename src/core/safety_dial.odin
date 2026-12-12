@@ -104,6 +104,8 @@ apply_set_safety_dial :: proc(c: Set_Safety_Dial) -> (Result, bool) {
 apply_set_atlas_learns :: proc(c: Set_Atlas_Learns) -> (Result, bool) {
 	if !c.on do atlas_runner_stop_learning_runs()
 	if state.settings.atlas_learns == c.on do return {ok = true}, false
+	// Both edges revoke held workers and offers, even between two window flushes.
+	if core_separate do atlas_case_reject()
 	state.settings.atlas_learns = c.on
 	return {ok = true}, true
 }
@@ -126,6 +128,7 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 	if c.paused {
 		atlas_runner_stop_learning_runs()
 		if state.settings.learning_paused do return {ok = true}, false
+		if core_separate do atlas_case_reject()
 		state.settings.learning_paused = true
 		review_quality_set_auto_paused(false)
 		return {ok = true}, true
@@ -136,6 +139,7 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 	was_paused := state.settings.learning_paused
 	cb_tripped := review_check_circuit_breaker(apply_pause = false).tripped
 	if !was_paused && !cb_tripped do return {ok = true}, false
+	if core_separate && was_paused do atlas_case_reject()
 	state.settings.learning_paused = false
 	now_unix := time.now()._nsec / 1_000_000_000
 	latest_q, _, _ := review_quality_reset_store(now_unix)

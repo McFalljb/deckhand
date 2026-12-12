@@ -1198,6 +1198,8 @@ ledger_admit :: proc(d: ^Ledger_Data) -> string {
 	return err
 }
 
+// Validate the exact bytes with the startup reader before replacing readable history.
+// Path and body live outside the store arena; either failure reloads the prior disk state.
 @(private = "file")
 ledger_publication :: proc(body: string, a: runtime.Allocator) -> (Ledger_Data, string) {
 	parsed, ok, _ := ledger_parse(body, a)
@@ -1225,7 +1227,7 @@ ledger_commit_locked :: proc(durable := false, restoring_body := "") -> (ok: boo
 	path := ledger_file_path()
 	if path == "" do return false, "no data dir"
 	if !ledger_supersede(&ledger_store.data) do return false, "invalid or interrupted Undo recovery record"
-	body := ledger_serialize(&ledger_store.data)
+	body := ledger_serialize(&ledger_store.data, context.temp_allocator)
 	a := ledger_arena_reset_locked()
 	parsed, err := ledger_publication(body, a)
 	if err != "" do return false, err

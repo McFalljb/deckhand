@@ -313,6 +313,7 @@ review_quality_record_decision :: proc(approved: bool, kind := "", now_override:
 		total, reverted := ledger_recent_agent_undo_stats(undo_window)
 		undo_tripped := total >= REVIEW_CIRCUIT_BREAKER_MIN_CHANGES && f64(reverted) / f64(total) > REVIEW_CIRCUIT_BREAKER_UNDO_RATIO
 		if !undo_tripped {
+			if core_separate do atlas_case_reject()
 			state.settings.learning_paused = false
 			persist.gen += 1
 			window_state_changed()
@@ -407,6 +408,7 @@ review_reset_breaker :: proc(now_override: i64 = 0) -> (ok: bool, err: string) {
 		changed = true
 	}
 	if state.settings.learning_paused {
+		if core_separate do atlas_case_reject()
 		state.settings.learning_paused = false
 		changed = true
 	}

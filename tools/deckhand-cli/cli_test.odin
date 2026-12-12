@@ -2181,14 +2181,12 @@ cli_skill_subcommands_and_prompt_recall_hooks :: proc(t: ^testing.T) {
 }
 
 @(test)
-curator_and_rules_cli_subcommands :: proc(t: ^testing.T) {
-	// 1. curator report [--apply-archival]
+rules_cli_subcommands :: proc(t: ^testing.T) {
+	// 1. `deckhand curator` was removed (loop v4 X2): an unknown command, nothing sent
 	f_cur: Fake
-	f_cur.replies["curator_report"] = `{"ok":true,"data":{"generated_ts":1700000000,"prompt_seeded":true,"first_run_report_only":true,"applied_archival":false,"report_md":"# Atlas Weekly Curator Report"}}`
 	c_cur := test_ctx(&f_cur)
-	testing.expect_value(t, run(&c_cur, {"curator", "report", "--apply-archival"}), 0)
-	testing.expect(t, strings.contains(f_cur.sent[0], `"type":"curator_report"`))
-	testing.expect(t, strings.contains(f_cur.sent[0], `"apply_archival":true`))
+	testing.expect_value(t, run(&c_cur, {"curator", "report"}), 2)
+	testing.expect_value(t, len(f_cur.sent), 0)
 
 	// 2. rules list
 	f_ls: Fake
@@ -2241,7 +2239,7 @@ curator_and_rules_cli_subcommands :: proc(t: ^testing.T) {
 	c_b2 := test_ctx(&f_bad)
 	testing.expect_value(t, run(&c_b2, {"rules", "approve"}), 2)
 	c_b3 := test_ctx(&f_bad)
-	testing.expect_value(t, run(&c_b3, {"curator", "bogus"}), 2)
+	testing.expect_value(t, run(&c_b3, {"rules", "bogus"}), 2)
 	testing.expect_value(t, len(f_bad.sent), 0)
 }
 

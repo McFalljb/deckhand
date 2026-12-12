@@ -899,7 +899,7 @@ jobs_tick :: proc() {
 	if !sched.scanned || time.tick_since(sched.scan_at) >= JOBS_SCAN_EVERY do jobs_scan()
 	now := jobs_now()
 	env_ready := sched.env_known || now >= sched.env_until
-	if env_ready && (sched.last_check == 0 || now - sched.last_check >= JOBS_CHECK_EVERY || now < sched.last_check) do jobs_first_check(now)
+	if env_ready && (sched.last_check == 0 || now - sched.last_check >= JOBS_CHECK_EVERY || now < sched.last_check) do jobs_check(now)
 	if time.tick_since(sched.watch_at) >= time.Second {
 		sched.watch_at = time.tick_now()
 		for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
@@ -928,17 +928,6 @@ jobs_timer :: proc() {
 	}
 }
 
-// The due check, with the one-time retirement of the Deckhand-seeded weekly curator job (curator.odin)
-// run BEFORE it on the first check of a launch, so a retired job due on that tick never starts.
-@(private = "package")
-jobs_first_check :: proc(now: i64) {
-	if !curator_job_retire_checked && !autotest_active {
-		curator_job_retire_checked = true
-		if changed, _ := curator_retire_seeded_job(); changed do jobs_scan(true)
-	}
-	jobs_check(now)
-}
-
 // The due check: start what is due, skip (with a reason) what is too late
 // or not allowed now, queue what waits for a free slot.
 jobs_check :: proc(now: i64) {
@@ -946,8 +935,6 @@ jobs_check :: proc(now: i64) {
 	if sched.started == 0 do sched.started = now
 	sched.last_check = now
 	for j in sched.jobs {
-		// Never start atlas-weekly-curator before its one-time retirement check (jobs_first_check).
-		if j.def.id == CURATOR_JOB_ID && !curator_job_retire_checked do continue
 		if j.gone || job_runnable(j) != "" || !job_enabled(j) || j.def.schedule.kind == .Manual {
 			if j.next_due != 0 && !j.gone && j.def.schedule.kind != .At {
 				j.next_due = 0 // computed again from when it may run
@@ -2429,6 +2416,5 @@ jobs_reset :: proc() {
 	if sched.log != nil do os.close(sched.log)
 	sched = {}
 	jobs_clock_offset = 0
-	curator_job_retire_checked = false
 	job_handoff_prompts_reset()
 }

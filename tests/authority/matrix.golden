@@ -379,7 +379,6 @@ set_review_model                             user_here     Y  .   .   .   .     
 set_investigator_model                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_atlas_auto_investigate                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 atlas_overview                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-curator_report                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 rule_list                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 rule_propose                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 rule_approve                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

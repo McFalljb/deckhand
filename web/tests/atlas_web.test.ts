@@ -94,34 +94,23 @@ test("Activity: reads on opening that fail show inline and toast nothing", async
   });
 });
 
-test("Insights: opening it only reads (Cases with muted ones, the overview, the rules; no curator_report); Run Curator Report fills the routing table", async () => {
+test("Insights: opening it only reads (Cases with muted ones, the overview, the rules); no routing telemetry or Run Curator Report (removed)", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
-    const routing = { window_days: 30, qualifying_cells: 1, min_sessions: 5, recommendations: [], role_recommendations: [], role_cells: [{ agent_role: "reviewer", provider: "anthropic", model: "m1", runs: 9, success_rate: 1, error_rate: 0, avg_tokens: 10, avg_cost_usd: 0.1, avg_duration_ms: 100 }] };
     const { app, commands, toasts } = toastingApp((c) =>
       c.type === "atlas_overview"
-        ? { ok: true, data: { routing_recommendations_count: 2, routing_top_recommendation: "use m1 for reviews", curator_inventory: { skills: 12, agent_skills: 3, papercuts: 4, ts: Math.floor(Date.now() / 1000) - 7200 } } }
-        : c.type === "curator_report"
-          ? { ok: true, data: { routing } }
-          : { ok: true, data: {} },
+        ? { ok: true, data: { curator_inventory: { skills: 12, agent_skills: 3, papercuts: 4, ts: Math.floor(Date.now() / 1000) - 7200 } } }
+        : { ok: true, data: {} },
     );
     await mount(bundle, root, app, "insights");
     assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_cases_list", "atlas_overview", "rule_list"]);
     assert.deepEqual(commands.find((c) => c.type === "atlas_cases_list"), { type: "atlas_cases_list", include_muted: true });
     assert.equal(commands.some((c) => c.type === "atlas_problems"), false, "no standalone Problems list: Problems are a detector Case's drill-down");
     assert.equal(root.find((el) => el.getAttribute("aria-label") === "Problem window"), null);
-    assert.match(text(root), /2 routing recommendations from recent sessions: use m1 for reviews/);
-    assert.match(text(root), /Run Curator Report \(below\) for the full table, including subagent roles\./);
-    assert.doesNotMatch(text(root), /last curator report/);
-    // the curator inventory, beside Routing Telemetry
-    const pair = root.one("atlas-insights-pair")!;
-    assert.match(text(pair), /Model & Role Routing Telemetry.*Curator Inventory ?Skills ?12 ?Made by agents ?3 ?Papercuts ?4 ?Counted 2h ago by the weekly sweep\./);
-
-    commands.length = 0;
-    root.button("Run Curator Report")!.click();
-    await flush();
-    assert.deepEqual(commands, [{ type: "curator_report", apply_archival: false }]);
-    assert.match(text(root), /Subagent Role Performance.*reviewer/);
+    assert.match(text(root), /Curator Inventory ?Skills ?12 ?Made by agents ?3 ?Papercuts ?4 ?Counted 2h ago by the weekly sweep\./);
+    assert.match(text(root), /Rules Hygiene/);
+    assert.doesNotMatch(text(root), /Routing Telemetry|routing recommendation|Run Curator Report|Weekly Curator/);
+    assert.equal(root.button("Run Curator Report"), null);
     assert.equal(toasts.filter((t) => t.err).length, 0);
   });
 });
@@ -149,7 +138,7 @@ test("Insights: Queue Pruning Proposals reports the reply; a failed button comma
     );
     await mount(bundle, root, app, "insights");
     assert.deepEqual(toasts, [], "reads on opening never toast");
-    assert.ok(root.all("atlas-warn-line").length >= 3, "Cases, routing summary and rules show their errors");
+    assert.ok(root.all("atlas-warn-line").length >= 3, "Cases, the overview (inventory) and rules show their errors");
     readsFail = false;
 
     assert.equal(root.find((el) => el.localName === "button" && /^Check Pruning/.test(el.textContent.trim())), null);

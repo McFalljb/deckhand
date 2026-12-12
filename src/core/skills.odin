@@ -4134,9 +4134,8 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		return memory_recall_empty_result(), false
 	}
 
-	// Deterministic ~15% holdout control suppression for stable ^mem_... entries when Atlas learning
-	// is active and the session has a real session UUID (pi or Claude UUID in s.pi_session_id).
-	// Raw session keys are NEVER persisted — always hashed to 16-hex session_hash in exposure_log.
+	// The session key for exposure telemetry (the recall holdout that used it was removed in loop v4
+	// X2). Raw session keys are NEVER persisted — always hashed to 16-hex session_hash in exposure_log.
 	real_session_id := (s != nil && s.pi_session_id != "") ? s.pi_session_id : ""
 	session_key := real_session_id
 	if session_key == "" {
@@ -4146,7 +4145,6 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			session_key = fmt.tprintf("tab:%d", caller.tab_id)
 		}
 	}
-	holdout_active := real_session_id != "" && atlas_learning_active()
 
 	// Build strictly <= 600 char data-fenced recall context with explicit MEMORY_FENCE_START/END markers.
 	// Include only complete items (never emit tiny tail fragments); only truncate a single item when
@@ -4157,7 +4155,6 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	cb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&cb, prefix)
 	included := make([dynamic]Recall_Hit, 0, len(hits), context.temp_allocator)
-	held_out := make([dynamic]Recall_Hit, 0, len(hits), context.temp_allocator)
 	sim_len := len(prefix)
 	sim_count := 0
 	for h in hits {
@@ -4174,21 +4171,13 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			break
 		}
 
-		// Advance simulated budget cursor BEFORE holdout check so holdout only records
-		// entries that actually would have been delivered within the 600-char budget.
+		// Advance the simulated budget cursor (the 600-char budget).
 		if fits_full {
 			sim_len += sim_item_len
 		} else {
 			sim_len = max_body
 		}
 		sim_count += 1
-
-		if holdout_active && h.kind == "memory" && strings.has_prefix(h.exposure_id, "mem_") &&
-			exposure_is_holdout(real_session_id, h.exposure_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) {
-			append(&held_out, h)
-			if fits_trunc do break
-			continue
-		}
 
 		if fits_full {
 			sep := len(included) > 0 ? " ; " : ""
@@ -4204,9 +4193,6 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 			append(&included, h)
 			break
 		}
-	}
-	for h in held_out {
-		_ = exposure_log_record(h.exposure_id, h.kind, "", caller_scope.harness, caller_scope.project_root, trigger, session_key = real_session_id, holdout = true)
 	}
 	if len(included) == 0 {
 		return memory_recall_empty_result(), false

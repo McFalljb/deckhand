@@ -1,9 +1,9 @@
 package core
 
-// The mods' area of the command transcripts (mod_host.odin, curator.odin; transcript_test.odin,
+// The mods' area of the command transcripts (mod_host.odin; transcript_test.odin,
 // TR_AREAS). `fixture mods` puts the mods' host on the notes fixture's data folder, none spawned;
-// `set mods restart|stop` is a new core's host or a quit's; `set mod_age` ages a mod for the
-// curator; `set ledger_ago` ages the ledger's changes for the undo circuit breaker, which `show
+// `set mods restart|stop` is a new core's host or a quit's; `set mod_age` ages a mod (no
+// script uses it since the curator's archival was removed); `set ledger_ago` ages the ledger's changes for the undo circuit breaker, which `show
 // mod_breaker` reads. The mod: State path and the mod:ID:token caller are the core's (tr_set_path,
 // tr_caller).
 
@@ -54,7 +54,7 @@ TM_SETS := [?]Tr_Verb {
 		case: tr_fail(tr, "set mods restart|stop")
 		}
 	}},
-	// mod_age ID DAYS: the mod first seen DAYS ago and never used (what the curator archives)
+	// mod_age ID DAYS: the mod first seen DAYS ago and never used (what the removed curator archived)
 	{"mod_age", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		m := mod_host.mods[args[0]] if len(args) == 2 else nil
 		if m == nil {
@@ -88,7 +88,7 @@ cmd_mod_metrics :: proc(t: ^testing.T) {cmdlog(t, "mod_metrics")}
 cmd_mod_limits :: proc(t: ^testing.T) {cmdlog(t, "mod_limits")}
 
 @(test)
-cmd_mod_curator :: proc(t: ^testing.T) {cmdlog(t, "mod_curator")}
+cmd_mod_undo_rate :: proc(t: ^testing.T) {cmdlog(t, "mod_undo_rate")}
 
 @(test)
 cmd_mod_breaker :: proc(t: ^testing.T) {cmdlog(t, "mod_breaker")}

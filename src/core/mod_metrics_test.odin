@@ -34,7 +34,7 @@ mm_teardown :: proc() {
 
 // A 21st approved agent mod found at startup (written by hand into mod-state.json, which no
 // command can do) is held disabled with its approval kept, not wiped. The rest of the mods'
-// metrics are tests/cmd/mod_metrics.cmd, mod_limits.cmd and mod_curator.cmd.
+// metrics are tests/cmd/mod_metrics.cmd, mod_limits.cmd and mod_undo_rate.cmd.
 @(test)
 mod_metrics_startup_over_cap_preserves_approval :: proc(t: ^testing.T) {
 	dir2 := mm_setup(t, "overcap_startup")

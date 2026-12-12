@@ -103,8 +103,8 @@ ap_atlas_cleanup :: proc() {
 	atlas_page_cleanup()
 }
 
-// Separate-core socketpair tests proving the 6 false-success actions (ledger undo/check, drift
-// lint, curator, review, policy suggest) dispatch without blocking, NEVER toast success while in
+// Separate-core socketpair tests proving the false-success actions (ledger undo/check, drift
+// lint, review, policy suggest) dispatch without blocking, NEVER toast success while in
 // flight, and toast/refresh accurately when the late reply arrives. (Pattern synthesis was retired:
 // the window no longer sends synthesis_run.)
 @(test)
@@ -212,17 +212,6 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 		_ = atlas_page_tick()
 		testing.expect_value(t, atlas_page.drift_summary, "Drift lint clean (3 files scanned)")
 		testing.expect_value(t, toast.text, "Drift lint clean (3 files scanned)")
-	}
-
-	// 4. atlas_curator_run: non-blocking, no toast while pending, parses stale_candidates on reply.
-	toast_clear()
-	atlas_curator_run()
-	testing.expect_value(t, toast.text, "")
-	if cur_id := ap_read_cmd_id(&sock_core, `"curator_report"`); cur_id != "" {
-		ap_send_reply(t, &sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"skills_summary":{{"stale_candidates":2}}}}}}}}`, cur_id))
-		client_io(50)
-		_ = atlas_page_tick()
-		testing.expect_value(t, toast.text, "Curator report ready (2 stale skill candidate(s))")
 	}
 
 	// 5. atlas_review_run: non-blocking, no toast while pending, parses skipped reason on reply.

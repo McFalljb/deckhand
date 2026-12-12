@@ -283,7 +283,6 @@ Create_Dir.confirm
 Create_Dir.path
 Create_File.confirm
 Create_File.path
-Curator_Report.apply_archival
 Delete_Path.confirm
 Delete_Path.path
 Delete_Path.paths

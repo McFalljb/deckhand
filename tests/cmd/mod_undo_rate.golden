@@ -1,0 +1,77 @@
+# The mods' undo rate (mod_host.odin): a revert's backup does not dilute the undo rate. (The
+# curator's archival of stale agent mods was removed in loop v4 X2.)
+fixture home
+fixture notes
+fixture mods
+mask hash [0-9a-f]{64}
+files -data/ledger* -data/harness-* -data/mods/*/*
+
+# -- 3 agent mods, each updated: 6 changes with backups; 2 reverted is 2/6 (33%), not 2/8: paused
+as control
+> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"dil_mod_0","status":"loaded","host_mode":"shared_display"}}
+  @ data/mod-state.json mods.dil_mod_0.approved_hash = "<hash>"
+  @ data/mod-state.json mods.dil_mod_0.archived = false
+  @ data/mod-state.json mods.dil_mod_0.baseline_metric = -1
+  @ data/mod-state.json mods.dil_mod_0.current_metric = -1
+  @ data/mod-state.json mods.dil_mod_0.error_count_total = 0
+  @ data/mod-state.json mods.dil_mod_0.first_seen_ts = <now:s>
+  @ data/mod-state.json mods.dil_mod_0.hold = "none"
+  @ data/mod-state.json mods.dil_mod_0.last_error = ""
+  @ data/mod-state.json mods.dil_mod_0.last_used_ts = 0
+  @ data/mod-state.json mods.dil_mod_0.total_ms = 0
+  @ data/mod-state.json mods.dil_mod_0.use_count = 0
+  @ data/mod-state.json v = 1
+> {"type": "mod_propose", "id": "dil_mod_0", "manifest_toml": "id = \"dil_mod_0\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+  [control] {"ok":true,"data":{"id":"dil_mod_0","status":"loaded","host_mode":"shared_display"}}
+  @ data/mod-state.json mods.dil_mod_0.approved_hash = "<hash>"
+> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"dil_mod_1","status":"loaded","host_mode":"shared_display"}}
+  @ data/mod-state.json mods.dil_mod_1.approved_hash = "<hash>"
+  @ data/mod-state.json mods.dil_mod_1.archived = false
+  @ data/mod-state.json mods.dil_mod_1.baseline_metric = -1
+  @ data/mod-state.json mods.dil_mod_1.current_metric = -1
+  @ data/mod-state.json mods.dil_mod_1.error_count_total = 0
+  @ data/mod-state.json mods.dil_mod_1.first_seen_ts = <now:s>
+  @ data/mod-state.json mods.dil_mod_1.hold = "none"
+  @ data/mod-state.json mods.dil_mod_1.last_error = ""
+  @ data/mod-state.json mods.dil_mod_1.last_used_ts = 0
+  @ data/mod-state.json mods.dil_mod_1.total_ms = 0
+  @ data/mod-state.json mods.dil_mod_1.use_count = 0
+> {"type": "mod_propose", "id": "dil_mod_1", "manifest_toml": "id = \"dil_mod_1\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+  [control] {"ok":true,"data":{"id":"dil_mod_1","status":"loaded","host_mode":"shared_display"}}
+  @ data/mod-state.json mods.dil_mod_1.approved_hash = "<hash>"
+> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"dil_mod_2","status":"loaded","host_mode":"shared_display"}}
+  @ data/mod-state.json mods.dil_mod_2.approved_hash = "<hash>"
+  @ data/mod-state.json mods.dil_mod_2.archived = false
+  @ data/mod-state.json mods.dil_mod_2.baseline_metric = -1
+  @ data/mod-state.json mods.dil_mod_2.current_metric = -1
+  @ data/mod-state.json mods.dil_mod_2.error_count_total = 0
+  @ data/mod-state.json mods.dil_mod_2.first_seen_ts = <now:s>
+  @ data/mod-state.json mods.dil_mod_2.hold = "none"
+  @ data/mod-state.json mods.dil_mod_2.last_error = ""
+  @ data/mod-state.json mods.dil_mod_2.last_used_ts = 0
+  @ data/mod-state.json mods.dil_mod_2.total_ms = 0
+  @ data/mod-state.json mods.dil_mod_2.use_count = 0
+> {"type": "mod_propose", "id": "dil_mod_2", "manifest_toml": "id = \"dil_mod_2\"\nversion = \"1.0.1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 2"}
+  [control] {"ok":true,"data":{"id":"dil_mod_2","status":"loaded","host_mode":"shared_display"}}
+  @ data/mod-state.json mods.dil_mod_2.approved_hash = "<hash>"
+as ui
+> {"type":"mod_revert","id":"dil_mod_0"}
+  [ui] {"ok":true,"data":{"id":"dil_mod_0","status":"disabled","reverted":true}}
+  @ data/mod-state.json mods.dil_mod_0.approved_hash = "<hash>"
+  @ data/mod-state.json mods.dil_mod_0.hold = "disabled"
+> {"type":"mod_revert","id":"dil_mod_1"}
+  [ui] {"ok":true,"data":{"id":"dil_mod_1","status":"disabled","reverted":true}}
+  @ data/mod-state.json mods.dil_mod_1.approved_hash = "<hash>"
+  @ data/mod-state.json mods.dil_mod_1.hold = "disabled"
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, codex = false, from_mod = false, id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "2 of 6 agent mod changes (33%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
+  ~ settings.settings.mods_paused = true
+show mod_breaker
+  tripped=true agent_changes=6 reverted=2
+> {"type":"set_mods_paused","paused":false}
+  [ui] {"ok":true}
+  ~ settings.settings.mods_paused = false
+  ~ settings.settings.mods_resumed_ts = <now:s>

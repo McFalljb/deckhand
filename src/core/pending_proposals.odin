@@ -2565,9 +2565,9 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			refs    = eff_refs,
 		}, caller, ledger_who = "atlas", trigger_kind = canon_tk, trigger_key = strings.trim_space(p.trigger_key))
 	} else if p.kind == "hygiene_cleanup" {
-		// Curator-owned cleanup (curator_sweep.odin): supersedes into ARCHIVE.md with paired Ledger undo,
-		// never touches FORGOTTEN.md or locked/pinned entries, and never mints user-approved survivors.
-		apply_res = curator_hygiene_cleanup_approve(p, caller)
+		// The weekly curator's hygiene cleanups were removed (loop v4, X2); a card staged before stays
+		// dismissable. An applied one's Ledger undo is unchanged.
+		return fail("the weekly curator's cleanups were removed; dismiss this card"), false
 	} else if p.kind == "agents_md_promo" {
 		// AGENTS.md promotion was removed (loop v4, X1); a card staged before stays dismissable
 		return fail("AGENTS.md promotion was removed; dismiss this card"), false

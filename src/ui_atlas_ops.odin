@@ -813,7 +813,10 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 		app.redraw = true
 		return false
 	}
-	if .Cases in atlas_op_spec(kind).invalidates || kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo {
+	if kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo {
+		atlas_cases_watch_discard()
+		atlas_cases_revoke_evidence()
+	} else if .Cases in atlas_op_spec(kind).invalidates {
 		atlas_cases_watch_discard()
 		atlas_cases.list.observed_tick_ns = 0
 	}
@@ -873,6 +876,7 @@ atlas_ops_poll :: proc() -> bool {
 		ordered_remove(&atlas_page.ops, i)
 		changed = true
 		spec := atlas_op_spec(op.kind)
+		if .Cases in spec.invalidates do atlas_cases_action_result(status, r)
 		switch status {
 		case .Done:
 			ok := atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)

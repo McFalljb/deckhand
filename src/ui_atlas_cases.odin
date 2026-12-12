@@ -254,16 +254,25 @@ atlas_cases_watch_stop :: proc() {
 	}
 	atlas_cases_watch_cancel()
 	w^ = {}
+	atlas_cases_revoke_evidence()
+}
+
+// Discard private work only. An explicit list may still be on the wire.
+atlas_cases_watch_discard :: proc() {
+	atlas_cases_watch_cancel()
+	atlas_cases.watch.sent = atlas_cases.watch.newest
+}
+
+atlas_cases_revoke_evidence :: proc() {
 	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
 	atlas_cases.list.observed_tick_ns = 0
 }
 
-// Supersede pending reads, not the capture. A refused action cannot make
-// otherwise valid evidence unavailable to a subsequent explicit Refresh.
-atlas_cases_watch_discard :: proc() {
-	atlas_cases_watch_cancel()
-	atlas_cases.watch.sent = atlas_cases.watch.newest
-	atlas_cases.asked_evidence = false
+// An overlapping explicit read can finish on either side of the action.
+// Only a definite refusal leaves it eligible. Never restore a saved snapshot.
+atlas_cases_action_result :: proc(status: Client_Async_Status, r: core.Result) {
+	if status == .Pending || (status == .Done && !r.ok && !r.pending && r.error != "") do return
+	atlas_cases_revoke_evidence()
 }
 
 atlas_cases_watch_check :: proc() {
@@ -281,7 +290,7 @@ atlas_cases_watch_check :: proc() {
 	learning := core.atlas_learning_active()
 	if (w.learning && !learning) || core.atlas_case_fallback_active() {
 		atlas_cases_watch_discard()
-		atlas_cases.list.observed_tick_ns = 0
+		atlas_cases_revoke_evidence()
 	}
 	w.learning = learning
 }
@@ -300,19 +309,24 @@ atlas_cases_watch_frame :: proc(m: core.Window_Msg) {
 	app.redraw = true
 }
 
+// Suppress presentation without blocking the status reload: Mute/Unmute
+// stay in flight until it settles. A queued run no longer owns the list.
+@(private = "file")
+atlas_cases_mutating :: proc() -> bool {
+	if atlas_inbox_undo_pending() || atlas_op_in_flight(.Case_Mute) || atlas_op_in_flight(.Case_Unmute) || atlas_op_in_flight(.Fix_Session_Open) do return true
+	for e in atlas_cases.invs do if e.phase == .Sending do return true
+	return false
+}
+
 // Outside layout, after ordinary reads and mutations. One outstanding read;
 // a burst behind it costs at most one follow-up, never a replay or a poll.
 atlas_cases_watch_tick :: proc() -> bool {
 	w := &atlas_cases.watch
 	if w.id == 0 || (w.sent_at == {} && w.newest <= w.sent) do return false
 	if !atlas_cases_watch_visible() || !core.atlas_learning_active() || core.atlas_case_fallback_active() ||
-	   atlas_cases.invalidated || atlas_page.res[.Cases].load.async.active || atlas_inbox_undo_pending() ||
-	   atlas_op_in_flight(.Case_Mute) || atlas_op_in_flight(.Case_Unmute) || atlas_op_in_flight(.Fix_Session_Open) {
+	   atlas_cases.invalidated || atlas_page.res[.Cases].load.async.active || atlas_cases_mutating() {
 		return false
 	}
-	// After the first reply the ordinary status reload owns ordering. A
-	// queued investigation can outlive its finished event in the bounded inbox.
-	for e in atlas_cases.invs do if e.phase == .Sending do return false
 	if w.sent_at != {} {
 		timed_out := time.tick_since(w.sent_at) >= ATLAS_LOAD_TIMEOUT
 		if w.reply == "" && !timed_out do return false
@@ -339,8 +353,7 @@ atlas_cases_reattached :: proc() {
 	atlas_cases.revision += 1
 	atlas_page.res[.Cases].loaded = false // old rows cannot navigate until refreshed
 	atlas_load_clear(&atlas_page.res[.Cases].load)
-	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
-	atlas_cases.list.observed_tick_ns = 0
+	atlas_cases_revoke_evidence()
 }
 
 @(private = "file")
@@ -658,6 +671,7 @@ atlas_cases_tick :: proc() -> bool {
 		if e.phase != .Sending || !e.async.active do continue
 		rid := client.pending[e.async.req_id] or_else 0 // client_async_poll takes it with the result
 		status, r := client_async_poll(&e.async, ATLAS_ACTION_TIMEOUT)
+		atlas_cases_action_result(status, r)
 		#partial switch status {
 		case .Pending:
 			sending = true
@@ -1120,7 +1134,7 @@ atlas_case_row :: proc(i: int, w: f32) {
 		list := &atlas_cases.list
 		if client_separate() && !client.lost &&
 		   core.atlas_case_observation_current(list.observed_at, list.observed_tick_ns) &&
-		   list.step_s > 0 && c.observed_hits > 0 && c.observed_days > 0 && c.status == "observed" && sec == .Main {
+		   list.step_s > 0 && c.observed_hits > 0 && c.observed_days > 0 && c.status == "observed" && sec == .Main && !atlas_cases_mutating() {
 			basis := list.step_fallback ? fmt.tprintf("%.0f s/hit fallback (no timed sessions)", list.step_s) :
 				fmt.tprintf("%.2f s/hit from session time ÷ tool calls", list.step_s)
 			atlas_wrap_text(fmt.tprintf("Case evidence · %d indexed hits on %d days · 14 days through %s · all projects, default accounts at cutoff + pi",

@@ -1839,8 +1839,8 @@ cases_watch_recovery :: proc(t: ^testing.T) {
 	ct_send(&h, fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":1}}`, watch))
 	reads := ct_sent(&h)
 	if !testing.expect(t, len(reads) == 1 && reads[0] == core.window_msg_case(watch, 1)) do return
-	sample :: proc(tick: i64, id := "c") -> string {
-		return fmt.tprintf(`{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":1,"total":1,"cases":[{{"case_id":"%s","source_kind":"tool_problem","status":"observed","observed_hits":5,"observed_days":2}}]}}`, time.time_to_unix(time.now()), tick, id)
+	sample :: proc(tick: i64, id := "c", hits := 5) -> string {
+		return fmt.tprintf(`{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":1,"total":1,"cases":[{{"case_id":"%s","source_kind":"tool_problem","status":"observed","observed_hits":%d,"observed_days":2}}]}}`, time.time_to_unix(time.now()), tick, id, hits)
 	}
 	data := sample(tick)
 	ct_send(&h, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":1,"data":%s}}`, watch, data))
@@ -1858,11 +1858,51 @@ cases_watch_recovery :: proc(t: ^testing.T) {
 	second, _ := ct_cmd(&h, "atlas_cases_list")
 	ct_reply(&h, second, fmt.tprintf(`"ok":true,"data":%s`, data))
 	testing.expect(t, inv != "" && strings.contains(ct_render(), "5 indexed hits"), "refusal must not reject a valid capture")
+	// A Refresh already on the wire may finish either side of a refusal.
+	// It must show its own count, never the prior list or a retry.
+	hits := 5
+	for mute in ([]bool{false, true}) {
+		for list_first in ([]bool{false, true}) {
+			hits += 1
+			atlas_res_refresh(.Cases, evidence = true)
+			read, _ := ct_cmd(&h, "atlas_cases_list")
+			fresh := fmt.tprintf(`"ok":true,"data":%s`, sample(time.tick_now()._nsec, hits = hits))
+			atlas_cases_click({what = mute ? .Case_Mute : .Case_Investigate, idx = 0})
+			action, _ := ct_cmd(&h, mute ? "atlas_case_mute" : "atlas_investigate")
+			if !testing.expect(t, read != "" && action != "") do return
+			if list_first do ct_reply(&h, read, fresh)
+			testing.expect(t, !strings.contains(ct_render(), "Case evidence"), "pending action")
+			ct_reply(&h, action, `"ok":false,"error":"refused"`)
+			if !list_first do ct_reply(&h, read, fresh)
+			testing.expectf(t, strings.contains(ct_render(), fmt.tprintf("%d indexed hits", hits)), "mute=%v list_first=%v", mute, list_first)
+			testing.expect(t, len(ct_sent(&h)) == 0, "no extra read on refusal")
+		}
+	}
+	// An unexpected pending result is not a definitive refusal. A successful
+	// Mute must also revoke the overlapping list even if its reload fails.
+	for accepted in ([]bool{false, true}) {
+		atlas_res_refresh(.Cases, evidence = true)
+		read, _ := ct_cmd(&h, "atlas_cases_list")
+		atlas_cases_click({what = .Case_Mute, idx = 0})
+		action, _ := ct_cmd(&h, "atlas_case_mute")
+		ct_reply(&h, read, fmt.tprintf(`"ok":true,"data":%s`, sample(time.tick_now()._nsec)))
+		ct_reply(&h, action, accepted ? `"ok":true,"data":{}` : `"ok":false,"pending":true`)
+		if accepted {
+			status, _ := ct_cmd(&h, "atlas_cases_list")
+			testing.expect(t, status != "" && !strings.contains(ct_render(), "Case evidence"))
+			ct_reply(&h, status, `"ok":false,"error":"unavailable"`)
+		}
+		testing.expect(t, !atlas_op_in_flight(.Case_Mute) && !strings.contains(ct_render(), "Case evidence"))
+	}
 	// The queued run loses its finished event. This must not block the list.
+	atlas_res_refresh(.Cases, evidence = true)
+	overlap, _ := ct_cmd(&h, "atlas_cases_list")
 	atlas_cases_click({what = .Case_Investigate, idx = 0})
 	pending, _ := ct_cmd(&h, "atlas_investigate")
 	ct_reply(&h, pending, `"ok":true,"pending":true`, 100)
+	ct_reply(&h, overlap, fmt.tprintf(`"ok":true,"data":%s`, sample(time.tick_now()._nsec)))
 	reload, _ := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, reload != "" && !strings.contains(ct_render(), "Case evidence"), "queued run, stalled reload")
 	ct_reply(&h, reload, `"ok":true,"data":{"cases":[]}`)
 	for i in 0 ..= ATLAS_CASES_EARLY_MAX do atlas_cases_on_event(core.Finished_Event{request_id = 100 + u64(i)})
 	watch = atlas_cases.watch.id

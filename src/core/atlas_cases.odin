@@ -3181,6 +3181,19 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 		           obs.snap.accounts_gen == claude_accounts_gen && atlas_case_observation_current(obs.snap.now_s, obs.snap.observed_tick._nsec)
 		if !evidence do atlas_case_reject(obs.snap.observed_tick._nsec)
 	}
+	if evidence {
+		// A filter can hide a duplicate, not disambiguate it. Check the whole
+		// store before either projection binds evidence or repeats a mute.
+		seen := make(map[string]bool, len(store.cases), context.temp_allocator)
+		for item in store.cases {
+			id := strings.trim_space(item.case_id)
+			if id == "" || id in seen {
+				evidence = false
+				break
+			}
+			seen[id] = true
+		}
+	}
 	if read_only && !evidence do return {}
 
 	cases := make([dynamic]Atlas_Case, 0, len(store.cases), context.temp_allocator)
@@ -3203,15 +3216,6 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 	}
 	mutes: [dynamic]Rejection_Entry
 	if read_only && len(cases) > 0 {
-		// The file loader tolerates duplicate IDs. A private projection cannot
-		// bind those rows unambiguously or repeat a large reason per duplicate.
-		// Match the same trimmed IDs as the ordinary list, once per snapshot.
-		seen := make(map[string]bool, len(cases), context.temp_allocator)
-		for item in cases {
-			id := strings.trim_space(item.case_id)
-			if id == "" || id in seen do return {}
-			seen[id] = true
-		}
 		mutes, lerr = rejection_case_snapshot()
 		if lerr != "" do return {}
 	}

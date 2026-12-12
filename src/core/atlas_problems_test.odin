@@ -4851,9 +4851,9 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 		// before expanding reasons, without removing any stored history.
 		rows := strings.builder_make(context.temp_allocator)
 		strings.write_string(&rows, `{"version":1,"cases":[`)
-		for i in 0 ..< ATLAS_CASES_MAX_CASES {
-			if i > 0 do strings.write_byte(&rows, ',')
-			strings.write_string(&rows, `{"case_id":"duplicate","source_kind":"tool_problem","severity_tier":2}`)
+		strings.write_string(&rows, `{"case_id":" duplicate ","status":"resolved","source_kind":"tool_problem","severity_tier":2}`)
+		for _ in 1 ..< ATLAS_CASES_MAX_CASES {
+			strings.write_string(&rows, `,{"case_id":"duplicate","source_kind":"tool_problem","severity_tier":2}`)
 		}
 		strings.write_string(&rows, `]}`)
 		mute := fmt.tprintf(`{{"entries":[{{"id":"mute","target_surface":"case","signature":"duplicate","expires_ts":%d,"reason":"%s"}}]}}`, now + 86400, strings.repeat("x", 1024, context.temp_allocator))
@@ -4863,8 +4863,18 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 		if !refresh(t, db_path) do return
 		offer, _ := window_msg_parse(exchange(&win, "", "case.offer"))
 		if !testing.expect(t, offer.case_nonce > 0) do return
-		rejected := exchange(&win, window_msg_case(7, offer.case_nonce), "case.snapshot")
-		testing.expect(t, strings.contains(rejected, `"data":null`), "ambiguous duplicate mute binding")
+		// Only one row matches the explicit filter, but its trimmed ID is
+		// ambiguous in the store even before a private pull rejects the capture.
+		filtered := window_msg_command(Atlas_Cases_List{status = "resolved", include_muted = true, evidence = true}, "cases")
+		for after in ([]bool{false, true}) {
+			if after {
+				rejected := exchange(&win, window_msg_case(7, offer.case_nonce), "case.snapshot")
+				testing.expect(t, strings.contains(rejected, `"data":null`), "ambiguous duplicate mute binding")
+			}
+			ordinary := exchange(&win, filtered, `"id":"cases"`)
+			testing.expect(t, strings.contains(ordinary, `"count":1,`) && strings.contains(ordinary, `"muted":true`))
+			no_evidence(t, ordinary)
+		}
 		testing.expect_value(t, atlas_cases_count_fast(), ATLAS_CASES_MAX_CASES)
 		unchanged, mute_err := os.read_entire_file(rejection_store_path(), context.temp_allocator)
 		testing.expect(t, mute_err == nil && string(unchanged) == mute)

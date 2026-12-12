@@ -98,6 +98,7 @@ Atlas_Case :: struct {
 	baseline_uses:          int,
 	baseline_rate:          f64,
 	current_hits:           int,
+	fix:                    Atlas_Fix_Target, // transient; only from the combined detector
 	observed_days:          int, // transient: only the detector which set current_hits may set this
 	current_uses:           int,
 	current_rate:           f64,
@@ -187,6 +188,9 @@ Atlas_Case_Observation :: struct {
 
 @(private = "file")
 Atlas_Cases_Cache :: struct {
+	digest: [32]u8,
+	fix_db: ^sq.DB,
+	fix_version, fix_tick: i64,
 	meta:  Learning_Store_Cache,
 	store: Atlas_Cases_Store,
 }
@@ -307,6 +311,8 @@ atlas_cases_sort :: proc(cases: []Atlas_Case) {
 @(private = "package")
 atlas_case_clone :: proc(c: Atlas_Case, a: runtime.Allocator) -> Atlas_Case {
 	out := c
+	out.fix.key = strings.clone(c.fix.key, a)
+	out.fix.tool = strings.clone(c.fix.tool, a)
 	out.case_id = strings.clone(c.case_id, a)
 	out.source_kind = strings.clone(c.source_kind, a)
 	out.status = strings.clone(c.status, a)
@@ -448,6 +454,7 @@ atlas_cases_io_counts_for_test :: proc() -> (reads, writes: int) {
 
 @(private = "package")
 atlas_cases_reset_for_test :: proc() {
+	atlas_fix_watch_db(nil, 0, 0)
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
 	atlas_case_reject()
@@ -531,9 +538,11 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator, cache
 		atlas_case_reject()
 	}
 	atlas_cases_disk_reads += 1
-	root, empty, rerr := learning_store_read(path, "atlas-cases.json", ATLAS_CASES_MAX_BYTES)
+	digest: [32]u8
+	root, empty, rerr := learning_store_read(path, "atlas-cases.json", ATLAS_CASES_MAX_BYTES, &digest)
 	if rerr != "" do return store, rerr
 	if empty {
+		atlas_cases_cache.digest = digest
 		atlas_cases_cache_store_locked(file, store)
 		return store, ""
 	}
@@ -743,6 +752,7 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator, cache
 		append(&store.cases, c)
 	}
 
+	atlas_cases_cache.digest = digest
 	atlas_cases_cache_store_locked(file, store)
 	return store, ""
 }
@@ -911,6 +921,9 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 		cb := strings.builder_make(context.temp_allocator)
 		atlas_case_write_json(&cb, c)
 		serialized[i] = strings.to_string(cb)
+		if c.fix.policy != 0 && c.fix.row != learning_store_digest(serialized[i]) {
+			store.cases[i].fix = {} // even a same-second transition revokes this exact revision
+		}
 	}
 
 	total_bytes := len(prefix) + len(footer)
@@ -935,6 +948,7 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 
 	wok, werr := learning_store_write(&atlas_cases_cache.meta, real_dir, path, strings.to_string(b))
 	if wok {
+		atlas_cases_cache.digest = learning_store_digest(strings.to_string(b))
 		atlas_cases_disk_writes += 1
 		file, _ := learning_store_stat(path)
 		atlas_cases_cache_store_locked(file, store^)
@@ -989,6 +1003,7 @@ atlas_cases_upsert :: proc(
 	if lerr != "" do return {}, false, lerr
 
 	norm := c
+	norm.fix = {}
 	norm.observed_days = 0 // upserts are not detector observations
 	norm.case_id = cid
 	norm.severity_tier = atlas_case_clamp_tier(c.severity_tier)
@@ -2892,6 +2907,7 @@ atlas_cases_sync_from_problems :: proc(
 	store.observation = observation
 	idx_by_id := make(map[string]int, len(store.cases) + len(detected), context.temp_allocator)
 	for &existing, i in store.cases {
+		existing.fix = {}
 		existing.observed_days = 0
 		idx_by_id[existing.case_id] = i
 	}
@@ -2908,6 +2924,7 @@ atlas_cases_sync_from_problems :: proc(
 
 		tag := atlas_problem_detector_tag(p.detector)
 		cid := atlas_case_make_id(tag, {p.detector, p.group_key}, context.temp_allocator)
+		_, collision := detected_ids[cid]
 		detected_ids[cid] = {}
 
 		src_kind := (p.detector == "subagent_failure_spike" || p.detector == "rate_limit_hotspot") ? "swarm_health" : "tool_problem"
@@ -3029,7 +3046,14 @@ atlas_cases_sync_from_problems :: proc(
 		// Set on the exact row whose detector, full counter query and hits were
 		// accepted above, even when no persistent field changed.
 		if observation.step_s > 0 && p.detector == "recurring_failure" && p.group_key != "" {
-			store.cases[idx_by_id[cid]].observed_days = p.days
+			row := &store.cases[idx_by_id[cid]]
+			row.observed_days, row.fix = p.days, {}
+			if !collision && p.fix.policy != 0 && row.status == "observed" && row.counter_query == cquery && row.linked_proposal_id == "" {
+				b := strings.builder_make(context.temp_allocator)
+				atlas_case_write_json(&b, row^)
+				row.fix = p.fix
+				row.fix.row = learning_store_digest(strings.to_string(b))
+			}
 		}
 		synced += 1
 		append(&lift_checks, Auto_Lift_Check{cid = cid, rate = rate, tier = tier})
@@ -3152,7 +3176,94 @@ atlas_cases_list_apply :: proc(c: Atlas_Cases_List, caller: Caller) -> (Result, 
 	return atlas_cases_project(c, caller, status_filter, kind_filter), false
 }
 
-// Private native pulls share the whole projection, never the mutating command.
+// data_version has meaning only on the original connection. Keep at most
+// one idle read-only handle, never a transaction. All access after handoff
+// (including replacement/shutdown) is serialized by atlas_cases_mu.
+@(private = "package")
+atlas_fix_db_version :: proc(db: ^sq.DB) -> i64 {
+	st, err := sq.prepare(db, "PRAGMA data_version")
+	if err != "" || st == nil do return 0
+	defer sq.finalize(st)
+	if sq.step(st) != sq.ROW do return 0
+	return sq.column_int64(st, 0)
+}
+
+@(private = "package")
+atlas_fix_watch_db :: proc(db: ^sq.DB, version, tick: i64) {
+	sync.guard(&atlas_cases_mu)
+	cache := &atlas_cases_cache
+	if cache.fix_db != nil do sq.close(cache.fix_db)
+	if db != nil do sq.busy_timeout(db, 0)
+	cache.fix_db, cache.fix_version, cache.fix_tick = db, version, tick
+}
+
+@(private = "file")
+atlas_fix_db_current_locked :: proc(tick: i64) -> bool {
+	cache := &atlas_cases_cache
+	return cache.fix_tick == tick && tick > atlas_case_rejected_through() && tick == sync.atomic_load(&atlas_case_synced_ns) &&
+	       cache.fix_db != nil && cache.fix_version != 0 && atlas_fix_db_version(cache.fix_db) == cache.fix_version
+}
+
+@(private = "file")
+atlas_case_scope_current :: proc(obs: Atlas_Case_Observation) -> bool {
+	sc, err := memory_resolve_search_scope({kind = .Internal}, {})
+	// Unlike memory_db_path, this never creates the data directory.
+	dir := data_dir(context.temp_allocator)
+	if dir != "" do dir = fs_real(dir)
+	path := fmt.tprintf("%s/%s", dir, MEMORY_DB_NAME)
+	sb, ok := memory_lstat(obs.snap.db_path)
+	return dir != "" && err == "" && sc == obs.snap.scope && !sc.all_accounts && !sc.is_project_tab && sc.project_path == "" && sc.allow_pi &&
+	       path == obs.snap.db_path && ok && posix.S_ISREG(sb.st_mode) && u64(sb.st_ino) == obs.inode && atlas_learning_active() &&
+	       obs.snap.accounts_gen == claude_accounts_gen && atlas_case_observation_current(obs.snap.now_s, obs.snap.observed_tick._nsec)
+}
+
+@(private = "file")
+atlas_case_fix_eligible :: proc(c: Atlas_Case) -> bool {
+	f := c.fix
+	return c.status == "observed" && c.source_kind == "tool_problem" && c.target_kind == "recurring_failure" &&
+	       c.normalizer_ver == TOOL_CALLS_NORMALIZER_VER && c.linked_proposal_id == "" && c.observed_days > 0 &&
+	       !c.unverified_source && !c.core_stamped && c.origin_project_id == 0 && f.row != {} &&
+	       f.policy == ATLAS_FIX_POLICY && f.schema == TOOL_CALLS_SCHEMA_VER && f.normalizer == c.normalizer_ver &&
+	       f.hits == c.current_hits && f.opportunities >= f.hits && f.hits > 0 && f.key != "" && f.tool != "" &&
+	       c.counter_query == fmt.tprintf("detector=recurring_failure;key=%s", f.key)
+}
+
+@(private = "package")
+ATLAS_FIX_STALE :: "The detector observation changed or expired. Refresh Cases after the next detector pass."
+
+// Core thread at dispatch, dequeue and harvest; the worker checks the
+// immutable scope and atomic revocation barriers, not the live account UI.
+@(private = "package")
+atlas_case_fix_read :: proc(cid: string, req: Atlas_Fix_Request, worker := false) -> (c: Atlas_Case, snap: Atlas_Problems_Refresh_Snap, rejection: u64, err: string) {
+	if req.mount != sync.atomic_load(&atlas_fix_mount) || (!worker && !atlas_fix_native_current(req)) do return {}, {}, 0, ATLAS_FIX_STALE
+	obs: Atlas_Case_Observation
+	{
+		sync.guard(&atlas_cases_mu)
+		cache := &atlas_cases_cache
+		if !cache.meta.valid || !atlas_fix_db_current_locked(req.capture) ||
+		   !learning_store_matches(cache.meta.file.path, cache.digest) { return {}, {}, 0, ATLAS_FIX_STALE }
+		obs = cache.store.observation
+		if obs.snap.observed_tick._nsec != req.capture || obs.step_s <= 0 || !obs.snap.learning_active ||
+		   obs.snap.retention_days < ATLAS_PROBLEMS_DEFAULT_DAYS || len(cache.store.cases) > ATLAS_CASES_MAX_CASES { return {}, {}, 0, ATLAS_FIX_STALE }
+		obs.snap = atlas_problems_refresh_snap_clone(obs.snap, obs.snap.db_path, context.temp_allocator)
+		for item in cache.store.cases {
+			if strings.trim_space(item.case_id) != cid do continue
+			if c.case_id != "" || item.case_id != cid || !atlas_case_fix_eligible(item) do return {}, {}, 0, ATLAS_FIX_STALE
+			c = atlas_case_clone(item, context.temp_allocator)
+		}
+	}
+	if c.case_id == "" || !atlas_case_observation_current(obs.snap.now_s, req.capture) do return {}, {}, 0, ATLAS_FIX_STALE
+	if !worker && !atlas_case_scope_current(obs) {
+		atlas_case_reject(req.capture)
+		return {}, {}, 0, ATLAS_FIX_STALE
+	}
+	rejection = rejection_fix_revision(c)
+	if rejection == 0 || (!worker && rejection != atlas_fix_native_revision(req)) {
+		return {}, {}, 0, "Case muted or rejection history changed. Check mutes and refresh Cases."
+	}
+	return c, obs.snap, rejection, ""
+}
+
 // Clone the observation and rows together, before resolving scope or checking mutes.
 @(private = "package")
 atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, kind_filter: string, capture: i64 = 0) -> Result {
@@ -3170,15 +3281,7 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 	evidence := false
 	if c.evidence && atlas_case_window() && caller.kind == .UI && caller.tab_id == 0 &&
 	   !caller_from_hub(caller) && !caller_from_web(caller) && obs.step_s > 0 && obs.snap.observed_tick._nsec > atlas_case_rejected_through() {
-		sc, err := memory_resolve_search_scope({kind = .Internal}, {})
-		// Unlike memory_db_path, this never creates the data directory.
-		dir := data_dir(context.temp_allocator)
-		if dir != "" do dir = fs_real(dir)
-		path := fmt.tprintf("%s/%s", dir, MEMORY_DB_NAME)
-		sb, ok := memory_lstat(obs.snap.db_path)
-		evidence = dir != "" && err == "" && sc == obs.snap.scope && !sc.all_accounts && !sc.is_project_tab && sc.project_path == "" && sc.allow_pi &&
-		           path == obs.snap.db_path && ok && posix.S_ISREG(sb.st_mode) && u64(sb.st_ino) == obs.inode && atlas_learning_active() &&
-		           obs.snap.accounts_gen == claude_accounts_gen && atlas_case_observation_current(obs.snap.now_s, obs.snap.observed_tick._nsec)
+		evidence = atlas_case_scope_current(obs)
 		if !evidence do atlas_case_reject(obs.snap.observed_tick._nsec)
 	}
 	if evidence {
@@ -3195,6 +3298,12 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 		}
 	}
 	if read_only && !evidence do return {}
+	fixes := false
+	if evidence && caller.case_fix.capture == obs.snap.observed_tick._nsec && atlas_fix_native_current(caller.case_fix) {
+		sync.guard(&atlas_cases_mu)
+		fixes = atlas_fix_db_current_locked(obs.snap.observed_tick._nsec) && atlas_cases_cache.meta.valid &&
+		        learning_store_matches(atlas_cases_cache.meta.file.path, atlas_cases_cache.digest)
+	}
 
 	cases := make([dynamic]Atlas_Case, 0, len(store.cases), context.temp_allocator)
 	for item in store.cases {
@@ -3238,6 +3347,12 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 		append(&rows, row)
 	}
 
+	// Do not grant a run merely for registering a watch or receiving an offer.
+	revision: u64
+	if fixes {
+		revision = rejection_fix_revision({})
+		fixes = revision != 0
+	}
 	out_count := min(len(rows), max_out)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"count":%d,"total":%d,"muted_count":%d,"last_curator_scan_ts":%d,"curator_inventory":`,
@@ -3266,6 +3381,7 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 		   item.target_kind == "recurring_failure" && item.normalizer_ver == TOOL_CALLS_NORMALIZER_VER &&
 		   !item.unverified_source && !item.core_stamped && item.origin_project_id == 0 && item.observed_days > 0 {
 			fmt.sbprintf(&b, `,"observed_hits":%d,"observed_days":%d`, item.current_hits, item.observed_days)
+			if fixes && atlas_case_fix_eligible(item) do fmt.sbprintf(&b, `,"observed_opportunities":%d`, item.fix.opportunities)
 		}
 		if row.muted {
 			fmt.sbprintf(&b, `,"mute_expires_ts":%d`, row.mute_entry.expires_ts)
@@ -3282,6 +3398,7 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 	}
 	strings.write_string(&b, `]}`)
 	if read_only && !atlas_case_observation_current(obs.snap.now_s, capture) do return {}
+	if fixes && !atlas_fix_native_bind(caller.case_fix, revision) do return {}
 	return {ok = true, data = strings.to_string(b)}
 }
 

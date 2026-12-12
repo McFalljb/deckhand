@@ -1355,6 +1355,12 @@ atlas_runner_is_live_current_locked :: proc(key: string) -> bool {
 @(private = "file")
 atlas_runner_dequeue_refusal :: proc(r: ^Review_Async_Run) -> string {
 	if !atlas_learning_active() do return "Atlas learning is off or paused"
+	if ctx := r.investigate_ctx; ctx != nil && ctx.fix.capture != 0 {
+		if why := investigate_fix_check(ctx); why != "" {
+			ctx.err_msg = ATLAS_FIX_STALE
+			return why
+		}
+	}
 	if r.priority == .Auto_Investigate { // an on-demand join promotes the priority: no auto gates then
 		if !state.settings.atlas_auto_investigate do return "auto-investigation was turned off"
 		if atlas_health_is_paused_for(r.model) do return "Harness Health is paused for the investigator model"
@@ -1385,7 +1391,10 @@ atlas_runner_start_next_locked :: proc(refused: ^[dynamic]^Review_Async_Run) {
 	if r == nil do return
 	review_current_run = r
 	sync.atomic_store(&review_run_active, true)
-	when ODIN_TEST { if atlas_runner_test_on_start != nil do atlas_runner_test_on_start(r) }
+	when ODIN_TEST {
+		if atlas_runner_test_on_start != nil do atlas_runner_test_on_start(r)
+		if investigate_scripted && r.investigate_ctx != nil do return
+	}
 	r.th = thread.create_and_start_with_poly_data(r, review_run_worker)
 	if r.th == nil {
 		ended := time.now()._nsec / 1_000_000_000

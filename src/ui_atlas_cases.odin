@@ -51,6 +51,8 @@ Atlas_Case_Inv_Phase :: enum u8 {
 Atlas_Case_Inv :: struct {
 	case_id:    string, // heap
 	phase:      Atlas_Case_Inv_Phase,
+	fix_capture, fix_watch: i64,
+	fix_revision: u64,
 	async:      Client_Async, // a separate core's first reply
 	request_id: u64, // the core's id for the run (its finished event's)
 	link:       rawptr, // client.sock it was queued over (nil in process): its finished event comes only there
@@ -553,9 +555,28 @@ atlas_case_inv_fail :: proc(i: int, msg: string) {
 }
 
 @(private = "file")
-atlas_case_investigate :: proc(idx: int) {
+atlas_case_fix_available :: proc(c: core.Atlas_Wire_Case) -> bool {
+	list, watch := &atlas_cases.list, &atlas_cases.watch
+	return c.observed_opportunities >= c.observed_hits && c.observed_hits > 0 && c.observed_days > 0 && list.step_s > 0 &&
+	       c.status == "observed" && c.source_kind == "tool_problem" && c.target_kind == "recurring_failure" &&
+	       c.linked_proposal_id == "" && atlas_case_section(c) == .Main && !atlas_cases.invalidated &&
+	       watch.id > 0 && watch.link == rawptr(client.sock) && atlas_cases_watch_visible() && core.atlas_learning_active() &&
+	       core.atlas_case_observation_current(list.observed_at, list.observed_tick_ns)
+}
+
+@(private = "file")
+atlas_case_fix_current :: proc(e: ^Atlas_Case_Inv) -> bool {
+	if e.fix_capture == 0 do return true
+	if e.fix_watch != atlas_cases.watch.id || e.fix_revision != atlas_cases.revision || e.fix_capture != atlas_cases.list.observed_tick_ns do return false
+	for c in atlas_cases.list.cases do if c.case_id == e.case_id do return atlas_case_fix_available(c)
+	return false
+}
+
+@(private = "file")
+atlas_case_investigate :: proc(idx: int, scoped := false) {
 	c := atlas_case_at(idx)
 	if c == nil || !atlas_case_can_investigate(c^) || atlas_case_investigating(c^) do return
+	if scoped && (!atlas_case_fix_available(c^) || atlas_cases_mutating() || atlas_page.res[.Cases].load.async.active) do return
 	heap := runtime.heap_allocator()
 	cid := strings.clone(c.case_id, context.temp_allocator)
 	i := atlas_case_inv_index(cid)
@@ -568,9 +589,13 @@ atlas_case_investigate :: proc(idx: int) {
 	atlas_load_str_set(&e.err, "")
 	e.phase, e.request_id, e.position, e.result = .Sending, 0, 0, {}
 	cmd := core.Atlas_Investigate{case_id = cid}
+	e.fix_capture, e.fix_watch, e.fix_revision = 0, 0, 0
+	if scoped {
+		e.fix_capture, e.fix_watch, e.fix_revision = atlas_cases.list.observed_tick_ns, atlas_cases.watch.id, atlas_cases.revision
+	}
 	if client_separate() {
-		atlas_cases_watch_discard()
-		_, _, err := client_async_start(&e.async, cmd)
+		if !scoped do atlas_cases_watch_discard()
+		_, _, err := client_async_start(&e.async, cmd, case_watch = e.fix_watch, fix_capture = e.fix_capture)
 		if err != "" do atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", err))
 		return
 	}
@@ -587,7 +612,15 @@ atlas_case_inv_first :: proc(i: int, r: core.Result, rid: u64) {
 		return
 	}
 	if !r.pending {
+		if e.fix_capture != 0 {
+			atlas_case_inv_fail(i, "No scoped run was confirmed. Refresh Cases and try again.")
+			return
+		}
 		atlas_case_inv_done(i, r)
+		return
+	}
+	if e.fix_capture != 0 && (rid == 0 || !atlas_case_fix_current(e)) {
+		atlas_case_inv_fail(i, "Observation changed. Refresh Cases and try again.")
 		return
 	}
 	if rid == 0 { // queued, but no request id: no finished event can ever match it
@@ -599,7 +632,7 @@ atlas_case_inv_first :: proc(i: int, r: core.Result, rid: u64) {
 	_ = atlas_decode_temp(r.data, &q)
 	e.phase, e.request_id, e.position = .Queued, rid, q.position
 	e.link = client_separate() ? rawptr(client.sock) : nil
-	atlas_res_refresh(.Cases) // its status is investigating now
+	if e.fix_capture == 0 do atlas_res_refresh(.Cases) // only ordinary Investigate writes the Case
 	app.redraw = true
 }
 
@@ -620,7 +653,17 @@ atlas_case_inv_done :: proc(i: int, r: core.Result) {
 		atlas_case_inv_fail(i, "Investigation failed: could not read the finding")
 		return
 	}
+	if (w.routing.outcome == "unverified") != (e.fix_capture != 0) ||
+	   (e.fix_capture != 0 && (!atlas_case_fix_current(e) || w.case_id != e.case_id || w.routing.proposal_id != "")) {
+		atlas_case_inv_fail(i, "Observation changed. Refresh Cases and try again.")
+		return
+	}
 	e.phase, e.result = .Done, w
+	if e.fix_capture != 0 {
+		toast_show("Fix investigation returned an unverified finding. Nothing was applied.")
+		app.redraw = true
+		return
+	}
 	toast_show(fmt.tprintf("Investigation finished: %s", atlas_case_verdict_label(w.finding.verdict)))
 	atlas_res_refresh(.Cases)
 	atlas_overview_refresh()
@@ -671,7 +714,7 @@ atlas_cases_tick :: proc() -> bool {
 		if e.phase != .Sending || !e.async.active do continue
 		rid := client.pending[e.async.req_id] or_else 0 // client_async_poll takes it with the result
 		status, r := client_async_poll(&e.async, ATLAS_ACTION_TIMEOUT)
-		atlas_cases_action_result(status, r)
+		if e.fix_capture == 0 do atlas_cases_action_result(status, r)
 		#partial switch status {
 		case .Pending:
 			sending = true
@@ -690,6 +733,12 @@ atlas_cases_tick :: proc() -> bool {
 	// ended (a lost connection, a core restart), nothing will ever finish it here.
 	for i := 0; i < len(atlas_cases.invs); i += 1 {
 		e := &atlas_cases.invs[i]
+		if e.fix_capture != 0 && (e.phase == .Queued || e.phase == .Done) && !atlas_case_fix_current(e) {
+			e.result = {}
+			atlas_case_inv_fail(i, "Observation changed. Refresh Cases and try again.")
+			changed = true
+			continue
+		}
 		if e.phase != .Queued || e.link == nil do continue
 		if rawptr(client.sock) == e.link && !client.lost do continue
 		atlas_case_inv_fail(i, ATLAS_CASE_INV_LINK_LOST)
@@ -855,6 +904,10 @@ atlas_cases_kbd_key :: proc(hit: Hit_Atlas) -> u64 {
 	case .Case_Inbox:
 		if c := atlas_case_at(hit.idx); c != nil {
 			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%s", c.case_id, c.linked_proposal_id)) | 1
+		}
+	case .Case_Investigate_Fix:
+		if c := atlas_case_at(hit.idx); c != nil {
+			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%d", c.case_id, atlas_cases.revision)) | 1
 		}
 	case .Case_Investigate, .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Case_Fix_Preview, .Case_Details_Toggle, .Prob_Open_Finding, .Prob_Occ_Toggle:
 		if c := atlas_case_at(hit.idx); c != nil do return hash.fnv64a(transmute([]u8)c.case_id) | 1
@@ -1139,6 +1192,9 @@ atlas_case_row :: proc(i: int, w: f32) {
 				fmt.tprintf("%.2f s/hit from session time ÷ tool calls", list.step_s)
 			atlas_wrap_text(fmt.tprintf("Case evidence · %d indexed hits on %d days · 14 days through %s · all projects, default accounts at cutoff + pi",
 				c.observed_hits, c.observed_days, atlas_fmt_local_ts(list.observed_at)), inner, th.text_secondary, 4)
+			if atlas_case_fix_available(c^) {
+				atlas_wrap_text(fmt.tprintf("%d observed hits / %d eligible calls of the affected tool, including successes and probes. Investigate for Fix uses this scope only.", c.observed_hits, c.observed_opportunities), inner, th.text_secondary, 4)
+			}
 			atlas_wrap_text(fmt.tprintf("Estimated step cost: %.1f s total · %s", list.step_s * f64(c.observed_hits), basis), inner, th.text_secondary, 3)
 		}
 
@@ -1160,6 +1216,9 @@ atlas_case_row :: proc(i: int, w: f32) {
 			if atlas_case_can_investigate(c^) {
 				busy := atlas_case_investigating(c^)
 				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_inv", u32(i)), label = busy ? "Investigating…" : "Investigate", hit = {what = .Case_Investigate, idx = i}, disabled = busy})
+				if !busy && !atlas_cases_mutating() && !atlas_page.res[.Cases].load.async.active && atlas_case_fix_available(c^) {
+					append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_inv_fix", u32(i)), label = "Investigate for Fix", hit = {what = .Case_Investigate_Fix, idx = i, uval = atlas_cases.revision}})
+				}
 			}
 			if c.severity_tier != 1 { // Harness / MCP Breakage: never muted (the core refuses)
 				busy := atlas_op_in_flight(.Case_Mute, c.case_id)
@@ -1234,6 +1293,8 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 	case .Failed:
 		ui_err_line(e.err, w, max_lines = 3)
 	case .Done:
+		if !atlas_case_fix_current(e) do return
+		if e.fix_capture != 0 do atlas_wrap_text("Fix investigation · unverified · not tracked", w, th.text_secondary, 2)
 		f := &e.result.finding
 		fw := max(px(60), w - px(2 * SP_2))
 		if clay.UI(clay.ID("atlas_case_find", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel, border_col = with_alpha(th.accent, 0.45))) {
@@ -1263,7 +1324,7 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 				if !ref.verified do continue
 				append(&refs, ref.from_turn == ref.to_turn ? fmt.tprintf("%s#%d", ref.session_id, ref.from_turn) : fmt.tprintf("%s#%d-%d", ref.session_id, ref.from_turn, ref.to_turn))
 			}
-			atlas_case_ref_chips(refs[:], fmt.tprintf("%s·finding", c.case_id), fw, "atlas_ev_casef", u32(i), label = "Verified evidence:")
+			atlas_case_ref_chips(refs[:], fmt.tprintf("%s·finding", c.case_id), fw, "atlas_ev_casef", u32(i), label = e.fix_capture != 0 ? "Cited hit turns:" : "Verified evidence:")
 			if e.result.total_citations > 0 {
 				atlas_wrap_text(fmt.tprintf("%d of %d citations checked against the sessions", e.result.verified_citations, e.result.total_citations), fw, th.text_muted, 1)
 			}
@@ -1362,9 +1423,11 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_cases_details_toggle(h.idx)
 	case .Case_Investigate:
 		atlas_case_investigate(h.idx)
+	case .Case_Investigate_Fix:
+		if h.uval == atlas_cases.revision do atlas_case_investigate(h.idx, scoped = true)
 	case .Prob_Open_Finding:
 		if c := atlas_case_at(h.idx); c != nil {
-			if i := atlas_case_inv_index(c.case_id); i >= 0 && atlas_cases.invs[i].result.finding_md_path != "" {
+			if i := atlas_case_inv_index(c.case_id); i >= 0 && atlas_case_fix_current(&atlas_cases.invs[i]) && atlas_cases.invs[i].result.finding_md_path != "" {
 				atlas_open_file_path(atlas_cases.invs[i].result.finding_md_path, "finding.md")
 			}
 		}

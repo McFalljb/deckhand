@@ -1947,3 +1947,57 @@ cases_watch_rapid_remount :: proc(t: ^testing.T) {
 	fresh, cmd := ct_cmd(&h, "atlas_cases_list")
 	testing.expect(t, fresh != "" && strings.contains(cmd, `"case_watch"`) && atlas_cases.watch.id > watch, "visible again without a watch")
 }
+
+@(test)
+cases_fix_investigation_is_private_and_transient :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	fresh :: proc(h: ^CT_Harness, uses: int) -> i64 {
+		atlas_res_refresh(.Cases, evidence = true)
+		id, _ := ct_cmd(h, "atlas_cases_list")
+		tick := time.tick_now()._nsec
+		ct_reply(h, id, fmt.tprintf(`"ok":true,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":1,"total":1,"cases":[{{"case_id":"case_err_000000000001","source_kind":"tool_problem","target_kind":"recurring_failure","status":"observed","observed_hits":3,"observed_days":2,"observed_opportunities":%d}}]}}`, time.time_to_unix(time.now()), tick, uses))
+		return tick
+	}
+	_ = fresh(&h, 0)
+	_ = ct_render()
+	testing.expect(t, !ct_found("atlas_case_inv_fix", 0) && ct_found("atlas_case_inv", 0))
+	old := Hit_Atlas{what = .Case_Investigate_Fix, idx = 0, uval = atlas_cases.revision}
+	tick := fresh(&h, 6)
+	text := ct_render()
+	testing.expectf(t, strings.contains(text, "3 observed hits / 6 eligible calls") && ct_found("atlas_case_inv_fix", 0), "not offered: %s", text)
+	atlas_cases_click(old)
+	testing.expect(t, ct_none(&h, "case.investigate"))
+	old.uval = atlas_cases.revision
+	atlas_cases_click(old)
+	id, payload := ct_cmd(&h, "case.investigate")
+	if !testing.expect(t, id != "" && payload == core.window_msg_case_fix(id, "case_err_000000000001", atlas_cases.watch.id, tick)) do return
+	atlas_cases_click(old)
+	ct_reply(&h, id, `"ok":true,"pending":true,"data":{"case_id":"case_err_000000000001","position":0}`, 91)
+	testing.expect(t, len(ct_sent(&h)) == 0, "no duplicate submit or implicit list reload")
+	answer :: `{"type":"finished","request_id":91,"result":{"ok":true,"data":{"case_id":"case_err_000000000001","finding":{"verdict":"real_problem","summary":"Scoped diagnosis","fix":{"kind":"fix_brief","content":"Suggested change"}},"routing":{"outcome":"unverified"}}}}`
+	ct_send(&h, answer)
+	shown := ct_render()
+	for part in ([]string{"unverified", "not tracked", "Scoped diagnosis", "Suggested change"}) do testing.expectf(t, strings.contains(shown, part), "missing %s: %s", part, shown)
+	_ = fresh(&h, 4)
+	testing.expect(t, !strings.contains(ct_render(), "Scoped diagnosis"))
+	old.uval = atlas_cases.revision
+	atlas_cases_click(old)
+	id, _ = ct_cmd(&h, "case.investigate")
+	ct_reply(&h, id, `"ok":true,"pending":true`, 91)
+	_ = fresh(&h, 6)
+	ct_send(&h, answer)
+	testing.expect(t, !strings.contains(ct_render(), "Scoped diagnosis"), "late completion attached to a different observation")
+	client.hidden = true
+	atlas_cases_watch_check()
+	_ = ct_render()
+	testing.expect(t, !ct_found("atlas_case_inv_fix", 0) && ct_found("atlas_case_inv", 0))
+}

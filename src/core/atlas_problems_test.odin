@@ -4948,3 +4948,52 @@ atlas_case_observation_scope_and_timing :: proc(t: ^testing.T) {
 	_, _, valid := atlas_case_step_totals(db, scope, now)
 	testing.expect(t, !valid, "query failure must not become a 30-second estimate")
 }
+
+@(test)
+atlas_fix_capture_closed_window_and_bridge :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := ap_test_dir("fix-coverage")
+	defer { os.remove_all(dir); delete(dir) }
+	db, err := memory_open_db(fmt.tprintf("%s/index.db", dir), from_worker = true)
+	if !testing.expect(t, err == "" && db != nil) do return
+	peer := ap_insert_source(db, {path = fmt.tprintf("%s/peer", dir), harness = "pi", tool_calls_ver = TOOL_CALLS_SCHEMA_VER})
+	defer sq.close(db)
+	now := time.time_to_unix(time.now())
+	snap := Atlas_Problems_Refresh_Snap{scope = {allow_pi = true, claude_account = "default"}, now_s = now}
+	pi := ap_insert_source(db, {path = fmt.tprintf("%s/a", dir), harness = "pi", tool_calls_ver = TOOL_CALLS_SCHEMA_VER})
+	cl := ap_insert_source(db, {path = fmt.tprintf("%s/b", dir), harness = "claude", account_id = "default", tool_calls_ver = TOOL_CALLS_SCHEMA_VER})
+	other := ap_insert_source(db, {path = fmt.tprintf("%s/c", dir), harness = "claude", account_id = "other", tool_calls_ver = TOOL_CALLS_SCHEMA_VER})
+	start := (now - 14*86400)*1000
+	for tool in ([]string{"bash", "read"}) {
+		for i in 0 ..< 3 {
+			ap_insert_call(db, {source_id = i == 0 ? pi : peer, ts_ms = i == 0 ? start : now*1000, tool_name = tool, is_error = true, err_sig = fmt.tprintf("%s:exit_2", tool), turn_idx = 1})
+		}
+	}
+	for src in ([]i64{pi, cl}) do ap_insert_call(db, {source_id = src, ts_ms = start, call_id_hash = 42, is_bridge_id = true, is_polling = true})
+	ap_insert_call(db, {source_id = cl, ts_ms = start, call_id_hash = 43, is_bridge_id = true, is_error = true, is_benign_err = true})
+	ap_insert_call(db, {source_id = other, ts_ms = start})
+	ap_insert_call(db, {source_id = pi, ts_ms = start-1})
+	ap_insert_call(db, {source_id = pi, ts_ms = now*1000+1})
+	for n in ([]int{0, 20_000}) {
+		if n > 0 {
+			testing.expect_value(t, sq.exec(db, fmt.tprintf(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<%d)
+				INSERT INTO tool_calls(source_id,ts_ms,tool_id) SELECT %d,%d,(SELECT id FROM tool_strings WHERE val='bash') FROM seq`, n, pi, start)), "")
+		}
+		testing.expect_value(t, sq.exec(db, "BEGIN DEFERRED"), "")
+		total: i64
+		probs, partial, why := atlas_problems_detect_ex(db, snap.scope, 14, "", now, 0, TOOL_CALLS_RETENTION_DAYS, manage_txn = false, out_cur_tot = &total)
+		testing.expectf(t, why == "" && !partial && total == i64(8+n), "combined: %s %d", why, total)
+		started := time.tick_now()
+		testing.expect(t, atlas_fix_capture(db, snap, probs[:], total))
+		fmt.printf("scoped tally: %d indexed calls in %v\n", total, time.tick_since(started))
+		sq.rollback(db)
+		got := 0
+		for p in probs {
+			if p.detector != "recurring_failure" do continue
+			got += 1
+			testing.expect(t, p.fix.key == p.group_key && p.fix.hits == 3 && p.fix.tool != "")
+			testing.expect_value(t, p.fix.opportunities, p.fix.tool == "bash" ? n+5 : 3)
+		}
+		testing.expect_value(t, got, 2)
+	}
+}

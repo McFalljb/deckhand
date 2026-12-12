@@ -116,6 +116,7 @@ Window_Link :: struct {
 		visible_serial: u64, // only after this window explicitly reported hidden:false
 		nonce: i64, // belongs to the connection; replacing or cancelling a watch never resets it
 		id, capture: i64, // one replaceable offer; capture stays on this end
+		fix_revision: u64, // rejection snapshot of the latest completed native projection
 		available: bool,
 	},
 	sent:       State_Sent, // what the window's replica holds
@@ -200,6 +201,33 @@ link_case_visible :: proc() -> bool {
 	return link.has_facts && !link.facts.hidden && link.serial != 0 && link.case_watch.visible_serial == link.serial
 }
 
+@(private = "package")
+Atlas_Fix_Request :: struct {
+	mount: u64,
+	watch, capture: i64,
+}
+
+@(private = "package")
+atlas_fix_mount: u64 // atomic: worker checks revocation without dereferencing a window
+
+@(private = "package")
+atlas_fix_native_current :: proc(req: Atlas_Fix_Request) -> bool {
+	return atlas_case_window() && link_case_visible() && req.mount == sync.atomic_load(&atlas_fix_mount) && req.watch > 0 &&
+	       link.case_watch.id == req.watch && req.capture > 0 && link.case_watch.capture == req.capture
+}
+
+@(private = "package")
+atlas_fix_native_bind :: proc(req: Atlas_Fix_Request, revision: u64) -> bool {
+	if !atlas_fix_native_current(req) || revision == 0 do return false
+	link.case_watch.fix_revision = revision
+	return true
+}
+
+@(private = "package")
+atlas_fix_native_revision :: proc(req: Atlas_Fix_Request) -> u64 {
+	return atlas_fix_native_current(req) ? link.case_watch.fix_revision : 0
+}
+
 // A read is never a command, even to an old peer. Consume the exact offer
 // once. A superseded request still gets an empty answer to release the slot.
 @(private = "file")
@@ -212,7 +240,9 @@ link_case_read :: proc(caller: Caller, watch, nonce: i64) {
 		capture := w.capture
 		if atlas_learning_active() && !atlas_case_fallback_active() &&
 		   capture == sync.atomic_load(&atlas_case_synced_ns) && capture > atlas_case_rejected_through() {
-			r := atlas_cases_project({include_muted = true, evidence = true}, caller, "", "", capture)
+			native := caller
+			native.case_fix = {sync.atomic_load(&atlas_fix_mount), watch, capture}
+			r := atlas_cases_project({include_muted = true, evidence = true}, native, "", "", capture)
 			if !r.ok || len(r.data) > ATLAS_CASE_SNAPSHOT_MAX_BYTES {
 				atlas_case_reject(capture)
 			} else if capture == sync.atomic_load(&atlas_case_synced_ns) && capture > atlas_case_rejected_through() {
@@ -405,7 +435,7 @@ window_link_flush :: proc(sweep := false) {
 		if w.id > 0 && link_case_visible() && atlas_learning_active() && !atlas_case_fallback_active() {
 			if capture := sync.atomic_load(&atlas_case_synced_ns); capture > max(w.capture, ns) {
 				w.nonce += 1
-				w.capture, w.available = capture, true
+				w.capture, w.available, w.fix_revision = capture, true, 0
 				if !link_send(fmt.tprintf(`{{"v":%d,"type":"case.offer","watch":%d,"nonce":%d}}`, PROTOCOL_VERSION, w.id, w.nonce)) {
 					cw.sock_close(link.sock)
 					return
@@ -796,6 +826,15 @@ window_request_parse :: proc(text: string) -> (id: string, r: Window_Request, er
 	return id, r, ""
 }
 
+window_msg_case_fix :: proc(id, case_id: string, watch, capture: i64) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"v":%d,"type":"case.investigate","watch":%d,"capture":%d,"id":`, PROTOCOL_VERSION, watch, capture)
+	json_quote(&b, id)
+	strings.write_string(&b, `,"case_id":`); json_quote(&b, case_id)
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
 // Nonce zero ends the watch; positive acknowledges one offer with a pull.
 window_msg_case :: proc(watch, nonce: i64) -> string {
 	return fmt.tprintf(`{{"v":%d,"type":"case.read","watch":%d,"nonce":%d}}`, PROTOCOL_VERSION, watch, nonce)
@@ -1155,12 +1194,29 @@ link_message :: proc(text: string) -> (command: bool) {
 			case Editor_Tab, Markdown_Tab, Browser_Tab: window_view_open(t.id, t.kind)
 			}
 		}
+	case "case.investigate":
+		// Never encode this as a command: an older peer must not accidentally
+		// start the ordinary all-account investigation. Keep its authority gate.
+		command = true
+		caller := link_command_caller(obj)
+		cid := string(obj["case_id"].(json.String) or_else "")
+		if id == "" || cid == "" || len(cid) > 64 || !link_case_native(obj, caller) {
+			link_reply_now(id, fail(ATLAS_FIX_STALE), 0)
+			return
+		}
+		caller.case_fix = {sync.atomic_load(&atlas_fix_mount), i64(obj["watch"].(json.Integer) or_else 0), i64(obj["capture"].(json.Integer) or_else 0)}
+		if !atlas_fix_native_current(caller.case_fix) || link.case_watch.fix_revision == 0 {
+			link_reply_now(id, fail(ATLAS_FIX_STALE), 0)
+			return
+		}
+		link_run(Atlas_Investigate{case_id = cid}, caller, id, true, "")
 	case "case.read":
 		caller := link_command_caller(obj)
 		if !link_case_native(obj, caller) do return
 		watch := i64(obj["watch"].(json.Integer) or_else 0)
 		nonce := i64(obj["nonce"].(json.Integer) or_else -1)
 		if nonce == 0 && watch == link.case_watch.id {
+			sync.atomic_add(&atlas_fix_mount, 1)
 			link.case_watch.id, link.case_watch.available = 0, false
 		} else if nonce > 0 {
 			link_case_read(caller, watch, nonce)
@@ -1204,7 +1260,8 @@ link_message :: proc(text: string) -> (command: bool) {
 				// Register BEFORE dispatch: a worker may finish during this read.
 				if watch > 0 {
 					w := &link.case_watch
-					w.id, w.capture, w.available = watch, sync.atomic_load(&atlas_case_synced_ns), false
+					w.id, w.capture, w.available, w.fix_revision = watch, sync.atomic_load(&atlas_case_synced_ns), false, 0
+					caller.case_fix = {sync.atomic_add(&atlas_fix_mount, 1) + 1, watch, w.capture}
 				}
 				if link.case_reject_sent == nil do link.case_reject_sent = atlas_case_rejected_through()
 			}
@@ -1230,6 +1287,7 @@ link_message :: proc(text: string) -> (command: bool) {
 			if "hidden" in facts && !f.hidden && link_case_native(obj, link_command_caller(obj)) {
 				link.case_watch.visible_serial = link.serial
 			} else {
+				if link.case_watch.id > 0 do sync.atomic_add(&atlas_fix_mount, 1)
 				link.case_watch = {nonce = link.case_watch.nonce}
 			}
 		}

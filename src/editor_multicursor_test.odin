@@ -317,25 +317,8 @@ multicursor_cmd_d_guard_and_actions :: proc(t: ^testing.T) {
 	context.allocator = tk_window_reset()
 	state.layout.left_open = true
 
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	dir := fmt.aprintf("%s/deckhand-mc-guard-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	os.make_directory_all(dir)
-	defer {
-		os.remove_all(dir)
-		delete(dir)
-	}
-	real_dir := core.fs_real(dir)
-
-	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("mcproj")}
-	append(&state.projects, p)
-	state.selected_project = p.id
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s-mc"), cwd = strings.clone(real_dir), title = strings.clone("MC")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
+	real_dir := core.tk_dir(t, "deckhand-mc-guard")
+	core.tk_shell_session(real_dir)
 
 	// Non-editor tab (shell): editor_takes_cmd_d() MUST be false, pane_key(⌘D) MUST split!
 	testing.expect(t, !editor_takes_cmd_d(), "shell tab: Cmd+D not taken by editor")

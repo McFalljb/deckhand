@@ -186,15 +186,7 @@ project_search_background_worker_cancellation_and_show_file :: proc(t: ^testing.
 	ps_write(target_file, "package p\nline two\nline three\nunique_final_target :: proc() {}\nline five\n")
 
 	// Set up a project and an open session on this Mac.
-	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("proj")}
-	append(&state.projects, p)
-	state.selected_project = p.id
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(real_dir), title = strings.clone("Work")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
+	core.tk_shell_session(real_dir)
 
 	sync.atomic_store(&ps_test_wakes, 0)
 	core.platform.wake = proc() {sync.atomic_add(&ps_test_wakes, 1)}
@@ -473,15 +465,7 @@ project_search_reopen_after_esc_cancel_reruns_stale_query :: proc(t: ^testing.T)
 	real_dir := core.fs_real(dir)
 	ps_write(fmt.tprintf("%s/a.odin", dir), "package a\nalpha_token :: 1\nbeta_token :: 2\n")
 
-	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(real_dir), label = strings.clone("proj")}
-	append(&state.projects, p)
-	state.selected_project = p.id
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(real_dir), title = strings.clone("Work")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
+	core.tk_shell_session(real_dir)
 
 	// 1) Complete a search for alpha_token.
 	project_search_open()

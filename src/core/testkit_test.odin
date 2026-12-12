@@ -147,3 +147,17 @@ tk_undoes_at_the_end :: proc(t: ^testing.T) {
 	_, unset := os.lookup_env("DECKHAND_TK_UNSET", context.temp_allocator)
 	testing.expect(t, !unset)
 }
+
+// Project 1 at cwd, and session 10 in it on screen with one exited shell tab (11): a desk the editor
+// and the project search open files on. Strings from context.allocator.
+tk_shell_session :: proc(cwd: string) {
+	p := Project{id = 1, group = .Projects, cwd = strings.clone(cwd), label = strings.clone("proj")}
+	append(&state.projects, p)
+	state.selected_project = p.id
+	s := Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(cwd), title = strings.clone("Work")}
+	append(&s.tabs, Tab{id = 11, kind = Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
+	s.active_tab = 11
+	session_panes_init(&s)
+	append(&state.open_sessions, s)
+	state.current_session = 10
+}

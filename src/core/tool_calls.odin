@@ -2458,17 +2458,18 @@ tc_result_head_tail :: proc(mem_red_out: string, alloc: runtime.Allocator) -> st
 // other tool's arguments (memory_tool_format_generic_args). TOOL_SECRET_REDACTED_OP, with no
 // result either, for a call that touches a secret path (tc_path_is_secret_wide) and a shell command
 // the memory index treats as printing or setting secrets (memory_shell_cmd_is_secret_denied), both
-// checked on the whole command.
+// checked on the whole command. A command that only sets variables (`export A=1`, `env A=1 cmd`,
+// `A=1 cmd`) is kept, with each value redacted unless its name is never a secret (tc_ct_assignments).
 @(private = "file")
 tc_call_args_text :: proc(canon_name, op_class, red_shell_cmd: string, inp: json.Value, home, real_home: string, alloc: runtime.Allocator) -> string {
 	if op_class == TOOL_SECRET_REDACTED_OP do return TOOL_SECRET_REDACTED_OP
 	red := ""
 	if tc_is_shell_tool(canon_name) {
 		cmd := memory_tool_extract_shell_cmd(inp)
-		if memory_shell_cmd_is_secret_denied(cmd) || memory_shell_cmd_has_secret_path(cmd, home, real_home, tc_path_is_secret_wide) {
+		if memory_shell_cmd_is_secret_denied(cmd, assign_ok = true) || memory_shell_cmd_has_secret_path(cmd, home, real_home, tc_path_is_secret_wide) {
 			return TOOL_SECRET_REDACTED_OP
 		}
-		red = red_shell_cmd
+		red = tc_ct_assignments(red_shell_cmd)
 	} else if memory_tool_is_edit_write(canon_name) {
 		paths := memory_tool_extract_edit_paths(inp)
 		for p in paths do if tc_path_is_secret_wide(p, home, real_home) do return TOOL_SECRET_REDACTED_OP
@@ -2563,6 +2564,7 @@ tc_ct_has_fold :: proc(s, lower_sub: string) -> bool {
 @(private = "file")
 tc_ct_secret_name :: proc(name: string) -> bool {
 	if strings.equal_fold(name, "sig") do return true
+	if name == "PWD" || name == "OLDPWD" do return false // the shell's folder, not a password
 	for w in ([?]string{"key", "token", "secret", "pwd", "cred", "cookie", "session", "signature"}) {
 		if tc_ct_has_fold(name, w) do return true
 	}
@@ -2764,6 +2766,153 @@ tc_ct_flag_values :: proc(s: string) -> string {
 		strings.write_string(&b, TC_CT_REDACTED)
 		last = c[1]
 	}
+	strings.write_string(&b, s[last:])
+	return strings.to_string(b)
+}
+
+// Variables whose value is never a secret: a shell assignment to any other name has its value
+// redacted (tc_ct_assignments), so an innocently named variable holding a secret is still caught.
+@(private = "file")
+tc_ct_env_allowed :: proc(name: string) -> bool {
+	switch name {
+	case "PATH", "HOME", "PWD", "TMPDIR", "SHELL", "TERM", "LANG", "EDITOR", "CC", "CXX", "CFLAGS", "LDFLAGS",
+	     "NODE_ENV", "RUST_LOG", "RUST_BACKTRACE", "DEBUG", "CI", "PORT",
+	     // seen often on a measured day, each a flag, count, path, zone, editor or separator:
+	     "TZ", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "GIT_EDITOR", "IFS", "DECKHAND_NO_CEF", "UNIT_JOBS":
+		return true
+	}
+	return strings.has_prefix(name, "LC_")
+}
+
+// Where a shell word ends: at unquoted blank or ; | & < > ( ), past quotes, \ escapes, `...`,
+// $(...) and ${...}.
+@(private = "file")
+tc_ct_word_end :: proc(s: string, i: int) -> int {
+	i := i
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r', ';', '|', '&', '<', '>', '(', ')':
+			return i
+		case '\\':
+			i += 2
+		case '\'', '`':
+			q := s[i]
+			i += 1
+			for i < len(s) && s[i] != q do i += 1
+			i += 1
+		case '"':
+			i += 1
+			for i < len(s) && s[i] != '"' {
+				if s[i] == '\\' do i += 1
+				i += 1
+			}
+			i += 1
+		case '$':
+			if i + 1 < len(s) && (s[i + 1] == '(' || s[i + 1] == '{') {
+				open, close := s[i + 1], s[i + 1] == '(' ? u8(')') : u8('}')
+				nest := 1
+				i += 2
+				for i < len(s) && nest > 0 {
+					if s[i] == open do nest += 1
+					else if s[i] == close do nest -= 1
+					else if s[i] == '\\' do i += 1
+					i += 1
+				}
+			} else {
+				i += 1
+			}
+		case:
+			i += 1
+		}
+	}
+	return min(i, len(s))
+}
+
+// The values of a shell command's variable assignments: NAME=value at the start of a segment, after
+// `export`, and after `env` and its flags, each redacted unless tc_ct_env_allowed(NAME). Heredoc
+// bodies are skipped (code, not commands).
+@(private = "file")
+tc_ct_assignments :: proc(s: string) -> string {
+	State :: enum {Lead, Export, Env, Rest}
+	st := State.Lead
+	skip_next := false
+	heredoc := "" // the delimiter of a heredoc whose body starts at the next line
+	b := strings.builder_make(context.temp_allocator)
+	last, i := 0, 0
+	for i < len(s) {
+		c := s[i]
+		switch c {
+		case ' ', '\t', '\r':
+			i += 1
+			continue
+		case '\n':
+			i += 1
+			st = .Lead
+			if heredoc != "" {
+				for i < len(s) {
+					le := i
+					for le < len(s) && s[le] != '\n' do le += 1
+					line := strings.trim_space(s[i:le])
+					i = min(le + 1, len(s))
+					if line == heredoc do break
+				}
+				heredoc = ""
+			}
+			continue
+		case ';', '|', '(', ')':
+			i += 1
+			st = .Lead
+			continue
+		case '&':
+			i += 1
+			if i < 2 || (s[i - 2] != '>' && s[i - 2] != '<') do st = .Lead // not 2>&1
+			continue
+		case '<', '>':
+			if c == '<' && strings.has_prefix(s[i:], "<<") && !strings.has_prefix(s[i:], "<<<") {
+				j := i + 2
+				if j < len(s) && s[j] == '-' do j += 1
+				for j < len(s) && (s[j] == ' ' || s[j] == '\t') do j += 1
+				e := tc_ct_word_end(s, j)
+				heredoc = strings.trim(s[j:e], "'\"\\")
+				i = max(e, i + 2)
+				continue
+			}
+			i += 1
+			continue
+		}
+		a := i
+		i = max(tc_ct_word_end(s, i), i + 1)
+		word := s[a:i]
+		if st == .Rest do continue
+		if skip_next {
+			skip_next = false
+			continue
+		}
+		if eq := strings.index_byte(word, '='); eq > 0 && memory_shell_is_name(word[:eq]) {
+			if eq + 1 < len(word) && !tc_ct_env_allowed(word[:eq]) {
+				strings.write_string(&b, s[last:a + eq + 1])
+				strings.write_string(&b, TC_CT_REDACTED)
+				last = i
+			}
+			continue
+		}
+		if strings.has_prefix(word, "-") {
+			if st == .Env && (word == "-u" || word == "-C" || word == "--unset" || word == "--chdir") do skip_next = true
+			if st != .Lead do continue
+		}
+		if st == .Export do continue // a name being exported
+		switch word[strings.last_index_byte(word, '/') + 1:] {
+		case "export":
+			st = .Export
+		case "env":
+			st = .Env
+		case "sudo", "doas", "{", "!", "if", "then", "elif", "else", "while", "until", "do":
+			st = .Lead
+		case:
+			if !strings.has_prefix(word, "-") do st = .Rest
+		}
+	}
+	if last == 0 do return s
 	strings.write_string(&b, s[last:])
 	return strings.to_string(b)
 }

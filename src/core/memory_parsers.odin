@@ -372,8 +372,11 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 // outputs, container inspection, a secret piped to a login) across pipes, chains, subshells `$(...)`
 // / `` `...` ``, wrappers (`sudo`, `doas`, `nice`, `stdbuf`, `su`, `ssh`, `command`), inline env
 // dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
+// assign_ok (call_text, which redacts assignments' values itself): an `export` that only assigns
+// (`export A=1 B`) and an `env` that only sets variables for a command (`env -i -u X A=1 cmd`, the
+// command still judged) are not denied; a bare `env`, `export`, `export -p` and the rest still are.
 @(private = "package")
-memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
+memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0, assign_ok := false) -> bool {
 	if cmd == "" do return false
 	if depth > 4 do return true
 	if strings.contains(cmd, "process.env") || strings.contains(cmd, "os.environ") || strings.contains(cmd, "ENV[") ||
@@ -387,6 +390,39 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 		if len(toks) == 0 do continue
 		fi := memory_shell_cmd_start_idx(toks[:])
 		if fi >= len(toks) do continue
+		if assign_ok {
+			env_loop: for fi < len(toks) && strings.to_lower(toks[fi][strings.last_index_byte(toks[fi], '/') + 1:], context.temp_allocator) == "env" {
+				j := fi + 1
+				for j < len(toks) {
+					a := toks[j]
+					switch {
+					case a == "-i" || a == "-" || a == "--ignore-environment":
+						j += 1
+					case a == "-u" || a == "--unset" || a == "-C" || a == "--chdir":
+						j += 2
+					case strings.has_prefix(a, "-u") || strings.has_prefix(a, "--unset=") || strings.has_prefix(a, "--chdir="):
+						j += 1
+					case strings.has_prefix(a, "-"):
+						break env_loop // another flag (-0, -S, ...): judged as env
+					case memory_shell_is_assignment(a):
+						j += 1
+					case:
+						fi = j + memory_shell_cmd_start_idx(toks[j:])
+						continue env_loop
+					}
+				}
+				break // no command: it prints the environment
+			}
+			if fi >= len(toks) do continue
+			if strings.to_lower(toks[fi][strings.last_index_byte(toks[fi], '/') + 1:], context.temp_allocator) == "export" && fi + 1 < len(toks) {
+				only_names := true
+				for a in toks[fi + 1:] {
+					eq := strings.index_byte(a, '=')
+					if !memory_shell_is_name(eq >= 0 ? a[:eq] : a) do only_names = false // also -p, -n, -f
+				}
+				if only_names do continue
+			}
+		}
 		raw_exe := toks[fi]
 		if strings.has_prefix(raw_exe, "#") do continue // a comment or a heredoc's shebang line, not a command
 		sl := strings.last_index_byte(raw_exe, '/')
@@ -527,13 +563,13 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 		case "bash", "sh", "zsh", "dash", "fish":
 			for a, ai in args {
 				if (a == "-c" || a == "-lc" || a == "-cl" || a == "--command") && ai + 1 < len(args) {
-					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
+					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1, assign_ok) do return true
 				}
 			}
 		case "su":
 			for a, ai in args {
 				if (a == "-c" || a == "--command") && ai + 1 < len(args) {
-					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
+					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1, assign_ok) do return true
 				}
 			}
 		case "ssh":
@@ -549,11 +585,29 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 			if ai < len(args) do ai += 1 // destination host
 			if ai < len(args) {
 				remote := strings.join(args[ai:], " ", context.temp_allocator)
-				if memory_shell_cmd_is_secret_denied(remote, depth + 1) do return true
+				if memory_shell_cmd_is_secret_denied(remote, depth + 1, assign_ok) do return true
 			}
 		}
 	}
 	return false
+}
+
+// A shell variable name: [A-Za-z_][A-Za-z0-9_]*.
+@(private = "package")
+memory_shell_is_name :: proc(s: string) -> bool {
+	if s == "" || (s[0] >= '0' && s[0] <= '9') do return false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') do return false
+	}
+	return true
+}
+
+// NAME=value with a valid NAME.
+@(private = "package")
+memory_shell_is_assignment :: proc(tok: string) -> bool {
+	eq := strings.index_byte(tok, '=')
+	return eq > 0 && memory_shell_is_name(tok[:eq])
 }
 
 @(private = "package")

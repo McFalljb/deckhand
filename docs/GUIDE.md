@@ -2760,12 +2760,15 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   for 60 days (an edit's or write's paths only, never the text it writes), and the first and last
   KB of the output of a failed call and its three neighbours on each side for 30 days. A call that
   touches a secret path (judged by its text, so a symlink to one is not caught), or a command that
-  prints or sets secrets (such as `env`, `export`, `sops -d`, `aws configure get`, `vault read`,
-  `terraform output` or `kubectl create secret`), is kept as `<secret_redacted>` with no output;
-  the rest has home paths as `~` and secrets redacted (key, token and password values whatever
-  their length, auth headers and cookies, URL passwords, webhook URLs, and long random-looking
-  strings, though not hex up to 40 characters such as git hashes). Those commands also stay out
-  of memory search's tool index. `call_text` stays in this local file and is never given to an
+  prints or sets secrets (such as a bare `env`, `export -p`, `sops -d`, `aws configure get`,
+  `vault read`, `terraform output` or `kubectl create secret`), is kept as `<secret_redacted>`
+  with no output. A command that only sets variables (`export A=1`, `env A=1 cmd`, `A=1 cmd`) is
+  kept with each value redacted, unless the variable is one that never holds a secret (such as
+  `PATH`, `LANG` or `RUST_LOG`); the rest has home paths as `~` and secrets redacted (key, token
+  and password values whatever their length, auth headers and cookies, URL passwords, webhook
+  URLs, and long random-looking strings, though not hex up to 40 characters such as git hashes).
+  Commands that print or set secrets, `export` and `env` included, also stay out of memory
+  search's tool index. `call_text` stays in this local file and is never given to an
   agent. The indexer fills it for transcripts changed in the last 30 days once after the upgrade,
   in its usual background passes. Only the indexer upgrades the index's schema: a search made
   before it has answers that the index is updating—using deterministic path-hash source IDs,

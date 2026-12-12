@@ -522,6 +522,63 @@ copilot_reload_commands_isolated :: proc(t: ^testing.T) {
 	testing.expect(t, !r4.ok && r4.error == "no such Claude tab", r4.error)
 }
 
+// The Codex and Copilot settings bars: every message branch and when the bar shows, the same
+// words with the harness's name.
+@(test)
+reload_bar_codex_copilot_messages :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	prev_state, prev_waits := state, restart_waits
+	defer {state = prev_state; restart_waits = prev_waits}
+
+	Mix :: struct {idle, busy, no_bridge, queued, reloading: int}
+	Case :: struct {mix: Mix, msg: string, can: bool}
+	cases := []Case{
+		{{idle = 1, busy = 2}, "X settings changed — Restart 1 idle X tab · 2 busy when idle", true},
+		{{idle = 2}, "X settings changed — Restart 2 idle X tabs", true},
+		{{busy = 1, queued = 1}, "X settings changed — 1 busy X tab restart when idle", true},
+		{{queued = 2, reloading = 1}, "Restarting X — 2 tabs wait until idle", false},
+		{{reloading = 1, no_bridge = 1}, "Restarting 1 X tab…", false},
+		{{no_bridge = 1}, "X settings changed — 1 X tab has no conversation yet: new settings apply when you restart it", false},
+		{{no_bridge = 2}, "X settings changed — 2 X tabs have no conversation yet: new settings apply when you restart them", false},
+		{{}, "X settings changed — new X tabs use it", false},
+	}
+	for h in ([]Harness{.Codex, .Copilot}) {
+		name := h == .Codex ? "Codex" : "Copilot"
+		for c in cases {
+			state = {}
+			restart_waits = make([dynamic]Restart_Wait, context.temp_allocator)
+			state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+			s := Open_Session{id = 800, agent = .Claude, tabs = make([dynamic]Tab, context.temp_allocator)}
+			add := proc(s: ^Open_Session, h: Harness, k: int, turn := Claude_Turn.Idle, sid := "sid", queued := Reload_Op.None) {
+				for _ in 0 ..< k do append(&s.tabs, Tab{id = u64(8001 + len(s.tabs)), status = .Running, reload = {stale = true, queued = queued}, kind = Claude_Tab{harness = h, session_id = sid, turn = turn}})
+			}
+			add(&s, h, c.mix.idle)
+			add(&s, h, c.mix.busy, turn = .Working)
+			add(&s, h, c.mix.no_bridge, sid = "")
+			add(&s, h, c.mix.queued, queued = .Restart)
+			for _ in 0 ..< c.mix.reloading {
+				id := u64(8001 + len(s.tabs))
+				append(&s.tabs, Tab{id = id, status = .Exited, reload = {note = "restarting"}, kind = Claude_Tab{harness = h}})
+				append(&restart_waits, Restart_Wait{tab = id})
+			}
+			append(&state.open_sessions, s)
+			want, _ := strings.replace_all(c.msg, "X", name, context.temp_allocator)
+			msg, can := claude_reload_message(false, h)
+			testing.expect_value(t, msg, want)
+			testing.expect_value(t, can, c.can)
+			// the bar: while a tab needs it, or after an editor save; never the update bar, never once dismissed
+			testing.expect_value(t, claude_bar_shows(false, h), c.mix != {})
+			testing.expect(t, !claude_bar_shows(true, h), "no update bar")
+			info := h == .Codex ? &state.reload.codex : &state.reload.copilot
+			info.from_save = true
+			testing.expect(t, claude_bar_shows(false, h), "an editor save shows it")
+			info.dismissed = true
+			testing.expect(t, !claude_bar_shows(false, h), "dismissed")
+		}
+	}
+}
+
 @(test)
 copilot_comments_mixed_pi_vs_copilot_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()

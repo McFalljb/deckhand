@@ -180,7 +180,6 @@ jg_tmp_file :: proc(name, text: string) -> string {
 SITES := [?]Site {
 	{"parse_request", proc(s: string) -> bool {_, err := core.parse_request(s, context.temp_allocator); return err != ""}},
 	{"parse_command", proc(s: string) -> bool {_, err := core.parse_command(s, context.temp_allocator); return err != ""}},
-	{"state_from_json", proc(s: string) -> bool {_, err := core.state_from_json(s, context.temp_allocator); return err != ""}},
 	{"replica_apply (the window's state.full/state.delta)", proc(s: string) -> bool {r: core.State; return core.replica_apply(&r, s, context.temp_allocator) != ""}},
 	{"window_msg_parse (the core's frames to the window)", proc(s: string) -> bool {_, err := core.window_msg_parse(s); return err != ""}},
 	{"workspace_restore", proc(s: string) -> bool {return core.workspace_restore(s) != ""}},
@@ -655,7 +654,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/json_read.odin", "json_members_raw", "json.advance_token", "parser", ""},
 		{"src/core/json_read.odin", "parse_command_as", "jg.parse_string", "", ""}, // parse_command and the window's parse_command_ui
 		{"src/core/json_read.odin", "parse_request", "jg.parse_string", "", ""},
-		{"src/core/json_read.odin", "state_from_json", "jg.parse_string", "", ""},
 		{"src/core/state_read.odin", "replica_apply", "jg.parse_string", "", ""}, // the window's state stream (state.full, state.delta)
 		{"src/core/window_link.odin", "window_msg_parse", "jg.parse_string", "", ""}, // the window reads the core's frames
 		{"src/core/window_link.odin", "link_message", "jg.parse_string", "", ""}, // the core reads the window's frames

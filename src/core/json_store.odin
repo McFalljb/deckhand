@@ -17,6 +17,7 @@ import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -235,4 +236,67 @@ json_store_set_aside :: proc(path: string) -> string {
 	key, _ := delete_key(&store.aside, path)
 	delete(key, runtime.heap_allocator())
 	return ""
+}
+
+// The cached learning stores use the memory file guards, not the typed stores' recovery
+// policy above. Missing or blank means empty; a bad file returns an error, never a move
+// or copy on the next write. Each store holds its own lock and clones its own payload.
+@(private = "package")
+Learning_Store_File :: struct {
+	path:       string,
+	exists:     bool,
+	mtime_sec:  i64,
+	mtime_nsec: i64,
+	size:       i64,
+}
+
+@(private = "package")
+Learning_Store_Cache :: struct {
+	valid:      bool,
+	arena_init: bool,
+	arena:      virtual.Arena,
+	file:       Learning_Store_File,
+}
+
+@(private = "package")
+learning_store_stat :: proc(path: string) -> (file: Learning_Store_File, is_symlink: bool) {
+	file.path = path
+	file.exists, is_symlink, file.mtime_sec, file.mtime_nsec, file.size = file_stat_sig(path)
+	return
+}
+
+@(private = "package")
+learning_store_cache_reset :: proc(cache: ^Learning_Store_Cache, file: Learning_Store_File) -> runtime.Allocator {
+	if !cache.arena_init {
+		_ = virtual.arena_init_growing(&cache.arena)
+		cache.arena_init = true
+	} else {
+		virtual.arena_free_all(&cache.arena)
+	}
+	ca := virtual.arena_allocator(&cache.arena)
+	cache.file = file
+	cache.file.path = strings.clone(file.path, ca)
+	return ca
+}
+
+@(private = "package")
+learning_store_read :: proc(path: string, $name: string, max_bytes: int) -> (root: json.Object, empty: bool, err: string) {
+	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
+	if rerr != "" do return nil, false, rerr
+	if !exists || strings.trim_space(raw) == "" do return nil, true, ""
+	if len(raw) > max_bytes do return nil, false, name + " exceeds max size"
+	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
+	if perr != nil do return nil, false, name + " is corrupt JSON"
+	ok: bool
+	root, ok = v.(json.Object)
+	if !ok do return nil, false, name + " root must be a JSON object"
+	return root, false, ""
+}
+
+@(private = "package")
+learning_store_write :: proc(cache: ^Learning_Store_Cache, real_dir, path, body: string) -> (ok: bool, err: string) {
+	dest := fmt.tprintf("%s/%s", real_dir, filepath.base(path))
+	ok, err = memory_write_atomic(real_dir, dest, body)
+	if !ok do cache.valid = false
+	return ok, err
 }

@@ -30,13 +30,10 @@ ATLAS_BULK_UNDO_WINDOWS := [3]struct{ label: string, secs: i64 }{
 	{"Last 7d", 7 * 86400},
 }
 
+// The in-flight request owns a separate copy even when submitted from the drawer.
 Atlas_Adopt_Restore_Req :: struct {
-	id:                   string, // heap
-	source_path:          string, // heap
-	dest_path:            string, // heap
-	remove_deckhand_copy: bool,
-	force_overwrite:      bool,
-	from_confirm:         bool,
+	using item:   Atlas_Drawer_Adopt_Restore,
+	from_confirm: bool,
 }
 
 // ---- Ledger, Rejections, Adoptions, Curator ----
@@ -181,74 +178,58 @@ atlas_curator_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _:
 // ---- Adoption restore async flow (Client_Async + Atlas_Drawer_Adopt_Restore) ----
 
 atlas_adopt_confirm_set :: proc(id, source_path, dest_path: string, remove_copy, force_overwrite: bool) {
-	heap := runtime.heap_allocator()
-	id_t := strings.clone(id, context.temp_allocator)
-	src_t := strings.clone(source_path, context.temp_allocator)
-	dst_t := strings.clone(dest_path, context.temp_allocator)
-	atlas_drawer_set(Atlas_Drawer_Adopt_Restore{
-		id                   = strings.clone(id_t, heap),
-		source_path          = strings.clone(src_t, heap),
-		dest_path            = strings.clone(dst_t, heap),
+	atlas_drawer_set(atlas_adopt_restore_clone({
+		id                   = id,
+		source_path          = source_path,
+		dest_path            = dest_path,
 		remove_deckhand_copy = remove_copy,
 		force_overwrite      = force_overwrite,
-	})
+	}))
 }
 
 atlas_adopt_restore_op_clear :: proc(abandon := false) {
 	client_async_drop(&atlas_page.adopt_restore_async, abandon = abandon)
-	atlas_load_str_set(&atlas_page.adopt_restore_req.id, "")
-	atlas_load_str_set(&atlas_page.adopt_restore_req.source_path, "")
-	atlas_load_str_set(&atlas_page.adopt_restore_req.dest_path, "")
-	atlas_page.adopt_restore_req.remove_deckhand_copy = false
-	atlas_page.adopt_restore_req.force_overwrite = false
-	atlas_page.adopt_restore_req.from_confirm = false
+	atlas_adopt_restore_free(atlas_page.adopt_restore_req.item)
+	atlas_page.adopt_restore_req = {}
 }
 
 @(private = "file")
-atlas_adoption_restore_start :: proc(id, source_path, dest_path: string, remove_copy, force_overwrite, from_confirm: bool) {
-	if id == "" || atlas_page.adopt_restore_async.active do return
-	id_t := strings.clone(id, context.temp_allocator)
-	src_t := strings.clone(source_path, context.temp_allocator)
-	dst_t := strings.clone(dest_path, context.temp_allocator)
-	atlas_load_str_set(&atlas_page.adopt_restore_req.id, id_t)
-	atlas_load_str_set(&atlas_page.adopt_restore_req.source_path, src_t)
-	atlas_load_str_set(&atlas_page.adopt_restore_req.dest_path, dst_t)
-	atlas_page.adopt_restore_req.remove_deckhand_copy = remove_copy
-	atlas_page.adopt_restore_req.force_overwrite = force_overwrite
-	atlas_page.adopt_restore_req.from_confirm = from_confirm
+atlas_adoption_restore_start :: proc(item: Atlas_Drawer_Adopt_Restore, from_confirm: bool) {
+	if item.id == "" || atlas_page.adopt_restore_async.active do return
+	req := &atlas_page.adopt_restore_req
+	req^ = {item = atlas_adopt_restore_clone(item), from_confirm = from_confirm}
 	r, ready, err := client_async_start(&atlas_page.adopt_restore_async, core.Adoption_Restore{
-		id                   = id_t,
-		remove_deckhand_copy = remove_copy,
-		force_overwrite      = force_overwrite,
+		id                   = req.id,
+		remove_deckhand_copy = req.remove_deckhand_copy,
+		force_overwrite      = req.force_overwrite,
 	})
 	if err != "" {
 		atlas_adopt_restore_op_clear(abandon = false)
 		toast_show(err, err = true)
 		return
 	}
-	if ready {
-		atlas_adopt_restore_op_clear(abandon = false)
-		atlas_adoption_restore_apply(r, id_t, src_t, dst_t, remove_copy, force_overwrite, from_confirm)
-	}
+	if ready do atlas_adopt_restore_finish(.Done, r)
 }
 
-atlas_adoption_restore_apply :: proc(r: core.Result, id, source_path, dest_path: string, remove_copy, force_overwrite, from_confirm: bool) {
+atlas_adoption_restore_apply :: proc(r: core.Result, req: Atlas_Adopt_Restore_Req) {
 	if r.ok {
 		if r.pending {
 			toast_show("Could not restore adopted item — background core reply did not finish", err = true)
 			return
 		}
-		base := filepath.base(source_path)
-		msg := remove_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", base) : (dest_path == "" ? fmt.tprintf("Restored %s", base) : fmt.tprintf("Restored original %s", base))
-		if from_confirm do atlas_drawer_clear_if(Atlas_Drawer_Adopt_Restore)
+		base := filepath.base(req.source_path)
+		msg := req.remove_deckhand_copy ? fmt.tprintf("Restored %s and removed Deckhand copy", base) : (req.dest_path == "" ? fmt.tprintf("Restored %s", base) : fmt.tprintf("Restored original %s", base))
+		if req.from_confirm do atlas_drawer_clear_if(Atlas_Drawer_Adopt_Restore)
 		toast_show(msg)
 		atlas_res_invalidate({.Adoptions, .Instructions, .Skills})
 		atlas_refresh_all()
-	} else if !force_overwrite && strings.contains(r.error, "already exists at source_path") {
-		if ac, ok := &atlas_page.drawer.(Atlas_Drawer_Adopt_Restore); from_confirm && ok && ac.id == id {
+	} else if !req.force_overwrite && strings.contains(r.error, "already exists at source_path") {
+		if ac, ok := &atlas_page.drawer.(Atlas_Drawer_Adopt_Restore); req.from_confirm && ok && ac.id == req.id {
 			ac.force_overwrite = true
 		} else if atlas_drawer_can_replace(Atlas_Drawer_Adopt_Restore) {
-			atlas_adopt_confirm_set(id, source_path, dest_path, remove_copy = remove_copy, force_overwrite = true)
+			next := atlas_adopt_restore_clone(req.item)
+			next.force_overwrite = true
+			atlas_drawer_set(next)
 		} else {
 			toast_show(r.error, err = true)
 		}
@@ -261,16 +242,19 @@ atlas_adoption_restore_apply :: proc(r: core.Result, id, source_path, dest_path:
 atlas_adopt_restore_poll :: proc() -> bool {
 	status, r := client_async_poll(&atlas_page.adopt_restore_async, ATLAS_ACTION_TIMEOUT)
 	if status == .Idle || status == .Pending do return false
-	id := strings.clone(atlas_page.adopt_restore_req.id, context.temp_allocator)
-	src := strings.clone(atlas_page.adopt_restore_req.source_path, context.temp_allocator)
-	dst := strings.clone(atlas_page.adopt_restore_req.dest_path, context.temp_allocator)
-	rm := atlas_page.adopt_restore_req.remove_deckhand_copy
-	force_ow := atlas_page.adopt_restore_req.force_overwrite
-	from_conf := atlas_page.adopt_restore_req.from_confirm
-	atlas_adopt_restore_op_clear(abandon = false)
+	atlas_adopt_restore_finish(status, r)
+	return true
+}
+
+@(private = "file")
+atlas_adopt_restore_finish :: proc(status: Client_Async_Status, r: core.Result) {
+	// Detach before applying: the reply may close or replace the drawer and refresh its list.
+	req := atlas_page.adopt_restore_req
+	atlas_page.adopt_restore_req = {}
+	defer atlas_adopt_restore_free(req.item)
 	#partial switch status {
 	case .Done:
-		atlas_adoption_restore_apply(r, id, src, dst, rm, force_ow, from_conf)
+		atlas_adoption_restore_apply(r, req)
 	case .Lost:
 		toast_show(LOST_NOTE, err = true)
 	case .Timed_Out:
@@ -278,7 +262,6 @@ atlas_adopt_restore_poll :: proc() -> bool {
 		toast_show("Still running in the background — refreshing")
 		atlas_refresh_all()
 	}
-	return true
 }
 
 // ---- Activity & Audit tab layout ----
@@ -656,7 +639,7 @@ atlas_history_click :: proc(h: Hit_Atlas) -> bool {
 		if h.idx >= 0 && h.idx < len(atlas_page.adoptions) {
 			ad := atlas_page.adoptions[h.idx]
 			atlas_drawer_clear_if(Atlas_Drawer_Adopt_Restore)
-			atlas_adoption_restore_start(ad.id, ad.source_path, ad.dest_path, remove_copy = false, force_overwrite = false, from_confirm = false)
+			atlas_adoption_restore_start({id = ad.id, source_path = ad.source_path, dest_path = ad.dest_path}, from_confirm = false)
 		}
 	case .Adoption_Restore_Remove:
 		if atlas_page.adopt_restore_async.active do break
@@ -666,7 +649,7 @@ atlas_history_click :: proc(h: Hit_Atlas) -> bool {
 		}
 	case .Adoption_Restore_Confirm:
 		if ac, ok := atlas_page.drawer.(Atlas_Drawer_Adopt_Restore); ok && !atlas_page.adopt_restore_async.active {
-			atlas_adoption_restore_start(ac.id, ac.source_path, ac.dest_path, ac.remove_deckhand_copy, ac.force_overwrite, from_confirm = true)
+			atlas_adoption_restore_start(ac, from_confirm = true)
 		}
 	case .Adoption_Restore_Cancel:
 		if atlas_page.adopt_restore_async.active do break

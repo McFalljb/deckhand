@@ -260,6 +260,23 @@ Atlas_Drawer :: union {
 
 // ---- Atlas_Drawer lifecycle ----
 
+// Restore has two independent owners: the visible confirmation and the in-flight request.
+atlas_adopt_restore_clone :: proc(item: Atlas_Drawer_Adopt_Restore) -> Atlas_Drawer_Adopt_Restore {
+	heap := runtime.heap_allocator()
+	next := item
+	next.id = strings.clone(item.id, heap)
+	next.source_path = strings.clone(item.source_path, heap)
+	next.dest_path = strings.clone(item.dest_path, heap)
+	return next
+}
+
+atlas_adopt_restore_free :: proc(item: Atlas_Drawer_Adopt_Restore) {
+	heap := runtime.heap_allocator()
+	delete(item.id, heap)
+	delete(item.source_path, heap)
+	delete(item.dest_path, heap)
+}
+
 atlas_drawer_clear :: proc() {
 	heap := runtime.heap_allocator()
 	switch &d in atlas_page.drawer {
@@ -289,9 +306,7 @@ atlas_drawer_clear :: proc() {
 		delete(d.name, heap)
 		delete(d.source_path, heap)
 	case Atlas_Drawer_Adopt_Restore:
-		delete(d.id, heap)
-		delete(d.source_path, heap)
-		delete(d.dest_path, heap)
+		atlas_adopt_restore_free(d)
 	case Atlas_Drawer_Subprof_Reset:
 		delete(d.role_key, heap)
 	case Atlas_Drawer_Subprof_Adopt:

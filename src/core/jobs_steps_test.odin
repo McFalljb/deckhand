@@ -14,6 +14,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -22,22 +23,30 @@ import "core:time"
 Stx :: struct {
 	dir, notes, data, home: string,
 	old_root, old_home:     string,
+	old_wake:               proc(),
 	saved:                  Settings,
 }
+
+// Each step queues Job_Run_Done in the inbox. Keep wakes that precede the wait.
+@(private = "file")
+stx_wake: sync.Sema
 
 @(private = "file")
 STX_PI :: `#!/bin/sh
 D=@D@
 { printf '%s\n' "$@"; echo '-- end'; } >> $D/pi.args
-echo x >> $D/pi.ran
 sdir=''; sid=''; prev=''
 for a; do
 	case "$prev" in --session-dir) sdir="$a";; --session-id) sid="$a";; esac
 	prev="$a"; last="$a"
 done
 # pi keeps its session (<dir>/<time>_<id>.jsonl) once it has a message
-[ -f $D/pi.nosession ] || { mkdir -p "$sdir"; [ -n "$(ls "$sdir" | grep "_$sid.jsonl")" ] || echo '{}' > "$sdir/2026-12-10T00-00-00-000Z_$sid.jsonl"; }
-[ -f $D/pi.sleep ] && sleep $(cat $D/pi.sleep)
+session="$sdir/2026-12-10T00-00-00-000Z_$sid.jsonl"
+[ -f $D/pi.nosession ] || [ -f "$session" ] || echo '{}' > "$session"
+# For the timeout, announce the start only after there's a child to stop.
+if [ -f $D/pi.sleep ]; then sleep 20 & fi
+echo x >> $D/pi.ran
+wait
 # pi.hold: runs until the test writes pi.go (at most 20 s)
 i=0; while [ -f $D/pi.hold ] && [ ! -f $D/pi.go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done
 case "$last" in *"WRITE "*) p=${last#*WRITE }; p=${p%% *}; echo "written by pi" > "$p";; esac
@@ -60,6 +69,8 @@ stx_setup :: proc() -> (fx: Stx) {
 	os.set_env("HOME", fx.home)
 	home_root = fx.data
 	jobs_reset()
+	fx.old_wake = platform.wake
+	platform.wake = proc() {sync.sema_post(&stx_wake)}
 	fx.saved = state.settings
 	state.settings.home_dir = fx.notes
 	state.settings.jobs_paused = false
@@ -83,6 +94,7 @@ stx_done :: proc(fx: Stx) {
 	}
 	jobs_reset()
 	jobs_rows_free_all()
+	platform.wake = fx.old_wake
 	state.settings = fx.saved
 	home_root = fx.old_root
 	os.set_env("HOME", fx.old_home)
@@ -113,12 +125,13 @@ stx_row :: proc(id: string) -> ^Job_Row {
 // Waits for the job's run after `before` to end; its row then.
 @(private = "file")
 stx_wait :: proc(t: ^testing.T, id, before: string, loc := #caller_location) -> Job_Row {
-	for _ in 0 ..< 750 {
+	start := time.tick_now()
+	for time.tick_since(start) < 15 * time.Second {
 		inbox_drain()
 		jobs_watch_all()
 		run_command(Jobs_Sync{})
 		if r := stx_row(id); r != nil && !r.running && r.last_run != before do return r^
-		time.sleep(20 * time.Millisecond)
+		sync.sema_wait_with_timeout(&stx_wake, 20 * time.Millisecond) // still service the watchdog
 	}
 	testing.expectf(t, false, "%s: the run did not end", id, loc = loc)
 	return {}
@@ -515,15 +528,51 @@ jobs_steps_follow_up_without_its_session :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(meta, `{"kind":"follow-up","name":"","status":"failed"`), "meta: %s", meta)
 }
 
-// The timeout counts pi's time across the run's pi steps: two pi of 3 s each under timeout: 5s.
+// The timeout counts pi's time across the run's pi steps, not 5 s for each pi.
 @(test)
 jobs_steps_timeout_across_pi_steps :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fx := stx_setup()
 	defer stx_done(fx)
-	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("3"))
 	stx_note(fx, "t1", []string{"timeout: 5s"}, "## Prompt\nfirst", "## Prompt\nsecond")
-	r := stx_run(t, "t1")
+	res := run_command(Job_Run_Now{job = "t1"}, Caller{kind = .UI})
+	if !testing.expect(t, res.ok, res.error) do return
+	ref := jobs_run_ref("t1")
+	// Let the reader reap the first pi, but advance the scheduler clock before draining
+	// its completion (where the step's time is charged). stx_done resets the clock.
+	start := time.tick_now()
+	for time.tick_since(start) < 15 * time.Second {
+		if pid, _ := jobs_run_pid("t1"); pid == 0 do break
+		sync.sema_wait_with_timeout(&stx_wake, 20 * time.Millisecond)
+	}
+	pid, _ := jobs_run_pid("t1")
+	run, _ := job_run_by_ref(ref)
+	if !testing.expect(t, run != nil && pid == 0 && stx_pi_runs(fx) == 1, "first pi ran and was reaped") do return
+	_ = os.write_entire_file(fmt.tprintf("%s/pi.sleep", fx.dir), transmute([]u8)string("x"))
+	jobs_clock_offset += run.agent_started + 2 - jobs_now()
+	for time.tick_since(start) < 15 * time.Second {
+		inbox_drain()
+		if stx_pi_runs(fx) == 2 do break
+		sync.sema_wait_with_timeout(&stx_wake, 20 * time.Millisecond)
+	}
+	run, _ = job_run_by_ref(ref)
+	if !testing.expect(t, run != nil && run.step == 1 && stx_pi_runs(fx) == 2, "second pi started") do return
+	// jobs_now rounds to seconds. Use the actual first charge and give the watchdog
+	// exact samples either side of the boundary, independent of a wall-clock tick.
+	if !testing.expect(t, run.agent_secs >= 2 && run.agent_secs < 5, "first pi charged") do return
+	deadline := run.agent_started + 5 - run.agent_secs
+	run_watch(run, deadline - 1)
+	sync.lock(&run.mu)
+	running := run.pid > 0 && run.stop == .None
+	sync.unlock(&run.mu)
+	testing.expect(t, running, "still running after 4 s total")
+	jobs_clock_offset += deadline - jobs_now()
+	run_watch(run, deadline)
+	sync.lock(&run.mu)
+	stop := run.stop
+	sync.unlock(&run.mu)
+	testing.expect_value(t, stop, Run_Stop.Timeout)
+	r := stx_wait(t, "t1", "")
 	testing.expect_value(t, r.last_status, "timeout")
 	testing.expect_value(t, r.last_headline, "stopped: over its timeout (5s)")
 	testing.expect_value(t, stx_pi_runs(fx), 2)

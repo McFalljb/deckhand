@@ -782,6 +782,33 @@ def main():
     watch = a.timing_after_pid or os.getppid()
 
     t_start = time.monotonic()
+    only_bins = None
+    if not a.build_only:
+        tests = find_tests()
+        names = {n for _, n, _ in tests}
+        bin_of = {n: b for _, n, b in tests}
+        for n in TIMING + ALONE:
+            if n not in names:
+                sys.exit(f"unit.py: {n} is listed in TIMING or ALONE but is not a test in src/ (renamed? update the list)")
+        stems = {s for s, _, _ in tests}
+        for s in list(SPLIT) + PER_TEST:
+            if s not in stems:
+                sys.exit(f"unit.py: {s} is listed in SPLIT or PER_TEST but is not a test file in src/ (renamed? update the list)")
+        split_tests = {n for s, n, _ in tests if s in SPLIT}
+        for n in TEST_COSTS:
+            if n not in split_tests:
+                sys.exit(f"unit.py: {n} is listed in TEST_COSTS but is not a test in a SPLIT file (renamed? update the list)")
+        if a.timing_only:
+            a.only = ",".join(TIMING)
+        if a.only:
+            want = set(a.only.split(","))
+            unknown = want - names
+            if unknown:
+                sys.exit(f"unit.py: no such test: {', '.join(sorted(unknown))}")
+            tests = [t for t in tests if t[1] in want]
+            if not a.timing_only:
+                only_bins = {b for _, _, b in tests}
+
     if not a.no_build:
         b0 = time.monotonic()
         built = []
@@ -805,6 +832,8 @@ def main():
             for pkg, binary, _ in packages():
                 if a.package and pkg != a.package:
                     continue
+                if only_bins is not None and binary not in only_bins:
+                    continue
                 procs.append((binary, subprocess.Popen(build_cmd(pkg, binary))))
             bad = [binary for binary, p in procs if p.wait() != 0]
         except BaseException:
@@ -817,30 +846,6 @@ def main():
         print(f"unit: built {', '.join(built)} in {time.monotonic() - b0:.1f} s")
     if a.build_only:
         return
-
-    tests = find_tests()
-    names = {n for _, n, _ in tests}
-    bin_of = {n: b for _, n, b in tests}
-    for n in TIMING + ALONE:
-        if n not in names:
-            sys.exit(f"unit.py: {n} is listed in TIMING or ALONE but is not a test in src/ (renamed? update the list)")
-    stems = {s for s, _, _ in tests}
-    for s in list(SPLIT) + PER_TEST:
-        if s not in stems:
-            sys.exit(f"unit.py: {s} is listed in SPLIT or PER_TEST but is not a test file in src/ (renamed? update the list)")
-    split_tests = {n for s, n, _ in tests if s in SPLIT}
-    for n in TEST_COSTS:
-        if n not in split_tests:
-            sys.exit(f"unit.py: {n} is listed in TEST_COSTS but is not a test in a SPLIT file (renamed? update the list)")
-    if a.timing_only:
-        a.only = ",".join(TIMING)
-    if a.only:
-        want = set(a.only.split(","))
-        unknown = want - names
-        if unknown:
-            sys.exit(f"unit.py: no such test: {', '.join(sorted(unknown))}")
-        tests = [t for t in tests if t[1] in want]
-
 
     chunks = make_chunks(tests)
     timing = [n for _, n, _ in tests if n in TIMING]

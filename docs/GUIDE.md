@@ -3257,6 +3257,25 @@ commands, each cut around the `sleep` that matched. Redacting secrets from the s
 effort (token shapes, `key=value`, `Bearer`, `--password`/`--token` values, mysql's `-p`,
 `-u user:pass`, URL passwords), so read them before you paste them anywhere.
 
+**Guards.** A guard says, as data, what to watch for in an agent's tool calls and what to do about
+it: the commands (after `env`, `sudo`, `timeout` and the like), a subcommand, words that must or
+must not appear, a minimum `sleep`-style duration, foreground only, file path globs, or a minimum
+argument size, never a regular expression; then **remind** (the default), **block**, or one vetted
+**rewrite** (put `NAME=value` before a one-segment shell command, or set Claude Code's
+`run_in_background` or `timeout`); with a message per harness and a scope of projects, harnesses,
+roles (main session or subagent) and models. Guards live in `<data_dir>/guards.json`; only you
+change them, with `guard_set` (each change is a `guard:<id>` row in the ledger, with Undo), and
+`guard_list` shows them. Every command guardrail policy above is a guard too, a reminder with the
+same id, still edited in **Settings → Policies** (and shown read-only by `guard_list`). Deckhand
+writes the enabled guards to `<data_dir>/guards/active.json` (only your user can read it) and gives
+Claude Code tabs its path as `DECKHAND_GUARDS_FILE`, with the tab's project as
+`DECKHAND_PROJECT_ROOT`. Claude Code's Bash hook reads that file: a matching block denies the call
+with its message, a rewrite changes the command and goes on through your permission rules (a
+command with `;`, `&&`, `|` or the like is not rewritten: it gets the reminder), and a reminder
+counts toward the guard's limit per session. A missing, foreign or damaged file means no guards:
+the call goes ahead. A Claude Code tab started before this version checks the command guardrail
+policies as before until it restarts.
+
 ### Extensions & mods
 
 The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files

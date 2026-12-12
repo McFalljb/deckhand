@@ -3200,3 +3200,262 @@ hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f_en.sent), 2)
 	testing.expect_value(t, get_text(get_obj(out_obj(&c_en), "hookSpecificOutput"), "additionalContext"), nudge)
 }
+
+// ---- guards from the snapshot (src/core/guards.odin writes it; tests/guards/snapshot.json is
+// the core's own output for a fixed store) ----
+
+CLI_GUARDS_SNAPSHOT :: #load("../../tests/guards/snapshot.json", string)
+
+@(private = "file")
+guard_test_dir :: proc(name: string) -> string {
+	base_tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if base_tmp == "" do base_tmp = "/tmp"
+	d := fmt.tprintf("%s/dh-guards-%s-%d", base_tmp, name, posix.getpid())
+	os.make_directory_all(d)
+	return d
+}
+
+// A snapshot file (0600) at dir/<name> and the environment a Claude tab gets.
+@(private = "file")
+guard_test_env :: proc(dir, name, snapshot: string, project := "") -> map[string]string {
+	path := fmt.tprintf("%s/%s", dir, name)
+	os.remove(path)
+	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.WRONLY, .CREAT, .TRUNC}, {.IRUSR, .IWUSR})
+	if fd >= 0 {
+		posix.write(fd, raw_data(snapshot), uint(len(snapshot)))
+		posix.close(fd)
+	}
+	env := make(map[string]string)
+	env["DECKHAND_SOCKET"] = "/nonexistent.sock"
+	env["DECKHAND_CLAUDE_TOKEN"] = "t"
+	env["TMPDIR"] = dir
+	env["DECKHAND_GUARDS_FILE"] = path
+	if project != "" do env["DECKHAND_PROJECT_ROOT"] = project
+	return env
+}
+
+@(private = "file")
+guard_bash_input :: proc(session, cmd: string, background := false, agent_id := "", model := "") -> string {
+	ti := jw_begin()
+	jw_str(&ti, "command", cmd)
+	jw_str(&ti, "description", "a step")
+	if background do jw_raw(&ti, "run_in_background", "true")
+	w := jw_begin()
+	jw_str(&w, "session_id", session)
+	jw_str(&w, "hook_event_name", "PreToolUse")
+	jw_str(&w, "tool_name", "Bash")
+	if agent_id != "" do jw_str(&w, "agent_id", agent_id)
+	if model != "" do jw_str(&w, "model", model)
+	jw_raw(&w, "tool_input", jw_end(&ti))
+	return jw_end(&w)
+}
+
+// A snapshot of one record (the core's format).
+@(private = "file")
+guard_snapshot_of :: proc(records: ..string) -> string {
+	return strings.concatenate({`{"version":1,"hash":"sha256:x","guards":[`, strings.join(records, ",", context.temp_allocator), `]}`}, context.temp_allocator)
+}
+
+// The command_guard policies through the snapshot do what they did through policy_active: the same
+// calls record the same triggers (shadow hits included: "would have caught N calls this week"
+// counts the same Claude calls), the same reminders show, under the same caps.
+@(test)
+hook_guards_policies_as_before :: proc(t: ^testing.T) {
+	dir := guard_test_dir("parity")
+	defer os.remove_all(dir)
+	rule_nudge := [?][3]string {
+		{"prefer_rg_over_grep", "Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches.", `{"tools":["shell","shell_bg"],"shell":{"commands":["grep","egrep","fgrep"]}}`},
+		{"require_tests_before_push", "Deckhand guardrail (require_tests_before_push): Ensure the project's test suite passed on the latest commit before pushing.", `{"tools":["shell","shell_bg"],"shell":{"commands":["git"],"subcommand":["push"],"args_none":["--dry-run","-n"]}}`},
+		{"no_foreground_sleep", "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check.", `{"tools":["shell"],"shell":{"commands":["sleep"],"duration_min_s":15,"foreground_only":true}}`},
+	}
+	cmds := make([dynamic]string, context.temp_allocator)
+	cases, _ := parse_obj(CLI_NO_FOREGROUND_SLEEP_CASES)
+	for k in ([]string{"match", "no_match"}) do for c in get_arr(cases, k) do append(&cmds, string(c.(json.String)))
+	append(&cmds, "grep -rn foo src", "rg foo", "echo grep", "make test && git push", "git push --dry-run", "cat <<EOF\ngrep x\nEOF", "FOO=1 grep x | sort")
+	n_runs := 0
+	for rn in rule_nudge {
+		for shadow in ([]bool{true, false}) {
+			for bg in ([]bool{false, true}) {
+				reply := fmt.tprintf(`{{"ok":true,"data":{{"policies":[{{"id":"pol-x","kind":"command_guard","rule":"%s","threshold":1,"max_triggers_per_session":3,"shadow_mode":%v,"shadow_until_ts":0,"nudge_text":"%s"}}]}}}}`, rn[0], shadow, rn[1])
+				msg := fmt.tprintf(`{{"pi":"x","claude":"%s","codex":"x","copilot":"x","agy":"x"}}`, rn[1])
+				rec := fmt.tprintf(`{{"id":"pol-x","version":0,"action":"remind","source":"policy"%s,"match":%s,"message":%s,"scope":{{"projects":[],"harnesses":[],"roles":[],"models":[]}},"limits":{{"min_hits":1,"max_per_session":3}}}}`, shadow ? `,"shadow_until":0` : "", rn[2], msg)
+				snap_env := guard_test_env(dir, "active.json", guard_snapshot_of(rec))
+				legacy_env := make(map[string]string)
+				for k, v in snap_env do if k != "DECKHAND_GUARDS_FILE" do legacy_env[k] = v
+				for cmd, i in cmds {
+					f_old: Fake
+					f_old.replies["policy_active"] = reply
+					c_old := test_ctx(&f_old, stdin = guard_bash_input(fmt.tprintf("old-%s-%v-%v-%d", rn[0], shadow, bg, i), cmd, bg), env = legacy_env)
+					testing.expect_value(t, run(&c_old, {"hook", "policy-guard"}), 0)
+					f_new: Fake
+					c_new := test_ctx(&f_new, stdin = guard_bash_input(fmt.tprintf("new-%s-%v-%v-%d", rn[0], shadow, bg, i), cmd, bg), env = snap_env)
+					testing.expect_value(t, run(&c_new, {"hook", "policy-guard"}), 0)
+					// what reached the core, the policy_active query aside, and what Claude saw
+					old_sent := len(f_old.sent) > 0 ? f_old.sent[1:] : f_old.sent[:]
+					testing.expectf(t, len(old_sent) == len(f_new.sent), "%s shadow=%v bg=%v %q: %d records before, %d now", rn[0], shadow, bg, cmd, len(old_sent), len(f_new.sent))
+					for s, j in f_new.sent do if j < len(old_sent) do testing.expectf(t, s == old_sent[j], "%s %q: sent %s, before %s", rn[0], cmd, s, old_sent[j])
+					testing.expectf(t, strings.to_string(c_old.out) == strings.to_string(c_new.out), "%s shadow=%v %q: printed %q, before %q", rn[0], shadow, cmd, strings.to_string(c_new.out), strings.to_string(c_old.out))
+					n_runs += 1
+				}
+			}
+		}
+	}
+	testing.expect(t, n_runs > 400, "the parity run lost its cases")
+
+	// the cap: the 4th reminder in a session is not shown, and nothing is recorded for it
+	rec := `{"id":"pol-rg","version":0,"action":"remind","source":"policy","match":{"tools":["shell","shell_bg"],"shell":{"commands":["grep"]}},"message":{"claude":"Use rg."},"scope":{"projects":[],"harnesses":[],"roles":[],"models":[]},"limits":{"min_hits":1,"max_per_session":3}}`
+	env := guard_test_env(dir, "cap.json", guard_snapshot_of(rec))
+	for i in 1 ..= 4 {
+		f: Fake
+		c := test_ctx(&f, stdin = guard_bash_input("sess-cap", "grep x f"), env = env)
+		testing.expect_value(t, run(&c, {"hook", "policy-guard"}), 0)
+		testing.expect_value(t, len(f.sent), i <= 3 ? 1 : 0)
+		testing.expect_value(t, get_text(get_obj(out_obj(&c), "hookSpecificOutput"), "additionalContext"), i <= 3 ? "Use rg." : "")
+	}
+	// a shadow that ended reminds; no core: a policy's reminder is never shown unrecorded
+	ended, _ := strings.replace(rec, `"source":"policy"`, `"source":"policy","shadow_until":1000`, 1, context.temp_allocator)
+	env = guard_test_env(dir, "ended.json", guard_snapshot_of(ended))
+	f_end: Fake
+	c_end := test_ctx(&f_end, stdin = guard_bash_input("sess-ended", "grep x f"), env = env)
+	testing.expect_value(t, run(&c_end, {"hook", "policy-guard"}), 0)
+	rec_o, _ := parse_obj(len(f_end.sent) > 0 ? f_end.sent[0] : "{}")
+	testing.expect(t, is_false(rec_o, "shadow") && get_text(get_obj(out_obj(&c_end), "hookSpecificOutput"), "additionalContext") == "Use rg.", "an ended shadow reminds")
+	f_down: Fake
+	f_down.fail = "cannot connect to Deckhand"
+	c_down := test_ctx(&f_down, stdin = guard_bash_input("sess-down", "grep x f"), env = env)
+	testing.expect_value(t, run(&c_down, {"hook", "policy-guard"}), 0)
+	silent(t, &c_down)
+	testing.expect_value(t, strings.to_string(c_down.err), "")
+}
+
+// A guard's own actions: block denies (its message the reason), a rewrite changes the input and
+// keeps every other field (no permissionDecision: the user's rules still apply), a rewrite that
+// does not apply reminds, a reminder counts toward its cap in the session state; none calls the
+// core. Scope: role (agent_id: a subagent), harness, project, model.
+@(test)
+hook_guards_actions_and_scope :: proc(t: ^testing.T) {
+	dir := guard_test_dir("actions")
+	defer os.remove_all(dir)
+	scope_all := `{"projects":[],"harnesses":[],"roles":[],"models":[]}`
+	block := fmt.tprintf(`{{"id":"no-stash-drop","version":1,"action":"block","source":"guard","match":{{"tools":["shell","shell_bg"],"shell":{{"commands":["git"],"subcommand":["stash"],"args_any":["drop","pop","clear"]}}}},"message":{{"claude":"Blocked: never drop stashes."}},"scope":{{"projects":[],"harnesses":[],"roles":["subagent"],"models":[]}},"limits":{{"min_hits":1,"max_per_session":3}}}}`)
+	set_bg := fmt.tprintf(`{{"id":"long-make","version":1,"action":"rewrite","source":"guard","match":{{"tools":["shell"],"shell":{{"commands":["make"],"subcommand":["soak"]}}}},"rewrite":{{"op":"set_field","field":"run_in_background","value":true}},"message":{{"claude":"Deckhand moved the soak to the background."}},"scope":%s,"limits":{{"min_hits":1,"max_per_session":3}}}}`, scope_all)
+	remind := fmt.tprintf(`{{"id":"tail-f","version":1,"action":"remind","source":"guard","match":{{"tools":["shell"],"shell":{{"commands":["tail"],"args_any":["-f"],"foreground_only":true}}}},"message":{{"claude":"Use Monitor for a log."}},"scope":%s,"limits":{{"min_hits":1,"max_per_session":2}}}}`, scope_all)
+	// the core's own snapshot (tests/guards/snapshot.json) holds the rebase rewrite and pol-rg
+	golden := guard_snapshot_of(block, set_bg, remind)
+	core_snap := CLI_GUARDS_SNAPSHOT
+	golden_recs := core_snap[strings.index(core_snap, `"guards":[`) + len(`"guards":[`):strings.last_index(core_snap, "]")]
+	golden = strings.concatenate({golden[:len(golden) - 2], ",", golden_recs, "]}"}, context.temp_allocator)
+	env := guard_test_env(dir, "active.json", golden)
+
+	Case :: struct {
+		input:   string,
+		deny:    string, // permissionDecisionReason
+		updated: string, // the updatedInput's command ("" none)
+		bg:      bool, // updatedInput run_in_background
+		ctx:     string, // additionalContext
+		sent:    int, // calls to the core
+	}
+	cases := []Case {
+		{input = guard_bash_input("s1", "git stash drop", agent_id = "a1"), deny = "Blocked: never drop stashes."},
+		{input = guard_bash_input("s1", "git stash drop")}, // the main session: not in the guard's scope
+		{input = guard_bash_input("s1", "git rebase --continue"), updated = "GIT_EDITOR=true git rebase --continue", ctx = "Deckhand set GIT_EDITOR=true so --continue does not wait for an editor."},
+		{input = guard_bash_input("s1", "git add -A && git rebase --continue"), ctx = "Deckhand set GIT_EDITOR=true so --continue does not wait for an editor."}, // two segments: reminds
+		{input = guard_bash_input("s1", "make soak"), bg = true, ctx = "Deckhand moved the soak to the background."},
+		{input = guard_bash_input("s2", "tail -f build.log"), ctx = "Use Monitor for a log."},
+		{input = guard_bash_input("s2", "tail -f build.log &")}, // backgrounded
+		{input = guard_bash_input("s2", "tail -f other.log"), ctx = "Use Monitor for a log."},
+		{input = guard_bash_input("s2", "tail -f third.log")}, // its cap (2) reached in s2
+		{input = guard_bash_input("s3", "grep x f"), ctx = "Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches.", sent = 1}, // pol-rg (claude only), recorded
+	}
+	for c, i in cases {
+		f: Fake
+		ctx := test_ctx(&f, stdin = c.input, env = env)
+		testing.expect_value(t, run(&ctx, {"hook", "policy-guard"}), 0)
+		hso := get_obj(out_obj(&ctx), "hookSpecificOutput")
+		testing.expectf(t, get_text(hso, "permissionDecisionReason") == c.deny && (c.deny == "") == (get_text(hso, "permissionDecision") == ""), "case %d: deny %q", i, get_text(hso, "permissionDecisionReason"))
+		if c.deny != "" do testing.expect_value(t, get_text(hso, "permissionDecision"), "deny")
+		upd := get_obj(hso, "updatedInput")
+		testing.expectf(t, get_text(upd, "command") == c.updated || (c.bg && get_text(upd, "command") == "make soak"), "case %d: updatedInput %v", i, upd)
+		if upd != nil {
+			testing.expectf(t, get_text(upd, "description") == "a step", "case %d: the other fields stay", i)
+			testing.expect_value(t, is_true(upd, "run_in_background"), c.bg)
+			testing.expect_value(t, get_text(hso, "permissionDecision"), "")
+		}
+		testing.expectf(t, get_text(hso, "additionalContext") == c.ctx, "case %d: context %q, want %q", i, get_text(hso, "additionalContext"), c.ctx)
+		testing.expectf(t, len(f.sent) == c.sent, "case %d: %d calls to the core, want %d", i, len(f.sent), c.sent)
+	}
+
+	// scope: harness, project (the tab's root or under it), model
+	scoped :: proc(scope: string) -> string {
+		return fmt.tprintf(`{{"id":"scoped","version":1,"action":"block","source":"guard","match":{{"tools":["shell"],"shell":{{"commands":["rm"]}}}},"message":{{"claude":"no rm"}},"scope":%s,"limits":{{"min_hits":1,"max_per_session":3}}}}`, scope)
+	}
+	Scope_Case :: struct {
+		scope, project, model: string,
+		want:                  bool,
+	}
+	scope_cases := []Scope_Case {
+		{`{"harnesses":["claude"]}`, "", "", true},
+		{`{"harnesses":["pi","codex"]}`, "", "", false},
+		{`{"projects":["/r/a"]}`, "/r/a", "", true},
+		{`{"projects":["/r/a"]}`, "/r/a/svc", "", true},
+		{`{"projects":["/r/a"]}`, "/r/ab", "", false},
+		{`{"projects":["/r/a"]}`, "", "", false},
+		{`{"models":["haiku"]}`, "", "claude-haiku-4-5", true},
+		{`{"models":["haiku"]}`, "", "claude-sonnet-4", false},
+		{`{"models":["haiku"]}`, "", "", false},
+		{`{"roles":["main"]}`, "", "", true},
+	}
+	for sc, i in scope_cases {
+		e := guard_test_env(dir, "scope.json", guard_snapshot_of(scoped(sc.scope)), sc.project)
+		f: Fake
+		ctx := test_ctx(&f, stdin = guard_bash_input("s4", "rm -rf x", model = sc.model), env = e)
+		testing.expect_value(t, run(&ctx, {"hook", "policy-guard"}), 0)
+		testing.expectf(t, (get_text(get_obj(out_obj(&ctx), "hookSpecificOutput"), "permissionDecision") == "deny") == sc.want, "scope case %d (%s): want %v", i, sc.scope, sc.want)
+	}
+}
+
+// Fails open: no snapshot, a damaged, oversized, linked or newer one: no output, no core call. A
+// record the CLI cannot read is left out, the rest still apply.
+@(test)
+hook_guards_fail_open :: proc(t: ^testing.T) {
+	dir := guard_test_dir("failopen")
+	defer os.remove_all(dir)
+	good := `{"id":"no-rm","version":1,"action":"block","source":"guard","match":{"tools":["shell"],"shell":{"commands":["rm"]}},"message":{"claude":"no rm"},"scope":{"projects":[],"harnesses":[],"roles":[],"models":[]},"limits":{"min_hits":1,"max_per_session":3}}`
+	bad_files := []string {
+		strings.concatenate({`{"version":1,"guards":[`, good}, context.temp_allocator), // cut short
+		strings.concatenate({`{"version":2,"guards":[`, good, `]}`}, context.temp_allocator), // a newer format
+		`not json`,
+		strings.concatenate({`{"version":1,"pad":"`, strings.repeat("x", 512 * 1024, context.temp_allocator), `","guards":[`, good, `]}`}, context.temp_allocator),
+	}
+	for content, i in bad_files {
+		env := guard_test_env(dir, "bad.json", content)
+		f: Fake
+		c := test_ctx(&f, stdin = guard_bash_input("s", "rm -rf x"), env = env)
+		testing.expect_value(t, run(&c, {"hook", "policy-guard"}), 0)
+		testing.expectf(t, strings.to_string(c.out) == "" && len(f.sent) == 0, "bad snapshot %d: printed %q", i, strings.to_string(c.out))
+		testing.expect_value(t, strings.to_string(c.err), "")
+	}
+	// missing, and a link to a good one
+	env := guard_test_env(dir, "good.json", guard_snapshot_of(good))
+	env["DECKHAND_GUARDS_FILE"] = fmt.tprintf("%s/missing.json", dir)
+	f_m: Fake
+	c_m := test_ctx(&f_m, stdin = guard_bash_input("s", "rm -rf x"), env = env)
+	testing.expect_value(t, run(&c_m, {"hook", "policy-guard"}), 0)
+	silent(t, &c_m)
+	link := fmt.tprintf("%s/link.json", dir)
+	posix.symlink(strings.clone_to_cstring(fmt.tprintf("%s/good.json", dir), context.temp_allocator), strings.clone_to_cstring(link, context.temp_allocator))
+	env["DECKHAND_GUARDS_FILE"] = link
+	f_l: Fake
+	c_l := test_ctx(&f_l, stdin = guard_bash_input("s", "rm -rf x"), env = env)
+	testing.expect_value(t, run(&c_l, {"hook", "policy-guard"}), 0)
+	silent(t, &c_l)
+	// the good file itself blocks; beside a record with a regex it still does
+	regex := `{"id":"re","version":1,"action":"block","source":"guard","match":{"tools":["shell"],"shell":{"regex":"rm.*"}},"message":{"claude":"x"},"scope":{},"limits":{}}`
+	for snap in ([]string{guard_snapshot_of(good), guard_snapshot_of(regex, good)}) {
+		e := guard_test_env(dir, "good.json", snap)
+		f: Fake
+		c := test_ctx(&f, stdin = guard_bash_input("s", "rm -rf x"), env = e)
+		testing.expect_value(t, run(&c, {"hook", "policy-guard"}), 0)
+		testing.expect_value(t, get_text(get_obj(out_obj(&c), "hookSpecificOutput"), "permissionDecisionReason"), "no rm")
+	}
+}

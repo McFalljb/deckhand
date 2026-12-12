@@ -155,6 +155,9 @@ cg_sample :: proc(i, seed: int) -> Command {
 			c.args = seed == 1 ? `{"k":[1,"two"]}` : `{"secret":"pw"}`
 		case Mod_Exec:
 			c.env = seed == 1 ? `{"K":"v"}` : `{"TOKEN":"pw"}`
+		case Guard_Set:
+			c.match, c.message = `{"tools":["shell"]}`, seed == 1 ? `{"default":"x"}` : `{"claude":"y"}`
+			c.rewrite, c.scope, c.limits = `{"op":"prepend_env"}`, `{"roles":["main"]}`, `{"min_hits":2}`
 		case App_Input:
 			// one key each: the parser re-marshals each event, and an object's keys have no order
 			ev := make([]string, 2, context.temp_allocator)

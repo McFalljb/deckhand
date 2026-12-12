@@ -555,7 +555,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	}
 	append(&argv, ..args)
 	env := make([dynamic]string, context.temp_allocator)
-	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli))) // + PI_KIT_NOTES_DIR, as pi tabs get it (folders.odin)
+	append(&env, ..pi_extra_env(socket_claude_env(tab_id, cli, guards_project_root(s)))) // + PI_KIT_NOTES_DIR, as pi tabs get it (folders.odin)
 	append(&env, ..claude_account_env(ct.account, .Claude)) // its account: CLAUDE_CONFIG_DIR (none for the default)
 	if fallback != "" do append(&env, fallback)
 	claude_shots_tidy()

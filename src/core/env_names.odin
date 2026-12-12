@@ -25,6 +25,7 @@ DESK_SET_ENV := [?]string {
 	"NOTES_DIR", // the notes root again after the login profile (folders.odin NOTES_DIR_SH)
 	"JOB", "RUN", "RUN_DIR", "SCHEDULED_AT", // job runs
 	"NO_TOOLS", // Atlas tool-less background runs (review, synthesis, investigate)
+	"GUARDS_FILE", "PROJECT_ROOT", // the guard snapshot and the tab's project, for agent hooks (guards.odin)
 }
 
 // The PI_DESK_ twins set beside the new names: the ones something outside Deckhand's own code

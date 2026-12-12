@@ -236,3 +236,77 @@ guard_tool_classes :: proc(t: ^testing.T) {
 		testing.expectf(t, ok == c.ok && got == c.want, "%s %s (bg %v): got %v %v, want %v %v", c.harness, c.name, c.bg, got, ok, c.want, c.ok)
 	}
 }
+
+// The match writer gives back what the parser read (the snapshot and the store keep that form).
+@(test)
+guard_match_write_round_trip :: proc(t: ^testing.T) {
+	fx := load_cases(t, GUARD_CASES)
+	for item in fx["specs"].(json.Array) {
+		m, err := parse_guard_match(item.(json.Object)["match"], context.temp_allocator)
+		testing.expect(t, err == "")
+		b := strings.builder_make(context.temp_allocator)
+		write_guard_match(&b, m)
+		v, perr := json.parse_string(strings.to_string(b), allocator = context.temp_allocator)
+		testing.expectf(t, perr == nil, "written match is not JSON: %s", strings.to_string(b))
+		back, berr := parse_guard_match(v, context.temp_allocator)
+		testing.expectf(t, berr == "" && same_guard(m, back), "round trip changed %s", strings.to_string(b))
+	}
+}
+
+// Rewrites: the vetted ops only, env names and values in a narrow alphabet, and a command
+// rewritten only when it is one plain segment.
+@(test)
+guard_rewrites :: proc(t: ^testing.T) {
+	parse :: proc(text: string) -> (Rewrite, string) {
+		v, _ := json.parse_string(text, allocator = context.temp_allocator)
+		return parse_guard_rewrite(v, context.temp_allocator)
+	}
+	for bad in ([]string {
+			`{"op":"sed","expr":"s/a/b/"}`,
+			`{"op":"prepend_env"}`,
+			`{"op":"prepend_env","env":{}}`,
+			`{"op":"prepend_env","env":{"git_editor":"true"}}`,
+			`{"op":"prepend_env","env":{"1A":"x"}}`,
+			`{"op":"prepend_env","env":{"A":"x y"}}`,
+			`{"op":"prepend_env","env":{"A":"$(rm -rf ~)"}}`,
+			`{"op":"prepend_env","env":{"A":"x;y"}}`,
+			`{"op":"prepend_env","env":{"A":1}}`,
+			`{"op":"prepend_env","env":{"A":"x"},"only_single_segment":false}`,
+			`{"op":"prepend_env","env":{"A":"x"},"extra":1}`,
+			`{"op":"set_field","field":"command","value":"rm -rf /"}`,
+			`{"op":"set_field","field":"run_in_background","value":"yes"}`,
+			`{"op":"set_field","field":"timeout","value":0}`,
+			`{"op":"set_field","field":"timeout","value":600001}`,
+			`[]`,
+		}) {
+		_, err := parse(bad)
+		testing.expectf(t, err != "", "rewrite %s parsed", bad)
+	}
+	r, err := parse(`{"op":"prepend_env","env":{"Z_LAST":"1","GIT_EDITOR":"true"},"only_single_segment":true}`)
+	testing.expect_value(t, err, "")
+	Case :: struct {
+		cmd, want: string,
+	}
+	for c in ([]Case {
+			{"git rebase --continue", "GIT_EDITOR=true Z_LAST=1 git rebase --continue"},
+			{"  git merge --continue > log 2>/dev/null ", "GIT_EDITOR=true Z_LAST=1 git merge --continue > log 2>/dev/null"}, // a redirection is fine
+			{"git merge --continue 2>&1", ""}, // read conservatively: any `&`
+			{"git add . && git rebase --continue", ""},
+			{"git rebase --continue; echo", ""},
+			{"git rebase --continue | cat", ""},
+			{"(git rebase --continue)", ""},
+			{"echo $(git rebase --continue)", ""},
+			{"echo `x`", ""},
+			{"git rebase --continue\necho", ""},
+			{"cat <<EOF\nx\nEOF", ""},
+			{"git rebase --continue &", ""},
+			{"", ""},
+		}) {
+		got, ok := apply_prepend_env(r, c.cmd, context.temp_allocator)
+		testing.expectf(t, ok == (c.want != "") && got == c.want, "%q: got %q %v, want %q", c.cmd, got, ok, c.want)
+	}
+	sf, serr := parse(`{"op":"set_field","field":"timeout","value":120000}`)
+	testing.expect(t, serr == "" && sf.op == .Set_Field && sf.field_int == 120000)
+	_, not_env := apply_prepend_env(sf, "ls", context.temp_allocator)
+	testing.expect(t, !not_env, "set_field is not an env rewrite")
+}

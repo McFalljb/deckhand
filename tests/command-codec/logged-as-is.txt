@@ -97,6 +97,9 @@ Fs_Copy.to
 Fs_Copy_Done.err
 Fs_Copy_Done.path
 Git_Status_Done.root
+Guard_Set.action
+Guard_Set.id
+Guard_Set.status
 Harness_Install.item
 Harness_Overlay_Approve.overlay_id
 Harness_Overlay_Remove.overlay_id

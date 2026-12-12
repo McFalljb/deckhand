@@ -317,6 +317,15 @@ Fs_Copy.unique
 Goto_Line.col
 Goto_Line.line
 Goto_Line.tab_id
+Guard_Set.action
+Guard_Set.id
+Guard_Set.limits
+Guard_Set.match
+Guard_Set.message
+Guard_Set.rewrite
+Guard_Set.scope
+Guard_Set.status
+Guard_Set.why
 Harness_Overlay_Approve.overlay_id
 Harness_Overlay_Approve.reject
 Harness_Overlay_Remove.overlay_id

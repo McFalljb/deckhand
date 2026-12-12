@@ -319,3 +319,296 @@ parse_words :: proc(v: json.Value, allocator := context.allocator) -> (words: []
 	}
 	return words, ""
 }
+
+// A record's match object as canonical JSON (keys in a fixed order; what parse_guard_match reads).
+write_guard_match :: proc(b: ^strings.Builder, m: Guard_Match) {
+	strings.write_string(b, `{"tools":[`)
+	n := 0
+	for name, c in TOOL_CLASS_NAMES {
+		if c not_in m.tools do continue
+		if n > 0 do strings.write_byte(b, ',')
+		write_json_string(b, name)
+		n += 1
+	}
+	strings.write_byte(b, ']')
+	if spec, ok := m.shell.?; ok {
+		strings.write_string(b, `,"shell":{"commands":`)
+		write_words(b, spec.commands)
+		if len(spec.subcommand) > 0 {
+			strings.write_string(b, `,"subcommand":`)
+			write_words(b, spec.subcommand)
+		}
+		if len(spec.args_any) > 0 {
+			strings.write_string(b, `,"args_any":`)
+			write_words(b, spec.args_any)
+		}
+		if len(spec.args_none) > 0 {
+			strings.write_string(b, `,"args_none":`)
+			write_words(b, spec.args_none)
+		}
+		if spec.duration_min_s > 0 {
+			strings.write_string(b, `,"duration_min_s":`)
+			strings.write_f64(b, spec.duration_min_s, 'g')
+		}
+		if spec.foreground_only do strings.write_string(b, `,"foreground_only":true`)
+		strings.write_byte(b, '}')
+	}
+	if len(m.path_globs) > 0 {
+		strings.write_string(b, `,"path":{"globs":`)
+		write_words(b, m.path_globs)
+		strings.write_byte(b, '}')
+	}
+	if m.arg_bytes_min > 0 {
+		strings.write_string(b, `,"arg_bytes_min":`)
+		strings.write_int(b, m.arg_bytes_min)
+	}
+	strings.write_byte(b, '}')
+}
+
+@(private = "file")
+write_words :: proc(b: ^strings.Builder, words: []string) {
+	strings.write_byte(b, '[')
+	for w, i in words {
+		if i > 0 do strings.write_byte(b, ',')
+		write_json_string(b, w)
+	}
+	strings.write_byte(b, ']')
+}
+
+// s as a JSON string (control characters as \u escapes).
+write_json_string :: proc(b: ^strings.Builder, s: string) {
+	strings.write_byte(b, '"')
+	for i in 0 ..< len(s) {
+		c := s[i]
+		switch {
+		case c == '"': strings.write_string(b, `\"`)
+		case c == '\\': strings.write_string(b, `\\`)
+		case c < 0x20:
+			hex := "0123456789abcdef"
+			strings.write_string(b, `\u00`)
+			strings.write_byte(b, hex[c >> 4])
+			strings.write_byte(b, hex[c & 15])
+		case: strings.write_byte(b, c)
+		}
+	}
+	strings.write_byte(b, '"')
+}
+
+// ---- rewrites: a vetted list of ops, never a text edit ----
+
+Rewrite_Op :: enum u8 {
+	Prepend_Env, // NAME=value words before a one-segment shell command
+	Set_Field, // one allowlisted field of the call's input (Claude Bash: run_in_background, timeout)
+}
+
+Env_Pair :: struct {
+	name, value: string,
+}
+
+Rewrite :: struct {
+	op:          Rewrite_Op,
+	env:         []Env_Pair, // prepend_env, in the record's order
+	field:       string, // set_field
+	field_bool:  bool, // set_field run_in_background
+	field_int:   int, // set_field timeout (ms)
+}
+
+REWRITE_ENV_MAX :: 8
+REWRITE_TIMEOUT_MAX_MS :: 600_000
+
+// A record's rewrite object: {"op":"prepend_env","env":{"NAME":"value",…}} (NAME [A-Z_][A-Z0-9_]*,
+// value [A-Za-z0-9_./:-]*) or {"op":"set_field","field":"run_in_background","value":true} /
+// {"op":"set_field","field":"timeout","value":N} (ms, 1 to 600000). Strict, as parse_guard_match.
+parse_guard_rewrite :: proc(v: json.Value, allocator := context.allocator) -> (r: Rewrite, err: string) {
+	obj, is_obj := v.(json.Object)
+	if !is_obj do return {}, "rewrite is not an object"
+	op, _ := obj["op"].(json.String)
+	switch op {
+	case "prepend_env":
+		r.op = .Prepend_Env
+		for k, kv in obj {
+			if k == "only_single_segment" {
+				// always so; a record may say it, never the other way
+				if b, is_bool := kv.(json.Boolean); !is_bool || !b do return {}, "rewrite.only_single_segment can only be true"
+			} else if k != "op" && k != "env" {
+				return {}, "rewrite has an unknown key"
+			}
+		}
+		env, ok := obj["env"].(json.Object)
+		if !ok || len(env) == 0 || len(env) > REWRITE_ENV_MAX do return {}, "rewrite.env is not an object of 1 to 8 names"
+		pairs := make([dynamic]Env_Pair, 0, len(env), allocator)
+		for name, val in env {
+			s, is_str := val.(json.String)
+			if !env_name_ok(name) || !is_str || !env_value_ok(s) do return {}, "rewrite.env has a name or value outside the vetted characters"
+			append(&pairs, Env_Pair{name, s})
+		}
+		// a fixed order: what the command gets does not depend on the parser's
+		for i in 1 ..< len(pairs) {
+			for j := i; j > 0 && pairs[j].name < pairs[j - 1].name; j -= 1 do pairs[j], pairs[j - 1] = pairs[j - 1], pairs[j]
+		}
+		r.env = pairs[:]
+	case "set_field":
+		r.op = .Set_Field
+		for k in obj do if k != "op" && k != "field" && k != "value" do return {}, "rewrite has an unknown key"
+		field, _ := obj["field"].(json.String)
+		switch field {
+		case "run_in_background":
+			b, ok := obj["value"].(json.Boolean)
+			if !ok do return {}, "rewrite.value is not a boolean"
+			r.field, r.field_bool = "run_in_background", b
+		case "timeout":
+			n, ok := json_number(obj["value"])
+			if !ok || n < 1 || n > REWRITE_TIMEOUT_MAX_MS || n != f64(int(n)) do return {}, "rewrite.value is not a timeout in ms"
+			r.field, r.field_int = "timeout", int(n)
+		case:
+			return {}, "rewrite.field is not an allowlisted field"
+		}
+	case:
+		return {}, "rewrite.op is not prepend_env or set_field"
+	}
+	return r, ""
+}
+
+write_guard_rewrite :: proc(b: ^strings.Builder, r: Rewrite) {
+	switch r.op {
+	case .Prepend_Env:
+		strings.write_string(b, `{"op":"prepend_env","env":{`)
+		for p, i in r.env {
+			if i > 0 do strings.write_byte(b, ',')
+			write_json_string(b, p.name)
+			strings.write_byte(b, ':')
+			write_json_string(b, p.value)
+		}
+		strings.write_string(b, "}}")
+	case .Set_Field:
+		strings.write_string(b, `{"op":"set_field","field":`)
+		write_json_string(b, r.field)
+		strings.write_string(b, `,"value":`)
+		if r.field == "run_in_background" {
+			strings.write_string(b, r.field_bool ? "true" : "false")
+		} else {
+			strings.write_int(b, r.field_int)
+		}
+		strings.write_byte(b, '}')
+	}
+}
+
+@(private = "file")
+env_name_ok :: proc(s: string) -> bool {
+	if s == "" || len(s) > GUARD_WORD_MAX do return false
+	for c, i in transmute([]u8)s {
+		if !(c == '_' || (c >= 'A' && c <= 'Z') || (i > 0 && c >= '0' && c <= '9')) do return false
+	}
+	return true
+}
+
+@(private = "file")
+env_value_ok :: proc(s: string) -> bool {
+	if len(s) > GUARD_WORD_MAX do return false
+	for c in transmute([]u8)s {
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !ok && c != '_' && c != '.' && c != '/' && c != ':' && c != '-' do return false
+	}
+	return true
+}
+
+// A command that is one simple segment, read conservatively: none of ; & | ( ) { } ` newline, no
+// $( and no heredoc anywhere (quoted or not). Only such a command is rewritten.
+shell_single_segment :: proc(command: string) -> bool {
+	c := strings.trim_space(command)
+	if c == "" || strings.contains_any(c, ";&|(){}`\n\r") || strings.contains(c, "<<") do return false
+	return true
+}
+
+// The command with r's env words before it. Not ok: not prepend_env, or not one segment.
+apply_prepend_env :: proc(r: Rewrite, command: string, allocator := context.allocator) -> (string, bool) {
+	if r.op != .Prepend_Env || len(r.env) == 0 || !shell_single_segment(command) do return "", false
+	b := strings.builder_make(allocator)
+	for p in r.env {
+		strings.write_string(&b, p.name)
+		strings.write_byte(&b, '=')
+		strings.write_string(&b, p.value)
+		strings.write_byte(&b, ' ')
+	}
+	strings.write_string(&b, strings.trim_space(command))
+	return strings.to_string(b), true
+}
+
+// ---- model scope: the core's scope_model_matches (src/core/scope.odin), for callers without the
+// core (the CLI's hooks); src/core/guards_test.odin pins the two to the same answers ----
+
+// pattern and actual model ids, each lowercased and stripped of provider prefixes (`anthropic/`,
+// `us.openai.`) and thinking suffixes (`:high`): `*` matches all, a `*` glob, an exact match, or a
+// token-boundary family match (`haiku` matches `claude-haiku-4-5`, `qwen` matches `qwen3.5-35b`).
+model_matches :: proc(pattern, actual: string) -> bool {
+	p := normalize_model(pattern)
+	a := normalize_model(actual)
+	if p == "" || a == "" do return false
+	if p == "*" do return true
+	if strings.index_byte(p, '*') >= 0 do return star_match(p, a)
+	if a == p do return true
+	if len(p) > len(a) do return false
+	pos := 0
+	for pos <= len(a) - len(p) {
+		idx := strings.index(a[pos:], p)
+		if idx < 0 do return false
+		start := pos + idx
+		end := start + len(p)
+		left_ok := start == 0 || model_delim(a[start - 1])
+		right_ok := end == len(a) || model_delim(a[end]) || (p[len(p) - 1] >= 'a' && p[len(p) - 1] <= 'z' && a[end] >= '0' && a[end] <= '9')
+		if left_ok && right_ok do return true
+		pos = start + 1
+	}
+	return false
+}
+
+@(private = "file")
+model_delim :: proc(c: u8) -> bool {
+	return c == '-' || c == '_' || c == '.' || c == ':'
+}
+
+@(private = "file")
+normalize_model :: proc(raw: string) -> string {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	if s == "" || s == "<synthetic>" do return ""
+	if slash := strings.last_index_byte(s, '/'); slash >= 0 do s = s[slash + 1:]
+	if s == "" do return ""
+	for {
+		dot := strings.index_byte(s, '.')
+		if dot <= 0 || dot + 1 >= len(s) do break
+		provider := true
+		for c in transmute([]u8)s[:dot] do if !((c >= 'a' && c <= 'z') || c == '-' || c == '_') do provider = false
+		if !provider do break
+		s = s[dot + 1:]
+	}
+	if colon := strings.last_index_byte(s, ':'); colon > 0 && colon + 1 < len(s) {
+		switch s[colon + 1:] {
+		case "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "0":
+			s = s[:colon]
+		}
+	}
+	return strings.trim_space(s)
+}
+
+@(private = "file")
+star_match :: proc(pattern, text: string) -> bool {
+	pi, ti := 0, 0
+	star_pi, star_ti := -1, -1
+	for ti < len(text) {
+		if pi < len(pattern) && pattern[pi] == text[ti] {
+			pi += 1
+			ti += 1
+		} else if pi < len(pattern) && pattern[pi] == '*' {
+			star_pi, star_ti = pi, ti
+			pi += 1
+		} else if star_pi >= 0 {
+			pi = star_pi + 1
+			star_ti += 1
+			ti = star_ti
+		} else {
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' do pi += 1
+	return pi == len(pattern)
+}

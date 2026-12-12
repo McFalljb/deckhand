@@ -491,6 +491,21 @@ runtime_policies_save_locked :: proc(policies: []Runtime_Policy) -> (ok: bool, e
 	return memory_write_atomic(real_dir, fmt.tprintf("%s/%s", real_dir, filepath.base(path)), strings.to_string(b))
 }
 
+// Every stored policy (temp), for the guard snapshot and guard_list (guards.odin).
+runtime_policies_list :: proc() -> (policies: []Runtime_Policy, err: string) {
+	sync.lock(&runtime_policies_mu)
+	defer sync.unlock(&runtime_policies_mu)
+	list, lerr := runtime_policies_load_locked(context.temp_allocator)
+	return list[:], lerr
+}
+
+// Whether a command_guard policy has this id: guard_set leaves it to Settings › Policies.
+runtime_policies_has_command_guard :: proc(id: string) -> bool {
+	policies, _ := runtime_policies_list()
+	for p in policies do if p.id == id && p.kind == POLICY_KIND_COMMAND_GUARD do return true
+	return false
+}
+
 // ---- per-policy ledger snapshot & restore hooks (called by ledger.odin) ----
 
 @(private = "package")
@@ -535,34 +550,40 @@ runtime_policy_restore_snapshot :: proc(policy_id, snap_json: string) -> (ok: bo
 		return false, "policy backup snapshot id mismatch"
 	}
 
-	sync.lock(&runtime_policies_mu)
-	defer sync.unlock(&runtime_policies_mu)
+	{
+		sync.lock(&runtime_policies_mu)
+		defer sync.unlock(&runtime_policies_mu)
 
-	policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
-	if lerr != "" do return false, lerr
+		policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
+		if lerr != "" do return false, lerr
 
-	idx := -1
-	for p, i in policies {
-		if p.id == policy_id {
-			idx = i
-			break
+		idx := -1
+		for p, i in policies {
+			if p.id == policy_id {
+				idx = i
+				break
+			}
 		}
-	}
 
-	if absent {
-		if idx >= 0 {
-			ordered_remove(&policies, idx)
-		}
-	} else {
-		if idx >= 0 {
-			policies[idx] = restored
+		if absent {
+			if idx >= 0 {
+				ordered_remove(&policies, idx)
+			}
 		} else {
-			if len(policies) >= RUNTIME_POLICIES_MAX do return false, "runtime policy limit reached"
-			append(&policies, restored)
+			if idx >= 0 {
+				policies[idx] = restored
+			} else {
+				if len(policies) >= RUNTIME_POLICIES_MAX do return false, "runtime policy limit reached"
+				append(&policies, restored)
+			}
 		}
-	}
 
-	return runtime_policies_save_locked(policies[:])
+		ok, err = runtime_policies_save_locked(policies[:])
+		if !ok do return
+	}
+	// the guard snapshot reads the policies under their lock: after it is released
+	guards_snapshot_write()
+	return
 }
 
 // ---- scope coverage helper (used by policy_check.odin cluster suggester) ----
@@ -658,6 +679,10 @@ policy_set_internal :: proc(
 
 	norm_rule, rerr := policy_validate_rule(k, rule)
 	if rerr != "" do return {}, rerr
+	// a command_guard policy compiles into the guard snapshot under its own id (guards.odin)
+	if k == POLICY_KIND_COMMAND_GUARD && guards_has_id(pid) {
+		return {}, "a guard already has this id"
+	}
 
 	norm_harnesses, herr := policy_validate_harnesses(scope_harnesses, context.temp_allocator)
 	if herr != "" do return {}, herr
@@ -778,6 +803,7 @@ policy_set_internal :: proc(
 		_, _ = runtime_policy_restore_snapshot(pid, before_json)
 		return {}, fmt.tprintf("failed to record policy in ledger: %s", lerr)
 	}
+	guards_snapshot_write()
 
 	return saved, ""
 }

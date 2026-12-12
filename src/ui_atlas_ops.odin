@@ -360,7 +360,7 @@ atlas_load_show_header :: proc(l: Atlas_Async_Load) -> bool {
 }
 
 // Dispatches a read-only Atlas load command via client_async_start with dirty coalescing.
-atlas_load_start :: proc(l: ^Atlas_Async_Load, cmd: core.Command, force := false) -> (r: core.Result, ready: bool) {
+atlas_load_start :: proc(l: ^Atlas_Async_Load, cmd: core.Command, force := false, case_watch: i64 = 0) -> (r: core.Result, ready: bool) {
 	if !client.attached || client.sock == nil {
 		l.dirty = false
 		l.mutated = false
@@ -377,7 +377,7 @@ atlas_load_start :: proc(l: ^Atlas_Async_Load, cmd: core.Command, force := false
 	l.mutated = false
 	l.header_shown = false
 	atlas_load_set_err(l, "")
-	res, is_ready, err := client_async_start(&l.async, cmd)
+	res, is_ready, err := client_async_start(&l.async, cmd, case_watch = case_watch)
 	if err != "" {
 		atlas_load_set_err(l, err)
 		return {}, false
@@ -439,13 +439,17 @@ atlas_res_decode :: proc(res: Atlas_Resource, r: core.Result, out: ^$T, fail_wha
 		app.redraw = true
 		return false, {}
 	}
+	atlas_res_install(slot, next_arena)
+	return true, virtual.arena_allocator(&slot.arena)
+}
+
+atlas_res_install :: proc(slot: ^Atlas_Resource_Slot, next_arena: virtual.Arena) {
 	if slot.arena_init do virtual.arena_destroy(&slot.arena)
 	slot.arena = next_arena
 	slot.arena_init = true
 	slot.loaded = true
 	atlas_load_set_err(&slot.load, "")
 	app.redraw = true
-	return true, virtual.arena_allocator(&slot.arena)
 }
 
 // Decodes an action Result payload into context.temp_allocator using core.atlas_wire_decode.
@@ -469,12 +473,22 @@ atlas_res_refresh :: proc(res: Atlas_Resource, force := false, evidence := false
 	spec := atlas_res_spec(res)
 	if spec.make_cmd == nil || spec.apply == nil do return
 	load := &atlas_page.res[res].load
+	watch: i64
 	if res == .Cases {
 		atlas_cases.want_evidence = client_separate() && !client.lost && !core.atlas_case_fallback_active() && (evidence || atlas_cases.want_evidence)
+		if atlas_cases.want_evidence && atlas_cases_watch_visible() {
+			client.next += 1
+			watch = i64(client.next)
+		}
 	}
-	r, ready := atlas_load_start(load, spec.make_cmd(), force)
+	r, ready := atlas_load_start(load, spec.make_cmd(), force, case_watch = watch)
 	if res == .Cases && !load.dirty {
 		atlas_cases.asked_evidence, atlas_cases.want_evidence = atlas_cases.want_evidence, false
+		// A normal read sent later is authoritative over an outstanding private one.
+		atlas_cases_watch_cancel()
+		if watch > 0 && load.async.active && atlas_cases_watch_visible() {
+			atlas_cases.watch = {id = watch, link = load.async.sock, learning = core.atlas_learning_active()}
+		}
 	}
 	if ready do spec.apply(r)
 }
@@ -595,6 +609,7 @@ atlas_overview_apply :: proc(r: core.Result) {
 // Per frame (main.odin) and at layout sync (atlas_page_sync): applies arrived separate-core
 // replies (or records link-loss/timeout errors) without blocking the UI thread.
 atlas_page_tick :: proc() -> bool {
+	atlas_cases_watch_check()
 	changed := false
 	if atlas_res_poll_all() do changed = true
 	if atlas_memory_browse_poll() do changed = true
@@ -608,6 +623,7 @@ atlas_page_tick :: proc() -> bool {
 	if atlas_adopt_restore_poll() do changed = true
 	if atlas_skill_scope_poll() do changed = true
 	if atlas_ops_poll() do changed = true
+	if atlas_cases_watch_tick() do changed = true
 	if atlas_evidence_poll() do changed = true
 	return changed && (atlas_session_active() || settings_page_shown())
 }
@@ -812,6 +828,13 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 		app.redraw = true
 		return false
 	}
+	if kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo {
+		atlas_cases_watch_discard()
+		atlas_cases_revoke_evidence()
+	} else if .Cases in atlas_op_spec(kind).invalidates {
+		atlas_cases_watch_discard()
+		atlas_cases.list.observed_tick_ns = 0
+	}
 	if ready {
 		return atlas_op_apply(kind, r, key_t, arg1_t, arg2_t, uval, bval)
 	}
@@ -868,6 +891,7 @@ atlas_ops_poll :: proc() -> bool {
 		ordered_remove(&atlas_page.ops, i)
 		changed = true
 		spec := atlas_op_spec(op.kind)
+		if .Cases in spec.invalidates do atlas_cases_action_result(status, r)
 		switch status {
 		case .Done:
 			ok := atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)

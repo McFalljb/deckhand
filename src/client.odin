@@ -31,7 +31,7 @@ package main
 // frame's start and end, before each event, and after each call or request it answered. So the
 // core's copy is never older than what the window last did before the core reads it.
 //
-// Dev builds: DECKHAND_PROTO_LOG=1 prints every frame on the link to stderr (first 300 bytes;
+// Dev builds: DECKHAND_PROTO_LOG=1 prints non-private frames on the link to stderr (first 300 bytes;
 // a terminal channel's frames by kind and size).
 
 import "base:runtime"
@@ -58,6 +58,7 @@ Client :: struct {
 	swept:     time.Tick, // the last sweep (client_after_tick)
 	released:  time.Tick, // the last deferred_release
 	busy:      int, // inside frame() or event() (main.odin): the window may hold pointers into the replica
+	hidden:     bool, // last visibility observation, also while frames are suspended
 	facts_sent: string, // window.facts as last sent (client_facts; heap)
 	tab_facts_sent: map[u64]string, // each tab's window.tab_facts as last sent (heap)
 	facting:   bool, // client_facts is pumping the core (nested calls still send changed facts, without re-pumping)
@@ -386,6 +387,8 @@ client_facts :: proc() {
 	f := core.Window_Facts{active = app.window_active, dpi = app.dpi, job_sheet_open = job_sheet_open(), unsaved = tab_views_unsaved_paths()}
 	if client_separate() do f.case_reject_ns = core.atlas_case_rejected_through()
 	f.hidden = app_is_hidden() || window_minimised() || window_occluded() // nobody sees it: usage is not read (core usage.odin)
+	client.hidden = f.hidden
+	if f.hidden do atlas_cases_watch_stop()
 	f.usage_visible = usage_visible_now() // the USAGE section drawn unfolded (ui_usage.odin)
 	f.fps, f.scale = platform_display()
 	f.frames_service, f.frames_device = frames_service()
@@ -453,8 +456,12 @@ client_raw :: proc(text: string) -> bool {
 // The caller pumps the core (core.window_link_pump) when it wants it read now. False: refused.
 client_frame :: proc(channel: u32, kind: cw.Kind, payload: []u8) -> bool {
 	if client.log {
-		if channel == cw.JSON_CHANNEL do fmt.eprintfln("[proto] window -> core %s", string(payload[:min(len(payload), 300)]))
-		else do fmt.eprintfln("[proto] window -> core [%d] %v %d bytes", channel, kind, len(payload))
+		if channel == cw.JSON_CHANNEL {
+			text := string(payload)
+			if !strings.contains(text, `"case.`) && !strings.contains(text, `"case_watch"`) && !strings.contains(text, `"case_reject_ns"`) {
+				fmt.eprintfln("[proto] window -> core %s", text[:min(len(text), 300)])
+			}
+		} else do fmt.eprintfln("[proto] window -> core [%d] %v %d bytes", channel, kind, len(payload))
 	}
 	if client.sock != nil {
 		if e := cw.sock_send(client.sock, channel, kind, payload); e != .None {
@@ -515,13 +522,17 @@ client_on_frames :: proc() {
 		}
 		if f.kind != u8(cw.Kind.Data) do continue
 		text := string(f.payload)
-		if client.log do fmt.eprintfln("[proto] core -> window %s", text[:min(len(text), 300)])
 		m, perr := core.window_msg_parse(text)
 		if perr != "" {
 			fmt.eprintln("Deckhand: a message from the core the window cannot read:", perr)
 			continue
 		}
+		if client.log && m.kind != .Case_Offer && m.kind != .Case_Snapshot && m.kind != .Case_Reject && !strings.contains(text, `"observed_tick_ns"`) {
+			fmt.eprintfln("[proto] core -> window %s", text[:min(len(text), 300)])
+		}
 		switch m.kind {
+		case .Case_Offer, .Case_Snapshot:
+			atlas_cases_watch_frame(m)
 		case .Case_Reject:
 			if client_separate() {
 				core.atlas_case_reject(m.case_reject_ns)
@@ -534,6 +545,7 @@ client_on_frames :: proc() {
 				else do core.window_link_resync()
 			} else {
 				client_got_state()
+				atlas_cases_watch_check()
 				client.state_gen += 1
 				// a separate core: the Files and Settings trees' open folders and filter came in
 				// State, not through this process's commands (files.odin's cache key)

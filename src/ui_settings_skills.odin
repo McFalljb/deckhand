@@ -154,8 +154,8 @@ sp_skill_select_key :: proc(key: string, native, removed: bool) {
 	sp_sections_set_str(&sp_skill.sel_key, key)
 	sp_skill_file_forget()
 	// a native skill's Adopt panel belongs to the one it was opened on
-	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm) {
-		if atlas_page.skill_adopt_op == .Single_Preview do atlas_skill_adopt_op_clear(abandon = true)
+	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !atlas_op_in_flight(.Skill_Adopt_Confirm) {
+		atlas_op_cancel(.Skill_Adopt_Preview)
 		atlas_drawer_clear()
 	}
 }
@@ -172,8 +172,8 @@ sp_skill_select :: proc(r: Sp_Skill_Row) {
 // Adopt all form showing in the detail closes first.
 sp_skill_pick :: proc(r: Sp_Skill_Row) {
 	if sp_skill.new_open && !sp_skill.new_op.active do sp_skill.new_open = false
-	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm) {
-		if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
+	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); ok && !atlas_op_in_flight(.Skills_Adopt_All_Confirm) {
+		atlas_op_cancel(.Skills_Adopt_All_Preview)
 		atlas_drawer_clear()
 	}
 	sp_skill_select(r)

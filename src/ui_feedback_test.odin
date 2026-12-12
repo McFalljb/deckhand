@@ -1311,6 +1311,7 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	// (c) Atlas preview timeout vs confirm timeout (separate-core fake socket with elapsed sent_at).
 	heap := runtime.heap_allocator()
 	saved_atlas := atlas_page
+	atlas_page = {}
 	fc: Tk_Fake_Client
 	tk_fake_client(t, &fc)
 	defer {
@@ -1325,26 +1326,16 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	state.current_session = 90
 
 	// Read-only preview timeout -> error toast "Timed out loading preview" (NOT background msg!).
-	atlas_page.inst_adopt_op = .Preview
-	atlas_page.inst_adopt_async = Client_Async{
-		active  = true,
-		req_id  = strings.clone("req-prev-1", heap),
-		sock    = rawptr(client.sock),
-		sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)},
-	}
+	atlas_inst_adopt_preview("/tmp/AGENTS.md", "global")
+	atlas_page.ops[0].async.sent_at = time.tick_add(time.tick_now(), -(ATLAS_ACTION_TIMEOUT + time.Second))
 	toast_clear()
 	testing.expect(t, atlas_page_tick(), "preview timeout polled")
 	testing.expect(t, toast.err && toast.text == "Timed out loading preview", toast.text)
 
 	// Confirm mutation timeout -> clears armed confirm banner AND shows background refreshing toast.
 	atlas_drawer_set(Atlas_Drawer_Inst_Adopt{})
-	atlas_page.inst_adopt_op = .Confirm
-	atlas_page.inst_adopt_async = Client_Async{
-		active  = true,
-		req_id  = strings.clone("req-conf-1", heap),
-		sock    = rawptr(client.sock),
-		sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)},
-	}
+	atlas_inst_adopt_confirm()
+	atlas_page.ops[0].async.sent_at = time.tick_add(time.tick_now(), -(ATLAS_ACTION_TIMEOUT + time.Second))
 	toast_clear()
 	testing.expect(t, atlas_page_tick(), "confirm timeout polled")
 	_, inst_still_open := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt)
@@ -1353,13 +1344,8 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 
 	// Skill adopt Single_Confirm timeout -> clears skill_adopt banner AND shows background refreshing toast.
 	atlas_drawer_set(Atlas_Drawer_Skill_Adopt{})
-	atlas_page.skill_adopt_op = .Single_Confirm
-	atlas_page.skill_adopt_async = Client_Async{
-		active  = true,
-		req_id  = strings.clone("req-sk-conf-1", heap),
-		sock    = rawptr(client.sock),
-		sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)},
-	}
+	atlas_skill_adopt_confirm()
+	atlas_page.ops[0].async.sent_at = time.tick_add(time.tick_now(), -(ATLAS_ACTION_TIMEOUT + time.Second))
 	toast_clear()
 	testing.expect(t, atlas_page_tick(), "skill adopt confirm timeout polled")
 	_, sk_still_open := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)

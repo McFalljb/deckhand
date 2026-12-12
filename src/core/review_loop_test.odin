@@ -1289,13 +1289,6 @@ review_model_setting_and_argv_resolution :: proc(t: ^testing.T) {
 	testing.expect_value(t, investigator_effective_model(), "")
 	spec3 := review_build_job_spec(d, "/tmp/review.md", context.temp_allocator)
 	testing.expect_value(t, spec3.model, "")
-
-	// 7. Legacy snapshot with only review_model mirrors atlas_model on load in state_from_json.
-	legacy_snap := `{"version":1,"next_id":1,"selected_project":0,"current_session":0,"shown_before":0,"settings":{"review_model":"anthropic/claude-haiku-4-5"}}`
-	parsed_st, perr := state_from_json(legacy_snap, context.temp_allocator)
-	testing.expect_value(t, perr, "")
-	testing.expect_value(t, parsed_st.settings.review_model, "anthropic/claude-haiku-4-5")
-	testing.expect_value(t, parsed_st.settings.atlas_model, "anthropic/claude-haiku-4-5")
 }
 
 @(test)

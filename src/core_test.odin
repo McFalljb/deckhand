@@ -93,7 +93,7 @@ command_parse_errors :: proc(t: ^testing.T) {
 }
 
 @(test)
-state_json_round_trip :: proc(t: ^testing.T) {
+state_json_public_snapshot :: proc(t: ^testing.T) {
 	context.allocator = reset()
 	s := core.State {
 		version          = 12,
@@ -125,16 +125,57 @@ state_json_round_trip :: proc(t: ^testing.T) {
 	b := strings.builder_make(context.temp_allocator)
 	core.write_state(&b, s)
 	text := strings.to_string(b)
-	testing.expect(t, !strings.contains(text, "secret-token"), "tokens stay out of the snapshot")
-	back, err := core.state_from_json(text)
-	testing.expect_value(t, err, "")
-	b2 := strings.builder_make(context.temp_allocator)
-	core.write_state(&b2, back)
-	testing.expect_value(t, strings.to_string(b2), text)
-	testing.expect_value(t, back.open_sessions[0].tabs[1].status, core.Tab_Status.Exited)
-	testing.expect_value(t, back.open_sessions[0].tabs[0].panels[0].rows[2].tone, core.Panel_Tone.Accent)
-	testing.expect_value(t, core.json_path(text, "open_sessions.0.tabs.0.panels.0.rows.0.head"), "true")
-	testing.expect_value(t, core.json_path(text, "layout.collapsed.0"), "shells")
+	testing.expect(t, !strings.contains(text, s.pending_confirmations[0].token), "tokens stay out of the snapshot")
+
+	// Pin order and escaping for stable members, not machine-specific fields like pi_installed.
+	members, ok := core.json_members_raw(text)
+	testing.expect(t, ok)
+	ordered := [?]core.Json_Member {
+		{"version", "12"}, {"next_id", "40"},
+		{"projects", `[{"id":2,"cwd":"/a","label":"~/a","name":"A","dir":"/s/--a--"}]`},
+		{"selected_project", "2"},
+		{"sessions", `[{"id":"u1","path":"/s/--a--/x_u1.jsonl","when":"2026-10-30 10:00","title":"say \"hi\""}]`},
+		{"chats", "[]"}, {"current_session", "5"}, {"shown_before", "0"},
+		{"focus", `{"kind":"widget","id":"rename_project"}`},
+		{"layout", `{"left_width":280,"right_width":300,"left_open":false,"right_open":true,"drawer_width":0,"drawer_pinned":false,"panels":["todos","workers"],"collapsed":["shells"],"left_tab":"sessions"}`},
+		{"pending_confirmations", `[{"summary":"Close?","caller":"script","class":"app_quit","id":0,"command":{"type":"quit"}}]`},
+	}
+	i := 0
+	for m in members {
+		if i == len(ordered) || m.key != ordered[i].key do continue
+		testing.expectf(t, m.raw == ordered[i].raw, "%s: got %s want %s", m.key, m.raw, ordered[i].raw)
+		i += 1
+	}
+	testing.expect_value(t, i, len(ordered))
+
+	paths := [?][2]string {
+		{"open_sessions.#", "1"}, {"open_sessions.0.id", "5"}, {"open_sessions.0.agent", "pi"},
+		{"open_sessions.0.pi_session_id", "u1"}, {"open_sessions.0.project_id", "2"},
+		{"open_sessions.0.cwd", "/a"}, {"open_sessions.0.active_tab", "7"},
+		{"open_sessions.0.panes.0.active_tab", "7"}, {"open_sessions.0.tabs.#", "2"},
+		{"open_sessions.0.tabs.0.id", "6"}, {"open_sessions.0.tabs.0.kind", "pi"},
+		{"open_sessions.0.tabs.0.title", "pi"}, {"open_sessions.0.tabs.0.status", "running"},
+		{"open_sessions.0.tabs.0.agent", "working"}, {"open_sessions.0.tabs.0.panels.#", "2"},
+		{"open_sessions.0.tabs.0.panels.0.panel", "todos"}, {"open_sessions.0.tabs.0.panels.0.title", "Todos"},
+		{"open_sessions.0.tabs.0.panels.0.rows.#", "4"},
+		{"open_sessions.0.tabs.0.panels.0.rows.0.text", "Todos 1/2"}, {"open_sessions.0.tabs.0.panels.0.rows.0.head", "true"},
+		{"open_sessions.0.tabs.0.panels.0.rows.1.text", "✓ a"}, {"open_sessions.0.tabs.0.panels.0.rows.1.tone", "dim"},
+		{"open_sessions.0.tabs.0.panels.0.rows.2.text", "▸ b"}, {"open_sessions.0.tabs.0.panels.0.rows.2.tone", "accent"},
+		{"open_sessions.0.tabs.0.panels.0.rows.3.text", ""},
+		{"open_sessions.0.tabs.0.panels.1.panel", "shells"}, {"open_sessions.0.tabs.0.panels.1.title", "Shells"},
+		{"open_sessions.0.tabs.0.panels.1.rows.#", "0"},
+		{"open_sessions.0.tabs.1.id", "7"}, {"open_sessions.0.tabs.1.kind", "shell"},
+		{"open_sessions.0.tabs.1.title", "shell 1"}, {"open_sessions.0.tabs.1.status", "exited"},
+		{"settings.confirm.control.tab_close", "trusted"}, {"settings.confirm.panel.delete", "auto"},
+		{"settings.confirm.script.app_quit", "ask"}, {"settings.confirm_close.shell", "never"},
+		{"settings.theme", "warm"}, {"settings.reduce_motion", "true"}, {"settings.dim_panes", "true"},
+		{"settings.appearance", "system"}, {"settings.light", "true"},
+		{"settings.text_size", "default"}, {"settings.terminal_text_size", "0"},
+	}
+	for p in paths {
+		got := core.json_path(text, p[0])
+		testing.expectf(t, got == p[1], "%s: got %q want %q", p[0], got, p[1])
+	}
 }
 
 // Rows are capped per tab across its panels (a max-size set would overflow

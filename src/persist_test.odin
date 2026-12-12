@@ -506,6 +506,20 @@ workspace_browser_tabs :: proc(t: ^testing.T) {
 	for &s in state.open_sessions do for tab in s.tabs do core.drop_term(tab.id)
 }
 
+@(test)
+workspace_restore_legacy_review_model :: proc(t: ^testing.T) {
+	context.allocator = ws_reset()
+	legacy := `{"v":1,"settings":{"review_model":"provider/model"}}`
+	testing.expect_value(t, core.workspace_restore(legacy), "")
+	testing.expect_value(t, state.settings.review_model, "provider/model")
+	testing.expect_value(t, state.settings.atlas_model, "provider/model")
+
+	context.allocator = ws_reset()
+	explicit := `{"v":1,"settings":{"atlas_model":"provider/atlas","review_model":"provider/model"}}`
+	testing.expect_value(t, core.workspace_restore(explicit), "")
+	testing.expect_value(t, state.settings.review_model, "provider/atlas")
+	testing.expect_value(t, state.settings.atlas_model, "provider/atlas")
+}
 
 // keep_sessions (on by default; test mode off unless a scene turns it on): the user's only,
 // saved once the user chose it (keep_sessions_default_not_saved), restored; a workspace.json

@@ -147,7 +147,7 @@ atlas_fix_open_project_picker :: proc(anchor: [4]f32) {
 	on_pick :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
 		id, ok := strconv.parse_u64(val)
 		cid := atlas_fix_drawer_case()
-		if !ok || id == 0 || cid == "" do return
+		if !ok || id == 0 || cid == "" || atlas_cases.invalidated do return
 		known := false
 		for p in atlas_cases.fix.preview.projects do if p.project_id == id do known = true
 		if !known do return

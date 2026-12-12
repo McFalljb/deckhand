@@ -232,6 +232,7 @@ atlas_fmt_ms :: proc(ms: i64) -> string {
 // ---- Insights & Problems tab layout ----
 
 atlas_tab_insights :: proc(w: f32) {
+	atlas_res_err(.Overview, "Atlas overview", w)
 	atlas_cases_kbd_begin()
 	atlas_cases_section(w)
 	atlas_insights_routing_row(w)
@@ -559,10 +560,7 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
 	case .Prob_Refresh:
-		atlas_res_refresh(.Cases, force = true) // not the curator report: only its button runs it
-		if atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force = true)
-		atlas_res_refresh(.Rules, force = true)
-		atlas_overview_refresh(force = true)
+		atlas_refresh_tab(.Insights, force = true)
 	case .Prob_Occ_Toggle:
 		if p := atlas_cases_details_problem(h.idx); p != nil {
 			if atlas_page.prob_occ_id == p.id {
@@ -572,7 +570,7 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 			}
 		}
 	case .Prob_Occ_More:
-		if atlas_page.prob_occ_id != "" && !atlas_page.res[.Problem_Occurrences].load.async.active {
+		if !atlas_cases.invalidated && atlas_page.prob_occ_id != "" && !atlas_page.res[.Problem_Occurrences].load.async.active {
 			atlas_problem_occ_fetch(atlas_page.prob_occ_id, append_more = true)
 		}
 	case .Rule_Open_File:

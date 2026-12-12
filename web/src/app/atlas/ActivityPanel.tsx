@@ -13,14 +13,13 @@ import { useApp } from "../ctx.ts";
 import { adoptionStatusLabel, harnessShortLabel, parseAdoptionList, type AdoptionItem } from "../atlas_customization.ts";
 import type { AtlasWireLedgerCheck } from "../atlas_wire.gen.ts";
 import {
-  type AtlasOverviewData,
   type RejectionItem,
   type RejectionListData,
   type LedgerChange,
   type LedgerListData,
   relTs,
 } from "./shared.ts";
-import { atlasOverview } from "./overview.ts";
+import { atlasOverview, useAtlasOverview } from "./overview.ts";
 
 // The change log's kind filter: the kinds ledger_list takes (ledger.odin LEDGER_KIND_NAMES); a
 // rule is recorded as a prompt.
@@ -59,20 +58,20 @@ export function AtlasActivityPanel() {
   const [kind, setKind] = useState("");
   const [listsMsg, setListsMsg] = useState("");
   const [checked, setChecked] = useState<number | null>(null);
-  const [overview, setOverview] = useState<AtlasOverviewData | null>(null);
+  const { ov: overview, err, pinned, undoGen } = useAtlasOverview(app);
   const seqRef = useRef(0);
 
-  const loadHistory = async (k = kind) => {
+  const loadHistory = async (k = kind, reloadOverview = true) => {
     const seq = ++seqRef.current;
     setLedgerLoading(true);
     const ledger: Record<string, unknown> = { type: "ledger_list", limit: 50 };
     if (k) ledger.kind = k;
     // reads on opening the tab (and after an action): an inline error each, never a toast
-    const [lr, rr, ar, ov] = await Promise.all([
+    if (reloadOverview) void atlasOverview(app).load();
+    const [lr, rr, ar] = await Promise.all([
       app.link.run(ledger),
       app.link.run({ type: "rejection_list" }),
       app.link.run({ type: "adoption_list" }),
-      atlasOverview(app).load(), // the one shared overview read (overview.ts)
     ]);
     if (seq !== seqRef.current) return;
     setLedgerLoading(false);
@@ -91,15 +90,17 @@ export function AtlasActivityPanel() {
     if (ar.ok) {
       setAdoptions(parseAdoptionList(ar.data));
     }
-    if (ov.ok && ov.data) setOverview(ov.data as AtlasOverviewData);
-    // the overview's error is the pinned strip's when one shows (said once)
-    const lists = atlasOverview(app).state.pinned ? [rr, ar] : [rr, ar, ov];
-    setListsMsg(lists.filter((r) => !r.ok).map((r) => r.error || "Could not load").join(" · "));
+    setListsMsg([rr, ar].filter((r) => !r.ok).map((r) => r.error || "Could not load").join(" · "));
   };
 
   useEffect(() => {
-    void loadHistory();
+    void atlasOverview(app).load();
   }, []);
+  useEffect(() => {
+    setChecked(null);
+    setChanges([]);
+    void loadHistory(kind, false); // overview read on mount or by afterUndo
+  }, [undoGen]);
 
   const checkIntegrity = async () => {
     const r = await app.run({ type: "ledger_check" });
@@ -116,9 +117,9 @@ export function AtlasActivityPanel() {
     setUndoBusy(changeId);
     const r = await app.run({ type: "ledger_undo", change_id: changeId });
     setUndoBusy(null);
-    if (!r.ok) return;
-    app.toast(`Reverted change #${changeId}`);
-    await loadHistory();
+    if (r.ok && !r.pending) app.toast(`Reverted change #${changeId}`);
+    else if (r.ok) app.toast("Undo failed — background core reply did not finish", true);
+    atlasOverview(app).afterUndo();
   };
 
   const s = store.settings;
@@ -194,6 +195,7 @@ export function AtlasActivityPanel() {
               <p class="muted small">A paired browser or phone can pause at once; resuming is at your Mac.</p>
             </div>
 
+            {err && !pinned ? <p class="small atlas-warn-line">{err}</p> : null}
             {listsMsg ? <p class="small atlas-warn-line">{listsMsg}</p> : null}
             <div class="atlas-panel-bar">
               <h3>Dismissed Suggestions</h3>

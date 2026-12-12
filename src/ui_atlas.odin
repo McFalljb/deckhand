@@ -331,6 +331,7 @@ Atlas_Page_State :: struct {
 	mem_browse_req:        Atlas_Mem_Browse_Req,
 	mem_browse_pending:    Atlas_Mem_Browse_Pending,
 	mem_browse_stage:      Atlas_Mem_Browse_Stage,
+	mem_restore_count:     int, // page depth to restore after Undo, even across a failed read
 	mem_items:             [dynamic]core.Atlas_Wire_Memory_Item,
 	mem_rows:              [dynamic]Atlas_Mem_Display_Row,
 	mem_total:             int,
@@ -789,7 +790,7 @@ atlas_page_sync :: proc() {
 	}
 	mb_slot := &atlas_page.res[.Mem_Browse]
 	if .Memory in cur_views && atlas_page.mem_mode == .Browse && !mb_slot.loaded && !mb_slot.load.async.active && mb_slot.load.err == "" {
-		atlas_memory_browse_refresh(reset = true, reset_scroll = true)
+		atlas_memory_browse_refresh(reset = true, reset_scroll = true, preserve_pages = atlas_page.mem_restore_count > 0)
 	}
 }
 

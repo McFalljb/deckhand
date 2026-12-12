@@ -130,6 +130,26 @@ atlas_mem_reset_arena :: proc() -> runtime.Allocator {
 	return a
 }
 
+atlas_memory_after_undo :: proc() {
+	if atlas_page.mem_searched || atlas_page.res[.Mem_Search].load.async.active {
+		atlas_memory_do_search_query("") // discard old hits and any open body, keep the text field
+		atlas_page.mem_searched = false
+	}
+	slot := &atlas_page.res[.Mem_Browse]
+	atlas_page.mem_restore_count = max(atlas_page.mem_restore_count, len(atlas_page.mem_items))
+	atlas_load_clear(&slot.load, abandon = true)
+	atlas_mem_browse_stage_discard()
+	slot.loaded = false
+	atlas_page.mem_items = nil
+	atlas_page.mem_rows = nil
+	atlas_page.mem_total = 0
+	atlas_page.mem_next_cursor = ""
+	atlas_page.mem_has_more = false
+	atlas_page.mem_user_used, atlas_page.mem_user_cap = 0, 0
+	atlas_page.mem_memory_used, atlas_page.mem_memory_cap = 0, 0
+	atlas_memory_browse_refresh(reset = true, preserve_pages = true, force = true)
+}
+
 atlas_memory_do_search :: proc(force := false) {
 	q := strings.trim_space(tf_text(&atlas_page.mem_field))
 	atlas_memory_do_search_query(q, force)

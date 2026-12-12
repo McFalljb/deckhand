@@ -788,7 +788,7 @@ atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
 					why     = "Reverted from Learned this week",
 				}, key = wid)
 			} else if wl.change_id > 0 {
-				_ = atlas_ledger_undo(wl.change_id, refresh = true, from_weekly = true)
+				_ = atlas_ledger_undo(wl.change_id, from_weekly = true)
 			}
 		}
 	case .Policy_Toggle:

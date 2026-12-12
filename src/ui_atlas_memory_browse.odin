@@ -138,6 +138,7 @@ atlas_mem_browse_stage_commit :: proc(reset_scroll: bool) {
 	slot.arena = st.arena
 	slot.arena_init = true
 	atlas_page.mem_items = st.items
+	atlas_page.mem_restore_count = 0
 	atlas_page.mem_items.allocator = virtual.arena_allocator(&slot.arena)
 	atlas_page.mem_total = st.total
 	atlas_page.mem_has_more = st.has_more
@@ -370,7 +371,8 @@ atlas_memory_browse_refresh_with_target :: proc(reset := true, reset_scroll := f
 
 	slot := &atlas_page.res[.Mem_Browse]
 	l := &slot.load
-	prev_count := len(atlas_page.mem_items)
+	if reset && !preserve_pages do atlas_page.mem_restore_count = 0 // a different filter
+	prev_count := max(len(atlas_page.mem_items), atlas_page.mem_restore_count)
 	target_count := preserve_pages && prev_count > 0 ? prev_count : 100
 	if preserve_pages && min_target > target_count {
 		target_count = min_target
@@ -574,7 +576,8 @@ atlas_tab_memory_browse :: proc(w: f32) {
 	mem_cap := atlas_page.mem_memory_cap > 0 ? atlas_page.mem_memory_cap : core.MEMORY_MEMORY_CAP
 	stack_meters := w < px(540)
 	meter_w := stack_meters ? max(px(120), w) : max(px(120), (w - px(SP_2)) * 0.5)
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), layoutDirection = stack_meters ? .TopToBottom : .LeftToRight}}) {
+	has_caps := atlas_page.mem_user_cap > 0 || atlas_page.mem_memory_cap > 0
+	if has_caps && clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), layoutDirection = stack_meters ? .TopToBottom : .LeftToRight}}) {
 		atlas_mem_cap_meter("User profile (USER.md)", atlas_page.mem_user_used, user_cap, meter_w)
 		atlas_mem_cap_meter("Long-term memory (MEMORY.md)", atlas_page.mem_memory_used, mem_cap, meter_w)
 	}
@@ -590,7 +593,7 @@ atlas_tab_memory_browse :: proc(w: f32) {
 	if atlas_page.mem_view_h <= 0 do atlas_page.mem_view_h = 360
 
 	first, last, sc := core.files_visible(n, atlas_page.mem_scroll, atlas_page.mem_view_h, ATLAS_MEM_ROW_H)
-	atlas_page.mem_scroll = sc
+	if mb_slot.loaded do atlas_page.mem_scroll = sc
 	atlas_page.mem_first = first
 	atlas_page.mem_last = last
 	offset := sc - f32(first) * ATLAS_MEM_ROW_H
@@ -784,7 +787,7 @@ atlas_tab_memory_browse :: proc(w: f32) {
 
 					if atlas_page.mem_curate_err != "" {
 						atlas_wrap_text(atlas_page.mem_curate_err, inner_w, th.error, 2)
-					} else if it.tier == "recall" {
+					} else if it.tier == "recall" && has_caps {
 						next_mem := atlas_page.mem_memory_used + it.line_chars
 						next_u := atlas_page.mem_user_used + it.line_chars
 						cap_preview := fmt.tprintf("Move capacity: Long-term %s → %s / %s · User %s → %s / %s",

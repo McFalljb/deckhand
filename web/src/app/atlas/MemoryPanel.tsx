@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useApp } from "../ctx.ts";
+import { useAtlasOverview } from "./overview.ts";
 import { Windowed, type WItem } from "../Windowed.tsx";
 import {
   type MemoryHit,
@@ -20,7 +21,7 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
   const [memBrowseTotal, setMemBrowseTotal] = useState(0);
   const [memBrowseHasMore, setMemBrowseHasMore] = useState(false);
   const [memBrowseCursor, setMemBrowseCursor] = useState("");
-  const [memCaps, setMemCaps] = useState<MemoryCapacities>({ user_used: 0, user_cap: 1500, memory_used: 0, memory_cap: 4000 });
+  const [memCaps, setMemCaps] = useState<MemoryCapacities | null>(null);
   const [memBrowseLoading, setMemBrowseLoading] = useState(false);
   const [memBrowseErr, setMemBrowseErr] = useState("");
   const [memSelectedId, setMemSelectedId] = useState<string>("");
@@ -34,17 +35,27 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
   const searchSeqRef = useRef(0);
   const openSeqRef = useRef(0);
   const browseSeqRef = useRef(0);
+  const pendingReset = useRef<{ tier: string; sync: number; undoGen: number } | null>(null);
+  const memorySyncGen = store.memorySyncGen;
+  const { undoGen } = useAtlasOverview(app);
 
   const loadMemoryBrowse = async (reset: boolean, tierOverride?: "" | "loaded" | "recall") => {
-    const seq = ++browseSeqRef.current;
     const tier = tierOverride !== undefined ? tierOverride : memTier;
+    // A sync can reach the store before the render that reports it. Share only a
+    // reset sent with that same sync and Undo already observed, never a later sync.
+    const sync = store.memorySyncGen;
+    const pending = pendingReset.current;
+    if (reset && pending?.tier === tier && pending.sync === sync && pending.undoGen === undoGen) return;
+    pendingReset.current = reset ? { tier, sync, undoGen } : null;
+    const seq = ++browseSeqRef.current;
     const after = reset ? "" : memBrowseCursor;
     setMemBrowseLoading(true);
     const cmd: Record<string, unknown> = { type: "memory_list", limit: 100 };
     if (tier) cmd.tier = tier;
     if (after) cmd.after = after;
-    const r = await app.run(cmd);
+    const r = await app.link.run(cmd); // list failures show inline, including a refresh after Undo
     if (seq !== browseSeqRef.current) return;
+    pendingReset.current = null;
     setMemBrowseLoading(false);
     if (!r.ok) {
       setMemBrowseErr(r.error || "Could not load memory entries");
@@ -77,11 +88,26 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
     }
   };
 
-  const memorySyncGen = store.memorySyncGen;
-
+  useEffect(() => {
+    // Discard pre-Undo reads without submitting any unfinished search text.
+    browseSeqRef.current++;
+    pendingReset.current = null;
+    setMemCaps(null);
+    searchSeqRef.current++;
+    openSeqRef.current++;
+    setMemBrowseItems([]);
+    setMemBrowseTotal(0);
+    setMemBrowseHasMore(false);
+    setMemHits([]);
+    setMemNote("");
+    setMemBusy(false);
+    setMemSearched(false);
+    setOpenHitId(null);
+    setOpenHitBody("");
+  }, [undoGen]);
   useEffect(() => {
     if (memMode === "browse") void loadMemoryBrowse(true);
-  }, [memMode, memorySyncGen]);
+  }, [memMode, memorySyncGen, undoGen]);
 
   const runSearch = async (e?: Event) => {
     e?.preventDefault();
@@ -174,7 +200,7 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
 
               {memMode === "browse" ? (
                 <>
-                  <div class="atlas-mem-meters">
+                  {memCaps && <div class="atlas-mem-meters">
                     {(
                       [
                         ["User profile (USER.md)", memCaps.user_used, memCaps.user_cap || 1500],
@@ -197,7 +223,7 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
                         </div>
                       );
                     })}
-                  </div>
+                  </div>}
 
                   <div class="atlas-card-row">
                     <div class="segmented" role="group" aria-label="Memory tier filter">
@@ -300,6 +326,7 @@ export function AtlasMemoryPanel({ phone }: { phone?: boolean }) {
                         ),
                       });
                     }
+                    if (wItems.length === 0 && memBrowseErr) return null;
                     return wItems.length === 0 && !memBrowseLoading ? (
                       <p class="muted small">No memory entries yet. Atlas will show what it remembers here.</p>
                     ) : (

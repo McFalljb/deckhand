@@ -56,10 +56,11 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
   const loadProposals = async () => {
     const seq = ++seqRef.current;
     setPropLoading(true);
-    const [r, ov] = await Promise.all([app.link.run({ type: "proposal_list", brief: true }), atlasOverview(app).load()]);
+    const loader = atlasOverview(app);
+    const gen = loader.state.undoGen;
+    const [r] = await Promise.all([app.link.run({ type: "proposal_list", brief: true }), loader.load()]);
     if (seq !== seqRef.current) return;
     setPropLoading(false);
-    const ovData = ov.ok && ov.data ? (ov.data as AtlasOverviewData) : null;
     if (!r.ok) {
       setProposals([]); // never the last list under a failed read
       setPropMsg(r.error || "Could not load Inbox suggestions");
@@ -69,7 +70,8 @@ export function AtlasInboxPanel({ phone, onWaitingChange }: { phone?: boolean; o
     const nextProposals = Array.isArray(data.proposals) ? data.proposals : [];
     setProposals(nextProposals);
     setPropMsg("");
-    onWaitingChange?.(ovData && ovData.total_pending !== undefined ? Number(ovData.total_pending) : nextProposals.length);
+    // The overview we awaited may have been superseded by Undo on another tab.
+    if (gen === loader.state.undoGen) onWaitingChange?.(Number(loader.state.ov?.total_pending ?? nextProposals.length));
   };
 
   useEffect(() => {

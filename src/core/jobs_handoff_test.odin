@@ -39,6 +39,10 @@ hx_notified: [dynamic]Hx_Note
 hx_connected: map[u64]bool
 @(private = "file")
 hx_auto: bool // hx_run: each handed-off session's pi comes up (connected, idle) at once
+// The waits below poll this often (each loop's count × HX_POLL is its deadline): a run's phases
+// end on threads and child processes, and the next poll sees each one.
+@(private = "file")
+HX_POLL :: 2 * time.Millisecond
 
 @(private = "file")
 hx_setup :: proc() -> (fx: Hx) {
@@ -92,10 +96,10 @@ i=0; while [ -f %s/pi.hold ] && [ ! -f %s/pi.go ] && [ $i -lt 1000 ]; do sleep 0
 @(private = "file")
 hx_done :: proc(fx: Hx) {
 	jobs_shutdown()
-	for _ in 0 ..< 200 {
+	for _ in 0 ..< 2000 {
 		inbox_drain()
 		if !jobs_any_running() do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	jobs_reset()
 	jobs_rows_free_all()
@@ -163,13 +167,13 @@ hx_run :: proc(t: ^testing.T, id: string, loc := #caller_location) -> Job_Row {
 // session waiting for its prompt comes up meanwhile.
 @(private = "file")
 hx_wait :: proc(t: ^testing.T, id, before: string, loc := #caller_location) -> Job_Row {
-	for _ in 0 ..< 1500 {
+	for _ in 0 ..< 15000 {
 		inbox_drain()
 		if hx_auto do hx_up_all()
 		jobs_watch_all()
 		run_command(Jobs_Sync{})
 		if r := hx_row(id); r != nil && !r.running && r.last_run != before do return r^
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	testing.expectf(t, false, "%s: the run did not end", id, loc = loc)
 	return {}
@@ -503,9 +507,9 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	testing.expect(t, s != nil && s.origin_job == "ha", "the session, from the job")
 	if s != nil {
 		testing.expect_value(t, hx_sent(session_pi_tab(s).id), fmt.tprintf(`"pi.prompt","text":"Fix Fix CVE: %s/handoff/repo.md"`, dir))
-		for _ in 0 ..< 250 {
+		for _ in 0 ..< 2500 {
 			if strings.contains(hx_read(fmt.tprintf("%s/tab.args", fx.dir)), "--model\nanthropic/claude-sonnet-4-5\n") do break
-			time.sleep(20 * time.Millisecond)
+			time.sleep(HX_POLL)
 		}
 		testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/tab.args", fx.dir)), "--model\nanthropic/claude-sonnet-4-5\n"), hx_read(fmt.tprintf("%s/tab.args", fx.dir)))
 		testing.expect_value(t, hx_read(fmt.tprintf("%s/handoff/repo.md", dir)), "details")
@@ -532,21 +536,21 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	os.remove(fmt.tprintf("%s/pi.args", fx.dir))
 	res := run_command(Job_Run_Now{job = "ha"}, Caller{kind = .UI})
 	testing.expect(t, res.ok, res.error)
-	for _ in 0 ..< 200 {
+	for _ in 0 ..< 2000 {
 		if os.exists(fmt.tprintf("%s/pi.args", fx.dir)) do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	run_command(Jobs_Pause{job = "ha"}, Caller{kind = .UI})
 	_ = os.write_entire_file(fmt.tprintf("%s/pi.go", fx.dir), transmute([]u8)string("x"))
 	row: Job_Row
-	for _ in 0 ..< 1500 {
+	for _ in 0 ..< 15000 {
 		inbox_drain()
 		run_command(Jobs_Sync{})
 		if r := hx_row("ha"); r != nil && !r.running && r.last_run != last3 {
 			row = r^
 			break
 		}
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	testing.expect_value(t, row.last_status, JOB_STOPPED_PAUSED)
 	testing.expect_value(t, row.last_headline, "paused while its agent ran: no sessions opened")
@@ -617,11 +621,11 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	res := run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
 	testing.expect(t, res.ok, res.error)
 	// the sessions open; the run goes on while their prompts wait
-	for _ in 0 ..< 500 {
+	for _ in 0 ..< 5000 {
 		inbox_drain()
 		jobs_watch_all()
 		if hx_session_in(c) != nil do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	sa, sb, sc := hx_session_in(a), hx_session_in(b), hx_session_in(c)
 	if !testing.expect(t, sa != nil && sb != nil && sc != nil, "the three sessions") do return
@@ -670,11 +674,11 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"d", d, "", "", ""}))
 	before3 := strings.clone(r2.last_run, context.temp_allocator)
 	run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
-	for _ in 0 ..< 500 {
+	for _ in 0 ..< 5000 {
 		inbox_drain()
 		jobs_watch_all()
 		if hx_session_in(d) != nil do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	if sd := hx_session_in(d); testing.expect(t, sd != nil, "d's session") do close_session(sd.id, Caller{kind = .Internal})
 	r3 := hx_wait(t, "hw", before3)
@@ -684,11 +688,11 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	before4 := strings.clone(r3.last_run, context.temp_allocator)
 	run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
 	sd: ^Open_Session
-	for _ in 0 ..< 500 {
+	for _ in 0 ..< 5000 {
 		inbox_drain()
 		jobs_watch_all()
 		if sd = hx_session_in(d); sd != nil do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	if !testing.expect(t, sd != nil, "d's session again") do return
 	td := session_pi_tab(sd).id
@@ -792,6 +796,7 @@ hx_failures :: proc(fx: Hx, id: string) -> int {
 
 // A stopped run never counts toward the streak: a pause while a clone runs (the gate stops the
 // handoff: stopped (paused)), and a quit while sessions wait for their prompts (stopped (quit)).
+// The fake git runs until the test writes git.go, after the pause (at most HANDOFF_CLONE_TIMEOUT).
 @(test)
 jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -799,7 +804,7 @@ jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
 	defer hx_done(fx)
 	bin := fmt.tprintf("%s/bin", fx.dir)
 	os.make_directory_all(bin)
-	_ = os.write_entire_file(fmt.tprintf("%s/git", bin), transmute([]u8)fmt.tprintf("#!/bin/sh\ntouch %s/git.ran\nsleep 30\n", fx.dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/git", bin), transmute([]u8)fmt.tprintf("#!/bin/sh\ntouch %s/git.ran\ni=0; while [ ! -f %s/git.go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done\nexit 1\n", fx.dir, fx.dir))
 	os.chmod(fmt.tprintf("%s/git", bin), {.Read_User, .Write_User, .Execute_User})
 	os.set_env("PATH", fmt.tprintf("%s:%s", bin, fx.old_path))
 	HANDOFF_CLONE_TIMEOUT = 1500 * time.Millisecond
@@ -809,13 +814,14 @@ jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
 	hx_note(fx, "hp", fmt.tprintf("cat %s", path), "", "Go.")
 	res := run_command(Job_Run_Now{job = "hp"}, Caller{kind = .UI})
 	testing.expect(t, res.ok, res.error)
-	for _ in 0 ..< 500 {
+	for _ in 0 ..< 5000 {
 		inbox_drain()
 		if os.exists(fmt.tprintf("%s/git.ran", fx.dir)) do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	testing.expect(t, os.exists(fmt.tprintf("%s/git.ran", fx.dir)), "the clone runs")
 	run_command(Jobs_Pause{job = "hp"}, Caller{kind = .UI})
+	_ = os.write_entire_file(fmt.tprintf("%s/git.go", fx.dir), transmute([]u8)string("x")) // the clone ends (fails) after the pause
 	r1 := hx_wait(t, "hp", "")
 	testing.expect_value(t, r1.last_status, JOB_STOPPED_PAUSED)
 	testing.expect_value(t, r1.last_headline, "paused while its script ran: no sessions opened")
@@ -827,11 +833,11 @@ jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"there", there, "", "", ""}))
 	before := strings.clone(r1.last_run, context.temp_allocator)
 	run_command(Job_Run_Now{job = "hp"}, Caller{kind = .UI})
-	for _ in 0 ..< 500 {
+	for _ in 0 ..< 5000 {
 		inbox_drain()
 		jobs_watch_all()
 		if hx_session_in(there) != nil do break
-		time.sleep(20 * time.Millisecond)
+		time.sleep(HX_POLL)
 	}
 	testing.expect(t, hx_session_in(there) != nil, "its session")
 	jobs_shutdown()

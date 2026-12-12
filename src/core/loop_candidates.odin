@@ -154,15 +154,17 @@ loop_step_err :: proc(db: ^sq.DB, what: string) -> string {
 	return fmt.tprintf("loop candidates: %s: %s", what, string(sq.errmsg(db)))
 }
 
-// " AND <dedup>[ AND <scope>]" on `tool_calls tc JOIN sources s`; text binds from ?3. Unscoped: the
-// read-time bridge dedup alone (replay.py). Scoped: a Claude bridge twin is dropped only when its pi
-// twin is in the same scope, as atlas_problems does.
+// cond: " AND <dedup>[ AND <scope>]" on `tool_calls tc JOIN sources s`; text binds from ?3. Unscoped:
+// the read-time bridge dedup alone (replay.py). Scoped: a Claude bridge twin is dropped only when its
+// pi twin is in the same scope, as atlas_problems does. scope_only: the scope part of cond alone, on
+// `sources s`, for the step cost and breakage history ("" when there is no scope to apply).
 @(private = "file")
-loop_where :: proc(scope: Maybe(Memory_Scope), binds: ^[dynamic]string) -> string {
+loop_where :: proc(scope: Maybe(Memory_Scope), binds: ^[dynamic]string) -> (cond, scope_only: string) {
 	sc, scoped := scope.?
-	if !scoped do return " AND " + TOOL_CALLS_DEDUP_PREDICATE_SQL
+	if !scoped do return " AND " + TOOL_CALLS_DEDUP_PREDICATE_SQL, ""
 	sb := strings.builder_make(context.temp_allocator)
 	proj := memory_append_sources_scope_where(&sb, binds, sc)
+	n := strings.builder_len(sb)
 	if sc.allow_pi {
 		if proj > 0 {
 			fmt.sbprintf(&sb, ` AND NOT (s.harness = 'claude' AND tc.is_bridge_id = 1 AND EXISTS (
@@ -173,7 +175,8 @@ loop_where :: proc(scope: Maybe(Memory_Scope), binds: ^[dynamic]string) -> strin
 			strings.write_string(&sb, " AND " + TOOL_CALLS_DEDUP_PREDICATE_SQL)
 		}
 	}
-	return strings.to_string(sb)
+	cond = strings.to_string(sb)
+	return cond, cond[:n]
 }
 
 @(private = "file")
@@ -274,15 +277,20 @@ loop_rank :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(Memory_Sco
 	if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" do return nil, 0, fmt.tprintf("loop candidates: %s", berr)
 	defer sq.rollback(db)
 
-	// S0: the mean step over session_stats in the window
+	binds := make([dynamic]string, 0, 8, context.temp_allocator)
+	append(&binds, "", "")
+	cond, scope_only := loop_where(scope, &binds)
+	FROM :: "FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2"
+
+	// S0: the mean step over session_stats in the window (in scope)
 	step_s := LOOP_DEFAULT_STEP_S
 	{
-		st, perr := sq.prepare(db, `SELECT SUM(duration_ms), SUM(tool_calls) FROM session_stats
-			WHERE date_ts >= ?1 AND date_ts < ?2 AND duration_ms > 0 AND tool_calls > 0`)
-		if perr != "" do return nil, 0, fmt.tprintf("loop candidates: %s", perr)
+		sql := fmt.tprintf(`SELECT SUM(st.duration_ms), SUM(st.tool_calls) FROM session_stats st%s
+			WHERE st.date_ts >= ?1 AND st.date_ts < ?2 AND st.duration_ms > 0 AND st.tool_calls > 0%s`,
+			scope_only != "" ? " JOIN sources s ON s.path = st.source_path" : "", scope_only)
+		st, perr := loop_prepare(db, sql, loop_floor_div(ctx.lo, 1000), loop_floor_div(ctx.c, 1000), binds[:])
+		if perr != "" do return nil, 0, perr
 		defer sq.finalize(st)
-		sq.bind_int64(st, 1, loop_floor_div(ctx.lo, 1000))
-		sq.bind_int64(st, 2, loop_floor_div(ctx.c, 1000))
 		if sq.step(st) != sq.ROW do return nil, 0, loop_step_err(db, "step cost")
 		if n := sq.column_int64(st, 1); n != 0 do step_s = f64(sq.column_int64(st, 0)) / 1000 / f64(n)
 	}
@@ -296,11 +304,6 @@ loop_rank :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(Memory_Sco
 		for rc = sq.step(st); rc == sq.ROW; rc = sq.step(st) do ctx.roots[sq.column_int64(st, 0)] = sq.column_text(st, 1)
 		if rc != sq.DONE do return nil, 0, loop_step_err(db, "sources")
 	}
-
-	binds := make([dynamic]string, 0, 8, context.temp_allocator)
-	append(&binds, "", "")
-	cond := loop_where(scope, &binds)
-	FROM :: "FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2"
 
 	strs, serr := sq.prepare(db, "SELECT val FROM tool_strings WHERE id = ?1")
 	if serr != "" do return nil, 0, fmt.tprintf("loop candidates: %s", serr)
@@ -357,7 +360,7 @@ loop_rank :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(Memory_Sco
 			}
 			if class == .Poll do x.counted.measured_ms = measured
 			if class == .Err && x.counted.root_sessions >= LOOP_BREAKAGE_MIN_ROOTS && first >= ctx.c - LOOP_DAY_MS {
-				seen, berr := loop_seen_before(db, g.id, ctx.c - LOOP_DAY_MS)
+				seen, berr := loop_seen_before(db, g.id, ctx.c - LOOP_DAY_MS, scope_only, binds[:])
 				if berr != "" do return nil, 0, berr
 				x.breakage = !seen
 			}
@@ -421,14 +424,15 @@ loop_rank :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(Memory_Sco
 	return ctx.out[:], calls, ""
 }
 
-// Whether an error signature has a row before ts (any scope): breakage wants a signature that is new.
+// Whether an error signature has a row before ts in scope (loop_where's scope_only and binds):
+// breakage wants a signature that is new.
 @(private = "file")
-loop_seen_before :: proc(db: ^sq.DB, sig_id, ts: i64) -> (seen: bool, err: string) {
-	st, perr := sq.prepare(db, "SELECT 1 FROM tool_calls WHERE is_error = 1 AND err_sig_id = ?1 AND ts_ms < ?2 LIMIT 1")
-	if perr != "" do return false, fmt.tprintf("loop candidates: %s", perr)
+loop_seen_before :: proc(db: ^sq.DB, sig_id, ts: i64, scope_only: string, binds: []string) -> (seen: bool, err: string) {
+	sql := fmt.tprintf("SELECT 1 FROM tool_calls tc%s WHERE tc.is_error = 1 AND tc.err_sig_id = ?1 AND tc.ts_ms < ?2%s LIMIT 1",
+		scope_only != "" ? " JOIN sources s ON s.source_id = tc.source_id" : "", scope_only)
+	st, perr := loop_prepare(db, sql, sig_id, ts, binds)
+	if perr != "" do return false, perr
 	defer sq.finalize(st)
-	sq.bind_int64(st, 1, sig_id)
-	sq.bind_int64(st, 2, ts)
 	switch sq.step(st) {
 	case sq.ROW:  return true, ""
 	case sq.DONE: return false, ""

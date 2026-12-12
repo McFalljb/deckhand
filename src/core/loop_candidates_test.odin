@@ -74,10 +74,10 @@ lc_str :: proc(f: ^Lc_Fix, s: string) -> i64 {
 }
 
 @(private = "file")
-lc_source :: proc(f: ^Lc_Fix, sid: i64, session, parent: string, harness := "pi", account := "") {
+lc_source :: proc(f: ^Lc_Fix, sid: i64, session, parent: string, harness := "pi", account := "", project := "/p") {
 	st, _ := sq.prepare_any(f.db, `INSERT INTO sources(path, source_id, kind, harness, account_id, account_label, project_path,
 		canonical_project, project_root, session_id, parent_session_id, is_subagent, tool_calls_ver, title, mtime_ns, size, updated_at)
-		VALUES (?1, ?2, 'transcript', ?3, ?4, '', '/p', '/p', '/p', ?5, ?6, ?7, 1, 't', 1, 1, 1)`)
+		VALUES (?1, ?2, 'transcript', ?3, ?4, '', ?8, ?8, ?8, ?5, ?6, ?7, 1, 't', 1, 1, 1)`)
 	defer sq.finalize(st)
 	sq.bind_text(st, 1, fmt.tprintf("/t/%d.jsonl", sid))
 	sq.bind_int64(st, 2, sid)
@@ -86,6 +86,7 @@ lc_source :: proc(f: ^Lc_Fix, sid: i64, session, parent: string, harness := "pi"
 	sq.bind_text(st, 5, session)
 	sq.bind_text(st, 6, parent)
 	sq.bind_int64(st, 7, parent != "" ? 1 : 0)
+	sq.bind_text(st, 8, project)
 	sq.step(st)
 }
 
@@ -331,6 +332,48 @@ loop_candidates_parity_with_replay :: proc(t: ^testing.T) {
 
 	_, cerr := loop_rank_offline(path, "2026-12-01T00:00", 0)
 	testing.expect(t, cerr != "")
+}
+
+// A scoped rank reads only its scope: rows from another account, another project or pi (scope
+// without pi) change nothing in it, not the mean step and not whether a signature is new.
+@(test)
+loop_candidates_scope_isolation :: proc(t: ^testing.T) {
+	dir := lc_dir("scope")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	f, ok := lc_open(t, fmt.tprintf("%s/memory-index.db", dir))
+	if !ok do return
+	defer lc_close(&f)
+	sc := Memory_Scope{is_project_tab = true, project_path = "/p", claude_account = "acct1"}
+	ranked := proc(t: ^testing.T, db: ^sq.DB, scope: Maybe(Memory_Scope)) -> string {
+		cs, _, err := loop_rank(db, LC_C, LC_OFF, scope, context.temp_allocator)
+		testing.expectf(t, err == "", "rank: %s", err)
+		b := strings.builder_make(context.temp_allocator)
+		for x in cs do loop_candidate_json(&b, x)
+		return strings.to_string(b)
+	}
+
+	// in scope: ten root sessions failing in the last hour, 2 s a step
+	for i in 0 ..< 10 {
+		lc_source(&f, 300 + i64(i), fmt.tprintf("in_%d", i), "", "claude", "acct1")
+		lc_call(&f, 300 + i64(i), LC_C - 3_600_000, {err = "bash:fresh"})
+	}
+	lc_stats(&f, "/t/300.jsonl", LC_C / 1000 - 86400, 4_000, 2)
+	before := ranked(t, f.db, sc)
+	unscoped := ranked(t, f.db, nil)
+	testing.expectf(t, strings.contains(before, `"breakage":true`) && strings.contains(before, `"step_s":2}`), "in scope: %s", before)
+
+	// out of it, each by one rule: in the window, a slow session, and the same signature 30 days ago
+	lc_source(&f, 400, "out_pi", "")
+	lc_source(&f, 401, "out_acct", "", "claude", "other")
+	lc_source(&f, 402, "out_proj", "", "claude", "acct1", "/q")
+	for sid in ([]i64{400, 401, 402}) {
+		lc_stats(&f, fmt.tprintf("/t/%d.jsonl", sid), LC_C / 1000 - 86400, 9_000_000, 1)
+		lc_call(&f, sid, LC_C - 30 * LC_DAY, {err = "bash:fresh"})
+		lc_call(&f, sid, LC_C - 3_600_000, {err = "bash:fresh"})
+	}
+	testing.expectf(t, ranked(t, f.db, nil) != unscoped, "the rows out of scope are not in the index")
+	after := ranked(t, f.db, sc)
+	testing.expectf(t, after == before, "rows out of scope changed the scoped list:\nbefore %s\nafter  %s", before, after)
 }
 
 @(private = "file")

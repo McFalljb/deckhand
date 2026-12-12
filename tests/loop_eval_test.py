@@ -487,7 +487,9 @@ class ReplayTest(unittest.TestCase):
             self.assertIn(code, (0, 2), (verb, args, kw, out))
         recs, argv, stdin = [], [], ""
         with open(log, "rb") as f:
-            for field in f.read().split(b"\0")[:-1]:
+            fields = f.read().split(b"\0")
+            self.assertEqual(fields[-2:], [b"E", b""])  # the last call's record is whole, not cut off
+            for field in fields[:-1]:
                 kind, val = field[:1], field[1:].decode("utf-8", "surrogateescape")
                 if kind == b"A":
                     argv.append(val)

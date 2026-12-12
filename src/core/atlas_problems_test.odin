@@ -4546,12 +4546,14 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 		testing.expect(t, r.ok && strings.contains(r.data, "recurring_failure"))
 		no_evidence(t, r.data)
 	}
-	for web in ([]bool{true, false}) {
-		fake := Window_Link{web = web, hub = !web, sock = &win, subscribed = true}
-		prev := window_link_swap_for_test(&fake)
-		nonlocal, _ := atlas_cases_list_apply({evidence = true}, {kind = .UI})
-		no_evidence(t, nonlocal.data)
-		_ = window_link_swap_for_test(prev)
+	when TEST_HOOKS {
+		for web in ([]bool{true, false}) {
+			fake := Window_Link{web = web, hub = !web, sock = &win, subscribed = true}
+			prev := window_link_swap_for_test(&fake)
+			nonlocal, _ := atlas_cases_list_apply({evidence = true}, {kind = .UI})
+			no_evidence(t, nonlocal.data)
+			_ = window_link_swap_for_test(prev)
+		}
 	}
 	refresh :: proc(t: ^testing.T, path: string) -> bool {
 		memory_sync_mark_dirty()

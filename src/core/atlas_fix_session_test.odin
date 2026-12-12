@@ -1076,6 +1076,26 @@ atlas_fix_isolate_worker_fails_closed :: proc(t: ^testing.T) {
 	testing.expect(t, fix_wait_made(), "the worker finished")
 	testing.expect(t, !os.exists(pp.isolate.destination) && strings.contains(fix_record(), "remote.origin.promisor"), fix_record())
 
+	// the record is read bounded, never through a link, with jsonguard: a link, an oversize or
+	// unreadable record refuses the open before anything is made (never overwritten)
+	_, _ = git_run(repo.main, "config", "--unset", "remote.origin.promisor")
+	fix_scan(repo.main)
+	_, pr := fix_iso_preview(t, cid, 7)
+	rp := fmt.tprintf("%s/%s", data_dir(context.temp_allocator), ATLAS_FIX_WT_RECORD)
+	elsewhere := fmt.tprintf("%s/elsewhere.json", e.root)
+	_ = os.write_entire_file(elsewhere, transmute([]u8)string("[]"))
+	big := strings.concatenate({"[", strings.repeat(" ", ATLAS_FIX_WT_RECORD_MAX_BYTES, context.temp_allocator), "]"}, context.temp_allocator)
+	for bad in ([]string{"link", big, "[[[[not json"}) {
+		_ = os.remove(rp)
+		if bad == "link" do _ = posix.symlink(strings.clone_to_cstring(elsewhere, context.temp_allocator), strings.clone_to_cstring(rp, context.temp_allocator))
+		else do _ = os.write_entire_file(rp, transmute([]u8)bad)
+		rb := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = 7, expected_prompt_hash = pr.prompt_hash, isolate_hash = pr.isolate.hash}, INTERNAL)
+		testing.expectf(t, !rb.ok && strings.contains(rb.error, "record could not be written"), "record %.12q: %s", bad, rb.error)
+		testing.expect(t, len(atlas_fix_wt_jobs) == 0 && !os.exists(pr.isolate.destination), "nothing made")
+	}
+	ed, _ := os.read_entire_file(elsewhere, context.temp_allocator)
+	testing.expect_value(t, string(ed), "[]") // the link's target is left alone
+
 	testing.expect(t, !os.exists(repo.marker), "no program the repository names ran")
 	testing.expect_value(t, len(state.open_sessions), 0)
 	testing.expect_value(t, len(atlas_fix_pending), 0)

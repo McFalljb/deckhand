@@ -36,9 +36,9 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
+import jg "../jsonguard"
 
 Atlas_Fix_Session_Preview :: struct {
 	case_id:    string,
@@ -432,6 +432,7 @@ atlas_fix_pending_tick :: proc(now := time.Tick{}) {
 ATLAS_FIX_WT_TIMEOUT :: 120 * time.Second // one git call of the worker (a big repository's checkout)
 ATLAS_FIX_WT_RECORD :: "fix-worktrees.json" // in the data dir: the worktrees Deckhand made (it never removes one)
 ATLAS_FIX_WT_RECORD_MAX :: 100
+ATLAS_FIX_WT_RECORD_MAX_BYTES :: 512 * 1024 // the record read back (100 entries of our own short fields)
 
 // The worker's git, after GIT_FLAGS (no hooks, no fsmonitor, no optional locks): no submodule,
 // gc or maintenance run.
@@ -725,10 +726,11 @@ atlas_fix_wt_record :: proc(case_id, dest, branch, base_commit, st, reason: stri
 	path, _ := filepath.join({data_dir(context.temp_allocator), ATLAS_FIX_WT_RECORD}, context.temp_allocator)
 	entries: [dynamic]Atlas_Fix_Wt_Entry
 	entries.allocator = context.temp_allocator
-	if data, rerr := os.read_entire_file(path, context.temp_allocator); rerr == nil {
-		if uerr := json.unmarshal(data, &entries, allocator = context.temp_allocator); uerr != nil do return "it is not readable"
-	} else if os.exists(path) {
-		return "it is not readable"
+	// a regular file, never through a link, at most ATLAS_FIX_WT_RECORD_MAX_BYTES; parsed with jsonguard
+	raw, size, exists, rerr := subagent_read_file_bounded_nofollow(path, ATLAS_FIX_WT_RECORD_MAX_BYTES)
+	if rerr != "" || size > ATLAS_FIX_WT_RECORD_MAX_BYTES do return "it is not readable"
+	if exists && raw != "" {
+		if uerr := jg.unmarshal_string(raw, &entries, .JSON, context.temp_allocator); uerr != nil do return "it is not readable"
 	}
 	if !atlas_fix_wt_record_read {
 		atlas_fix_wt_record_read = true

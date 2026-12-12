@@ -478,6 +478,9 @@ projects_forget_missing                      user          Y  Y   Y   .   .     
 mod_exec                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_status                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_cancel                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
+loop_findings_list                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+loop_finding_get                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+loop_finding_decide                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 
 # scope: memory_cross_project false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

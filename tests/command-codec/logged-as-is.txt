@@ -134,6 +134,11 @@ Ledger_Undo.id
 List_Dir.path
 List_Dir.since
 List_Worktrees.path
+Loop_Finding_Decide.id
+Loop_Finding_Decide.kind
+Loop_Finding_Decide.reason
+Loop_Finding_Get.id
+Loop_Findings_List.case_id
 Machine_Add.name
 Machine_Add.target
 Machine_Add.via

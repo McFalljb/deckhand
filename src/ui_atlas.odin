@@ -203,11 +203,18 @@ Atlas_Hit_Kind :: enum u8 {
 	Case_Inbox,
 	Case_Muted_Toggle,
 	Case_Closed_Toggle,
+	Finding_Group,
+	Finding_Details,
+	Finding_Diff,
+	Finding_Action,
+	Finding_Note,
+	Finding_Reason,
 }
 
 Hit_Atlas :: struct {
 	what: Atlas_Hit_Kind,
 	idx:  int,
+	sub:  int, // finding action, reason or attempt within the row
 	uval: u64,
 }
 
@@ -220,6 +227,7 @@ Atlas_Input_Kind :: enum u8 {
 	Mem_Edit_Text,
 	Mem_Edit_Why,
 	Sr_Search,
+	Finding_Note,
 }
 
 Atlas_Tab_Scope_Filter :: struct {
@@ -440,6 +448,7 @@ atlas_focused_field :: proc() -> (f: ^Text_Field, text_id, box_id: clay.ElementI
 	case .Mem_Add_Why:        return &atlas_page.mem_add_why, clay.ID("atlas_mem_add_why_t"), clay.ID("atlas_mem_add_why_b")
 	case .Mem_Edit_Text:      return &atlas_page.mem_edit_text, clay.ID("atlas_mem_edit_text_t"), clay.ID("atlas_mem_edit_text_b")
 	case .Mem_Edit_Why:       return &atlas_page.mem_edit_why, clay.ID("atlas_mem_edit_why_t"), clay.ID("atlas_mem_edit_why_b")
+	case .Finding_Note:       return &atlas_cases.findings.note, clay.ID("finding_note_t"), clay.ID("finding_note_b")
 	case .Sr_Search:          return &atlas_page.sr_field, clay.ID("atlas_sr_text"), clay.ID("atlas_sr_box")
 	}
 	return nil, {}, {}
@@ -452,6 +461,7 @@ atlas_input_submit :: proc() {
 		atlas_memory_add_submit()
 	case .Mem_Edit_Text, .Mem_Edit_Why:
 		atlas_memory_edit_submit()
+	case .Finding_Note:       atlas_focus_clear()
 	case .None, .Sr_Search:
 	}
 }
@@ -739,6 +749,8 @@ atlas_page_sync :: proc() {
 	is_mem_fk := fk == .Mem_Search || fk == .Mem_Add_Text || fk == .Mem_Add_Why || fk == .Mem_Edit_Text || fk == .Mem_Edit_Why
 	if is_mem_fk && !atlas_view_visible(.Memory) {
 		atlas_focus_clear()
+	} else if fk == .Finding_Note {
+		if !atlas_view_visible(.Insights) do atlas_focus_clear()
 	} else if fk != .None && !is_mem_fk && !atlas_view_visible(.Skills_Rules) {
 		atlas_focus_clear()
 	}
@@ -756,7 +768,10 @@ atlas_page_sync :: proc() {
 	ov_slot := &atlas_page.res[.Overview]
 	if !ov_slot.loaded {
 		if ov_slot.load.async.active {
-			if .Insights in newly_shown do atlas_res_refresh(.Cases, evidence = true)
+			if .Insights in newly_shown {
+				atlas_res_refresh(.Cases, evidence = true)
+				atlas_res_refresh(.Findings)
+			}
 			return
 		}
 		if ov_slot.load.err == "" {

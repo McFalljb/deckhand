@@ -1596,3 +1596,110 @@ export interface AtlasWireInvestigationRouting {
   proposal_id: string;
   note: string;
 }
+
+// ---- loop_findings_list, loop_finding_get ----
+
+export interface AtlasWireFindingsList {
+  findings: AtlasWireFinding[];
+  reasons: string[]; // canonical Not this choices
+}
+
+export interface AtlasWireFindingFilters {
+  harness: string;
+  role: string;
+}
+
+export interface AtlasWireFindingTarget {
+  key: string;
+  filters: AtlasWireFindingFilters;
+  tools: string[];
+  version: number;
+}
+
+export interface AtlasWireFixPR {
+  number: number;
+  url: string;
+  head_sha: string;
+  size_known: boolean;
+  additions: number;
+  deletions: number;
+  ci: string;
+  ci_sha: string;
+  review: string;
+  review_sha: string;
+}
+
+export interface AtlasWireFixAttempt {
+  n: number;
+  revert: boolean;
+  reverts: string;
+  started_at: number;
+  ended_at: number;
+  end: string;
+  pr: AtlasWireFixPR;
+  merged_sha: string;
+  merged_at: number;
+  live: AtlasWireFixLive;
+  outcome: AtlasWireFixOutcome;
+}
+
+export interface AtlasWireFixLive {
+  at: number;
+  verified: boolean;
+  how: string;
+}
+
+export interface AtlasWireFixWindow {
+  from: number;
+  to: number;
+  hits: number;
+  opportunities: number;
+}
+
+export interface AtlasWireFixVerdict {
+  verdict: string;
+  why: string;
+  post: AtlasWireFixWindow;
+  at: number;
+}
+
+export interface AtlasWireFixOutcome {
+  pre: AtlasWireFixWindow;
+  frozen_at: number;
+  verdicts: AtlasWireFixVerdict[];
+}
+
+export interface AtlasWireFixDecision {
+  kind: string;
+  reason: string;
+  note: string;
+  until: number;
+  at: number;
+}
+
+export interface AtlasWireFindingEvent {
+  at: number;
+  what: string;
+  by: string;
+}
+
+export interface AtlasWireFinding {
+  id: string;
+  v: number;
+  created_at: number;
+  updated_at: number;
+  case_id: string;
+  seed: string;
+  title: string;
+  cause: string;
+  change: string;
+  repo: string;
+  target: AtlasWireFindingTarget;
+  attempts: AtlasWireFixAttempt[];
+  decision: AtlasWireFixDecision;
+  history: AtlasWireFindingEvent[];
+  status: string;
+  group: string; // active | put_off | dismissed | done
+  actions: string[]; // later | not_this | restore | keep | untracked
+  merge_ready_reason: string; // blocker for an open attempt, otherwise empty
+}

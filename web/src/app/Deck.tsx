@@ -6,6 +6,7 @@ import { useRef } from "preact/hooks";
 import type { WebAttention } from "../state.ts";
 import { sessionView, tabView, type TabView } from "../status.ts";
 import { ago, menuAt, useApp, shownSession } from "./ctx.ts";
+import { Findings } from "./atlas/Findings.tsx";
 import { HarnessIcon, Icon, StatusMark } from "./icons.tsx";
 import { focusSession, newChat, openHarness, sessionItems } from "./Sidebar.tsx";
 import { barPrimary, barsFor } from "./bars.ts";
@@ -55,17 +56,6 @@ export function Deck() {
   };
   const rows = app.store.web?.deck ?? [];
   if (!app.store.web) return <div class="deck"><p class="empty">Loading…</p></div>;
-  if (!rows.length)
-    return (
-      <div class="deck empty-deck">
-        <Icon name="deck" size={28} />
-        <h2>Nothing open</h2>
-        <p class="muted">Open a session from a project, or start a chat.</p>
-        <button type="button" class="btn primary" onClick={() => newChat(app)}>
-          New chat
-        </button>
-      </div>
-    );
   return (
     <div
       class="deck"
@@ -75,6 +65,15 @@ export function Deck() {
         pressedConfirm.current = null;
       }}
     >
+      <Findings deck />
+      {!rows.length ? (
+        <div class="empty-deck">
+          <Icon name="deck" size={28} />
+          <h2>No open sessions</h2>
+          <p class="muted">Open a session from a project, or start a chat.</p>
+          <button type="button" class="btn primary" onClick={() => newChat(app)}>New chat</button>
+        </div>
+      ) : null}
       {GROUPS.map(([g, title]) => {
         const mine = rows.filter((r) => r.group === g);
         if (!mine.length) return null;

@@ -385,6 +385,16 @@ List_Dir.ignored
 List_Dir.path
 List_Dir.since
 List_Worktrees.path
+Loop_Finding_Decide.id
+Loop_Finding_Decide.kind
+Loop_Finding_Decide.note
+Loop_Finding_Decide.reason
+Loop_Finding_Decide.until
+Loop_Finding_Decide.v
+Loop_Finding_Get.id
+Loop_Findings_List.case_id
+Loop_Findings_List.include_closed
+Loop_Findings_List.limit
 Machine_Add.name
 Machine_Add.target
 Machine_Add.via

@@ -90,7 +90,17 @@ Atlas_Cases_Kbd :: struct {
 	has:       bool,
 }
 
+Atlas_Findings_State :: struct {
+	list:      core.Atlas_Wire_Findings_List, // in res[.Findings].arena
+	revision:  u64, // every hit binds to one snapshot, including its actions and versions
+	show:      [3]bool,
+	details:   string, // borrowed from list
+	dismiss:   string,
+	note:      Text_Field,
+}
+
 Atlas_Cases_State :: struct {
+	findings: Atlas_Findings_State,
 	observed_through: i64, // last presented capture or Undo; survives expiry
 	watch: struct {
 		id, newest, sent: i64,
@@ -349,6 +359,13 @@ atlas_cases_watch_tick :: proc() -> bool {
 // Drop the old socket's list evidence and request. Investigation tracking has
 // its own lost-link behavior.
 atlas_cases_reattached :: proc() {
+	atlas_op_cancel(.Finding_Decide)
+	load := &atlas_page.res[.Findings].load
+	had_findings_state := len(atlas_cases.findings.list.findings) > 0 || load.err != "" || load.async.active
+	atlas_load_clear(load)
+	atlas_page.res[.Findings].loaded = false
+	if had_findings_state do atlas_load_set_err(load, "connection changed")
+	atlas_findings_clear()
 	atlas_cases.watch.link = nil // never send the old watch to a replacement peer
 	atlas_cases_watch_stop()
 	atlas_inbox_invalidate()
@@ -467,6 +484,7 @@ atlas_cases_cleanup :: proc() {
 	delete(atlas_cases.issue_req, heap)
 	delete(atlas_cases.kbd.items)
 	atlas_fix_reset()
+	delete(atlas_cases.findings.note.buf)
 	atlas_cases = {}
 }
 
@@ -1089,6 +1107,7 @@ atlas_cases_section :: proc(w: f32) {
 	if client_separate() && !client.lost && core.atlas_case_fallback_active() {
 		atlas_wrap_text("Counts hidden until the chosen account is confirmed. Run ⌘K → Refresh settings files, then refresh Cases after the next detector pass.", w, th.text_muted, 5)
 	}
+	atlas_findings_section(w)
 	atlas_res_err(.Cases, "cases", w)
 	if n[.Main] == 0 {
 		if !slot.loaded && slot.load.async.active {
@@ -1404,6 +1423,8 @@ atlas_curator_inventory_card :: proc(w: f32) {
 atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 	if atlas_cases.invalidated && atlas_cases_in_drawer(h) && h.what != .Case_Drawer_Close do return true
 	#partial switch h.what {
+	case .Finding_Group, .Finding_Details, .Finding_Diff, .Finding_Action, .Finding_Note, .Finding_Reason:
+		atlas_finding_click(h)
 	case .Case_Muted_Toggle:
 		atlas_cases.show_muted = !atlas_cases.show_muted
 	case .Case_Closed_Toggle:
@@ -1484,4 +1505,162 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 	}
 	app.redraw = true
 	return true
+}
+
+// ---- Findings: only Core's offered decisions, bound to the exact list that drew them. ----
+
+atlas_findings_clear :: proc() {
+	s := &atlas_cases.findings
+	s.revision += 1
+	s.list = {}
+	s.details, s.dismiss = "", ""
+	tf_set(&s.note, "")
+	if atlas_input_is(.Finding_Note) do atlas_focus_clear()
+}
+
+atlas_findings_apply :: proc(r: core.Result) {
+	atlas_findings_clear()
+	atlas_page.res[.Findings].loaded = false
+	_, _ = atlas_res_decode(.Findings, r, &atlas_cases.findings.list, "findings")
+}
+
+@(private = "file")
+atlas_findings_section :: proc(w: f32) {
+	atlas_res_err(.Findings, "findings", w)
+	s := &atlas_cases.findings
+	if client.lost || atlas_page.res[.Findings].load.err != "" || len(s.list.findings) == 0 do return
+	clay.Text("Findings", txt_single(theme().text, WEIGHT_BOLD))
+	for f, i in s.list.findings do if f.group == "active" do atlas_finding_card(i, f, w)
+	for key, j in ([3]string{"put_off", "dismissed", "done"}) {
+		n := 0
+		for f in s.list.findings do if f.group == key do n += 1
+		if n == 0 do continue
+		labels := [3]string{"Put off", "Dismissed", "Done"}
+		label := fmt.tprintf("%s (%d) %s", labels[j], n, s.show[j] ? "▾" : "▸")
+		atlas_cases_btn(clay.ID("finding_group", u32(j)), label, {what = .Finding_Group, idx = j, uval = s.revision}, active = s.show[j])
+		if s.show[j] {
+			for f, i in s.list.findings do if f.group == key do atlas_finding_card(i, f, w)
+		}
+	}
+}
+
+@(private = "file")
+atlas_finding_card :: proc(i: int, f: core.Atlas_Wire_Finding, width: f32) {
+	words :: proc(value: string) -> string {
+		text, _ := strings.replace_all(value, "_", " ", context.temp_allocator)
+		return text
+	}
+	th := theme()
+	s := &atlas_cases.findings
+	w := max(px(80), width - px(2 * SP_3))
+	busy := atlas_op_in_flight(.Finding_Decide, f.id) || atlas_page.res[.Findings].load.async.active
+	expanded := s.details == f.id
+	choosing := s.dismiss == f.id
+	if clay.UI(clay.ID("finding_card", u32(i)))(atlas_card_cfg(SP_3, SP_2)) {
+		atlas_wrap_block(f.title, w, th.text, WEIGHT_BOLD)
+		atlas_wrap_block(fmt.tprintf("%s · %s", words(f.status), f.case_id != "" ? f.case_id : f.seed), w, th.text_secondary)
+		if f.decision.reason != "" do atlas_wrap_block(fmt.tprintf("%s: %s", words(f.decision.reason), f.decision.note), w, th.text_muted)
+		if expanded {
+			if f.cause != "" do atlas_wrap_block(fmt.tprintf("Evidence: %s", f.cause), w, th.text_secondary)
+			for c in atlas_cases.list.cases do if atlas_page.res[.Cases].loaded && f.case_id != "" && c.case_id == f.case_id {
+				atlas_wrap_block(fmt.tprintf("Case: %s", c.title), w, th.text_secondary)
+				atlas_case_ref_chips(c.evidence_refs, f.id, w, "finding_evidence", u32(i))
+			}
+			t := f.target
+			atlas_wrap_block(fmt.tprintf("Target: %s · Harness: %s · Role: %s · Tools: %s", t.key, t.filters.harness != "" ? t.filters.harness : "all", t.filters.role != "" ? t.filters.role : "all", len(t.tools) > 0 ? strings.join(t.tools, ", ", context.temp_allocator) : "all"), w, th.text_secondary)
+			if f.repo != "" do atlas_wrap_block(fmt.tprintf("Repo: %s", f.repo), w, th.text_secondary)
+			if f.change != "" do atlas_wrap_block(fmt.tprintf("Proposed change: %s", f.change), w, th.text)
+			for a, j in f.attempts {
+				p := a.pr
+				atlas_wrap_block(fmt.tprintf("%s %d · %s", a.revert ? "Revert" : "Attempt", a.n, a.end == "" ? "in progress" : a.end), w, th.text_secondary)
+				if p.number > 0 {
+					size := p.size_known ? fmt.tprintf("+%d −%d", p.additions, p.deletions) : "size unknown"
+					atlas_wrap_block(fmt.tprintf("PR #%d · %s · CI: %s · Review: %s", p.number, size, p.ci != "" ? p.ci : "unknown", p.review != "" ? p.review : "unknown"), w, th.text_secondary)
+					if core.loop_pr_diff_url(p.url, p.number) != "" {
+						atlas_cases_btn(clay.ID("finding_diff", u32(j)), "View diff", {what = .Finding_Diff, idx = i, sub = j, uval = s.revision})
+					}
+				}
+				if a.live.at > 0 do atlas_wrap_block(fmt.tprintf("Live %s · %s", atlas_case_date(a.live.at), a.live.how), w, th.text_secondary)
+				for v in a.outcome.verdicts do atlas_wrap_block(fmt.tprintf("%s · %d/%d → %d/%d · %s", words(v.verdict), a.outcome.pre.hits, a.outcome.pre.opportunities, v.post.hits, v.post.opportunities, v.why), w, th.text_secondary)
+			}
+			if f.merge_ready_reason != "" do atlas_wrap_block(fmt.tprintf("Merge blocked: %s", f.merge_ready_reason), w, th.waiting)
+		}
+		acts := make([dynamic]Atlas_Case_Action, context.temp_allocator)
+		append(&acts, Atlas_Case_Action{id = clay.ID("finding_details", u32(i)), label = expanded ? "Hide details" : "Details", hit = {what = .Finding_Details, idx = i, uval = s.revision}})
+		for kind, j in f.actions {
+			label := ""
+			switch kind {
+			case "later": label = "Later"
+			case "not_this": label = choosing ? "Cancel" : "Not this"
+			case "restore": label = "Restore"
+			case "keep": label = "Keep"
+			case "untracked": label = "End tracking"
+			case: continue
+			}
+			append(&acts, Atlas_Case_Action{id = clay.ID("finding_action", u32(i * 8 + j)), label = label, hit = {what = .Finding_Action, idx = i, sub = j, uval = s.revision}, disabled = busy})
+		}
+		atlas_cases_actions(acts[:], w)
+		if choosing && !busy {
+			atlas_wrap_block("Add an optional note, then choose a reason to dismiss.", w, th.text_secondary)
+			box := clay.ID("finding_note_b")
+			ui_hit_reg(box, Hit_Atlas{what = .Finding_Note, idx = i, uval = s.revision})
+			ui_text_input({box_id = box, text_id = clay.ID("finding_note_t"), field = &s.note, placeholder = "Optional note", focused = atlas_input_is(.Finding_Note), width = w, height = ROW_H, radius = RADIUS_MD, weight = FONT_UI_SMALL})
+			clear(&acts)
+			for why, j in s.list.reasons {
+				append(&acts, Atlas_Case_Action{id = clay.ID("finding_reason", u32(j)), label = words(why), hit = {what = .Finding_Reason, idx = i, sub = j, uval = s.revision}})
+			}
+			atlas_cases_actions(acts[:], w)
+		}
+	}
+}
+
+@(private = "file")
+atlas_finding_click :: proc(h: Hit_Atlas) {
+	s := &atlas_cases.findings
+	slot := &atlas_page.res[.Findings]
+	if client.lost || !slot.loaded || slot.load.err != "" || h.uval != s.revision || h.idx < 0 || h.sub < 0 do return
+	if h.what == .Finding_Group {
+		if h.idx < len(s.show) {
+			s.show[h.idx] = !s.show[h.idx]
+			if !s.show[h.idx] {
+				s.revision += 1 // stale row presses from the collapsed group
+				if atlas_input_is(.Finding_Note) do atlas_focus_clear()
+			}
+		}
+		return
+	}
+	if h.idx >= len(s.list.findings) do return
+	f := s.list.findings[h.idx]
+	if h.what == .Finding_Details {
+		s.details = s.details == f.id ? "" : f.id
+		return
+	}
+	if h.what == .Finding_Diff {
+		if s.details != f.id || h.sub >= len(f.attempts) do return
+		p := f.attempts[h.sub].pr
+		url := core.loop_pr_diff_url(p.url, p.number)
+		if url != "" && (win_os.open_url == nil || !win_os.open_url(url)) do toast_show("Could not open the diff", err = true)
+		return
+	}
+	if slot.load.async.active || atlas_op_in_flight(.Finding_Decide, f.id) do return
+	cmd := core.Loop_Finding_Decide{id = f.id, v = f.v}
+	if h.what == .Finding_Action {
+		if h.sub >= len(f.actions) do return
+		cmd.kind = f.actions[h.sub]
+		if cmd.kind == "not_this" {
+			s.dismiss = s.dismiss == f.id ? "" : f.id
+			tf_set(&s.note, "")
+			if atlas_input_is(.Finding_Note) do atlas_focus_clear()
+			return
+		}
+	} else {
+		if s.dismiss != f.id do return
+		if h.what == .Finding_Note {
+			atlas_focus_set(.Finding_Note)
+			return
+		}
+		if h.sub >= len(s.list.reasons) do return
+		cmd.kind, cmd.reason, cmd.note = "not_this", s.list.reasons[h.sub], tf_text(&s.note)
+	}
+	atlas_op_start(.Finding_Decide, cmd, key = f.id)
 }

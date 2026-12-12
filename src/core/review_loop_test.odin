@@ -441,6 +441,13 @@ review_budget_prompt_seeding_and_restricted_job_spec :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, short_refused, "the worker records the budget refusal in the run's stderr.log")
+	used_short, _ := review_budget_used_24h()
+	testing.expect_value(t, used_short, used1)
+	r_short_dry, _ := review_run_apply(Review_Run{session_id = "s-short", harness = "claude", transcript_path = tr_path, dry_run = true}, Caller{kind = .UI})
+	testing.expect(t, !r_short_dry.ok && strings.contains(r_short_dry.error, "budget"), "a dry run refuses an estimate over the budget left")
+	used_short_dry, _ := review_budget_used_24h()
+	testing.expect_value(t, used_short_dry, used1)
+	testing.expect(t, !review_is_running(), "a dry run queues nothing")
 
 	_, _ = apply_set_review_budget(Set_Review_Budget{tokens = used1})
 	r_run2, _ := review_run_apply(Review_Run{session_id = "s-2", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
@@ -790,6 +797,10 @@ review_budget_fail_closed_idle_throttle_and_signal_precision :: proc(t: ^testing
 	r_corrupt, _ := review_run_apply(Review_Run{session_id = "s-b1", harness = "claude", transcript_path = tr_path}, Caller{kind = .UI})
 	testing.expect(t, !r_corrupt.ok, "corrupt budget file must fail closed")
 	testing.expect(t, strings.contains(r_corrupt.error, "budget"), r_corrupt.error)
+	r_corrupt_dry, _ := review_run_apply(Review_Run{session_id = "s-b1", harness = "claude", transcript_path = tr_path, dry_run = true}, Caller{kind = .UI})
+	testing.expect(t, !r_corrupt_dry.ok && strings.contains(r_corrupt_dry.error, "budget"), "a dry run fails closed on a corrupt budget file")
+	corrupt_b, _ := os.read_entire_file(bpath, context.temp_allocator)
+	testing.expect_value(t, string(corrupt_b), "{corrupt json") // nothing charged over it
 
 	_ = os.remove(bpath)
 	target_f := fmt.tprintf("%s/other.json", env.root)
@@ -1168,19 +1179,21 @@ review_busy_close_and_idle_tick_never_auto_launch :: proc(t: ^testing.T) {
 	}, "\n", context.temp_allocator)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
 
-	// The production runner, ready to spawn; busy via the real runner slot.
+	// The production runner, ready to spawn; busy via the real runner slot. Activity is aged past
+	// the 30 minutes after which the old automatic review fired.
 	runs := review_test_install_fake_pi(env)
 	occ := atlas_runner_occupy_for_test()
+	aged := time.Time{time.now()._nsec - i64(31 * time.Minute)}
 
 	// 1. Session 701 closed while slot active -> v3 NEVER enqueues or auto-launches, still tracks review_last_closed.
-	review_session_record_activity(701, "claude", "/work/deckhand", tr_path)
+	review_session_record_activity(701, "claude", "/work/deckhand", tr_path, now = aged)
 	review_on_session_closed(701, "claude", "/work/deckhand")
 	queued_busy, _, _ := atlas_runner_queue_stats()
 	testing.expect_value(t, queued_busy, 0)
 	testing.expect_value(t, review_last_closed.session_id, "701")
 
 	// 2. Session 702 open & idle -> v3 NEVER auto-launches even after slot becomes free.
-	review_session_record_activity(702, "claude", "/work/deckhand", tr_path)
+	review_session_record_activity(702, "claude", "/work/deckhand", tr_path, now = aged)
 	review_idle_tick()
 	queued_open, _, _ := atlas_runner_queue_stats()
 	testing.expect_value(t, queued_open, 0)
@@ -1876,6 +1889,10 @@ review_free_mode_pause_race_papercut_join_one_prompt_and_transcript_fts :: proc(
 	emit_event(Turn_Finished_Event{session_id = 89, tab_id = 890, harness = "claude", status = "idle", ts = time.now()})
 	review_idle_tick()
 	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
+	state.settings.atlas_learns = false
+	review_idle_tick()
+	testing.expect_value(t, review_digest_sync_count_for_test(), sync_before)
+	state.settings.atlas_learns = true
 }
 
 @(test)
@@ -2441,23 +2458,26 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	)
 	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
 
-	// /learn is one single pass for every target below (Human_Lessons auto-write is deleted): a dry
-	// run resolves each one to the transcript and builds its digest and restricted job spec.
-	learn_dry :: proc(t: ^testing.T, c: Review_Run, what: string, want := "./build.sh test before opening a PR") {
-		c := c
-		c.dry_run = true
+	// /learn is one single pass for every target below (Human_Lessons auto-write is deleted): each
+	// resolves to its transcript and queues exactly one run on the production runner, which spawns
+	// the stand-in pi once.
+	runs := review_test_install_fake_pi(env)
+	learn_once :: proc(t: ^testing.T, runs: string, c: Review_Run, what: string) {
+		before := review_test_fake_pi_runs(runs)
 		r, _ := review_run_apply(c, Caller{kind = .UI})
-		testing.expectf(t, r.ok && strings.contains(r.data, `"launched":false`) && strings.contains(r.data, want), "%s /learn dry run: %s %s", what, r.error, r.data)
+		testing.expectf(t, r.ok && strings.contains(r.data, `"launched":true`), "%s /learn: %s %s", what, r.error, r.data)
+		testing.expectf(t, review_wait_for_idle(20 * time.Second), "%s /learn must finish", what)
+		testing.expectf(t, review_test_fake_pi_runs(runs) == before + 1, "%s /learn spawns pi exactly once", what)
 	}
 
 	// 1. Manual review_run transcript_path=...
-	learn_dry(t, Review_Run{session_id = "s-manual", harness = "claude", project = repo, transcript_path = tr_path}, "manual")
+	learn_once(t, runs, Review_Run{session_id = "s-manual", harness = "claude", project = repo, transcript_path = tr_path}, "manual")
 
 	// 2. Unknown session (only in claude_history, NOT live in open_sessions).
 	append(&state.claude_history, Claude_Record{
 		id = "hist-only-1", cwd = repo, project = repo, transcript = tr_path, harness = .Claude,
 	})
-	learn_dry(t, Review_Run{session_id = "hist-only-1"}, "history-only")
+	learn_once(t, runs, Review_Run{session_id = "hist-only-1"}, "history-only")
 
 	// 3. A live local untainted interactive Open_Session in Balanced mode.
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
@@ -2466,16 +2486,16 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	append(&state.open_sessions, Open_Session{
 		id = 9100, agent = .Claude, pi_session_id = "hist-only-1", cwd = repo, tabs = tabs,
 	})
-	learn_dry(t, Review_Run{session_id = "9100"}, "live")
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "live")
 
 	// 4. Restored session (post-restart) AND resumed/existing-file/handed-off session.
 	state.open_sessions[0].restored = true
-	learn_dry(t, Review_Run{session_id = "9100"}, "restored")
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "restored")
 	state.open_sessions[0].restored = false
 
 	state.open_sessions[0].opened_existing_transcript = true
 	testing.expect(t, !review_session_is_clean_eligible(&state.open_sessions[0]), "resumed/existing/handed-off session must NOT be clean_eligible")
-	learn_dry(t, Review_Run{session_id = "9100"}, "resumed")
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "resumed")
 	state.open_sessions[0].opened_existing_transcript = false
 
 	// 4b. Claude non-cli entrypoint ("exec") on an otherwise clean live session.
@@ -2487,12 +2507,12 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	)
 	_ = os.write_entire_file(tr_exec_path, transmute([]u8)tr_exec_body)
 	state.claude_history[0].transcript = tr_exec_path
-	learn_dry(t, Review_Run{session_id = "9100"}, "exec-entrypoint", want = `"dry_run":true`)
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "exec-entrypoint")
 	state.claude_history[0].transcript = tr_path
 
 	// 5. Safety Dial Strict (Careful).
 	state.settings.dial_atlas_memory = .Strict
-	learn_dry(t, Review_Run{session_id = "9100"}, "Strict dial")
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "Strict dial")
 	state.settings.dial_atlas_memory = .Balanced
 
 	// 6. Non-local Claude_Prompt (.Control) sets agent_text_delivered = true.
@@ -2500,7 +2520,7 @@ review_session_taint_and_fail_closed_eligibility :: proc(t: ^testing.T) {
 	testing.expectf(t, cp_res.ok, "Claude_Prompt failed: %s", cp_res.error)
 	testing.expect(t, state.open_sessions[0].agent_text_delivered, "Control Claude_Prompt must set agent_text_delivered")
 
-	learn_dry(t, Review_Run{session_id = "9100"}, "tainted")
+	learn_once(t, runs, Review_Run{session_id = "9100"}, "tainted")
 
 	// 7. Remote hub .UI caller on Claude_Prompt also taints (uses canonical memory_is_local_user).
 	state.open_sessions[0].agent_text_delivered = false

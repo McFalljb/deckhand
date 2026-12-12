@@ -3,7 +3,8 @@ package core
 // The Settings polish's permanent deletes (v0.23.1): what a transcript cannot set up. The rest is
 // tests/cmd/settings_archive.cmd (skill_purge, adoption_purge), settings_archive_profiles.cmd
 // (subagent_profile_archive / subagent_profile_purge) and projects_forget.cmd
-// (projects_forget_missing, Settings.forgotten_projects).
+// (projects_forget_missing, Settings.forgotten_projects; the in-memory added time a rescan carries
+// is the test below).
 
 import "base:runtime"
 import "core:encoding/json"
@@ -13,6 +14,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -163,4 +165,28 @@ purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
 	skills_snapshot_reset_for_test()
 	_ = sa_obj(t, run_command(Skill_Purge{name = "next-sk"}, ui))
 	testing.expect(t, !sa_dot_purge_left(skills), "swept at the next purge")
+}
+
+// A rescan lists a forgotten project whose folder is back with its added time (in memory only: not
+// saved, so a restore cannot show it; the sidebar orders projects by it): the scan's own row gets it,
+// and a hand-added one the scan does not find comes back with it.
+@(test)
+projects_drop_forgotten_keeps_added :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	root := tk_dir(t, "forget-added")
+	hand, named := fmt.aprintf("%s/hand", root), fmt.aprintf("%s/named", root)
+	os.make_directory_all(hand)
+	os.make_directory_all(named)
+	t0, t1 := time.from_nanoseconds(1_700_000_000_000_000_000), time.from_nanoseconds(1_700_000_100_000_000_000)
+	append(&state.settings.forgotten_projects, Forgotten_Project{cwd = strings.clone(hand), name = strings.clone("Mine"), by_hand = true, added = t0})
+	append(&state.settings.forgotten_projects, Forgotten_Project{cwd = strings.clone(named), added = t1})
+	scan: [dynamic]Project
+	append(&scan, Project{id = 900, cwd = named, label = "named"}) // the scan found it again (its sessions)
+	projects_drop_forgotten(&scan)
+	testing.expect_value(t, len(state.settings.forgotten_projects), 0)
+	testing.expect_value(t, len(scan), 2)
+	for p in scan {
+		if p.cwd == hand do testing.expect(t, p.added == t0 && p.by_hand && p.name == "Mine", "the hand-added one: its added time")
+		if p.cwd == named do testing.expect(t, p.added == t1, "the scan's row: its added time")
+	}
 }

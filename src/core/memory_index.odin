@@ -2002,6 +2002,7 @@ Memory_Write_Stmts :: struct {
 	del_tool_fts:        ^sq.Stmt,
 	del_chk:             ^sq.Stmt,
 	del_src:             ^sq.Stmt,
+	invalidate_src:      ^sq.Stmt,
 	del_stats:           ^sq.Stmt,
 	del_tc_by_src:       ^sq.Stmt,
 	del_tc_by_src_since: ^sq.Stmt,
@@ -2022,7 +2023,7 @@ Memory_Write_Stmts :: struct {
 
 @(private = "file")
 memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: string) {
-	errs: [21]string
+	errs: [22]string
 	// External-content FTS5 delete command MUST run BEFORE deleting from chunks.
 	s.del_curated_fts, errs[0] = sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
 	// Contentless-delete FTS5 (content='', contentless_delete=1) supports direct DELETE by rowid.
@@ -2072,6 +2073,7 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.sel_src_tc_keys, errs[18] = sq.prepare_any(db, "SELECT call_id_hash, ts_ms, tool_id, arg_hash FROM tool_calls WHERE source_id = ?1")
 	s.sel_tool_str, errs[19] = sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
 	s.ins_tool_str, errs[20] = sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
+	s.invalidate_src, errs[21] = sq.prepare_any(db, "UPDATE sources SET mtime_ns = 0, size = 0, inode = 0 WHERE path = ?1")
 	for e in errs {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
@@ -2091,6 +2093,7 @@ memory_finalize_write_stmts :: proc(s: ^Memory_Write_Stmts) {
 	fin(&s.del_tool_fts)
 	fin(&s.del_chk)
 	fin(&s.del_src)
+	fin(&s.invalidate_src)
 	fin(&s.del_stats)
 	fin(&s.del_tc_by_src)
 	fin(&s.del_tc_by_src_since)
@@ -2216,6 +2219,10 @@ memory_index_one :: proc(
 			memory_remove_source(stmts, src.path)
 		} else {
 			memory_remove_source_derived(stmts, src.path)
+			// Retry even if the account reverts and the file itself never changed.
+			sq.reset(stmts.invalidate_src); sq.clear_bindings(stmts.invalidate_src)
+			sq.bind_text(stmts.invalidate_src, 1, src.path)
+			sq.step(stmts.invalidate_src)
 		}
 		return false
 	}

@@ -664,49 +664,23 @@ feedback_atlas_memory_rebuild_and_indexing_guard :: proc(t: ^testing.T) {
 	state.memory_indexing = false
 
 	// Separate-core async test: NO optimistic toast before reply; refusal toasts error; ok toasts background msg.
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
-	heap := runtime.heap_allocator()
-	saved_client := client
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
 	defer {
 		atlas_page_cleanup()
 		checked_ops_clear(abandon = false)
-		cw.sock_destroy(&sock_win)
-		cw.sock_destroy(&sock_core)
-		for k, r in client.results {
-			delete(k, heap)
-			core.result_free(r)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-		client = saved_client
+		tk_fake_client_done(&fc)
 	}
 
 	// Refusal case: no toast while pending, then error toast on refusal.
 	toast_clear()
 	atlas_memory_rebuild()
 	testing.expect_value(t, toast.text, "") // NEVER optimistic before core replies!
-	ref_id := fb_read_cmd_id(&sock_core, `"memory_rebuild"`)
+	ref_id := fb_read_cmd_id(&fc.core, `"memory_rebuild"`)
 	testing.expect(t, ref_id != "", "sent memory_rebuild")
 	reply_err := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"index locked"}}}}`, ref_id)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_err)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_err)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	_ = atlas_page_tick() // the refusal reply
 	testing.expect(t, toast.err && strings.contains(toast.text, "index locked"), toast.text)
@@ -716,11 +690,11 @@ feedback_atlas_memory_rebuild_and_indexing_guard :: proc(t: ^testing.T) {
 	toast_clear()
 	atlas_memory_rebuild()
 	testing.expect_value(t, toast.text, "")
-	ok_id := fb_read_cmd_id(&sock_core, `"memory_rebuild"`)
+	ok_id := fb_read_cmd_id(&fc.core, `"memory_rebuild"`)
 	testing.expect(t, ok_id != "", "sent second memory_rebuild")
 	reply_ok := fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, ok_id)
-	_ = cw.sock_send(&sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_ok)
-	_, _ = cw.sock_flush(&sock_core)
+	_ = cw.sock_send(&fc.core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply_ok)
+	_, _ = cw.sock_flush(&fc.core)
 	client_io(50)
 	_ = atlas_page_tick() // the ok reply
 	testing.expect(t, !toast.err && toast.text == "Rebuilding memory index in background…", toast.text)
@@ -1335,39 +1309,14 @@ feedback_atlas_timeout_jobs_empty_and_duplicate_id :: proc(t: ^testing.T) {
 	clear(&state.jobs)
 
 	// (c) Atlas preview timeout vs confirm timeout (separate-core fake socket with elapsed sent_at).
-	fds: [2]posix.FD
-	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
 	heap := runtime.heap_allocator()
-	saved_client := client
 	saved_atlas := atlas_page
-	client = {}
-	client.attached = true
-	client.main = sync.current_thread_id()
-	client.results = make(map[string]core.Result, heap)
-	client.abandoned = make(map[string]bool, heap)
-	client.tab_facts_sent = make(map[u64]string, heap)
-	sock_win: cw.Sock_Transport
-	sock_core: cw.Sock_Transport
-	cw.sock_open(&sock_win, fds[0])
-	cw.sock_open(&sock_core, fds[1])
-	client.sock = &sock_win
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
 	defer {
 		atlas_page_cleanup()
 		atlas_page = saved_atlas
-		cw.sock_destroy(&sock_win)
-		cw.sock_destroy(&sock_core)
-		for k, r in client.results {
-			delete(k, heap)
-			core.result_free(r)
-		}
-		delete(client.results)
-		for k in client.abandoned do delete(k, heap)
-		delete(client.abandoned)
-		for _, v in client.tab_facts_sent do delete(v, heap)
-		delete(client.tab_facts_sent)
-		delete(client.facts_sent, heap)
-		delete(client.focus_wait, heap)
-		client = saved_client
+		tk_fake_client_done(&fc)
 	}
 
 	// Make Atlas session active so atlas_page_tick() returns true on poll activity.

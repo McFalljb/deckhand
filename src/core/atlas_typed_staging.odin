@@ -195,7 +195,7 @@ atlas_stage_typed_fix :: proc(f: Atlas_Typed_Fix) -> Investigate_Route {
 			signature = proposal_triggered_lesson_signature(tk, key, text, context.temp_allocator),
 			summary = summary, why = why, mem_text = text, mem_kind = "lesson", mem_target = "recall",
 			mem_refs = strings.join(f.refs[:min(len(f.refs), MEMORY_REFS_MAX_RECALL)], ",", context.temp_allocator),
-			trigger_kind = tk, trigger_key = key, scope_projects = f.project_root, scope_key = proposal_scope_key(f.project_root, "", ""),
+			trigger_kind = tk, trigger_key = key, scope_projects = f.project_root,
 		}, fmt.tprintf("%s=%s: %s", tk, key, text))
 
 	case "fix_brief":

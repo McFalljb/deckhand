@@ -3670,6 +3670,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 						slice.sort(fnames[:])
 
 						Trig_Cand :: struct {
+							identity: [4]string,
 							priority: int,
 							key_len:  int,
 							id:       string,
@@ -3702,6 +3703,7 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 								if e.trigger_kind == "err_sig" do prio = 0
 								else if e.trigger_kind == "op_class" do prio = 1
 								append(&tcands, Trig_Cand{
+									identity = {e.trigger_kind, e.trigger_key, e.project, e.text},
 									priority = prio,
 									key_len  = len(e.trigger_key),
 									id       = e.id,
@@ -3715,11 +3717,16 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 							if a.key_len != b.key_len do return a.key_len > b.key_len
 							return a.id < b.id
 						})
+						// Separate approvals keep their IDs and citations, but identical hints take one slot.
+						// Compare full text (including inline scope), not truncated snippets. Mark all IDs for FTS.
+						seen_hints := make(map[[4]string]bool, limit, context.temp_allocator)
 						for tc in tcands {
 							if len(hits) >= limit do break
 							dk := fmt.tprintf("mem:%s", tc.id)
 							if seen_keys[dk] do continue
 							seen_keys[dk] = true
+							if seen_hints[tc.identity] do continue
+							seen_hints[tc.identity] = true
 							append(&hits, Recall_Hit{
 								id          = tc.id,
 								exposure_id = tc.id,

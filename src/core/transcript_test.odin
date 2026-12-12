@@ -1027,7 +1027,13 @@ tr_browser_only :: proc(name: string) -> bool {
 tr_replica_compare :: proc(tr: ^Tr, changed: []string, at_end := false) {
 	secs := state_sections(&tr.replica)
 	back := make(map[string]string, len(secs), context.temp_allocator)
-	for x in secs do back[x[0]] = x[1]
+	for x in secs {
+		if x[0] in back {
+			tr_fail(tr, fmt.tprintf("REPLICA DUPLICATE: %s", x[0]))
+			continue
+		}
+		back[x[0]] = x[1]
+	}
 	names := changed
 	if at_end {
 		all := make([dynamic]string, context.temp_allocator)
@@ -1730,6 +1736,7 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"set a field of no project", "no such project", {"set project:9.missing true"}, nil},
 		{"a mod's token when it has none", "no caller \"mod:ghost:token\"", {"as mod:ghost:token"}, nil},
 		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {})}},
+		{"duplicate tab IDs hide misplaced action items", "REPLICA DUPLICATE: panels:101", {S + ",101", "as panel:101", SET}, nil},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			names := []string{"view"}
 			delta := strings.concatenate({`{"v":1,"type":"state.delta","version":`, fmt.tprint(state.version), `,"sections":{"view":{"focus_widget":"zzz"}}}`}, context.temp_allocator)

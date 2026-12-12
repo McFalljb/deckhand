@@ -734,6 +734,36 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual([x["rank"] for x in cands], list(range(1, len(cands) + 1)))
         self.assertEqual(cands, rp.rank(db, C, 0))
 
+    def test_compare_finds_every_difference(self):
+        db = rp.open_ro(os.path.join(self.root, "index.db"))
+        self.addCleanup(db.close)
+        cands = rp.rank(db, C, 0)
+        lo = C_MS - rp.WINDOW_DAYS * DAY
+        for x in cands:  # the product adds the placebo's rate; last as an equal time in another form
+            x["rate_per_1k"] = None if x["class"] == "slow" else rp.rate(db, x, lo, C_MS, rp.hit_tools(db, x, lo, C_MS))
+            x["last"] = dt.datetime.fromisoformat(x["last"]).astimezone(C.tzinfo).isoformat()
+        path = os.path.join(self.tmp, "product.json")
+
+        def compare(cs):
+            with open(path, "w") as f:
+                json.dump({"cutoff": C.isoformat(), "candidates": cs}, f)
+            return run("compare", "--root", self.root, "--candidates", path, "--top", "0")
+        code, out = compare(cands)
+        self.assertEqual((code, out.strip()), (0, f"compare: {len(cands)} candidates equal"))
+        self.assertTrue(any(x["rate_per_1k"] for x in cands))
+        bad = json.loads(json.dumps(cands))
+        bad[0]["score"] += 0.1
+        bad[1]["sessions"] = bad[1]["sessions"][::-1]
+        bad[2]["rate_per_1k"] = 1.0
+        bad[3]["last"] = "2026-11-01T00:00:00+00:00"
+        code, out = compare(bad)
+        self.assertEqual(code, 1, out)
+        for want in ("#1 score", "#2 sessions", "#3 rate_per_1k", "#4 last", "compare: 4 differences"):
+            self.assertIn(want, out)
+        code, out = compare(cands[:-1])
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"length: replay {len(cands)}, candidates {len(cands) - 1}", out)
+
     def test_normal_work_list_is_minimal(self):
         self.assertEqual(len(rp.NORMAL_WORK), 3)
         self.assertEqual(rp.normal_work("bash:python3:exit_1"), "")

@@ -17,6 +17,10 @@
 //   deckhand-core-serve web on|off|pair|list|revoke ID|listen ADDRESS
 //                                                   web access, from a terminal on this machine
 //                                                   (web_cli.odin)
+//   deckhand-core-serve rank --db PATH --cutoff ISO [--top N]
+//                                                   the ranked candidates (loop_candidates.odin) on any
+//                                                   index file, read-only, as replay.py rank --json
+//                                                   prints them: what the loop eval compares
 //   deckhand-core-serve linger [--enable]           Linux: this user's systemd linger, on|off|unknown;
 //                                                   --enable (the user said yes) asks logind for it,
 //                                                   no password prompt, no sudo (platform_linux.odin)
@@ -32,6 +36,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 
 import "../core"
 
@@ -49,8 +54,48 @@ main :: proc() {
 	if len(os.args) >= 2 && os.args[1] == "connect" do os.exit(connect_main(os.args[2:]))
 	if len(os.args) >= 2 && os.args[1] == "web" do os.exit(web_main(os.args[2:]))
 	when ODIN_OS == .Linux do if len(os.args) >= 2 && os.args[1] == "linger" do os.exit(linger_main(os.args[2:]))
+	if len(os.args) >= 2 && os.args[1] == "rank" do os.exit(rank_main(os.args[2:]))
 	fmt.eprintln(SERVE_USAGE)
 	os.exit(2)
+}
+
+RANK_USAGE :: "usage: deckhand-core-serve rank --db PATH --cutoff ISO [--top N]   (--top 0: all; default 20)"
+
+// `rank --db PATH --cutoff ISO [--top N]`: loop_rank offline, unscoped, on a database it is handed;
+// it reads nothing else (no data directory, no config).
+rank_main :: proc(args: []string) -> int {
+	db, cutoff, top := "", "", 20
+	for i := 0; i < len(args); i += 2 {
+		if i + 1 >= len(args) {
+			fmt.eprintln(RANK_USAGE)
+			return 2
+		}
+		switch args[i] {
+		case "--db":     db = args[i + 1]
+		case "--cutoff": cutoff = args[i + 1]
+		case "--top":
+			n, ok := strconv.parse_int(args[i + 1])
+			if !ok || n < 0 {
+				fmt.eprintln(RANK_USAGE)
+				return 2
+			}
+			top = n
+		case:
+			fmt.eprintln(RANK_USAGE)
+			return 2
+		}
+	}
+	if db == "" || cutoff == "" {
+		fmt.eprintln(RANK_USAGE)
+		return 2
+	}
+	out, err := core.loop_rank_offline(db, cutoff, top)
+	if err != "" {
+		fmt.eprintln("deckhand-core-serve rank:", err)
+		return 1
+	}
+	fmt.print(out)
+	return 0
 }
 
 // `install --data DIR`: the Core.app this binary is in, installed and made current. On Linux

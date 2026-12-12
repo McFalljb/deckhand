@@ -84,6 +84,29 @@ jobs:
             fi
           fi
           printf 'native=%s\nweb=%s\npi=%s\ncef=%s\n' "$native" "$web" "$pi" "$cef" >> "$GITHUB_OUTPUT"
+      # A record, nothing gates on it: the scenes `--changed` would pick for this pull request, to
+      # compare with later failures on main and nightly before anything changes what PRs run.
+      - name: Scenes --changed would select (record only)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=HEAD^1
+          git rev-parse --verify -q HEAD^2 >/dev/null || base="$BASE"
+          mkdir -p "$RUNNER_TEMP/selection"
+          out="$RUNNER_TEMP/selection/scenes-changed.txt"
+          { echo "pr=$PR head=$HEAD_SHA"; python3 -I tests/scenes.py --changed "$base" --list 2>&1; } > "$out"
+          { echo '### Scenes `--changed` would select (record only)'; echo '```'; cat "$out"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        with:
+          name: scene-selection
+          path: ${{ runner.temp }}/selection
+          retention-days: 90
 
   # The session holder's code changed only with a holder_rev bump (docs/plans/background-core.md
   # §7.3): running holders upgrade only to a newer holder_rev. Git only, no build.

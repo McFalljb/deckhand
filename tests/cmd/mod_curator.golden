@@ -5,6 +5,7 @@ fixture home
 fixture notes
 fixture mods
 mask hash [0-9a-f]{64}
+mask runts "last_run_ts":\d+
 files -data/ledger* -data/harness-* -data/mods/*/*
 
 # -- 3 agent mods, each updated: 6 changes with backups; 2 reverted is 2/6 (33%), not 2/8: paused
@@ -176,6 +177,9 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   @ data/mod-state.json mods.fresh_agent.use_count = 1
   @ data/mod-state.json mods.old_user.first_seen_ts = <now-840h:s>
   @ data/mod-state.json mods.stale_agent.first_seen_ts = <now-840h:s>
+# curator-state.json from here: shown after each run with its clock masked (rewritten each run in
+# whole seconds: a diff would depend on a second's boundary)
+files -data/ledger* -data/harness-* -data/mods/*/* -data/metrics/curator-state.json
 reply first_run_report_only applied_archival mods_summary.archive* mods_summary.mods[*].id mods_summary.mods[*].archive_candidate mods_summary.mods[*].archived mods_summary.mods[*].idle_days report_md
 > {"type":"curator_report","apply_archival":true}
   [ui] {"ok":true}
@@ -192,11 +196,12 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   = mods_summary.mods[6] = {archive_candidate = false, archived = false, id = "old_user", idle_days = 35}
   = mods_summary.mods[7] = {archive_candidate = true, archived = true, id = "stale_agent", idle_days = 35}
   = report_md = "# Atlas Weekly Curator Report\n\n_Applied lifecycle updates: 0 skills marked stale, 0 skills archived, 2 mods archived, 0 recall memories archived, 0 memories quarantined._\n\n## North Star Metrics (7d & 30d)\n- 7d: 0 sessions, 0.0% error streak (>=3), 0.0% identical retry streak (>=3), 0.00 interrupts/session\n- 30d: 0 sessions, 0.0% error streak (>=3), 0.0% identical retry streak (>=3), 0.00 interrupts/session\n- Helped 0 times this week\n\n## Search Health Telemetry (7d & 30d)\n- 7d: 0 searches, 0.0% zero-hit (0), 0 opens (open/search=0.00), p95=0ms\n- 30d: 0 searches, 0.0% zero-hit (0), 0 opens (open/search=0.00), p95=0ms\n\n## Promote to Loaded (L0) Candidates\n_Recall entries exposed or opened >= 3 times across >= 2 distinct days (last 60d). Never auto-promoted; promote via Atlas UI or `memory_curate move`._\n- None.\n\n## Loaded Memory Capacity Health\n- USER.md: 0 / 1500 chars (0.0%, 0 entries, 0 unlocked)\n- MEMORY.md: 0 / 4000 chars (0.0%, 0 entries, 0 unlocked)\n\n## Ledger & Undo Rates (7d)\n- mod: 11 changes, 2 undone (18%)\n- skill: 0 changes, 0 undone (0%)\n- memory: 0 changes, 0 undone (0%)\n- prompt: 0 changes, 0 undone (0%)\n- policy: 0 changes, 0 undone (0%)\n\n## Skills & Usage\n- No managed skills found.\n\n## Mods & Usage\n- dil_mod_0 (disabled, by agent): uses=0, errors=0, time=0ms, idle=0d\n- dil_mod_1 (disabled, by agent): uses=0, errors=0, time=0ms, idle=0d\n- dil_mod_2 (loaded, by agent): uses=0, errors=0, time=0ms, idle=0d\n- edge_29 (loaded, by agent): uses=0, errors=0, time=0ms, idle=29d\n- edge_30 (disabled, by agent): uses=0, errors=0, time=0ms, idle=30d [archived]\n- fresh_agent (loaded, by agent): uses=1, errors=0, time=0ms, idle=0d, claim=\"active helper\"\n- old_user (loaded, by user): uses=0, errors=0, time=0ms, idle=35d\n- stale_agent (disabled, by agent): uses=0, errors=0, time=0ms, idle=35d, claim=\"old helper\", metric=errors(5.00->0.00) [archived]\n\n## Papercut Clusters\n- None.\n\n## Friction & Drift Summary\n- High-undo areas: 0\n- Papercut hotspots: 0\n- Cross-harness drift warnings: 0 (duplicates=0, contradictions=0, over_budget=0, subagent_issues=0)\n\n## Instruction Rule Pruning Candidates\n- None.\n\n## Recall Decay Candidates\n_Recall exposure tracking covers memory_recall hits._\n_Recall decay archival skipped: Atlas learning is off or paused._\n- Skipped (exposure log < 60d old).\n\n## Holdout Outcome Attribution & Quarantine\n- None.\n\n## Native Claude & Codex Memory Evidence\n_Native memory scan skipped: Atlas learning is off or paused._\n- Scanned files: claude=0, codex=0\n- Extracted items: total=0, new=0, already_covered=0, skipped_unsafe=0\n\n## Model & Harness Routing Insights\n- None (window=60d, min_sessions=10, qualifying_cells=0).\n"
-  @ data/metrics/curator-state.json run_count = 2
   @ data/mod-state.json mods.edge_30.archived = true
   @ data/mod-state.json mods.edge_30.hold = "disabled"
   @ data/mod-state.json mods.stale_agent.archived = true
   @ data/mod-state.json mods.stale_agent.hold = "disabled"
+show file data/metrics/curator-state.json
+  | {"run_count":2,<runts>}
 reply mods[*].id mods[*].archived mods[*].hold
 > {"type":"mod_list"}
   [ui] {"ok":true}
@@ -244,7 +249,8 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   = mods_summary.mods[5] = {archive_candidate = false, archived = false, id = "fresh_agent", idle_days = 0}
   = mods_summary.mods[6] = {archive_candidate = false, archived = false, id = "old_user", idle_days = 35}
   = mods_summary.mods[7] = {archive_candidate = false, archived = true, id = "stale_agent", idle_days = 35}
-  @ data/metrics/curator-state.json run_count = 3
+show file data/metrics/curator-state.json
+  | {"run_count":3,<runts>}
 
 # -- re-enabled: no longer archived, its clock refreshed; the next run leaves it
 reply
@@ -268,4 +274,5 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   = mods_summary.mods[5] = {archive_candidate = false, archived = false, id = "fresh_agent", idle_days = 0}
   = mods_summary.mods[6] = {archive_candidate = false, archived = false, id = "old_user", idle_days = 35}
   = mods_summary.mods[7] = {archive_candidate = false, archived = false, id = "stale_agent", idle_days = 0}
-  @ data/metrics/curator-state.json run_count = 4
+show file data/metrics/curator-state.json
+  | {"run_count":4,<runts>}

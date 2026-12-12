@@ -4,6 +4,7 @@
 fixture home
 fixture notes
 fixture mods
+fixture bell_clock
 mask hash [0-9a-f]{64}
 files -data/*
 

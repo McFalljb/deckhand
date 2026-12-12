@@ -712,7 +712,7 @@ state_wire_decode_is_bounded :: proc(t: ^testing.T) {
 	// (10x the tabs: about 10x the time if linear, 100x if quadratic), not a wall-clock
 	// limit, so a slow machine cannot fail it; in this thread's CPU time, the best of three
 	// each, so a busy one cannot either (wall time measured 44x at load 22: time spent
-	// waiting for a core).
+	// waiting for a core). The message is encoded once per size: only the decodes are timed.
 	took :: proc(t: ^testing.T, n: int) -> time.Duration {
 		big: State
 		big.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
@@ -721,13 +721,16 @@ state_wire_decode_is_bounded :: proc(t: ^testing.T) {
 		for &tab, i in os.tabs do tab.id = u64(100 + i)
 		append(&big.open_sessions, os)
 		text := state_full_json(&big)
-		start := thread_cpu_now()
-		rb := replica_of(t, text)
-		d := thread_cpu_since(start)
-		testing.expect_value(t, len(rb.open_sessions[0].tabs), n)
-		return d
+		best := max(time.Duration)
+		for _ in 0 ..< 3 {
+			start := thread_cpu_now()
+			rb := replica_of(t, text)
+			best = min(best, thread_cpu_since(start))
+			testing.expect_value(t, len(rb.open_sessions[0].tabs), n)
+		}
+		return best
 	}
-	small := min(took(t, 1_000), took(t, 1_000), took(t, 1_000))
-	large := min(took(t, 10_000), took(t, 10_000), took(t, 10_000))
+	small := took(t, 1_000)
+	large := took(t, 10_000)
 	testing.expectf(t, large < 40 * max(small, 250 * time.Microsecond), "10x the tabs took %v / %v = %.0fx (linear is ~10x)", large, small, f64(large) / f64(max(small, 1)))
 }

@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scenes  # noqa: E402
@@ -286,6 +287,13 @@ class RunnerLimits(unittest.TestCase):
         import tempfile
         self.tmp = tempfile.mkdtemp(prefix="scenes-test-")
         self.logs, scenes.LOGS = scenes.LOGS, self.tmp
+        # Synthetic commands have no cores. Never inspect or sweep the host's processes.
+        sweep = patch.object(scenes, "core_sweep", return_value=0)
+        self.sweep = sweep.start()
+        self.addCleanup(sweep.stop)
+        sample = patch.object(scenes.Runner, "sample_memory", return_value=None)
+        sample.start()
+        self.addCleanup(sample.stop)
 
     def tearDown(self):
         import shutil
@@ -297,7 +305,7 @@ class RunnerLimits(unittest.TestCase):
 
     def test_a_killed_scene_is_not_retried(self):
         import io, contextlib
-        r = scenes.Runner([self.scene("hang", "sleep 30")], 1, 1, 1, 1)
+        r = scenes.Runner([self.scene("hang", "sleep 30")], 1, 1, 1, 0.05)
         with contextlib.redirect_stdout(io.StringIO()):
             r.run()
         res = r.results["hang"]
@@ -306,15 +314,67 @@ class RunnerLimits(unittest.TestCase):
         self.assertEqual(len(res["times"]), 1, "no second try after a timeout kill")
 
     def test_the_budget_leaves_the_rest_unstarted(self):
-        import io, contextlib, time
+        import io, contextlib, signal, subprocess, time
         r = scenes.Runner([self.scene("a", "sleep 3"), self.scene("b", "true")], 1, 1, 0, 0,
                           budget=1.0)
-        t0 = time.monotonic()
-        with contextlib.redirect_stdout(io.StringIO()):
+        # Dispatch uses almost the whole budget. Check the actual wait and child exit,
+        # not wall time that includes scheduling and cleanup after the kill.
+        children = []
+        popen = subprocess.Popen
+
+        def launch(args, **kwargs):
+            p = popen(args, **kwargs)
+            if args[0] == "/bin/sh":
+                children.append(p)
+                p.wait = Mock(wraps=p.wait)
+                clock.monotonic.return_value = 31 / 32
+            return p
+
+        def sweep(scene, *after):
+            clock.monotonic.return_value = 3 if after else 15 / 16
+            return 0
+
+        self.sweep.side_effect = sweep
+        with patch.object(scenes, "time", wraps=time) as clock, patch.object(subprocess, "Popen", launch), \
+                contextlib.redirect_stdout(io.StringIO()):
+            clock.monotonic.return_value = 0
             r.run()
-        self.assertLess(time.monotonic() - t0, 2.5, "the running scene is stopped at the budget")
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0].wait.call_args_list[0].args, (1 / 32,))
+        self.assertEqual(children[0].returncode, -signal.SIGKILL)
         self.assertEqual(r.results["a"]["result"], "FAIL")
+        self.assertTrue(r.results["a"]["killed"])
         self.assertEqual(r.results["b"]["result"], "NOT RUN")
+        self.assertEqual(r.results["b"]["times"], [])
+
+    def test_budget_expires_during_setup(self):
+        import io, contextlib, subprocess, time
+        # Even a worker already dispatched must not launch past the deadline. If a
+        # retry misses it, the original failure and log still count.
+        for started, expected in ((0, "NOT RUN"), (1, "FAIL")):
+            with self.subTest(started=started), patch.object(scenes, "time", wraps=time) as clock, \
+                    patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                clock.monotonic.return_value = 0
+
+                def sweep(scene, *after):
+                    if not after and launch.call_count == started:
+                        clock.monotonic.return_value = 1
+                    return 0
+
+                self.sweep.side_effect = sweep
+                r = scenes.Runner([self.scene("late", "false")], 1, 1, 1, 0, budget=1.0)
+                r.run()
+                self.assertEqual(launch.call_count, started)
+                res = r.results["late"]
+                self.assertEqual(res["result"], expected)
+                self.assertEqual(len(res["times"]), started)
+                log = os.path.join(self.tmp, "late.log")
+                if started:
+                    with open(log) as fh:
+                        self.assertIn("exit 1", fh.read())
+                else:
+                    self.assertFalse(os.path.exists(log))
 
     def test_default_short_tmp_runtime_dir_and_cleanup(self):
         import io, contextlib, shlex

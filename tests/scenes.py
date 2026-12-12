@@ -612,15 +612,11 @@ class Runner:
                 return False
         return True
 
-    def timeout_of(self, s):
-        t = self.timeout or max(TIMEOUT_MIN, TIMEOUT_X * max(s.secs, self.last.get(s.name, 0)))
-        if self.budget:  # never past the run's budget
-            t = max(0.1, min(t, self.budget - (time.monotonic() - self.t0)))
-        return t
+    def remaining(self):
+        return self.budget - (time.monotonic() - self.t0) if self.budget else float("inf")
 
     def attempt(self, s, log):
         t0 = time.monotonic()
-        timeout = self.timeout_of(s)
         own = self.timeout or max(TIMEOUT_MIN, TIMEOUT_X * max(s.secs, self.last.get(s.name, 0)))
         step = os.path.join(LOGS, s.name + ".step")
         try:
@@ -644,13 +640,18 @@ class Runner:
                 core_sweep(s)  # an earlier attempt's
             with open(log, "w") as fh:
                 fh.write(f"# {s.name}: {s.command}   (started {time.strftime('%H:%M:%S')}, load {os.getloadavg()[0]:.1f}, "
-                         f"timeout {timeout:.0f} s)\n")
+                         f"timeout {min(own, self.remaining()):.0f} s)\n")
                 fh.flush()
+                # Dispatch and setup (especially core_sweep) can exhaust the budget.
+                if self.remaining() <= 0:
+                    os.remove(log)
+                    return None, 0
                 # in the runner's process group: whatever stops or limits the runner (a CI timeout,
                 # a memory guard) reaches the scenes too
                 p = subprocess.Popen(["/bin/sh", "-c", "exec " + s.command], cwd=ROOT, stdout=fh,
                                      stderr=subprocess.STDOUT, env=env)
                 try:
+                    timeout = max(0, min(own, self.remaining()))  # launching also took time
                     rc = p.wait(timeout)
                 except subprocess.TimeoutExpired:
                     kill_tree(p.pid)
@@ -670,21 +671,36 @@ class Runner:
                 shutil.rmtree(rt_dir, ignore_errors=True)
         return rc, secs
 
+    def not_run(self, s):
+        self.results[s.name] = {"result": "NOT RUN", "times": [], "log": "-", "killed": False,
+                                "step": f"the run's {self.budget:.0f} s budget was used up"}
+        print(f"NOT RUN {s.name} (the run's {self.budget:.0f} s budget was used up)", flush=True)
+
     def run_one(self, s):
         log = os.path.join(LOGS, s.name + ".log")
         rc, secs = self.attempt(s, log)
+        if rc is None:
+            with self.cv:
+                del self.running[s.name]
+                self.not_run(s)
+                self.cv.notify_all()
+            return
         times = [secs]
         result = "pass" if rc == 0 else "FAIL"
         killed = rc == 124
         step = last_step(s.name) if rc != 0 else ""
         # a scene killed for its timeout is not tried again: it would most likely hang as long
-        if rc != 0 and rc != 124 and self.retries and not self.over_budget():
-            os.replace(log, os.path.join(LOGS, s.name + ".1.log"))
+        if rc != 0 and rc != 124 and self.retries and self.remaining() > 0:
+            first = os.path.join(LOGS, s.name + ".1.log")
+            os.replace(log, first)
             rc, secs2 = self.attempt(s, log)
-            times.append(secs2)
-            result = "FLAKY" if rc == 0 else "FAIL"
-            killed = rc == 124
-            step = last_step(s.name) if rc != 0 else step
+            if rc is None:  # no retry started: keep the first failure and its log
+                os.replace(first, log)
+            else:
+                times.append(secs2)
+                result = "FLAKY" if rc == 0 else "FAIL"
+                killed = rc == 124
+                step = last_step(s.name) if rc != 0 else step
         with self.cv:
             self.results[s.name] = {"result": result, "times": times, "log": os.path.relpath(log, ROOT),
                                     "killed": killed and result == "FAIL", "step": step}
@@ -707,9 +723,6 @@ class Runner:
             self.peak_rss = max(self.peak_rss, self.rss)
             time.sleep(0.5)
 
-    def over_budget(self):
-        return bool(self.budget) and time.monotonic() - self.t0 >= self.budget
-
     def run(self):
         self.finished, self.peak_rss = False, 0
         self.t0 = time.monotonic()
@@ -722,12 +735,10 @@ class Runner:
     def _run(self):
         with self.cv:
             while self.pending or self.running:
-                if self.pending and self.over_budget():
+                if self.pending and self.remaining() <= 0:
                     for s in self.pending:  # left unstarted: the summary prints before CI's job timeout
-                        self.results[s.name] = {"result": "NOT RUN", "times": [], "log": "-", "killed": False,
-                                                "step": f"the run's {self.budget:.0f} s budget was used up"}
                         self.order.append(s.name)
-                        print(f"NOT RUN {s.name} (the run's {self.budget:.0f} s budget was used up)", flush=True)
+                        self.not_run(s)
                     self.pending = []
                     continue
                 started = False

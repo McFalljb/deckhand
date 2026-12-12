@@ -317,8 +317,8 @@ atlas_case_source_upsert :: proc(c: Atlas_Case, prev: Atlas_Case, has_prev: bool
 	// New post-grace roots accumulate across scans (post_hits, CAS on this apply) until min_new_roots.
 	if found {
 		if n := atlas_case_source_new_fix_roots(cur, c.root_session_keys[:], root_ts); n > 0 {
-			if total, tok := atlas_cases_add_fix_occurrences(c.case_id, cur.applied_ts, n); tok && total >= max(min_new_roots, 1) {
-				_, _ = atlas_cases_record_verification(c.case_id, "regressed", "regressed: new occurrence after fix", total, 0, now_override = now_s)
+			if total, tok := atlas_cases_add_fix_occurrences(cur, n); tok && total >= max(min_new_roots, 1) {
+				_, _ = atlas_cases_record_verification(cur, "regressed", "regressed: new occurrence after fix", total, 0, now_override = now_s)
 			}
 		}
 	}

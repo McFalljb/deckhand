@@ -445,7 +445,7 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 				continue
 			}
 			_, summary := atlas_case_evaluate_verification(c, 0, 0, cur_ver)
-			wrote, err := atlas_cases_record_verification(c.case_id, "unverifiable", summary, 0, 0, now_override = now)
+			wrote, err := atlas_cases_record_verification(c, "unverifiable", summary, 0, 0, now_override = now)
 			if err != "" do return err
 			if wrote do res.unverifiable += 1
 			continue
@@ -459,7 +459,7 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 			bh, bu, bm := curator_case_counter(&vc, c, c.applied_ts - CURATOR_BASELINE_SECS, c.applied_ts)
 			if bm && bu > 0 {
 				base_h, base_u, base_ok = bh, bu, true
-				if _, serr := atlas_cases_set_baseline(c.case_id, c.applied_ts, bh, bu); serr != "" do return serr
+				if _, serr := atlas_cases_set_baseline(c, bh, bu); serr != "" do return serr
 			}
 		}
 		if age < CURATOR_VERIFY_MIN_SECS {
@@ -509,9 +509,9 @@ curator_verify_applied_cases :: proc(db: ^sq.DB, opts: Curator_Sweep_Opts, now: 
 
 		bh_arg, bu_arg := -1, -1
 		if base_ok do bh_arg, bu_arg = base_h, base_u
-		wrote, err := atlas_cases_record_verification(c.case_id, status, summary, post_hits, post_uses, bh_arg, bu_arg, now, stamp_watermark = stamp)
+		wrote, err := atlas_cases_record_verification(c, status, summary, post_hits, post_uses, bh_arg, bu_arg, now, stamp_watermark = stamp)
 		if err != "" do return err
-		if !wrote do continue // the Case left `applied` meanwhile: never overwrite it
+		if !wrote do continue // the evaluated application is no longer current
 		switch status {
 		case "verified":     res.verified += 1
 		case "no_effect":    res.no_effect += 1

@@ -1131,18 +1131,25 @@ atlas_cases_transition :: proc(case_id: string, tr: Atlas_Case_Transition, now_o
 	return false, "case not found"
 }
 
+// Compare the stored Case with the snapshot evaluated outside atlas_cases_mu. Two changes can
+// land in one second, and a brief on a reopened Case can keep the prior real change id.
+@(private = "file")
+atlas_case_same_application :: proc(stored, expected: Atlas_Case) -> bool {
+	return stored.case_id == expected.case_id && stored.status == "applied" && expected.status == "applied" &&
+	       stored.applied_ts == expected.applied_ts && stored.applied_change_id == expected.applied_change_id &&
+	       stored.linked_proposal_id == expected.linked_proposal_id
+}
+
 // Adds n new occurrences after a no-counter Case's fix to post_hits and returns the running total.
-// Compare-and-set: only while the Case is still applied in the same apply cycle (applied_ts).
 @(private = "package")
-atlas_cases_add_fix_occurrences :: proc(case_id: string, applied_ts: i64, n: int) -> (total: int, ok: bool) {
+atlas_cases_add_fix_occurrences :: proc(expected: Atlas_Case, n: int) -> (total: int, ok: bool) {
 	if n <= 0 do return 0, false
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
 	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
 	if lerr != "" do return 0, false
 	for &c in store.cases {
-		if c.case_id != case_id do continue
-		if c.status != "applied" || c.applied_ts != applied_ts do return 0, false
+		if !atlas_case_same_application(c, expected) do continue
 		c.post_hits += n
 		if wok, _ := atlas_cases_store_save_locked(&store); !wok do return 0, false
 		return c.post_hits, true
@@ -1376,6 +1383,9 @@ atlas_cases_on_proposal_dismissed :: proc(case_id, proposal_id: string, now_over
 
 	for &c in store.cases {
 		if c.case_id == cid {
+			// Approval can leave a card in the queue if removal fails. Its link now identifies
+			// the application being verified, not a pending change.
+			if c.status == "applied" do return true, ""
 			changed := false
 			if pid == "" || c.linked_proposal_id == pid {
 				if c.linked_proposal_id != "" {
@@ -1507,21 +1517,21 @@ atlas_cases_unlink_session :: proc(case_id, session_id: string, restore_id := ""
 }
 
 // Records a weekly-pass verification verdict with the post-apply counter values.
-// Writes only while the Case is still `applied` (returns ok = false, err = "" otherwise).
+// Writes only for the evaluated application (returns ok = false, err = "" if it changed).
 // Keeps applied_ts / applied_change_id / linked_proposal_id intact so a no_effect / regressed Case
 // reopens with its full Undo and Re-investigate history. `baseline_*` >= 0 overrides the stored
 // baseline (papercut Cases recompute it over an equal-length pre-apply window); pass -1 to keep it.
 @(private = "package")
 atlas_cases_record_verification :: proc(
-	case_id, status, summary: string,
+	expected: Atlas_Case,
+	status, summary: string,
 	post_hits, post_uses: int,
 	baseline_hits := -1,
 	baseline_uses := -1,
 	now_override: i64 = 0,
 	stamp_watermark := false, // set the "not now" watermark to the current counts (no-counter inconclusive)
 ) -> (ok: bool, err: string) {
-	cid := strings.trim_space(case_id)
-	if cid == "" do return false, "case_id is required"
+	if expected.case_id == "" do return false, "case_id is required"
 	if !atlas_case_valid_status(status) do return false, "invalid status"
 	now := now_override > 0 ? now_override : time.time_to_unix(time.now())
 
@@ -1532,10 +1542,8 @@ atlas_cases_record_verification :: proc(
 	if lerr != "" do return false, lerr
 
 	for &c in store.cases {
-		if c.case_id == cid {
-			// Compare-and-set: a Case that left `applied` meanwhile (re-staged, resolved, re-applied
-			// verdict) is never overwritten by a stale weekly evaluation.
-			if c.status != "applied" do return false, ""
+		if c.case_id == expected.case_id {
+			if !atlas_case_same_application(c, expected) do return false, ""
 			if stamp_watermark {
 				c.dismissed_at_hits = max(c.current_hits, 1)
 				c.dismissed_at_sessions = max(c.distinct_root_sessions, 1)
@@ -1561,18 +1569,17 @@ atlas_cases_record_verification :: proc(
 }
 
 // Saves the Case's apply-anchored baseline once (weekly pass, Spec §3.6.B), so "Watching: baseline"
-// never shows 0/0 before the verdict. Compare-and-set: only while still `applied` in the same apply
-// cycle (applied_ts) and with no saved baseline yet; a saved baseline is never recomputed.
+// never shows 0/0 before the verdict. A saved baseline is never recomputed for this application.
 @(private = "package")
-atlas_cases_set_baseline :: proc(case_id: string, applied_ts: i64, hits, uses: int) -> (saved: bool, err: string) {
+atlas_cases_set_baseline :: proc(expected: Atlas_Case, hits, uses: int) -> (saved: bool, err: string) {
 	if uses <= 0 do return false, ""
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
 	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
 	if lerr != "" do return false, lerr
 	for &c in store.cases {
-		if c.case_id != case_id do continue
-		if c.status != "applied" || c.applied_ts != applied_ts || c.baseline_uses > 0 do return false, ""
+		if !atlas_case_same_application(c, expected) do continue
+		if c.baseline_uses > 0 do return false, ""
 		c.baseline_hits = max(hits, 0)
 		c.baseline_uses = uses
 		c.baseline_rate = f64(c.baseline_hits) / f64(uses)
@@ -2630,7 +2637,7 @@ atlas_cases_ingest_papercuts :: proc(now_override: i64 = 0, db_override: ^sq.DB 
 		report_ts := cl.any_core_stamped ? cl.last_stamped_ts : cl.last_dated_ts
 		if saved_case.status == "applied" && saved_case.applied_ts > 0 && !atlas_case_has_counter(saved_case) &&
 		   report_ts > saved_case.applied_ts + ATLAS_CASE_FIX_GRACE_SECS {
-			if wrote, _ := atlas_cases_record_verification(cid, "regressed", "regressed: new occurrence after fix", 0, 0, now_override = now); wrote {
+			if wrote, _ := atlas_cases_record_verification(saved_case, "regressed", "regressed: new occurrence after fix", 0, 0, now_override = now); wrote {
 				saved_case.status = "regressed"
 			}
 		}

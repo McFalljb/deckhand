@@ -19,8 +19,8 @@ which the runner reads. How test mode works: [DEVELOPING.md](DEVELOPING.md#test-
 ## What to run
 
 No test run should take more than 3 minutes. Run the smallest set that covers the change. Run the
-focused scenes locally; CI runs the required set on every pull request and the rest after the
-merge, so don't run the whole suite locally to stand in for CI.
+focused scenes locally; CI runs the smoke scenes on every pull request, the required set on every
+push to `main` and the rest nightly, so don't run the whole suite locally to stand in for CI.
 
 | When | Command | Time (dev Mac) |
 |---|---|---|
@@ -379,7 +379,7 @@ A `FAILED` line fails the test even after an update.
 
 ## Scenes
 
-Tiers: **required** = every pull request; **full** = `--all` and nightly; **manual** = run by name
+Tiers: **required** = every push to `main` (a pull request runs the `pr-smoke` scenes); **full** = `--all` and nightly; **manual** = run by name
 only; **paid** = real pi, never from the runner. Tag **smoke** = also in every `--changed` run.
 Typical times and tags are in `tests/scenes.txt`; each script's header says what it checks.
 

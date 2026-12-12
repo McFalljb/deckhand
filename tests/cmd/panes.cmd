@@ -10,11 +10,12 @@
 fixture session id=10 title=two tabs=101:pi.idle,102,103:editor,104:browser,105:app panes=101,102*|103,104*,105
 > {"type":"split_pane","pane":$pane(103),"direction":"down","tab_id":103}
 > {"type":"split_pane","pane":$pane(101),"direction":"left","tab_id":102,"focus":false}
-> {"type":"split_pane","pane":12345,"direction":"right"}
+> {"type":"split_pane","pane":$pane(105),"direction":"up","tab_id":105}
+> {"type":"split_pane","pane":999999,"direction":"right"}
 > {"type":"split_pane","pane":$pane(102),"direction":"right","tab_id":102}
 check panes
 
-# -- Home splits, focuses, moves a tab back and evens its dividers like any session, for the user only (Atlas's boundary); unknown ids, another session's tab or pane are refused
+# -- Home splits, focuses, moves a tab back and evens its dividers like any session, for the user only (Atlas's boundary: not a control caller, nor Atlas's own, bound to Home's pi tab); unknown ids, another session's tab or pane are refused
 fixture session id=30 title=home tabs=301:pi.idle,302 home=1
 > {"type":"split_pane","pane":$pane(302),"direction":"right","tab_id":302}
 as control
@@ -24,17 +25,19 @@ as control
 > {"type":"move_tab","tab_id":302,"pane":$pane(301)}
 > {"type":"set_split","split":$split(301),"ratio":0.7}
 > {"type":"equalize_panes","session":30}
+as control:301
+> {"type":"split_pane","pane":$pane(301),"direction":"down","tab_id":302}
 as ui
 > {"type":"focus_pane","pane":$pane(301)}
 > {"type":"move_tab","tab_id":302,"pane":$pane(301)}
 > {"type":"equalize_panes","session":30}
-> {"type":"close_pane","pane":999}
-> {"type":"focus_pane","pane":999}
-> {"type":"move_tab","tab_id":999,"pane":$pane(101)}
+> {"type":"close_pane","pane":999999}
+> {"type":"focus_pane","pane":999999}
+> {"type":"move_tab","tab_id":999999,"pane":$pane(101)}
 > {"type":"move_tab","tab_id":102,"pane":$pane(301)}
 > {"type":"split_pane","pane":$pane(101),"direction":"right","tab_id":302}
-> {"type":"set_split","split":999,"ratio":0.5}
-> {"type":"equalize_panes","session":999}
+> {"type":"set_split","split":999999,"ratio":0.5}
+> {"type":"equalize_panes","session":999999}
 check panes
 
 # -- at most PANES_MAX (8)
@@ -82,19 +85,24 @@ fixture session id=60 title=two tabs=601:pi.idle,602,603:browser,604:browser,605
 > {"type":"close_tab","tab_id":603}
 check panes
 
-# -- focus_pane: by id or direction (left, right, up, down; next and prev wrap); the pane's tab gets the keyboard; nothing that way is refused
+# -- focus_pane: by id or direction (left, right, up, down, each taken and, at an edge, refused; next and prev wrap); the pane's tab gets the keyboard
 fixture clear sessions
 fixture session id=70 title=two tabs=701:pi.idle,702,703:editor,704:browser,705:app panes=701,702*|703,704*,705
 set current_session 70
 > {"type":"focus_pane","direction":"left"}
 > {"type":"focus_pane","direction":"left"}
 > {"type":"focus_pane","direction":"up"}
+> {"type":"focus_pane","direction":"right"}
+> {"type":"focus_pane","direction":"left"}
 > {"type":"focus_pane","direction":"next"}
 > {"type":"focus_pane","direction":"next"}
 > {"type":"focus_pane","direction":"prev"}
 > {"type":"focus_pane","direction":"sideways"}
 > {"type":"focus_pane","pane":$pane(701),"direction":"left"}
 > {"type":"focus_pane","pane":$pane(701)}
+> {"type":"split_pane","pane":$pane(705),"direction":"down","tab_id":705}
+> {"type":"focus_pane","direction":"up"}
+> {"type":"focus_pane","direction":"down"}
 
 # -- move_tab: into another pane at an index or the end, or a reorder within its pane; the pi tab moves but stays first; nothing lands before it; the keyboard follows the focused tab; a pane it leaves empty closes
 fixture clear sessions

@@ -27,9 +27,9 @@ set centre 0 0 0
 > {"type":"split_pane","pane":$pane(1001),"direction":"right","tab_id":1003}
 check panes
 
-# -- set_split's ratio keeps the panes' least sizes at the split's size from the sent centre: in 1001 px across a pane is at least 240 px (0.1 becomes 0.24); not laid out, no room for both, or a session not on screen: the ratio as given; a nested split's size is its place in the tree
+# -- set_split's ratio keeps the panes' least sizes at the split's size from the sent centre: in 1001 px across a pane is at least 240 px (0.1 becomes 0.24); not laid out, no room for both, or a session not on screen: the ratio as given; a nested split's size is its place in the tree: the down split in the right half is 599 px high (0.05 becomes 140 / 599), and a split across below it 500 px wide (0.1 becomes 240 / 499)
 fixture clear sessions
-fixture session id=110 title=one tabs=1101:pi.idle,1102,1103
+fixture session id=110 title=one tabs=1101:pi.idle,1102,1103,1104
 > {"type":"split_pane","pane":$pane(1101),"direction":"right","tab_id":1102}
 > {"type":"set_split","split":$split(1101),"ratio":0.1}
 set centre 1001 600 1
@@ -42,6 +42,8 @@ set centre 1001 600 1
 > {"type":"set_split","split":$split(1101),"ratio":0.5}
 > {"type":"split_pane","pane":$pane(1102),"direction":"down","tab_id":1103}
 > {"type":"set_split","split":$split(1103),"ratio":0.05}
+> {"type":"split_pane","pane":$pane(1103),"direction":"right","tab_id":1104}
+> {"type":"set_split","split":$split(1104),"ratio":0.1}
 fixture session id=120 title=behind tabs=1201:pi.idle,1202 panes=1201|1202*
 > {"type":"set_split","split":$split(1201),"ratio":0.1}
 check panes

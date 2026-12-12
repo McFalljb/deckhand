@@ -12,14 +12,15 @@ fixture session id=20 title=beta tabs=201:pi.idle,202:browser
 set current_session 20
 as internal
 > {"type":"comment_add","source":"browser","tab_id":102,"what":"area 1,2 3×4 on \"Page\" (file:///x.html)","text":"  Make this bigger  "}
+keep first $last(created_id)
 > {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"   "}
 > {"type":"comment_add","source":"browser","tab_id":101,"what":"x","text":"not a browser tab"}
 > {"type":"comment_add","source":"app","tab_id":102,"what":"x","text":"the source must match the tab"}
 > {"type":"comment_add","source":"browser","tab_id":103,"what":"x","text":"the source must match the tab"}
 as script
-> {"type":"comment_edit","comment_id":3,"text":"Make this smaller"}
-> {"type":"comment_edit","comment_id":3,"text":""}
-> {"type":"comment_delete","comment_id":3}
+> {"type":"comment_edit","comment_id":$keep(first),"text":"Make this smaller"}
+> {"type":"comment_edit","comment_id":$keep(first),"text":""}
+> {"type":"comment_delete","comment_id":$keep(first)}
 as internal
 > {"type":"comment_add","source":"app","tab_id":103,"what":"box \"coin\" (e:3:1) at 300,200 16×16","text":"collect it"}
 > {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"two"}
@@ -31,31 +32,34 @@ as script
 # -- another session's bridge cannot take or report alpha's; Send now and clear name the session; no tab moves between sessions
 as internal
 > {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"on alpha's page"}
+keep alpha $sent(attach)
 as panel:201
-> {"type":"pi.attached","tab_id":201,"attachment_id":11}
-> {"type":"pi.attached","tab_id":101,"attachment_id":11}
+> {"type":"pi.attached","tab_id":201,"attachment_id":$keep(alpha)}
+> {"type":"pi.attached","tab_id":101,"attachment_id":$keep(alpha)}
 as panel:202
-> {"type":"pi.attached","tab_id":202,"attachment_id":11}
+> {"type":"pi.attached","tab_id":202,"attachment_id":$keep(alpha)}
 as script
 > {"type":"comments_send_now","session":20}
 > {"type":"comments_clear","session":20}
 as ui
-> {"type":"move_tab","tab_id":201,"pane":1}
+> {"type":"move_tab","tab_id":201,"pane":$pane(101)}
 
 # -- cleared once the bridge took them; an edit made since keeps one, and the rest go again (the
 # -- bridge sends no tab_id: the socket fills in its own)
 as panel:101
-> {"type":"pi.attached","attachment_id":11}
-> {"type":"pi.attached","tab_id":101,"attachment_id":11}
+> {"type":"pi.attached","attachment_id":$keep(alpha)}
+> {"type":"pi.attached","tab_id":101,"attachment_id":$keep(alpha)}
 as internal
 > {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"one"}
+keep one $last(created_id)
+keep held $sent(attach)
 > {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"two"}
 as script
-> {"type":"comment_edit","comment_id":12,"text":"one, edited"}
+> {"type":"comment_edit","comment_id":$keep(one),"text":"one, edited"}
 as panel:101
-> {"type":"pi.attached","tab_id":101,"attachment_id":13}
-> {"type":"pi.attached","tab_id":101,"attachment_id":17}
-> {"type":"pi.attached","tab_id":101,"attachment_id":11}
+> {"type":"pi.attached","tab_id":101,"attachment_id":$keep(held)}
+> {"type":"pi.attached","tab_id":101,"attachment_id":$sent(attach)}
+> {"type":"pi.attached","tab_id":101,"attachment_id":$keep(alpha)}
 
 # -- no bridge yet: they wait and say why; they go once it is connected (pi.session, then pi.status), and again after a reload or a new connection
 fixture clear sessions
@@ -121,16 +125,32 @@ fixture session id=50 title=epsilon tabs=501:pi.idle,502:browser,503:browser
 as internal
 > {"type":"comment_add","source":"browser","tab_id":502,"what":"x","text":"send this"}
 > {"type":"comment_add","source":"browser","tab_id":503,"what":"x","text":"keep this"}
+keep kept $last(created_id)
 as ui
 > {"type":"comments_send_now","session":50,"tab_id":502}
 as script
-> {"type":"comment_edit","comment_id":38,"text":"keep this, edited"}
+> {"type":"comment_edit","comment_id":$keep(kept),"text":"keep this, edited"}
 as internal
 > {"type":"bridge_done","request_id":$sent(prompt),"ok":true}
 set bridge full
 as ui
 > {"type":"comments_send_now","session":50}
 set bridge up
+
+# -- a control caller bound to a tab (Atlas's control token, bound to Home's pi tab) may not send its own session's comments to its own pi, nor close its own session's tabs but an app; another session's it may
+fixture clear sessions
+fixture session id=80 title=home tabs=801:pi.idle,802:browser,803:app home=1
+fixture session id=85 title=theta tabs=851:pi.idle,852:browser
+as internal
+> {"type":"comment_add","source":"browser","tab_id":802,"what":"x","text":"for Atlas's own pi"}
+> {"type":"comment_add","source":"browser","tab_id":852,"what":"x","text":"for theta's"}
+as control:801
+> {"type":"comments_send_now","session":80}
+> {"type":"close_tab","tab_id":802,"comments":"drop"}
+> {"type":"close_tab","tab_id":803}
+> {"type":"comments_send_now","session":85}
+as internal
+> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}
 
 # -- closing a tab or session with comments: the user is asked; other callers say send or drop
 fixture clear sessions
@@ -173,4 +193,4 @@ never secret
 as ui
 > {"type":"pi_prompt","tab_id":101,"text":"hi","images":[{"mime":"image/png","data":"AAAA"}]}
 as script
-> {"type":"comment_edit","comment_id":999,"text":"secret"}
+> {"type":"comment_edit","comment_id":999999,"text":"secret"}

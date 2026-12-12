@@ -585,6 +585,39 @@ browser_agent_document_change :: proc(t: ^testing.T) {
 	}
 }
 
+// The frame began before the deadline, but an earlier op used up the remaining time.
+// A current answer still counts; a changed context must not start another evaluation.
+@(test)
+browser_agent_dispatch_deadline :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, _, _, _, ta, _ := ba_reset()
+	b := browser_of(ta)
+	b.cef = 7
+	a := Annot{tab_id = ta, cef = 7, ctx = 9}
+	annots[ta] = &a
+	defer {
+		b.cef = 0
+		delete_key(&annots, ta)
+		ba_done()
+	}
+	deadline := time.tick_add(time.tick_now(), -time.Millisecond)
+	frame := time.tick_add(deadline, -time.Millisecond)
+	for kind in ([]Agent_Op_Kind{.Read, .Wait}) {
+		op := Agent_Op{
+			tab_id = ta, kind = kind, started = time.tick_add(deadline, -AGENT_READ_TIMEOUT), deadline = deadline,
+			cef = 7, ctx = 5, msg_id = AGENT_MSG_BASE + 1,
+		}
+		queued := op
+		done, r, _ := op_step(&op, frame)
+		testing.expectf(t, done && !r.ok && r.data == `{"code":"timeout"}`, "%v: timeout at dispatch", kind)
+		testing.expectf(t, op.msg_id == 0 && op.next_try == {} && op.deadline == deadline, "%v: no replacement sent", kind)
+		queued.ctx, queued.msg_id, queued.reply_ok = a.ctx, 0, true
+		queued.reply = strings.clone(`{"result":{"value":"{\"ready\":true}"}}`)
+		done, r, _ = op_step(&queued, frame)
+		testing.expectf(t, done && r.ok, "%v: current answer still counts", kind)
+	}
+}
+
 // A load wait right after browser_open waits for the new page's document, not the blank one the
 // tab starts with (its readyState is "complete" too): browser_open marks the navigation as the
 // other navigation commands do. Seen as an empty read under load (browser-read, run at -j 9).

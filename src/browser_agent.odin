@@ -1067,7 +1067,7 @@ agent_busy :: proc(tab_id: u64) -> bool {
 }
 
 // One op's step: done, with its result (private: a page's content).
-@(private = "file")
+@(private = "package")
 op_step :: proc(op: ^Agent_Op, now: time.Tick) -> (done: bool, r: core.Result, private: bool) {
 	_, tab, _ := find_tab(op.tab_id)
 	b := browser_of(op.tab_id)
@@ -1144,13 +1144,15 @@ op_step :: proc(op: ^Agent_Op, now: time.Tick) -> (done: bool, r: core.Result, p
 		op.checked = true
 		return shot_step(op, b, now, late)
 	}
-	if late {
+	timeout :: proc(op: ^Agent_Op, ctx: i64, at: time.Tick) -> (bool, core.Result, bool) {
 		if op.kind == .Wait {
+			waited := int(time.duration_milliseconds(time.tick_diff(op.started, at)))
 			what := op.wait_for == .Load ? "the page to load" : op.wait_for == .Selector ? "a visible element matching the selector" : "the text"
 			return true, {error = fmt.tprintf("timed out after %d ms waiting for %s", waited, what), data = `{"code":"timeout"}`}, false
 		}
 		return true, {error = ctx == 0 ? "the page is not ready to be read (no document yet)" : "the page did not answer in time", data = `{"code":"timeout"}`}, false
 	}
+	if late do return timeout(op, ctx, now)
 	if op.msg_id != 0 || ctx == 0 do return false, {}, false
 	if time.tick_diff(op.next_try, now) < 0 do return false, {}, false
 	mode, sel, value := op.mode, op.selector, op.value
@@ -1185,6 +1187,12 @@ op_step :: proc(op: ^Agent_Op, now: time.Tick) -> (done: bool, r: core.Result, p
 	strings.write_string(&p, `{"expression":`)
 	core.json_quote(&p, strings.to_string(args))
 	fmt.sbprintf(&p, `,"contextId":%d,"returnByValue":true,"silent":true}}`, ctx)
+	// Earlier ops may have used up the time left at frame start. Check at dispatch,
+	// after consuming any answer already queued for this document.
+	if op.kind == .Read || op.kind == .Wait {
+		send_at := time.tick_now()
+		if time.tick_diff(op.deadline, send_at) > 0 do return timeout(op, ctx, send_at)
+	}
 	op.cef, op.ctx = b.cef, ctx
 	op.msg_id = cdp_send(t, b.cef, "Runtime.evaluate", strings.to_string(p))
 	if op.msg_id == 0 do op.next_try = time.tick_add(now, AGENT_POLL) // not sent: again soon

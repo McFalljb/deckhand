@@ -332,7 +332,7 @@ built on the test kit (`tk_*`): State in memory, and a temp folder only for `fix
 - `project`; `session` with tabs in a given state (`tabs=301:waiting:9m,302:pi.working`: see
   `tr_tab`); `history`; `machine` (another machine and a mirrored session);
 - `home`, `file` (`n=N`: N of them, PATH's `%02d` 0..N-1), `dir`, `link` (a symlink), `rm` (under
-  the home only), `workspace` (the workspace saved in the home), `notes` (a notes folder, data dir
+  the home only; a link itself, never what it points at), `workspace` (the workspace saved in the home), `notes` (a notes folder, data dir
   and user's home under the home, the ledger's files there, no index built behind the script),
   `mods` (after `notes`: the mods' host on its data dir, none spawned);
 - `clear sessions|machines`.

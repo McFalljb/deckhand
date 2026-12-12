@@ -288,10 +288,18 @@ TR_FIXTURES := [?]Tr_Verb {
 		else do os.make_directory_all(fmt.tprintf("%s/%s", tr.home, args[0]))
 		tr_disk()
 	}},
-	// rm PATH: a file or folder under the home gone (a folder with all in it)
+	// rm PATH: a file, link or folder under the home gone (a folder with all in it; a link itself,
+	// never what it points at)
 	{"rm", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if tr.home == "" || len(args) != 1 || !tr_under_home(args[0]) do tr_fail(tr, "rm PATH: under a fixture home")
-		else do os.remove_all(fmt.tprintf("%s/%s", tr.home, args[0]))
+		if tr.home == "" || len(args) != 1 || !tr_under_home(args[0]) {
+			tr_fail(tr, "rm PATH: under a fixture home")
+			return
+		}
+		path := fmt.tprintf("%s/%s", tr.home, args[0])
+		st: posix.stat_t
+		if posix.lstat(fmt.ctprintf("%s", path), &st) != .OK do tr_fail(tr, fmt.tprintf("rm %s: not there", args[0]))
+		else if posix.S_ISDIR(st.st_mode) && os.remove_all(path) != nil do tr_fail(tr, fmt.tprintf("rm %s: %v", args[0], posix.errno()))
+		else if !posix.S_ISDIR(st.st_mode) && posix.unlink(fmt.ctprintf("%s", path)) != .OK do tr_fail(tr, fmt.tprintf("rm %s: %v", args[0], posix.errno()))
 		tr_disk()
 	}},
 	// link PATH TARGET: a symlink under the home to TARGET
@@ -1749,6 +1757,7 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"set ledger fail, then a mistake", "set ledger fail|ok", {"set ledger fail", "set ledger sideways"}, nil},
 		{"file n=N without a placeholder", "PATH with a %d", {"fixture home", "fixture file a.md x n=3"}, nil},
 		{"rm outside the home", "rm PATH: under a fixture home", {"fixture home", "fixture rm ../x"}, nil},
+		{"rm what is not there", "rm nothing: not there", {"fixture home", "fixture rm nothing"}, nil},
 		{"rm an absolute path", "rm PATH: under a fixture home", {"fixture home", "fixture rm /tmp/x"}, nil},
 		{"show file outside the home", "show file PATH: under a fixture home", {"fixture home", "show file a/../../x"}, nil},
 		{"mods before notes", "mods: after fixture notes", {"fixture home", "fixture mods"}, nil},
@@ -1791,6 +1800,23 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 	wide: i128
 	testing.expect(t, tr_assign(&cs, type_info_of(cstring), "x") != "" && cs == nil, "a cstring")
 	testing.expect(t, tr_assign(&wide, type_info_of(i128), "1") != "" && wide == 0, "an i128")
+}
+
+// fixture rm removes a file, a link (never what it points at) and a folder with all in it.
+@(test)
+cmd_harness_rm :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	tr_run(&tr, {"fixture home", "fixture file a.txt x", "fixture file d/in.txt y", "fixture file keep/k.txt z", "fixture link l $HOME/keep"})
+	tr_run(&tr, {"fixture rm a.txt", "fixture rm l", "fixture rm d"})
+	there :: proc(p: string) -> bool {
+		st: posix.stat_t
+		return posix.lstat(fmt.ctprintf("%s", p), &st) == .OK
+	}
+	testing.expect(t, !there(fmt.tprintf("%s/a.txt", tr.home)) && !there(fmt.tprintf("%s/l", tr.home)) && !there(fmt.tprintf("%s/d", tr.home)), "a file, a link and a folder removed")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/keep/k.txt", tr.home)), "what the link pointed at stays")
+	testing.expect_value(t, tr.failures, 0)
 }
 
 // The mods' and the settings archive's rows do what they say, checked here where a golden update

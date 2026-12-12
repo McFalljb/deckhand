@@ -3561,6 +3561,8 @@ Live meters and audit history; the switches, Safety Dials, Atlas learning model 
 
 **Undo** treats linked files as a group. If the ledger cannot safely save the whole selection, no files are restored. A later failure stops **Undo since**: completed groups stay done, and the interrupted group may have restored only some files. Retry the original change, even after restarting. Deckhand checks every file again and refuses to overwrite intervening edits. An older app may discard the retry record; keep the backups for manual recovery.
 
+If Undo reports that finalization is pending, retry the original change. Deckhand checks the restored files without reinstalling them. Skills and policies awaiting confirmation stay inactive until recovery finishes.
+
 Old changes without enough history to establish group membership cannot be undone automatically. An old skill change without a recorded patch type cannot carry graduation back to a previous draft.
 
 An **Undo** can restore files before reporting an error. Atlas refreshes the Change Log, Cases and verification receipts even then. If a refresh fails, check the error and refresh again before retrying Undo.

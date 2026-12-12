@@ -15,6 +15,7 @@ RENAME_EXCL :: 0x4
 @(default_calling_convention = "c", private = "file")
 foreign libc {
 	renamex_np :: proc(from, to: cstring, flags: c.uint) -> c.int ---
+	renameatx_np :: proc(from_dir: posix.FD, from: cstring, to_dir: posix.FD, to: cstring, flags: c.uint) -> c.int ---
 }
 
 trash_rename :: proc(from, to: cstring) -> Trash_Rename {
@@ -24,4 +25,8 @@ trash_rename :: proc(from, to: cstring) -> Trash_Rename {
 	case .EXDEV:  return .Other_Disk
 	}
 	return .Failed
+}
+
+rename_exclusive_at :: proc(dir: posix.FD, from, to: cstring) -> bool {
+	return renameatx_np(dir, from, dir, to, RENAME_EXCL) == 0
 }

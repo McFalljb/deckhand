@@ -782,16 +782,19 @@ skill_lint_markdown :: proc(content: string, allocator := context.temp_allocator
 // and ledger_check always stays clean!
 
 @(private = "package")
-skills_stats_load_locked :: proc(allocator := context.temp_allocator, path_override := "") -> map[string]Skill_Stat {
+skills_stats_load_locked :: proc(allocator := context.temp_allocator, path_override := "", read_error: ^bool = nil) -> map[string]Skill_Stat {
 	stats := make(map[string]Skill_Stat, 16, allocator)
 	p := path_override != "" ? path_override : skills_stats_path()
 	if p == "" do return stats
 	raw, exists, err := memory_read_text_nofollow(p)
-	if err != "" || !exists || strings.trim_space(raw) == "" do return stats
+	if err == "" && !exists do return stats
+	if read_error != nil do read_error^ = true
+	if err != "" || strings.trim_space(raw) == "" do return stats
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return stats
 	root, ok := val.(json.Object)
 	if !ok do return stats
+	if read_error != nil do read_error^ = false
 	for k, v in root {
 		if !skill_name_ok(k) do continue
 		o, is_obj := v.(json.Object)
@@ -927,23 +930,16 @@ skills_snapshot_invalidate :: proc() {
 //   NEVER promote the restored un-graduated v2 to graduated; instead clear `graduated_version`
 //   if it exceeded the restored version so a future unreviewed v3 cannot inherit graduation.
 @(private = "package")
-skill_stats_reconcile_after_undo :: proc(name, abs_path: string, is_patch_undo: bool) {
-	if !skill_name_ok(name) do return
-	sync.lock(&skills_mu)
-	defer sync.unlock(&skills_mu)
-
-	skills_snapshot_invalidate_locked()
-	if abs_path == "" do return
-	// Reconciliation runs after releasing the ledger writer lock. Do not
-	// apply a stale graduation decision over a newer skill publication.
-	_, clean, status := ledger_entry_verify(fmt.tprintf("skill:%s", name), abs_path)
-	if !clean || status != .Reverted do return
+skill_stats_reconcile_after_undo_locked :: proc(name, abs_path: string, is_patch_undo: bool) -> string {
+	if !skill_name_ok(name) do return ""
 	raw, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
-	if rerr != "" || !exists do return
+	if rerr != "" || !exists do return "cannot read restored skill"
 	restored_meta, _, fm_ok, _ := skill_parse_frontmatter(raw, context.temp_allocator)
-	if !fm_ok do return
+	if !fm_ok do return ""
 
-	stats := skills_stats_load_locked(context.temp_allocator)
+	read_error := false
+	stats := skills_stats_load_locked(context.temp_allocator, read_error = &read_error)
+	if read_error do return "cannot read skill usage stats"
 	if st, has := stats[name]; has {
 		changed := false
 		if is_patch_undo {
@@ -963,10 +959,13 @@ skill_stats_reconcile_after_undo :: proc(name, abs_path: string, is_patch_undo: 
 		}
 		if changed {
 			stats[name] = st
-			_, _ = skills_stats_save_locked(stats)
+			if ok, err := skills_stats_save_locked(stats); !ok do return err
 		}
-		_, _ = skills_sync_harnesses_locked()
+		// A previous attempt may have made the new stats visible but
+		// failed directory sync. Confirm them again before releasing.
+		if !ledger_sync_dir(skills_stats_path()) do return "cannot sync skill usage stats"
 	}
+	return ""
 }
 
 @(private = "package")
@@ -1171,6 +1170,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 		real_sub := fs_real(sub)
 		if real_sub == "" || !strings.has_prefix(real_sub, fmt.tprintf("%s/", real_root)) do continue
 		f := fmt.tprintf("%s/SKILL.md", real_sub)
+		if ledger_reserved(fmt.tprintf("skill:%s", nm), f) do continue
 		f_owned := strings.clone(f, ca)
 		// Stat BEFORE reading (and record even when missing/unreadable/malformed) so out-of-band
 		// fixes to a broken/missing SKILL.md invalidate the cache and concurrent edits can never
@@ -2465,6 +2465,7 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
 
+	if ledger_reserved(fmt.tprintf("skill:%s", name), abs_path) do return fail("skill Undo is pending"), false
 	raw_skill, exists, rerr := memory_read_text_nofollow(abs_path)
 	if rerr != "" do return fail(rerr), false
 	if !exists do return fail(fmt.tprintf("skill %q not found", name)), false
@@ -2703,6 +2704,7 @@ skills_record_codex_session_uses :: proc(session_id: string, slugs: []string, ha
 	for slug in pending_slugs {
 		abs_path, _, perr := skills_resolve_file_path(skills_dir, slug)
 		if perr != "" do continue
+		if ledger_reserved(fmt.tprintf("skill:%s", slug), abs_path) do continue
 		raw_skill, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
 		if rerr != "" || !exists do continue
 		meta, _, fm_ok, _ := skill_parse_frontmatter(raw_skill, context.temp_allocator)

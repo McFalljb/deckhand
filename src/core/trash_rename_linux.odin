@@ -18,3 +18,8 @@ trash_rename :: proc(from, to: cstring) -> Trash_Rename {
 	case:         return .Failed
 	}
 }
+
+// No fallback to replacing rename: an intervening creation must win.
+rename_exclusive_at :: proc(dir: posix.FD, from, to: cstring) -> bool {
+	return linux.renameat2(linux.Fd(dir), from, linux.Fd(dir), to, {.NOREPLACE}) == .NONE
+}

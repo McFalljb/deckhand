@@ -132,7 +132,7 @@ Runtime_Policy :: struct {
 	updated_ts:               i64,
 }
 
-@(private = "file")
+@(private = "package")
 runtime_policies_mu: sync.Mutex
 
 // In-memory per-tab trigger counts (keyed by "<tab_id>:<sess_id>:<policy_id>") so core enforces
@@ -434,15 +434,23 @@ runtime_policy_parse_obj :: proc(o: json.Object, allocator := context.temp_alloc
 // ---- store persistence (0600, O_NOFOLLOW, atomic rename, jsonguard) ----
 
 @(private = "file")
-runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict := false) -> (policies: [dynamic]Runtime_Policy, err: string) {
+runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict := false, expected := "", capacity: ^bool = nil) -> (policies: [dynamic]Runtime_Policy, err: string) {
 	policies = make([dynamic]Runtime_Policy, allocator)
 	path := runtime_policies_path(context.temp_allocator)
 	if path == "" do return policies, "data directory unavailable"
 
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 	if rerr != "" do return policies, rerr
-	if !exists || strings.trim_space(raw) == "" do return policies, ""
-	if len(raw) > RUNTIME_POLICIES_MAX_BYTES do return policies, "runtime-policies.json exceeds max size"
+	if expected != "" {
+		digest := exists ? ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) : "missing"
+		if digest != expected do return policies, "policy store changed during preview"
+	}
+	if !exists do return policies, ""
+	if strings.trim_space(raw) == "" && !strict do return policies, ""
+	if len(raw) > RUNTIME_POLICIES_MAX_BYTES {
+		if capacity != nil do capacity^ = true
+		return policies, "runtime policy byte capacity exceeded"
+	}
 
 	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
 	if perr != nil do return policies, "runtime-policies.json is corrupt JSON"
@@ -452,7 +460,8 @@ runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict
 	if !aok do return policies, "runtime-policies.json missing policies array"
 
 	if strict && len(arr) > RUNTIME_POLICIES_MAX {
-		return policies, "runtime-policies.json exceeds max policy count; refusing to overwrite"
+		if capacity != nil do capacity^ = true
+		return policies, "runtime policy count capacity exceeded; refusing to overwrite"
 	}
 
 	for item in arr {
@@ -466,6 +475,10 @@ runtime_policies_load_locked :: proc(allocator := context.temp_allocator, strict
 		if !pok {
 			if strict do return policies, "runtime-policies.json contains an unknown or invalid policy entry; refusing to overwrite"
 			continue
+		}
+		if strict {
+			if _, enabled := o["enabled"].(json.Boolean); !enabled do return policies, "invalid policy state; refusing to overwrite"
+			for prev in policies do if prev.id == p.id do return policies, "duplicate policy; refusing to overwrite"
 		}
 		append(&policies, p)
 	}
@@ -501,20 +514,22 @@ runtime_policies_body :: proc(policies: []Runtime_Policy) -> string {
 // ---- per-policy ledger snapshot & restore hooks (called by ledger.odin) ----
 
 @(private = "package")
-runtime_policy_current_snapshot_json :: proc(policy_id: string, allocator := context.temp_allocator) -> (snap: string, err: string) {
-	sync.lock(&runtime_policies_mu)
-	defer sync.unlock(&runtime_policies_mu)
-
-	policies, lerr := runtime_policies_load_locked(context.temp_allocator)
+runtime_policy_current_snapshot_json_locked :: proc(policy_id: string, allocator := context.temp_allocator) -> (snap: string, err: string) {
+	policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
 	if lerr != "" do return "", lerr
+	return runtime_policy_snapshot(policies[:], policy_id, allocator), ""
+}
+
+@(private = "file")
+runtime_policy_snapshot :: proc(policies: []Runtime_Policy, policy_id: string, allocator := context.temp_allocator) -> string {
 	for p in policies {
 		if p.id == policy_id {
 			b := strings.builder_make(allocator)
 			runtime_policy_write_json(&b, p)
-			return strings.to_string(b), ""
+			return strings.to_string(b)
 		}
 	}
-	return strings.clone(`{"absent":true}`, allocator), ""
+	return strings.clone(`{"absent":true}`, allocator)
 }
 
 @(private = "file")
@@ -534,10 +549,7 @@ runtime_policy_parse_snapshot_json :: proc(snap_json: string, allocator := conte
 // Restores ONLY `policy_id` in runtime-policies.json from its isolated per-policy ledger
 // snapshot, leaving every other policy untouched.
 @(private = "package")
-runtime_policy_restore_snapshot :: proc(policy_id, snap_json: string) -> (ok: bool, err: string) {
-	sync.lock(&runtime_policies_mu)
-	defer sync.unlock(&runtime_policies_mu)
-
+runtime_policy_restore_snapshot_locked :: proc(policy_id, snap_json: string) -> (ok: bool, err: string) {
 	policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
 	if lerr != "" do return false, lerr
 
@@ -546,7 +558,7 @@ runtime_policy_restore_snapshot :: proc(policy_id, snap_json: string) -> (ok: bo
 }
 
 @(private = "file")
-runtime_policy_replace :: proc(policies: ^[dynamic]Runtime_Policy, policy_id, snap_json: string) -> string {
+runtime_policy_replace :: proc(policies: ^[dynamic]Runtime_Policy, policy_id, snap_json: string, capacity: ^bool = nil) -> string {
 	if !policy_id_valid(policy_id) do return "invalid policy id"
 	restored, absent, perr := runtime_policy_parse_snapshot_json(snap_json, context.temp_allocator)
 	if perr != "" do return perr
@@ -570,7 +582,10 @@ runtime_policy_replace :: proc(policies: ^[dynamic]Runtime_Policy, policy_id, sn
 		if idx >= 0 {
 			policies[idx] = restored
 		} else {
-			if len(policies) >= RUNTIME_POLICIES_MAX do return "runtime policy limit reached"
+			if len(policies) >= RUNTIME_POLICIES_MAX {
+				if capacity != nil do capacity^ = true
+				return "runtime policy count capacity exceeded"
+			}
 			append(policies, restored)
 		}
 	}
@@ -578,45 +593,41 @@ runtime_policy_replace :: proc(policies: ^[dynamic]Runtime_Policy, policy_id, sn
 	return ""
 }
 
-// Preview and execution use the same ordered, strict per-policy edits. Never
-// use a stale preview as the store to write: unrelated policies may change.
+// One strict ordered preview under runtime_policies_mu. The checked
+// installer advances store only after confirming the entire written image.
 @(private = "package")
-runtime_policy_undo :: proc(preview: ^[dynamic]Runtime_Policy, pid, before, after, snap: string, confirm, retry: bool) -> string {
-	sync.lock(&runtime_policies_mu)
-	defer sync.unlock(&runtime_policies_mu)
-	policies: [dynamic]Runtime_Policy
-	if preview != nil && preview^ != nil {
-		// A rejected edit must not change the next candidate's preview.
-		policies = make([dynamic]Runtime_Policy, context.temp_allocator)
-		append(&policies, ..preview^[:])
-	} else {
-		loaded, err := runtime_policies_load_locked(strict = true)
-		if err != "" do return err
-		policies = loaded
+Runtime_Policy_Preview :: struct {
+	store:    Ledger_Target,
+	policies: [dynamic]Runtime_Policy,
+}
+
+@(private = "package")
+runtime_policy_preview_locked :: proc(plan: ^Runtime_Policy_Preview, pid, before, after, snap: string, phase: Ledger_Phase) -> (body: string, capacity: bool, err: string) {
+	if plan.store.path == "" {
+		path := runtime_policies_path()
+		parent := filepath.dir(path)
+		if memory_is_symlink_path(parent) do return "", false, "invalid policy directory"
+		canonical := fmt.tprintf("%s/%s", fs_real(parent), filepath.base(path))
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(canonical, context.temp_allocator), &st) == .OK && st.st_size > RUNTIME_POLICIES_MAX_BYTES do return "", true, "runtime policy byte capacity exceeded"
+		target, why := ledger_capture_target(canonical)
+		if why != "" do return "", false, why
+		loaded, load_err := runtime_policies_load_locked(strict = true, expected = target.digest, capacity = &capacity)
+		if load_err != "" do return "", capacity, load_err
+		plan.store, plan.policies = target, loaded
 	}
-	current := `{"absent":true}`
-	seen := make(map[string]bool, context.temp_allocator)
-	for p in policies {
-		if seen[p.id] do return "duplicate policy in runtime-policies.json"
-		seen[p.id] = true
-		if p.id == pid {
-			b := strings.builder_make(context.temp_allocator)
-			runtime_policy_write_json(&b, p)
-			current = strings.to_string(b)
-		}
-	}
-	actual := ledger_policy_hash(current)
-	if preview != nil && !retry && actual != before do return "policy changed since recording"
-	if actual == after do return ""
-	if confirm || actual != before do return "policy changed since recording"
-	if err := runtime_policy_replace(&policies, pid, snap); err != "" do return err
-	if len(runtime_policies_body(policies[:])) > RUNTIME_POLICIES_MAX_BYTES do return "runtime policy size limit reached"
-	if preview != nil {
-		preview^ = policies
-		return ""
-	}
-	_, err := runtime_policies_save_locked(policies[:])
-	return err
+	actual := ledger_policy_hash(runtime_policy_snapshot(plan.policies[:], pid))
+	if actual == after && (phase != .Available || actual == before) do return "", false, ""
+	if actual != before || phase == .Held do return "", false, "policy changed since recording"
+	// An ineligible candidate must leave the working preview unchanged.
+	next := make([dynamic]Runtime_Policy, context.temp_allocator)
+	append(&next, ..plan.policies[:])
+	if why := runtime_policy_replace(&next, pid, snap, &capacity); why != "" do return "", capacity, why
+	if ledger_policy_hash(runtime_policy_snapshot(next[:], pid)) != after do return "", false, "invalid policy snapshot"
+	body = runtime_policies_body(next[:])
+	if len(body) > RUNTIME_POLICIES_MAX_BYTES do return "", true, "runtime policy byte capacity exceeded"
+	plan.policies = next
+	return body, false, ""
 }
 
 // ---- scope coverage helper (used by policy_check.odin cluster suggester) ----
@@ -744,10 +755,10 @@ policy_set_internal :: proc(
 	after_json := ""
 	store_path := runtime_policies_path(context.temp_allocator)
 	existed := false
-
+	sync.lock(&runtime_policies_mu)
+	defer sync.unlock(&runtime_policies_mu)
+	if ledger_reserved(fmt.tprintf("policy:%s", pid), fs_real_resolve(store_path), true) do return {}, "finish policy Undo before editing"
 	{
-		sync.lock(&runtime_policies_mu)
-		defer sync.unlock(&runtime_policies_mu)
 
 		policies, lerr := runtime_policies_load_locked(context.temp_allocator, strict = true)
 		if lerr != "" do return {}, lerr
@@ -829,7 +840,7 @@ policy_set_internal :: proc(
 	_, lok, lerr := ledger_record_policy_snapshot(pid, store_path, before_json, after_json, actor, clean_why, diff_summary)
 	if !lok {
 		// Roll back policy on ledger failure so ledger provenance never drifts.
-		_, _ = runtime_policy_restore_snapshot(pid, before_json)
+		_, _ = runtime_policy_restore_snapshot_locked(pid, before_json)
 		return {}, fmt.tprintf("failed to record policy in ledger: %s", lerr)
 	}
 
@@ -1062,15 +1073,16 @@ policy_active_apply :: proc(c: Policy_Active, caller: Caller) -> (Result, bool) 
 
 	sync.lock(&runtime_policies_mu)
 	policies, lerr := runtime_policies_load_locked(context.temp_allocator)
-	sync.unlock(&runtime_policies_mu)
+	defer sync.unlock(&runtime_policies_mu)
 	if lerr != "" do return fail(lerr), false
 
 	now := time.time_to_unix(time.now())
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"policies":[`)
 	written := 0
+	store := fs_real_resolve(runtime_policies_path())
 	for p in policies {
-		if !p.enabled do continue
+		if !p.enabled || ledger_reserved(fmt.tprintf("policy:%s", p.id), store, true) do continue
 		sc, serr := scope_parse_csv_fields(p.scope_projects, p.scope_harnesses, p.scope_models, context.temp_allocator)
 		if serr != "" || sc.invalid do continue
 		if !scope_matches(sc, caller_scope.project_root, eff_harness, eff_model) do continue
@@ -1161,12 +1173,13 @@ policy_trigger_record_apply :: proc(c: Policy_Trigger_Record, caller: Caller) ->
 	}
 
 	// Verify policy exists and is currently enabled.
+	sync.lock(&runtime_policies_mu)
+	defer sync.unlock(&runtime_policies_mu)
+	if ledger_reserved(fmt.tprintf("policy:%s", pid), fs_real_resolve(runtime_policies_path()), true) do return fail("policy Undo is pending"), false
 	pol: Runtime_Policy
 	found := false
 	{
-		sync.lock(&runtime_policies_mu)
 		policies, lerr := runtime_policies_load_locked(context.temp_allocator)
-		sync.unlock(&runtime_policies_mu)
 		if lerr != "" do return fail(lerr), false
 		for p in policies {
 			if p.id == pid {
@@ -1204,7 +1217,6 @@ policy_trigger_record_apply :: proc(c: Policy_Trigger_Record, caller: Caller) ->
 	auto_paused := false
 	capped := false
 	{
-		sync.lock(&runtime_policies_mu)
 		cur := policy_tab_trigger_counts[count_key]
 		if cur >= cap_limit {
 			triggers_now = cur
@@ -1223,7 +1235,6 @@ policy_trigger_record_apply :: proc(c: Policy_Trigger_Record, caller: Caller) ->
 			triggers_now = cur
 			auto_paused = !eff_shadow && (c.auto_paused || cur >= cap_limit)
 		}
-		sync.unlock(&runtime_policies_mu)
 	}
 
 	if !capped {

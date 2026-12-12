@@ -20,6 +20,18 @@ import gh "ghostty"
 import hw "holderwire"
 import "trust"
 
+// A send into a fake that stopped reading fails after this (SO_SNDTIMEO; the app's is HOLDER_WAIT):
+// the tests that lose the holder that way need only the timeout, not its length.
+@(private = "file")
+SEND_TIMEOUT_LOST :: 50 * time.Millisecond
+
+// HOLDER_RECHECKS' four retries with no wait between them, for a socket whose every connect is
+// refused at once and stays refused (nothing listens, or a backlog nothing drains): the tries are
+// the same, only the waits go. holder_never_drained_unlinked and holder_full_backlog_not_unlinked
+// keep the real waits (they check them).
+@(private = "file")
+RECHECKS_NOW :: [len(core.HOLDER_RECHECKS)]time.Duration{}
+
 @(test)
 holder_sock_names :: proc(t: ^testing.T) {
 	testing.expect(t, core.holder_sock_name_ok("holder-0123abcd.sock"))
@@ -252,6 +264,9 @@ holder_stale_socket_removed :: proc(t: ^testing.T) {
 	fd, ok := core.sock_listen(stale)
 	testing.expect(t, ok)
 	core.sock_close(fd) // the file stays; a connect is refused
+	was := core.HOLDER_RECHECKS
+	core.HOLDER_RECHECKS = RECHECKS_NOW
+	defer core.HOLDER_RECHECKS = was
 	testing.expect(t, !core.holder_client_start())
 	testing.expect(t, !os.exists(stale), "the dead holder's socket is removed")
 	testing.expect(t, !core.hc.tried, "the start is not used up")
@@ -282,7 +297,7 @@ holder_partial_send_loses :: proc(t: ^testing.T) {
 	core.fake_holder_start(t, &f)
 	defer core.fake_holder_stop(&f)
 	was := core.holder_send_timeout
-	core.holder_send_timeout = 200 * time.Millisecond
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
 	defer core.holder_send_timeout = was
 	testing.expect(t, core.holder_wanted(), "attached")
 	big := make([]u8, 4 << 20)
@@ -993,7 +1008,7 @@ holder_lost_alive_no_restart :: proc(t: ^testing.T) {
 	core.fake_holder_start(t, &f)
 	defer core.fake_holder_stop(&f)
 	was := core.holder_send_timeout
-	core.holder_send_timeout = 200 * time.Millisecond
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
 	defer core.holder_send_timeout = was
 	proj := adopt_proj()
 	defer os.remove(proj)
@@ -1063,7 +1078,7 @@ holder_recover_reattaches :: proc(t: ^testing.T) {
 	core.fake_holder_start(t, &f)
 	defer core.fake_holder_stop(&f)
 	was := core.holder_send_timeout
-	core.holder_send_timeout = 200 * time.Millisecond
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
 	defer core.holder_send_timeout = was
 	proj := adopt_proj()
 	defer os.remove(proj)
@@ -1104,7 +1119,7 @@ holder_recover_old_run_gone :: proc(t: ^testing.T) {
 	core.fake_holder_start(t, &f)
 	defer core.fake_holder_stop(&f)
 	was := core.holder_send_timeout
-	core.holder_send_timeout = 200 * time.Millisecond
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
 	defer core.holder_send_timeout = was
 	proj := adopt_proj()
 	defer os.remove(proj)
@@ -1140,7 +1155,7 @@ holder_recover_alive_attach_only :: proc(t: ^testing.T) {
 	core.fake_holder_start(t, &f)
 	defer core.fake_holder_stop(&f)
 	was := core.holder_send_timeout
-	core.holder_send_timeout = 200 * time.Millisecond
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
 	defer core.holder_send_timeout = was
 	proj := adopt_proj()
 	defer os.remove(proj)
@@ -1160,6 +1175,9 @@ holder_recover_alive_attach_only :: proc(t: ^testing.T) {
 	sync.lock(&core.hc.mu)
 	core.hc.released[9] = true // a tab closed while it waited
 	sync.unlock(&core.hc.mu)
+	rechecks := core.HOLDER_RECHECKS
+	core.HOLDER_RECHECKS = RECHECKS_NOW
+	defer core.HOLDER_RECHECKS = rechecks
 	r := core.run_command(core.Holder_Recover{}, {kind = .UI})
 	testing.expect(t, !r.ok && strings.contains(r.error, "still isn't answering"), r.error)
 	testing.expect(t, os.exists(b.path), "the running holder's socket was removed")
@@ -1198,7 +1216,8 @@ holder_stop_identity_rule :: proc(t: ^testing.T) {
 		st: c.int
 		posix.waitpid(pid, &st, {})
 	}
-	time.sleep(100 * time.Millisecond) // exec'd
+	for i := 0; i < 5000 && !strings.has_suffix(core.holder_pid_exe(i32(pid)), "/sleep"); i += 1 do time.sleep(time.Millisecond) // exec'd
+	testing.expect(t, strings.has_suffix(core.holder_pid_exe(i32(pid)), "/sleep"), "the child did not exec /bin/sleep")
 	core.holder_stop_pid(i32(pid), core.holder_pid_start(i32(pid)))
 	st: c.int
 	testing.expect(t, posix.waitpid(pid, &st, {.NOHANG}) == 0, "a process that is not the holder was signalled")
@@ -1214,7 +1233,7 @@ holder_recover_hung_asks_to_stop :: proc(t: ^testing.T) {
 	core.fake_holder_start(t, &f)
 	defer core.fake_holder_stop(&f)
 	was := core.holder_send_timeout
-	core.holder_send_timeout = 200 * time.Millisecond
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
 	defer core.holder_send_timeout = was
 	proj := adopt_proj()
 	defer os.remove(proj)
@@ -2252,10 +2271,21 @@ fg_unhold :: proc(s: ^core.Open_Session) {
 	for tab in s.tabs do if x := core.term_of(tab.id); x != nil do x.pty.held, x.running = 0, false // never a RELEASE from a test
 }
 
+// Takes hc.mu once the check under way has asked: its FOREGROUND for terminal 3 is out and it
+// waits for the answer on hc.cond (hc.mu free). Polls for at most about a second.
+@(private = "file")
+fg_asked_locked :: proc() {
+	sync.lock(&core.hc.mu)
+	for i := 0; i < 1000 && !core.hc.held[3].fg_out; i += 1 {
+		sync.unlock(&core.hc.mu)
+		time.sleep(time.Millisecond)
+		sync.lock(&core.hc.mu)
+	}
+}
+
 @(private = "file")
 reattach_soon :: proc() {
-	time.sleep(50 * time.Millisecond)
-	sync.lock(&core.hc.mu)
+	fg_asked_locked()
 	core.hc.epoch += 1 // as holder_reattach_on
 	for _, h in core.hc.held do h.fg_out = false
 	sync.cond_broadcast(&core.hc.cond)
@@ -2264,8 +2294,7 @@ reattach_soon :: proc() {
 
 @(private = "file")
 answer_late :: proc() {
-	time.sleep(50 * time.Millisecond)
-	sync.lock(&core.hc.mu)
+	fg_asked_locked()
 	h := core.hc.held[3]
 	h.fg, h.fg_out = i32(os.get_pid()), false // "at the prompt", taken in now
 	sync.cond_broadcast(&core.hc.cond)

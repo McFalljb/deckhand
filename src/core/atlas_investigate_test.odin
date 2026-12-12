@@ -540,10 +540,11 @@ atlas_investigate_nonblocking_busy_timeout_shutdown_and_invalid :: proc(t: ^test
 
 	// v3: session close while investigate holds slot MUST NOT enqueue background single-session reviews,
 	// while still tracking review_last_closed for explicit /learn (`review_run`).
-	review_pending_clear()
-	review_session_record_activity(99001, "pi", env.proj_a, p1, 2, 1, now = time.now())
+	queued_before, _, _ := atlas_runner_queue_stats()
+	review_session_record_activity(99001, "pi", env.proj_a, p1, now = time.now())
 	review_on_session_closed(99001, "pi", env.proj_a)
-	testing.expect_value(t, len(review_pending_queue), 0)
+	queued_after, _, _ := atlas_runner_queue_stats()
+	testing.expect_value(t, queued_after, queued_before)
 	testing.expect_value(t, review_last_closed.session_id, "99001")
 
 	// Shutdown kills fake pi cleanly and leaves NO finding.json or finding.md.

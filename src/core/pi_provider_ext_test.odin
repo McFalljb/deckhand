@@ -444,7 +444,8 @@ pi_provider_ext_loose_only_refuses_with_package_message :: proc(t: ^testing.T) {
 	rr_loose, _ := review_run_apply(Review_Run{session_id = "901", harness = "claude", project = env.proj_dir, transcript_path = env.tr_path}, ui)
 	testing.expectf(t, rr_loose.ok, "explicit review_run should queue worker: %s", rr_loose.error)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes skipped")
-	testing.expect_value(t, len(review_pending_queue), 0)
+	queued_left, _, _ := atlas_runner_queue_stats()
+	testing.expect_value(t, queued_left, 0)
 	used_after, _ := review_budget_used_24h()
 	testing.expect_value(t, used_after, 0)
 

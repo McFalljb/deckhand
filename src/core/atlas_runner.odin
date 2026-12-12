@@ -785,7 +785,6 @@ review_run_timeout := REVIEW_RUN_TIMEOUT_DEFAULT
 @(private = "package")
 Review_Async_Run :: struct {
 	kind:             Review_Run_Kind,
-	clean_eligible:   bool,
 	full_inventory_bytes: int,
 	run_dir:          string,
 	prompt_path:      string,
@@ -810,8 +809,6 @@ Review_Async_Run :: struct {
 	done:             bool,   // atomic: worker finished; core thread must harvest
 	// Off-core-thread digest + spawn inputs (heap-owned, snapshotted on core thread):
 	needs_digest:       bool,
-	use_watermark:      bool,
-	require_tool_calls: bool,
 	raw_project_cwd:    string,
 	transcript_path:  string,
 	transcript_real:  string, // canonical transcript path for deterministic sess_<16hex> L2 refs
@@ -819,16 +816,12 @@ Review_Async_Run :: struct {
 	inventory:        string,
 	pi_path:          string,
 	budget_path:      string,
-	watermarks_path:  string,
 	daily_budget:     int,
 	digest_env:       Review_Digest_Env,
 	provider_env:     Pi_Provider_Env,
 	worker_env_vars:  []string,
 	// Written by worker before setting done = true; read by core thread on harvest:
 	surfaced_skills:   []string, // heap-owned slugs surfaced/used in the session
-	scanned_offset:    i64,
-	digest_started_ts: i64,
-	digest_hash:       string, // heap-owned
 	digest_text:       string, // heap-owned (used for deterministic skill command grounding)
 	stdout_raw:       string, // heap-owned
 	final_status:     string, // static literal ("ok", "skipped_empty", "failed", "timeout", "stopped")
@@ -915,14 +908,12 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	delete(r.inventory, alloc)
 	delete(r.pi_path, alloc)
 	delete(r.budget_path, alloc)
-	delete(r.watermarks_path, alloc)
 	review_digest_env_free(&r.digest_env, alloc)
 	pi_provider_env_free(&r.provider_env, alloc)
 	for ev in r.worker_env_vars do delete(ev, alloc)
 	delete(r.worker_env_vars, alloc)
 	for sk in r.surfaced_skills do delete(sk, alloc)
 	delete(r.surfaced_skills, alloc)
-	delete(r.digest_hash, alloc)
 	delete(r.digest_text, alloc)
 	delete(r.stdout_raw, alloc)
 	delete(r.queue_key, alloc)
@@ -1687,7 +1678,6 @@ review_shutdown :: proc() {
 	for q in queued do atlas_runner_finalize_unstarted(q, "shutdown")
 	delete(queued)
 	sync.atomic_store(&review_run_active, false)
-	review_pending_clear()
 }
 
 // Learning turned off or paused (by the user or the circuit breaker): stops the running Atlas
@@ -1842,10 +1832,6 @@ review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := fal
 review_jobs_launch_async :: proc(
 	session_id, harness, project_cwd, transcript_path, prompt_file: string,
 	daily_budget: int,
-	use_watermark := false,
-	require_tool_calls := false,
-	kind: Review_Run_Kind = .Full,
-	clean_eligible := false,
 ) -> (ok: bool, position: int, err: string) {
 	// Dedup by session target: a second /learn for the same transcript joins the queued/running run.
 	queue_key := fmt.tprintf("learn:%s", transcript_path != "" ? transcript_path : session_id)
@@ -1874,8 +1860,7 @@ review_jobs_launch_async :: proc(
 
 	alloc := runtime.heap_allocator()
 	r := new(Review_Async_Run, alloc)
-	r.kind = kind
-	r.clean_eligible = clean_eligible
+	r.kind = .Full
 	r.run_dir = strings.clone(run_dir, alloc)
 	r.prompt_path = fmt.aprintf("%s/prompt.md", run_dir, allocator = alloc)
 	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
@@ -1895,15 +1880,12 @@ review_jobs_launch_async :: proc(
 	r.err_fd = -1
 
 	r.needs_digest = true
-	r.use_watermark = use_watermark
-	r.require_tool_calls = require_tool_calls
 	r.raw_project_cwd = strings.clone(project_cwd, alloc)
 	r.transcript_path = strings.clone(transcript_path, alloc)
 	r.prompt_file = strings.clone(prompt_file, alloc)
 	r.inventory = review_build_inventory(alloc, nil, r.project_root)
 	r.pi_path = strings.clone(pi, alloc)
 	r.budget_path = strings.clone(budget_path, alloc)
-	r.watermarks_path = strings.clone(review_watermarks_path(context.temp_allocator), alloc)
 	r.daily_budget = daily_budget
 	r.digest_env = review_digest_env_capture(alloc)
 	r.digest_env.from_worker = true

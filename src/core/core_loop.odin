@@ -55,7 +55,7 @@ core_tick_body :: proc() {
 	jobs_tick() // Atlas's jobs: notes, the clock, running runs (jobs.odin)
 	memory_sync_tick() // async/pending memory_rebuild completions and toasts (memory_index.odin)
 	atlas_live_state_sync() // zero-disk-IO sync of state.atlas_pending & state.memory_indexing (atlas_overview.odin)
-	review_idle_tick() // Atlas A3: 30-minute idle review trigger (review_loop.odin)
+	review_idle_tick() // harvests finished Atlas runs (/learn, investigations); never starts a review (review_loop.odin)
 	agent_pending_tick() // Send to Atlas text that waited too long for pi (session_info.odin)
 	atlas_fix_pending_tick() // Open Fix Session text: pasted once its pi takes it, or said (atlas_fix_session.odin)
 	peer_pi_tick() // peer pi tabs: parked sends and awaiting_start no-run timeouts (peer_pi.odin)

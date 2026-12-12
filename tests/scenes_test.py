@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scenes  # noqa: E402
@@ -286,6 +287,16 @@ class RunnerLimits(unittest.TestCase):
         import tempfile
         self.tmp = tempfile.mkdtemp(prefix="scenes-test-")
         self.logs, scenes.LOGS = scenes.LOGS, self.tmp
+        # Synthetic commands have no cores. Never inspect or sweep the host's processes.
+        sweep = patch.object(scenes, "core_sweep", return_value=0)
+        self.sweep = sweep.start()
+        self.addCleanup(sweep.stop)
+        sample = patch.object(scenes.Runner, "sample_memory", return_value=None)
+        sample.start()
+        self.addCleanup(sample.stop)
+        discovery = patch.object(scenes.subprocess, "run", return_value=SimpleNamespace(stdout=""))
+        self.discovery = discovery.start()
+        self.addCleanup(discovery.stop)
 
     def tearDown(self):
         import shutil
@@ -297,7 +308,7 @@ class RunnerLimits(unittest.TestCase):
 
     def test_a_killed_scene_is_not_retried(self):
         import io, contextlib
-        r = scenes.Runner([self.scene("hang", "sleep 30")], 1, 1, 1, 1)
+        r = scenes.Runner([self.scene("hang", "sleep 30")], 1, 1, 1, 0.05)
         with contextlib.redirect_stdout(io.StringIO()):
             r.run()
         res = r.results["hang"]
@@ -306,15 +317,169 @@ class RunnerLimits(unittest.TestCase):
         self.assertEqual(len(res["times"]), 1, "no second try after a timeout kill")
 
     def test_the_budget_leaves_the_rest_unstarted(self):
-        import io, contextlib, time
+        import io, contextlib, signal, subprocess, time
         r = scenes.Runner([self.scene("a", "sleep 3"), self.scene("b", "true")], 1, 1, 0, 0,
                           budget=1.0)
-        t0 = time.monotonic()
-        with contextlib.redirect_stdout(io.StringIO()):
-            r.run()
-        self.assertLess(time.monotonic() - t0, 2.5, "the running scene is stopped at the budget")
+        # Dispatch uses almost the whole budget. Check the actual wait and child exit,
+        # not wall time that includes scheduling and cleanup after the kill.
+        children = []
+        popen = subprocess.Popen
+
+        def launch(args, **kwargs):
+            p = popen(args, **kwargs)
+            if args[0] == "/bin/sh":
+                children.append(p)
+                p.wait = Mock(wraps=p.wait)
+                clock.monotonic.return_value = 31 / 32
+            return p
+
+        def sweep(scene, *after):
+            clock.monotonic.return_value = 3 if after else 15 / 16
+            return 0
+
+        self.sweep.side_effect = sweep
+        self.discovery.side_effect = OSError("discovery unavailable")
+        with patch.object(scenes, "time", wraps=time) as clock, patch.object(subprocess, "Popen", launch), \
+                contextlib.redirect_stdout(io.StringIO()):
+            clock.monotonic.return_value = 0
+            try:
+                r.run()
+                self.assertEqual(len(children), 1)
+                self.assertEqual(children[0].returncode, -signal.SIGKILL)
+            finally:
+                for p in children:
+                    if p.poll() is None:
+                        p.kill()
+                        p.wait(timeout=2)
+        with open(os.path.join(self.tmp, "a.log")) as fh:
+            self.assertIn("discovery unavailable", fh.read())
+        self.assertEqual(children[0].wait.call_args_list[0].args, (1 / 32,))
         self.assertEqual(r.results["a"]["result"], "FAIL")
+        self.assertTrue(r.results["a"]["killed"])
         self.assertEqual(r.results["b"]["result"], "NOT RUN")
+        self.assertEqual(r.results["b"]["times"], [])
+
+    def test_unconfirmed_child_stops_dispatch(self):
+        import contextlib, io, signal, subprocess
+        child = Mock(pid=123, returncode=None)
+        child.wait.side_effect = subprocess.TimeoutExpired("synthetic", 1)
+        self.discovery.return_value.stdout = "123 10\n124 123\n125 124\n126 10\n"
+        r = scenes.Runner([self.scene("a", "false"), self.scene("b", "true")], 1, 1, 1, 1)
+        with patch.object(subprocess, "Popen", return_value=child) as launch, patch.object(os, "kill") as kill, \
+                contextlib.redirect_stdout(io.StringIO()):
+            r.run()
+        self.assertEqual(launch.call_count, 1)
+        self.assertCountEqual([c.args for c in kill.call_args_list], [(124, signal.SIGKILL), (125, signal.SIGKILL)])
+        child.kill.assert_called_once()
+        self.assertIsNotNone(child.wait.call_args.kwargs.get("timeout"))
+        self.assertEqual(r.results["a"]["result"], "FAIL")
+        self.assertIn("unconfirmed", r.results["a"]["step"])
+        self.assertEqual(r.results["b"]["result"], "NOT RUN")
+        self.assertNotIn("budget", r.results["b"]["step"])
+
+    def test_missing_logs_and_soft_failures(self):
+        import contextlib, io
+        cmd = "sh -c 'echo ${DECKHAND_SCRIPT_STEP##*/} > \"$DECKHAND_SCRIPT_STEP\"; exit 1'"
+        chosen = [self.scene("missing", "true"), self.scene("retry", cmd)]
+
+        def sweep(scene=None, *after):
+            if scene and scene.name == "missing":
+                raise OSError("setup failed before log creation")
+            return 0
+
+        replace = os.replace
+
+        def fail_promotion(src, dst):
+            if src.endswith(".retry.log"):
+                raise OSError("promotion failed")
+            replace(src, dst)
+
+        self.sweep.side_effect = sweep
+        argv = ["scenes.py", "--all", "--no-build", "-j", "1", "--soft-tier", "full"]
+        with patch.object(scenes, "load", return_value=(chosen, {})), patch.object(sys, "argv", argv), \
+                patch.object(scenes, "select", return_value=chosen), patch.object(os, "umask"), \
+                patch.object(scenes, "TIMES", self.tmp), patch.object(scenes, "GHA", True), patch.object(os, "chdir"), \
+                patch.object(os, "replace", fail_promotion), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            scenes.main()
+        self.assertIn("log unavailable", out.getvalue())
+        self.assertIn("::warning::scene retry failed", out.getvalue())
+        self.assertIn("retry.retry.step; runner: promotion failed", out.getvalue())
+        for name in ("retry.log", "retry.retry.log"):
+            with open(os.path.join(self.tmp, name)) as fh:
+                self.assertIn("exit 1 after", fh.read())
+
+    def test_budget_expires_during_setup(self):
+        import io, contextlib, subprocess, time
+        # Even a worker already dispatched must not launch past the deadline. If a
+        # retry misses it, the original failure and log still count.
+        for started, expected in ((0, "NOT RUN"), (1, "FAIL")):
+            with self.subTest(started=started), patch.object(scenes, "time", wraps=time) as clock, \
+                    patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                clock.monotonic.return_value = 0
+
+                def sweep(scene, *after):
+                    if not after and launch.call_count == started:
+                        clock.monotonic.return_value = 1
+                    return 0
+
+                self.sweep.side_effect = sweep
+                cmd = "sh -c 'echo original > \"$DECKHAND_SCRIPT_STEP\"; exit 1'"
+                r = scenes.Runner([self.scene("late", cmd)], 1, 1, 1, 0, budget=1.0)
+                r.run()
+                self.assertEqual(launch.call_count, started)
+                res = r.results["late"]
+                self.assertEqual(res["result"], expected)
+                self.assertEqual(len(res["times"]), started)
+                log = os.path.join(self.tmp, "late.log")
+                if started:
+                    self.assertEqual(res["step"], "original")
+                    self.assertEqual(scenes.last_step("late"), "original")
+                    with open(log) as fh:
+                        self.assertIn("exit 1", fh.read())
+                else:
+                    self.assertFalse(os.path.exists(log))
+
+    def test_cancellation_file_errors_release_the_worker(self):
+        import io, contextlib, time
+        # Call the worker directly: a missed notify must fail, not hang the scheduler.
+        for retry in (False, True):
+            with self.subTest(retry=retry), patch.object(scenes, "time", wraps=time) as clock, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                clock.monotonic.return_value = 0
+                cmd = "sh -c 'echo original > \"$DECKHAND_SCRIPT_STEP\"; exit 1'"
+                scene = self.scene("race", cmd)
+                r = scenes.Runner([scene], 1, 1, 1, 1, budget=1.0)
+                r.running[scene.name] = r.pending.pop()
+                remove = os.remove
+                self.sweep.reset_mock()
+
+                def expire_during_header():
+                    if not retry or self.sweep.call_count == 3:  # before, after, before retry
+                        clock.monotonic.return_value = 1
+                    return (0, 0, 0)
+
+                def cleanup(path):
+                    if path.endswith(".log"):
+                        if retry:
+                            raise PermissionError("cleanup refused")
+                        remove(path)  # already gone when the worker removes it
+                    remove(path)
+
+                with patch.object(os, "getloadavg", expire_during_header), patch.object(os, "remove", cleanup), \
+                        patch.object(r.cv, "notify_all", wraps=r.cv.notify_all) as notify:
+                    r.run_one(scene)
+                self.assertFalse(r.running)
+                notify.assert_called_once()
+                res = r.results[scene.name]
+                self.assertEqual(res["result"], "FAIL" if retry else "NOT RUN")
+                self.assertEqual(len(res["times"]), int(retry))
+                if retry:
+                    self.assertIn("cleanup refused", res["step"])
+                    self.assertEqual(scenes.last_step("race"), "original")
+                    with open(os.path.join(self.tmp, "race.log")) as fh:
+                        self.assertIn("exit 1", fh.read())
 
     def test_default_short_tmp_runtime_dir_and_cleanup(self):
         import io, contextlib, shlex

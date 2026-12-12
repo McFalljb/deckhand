@@ -308,8 +308,11 @@ Other files of the core and the window:
   longer list than any finding has, or repeats an earlier one's id, Case, seed or open target is
   skipped (the first kept); a decision beside an attempt under way is dropped and the attempt kept;
   a seeded finding missing from `seeded` is added to it. Then the file is copied aside
-  (`.unreadable-<time>`) before the next write; one that cannot be read at all is moved aside; a
-  file from a newer Deckhand (`version` above 1) is read as far as it goes and copied aside too.
+  (`.unreadable-<time>`) before the next write. A file read in full within 2 MiB but malformed as
+  a whole is moved aside instead. A file from a newer Deckhand (`version` above 1) is read as far
+  as it goes and copied aside too. If the file exceeds 2 MiB or Deckhand cannot read it as a
+  regular file without following a link, it stays in place and changes are refused. Restore
+  access or a valid copy within the limit, then restart Deckhand.
 - `<data dir>/machine-install/`: temporary downloads of an install or update on another machine
   (`machine_install`), removed when it ends and at the next start.
 - `<data dir>/core/`: the installed copies of Deckhand Core.app, `current` and `previous`, and

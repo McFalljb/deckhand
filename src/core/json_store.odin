@@ -32,6 +32,9 @@ Json_Load :: enum u8 {
 	Unreadable, // there but not readable as the struct: empty, and kept (above)
 }
 
+@(private = "package")
+Json_Read_Error :: enum u8 {None, IO, Too_Large}
+
 @(private = "file")
 Json_Aside :: enum u8 {
 	Copy, // entries skipped: copied aside at the next save
@@ -46,10 +49,18 @@ store: struct {
 
 // Reads path into v: a regular file (nofollow: never one through a link) of at most max_bytes,
 // holding a JSON object. Fields absent from the file keep the values v had; on .Unreadable v is
-// back to those. Strings in allocator.
-json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator) -> Json_Load {
+// back to those. Strings in allocator. A caller supplying read_error refuses writes itself
+// on I/O or size errors. Only a file read in full but not decoded is then marked for moving.
+json_store_load :: proc(path: string, v: ^$T, max_bytes: int, nofollow := false, allocator := context.allocator, read_error: ^Json_Read_Error = nil) -> Json_Load {
 	json_store_sweep(path)
-	text, got := json_store_read(path, max_bytes, nofollow)
+	text, got, too_large := json_store_read(path, max_bytes, nofollow)
+	if read_error != nil {
+		read_error^ = .None
+		if got == .Unreadable {
+			read_error^ = too_large ? .Too_Large : .IO
+			return .Unreadable
+		}
+	}
 	if got == .Ok {
 		before := v^
 		if json_store_decode(text, v, allocator) do return .Ok
@@ -101,29 +112,30 @@ json_store_mark :: proc(path: string, kind: Json_Aside) {
 	else do store.aside[path] = kind
 }
 
-// The file's text (temp allocator).
+// The file's text (temp allocator), load status and whether it exceeded max_bytes.
 @(private = "file")
-json_store_read :: proc(path: string, max_bytes: int, nofollow: bool) -> (string, Json_Load) {
-	if path == "" do return "", .Missing
+json_store_read :: proc(path: string, max_bytes: int, nofollow: bool) -> (string, Json_Load, bool) {
+	if path == "" do return "", .Missing, false
 	flags := posix.O_Flags{.CLOEXEC, .NONBLOCK}
 	if nofollow do flags += {.NOFOLLOW}
 	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), flags)
-	if fd < 0 do return "", posix.errno() == .ENOENT ? .Missing : .Unreadable
+	if fd < 0 do return "", posix.errno() == .ENOENT ? .Missing : .Unreadable, false
 	defer posix.close(fd)
 	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || int(st.st_size) > max_bytes do return "", .Unreadable
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", .Unreadable, false
+	if int(st.st_size) > max_bytes do return "", .Unreadable, true
 	buf := make([]u8, max_bytes + 1, context.temp_allocator)
 	got := 0
 	for got < len(buf) {
 		room := len(buf) - got
 		n := posix.read(fd, &buf[got], uint(room))
 		if n < 0 && posix.errno() == .EINTR do continue
-		if n < 0 do return "", .Unreadable
+		if n < 0 do return "", .Unreadable, false
 		if n == 0 do break
 		got += n
 	}
-	if got > max_bytes do return "", .Unreadable
-	return string(buf[:got]), .Ok
+	if got > max_bytes do return "", .Unreadable, true
+	return string(buf[:got]), .Ok, false
 }
 
 // text as a T (strings in allocator); false: not one (v partly written).

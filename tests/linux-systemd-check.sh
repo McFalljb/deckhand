@@ -73,10 +73,22 @@ pid=$(systemctl --user show -p MainPID --value deckhand-core.service)
 # M6-L3: keep_sessions is on by default, so the core started its session holder, from
 # core/current's dir and in a transient scope of its own, never in the core's unit
 run="$HOME/.local/state/deckhand/run"
+holder="$(dirname "$(realpath "$HOME/.local/share/deckhand/core/current/deckhand-core-serve")")/deckhand-core"
+# systemd-run's arguments match too, until it execs the holder. A candidate may also exit.
 hpid=
-for _ in $(seq 50); do hpid=$(pgrep -f "deckhand-core hold --run $run" | head -1 || true); [ -n "$hpid" ] && break; sleep 0.2; done
-[ -n "$hpid" ] || fail "the core started no session holder: $(journalctl --user -u deckhand-core --no-pager | tail -20)"
-[ "$(readlink "/proc/$hpid/exe")" = "$(dirname "$(realpath "$HOME/.local/share/deckhand/core/current/deckhand-core-serve")")/deckhand-core" ] || fail "the holder runs $(readlink "/proc/$hpid/exe")"
+seen=
+for _ in $(seq 50); do
+	for candidate in $(pgrep -f "deckhand-core hold --run $run( |$)" || true); do
+		exe=$(readlink "/proc/$candidate/exe") || continue
+		if [ "$exe" = "$holder" ]; then hpid=$candidate; break 2; fi
+		seen=$exe
+	done
+	sleep 0.2
+done
+if [ -z "$hpid" ]; then
+	[ -z "$seen" ] || fail "expected the holder to run $holder, saw $seen"
+	fail "the core started no session holder: $(journalctl --user -u deckhand-core --no-pager | tail -20)"
+fi
 grep -qE 'deckhand-holder-[0-9a-f]{8}\.scope' "/proc/$hpid/cgroup" || fail "the holder is not in a scope of its own: $(cat "/proc/$hpid/cgroup")"
 systemctl --user restart deckhand-core.service
 systemctl --user is-active --quiet deckhand-core.service || fail "not active after a restart"

@@ -1325,19 +1325,30 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 	atlas_page.mods = mods[:]
 	atlas_page.res[.Mods].loaded = true
 
-	// Failed Weekly_Learned_Undo via change_id must NOT leave mutating=true.
-	fail_undo_id := fmt.tprintf("w%d", client.next + 1)
-	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot undo"}}}}`, fail_undo_id))
+	// Even a refused Undo invalidates the weekly rows. Track the change, not the old arena.
+	change_id := wl[0].change_id
 	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
+	fail_undo_id := test_read_cmd_id(&fc.core, `"ledger_undo"`)
+	testing.expect(t, fail_undo_id != "", "weekly Undo dispatched")
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot undo"}}}}`, fail_undo_id))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "failed weekly_learned undo must not disable row")
-	_ = test_read_cmd_ids_now(&fc.core, `"ledger_undo"`)
-
-	// Second click retries: while in flight derived mutating is true, and after ok reply it stays
-	// mutating until the follow-up overview refresh lands (preventing double-click on stale row).
+	testing.expect(t, !atlas_weekly_mutating("", change_id), "failed weekly_learned undo must not disable row")
+	testing.expect_value(t, len(atlas_page.overview.weekly_learned), 0)
+	refused_ov := test_read_cmd_id(&fc.core, `"atlas_overview"`)
+	testing.expect(t, refused_ov != "" && refused_ov == atlas_page.res[.Overview].load.async.req_id, "refusal refreshes overview")
 	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
-	testing.expect(t, atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "weekly_learned row mutating while in flight")
+	testing.expect_value(t, len(test_read_cmd_ids_now(&fc.core, `"ledger_undo"`)), 0)
+
+	// Only the fresh overview can offer the change again. A double click sends one retry.
+	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[{{"text":"Learned X","change_id":%d}}]}}}}}}`, refused_ov, change_id))
+	client_io(50)
+	_ = atlas_page_tick()
+	fresh := atlas_page.overview.weekly_learned
+	testing.expect(t, len(fresh) == 1 && fresh[0].change_id == change_id, "the refused change is available again")
+	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
+	testing.expect(t, atlas_weekly_mutating("", change_id), "weekly_learned row mutating while in flight")
+	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
 	retry_undo_ids := test_read_cmd_ids_now(&fc.core, `"ledger_undo"`)
 	testing.expect_value(t, len(retry_undo_ids), 1)
 	if len(retry_undo_ids) == 1 {
@@ -1346,13 +1357,16 @@ atlas_failed_mutation_does_not_disable_row :: proc(t: ^testing.T) {
 		_ = atlas_page_tick()
 	}
 	testing.expect(t, atlas_page.res[.Overview].load.async.active, "successful weekly_learned undo kicks off overview refresh")
-	testing.expect(t, atlas_weekly_mutating(atlas_page.overview.weekly_learned[0].id, atlas_page.overview.weekly_learned[0].change_id), "successful weekly_learned undo keeps row mutating until overview refresh lands")
-	// Once overview refresh completes, the held mutating op clears cleanly.
-	ov_req := strings.clone(atlas_page.res[.Overview].load.async.req_id, context.temp_allocator)
+	testing.expect(t, atlas_weekly_mutating("", change_id), "successful weekly_learned undo keeps row mutating until overview refresh lands")
+	testing.expect_value(t, len(atlas_page.overview.weekly_learned), 0)
+	// Once the new overview refresh completes, the held mutating op clears cleanly.
+	ov_req := test_read_cmd_id(&fc.core, `"atlas_overview"`)
+	testing.expect(t, ov_req != "" && ov_req != refused_ov && ov_req == atlas_page.res[.Overview].load.async.req_id, "success refreshes overview again")
+	testing.expect_value(t, len(test_read_cmd_ids_now(&fc.core, `"atlas_overview"`)), 0)
 	test_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[]}}}}}}`, ov_req))
 	client_io(50)
 	_ = atlas_page_tick()
-	testing.expect(t, !atlas_weekly_mutating("", 42), "mutating clears once overview refresh lands")
+	testing.expect(t, !atlas_weekly_mutating("", change_id), "mutating clears once overview refresh lands")
 	testing.expect_value(t, len(atlas_page.ops), 0)
 
 	// Failed Mod_Approve must NOT leave mutating=true.

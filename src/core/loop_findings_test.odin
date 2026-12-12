@@ -4,6 +4,7 @@ package core
 // allowed, every other refused), its guards, compare-and-set, the file (unreadable kept aside,
 // one bad entry skipped, a newer Deckhand's file not lost, the 300 cap, pruning) and fix_seed.
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -289,6 +290,17 @@ loop_finding_add_rules :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, `not a session reference: "not-a-ref"`)
 	f.evidence = {{ref = "sess_569a0c1d2e3f4a5b#41", quote = "read: ENOENT"}}
 	lf_add(t, f)
+	// a draft too deep for the file to be read back: refused, not written
+	f = lf_held("err:deep")
+	deep: json.Value = json.Integer(1)
+	for _ in 0 ..< 62 { // one entry reads back at this depth; the whole file would not
+		arr := make(json.Array, 1, context.temp_allocator)
+		arr[0] = deep
+		deep = arr
+	}
+	f.fix.data_write = deep
+	_, err = loop_finding_add(f)
+	testing.expect_value(t, err, "the finding cannot be stored")
 	f = lf_held("err:c")
 	f.title = "two\nlines"
 	_, err = loop_finding_add(f)

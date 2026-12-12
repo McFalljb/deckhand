@@ -20,7 +20,6 @@ import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import jg "../jsonguard"
 
 Finding_State :: enum u8 {Found, Fixing, Ready, Merged, Live, Measuring, Worked, Didnt_Help, Inconclusive, Later, Not_This}
 
@@ -682,12 +681,13 @@ loop_finding_clone :: proc(f: Finding, allocator: runtime.Allocator) -> (Finding
 	return out, true
 }
 
-// Whether n reads back from the file: within the depth a whole file (two levels more) is read at.
+// Whether n reads back from the file: as an entry of the file's list, at the depth the file is read.
 @(private = "file")
 loop_finding_storable :: proc(n: Finding) -> bool {
-	out: Finding
 	text := json_store_encode(n)
-	return text != "" && jg.unmarshal_string(text, &out, allocator = context.temp_allocator, max_depth = jg.MAX_DEPTH - 2) == nil
+	if text == "" do return false
+	out: Loop_Findings_File(Finding)
+	return json_store_decode(strings.concatenate({`{"version":1,"findings":[`, strings.trim_right(text, "\n"), "]}"}, context.temp_allocator), &out, context.temp_allocator)
 }
 
 @(private = "file")

@@ -199,6 +199,18 @@ class UnitRunnerTimeout(unittest.TestCase):
         with open(os.path.join(self.tmp, "src", filename), "w") as fh:
             fh.write("\n".join(body))
 
+    def no_sample(self):
+        """env_extra for a timeout test that does not check the macOS stack sample: a `sample` that
+        captures nothing, so the runner's no-sample path (as off macOS) skips the 2 s capture.
+        test_timeout_kills_process_group_and_continues keeps the real one and checks it."""
+        d = tempfile.mkdtemp(prefix="no-sample-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "sample")
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\nexit 0\n")
+        os.chmod(path, 0o755)
+        return {"PATH": d + os.pathsep + os.environ.get("PATH", "")}
+
     def run_runner(self, timing=(), alone=(), extra_args=(), env_extra=None, outer_timeout=12):
         env = dict(os.environ, UNIT_JOBS="1")
         env.pop("UNIT_TIMEOUT", None)
@@ -457,7 +469,7 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.write_test_file("perf_test.odin", ["hang_timing_one"])
         rc, out, secs = self.run_runner(
             timing=["hang_timing_one"],
-            env_extra={"UNIT_TIMEOUT": "1"},
+            env_extra={"UNIT_TIMEOUT": "1", **self.no_sample()},
             outer_timeout=HANG,  # (the fake hangs for good: ending at all is the timeout's kill)
         )
         self._record_pids_for_cleanup()
@@ -642,7 +654,7 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.write_test_file("a_hang_setsid_test.odin", ["hang_setsid_one", "hang_setsid_two"])
         self.write_test_file("b_fast_test.odin", ["fast_followup"])
         # (the fake hangs for good: the run ending at all is the timeout's kill)
-        rc, out, secs = self.run_runner(extra_args=("--timeout", "1"), outer_timeout=HANG)
+        rc, out, secs = self.run_runner(extra_args=("--timeout", "1"), env_extra=self.no_sample(), outer_timeout=HANG)
         self._record_pids_for_cleanup()
 
         self.assertNotEqual(rc, 0, f"expected non-zero exit on setsid hang timeout:\n{out}")

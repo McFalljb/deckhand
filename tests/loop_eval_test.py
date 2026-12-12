@@ -10,10 +10,10 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -204,20 +204,26 @@ def call_verb(root: str, verb: str, args: tuple, kw: dict) -> tuple[int, str]:
     return code, out.getvalue() + err.getvalue()
 
 
-FAKE_GIT = """#!{py}
-import json, sys
-argv = sys.argv[1:]
-stdin = sys.stdin.read() if "--batch" in argv else ""
-with open({log!r}, "a") as f:
-    f.write(json.dumps({{"argv": argv, "stdin": stdin}}) + "\\n")
-if "rev-parse" in argv:
-    print("a" * 40)
-elif "--batch" in argv:
-    print("a" * 40 + " blob 3")
-    print("ok")
-    print()
-else:
-    print("ok")
+# A git stand-in in sh, not Python: the test calls it ~470 times and an interpreter start was most of
+# its time. Each call appends NUL-ended fields to {log}: "A<arg>" per argument, "S<stdin>" with
+# --batch, then "E"; it answers like git.
+FAKE_GIT = """#!/bin/sh
+rev= batch=
+for a in "$@"; do
+  case $a in rev-parse) rev=1 ;; --batch) batch=1 ;; esac
+done
+{{
+  for a in "$@"; do printf 'A%s\\000' "$a"; done
+  if [ -n "$batch" ]; then printf S; cat; printf '\\000'; fi
+  printf 'E\\000'
+}} >> {log}
+if [ -n "$rev" ]; then
+  echo {sha}
+elif [ -n "$batch" ]; then
+  printf '%s blob 3\\nok\\n\\n' {sha}
+else
+  echo ok
+fi
 """
 
 
@@ -469,9 +475,9 @@ class ReplayTest(unittest.TestCase):
 
     def test_evidence_git_builds_every_argument(self):
         fake = tempfile.mkdtemp(prefix="fake-git-", dir=self.tmp)
-        log = os.path.join(fake, "argv.jsonl")
+        log = os.path.join(fake, "argv.log")
         with open(os.path.join(fake, "git"), "w") as f:
-            f.write(FAKE_GIT.format(py=sys.executable, log=log))
+            f.write(FAKE_GIT.format(log=shlex.quote(log), sha="a" * 40))
         os.chmod(os.path.join(fake, "git"), 0o755)
         old = os.environ["PATH"]
         os.environ["PATH"] = fake + os.pathsep + old
@@ -479,8 +485,20 @@ class ReplayTest(unittest.TestCase):
         for verb, args, kw in hostile_calls("proj", "a" * 40, HOSTILE + exploits("/x/outside.txt", "/x/victim.txt")):
             code, out = call_verb(self.root, verb, args, kw)
             self.assertIn(code, (0, 2), (verb, args, kw, out))
-        with open(log) as f:
-            recs = [json.loads(line) for line in f]
+        recs, argv, stdin = [], [], ""
+        with open(log, "rb") as f:
+            fields = f.read().split(b"\0")
+            self.assertEqual(fields[-2:], [b"E", b""])  # the last call's record is whole, not cut off
+            for field in fields[:-1]:
+                kind, val = field[:1], field[1:].decode("utf-8", "surrogateescape")
+                if kind == b"A":
+                    argv.append(val)
+                elif kind == b"S":
+                    stdin = val
+                else:
+                    self.assertEqual(field, b"E")
+                    recs.append({"argv": argv, "stdin": stdin})
+                    argv, stdin = [], ""
         self.assertGreater(len(recs), 100)
         literals = {"--no-pager", "-c", "core.fsmonitor=false", "core.bare=true", "rev-parse", "--verify", "--end-of-options",
                     "log", "show", "blame", "cat-file", "--batch", "--format=medium", "--stat", "-p", "--no-ext-diff",

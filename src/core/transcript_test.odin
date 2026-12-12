@@ -482,7 +482,7 @@ TR_SETS := [?]Tr_Verb {
 	}},
 	// skills_sync: the skills exported to the harnesses again (skills_sync_harnesses, as at a start)
 	{"skills_sync", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
-		if _, err := skills_sync_harnesses(); err != "" do fmt.sbprintf(&tr.out, "  skills_sync: %s\n", err)
+		if _, err := skills_sync_harnesses(); err != "" do tr_fail(tr, fmt.tprintf("skills_sync: %s", err))
 	}},
 	// restore: the workspace as the home's workspace.json holds it now (workspace_restore)
 	{"restore", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
@@ -1105,6 +1105,14 @@ tr_replica_section :: proc(r: ^State, name: string) -> (string, bool) {
 // as where it points (never followed).
 TR_LINK :: "\x00link:"
 
+// Where a symlink points, read whole; false when it cannot be read or fills the buffer (cut).
+tr_link_target :: proc(path: string) -> (string, bool) {
+	buf: [4096]u8
+	n := posix.readlink(fmt.ctprintf("%s", path), raw_data(buf[:]), len(buf))
+	if n < 0 || n >= len(buf) do return "", false
+	return strings.clone(string(buf[:n]), context.temp_allocator), true
+}
+
 @(private = "file")
 tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 	now := make(map[string]string, context.temp_allocator)
@@ -1114,9 +1122,8 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 			r := rel == "" ? f.name : fmt.tprintf("%s/%s", rel, f.name)
 			st: posix.stat_t
 			if posix.lstat(fmt.ctprintf("%s", f.fullpath), &st) == .OK && posix.S_ISLNK(st.st_mode) {
-				buf: [1024]u8
-				n := posix.readlink(fmt.ctprintf("%s", f.fullpath), raw_data(buf[:]), len(buf))
-				into[r] = fmt.tprintf("%s%s", TR_LINK, string(buf[:max(n, 0)]))
+				to, ok := tr_link_target(f.fullpath)
+				into[r] = fmt.tprintf("%s%s", TR_LINK, ok ? to : "\x00unreadable")
 			} else if f.type == .Directory do walk(f.fullpath, r, into)
 			else {
 				data, _ := os.read_entire_file(f.fullpath, context.temp_allocator)
@@ -1131,7 +1138,8 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 		for s in tr.nevers do if strings.contains(text, s) do tr_fail(tr, fmt.tprintf("never %q: in %s", s, name))
 		if len(tr.files_shown) > 0 && !tr_picked(tr.files_shown[:], name) do continue
 		if strings.has_prefix(text, TR_LINK) {
-			append(lines, fmt.tprintf("@ %s -> %s", name, text[len(TR_LINK):]))
+			if text[len(TR_LINK):] == "\x00unreadable" do tr_fail(tr, fmt.tprintf("%s: a link whose target cannot be read whole", name))
+			else do append(lines, fmt.tprintf("@ %s -> %s", name, text[len(TR_LINK):]))
 			continue
 		}
 		if strings.has_suffix(name, ".json") {
@@ -1724,6 +1732,13 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"rm outside the home", "rm PATH: under a fixture home", {"fixture home", "fixture rm ../x"}, nil},
 		{"rm an absolute path", "rm PATH: under a fixture home", {"fixture home", "fixture rm /tmp/x"}, nil},
 		{"show file outside the home", "show file PATH: under a fixture home", {"fixture home", "show file a/../../x"}, nil},
+		{"mods before notes", "mods: after fixture notes", {"fixture home", "fixture mods"}, nil},
+		{"set mods sideways", "set mods restart|stop", {"set mods sideways"}, nil},
+		{"set mod_age of no mod", "set mod_age ID DAYS: a mod", {"fixture home", "fixture notes", "fixture mods", "set mod_age nope 3"}, nil},
+		{"set a field of no mod", "no such mod", {"fixture home", "fixture notes", "fixture mods", "set mod:nope.use_count 1"}, nil},
+		{"set a field of no project", "no such project", {"set project:9.missing true"}, nil},
+		{"show subagent_export of no harness", "show subagent_export HARNESS [CWD]", {"show subagent_export"}, nil},
+		{"skills_sync that fails", "skills_sync:", {"fixture home", "fixture notes", "fixture file data/harness-skills x", "set skills_sync"}, nil},
 		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			names := []string{"view"}
@@ -1755,6 +1770,67 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 	wide: i128
 	testing.expect(t, tr_assign(&cs, type_info_of(cstring), "x") != "" && cs == nil, "a cstring")
 	testing.expect(t, tr_assign(&wide, type_info_of(i128), "1") != "" && wide == 0, "an i128")
+}
+
+// The mods' and the settings archive's rows do what they say, checked here where a golden update
+// cannot take a mistake: the mod: and project: paths, set mods|mod_age, show mod_breaker and
+// subagent_export, the fixtures' tr_disk, and a symlink's @ line.
+@(test)
+cmd_harness_area_rows :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","init_lua":"return 1"}`
+	tr_run(&tr, {"fixture home", "fixture notes", "fixture mods", "fixture project id=3 label=p cwd=$HOME/p", "fixture project id=7 label=q cwd=$HOME/q", "as control", PROPOSE})
+	testing.expectf(t, tr.failures == 0 && mod_host.mods["m1"] != nil, "%s", strings.to_string(tr.out))
+	// fixture mods: the host on the notes' data dir, mods on and not paused
+	testing.expect(t, mod_host.dir_override == fmt.tprintf("%s/data", tr.home) && state.settings.mods_enabled && !state.settings.mods_paused)
+
+	tr_run(&tr, {"set mod:m1.use_count 7", "set project:7.missing true"})
+	testing.expect(t, mod_host.mods["m1"].use_count == 7 && find_project(7).missing && !find_project(3).missing, "mod: and project: paths")
+
+	tr_run(&tr, {"set mod_age m1 31"})
+	m := mod_host.mods["m1"]
+	testing.expect_value(t, tr_now()._nsec / 1e9 - m.first_seen_ts, 31 * 86400)
+	testing.expect_value(t, m.last_used_ts, 0)
+
+	// stop saves the dirty metrics; restart reads them back from disk (not from memory)
+	mod_host.metrics_dirty = true
+	tr_run(&tr, {"set mods stop"})
+	saved, _ := os.read_entire_file(fmt.tprintf("%s/data/mod-state.json", tr.home), context.temp_allocator)
+	testing.expectf(t, strings.contains(string(saved), `"use_count":7`), "mod-state.json: %s", saved)
+	mod_host.mods["m1"].use_count = 0
+	mod_host.metrics_dirty = false
+	tr_run(&tr, {"set mod:m1.last_error boom", "set mods restart"}) // last_error: in memory only
+	testing.expect(t, mod_host.mods["m1"] != nil && mod_host.mods["m1"].use_count == 7 && mod_host.mods["m1"].last_error == "", "restart: a new host, mod-state.json read again")
+
+	tr_run(&tr, {`fixture file notes/instructions/agents/c1.md "---\ndescription: d\nharnesses: [claude]\n---\nb\n"`})
+	mark := len(tr.out.buf)
+	tr_run(&tr, {"show mod_breaker", "show subagent_export claude", "show subagent_export pi"})
+	cb := mod_check_circuit_breaker(apply_pause = false)
+	roles := strings.builder_make(context.temp_allocator)
+	for r in SUBAGENT_ROLES do fmt.sbprintf(&roles, " %s", r.role)
+	want := fmt.tprintf("show mod_breaker\n  tripped=false agent_changes=%d reverted=0\nshow subagent_export claude\n  claude:%s c1\nshow subagent_export pi\n  pi:%s\n", cb.total_agent_changes, strings.to_string(roles), strings.to_string(roles))
+	testing.expectf(t, cb.total_agent_changes == 1 && string(tr.out.buf[mark:]) == want, "%q", string(tr.out.buf[mark:]))
+
+	// a file fixture's edit is seen by the next command at once (the skills' snapshot read again;
+	// on its own it looks at a skill's file at most every 2 s)
+	tr_run(&tr, {"as ui", "reply skills[*].description", `fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: first\nstatus: active\nversion: 1\n---\nbody\n"`, `> {"type":"skill_list"}`})
+	tr_run(&tr, {`fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: second\nstatus: active\nversion: 1\n---\nbody\n"`})
+	mark = len(tr.out.buf)
+	tr_run(&tr, {`> {"type":"skill_list"}`})
+	testing.expectf(t, strings.contains(string(tr.out.buf[mark:]), `"second"`), "%s", string(tr.out.buf[mark:]))
+
+	// a symlink's line: where it points, whole (macOS's longest, 1023 bytes), never followed
+	long := strings.repeat("a/", 511, context.temp_allocator)
+	long = fmt.tprintf("%sb", long)
+	posix.symlink(fmt.ctprintf("%s", long), fmt.ctprintf("%s/l1", tr.home))
+	lines: [dynamic]string
+	tr_files(&tr, &lines)
+	testing.expectf(t, len(lines) == 1 && lines[0] == fmt.tprintf("@ l1 -> %s", long), "%v", lines)
+	_, ok := tr_link_target(fmt.tprintf("%s/data/mod-state.json", tr.home))
+	testing.expect(t, !ok, "a file that is not a link: no target")
+	testing.expect_value(t, tr.failures, 0)
 }
 
 // A clock reads relative to the script's start: a fixture's age exactly however slow the run, what

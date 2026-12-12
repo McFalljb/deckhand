@@ -335,6 +335,13 @@ path), views (`show`) and checks (`check`) are tables too; the window adds its o
 `begin` and `stop` procs that set up and undo its stubs (run at the end of `tr_begin` and, in
 reverse, at the start of `tr_stop`). It is registered with one line in `TR_AREAS`, and its file
 has its own `cmd_harness_AREA` test proving its verbs refuse what they cannot read.
+- A script that does not use an area must run as if it were not there. So `begin` only notes the
+  hooks it may change and `stop` puts them back as they were; a stub or clock goes in with the
+  fixture that asks for it (`fixture window`, `fixture bell_clock`).
+- A fixture, `set`, `show` or `check` name is defined once across the core's tables, every
+  area's and the window's (`UI_SHOWS`, `UI_SETS`): a line runs the first one found, so a second
+  would be hidden. `tr_begin` (and `ui_run`) fail every script while one is defined twice
+  (`tr_verbs_twice`).
 
 **Updating and reviewing a golden.** A run writes its text to `build/cmd/NAME.out` (or
 `build/ui/`). A failure prints the first differing lines. When the change is meant, run the test

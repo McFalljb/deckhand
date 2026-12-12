@@ -1,8 +1,9 @@
 package core
 
-// The bell's area of the command transcripts (notify.odin; transcript_test.odin, TR_AREAS). The
-// bell's clock starts at TN_EPOCH (far from today, so its stamps and the list's ISO times are
-// written as they are, the same every run), moved on by `set later`; `fixture notify_meta` writes an OS
+// The bell's area of the command transcripts (notify.odin; transcript_test.odin, TR_AREAS).
+// `fixture bell_clock` starts the bell's clock at TN_EPOCH (far from today, so its stamps and the
+// list's ISO times are written as they are, the same every run), moved on by `set later`; a script
+// without it keeps the machine's. `fixture notify_meta` writes an OS
 // notification with what it carries for its buttons; the bell's other ways in (a failed action of
 // the user's, another machine's entry, a quit) are pokes; `show channels` is where each kind goes.
 
@@ -17,18 +18,32 @@ TN_EPOCH :: time.Time{_nsec = 1_577_836_800_000_000_000} // 2020-01-01T00:00:00Z
 tr_area_notify :: proc() -> Tr_Area {
 	return {
 		tables = {fixtures = TN_FIXTURES[:], sets = TN_SETS[:], shows = TN_SHOWS[:]},
-		begin = proc(_: ^Tr) {notice_test_now = TN_EPOCH},
+		begin = proc(_: ^Tr) {tn = {now = notice_test_now, rich = platform.notify_rich, front = platform.notify_front, quitting = app_quitting}},
 		stop = proc(_: ^Tr) {
-			notice_test_now = {}
-			platform.notify_rich = nil
-			platform.notify_front = nil
-			app_quitting = false
+			notice_test_now, platform.notify_rich, platform.notify_front, app_quitting = tn.now, tn.rich, tn.front, tn.quitting
+			tn = {}
 		},
 	}
 }
 
+// What the area's fixtures and pokes change, as it was before the script; clock: the bell's clock
+// is the fixture's.
+@(private = "file")
+tn: struct {
+	now:      time.Time,
+	rich:     type_of(platform.notify_rich),
+	front:    type_of(platform.notify_front),
+	quitting: bool,
+	clock:    bool,
+}
+
 @(private = "file")
 TN_FIXTURES := [?]Tr_Verb {
+	// bell_clock: the bell's clock starts at TN_EPOCH (set later moves it)
+	{"bell_clock", "", 0, proc(_: ^Tr, _: []string, _: map[string]string) {
+		notice_test_now = TN_EPOCH
+		tn.clock = true
+	}},
 	// notify_meta: an OS notification is written with its metadata (platform.notify_rich)
 	{"notify_meta", "", 0, proc(_: ^Tr, _: []string, _: map[string]string) {
 		platform.notify_rich = proc(title, body: string, m: Notify_Meta) {
@@ -46,7 +61,8 @@ TN_SETS := [?]Tr_Verb {
 	// later 11s | 500ms: the bell's clock moves on
 	{"later", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		d, ok := tn_duration(args[0] if len(args) == 1 else "")
-		if !ok do tr_fail(tr, "set later DURATION (11s, 500ms)")
+		if !tn.clock do tr_fail(tr, "set later: after fixture bell_clock")
+		else if !ok do tr_fail(tr, "set later DURATION (11s, 500ms)")
 		else do notice_test_now = time.time_add(notice_test_now, d)
 	}},
 	// fresh_settings: the settings as a core starts (before workspace_restore reads a file)
@@ -120,7 +136,11 @@ TN_SHOWS := [?]Tr_Verb {
 	}},
 	// snapshot PATH...: those paths of the snapshot agents and the web read (state_json)
 	{"snapshot", "", 16, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		for p in args do fmt.sbprintf(&tr.out, "  %s = %s\n", p, json_path(state_json(), p))
+		for p in args {
+			v := json_path(state_json(), p)
+			if v == "<missing>" || v == "<invalid json>" do tr_fail(tr, fmt.tprintf("show snapshot: no %s (%s)", p, v))
+			else do fmt.sbprintf(&tr.out, "  %s = %s\n", p, v)
+		}
 	}},
 	// seen SESSION: whether the window coming to the front marks something of it read
 	{"seen", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
@@ -128,19 +148,30 @@ TN_SHOWS := [?]Tr_Verb {
 	}},
 }
 
-// The bell's pokes refuse what they cannot read.
+// The bell's clock is the fixture's only (a script without it keeps the machine's), its pokes and
+// views refuse what they cannot read, and its stop puts each hook back as it was.
 @(test)
 cmd_harness_notify :: proc(t: ^testing.T) {
+	clock := time.Time{_nsec = 42}
+	notice_test_now = clock
+	defer notice_test_now = {}
 	tr: Tr
 	context.allocator = tr_begin(&tr, t)
+	untouched := notice_test_now == clock
+	tr_run(&tr, {"set later 11s", "fixture bell_clock"})
 	start := notice_now()
-	tr_run(&tr, {"set later 11s", "set later soon", "set quitting maybe", "set remote nonsense title=x", "set failed only-one"})
+	tr_run(&tr, {"fixture notify_meta", "set later 11s", "set later soon", "set quitting maybe", "set remote nonsense title=x", "set failed only-one", "set job j1 nonsense", "set exited", "show snapshot notifications.unread nothing.here"})
 	moved := time.diff(start, notice_now())
 	out := strings.clone(strings.to_string(tr.out), context.temp_allocator)
 	tr_stop(&tr)
+	testing.expect(t, untouched, "no bell clock before the fixture")
+	testing.expect(t, start == TN_EPOCH, "the fixture's clock")
 	testing.expect_value(t, moved, 11 * time.Second)
-	testing.expectf(t, tr.failures == 4 && strings.contains(out, "FAILED: set later DURATION") && strings.contains(out, "FAILED: set quitting on|off") && strings.contains(out, "FAILED: set remote KIND") && strings.contains(out, "FAILED: set failed WHAT TEXT"), "%s", out)
-	testing.expect(t, notice_test_now == {}, "the clock is the machine's again")
+	for l in ([]string{"FAILED: set later: after fixture bell_clock", "FAILED: set later DURATION", "FAILED: set quitting on|off", "FAILED: set remote KIND", "FAILED: set failed WHAT TEXT", "FAILED: set job ID STATUS", "FAILED: set exited TAB", "  notifications.unread = 0\n", "FAILED: show snapshot: no nothing.here"}) {
+		testing.expectf(t, strings.contains(out, l), "%q in\n%s", l, out)
+	}
+	testing.expect_value(t, tr.failures, 8)
+	testing.expect(t, notice_test_now == clock && platform.notify_rich == nil && platform.notify_front == nil, "the hooks as they were (the platform as tk_state left it)")
 }
 
 @(test)

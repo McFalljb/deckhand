@@ -950,6 +950,32 @@ tr_masked :: proc(tr: ^Tr, s: string) -> string {
 	return out
 }
 
+// The fixture, set, show and check names defined more than once across the window's tables
+// (extra), the core's and the areas' (" set ping, show x"); "" when each is once. A line runs the
+// first one found, so a name twice would hide the other: tr_begin and ui_run fail on any.
+tr_verbs_twice :: proc(tr: ^Tr, extra := Tr_Tables{}) -> string {
+	pick :: proc(t: Tr_Tables, verb: string) -> []Tr_Verb {
+		switch verb {
+		case "fixture": return t.fixtures
+		case "set":     return t.sets
+		case "show":    return t.shows
+		}
+		return t.checks
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for verb in ([]string{"fixture", "set", "show", "check"}) {
+		tables := make([dynamic]Tr_Tables, context.temp_allocator)
+		append(&tables, extra, Tr_Tables{TR_FIXTURES[:], TR_SETS[:], TR_SHOWS[:], TR_CHECKS[:]})
+		for a in tr.areas do append(&tables, a.tables)
+		seen := make(map[string]bool, context.temp_allocator)
+		for t in tables do for v in pick(t, verb) {
+			if seen[v.name] do fmt.sbprintf(&b, "%s %s %s", strings.builder_len(b) > 0 ? "," : "", verb, v.name)
+			seen[v.name] = true
+		}
+	}
+	return strings.to_string(b)
+}
+
 @(private = "file")
 tr_find :: proc(name: string, tables: ..[]Tr_Verb) -> ^Tr_Verb {
 	for table in tables do for &v in table do if v.name == name do return &v
@@ -1038,6 +1064,7 @@ tr_begin :: proc(tr: ^Tr, t: ^testing.T) -> runtime.Allocator {
 	action_item_bridge_send = tr_bridge
 	platform.notify = tr_notify
 	for area in TR_AREAS do append(&tr.areas, area())
+	if twice := tr_verbs_twice(tr); twice != "" do tr_fail(tr, fmt.tprintf("defined twice (the core's, TR_AREAS'):%s", twice))
 	for a in tr.areas do if a.begin != nil do a.begin(tr)
 	full := state_full_json(&state, &tr.sent)
 	if err := replica_apply(&tr.replica, full); err != "" do tr_fail(tr, fmt.tprintf("REPLICA REFUSED state.full: %s", err))
@@ -1491,26 +1518,43 @@ cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
 	testing.expect(t, tr_picked({"-x*"}, "y") && !tr_picked({"-x*"}, "xy") && !tr_picked({"x*"}, "y") && tr_picked({"*", "-x*", "xy"}, "xy"), "picks")
 }
 
-// An area's verbs are looked up after the core's (one of its own fails as the core's do), its
-// stub writes under the line that reached it, and its stop runs at the end.
+// An area's verbs (fixture, set, show, check) are looked up after the core's (one of its own
+// fails as the core's do, a key it does not take too), its stub writes under the line that reached
+// it, and its stop runs at the end. A name the core, an area or the window defines twice fails.
 @(test)
 cmd_harness_areas :: proc(t: ^testing.T) {
 	tr: Tr
 	context.allocator = tr_begin(&tr, t)
+	testing.expect_value(t, tr.failures, 0) // the core's and TR_AREAS' names are each defined once
 	@(static) stopped: bool
 	stopped = false
+	say :: proc(tr: ^Tr, args: []string, _: map[string]string) {
+		if len(args) != 1 do tr_fail(tr, "ping WORD")
+		else do fmt.sbprintf(&tr.out, "  ! pong %s\n", args[0])
+	}
 	area := Tr_Area {
-		tables = {sets = []Tr_Verb{{"ping", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-			if len(args) != 1 do tr_fail(tr, "set ping WORD")
-			else do fmt.sbprintf(&tr.out, "  ! pong %s\n", args[0])
-		}}}},
+		tables = {
+			fixtures = []Tr_Verb{{"ping", "loud", 1, say}},
+			sets = []Tr_Verb{{"ping", "", 1, say}},
+			shows = []Tr_Verb{{"ping", "", 1, say}},
+			checks = []Tr_Verb{{"ping", "", 1, say}},
+		},
 		stop = proc(_: ^Tr) {stopped = true},
 	}
 	append(&tr.areas, area)
-	tr_run(&tr, {"set ping a", "set ping", "set nonsense"})
-	out := strings.to_string(tr.out)
+	testing.expect_value(t, tr_verbs_twice(&tr), "")
+	tr_run(&tr, {"fixture ping f", "set ping a", "show ping s", "check ping c", "set ping", "fixture ping", "fixture ping x quiet=1", "set nonsense"})
+	out := strings.clone(strings.to_string(tr.out), context.temp_allocator)
+	failures := tr.failures
+	// another area, the core and the window naming one of them again
+	append(&tr.areas, Tr_Area{tables = {sets = []Tr_Verb{{"ping", "", 0, say}}, fixtures = []Tr_Verb{{"session", "", 0, say}}}})
+	twice := tr_verbs_twice(&tr, {checks = []Tr_Verb{{"ping", "", 0, say}}})
 	tr_stop(&tr)
-	testing.expectf(t, strings.contains(out, "set ping a\n  ! pong a\n") && strings.contains(out, "FAILED: set ping WORD") && strings.contains(out, "FAILED: no set nonsense") && tr.failures == 2, "%s", out)
+	for l in ([]string{"fixture ping f\n  ! pong f\n", "set ping a\n  ! pong a\n", "show ping s\n  ! pong s\n", "check ping c\n  ! pong c\n", "set ping\n  FAILED: ping WORD\n", "fixture ping\n  FAILED: ping WORD\n", "FAILED: fixture ping: no key quiet= (it takes: loud)", "FAILED: no set nonsense"}) {
+		testing.expectf(t, strings.contains(out, l), "%q in\n%s", l, out)
+	}
+	testing.expect_value(t, failures, 4)
+	testing.expect_value(t, twice, " fixture session, set ping, check ping")
 	testing.expect(t, stopped, "the area's stop ran")
 }
 

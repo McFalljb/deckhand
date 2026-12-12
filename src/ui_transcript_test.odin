@@ -43,8 +43,8 @@ Ui :: struct {
 }
 
 UI_SHOWS := [?]core.Tr_Verb {
-	// attention: the core's rows, and the keyboard's row
-	{"attention", "", 0, proc(tr: ^core.Tr, _: []string, _: map[string]string) {
+	// attention_keys: the core's rows (show attention), and the keyboard's row
+	{"attention_keys", "", 0, proc(tr: ^core.Tr, _: []string, _: map[string]string) {
 		core.tr_show_attention(tr)
 		fmt.sbprintf(&tr.out, "  sel=%d\n", attention_sel)
 	}},
@@ -233,6 +233,7 @@ ui_run :: proc(tr: ^core.Tr, script: []string) {
 	core.tr_changes(tr, quiet = true)
 	u := Ui{w = 1600, h = 900, stale = true}
 	tables := core.Tr_Tables{shows = UI_SHOWS[:], sets = UI_SETS[:]}
+	if twice := core.tr_verbs_twice(tr, tables); twice != "" do core.tr_fail(tr, fmt.tprintf("defined twice (UI_SHOWS, UI_SETS, the core's, TR_AREAS'):%s", twice))
 	temp := runtime.default_temp_allocator_temp_begin()
 	defer runtime.default_temp_allocator_temp_end(temp)
 	for line in script {

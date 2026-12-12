@@ -117,7 +117,7 @@ extra = sys.argv[5:]
 sys.path.insert(0, tests_dir)
 import unit
 unit.ROOT = repo
-unit.PACKAGES = [("src", "build/fake-test-bin", "")]
+unit.PACKAGES = [("src", "build/fake-test-bin", os.environ.get("UNIT_TEST_PREFIX", ""))]
 unit.TIMING = json.loads(timing_json)
 unit.ALONE = json.loads(alone_json)
 unit.SPLIT = json.loads(os.environ.get("UNIT_TEST_SPLIT", "{}"))
@@ -316,10 +316,11 @@ class UnitRunnerTimeout(unittest.TestCase):
         self.assertEqual(ran, ["big_1,big_3,big_5", "big_2,big_4", "small_1"])
 
     def test_transcript_area_file_runs_each_alone(self):
-        # an area's transcript file (transcript_AREA_test) runs each test alone without being listed
+        # an area's transcript file (transcript_AREA_test) runs each test alone without being listed;
+        # the areas are the core package's, so their stems are core/transcript_AREA_test
         self.write_test_file("transcript_bell_test.odin", ["cmd_a", "cmd_b", "cmd_c"])
         self.write_test_file("small_test.odin", ["small_1", "small_2"])
-        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "5"})
+        rc, out, _ = self.run_runner(env_extra={"UNIT_TIMEOUT": "5", "UNIT_TEST_PREFIX": "core/"})
         self.assertEqual(rc, 0, f"area run failed:\n{out}")
         self.assertIn("5/5 tests ran in 4 processes", out)
         with open(os.path.join(self.tmp, "ran.txt")) as fh:

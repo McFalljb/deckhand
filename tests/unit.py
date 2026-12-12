@@ -348,7 +348,7 @@ def make_chunks(tests):
     parts."""
     chunks = {}
     for stem, n, _ in tests:
-        if n in ALONE or stem in PER_TEST or PER_TEST_AREA.match(stem):
+        if n in ALONE or stem in PER_TEST or PER_TEST_AREA.search(stem):
             chunks[n] = [n]
         elif n not in TIMING:
             chunks.setdefault(stem, []).append(n)

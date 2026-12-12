@@ -1,10 +1,11 @@
 # The bell (notify.odin): which status changes make entries, coalescing and bursts, focus marks
 # read, OS notifications and sounds per group, the settings and how they are saved, who reads the
-# list. The bell's clock is 2020-01-01 (transcript_notify_test.odin), moved on by `set later`.
+# list. The bell's clock is 2020-01-01 (`fixture bell_clock`), moved on by `set later`.
 
 # -- status changes: the session on screen makes none; a background one finished, then waiting, an
 # error, a question; unknown and idle again make none; the current session counts when the window
 # is behind; pi exiting
+fixture bell_clock
 fixture window
 show snapshot settings.bell.os settings.bell.macos.waiting
 fixture session id=10 title=alpha tabs=101:pi.idle

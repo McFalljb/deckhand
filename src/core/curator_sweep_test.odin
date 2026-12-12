@@ -355,7 +355,7 @@ curator_sweep_verified_case_survives_new_observations_and_receipts_gate :: proc(
 	testing.expect(t, cs_case(cid).case_id == cid, "papercut Case created")
 	ok, merr := atlas_cases_mark_applied(cid, 77, "prop_pc", now - 10 * 86400)
 	testing.expectf(t, ok, "mark_applied: %s", merr)
-	vok, verr := atlas_cases_record_verification(cid, "verified", "verified: rate dropped", 1, 18, 12, 20, now - 3600)
+	vok, verr := atlas_cases_record_verification(cs_case(cid), "verified", "verified: rate dropped", 1, 18, 12, 20, now - 3600)
 	testing.expectf(t, vok, "record_verification: %s", verr)
 
 	// One new papercut for the same target: the ingest upserts fresh observations.
@@ -376,7 +376,8 @@ curator_sweep_verified_case_survives_new_observations_and_receipts_gate :: proc(
 
 	// A "verified" Case without >= 5 measured post-apply uses never reaches Receipts.
 	c0 := cs_applied_case(t, "zero-runs", "err:zero", 10, 100, now - 10 * 86400)
-	_, _ = atlas_cases_record_verification(c0, "verified", "verified", 0, 0, now_override = now - 60)
+	initial := cs_case(c0)
+	_, _ = atlas_cases_record_verification(initial, "verified", "verified", 0, 0, now_override = now - 60)
 	rec := cs_sub(cs_obj(t, run_command(Atlas_Cases_List{}, ui).data), "receipts")
 	items := cs_arr(rec, "items")
 	testing.expect_value(t, cs_int(rec, "verified_count"), 1)
@@ -387,7 +388,7 @@ curator_sweep_verified_case_survives_new_observations_and_receipts_gate :: proc(
 	}
 
 	// Verification and status transitions are compare-and-set: they never overwrite a moved Case.
-	wrote, _ := atlas_cases_record_verification(c0, "regressed", "late", 9, 9, now_override = now)
+	wrote, _ := atlas_cases_record_verification(initial, "regressed", "late", 9, 9, now_override = now)
 	testing.expect(t, !wrote, "record_verification only writes while the Case is still applied")
 	testing.expect_value(t, cs_case(c0).status, "verified")
 	_, _, _ = atlas_cases_upsert(Atlas_Case{case_id = c0, source_kind = "tool_problem", title = "obs"}, now,
@@ -1424,6 +1425,55 @@ curator_sweep_no_counter_inconclusive_watermark_and_auto_retire :: proc(t: ^test
 	testing.expect_value(t, cs_case(measured).status, "inconclusive")
 }
 
+// Finish work captured before a re-apply. Each changed field alone identifies a new window,
+// including a same-second brief on a reopened Case that keeps the previous real change id.
+@(test)
+curator_sweep_stale_verification_after_reapply :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_begin(t, "cs-reapply")
+	defer cs_end(&env)
+	now := time.time_to_unix(time.now())
+	tags := []string{"timestamp", "change", "proposal"}
+	for tag in tags {
+		cid := cs_applied_case(t, tag, "err:x", 5, 100, now - 9 * 86400)
+		a := cs_case(cid)
+		ts, change, proposal := a.applied_ts, a.applied_change_id, a.linked_proposal_id
+		switch tag {
+		case "timestamp": ts += 1
+		case "change":    change += 1
+		case "proposal":
+			wrote, _ := atlas_cases_record_verification(a, "regressed", "reopen", 1, 0, now_override = ts)
+			testing.expect(t, wrote, "reopen before brief")
+			change, proposal = 0, "prop_brief"
+		}
+		ok, err := atlas_cases_mark_applied(cid, change, proposal, ts)
+		testing.expectf(t, ok, "re-apply %s: %s", tag, err)
+		b := cs_case(cid)
+
+		saved, berr := atlas_cases_set_baseline(a, 6, 30)
+		testing.expectf(t, !saved && berr == "", "stale baseline (%s): %s", tag, berr)
+		_, added := atlas_cases_add_fix_occurrences(a, 2)
+		testing.expectf(t, !added, "stale occurrences (%s)", tag)
+		wrote, verr := atlas_cases_record_verification(a, "verified", "late", 1, 10, now_override = now, stamp_watermark = true)
+		testing.expectf(t, !wrote && verr == "", "stale verdict (%s): %s", tag, verr)
+		fresh := cs_case(cid)
+		testing.expect_value(t, fresh.status, "applied")
+		testing.expect_value(t, fresh.baseline_uses, 0)
+		testing.expect_value(t, fresh.post_hits, 0)
+		testing.expect_value(t, fresh.verified_ts, 0)
+		testing.expect_value(t, fresh.dismissed_at_hits, 0)
+
+		// Unrelated edits and this window's own counter writes do not invalidate B.
+		linked, _, _, _ := atlas_cases_set_linked_session(cid, "session", "/tmp/session", now - 1)
+		testing.expect(t, linked, "link session")
+		saved, _ = atlas_cases_set_baseline(b, 3, 20)
+		total, counted := atlas_cases_add_fix_occurrences(b, 1)
+		wrote, _ = atlas_cases_record_verification(b, "regressed", "new occurrence", total, 0, now_override = now)
+		testing.expect(t, saved && counted && total == 1 && wrote, "current verification")
+		testing.expect_value(t, cs_case(cid).linked_session_id, "session")
+	}
+}
+
 // mark_applied with change id 0 (a fix brief) on a Case already applied by a real change leaves it
 // as it is; a real change id still re-applies.
 @(test)
@@ -1434,7 +1484,7 @@ curator_sweep_mark_applied_zero_keeps_real_apply :: proc(t: ^testing.T) {
 	now := time.time_to_unix(time.now())
 	applied := now - 3 * 86400
 	cid := cs_applied_case(t, "ma0", "err:x", 5, 100, applied)
-	ok, _ := atlas_cases_set_baseline(cid, applied, 6, 30)
+	ok, _ := atlas_cases_set_baseline(cs_case(cid), 6, 30)
 	testing.expect(t, ok, "baseline saved")
 	before := cs_case(cid)
 
@@ -1464,9 +1514,10 @@ curator_sweep_mark_applied_zero_on_reopened_keeps_change_id :: proc(t: ^testing.
 	now := time.time_to_unix(time.now())
 	applied := now - 9 * 86400
 	cid := cs_applied_case(t, "ma0r", "err:y", 5, 100, applied)
-	ok, _ := atlas_cases_set_baseline(cid, applied, 6, 30)
+	initial := cs_case(cid)
+	ok, _ := atlas_cases_set_baseline(initial, 6, 30)
 	testing.expect(t, ok, "baseline saved")
-	wrote, _ := atlas_cases_record_verification(cid, "regressed", "regressed", 9, 10, now_override = now - 86400)
+	wrote, _ := atlas_cases_record_verification(initial, "regressed", "regressed", 9, 10, now_override = now - 86400)
 	testing.expect(t, wrote, "regressed")
 
 	ok2, merr := atlas_cases_mark_applied(cid, 0, "prop_fb", now, stamp_watermark = true)

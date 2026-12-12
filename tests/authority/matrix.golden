@@ -478,6 +478,10 @@ projects_forget_missing                      user          Y  Y   Y   .   .     
 mod_exec                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_status                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_cancel                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
+loop_candidates{project_id=1}                query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      Y    .
+loop_candidates{all_accounts=true}           query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
+loop_candidates{account=other}               query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
+loop_candidates{project_id=2}                query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
 
 # scope: memory_cross_project false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
@@ -508,6 +512,10 @@ atlas_problem_occurrences{project_id=0}      query         Y     Y      .      .
 atlas_problem_occurrences{project_id=1}      query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
 atlas_problem_occurrences{project_id=2}      query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
 atlas_problem_occurrences{account=other}     query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+loop_candidates{project_id=0}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+loop_candidates{project_id=1}                query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
+loop_candidates{project_id=2}                query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
+loop_candidates{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
 
 # scope: memory_cross_project true
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
@@ -538,3 +546,7 @@ atlas_problem_occurrences{project_id=0}      query         Y     Y      .      .
 atlas_problem_occurrences{project_id=1}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
 atlas_problem_occurrences{project_id=2}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
 atlas_problem_occurrences{account=other}     query         .     .      .      .      Y     Y      Y   .      Y       .      Y
+loop_candidates{project_id=0}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+loop_candidates{project_id=1}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+loop_candidates{project_id=2}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
+loop_candidates{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y

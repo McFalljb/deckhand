@@ -2508,7 +2508,7 @@ Atlas_Problems_Job :: struct {
 	may_include_resolved: bool,
 }
 
-@(private = "file")
+@(private = "package") // loop_candidates.odin's scoped reads share it; it moves beside them when the detectors go
 atlas_problems_pool := Async_Job_Pool{
 	label        = "atlas_problems",
 	max_workers  = ATLAS_PROBLEMS_MAX_GLOBAL_WORKERS,

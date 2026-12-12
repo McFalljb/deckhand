@@ -4293,6 +4293,18 @@ Mod_Exec_Cancel.a	log	{"type":"mod_exec_cancel","exec_id":12}
 Mod_Exec_Cancel.a	var	{"mod_exec_cancel":{"exec_id":12}}
 Mod_Exec_Cancel.b	log	{"type":"mod_exec_cancel","exec_id":5000001311}
 Mod_Exec_Cancel.b	var	{"mod_exec_cancel":{"exec_id":5000001311}}
+Loop_Candidates.zero	log	{"type":"loop_candidates"}
+Loop_Candidates.zero	var	{"loop_candidates":{"top":0,"class":"","project_id":0,"account":"","all_accounts":false}}
+Loop_Candidates.a	log	{"type":"loop_candidates","top":15,"class":"s1315 \"q\\\" \n\t ✓","project_id":17,"account":"s1317 \"q\\\" \n\t ✓","all_accounts":true}
+Loop_Candidates.a	var	{"loop_candidates":{"top":15,"class":"s1315 \"q\\\" \n\t ✓","project_id":17,"account":"s1317 \"q\\\" \n\t ✓","all_accounts":true}}
+Loop_Candidates.b	log	{"type":"loop_candidates","class":"shell sh1315: run it","project_id":5000001316,"account":"subagent"}
+Loop_Candidates.b	var	{"loop_candidates":{"top":-3,"class":"shell sh1315: run it","project_id":5000001316,"account":"subagent","all_accounts":false}}
+Loop_Candidates.b	dump	Loop_Candidates{top=-3, class="shell sh1315: run it", project_id=5000001316, account="subagent", all_accounts=false}
+Loop_Candidates.b	p.wire	ok Loop_Candidates{top=0, class="shell sh1315: run it", project_id=5000001316, account="subagent", all_accounts=false}
+Loop_Candidates.c	log	{"type":"loop_candidates","class":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag","project_id":5000001316,"account":"https://user:pass@host1317.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1317#frag"}
+Loop_Candidates.c	var	{"loop_candidates":{"top":-3,"class":"https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag","project_id":5000001316,"account":"https://user:pass@host1317.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1317#frag","all_accounts":false}}
+Loop_Candidates.c	dump	Loop_Candidates{top=-3, class="https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag", project_id=5000001316, account="https://user:pass@host1317.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1317#frag", all_accounts=false}
+Loop_Candidates.c	p.wire	ok Loop_Candidates{top=0, class="https://user:pass@host1315.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1315#frag", project_id=5000001316, account="https://user:pass@host1317.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1317#frag", all_accounts=false}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	45d004bea0a3a721 21
@@ -4644,6 +4656,7 @@ set_review_model	parse.digest	ddf3550d7368cfe6 21
 set_investigator_model	parse.digest	1809f0795c68a418 21
 atlas_overview	parse.digest	168bf325e9ca02d4 11
 atlas_problems	parse.digest	6114471b5ca0dcab 81
+loop_candidates	parse.digest	78614a7744777f6f 61
 atlas_problem_occurrences	parse.digest	7dd18571ac389d65 81
 atlas_investigate	parse.digest	50ad258450319cf6 31
 curator_report	parse.digest	40d4a0c1e6b4d699 21

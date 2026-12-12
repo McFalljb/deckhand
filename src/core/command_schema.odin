@@ -580,6 +580,7 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "set_investigator_model", example = `{"type":"set_investigator_model","model":"anthropic/claude-opus-4-1"}`},
 	{type = "atlas_overview", example = `{"type":"atlas_overview"}`},
 	{type = "atlas_problems", example = `{"type":"atlas_problems","days":14,"limit":20}`},
+	{type = "loop_candidates", example = `{"type":"loop_candidates","top":20,"class":"err"}`},
 	{type = "atlas_investigate", example = `{"type":"atlas_investigate","case_id":"case_tool_0123456789ab"}`},
 	{type = "curator_report", example = `{"type":"curator_report"}`},
 	{type = "rule_list", example = `{"type":"rule_list","status":"pending"}`},

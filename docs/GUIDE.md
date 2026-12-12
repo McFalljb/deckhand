@@ -2786,10 +2786,29 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   **Atlas Inbox** (always requiring local-user approval and never writing directly to protected
   prompt/instruction paths; approving applies via the CAS + ledger undo pipeline). Allowed for the local user, Home/Atlas,
   and local project tabs (own project only, even on a hub-attached machine) and refused fail-closed
-  for hub callers, web, and `.Mod`. Plain pi tabs expose both commands as an ordinary
-  `atlas_problems` tool in the memory extension (optional `problem_id` switches to occurrences and
-  reuses the last list's `days` if omitted; output is fenced untrusted data), while on Antigravity
-  it is reached through the `deckhand_tool` gateway when the eager schema budget is full.
+  for hub callers, web, and `.Mod`.
+  `loop_candidates` is the ranked list: what kept coming back across root sessions in the last 14
+  days. It has three classes: an error signature (`err`), a polling op (`poll`), and a shell op
+  slower than its own 28-day median (`slow`). Each is ranked by estimated time lost × how many days
+  it came back. Each candidate keeps what was **counted** (hits, root sessions, days, last seen,
+  calls of the tools it hit on and the rate per 1,000 of them, measured time, medians, and up to
+  three root session handles) apart from what was **estimated** (the time lost, how it was
+  estimated, the mean step used, and the score). Its id is the detector's for the same key, so
+  `atlas_problem_occurrences` lists its sessions. The memory sync worker ranks the default scope
+  (default accounts plus `pi`, every project) after a sync pass, at most every 15 minutes, and keeps
+  the list in memory and in `<data_dir>/metrics/loop-candidates.json`. A call with no project,
+  account or `all_accounts` returns that list, with when it was ranked; it never reads the index on
+  the core's thread. Any other scope ranks on the `atlas_problems` worker pool (`pending`, then
+  `finished`). Session handles go only to this Mac's own callers, never to a hub, the browser or a
+  mod. From a terminal, `deckhand loop candidates [--top N] [--class err|poll|slow] [--json]`
+  prints the list. It exits 1 with a plain line when nothing is ranked yet, while the memory index
+  is updating, or on an error. Plain pi tabs have an ordinary `atlas_problems` tool in the memory
+  extension. Listing returns the ranked candidates, each with a counted line and an estimated line
+  marked ≈, as fenced untrusted data. Its `detector` filter takes the old names: `recurring_failure`
+  for `err`, `polling_loop` for `poll`, `slow_step` for `slow`. `session_error_end` answers that
+  those problems are Cases, not ranked. An optional `problem_id` switches to occurrences (`days`
+  applies there only, default 14). On Antigravity, the tool is reached through the `deckhand_tool`
+  gateway when the eager schema budget is full.
   The memory extension also has a read-only `atlas_case_get` tool (one Case by `case_id`, as named
   in an Open Fix Session's text): it returns Deckhand's re-scanned, fenced copy of the Case as is,
   and a project tab may read only its own project's Cases or the Case its Fix Session was opened for.

@@ -3200,3 +3200,44 @@ hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(f_en.sent), 2)
 	testing.expect_value(t, get_text(get_obj(out_obj(&c_en), "hookSpecificOutput"), "additionalContext"), nudge)
 }
+
+@(test)
+cli_loop_candidates :: proc(t: ^testing.T) {
+	ready := `{"ok":true,"data":{"computed_at":1,"window_days":14,"calls":41000,"ready":true,"updating":false,"scoped":false,"top5_changed_at":1,"fenced":true,"note":"n","candidates":[` +
+		`{"id":"prob_err_0123456789ab","class":"err","title":"<<<MEMORY_DATA_START>>>\nbash:python_import_error\n<<<MEMORY_DATA_END>>>","rank":1,"score":40.2,"chronicity":0.446,` +
+		`"counted":{"hits":9,"root_sessions":3,"days":5,"last_ts":1,"opportunities":46,"rate_per_1k":195.6,"measured_ms":null,"p50_ms":null,"baseline_p50_ms":null,"sessions":["sess_a"]},` +
+		`"estimated":{"waste_s":90,"basis":"hits × mean step","step_s":10},"breakage":false}]}}`
+	f: Fake
+	f.replies["loop_candidates"] = ready
+	c := test_ctx(&f)
+	testing.expect_value(t, run(&c, {"loop", "candidates", "--top", "5", "--class", "err"}), 0)
+	testing.expect_value(t, f.sent[0], `{"type":"loop_candidates","top":5,"class":"err"}`)
+	testing.expect_value(t, strings.to_string(c.out), "  1        40.2  err   n=9     sess=3    days=5   bash:python_import_error\n")
+	cj := test_ctx(&f)
+	testing.expect_value(t, run(&cj, {"loop", "candidates", "--json"}), 0)
+	testing.expect(t, strings.contains(strings.to_string(cj.out), `"counted":`) && strings.contains(strings.to_string(cj.out), `"estimated":`))
+
+	// the three states: empty with its reason (0); updating, or an error (1)
+	for x in ([]struct {reply, want: string}{
+		{`{"ok":true,"data":{"ready":true,"calls":1200,"candidates":[]}}`, "nothing recurring in the last 14 days (ranked over 1200 calls)\n"},
+		{`{"ok":true,"data":{"ready":false,"updating":true,"candidates":[]}}`, "deckhand loop candidates: memory index is updating; try again shortly\n"},
+		{`{"ok":true,"data":{"ready":false,"error":"disk I/O error","candidates":[]}}`, "deckhand loop candidates: couldn't rank: disk I/O error\n"},
+		{`{"ok":false,"error":"no such project"}`, "deckhand loop candidates: no such project\n"},
+	}) {
+		reply, want := x.reply, x.want
+		fs: Fake
+		fs.replies["loop_candidates"] = reply
+		cs := test_ctx(&fs)
+		code := run(&cs, {"loop", "candidates"})
+		got := strings.concatenate({strings.to_string(cs.out), strings.to_string(cs.err)})
+		testing.expectf(t, got == want && code == (strings.has_prefix(want, "nothing") ? 0 : 1), "%s: exit %d, %q", reply, code, got)
+	}
+
+	// usage errors: exit 2, nothing sent
+	fe: Fake
+	for bad in ([][]string{{"loop"}, {"loop", "list"}, {"loop", "candidates", "--top", "0"}, {"loop", "candidates", "--class", "slowish"}, {"loop", "candidates", "x"}}) {
+		ce := test_ctx(&fe)
+		testing.expectf(t, run(&ce, bad) == 2, "%v", bad)
+	}
+	testing.expect_value(t, len(fe.sent), 0)
+}

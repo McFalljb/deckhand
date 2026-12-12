@@ -255,6 +255,11 @@ no processes, sockets or sleeps.
 - **Zero values.** A field a script line brings in is written with its value, zero ones too, so
   `""` and `null`, an empty list and none, and `answer_selected[0] = 0` all show. What fixtures
   set up is not written (the stream is read quietly before the next line that is not a fixture).
+- **List elements.** A list's element that is new is one line holding every field it has, zero
+  ones and lists inside it too (`~ notifications.notices.items[6] = {at = …, id = 40, kind =
+  "error", read = false, …}`, fields sorted); one that went is one line (`~ …items[6] gone`). A
+  field that changed in an element that was there is its own line, as any field. The same holds
+  for a reply's `=` lines and a JSON file's `@` lines (`cmd_harness_elements`).
 - **`set`.** `set PATH VALUE` (or a named poke such as `set restore`) changes State directly.
   When State changed, it then calls `after_change` (`commands.odin`), the same proc `run_command`
   calls after a command that changed State: the tidy project list, a tab's `status_since`, the

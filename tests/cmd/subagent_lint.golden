@@ -16,41 +16,13 @@ reply ok subagent_issues* files_scanned
   = files_scanned = 4
   = ok = false
   = subagent_issues.# = 7
-  = subagent_issues[0].code = "invalid_mode"
-  = subagent_issues[0].file = "global/agents/badfields.md"
-  = subagent_issues[0].message = "invalid mode \"superuser\" (expected writer or read-only)"
-  = subagent_issues[0].severity = "error"
-  = subagent_issues[0].slug = "badfields"
-  = subagent_issues[1].code = "invalid_thinking"
-  = subagent_issues[1].file = "global/agents/badfields.md"
-  = subagent_issues[1].message = "invalid thinking \"galaxy\" (expected off, minimal, low, medium, high, xhigh, or max)"
-  = subagent_issues[1].severity = "error"
-  = subagent_issues[1].slug = "badfields"
-  = subagent_issues[2].code = "invalid_harness"
-  = subagent_issues[2].file = "global/agents/badfields.md"
-  = subagent_issues[2].message = "invalid harness \"bogus\" (expected pi, claude, agy, copilot, or codex)"
-  = subagent_issues[2].severity = "error"
-  = subagent_issues[2].slug = "badfields"
-  = subagent_issues[3].code = "unknown_agy_tool"
-  = subagent_issues[3].file = "global/agents/badfields.md"
-  = subagent_issues[3].message = "tool \"NotebookEdit\" is not a built-in Antigravity tool and will be dropped on export"
-  = subagent_issues[3].severity = "warning"
-  = subagent_issues[3].slug = "badfields"
-  = subagent_issues[4].code = "malformed_frontmatter"
-  = subagent_issues[4].file = "global/agents/broken.md"
-  = subagent_issues[4].message = "YAML frontmatter starts with '---' but has no closing '---' fence"
-  = subagent_issues[4].severity = "error"
-  = subagent_issues[4].slug = "broken"
-  = subagent_issues[5].code = "shadowed_by_native"
-  = subagent_issues[5].file = "global/agents/shadowed-g.md"
-  = subagent_issues[5].message = "collides with native pi agent at $HOME/user/.pi/agent/agents/shadowed-g.md"
-  = subagent_issues[5].severity = "warning"
-  = subagent_issues[5].slug = "shadowed-g"
-  = subagent_issues[6].code = "oversized_body"
-  = subagent_issues[6].file = "project/42/agents/shadowed.md"
-  = subagent_issues[6].message = "subagent body is 30099 chars (exceeds Copilot CLI's 30000-char body limit)"
-  = subagent_issues[6].severity = "warning"
-  = subagent_issues[6].slug = "shadowed"
+  = subagent_issues[0] = {code = "invalid_mode", file = "global/agents/badfields.md", message = "invalid mode \"superuser\" (expected writer or read-only)", severity = "error", slug = "badfields"}
+  = subagent_issues[1] = {code = "invalid_thinking", file = "global/agents/badfields.md", message = "invalid thinking \"galaxy\" (expected off, minimal, low, medium, high, xhigh, or max)", severity = "error", slug = "badfields"}
+  = subagent_issues[2] = {code = "invalid_harness", file = "global/agents/badfields.md", message = "invalid harness \"bogus\" (expected pi, claude, agy, copilot, or codex)", severity = "error", slug = "badfields"}
+  = subagent_issues[3] = {code = "unknown_agy_tool", file = "global/agents/badfields.md", message = "tool \"NotebookEdit\" is not a built-in Antigravity tool and will be dropped on export", severity = "warning", slug = "badfields"}
+  = subagent_issues[4] = {code = "malformed_frontmatter", file = "global/agents/broken.md", message = "YAML frontmatter starts with '---' but has no closing '---' fence", severity = "error", slug = "broken"}
+  = subagent_issues[5] = {code = "shadowed_by_native", file = "global/agents/shadowed-g.md", message = "collides with native pi agent at $HOME/user/.pi/agent/agents/shadowed-g.md", severity = "warning", slug = "shadowed-g"}
+  = subagent_issues[6] = {code = "oversized_body", file = "project/42/agents/shadowed.md", message = "subagent body is 30099 chars (exceeds Copilot CLI's 30000-char body limit)", severity = "warning", slug = "shadowed"}
 fixture file proj/.deckhand/agents/a-%02d.md "---\nmode: writer\n---\nBody.\n" n=70
 reply files_scanned
 > {"type":"rule_drift_lint"}

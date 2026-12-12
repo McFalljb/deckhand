@@ -37,7 +37,9 @@ package core
 // What is written, under a line:
 //   [CALLER] {reply}        the command's result (`parse: ERROR` when the parser refused it)
 //   ~ SECTION.path = value  a stream field that changed (zero values too); `~ path gone`,
-//                           `~ SECTION gone`. A clock (tr_render) is written relative to the
+//                           `~ SECTION gone`. A list's new element is one line of all its fields
+//                           (`~ x.items[3] = {a = 0, b = ""}`), one that went `~ x.items[3] gone`
+//                           (a reply's `=` lines and a file's `@` lines too). A clock (tr_render) is written relative to the
 //                           script's start: <now>, <now-3m>, <now:s>; `(changed)` after it when it
 //                           moved but reads the same
 //   ! STUB ...              what left the core through a stub (the pi bridge, an OS notification)
@@ -690,10 +692,24 @@ tr_glob :: proc(p, s: string) -> bool {
 }
 
 // One section's (or file's) fields now against before: the lines that say what changed, every
-// field that is new included (zero ones too: "" and null differ, as an item's [0] = 0 does).
-// prefix: "~ " or "@ FILE ".
+// field that is new included (zero ones too: "" and null differ, as an item's [0] = 0 does). A
+// list's element that is new is one line of all its fields (`x[3] = {a = 0, b = ""}`), one that
+// went one `x[3] gone`. prefix: "~ " or "@ FILE ".
 @(private = "file")
 tr_diff :: proc(tr: ^Tr, lines: ^[dynamic]string, prefix: string, old: map[string]string, cur: map[string]string) {
+	// the elements (each path up to a ]) the fields of m are in
+	elems :: proc(m: map[string]string) -> map[string]bool {
+		set := make(map[string]bool, context.temp_allocator)
+		for k in m do for i in 0 ..< len(k) do if k[i] == ']' do set[k[:i + 1]] = true
+		return set
+	}
+	// the outermost element of k's path that set does not hold, else ""
+	outside :: proc(k: string, set: map[string]bool) -> string {
+		for i in 0 ..< len(k) do if k[i] == ']' && !set[k[:i + 1]] do return k[:i + 1]
+		return ""
+	}
+	was_in, now_in := elems(old), elems(cur)
+	new_elems := make(map[string][dynamic]string, context.temp_allocator)
 	for k, v in cur {
 		was, had := old[k]
 		if had && was == v do continue
@@ -708,9 +724,23 @@ tr_diff :: proc(tr: ^Tr, lines: ^[dynamic]string, prefix: string, old: map[strin
 			r = tr_render(tr.now, v)
 			if had && tr_render(tr.now, was) == r do r = fmt.tprintf("%s (changed)", r)
 		}
-		append(lines, fmt.tprintf("%s%s = %s", prefix, k, r))
+		if e := outside(k, was_in); e != "" && e != k {
+			fs := new_elems[e] or_else make([dynamic]string, context.temp_allocator)
+			append(&fs, fmt.tprintf("%s = %s", strings.trim_prefix(k[len(e):], "."), r))
+			new_elems[e] = fs
+		} else do append(lines, fmt.tprintf("%s%s = %s", prefix, k, r))
 	}
-	for k in old do if k not_in cur do append(lines, fmt.tprintf("%s%s gone", prefix, k))
+	for e, fs in new_elems {
+		slice.sort(fs[:])
+		append(lines, fmt.tprintf("%s%s = {{%s}}", prefix, e, strings.join(fs[:], ", ", context.temp_allocator)))
+	}
+	gone := make(map[string]bool, context.temp_allocator)
+	for k in old do if k not_in cur {
+		g := outside(k, now_in)
+		if g == "" do g = k
+		if !gone[g] do append(lines, fmt.tprintf("%s%s gone", prefix, g))
+		gone[g] = true
+	}
 }
 
 @(private = "file")
@@ -1556,6 +1586,28 @@ cmd_harness_areas :: proc(t: ^testing.T) {
 	testing.expect_value(t, failures, 4)
 	testing.expect_value(t, twice, " fixture session, set ping, check ping")
 	testing.expect(t, stopped, "the area's stop ran")
+}
+
+// A list's new element is one line of every field it has (zero ones too: 0, "" and null stay
+// apart; a list inside it too), a removed one one gone line; a changed field of an element that
+// was there is its own line, as before.
+@(test)
+cmd_harness_elements :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	fields :: proc(kv: ..string) -> map[string]string {
+		m := make(map[string]string, context.temp_allocator)
+		for i := 0; i + 1 < len(kv); i += 2 do m[kv[i]] = kv[i + 1]
+		return m
+	}
+	old := fields("s.xs.#", "1", "s.xs[0].a", "1", "s.xs[0].b", `""`, "s.ys.#", "1", "s.ys[0]", `"k"`, "s.zs.#", "1", "s.zs[0].n", "0", "s.zs[0].m", `"q"`)
+	cur := fields("s.xs.#", "2", "s.xs[0].a", "2", "s.xs[0].b", `""`, "s.xs[1].a", "0", "s.xs[1].b", `""`, "s.xs[1].c", "null", "s.xs[1].d.#", "1", "s.xs[1].d[0].e", "1", "s.ys.#", "2", "s.ys[0]", `"k"`, "s.ys[1]", `"m"`, "s.zs.#", "0")
+	lines := make([dynamic]string, context.temp_allocator)
+	tr_diff(&tr, &lines, "~ ", old, cur)
+	slice.sort(lines[:])
+	want := []string{`~ s.xs.# = 2`, `~ s.xs[0].a = 2`, `~ s.xs[1] = {a = 0, b = "", c = null, d.# = 1, d[0].e = 1}`, `~ s.ys.# = 2`, `~ s.ys[1] = "m"`, `~ s.zs.# = 0`, `~ s.zs[0] gone`}
+	testing.expectf(t, slice.equal(lines[:], want), "%#v", lines)
 }
 
 // One test per script (here or in an area's transcript_AREA_test.odin), so each runs alone

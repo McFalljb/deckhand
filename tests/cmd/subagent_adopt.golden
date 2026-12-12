@@ -35,139 +35,16 @@ reply custom_files* -*.path profiles[1].shadowed_by*
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
   = custom_files.# = 9
-  = custom_files[0].account = "default"
-  = custom_files[0].already_in_deckhand = false
-  = custom_files[0].bytes = 15
-  = custom_files[0].can_archive = true
-  = custom_files[0].estimated_tokens = 4
-  = custom_files[0].format = "md"
-  = custom_files[0].harness = "agy"
-  = custom_files[0].lines = 1
-  = custom_files[0].name = "agy-scout"
-  = custom_files[0].project_path = ""
-  = custom_files[0].scope_kind = "global"
-  = custom_files[0].shadows.# = 0
-  = custom_files[1].account = "default"
-  = custom_files[1].already_in_deckhand = false
-  = custom_files[1].bytes = 117
-  = custom_files[1].can_archive = true
-  = custom_files[1].estimated_tokens = 30
-  = custom_files[1].format = "md"
-  = custom_files[1].harness = "claude"
-  = custom_files[1].lines = 7
-  = custom_files[1].name = "sec-scan"
-  = custom_files[1].project_path = ""
-  = custom_files[1].scope_kind = "global"
-  = custom_files[1].shadows.# = 1
-  = custom_files[1].shadows[0].account = "default"
-  = custom_files[1].shadows[0].harness = "codex"
-  = custom_files[1].shadows[0].pi_native_wins = false
-  = custom_files[1].shadows[0].reason = "cross_harness_collision"
-  = custom_files[1].shadows[0].scope_kind = "global"
-  = custom_files[1].shadows[0].source_path = "$HOME/user/.codex/agents/sec-scan.toml"
-  = custom_files[2].account = "proj"
-  = custom_files[2].already_in_deckhand = false
-  = custom_files[2].bytes = 20
-  = custom_files[2].can_archive = true
-  = custom_files[2].estimated_tokens = 5
-  = custom_files[2].format = "md"
-  = custom_files[2].harness = "claude"
-  = custom_files[2].lines = 1
-  = custom_files[2].name = "db-migrator"
-  = custom_files[2].project_path = "$HOME/proj"
-  = custom_files[2].scope_kind = "project"
-  = custom_files[2].shadows.# = 0
-  = custom_files[3].account = "default"
-  = custom_files[3].already_in_deckhand = false
-  = custom_files[3].bytes = 213
-  = custom_files[3].can_archive = true
-  = custom_files[3].estimated_tokens = 54
-  = custom_files[3].format = "toml"
-  = custom_files[3].harness = "codex"
-  = custom_files[3].lines = 9
-  = custom_files[3].name = "sec-scan"
-  = custom_files[3].project_path = ""
-  = custom_files[3].scope_kind = "global"
-  = custom_files[3].shadows.# = 1
-  = custom_files[3].shadows[0].account = "default"
-  = custom_files[3].shadows[0].harness = "claude"
-  = custom_files[3].shadows[0].pi_native_wins = false
-  = custom_files[3].shadows[0].reason = "cross_harness_collision"
-  = custom_files[3].shadows[0].scope_kind = "global"
-  = custom_files[3].shadows[0].source_path = "$HOME/user/.claude/agents/sec-scan.md"
-  = custom_files[4].account = "default"
-  = custom_files[4].already_in_deckhand = false
-  = custom_files[4].bytes = 12
-  = custom_files[4].can_archive = false
-  = custom_files[4].estimated_tokens = 3
-  = custom_files[4].format = "md"
-  = custom_files[4].harness = "copilot"
-  = custom_files[4].lines = 1
-  = custom_files[4].name = "ops-bot"
-  = custom_files[4].project_path = ""
-  = custom_files[4].scope_kind = "global"
-  = custom_files[4].shadows.# = 0
-  = custom_files[5].account = "proj"
-  = custom_files[5].already_in_deckhand = false
-  = custom_files[5].bytes = 21
-  = custom_files[5].can_archive = false
-  = custom_files[5].estimated_tokens = 6
-  = custom_files[5].format = "md"
-  = custom_files[5].harness = "copilot"
-  = custom_files[5].lines = 1
-  = custom_files[5].name = "repo-bot"
-  = custom_files[5].project_path = "$HOME/proj"
-  = custom_files[5].scope_kind = "project"
-  = custom_files[5].shadows.# = 0
-  = custom_files[6].account = "default"
-  = custom_files[6].already_in_deckhand = false
-  = custom_files[6].bytes = 15
-  = custom_files[6].can_archive = true
-  = custom_files[6].estimated_tokens = 4
-  = custom_files[6].format = "md"
-  = custom_files[6].harness = "pi"
-  = custom_files[6].lines = 1
-  = custom_files[6].name = "helper"
-  = custom_files[6].project_path = ""
-  = custom_files[6].scope_kind = "global"
-  = custom_files[6].shadows.# = 0
-  = custom_files[7].account = "default"
-  = custom_files[7].already_in_deckhand = false
-  = custom_files[7].bytes = 26
-  = custom_files[7].can_archive = true
-  = custom_files[7].estimated_tokens = 7
-  = custom_files[7].format = "md"
-  = custom_files[7].harness = "pi"
-  = custom_files[7].lines = 2
-  = custom_files[7].name = "perf-audit"
-  = custom_files[7].project_path = ""
-  = custom_files[7].scope_kind = "global"
-  = custom_files[7].shadows.# = 0
-  = custom_files[8].account = "default"
-  = custom_files[8].already_in_deckhand = true
-  = custom_files[8].bytes = 57
-  = custom_files[8].can_archive = true
-  = custom_files[8].estimated_tokens = 15
-  = custom_files[8].format = "md"
-  = custom_files[8].harness = "pi"
-  = custom_files[8].lines = 4
-  = custom_files[8].name = "reviewer"
-  = custom_files[8].project_path = ""
-  = custom_files[8].scope_kind = "global"
-  = custom_files[8].shadows.# = 1
-  = custom_files[8].shadows[0].account = "global"
-  = custom_files[8].shadows[0].harness = "deckhand"
-  = custom_files[8].shadows[0].pi_native_wins = true
-  = custom_files[8].shadows[0].reason = "shadows_deckhand"
-  = custom_files[8].shadows[0].scope_kind = "global"
-  = custom_files[8].shadows[0].source_path = "$HOME/notes/instructions/agents/reviewer.md"
-  = profiles[1].shadowed_by.# = 1
-  = profiles[1].shadowed_by[0].account = "default"
-  = profiles[1].shadowed_by[0].harness = "pi"
-  = profiles[1].shadowed_by[0].pi_native_wins = true
-  = profiles[1].shadowed_by[0].reason = "shadows_deckhand"
-  = profiles[1].shadowed_by[0].scope_kind = "global"
-  = profiles[1].shadowed_by[0].source_path = "$HOME/user/.pi/agent/agents/reviewer.md"
+  = custom_files[0] = {account = "default", already_in_deckhand = false, bytes = 15, can_archive = true, estimated_tokens = 4, format = "md", harness = "agy", lines = 1, name = "agy-scout", project_path = "", scope_kind = "global", shadows.# = 0}
+  = custom_files[1] = {account = "default", already_in_deckhand = false, bytes = 117, can_archive = true, estimated_tokens = 30, format = "md", harness = "claude", lines = 7, name = "sec-scan", project_path = "", scope_kind = "global", shadows.# = 1, shadows[0].account = "default", shadows[0].harness = "codex", shadows[0].pi_native_wins = false, shadows[0].reason = "cross_harness_collision", shadows[0].scope_kind = "global", shadows[0].source_path = "$HOME/user/.codex/agents/sec-scan.toml"}
+  = custom_files[2] = {account = "proj", already_in_deckhand = false, bytes = 20, can_archive = true, estimated_tokens = 5, format = "md", harness = "claude", lines = 1, name = "db-migrator", project_path = "$HOME/proj", scope_kind = "project", shadows.# = 0}
+  = custom_files[3] = {account = "default", already_in_deckhand = false, bytes = 213, can_archive = true, estimated_tokens = 54, format = "toml", harness = "codex", lines = 9, name = "sec-scan", project_path = "", scope_kind = "global", shadows.# = 1, shadows[0].account = "default", shadows[0].harness = "claude", shadows[0].pi_native_wins = false, shadows[0].reason = "cross_harness_collision", shadows[0].scope_kind = "global", shadows[0].source_path = "$HOME/user/.claude/agents/sec-scan.md"}
+  = custom_files[4] = {account = "default", already_in_deckhand = false, bytes = 12, can_archive = false, estimated_tokens = 3, format = "md", harness = "copilot", lines = 1, name = "ops-bot", project_path = "", scope_kind = "global", shadows.# = 0}
+  = custom_files[5] = {account = "proj", already_in_deckhand = false, bytes = 21, can_archive = false, estimated_tokens = 6, format = "md", harness = "copilot", lines = 1, name = "repo-bot", project_path = "$HOME/proj", scope_kind = "project", shadows.# = 0}
+  = custom_files[6] = {account = "default", already_in_deckhand = false, bytes = 15, can_archive = true, estimated_tokens = 4, format = "md", harness = "pi", lines = 1, name = "helper", project_path = "", scope_kind = "global", shadows.# = 0}
+  = custom_files[7] = {account = "default", already_in_deckhand = false, bytes = 26, can_archive = true, estimated_tokens = 7, format = "md", harness = "pi", lines = 2, name = "perf-audit", project_path = "", scope_kind = "global", shadows.# = 0}
+  = custom_files[8] = {account = "default", already_in_deckhand = true, bytes = 57, can_archive = true, estimated_tokens = 15, format = "md", harness = "pi", lines = 4, name = "reviewer", project_path = "", scope_kind = "global", shadows.# = 1, shadows[0].account = "global", shadows[0].harness = "deckhand", shadows[0].pi_native_wins = true, shadows[0].reason = "shadows_deckhand", shadows[0].scope_kind = "global", shadows[0].source_path = "$HOME/notes/instructions/agents/reviewer.md"}
+  = profiles[1] = {shadowed_by.# = 1, shadowed_by[0].account = "default", shadowed_by[0].harness = "pi", shadowed_by[0].pi_native_wins = true, shadowed_by[0].reason = "shadows_deckhand", shadowed_by[0].scope_kind = "global", shadowed_by[0].source_path = "$HOME/user/.pi/agent/agents/reviewer.md"}
 
 # -- adopt Codex's TOML, archiving it: a Deckhand profile in YAML; restored: the TOML back, the copy gone
 reply
@@ -209,29 +86,16 @@ fixture project id=2 label=proj-b cwd=$HOME/proj-b
 reply adopted[*].slug adopted[*].archived skipped* *_count
 > {"type":"subagents_adopt_all","scope":"global","archive_native":true}
   [ui] {"ok":true}
-  = adopted[0].archived = true
-  = adopted[0].slug = "agy-scout"
-  = adopted[1].archived = false
-  = adopted[1].slug = "ops-bot"
-  = adopted[2].archived = true
-  = adopted[2].slug = "helper"
-  = adopted[3].archived = true
-  = adopted[3].slug = "perf-audit"
+  = adopted[0] = {archived = true, slug = "agy-scout"}
+  = adopted[1] = {archived = false, slug = "ops-bot"}
+  = adopted[2] = {archived = true, slug = "helper"}
+  = adopted[3] = {archived = true, slug = "perf-audit"}
   = adopted_count = 4
   = archived_count = 3
   = skipped.# = 3
-  = skipped[0].harness = "claude"
-  = skipped[0].name = "sec-scan"
-  = skipped[0].reason = "already_exists"
-  = skipped[0].source_path = "$HOME/user/.claude/agents/sec-scan.md"
-  = skipped[1].harness = "codex"
-  = skipped[1].name = "sec-scan"
-  = skipped[1].reason = "already_exists"
-  = skipped[1].source_path = "$HOME/user/.codex/agents/sec-scan.toml"
-  = skipped[2].harness = "pi"
-  = skipped[2].name = "reviewer"
-  = skipped[2].reason = "builtin_collision"
-  = skipped[2].source_path = "$HOME/user/.pi/agent/agents/reviewer.md"
+  = skipped[0] = {harness = "claude", name = "sec-scan", reason = "already_exists", source_path = "$HOME/user/.claude/agents/sec-scan.md"}
+  = skipped[1] = {harness = "codex", name = "sec-scan", reason = "already_exists", source_path = "$HOME/user/.codex/agents/sec-scan.toml"}
+  = skipped[2] = {harness = "pi", name = "reviewer", reason = "builtin_collision", source_path = "$HOME/user/.pi/agent/agents/reviewer.md"}
   = skipped_count = 3
   @ notes/instructions/agents/agy-scout.md = "---\nname: agy-scout\n---\n\nScout via agy.\n" (40 bytes)
   @ notes/instructions/agents/helper.md = "---\nname: helper\n---\n\nNested helper.\n" (37 bytes)
@@ -242,10 +106,8 @@ reply adopted[*].slug adopted[*].archived skipped* *_count
   @ user/.pi/agent/agents/perf-audit.md gone
 > {"type":"subagents_adopt_all","scope":"project","project_cwd":"$HOME/proj","archive_native":true}
   [ui] {"ok":true}
-  = adopted[0].archived = true
-  = adopted[0].slug = "db-migrator"
-  = adopted[1].archived = false
-  = adopted[1].slug = "repo-bot"
+  = adopted[0] = {archived = true, slug = "db-migrator"}
+  = adopted[1] = {archived = false, slug = "repo-bot"}
   = adopted_count = 2
   = archived_count = 1
   = skipped.# = 0

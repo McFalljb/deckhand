@@ -1000,11 +1000,15 @@ def discovery(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
     f["missing_schema_sources"], f["unsupported_harness_sources"] = stale or 0, unsupported or 0
     timing = {(x["class"], x["key"]): [0, 0] for x in cs}
     groups = set()
+    saw_missing_key = False
     for src, keep, failed, benign, poll, rel, duration, sig, op, tool in rows:
         f["total_in_window"] += 1
         if src is None or not keep:
             e["missing_schema" if src is None else "bridge_duplicate"] += 1
             continue
+        # Even a ranked hit can lack an op. Track coverage before choosing one disposition.
+        if op is None or (failed and sig is None):
+            saw_missing_key = True
         shell = not poll and tool in SHELL_TOOLS
         normal = failed and normal_work(sig or "")
         hit = grouped = not_excess = False
@@ -1040,7 +1044,7 @@ def discovery(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
         else:
             e["not_applicable"] += 1
 
-    partial = stale or unsupported or e["missing_schema"] or e["missing_key"]
+    partial = stale or unsupported or e["missing_schema"] or saw_missing_key
     if f["total_in_window"] > e["missing_schema"]:
         f["evidence_status"] = "partial" if partial else "observed"
     f.update(eligible_groups=len(groups), passing_groups=len(groups.intersection(timing)), ranked_groups=len(cs),

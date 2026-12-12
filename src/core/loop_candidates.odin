@@ -475,6 +475,9 @@ Loop_Packet :: struct {
 	evidence_status, avoidability: string,
 }
 
+@(private = "package")
+LOOP_BLIND_OPS := [?][2]string{{"bash:sleep", "sleep"}, {"bash:build", "build"}, {"bash:test", "test"}, {"bash:wait", "wait"}}
+
 @(private = "file")
 loop_blind_key :: proc(class: Loop_Class, key: string) -> string {
 	if class == .Err {
@@ -482,12 +485,7 @@ loop_blind_key :: proc(class: Loop_Class, key: string) -> string {
 			if strings.has_suffix(key, fmt.tprintf(":%s", family.name)) do return family.name
 		}
 	} else {
-		switch key {
-		case "bash:sleep": return "sleep"
-		case "bash:build": return "build"
-		case "bash:test":  return "test"
-		case "bash:wait":  return "wait"
-		}
+		for op in LOOP_BLIND_OPS do if key == op[0] do return op[1]
 	}
 	return "other"
 }
@@ -528,6 +526,7 @@ loop_discovery_scan :: proc(db: ^sq.DB, lo, hi: i64, scope: Maybe(Memory_Scope),
 	if err != "" do return err
 	defer sq.finalize(st)
 	e := &f.exclusions
+	saw_missing_key := false
 	rc: i32
 	for rc = sq.step(st); rc == sq.ROW; rc = sq.step(st) {
 		f.total_in_window += 1
@@ -539,6 +538,8 @@ loop_discovery_scan :: proc(db: ^sq.DB, lo, hi: i64, scope: Maybe(Memory_Scope),
 		failed, benign := sq.column_int64(st, 1) == 1, sq.column_int64(st, 2) == 1
 		poll, rel := sq.column_int64(st, 3) == 1, sq.column_int64(st, 4) == 1
 		no_sig, no_op := sq.column_type(st, 6) == sq.NULL, sq.column_type(st, 7) == sq.NULL
+		// Coverage is independent of the single disposition: even a ranked hit can lack an op.
+		if no_op || (failed && no_sig) do saw_missing_key = true
 		sig, op := sq.column_text(st, 6), sq.column_text(st, 7)
 		shell := !poll && tc_is_shell_tool(sq.column_text(st, 8))
 		normal := failed && loop_normal_work(sig)
@@ -576,7 +577,7 @@ loop_discovery_scan :: proc(db: ^sq.DB, lo, hi: i64, scope: Maybe(Memory_Scope),
 	f.eligible_groups = len(groups)
 	for _, passes in groups do if passes do f.passing_groups += 1
 	f.ranked_groups, f.top_20, f.top_5 = len(cs), min(20, len(cs)), min(5, len(cs))
-	partial := f.missing_schema_sources + f.unsupported_harness_sources + e.missing_schema + e.missing_key > 0
+	partial := saw_missing_key || f.missing_schema_sources + f.unsupported_harness_sources + e.missing_schema > 0
 	f.evidence_status = partial ? "partial" : "observed"
 	if f.total_in_window == e.out_of_scope + e.missing_schema do f.evidence_status = "unknown"
 	for x, i in cs {

@@ -346,11 +346,20 @@ loop_candidates_parity_with_replay :: proc(t: ^testing.T) {
 lc_check_replay_discovery :: proc(t: ^testing.T, path, expected: string) {
 	check :: `import contextlib, json, runpy, sys
 rp = runpy.run_path(sys.argv[1])
+assert rp['TOOL_CALLS_SCHEMA_VER'] == int(sys.argv[5]), 'TOOL_CALLS_SCHEMA_VER drift'
+assert rp['ERROR_FAMILIES'] == set(json.loads(sys.argv[6])), 'ERROR_FAMILIES drift'
+assert rp['BLIND_OPS'] == dict(json.loads(sys.argv[7])), 'BLIND_OPS drift'
 with contextlib.closing(rp['open_ro'](sys.argv[2])) as db:
     got = rp['discovery'](db, rp['parse_cutoff'](sys.argv[3]))
     assert got == json.loads(sys.argv[4]), got`
 	replay := fmt.tprintf("%s/scripts/loop-eval/replay.py", strings.trim_suffix(strings.trim_right(#directory, "/"), "/src/core"))
-	cmd := []string{"/usr/bin/env", "python3", "-I", "-c", check, replay, path, LC_CUTOFF, expected}
+	names := make([]string, len(ERR_SIG_FAMILIES), context.temp_allocator)
+	for family, i in ERR_SIG_FAMILIES do names[i] = family.name
+	families, ferr := json.marshal(names, {}, context.temp_allocator)
+	ops, oerr := json.marshal(LOOP_BLIND_OPS, {}, context.temp_allocator)
+	if !testing.expect(t, ferr == nil && oerr == nil) do return
+	cmd := []string{"/usr/bin/env", "python3", "-I", "-c", check, replay, path, LC_CUTOFF, expected,
+		fmt.tprintf("%d", TOOL_CALLS_SCHEMA_VER), string(families), string(ops)}
 	st, _, stderr, err := os.process_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
 	testing.expectf(t, err == nil && st.exit_code == 0, "discovery parity: %v %s\n%s", err, string(stderr), expected)
 }
@@ -494,8 +503,9 @@ loop_discovery_blind_pair :: proc(t: ^testing.T) {
 		lc_source(&f, 3, "unsupported", "", "codex")
 		lc_stats(&f, "/t/3.jsonl", LC_C / 1000 - 86400, 1000, 1)
 		testing.expect_value(t, sq.exec(f.db, "UPDATE sources SET tool_calls_ver = 0 WHERE source_id = 1"), "")
-		partial, _ := lc_discovery(t, f.db)
+		partial, partial_raw := lc_discovery(t, f.db)
 		lc_close(&f)
+		lc_check_replay_discovery(t, path, partial_raw)
 		testing.expect_value(t, len(partial["packets"].(json.Array)), 4)
 		for item in partial["packets"].(json.Array) {
 			p := item.(json.Object)
@@ -505,13 +515,70 @@ loop_discovery_blind_pair :: proc(t: ^testing.T) {
 	}
 }
 
+// A timeout with no operation is still an error hit, but it could also have been a build
+// or wait. Counting the hit must not turn either operation's coverage into a known quantity.
+@(test)
+loop_discovery_shadowed_missing_op :: proc(t: ^testing.T) {
+	dir := lc_dir("missing-op")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	for op, i in ([]string{"bash:test", ""}) {
+		path := fmt.tprintf("%s/%d.db", dir, i)
+		f, ok := lc_open(t, path)
+		if !ok do return
+		for sid in ([]i64{1, 2}) {
+			lc_source(&f, sid, fmt.tprintf("root_%d", sid), "")
+			at := LC_C - sid * LC_DAY
+			lc_call(&f, sid, at, {op = "bash:build", dur = 30_000})
+			lc_call(&f, sid, at + 1, {op = "bash:wait", polling = true, dur = 1_000})
+			lc_call(&f, sid, at + 2, {op = op, err = "bash:timeout", dur = 2_000})
+		}
+		for j in 0 ..< 5 do lc_call(&f, 1, LC_C - 20 * LC_DAY + i64(j), {op = "bash:build", dur = 5_000})
+		lc_call(&f, 1, LC_C - 1, {op = "bash:build", dur = 4_000})
+		lc_call(&f, 1, LC_C - 2, {op = "bash:wait", dur = 1_000})
+		testing.expect_value(t, sq.exec(f.db, fmt.tprintf("UPDATE sources SET tool_calls_ver = %d", TOOL_CALLS_SCHEMA_VER)), "")
+		root, raw := lc_discovery(t, f.db)
+		lc_close(&f)
+		lc_check_replay_discovery(t, path, raw)
+		funnel := root["funnel"].(json.Object)
+		testing.expect_value(t, int(funnel["eligible"].(json.Integer)), 6)
+		testing.expect_value(t, int(funnel["exclusions"].(json.Object)["missing_key"].(json.Integer)), 0)
+		status := op == "" ? "partial" : "observed"
+		testing.expect_value(t, string(funnel["evidence_status"].(json.String)), status)
+		packets := root["packets"].(json.Array)
+		testing.expect_value(t, len(packets), 3)
+		seen := make(map[string]bool, context.temp_allocator)
+		for item in packets {
+			p := item.(json.Object)
+			group := fmt.tprintf("%s:%s", p["mechanism"].(json.String), p["key"].(json.String))
+			testing.expect(t, !seen[group])
+			seen[group] = true
+			if group == "recurring_error:timeout" do continue
+			testing.expect(t, group == "slow_op:build" || group == "polling:wait")
+			testing.expect_value(t, int(p["missing_timing"].(json.Integer)), 0)
+			testing.expect_value(t, string(p["evidence_status"].(json.String)), status)
+			if op == "" {
+				for k in ([]string{"denominator", "counterexamples"}) {
+					value, _ := p[k].(json.String)
+					testing.expectf(t, value == "unknown", "%s %s: expected unknown, got %v", group, k, p[k])
+				}
+			} else {
+				testing.expect(t, p["denominator"].(json.Integer) == 3 && p["counterexamples"].(json.Integer) == 1)
+			}
+		}
+	}
+}
+
 @(test)
 loop_discovery_partial_schema :: proc(t: ^testing.T) {
-	db, err := sq.open_memory()
+	dir := lc_dir("partial")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	path := fmt.tprintf("%s/index.db", dir)
+	db, err := sq.open_readwrite(path)
 	if !testing.expect(t, err == "") do return
-	defer sq.close(db)
 	testing.expect_value(t, sq.exec(db, fmt.tprintf("CREATE TABLE tool_calls(ts_ms INTEGER); INSERT INTO tool_calls VALUES (%d), (%d), (%d)", LC_C - 14 * LC_DAY, LC_C - 1, LC_C)), "")
-	root, _ := lc_discovery(t, db)
+	root, raw := lc_discovery(t, db)
+	sq.close(db)
+	lc_check_replay_discovery(t, path, raw)
 	f := root["funnel"].(json.Object)
 	testing.expect(t, f["evidence_status"].(json.String) == "unknown" && len(root["packets"].(json.Array)) == 0)
 	testing.expect_value(t, int(f["exclusions"].(json.Object)["missing_schema"].(json.Integer)), 2)

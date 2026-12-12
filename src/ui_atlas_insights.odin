@@ -573,7 +573,7 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 			}
 		}
 	case .Prob_Occ_More:
-		if atlas_page.prob_occ_id != "" && !atlas_page.res[.Problem_Occurrences].load.async.active {
+		if !atlas_cases.invalidated && atlas_page.prob_occ_id != "" && !atlas_page.res[.Problem_Occurrences].load.async.active {
 			atlas_problem_occ_fetch(atlas_page.prob_occ_id, append_more = true)
 		}
 	case .Rule_Open_File:

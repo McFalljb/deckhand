@@ -242,6 +242,18 @@ pr6_insights_case_problem_details_occurrences_and_prune :: proc(t: ^testing.T) {
 	testing.expect(t, p != nil && p.id == "prob_poll_b557777951fc", "the row whose group key is the Case's")
 	testing.expect(t, atlas_cases_details_problem(1) == nil, "only the open Case's")
 
+	// Undo while this detector is expanded: discard the old telemetry and refresh
+	// the detector once the Case is known again.
+	atlas_page.tab = .Insights
+	atlas_ledger_undo_refresh()
+	p6_reply(&h, atlas_page.res[.Cases].load.async.req_id, `"ok":true,"data":{"cases":[{"case_id":"case_poll_aaaaaaaaaaaa","source_kind":"tool_problem","status":"observed","counter_query":"detector=polling_loop;key=sleep 5"}]}`)
+	testing.expect(t, atlas_cases_details_problem(0) == nil, "no pre-Undo telemetry")
+	id, q = p6_cmd(&h, "atlas_problems")
+	if !testing.expect(t, strings.contains(q, `"detector":"polling_loop"`), "reload the expanded detector") do return
+	p6_reply(&h, id, `"ok":true,"data":{"problems":[{"id":"prob_poll_b557777951fc","detector":"polling_loop","count":13}]}`)
+	p = atlas_cases_details_problem(0)
+	testing.expect(t, p != nil && p.count == 13, "updated detector details")
+
 	// occurrences: first page, then Load more with the next offset
 	atlas_insights_click({what = .Prob_Occ_Toggle, idx = 0})
 	id, q = p6_cmd(&h, "atlas_problem_occurrences")
@@ -440,6 +452,46 @@ pr6_undo_failure_reloads_atlas_after_partial_restore :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(atlas_page.led_changes), 0)
 		testing.expect_value(t, toast.text, "ledger commit failed")
 	}
+}
+
+@(test)
+pr6_undo_preserves_hidden_memory_edit_through_failed_reload :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	h: P6_Harness
+	if !testing.expect(t, p6_begin(&h), "socketpair") do return
+	defer p6_end(&h)
+	atlas_page.tab = .History_Safety
+	atlas_page.mem_items = make([dynamic]core.Atlas_Wire_Memory_Item, 150, context.temp_allocator)
+	atlas_page.mem_items[149].id = "selected"
+	atlas_page.mem_user_used, atlas_page.mem_user_cap = 123, 1500
+	atlas_mem_set_selected_id("selected")
+	atlas_page.mem_edit_open = true
+	atlas_load_str_set(&atlas_page.mem_edit_id, "selected")
+	tf_set(&atlas_page.mem_edit_text, "draft")
+	atlas_ledger_undo_refresh()
+	testing.expect_value(t, atlas_page.mem_user_used, 0)
+	testing.expect_value(t, len(atlas_page.mem_items), 0)
+	atlas_page.tab = .Memory
+	atlas_memory_browse_refresh(preserve_pages = true)
+	id, _ := p6_cmd(&h, "memory_list")
+	p6_reply(&h, id, `"ok":false,"error":"list unavailable"`)
+	atlas_memory_browse_refresh(preserve_pages = true)
+	id, _ = p6_cmd(&h, "memory_list")
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `"ok":true,"data":{"has_more":true,"next_cursor":"page2","items":[`)
+	for i in 0 ..< 100 {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"id":"entry%d"}}`, i)
+	}
+	strings.write_string(&b, `]}`)
+	p6_reply(&h, id, strings.to_string(b))
+	second, q := p6_cmd(&h, "memory_list")
+	if testing.expect(t, strings.contains(q, `"after":"page2"`), "recover the second page after retry") {
+		p6_reply(&h, second, `"ok":true,"data":{"items":[{"id":"selected"}],"capacities":{"user_used":99,"user_cap":1500}}`)
+	}
+	testing.expect_value(t, atlas_page.mem_user_used, 99)
+	testing.expect_value(t, atlas_page.mem_selected_id, "selected")
+	testing.expect(t, atlas_page.mem_edit_open && tf_text(&atlas_page.mem_edit_text) == "draft", "edit survives an unrelated Undo")
 }
 
 @(test)

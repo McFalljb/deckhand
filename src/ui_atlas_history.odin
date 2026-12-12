@@ -80,11 +80,7 @@ atlas_ledger_undo_refresh :: proc() {
 	atlas_page.overview.receipts = {}
 	atlas_page.overview.verifying = nil
 	atlas_page.overview.weekly_learned = nil
-	// Once the list is gone its timestamps can no longer validate a draft or preview.
-	atlas_drawer_clear_if(Atlas_Drawer_Case_Issue)
-	if !atlas_op_in_flight(.Fix_Session_Open) do atlas_drawer_clear_if(Atlas_Drawer_Fix_Session)
-	atlas_cases.list = {}
-	atlas_page.res[.Cases].loaded = false
+	atlas_cases_after_undo()
 	atlas_page.led_changes = nil
 	atlas_page.res[.Ledger].loaded = false
 	atlas_page.led_checked = false

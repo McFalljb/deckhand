@@ -90,6 +90,8 @@ Atlas_Cases_Kbd :: struct {
 
 Atlas_Cases_State :: struct {
 	list:            core.Atlas_Wire_Cases_List, // in res[.Cases].arena
+	invalidated:     bool, // awaiting the first good Cases read after Undo
+	drawer_ts:       i64,  // the open Case's updated_ts before invalidation
 	show_muted:      bool,
 	show_closed:     bool,
 	details_case_id: string, // heap: the detector Case whose Problem details are open
@@ -217,25 +219,50 @@ atlas_case_at :: proc(idx: int) -> ^core.Atlas_Wire_Case {
 
 // ---- the resource, cleanup ----
 
+@(private = "file")
+atlas_case_timestamp :: proc(id: string) -> (i64, bool) {
+	for c in atlas_cases.list.cases do if c.case_id == id do return c.updated_ts, true
+	return 0, false
+}
+
+atlas_cases_after_undo :: proc() {
+	// Keep the drawer and the expanded Case, but no actionable rows or telemetry.
+	if !atlas_cases.invalidated {
+		atlas_cases.drawer_ts, _ = atlas_case_timestamp(atlas_cases_drawer_case())
+	}
+	atlas_cases.invalidated = true
+	atlas_cases.list = {}
+	atlas_page.res[.Cases].loaded = false
+	if atlas_cases.details_case_id != "" {
+		atlas_load_clear(&atlas_page.res[.Problems].load, abandon = true)
+		atlas_page.problems = {}
+		if atlas_page.prob_occ_id != "" {
+			atlas_load_clear(&atlas_page.res[.Problem_Occurrences].load, abandon = true)
+			atlas_page.prob_occ_items = nil
+			atlas_page.prob_occ_total = 0
+		}
+	}
+}
+
 atlas_cases_apply :: proc(r: core.Result) {
 	// the drawer's Case as it was (the old list's arena goes with the decode)
 	open_id := atlas_cases_drawer_case()
-	old_ts, had := i64(0), false
-	for c in atlas_cases.list.cases do if c.case_id == open_id {
-		old_ts, had = c.updated_ts, true
-		break
-	}
+	old_ts, had := atlas_case_timestamp(open_id)
+	if atlas_cases.invalidated do old_ts, had = atlas_cases.drawer_ts, true
 	wire: core.Atlas_Wire_Cases_List
 	if ok, _ := atlas_res_decode(.Cases, r, &wire, "cases"); ok {
 		atlas_cases.list = wire
+		if atlas_cases.invalidated {
+			atlas_cases.invalidated = false
+			if atlas_cases_details_detector() != "" {
+				atlas_res_refresh(.Problems, force = true)
+				if atlas_page.prob_occ_id != "" do atlas_problem_occ_fetch(atlas_page.prob_occ_id)
+			}
+		}
 		// A Case that left the list or changed closes its preview or draft (its text may be
 		// stale); an unchanged one keeps it, with any note. Not while Open runs: its reply decides.
 		if open_id == "" || atlas_op_in_flight(.Fix_Session_Open) do return
-		now_ts, has := i64(0), false
-		for c in atlas_cases.list.cases do if c.case_id == open_id {
-			now_ts, has = c.updated_ts, true
-			break
-		}
+		now_ts, has := atlas_case_timestamp(open_id)
 		if !has || (had && now_ts != old_ts) do atlas_drawer_clear()
 	}
 }
@@ -600,7 +627,7 @@ atlas_cases_kbd_focused :: proc(it: Atlas_Cases_Kbd_Item) -> bool {
 @(private = "file")
 atlas_cases_kbd_add :: proc(hit: Hit_Atlas, id: clay.ElementId) -> bool {
 	k := &atlas_cases.kbd
-	if atlas_cases_drawer_case() != "" && !atlas_cases_in_drawer(hit) do return false
+	if !atlas_cases.invalidated && atlas_cases_drawer_case() != "" && !atlas_cases_in_drawer(hit) do return false
 	if k.items == nil do k.items = make([dynamic]Atlas_Cases_Kbd_Item, 0, 32, runtime.heap_allocator())
 	it := Atlas_Cases_Kbd_Item{hit, id, atlas_cases_kbd_key(hit)}
 	append(&k.items, it)
@@ -1037,6 +1064,7 @@ atlas_curator_inventory_card :: proc(w: f32) {
 // ---- clicks ----
 
 atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
+	if atlas_cases.invalidated && atlas_cases_in_drawer(h) && h.what != .Case_Drawer_Close do return true
 	#partial switch h.what {
 	case .Case_Muted_Toggle:
 		atlas_cases.show_muted = !atlas_cases.show_muted

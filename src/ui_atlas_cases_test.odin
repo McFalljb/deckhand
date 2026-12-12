@@ -520,8 +520,9 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 		return fmt.tprintf(`"ok":true,"data":{{"count":1,"total":1,"muted_count":0,"cases":[{{"case_id":"case_cut_000000000001","status":"observed","severity_tier":2,"source_kind":"papercut","title":"t","target_kind":"deckhand","core_stamped":true,"updated_ts":%d}}]}}`, ts)
 	}
 	EMPTY :: `"ok":true,"data":{"count":0,"total":0,"muted_count":0,"cases":[]}`
-	reload :: proc(h: ^CT_Harness, reply: string) {
-		atlas_insights_click({what = .Prob_Refresh})
+	reload :: proc(h: ^CT_Harness, reply: string, undo := false) {
+		if undo do atlas_ledger_undo_refresh()
+		else do atlas_insights_click({what = .Prob_Refresh})
 		id, _ := ct_cmd(h, "atlas_cases_list")
 		ct_reply(h, id, reply)
 	}
@@ -537,10 +538,10 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","title":"T","body":"B","posted":false}`)
 	_, is_draft := atlas_page.drawer.(Atlas_Drawer_Case_Issue)
 	testing.expect(t, is_draft, "the draft")
-	reload(&h, list(100))
+	reload(&h, list(100), undo = true)
 	_, is_draft = atlas_page.drawer.(Atlas_Drawer_Case_Issue)
 	testing.expect(t, is_draft, "an unchanged Case keeps its draft")
-	reload(&h, list(200))
+	reload(&h, list(200), undo = true)
 	testing.expect(t, atlas_page.drawer == nil, "a changed Case closes it")
 
 	_ = ct_render()
@@ -549,7 +550,11 @@ cases_reload_closes_preview_and_draft :: proc(t: ^testing.T) {
 	ct_reply(&h, id, `"ok":true,"data":{"case_id":"case_cut_000000000001","prompt":"p","prompt_hash":"h1","submits":false,"project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
 	testing.expect(t, atlas_fix_drawer_open() && atlas_cases.fix.has_preview, "the preview")
 	atlas_fix_set_note("case_cut_000000000001", "Not opened: timed out. The text below is current.", err = true)
+	reload(&h, `"ok":false,"error":"cases unavailable"`, undo = true)
+	atlas_cases_click({what = .Case_Fix_Open})
+	testing.expect(t, !atlas_op_in_flight(.Fix_Session_Open), "cannot open an unconfirmed preview")
 	reload(&h, list(200))
+	testing.expect_value(t, atlas_cases.fix.project_id, 5)
 	testing.expect(t, atlas_fix_drawer_open() && atlas_cases.fix.has_preview, "an unchanged Case keeps its preview")
 	testing.expect(t, strings.contains(atlas_cases.fix.note, "Not opened"), "and its note")
 	reload(&h, EMPTY)

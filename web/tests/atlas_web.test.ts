@@ -107,6 +107,7 @@ test("Activity: a partial Undo invalidates receipts, Cases and the current filte
       if (c.type === "ledger_undo") return undo;
       if (stage === "after") return { ok: false, error: `${c.type} unavailable` };
       if (c.type === "atlas_overview") return stage === "pending" ? stale : old;
+      if (c.type === "memory_list") return { ok: true, data: { capacities: { user_used: 123, user_cap: 1500 } } };
       if (c.type === "atlas_cases_list") return { ok: true, data: { cases: [{ case_id: "a", status: "verified" }] } };
       if (c.type === "ledger_list") return { ok: true, data: { changes: [CHANGE] } };
       return { ok: true, data: {} };
@@ -118,6 +119,7 @@ test("Activity: a partial Undo invalidates receipts, Cases and the current filte
     await flush();
     await flush();
     assert.ok(root.one("atlas-receipts") && root.button("Closed (1)"));
+    assert.match(text(root.one("atlas-mem-meters")), /123/);
     root.button("Undo")!.click();
     stage = "pending";
     root.button("memory")!.click(); // leave a pre-Undo overview in flight
@@ -131,6 +133,7 @@ test("Activity: a partial Undo invalidates receipts, Cases and the current filte
     await flush();
     assert.equal(root.one("atlas-receipts"), null, "no stale receipt");
     assert.equal(root.button("Closed (1)"), null, "no stale verified Case");
+    assert.equal(root.one("atlas-mem-meters"), null, "no stale capacities after a failed reload");
     assert.doesNotMatch(text(root), /memory:a/);
     assert.equal(root.button("memory")!.getAttribute("aria-pressed"), "true");
     assert.deepEqual(commands.filter((c) => c.type === "ledger_list"), [{ type: "ledger_list", limit: 50, kind: "memory" }]);
@@ -139,6 +142,63 @@ test("Activity: a partial Undo invalidates receipts, Cases and the current filte
       assert.ok(text(root).includes(`${type} unavailable`), type);
     }
     assert.deepEqual(toasts, [{ text: "ledger commit failed", err: true }]);
+  });
+});
+
+test("Activity: an Inbox read from before Undo cannot roll back the waiting badge after navigation", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    let finish!: (r: object) => void;
+    const stale = new Promise<object>((resolve) => { finish = resolve; });
+    let undone = false;
+    const { app } = toastingApp((c) => {
+      if (c.type === "atlas_overview") return undone ? { ok: true, data: { total_pending: 2 } } : stale;
+      if (c.type === "ledger_list") return { ok: true, data: { changes: [CHANGE] } };
+      if (c.type === "ledger_undo") undone = true;
+      return { ok: true, data: {} };
+    });
+    const counts: number[] = [];
+    const { h } = bundle;
+    const inbox = () => bundle.render(h(bundle.AppCtx.Provider, { value: app },
+      h(bundle.AtlasViewPanel, { view: "inbox", onInboxWaitingChange: (n: number) => counts.push(n) })), root);
+    inbox();
+    await flush();
+    await mount(bundle, root, app, "history");
+    root.button("Undo")!.click();
+    await flush();
+    inbox();
+    await flush();
+    await flush();
+    assert.equal(counts.at(-1), 2);
+    finish({ ok: true, data: { total_pending: 9 } });
+    await flush();
+    assert.equal(counts.at(-1), 2);
+  });
+});
+
+test("Memory: overlapping resets share the same observed sync, never a newer one", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  await withDom(bundle, async ({ root }) => {
+    let finish!: (r: object) => void;
+    const earlier = new Promise<object>((resolve) => { finish = resolve; });
+    const { app, store, commands } = toastingApp((c) => {
+      if (c.type !== "memory_list") return { ok: true, data: {} };
+      if (store.memorySyncGen === 1) return earlier;
+      return { ok: true, data: { capacities: { user_used: 222, user_cap: 1500 } } };
+    });
+    await mount(bundle, root, app, "memory");
+    commands.length = 0;
+    // The filter's read already sees the new generation before the effect runs.
+    store.applyFull({ version: 2, state: { view: { memory_sync_gen: 1 } } });
+    root.button("Every session")!.click();
+    await flush();
+    assert.deepEqual(commands, [{ type: "memory_list", tier: "loaded", limit: 100 }]);
+    store.applyFull({ version: 3, state: { view: { memory_sync_gen: 2 } } });
+    await mount(bundle, root, app, "memory");
+    assert.equal(commands.length, 2);
+    finish({ ok: true, data: { capacities: { user_used: 111, user_cap: 1500 } } });
+    await flush();
+    assert.match(text(root.one("atlas-mem-meters")), /222/);
   });
 });
 

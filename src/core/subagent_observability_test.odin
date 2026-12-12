@@ -340,77 +340,6 @@ subagent_obs_usage_pi_parent_vs_subagents_and_roles :: proc(t: ^testing.T) {
 }
 } // when TEST_HOOKS
 
-// 4. Routing telemetry per-role grouping alongside backward-compatible parent routing.
-@(test)
-subagent_obs_routing_telemetry_per_role :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "dh-so-rt")
-
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	memory_sync_reset()
-	os.set_env("DECKHAND_DATA_DIR", dir)
-	defer {
-		memory_sync_reset()
-	}
-
-	db, oerr := memory_open_db(memory_db_path())
-	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
-	now := time.time_to_unix(time.now())
-
-	ins_sub :: proc(db: ^sq.DB, path, role, harness, model: string, ts: i64, in_t, out_t: i64, cost: f64, dur: i64, outcome: string, err_end: bool) {
-		st, _ := sq.prepare_any(db, `
-			INSERT INTO session_stats(
-				source_path, is_subagent, agent_role, harness, project_root, model, title, date_ts,
-				input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome, ended_in_error
-			) VALUES (?1, 1, ?2, ?3, '/proj/app', ?4, 'sub', ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)
-		`)
-		defer sq.finalize(st)
-		sq.bind_text(st, 1, path)
-		sq.bind_text(st, 2, role)
-		sq.bind_text(st, 3, harness)
-		sq.bind_text(st, 4, model)
-		sq.bind_int64(st, 5, ts)
-		sq.bind_int64(st, 6, in_t)
-		sq.bind_int64(st, 7, out_t)
-		sq.bind_double(st, 8, cost)
-		sq.bind_int64(st, 9, dur)
-		sq.bind_text(st, 10, outcome)
-		sq.bind_int64(st, 11, err_end ? 1 : 0)
-		sq.step(st)
-	}
-
-	// deckhand.worker: anthropic/claude-sonnet-4-5 (20 runs, 1 error = 5%, avg $0.20, 15s)
-	// vs openai/gpt-5 (20 runs, 9 errors = 45%, avg $0.40, 30s) -> strong recommendation!
-	for i in 0 ..< 20 {
-		ins_sub(db, fmt.tprintf("/sub/w_son_%d.jsonl", i), "deckhand.worker", "pi", "anthropic/claude-sonnet-4-5", now - i64(i + 1) * 3600, 4000, 1000, 0.20, 15_000, i == 0 ? "blocked" : "done", false)
-		ins_sub(db, fmt.tprintf("/sub/w_gpt_%d.jsonl", i), "deckhand.worker", "pi", "openai/gpt-5", now - i64(i + 1) * 3600, 8000, 2000, 0.40, 30_000, i < 9 ? "error" : "done", i < 9)
-	}
-	sq.close(db)
-
-	ins := routing_query_insights(60, 10, now, context.temp_allocator)
-	testing.expect_value(t, len(ins.cells), 0) // parent cells stay cleanly separated
-	if !testing.expect_value(t, len(ins.role_cells), 2) do return
-	if !testing.expect_value(t, len(ins.role_recommendations), 1) do return
-
-	rec := ins.role_recommendations[0]
-	testing.expect_value(t, rec.agent_role, "deckhand.worker")
-	testing.expect_value(t, rec.best_provider, "anthropic")
-	testing.expect_value(t, rec.best_model, "claude-sonnet-4-5")
-	testing.expect_value(t, rec.worst_provider, "openai")
-	testing.expect_value(t, rec.worst_model, "gpt-5")
-	testing.expect(t, rec.z_score >= ROUTING_MIN_Z_SCORE, "role rec z_score")
-
-	for rc in ins.role_cells {
-		if rc.provider == "anthropic" {
-			testing.expect_value(t, rc.runs, 20)
-			testing.expect(t, math.abs(rc.success_rate - 0.95) < 1e-6, "success_rate")
-			testing.expect(t, math.abs(rc.error_rate - 0.05) < 1e-6, "error_rate")
-			testing.expect(t, math.abs(rc.avg_tokens - 5000.0) < 1e-6, "avg_tokens")
-			testing.expect(t, math.abs(rc.avg_cost_usd - 0.20) < 1e-6, "avg_cost_usd")
-			testing.expect(t, math.abs(rc.avg_duration_ms - 15_000.0) < 1e-6, "avg_duration_ms")
-		}
-	}
-}
-
 // 5. Session clusters unlock subagent runs with agent_role attribution.
 @(test)
 subagent_obs_session_clusters_on_subagents :: proc(t: ^testing.T) {
@@ -1053,17 +982,6 @@ subagent_obs_r1_reviewer_block_verdict_not_error_and_review_thresholds :: proc(t
 		sq.bind_text(st, 5, i < 5 ? "block" : "approve-with-fixes")
 		sq.step(st)
 		sq.finalize(st)
-	}
-
-	// Verify routing_telemetry counts all 10 reviewer runs (including 'block' & 'approve-with-fixes') as successful (0 errors)!
-	ins := routing_query_insights(60, 10, now, context.temp_allocator)
-	if testing.expect_value(t, len(ins.role_cells), 1) {
-		rc := ins.role_cells[0]
-		testing.expect_value(t, rc.agent_role, "deckhand.reviewer")
-		testing.expect_value(t, rc.runs, 10)
-		testing.expect_value(t, rc.error_runs, 0)
-		testing.expect_value(t, rc.success_runs, 10)
-		testing.expect(t, math.abs(rc.success_rate - 1.0) < 1e-6, "reviewer block/approve-with-fixes must have 100% success_rate")
 	}
 
 	// Verify review_build_digest_with_env excludes reviewer 'block' verdict AND sub-threshold counts (err_streak=2, retries=2, compactions=2)!

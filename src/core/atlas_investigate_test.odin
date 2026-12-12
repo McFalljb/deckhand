@@ -1453,9 +1453,6 @@ atlas_investigate_v2_routing_skill_rule_lesson :: proc(t: ^testing.T) {
 	defer investigate_async_context_free(c6)
 	rt = investigate_route_finding(inv_real_finding("rule_proposal", "global", "", "", "", "Prefer widget-cli dry runs."), c6)
 	testing.expectf(t, rt.outcome == "not_staged" && strings.contains(rt.note, "weekly"), "weekly cap enforced by rule_propose: %v", rt)
-	// agents_md_propose refuses non-local (untrusted) callers outright.
-	am, _ := agents_md_propose_apply(Agents_Md_Propose{project_root = env.proj_a}, Caller{kind = .Control})
-	testing.expect(t, !am.ok, "agents_md_propose refuses an untrusted caller")
 
 	// --- triggered_lesson end to end: stage -> approve -> header token -> post_tool_error recall ---
 	lcase := Atlas_Case{case_id = "case_tool_dddddddddddd", source_kind = "tool_problem", severity_tier = 2, status = "observed", title = "odin exit 1"}

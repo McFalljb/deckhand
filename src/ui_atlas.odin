@@ -110,7 +110,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Ledger_Bulk_Undo_Pick,
 	Ledger_Bulk_Undo_Confirm,
 	Ledger_Bulk_Undo_Cancel,
-	Curator_Run,
 	Prob_Refresh,
 	Prob_Occ_Toggle,
 	Prob_Occ_More,
@@ -279,7 +278,6 @@ Atlas_Page_State :: struct {
 	prob_occ_req_append:  bool,
 	prob_occ_total:       int,
 	prob_occ_items:       [dynamic]Atlas_Wire_Problem_Occurrence,
-	curator:              core.Atlas_Wire_Curator_Report,
 	prune_min_age_days:   int, // 30 | 60 | 90 | 180 (default 90)
 
 	// Skills & Rules search + tab scope filter
@@ -591,7 +589,6 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 
 atlas_clear_tab_scope_filter :: proc() {
 	f := &atlas_page.tab_scope_filter
-	if f.active && f.project_root != "" do sp_inst_drop_proposal() // Instructions follows its own project again
 	delete(f.project_root)
 	delete(f.harness)
 	delete(f.model)
@@ -664,7 +661,6 @@ atlas_open_applied_to_tab :: proc() {
 	settings_page_open(.Instructions) // a fresh open clears an earlier filter (sp_open)
 	if !spage.on && !spage.open_op.active do return // it did not open: its error toast stays, no filter
 	atlas_set_tab_scope_filter(cwd, harness, model)
-	sp_inst_drop_proposal() // the page's project is the tab's now (sp_inst_effective_project)
 	toast_show(fmt.tprintf("Settings: showing what applies to %s", atlas_page.tab_scope_filter.label))
 	app.redraw = true
 }
@@ -1382,8 +1378,6 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_refresh_all(force = true)
 	case .Sr_Scope_Clear:
 		atlas_clear_tab_scope_filter()
-	case .Curator_Run:
-		atlas_curator_run()
 	case .Review_Run:
 		atlas_review_run()
 	case:

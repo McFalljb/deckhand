@@ -1718,8 +1718,9 @@ memory_recall_stable_mem_id_skill_path_trigger_and_exposure_telemetry :: proc(t:
 	testing.expect(t, strings.contains(log_str, `"trigger":"prompt"`), "default prompt trigger recorded")
 }
 
+// The recall holdout was removed (loop v4 X2): a session it would have held back gets the hit too.
 @(test)
-memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^testing.T) {
+memory_recall_no_holdout_and_session_hash_privacy :: proc(t: ^testing.T) {
 	sync.lock(&sk_test_mu)
 	defer sync.unlock(&sk_test_mu)
 	context.allocator = runtime.heap_allocator()
@@ -1754,7 +1755,7 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 	r_reb := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
 
-	// Deterministically find one holdout session UUID and one exposed session UUID for stable_id.
+	// One session the old holdout would have held back from stable_id, and one it would not have.
 	holdout_sess := ""
 	exposed_sess := ""
 	for i in 0 ..< 500 {
@@ -1766,7 +1767,7 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 		}
 		if holdout_sess != "" && exposed_sess != "" do break
 	}
-	if !testing.expect(t, holdout_sess != "" && exposed_sess != "", "found holdout and exposed session IDs") do return
+	if !testing.expect(t, holdout_sess != "" && exposed_sess != "", "found both kinds of session ID") do return
 
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
@@ -1778,19 +1779,17 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 	append(&tabs_e, Tab{id = 882, kind = Claude_Tab{harness = .Claude}})
 	append(&state.open_sessions, Open_Session{id = 89, project_id = 88, pi_session_id = exposed_sess, cwd = real_proj, agent = .Claude, tabs = tabs_e})
 
-	// 1. Holdout control session: memory_recall MUST hold back stable_id from ctx/hits and log holdout:true!
+	// 1. The session the old holdout would have held back: it gets stable_id now.
 	r_hold := run_command(Memory_Recall{
 		prompt  = "quartz_holdout_gate_771 schema deploy",
 		limit   = 3,
 		trigger = "post_tool_error",
 	}, Caller{kind = .Panel, tab_id = 881})
 	d_hold := sk_parse_data(t, r_hold)
-	testing.expect_value(t, sk_str(d_hold, "context"), "")
-	if hits_h, ok := d_hold["hits"].(json.Array); ok {
-		testing.expect_value(t, len(hits_h), 0)
-	}
+	ctx_hold := sk_str(d_hold, "context")
+	testing.expectf(t, strings.contains(ctx_hold, fmt.tprintf("[mem:%s]", stable_id)), "no holdout: the session gets the hit, got: %s", ctx_hold)
 
-	// 2. Exposed session: memory_recall MUST deliver stable_id normally and log holdout:false!
+	// 2. The other session gets it as before.
 	r_exp := run_command(Memory_Recall{
 		prompt  = "quartz_holdout_gate_771 schema deploy",
 		limit   = 3,
@@ -1806,25 +1805,18 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 	log_str := string(raw_log)
 	testing.expect(t, !strings.contains(log_str, holdout_sess), "raw holdout session UUID must NEVER appear in JSONL")
 	testing.expect(t, !strings.contains(log_str, exposed_sess), "raw exposed session UUID must NEVER appear in JSONL")
-	testing.expect(t, strings.contains(log_str, `"holdout":true`), "holdout:true logged for suppressed control hit")
-	testing.expect(t, strings.contains(log_str, `"holdout":false`), "holdout:false logged for delivered hit")
+	testing.expect(t, !strings.contains(log_str, `"holdout":true`), "nothing is held out")
+	testing.expect(t, strings.contains(log_str, `"holdout":false`), "holdout:false logged for delivered hits")
 
 	snap, _ := exposure_log_attribution_snapshot(60, 0, context.temp_allocator)
 	attr, has := snap[stable_id]
 	if testing.expect(t, has, "stable_id present in attribution snapshot") {
-		testing.expect_value(t, len(attr.holdout_sessions), 1)
-		testing.expect_value(t, len(attr.exposed_sessions), 1)
-		if len(attr.holdout_sessions) == 1 {
-			testing.expect_value(t, attr.holdout_sessions[0], exposure_session_hash(holdout_sess, context.temp_allocator))
-		}
-		if len(attr.exposed_sessions) == 1 {
-			testing.expect_value(t, attr.exposed_sessions[0], exposure_session_hash(exposed_sess, context.temp_allocator))
-		}
+		testing.expect_value(t, len(attr.holdout_sessions), 0)
+		testing.expect_value(t, len(attr.exposed_sessions), 2)
 	}
 
-	// 4. Budget-before-holdout: a 3rd lower-ranked hit that would NOT fit within the 600-char recall
-	//    budget (~520 body chars after fence; 2 x 180-char snippets fit, 3rd overflows) must NEVER
-	//    be logged as holdout:true even when exposure_is_holdout returns true for it.
+	// 4. A 3rd lower-ranked hit that does NOT fit within the 600-char recall budget (~520 body chars
+	//    after fence; 2 x 180-char snippets fit, 3rd overflows) is neither delivered nor logged.
 	long_pad := strings.repeat("z", 160, context.temp_allocator)
 	r_big1 := run_command(Memory_Write{
 		op      = "add",
@@ -1857,18 +1849,8 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 	r_reb2 := run_command(Memory_Rebuild{full = true}, ui_caller)
 	testing.expectf(t, r_reb2.ok, "memory_rebuild 2: %s", r_reb2.error)
 
-	// Find a session UUID where big1_id & big2_id are NOT holdout and tail_id IS holdout.
-	budget_sess := ""
-	for i in 0 ..< 2000 {
-		cand := fmt.tprintf("uuid-budget-holdout-%04d", i)
-		if !exposure_is_holdout(cand, big1_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) &&
-			!exposure_is_holdout(cand, big2_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) &&
-			exposure_is_holdout(cand, tail_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) {
-			budget_sess = cand
-			break
-		}
-	}
-	if testing.expect(t, budget_sess != "", "found session where big1/big2=exposed and tail=holdout") {
+	budget_sess := "uuid-budget-holdout-0000"
+	{
 		tabs_b := make([dynamic]Tab, context.temp_allocator)
 		append(&tabs_b, Tab{id = 883, kind = Claude_Tab{harness = .Claude}})
 		append(&state.open_sessions, Open_Session{id = 90, project_id = 88, pi_session_id = budget_sess, cwd = real_proj, agent = .Claude, tabs = tabs_b})
@@ -1886,7 +1868,7 @@ memory_recall_holdout_control_suppression_and_session_hash_privacy :: proc(t: ^t
 
 		snap_b, _ := exposure_log_attribution_snapshot(60, 0, context.temp_allocator)
 		_, tail_logged := snap_b[tail_id]
-		testing.expect(t, !tail_logged, "overflowing hit outside 600-char budget must NOT be recorded as holdout")
+		testing.expect(t, !tail_logged, "overflowing hit outside 600-char budget must NOT be recorded")
 	}
 }
 

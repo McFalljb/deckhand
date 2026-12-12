@@ -4,11 +4,8 @@ package main
 //   1. Cases (ui_atlas_cases.odin): the primary list; a detector Case's Problem details are its
 //      atlas_problems row (Atlas_Problems for its detector, 30 days) with the Occurrences drill-down
 //      (Atlas_Problem_Occurrences) kept here
-//   2. Model & Role Routing Telemetry: the overview's cached summary (atlas_overview routing_*) until
-//      Run Curator Report (Curator_Report, which records a run, so never on open or Refresh)
-//      returns a report with the full table; the curator inventory sits beside it
-//   3. Rules Hygiene & Weekly Curator (tracked rules + Open file, Drift Lint, configurable Rule_Prune,
-//      Run Curator Report)
+//   2. The curator inventory (the weekly sweep's skill and papercut counts)
+//   3. Rules Hygiene (tracked rules + Open file, Drift Lint, configurable Rule_Prune)
 
 import "base:runtime"
 import "core:fmt"
@@ -64,7 +61,7 @@ atlas_insights_cleanup :: proc() {
 	atlas_page.prob_occ_req_id = ""
 }
 
-// ---- Problems & Curator resource builders/appliers ----
+// ---- Problems resource builder/applier ----
 
 atlas_problems_make_cmd :: proc() -> core.Command {
 	return core.Atlas_Problems{days = ATLAS_PROB_DAYS, detector = atlas_cases_details_detector(), limit = ATLAS_PROB_LIMIT}
@@ -74,13 +71,6 @@ atlas_problems_apply :: proc(r: core.Result) {
 	wire: core.Atlas_Wire_Problems
 	if ok, _ := atlas_res_decode(.Problems, r, &wire, "problems"); ok {
 		atlas_page.problems = wire
-	}
-}
-
-atlas_curator_res_apply :: proc(r: core.Result) {
-	wire: core.Atlas_Wire_Curator_Report
-	if ok, _ := atlas_res_decode(.Curator, r, &wire, "routing telemetry & curator report"); ok {
-		atlas_page.curator = wire
 	}
 }
 
@@ -234,7 +224,7 @@ atlas_fmt_ms :: proc(ms: i64) -> string {
 atlas_tab_insights :: proc(w: f32) {
 	atlas_cases_kbd_begin()
 	atlas_cases_section(w)
-	atlas_insights_routing_row(w)
+	atlas_curator_inventory_card(w)
 	atlas_insights_rules_curator_section(w)
 }
 
@@ -331,162 +321,31 @@ atlas_prob_details_box :: proc(idx: int, p: ^core.Atlas_Wire_Problem, w: f32) {
 	}
 }
 
-// Routing Telemetry with the curator inventory beside it (stacked under it when narrow).
-@(private = "file")
-atlas_insights_routing_row :: proc(w: f32) {
-	inv_w := px(ATLAS_CURATOR_INV_W)
-	if w < px(ATLAS_CURATOR_INV_SIDE_MIN_W) {
-		atlas_insights_routing_section(w)
-		atlas_curator_inventory_card(w)
-		return
-	}
-	if clay.UI(clay.ID("atlas_routing_row"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_3), childAlignment = {y = .Top}}}) {
-		if clay.UI()({layout = {sizing = {clay.SizingFixed(w - inv_w - px(SP_3)), clay.SizingFit()}, layoutDirection = .TopToBottom}}) {
-			atlas_insights_routing_section(w - inv_w - px(SP_3))
-		}
-		atlas_curator_inventory_card(inv_w)
-	}
-}
-
-@(private = "file")
-atlas_insights_routing_section :: proc(w: f32) {
-	th := theme()
-	c_slot := &atlas_page.res[.Curator]
-	rt := &atlas_page.curator.routing
-	inner_w := max(px(80), w - px(2 * SP_3))
-
-	if clay.UI(clay.ID("atlas_routing_card"))(atlas_card_cfg(SP_3, SP_2)) {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			clay.Text("Model & Role Routing Telemetry", txt_single(th.text, WEIGHT_BOLD))
-			if rt.window_days > 0 {
-				ui_badge(fmt.tprintf("%dd · %d cells", rt.window_days, rt.qualifying_cells), th.text_muted)
-			}
-		}
-		atlas_res_err(.Curator, "routing telemetry", inner_w)
-
-		// no report this run: the overview's summary (atlas_overview computes it from recent sessions,
-		// cached per day; project, harness and model recommendations only), once it has loaded, and how
-		// to get the full table (its error, if it failed, shows elsewhere)
-		if !c_slot.loaded {
-			ov_slot := &atlas_page.res[.Overview]
-			if ov_slot.loaded && ov_slot.load.err == "" {
-				ov := &atlas_page.overview
-				n := ov.routing_recommendations_count
-				if n > 0 {
-					top := ov.routing_top_recommendation != "" ? fmt.tprintf(": %s", ov.routing_top_recommendation) : ""
-					atlas_wrap_text(fmt.tprintf("%d routing recommendation%s from recent sessions%s", n, n == 1 ? "" : "s", top), inner_w, th.text, 3)
-				} else {
-					atlas_wrap_text("No project, harness or model routing recommendations from recent sessions.", inner_w, th.text, 2)
-				}
-			}
-			atlas_wrap_text("Run Curator Report (below) for the full table, including subagent roles.", inner_w, th.text_muted, 2)
-			return
-		}
-
-		has_any := len(rt.recommendations) > 0 || len(rt.role_cells) > 0 || len(rt.role_recommendations) > 0
-		if !has_any {
-			min_s := rt.min_sessions > 0 ? rt.min_sessions : 5
-			win_d := rt.window_days > 0 ? rt.window_days : 30
-			atlas_wrap_text(fmt.tprintf("Not enough session data yet (need at least %d sessions per model/role in the last %d days) to generate routing recommendations.", min_s, win_d), inner_w, th.text_muted, 3)
-			return
-		}
-
-		// Project × harness × model recommendations
-		if len(rt.recommendations) > 0 {
-			clay.Text("Per-Project Harness & Model Recommendations", txt_single(th.text_secondary, FONT_UI_SMALL | WEIGHT_BOLD))
-			for rec, i in rt.recommendations {
-				r_inner := max(px(60), inner_w - px(2 * SP_2))
-				if clay.UI(clay.ID("atlas_rt_rec", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-						ui_badge(rec.project != "" ? filepath.base(rec.project) : "project", th.accent)
-						spread_s := fmt.tprintf("spread %.0f%% · z=%.2f", rec.spread * 100.0, rec.z_score)
-						spacer()
-						clay.TextDynamic(spread_s, txt_single(th.done, FONT_UI_SMALL))
-					}
-					best_s := fmt.tprintf("Best: %s / %s (%d sess · %.0f%% bad)", rec.best_harness, rec.best_model, rec.best_sessions, rec.best_bad_rate * 100.0)
-					worst_s := fmt.tprintf("Worst: %s / %s (%d sess · %.0f%% bad)", rec.worst_harness, rec.worst_model, rec.worst_sessions, rec.worst_bad_rate * 100.0)
-					atlas_wrap_text(best_s, r_inner, th.text, 2)
-					atlas_wrap_text(worst_s, r_inner, th.text_muted, 2)
-					if rec.summary != "" do atlas_wrap_text(rec.summary, r_inner, th.text_secondary, 3)
-				}
-			}
-		}
-
-		// Subagent role recommendations
-		if len(rt.role_recommendations) > 0 {
-			clay.Text("Subagent Role Recommendations", txt_single(th.text_secondary, FONT_UI_SMALL | WEIGHT_BOLD))
-			for rr, i in rt.role_recommendations {
-				r_inner := max(px(60), inner_w - px(2 * SP_2))
-				if clay.UI(clay.ID("atlas_rt_rrec", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-						ui_badge(rr.agent_role, th.accent)
-						spacer()
-						clay.TextDynamic(fmt.tprintf("spread %.0f%% · z=%.2f", rr.spread * 100.0, rr.z_score), txt_single(th.done, FONT_UI_SMALL))
-					}
-					best_s := fmt.tprintf("Best: %s / %s (%d runs · %.0f%% err · $%.2f avg)", rr.best_provider, rr.best_model, rr.best_runs, rr.best_error_rate * 100.0, rr.best_avg_cost)
-					worst_s := fmt.tprintf("Worst: %s / %s (%d runs · %.0f%% err · $%.2f avg)", rr.worst_provider, rr.worst_model, rr.worst_runs, rr.worst_error_rate * 100.0, rr.worst_avg_cost)
-					atlas_wrap_text(best_s, r_inner, th.text, 2)
-					atlas_wrap_text(worst_s, r_inner, th.text_muted, 2)
-					if rr.summary != "" do atlas_wrap_text(rr.summary, r_inner, th.text_secondary, 3)
-				}
-			}
-		}
-
-		// Subagent role × provider × model performance cells
-		if len(rt.role_cells) > 0 {
-			clay.Text("Subagent Role Performance", txt_single(th.text_secondary, FONT_UI_SMALL | WEIGHT_BOLD))
-			for cell, i in rt.role_cells {
-				c_inner := max(px(60), inner_w - px(2 * SP_2))
-				if clay.UI(clay.ID("atlas_rt_cell", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-						ui_badge(cell.agent_role, th.accent)
-						pm := cell.provider != "" ? fmt.tprintf("%s / %s", cell.provider, cell.model) : cell.model
-						runs_s := fmt.tprintf("%d runs", cell.runs)
-						rw := text_w(runs_s, FONT_UI_SMALL) + px(SP_2)
-						bw := ui_badge_w(cell.agent_role) + px(SP_2)
-						clay.TextDynamic(clip(pm, max(px(48), c_inner - bw - rw), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
-						spacer()
-						clay.TextDynamic(runs_s, txt_single(th.text_muted, FONT_UI_SMALL))
-					}
-					stats := fmt.tprintf("Success %.0f%% · Error %.0f%% · Avg %s tok · $%.3f · %s",
-						cell.success_rate * 100.0, cell.error_rate * 100.0,
-						atlas_fmt_tokens(int(cell.avg_tokens + 0.5)), cell.avg_cost_usd,
-						atlas_fmt_ms(i64(cell.avg_duration_ms + 0.5)))
-					atlas_wrap_text(stats, c_inner, th.text_secondary, 2)
-				}
-			}
-		}
-	}
-}
-
 @(private = "file")
 atlas_insights_rules_curator_section :: proc(w: f32) {
 	th := theme()
-	ov := &atlas_page.overview
 	rules_slot := &atlas_page.res[.Rules]
 	inner_w := max(px(80), w - px(2 * SP_3))
 
 	if clay.UI(clay.ID("atlas_hygiene_card"))(atlas_card_cfg(SP_3, SP_2)) {
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			clay.Text("Rules Hygiene & Weekly Curator", txt_single(th.text, WEIGHT_BOLD))
+			clay.Text("Rules Hygiene", txt_single(th.text, WEIGHT_BOLD))
 			if len(atlas_page.tracked_rules) > 0 do ui_badge(fmt.tprintf("%d rules", len(atlas_page.tracked_rules)), th.text_muted)
 			if rules_slot.loaded && atlas_load_show_header(rules_slot.load) do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 		}
 
-		// Hygiene & Curator action bar
+		// Rules hygiene action bar
 		{
 			lint_lbl := atlas_op_in_flight(.Drift_Lint) ? "Linting…" : "Run Drift Lint"
 			prune_days := atlas_page.prune_min_age_days > 0 ? atlas_page.prune_min_age_days : 90
 			prune_lbl := atlas_op_in_flight(.Rule_Prune) ? "Queuing…" : fmt.tprintf("Queue Pruning Proposals (%dd)", prune_days)
-			cur_lbl := atlas_op_in_flight(.Curator_Run) ? "Running…" : "Run Curator Report"
-			ws := [3]f32{atlas_pill_w(lint_lbl), atlas_pill_w(prune_lbl), atlas_pill_w(cur_lbl)}
+			ws := [2]f32{atlas_pill_w(lint_lbl), atlas_pill_w(prune_lbl)}
 			for r in ui_flow_rows(ws[:], inner_w, px(SP_2)) {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					for idx in r[0] ..< r[1] {
 						switch idx {
 						case 0: atlas_pill_btn(clay.ID("atlas_ins_lint"), lint_lbl, {what = .Rule_Drift_Lint}, disabled = atlas_op_in_flight(.Drift_Lint))
 						case 1: atlas_pill_btn(clay.ID("atlas_ins_prune"), prune_lbl, {what = .Rule_Prune}, disabled = atlas_op_in_flight(.Rule_Prune))
-						case 2: atlas_pill_btn(clay.ID("atlas_ins_curator"), cur_lbl, {what = .Curator_Run}, disabled = atlas_op_in_flight(.Curator_Run))
 						}
 					}
 				}
@@ -559,7 +418,7 @@ atlas_insights_rules_curator_section :: proc(w: f32) {
 atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
 	case .Prob_Refresh:
-		atlas_res_refresh(.Cases, force = true) // not the curator report: only its button runs it
+		atlas_res_refresh(.Cases, force = true)
 		if atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force = true)
 		atlas_res_refresh(.Rules, force = true)
 		atlas_overview_refresh(force = true)

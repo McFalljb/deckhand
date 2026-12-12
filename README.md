@@ -97,15 +97,15 @@ Turn on **Atlas learns** in Settings if you want Deckhand to index your local hi
 - **Calm, decision-ready Atlas Inbox:** nothing changes how your agents behave without your say-so (unless you set a per-area Safety Dial to Free). Every card explains **what changes**, **why**, and **what happens if turned on**, with explicit **Turn on (`A`)**, **Dismiss (`D`, remembered and restorable)**, **Not now (`X` / `Shift+D`)**, live `USER.md`/`MEMORY.md` capacity gauges, and one-click atomic **Undo**.
 - **What Atlas knows (Memory browser):** inspect every Loaded (`USER.md`, `MEMORY.md`) and Recall entry, lock/unlock items, move between tiers with live capacity checks, archive, or forget — with paired undo across files.
 - **Additive, hash-pinned skill evolution:** Atlas proposes strictly additive `append_step` and `append_recovery` diffs (never silent full rewrites), verified against the skill's SHA-256 `body_hash` at approval time.
-- **Multi-session pattern synthesis:** detects recurring corrections across sessions locally (zero LLM calls) and grounds cross-session proposals in real transcript citations.
+- **Recurring corrections:** detects corrections you repeat across sessions locally (zero LLM calls).
 - **Managed global instructions:** injects `<notes_root>/instructions/{AGENTS.md,CLAUDE.md,pi.md}` at session start across pi, Claude Code, and Codex without modifying your personal dotfiles.
 
 | When | What happens | Do you approve it? |
 |---|---|---|
 | **While you work** | Local FTS5 indexing, prompt-time Recall, and streak counting across pi, Claude Code, and Codex; enabled runtime policies can nudge pi out of retry loops (no model calls). | Only policies you already turned on |
 | **After a session ends** | Sends a secret-redacted digest to your chosen `review_model` (within your daily cap) to suggest memory notes, additive skill edits, or rules; checks past sessions for recurring retry loops. | Yes — waits in **Atlas → Inbox** (configurable via Safety Dials) |
-| **Across sessions** | Detects recurring user corrections off-thread and synthesizes grounded multi-session patterns (lowest priority, ≤ 30% of daily budget). | Yes — staged to **Atlas → Inbox** with **Pattern** badge |
-| **Sunday 09:00 (opt-in)** | Weekly Curator flags skills unused for a month and rules that aren't helping. | Yes — archival and edits require your approval |
+| **Across sessions** | Detects recurring user corrections off-thread. | Yes — staged to **Atlas → Inbox** |
+| **Once a week** | The weekly curator sweep (no LLM) counts skills and papercuts and checks whether the fixes you turned on worked. | No — it reopens a Case whose fix did not help |
 
 See [How Atlas learns](docs/GUIDE.md#how-atlas-learns) and [ATLAS.md](docs/ATLAS.md) for the full design.
 
@@ -178,7 +178,7 @@ Deckhand is an active, fast-moving project. Expect rough edges and occasional fo
 | Document | What it covers |
 |---|---|
 | [GUIDE.md](docs/GUIDE.md) | Complete user guide: every feature, shortcut, setting, Atlas, mods, data layout, and troubleshooting (also in-app under **Help › Deckhand user guide**). |
-| [ATLAS.md](docs/ATLAS.md) | Atlas Control Center, Jobs, Memory, Skills, Rules, Review Loop, Pattern Synthesis, and weekly Curator. |
+| [ATLAS.md](docs/ATLAS.md) | Atlas Control Center, Jobs, Memory, Skills, Rules, Review Loop, and the weekly curator sweep. |
 | [HARNESSES.md](docs/HARNESSES.md) | How Deckhand integrates pi, Claude Code, and Codex, harness-rule overlays, and managed instructions. |
 | [CLAUDE-TABS.md](docs/CLAUDE-TABS.md) | Claude Code tabs, bundled plugin, and multi-account setup. |
 | [CODEX.md](docs/CODEX.md) | Codex tabs, per-run tools, accounts, and limits. |

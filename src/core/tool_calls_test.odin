@@ -423,7 +423,7 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 		testing.expect_value(t, tc_q_int(db, "SELECT duration_ms FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id WHERE s.path = ?1 AND tc.retry_pos = 1", real_sub), i64(420))
 	}
 
-	// Legacy isolation: memory_search, memory_sessions, and curator North Star are completely unchanged by subagent runs;
+	// Legacy isolation: memory_search and memory_sessions are completely unchanged by subagent runs;
 	// session_clusters now surfaces subagent friction clusters with role attribution (Subagents v2 PR 2.5).
 	r_search_sub := run_command(Memory_Search{query = "secret_sub_canary_7711"}, ui)
 	testing.expect(t, r_search_sub.ok && strings.contains(r_search_sub.data, `"total":0`), "memory_search must not return subagent chunks")
@@ -432,11 +432,6 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	testing.expect_value(t, r_sess_after.data, r_sess_before.data)
 	testing.expect(t, r_clust_after.ok && strings.contains(r_clust_after.data, `"cause":"err_streak"`), "session_clusters should surface subagent err_streak friction")
 	_ = r_clust_before
-
-	// Curator North Star & Policy Check also ignore subagents
-	w7, _ := curator_query_north_star_sessions(now_s)
-	testing.expect_value(t, w7.sessions, 1)
-	testing.expect_value(t, w7.err_streak_sessions, 0)
 
 	// Subagent transcript IS readable on demand via memory_read_session(session_id)!
 	sub_sid := memory_session_id(fs_real(sub_path))

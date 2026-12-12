@@ -38,7 +38,6 @@ Atlas_Resource :: enum u8 {
 	Rules,
 	Ledger,
 	Problems,
-	Curator,
 	Problem_Occurrences,
 	Mem_Browse,
 	Mem_Search,
@@ -46,7 +45,7 @@ Atlas_Resource :: enum u8 {
 	Cases, // atlas_cases_list include_muted (ui_atlas_cases.odin)
 }
 
-ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
+ATLAS_STANDARD_RESOURCES :: [13]Atlas_Resource{
 	.Overview,
 	.Proposals,
 	.Rejections,
@@ -59,7 +58,6 @@ ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
 	.Rules,
 	.Ledger,
 	.Problems,
-	.Curator,
 	.Cases,
 }
 
@@ -98,7 +96,6 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Adopt,
 	Subprof_Adopt_All,
 	Drift_Lint,
-	Curator_Run,
 	Review_Run,
 	Proposal_Triage,
 	Weekly_Learned_Undo,
@@ -396,7 +393,6 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Rules:        return {proc() -> core.Command {return core.Rule_List{}}, atlas_rules_apply, "tracked rules"}
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
-	case .Curator:      return {} // never loaded on its own: Curator_Report records a run; Run Curator Report's reply fills it (atlas_curator_res_apply)
 	case .Cases:        return {proc() -> core.Command {return core.Atlas_Cases_List{include_muted = true}}, atlas_cases_apply, "cases"}
 	}
 	return {}
@@ -716,8 +712,6 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not adopt native subagents", ok_msg = "Adopted global native subagents into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_all_done, on_fail = atlas_subprof_adopt_all_fail}
 	case .Drift_Lint:
 		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
-	case .Curator_Run:
-		return {fail_msg = "Curator report failed", invalidates = {.Overview}, on_done = atlas_curator_done}
 	case .Review_Run:
 		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
 	case .Proposal_Triage:

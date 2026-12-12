@@ -1128,3 +1128,26 @@ capabilities = ["display", "run_process"]
 	testing.expect(t, .Run_Process in rec.approved.manifest.capabilities, "v2 caps active")
 	testing.expect_value(t, rec.approved.hash, v2_hash)
 }
+
+// read_tail_nofollow (moved from the removed curator.odin): the last max_bytes from the first whole
+// line, the whole file when it fits, and never through a symlink.
+@(test)
+read_tail_nofollow_whole_lines_and_no_symlink :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("%s/pd-read-tail-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/log.jsonl", dir)
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 3000 do fmt.sbprintf(&b, "line %04d\n", i)
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)strings.to_string(b)) == nil, "write")
+
+	whole, ok := read_tail_nofollow(path, 1 << 20)
+	testing.expect(t, ok && whole == strings.to_string(b), "a file under the cap is read whole")
+	tail, tok := read_tail_nofollow(path, 1000)
+	testing.expect(t, tok && len(tail) <= 1000 && strings.has_prefix(tail, "line ") && strings.has_suffix(tail, "line 2999\n"), tail)
+
+	link := fmt.tprintf("%s/link.jsonl", dir)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(path, context.temp_allocator), strings.clone_to_cstring(link, context.temp_allocator)) == .OK, "symlink")
+	_, lok := read_tail_nofollow(link, 1000)
+	testing.expect(t, !lok, "a symlink is refused")
+}

@@ -5,7 +5,7 @@ package main
 // files) above the list (filter, chips, rows with compact badges) and the detail. The detail's
 // pinned header holds the item's name, badges and actions (Open in editor, Delete…, Restore,
 // Delete permanently…) and their confirmations; below it, read-only, the description, the facts,
-// then governance, scope, verify and lint, and the body last. + New skill and Adopt all native
+// then governance, scope, lint, and the body last. + New skill and Adopt all native
 // show in the detail too, in place of the selected item.
 
 import "core:fmt"
@@ -355,14 +355,10 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 	}
 	sp_ex_btn(clay.ID("sp_sk_proj_btn"), sp_skill_projects_label(sk.scope_projects), {kind = .Skill_Projects_Pick, idx = idx}, active = len(sk.scope_projects) > 0, disabled = busy, max_w = inner)
 
-	sp_skill_label("VERIFY & LINT")
+	sp_skill_label("LINT")
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 		vbusy := sp_skill.verify_op.active
-		sp_ex_btn(clay.ID("sp_sk_lint"), vbusy && sp_skill.verify_is_lint ? "Linting…" : "Lint SKILL.md", {kind = .Skill_Lint_Run, idx = idx}, disabled = vbusy)
-		sp_ex_btn(clay.ID("sp_sk_ver"), vbusy && !sp_skill.verify_is_lint ? "Verifying…" : "Verify", {kind = .Skill_Verify_Run, idx = idx}, disabled = vbusy, tip = "Check the commands it names exist, without running them")
-		if sp_skill.verify_has_result && sp_skill.verify_for_skill == sk.name && sp_skill.verify_digest != "" {
-			sp_ex_btn(clay.ID("sp_sk_vexec"), "Run checks", {kind = .Skill_Verify_Exec, idx = idx}, primary = true, disabled = vbusy)
-		}
+		sp_ex_btn(clay.ID("sp_sk_lint"), vbusy ? "Linting…" : "Lint SKILL.md", {kind = .Skill_Lint_Run, idx = idx}, disabled = vbusy)
 	}
 	if sp_skill.verify_has_result && sp_skill.verify_for_skill == sk.name {
 		if clay.UI()(atlas_card_cfg(SP_2, SP_1, bg = th.bg_field, border_col = sp_skill.verify_ok ? with_alpha(th.done, 0.55) : with_alpha(th.error, 0.55))) {

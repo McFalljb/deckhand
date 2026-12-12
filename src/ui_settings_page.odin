@@ -11,7 +11,7 @@ package main
 //     Atlas & Learning, Automation & Jobs.
 //   - ui_settings_instructions.odin: Instructions + Propose repo AGENTS.md.
 //   - ui_settings_subagents.odin: Master-Detail Subagents (all 15 YAML keys, Form/Raw/Preview).
-//   - ui_settings_skills.odin: Master-Detail Skills (+ New Skill, governance, scopes, lint/verify).
+//   - ui_settings_skills.odin: Master-Detail Skills (+ New Skill, governance, scopes, lint).
 //   - ui_settings_policies_mods.odin: Policies & Guardrails CRUD (and the Mods' Run check and clicks).
 //   - ui_settings_mods.odin: Extensions & Mods.
 //   - ui_settings_md.odin: the master-detail layout they share, sp_ex_btn; ui_project_picker.odin.
@@ -86,10 +86,7 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Job_Limit_Field,
 	Job_Limit_Save,
 	Job_Limit_Cancel,
-	// Instructions + Propose repo AGENTS.md
-	Inst_Propose_Preview,
-	Inst_Propose_Apply,
-	Inst_Propose_Cancel,
+	// Instructions + the repository's AGENTS.md
 	Inst_Propose_Project_Pick,
 	Inst_Repo_Open,
 	// Subagents Master-Detail
@@ -146,8 +143,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Skill_Harness_Toggle,
 	Skill_Projects_Pick,
 	Skill_Lint_Run,
-	Skill_Verify_Run,
-	Skill_Verify_Exec,
 	Skill_Open_Editor,
 	Skill_Problem_Open, // idx: atlas_page.skill_problems
 	Skill_Trust_Assets,
@@ -807,7 +802,6 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 		}
 	}
 	if sp_sections_tick(timeout) do changed = true
-	if sp_inst_tick(timeout) do changed = true
 	if sp_skill_tick(timeout) do changed = true
 	if sp_pol_tick(timeout) do changed = true
 	if settings_page_shown() && atlas_page_tick() do changed = true
@@ -824,7 +818,6 @@ settings_page_async_clear :: proc(abandon := false) {
 	for &d in spage.detached_edits do sp_detached_free(&d, abandon = abandon)
 	clear(&spage.detached_edits)
 	sp_sections_async_clear(abandon = abandon)
-	sp_inst_async_clear(abandon = abandon)
 	sp_skill_async_clear(abandon = abandon)
 	sp_pol_async_clear(abandon = abandon)
 }

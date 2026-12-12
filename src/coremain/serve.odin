@@ -364,7 +364,6 @@ serve_stop :: proc(run: string) {
 	core.socket_stop()
 	core.jobs_shutdown()
 	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
-	core.skill_verify_shutdown()
 	core.review_shutdown()
 	core.mod_host_flush_metrics()
 	core.memory_sync_shutdown()

@@ -1617,7 +1617,7 @@ mod_build_command_counts :: proc(allocator := context.temp_allocator) -> (counts
 		}
 	}
 	if p == "" do return counts, true
-	raw, rok := curator_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
+	raw, rok := read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
 	if !rok || raw == "" do return counts, true
 	prefix := `"type":"`
 	rest := raw
@@ -1812,7 +1812,7 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, persisted_approved_hash := "", record_ledger := true) -> (ok: bool, err: string) {
 	s := snap
 	if r.first_seen_ts == 0 {
-		mt := r.dir != "" ? curator_file_mtime(r.dir) : 0
+		mt := r.dir != "" ? lstat_mtime(r.dir) : 0
 		r.first_seen_ts = mt > 0 ? mt : time.now()._nsec / 1_000_000_000
 	}
 	if s.manifest.baseline_metric >= 0 && r.baseline_metric < 0 {
@@ -2765,4 +2765,57 @@ apply_restart_without_mods :: proc() -> (Result, bool) {
 	harness_overlays_deactivate_all_mod_owned()
 	notify_failed("Mods paused", "Restarted without mods — all Lua mods are paused. Re-enable in Atlas → Safety when ready.")
 	return {ok = true, data = `{"mods_paused":true}`}, true
+}
+
+// The last max_bytes of a regular file (no symlink), from the first whole line; ok = false when it
+// cannot be read. (Moved from the removed curator.odin; exposure_log.odin reads with it too.)
+@(private = "package")
+read_tail_nofollow :: proc(abs_path: string, max_bytes: int, allocator := context.temp_allocator) -> (raw: string, ok: bool) {
+	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
+	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
+		return "", false
+	}
+	fsize := i64(st.st_size)
+	if fsize <= 0 do return "", true
+
+	offset := fsize > i64(max_bytes) ? fsize - i64(max_bytes) : 0
+	if offset > 0 {
+		if posix.lseek(fd, posix.off_t(offset), .SET) < 0 {
+			return "", false
+		}
+	}
+	want := int(min(fsize - offset, i64(max_bytes)))
+	buf := make([]u8, want, allocator)
+	total := 0
+	for total < want {
+		n := posix.read(fd, raw_data(buf[total:]), uint(want - total))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		total += int(n)
+	}
+	out := string(buf[:total])
+	if offset > 0 {
+		nl := strings.index_byte(out, '\n')
+		if nl < 0 do return "", true
+		out = out[nl + 1:]
+	}
+	return out, true
+}
+
+// A path's own mtime (lstat), 0 when it cannot be read.
+@(private = "package")
+lstat_mtime :: proc(abs_path: string) -> i64 {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(abs_path, context.temp_allocator), &st) != .OK {
+		return 0
+	}
+	return i64(st.st_mtim.tv_sec)
 }

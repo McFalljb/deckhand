@@ -702,8 +702,6 @@ a { color: inherit; }
 .atlas-verify-list, .atlas-cleanup-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
 .atlas-cleanup-list .atlas-cleanup-file { list-style: none; margin-left: -18px; color: var(--text-secondary); }
 .atlas-empty-card { gap: 4px; }
-.atlas-insights-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; align-items: start; }
-.atlas-insights-pair > * { min-width: 0; }
 .atlas-page.phone .atlas-pinned, .phone-screen.session > .atlas-pinned { padding: 6px 8px; max-height: 32vh; }
 .atlas-page.phone .atlas-page-head { gap: 6px; padding: 6px 8px; }
 .atlas-page.phone .atlas-page-brand { order: 1; }

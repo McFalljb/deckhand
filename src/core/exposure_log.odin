@@ -396,7 +396,7 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 	// 1. Hydrate compaction-safe summary (first_log_ts + per-ID last_seen).
 	sum_path := fmt.tprintf("%s/%s", mdir, EXPOSURE_SUMMARY_FILENAME)
 	if !memory_is_symlink_path(sum_path) {
-		if raw, rok := curator_read_tail_nofollow(sum_path, EXPOSURE_LOG_READ_CAP, context.temp_allocator); rok && raw != "" {
+		if raw, rok := read_tail_nofollow(sum_path, EXPOSURE_LOG_READ_CAP, context.temp_allocator); rok && raw != "" {
 			for ln in strings.split_lines(raw, context.temp_allocator) {
 				t := strings.trim_space(ln)
 				if t == "" || t[0] != '{' do continue
@@ -436,7 +436,7 @@ exposure_cache_ensure_loaded_locked :: proc(mdir: string) {
 	// 2. Hydrate recent events and any newer seen entries from memory-exposures.jsonl.
 	log_path := fmt.tprintf("%s/%s", mdir, EXPOSURE_LOG_FILENAME)
 	if !memory_is_symlink_path(log_path) {
-		if raw, rok := curator_read_tail_nofollow(log_path, EXPOSURE_LOG_READ_CAP, context.temp_allocator); rok && raw != "" {
+		if raw, rok := read_tail_nofollow(log_path, EXPOSURE_LOG_READ_CAP, context.temp_allocator); rok && raw != "" {
 			for ln in strings.split_lines(raw, context.temp_allocator) {
 				t := strings.trim_space(ln)
 				if t == "" || t[0] != '{' do continue
@@ -520,7 +520,7 @@ exposure_summary_save_locked :: proc(real_mdir: string, now_ts: i64) -> bool {
 @(private = "file")
 exposure_log_compact_locked :: proc(real_mdir, path: string, now_ts: i64, next_line_bytes: i64) -> bool {
 	read_cap := int(max(exposure_log_max_bytes * 2, i64(EXPOSURE_LOG_READ_CAP)))
-	raw, rok := curator_read_tail_nofollow(path, read_cap, context.temp_allocator)
+	raw, rok := read_tail_nofollow(path, read_cap, context.temp_allocator)
 	if !rok do return false
 
 	cutoff := now_ts - EXPOSURE_LOG_RETENTION_SECS

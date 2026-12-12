@@ -25,8 +25,6 @@ import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
-ATLAS_CURATOR_INV_W :: 240 // the curator inventory card beside Routing Telemetry
-ATLAS_CURATOR_INV_SIDE_MIN_W :: 640 // narrower: stacked under it
 ATLAS_CASE_MUTE_DAYS :: 30
 ATLAS_CASES_OTHER_FORM :: "Close the open form first" // another view's form holds the drawer (split panes)
 ATLAS_CASES_EARLY_MAX :: 16 // finished events kept while an Investigate's first reply is on its way

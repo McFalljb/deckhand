@@ -57,13 +57,3 @@ recurring_corrections_group_across_sessions :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(rec[0].text, "./build.sh test"), "expected recurring build.sh correction")
 	}
 }
-
-// The retired synthesis_run command refuses and names what replaced it.
-@(test)
-synthesis_run_retired_refuses :: proc(t: ^testing.T) {
-	for dry in ([]bool{false, true}) {
-		r := run_command(Synthesis_Run{dry_run = dry}, Caller{kind = .UI})
-		testing.expect(t, !r.ok && r.error == SYNTHESIS_RETIRED, r.error)
-	}
-	testing.expect(t, strings.contains(SYNTHESIS_RETIRED, "Investigate"), SYNTHESIS_RETIRED)
-}

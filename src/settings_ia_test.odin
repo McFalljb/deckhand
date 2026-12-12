@@ -4,7 +4,7 @@ package main
 // Complete Authoring Pages (Instructions, Subagents 15 YAML keys + lint + 5-harness preview,
 // Skills +New/Lock/Pin/allow_atlas_patches/scope_models/Stale/Verify/Lint, Policies CRUD,
 // Safety Prompts, Automation custom Job Limits + pi_path, Antigravity extended Add + agy_default_flags,
-// Harness Overlays, Machine_Add name+via, Agents_Md_Propose, Mod_Check, and separate-core async polling).
+// Harness Overlays, Machine_Add name+via, Mod_Check, and separate-core async polling).
 
 import "base:runtime"
 import "core:fmt"
@@ -44,7 +44,6 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 	sp_agy_add.open = false
 	sp_atlas_budget.editing = false
 	sp_job_limit_edit.open = false
-	sp_inst_propose_clear()
 	sp_pol.editing = false
 	sp_pol.mod_check_done = false
 	sp_pol.mod_check_await_mods = false
@@ -396,19 +395,15 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Skill_Allow_Patches_Toggle, idx = idx})
 	testing.expect_value(t, atlas_page.skills[idx].allow_atlas_patches, !before_ap)
 
-	// Lint SKILL.md, Static Verify, Execute Verify (confirm-gated), and parse error feedback
+	// Lint SKILL.md, and parse error feedback
 	settings_ex_click({kind = .Skill_Lint_Run, idx = idx})
 	testing.expect(t, sp_skill.verify_has_result && sp_skill.verify_ok, "Skill_Lint passed")
-	settings_ex_click({kind = .Skill_Verify_Run, idx = idx})
-	testing.expect(t, sp_skill.verify_has_result && sp_skill.verify_digest != "", "Skill_Verify static returned digest")
-	settings_ex_click({kind = .Skill_Verify_Exec, idx = idx})
-	testing.expect(t, sp_skill.verify_has_result, "Skill_Verify_Exec ran cleanly")
-	sp_skill_verify_apply(core.Result{ok = true, data = "not-json"}, true)
+	sp_skill_verify_apply(core.Result{ok = true, data = "not-json"})
 	testing.expect(t, sp_skill.verify_has_result && !sp_skill.verify_ok && strings.contains(sp_skill.verify_summary, "parse"), "Skill_Lint parse failure sets inline error")
 }
 
 // 5. Policies CRUD, Safety Prompts, Automation custom Job Limits & pi_path, Antigravity extended add,
-//    agy_default_flags, Harness Overlays, Machine_Add name+via, Agents_Md_Propose, and Mod_Check.
+//    agy_default_flags, Harness Overlays, Machine_Add name+via, and Mod_Check.
 @(test)
 settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -524,23 +519,6 @@ settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^
 	found_mach := false
 	for m in state.machines do if m.name == "devbox" && m.target == "dev@box.example.com" do found_mach = true
 	testing.expect(t, found_mach, "Machine_Add display name reached state.machines")
-
-	// Agents_Md_Propose 2-step preview + digest CAS apply
-	git_repo := fmt.tprintf("%s/gitproj", base)
-	os.make_directory_all(git_repo)
-	_, _, _, _ = os.process_exec({working_dir = git_repo, command = {"git", "init", "-q"}}, context.temp_allocator)
-	canon_proj := core.scope_canonical_project(git_repo, context.temp_allocator)
-	if canon_proj == "" do canon_proj = git_repo
-	mem_line := fmt.tprintf("- [kind:lesson v:1 src:user_approved] Run scripts/check-core-boundary.sh after editing core packages. [scope: projects=%s] <!-- ^mem_aaaa1111 -->\n", canon_proj)
-	werr := os.write_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), transmute([]u8)mem_line)
-	testing.expectf(t, werr == nil, "write MEMORY.md: %v", werr)
-	sp_sections_set_str(&sp_inst_propose.selected_project, git_repo)
-	sp_inst_propose_start(apply = false)
-	testing.expectf(t, sp_inst_propose.has_preview && sp_inst_propose.err == "", "Agents_Md_Propose preview: %s", sp_inst_propose.err)
-	testing.expectf(t, sp_inst_propose.added_count == 1 && sp_inst_propose.preview_digest != "", "preview found 1 convention with digest (got added=%d covered=%d digest=%q proj=%q canon=%q)", sp_inst_propose.added_count, sp_inst_propose.already_covered, sp_inst_propose.preview_digest, sp_inst_propose.project_root, canon_proj)
-	sp_inst_propose_start(apply = true)
-	testing.expectf(t, !sp_inst_propose.has_preview && sp_inst_propose.err == "", "Agents_Md_Propose apply: %s", sp_inst_propose.err)
-	testing.expect(t, os.exists(fmt.tprintf("%s/AGENTS.md", git_repo)), "repo AGENTS.md written")
 
 	// Mod_Check
 	sp_mod_check_run()
@@ -846,27 +824,18 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 		tf_set(&spage.search, "")
 	}
 
-	// sp_inst_* Propose project switch guard: switching project drops in-flight op & clears stale preview
+	// Instructions' project picker: picking a project updates the page's project
 	{
-		sp_inst_propose_clear()
-		sp_inst_propose.op.active = true
-		sp_inst_propose.has_preview = true
-		sp_sections_set_str(&sp_inst_propose.project_root, "/tmp/proj-a")
-		sp_sections_set_str(&sp_inst_propose.preview_digest, "digest-a")
-		// Cancel button is ignored while op is in flight
-		_ = sp_inst_click({kind = .Inst_Propose_Cancel})
-		testing.expect(t, sp_inst_propose.has_preview, "Dismiss ignored while Propose op is in flight")
-		// Picking a project via the picker invokes on_pick: abandons op, clears preview, updates selected_project
+		sp_inst_set_project("")
 		p2 := core.Project{id = 2, group = .Projects, cwd = strings.clone("/tmp/proj-b"), label = strings.clone("proj-b")}
 		append(&state.projects, p2)
 		settings_page_open(.Instructions)
 		core.inbox_drain()
 		settings_ex_click({kind = .Inst_Propose_Project_Pick})
-		testing.expect(t, picker_open(), "Propose project picker opened")
+		testing.expect(t, picker_open(), "Instructions project picker opened")
 		ent := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
 		_ = picker_event(&ent)
-		testing.expect(t, !sp_inst_propose.op.active && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "", "switching project abandoned in-flight Propose op and cleared preview")
-		testing.expect(t, sp_inst_propose.selected_project != "", "selected_project updated by picker")
+		testing.expect(t, sp_inst_selected_project != "", "selected project updated by picker")
 	}
 
 	// 3. Job Limits rejects nan/inf in both UI and core money()

@@ -160,8 +160,6 @@ atlas_replay_begin :: proc(t: ^testing.T, tag: string) -> Atlas_Replay_Env {
 	skills_snapshot_reset_for_test()
 	memory_snapshot_reset_for_test()
 	scope_canonical_project_cache_reset()
-	native_memory_reset()
-	atlas_north_star_cache_reset()
 	_ = pending_proposals_refresh()
 	return env
 }
@@ -176,8 +174,6 @@ atlas_replay_end :: proc(env: ^Atlas_Replay_Env) {
 	skills_snapshot_reset_for_test()
 	memory_snapshot_reset_for_test()
 	scope_canonical_project_cache_reset()
-	native_memory_reset()
-	atlas_north_star_cache_reset()
 
 	home_root = env.old_home_rt
 	memory_sync_cooldown = env.old_cool
@@ -862,10 +858,10 @@ atlas_replay_sessions_15_to_17_dedup_watermarks_inventory_and_recall :: proc(t: 
 	testing.expect(t, has_wm2 && wm2.last_byte_offset == i64(len(s17_turn2)), "watermark advances to new EOF")
 }
 
-// ---- Sessions 18–20: Holdout Attribution, Z-Tested Quarantine, Native Memory Safety & Skill Grounding ----
+// ---- Sessions 18 and 20: recall exposure privacy & skill grounding ----
 
 @(test)
-atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t: ^testing.T) {
+atlas_replay_sessions_18_and_20_recall_privacy_and_grounding :: proc(t: ^testing.T) {
 	sync.lock(&atlas_replay_mu)
 	defer sync.unlock(&atlas_replay_mu)
 	context.allocator = runtime.heap_allocator()
@@ -874,9 +870,8 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	defer atlas_replay_end(&env)
 
 	ui := Caller{kind = .UI}
-	now := time.time_to_unix(time.now())
 
-	// === Session 18: Deterministic ~15% holdout suppression & session_hash privacy (ZERO raw session_id) ===
+	// === Session 18: recall without a holdout & session_hash privacy (ZERO raw session_id) ===
 	r_mem18 := run_command(Memory_Write{
 		op      = "add",
 		target  = "recall",
@@ -892,34 +887,10 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	r_reb18 := run_command(Memory_Rebuild{full = true}, ui)
 	testing.expectf(t, r_reb18.ok, "s18 Memory_Rebuild: %s", r_reb18.error)
 
-	// Verify deterministic ~15% holdout rate across 200 synthetic sessions (identical across repeat calls).
-	// The rate is counted against a fixed entry id: id18 is random (memory_gen_id), and over a random
-	// id the count is Binomial(200, 0.15), outside 15..45 in about 0.2% of runs. For this id it is 34.
-	RATE_ID :: "mem_5e1ec7ed"
-	hold_cnt1 := 0
-	hold_cnt2 := 0
-	hold_sess18 := ""
-	exp_sess18 := ""
-	for i in 0 ..< 200 {
-		sid := fmt.tprintf("raw-secret-session-s18-%04d", i)
-		h1 := exposure_is_holdout(sid, RATE_ID, EXPOSURE_DEFAULT_HOLDOUT_PCT)
-		h2 := exposure_is_holdout(sid, RATE_ID, EXPOSURE_DEFAULT_HOLDOUT_PCT)
-		testing.expect_value(t, h1, h2)
-		if h1 do hold_cnt1 += 1
-		if h2 do hold_cnt2 += 1
-		// id18's own holdout and exposed sessions, for the rest of the test
-		g1 := exposure_is_holdout(sid, id18, EXPOSURE_DEFAULT_HOLDOUT_PCT)
-		testing.expect_value(t, g1, exposure_is_holdout(sid, id18, EXPOSURE_DEFAULT_HOLDOUT_PCT))
-		if g1 {
-			if hold_sess18 == "" do hold_sess18 = sid
-		} else {
-			if exp_sess18 == "" do exp_sess18 = sid
-		}
-	}
-	testing.expect_value(t, hold_cnt1, hold_cnt2)
-	testing.expectf(t, hold_cnt1 >= 15 && hold_cnt1 <= 45, "expected ~15%% of 200 sessions in holdout (15..45), got %d", hold_cnt1)
-	testing.expect_value(t, hold_cnt1, 34)
-	if !testing.expect(t, hold_sess18 != "" && exp_sess18 != "", "found holdout and exposed session IDs") do return
+	// The recall holdout was removed (loop v4 X2): every session gets the hit, and the exposure log
+	// still holds a session_hash, never a raw session id.
+	hold_sess18 := "raw-secret-session-s18-0001"
+	exp_sess18 := "raw-secret-session-s18-0002"
 
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
@@ -932,135 +903,19 @@ atlas_replay_sessions_18_to_20_holdout_quarantine_native_and_grounding :: proc(t
 	append(&state.open_sessions, Open_Session{id = 19, project_id = 18, pi_session_id = exp_sess18, cwd = env.repo_main, agent = .Claude, tabs = tabs_e18})
 
 	r_hold18 := run_command(Memory_Recall{prompt = "obsidian_holdout_replay_18 schema migrations", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 1801})
-	testing.expectf(t, r_hold18.ok && strings.contains(r_hold18.data, `"context":""`), "holdout session must suppress injection: %s", r_hold18.data)
+	testing.expectf(t, r_hold18.ok && strings.contains(r_hold18.data, fmt.tprintf("[mem:%s]", id18)), "no holdout: every session receives the recall hit: %s", r_hold18.data)
 	r_exp18 := run_command(Memory_Recall{prompt = "obsidian_holdout_replay_18 schema migrations", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 1802})
 	testing.expectf(t, r_exp18.ok && strings.contains(r_exp18.data, fmt.tprintf("[mem:%s]", id18)), "exposed session must receive recall hit: %s", r_exp18.data)
 
 	exp_log_raw, el_err := os.read_entire_file(exposure_log_path(context.temp_allocator), context.temp_allocator)
 	testing.expectf(t, el_err == nil, "read memory-exposures.jsonl: %v", el_err)
 	exp_log_s := string(exp_log_raw)
-	testing.expect(t, !strings.contains(exp_log_s, hold_sess18), "ZERO raw holdout session_id in JSONL")
+	testing.expect(t, !strings.contains(exp_log_s, hold_sess18), "ZERO raw session_id in JSONL")
 	testing.expect(t, !strings.contains(exp_log_s, exp_sess18), "ZERO raw exposed session_id in JSONL")
 	testing.expect(t, !strings.contains(exp_log_s, `"session_id"`), "JSONL must log session_hash, never raw session_id key")
-	testing.expect(t, strings.contains(exp_log_s, fmt.tprintf(`"session_hash":"%s"`, exposure_session_hash(hold_sess18, context.temp_allocator))), "holdout session_hash present")
+	testing.expect(t, strings.contains(exp_log_s, fmt.tprintf(`"session_hash":"%s"`, exposure_session_hash(hold_sess18, context.temp_allocator))), "first session_hash present")
 	testing.expect(t, strings.contains(exp_log_s, fmt.tprintf(`"session_hash":"%s"`, exposure_session_hash(exp_sess18, context.temp_allocator))), "exposed session_hash present")
-	testing.expect(t, strings.contains(exp_log_s, `"holdout":true`) && strings.contains(exp_log_s, `"holdout":false`), "both holdout and exposed events logged")
-
-	// === Session 19: Z-tested quarantine (neutral protected; harmful flagged, 1-click undoable, never re-quarantined) ===
-	id_neutral :: "mem_19000001" // 20 exposed (30% bad), 8 holdout (25% bad) -> delta=+0.05 -> NEVER quarantined!
-	id_harmful :: "mem_19000002" // 20 exposed (75% bad), 8 holdout (25% bad) -> delta=+0.50, z=2.45 >= 1.96 -> QUARANTINED!
-	lesson_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes_dir)
-	lesson_prev, _, _ := memory_read_text_nofollow(lesson_path, context.temp_allocator)
-	lesson_s19 := fmt.tprintf(
-		"%s- [kind:lesson v:1 src:agent] Neutral recall advice with balanced outcomes <!-- ^%s -->\n"+
-		"- [kind:lesson v:1 src:agent] Harmful recall advice causing repeated failures <!-- ^%s -->\n",
-		lesson_prev, id_neutral, id_harmful,
-	)
-	_ = atlas_replay_write_file(t, lesson_path, lesson_s19)
-
-	// Seed 24 bad + 24 good session_stats rows in memory-index.db and wire exposure arms.
-	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
-	if !testing.expectf(t, oerr == "", "open db for s19: %s", oerr) do return
-	ins_stat :: proc(t: ^testing.T, db: ^sq.DB, path, proj: string, ts: i64, err_s, intr: int) {
-		st, pe := sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, harness, account_id, project_root, model, title, date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count) VALUES (?1,'pi','',?2,'claude-sonnet','s19',?3,8,?4,0,?5,0,0,0)")
-		if !testing.expectf(t, pe == "" && st != nil, "prepare s19 stat: %s", pe) do return
-		defer sq.finalize(st)
-		sq.bind_text(st, 1, path)
-		sq.bind_text(st, 2, proj)
-		sq.bind_int64(st, 3, ts)
-		sq.bind_int64(st, 4, i64(err_s))
-		sq.bind_int64(st, 5, i64(intr))
-		testing.expect_value(t, sq.step(st), sq.DONE)
-	}
-	bad_k: [24]string
-	good_k: [24]string
-	for i in 0 ..< 24 {
-		bad_k[i] = fmt.tprintf("s19-bad-%02d", i)
-		good_k[i] = fmt.tprintf("s19-good-%02d", i)
-		ins_stat(t, db, fmt.tprintf("%s/sessions/encoded-atlas-app/2026-11-28T00-00-00Z_%s.jsonl", env.pi_dir, bad_k[i]), env.repo_main, now - i64(i + 1) * 3600, i < 12 ? 4 : 0, i < 12 ? 0 : 2)
-		ins_stat(t, db, fmt.tprintf("%s/sessions/encoded-atlas-app/2026-11-28T00-00-00Z_%s.jsonl", env.pi_dir, good_k[i]), env.repo_main, now - i64(i + 1) * 3600, 1, 0)
-	}
-	sq.close(db)
-
-	seed_arms :: proc(t: ^testing.T, id, proj: string, now: i64, exp_bad, exp_good, hold_bad, hold_good: int, bk, gk: ^[24]string) {
-		for i in 0 ..< exp_bad {
-			testing.expect(t, exposure_log_record(id, "memory", "", "pi", proj, "prompt", now - 1800, session_key = bk[i], holdout = false))
-		}
-		for i in 0 ..< exp_good {
-			testing.expect(t, exposure_log_record(id, "memory", "", "pi", proj, "prompt", now - 1800, session_key = gk[i], holdout = false))
-		}
-		for i in 0 ..< hold_bad {
-			testing.expect(t, exposure_log_record(id, "memory", "", "pi", proj, "prompt", now - 1800, session_key = bk[23 - i], holdout = true))
-		}
-		for i in 0 ..< hold_good {
-			testing.expect(t, exposure_log_record(id, "memory", "", "pi", proj, "prompt", now - 1800, session_key = gk[23 - i], holdout = true))
-		}
-	}
-	seed_arms(t, id_neutral, env.repo_main, now, 6, 14, 2, 6, &bad_k, &good_k)  // 30% vs 25% -> neutral
-	seed_arms(t, id_harmful, env.repo_main, now, 15, 5, 2, 6, &bad_k, &good_k)  // 75% vs 25% -> delta=+0.50, z=2.45 >= 1.96
-
-	qcands, q_trunc := curator_scan_quarantine_candidates(now, context.temp_allocator)
-	testing.expect(t, !q_trunc && len(qcands) == 1, "only statistically significant harmful entry flagged")
-	if len(qcands) == 1 {
-		testing.expect_value(t, qcands[0].id, id_harmful)
-		testing.expect(t, qcands[0].exposed_count >= 20 && qcands[0].holdout_count >= 8 && qcands[0].delta > 0.15 && qcands[0].z_score >= 1.96, "z-test thresholds satisfied")
-	}
-
-	// Curator run 1 (first-run report-only guard), then run 2 (quarantines ONLY id_harmful).
-	r_c1 := run_command(Curator_Report{apply_archival = true}, ui)
-	testing.expectf(t, r_c1.ok, "curator run 1: %s", r_c1.error)
-	r_c2 := run_command(Curator_Report{apply_archival = true}, ui)
-	if !testing.expectf(t, r_c2.ok, "curator run 2: %s", r_c2.error) do return
-	vc2, _ := jg.parse_string(r_c2.data, .JSON, true, context.temp_allocator)
-	qc2 := vc2.(json.Object)["quarantine"].(json.Object)
-	testing.expect_value(t, int(qc2["archived"].(json.Integer)), 1)
-	cid_q := u64(qc2["items"].(json.Array)[0].(json.Object)["change_id"].(json.Integer))
-	testing.expect(t, cid_q > 0, "quarantine recorded in ledger")
-
-	lesson_after_q, _, _ := memory_read_text_nofollow(lesson_path, context.temp_allocator)
-	testing.expect(t, strings.contains(lesson_after_q, id_neutral), "neutral Recall entry NEVER quarantined")
-	testing.expect(t, !strings.contains(lesson_after_q, id_harmful), "harmful Recall entry removed from recall/lesson.md")
-
-	// 1-click Ledger_Undo restores id_harmful AND prevents re-quarantine on subsequent curator runs!
-	r_undo := run_command(Ledger_Undo{change_id = cid_q}, ui)
-	testing.expectf(t, r_undo.ok, "1-click ledger_undo failed: %s", r_undo.error)
-	lesson_restored, _, _ := memory_read_text_nofollow(lesson_path, context.temp_allocator)
-	testing.expect(t, strings.contains(lesson_restored, id_harmful), "1-click undo restored harmful entry")
-	testing.expect(t, ledger_entry_was_quarantine_undone(id_harmful, 60, now), "undo recorded in ledger")
-
-	r_c3 := run_command(Curator_Report{apply_archival = true}, ui)
-	if !testing.expectf(t, r_c3.ok, "curator run 3 after undo: %s", r_c3.error) do return
-	vc3, _ := jg.parse_string(r_c3.data, .JSON, true, context.temp_allocator)
-	qc3 := vc3.(json.Object)["quarantine"].(json.Object)
-	testing.expect_value(t, int(qc3["candidates"].(json.Integer)), 0)
-	testing.expect_value(t, int(qc3["archived"].(json.Integer)), 0)
-	lesson_after_c3, _, _ := memory_read_text_nofollow(lesson_path, context.temp_allocator)
-	testing.expect(t, strings.contains(lesson_after_c3, id_harmful), "undone entry must NEVER be re-quarantined")
-
-	// === Session 20: Native Memory Importer Safety & fail->succeed digest ===
-	native_mem_dir := fmt.tprintf("%s/projects/replay-native/memory", env.claude_dir)
-	_ = os.make_directory_all(native_mem_dir)
-	hostile_native := strings.concatenate({
-		"-----BEGIN RSA PRIVATE KEY-----\n",
-		"UNFENCED_PEM_SECRET_LINE_20_MUST_NEVER_IMPORT\n",
-		"-----END RSA PRIVATE KEY-----\n\n",
-		"<!--\n",
-		"MULTILINE_HTML_COMMENT_INJECTION_20_MUST_NEVER_IMPORT\n",
-		"-->\n\n",
-		"- Always verify scripts/check-core-boundary.sh before committing core refactors\n",
-	}, context.temp_allocator)
-	_ = atlas_replay_write_file(t, fmt.tprintf("%s/MEMORY.md", native_mem_dir), hostile_native)
-
-	nres, nsaved := native_memory_scan_and_save([]string{env.claude_dir}, "", now, context.temp_allocator)
-	testing.expect(t, nsaved, "native memory evidence saved")
-	testing.expect_value(t, nres.summary.new_items, 1)
-	testing.expect(t, nres.summary.skipped_unsafe >= 2, "PEM key and multi-line HTML comment counted as skipped_unsafe")
-	ev_raw, ev_err := os.read_entire_file(native_memory_evidence_path(context.temp_allocator), context.temp_allocator)
-	testing.expectf(t, ev_err == nil, "read native-memory-evidence.json: %v", ev_err)
-	ev_s := string(ev_raw)
-	testing.expect(t, !strings.contains(ev_s, "UNFENCED_PEM_SECRET_LINE_20"), "unfenced PEM key blocked")
-	testing.expect(t, !strings.contains(ev_s, "MULTILINE_HTML_COMMENT_INJECTION_20"), "multi-line HTML comment blocked")
-	testing.expect(t, strings.contains(ev_s, "check-core-boundary.sh"), "clean native bullet imported")
+	testing.expect(t, !strings.contains(exp_log_s, `"holdout":true`), "no holdout events")
 
 	// Build real digest for Session 20 with a grounded fail->succeed command (`./scripts/check-core-boundary.sh`)
 	// and assert the digest captures it.

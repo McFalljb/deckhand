@@ -379,7 +379,6 @@ set_review_model                             user_here     Y  .   .   .   .     
 set_investigator_model                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_atlas_auto_investigate                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 atlas_overview                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-curator_report                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 rule_list                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 rule_propose                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 rule_approve                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -409,7 +408,6 @@ policy_set                                   user_here     Y  .   .   .   .     
 policy_trigger_record                        own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 policy_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 policy_suggest                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-synthesis_run                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 mod_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 mod_check                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 mod_reload                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -435,8 +433,6 @@ mod_style_set                                own_session   Y  Y   Y   Y   Y     
 mod_style_clear                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
 set_mod_allow_hide_rows                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 restart_session                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-agents_md_propose                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-skill_verify                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 pi_tab_open                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 pi_tab_status                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 pi_tab_send                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .

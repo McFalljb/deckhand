@@ -2562,7 +2562,7 @@ tool_calls_call_text_batches_and_roles :: proc(t: ^testing.T) {
 	tc_pi_turn(&b, t0 + 2, fmt.tprintf(`{{"type":"toolCall","id":"ct_g","name":"subagent","arguments":{{"task":"deploy with OPENAI_API_KEY=%s then\n-----BEGIN RSA PRIVATE KEY-----\nPLANTEDPEMBODY\n-----END RSA PRIVATE KEY-----\nreport","agent":"deckhand.worker"}}}}`, SECRETS[2]), {"ct_g", "", "started"})
 	tc_pi_turn(&b, t0 + 3, fmt.tprintf(`{{"type":"toolCall","id":"ct_c","name":"write","arguments":{{"path":%q,"content":"PLANTED_EDIT_BODY"}}}}`, fmt.tprintf("%s/a.txt", env.proj)), {"ct_c", "", "wrote"})
 	// n1..n9 (one op family, so n5 is no probe): n5 fails with a long output that holds .env lines;
-	// n3 exports (an env dump to the memory index), so it keeps its command but not its output.
+	// n3 exports (an env dump to the memory index), so it keeps neither its command nor its output.
 	long_out := fmt.tprintf("HEAD_MARK\nOPENAI_API_KEY=%s\nAWS_SECRET_ACCESS_KEY=%s\n%s\nTAIL_MARK error: build failed", SECRETS[2], SECRETS[3], strings.repeat("filler line\n", 400, context.temp_allocator))
 	for i in 1 ..= 9 {
 		id := fmt.tprintf("ct_n%d", i)
@@ -2606,7 +2606,7 @@ tool_calls_call_text_batches_and_roles :: proc(t: ^testing.T) {
 	}
 
 	a1 := args(db, "ct_a1")
-	testing.expectf(t, strings.has_prefix(a1, "curl -H 'Authorization: Bearer [REDACTED]'") && strings.contains(a1, "https://api.example.com"), "curl args: %s", a1)
+	testing.expectf(t, strings.has_prefix(a1, "curl -H 'Authorization: [REDACTED]' -H 'x-api-key: [REDACTED]'") && strings.contains(a1, "https://api.example.com"), "curl args: %s", a1)
 	testing.expect_value(t, args(db, "ct_a2"), "ls ~/notes")
 	testing.expect_value(t, args(db, "ct_b"), TOOL_SECRET_REDACTED_OP)
 	testing.expect_value(t, args(db, "ct_c"), fmt.tprintf("%s/a.txt", env.proj))
@@ -2630,7 +2630,7 @@ tool_calls_call_text_batches_and_roles :: proc(t: ^testing.T) {
 	testing.expect_value(t, result(db, "ct_p"), "<null>")
 	testing.expect_value(t, result(db, "ct_a1"), "<null>")
 	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text WHERE result IS NOT NULL"), i64(6))
-	testing.expect_value(t, args(db, "ct_n3"), "export RUST_LOG=debug; cargo build --bin step3")
+	testing.expect_value(t, args(db, "ct_n3"), TOOL_SECRET_REDACTED_OP)
 
 	for s in SECRETS {
 		testing.expectf(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text WHERE instr(args, ?1) > 0 OR instr(COALESCE(result, ''), ?1) > 0", s) == 0, "call_text leaked %q", s)
@@ -2726,16 +2726,28 @@ tool_calls_v12_to_v13_roles_reread_and_expiry :: proc(t: ^testing.T) {
 	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text WHERE result IS NOT NULL"), i64(0))
 	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text"), i64(2))
 	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text WHERE call_id NOT IN (SELECT id FROM tool_calls)"), i64(0))
-	st, _ := sq.prepare_any(prune, "EXPLAIN QUERY PLAN UPDATE call_text SET result = NULL WHERE result IS NOT NULL AND ts_ms < 1")
-	if st != nil {
+	// The argument text expires after CALL_TEXT_ARGS_DAYS, before its call does.
+	testing.expect_value(t, sq.exec(prune, fmt.tprintf(`UPDATE call_text SET ts_ms = %d WHERE call_id = (SELECT MIN(call_id) FROM call_text);
+		DELETE FROM meta WHERE key = 'tool_calls_last_prune_s';`, (now_s - (CALL_TEXT_ARGS_DAYS + 1) * 86400) * 1000)), "")
+	_, perr = memory_prune_expired_tool_calls(prune, now_s)
+	testing.expect_value(t, perr, "")
+	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM call_text"), i64(1))
+	testing.expect_value(t, tc_q_int(prune, "SELECT COUNT(*) FROM tool_calls"), i64(2))
+	for q in ([?][2]string{
+		{"EXPLAIN QUERY PLAN UPDATE call_text SET result = NULL WHERE result IS NOT NULL AND ts_ms < 1", "idx_call_text_result_ts"},
+		{"EXPLAIN QUERY PLAN DELETE FROM call_text WHERE ts_ms < 1", "idx_call_text_ts"},
+	}) {
+		st, _ := sq.prepare_any(prune, q[0])
+		if st == nil do continue
 		plan := sq.step(st) == sq.ROW ? sq.column_text(st, 3) : ""
-		testing.expectf(t, strings.contains(plan, "idx_call_text_result_ts"), "the expiry walks idx_call_text_result_ts: %s", plan)
+		testing.expectf(t, strings.contains(plan, q[1]), "the expiry walks %s: %s", q[1], plan)
 		sq.finalize(st)
 	}
 }
 
-// The head read behind memory_fill_agent_roles: the tag as pi writes it (escaped in JSON), none,
-// one past the first 16 KB.
+// The head read behind memory_fill_agent_roles: the tag as pi writes it (escaped in JSON), in the
+// system or developer message only (not one a brief quotes), past an unnamed one, none, one past the
+// first 16 KB, and a FIFO in a transcript's place (no hang).
 @(test)
 tool_calls_head_agent_role_shapes :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -2745,13 +2757,216 @@ tool_calls_head_agent_role_shapes :: proc(t: ^testing.T) {
 		body, want: string,
 	}{
 		{`{"type":"message","message":{"role":"system","content":"","sections":{"preamble":"<active_agent name=\"deckhand.reviewer\"/>\nx"}}}`, "deckhand.reviewer"},
-		{`{"type":"message","message":{"role":"user","content":"<active_agent name='blender-artist'>"}}`, "blender-artist"},
+		{`{"type":"message","message":{"role":"user","content":"<active_agent name='blender-artist'>"}}`, ""},
+		{`{"type":"message","message":{"role":"developer","content":"<active_agent name='blender-artist'>"}}`, "blender-artist"},
+		{`{"type":"message","message":{"role":"user","content":"quote <active_agent name=\"deckhand.worker\"/>"}}` + "\n" + `{"type":"message","message":{"role":"system","content":"","sections":{"preamble":"<active_agent name=\"kit.reviewer\"/>"}}}`, "kit.reviewer"},
+		{`{"type":"message","message":{"role":"system","content":"","sections":{"preamble":"about <active_agent> tags: <active_agent name=\"deckhand.researcher\"/>"}}}`, "deckhand.researcher"},
 		{`{"type":"session","id":"s"}`, ""},
 		{strings.concatenate({strings.repeat("x", 17 * 1024, context.temp_allocator), `<active_agent name=\"deckhand.worker\"/>`}, context.temp_allocator), ""},
 	}
 	for c, i in cases {
 		p := fmt.tprintf("%s/%d.jsonl", dir, i)
 		tk_write(p, c.body)
-		testing.expectf(t, memory_transcript_head_agent_role(p) == c.want, "case %d: want %q", i, c.want)
+		got := memory_transcript_head_agent_role(p)
+		testing.expectf(t, got == c.want, "case %d: want %q, got %q", i, c.want, got)
 	}
+	fifo := fmt.tprintf("%s/fifo.jsonl", dir)
+	testing.expect(t, posix.mkfifo(strings.clone_to_cstring(fifo, context.temp_allocator), {.IRUSR, .IWUSR}) == .OK)
+	testing.expect_value(t, memory_transcript_head_agent_role(fifo), "")
+}
+
+// call_text's own redaction pass (memory_redact feeds arg_hash and stays as it is): the shapes the
+// review found stored in clear (key names with any suffix and value length, flag values, headers,
+// URL userinfo and query keys, webhooks, base64), the commands the memory index treats as printing
+// or setting secrets (no argument text and no result, checked on the whole command), secret paths
+// beyond memory_tool_path_is_secret, and a private key whose BEGIN line falls before the kept tail of
+// a neighbour's 8 KB output. None is stored in any args or result; ordinary text stays.
+@(test)
+tool_calls_call_text_secret_shapes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "ctsecret")
+	now_s := time.time_to_unix(time.now())
+	t0 := now_s - 900
+	CMDS := [?][2]string{ // {command, its output}; every call fails, so each keeps a result unless denied
+		{"export SECRET_KEY=s01hunterhunter", ""},
+		{"FOO_KEY=s02short ./run.sh", ""},
+		{"SECRET_KEY_BASE=s03base bin/rails s", ""},
+		{"export DATABASE_PASSWORD=s04hunt", ""},
+		{"DATABASE_PASSWORD=s05hunt psql -h db", ""},
+		{"TOKEN=s06abc ./run.sh", ""},
+		{"GITHUB_TOKEN=ghs_s07 gh pr list", ""},
+		{`psql "host=db password=s08hunt dbname=app"`, ""},
+		{"curl -d password=s09hunt https://api.example.test/login", ""},
+		{"docker login -u me -p s10hunt registry.example.test", ""},
+		{"docker login -u me -ps11hunt registry.example.test", ""},
+		{"sshpass -p s12hunt ssh host uptime", ""},
+		{"mysql -uroot -ps13hunt app", ""},
+		{"kubectl create secret generic db --from-literal=pw=s14hunt", ""},
+		{"kubectl create configmap c --from-literal=api=s15hunt", ""},
+		{"openssl enc -aes-256-cbc -k s16hunt -in a -out b", ""},
+		{"ssh-keygen -t ed25519 -N s17hunt -f k", ""},
+		{"aws configure set aws_secret_access_key s18wJalrXUtnFEMIK7MDENGbPx", ""},
+		{`curl -H "Cookie: session=s19cookie; theme=s19b" https://api.example.test`, ""},
+		{`curl -H "Authorization: ApiKey s20apikey" https://api.example.test`, ""},
+		{`curl -H "X-Api-Key: s21key" -H "X-Auth-Token: s22tok" https://api.example.test`, ""},
+		{`curl "https://api.example.test/v1?api_key=s23ab&q=1"`, ""},
+		{`curl "https://bucket.example.test/f?X-Amz-Signature=s24sig&sig=s25sig&token=s26t"`, ""},
+		{"curl -X POST https://hooks.slack.com/services/T0001/B0002/s27slackpath -d '{}'", ""},
+		{`echo "ghp_s28abc" | gh auth login --with-token`, ""},
+		{"echo dGhpcyBpcyBhIHMyOSBzZWNyZXQgcGFzc3dvcmQh | base64 -d", ""},
+		{"git clone https://me:s30pass@github.com/o/r.git", ""},
+		{"git clone https://s31tokenonly@github.com/o/r.git", ""},
+		{"curl -u admin:s32pass https://api.example.test", ""},
+		{"redis-cli -a s33pass ping", ""},
+		{"vercel deploy --token s34tok", ""},
+		{"python3 tool.py --client-secret s35sec --api-key=s36key", ""},
+		{`curl -d '{"password":"s37pw","user":"me"}' https://api.example.test`, ""},
+		{"zip -P s38zip out.zip f.txt", ""},
+		{"echo Zq8Lr2Xv9Tn4Wb7Kc1Mj5Hd3Fg6Ps0Ya > key.txt", ""},
+		{"gh secret set API_TOKEN --body s40body", ""},
+		// Commands that print secrets: no argument text, no result.
+		{"aws configure get aws_secret_access_key", "r01AWSBARESECRET"},
+		{"gcloud auth print-access-token", "ya29.r02tokenvalue"},
+		{"az account get-access-token", `{"accessToken": "r03token"}`},
+		{"vault read secret/app", "value r04vault"},
+		{"pass show email/me", "r05passstore"},
+		{"kubectl config view --raw", "client-key-data: r06kcfg"},
+		{"docker inspect web", `"Env": ["DB_URL=r07dburl"]`},
+		{"heroku config -a app", "DATABASE_URL: r08heroku"},
+		{"terraform output -json", `{"db": {"value": "r09tf"}}`},
+		// Secret paths.
+		{"cat ~/.config/gcloud/application_default_credentials.json", "p01gcloud"},
+		{"cat ~/.azure/accessTokens.json", "p02azure"},
+		{"cat ~/.vault-token", "p03vault"},
+		{"cat ~/.terraform.d/credentials.tfrc.json", "p04tfrc"},
+		{"cat ~/.cargo/credentials.toml", "p05cargo"},
+		{"cat ~/.config/rclone/rclone.conf", "p06rclone"},
+		{"cat ~/.my.cnf", "p07mycnf"},
+		{"cat infra/prod.tfstate", "p08tfstate"},
+		{"cat infra/prod.tfvars", "p09tfvars"},
+		{"cat config/secrets.yaml", "p10secrets"},
+		{"cat keys/service-account-prod.json", "p11sa"},
+		// Secrets in an ordinary command's output.
+		{"./run-tests.sh", "OPENAI_API_KEY=o01short\npassword: o02yaml\n{\"api_key\": \"o03json\"}\nSet-Cookie: sid=o04cookie; Path=/\nhook https://hooks.slack.com/services/T1/B2/o05slack\nbare Zq8Lr2Xv9Tn4Wb7Kc1Mj5Hd3Fg6Ps0Yo06\nFAILED"},
+		// Ordinary text stays.
+		{"git checkout 3f2a9c1d8e7b6a5f4c3d2e1f0a9b8c7d6e5f4a3b", ""},
+		{"ls ~/.pi/agent/sessions/941f68eb-2736-8361-89cc-2e1f28d8f963", ""},
+		{"cargo test --test TestCallTextBatchesAndRoles2 -- tool_calls_call_text", ""},
+	}
+	SECRETS :: [?]string{
+		"s01hunterhunter", "s02short", "s03base", "s04hunt", "s05hunt", "s06abc", "s07", "s08hunt", "s09hunt", "s10hunt",
+		"s11hunt", "s12hunt", "s13hunt", "s14hunt", "s15hunt", "s16hunt", "s17hunt", "wJalrXUtnFEMIK7MDENGbPx", "s19cookie", "s19b",
+		"s20apikey", "s21key", "s22tok", "s23ab", "s24sig", "s25sig", "s26t", "s27slackpath", "s28abc", "dGhpcyBpcyBhIHMyOSBzZWNyZXQgcGFzc3dvcmQh",
+		"s30pass", "s31tokenonly", "s32pass", "s33pass", "s34tok", "s35sec", "s36key", "s37pw", "s38zip", "Zq8Lr2Xv9Tn4Wb7Kc1Mj5Hd3Fg6Ps0Ya", "s40body",
+		"r01AWSBARESECRET", "r02tokenvalue", "r03token", "r04vault", "r05passstore", "r06kcfg", "r07dburl", "r08heroku", "r09tf",
+		"p01gcloud", "p02azure", "p03vault", "p04tfrc", "p05cargo", "p06rclone", "p07mycnf", "p08tfstate", "p09tfvars", "p10secrets", "p11sa",
+		"o01short", "o02yaml", "o03json", "o04cookie", "o05slack", "Zq8Lr2Xv9Tn4Wb7Kc1Mj5Hd3Fg6Ps0Yo06", "printenv",
+	}
+	DENIED :: [?]int{0, 3, 13, 24, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55}
+
+	// A neighbour's 8 KB output whose private key starts before the kept tail: its body and END line
+	// are in the window, its BEGIN line is not. Then an error.
+	key_lines := make([dynamic]string, context.temp_allocator)
+	B64 := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	seed: u32 = 12345
+	for _ in 0 ..< 48 {
+		line: [64]u8
+		for &c in line {
+			seed = seed * 1103515245 + 12345
+			c = B64[(seed >> 16) % 64]
+		}
+		append(&key_lines, strings.clone(string(line[:]), context.temp_allocator))
+	}
+	pem := fmt.tprintf("%s\n-----BEGIN RSA PRIVATE KEY-----\n%s\n-----END RSA PRIVATE KEY-----\ndone", strings.repeat("notes line\n", 430, context.temp_allocator), strings.join(key_lines[:], "\n", context.temp_allocator))
+	testing.expect(t, len(pem) > 7500 && len(pem) < 8500)
+
+	b := strings.builder_make()
+	fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"cts","timestamp":%q,"cwd":%q}}`+"\n", tc_iso_at(t0), env.proj)
+	tc_pi_turn(&b, t0, `{"type":"toolCall","id":"cts_pem","name":"bash","arguments":{"command":"cat deploy_notes.txt"}}`, {"cts_pem", "", pem})
+	tc_pi_turn(&b, t0 + 1, `{"type":"toolCall","id":"cts_err","name":"bash","arguments":{"command":"make deploy"}}`, {"cts_err", "err", "make: *** [deploy] Error 1"})
+	// A secret-printing command after the first KB of a long one.
+	long_cmd := fmt.tprintf("echo %s; printenv", strings.repeat("x", 1100, context.temp_allocator))
+	tc_pi_turn(&b, t0 + 2, fmt.tprintf(`{{"type":"toolCall","id":"cts_long","name":"bash","arguments":{{"command":%q}}}}`, long_cmd), {"cts_long", "err", "HOME=/x printenv-output"})
+	for c, i in CMDS {
+		id := fmt.tprintf("cts_%d", i)
+		tc_pi_turn(&b, t0 + 10 + i64(i), fmt.tprintf(`{{"type":"toolCall","id":%q,"name":"bash","arguments":{{"command":%q}}}}`, id, c[0]), {id, "err", c[1] != "" ? c[1] : "failed"})
+	}
+	tc_pi_turn(&b, t0 + 100, `{"type":"toolCall","id":"cts_read","name":"read","arguments":{"path":"infra/prod.tfvars"}}`, {"cts_read", "err", "p12readtool"})
+	pi_path := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-00-00_cts.jsonl", env.pi_agent)
+	testing.expect(t, tk_write(pi_path, strings.to_string(b)))
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+	db, _ := memory_query_db_get(memory_db_path(), create_if_missing = false)
+	if db == nil do return
+	args :: proc(db: ^sq.DB, id: string) -> string {
+		return tc_q_text(db, fmt.tprintf("SELECT ct.args FROM call_text ct JOIN tool_calls tc ON tc.id = ct.call_id WHERE tc.call_id_hash = %d", tool_calls_hash64(id)))
+	}
+	result :: proc(db: ^sq.DB, id: string) -> string {
+		return tc_q_text(db, fmt.tprintf("SELECT COALESCE(ct.result, '<null>') FROM call_text ct JOIN tool_calls tc ON tc.id = ct.call_id WHERE tc.call_id_hash = %d", tool_calls_hash64(id)))
+	}
+
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text"), i64(len(CMDS) + 4))
+	for s in SECRETS {
+		testing.expectf(t, tc_q_int(db, "SELECT COUNT(*) FROM call_text WHERE instr(args, ?1) > 0 OR instr(COALESCE(result, ''), ?1) > 0", s) == 0, "call_text leaked %q", s)
+	}
+	for i in DENIED {
+		id := fmt.tprintf("cts_%d", i)
+		testing.expectf(t, args(db, id) == TOOL_SECRET_REDACTED_OP && result(db, id) == "<null>", "%q: args %q, result %q", CMDS[i][0], args(db, id), result(db, id))
+	}
+	testing.expect_value(t, args(db, "cts_long"), TOOL_SECRET_REDACTED_OP)
+	testing.expect_value(t, args(db, "cts_read"), TOOL_SECRET_REDACTED_OP)
+	testing.expect_value(t, result(db, "cts_read"), "<null>")
+	out := result(db, fmt.tprintf("cts_%d", len(CMDS) - 4))
+	testing.expectf(t, strings.contains(out, "OPENAI_API_KEY=[REDACTED]") && strings.contains(out, "password: [REDACTED]") && strings.contains(out, "FAILED"), "output kept, redacted: %q", out)
+	testing.expect_value(t, args(db, fmt.tprintf("cts_%d", len(CMDS) - 3)), CMDS[len(CMDS) - 3][0])
+	testing.expect_value(t, args(db, fmt.tprintf("cts_%d", len(CMDS) - 2)), CMDS[len(CMDS) - 2][0])
+	testing.expect_value(t, args(db, fmt.tprintf("cts_%d", len(CMDS) - 1)), CMDS[len(CMDS) - 1][0])
+	testing.expect_value(t, args(db, "cts_7"), `psql "host=db password=[REDACTED] dbname=app"`)
+	testing.expect_value(t, args(db, "cts_20"), `curl -H "X-Api-Key: [REDACTED]" -H "X-Auth-Token: [REDACTED]" https://api.example.test`)
+
+	pem_res := result(db, "cts_pem")
+	testing.expectf(t, strings.has_prefix(pem_res, "notes line") && strings.has_suffix(pem_res, "done"), "the neighbour keeps its head and tail: %q", pem_res)
+	for l in key_lines {
+		testing.expectf(t, !strings.contains(pem_res, l[20:40]), "key body leaked: %q", l[20:40])
+	}
+}
+
+// Only the sync worker migrates. A core-thread read of an index that is behind answers "updating"
+// at once, also while a writer holds the lock, and never migrates (the v13 migration drops
+// call_text) itself.
+@(test)
+tool_calls_core_thread_never_migrates :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "coremig")
+	now_s := time.time_to_unix(time.now())
+	b := strings.builder_make()
+	fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"cm","timestamp":%q,"cwd":%q}}`+"\n", tc_iso_at(now_s - 60), env.proj)
+	tc_pi_turn(&b, now_s - 59, `{"type":"toolCall","id":"cm_1","name":"bash","arguments":{"command":"cargo build"}}`, {"cm_1", "err", "error: build failed"})
+	testing.expect(t, tk_write(fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-00-00_cm.jsonl", env.pi_agent), strings.to_string(b)))
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+
+	memory_sync_shutdown() // no worker from here on: a kick starts none
+	db_path := memory_db_path()
+	raw, oerr := sq.open_readwrite(db_path)
+	if !testing.expect_value(t, oerr, "") do return
+	defer sq.close(raw)
+	testing.expect_value(t, sq.exec(raw, `DROP TABLE call_text;
+		CREATE TABLE call_text (call_id INTEGER PRIMARY KEY, ts_ms INTEGER, args TEXT, result TEXT);
+		INSERT INTO call_text(call_id, args) SELECT id, 'STALE' FROM tool_calls;
+		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');`), "")
+
+	search :: proc(t: ^testing.T, what: string) {
+		t1 := time.tick_now()
+		r := run_command(Memory_Search{query = "cargo"}, Caller{kind = .UI})
+		ms := time.duration_milliseconds(time.tick_since(t1))
+		testing.expectf(t, !r.ok && strings.contains(r.error, "updating") && ms < 500, "%s: search answers updating at once: ok=%v error=%q in %.0f ms", what, r.ok, r.error, ms)
+		o := run_command(Memory_Open{id = "x"}, Caller{kind = .UI})
+		testing.expectf(t, !o.ok && strings.contains(o.error, "updating"), "%s: open answers updating: %q", what, o.error)
+	}
+	testing.expect_value(t, sq.begin_immediate(raw), "")
+	testing.expect_value(t, sq.exec(raw, "INSERT OR REPLACE INTO meta(key, value) VALUES ('held', '1');"), "")
+	search(t, "writer holds the lock")
+	sq.rollback(raw)
+	search(t, "no writer")
+	testing.expect_value(t, memory_read_schema_version(raw), "12")
+	testing.expect(t, tc_q_int(raw, "SELECT COUNT(*) FROM call_text WHERE args = 'STALE'") > 0)
 }

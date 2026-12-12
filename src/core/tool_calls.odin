@@ -86,7 +86,8 @@ TOOL_SECRET_REDACTED_OP :: "<secret_redacted>"
 CALL_TEXT_ARGS_MAX_BYTES :: 1024
 CALL_TEXT_RESULT_HALF_BYTES :: 1024 // a kept result is its first and last KB: 2 KB in all
 CALL_TEXT_NEIGHBOURS :: 3 // results kept on each side of an error
-CALL_TEXT_RESULT_DAYS :: 30 // results expire after this; the argument text lives as long as its call
+CALL_TEXT_RESULT_DAYS :: 30 // results expire after this
+CALL_TEXT_ARGS_DAYS :: 60 // the argument text expires after this (the loop's windows are 28 days)
 
 // Read-time bridge deduplication predicate for 1b call-level detectors (expects `tool_calls tc`
 // joined to `sources s ON s.source_id = tc.source_id`). Uses the partial index on
@@ -228,8 +229,10 @@ tool_tracker_on_gap :: proc(tr: ^Tool_Call_Tracker, is_gap: bool) {
 }
 
 // Starts a batch: the calls of one assistant message (parsers call it once per message that has
-// tool calls, Claude Code's once per message.id). batch_id is the message's time, so it is the same
-// on every re-read and after a partial scan.
+// tool calls, Claude Code's once per message.id). batch_id is the message's time (ms), so it is the
+// same on every re-read. It is unique only within a source: consumers key on (source_id, batch_id).
+// Two messages in one source with the same ms, or with no time (0), share one; and a partial scan
+// gives a batch split by its tail boundary two (the rows before it keep batch_id 0).
 @(private = "package")
 tool_tracker_begin_batch :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64) {
 	tr.cur_batch_id = max(ts_ms, 0)
@@ -2440,9 +2443,11 @@ tc_result_window :: proc(out_text: string) -> (head, tail: string) {
 	return cut_utf8(out_text, W), out_text[ts:]
 }
 
-// call_text.result: the first and last CALL_TEXT_RESULT_HALF_BYTES of a redacted output.
+// call_text.result: the first and last CALL_TEXT_RESULT_HALF_BYTES of a redacted output, after
+// call_text's own pass (tc_redact_call_text) over all of it, so no secret is cut in half first.
 @(private = "file")
-tc_result_head_tail :: proc(red_out: string, alloc: runtime.Allocator) -> string {
+tc_result_head_tail :: proc(mem_red_out: string, alloc: runtime.Allocator) -> string {
+	red_out := tc_redact_call_text(mem_red_out)
 	if len(red_out) <= 2 * CALL_TEXT_RESULT_HALF_BYTES do return strings.clone(red_out, alloc)
 	ts := len(red_out) - CALL_TEXT_RESULT_HALF_BYTES
 	for ts < len(red_out) && (red_out[ts] & 0xC0) == 0x80 do ts += 1
@@ -2450,30 +2455,452 @@ tc_result_head_tail :: proc(red_out: string, alloc: runtime.Allocator) -> string
 }
 
 // call_text.args: a shell call's command; an edit or write's paths, never the text it writes; any
-// other tool's arguments (memory_tool_format_generic_args). A call that touches a secret path is
-// TOOL_SECRET_REDACTED_OP.
+// other tool's arguments (memory_tool_format_generic_args). TOOL_SECRET_REDACTED_OP, with no
+// result either, for a call that touches a secret path (tc_path_is_secret_wide) and a shell command
+// the memory index treats as printing or setting secrets (memory_shell_cmd_is_secret_denied), both
+// checked on the whole command.
 @(private = "file")
 tc_call_args_text :: proc(canon_name, op_class, red_shell_cmd: string, inp: json.Value, home, real_home: string, alloc: runtime.Allocator) -> string {
 	if op_class == TOOL_SECRET_REDACTED_OP do return TOOL_SECRET_REDACTED_OP
 	red := ""
 	if tc_is_shell_tool(canon_name) {
+		cmd := memory_tool_extract_shell_cmd(inp)
+		if memory_shell_cmd_is_secret_denied(cmd) || memory_shell_cmd_has_secret_path(cmd, home, real_home, tc_path_is_secret_wide) {
+			return TOOL_SECRET_REDACTED_OP
+		}
 		red = red_shell_cmd
 	} else if memory_tool_is_edit_write(canon_name) {
-		red = memory_redact(strings.join(memory_tool_extract_edit_paths(inp)[:], ", ", context.temp_allocator), context.temp_allocator)
+		paths := memory_tool_extract_edit_paths(inp)
+		for p in paths do if tc_path_is_secret_wide(p, home, real_home) do return TOOL_SECRET_REDACTED_OP
+		red = memory_redact(strings.join(paths[:], ", ", context.temp_allocator), context.temp_allocator)
 	} else {
+		if memory_tool_json_has_secret_path(inp, home, real_home, tc_path_is_secret_wide) do return TOOL_SECRET_REDACTED_OP
 		red = memory_tool_format_generic_args(inp, CALL_TEXT_ARGS_MAX_BYTES, precut = true) // redacted
 	}
 	red = strings.trim_space(cut_utf8(red, 4 * CALL_TEXT_ARGS_MAX_BYTES)) // the home folder shortens it, by less than that
 	if red == "" do return ""
-	return strings.clone(cut_utf8(tc_scrub_home(red, home, real_home), CALL_TEXT_ARGS_MAX_BYTES), alloc)
+	return strings.clone(cut_utf8(tc_redact_call_text(tc_scrub_home(red, home, real_home)), CALL_TEXT_ARGS_MAX_BYTES), alloc)
 }
 
-// A result is kept only for a call whose output the memory index would show: not a shell command
-// that prints secrets (env dumps, secret managers: memory_shell_cmd_is_secret_denied), checked on
-// its stored text when a result is due rather than on every call.
+// A result is kept only for a call whose output the memory index would show (tc_call_args_text).
 @(private = "file")
 tc_may_keep_result :: proc(r: Tool_Call_Row) -> bool {
-	return r.args != TOOL_SECRET_REDACTED_OP && !(tc_is_shell_tool(r.tool_name) && memory_shell_cmd_is_secret_denied(r.args))
+	return r.args != TOOL_SECRET_REDACTED_OP
+}
+
+// memory_tool_path_is_secret (which op_class uses, so it stays as it is) and, for call_text, the
+// wider memory_basename_is_secret_for_summary on a token that looks like a path, and cloud and tool
+// credential stores. Lexical: a symlink to a secret file, or `cd` into a secret folder and then a
+// relative path, is not caught.
+@(private = "package")
+tc_path_is_secret_wide :: proc(raw_tok, home, real_home: string) -> bool {
+	if memory_tool_path_is_secret(raw_tok, home, real_home) do return true
+	tok := strings.trim(raw_tok, " \t\r\n\"'`()[],;:.")
+	if eq := strings.index_byte(tok, '='); eq >= 0 do tok = tok[eq + 1:]
+	if tok == "" || tok[0] == '-' || (strings.index_byte(tok, '/') < 0 && strings.index_byte(tok, '.') < 0) do return false
+	if memory_basename_is_secret_for_summary(tok, home, real_home) do return true
+	low := strings.to_lower(tok, context.temp_allocator)
+	if strings.contains(low, ".config/gcloud/") || strings.has_suffix(low, ".config/gcloud") || strings.contains(low, ".terraform.d/credentials") do return true
+	if strings.contains(low, "/.azure/") || strings.has_prefix(low, ".azure/") || strings.has_suffix(low, "/.azure") || low == ".azure" do return true
+	base := low[strings.last_index_byte(low, '/') + 1:]
+	switch base {
+	case ".vault-token", ".my.cnf", "rclone.conf", "credentials.toml", ".boto", ".s3cfg":
+		return true
+	}
+	for ext in ([?]string{".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json"}) do if strings.has_suffix(base, ext) do return true
+	return false
+}
+
+// ---- call_text's own redaction ----
+// memory_redact feeds arg_hash, under TOOL_CALLS_NORMALIZER_VER, so it stays as it is; call_text,
+// which keeps whole commands and outputs, adds this lexical pass on top of it. It errs towards
+// redacting:
+//   - NAME=value, "NAME": value and NAME: value where NAME holds key, token, secret, pass(word),
+//     pwd, auth, cred, cookie, session or signature (any case, any affix; not author or passed) or
+//     is sig: the value, quoted or not, whatever its length;
+//   - Cookie, Set-Cookie, (Proxy-)Authorization and X-...-Key/Token/Secret/Auth headers, to the end
+//     of the line or quote;
+//   - the value after --...password/token/secret/key/credential(s)/auth and --from-literal, -p
+//     (registry logins, sshpass; mysql's -pX), -a (redis-cli), -k/-K/-pass* (openssl), -N/-P
+//     (ssh-keygen), -P (zip), curl's -u user:pass and `aws configure set NAME value`;
+//   - URL userinfo, and the path of a webhook URL (a hooks.* host, a /hooks/ or /webhook path);
+//   - known token prefixes (ghp_, xoxb-, AKIA, ya29., ...) whatever the length;
+//   - a run of 24+ base64 characters with upper and lower case and digits whose letters and digits
+//     change class at least TC_CT_RUN_MIN_CHANGES of the time (random text does; words, paths and
+//     identifiers rarely do), and plain hex over 40 characters (git SHAs, up to 40, stay);
+//   - an END ... KEY line whose BEGIN line was cut off, with the base64 lines before it.
+@(private = "file")
+TC_CT_REDACTED :: "[REDACTED]"
+@(private = "file")
+TC_CT_RUN_MIN_CHANGES :: 0.45
+
+@(private = "file")
+tc_redact_call_text :: proc(s: string) -> string {
+	if s == "" || s == TOOL_SECRET_REDACTED_OP do return s
+	out := tc_ct_orphan_key_bodies(s)
+	out = tc_ct_named_values(out)
+	out = tc_ct_flag_values(out)
+	out = tc_ct_urls(out)
+	return tc_ct_runs(out)
+}
+
+@(private = "file")
+tc_ct_has_fold :: proc(s, lower_sub: string) -> bool {
+	n := len(lower_sub)
+	outer: for i := 0; i + n <= len(s); i += 1 {
+		for j in 0 ..< n {
+			c := s[i + j]
+			if c >= 'A' && c <= 'Z' do c += 'a' - 'A'
+			if c != lower_sub[j] do continue outer
+		}
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+tc_ct_secret_name :: proc(name: string) -> bool {
+	if strings.equal_fold(name, "sig") do return true
+	for w in ([?]string{"key", "token", "secret", "pwd", "cred", "cookie", "session", "signature"}) {
+		if tc_ct_has_fold(name, w) do return true
+	}
+	if tc_ct_has_fold(name, "auth") && !(tc_ct_has_fold(name, "author") && !tc_ct_has_fold(name, "authoriz")) do return true
+	if tc_ct_has_fold(name, "pass") {
+		for not in ([?]string{"passed", "passing", "bypass", "compass", "passthr"}) do if tc_ct_has_fold(name, not) do return false
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+tc_ct_secret_header :: proc(name: string) -> bool {
+	for h in ([?]string{"cookie", "set-cookie", "authorization", "proxy-authorization"}) do if strings.equal_fold(name, h) do return true
+	return len(name) > 2 && (name[0] == 'x' || name[0] == 'X') && name[1] == '-' && tc_ct_secret_name(name)
+}
+
+// A --flag whose next argument is a secret.
+@(private = "file")
+tc_ct_secret_flag :: proc(name: string) -> bool {
+	low := strings.to_lower(name, context.temp_allocator)
+	if strings.has_prefix(low, "no-") do return false
+	if low == "from-literal" do return true
+	for suf in ([?]string{"password", "passwd", "passphrase", "pass", "token", "secret", "key", "apikey", "credential", "credentials", "auth"}) {
+		if strings.has_suffix(low, suf) do return true
+	}
+	return false
+}
+
+@(private = "file")
+tc_ct_name_byte :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+}
+
+@(private = "file")
+tc_ct_value_end :: proc(c: u8) -> bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '&', ';', ',', ')', '}', ']', '"', '\'', '<', '>', '|', '`':
+		return true
+	}
+	return false
+}
+
+// NAME=value, "NAME": value, NAME: value and secret headers.
+@(private = "file")
+tc_ct_named_values :: proc(s: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	last, i := 0, 0
+	for i < len(s) {
+		c := s[i]
+		if c != '=' && c != ':' {
+			i += 1
+			continue
+		}
+		if c == '=' && i + 1 < len(s) && s[i + 1] == '=' {
+			i += 2 // ==
+			continue
+		}
+		if c == '=' && i > 0 && strings.index_byte("=!<>", s[i - 1]) >= 0 {
+			i += 1
+			continue
+		}
+		ne, quoted := i, false
+		if c == ':' && i > 0 && (s[i - 1] == '"' || s[i - 1] == '\'') {
+			ne, quoted = i - 1, true
+		}
+		ns := ne
+		for ns > 0 && tc_ct_name_byte(s[ns - 1]) do ns -= 1
+		name := s[ns:ne]
+		vs := i + 1
+		// An unquoted NAME: needs a space after it, as a header or YAML key does (not a URL, a time, host:port).
+		if name == "" || (c == ':' && !quoted && (vs >= len(s) || (s[vs] != ' ' && s[vs] != '\t'))) {
+			i += 1
+			continue
+		}
+		header := c == ':' && !quoted && tc_ct_secret_header(name)
+		if !header && !tc_ct_secret_name(name) && !strings.equal_fold(name, "--from-literal") {
+			i += 1
+			continue
+		}
+		for vs < len(s) && (s[vs] == ' ' || s[vs] == '\t') do vs += 1
+		ve := vs
+		if header {
+			for ve < len(s) && s[ve] != '\n' && s[ve] != '\r' && s[ve] != '"' && s[ve] != '\'' do ve += 1
+		} else if vs < len(s) && (s[vs] == '"' || s[vs] == '\'') {
+			q := s[vs]
+			vs += 1
+			ve = vs
+			for ve < len(s) && s[ve] != q && s[ve] != '\n' do ve += 1
+		} else if vs < len(s) && (s[vs] == '{' || s[vs] == '[') {
+			i = vs // an object or list: its own keys are looked at
+			continue
+		} else {
+			for ve < len(s) && !tc_ct_value_end(s[ve]) do ve += 1
+		}
+		if ve > vs {
+			strings.write_string(&b, s[last:vs])
+			strings.write_string(&b, TC_CT_REDACTED)
+			last = ve
+		}
+		i = max(ve, i + 1)
+	}
+	if last == 0 do return s
+	strings.write_string(&b, s[last:])
+	return strings.to_string(b)
+}
+
+// Values given as a flag's next argument (or glued to a short flag), by the command they go to.
+@(private = "file")
+tc_ct_flag_values :: proc(s: string) -> string {
+	Span :: struct {
+		a, e:      int,
+		seg_start: bool,
+	}
+	spans := make([dynamic]Span, 0, 16, context.temp_allocator)
+	new_seg := true
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			if s[i] == '\n' do new_seg = true
+			i += 1
+		}
+		if i >= len(s) do break
+		a := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r' {
+			if s[i] == '"' || s[i] == '\'' {
+				q := s[i]
+				i += 1
+				for i < len(s) && s[i] != q do i += 1
+			}
+			i += 1
+		}
+		i = min(i, len(s))
+		tok := s[a:i]
+		if tok == ";" || tok == "|" || tok == "||" || tok == "&&" || tok == "&" {
+			new_seg = true
+			continue
+		}
+		append(&spans, Span{a, i, new_seg})
+		new_seg = strings.has_suffix(tok, ";") || strings.has_suffix(tok, "|")
+	}
+	cuts := make([dynamic][2]int, 0, 4, context.temp_allocator)
+	cmd := ""
+	saw_login := false
+	for sp, k in spans {
+		tok := s[sp.a:sp.e]
+		if sp.seg_start {
+			cmd, saw_login = "", false
+		}
+		if cmd == "" {
+			if eq := strings.index_byte(tok, '='); eq > 0 && tok[0] != '-' do continue // VAR=value before the command
+			sl := strings.last_index_byte(tok, '/')
+			cmd = sl >= 0 ? tok[sl + 1:] : tok
+			continue
+		}
+		has_next := k + 1 < len(spans) && !spans[k + 1].seg_start
+		next_is_value := has_next && s[spans[k + 1].a] != '-'
+		cut_next, glued := false, 0 // glued: a value glued to the flag starts this far into it
+		if tok == "login" do saw_login = true
+		if strings.has_prefix(tok, "--") && strings.index_byte(tok, '=') < 0 && tc_ct_secret_flag(tok[2:]) do cut_next = true
+		switch cmd {
+		case "docker", "podman", "nerdctl", "buildah", "skopeo", "helm", "oras", "crane", "regctl", "finch", "sshpass":
+			if saw_login || cmd == "sshpass" {
+				if tok == "-p" do cut_next = true
+				else if len(tok) > 2 && tok[:2] == "-p" do glued = 2
+			}
+		case "mysql", "mysqldump", "mysqladmin", "mariadb", "mariadb-dump", "mysqlimport", "mysqlsh":
+			if len(tok) > 2 && tok[:2] == "-p" do glued = 2 // -p alone prompts; `-p name` names the database
+		case "redis-cli":
+			if tok == "-a" do cut_next = true
+		case "openssl":
+			if tok == "-k" || tok == "-K" || strings.has_prefix(tok, "-pass") do cut_next = true
+		case "ssh-keygen":
+			if tok == "-N" || tok == "-P" do cut_next = true
+		case "zip", "unzip", "7z", "7za":
+			if tok == "-P" do cut_next = true
+			else if len(tok) > 2 && tok[:2] == "-p" && cmd != "zip" && cmd != "unzip" do glued = 2
+		case "curl":
+			if (tok == "-u" || tok == "--user") && has_next {
+				nt := s[spans[k + 1].a:spans[k + 1].e]
+				if c := strings.index_byte(nt, ':'); c >= 0 && spans[k + 1].a + c + 1 < spans[k + 1].e {
+					append(&cuts, [2]int{spans[k + 1].a + c + 1, spans[k + 1].e})
+				}
+			}
+		case "aws":
+			if tok == "set" && k > 0 && s[spans[k - 1].a:spans[k - 1].e] == "configure" && k + 2 < len(spans) &&
+			   !spans[k + 2].seg_start && tc_ct_secret_name(s[spans[k + 1].a:spans[k + 1].e]) {
+				append(&cuts, [2]int{spans[k + 2].a, spans[k + 2].e})
+			}
+		}
+		if glued > 0 do append(&cuts, [2]int{sp.a + glued, sp.e})
+		if cut_next && next_is_value do append(&cuts, [2]int{spans[k + 1].a, spans[k + 1].e})
+	}
+	if len(cuts) == 0 do return s
+	b := strings.builder_make(context.temp_allocator)
+	last := 0
+	for c in cuts {
+		if c[0] < last do continue
+		strings.write_string(&b, s[last:c[0]])
+		strings.write_string(&b, TC_CT_REDACTED)
+		last = c[1]
+	}
+	strings.write_string(&b, s[last:])
+	return strings.to_string(b)
+}
+
+// URL userinfo and webhook URLs' paths.
+@(private = "file")
+tc_ct_urls :: proc(s: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	last, from := 0, 0
+	for {
+		k := strings.index(s[from:], "://")
+		if k < 0 do break
+		p := from + k + 3
+		e := p
+		for e < len(s) && !tc_ct_value_end(s[e]) do e += 1
+		ae := p
+		for ae < e && s[ae] != '/' && s[ae] != '?' && s[ae] != '#' do ae += 1
+		hs := p
+		if at := strings.last_index_byte(s[p:ae], '@'); at > 0 {
+			strings.write_string(&b, s[last:p])
+			strings.write_string(&b, TC_CT_REDACTED)
+			last = p + at
+			hs = p + at + 1
+		}
+		if ae + 1 < e && (tc_ct_has_fold(s[hs:ae], "hooks.") || tc_ct_has_fold(s[ae:e], "/hooks/") || tc_ct_has_fold(s[ae:e], "/webhook")) {
+			strings.write_string(&b, s[last:ae + 1])
+			strings.write_string(&b, TC_CT_REDACTED)
+			last = e
+		}
+		from = max(e, p)
+	}
+	if last == 0 do return s
+	strings.write_string(&b, s[last:])
+	return strings.to_string(b)
+}
+
+@(private = "file")
+tc_ct_run_byte :: proc(c: u8) -> bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' || c == '_' || c == '-'
+}
+
+// Known token prefixes, and runs that look random (TC_CT_RUN_MIN_CHANGES) or are long hex.
+@(private = "file")
+tc_ct_runs :: proc(s: string) -> string {
+	PREFIXES :: [?]string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "xapp-", "sk_live_", "sk_test_", "rk_live_", "rk_test_", "whsec_", "AIza"}
+	b := strings.builder_make(context.temp_allocator)
+	last, i := 0, 0
+	for i < len(s) {
+		if !tc_ct_run_byte(s[i]) {
+			i += 1
+			continue
+		}
+		a := i
+		for i < len(s) && tc_ct_run_byte(s[i]) do i += 1
+		if strings.has_prefix(s[a:], "ya29.") {
+			for i < len(s) && (tc_ct_run_byte(s[i]) || s[i] == '.') do i += 1
+		}
+		run := s[a:i]
+		cut := -1 // where the redacted part starts
+		for pre in PREFIXES {
+			if strings.has_prefix(run, pre) && len(run) > len(pre) {
+				cut = a + len(pre)
+				break
+			}
+		}
+		if cut < 0 && strings.has_prefix(run, "ya29.") && len(run) > 5 do cut = a + 5
+		if cut < 0 && (strings.has_prefix(run, "AKIA") || strings.has_prefix(run, "ASIA")) && len(run) >= 16 do cut = a + 4
+		if cut < 0 && tc_ct_random_run(run) do cut = a
+		if cut >= 0 {
+			strings.write_string(&b, s[last:cut])
+			strings.write_string(&b, TC_CT_REDACTED)
+			last = i
+		}
+	}
+	if last == 0 do return s
+	strings.write_string(&b, s[last:])
+	return strings.to_string(b)
+}
+
+@(private = "file")
+tc_ct_random_run :: proc(run: string) -> bool {
+	if len(run) < 24 do return false
+	up, lo, di, hex_lo, hex_up := false, false, false, true, true
+	changes, pairs := 0, 0
+	prev: u8 = 0
+	for i in 0 ..< len(run) {
+		c := run[i]
+		cls: u8 = 0
+		switch {
+		case c >= 'A' && c <= 'Z': cls, up = 1, true
+		case c >= 'a' && c <= 'z': cls, lo = 2, true
+		case c >= '0' && c <= '9': cls, di = 3, true
+		}
+		if !(cls == 3 || (c >= 'a' && c <= 'f')) do hex_lo = false
+		if !(cls == 3 || (c >= 'A' && c <= 'F')) do hex_up = false
+		if cls != 0 && prev != 0 {
+			pairs += 1
+			if cls != prev do changes += 1
+		}
+		prev = cls
+	}
+	if hex_lo || hex_up do return len(run) > 40 && di && (up || lo)
+	return up && lo && di && pairs > 0 && f64(changes) >= TC_CT_RUN_MIN_CHANGES * f64(pairs)
+}
+
+// An END ... KEY----- line whose BEGIN line is not in the text (memory_redact took any whole key):
+// from it back over the base64 lines before it, a part of the key's body.
+@(private = "file")
+tc_ct_orphan_key_bodies :: proc(s: string) -> string {
+	out := s
+	from := 0
+	for {
+		k := strings.index(out[from:], "-----END ")
+		if k < 0 do return out
+		k += from
+		e := k + 9
+		for e < len(out) && out[e] != '\n' do e += 1
+		if !strings.contains(out[k:e], "KEY") {
+			from = e
+			continue
+		}
+		start := k
+		for start > 0 {
+			ls := start - 1
+			for ls > 0 && out[ls - 1] != '\n' do ls -= 1
+			line := strings.trim_right(out[ls:start - 1], "\r")
+			body := line != ""
+			for i in 0 ..< len(line) {
+				if !tc_ct_run_byte(line[i]) || line[i] == '_' || line[i] == '-' {
+					body = false
+					break
+				}
+			}
+			if !body do break
+			start = ls
+		}
+		out = strings.concatenate({out[:start], "[REDACTED PRIVATE KEY]", out[e:]}, context.temp_allocator)
+		from = start + len("[REDACTED PRIVATE KEY]")
+	}
 }
 
 @(private = "file")

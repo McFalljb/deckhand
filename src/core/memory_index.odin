@@ -508,14 +508,31 @@ memory_read_schema_version :: proc(db: ^sq.DB) -> string {
 	return ver
 }
 
+// What a core-thread read answers while only the sync worker may bring the index up to date.
+MEMORY_INDEX_UPDATING :: "memory index is updating; try again shortly"
+// A core-thread read-write open waits at most this long for the worker's write lock.
+@(private = "file")
+MEMORY_CORE_BUSY_MS :: 150
+
+// core_thread: a read-write open on the core thread (creating a missing index, memory_open's refresh
+// of one source). It waits MEMORY_CORE_BUSY_MS at most for a lock and never migrates or rebuilds an
+// existing index: that is the sync worker's (it answers MEMORY_INDEX_UPDATING and kicks the worker).
 @(private = "package")
-memory_open_db :: proc(path: string, from_worker := false) -> (db: ^sq.DB, err: string) {
+memory_open_db :: proc(path: string, from_worker := false, core_thread := false) -> (db: ^sq.DB, err: string) {
 	if path == "" do return nil, "data directory is not available"
 	if !ensure_0600_nofollow(path) do return nil, "refused to open memory index database (symlink or inaccessible)"
-	db, err = sq.open_readwrite(path)
+	db, err = sq.open_readwrite(path, busy_ms = core_thread ? MEMORY_CORE_BUSY_MS : 5000)
 	if err != "" do return nil, err
 	// Cap WAL growth at 8 MiB on RW connections so long-lived RO handles don't pin an unbounded -wal.
 	_ = sq.exec(db, "PRAGMA journal_size_limit = 8388608;")
+	if core_thread {
+		if v := memory_read_schema_version(db); v != "" && v != MEMORY_SCHEMA_VERSION {
+			sq.close(db)
+			memory_sync_mark_dirty()
+			_ = memory_sync_kick_if_needed(path)
+			return nil, MEMORY_INDEX_UPDATING
+		}
+	}
 
 	migrated, serr := memory_ensure_schema(db, in_tx = false)
 	if serr != "" {
@@ -621,6 +638,12 @@ memory_query_db_get :: proc(path: string, create_if_missing := true, min_schema_
 
 	memory_query_db_close()
 
+	// Only the sync worker migrates or rebuilds the index, so a read here never waits on its write
+	// transaction. The time this takes is logged when it is long.
+	t0 := time.tick_now()
+	defer if ms := time.duration_milliseconds(time.tick_since(t0)); ms > 50 {
+		log_fln("Deckhand: memory_index: opening the index on the core thread took %.0f ms", ms)
+	}
 	heap := runtime.heap_allocator()
 	if ok {
 		if ro, ro_err := sq.open_readonly_wal(path); ro_err == "" && ro != nil {
@@ -648,9 +671,15 @@ memory_query_db_get :: proc(path: string, create_if_missing := true, min_schema_
 	if !create_if_missing {
 		return nil, ok ? "memory index database is not at current schema version" : "memory index database does not exist"
 	}
+	// Behind, ahead or unreadable: the worker brings it up to date.
+	if ok {
+		memory_sync_mark_dirty()
+		_ = memory_sync_kick_if_needed(path)
+		return nil, MEMORY_INDEX_UPDATING
+	}
 
-	// Ensure DB exists and is migrated to MEMORY_SCHEMA_VERSION using a short RW open, then reopen RO.
-	rw, rw_err := memory_open_db(path)
+	// A missing index is created here (a short RW open), then reopened RO.
+	rw, rw_err := memory_open_db(path, core_thread = true)
 	if rw_err != "" do return nil, rw_err
 	sq.close(rw)
 
@@ -816,15 +845,17 @@ MEMORY_TOOL_CALLS_SCHEMA_SQL :: `
 		args TEXT NOT NULL DEFAULT '',
 		result TEXT
 	);
+	CREATE INDEX IF NOT EXISTS idx_call_text_ts ON call_text(ts_ms);
 	CREATE INDEX IF NOT EXISTS idx_call_text_result_ts ON call_text(ts_ms) WHERE result IS NOT NULL;
 `
 
-// call_text (tool_calls.odin) is one row per tool_calls row that has text: call_id is tool_calls.id,
-// result is NULL unless the call is an error or one of its neighbours from the last
-// CALL_TEXT_RESULT_DAYS. Deletes go through tool_calls' indexes (memory_delete_call_text_sql), so the
-// table needs none of its own. Batch, project, harness and role come by join:
-//   SELECT ct.args, ct.result, tc.batch_id, s.project_root, s.harness, s.role FROM call_text ct
-//   JOIN tool_calls tc ON tc.id = ct.call_id JOIN sources s ON s.source_id = tc.source_id
+// call_text (tool_calls.odin) is one row per tool_calls row from the last CALL_TEXT_ARGS_DAYS that
+// has text: call_id is tool_calls.id, result is NULL unless the call is an error or one of its
+// neighbours from the last CALL_TEXT_RESULT_DAYS. Deletes with their calls go through tool_calls'
+// indexes (memory_delete_call_text_sql); the expiries through its own two on ts_ms. Batch (unique
+// within a source), project, harness and role come by join:
+//   SELECT ct.args, ct.result, tc.source_id, tc.batch_id, s.project_root, s.harness, s.role
+//   FROM call_text ct JOIN tool_calls tc ON tc.id = ct.call_id JOIN sources s ON s.source_id = tc.source_id
 @(private = "file")
 memory_delete_call_text_sql :: proc(tool_calls_where: string) -> string {
 	return fmt.tprintf("DELETE FROM call_text WHERE call_id IN (SELECT id FROM tool_calls WHERE %s)", tool_calls_where)
@@ -924,11 +955,10 @@ memory_migrate_v12_to_v13 :: proc(db: ^sq.DB) -> string {
 	if err := sq.exec(db, "DROP TABLE IF EXISTS call_text;"); err != "" do return err
 	if err := memory_add_column_if_missing(db, "tool_calls", "batch_id", "INTEGER NOT NULL DEFAULT 0"); err != "" do return err
 	// An index without sources (a partial one, as tests make) has no session to give a role.
-	has_sources := false
-	if st, perr := sq.prepare(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sources'"); perr == "" && st != nil {
-		has_sources = sq.step(st) == sq.ROW
-		sq.finalize(st)
-	}
+	st, perr := sq.prepare(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sources'")
+	if perr != "" || st == nil do return perr != "" ? perr : "failed to inspect the memory index"
+	has_sources := sq.step(st) == sq.ROW
+	sq.finalize(st)
 	if has_sources {
 		if err := memory_add_column_if_missing(db, "sources", "role", "TEXT NOT NULL DEFAULT ''"); err != "" do return err
 		if err := sq.exec(db, MEMORY_SET_ROLE_SQL); err != "" do return err
@@ -2458,6 +2488,7 @@ memory_index_one :: proc(
 		}
 
 		result_cutoff_ms := now_s > CALL_TEXT_RESULT_DAYS * 86400 ? (now_s - CALL_TEXT_RESULT_DAYS * 86400) * 1000 : 0
+		args_cutoff_ms := now_s > CALL_TEXT_ARGS_DAYS * 86400 ? (now_s - CALL_TEXT_ARGS_DAYS * 86400) * 1000 : 0
 		for tc in stats_row.tool_call_rows {
 			// Never store ts_ms <= 0 (so every row participates in retention expiry).
 			eff_ts := tc.ts_ms > 0 ? tc.ts_ms : fallback_mtime_ms
@@ -2503,7 +2534,7 @@ memory_index_one :: proc(
 			if sq.step(stmts.ins_tc) != sq.DONE do continue
 
 			keep_result := tc.result != "" && eff_ts >= result_cutoff_ms
-			if tc.args == "" && !keep_result do continue
+			if (tc.args == "" && !keep_result) || eff_ts < args_cutoff_ms do continue
 			sq.reset(stmts.ins_ct); sq.clear_bindings(stmts.ins_ct)
 			sq.bind_int64(stmts.ins_ct, 1, sq.last_insert_rowid(db))
 			sq.bind_int64(stmts.ins_ct, 2, eff_ts)
@@ -3261,31 +3292,37 @@ memory_transcript_first_ts_ms :: proc(path: string) -> i64 {
 	return end > 0 ? tool_calls_parse_iso_ms(v[:end]) : 0
 }
 
-// The subagent role named by `<active_agent name="..."/>` in a transcript's first 16 KB (pi writes
-// it in the system message's sections, as JSON, so its quotes are escaped), or "". Stack buffers only.
+// The subagent role named by `<active_agent name="..."/>` in the first system or developer message
+// within a transcript's first 16 KB, as the parser reads it (subagent_extract_active_agent_tag, past
+// tags with no name), or "". pi writes the role before the sections that hold the tag, and the line
+// is longer than 16 KB, so the message is found by its role near the start of its line and its text
+// JSON-unescaped in place. Regular files only (memory_open_regular_fd: no FIFO hangs the worker).
 @(private = "package")
 memory_transcript_head_agent_role :: proc(path: string, alloc := context.temp_allocator) -> string {
-	cpath: [4096]u8
-	if len(path) == 0 || len(path) >= len(cpath) do return ""
-	copy(cpath[:], path)
-	fd := posix.open(cstring(&cpath[0]), {.NOFOLLOW, .CLOEXEC})
-	if fd < 0 do return ""
+	fd, _, ok := memory_open_regular_fd(path, check_cred = false)
+	if !ok do return ""
 	defer posix.close(fd)
 	buf: [16 * 1024]u8
 	n := posix.pread(fd, &buf[0], len(buf), 0)
 	if n <= 0 do return ""
-	head := string(buf[:n])
-	i := strings.index(head, "<active_agent")
-	if i < 0 do return ""
-	tag: [256]u8
-	tn := 0
-	for j := i; j < len(head) && tn < len(tag); j += 1 {
-		if head[j] == '\\' do continue
-		tag[tn] = head[j]
-		tn += 1
-		if head[j] == '>' do break
+	head := buf[:n]
+	for ls := 0; ls < len(head); {
+		le := ls
+		for le < len(head) && head[le] != '\n' do le += 1
+		line := head[ls:le]
+		pre := string(line[:min(len(line), 256)])
+		if strings.contains(pre, `"role":"system"`) || strings.contains(pre, `"role":"developer"`) {
+			w := 0
+			for r := 0; r < len(line); r += 1 {
+				if line[r] == '\\' && r + 1 < len(line) do r += 1
+				line[w] = line[r]
+				w += 1
+			}
+			return subagent_extract_active_agent_tag(string(line[:w]), alloc)
+		}
+		ls = le + 1
 	}
-	return subagent_extract_active_agent_tag(string(tag[:tn]), alloc)
+	return ""
 }
 
 // Fills session_stats.agent_role for subagent runs indexed before the parser read pi's sections,
@@ -3392,6 +3429,13 @@ memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: i
 			sq.bind_int64(du, 1, (now_unix - CALL_TEXT_RESULT_DAYS * 86400) * 1000)
 			sq.step(du)
 			sq.finalize(du)
+		}
+	}
+	if now_unix > CALL_TEXT_ARGS_DAYS * 86400 {
+		if dx, ex := sq.prepare_any(db, "DELETE FROM call_text WHERE ts_ms < ?1"); ex == "" && dx != nil {
+			sq.bind_int64(dx, 1, (now_unix - CALL_TEXT_ARGS_DAYS * 86400) * 1000)
+			sq.step(dx)
+			sq.finalize(dx)
 		}
 	}
 
@@ -5565,10 +5609,9 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		// on ANY refresh error — never fall through to returning the known-stale row.
 		memory_sync_mark_dirty()
 		{
-			rw_db, rw_err := memory_open_db(db_path)
+			rw_db, rw_err := memory_open_db(db_path, core_thread = true)
 			if rw_err != "" do return open_fail(caller, t0)
 			defer sq.close(rw_db)
-			sq.busy_timeout(rw_db, 150)
 			if berr := sq.begin_immediate(rw_db); berr != "" {
 				return open_fail(caller, t0)
 			}

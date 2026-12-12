@@ -784,7 +784,6 @@ review_run_timeout := REVIEW_RUN_TIMEOUT_DEFAULT
 
 @(private = "package")
 Review_Async_Run :: struct {
-	kind:             Review_Run_Kind,
 	full_inventory_bytes: int,
 	run_dir:          string,
 	prompt_path:      string,
@@ -851,10 +850,10 @@ review_run_seq: int // atomic
 @(private = "package")
 review_current_run: ^Review_Async_Run
 
-// Installs the production async Jobs-style launcher for end-of-session review runs.
+// Lets an explicit /learn queue runs on the shared Atlas runner (review_dispatch_internal).
 // Called at production startup in serve.odin and main.odin (NOT in unit tests by default).
 review_install_jobs_launcher :: proc() {
-	review_launch_hook = review_jobs_launch_spec
+	review_runner_installed = true
 	// Cases left "investigating" by a previous core process: their queued/running runs died with it.
 	_, _ = atlas_cases_reset_stale_investigations(time.now()._nsec / 1_000_000_000)
 }
@@ -1654,7 +1653,7 @@ atlas_runner_cancel_request :: proc(request_id: u64, closed: bool) -> bool {
 }
 
 // Terminates the in-flight run cleanly (joins its worker without applying unharvested proposals),
-// finalizes every queued run as stopped, and clears the legacy pending queue.
+// and finalizes every queued run as stopped.
 review_shutdown :: proc() {
 	sync.lock(&review_runner_mu)
 	r := review_current_run
@@ -1860,7 +1859,6 @@ review_jobs_launch_async :: proc(
 
 	alloc := runtime.heap_allocator()
 	r := new(Review_Async_Run, alloc)
-	r.kind = .Full
 	r.run_dir = strings.clone(run_dir, alloc)
 	r.prompt_path = fmt.aprintf("%s/prompt.md", run_dir, allocator = alloc)
 	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
@@ -1905,11 +1903,4 @@ review_jobs_launch_async :: proc(
 	pos, _, serr := atlas_runner_submit(r, .Learn, queue_key, 0)
 	if serr != "" do return false, 0, serr
 	return true, pos, ""
-}
-
-// Production /learn launcher marker: review_install_jobs_launcher installs it as review_launch_hook,
-// and review_dispatch_internal then queues the run on the shared runner (review_jobs_launch_async,
-// digest + spawn on the worker thread). It never spawns on the core thread itself.
-review_jobs_launch_spec :: proc(spec: Review_Job_Spec) -> (tokens_used: int, ok: bool, err: string) {
-	return 0, false, "review runs are queued through review_dispatch_internal on the shared Atlas runner"
 }

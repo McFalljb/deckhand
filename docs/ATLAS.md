@@ -969,7 +969,8 @@ controlled by the local user from the Atlas Page and CLI.
   - **On-demand problem investigation (`src/core/atlas_investigate.odin`, `atlas_investigate`, `set_investigator_model`):**
     local-user-only (`User_Here`, `long_running = true`, never broadcast) single-call tool-less
     investigation of one `prob_<tag>_<12hex>` problem on the shared `review_run_active` slot
-    (300 s timeout; per-session reviews wait in `review_pending_queue` rather than being dropped).
+    (300 s timeout; it queues on the shared Atlas runner, `atlas_runner_submit`, so it and an
+    explicit `/learn` wait their turn rather than being dropped).
     Requires `atlas_learns` on, `!learning_paused`, explicit `investigator_model` (zero silent
     fallback), and `pi` preflight (`ODIN_TEST && pi_path == ""` fails closed). Assembles a bounded,
     secret-redacted, bidi-stripped, fence-neutralised evidence pack (problem stats, 3-day vs.

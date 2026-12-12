@@ -289,6 +289,13 @@ Other files of the core and the window:
   added, removed or renamed, and when its link first learns its OS. A file that cannot be read gives no machines, and adding
   one is refused until it is fixed or removed. Their status, version and linger are not saved:
   each link finds them again.
+- `<data dir>/loop/findings.json` (`0600`): loop v4's findings (`src/core/loop_findings.odin`):
+  `{"version": 1, "findings": [{id, v, state, phase, …}]}`, at most 300 and 2 MiB; a Done one
+  goes 180 days after its last change, or sooner, oldest first, when the list or the file is full.
+  Every change bumps the finding's `v` and is written atomically; a state changes only by a move
+  the transition table lists. An entry that cannot be read is skipped and the file copied aside
+  (`.unreadable-<time>`) before the next write; one that cannot be read at all is moved aside; a
+  file from a newer Deckhand (`version` above 1) is read as far as it goes and copied aside too.
 - `<data dir>/machine-install/`: temporary downloads of an install or update on another machine
   (`machine_install`), removed when it ends and at the next start.
 - `<data dir>/core/`: the installed copies of Deckhand Core.app, `current` and `previous`, and

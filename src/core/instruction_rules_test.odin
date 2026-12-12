@@ -279,20 +279,32 @@ rule_decision_requires_unique_proposal_id :: proc(t: ^testing.T) {
 	store :: `{"version":1,"proposals":[
 		{"id":"shared","status":"pending","target_kind":"skill_or_mod","why":"first"},
 		{"id":"unique","status":"pending","target_kind":"skill_or_mod"},
-		{"id":"shared","status":"pending","target_kind":"skill_or_mod","why":"second"}
+		{"id":"shared","status":"pending","target_kind":"skill_or_mod","why":"second"},
+		{"id":"left","status":"pending","target_kind":"skill_or_mod"},
+		{"id":" left ","status":"pending","target_kind":"skill_or_mod"},
+		{"id":" right ","status":"pending","target_kind":"skill_or_mod"},
+		{"id":"right","status":"pending","target_kind":"skill_or_mod"},
+		{"id":" padded ","status":"pending","target_kind":"skill_or_mod"},
+		{"id":"other","status":"pending","target_kind":"skill_or_mod"}
 	],"rules":[]}`
 	ui := Caller{kind = .UI}
 	for reject in ([]bool{false, true}) {
 		if !testing.expect(t, tk_write(path, store), "seed recommendations") do return
-		r, _ := rule_approve_apply({proposal_id = "shared", reject = reject}, ui)
-		testing.expect(t, !r.ok && strings.contains(r.error, "ambiguous"), "neither decision may pick the first match")
+		for id in ([]string{"shared", " left ", "left", "right", " right ", " padded ", "padded"}) {
+			r, _ := rule_approve_apply({proposal_id = id, reject = reject}, ui)
+			testing.expectf(t, !r.ok && strings.contains(r.error, "ambiguous"), "must refuse decision for %q", id)
+		}
 		raw, exists, err := memory_read_text_nofollow(path)
 		testing.expect(t, exists && err == "" && raw == store, "ambiguous decision leaves the store unchanged")
 
-		unique, _ := rule_approve_apply({proposal_id = "unique", reject = reject}, ui)
-		testing.expect_value(t, ir_str(ir_parse_data(t, unique), "status"), reject ? "rejected" : "applied")
+		for id in ([]string{"unique", " other "}) {
+			unique, _ := rule_approve_apply({proposal_id = id, reject = reject}, ui)
+			data := ir_parse_data(t, unique)
+			testing.expect_value(t, ir_str(data, "proposal_id"), strings.trim_space(id))
+			testing.expect_value(t, ir_str(data, "status"), reject ? "rejected" : "applied")
+		}
 		list, _ := rule_list_apply({}, ui)
-		testing.expect_value(t, ir_int(ir_parse_data(t, list), "pending_count"), 2)
+		testing.expect_value(t, ir_int(ir_parse_data(t, list), "pending_count"), 7)
 	}
 }
 

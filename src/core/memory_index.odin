@@ -135,10 +135,9 @@ memory_fts_retention_days :: proc() -> int {
 memory_reset_incomplete_transcript_stamps :: proc() {
 	db_path := memory_db_path()
 	if db_path == "" || !os.exists(db_path) do return
-	rw_db, err := sq.open_readwrite(db_path)
+	rw_db, err := sq.open_readwrite(db_path, busy_ms = MEMORY_CORE_BUSY_MS) // the core thread
 	if err != "" || rw_db == nil do return
 	defer sq.close(rw_db)
-	sq.busy_timeout(rw_db, 150)
 	if sq.begin_immediate(rw_db) != "" do return
 	if sq.exec(rw_db, "UPDATE sources SET mtime_ns = 0, size = 0 WHERE kind = 'transcript' AND chunks_complete = 0 AND is_subagent = 0;") == "" {
 		_ = sq.commit(rw_db)
@@ -534,9 +533,13 @@ memory_open_db :: proc(path: string, from_worker := false, core_thread := false)
 		}
 	}
 
-	migrated, serr := memory_ensure_schema(db, in_tx = false)
+	migrated, serr := memory_ensure_schema(db, in_tx = false, no_migrate = core_thread)
 	if serr != "" {
 		sq.close(db)
+		if serr == MEMORY_INDEX_UPDATING {
+			memory_sync_mark_dirty()
+			_ = memory_sync_kick_if_needed(path)
+		}
 		return nil, serr
 	}
 	if migrated {
@@ -671,10 +674,13 @@ memory_query_db_get :: proc(path: string, create_if_missing := true, min_schema_
 	if !create_if_missing {
 		return nil, ok ? "memory index database is not at current schema version" : "memory index database does not exist"
 	}
-	// Behind, ahead or unreadable: the worker brings it up to date.
+	// Behind, ahead or unreadable: the worker brings it up to date. If its last pass could not open
+	// or migrate the index, say why (the kick still retries) rather than "updating" for ever.
 	if ok {
+		open_err := memory_sync_open_err()
 		memory_sync_mark_dirty()
 		_ = memory_sync_kick_if_needed(path)
+		if open_err != "" do return nil, fmt.tprintf("memory index could not be updated: %s", open_err)
 		return nil, MEMORY_INDEX_UPDATING
 	}
 
@@ -743,8 +749,10 @@ memory_read_meta_key :: proc(db: ^sq.DB, key: string) -> string {
 	return val
 }
 
-@(private = "file")
-memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err: string) {
+// no_migrate (the core thread): creates a missing schema but refuses, with MEMORY_INDEX_UPDATING,
+// to migrate or rebuild one at another version, judged by the read inside the write transaction.
+@(private = "package")
+memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false, no_migrate := false) -> (migrated: bool, err: string) {
 	// Fast read-only check: when schema is already at MEMORY_SCHEMA_VERSION, return without a write lock.
 	cur_ver := memory_read_schema_version(db)
 	if cur_ver == MEMORY_SCHEMA_VERSION do return false, ""
@@ -788,12 +796,14 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 
 		// Re-check inside BEGIN IMMEDIATE so concurrent openers serialize cleanly.
 		prev_ver = memory_read_schema_version(db)
+		if no_migrate && prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION do return false, MEMORY_INDEX_UPDATING
 		did_work, err = run_migration_body(db, prev_ver)
 		if err != "" do return false, err
 		if cerr := sq.commit(db); cerr != "" do return false, cerr
 		ok_tx = true
 	} else {
 		prev_ver = memory_read_schema_version(db)
+		if no_migrate && prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION do return false, MEMORY_INDEX_UPDATING
 		did_work, err = run_migration_body(db, prev_ver)
 		if err != "" do return false, err
 	}
@@ -2077,6 +2087,7 @@ Memory_Sync_Stats :: struct {
 	build_ms:      i64,
 	db_bytes:      i64,
 	budget_paused: bool,
+	open_failed:   bool, // the pass could not open or migrate the index
 }
 
 @(private = "file")
@@ -2834,6 +2845,7 @@ Memory_Sync_State :: struct {
 	last_db_path:           string, // heap
 	last_stats:             Memory_Sync_Stats,
 	last_err:               string, // heap
+	open_err:               string, // heap: the last pass's error when it could not open or migrate the index
 	active_job:             ^Memory_Sync_Job,
 	pending_job:            ^Memory_Sync_Job,
 	problem_snap_valid:     bool,
@@ -3047,6 +3059,8 @@ memory_sync_reset :: proc() {
 	memory_sync.last_db_path = ""
 	delete(memory_sync.last_err, heap)
 	memory_sync.last_err = ""
+	delete(memory_sync.open_err, heap)
+	memory_sync.open_err = ""
 	memory_sync.last_stats = {}
 	if memory_sync.active_job != nil {
 		memory_sync_job_free(memory_sync.active_job)
@@ -3453,7 +3467,10 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	}
 	t0 := time.tick_now()
 	db, oerr := memory_open_db(job.db_path, from_worker = true)
-	if oerr != "" do return stats, oerr
+	if oerr != "" {
+		stats.open_failed = true
+		return stats, oerr
+	}
 	defer sq.close(db)
 
 	memory_try_vacuum_if_needed(db)
@@ -3784,10 +3801,15 @@ memory_sync_worker :: proc() {
 
 		had_completed := false
 		sync.lock(&memory_sync.mu)
+		if err_copy != "" && err_copy != memory_sync.last_err {
+			log_fln("Deckhand: memory_index: sync pass failed: %s", err_copy)
+		}
 		delete(memory_sync.last_db_path, heap)
 		memory_sync.last_db_path = db_path_copy
 		delete(memory_sync.last_err, heap)
 		memory_sync.last_err = err_copy
+		delete(memory_sync.open_err, heap)
+		memory_sync.open_err = stats.open_failed ? strings.clone(err_copy, heap) : ""
 		memory_sync.last_stats = stats
 		memory_sync.completed_gen += 1
 		if err_copy == "" {
@@ -4082,6 +4104,14 @@ memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_
 		return "failed to start memory sync worker"
 	}
 	return ""
+}
+
+// The last pass's error when it could not open or migrate the index, else "". Temp.
+@(private = "file")
+memory_sync_open_err :: proc() -> string {
+	sync.lock(&memory_sync.mu)
+	defer sync.unlock(&memory_sync.mu)
+	return strings.clone(memory_sync.open_err, context.temp_allocator)
 }
 
 // Returns whether the background memory sync worker is currently running (zero disk I/O).
@@ -5610,6 +5640,7 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		memory_sync_mark_dirty()
 		{
 			rw_db, rw_err := memory_open_db(db_path, core_thread = true)
+			if rw_err == MEMORY_INDEX_UPDATING do return fail(rw_err), false
 			if rw_err != "" do return open_fail(caller, t0)
 			defer sq.close(rw_db)
 			if berr := sq.begin_immediate(rw_db); berr != "" {

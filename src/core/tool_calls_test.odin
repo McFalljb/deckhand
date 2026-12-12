@@ -2935,8 +2935,8 @@ tool_calls_call_text_secret_shapes :: proc(t: ^testing.T) {
 }
 
 // Only the sync worker migrates. A core-thread read of an index that is behind answers "updating"
-// at once, also while a writer holds the lock, and never migrates (the v13 migration drops
-// call_text) itself.
+// (checked by result, not time: the version and a stale call_text are untouched), also while a writer
+// holds the lock, and from memory_ensure_schema itself when told not to migrate. Once a worker runs, it migrates and the search works.
 @(test)
 tool_calls_core_thread_never_migrates :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -2944,10 +2944,11 @@ tool_calls_core_thread_never_migrates :: proc(t: ^testing.T) {
 	now_s := time.time_to_unix(time.now())
 	b := strings.builder_make()
 	fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"cm","timestamp":%q,"cwd":%q}}`+"\n", tc_iso_at(now_s - 60), env.proj)
+	fmt.sbprintf(&b, `{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"please run the cargo build"}}}}`+"\n", tc_iso_at(now_s - 60, 500))
 	tc_pi_turn(&b, now_s - 59, `{"type":"toolCall","id":"cm_1","name":"bash","arguments":{"command":"cargo build"}}`, {"cm_1", "err", "error: build failed"})
 	testing.expect(t, tk_write(fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-00-00_cm.jsonl", env.pi_agent), strings.to_string(b)))
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
-
+	memory_sync_wait()
 	memory_sync_shutdown() // no worker from here on: a kick starts none
 	db_path := memory_db_path()
 	raw, oerr := sq.open_readwrite(db_path)
@@ -2957,22 +2958,112 @@ tool_calls_core_thread_never_migrates :: proc(t: ^testing.T) {
 		CREATE TABLE call_text (call_id INTEGER PRIMARY KEY, ts_ms INTEGER, args TEXT, result TEXT);
 		INSERT INTO call_text(call_id, args) SELECT id, 'STALE' FROM tool_calls;
 		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');`), "")
+	untouched :: proc(t: ^testing.T, raw: ^sq.DB, what: string) {
+		testing.expectf(t, memory_read_schema_version(raw) == "12" && tc_q_int(raw, "SELECT COUNT(*) FROM call_text WHERE args = 'STALE'") > 0, "%s: the index was migrated", what)
+	}
 
 	search :: proc(t: ^testing.T, what: string) {
-		t1 := time.tick_now()
 		r := run_command(Memory_Search{query = "cargo"}, Caller{kind = .UI})
-		ms := time.duration_milliseconds(time.tick_since(t1))
-		testing.expectf(t, !r.ok && strings.contains(r.error, "updating") && ms < 500, "%s: search answers updating at once: ok=%v error=%q in %.0f ms", what, r.ok, r.error, ms)
+		testing.expectf(t, !r.ok && r.error == MEMORY_INDEX_UPDATING, "%s: search answers updating: ok=%v error=%q", what, r.ok, r.error)
 		o := run_command(Memory_Open{id = "x"}, Caller{kind = .UI})
-		testing.expectf(t, !o.ok && strings.contains(o.error, "updating"), "%s: open answers updating: %q", what, o.error)
+		testing.expectf(t, !o.ok && o.error == MEMORY_INDEX_UPDATING, "%s: open answers updating: %q", what, o.error)
 	}
 	testing.expect_value(t, sq.begin_immediate(raw), "")
 	testing.expect_value(t, sq.exec(raw, "INSERT OR REPLACE INTO meta(key, value) VALUES ('held', '1');"), "")
 	search(t, "writer holds the lock")
 	sq.rollback(raw)
 	search(t, "no writer")
+	untouched(t, raw, "core-thread reads")
+
+	// memory_ensure_schema told not to migrate refuses inside its transaction too.
+	{
+		rw2, _ := sq.open_readwrite(db_path, busy_ms = 150)
+		_, serr := memory_ensure_schema(rw2, no_migrate = true)
+		testing.expect_value(t, serr, MEMORY_INDEX_UPDATING)
+		sq.close(rw2)
+	}
+	untouched(t, raw, "memory_ensure_schema(no_migrate)")
+
+	// Recovery: a worker again; the next read kicks it, it migrates, and the search works.
+	memory_sync_reset()
+	memory_sync_cooldown = 0
+	search(t, "before the worker ran")
+	memory_sync_wait()
+	r := run_command(Memory_Search{query = "cargo"}, Caller{kind = .UI})
+	testing.expectf(t, r.ok, "after the worker migrated, search works: %q", r.error)
+	testing.expect_value(t, memory_read_schema_version(raw), MEMORY_SCHEMA_VERSION)
+}
+
+// memory_open's one-source refresh of a changed transcript answers "updating", not "not found",
+// when the file behind its still-current read handle has gone back a version.
+@(test)
+tool_calls_core_thread_open_refresh_updating :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "coreopen")
+	now_s := time.time_to_unix(time.now())
+	b := strings.builder_make()
+	fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"co","timestamp":%q,"cwd":%q}}`+"\n", tc_iso_at(now_s - 60), env.proj)
+	fmt.sbprintf(&b, `{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"please run the cargo build"}}}}`+"\n", tc_iso_at(now_s - 60, 500))
+	tc_pi_turn(&b, now_s - 59, `{"type":"toolCall","id":"co_1","name":"bash","arguments":{"command":"cargo build"}}`, {"co_1", "", "ok"})
+	path := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-00-00_co.jsonl", env.pi_agent)
+	testing.expect(t, tk_write(path, strings.to_string(b)))
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+	memory_sync_wait()
+	db_path := memory_db_path()
+	ro, _ := memory_query_db_get(db_path, create_if_missing = false)
+	if ro == nil do return
+	chunk := strings.clone(tc_q_text(ro, "SELECT chunk_id FROM chunks WHERE role = 'user' LIMIT 1"))
+	o := run_command(Memory_Open{id = chunk}, Caller{kind = .UI})
+	if !testing.expectf(t, o.ok, "open before: %q", o.error) do return
+
+	memory_sync_shutdown() // no worker from here on: a kick starts none
+	ro, _ = memory_query_db_get(db_path, create_if_missing = false) // cached at v13 from here on
+	if ro == nil do return
+	raw, _ := sq.open_readwrite(db_path)
+	defer sq.close(raw)
+	testing.expect_value(t, sq.exec(raw, "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');"), "")
+	testing.expect(t, tk_write(path, strings.concatenate({strings.to_string(b), `{"type":"session_info","name":"x"}` + "\n"}, context.temp_allocator)))
+	o = run_command(Memory_Open{id = chunk}, Caller{kind = .UI})
+	testing.expectf(t, !o.ok && o.error == MEMORY_INDEX_UPDATING, "open of a changed transcript: %q", o.error)
 	testing.expect_value(t, memory_read_schema_version(raw), "12")
-	testing.expect(t, tc_q_int(raw, "SELECT COUNT(*) FROM call_text WHERE args = 'STALE'") > 0)
+}
+
+// A worker that cannot bring the index up to date (here a call_text that is a view, so the v13
+// migration's DROP TABLE fails) is reported: reads answer with its error instead of "updating" for
+// ever, and recover once the worker can migrate.
+@(test)
+tool_calls_core_thread_reports_failed_upgrade :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "coreerr")
+	now_s := time.time_to_unix(time.now())
+	b := strings.builder_make()
+	fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"ce","timestamp":%q,"cwd":%q}}`+"\n", tc_iso_at(now_s - 60), env.proj)
+	fmt.sbprintf(&b, `{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"please run the cargo build"}}}}`+"\n", tc_iso_at(now_s - 60, 500))
+	testing.expect(t, tk_write(fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-00-00_ce.jsonl", env.pi_agent), strings.to_string(b)))
+	testing.expect(t, run_command(Memory_Rebuild{full = true}, Caller{kind = .UI}).ok)
+	memory_sync_wait()
+	memory_query_db_close()
+	db_path := memory_db_path()
+	raw, oerr := sq.open_readwrite(db_path)
+	if !testing.expect_value(t, oerr, "") do return
+	defer sq.close(raw)
+	testing.expect_value(t, sq.exec(raw, `DROP TABLE call_text;
+		CREATE VIEW call_text AS SELECT 1 AS call_id;
+		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '12');`), "")
+
+	r := run_command(Memory_Search{query = "cargo"}, Caller{kind = .UI})
+	testing.expectf(t, !r.ok && r.error == MEMORY_INDEX_UPDATING, "first read: %q", r.error)
+	memory_sync_wait()
+	r = run_command(Memory_Search{query = "cargo"}, Caller{kind = .UI})
+	testing.expectf(t, !r.ok && r.error != MEMORY_INDEX_UPDATING && strings.contains(r.error, "view"), "after the worker failed: %q", r.error)
+	testing.expect_value(t, memory_read_schema_version(raw), "12")
+
+	testing.expect_value(t, sq.exec(raw, "DROP VIEW call_text;"), "")
+	_ = run_command(Memory_Search{query = "cargo"}, Caller{kind = .UI}) // kicks a retry
+	memory_sync_wait()
+	r = run_command(Memory_Search{query = "cargo"}, Caller{kind = .UI})
+	testing.expectf(t, r.ok, "after the worker migrated: %q", r.error)
+	testing.expect_value(t, memory_read_schema_version(raw), MEMORY_SCHEMA_VERSION)
 }
 
 // Shell variable assignments in call_text: a command that only sets variables keeps its text, each

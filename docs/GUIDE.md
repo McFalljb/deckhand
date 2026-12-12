@@ -2771,7 +2771,8 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   search's tool index. `call_text` stays in this local file and is never given to an
   agent. The indexer fills it for transcripts changed in the last 30 days once after the upgrade,
   in its usual background passes. Only the indexer upgrades the index's schema: a search made
-  before it has answers that the index is updating—using deterministic path-hash source IDs,
+  before it has answers that the index is updating, or why the indexer could not upgrade it—using
+  deterministic path-hash source IDs,
   deduplicating `claude-bridge` mirror rows at read time without hiding Claude conversations from
   search, and excluding benign no-match exits from search tools (`rg`, `grep`, `pgrep`, `git grep`,
   `git diff --quiet`) so they do not inflate error streaks (streaming >16 MB transcripts up to

@@ -1669,7 +1669,7 @@ ledger_planned_linked_identities_survive_cold_load :: proc(t: ^testing.T) {
 }
 
 @(test)
-ledger_skill_publication_failure_keeps_only_baseline :: proc(t: ^testing.T) {
+ledger_skill_rejected_change_preserves_history_and_unsafe_rollback_backup :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := lt_tmp_dir("skill-fail")
 	defer os.remove_all(dir)
@@ -1677,18 +1677,16 @@ ledger_skill_publication_failure_keeps_only_baseline :: proc(t: ^testing.T) {
 	defer ledger_reset()
 	file := fmt.tprintf("%s/SKILL.md", dir)
 	testing.expect(t, lt_write_file(file, "before"))
-	lt_fail_at = 2
+	lt_fail_at = 1
 	ledger_write_fail_hook = lt_fail_write
 	cid, err := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false, patch = true)
 	testing.expect(t, cid == 0 && strings.contains(err, "injected"), err)
 	testing.expect_value(t, lt_read(file), "before")
 	ledger_reset(dir)
-	tracked, clean, _ := ledger_entry_verify("skill:example", file)
-	testing.expect(t, tracked && clean)
+	testing.expect(t, !ledger_has_entry("skill:example") && !os.exists(ledger_file_path()))
 	bdir := fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)
 	files, _ := os.read_all_directory_by_path(bdir, context.temp_allocator)
-	testing.expect_value(t, len(files), 1)
-	testing.expect_value(t, lt_read(fmt.tprintf("%s/%s", bdir, files[0].name)), "before")
+	testing.expect_value(t, len(files), 0)
 
 	// If the target changes after our write, even a failed save cannot
 	// authorize restoring stale inputs over the intervening edit.
@@ -1701,6 +1699,10 @@ ledger_skill_publication_failure_keeps_only_baseline :: proc(t: ^testing.T) {
 	_, err = skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false)
 	testing.expect(t, err != "")
 	testing.expect_value(t, lt_read(file), "intervening")
+	files, _ = os.read_all_directory_by_path(bdir, context.temp_allocator)
+	retained := false
+	for f in files do if lt_read(fmt.tprintf("%s/%s", bdir, f.name)) == "before" do retained = true
+	testing.expect(t, retained, "keep the original bytes if rollback is unsafe")
 }
 
 @(test)
@@ -2163,7 +2165,7 @@ ledger_producer_reader_limits_and_baseline_edit :: proc(t: ^testing.T) {
 }
 
 @(test)
-ledger_skill_intervening_baseline_and_memory_rollback :: proc(t: ^testing.T) {
+ledger_skill_intervening_install_and_memory_rollback :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	dir := lt_tmp_dir("intervening")
 	defer os.remove_all(dir)
@@ -2172,15 +2174,13 @@ ledger_skill_intervening_baseline_and_memory_rollback :: proc(t: ^testing.T) {
 	lt_edit_at_marker = fmt.tprintf("%s/a", dir)
 	defer lt_edit_at_marker = ""
 	testing.expect(t, lt_write_file(lt_edit_at_marker, "before"))
-	ledger_write_fail_hook = proc() -> bool {
-		if lt_fail_write() do return true
-		_ = lt_write_file(lt_edit_at_marker, "intervening")
+	memory_write_set_fail_hook(proc(path: string) -> bool {
+		if path == lt_edit_at_marker do _ = lt_write_file(path, "intervening")
 		return false
-	}
-	lt_fail_at = 2
+	})
 	_, err := skill_commit_ledger_and_sync(dir, lt_edit_at_marker, "note", "after", "before", true, "user", "edit", "edit", false)
-	testing.expect(t, err != "" && lt_read(lt_edit_at_marker) == "intervening", "skill changed during baseline")
-	ledger_write_fail_hook = nil
+	testing.expect(t, err != "" && lt_read(lt_edit_at_marker) == "intervening", "skill changed during staging")
+	memory_write_set_fail_hook(nil)
 	b := Memory_File_Batch{mem_dir = dir, caller = {kind = .UI}, link_pair = true}
 	for name in ([]string{"a", "b"}) {
 		file := fmt.tprintf("%s/%s", dir, name)
@@ -2267,4 +2267,51 @@ ledger_check_does_not_observe_failed_memory_install :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(err, "injected") && clean, err)
 	testing.expect(t, lt_read(ledger_file_path()) == body)
 	for i in 0 ..< b.count do testing.expect_value(t, lt_read(b.files[i].abs), "before")
+}
+
+@(test)
+ledger_file_exact_predecessor_and_absent_incarnation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("predecessor")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := fmt.tprintf("%s/note", dir)
+	item := Ledger_Record_Item{id = "note", kind = .Prompt, path = path}
+	testing.expect(t, lt_write_file(path, "old"))
+	_, ok, err := ledger_record_batch_internal([]Ledger_Record_Item{item})
+	testing.expect(t, ok, err)
+	testing.expect(t, lt_write_file(path, "external"))
+	cid, why := ledger_commit_files([]Ledger_File_Edit{{root = dir, item = item, exists = true, before = "external", after = "new", baseline_why = "baseline"}})
+	testing.expect(t, cid == 2, why)
+	ledger_reset(dir)
+	r, _ := apply_ledger_undo({change_id = cid}, {kind = .UI})
+	testing.expect(t, r.ok && lt_read(path) == "external", r.error)
+	_ = os.remove(path)
+	cid, why = ledger_commit_files([]Ledger_File_Edit{{root = dir, item = item, after = "fresh"}})
+	testing.expect(t, why == "", why)
+	r, _ = apply_ledger_undo({change_id = cid}, {kind = .UI})
+	testing.expect(t, !r.ok && lt_read(path) == "fresh", "a new unseeded file cannot inherit an old incarnation")
+}
+
+@(test)
+ledger_seeded_rejection_never_publishes_a_prefix :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("seeded")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := fmt.tprintf("%s/note", dir)
+	b := Memory_File_Batch{mem_dir = dir, caller = {kind = .UI}, seed_empty_baseline = true}
+	i, _ := memory_batch_load(&b, "note", path)
+	memory_batch_mark_dirty(&b, i, "text", "edit", true)
+	lt_edit_at_marker = path
+	defer lt_edit_at_marker = ""
+	ledger_write_fail_hook = proc() -> bool {return lt_read(lt_edit_at_marker) == "text"}
+	_, err := memory_batch_commit(&b, "user", "edit")
+	testing.expect(t, strings.contains(err, "injected") && !os.exists(path), err)
+	ledger_reset(dir)
+	testing.expect(t, !os.exists(ledger_file_path()) && !ledger_has_entry("memory:note"))
+	r, _ := apply_ledger_check({id = "memory:note"})
+	testing.expect(t, r.ok && strings.contains(r.data, `"out_of_band":[]`), r.data)
 }

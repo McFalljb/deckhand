@@ -1517,3 +1517,22 @@ mod_admission_precedes_install_approval_revert_and_overlay :: proc(t: ^testing.T
 	bytes, _ = os.read_entire_file(path, context.temp_allocator)
 	testing.expect(t, string(bytes) == body)
 }
+
+@(test)
+mod_rejected_install_restores_executable_digest :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	_ = mod_test_setup(t, "exe")
+	defer ledger_reset()
+	ui := Caller{kind = .UI}
+	proposal := Mod_Propose{id = "example", manifest_toml = "id = \"example\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n", init_lua = "return 1"}
+	if !testing.expect(t, run_command(proposal, ui).ok) do return
+	dir := mod_host.mods["example"].dir
+	file := fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE)
+	testing.expect(t, posix.chmod(strings.clone_to_cstring(file, context.temp_allocator), posix.S_IRWXU) == .OK)
+	before, _, _, _ := ledger_hash_path(dir)
+	ledger_write_fail_hook = proc() -> bool {return true}
+	proposal.init_lua = "return 2"
+	testing.expect(t, !run_command(proposal, ui).ok)
+	after, _, _, _ := ledger_hash_path(dir)
+	testing.expect(t, before == after, "executable mode participates in the directory digest")
+}

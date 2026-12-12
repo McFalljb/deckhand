@@ -1933,7 +1933,7 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 	if c.reset {
 		if prev_exists {
 			diff_s := fmt.tprintf("reset %s to built-in default", tp.rel_key)
-			cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user reset subagent profile to built-in default", diff_s)
+			cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user reset subagent profile to built-in default", diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
 			if !uok {
 				return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before reset"), false
 			}
@@ -1976,7 +1976,7 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 		if is_empty_file {
 			if prev_exists {
 				diff_s := fmt.tprintf("cleared %s to built-in default", tp.rel_key)
-				cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user cleared subagent profile", diff_s)
+				cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user cleared subagent profile", diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
 				if !uok {
 					return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before removal"), false
 				}
@@ -2276,7 +2276,7 @@ subagent_profile_delete_apply :: proc(c: Subagent_Profile_Delete, caller: Caller
 
 	why := is_builtin ? "user reset subagent profile to built-in default" : "user deleted custom subagent profile"
 	diff_s := is_builtin ? fmt.tprintf("reset %s to built-in default", tp.rel_key) : fmt.tprintf("deleted %s", tp.rel_key)
-	cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", why, diff_s)
+	cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", why, diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
 	if !uok {
 		return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before removal"), false
 	}

@@ -1429,6 +1429,7 @@ Ledger_Record_Plan :: struct {
 	admission: u64,
 	entries:   []Ledger_Entry,
 	items:     []Ledger_Record_Item,
+	reused:    []Ledger_Target, // verified, previously published snapshots
 	dropped:   [dynamic]string,
 }
 
@@ -1490,7 +1491,7 @@ ledger_plan_batch :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, contents
 }
 
 @(private = "package")
-ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, contents: []string, capacity: ^bool, directory_files: map[string]string) -> (plan: Ledger_Record_Plan, err: string) {
+ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, contents: []string, capacity: ^bool, directory_files: map[string]string, edits: []Ledger_File_Edit = nil, logical := false) -> (plan: Ledger_Record_Plan, err: string) {
 	if d.admission == 0 || d.admission != ledger_store.admission do return {}, "expired ledger admission"
 	defer if err != "" do ledger_store.admission += 1 // a rejected suffix invalidates its prefix
 	if contents != nil && len(contents) != len(items) do return {}, "missing ledger file contents"
@@ -1510,6 +1511,7 @@ ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, conten
 		items     = slice.clone(items, a),
 		dropped   = make([dynamic]string, a),
 	}
+	if edits != nil do plan.reused = make([]Ledger_Target, len(items), a)
 	cred: Ledger_Cred_Snap
 	if contents != nil do ledger_cred_snap_init(&cred)
 	defer if contents != nil do ledger_cred_snap_destroy(&cred)
@@ -1553,18 +1555,34 @@ ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, conten
 			change_id    = d.next_change_id + u64(i) + 1,
 		}
 		item.diff_summary = ledger_sanitize_text(item.diff_summary, LEDGER_CHANGE_DIFF_MAX)
-		if !is_dir do e.snapshot_path = ledger_snapshot_name(now)
+		if !is_dir && !logical do e.snapshot_path = ledger_snapshot_name(now)
+		if edits != nil && (edits[i].exists || edits[i].seed_empty) {
+			e.prev_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, edits[i].before, a)
+			e.prev_snapshot_path = ledger_snapshot_name(now)
+		}
 		for old in d.entries {
 			if old.id != e.id do continue
-			e.prev_hash = old.hash
 			if old.prev_snapshot_path != "" do append(&plan.dropped, old.prev_snapshot_path)
-			if !is_dir do e.prev_snapshot_path = old.snapshot_path
-			else if old.snapshot_path != "" do append(&plan.dropped, old.snapshot_path)
+			if edits == nil && !logical {
+				e.prev_hash = old.hash
+				if !is_dir do e.prev_snapshot_path = old.snapshot_path
+			} else if edits != nil && edits[i].exists && old.kind == e.kind && old.path == canon && old.hash == e.prev_hash && old.snapshot_path != "" {
+				// A matching id is insufficient. Only reuse an intact, readable
+				// snapshot of the exact bytes this producer is about to change.
+				path := fmt.tprintf("%s/%s", fs_real_resolve(ledger_backups_dir()), old.snapshot_path)
+				if t, why := ledger_capture_target(path); why == "" && t.digest == e.prev_hash && t.file.st_nlink == 1 {
+					e.prev_snapshot_path = old.snapshot_path
+					plan.reused[i] = t
+				}
+			}
+			if old.snapshot_path != "" && old.snapshot_path != e.prev_snapshot_path do append(&plan.dropped, old.snapshot_path)
 			break
 		}
 	}
 	ledger_apply_batch(d, plan, a)
-	if why := ledger_admit(d, capacity); why != "" do return {}, why
+	if !logical {
+		if why := ledger_admit(d, capacity); why != "" do return {}, why
+	}
 	return plan, ""
 }
 
@@ -1610,15 +1628,16 @@ ledger_publish_batch :: proc(plan: Ledger_Record_Plan) -> (err: string) {
 }
 
 @(private = "file")
-ledger_commit_prepared :: proc(plan: Ledger_Record_Plan, durable := false) -> (Ledger_Publication, string) {
+ledger_commit_prepared :: proc(plan: Ledger_Record_Plan, durable := false, baseline: Ledger_Record_Plan = {}) -> (Ledger_Publication, string) {
 	sync.lock(&ledger_store.mu)
 	defer sync.unlock(&ledger_store.mu)
-	if plan.admission != ledger_store.admission || ledger_store.data.next_change_id + 1 != plan.entries[0].change_id do return .Rejected, "ledger publication out of order"
+	if plan.admission != ledger_store.admission || ledger_store.data.next_change_id + 1 + u64(len(baseline.entries)) != plan.entries[0].change_id do return .Rejected, "ledger publication out of order"
 	owner := context.temp_allocator
 	arena: virtual.Arena
 	_ = virtual.arena_init_growing(&arena)
 	defer virtual.arena_destroy(&arena)
 	context.temp_allocator = virtual.arena_allocator(&arena)
+	if len(baseline.entries) > 0 do ledger_apply_batch(&ledger_store.data, baseline, ledger_arena_alloc_locked())
 	ledger_apply_batch(&ledger_store.data, plan, ledger_arena_alloc_locked())
 	outcome, why := ledger_commit_locked(durable)
 	return outcome, strings.clone(why, owner)
@@ -1649,6 +1668,7 @@ Ledger_File_Edit :: struct {
 	exists:       bool,
 	baseline_why: string,
 	seed_empty:   bool,
+	force_baseline: bool, // AGENTS.md records untracked and out-of-band input
 }
 
 @(private = "package")
@@ -1677,19 +1697,90 @@ ledger_plan_files :: proc(d: ^Ledger_Data, edits: []Ledger_File_Edit, capacity: 
 			return {}, "refused write outside producer directory"
 		}
 		items[i], contents[i] = f.item, f.after
-		if f.baseline_why == "" || (!f.exists && !f.seed_empty) || ledger_data_has_entry(d, f.item.id) do continue
+		if f.baseline_why == "" || (!f.exists && !f.seed_empty) || (!f.force_baseline && ledger_data_has_entry(d, f.item.id)) do continue
 		append(&bases, Ledger_Record_Item{id = f.item.id, kind = f.item.kind, path = path, who = "baseline", why = f.baseline_why, diff_summary = "baseline"})
 		append(&previous, f.before)
 	}
-	plan.baseline, err = ledger_plan_batch(d, bases[:], previous[:], capacity)
+	// Allocate the historical baseline handles, but never publish this intermediate image.
+	plan.baseline, err = ledger_plan_records(d, bases[:], previous[:], capacity, nil, logical = true)
 	if err != "" do return {}, err
-	plan.edit, err = ledger_plan_batch(d, items, contents, capacity)
+	plan.edit, err = ledger_plan_records(d, items, contents, capacity, nil, edits)
 	return
 }
 
-// Capture the whole input set before publishing a baseline. ledger_install
-// checks the pinned parent, inode and exact digest again after staging,
-// including after the baseline save. Never roll back an intervening edit.
+// No target (even an empty seed) is installed until every required
+// snapshot is written and verified. Keep the inode as well as its digest:
+// a later occupant of a reserved name is not ours to remove.
+@(private = "package")
+Ledger_File_Stage :: struct {
+	fd:      posix.FD,
+	created: [dynamic]Ledger_Target,
+	retain:  bool,
+}
+
+@(private = "package")
+ledger_end_files :: proc(stage: ^Ledger_File_Stage) {
+	if stage.fd < 0 do return
+	defer posix.close(stage.fd)
+	if stage.retain do return
+	for t in stage.created {
+		if ledger_matches_target(stage.fd, t) do posix.unlinkat(stage.fd, strings.clone_to_cstring(filepath.base(t.path), context.temp_allocator), {})
+	}
+}
+
+@(private = "package")
+ledger_stage_files :: proc(plan: Ledger_File_Plan, stage: ^Ledger_File_Stage) -> string {
+	stage.fd = -1
+	first := len(plan.baseline.entries) > 0 ? plan.baseline : plan.edit
+	if plan.edit.admission == 0 || plan.edit.admission != ledger_store.admission do return "expired ledger admission"
+	if first.entries[0].change_id != ledger_store.data.next_change_id + 1 do return "ledger publication out of order"
+	fd, ok, why := ledger_open_backups_dir()
+	if !ok do return why
+	stage.fd = fd
+	stage.created = make([dynamic]Ledger_Target, context.temp_allocator)
+	dir := fd_real_path(fd)
+	if dir == "" do return "cannot verify backup directory"
+	for e, i in plan.edit.entries {
+		for name, j in ([2]string{e.prev_snapshot_path, e.snapshot_path}) {
+			if name == "" do continue
+			if j == 0 && plan.edit.reused[i].path != "" {
+				if !ledger_matches_target(fd, plan.edit.reused[i]) do return "previous snapshot changed"
+				continue
+			}
+			body := j == 0 ? plan.edits[i].before : plan.edits[i].after
+			digest := j == 0 ? e.prev_hash : e.hash
+			cname := strings.clone_to_cstring(name, context.temp_allocator)
+			bak := posix.openat(fd, cname, {.RDWR, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
+			if bak < 0 do return "cannot create backup snapshot"
+			defer posix.close(bak)
+			saved := ledger_write_all_fd(bak, transmute([]u8)body) && posix.fsync(bak) == .OK
+			st: posix.stat_t
+			if posix.fstat(bak, &st) != .OK || !ledger_same_file(fd, cname, st) || st.st_nlink != 1 do return "backup snapshot changed"
+			if !saved {
+				posix.unlinkat(fd, cname, {})
+				return "cannot save backup snapshot"
+			}
+			t, err := ledger_capture_target(fmt.tprintf("%s/%s", dir, name))
+			if err != "" || t.digest != digest || t.file.st_dev != st.st_dev || t.file.st_ino != st.st_ino do return "cannot verify backup snapshot"
+			append(&stage.created, t)
+		}
+	}
+	if posix.fsync(fd) != .OK do return "cannot sync backup snapshots"
+	return ""
+}
+
+@(private = "package")
+ledger_publish_files :: proc(plan: Ledger_File_Plan, stage: ^Ledger_File_Stage) -> string {
+	for t in plan.edit.reused do if t.path != "" && !ledger_matches_target(stage.fd, t) do return "previous snapshot changed"
+	for t in stage.created do if !ledger_matches_target(stage.fd, t) do return "backup snapshot changed"
+	outcome, why := ledger_commit_prepared(plan.edit, baseline = plan.baseline)
+	if outcome == .Rejected do return fmt.tprintf("cannot save ledger: %s", why)
+	stage.retain = true
+	ledger_drop_unused(plan.baseline.dropped[:])
+	ledger_drop_unused(plan.edit.dropped[:])
+	return ""
+}
+
 @(private = "package")
 ledger_execute_files :: proc(plan: Ledger_File_Plan) -> (failure: string) {
 	defer if failure != "" && ledger_store.admission == plan.edit.admission do ledger_store.admission += 1
@@ -1709,32 +1800,28 @@ ledger_execute_files :: proc(plan: Ledger_File_Plan) -> (failure: string) {
 		want := f.exists ? ledger_payload_hash(LEDGER_FILE_DOMAIN, f.before, context.temp_allocator) : "missing"
 		if original[i].digest != want do return "file changed before write"
 	}
-	failed :: proc(plan: Ledger_File_Plan, original, installed: []Ledger_Target, why: string) -> string {
-		partial := false
-		#reverse for target, i in installed {
-			if target.path == "" do continue
-			if ledger_rollback(target, original[i], plan.edits[i].before) != "" do partial = true
-		}
-		if partial do return fmt.tprintf("%s; partial write: cannot safely restore original files", why)
-		return why
-	}
-	for e in plan.baseline.entries {
-		for f, i in plan.edits {
-			if f.item.id != e.id || f.exists do continue
-			err: string
-			installed[i], err = ledger_install(original[i], "")
-			if err != "" do return failed(plan, original, installed, err)
-		}
-	}
-	if why := ledger_publish_batch(plan.baseline); why != "" do return failed(plan, original, installed, why)
+	stage: Ledger_File_Stage
+	why := ledger_stage_files(plan, &stage)
+	defer ledger_end_files(&stage)
+	if why != "" do return why
 	for f, i in plan.edits {
-		t := installed[i].path == "" ? original[i] : installed[i]
-		target, why := ledger_install(t, f.after)
-		if target.path != "" do installed[i] = target
-		if why != "" do return failed(plan, original, installed, why)
+		installed[i], why = ledger_install(original[i], f.after)
+		if why != "" do break
 	}
-	if why := ledger_publish_batch(plan.edit); why != "" do return failed(plan, original, installed, why)
-	return ""
+	if why == "" {
+		for t in installed {
+			why = ledger_confirm_target(t)
+			if why != "" do break
+		}
+	}
+	if why == "" do why = ledger_publish_files(plan, &stage)
+	if why == "" do return ""
+	#reverse for target, i in installed {
+		if target.path == "" do continue
+		if ledger_rollback(target, original[i], plan.edits[i].before) != "" do stage.retain = true
+	}
+	if stage.retain do return fmt.tprintf("%s; partial write: cannot safely restore original files, backups retained", why)
+	return why
 }
 
 // Release the detached draft after each ordinary write, even inside a sweep.
@@ -2030,7 +2117,7 @@ ledger_publish_drop :: proc(plan: Ledger_Drop) -> string {
 @(private = "package")
 ledger_record_undoable_removal_internal :: proc(
 	id: string, kind: Ledger_Kind, path, who, why, diff_summary: string,
-	archive_path := "", archive_body := "",
+	archive_path := "", archive_body := "", expected_hash := "",
 ) -> (cid: u64, ok: bool, err: string) {
 	d, begin_err := ledger_begin_admission()
 	defer ledger_end_admission()
@@ -2040,6 +2127,7 @@ ledger_record_undoable_removal_internal :: proc(
 	original, target_err := ledger_capture_target(canon)
 	if target_err != "" do return 0, false, target_err
 	if original.digest == "missing" do return 0, false, "missing"
+	if expected_hash != "" && original.digest != expected_hash do return 0, false, "profile changed before removal"
 	if original.file.st_size > LEDGER_BACKUP_MAX do return 0, false, "file exceeds backup snapshot size cap"
 	pfd := ledger_pin_parent(original)
 	if pfd < 0 do return 0, false, "removal target directory changed"
@@ -2789,7 +2877,7 @@ ledger_restore_hash :: proc(fd: posix.FD, st: posix.stat_t, limit: i64, dest: po
 ledger_same_file :: proc(pfd: posix.FD, name: cstring, expected: posix.stat_t) -> bool {
 	st: posix.stat_t
 	return posix.fstatat(pfd, name, &st, {.SYMLINK_NOFOLLOW}) == .OK && posix.S_ISREG(st.st_mode) &&
-	       st.st_dev == expected.st_dev && st.st_ino == expected.st_ino && st.st_size == expected.st_size &&
+	       st.st_dev == expected.st_dev && st.st_ino == expected.st_ino && st.st_size == expected.st_size && st.st_mode == expected.st_mode &&
 	       st.st_mtim.tv_sec == expected.st_mtim.tv_sec && st.st_mtim.tv_nsec == expected.st_mtim.tv_nsec
 }
 
@@ -2861,7 +2949,7 @@ ledger_confirm_target :: proc(t: Ledger_Target) -> string {
 // A non-empty returned path means the rename happened, even if subsequent
 // confirmation failed. Callers may only undo that exact installation.
 @(private = "package")
-ledger_install :: proc(t: Ledger_Target, body: string, backup: posix.FD = -1, expected := "") -> (installed: Ledger_Target, err: string) {
+ledger_install :: proc(t: Ledger_Target, body: string, backup: posix.FD = -1, expected := "", restore_mode: posix.mode_t = {}) -> (installed: Ledger_Target, err: string) {
 	pfd := ledger_pin_parent(t)
 	if pfd < 0 do return {}, "target directory changed"
 	defer posix.close(pfd)
@@ -2888,6 +2976,10 @@ ledger_install :: proc(t: Ledger_Target, body: string, backup: posix.FD = -1, ex
 		if len(body) > LEDGER_BACKUP_MAX do return {}, "file exceeds backup snapshot size cap"
 		want = ledger_payload_hash(LEDGER_FILE_DOMAIN, body, context.temp_allocator)
 		if !ledger_write_all_fd(tfd, transmute([]u8)body) do return {}, "cannot write staged file"
+		if restore_mode != {} {
+			mode := (restore_mode & {.IXUSR, .IRGRP, .IROTH}) | {.IRUSR, .IWUSR}
+			if posix.fchmod(tfd, mode) != .OK do return {}, "cannot restore original permissions"
+		}
 		if hook := memory_write_get_fail_hook(); hook != nil && hook(t.path) do return {}, "injected memory write failure"
 	}
 	st: posix.stat_t
@@ -2908,7 +3000,7 @@ ledger_rollback :: proc(installed, original: Ledger_Target, previous: string) ->
 	if installed.path == "" || installed.path != original.path || installed.parent.st_dev != original.parent.st_dev || installed.parent.st_ino != original.parent.st_ino do return "missing installation identity"
 	if original.digest != "missing" {
 		if ledger_payload_hash(LEDGER_FILE_DOMAIN, previous, context.temp_allocator) != original.digest do return "rollback bytes changed"
-		_, err := ledger_install(installed, previous)
+		_, err := ledger_install(installed, previous, restore_mode = original.file.st_mode)
 		return err
 	}
 	fd := ledger_pin_parent(installed)

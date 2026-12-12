@@ -198,6 +198,9 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	if strings.has_prefix(command_type(cmd), "machine_") do testing.expectf(t, who == .User_Here, "%s: a machine_* command is this Mac's user's (who %v)", row, who)
 	if row == "copy_control_token" do testing.expectf(t, who == .User_Here, "%s: a control token is this Mac's user's (who %v)", row, who)
 	if who == .Report do refused(t, row, cells, "a pi tab's report", "hub", "lhub", "web")
+	// a mod, whatever its caps: nothing above its ceiling, nothing denied to mods (mod_caller.odin)
+	if who != .Query && who != .Anyone && who != .Own_Session do refused(t, row, cells, "above a mod's ceiling", "modall", "mod")
+	for d in MOD_DENIED_COMMANDS do if d == command_type(cmd) do refused(t, row, cells, "denied to mods", "modall", "mod")
 }
 
 @(test)

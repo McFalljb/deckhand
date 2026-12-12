@@ -50,105 +50,18 @@ mod_command_matrix_exhaustive :: proc(t: ^testing.T) {
 	}
 }
 
-// Hard ceiling: even with ALL Mod_Caps set, .Mod is ALWAYS refused every .User, .User_Here,
-// .Internal, .Bridge, .Claude, .Report, and .User_Control command (and every MOD_DENIED_COMMANDS).
+// A .Mod caller with no mod_id is refused everything, fail closed (a script cannot be one). Which
+// mod may run which command is the authority matrix's (tests/authority/matrix.golden); what a mod
+// lists and describes, its namespace and mod.action are tests/cmd/mod_caller.cmd.
 @(test)
-mod_hard_ceiling_enforced :: proc(t: ^testing.T) {
-	all_mod := Caller{kind = .Mod, mod_id = "super-mod", mod_caps = MOD_CAPS_ALL}
-	u := runtime.type_info_base(type_info_of(Command)).variant.(runtime.Type_Info_Union)
-
-	for vt in u.variants {
-		cmd: Command
-		reflect.set_union_variant_typeid(any{&cmd, typeid_of(Command)}, vt.id)
-		name := command_type(cmd)
-		spec := command_spec(name)
-		if !testing.expectf(t, spec != nil, "%v has no COMMAND_SPECS row", vt.id) do continue
-		if !mod_who_allowed(spec.who) {
-			testing.expectf(t, !caller_may(all_mod, cmd), "hard ceiling breached: .Mod with ALL caps allowed %q (who=%v)", name, spec.who)
-			testing.expectf(t, !caller_may_list(all_mod, spec^), "hard ceiling breached in list: .Mod with ALL caps sees %q (who=%v)", name, spec.who)
-		}
-	}
-
-	// Explicit spot-checks on high-privilege commands
-	high_priv := []Command {
-		Set_Web_Access{on = true},
-		Web_Pair{},
-		Copy_Control_Token{},
-		Machine_Add{target = "box"},
-		Pi_Handoff{},
-		Set_Agent_Model{model = "x/y"},
-		Set_Confirm_Policy{caller = .Mod, class = .Delete, mode = .Auto},
-		Set_Claude_Default_Flags{skip_permissions = true},
-		Panel_Set{tab_id = 1, panel = "p"},
-		Panel_Remove{tab_id = 1, panel = "p"},
-		Pi_Status_Update{tab_id = 1},
-		Claude_Session_Report{tab_id = 1, session_id = "s"},
-		Restore_Path{id = "1"},
-		Quit{},
-		Set_Home{open = true},
-		Start_Home{},
-		Mod_Action{mod_id = "other", action_id = "click"},
-	}
-	for cmd in high_priv {
-		testing.expectf(t, !caller_may(all_mod, cmd), "expected .Mod with ALL caps refused %s", command_type(cmd))
-	}
-
-	// .Mod with empty/invalid mod_id is refused everything (fail closed)
+mod_without_id_fails_closed :: proc(t: ^testing.T) {
 	bad_mod := Caller{kind = .Mod, mod_id = "", mod_caps = MOD_CAPS_ALL}
 	testing.expect(t, !caller_may(bad_mod, Get_State{}), "empty mod_id must be refused even get_state")
 	testing.expect(t, !caller_may_list(bad_mod, command_spec("get_state")^), "empty mod_id must not list get_state")
 }
 
-// Capability scoping: .Read_State mod sees and can run only .Read_State commands;
-// memory_search all_accounts is strictly refused for .Mod.
-@(test)
-mod_capability_scoping_and_discovery :: proc(t: ^testing.T) {
-	reader := Caller{kind = .Mod, mod_id = "reader", mod_caps = {.Read_State}}
-
-	// Allowed with .Read_State
-	testing.expect(t, caller_may(reader, Get_State{}))
-	testing.expect(t, caller_may(reader, List_Commands{}))
-	testing.expect(t, caller_may(reader, Describe{command = "get_state"}))
-	testing.expect(t, caller_may(reader, Memory_Search{query = "hello"}))
-	testing.expect(t, caller_may(reader, Memory_Open{id = "mem_0123456789abcdef"}))
-
-	// Memory search all_accounts is strictly local-user only: refused even with ALL caps
-	testing.expect(t, !caller_may(reader, Memory_Search{query = "hello", all_accounts = true}))
-	testing.expect(t, !caller_may(Caller{kind = .Mod, mod_id = "reader", mod_caps = MOD_CAPS_ALL}, Memory_Search{query = "hello", all_accounts = true}))
-
-	// Refused without corresponding caps
-	testing.expect(t, !caller_may(reader, Focus_Tab{tab_id = 1}))
-	testing.expect(t, !caller_may(reader, Send_Text{tab_id = 1, text = "hi"}))
-	testing.expect(t, !caller_may(reader, Close_Tab{tab_id = 1}))
-	testing.expect(t, !caller_may(reader, Create_File{path = "/tmp/x"}))
-	testing.expect(t, !caller_may(reader, Browser_Open{session = 1, url = "https://example.com"}))
-	testing.expect(t, !caller_may(reader, Mod_Command{cmd_type = "mod.reader.ping"}))
-
-	// list_commands and describe expose ONLY .Read_State commands for `reader`
-	lr := run_command(List_Commands{}, reader)
-	testing.expect(t, lr.ok, lr.error)
-	v, jerr := jg.parse_string(lr.data, .JSON, true, context.temp_allocator)
-	testing.expect(t, jerr == nil)
-	cmds := v.(json.Object)["commands"].(json.Array)
-	testing.expect(t, len(cmds) > 0)
-	for item in cmds {
-		cname := item.(json.Object)["type"].(json.String)
-		spec := command_spec(cname)
-		testing.expectf(t, spec != nil, "listed unknown command %q", cname)
-		cap, ok := mod_cap_for_command(cname, spec.who)
-		testing.expectf(t, ok && cap == .Read_State, "reader list_commands exposed non-Read_State command %q (cap=%v, ok=%v)", cname, cap, ok)
-	}
-
-	// describe allows get_state, refuses focus_tab and set_web_access
-	dr_ok := run_command(Describe{command = "get_state"}, reader)
-	testing.expect(t, dr_ok.ok, dr_ok.error)
-	dr_focus := run_command(Describe{command = "focus_tab"}, reader)
-	testing.expect(t, !dr_focus.ok, "reader describe must refuse focus_tab")
-	dr_web := run_command(Describe{command = "set_web_access"}, reader)
-	testing.expect(t, !dr_web.ok, "reader describe must refuse set_web_access")
-}
-
-// mod.<id>.* namespace parsing, anti-shadowing, size cap, and default log/event redaction.
+// mod.<id>.* args never in a log line or an event (unredacted encodings too), kept on the wire;
+// core commands never shadowed. Names and the size cap: tests/cmd/mod_caller.cmd.
 @(test)
 mod_command_namespace_and_redaction :: proc(t: ^testing.T) {
 	// Valid mod.<id>.<action> parses cleanly
@@ -191,20 +104,6 @@ mod_command_namespace_and_redaction :: proc(t: ^testing.T) {
 	testing.expect_value(t, back.(Mod_Command).cmd_type, "mod.my_mod.ping")
 	testing.expect(t, strings.contains(back.(Mod_Command).args, `"token":"SUPER_SECRET_12345"`) && strings.contains(back.(Mod_Command).args, `"n":7`), "parsed wire args preserve all fields")
 
-	// Invalid mod.<id>.* names rejected
-	for bad in ([]string{
-		`{"type":"mod."}`,
-		`{"type":"mod.onlyone"}`,
-		`{"type":"mod.a.b.c"}`,
-		`{"type":"mod.BadCase.act"}`,
-		`{"type":"mod.a.-bad"}`,
-		`{"type":"mod.a/b.act"}`,
-		`{"type":"mod.a.act","args":"not_an_object"}`,
-	}) {
-		_, e := parse_command(bad, context.temp_allocator)
-		testing.expectf(t, e != "", "expected parse error for %s", bad)
-	}
-
 	// Anti-shadowing: core commands and mod.action / mod.command cannot be parsed as mod.<id>.*
 	_, _, shadow_action := mod_command_parse_type("mod.action")
 	testing.expect(t, !shadow_action)
@@ -212,47 +111,17 @@ mod_command_namespace_and_redaction :: proc(t: ^testing.T) {
 	testing.expect(t, !shadow_cmd)
 	_, _, shadow_core := mod_command_parse_type("get_state")
 	testing.expect(t, !shadow_core)
-
-	// Size cap (>64 KiB args refused)
-	big := fmt.tprintf(`{{"type":"mod.my_mod.big","args":{{"blob":"%s"}}}}`, strings.repeat("x", MOD_ARGS_MAX + 10, context.temp_allocator))
-	_, big_err := parse_command(big, context.temp_allocator)
-	testing.expectf(t, big_err != "", "expected 64 KiB cap error, got none")
 }
 
 // Critical #191 invariant ("A mod acts as itself"):
 // .UI sending mod.action NEVER executes an embedded core command (e.g. set_web_access)
 // under .UI privileges; it only validates mod_id/action_id and emits Mod_Action_Event.
 @(test)
-mod_action_ui_isolation :: proc(t: ^testing.T) {
-	before_web := state.settings.web_access
-	defer state.settings.web_access = before_web
-	state.settings.web_access = false
+mod_action_emits_its_event :: proc(t: ^testing.T) {
 	seq_before := event_current_seq()
-
-	// .UI clicks a mod button whose action_id happens to match a privileged core command name
 	r := run_command(Mod_Action{mod_id = "untrusted-mod", action_id = "set_web_access", payload_len = 12}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
-	testing.expect(t, !state.settings.web_access, "mod.action from .UI must NEVER execute set_web_access")
 	testing.expect(t, event_current_seq() > seq_before, "mod.action emits a mod.action event")
-	testing.expect(t, strings.contains(r.data, `"mod_id":"untrusted-mod"`))
-	testing.expect(t, strings.contains(r.data, `"action_id":"set_web_access"`))
-
-	// Invalid mod_id / action_id refused
-	r_bad := run_command(Mod_Action{mod_id = "../evil", action_id = "click"}, {kind = .UI})
-	testing.expect(t, !r_bad.ok)
-
-	// Only .UI (and .Internal) may dispatch mod.action: .Script, .Control, .Panel, and .Mod are refused
-	for non_ui in ([]Caller{
-		{kind = .Script},
-		{kind = .Control},
-		{kind = .Panel, tab_id = 1},
-		{kind = .Mod, mod_id = "attacker", mod_caps = MOD_CAPS_ALL},
-	}) {
-		rn := run_command(Mod_Action{mod_id = "other", action_id = "click"}, non_ui)
-		testing.expectf(t, !rn.ok && rn.error == "not allowed for this caller", "caller %v should be refused mod.action, got %v", non_ui.kind, rn)
-	}
-
-	// Event JSON shape check
 	ev_json := event_json(Mod_Action_Event{seq = 7, mod_id = "my_mod", action_id = "refresh", payload_len = 5, caller = .UI})
 	testing.expect(t, strings.contains(ev_json, `"event":"mod.action"`))
 	testing.expect(t, strings.contains(ev_json, `"mod_id":"my_mod"`))
@@ -261,23 +130,12 @@ mod_action_ui_isolation :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ev_json, `"caller":"ui"`))
 }
 
-// Fix 1: mod.<id>.* namespace is isolated to caller.mod_id for .Mod callers.
+// Defense in depth: mod_command_apply itself refuses another mod's namespace (run_command's gate
+// refuses it first: tests/cmd/mod_caller.cmd).
 @(test)
-mod_command_namespace_isolation :: proc(t: ^testing.T) {
+mod_command_apply_refuses_another_namespace :: proc(t: ^testing.T) {
 	mod_a := Caller{kind = .Mod, mod_id = "mod-a", mod_caps = {.Display}}
-	own := Mod_Command{cmd_type = "mod.mod-a.ping", args = `{"x":1}`}
-	other := Mod_Command{cmd_type = "mod.mod-b.ping", args = `{"x":1}`}
-
-	testing.expect(t, caller_may(mod_a, own), "mod-a may call mod.mod-a.ping")
-	testing.expect(t, !caller_may(mod_a, other), "mod-a must be refused mod.mod-b.ping")
-
-	r_own := run_command(own, mod_a)
-	testing.expect(t, r_own.ok, r_own.error)
-	r_other := run_command(other, mod_a)
-	testing.expect(t, !r_other.ok && r_other.error == "not allowed for this caller", "run_command must refuse cross-mod command")
-
-	// Defense-in-depth: direct mod_command_apply also refuses cross-mod call
-	r_direct, _ := mod_command_apply(other, mod_a)
+	r_direct, _ := mod_command_apply(Mod_Command{cmd_type = "mod.mod-b.ping", args = `{"x":1}`}, mod_a)
 	testing.expect(t, !r_direct.ok, "mod_command_apply must refuse cross-mod call directly")
 }
 

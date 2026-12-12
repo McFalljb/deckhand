@@ -15,7 +15,8 @@ package core
 //                           its count of words (Tr_Verb); any other is the script's mistake
 //   as CALLER               ui | ui:web | ui:hub | control | control:hub | control:TAB (bound to a tab
 //                           there is, as Atlas's control token) | script | internal | panel:TAB[:claude] |
-//                           app:TAB | mod:ID[:CAP,CAP..] (Mod_Cap names, all: every one; default display)
+//                           app:TAB | mod:ID[:CAP,CAP..] (Mod_Cap names, all: every one; default display) |
+//                           mod:ID:token (the mod's own socket token, its host's: revoked, refused)
 //   > JSON                  run as the caller; $rep(N,TEXT) is TEXT N times, comma-joined (%d = 1..N;
 //                           TEXT ends at the first `)` and must be whole: no `)` inside it; in a
 //                           fixture, set, show or check line too); $last(PATH) the field at PATH of
@@ -30,7 +31,8 @@ package core
 //   $HOME                   in any line: the fixture home
 //   each C1 C2 .. > JSON    the same command as each caller in turn
 //   set NAME ARGS           a named poke (TR_SETS), else `set PATH VALUE`: a State field by path
-//                           (layout.left_width, tab:101.status, session:5.title); enums by name.
+//                           (layout.left_width, tab:101.status, session:5.title, project:3.missing);
+//                           enums by name.
 //                           When it changed State, after_change runs (commands.odin), as after a
 //                           command that changed it
 //   show NAME ARGS          a read-only view (TR_SHOWS)
@@ -51,7 +53,8 @@ package core
 //                           script's start: <now>, <now-3m>, <now:s>; `(changed)` after it when it
 //                           moved but reads the same
 //   ! STUB ...              what left the core through a stub (the pi bridge, an OS notification)
-//   @ FILE path = value     a file under the fixture home changed (JSON files field by field)
+//   @ FILE path = value     a file under the fixture home changed (JSON files field by field;
+//                           a symlink: `@ FILE -> TARGET`, never followed)
 //   FAILED: ...             a mistake in the script (an unknown verb, caller, fixture, number...),
 //                           a check or a never, the replica refusing or writing a section back
 //                           differently, a layout audit's problem. The test fails whatever the golden
@@ -101,6 +104,7 @@ Tr :: struct {
 	masks:     [dynamic]Tr_Mask, // mask NAME REGEX: what is random (a backup's name) written as <NAME>
 	last:      map[string]string, // the data of the last reply that had some, flattened ($last(PATH))
 	files_shown: [dynamic]string, // files GLOB..: the files under the home `@` lines write (-GLOB: not those)
+	mod_tokens: map[string]u64, // mod:ID:token: the token the mods' host minted for that mod, at its first use
 }
 
 // The stubs $sent names: the action-items bridge's request, Send now's prompt's request, the last
@@ -152,6 +156,8 @@ TR_AREAS := [?]proc() -> Tr_Area {
 	tr_area_window,
 	tr_area_notify,
 	tr_area_comments,
+	tr_area_mods,
+	tr_area_archive,
 }
 
 // The script running (an area's stubs write under its line).
@@ -233,6 +239,7 @@ TR_FIXTURES := [?]Tr_Verb {
 		else if "n" not_in kv do tk_write(fmt.tprintf("%s/%s", tr.home, args[0]), args[1])
 		else if p := fmt.tprintf(args[0], 0); p == args[0] || strings.contains(p, "%!") do tr_fail(tr, "file PATH TEXT n=N: PATH with a %d (%02d..) for 0..N-1")
 		else do for i in 0 ..< tr_u64(kv["n"]) do tk_write(fmt.tprintf("%s/%s", tr.home, fmt.tprintf(args[0], i)), args[1])
+		tr_disk()
 	}},
 	// workspace: the workspace is saved in the home, after each line that changed it (persist.odin)
 	{"workspace", "", 0, proc(tr: ^Tr, _: []string, _: map[string]string) {
@@ -264,11 +271,21 @@ TR_FIXTURES := [?]Tr_Verb {
 	{"dir", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
 		if tr.home == "" || len(args) != 1 do tr_fail(tr, "dir PATH: under a fixture home")
 		else do os.make_directory_all(fmt.tprintf("%s/%s", tr.home, args[0]))
+		tr_disk()
 	}},
-	// rm PATH: a file or folder under the home gone (a folder with all in it)
+	// rm PATH: a file, link or folder under the home gone (a folder with all in it; a link itself,
+	// never what it points at)
 	{"rm", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if tr.home == "" || len(args) != 1 || !tr_under_home(args[0]) do tr_fail(tr, "rm PATH: under a fixture home")
-		else do os.remove_all(fmt.tprintf("%s/%s", tr.home, args[0]))
+		if tr.home == "" || len(args) != 1 || !tr_under_home(args[0]) {
+			tr_fail(tr, "rm PATH: under a fixture home")
+			return
+		}
+		path := fmt.tprintf("%s/%s", tr.home, args[0])
+		st: posix.stat_t
+		if posix.lstat(fmt.ctprintf("%s", path), &st) != .OK do tr_fail(tr, fmt.tprintf("rm %s: not there", args[0]))
+		else if posix.S_ISDIR(st.st_mode) && os.remove_all(path) != nil do tr_fail(tr, fmt.tprintf("rm %s: %v", args[0], posix.errno()))
+		else if !posix.S_ISDIR(st.st_mode) && posix.unlink(fmt.ctprintf("%s", path)) != .OK do tr_fail(tr, fmt.tprintf("rm %s: %v", args[0], posix.errno()))
+		tr_disk()
 	}},
 	// link PATH TARGET: a symlink under the home to TARGET
 	{"link", "", 2, proc(tr: ^Tr, args: []string, _: map[string]string) {
@@ -279,6 +296,7 @@ TR_FIXTURES := [?]Tr_Verb {
 		path := fmt.tprintf("%s/%s", tr.home, args[0])
 		if i := strings.last_index_byte(path, '/'); i > 0 do os.make_directory_all(path[:i])
 		if posix.symlink(fmt.ctprintf("%s", args[1]), fmt.ctprintf("%s", path)) != .OK do tr_fail(tr, fmt.tprintf("link %s: %v", args[0], posix.errno()))
+		tr_disk()
 	}},
 	// clear sessions | machines
 	{"clear", "", 1, proc(tr: ^Tr, args: []string, _: map[string]string) {
@@ -300,6 +318,9 @@ TR_FIXTURES := [?]Tr_Verb {
 		}
 	}},
 }
+
+// Files a fixture wrote: the skills' snapshot is read again, as after the watcher's event.
+tr_disk :: proc() {skills_snapshot_reset_for_test()}
 
 // An open session of the project's (in its folder, else cwd or /tmp/proj), listed in its history
 // too; tabs as tr_tab's.
@@ -591,7 +612,15 @@ tr_caller :: proc(tr: ^Tr, s: string) -> (c: Caller, ok: bool) {
 	case "mod":
 		ok = (n == 2 || n == 3) && p[1] != ""
 		c = {kind = .Mod, mod_id = p[1], mod_caps = {.Display}}
-		if ok && n == 3 {
+		if ok && n == 3 && p[2] == "token" {
+			// the mod's own socket token (its host's, its manifest's caps): revoked, it stays so
+			id, had := tr.mod_tokens[p[1]]
+			if !had {
+				id, ok = socket_mod_token_id_for_test(p[1])
+				if ok do tr.mod_tokens[strings.clone(p[1])] = id
+			}
+			c.mod_caps, c.mod_token_id = MOD_CAPS_ALL, id
+		} else if ok && n == 3 {
 			c.mod_caps = {}
 			for name in strings.split(p[2], ",", context.temp_allocator) {
 				if name == "all" {
@@ -604,7 +633,7 @@ tr_caller :: proc(tr: ^Tr, s: string) -> (c: Caller, ok: bool) {
 			}
 		}
 	}
-	if !ok do tr_fail(tr, fmt.tprintf("no caller %q: ui[:web|:hub] control[:hub|:TAB] script internal panel:TAB[:claude] app:TAB mod:ID[:CAP,..]", s))
+	if !ok do tr_fail(tr, fmt.tprintf("no caller %q: ui[:web|:hub] control[:hub|:TAB] script internal panel:TAB[:claude] app:TAB mod:ID[:CAP,..|:token]", s))
 	return
 }
 
@@ -1034,7 +1063,18 @@ tr_replica_section :: proc(r: ^State, name: string) -> (string, bool) {
 	return "", false
 }
 
-// The files under the home that changed since the last line: JSON ones field by field.
+// The files under the home that changed since the last line: JSON ones field by field, a symlink
+// as where it points (never followed).
+TR_LINK :: "\x00link:"
+
+// Where a symlink points, read whole; false when it cannot be read or fills the buffer (cut).
+tr_link_target :: proc(path: string) -> (string, bool) {
+	buf: [4096]u8
+	n := posix.readlink(fmt.ctprintf("%s", path), raw_data(buf[:]), len(buf))
+	if n < 0 || n >= len(buf) do return "", false
+	return strings.clone(string(buf[:n]), context.temp_allocator), true
+}
+
 @(private = "file")
 tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 	now := make(map[string]string, context.temp_allocator)
@@ -1042,7 +1082,11 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 		list, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
 		for f in list {
 			r := rel == "" ? f.name : fmt.tprintf("%s/%s", rel, f.name)
-			if f.type == .Directory do walk(f.fullpath, r, into)
+			st: posix.stat_t
+			if posix.lstat(fmt.ctprintf("%s", f.fullpath), &st) == .OK && posix.S_ISLNK(st.st_mode) {
+				to, ok := tr_link_target(f.fullpath)
+				into[r] = fmt.tprintf("%s%s", TR_LINK, ok ? to : "\x00unreadable")
+			} else if f.type == .Directory do walk(f.fullpath, r, into)
 			else {
 				data, _ := os.read_entire_file(f.fullpath, context.temp_allocator)
 				into[r] = string(data)
@@ -1055,6 +1099,11 @@ tr_files :: proc(tr: ^Tr, lines: ^[dynamic]string) {
 		if had && was == text do continue
 		for s in tr.nevers do if strings.contains(text, s) do tr_fail(tr, fmt.tprintf("never %q: in %s", s, name))
 		if len(tr.files_shown) > 0 && !tr_picked(tr.files_shown[:], name) do continue
+		if strings.has_prefix(text, TR_LINK) {
+			if text[len(TR_LINK):] == "\x00unreadable" do tr_fail(tr, fmt.tprintf("%s: a link whose target cannot be read whole", name))
+			else do append(lines, fmt.tprintf("@ %s -> %s", name, text[len(TR_LINK):]))
+			continue
+		}
 		if strings.has_suffix(name, ".json") {
 			a, b := make(map[string]string, context.temp_allocator), make(map[string]string, context.temp_allocator)
 			if v, err := json.parse_string(was, .JSON, true, context.temp_allocator); had && err == nil do tr_flatten("", v, &a)
@@ -1201,7 +1250,8 @@ tr_find :: proc(name: string, tables: ..[]Tr_Verb) -> ^Tr_Verb {
 	return nil
 }
 
-// A State field by path: layout.left_width, tab:ID.field, session:ID.field; changed: it holds
+// A State field by path: layout.left_width, tab:ID.field, session:ID.field, project:ID.field;
+// changed: it holds
 // another value now.
 @(private = "file")
 tr_set_path :: proc(path, value: string) -> (err: string, changed: bool) {
@@ -1213,6 +1263,14 @@ tr_set_path :: proc(path, value: string) -> (err: string, changed: bool) {
 		_, tab, _ := find_tab(tr_u64(head[4:]))
 		if tab == nil do return "no such tab", false
 		p, ti, rest = tab, type_info_of(Tab), tail
+	} else if strings.has_prefix(head, "project:") {
+		pr := find_project(tr_u64(head[8:]))
+		if pr == nil do return "no such project", false
+		p, ti, rest = pr, type_info_of(Project), tail
+	} else if strings.has_prefix(head, "mod:") {
+		m := mod_host.mods[head[4:]]
+		if m == nil do return "no such mod", false
+		p, ti, rest = m, type_info_of(Mod_Record), tail
 	} else if strings.has_prefix(head, "session:") {
 		s := find_session(tr_u64(head[8:]))
 		if s == nil do return "no such session", false
@@ -1469,6 +1527,8 @@ tr_stop :: proc(tr: ^Tr) {
 		regex.destroy(m.re)
 	}
 	delete(tr.masks)
+	for id, _ in tr.mod_tokens do delete(id)
+	delete(tr.mod_tokens)
 	ledger_write_fail_hook = nil // set ledger fail
 	action_item_bridge_send = socket_bridge_send_raw
 	platform.notify = nil
@@ -1634,8 +1694,12 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 		{"set ledger fail, then a mistake", "set ledger fail|ok", {"set ledger fail", "set ledger sideways"}, nil},
 		{"file n=N without a placeholder", "PATH with a %d", {"fixture home", "fixture file a.md x n=3"}, nil},
 		{"rm outside the home", "rm PATH: under a fixture home", {"fixture home", "fixture rm ../x"}, nil},
+		{"rm what is not there", "rm nothing: not there", {"fixture home", "fixture rm nothing"}, nil},
 		{"rm an absolute path", "rm PATH: under a fixture home", {"fixture home", "fixture rm /tmp/x"}, nil},
 		{"show file outside the home", "show file PATH: under a fixture home", {"fixture home", "show file a/../../x"}, nil},
+		{"set a field of no mod", "no such mod", {"fixture home", "fixture notes", "fixture mods", "set mod:nope.use_count 1"}, nil},
+		{"set a field of no project", "no such project", {"set project:9.missing true"}, nil},
+		{"a mod's token when it has none", "no caller \"mod:ghost:token\"", {"as mod:ghost:token"}, nil},
 		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {}, {})}},
 		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			names := []string{"view"}
@@ -1667,6 +1731,68 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 	wide: i128
 	testing.expect(t, tr_assign(&cs, type_info_of(cstring), "x") != "" && cs == nil, "a cstring")
 	testing.expect(t, tr_assign(&wide, type_info_of(i128), "1") != "" && wide == 0, "an i128")
+}
+
+// fixture rm removes a file, a link (never what it points at) and a folder with all in it.
+@(test)
+cmd_harness_rm :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	tr_run(&tr, {"fixture home", "fixture file a.txt x", "fixture file d/in.txt y", "fixture file keep/k.txt z", "fixture link l $HOME/keep"})
+	tr_run(&tr, {"fixture rm a.txt", "fixture rm l", "fixture rm d"})
+	there :: proc(p: string) -> bool {
+		st: posix.stat_t
+		return posix.lstat(fmt.ctprintf("%s", p), &st) == .OK
+	}
+	testing.expect(t, !there(fmt.tprintf("%s/a.txt", tr.home)) && !there(fmt.tprintf("%s/l", tr.home)) && !there(fmt.tprintf("%s/d", tr.home)), "a file, a link and a folder removed")
+	testing.expect(t, os.is_file(fmt.tprintf("%s/keep/k.txt", tr.home)), "what the link pointed at stays")
+	testing.expect_value(t, tr.failures, 0)
+}
+
+// What the core's harness grew for the mods' and archive's scripts does what it says, checked where
+// a golden update cannot take a mistake: the mod: and project: paths, the fixtures' tr_disk, a
+// symlink's @ line and the mod:ID:token caller (the areas' own rows: cmd_harness_mods,
+// cmd_harness_archive).
+@(test)
+cmd_harness_core_rows :: proc(t: ^testing.T) {
+	tr: Tr
+	context.allocator = tr_begin(&tr, t)
+	defer tr_stop(&tr)
+	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","init_lua":"return 1"}`
+	tr_run(&tr, {"fixture home", "fixture notes", "fixture mods", "fixture project id=3 label=p cwd=$HOME/p", "fixture project id=7 label=q cwd=$HOME/q", "as control", PROPOSE})
+	testing.expectf(t, tr.failures == 0 && mod_host.mods["m1"] != nil, "%s", strings.to_string(tr.out))
+
+	tr_run(&tr, {"set mod:m1.use_count 7", "set project:7.missing true"})
+	testing.expect(t, mod_host.mods["m1"].use_count == 7 && find_project(7).missing && !find_project(3).missing, "mod: and project: paths")
+
+	// a file fixture's edit is seen by the next command at once (the skills' snapshot read again;
+	// on its own it looks at a skill's file at most every 2 s)
+	tr_run(&tr, {"as ui", "reply skills[*].description", `fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: first\nstatus: active\nversion: 1\n---\nbody\n"`, `> {"type":"skill_list"}`})
+	tr_run(&tr, {`fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: second\nstatus: active\nversion: 1\n---\nbody\n"`})
+	mark := len(tr.out.buf)
+	tr_run(&tr, {`> {"type":"skill_list"}`})
+	testing.expectf(t, strings.contains(string(tr.out.buf[mark:]), `"second"`), "%s", string(tr.out.buf[mark:]))
+
+	// a symlink's line: where it points, whole (macOS's longest, 1023 bytes), never followed
+	long := strings.repeat("a/", 511, context.temp_allocator)
+	long = fmt.tprintf("%sb", long)
+	posix.symlink(fmt.ctprintf("%s", long), fmt.ctprintf("%s/l1", tr.home))
+	lines: [dynamic]string
+	tr_files(&tr, &lines)
+	testing.expectf(t, len(lines) == 1 && lines[0] == fmt.tprintf("@ l1 -> %s", long), "%v", lines)
+	_, ok := tr_link_target(fmt.tprintf("%s/data/mod-state.json", tr.home))
+	testing.expect(t, !ok, "a file that is not a link: no target")
+
+	// mod:ID:token: the token the mods' host minted for the mod; revoked, still that one
+	host_tok, has_tok := socket_mod_token_id_for_test("m1")
+	c, cok := tr_caller(&tr, "mod:m1:token")
+	testing.expect(t, has_tok && cok && c.mod_token_id == host_tok && c.mod_caps == MOD_CAPS_ALL, "the host's token")
+	socket_revoke_mod_token("m1")
+	c, cok = tr_caller(&tr, "mod:m1:token")
+	_, alive := socket_mod_token_live(c.mod_token_id)
+	testing.expect(t, cok && c.mod_token_id == host_tok && !alive, "revoked: the same token, refused")
+	testing.expect_value(t, tr.failures, 0)
 }
 
 // A clock reads relative to the script's start: a fixture's age exactly however slow the run, what

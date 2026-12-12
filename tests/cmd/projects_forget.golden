@@ -1,0 +1,315 @@
+# Remove missing projects (project_tidy.odin): this Mac's projects whose folder is gone leave the
+# list, except pinned ones, ones with an open tab and another machine's; remembered in
+# settings.forgotten_projects (workspace.json) so a restore leaves them out while the folder is
+# missing; one whose folder is back is listed again, whole. Nothing on disk is deleted.
+fixture home
+fixture workspace
+fixture dir proj
+fixture project id=100 label=gone-a cwd=$HOME/gone-a
+fixture project id=101 label=gone-b cwd=$HOME/gone-b
+fixture project id=102 label=gone-pinned cwd=$HOME/gone-pinned
+fixture project id=103 label=gone-open cwd=$HOME/gone-open
+fixture project id=200 label=gone-a cwd=$HOME/gone-a
+fixture project id=42 label=proj cwd=$HOME/proj
+fixture project id=500 label=gone-hand cwd=$HOME/gone-hand
+fixture session id=1 project=103 tabs=101:pi.idle
+set project:100.missing true
+  ~ projects.projects[0].missing = true
+set project:101.missing true
+  ~ projects.projects[1].missing = true
+set project:102.missing true
+  ~ projects.projects[2].missing = true
+set project:103.missing true
+  ~ projects.projects[3].missing = true
+set project:200.missing true
+  ~ projects.projects[4].missing = true
+set project:200.machine 3
+  ~ projects.projects[4].machine = 3
+set project:500.missing true
+  ~ projects.projects[6].missing = true
+set project:500.by_hand true
+  ~ projects.projects[6].by_hand = true
+set project:500.name Mine
+  ~ projects.projects[6].name = "Mine"
+set project:101.name Named
+  ~ projects.projects[1].name = "Named"
+> {"type":"set_pinned","cwd":"$HOME/gone-pinned","pinned":true}
+  [ui] {"ok":true}
+  @ workspace.json layout.collapsed.# = 0
+  @ workspace.json layout.left_open = false
+  @ workspace.json layout.left_width = 300
+  @ workspace.json layout.panels.# = 0
+  @ workspace.json layout.right_open = false
+  @ workspace.json layout.right_width = 320
+  @ workspace.json open_sessions.# = 0
+  @ workspace.json projects.# = 6
+  @ workspace.json projects[0] = {cwd = "$HOME/gone-a"}
+  @ workspace.json projects[1] = {cwd = "$HOME/gone-b", name = "Named"}
+  @ workspace.json projects[2] = {cwd = "$HOME/gone-pinned"}
+  @ workspace.json projects[3] = {cwd = "$HOME/gone-open"}
+  @ workspace.json projects[4] = {cwd = "$HOME/proj"}
+  @ workspace.json projects[5] = {added = true, cwd = "$HOME/gone-hand", name = "Mine"}
+  @ workspace.json selected_project = "$HOME/gone-hand"
+  @ workspace.json v = 1
+  ~ view.sidebar.pinned_projects.# = 1
+  ~ view.sidebar.pinned_projects[0] = "$HOME/gone-pinned"
+> {"type":"select_project","project_id":100}
+  [ui] {"ok":true}
+  @ workspace.json selected_project = "$HOME/gone-a"
+  ~ projects.selected_project = 100
+  ~ sessions.sessions.# = 0
+  ~ sessions.sessions[0] gone
+
+# -- not the user: a pi tab, a mod
+each panel:7 mod:m:all > {"type":"projects_forget_missing"}
+  [panel:7] {"ok":false,"error":"not allowed for this caller"}
+  [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
+
+# -- only the named cwds (one whose folder exists stays)
+> {"type":"projects_forget_missing","cwds":["$HOME/gone-b","$HOME/proj"]}
+  [ui] {"ok":true,"data":{"ok":true,"removed":1}}
+  @ workspace.json projects.# = 5
+  @ workspace.json projects[1].cwd = "$HOME/gone-pinned"
+  @ workspace.json projects[1].name gone
+  @ workspace.json projects[2].cwd = "$HOME/gone-open"
+  @ workspace.json projects[3].cwd = "$HOME/proj"
+  @ workspace.json projects[4].added = true
+  @ workspace.json projects[4].cwd = "$HOME/gone-hand"
+  @ workspace.json projects[4].name = "Mine"
+  @ workspace.json projects[5] gone
+  @ workspace.json settings.forgotten_projects.# = 1
+  @ workspace.json settings.forgotten_projects[0] = {cwd = "$HOME/gone-b", name = "Named"}
+  ~ projects.projects.# = 6
+  ~ projects.projects[1].cwd = "$HOME/gone-pinned"
+  ~ projects.projects[1].id = 102
+  ~ projects.projects[1].label = "gone-pinned"
+  ~ projects.projects[1].name = ""
+  ~ projects.projects[2].cwd = "$HOME/gone-open"
+  ~ projects.projects[2].id = 103
+  ~ projects.projects[2].label = "gone-open"
+  ~ projects.projects[3].cwd = "$HOME/gone-a"
+  ~ projects.projects[3].id = 200
+  ~ projects.projects[3].label = "gone-a"
+  ~ projects.projects[3].machine = 3
+  ~ projects.projects[4].cwd = "$HOME/proj"
+  ~ projects.projects[4].id = 42
+  ~ projects.projects[4].label = "proj"
+  ~ projects.projects[4].machine = 0
+  ~ projects.projects[4].missing = false
+  ~ projects.projects[5].by_hand = true
+  ~ projects.projects[5].cwd = "$HOME/gone-hand"
+  ~ projects.projects[5].id = 500
+  ~ projects.projects[5].label = "gone-hand"
+  ~ projects.projects[5].missing = true
+  ~ projects.projects[5].name = "Mine"
+  ~ projects.projects[6] gone
+  ~ settings.settings.forgotten_projects.# = 1
+  ~ settings.settings.forgotten_projects[0] = {added = 0, by_hand = false, cwd = "$HOME/gone-b", name = "Named"}
+
+# -- all, from a paired browser: not pinned, not open, not another machine's; the selection moves
+as ui:web
+> {"type":"projects_forget_missing"}
+  [ui:web] {"ok":true,"data":{"ok":true,"removed":2}}
+  @ workspace.json projects.# = 3
+  @ workspace.json projects[0].cwd = "$HOME/gone-pinned"
+  @ workspace.json projects[1].cwd = "$HOME/gone-open"
+  @ workspace.json projects[2].cwd = "$HOME/proj"
+  @ workspace.json projects[3] gone
+  @ workspace.json projects[4] gone
+  @ workspace.json selected_project = "$HOME/gone-pinned"
+  @ workspace.json settings.forgotten_projects.# = 3
+  @ workspace.json settings.forgotten_projects[1] = {added = true, cwd = "$HOME/gone-hand", name = "Mine"}
+  @ workspace.json settings.forgotten_projects[2] = {cwd = "$HOME/gone-a"}
+  ~ projects.projects.# = 4
+  ~ projects.projects[0].cwd = "$HOME/gone-pinned"
+  ~ projects.projects[0].id = 102
+  ~ projects.projects[0].label = "gone-pinned"
+  ~ projects.projects[1].cwd = "$HOME/gone-open"
+  ~ projects.projects[1].id = 103
+  ~ projects.projects[1].label = "gone-open"
+  ~ projects.projects[2].cwd = "$HOME/gone-a"
+  ~ projects.projects[2].id = 200
+  ~ projects.projects[2].label = "gone-a"
+  ~ projects.projects[2].machine = 3
+  ~ projects.projects[3].cwd = "$HOME/proj"
+  ~ projects.projects[3].id = 42
+  ~ projects.projects[3].label = "proj"
+  ~ projects.projects[3].machine = 0
+  ~ projects.projects[3].missing = false
+  ~ projects.projects[4] gone
+  ~ projects.projects[5] gone
+  ~ projects.selected_project = 102
+  ~ settings.settings.forgotten_projects.# = 3
+  ~ settings.settings.forgotten_projects[1] = {added = 0, by_hand = true, cwd = "$HOME/gone-hand", name = "Mine"}
+  ~ settings.settings.forgotten_projects[2] = {added = 0, by_hand = false, cwd = "$HOME/gone-a", name = ""}
+as ui
+> {"type":"projects_forget_missing"}
+  [ui] {"ok":true,"data":{"ok":true,"removed":0}}
+
+# -- a restore (as at a start; it does not bring the sidebar's pins back) leaves them out while
+# missing; a folder that is back is listed again whole: the hand-added one with its name; the one
+# a scan finds again (its row there) gets the user's name back. Forgotten no more
+set restore
+  ~ view.sidebar.pinned_projects.# = 0
+  ~ view.sidebar.pinned_projects[0] gone
+# a row a scan found for a forgotten folder, with a tab open in it: kept while the folder is missing
+fixture project id=700 label=gone-a cwd=$HOME/gone-a
+fixture session id=7 project=700 tabs=701:pi.idle
+set restore
+  @ workspace.json projects.# = 4
+  @ workspace.json projects[3] = {cwd = "$HOME/gone-a"}
+  ~ projects.selected_project = 102
+  ~ sessions.sessions.# = 0
+  ~ sessions.sessions[0] gone
+fixture dir gone-b
+fixture dir gone-hand
+fixture project id=901 label=gone-b cwd=$HOME/gone-b
+set restore
+  @ workspace.json projects.# = 6
+  @ workspace.json projects[0].added = true
+  @ workspace.json projects[0].cwd = "$HOME/gone-hand"
+  @ workspace.json projects[0].name = "Mine"
+  @ workspace.json projects[1].cwd = "$HOME/gone-pinned"
+  @ workspace.json projects[2].cwd = "$HOME/gone-open"
+  @ workspace.json projects[3].cwd = "$HOME/proj"
+  @ workspace.json projects[4] = {cwd = "$HOME/gone-a"}
+  @ workspace.json projects[5] = {cwd = "$HOME/gone-b", name = "Named"}
+  @ workspace.json settings.forgotten_projects.# = 1
+  @ workspace.json settings.forgotten_projects[0].cwd = "$HOME/gone-a"
+  @ workspace.json settings.forgotten_projects[0].name gone
+  @ workspace.json settings.forgotten_projects[1] gone
+  @ workspace.json settings.forgotten_projects[2] gone
+  ~ projects.projects.# = 7
+  ~ projects.projects[0].by_hand = true
+  ~ projects.projects[0].cwd = "$HOME/gone-hand"
+  ~ projects.projects[0].id = 3
+  ~ projects.projects[0].label = "$HOME/gone-hand"
+  ~ projects.projects[0].missing = false
+  ~ projects.projects[0].name = "Mine"
+  ~ projects.projects[1].cwd = "$HOME/gone-pinned"
+  ~ projects.projects[1].id = 102
+  ~ projects.projects[1].label = "gone-pinned"
+  ~ projects.projects[2].cwd = "$HOME/gone-open"
+  ~ projects.projects[2].id = 103
+  ~ projects.projects[2].label = "gone-open"
+  ~ projects.projects[2].machine = 0
+  ~ projects.projects[3].cwd = "$HOME/gone-a"
+  ~ projects.projects[3].id = 200
+  ~ projects.projects[3].label = "gone-a"
+  ~ projects.projects[3].machine = 3
+  ~ projects.projects[3].missing = true
+  ~ projects.projects[4].cwd = "$HOME/proj"
+  ~ projects.projects[4].id = 42
+  ~ projects.projects[4].label = "proj"
+  ~ projects.projects[5].cwd = "$HOME/gone-a"
+  ~ projects.projects[5].id = 700
+  ~ projects.projects[5].label = "gone-a"
+  ~ projects.projects[6] = {added = 0, by_hand = false, claude = false, created = 0, cwd = "$HOME/gone-b", dir = "", group = "projects", group_dir = "", group_in = 0, group_up = "", id = 901, label = "gone-b", machine = 0, missing = false, name = "Named", newest = 0, parent = 0, repo = false, temp = false}
+  ~ projects.selected_project = 102
+  ~ settings.settings.forgotten_projects.# = 1
+  ~ settings.settings.forgotten_projects[0].cwd = "$HOME/gone-a"
+  ~ settings.settings.forgotten_projects[0].name = ""
+  ~ settings.settings.forgotten_projects[1] gone
+  ~ settings.settings.forgotten_projects[2] gone
+fixture dir gone-a
+set restore
+  @ workspace.json settings.forgotten_projects.# gone
+  @ workspace.json settings.forgotten_projects[0] gone
+  ~ settings.settings.forgotten_projects.# = 0
+  ~ settings.settings.forgotten_projects[0] gone
+
+# -- added by hand: forgotten no more
+fixture project id=600 label=gone-x cwd=$HOME/gone-x
+set project:600.missing true
+  ~ projects.projects[7].missing = true
+> {"type":"projects_forget_missing","cwds":["$HOME/gone-x"]}
+  [ui] {"ok":true,"data":{"ok":true,"removed":1}}
+  @ workspace.json selected_project = "$HOME/gone-hand"
+  @ workspace.json settings.forgotten_projects.# = 1
+  @ workspace.json settings.forgotten_projects[0] = {cwd = "$HOME/gone-x"}
+  ~ projects.projects.# = 7
+  ~ projects.projects[7] gone
+  ~ projects.selected_project = 3
+  ~ settings.settings.forgotten_projects.# = 1
+  ~ settings.settings.forgotten_projects[0] = {added = 0, by_hand = false, cwd = "$HOME/gone-x", name = ""}
+> {"type":"add_project","cwd":"$HOME/gone-x"}
+  [ui] {"ok":true,"created_id":4}
+  @ workspace.json projects.# = 7
+  @ workspace.json projects[0].cwd = "$HOME/gone-x"
+  @ workspace.json projects[0].name gone
+  @ workspace.json projects[1].added = true
+  @ workspace.json projects[1].cwd = "$HOME/gone-hand"
+  @ workspace.json projects[1].name = "Mine"
+  @ workspace.json projects[2].cwd = "$HOME/gone-pinned"
+  @ workspace.json projects[3].cwd = "$HOME/gone-open"
+  @ workspace.json projects[4].cwd = "$HOME/proj"
+  @ workspace.json projects[5].cwd = "$HOME/gone-a"
+  @ workspace.json projects[5].name gone
+  @ workspace.json projects[6] = {cwd = "$HOME/gone-b", name = "Named"}
+  @ workspace.json selected_project = "$HOME/gone-x"
+  @ workspace.json settings.forgotten_projects.# gone
+  @ workspace.json settings.forgotten_projects[0] gone
+  ~ projects.projects.# = 8
+  ~ projects.projects[0].added = <now>
+  ~ projects.projects[0].cwd = "$HOME/gone-x"
+  ~ projects.projects[0].id = 4
+  ~ projects.projects[0].label = "$HOME/gone-x"
+  ~ projects.projects[0].missing = true
+  ~ projects.projects[0].name = ""
+  ~ projects.projects[1].by_hand = true
+  ~ projects.projects[1].cwd = "$HOME/gone-hand"
+  ~ projects.projects[1].id = 3
+  ~ projects.projects[1].label = "$HOME/gone-hand"
+  ~ projects.projects[1].missing = false
+  ~ projects.projects[1].name = "Mine"
+  ~ projects.projects[2].cwd = "$HOME/gone-pinned"
+  ~ projects.projects[2].id = 102
+  ~ projects.projects[2].label = "gone-pinned"
+  ~ projects.projects[3].cwd = "$HOME/gone-open"
+  ~ projects.projects[3].id = 103
+  ~ projects.projects[3].label = "gone-open"
+  ~ projects.projects[3].machine = 0
+  ~ projects.projects[4].cwd = "$HOME/gone-a"
+  ~ projects.projects[4].id = 200
+  ~ projects.projects[4].label = "gone-a"
+  ~ projects.projects[4].machine = 3
+  ~ projects.projects[4].missing = true
+  ~ projects.projects[5].cwd = "$HOME/proj"
+  ~ projects.projects[5].id = 42
+  ~ projects.projects[5].label = "proj"
+  ~ projects.projects[6].cwd = "$HOME/gone-a"
+  ~ projects.projects[6].id = 700
+  ~ projects.projects[6].label = "gone-a"
+  ~ projects.projects[6].name = ""
+  ~ projects.projects[7] = {added = 0, by_hand = false, claude = false, created = 0, cwd = "$HOME/gone-b", dir = "", group = "projects", group_dir = "", group_in = 0, group_up = "", id = 901, label = "gone-b", machine = 0, missing = false, name = "Named", newest = 0, parent = 0, repo = false, temp = false}
+  ~ projects.selected_project = 4
+  ~ settings.settings.forgotten_projects.# = 0
+  ~ settings.settings.forgotten_projects[0] gone
+
+# -- an older file's forgotten_projects (plain cwds, junk): the other settings still load
+fixture file workspace.json "{\"v\":1,\"settings\":{\"tidy_projects\":false,\"forgotten_projects\":[\"$HOME/still-gone\",7,{\"cwd\":5}]},\"projects\":[]}"
+set restore
+  @ workspace.json layout.collapsed.# = 0
+  @ workspace.json layout.left_open = false
+  @ workspace.json layout.left_width = 300
+  @ workspace.json layout.panels.# = 0
+  @ workspace.json layout.right_open = false
+  @ workspace.json layout.right_width = 320
+  @ workspace.json open_sessions.# = 0
+  @ workspace.json projects.# = 7
+  @ workspace.json projects[0] = {added = true, cwd = "$HOME/gone-x"}
+  @ workspace.json projects[1] = {added = true, cwd = "$HOME/gone-hand", name = "Mine"}
+  @ workspace.json projects[2] = {cwd = "$HOME/gone-pinned"}
+  @ workspace.json projects[3] = {cwd = "$HOME/gone-open"}
+  @ workspace.json projects[4] = {cwd = "$HOME/proj"}
+  @ workspace.json projects[5] = {cwd = "$HOME/gone-a"}
+  @ workspace.json projects[6] = {cwd = "$HOME/gone-b", name = "Named"}
+  @ workspace.json selected_project = "$HOME/gone-x"
+  @ workspace.json settings.forgotten_projects.# = 1
+  @ workspace.json settings.forgotten_projects[0] gone
+  @ workspace.json settings.forgotten_projects[0].cwd = "$HOME/still-gone"
+  @ workspace.json settings.forgotten_projects[1] gone
+  @ workspace.json settings.forgotten_projects[2] gone
+  ~ settings.settings.forgotten_projects.# = 1
+  ~ settings.settings.forgotten_projects[0] = {added = 0, by_hand = false, cwd = "$HOME/still-gone", name = ""}
+  ~ settings.settings.tidy_off = true

@@ -1,0 +1,120 @@
+# The mods' undo circuit breaker (mod_check_circuit_breaker, mod_host.odin): at least 5 agent mod
+# changes in the last 7 days, more than 30% of them undone, pauses mods: every host stopped, its
+# socket token revoked. A resume sets a watermark: only later changes count, and they trip it again.
+fixture home
+fixture notes
+fixture mods
+fixture bell_clock
+mask hash [0-9a-f]{64}
+files -data/*
+
+# -- 4 changes, 2 undone (50%): fewer than 5, it holds
+as control
+> {"type": "mod_propose", "id": "edge_0", "manifest_toml": "id = \"edge_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_0","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_1", "manifest_toml": "id = \"edge_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_1","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_2", "manifest_toml": "id = \"edge_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_2","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_3", "manifest_toml": "id = \"edge_3\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_3","status":"loaded","host_mode":"shared_display"}}
+as ui
+> {"type":"mod_revert","id":"edge_0"}
+  [ui] {"ok":true,"data":{"id":"edge_0","status":"disabled","reverted":false}}
+> {"type":"mod_revert","id":"edge_1"}
+  [ui] {"ok":true,"data":{"id":"edge_1","status":"disabled","reverted":false}}
+show mod_breaker
+  tripped=false agent_changes=4 reverted=2
+
+# -- 10 changes: 3 undone (exactly 30%) holds, a 4th trips
+as control
+> {"type": "mod_propose", "id": "edge_4", "manifest_toml": "id = \"edge_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_4","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_5", "manifest_toml": "id = \"edge_5\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_5","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_6", "manifest_toml": "id = \"edge_6\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_6","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_7", "manifest_toml": "id = \"edge_7\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_7","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_8", "manifest_toml": "id = \"edge_8\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_8","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "edge_9", "manifest_toml": "id = \"edge_9\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\", \"read_state\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"edge_9","status":"loaded","host_mode":"shared_display"}}
+# edge_9's own socket token (its host's) works until the trip
+as mod:edge_9:token
+reply ok
+> {"type":"list_commands"}
+  [mod:edge_9:token] {"ok":true}
+as ui
+> {"type":"mod_revert","id":"edge_2"}
+  [ui] {"ok":true}
+show mod_breaker
+  tripped=false agent_changes=10 reverted=3
+> {"type":"mod_revert","id":"edge_3"}
+  [ui] {"ok":true}
+  ~ notifications.notices.items.# = 1
+  ~ notifications.notices.items[0] = {at = 1577836800000000000, claude = false, codex = false, from_mod = false, id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "4 of 10 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
+  ~ settings.settings.mods_paused = true
+show mod_breaker
+  tripped=true agent_changes=10 reverted=4
+# tripped: no host runs, the token is revoked
+reply mods[*].id mods[*].host_mode
+> {"type":"mod_list"}
+  [ui] {"ok":true}
+  = mods[0] = {host_mode = "none", id = "edge_0"}
+  = mods[1] = {host_mode = "none", id = "edge_1"}
+  = mods[2] = {host_mode = "none", id = "edge_2"}
+  = mods[3] = {host_mode = "none", id = "edge_3"}
+  = mods[4] = {host_mode = "none", id = "edge_4"}
+  = mods[5] = {host_mode = "none", id = "edge_5"}
+  = mods[6] = {host_mode = "none", id = "edge_6"}
+  = mods[7] = {host_mode = "none", id = "edge_7"}
+  = mods[8] = {host_mode = "none", id = "edge_8"}
+  = mods[9] = {host_mode = "none", id = "edge_9"}
+as mod:edge_9:token
+reply
+> {"type":"list_commands"}
+  [mod:edge_9:token] {"ok":false,"error":"not allowed for this caller"}
+
+# -- resumed after those changes (a minute ago): they no longer count; 5 later ones, 2 undone, trip it again
+set ledger_ago 60
+as ui
+> {"type":"set_mods_paused","paused":false}
+  [ui] {"ok":true}
+  ~ settings.settings.mods_paused = false
+  ~ settings.settings.mods_resumed_ts = <now:s>
+show mod_breaker
+  tripped=false agent_changes=0 reverted=0
+as control
+> {"type": "mod_propose", "id": "next_0", "manifest_toml": "id = \"next_0\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"next_0","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "next_1", "manifest_toml": "id = \"next_1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"next_1","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "next_2", "manifest_toml": "id = \"next_2\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"next_2","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "next_3", "manifest_toml": "id = \"next_3\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"next_3","status":"loaded","host_mode":"shared_display"}}
+> {"type": "mod_propose", "id": "next_4", "manifest_toml": "id = \"next_4\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", "init_lua": "return 1"}
+  [control] {"ok":true,"data":{"id":"next_4","status":"loaded","host_mode":"shared_display"}}
+as ui
+> {"type":"mod_revert","id":"next_0"}
+  [ui] {"ok":true,"data":{"id":"next_0","status":"disabled","reverted":false}}
+show mod_breaker
+  tripped=false agent_changes=5 reverted=1
+> {"type":"mod_revert","id":"next_1"}
+  [ui] {"ok":true,"data":{"id":"next_1","status":"disabled","reverted":false}}
+  ~ notifications.notices.items[0].id = 2
+  ~ notifications.notices.items[0].summary = "2 of 5 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false)."
+  ~ settings.settings.mods_paused = true
+show mod_breaker
+  tripped=true agent_changes=5 reverted=2
+
+# -- the 7-day window (the watermark out of the way): changes 6 days old count, 8 days old do not
+set settings.mods_resumed_ts 0
+  ~ settings.settings.mods_resumed_ts = 0
+set ledger_ago 518400
+show mod_breaker
+  tripped=true agent_changes=15 reverted=6
+set ledger_ago 691200
+show mod_breaker
+  tripped=false agent_changes=0 reverted=0

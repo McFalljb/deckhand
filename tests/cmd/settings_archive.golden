@@ -1,0 +1,159 @@
+# Settings' permanent deletes (skill_assets.odin, customization.odin, subagent_profiles.odin): an
+# archived skill purged, an adoption backup purged, a custom subagent profile archived, restored and
+# purged; only by the user at this Mac; never through a link; the ledger's snapshots go with them.
+fixture home
+fixture notes
+fixture dir proj
+fixture project id=42 label=demo cwd=$HOME/proj
+mask bak \d+-[0-9a-f]{12}\.bak
+mask rm rm_[0-9a-f]{8}
+files -data/ledger.json -data/memory* -data/harness-skills/*.json
+
+# -- skill_purge: refused for anyone else, a bad name, one not there, not archived, locked, a link,
+# a stale version; nothing deleted
+fixture file outside/keep.txt "not the skill's\n"
+fixture file notes/skills/old-sk/SKILL.md "---\nname: old-sk\ndescription: Old skill\nversion: 3\ncreated_by: user\nstatus: archived\n---\n\n# Old\n"
+fixture file notes/skills/old-sk/scripts/run.sh "#!/bin/sh\necho ok\n"
+fixture link notes/skills/old-sk/link-out $HOME/outside
+fixture file notes/skills/live-sk/SKILL.md "---\nname: live-sk\ndescription: Live skill\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# Live\n"
+fixture file notes/skills/locked-sk/SKILL.md "---\nname: locked-sk\ndescription: Locked\nversion: 1\ncreated_by: user\nstatus: archived\nlocked: true\n---\n\n# Locked\n"
+fixture file outside/linked/SKILL.md "---\nname: link-sk\ndescription: Linked\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# L\n"
+fixture link notes/skills/link-sk $HOME/outside/linked
+each panel:7 mod:m:all ui:web ui:hub control > {"type":"skill_purge","name":"old-sk"}
+  [panel:7] {"ok":false,"error":"not allowed for this caller"}
+  [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
+  [ui:web] {"ok":false,"error":"not allowed for this caller"}
+  [ui:hub] {"ok":false,"error":"not allowed for this caller"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+> {"type":"skill_purge","name":"../outside"}
+  [ui] {"ok":false,"error":"invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"}
+> {"type":"skill_purge","name":"no-such"}
+  [ui] {"ok":false,"error":"skill \"no-such\" not found"}
+> {"type":"skill_purge","name":"live-sk"}
+  [ui] {"ok":false,"error":"skill \"live-sk\" is not archived; archive it before deleting it permanently"}
+> {"type":"skill_purge","name":"locked-sk"}
+  [ui] {"ok":false,"error":"skill is locked; unlock it before deleting it"}
+> {"type":"skill_purge","name":"link-sk"}
+  [ui] {"ok":false,"error":"refused symlink in skills directory"}
+> {"type":"skill_purge","name":"old-sk","expected_version":2}
+  [ui] {"ok":false,"error":"version mismatch for skill \"old-sk\" (expected v2, current is v3)"}
+
+# -- an archived skill that was exported: its folder, its export and its ledger entry go (no undo),
+# with the archive's snapshots
+fixture file notes/skills/arch-sk/SKILL.md "---\nname: arch-sk\ndescription: To archive\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# A\n"
+set skills_sync
+  @ data/harness-skills/agy-plugin/skills/arch-sk/SKILL.md = "---\nname: arch-sk\ndescription: \"To archive\"\n---\n\n# A\n" (53 bytes)
+  @ data/harness-skills/agy-plugin/skills/live-sk/SKILL.md = "---\nname: live-sk\ndescription: \"Live skill\"\n---\n\n# Live\n" (56 bytes)
+  @ data/harness-skills/claude-plugin/skills/arch-sk/SKILL.md = "---\nname: arch-sk\ndescription: \"To archive\"\n---\n\n# A\n" (53 bytes)
+  @ data/harness-skills/claude-plugin/skills/live-sk/SKILL.md = "---\nname: live-sk\ndescription: \"Live skill\"\n---\n\n# Live\n" (56 bytes)
+  @ data/harness-skills/codex/arch-sk/SKILL.md = "---\nname: arch-sk\ndescription: \"To archive\"\n---\n\n# A\n" (53 bytes)
+  @ data/harness-skills/codex/live-sk/SKILL.md = "---\nname: live-sk\ndescription: \"Live skill\"\n---\n\n# Live\n" (56 bytes)
+  @ data/harness-skills/copilot-plugin/skills/arch-sk/SKILL.md = "---\nname: arch-sk\ndescription: \"To archive\"\n---\n\n# A\n" (53 bytes)
+  @ data/harness-skills/copilot-plugin/skills/live-sk/SKILL.md = "---\nname: live-sk\ndescription: \"Live skill\"\n---\n\n# Live\n" (56 bytes)
+  @ data/harness-skills/pi/arch-sk/SKILL.md = "---\nname: arch-sk\ndescription: \"To archive\"\n---\n\n# A\n" (53 bytes)
+  @ data/harness-skills/pi/live-sk/SKILL.md = "---\nname: live-sk\ndescription: \"Live skill\"\n---\n\n# Live\n" (56 bytes)
+> {"type":"skill_write","op":"archive","name":"arch-sk","expected_version":1}
+  [ui] {"ok":true,"data":{"name":"arch-sk","version":2,"status":"archived","created_by":"user","locked":false,"pinned":false,"path":"skills/arch-sk/SKILL.md","change_id":2}}
+  @ data/harness-skills/agy-plugin/skills/arch-sk/SKILL.md gone
+  @ data/harness-skills/claude-plugin/skills/arch-sk/SKILL.md gone
+  @ data/harness-skills/codex/arch-sk/SKILL.md gone
+  @ data/harness-skills/copilot-plugin/skills/arch-sk/SKILL.md gone
+  @ data/harness-skills/pi/arch-sk/SKILL.md gone
+  @ data/ledger-backups/<bak> = "---\nname: arch-sk\ndescription: To archive\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# A\n" (94 bytes)
+  @ data/ledger-backups/<bak> = "---\nname: arch-sk\ndescription: \"To archive\"\nversion: 2\ncreated_by: user\nstatus: archived\nlocked: false\npinned: false\nusage_count: 0\nlast_used_ts: 0\nevidence: \"\"\n---\n\n# A\n" (170 bytes)
+  @ notes/skills/arch-sk/SKILL.md = "---\nname: arch-sk\ndescription: \"To archive\"\nversion: 2\ncreated_by: user\nstatus: archived\nlocked: false\npinned: false\nusage_count: 0\nlast_used_ts: 0\nevidence: \"\"\n---\n\n# A\n" (170 bytes)
+> {"type":"ledger_check","id":"skill:arch-sk"}
+  [ui] {"ok":true,"data":{"ok":true,"checked":1,"clean":1,"out_of_band":[]}}
+> {"type":"skill_purge","name":"arch-sk","expected_version":2}
+  [ui] {"ok":true,"data":{"ok":true,"name":"arch-sk"}}
+  @ data/ledger-backups/<bak> gone
+  @ data/ledger-backups/<bak> gone
+  @ notes/skills/arch-sk/SKILL.md gone
+> {"type":"ledger_undo","id":"skill:arch-sk"}
+  [ui] {"ok":false,"error":"entry not found"}
+# a folder with an asset and a link out: the link's target stays
+> {"type":"skill_purge","name":"old-sk"}
+  [ui] {"ok":true,"data":{"ok":true,"name":"old-sk"}}
+  @ notes/skills/old-sk/SKILL.md gone
+  @ notes/skills/old-sk/link-out gone
+  @ notes/skills/old-sk/scripts/run.sh gone
+> {"type":"skill_purge","name":"old-sk"}
+  [ui] {"ok":false,"error":"skill \"old-sk\" not found"}
+
+# -- adoption_purge: a strict id, never a link, then the backup is gone and no longer listed
+fixture file notes/skills/rm-me/SKILL.md "---\nname: rm-me\ndescription: Removable\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# R\n"
+fixture link notes/skills/rm-me/link-out $HOME/outside
+> {"type":"skill_remove","kind":"deckhand","name":"rm-me"}
+  [ui] {"ok":true,"data":{"kind":"deckhand","name":"rm-me","source_path":"$HOME/notes/skills/rm-me","backup_id":"<rm>","archived":true,"was_symlink":false}}
+  @ data/adoption-backups/<rm>/manifest.json account = "default"
+  @ data/adoption-backups/<rm>/manifest.json archived = true
+  @ data/adoption-backups/<rm>/manifest.json backup_rel = "payload/rm-me"
+  @ data/adoption-backups/<rm>/manifest.json dest_path = ""
+  @ data/adoption-backups/<rm>/manifest.json harness = "deckhand"
+  @ data/adoption-backups/<rm>/manifest.json id = "<rm>"
+  @ data/adoption-backups/<rm>/manifest.json kind = "skill_removed"
+  @ data/adoption-backups/<rm>/manifest.json restored = false
+  @ data/adoption-backups/<rm>/manifest.json restored_ts = 0
+  @ data/adoption-backups/<rm>/manifest.json source_path = "$HOME/notes/skills/rm-me"
+  @ data/adoption-backups/<rm>/manifest.json ts = <now:s>
+  @ data/adoption-backups/<rm>/payload/rm-me/SKILL.md = "---\nname: rm-me\ndescription: Removable\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# R\n" (91 bytes)
+  @ data/adoption-backups/<rm>/payload/rm-me/link-out -> $HOME/outside
+  @ notes/skills/rm-me/SKILL.md gone
+  @ notes/skills/rm-me/link-out gone
+fixture link data/adoption-backups/rm_linked1 $HOME/outside
+each panel:7 mod:m:all ui:web ui:hub control > {"type":"adoption_purge","id":$last(backup_id)}
+  $last(backup_id) = "<rm>"
+  [panel:7] {"ok":false,"error":"not allowed for this caller"}
+  [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
+  [ui:web] {"ok":false,"error":"not allowed for this caller"}
+  [ui:hub] {"ok":false,"error":"not allowed for this caller"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+> {"type":"adoption_purge","id":""}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":".."}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":"../x"}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":"a/b"}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":".purge-x"}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":"abc"}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":"x\u0000yz"}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  [ui] {"ok":false,"error":"invalid adoption id"}
+> {"type":"adoption_purge","id":"rm_nosuch1"}
+  [ui] {"ok":false,"error":"adoption backup not found"}
+> {"type":"adoption_purge","id":"rm_linked1"}
+  [ui] {"ok":false,"error":"refused symlink in adoption backups"}
+reply adoptions[*].id
+> {"type":"adoption_list"}
+  [ui] {"ok":true}
+  = adoptions[0] = {id = "<rm>"}
+reply
+> {"type":"adoption_purge","id":$last(adoptions[0].id)}
+  $last(adoptions[0].id) = "<rm>"
+  [ui] {"ok":true,"data":{"ok":true,"id":"<rm>"}}
+  @ data/adoption-backups/<rm>/manifest.json gone
+  @ data/adoption-backups/<rm>/payload/rm-me/SKILL.md gone
+  @ data/adoption-backups/<rm>/payload/rm-me/link-out gone
+> {"type":"adoption_purge","id":$last(id)}
+  $last(id) = "<rm>"
+  [ui] {"ok":false,"error":"adoption backup not found"}
+reply adoptions.#
+> {"type":"adoption_list"}
+  [ui] {"ok":true}
+  = adoptions.# = 0
+
+# -- skill_purge never through a link: a SKILL.md that is one, then the skills folder itself
+fixture file outside/other/SKILL.md "---\nname: lnk-md\ndescription: Linked md\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# L\n"
+fixture dir notes/skills/lnk-md
+fixture link notes/skills/lnk-md/SKILL.md $HOME/outside/other/SKILL.md
+> {"type":"skill_purge","name":"lnk-md"}
+  [ui] {"ok":false,"error":"refused symlink for SKILL.md"}
+fixture rm notes/skills
+fixture link notes/skills $HOME/outside
+> {"type":"skill_purge","name":"other"}
+  [ui] {"ok":false,"error":"refused symlink skills directory"}

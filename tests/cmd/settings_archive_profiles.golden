@@ -1,0 +1,281 @@
+# Archiving custom subagent profiles (subagent_profiles.odin): to <agents>/.archived/, which no scan,
+# export, shadow check or lint reads; restored; purged for good; undone through the ledger.
+fixture home
+fixture notes
+fixture dir proj
+fixture project id=42 label=demo cwd=$HOME/proj
+mask bak \d+-[0-9a-f]{12}\.bak
+files -data/ledger.json -data/memory* -data/harness-skills/*
+
+> {"type":"subagent_profile_create","slug":"api-reviewer","template":"security-auditor"}
+  [ui] {"ok":true,"data":{"role":"api-reviewer","slug":"api-reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/api-reviewer.md","exists":true,"customized":true,"hash":"bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943","bytes":561,"lines":14,"estimated_tokens":141,"change_id":1}}
+  @ data/ledger-backups/<bak> = "---\nname: api-reviewer\ndescription: \"Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.\"\nmode: read-only\nthinking: high\ncrossProvider: true\ntools: [read, " (562 bytes)
+  @ notes/instructions/agents/api-reviewer.md = "---\nname: api-reviewer\ndescription: \"Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.\"\nmode: read-only\nthinking: high\ncrossProvider: true\ntools: [read, " (562 bytes)
+> {"type":"subagent_profile_create","slug":"proj-bot","template":"test-writer","scope":"project","project_cwd":"$HOME/proj"}
+  [ui] {"ok":true,"data":{"role":"proj-bot","slug":"proj-bot","scope_kind":"project","project_path":"$HOME/proj","path":"$HOME/proj/.deckhand/agents/proj-bot.md","exists":true,"customized":true,"hash":"2b672a5f69ad37c42875918a8f4be96a525f779357fad62aa565df92251eba80","bytes":450,"lines":13,"estimated_tokens":113,"change_id":2}}
+  @ data/ledger-backups/<bak> = "---\nname: proj-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused tes" (451 bytes)
+  @ proj/.deckhand/agents/proj-bot.md = "---\nname: proj-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused tes" (451 bytes)
+# a native Claude agent of the same name: in Deckhand while the profile is active
+fixture file user/.claude/agents/api-reviewer.md "---\nname: api-reviewer\ndescription: Native\n---\n\nNative body.\n"
+reply custom_files[*].name custom_files[*].already_in_deckhand
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = custom_files[0] = {already_in_deckhand = true, name = "api-reviewer"}
+show subagent_export claude
+  claude: worker reviewer researcher simplifier api-reviewer
+show subagent_export pi $HOME/proj
+  pi: worker reviewer researcher simplifier api-reviewer proj-bot
+
+# -- refused: anyone else, a role (Reset to default instead), a bad slug, none there, a stale hash,
+# restoring or purging what is not archived, an unregistered project
+reply
+each panel:7 mod:m:all ui:web ui:hub control > {"type":"subagent_profile_archive","role":"api-reviewer","archived":true}
+  [panel:7] {"ok":false,"error":"not allowed for this caller"}
+  [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
+  [ui:web] {"ok":false,"error":"not allowed for this caller"}
+  [ui:hub] {"ok":false,"error":"not allowed for this caller"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+each panel:7 mod:m:all ui:web ui:hub control > {"type":"subagent_profile_purge","role":"api-reviewer"}
+  [panel:7] {"ok":false,"error":"not allowed for this caller"}
+  [mod:m:all] {"ok":false,"error":"not allowed for this caller"}
+  [ui:web] {"ok":false,"error":"not allowed for this caller"}
+  [ui:hub] {"ok":false,"error":"not allowed for this caller"}
+  [control] {"ok":false,"error":"not allowed for this caller"}
+> {"type":"subagent_profile_archive","role":"reviewer","archived":true}
+  [ui] {"ok":false,"error":"\"reviewer\" is a built-in profile: built-in profiles can't be archived or deleted; use Reset to default"}
+> {"type":"subagent_profile_purge","role":"worker"}
+  [ui] {"ok":false,"error":"\"worker\" is a built-in profile: built-in profiles can't be archived or deleted; use Reset to default"}
+> {"type":"subagent_profile_archive","role":"../x","archived":true}
+  [ui] {"ok":false,"error":"role must be a valid custom profile slug"}
+> {"type":"subagent_profile_archive","role":"no-such","archived":true}
+  [ui] {"ok":false,"error":"custom subagent profile \"no-such\" not found"}
+> {"type":"subagent_profile_archive","role":"api-reviewer","archived":true,"expected_hash":"wronghash"}
+  [ui] {"ok":false,"error":"subagent profile changed on disk (expected_hash mismatch)"}
+> {"type":"subagent_profile_archive","role":"api-reviewer","archived":false}
+  [ui] {"ok":false,"error":"no archived subagent profile named \"api-reviewer\""}
+> {"type":"subagent_profile_purge","role":"api-reviewer"}
+  [ui] {"ok":false,"error":"no archived subagent profile named \"api-reviewer\""}
+> {"type":"subagent_profile_archive","role":"proj-bot","scope":"project","project_cwd":"/nonexistent/unregistered","archived":true}
+  [ui] {"ok":false,"error":"project_cwd must refer to a registered local project"}
+
+# -- archive both (the global one with its hash): moved, same bytes; listed as archived only;
+# no export, shadow or lint reads them
+reply profiles[4].hash
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = profiles[4] = {hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"}
+reply
+> {"type":"subagent_profile_archive","role":"api-reviewer","archived":true,"expected_hash":$last(profiles[4].hash)}
+  $last(profiles[4].hash) = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"
+  [ui] {"ok":true,"data":{"ok":true,"role":"api-reviewer"}}
+  @ data/ledger-backups/<bak> = "---\nname: api-reviewer\ndescription: \"Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.\"\nmode: read-only\nthinking: high\ncrossProvider: true\ntools: [read, " (562 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/.archived/api-reviewer.md = "---\nname: api-reviewer\ndescription: \"Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.\"\nmode: read-only\nthinking: high\ncrossProvider: true\ntools: [read, " (562 bytes)
+  @ notes/instructions/agents/api-reviewer.md gone
+> {"type":"subagent_profile_archive","role":"proj-bot","scope":"project","project_cwd":"$HOME/proj","archived":true}
+  [ui] {"ok":true,"data":{"ok":true,"role":"proj-bot"}}
+  @ data/ledger-backups/<bak> = "---\nname: proj-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused tes" (451 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ proj/.deckhand/agents/.archived/proj-bot.md = "---\nname: proj-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused tes" (451 bytes)
+  @ proj/.deckhand/agents/proj-bot.md gone
+reply profiles.# archived[*].role archived[*].scope_kind archived[*].path archived[*].archived_ts archived[*].hash archived[*].mode archived[*].description custom_files[*].already_in_deckhand
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = archived[0] = {archived_ts = <now:s>, description = "Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.", hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943", mode = "read-only", path = "$HOME/notes/instructions/agents/.archived/api-reviewer.md", role = "api-reviewer", scope_kind = "global"}
+  = archived[1] = {archived_ts = <now:s>, description = "Focused test author covering edge cases, regressions, and failure modes.", hash = "2b672a5f69ad37c42875918a8f4be96a525f779357fad62aa565df92251eba80", mode = "writer", path = "$HOME/proj/.deckhand/agents/.archived/proj-bot.md", role = "proj-bot", scope_kind = "project"}
+  = custom_files[0] = {already_in_deckhand = false}
+  = profiles.# = 4
+show subagent_export claude
+  claude: worker reviewer researcher simplifier
+show subagent_export claude $HOME/proj
+  claude: worker reviewer researcher simplifier
+show subagent_export pi
+  pi: worker reviewer researcher simplifier
+show subagent_export pi $HOME/proj
+  pi: worker reviewer researcher simplifier
+show subagent_export codex
+  codex: worker reviewer researcher simplifier
+show subagent_export codex $HOME/proj
+  codex: worker reviewer researcher simplifier
+reply subagent_issues.#
+> {"type":"rule_drift_lint"}
+  [ui] {"ok":true}
+  = subagent_issues.# = 0
+
+# -- an active one of the same slug: no second archive, no restore over it; get lists both
+reply
+> {"type":"subagent_profile_create","slug":"api-reviewer"}
+  [ui] {"ok":true,"data":{"role":"api-reviewer","slug":"api-reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/api-reviewer.md","exists":true,"customized":true,"hash":"0d0d67f652c852c3cfc624afd1d897810274c43065f993fbe428fda91bd97b49","bytes":213,"lines":7,"estimated_tokens":54,"change_id":5}}
+  @ data/ledger-backups/<bak> = "---\nname: api-reviewer\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected r" (214 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/api-reviewer.md = "---\nname: api-reviewer\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected r" (214 bytes)
+> {"type":"subagent_profile_archive","role":"api-reviewer","archived":true}
+  [ui] {"ok":false,"error":"an archived profile named \"api-reviewer\" already exists: restore it or delete it permanently first"}
+> {"type":"subagent_profile_archive","role":"api-reviewer","archived":false}
+  [ui] {"ok":false,"error":"An active profile named \"api-reviewer\" exists: delete or rename it, or delete the archived copy permanently"}
+reply profiles[*].role archived[*].role
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = archived[0] = {role = "api-reviewer"}
+  = archived[1] = {role = "proj-bot"}
+  = profiles[0] = {role = "worker"}
+  = profiles[1] = {role = "reviewer"}
+  = profiles[2] = {role = "researcher"}
+  = profiles[3] = {role = "simplifier"}
+  = profiles[4] = {role = "api-reviewer"}
+reply
+> {"type":"subagent_profile_delete","role":"api-reviewer"}
+  [ui] {"ok":true,"data":{"role":"api-reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/api-reviewer.md","deleted":true,"reset_builtin":false,"change_id":6}}
+  @ data/ledger-backups/<bak> = "---\nname: api-reviewer\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected r" (214 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/api-reviewer.md gone
+
+# -- restore (compare-and-swap on the archived copy): the same bytes back, exported, tracked
+> {"type":"subagent_profile_archive","role":"api-reviewer","archived":false,"expected_hash":"wronghash"}
+  [ui] {"ok":false,"error":"archived subagent profile changed on disk (expected_hash mismatch)"}
+> {"type":"subagent_profile_archive","role":"api-reviewer","archived":false}
+  [ui] {"ok":true,"data":{"ok":true,"role":"api-reviewer"}}
+  @ data/ledger-backups/<bak> = "---\nname: api-reviewer\ndescription: \"Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.\"\nmode: read-only\nthinking: high\ncrossProvider: true\ntools: [read, " (562 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/.archived/api-reviewer.md gone
+  @ notes/instructions/agents/api-reviewer.md = "---\nname: api-reviewer\ndescription: \"Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.\"\nmode: read-only\nthinking: high\ncrossProvider: true\ntools: [read, " (562 bytes)
+show subagent_export claude
+  claude: worker reviewer researcher simplifier api-reviewer
+# the same bytes: its hash is the one it had when archived (bf9a7551..)
+reply profiles[*].role profiles[*].hash
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = profiles[0] = {hash = "", role = "worker"}
+  = profiles[1] = {hash = "", role = "reviewer"}
+  = profiles[2] = {hash = "", role = "researcher"}
+  = profiles[3] = {hash = "", role = "simplifier"}
+  = profiles[4] = {hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943", role = "api-reviewer"}
+reply
+> {"type":"ledger_check","id":"rule:agents/api-reviewer.md"}
+  [ui] {"ok":true,"data":{"ok":true,"checked":1,"clean":1,"out_of_band":[]}}
+
+# -- purge: gone for good, with its ledger snapshots; not undoable
+> {"type":"subagent_profile_purge","role":"proj-bot","scope":"project","project_cwd":"$HOME/proj"}
+  [ui] {"ok":true,"data":{"ok":true,"role":"proj-bot"}}
+  @ data/ledger-backups/<bak> gone
+  @ proj/.deckhand/agents/.archived/proj-bot.md gone
+> {"type":"ledger_undo","id":"rule:project:42/agents/proj-bot.md"}
+  [ui] {"ok":false,"error":"entry not found"}
+
+# -- an archive undone: the profile back, the archived copy stays; restore refused; purge takes only
+# the archived copy
+> {"type":"subagent_profile_create","slug":"doc-bot","template":"docs-writer"}
+  [ui] {"ok":true,"data":{"role":"doc-bot","slug":"doc-bot","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/doc-bot.md","exists":true,"customized":true,"hash":"5933b2e884ca673ee88a19489de5b52d85b05f2b52166262d27175f3277095e2","bytes":377,"lines":11,"estimated_tokens":95,"change_id":9}}
+  @ data/ledger-backups/<bak> = "---\nname: doc-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+  @ notes/instructions/agents/doc-bot.md = "---\nname: doc-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+> {"type":"subagent_profile_archive","role":"doc-bot","archived":true}
+  [ui] {"ok":true,"data":{"ok":true,"role":"doc-bot"}}
+  @ data/ledger-backups/<bak> = "---\nname: doc-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/.archived/doc-bot.md = "---\nname: doc-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+  @ notes/instructions/agents/doc-bot.md gone
+> {"type":"ledger_undo","id":"rule:agents/doc-bot.md"}
+  [ui] {"ok":true,"data":{"undone":1,"ids":["rule:agents/doc-bot.md"],"skipped":[]}}
+  @ notes/instructions/agents/doc-bot.md = "---\nname: doc-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+> {"type":"subagent_profile_archive","role":"doc-bot","archived":false}
+  [ui] {"ok":false,"error":"An active profile named \"doc-bot\" exists: delete or rename it, or delete the archived copy permanently"}
+reply profiles[*].role archived[*].role
+> {"type":"subagent_profiles_get"}
+  [ui] {"ok":true}
+  = archived[0] = {role = "doc-bot"}
+  = profiles[0] = {role = "worker"}
+  = profiles[1] = {role = "reviewer"}
+  = profiles[2] = {role = "researcher"}
+  = profiles[3] = {role = "simplifier"}
+  = profiles[4] = {role = "api-reviewer"}
+  = profiles[5] = {role = "doc-bot"}
+reply
+> {"type":"subagent_profile_purge","role":"doc-bot"}
+  [ui] {"ok":true,"data":{"ok":true,"role":"doc-bot"}}
+  @ notes/instructions/agents/.archived/doc-bot.md gone
+> {"type":"ledger_check","id":"rule:agents/doc-bot.md"}
+  [ui] {"ok":true,"data":{"ok":true,"checked":1,"clean":1,"out_of_band":[]}}
+
+# -- an active copy made by hand after the archive (outside Deckhand): purge leaves its entry
+> {"type":"subagent_profile_create","slug":"hand-bot","template":"docs-writer"}
+  [ui] {"ok":true,"data":{"role":"hand-bot","slug":"hand-bot","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/hand-bot.md","exists":true,"customized":true,"hash":"9e5e6463eb707f5371d88424d79f0c60dd3967a09144a9769412d639af837989","bytes":378,"lines":11,"estimated_tokens":95,"change_id":12}}
+  @ data/ledger-backups/<bak> = "---\nname: hand-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a tech" (379 bytes)
+  @ notes/instructions/agents/hand-bot.md = "---\nname: hand-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a tech" (379 bytes)
+> {"type":"subagent_profile_archive","role":"hand-bot","archived":true}
+  [ui] {"ok":true,"data":{"ok":true,"role":"hand-bot"}}
+  @ data/ledger-backups/<bak> = "---\nname: hand-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a tech" (379 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/.archived/hand-bot.md = "---\nname: hand-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a tech" (379 bytes)
+  @ notes/instructions/agents/hand-bot.md gone
+fixture file notes/instructions/agents/hand-bot.md "---\nname: hand-bot\n---\n\nBy hand.\n"
+> {"type":"subagent_profile_purge","role":"hand-bot"}
+  [ui] {"ok":true,"data":{"ok":true,"role":"hand-bot"}}
+  @ notes/instructions/agents/.archived/hand-bot.md gone
+> {"type":"ledger_check","id":"rule:agents/hand-bot.md"}
+  [ui] {"ok":true,"data":{"ok":false,"checked":1,"clean":0,"out_of_band":[{"id":"rule:agents/hand-bot.md","kind":"prompt","expected_hash":"0000000000000000000000000000000000000000000000000000000000000000","actual_hash":"7cb81411bcd219ea1de939ac453021545bc7766f893a6feb8a8e96874c5d8a6e","missing":false}]}}
+
+# -- archive A, create B, delete B (undoable), purge A: B's undo stays
+> {"type":"subagent_profile_create","slug":"dup-bot","template":"docs-writer"}
+  [ui] {"ok":true,"data":{"role":"dup-bot","slug":"dup-bot","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/dup-bot.md","exists":true,"customized":true,"hash":"8ba09f21734f79d9463f3151435ec8f0dd82dcfbac2ee557649a716aa83dad25","bytes":377,"lines":11,"estimated_tokens":95,"change_id":15}}
+  @ data/ledger-backups/<bak> = "---\nname: dup-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+  @ notes/instructions/agents/dup-bot.md = "---\nname: dup-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+> {"type":"subagent_profile_archive","role":"dup-bot","archived":true}
+  [ui] {"ok":true,"data":{"ok":true,"role":"dup-bot"}}
+  @ data/ledger-backups/<bak> = "---\nname: dup-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/.archived/dup-bot.md = "---\nname: dup-bot\ndescription: \"Technical documentation specialist keeping guides, protocol docs, and examples accurate.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit]\n---\n\nYou are a techn" (378 bytes)
+  @ notes/instructions/agents/dup-bot.md gone
+> {"type":"subagent_profile_create","slug":"dup-bot","template":"test-writer"}
+  [ui] {"ok":true,"data":{"role":"dup-bot","slug":"dup-bot","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/dup-bot.md","exists":true,"customized":true,"hash":"684bf447c9a06ea7441d1dd0bbf7873ec39e59a1b160f426a88748b8b20e3a36","bytes":449,"lines":13,"estimated_tokens":113,"change_id":17}}
+  @ data/ledger-backups/<bak> = "---\nname: dup-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused test" (450 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/dup-bot.md = "---\nname: dup-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused test" (450 bytes)
+> {"type":"subagent_profile_delete","role":"dup-bot"}
+  [ui] {"ok":true,"data":{"role":"dup-bot","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/dup-bot.md","deleted":true,"reset_builtin":false,"change_id":18}}
+  @ data/ledger-backups/<bak> = "---\nname: dup-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused test" (450 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ notes/instructions/agents/dup-bot.md gone
+> {"type":"subagent_profile_purge","role":"dup-bot"}
+  [ui] {"ok":true,"data":{"ok":true,"role":"dup-bot"}}
+  @ notes/instructions/agents/.archived/dup-bot.md gone
+> {"type":"ledger_undo","id":"rule:agents/dup-bot.md"}
+  [ui] {"ok":true,"data":{"undone":1,"ids":["rule:agents/dup-bot.md"],"skipped":[]}}
+  @ notes/instructions/agents/dup-bot.md = "---\nname: dup-bot\ndescription: \"Focused test author covering edge cases, regressions, and failure modes.\"\nmode: writer\nthinking: medium\ntools: [read, search, edit, execute]\n---\n\nYou are a focused test" (450 bytes)
+
+# -- a built-in's name is a custom profile in a project: archived and purged there
+> {"type":"subagent_profile_create","slug":"reviewer","scope":"project","project_cwd":"$HOME/proj"}
+  [ui] {"ok":true,"data":{"role":"reviewer","slug":"reviewer","scope_kind":"project","project_path":"$HOME/proj","path":"$HOME/proj/.deckhand/agents/reviewer.md","exists":true,"customized":true,"hash":"8a8b5d60f9936b189fc0b5f489a41a2cc0b70b77aec3ccea3b5cb73b0572fcae","bytes":209,"lines":7,"estimated_tokens":53,"change_id":20}}
+  @ data/ledger-backups/<bak> = "---\nname: reviewer\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected repor" (210 bytes)
+  @ proj/.deckhand/agents/reviewer.md = "---\nname: reviewer\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected repor" (210 bytes)
+> {"type":"subagent_profile_archive","role":"reviewer","scope":"project","project_cwd":"$HOME/proj","archived":true}
+  [ui] {"ok":true,"data":{"ok":true,"role":"reviewer"}}
+  @ data/ledger-backups/<bak> = "---\nname: reviewer\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected repor" (210 bytes)
+  @ data/ledger-backups/<bak> gone
+  @ proj/.deckhand/agents/.archived/reviewer.md = "---\nname: reviewer\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected repor" (210 bytes)
+  @ proj/.deckhand/agents/reviewer.md gone
+> {"type":"subagent_profile_purge","role":"reviewer","scope":"project","project_cwd":"$HOME/proj"}
+  [ui] {"ok":true,"data":{"ok":true,"role":"reviewer"}}
+  @ data/ledger-backups/<bak> gone
+  @ proj/.deckhand/agents/.archived/reviewer.md gone
+
+# -- never through a link, never what is not a file: an archived copy that is a link or a folder,
+# an .archived folder that is a link; what they point at stays
+fixture file outside/keep.md "keep\n"
+fixture link notes/instructions/agents/.archived/lnk-bot.md $HOME/outside/keep.md
+> {"type":"subagent_profile_purge","role":"lnk-bot"}
+  [ui] {"ok":false,"error":"archived subagent profile is a symlink"}
+> {"type":"subagent_profile_archive","role":"lnk-bot","archived":false}
+  [ui] {"ok":false,"error":"archived subagent profile is a symlink"}
+fixture dir notes/instructions/agents/.archived/dir-bot.md
+> {"type":"subagent_profile_purge","role":"dir-bot"}
+  [ui] {"ok":false,"error":"archived subagent profile is not a regular file"}
+> {"type":"subagent_profile_create","slug":"two-bot","scope":"project","project_cwd":"$HOME/proj"}
+  [ui] {"ok":true,"data":{"role":"two-bot","slug":"two-bot","scope_kind":"project","project_path":"$HOME/proj","path":"$HOME/proj/.deckhand/agents/two-bot.md","exists":true,"customized":true,"hash":"18d313854e27fd1c5d398dd7d9a3062177cae9047e809918bb36605017e8670e","bytes":208,"lines":7,"estimated_tokens":52,"change_id":23}}
+  @ data/ledger-backups/<bak> = "---\nname: two-bot\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected report" (209 bytes)
+  @ proj/.deckhand/agents/two-bot.md = "---\nname: two-bot\ndescription: Minimal starter subagent profile with clean YAML frontmatter.\nmode: writer\n---\n\nDefine this subagent's mission, scope boundaries, verification steps, and expected report" (209 bytes)
+fixture rm proj/.deckhand/agents/.archived
+fixture link proj/.deckhand/agents/.archived $HOME/outside
+> {"type":"subagent_profile_archive","role":"two-bot","scope":"project","project_cwd":"$HOME/proj","archived":true}
+  [ui] {"ok":false,"error":"archived profiles directory is a symlink"}
+> {"type":"subagent_profile_purge","role":"keep","scope":"project","project_cwd":"$HOME/proj"}
+  [ui] {"ok":false,"error":"archived profiles directory is a symlink"}

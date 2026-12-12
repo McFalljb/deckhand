@@ -199,7 +199,7 @@ no processes, sockets or sleeps.
   commands as the wire's JSON (`> {...}`) through `parse_command` and `run_command`. Under each
   line the harness writes each reply, the state stream's fields that changed (`~ path = value`),
   what went out through a stub (`! bridge ...`) and the files written under the fixture home
-  (`@ ...`). After every line a replica applies the stream's delta and must write the changed
+  (`@ ...`; a symlink as where it points, `@ FILE -> TARGET`, never followed). After every line a replica applies the stream's delta and must write the changed
   sections back unchanged; at the end of the script it must write every section back unchanged.
   `never TEXT` (a secret: never written, never in a reply, a file or what the command log keeps)
   and `check NAME` (a relation, such as two counts that must agree) fail the test themselves.
@@ -300,7 +300,8 @@ Each cell goes through `run_command` with `authority_probing` on (test builds on
 State as it was; any answer but the gate's fails the test. What no golden update may loosen is
 checked in the test itself, while one is written too: nobody's caller and an app's program send
 nothing, another machine never sends this Mac's user's commands, no agent, script, tab, page or mod
-sends the user's or Deckhand's own, the tab host sends `TAB_HOST_COMMANDS` and nothing else,
+sends the user's or Deckhand's own, no mod (whatever its caps) sends a command above its ceiling or
+one denied to mods, the tab host sends `TAB_HOST_COMMANDS` and nothing else,
 every `machine_*` command and `copy_control_token` are this Mac's user's, and no hub or browser
 sends a pi tab's reports (`pi.session`, `pi.status`). A test of who may send a command
 reads its cell here instead of asserting it; refusals made inside a command (its own tab, its
@@ -331,8 +332,9 @@ built on the test kit (`tk_*`): State in memory, and a temp folder only for `fix
 - `project`; `session` with tabs in a given state (`tabs=301:waiting:9m,302:pi.working`: see
   `tr_tab`); `history`; `machine` (another machine and a mirrored session);
 - `home`, `file` (`n=N`: N of them, PATH's `%02d` 0..N-1), `dir`, `link` (a symlink), `rm` (under
-  the home only), `workspace` (the workspace saved in the home), `notes` (a notes folder, data dir
+  the home only; a link itself, never what it points at), `workspace` (the workspace saved in the home), `notes` (a notes folder, data dir
   and user's home under the home, the ledger's files there, no index built behind the script);
+  the mods area's `mods` (after `notes`: the mods' host on its data dir, none spawned);
 - `clear sessions|machines`.
 
 To add one, add a row to the table (its name, the `k=` keys it takes, how many words, its proc),

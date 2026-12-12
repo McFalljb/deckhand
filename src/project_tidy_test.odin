@@ -128,8 +128,8 @@ tidy_hiding :: proc(t: ^testing.T) {
 	context.allocator = tt_reset()
 	home := core.tk_dir(t, "pd-tidy-home")
 	os.set_env("HOME", home)
-	// Outside HOME the whole path is a fuzzy label. Make both leaf names match the prefix.
-	w := core.tk_dir(t, "pd-tidy-w-r-u-n-x-y-z-u-n-p-l-u-g-g-e-d")
+	// Keep random ancestors out of the fuzzy label, but make the label match both leaf names.
+	w := fmt.tprintf("%s/r-u-n-x-y-z-u-n-p-l-u-g-g-e-d", home)
 	tmp := fmt.tprintf("%s/tmp", w)
 	roots := []string{tmp}
 	core.temp_roots_override = roots
@@ -156,10 +156,11 @@ tidy_hiding :: proc(t: ^testing.T) {
 	core.write_state(&b, state^)
 	js := strings.to_string(b)
 	testing.expect(t, strings.contains(js, `"hidden_reason":"temp"`) && strings.contains(js, `"hidden_reason":"missing"`) && strings.contains(js, `"tidy_projects":true`), js)
-	// Search by full path so only the target temp or missing folder matches.
-	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/run-xyz", tmp)})
+	// Start at the unique HOME folder so a long TMPDIR can't push the partial names past FILTER_MAX.
+	root := strings.trim_prefix(w, core.parent_dir(home))
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/tmp/run-x", root)})
 	testing.expect_value(t, tt_rows(), "run-xyz")
-	core.run_command(core.Set_Filter{text = gone})
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/unplug", root)})
 	testing.expect_value(t, tt_rows(), "unplugged")
 	core.run_command(core.Set_Filter{text = ""})
 	// pinned shows
@@ -311,9 +312,10 @@ tidy_tree :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(tt_rows(), "+notes"), tt_rows())
 
 	// the filter searches nested rows and opens the rows above a match
-	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/_scratch/ev-03/zulu", ws)})
+	parent := core.parent_dir(home) // keep the unique HOME folder, not the unbounded temp path
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/_scratch/ev-03/zulu", strings.trim_prefix(ws, parent))})
 	testing.expect_value(t, tt_rows(), "projects,+_scratch/(1),++ev-03,+++zulu")
-	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/notes/yak", gh)})
+	core.run_command(core.Set_Filter{text = fmt.tprintf("%s/notes/yak", strings.trim_prefix(gh, parent))})
 	testing.expect_value(t, tt_rows(), "github,+notes,++yak")
 	core.run_command(core.Set_Filter{text = ""})
 

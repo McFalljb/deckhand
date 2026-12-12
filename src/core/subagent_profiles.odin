@@ -404,40 +404,6 @@ subagent_role_meta :: proc(role: string) -> (meta: Subagent_Role_Meta, ok: bool)
 	return {}, false
 }
 
-@(private = "file")
-subagent_is_horiz_ws_only :: proc(s: string) -> bool {
-	for i in 0 ..< len(s) {
-		if s[i] != ' ' && s[i] != '\t' do return false
-	}
-	return true
-}
-
-@(private = "file")
-subagent_is_fence_line :: proc(line: string) -> bool {
-	if len(line) < 3 || line[:3] != "---" do return false
-	return subagent_is_horiz_ws_only(line[3:])
-}
-
-@(private = "file")
-subagent_is_yaml_key_line :: proc(line: string) -> bool {
-	if len(line) == 0 do return false
-	c0 := line[0]
-	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') do return false
-	i := 1
-	for i < len(line) {
-		c := line[i]
-		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			i += 1
-		} else {
-			break
-		}
-	}
-	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
-		i += 1
-	}
-	return i < len(line) && line[i] == ':'
-}
-
 // Strips optional leading YAML frontmatter (`--- ... ---`), matching PR 2's stripYamlFrontmatter.
 // Leaves ordinary markdown starting with a horizontal rule (`---\n\n...`) untouched by requiring
 // either an empty frontmatter block (`---\n---`) or a non-blank first line with at least one `key:` line.
@@ -452,7 +418,7 @@ subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
 	if nl0 < 0 do return text
 	first := s[:nl0]
 	if len(first) > 0 && first[len(first) - 1] == '\r' do first = first[:len(first) - 1]
-	if !subagent_is_fence_line(first) do return text
+	if !subagent_fm_is_fence(first) do return text
 
 	rest := s[nl0 + 1:]
 	// Inspect the second line
@@ -461,11 +427,11 @@ subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
 	line1_clean := len(line1) > 0 && line1[len(line1) - 1] == '\r' ? line1[:len(line1) - 1] : line1
 
 	// Empty frontmatter: `---\n---`
-	if subagent_is_fence_line(line1_clean) {
+	if subagent_fm_is_fence(line1_clean) {
 		return nl1 >= 0 ? rest[nl1 + 1:] : ""
 	}
 	// Blank second line: horizontal rule `---\n\n...`, NOT frontmatter.
-	if subagent_is_horiz_ws_only(line1_clean) {
+	if subagent_fm_is_horiz_ws(line1_clean) {
 		return text
 	}
 
@@ -477,11 +443,11 @@ subagent_strip_yaml_frontmatter :: proc(text: string) -> string {
 		nl := strings.index_byte(rem, '\n')
 		raw_line := nl >= 0 ? rem[:nl] : rem
 		line := len(raw_line) > 0 && raw_line[len(raw_line) - 1] == '\r' ? raw_line[:len(raw_line) - 1] : raw_line
-		if subagent_is_fence_line(line) {
+		if subagent_fm_is_fence(line) {
 			if !has_key do return text
 			return nl >= 0 ? rest[pos + nl + 1:] : ""
 		}
-		if subagent_is_yaml_key_line(line) {
+		if subagent_fm_is_key_line(line) {
 			has_key = true
 		}
 		if nl < 0 do break

@@ -84,7 +84,7 @@ subagent_harness_valid :: proc(raw: string) -> (norm: string, ok: bool) {
 	return "", false
 }
 
-@(private = "file")
+@(private = "package")
 subagent_fm_is_horiz_ws :: proc(s: string) -> bool {
 	for i in 0 ..< len(s) {
 		if s[i] != ' ' && s[i] != '\t' do return false
@@ -92,13 +92,13 @@ subagent_fm_is_horiz_ws :: proc(s: string) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 subagent_fm_is_fence :: proc(line: string) -> bool {
 	if len(line) < 3 || line[:3] != "---" do return false
 	return subagent_fm_is_horiz_ws(line[3:])
 }
 
-@(private = "file")
+@(private = "package")
 subagent_fm_is_key_line :: proc(line: string) -> bool {
 	if len(line) == 0 do return false
 	c0 := line[0]

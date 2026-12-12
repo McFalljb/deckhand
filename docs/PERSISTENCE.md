@@ -295,17 +295,19 @@ Other files of the core and the window:
   One finding per Case, per seed and per open target; at most 300 and 2 MiB; a Done one goes 180
   days after its last change, or sooner, oldest first, when the list is full, and a change that
   would take the file over 2 MiB is refused; `seeded` keeps every seeded commit, so a pruned seed is
-  not seeded again. Facts are written only by the store's operations: a merge is not taken as live
-  until that commit is seen running, and a fix seen live stays recorded while other attempts start,
-  fail, stop or are reverted. A before window ends by the merge, no window spans another attempt's
-  merge or a merge not yet seen live, and only an inconclusive verdict may rest on no uses; where no
-  clean measure or live proof can be had, the owner ends the tracking (`untracked`), which is
-  neither a win nor a roll back. Every change bumps the finding's `v`, is bounded before it is
-  encoded, read back as a restart would read it and checked before it is written atomically; a
-  refused change writes nothing. A restart reads the file with the same checks: an entry that cannot
-  be read, has a longer list than any finding has, or repeats an earlier one's id, Case, seed or
-  open target is skipped (the first kept); a decision beside an attempt under way is dropped and the
-  attempt kept; a seeded finding missing from `seeded` is added to it. Then the file is copied aside
+  not seeded again: a new seed is refused once it holds 300, while a restart keeps every valid one
+  it reads (and adds back any a surviving seeded finding lacks), whatever their number, within the 2
+  MiB. Facts are written only by the store's operations: a merge is not taken as live until that
+  commit is seen running, and a fix seen live stays recorded while other attempts start, fail, stop
+  or are reverted. A before window ends by the merge, no window spans another attempt's merge or a
+  merge not yet seen live, and only an inconclusive verdict may rest on no uses; where no clean
+  measure or live proof can be had, the owner ends the tracking (`untracked`), which is neither a
+  win nor a roll back. Every change bumps the finding's `v`, is bounded before it is encoded, read
+  back as a restart would read it and checked before it is written atomically; a refused change
+  writes nothing. A restart reads the file with the same checks: an entry that cannot be read, has a
+  longer list than any finding has, or repeats an earlier one's id, Case, seed or open target is
+  skipped (the first kept); a decision beside an attempt under way is dropped and the attempt kept;
+  a seeded finding missing from `seeded` is added to it. Then the file is copied aside
   (`.unreadable-<time>`) before the next write; one that cannot be read at all is moved aside; a
   file from a newer Deckhand (`version` above 1) is read as far as it goes and copied aside too.
 - `<data dir>/machine-install/`: temporary downloads of an install or update on another machine

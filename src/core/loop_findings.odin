@@ -443,6 +443,8 @@ loop_add :: proc(n: Finding, what: string) -> (id: string, err: string) {
 			for g in snap.findings do if g.seed == n.seed do return "", fmt.tprintf("already seeded (%s)", g.id)
 			return "", "already seeded"
 		}
+		// admission stops at the cap; a restart keeps every seeded commit it reads (loop_entries)
+		if len(seeded) >= LOOP_FINDINGS_MAX do return "", fmt.tprintf("already %d seeded commits", LOOP_FINDINGS_MAX)
 		list := make([]string, len(seeded) + 1, context.temp_allocator)
 		copy(list, seeded)
 		list[len(seeded)] = n.seed
@@ -720,13 +722,13 @@ loop_settled :: proc(f: Finding) -> string {
 }
 
 // The span attempt c's windows must stay in: after the other attempts merged before it were seen
-// live, and before those merged after it merged.
+// live, and before those merged after it merged (in the same second: by attempt order).
 @(private = "file")
 loop_quiet :: proc(f: Finding, c: int) -> (lo, hi: i64) {
 	hi = max(i64)
 	m := f.attempts[c].merged_at
 	for a, i in f.attempts do if i != c && a.end == "merged" {
-		if a.merged_at <= m do lo = max(lo, a.merged_at, a.live.at)
+		if a.merged_at < m || a.merged_at == m && i < c do lo = max(lo, a.merged_at, a.live.at)
 		else do hi = min(hi, a.merged_at)
 	}
 	return
@@ -759,10 +761,17 @@ loop_entries :: proc(raw: Loop_File(json.Value), allocator: runtime.Allocator, c
 		if why^ == "" do why^ = w
 		skipped^ = true
 	}
-	seeds := make([dynamic]string, 0, min(len(raw.seeded), LOOP_FINDINGS_MAX), context.temp_allocator)
+	// every valid seeded commit is kept, whatever their number (the file's 2 MiB bounds them), so
+	// nothing old is lost and a repaired ledger past the admission cap does not refuse other writes
+	seen := make(map[string]bool, allocator = context.temp_allocator)
+	seeds := make([dynamic]string, context.temp_allocator)
 	for s in raw.seeded {
-		if !loop_sha_full(s) || len(seeds) >= LOOP_FINDINGS_MAX || loop_in(seeds[:], s) do note(&why, &skipped, "not a seeded commit")
-		else do append(&seeds, s)
+		if !loop_sha_full(s) || seen[s] {
+			note(&why, &skipped, "not a seeded commit")
+			continue
+		}
+		seen[s] = true
+		append(&seeds, s)
 	}
 	list := make([dynamic]Finding, 0, min(len(raw.findings), LOOP_FINDINGS_MAX), context.temp_allocator)
 	for r in raw.findings {
@@ -782,7 +791,8 @@ loop_entries :: proc(raw: Loop_File(json.Value), allocator: runtime.Allocator, c
 			note(&why, &skipped, w)
 			continue
 		}
-		if e.seed != "" && !loop_in(seeds[:], e.seed) {
+		if e.seed != "" && !seen[e.seed] {
+			seen[e.seed] = true
 			append(&seeds, e.seed)
 			note(&why, &skipped, "a seeded finding missing from the seeded list")
 		}

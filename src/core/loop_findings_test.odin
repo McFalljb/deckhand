@@ -299,6 +299,51 @@ loop_fix_revert :: proc(t: ^testing.T) {
 	f = lf_get(s)
 	testing.expect(t, f.attempts[3].reverts == M1 && loop_fix_status(f) == .Rolled_Back, "both rolled back")
 	testing.expect_value(t, loop_fix_start(s, lf_v(s), true, "core"), "nothing merged to revert")
+
+	// unsettled merges: a baseline and a verdict wait until every merge is seen live; the owner may
+	// stop tracking (and restore) while Merged or Reverted; an after window may not cross a later merge
+	go :: proc(t: ^testing.T, u: string, revert: bool, sha: string) {
+		testing.expect_value(t, loop_fix_start(u, lf_v(u), revert, "core"), "")
+		testing.expect_value(t, loop_fix_pr(u, lf_v(u), lf_pr(30 + len(lf_get(u).attempts), lf_sha("a")), "core"), "")
+		testing.expect_value(t, lf_merged(u, sha, loop_now_for_test), "")
+	}
+	untrack :: proc(t: ^testing.T, u: string, s: Fix_Status) {
+		testing.expect_value(t, loop_fix_decide(u, lf_v(u), "untracked", "", "", 0, "user (mac)"), "")
+		testing.expect_value(t, lf_status(u), Fix_Status.Untracked)
+		testing.expect_value(t, loop_fix_decide(u, lf_v(u), "", "", "", 0, "user (mac)"), "")
+		testing.expect_value(t, lf_status(u), s)
+	}
+	A, B, RB := lf_sha("6"), lf_sha("7"), lf_sha("8")
+	loop_now_for_test = NOW
+	u := lf_add(t, "err:u")
+	go(t, u, false, A)
+	untrack(t, u, .Merged)
+	loop_now_for_test = NOW + 100
+	go(t, u, false, B)
+	testing.expect_value(t, loop_fix_observed(u, lf_v(u), B, NOW + 100, "in this build", "core"), "")
+	testing.expect_value(t, loop_fix_baseline(u, lf_v(u), {from = NOW + 10, to = NOW + 100, opportunities = 5}, "core"), "another merge is not seen live yet")
+	testing.expect_value(t, loop_fix_observed(u, lf_v(u), A, NOW + 10, "in this build", "core"), "")
+	testing.expect_value(t, loop_fix_baseline(u, lf_v(u), {from = NOW + 10, to = NOW + 100, opportunities = 5}, "core"), "")
+	loop_now_for_test = NOW + 200
+	go(t, u, true, RB)
+	testing.expect_value(t, loop_fix_verdict(u, lf_v(u), "inconclusive", "", {from = NOW + 100, to = NOW + 200}, "core"), "another merge is not seen live yet")
+	untrack(t, u, .Reverted)
+	testing.expect_value(t, loop_fix_observed(u, lf_v(u), RB, NOW + 200, "in this build", "core"), "")
+	loop_now_for_test = NOW + 300
+	testing.expect_value(t, loop_fix_baseline(u, lf_v(u), {from = NOW - 1000, to = NOW, opportunities = 5}, "core"), "") // A, in effect again
+	testing.expect_value(t, loop_fix_verdict(u, lf_v(u), "inconclusive", "", {from = NOW + 10, to = NOW + 300}, "core"), "the after window must end before another attempt's merge")
+	testing.expect_value(t, loop_fix_verdict(u, lf_v(u), "inconclusive", "", {from = NOW + 10, to = NOW + 100}, "core"), "")
+	// the same, merged in one second: the later attempts count as after it
+	w := lf_add(t, "err:w")
+	go(t, w, false, lf_sha("b"))
+	testing.expect_value(t, loop_fix_observed(w, lf_v(w), lf_sha("b"), NOW + 300, "in this build", "core"), "")
+	go(t, w, false, lf_sha("c"))
+	testing.expect_value(t, loop_fix_observed(w, lf_v(w), lf_sha("c"), NOW + 300, "in this build", "core"), "")
+	go(t, w, true, lf_sha("d"))
+	testing.expect_value(t, loop_fix_observed(w, lf_v(w), lf_sha("d"), NOW + 300, "in this build", "core"), "")
+	loop_now_for_test = NOW + 400
+	testing.expect_value(t, loop_fix_baseline(w, lf_v(w), {from = NOW, to = NOW + 300, opportunities = 5}, "core"), "")
+	testing.expect_value(t, loop_fix_verdict(w, lf_v(w), "inconclusive", "", {from = NOW + 300, to = NOW + 400}, "core"), "the after window must end before another attempt's merge")
 }
 
 // The retro fixes: seeded once per merge commit, ever (after their verdict, after pruning, after a
@@ -516,6 +561,8 @@ loop_findings_file :: proc(t: ^testing.T) {
 	// dropped before it is decoded
 	S := lf_sha("5")
 	long := strings.repeat(",{}", 1000, context.temp_allocator)[1:]
+	ledger := strings.builder_make(context.temp_allocator) // a full ledger (300 seeded commits), without S
+	for i in 1 ..= LOOP_FINDINGS_MAX do fmt.sbprintf(&ledger, i == 1 ? `"%040x"` : `,"%040x"`, i)
 	damaged := strings.concatenate({`{"version":1,"findings":[`,
 		`{"id":"f_00000000000a","v":1,"case_id":"case_t_00000000000a","title":"t","target":{"key":"err:p"}},`,
 		`{"id":"f_00000000000b","v":1,"case_id":"case_t_00000000000a","title":"t","target":{"key":"err:q"}},`,
@@ -524,7 +571,7 @@ loop_findings_file :: proc(t: ^testing.T) {
 		`","live":{"at":1},"outcome":{"pre":{"from":0,"to":1},"frozen_at":1,"verdicts":[{"verdict":"worked","post":{"from":1,"to":2},"at":2}]}}]},`, // Done 200 days ago
 		`{"id":"f_00000000000e","v":1,"case_id":"case_t_00000000000e","title":"t","target":{"key":"err:k"},"attempts":[{"n":1}],"decision":{"kind":"keep"}},`,
 		`{"id":"f_00000000000f","v":1,"title":"t","target":{"key":"err:z"},"history":[`, long, `]}`,
-		`],"seeded":[]}`}, context.temp_allocator)
+		`],"seeded":[`, strings.to_string(ledger), `]}`}, context.temp_allocator)
 	tk_write(path, damaged)
 	loop_store_reset_for_test()
 	list = loop_findings_list(LF_ALL)
@@ -536,9 +583,17 @@ loop_findings_file :: proc(t: ^testing.T) {
 	testing.expect(t, n == 1 && kept == damaged, "kept aside before the first save")
 	_, ok = loop_finding_get("f_00000000000d")
 	testing.expect(t, !ok, "pruned")
-	_, err := loop_fix_seed({title = "again", target = {key = "err:s2"}, merged_sha = S})
-	testing.expect_value(t, err, "already seeded")
-	loop_store_reset_for_test()
+	// recovered: nothing old lost and nothing wedged; admission is what stops at 300
+	for _ in 0 ..< 2 {
+		_, err := loop_fix_seed({title = "again", target = {key = "err:s2"}, merged_sha = S})
+		testing.expect_value(t, err, "already seeded")
+		_, err = loop_fix_seed({title = "again", target = {key = "err:s2"}, merged_sha = fmt.tprintf("%040x", 1)})
+		testing.expect_value(t, err, "already seeded")
+		_, err = loop_fix_seed({title = "fresh", target = {key = "err:s2"}, merged_sha = lf_sha("6")})
+		testing.expect_value(t, err, "already 300 seeded commits")
+		testing.expect_value(t, loop_fix_decide("f_00000000000a", lf_v("f_00000000000a"), lf_status("f_00000000000a") == .Later ? "" : "later", "", "", 0, "user (mac)"), "")
+		loop_store_reset_for_test() // and again after a restart
+	}
 	testing.expect_value(t, len(loop_findings_list(LF_ALL)), 2)
 	n, _ = lf_aside(path)
 	testing.expect_value(t, n, 0) // mended: nothing more to keep aside

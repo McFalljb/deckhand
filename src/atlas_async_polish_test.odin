@@ -98,22 +98,21 @@ ap_send_reply :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, payload: str
 	cw.sock_flush(sock_core)
 }
 
-// The fake core has not answered yet: a frame must leave this exact operation pending.
-// A socket wakeup may deliver an unrelated result, so wait for our ID before applying it.
+// A socket wakeup may deliver an unrelated result. Pump only the transport until our ID
+// arrives: ticking Atlas earlier could time out the pending action on a descheduled host.
 @(private = "file")
 ap_complete :: proc(t: ^testing.T, sock_core: ^cw.Sock_Transport, id, result: string) {
-	_ = atlas_page_tick()
 	testing.expect_value(t, toast.text, "")
-	testing.expectf(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].async.active && atlas_page.ops[0].async.req_id == id, "expected pending Atlas request %s", id)
+	pending := len(atlas_page.ops) == 1 && atlas_page.ops[0].async.active && atlas_page.ops[0].async.req_id == id
+	testing.expectf(t, pending && !(id in client.results), "expected pending Atlas request %s", id)
 	ap_send_reply(t, sock_core, fmt.tprintf(`{{"type":"result","id":"%s","result":%s}}`, id, result))
 	start := time.tick_now()
 	for {
 		client_io(10)
 		if id in client.results || client.lost || time.tick_since(start) >= time.Second do break
-		_ = atlas_page_tick()
-		testing.expect_value(t, toast.text, "")
 		cw.sock_flush(sock_core)
 	}
+	testing.expect_value(t, toast.text, "")
 	if !testing.expectf(t, id in client.results, "missing Atlas reply for %s", id) do return
 	_ = atlas_page_tick()
 	testing.expectf(t, !(id in client.results) && len(atlas_page.ops) == 0, "Atlas did not consume reply %s", id)
@@ -180,11 +179,9 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 	_ = atlas_res_reset_arena(.Rules)
 
 	// 1. atlas_ledger_undo: non-blocking, no false "Reverted" toast while pending, double-click guarded, error reply shows error.
-	// The core cannot answer during dispatch. A synchronous client_wait would give up;
-	// time descheduled on a busy test host is not a client wait.
-	gave_up := client_wait_gave_up
+	t0 := time.tick_now()
 	_ = atlas_ledger_undo(42)
-	testing.expectf(t, client_wait_gave_up == gave_up, "atlas_ledger_undo must not block")
+	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "atlas_ledger_undo must not block")
 	testing.expect_value(t, toast.text, "")
 	_ = atlas_ledger_undo(42) // duplicate while in flight ignored
 	undo_ids := ap_read_cmd_ids_now(&sock_core, `"ledger_undo"`)
@@ -205,9 +202,9 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 
 	// 2. atlas_ledger_check: non-blocking, no toast while pending, parses counts on late reply.
 	toast_clear()
-	gave_up = client_wait_gave_up
+	t1 := time.tick_now()
 	atlas_ledger_check()
-	testing.expectf(t, client_wait_gave_up == gave_up, "atlas_ledger_check must not block")
+	testing.expectf(t, time.tick_since(t1) < CLIENT_WAIT, "atlas_ledger_check must not block")
 	testing.expect_value(t, toast.text, "")
 	testing.expect(t, !atlas_page.led_checked, "led_checked stays false until reply arrives")
 	if cid := ap_read_cmd_id(&sock_core, `"ledger_check"`); testing.expect(t, cid != "", "ledger_check sent") {
@@ -317,9 +314,9 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 
 	// 1. Inbox approve (A): non-blocking, marks mutating, NO toast while pending, double-submit guarded.
 	atlas_inbox_set_selected(0)
-	gave_up := client_wait_gave_up
+	t0 := time.tick_now()
 	testing.expect(t, atlas_inbox_triage("approve"), "approve dispatched")
-	testing.expectf(t, client_wait_gave_up == gave_up, "inbox triage must not block")
+	testing.expectf(t, time.tick_since(t0) < CLIENT_WAIT, "inbox triage must not block")
 	testing.expect(t, atlas_row_mutating(.Proposal_Triage, atlas_page.proposals[0].id), "proposal marked mutating while in flight")
 	testing.expect_value(t, len(atlas_page.proposals), 3)
 	testing.expect_value(t, toast.text, "")

@@ -1812,3 +1812,98 @@ cases_observation_preserves_successor :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(ct_render(), "4 indexed hits") == (n != 3))
 	}
 }
+
+@(test)
+cases_watch_recovery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	atlas_res_refresh(.Cases, evidence = true)
+	id, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, id, `"ok":true,"data":{"cases":[]}`)
+	watch := atlas_cases.watch.id
+	// The core resumed and synced before the replica observed the change.
+	state.settings.learning_paused = true
+	_ = atlas_page_tick()
+	cutoff := time.tick_now()._nsec
+	ct_send(&h, fmt.tprintf(`{{"type":"case.reject","through_ns":%d}}`, cutoff))
+	tick := time.tick_now()._nsec
+	state.settings.learning_paused = false
+	_ = atlas_page_tick()
+	ct_send(&h, fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":1}}`, watch))
+	reads := ct_sent(&h)
+	if !testing.expect(t, len(reads) == 1 && reads[0] == core.window_msg_case(watch, 1)) do return
+	sample :: proc(tick: i64, id := "c") -> string {
+		return fmt.tprintf(`{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":1,"total":1,"cases":[{{"case_id":"%s","source_kind":"tool_problem","status":"observed","observed_hits":5,"observed_days":2}}]}}`, time.time_to_unix(time.now()), tick, id)
+	}
+	data := sample(tick)
+	ct_send(&h, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":1,"data":%s}}`, watch, data))
+	testing.expect(t, strings.contains(ct_render(), "5 indexed hits"), "a post-resume capture predates replica receipt")
+	// Refusal is not a scope change. Explicit Refresh may show the same capture.
+	data = sample(time.tick_now()._nsec)
+	atlas_res_refresh(.Cases, evidence = true)
+	first, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, first, fmt.tprintf(`"ok":true,"data":%s`, data))
+	testing.expect(t, strings.contains(ct_render(), "5 indexed hits"), "explicit after resume")
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	inv, _ := ct_cmd(&h, "atlas_investigate")
+	ct_reply(&h, inv, `"ok":false,"error":"refused"`)
+	atlas_res_refresh(.Cases, evidence = true)
+	second, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, second, fmt.tprintf(`"ok":true,"data":%s`, data))
+	testing.expect(t, inv != "" && strings.contains(ct_render(), "5 indexed hits"), "refusal must not reject a valid capture")
+	// The queued run loses its finished event. This must not block the list.
+	atlas_cases_click({what = .Case_Investigate, idx = 0})
+	pending, _ := ct_cmd(&h, "atlas_investigate")
+	ct_reply(&h, pending, `"ok":true,"pending":true`, 100)
+	reload, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, reload, `"ok":true,"data":{"cases":[]}`)
+	for i in 0 ..= ATLAS_CASES_EARLY_MAX do atlas_cases_on_event(core.Finished_Event{request_id = 100 + u64(i)})
+	watch = atlas_cases.watch.id
+	ct_send(&h, fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":2}}`, watch))
+	reads = ct_sent(&h)
+	testing.expect(t, len(reads) == 1 && reads[0] == core.window_msg_case(watch, 2), "lost completion blocked other Cases")
+	ct_send(&h, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":2,"data":%s}}`, watch, sample(time.tick_now()._nsec, "other")))
+	testing.expect(t, strings.contains(ct_render(), "5 indexed hits"), "the unrelated Case is shown")
+}
+
+@(test)
+cases_watch_rapid_remount :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	deferred_init(&client.deferred)
+	defer {
+		core.replica_free(state, deferred_allocator(&client.deferred))
+		deferred_release(&client.deferred)
+		deferred_release(&client.deferred)
+		for r in client.deferred.retired do delete(r)
+		state^ = saved
+	}
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	atlas_res_refresh(.Cases, evidence = true)
+	id, _ := ct_cmd(&h, "atlas_cases_list")
+	ct_reply(&h, id, `"ok":true,"data":{"cases":[]}`)
+	watch := atlas_cases.watch.id
+	// Two replica frames before a single layout: leave Insights and return.
+	away := state^
+	away.current_session = 0
+	for text in ([]string{core.state_full_json(&away), core.state_full_json(state)}) {
+		_ = cw.sock_send(&h.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)text)
+	}
+	_, _ = cw.sock_flush(&h.sock_core)
+	client_io(50)
+	atlas_page_sync()
+	fresh, cmd := ct_cmd(&h, "atlas_cases_list")
+	testing.expect(t, fresh != "" && strings.contains(cmd, `"case_watch"`) && atlas_cases.watch.id > watch, "visible again without a watch")
+}

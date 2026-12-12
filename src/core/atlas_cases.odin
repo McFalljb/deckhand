@@ -3201,23 +3201,37 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 		lift_reason: string,
 		mute_entry:  Rejection_Entry,
 	}
+	mutes: [dynamic]Rejection_Entry
+	if read_only && len(cases) > 0 {
+		// The file loader tolerates duplicate IDs. A private projection cannot
+		// bind those rows unambiguously or repeat a large reason per duplicate.
+		// Match the same trimmed IDs as the ordinary list, once per snapshot.
+		seen := make(map[string]bool, len(cases), context.temp_allocator)
+		for item in cases {
+			id := strings.trim_space(item.case_id)
+			if id == "" || id in seen do return {}
+			seen[id] = true
+		}
+		mutes, lerr = rejection_case_snapshot()
+		if lerr != "" do return {}
+	}
 	rows := make([dynamic]type_item, 0, len(cases), context.temp_allocator)
 	muted_count := 0
 	for item in cases {
 		rate := item.current_rate > 0 ? item.current_rate : item.baseline_rate
-		muted, lifted, lreason, mentry, merr := rejection_case_is_muted(item.case_id, rate, now, context.temp_allocator, severity_tier = item.severity_tier, read_only = read_only)
-		if merr != "" do return fail(merr)
-		if muted {
+		row := type_item{c = item}
+		if read_only {
+			idx, lift := rejection_case_match(mutes[:], strings.trim_space(item.case_id), rate, now, item.severity_tier)
+			if idx >= 0 && lift == "" do row.muted, row.mute_entry = true, mutes[idx]
+		} else {
+			row.muted, row.auto_lifted, row.lift_reason, row.mute_entry, lerr = rejection_case_is_muted(item.case_id, rate, now, context.temp_allocator, severity_tier = item.severity_tier)
+			if lerr != "" do return fail(lerr)
+		}
+		if row.muted {
 			muted_count += 1
 			if !c.include_muted do continue
 		}
-		append(&rows, type_item{
-			c           = item,
-			muted       = muted,
-			auto_lifted = lifted,
-			lift_reason = lreason,
-			mute_entry  = mentry,
-		})
+		append(&rows, row)
 	}
 
 	out_count := min(len(rows), max_out)
@@ -3260,6 +3274,7 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 			json_quote(&b, row.lift_reason)
 		}
 		strings.write_byte(&b, '}')
+		if read_only && len(b.buf) + 2 > ATLAS_CASE_SNAPSHOT_MAX_BYTES do return {}
 	}
 	strings.write_string(&b, `]}`)
 	if read_only && !atlas_case_observation_current(obs.snap.now_s, capture) do return {}

@@ -89,8 +89,7 @@ Atlas_Cases_Kbd :: struct {
 }
 
 Atlas_Cases_State :: struct {
-	want_watch:      i64, // visible opening, possibly coalesced behind a list load
-	observed_through: i64, // last presented capture or local barrier; survives expiry
+	observed_through: i64, // last presented capture or Undo; survives expiry
 	watch: struct {
 		id, newest, sent: i64,
 		link: rawptr,
@@ -249,40 +248,42 @@ atlas_cases_watch_cancel :: proc() {
 
 atlas_cases_watch_stop :: proc() {
 	w := &atlas_cases.watch
-	if w.id == 0 && atlas_cases.want_watch == 0 do return
+	if w.id == 0 && !atlas_cases.want_evidence do return
 	if w.id > 0 && client.attached && !client.lost && client_separate() && rawptr(client.sock) == w.link {
 		_ = client_send_raw(core.window_msg_case(w.id, 0))
 	}
 	atlas_cases_watch_cancel()
 	w^ = {}
-	atlas_cases.want_watch = 0
 	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
 	atlas_cases.list.observed_tick_ns = 0
 }
 
-// Keep the mount, not its offers. Neither an old reply nor a late worker
-// captured before a mutation can restore the previous figures.
-atlas_cases_watch_barrier :: proc() {
+// Supersede pending reads, not the capture. A refused action cannot make
+// otherwise valid evidence unavailable to a subsequent explicit Refresh.
+atlas_cases_watch_discard :: proc() {
 	atlas_cases_watch_cancel()
 	atlas_cases.watch.sent = atlas_cases.watch.newest
 	atlas_cases.asked_evidence = false
-	atlas_cases.observed_through = time.tick_now()._nsec
-	atlas_cases.list.observed_tick_ns = 0
 }
 
 atlas_cases_watch_check :: proc() {
 	w := &atlas_cases.watch
-	if w.id == 0 && atlas_cases.want_watch == 0 do return
+	if w.id == 0 && !atlas_cases.want_evidence do return
 	if !atlas_cases_watch_visible() || (w.id > 0 && rawptr(client.sock) != w.link) {
+		// Two replica frames can leave and re-enter Insights before layout.
+		// Record the unmount so the returning pane gets its normal opening read.
+		if !client.lost && !client.hidden && !atlas_view_visible(.Insights) do atlas_page.visible_views -= {.Insights}
 		atlas_cases_watch_stop()
-	} else if w.id > 0 && w.learning != core.atlas_learning_active() {
-		w.learning = core.atlas_learning_active()
-		atlas_cases_watch_barrier()
-	} else if core.atlas_case_fallback_active() {
-		atlas_cases_watch_cancel()
-		w.sent = w.newest
+		return
+	}
+	// The core's rejection uses the actual learning transition time. A new
+	// capture (even its offer) can precede receipt of the resumed State.
+	learning := core.atlas_learning_active()
+	if (w.learning && !learning) || core.atlas_case_fallback_active() {
+		atlas_cases_watch_discard()
 		atlas_cases.list.observed_tick_ns = 0
 	}
+	w.learning = learning
 }
 
 // The receive loop only records the newest offer and a matching answer.
@@ -309,7 +310,9 @@ atlas_cases_watch_tick :: proc() -> bool {
 	   atlas_op_in_flight(.Case_Mute) || atlas_op_in_flight(.Case_Unmute) || atlas_op_in_flight(.Fix_Session_Open) {
 		return false
 	}
-	for e in atlas_cases.invs do if e.phase == .Sending || e.phase == .Queued do return false
+	// After the first reply the ordinary status reload owns ordering. A
+	// queued investigation can outlive its finished event in the bounded inbox.
+	for e in atlas_cases.invs do if e.phase == .Sending do return false
 	if w.sent_at != {} {
 		timed_out := time.tick_since(w.sent_at) >= ATLAS_LOAD_TIMEOUT
 		if w.reply == "" && !timed_out do return false
@@ -348,8 +351,8 @@ atlas_case_timestamp :: proc(cases: []core.Atlas_Wire_Case, id: string) -> (i64,
 }
 
 atlas_cases_after_undo :: proc() {
-	atlas_cases_watch_barrier()
-	atlas_cases.want_watch = 0
+	atlas_cases_watch_discard()
+	atlas_cases.observed_through = time.tick_now()._nsec
 	atlas_inbox_invalidate()
 	// Undo supersedes both the current read and any coalesced opening.
 	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
@@ -553,7 +556,7 @@ atlas_case_investigate :: proc(idx: int) {
 	e.phase, e.request_id, e.position, e.result = .Sending, 0, 0, {}
 	cmd := core.Atlas_Investigate{case_id = cid}
 	if client_separate() {
-		atlas_cases_watch_barrier()
+		atlas_cases_watch_discard()
 		_, _, err := client_async_start(&e.async, cmd)
 		if err != "" do atlas_case_inv_fail(i, fmt.tprintf("Investigation failed: %s", err))
 		return

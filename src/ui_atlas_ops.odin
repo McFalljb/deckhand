@@ -470,17 +470,15 @@ atlas_res_refresh :: proc(res: Atlas_Resource, force := false, evidence := false
 	load := &atlas_page.res[res].load
 	watch: i64
 	if res == .Cases {
-		if evidence && atlas_cases_watch_visible() {
-			client.next += 1
-			atlas_cases.want_watch = i64(client.next)
-		}
-		watch = atlas_cases.want_watch
 		atlas_cases.want_evidence = client_separate() && !client.lost && !core.atlas_case_fallback_active() && (evidence || atlas_cases.want_evidence)
+		if atlas_cases.want_evidence && atlas_cases_watch_visible() {
+			client.next += 1
+			watch = i64(client.next)
+		}
 	}
 	r, ready := atlas_load_start(load, spec.make_cmd(), force, case_watch = watch)
 	if res == .Cases && !load.dirty {
 		atlas_cases.asked_evidence, atlas_cases.want_evidence = atlas_cases.want_evidence, false
-		atlas_cases.want_watch = 0
 		// A normal read sent later is authoritative over an outstanding private one.
 		atlas_cases_watch_cancel()
 		if watch > 0 && load.async.active && atlas_cases_watch_visible() {
@@ -815,7 +813,10 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 		app.redraw = true
 		return false
 	}
-	if .Cases in atlas_op_spec(kind).invalidates || kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo do atlas_cases_watch_barrier()
+	if .Cases in atlas_op_spec(kind).invalidates || kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo {
+		atlas_cases_watch_discard()
+		atlas_cases.list.observed_tick_ns = 0
+	}
 	if ready {
 		return atlas_op_apply(kind, r, key_t, arg1_t, arg2_t, uval, bval)
 	}

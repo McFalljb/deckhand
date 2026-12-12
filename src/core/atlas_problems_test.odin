@@ -4795,7 +4795,25 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 	when ODIN_OS == .Darwin {
 		// Pause and resume between flushes. A held offer must not acquire the
 		// old observation even though both endpoints see learning enabled.
-		watch := window_msg_command(Atlas_Cases_List{include_muted = true, evidence = true}, "cases", case_watch = 7)
+		list := Atlas_Cases_List{include_muted = true, evidence = true}
+		watch := window_msg_command(list, "cases", case_watch = 7)
+		visible := Window_Facts{}
+		when TEST_HOOKS {
+			l := window_link_swap_for_test(nil)
+			_ = window_link_swap_for_test(l)
+			for msg, i in ([]string{
+				watch, // no facts after reconnect
+				watch, // missing visibility
+				window_msg_command(Atlas_Cases_List{include_muted = true}, "cases", case_watch = 7),
+				window_msg_command(list, "cases", menu = "cases", case_watch = 7),
+			}) {
+				if i == 1 do _ = exchange(&win, `{"type":"window.facts","facts":{}}`, "")
+				if i == 2 do _ = exchange(&win, window_msg_facts(&visible), "")
+				_ = exchange(&win, msg, `"id":"cases"`)
+				testing.expectf(t, l.case_watch.id == 0, "unqualified watch %d", i)
+			}
+		}
+		_ = exchange(&win, window_msg_facts(&visible), "")
 		_ = exchange(&win, watch, `"id":"cases"`)
 		for nonce in 1 ..= 2 {
 			if !refresh(t, db_path) do return
@@ -4808,6 +4826,48 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 			reply := exchange(&win, window_msg_case(7, offer.case_nonce), "case.snapshot")
 			testing.expect(t, reply != "" && strings.contains(reply, "observed_tick_ns") == (nonce == 2), "only the new empty sync is eligible")
 		}
+		menu_read := window_msg_command(list, "cases", menu = "cases", case_watch = 8)
+		no_evidence(t, exchange(&win, menu_read, `"id":"cases"`))
+		// A delayed acknowledgment cannot claim the first offer on a reused
+		// watch, whether it was replaced directly or first cancelled.
+		for cancel in ([]bool{false, true}) {
+			_ = exchange(&win, watch, `"id":"cases"`)
+			if !refresh(t, db_path) do return
+			held, _ := window_msg_parse(exchange(&win, "", "case.offer"))
+			if cancel do _ = exchange(&win, window_msg_case(7, 0), "")
+			_ = exchange(&win, watch, `"id":"cases"`)
+			if !refresh(t, db_path) do return
+			fresh, _ := window_msg_parse(exchange(&win, "", "case.offer"))
+			testing.expect(t, held.case_nonce > 0 && fresh.case_nonce > held.case_nonce, "nonce reused")
+			if cancel {
+				menu := fmt.tprintf(`{{"type":"case.read","watch":7,"nonce":%d,"menu":"cases"}}`, fresh.case_nonce)
+				no_evidence(t, exchange(&win, menu, "case.snapshot"))
+			}
+			no_evidence(t, exchange(&win, window_msg_case(7, held.case_nonce), "case.snapshot"))
+			reply := exchange(&win, window_msg_case(7, fresh.case_nonce), "case.snapshot")
+			testing.expect(t, strings.contains(reply, "observed_tick_ns"), "only the current native pull consumes an offer")
+		}
+		// A corrupt history can repeat the same mute on every row. Reject it
+		// before expanding reasons, without removing any stored history.
+		rows := strings.builder_make(context.temp_allocator)
+		strings.write_string(&rows, `{"version":1,"cases":[`)
+		for i in 0 ..< ATLAS_CASES_MAX_CASES {
+			if i > 0 do strings.write_byte(&rows, ',')
+			strings.write_string(&rows, `{"case_id":"duplicate","source_kind":"tool_problem","severity_tier":2}`)
+		}
+		strings.write_string(&rows, `]}`)
+		mute := fmt.tprintf(`{{"entries":[{{"id":"mute","target_surface":"case","signature":"duplicate","expires_ts":%d,"reason":"%s"}}]}}`, now + 86400, strings.repeat("x", 1024, context.temp_allocator))
+		_ = os.write_entire_file(atlas_cases_path(), transmute([]u8)strings.to_string(rows))
+		_ = os.write_entire_file(rejection_store_path(), transmute([]u8)mute)
+		if !testing.expect_value(t, atlas_cases_refresh(), ATLAS_CASES_MAX_CASES) do return
+		if !refresh(t, db_path) do return
+		offer, _ := window_msg_parse(exchange(&win, "", "case.offer"))
+		if !testing.expect(t, offer.case_nonce > 0) do return
+		rejected := exchange(&win, window_msg_case(7, offer.case_nonce), "case.snapshot")
+		testing.expect(t, strings.contains(rejected, `"data":null`), "ambiguous duplicate mute binding")
+		testing.expect_value(t, atlas_cases_count_fast(), ATLAS_CASES_MAX_CASES)
+		unchanged, mute_err := os.read_entire_file(rejection_store_path(), context.temp_allocator)
+		testing.expect(t, mute_err == nil && string(unchanged) == mute)
 	}
 	core_detach_window()
 }

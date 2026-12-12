@@ -20,8 +20,7 @@ fixture file user/.claude/agents/api-reviewer.md "---\nname: api-reviewer\ndescr
 reply custom_files[*].name custom_files[*].already_in_deckhand
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = custom_files[0].already_in_deckhand = true
-  = custom_files[0].name = "api-reviewer"
+  = custom_files[0] = {already_in_deckhand = true, name = "api-reviewer"}
 show subagent_export claude
   claude: worker reviewer researcher simplifier api-reviewer
 show subagent_export pi $HOME/proj
@@ -64,7 +63,7 @@ each panel:7 mod:m:all ui:web ui:hub control > {"type":"subagent_profile_purge",
 reply profiles[4].hash
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[4].hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"
+  = profiles[4] = {hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"}
 reply
 > {"type":"subagent_profile_archive","role":"api-reviewer","archived":true,"expected_hash":$last(profiles[4].hash)}
   $last(profiles[4].hash) = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"
@@ -82,21 +81,9 @@ reply
 reply profiles.# archived[*].role archived[*].scope_kind archived[*].path archived[*].archived_ts archived[*].hash archived[*].mode archived[*].description custom_files[*].already_in_deckhand
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = archived[0].archived_ts = <now:s>
-  = archived[0].description = "Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth."
-  = archived[0].hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"
-  = archived[0].mode = "read-only"
-  = archived[0].path = "$HOME/notes/instructions/agents/.archived/api-reviewer.md"
-  = archived[0].role = "api-reviewer"
-  = archived[0].scope_kind = "global"
-  = archived[1].archived_ts = <now:s>
-  = archived[1].description = "Focused test author covering edge cases, regressions, and failure modes."
-  = archived[1].hash = "2b672a5f69ad37c42875918a8f4be96a525f779357fad62aa565df92251eba80"
-  = archived[1].mode = "writer"
-  = archived[1].path = "$HOME/proj/.deckhand/agents/.archived/proj-bot.md"
-  = archived[1].role = "proj-bot"
-  = archived[1].scope_kind = "project"
-  = custom_files[0].already_in_deckhand = false
+  = archived[0] = {archived_ts = <now:s>, description = "Read-only adversarial security auditor checking trust boundaries, injection, symlinks, and auth.", hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943", mode = "read-only", path = "$HOME/notes/instructions/agents/.archived/api-reviewer.md", role = "api-reviewer", scope_kind = "global"}
+  = archived[1] = {archived_ts = <now:s>, description = "Focused test author covering edge cases, regressions, and failure modes.", hash = "2b672a5f69ad37c42875918a8f4be96a525f779357fad62aa565df92251eba80", mode = "writer", path = "$HOME/proj/.deckhand/agents/.archived/proj-bot.md", role = "proj-bot", scope_kind = "project"}
+  = custom_files[0] = {already_in_deckhand = false}
   = profiles.# = 4
 show subagent_export claude
   claude: worker reviewer researcher simplifier
@@ -129,13 +116,13 @@ reply
 reply profiles[*].role archived[*].role
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = archived[0].role = "api-reviewer"
-  = archived[1].role = "proj-bot"
-  = profiles[0].role = "worker"
-  = profiles[1].role = "reviewer"
-  = profiles[2].role = "researcher"
-  = profiles[3].role = "simplifier"
-  = profiles[4].role = "api-reviewer"
+  = archived[0] = {role = "api-reviewer"}
+  = archived[1] = {role = "proj-bot"}
+  = profiles[0] = {role = "worker"}
+  = profiles[1] = {role = "reviewer"}
+  = profiles[2] = {role = "researcher"}
+  = profiles[3] = {role = "simplifier"}
+  = profiles[4] = {role = "api-reviewer"}
 reply
 > {"type":"subagent_profile_delete","role":"api-reviewer"}
   [ui] {"ok":true,"data":{"role":"api-reviewer","scope_kind":"global","project_path":"","path":"$HOME/notes/instructions/agents/api-reviewer.md","deleted":true,"reset_builtin":false,"change_id":6}}
@@ -158,16 +145,11 @@ show subagent_export claude
 reply profiles[*].role profiles[*].hash
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = profiles[0].hash = ""
-  = profiles[0].role = "worker"
-  = profiles[1].hash = ""
-  = profiles[1].role = "reviewer"
-  = profiles[2].hash = ""
-  = profiles[2].role = "researcher"
-  = profiles[3].hash = ""
-  = profiles[3].role = "simplifier"
-  = profiles[4].hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943"
-  = profiles[4].role = "api-reviewer"
+  = profiles[0] = {hash = "", role = "worker"}
+  = profiles[1] = {hash = "", role = "reviewer"}
+  = profiles[2] = {hash = "", role = "researcher"}
+  = profiles[3] = {hash = "", role = "simplifier"}
+  = profiles[4] = {hash = "bf9a75515f37ebca0f863becaa05cd5016abc4dd8aeca2c71281aaef8d45e943", role = "api-reviewer"}
 reply
 > {"type":"ledger_check","id":"rule:agents/api-reviewer.md"}
   [ui] {"ok":true,"data":{"ok":true,"checked":1,"clean":1,"out_of_band":[]}}
@@ -200,13 +182,13 @@ reply
 reply profiles[*].role archived[*].role
 > {"type":"subagent_profiles_get"}
   [ui] {"ok":true}
-  = archived[0].role = "doc-bot"
-  = profiles[0].role = "worker"
-  = profiles[1].role = "reviewer"
-  = profiles[2].role = "researcher"
-  = profiles[3].role = "simplifier"
-  = profiles[4].role = "api-reviewer"
-  = profiles[5].role = "doc-bot"
+  = archived[0] = {role = "doc-bot"}
+  = profiles[0] = {role = "worker"}
+  = profiles[1] = {role = "reviewer"}
+  = profiles[2] = {role = "researcher"}
+  = profiles[3] = {role = "simplifier"}
+  = profiles[4] = {role = "api-reviewer"}
+  = profiles[5] = {role = "doc-bot"}
 reply
 > {"type":"subagent_profile_purge","role":"doc-bot"}
   [ui] {"ok":true,"data":{"ok":true,"role":"doc-bot"}}

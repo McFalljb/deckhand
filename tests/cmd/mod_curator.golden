@@ -68,23 +68,7 @@ as ui
   @ data/mod-state.json mods.dil_mod_1.approved_hash = "<hash>"
   @ data/mod-state.json mods.dil_mod_1.hold = "disabled"
   ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0].at = <now>
-  ~ notifications.notices.items[0].claude = false
-  ~ notifications.notices.items[0].codex = false
-  ~ notifications.notices.items[0].from_mod = false
-  ~ notifications.notices.items[0].id = 1
-  ~ notifications.notices.items[0].job_id = "mod-undo-circuit-breaker"
-  ~ notifications.notices.items[0].kind = "job_needs_you"
-  ~ notifications.notices.items[0].machine = 0
-  ~ notifications.notices.items[0].pi_session_id = ""
-  ~ notifications.notices.items[0].place = ""
-  ~ notifications.notices.items[0].project_id = 0
-  ~ notifications.notices.items[0].read = false
-  ~ notifications.notices.items[0].run_dir = ""
-  ~ notifications.notices.items[0].session = 0
-  ~ notifications.notices.items[0].summary = "2 of 6 agent mod changes (33%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false)."
-  ~ notifications.notices.items[0].tab_id = 0
-  ~ notifications.notices.items[0].title = "Mods paused (high undo rate)"
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, codex = false, from_mod = false, id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "2 of 6 agent mod changes (33%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
   ~ settings.settings.mods_paused = true
 show mod_breaker
   tripped=true agent_changes=6 reverted=2
@@ -176,38 +160,14 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   = first_run_report_only = true
   = mods_summary.archive_candidates = 2
   = mods_summary.archived = 0
-  = mods_summary.mods[0].archive_candidate = false
-  = mods_summary.mods[0].archived = false
-  = mods_summary.mods[0].id = "dil_mod_0"
-  = mods_summary.mods[0].idle_days = 0
-  = mods_summary.mods[1].archive_candidate = false
-  = mods_summary.mods[1].archived = false
-  = mods_summary.mods[1].id = "dil_mod_1"
-  = mods_summary.mods[1].idle_days = 0
-  = mods_summary.mods[2].archive_candidate = false
-  = mods_summary.mods[2].archived = false
-  = mods_summary.mods[2].id = "dil_mod_2"
-  = mods_summary.mods[2].idle_days = 0
-  = mods_summary.mods[3].archive_candidate = false
-  = mods_summary.mods[3].archived = false
-  = mods_summary.mods[3].id = "edge_29"
-  = mods_summary.mods[3].idle_days = 29
-  = mods_summary.mods[4].archive_candidate = true
-  = mods_summary.mods[4].archived = false
-  = mods_summary.mods[4].id = "edge_30"
-  = mods_summary.mods[4].idle_days = 30
-  = mods_summary.mods[5].archive_candidate = false
-  = mods_summary.mods[5].archived = false
-  = mods_summary.mods[5].id = "fresh_agent"
-  = mods_summary.mods[5].idle_days = 0
-  = mods_summary.mods[6].archive_candidate = false
-  = mods_summary.mods[6].archived = false
-  = mods_summary.mods[6].id = "old_user"
-  = mods_summary.mods[6].idle_days = 35
-  = mods_summary.mods[7].archive_candidate = true
-  = mods_summary.mods[7].archived = false
-  = mods_summary.mods[7].id = "stale_agent"
-  = mods_summary.mods[7].idle_days = 35
+  = mods_summary.mods[0] = {archive_candidate = false, archived = false, id = "dil_mod_0", idle_days = 0}
+  = mods_summary.mods[1] = {archive_candidate = false, archived = false, id = "dil_mod_1", idle_days = 0}
+  = mods_summary.mods[2] = {archive_candidate = false, archived = false, id = "dil_mod_2", idle_days = 0}
+  = mods_summary.mods[3] = {archive_candidate = false, archived = false, id = "edge_29", idle_days = 29}
+  = mods_summary.mods[4] = {archive_candidate = true, archived = false, id = "edge_30", idle_days = 30}
+  = mods_summary.mods[5] = {archive_candidate = false, archived = false, id = "fresh_agent", idle_days = 0}
+  = mods_summary.mods[6] = {archive_candidate = false, archived = false, id = "old_user", idle_days = 35}
+  = mods_summary.mods[7] = {archive_candidate = true, archived = false, id = "stale_agent", idle_days = 35}
   @ data/metrics/curator-state.json last_run_ts = <now:s>
   @ data/metrics/curator-state.json run_count = 1
   @ data/mod-state.json mods.edge_29.first_seen_ts = <now-696h:s>
@@ -223,38 +183,14 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   = first_run_report_only = false
   = mods_summary.archive_candidates = 2
   = mods_summary.archived = 2
-  = mods_summary.mods[0].archive_candidate = false
-  = mods_summary.mods[0].archived = false
-  = mods_summary.mods[0].id = "dil_mod_0"
-  = mods_summary.mods[0].idle_days = 0
-  = mods_summary.mods[1].archive_candidate = false
-  = mods_summary.mods[1].archived = false
-  = mods_summary.mods[1].id = "dil_mod_1"
-  = mods_summary.mods[1].idle_days = 0
-  = mods_summary.mods[2].archive_candidate = false
-  = mods_summary.mods[2].archived = false
-  = mods_summary.mods[2].id = "dil_mod_2"
-  = mods_summary.mods[2].idle_days = 0
-  = mods_summary.mods[3].archive_candidate = false
-  = mods_summary.mods[3].archived = false
-  = mods_summary.mods[3].id = "edge_29"
-  = mods_summary.mods[3].idle_days = 29
-  = mods_summary.mods[4].archive_candidate = true
-  = mods_summary.mods[4].archived = true
-  = mods_summary.mods[4].id = "edge_30"
-  = mods_summary.mods[4].idle_days = 30
-  = mods_summary.mods[5].archive_candidate = false
-  = mods_summary.mods[5].archived = false
-  = mods_summary.mods[5].id = "fresh_agent"
-  = mods_summary.mods[5].idle_days = 0
-  = mods_summary.mods[6].archive_candidate = false
-  = mods_summary.mods[6].archived = false
-  = mods_summary.mods[6].id = "old_user"
-  = mods_summary.mods[6].idle_days = 35
-  = mods_summary.mods[7].archive_candidate = true
-  = mods_summary.mods[7].archived = true
-  = mods_summary.mods[7].id = "stale_agent"
-  = mods_summary.mods[7].idle_days = 35
+  = mods_summary.mods[0] = {archive_candidate = false, archived = false, id = "dil_mod_0", idle_days = 0}
+  = mods_summary.mods[1] = {archive_candidate = false, archived = false, id = "dil_mod_1", idle_days = 0}
+  = mods_summary.mods[2] = {archive_candidate = false, archived = false, id = "dil_mod_2", idle_days = 0}
+  = mods_summary.mods[3] = {archive_candidate = false, archived = false, id = "edge_29", idle_days = 29}
+  = mods_summary.mods[4] = {archive_candidate = true, archived = true, id = "edge_30", idle_days = 30}
+  = mods_summary.mods[5] = {archive_candidate = false, archived = false, id = "fresh_agent", idle_days = 0}
+  = mods_summary.mods[6] = {archive_candidate = false, archived = false, id = "old_user", idle_days = 35}
+  = mods_summary.mods[7] = {archive_candidate = true, archived = true, id = "stale_agent", idle_days = 35}
   = report_md = "# Atlas Weekly Curator Report\n\n_Applied lifecycle updates: 0 skills marked stale, 0 skills archived, 2 mods archived, 0 recall memories archived, 0 memories quarantined._\n\n## North Star Metrics (7d & 30d)\n- 7d: 0 sessions, 0.0% error streak (>=3), 0.0% identical retry streak (>=3), 0.00 interrupts/session\n- 30d: 0 sessions, 0.0% error streak (>=3), 0.0% identical retry streak (>=3), 0.00 interrupts/session\n- Helped 0 times this week\n\n## Search Health Telemetry (7d & 30d)\n- 7d: 0 searches, 0.0% zero-hit (0), 0 opens (open/search=0.00), p95=0ms\n- 30d: 0 searches, 0.0% zero-hit (0), 0 opens (open/search=0.00), p95=0ms\n\n## Promote to Loaded (L0) Candidates\n_Recall entries exposed or opened >= 3 times across >= 2 distinct days (last 60d). Never auto-promoted; promote via Atlas UI or `memory_curate move`._\n- None.\n\n## Loaded Memory Capacity Health\n- USER.md: 0 / 1500 chars (0.0%, 0 entries, 0 unlocked)\n- MEMORY.md: 0 / 4000 chars (0.0%, 0 entries, 0 unlocked)\n\n## Ledger & Undo Rates (7d)\n- mod: 11 changes, 2 undone (18%)\n- skill: 0 changes, 0 undone (0%)\n- memory: 0 changes, 0 undone (0%)\n- prompt: 0 changes, 0 undone (0%)\n- policy: 0 changes, 0 undone (0%)\n\n## Skills & Usage\n- No managed skills found.\n\n## Mods & Usage\n- dil_mod_0 (disabled, by agent): uses=0, errors=0, time=0ms, idle=0d\n- dil_mod_1 (disabled, by agent): uses=0, errors=0, time=0ms, idle=0d\n- dil_mod_2 (loaded, by agent): uses=0, errors=0, time=0ms, idle=0d\n- edge_29 (loaded, by agent): uses=0, errors=0, time=0ms, idle=29d\n- edge_30 (disabled, by agent): uses=0, errors=0, time=0ms, idle=30d [archived]\n- fresh_agent (loaded, by agent): uses=1, errors=0, time=0ms, idle=0d, claim=\"active helper\"\n- old_user (loaded, by user): uses=0, errors=0, time=0ms, idle=35d\n- stale_agent (disabled, by agent): uses=0, errors=0, time=0ms, idle=35d, claim=\"old helper\", metric=errors(5.00->0.00) [archived]\n\n## Papercut Clusters\n- None.\n\n## Friction & Drift Summary\n- High-undo areas: 0\n- Papercut hotspots: 0\n- Cross-harness drift warnings: 0 (duplicates=0, contradictions=0, over_budget=0, subagent_issues=0)\n\n## Instruction Rule Pruning Candidates\n- None.\n\n## Recall Decay Candidates\n_Recall exposure tracking covers memory_recall hits._\n_Recall decay archival skipped: Atlas learning is off or paused._\n- Skipped (exposure log < 60d old).\n\n## Holdout Outcome Attribution & Quarantine\n- None.\n\n## Native Claude & Codex Memory Evidence\n_Native memory scan skipped: Atlas learning is off or paused._\n- Scanned files: claude=0, codex=0\n- Extracted items: total=0, new=0, already_covered=0, skipped_unsafe=0\n\n## Model & Harness Routing Insights\n- None (window=60d, min_sessions=10, qualifying_cells=0).\n"
   @ data/metrics/curator-state.json run_count = 2
   @ data/mod-state.json mods.edge_30.archived = true
@@ -264,30 +200,14 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
 reply mods[*].id mods[*].archived mods[*].hold
 > {"type":"mod_list"}
   [ui] {"ok":true}
-  = mods[0].archived = false
-  = mods[0].hold = "disabled"
-  = mods[0].id = "dil_mod_0"
-  = mods[1].archived = false
-  = mods[1].hold = "disabled"
-  = mods[1].id = "dil_mod_1"
-  = mods[2].archived = false
-  = mods[2].hold = "none"
-  = mods[2].id = "dil_mod_2"
-  = mods[3].archived = false
-  = mods[3].hold = "none"
-  = mods[3].id = "edge_29"
-  = mods[4].archived = true
-  = mods[4].hold = "disabled"
-  = mods[4].id = "edge_30"
-  = mods[5].archived = false
-  = mods[5].hold = "none"
-  = mods[5].id = "fresh_agent"
-  = mods[6].archived = false
-  = mods[6].hold = "none"
-  = mods[6].id = "old_user"
-  = mods[7].archived = true
-  = mods[7].hold = "disabled"
-  = mods[7].id = "stale_agent"
+  = mods[0] = {archived = false, hold = "disabled", id = "dil_mod_0"}
+  = mods[1] = {archived = false, hold = "disabled", id = "dil_mod_1"}
+  = mods[2] = {archived = false, hold = "none", id = "dil_mod_2"}
+  = mods[3] = {archived = false, hold = "none", id = "edge_29"}
+  = mods[4] = {archived = true, hold = "disabled", id = "edge_30"}
+  = mods[5] = {archived = false, hold = "none", id = "fresh_agent"}
+  = mods[6] = {archived = false, hold = "none", id = "old_user"}
+  = mods[7] = {archived = true, hold = "disabled", id = "stale_agent"}
 # its files stay on disk
 show file data/mods/stale_agent/mod.toml
   | id = "stale_agent"
@@ -316,38 +236,14 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   = first_run_report_only = false
   = mods_summary.archive_candidates = 0
   = mods_summary.archived = 0
-  = mods_summary.mods[0].archive_candidate = false
-  = mods_summary.mods[0].archived = false
-  = mods_summary.mods[0].id = "dil_mod_0"
-  = mods_summary.mods[0].idle_days = 0
-  = mods_summary.mods[1].archive_candidate = false
-  = mods_summary.mods[1].archived = false
-  = mods_summary.mods[1].id = "dil_mod_1"
-  = mods_summary.mods[1].idle_days = 0
-  = mods_summary.mods[2].archive_candidate = false
-  = mods_summary.mods[2].archived = false
-  = mods_summary.mods[2].id = "dil_mod_2"
-  = mods_summary.mods[2].idle_days = 0
-  = mods_summary.mods[3].archive_candidate = false
-  = mods_summary.mods[3].archived = false
-  = mods_summary.mods[3].id = "edge_29"
-  = mods_summary.mods[3].idle_days = 29
-  = mods_summary.mods[4].archive_candidate = false
-  = mods_summary.mods[4].archived = true
-  = mods_summary.mods[4].id = "edge_30"
-  = mods_summary.mods[4].idle_days = 30
-  = mods_summary.mods[5].archive_candidate = false
-  = mods_summary.mods[5].archived = false
-  = mods_summary.mods[5].id = "fresh_agent"
-  = mods_summary.mods[5].idle_days = 0
-  = mods_summary.mods[6].archive_candidate = false
-  = mods_summary.mods[6].archived = false
-  = mods_summary.mods[6].id = "old_user"
-  = mods_summary.mods[6].idle_days = 35
-  = mods_summary.mods[7].archive_candidate = false
-  = mods_summary.mods[7].archived = true
-  = mods_summary.mods[7].id = "stale_agent"
-  = mods_summary.mods[7].idle_days = 35
+  = mods_summary.mods[0] = {archive_candidate = false, archived = false, id = "dil_mod_0", idle_days = 0}
+  = mods_summary.mods[1] = {archive_candidate = false, archived = false, id = "dil_mod_1", idle_days = 0}
+  = mods_summary.mods[2] = {archive_candidate = false, archived = false, id = "dil_mod_2", idle_days = 0}
+  = mods_summary.mods[3] = {archive_candidate = false, archived = false, id = "edge_29", idle_days = 29}
+  = mods_summary.mods[4] = {archive_candidate = false, archived = true, id = "edge_30", idle_days = 30}
+  = mods_summary.mods[5] = {archive_candidate = false, archived = false, id = "fresh_agent", idle_days = 0}
+  = mods_summary.mods[6] = {archive_candidate = false, archived = false, id = "old_user", idle_days = 35}
+  = mods_summary.mods[7] = {archive_candidate = false, archived = true, id = "stale_agent", idle_days = 35}
   @ data/metrics/curator-state.json run_count = 3
 
 # -- re-enabled: no longer archived, its clock refreshed; the next run leaves it
@@ -364,36 +260,12 @@ reply first_run_report_only applied_archival mods_summary.archive* mods_summary.
   = first_run_report_only = false
   = mods_summary.archive_candidates = 0
   = mods_summary.archived = 0
-  = mods_summary.mods[0].archive_candidate = false
-  = mods_summary.mods[0].archived = false
-  = mods_summary.mods[0].id = "dil_mod_0"
-  = mods_summary.mods[0].idle_days = 0
-  = mods_summary.mods[1].archive_candidate = false
-  = mods_summary.mods[1].archived = false
-  = mods_summary.mods[1].id = "dil_mod_1"
-  = mods_summary.mods[1].idle_days = 0
-  = mods_summary.mods[2].archive_candidate = false
-  = mods_summary.mods[2].archived = false
-  = mods_summary.mods[2].id = "dil_mod_2"
-  = mods_summary.mods[2].idle_days = 0
-  = mods_summary.mods[3].archive_candidate = false
-  = mods_summary.mods[3].archived = false
-  = mods_summary.mods[3].id = "edge_29"
-  = mods_summary.mods[3].idle_days = 29
-  = mods_summary.mods[4].archive_candidate = false
-  = mods_summary.mods[4].archived = true
-  = mods_summary.mods[4].id = "edge_30"
-  = mods_summary.mods[4].idle_days = 30
-  = mods_summary.mods[5].archive_candidate = false
-  = mods_summary.mods[5].archived = false
-  = mods_summary.mods[5].id = "fresh_agent"
-  = mods_summary.mods[5].idle_days = 0
-  = mods_summary.mods[6].archive_candidate = false
-  = mods_summary.mods[6].archived = false
-  = mods_summary.mods[6].id = "old_user"
-  = mods_summary.mods[6].idle_days = 35
-  = mods_summary.mods[7].archive_candidate = false
-  = mods_summary.mods[7].archived = false
-  = mods_summary.mods[7].id = "stale_agent"
-  = mods_summary.mods[7].idle_days = 0
+  = mods_summary.mods[0] = {archive_candidate = false, archived = false, id = "dil_mod_0", idle_days = 0}
+  = mods_summary.mods[1] = {archive_candidate = false, archived = false, id = "dil_mod_1", idle_days = 0}
+  = mods_summary.mods[2] = {archive_candidate = false, archived = false, id = "dil_mod_2", idle_days = 0}
+  = mods_summary.mods[3] = {archive_candidate = false, archived = false, id = "edge_29", idle_days = 29}
+  = mods_summary.mods[4] = {archive_candidate = false, archived = true, id = "edge_30", idle_days = 30}
+  = mods_summary.mods[5] = {archive_candidate = false, archived = false, id = "fresh_agent", idle_days = 0}
+  = mods_summary.mods[6] = {archive_candidate = false, archived = false, id = "old_user", idle_days = 35}
+  = mods_summary.mods[7] = {archive_candidate = false, archived = false, id = "stale_agent", idle_days = 0}
   @ data/metrics/curator-state.json run_count = 4

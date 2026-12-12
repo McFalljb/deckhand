@@ -9,25 +9,25 @@ as mod:reader:read_state
 reply commands[*].type
 > {"type":"list_commands"}
   [mod:reader:read_state] {"ok":true}
-  = commands[0].type = "get_state"
-  = commands[10].type = "job_runs"
-  = commands[11].type = "notifications_list"
-  = commands[12].type = "changes_list"
-  = commands[13].type = "app_declared"
-  = commands[14].type = "app_events"
-  = commands[15].type = "app_screenshot"
-  = commands[16].type = "claude_wait_idle"
-  = commands[17].type = "memory_search"
-  = commands[18].type = "memory_open"
-  = commands[1].type = "list_commands"
-  = commands[2].type = "describe"
-  = commands[3].type = "session_info"
-  = commands[4].type = "pi_wait_idle"
-  = commands[5].type = "editor_state"
-  = commands[6].type = "list_dir"
-  = commands[7].type = "find_files"
-  = commands[8].type = "list_worktrees"
-  = commands[9].type = "job_list"
+  = commands[0] = {type = "get_state"}
+  = commands[10] = {type = "job_runs"}
+  = commands[11] = {type = "notifications_list"}
+  = commands[12] = {type = "changes_list"}
+  = commands[13] = {type = "app_declared"}
+  = commands[14] = {type = "app_events"}
+  = commands[15] = {type = "app_screenshot"}
+  = commands[16] = {type = "claude_wait_idle"}
+  = commands[17] = {type = "memory_search"}
+  = commands[18] = {type = "memory_open"}
+  = commands[1] = {type = "list_commands"}
+  = commands[2] = {type = "describe"}
+  = commands[3] = {type = "session_info"}
+  = commands[4] = {type = "pi_wait_idle"}
+  = commands[5] = {type = "editor_state"}
+  = commands[6] = {type = "list_dir"}
+  = commands[7] = {type = "find_files"}
+  = commands[8] = {type = "list_worktrees"}
+  = commands[9] = {type = "job_list"}
 reply ok
 > {"type":"describe","command":"get_state"}
   [mod:reader:read_state] {"ok":true}
@@ -48,155 +48,155 @@ as mod:x:all
 reply commands[*].type
 > {"type":"list_commands"}
   [mod:x:all] {"ok":true}
-  = commands[0].type = "get_state"
-  = commands[100].type = "comment_delete"
-  = commands[101].type = "comment_resolve"
-  = commands[102].type = "comments_clear"
-  = commands[103].type = "comments_send_now"
-  = commands[104].type = "browser_open"
-  = commands[105].type = "browser_navigate"
-  = commands[106].type = "browser_back"
-  = commands[107].type = "browser_forward"
-  = commands[108].type = "browser_reload"
-  = commands[109].type = "browser_stop"
-  = commands[10].type = "close_session"
-  = commands[110].type = "browser_tabs"
-  = commands[111].type = "browser_read"
-  = commands[112].type = "browser_screenshot"
-  = commands[113].type = "browser_wait"
-  = commands[114].type = "browser_console"
-  = commands[115].type = "browser_network"
-  = commands[116].type = "browser_comments"
-  = commands[117].type = "browser_click"
-  = commands[118].type = "browser_type"
-  = commands[119].type = "browser_press"
-  = commands[11].type = "new_shell_tab"
-  = commands[120].type = "browser_scroll"
-  = commands[121].type = "browser_select"
-  = commands[122].type = "browser_hover"
-  = commands[123].type = "browser_upload"
-  = commands[124].type = "new_claude_tab"
-  = commands[125].type = "new_claude_session"
-  = commands[126].type = "claude_resume"
-  = commands[127].type = "claude_rename"
-  = commands[128].type = "claude_prompt"
-  = commands[129].type = "claude_wait_idle"
-  = commands[12].type = "close_tab"
-  = commands[130].type = "claude_restart"
-  = commands[131].type = "memory_search"
-  = commands[132].type = "memory_open"
-  = commands[133].type = "memory_rebuild"
-  = commands[134].type = "mod.command"
-  = commands[135].type = "mod_register_action"
-  = commands[136].type = "mod_report_error"
-  = commands[137].type = "mod_ui_prompt"
-  = commands[138].type = "mod_exec"
-  = commands[139].type = "mod_exec_status"
-  = commands[13].type = "focus_tab"
-  = commands[140].type = "mod_exec_cancel"
-  = commands[141].type = "harness_overlay_set"
-  = commands[142].type = "harness_overlay_remove"
-  = commands[143].type = "mod_panel_set"
-  = commands[144].type = "mod_panel_remove"
-  = commands[145].type = "bar.set"
-  = commands[146].type = "bar.remove"
-  = commands[147].type = "mod_style_set"
-  = commands[148].type = "mod_style_clear"
-  = commands[14].type = "split_pane"
-  = commands[15].type = "close_pane"
-  = commands[16].type = "focus_pane"
-  = commands[17].type = "move_tab"
-  = commands[18].type = "set_split"
-  = commands[19].type = "equalize_panes"
-  = commands[1].type = "list_commands"
-  = commands[20].type = "zoom_pane"
-  = commands[21].type = "send_text"
-  = commands[22].type = "set_focus"
-  = commands[23].type = "set_layout"
-  = commands[24].type = "set_panel"
-  = commands[25].type = "set_panel_collapsed"
-  = commands[26].type = "set_pinned"
-  = commands[27].type = "set_hidden"
-  = commands[28].type = "set_sort"
-  = commands[29].type = "set_unread"
-  = commands[2].type = "describe"
-  = commands[30].type = "set_sidebar_folded"
-  = commands[31].type = "set_row_expanded"
-  = commands[32].type = "set_filter"
-  = commands[33].type = "session_info"
-  = commands[34].type = "rescan"
-  = commands[35].type = "pi_prompt"
-  = commands[36].type = "pi_wait_idle"
-  = commands[37].type = "pi_rename"
-  = commands[38].type = "pi_restart"
-  = commands[39].type = "pi_reload"
-  = commands[3].type = "add_project"
-  = commands[40].type = "set_terminal_text_size"
-  = commands[41].type = "pi_reload_all"
-  = commands[42].type = "claude_restart_changed"
-  = commands[43].type = "set_theme"
-  = commands[44].type = "set_appearance"
-  = commands[45].type = "set_reduce_motion"
-  = commands[46].type = "set_dim_panes"
-  = commands[47].type = "set_text_size"
-  = commands[48].type = "open_file"
-  = commands[49].type = "keep_tab"
-  = commands[4].type = "select_project"
-  = commands[50].type = "editor_state"
-  = commands[51].type = "save_file"
-  = commands[52].type = "goto"
-  = commands[53].type = "reload_file"
-  = commands[54].type = "keep_buffer"
-  = commands[55].type = "diff_file"
-  = commands[56].type = "set_wrap"
-  = commands[57].type = "list_dir"
-  = commands[58].type = "create_file"
-  = commands[59].type = "create_dir"
-  = commands[5].type = "rename_project"
-  = commands[60].type = "rename_path"
-  = commands[61].type = "delete_path"
-  = commands[62].type = "fs_copy"
-  = commands[63].type = "find_files"
-  = commands[64].type = "set_left_tab"
-  = commands[65].type = "files_expand"
-  = commands[66].type = "files_collapse_all"
-  = commands[67].type = "files_reveal"
-  = commands[68].type = "list_worktrees"
-  = commands[69].type = "files_set_root"
-  = commands[6].type = "open_session"
-  = commands[70].type = "worktree_session"
-  = commands[71].type = "set_files_filter"
-  = commands[72].type = "job_list"
-  = commands[73].type = "job_runs"
-  = commands[74].type = "job_run_now"
-  = commands[75].type = "job_stop"
-  = commands[76].type = "jobs_pause"
-  = commands[77].type = "job_create"
-  = commands[78].type = "job_mark_read"
-  = commands[79].type = "job_delete"
-  = commands[7].type = "new_chat"
-  = commands[80].type = "job_open"
-  = commands[81].type = "notifications_list"
-  = commands[82].type = "notify_post"
-  = commands[83].type = "changes_open"
-  = commands[84].type = "changes_list"
-  = commands[85].type = "markdown_open"
-  = commands[86].type = "show_file"
-  = commands[87].type = "markdown_view"
-  = commands[88].type = "markdown_scroll"
-  = commands[89].type = "markdown_link"
-  = commands[8].type = "focus_session"
-  = commands[90].type = "new_app_tab"
-  = commands[91].type = "app_restart"
-  = commands[92].type = "app_close"
-  = commands[93].type = "app_declared"
-  = commands[94].type = "app_input"
-  = commands[95].type = "app_events"
-  = commands[96].type = "app_call"
-  = commands[97].type = "app_screenshot"
-  = commands[98].type = "app_inspect"
-  = commands[99].type = "comment_edit"
-  = commands[9].type = "next_needing_you"
+  = commands[0] = {type = "get_state"}
+  = commands[100] = {type = "comment_delete"}
+  = commands[101] = {type = "comment_resolve"}
+  = commands[102] = {type = "comments_clear"}
+  = commands[103] = {type = "comments_send_now"}
+  = commands[104] = {type = "browser_open"}
+  = commands[105] = {type = "browser_navigate"}
+  = commands[106] = {type = "browser_back"}
+  = commands[107] = {type = "browser_forward"}
+  = commands[108] = {type = "browser_reload"}
+  = commands[109] = {type = "browser_stop"}
+  = commands[10] = {type = "close_session"}
+  = commands[110] = {type = "browser_tabs"}
+  = commands[111] = {type = "browser_read"}
+  = commands[112] = {type = "browser_screenshot"}
+  = commands[113] = {type = "browser_wait"}
+  = commands[114] = {type = "browser_console"}
+  = commands[115] = {type = "browser_network"}
+  = commands[116] = {type = "browser_comments"}
+  = commands[117] = {type = "browser_click"}
+  = commands[118] = {type = "browser_type"}
+  = commands[119] = {type = "browser_press"}
+  = commands[11] = {type = "new_shell_tab"}
+  = commands[120] = {type = "browser_scroll"}
+  = commands[121] = {type = "browser_select"}
+  = commands[122] = {type = "browser_hover"}
+  = commands[123] = {type = "browser_upload"}
+  = commands[124] = {type = "new_claude_tab"}
+  = commands[125] = {type = "new_claude_session"}
+  = commands[126] = {type = "claude_resume"}
+  = commands[127] = {type = "claude_rename"}
+  = commands[128] = {type = "claude_prompt"}
+  = commands[129] = {type = "claude_wait_idle"}
+  = commands[12] = {type = "close_tab"}
+  = commands[130] = {type = "claude_restart"}
+  = commands[131] = {type = "memory_search"}
+  = commands[132] = {type = "memory_open"}
+  = commands[133] = {type = "memory_rebuild"}
+  = commands[134] = {type = "mod.command"}
+  = commands[135] = {type = "mod_register_action"}
+  = commands[136] = {type = "mod_report_error"}
+  = commands[137] = {type = "mod_ui_prompt"}
+  = commands[138] = {type = "mod_exec"}
+  = commands[139] = {type = "mod_exec_status"}
+  = commands[13] = {type = "focus_tab"}
+  = commands[140] = {type = "mod_exec_cancel"}
+  = commands[141] = {type = "harness_overlay_set"}
+  = commands[142] = {type = "harness_overlay_remove"}
+  = commands[143] = {type = "mod_panel_set"}
+  = commands[144] = {type = "mod_panel_remove"}
+  = commands[145] = {type = "bar.set"}
+  = commands[146] = {type = "bar.remove"}
+  = commands[147] = {type = "mod_style_set"}
+  = commands[148] = {type = "mod_style_clear"}
+  = commands[14] = {type = "split_pane"}
+  = commands[15] = {type = "close_pane"}
+  = commands[16] = {type = "focus_pane"}
+  = commands[17] = {type = "move_tab"}
+  = commands[18] = {type = "set_split"}
+  = commands[19] = {type = "equalize_panes"}
+  = commands[1] = {type = "list_commands"}
+  = commands[20] = {type = "zoom_pane"}
+  = commands[21] = {type = "send_text"}
+  = commands[22] = {type = "set_focus"}
+  = commands[23] = {type = "set_layout"}
+  = commands[24] = {type = "set_panel"}
+  = commands[25] = {type = "set_panel_collapsed"}
+  = commands[26] = {type = "set_pinned"}
+  = commands[27] = {type = "set_hidden"}
+  = commands[28] = {type = "set_sort"}
+  = commands[29] = {type = "set_unread"}
+  = commands[2] = {type = "describe"}
+  = commands[30] = {type = "set_sidebar_folded"}
+  = commands[31] = {type = "set_row_expanded"}
+  = commands[32] = {type = "set_filter"}
+  = commands[33] = {type = "session_info"}
+  = commands[34] = {type = "rescan"}
+  = commands[35] = {type = "pi_prompt"}
+  = commands[36] = {type = "pi_wait_idle"}
+  = commands[37] = {type = "pi_rename"}
+  = commands[38] = {type = "pi_restart"}
+  = commands[39] = {type = "pi_reload"}
+  = commands[3] = {type = "add_project"}
+  = commands[40] = {type = "set_terminal_text_size"}
+  = commands[41] = {type = "pi_reload_all"}
+  = commands[42] = {type = "claude_restart_changed"}
+  = commands[43] = {type = "set_theme"}
+  = commands[44] = {type = "set_appearance"}
+  = commands[45] = {type = "set_reduce_motion"}
+  = commands[46] = {type = "set_dim_panes"}
+  = commands[47] = {type = "set_text_size"}
+  = commands[48] = {type = "open_file"}
+  = commands[49] = {type = "keep_tab"}
+  = commands[4] = {type = "select_project"}
+  = commands[50] = {type = "editor_state"}
+  = commands[51] = {type = "save_file"}
+  = commands[52] = {type = "goto"}
+  = commands[53] = {type = "reload_file"}
+  = commands[54] = {type = "keep_buffer"}
+  = commands[55] = {type = "diff_file"}
+  = commands[56] = {type = "set_wrap"}
+  = commands[57] = {type = "list_dir"}
+  = commands[58] = {type = "create_file"}
+  = commands[59] = {type = "create_dir"}
+  = commands[5] = {type = "rename_project"}
+  = commands[60] = {type = "rename_path"}
+  = commands[61] = {type = "delete_path"}
+  = commands[62] = {type = "fs_copy"}
+  = commands[63] = {type = "find_files"}
+  = commands[64] = {type = "set_left_tab"}
+  = commands[65] = {type = "files_expand"}
+  = commands[66] = {type = "files_collapse_all"}
+  = commands[67] = {type = "files_reveal"}
+  = commands[68] = {type = "list_worktrees"}
+  = commands[69] = {type = "files_set_root"}
+  = commands[6] = {type = "open_session"}
+  = commands[70] = {type = "worktree_session"}
+  = commands[71] = {type = "set_files_filter"}
+  = commands[72] = {type = "job_list"}
+  = commands[73] = {type = "job_runs"}
+  = commands[74] = {type = "job_run_now"}
+  = commands[75] = {type = "job_stop"}
+  = commands[76] = {type = "jobs_pause"}
+  = commands[77] = {type = "job_create"}
+  = commands[78] = {type = "job_mark_read"}
+  = commands[79] = {type = "job_delete"}
+  = commands[7] = {type = "new_chat"}
+  = commands[80] = {type = "job_open"}
+  = commands[81] = {type = "notifications_list"}
+  = commands[82] = {type = "notify_post"}
+  = commands[83] = {type = "changes_open"}
+  = commands[84] = {type = "changes_list"}
+  = commands[85] = {type = "markdown_open"}
+  = commands[86] = {type = "show_file"}
+  = commands[87] = {type = "markdown_view"}
+  = commands[88] = {type = "markdown_scroll"}
+  = commands[89] = {type = "markdown_link"}
+  = commands[8] = {type = "focus_session"}
+  = commands[90] = {type = "new_app_tab"}
+  = commands[91] = {type = "app_restart"}
+  = commands[92] = {type = "app_close"}
+  = commands[93] = {type = "app_declared"}
+  = commands[94] = {type = "app_input"}
+  = commands[95] = {type = "app_events"}
+  = commands[96] = {type = "app_call"}
+  = commands[97] = {type = "app_screenshot"}
+  = commands[98] = {type = "app_inspect"}
+  = commands[99] = {type = "comment_edit"}
+  = commands[9] = {type = "next_needing_you"}
 reply
 > {"type":"describe","command":"set_web_access"}
   [mod:x:all] {"ok":false,"error":"unknown command \"set_web_access\""}

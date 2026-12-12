@@ -63,23 +63,7 @@ as control
 > {"type": "mod_propose", "id": "agent_elev", "manifest_toml": "id = \"agent_elev\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"send_text\"]\n", "init_lua": "return 1"}
   [control] {"ok":true,"data":{"id":"agent_elev","status":"pending_approval","host_mode":"none"}}
   ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0].at = <now>
-  ~ notifications.notices.items[0].claude = false
-  ~ notifications.notices.items[0].codex = false
-  ~ notifications.notices.items[0].from_mod = false
-  ~ notifications.notices.items[0].id = 1
-  ~ notifications.notices.items[0].job_id = ""
-  ~ notifications.notices.items[0].kind = "error"
-  ~ notifications.notices.items[0].machine = 0
-  ~ notifications.notices.items[0].pi_session_id = ""
-  ~ notifications.notices.items[0].place = "Mod agent_elev needs approval"
-  ~ notifications.notices.items[0].project_id = 0
-  ~ notifications.notices.items[0].read = false
-  ~ notifications.notices.items[0].run_dir = ""
-  ~ notifications.notices.items[0].session = 0
-  ~ notifications.notices.items[0].summary = ""
-  ~ notifications.notices.items[0].tab_id = 0
-  ~ notifications.notices.items[0].title = "mod agent_elev v1.0.0 caps=[\"send_text\"] — approve in Atlas → Skills & Mods"
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, codex = false, from_mod = false, id = 1, job_id = "", kind = "error", machine = 0, pi_session_id = "", place = "Mod agent_elev needs approval", project_id = 0, read = false, run_dir = "", session = 0, summary = "", tab_id = 0, title = "mod agent_elev v1.0.0 caps=[\"send_text\"] — approve in Atlas → Skills & Mods"}
 as ui
 > {"type":"mod_approve","id":"agent_elev"}
   [ui] {"ok":false,"error":"active agent-made mod limit reached (20); disable or archive an unused mod first"}

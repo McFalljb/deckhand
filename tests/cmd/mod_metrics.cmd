@@ -33,7 +33,9 @@ as mod:focus_helper:display
 as ui
 reply mods[*].*caps* mods[*].id mods[*].claim mods[*].metric mods[*].use_count mods[*].baseline_metric mods[*].current_metric mods[*].archived
 > {"type":"mod_list"}
-# a new core: what mod-state.json kept
+# a new core: what mod-state.json kept (the time its commands took zeroed first: a clock, not
+# what this checks)
+set mod:focus_helper.total_ms 0
 set mods restart
 > {"type":"mod_list"}
 

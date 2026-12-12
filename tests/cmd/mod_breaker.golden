@@ -52,23 +52,7 @@ show mod_breaker
 > {"type":"mod_revert","id":"edge_3"}
   [ui] {"ok":true}
   ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0].at = <now>
-  ~ notifications.notices.items[0].claude = false
-  ~ notifications.notices.items[0].codex = false
-  ~ notifications.notices.items[0].from_mod = false
-  ~ notifications.notices.items[0].id = 1
-  ~ notifications.notices.items[0].job_id = "mod-undo-circuit-breaker"
-  ~ notifications.notices.items[0].kind = "job_needs_you"
-  ~ notifications.notices.items[0].machine = 0
-  ~ notifications.notices.items[0].pi_session_id = ""
-  ~ notifications.notices.items[0].place = ""
-  ~ notifications.notices.items[0].project_id = 0
-  ~ notifications.notices.items[0].read = false
-  ~ notifications.notices.items[0].run_dir = ""
-  ~ notifications.notices.items[0].session = 0
-  ~ notifications.notices.items[0].summary = "4 of 10 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false)."
-  ~ notifications.notices.items[0].tab_id = 0
-  ~ notifications.notices.items[0].title = "Mods paused (high undo rate)"
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, codex = false, from_mod = false, id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "4 of 10 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
   ~ settings.settings.mods_paused = true
 show mod_breaker
   tripped=true agent_changes=10 reverted=4
@@ -76,26 +60,16 @@ show mod_breaker
 reply mods[*].id mods[*].host_mode
 > {"type":"mod_list"}
   [ui] {"ok":true}
-  = mods[0].host_mode = "none"
-  = mods[0].id = "edge_0"
-  = mods[1].host_mode = "none"
-  = mods[1].id = "edge_1"
-  = mods[2].host_mode = "none"
-  = mods[2].id = "edge_2"
-  = mods[3].host_mode = "none"
-  = mods[3].id = "edge_3"
-  = mods[4].host_mode = "none"
-  = mods[4].id = "edge_4"
-  = mods[5].host_mode = "none"
-  = mods[5].id = "edge_5"
-  = mods[6].host_mode = "none"
-  = mods[6].id = "edge_6"
-  = mods[7].host_mode = "none"
-  = mods[7].id = "edge_7"
-  = mods[8].host_mode = "none"
-  = mods[8].id = "edge_8"
-  = mods[9].host_mode = "none"
-  = mods[9].id = "edge_9"
+  = mods[0] = {host_mode = "none", id = "edge_0"}
+  = mods[1] = {host_mode = "none", id = "edge_1"}
+  = mods[2] = {host_mode = "none", id = "edge_2"}
+  = mods[3] = {host_mode = "none", id = "edge_3"}
+  = mods[4] = {host_mode = "none", id = "edge_4"}
+  = mods[5] = {host_mode = "none", id = "edge_5"}
+  = mods[6] = {host_mode = "none", id = "edge_6"}
+  = mods[7] = {host_mode = "none", id = "edge_7"}
+  = mods[8] = {host_mode = "none", id = "edge_8"}
+  = mods[9] = {host_mode = "none", id = "edge_9"}
 as mod:edge_9:token
 reply
 > {"type":"list_commands"}

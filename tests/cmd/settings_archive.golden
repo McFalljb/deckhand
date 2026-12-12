@@ -131,7 +131,7 @@ each panel:7 mod:m:all ui:web ui:hub control > {"type":"adoption_purge","id":$la
 reply adoptions[*].id
 > {"type":"adoption_list"}
   [ui] {"ok":true}
-  = adoptions[0].id = "<rm>"
+  = adoptions[0] = {id = "<rm>"}
 reply
 > {"type":"adoption_purge","id":$last(adoptions[0].id)}
   $last(adoptions[0].id) = "<rm>"

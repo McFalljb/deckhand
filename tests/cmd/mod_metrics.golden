@@ -61,71 +61,27 @@ as mod:focus_helper:display
 > {"type":"mod_register_action","action_id":"act1","title":"Act"}
   [mod:focus_helper:display] {"ok":true,"data":{"mod_id":"focus_helper","action_id":"act1"}}
   ~ mods.mod_actions.# = 1
-  ~ mods.mod_actions[0].action_id = "act1"
-  ~ mods.mod_actions[0].mod_id = "focus_helper"
-  ~ mods.mod_actions[0].subtitle = ""
-  ~ mods.mod_actions[0].title = "Act"
+  ~ mods.mod_actions[0] = {action_id = "act1", mod_id = "focus_helper", subtitle = "", title = "Act"}
 > {"type":"mod_report_error","kind":"ok","error":""}
   [mod:focus_helper:display] {"ok":true,"data":{"mod_id":"focus_helper","disabled":false}}
 as ui
 reply mods[*].*caps* mods[*].id mods[*].claim mods[*].metric mods[*].use_count mods[*].baseline_metric mods[*].current_metric mods[*].archived
 > {"type":"mod_list"}
   [ui] {"ok":true}
-  = mods[0].archived = false
-  = mods[0].baseline_metric = 12.5
-  = mods[0].caps.# = 2
-  = mods[0].caps[0] = "display"
-  = mods[0].caps[1] = "read_state"
-  = mods[0].claim = "Cuts wait time in half"
-  = mods[0].current_metric = 3
-  = mods[0].id = "focus_helper"
-  = mods[0].metric = "commands.open_session"
-  = mods[0].pending_caps.# = 0
-  = mods[0].use_count = 2
-  = mods[1].archived = false
-  = mods[1].baseline_metric = 0
-  = mods[1].caps.# = 2
-  = mods[1].caps[0] = "display"
-  = mods[1].caps[1] = "send_text"
-  = mods[1].claim = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
-  = mods[1].current_metric = -1
-  = mods[1].id = "x"
-  = mods[1].metric = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
-  = mods[1].pending_caps.# = 0
-  = mods[1].use_count = 0
-# a new core: what mod-state.json kept
+  = mods[0] = {archived = false, baseline_metric = 12.5, caps.# = 2, caps[0] = "display", caps[1] = "read_state", claim = "Cuts wait time in half", current_metric = 3, id = "focus_helper", metric = "commands.open_session", pending_caps.# = 0, use_count = 2}
+  = mods[1] = {archived = false, baseline_metric = 0, caps.# = 2, caps[0] = "display", caps[1] = "send_text", claim = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", current_metric = -1, id = "x", metric = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", pending_caps.# = 0, use_count = 0}
+# a new core: what mod-state.json kept (the time its commands took zeroed first: a clock, not
+# what this checks)
+set mod:focus_helper.total_ms 0
 set mods restart
   @ data/mod-state.json mods.focus_helper.last_used_ts = <now:s>
   @ data/mod-state.json mods.focus_helper.use_count = 2
   ~ mods.mod_actions.# = 0
-  ~ mods.mod_actions[0].action_id gone
-  ~ mods.mod_actions[0].mod_id gone
-  ~ mods.mod_actions[0].subtitle gone
-  ~ mods.mod_actions[0].title gone
+  ~ mods.mod_actions[0] gone
 > {"type":"mod_list"}
   [ui] {"ok":true}
-  = mods[0].archived = false
-  = mods[0].baseline_metric = 12.5
-  = mods[0].caps.# = 2
-  = mods[0].caps[0] = "display"
-  = mods[0].caps[1] = "read_state"
-  = mods[0].claim = "Cuts wait time in half"
-  = mods[0].current_metric = 3
-  = mods[0].id = "focus_helper"
-  = mods[0].metric = "commands.open_session"
-  = mods[0].pending_caps.# = 0
-  = mods[0].use_count = 2
-  = mods[1].archived = false
-  = mods[1].baseline_metric = 0
-  = mods[1].caps.# = 2
-  = mods[1].caps[0] = "display"
-  = mods[1].caps[1] = "send_text"
-  = mods[1].claim = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
-  = mods[1].current_metric = -1
-  = mods[1].id = "x"
-  = mods[1].metric = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
-  = mods[1].pending_caps.# = 0
-  = mods[1].use_count = 0
+  = mods[0] = {archived = false, baseline_metric = 12.5, caps.# = 2, caps[0] = "display", caps[1] = "read_state", claim = "Cuts wait time in half", current_metric = 3, id = "focus_helper", metric = "commands.open_session", pending_caps.# = 0, use_count = 2}
+  = mods[1] = {archived = false, baseline_metric = 0, caps.# = 2, caps[0] = "display", caps[1] = "send_text", claim = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", current_metric = -1, id = "x", metric = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", pending_caps.# = 0, use_count = 0}
 
 # -- metrics are saved debounced: use alone does not write mod-state.json; stopping the hosts does
 reply
@@ -214,23 +170,7 @@ show mod_breaker
   [ui] {"ok":true,"data":{"id":"cb_mod_1","status":"disabled","reverted":false}}
   @ data/mod-state.json mods.cb_mod_1.hold = "disabled"
   ~ notifications.notices.items.# = 1
-  ~ notifications.notices.items[0].at = <now>
-  ~ notifications.notices.items[0].claude = false
-  ~ notifications.notices.items[0].codex = false
-  ~ notifications.notices.items[0].from_mod = false
-  ~ notifications.notices.items[0].id = 1
-  ~ notifications.notices.items[0].job_id = "mod-undo-circuit-breaker"
-  ~ notifications.notices.items[0].kind = "job_needs_you"
-  ~ notifications.notices.items[0].machine = 0
-  ~ notifications.notices.items[0].pi_session_id = ""
-  ~ notifications.notices.items[0].place = ""
-  ~ notifications.notices.items[0].project_id = 0
-  ~ notifications.notices.items[0].read = false
-  ~ notifications.notices.items[0].run_dir = ""
-  ~ notifications.notices.items[0].session = 0
-  ~ notifications.notices.items[0].summary = "2 of 5 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false)."
-  ~ notifications.notices.items[0].tab_id = 0
-  ~ notifications.notices.items[0].title = "Mods paused (high undo rate)"
+  ~ notifications.notices.items[0] = {at = <now>, claude = false, codex = false, from_mod = false, id = 1, job_id = "mod-undo-circuit-breaker", kind = "job_needs_you", machine = 0, pi_session_id = "", place = "", project_id = 0, read = false, run_dir = "", session = 0, summary = "2 of 5 agent mod changes (40%) undone in the last 7 days (>30%). Resume in Atlas Safety or via set_mods_paused(false).", tab_id = 0, title = "Mods paused (high undo rate)"}
   ~ settings.settings.mods_paused = true
 show mod_breaker
   tripped=true agent_changes=5 reverted=2

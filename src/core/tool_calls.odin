@@ -2777,8 +2777,9 @@ tc_ct_env_allowed :: proc(name: string) -> bool {
 	switch name {
 	case "PATH", "HOME", "PWD", "TMPDIR", "SHELL", "TERM", "LANG", "EDITOR", "CC", "CXX", "CFLAGS", "LDFLAGS",
 	     "NODE_ENV", "RUST_LOG", "RUST_BACKTRACE", "DEBUG", "CI", "PORT",
-	     // seen often on a measured day, each a flag, count, path, zone, editor or separator:
-	     "TZ", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "GIT_EDITOR", "IFS", "DECKHAND_NO_CEF", "UNIT_JOBS":
+	     // generic names seen often on a measured day, each a flag, path, zone, editor or separator
+	     // (no project-specific names: a release binary holds no Deckhand test or development knob)
+	     "TZ", "PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "GIT_EDITOR", "IFS":
 		return true
 	}
 	return strings.has_prefix(name, "LC_")

@@ -25,6 +25,8 @@ Action :: struct {
 	keys:        string, // shortcut shown in the palette ("" = none)
 	make:        proc() -> (core.Command, bool),
 	detail:      proc() -> string, // optional: current value, shown muted
+	checked:     proc() -> bool, // live switch state for Settings, menu checks and on/off detail
+	toggle_name: string, // optional: what turns on/off ("Reduce motion")
 	prepare:     proc(),
 	pick_folder: bool, // make receives the picked folder in action_folder
 	ui:          proc(), // runs instead of make's command (a UI step: the harness picker); make still says whether it applies
@@ -35,8 +37,17 @@ Action :: struct {
 }
 
 // A toggle's toast: what it turns to ("Reduce motion on"), from whether it is on now.
-@(private = "file")
 turns :: proc(what: string, on_now: bool) -> string {return fmt.tprintf("%s %s", what, on_now ? "off" : "on")}
+
+// Ordinary setting toggles: positive state, including for settings stored as *_off.
+// Their typed commands set the opposite of what the controls show.
+reduce_motion_on         :: proc() -> bool {return state.settings.reduce_motion}
+dim_panes_on             :: proc() -> bool {return !state.settings.dim_panes_off}
+separate_core_on         :: proc() -> bool {return state.settings.separate_core}
+keep_sessions_on         :: proc() -> bool {return state.settings.keep_sessions}
+remote_machines_on       :: proc() -> bool {return state.settings.remote_machines}
+tidy_projects_on         :: proc() -> bool {return !state.settings.tidy_off}
+memory_cross_project_on  :: proc() -> bool {return state.settings.memory_cross_project}
 
 // The palette's Edit … settings entries (settings_files.odin): in the current session; while the
 // Settings page shows (no session is current there, #116) behind it, as its own rows open
@@ -359,9 +370,9 @@ ACTIONS := [?]Action {
 		m := state.settings.investigator_model
 		return m != "" ? m : "Not set"
 	}},
-	{id = "memory_cross_project", make = proc() -> (core.Command, bool) {
-		return core.Set_Memory_Cross_Project{on = !state.settings.memory_cross_project}, true
-	}, detail = proc() -> string {return state.settings.memory_cross_project ? "on" : "off"}, done = proc() -> string {return turns("Cross-project memory search", state.settings.memory_cross_project)}},
+	{id = "memory_cross_project", checked = memory_cross_project_on, toggle_name = "Cross-project memory search", make = proc() -> (core.Command, bool) {
+		return core.Set_Memory_Cross_Project{on = !memory_cross_project_on()}, true
+	}},
 	{id = "investigate_problem", label = "Investigate a problem…", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return core.Set_Focus{"palette"}, true
@@ -577,12 +588,12 @@ ACTIONS := [?]Action {
 	{id = "text_medium", make = proc() -> (core.Command, bool) {return core.Set_Text_Size{.Medium}, true}, detail = proc() -> string {return state.settings.text_size == .Medium ? "current" : ""}},
 	{id = "text_default", make = proc() -> (core.Command, bool) {return core.Set_Text_Size{.Default}, true}, detail = proc() -> string {return state.settings.text_size == .Default ? "current" : ""}},
 	{id = "text_large", make = proc() -> (core.Command, bool) {return core.Set_Text_Size{.Large}, true}, detail = proc() -> string {return state.settings.text_size == .Large ? "current" : ""}},
-	{id = "reduce_motion", make = proc() -> (core.Command, bool) {
-		return core.Set_Reduce_Motion{!state.settings.reduce_motion}, true
-	}, detail = proc() -> string {return state.settings.reduce_motion ? "on" : "off"}, done = proc() -> string {return turns("Reduce motion", state.settings.reduce_motion)}},
-	{id = "dim_panes", make = proc() -> (core.Command, bool) {
-		return core.Set_Dim_Panes{on = state.settings.dim_panes_off}, true
-	}, detail = proc() -> string {return state.settings.dim_panes_off ? "off" : "on"}, done = proc() -> string {return turns("Dim inactive panes", !state.settings.dim_panes_off)}},
+	{id = "reduce_motion", checked = reduce_motion_on, toggle_name = "Reduce motion", make = proc() -> (core.Command, bool) {
+		return core.Set_Reduce_Motion{on = !reduce_motion_on()}, true
+	}},
+	{id = "dim_panes", checked = dim_panes_on, toggle_name = "Dim inactive panes", make = proc() -> (core.Command, bool) {
+		return core.Set_Dim_Panes{on = !dim_panes_on()}, true
+	}},
 	{id = "rescan", make = proc() -> (core.Command, bool) {return core.Rescan{}, true}, done = proc() -> string {return "Rescanning sessions…"}},
 	// the USAGE section's accounts read now (core usage.odin): only while it has accounts (Codex installed)
 	{id = "refresh_usage", label = "Refresh usage", make = proc() -> (core.Command, bool) {
@@ -595,13 +606,13 @@ ACTIONS := [?]Action {
 		return core.login_env.gui ? "new tabs only" : "uses the terminal's"
 	}},
 	{id = "copy_control_token", make = proc() -> (core.Command, bool) {return core.Copy_Control_Token{}, true}, detail = proc() -> string {return "for deckhand --ctl"}},
-	{id = "separate_core", make = proc() -> (core.Command, bool) {
-		return core.Set_Separate_Core{on = !state.settings.separate_core}, true
-	}, detail = proc() -> string {return state.settings.separate_core ? "on" : "off"}},
+	{id = "separate_core", checked = separate_core_on, make = proc() -> (core.Command, bool) {
+		return core.Set_Separate_Core{on = !separate_core_on()}, true
+	}},
 	// machines.odin (on by default): links to the machines in Settings › Machines
-	{id = "remote_machines", make = proc() -> (core.Command, bool) {
-		return core.Set_Remote_Machines{on = !state.settings.remote_machines}, true
-	}, detail = proc() -> string {return state.settings.remote_machines ? "on" : "off"}},
+	{id = "remote_machines", checked = remote_machines_on, make = proc() -> (core.Command, bool) {
+		return core.Set_Remote_Machines{on = !remote_machines_on()}, true
+	}},
 	// the machines themselves: the same add field, commands and Settings group as the sidebar's
 	// with Machines over SSH off: its Settings row (Turn on) and why, never turned on for the user
 	{id = "machine_add", make = proc() -> (core.Command, bool) {
@@ -628,9 +639,9 @@ ACTIONS := [?]Action {
 	{id = "use_previous_core", label = "Use previous core", make = proc() -> (core.Command, bool) {
 		return core.Core_Handover{to = core.CORE_PREVIOUS}, client_separate()
 	}, detail = proc() -> string {return "background core"}},
-	{id = "keep_sessions", make = proc() -> (core.Command, bool) {
-		return core.Set_Keep_Sessions{on = !state.settings.keep_sessions}, true
-	}, detail = proc() -> string {return state.settings.keep_sessions ? "on" : "off"}, done = proc() -> string {return turns("Keep sessions running", state.settings.keep_sessions)}},
+	{id = "keep_sessions", checked = keep_sessions_on, toggle_name = "Keep sessions running", make = proc() -> (core.Command, bool) {
+		return core.Set_Keep_Sessions{on = !keep_sessions_on()}, true
+	}},
 	// development builds only (holder_restart.odin, the core's): the session holder re-execs into
 	// this build's holder binary in place; sessions keep running
 	{id = "restart_session_holder", label = "Restart session holder", make = proc() -> (core.Command, bool) {
@@ -644,9 +655,9 @@ ACTIONS := [?]Action {
 	{id = "attach_window", label = "Attach window", make = proc() -> (core.Command, bool) {
 		return nil, core.TEST_HOOKS && client.detached
 	}, ui = client_reattach, detail = proc() -> string {return "development build: the window is the core's client again"}},
-	{id = "tidy_projects", make = proc() -> (core.Command, bool) {
-		return core.Set_Tidy_Projects{on = state.settings.tidy_off}, true
-	}, detail = proc() -> string {return state.settings.tidy_off ? "off" : "on"}},
+	{id = "tidy_projects", checked = tidy_projects_on, make = proc() -> (core.Command, bool) {
+		return core.Set_Tidy_Projects{on = !tidy_projects_on()}, true
+	}},
 	// Deckhand's own updates (update.odin)
 	{id = "check_updates", label = "Check for Updates…", make = proc() -> (core.Command, bool) {return core.Update_Check{}, true}, detail = proc() -> string {
 		if core.update_view().offered do return fmt.tprintf("%s available", core.update_view().release.version)

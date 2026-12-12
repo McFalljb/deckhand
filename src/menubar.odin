@@ -131,8 +131,8 @@ MENUBAR := [?]Bar_Item {
 			{action = "look_warm", title = "Warm", check = proc() -> bool {return state.settings.theme == .Warm}},
 			{action = "look_ghostty", title = "Ghostty", check = proc() -> bool {return state.settings.theme == .Ghostty}},
 		}},
-		{action = "reduce_motion", check = proc() -> bool {return state.settings.reduce_motion}},
-		{action = "dim_panes", check = proc() -> bool {return !state.settings.dim_panes_off}},
+		{action = "reduce_motion"},
+		{action = "dim_panes"},
 		SEP,
 		{action = "text_bigger"},
 		{action = "text_smaller"},
@@ -351,6 +351,9 @@ collect :: proc(it: ^Bar_Item) {
 	if it.sub != nil {
 		for &s in it.sub do collect(&s)
 		return
+	}
+	if it.check == nil && it.action != "" {
+		if a := action_by_id(it.action); a != nil do it.check = a.checked
 	}
 	append(&bar_items, it)
 }

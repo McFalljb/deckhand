@@ -326,9 +326,9 @@ ledger_failed_save_cleans_up_orphan_backup_and_worst_case_budget :: proc(t: ^tes
 
 	// Inject ledger.json write failure -> backup file must be unlinked (zero orphans) and memory rolled back!
 	ledger_write_fail_hook = proc() -> bool {return true}
-	_, ok_fail, _ := ledger_record_internal("memory:fail", .Memory, f, "user", "should fail", "", allocator = context.temp_allocator)
+	_, ok_fail, save_err := ledger_record_internal("memory:fail", .Memory, f, "user", "should fail", "", allocator = context.temp_allocator)
 	ledger_write_fail_hook = nil
-	testing.expect(t, !ok_fail, "record fails when write fails")
+	testing.expect(t, !ok_fail && strings.contains(save_err, "injected write failure"), "save error survives the record scratch arena")
 
 	bdir := fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)
 	bfiles, _ := os.read_all_directory_by_path(bdir, context.temp_allocator)
@@ -1527,4 +1527,201 @@ ledger_failed_removal_rollback_preserves_edit_and_backup :: proc(t: ^testing.T) 
 	_, _ = apply_ledger_undo({since_ts = 1}, {kind = .UI})
 	testing.expect_value(t, lt_read(path), "intervening")
 	testing.expect_value(t, lt_read(fmt.tprintf("%s/%s/%s", dir, LEDGER_BACKUPS_DIR, e.prev_snapshot_path)), "original")
+}
+
+@(private = "file")
+lt_skill_writes: int
+
+@(test)
+ledger_skill_admits_baseline_and_final_before_writes :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("skill-capacity")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := ledger_file_path()
+	file := fmt.tprintf("%s/SKILL.md", dir)
+	testing.expect(t, lt_write_file(file, "before"))
+
+	// One entry slot, enough v1 shape for the baseline but not the edit.
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"v":1,"next_change_id":511,"entries":[`)
+	for i in 1 ..= 511 {
+		if i > 1 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"id":"pad%d","kind":"prompt","path":"/unused%d","hash":"%s","status":"out_of_band","who":"user","why":"","diff_summary":"","prev_hash":"","prev_snapshot_path":"","snapshot_path":"a.bak","last_oob":"missing","pre_oob_status":"pending","ts":0,"change_id":%d}}`, i, i, LEDGER_REMOVED_HASH, i)
+	}
+	strings.write_string(&b, `],"changes":[`)
+	for i in 1 ..= 498 {
+		if i > 1 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"change_id":%d,"entry_id":"pad%d","kind":"prompt","action":"recorded","who":"user","why":"","diff_summary":"","ts":0,"undoable":false`, i, i)
+		if i <= 80 do fmt.sbprintf(&b, `,"linked_change_id":%d`, 1 + ((i - 1) ~ 1))
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, "]}")
+	body := strings.to_string(b)
+	testing.expect(t, json_shape_ok(body, 24_459) && !json_shape_ok(body, 24_458))
+	testing.expect(t, lt_write_file(path, body))
+	lt_skill_writes = 0
+	memory_write_set_fail_hook(proc(_: string) -> bool {
+		lt_skill_writes += 1
+		return false
+	})
+	defer memory_write_set_fail_hook(nil)
+	cid, err := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false, patch = true)
+	testing.expect(t, cid == 0 && strings.contains(err, "capacity"), err)
+	testing.expect_value(t, lt_skill_writes, 0)
+	testing.expect_value(t, lt_read(file), "before")
+	testing.expect(t, lt_read(path) == body, "no baseline was published")
+	testing.expect(t, !os.is_dir(fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)))
+	ledger_reset(dir)
+	testing.expect(t, ledger_has_entry("pad511") && !ledger_has_entry("skill:example"))
+
+	// A caller cannot publish a prefix after rejecting the later save.
+	{
+		d, why := ledger_begin_admission()
+		defer ledger_end_admission()
+		testing.expect(t, why == "", why)
+		items := []Ledger_Record_Item{{id = "skill:example", kind = .Skill, path = file}}
+		base, err := ledger_plan_batch(&d, items, []string{"before"})
+		testing.expect(t, err == "", err)
+		_, err = ledger_plan_batch(&d, items, []string{"after"})
+		testing.expect(t, strings.contains(err, "capacity"), err)
+		testing.expect(t, ledger_publish_batch(base) != "" && lt_read(path) == body)
+	}
+
+	// A baseline alone really does fit; it survives a fresh load.
+	_, saved, why := ledger_record_internal("skill:example", .Skill, file, "baseline", "initial pre-write snapshot", "baseline")
+	testing.expect(t, saved, why)
+	ledger_reset(dir)
+	testing.expect(t, ledger_has_entry("skill:example"))
+}
+
+@(test)
+ledger_planned_linked_identities_survive_cold_load :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("plan-linked")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	path := ledger_file_path()
+	bdir := fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)
+	items := []Ledger_Record_Item{
+		{id = "left", path = fmt.tprintf("%s/a", dir), kind = .Prompt, who = "baseline"},
+		{id = "right", path = fmt.tprintf("%s/b", dir), kind = .Prompt, who = "baseline"},
+	}
+	before := []string{"original", ""}
+	after := []string{"left edit", "right edit"}
+	testing.expect(t, lt_write_file(items[0].path, before[0]))
+	planned: Ledger_Record_Plan
+	identity: string
+	{
+		d, why := ledger_begin_admission()
+		defer ledger_end_admission()
+		testing.expect(t, why == "", why)
+		base, err := ledger_plan_batch(&d, items, before)
+		testing.expect(t, err == "", err)
+		for &item in items {
+			item.who = "curator"
+			item.link_pair = true
+		}
+		planned, err = ledger_plan_batch(&d, items, after)
+		testing.expect(t, err == "", err)
+		if err != "" do return
+		testing.expect_value(t, len(d.groups), 1)
+		identity = d.groups[0].identity
+		for e, i in planned.entries {
+			testing.expect(t, e.change_id > 0 && e.ts > 0 && e.snapshot_path != "" && e.path == items[i].path)
+			testing.expect_value(t, e.prev_snapshot_path, base.entries[i].snapshot_path)
+		}
+		testing.expect(t, !os.exists(path) && !os.is_dir(bdir) && !os.exists(items[1].path))
+		testing.expect(t, lt_write_file(items[1].path, ""))
+		testing.expect_value(t, ledger_publish_batch(base), "")
+		for item, i in items do testing.expect(t, lt_write_file(item.path, after[i]))
+		testing.expect_value(t, ledger_publish_batch(planned), "")
+	}
+	ledger_reset(dir)
+	{
+		cold, err := ledger_begin_admission()
+		defer ledger_end_admission()
+		testing.expect(t, err == "", err)
+		testing.expect_value(t, len(cold.groups), 1)
+		testing.expect_value(t, cold.groups[0].identity, identity)
+		for e, i in planned.entries {
+			testing.expect(t, cold.entries[i] == e)
+			testing.expect_value(t, cold.changes[2+i].linked_change_id, planned.entries[1-i].change_id)
+			testing.expect_value(t, lt_read(fmt.tprintf("%s/%s", bdir, e.snapshot_path)), after[i])
+		}
+	}
+	r, _ := apply_ledger_undo({change_id = planned.entries[1].change_id}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	for item, i in items do testing.expect_value(t, lt_read(item.path), before[i])
+}
+
+@(test)
+ledger_skill_publication_failure_keeps_only_baseline :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("skill-fail")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	file := fmt.tprintf("%s/SKILL.md", dir)
+	testing.expect(t, lt_write_file(file, "before"))
+	lt_fail_at = 2
+	ledger_write_fail_hook = lt_fail_write
+	cid, err := skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false, patch = true)
+	testing.expect(t, cid == 0 && strings.contains(err, "injected"), err)
+	testing.expect_value(t, lt_read(file), "before")
+	ledger_reset(dir)
+	tracked, clean, _ := ledger_entry_verify("skill:example", file)
+	testing.expect(t, tracked && clean)
+	bdir := fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR)
+	files, _ := os.read_all_directory_by_path(bdir, context.temp_allocator)
+	testing.expect_value(t, len(files), 1)
+	testing.expect_value(t, lt_read(fmt.tprintf("%s/%s", bdir, files[0].name)), "before")
+
+	// If the target changes after our write, even a failed save cannot
+	// authorize restoring stale inputs over the intervening edit.
+	ledger_write_fail_hook = proc() -> bool {
+		_ = lt_write_file(lt_edit_at_marker, "intervening")
+		return true
+	}
+	lt_edit_at_marker = file
+	defer lt_edit_at_marker = ""
+	_, err = skill_commit_ledger_and_sync(dir, file, "example", "after", "before", true, "atlas", "edit", "summary", false)
+	testing.expect(t, err != "")
+	testing.expect_value(t, lt_read(file), "intervening")
+}
+
+@(test)
+ledger_plan_refuses_stale_or_unverified_publication :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("stale-plan")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	file := fmt.tprintf("%s/a", dir)
+	items := []Ledger_Record_Item{{id = "a", path = file, kind = .Prompt}}
+	testing.expect(t, lt_write_file(file, "original"))
+	plan: Ledger_Record_Plan
+	{
+		d, why := ledger_begin_admission()
+		defer ledger_end_admission()
+		testing.expect(t, why == "", why)
+		plan, why = ledger_plan_batch(&d, items, []string{"original"})
+		testing.expect(t, why == "", why)
+	}
+	{
+		d, why := ledger_begin_admission()
+		defer ledger_end_admission()
+		testing.expect(t, why == "", why)
+		// Even with the same next_change_id, dropping writer exclusion
+		// invalidates the entire decision.
+		testing.expect(t, ledger_publish_batch(plan) != "")
+		plan, why = ledger_plan_batch(&d, items, []string{"new"})
+		testing.expect(t, why == "", why)
+		testing.expect(t, ledger_publish_batch(plan) != "", "wrong post-write hash")
+	}
+	testing.expect(t, !os.exists(ledger_file_path()))
+	files, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s", dir, LEDGER_BACKUPS_DIR), context.temp_allocator)
+	testing.expect_value(t, len(files), 0)
 }

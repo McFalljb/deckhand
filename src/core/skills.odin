@@ -1902,44 +1902,54 @@ skill_lint_apply :: proc(c: Skill_Lint, caller: Caller) -> (Result, bool) {
 skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, sync_harnesses := true, patch := false) -> (cid: u64, err: string) {
 	lid := fmt.tprintf("skill:%s", name)
 
-	// Phase 0: baseline snapshot for pre-existing untracked files so one-click Undo works.
-	if prev_exists && !ledger_has_entry(lid) {
-		base_items := [1]Ledger_Record_Item{{
+	{
+		d, begin_err := ledger_begin_admission()
+		defer ledger_end_admission()
+		if begin_err != "" do return 0, begin_err
+
+		// Admit both saves before publishing even the initial snapshot.
+		baseline: Ledger_Record_Plan
+		if prev_exists && !ledger_data_has_entry(&d, lid) {
+			baseline, err = ledger_plan_batch(&d, []Ledger_Record_Item{{
+				id           = lid,
+				kind         = .Skill,
+				path         = abs_path,
+				who          = "baseline",
+				why          = "initial pre-write snapshot",
+				diff_summary = "baseline",
+			}}, []string{prev_raw})
+			if err != "" do return 0, err
+		}
+		edit, plan_err := ledger_plan_batch(&d, []Ledger_Record_Item{{
 			id           = lid,
 			kind         = .Skill,
 			path         = abs_path,
-			who          = "baseline",
-			why          = "initial pre-write snapshot",
-			diff_summary = "baseline",
-		}}
-		if _, bok, berr := ledger_record_batch_internal(base_items[:]); !bok {
-			return 0, berr
+			who          = who,
+			why          = why,
+			diff_summary = summary,
+			skill_patch  = patch,
+		}}, []string{next_raw})
+		if plan_err != "" do return 0, plan_err
+
+		// Undo can have committed while this writer waited for admission.
+		current, exists, read_err := memory_read_text_nofollow(abs_path)
+		if read_err != "" do return 0, read_err
+		if exists != prev_exists || current != prev_raw do return 0, "skill changed before write"
+		if why := ledger_publish_batch(baseline); why != "" do return 0, why
+		if ok, why := memory_write_atomic(skills_dir, abs_path, next_raw); !ok do return 0, why
+		if why := ledger_publish_batch(edit); why != "" {
+			current, exists, read_err = memory_read_text_nofollow(abs_path)
+			if read_err == "" && exists && current == next_raw {
+				memory_restore_file(skills_dir, abs_path, prev_raw, prev_exists)
+				current, exists, read_err = memory_read_text_nofollow(abs_path)
+			}
+			if read_err != "" || exists != prev_exists || current != prev_raw do return 0, fmt.tprintf("%s; cannot verify original skill", why)
+			return 0, why
 		}
+		cid = edit.entries[0].change_id
 	}
 
-	// Phase 1: atomic 0600 O_NOFOLLOW write.
-	if wok, werr := memory_write_atomic(skills_dir, abs_path, next_raw); !wok {
-		return 0, werr
-	}
-
-	// Phase 2: record in shared ledger; rollback file on failure.
-	items := [1]Ledger_Record_Item{{
-		id           = lid,
-		kind         = .Skill,
-		path         = abs_path,
-		who          = who,
-		why          = why,
-		diff_summary = summary,
-		skill_patch  = patch,
-	}}
-	entries, lok, lerr := ledger_record_batch_internal(items[:])
-	if !lok {
-		memory_restore_file(skills_dir, abs_path, prev_raw, prev_exists)
-		return 0, lerr
-	}
-	if len(entries) > 0 do cid = entries[0].change_id
-
-	// Phase 3: invalidate in-memory skills snapshot, then trigger FTS5 index refresh and cross-harness active export.
+	// Release writer exclusion before cache, index and harness work.
 	skills_snapshot_invalidate_locked()
 	memory_sync_trigger()
 	if sync_harnesses {

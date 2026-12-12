@@ -727,10 +727,6 @@ a { color: inherit; }
 .card.finding { cursor: default; }
 .finding .field { width: 100%; min-width: 0; }
 .finding a { color: var(--accent); }
-@media (max-width: 390px) {
-  .finding .atlas-btn-row { flex-wrap: wrap; gap: 6px; }
-  .finding .btn { min-height: var(--tap); white-space: normal; max-width: 100%; }
-}
 .deck-group { margin-bottom: 20px; }
 .deck-title { margin: 0 0 8px; font-size: 12px; font-weight: 500; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
 .deck-title .count { margin-left: 4px; }
@@ -1038,6 +1034,9 @@ a { color: inherit; }
 
 /* ---- phone viewport & keyboard-safe overrides (<= 760 px; App.tsx PHONE) ---- */
 @media (max-width: 760px) {
+  .finding .atlas-btn-row { flex-wrap: wrap; gap: 6px; }
+  .finding .btn { min-height: var(--tap); white-space: normal; max-width: 100%; }
+
   /* Size scrims, bottom sheets and toasts against the visual viewport (--vvtop/--vvh) so
      inputs inside sheets and toasts never hide behind the iOS virtual keyboard. */
   .scrim {

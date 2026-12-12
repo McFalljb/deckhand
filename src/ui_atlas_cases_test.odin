@@ -2073,6 +2073,58 @@ cases_fix_investigation_is_private_and_transient :: proc(t: ^testing.T) {
 }
 
 @(test)
+cases_findings_reconnect_preserves_failed_and_interrupted_reads :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	atlas_res_refresh(.Findings)
+	id, _ := ct_cmd(&h, "loop_findings_list")
+	ct_reply(&h, id, `"ok":false,"error":"cannot read findings.json"`)
+	testing.expect(t, strings.contains(ct_render(), "cannot read findings.json"))
+	atlas_cases_reattached()
+	testing.expect(t, strings.contains(ct_render(), "connection changed"), "a failed load is not an empty list")
+	atlas_insights_click({what = .Prob_Refresh})
+	id, _ = ct_cmd(&h, "loop_findings_list")
+	testing.expect(t, id != "", "Refresh retries the load")
+	atlas_cases_reattached()
+	testing.expect(t, strings.contains(ct_render(), "connection changed"), "an interrupted load is not an empty list")
+}
+
+@(test)
+cases_finding_diff_links :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	@(static) opened: string
+	opened = ""
+	old := win_os.open_url
+	defer win_os.open_url = old
+	win_os.open_url = proc(url: string) -> bool {opened = url; return true}
+	atlas_res_refresh(.Findings)
+	id, _ := ct_cmd(&h, "loop_findings_list")
+	ct_reply(&h, id, `"ok":true,"data":{"findings":[{"id":"f_0123456789ab","v":4,"title":"Retry loop","group":"active","attempts":[
+		{"n":1,"pr":{"number":7,"url":"https://github.com/o/r/pull/7"}},
+		{"n":2,"pr":{"number":8,"url":"https://github.com/o/../pull/8"}},
+		{"n":3,"pr":{"number":9,"url":"javascript:alert(1)"}}]}]}`)
+	rev := atlas_cases.findings.revision
+	atlas_page_click({what = .Finding_Details, uval = rev})
+	_ = ct_render()
+	testing.expect(t, ct_found("finding_diff", 0))
+	atlas_page_click({what = .Finding_Diff, uval = rev})
+	testing.expect_value(t, opened, "https://github.com/o/r/pull/7/files")
+	opened = ""
+	for i in 1 ..= 2 {
+		testing.expect(t, !ct_found("finding_diff", i), "no unsafe link rendered")
+		atlas_page_click({what = .Finding_Diff, sub = i, uval = rev})
+		testing.expect_value(t, opened, "")
+	}
+}
+
+@(test)
 cases_finding_owner_decisions :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
@@ -2095,11 +2147,20 @@ cases_finding_owner_decisions :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Finding_Action, sub = 1, uval = rev})
 	testing.expect(t, strings.contains(ct_render(), "wrong fix"))
 	testing.expect(t, ct_none(&h, "loop_finding_decide"), "inspection and opening a picker are read only")
+	atlas_page_click({what = .Finding_Note, uval = rev})
+	_, focus := ct_cmd(&h, "set_focus")
+	if !testing.expect(t, strings.contains(focus, `"atlas_input"`), focus) do return
+	old_focus := state.focus_widget
+	defer state.focus_widget = old_focus
+	state.focus_widget = "atlas_input" // the separate core's focus echo
+	field, _, _ := focused_field()
+	if !testing.expect(t, field != nil, "the optional note takes keyboard input") do return
+	tf_insert(field, "try caching")
 	hit := Hit_Atlas{what = .Finding_Reason, uval = rev}
 	atlas_page_click(hit)
 	sent: string
 	id, sent = ct_cmd(&h, "loop_finding_decide")
-	for arg in ([]string{`"v":2`, `"id":"f_0123456789ab"`, `"kind":"not_this"`, `"reason":"wrong_fix"`}) do testing.expect(t, strings.contains(sent, arg), sent)
+	for arg in ([]string{`"v":2`, `"id":"f_0123456789ab"`, `"kind":"not_this"`, `"reason":"wrong_fix"`, `"note":"try caching"`}) do testing.expect(t, strings.contains(sent, arg), sent)
 	atlas_page_click(hit)
 	testing.expect(t, ct_none(&h, "loop_finding_decide"), "one pending decision")
 	ct_reply(&h, id, `"ok":false,"error":"changed since you looked"`)

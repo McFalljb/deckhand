@@ -609,6 +609,21 @@ loop_findings_file :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(link_err, "restart"), "do not replace the link")
 }
 
+@(test)
+loop_findings_unversioned_entries :: proc(t: ^testing.T) {
+	path := lf_setup(t)
+	file := `{"version":1,"findings":[
+		{"id":"f_000000000001","v":0,"title":"Zero","target":{"key":"err:a"}},
+		{"id":"f_000000000002","title":"Missing","target":{"key":"err:b"}}]}`
+	testing.expect(t, tk_write(path, file))
+	list: Atlas_Wire_Findings_List
+	if !wire_run(t, Loop_Findings_List{include_closed = true}, &list) do return
+	testing.expect_value(t, len(list.findings), 0)
+	lf_add(t, "err:c")
+	n, kept := lf_aside(path)
+	testing.expect(t, n == 1 && kept == file, "the original is copied aside before the next save")
+}
+
 // A valid history just over the read limit must not become a fresh, writable ledger.
 @(test)
 loop_findings_oversized :: proc(t: ^testing.T) {

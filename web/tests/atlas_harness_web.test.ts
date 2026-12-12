@@ -1264,6 +1264,20 @@ const finding = (overrides: object = {}) => ({
 });
 const deckSections = { web: { watch: [], deck: [] } };
 
+test("Findings: Deck and Atlas show a failed read instead of a silent empty list", async () => {
+  const b = await loadBundle(EXPORTS);
+  await withDom(b, async ({ root }) => {
+    const { app } = makeApp({ phone: true, sections: deckSections, onRun: (c) =>
+      c.type === "loop_findings_list" ? { ok: false, error: "cannot read findings.json" } : { ok: true, data: {} },
+    });
+    for (const view of [b.h(b.Deck, {}), b.h(b.AtlasViewPanel, { view: "insights", phone: true })]) {
+      await mount(b, root, app, view);
+      assert.match(text(root), /cannot read findings\.json/);
+      assert.equal(root.one("finding"), null);
+    }
+  });
+});
+
 test("Findings: Deck prefers one actionable card; inspection is read-only, Later is single flight and a stale decision refreshes", async () => {
   const b = await loadBundle(EXPORTS);
   await withDom(b, async ({ root }) => {

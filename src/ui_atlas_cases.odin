@@ -360,9 +360,11 @@ atlas_cases_watch_tick :: proc() -> bool {
 // its own lost-link behavior.
 atlas_cases_reattached :: proc() {
 	atlas_op_cancel(.Finding_Decide)
-	atlas_load_clear(&atlas_page.res[.Findings].load)
+	load := &atlas_page.res[.Findings].load
+	had_findings_state := len(atlas_cases.findings.list.findings) > 0 || load.err != "" || load.async.active
+	atlas_load_clear(load)
 	atlas_page.res[.Findings].loaded = false
-	if len(atlas_cases.findings.list.findings) > 0 do atlas_load_set_err(&atlas_page.res[.Findings].load, "connection changed")
+	if had_findings_state do atlas_load_set_err(load, "connection changed")
 	atlas_findings_clear()
 	atlas_cases.watch.link = nil // never send the old watch to a replacement peer
 	atlas_cases_watch_stop()

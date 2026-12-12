@@ -880,6 +880,7 @@ loop_text_ok :: proc(s: string, max_len: int, one_line := true) -> bool {
 @(private = "package")
 loop_check :: proc(f: Finding) -> string {
 	if !loop_id_ok(f.id) do return "not a finding id"
+	if f.v == 0 do return "missing finding version"
 	if f.title == "" || !loop_text_ok(f.title, 120) do return "the title must be one line of at most 120 bytes"
 	if !loop_text_ok(f.cause, 600, false) || !loop_text_ok(f.change, 2048, false) do return "the cause or the change is too long"
 	if !loop_text_ok(f.repo, 100) do return "the repo must be one short line"

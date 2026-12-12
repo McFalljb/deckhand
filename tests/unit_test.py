@@ -155,10 +155,11 @@ class Output:
         threading.Thread(target=self._pump, args=(stream,), daemon=True).start()
 
     def _pump(self, stream):
-        for line in stream:
-            with self._cond:
-                self._text += line
-                self._cond.notify_all()
+        with stream:
+            for line in stream:
+                with self._cond:
+                    self._text += line
+                    self._cond.notify_all()
         with self._cond:
             self._done = True
             self._cond.notify_all()

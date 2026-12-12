@@ -6,6 +6,7 @@ package core
 // taken while `set bridge` says up (full: the prompt refused, as a full queue does). A script
 // without the fixture has none of it (the socket's own, which sends nothing in tests).
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 
@@ -36,6 +37,9 @@ TC_FIXTURES := [?]Tr_Verb {
 @(private = "file")
 tc_push :: proc(tab_id: u64, body: string) -> bool {
 	fmt.sbprintf(&tr_cur.out, "  ! push tab=%d up=%v {{%s}}\n", tab_id, tr_cur.bridge_up, body)
+	if v, err := json.parse_string(fmt.tprintf("{{%s}}", strings.trim_prefix(body, `"pi.attach",`)), .JSON, true, context.temp_allocator); err == nil && strings.has_prefix(body, `"pi.attach",`) {
+		if id, ok := v.(json.Object)["attachment_id"].(json.Integer); ok do tr_cur.stubbed[.Attach] = u64(id) // $sent(attach)
+	}
 	return tr_cur.bridge_up
 }
 
@@ -46,7 +50,7 @@ tc_prompt :: proc(tab_id, request_id: u64, cmd: Command) -> bool {
 	json_quote(&b, p.text)
 	mime := len(p.images) > 0 ? p.images[0].mime : ""
 	fmt.sbprintf(&tr_cur.out, "  ! prompt tab=%d req=%d up=%v full=%v images=%d %s %s\n", tab_id, request_id, tr_cur.bridge_up, tr_cur.queue_full, len(p.images), mime, strings.to_string(b))
-	tr_cur.sent_req = request_id
+	tr_cur.stubbed[.Prompt] = request_id // $sent(prompt)
 	return tr_cur.bridge_up && !tr_cur.queue_full
 }
 

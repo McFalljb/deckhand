@@ -5,6 +5,7 @@
 # (transcript_comments_test.odin).
 
 fixture comments_bridge
+
 # -- add, edit, delete, clear: each change is a new attachment for the tab's own session's bridge, whichever is on screen
 fixture session id=10 title=alpha tabs=101:pi.idle,102:browser,103:app
 fixture session id=20 title=beta tabs=201:pi.idle,202:browser
@@ -103,11 +104,11 @@ as ui
 > {"type":"comments_send_now","session":40}
 > {"type":"comments_send_now","session":40}
 as internal
-> {"type":"bridge_done","request_id":$sent,"ok":false,"error":"pi is busy"}
+> {"type":"bridge_done","request_id":$sent(prompt),"ok":false,"error":"pi is busy"}
 as ui
 > {"type":"comments_send_now","session":40}
 as internal
-> {"type":"bridge_done","request_id":$sent,"ok":true}
+> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}
 > {"type":"comment_add","source":"browser","tab_id":402,"what":"x","text":"later"}
 set tab:401.waiting true
 as ui
@@ -125,7 +126,7 @@ as ui
 as script
 > {"type":"comment_edit","comment_id":38,"text":"keep this, edited"}
 as internal
-> {"type":"bridge_done","request_id":$sent,"ok":true}
+> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}
 set bridge full
 as ui
 > {"type":"comments_send_now","session":50}

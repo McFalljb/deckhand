@@ -94,6 +94,15 @@ show host
 set views 102
 set views 104
 
+# -- a paired browser's link (the web client) hosts none of them either: a browser command answers
+# browser_not_here, the rest no_window; nothing goes to it
+set window web
+> {"type":"browser_open","session":10,"url":"https://x.example/"}
+> {"type":"browser_reload","tab_id":102}
+> {"type":"app_restart","tab_id":103}
+> {"type":"open_file","path":"$HOME/new.txt","session":10}
+show host
+
 # -- this Mac's window: each one goes to it as one call, and its answer comes back
 set window here
 > {"type":"browser_open","session":10,"url":"https://x.example/"}
@@ -180,6 +189,11 @@ set host_clock tick
 set host pending end_first
 > {"type":"browser_read","tab_id":102}
 show host
+# known gap: the core adds no privacy of its own on this branch; only the window's flag protects
+# it (PR body, Found, not changed)
+set host pending end_first public
+> {"type":"browser_read","tab_id":102}
+show host
 set host_clock expire
 set host silent
 > {"type":"browser_read","tab_id":102}
@@ -251,3 +265,111 @@ set current_session 0
 set shown_before 10
 > {"type":"open_file","path":"$HOME/other.txt","session":10,"background":true}
 > {"type":"open_file","path":"$HOME/other.txt","session":10}
+
+# -- the core's checks inside the commands: a pi tab opens browser tabs in its own session only,
+# and drives only browser tabs; a control caller names the session
+as panel:101
+> {"type":"browser_open","session":20,"url":"https://x.example/"}
+> {"type":"browser_navigate","tab_id":103,"url":"https://x.example/"}
+> {"type":"browser_navigate","tab_id":202,"url":"https://x.example/"}
+as control
+> {"type":"browser_open","url":"https://x.example/"}
+> {"type":"browser_open","session":20,"url":"https://x.example/"}
+
+# -- Home (Atlas's session): a caller outside it opens and drives nothing there; its own pi tab and
+# the user may
+fixture session id=30 title=atlas tabs=301:pi.idle
+set session:30.home true
+set home 30
+fixture tab 302 session=30 kind=browser url=https://h.example/
+as control
+> {"type":"browser_open","session":30,"url":"https://x.example/"}
+> {"type":"browser_reload","tab_id":302}
+as panel:101
+> {"type":"browser_reload","tab_id":302}
+as panel:301
+> {"type":"browser_open","url":"https://x.example/"}
+> {"type":"browser_reload","tab_id":302}
+as ui
+> {"type":"browser_open","session":30,"url":"https://x.example/"}
+
+# -- the browser bar's commands: back and forward only with history, the popup bar only with a
+# blocked popup (opened in the opener's session, or just closed), the rest go to the window
+set as_host {"browser_update":{"tab_id":102,"what":["nav"],"can_back":false,"can_forward":false}}
+> {"type":"browser_back","tab_id":102}
+> {"type":"browser_forward","tab_id":102}
+> {"type":"browser_popup","tab_id":102,"open":true}
+set as_host {"browser_update":{"tab_id":102,"what":["nav","blocked"],"can_back":true,"can_forward":true,"blocked":"https://pop.example/"}}
+> {"type":"browser_back","tab_id":102}
+> {"type":"browser_forward","tab_id":102}
+> {"type":"browser_popup","tab_id":102,"open":true}
+set as_host {"browser_update":{"tab_id":102,"what":["blocked"],"blocked":"https://pop2.example/"}}
+> {"type":"browser_popup","tab_id":102,"open":false}
+> {"type":"browser_comments","session":10}
+> {"type":"browser_download","download_id":7,"op":"reveal"}
+> {"type":"browser_upload_answer","tab_id":102,"allow":true}
+> {"type":"browser_find_close","tab_id":102}
+> {"type":"browser_dialog","tab_id":102,"ok":true}
+> {"type":"browser_permission","tab_id":102,"allow":false}
+> {"type":"browser_edit","tab_id":102,"op":"copy"}
+> {"type":"browser_devtools","tab_id":102}
+> {"type":"browser_external","tab_id":102}
+> {"type":"browser_upload_answer","tab_id":103,"allow":true}
+
+# -- the editor's: a diff tab per file and kind (asked again: the same tab), against head or disk
+# only; reload asks another caller first (unsaved changes unknown with no answer about them);
+# keep_buffer goes to the window
+as ui
+> {"type":"diff_file","tab_id":104,"against":"head"}
+> {"type":"diff_file","tab_id":104,"against":"head"}
+> {"type":"diff_file","tab_id":104,"against":"file"}
+> {"type":"reload_file","tab_id":104}
+as script
+> {"type":"reload_file","tab_id":104}
+> {"type":"keep_buffer","tab_id":104}
+
+# -- app_close is close_tab's: the user's close rule asks; confirmed once with its token it
+# closes; the same token again (the tab gone, or another tab) closes nothing
+as ui
+fixture tab 107 session=10 kind=app
+fixture tab 108 session=10 kind=app
+> {"type":"set_close_confirm","tab_kind":"app","rule":"always"}
+> {"type":"app_close","tab_id":107}
+> {"type":"app_close","tab_id":107,"confirm":$last(token)}
+> {"type":"app_close","tab_id":107,"confirm":$last(token)}
+> {"type":"app_close","tab_id":108,"confirm":$last(token)}
+
+# -- a terminal's link: external (the user's ⌘-click) or mailto goes to the default browser (the
+# window's open_url), never a tab; any other scheme is refused
+> {"type":"terminal_link","tab_id":101,"url":"https://ext.example/","external":true}
+> {"type":"terminal_link","tab_id":101,"url":"mailto:a@example.invalid"}
+> {"type":"terminal_link","tab_id":101,"url":"javascript:alert(1)"}
+
+# -- a request's own timeout is the core's backstop for it (an app call's exactly, a page wait's
+# at least the default), and every wait past its deadline ends at once
+set host pending
+> {"type":"app_call","tab_id":103,"method":"slow","timeout_ms":200000}
+> {"type":"app_call","tab_id":103,"method":"quick","timeout_ms":5000}
+> {"type":"browser_wait","tab_id":102,"for":"load","timeout_ms":200000}
+> {"type":"browser_wait","tab_id":102,"for":"load","timeout_ms":5000}
+set host_clock 30s
+set host_clock tick
+show host
+set host_clock 60s
+set host_clock tick
+show host
+set host_clock 60s
+set host_clock tick
+show host
+set host_clock expire
+show host
+
+# -- cancelled: the requester cancels a call the window has not answered; its late answer finishes
+# nothing
+set host silent
+> {"type":"browser_read","tab_id":102}
+set host ok
+set cancel last
+show host
+set answer data={"text":"late"}
+show host

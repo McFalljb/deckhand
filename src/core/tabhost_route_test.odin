@@ -2,7 +2,8 @@ package core
 
 // Tab host routing (tabhost_route.odin; design §10.2, M3-G) by hand: what tests/cmd/tabhost.cmd
 // cannot show. A call's message round trip (the window's side), the tab host's caller with no
-// token, and open_file's Atlas fallback, which starts a stand-in pi.
+// token, open_file's Atlas fallback, which starts a stand-in pi, and the answer with no window
+// off macOS (the script runs on macOS only).
 
 import "base:runtime"
 import "core:encoding/json"
@@ -133,6 +134,25 @@ fh_done :: proc() {
 	os.remove_all(fh_dir)
 	delete(fh_dir, heap)
 	fh_dir = ""
+}
+
+// No window: a routed command answers at once, nothing changes. Off macOS a browser command
+// answers browser_not_here (no window ever runs a browser there), the rest no_window; on macOS
+// both no_window. (tests/cmd/tabhost.cmd runs on macOS only: this is the other half.)
+@(test)
+tab_host_absent_off_macos :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	a, _, _, ta, _, ed, _, _, _ := fh_begin(attach = false)
+	defer fh_done()
+	browser := "no_window"
+	when ODIN_OS != .Darwin do browser = "browser_not_here"
+	for c in ([]struct {cmd: Command, want: string}{{Browser_Reload{tab_id = ta}, browser}, {Browser_Open{session = a, url = "https://x.example/"}, browser}, {Reload_File{tab_id = ed}, "no_window"}}) {
+		before, v := len(find_session(a).tabs), state.version
+		r := run_command(c.cmd, {kind = .UI}, 77)
+		testing.expectf(t, !r.ok && !r.pending && json_path(r.data, "code") == c.want, "%s: %v, want %s", command_type(c.cmd), r, c.want)
+		testing.expectf(t, len(find_session(a).tabs) == before && state.version == v, "%s: nothing changed", command_type(c.cmd))
+	}
+	testing.expect_value(t, tab_host_waiting(), 0)
 }
 
 // The tab host's caller has no socket token, and its confirmations are never automatic (no

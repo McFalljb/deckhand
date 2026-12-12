@@ -200,37 +200,85 @@ For local-only search telemetry inspection, `python3 tests/memory_bench.py --met
 
 ## Testing practices
 
-**Start with what must hold.** Name the requirement, reported bug or independent invariant. Look
-for a check to extend before writing another. For a bug, show the test failing before the fix.
-A reply's exact wording is worth pinning only if it is part of the contract.
+### Deckhand Verification Decision Matrix & Practices
 
-**Test where the behaviour belongs.** For a core command use a [transcript](#transcripts): send
-wire JSON and check the reply, the stream or the file written. For the window, click or type and
-check what is drawn. For the TypeScript web client and pi integration, exercise the public API or
-messages the other end sees. Read structs only for setup or a property the surface cannot show;
-name it (for example, who owns a buffer after a copy).
+Start with the requirement, reported bug or independent invariant **before** reading the
+implementation. Extend an existing check first. Show it fails before the fix or against a
+plausible fault. Choose the cheapest layer that can establish the contract; these are ways to
+write checks, not six new CI jobs or dependencies.
 
-**Pair checks across paths.** Put an invariant in a `*_check` proc beside the code that owns it
-and have commands and tests run it automatically. For example, `session_check` in
-`src/core/panes.odin` checks that the focused pane shows the session's active tab. The window
-unit tests install it through `after_command_check` (`src/panes_test.odin`); restore checks it too.
-The transcript's `check panes` also checks tab ids across sessions. At a save/reload checkpoint
-compare what the file promises to keep, not the whole `State`, which includes transient fields.
+| Layer | When to use it | What to check in Deckhand |
+|---|---|---|
+| 1. Parse into strict types | Wire messages, commands, saved files | Reject malformed input at the edge. Use Odin enums and tagged unions, strict TypeScript discriminated unions and exhaustive switches. |
+| 2. Invariants and reachability | State shared across paths | Assert what must **always** hold after writes; prove the run **sometimes** reached each hard path. |
+| 3. Exhaustive search or SMT | Small lifecycles, authority rules, arithmetic | Enumerate transitions or caller × command cells in real code. Reserve a solver for domains too large to sweep. |
+| 4. Property, differential and metamorphic checks | Codecs, persistence, ranking, UI | Round-trip a value, compare two implementations or change one input and check the promised relation. |
+| 5. CI-bound formal specification | Concurrent handoff, crash and retry | Replay allowed event sequences against the implementation or check real traces against one protocol rule. |
+| 6. Seeded deterministic simulation and thin end-to-end smoke | Long sequences, faults, OS and process wiring | Control the clock, random seed and fault schedule. Keep a short replay in PR CI and a small real-boundary smoke check; deeper runs supplement them. |
 
-**Keep cases small and independent.** Start fresh with `tk_state` (`src/core/testkit_test.odin`)
-and just the fixtures needed, not a shared mutable starting state. Prefer a row, relation, small
-model or replayable sequence to another scenario. Extend the transcript areas registered in
-`src/core/transcript_test.odin`, the authority and codec matrices (`tests/authority/`, `tests/command-codec/`),
-wire vectors or seeded runs such as `stream_determinism` rather than building a parallel runner.
-Prove the effect happened: a split must produce a second pane before testing focus; a refusal
-must reach the intended gate, not just fail to parse. For a generated failure report the seed,
-shortest reproducing steps you found, expected and actual results, and how to rerun it alone.
+**Odin core and window (`src/core/`, `src/`).** For a core command use a [transcript](#transcripts):
+send wire JSON and check the reply, stream or file written. For the window, click or type and
+check what is drawn. Pin exact wording only if promised. Read internals only for setup or a
+named property the surface cannot show, such as buffer ownership. A refactor preserving behaviour
+must not break the test.
 
-**Keep the protection.** Delete true duplicates. Before replacing unique coverage, show that the
-replacement catches the same faults (for example, run both against the broken revision) at the
-same blocking tier on the same platforms. Never loosen bounds or quarantine a failure to get a
-pass. Report changes in test footprint (including fixtures and goldens), coupling to internals,
-elapsed time on comparable runs and faults caught. These are trends for review, not quotas.
+- Extend the command and UI scripts (`tests/cmd/`, `tests/ui/`), areas in
+  `src/core/transcript_test.odin`, authority and codec matrices (`tests/authority/`,
+  `tests/command-codec/`) or wire vectors before adding a runner. Check that a refusal reached
+  the intended gate, not just the parser, and left the protected state unchanged.
+- Pair O(1) assertions at writes with a `*_check()` beside the owning state. Run it automatically
+  in tests and simulations. `session_check` (`src/core/panes.odin`) checks that the focused pane
+  shows the active tab. Restore calls it too. At command boundaries, use `workspace_panes_check`
+  to check each session and tab id uniqueness across sessions. Share that rule between the
+  transcript's `check panes` and the `after_command_check` hook in `src/panes_test.odin`.
+- Before mocking `ledger.odin`, `loop_findings.odin`, `harness_overlay.odin`, `panes.odin` or
+  `window_link.odin` in `src/core/`, run a depth- or breadth-first search (DFS/BFS) in compiled
+  Odin. Start each sequence fresh with `tk_state` (`src/core/testkit_test.odin`). Enumerate all
+  operations on 2–3 objects to depth 2–4, including invalid moves. After each step run the
+  invariant and compare observable results with a tiny independent model. For example, track just
+  tab ownership and focus through split, focus and close. In properties, fuzzers and simulations,
+  fail if a required `sometimes` counter stays zero: a second pane created, a refusal, a recovery.
+- Keep the oldest released bytes in `tests/persist/fixtures/`. Use the real loader, save and reload;
+  compare the promised persistent fields, not transient `State`. A second pass must preserve them.
+  For `memory_index.odin` search, a stricter filter can only remove matches **before** truncation.
+  For `loop_candidates.odin`, permuting insertion order with ids, timestamps and tie-breaks fixed
+  should preserve ranking. Compare toggle-off with the baseline and count allocations or draws rather
+  than pinning every frame.
+
+**TypeScript and Node (`web/`, `integrations/pi/`).** Parse incoming messages before narrowing by
+kind. Exercise the public store (`web/src/state.ts`), Deck and Atlas actions (`web/src/app/`) or
+extension lifecycle (`integrations/pi/test/deckhand.test.ts`) through events and emitted messages.
+For two tabs or sessions, use a zero-dependency DFS in Node over the same small scope. For larger
+spaces, use `fast-check` stateful properties: generate commands with `fc.commands`, run them with
+`fc.modelRun` against a fresh plain-JS model and the real API, and compare after each step. Aim for
+30–50 runs in PR CI. Prefer a thin smoke check at a real boundary (such as the manual
+`tests/web-smoke.py`) to mock-heavy DOM or React Testing Library snapshots. Never start a real agent.
+
+**Python (`tests/`, `scripts/`).** Check schemas and codecs strictly, including malformed types,
+missing required fields and round-trips. For differential parity, compare the core's ranking on
+a synthetic index with `scripts/loop-eval/replay.py compare` at the same cutoff, as in
+`src/core/loop_candidates_test.odin`. Keep private evaluation data out of tests.
+
+Use Python `z3-solver` only for unbounded integers or impractically large bit-packing, bounds or
+budget domains. Match the implementation's widths, signedness and overflow rules. Ask for a
+counterexample: only `unsat` proves the claim. Pin the exact version, set a per-query timeout
+of `<= 5 s` and fail CI on `unknown` or timeout. Simplify a slow query or use native enumeration.
+Keep transcendental floats and OS calls out of SMT; compare results or relations instead.
+
+**Protocols, not volatile UI.** If native exploration cannot cover the interleavings, model one
+aspect of a holder handoff or window reconnect in Quint (~100–250 lines). Use only observable
+calls, replies and durable outcomes. Replay deterministic ITF traces against the real code in CI
+or validate recorded traces in CI with a time limit. No unbound specs or global locks to snapshot
+multithreaded internals. For a long run, extend a seeded check such as `stream_determinism`;
+use a focused scene to check real wiring, not sleeps to force ordering.
+
+**Shrink failures and keep the protection.** Report the seed, minimal steps, expected and actual
+results and how to rerun alone. Shrink failing sequences before pinning the regression alongside
+the invariant. Delete true duplicates. Before removing unique coverage, run both checks on the
+broken revision or inject the same realistic fault. Show equivalent detection at the same blocking
+tier on the same platforms, then delete the subsumed examples in the same commit. Never weaken
+bounds or quarantine failures. Report footprint (including fixtures and goldens), coupling to
+internals, elapsed time on comparable runs and faults caught as trends, not quotas.
 
 ## Transcripts
 

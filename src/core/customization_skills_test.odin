@@ -41,9 +41,7 @@ p2b_int :: proc(o: json.Object, key: string) -> int {
 
 @(test)
 test_phase2b_hardlink_rejection_and_manifest_preservation :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "p2b-hardlink-manifest")
 	defer ir_env_end(&env)
@@ -107,9 +105,7 @@ test_phase2b_hardlink_rejection_and_manifest_preservation :: proc(t: ^testing.T)
 
 @(test)
 test_phase2b_codex_catalog_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "p2b-codex-catalog")
 	defer ir_env_end(&env)
@@ -164,9 +160,7 @@ test_phase2b_review_extract_all_exported_layouts :: proc(t: ^testing.T) {
 
 @(test)
 test_phase2b_inventory_scope_trust_and_multi_file_adopt_restore :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "p2b-adopt-flow")
 	defer ir_env_end(&env)
@@ -336,9 +330,7 @@ test_phase2b_inventory_scope_trust_and_multi_file_adopt_restore :: proc(t: ^test
 
 @(test)
 test_phase2b_review_inventory_budget_and_allow_atlas_patches :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "p2b-review-budget")
 	defer ir_env_end(&env)
@@ -391,9 +383,7 @@ test_phase2b_review_inventory_budget_and_allow_atlas_patches :: proc(t: ^testing
 
 @(test)
 test_phase2b_watcher_integration :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "p2b-watchers")
 	defer ir_env_end(&env)
@@ -448,9 +438,7 @@ test_phase2b_watcher_integration :: proc(t: ^testing.T) {
 
 @(test)
 test_phase2b_review_findings_regressions :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "p2b-regressions")
 	defer ir_env_end(&env)
@@ -638,9 +626,7 @@ skills_inventory_emits_scope_models_invalid_and_also_codex :: proc(t: ^testing.T
 
 @(test)
 skills_inventory_native_dedup_json_pinned :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "inv-dedup")
 	defer ir_env_end(&env)
@@ -704,9 +690,7 @@ skills_inventory_native_dedup_json_pinned :: proc(t: ^testing.T) {
 
 @(test)
 skills_inventory_native_names_not_over_refused :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "inv-names")
 	defer ir_env_end(&env)
@@ -759,9 +743,7 @@ skills_inventory_native_names_not_over_refused :: proc(t: ^testing.T) {
 
 @(test)
 skills_inventory_native_refusals_and_unreadable_asset :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "inv-refusals")
 	defer ir_env_end(&env)
@@ -909,9 +891,7 @@ skills_inventory_native_refusals_and_unreadable_asset :: proc(t: ^testing.T) {
 
 @(test)
 skills_inventory_and_skill_list_project_tab_session_scope :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "inv-sess-scope")
 	defer ir_env_end(&env)
@@ -1356,9 +1336,7 @@ skills_inventory_and_skill_list_project_tab_session_scope :: proc(t: ^testing.T)
 
 @(test)
 skills_inventory_session_scope_production_roots :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "inv-prod-roots")
 	defer ir_env_end(&env)
@@ -1513,9 +1491,7 @@ skills_inventory_session_scope_production_roots :: proc(t: ^testing.T) {
 
 @(test)
 skill_write_unarchive_cas_rules_and_export :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "sk-unarchive")
 	defer ir_env_end(&env)
@@ -1627,9 +1603,7 @@ skill_write_unarchive_cas_rules_and_export :: proc(t: ^testing.T) {
 
 @(test)
 skill_remove_deckhand_backup_cleanup_and_restore :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "sk-rm-dh")
 	defer ir_env_end(&env)
@@ -1757,9 +1731,7 @@ skill_remove_deckhand_backup_cleanup_and_restore :: proc(t: ^testing.T) {
 
 @(test)
 skill_remove_native_dir_symlink_restore_and_security :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "sk-rm-nat")
 	defer ir_env_end(&env)
@@ -1925,9 +1897,7 @@ skill_remove_native_dir_symlink_restore_and_security :: proc(t: ^testing.T) {
 
 @(test)
 skill_remove_cleans_stats_and_prevents_dial_bypass :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "sk-dial-bypass")
 	defer ir_env_end(&env)
@@ -2064,9 +2034,7 @@ skill_remove_cleans_stats_and_prevents_dial_bypass :: proc(t: ^testing.T) {
 
 @(test)
 skill_restore_force_overwrite_locks_and_backups :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "sk-restore-ov")
 	defer ir_env_end(&env)

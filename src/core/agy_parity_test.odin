@@ -81,9 +81,7 @@ test_tokens_load_agy_round_trip :: proc(t: ^testing.T) {
 // plugin hooks.json format, managed profile symlink safety, skill_record_use, and reload watchers.
 @(test)
 test_agy_full_harness_parity :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	// 1. Scope normalization accepts "agy".
@@ -258,9 +256,7 @@ test_agy_full_harness_parity :: proc(t: ^testing.T) {
 // Verifies claude_reload_poll_now(.Agy) never touches state.reload.claude and never probes Claude's binary.
 @(test)
 test_agy_reload_poll_isolates_claude :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "agy-reload-iso")
@@ -315,9 +311,7 @@ test_agy_reload_poll_isolates_claude :: proc(t: ^testing.T) {
 // refuses an existing real deckhand-skills directory, and replaces a stale symlink.
 @(test)
 test_agy_sync_profile_plugin_link_safety :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "agy-link-safety")

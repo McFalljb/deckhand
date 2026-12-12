@@ -1,11 +1,9 @@
 package core
 
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -42,9 +40,7 @@ cust_int :: proc(o: json.Object, key: string) -> int {
 
 @(test)
 customization_override_modes_and_codex_support :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-override-modes")
 	defer ir_env_end(&env)
@@ -91,9 +87,7 @@ customization_override_modes_and_codex_support :: proc(t: ^testing.T) {
 
 @(test)
 customization_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-decoupled")
 	defer ir_env_end(&env)
@@ -158,9 +152,7 @@ customization_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
 
 @(test)
 customization_replace_mode_drift_lint :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-replace-harmony")
 	defer ir_env_end(&env)
@@ -200,9 +192,7 @@ customization_replace_mode_drift_lint :: proc(t: ^testing.T) {
 
 @(test)
 customization_ledger_weekly_stats_excludes_user :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-ledger-user")
 	defer ir_env_end(&env)
@@ -231,9 +221,7 @@ customization_ledger_weekly_stats_excludes_user :: proc(t: ^testing.T) {
 
 @(test)
 customization_set_cas_no_line_cap_and_permissions :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-set-cas")
 	defer ir_env_end(&env)
@@ -307,9 +295,7 @@ customization_set_cas_no_line_cap_and_permissions :: proc(t: ^testing.T) {
 
 @(test)
 customization_symlink_ancestor_adopt_restore_and_security :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-adopt-restore")
 	defer ir_env_end(&env)
@@ -456,9 +442,7 @@ customization_symlink_ancestor_adopt_restore_and_security :: proc(t: ^testing.T)
 
 @(test)
 customization_prune_allowed_on_over_cap_user_file :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-prune-over-cap")
 	defer ir_env_end(&env)

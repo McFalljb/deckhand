@@ -5,7 +5,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import jg "../jsonguard"
 
@@ -15,9 +14,7 @@ import jg "../jsonguard"
 // skill export + repeated --plugin-dir launch args, skill_record_use, and review extraction.
 @(test)
 test_copilot_pr2_customization_and_skills_parity :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	// 1. Scope normalization accepts "copilot".
@@ -174,9 +171,7 @@ test_copilot_pr2_customization_and_skills_parity :: proc(t: ^testing.T) {
 // $COPILOT_HOME/skills/ or <project>/.github/skills/.
 @(test)
 test_copilot_pr2_bulk_and_single_skill_adopt_read_only :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "copilot-bulk-ro")
@@ -257,9 +252,7 @@ test_copilot_pr2_bulk_and_single_skill_adopt_read_only :: proc(t: ^testing.T) {
 // misclassified as Copilot.
 @(test)
 test_copilot_pr2_custom_copilot_home_read_only_and_classification :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 
 	env := ir_env_begin(t, "copilot-custom-home")

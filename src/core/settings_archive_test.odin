@@ -6,12 +6,10 @@ package core
 // (projects_forget_missing, Settings.forgotten_projects; the in-memory added time a rescan carries
 // is the test below).
 
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -57,9 +55,7 @@ sa_ledger_snaps :: proc(id: string) -> (snap, prev: string) {
 // a purge's own snapshots going).
 @(test)
 purge_keeps_a_shared_ledger_snapshot :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 	env := ir_env_begin(t, "purge-snaps")
 	defer ir_env_end(&env)
@@ -92,9 +88,7 @@ purge_keeps_a_shared_ledger_snapshot :: proc(t: ^testing.T) {
 // files stay behind.
 @(test)
 purge_removes_deep_trees_and_leftovers :: proc(t: ^testing.T) {
-	sync.lock(&ir_test_mu)
-	defer sync.unlock(&ir_test_mu)
-	context.allocator = runtime.heap_allocator()
+	context.allocator = tk_atlas_lock(t)
 	defer free_all(context.temp_allocator)
 	env := ir_env_begin(t, "purge-deep")
 	defer ir_env_end(&env)

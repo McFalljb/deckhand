@@ -199,6 +199,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Case_Fix_Project_Pick,
 	Case_Fix_Open,
 	Case_Details_Toggle,
+	Case_Inbox,
 	Case_Muted_Toggle,
 	Case_Closed_Toggle,
 }
@@ -248,10 +249,12 @@ Atlas_Page_State :: struct {
 	overview: core.Atlas_Wire_Overview,
 
 	// Inbox & proposals
-	inbox_selected:      int,
+	inbox_revision:      u64, // proposal hits belong to the list that drew them
+	inbox_selected:      int, // -1: no decision target after an interrupted Case jump
 	inbox_expanded:      int, // -1 = none
 	inbox_visible_limit: int,
 	inbox_selected_id:   string, // heap
+	inbox_selected_case: string, // heap: owner of a selection reached from Cases
 	inbox_expanded_id:   string, // heap
 	proposals:           [dynamic]core.Atlas_Wire_Proposal,
 	prop_ui:             map[string]Atlas_Proposal_UI, // heap-keyed per-proposal local UI overrides
@@ -540,6 +543,7 @@ atlas_target_tab_id :: proc(tab: Atlas_Tab) -> u64 {
 }
 
 atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
+	atlas_case_inbox_clear()
 	// Legacy Atlas tabs migrated to Settings / Left Sidebar Jobs redirect gracefully.
 	#partial switch tab {
 	case .Skills_Rules:
@@ -719,6 +723,7 @@ atlas_focused_project_root :: proc(allocator := context.temp_allocator) -> strin
 
 // Called from ui_layout BEFORE clay.BeginLayout() so all state sync & refreshes happen outside layout.
 atlas_page_sync :: proc() {
+	defer atlas_case_inbox_poll() // after this frame's refreshes, before laying out the Inbox
 	atlas_evidence_frame_begin() // the chips are registered again as they are drawn
 	if !atlas_session_active() {
 		atlas_page.visible_views = {}
@@ -798,6 +803,7 @@ atlas_page_sync :: proc() {
 }
 
 atlas_page_close :: proc() {
+	atlas_case_inbox_clear()
 	if atlas_page.inst_adopt_op == .Preview {
 		atlas_inst_adopt_op_clear(abandon = true)
 	}
@@ -1470,18 +1476,16 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 	// Inbox keyboard triage when no text field has focus and no modifiers are held
 	if av == .Inbox && state.focus_widget == "" && !over_overlay() && e.type == .KEY_DOWN {
 		no_mod := (e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT)) == 0
-		if no_mod && len(atlas_page.proposals) > 0 {
+		if no_mod && (len(atlas_page.proposals) > 0 || atlas_cases.inbox_case != "") {
 			#partial switch e.key_code {
-			case .UP, .K:
-				atlas_inbox_set_selected(max(0, atlas_page.inbox_selected - 1))
-				app.redraw = true
-				return true
-			case .DOWN, .J:
-				atlas_inbox_set_selected(min(len(atlas_page.proposals) - 1, atlas_page.inbox_selected + 1))
+			case .UP, .K, .DOWN, .J:
+				if atlas_cases.inbox_case != "" || atlas_inbox_decisions_blocked() do return true
+				delta := e.key_code == .UP || e.key_code == .K ? -1 : 1
+				atlas_inbox_set_selected(max(0, atlas_page.inbox_selected + delta))
 				app.redraw = true
 				return true
 			case .ENTER, .KP_ENTER:
-				if e.key_repeat do return true
+				if e.key_repeat || atlas_cases.inbox_case != "" || atlas_page.inbox_selected < 0 || atlas_inbox_decisions_blocked() do return true
 				atlas_inbox_set_expanded(atlas_page.inbox_expanded == atlas_page.inbox_selected ? -1 : atlas_page.inbox_selected)
 				app.redraw = true
 				return true

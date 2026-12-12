@@ -278,6 +278,7 @@ export interface AtlasWireProposalPayload {
 // The Case behind a proposal, for its Inbox card.
 export interface AtlasWireProposalCase {
   case_id: string;
+  links_proposal?: boolean; // this Case currently links to this proposal
   status: string;
   title: string;
   severity_tier: number;

@@ -978,6 +978,7 @@ atlas_page_cleanup :: proc() {
 	atlas_insights_cleanup()
 	atlas_cases_cleanup()
 	delete(atlas_page.inbox_selected_id)
+	delete(atlas_page.inbox_selected_case, heap)
 	delete(atlas_page.inbox_expanded_id)
 	delete(atlas_page.mem_search_req_query, heap)
 	delete(atlas_page.mem_search_shown_query, heap)

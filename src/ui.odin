@@ -191,11 +191,10 @@ pulse :: proc() -> f32 {
 	return PULSE_MIN + (1 - PULSE_MIN) * f32(wave)
 }
 
-// True if the next frame must be drawn for motion alone, or once more after the right column's
-// offset was clamped (that layout was built at the old one).
+// True for motion, or once more after scrolling a panel after layout (built at the old offset).
 ui_wants_frame :: proc() -> bool {
-	again := panels_clamped
-	panels_clamped = false
+	again := scroll_adjusted
+	scroll_adjusted = false
 	return again || animating || peek_moving || flash_seen || shine_drawn || pane_motion.moving || ((pulsing || spinning) && pulse_step() != pulse_drawn) || (ages_shown && age_minute() != age_minute_drawn)
 }
 
@@ -682,7 +681,8 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	files_drop_cache_rects()
 	spinning, flash_seen = motion_visible(cmds, w, h) // frames for a turning mark or a flash only where it is seen
 	pane_motion_layout(cs) // split panes: dim, the focus line's glide, a zoom's outline (ui_pane_motion.odin)
-	if panels_scroll_clamp() do panels_clamped = true // drawn again at the clamped offset (ui_wants_frame)
+	if atlas_inbox_reveal() do scroll_adjusted = true
+	if panels_scroll_clamp() do scroll_adjusted = true // drawn again at the clamped offset (ui_wants_frame)
 	return cmds
 }
 
@@ -1891,9 +1891,9 @@ open_session_of :: proc(project_id: u64, pi_session_id: string) -> u64 {
 @(private = "file")
 panels_shown: u64
 
-// The last layout clamped the panels' offset: one more frame (ui_wants_frame clears it).
+// The last layout adjusted a scroll offset: one more frame (ui_wants_frame clears it).
 @(private = "file")
-panels_clamped: bool
+scroll_adjusted: bool
 
 // Clay clamps a scroll offset only on wheel input: when the panels get shorter while scrolled
 // (rows removed), the offset is clamped to the new end after the layout. Whether it moved.

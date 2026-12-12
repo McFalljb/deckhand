@@ -1828,26 +1828,22 @@ sp_segments :: proc(s: ^core.Setting, chosen: int) {
 
 @(private = "file")
 sp_switch_on :: proc(s: ^core.Setting) -> bool {
+	if s.action != "" {
+		if a := action_by_id(s.action); a != nil && a.checked != nil do return a.checked()
+	}
 	st := &state.settings
 	switch s.id {
-	case "reduce_motion":           return st.reduce_motion
-	case "dim_panes":               return !st.dim_panes_off
 	case "bell_dock":               return !st.bell_dock_off
 	case "agent_notify":            return !st.notify_off
 	case "claude_skip_permissions": return st.claude_skip_permissions
 	case "codex_full_access":       return st.codex_full_access
 	case "claude_usage_statusline": return !st.claude_usage_statusline_off
 	case "claude_usage_background": return !st.claude_usage_background_off
-	case "remote_machines":         return st.remote_machines
 	case "machines_reachable":      return st.machines_reachable
 	case "web_access":              return st.web_access
-	case "keep_sessions":           return st.keep_sessions
-	case "separate_core":           return st.separate_core
-	case "tidy_projects":           return !st.tidy_off
 	case "atlas_learns":            return st.atlas_learns
 	case "review_enabled":          return !st.review_disabled
 	case "prompt_recall_enabled":   return st.prompt_recall_enabled
-	case "memory_cross_project":    return st.memory_cross_project
 	case "atlas_auto_investigate":  return st.atlas_auto_investigate
 	case "mods_enabled":            return st.mods_enabled
 	case "mod_allow_hide_rows":     return st.mod_allow_hide_rows

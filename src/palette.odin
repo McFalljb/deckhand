@@ -134,6 +134,7 @@ palette_items :: proc() -> [dynamic]Palette_Item {
 		if _, ok := a.make(); !ok do continue
 		it := Palette_Item{kind = .Action, key = fmt.tprintf("action:%s", a.id), title = a.title != nil ? a.title() : a.label, hint = a.keys, action = i}
 		if a.detail != nil do it.detail = a.detail()
+		else if a.checked != nil do it.detail = a.checked() ? "on" : "off"
 		append(&items, it)
 	}
 	for act in state.mod_actions {
@@ -399,7 +400,10 @@ run_action :: proc(a: ^Action, menu := "") {
 		settings_open_file(of.path, of.line) // behind the page, as its own Open file (the palette's Edit … settings)
 		return
 	}
-	done := a.done != nil ? strings.clone(a.done(), context.temp_allocator) : "" // before it changes what it reads
+	// Read the result toast before the command changes what it reads.
+	done := ""
+	if a.done != nil do done = strings.clone(a.done(), context.temp_allocator)
+	else if a.checked != nil && a.toggle_name != "" do done = turns(a.toggle_name, a.checked())
 	if a.prepare != nil do a.prepare()
 	if a.ui != nil {
 		a.ui()

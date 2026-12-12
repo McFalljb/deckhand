@@ -724,6 +724,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/pending_proposals.odin", "pending_proposals_load_locked", "jg.parse_string", "", ""}, // local metrics/pending-proposals.json (0600, PENDING_PROPOSALS_MAX_BYTES)
 		{"src/core/atlas_cases.odin", "atlas_cases_store_load_locked", "jg.parse_string", "", ""}, // local metrics/atlas-cases.json (0600, O_NOFOLLOW, ATLAS_CASES_MAX_BYTES)
 		{"src/core/atlas_problems.odin", "atlas_problem_state_load_path", "jg.parse_string", "", ""}, // local metrics/problem-state.json (0600, O_NOFOLLOW, ATLAS_PROBLEM_STATE_MAX_BYTES)
+		{"src/core/loop_candidates.odin", "loop_state_top5", "jg.parse_string", "", ""}, // local metrics/loop-candidates.json (0600, O_NOFOLLOW, LOOP_STATE_MAX_BYTES)
 		{"src/core/atlas_investigate.odin", "investigate_keep_ndjson_line", "jg.parse_string", "", ""}, // streaming investigator NDJSON filter (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_pi_events", "jg.parse_string", "", ""}, // investigator pi --mode json NDJSON lines (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_and_validate", "jg.unmarshal_string", "", ""}, // investigator finding JSON (INVESTIGATE_FINDING_MAX_BYTES)

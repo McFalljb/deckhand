@@ -58,6 +58,7 @@ LOOP_KEEP :: 50 // candidates kept in memory and in the state file
 LOOP_TOP :: 5
 LOOP_STATE_VERSION :: 1
 LOOP_STATE_FILE :: "loop-candidates.json"
+LOOP_STATE_MAX_BYTES :: 1024 * 1024 // a state file larger than this is not read back
 LOOP_REFRESH_INTERVAL :: 15 * time.Minute
 
 Loop_Class :: enum u8 {Err, Poll, Slow} // in this order, as replay.py sorts the names
@@ -720,7 +721,7 @@ loop_state_json :: proc(l: ^Loop_List) -> string {
 loop_state_top5 :: proc(path: string) -> (top5: []string, changed_at: i64, ok: bool) {
 	if path == "" do return
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
-	if !exists || rerr != "" do return
+	if !exists || rerr != "" || len(raw) > LOOP_STATE_MAX_BYTES do return
 	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
 	if perr != nil do return
 	root, rok := v.(json.Object)

@@ -367,7 +367,7 @@ copilot_home_too_high :: proc(d: string) -> bool {
 // Copilot's home folder: $COPILOT_HOME (when absolute and below HOME), else ~/.copilot. "" = none.
 copilot_home :: proc() -> (dir: string) {
 	defer atlas_case_default_observed(.Copilot, dir)
-	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
 		c, _ := filepath.clean(h, context.temp_allocator)
 		if !copilot_home_too_high(c) do return c
 	}
@@ -399,7 +399,7 @@ copilot_dirs :: proc() -> []string {
 		append(out, c)
 	}
 	add(&out, copilot_home())
-	if xdg, ok := env_lookup(child_base_env(), "XDG_CONFIG_HOME"); ok && filepath.is_abs(xdg) {
+	if xdg, ok := child_home_setting(.XDG); ok && filepath.is_abs(xdg) {
 		add(&out, strings.concatenate({strings.trim_right(xdg, "/"), "/.copilot"}, context.temp_allocator))
 	}
 	if home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"); home != "" {
@@ -436,7 +436,7 @@ copilot_path_in_home :: proc(p: string) -> bool {
 copilot_credential :: proc(p: string) -> bool {
 	lp := strings.to_lower(p, context.temp_allocator)
 	// Even if COPILOT_HOME is set to HOME or above, protect its sensitive top-level files and folders directly.
-	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
 		rp := fs_real(p)
 		lrp := rp != "" ? strings.to_lower(rp, context.temp_allocator) : ""
 		ch, _ := filepath.clean(h, context.temp_allocator)
@@ -488,7 +488,7 @@ copilot_credential_files :: proc() -> []string {
 			add(&out, strings.concatenate({dir, "/", f}, context.temp_allocator))
 		}
 	}
-	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
 		ch, _ := filepath.clean(h, context.temp_allocator)
 		base := strings.trim_right(ch, "/")
 		for f in COPILOT_SENSITIVE_FILES {

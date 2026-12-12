@@ -1681,7 +1681,9 @@ conn_line :: proc(c: ^Conn, line: string) -> bool {
 // connection over (conn_handoff); it never counts as a line connection.
 @(private = "file")
 conn_welcome :: proc(c: ^Conn, id: string, ref: u64, reconnect: string, reconnect_challenge, framed: bool) -> bool {
-	data := welcome_json(c.caller, reconnect, reconnect_challenge, framed)
+	wc := c.caller
+	wc.hub = c.hub // a hub's framed hello: its methods are a hub's (hello_method)
+	data := welcome_json(wc, reconnect, reconnect_challenge, framed)
 	welcome := reply_json(id, {ok = true, data = data})
 	if framed {
 		conn_push(c, welcome, force = true)
@@ -1819,7 +1821,7 @@ framed_fields :: proc(b: ^strings.Builder, caller: Caller) {
 	strings.write_string(b, `],"methods":[`)
 	n := 0
 	for spec in COMMAND_SPECS {
-		if spec.who == .Internal || !who_allows(caller.kind, spec.who) do continue
+		if !hello_method(caller, spec) do continue
 		if n > 0 do strings.write_byte(b, ',')
 		json_quote(b, spec.type)
 		n += 1

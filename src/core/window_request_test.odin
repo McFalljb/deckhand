@@ -279,6 +279,30 @@ pi_reports_while_a_hub_is_attached :: proc(t: ^testing.T) {
 	}
 }
 
+// A browser's command stays a browser's: in test mode a script line's "as" picks its kind, never
+// that a browser sent it (link_command_caller); a browser never sends a pi tab's status.
+@(test)
+window_as_keeps_a_browser :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	append(&state.projects, Project{id = 1, cwd = strings.clone("/tmp/proj"), label = strings.clone("proj")})
+	tr_session(5, "five", "101:pi.idle", project = 1)
+	if !testing.expect(t, fw_attach()) do return
+	defer core_detach_window()
+	saved := autotest_active
+	autotest_active = true
+	defer autotest_active = saved
+	_, tab := pi_tab(101)
+	line := window_msg_command(Pi_Status_Update{tab_id = 101, agent = .Working}, "", as = {kind = .Script})
+	window_link_for_test().web = true
+	fw_send(line)
+	inbox_drain()
+	window_link_for_test().web = false
+	testing.expect(t, tab.agent == .Idle, "a browser's, as a script: refused")
+	fw_send(line)
+	inbox_drain()
+	testing.expect(t, tab.agent == .Working, "this Mac's script line: runs")
+}
+
 @(test)
 confirmation_parked_reaches_the_window :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)

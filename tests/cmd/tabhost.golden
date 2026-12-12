@@ -403,12 +403,12 @@ set host pending end_first
   [script] {"ok":true,"pending":true}
 show host
   waiting=0 answers=0
-# known gap: the core adds no privacy of its own on this branch; only the window's flag protects
-# it (PR body, Found, not changed)
+# the window ends it without its private flag: the core forces a page read's finished private
+# itself (Host_Calling.data_private)
 set host pending end_first public
 > {"type":"browser_read","tab_id":102}
   ! host call browser_read tab=0 req=110 caller=script
-  ! finished req=110 {"ok":true,"data":{"early":true}}
+  ! finished req=110 private {"ok":true,"data":{"early":true}}
   [script] {"ok":true,"pending":true}
 show host
   waiting=0 answers=0

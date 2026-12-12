@@ -1241,6 +1241,14 @@ focus_taken_free :: proc() {
 	focus_taken = ""
 }
 
+// A pi tab's reports (pi.session, pi.status) are its bridge's (and Deckhand's, a script's): never a
+// browser's or another machine's, which could fire its bell or let a pending paste or handoff go
+// early. A hub's by the link alone only for the ui caller: this Mac's bridges report on while a hub
+// is attached (caller_may, caller_may_list).
+pi_report_refused :: proc(caller: Caller) -> bool {
+	return caller.hub || caller_from_web(caller) || (caller.kind == .UI && caller_from_hub(caller))
+}
+
 // Capabilities, from the command table (command_table.odin): panel callers
 // (pi tabs) may query, report their own tab's pi session and status, and
 // publish their own tab's panels (nobody else may: not control, not
@@ -1261,12 +1269,9 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
 	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false // a browser: no User_Here but view state (web.odin)
-	// a pi tab's reports are its bridge's (and Deckhand's, a script's): never a browser's or another
-	// machine's, which could fire its bell or let a pending paste or handoff go early. A hub's by the
-	// link alone only for the ui caller: this Mac's bridges report on while a hub is attached
 	#partial switch _ in cmd {
 	case Pi_Session_Update, Pi_Status_Update:
-		if caller.hub || caller_from_web(caller) || (caller.kind == .UI && caller_from_hub(caller)) do return false
+		if pi_report_refused(caller) do return false
 	}
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
 	// a Claude tab sends those (scripts too, for tests)
@@ -2306,6 +2311,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return projects_forget_missing(c.cwds) // projects_tidy runs after (run_command)
 	case Copy_Control_Token:
 		if !socket_running() do return fail("Deckhand's control socket is not running"), false
+		// onto this Mac's own window's clipboard only: no token minted for a hub, a browser or no window
+		if !window_link_is_window() do return fail("only Deckhand's window on this Mac copies a control token"), false
 		// multi-use (each `deckhand --ctl` says hello with it anew), so the clipboard is the risk:
 		// marked concealed and transient, and cleared after CONTROL_TOKEN_CLIP_TTL if still there
 		tok := socket_mint_token({kind = .Control}, context.temp_allocator)
@@ -2362,6 +2369,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		return r, true
 	case Core_Handover:
+		// never a browser's; another machine's only to current (its Update's): previous sticks, a
+		// quiet downgrade (core_handover.odin)
+		if caller_from_web(caller) || (caller_from_hub(caller) && c.to != CORE_CURRENT) do return fail("not allowed for this caller"), false
 		return core_handover_start(c.to), false
 	case Claude_Typed:
 		_, tab, _ := find_tab(c.tab_id)

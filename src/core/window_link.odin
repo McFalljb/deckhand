@@ -1206,18 +1206,23 @@ hub_on_behalf :: proc(obj: json.Object) -> (Caller, bool) {
 	return {}, false
 }
 
-// A window command's caller: ui; in test mode a script line's own (its "as"), as in process.
+// A window command's caller: ui; in test mode a script line's own (its "as"), as in process. A
+// browser's stays a browser's.
 @(private = "file")
 link_command_caller :: proc(obj: json.Object) -> Caller {
+	c := Caller{kind = .UI, web = link.web, web_device = link.web ? web_device_key(link.web_device) : 0}
 	when TEST_HOOKS {
 		as, ok := obj["as"].(json.Object)
 		if ok && autotest_active {
 			name := string(as["kind"].(json.String) or_else "")
 			tab, _ := as["tab_id"].(json.Integer)
-			for n, k in SCRIPT_AS_NAMES do if n != "" && n == name do return {kind = k, tab_id = u64(max(tab, 0))}
+			for n, k in SCRIPT_AS_NAMES do if n != "" && n == name {
+				c.kind, c.tab_id = k, u64(max(tab, 0))
+				return c
+			}
 		}
 	}
-	return {kind = .UI, web = link.web, web_device = link.web ? web_device_key(link.web_device) : 0}
+	return c
 }
 
 @(private = "file")
@@ -1442,7 +1447,7 @@ web_hello_data :: proc(name: string) -> string {
 	strings.write_string(&b, `],"methods":[`)
 	n := 0
 	for spec in COMMAND_SPECS {
-		if spec.who == .Internal || !who_allows(.UI, spec.who) || !web_may_run(spec.type, spec.who) do continue
+		if !hello_method({kind = .UI, web = true}, spec) do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		json_quote(&b, spec.type)
 		n += 1

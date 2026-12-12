@@ -378,6 +378,29 @@ mod_ui_prompt_no_window_cancel_accept_timeout :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(mod_prompt_test_fin, `"reason":"cancelled"`), "disable must emit cancelled for active prompt")
 }
 
+// A mod's prompt needs this Mac's own window: while only a hub or a browser holds the link (neither
+// may answer mod_ui_prompt_reply), no_window at once, nothing parked to block the next prompt.
+@(test)
+mod_ui_prompt_hub_or_browser_link_no_window :: proc(t: ^testing.T) {
+	_ = mod_test_setup(t, "prompthub")
+	mod_caller := Caller{kind = .Mod, mod_id = "prompter", mod_caps = {.Display}}
+	r_act := run_command(Mod_Action{mod_id = "prompter", action_id = "ask"}, {kind = .UI})
+	testing.expectf(t, r_act.ok, "mod.action failed: %s", r_act.error)
+	when TEST_HOOKS {
+		@(static) other: Window_Link
+		for web in ([]bool{false, true}) {
+			other = {hub = !web, web = web}
+			old := window_link_swap_for_test(&other)
+			r := run_command(Mod_UI_Prompt{kind = .Input, prompt = "Name?"}, mod_caller, request_id = 200)
+			window_link_swap_for_test(old)
+			testing.expectf(t, r.ok && !r.pending && strings.contains(r.data, `"reason":"no_window"`), "web %v: %v", web, r)
+			testing.expectf(t, !mod_host.prompt_wait.active && state.mod_prompt.request_id == 0, "web %v: nothing parked", web)
+			mod_prompt_clear_state()
+			mod_host.prompt_wait = {}
+		}
+	}
+}
+
 @(test)
 mod_shared_host_crash_third_error_no_uaf :: proc(t: ^testing.T) {
 	_ = mod_test_setup(t, "crashuaf")

@@ -2404,7 +2404,9 @@ uses shorter rows so every section stays in reach.
   the settings that bound what other machines and agents may do here: **Allow other machines to
   connect**, **Machines over SSH** and your machines list, the pi extensions, and the default
   flags (Claude Code's **Skip permissions in new tabs**, Codex's **Full access in new Codex
-  tabs**, and each agent's **Default … flags…**); your notifications too. **Next start** and **Next launch** badges say when a change
+  tabs**, and each agent's **Default … flags…**); the caller confirmation rules, the pi binary
+  path for jobs, your folders, the accounts new Claude Code, Codex and Antigravity tabs start
+  with (adding one, making one the default), and checking for updates; your notifications too. **Next start** and **Next launch** badges say when a change
   takes effect.
 - **Deckhand writes only its own settings.** pi's, Claude Code's and Codex's config are files:
   under a card, **Advanced: open the file** lists them. Click one to open it in an ordinary
@@ -3113,7 +3115,12 @@ other machine can. A machine you allow acts as you on this Mac: it can type into
 prompt its sessions and its Atlas, and so reach the machines this Mac reaches. It can't change the
 settings that bound it and your agents here: **Allow other machines to connect**, **Machines over
 SSH**, your machines list, the pi extensions (guardrails among them) and the Claude Code and
-Codex default flags; only you, at this Mac, change those (and your notifications). Allow only
+Codex default flags, the caller confirmation rules, the pi binary path for jobs, your folders, a
+job's sheet (Create and Save), the accounts new tabs start with, and checking for updates; only
+you, at this Mac, change those (and your notifications). Nor can it answer what this Mac asks you
+here (a page's question in a browser tab's bar, a download, a popup, a mod's prompt, which session
+holder to keep), or switch this Mac to its previous core: its machine **Update** still hands this
+Mac's sessions over to the new core. A browser you paired can't do any of these either. Allow only
 machines you trust as yourself.
 
 #### Web access

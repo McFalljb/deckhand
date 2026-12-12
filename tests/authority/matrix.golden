@@ -409,6 +409,8 @@ policy_set                                   user_here     Y  .   .   .   .     
 policy_trigger_record                        own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 policy_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 policy_suggest                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+guard_list                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+guard_set                                    user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 synthesis_run                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 mod_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 mod_check                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .

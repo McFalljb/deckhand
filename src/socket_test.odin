@@ -866,7 +866,8 @@ socket_claude_token_scope :: proc(t: ^testing.T) {
 	other, _, _ := sk_pi_tab(t, dir)
 	core.run_command(core.Focus_Session{session = sess}, sk_ui)
 	tokfile := fmt.tprintf("%s/claude-token-%d", dir, time.now()._nsec)
-	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf %%s "$DECKHAND_CLAUDE_TOKEN" > %s; exec sleep 30`, tokfile))
+	envfile := fmt.tprintf("%s.env", tokfile)
+	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf %%s "$DECKHAND_GUARDS_FILE|$DECKHAND_PROJECT_ROOT" > %s; printf %%s "$DECKHAND_CLAUDE_TOKEN" > %s; exec sleep 30`, envfile, tokfile))
 	core.harness_found[.Claude] = .Yes // the stand-in for claude (claude.odin: claude_installed)
 	r := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, sk_ui)
 	testing.expect(t, r.ok, r.error)
@@ -881,6 +882,12 @@ socket_claude_token_scope :: proc(t: ^testing.T) {
 		time.sleep(20 * time.Millisecond)
 	}
 	testing.expect_value(t, len(tok), 64)
+	// the guard snapshot's path and the session's project, for the hooks (guards.odin)
+	genv, _ := os.read_entire_file(envfile, context.temp_allocator)
+	gparts := strings.split(string(genv), "|", context.temp_allocator)
+	want_root := core.scope_resolve_caller({kind = .Panel, tab_id = ctab, claude = true}, 0, "", "").project_root // "" for a chat
+	if want_root != "" do want_root = core.scope_canonical_repo_root(want_root)
+	testing.expectf(t, len(gparts) == 2 && gparts[0] == core.guards_snapshot_path() && gparts[1] == want_root, "DECKHAND_GUARDS_FILE|DECKHAND_PROJECT_ROOT: %q", string(genv))
 	// a process outside the tab (this test) holding the token: refused
 	x, rx := tc_hello(tok)
 	testing.expect_value(t, core.json_path(rx, "result.error"), "this token works only from its Claude tab's own processes")

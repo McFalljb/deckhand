@@ -229,6 +229,8 @@ socket_start :: proc(dir := "") -> bool {
 		srv.running = false
 		return false
 	}
+	// the guard snapshot agents read (guards.odin): a failure is logged, the core starts anyway
+	if gok, gwhy := guards_snapshot_write(); !gok do log_ln("Deckhand: guards snapshot:", gwhy)
 	return true
 }
 
@@ -495,9 +497,11 @@ socket_job_token_count :: proc(ref: u64) -> int {
 // fresh MULTI-use token in DECKHAND_CLAUDE_TOKEN (the CLI and the hooks are a new process per call,
 // so a single-use token cannot work; see docs/CLAUDE-TABS.md for what that costs and why the hello
 // checks the caller's process), DECKHAND_CLI (the bundled CLI, so plugin and app match),
-// DECKHAND_SHOTS_DIR and DECKHAND_CLAUDE_TAB. Tokens the tab had before are revoked first. Nil when
-// the socket is not running.
-socket_claude_env :: proc(tab_id: u64, cli: string) -> []string {
+// DECKHAND_SHOTS_DIR and DECKHAND_CLAUDE_TAB; DECKHAND_GUARDS_FILE (the guard snapshot, guards.odin)
+// and DECKHAND_PROJECT_ROOT (project_root: guards_project_root, when the session has one): paths,
+// no secret. Tokens the tab had before are revoked first. Nil when the socket is
+// not running.
+socket_claude_env :: proc(tab_id: u64, cli: string, project_root := "") -> []string {
 	if !srv.running do return nil
 	socket_forget_tab(tab_id)
 	tok := socket_mint_token({kind = .Panel, tab_id = tab_id, claude = true}, context.temp_allocator)
@@ -505,6 +509,8 @@ socket_claude_env :: proc(tab_id: u64, cli: string) -> []string {
 	append(&env, fmt.tprintf("DECKHAND_SOCKET=%s", srv.path), fmt.tprintf("DECKHAND_CLAUDE_TOKEN=%s", tok))
 	if cli != "" do append(&env, fmt.tprintf("DECKHAND_CLI=%s", cli))
 	append(&env, fmt.tprintf("DECKHAND_SHOTS_DIR=%s", app_shots_dir(context.temp_allocator)), fmt.tprintf("DECKHAND_CLAUDE_TAB=%d", tab_id))
+	if gf := guards_snapshot_path(); gf != "" do append(&env, fmt.tprintf("DECKHAND_GUARDS_FILE=%s", gf))
+	if project_root != "" do append(&env, fmt.tprintf("DECKHAND_PROJECT_ROOT=%s", project_root))
 	return env[:]
 }
 

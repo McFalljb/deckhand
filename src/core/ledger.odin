@@ -1462,9 +1462,10 @@ ledger_record_policy_snapshot :: proc(
 	status: Ledger_Status = .Active,
 	action: Ledger_Action = .Recorded,
 	allocator := context.temp_allocator,
+	prefix := "policy", // "guard": a guard in guards.json (guards.odin), the same way
 ) -> (entry: Ledger_Entry, ok: bool, err: string) {
 	if policy_id == "" do return {}, false, "policy id is required"
-	entry_id := fmt.tprintf("policy:%s", policy_id)
+	entry_id := fmt.tprintf("%s:%s", prefix, policy_id)
 	if len(entry_id) > LEDGER_ID_MAX do return {}, false, "invalid ledger id"
 
 	sync.lock(&ledger_store.write_mu)
@@ -2329,6 +2330,14 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 			} else {
 				hwhy = perr
 			}
+		} else if s.kind == .Policy && strings.has_prefix(s.id, "guard:") {
+			snap_json, perr := guard_current_snapshot_json(s.id[len("guard:"):], context.temp_allocator)
+			if perr == "" {
+				actual = ledger_policy_hash(snap_json, context.temp_allocator)
+				hok = true
+			} else {
+				hwhy = perr
+			}
 		} else {
 			actual, _, hok, hwhy = ledger_hash_path(s.path, context.temp_allocator, expect_canon = s.path)
 		}
@@ -2842,7 +2851,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 				if tgt.restore_snap == "" || !ledger_backup_name_ok(tgt.restore_snap) {
 					return fail("paired undo refused: missing backup snapshot"), false
 				}
-				if !(tgt.kind == .Policy && strings.has_prefix(tgt.id, "policy:")) {
+				if !(tgt.kind == .Policy && (strings.has_prefix(tgt.id, "policy:") || strings.has_prefix(tgt.id, "guard:"))) {
 					if why := ledger_restore_target_refusal(tgt.path, &cred); why != "" {
 						return fail(fmt.tprintf("paired undo refused: %s", why)), false
 					}
@@ -2898,6 +2907,16 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 						restored_hash = snap_hash
 						rok = true
 					}
+				}
+			} else if tgt.kind == .Policy && strings.has_prefix(tgt.id, "guard:") {
+				snap_json, snap_hash, rd_ok, rd_why := ledger_read_policy_backup(bdfd, tgt.restore_snap, tgt.expected_hash, context.temp_allocator)
+				if !rd_ok {
+					rok, rwhy = false, rd_why
+				} else if res_ok, res_err := guard_restore_snapshot(tgt.id[len("guard:"):], snap_json); !res_ok {
+					rok, rwhy = false, res_err
+				} else {
+					restored_hash = snap_hash
+					rok = true
 				}
 			} else {
 				restored_hash, rok, rwhy = ledger_restore_backup_file(bdfd, tgt.restore_snap, tgt.path, tgt.expected_hash, &cred, context.temp_allocator)

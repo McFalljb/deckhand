@@ -15,6 +15,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "core:sys/posix"
+import "core:time"
 import "core:unicode/utf8"
 import sg "../../src/shellguard"
 
@@ -1571,6 +1572,14 @@ policy_match_any_command_guard :: proc(command_text: string) -> bool {
 
 @(private = "file")
 hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
+	// the guard snapshot (src/core/guards.odin); a tab started before it has none: the core's
+	// policy_active below, as then
+	if c.getenv != nil {
+		if path := strings.trim_space(c.getenv("DECKHAND_GUARDS_FILE")); path != "" {
+			hook_guards(c, input, path)
+			return
+		}
+	}
 	if get_text(input, "tool_name") != "Bash" do return
 	cmd := strings.trim_space(get_text(get_obj(input, "tool_input"), "command"))
 	if cmd == "" do return
@@ -1608,76 +1617,306 @@ hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
 		rule := get_text(po, "rule")
 		if pol_id == "" || !policy_match_command_guard(rule, cmd) do continue
 		if backgrounded && rule == "no_foreground_sleep" do continue
-
-		if is_true(po, "shadow_mode") {
-			// Shadow mode: log hit silently with shadow:true and emit NOTHING on stdout.
-			rw := jw_begin()
-			jw_str(&rw, "type", "policy_trigger_record")
-			jw_str(&rw, "policy_id", pol_id)
-			jw_int(&rw, "triggers_in_session", 1)
-			jw_raw(&rw, "auto_paused", "false")
-			jw_raw(&rw, "shadow", "true")
-			_, _ = t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
-			continue
-		}
-
-		// Enforced mode: verify vetted nudge_text, enforce local per-session cap via 0600 O_NOFOLLOW
-		// state file (fail closed for hint injection if state file is unusable), call core
-		// policy_trigger_record BEFORE writing stdout, and respect core's capped/auto_paused/shadow reply.
-		nudge := strings.trim_space(get_text(po, "nudge_text"))
-		if nudge == "" do continue
-		nudge = cut_js_units(nudge, POLICY_GUARD_NUDGE_MAX)
-		if nudge == "" do continue
-
 		max_i, has_max := get_int(po, "max_triggers_per_session")
-		max_t := has_max && max_i > 0 ? int(min(max_i, 10)) : POLICY_GUARD_DEFAULT_MAX_TRIGGERS
-
-		if !st_loaded {
-			st = hook_session_load(c, session_id)
-			st_loaded = true
+		if n := policy_guard_trigger(c, t, pol_id, get_text(po, "nudge_text"), has_max ? int(max_i) : 0, is_true(po, "shadow_mode"), session_id, &st, &st_loaded); n != "" {
+			append(&nudges, n)
 		}
-		if st.unusable do continue
-
-		ph := hook_sha256_prefix(pol_id, 16)
-		cur := st.policy_counts[ph]
-		if cur >= max_t do continue
-		next_count := cur + 1
-
-		rw := jw_begin()
-		jw_str(&rw, "type", "policy_trigger_record")
-		jw_str(&rw, "policy_id", pol_id)
-		jw_int(&rw, "triggers_in_session", i64(next_count))
-		jw_raw(&rw, "auto_paused", next_count >= max_t ? "true" : "false")
-		jw_raw(&rw, "shadow", "false")
-		rec_r, rec_err := t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
-		if rec_err != "" || !is_true(rec_r, "ok") do continue
-
-		rec_d := get_obj(rec_r, "data")
-		if rec_d != nil {
-			// Never emit additionalContext if core says this trigger is capped, not recorded, or shadow.
-			if is_true(rec_d, "capped") || is_false(rec_d, "recorded") || is_true(rec_d, "shadow") {
-				continue
-			}
-			// If core reports auto_paused without explicitly setting capped:false, only allow if
-			// core confirmed triggers_in_session is within max_t (the final allowed trigger).
-			if is_true(rec_d, "auto_paused") && !is_false(rec_d, "capped") {
-				core_trig, has_ct := get_int(rec_d, "triggers_in_session")
-				if !has_ct || int(core_trig) > max_t {
-					continue
-				}
-			}
-		}
-
-		if session_id != "" {
-			if !hook_session_append(c, session_id, "pol", ph) do continue
-			st.policy_counts[ph] = next_count
-		}
-
-		append(&nudges, nudge)
 	}
 
 	if len(nudges) == 0 do return
 	combined := cut_js_units(strings.join(nudges[:], "\n", context.temp_allocator), CONTEXT_MAX - 1)
 	if combined == "" do return
 	c.write_out(c, pre_tool_use_output(combined))
+}
+
+// A command_guard policy that matched: its trigger recorded with the core (policy_trigger_record)
+// before anything is shown. shadow: recorded as a shadow hit, nothing shown. Else the reminder to
+// show (its vetted text), or "" when the per-session cap (max_t, 1 to 10; 0: the default), the
+// session state file or the core's reply says not to.
+@(private = "file")
+policy_guard_trigger :: proc(c: ^Ctx, t: ^Transport, pol_id, nudge_text: string, max_t: int, shadow: bool, session_id: string, st: ^Hook_Session_State, st_loaded: ^bool) -> string {
+	if shadow {
+		// Shadow mode: log hit silently with shadow:true and emit NOTHING on stdout.
+		rw := jw_begin()
+		jw_str(&rw, "type", "policy_trigger_record")
+		jw_str(&rw, "policy_id", pol_id)
+		jw_int(&rw, "triggers_in_session", 1)
+		jw_raw(&rw, "auto_paused", "false")
+		jw_raw(&rw, "shadow", "true")
+		_, _ = t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
+		return ""
+	}
+
+	// Enforced mode: verify vetted nudge_text, enforce local per-session cap via 0600 O_NOFOLLOW
+	// state file (fail closed for hint injection if state file is unusable), call core
+	// policy_trigger_record BEFORE writing stdout, and respect core's capped/auto_paused/shadow reply.
+	nudge := strings.trim_space(nudge_text)
+	if nudge == "" do return ""
+	nudge = cut_js_units(nudge, POLICY_GUARD_NUDGE_MAX)
+	if nudge == "" do return ""
+
+	max_t := max_t > 0 ? min(max_t, 10) : POLICY_GUARD_DEFAULT_MAX_TRIGGERS
+
+	if !st_loaded^ {
+		st^ = hook_session_load(c, session_id)
+		st_loaded^ = true
+	}
+	if st.unusable do return ""
+
+	ph := hook_sha256_prefix(pol_id, 16)
+	cur := st.policy_counts[ph]
+	if cur >= max_t do return ""
+	next_count := cur + 1
+
+	rw := jw_begin()
+	jw_str(&rw, "type", "policy_trigger_record")
+	jw_str(&rw, "policy_id", pol_id)
+	jw_int(&rw, "triggers_in_session", i64(next_count))
+	jw_raw(&rw, "auto_paused", next_count >= max_t ? "true" : "false")
+	jw_raw(&rw, "shadow", "false")
+	rec_r, rec_err := t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
+	if rec_err != "" || !is_true(rec_r, "ok") do return ""
+
+	rec_d := get_obj(rec_r, "data")
+	if rec_d != nil {
+		// Never emit additionalContext if core says this trigger is capped, not recorded, or shadow.
+		if is_true(rec_d, "capped") || is_false(rec_d, "recorded") || is_true(rec_d, "shadow") {
+			return ""
+		}
+		// If core reports auto_paused without explicitly setting capped:false, only allow if
+		// core confirmed triggers_in_session is within max_t (the final allowed trigger).
+		if is_true(rec_d, "auto_paused") && !is_false(rec_d, "capped") {
+			core_trig, has_ct := get_int(rec_d, "triggers_in_session")
+			if !has_ct || int(core_trig) > max_t {
+				return ""
+			}
+		}
+	}
+
+	if session_id != "" {
+		if !hook_session_append(c, session_id, "pol", ph) do return ""
+		st.policy_counts[ph] = next_count
+	}
+	return nudge
+}
+
+// ---- guards from the snapshot (src/core/guards.odin; the matcher is src/shellguard) ----
+
+GUARDS_FILE_MAX :: 512 * 1024
+GUARDS_SNAPSHOT_RECORDS_MAX :: 128 // 64 guards and 64 policies
+
+Hook_Guard :: struct {
+	id, action, source: string, // source "policy": a command_guard policy (recorded with the core)
+	shadow_until:       i64, // source policy in shadow mode until then (0: no end); -1: not
+	match:              sg.Guard_Match,
+	rewrite:            Maybe(sg.Rewrite),
+	message:            string, // Claude's
+	projects, harnesses, roles, models: []string,
+	max_per_session:    int,
+}
+
+// The snapshot's guards. Not ok (no guards: every call proceeds) unless the file is a regular file
+// of this user's, at most 512 KB, opened without following a link, valid JSON of version 1. A
+// record the parser refuses is left out.
+guards_snapshot_read :: proc(path: string) -> (guards: [dynamic]Hook_Guard, ok: bool) {
+	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return
+	defer posix.close(fd)
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) || st.st_uid != posix.getuid() || st.st_size > GUARDS_FILE_MAX do return
+	buf := make([]u8, int(st.st_size), context.temp_allocator)
+	got := 0
+	for got < len(buf) {
+		n := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do break
+		got += int(n)
+	}
+	root, pok := parse_obj(string(buf[:got]))
+	if !pok do return
+	if v, has := get_int(root, "version"); !has || v != 1 do return
+	arr := get_arr(root, "guards")
+	if len(arr) > GUARDS_SNAPSHOT_RECORDS_MAX do return
+	guards = make([dynamic]Hook_Guard, 0, len(arr), context.temp_allocator)
+	for item in arr {
+		o, is_obj := item.(json.Object)
+		if !is_obj do continue
+		g := Hook_Guard {
+			id           = get_text(o, "id"),
+			action       = get_text(o, "action"),
+			source       = get_text(o, "source"),
+			shadow_until = -1,
+			message      = strings.trim_space(get_text(get_obj(o, "message"), "claude")),
+		}
+		if g.id == "" || (g.source != "guard" && g.source != "policy") do continue
+		if su, has := get_int(o, "shadow_until"); has do g.shadow_until = max(su, 0)
+		merr: string
+		if g.match, merr = sg.parse_guard_match(o["match"], context.temp_allocator); merr != "" do continue
+		switch g.action {
+		case "remind", "block":
+		case "rewrite":
+			r, rerr := sg.parse_guard_rewrite(o["rewrite"], context.temp_allocator)
+			if rerr != "" do continue
+			g.rewrite = r
+		case:
+			continue
+		}
+		strs :: proc(o: json.Object, k: string) -> []string {
+			out := make([dynamic]string, context.temp_allocator)
+			for x in get_arr(o, k) do if s, is_str := x.(json.String); is_str do append(&out, string(s))
+			return out[:]
+		}
+		scope := get_obj(o, "scope")
+		g.projects, g.harnesses, g.roles, g.models = strs(scope, "projects"), strs(scope, "harnesses"), strs(scope, "roles"), strs(scope, "models")
+		mx, _ := get_int(get_obj(o, "limits"), "max_per_session")
+		g.max_per_session = int(clamp(mx, 1, 10))
+		append(&guards, g)
+	}
+	return guards, true
+}
+
+// Whether a guard's scope holds this call: project (the tab's canonical repo root, or under it),
+// harness, role (main or subagent) and model, each when the guard names any.
+guard_in_scope :: proc(g: Hook_Guard, harness, project, role, model: string) -> bool {
+	has :: proc(list: []string, s: string) -> bool {
+		for x in list do if x == s do return true
+		return false
+	}
+	if len(g.projects) > 0 {
+		in_project := false
+		for p in g.projects {
+			if project != "" && (project == p || (p != "/" && strings.has_prefix(project, p) && strings.has_prefix(project[len(p):], "/"))) do in_project = true
+		}
+		if !in_project do return false
+	}
+	if len(g.harnesses) > 0 && !has(g.harnesses, harness) do return false
+	if len(g.roles) > 0 && !has(g.roles, role) do return false
+	if len(g.models) > 0 {
+		in_models := false
+		for m in g.models do if sg.model_matches(m, model) do in_models = true
+		if !in_models do return false
+	}
+	return true
+}
+
+// Claude's input with a guard's rewrite applied (the whole object, as updatedInput replaces it).
+// Not ok: the rewrite does not apply here (not one segment, a command past the scan limit, a
+// field this tool does not have): the guard reminds instead.
+@(private = "file")
+guard_rewrite_input :: proc(r: sg.Rewrite, class: sg.Tool_Class, tool_input: json.Object) -> (string, bool) {
+	if class != .Shell && class != .Shell_Bg do return "", false
+	out := make(json.Object, len(tool_input) + 1, context.temp_allocator)
+	for k, v in tool_input do out[k] = v
+	switch r.op {
+	case .Prepend_Env:
+		command := get_text(tool_input, "command")
+		if len(command) > POLICY_GUARD_CMD_MAX do return "", false
+		cmd, ok := sg.apply_prepend_env(r, command, context.temp_allocator)
+		if !ok do return "", false
+		out["command"] = json.String(cmd)
+	case .Set_Field:
+		switch r.field {
+		case "run_in_background": out["run_in_background"] = json.Boolean(r.field_bool)
+		case "timeout": out["timeout"] = json.Integer(r.field_int)
+		case: return "", false
+		}
+	}
+	data, err := json.marshal(out, allocator = context.temp_allocator)
+	if err != nil do return "", false
+	return string(data), true
+}
+
+pre_tool_use_deny_output :: proc(reason: string) -> string {
+	return fmt.aprintf(`{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}}}`, quoted(reason))
+}
+
+// additionalContext and updatedInput (a JSON object) as one PreToolUse output; either may be "".
+// No permissionDecision: a rewritten call still goes through the user's permission rules.
+pre_tool_use_guard_output :: proc(ctx, updated_input: string) -> string {
+	b := strings.builder_make()
+	strings.write_string(&b, `{"hookSpecificOutput":{"hookEventName":"PreToolUse"`)
+	if updated_input != "" {
+		strings.write_string(&b, `,"updatedInput":`)
+		strings.write_string(&b, updated_input)
+	}
+	if ctx != "" {
+		strings.write_string(&b, `,"additionalContext":`)
+		strings.write_string(&b, quoted(ctx))
+	}
+	strings.write_string(&b, "}}")
+	return strings.to_string(b)
+}
+
+// PreToolUse from the guard snapshot: the first matching block denies the call; the first
+// rewrite that applies changes its input; every other match reminds, a command_guard policy's
+// recorded with the core first (policy_guard_trigger: its caps, shadow and notice, as before),
+// a guard's under its per-session cap. Fails open: a missing, foreign, oversized or corrupt
+// snapshot, or an unreachable core, never stops the call.
+@(private = "file")
+hook_guards :: proc(c: ^Ctx, input: json.Object, path: string) {
+	tool_input := get_obj(input, "tool_input")
+	class, known := sg.tool_class("claude", get_text(input, "tool_name"), is_true(tool_input, "run_in_background"))
+	if !known do return
+	call := sg.Call_View{tool = class}
+	if class == .Shell || class == .Shell_Bg {
+		call.command = cut_utf8_bytes(strings.trim_space(get_text(tool_input, "command")), POLICY_GUARD_CMD_MAX)
+		if call.command == "" do return
+	}
+	guards, ok := guards_snapshot_read(path)
+	if !ok || len(guards) == 0 do return
+	if raw, merr := json.marshal(tool_input, allocator = context.temp_allocator); merr == nil do call.arg_bytes = len(raw)
+
+	project := strings.trim_space(c.getenv("DECKHAND_PROJECT_ROOT"))
+	role := get_text(input, "agent_id") != "" ? "subagent" : "main"
+	model := get_text(input, "model")
+	session_id := strings.trim_space(get_text(input, "session_id"))
+	now := time.time_to_unix(time.now())
+
+	t: ^Transport
+	t_tried := false
+	st: Hook_Session_State
+	st_loaded := false
+	reminders := make([dynamic]string, 0, 4, context.temp_allocator)
+	updated := ""
+	for g in guards {
+		if !guard_in_scope(g, "claude", project, role, model) || !sg.match_guard(g.match, call) do continue
+		if g.action == "block" && g.source == "guard" {
+			c.write_out(c, pre_tool_use_deny_output(cut_js_units(g.message != "" ? g.message : "Blocked by a Deckhand guard.", POLICY_GUARD_NUDGE_MAX)))
+			return
+		}
+		if g.action == "rewrite" && updated == "" {
+			if r, has := g.rewrite.?; has {
+				if u, applied := guard_rewrite_input(r, class, tool_input); applied {
+					updated = u
+					if g.message != "" do append(&reminders, cut_js_units(g.message, POLICY_GUARD_NUDGE_MAX))
+					continue
+				}
+			}
+		}
+		// remind (and a rewrite that does not apply here)
+		if g.source == "policy" {
+			if !t_tried {
+				t_tried = true
+				tr, terr := transport(c, POLICY_GUARD_HELLO_MS)
+				if terr == "" do t = tr
+			}
+			if t == nil do continue // no core: a policy's reminder is never shown unrecorded
+			shadow := g.shadow_until >= 0 && (g.shadow_until == 0 || now < g.shadow_until)
+			if n := policy_guard_trigger(c, t, g.id, g.message, g.max_per_session, shadow, session_id, &st, &st_loaded); n != "" do append(&reminders, n)
+			continue
+		}
+		if session_id == "" || g.message == "" do continue
+		if !st_loaded {
+			st = hook_session_load(c, session_id)
+			st_loaded = true
+		}
+		if st.unusable do continue
+		ph := hook_sha256_prefix(strings.concatenate({"guard:", g.id}, context.temp_allocator), 16)
+		if st.policy_counts[ph] >= g.max_per_session || !hook_session_append(c, session_id, "pol", ph) do continue
+		st.policy_counts[ph] += 1
+		append(&reminders, cut_js_units(g.message, POLICY_GUARD_NUDGE_MAX))
+	}
+	if updated == "" && len(reminders) == 0 do return
+	combined := cut_js_units(strings.join(reminders[:], "\n", context.temp_allocator), CONTEXT_MAX - 1)
+	c.write_out(c, pre_tool_use_guard_output(combined, updated))
 }

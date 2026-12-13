@@ -23,6 +23,8 @@ or files; it cannot show that classification was not tuned on later knowledge.
   score       where each answer-key item ranks; precision from a labelled sheet
   sheet       the top candidates that are not answer-key items, as a sheet for labelling
   placebo     how much untreated candidates drop on their own, per class
+  triage-export  mix aggregate packets for blind review; keep the key private
+  triage-score   reconcile two independent verdict lists against that key
 
 Private data (the config with the answer key, roots, sheets, reports) lives outside the repository.
 Standard library only. Usage: scripts/loop-eval/replay.py COMMAND --help
@@ -35,6 +37,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -1135,7 +1138,7 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
     """One read snapshot. One episode per root/local day, regardless of retry count."""
     hi, off = ms(cutoff), tz_ms(cutoff)
     window = (hi - WINDOW_DAYS * DAY_MS, hi)
-    groups, strata = {}, {}
+    groups, strata, op_tools = {}, {}, {}
     total = unknown = 0
     db.execute('BEGIN DEFERRED')
     try:
@@ -1164,6 +1167,8 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
         for ver, bits, op, tool, root, ts, reliable, duration in rows:
             total += 1
             key = (op, 0) if op else (0, tool)
+            if op > 0 and tool:
+                op_tools.setdefault(op, set()).add(tool)
             counts = strata.setdefault(key, [0, 0])  # unknown, clean
             f = unpack_facts(ver, bits)
             name = challenger_class(f) if root and (op or tool) else None
@@ -1175,11 +1180,9 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
                 counts[1] += 1
                 continue
             if name not in groups:
-                groups[name] = dict(keys=set(), tools=set(), episodes=set(), calls=0, duration=0, missing=0)
+                groups[name] = dict(keys=set(), episodes=set(), calls=0, duration=0, missing=0)
             g = groups[name]
             g['keys'].add(key)
-            if op > 0 and tool:
-                g['tools'].add(tool)
             g['episodes'].add((root, (ts + off) // DAY_MS))
             g['calls'] += 1
             if f[4] == 'Complete' and reliable == 1 and isinstance(duration, int) and 0 <= duration <= 7_200_000:
@@ -1196,7 +1199,9 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
         days = len({d for r, d in g['episodes']})
         if episodes < 3 or roots < 2 or days < 2:
             continue
-        possible = g['keys'] | {(0, tool) for tool in g['tools']} | {(0, 0)}
+        possible = g['keys'] | {(0, 0)}
+        for op, _ in g['keys']:
+            possible.update((0, tool) for tool in op_tools.get(op, ()))
         unseen = sum(strata[k][0] for k in possible if k in strata)
         clean = sum(strata[k][1] for k in g['keys'])
         counts_known = not incomplete and unseen == 0
@@ -1210,6 +1215,164 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
     status = 'unknown' if total == unknown else 'partial' if partial else 'observed'
     return dict(evidence_status=status, missing_fact_schema=missing, unknown_or_untrusted=unknown,
                 ranked=ranked, blind_packets=sorted(ranked, key=json.dumps))
+
+
+# ---- offline blind triage ----
+
+ARMS = ('incumbent', 'challenger')
+PACKET_FIELDS = {
+    'incumbent': set('mechanism key eligible_observations distinct_roots distinct_days opportunity_definition '
+                     'denominator counterexamples reliable_timing missing_timing reliable_fraction missing_schema_sources '
+                     'unsupported_harness_sources evidence_status avoidability'.split()),
+    'challenger': set('mechanism supporting_calls supporting_episodes distinct_roots distinct_days counterexamples '
+                      'unknown_observations reliable_duration_ms missing_timing evidence_status avoidability'.split()),
+}
+PACKET_VALUES = {
+    'mechanism': {'recurring_error', 'polling', 'slow_op', 'batch_write_read', 'repeated_foreground_poll',
+                  'policy_denial', 'runtime_failure', 'validation_refusal'},
+    'key': ERROR_FAMILIES | set(BLIND_OPS.values()) | {'other'},
+    'opportunity_definition': {'unknown', 'indexed_same_op', 'reliable_nonpoll_shell_same_op'},
+    'avoidability': {'unknown'},
+    'evidence_status': {'observed', 'partial', 'unknown'},
+}
+
+
+def canonical_json(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def packet_digest(arm: str, packet: dict) -> str:
+    # Check both names and values: even an allowed label must never carry arbitrary index text.
+    if arm not in ARMS or packet.keys() != PACKET_FIELDS[arm]:
+        die('unexpected blind packet fields')
+    for k, v in packet.items():
+        if k in PACKET_VALUES:
+            ok = isinstance(v, str) and v in PACKET_VALUES[k]
+        elif k == 'reliable_fraction':
+            ok = type(v) in (float, int) and 0 <= v <= 1
+        else:
+            ok = (type(v) is int and v >= 0) or (k in ('denominator', 'counterexamples') and v == 'unknown')
+        if not ok:
+            die('unexpected blind packet value')
+    return hashlib.sha256(canonical_json(packet)).hexdigest()
+
+
+def cmd_triage_export(a: argparse.Namespace) -> None:
+    if os.path.realpath(a.out_blind) == os.path.realpath(a.out_key):
+        die('blind and key must be different files')
+    db_path = os.path.join(a.root, 'index.db') if a.root else expand(a.db)
+    cutoff = parse_cutoff(a.cutoff) if a.cutoff else root_cutoff(a.root)
+    cutoff = cutoff.astimezone(dt.timezone(dt.timedelta(hours=a.tz_hours)))
+    with contextlib.closing(open_ro(db_path)) as db:
+        inc = discovery(db, cutoff)
+        ch = challenger(db, cutoff)
+    funnel = inc['funnel']
+    # Schema availability is a property of the snapshot; only the challenger depends on it.
+    missing = ch['missing_fact_schema']
+    arms = dict(incumbent=dict(evidence_status=funnel['evidence_status'], missing_fact_schema=missing, funnel=funnel),
+                challenger=dict(evidence_status=ch['evidence_status'], missing_fact_schema=missing,
+                                funnel=dict(unknown_or_untrusted=ch['unknown_or_untrusted'],
+                                            passing_groups=len(ch['blind_packets']))))
+    packets = [('incumbent', p) for p in inc['packets']] + [('challenger', p) for p in ch['blind_packets']]
+    random.Random(a.seed).shuffle(packets)
+    blind, rows = [], {}
+    for i, (arm, packet) in enumerate(packets, 1):
+        row_id = f'row_{i:02d}'
+        rows[row_id] = dict(arm=arm, packet_sha256=packet_digest(arm, packet), packet=packet)
+        blind.append(dict(row_id=row_id, **packet))
+    data = canonical_json(blind)
+    key = canonical_json(dict(blind_sha256=hashlib.sha256(data).hexdigest(), cutoff=cutoff.isoformat(),
+                              tz_hours=a.tz_hours, arms=arms, rows=rows))
+    # Open without truncation first: aliases (including hard links and case folding) must
+    # never put the key in the reviewer's file or overwrite the source snapshot.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+    with os.fdopen(os.open(a.out_blind, flags, 0o600), 'wb') as b, os.fdopen(os.open(a.out_key, flags, 0o600), 'wb') as k:
+        if (os.path.samefile(b.fileno(), k.fileno()) or os.path.samefile(b.fileno(), db_path)
+                or os.path.samefile(k.fileno(), db_path)):
+            die('blind, key and snapshot must be different files')
+        for file, content in ((b, data), (k, key)):
+            os.fchmod(file.fileno(), 0o600)
+            file.truncate(0)
+            file.write(content)
+
+
+def unique_fields(pairs: list) -> dict:
+    # JSON's default last-value-wins would silently discard duplicate IDs or labels.
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        die('duplicate triage JSON field')
+    return obj
+
+
+def read_verdicts(path: str, rows: dict) -> dict:
+    labels = ('yes', 'no', 'uncertain')
+    with open(path) as f:
+        verdicts = json.load(f, object_pairs_hook=unique_fields)
+    if not isinstance(verdicts, list):
+        die('expected a verdict list')
+    result = {}
+    for v in verdicts:
+        row_id, real, worth = v['row_id'], v['real'], v['worth_fixing']
+        if row_id not in rows or row_id in result:
+            die('unknown or duplicate verdict row_id')
+        if real not in labels or worth not in labels or (worth == 'yes' and real != 'yes'):
+            die('invalid or contradictory verdict')
+        result[row_id] = real, worth
+    if result.keys() != rows.keys():
+        die('missing verdict row_id')
+    return result
+
+
+def cmd_triage_score(a: argparse.Namespace) -> None:
+    with open(a.key) as f:
+        key = json.load(f, object_pairs_hook=unique_fields)
+    with open(a.blind, 'rb') as f:
+        data = f.read()
+    if hashlib.sha256(data).hexdigest() != key['blind_sha256']:
+        die('blind SHA-256 mismatch')
+    rows, blind = key['rows'], json.loads(data, object_pairs_hook=unique_fields)
+    if not isinstance(rows, dict) or not isinstance(blind, list) or len(rows) != len(blind):
+        die('blind/key row mismatch')
+    for i, packet in enumerate(blind, 1):
+        if not isinstance(packet, dict):
+            die('invalid blind row')
+        row_id = packet.pop('row_id')
+        entry = rows[row_id]
+        if (row_id != f'row_{i:02d}' or entry['packet'] != packet
+                or packet_digest(entry['arm'], packet) != entry['packet_sha256']):
+            die('blind/key packet mismatch')
+    left, right = read_verdicts(a.reviewer_a, rows), read_verdicts(a.reviewer_b, rows)
+    fields = ('total', 'supported_real', 'both_not_real', 'uncertain', 'worth_fixing',
+              'exact_agreement', 'real_agreement', 'worth_fixing_agreement')
+    arms = {arm: dict.fromkeys(fields, 0) for arm in ARMS}
+    for row_id, entry in rows.items():
+        counts = arms[entry['arm']]
+        (r1, w1), (r2, w2) = left[row_id], right[row_id]
+        counts['total'] += 1
+        counts['real_agreement'] += r1 == r2
+        counts['worth_fixing_agreement'] += w1 == w2
+        counts['exact_agreement'] += left[row_id] == right[row_id]
+        if r1 == r2 == 'yes':
+            counts['supported_real'] += 1
+            counts['worth_fixing'] += w1 == w2 == 'yes'
+        elif r1 == r2 == 'no':
+            counts['both_not_real'] += 1
+        else:
+            counts['uncertain'] += 1
+    overall = {k: sum(c[k] for c in arms.values()) for k in fields}
+    for arm, counts in arms.items():
+        status = key['arms'][arm]['evidence_status']
+        if status not in PACKET_VALUES['evidence_status']:
+            die('invalid snapshot status')
+        counts['evidence_status'] = status
+        counts['gate_status'] = 'assessable' if status == 'observed' and counts['total'] else 'insufficient_evidence'
+    overall['gate_status'] = ('assessable' if all(c['gate_status'] == 'assessable' for c in arms.values())
+                              else 'insufficient_evidence')
+    if a.json:
+        print(json.dumps(dict(overall=overall, arms=arms), indent=2))
+    else:
+        for name, summary in [('overall', overall), *arms.items()]:
+            print(name, ' '.join(f'{k}={v}' for k, v in summary.items()))
 
 
 def cmd_rank(a: argparse.Namespace) -> None:
@@ -1522,9 +1685,32 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--step-days", type=int, default=1)
     s.add_argument("--tz-hours", type=float, default=-5, help="UTC offset for day boundaries")
     s.set_defaults(fn=cmd_placebo)
+    s = sub.add_parser("triage-export", help="shuffle blind aggregate packets; keep --out-key private")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--root")
+    g.add_argument("--db", help="immutable snapshot; needs --cutoff")
+    s.add_argument("--cutoff", help="ISO time with a UTC offset")
+    s.add_argument("--tz-hours", type=float, default=-5, help="UTC offset for day boundaries")
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--out-blind", required=True)
+    s.add_argument("--out-key", required=True)
+    s.set_defaults(fn=cmd_triage_export)
+    s = sub.add_parser("triage-score", help="reconcile two blind reviews",
+                       description="Each review is a JSON list of {row_id, real, worth_fixing}; labels: yes, no, uncertain.")
+    s.add_argument("--blind", required=True)
+    s.add_argument("--key", required=True)
+    s.add_argument("--reviewer-a", required=True)
+    s.add_argument("--reviewer-b", required=True)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_triage_score)
     a = p.parse_args(argv)
-    if a.cmd in ("rank", "compare") and a.db and not a.cutoff:
+    if a.cmd in ("rank", "compare", "triage-export") and a.db and not a.cutoff:
         die(f"{a.cmd} --db needs --cutoff")
+    if a.cmd in ("triage-export", "triage-score"):
+        try:
+            return a.fn(a)
+        except (OSError, KeyError, TypeError, ValueError, OverflowError) as exc:
+            die(f"invalid triage input or output ({type(exc).__name__})")
     a.fn(a)
 
 

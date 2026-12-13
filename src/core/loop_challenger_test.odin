@@ -288,17 +288,24 @@ loop_challenger_coverage :: proc(t: ^testing.T) {
 	clean := tool_call_facts_pack({provenance = .Trusted_Tool_Event, coverage = .Complete, outcome = .Success})
 	day := CH_CUTOFF - LOOP_DAY_MS
 	testing.expect_value(t, sq.exec(db, fmt.tprintf(`INSERT INTO tool_calls(source_id,ts_ms,op_id,tool_id,fact_ver,fact_bits,dur_reliable,duration_ms) VALUES
-		(1,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10);`,
+		(1,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10), (2,%d,2,4,1,%d,1,10);`,
 		day, poll, day, poll, day - 1, poll, day, clean)), "")
 	observed, baseline := challenger_result(t, db, path)
 	testing.expect_value(t, string(observed["evidence_status"].(json.String)), "observed")
-	// Either ambiguity alone makes an otherwise observed packet partial.
-	for tool in ([]int{0, 2}) {
-		testing.expect_value(t, sq.exec(db, fmt.tprintf("INSERT INTO tool_calls(source_id,ts_ms,tool_id) VALUES (1,%d,%d)", day, tool)), "")
+	// Tool 4 shares op 2 only via a clean control. Tool 3 is unrelated.
+	for tool in ([]int{0, 2, 4, 3}) {
+		testing.expect_value(t, sq.exec(db, fmt.tprintf("INSERT INTO tool_calls(source_id,ts_ms,op_id,tool_id,fact_ver) VALUES (1,%d,0,%d,0)", day, tool)), "")
 		ambiguous, _ := challenger_result(t, db, path)
 		packet := ambiguous["ranked"].(json.Array)[0].(json.Object)
-		testing.expect_value(t, string(packet["evidence_status"].(json.String)), "partial")
-		testing.expect_value(t, int(packet["unknown_observations"].(json.Integer)), 1)
+		testing.expect_value(t, string(packet["mechanism"].(json.String)), "repeated_foreground_poll")
+		testing.expect_value(t, string(packet["evidence_status"].(json.String)), tool == 3 ? "observed" : "partial")
+		testing.expect_value(t, int(packet["unknown_observations"].(json.Integer)), tool == 3 ? 0 : 1)
+		if tool == 3 {
+			testing.expect_value(t, int(packet["counterexamples"].(json.Integer)), 1)
+		} else {
+			unknown, _ := packet["counterexamples"].(json.String)
+			testing.expect_value(t, string(unknown), "unknown")
+		}
 		testing.expect_value(t, sq.exec(db, "DELETE FROM tool_calls WHERE fact_ver = 0"), "")
 	}
 	// Missing sources taint coverage, not calls with an existing, out-of-scope source.

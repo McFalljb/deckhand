@@ -18,7 +18,6 @@ Challenger_Stratum :: struct {op, tool: i64}
 @(private = "file")
 Challenger_Group :: struct {
 	keys:     map[Challenger_Stratum]bool,
-	tools:    map[i64]bool, // missing-op unknowns may also belong to a keyed supporting call
 	episodes: map[struct {root: string, day: i64}]bool,
 	roots:    map[string]bool,
 	days:     map[i64]bool,
@@ -109,6 +108,7 @@ loop_challenger_json :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe
 	defer sq.finalize(st)
 	groups := make(map[string]^Challenger_Group)
 	strata := make(map[Challenger_Stratum]struct {unknown, clean: int})
+	op_tools := make(map[i64]map[i64]bool)
 	total, unknown := 0, 0
 	partial := incomplete
 	rc: i32
@@ -117,6 +117,11 @@ loop_challenger_json :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe
 		key := Challenger_Stratum{op = sq.column_int64(st, 2)}
 		tool := sq.column_int64(st, 3)
 		if key.op == 0 do key.tool = tool
+		if key.op > 0 && tool != 0 {
+			tools := op_tools[key.op]
+			tools[tool] = true
+			op_tools[key.op] = tools
+		}
 		root := sq.column_text(st, 4)
 		f: Tool_Call_Facts
 		name := ""
@@ -145,7 +150,6 @@ loop_challenger_json :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe
 		local := sq.column_int64(st, 5) + tz_off_ms
 		day := (local - local %% LOOP_DAY_MS) / LOOP_DAY_MS
 		g.keys[key], g.roots[root], g.days[day] = true, true, true
-		if key.op > 0 && tool != 0 do g.tools[tool] = true
 		g.episodes[{root, day}] = true
 		g.calls += 1
 		measured := f.coverage == .Complete && sq.column_int64(st, 6) == 1 && sq.column_type(st, 7) == sq.INTEGER
@@ -165,14 +169,18 @@ loop_challenger_json :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe
 		assert(len(g.roots) <= len(g.episodes) && len(g.days) <= len(g.episodes))
 		assert(len(g.episodes) <= g.calls && g.missing <= g.calls)
 		if len(g.episodes) < 3 || len(g.roots) < 2 || len(g.days) < 2 do continue
-		// Unkeyed calls could belong to any group. Missing-op calls on the
-		// same tool can taint coverage but aren't proven clean controls.
+		// Missing-op unknowns on any tool sharing an operation (even via a
+		// clean control) can taint coverage. Count each fallback only once.
 		unseen, clean := strata[{}].unknown, 0
+		tools := make(map[i64]bool)
 		for key in g.keys {
 			unseen += strata[key].unknown
 			clean += strata[key].clean
+			if shared, ok := op_tools[key.op]; ok {
+				for tool in shared do tools[tool] = true
+			}
 		}
-		for tool in g.tools {
+		for tool in tools {
 			fallback := Challenger_Stratum{tool = tool}
 			if !g.keys[fallback] do unseen += strata[fallback].unknown
 		}

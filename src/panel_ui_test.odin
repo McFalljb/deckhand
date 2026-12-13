@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
 
@@ -825,4 +826,182 @@ panel_prompt_closes_when_panel_folded_removed_or_switched :: proc(t: ^testing.T)
 	core.inbox_drain()
 	testing.expect(t, !panel_ui.prompt.open, "removing panel closes prompt")
 	testing.expect_value(t, state.focus_widget, "")
+}
+
+// Regression test for GitHub issue #577: panel_wrap_two_lines previously hung
+// forever when a multi-byte UTF-8 rune (such as '…', 3 bytes) sat at the exact
+// wrap boundary in its binary search.
+@(test)
+panel_wrap_two_lines_utf8_issue_577 :: proc(t: ^testing.T) {
+	context.allocator = pu_reset()
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
+	defer free_all(context.temp_allocator)
+
+	prefix := strings.repeat("a", 37, context.temp_allocator)
+	suffix := strings.repeat("b", 35, context.temp_allocator)
+	s := fmt.tprintf("%s…%s", prefix, suffix)
+	max_w := text_w(prefix, FONT_UI_SMALL)
+
+	l1, l2 := panel_wrap_two_lines(s, max_w, FONT_UI_SMALL)
+	testing.expect(t, utf8.valid_string(l1), "line1 must be valid UTF-8")
+	testing.expect(t, utf8.valid_string(l2), "line2 must be valid UTF-8")
+	testing.expect_value(t, l1, prefix)
+	testing.expectf(t, text_w(l1, FONT_UI_SMALL) <= max_w, "line1 width %.2f exceeds max_w %.2f", text_w(l1, FONT_UI_SMALL), max_w)
+	testing.expect(t, strings.has_prefix(l2, "…"), "line2 starts with the ellipsis from the wrap boundary")
+	testing.expect(t, strings.has_suffix(l2, "…"), "clipped line2 ends with ellipsis")
+	testing.expectf(t, text_w(l2, FONT_UI_SMALL) <= max_w + 0.5, "line2 width %.2f exceeds max_w %.2f", text_w(l2, FONT_UI_SMALL), max_w)
+
+	// Exercise the same subtitle through full right-sidebar panel layout.
+	sess := core.Open_Session{id = core.new_id(), pi_session_id = "pi-577", cwd = "/pd-test"}
+	pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running}
+	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
+	append(&p.rows,
+		core.Panel_Row{text = strings.clone("Subagents · 1"), head = true},
+		core.Panel_Row{
+			text     = strings.clone("worker-utf8"),
+			title    = strings.clone("worker-utf8"),
+			id       = strings.clone("run-577"),
+			subtitle = strings.clone(s),
+		},
+	)
+	append(&pi.panels, p)
+	append(&sess.tabs, pi)
+	sess.active_tab = pi.id
+	append(&state.open_sessions, sess)
+	state.current_session = sess.id
+	state.layout.right_open = true
+	state.layout.right_width = 240
+	defer {
+		state.current_session = 0
+		clear(&state.open_sessions)
+		state.layout.right_width = 0
+	}
+
+	_ = ui_layout(1200, 860)
+	testing.expect(t, clay.GetElementData(panel_row_el_id(0, 0)).found, "card with UTF-8 subtitle laid out")
+}
+
+// Property sweep over panel_wrap_two_lines and clip() across 2-, 3-, and 4-byte
+// UTF-8 runes, CJK, emoji, combining sequences, word boundaries, leading/trailing
+// spaces, wide single runes exceeding max_w, and invalid UTF-8 bytes.
+@(test)
+panel_wrap_two_lines_utf8_property_sweep :: proc(t: ^testing.T) {
+	context.allocator = pu_reset()
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
+	defer free_all(context.temp_allocator)
+
+	valid_cases := []string{
+		"aaaaaaaaaaébbbbbbbbbb",
+		"éééééééééééééééééééé",
+		"aaaaaaaaaa…bbbbbbbbbb",
+		"日本語テスト文字列の長めサブタイトル確認",
+		"task-🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
+		"aaaaaaaaaaaaaaa🚀bbbbbbbbbbbbbbb",
+		"cafe\u0301 re\u0301sume\u0301 nai\u0308ve e\u0301e\u0301e\u0301e\u0301e\u0301",
+		"alpha beta gamma delta epsilon zeta",
+		"alpha… beta… gamma… delta… epsilon…",
+		"   leading spaces and more words here   ",
+		"      ",
+		"⸻⸻⸻", // U+2E3B three-em dash: single rune wider than px(17)
+		"🚀",
+		"日",
+	}
+
+	hit_one_line, hit_two_lines, hit_word_split, hit_mid_word_split, hit_line2_clipped, hit_single_wide_rune: int
+	for s in valid_cases {
+		full_w := text_w(s, FONT_UI_SMALL)
+		_, first_sz := utf8.decode_rune_in_string(s)
+		first_w := text_w(s[:max(1, first_sz)], FONT_UI_SMALL)
+		ell_w := text_w("…", FONT_UI_SMALL)
+
+		// Collect widths: 0..full_w (2px steps) plus every exact rune-boundary prefix width.
+		widths := make([dynamic]f32, 0, 128, context.temp_allocator)
+		for w := f32(0); w <= full_w + 4; w += 2 {
+			append(&widths, w)
+		}
+		append(&widths, px(16), px(17), full_w)
+		for _, off in s {
+			if off > 0 {
+				pw := text_w(s[:off], FONT_UI_SMALL)
+				append(&widths, pw, pw + ell_w)
+			}
+		}
+
+		for w in widths {
+			l1, l2 := panel_wrap_two_lines(s, w, FONT_UI_SMALL)
+			testing.expectf(t, utf8.valid_string(l1), "invalid UTF-8 line1 for %q at w=%.2f", s, w)
+			testing.expectf(t, utf8.valid_string(l2), "invalid UTF-8 line2 for %q at w=%.2f", s, w)
+			if w <= px(16) {
+				testing.expectf(t, l1 == "" && l2 == "", "expected empty lines for w=%.2f <= px(16), got %q / %q", w, l1, l2)
+				continue
+			}
+			testing.expectf(t, l1 != "", "expected non-empty line1 for %q at w=%.2f", s, w)
+			if l2 == "" {
+				hit_one_line += 1
+			} else {
+				hit_two_lines += 1
+				if strings.has_suffix(l2, "…") do hit_line2_clipped += 1
+				if len(l1) < len(s) && s[len(l1)] == ' ' do hit_word_split += 1
+				else if len(l1) < len(s) && s[len(l1)] != ' ' do hit_mid_word_split += 1
+			}
+			if first_w > w do hit_single_wide_rune += 1
+			if first_w <= w {
+				l1_w := text_w(l1, FONT_UI_SMALL)
+				testing.expectf(t, l1_w <= w, "line1 %q (w=%.2f) exceeded max_w=%.2f for %q", l1, l1_w, w, s)
+			}
+			if l2 != "" && w >= ell_w {
+				l2_w := text_w(l2, FONT_UI_SMALL)
+				testing.expectf(t, l2_w <= w + 0.5, "line2 %q (w=%.2f) exceeded max_w=%.2f for %q", l2, l2_w, w, s)
+			}
+
+			// Verify clip() directly at the same multi-byte widths.
+			c := clip(s, w, FONT_UI_SMALL)
+			testing.expectf(t, utf8.valid_string(c), "invalid UTF-8 clip for %q at w=%.2f", s, w)
+			if w >= ell_w {
+				cw := text_w(c, FONT_UI_SMALL)
+				testing.expectf(t, cw <= w + 0.5, "clip %q (w=%.2f) exceeded max_w=%.2f for %q", c, cw, w, s)
+			}
+		}
+	}
+
+	testing.expect(t, hit_one_line > 0, "sometimes: single-line fit exercised")
+	testing.expect(t, hit_two_lines > 0, "sometimes: two-line wrap exercised")
+	testing.expect(t, hit_word_split > 0, "sometimes: word-boundary split exercised")
+	testing.expect(t, hit_mid_word_split > 0, "sometimes: mid-word split exercised")
+	testing.expect(t, hit_line2_clipped > 0, "sometimes: line2 ellipsis clip exercised")
+	testing.expect(t, hit_single_wide_rune > 0, "sometimes: single wide rune > max_w exercised")
+
+	// Explicit word-boundary wrap vs exact fit at space boundary.
+	{
+		s := "alpha beta gamma"
+		w_exact := text_w("alpha beta", FONT_UI_SMALL)
+		l1, l2 := panel_wrap_two_lines(s, w_exact, FONT_UI_SMALL)
+		testing.expect_value(t, l1, "alpha beta")
+		testing.expect_value(t, l2, "gamma")
+	}
+
+	// Single wide rune exceeding max_w (> px(16)): must still return 1 whole rune without looping or splitting UTF-8.
+	{
+		wide := "⸻next"
+		wide_rune_w := text_w("⸻", FONT_UI_SMALL)
+		tight_w := px(17)
+		testing.expectf(t, wide_rune_w > tight_w, "expected U+2E3B width %.2f > %.2f to test wide-rune fallback", wide_rune_w, tight_w)
+		l1, l2 := panel_wrap_two_lines(wide, tight_w, FONT_UI_SMALL)
+		testing.expect(t, utf8.valid_string(l1) && utf8.valid_string(l2), "wide rune wrap produces valid UTF-8")
+		testing.expect_value(t, l1, "⸻")
+		testing.expect(t, l2 != "", "remainder moves to line2")
+	}
+
+	// Invalid UTF-8 bytes must also terminate cleanly without hanging or panicking.
+	invalid_cases := []string{
+		"aaa\x80\x80\xffbbb",
+		"\x80\x80\x80\x80\x80\x80",
+		"\xe2\x80xyz", // truncated 3-byte ellipsis
+	}
+	for bad in invalid_cases {
+		for w in ([]f32{0, px(16), px(17), px(40), px(200)}) {
+			_, _ = panel_wrap_two_lines(bad, w, FONT_UI_SMALL)
+			_ = clip(bad, w, FONT_UI_SMALL)
+		}
+	}
 }

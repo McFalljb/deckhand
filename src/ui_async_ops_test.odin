@@ -13,8 +13,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
-import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core"
@@ -854,6 +852,201 @@ settings_ops_partition_and_polling_invariants :: proc(t: ^testing.T) {
 	atlas_ops_clear(abandon = false)
 	testing.expect_value(t, len(atlas_page.ops), 0)
 	testing.expect(t, atlas_page.ops == nil, "full clear frees backing slice")
+
+	client.sock = nil
+}
+
+// Issue #552 regression: Settings Atlas resources refresh on reopen/section switch (without blanking
+// rendered data or duplicating in-flight loads), react to state.memory_sync_gen (refreshing visible
+// sections and invalidating hidden loaded sections with zero background RPCs), self-heal on
+// write/CAS errors across Settings mutation handlers, and refresh via settings_refresh (⌘K).
+@(test)
+settings_atlas_refresh_on_open_switch_sync_gen_and_manual_refresh :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_spage := spage
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_cur := state.current_session
+	saved_focus := state.focus_widget
+	saved_sync_gen := state.memory_sync_gen
+	saved_settings_gen := core.settings_gen
+	toast = {}
+	spage = {sel = -1, section = .Appearance}
+	state.current_session = 0
+	state.focus_widget = ""
+	state.memory_sync_gen = 10
+	defer {
+		atlas_page_cleanup()
+		settings_page_async_clear(abandon = false)
+		sp_edit_end()
+		delete(spage.edit.field.buf)
+		delete(spage.search.buf)
+		sp_sections_set_str(&sp_pol.err, "")
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		spage = saved_spage
+		app.redraw = saved_redraw
+		state.current_session = saved_cur
+		state.focus_widget = saved_focus
+		state.memory_sync_gen = saved_sync_gen
+		core.settings_gen = saved_settings_gen
+	}
+
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
+
+	drain_all :: proc(sock_core: ^cw.Sock_Transport) {
+		for _ in 0 ..< 64 {
+			if _, err := cw.sock_recv(sock_core, context.temp_allocator); err != .None do break
+		}
+	}
+
+	seed_res :: proc() {
+		atlas_instructions_apply({ok = true, data = `{"global":{"path":"/tmp/AGENTS.md","exists":true,"lines":1,"bytes":5},"harnesses":{"pi":{"mode":"inherit"},"claude":{"mode":"inherit"},"codex":{"mode":"inherit"},"agy":{"mode":"inherit"},"copilot":{"mode":"inherit"}}}`})
+		atlas_subprof_apply({ok = true, data = `{"agents_dir":"/tmp","profiles":[{"role":"reviewer","slug":"reviewer","scope_kind":"global","mode":"read-only","path":"/tmp/reviewer.md","exists":true,"hash":"h1"}],"custom_files":[],"templates":[]}`})
+		atlas_skills_apply({ok = true, data = `{"deckhand_skills":[{"name":"demo-skill","description":"v2 desc","status":"active","created_by":"agent","version":2,"path":"/tmp/demo/SKILL.md","assets":{"trusted":true}}],"native_skills":[]}`})
+		atlas_adoptions_apply({ok = true, data = `{"adoptions":[]}`})
+		atlas_policies_apply({ok = true, data = `{"count":1,"policies":[{"id":"p1","kind":"error_streak_redirect","enabled":true,"threshold":3,"max_triggers_per_session":3,"why":"test"}]}`})
+		atlas_ledger_apply({ok = true, data = `{"changes":[]}`})
+		atlas_mods_apply({ok = true, data = `{"enabled":true,"dial":"balanced","mods":[{"id":"m1","name":"Mod 1","version":"1.0.0","status":"pending_approval","hash":"mh1"}]}`})
+		atlas_overview_apply({ok = true, data = `{"paths":{"mods_dir":"/tmp/mods"}}`})
+	}
+
+	clear_loads :: proc(sock_core: ^cw.Sock_Transport) {
+		for res in Atlas_Resource {
+			atlas_load_clear(&atlas_page.res[res].load, abandon = false)
+		}
+		drain_all(sock_core)
+	}
+
+	// ---- 1. Reopen Settings & switch sections after loaded == true ----
+	seed_res()
+	testing.expect(t, atlas_page.res[.Skills].loaded && len(atlas_page.skills) == 1 && atlas_page.skills[0].version == 2, "skills seeded at v2")
+	drain_all(&fc.core)
+
+	// Reopening Settings on .Skills must refresh skills_inventory & adoption_list without blanking loaded data.
+	settings_page_open(.Skills)
+	testing.expect(t, atlas_page.res[.Skills].loaded && len(atlas_page.skills) == 1 && atlas_page.skills[0].version == 2, "reopen preserves rendered data while refreshing")
+	sk_ids := ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)
+	testing.expect_value(t, len(sk_ids), 1)
+	testing.expect(t, atlas_page.res[.Adoptions].load.async.active, "reopen .Skills also refreshes .Adoptions")
+
+	// Calling settings_page_open(.Skills) again while already loading must NOT emit a duplicate command.
+	settings_page_open(.Skills)
+	dup_ids := ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)
+	testing.expect_value(t, len(dup_ids), 0)
+	testing.expect(t, !atlas_page.res[.Skills].load.dirty, "redundant open while loading does not queue unnecessary follow-up")
+
+	// Close & reopen Settings (sp_open(nil)) after previous load finished must dispatch a fresh skills_inventory.
+	clear_loads(&fc.core)
+	settings_page_off()
+	settings_page_open()
+	reopen_ids := ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)
+	testing.expect_value(t, len(reopen_ids), 1)
+	clear_loads(&fc.core)
+
+	// Switching sections via .Nav_Section when already loaded must refresh each section's Atlas resources.
+	Section_Case :: struct {
+		sec:      core.Setting_Section,
+		want_res: bit_set[Atlas_Resource],
+		want_cmd: string,
+	}
+	for sc in ([?]Section_Case{
+		{.Instructions, {.Instructions}, `"instructions_get"`},
+		{.Subagents, {.Subagents, .Skills}, `"subagent_profiles_get"`},
+		{.Skills, {.Skills, .Adoptions}, `"skills_inventory"`},
+		{.Policies, {.Policies, .Ledger}, `"policy_list"`},
+		{.Mods, {.Mods, .Overview}, `"mod_list"`},
+		{.Atlas, {.Overview}, `"atlas_overview"`},
+	}) {
+		settings_ex_click({kind = .Nav_Section, idx = int(core.Setting_Section.Appearance)})
+		clear_loads(&fc.core)
+		settings_ex_click({kind = .Nav_Section, idx = int(sc.sec)})
+		for res in sc.want_res {
+			testing.expectf(t, atlas_page.res[res].load.async.active, "nav to %v must refresh %v", sc.sec, res)
+		}
+		testing.expectf(t, len(ua_read_cmd_ids_now(&fc.core, sc.want_cmd)) == 1, "nav to %v must send %s", sc.sec, sc.want_cmd)
+		clear_loads(&fc.core)
+	}
+
+	// ---- 2. state.memory_sync_gen advances: visible refreshes, hidden invalidates with 0 RPCs ----
+	atlas_page_cleanup()
+	atlas_skills_apply({ok = true, data = `{"deckhand_skills":[{"name":"demo-skill","description":"v2 desc","status":"active","created_by":"agent","version":2,"path":"/tmp/demo/SKILL.md","assets":{"trusted":true}}],"native_skills":[]}`})
+	settings_page_open(.Skills)
+	clear_loads(&fc.core)
+	// Visible .Skills refreshes on memory_sync_gen advance without clobbering v2 or fetching unloaded .Policies.
+	state.memory_sync_gen += 1
+	settings_page_sync()
+	testing.expect(t, atlas_page.res[.Skills].loaded && atlas_page.skills[0].version == 2, "sync_gen keeps v2 rendered while refreshing")
+	testing.expect(t, !atlas_page.res[.Policies].load.async.active && !atlas_page.res[.Instructions].load.async.active, "unloaded hidden sections not fetched")
+	sync_sk := ua_read_cmd_id(&fc.core, `"skills_inventory"`)
+	if testing.expect(t, sync_sk != "", "visible .Skills refreshed on memory_sync_gen") {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"deckhand_skills":[{{"name":"demo-skill","description":"v3 draft","status":"draft","created_by":"agent","version":3,"path":"/tmp/demo/SKILL.md","assets":{{"trusted":true}}}}],"native_skills":[]}}}}}}`, sync_sk))
+		client_io(50)
+		testing.expect(t, settings_page_tick(), "settings_page_tick applied refreshed skills")
+		testing.expect(t, len(atlas_page.skills) == 1 && atlas_page.skills[0].version == 3 && atlas_page.skills[0].status == "draft", "skills updated to v3 draft")
+	}
+	clear_loads(&fc.core)
+
+	// Hidden loaded .Skills: advancing memory_sync_gen while Settings is closed sends 0 RPCs, keeps loaded data,
+	// and invalidates the slot so next atlas_res_ensure(.Skills) fetches fresh data.
+	settings_page_off()
+	state.memory_sync_gen += 1
+	settings_page_sync()
+	testing.expect(t, !atlas_page.res[.Skills].load.async.active, "0 background RPCs while Settings is closed")
+	testing.expect(t, len(ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)) == 0, "no skills_inventory sent while hidden")
+	testing.expect(t, atlas_page.res[.Skills].loaded && atlas_page.skills[0].version == 3, "rendered data preserved while hidden")
+	atlas_res_ensure(.Skills)
+	testing.expect(t, len(ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)) == 1, "atlas_res_ensure fetches invalidated hidden .Skills")
+	clear_loads(&fc.core)
+
+	// ---- 3. Error-path self-heal across Settings mutation handlers (preserving errors) ----
+	seed_res()
+	settings_page_open(.Skills)
+	clear_loads(&fc.core)
+	toast_clear()
+	_ = sp_skill_write_apply({ok = false, error = "version conflict: expected v2, current is v3"}, "", "Locked", "", 0, false)
+	testing.expect(t, toast.err && toast.text == "version conflict: expected v2, current is v3", "sp_skill_write_apply preserves error toast")
+	testing.expect(t, len(ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)) == 1, "sp_skill_write_apply refreshes .Skills on error")
+	clear_loads(&fc.core)
+
+	for ec in ([?]struct{ kind: Atlas_Op_Kind, res: Atlas_Resource }{
+		{.Skill_Graduate, .Skills},
+		{.Skill_Archive, .Skills},
+		{.Skill_Unarchive, .Skills},
+		{.Policy_Toggle, .Policies},
+		{.Mod_Approve, .Mods},
+		{.Inst_Set_Mode, .Instructions},
+	}) {
+		toast_clear()
+		_ = atlas_op_apply(ec.kind, {ok = false, error = "stale conflict"}, "k", "", "", 0, false)
+		testing.expectf(t, toast.err && toast.text == "stale conflict", "%v preserves error toast", ec.kind)
+		testing.expectf(t, atlas_page.res[ec.res].load.async.active, "%v refreshes %v on error", ec.kind, ec.res)
+		clear_loads(&fc.core)
+	}
+	sp_pol.editing = true
+	sp_sections_set_str(&sp_pol.err, "")
+	_ = sp_pol_apply({ok = false, error = "policy write failed"}, "", "", "", 0, false)
+	testing.expect(t, sp_pol.editing && sp_pol.err == "policy write failed" && atlas_page.res[.Policies].load.async.active, "sp_pol_apply preserves error and refreshes .Policies")
+	sp_pol.editing = false
+	clear_loads(&fc.core)
+
+	// ---- 4. Manual refresh (⌘K -> Refresh settings files / settings_refresh) ----
+	seed_res()
+	settings_page_open(.Skills)
+	clear_loads(&fc.core)
+	action_run("settings_refresh")
+	testing.expect(t, len(ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)) == 1, "settings_refresh refreshes active .Skills")
+	testing.expect(t, atlas_page.res[.Adoptions].load.async.active, "settings_refresh refreshes active .Adoptions")
+	testing.expect(t, !atlas_page.res[.Policies].load.async.active, "settings_refresh does not needlessly fetch hidden .Policies")
+	atlas_res_ensure(.Policies)
+	testing.expect(t, len(ua_read_cmd_ids_now(&fc.core, `"policy_list"`)) == 1, "settings_refresh invalidated hidden loaded .Policies")
+	clear_loads(&fc.core)
 
 	client.sock = nil
 }

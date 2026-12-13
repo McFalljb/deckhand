@@ -69,6 +69,7 @@ Atlas_Resource_Slot :: struct {
 	arena:      virtual.Arena,
 	arena_init: bool,
 	loaded:     bool,
+	stale:      bool, // invalidated while hidden; next atlas_res_ensure refreshes without blanking loaded data
 	load:       Atlas_Async_Load,
 }
 
@@ -499,6 +500,7 @@ atlas_res_install :: proc(slot: ^Atlas_Resource_Slot, next_arena: virtual.Arena)
 	slot.arena = next_arena
 	slot.arena_init = true
 	slot.loaded = true
+	slot.stale = false
 	atlas_load_set_err(&slot.load, "")
 	app.redraw = true
 }
@@ -512,7 +514,7 @@ atlas_decode_temp :: proc(data: string, out: ^$T) -> bool {
 
 atlas_res_ensure :: proc(res: Atlas_Resource) {
 	slot := &atlas_page.res[res]
-	if !slot.loaded && !slot.load.async.active && slot.load.err == "" {
+	if (!slot.loaded || slot.stale) && !slot.load.async.active && (slot.load.err == "" || slot.stale) {
 		atlas_res_refresh(res)
 	}
 }
@@ -523,7 +525,9 @@ atlas_res_refresh :: proc(res: Atlas_Resource, force := false, evidence := false
 	}
 	spec := atlas_res_spec(res)
 	if spec.make_cmd == nil || spec.apply == nil do return
-	load := &atlas_page.res[res].load
+	slot := &atlas_page.res[res]
+	slot.stale = false
+	load := &slot.load
 	watch: i64
 	if res == .Cases {
 		atlas_cases.want_evidence = client_separate() && !client.lost && !core.atlas_case_fallback_active() && (evidence || atlas_cases.want_evidence)
@@ -547,13 +551,16 @@ atlas_res_refresh :: proc(res: Atlas_Resource, force := false, evidence := false
 atlas_res_invalidate :: proc(set: bit_set[Atlas_Resource], refresh := false, force := false) {
 	for res in Atlas_Resource {
 		if res not_in set do continue
-		atlas_load_mark_mutated(&atlas_page.res[res].load)
+		slot := &atlas_page.res[res]
+		atlas_load_mark_mutated(&slot.load)
 		if refresh {
 			if res == .Mem_Browse {
 				atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true, force = force)
 			} else {
 				atlas_res_refresh(res, force)
 			}
+		} else if slot.loaded {
+			slot.stale = true
 		}
 	}
 }
@@ -885,23 +892,23 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Weekly_Learned_Undo:
 		return {fail_msg = "Undo failed", ok_msg = "Reverted learned note", invalidates = {.Overview}, refresh_all = true, hold_until_refresh = true}
 	case .Policy_Toggle:
-		return {fail_msg = "Could not update policy", invalidates = {.Policies}, refresh_all = true, on_done = atlas_policy_toggle_done}
+		return {fail_msg = "Could not update policy", invalidates = {.Policies}, refresh_all = true, refresh_on_err = true, on_done = atlas_policy_toggle_done}
 	case .Rejection_Restore:
 		return {fail_msg = "Could not restore dismissed item", ok_msg = "Restored — Deckhand can suggest this pattern again", invalidates = {.Rejections}, refresh_all = true, on_done = atlas_rejection_restore_done}
 	case .Mod_Restart_Safe:
 		return {fail_msg = "Restart without mods failed", ok_msg = "Mods paused & hosts stopped", invalidates = {.Mods, .Overview}, refresh_all = true}
 	case .Mod_Approve:
-		return {row = .Mod, fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
+		return {row = .Mod, fail_msg = "Could not approve mod", invalidates = {.Mods}, refresh_all = true, refresh_on_err = true, hold_until_refresh = true}
 	case .Mod_Disable:
-		return {row = .Mod, fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true, on_done = atlas_mod_disable_done}
+		return {row = .Mod, fail_msg = "Could not disable mod", invalidates = {.Mods}, refresh_all = true, refresh_on_err = true, hold_until_refresh = true, on_done = atlas_mod_disable_done}
 	case .Mod_Revert:
-		return {row = .Mod, fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true, hold_until_refresh = true}
+		return {row = .Mod, fail_msg = "Could not revert mod", invalidates = {.Mods}, refresh_all = true, refresh_on_err = true, hold_until_refresh = true}
 	case .Skill_Graduate:
-		return {row = .Skill, fail_msg = "Graduate failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+		return {row = .Skill, fail_msg = "Graduate failed", invalidates = {.Skills}, refresh_all = true, refresh_on_err = true, on_done = atlas_skill_status_done}
 	case .Skill_Archive:
-		return {row = .Skill, fail_msg = "Archive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+		return {row = .Skill, fail_msg = "Archive failed", invalidates = {.Skills}, refresh_all = true, refresh_on_err = true, on_done = atlas_skill_status_done}
 	case .Skill_Unarchive:
-		return {row = .Skill, fail_msg = "Unarchive failed", invalidates = {.Skills}, refresh_all = true, on_done = atlas_skill_status_done}
+		return {row = .Skill, fail_msg = "Unarchive failed", invalidates = {.Skills}, refresh_all = true, refresh_on_err = true, on_done = atlas_skill_status_done}
 	case .Skill_Remove:
 		return {row = .Skill, fail_msg = "Could not remove skill", invalidates = {.Skills, .Adoptions}, on_done = atlas_skill_remove_done, on_fail = atlas_skill_remove_fail}
 	case .Skill_Trust_Assets:
@@ -923,7 +930,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Inst_Adopt_Confirm:
 		return {fail_msg = "Could not adopt instructions", on_done = atlas_inst_adopt_done, on_timeout = atlas_background_timeout}
 	case .Inst_Set_Mode:
-		return {fail_msg = "Could not update instruction mode", invalidates = {.Instructions}, on_done = atlas_inst_set_mode_done}
+		return {fail_msg = "Could not update instruction mode", invalidates = {.Instructions}, refresh_on_err = true, on_done = atlas_inst_set_mode_done}
 	case .Rule_Approve:
 		return {row = .Rule, fail_msg = "Approve failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
 	case .Rule_Reject:

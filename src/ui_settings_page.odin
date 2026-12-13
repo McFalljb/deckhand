@@ -318,6 +318,7 @@ Spage :: struct {
 	detached_edits: [dynamic]Sp_Detached_Edit, // in-flight edits detached on navigation/close so replies are never silently dropped
 	open_op: Client_Async, // in-flight Show_No_Session on separate core
 	file_open: Sp_File_Open, // a file opened from the page, its open in flight (settings_open_file)
+	last_memory_sync_gen: u64, // tracks state.memory_sync_gen for Settings Atlas resource invalidation/refresh
 	// a card shown on purpose (settings_page_open_card): scrolled into view, its border lit a while
 	card:      string, // its title ("" = none; a literal)
 	card_at:   time.Tick, // when it was asked for
@@ -435,26 +436,67 @@ sp_field_focused :: proc(f: ^Text_Field) -> bool {
 	return state.focus_widget == "settings_page" && spage.active_field == f
 }
 
+SP_SYNC_GEN_RESOURCES :: bit_set[Atlas_Resource]{.Overview, .Instructions, .Subagents, .Skills, .Adoptions, .Policies, .Ledger, .Mods}
+
 @(private = "file")
-sp_ensure_section_resources :: proc(sec: core.Setting_Section) {
+sp_section_atlas_resources :: proc(sec: core.Setting_Section) -> bit_set[Atlas_Resource] {
 	#partial switch sec {
-	case .Agents:
-		sp_overlays_ensure()
-	case .Instructions:
-		atlas_res_ensure(.Instructions)
-	case .Subagents:
-		atlas_res_ensure(.Subagents)
-		atlas_res_ensure(.Skills)
-	case .Skills:
-		atlas_res_ensure(.Skills)
-	case .Atlas:
-		atlas_res_ensure(.Overview)
-	case .Policies:
-		atlas_res_ensure(.Policies)
-		atlas_res_ensure(.Ledger)
-	case .Mods:
-		atlas_res_ensure(.Mods)
-		atlas_res_ensure(.Overview)
+	case .Instructions: return {.Instructions}
+	case .Subagents:    return {.Subagents, .Skills}
+	case .Skills:       return {.Skills, .Adoptions}
+	case .Atlas:        return {.Overview}
+	case .Policies:     return {.Policies, .Ledger}
+	case .Mods:         return {.Mods, .Overview}
+	}
+	return {}
+}
+
+@(private = "file")
+sp_refresh_section_resources :: proc(sec: core.Setting_Section, force := false) {
+	if sec == .Agents {
+		sp_overlays_refresh()
+		return
+	}
+	for res in sp_section_atlas_resources(sec) {
+		slot := &atlas_page.res[res]
+		if !force && slot.load.async.active do continue
+		atlas_res_refresh(res, force)
+	}
+}
+
+// Invalidates loaded/in-flight Settings Atlas resources (preserving rendered data) so reopening,
+// switching sections, or Global Settings Search re-fetches fresh data from Core.
+settings_invalidate_atlas_resources :: proc() {
+	atlas_res_invalidate(SP_SYNC_GEN_RESOURCES, refresh = false)
+}
+
+// Reacts to state.memory_sync_gen advances: refreshes currently visible Settings Atlas resources
+// in place (keeping existing rendered data visible) and invalidates hidden loaded resources
+// without dispatching background RPCs while Settings is closed.
+settings_sync_memory_gen :: proc() {
+	if state.memory_sync_gen == spage.last_memory_sync_gen do return
+	spage.last_memory_sync_gen = state.memory_sync_gen
+	vis: bit_set[Atlas_Resource]
+	if settings_page_shown() {
+		vis = sp_section_atlas_resources(spage.section)
+		if spage.query != "" {
+			vis += {.Subagents, .Skills, .Policies, .Mods}
+		}
+	}
+	if vis != {} {
+		atlas_res_invalidate(vis, refresh = true)
+	}
+	if hidden := SP_SYNC_GEN_RESOURCES - vis; hidden != {} {
+		atlas_res_invalidate(hidden, refresh = false)
+	}
+}
+
+@(private = "file")
+sp_sync_gen_for_open :: proc(sec: core.Setting_Section) {
+	if state.memory_sync_gen == spage.last_memory_sync_gen do return
+	spage.last_memory_sync_gen = state.memory_sync_gen
+	if hidden := SP_SYNC_GEN_RESOURCES - sp_section_atlas_resources(sec); hidden != {} {
+		atlas_res_invalidate(hidden, refresh = false)
 	}
 }
 
@@ -499,14 +541,20 @@ sp_open :: proc(section: Maybe(core.Setting_Section)) {
 		tf_set(&spage.search, "")
 	}
 	if spage.on {
-		sp_ensure_section_resources(spage.section)
+		sp_sync_gen_for_open(spage.section)
+		sp_refresh_section_resources(spage.section)
 		if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 	}
 	app.redraw = true
 }
 
 // The palette's "Refresh settings files" (actions.odin): the page, after its prepare.
-settings_page_open_default :: proc() {settings_page_open()}
+settings_page_open_default :: proc() {
+	settings_page_open()
+	if spage.on && spage.query != "" {
+		for res in ([4]Atlas_Resource{.Subagents, .Skills, .Policies, .Mods}) do atlas_res_ensure(res)
+	}
+}
 
 // Off without going anywhere (the Deck view opening in its place).
 settings_page_off :: proc() {
@@ -532,6 +580,7 @@ settings_page_sync :: proc() {
 	if spage.on && core.cur_view() != nil do settings_page_off()
 	core.settings_watch = settings_page_shown()
 	if !settings_page_shown() && !spage.open_op.active && state.focus_widget == "settings_page" && client.focus_wait == "" do ui_do(core.Set_Focus{""})
+	settings_sync_memory_gen()
 }
 
 // The focused field (ui.odin focused_field): active authoring field, else add/rename edit field, else search.
@@ -741,7 +790,8 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			if r.ok {
 				if core.cur_view() == nil {
 					spage.on = true
-					sp_ensure_section_resources(spage.section)
+					sp_sync_gen_for_open(spage.section)
+					sp_refresh_section_resources(spage.section)
 					if state.focus_widget != "settings_page" do ui_do(core.Set_Focus{"settings_page"})
 				}
 			} else {
@@ -911,7 +961,8 @@ settings_ex_click :: proc(h: Hit_Spage_Ex) {
 		tf_set(&spage.search, "")
 		sp_clear_active_field()
 		spage.section, spage.top = .Mods, true
-		sp_ensure_section_resources(.Mods)
+		atlas_res_ensure(.Mods)
+		atlas_res_ensure(.Overview)
 		if h.idx >= 0 && h.idx < len(atlas_page.mods) {
 			sp_mods_select_idx(h.idx)
 			sp_md_jump(.Mods)
@@ -923,7 +974,7 @@ settings_ex_click :: proc(h: Hit_Spage_Ex) {
 		spage.section = core.Setting_Section(h.idx)
 		spage.top = true
 		tf_set(&spage.search, "")
-		sp_ensure_section_resources(spage.section)
+		sp_refresh_section_resources(spage.section)
 		return
 	case .Open_Atlas_Ops:
 		settings_page_off()
@@ -993,6 +1044,7 @@ sp_edit_setting :: proc(id: string, item_k := -1) {
 	case "dial_mods", "dial_atlas_memory", "dial_atlas_skills", "review_daily_token_budget", "memory_fts_retention_days":
 		spage.section, spage.top = .Atlas, true
 		tf_set(&spage.search, "")
+		sp_refresh_section_resources(.Atlas)
 	}
 }
 
@@ -1008,7 +1060,7 @@ sp_run :: proc(k: int) {
 		sp_clear_active_field()
 		spage.section, spage.top = it.section, true
 		tf_set(&spage.search, "")
-		sp_ensure_section_resources(it.section)
+		sp_refresh_section_resources(it.section)
 	case .Action:         action_run(it.action)
 	case .Grid:           pop_run(it.pop)
 	case .Pi_Ext:         ui_do_checked(core.Set_Pi_Extension{name = it.path, on = !core.pi_extension_on(it.path)}, "Extension")

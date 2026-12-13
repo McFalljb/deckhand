@@ -845,3 +845,75 @@ settings_ia_async_lifecycle_and_active_field_hygiene :: proc(t: ^testing.T) {
 	testing.expect(t, len(client.abandoned) == 6 && atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "abandon=false freed without abandoning")
 	sp_ia_check_invariants(t, "async-end")
 }
+
+// 6. Issue #552 end-to-end: CAS version conflict (expected v2, current is v3) in Settings -> Skills
+//    preserves the error toast AND refreshes .Skills so the detail view immediately updates to v3 /
+//    Draft with Activate visible; reopening Settings after an external update also refreshes to v4.
+@(test)
+settings_skills_cas_conflict_and_reopen_refresh :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	sp_ia_setup(t)
+	state.settings.atlas_learns = true
+	state.settings.dial_atlas_skills = .Balanced
+	ui := core.Caller{kind = .UI}
+	agent := core.Caller{kind = .Control}
+
+	// Seed agent-owned skill at v1 (draft), then graduate to v2 (active).
+	r_add := core.run_command(core.Skill_Write{
+		op          = "add",
+		name        = "cas-demo",
+		description = "Initial skill v1",
+		body        = SP_NEW_SKILL_STARTER_BODY,
+	}, agent)
+	if !testing.expectf(t, r_add.ok, "agent add: %s", r_add.error) do return
+	r_grad := core.run_command(core.Skill_Graduate{name = "cas-demo", expected_version = 1}, ui)
+	if !testing.expectf(t, r_grad.ok, "graduate to v2: %s", r_grad.error) do return
+
+	// Open Settings -> Skills so UI caches v2 / Active (Activate button not shown).
+	state.layout.right_open = false
+	settings_page_open(.Skills); core.inbox_drain()
+	sk_idx := -1
+	for sk, i in atlas_page.skills do if sk.name == "cas-demo" do sk_idx = i
+	if !testing.expect(t, sk_idx >= 0, "cas-demo listed") do return
+	testing.expect(t, atlas_page.skills[sk_idx].version == 2 && atlas_page.skills[sk_idx].status == "active", "cached v2 active")
+	_ = ui_settle(1440, 900, 2)
+	settings_ex_click({kind = .Skill_Select_Deckhand, idx = sk_idx})
+	t_v2 := ia_texts(ui_settle(1440, 900, 3))
+	testing.expectf(t, strings.contains(t_v2, "\nv2\n") && !strings.contains(t_v2, "\nActivate\n"), "v2 active has no Activate button")
+
+	// External agent updates cas-demo from v2 -> v3 (resets status to draft).
+	r_ext := core.run_command(core.Skill_Write{
+		op               = "update",
+		name             = "cas-demo",
+		expected_version = 2,
+		description      = "Updated externally to v3 draft",
+	}, agent)
+	if !testing.expectf(t, r_ext.ok, "agent update to v3: %s", r_ext.error) do return
+
+	// Clicking Lock sends expected_version=2 -> Core returns version conflict (v2 vs v3).
+	// sp_skill_write_apply must preserve the error toast AND refresh .Skills so UI updates to v3 / Draft + Activate.
+	toast_clear()
+	settings_ex_click({kind = .Skill_Lock_Toggle, idx = sk_idx}); core.inbox_drain()
+	testing.expectf(t, toast.err && strings.contains(toast.text, "v2") && strings.contains(toast.text, "v3"), "conflict error preserved: %q", toast.text)
+	sk_idx = -1
+	for sk, i in atlas_page.skills do if sk.name == "cas-demo" do sk_idx = i
+	if !testing.expect(t, sk_idx >= 0, "cas-demo still listed after refresh") do return
+	testing.expectf(t, atlas_page.skills[sk_idx].version == 3 && atlas_page.skills[sk_idx].status == "draft", "refreshed to v3 draft, got v%d %s", atlas_page.skills[sk_idx].version, atlas_page.skills[sk_idx].status)
+	t_v3 := ia_texts(ui_settle(1440, 900, 3))
+	testing.expect(t, strings.contains(t_v3, "\nv3\n") && strings.contains(t_v3, "\nDraft\n") && strings.contains(t_v3, "\nActivate\n"), "detail updated to v3 Draft with Activate visible")
+
+	// Close Settings, mutate externally v3 -> v4, reopen Settings -> Skills: must show v4 automatically.
+	settings_page_off()
+	r_ext4 := core.run_command(core.Skill_Write{
+		op               = "update",
+		name             = "cas-demo",
+		expected_version = 3,
+		description      = "Updated externally to v4 draft",
+	}, agent)
+	if !testing.expectf(t, r_ext4.ok, "agent update to v4: %s", r_ext4.error) do return
+	settings_page_open(); core.inbox_drain()
+	sk_idx = -1
+	for sk, i in atlas_page.skills do if sk.name == "cas-demo" do sk_idx = i
+	testing.expectf(t, sk_idx >= 0 && atlas_page.skills[sk_idx].version == 4, "reopen Settings refreshed to v4, got idx=%d v=%d", sk_idx, sk_idx >= 0 ? atlas_page.skills[sk_idx].version : 0)
+}

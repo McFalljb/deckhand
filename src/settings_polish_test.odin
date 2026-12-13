@@ -38,15 +38,31 @@ pt_setup :: proc(t: ^testing.T) -> (base, proj: string) {
 	return
 }
 
-// 25 policies and 25 mods, as loaded (their loads marked done, so nothing replaces them).
 @(private = "file")
-pt_fixtures :: proc() {
+Pt_Fixture :: struct {
+	policies: [dynamic]core.Atlas_Wire_Policy,
+	mods:     []core.Atlas_Wire_Mod,
+}
+
+@(private = "file")
+pt_restore_fixtures :: proc(fix: Pt_Fixture) {
+	atlas_page.policies = fix.policies
+	atlas_page.mods = fix.mods
+	for res in ([]Atlas_Resource{.Policies, .Ledger, .Mods, .Overview}) {
+		atlas_page.res[res].loaded = true
+		atlas_page.res[res].stale = false
+	}
+}
+
+// 25 policies and 25 mods, installed as synthetic UI fixtures after opening a section.
+@(private = "file")
+pt_fixtures :: proc() -> Pt_Fixture {
 	context.allocator = runtime.heap_allocator()
-	for res in ([]Atlas_Resource{.Policies, .Ledger, .Mods, .Overview}) do atlas_page.res[res].loaded = true
+	fix: Pt_Fixture
 	nudge := strings.builder_make()
 	for i in 0 ..< 60 do fmt.sbprintf(&nudge, "Line %d: step back, read the last error in full and try a different command before retrying.\n", i)
 	for i in 0 ..< POL_N {
-		append(&atlas_page.policies, core.Atlas_Wire_Policy{
+		append(&fix.policies, core.Atlas_Wire_Policy{
 			id = fmt.aprintf("policy-%02d-with-a-longish-name", i),
 			kind = i % 3 == 2 ? core.POLICY_KIND_COMMAND_GUARD : (i % 3 == 1 ? core.POLICY_KIND_EXACT_RETRY : core.POLICY_KIND_ERROR_STREAK),
 			rule = i % 3 == 2 ? core.POLICY_RULE_PREFER_RG : "",
@@ -80,7 +96,9 @@ pt_fixtures :: proc() {
 			created_by = "user",
 		}
 	}
-	atlas_page.mods = mods
+	fix.mods = mods
+	pt_restore_fixtures(fix)
+	return fix
 }
 
 @(private = "file")
@@ -135,7 +153,7 @@ settings_polish_policies_mods_measured :: proc(t: ^testing.T) {
 		core.app_frames_called = frames0
 		sp_rows.built = false
 	}
-	pt_fixtures()
+	fix := pt_fixtures()
 	testing.expect(t, sp_section_is_master_detail(.Policies) && sp_section_is_master_detail(.Mods), "both sections use the layout")
 	sizes := [4][2]f32{{2560, 1410}, {1440, 900}, {1000, 700}, {800, 600}}
 	last := POL_N - 1
@@ -150,6 +168,7 @@ settings_polish_policies_mods_measured :: proc(t: ^testing.T) {
 				where_ := fmt.tprintf("policies %.0fx%.0f scale %.0f sidebar %v", sz[0], sz[1], scale, sidebar)
 				settings_page_open(.Policies)
 				core.inbox_drain()
+				pt_restore_fixtures(fix)
 				sp_md_back()
 				sp_pol.editing = false
 				pt_lay(w, h)
@@ -189,6 +208,7 @@ settings_polish_policies_mods_measured :: proc(t: ^testing.T) {
 				// Mods: the last one (pending: Approve), then Restart without mods asking
 				where_ = fmt.tprintf("mods %.0fx%.0f scale %.0f sidebar %v", sz[0], sz[1], scale, sidebar)
 				settings_ex_click({kind = .Nav_Section, idx = int(core.Setting_Section.Mods)})
+				pt_restore_fixtures(fix)
 				sp_md_back()
 				pt_lay(w, h)
 				settings_ex_click({kind = .Mod_Select, idx = last})
@@ -344,9 +364,9 @@ settings_polish_restart_without_mods_confirms :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	pt_setup(t)
-	pt_fixtures()
 	settings_page_open(.Mods)
 	core.inbox_drain()
+	_ = pt_fixtures()
 	pt_lay(1440, 900)
 	settings_ex_click({kind = .Mod_Restart_Start})
 	testing.expect(t, sp_md_confirm_shown(SP_MODS_RESTART_CONFIRM), "it asks")
@@ -427,10 +447,10 @@ settings_polish_policy_picker_and_escape :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	base, proj := pt_setup(t)
-	pt_fixtures()
 	append(&state.projects, core.Project{id = 2, group = .Projects, cwd = strings.clone(fmt.tprintf("%s/gone", base)), label = strings.clone("gone"), missing = true})
 	settings_page_open(.Policies)
 	core.inbox_drain()
+	_ = pt_fixtures()
 	pt_lay(1440, 900)
 	settings_ex_click({kind = .Pol_Edit_Start, idx = 3})
 	pt_lay(1440, 900)

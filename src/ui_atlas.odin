@@ -18,7 +18,6 @@ package main
 //   ui_atlas_history.odin, ui_atlas_mods.odin, ui_atlas_instructions.odin,
 //   ui_atlas_skills.odin, ui_atlas_subagents.odin.
 
-import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
@@ -813,6 +812,7 @@ atlas_page_sync :: proc() {
 		if atlas_page.mem_searched && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
 			atlas_memory_do_search()
 		}
+		settings_sync_memory_gen()
 	}
 	mb_slot := &atlas_page.res[.Mem_Browse]
 	if .Memory in cur_views && atlas_page.mem_mode == .Browse && !mb_slot.loaded && !mb_slot.load.async.active && mb_slot.load.err == "" {

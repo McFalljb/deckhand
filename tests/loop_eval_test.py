@@ -871,19 +871,31 @@ class TriageTest(unittest.TestCase):
         self.assertNotRegex(data, r"arm|incumbent|challenger|rank|score|threshold|waste|session|path|raw|text|digest|sha256")
         rows = json.loads(data)
         self.assertEqual(len(rows), 5)
-        allowed = set("mechanism key eligible_observations distinct_roots distinct_days opportunity_definition denominator "
-                      "counterexamples reliable_timing missing_timing reliable_fraction missing_schema_sources "
-                      "unsupported_harness_sources evidence_status avoidability supporting_calls supporting_episodes "
-                      "unknown_observations reliable_duration_ms".split())
+        allowed = set("category subject observations episodes distinct_roots distinct_days counterexamples "
+                      "reliable_duration_ms missing_timing fact_counts evidence_status avoidability".split())
+        facts = set("batch_write_read repeated_foreground_poll policy_denial runtime_failure validation_refusal unknown".split())
         for i, row in enumerate(rows, 1):
             row_id = row.pop("row_id")
             self.assertEqual(row_id, f"row_{i:02d}")
-            self.assertLessEqual(row.keys(), allowed)
+            self.assertEqual(row.keys(), allowed)
+            self.assertIn(row["category"], ("failure", "polling", "slow_operation"))
+            self.assertIn(row["subject"], rp.ERROR_FAMILIES | set(rp.BLIND_OPS.values()) | {"mixed", "other"})
+            self.assertEqual(row["fact_counts"].keys(), facts)
+            self.assertEqual(sum(row["fact_counts"].values()), row["observations"])
             entry = key["rows"][row_id]
-            self.assertEqual(entry["packet"], row)
-            self.assertEqual(entry["arm"], "challenger" if row["mechanism"] == "runtime_failure" else "incumbent")
-            digest = sha256_of(json.dumps(row, sort_keys=True, separators=(",", ":")).encode())
-            self.assertEqual(entry["packet_sha256"], digest)
+            self.assertEqual(entry["blind_row"], row)
+            source = entry["source_packet"]
+            self.assertEqual(entry["arm"], "challenger" if source["mechanism"] == "runtime_failure" else "incumbent")
+            self.assertEqual(row["counterexamples"], source["counterexamples"])
+            digest = entry.pop("packet_sha256")
+            self.assertEqual(digest, sha256_of(json.dumps(entry, sort_keys=True, separators=(",", ":")).encode()))
+        failures = [r for r in rows if r["subject"] == "python_import_error"]
+        self.assertEqual(len(failures), 2)
+        for row in failures:
+            self.assertEqual((row["observations"], row["episodes"], row["fact_counts"]["runtime_failure"]), (9, 9, 9))
+            self.assertEqual(row["reliable_duration_ms"], 900)
+        slow, = [r for r in rows if r["category"] == "slow_operation"]
+        self.assertEqual((slow["observations"], slow["reliable_duration_ms"]), (6, 240_000))
         self.export(*self.source, "--seed", "2")
         shuffled = [{k: v for k, v in row.items() if k != "row_id"} for row in json.loads(read(self.blind))]
         self.assertNotEqual(shuffled, rows)
@@ -892,14 +904,87 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(utc["cutoff"], C.astimezone(dt.timezone.utc).isoformat())
         self.assertEqual(before, rp.file_sha256(self.db))
 
+    def test_same_support_same_blind_evidence(self):
+        # Both readers see the same four foreground polls across two roots and two days.
+        poll = 2057 | (1 << 6) | (6 << 8) | (3 << 14)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.executescript(f"""DELETE FROM tool_calls WHERE NOT is_polling;
+                UPDATE tool_calls SET fact_bits = {poll}, dur_reliable = 1, duration_ms = 25;""")
+        key = self.export()
+        self.assertCountEqual([e["arm"] for e in key["rows"].values()], ["incumbent", "challenger"])
+        a, b = json.loads(read(self.blind))
+        self.assertNotEqual(a.pop("row_id"), b.pop("row_id"))
+        self.assertEqual(a, b)
+        self.assertEqual((a["category"], a["subject"], a["episodes"], a["reliable_duration_ms"]), ("polling", "sleep", 4, 100))
+        self.assertEqual(a["fact_counts"]["repeated_foreground_poll"], 4)
+
+    def test_support_not_controls_or_aliases(self):
+        # Two distinct unlisted operations map to "other". Only controls distinguish
+        # the packets; their durations/facts must not contaminate either row.
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.executescript(f"""DELETE FROM tool_calls;
+                INSERT INTO tool_calls(source_id,ts_ms,tool_id,op_id,is_polling,dur_reliable,duration_ms,fact_bits) VALUES
+                (1,{C_MS - DAY},1,1,1,1,100,2097), (2,{C_MS - DAY},1,1,1,1,100,2097),
+                (1,{C_MS - DAY},1,9,1,1,200,2057), (2,{C_MS - DAY},1,9,1,1,200,2057),
+                (1,{C_MS - DAY},1,1,0,1,300,2057), (1,{C_MS},1,1,1,1,400,2097);""")
+        self.export()
+        rows = json.loads(read(self.blind))
+        self.assertEqual(len(rows), 2)
+        self.assertCountEqual([(r["counterexamples"], r["subject"], r["reliable_duration_ms"],
+                                r["fact_counts"]["runtime_failure"]) for r in rows], [(1, "other", 200, 2), (0, "other", 400, 0)])
+
+    def test_cutoff_timezone(self):
+        # 23:59 and 00:01 UTC fall on the same prior evening in UTC-5.
+        utc = C.astimezone(dt.timezone.utc)
+        midnight = C_MS - 5 * 3_600_000 - DAY
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.executescript(f"""DELETE FROM tool_calls;
+                INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id, is_error, err_sig_id, fact_bits) VALUES
+                (1,{midnight - 60000},1,1,1,3,2097), (1,{midnight + 60000},1,1,1,3,2097),
+                (2,{midnight + 60000},1,1,1,3,2097);""")
+            with db:
+                db.execute("UPDATE replay_meta SET value = ? WHERE key = 'cutoff'", (utc.isoformat(),))
+            expected = rp.challenger(db, utc)["blind_packets"]
+        source = ("--db", self.db, "--cutoff", utc.isoformat())
+        code, out = run("rank", *source, "--json")
+        self.assertEqual(code, 0, out)
+        candidate, = json.loads(out)["candidates"]
+        self.assertEqual((candidate["days"], len(expected)), (2, 1))
+        for args in (source, ("--root", self.root)):
+            key = self.export(*args)
+            self.assertEqual((key["tz_hours"], key["cutoff"]), (0, utc.isoformat()))
+            by_arm = {e["arm"]: e for e in key["rows"].values()}
+            self.assertEqual(by_arm["challenger"]["source_packet"], expected[0])
+            self.assertEqual(by_arm["incumbent"]["blind_row"]["distinct_days"], candidate["days"])
+            self.assertEqual(by_arm["incumbent"]["blind_row"]["episodes"], 3)
+        key = self.export(*source, "--tz-hours", "-5")
+        self.assertEqual((key["tz_hours"], key["cutoff"]), (-5, C.isoformat()))
+        only, = key["rows"].values()
+        self.assertEqual((only["arm"], only["blind_row"]["distinct_days"], only["blind_row"]["episodes"]), ("incumbent", 1, 2))
+
+    def test_reviewer_aliases(self):
+        rows = self.export()["rows"]
+        rp.write_private(self.a, json.dumps([dict(row_id=k, real="yes", worth_fixing="no") for k in rows]))
+        os.symlink(self.a, self.b)
+        os.link(self.a, self.b + "-hard")
+        for alias in (self.a, os.path.relpath(self.a), self.b, self.b + "-hard"):
+            with self.subTest(alias=alias):
+                code, out = run(*self.score[:-1], alias)
+                self.assertEqual(code, 2)
+                self.assertIn("different files", out)
+
     def test_export_refusals(self):
         for args in (("--db", self.db), (*self.source, "--root", self.root)):
             self.assertEqual(run("triage-export", *args, *self.outputs)[0], 2)
         with contextlib.closing(rp.open_ro(self.db)) as db:
             inc = rp.discovery(db, C)
         for bad in (dict(rank=1), dict(arm="incumbent"), dict(key="/CANARY"), dict(missing_timing="sess_a")):
-            with mock.patch.object(rp, "discovery", return_value=dict(inc, packets=[dict(inc["packets"][0], **bad)])):
+            packets = [dict(inc["packets"][0], **bad)] + inc["packets"][1:]
+            with mock.patch.object(rp, "discovery", return_value=dict(inc, packets=packets)):
                 self.assertEqual(run("triage-export", *self.source, *self.outputs)[0], 2)
+        project = rp.blind_evidence
+        with mock.patch.object(rp, "blind_evidence", side_effect=lambda *args: dict(project(*args), mechanism="polling")):
+            self.assertEqual(run("triage-export", *self.source, *self.outputs)[0], 2)
         self.assertFalse(os.path.exists(self.blind))
         rp.write_private(self.blind, "unchanged")
         os.link(self.blind, self.key)
@@ -952,6 +1037,19 @@ class TriageTest(unittest.TestCase):
             self.assertEqual(run(*self.score)[0], 2)
         rp.write_private(self.b, json.dumps(good))
         self.assertEqual(run(*self.score)[0], 0)
+        private = read(self.key)
+        for field in ("source_packet", "blind_row", "packet_sha256", "arm"):
+            key = json.loads(private)
+            entry = key["rows"]["row_01"]
+            if field in ("source_packet", "blind_row"):
+                entry[field]["distinct_roots"] += 1
+            elif field == "arm":
+                entry[field] = "challenger" if entry[field] == "incumbent" else "incumbent"
+            else:
+                entry[field] = "0" * 64
+            rp.write_private(self.key, json.dumps(key))
+            self.assertEqual(run(*self.score)[0], 2)
+        rp.write_private(self.key, private)
         rp.write_private(self.blind, read(self.blind) + " ")  # identical JSON, different bytes
         code, err = run(*self.score)
         self.assertEqual(code, 2)
@@ -962,6 +1060,8 @@ class TriageTest(unittest.TestCase):
             if mode == "unknown":
                 key = self.export("--db", self.snap, "--cutoff", C.isoformat())
                 self.assertTrue(key["arms"]["challenger"]["missing_fact_schema"])
+                for row in json.loads(read(self.blind)):
+                    self.assertEqual(row["fact_counts"]["unknown"], row["observations"])
             else:
                 with contextlib.closing(sqlite3.connect(self.db)) as db:
                     db.executescript("UPDATE sources SET tool_calls_ver = 2" if mode == "partial" else

@@ -1220,6 +1220,9 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
 # ---- offline blind triage ----
 
 ARMS = ('incumbent', 'challenger')
+FACT_CLASSES = ('batch_write_read', 'repeated_foreground_poll', 'policy_denial', 'runtime_failure', 'validation_refusal')
+BLIND_FIELDS = set('category subject observations episodes distinct_roots distinct_days counterexamples '
+                   'reliable_duration_ms missing_timing fact_counts evidence_status avoidability'.split())
 PACKET_FIELDS = {
     'incumbent': set('mechanism key eligible_observations distinct_roots distinct_days opportunity_definition '
                      'denominator counterexamples reliable_timing missing_timing reliable_fraction missing_schema_sources '
@@ -1228,8 +1231,9 @@ PACKET_FIELDS = {
                       'unknown_observations reliable_duration_ms missing_timing evidence_status avoidability'.split()),
 }
 PACKET_VALUES = {
-    'mechanism': {'recurring_error', 'polling', 'slow_op', 'batch_write_read', 'repeated_foreground_poll',
-                  'policy_denial', 'runtime_failure', 'validation_refusal'},
+    'category': {'failure', 'polling', 'slow_operation'},
+    'subject': ERROR_FAMILIES | set(BLIND_OPS.values()) | {'other', 'mixed'},
+    'mechanism': {'recurring_error', 'polling', 'slow_op', *FACT_CLASSES},
     'key': ERROR_FAMILIES | set(BLIND_OPS.values()) | {'other'},
     'opportunity_definition': {'unknown', 'indexed_same_op', 'reliable_nonpoll_shell_same_op'},
     'avoidability': {'unknown'},
@@ -1241,20 +1245,109 @@ def canonical_json(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 
 
-def packet_digest(arm: str, packet: dict) -> str:
+def packet_digest(arm: str, packet: dict, blind_row: dict) -> str:
     # Check both names and values: even an allowed label must never carry arbitrary index text.
-    if arm not in ARMS or packet.keys() != PACKET_FIELDS[arm]:
+    if arm not in ARMS or packet.keys() != PACKET_FIELDS[arm] or blind_row.keys() != BLIND_FIELDS:
         die('unexpected blind packet fields')
-    for k, v in packet.items():
+    for k, v in (*packet.items(), *blind_row.items()):
         if k in PACKET_VALUES:
             ok = isinstance(v, str) and v in PACKET_VALUES[k]
+        elif k == 'fact_counts':
+            ok = (isinstance(v, dict) and v.keys() == {*FACT_CLASSES, 'unknown'}
+                  and all(type(n) is int and n >= 0 for n in v.values()) and sum(v.values()) == blind_row['observations'])
         elif k == 'reliable_fraction':
             ok = type(v) in (float, int) and 0 <= v <= 1
         else:
             ok = (type(v) is int and v >= 0) or (k in ('denominator', 'counterexamples') and v == 'unknown')
         if not ok:
             die('unexpected blind packet value')
-    return hashlib.sha256(canonical_json(packet)).hexdigest()
+    bound = dict(arm=arm, source_packet=packet, blind_row=blind_row)
+    return hashlib.sha256(canonical_json(bound)).hexdigest()
+
+
+def blind_evidence(packet: dict, calls: list) -> dict:
+    categories = {'polling': 'polling', 'repeated_foreground_poll': 'polling', 'slow_op': 'slow_operation'}
+    episodes, subjects = set(), set()
+    counts = dict.fromkeys((*FACT_CLASSES, 'unknown'), 0)
+    duration = missing = 0
+    for root, day, subject, fact, measured in calls:
+        episodes.add((root, day))
+        subjects.add(subject)
+        counts[fact] += 1
+        if measured is None:
+            missing += 1
+        else:
+            duration += measured
+    if len(calls) != packet.get('eligible_observations', packet.get('supporting_calls')) or not calls:
+        die('support count does not match source packet')
+    return dict(category=categories.get(packet['mechanism'], 'failure'),
+                subject=subjects.pop() if len(subjects) == 1 else 'mixed', observations=len(calls), episodes=len(episodes),
+                distinct_roots=len({r for r, _ in episodes}), distinct_days=len({d for _, d in episodes}),
+                counterexamples=packet['counterexamples'], reliable_duration_ms=duration, missing_timing=missing,
+                fact_counts=counts, evidence_status=packet['evidence_status'], avoidability='unknown')
+
+
+def triage_packets(db: sqlite3.Connection, cutoff: dt.datetime, inc: dict, ch: dict) -> list:
+    # The public packet labels are lossy. Recover the exact private grouping keys and
+    # slow baselines from rank, then collect both arms' support in one deduplicated scan.
+    if not inc['packets'] and not ch['blind_packets']:
+        return []
+    baselines = {}
+    ranked = rank(db, cutoff, 0, slow_baselines=baselines) if inc['packets'] else []
+    timing = {(x['class'], x['key']): [0, 0] for x in ranked}
+    groups = {k: [] for k in timing}
+    typed = {p['mechanism']: [] for p in ch['blind_packets']}
+    hi, off = ms(cutoff), tz_ms(cutoff)
+    facts = 'NULL, NULL' if ch['missing_fact_schema'] else 'tc.fact_ver, tc.fact_bits'
+    rows = db.execute(f"""SELECT {ROOT_SQL}, tc.ts_ms, tc.is_error, es.val, tc.is_polling, op.val, tl.val,
+        tc.dur_reliable, tc.duration_ms, tc.op_id, tc.tool_id, {facts}
+        FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
+        LEFT JOIN tool_strings es ON es.id = tc.err_sig_id LEFT JOIN tool_strings op ON op.id = tc.op_id
+        LEFT JOIN tool_strings tl ON tl.id = tc.tool_id
+        WHERE tc.ts_ms >= ? AND tc.ts_ms < ? AND {DEDUP_PREDICATE_SQL}""", (hi - WINDOW_DAYS * DAY_MS, hi))
+    for root, ts, failed, sig, poll, op, tool, rel, dur, op_id, tool_id, ver, bits in rows:
+        name = challenger_class(unpack_facts(ver, bits)) if root and (op_id or tool_id) else None
+        family = sig.rpartition(':')[2] if failed and sig and ':' in sig else None
+        subject = family if family in ERROR_FAMILIES else BLIND_OPS.get(op, 'other')
+        measured = dur if rel == 1 and type(dur) is int and 0 <= dur <= 7_200_000 else None
+        call = (root, (ts + off) // DAY_MS, subject, name if name in FACT_CLASSES else 'unknown', measured)
+        if name in typed:
+            typed[name].append(call)
+        # Match discovery's timing population (including controls) but project only support.
+        for cls, key, population, hit in (('err', sig, failed, failed == 1), ('poll', op, True, poll == 1),
+                                          ('slow', op, not poll and tool in SHELL_TOOLS, rel == 1)):
+            group = cls, key
+            if population and group in timing:
+                timing[group][rel == 1] += 1
+                if hit and (cls != 'slow' or dur > baselines[key]):
+                    groups[group].append(call)
+
+    # Two private keys can both be "other". Match all distinguishing aggregate
+    # fields; packets still tied here are identical, so consume one per candidate.
+    sources = {}
+    for p in inc['packets']:
+        identity = (p['mechanism'], p['key'], p['eligible_observations'], p['distinct_roots'], p['distinct_days'],
+                    p['missing_timing'], p['reliable_timing'])
+        sources.setdefault(identity, []).append(p)
+    packets = []
+    mechanisms = {'err': 'recurring_error', 'poll': 'polling', 'slow': 'slow_op'}
+    for x in ranked:
+        cls, key = x['class'], x['key']
+        if cls == 'err':
+            _, sep, family = key.rpartition(':')
+            label = family if sep and family in ERROR_FAMILIES else 'other'
+        else:
+            label = BLIND_OPS.get(key, 'other')
+        identity = (mechanisms[cls], label, x['count'], x['root_sessions'], x['days'], *timing[cls, key])
+        if not sources.get(identity):
+            die('cannot match incumbent support to source packet')
+        p = sources[identity].pop()
+        packets.append(('incumbent', p, blind_evidence(p, groups[cls, key])))
+    if len(packets) != len(inc['packets']):
+        die('unmatched incumbent packet')
+    for p in ch['blind_packets']:
+        packets.append(('challenger', p, blind_evidence(p, typed[p['mechanism']])))
+    return packets
 
 
 def cmd_triage_export(a: argparse.Namespace) -> None:
@@ -1262,10 +1355,12 @@ def cmd_triage_export(a: argparse.Namespace) -> None:
         die('blind and key must be different files')
     db_path = os.path.join(a.root, 'index.db') if a.root else expand(a.db)
     cutoff = parse_cutoff(a.cutoff) if a.cutoff else root_cutoff(a.root)
-    cutoff = cutoff.astimezone(dt.timezone(dt.timedelta(hours=a.tz_hours)))
+    if a.tz_hours is not None:
+        cutoff = cutoff.astimezone(dt.timezone(dt.timedelta(hours=a.tz_hours)))
     with contextlib.closing(open_ro(db_path)) as db:
         inc = discovery(db, cutoff)
         ch = challenger(db, cutoff)
+        packets = triage_packets(db, cutoff, inc, ch)
     funnel = inc['funnel']
     # Schema availability is a property of the snapshot; only the challenger depends on it.
     missing = ch['missing_fact_schema']
@@ -1273,16 +1368,18 @@ def cmd_triage_export(a: argparse.Namespace) -> None:
                 challenger=dict(evidence_status=ch['evidence_status'], missing_fact_schema=missing,
                                 funnel=dict(unknown_or_untrusted=ch['unknown_or_untrusted'],
                                             passing_groups=len(ch['blind_packets']))))
-    packets = [('incumbent', p) for p in inc['packets']] + [('challenger', p) for p in ch['blind_packets']]
+    # Even a known seed must not recover the rank order or an arm partition.
+    packets.sort(key=lambda item: canonical_json(item[2]))
     random.Random(a.seed).shuffle(packets)
     blind, rows = [], {}
-    for i, (arm, packet) in enumerate(packets, 1):
+    for i, (arm, packet, evidence) in enumerate(packets, 1):
         row_id = f'row_{i:02d}'
-        rows[row_id] = dict(arm=arm, packet_sha256=packet_digest(arm, packet), packet=packet)
-        blind.append(dict(row_id=row_id, **packet))
+        rows[row_id] = dict(arm=arm, source_packet=packet, blind_row=evidence,
+                            packet_sha256=packet_digest(arm, packet, evidence))
+        blind.append(dict(row_id=row_id, **evidence))
     data = canonical_json(blind)
     key = canonical_json(dict(blind_sha256=hashlib.sha256(data).hexdigest(), cutoff=cutoff.isoformat(),
-                              tz_hours=a.tz_hours, arms=arms, rows=rows))
+                              tz_hours=cutoff.utcoffset().total_seconds() / 3600, arms=arms, rows=rows))
     # Open without truncation first: aliases (including hard links and case folding) must
     # never put the key in the reviewer's file or overwrite the source snapshot.
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
@@ -1304,10 +1401,9 @@ def unique_fields(pairs: list) -> dict:
     return obj
 
 
-def read_verdicts(path: str, rows: dict) -> dict:
+def read_verdicts(f, rows: dict) -> dict:
     labels = ('yes', 'no', 'uncertain')
-    with open(path) as f:
-        verdicts = json.load(f, object_pairs_hook=unique_fields)
+    verdicts = json.load(f, object_pairs_hook=unique_fields)
     if not isinstance(verdicts, list):
         die('expected a verdict list')
     result = {}
@@ -1338,10 +1434,13 @@ def cmd_triage_score(a: argparse.Namespace) -> None:
             die('invalid blind row')
         row_id = packet.pop('row_id')
         entry = rows[row_id]
-        if (row_id != f'row_{i:02d}' or entry['packet'] != packet
-                or packet_digest(entry['arm'], packet) != entry['packet_sha256']):
+        if (row_id != f'row_{i:02d}' or canonical_json(entry['blind_row']) != canonical_json(packet)
+                or packet_digest(entry['arm'], entry['source_packet'], packet) != entry['packet_sha256']):
             die('blind/key packet mismatch')
-    left, right = read_verdicts(a.reviewer_a, rows), read_verdicts(a.reviewer_b, rows)
+    with open(a.reviewer_a) as fa, open(a.reviewer_b) as fb:
+        if os.path.samefile(fa.fileno(), fb.fileno()):
+            die('reviewer verdicts must be different files')
+        left, right = read_verdicts(fa, rows), read_verdicts(fb, rows)
     fields = ('total', 'supported_real', 'both_not_real', 'uncertain', 'worth_fixing',
               'exact_agreement', 'real_agreement', 'worth_fixing_agreement')
     arms = {arm: dict.fromkeys(fields, 0) for arm in ARMS}
@@ -1690,7 +1789,7 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--root")
     g.add_argument("--db", help="immutable snapshot; needs --cutoff")
     s.add_argument("--cutoff", help="ISO time with a UTC offset")
-    s.add_argument("--tz-hours", type=float, default=-5, help="UTC offset for day boundaries")
+    s.add_argument("--tz-hours", type=float, help="override the cutoff UTC offset for day boundaries")
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out-blind", required=True)
     s.add_argument("--out-key", required=True)

@@ -30,11 +30,6 @@ pt_pending_caps := []string{"ui.rows", "net.fetch"}
 @(private = "file")
 pt_setup :: proc(t: ^testing.T) -> (base, proj: string) {
 	base, _, proj = sp_test_fresh(t)
-	sp_sections_set_str(&sp_pol.selected_id, "")
-	sp_sections_set_str(&sp_pol.err, "")
-	tf_set(&sp_pol.search, "")
-	sp_sections_set_str(&sp_mods.selected_id, "")
-	tf_set(&sp_mods.search, "")
 	// Detach the synthetic lists before the shared Atlas cleanup.
 	testing.cleanup(t, proc(_: rawptr) {
 		atlas_page.policies = {}

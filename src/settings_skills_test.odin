@@ -29,11 +29,6 @@ sk_setup :: proc(t: ^testing.T) -> (base, notes, proj: string) {
 	base, notes, proj = sp_test_fresh(t)
 	os.make_directory_all(fmt.tprintf("%s/skills", notes))
 	os.make_directory_all(fmt.tprintf("%s/memory", notes))
-	sp_skill.filter = .All
-	sp_skill.view_mode = .Summary
-	sp_skill.sel_is_native = false
-	sp_sections_set_str(&sp_skill.sel_key, "")
-	tf_set(&sp_skill.search_field, "")
 	return
 }
 

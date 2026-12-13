@@ -940,9 +940,9 @@ atlas_cases_verify_applied_lifecycle_and_receipts :: proc(t: ^testing.T) {
 	env, alloc := atc_env_setup(t); context.allocator = alloc
 	Witness :: enum {
 		Fast_Path, Cancel_Respected, Baseline_Before_Day7, Baseline_Immutable,
-		Mid_Query_Interrupt, Normalizer_Mismatch, Tool_Papercut_Verified,
-		Verified_And_Receipts, No_Effect, Regressed, Counter_Inconclusive,
-		No_Counter_Skill_Day14, Hygiene_Day7,
+		Mid_Query_Interrupt, Normalizer_Mismatch, Tool_Papercut_No_Store_Dir,
+		Tool_Papercut_Verified, Verified_And_Receipts, No_Effect, Regressed,
+		Counter_Inconclusive, No_Counter_Skill_Day14, Hygiene_Day7,
 	}
 	hit: bit_set[Witness]
 
@@ -1075,7 +1075,12 @@ atlas_cases_verify_applied_lifecycle_and_receipts :: proc(t: ^testing.T) {
 	testing.expect(t, c_cancel.status == "applied" && c_cancel.baseline_uses == 0, "cancelled run writes nothing")
 	hit += {.Cancel_Respected}
 
-	// 2. Day 2 (< 7d): saves apply-anchored baseline once, keeps every Case in "applied".
+	// 2a. Day 2 with empty store_dir must NOT poison tool-papercut baseline to 0/N.
+	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 2 * day, nil, ""), "")
+	c_tpc_empty, _, _ := atlas_cases_get(cid_tpc)
+	testing.expect(t, c_tpc_empty.status == "applied" && c_tpc_empty.baseline_uses == 0, "empty store_dir skips tool papercut without poisoning baseline")
+
+	// 2b. Day 2 (< 7d): saves apply-anchored baseline once, keeps every Case in "applied".
 	//    Mismatched normalizer_ver skips baseline capture so no bogus baseline is saved.
 	//    Tool papercut reads <store_dir>/papercuts/tool.md via store_dir = memory_store_dir().
 	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 2 * day, nil, memory_store_dir()), "")
@@ -1156,6 +1161,21 @@ atlas_cases_verify_applied_lifecycle_and_receipts :: proc(t: ^testing.T) {
 	c_int3, _, _ := atlas_cases_get(cid_int)
 	testing.expect_value(t, c_int3.status, "verified")
 	hit += {.Mid_Query_Interrupt}
+
+	// 6. Empty store_dir at day >= 14 with an already-saved baseline must NOT stamp a false "verified"
+	//    or false "inconclusive" for an applied tool papercut; once store_dir is supplied, it verifies.
+	cid_tpc_ns := atlas_case_make_id("papercut", {"tool-mytool-nostore"})
+	mk_applied(t, cid_tpc_ns, "papercut", "Tool papercut no-store", "tool", "mytool", "papercut/tool:mytool", apply_ts)
+	c_tpc_ns0, _, _ := atlas_cases_get(cid_tpc_ns)
+	saved_ns, berr_ns := atlas_cases_set_baseline(c_tpc_ns0, 5, 5)
+	testing.expect(t, saved_ns && berr_ns == "", "seed baseline for no-store tool papercut")
+	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 15 * day, nil, ""), "")
+	c_tpc_ns1, _, _ := atlas_cases_get(cid_tpc_ns)
+	testing.expect_value(t, c_tpc_ns1.status, "applied")
+	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 15 * day, nil, memory_store_dir()), "")
+	c_tpc_ns2, _, _ := atlas_cases_get(cid_tpc_ns)
+	testing.expect_value(t, c_tpc_ns2.status, "verified")
+	hit += {.Tool_Papercut_No_Store_Dir}
 
 	testing.expect(t, atlas_cases_cache_check(require_sorted = true), "cache invariant holds")
 	for w in Witness do testing.expectf(t, w in hit, "witness %v did not execute", w)

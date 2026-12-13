@@ -3301,6 +3301,7 @@ Atlas_Case_Verify_Ctx :: struct {
 	db:         ^sq.DB,
 	scope:      Memory_Scope,
 	root_map:   ^Atlas_Root_Session_Map,
+	pc_ready:   bool,
 	pc_entries: []Papercut_Entry,
 	pc_stamps:  map[string]Atlas_Stamped_Papercut,
 }
@@ -3309,6 +3310,8 @@ Atlas_Case_Verify_Ctx :: struct {
 @(private = "file")
 atlas_case_counter :: proc(vc: ^Atlas_Case_Verify_Ctx, c: Atlas_Case, from_s, to_s: i64) -> (hits, uses: int, measured: bool, query_err: bool) {
 	if c.source_kind == "papercut" {
+		if c.target_kind != "tool" || vc.db == nil do return 0, 0, false, false
+		if !vc.pc_ready do return 0, 0, false, true
 		return atlas_case_papercut_window(vc.db, vc.root_map, vc.pc_entries, vc.pc_stamps, c.target_kind, c.target_name, from_s, to_s)
 	}
 	det, key, ok := atlas_case_parse_counter_query(c.counter_query)
@@ -3338,13 +3341,12 @@ atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, ca
 	}
 	root_map: Atlas_Root_Session_Map
 	vc := Atlas_Case_Verify_Ctx{db = db, scope = scope, root_map = &root_map}
-	if has_tool_papercut && db != nil {
+	if has_tool_papercut && db != nil && store_dir != "" {
 		root_map = atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator)
 		if cancel != nil && sync.atomic_load(cancel) do return ""
-		if store_dir != "" {
-			vc.pc_entries = papercut_read_entries(store_dir, "tool", "", context.temp_allocator)[:]
-		}
+		vc.pc_entries = papercut_read_entries(store_dir, "tool", "", context.temp_allocator)[:]
 		vc.pc_stamps, _ = atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
+		vc.pc_ready = true
 	}
 
 	now_s := now > 0 ? now : time.time_to_unix(time.now())

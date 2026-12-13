@@ -2504,7 +2504,7 @@ review_circuit_status_check :: proc(st: Review_Circuit_Status) -> string {
 	return ""
 }
 
-// ---- circuit breaker (>30% weekly undo rate OR >=75% weekly inbox dismissal rate) ----
+// ---- circuit breaker (>30% weekly undo rate) ----
 
 Review_Circuit_Status :: struct {
 	tripped:             bool,

@@ -160,11 +160,11 @@ curator_decay_invariants_recall_lifecycle_and_north_star :: proc(t: ^testing.T) 
 	r_ov := run_command(Atlas_Overview{}, ui)
 	if !testing.expectf(t, r_ov.ok, "atlas_overview: %s", r_ov.error) do return
 	ns_ov := cs_sub(cs_obj(t, r_ov.data, max_depth = 8), "north_star")
-	testing.expect(t, cs_int(ns_ov, "sessions_7d") == 4 &&
+	testing.expect(t, curj_int(ns_ov, "sessions_7d") == 4 &&
 		cs_f64(ns_ov, "err_streak_pct_7d") > 24.9 && cs_f64(ns_ov, "err_streak_pct_7d") < 25.1 &&
 		cs_f64(ns_ov, "retry_streak_pct_7d") > 24.9 && cs_f64(ns_ov, "retry_streak_pct_7d") < 25.1 &&
 		cs_f64(ns_ov, "interrupts_per_session_7d") > 1.49 && cs_f64(ns_ov, "interrupts_per_session_7d") < 1.51 &&
-		cs_int(ns_ov, "recall_hits_7d") == 5 && cs_int(ns_ov, "recall_decay_candidates") == 3, "Atlas_Overview north_star")
+		curj_int(ns_ov, "recall_hits_7d") == 5 && curj_int(ns_ov, "recall_decay_candidates") == 3, "Atlas_Overview north_star")
 
 	// Gate 1: First curator run is strictly report-only even with apply_archival=true.
 	r1 := run_command(Curator_Report{apply_archival = true}, ui)
@@ -172,8 +172,8 @@ curator_decay_invariants_recall_lifecycle_and_north_star :: proc(t: ^testing.T) 
 	o1 := cs_obj(t, r1.data)
 	rd1 := cs_sub(o1, "recall_decay")
 	md1 := cs_s(o1["report_md"])
-	testing.expect(t, cs_bool(o1, "first_run_report_only") && !cs_bool(o1, "applied_archival") &&
-		cs_int(rd1, "candidates") == 3 && cs_int(rd1, "archived") == 0, "first run report-only")
+	testing.expect(t, curj_bool(o1, "first_run_report_only") && !curj_bool(o1, "applied_archival") &&
+		curj_int(rd1, "candidates") == 3 && curj_int(rd1, "archived") == 0, "first run report-only")
 	testing.expect(t, strings.contains(md1, "7d: 4 sessions, 25.0% error streak (>=3), 25.0% identical retry streak (>=3), 1.50 interrupts/session") &&
 		strings.contains(md1, "30d: 5 sessions, 40.0% error streak (>=3), 20.0% identical retry streak (>=3), 2.00 interrupts/session") &&
 		strings.contains(md1, "Helped 5 times this week") && strings.contains(md1, id_exposed) && strings.contains(md1, "deploy-check") &&
@@ -188,7 +188,7 @@ curator_decay_invariants_recall_lifecycle_and_north_star :: proc(t: ^testing.T) 
 	if !testing.expectf(t, r_p.ok, "paused curator_report: %s", r_p.error) do return
 	op := cs_obj(t, r_p.data)
 	rdp := cs_sub(op, "recall_decay")
-	testing.expect(t, cs_int(rdp, "archived") == 0 && cs_bool(rdp, "archival_paused") &&
+	testing.expect(t, curj_int(rdp, "archived") == 0 && curj_bool(rdp, "archival_paused") &&
 		strings.contains(cs_s(op["report_md"]), "Recall decay archival skipped: Atlas learning is off or paused."), "paused gate")
 	paused_blocked += 1
 
@@ -199,14 +199,14 @@ curator_decay_invariants_recall_lifecycle_and_north_star :: proc(t: ^testing.T) 
 	if !testing.expectf(t, r2.ok, "active curator_report: %s", r2.error) do return
 	o2 := cs_obj(t, r2.data)
 	rd2 := cs_sub(o2, "recall_decay")
-	items2 := cs_arr(rd2, "items")
-	testing.expect(t, cs_bool(o2, "applied_archival") && cs_int(rd2, "candidates") == 3 &&
-		cs_int(rd2, "archived") == 2 && cs_int(rd2, "deferred_files") == 1 && len(items2) == 3 &&
+	items2 := curj_arr(rd2, "items")
+	testing.expect(t, curj_bool(o2, "applied_archival") && curj_int(rd2, "candidates") == 3 &&
+		curj_int(rd2, "archived") == 2 && curj_int(rd2, "deferred_files") == 1 && len(items2) == 3 &&
 		strings.contains(cs_s(o2["report_md"]), "Deferred 1 additional recall file(s) to the next curator run"), "1-file-per-run batch & deferral")
-	cid_1 := u64(cs_int(cs_elem(items2, 0), "change_id"))
-	cid_2 := u64(cs_int(cs_elem(items2, 1), "change_id"))
+	cid_1 := u64(curj_int(cs_elem(items2, 0), "change_id"))
+	cid_2 := u64(curj_int(cs_elem(items2, 1), "change_id"))
 	proj_item := cs_elem(items2, 2)
-	testing.expect(t, cid_1 > 0 && cid_1 == cid_2 && !cs_bool(proj_item, "archived") && cs_int(proj_item, "change_id") == 0, "shared change_id & deferred item")
+	testing.expect(t, cid_1 > 0 && cid_1 == cid_2 && !curj_bool(proj_item, "archived") && curj_int(proj_item, "change_id") == 0, "shared change_id & deferred item")
 	testing.expect_value(t, ledger_count_recent_changes(.Memory, 86400, exclude_user = true), agent_writes_before)
 	batched += 1; deferred += 1
 
@@ -267,14 +267,14 @@ curator_decay_invariants_recall_lifecycle_and_north_star :: proc(t: ^testing.T) 
 		testing.expectf(t, r_dup1.ok, "duplicate-id report-only failed: %s", r_dup1.error)
 		if r_dup1.ok {
 			od1 := cs_obj(t, r_dup1.data)
-			testing.expect(t, cs_int(cs_sub(od1, "recall_decay"), "candidates") == 2 &&
-				len(cs_arr(od1, "promote_to_l0")) == 2 &&
-				cs_bool(cs_sub(cs_sub(od1, "loaded_health"), "user"), "at_warn"), "all duplicate-ID report sections populated")
+			testing.expect(t, curj_int(cs_sub(od1, "recall_decay"), "candidates") == 2 &&
+				len(curj_arr(od1, "promote_to_l0")) == 2 &&
+				curj_bool(cs_sub(cs_sub(od1, "loaded_health"), "user"), "at_warn"), "all duplicate-ID report sections populated")
 		}
 		r_dup2 := run_command(Curator_Report{apply_archival = true}, ui)
 		testing.expectf(t, r_dup2.ok, "duplicate-id apply_archival failed: %s", r_dup2.error)
 		if r_dup2.ok {
-			testing.expect_value(t, cs_int(cs_sub(cs_obj(t, r_dup2.data), "recall_decay"), "archived"), 2)
+			testing.expect_value(t, curj_int(cs_sub(cs_obj(t, r_dup2.data), "recall_decay"), "archived"), 2)
 		}
 	}
 
@@ -361,7 +361,7 @@ curator_decay_quarantine_guardrails_shared_budget_and_undo :: proc(t: ^testing.T
 	md1 := cs_s(o1["report_md"])
 	q_pos := strings.index(md1, "## Holdout Outcome Attribution & Quarantine")
 	q_sec := q_pos >= 0 ? md1[q_pos:] : ""
-	testing.expect(t, cs_int(q1, "candidates") == 1 && cs_int(q1, "archived") == 0 && strings.contains(q_sec, id_harmful), q_sec)
+	testing.expect(t, curj_int(q1, "candidates") == 1 && curj_int(q1, "archived") == 0 && strings.contains(q_sec, id_harmful), q_sec)
 	rejected_non_qual := 0
 	for row in cases {
 		if !row.expect_quarantine {
@@ -377,14 +377,14 @@ curator_decay_quarantine_guardrails_shared_budget_and_undo :: proc(t: ^testing.T
 	o2 := cs_obj(t, r2.data)
 	q2 := cs_sub(o2, "quarantine")
 	rd2 := cs_sub(o2, "recall_decay")
-	q_items := cs_arr(q2, "items")
-	if !testing.expect(t, cs_int(q2, "candidates") == 1 && cs_int(q2, "archived") == 1 && len(q_items) == 1 &&
-		cs_int(rd2, "archived") == 0 && cs_int(rd2, "deferred_files") == 1, "quarantine + deferred decay") {
+	q_items := curj_arr(q2, "items")
+	if !testing.expect(t, curj_int(q2, "candidates") == 1 && curj_int(q2, "archived") == 1 && len(q_items) == 1 &&
+		curj_int(rd2, "archived") == 0 && curj_int(rd2, "deferred_files") == 1, "quarantine + deferred decay") {
 		return
 	}
 	q_item := cs_elem(q_items, 0)
-	cid_q := u64(cs_int(q_item, "change_id"))
-	testing.expect(t, cs_s(q_item["id"]) == id_harmful && cs_bool(q_item, "archived") && cid_q > 0, "quarantine item")
+	cid_q := u64(curj_int(q_item, "change_id"))
+	testing.expect(t, cs_s(q_item["id"]) == id_harmful && curj_bool(q_item, "archived") && cid_q > 0, "quarantine item")
 
 	lesson_after := cs_read(lesson_path)
 	testing.expect(t, !strings.contains(lesson_after, id_harmful), "harmful removed")
@@ -407,8 +407,8 @@ curator_decay_quarantine_guardrails_shared_budget_and_undo :: proc(t: ^testing.T
 	if !testing.expectf(t, r3.ok, "third report: %s", r3.error) do return
 	o3 := cs_obj(t, r3.data)
 	q3, rd3 := cs_sub(o3, "quarantine"), cs_sub(o3, "recall_decay")
-	testing.expect(t, cs_int(q3, "candidates") == 0 && cs_int(q3, "archived") == 0 &&
-		strings.contains(cs_read(lesson_path), id_harmful) && cs_int(rd3, "archived") == 1, "prior undo honored & deferred decay drained")
+	testing.expect(t, curj_int(q3, "candidates") == 0 && curj_int(q3, "archived") == 0 &&
+		strings.contains(cs_read(lesson_path), id_harmful) && curj_int(rd3, "archived") == 1, "prior undo honored & deferred decay drained")
 }
 
 // 3. Memory_Open exposure recording + secret redaction, Promote-to-L0 threshold matrix
@@ -442,7 +442,7 @@ curator_decay_promote_loaded_health_and_search_telemetry :: proc(t: ^testing.T) 
 	search_id :: proc(t: ^testing.T, q: string) -> string {
 		r := run_command(Memory_Search{query = q, kind = "memory"}, Caller{kind = .UI})
 		testing.expectf(t, r.ok, "search %q: %s", q, r.error)
-		hits := cs_arr(cs_obj(t, r.data), "hits")
+		hits := curj_arr(cs_obj(t, r.data), "hits")
 		if !testing.expectf(t, len(hits) > 0, "no hit for %q", q) do return ""
 		return cs_s(cs_elem(hits, 0)["id"])
 	}
@@ -489,17 +489,17 @@ curator_decay_promote_loaded_health_and_search_telemetry :: proc(t: ^testing.T) 
 	if !testing.expectf(t, r_rep.ok, "curator_report: %s", r_rep.error) do return
 	o_rep := cs_obj(t, r_rep.data)
 
-	promos := cs_arr(o_rep, "promote_to_l0")
+	promos := curj_arr(o_rep, "promote_to_l0")
 	testing.expect_value(t, len(promos), 2)
 	seen_hot, seen_pref := false, false
 	for _, idx in promos {
 		po := cs_elem(promos, idx)
 		switch cs_s(po["id"]) {
 		case id_hot:
-			testing.expect(t, cs_s(po["suggested_to"]) == "memory" && cs_int(po, "hits") >= 3 && cs_int(po, "open_hits") >= 3 && cs_int(po, "distinct_days") >= 2, "hot fact promo")
+			testing.expect(t, cs_s(po["suggested_to"]) == "memory" && curj_int(po, "hits") >= 3 && curj_int(po, "open_hits") >= 3 && curj_int(po, "distinct_days") >= 2, "hot fact promo")
 			seen_hot = true
 		case id_hot_pref:
-			testing.expect(t, cs_s(po["suggested_to"]) == "user" && cs_int(po, "hits") >= 3 && cs_int(po, "distinct_days") >= 2, "hot pref promo")
+			testing.expect(t, cs_s(po["suggested_to"]) == "user" && curj_int(po, "hits") >= 3 && curj_int(po, "distinct_days") >= 2, "hot pref promo")
 			seen_pref = true
 		}
 	}
@@ -509,16 +509,16 @@ curator_decay_promote_loaded_health_and_search_telemetry :: proc(t: ^testing.T) 
 
 	// Loaded capacity health.
 	lu := cs_sub(cs_sub(o_rep, "loaded_health"), "user")
-	oldest := cs_arr(lu, "oldest_unlocked")
-	testing.expect(t, cs_bool(lu, "at_warn") && cs_int(lu, "cap") == MEMORY_USER_CAP &&
-		cs_int(lu, "entry_count") == 3 && cs_int(lu, "unlocked_count") == 2 && len(oldest) == 2 &&
+	oldest := curj_arr(lu, "oldest_unlocked")
+	testing.expect(t, curj_bool(lu, "at_warn") && curj_int(lu, "cap") == MEMORY_USER_CAP &&
+		curj_int(lu, "entry_count") == 3 && curj_int(lu, "unlocked_count") == 2 && len(oldest) == 2 &&
 		cs_s(cs_elem(oldest, 0)["id"]) == id_u_old && cs_s(cs_elem(oldest, 1)["id"]) == id_u_new, "loaded health oldest_unlocked")
 
 	// Search health 7d & 30d.
 	sh := cs_sub(o_rep, "search_health")
 	w7, w30 := cs_sub(sh, "w7"), cs_sub(sh, "w30")
-	testing.expect(t, cs_int(w7, "searches") == 4 && cs_int(w7, "zero_hits") == 1 && cs_int(w7, "opens") == 2 && cs_int(w7, "p95_latency_ms") == 100 &&
-		cs_int(w30, "searches") == 5 && cs_int(w30, "zero_hits") == 2 && cs_int(w30, "opens") == 3 && cs_int(w30, "p95_latency_ms") == 250, "search health windows")
+	testing.expect(t, curj_int(w7, "searches") == 4 && curj_int(w7, "zero_hits") == 1 && curj_int(w7, "opens") == 2 && curj_int(w7, "p95_latency_ms") == 100 &&
+		curj_int(w30, "searches") == 5 && curj_int(w30, "zero_hits") == 2 && curj_int(w30, "opens") == 3 && curj_int(w30, "p95_latency_ms") == 250, "search health windows")
 
 	// Markdown sections & non-claims + no curator-latest.md.
 	md := cs_s(o_rep["report_md"])
@@ -552,7 +552,7 @@ curator_decay_open_isolation_legacy_order_and_log_truncation :: proc(t: ^testing
 	testing.expect(t, run_command(Memory_Rebuild{full = true}, ui).ok)
 
 	r_sa := run_command(Memory_Search{query = "UniqueNeedleA111", kind = "memory"}, ui)
-	hits_a := cs_arr(cs_obj(t, r_sa.data), "hits")
+	hits_a := curj_arr(cs_obj(t, r_sa.data), "hits")
 	if !testing.expect(t, r_sa.ok && len(hits_a) > 0, "search A") do return
 	chunk_a := cs_s(cs_elem(hits_a, 0)["id"])
 
@@ -619,7 +619,7 @@ curator_decay_open_isolation_legacy_order_and_log_truncation :: proc(t: ^testing
 			r_sh := run_command(Curator_Report{apply_archival = false}, ui)
 			o_sh := cs_obj(t, r_sh.data)
 			sh_o := cs_sub(o_sh, "search_health")
-			testing.expect(t, r_sh.ok && cs_bool(cs_sub(sh_o, "w7"), "window_truncated") && cs_bool(cs_sub(sh_o, "w30"), "window_truncated") &&
+			testing.expect(t, r_sh.ok && curj_bool(cs_sub(sh_o, "w7"), "window_truncated") && curj_bool(cs_sub(sh_o, "w30"), "window_truncated") &&
 				strings.contains(cs_s(o_sh["report_md"]), "[window truncated by log rotation]"), "window_truncated JSON & markdown")
 		}
 		trunc_hit += 1

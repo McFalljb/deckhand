@@ -157,13 +157,13 @@ cs_obj :: proc(t: ^testing.T, raw: string, max_depth := 0) -> json.Object {
 }
 
 @(private = "package")
-cs_int  :: proc(o: json.Object, k: string) -> int        { if v, ok := o[k].(json.Integer); ok do return int(v); return -1 }
+curj_int  :: proc(o: json.Object, k: string) -> int        { if v, ok := o[k].(json.Integer); ok do return int(v); return -1 }
 @(private = "package")
-cs_bool :: proc(o: json.Object, k: string) -> bool       { if v, ok := o[k].(json.Boolean); ok do return bool(v); return false }
+curj_bool :: proc(o: json.Object, k: string) -> bool       { if v, ok := o[k].(json.Boolean); ok do return bool(v); return false }
 @(private = "package")
 cs_f64  :: proc(o: json.Object, k: string) -> f64        { if v, ok := o[k].(json.Float); ok do return f64(v); if v, ok := o[k].(json.Integer); ok do return f64(v); return 0 }
 @(private = "package")
-cs_arr  :: proc(o: json.Object, k: string) -> json.Array { v, _ := o[k].(json.Array); return v }
+curj_arr  :: proc(o: json.Object, k: string) -> json.Array { v, _ := o[k].(json.Array); return v }
 @(private = "package")
 cs_elem :: proc(a: json.Array, i: int) -> json.Object    { if i < 0 || i >= len(a) do return nil; v, _ := a[i].(json.Object); return v }
 @(private = "package")
@@ -334,9 +334,9 @@ curator_sweep_invariants_and_cadence_worker :: proc(t: ^testing.T) {
 	testing.expect_value(t, res.inventory.agent_skills, 1)
 	testing.expect_value(t, res.inventory.papercuts, 1)
 	inv := cs_sub(cs_obj(t, run_command(Atlas_Cases_List{}, ui).data), "curator_inventory")
-	testing.expect_value(t, cs_int(inv, "skills"), 3)
-	testing.expect_value(t, cs_int(inv, "papercuts"), 1)
-	testing.expect_value(t, i64(cs_int(inv, "ts")), now)
+	testing.expect_value(t, curj_int(inv, "skills"), 3)
+	testing.expect_value(t, curj_int(inv, "papercuts"), 1)
+	testing.expect_value(t, i64(curj_int(inv, "ts")), now)
 	ov := run_command(Atlas_Overview{}, ui)
 	testing.expect(t, strings.contains(ov.data, fmt.tprintf(`"curator_inventory":{{"skills":3,"agent_skills":1,"papercuts":1,"ts":%d}}`, now)), ov.data)
 	testing.expect(t, strings.contains(ov.data, `"curator_report_md":""`), "no stale report pointer")
@@ -542,12 +542,12 @@ curator_sweep_verification_verdicts_and_baseline_matrix :: proc(t: ^testing.T) {
 
 	// Receipts in Atlas_Cases_List and Atlas_Overview.
 	rec := cs_sub(cs_obj(t, run_command(Atlas_Cases_List{}, ui).data), "receipts")
-	testing.expect_value(t, cs_int(rec, "verified_count"), 1)
-	items := cs_arr(rec, "items")
+	testing.expect_value(t, curj_int(rec, "verified_count"), 1)
+	items := curj_arr(rec, "items")
 	testing.expect_value(t, len(items), 1)
 	if len(items) == 1 {
 		it, _ := items[0].(json.Object)
-		testing.expect(t, cs_s(it["case_id"]) == c_verified && cs_int(it, "baseline_hits") == 10 && cs_int(it, "post_uses") == 8, "receipt payload")
+		testing.expect(t, cs_s(it["case_id"]) == c_verified && curj_int(it, "baseline_hits") == 10 && curj_int(it, "post_uses") == 8, "receipt payload")
 	}
 	ov := run_command(Atlas_Overview{}, ui)
 	testing.expect(t, ov.ok && strings.contains(ov.data, `"receipts":{"window_days":14,"verified_count":1`), ov.data)
@@ -603,10 +603,10 @@ curator_sweep_case_ownership_receipts_and_hygiene_reopen :: proc(t: ^testing.T) 
 	initial := cs_case(c0)
 	_, _ = atlas_cases_record_verification(initial, "verified", "verified", 0, 0, now_override = now - 60)
 	rec := cs_sub(cs_obj(t, run_command(Atlas_Cases_List{}, ui).data), "receipts")
-	testing.expect_value(t, cs_int(rec, "verified_count"), 1)
-	for it in cs_arr(rec, "items") {
+	testing.expect_value(t, curj_int(rec, "verified_count"), 1)
+	for it in curj_arr(rec, "items") {
 		o, _ := it.(json.Object)
-		testing.expect(t, cs_int(o, "post_uses") >= 5 && cs_s(o["case_id"]) != c0, "zero-run Case excluded from Receipts")
+		testing.expect(t, curj_int(o, "post_uses") >= 5 && cs_s(o["case_id"]) != c0, "zero-run Case excluded from Receipts")
 	}
 	wrote, _ := atlas_cases_record_verification(initial, "regressed", "late", 9, 9, now_override = now)
 	testing.expect(t, !wrote && cs_case(c0).status == "verified", "CAS rejects late verification")
@@ -882,7 +882,7 @@ curator_sweep_dedup_trust_survivor_cap_and_undo :: proc(t: ^testing.T) {
 		testing.expect_value(t, cs_case(p.case_id).status, "unverifiable")
 
 		detail := cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"]))
-		cid := u64(max(cs_int(detail, "change_id"), 0))
+		cid := u64(max(curj_int(detail, "change_id"), 0))
 		ur := run_command(Ledger_Undo{change_id = cid}, ui)
 		testing.expectf(t, cid != 0 && ur.ok, "undo: %s", ur.error)
 		testing.expect(t, cs_read(lesson_path) == lesson_raw && cs_read(archive_path) == archive_raw && cs_read(forgotten_path) == forgotten_raw, "paired undo exact restore")
@@ -909,7 +909,7 @@ curator_sweep_dedup_trust_survivor_cap_and_undo :: proc(t: ^testing.T) {
 		if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
 		after := cs_read(lesson_path)
 		testing.expect(t, strings.contains(after, "mem_aa000001") && (!strings.contains(after, "mem_bb000001") || !strings.contains(after, "mem_bb000002")), after)
-		sk := cs_arr(cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"])), "skipped")
+		sk := curj_arr(cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"])), "skipped")
 		reported := false
 		for x in sk do if strings.contains(cs_s(x), "mem_aa000001") do reported = true
 		testing.expect(t, reported, "skip names duplicate whose survivor changed")
@@ -1027,7 +1027,7 @@ curator_sweep_priority_cap_dead_weight_agents_md_and_refusals :: proc(t: ^testin
 	if !curator_hygiene_cleanup_approve(Pending_Proposal{kind = "hygiene_cleanup", cleanup_op = "bogus_op", cleanup_items = bad_items}, ui).ok do refused += 1
 	if !curator_hygiene_cleanup_approve(Pending_Proposal{kind = "hygiene_cleanup", cleanup_op = "dedup_merge", cleanup_items = bad_items}, ui).ok do refused += 1
 	skip_non_recall := curator_hygiene_cleanup_approve(Pending_Proposal{kind = "hygiene_cleanup", cleanup_op = "archive_stale", cleanup_items = bad_items}, ui)
-	if skip_non_recall.ok && cs_int(cs_obj(t, skip_non_recall.data), "archived") == 0 && len(cs_arr(cs_obj(t, skip_non_recall.data), "skipped")) == 1 do refused += 1
+	if skip_non_recall.ok && curj_int(cs_obj(t, skip_non_recall.data), "archived") == 0 && len(curj_arr(cs_obj(t, skip_non_recall.data), "skipped")) == 1 do refused += 1
 	// Symlinked recall file must never be followed during scan.
 	secret_out := fmt.tprintf("%s/outside.md", env.root)
 	cs_write(t, secret_out, "- [kind:project v:1 src:agent] Outside symlink target <!-- ^mem_59000001 -->\n")
@@ -1144,8 +1144,8 @@ curator_sweep_migration_keyed_lessons_multi_file_and_promote_undo :: proc(t: ^te
 		ar := run_command(Proposal_Approve{id = p.id}, ui)
 		if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
 		detail := cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"]))
-		skipped := cs_arr(detail, "skipped")
-		testing.expect(t, cs_int(detail, "archived") == 3 && cs_int(detail, "promoted") == 1 &&
+		skipped := curj_arr(detail, "skipped")
+		testing.expect(t, curj_int(detail, "archived") == 3 && curj_int(detail, "promoted") == 1 &&
 			cs_s(detail["promote_undo"]) == "move back to undo" && len(skipped) == 1 &&
 			strings.contains(cs_s(skipped[0]), "mem_f2000001"), ar.data)
 		testing.expect(t, cs_read(lesson_path) == lesson_edited && strings.contains(cs_read(memory_path), "mem_f5000001") &&
@@ -1157,10 +1157,10 @@ curator_sweep_migration_keyed_lessons_multi_file_and_promote_undo :: proc(t: ^te
 		// Idempotent direct retry: already-archived items count as done, nothing rewritten.
 		again := curator_hygiene_cleanup_approve(p, ui)
 		ad := cs_obj(t, again.data)
-		testing.expect(t, again.ok && cs_int(ad, "archived") == 0 && cs_int(ad, "already_archived") == 3 && cs_read(archive_path) == arch, again.data)
+		testing.expect(t, again.ok && curj_int(ad, "archived") == 0 && curj_int(ad, "already_archived") == 3 && cs_read(archive_path) == arch, again.data)
 
 		// Single Ledger_Undo restores archived notes across fact.md + project.md + ARCHIVE.md while keeping promoted note in MEMORY.md.
-		cid := u64(max(cs_int(detail, "change_id"), 0))
+		cid := u64(max(curj_int(detail, "change_id"), 0))
 		ur := run_command(Ledger_Undo{change_id = cid}, ui)
 		testing.expectf(t, cid > 0 && ur.ok, "undo: %s", ur.error)
 		testing.expect(t, cs_read(fact_path) == fact_arch && cs_read(project_path) == project_raw &&
@@ -1227,8 +1227,8 @@ curator_sweep_edit_histories :: proc(t: ^testing.T) {
 			r := run_command(Proposal_Approve{id = p.id}, ui)
 			if !testing.expectf(t, r.ok, "approve %v: %s", steps, r.error) do return
 			detail := cs_obj(t, cs_s(cs_obj(t, r.data)["detail"]))
-			change := u64(max(cs_int(detail, "change_id"), 0))
-			if !testing.expectf(t, cs_int(detail, "archived") == moved && len(cs_arr(detail, "skipped")) == 2 - moved &&
+			change := u64(max(curj_int(detail, "change_id"), 0))
+			if !testing.expectf(t, curj_int(detail, "archived") == moved && len(curj_arr(detail, "skipped")) == 2 - moved &&
 				(change > 0) == (moved > 0), "approve %v: want %d moved, got %s", steps, moved, r.data) {return}
 			old_id = p.id
 			retry := run_command(Proposal_Approve{id = old_id}, ui)
@@ -1285,7 +1285,7 @@ curator_sweep_edit_histories :: proc(t: ^testing.T) {
 		if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
 		detail := cs_obj(t, cs_s(cs_obj(t, ar.data)["detail"]))
 		_, still := cs_pending("migrate_recall")
-		testing.expect(t, cs_int(detail, "archived") == 0 && len(cs_arr(detail, "skipped")) == 1 && cs_int(detail, "change_id") <= 0 && !still, ar.data)
+		testing.expect(t, curj_int(detail, "archived") == 0 && len(curj_arr(detail, "skipped")) == 1 && curj_int(detail, "change_id") <= 0 && !still, ar.data)
 		if investigate {
 			mid := cs_case(p.case_id)
 			testing.expect(t, mid.status == "investigating" && mid.linked_proposal_id == "", "link cleared during investigation")
@@ -1466,11 +1466,11 @@ curator_sweep_mixed_cleanup_boundary_matrix :: proc(t: ^testing.T) {
 		body := cs_read(ledger_file_path())
 		testing.expect(t, json_shape_ok(body, 24_511) && !json_shape_ok(body, 24_510), "last readable shape")
 		detail := cs_obj(t, cs_s(cs_obj(t, r.data)["detail"]))
-		testing.expect_value(t, cs_int(detail, "archived"), 1)
-		testing.expect_value(t, cs_int(detail, migration ? "promoted" : "skills_archived"), 2)
+		testing.expect_value(t, curj_int(detail, "archived"), 1)
+		testing.expect_value(t, curj_int(detail, migration ? "promoted" : "skills_archived"), 2)
 		testing.expect_value(t, cs_case(p.case_id).applied_change_id, u64(migration ? 1009 : 1004))
 		if migration {
-			testing.expect_value(t, len(cs_arr(detail, "skipped")), 1)
+			testing.expect_value(t, len(curj_arr(detail, "skipped")), 1)
 			testing.expect_value(t, cs_read(m.fact), "- [kind:fact v:2 src:user] Visitors now sign in upstairs <!-- ^mem_a1000004 -->\n")
 			for id in ([]string{"mem_a1000002", "mem_a1000003"}) do testing.expect(t, strings.contains(cs_read(m.loaded), id), id)
 		} else {
@@ -1550,7 +1550,7 @@ curator_sweep_mixed_cleanup_undo_and_partial_failure_matrix :: proc(t: ^testing.
 			r2 := run_command(Proposal_Approve{id = p.id}, ui)
 			if !testing.expectf(t, r2.ok, "retry approve: %s", r2.error) do return
 			d2 := cs_obj(t, cs_s(cs_obj(t, r2.data)["detail"]))
-			testing.expect(t, cs_int(d2, "archived") == 0 && cs_int(d2, "already_archived") == 1 && cs_int(d2, "skills_archived") == 1, r2.data)
+			testing.expect(t, curj_int(d2, "archived") == 0 && curj_int(d2, "already_archived") == 1 && curj_int(d2, "skills_archived") == 1, r2.data)
 			testing.expect(t, strings.contains(cs_read(m.other), "status: archived"), "idle-two archived on retry")
 			_, pending := cs_pending(p.cleanup_op)
 			testing.expect(t, !pending, "card removed on retry")

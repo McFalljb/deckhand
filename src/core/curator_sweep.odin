@@ -217,7 +217,7 @@ Curator_Sweep_Result :: struct {
 	staged_case_ids:  [dynamic]string,
 }
 
-@(private = "file")
+@(private = "package")
 Curator_Hygiene_Candidate :: struct {
 	priority:    int,
 	case_id:     string,
@@ -290,11 +290,17 @@ curator_sweep_run :: proc(opts: Curator_Sweep_Opts) -> (res: Curator_Sweep_Resul
 		res.skipped_reason = "cancelled"
 		return res, ""
 	}
+	when ODIN_TEST {
+		if cerr := curator_hygiene_candidates_check(cands[:], res.first_scan); cerr != "" do return res, cerr
+	}
 	if serr := curator_sync_hygiene_cases(cands[:], now, &res); serr != "" do return res, serr
 
 	if _, terr := atlas_cases_set_last_curator_scan_ts(now); terr != "" do return res, terr
 	res.ran = true
 	res.next_due_s = now + CURATOR_SWEEP_INTERVAL_SECS
+	when ODIN_TEST {
+		if rerr := curator_sweep_result_check(res, now); rerr != "" do return res, rerr
+	}
 	return res, ""
 }
 
@@ -644,7 +650,7 @@ curator_parse_item :: proc(s: string) -> (it: Curator_Item, ok: bool) {
 	return Curator_Item{action = parts[0], id = parts[1], version = v, arg = parts[3]}, parts[0] != ""
 }
 
-@(private = "file")
+@(private = "package")
 curator_recall_rel_ok :: proc(rel: string) -> bool {
 	for k in CURATOR_RECALL_KINDS {
 		if rel == fmt.tprintf("recall/%s.md", k) do return true
@@ -1387,12 +1393,260 @@ curator_write_outcome :: proc(b: ^strings.Builder, op: string, out: Curator_Arch
 	strings.write_byte(b, ']')
 }
 
-@(private = "file")
+@(private = "package")
 Curator_Group :: struct {
 	action:  enum {Promote, Archive, Skill},
 	edits:   []Ledger_File_Edit,
 	primary: int,
 	plan:    Ledger_File_Plan,
+}
+
+// Pure read-only structural invariants for sweep results, hygiene candidates, and
+// prepared mixed-cleanup execution groups (never mutates state or disk).
+@(private = "package")
+curator_sweep_result_check :: proc(res: Curator_Sweep_Result, now_s: i64 = 0) -> string {
+	if !res.ran {
+		switch res.skipped_reason {
+		case "learning_off":
+			if res.next_due_s != 0 || res.hygiene_cases != 0 || res.cards_staged != 0 || len(res.staged_case_ids) != 0 {
+				return "learning_off sweep returned work"
+			}
+		case "not_due":
+			if (now_s > 0 && res.next_due_s <= now_s) || res.hygiene_cases != 0 || res.cards_staged != 0 || len(res.staged_case_ids) != 0 {
+				return "not_due sweep returned invalid next_due_s or work"
+			}
+		case "cancelled":
+			if res.cards_staged != 0 || len(res.staged_case_ids) != 0 {
+				return "cancelled sweep staged cards"
+			}
+		case:
+			return "non-running sweep missing valid skipped_reason"
+		}
+		if res.verified < 0 || res.no_effect < 0 || res.regressed < 0 || res.inconclusive < 0 || res.unverifiable < 0 || res.awaiting < 0 {
+			return "negative verification counter on skipped sweep"
+		}
+		return ""
+	}
+	if res.skipped_reason != "" do return "ran sweep carried skipped_reason"
+	if res.next_due_s <= 0 || (now_s > 0 && res.next_due_s != now_s + CURATOR_SWEEP_INTERVAL_SECS) {
+		return "ran sweep next_due_s mismatch"
+	}
+	if res.inventory.ts <= 0 || res.inventory.skills < 0 || res.inventory.agent_skills < 0 ||
+	   res.inventory.agent_skills > res.inventory.skills || res.inventory.papercuts < 0 {
+		return "invalid sweep inventory"
+	}
+	if res.verified < 0 || res.no_effect < 0 || res.regressed < 0 || res.inconclusive < 0 ||
+	   res.unverifiable < 0 || res.awaiting < 0 || res.hygiene_cases < 0 || res.cards_staged < 0 {
+		return "negative sweep counter"
+	}
+	if res.cards_staged > CURATOR_SWEEP_MAX_CARDS || res.cards_staged > res.hygiene_cases {
+		return "staged cards exceed cap or hygiene cases"
+	}
+	if len(res.staged_case_ids) != res.cards_staged do return "staged_case_ids count mismatch"
+	seen := make(map[string]bool, len(res.staged_case_ids), context.temp_allocator)
+	for cid in res.staged_case_ids {
+		if cid == "" || seen[cid] do return "empty or duplicate staged_case_id"
+		seen[cid] = true
+	}
+	return ""
+}
+
+@(private = "package")
+curator_hygiene_candidates_check :: proc(cands: []Curator_Hygiene_Candidate, first_scan: bool) -> string {
+	seen_cases := make(map[string]bool, len(cands), context.temp_allocator)
+	for c in cands {
+		if c.case_id == "" || seen_cases[c.case_id] do return "empty or duplicate hygiene case_id"
+		seen_cases[c.case_id] = true
+		if c.priority < CURATOR_HYGIENE_PRIO_MIGRATION || c.priority > CURATOR_HYGIENE_PRIO_KEYED_LESSON {
+			return "invalid hygiene priority"
+		}
+		if c.items <= 0 || c.proposal.signature == "" do return "invalid hygiene candidate counts or signature"
+		p := c.proposal
+		switch p.kind {
+		case "hygiene_cleanup":
+			if len(p.cleanup_targets) > CURATOR_CARD_MAX_TARGETS || len(p.cleanup_items) > CURATOR_CARD_MAX_CLEANUP_ITEMS {
+				return "hygiene cleanup exceeds reload caps"
+			}
+			switch p.cleanup_op {
+			case "dedup_merge":
+				if c.priority != CURATOR_HYGIENE_PRIO_DEDUP || len(p.cleanup_items) < 3 {
+					return "invalid dedup candidate"
+				}
+				f_it, f_ok := curator_parse_item(p.cleanup_items[0])
+				if !f_ok || f_it.action != "file" || !curator_recall_rel_ok(f_it.arg) {
+					return "dedup card missing valid recall file header"
+				}
+				keeps := make(map[string]bool, 8, context.temp_allocator)
+				arch_ids := make(map[string]bool, len(p.cleanup_targets), context.temp_allocator)
+				for raw in p.cleanup_items[1:] {
+					it, ok := curator_parse_item(raw)
+					if !ok || !memory_id_ok(it.id) do return "malformed dedup item"
+					switch it.action {
+					case "keep":
+						keeps[it.id] = true
+					case "archive":
+						if !keeps[it.arg] || it.id == it.arg || arch_ids[it.id] {
+							return "invalid dedup archive survivor or duplicate target"
+						}
+						arch_ids[it.id] = true
+					case:
+						return "unexpected dedup item action"
+					}
+				}
+				if len(arch_ids) != len(p.cleanup_targets) || len(p.cleanup_targets) != c.items {
+					return "dedup target count mismatch"
+				}
+				for tg, i in p.cleanup_targets {
+					if !arch_ids[tg] || (i > 0 && p.cleanup_targets[i - 1] >= tg) {
+						return "dedup targets unsorted or mismatched"
+					}
+				}
+			case "archive_stale":
+				if c.priority != CURATOR_HYGIENE_PRIO_DEAD_WEIGHT || len(p.cleanup_items) != c.items ||
+				   len(p.cleanup_targets) != c.items || c.items > CURATOR_CARD_MAX_ITEMS {
+					return "invalid archive_stale candidate counts"
+				}
+				seen_tg := make(map[string]bool, c.items, context.temp_allocator)
+				for raw, i in p.cleanup_items {
+					it, ok := curator_parse_item(raw)
+					if !ok do return "malformed archive_stale item"
+					tg := p.cleanup_targets[i]
+					if tg == "" || seen_tg[tg] do return "duplicate archive_stale target"
+					seen_tg[tg] = true
+					switch it.action {
+					case "archive":
+						if !memory_id_ok(it.id) || !curator_recall_rel_ok(it.arg) || tg != it.id {
+							return "invalid archive_stale recall item"
+						}
+					case "skill":
+						if !skill_name_ok(it.id) || tg != fmt.tprintf("skill:%s", it.id) {
+							return "invalid archive_stale skill item"
+						}
+					case:
+						return "unexpected archive_stale action"
+					}
+				}
+			case "migrate_recall":
+				if !first_scan || c.priority != CURATOR_HYGIENE_PRIO_MIGRATION ||
+				   len(p.cleanup_items) != c.items || c.items > CURATOR_CARD_MAX_ITEMS {
+					return "invalid migrate_recall candidate"
+				}
+				seen_ids := make(map[string]bool, c.items, context.temp_allocator)
+				n_arch := 0
+				for raw in p.cleanup_items {
+					it, ok := curator_parse_item(raw)
+					if !ok || !memory_id_ok(it.id) || seen_ids[it.id] {
+						return "malformed or duplicate migrate_recall item"
+					}
+					seen_ids[it.id] = true
+					switch it.action {
+					case "archive":
+						if !curator_recall_rel_ok(it.arg) do return "migrate_recall archive outside recall"
+						if n_arch >= len(p.cleanup_targets) || p.cleanup_targets[n_arch] != it.id {
+							return "migrate_recall cleanup_targets mismatch"
+						}
+						n_arch += 1
+					case "promote":
+						if it.arg != "user" && it.arg != "memory" do return "invalid migrate_recall promote target"
+					case:
+						return "unexpected migrate_recall action"
+					}
+				}
+				if n_arch != len(p.cleanup_targets) do return "migrate_recall archive target count mismatch"
+			case:
+				return "unknown hygiene cleanup_op"
+			}
+		case "agents_md_promo":
+			if c.priority != CURATOR_HYGIENE_PRIO_AGENTS_MD || c.items < CURATOR_AGENTS_MD_MIN_LESSONS ||
+			   p.promo_project_root == "" || p.promo_expected_digest == "" || len(p.promo_mem_ids) != c.items {
+				return "invalid agents_md_promo candidate"
+			}
+		case "triggered_lesson":
+			if c.priority != CURATOR_HYGIENE_PRIO_KEYED_LESSON || c.items != 1 ||
+			   !memory_trigger_valid(p.trigger_kind, p.trigger_key) || p.mem_kind != "lesson" {
+				return "invalid triggered_lesson candidate"
+			}
+		case:
+			return "unknown hygiene proposal kind"
+		}
+	}
+	return ""
+}
+
+@(private = "package")
+curator_cleanup_groups_check :: proc(op: string, groups: []Curator_Group) -> string {
+	phase := 0 // 0=Promote, 1=Archive, 2=Skill
+	archive_groups := 0
+	seen_skills := make(map[string]bool, len(groups), context.temp_allocator)
+	seen_skill_paths := make(map[string]bool, len(groups), context.temp_allocator)
+	for g in groups {
+		if len(g.edits) == 0 || g.primary < 0 || g.primary >= len(g.edits) {
+			return "cleanup group has empty edits or out-of-range primary"
+		}
+		switch g.action {
+		case .Promote:
+			if op != "migrate_recall" || phase > 0 do return "promote group out of order or unsupported op"
+		case .Archive:
+			if (op != "dedup_merge" && op != "migrate_recall" && op != "archive_stale") || phase > 1 || archive_groups > 0 {
+				return "archive group out of order, duplicate, or unsupported op"
+			}
+			phase = 1
+			archive_groups += 1
+		case .Skill:
+			if op != "archive_stale" do return "skill group on non-archive_stale op"
+			phase = 2
+		}
+		seen_paths := make(map[string]bool, len(g.edits), context.temp_allocator)
+		for e in g.edits {
+			if e.item.path == "" do return "cleanup edit missing path"
+			if strings.has_suffix(e.item.path, "/FORGOTTEN.md") do return "cleanup edit targets FORGOTTEN.md"
+			if seen_paths[e.item.path] do return "duplicate file path inside cleanup group"
+			seen_paths[e.item.path] = true
+			if g.action == .Skill {
+				if e.item.id == "" || seen_skills[e.item.id] || seen_skill_paths[e.item.path] {
+					return "duplicate or empty skill edit across cleanup groups"
+				}
+				seen_skills[e.item.id] = true
+				seen_skill_paths[e.item.path] = true
+			}
+		}
+	}
+	return ""
+}
+
+// Read-only cross-store consistency check for persisted Hygiene Cases and pending Inbox cards.
+@(private = "package")
+curator_sweep_store_check :: proc() -> string {
+	snap, perr := pending_proposals_snapshot(context.temp_allocator)
+	if perr != "" do return perr
+	pending_by_id := make(map[string]Pending_Proposal, len(snap), context.temp_allocator)
+	for p in snap do pending_by_id[p.id] = p
+
+	cases, lerr := atlas_cases_list("", "hygiene", context.temp_allocator)
+	if lerr != "" do return lerr
+	seen := make(map[string]bool, len(cases), context.temp_allocator)
+	live_ready := 0
+	for c in cases {
+		if c.case_id == "" || seen[c.case_id] do return "empty or duplicate hygiene case_id in store"
+		seen[c.case_id] = true
+		if c.source_kind != "hygiene" || c.severity_tier != ATLAS_CASE_TIER_HYGIENE {
+			return "hygiene case has invalid source_kind or severity_tier"
+		}
+		switch c.status {
+		case "observed":
+			if c.linked_proposal_id != "" do return "observed hygiene case retains linked_proposal_id"
+		case "change_ready":
+			if c.linked_proposal_id == "" do return "change_ready hygiene case missing linked_proposal_id"
+			if p, has := pending_by_id[c.linked_proposal_id]; has {
+				if p.case_id != c.case_id do return "pending card case_id mismatch with hygiene case"
+				live_ready += 1
+			}
+		case "applied":
+			if c.applied_ts <= 0 do return "applied hygiene case missing applied_ts"
+		}
+	}
+	if live_ready > CURATOR_SWEEP_MAX_CARDS do return "live change_ready hygiene cards exceed CURATOR_SWEEP_MAX_CARDS"
+	return ""
 }
 
 // Approve only the eligible items. Keep both producer locks outside the
@@ -1467,6 +1721,10 @@ curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> 
 				append(&groups, Curator_Group{action = .Skill, edits = edits})
 			}
 		}
+	}
+
+	when ODIN_TEST {
+		if gerr := curator_cleanup_groups_check(p.cleanup_op, groups[:]); gerr != "" do return fail(gerr)
 	}
 
 	if len(groups) > 0 {

@@ -1411,6 +1411,228 @@ Curator_Report_Data :: struct {
 	report_md:               string,
 }
 
+// Pure read-only structural invariants over Curator_Report_Data (never mutates state or disk).
+@(private = "package")
+curator_report_check :: proc(rep: Curator_Report_Data) -> string {
+	if rep.generated_ts <= 0 do return "invalid generated_ts"
+	if rep.first_run_report_only && rep.applied_archival do return "first run applied archival"
+	if !rep.applied_archival {
+		if rep.marked_stale_count != 0 || rep.archived_count != 0 || rep.mods_archived_count != 0 ||
+		   rep.recall_archived_count != 0 || rep.quarantine_archived_count != 0 {
+			return "report-only run recorded archival mutations"
+		}
+	}
+	if rep.recall_archival_paused && (rep.recall_archived_count != 0 || rep.quarantine_archived_count != 0) {
+		return "paused learning archived recall or quarantine entries"
+	}
+
+	// Skills summary accounting & protection invariants.
+	sk_stale, sk_marked, sk_arch_cand, sk_archived := 0, 0, 0, 0
+	for sk, i in rep.skills {
+		if sk.name == "" || (i > 0 && rep.skills[i - 1].name >= sk.name) {
+			return "skills unsorted or duplicate"
+		}
+		if sk.idle_days < 0 || sk.usage_count < 0 || sk.usage_events < 0 do return "negative skill counters"
+		protected := sk.created_by != "agent" || sk.pinned || sk.locked
+		if protected && sk.lifecycle_flag != "" do return "protected skill flagged by curator"
+		switch sk.lifecycle_flag {
+		case "":
+		case "stale_candidate":
+			sk_stale += 1
+		case "marked_stale":
+			sk_stale += 1
+			sk_marked += 1
+			if sk.status != "stale" do return "marked_stale skill status mismatch"
+		case "archive_candidate":
+			sk_arch_cand += 1
+		case "archived":
+			sk_arch_cand += 1
+			sk_archived += 1
+			if sk.status != "archived" do return "archived skill status mismatch"
+		case:
+			return "unknown skill lifecycle_flag"
+		}
+	}
+	if sk_stale != rep.stale_candidates || sk_marked != rep.marked_stale_count ||
+	   sk_arch_cand != rep.archive_candidates || sk_archived != rep.archived_count {
+		return "skill summary counts mismatch"
+	}
+
+	// Recall decay plan invariants (Recall-only, 1-file-per-run atomic batch).
+	if rep.recall_decay_skipped_reason != "" {
+		if len(rep.recall_decay_candidates) != 0 || rep.recall_archived_count != 0 {
+			return "skipped recall decay reported candidates or archival"
+		}
+	}
+	decay_ids := make(map[string]bool, len(rep.recall_decay_candidates), context.temp_allocator)
+	decay_arch_n := 0
+	decay_arch_rel := ""
+	decay_arch_cid: u64 = 0
+	for c, i in rep.recall_decay_candidates {
+		if c.id == "" || decay_ids[c.id] do return "empty or duplicate recall decay id"
+		decay_ids[c.id] = true
+		if c.rel_path != fmt.tprintf("recall/%s.md", c.kind) || !curator_recall_rel_ok(c.rel_path) {
+			return "recall decay candidate outside recall files"
+		}
+		if c.age_days < CURATOR_RECALL_DECAY_DAYS || c.exposures_60d != 0 do return "recall decay threshold violated"
+		if i > 0 {
+			prev := rep.recall_decay_candidates[i - 1]
+			if prev.rel_path > c.rel_path || (prev.rel_path == c.rel_path && prev.id >= c.id) {
+				return "recall decay candidates unsorted"
+			}
+		}
+		if c.archived {
+			if c.change_id == 0 do return "archived decay candidate missing change_id"
+			if decay_arch_n == 0 {
+				decay_arch_rel = c.rel_path
+				decay_arch_cid = c.change_id
+			} else if c.rel_path != decay_arch_rel || c.change_id != decay_arch_cid {
+				return "recall decay archived across multiple files or change_ids in one run"
+			}
+			decay_arch_n += 1
+		} else if c.change_id != 0 {
+			return "unarchived decay candidate carried change_id"
+		}
+	}
+	if decay_arch_n != rep.recall_archived_count || rep.recall_deferred_files < 0 {
+		return "recall decay archival count mismatch"
+	}
+
+	// Quarantine invariants (Recall-only, statistical thresholds, 1-file-per-run atomic batch).
+	q_ids := make(map[string]bool, len(rep.quarantine_candidates), context.temp_allocator)
+	q_arch_n := 0
+	q_arch_rel := ""
+	q_arch_cid: u64 = 0
+	for c, i in rep.quarantine_candidates {
+		if c.id == "" || q_ids[c.id] do return "empty or duplicate quarantine id"
+		q_ids[c.id] = true
+		if c.rel_path != fmt.tprintf("recall/%s.md", c.kind) || !curator_recall_rel_ok(c.rel_path) {
+			return "quarantine candidate outside recall files"
+		}
+		if c.exposed_count < CURATOR_QUARANTINE_MIN_EXPOSED || c.holdout_count < CURATOR_QUARANTINE_MIN_HOLDOUT ||
+		   c.exposed_bad < 0 || c.exposed_bad > c.exposed_count ||
+		   c.holdout_bad < 0 || c.holdout_bad > c.holdout_count ||
+		   c.delta <= CURATOR_QUARANTINE_DELTA_MIN || c.z_score < CURATOR_QUARANTINE_Z_MIN {
+			return "quarantine statistical guardrail violated"
+		}
+		if i > 0 {
+			prev := rep.quarantine_candidates[i - 1]
+			if prev.rel_path > c.rel_path ||
+			   (prev.rel_path == c.rel_path && prev.delta < c.delta) ||
+			   (prev.rel_path == c.rel_path && prev.delta == c.delta && prev.id >= c.id) {
+				return "quarantine candidates unsorted"
+			}
+		}
+		if c.archived {
+			if c.change_id == 0 do return "archived quarantine candidate missing change_id"
+			if q_arch_n == 0 {
+				q_arch_rel = c.rel_path
+				q_arch_cid = c.change_id
+			} else if c.rel_path != q_arch_rel || c.change_id != q_arch_cid {
+				return "quarantine archived across multiple files or change_ids in one run"
+			}
+			q_arch_n += 1
+		} else if c.change_id != 0 {
+			return "unarchived quarantine candidate carried change_id"
+		}
+	}
+	if q_arch_n != rep.quarantine_archived_count || rep.quarantine_deferred_files < 0 {
+		return "quarantine archival count mismatch"
+	}
+
+	// Shared 1-file-per-run ARCHIVE.md budget between quarantine and decay.
+	if rep.quarantine_archived_count > 0 && rep.recall_archived_count > 0 {
+		return "quarantine and recall decay both archived in the same run"
+	}
+	if rep.quarantine_archived_count > 0 && len(rep.recall_decay_candidates) > 0 && rep.recall_deferred_files <= 0 {
+		return "recall decay not marked deferred when quarantine used archive budget"
+	}
+
+	// Promote-to-L0 invariants (read-only suggestions).
+	promo_ids := make(map[string]bool, len(rep.promote_to_l0), context.temp_allocator)
+	for c, i in rep.promote_to_l0 {
+		if c.id == "" || promo_ids[c.id] do return "empty or duplicate promote_to_l0 id"
+		promo_ids[c.id] = true
+		if c.rel_path != fmt.tprintf("recall/%s.md", c.kind) || !curator_recall_rel_ok(c.rel_path) {
+			return "promote_to_l0 candidate outside recall files"
+		}
+		want_to := c.kind == "preference" ? "user" : "memory"
+		if c.suggested_to != want_to do return "promote_to_l0 suggested_to mismatch"
+		if c.hits < CURATOR_PROMOTE_MIN_HITS || c.distinct_days < CURATOR_PROMOTE_MIN_DAYS ||
+		   c.open_hits < 0 || c.open_hits > c.hits || c.distinct_days > c.hits || len(c.preview) > 120 {
+			return "promote_to_l0 threshold or bounds violated"
+		}
+		if i > 0 {
+			prev := rep.promote_to_l0[i - 1]
+			if prev.hits < c.hits ||
+			   (prev.hits == c.hits && prev.distinct_days < c.distinct_days) ||
+			   (prev.hits == c.hits && prev.distinct_days == c.distinct_days && prev.id >= c.id) {
+				return "promote_to_l0 candidates unsorted"
+			}
+		}
+	}
+
+	// Loaded capacity health invariants.
+	check_loaded :: proc(fh: Curator_Loaded_File_Health, want_file: string, want_cap: int) -> string {
+		if fh.file != want_file || fh.cap != want_cap do return "loaded health metadata mismatch"
+		if fh.chars < 0 || fh.percent < 0 || fh.entry_count < 0 || fh.unlocked_count < 0 || fh.unlocked_count > fh.entry_count {
+			return "invalid loaded health counts"
+		}
+		if fh.at_warn != (fh.percent >= CURATOR_LOADED_WARN_PCT) do return "loaded health at_warn mismatch"
+		if !fh.at_warn {
+			if len(fh.oldest_unlocked) != 0 do return "oldest_unlocked populated below warn threshold"
+			return ""
+		}
+		if len(fh.oldest_unlocked) > min(fh.unlocked_count, CURATOR_LOADED_OLDEST_LIMIT) {
+			return "oldest_unlocked exceeds limit or unlocked_count"
+		}
+		seen := make(map[string]bool, len(fh.oldest_unlocked), context.temp_allocator)
+		saw_known := false
+		for oe, i in fh.oldest_unlocked {
+			if oe.id == "" || seen[oe.id] || oe.age_days < 0 || len(oe.preview) > 120 {
+				return "invalid oldest_unlocked entry"
+			}
+			seen[oe.id] = true
+			if oe.age_unknown {
+				if saw_known do return "legacy unknown-age entry sorted after known-age entry"
+			} else {
+				if saw_known && fh.oldest_unlocked[i - 1].age_days < oe.age_days {
+					return "oldest_unlocked not sorted oldest-first"
+				}
+				saw_known = true
+			}
+		}
+		return ""
+	}
+	if err := check_loaded(rep.loaded_health.user, "USER.md", MEMORY_USER_CAP); err != "" do return err
+	if err := check_loaded(rep.loaded_health.memory, "MEMORY.md", MEMORY_MEMORY_CAP); err != "" do return err
+
+	// Search health & North Star 7d <= 30d window monotonicity.
+	s7, s30 := rep.search_health.w7, rep.search_health.w30
+	if s7.searches < 0 || s7.zero_hits < 0 || s7.zero_hits > s7.searches || s7.opens < 0 || s7.p95_latency_ms < 0 ||
+	   s30.searches < 0 || s30.zero_hits < 0 || s30.zero_hits > s30.searches || s30.opens < 0 || s30.p95_latency_ms < 0 ||
+	   s7.searches > s30.searches || s7.zero_hits > s30.zero_hits || s7.opens > s30.opens ||
+	   (s7.window_truncated && !s30.window_truncated) {
+		return "search health window invariant violated"
+	}
+	n7, n30 := rep.north_star.w7, rep.north_star.w30
+	if n7.sessions < 0 || n7.err_streak_sessions < 0 || n7.err_streak_sessions > n7.sessions ||
+	   n7.retry_streak_sessions < 0 || n7.retry_streak_sessions > n7.sessions || n7.total_interrupts < 0 ||
+	   n30.sessions < 0 || n30.err_streak_sessions < 0 || n30.err_streak_sessions > n30.sessions ||
+	   n30.retry_streak_sessions < 0 || n30.retry_streak_sessions > n30.sessions || n30.total_interrupts < 0 ||
+	   n7.sessions > n30.sessions || n7.err_streak_sessions > n30.err_streak_sessions ||
+	   n7.retry_streak_sessions > n30.retry_streak_sessions || n7.total_interrupts > n30.total_interrupts ||
+	   rep.north_star.recall_hits_7d < 0 || len(rep.north_star.top_recalled) > CURATOR_NORTH_STAR_TOP_LIMIT {
+		return "north star window invariant violated"
+	}
+	for it, i in rep.north_star.top_recalled {
+		if it.id == "" || it.hits <= 0 || (i > 0 && rep.north_star.top_recalled[i - 1].hits < it.hits) {
+			return "north star top_recalled invalid or unsorted"
+		}
+	}
+	return ""
+}
+
 curator_build_report :: proc(
 	apply_archival: bool,
 	now_ts: i64 = 0,
@@ -1838,6 +2060,9 @@ curator_build_report :: proc(
 	}
 
 	rep.report_md = strings.to_string(mb)
+	when ODIN_TEST {
+		if rerr := curator_report_check(rep); rerr != "" do return rep, rerr
+	}
 	return rep, ""
 }
 

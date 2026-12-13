@@ -45,13 +45,15 @@ ap_home :: proc(t: ^testing.T) -> Ap_Home {
 		tk_env(t, key, path)
 	}
 	for path in ([]string{f.notes_dir, f.pi_dir, f.proj_a, f.proj_b, f.acct_a, f.acct_b}) do os.make_directory_all(path)
+	heap := runtime.heap_allocator()
 	Restore :: struct {
 		cooldown: time.Duration,
 		event: proc(ev: Event),
 		write: proc(path: string) -> bool,
 	}
 	testing.cleanup(t, proc(p: rawptr) {
-		context.allocator = runtime.heap_allocator()
+		heap := runtime.heap_allocator()
+		context.allocator = heap
 		r := (^Restore)(p)
 		window.test_event = r.event
 		memory_write_set_fail_hook(r.write)
@@ -65,20 +67,22 @@ ap_home :: proc(t: ^testing.T) -> Ap_Home {
 		for &s in state.open_sessions do delete(s.tabs)
 		delete(state.open_sessions)
 		delete(state.projects)
-		free(r)
-	}, new_clone(Restore{memory_sync_cooldown, window.test_event, memory_write_get_fail_hook()}, context.allocator))
+		free(r, heap)
+	}, new_clone(Restore{memory_sync_cooldown, window.test_event, memory_write_get_fail_hook()}, heap))
 	memory_sync_reset()
 	memory_sync_cooldown = time.Hour
 	atlas_cases_reset_for_test()
 	state = {}
 	state.settings.home_dir = f.notes_dir
+	state.projects = make([dynamic]Project, 0, 2, heap)
 	append(&state.projects, Project{id = 10, name = "Alpha", cwd = f.proj_a}, Project{id = 20, name = "Beta", cwd = f.proj_b})
-	home := Open_Session{id = 1, home = true, cwd = f.notes_dir}
-	alpha := Open_Session{id = 2, project_id = 10, cwd = f.proj_a}
-	beta := Open_Session{id = 3, project_id = 20, cwd = f.proj_b}
+	home := Open_Session{id = 1, home = true, cwd = f.notes_dir, tabs = make([dynamic]Tab, 0, 1, heap)}
+	alpha := Open_Session{id = 2, project_id = 10, cwd = f.proj_a, tabs = make([dynamic]Tab, 0, 3, heap)}
+	beta := Open_Session{id = 3, project_id = 20, cwd = f.proj_b, tabs = make([dynamic]Tab, 0, 1, heap)}
 	append(&home.tabs, Tab{id = 101})
 	append(&alpha.tabs, Tab{id = 201}, Tab{id = 202, kind = Claude_Tab{}}, Tab{id = 203, kind = Shell_Tab{}, status = .Exited})
 	append(&beta.tabs, Tab{id = 301})
+	state.open_sessions = make([dynamic]Open_Session, 0, 3, heap)
 	append(&state.open_sessions, home, alpha, beta)
 	return f
 }
@@ -3488,4 +3492,168 @@ atlas_fix_capture_rejects_unidentified_hits :: proc(t: ^testing.T) {
 		if !testing.expect(t, why == "" && found && p.count == 3) do return
 		testing.expectf(t, !atlas_fix_capture(db, snap, probs[:], 3), "missing call hash at position %d was accepted", missing)
 	}
+}
+
+@(test)
+atlas_problems_check_cut_utf8_trailing_space_and_controls :: proc(t: ^testing.T) {
+	db := ap_db(t)
+	if db == nil do return
+	now := i64(1_760_000_000)
+	sc := Memory_Scope{allow_pi = true, claude_account = "acct"}
+
+	// cross_harness_failure title prefix "Cross-harness error (claude+pi): " is 33 bytes;
+	// 146 non-space sig bytes + ' ' + "tail" puts ' ' at byte 179 after cut_utf8(..., 180).
+	xh_sig := fmt.tprintf("bash:%s tail", strings.repeat("x", 141, context.temp_allocator))
+	// op.op of 95 non-space bytes + ' ' + "tail" puts ' ' at byte 95 after cut_utf8(..., 96).
+	long_op := fmt.tprintf("bash:%s tail", strings.repeat("y", 90, context.temp_allocator))
+	s_pi := ap_insert_source(t, db, {path = "xh-pi.jsonl", harness = "pi"})
+	s_cl := ap_insert_source(t, db, {path = "xh-cl.jsonl", harness = "claude", account_id = "acct"})
+	ap_insert_call(t, db, {source_id = s_pi, ts_ms = (now - 86400) * 1000, op_class = long_op, is_error = true, err_sig = xh_sig})
+	ap_insert_call(t, db, {source_id = s_pi, ts_ms = (now - 86400 + 60) * 1000, op_class = long_op, is_error = true, err_sig = xh_sig})
+	ap_insert_call(t, db, {source_id = s_cl, ts_ms = (now - 2 * 86400) * 1000, op_class = long_op, is_error = true, err_sig = xh_sig})
+
+	xh, _, xerr := atlas_problems_detect(db, sc, 14, "cross_harness_failure", now)
+	if !testing.expectf(t, xerr == "" && len(xh) == 1, "cross_harness trailing space at cut_utf8: %q (%d)", xerr, len(xh)) do return
+	testing.expectf(t, len(xh[0].title) == ATLAS_PROBLEMS_TITLE_MAX_BYTES && xh[0].title[ATLAS_PROBLEMS_TITLE_MAX_BYTES - 1] == ' ',
+		"expected trailing space at byte 179, len=%d", len(xh[0].title))
+	if testing.expect_value(t, len(xh[0].top_ops), 1) {
+		testing.expectf(t, len(xh[0].top_ops[0].op) == TOOL_OP_CLASS_MAX_BYTES && xh[0].top_ops[0].op[TOOL_OP_CLASS_MAX_BYTES - 1] == ' ',
+			"expected trailing space at byte 95, len=%d", len(xh[0].top_ops[0].op))
+	}
+
+	// session_error_end title prefix "Sessions ending in error: " is 26 bytes;
+	// 153 non-space sig bytes + ' ' + "tail" puts ' ' at byte 179 after cut_utf8(..., 180).
+	end_sig := fmt.tprintf("session:%s tail", strings.repeat("z", 145, context.temp_allocator))
+	for i in 0 ..< 3 {
+		path := fmt.tprintf("end-%d.jsonl", i)
+		ap_insert_source(t, db, {path = path, harness = "pi"})
+		ap_stats(t, db, path, now - i64(1 + i % 2) * 86400, end_sig)
+	}
+	ep, _, eerr := atlas_problems_detect(db, sc, 14, "session_error_end", now)
+	if !testing.expectf(t, eerr == "" && len(ep) == 1, "session_error_end trailing space at cut_utf8: %q (%d)", eerr, len(ep)) do return
+	testing.expectf(t, len(ep[0].title) == ATLAS_PROBLEMS_TITLE_MAX_BYTES && ep[0].title[ATLAS_PROBLEMS_TITLE_MAX_BYTES - 1] == ' ',
+		"expected session_error_end trailing space at byte 179, len=%d", len(ep[0].title))
+
+	// Multibyte UTF-8 boundary: 4-byte rune causes cut_utf8 to stop at 178 bytes ending in ' '.
+	mb := xh[0]
+	mb.title = atlas_problem_sanitize_text(fmt.tprintf("%s \U0001f525", strings.repeat("a", 177, context.temp_allocator)))
+	testing.expectf(t, len(mb.title) == 178 && mb.title[177] == ' ', "multibyte cut len=%d", len(mb.title))
+	testing.expect(t, atlas_problems_check({mb}), "multibyte cut_utf8 trailing space must pass")
+
+	// Negative controls: unsanitized, control-byte, over-length, unredacted, or non-boundary trailing space must fail.
+	bad_titles := []string{
+		strings.repeat("a", ATLAS_PROBLEMS_TITLE_MAX_BYTES + 1, context.temp_allocator),
+		"Recurring error: ghp_1234567890abcdef1234567890abcdef1234",
+		"Recurring error: alice@example.com",
+		"Recurring error: line1\nline2",
+		fmt.tprintf("%s\n", strings.repeat("a", ATLAS_PROBLEMS_TITLE_MAX_BYTES - 1, context.temp_allocator)),
+		fmt.tprintf("%s\t", strings.repeat("a", ATLAS_PROBLEMS_TITLE_MAX_BYTES - 1, context.temp_allocator)),
+		fmt.tprintf("%s\u0085", strings.repeat("a", ATLAS_PROBLEMS_TITLE_MAX_BYTES - 2, context.temp_allocator)),
+		"Recurring error: hidden\u202e",
+		"Recurring error: short trailing space ",
+		strings.repeat(" ", ATLAS_PROBLEMS_TITLE_MAX_BYTES, context.temp_allocator),
+	}
+	for bt, idx in bad_titles {
+		bad := xh[0]
+		bad.title = bt
+		testing.expectf(t, !atlas_problems_check({bad}), "negative control title #%d unexpectedly passed", idx)
+	}
+	bad_ops := []string{
+		strings.repeat("b", TOOL_OP_CLASS_MAX_BYTES + 1, context.temp_allocator),
+		"bash:bad\nop",
+		fmt.tprintf("%s\n", strings.repeat("b", TOOL_OP_CLASS_MAX_BYTES - 1, context.temp_allocator)),
+		"bash:ghp_1234567890abcdef1234567890abcdef1234",
+	}
+	for bo, idx in bad_ops {
+		bad := xh[0]
+		ops := make([dynamic]Atlas_Problem_Op, 1, context.temp_allocator)
+		ops[0] = Atlas_Problem_Op{op = bo, count = 1, total_ms = 0}
+		bad.top_ops = ops
+		testing.expectf(t, !atlas_problems_check({bad}), "negative control op #%d unexpectedly passed", idx)
+	}
+}
+
+@(test)
+atlas_problems_include_resolved_persisted_legacy_entries :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	using fixture := ap_home(t)
+	db := ap_synced_db(t)
+	if db == nil do return
+
+	now_s := time.time_to_unix(time.now())
+	s1 := ap_insert_source(t, db, {path = fmt.tprintf("%s/live1.jsonl", dir), harness = "pi", project_path = proj_a, mtime_s = now_s})
+	s2 := ap_insert_source(t, db, {path = fmt.tprintf("%s/live2.jsonl", dir), harness = "pi", project_path = proj_a, mtime_s = now_s})
+	ap_insert_call(t, db, {source_id = s1, ts_ms = (now_s - 86400) * 1000, op_class = "bash:test", is_error = true, err_sig = "bash:live_err"})
+	ap_insert_call(t, db, {source_id = s1, ts_ms = (now_s - 86400 + 60) * 1000, op_class = "bash:test", is_error = true, err_sig = "bash:live_err"})
+	ap_insert_call(t, db, {source_id = s2, ts_ms = (now_s - 2 * 86400) * 1000, op_class = "bash:test", is_error = true, err_sig = "bash:live_err"})
+
+	sc, serr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{})
+	if !testing.expectf(t, serr == "", "resolve scope: %s", serr) do return
+	acct_hash := atlas_problem_scope_accounts_hash(sc, context.temp_allocator)
+
+	// Persist v1 problem-state.json with valid legacy resolved entries accepted by atlas_problem_state_load_path:
+	// placeholder ID + omitted group_key/title, duplicate resolved ID, legacy rate_limit_hotspot '/' group_key
+	// with omitted last_seen_ts, and an unsanitized legacy title that apply_status sanitizes.
+	st_path := atlas_problem_state_path(context.temp_allocator)
+	os.make_directory_all(fmt.tprintf("%s/metrics", ddir))
+	raw_state := fmt.tprintf(
+		`{{"version":1,"normaliser_ver":%d,"last_run_ts":%d,"scope_accounts_hash":%q,"problems":[` +
+		`{{"id":"prob_err_aaaaaaaaaaaa","detector":"recurring_failure","status":"resolved","first_seen_ts":%d,"last_seen_ts":%d,"peak_score":10.0}},` +
+		`{{"id":"prob_err_aaaaaaaaaaaa","detector":"recurring_failure","status":"resolved","first_seen_ts":%d,"last_seen_ts":%d,"peak_score":9.0}},` +
+		`{{"id":"prob_ratelim_bbbbbbbbbbbb","detector":"rate_limit_hotspot","group_key":"~/.claude-work@14:00","title":"Legacy\ntitle ghp_1234567890abcdef1234567890abcdef1234","status":"resolved","first_seen_ts":%d}}` +
+		`]}}` + "\n",
+		TOOL_CALLS_NORMALIZER_VER, now_s, acct_hash,
+		now_s - 20 * 86400, now_s - 15 * 86400,
+		now_s - 20 * 86400, now_s - 15 * 86400,
+		now_s - 18 * 86400,
+	)
+	testing.expect(t, os.write_entire_file(st_path, transmute([]u8)raw_state) == nil, "write state file")
+
+	r := run_command(Atlas_Problems{include_resolved = true}, Caller{kind = .UI})
+	if !testing.expectf(t, r.ok, "include_resolved with persisted legacy entries failed: %q", r.error) do return
+	testing.expect(t, strings.contains(r.data, `"state_derived":false`), "uses persisted state")
+	testing.expect(t, strings.contains(r.data, "bash:live_err"), "live problem still present")
+	testing.expect(t, strings.contains(r.data, `"prob_err_aaaaaaaaaaaa"`), "placeholder resolved entry served")
+	testing.expect(t, strings.contains(r.data, `"prob_ratelim_bbbbbbbbbbbb"`), "legacy rate_limit_hotspot resolved entry served")
+	testing.expect(t, !strings.contains(r.data, "ghp_1234567890abcdef1234567890abcdef1234"), "resolved title redacted")
+
+	// Negative controls: live rows still enforce full detector invariants, and resolved rows enforce apply_status invariants.
+	live, _, lerr := atlas_problems_detect(db, sc, 14, "recurring_failure", now_s)
+	if !testing.expectf(t, lerr == "" && len(live) == 1, "detect live: %s", lerr) do return
+	valid_res := Atlas_Problem{
+		id = "prob_err_aaaaaaaaaaaa", detector = "recurring_failure",
+		severity_tier = ATLAS_CASE_TIER_FRICTION, trend = "down", status = "resolved",
+		first_seen_ts = now_s - 100, last_seen_ts = 0,
+	}
+	testing.expect(t, atlas_problems_check({live[0], valid_res}, allow_resolved = true), "live + legacy resolved passes when allowed")
+	testing.expect(t, !atlas_problems_check({live[0], valid_res}, allow_resolved = false), "resolved row rejected when allow_resolved=false")
+	testing.expect(t, !atlas_problems_check({valid_res, live[0]}, allow_resolved = true), "live row after resolved rejected")
+
+	bad_live := live[0]
+	bad_live.id = "prob_err_aaaaaaaaaaaa"
+	testing.expect(t, !atlas_problems_check({bad_live}, allow_resolved = true), "live row with placeholder ID still rejected")
+	bad_live_empty := live[0]
+	bad_live_empty.title = ""
+	testing.expect(t, !atlas_problems_check({bad_live_empty}, allow_resolved = true), "live row with empty title still rejected")
+
+	bad_res_dup_live := valid_res
+	bad_res_dup_live.id = live[0].id
+	testing.expect(t, !atlas_problems_check({live[0], bad_res_dup_live}, allow_resolved = true), "resolved row colliding with live ID rejected")
+	bad_res_empty_id := valid_res
+	bad_res_empty_id.id = ""
+	testing.expect(t, !atlas_problems_check({bad_res_empty_id}, allow_resolved = true), "resolved row with empty ID rejected")
+	bad_res_cnt := valid_res
+	bad_res_cnt.count = 1
+	testing.expect(t, !atlas_problems_check({bad_res_cnt}, allow_resolved = true), "resolved row with non-zero count rejected")
+	bad_res_title := valid_res
+	bad_res_title.title = "bad\ntitle"
+	testing.expect(t, !atlas_problems_check({bad_res_title}, allow_resolved = true), "resolved row with unsanitized title rejected")
+}
+
+@(test)
+atlas_problems_ap_home_tracking_allocator_clean :: proc(t: ^testing.T) {
+	// Keep Odin's default Tracking_Allocator active (do not replace context.allocator).
+	_ = tk_atlas_lock(t)
+	h := ap_home(t)
+	testing.expect(t, h.dir != "" && len(state.projects) == 2 && len(state.open_sessions) == 3, "ap_home initialized state")
 }

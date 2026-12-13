@@ -202,22 +202,59 @@ Atlas_Problem :: struct {
 	evidence_refs:                                 [dynamic]string,
 }
 
-// Check the ranked detector output and, after status projection, the appended
-// resolved history. Only the title and operation labels are public text: keys
-// and paths used to look up evidence must never be marshaled in their place.
+@(private = "file")
+atlas_problem_text_sanitized :: proc(s: string, max_bytes := ATLAS_PROBLEMS_TITLE_MAX_BYTES) -> bool {
+	if len(s) > max_bytes do return false
+	trimmed := strings.trim_right_space(s)
+	if s != "" && trimmed == "" do return false
+	if len(trimmed) < len(s) {
+		// cut_utf8 after memory_sanitize_title can only expose trailing visible
+		// whitespace at the max_bytes UTF-8 boundary, never control/hidden runes.
+		if max_bytes - len(s) >= 4 do return false
+		for r in s[len(trimmed):] {
+			if rune_breaks_line(r) || rune_hidden(r) do return false
+		}
+	}
+	return atlas_problem_sanitize_text(s, max_bytes) == trimmed
+}
+
+// Check the ranked detector output and, when allow_resolved is set after status
+// projection, the appended persisted resolved history. Only the title and
+// operation labels are public text: keys and paths used to look up evidence
+// must never be marshaled in their place.
 @(private = "package")
-atlas_problems_check :: proc(problems: []Atlas_Problem) -> bool {
-	seen := make(map[string]bool, len(problems), context.temp_allocator)
+atlas_problems_check :: proc(problems: []Atlas_Problem, allow_resolved := false) -> bool {
+	seen_live := make(map[string]bool, len(problems), context.temp_allocator)
+	in_resolved := false
+	resolved_n := 0
 	for p, i in problems {
+		if p.status == "resolved" {
+			if !allow_resolved do return false
+			in_resolved = true
+			resolved_n += 1
+			if resolved_n > ATLAS_PROBLEM_STATE_MAX_ENTRIES do return false
+			// Persisted v1 problem-state.json entries only guarantee non-empty id
+			// (not overlapping a live row), sanitized title (may be empty), tier,
+			// status/trend, and zeroed live counters/slices from apply_status.
+			if p.id == "" || seen_live[p.id] do return false
+			if p.severity_tier < 1 || p.severity_tier > 4 || p.severity_tier != atlas_problem_severity_tier(p.detector, p.group_key) do return false
+			if p.trend != "down" do return false
+			if !atlas_problem_text_sanitized(p.title) do return false
+			if p.count != 0 || p.prev_count != 0 || p.sessions != 0 || p.days != 0 || p.sample_uses != 0 do return false
+			if p.total_ms != 0 || p.p50_ms != 0 || p.baseline_p50_ms != 0 || p.score != 0 || p.friction_minutes != 0 do return false
+			if len(p.root_session_keys) != 0 || len(p.evidence_refs) != 0 || len(p.top_ops) != 0 do return false
+			continue
+		}
+		if in_resolved do return false
 		det, ok := atlas_problem_id_parse(p.id)
-		if !ok || det != p.detector || seen[p.id] || p.group_key == "" || p.id != atlas_problem_id(det, p.group_key) do return false
-		seen[p.id] = true
+		if !ok || det != p.detector || seen_live[p.id] || p.group_key == "" || p.id != atlas_problem_id(det, p.group_key) do return false
+		seen_live[p.id] = true
 		if p.severity_tier < 1 || p.severity_tier > 4 || p.severity_tier != atlas_problem_severity_tier(det, p.group_key) do return false
 		if p.trend != "new" && p.trend != "flat" && p.trend != "up" && p.trend != "down" do return false
-		if p.status != "" && p.status != "new" && p.status != "ongoing" && p.status != "resolved" do return false
-		if p.title == "" || atlas_problem_sanitize_text(p.title) != p.title do return false
+		if p.status != "" && p.status != "new" && p.status != "ongoing" do return false
+		if p.title == "" || !atlas_problem_text_sanitized(p.title) do return false
 		if det == "rate_limit_hotspot" && strings.contains_any(p.group_key, "/\\") do return false
-		if p.count < 0 || p.prev_count < 0 || p.sessions < 0 || p.sessions > p.count || p.days < 0 || p.days > p.count do return false
+		if p.count <= 0 || p.prev_count < 0 || p.sessions < 0 || p.sessions > p.count || p.days <= 0 || p.days > p.count do return false
 		if p.sample_uses != 0 && p.sample_uses < p.count do return false
 		if p.total_ms < 0 || p.p50_ms < 0 || p.baseline_p50_ms < 0 do return false
 		if p.first_seen_ts > p.last_seen_ts || p.score < 0 || p.score != p.friction_minutes do return false
@@ -230,7 +267,7 @@ atlas_problems_check :: proc(problems: []Atlas_Problem) -> bool {
 		if len(p.top_ops) > ATLAS_PROBLEMS_TOP_OPS_LIMIT do return false
 		remaining := p.count
 		for op, j in p.top_ops {
-			if op.count <= 0 || op.count > remaining || op.total_ms < 0 || atlas_problem_sanitize_text(op.op, TOOL_OP_CLASS_MAX_BYTES) != op.op do return false
+			if op.count <= 0 || op.count > remaining || op.total_ms < 0 || !atlas_problem_text_sanitized(op.op, TOOL_OP_CLASS_MAX_BYTES) do return false
 			remaining -= op.count
 			if j == 0 do continue
 			prev := p.top_ops[j - 1]
@@ -238,14 +275,9 @@ atlas_problems_check :: proc(problems: []Atlas_Problem) -> bool {
 			if prev.count < op.count || prev.total_ms < op.total_ms do return false
 			if prev.total_ms == op.total_ms && prev.op > op.op do return false
 		}
-		if p.status == "resolved" {
-			if p.count != 0 || p.trend != "down" do return false
-			continue
-		}
-		if p.count == 0 || p.days == 0 do return false
 		if i == 0 do continue
 		prev := problems[i - 1]
-		if prev.status == "resolved" || prev.severity_tier > p.severity_tier do return false
+		if prev.severity_tier > p.severity_tier do return false
 		if prev.severity_tier < p.severity_tier do continue
 		if prev.friction_minutes > p.friction_minutes do continue
 		if prev.friction_minutes < p.friction_minutes || prev.count < p.count do return false
@@ -2801,9 +2833,10 @@ atlas_problems_run_job :: proc(ctx: rawptr, cancelled: ^bool, allocator: runtime
 	}
 
 	can_resolve := use_state && job.may_include_resolved
-	atlas_problems_apply_status(&problems, st, use_state, job.include_resolved && can_resolve, job.detector, job.now_s, context.temp_allocator)
+	include_res := job.include_resolved && can_resolve
+	atlas_problems_apply_status(&problems, st, use_state, include_res, job.detector, job.now_s, context.temp_allocator)
 	when ODIN_TEST {
-		if !atlas_problems_check(problems[:]) do return "", strings.clone("invalid problem list", allocator)
+		if !atlas_problems_check(problems[:], allow_resolved = include_res) do return "", strings.clone("invalid problem list", allocator)
 	}
 	out := atlas_problems_marshal_json(job.now_s, job.days, !use_state, job.include_resolved && !can_resolve, job.indexing, reindexing, problems[:], job.limit)
 	return strings.clone(out, allocator), ""

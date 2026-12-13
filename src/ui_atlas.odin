@@ -18,7 +18,6 @@ package main
 //   ui_atlas_history.odin, ui_atlas_mods.odin, ui_atlas_instructions.odin,
 //   ui_atlas_skills.odin, ui_atlas_subagents.odin.
 
-import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
@@ -803,6 +802,7 @@ atlas_page_sync :: proc() {
 	}
 	if state.memory_sync_gen != atlas_page.last_memory_sync_gen {
 		atlas_page.last_memory_sync_gen = state.memory_sync_gen
+		settings_sync_memory_gen()
 		atlas_overview_refresh()
 		if .Memory in cur_views && atlas_page.mem_mode == .Browse {
 			atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)

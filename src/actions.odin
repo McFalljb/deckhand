@@ -1035,6 +1035,7 @@ ACTIONS := [?]Action {
 		if cwd := core.settings_project_cwd(); cwd != "" do core.fs_model_changed(strings.concatenate({cwd, "/.pi"}, context.temp_allocator))
 		core.harness_checklist_refresh() // the Harnesses & Accounts rows look again (ui_harness.odin)
 		core.settings_gen += 1
+		settings_invalidate_atlas_resources()
 	}},
 	{id = "reveal_file", label = "Reveal in Finder", make = proc() -> (core.Command, bool) {
 		e := active_editor()

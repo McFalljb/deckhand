@@ -256,6 +256,8 @@ Atlas_Wire_Proposal :: struct {
 	skill_base_version:    int      `json:"skill_base_version,omitempty"`,
 	skill_base_hash:       string   `json:"skill_base_hash,omitempty"`,
 	current_body_hash:     string   `json:"current_body_hash,omitempty"`,
+	patch_review:          string   `json:"patch_review,omitempty"`,          // echo with base_hash to approve a Case-linked patch
+	patch_receipt:         string   `json:"patch_receipt,omitempty"`,         // saved change number: finish receipt only, never write
 	stale:                 bool     `json:"stale,omitempty"`,                 // also kind "subagent_profile"
 	skill_locked:          bool     `json:"skill_locked,omitempty"`,
 	skill_created_by:      string   `json:"skill_created_by,omitempty"`,
@@ -364,7 +366,7 @@ Atlas_Wire_Proposal_Approve :: struct {
 	scope_harnesses: string `json:"scope_harnesses"`,
 	scope_models:    string `json:"scope_models"`,
 	detail:          string `json:"detail"`,            // the apply's own reply as text (JSON for most kinds; hygiene_cleanup: Atlas_Wire_Hygiene_Cleanup_Result)
-	warning:         string `json:"warning,omitempty"`, // applied, but the card could not be removed from the queue
+	warning:         string `json:"warning,omitempty"`, // applied, but Case or Inbox bookkeeping failed
 }
 
 // A hygiene_cleanup card's apply (Atlas_Wire_Proposal_Approve.detail).

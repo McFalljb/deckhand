@@ -1211,6 +1211,10 @@ atlas_case_row :: proc(i: int, w: f32) {
 		title := atlas_strip_fence(c.title)
 		if title == "" do title = c.summary != "" ? c.summary : c.case_id
 		atlas_wrap_text(title, inner, th.text, 3, WEIGHT_BOLD)
+		if c.source_kind == "skill_friction" && c.applied_change_id > 0 {
+			// A later brief can retain the prior real change. Don't date it with the new applied_ts.
+			atlas_wrap_text(fmt.tprintf("Last recorded change: #%d", c.applied_change_id), inner, th.text_secondary, 2)
+		}
 
 		reach := fmt.tprintf("%s across %d session%s", atlas_case_minutes(c.friction_minutes), c.distinct_root_sessions, c.distinct_root_sessions == 1 ? "" : "s")
 		if c.distinct_projects > 1 do reach = fmt.tprintf("%s (%d repos)", reach, c.distinct_projects)

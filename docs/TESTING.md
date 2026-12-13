@@ -361,7 +361,7 @@ no processes, sockets or sleeps.
   ones and lists inside it too (`~ notifications.notices.items[6] = {at = …, id = 40, kind =
   "error", read = false, …}`, fields sorted); one that went is one line (`~ …items[6] gone`). A
   field that changed in an element that was there is its own line, as any field. The same holds
-  for a reply's `=` lines and a JSON file's `@` lines (`cmd_harness_elements`).
+  for a reply's `=` lines and a JSON file's `@` lines (`cmd_harness_clocks_and_diff`).
 - **`set`.** `set PATH VALUE` (or a named poke such as `set restore`) changes State directly.
   When State changed, it then calls `after_change` (`commands.odin`), the same proc `run_command`
   calls after a command that changed State: the tidy project list, a tab's `status_since`, the
@@ -382,8 +382,8 @@ no processes, sockets or sleeps.
   such as `tabs=`, a `$rep` whose text holds a `)`, a `raw` that matches nothing), a `never` or a
   `check`, the replica refusing a delta or writing a section back differently, an audit's problem.
   The lines after it still run. `cmd_harness_reports` and `ui_harness_reports` prove each kind
-  fails; `cmd_harness_clocks`, `cmd_harness_slow_run` and `cmd_harness_set_derives` prove the
-  clocks and `set`.
+  fails; `cmd_harness_clocks_and_diff` and `cmd_harness_files_masks_and_state` prove the clocks,
+  diffs and `set`.
 
 **The authority matrix** (`tests/authority/matrix.golden`, `authority_matrix` in
 `src/core/authority_matrix_test.odin`): every command by every kind of caller (the user here, a

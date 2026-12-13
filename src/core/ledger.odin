@@ -1274,6 +1274,35 @@ ledger_parse :: proc(body: string, allocator := context.allocator) -> (out: Ledg
 	return out, true, ""
 }
 
+// Receipts require positive proof from disk, never the writer cache. Parse once
+// per Inbox list, and again under admission when the user confirms a receipt.
+@(private = "package")
+ledger_patch_disk :: proc() -> Ledger_Data {
+	body, ok, _ := ledger_read_file(ledger_file_path())
+	if !ok do return {}
+	d, valid, _ := ledger_parse(body, context.temp_allocator)
+	if !valid || d.groups_invalid do return {}
+	return d
+}
+
+// Use the same classifier and sealed identity (including both random snapshot
+// names and the graduation operation) before execution and after cold reload.
+// Legacy inference and an evicted or contradictory change row are not proof.
+@(private = "package")
+ledger_patch_identity :: proc(d: ^Ledger_Data, cid: u64) -> (Ledger_Entry, string) {
+	e := ledger_entry_for(d, cid)
+	ch := ledger_change_for(d, cid)
+	if e == nil || ch == nil || e.kind != .Skill || ledger_group_for(d, cid) == nil do return {}, ""
+	g, err := ledger_undo_group(d, e^)
+	if err != "" || g.phase != .Available || len(g.members) != 1 do return {}, ""
+	if g.members[0].op != .Skill_Patch && g.members[0].op != .Skill_Patch_Carry do return {}, ""
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, g.identity)
+	write_ledger_change(&b, ch^)
+	sum := token_hash(strings.to_string(b))
+	return e^, string(hex.encode(sum[:], context.temp_allocator))
+}
+
 // ---- persistence (locked) ----
 
 @(private = "file")

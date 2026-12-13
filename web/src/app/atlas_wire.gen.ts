@@ -202,6 +202,8 @@ export interface AtlasWireProposal {
   skill_base_version?: number;
   skill_base_hash?: string;
   current_body_hash?: string;
+  patch_review?: string; // echo with base_hash to approve a Case-linked patch
+  patch_receipt?: string; // saved change number: finish receipt only, never write
   stale?: boolean; // also kind "subagent_profile"
   skill_locked?: boolean;
   skill_created_by?: string;
@@ -310,7 +312,7 @@ export interface AtlasWireProposalApprove {
   scope_harnesses: string;
   scope_models: string;
   detail: string; // the apply's own reply as text (JSON for most kinds; hygiene_cleanup: Atlas_Wire_Hygiene_Cleanup_Result)
-  warning?: string; // applied, but the card could not be removed from the queue
+  warning?: string; // applied, but Case or Inbox bookkeeping failed
 }
 
 // A hygiene_cleanup card's apply (Atlas_Wire_Proposal_Approve.detail).

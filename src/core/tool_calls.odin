@@ -203,6 +203,51 @@ Tool_Call_Row :: struct {
 	stats_key:       string, // session_stats failed_then_succeeded key (stats_canonical_tool_sig; in-memory only)
 }
 
+// Read-only check of a normalized row and its storage envelope. The versions
+// belong to the source/codec, not Tool_Call_Row. Supply known private fragments
+// (matched case-insensitively): an arbitrary account name or secret can't be inferred from text.
+@(private = "package")
+tool_call_row_check :: proc(
+	r: Tool_Call_Row, schema_ver, normalizer_ver: int, fact_ver, fact_bits: i64,
+	private_fragments: []string = nil,
+) -> bool {
+	if schema_ver != TOOL_CALLS_SCHEMA_VER || normalizer_ver != TOOL_CALLS_NORMALIZER_VER do return false
+	facts, ok := tool_call_facts_unpack(fact_ver, fact_bits)
+	if !ok || facts != r.facts do return false
+	if r.duration_ms < -1 || (r.dur_reliable &&
+	   (r.duration_ms < 0 || r.duration_ms > TOOL_CALL_MAX_RELIABLE_DURATION_MS ||
+	    r.tool_name == "bash_bg" || facts.execution_mode == .Background)) {
+		return false
+	}
+	if (facts.coverage == .Complete && !r.dur_reliable) ||
+	   (facts.coverage == .Partial_Timing && r.dur_reliable) {
+		return false
+	}
+	if r.is_error != (r.err_sig != "") || (r.is_error && r.is_benign_err) ||
+	   (r.is_error ? r.retry_pos < 1 : r.retry_pos != 0) {
+		return false
+	}
+	if strings.trim_space(r.tool_name) == "" || r.op_class == "" ||
+	   (r.op_class != r.tool_name && len(r.op_class) > TOOL_OP_CLASS_MAX_BYTES) ||
+	   len(r.err_sig) > TOOL_ERR_SIG_MAX_BYTES || (r.op_class == TOOL_SECRET_REDACTED_OP && r.arg_hash != 0) {
+		return false
+	}
+	if strings.to_lower(r.tool_name, context.temp_allocator) != r.tool_name do return false
+	for key in ([3]string{r.tool_name, r.op_class, r.err_sig}) {
+		if key == "" do continue
+		if strings.contains_any(key, "\r\n") do return false
+		if len(private_fragments) > 0 {
+			low_key := strings.to_lower(key, context.temp_allocator)
+			for fragment in private_fragments {
+				if fragment != "" && strings.contains(low_key, strings.to_lower(fragment, context.temp_allocator)) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 @(private = "file")
 Pending_Call_Meta :: struct {
 	facts:           Tool_Call_Facts,

@@ -49,6 +49,7 @@ atlas_card_target :: proc(p: core.Atlas_Wire_Proposal) -> string {
 	switch p.kind {
 	case "skill_patch":
 		name := p.skill_name != "" ? p.skill_name : pl.skill_name
+		if p.case_id != "" && (p.stale || p.patch_receipt != "") do return name
 		v := p.skill_base_version > 0 ? p.skill_base_version : pl.skill_base_version
 		return v > 0 ? fmt.tprintf("%s (v%d → v%d)", name, v, v + 1) : name // a patch bumps the version by one
 	case "rule_proposal":
@@ -111,6 +112,7 @@ atlas_card_cost :: proc(p: core.Atlas_Wire_Proposal) -> string {
 
 // The Approve button's label (A key).
 atlas_card_approve_label :: proc(p: core.Atlas_Wire_Proposal) -> string {
+	if p.patch_receipt != "" do return "Finish receipt"
 	switch p.kind {
 	case "skill_patch":      return "Apply patch"
 	case "triggered_lesson": return "Save lesson"
@@ -122,6 +124,7 @@ atlas_card_approve_label :: proc(p: core.Atlas_Wire_Proposal) -> string {
 
 // What Approve does, in one sentence (the older kinds say it in their delivery line instead: "").
 atlas_card_approve_what :: proc(p: core.Atlas_Wire_Proposal) -> string {
+	if p.patch_receipt != "" do return ""
 	pl := p.payload
 	switch p.kind {
 	case "skill_patch":
@@ -198,8 +201,8 @@ atlas_proposal_card :: proc(p: core.Atlas_Wire_Proposal, i: int, w: f32, selecte
 	mutating := atlas_row_mutating(.Proposal_Triage, p.id)
 	pl := p.payload
 
-	is_skill_patch := (p.kind == "skill" && p.skill_op != "") || p.kind == "skill_patch"
-	patch_disabled := is_skill_patch && (p.skill_locked || p.patch_error != "" || p.current_body_hash == "")
+	patch_reason := atlas_patch_unavailable(p, selected)
+	patch_disabled := patch_reason != ""
 	has_warn := p.conflict_note != "" || p.similar_to != "" || p.target_locked || p.skill_locked || p.stale || p.patch_error != ""
 	border_col := selected ? th.accent : (has_warn ? with_alpha(th.waiting, 0.75) : th.border)
 
@@ -217,7 +220,15 @@ atlas_proposal_card :: proc(p: core.Atlas_Wire_Proposal, i: int, w: f32, selecte
 			atlas_wrap_text("Unverified source: Deckhand did not stamp this report itself. Check the evidence before you act on it.", inner_w, th.waiting, 3)
 		}
 
-		if atlas_card_is_v2(p.kind) {
+		if atlas_is_linked_patch(p) && p.patch_review != "" {
+			if p.skill_base_hash != "" do atlas_wrap_text(fmt.tprintf("Reviewed base: v%d · %s", p.skill_base_version, core.cut_utf8(p.skill_base_hash, 12)), inner_w, th.text_secondary, 2)
+			atlas_wrap_text(fmt.tprintf("Keeps skill scope: projects: %s · harnesses: %s · models: %s",
+				p.scope_projects != "" ? p.scope_projects : "all", p.scope_harnesses != "" ? p.scope_harnesses : "all",
+				p.scope_models != "" ? p.scope_models : "all"), inner_w, th.text_secondary, expanded ? ATLAS_CARD_BODY_MAX : 4)
+		}
+		if p.patch_receipt != "" {
+			atlas_wrap_text(fmt.tprintf("Saved change #%s. Finish receipt updates the Case and clears this card without editing the skill again.", p.patch_receipt), inner_w, th.text, 4)
+		} else if atlas_card_is_v2(p.kind) {
 			atlas_card_v2_body(p, inner_w, expanded)
 		} else {
 			atlas_card_legacy_body(p, i, inner_w, expanded)
@@ -231,7 +242,11 @@ atlas_proposal_card :: proc(p: core.Atlas_Wire_Proposal, i: int, w: f32, selecte
 			atlas_wrap_text(fmt.tprintf("Watching: %s", p.linked_case.watching), inner_w, th.text_muted, 2)
 		}
 
-		if what := atlas_card_approve_what(p); what != "" do atlas_wrap_text(what, inner_w, th.text, 3)
+		if patch_disabled && atlas_is_linked_patch(p) {
+			if p.kind == "skill" || (p.patch_error == "" && !p.skill_locked) do atlas_wrap_text(patch_reason, inner_w, th.waiting, 4)
+		} else if what := atlas_card_approve_what(p); what != "" {
+			atlas_wrap_text(what, inner_w, th.text, 3)
+		}
 		atlas_wrap_text(DISMISS_WHAT, inner_w, th.text_muted, 2)
 		atlas_card_actions(p, i, inner_w, expanded, mutating, patch_disabled)
 	}
@@ -334,7 +349,7 @@ atlas_card_v2_body :: proc(p: core.Atlas_Wire_Proposal, w: f32, expanded: bool) 
 		if p.skill_created_by == "user" do small("You wrote this skill.", w, th.waiting)
 		if p.skill_locked do small("⚠ This skill is locked: unlock it before applying the patch.", w, th.error)
 		if p.patch_error != "" {
-			small(atlas_warn_line(p.patch_error), w, th.error) // the patch cannot apply: no diff to show
+			atlas_wrap_text(atlas_warn_line(p.patch_error), w, th.error, 4) // the patch cannot apply: no diff to show
 		} else {
 			if p.stale do small("The skill changed since this was proposed: the diff is against its current text.", w, th.waiting)
 			diff := strings.join(p.patch_diff, "\n", context.temp_allocator)
@@ -634,6 +649,10 @@ atlas_inbox_empty_learning_on :: proc(w: f32) {
 atlas_inbox_approve_message :: proc(data, label: string) -> string {
 	pa: core.Atlas_Wire_Proposal_Approve
 	if atlas_decode_temp(data, &pa) && pa.approved {
+		if pa.kind == "skill_patch" || pa.kind == "skill" {
+			if pa.warning != "" do return pa.warning
+			if pa.case_id != "" do return "Skill change recorded on the Case. Check Activity & Audit for Undo."
+		}
 		msg: string
 		switch pa.kind {
 		case "fix_brief":

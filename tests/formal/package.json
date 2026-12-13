@@ -1,0 +1,16 @@
+{
+  "name": "deckhand-formal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pinned Z3 SMT proofs and CI-bound Quint protocol specifications for Deckhand",
+  "scripts": {
+    "test": "node replay/run_formal.mjs",
+    "test:smt": "node smt/authority_and_merge_gate.mjs && node smt/bit_packing_and_facts.mjs",
+    "test:quint": "node replay/run_formal.mjs --quint-only"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.35.0",
+    "z3-solver": "5.5.0"
+  }
+}

@@ -10,6 +10,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import cw "../corewire"
 
 @(test)
 mirror_id_packing :: proc(t: ^testing.T) {
@@ -419,4 +420,170 @@ mirror_job_owner_fields :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.machine_jobs[0].owner, Job_Owner_Kind.Other)
 	testing.expect_value(t, state.machine_jobs[1].owner_name, "garden")
 	testing.expect_value(t, state.machine_jobs[2].owner_name, "")
+}
+
+when TEST_HOOKS && ODIN_TEST {
+// Replay each prefix from two subscribed peers with identical local ids.
+// Down freezes the last snapshot, Remove discards it. A new hello allows
+// commands immediately but its deltas must wait for a replacement full.
+@(private = "file")
+Mirror_Move :: enum {Connect, Stale, Full, Delta, Down, Remove, Route}
+@(private = "file")
+Mirror_Step :: struct {no: u64, move: Mirror_Move}
+@(private = "file")
+Mirror_Model :: struct {
+	status: Machine_Status,
+	first: u64, // 11: initial; 12 and 13: delta; 14: fresh full
+	waiting, removed: bool,
+	pending, finished: int,
+}
+@(private = "file")
+Mirror_Hits :: struct {isolated, stale, frozen, rebuilt, early, delta, removed, routed, cancelled, refused: int}
+@(private = "file")
+mirror_peers: [2]^cw.Sock_Transport
+
+@(private = "file")
+mirror_trace_close :: proc(i: int) {
+	if p := mirror_peers[i]; p != nil {
+		cw.sock_destroy(p)
+		free(p)
+		mirror_peers[i] = nil
+	}
+}
+
+@(private = "file")
+mirror_replay :: proc(t: ^testing.T, trace: []Mirror_Step, hits: ^Mirror_Hits) -> (model: [2]Mirror_Model, ok: bool) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	for i in 0 ..< 2 {
+		machine_trace_remove(u64(i + 3))
+		mirror_trace_close(i)
+	}
+	route_trace_finished = {}
+	seed := [?]Mirror_Step{{3, .Connect}, {3, .Full}, {4, .Connect}, {4, .Full}}
+	for k in 0 ..< len(seed) + len(trace) {
+		initial := k < len(seed)
+		step := initial ? seed[k] : trace[k - len(seed)]
+		no := step.no
+		i := int(no - 3)
+		m := &model[i]
+		peer := mirror_peers[i]
+		last := !initial && k + 1 == len(seed) + len(trace)
+		switch step.move {
+		case .Connect, .Stale:
+			stale := step.move == .Stale
+			gen := stale ? cw.GENERATION - 1 : cw.GENERATION
+			peer = machine_trace_open(no, fmt.tprintf(`{{"result":{{"ok":true,"data":{{"framed":true,"generation":%d}}}}}}`, gen))
+			if !testing.expectf(t, peer != nil, "%v: socketpair", trace) do return
+			mirror_peers[i] = peer
+			f, err := cw.sock_recv(peer)
+			if stale {
+				if !testing.expectf(t, err == .Closed, "%v: stale hello accepted", trace) do return
+				mirror_trace_close(i)
+				m.status = .Needs_Update
+				if last do hits.stale += 1
+			} else {
+				if !testing.expectf(t, err == .None && json_path(string(f.payload), "type") == "state.subscribe", "%v: not subscribed", trace) do return
+				m.status, m.waiting = .Online, true
+			}
+		case .Full, .Delta:
+			msg := `{"type":"state.delta","version":2,"sections":{"tabs:10":[{"id":12},{"id":13}]}}`
+			if step.move == .Full {
+				if last && m.waiting do hits.rebuilt += 1
+				m.first, m.waiting = initial ? 11 : 14, false
+				msg = fmt.tprintf(`{{"type":"state.full","version":1,"state":{{"projects":{{"projects":[{{"id":1}}]}},"sessions":{{"open_sessions":[{{"id":10,"project_id":1}}]}},"tabs:10":[{{"id":%d}}]}}}}`, m.first)
+			} else if m.waiting {
+				if last do hits.early += 1
+			} else {
+				if last && m.first != 12 do hits.delta += 1
+				m.first = 12
+			}
+			if !testing.expectf(t, cw.sock_send(peer, cw.JSON_CHANNEL, .Data, transmute([]u8)msg) == .None, "%v: send", trace) do return
+			cw.sock_flush(peer)
+			machine_trace_pump(no)
+		case .Down, .Remove:
+			mirror_trace_close(i)
+			if step.move == .Down {
+				machine_trace_pump(no)
+				m.status = .Offline
+				if last do hits.frozen += 1
+			} else {
+				machine_trace_remove(no)
+				m.removed, m.first = true, 0
+				if last do hits.removed += 1
+			}
+			if last && step.move == .Down && m.pending > 0 do hits.cancelled += 1
+			m.finished += m.pending
+			m.pending = 0
+		case .Route:
+			if !testing.expectf(t, route_trace_send(no, m.first, peer), "%v: wrong route", trace) do return
+			if m.status == .Online {
+				m.pending += 1
+				if last && mirror_peers[1-i] != nil do hits.routed += 1
+			} else if last do hits.refused += 1
+		}
+		if why := machine_mirror_check(); !testing.expectf(t, why == "", "%v at %v: %s", trace, step, why) do return
+		local := find_session(10)
+		if !testing.expectf(t, local != nil && local.pi_session_id == "s10" && local.active_tab == 11 && len(local.tabs) == 1 && local.tabs[0].status == .Exited && state.current_session == 10 && state.selected_project == 1 && find_project(1) != nil, "%v: local changed", trace) do return
+		for want, j in model {
+			if want.status == .Connecting do continue // not seeded yet
+			n := u64(j + 3)
+			found := false
+			for v in state.machines do if v.no == n {
+				found = true
+				if !testing.expectf(t, v.status == want.status, "%v: machine %d is %v, expected %v", trace, n, v.status, want.status) do return
+			}
+			if !testing.expectf(t, found != want.removed && route_trace_finished[j] == want.finished, "%v: machine %d expected %v, finished %d", trace, n, want, route_trace_finished[j]) do return
+			if p := mirror_peers[j]; p != nil {
+				_, err := cw.sock_recv(p)
+				if !testing.expectf(t, err == .Empty, "%v: unexpected traffic to %d", trace, n) do return
+			}
+			projects, sessions, tabs := mm_count(n)
+			count := want.first == 0 ? 0 : 1
+			if !testing.expectf(t, projects == count && sessions == count && tabs == (want.first == 12 ? 2 : count), "%v: machine %d has %d projects %d sessions %d tabs", trace, n, projects, sessions, tabs) do return
+			if count == 0 do continue
+			s := find_session(n << 40 | 10)
+			if !testing.expectf(t, s != nil && s.active_tab == n << 40 | want.first && s.project_id == n << 40 | 1 && find_project(s.project_id) != nil, "%v: machine %d expected %v", trace, n, want) do return
+			for tab, a in s.tabs do if !testing.expectf(t, tab.id == n << 40 | (want.first + u64(a)), "%v: tab %d", trace, tab.id) do return
+		}
+		if last && step.move == .Delta && m.first == 12 && model[1-i].first == 11 do hits.isolated += 1
+	}
+	return model, true
+}
+
+@(test)
+mirror_route_protocol :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	tk_shell_session("/local")
+	testing.cleanup(t, proc(_: rawptr) {
+		window.test_event = nil
+		for i in 0 ..< 2 {
+			machine_trace_remove(u64(i + 3))
+			mirror_trace_close(i)
+		}
+	}, nil)
+	window.test_event = proc(ev: Event) {
+		if e, ok := ev.(Finished_Event); ok && e.request_id >= 3 && e.request_id <= 4 {
+			route_trace_finished[e.request_id - 3] += json_path(e.result.data, "code") == "machine_offline" ? 1 : -1
+		}
+	}
+	walk :: proc(t: ^testing.T, trace: []Mirror_Step, depth: int, hits: ^Mirror_Hits) -> bool {
+		model, ok := mirror_replay(t, trace[:depth], hits)
+		if !ok || depth == len(trace) do return ok
+		for m, i in model {
+			if m.removed do continue
+			moves := bit_set[Mirror_Move]{.Connect, .Stale, .Remove, .Route}
+			if m.status == .Online do moves = {.Full, .Delta, .Down, .Remove, .Route}
+			for move in moves {
+				trace[depth] = {u64(i + 3), move}
+				if !walk(t, trace, depth + 1, hits) do return false
+			}
+		}
+		return true
+	}
+	trace: [3]Mirror_Step
+	h: Mirror_Hits
+	if !walk(t, trace[:], 0, &h) do return
+	fmt.println("mirror traces", h)
+	testing.expectf(t, h.isolated > 0 && h.stale > 0 && h.frozen > 0 && h.rebuilt > 0 && h.early > 0 && h.delta > 0 && h.removed > 0 && h.routed > 0 && h.cancelled > 0 && h.refused > 0, "unreached: %v", h)
+}
 }

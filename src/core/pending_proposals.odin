@@ -564,15 +564,6 @@ proposal_is_skill_patch :: proc(p: Pending_Proposal) -> bool {
 	return p.kind == "skill_patch" || (p.kind == "skill" && p.skill_op != "")
 }
 
-@(private = "file")
-proposal_counts_for_quality :: proc(kind: string) -> bool {
-	switch kind {
-	case "memory", "skill", "skill_patch", "rule_proposal", "triggered_lesson", "hygiene_cleanup", "agents_md_promo", "fix_brief":
-		return true
-	}
-	return false
-}
-
 // Validates a v2 triggered_lesson payload with the ONE trigger contract shared with Recall's
 // on-disk `trigger:<kind>=<key>` header (memory_trigger_valid: err_sig | op_class | path_glob,
 // safe printable ASCII key of 2..MEMORY_TRIGGER_KEY_MAX bytes, never a bare generic token) plus
@@ -2963,9 +2954,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			refs    = eff_refs,
 		}, caller, ledger_who = "atlas", trigger_kind = canon_tk, trigger_key = strings.trim_space(p.trigger_key))
 	} else if p.kind == "hygiene_cleanup" {
-		// Curator-owned cleanup (curator_sweep.odin): supersedes into ARCHIVE.md with paired Ledger undo,
-		// never touches FORGOTTEN.md or locked/pinned entries, and never mints user-approved survivors.
-		apply_res = curator_hygiene_cleanup_approve(p, caller)
+		apply_res = fail("weekly curator hygiene cleanup was retired; dismiss this proposal")
 	} else if p.kind == "agents_md_promo" {
 		apply_res, _ = agents_md_propose_apply(Agents_Md_Propose{
 			project_root    = p.promo_project_root,
@@ -3022,9 +3011,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	}
 
 	atlas_live_state_sync()
-	if !receipt_only && proposal_counts_for_quality(p.kind) {
-		_, _ = review_quality_record_decision(true, p.kind)
-	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"approved":true,"id":`); json_quote(&b, p.id)
@@ -3092,10 +3078,6 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	}
 
 	atlas_live_state_sync()
-
-	if c.remember && proposal_counts_for_quality(removed.kind) {
-		_, _ = review_quality_record_decision(false, removed.kind)
-	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"dismissed":true,"id":`); json_quote(&b, removed.id)

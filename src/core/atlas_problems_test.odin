@@ -1946,7 +1946,7 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 		atlas_problems_test_set_hold_before_detect(false)
 		sync.atomic_store(&atlas_problems_test_now_s, 0)
 		sync.atomic_store(&atlas_problems_test_enable_worker_refresh, false)
-		memory_sync_reset(); atlas_cases_reset_for_test(); curator_sweep_reset_for_test(); atlas_case_sources_reset_for_test()
+		memory_sync_reset(); atlas_cases_reset_for_test(); atlas_case_sources_reset_for_test()
 		memory_sync_pass_budget, memory_sync_batch_max_bytes = r.budget, r.bytes
 		memory_dir_max_entries, memory_sync_cooldown = r.limit, r.cooldown
 		link_max_payload, core_loop.ticks, core_separate = r.payload, r.ticks, r.separate
@@ -1955,7 +1955,7 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 		free(r)
 	}, old)
 	memory_sync_cooldown = time.Hour
-	curator_sweep_reset_for_test(); atlas_case_sources_reset_for_test(); memory_sync_reset(); atlas_cases_reset_for_test()
+	atlas_case_sources_reset_for_test(); memory_sync_reset(); atlas_cases_reset_for_test()
 	core_separate = true
 	tk_atlas_state(fmt.tprintf("%s/notes", dir))
 	chosen := fmt.tprintf("%s/chosen", dir)
@@ -1974,7 +1974,7 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 	_ = memory_sync_kick_if_needed(db_path)
 	if !testing.expect(t, memory_sync_wait_refresh()) do return
 	_, stats, _ := memory_sync_stats_snapshot()
-	testing.expect(t, stats.budget_paused && sync.atomic_load(&atlas_problems_test_detect_runs) == 1 && sync.atomic_load(&curator_sweep_test_worker_runs) == 1 && !curator_sweep_is_pending())
+	testing.expect(t, stats.budget_paused && sync.atomic_load(&atlas_problems_test_detect_runs) == 1)
 	memory_sync_pass_budget = 0
 	_ = memory_sync_kick_if_needed(db_path)
 	if !testing.expect(t, memory_sync_wait_refresh()) do return
@@ -2073,13 +2073,10 @@ atlas_case_observation_worker :: proc(t: ^testing.T) {
 		}
 	}
 
-	// No-op sync retains observation without driving detector schedule; curator sweep runs independently.
+	// No-op sync retains observation without driving detector schedule.
 	atlas_problems_test_set_refresh_interval(time.Hour)
-	curator_sweep_capture_request(now + 8*86400, true)
-	testing.expect(t, curator_sweep_is_pending())
 	if !refresh(t, db_path) do return
-	testing.expect(t, !curator_sweep_is_pending() && sync.atomic_load(&curator_sweep_test_worker_runs) == 2 &&
-		atlas_case_rejected_through() == cutoff && sync.atomic_load(&atlas_problems_test_detect_runs) == 2 &&
+	testing.expect(t, atlas_case_rejected_through() == cutoff && sync.atomic_load(&atlas_problems_test_detect_runs) == 2 &&
 		strings.contains(exchange(&win, cmd, `"id":"cases"`), `"observed_hits":4`))
 	atlas_problems_test_set_refresh_interval(0)
 

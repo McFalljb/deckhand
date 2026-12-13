@@ -1,7 +1,6 @@
 package deckhand_cli
 
-// `deckhand curator` & `deckhand rules` CLI subcommands (Atlas A5):
-//   deckhand curator report [--apply-archival]
+// `deckhand rules` CLI subcommands (Atlas A5):
 //   deckhand rules list [--status pending|applied|rejected|pruned]
 //   deckhand rules propose --kind global|project|skill_or_mod --file FILE [--project-id ID] --add LINE [--remove LINE] --evidence TEXT --friction TEXT [--baseline-rate N] [--why TEXT]
 //   deckhand rules approve <proposal_id>
@@ -16,9 +15,6 @@ import "core:fmt"
 import "core:math"
 import "core:strconv"
 import "core:strings"
-
-CURATOR_USAGE :: `Usage:
-  deckhand curator report [--apply-archival]`
 
 RULES_USAGE :: `Usage:
   deckhand rules list [--status pending|applied|rejected|pruned]
@@ -36,27 +32,6 @@ split_nonempty_lines :: proc(s: string) -> []string {
 		if t != "" do append(&out, t)
 	}
 	return out[:]
-}
-
-parse_curator_cli :: proc(args: []string) -> (name, cmd, err: string) {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		return "curator", "", CURATOR_USAGE
-	}
-	sub := args[0]
-	rest := args[1:]
-	w := jw_begin()
-	switch sub {
-	case "report":
-		name = "curator report"
-		f, ferr := parse_flags(rest, nil, {"apply-archival"})
-		if ferr != "" do return name, "", ferr
-		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
-		jw_str(&w, "type", "curator_report")
-		if f.bools["apply-archival"] do jw_bool(&w, "apply_archival", true)
-		return name, jw_end(&w), ""
-	case:
-		return "curator", "", fmt.aprintf("unknown curator subcommand %q\n%s", sub, CURATOR_USAGE)
-	}
 }
 
 parse_rules_cli :: proc(args: []string) -> (name, cmd, err: string) {
@@ -174,15 +149,6 @@ parse_rules_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	case:
 		return "rules", "", fmt.aprintf("unknown rules subcommand %q\n%s", sub, RULES_USAGE)
 	}
-}
-
-run_curator :: proc(c: ^Ctx, args: []string) -> int {
-	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		println_out(c, CURATOR_USAGE)
-		return 0
-	}
-	name, cmd, uerr := parse_curator_cli(args)
-	return run_core_subcommand(c, name, cmd, uerr, CURATOR_USAGE)
 }
 
 run_rules :: proc(c: ^Ctx, args: []string) -> int {

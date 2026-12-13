@@ -1168,11 +1168,6 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	testing.expect_value(t, r_sess_after.data, r_sess_before.data)
 	testing.expect(t, r_clust_after.ok && strings.contains(r_clust_after.data, `"cause":"err_streak"`), "session_clusters should surface subagent err_streak friction")
 
-	// Curator North Star & Policy Check also ignore subagents
-	w7, _ := curator_query_north_star_sessions(now_s)
-	testing.expect_value(t, w7.sessions, 1)
-	testing.expect_value(t, w7.err_streak_sessions, 0)
-
 	// Subagent transcript IS readable on demand via memory_read_session(session_id)!
 	sub_sid := memory_session_id(fs_real(sub_path))
 	r_read := run_command(Memory_Read_Session{session_id = sub_sid}, ui)

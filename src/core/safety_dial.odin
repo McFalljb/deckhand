@@ -130,7 +130,6 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 		if state.settings.learning_paused do return {ok = true}, false
 		if core_separate do atlas_case_reject()
 		state.settings.learning_paused = true
-		review_quality_set_auto_paused(false)
 		return {ok = true}, true
 	}
 	// Resuming must clear a tripped undo or dismissal circuit breaker even if
@@ -142,8 +141,7 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 	if core_separate && was_paused do atlas_case_reject()
 	state.settings.learning_paused = false
 	now_unix := time.now()._nsec / 1_000_000_000
-	latest_q, _, _ := review_quality_reset_store(now_unix)
-	latest := max(ledger_latest_change_ts(), latest_q)
+	latest := ledger_latest_change_ts()
 	state.settings.learning_resumed_ts = max(state.settings.learning_resumed_ts, max(now_unix, latest + 1))
 	return {ok = true}, true
 }

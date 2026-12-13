@@ -3839,9 +3839,6 @@ memory_sync_worker :: proc() {
 			memory_sync_job_free(job)
 			_, _ = atlas_problems_refresh_state_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic)
 			loop_candidates_refresh_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic) // the ranked list (loop_candidates.odin)
-			// Zero-LLM weekly curator sweep (curator_sweep.odin), on this single writer thread after the
-			// Case sync so verification sees fresh counters; no-op unless the core-thread 7-day check fired.
-			curator_sweep_from_worker(refresh_snap, &memory_sync.shutdown_atomic)
 			atlas_problems_refresh_snap_free(&refresh_snap, heap)
 			free_all(context.temp_allocator)
 
@@ -5746,43 +5743,6 @@ memory_open_apply :: proc(c: Memory_Open, caller: Caller) -> (r: Result, changed
 		`{{"ts":%q,"op":"open","caller":%q,"found":true,"latency_ms":%d}}`,
 		log_stamp(time.now()), caller_kind_label(caller.kind), lat_ms,
 	))
-
-	// Record exposure_log trigger="memory_open" ONLY for authorized, successful opens of Recall
-	// entries (memory/recall/*.md), extracting validated ^mem_... entry IDs (zero prompt text/secrets).
-	if row.kind == "memory" {
-		if mem_dir := memory_store_dir(context.temp_allocator); mem_dir != "" {
-			real_mem := fs_real(mem_dir, context.temp_allocator)
-			if real_mem == "" do real_mem = mem_dir
-			recall_prefix := fmt.tprintf("%s/recall/", strings.trim_right(real_mem, "/"))
-			if strings.has_prefix(row.source_path, recall_prefix) &&
-			   strings.has_suffix(strings.to_lower(row.source_path, context.temp_allocator), ".md") {
-				seen_ids := make(map[string]bool, 8, context.temp_allocator)
-				caller_scope := scope_resolve_caller(caller, 0, "", "")
-				sess_key := ""
-				if s, is_proj := memory_caller_project_session(caller); is_proj && s != nil {
-					sess_key = s.pi_session_id != "" ? s.pi_session_id : fmt.tprintf("tab:%d", caller.tab_id)
-				} else if caller.tab_id != 0 {
-					sess_key = fmt.tprintf("tab:%d", caller.tab_id)
-				}
-				it := row.body
-				for ln in strings.split_lines_iterator(&it) {
-					if len(seen_ids) >= 32 do break
-					if e, ok := memory_parse_entry_line(ln); ok && memory_id_ok(e.id) && !seen_ids[e.id] {
-						seen_ids[e.id] = true
-						_ = exposure_log_record(
-							id           = e.id,
-							kind         = "memory",
-							session_id   = "",
-							harness      = caller_scope.harness,
-							project_root = caller_scope.project_root,
-							trigger      = "memory_open",
-							session_key  = sess_key,
-						)
-					}
-				}
-			}
-		}
-	}
 
 	return {ok = true, data = strings.to_string(b)}, false
 }

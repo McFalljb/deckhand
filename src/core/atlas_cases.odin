@@ -142,14 +142,6 @@ Atlas_Case :: struct {
 	post_rate:              f64,
 }
 
-// Live inventory recomputed by every weekly curator sweep, so nothing presents a stale report as current.
-Atlas_Curator_Inventory :: struct {
-	skills:       int,
-	agent_skills: int,
-	papercuts:    int,
-	ts:           i64,
-}
-
 Atlas_Stamped_Papercut :: struct {
 	id:                string,
 	content_sha256:    string,
@@ -168,8 +160,6 @@ Atlas_Target_Project_Map :: struct {
 
 Atlas_Cases_Store :: struct {
 	version:                 int,
-	last_curator_scan_ts:    i64,
-	curator_inventory:       Atlas_Curator_Inventory,
 	papercut_inbox_promo_ts: [dynamic]i64,
 	stamped_papercuts:       [dynamic]Atlas_Stamped_Papercut,
 	target_project_maps:     [dynamic]Atlas_Target_Project_Map,
@@ -203,8 +193,6 @@ atlas_cases_cache: Atlas_Cases_Cache
 atlas_cases_count_cached: int
 @(private = "file")
 atlas_cases_open_count_cached: int
-@(private = "file")
-atlas_cases_last_curator_scan_ts_cached: i64
 @(private = "file")
 atlas_cases_disk_reads: int
 @(private = "file")
@@ -374,8 +362,6 @@ atlas_cases_check :: proc(cases: []Atlas_Case, require_sorted := true, require_u
 @(private = "package")
 atlas_cases_store_check :: proc(store: Atlas_Cases_Store, require_sorted := true, require_unique_ids := true) -> bool {
 	if store.version < 1 do return false
-	inv := store.curator_inventory
-	if inv.skills < 0 || inv.agent_skills < 0 || inv.papercuts < 0 || inv.ts < 0 do return false
 	for ts in store.papercut_inbox_promo_ts {
 		if ts <= 0 do return false
 	}
@@ -409,7 +395,6 @@ atlas_cases_cache_check :: proc(require_sorted := false, require_unique_ids := t
 		if atlas_case_is_open_status(c.status) do open_n += 1
 	}
 	if atlas_cases_open_count_cached != open_n do return false
-	if atlas_cases_last_curator_scan_ts_cached != atlas_cases_cache.store.last_curator_scan_ts do return false
 	return true
 }
 
@@ -484,8 +469,6 @@ atlas_target_project_map_clone :: proc(m: Atlas_Target_Project_Map, a: runtime.A
 atlas_cases_store_clone :: proc(src: Atlas_Cases_Store, a: runtime.Allocator) -> Atlas_Cases_Store {
 	out := Atlas_Cases_Store{
 		version                 = src.version > 0 ? src.version : ATLAS_CASES_STORE_VERSION,
-		last_curator_scan_ts    = src.last_curator_scan_ts,
-		curator_inventory       = src.curator_inventory,
 		papercut_inbox_promo_ts = make([dynamic]i64, 0, len(src.papercut_inbox_promo_ts), a),
 		stamped_papercuts       = make([dynamic]Atlas_Stamped_Papercut, 0, len(src.stamped_papercuts), a),
 		target_project_maps     = make([dynamic]Atlas_Target_Project_Map, 0, len(src.target_project_maps), a),
@@ -510,7 +493,6 @@ atlas_cases_update_fast_counters_locked :: proc(store: ^Atlas_Cases_Store) {
 		if atlas_case_is_open_status(c.status) do open_n += 1
 	}
 	atlas_cases_open_count_cached = open_n
-	atlas_cases_last_curator_scan_ts_cached = store.last_curator_scan_ts
 }
 
 @(private = "file")
@@ -533,12 +515,6 @@ atlas_cases_open_count_fast :: proc() -> int {
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
 	return atlas_cases_open_count_cached
-}
-
-atlas_cases_last_curator_scan_ts_fast :: proc() -> i64 {
-	sync.lock(&atlas_cases_mu)
-	defer sync.unlock(&atlas_cases_mu)
-	return atlas_cases_last_curator_scan_ts_cached
 }
 
 atlas_cases_refresh :: proc() -> int {
@@ -567,7 +543,6 @@ atlas_cases_reset_for_test :: proc() {
 	atlas_cases_cache.meta.valid = false
 	atlas_cases_count_cached = 0
 	atlas_cases_open_count_cached = 0
-	atlas_cases_last_curator_scan_ts_cached = 0
 	atlas_cases_disk_reads = 0
 	atlas_cases_disk_writes = 0
 }
@@ -693,15 +668,6 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator, cache
 
 	ver := int_of(root, "version")
 	store.version = ver > 0 ? ver : ATLAS_CASES_STORE_VERSION
-	store.last_curator_scan_ts = i64_of(root, "last_curator_scan_ts")
-	if inv, iok := root["curator_inventory"].(json.Object); iok {
-		store.curator_inventory = Atlas_Curator_Inventory{
-			skills       = max(int_of(inv, "skills"), 0),
-			agent_skills = max(int_of(inv, "agent_skills"), 0),
-			papercuts    = max(int_of(inv, "papercuts"), 0),
-			ts           = max(i64_of(inv, "ts"), 0),
-		}
-	}
 
 	if promo_arr, pok := root["papercut_inbox_promo_ts"].(json.Array); pok {
 		for item in promo_arr {
@@ -991,9 +957,7 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store, retain := "") -
 
 	// Build prefix (metadata + stamped_papercuts + target_project_maps).
 	prefix_b := strings.builder_make(context.temp_allocator)
-	inv := store.curator_inventory
-	fmt.sbprintf(&prefix_b, `{{"version":%d,"last_curator_scan_ts":%d,"curator_inventory":{{"skills":%d,"agent_skills":%d,"papercuts":%d,"ts":%d}},"papercut_inbox_promo_ts":[`,
-		ATLAS_CASES_STORE_VERSION, store.last_curator_scan_ts, inv.skills, inv.agent_skills, inv.papercuts, inv.ts)
+	fmt.sbprintf(&prefix_b, `{{"version":%d,"papercut_inbox_promo_ts":[`, ATLAS_CASES_STORE_VERSION)
 	for ts, i in store.papercut_inbox_promo_ts {
 		if i > 0 do strings.write_byte(&prefix_b, ',')
 		fmt.sbprintf(&prefix_b, "%d", ts)
@@ -1766,38 +1730,9 @@ atlas_cases_set_baseline :: proc(expected: Atlas_Case, hits, uses: int) -> (save
 	return false, ""
 }
 
-// Authoritative (disk-backed) last scan timestamp for the weekly curator pass on memory_sync_worker.
-// Never call from core_tick: use atlas_cases_last_curator_scan_ts_fast there.
-@(private = "package")
-atlas_cases_last_curator_scan_ts_load :: proc() -> (ts: i64, err: string) {
-	sync.lock(&atlas_cases_mu)
-	defer sync.unlock(&atlas_cases_mu)
-	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
-	if lerr != "" do return 0, lerr
-	return store.last_curator_scan_ts, ""
-}
-
-@(private = "package")
-atlas_cases_set_curator_inventory :: proc(inv: Atlas_Curator_Inventory) -> (ok: bool, err: string) {
-	sync.lock(&atlas_cases_mu)
-	defer sync.unlock(&atlas_cases_mu)
-	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
-	if lerr != "" do return false, lerr
-	if store.curator_inventory == inv do return true, ""
-	store.curator_inventory = inv
-	return atlas_cases_store_save_locked(&store)
-}
-
-@(private = "package")
-atlas_cases_curator_inventory :: proc() -> (inv: Atlas_Curator_Inventory, err: string) {
-	sync.lock(&atlas_cases_mu)
-	defer sync.unlock(&atlas_cases_mu)
-	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
-	if lerr != "" do return {}, lerr
-	return store.curator_inventory, ""
-}
-
 ATLAS_CASES_RECEIPTS_WINDOW_DAYS :: 14
+ATLAS_CASE_VERIFY_MIN_SECS :: i64(7 * 86400)
+ATLAS_CASE_VERIFY_FINAL_SECS :: i64(14 * 86400)
 
 // Receipts data for PR 7's Inbox header (additive JSON): Cases verified in the last 14 days with
 // their before -> after counts and run counts. Never claims a win for an inconclusive verdict.
@@ -1837,18 +1772,15 @@ atlas_cases_write_verifying_json :: proc(b: ^strings.Builder, cases: []Atlas_Cas
 	rows := make([dynamic]Atlas_Case, 0, 4, context.temp_allocator)
 	for c in cases do if c.status == "applied" && c.applied_ts > 0 do append(&rows, c)
 	slice.sort_by(rows[:], proc(a, b: Atlas_Case) -> bool {
-		da := a.applied_ts + (a.source_kind == "hygiene" ? CURATOR_VERIFY_MIN_SECS : CURATOR_VERIFY_FINAL_SECS)
-		db := b.applied_ts + (b.source_kind == "hygiene" ? CURATOR_VERIFY_MIN_SECS : CURATOR_VERIFY_FINAL_SECS)
+		da := a.applied_ts + (a.source_kind == "hygiene" ? ATLAS_CASE_VERIFY_MIN_SECS : ATLAS_CASE_VERIFY_FINAL_SECS)
+		db := b.applied_ts + (b.source_kind == "hygiene" ? ATLAS_CASE_VERIFY_MIN_SECS : ATLAS_CASE_VERIFY_FINAL_SECS)
 		if da != db do return da < db
 		return a.case_id < b.case_id
 	})
 	strings.write_byte(b, '[')
 	for c, i in rows {
 		if i > 0 do strings.write_byte(b, ',')
-		// The weekly pass's clock (curator_sweep.odin): a hygiene Case is decided at day 7; any other
-		// is evaluated from day 7 and decided by day 14 at the latest (inconclusive then). Past its
-		// deadline it waits for the next weekly pass.
-		deadline := c.applied_ts + (c.source_kind == "hygiene" ? CURATOR_VERIFY_MIN_SECS : CURATOR_VERIFY_FINAL_SECS)
+		deadline := c.applied_ts + (c.source_kind == "hygiene" ? ATLAS_CASE_VERIFY_MIN_SECS : ATLAS_CASE_VERIFY_FINAL_SECS)
 		left := deadline - now
 		days_left := left <= 0 ? 0 : int((left + 86399) / 86400)
 		strings.write_string(b, `{"case_id":`); json_quote(b, c.case_id)
@@ -1856,22 +1788,6 @@ atlas_cases_write_verifying_json :: proc(b: ^strings.Builder, cases: []Atlas_Cas
 		fmt.sbprintf(b, `,"applied_ts":%d,"days_left":%d,"awaiting_sweep":%v}}`, c.applied_ts, days_left, left <= 0)
 	}
 	strings.write_byte(b, ']')
-}
-
-@(private = "package")
-atlas_cases_write_inventory_json :: proc(b: ^strings.Builder, inv: Atlas_Curator_Inventory) {
-	fmt.sbprintf(b, `{{"skills":%d,"agent_skills":%d,"papercuts":%d,"ts":%d}}`, inv.skills, inv.agent_skills, inv.papercuts, inv.ts)
-}
-
-@(private = "package")
-atlas_cases_set_last_curator_scan_ts :: proc(ts: i64) -> (ok: bool, err: string) {
-	sync.lock(&atlas_cases_mu)
-	defer sync.unlock(&atlas_cases_mu)
-
-	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
-	if lerr != "" do return false, lerr
-	store.last_curator_scan_ts = ts
-	return atlas_cases_store_save_locked(&store)
 }
 
 @(private = "package")
@@ -3562,10 +3478,7 @@ atlas_cases_project :: proc(c: Atlas_Cases_List, caller: Caller, status_filter, 
 	}
 	out_count := min(len(rows), max_out)
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"count":%d,"total":%d,"muted_count":%d,"last_curator_scan_ts":%d,"curator_inventory":`,
-		out_count, len(cases), muted_count, store.last_curator_scan_ts)
-	atlas_cases_write_inventory_json(&b, store.curator_inventory)
-	strings.write_string(&b, `,"receipts":`)
+	fmt.sbprintf(&b, `{{"count":%d,"total":%d,"muted_count":%d,"receipts":`, out_count, len(cases), muted_count)
 	atlas_cases_write_receipts_json(&b, store.cases[:], now)
 	strings.write_string(&b, `,"verifying":`)
 	atlas_cases_write_verifying_json(&b, store.cases[:], now)

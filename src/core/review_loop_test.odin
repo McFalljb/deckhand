@@ -905,9 +905,8 @@ review_typed_proposals_routing_dedup_and_refs :: proc(t: ^testing.T) {
 	r1, _ := review_run_apply({session_id = "s-j1", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, ui)
 	testing.expect(t, r1.ok && review_wait_worker_done_for_test(20 * time.Second))
 	review_idle_tick()
-	wl, _ := weekly_learned_list(context.temp_allocator)
 	props1, _ := pending_proposals_snapshot(context.temp_allocator)
-	testing.expect(t, !review_is_running() && len(wl) == 0 && len(props1) == 1 && props1[0].kind == "triggered_lesson" && props1[0].trigger_key == "bash:core_boundary_err" && !strings.contains(props1[0].scope_projects, "other-unrelated") &&
+	testing.expect(t, !review_is_running() && len(props1) == 1 && props1[0].kind == "triggered_lesson" && props1[0].trigger_key == "bash:core_boundary_err" && !strings.contains(props1[0].scope_projects, "other-unrelated") &&
 		!os.exists(fmt.tprintf("%s/memory/MEMORY.md", env.notes)) && !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", env.notes)) && !os.exists(fmt.tprintf("%s/skills/review-strict-skill/SKILL.md", env.notes)))
 	if ab, ok := rl_scan_run_file(env, "applied.json", `"triggered_lesson"`); testing.expect(t, ok) {
 		testing.expect(t, strings.contains(ab, `"ok":true`) && strings.contains(ab, `"kind":"lesson","status":"rejected"`) && strings.contains(ab, `"kind":"triggered_lesson","status":"pending"`))
@@ -1162,8 +1161,8 @@ review_target_selection_taint_and_harness_health :: proc(t: ^testing.T) {
 			run_command(Set_Investigator_Model{model = ""}, ui).ok && !atlas_health_is_paused_for(inv_only))
 		atlas_health_record_outcome(model_c, "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
 		testing.expect(t, run_command(Set_Review_Model{model = model_c}, ui).ok && atlas_health_is_paused_for(model_c))
-		rok, rerr := review_reset_breaker()
-		testing.expect(t, rok && rerr == "" && !atlas_health_is_paused_for(model_c) && state.auth_paused_model == "")
+		r_retry := run_command(Atlas_Health_Retry{}, ui)
+		testing.expect(t, r_retry.ok && !atlas_health_is_paused_for(model_c) && state.auth_paused_model == "")
 		for _ in 0 ..< 4 {
 			atlas_health_record_outcome(model_c, "budget_exhausted", "", "daily review token budget exhausted")
 			pre_ctx := Investigate_Async_Context{problem_id = "prob_err_001122334455", err_msg = "unknown problem_id"}
@@ -1179,7 +1178,7 @@ review_target_selection_taint_and_harness_health :: proc(t: ^testing.T) {
 		Hh_Wit :: enum { Auth_Pause, Fail_3_Trip, Stopped_Ignored, Ok_Cleared }
 		hh_hit: bit_set[Hh_Wit]
 		for a in Hh_Op do for b in Hh_Op do for c in Hh_Op do for d in Hh_Op {
-			_, _ = review_reset_breaker()
+			atlas_health_reset()
 			t_fails := 0; t_paused := false; t_kind := "ok"
 			for op in ([4]Hh_Op{a, b, c, d}) {
 				switch op {

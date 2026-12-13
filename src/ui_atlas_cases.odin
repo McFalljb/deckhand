@@ -25,8 +25,6 @@ import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
-ATLAS_CURATOR_INV_W :: 240 // the curator inventory card beside Routing Telemetry
-ATLAS_CURATOR_INV_SIDE_MIN_W :: 640 // narrower: stacked under it
 ATLAS_CASE_MUTE_DAYS :: 30
 ATLAS_CASES_OTHER_FORM :: "Close the open form first" // another view's form holds the drawer (split panes)
 ATLAS_CASES_EARLY_MAX :: 16 // finished events kept while an Investigate's first reply is on its way
@@ -1499,34 +1497,6 @@ atlas_case_issue_drawer :: proc(d: Atlas_Drawer_Case_Issue, w: f32) {
 	}
 }
 
-// The curator inventory: live skill and papercut counts from the weekly sweep (atlas_cases_list's,
-// else the overview's).
-atlas_curator_inventory_card :: proc(w: f32) {
-	th := theme()
-	inv := atlas_page.res[.Cases].loaded ? atlas_cases.list.curator_inventory : atlas_page.overview.curator_inventory
-	inner := max(px(60), w - px(2 * SP_3))
-	if clay.UI(clay.ID("atlas_curator_inv"))(ui_card_cfg(pad = SP_3, gap_v = SP_2, bg = th.bg_elevated, width = w)) {
-		clay.Text("Curator Inventory", txt_single(th.text, WEIGHT_BOLD))
-		if inv.ts == 0 {
-			atlas_wrap_text("Not counted yet. The weekly curator sweep counts skills and papercuts.", inner, th.text_muted, 3)
-			return
-		}
-		lines := [3]struct {
-			label: string,
-			n:     int,
-		}{{"Skills", inv.skills}, {"Made by agents", inv.agent_skills}, {"Papercuts", inv.papercuts}}
-		for l in lines {
-			n_s := fmt.tprintf("%d", l.n)
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(clip(l.label, max(px(24), inner - text_w(n_s, WEIGHT_BOLD) - px(SP_2)), FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
-				spacer()
-				clay.TextDynamic(n_s, txt_single(th.text, WEIGHT_BOLD))
-			}
-		}
-		atlas_wrap_text(fmt.tprintf("Counted %s by the weekly sweep", atlas_rel_ts(inv.ts)), inner, th.text_muted, 2)
-	}
-}
-
 // ---- clicks ----
 
 atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
@@ -1713,8 +1683,8 @@ atlas_finding_fix_done :: proc(kind: Atlas_Op_Kind, r: core.Result, _, _, _: str
 		case .Policy_Check, .Policy_Suggest, .Memory_Curate, .Memory_Write_Add, .Memory_Write_Update, .Memory_Rebuild,
 		     .Ledger_Check, .Ledger_Undo, .Ledger_Bulk_Undo, .Inst_Edit_Refresh, .Inst_Edit_Create, .Subprof_Edit_Refresh,
 		     .Subprof_Edit_Create, .Subprof_Reset, .Subprof_Patch, .Subprof_Create, .Subprof_Clone, .Subprof_Delete,
-		     .Subprof_Adopt, .Subprof_Adopt_All, .Drift_Lint, .Curator_Run, .Review_Run, .Proposal_Triage,
-		     .Weekly_Learned_Undo, .Policy_Toggle, .Rejection_Restore, .Mod_Restart_Safe, .Mod_Approve, .Mod_Disable,
+		     .Subprof_Adopt, .Subprof_Adopt_All, .Drift_Lint, .Review_Run, .Proposal_Triage,
+		     .Policy_Toggle, .Rejection_Restore, .Mod_Restart_Safe, .Mod_Approve, .Mod_Disable,
 		     .Mod_Revert, .Skill_Graduate, .Skill_Archive, .Skill_Unarchive, .Skill_Remove, .Skill_Trust_Assets,
 		     .Skills_Trust_All, .Skill_Scope, .Skill_Adopt_Preview, .Skill_Adopt_Confirm, .Skills_Adopt_All_Preview,
 		     .Skills_Adopt_All_Confirm, .Inst_Adopt_Preview, .Inst_Adopt_Confirm, .Inst_Set_Mode, .Rule_Approve,

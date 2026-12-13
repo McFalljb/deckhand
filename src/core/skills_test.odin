@@ -84,7 +84,6 @@ sk_env_begin :: proc(t: ^testing.T, label: string) -> Tk_Atlas_Home {
 		memory_sync_reset()
 		ledger_reset()
 		skills_snapshot_reset_for_test()
-		exposure_log_reset("")
 		old := (^Saved)(p)
 		memory_sync_cooldown = old.cooldown
 		skill_daily_agent_cap = old.cap
@@ -93,7 +92,6 @@ sk_env_begin :: proc(t: ^testing.T, label: string) -> Tk_Atlas_Home {
 	tk_atlas_memory(e)
 	memory_sync_cooldown = 10 * time.Minute
 	skills_snapshot_reset_for_test()
-	exposure_log_reset("")
 	return e
 }
 
@@ -552,8 +550,6 @@ skill_scope_fail_closed_and_rewrite_laws :: proc(t: ^testing.T) {
 	}
 
 	testing.expect(t, !run_command(Skill_Graduate{name = "invalid-harness-skill", expected_version = 1}, ui).ok, "graduate refuses invalid scope")
-	_, cur_changed, cur_err := skill_curator_transition("invalid-harness-skill", "stale", "idle test")
-	testing.expect(t, cur_err == "" && !cur_changed, "curator skips invalid-scope skill without rewriting")
 	testing.expect(t, !run_command(Skill_Write{op = "update", name = "invalid-harness-skill", expected_version = 1, scope_models = "haiku"}, ui).ok, "partial update refused")
 
 	disk_raw, _ := os.read_entire_file(bad_path, context.temp_allocator)
@@ -1388,37 +1384,15 @@ memory_recall_exposure_telemetry_and_holdout_privacy :: proc(t: ^testing.T) {
 	}, ui).ok)
 	sk_rebuild(t)
 
-	// Deterministically pick one exposed session (for both stable_id & legacy fallback) and one holdout session for stable_id.
-	legacy_id := ""
-	if r_ls := run_command(Memory_Search{query = "cobalt_legacy_fallback_88", kind = "memory"}, ui); r_ls.ok {
-		if hits, ok := sk_parse_data(t, r_ls)["hits"].(json.Array); ok && len(hits) > 0 {
-			legacy_id = sk_str(hits[0].(json.Object), "id")
-		}
-	}
-	exposed_sess, holdout_sess := "", ""
-	for i in 0 ..< 500 {
-		cand := fmt.tprintf("uuid-secret-tel-session-%04d", i)
-		hs := exposure_is_holdout(cand, stable_id, EXPOSURE_DEFAULT_HOLDOUT_PCT)
-		hl := legacy_id != "" && exposure_is_holdout(cand, legacy_id, EXPOSURE_DEFAULT_HOLDOUT_PCT)
-		if hs && holdout_sess == "" do holdout_sess = cand
-		if !hs && !hl && exposed_sess == "" do exposed_sess = cand
-		if holdout_sess != "" && exposed_sess != "" do break
-	}
-	if !testing.expect(t, holdout_sess != "" && exposed_sess != "", "found holdout and exposed session IDs") do return
-
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	append(&state.projects, Project{id = 77, name = "proj-telemetry", cwd = real_proj})
 	tabs_e := make([dynamic]Tab, context.temp_allocator)
 	append(&tabs_e, Tab{id = 771, kind = Claude_Tab{harness = .Claude}})
-	append(&state.open_sessions, Open_Session{id = 77, project_id = 77, pi_session_id = exposed_sess, cwd = real_proj, agent = .Claude, tabs = tabs_e})
-	tabs_h := make([dynamic]Tab, context.temp_allocator)
-	append(&tabs_h, Tab{id = 772, kind = Claude_Tab{harness = .Claude}})
-	append(&state.open_sessions, Open_Session{id = 78, project_id = 77, pi_session_id = holdout_sess, cwd = real_proj, agent = .Claude, tabs = tabs_h})
+	append(&state.open_sessions, Open_Session{id = 77, project_id = 77, pi_session_id = "uuid-tel-session-0001", cwd = real_proj, agent = .Claude, tabs = tabs_e})
 	panel_exp := Caller{kind = .Panel, tab_id = 771}
-	panel_hold := Caller{kind = .Panel, tab_id = 772}
 
-	// 2. Exposed session: stable mem_id, legacy fallback, and skill path on pre_tool_use & prompt.
+	// 2. Stable mem_id, legacy fallback, and skill path on pre_tool_use & prompt.
 	ctx_mem, d_rec_mem := sk_recall_ctx(t, Memory_Recall{prompt = "obsidian_schema_verify migrations UNIQUE_PROMPT_DO_NOT_LOG_991", limit = 3, trigger = "post_tool_error"}, panel_exp)
 	testing.expect(t, strings.contains(ctx_mem, fmt.tprintf("[mem:%s]", stable_id)), ctx_mem)
 	if hits_mem, ok := d_rec_mem["hits"].(json.Array); testing.expect(t, ok && len(hits_mem) >= 1) {
@@ -1435,38 +1409,7 @@ memory_recall_exposure_telemetry_and_holdout_privacy :: proc(t: ^testing.T) {
 	ctx_sk_p, _ := sk_recall_ctx(t, Memory_Recall{prompt = "prism_telemetry_pipeline health checks", limit = 3}, panel_exp)
 	testing.expect(t, strings.contains(ctx_sk_p, "[skill:scoped-telemetry-skill]"), ctx_sk_p)
 
-	// 3. Holdout control session suppresses hit & logs holdout:true.
-	ctx_hold, d_hold := sk_recall_ctx(t, Memory_Recall{prompt = "obsidian_schema_verify migrations", limit = 3, trigger = "post_tool_error"}, panel_hold)
-	testing.expect_value(t, ctx_hold, "")
-	if hits_h, ok := d_hold["hits"].(json.Array); ok do testing.expect_value(t, len(hits_h), 0)
-
-	// Verify exposure stats, privacy (zero prompt text / raw session IDs), triggers, and attribution snapshot.
-	stats_7, total_7 := exposure_log_stats(7, context.temp_allocator)
-	testing.expect_value(t, total_7, 4)
-	testing.expect(t, stats_7[stable_id].hits == 1 && stats_7[stable_id].kind == "memory", "stable_id stats")
-	testing.expect(t, stats_7["scoped-telemetry-skill"].hits == 2 && stats_7["scoped-telemetry-skill"].kind == "skill", "skill stats")
-
-	raw_log, rerr := os.read_entire_file(exposure_log_path(context.temp_allocator), context.temp_allocator)
-	testing.expectf(t, rerr == nil, "read exposure log: %v", rerr)
-	log_str := string(raw_log)
-	for forbidden in ([]string{"UNIQUE_PROMPT_DO_NOT_LOG_991", exposed_sess, holdout_sess, `"session_id":`}) {
-		testing.expectf(t, !strings.contains(log_str, forbidden), "exposure log leaked %q", forbidden)
-	}
-	for required in ([]string{
-		fmt.tprintf(`"session_hash":"%s"`, exposure_session_hash(exposed_sess, context.temp_allocator)),
-		`"holdout":false`, `"holdout":true`, `"trigger":"post_tool_error"`, `"trigger":"pre_tool_use"`, `"trigger":"prompt"`,
-	}) {
-		testing.expectf(t, strings.contains(log_str, required), "exposure log missing %q", required)
-	}
-
-	snap, _ := exposure_log_attribution_snapshot(60, 0, context.temp_allocator)
-	attr, has := snap[stable_id]
-	if testing.expect(t, has, "stable_id in attribution snapshot") {
-		testing.expect(t, len(attr.holdout_sessions) == 1 && attr.holdout_sessions[0] == exposure_session_hash(holdout_sess, context.temp_allocator), "holdout hash")
-		testing.expect(t, len(attr.exposed_sessions) == 1 && attr.exposed_sessions[0] == exposure_session_hash(exposed_sess, context.temp_allocator), "exposed hash")
-	}
-
-	// 4. Budget-before-holdout: 3rd lower-ranked overflowing hit outside 600-char budget is NEVER logged as holdout:true.
+	// 3. 600-char budget caps lower-ranked overflowing hit.
 	long_pad := strings.repeat("z", 160, context.temp_allocator)
 	big1_id := sk_str(sk_parse_data(t, run_command(Memory_Write{op = "add", target = "recall", kind = "fact", project = "proj-telemetry", text = fmt.tprintf("budget_cap_token_991 budget_cap_token_991 budget_cap_token_991 primary fact %s", long_pad)}, ui)), "id")
 	big2_id := sk_str(sk_parse_data(t, run_command(Memory_Write{op = "add", target = "recall", kind = "lesson", project = "proj-telemetry", text = fmt.tprintf("budget_cap_token_991 budget_cap_token_991 secondary lesson %s", long_pad)}, ui)), "id")
@@ -1474,28 +1417,10 @@ memory_recall_exposure_telemetry_and_holdout_privacy :: proc(t: ^testing.T) {
 	testing.expect(t, memory_id_ok(big1_id) && memory_id_ok(big2_id) && memory_id_ok(tail_id), "budget mem_ids")
 	sk_rebuild(t)
 
-	budget_sess := ""
-	for i in 0 ..< 2000 {
-		cand := fmt.tprintf("uuid-budget-holdout-%04d", i)
-		if !exposure_is_holdout(cand, big1_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) &&
-		   !exposure_is_holdout(cand, big2_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) &&
-		   exposure_is_holdout(cand, tail_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) {
-			budget_sess = cand
-			break
-		}
-	}
-	if testing.expect(t, budget_sess != "", "found budget holdout session") {
-		tabs_b := make([dynamic]Tab, context.temp_allocator)
-		append(&tabs_b, Tab{id = 773, kind = Claude_Tab{harness = .Claude}})
-		append(&state.open_sessions, Open_Session{id = 79, project_id = 77, pi_session_id = budget_sess, cwd = real_proj, agent = .Claude, tabs = tabs_b})
-		ctx_bud, _ := sk_recall_ctx(t, Memory_Recall{prompt = "budget_cap_token_991", limit = 3, trigger = "post_tool_error"}, Caller{kind = .Panel, tab_id = 773})
-		testing.expect(t, strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", big1_id)) &&
-			strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", big2_id)) &&
-			!strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", tail_id)), ctx_bud)
-		snap_b, _ := exposure_log_attribution_snapshot(60, 0, context.temp_allocator)
-		_, tail_logged := snap_b[tail_id]
-		testing.expect(t, !tail_logged, "overflowing hit must NOT be logged as holdout")
-	}
+	ctx_bud, _ := sk_recall_ctx(t, Memory_Recall{prompt = "budget_cap_token_991", limit = 3, trigger = "post_tool_error"}, panel_exp)
+	testing.expect(t, strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", big1_id)) &&
+		strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", big2_id)) &&
+		!strings.contains(ctx_bud, fmt.tprintf("[mem:%s]", tail_id)), ctx_bud)
 }
 
 // Deterministic, zero-PII, offline A/B benchmark over 24 realistic developer prompts & skills/memories.

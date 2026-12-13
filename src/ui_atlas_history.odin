@@ -76,7 +76,6 @@ atlas_ledger_undo :: proc(change_id: u64, from_weekly := false) -> bool {
 atlas_ledger_undo_refresh :: proc() {
 	atlas_page.overview.receipts = {}
 	atlas_page.overview.verifying = nil
-	atlas_page.overview.weekly_learned = nil
 	atlas_cases_after_undo()
 	atlas_page.led_changes = nil
 	atlas_page.res[.Ledger].loaded = false
@@ -157,22 +156,6 @@ atlas_adoptions_apply :: proc(r: core.Result) {
 	if ok, _ := atlas_res_decode(.Adoptions, r, &wire, "adoptions"); ok {
 		atlas_page.adoptions = wire.adoptions
 	}
-}
-
-atlas_curator_run :: proc() {
-	if atlas_op_in_flight(.Curator_Run) do return
-	_ = atlas_op_start(.Curator_Run, core.Curator_Report{apply_archival = false})
-}
-
-atlas_curator_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
-	atlas_curator_res_apply(r) // the routing table is this report's
-	msg := "Curator report generated"
-	wire: core.Atlas_Wire_Curator_Report
-	if atlas_decode_temp(r.data, &wire) {
-		msg = fmt.tprintf("Curator report ready (%d stale skill candidate(s))", wire.skills_summary.stale_candidates)
-	}
-	toast_show(msg)
-	return true
 }
 
 // ---- Adoption restore async flow (Client_Async + Atlas_Drawer_Adopt_Restore) ----

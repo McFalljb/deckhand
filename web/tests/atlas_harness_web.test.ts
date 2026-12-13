@@ -170,7 +170,7 @@ const VERIFYING = [
   { case_id: "case_app", title: "A fix landed", applied_ts: NOW - 86400, days_left: 6, awaiting_sweep: false },
   { case_id: "case_sweep", title: "A fix past its deadline", applied_ts: NOW - 20 * 86400, days_left: 0, awaiting_sweep: true },
 ];
-const CASES_LIST = { count: CASES.length, total: CASES.length, muted_count: 1, last_curator_scan_ts: 0, cases: CASES, verifying: VERIFYING, receipts: RECEIPTS, curator_inventory: { skills: 1, agent_skills: 0, papercuts: 2, ts: NOW } };
+const CASES_LIST = { count: CASES.length, total: CASES.length, muted_count: 1, cases: CASES, verifying: VERIFYING, receipts: RECEIPTS };
 const READY = caseRow({ case_id: "ready", status: "change_ready", linked_proposal_id: "p1", target_kind: "deckhand" });
 const JOINED = { ...PCASE, case_id: "ready", links_proposal: true };
 const LINKED = prop("p1", "memory", "Same", { case_id: "ready", case: JOINED, preview: "exact body" });

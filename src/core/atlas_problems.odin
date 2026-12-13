@@ -2348,9 +2348,6 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 		snap.skip = true
 	}
 	if core_separate && (snap.skip || !snap.learning_active) do atlas_case_reject()
-	// Weekly curator sweep (curator_sweep.odin): zero-I/O 7-day check on this (core) thread; the pass
-	// itself runs on memory_sync_worker after the post-pass problem refresh.
-	curator_sweep_capture_request(now_s, snap.learning_active)
 	return snap
 }
 

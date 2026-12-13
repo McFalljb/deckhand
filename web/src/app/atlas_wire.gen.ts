@@ -14,18 +14,12 @@ export interface AtlasWireOverview {
   review_circuit: AtlasWireReviewCircuit;
   mod_circuit: AtlasWireModCircuit;
   memory: AtlasWireMemoryIndex;
-  north_star: AtlasWireOverviewNorthStar;
-  native_import: AtlasWireNativeImport;
   synthesis_last_ts: number; // retired: always 0
   synthesis_eligible_clusters: number; // retired: always 0
   synthesis_active: boolean; // retired: always false
-  routing_recommendations_count: number;
-  routing_top_recommendation: string;
   review_provider_error?: string;
-  weekly_learned: AtlasWireWeeklyLearned[]; // newest first
   auth_paused_model?: string; // only while an auth pause is on
   harness_health: AtlasWireHarnessHealth;
-  curator_inventory: AtlasWireCuratorInventory;
   receipts: AtlasWireReceipts;
   verifying: AtlasWireVerifying[]; // soonest deadline first
   paths: AtlasWireOverviewPaths;
@@ -40,14 +34,6 @@ export interface AtlasWireHarnessHealth {
   reason: string;
   consecutive_failures: number;
   since_ts: number; // 0 when not paused
-}
-
-// Live skill and papercut counts from the weekly curator sweep.
-export interface AtlasWireCuratorInventory {
-  skills: number;
-  agent_skills: number;
-  papercuts: number;
-  ts: number; // the sweep that counted them; 0 before the first
 }
 
 // Verified fixes in the last window_days: only measured wins (post_uses >= 5).
@@ -111,44 +97,12 @@ export interface AtlasWireMemoryIndex {
   db_bytes: number;
 }
 
-export interface AtlasWireOverviewNorthStar {
-  sessions_7d: number;
-  err_streak_pct_7d: number;
-  retry_streak_pct_7d: number;
-  interrupts_per_session_7d: number;
-  recall_hits_7d: number;
-  recall_decay_candidates: number;
-}
-
-// Also curator_report's "native_import".
-export interface AtlasWireNativeImport {
-  scanned_ts: number;
-  claude_files: number;
-  codex_files: number;
-  total_items: number;
-  new_items: number;
-  already_covered: number;
-  skipped_unsafe: number;
-  scan_paused?: boolean; // curator_report only
-}
-
-export interface AtlasWireWeeklyLearned {
-  id: string;
-  text: string;
-  why: string;
-  kind: string;
-  project: string;
-  ts: number;
-  change_id: number; // 0: no ledger change to undo
-}
-
 // Each is "" when the file or folder does not exist.
 export interface AtlasWireOverviewPaths {
   user_md: string;
   memory_md: string;
   forgotten_md: string;
   review_prompt_md: string;
-  curator_report_md: string; // retired: always "" (no report file)
   mods_dir: string;
 }
 
@@ -1006,288 +960,6 @@ export interface AtlasWireDriftSubagentIssue {
   message: string;
 }
 
-// ---- curator_report (Curator_Report) ----
-
-export interface AtlasWireCuratorReport {
-  generated_ts: number;
-  prompt_seeded: boolean;
-  first_run_report_only: boolean;
-  applied_archival: boolean;
-  ledger: AtlasWireCuratorLedger;
-  skills_summary: AtlasWireCuratorSkills;
-  mods_summary: AtlasWireCuratorMods;
-  papercuts: AtlasWireCuratorPapercuts;
-  friction: AtlasWireCuratorFriction;
-  prune_candidates: AtlasWireCuratorPrune[];
-  recall_decay: AtlasWireCuratorRecallDecay;
-  quarantine: AtlasWireCuratorQuarantine;
-  native_import: AtlasWireNativeImport;
-  north_star: AtlasWireCuratorNorthStar;
-  routing: AtlasWireRouting;
-  promote_to_l0: AtlasWireCuratorPromote[];
-  loaded_health: AtlasWireCuratorLoadedHealth;
-  search_health: AtlasWireCuratorSearchHealth;
-  report_md: string;
-}
-
-// Keyed by ledger kind.
-export interface AtlasWireCuratorLedger {
-  mod: AtlasWireCuratorLedgerStat;
-  skill: AtlasWireCuratorLedgerStat;
-  memory: AtlasWireCuratorLedgerStat;
-  prompt: AtlasWireCuratorLedgerStat;
-  policy: AtlasWireCuratorLedgerStat;
-}
-
-export interface AtlasWireCuratorLedgerStat {
-  total: number;
-  reverted: number;
-  undo_rate: number;
-}
-
-export interface AtlasWireCuratorSkills {
-  total: number;
-  stale_candidates: number;
-  archive_candidates: number;
-  marked_stale: number;
-  archived: number;
-  skills: AtlasWireCuratorSkill[];
-}
-
-export interface AtlasWireCuratorSkill {
-  name: string;
-  created_by: string;
-  status: string;
-  pinned: boolean;
-  locked: boolean;
-  usage_count: number;
-  usage_events: number;
-  cost_delta_usd: number;
-  idle_days: number;
-  lifecycle_flag?: string;
-}
-
-export interface AtlasWireCuratorMods {
-  total: number;
-  archive_candidates: number;
-  archived: number;
-  mods: AtlasWireCuratorMod[];
-}
-
-export interface AtlasWireCuratorMod {
-  id: string;
-  created_by: string;
-  status: string;
-  claim: string;
-  metric: string;
-  use_count: number;
-  error_count: number;
-  total_ms: number;
-  idle_days: number;
-  baseline_metric: number;
-  current_metric: number;
-  archive_candidate: boolean;
-  archived: boolean;
-}
-
-export interface AtlasWireCuratorPapercuts {
-  total: number;
-  clusters: AtlasWireCuratorPapercutCluster[];
-}
-
-export interface AtlasWireCuratorPapercutCluster {
-  target_kind: string;
-  target_name: string;
-  count: number;
-}
-
-export interface AtlasWireCuratorFriction {
-  high_undo_areas: string[];
-  papercut_hotspots: string[];
-  drift_warning_count: number;
-  drift_duplicates: number;
-  drift_contradictions: number;
-  drift_over_budget: number;
-}
-
-export interface AtlasWireCuratorPrune {
-  rule_id: string;
-  rel_key: string;
-  reason: string;
-  days_uncited: number;
-}
-
-export interface AtlasWireCuratorRecallDecay {
-  candidates: number;
-  archived: number;
-  skipped_reason?: string;
-  archival_paused?: boolean;
-  deferred_files?: number;
-  items: AtlasWireCuratorDecayItem[];
-}
-
-export interface AtlasWireCuratorDecayItem {
-  id: string;
-  kind: string;
-  rel_path: string;
-  age_days: number;
-  exposures_60d: number;
-  archived: boolean;
-  change_id: number;
-}
-
-export interface AtlasWireCuratorQuarantine {
-  candidates: number;
-  archived: number;
-  deferred_files?: number;
-  window_truncated?: boolean;
-  items: AtlasWireCuratorQuarantineItem[];
-}
-
-export interface AtlasWireCuratorQuarantineItem {
-  id: string;
-  kind: string;
-  rel_path: string;
-  exposed_count: number;
-  exposed_bad: number;
-  exposed_bad_rate: number;
-  holdout_count: number;
-  holdout_bad: number;
-  holdout_bad_rate: number;
-  delta: number;
-  z_score: number;
-  archived: boolean;
-  change_id: number;
-}
-
-export interface AtlasWireCuratorNorthStar {
-  sessions_7d: number;
-  err_streak_pct_7d: number;
-  retry_streak_pct_7d: number;
-  interrupts_per_session_7d: number;
-  sessions_30d: number;
-  err_streak_pct_30d: number;
-  retry_streak_pct_30d: number;
-  interrupts_per_session_30d: number;
-  recall_hits_7d: number;
-  top_recalled: AtlasWireCuratorTopRecalled[];
-}
-
-export interface AtlasWireCuratorTopRecalled {
-  id: string;
-  kind: string;
-  hits: number;
-}
-
-// Routing telemetry (routing_telemetry.odin): which harness and model did best per project, and
-// which provider and model per subagent role.
-export interface AtlasWireRouting {
-  window_days: number;
-  min_sessions: number;
-  qualifying_cells: number;
-  recommendations: AtlasWireRoutingRecommendation[];
-  role_cells?: AtlasWireRoutingRoleCell[];
-  role_recommendations?: AtlasWireRoutingRoleRecommendation[];
-}
-
-export interface AtlasWireRoutingRecommendation {
-  project: string;
-  best_harness: string;
-  best_model: string;
-  best_sessions: number;
-  best_bad_rate: number;
-  worst_harness: string;
-  worst_model: string;
-  worst_sessions: number;
-  worst_bad_rate: number;
-  spread: number;
-  z_score: number;
-  summary: string;
-}
-
-export interface AtlasWireRoutingRoleCell {
-  agent_role: string;
-  provider: string;
-  model: string;
-  runs: number;
-  success_rate: number;
-  error_rate: number;
-  avg_tokens: number;
-  avg_cost_usd: number;
-  avg_duration_ms: number;
-}
-
-export interface AtlasWireRoutingRoleRecommendation {
-  agent_role: string;
-  best_provider: string;
-  best_model: string;
-  best_runs: number;
-  best_error_rate: number;
-  best_avg_cost: number;
-  worst_provider: string;
-  worst_model: string;
-  worst_runs: number;
-  worst_error_rate: number;
-  worst_avg_cost: number;
-  spread: number;
-  z_score: number;
-  summary: string;
-}
-
-export interface AtlasWireCuratorPromote {
-  id: string;
-  version: number;
-  kind: string;
-  rel_path: string;
-  suggested_to: string;
-  hits: number;
-  open_hits: number;
-  distinct_days: number;
-  last_ts: number;
-  preview: string;
-}
-
-export interface AtlasWireCuratorLoadedHealth {
-  user: AtlasWireCuratorLoadedFile;
-  memory: AtlasWireCuratorLoadedFile;
-}
-
-export interface AtlasWireCuratorLoadedFile {
-  file: string;
-  chars: number;
-  cap: number;
-  percent: number;
-  at_warn: boolean;
-  entry_count: number;
-  unlocked_count: number;
-  oldest_unlocked: AtlasWireCuratorLoadedEntry[];
-}
-
-// Carries age_unknown (true) or age_days, never both.
-export interface AtlasWireCuratorLoadedEntry {
-  id: string;
-  version: number;
-  kind: string;
-  age_unknown?: boolean;
-  age_days?: number;
-  preview: string;
-}
-
-export interface AtlasWireCuratorSearchHealth {
-  w7: AtlasWireCuratorSearchWindow;
-  w30: AtlasWireCuratorSearchWindow;
-}
-
-export interface AtlasWireCuratorSearchWindow {
-  searches: number;
-  zero_hits: number;
-  zero_hit_rate: number;
-  opens: number;
-  search_to_open_ratio: number;
-  p95_latency_ms: number;
-  window_truncated?: boolean;
-}
-
 // ---- review_run (Review_Run) ----
 
 export interface AtlasWireReviewRun {
@@ -1398,8 +1070,6 @@ export interface AtlasWireCasesList {
   count: number; // rows in cases
   total: number; // Cases that match the filters, muted ones included
   muted_count: number; // of total; listed only with include_muted
-  last_curator_scan_ts: number;
-  curator_inventory: AtlasWireCuratorInventory;
   receipts: AtlasWireReceipts;
   verifying: AtlasWireVerifying[]; // soonest deadline first
   cases: AtlasWireCase[]; // tier, then friction minutes, then sessions, then last seen

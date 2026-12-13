@@ -1355,7 +1355,6 @@ cases_findings_rules_settings_and_layout_contracts :: proc(t: ^testing.T) {
 	}
 	atlas_cases.list.cases = lc
 	atlas_cases.list.verifying = []core.Atlas_Wire_Verifying{{case_id = "c2", days_left = 6}}
-	atlas_cases.list.curator_inventory = {skills = 14, agent_skills = 3, papercuts = 5, ts = time.now()._nsec / 1_000_000_000 - 2 * 86400}
 	atlas_cases.show_muted, atlas_cases.show_closed = true, true
 	atlas_drawer_set(Atlas_Drawer_Fix_Session{case_id = strings.clone("c2")})
 	atlas_cases.fix.has_preview, atlas_cases.fix.project_id = true, 5
@@ -1369,9 +1368,6 @@ cases_findings_rules_settings_and_layout_contracts :: proc(t: ^testing.T) {
 		col := clay.GetElementData(clay.ID("atlas_content_col", u32(core.Atlas_View.Insights)))
 		fd := clay.GetElementData(clay.ID("atlas_fix_drawer"))
 		testing.expect(t, fd.found && fd.boundingBox.x + fd.boundingBox.width <= col.boundingBox.x + col.boundingBox.width + 0.5)
-		inv, rt := clay.GetElementData(clay.ID("atlas_curator_inv")), clay.GetElementData(clay.ID("atlas_routing_card"))
-		if w >= 800 do testing.expect(t, inv.found && rt.found && inv.boundingBox.x >= rt.boundingBox.x + rt.boundingBox.width)
-		else do testing.expect(t, inv.found && rt.found && inv.boundingBox.y >= rt.boundingBox.y + rt.boundingBox.height)
 	}
 	atlas_drawer_clear()
 

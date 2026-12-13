@@ -329,32 +329,18 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
   `src/core/ledger.odin`).
 - `<data dir>/memory-index.db` (`0600` WAL SQLite FTS5 search cache, fully rebuildable from source
   files) and `<data dir>/memory-metrics.jsonl` (`0600`, rotated; `src/core/memory_index.odin`).
-  Read-only model/harness routing telemetry (`src/core/routing_telemetry.odin`) aggregates only
-  numeric `session_stats` friction counters by `(project_root, harness, model)` over a bounded
-  window (`>= 10` sessions per cell, `>= 0.12` bad-session rate spread, and two-proportion
-  `z >= 1.96`, emitting sanitized project basenames only—disambiguated as `<parent>/<basename>` on
-  collision, never prompt text or raw paths), surfaced in `curator_report` (`routing` /
-  `report_md`) and cached in memory inside `atlas_overview`'s `atlas_ns_cache` for zero
-  extra SQLite queries on warm hits. Near-duplicate detection (`src/core/semantic_dedup.odin`) runs
-  purely in memory (char 3-gram cosine + stemmed token Jaccard with a strict negation/polarity
-  guard and an optional `Semantic_Embedder_Proc` callback seam for future local embeddings—no
-  extra files or external runtimes).
+  Near-duplicate detection (`src/core/semantic_dedup.odin`) runs purely in memory (char 3-gram
+  cosine + stemmed token Jaccard with a strict negation/polarity guard and an optional
+  `Semantic_Embedder_Proc` callback seam for future local embeddings—no extra files or external
+  runtimes).
 - `<data dir>/metrics/review-budget.json` (rolling 24-hour review token budget;
   `src/core/review_loop.odin`), `<data dir>/metrics/skill-usage.jsonl` (append-only skill usage log,
   no prompt text) and `<data dir>/metrics/skill-stats.json` (skill usage counters;
-  `src/core/skills.odin`), `<data dir>/metrics/memory-exposures.jsonl` (`0600` `O_NOFOLLOW`
-  append-only recall/policy exposure telemetry bounded at 2 MiB / 90 days, zero prompt text;
-  records privacy-safe 16-hex SHA-256 `session_hash` and deterministic ~15% `holdout` control
-  flags for outcome attribution without storing raw `session_key` values or paths) and
-  `<data dir>/metrics/exposure-summary.jsonl` (compaction-safe `first_log_ts` and per-ID
-  `last_seen` summary; `src/core/exposure_log.odin`), `<data dir>/metrics/native-memory-evidence.json`
-  (`0600` `O_NOFOLLOW` atomic JSON snapshot of bounded, secret/injection-filtered, deduplicated
-  evidence read-only imported from native Claude Code `projects/*/memory/*.md` and Codex
-  `memories/*.md` files; never modifies `USER.md`, `MEMORY.md`, or `recall/*.md`;
-  `src/core/native_memory_import.odin`), `<data dir>/metrics/instruction-rules.json`
-  (rule proposals and tracked rules; `src/core/instruction_rules.odin`), and
-  `<data dir>/metrics/curator-state.json` (Curator run state and first-run report-only guard;
-  `src/core/curator.odin`).
+  `src/core/skills.odin`), and `<data dir>/metrics/instruction-rules.json` (rule proposals and
+  tracked rules; `src/core/instruction_rules.odin`). Retired legacy files on disk
+  (`curator-state.json`, `memory-exposures.jsonl`, `exposure-summary.jsonl`,
+  `native-memory-evidence.json`, `review-quality.json`, `weekly-learned.json`) are ignored and
+  never deleted.
 - `<data dir>/jobs/atlas-review/runs/`: `0600` `O_NOFOLLOW` artifacts for end-of-session review
   runs (`src/core/review_loop.odin`).
 - `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`: symlink-safe mirror of active

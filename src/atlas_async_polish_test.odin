@@ -226,16 +226,7 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 		testing.expect_value(t, toast.text, "Drift lint clean (3 files scanned)")
 	}
 
-	// 4. atlas_curator_run: non-blocking, no toast while pending, parses stale_candidates on reply.
-	toast_clear()
-	atlas_curator_run()
-	testing.expect_value(t, toast.text, "")
-	if cur_id := ap_read_cmd_id(&sock_core, `"curator_report"`); testing.expect(t, cur_id != "", "curator_report sent") {
-		ap_complete(t, &sock_core, cur_id, `{"ok":true,"data":{"skills_summary":{"stale_candidates":2}}}`)
-		testing.expect_value(t, toast.text, "Curator report ready (2 stale skill candidate(s))")
-	}
-
-	// 5. atlas_review_run: non-blocking, no toast while pending, parses skipped reason on reply.
+	// 4. atlas_review_run: non-blocking, no toast while pending, parses skipped reason on reply.
 	toast_clear()
 	atlas_review_run()
 	testing.expect_value(t, toast.text, "")

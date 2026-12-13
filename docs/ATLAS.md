@@ -1013,51 +1013,10 @@ controlled by the local user from the Atlas Page and CLI.
   | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; stages all review proposals in Inbox | Stages review proposals in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Auto-writes review Draft skills and allows direct agent skill writes (all non-local `rule_propose` calls still require `User_Here` approval) |
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
-- **Weekly Curator** (`src/core/curator.odin`, `deckhand curator`): deterministic (no prompt file;
-  `curator_report`'s `prompt_seeded` is always `false`) and persists run state in `<data dir>/metrics/curator-state.json`;
-  `curator_report` returns its report (no markdown file is written). Marks unused agent skills stale after 14 days and archives unused agent skills and mods
-  after 30 days (ledger-recorded, never deleted; user-authored, pinned and locked items are never
-  touched).
-- **Weekly curator sweep** (`src/core/curator_sweep.odin`, zero LLM): the core thread only does an
-  in-memory 7-day check against `atlas_cases_last_curator_scan_ts_fast()` (gated on
-  `atlas_learning_active()`) when it queues a memory index pass; `memory_sync_worker` runs the pass
-  after the post-pass problem refresh, as the single writer of `atlas-cases.json`, and records
-  `last_curator_scan_ts` only after success. A pass recomputes `curator_inventory`, verifies applied
-  Cases 7–14 days after apply with their own `counter_query` (papercut Cases: distinct root sessions
-  per window; an approved `fix_brief` marks its Case applied with change id 0 and sets the
-  `dismissed_at_*` watermark to the current counts, so it is verified too and re-offered only on new
-  evidence; change id 0 never replaces an apply by a real change id). A Case without a counter
-  (`atlas_case_has_counter`: no `detector=` query, or a papercut not on a tool or skill) is decided by
-  evidence: a new root (Case sources) or report (papercut ingest) dated after `applied_ts + 24h`
-  records `regressed` ("new occurrence after fix", compare-and-set on `applied`). The date is the
-  event's own time (a `skill_friction` root: its newest failing tool call; a papercut: its report),
-  except for `recurring_correction`, whose index has no turn time: its roots use the transcript mtime
-  and need 2 new roots, tallied across scans in `post_hits` for that apply. A key past a truncated
-  stored set's range never counts as new; none by day 14
-  records `inconclusive` with the watermark, and the stale auto-retire then covers it like `observed`.
-  Measured verdicts go through `atlas_case_evaluate_verification` (`post_hits`/`post_uses`/`post_rate`
-  persisted; Receipts = verified in the last 14 days); papercut staging never touches an
-  `investigating` Case. A pass also syncs Hygiene Cases (`source_kind
-  "hygiene"`, tier 4, stable `case_id`) staging at most 2 v2 cards per pass, priority migration (first
-  scan only) > `dedup_merge` > `agents_md_promo` > `archive_stale` > keyed lessons (standard
-  `triggered_lesson` cards). The verification counter is op-scoped
-  (`atlas_problems_count_case_window`): the op set that produced the err_sig in the 14 days before
-  apply is the denominator for both the baseline and the post-apply window; an empty op set or a
-  detector without per-op uses is `inconclusive`. `atlas_cases_upsert` owns observation fields only:
-  workflow/verification fields change through compare-and-set transitions or their setters (the
-  Investigator's record, `last_confidence` … `detector_noise`, only through begin/end investigation;
-  the zero-LLM Case sources reopen a Case with a transition from the status they read), and
-  `record_verification` writes only while a Case is still `applied`. Auto-investigation never picks a
-  hygiene Case, and `atlas_investigate` refuses one ("hygiene Cases are deterministic; nothing to
-  investigate"). `hygiene_cleanup` cards carry
-  additive `cleanup_items` (`"<action>:<id>:<version>:<arg>"`, at most 128 items / 64 targets per
-  card); approval pre-validates every file and item under `memory_write_mu`, skips and reports
-  edited, locked/pinned or survivor-changed items, treats already-archived items as done, and commits
-  every touched file plus `ARCHIVE.md` as one `link_group` ledger batch (one undo restores them all:
-  2 files are a plain mutual pair; 3+ carry `group_id`, the batch's first change id, and
-  `linked_change_id = 1<<62`, an id an older build can never follow, so it refuses to undo a member
-  alone). `migrate_recall` runs its promotes (`memory_curate` moves, "move back to undo") before the
-  archive batch, so the batch is the last write to each Recall file and stays undoable.
+- **Weekly Curator & Sweep (retired in Loop v4):** `curator_report` remains on the grow-only wire
+  and always refuses (`curator report was retired; use Loop v4 Fixes`). Legacy state files on disk
+  (`curator-state.json`, `memory-exposures.jsonl`, `native-memory-evidence.json`, etc.) are left
+  untouched and ignored.
 - **Atlas page data and Open Fix Session** (Harness v3 PR 7; `src/core/atlas_fix_session.odin`,
   `atlas_runner.odin`, `atlas_overview.odin`, `atlas_cases.odin`, `pending_proposals.odin`):
   additive data for the redesigned page. `harness_health.since_ts` dates a pause (kept while the

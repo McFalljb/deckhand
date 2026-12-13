@@ -238,6 +238,11 @@ Copy_Path :: struct {
 Set_Chats_Readonly :: struct {
 	on: bool,
 }
+// Removed (weekly curator report, Loop v4 retirement): kept on the grow-only wire, always refused.
+Curator_Report :: struct {
+	apply_archival: bool `cmd:"omit"`,
+}
+CURATOR_REPORT_RETIRED :: "curator report was retired; use Loop v4 Fixes"
 // The default Claude Code flags for the tabs the user starts (user-only; claude_with_defaults), or
 // with harness .Codex (wire: harness "codex") Codex's (codex_with_defaults).
 Set_Claude_Default_Flags :: struct {
@@ -921,7 +926,7 @@ Command :: union {
 	Set_Review_Model,
 	Set_Investigator_Model,
 	Set_Atlas_Auto_Investigate,
-	// Atlas A5 learned instruction rules, drift lint, 90d pruning & weekly curator report (instruction_rules.odin, curator.odin; #192 A5)
+	// Atlas A5 learned instruction rules, drift lint & 90d pruning (instruction_rules.odin; curator_report retired)
 	Atlas_Overview,
 	Curator_Report,
 	Rule_List,
@@ -2084,7 +2089,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Atlas_Investigate:
 		return atlas_investigate_apply(c, caller, request_id)
 	case Curator_Report:
-		return curator_report_apply(c, caller)
+		return fail(CURATOR_REPORT_RETIRED), false
 	case Rule_List:
 		return rule_list_apply(c, caller)
 	case Rule_Propose:

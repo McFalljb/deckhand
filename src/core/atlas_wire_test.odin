@@ -27,8 +27,8 @@ import sq "../sqlite"
 @(private = "file")
 WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Overview, Atlas_Wire_Review_Budget, Atlas_Wire_Review_Circuit, Atlas_Wire_Mod_Circuit,
-	Atlas_Wire_Memory_Index, Atlas_Wire_Overview_North_Star, Atlas_Wire_Native_Import, Atlas_Wire_Weekly_Learned,
-	Atlas_Wire_Overview_Paths, Atlas_Wire_Harness_Health, Atlas_Wire_Curator_Inventory, Atlas_Wire_Receipts,
+	Atlas_Wire_Memory_Index,
+	Atlas_Wire_Overview_Paths, Atlas_Wire_Harness_Health, Atlas_Wire_Receipts,
 	Atlas_Wire_Receipt, Atlas_Wire_Verifying,
 	Atlas_Wire_Proposal_List, Atlas_Wire_Proposal, Atlas_Wire_Proposal_Payload, Atlas_Wire_Proposal_Case,
 	Atlas_Wire_Proposal_Approve, Atlas_Wire_Hygiene_Cleanup_Result, Atlas_Wire_Rule_Propose,
@@ -51,15 +51,6 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Adoption_List, Atlas_Wire_Adoption, Atlas_Wire_Adoption_Symlink,
 	Atlas_Wire_Rule_List, Atlas_Wire_Rule_Proposal, Atlas_Wire_Tracked_Rule,
 	Atlas_Wire_Drift_Lint, Atlas_Wire_Drift_Pair, Atlas_Wire_Drift_Over_Budget, Atlas_Wire_Drift_Subagent_Issue,
-	Atlas_Wire_Curator_Report, Atlas_Wire_Curator_Ledger, Atlas_Wire_Curator_Ledger_Stat,
-	Atlas_Wire_Curator_Skills, Atlas_Wire_Curator_Skill, Atlas_Wire_Curator_Mods, Atlas_Wire_Curator_Mod,
-	Atlas_Wire_Curator_Papercuts, Atlas_Wire_Curator_Papercut_Cluster, Atlas_Wire_Curator_Friction,
-	Atlas_Wire_Curator_Prune, Atlas_Wire_Curator_Recall_Decay, Atlas_Wire_Curator_Decay_Item,
-	Atlas_Wire_Curator_Quarantine, Atlas_Wire_Curator_Quarantine_Item, Atlas_Wire_Curator_North_Star,
-	Atlas_Wire_Curator_Top_Recalled, Atlas_Wire_Routing, Atlas_Wire_Routing_Recommendation,
-	Atlas_Wire_Routing_Role_Cell, Atlas_Wire_Routing_Role_Recommendation, Atlas_Wire_Curator_Promote,
-	Atlas_Wire_Curator_Loaded_Health, Atlas_Wire_Curator_Loaded_File, Atlas_Wire_Curator_Loaded_Entry,
-	Atlas_Wire_Curator_Search_Health, Atlas_Wire_Curator_Search_Window,
 	Atlas_Wire_Review_Run, Atlas_Wire_Review_Run_Budget, Atlas_Wire_Review_Job_Spec, Atlas_Wire_Review_Run_Circuit,
 	Atlas_Wire_Synthesis_Run,
 	Atlas_Wire_Problems, Atlas_Wire_Problem, Atlas_Wire_Problem_Op,
@@ -364,7 +355,7 @@ atlas_wire_decode_edge_cases :: proc(t: ^testing.T) {
 	// 2. Empty object resets populated struct to zero.
 	ov := Atlas_Wire_Overview{pending_mods = 4, synthesis_active = true}
 	ok_e, err_e := atlas_wire_decode("{}", &ov)
-	testing.expectf(t, ok_e && ov.pending_mods == 0 && !ov.synthesis_active && len(ov.weekly_learned) == 0 && ov.paths.user_md == "", "{{}}: %s", err_e)
+	testing.expectf(t, ok_e && ov.pending_mods == 0 && !ov.synthesis_active && ov.paths.user_md == "", "{{}}: %s", err_e)
 	hit += {.Empty_Reset}
 
 	// 3. Surrounding whitespace, empty arrays, and nulls in every field kind.
@@ -407,12 +398,12 @@ atlas_wire_decode_edge_cases :: proc(t: ^testing.T) {
 	hit += {.Type_Error}
 
 	// 6. Numeric coercions, large i64, negative i64, max u64.
-	ok_n, err_n := atlas_wire_decode(`{"pending_mods":3.0,"review_circuit":{"undo_rate":1,"dismiss_rate_pct":12.50},"mod_circuit":{"undo_rate":0.3333},"memory":{"db_bytes":5368709120},"weekly_learned":[{"id":"w","ts":-1,"change_id":18446744073709551615}]}`, &ov)
+	ok_n, err_n := atlas_wire_decode(`{"pending_mods":3.0,"review_circuit":{"undo_rate":1,"dismiss_rate_pct":12.50},"mod_circuit":{"undo_rate":0.3333},"memory":{"db_bytes":5368709120},"harness_health":{"since_ts":-1}}`, &ov)
 	testing.expectf(t, ok_n, "numbers: %s", err_n)
-	testing.expect(t, ov.pending_mods == 3 && ov.review_circuit.undo_rate == 1.0 && ov.review_circuit.dismiss_rate_pct == 12.5 && ov.mod_circuit.undo_rate == 0.3333 && ov.memory.db_bytes == i64(5368709120), "number values")
-	if testing.expect_value(t, len(ov.weekly_learned), 1) {
-		testing.expect(t, ov.weekly_learned[0].ts == -1 && ov.weekly_learned[0].change_id == max(u64), "signed/u64 bounds")
-	}
+	testing.expect(t, ov.pending_mods == 3 && ov.review_circuit.undo_rate == 1.0 && ov.review_circuit.dismiss_rate_pct == 12.5 && ov.mod_circuit.undo_rate == 0.3333 && ov.memory.db_bytes == i64(5368709120) && ov.harness_health.since_ts == -1, "number values")
+	ll_u64: Atlas_Wire_Ledger_List
+	ok_u64, err_u64 := atlas_wire_decode(`{"changes":[{"change_id":18446744073709551615,"ts":-1}]}`, &ll_u64)
+	testing.expectf(t, ok_u64 && len(ll_u64.changes) == 1 && ll_u64.changes[0].change_id == max(u64) && ll_u64.changes[0].ts == -1, "signed/u64 bounds: %s", err_u64)
 	hit += {.Numbers}
 
 	// 7. Escapes + UTF-8 + \u surrogates.
@@ -478,7 +469,7 @@ atlas_wire_writers_overview_inbox_policy_ledger_mods :: proc(t: ^testing.T) {
 	// 1. Overview (empty) + memory files + all 6 v1 proposal kinds (full, brief, limited).
 	ov: Atlas_Wire_Overview
 	if wire_run(t, Atlas_Overview{}, &ov) {
-		testing.expect(t, atlas_wire_overview_check(ov) && ov.total_pending == 0 && ov.paths.user_md == "" && len(ov.weekly_learned) == 0 && ov.review_budget.daily_limit > 0, "empty overview")
+		testing.expect(t, atlas_wire_overview_check(ov) && ov.total_pending == 0 && ov.paths.user_md == "" && ov.review_budget.daily_limit > 0, "empty overview")
 	}
 	user_md := fmt.tprintf("%s/memory/USER.md", env.notes)
 	wire_write(t, user_md, "# User\n- [kind:preference v:1 src:user] Prefers \"concise\" diffs <!-- ^mem_11111111 -->\n")
@@ -834,10 +825,7 @@ atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
 			testing.expect(t, pa.approved && pa.kind == "fix_brief" && pa.case_id == cid && !strings.contains(ra.data, "change_id"), ra.data)
 		}
 		rh := run_command(Proposal_Approve{id = hyg.id}, ui)
-		if testing.expectf(t, rh.ok, "approve hygiene: %s", rh.error) && wire_check(t, "proposal_approve hygiene_cleanup", rh.data, &pa) {
-			hc: Atlas_Wire_Hygiene_Cleanup_Result
-			if wire_check(t, "hygiene detail", pa.detail, &hc) do testing.expect(t, !hc.applied && hc.change_id == 0 && hc.op == "archive_stale", pa.detail)
-		}
+		testing.expectf(t, !rh.ok && strings.contains(rh.error, "retired"), "retired hygiene approve should refuse: ok=%v err=%q", rh.ok, rh.error)
 		g_id, _, s5 := pending_proposals_stage(Pending_Proposal{kind = "rule_proposal", signature = proposal_rule_signature("global:AGENTS.md", "- Prefer small diffs."), scope_key = scope, summary = "Add a global rule", rule_text = "- Prefer small diffs.", rule_target = "global:AGENTS.md", created_ts = 1700001005})
 		testing.expect_value(t, s5, "")
 		rr := run_command(Proposal_Approve{id = g_id}, ui)
@@ -855,7 +843,7 @@ atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
 atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 	env, alloc := wire_env_setup(t, "custom"); context.allocator = alloc
 	ui := Caller{kind = .UI}
-	Witness :: enum {Instructions, Adopt_Instruction, Skills_Adopt_Trust, Subagents, Rules_Drift, Curator}
+	Witness :: enum {Instructions, Adopt_Instruction, Skills_Adopt_Trust, Subagents, Rules_Drift, Curator_Retired}
 	hit: bit_set[Witness]
 
 	// 1. Instructions_Get + Instructions_Adopt (preview & exec) + Adoption_List.
@@ -1028,10 +1016,9 @@ atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 		hit += {.Rules_Drift}
 	}
 
-	cur: Atlas_Wire_Curator_Report
-	if wire_run(t, Curator_Report{}, &cur) {
-		testing.expect(t, cur.generated_ts > 0 && cur.first_run_report_only && !cur.applied_archival && cur.skills_summary.total == len(cur.skills_summary.skills) && cur.skills_summary.total >= 2 && cur.mods_summary.total == len(cur.mods_summary.mods) && cur.friction.drift_warning_count == lint.warning_count && cur.friction.drift_duplicates == len(lint.duplicates) && cur.friction.drift_over_budget == len(lint.over_budget) && cur.loaded_health.user.cap == MEMORY_USER_CAP && cur.loaded_health.memory.cap == MEMORY_MEMORY_CAP && cur.routing.window_days == ROUTING_DEFAULT_WINDOW_DAYS && cur.routing.min_sessions == ROUTING_DEFAULT_MIN_SESSIONS && cur.recall_decay.candidates == len(cur.recall_decay.items) && cur.quarantine.candidates == len(cur.quarantine.items) && strings.contains(cur.report_md, "# Atlas Weekly Curator Report"), "curator report")
-		hit += {.Curator}
+	cur_res := run_command(Curator_Report{apply_archival = true}, Caller{kind = .UI})
+	if testing.expect(t, !cur_res.ok && cur_res.error == CURATOR_REPORT_RETIRED, "curator_report retired refusal") {
+		hit += {.Curator_Retired}
 	}
 	memory_sync_wait()
 
@@ -1041,7 +1028,7 @@ atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 // ---- fixtures: one fully populated payload per shape, as the writers write them ----
 
 @(private = "file")
-WIRE_FIX_OVERVIEW :: `{"pending_mods":1,"pending_rules":2,"pending_proposals":3,"draft_skills":4,"total_pending":6,"review_budget":{"used_24h":1200,"daily_limit":50000,"remaining":48800,"sessions_24h":3},"review_circuit":{"tripped":true,"undo_rate":0.5000,"total_agent_changes":4,"reverted_changes":2,"dismiss_tripped":true,"dismiss_decided_7d":10,"dismiss_dismissed_7d":7,"dismiss_rate_pct":70.00,"reason":"undo rate 50% over 4 changes"},"mod_circuit":{"tripped":true,"undo_rate":0.2500,"total_changes":8,"reverted_changes":2},"memory":{"indexing":true,"docs":120,"chunks":3400,"db_bytes":5368709120},"north_star":{"sessions_7d":42,"err_streak_pct_7d":12.50,"retry_streak_pct_7d":3.25,"interrupts_per_session_7d":0.7500,"recall_hits_7d":9,"recall_decay_candidates":2},"native_import":{"scanned_ts":1700000000,"claude_files":3,"codex_files":1,"total_items":20,"new_items":5,"already_covered":14,"skipped_unsafe":1},"synthesis_last_ts":0,"synthesis_eligible_clusters":0,"synthesis_active":false,"routing_recommendations_count":1,"routing_top_recommendation":"deckhand: pi/qwen beats claude/haiku","review_provider_error":"model \"x\" not found","weekly_learned":[{"id":"mem_aaaa0001","text":"Run \"core\" tests first","why":"said twice","kind":"lesson","project":"deckhand","ts":1700000200,"change_id":17}],"auth_paused_model":"test/auth-model","harness_health":{"paused":true,"model":"test/review-model","auth_paused_model":"test/auth-model","kind":"auth","reason":"401 from provider","consecutive_failures":3,"since_ts":1700000300},"curator_inventory":{"skills":12,"agent_skills":5,"papercuts":7,"ts":1700000400},"receipts":{"window_days":30,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"paths":{"user_md":"/n/memory/USER.md","memory_md":"/n/memory/MEMORY.md","forgotten_md":"/n/memory/FORGOTTEN.md","review_prompt_md":"/n/prompts/review.md","curator_report_md":"","mods_dir":"/n/mods"}}`
+WIRE_FIX_OVERVIEW :: `{"pending_mods":1,"pending_rules":2,"pending_proposals":3,"draft_skills":4,"total_pending":6,"review_budget":{"used_24h":1200,"daily_limit":50000,"remaining":48800,"sessions_24h":3},"review_circuit":{"tripped":true,"undo_rate":0.5000,"total_agent_changes":4,"reverted_changes":2,"dismiss_tripped":true,"dismiss_decided_7d":10,"dismiss_dismissed_7d":7,"dismiss_rate_pct":70.00,"reason":"undo rate 50% over 4 changes"},"mod_circuit":{"tripped":true,"undo_rate":0.2500,"total_changes":8,"reverted_changes":2},"memory":{"indexing":true,"docs":120,"chunks":3400,"db_bytes":5368709120},"synthesis_last_ts":0,"synthesis_eligible_clusters":0,"synthesis_active":false,"review_provider_error":"model \"x\" not found","auth_paused_model":"test/auth-model","harness_health":{"paused":true,"model":"test/review-model","auth_paused_model":"test/auth-model","kind":"auth","reason":"401 from provider","consecutive_failures":3,"since_ts":1700000300},"receipts":{"window_days":30,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"paths":{"user_md":"/n/memory/USER.md","memory_md":"/n/memory/MEMORY.md","forgotten_md":"/n/memory/FORGOTTEN.md","review_prompt_md":"/n/prompts/review.md","mods_dir":"/n/mods"}}`
 
 @(private = "file")
 WIRE_FIX_PROPOSALS :: `{"count":5,"proposals":[
@@ -1109,23 +1096,6 @@ WIRE_FIX_RULES :: `{"proposals":[{"id":"rulep_1","status":"applied","target_kind
 WIRE_FIX_DRIFT_LINT :: `{"ok":true,"files_scanned":3,"warning_count":4,"duplicates":[{"file_a":"global/CLAUDE.md","file_b":"global/AGENTS.md","line_a":"- Run unit tests.","line_b":"- Run unit tests."}],"contradictions":[{"file_a":"global/CLAUDE.md","file_b":"global/AGENTS.md","line_a":"- Always use tabs.","line_b":"- Never use tabs."}],"over_budget":[{"file":"global/CLAUDE.md","lines":155,"cap":150}],"subagent_issues":[{"file":"instructions/agents/helper.md","slug":"helper","code":"unknown_tool","severity":"warn","message":"tool \"frob\" is not known"}]}`
 
 @(private = "file")
-WIRE_FIX_CURATOR :: `{"generated_ts":1700000000,"prompt_seeded":true,"first_run_report_only":true,"applied_archival":true,"ledger":{"mod":{"total":4,"reverted":1,"undo_rate":0.2500},"skill":{"total":2,"reverted":1,"undo_rate":0.5000},"memory":{"total":8,"reverted":2,"undo_rate":0.2500},"prompt":{"total":1,"reverted":1,"undo_rate":1.0000},"policy":{"total":3,"reverted":1,"undo_rate":0.3333}},
-"skills_summary":{"total":1,"stale_candidates":1,"archive_candidates":1,"marked_stale":1,"archived":1,"skills":[{"name":"agent-stale","created_by":"agent","status":"stale","pinned":true,"locked":true,"usage_count":3,"usage_events":5,"cost_delta_usd":0.0250,"idle_days":20,"lifecycle_flag":"stale_candidate"}]},
-"mods_summary":{"total":1,"archive_candidates":1,"archived":1,"mods":[{"id":"hello_mod","created_by":"agent","status":"loaded","claim":"shows a greeting","metric":"clicks","use_count":14,"error_count":3,"total_ms":920,"idle_days":40,"baseline_metric":0.5000,"current_metric":0.2500,"archive_candidate":true,"archived":true}]},
-"papercuts":{"total":2,"clusters":[{"target_kind":"tool","target_name":"rg","count":2}]},
-"friction":{"high_undo_areas":["memory"],"papercut_hotspots":["tool:rg"],"drift_warning_count":4,"drift_duplicates":1,"drift_contradictions":1,"drift_over_budget":1},
-"prune_candidates":[{"rule_id":"rule_old","rel_key":"global/AGENTS.md","reason":"uncited","days_uncited":95}],
-"recall_decay":{"candidates":1,"archived":1,"skipped_reason":"learning paused","archival_paused":true,"deferred_files":2,"items":[{"id":"mem_55555555","kind":"fact","rel_path":"memory/recall/fact.md","age_days":120,"exposures_60d":1,"archived":true,"change_id":21}]},
-"quarantine":{"candidates":1,"archived":1,"deferred_files":3,"window_truncated":true,"items":[{"id":"mem_66666666","kind":"lesson","rel_path":"memory/recall/lesson.md","exposed_count":30,"exposed_bad":12,"exposed_bad_rate":0.4000,"holdout_count":25,"holdout_bad":5,"holdout_bad_rate":0.2000,"delta":0.2000,"z_score":2.1500,"archived":true,"change_id":22}]},
-"native_import":{"scanned_ts":1700000000,"claude_files":3,"codex_files":1,"total_items":20,"new_items":5,"already_covered":14,"skipped_unsafe":1,"scan_paused":true},
-"north_star":{"sessions_7d":42,"err_streak_pct_7d":12.50,"retry_streak_pct_7d":3.25,"interrupts_per_session_7d":0.7500,"sessions_30d":160,"err_streak_pct_30d":14.00,"retry_streak_pct_30d":4.50,"interrupts_per_session_30d":0.9000,"recall_hits_7d":9,"top_recalled":[{"id":"mem_11111111","kind":"memory","hits":6}]},
-"routing":{"window_days":30,"min_sessions":5,"qualifying_cells":4,"recommendations":[{"project":"deckhand","best_harness":"pi","best_model":"qwen","best_sessions":12,"best_bad_rate":0.0833,"worst_harness":"claude","worst_model":"haiku","worst_sessions":9,"worst_bad_rate":0.4444,"spread":0.3611,"z_score":2.0100,"summary":"deckhand: pi/qwen beats claude/haiku"}],"role_cells":[{"agent_role":"reviewer","provider":"anthropic","model":"haiku","runs":20,"success_rate":0.9000,"error_rate":0.1000,"avg_tokens":5120.5,"avg_cost_usd":0.0123,"avg_duration_ms":8400.0}],"role_recommendations":[{"agent_role":"reviewer","best_provider":"anthropic","best_model":"haiku","best_runs":20,"best_error_rate":0.1000,"best_avg_cost":0.0123,"worst_provider":"openai","worst_model":"mini","worst_runs":15,"worst_error_rate":0.4000,"worst_avg_cost":0.0200,"spread":0.3000,"z_score":2.2000,"summary":"reviewer: haiku beats mini"}]},
-"promote_to_l0":[{"id":"mem_77777777","version":2,"kind":"fact","rel_path":"memory/recall/fact.md","suggested_to":"memory","hits":7,"open_hits":2,"distinct_days":4,"last_ts":1700000800,"preview":"Uses the \"Odin\" core"}],
-"loaded_health":{"user":{"file":"memory/USER.md","chars":1400,"cap":1500,"percent":93.33,"at_warn":true,"entry_count":9,"unlocked_count":7,"oldest_unlocked":[{"id":"mem_88888888","version":1,"kind":"preference","age_days":200,"preview":"Prefers tabs"}]},"memory":{"file":"memory/MEMORY.md","chars":900,"cap":2200,"percent":40.91,"at_warn":false,"entry_count":5,"unlocked_count":5,"oldest_unlocked":[{"id":"mem_99999999","version":3,"kind":"fact","age_unknown":true,"preview":"Old fact"}]}},
-"search_health":{"w7":{"searches":40,"zero_hits":6,"zero_hit_rate":0.1500,"opens":12,"search_to_open_ratio":3.3333,"p95_latency_ms":18,"window_truncated":true},"w30":{"searches":150,"zero_hits":20,"zero_hit_rate":0.1333,"opens":50,"search_to_open_ratio":3.0000,"p95_latency_ms":22}},
-"report_md":"# Atlas Weekly Curator Report\n\n- 1 stale skill\n"}`
-
-@(private = "file")
 WIRE_FIX_REVIEW_RUN :: `{"launched":true,"dry_run":true,"skipped":false,"signal_count":2,"tokens_used":1500,"busy":false,"queued":true,"position":2,"job_spec":{"model":"test/review-model","allowed_tools":"memory_write,skill_write","no_shell":true,"no_network":true,"estimated_tokens":1627,"prompt_file":"/n/prompts/review.md","digest":"<<<REVIEW_DIGEST_START>>>\n- Always run tests\n<<<REVIEW_DIGEST_END>>>"},"budget":{"used_24h":1500,"daily_limit":50000,"remaining":48500},"circuit_breaker":{"tripped":true,"total_agent_changes":4,"reverted_changes":2,"undo_rate":0.5000,"decided_proposals":10,"dismissed_proposals":7,"dismissal_rate":0.7000,"reason":"undo rate 50% over 4 changes"}}`
 
 @(private = "file")
@@ -1145,7 +1115,7 @@ WIRE_FIX_PROPOSALS_V2 :: `{"count":7,"proposals":[
 {"id":"prop_v2_7","kind":"fix_brief","case_id":"case_pc_aaaabbbbcccc","signature":"sig_v2_7","scope_key":"k1","scope_projects":"/proj/a","scope_harnesses":"pi","scope_models":"","session_id":"sess_0123456789abcdef","summary":"Fix: forged report","why":"seen in 3 sessions","suggested_scope":"project","seen_sessions":1,"similar_to":"","conflict_note":"","delivery":"","target_file":"","preview":"","capacity_note":"","target_locked":false,"payload":{"fix_target_kind":"deckhand","fix_target_name":"pi-subagents","fix_origin_project_id":0,"fix_core_stamped":false,"fix_unverified_source":true,"fix_cause":"","fix_evidence_refs":[],"fix_suggested_data":""},"case":{"case_id":"case_pc_aaaabbbbcccc","status":"change_ready","title":"Adopted agents \"disappear\"","severity_tier":2,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"target_kind":"deckhand","target_name":"pi-subagents","core_stamped":false,"unverified_source":true,"counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"watching":"bash:git push (baseline: 9 in 20 runs)"},"created_ts":1700001006}]}`
 
 @(private = "file")
-WIRE_FIX_CASES :: `{"observed_at":1700000900,"observed_tick_ns":123456789,"step_s":30.0,"step_fallback":true,"count":2,"total":3,"muted_count":1,"last_curator_scan_ts":1700000900,"curator_inventory":{"skills":12,"agent_skills":5,"papercuts":7,"ts":1700000400},"receipts":{"window_days":14,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"cases":[{"observed_hits":4,"observed_opportunities":6,"observed_days":2,"case_id":"case_pc_0123456789ab","source_kind":"papercut","severity_tier":2,"status":"applied","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":4,"core_stamped":true,"unverified_source":false,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_session_ids":["0a1b2c3d-pi","9f8e7d6c-pi"],"linked_session_cwds":["/work/deckhand","/work/deckhand"],"linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"dismissed_at_hits":5,"dismissed_at_sessions":2,"auto_retired_ts":1700000800,"last_confidence":"high","last_finding_summary":"The scan skips the \"agents\" folder","last_investigated_ts":1700000400,"investigate_started_ts":1700000300,"pre_investigate_status":"observed","detector_noise":true,"post_hits":1,"post_uses":10,"post_rate":0.1,"muted":true,"mute_expires_ts":1702592000,"mute_reason":"known noise"},{"case_id":"case_pc_aaaabbbbcccc","source_kind":"papercut","severity_tier":2,"status":"observed","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":0,"core_stamped":false,"unverified_source":true,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"muted":false,"mute_auto_lifted":true,"mute_lift_reason":"rate rose 0.45 -> 0.90 while muted"}]}`
+WIRE_FIX_CASES :: `{"observed_at":1700000900,"observed_tick_ns":123456789,"step_s":30.0,"step_fallback":true,"count":2,"total":3,"muted_count":1,"receipts":{"window_days":14,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"cases":[{"observed_hits":4,"observed_opportunities":6,"observed_days":2,"case_id":"case_pc_0123456789ab","source_kind":"papercut","severity_tier":2,"status":"applied","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":4,"core_stamped":true,"unverified_source":false,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_session_ids":["0a1b2c3d-pi","9f8e7d6c-pi"],"linked_session_cwds":["/work/deckhand","/work/deckhand"],"linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"dismissed_at_hits":5,"dismissed_at_sessions":2,"auto_retired_ts":1700000800,"last_confidence":"high","last_finding_summary":"The scan skips the \"agents\" folder","last_investigated_ts":1700000400,"investigate_started_ts":1700000300,"pre_investigate_status":"observed","detector_noise":true,"post_hits":1,"post_uses":10,"post_rate":0.1,"muted":true,"mute_expires_ts":1702592000,"mute_reason":"known noise"},{"case_id":"case_pc_aaaabbbbcccc","source_kind":"papercut","severity_tier":2,"status":"observed","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":0,"core_stamped":false,"unverified_source":true,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"muted":false,"mute_auto_lifted":true,"mute_lift_reason":"rate rose 0.45 -> 0.90 while muted"}]}`
 
 @(private = "file")
 WIRE_FIX_APPROVE_FIX_BRIEF :: `{"approved":true,"id":"prop_v2_6","kind":"fix_brief","case_id":"case_pc_0123456789ab","scope_projects":"/proj/a","scope_harnesses":"pi","scope_models":"anthropic/claude","detail":"{\"acknowledged\":true,\"target\":\"deckhand/pi-subagents\",\"commands_executed\":0}","warning":"applied, but failed to remove from pending-proposals.json: disk full"}`
@@ -1166,7 +1136,6 @@ WIRE_CONSTANT_ZERO := [?]string {
 	"Atlas_Wire_Overview.synthesis_last_ts",
 	"Atlas_Wire_Overview.synthesis_eligible_clusters",
 	"Atlas_Wire_Overview.synthesis_active",
-	"Atlas_Wire_Overview_Paths.curator_report_md",
 	"Atlas_Wire_Case_Issue_Draft.posted",
 	"Atlas_Wire_Fix_Session_Preview.submits",
 	"Atlas_Wire_Fix_Session_Open.submits",
@@ -1208,7 +1177,6 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	_ = wire_check(t, "adoption_list", WIRE_FIX_ADOPTIONS, &Atlas_Wire_Adoption_List{}, &marks)
 	_ = wire_check(t, "rule_list", WIRE_FIX_RULES, &Atlas_Wire_Rule_List{}, &marks)
 	_ = wire_check(t, "rule_drift_lint", WIRE_FIX_DRIFT_LINT, &Atlas_Wire_Drift_Lint{}, &marks)
-	_ = wire_check(t, "curator_report", WIRE_FIX_CURATOR, &Atlas_Wire_Curator_Report{}, &marks)
 	rr: Atlas_Wire_Review_Run
 	_ = wire_check(t, "review_run", WIRE_FIX_REVIEW_RUN, &rr, &marks)
 	if wire_check(t, "review_run skipped", WIRE_FIX_REVIEW_SKIPPED, &rr, &marks) do testing.expect(t, rr.skipped && rr.job_spec == {} && rr.circuit_breaker.reason == "", "skipped review")

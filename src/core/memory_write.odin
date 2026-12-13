@@ -1857,9 +1857,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
-		if loc.tier == "recall" {
-			weekly_learned_remove_mem_id(loc.entry.id)
-		}
 		return memory_write_ok_result(new_entry.id, loc.entry.id, new_entry.version, dest_tier, target, dest_rel, routed_to_recall, true, false, out_chars, cid, note), false
 
 	case "archive":
@@ -1910,9 +1907,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		cid, cerr := memory_batch_commit(&batch, who, why)
 		if cerr != "" do return fail(cerr), false
 
-		if loc.tier == "recall" {
-			weekly_learned_remove_mem_id(loc.entry.id)
-		}
 		out_chars := loc.tier == "loaded" ? memory_budget_runes(shrunk, memory_ref_overhead_for_target(loc.target)) : utf8.rune_count_in_string(shrunk)
 		return memory_write_ok_result(loc.entry.id, "", loc.entry.version, loc.tier, loc.target, loc.rel, false, true, did_forget, out_chars, cid, ""), false
 	}

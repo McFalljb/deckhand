@@ -227,8 +227,6 @@ atlas_cases_store_invariants_ranking_persistence_and_corrupt_refusal :: proc(t: 
 	}
 
 	// Lifecycle helpers + zero-disk-IO fast counters + cache invariant.
-	ok_ts, err_ts := atlas_cases_set_last_curator_scan_ts(1760100000)
-	testing.expect(t, ok_ts && err_ts == "", err_ts)
 	ok_ap, err_ap := atlas_cases_mark_applied(id_fric_hi, 77, "prop_abc12345", 1760100100)
 	testing.expect(t, ok_ap && err_ap == "", err_ap)
 	ok_vd, err_vd := atlas_cases_record_verdict(id_fric_hi, "verified", "verified", "rate dropped 80%", 1760200000)
@@ -243,7 +241,6 @@ atlas_cases_store_invariants_ranking_persistence_and_corrupt_refusal :: proc(t: 
 	r0, w0 := atlas_cases_io_counts_for_test()
 	testing.expect_value(t, atlas_cases_count_fast(), 5)
 	testing.expect_value(t, atlas_cases_open_count_fast(), 4)
-	testing.expect_value(t, atlas_cases_last_curator_scan_ts_fast(), i64(1760100000))
 	testing.expect(t, atlas_cases_cache_check(require_sorted = true), "cache invariant holds with zero disk I/O")
 	r1, w1 := atlas_cases_io_counts_for_test()
 	testing.expect_value(t, r1, r0)
@@ -748,8 +745,8 @@ atlas_papercut_fix_brief_verification_grace_regression_and_investigating_guard :
 	c1, _, _ := atlas_cases_get(cid1)
 	testing.expect(t, c1.status == "applied" && c1.dismissed_at_hits == 1, "applied with watermark")
 
-	_, serr := curator_sweep_run(Curator_Sweep_Opts{now_s = now + 15 * 86400, learning_active = true, force = true, scope = Memory_Scope{all_accounts = true, allow_pi = true}, retention_days = 90})
-	testing.expect_value(t, serr, "")
+	ok_inc, serr := atlas_cases_record_verdict(cid1, "inconclusive", "inconclusive", "no post-apply uses", now + 15 * 86400)
+	testing.expect(t, ok_inc && serr == "", serr)
 	c14, _, _ := atlas_cases_get(cid1)
 	testing.expect_value(t, c14.status, "inconclusive")
 	hit += {.Inconclusive_Day15}

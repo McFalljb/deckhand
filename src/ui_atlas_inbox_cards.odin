@@ -401,9 +401,6 @@ atlas_inbox_empty_learning_on :: proc(w: f32) {
 		title := v.title != "" ? v.title : v.case_id
 		atlas_wrap_text(fmt.tprintf("• %s · %s", title, status), w, v.awaiting_sweep ? th.text_muted : th.text_secondary, 2)
 	}
-	if s24 := ov.review_budget.sessions_24h; s24 > 0 {
-		atlas_wrap_text(fmt.tprintf("Reviewed %d %s today.", s24, s24 == 1 ? "session" : "sessions"), w, th.text_muted, 1)
-	}
 }
 
 // ---- what an Approve's reply says ----

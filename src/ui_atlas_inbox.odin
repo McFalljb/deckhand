@@ -333,25 +333,6 @@ atlas_policy_toggle_done :: proc(_: Atlas_Op_Kind, _: core.Result, key, _, _: st
 	return true
 }
 
-atlas_review_run :: proc() {
-	if atlas_op_in_flight(.Review_Run) do return
-	_ = atlas_op_start(.Review_Run, core.Review_Run{})
-}
-
-atlas_review_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
-	msg := "Session review complete"
-	wire: core.Atlas_Wire_Review_Run
-	if atlas_decode_temp(r.data, &wire) {
-		if wire.skipped {
-			msg = wire.skip_reason != "" ? fmt.tprintf("Review skipped: %s", wire.skip_reason) : "Review skipped"
-		} else if wire.launched {
-			msg = wire.signal_count == 0 ? "Session review queued" : "Session review launched"
-		}
-	}
-	toast_show(msg)
-	return true
-}
-
 // ---- Proposal formatting & policy helpers ----
 
 atlas_policy_title :: proc(kind: string, rule := "") -> string {
@@ -508,12 +489,10 @@ atlas_tab_inbox :: proc(w: f32) {
 		(mods_slot.loaded && atlas_load_show_header(mods_slot.load)) ||
 		(ov_slot.loaded && atlas_load_show_header(ov_slot.load))
 	{
-		rev_lbl := atlas_op_in_flight(.Review_Run) ? "Reviewing…" : "Review now"
 		hdr_left_w := text_w("Inbox", WEIGHT_BOLD)
 		if total_queue > 0 do hdr_left_w += px(SP_2) + ui_badge_w(fmt.tprintf("%d waiting", total_queue))
 		if (total_queue > 0 || !inbox_any_initial_loading) && inbox_header_loading do hdr_left_w += px(SP_2) + text_w("Loading…", FONT_UI_SMALL)
 		hdr_right_w := atlas_pill_w("Refresh")
-		if state.settings.atlas_learns do hdr_right_w += atlas_pill_w(rev_lbl) + px(SP_2)
 		if hdr_left_w + hdr_right_w + px(SP_2) <= w {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				clay.Text("Inbox", txt_single(th.text, WEIGHT_BOLD))
@@ -522,9 +501,6 @@ atlas_tab_inbox :: proc(w: f32) {
 					clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 				spacer()
-				if state.settings.atlas_learns {
-					atlas_pill_btn(clay.ID("atlas_inb_review"), rev_lbl, {what = .Review_Run})
-				}
 				atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
 			}
 		} else {
@@ -535,22 +511,8 @@ atlas_tab_inbox :: proc(w: f32) {
 					clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
 				}
 			}
-			bws := make([dynamic]f32, 0, 2, context.temp_allocator)
-			if state.settings.atlas_learns do append(&bws, atlas_pill_w(rev_lbl))
-			append(&bws, atlas_pill_w("Refresh"))
-			for r in ui_flow_rows(bws[:], w, px(SP_2)) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					for idx in r[0] ..< r[1] {
-						if state.settings.atlas_learns {
-							switch idx {
-							case 0: atlas_pill_btn(clay.ID("atlas_inb_review"), rev_lbl, {what = .Review_Run})
-							case 1: atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
-							}
-						} else {
-							atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
-						}
-					}
-				}
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
+				atlas_pill_btn(clay.ID("atlas_inbox_refresh"), "Refresh", {what = .Ledger_Refresh})
 			}
 		}
 		if atlas_cases.inbox_case != "" && atlas_page.inbox_selected < 0 {
@@ -619,7 +581,7 @@ atlas_tab_inbox :: proc(w: f32) {
 		}) {
 			if !state.settings.atlas_learns {
 				clay.Text("Atlas learns is off", txt(th.text, WEIGHT_BOLD))
-				atlas_wrap_text("When turned on, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes how your agents behave without your say-so here in the Inbox (unless you set a Safety Dial to Free), and every change has one-click Undo.", max(px(160), w - px(2 * SP_4)), th.text_secondary, 5)
+				atlas_wrap_text("When turned on, Deckhand indexes your pi, Claude Code, and Codex sessions locally so you can investigate recurring friction and stage memory, skill, or fix suggestions. Nothing changes how your agents behave without your say-so here in the Inbox (unless you set a Safety Dial to Free), and every change has one-click Undo.", max(px(160), w - px(2 * SP_4)), th.text_secondary, 5)
 				atlas_pill_btn(clay.ID("atlas_inb_enable"), "Turn on Atlas learns", {what = .Atlas_Learns}, active = true)
 			} else {
 				atlas_inbox_empty_learning_on(w - px(2 * SP_4)) // ui_atlas_inbox_cards.odin

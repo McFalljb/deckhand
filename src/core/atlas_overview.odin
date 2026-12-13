@@ -75,7 +75,6 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 		user_md = existing_path(fmt.tprintf("%s/memory/USER.md", notes_root))
 		memory_md = existing_path(fmt.tprintf("%s/memory/MEMORY.md", notes_root))
 		forgotten_md = existing_path(fmt.tprintf("%s/memory/FORGOTTEN.md", notes_root))
-		review_prompt_md = existing_path(review_prompt_path(context.temp_allocator))
 	}
 	mods_dir := existing_path(mod_mods_dir(context.temp_allocator))
 

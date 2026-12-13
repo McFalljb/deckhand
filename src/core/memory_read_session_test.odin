@@ -63,7 +63,7 @@ pr1_parse_obj :: proc(t: ^testing.T, data: string) -> (json.Object, bool) {
 
 @(test)
 memory_pr1_schema_v7_session_id_and_prose_turns :: proc(t: ^testing.T) {
-	// 1. memory_session_id format, determinism, .zst normalization, and session_cluster_opaque_id parity.
+	// 1. memory_session_id format, determinism, and .zst normalization.
 	plain := "/tmp/codex/sessions/2026/12/01/rollout-2026-12-01-abc.jsonl"
 	zst := "/tmp/codex/sessions/2026/12/01/rollout-2026-12-01-abc.jsonl.zst"
 	zst_up := "/tmp/codex/sessions/2026/12/01/rollout-2026-12-01-abc.jsonl.ZST"
@@ -73,7 +73,6 @@ memory_pr1_schema_v7_session_id_and_prose_turns :: proc(t: ^testing.T) {
 	testing.expect(t, memory_session_id_valid(sid_plain), "memory_session_id must match sess_<16hex>")
 	testing.expect_value(t, sid_plain, sid_zst)
 	testing.expect_value(t, sid_plain, sid_zst_up)
-	testing.expect_value(t, session_cluster_opaque_id(plain), sid_plain)
 	testing.expect(t, memory_session_id("/tmp/a.jsonl") != memory_session_id("/tmp/b.jsonl"), "distinct paths must produce distinct session_ids")
 
 	root := pr1_test_dir("v7")

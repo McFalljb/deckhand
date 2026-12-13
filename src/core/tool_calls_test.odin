@@ -1105,8 +1105,7 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	// First rebuild with ONLY top-level session to capture baseline legacy consumer outputs.
 	tc_rebuild(t, true)
 	r_sess_before := run_command(Memory_Sessions{}, ui)
-	r_clust_before := run_command(Session_Clusters{days = 30, min_support = 1}, ui)
-	testing.expect(t, r_sess_before.ok && r_clust_before.ok)
+	testing.expect(t, r_sess_before.ok)
 
 	// Verify benign search misses did NOT inflate max_err_streak on parent!
 	db := tc_db(t)
@@ -1172,14 +1171,11 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	for elapsed, i in ([3]int{420, 500, 600}) {
 		tc_query(t, db, 1, fmt.tprintf("SELECT COUNT(*)" + TC_FROM + "s.path = ?1 AND retry_pos = %d AND dur_reliable = 1 AND duration_ms = %d", i+1, elapsed), real_sub)
 	}
-	// Legacy isolation: memory_search, memory_sessions, and curator North Star are completely unchanged by subagent runs;
-	// session_clusters now surfaces subagent friction clusters with role attribution (Subagents v2 PR 2.5).
+	// Legacy isolation: memory_search and memory_sessions are completely unchanged by subagent runs.
 	r_search_sub := run_command(Memory_Search{query = "secret_sub_canary_7711"}, ui)
 	testing.expect(t, r_search_sub.ok && strings.contains(r_search_sub.data, `"total":0`), "memory_search must not return subagent chunks")
 	r_sess_after := run_command(Memory_Sessions{}, ui)
-	r_clust_after := run_command(Session_Clusters{days = 30, min_support = 1}, ui)
 	testing.expect_value(t, r_sess_after.data, r_sess_before.data)
-	testing.expect(t, r_clust_after.ok && strings.contains(r_clust_after.data, `"cause":"err_streak"`), "session_clusters should surface subagent err_streak friction")
 
 	// Subagent transcript IS readable on demand via memory_read_session(session_id)!
 	sub_sid := memory_session_id(fs_real(sub_path))

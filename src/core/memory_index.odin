@@ -3090,7 +3090,7 @@ memory_sync_shutdown :: proc() {
 memory_sync_reset :: proc() {
 	memory_sync_shutdown()
 	atlas_case_reject()
-	review_shutdown()
+	atlas_runner_shutdown()
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync_auto_enabled = false

@@ -1683,7 +1683,7 @@ atlas_finding_fix_done :: proc(kind: Atlas_Op_Kind, r: core.Result, _, _, _: str
 		case .Policy_Check, .Policy_Suggest, .Memory_Curate, .Memory_Write_Add, .Memory_Write_Update, .Memory_Rebuild,
 		     .Ledger_Check, .Ledger_Undo, .Ledger_Bulk_Undo, .Inst_Edit_Refresh, .Inst_Edit_Create, .Subprof_Edit_Refresh,
 		     .Subprof_Edit_Create, .Subprof_Reset, .Subprof_Patch, .Subprof_Create, .Subprof_Clone, .Subprof_Delete,
-		     .Subprof_Adopt, .Subprof_Adopt_All, .Review_Run, .Proposal_Triage,
+		     .Subprof_Adopt, .Subprof_Adopt_All, .Proposal_Triage,
 		     .Policy_Toggle, .Rejection_Restore, .Mod_Restart_Safe, .Mod_Approve, .Mod_Disable,
 		     .Mod_Revert, .Skill_Graduate, .Skill_Archive, .Skill_Unarchive, .Skill_Remove, .Skill_Trust_Assets,
 		     .Skills_Trust_All, .Skill_Scope, .Skill_Adopt_Preview, .Skill_Adopt_Confirm, .Skills_Adopt_All_Preview,

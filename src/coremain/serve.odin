@@ -194,7 +194,7 @@ serve_main :: proc(args: []string) -> int {
 	}
 	// MIGRATION (folders.odin): the sheet again for an inherited PI_KIT_NOTES_DIR (the window opens it)
 	if files && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.notes_env_migrate()
-	core.review_install_jobs_launcher()
+	core.atlas_runner_install_jobs_launcher()
 	core.update_from_window = true // the bundle it replaces is its window's (update.odin)
 	core.update_init()
 	core.core_loop_start()
@@ -369,7 +369,7 @@ serve_stop :: proc(run: string) {
 	core.jobs_shutdown()
 	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
 	core.skill_verify_shutdown()
-	core.review_shutdown()
+	core.atlas_runner_shutdown()
 	core.mod_host_flush_metrics()
 	core.memory_sync_shutdown()
 	core.close_all()

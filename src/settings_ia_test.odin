@@ -51,7 +51,7 @@ sp_test_clear :: proc() {
 		&sp_sub.search_field, &sp_sub.new_slug_field, &sp_sub.clone_field,
 		&sp_pol.search, &sp_pol.id_field, &sp_pol.threshold_field, &sp_pol.max_trig_field,
 		&sp_pol.shadow_days_field, &sp_pol.projects_field, &sp_pol.models_field, &sp_pol.why_field,
-		&sp_mods.search, &sp_atlas_budget.field, &sp_job_limit_edit.field,
+		&sp_mods.search, &sp_job_limit_edit.field,
 		&sp_agy_add.dir_field, &sp_agy_add.name_field, &sp_agy_add.project_field, &sp_agy_add.location_field,
 	}) {
 		delete(field.buf)
@@ -61,7 +61,7 @@ sp_test_clear :: proc() {
 		&sp_skill.new_projects_csv, &sp_skill.new_err, &sp_skill.verify_for_skill,
 		&sp_skill.verify_summary, &sp_skill.verify_digest, &sp_sub.sel_key, &sp_sub.pending_key, &sp_sub.new_err,
 		&sp_pol.selected_id, &sp_pol.err, &sp_pol.form_sig, &sp_pol.mod_check_summary, &sp_mods.selected_id,
-		&sp_overlays.err, &sp_agy_add.err, &sp_atlas_budget.err, &sp_job_limit_edit.err,
+		&sp_overlays.err, &sp_agy_add.err, &sp_job_limit_edit.err,
 	}) {
 		sp_sections_set_str(s, "")
 	}
@@ -83,7 +83,6 @@ sp_test_clear :: proc() {
 	sp_mods = {}
 	sp_overlays = {}
 	sp_agy_add = {}
-	sp_atlas_budget = {}
 	sp_job_limit_edit = {}
 	sp_confirm_ui = {}
 }
@@ -231,9 +230,9 @@ settings_ia_sections_layout_search_and_navigation :: proc(t: ^testing.T) {
 	testing.expect_value(t, problems, 0)
 	sp_skill.new_open, sp_pol.editing, sp_agy_add.open = false, false, false
 
-	// Registry search table (11 newly registered Atlas/Automation/Harness/Safety settings).
+	// Registry search table (10 registered Atlas/Automation/Harness/Safety settings).
 	for tc in ([?]struct{ q, want_id: string }{
-		{"retention", "memory_fts_retention_days"}, {"review token budget", "review_daily_token_budget"},
+		{"retention", "memory_fts_retention_days"},
 		{"dial mods", "dial_mods"}, {"atlas skills dial", "dial_atlas_skills"},
 		{"antigravity flags", "agy_default_flags"}, {"pi binary path", "pi_path"},
 		{"pause all jobs", "jobs_paused"}, {"caller confirmation", "confirm_policy"},
@@ -694,9 +693,8 @@ settings_ia_controls_safety_jobs_harnesses_propose_and_drift :: proc(t: ^testing
 	sp_edit_begin(.Agent_Name, "", "Nova"); sp_edit_commit(); core.inbox_drain()
 	testing.expect_value(t, state.settings.agent_name, "Nova")
 	settings_ex_click({kind = .Atlas_Dial_Set, idx = int(core.Safety_Area.Mods), idx2 = int(core.Safety_Dial.Strict)})
-	settings_ex_click({kind = .Atlas_Budget_Preset, idx = 100_000})
 	settings_ex_click({kind = .Atlas_Retention_Set, idx = 90}); core.inbox_drain()
-	testing.expect(t, state.settings.dial_mods == .Strict && state.settings.review_daily_token_budget == 100_000 && state.settings.memory_fts_retention_days == 90, "Atlas dials/budget/retention")
+	testing.expect(t, state.settings.dial_mods == .Strict && state.settings.memory_fts_retention_days == 90, "Atlas dials/retention")
 
 	// Harnesses: agy_default_flags + extended Antigravity Add + Harness Overlays set/confirm-remove.
 	sp_edit_begin(.Harness_Flags, "agy", "--model gemini-2.5-pro"); sp_edit_commit(); core.inbox_drain()

@@ -514,3 +514,92 @@ atlas_skill_friction_scan :: proc(
 	}
 	return n, ""
 }
+
+// ---- user-correction signal helpers (shared with recurring_corrections Case source) ----
+
+@(private = "file")
+CASE_SOURCE_ITEM_MAX :: 240
+
+@(private = "file")
+CASE_SOURCE_SIGNAL_CUES := [?]string{
+	"prefer ",
+	"i prefer",
+	"always ",
+	"never ",
+	"instead",
+	"don't ",
+	"do not ",
+	"stop ",
+	"remember ",
+	"actually,",
+	"actually ",
+	"wrong",
+	"no, ",
+	"please use ",
+	"use ",
+	"make sure ",
+	"avoid ",
+	"rule:",
+	"convention",
+	"conventions",
+	"from now on",
+}
+
+@(private = "package")
+review_has_untrusted_paste :: proc(txt: string) -> bool {
+	if strings.contains(txt, "\x1b[200~") || strings.contains(txt, "\x1b[201~") do return true
+	if strings.contains(txt, "<<<MEMORY_DATA_") || strings.contains(txt, "<<<UNTRUSTED") || strings.contains(txt, "<<<REVIEW_DIGEST_") || strings.contains(txt, "<<<SYNTH_DIGEST_") do return true
+	return false
+}
+
+@(private = "package")
+review_is_interrupt_text :: proc(txt: string) -> bool {
+	if strings.has_prefix(txt, "[Request interrupted") || strings.has_prefix(txt, "<turn_aborted>") do return true
+	low := strings.to_lower(txt, context.temp_allocator)
+	return strings.contains(low, "permission denied") ||
+		strings.contains(low, "user denied") ||
+		strings.contains(low, "tool use was rejected") ||
+		strings.contains(low, "interrupted by user")
+}
+
+@(private = "file")
+case_source_is_word_byte :: proc(b: u8) -> bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+@(private = "file")
+case_source_contains_cue_bounded :: proc(low, cue: string) -> bool {
+	if len(cue) == 0 || len(low) < len(cue) do return false
+	need_right := case_source_is_word_byte(cue[len(cue) - 1])
+	pos := 0
+	for pos <= len(low) - len(cue) {
+		idx := strings.index(low[pos:], cue)
+		if idx < 0 do return false
+		start := pos + idx
+		end := start + len(cue)
+		left_ok := start == 0 || !case_source_is_word_byte(low[start - 1])
+		right_ok := !need_right || end == len(low) || !case_source_is_word_byte(low[end])
+		if left_ok && right_ok do return true
+		pos = start + 1
+	}
+	return false
+}
+
+@(private = "package")
+review_user_message_is_signal :: proc(txt: string) -> bool {
+	if len(txt) < 12 do return false
+	low := strings.to_lower(txt, context.temp_allocator)
+	for cue in CASE_SOURCE_SIGNAL_CUES {
+		if case_source_contains_cue_bounded(low, cue) do return true
+	}
+	return false
+}
+
+@(private = "package")
+review_sanitize_item :: proc(s: string, alloc: runtime.Allocator) -> string {
+	clean := memory_clean_single_line(s)
+	red := redact_secrets(clean)
+	red = review_neutralize_fences(red, context.temp_allocator)
+	cut := cut_utf8(red, CASE_SOURCE_ITEM_MAX)
+	return strings.clone(cut, alloc)
+}

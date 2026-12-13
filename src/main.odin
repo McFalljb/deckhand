@@ -203,7 +203,7 @@ init :: proc "c" () {
 			core.memory_sync_enable_auto()
 		}
 	}
-	core.review_install_jobs_launcher()
+	core.atlas_runner_install_jobs_launcher()
 	if !core.autotest_active || core.hook_env(.First_Run) == "1" do core.notes_env_migrate() // MIGRATION (folders.odin): the sheet again for an inherited PI_KIT_NOTES_DIR
 	if core.setup_due() && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.run_command(core.Setup_Sheet{open = true})
 	// `deckhand DIR` adds/selects DIR and starts a new chat there.
@@ -1959,7 +1959,7 @@ cleanup :: proc "c" () {
 	core.jobs_shutdown()
 	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
 	core.skill_verify_shutdown()
-	core.review_shutdown()
+	core.atlas_runner_shutdown()
 	core.memory_sync_shutdown()
 	core.close_all()
 	core.holder_client_stop() // the session holder's connection (holder_client.odin)

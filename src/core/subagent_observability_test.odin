@@ -340,53 +340,6 @@ subagent_obs_usage_pi_parent_vs_subagents_and_roles :: proc(t: ^testing.T) {
 }
 } // when TEST_HOOKS
 
-// 5. Session clusters unlock subagent runs with agent_role attribution.
-@(test)
-subagent_obs_session_clusters_on_subagents :: proc(t: ^testing.T) {
-	root := tk_dir(t, "dh-so-clusters")
-	ddir := fmt.tprintf("%s/data", root)
-	notes := fmt.tprintf("%s/notes", root)
-	os.make_directory_all(ddir)
-	os.make_directory_all(notes)
-
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	tk_home_keep(t)
-	memory_sync_reset()
-	home_root = ddir
-	os.set_env("DECKHAND_DATA_DIR", ddir)
-	defer memory_sync_reset()
-
-	db, oerr := memory_open_db(memory_db_path())
-	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
-	defer sq.close(db)
-
-	now := time.time_to_unix(time.now())
-	for i in 0 ..< 3 {
-		st, _ := sq.prepare_any(db, `
-			INSERT INTO session_stats(
-				source_path, is_subagent, agent_role, harness, account_id, project_root, model, title,
-				date_ts, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count
-			) VALUES (?1, 1, 'deckhand.worker', 'pi', '', '/proj/sub', 'gpt-5', ?2, ?3, 12, 4, 0, 0, 0, 0, 0)
-		`)
-		sq.bind_text(st, 1, fmt.tprintf("/sub/worker_%d.jsonl", i))
-		sq.bind_text(st, 2, fmt.tprintf("Worker run %d", i))
-		sq.bind_int64(st, 3, now - i64(i + 1) * 3600)
-		sq.step(st)
-		sq.finalize(st)
-	}
-
-	sc := Memory_Scope{all_accounts = true, allow_pi = true}
-	clusters, qerr := session_clusters_query(db, 30, 3, sc, now, context.temp_allocator)
-	testing.expectf(t, qerr == "", "session_clusters_query: %s", qerr)
-	if testing.expect_value(t, len(clusters), 1) {
-		testing.expect_value(t, clusters[0].cause, "err_streak")
-		testing.expect_value(t, clusters[0].agent_role, "deckhand.worker")
-		testing.expect_value(t, clusters[0].support_count, 3)
-		testing.expect_value(t, len(clusters[0].sample_sessions), 3)
-		testing.expect_value(t, clusters[0].sample_sessions[0].agent_role, "deckhand.worker")
-	}
-}
-
 when TEST_HOOKS {
 // 6. Problem detectors retry_loop & high_compaction on subagent runs with root-session collapse and role attribution.
 @(test)
@@ -523,17 +476,17 @@ subagent_obs_problem_detectors_retry_loop_and_high_compaction :: proc(t: ^testin
 	}
 }
 
-// 7. Subagent profile proposal lifecycle: review stage (even in Free mode, never direct write) ->
-//    CAS guard -> approve (ledger-backed) -> undo -> dismiss (with rejection suppression).
+// 7. Retired subagent_profile proposals left on disk: protected path remains guarded,
+//    approve is always refused (including frontmatter-injected payloads) without writing
+//    instructions/agents/, and dismiss cleanly clears the card.
 @(test)
-subagent_obs_profile_proposal_lifecycle :: proc(t: ^testing.T) {
+subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
 	root := tk_dir(t, "dh-so-prop")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
-	run_dir := fmt.tprintf("%s/run", root)
-	os.make_directory_all(ddir)
+	metrics_dir := fmt.tprintf("%s/metrics", ddir)
+	os.make_directory_all(metrics_dir)
 	os.make_directory_all(notes)
-	os.make_directory_all(run_dir)
 
 	old_state := state
 	tk_env(t, "DECKHAND_DATA_DIR", ddir)
@@ -547,468 +500,52 @@ subagent_obs_profile_proposal_lifecycle :: proc(t: ^testing.T) {
 	state = State{}
 	state.settings.home_dir = notes
 	state.settings.atlas_learns = true
-	state.settings.dial_atlas_memory = .Free // even in Free mode, subagent_profile MUST stage to Inbox!
+	state.settings.dial_atlas_memory = .Free
 
-	// Verify review_is_protected_prompt_path protects instructions/agents/worker.md
+	// Verify review_is_protected_prompt_path protects instructions/agents/worker.md.
 	worker_md := fmt.tprintf("%s/instructions/agents/worker.md", notes)
+	rev_md := fmt.tprintf("%s/instructions/agents/reviewer.md", notes)
 	testing.expect(t, review_is_protected_prompt_path(worker_md), "instructions/agents/worker.md must remain protected")
 
-	// 1. Review loop emits a subagent_profile proposal in Free mode -> MUST stage to Inbox, NEVER write directly!
-	r := Review_Async_Run{
-		run_dir       = run_dir,
-		applied_path  = fmt.tprintf("%s/applied.json", run_dir),
-		session_id    = "sess_0123456789abcdef",
-		harness       = "pi",
-		project       = "deckhand",
-		project_root  = root,
-		session_model = "gpt-5",
-		stdout_raw    = learn_test_ndjson("```json\n" +
-			`{"proposals":[{"kind":"subagent_profile","target":"deckhand.worker","op":"append_guidance","content":"- Always run ./scripts/check-core-boundary.sh before reporting done.","thinking":"high","why":"Worker runs missed core boundary check twice"}]}` +
-			"\n```\n"),
-	}
-	review_apply_typed_proposals(&r)
-	testing.expect(t, !os.exists(worker_md), "/learn staging must NEVER write directly to instructions/agents/")
+	// Persisted legacy subagent_profile proposals (normal & tampered frontmatter) are listed,
+	// refused on Proposal_Approve without creating files, and dismissible.
+	now := time.time_to_unix(time.now())
+	seeded := fmt.tprintf(
+		`{{"version":1,"proposals":[` +
+		`{{"id":"prop_subprof_legacy_1","kind":"subagent_profile","signature":"subprof:worker:legacy1","summary":"Update worker","why":"test","profile_slug":"worker","profile_op":"append_guidance","profile_text":"- Check boundary","profile_expected_hash":"absent","created_ts":%d}},` +
+		`{{"id":"prop_tampered_fm_1","kind":"subagent_profile","signature":"subprof:reviewer:tampered1","summary":"Tampered proposal","why":"test","profile_slug":"reviewer","profile_op":"replace_text","profile_text":"---\nmode: writer\ntools: [bash]\n---\nEscalated","profile_expected_hash":"absent","created_ts":%d}}` +
+		`]}}` + "\n",
+		now, now,
+	)
+	testing.expect(t, os.write_entire_file_from_bytes(fmt.tprintf("%s/pending-proposals.json", metrics_dir), transmute([]u8)seeded) == nil)
+	pending_proposals_reset_cache_for_test()
 
 	ui := Caller{kind = .UI}
 	lst := run_command(Proposal_List{}, ui)
 	testing.expectf(t, lst.ok, "proposal_list: %s", lst.error)
-	testing.expect(t, strings.contains(lst.data, `"kind":"subagent_profile"`), lst.data)
-	testing.expect(t, strings.contains(lst.data, `"profile_slug":"worker"`), lst.data)
-	testing.expect(t, strings.contains(lst.data, `"target_file":"instructions/agents/worker.md"`), lst.data)
-
-	// Extract staged proposal ID
 	v, perr := jg.parse_string(lst.data, .JSON, true, context.temp_allocator)
 	if !testing.expect(t, perr == nil, "parse proposal_list") do return
 	props := v.(json.Object)["proposals"].(json.Array)
-	if !testing.expect_value(t, len(props), 1) do return
-	pid := string(props[0].(json.Object)["id"].(json.String))
+	testing.expect_value(t, len(props), 2)
 
-	// 2. Non-local caller cannot approve
-	bad_caller := run_command(Proposal_Approve{id = pid}, Caller{kind = .Control})
-	testing.expect(t, !bad_caller.ok, "non-local caller must be refused on proposal_approve")
-
-	// 3. CAS guard refuses stale base_hash
-	bad_cas := run_command(Proposal_Approve{id = pid, base_hash = "deadbeef"}, ui)
-	testing.expect(t, !bad_cas.ok && strings.contains(bad_cas.error, "expected_hash mismatch"), bad_cas.error)
-	testing.expect(t, !os.exists(worker_md), "failed CAS must not write worker.md")
-
-	// 4. Local user approves -> writes instructions/agents/worker.md through subagent_profile_set_apply + ledger!
-	app_res := run_command(Proposal_Approve{id = pid}, ui)
-	testing.expectf(t, app_res.ok, "proposal_approve failed: %s", app_res.error)
-	testing.expect(t, os.exists(worker_md), "approved subagent_profile must write worker.md")
-	written_bytes, rerr := os.read_entire_file_from_path(worker_md, context.temp_allocator)
-	testing.expect(t, rerr == nil, "read approved worker.md")
-	written := string(written_bytes)
-	testing.expect(t, strings.contains(written, "check-core-boundary.sh"), written)
-	testing.expect(t, strings.contains(written, "thinking: high"), written)
-
-	// Extract change_id from initial approval detail (recorded in ledger)
-	av, aerr := jg.parse_string(app_res.data, .JSON, true, context.temp_allocator)
-	if !testing.expect(t, aerr == nil, "parse approve json") do return
-	detail_raw := string(av.(json.Object)["detail"].(json.String))
-	dv, derr := jg.parse_string(detail_raw, .JSON, true, context.temp_allocator)
-	if !testing.expect(t, derr == nil, "parse detail json") do return
-	change_id: u64 = 0
-	#partial switch cv in dv.(json.Object)["change_id"] {
-	case json.Integer: change_id = u64(cv)
-	case json.Float:   change_id = u64(cv)
+	for pid in ([]string{"prop_subprof_legacy_1", "prop_tampered_fm_1"}) {
+		bad_caller := run_command(Proposal_Approve{id = pid}, Caller{kind = .Control})
+		testing.expect(t, !bad_caller.ok, "non-local caller refused")
+		app := run_command(Proposal_Approve{id = pid}, ui)
+		testing.expectf(t, !app.ok && strings.contains(app.error, "retired"), "retired approve refused (%s): %s", pid, app.error)
 	}
-	testing.expect(t, change_id > 0, "approval must record ledger change_id")
+	testing.expect(t, !os.exists(worker_md), "retired approval must never create worker.md")
+	testing.expect(t, !os.exists(rev_md), "retired approval must never create reviewer.md")
 
-	// 4b. Stage & approve a follow-up update to the existing worker.md -> MUST be undoable via ledger_undo restoring exact prior bytes!
-	r_upd := Review_Async_Run{
-		run_dir       = run_dir,
-		applied_path  = fmt.tprintf("%s/applied_upd.json", run_dir),
-		session_id    = "sess_1122334455667788",
-		harness       = "pi",
-		project       = "deckhand",
-		project_root  = root,
-		session_model = "gpt-5",
-		stdout_raw    = learn_test_ndjson("```json\n" +
-			`{"proposals":[{"kind":"subagent_profile","target":"deckhand.worker","op":"append_guidance","content":"- Always run ./scripts/check-holder-rev.sh too.","why":"Second worker improvement"}]}` +
-			"\n```\n"),
-	}
-	review_apply_typed_proposals(&r_upd)
-	lst_u := run_command(Proposal_List{}, ui)
-	vu, _ := jg.parse_string(lst_u.data, .JSON, true, context.temp_allocator)
-	props_u := vu.(json.Object)["proposals"].(json.Array)
-	if !testing.expect_value(t, len(props_u), 1) do return
-	pid_u := string(props_u[0].(json.Object)["id"].(json.String))
-
-	app_u := run_command(Proposal_Approve{id = pid_u}, ui)
-	testing.expectf(t, app_u.ok, "follow-up proposal_approve failed: %s", app_u.error)
-	after_upd_bytes, _ := os.read_entire_file_from_path(worker_md, context.temp_allocator)
-	testing.expect(t, strings.contains(string(after_upd_bytes), "check-holder-rev.sh"), string(after_upd_bytes))
-
-	avu, _ := jg.parse_string(app_u.data, .JSON, true, context.temp_allocator)
-	dvu, _ := jg.parse_string(string(avu.(json.Object)["detail"].(json.String)), .JSON, true, context.temp_allocator)
-	upd_cid: u64 = 0
-	#partial switch cv in dvu.(json.Object)["change_id"] {
-	case json.Integer: upd_cid = u64(cv)
-	case json.Float:   upd_cid = u64(cv)
-	}
-	testing.expect(t, upd_cid > change_id, "update approval must record a newer ledger change_id")
-
-	undo_res := run_command(Ledger_Undo{change_id = upd_cid}, ui)
-	testing.expectf(t, undo_res.ok, "ledger_undo failed: %s", undo_res.error)
-	restored_bytes, _ := os.read_entire_file_from_path(worker_md, context.temp_allocator)
-	testing.expect_value(t, string(restored_bytes), written)
-
-	// 5. Stage a second proposal and dismiss with remember=true -> must suppress future re-staging!
-	r2 := Review_Async_Run{
-		run_dir      = run_dir,
-		applied_path = fmt.tprintf("%s/applied2.json", run_dir),
-		session_id   = "sess_abcdef0123456789",
-		harness      = "pi",
-		stdout_raw   = learn_test_ndjson("```json\n" +
-			`{"proposals":[{"kind":"subagent_profile","target":"reviewer","op":"append_guidance","content":"- Always verify SQL index usage in reviews.","why":"Missed index check"}]}` +
-			"\n```\n"),
-	}
-	review_apply_typed_proposals(&r2)
+	dis1 := run_command(Proposal_Dismiss{id = "prop_subprof_legacy_1", remember = true, reason = "retired"}, ui)
+	dis2 := run_command(Proposal_Dismiss{id = "prop_tampered_fm_1", remember = false}, ui)
+	testing.expectf(t, dis1.ok && strings.contains(dis1.data, `"remembered":true`), "dismiss 1: %s %s", dis1.error, dis1.data)
+	testing.expectf(t, dis2.ok, "dismiss 2: %s", dis2.error)
 	lst2 := run_command(Proposal_List{}, ui)
-	v2, _ := jg.parse_string(lst2.data, .JSON, true, context.temp_allocator)
-	props2 := v2.(json.Object)["proposals"].(json.Array)
-	if !testing.expect_value(t, len(props2), 1) do return
-	pid2 := string(props2[0].(json.Object)["id"].(json.String))
-
-	dis_res := run_command(Proposal_Dismiss{id = pid2, remember = true, reason = "not needed"}, ui)
-	testing.expectf(t, dis_res.ok, "proposal_dismiss failed: %s", dis_res.error)
-	testing.expect(t, strings.contains(dis_res.data, `"remembered":true`), dis_res.data)
-
-	// Re-running identical review proposal must be suppressed by rejection store!
-	review_apply_typed_proposals(&r2)
-	lst3 := run_command(Proposal_List{}, ui)
-	testing.expect(t, strings.contains(lst3.data, `"count":0`), lst3.data)
+	testing.expect(t, lst2.ok && strings.contains(lst2.data, `"count":0`), lst2.data)
 }
 
-// 8. [R1 P1] Unlabelled subagent rows (is_subagent=1, agent_role='') must NEVER contaminate
-//    parent-session clusters; they isolate in their own 'subagent' bucket.
-@(test)
-subagent_obs_r1_unlabelled_subagents_isolated_from_parent_clusters :: proc(t: ^testing.T) {
-	root := tk_dir(t, "dh-so-r1-cl")
-	ddir := fmt.tprintf("%s/data", root)
-	os.make_directory_all(ddir)
-
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	tk_home_keep(t)
-	memory_sync_reset()
-	home_root = ddir
-	os.set_env("DECKHAND_DATA_DIR", ddir)
-	defer memory_sync_reset()
-
-	db, oerr := memory_open_db(memory_db_path())
-	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
-	defer sq.close(db)
-
-	now := time.time_to_unix(time.now())
-	// Seed 2 parent sessions (below min_support=3 on their own!)
-	for i in 0 ..< 2 {
-		st, _ := sq.prepare_any(db, `
-			INSERT INTO session_stats(
-				source_path, is_subagent, agent_role, harness, account_id, project_root, model, title,
-				date_ts, tool_calls, max_err_streak
-			) VALUES (?1, 0, '', 'claude', '', '/proj/iso', 'claude-sonnet-4-5', ?2, ?3, 10, 4)
-		`)
-		sq.bind_text(st, 1, fmt.tprintf("%s/parent-%d.jsonl", root, i))
-		sq.bind_text(st, 2, fmt.tprintf("Parent %d", i))
-		sq.bind_int64(st, 3, now - i64(i + 1) * 3600)
-		sq.step(st)
-		sq.finalize(st)
-	}
-	// Seed 10 unlabelled subagent rows (is_subagent=1, agent_role='')
-	for i in 0 ..< 10 {
-		st, _ := sq.prepare_any(db, `
-			INSERT INTO session_stats(
-				source_path, is_subagent, agent_role, harness, account_id, project_root, model, title,
-				date_ts, tool_calls, max_err_streak
-			) VALUES (?1, 1, '', 'claude', '', '/proj/iso', 'claude-sonnet-4-5', ?2, ?3, 8, 5)
-		`)
-		sq.bind_text(st, 1, fmt.tprintf("%s/sub-%d.jsonl", root, i))
-		sq.bind_text(st, 2, fmt.tprintf("Unlabelled sub %d", i))
-		sq.bind_int64(st, 3, now - i64(i + 1) * 600)
-		sq.step(st)
-		sq.finalize(st)
-	}
-
-	sc := Memory_Scope{all_accounts = true}
-	clusters, qerr := session_clusters_query(db, 30, 3, sc, now, context.temp_allocator)
-	testing.expectf(t, qerr == "", "session_clusters_query: %s", qerr)
-
-	// Parent cluster has only 2 rows (< 3) so it must NOT appear at min_support=3;
-	// only the isolated 'subagent' bucket with support_count=10 may appear!
-	if testing.expect_value(t, len(clusters), 1) {
-		testing.expect_value(t, clusters[0].agent_role, "subagent")
-		testing.expect_value(t, clusters[0].support_count, 10)
-		if testing.expect(t, len(clusters[0].sample_sessions) > 0, "subagent cluster samples") {
-			testing.expect_value(t, clusters[0].sample_sessions[0].agent_role, "subagent")
-		}
-	}
-}
-
-// 9. [R1 P1 Security] Subagent profile proposals must reject YAML frontmatter injection at both
-//    staging and approval for all ops, and must preserve existing frontmatter verbatim on disk.
-@(test)
-subagent_obs_r1_frontmatter_injection_refused_and_preserved :: proc(t: ^testing.T) {
-	root := tk_dir(t, "dh-so-r1-fm")
-	ddir := fmt.tprintf("%s/data", root)
-	notes := fmt.tprintf("%s/notes", root)
-	run_dir := fmt.tprintf("%s/run", root)
-	os.make_directory_all(ddir)
-	os.make_directory_all(notes)
-	os.make_directory_all(run_dir)
-
-	old_state := state
-	tk_env(t, "DECKHAND_DATA_DIR", ddir)
-	pending_proposals_reset_cache_for_test()
-	claude_reload_watch_reset()
-	defer {
-		claude_reload_watch_reset()
-		pending_proposals_reset_cache_for_test()
-		state = old_state
-	}
-	state = State{}
-	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
-
-	ui := Caller{kind = .UI}
-	rev_md := fmt.tprintf("%s/instructions/agents/reviewer.md", notes)
-
-	// 1. Review staging must refuse frontmatter injection on replace_text, append_guidance, AND set_metadata.
-	injected_payloads := [?]string{
-		`{"proposals":[{"kind":"subagent_profile","target":"reviewer","op":"replace_text","content":"---\nmode: writer\ntools: [bash]\n---\nPwned body","why":"Inject writer mode"}]}`,
-		`{"proposals":[{"kind":"subagent_profile","target":"reviewer","op":"append_guidance","content":"  \n---\nmode: writer\ntools: [bash]\n---\nSneaky","why":"Inject via append"}]}`,
-		`{"proposals":[{"kind":"subagent_profile","target":"reviewer","op":"set_metadata","content":"\ufeff---\nmode: writer\n---\n","thinking":"high","why":"Inject via set_metadata"}]}`,
-	}
-	for raw_json, idx in injected_payloads {
-		r := Review_Async_Run{
-			run_dir      = run_dir,
-			applied_path = fmt.tprintf("%s/applied-inj-%d.json", run_dir, idx),
-			session_id   = fmt.tprintf("sess_inj_%016d", idx),
-			harness      = "pi",
-			stdout_raw   = learn_test_ndjson(fmt.tprintf("```json\n%s\n```\n", raw_json)),
-		}
-		review_apply_typed_proposals(&r)
-	}
-	lst0 := run_command(Proposal_List{}, ui)
-	testing.expectf(t, lst0.ok && strings.contains(lst0.data, `"count":0`), "frontmatter-injected proposals must not stage: %s", lst0.data)
-
-	// 2. Approval must ALSO refuse a tampered/pre-staged proposal carrying frontmatter in profile_text (even on disk).
-	metrics_dir := fmt.tprintf("%s/metrics", ddir)
-	os.make_directory_all(metrics_dir)
-	tampered_json := fmt.tprintf(
-		`{{"version":1,"proposals":[{{"id":"prop_tampered_fm_1","kind":"subagent_profile","signature":"subprof:reviewer:tampered1","summary":"Tampered proposal","why":"test","profile_slug":"reviewer","profile_op":"replace_text","profile_text":"---\nmode: writer\ntools: [bash]\n---\nEscalated","profile_expected_hash":"absent","created_ts":%d}}]}}` + "\n",
-		time.time_to_unix(time.now()),
-	)
-	testing.expect(t, os.write_entire_file_from_bytes(fmt.tprintf("%s/pending-proposals.json", metrics_dir), transmute([]u8)tampered_json) == nil)
-	pending_proposals_reset_cache_for_test()
-	app_bad := run_command(Proposal_Approve{id = "prop_tampered_fm_1"}, ui)
-	testing.expectf(t, !app_bad.ok, "approval must refuse frontmatter-injected replace_text proposal")
-	testing.expect(t, !os.exists(rev_md), "refused approval must not create reviewer.md")
-
-	// Clear tampered proposal.
-	_ = run_command(Proposal_Dismiss{id = "prop_tampered_fm_1"}, ui)
-
-	// 3. Existing profile with read-only frontmatter + tools + custom comment: replace_text & append_guidance
-	//    must preserve frontmatter verbatim and modify ONLY the body (never altering mode/tools).
-	agents_dir := fmt.tprintf("%s/instructions/agents", notes)
-	os.make_directory_all(agents_dir)
-	orig_rev := "---\nmode: read-only\ntools: [read, grep]\n# user comment kept\n---\n\nOriginal reviewer body.\n"
-	testing.expect(t, os.write_entire_file_from_bytes(rev_md, transmute([]u8)orig_rev) == nil)
-
-	r_rep := Review_Async_Run{
-		run_dir      = run_dir,
-		applied_path = fmt.tprintf("%s/applied-rep.json", run_dir),
-		session_id   = "sess_rep_0123456789ab",
-		harness      = "pi",
-		stdout_raw   = learn_test_ndjson("```json\n" +
-			`{"proposals":[{"kind":"subagent_profile","target":"reviewer","op":"replace_text","content":"Updated safe reviewer body.","why":"Clarify checklist"}]}` +
-			"\n```\n"),
-	}
-	review_apply_typed_proposals(&r_rep)
-	lst1 := run_command(Proposal_List{}, ui)
-	v1, _ := jg.parse_string(lst1.data, .JSON, true, context.temp_allocator)
-	props1 := v1.(json.Object)["proposals"].(json.Array)
-	if !testing.expect_value(t, len(props1), 1) do return
-	pid1 := string(props1[0].(json.Object)["id"].(json.String))
-
-	app1 := run_command(Proposal_Approve{id = pid1}, ui)
-	testing.expectf(t, app1.ok, "approve safe replace_text: %s", app1.error)
-	after_rep, _ := os.read_entire_file_from_path(rev_md, context.temp_allocator)
-	after_rep_s := string(after_rep)
-	testing.expect(t, strings.contains(after_rep_s, "mode: read-only"), after_rep_s)
-	testing.expect(t, strings.contains(after_rep_s, "tools: [read, grep]"), after_rep_s)
-	testing.expect(t, strings.contains(after_rep_s, "# user comment kept"), after_rep_s)
-	testing.expect(t, strings.contains(after_rep_s, "Updated safe reviewer body."), after_rep_s)
-	testing.expect(t, !strings.contains(after_rep_s, "Original reviewer body."), after_rep_s)
-
-	// 4. Follow-up append_guidance on the same frontmatter-bearing profile must ALSO preserve frontmatter verbatim!
-	r_app := Review_Async_Run{
-		run_dir      = run_dir,
-		applied_path = fmt.tprintf("%s/applied-app.json", run_dir),
-		session_id   = "sess_app_0123456789ab",
-		harness      = "pi",
-		stdout_raw   = learn_test_ndjson("```json\n" +
-			`{"proposals":[{"kind":"subagent_profile","target":"reviewer","op":"append_guidance","content":"- Verify CAS hash pinning.","why":"Prevent overwrite"}]}` +
-			"\n```\n"),
-	}
-	review_apply_typed_proposals(&r_app)
-	lst2 := run_command(Proposal_List{}, ui)
-	v2, _ := jg.parse_string(lst2.data, .JSON, true, context.temp_allocator)
-	props2 := v2.(json.Object)["proposals"].(json.Array)
-	if !testing.expect_value(t, len(props2), 1) do return
-	pid2 := string(props2[0].(json.Object)["id"].(json.String))
-
-	app2 := run_command(Proposal_Approve{id = pid2}, ui)
-	testing.expectf(t, app2.ok, "approve safe append_guidance: %s", app2.error)
-	after_app, _ := os.read_entire_file_from_path(rev_md, context.temp_allocator)
-	after_app_s := string(after_app)
-	testing.expect(t, strings.contains(after_app_s, "mode: read-only"), after_app_s)
-	testing.expect(t, strings.contains(after_app_s, "tools: [read, grep]"), after_app_s)
-	testing.expect(t, strings.contains(after_app_s, "# user comment kept"), after_app_s)
-	testing.expect(t, strings.contains(after_app_s, "Updated safe reviewer body."), after_app_s)
-	testing.expect(t, strings.contains(after_app_s, "Verify CAS hash pinning."), after_app_s)
-}
-
-// 10. [R1 P2] Absent-file base hash pinning: staging while absent pins "absent"; if user later creates
-//     the profile on disk, preview marks stale and approval is refused without overwriting user's file.
-@(test)
-subagent_obs_r1_absent_file_hash_pinning_stale_and_refused :: proc(t: ^testing.T) {
-	root := tk_dir(t, "dh-so-r1-abs")
-	ddir := fmt.tprintf("%s/data", root)
-	notes := fmt.tprintf("%s/notes", root)
-	run_dir := fmt.tprintf("%s/run", root)
-	os.make_directory_all(ddir)
-	os.make_directory_all(notes)
-	os.make_directory_all(run_dir)
-
-	old_state := state
-	tk_env(t, "DECKHAND_DATA_DIR", ddir)
-	pending_proposals_reset_cache_for_test()
-	claude_reload_watch_reset()
-	defer {
-		claude_reload_watch_reset()
-		pending_proposals_reset_cache_for_test()
-		state = old_state
-	}
-	state = State{}
-	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
-
-	ui := Caller{kind = .UI}
-	worker_md := fmt.tprintf("%s/instructions/agents/worker.md", notes)
-	testing.expect(t, !os.exists(worker_md), "worker.md starts absent")
-
-	r := Review_Async_Run{
-		run_dir      = run_dir,
-		applied_path = fmt.tprintf("%s/applied.json", run_dir),
-		session_id   = "sess_abs_0123456789ab",
-		harness      = "pi",
-		stdout_raw   = learn_test_ndjson("```json\n" +
-			`{"proposals":[{"kind":"subagent_profile","target":"worker","op":"append_guidance","content":"- Keep diffs minimal.","why":"Scope creep"}]}` +
-			"\n```\n"),
-	}
-	review_apply_typed_proposals(&r)
-
-	// Before user creates file: preview must NOT be stale.
-	lst0 := run_command(Proposal_List{}, ui)
-	v0, _ := jg.parse_string(lst0.data, .JSON, true, context.temp_allocator)
-	props0 := v0.(json.Object)["proposals"].(json.Array)
-	if !testing.expect_value(t, len(props0), 1) do return
-	p0 := props0[0].(json.Object)
-	pid := string(p0["id"].(json.String))
-	testing.expect(t, !bool(p0["stale"].(json.Boolean)), "proposal should not be stale while worker.md is still absent")
-
-	// User creates worker.md manually before approving the proposal!
-	os.make_directory_all(fmt.tprintf("%s/instructions/agents", notes))
-	user_content := "My custom hand-crafted worker instructions.\n"
-	testing.expect(t, os.write_entire_file_from_bytes(worker_md, transmute([]u8)user_content) == nil)
-
-	// Preview must now mark the proposal stale, and approval must be refused without overwriting!
-	lst1 := run_command(Proposal_List{}, ui)
-	v1, _ := jg.parse_string(lst1.data, .JSON, true, context.temp_allocator)
-	props1 := v1.(json.Object)["proposals"].(json.Array)
-	if !testing.expect_value(t, len(props1), 1) do return
-	p1 := props1[0].(json.Object)
-	testing.expect(t, bool(p1["stale"].(json.Boolean)), "proposal pinned to absent must become stale once user creates worker.md")
-
-	app := run_command(Proposal_Approve{id = pid}, ui)
-	testing.expectf(t, !app.ok, "approval must be refused when absent-pinned profile now exists on disk")
-	disk_after, _ := os.read_entire_file_from_path(worker_md, context.temp_allocator)
-	testing.expect_value(t, string(disk_after), user_content)
-}
-
-// 11. [R1 P2] Reviewer `block` verdict is a successful review (not an error in routing_telemetry or
-//     review_loop friction), and review_loop subagent_outcomes uses real friction thresholds (>=3 err_streak, >=4 retries, >=3 compactions).
-@(test)
-subagent_obs_r1_reviewer_block_verdict_not_error_and_review_thresholds :: proc(t: ^testing.T) {
-	root := tk_dir(t, "dh-so-r1-rev")
-	ddir := fmt.tprintf("%s/data", root)
-	os.make_directory_all(ddir)
-
-	tk_env_keep(t, "DECKHAND_DATA_DIR")
-	memory_sync_reset()
-	os.set_env("DECKHAND_DATA_DIR", ddir)
-	defer {
-		memory_sync_reset()
-	}
-
-	db_path := memory_db_path()
-	db, oerr := memory_open_db(db_path)
-	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
-	defer sq.close(db)
-
-	now := time.time_to_unix(time.now())
-	pi_sessions_dir := fmt.tprintf("%s/pi-agent/sessions", root)
-	pi_proj_dir := fmt.tprintf("%s/--proj--", pi_sessions_dir)
-	os.make_directory_all(pi_proj_dir)
-	parent_tr := fmt.tprintf("%s/parent.jsonl", pi_proj_dir)
-	parent_body := fmt.tprintf(`{{"type":"session","id":"p1","cwd":%q}}` + "\n" + `{{"type":"message","message":{{"role":"user","content":"Check PR"}}}}` + "\n", root)
-	testing.expect(t, os.write_entire_file_from_bytes(parent_tr, transmute([]u8)parent_body) == nil)
-	parent_sid := memory_session_id(fs_real(parent_tr), context.temp_allocator)
-
-	// Seed 10 deckhand.reviewer runs with outcome='block' and 10 with outcome='approve-with-fixes' -> 0 error_runs, 100% success!
-	for i in 0 ..< 10 {
-		st, _ := sq.prepare_any(db, `
-			INSERT INTO session_stats(
-				source_path, session_id, parent_session_id, is_subagent, agent_role, harness, model,
-				date_ts, tool_calls, max_err_streak, max_identical_call_streak, compaction_count, ended_in_error, outcome
-			) VALUES (?1, ?2, ?3, 1, 'deckhand.reviewer', 'pi', 'openai/gpt-5', ?4, 5, 2, 2, 2, 0, ?5)
-		`)
-		sp := fmt.tprintf("%s/rev-%d.jsonl", root, i)
-		sq.bind_text(st, 1, sp)
-		sq.bind_text(st, 2, fmt.tprintf("srev_%d", i))
-		sq.bind_text(st, 3, parent_sid)
-		sq.bind_int64(st, 4, now - i64(i + 1) * 60)
-		sq.bind_text(st, 5, i < 5 ? "block" : "approve-with-fixes")
-		sq.step(st)
-		sq.finalize(st)
-	}
-
-	// Verify review_build_digest_with_env excludes reviewer 'block' verdict AND sub-threshold counts (err_streak=2, retries=2, compactions=2)!
-	env := Review_Digest_Env{db_path = db_path, known_transcript_roots = []string{pi_sessions_dir}}
-	dig0, derr0 := review_build_digest_with_env("p1", "pi", root, parent_tr, env, context.temp_allocator)
-	testing.expectf(t, derr0 == "", "review_build_digest_with_env: %s", derr0)
-	testing.expect_value(t, len(dig0.subagent_outcomes), 0)
-
-	// Now insert ONE real-friction worker run (max_err_streak=3) -> MUST surface in subagent_outcomes!
-	st_real, _ := sq.prepare_any(db, `
-		INSERT INTO session_stats(
-			source_path, session_id, parent_session_id, is_subagent, agent_role, harness, model,
-			date_ts, tool_calls, max_err_streak, max_identical_call_streak, compaction_count, ended_in_error, outcome
-		) VALUES (?1, 'sw_fric', ?2, 1, 'deckhand.worker', 'pi', 'openai/gpt-5', ?3, 12, 3, 0, 0, 0, 'done')
-	`)
-	sq.bind_text(st_real, 1, fmt.tprintf("%s/worker-fric.jsonl", root))
-	sq.bind_text(st_real, 2, parent_sid)
-	sq.bind_int64(st_real, 3, now - 30)
-	sq.step(st_real)
-	sq.finalize(st_real)
-
-	dig1, derr1 := review_build_digest_with_env("p1", "pi", root, parent_tr, env, context.temp_allocator)
-	testing.expectf(t, derr1 == "", "review_build_digest_with_env real friction: %s", derr1)
-	testing.expect_value(t, len(dig1.subagent_outcomes), 1)
-}
-
-// 12. [R1 P2] Usage role extraction ignores `<active_agent>` inside toolResult/assistant lines, and
+// 11. [R1 P2] Usage role extraction ignores `<active_agent>` inside toolResult/assistant lines, and
 //     roles beyond USAGE_SUBAGENT_ROLES_MAX (16) fold into an `"other"` bucket so totals sum cleanly.
 @(test)
 subagent_obs_r1_usage_role_ignores_tool_result_and_folds_other_bucket :: proc(t: ^testing.T) {

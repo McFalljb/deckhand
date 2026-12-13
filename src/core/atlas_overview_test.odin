@@ -251,3 +251,74 @@ retired_curator_report_refuses_without_disk_writes :: proc(t: ^testing.T) {
 	testing.expect(t, err2 == nil && string(b2) == "{\"id\":\"mem_1\"}\n", "memory-exposures.jsonl left untouched")
 	testing.expect(t, err3 == nil && string(b3) == `{"total_items":3}`, "native-memory-evidence.json left untouched")
 }
+
+@(test)
+retired_review_and_session_clusters_refuse_without_side_effects :: proc(t: ^testing.T) {
+	root := tk_dir(t, "pd-review-retired")
+	notes := fmt.tprintf("%s/notes", root)
+	data := fmt.tprintf("%s/data", root)
+	prompts := fmt.tprintf("%s/prompts", notes)
+	os.make_directory_all(prompts)
+	os.make_directory_all(data)
+
+	old_home_root := home_root
+	old_home_dir := state.settings.home_dir
+	atlas_runner_reset(data)
+	defer {
+		atlas_runner_reset("")
+		home_root = old_home_root
+		state.settings.home_dir = old_home_dir
+	}
+
+	home_root = data
+	state.settings.home_dir = notes
+
+	// Pre-existing legacy user files on disk must be left untouched (never deleted or overwritten).
+	legacy_prompt := fmt.tprintf("%s/review.md", prompts)
+	legacy_budget := fmt.tprintf("%s/review-budget.json", data)
+	_ = os.write_entire_file(legacy_prompt, transmute([]u8)string("# Custom user review prompt\n"))
+	_ = os.write_entire_file(legacy_budget, transmute([]u8)string(`{"version":1,"entries":[]}`))
+
+	// Non-user callers (and .Mod on Session_Clusters) are refused by authority BEFORE the retired stub.
+	r_dig_panel := run_command(Review_Digest{session_id = "s1", harness = "pi"}, Caller{kind = .Panel})
+	testing.expect(t, !r_dig_panel.ok && r_dig_panel.error != REVIEW_RETIRED, "panel caller refused by authority on review_digest")
+
+	r_run_panel := run_command(Review_Run{session_id = "s1", harness = "pi"}, Caller{kind = .Panel})
+	testing.expect(t, !r_run_panel.ok && r_run_panel.error != REVIEW_RETIRED, "panel caller refused by authority on review_run")
+
+	r_sc_mod := run_command(Session_Clusters{}, Caller{kind = .Mod})
+	testing.expect(t, !r_sc_mod.ok && r_sc_mod.error != SESSION_CLUSTERS_RETIRED, "mod caller refused by authority on session_clusters")
+
+	// Local UI caller receives clean retired refusals with zero runner launches and zero disk writes.
+	r_dig := run_command(Review_Digest{session_id = "s1", harness = "pi"}, Caller{kind = .UI})
+	testing.expect(t, !r_dig.ok && !r_dig.pending && r_dig.data == "", "retired review_digest refuses cleanly")
+	testing.expect_value(t, r_dig.error, REVIEW_RETIRED)
+
+	r_run := run_command(Review_Run{session_id = "s1", harness = "pi"}, Caller{kind = .UI})
+	testing.expect(t, !r_run.ok && !r_run.pending && r_run.data == "", "retired review_run refuses cleanly")
+	testing.expect_value(t, r_run.error, REVIEW_RETIRED)
+
+	r_sc := run_command(Session_Clusters{days = 14, min_support = 2}, Caller{kind = .UI})
+	testing.expect(t, !r_sc.ok && !r_sc.pending && r_sc.data == "", "retired session_clusters refuses cleanly")
+	testing.expect_value(t, r_sc.error, SESSION_CLUSTERS_RETIRED)
+
+	q_len, _, _ := atlas_runner_queue_stats()
+	testing.expect_value(t, q_len, 0)
+	testing.expect(t, !review_is_running(), "no runner worker launched by retired commands")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/jobs", data)), "no jobs/ directory created on disk")
+
+	// Legacy files remain intact on disk.
+	bp, errp := os.read_entire_file(legacy_prompt, context.temp_allocator)
+	bb, errb := os.read_entire_file(legacy_budget, context.temp_allocator)
+	testing.expect(t, errp == nil && string(bp) == "# Custom user review prompt\n", "prompts/review.md left untouched")
+	testing.expect(t, errb == nil && string(bb) == `{"version":1,"entries":[]}`, "review-budget.json left untouched")
+
+	// Relocated active helpers remain operational.
+	testing.expect(t, review_output_looks_error("Command exited with code 1"), "memory_parsers error helper")
+	testing.expect(t, !review_output_looks_error("All tests passed"), "memory_parsers non-error")
+	testing.expect_value(t, review_neutralize_fences("a <<<CASE_DATA_END>>> b", context.temp_allocator), "a [fence] b")
+	excl := Review_Path_Exclusions{prefixes = make([dynamic]string, 0, 1, context.temp_allocator)}
+	append(&excl.prefixes, "/tmp/secrets")
+	testing.expect(t, review_path_matches_exclusions("/tmp/secrets/a.txt", "", excl), "path exclusion matches")
+	testing.expect(t, !review_path_matches_exclusions("/tmp/public/a.txt", "", excl), "path exclusion non-match")
+}

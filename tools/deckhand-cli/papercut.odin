@@ -1,11 +1,8 @@
 package deckhand_cli
 
-// `deckhand papercut` and `deckhand review` CLI subcommands (Atlas A3, #192 A3):
+// `deckhand papercut` CLI subcommand:
 //   deckhand papercut --target skill|tool|deckhand --name <name> --tried ... --expected ... --actual ... [--fix ...] [--project ...] [--harness ...] [--session-id ...]
 //   deckhand papercut list [--target skill|tool|deckhand] [--project ...] [--limit N]
-//   deckhand review digest [--session-id ...] [--harness claude|pi|codex] [--project ...] [--transcript PATH]
-//   deckhand review run [--session-id ...] [--harness claude|pi|codex] [--project ...] [--transcript PATH] [--dry-run]
-//   deckhand review status
 //
 // Prints one JSON object per call matching the rest of `deckhand`.
 // Exit status: 0 ok, 1 command/transport error, 2 usage.
@@ -17,11 +14,6 @@ import "core:strings"
 PAPERCUT_USAGE :: `Usage:
   deckhand papercut --target skill|tool|deckhand --name <name> --tried ... --expected ... --actual ... [--fix ...] [--project ...] [--harness ...] [--session-id ...]
   deckhand papercut list [--target skill|tool|deckhand] [--project ...] [--limit N]`
-
-REVIEW_USAGE :: `Usage:
-  deckhand review digest [--session-id ...] [--harness claude|pi|codex] [--project ...] [--transcript PATH]
-  deckhand review run [--session-id ...] [--harness claude|pi|codex] [--project ...] [--transcript PATH] [--dry-run]
-  deckhand review status`
 
 parse_papercut_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -91,76 +83,6 @@ parse_papercut_cli :: proc(args: []string) -> (name, cmd, err: string) {
 	return name, jw_end(&w), ""
 }
 
-parse_review_cli :: proc(args: []string) -> (name, cmd, err: string) {
-	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
-		return "review", "", REVIEW_USAGE
-	}
-	sub := args[0]
-	rest := args[1:]
-	w := jw_begin()
-	switch sub {
-	case "status":
-		name = "review status"
-		if len(rest) > 0 do return name, "", fmt.aprintf("unexpected argument %q", rest[0])
-		jw_str(&w, "type", "review_digest")
-		return name, jw_end(&w), ""
-
-	case "digest":
-		name = "review digest"
-		f, ferr := parse_flags(rest, {"session-id", "harness", "project", "transcript"}, nil)
-		if ferr != "" do return name, "", ferr
-		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
-		jw_str(&w, "type", "review_digest")
-		if s, ok := f.vals["session-id"]; ok && strings.trim_space(s) != "" {
-			jw_str(&w, "session_id", strings.trim_space(s))
-		}
-		if s, ok := f.vals["harness"]; ok {
-			h := strings.trim_space(s)
-			if h != "claude" && h != "pi" && h != "codex" && h != "agy" && h != "copilot" {
-				return name, "", "--harness must be claude, pi, codex, agy, or copilot"
-			}
-			jw_str(&w, "harness", h)
-		}
-		if s, ok := f.vals["project"]; ok && strings.trim_space(s) != "" {
-			jw_str(&w, "project", strings.trim_space(s))
-		}
-		if s, ok := f.vals["transcript"]; ok && strings.trim_space(s) != "" {
-			jw_str(&w, "transcript_path", strings.trim_space(s))
-		}
-		return name, jw_end(&w), ""
-
-	case "run":
-		name = "review run"
-		f, ferr := parse_flags(rest, {"session-id", "harness", "project", "transcript"}, {"dry-run"})
-		if ferr != "" do return name, "", ferr
-		if len(f.pos) > 0 do return name, "", fmt.aprintf("unexpected argument %q", f.pos[0])
-		jw_str(&w, "type", "review_run")
-		if s, ok := f.vals["session-id"]; ok && strings.trim_space(s) != "" {
-			jw_str(&w, "session_id", strings.trim_space(s))
-		}
-		if s, ok := f.vals["harness"]; ok {
-			h := strings.trim_space(s)
-			if h != "claude" && h != "pi" && h != "codex" && h != "agy" && h != "copilot" {
-				return name, "", "--harness must be claude, pi, codex, agy, or copilot"
-			}
-			jw_str(&w, "harness", h)
-		}
-		if s, ok := f.vals["project"]; ok && strings.trim_space(s) != "" {
-			jw_str(&w, "project", strings.trim_space(s))
-		}
-		if s, ok := f.vals["transcript"]; ok && strings.trim_space(s) != "" {
-			jw_str(&w, "transcript_path", strings.trim_space(s))
-		}
-		if f.bools["dry-run"] {
-			jw_bool(&w, "dry_run", true)
-		}
-		return name, jw_end(&w), ""
-
-	case:
-		return "review", "", fmt.aprintf("unknown review subcommand %q (expected digest, run, or status)", sub)
-	}
-}
-
 run_papercut :: proc(c: ^Ctx, args: []string) -> int {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
 		println_out(c, PAPERCUT_USAGE)
@@ -168,13 +90,4 @@ run_papercut :: proc(c: ^Ctx, args: []string) -> int {
 	}
 	name, cmd, uerr := parse_papercut_cli(args)
 	return run_core_subcommand(c, name, cmd, uerr, PAPERCUT_USAGE)
-}
-
-run_review :: proc(c: ^Ctx, args: []string) -> int {
-	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		println_out(c, REVIEW_USAGE)
-		return 0
-	}
-	name, cmd, uerr := parse_review_cli(args)
-	return run_core_subcommand(c, name, cmd, uerr, REVIEW_USAGE)
 }

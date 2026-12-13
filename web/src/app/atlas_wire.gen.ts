@@ -853,50 +853,6 @@ export interface AtlasWireAdoptionSymlink {
   target: string;
 }
 
-// ---- review_run (Review_Run) ----
-
-export interface AtlasWireReviewRun {
-  launched: boolean;
-  dry_run: boolean;
-  skipped: boolean;
-  signal_count: number;
-  tokens_used: number;
-  busy: boolean; // always false: a busy slot queues the run (Harness v3 PR 4)
-  queued?: boolean; // only for an async run handed to the queue
-  position?: number; // 0 = running now
-  skip_reason?: string;
-  job_spec?: AtlasWireReviewJobSpec; // absent when skipped
-  budget: AtlasWireReviewRunBudget;
-  circuit_breaker: AtlasWireReviewRunCircuit;
-}
-
-export interface AtlasWireReviewRunBudget {
-  used_24h: number;
-  daily_limit: number;
-  remaining: number;
-}
-
-export interface AtlasWireReviewJobSpec {
-  model: string;
-  allowed_tools: string;
-  no_shell: boolean;
-  no_network: boolean;
-  estimated_tokens: number;
-  prompt_file: string;
-  digest: string;
-}
-
-export interface AtlasWireReviewRunCircuit {
-  tripped: boolean;
-  total_agent_changes: number;
-  reverted_changes: number;
-  undo_rate: number;
-  decided_proposals: number;
-  dismissed_proposals: number;
-  dismissal_rate: number; // 0..1
-  reason?: string;
-}
-
 // ---- synthesis_run (Synthesis_Run, not dry_run) ----
 
 // Retired: synthesis_run always refuses and no client calls it; the struct

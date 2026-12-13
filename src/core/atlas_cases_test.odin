@@ -73,7 +73,7 @@ atc_env_setup :: proc(t: ^testing.T) -> (Atc_Env, runtime.Allocator) {
 		context.allocator = runtime.heap_allocator()
 		memory_sync_wait()
 		memory_sync_reset()
-		review_loop_reset("")
+		atlas_runner_reset("")
 		ledger_reset("")
 		pending_proposals_reset_cache_for_test()
 		atlas_cases_reset_for_test()
@@ -94,7 +94,7 @@ atc_env_setup :: proc(t: ^testing.T) -> (Atc_Env, runtime.Allocator) {
 
 	memory_sync_reset()
 	ledger_reset(env.data_dir)
-	review_loop_reset(env.data_dir)
+	atlas_runner_reset(env.data_dir)
 	pending_proposals_reset_cache_for_test()
 	atlas_cases_reset_for_test()
 	_ = pending_proposals_refresh()

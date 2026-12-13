@@ -68,6 +68,12 @@ lt_home :: proc(t: ^testing.T, tag: string, set_home := false, reset_state := fa
 	if set_home do tk_home(t, dir)
 	if reset_state {
 		testing.cleanup(t, proc(_: rawptr) {
+			if a := state.notices.items.allocator; a.procedure != nil {
+				context.allocator = a
+				for &n in state.notices.items do notice_free(&n)
+				delete(state.notices.items)
+				state.notices.items = nil
+			}
 			context.allocator = runtime.heap_allocator()
 			inbox_drain()
 			state = State{}
@@ -76,6 +82,18 @@ lt_home :: proc(t: ^testing.T, tag: string, set_home := false, reset_state := fa
 		inbox_drain()
 		state = State{}
 		core_detach_window()
+	} else {
+		prev_paused := new_clone(state.settings.learning_paused, runtime.heap_allocator())
+		testing.cleanup(t, proc(p: rawptr) {
+			if a := state.notices.items.allocator; a.procedure != nil {
+				context.allocator = a
+				for &n in state.notices.items do notice_free(&n)
+				delete(state.notices.items)
+				state.notices.items = nil
+			}
+			state.settings.learning_paused = (^bool)(p)^
+			free(p, runtime.heap_allocator())
+		}, prev_paused)
 	}
 	testing.cleanup(t, proc(_: rawptr) {
 		context.allocator = runtime.heap_allocator()

@@ -171,7 +171,6 @@ CHUNK_WEIGHTS = {
     "claude_extras_test": 2.8,
     "snapshot_test": 2.8,
     "layout_no_overlap_2": 2.7,
-    "core/review_loop_test": 2.7,
     "layout_no_overlap_1": 2.7,
     "layout_no_overlap_3": 2.7,
     "core/customization_skills_test": 2.6,

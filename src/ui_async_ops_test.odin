@@ -176,7 +176,8 @@ settings_page_async_mutations_and_guards :: proc(t: ^testing.T) {
 	toast_clear()
 	sp_edit_begin(.Review_Model, "", "anthropic/claude-haiku-4-5")
 	sp_edit_commit()
-	if rmid := ua_read_cmd_id(&fc.core, `"set_review_model"`); rmid != "" {
+	rmid := ua_read_cmd_id(&fc.core, `"set_atlas_model"`)
+	if testing.expect(t, rmid != "", "set_atlas_model sent") {
 		testing.expect(t, settings_page_tick(timeout = 0), "timeout triggered")
 		testing.expect(t, strings.contains(spage.edit.err, "Timed out"), spage.edit.err)
 		testing.expect(t, toast.err, "error toast shown on timeout")

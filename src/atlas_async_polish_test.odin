@@ -214,16 +214,7 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 		testing.expect(t, toast.err, "oob edit toast is error")
 	}
 
-	// 3. atlas_review_run: non-blocking, no toast while pending, parses skipped reason on reply.
-	toast_clear()
-	atlas_review_run()
-	testing.expect_value(t, toast.text, "")
-	if rid := ap_read_cmd_id(&sock_core, `"review_run"`); testing.expect(t, rid != "", "review_run sent") {
-		ap_complete(t, &sock_core, rid, `{"ok":true,"data":{"skipped":true,"skip_reason":"no new sessions"}}`)
-		testing.expect_value(t, toast.text, "Review skipped: no new sessions")
-	}
-
-	// 6. atlas_policy_suggest_run: non-blocking, no toast while pending, parses staged count on reply.
+	// 3. atlas_policy_suggest_run: non-blocking, no toast while pending, parses staged count on reply.
 	toast_clear()
 	atlas_policy_suggest_run()
 	testing.expect_value(t, toast.text, "")

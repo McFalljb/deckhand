@@ -741,7 +741,7 @@ core/panel_action.odin, ui_panel.odin  structured right-sidebar panel rows (cont
 core/agent.odin, drawer.odin  Atlas and its drawer (ATLAS.md)
 core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dial, master switches and emergency pauses
 core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 (schema v12) memory/transcript index with per-role subagent telemetry and typed Loaded/Recall memory store
-core/review_loop.odin, core/skills.odin, core/atlas_problems.odin, core/pending_proposals.odin  toolless review loop, shared skills, subagent retry_loop/high_compaction detectors, and Inbox-staged proposals (`policy`, `customization`, `fix_brief`; ATLAS.md §6a)
+core/papercuts.odin, core/atlas_runner.odin, core/atlas_investigate.odin, core/skills.odin, core/atlas_problems.odin, core/pending_proposals.odin  papercut reports, shared Atlas runner & on-demand Case investigation, shared skills, subagent retry_loop/high_compaction detectors, and Inbox-staged proposals (`policy`, `customization`, `fix_brief`; ATLAS.md §6a)
 ui_atlas_page.odin  the Atlas Page (Inbox, Memory, Instructions & Skills including Subagent Profiles, Mods, Jobs, History & Safety)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles, mods' commands (exec)
 ui_mod_surfaces.odin, ui_mod_prompt.odin  mod UI surfaces and interactive mod prompts

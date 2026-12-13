@@ -139,11 +139,11 @@ job_sheet_model_thinking_and_toggles :: proc(t: ^testing.T) {
 	testing.expect(t, len(picker.options) >= 2, "owner picker has Chats and None")
 	picker_close()
 
-	// Review Model picker shows "Not set (reviews paused)" when empty and includes live pi models
+	// Atlas Model picker shows "Not set" when empty and includes live pi models
 	atlas_open_review_model_picker({0, 0, 200, 28})
-	testing.expect(t, picker_open() && picker_is(.Review_Model), "review model picker open")
-	testing.expect(t, len(picker.options) >= 3, "review model picker populated")
-	testing.expect_value(t, picker.options[0].label, "Not set (reviews paused)")
+	testing.expect(t, picker_open() && picker_is(.Review_Model), "atlas model picker open")
+	testing.expect(t, len(picker.options) >= 3, "atlas model picker populated")
+	testing.expect_value(t, picker.options[0].label, "Not set")
 	picker_close()
 
 	// Close sheet cleanly

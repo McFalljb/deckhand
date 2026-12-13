@@ -77,12 +77,18 @@ pg_case :: proc(t: ^testing.T, b: ^strings.Builder, name, fixture: string, base:
 	root := tk_dir(t, strings.trim_suffix(name, ".json"))
 	home := strings.concatenate({root, "/home"}, context.temp_allocator)
 	os.make_directory_all(home)
-	saved_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
 	os.set_env("HOME", home)
-	defer os.set_env("HOME", saved_home)
 	pg_make_paths(fixture, root)
 	text, _ := strings.replace_all(fixture, "$ROOT", root, context.temp_allocator)
-	err := workspace_restore(text)
+	persist_init(root)
+	if !testing.expect(t, tk_write(persist.path, text), name) do return
+	persist_load()
+	err := ""
+	if !persist.restored_clean {
+		// The public loader quarantines invalid files. Keep pinning the parser's exact error too.
+		err = workspace_restore(text)
+		testing.expectf(t, err != "" && !os.exists(persist.path), "%s: unexpected load failure", name)
+	}
 	back :: proc(s, root: string) -> string {
 		out, _ := strings.replace_all(s, root, "$ROOT", context.temp_allocator)
 		return out
@@ -91,14 +97,20 @@ pg_case :: proc(t: ^testing.T, b: ^strings.Builder, name, fixture: string, base:
 	for x in state_sections(&state) do if x[1] != base[x[0]] do fmt.sbprintf(b, "state %s: %s\n", x[0], back(x[1], root))
 	fmt.sbprintf(b, "saved: %s", back(workspace_json(), root))
 	if !strings.has_suffix(strings.to_string(b^), "\n") do strings.write_byte(b, '\n')
+	// The golden above pins the first migration. The oldest release and pre-migration
+	// shapes must also survive the next restart without further changes.
+	if strings.has_prefix(name, "released-v0.1.0-") || strings.has_prefix(name, "hand-legacy-") {
+		persist_after_layout(skip = false) // these fixtures have no session files: no process starts
+		persist_disk_cycle(t, root, name)
+	}
 	pg_reset()
-	os.remove_all(root)
 }
 
 @(test)
 persist_golden :: proc(t: ^testing.T) {
 	// State's strings outlive this test (the next one's reset leaves or frees them): the heap's
 	context.allocator = runtime.heap_allocator()
+	tk_env_keep(t, "HOME", "SHELL", "DECKHAND_CMD")
 	root := pg_root()
 	dir := fmt.aprintf("%s/%s", root, PG_FIXTURES)
 	defer delete(dir)

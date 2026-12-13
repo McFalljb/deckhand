@@ -1,5 +1,9 @@
 package core
 
+import "core:crypto/hash"
+import "core:fmt"
+import "core:math/rand"
+import "core:os"
 import "core:strings"
 import "core:testing"
 
@@ -42,4 +46,233 @@ persist_omits_missing_auto_claude_projects :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(saved, p_missing_named.cwd), "renamed missing project should be kept: %s", saved)
 	testing.expectf(t, strings.contains(saved, p_missing_open.cwd), "missing project with open session should be kept: %s", saved)
 	testing.expectf(t, strings.contains(saved, p_missing_selected.cwd), "selected missing project should be kept: %s", saved)
+}
+
+// Only the identity of the remote session on screen belongs here. Machine rows
+// and their tabs come back from the registry and link, not workspace.json.
+@(private = "file")
+persist_remote :: proc() -> u64 {
+	sid, _ := id_pack(3, 1)
+	tid, _ := id_pack(3, 2)
+	state.machines = make([]Machine_View, 1)
+	state.machines[0] = {no = 3, name = "remote-only"}
+	s := Open_Session{id = sid, machine = 3, pi_session_id = "m3:session", active_tab = tid}
+	append(&s.tabs, Tab{id = tid, machine = 3, kind = Shell_Tab{}, title = "remote-only"})
+	append(&state.open_sessions, s)
+	return sid
+}
+
+// Save twice to distinct, initially absent files. A save to the loaded path
+// could succeed vacuously: persist_save skips bytes equal to last_written.
+// Leaves the freshly loaded State for checks against the independent inputs.
+persist_disk_cycle :: proc(t: ^testing.T, root, label: string, remote := false) -> bool {
+	save :: proc(t: ^testing.T, dir, label: string) -> string {
+		if why := workspace_panes_check(); !testing.expectf(t, why == "", "%s: %s", label, why) do return ""
+		persist = {}
+		persist_init(dir)
+		persist_save()
+		data, err := os.read_entire_file(persist.path, context.temp_allocator)
+		if !testing.expectf(t, err == nil && len(data) > 0, "%s: save: %v", label, err) do return ""
+		return string(data)
+	}
+	dir := fmt.tprintf("%s/first", root)
+	first := save(t, dir, label)
+	if first == "" do return false
+	tk_reset()
+	persist_init(dir)
+	persist_load()
+	if !testing.expectf(t, persist.restored_clean, "%s: load failed", label) do return false
+	if remote {
+		testing.expect(t, len(state.machines) == 0 && !strings.contains(first, "remote-only"), label)
+		testing.expect_value(t, persist.focus_machine, "m3:session")
+		sid := persist_remote()
+		persist_machine_merged(3)
+		testing.expect_value(t, state.current_session, sid)
+	} else if persist.focus_tab != 0 {
+		// These synthetic sessions have no session files. Never start a process.
+		s, _, _ := find_tab(persist.focus_tab)
+		if !testing.expect(t, s != nil && s.missing, label) do return false
+		persist_after_layout(skip = false)
+	}
+	second := save(t, fmt.tprintf("%s/second", root), label)
+	a, b: [32]u8
+	hash.hash_string_to_buffer(.SHA256, first, a[:])
+	hash.hash_string_to_buffer(.SHA256, second, b[:])
+	return testing.expectf(t, first == second && a == b, "%s: workspace changed: %x -> %x", label, a, b)
+}
+
+@(test)
+persist_seeded_disk_round_trip :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "workspaces")
+	tk_env(t, "HOME", root)
+	tk_home(t, root)
+	seed :: 0x2_600D
+	rng := rand.create(seed)
+	gen := rand.default_random_generator(&rng)
+	names := [?]string{"", "x", "雪⛵ \"quoted\" \\ path", "a\tb\nc"}
+	empty, multi, settings, projects, sessions, machines, pins := 0, 0, 0, 0, 0, 0, 0
+	kinds: [Tab_Kind_Id]int
+	harnesses: [Harness]int
+	for i in 0 ..< 12 {
+		tk_reset()
+		settings_defaults()
+		dir := fmt.tprintf("%s/%d", root, i)
+		label := fmt.tprintf("seed %d case %d", seed, i)
+		n := i % 4
+		remote := n == 3
+		pt := 15 + rand.int_max(5, gen)
+		name := names[(i / 4 + n) % len(names)]
+		active := rand.int_max(9, gen)
+		if n > 0 {
+			for cmd in ([]Command{
+				Set_Reduce_Motion{on = true}, Set_Terminal_Text_Size{pt = pt}, Set_Appearance{mode = .Dark},
+				Set_Close_Confirm{tab_kind = .Shell, rule = .Always}, Set_Files_Hide_Ignored{hide = true},
+				Set_Layout{drawer_pinned = true}, Set_Machines_Reachable{on = remote},
+			}) {
+				r := run_command(cmd, {kind = .Internal})
+				if !testing.expect(t, r.ok, r.error) do return
+			}
+			for j in 0 ..< n {
+				cwd := fmt.tprintf("%s/p%d", dir, j)
+				file := fmt.tprintf("%s/文.md", cwd)
+				if !testing.expect(t, tk_write(file), label) do return
+				p := Project{id = new_id(), cwd = cwd, name = name, by_hand = true}
+				append(&state.projects, p)
+				state.selected_project = p.id
+				id := fmt.tprintf("session-%d", j)
+				tabs := []Restore_Tab{
+					{kind = .Shell, cwd = cwd, title = `shell "\"`},
+					{kind = .Editor, cwd = file}, {kind = .Markdown, cwd = file},
+					{kind = .Browser, cwd = "https://example.invalid/a?q=1#f", title = "文"},
+					{kind = .Claude, cwd = cwd, harness = .Claude, args = {"--model", "opus"}},
+					{kind = .Claude, cwd = cwd, harness = .Codex},
+					{kind = .Claude, cwd = cwd, harness = .Agy},
+					{kind = .Claude, cwd = cwd, harness = .Copilot},
+				}
+				if active > 0 do tabs[active - 1].active = true
+				r := run_command(Restore_Session{project_id = p.id, pi_session_id = id, tabs = tabs}, {kind = .Internal})
+				if !testing.expect(t, r.ok, r.error) do return
+				if j == 0 {
+					append(&state.sidebar.pinned_projects, cwd)
+					append(&state.sidebar.pinned_sessions, id)
+				} else do append(&state.sidebar.hidden_sessions, id)
+			}
+			r := run_command(Restore_Session{home = true, pi_session_id = "home", tabs = {{kind = .Atlas_View, atlas_view = .Memory, active = true}}}, {kind = .Internal})
+			if !testing.expect(t, r.ok, r.error) do return
+			if remote do state.current_session = persist_remote()
+		}
+		if !persist_disk_cycle(t, dir, label, remote) do return
+		if !testing.expectf(t, len(state.projects) == n && len(state.open_sessions) == n + int(n > 0) + int(remote), "%s: row counts", label) do return
+		if n == 0 {
+			empty += 1
+			continue
+		}
+		if len(state.projects) > 1 do multi += 1
+		st := state.settings
+		testing.expect(t, st.term_text_pt == pt && st.confirm_close[.Shell] == .Always, label)
+		testing.expect_value(t, st.machines_reachable, remote)
+		if testing.expect(t, st.reduce_motion && st.appearance == .Dark, label) do settings += 1
+		testing.expect(t, state.files.hide_ignored && state.layout.drawer_pinned, label)
+		sb := state.sidebar
+		testing.expect(t, len(sb.pinned_projects) == 1 && sb.pinned_projects[0] == state.projects[0].cwd, label)
+		if testing.expect(t, len(sb.pinned_sessions) == 1 && sb.pinned_sessions[0] == "session-0", label) do pins += 1
+		testing.expect_value(t, len(sb.hidden_sessions), n - 1)
+		for p, j in state.projects {
+			if testing.expect(t, p.cwd == fmt.tprintf("%s/p%d", dir, j) && p.name == name && p.by_hand, label) do projects += 1
+			s := state.open_sessions[j]
+			testing.expect(t, s.project_id == p.id && s.pi_session_id == fmt.tprintf("session-%d", j), label)
+			if !testing.expect(t, len(s.tabs) == 9 && s.active_tab == s.tabs[active].id, label) do return
+			sessions += 1
+			web, ok := s.tabs[4].kind.(Browser_Tab)
+			testing.expect(t, ok && web.url == "https://example.invalid/a?q=1#f" && s.tabs[4].title == "文", label)
+			testing.expect(t, s.tabs[1].cwd == p.cwd && s.tabs[1].title == `shell "\"`, label)
+		}
+		testing.expect_value(t, state.selected_project, state.projects[n - 1].id)
+		h := home_session()
+		m := home_view_tab(.Memory)
+		testing.expect(t, h != nil && m != nil && m.pinned && h.active_tab == m.id, label)
+		for s in state.open_sessions {
+			if s.machine != 0 {
+				if testing.expect(t, remote && s.id == state.current_session && s.pi_session_id == "m3:session", label) do machines += 1
+				continue
+			}
+			for tab in s.tabs {
+				kinds[tab_kind_id(tab.kind)] += 1
+				if c, ok := tab.kind.(Claude_Tab); ok do harnesses[c.harness] += 1
+			}
+		}
+	}
+	testing.expect_value(t, [7]int{empty, multi, settings, projects, sessions, machines, pins}, [7]int{3, 6, 9, 18, 18, 3, 9})
+	for count, k in kinds do if k != .App && k != .Changes do testing.expectf(t, count > 0, "no %v tab", k)
+	for count, h in harnesses do if h != .Pi do testing.expectf(t, count > 0, "no %v tab", h)
+}
+
+// Sparse v1: no project key in the session, cwd-only forgotten rows, the old
+// review model and single OS switch. Unknown fields and non-restorable tabs
+// must not displace the saved active tab; wrong optional types use defaults.
+@(test)
+persist_legacy_disk :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "legacy")
+	tk_env(t, "HOME", root)
+	legacy :: `{"v":1,"future":{},"projects":[{"cwd":"$ROOT","name":"古"}],
+"open_sessions":[{"pi_session_id":"old","cwd":"$ROOT","tabs":[{"kind":"pi"},{"kind":"app"},{"kind":"changes"},{"kind":"future"},{"kind":"shell","title":"stay"}],"active_tab":4}],
+"settings":{"forgotten_projects":["$ROOT/gone"],"review_model":"provider/model","reduce_motion":"yes","bell":{"os":false}}}`
+	text, _ := strings.replace_all(legacy, "$ROOT", root, context.temp_allocator)
+	persist_init(root)
+	if !testing.expect(t, tk_write(persist.path, text)) do return
+	persist_load()
+	if !testing.expect(t, persist.restored_clean) do return
+	// Updating an unrelated preference must also preserve the old switch.
+	testing.expect(t, run_command(Set_Bell{dock = false}, {kind = .Internal}).ok)
+	if !persist_disk_cycle(t, root, "legacy") do return
+	st := state.settings
+	testing.expect(t, st.bell_dock_off && !st.reduce_motion && st.keep_sessions == keep_sessions_default())
+	for g in Bell_Group do testing.expect_value(t, bell_os_when(st, g), Os_When.Never)
+	testing.expect(t, st.review_model == "provider/model" && st.atlas_model == st.review_model)
+	testing.expect(t, len(st.forgotten_projects) == 1 && st.forgotten_projects[0].cwd == fmt.tprintf("%s/gone", root))
+	if !testing.expect(t, len(state.projects) == 1 && len(state.open_sessions) == 1) do return
+	s := state.open_sessions[0]
+	testing.expect(t, state.projects[0].name == "古" && s.project_id == state.projects[0].id && s.pi_session_id == "old")
+	testing.expect(t, len(s.tabs) == 2 && s.tabs[1].title == "stay" && s.active_tab == s.tabs[1].id)
+}
+
+// Crash before rename: the only committed bytes are workspace.json. Exercise
+// open and rename failures without chmod (which would not fail for root).
+@(test)
+persist_atomic_faults :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "atomic")
+	tk_env(t, "HOME", root)
+	dir := fmt.tprintf("%s/missing/parent", root)
+	persist_init(dir)
+	persist_save()
+	path := persist.path
+	old, err := os.read_entire_file(path, context.temp_allocator)
+	if !testing.expect(t, err == nil && len(old) > 0) do return
+	tmp := fmt.tprintf("%s.tmp-%d", path, os.get_pid())
+	if !testing.expect(t, tk_write(tmp, `{"v":1,"settings":`)) do return
+	tk_reset()
+	persist_init(dir)
+	persist_load()
+	testing.expect(t, persist.restored_clean && !state.settings.reduce_motion)
+	// Block the temp open with a nonempty directory. A failed save must
+	// neither damage the previous file nor suppress the next explicit save.
+	os.remove(tmp)
+	if !testing.expect(t, tk_write(fmt.tprintf("%s/block", tmp))) do return
+	testing.expect(t, run_command(Set_Reduce_Motion{on = true}).ok)
+	persist_save()
+	data, rerr := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, rerr == nil && string(data) == string(old), "failed save changed the committed file")
+	os.remove_all(tmp)
+	persist_save()
+	data, rerr = os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, rerr == nil && strings.contains(string(data), `"reduce_motion":true`) && !os.exists(tmp), "retry did not commit")
+	// Rename over a directory fails after writing the temporary file.
+	testing.expect(t, write_atomic(dir, "refuse") != "")
+	testing.expect(t, !os.exists(fmt.tprintf("%s.tmp-%d", dir, os.get_pid())))
+	testing.expect(t, write_atomic(fmt.tprintf("%s/child", path), "refuse") != "", "parent is a file")
+	after, aerr := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, aerr == nil && string(after) == string(data))
 }

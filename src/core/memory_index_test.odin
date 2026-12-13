@@ -3421,6 +3421,9 @@ memory_index_fact_columns_after_downgrade :: proc(t: ^testing.T) {
 @(test)
 memory_index_equivalent_histories :: proc(t: ^testing.T) {
 	home := tk_atlas_dirs(t, "histories")
+	// Cleanups run in reverse: stop sync before restoring the home, then
+	// invalidate the account cache after restoring the original environment.
+	testing.cleanup(t, proc(_: rawptr) {claude_accounts_gen += 1}, nil)
 	tk_atlas_use(t, home)
 	account := fmt.tprintf("%s/default", home.root)
 	tk_env(t, "HOME", home.root)
@@ -3429,10 +3432,9 @@ memory_index_equivalent_histories :: proc(t: ^testing.T) {
 	tk_env(t, "CODEX_HOME", fmt.tprintf("%s/codex", home.root))
 	tk_env_unset(t, "COPILOT_HOME")
 	memory_sync_reset()
-	defer memory_sync_reset()
+	testing.cleanup(t, proc(_: rawptr) {memory_sync_reset()}, nil)
 	tk_atlas_state(home.notes)
 	claude_accounts_gen += 1
-	defer claude_accounts_gen += 1
 	project := fmt.tprintf("%s/alpha", home.root)
 	other := fmt.tprintf("%s/beta", home.root)
 	alternate := fmt.tprintf("%s/alternate", home.root)
@@ -3443,7 +3445,7 @@ memory_index_equivalent_histories :: proc(t: ^testing.T) {
 	append(&state.projects, Project{id = 10, cwd = project, label = "alpha"})
 
 	db, err := memory_open_db(memory_db_path(), from_worker = true)
-	if err != "" do testing.fail_now(t, err)
+	if !testing.expectf(t, err == "", "open memory index: %s", err) do return
 	defer sq.close(db)
 	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
 	testing.expect(t, activation > 0)
@@ -3454,35 +3456,35 @@ memory_index_equivalent_histories :: proc(t: ^testing.T) {
 {{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":%q,"is_error":false,"content":"ok"}}]}}}}
 `, dir, stamp, name, dir, stamp, name, tool, dir, stamp, name)
 	}
-	sync_index :: proc(t: ^testing.T, indexed: int, full := false) -> Memory_Sync_Stats {
+	sync_index :: proc(t: ^testing.T, indexed: int, full := false) -> (Memory_Sync_Stats, bool) {
 		job := memory_sync_job_make(full = full)
 		defer memory_sync_job_free(job)
 		stats, err := memory_sync_run_job(job)
-		if err != "" do testing.fail_now(t, err)
+		if !testing.expectf(t, err == "", "sync memory index: %s", err) do return {}, false
 		testing.expect_value(t, stats.indexed, indexed)
 		testing.expect(t, !stats.incomplete && !stats.budget_paused)
 		// Direct sync, not the worker: don't reuse a previous materialized query.
 		memory_query_cache_clear()
-		return stats
+		return stats, true
 	}
-	query :: proc(t: ^testing.T, matches: int, all := false) -> string {
+	query :: proc(t: ^testing.T, matches: int, all := false) -> (string, bool) {
 		r := run_command(Memory_Query{
 			sql = `SELECT s.*, e.body FROM sessions s JOIN events e USING(session_id)
 			       WHERE instr(e.body,'quartz') > 0 ORDER BY s.session_id, e.seq`,
 			project_id = all ? 0 : 10, all_accounts = all,
 		}, Caller{kind = .UI})
-		if !r.ok do testing.fail_now(t, r.error)
+		if !testing.expectf(t, r.ok, "memory query: %s", r.error) do return "", false
 		o, ok := mem_parse_data(t, r.data)
 		rows, has_rows := o["rows"].(json.Array)
-		if !ok || !has_rows || len(rows) != matches do testing.fail_now(t, r.data)
+		if !testing.expectf(t, ok && has_rows && len(rows) == matches, "expected %d matches: %s", matches, r.data) do return "", false
 		// Compare the entire response byte for byte except for per-request timing.
 		start := strings.index(r.data, `,"elapsed_ms":`)
-		if start < 0 do testing.fail_now(t, r.data)
+		if !testing.expectf(t, start >= 0, "missing query timing: %s", r.data) do return "", false
 		end := strings.index_byte(r.data[start+1:], ',')
-		if end < 0 do testing.fail_now(t, r.data)
-		return strings.concatenate({r.data[:start], r.data[start+1+end:]}, context.temp_allocator)
+		if !testing.expectf(t, end >= 0, "unterminated query timing: %s", r.data) do return "", false
+		return strings.concatenate({r.data[:start], r.data[start+1+end:]}, context.temp_allocator), true
 	}
-	calls :: proc(t: ^testing.T, db: ^sq.DB) -> string {
+	calls :: proc(t: ^testing.T, db: ^sq.DB) -> (string, bool) {
 		st, err := sq.prepare(db, `SELECT count(*), sum(fact_ver > 0 AND fact_bits != 0),
 			json_group_array(json_array(s.session_id, ts_ms, call_id_hash, is_bridge_id,
 				m.val, t.val, o.val, arg_hash, is_error, is_benign_err, e.val, duration_ms,
@@ -3490,51 +3492,57 @@ memory_index_equivalent_histories :: proc(t: ^testing.T) {
 			FROM tool_calls c LEFT JOIN sources s USING(source_id)
 			LEFT JOIN tool_strings m ON m.id = c.model_id LEFT JOIN tool_strings t ON t.id = c.tool_id
 			LEFT JOIN tool_strings o ON o.id = c.op_id LEFT JOIN tool_strings e ON e.id = c.err_sig_id`)
-		if err != "" do testing.fail_now(t, err)
+		if !testing.expectf(t, err == "", "prepare tool rows: %s", err) do return "", false
 		defer sq.finalize(st)
-		if sq.step(st) != sq.ROW do testing.fail_now(t, "tool rows unavailable")
+		rc := sq.step(st)
+		if !testing.expectf(t, rc == sq.ROW, "tool rows unavailable: %v", rc) do return "", false
 		testing.expect_value(t, sq.column_int64(st, 0), i64(2))
 		testing.expect_value(t, sq.column_int64(st, 1), i64(2))
-		return sq.column_text(st, 2)
+		return sq.column_text(st, 2), true
 	}
 	a := fmt.tprintf("%s/projects/sample/a.jsonl", account)
 	b := fmt.tprintf("%s/projects/sample/b.jsonl", account)
 	first := body(project, stamp, "first", "Read")
 	second := body(project, stamp, "second", "Write")
 	testing.expect(t, tk_write(a, body(project, stamp, "obsolete", "Edit")))
-	sync_index(t, 1)
+	if _, ok := sync_index(t, 1); !ok do return
 	testing.expect(t, tk_write(a, first))
-	sync_index(t, 1)
+	if _, ok := sync_index(t, 1); !ok do return
 	testing.expect(t, tk_write(b, second))
-	base := sync_index(t, 1)
+	base, ok := sync_index(t, 1)
+	if !ok do return
 	testing.expect(t, base.docs == 2 && base.chunks > 0)
-	rows, tools := query(t, 2), calls(t, db)
+	rows, query_ok := query(t, 2)
+	if !query_ok do return
+	tools, calls_ok := calls(t, db)
+	if !calls_ok do return
 	for rebuild in ([]bool{true, false}) {
 		stats: Memory_Sync_Stats
 		if rebuild {
-			stats = sync_index(t, 2, full = true)
+			stats, ok = sync_index(t, 2, full = true)
 		} else {
 			// Force B before A regardless of filesystem enumeration order.
 			testing.expect(t, os.remove(a) == nil && os.remove(b) == nil)
-			testing.expect_value(t, sync_index(t, 0).docs, 0)
+			if stats, ok := sync_index(t, 0); !ok || !testing.expect_value(t, stats.docs, 0) do return
 			testing.expect(t, tk_write(b, second))
-			sync_index(t, 1)
+			if _, ok := sync_index(t, 1); !ok do return
 			testing.expect(t, tk_write(a, first))
-			stats = sync_index(t, 1)
+			stats, ok = sync_index(t, 1)
 		}
+		if !ok do return
 		testing.expect_value(t, stats.docs, base.docs)
 		testing.expect_value(t, stats.chunks, base.chunks)
-		testing.expect_value(t, query(t, 2), rows)
-		testing.expect_value(t, calls(t, db), tools)
+		if got, ok := query(t, 2); !ok || !testing.expect_value(t, got, rows) do return
+		if got, ok := calls(t, db); !ok || !testing.expect_value(t, got, tools) do return
 	}
 	// Both additions really match when unscoped; neither changes the default
 	// account's results for alpha, even though each shares one scope dimension.
 	testing.expect(t, tk_write(fmt.tprintf("%s/projects/other/c.jsonl", account), body(other, stamp, "outside", "Read")))
-	testing.expect_value(t, sync_index(t, 1).docs, 3)
-	query(t, 3, all = true)
-	testing.expect_value(t, query(t, 2), rows)
+	if stats, ok := sync_index(t, 1); !ok || !testing.expect_value(t, stats.docs, 3) do return
+	if _, ok := query(t, 3, all = true); !ok do return
+	if got, ok := query(t, 2); !ok || !testing.expect_value(t, got, rows) do return
 	testing.expect(t, tk_write(fmt.tprintf("%s/projects/sample/d.jsonl", alternate), body(project, stamp, "alternate", "Read")))
-	testing.expect_value(t, sync_index(t, 1).docs, 4)
-	query(t, 4, all = true)
-	testing.expect_value(t, query(t, 2), rows)
+	if stats, ok := sync_index(t, 1); !ok || !testing.expect_value(t, stats.docs, 4) do return
+	if _, ok := query(t, 4, all = true); !ok do return
+	if got, ok := query(t, 2); !ok || !testing.expect_value(t, got, rows) do return
 }

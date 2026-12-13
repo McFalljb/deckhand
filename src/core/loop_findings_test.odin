@@ -884,12 +884,12 @@ loop_findings_dfs :: proc(t: ^testing.T) {
 		v:                     u64,
 	}
 	Hits :: map[string]int
-	walk :: proc(t: ^testing.T, path: string, model: [2]Twin, depth: int, trace: string, hits: ^Hits) {
+	walk :: proc(t: ^testing.T, path: string, model: [2]Twin, depth: int, trace: string, hits: ^Hits) -> bool {
 		file, err := os.read_entire_file(path, context.temp_allocator)
-		if err != nil do testing.fail_now(t, "missing findings file")
+		if !testing.expectf(t, err == nil, "%s: reading findings: %v", trace, err) do return false
 		before := run_command(Loop_Findings_List{include_closed = true}, Caller{kind = .UI})
 		arena: virtual.Arena
-		if virtual.arena_init_growing(&arena) != nil do testing.fail_now(t, "arena")
+		if !testing.expectf(t, virtual.arena_init_growing(&arena) == nil, "%s: arena allocation failed", trace) do return false
 		defer virtual.arena_destroy(&arena)
 		context.temp_allocator = virtual.arena_allocator(&arena)
 		for f, i in model {
@@ -954,48 +954,48 @@ loop_findings_dfs :: proc(t: ^testing.T) {
 						}
 					}
 					r := run_command(cmd, caller)
-					if r.ok != (want == "") do testing.fail_now(t, fmt.tprintf("%s: expected %q, got %v", step, want, r))
+					if !testing.expectf(t, r.ok == (want == ""), "%s: expected %q, got %v", step, want, r) do return false
 					got = r.error
 					next[i].choice = op == "restore" ? "" : op
 					next[i].v += 1
 					if want != "" && hit == op && op != "stale" && op != "script" do hit = "invalid"
 				}
-				if got != want {
-					testing.fail_now(t, fmt.tprintf("%s: expected %q, got %q", step, want, got))
-				}
-				if why := loop_findings_check(); why != "" do testing.fail_now(t, fmt.tprintf("%s: %s", step, why))
+				if !testing.expectf(t, got == want, "%s: expected %q, got %q", step, want, got) do return false
+				why := loop_findings_check()
+				if !testing.expectf(t, why == "", "%s: %s", step, why) do return false
 				after := run_command(Loop_Findings_List{include_closed = true}, Caller{kind = .UI})
 				changed := want == "" && op != "reload"
 				if !changed {
 					next = model
 					data, read_err := os.read_entire_file(path, context.temp_allocator)
-					if read_err != nil || string(file) != string(data) || before.data != after.data do testing.fail_now(t, fmt.tprintf("%s: changed on refusal or reload", step))
+					same := read_err == nil && string(file) == string(data) && before.data == after.data
+					if !testing.expectf(t, same, "%s: changed on refusal or reload", step) do return false
 				}
-				if op != "reload" && loop_findings_version() != version + u64(changed) do testing.fail_now(t, step)
+				if op != "reload" && !testing.expectf(t, loop_findings_version() == version + u64(changed), "%s: wrong store version", step) do return false
 				rows: Atlas_Wire_Findings_List
 				ok, _ := atlas_wire_decode(after.data, &rows)
-				if !after.ok || !ok || len(rows.findings) != (next[1].id == "" ? 1 : 2) do testing.fail_now(t, step)
+				if !testing.expectf(t, after.ok && ok && len(rows.findings) == (next[1].id == "" ? 1 : 2), "%s: bad findings list", step) do return false
 				for row, j in rows.findings {
 					m := next[j]
 					status := m.choice == "" ? m.base : m.choice == "keep" ? "kept" : m.choice
-					if row.id != m.id || row.target.key != m.key || row.v != m.v || row.status != status || row.decision.kind != m.choice {
-						testing.fail_now(t, fmt.tprintf("%s: expected %v, got %v", step, m, row))
-					}
+					same := row.id == m.id && row.target.key == m.key && row.v == m.v && row.status == status && row.decision.kind == m.choice
+					if !testing.expectf(t, same, "%s: expected %v, got %v", step, m, row) do return false
 				}
 				hits[hit] += 1
 				if op == "reload" && next[1].id != "" do hits["reload pair"] += 1
-				if depth > 1 do walk(t, path, next, depth - 1, step, hits)
+				if depth > 1 && !walk(t, path, next, depth - 1, step, hits) do return false
 				// Restore the exact parent prefix before visiting its next child.
 				if changed {
-					if !tk_write(path, string(file)) do testing.fail_now(t, step)
+					if !testing.expectf(t, tk_write(path, string(file)), "%s: restoring findings", step) do return false
 					loop_store_reset_for_test()
 				}
 			}
 		}
+		return true
 	}
 	hits := make(Hits, context.temp_allocator)
 	id := lf_didnt_help(t, "err:first", lf_sha("c"))
-	walk(t, path, {{id, "err:first", "didnt_help", "", lf_v(id)}, {}}, 3, "", &hits)
+	if !walk(t, path, {{id, "err:first", "didnt_help", "", lf_v(id)}, {}}, 3, "", &hits) do return
 	for key in ([]string{
 		"add", "seed", "repeat case", "repeat seed", "reload", "reload pair", "later", "not_this", "dismiss later",
 		"restore", "restore dismissed", "restore untracked", "keep", "untracked", "stale", "future version", "script", "invalid", "add conflict", "restore conflict",

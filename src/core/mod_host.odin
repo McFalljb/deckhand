@@ -350,6 +350,126 @@ mod_pending_count_refresh :: proc() -> int {
 	return mod_pending_count_fast()
 }
 
+// Pure read-only structural invariants for mod manifests and mod_host supervisor state.
+// Allocates scratch only on context.temp_allocator; performs zero disk I/O and zero mutation.
+@(private = "package")
+mod_manifest_check :: proc(m: Mod_Manifest) -> string {
+	if !mod_id_ok(m.id) do return "invalid manifest id"
+	if m.version == "" || len(m.version) > 64 do return "invalid manifest version"
+	if m.api != 1 do return "unsupported manifest api"
+	if m.name == "" || len(m.name) > 128 do return "invalid manifest name"
+	if len(m.description) > 512 do return "manifest description exceeds cap"
+	if m.created_by != "user" && m.created_by != "agent" do return "invalid manifest created_by"
+	if len(m.claim) > MOD_CLAIM_MAX do return "manifest claim exceeds cap"
+	if len(m.metric) > MOD_METRIC_MAX do return "manifest metric exceeds cap"
+	if math.is_nan(m.baseline_metric) || math.is_inf(m.baseline_metric, 0) do return "non-finite manifest baseline_metric"
+	return ""
+}
+
+@(private = "package")
+mod_host_state_check :: proc() -> string {
+	if !mod_host.init {
+		if len(mod_host.mods) != 0 || len(mod_host.hosts) != 0 || len(mod_host.reaping) != 0 || len(mod_host.last_action_ts) != 0 {
+			return "uninitialized mod_host holds live collections"
+		}
+	} else {
+		if mod_active_agent_count() > MOD_MAX_ACTIVE_AGENT_MODS do return "active agent mod count exceeds cap"
+		for k, r in mod_host.mods {
+			if r == nil do return "nil Mod_Record in mod_host.mods"
+			if k != r.id || !mod_id_ok(r.id) do return "mod map key/id mismatch or invalid id"
+			if len(r.history) > MOD_HISTORY_CAP do return "mod history exceeds cap"
+			if r.error_count < 0 || r.error_count_total < 0 || r.use_count < 0 || r.total_ms < 0 do return "negative mod metrics"
+			if r.has_approved {
+				if err := mod_manifest_check(r.approved.manifest); err != "" do return err
+				if r.approved.manifest.id != r.id do return "approved manifest id mismatch"
+				if !mod_hex64_ok(r.approved.hash) do return "approved hash not 64-hex"
+				if r.approved.hash != mod_snapshot_hash(r.approved.toml_src, r.approved.lua_src, context.temp_allocator) do return "approved hash digest mismatch"
+			}
+			if r.has_candidate {
+				if err := mod_manifest_check(r.candidate.manifest); err != "" do return err
+				if r.candidate.manifest.id != r.id do return "candidate manifest id mismatch"
+				if !mod_hex64_ok(r.candidate.hash) do return "candidate hash not 64-hex"
+				if r.candidate.hash != mod_snapshot_hash(r.candidate.toml_src, r.candidate.lua_src, context.temp_allocator) do return "candidate hash digest mismatch"
+				if r.has_approved && r.candidate.hash == r.approved.hash do return "candidate duplicates approved snapshot"
+			}
+			st := mod_status(r)
+			if r.hold == .Blamed && st != .Disabled_Blame do return "blamed hold status mismatch"
+			if r.hold == .Disabled && st != .Disabled do return "disabled hold status mismatch"
+			if r.hold != .None {
+				if mod_should_run(r) do return "held mod marked runnable"
+				if r.host_mode != .None do return "held mod still has host_mode"
+			}
+			if r.host_mode != .None {
+				if !mod_should_run(r) do return "non-runnable mod has host_mode"
+				if r.host_mode != mod_host_mode_for_caps(r.approved.manifest.capabilities) do return "mod host_mode violates capability isolation"
+			}
+		}
+
+		shared_hosts := 0
+		seen_host_mods := make(map[string]bool, len(mod_host.mods), context.temp_allocator)
+		for h in mod_host.hosts {
+			if h.shared {
+				shared_hosts += 1
+				if shared_hosts > 1 do return "more than one shared display host"
+			} else if len(h.mod_ids) > 1 {
+				return "isolated host serves multiple mods"
+			}
+			for id in h.mod_ids {
+				if !mod_id_ok(id) do return "invalid mod_id in host proc"
+				if seen_host_mods[id] do return "duplicate mod_id across host procs"
+				seen_host_mods[id] = true
+				if r, ok := mod_host.mods[id]; ok {
+					if r.hold != .None do return "held mod still attached to host proc"
+					if h.shared && r.has_approved && !mod_is_display_only(r.approved.manifest.capabilities) {
+						return "elevated mod placed in shared display host"
+					}
+				}
+			}
+		}
+	}
+
+	if len(state.mod_actions) > MOD_ACTIONS_MAX do return "registered mod actions exceed cap"
+	seen_acts := make(map[string]bool, len(state.mod_actions), context.temp_allocator)
+	for act in state.mod_actions {
+		if !mod_id_ok(act.mod_id) || !mod_id_ok(act.action_id) do return "invalid mod action identifier"
+		if act.title == "" || len(act.title) > MOD_ACTION_TITLE_MAX || len(act.subtitle) > MOD_ACTION_SUBTITLE_MAX {
+			return "invalid mod action label length"
+		}
+		key := fmt.tprintf("%s\x00%s", act.mod_id, act.action_id)
+		if seen_acts[key] do return "duplicate mod action"
+		seen_acts[key] = true
+		if mod_host.init {
+			if r, ok := mod_host.mods[act.mod_id]; ok && r.hold != .None {
+				return "held mod retains registered action"
+			}
+		}
+	}
+
+	if mod_host.prompt_wait.active {
+		if state.mod_prompt.request_id == 0 || state.mod_prompt.request_id != mod_host.prompt_wait.request_id {
+			return "active prompt_wait request_id mismatch"
+		}
+		if !mod_id_ok(mod_host.prompt_wait.mod_id) || state.mod_prompt.mod_id != mod_host.prompt_wait.mod_id {
+			return "active prompt_wait mod_id mismatch"
+		}
+		if state.mod_prompt.kind != .Input && state.mod_prompt.kind != .Pick do return "active prompt has invalid kind"
+		if state.mod_prompt.prompt == "" do return "active prompt has empty text"
+		if state.mod_prompt.kind == .Pick && (len(state.mod_prompt.items) == 0 || len(state.mod_prompt.items) > MOD_PROMPT_ITEMS_MAX) {
+			return "active pick prompt items out of bounds"
+		}
+		if mod_host.init {
+			if r, ok := mod_host.mods[mod_host.prompt_wait.mod_id]; ok && r.hold != .None {
+				return "held mod retains active UI prompt"
+			}
+		}
+	} else {
+		if state.mod_prompt.request_id != 0 || state.mod_prompt.kind != .None || state.mod_prompt.mod_id != "" || len(state.mod_prompt.items) != 0 {
+			return "inactive prompt_wait left stale state.mod_prompt"
+		}
+	}
+	return ""
+}
+
 @(private = "file")
 mod_manifest_free :: proc(m: ^Mod_Manifest) {
 	a := runtime.heap_allocator()

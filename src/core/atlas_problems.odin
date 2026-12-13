@@ -2607,6 +2607,9 @@ atlas_problems_refresh_state_with_snap :: proc(
 		_, sync_err := atlas_cases_sync_from_problems(ro_db, detected[:], cur_tot_calls, now_s, normaliser_ver, obs)
 		synced = obs.step_s > 0 && sync_err == ""
 		_, _, _ = atlas_case_sources_sync(ro_db, now_s, cancel_flag) // PR 4: recurring_correction + skill_friction
+		if ro_db != nil && (cancel_flag == nil || !sync.atomic_load(cancel_flag)) {
+			_ = atlas_cases_verify_applied(ro_db, snap.scope, now_s, cancel_flag)
+		}
 		if synced {
 			if version != 0 && snap.observed_tick._nsec > max(atlas_case_rejected_through(), sync.atomic_load(&atlas_case_synced_ns)) {
 				sq.progress_handler(ro_db, 0, nil, nil)

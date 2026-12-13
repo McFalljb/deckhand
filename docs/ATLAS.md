@@ -1035,8 +1035,8 @@ controlled by the local user from the Atlas Page and CLI.
   `proposal_list` item from a Case carries a `case` card (`friction_minutes`, distinct sessions and
   projects, `sess_#turn` refs, target, `core_stamped`, counter query, baseline and a `watching`
   line). `atlas_overview` and `atlas_cases_list` return `verifying` (`applied` Cases with
-  `days_left` to the weekly pass's deadline: day 7 for hygiene, day 14 otherwise; `awaiting_sweep`
-  past it) for the Inbox empty state; muted Cases stay on
+  `days_left` to the verification deadline: day 7 for legacy hygiene, day 14 otherwise; `awaiting_sweep`
+  past it until the next index sync verifies it) for the Inbox empty state; muted Cases stay on
   `atlas_cases_list include_muted` / `atlas_case_unmute` (a tier-1 Case cannot be muted; a `>= 2x`
   rate spike lifts a mute). `atlas_case_issue_draft` returns re-scanned, secret-redacted issue text for a
   `deckhand`-targeted Case and posts nothing; best effort, ASCII case-insensitively, home-folder

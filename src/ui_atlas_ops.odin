@@ -1170,12 +1170,9 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 		case .Done:
 			ok := atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)
 			// Hold derived mutating state until the invalidated resource refresh lands for ops
-			// whose rows remain visible on stale data until reload (Mod_*, Weekly_Learned_Undo,
-			// weekly Ledger_Undo, Memory_Curate).
-			hold := spec.hold_until_refresh || (op.kind == .Ledger_Undo && arg1_t == "weekly")
-			if ok && hold {
+			// whose rows remain visible on stale data until reload (Mod_*, Memory_Curate).
+			if ok && spec.hold_until_refresh {
 				wait := spec.invalidates
-				if op.kind == .Ledger_Undo && arg1_t == "weekly" do wait += {.Overview}
 				active_wait: bit_set[Atlas_Resource]
 				for res in Atlas_Resource {
 					if res in wait && atlas_page.res[res].load.async.active {

@@ -223,7 +223,7 @@ test("fakedom inspection stays shallow and harness helpers match core/window con
       ["no_effect", "Fix had no effect"], ["regressed", "Came back after fix"], ["inconclusive", "Inconclusive"], ["applied", "Verifying"],
     ]) assert.equal(H.caseStatusChip({ case_id: "a", status: st }), chip, st);
     assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: 3, awaiting_sweep: false }]), "Verifying (3d left)");
-    assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: 0, awaiting_sweep: true }]), "Verifying (awaiting sweep)");
+    assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: 0, awaiting_sweep: true }]), "Verifying (awaiting check)");
     assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: -2, awaiting_sweep: false }]), "Verifying (0d left)");
     assert.equal(H.closedStatusLabel({ status: "resolved", auto_retired_ts: 5 }), "Auto-retired");
     assert.equal(H.closedStatusLabel({ status: "resolved" }), "Resolved");
@@ -240,9 +240,9 @@ test("fakedom inspection stays shallow and harness helpers match core/window con
       [[v(9), v(4)], "Nothing needs you · 2 fixes being verified (4d left)"],
       [[v(0, true), v(6)], "Nothing needs you · 2 fixes being verified (6d left)"],
       [[v(3), v(0)], "Nothing needs you · 2 fixes being verified (due today)"],
-      [[v(0, true)], "Nothing needs you · 1 fix being verified (awaiting the weekly check)"],
+      [[v(0, true)], "Nothing needs you · 1 fix being verified (awaiting next sync)"],
     ] as const) assert.equal(H.verifyingHeadline(list), want);
-    assert.deepEqual([H.verifyingWhen(v(0)), H.verifyingWhen(v(4)), H.verifyingWhen(v(4, true))], ["due today", "4d left", "awaiting the weekly check"]);
+    assert.deepEqual([H.verifyingWhen(v(0)), H.verifyingWhen(v(4)), H.verifyingWhen(v(4, true))], ["due today", "4d left", "awaiting next sync"]);
 
     for (const [arg, want] of [
       [{ friction_minutes: 38.4, distinct_root_sessions: 2, distinct_projects: 2 }, "38 min across 2 sessions (2 repos)"],
@@ -526,7 +526,7 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
   ];
   for (const [list, head, rows] of [
     [verifying, "Nothing needs you · 2 fixes being verified (5d left)", ["MCP launch errors · 5d left", "Skill friction in art-studio · 13d left"]],
-    [[{ ...verifying[0], days_left: 0, awaiting_sweep: true }], "Nothing needs you · 1 fix being verified (awaiting the weekly check)", ["MCP launch errors · awaiting the weekly check"]],
+    [[{ ...verifying[0], days_left: 0, awaiting_sweep: true }], "Nothing needs you · 1 fix being verified (awaiting next sync)", ["MCP launch errors · awaiting next sync"]],
     [[], "Nothing needs you", []],
   ] as const) {
     await withHarness(async ({ b, root }) => {
@@ -876,7 +876,7 @@ test("Cases: rows, Muted/Closed sections, Draft Issue clipboard, Preview Fix Ses
 
     assert.equal(text(card(root, "case_inv").one("atlas-card-row")), "Recurring friction Papercut Investigating… 2h ago");
     assert.match(text(card(root, "case_app").one("atlas-card-row")), /Verifying \(6d left\)/);
-    assert.match(text(card(root, "case_sweep").one("atlas-card-row")), /Verifying \(awaiting sweep\)/);
+    assert.match(text(card(root, "case_sweep").one("atlas-card-row")), /Verifying \(awaiting check\)/);
 
     assert.equal(card(root, "case_ver"), null);
     assert.equal(root.button("Closed (2)")!.getAttribute("aria-expanded"), "false");

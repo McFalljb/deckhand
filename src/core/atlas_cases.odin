@@ -224,13 +224,13 @@ atlas_case_is_open_status :: proc(s: string) -> bool {
 // fix landed) never ends a no-counter Case's verification early.
 ATLAS_CASE_FIX_GRACE_SECS :: i64(86400)
 
-// Whether the weekly verifier can measure this Case: a detector counter, or a papercut on a tool or
-// skill (per-session usage). Everything else (recurring_correction, skill_friction, deckhand
+// Whether the verifier can measure this Case: a detector counter, or a papercut on a tool
+// (per-session usage). Everything else (recurring_correction, skill_friction, deckhand/skill
 // papercuts, ...) is decided by new evidence instead: a new occurrence after applied_ts + grace
 // ends verification as regressed; none by day 14 is inconclusive (and then auto-retires when stale).
 @(private = "package")
 atlas_case_has_counter :: proc(c: Atlas_Case) -> bool {
-	if c.source_kind == "papercut" do return c.target_kind == "tool" || c.target_kind == "skill"
+	if c.source_kind == "papercut" do return c.target_kind == "tool"
 	return strings.has_prefix(c.counter_query, "detector=")
 }
 
@@ -1733,6 +1733,7 @@ atlas_cases_set_baseline :: proc(expected: Atlas_Case, hits, uses: int) -> (save
 ATLAS_CASES_RECEIPTS_WINDOW_DAYS :: 14
 ATLAS_CASE_VERIFY_MIN_SECS :: i64(7 * 86400)
 ATLAS_CASE_VERIFY_FINAL_SECS :: i64(14 * 86400)
+ATLAS_CASE_BASELINE_SECS :: i64(14 * 86400) // op-scoped baseline window, anchored at apply
 
 // Receipts data for PR 7's Inbox header (additive JSON): Cases verified in the last 14 days with
 // their before -> after counts and run counts. Never claims a win for an inconclusive verdict.
@@ -3227,6 +3228,189 @@ atlas_case_evaluate_verification :: proc(
 		c.baseline_rate, post_rate, post_hits, post_uses,
 		allocator = allocator,
 	)
+}
+
+@(private = "file")
+atlas_case_parse_counter_query :: proc(cq: string) -> (detector, key: string, ok: bool) {
+	if !strings.has_prefix(cq, "detector=") do return "", "", false
+	idx := strings.index(cq, ";key=")
+	if idx < 0 do return "", "", false
+	detector = cq[len("detector="):idx]
+	key = cq[idx + len(";key="):]
+	return detector, key, detector != "" && key != ""
+}
+
+// Papercut counter for one target over [from_s, to_s): hits = distinct reporting root sessions; uses =
+// distinct sessions that actually USED the target (the same rule for baseline and post):
+//   - tool: root sessions with a tool call of that tool (tool name, op class, or `bash:<name>` op);
+//   - anything else (e.g. `skill`, `deckhand`) has no per-session usage measure: measured = false.
+// Reporters always count as users. measured = false when the index is unavailable.
+@(private = "file")
+atlas_case_papercut_window :: proc(
+	db: ^sq.DB,
+	root_map: ^Atlas_Root_Session_Map,
+	entries: []Papercut_Entry,
+	stamps: map[string]Atlas_Stamped_Papercut,
+	target_kind, target_name: string,
+	from_s, to_s: i64,
+) -> (hits, uses: int, measured: bool) {
+	if target_kind != "tool" || db == nil do return 0, 0, false
+	reporters := make(map[string]struct{}, 8, context.temp_allocator)
+	for e in entries {
+		if e.target_kind != target_kind || e.target_name != target_name do continue
+		if e.ts < from_s || e.ts >= to_s do continue
+		raw := ""
+		if sp, has := stamps[e.id]; has && e.core_stamped && sp.root_session_key != "" {
+			raw = sp.root_session_key
+		} else {
+			raw = e.session_id
+		}
+		rk := raw != "" ? atlas_root_session_map_lookup(root_map, raw, "", "", context.temp_allocator) : ""
+		if rk == "" do rk = fmt.tprintf("entry:%s", e.id)
+		reporters[rk] = {}
+	}
+	st, perr := sq.prepare(db, `
+		SELECT DISTINCT s.session_id, s.path, s.parent_session_id FROM tool_calls tc
+		JOIN sources s ON s.source_id = tc.source_id
+		LEFT JOIN tool_strings tn ON tn.id = tc.tool_id
+		LEFT JOIN tool_strings op ON op.id = tc.op_id
+		WHERE s.kind = 'transcript' AND tc.ts_ms >= ?1 AND tc.ts_ms < ?2
+		  AND (tn.val = ?3 OR op.val = ?3 OR op.val = ?4 OR substr(op.val, 1, length(?5)) = ?5)
+	`)
+	if perr != "" || st == nil do return 0, 0, false
+	defer sq.finalize(st)
+	sq.bind_int64(st, 1, from_s * 1000)
+	sq.bind_int64(st, 2, to_s * 1000)
+	sq.bind_text(st, 3, target_name)
+	sq.bind_text(st, 4, fmt.tprintf("bash:%s", target_name))
+	sq.bind_text(st, 5, fmt.tprintf("bash:%s ", target_name))
+	users := make(map[string]struct{}, 16, context.temp_allocator)
+	rc := sq.step(st)
+	for rc == sq.ROW {
+		rk := atlas_root_session_map_lookup(root_map, sq.column_text(st, 0), sq.column_text(st, 1), sq.column_text(st, 2), context.temp_allocator)
+		if rk != "" do users[rk] = {}
+		rc = sq.step(st)
+	}
+	if rc != sq.DONE do return 0, 0, false
+	for rk in reporters do users[rk] = {}
+	return len(reporters), len(users), true
+}
+
+@(private = "file")
+Atlas_Case_Verify_Ctx :: struct {
+	db:         ^sq.DB,
+	scope:      Memory_Scope,
+	root_map:   ^Atlas_Root_Session_Map,
+	pc_entries: []Papercut_Entry,
+	pc_stamps:  map[string]Atlas_Stamped_Papercut,
+}
+
+// Baseline (saved once) or the counter over [from_s, to_s) for one non-hygiene Case.
+@(private = "file")
+atlas_case_counter :: proc(vc: ^Atlas_Case_Verify_Ctx, c: Atlas_Case, from_s, to_s: i64) -> (hits, uses: int, measured: bool) {
+	if c.source_kind == "papercut" {
+		return atlas_case_papercut_window(vc.db, vc.root_map, vc.pc_entries, vc.pc_stamps, c.target_kind, c.target_name, from_s, to_s)
+	}
+	det, key, ok := atlas_case_parse_counter_query(c.counter_query)
+	if !ok || vc.db == nil do return 0, 0, false
+	// Op-scoped: the op set comes from the pre-apply window for both baseline and post.
+	op_from, op_to := c.applied_ts - ATLAS_CASE_BASELINE_SECS, c.applied_ts
+	h, u, m, err := atlas_problems_count_case_window(vc.db, vc.scope, det, key, op_from, op_to, from_s, to_s)
+	return h, u, err == "" && m
+}
+
+// Verifies "applied" Cases on index refresh (7-14 days after apply, saving the apply-anchored
+// baseline once on the first pass). Fast-paths with zero SQLite queries when no Cases are applied.
+@(private = "package")
+atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, cancel: ^bool = nil) -> string {
+	if cancel != nil && sync.atomic_load(cancel) do return ""
+	applied, lerr := atlas_cases_list("applied", "", context.temp_allocator)
+	if lerr != "" do return lerr
+	if len(applied) == 0 do return ""
+
+	has_tool_papercut := false
+	for c in applied {
+		if c.source_kind == "papercut" && c.target_kind == "tool" {
+			has_tool_papercut = true
+			break
+		}
+	}
+	root_map: Atlas_Root_Session_Map
+	vc := Atlas_Case_Verify_Ctx{db = db, scope = scope, root_map = &root_map}
+	if has_tool_papercut && db != nil {
+		root_map = atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator)
+		vc.pc_entries = papercut_read_entries(memory_store_dir(), "", "", context.temp_allocator)[:]
+		vc.pc_stamps, _ = atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
+	}
+
+	now_s := now > 0 ? now : time.time_to_unix(time.now())
+	cur_ver := TOOL_CALLS_NORMALIZER_VER
+	for c in applied {
+		if cancel != nil && sync.atomic_load(cancel) do break
+		if c.applied_ts <= 0 do continue
+		age := now_s - c.applied_ts
+
+		if c.source_kind == "hygiene" {
+			if age < ATLAS_CASE_VERIFY_MIN_SECS do continue
+			_, summary := atlas_case_evaluate_verification(c, 0, 0, cur_ver)
+			_, err := atlas_cases_record_verification(c, "unverifiable", summary, 0, 0, now_override = now_s)
+			if err != "" do return err
+			continue
+		}
+
+		// Baseline over the window anchored at apply, saved on the first pass (even before day 7)
+		// and never recomputed afterwards.
+		base_h, base_u := c.baseline_hits, c.baseline_uses
+		base_ok := base_u > 0
+		if !base_ok {
+			bh, bu, bm := atlas_case_counter(&vc, c, c.applied_ts - ATLAS_CASE_BASELINE_SECS, c.applied_ts)
+			if bm && bu > 0 {
+				base_h, base_u, base_ok = bh, bu, true
+				if _, serr := atlas_cases_set_baseline(c, bh, bu); serr != "" do return serr
+			}
+		}
+		if age < ATLAS_CASE_VERIFY_MIN_SECS do continue
+		final := age >= ATLAS_CASE_VERIFY_FINAL_SECS
+
+		eval := c
+		post_hits, post_uses := 0, 0
+		measured := false
+		if base_ok {
+			eval.baseline_hits = base_h
+			eval.baseline_uses = base_u
+			eval.baseline_rate = f64(base_h) / f64(base_u)
+			ph, pu, pm := atlas_case_counter(&vc, c, c.applied_ts, now_s + 1)
+			if pm {
+				measured = true
+				post_hits, post_uses = ph, pu
+			}
+		}
+
+		status, summary: string
+		stamp := false
+		if c.normalizer_ver <= 0 || c.normalizer_ver != cur_ver {
+			status, summary = atlas_case_evaluate_verification(eval, post_hits, post_uses, cur_ver)
+		} else if !measured {
+			if !final do continue
+			status = "inconclusive"
+			summary = "inconclusive: no per-use counter for this Case (the fixed op or target was never used before apply, the index is unavailable, or the detector has no per-op uses)"
+			if !atlas_case_has_counter(c) {
+				// Decided by new evidence, and none came: re-offer only on a new report or session.
+				summary = "inconclusive: no new occurrence within 14 days of the fix (this Case has no per-use counter)"
+				stamp = true
+			}
+		} else {
+			status, summary = atlas_case_evaluate_verification(eval, post_hits, post_uses, cur_ver)
+			// Wait for more exercise inside the window; force the final verdict by 14 days.
+			if status == "inconclusive" && post_uses < 5 && !final do continue
+		}
+
+		bh_arg, bu_arg := -1, -1
+		if base_ok do bh_arg, bu_arg = base_h, base_u
+		_, err := atlas_cases_record_verification(c, status, summary, post_hits, post_uses, bh_arg, bu_arg, now_s, stamp_watermark = stamp)
+		if err != "" do return err
+	}
+	return ""
 }
 
 // ---- command handlers ----

@@ -215,11 +215,12 @@ atlas_v3_cards_render_every_kind :: proc(t: ^testing.T) {
 		"Evidence:", "sess_8879d3a3#14", "sess_941f68eb#6", "Watching: bash:git push (baseline: 9 in 20 runs)",
 		// what each button does, and the buttons
 		"Fix Brief ready: open a pre-filled Fix Session (never auto-submitted).",
-		"Apply patch adds these lines to art-studio.", "Clean up applies every item that is still as listed",
-		"Dismiss: never suggest it again", "Approve  A", "Apply patch  A", "Save lesson  A", "Clean up  A", "Turn on  A", "Dismiss  D", "Not now  X",
+		"Apply patch adds these lines to art-studio.", "Weekly curator hygiene cleanup was retired. Dismiss this proposal.",
+		"Dismiss: never suggest it again", "Approve  A", "Apply patch  A", "Save lesson  A", "Turn on  A", "Dismiss  D", "Not now  X",
 	}) {
 		testing.expectf(t, strings.contains(text, want), "the Inbox shows %q", want)
 	}
+	testing.expect(t, !strings.contains(text, "Clean up  A"), "retired hygiene_cleanup does not render Clean up button")
 	// the fix brief: the core's delivery once (it already ends with the Approve sentence), and no Undo anywhere on its card
 	fix_only := v3_card_text(t, 0)
 	testing.expect(t, !strings.contains(strings.to_lower(fix_only, context.temp_allocator), "undo"), fix_only)
@@ -418,17 +419,17 @@ atlas_v3_approve_replies_fix_brief_hygiene_and_held_rule :: proc(t: ^testing.T) 
 	testing.expect_value(t, toast.text, "Marked as fixed: Deckhand verifies it over the next 7-14 days and may reopen it")
 	testing.expect(t, !strings.contains(strings.to_lower(toast.text, context.temp_allocator), "undo") && !toast.err, toast.text)
 
-	// a cleanup whose items were all skipped: nothing left to clean, not an error
+	// a persisted legacy hygiene_cleanup card: approve is refused locally with a retired note, while Dismiss works.
 	v3_fill_proposals()
-	approve(t, &h, "p-hyg", `"ok":true,"data":{"approved":true,"id":"p-hyg","kind":"hygiene_cleanup","scope_projects":"","scope_harnesses":"","scope_models":"","detail":"{\"applied\":false,\"op\":\"archive_stale\",\"archived\":0,\"already_archived\":0,\"skipped\":[\"skill old-one: pinned\",\"^mem_55555555: edited since the card (v1 -> v2)\"],\"skills_archived\":0}"}`)
-	testing.expect_value(t, toast.text, "Nothing left to clean: skipped skill old-one: pinned and 1 more")
-	testing.expect(t, !toast.err, "not an error")
-	v3_fill_proposals()
-	approve(t, &h, "p-hyg", `"ok":true,"data":{"approved":true,"id":"p-hyg","kind":"hygiene_cleanup","scope_projects":"","scope_harnesses":"","scope_models":"","detail":"{\"applied\":false,\"op\":\"archive_stale\",\"archived\":0,\"already_archived\":0,\"skipped\":[]}"}`)
-	testing.expect_value(t, toast.text, "Nothing left to clean: these items were already gone")
-	v3_fill_proposals()
-	approve(t, &h, "p-hyg", `"ok":true,"data":{"approved":true,"id":"p-hyg","kind":"hygiene_cleanup","scope_projects":"","scope_harnesses":"","scope_models":"","detail":"{\"applied\":true,\"op\":\"archive_stale\",\"archived\":1,\"already_archived\":0,\"change_id\":41,\"skipped\":[\"skill old-one: pinned\"],\"skills_archived\":0}"}`)
-	testing.expect_value(t, toast.text, "Cleaned up 1 item · skipped skill old-one: pinned (undo in Activity & Audit)")
+	toast_clear()
+	for p, i in atlas_page.proposals do if p.id == "p-hyg" do atlas_inbox_set_selected(i)
+	testing.expect(t, atlas_inbox_triage("approve"), "retired approve handled locally")
+	testing.expect(t, toast.err && strings.contains(toast.text, "retired"), toast.text)
+	toast_clear()
+	testing.expect(t, atlas_inbox_triage("dismiss"), "dismiss dispatched for legacy hygiene_cleanup")
+	cid_hyg, _ := v3_cmd(&h, "proposal_dismiss")
+	v3_reply(&h, cid_hyg, `"ok":true,"data":{"dismissed":true}`)
+	testing.expect(t, !toast.err && strings.contains(toast.text, "Hidden"), toast.text)
 
 	// a rule held for a final yes: rule_propose's reply, unwrapped
 	v3_fill_proposals()
@@ -472,10 +473,10 @@ atlas_v3_empty_state_says_what_is_being_verified :: proc(t: ^testing.T) {
 	atlas_page.overview.verifying = items
 	text = v3_inbox_layout(1200)
 	testing.expect(t, strings.contains(text, "Nothing needs you · 2 fixes being verified (5d left)"), text)
-	testing.expect(t, strings.contains(text, "• lint loop · 5d left") && strings.contains(text, "• git push retried · awaiting the weekly check"), text)
+	testing.expect(t, strings.contains(text, "• lint loop · 5d left") && strings.contains(text, "• git push retried · awaiting next sync"), text)
 	atlas_page.overview.verifying = items[1:]
 	text = v3_inbox_layout(1200)
-	testing.expect(t, strings.contains(text, "Nothing needs you · 1 fix being verified (awaiting the weekly check)"), text)
+	testing.expect(t, strings.contains(text, "Nothing needs you · 1 fix being verified (awaiting next sync)"), text)
 	atlas_page.overview.verifying = nil
 }
 
@@ -512,9 +513,10 @@ v3_window_data :: proc(paused, receipts, cards: bool) {
 
 @(test)
 atlas_v3_window_banner_receipts_and_cards_layout :: proc(t: ^testing.T) {
-	dir := fmt.aprintf("%s/pd-v3-inbox-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(dir)
 	context.allocator = runtime.heap_allocator()
+	dir := fmt.aprintf("%s/pd-v3-inbox-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	defer delete(dir)
+	os.make_directory_all(dir)
 	v3_window_reset(dir)
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	defer {
@@ -862,9 +864,10 @@ atlas_v3_inbox_hint_says_approve :: proc(t: ^testing.T) {
 // left on another tab does not swallow Esc.
 @(test)
 atlas_v3_esc_skips_a_hidden_evidence_panel :: proc(t: ^testing.T) {
-	dir := fmt.aprintf("%s/pd-v3-esc-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(dir)
 	context.allocator = runtime.heap_allocator()
+	dir := fmt.aprintf("%s/pd-v3-esc-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+	defer delete(dir)
+	os.make_directory_all(dir)
 	v3_window_reset(dir)
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	defer {

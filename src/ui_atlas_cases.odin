@@ -198,7 +198,7 @@ atlas_case_status :: proc(c: core.Atlas_Wire_Case) -> (string, core.Rgba) {
 	case "change_ready":  return "Fix waiting in Inbox", th.accent
 	case "applied":
 		for v in atlas_cases.list.verifying do if v.case_id == c.case_id {
-			if v.awaiting_sweep do return "Verifying (awaiting sweep)", th.accent
+			if v.awaiting_sweep do return "Verifying (awaiting check)", th.accent
 			return fmt.tprintf("Verifying (%dd left)", max(v.days_left, 0)), th.accent
 		}
 		return "Verifying", th.accent

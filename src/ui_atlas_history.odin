@@ -3,7 +3,6 @@ package main
 // Atlas Activity & Audit tab: live safety meters, emergency pauses, Settings deep-link,
 // adopted/removed backups, dismissed suggestions, and Change Log (with kind filter & bulk Undo since…).
 
-import "base:runtime"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
@@ -66,9 +65,9 @@ atlas_ledger_check_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: strin
 	return true
 }
 
-atlas_ledger_undo :: proc(change_id: u64, from_weekly := false) -> bool {
+atlas_ledger_undo :: proc(change_id: u64) -> bool {
 	if change_id == 0 || atlas_op_in_flight(.Ledger_Undo, uval = change_id) do return false
-	return atlas_op_start(.Ledger_Undo, core.Ledger_Undo{change_id = change_id}, arg1 = from_weekly ? "weekly" : "", uval = change_id)
+	return atlas_op_start(.Ledger_Undo, core.Ledger_Undo{change_id = change_id}, uval = change_id)
 }
 
 // A restore can precede a failed ledger commit. Drop claims that cannot survive a failed

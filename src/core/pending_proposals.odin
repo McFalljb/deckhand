@@ -2989,14 +2989,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			// did not work reopens). Change id 0: nothing was changed here, so no undo is offered.
 			// The watermark keeps the same card from coming back without a new report or session.
 			_, _ = atlas_cases_mark_applied(p.case_id, 0, p.id, stamp_watermark = true)
-		} else if p.kind == "hygiene_cleanup" && strings.has_prefix(apply_res.data, `{"applied":false`) {
-			// Every curator item was skipped: nothing to verify or undo. Back to observed (CAS on this
-			// card's link) so a later weekly pass re-stages only items that are still valid.
-			moved, _ := atlas_cases_transition(p.case_id, Atlas_Case_Transition{to = "observed", from = {"change_ready"}, expect_linked = true, linked_from = p.id})
-			if !moved {
-				// Being investigated: clear the link so the investigation's end restores observed.
-				_, _ = atlas_cases_transition(p.case_id, Atlas_Case_Transition{to = "investigating", from = {"investigating"}, expect_linked = true, linked_from = p.id})
-			}
 		} else {
 			cid := proposal_extract_json_u64(apply_res.data, "change_id")
 			_, _ = atlas_cases_mark_applied(p.case_id, cid, p.id)

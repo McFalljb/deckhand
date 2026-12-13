@@ -745,10 +745,11 @@ atlas_papercut_fix_brief_verification_grace_regression_and_investigating_guard :
 	c1, _, _ := atlas_cases_get(cid1)
 	testing.expect(t, c1.status == "applied" && c1.dismissed_at_hits == 1, "applied with watermark")
 
-	ok_inc, serr := atlas_cases_record_verdict(cid1, "inconclusive", "inconclusive", "no post-apply uses", now + 15 * 86400)
-	testing.expect(t, ok_inc && serr == "", serr)
+	verr := atlas_cases_verify_applied(nil, {}, now + 15 * 86400)
+	testing.expect_value(t, verr, "")
 	c14, _, _ := atlas_cases_get(cid1)
 	testing.expect_value(t, c14.status, "inconclusive")
+	testing.expect(t, c14.dismissed_at_hits >= 1 && c14.dismissed_at_sessions >= 1, "watermark stamped")
 	hit += {.Inconclusive_Day15}
 
 	_, staged0, ierr0 := atlas_cases_ingest_papercuts(now + 15 * 86400 + 60)
@@ -923,5 +924,161 @@ atlas_case_commands_authority_scoping_fencing_and_mute_matrix :: proc(t: ^testin
 	testing.expect(t, !run_command(Atlas_Case_Get{case_id = cid_a}, ui).ok, "disk summary injection fails closed")
 	hit += {.Rescan_Fail_Closed}
 
+	for w in Witness do testing.expectf(t, w in hit, "witness %v did not execute", w)
+}
+
+// End-to-end applied-Case verification via atlas_cases_verify_applied:
+//   - fast-path when zero applied Cases exist (db == nil);
+//   - apply-anchored baseline capture before day 7 (saved once, never recomputed);
+//   - counter-backed verdicts: verified (feeding receipts), no_effect, regressed, and inconclusive (<5 uses at day 14);
+//   - no-counter Cases (skill + deckhand papercuts): stay applied before day 14, then inconclusive with watermark stamped;
+//   - legacy hygiene Case: stays applied before day 7, transitions to unverifiable at day 7;
+//   - cancel flag leaves applied Cases untouched.
+@(test)
+atlas_cases_verify_applied_lifecycle_and_receipts :: proc(t: ^testing.T) {
+	env, alloc := atc_env_setup(t); context.allocator = alloc
+	Witness :: enum {
+		Fast_Path, Cancel_Respected, Baseline_Before_Day7, Verified_And_Receipts,
+		No_Effect, Regressed, Counter_Inconclusive, No_Counter_Skill_Day14, Hygiene_Day7,
+	}
+	hit: bit_set[Witness]
+
+	// 0. Fast-path with zero applied Cases and nil DB.
+	testing.expect_value(t, atlas_cases_verify_applied(nil, {}, 1_760_000_000), "")
+	hit += {.Fast_Path}
+
+	db_path := fmt.tprintf("%s/memory-index.db", env.data_dir)
+	db, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	defer sq.close(db)
+
+	apply_ts := time.time_to_unix(time.now()) - 15 * 86400
+	day :: i64(86400)
+
+	// Seed one transcript source and intern strings for 4 distinct counter-backed detector Cases.
+	testing.expect_value(t, sq.exec(db, fmt.tprintf(
+		`INSERT INTO sources(source_id, path, kind, harness, account_id, account_label, project_path, session_id, title, mtime_ns, size, updated_at)
+		 VALUES (1, '%s/s1.jsonl', 'transcript', 'pi', '', '', '', 'sess_verify_1', 'verify', %d, 100, %d)`,
+		env.root, (apply_ts + day) * 1_000_000_000, apply_ts)), "")
+
+	seed_str :: proc(t: ^testing.T, db: ^sq.DB, val: string) -> i64 {
+		st, err := sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
+		if !testing.expectf(t, err == "" && st != nil, "ins str: %s", err) do return 0
+		sq.bind_text(st, 1, val)
+		sq.step(st)
+		sq.finalize(st)
+		st2, err2 := sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
+		if !testing.expectf(t, err2 == "" && st2 != nil, "sel str: %s", err2) do return 0
+		defer sq.finalize(st2)
+		sq.bind_text(st2, 1, val)
+		if sq.step(st2) != sq.ROW do return 0
+		return sq.column_int64(st2, 0)
+	}
+	seed_calls :: proc(t: ^testing.T, db: ^sq.DB, op_val, err_val: string, ts_s: i64, total, errs: int) {
+		tid := seed_str(t, db, "bash")
+		oid := seed_str(t, db, op_val)
+		eid := seed_str(t, db, err_val)
+		for i in 0 ..< total {
+			is_err := i < errs ? 1 : 0
+			es_id := i < errs ? eid : 0
+			testing.expect_value(t, sq.exec(db, fmt.tprintf(
+				`INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id, is_error, is_benign_err, err_sig_id)
+				 VALUES (1, %d, %d, %d, %d, 0, %d)`,
+				(ts_s + i64(i) * 60) * 1000, tid, oid, is_err, es_id)), "")
+		}
+	}
+
+	// Pre-apply window [apply_ts - 14d, apply_ts): 10 calls with 5 errors each (baseline rate 0.50).
+	seed_calls(t, db, "bash:op_ver", "err:op_ver", apply_ts - 3 * day, 10, 5)
+	seed_calls(t, db, "bash:op_ne",  "err:op_ne",  apply_ts - 3 * day, 10, 5)
+	seed_calls(t, db, "bash:op_reg", "err:op_reg", apply_ts - 3 * day, 10, 5)
+	seed_calls(t, db, "bash:op_inc", "err:op_inc", apply_ts - 3 * day, 10, 5)
+
+	// Post-apply window [apply_ts, apply_ts + 8d):
+	//   op_ver: 10 runs, 0 errs (0.00 <= 0.40 * 0.50) -> verified
+	//   op_ne:  10 runs, 4 errs (0.40, between 0.20 and 0.625) -> no_effect
+	//   op_reg: 10 runs, 8 errs (0.80 >= 1.25 * 0.50) -> regressed
+	//   op_inc:  3 runs, 0 errs (< 5 runs -> waits until day 14, then inconclusive)
+	seed_calls(t, db, "bash:op_ver", "err:op_ver", apply_ts + 2 * day, 10, 0)
+	seed_calls(t, db, "bash:op_ne",  "err:op_ne",  apply_ts + 2 * day, 10, 4)
+	seed_calls(t, db, "bash:op_reg", "err:op_reg", apply_ts + 2 * day, 10, 8)
+	seed_calls(t, db, "bash:op_inc", "err:op_inc", apply_ts + 2 * day,  3, 0)
+
+	mk_applied :: proc(t: ^testing.T, cid, sk, title, tk, tn, cq: string, apply_ts: i64) {
+		_, _, uerr := atlas_cases_upsert(Atlas_Case{
+			case_id = cid, source_kind = sk, severity_tier = 2, status = "observed",
+			title = title, target_kind = tk, target_name = tn, counter_query = cq,
+			normalizer_ver = TOOL_CALLS_NORMALIZER_VER, current_hits = 5, distinct_root_sessions = 2,
+		}, apply_ts - day)
+		testing.expect_value(t, uerr, "")
+		ok, merr := atlas_cases_mark_applied(cid, 101, "prop_v", apply_ts)
+		testing.expect(t, ok && merr == "", merr)
+	}
+
+	cid_ver := atlas_case_make_id("err", {"verify-ok"})
+	cid_ne  := atlas_case_make_id("err", {"verify-no-effect"})
+	cid_reg := atlas_case_make_id("err", {"verify-regressed"})
+	cid_inc := atlas_case_make_id("err", {"verify-low-uses"})
+	cid_sk  := atlas_case_make_id("pc",  {"skill", "verify-skill"})
+	cid_hyg := atlas_case_make_id("hyg", {"verify-hygiene"})
+
+	mk_applied(t, cid_ver, "tool_problem", "Verified op", "tool", "bash", "detector=recurring_failure;key=err:op_ver", apply_ts)
+	mk_applied(t, cid_ne,  "tool_problem", "No effect op", "tool", "bash", "detector=recurring_failure;key=err:op_ne", apply_ts)
+	mk_applied(t, cid_reg, "tool_problem", "Regressed op", "tool", "bash", "detector=recurring_failure;key=err:op_reg", apply_ts)
+	mk_applied(t, cid_inc, "tool_problem", "Low uses op", "tool", "bash", "detector=recurring_failure;key=err:op_inc", apply_ts)
+	mk_applied(t, cid_sk,  "papercut",     "Skill papercut", "skill", "verify-skill", "papercut/skill:verify-skill", apply_ts)
+	mk_applied(t, cid_hyg, "hygiene",      "Legacy hygiene", "memory", "recall", "", apply_ts)
+
+	scope := Memory_Scope{allow_pi = true, all_accounts = true}
+
+	// 1. Cancel flag skips verification completely.
+	cancelled := true
+	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 2 * day, &cancelled), "")
+	c_cancel, _, _ := atlas_cases_get(cid_ver)
+	testing.expect(t, c_cancel.status == "applied" && c_cancel.baseline_uses == 0, "cancelled run writes nothing")
+	hit += {.Cancel_Respected}
+
+	// 2. Day 2 (< 7d): saves apply-anchored baseline once, keeps every Case in "applied".
+	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 2 * day), "")
+	c_d2, _, _ := atlas_cases_get(cid_ver)
+	c_hyg_d2, _, _ := atlas_cases_get(cid_hyg)
+	testing.expect(t, c_d2.status == "applied" && c_d2.baseline_hits == 5 && c_d2.baseline_uses == 10, "baseline saved before day 7")
+	testing.expect_value(t, c_hyg_d2.status, "applied")
+	hit += {.Baseline_Before_Day7}
+
+	// 3. Day 8 (7d <= age < 14d):
+	//    - cid_ver -> verified (and appears in receipts!)
+	//    - cid_ne  -> no_effect
+	//    - cid_reg -> regressed
+	//    - cid_hyg -> unverifiable
+	//    - cid_inc (< 5 post uses) & cid_sk (no counter) stay applied until day 14.
+	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 8 * day), "")
+	c_ver, _, _ := atlas_cases_get(cid_ver)
+	c_ne, _, _  := atlas_cases_get(cid_ne)
+	c_reg, _, _ := atlas_cases_get(cid_reg)
+	c_inc8, _, _ := atlas_cases_get(cid_inc)
+	c_sk8, _, _  := atlas_cases_get(cid_sk)
+	c_hyg8, _, _ := atlas_cases_get(cid_hyg)
+	testing.expect(t, c_ver.status == "verified" && c_ver.post_hits == 0 && c_ver.post_uses == 10, "verified with 0/10 post runs")
+	testing.expect_value(t, c_ne.status, "no_effect")
+	testing.expect_value(t, c_reg.status, "regressed")
+	testing.expect_value(t, c_inc8.status, "applied")
+	testing.expect_value(t, c_sk8.status, "applied")
+	testing.expect_value(t, c_hyg8.status, "unverifiable")
+
+	// Verified Case feeds receipts in atlas_cases_list.
+	ls := run_command(Atlas_Cases_List{}, Caller{kind = .UI})
+	testing.expect(t, ls.ok && strings.contains(ls.data, `"verified_count":1`) && strings.contains(ls.data, cid_ver), ls.data)
+	hit += {.Verified_And_Receipts, .No_Effect, .Regressed, .Hygiene_Day7}
+
+	// 4. Day 15 (>= 14d): cid_inc resolves inconclusive (insufficient uses); cid_sk resolves inconclusive with watermark stamped.
+	testing.expect_value(t, atlas_cases_verify_applied(db, scope, apply_ts + 15 * day), "")
+	c_inc15, _, _ := atlas_cases_get(cid_inc)
+	c_sk15, _, _  := atlas_cases_get(cid_sk)
+	testing.expect(t, c_inc15.status == "inconclusive" && c_inc15.post_uses == 3, "counter inconclusive at day 14")
+	testing.expect(t, c_sk15.status == "inconclusive" && c_sk15.dismissed_at_hits >= 1 && c_sk15.dismissed_at_sessions >= 1, "skill papercut inconclusive with watermark at day 14")
+	hit += {.Counter_Inconclusive, .No_Counter_Skill_Day14}
+
+	testing.expect(t, atlas_cases_cache_check(require_sorted = true), "cache invariant holds")
 	for w in Witness do testing.expectf(t, w in hit, "witness %v did not execute", w)
 }

@@ -1320,3 +1320,45 @@ pending_proposals_case_patch_binding_and_invariants_unit :: proc(t: ^testing.T) 
 		.Store_Valid_Passes, .Store_Faults_Caught, .Binding_Faults_Caught,
 	})
 }
+
+// Persisted legacy hygiene_cleanup card: Proposal_Approve refuses with the retired error while
+// leaving the card intact on disk; Proposal_Dismiss cleanly removes it.
+@(test)
+pending_proposals_legacy_hygiene_cleanup_approve_refused_and_dismiss_succeeds :: proc(t: ^testing.T) {
+	fx, alloc := pp_fx_begin(t, "legacy-hygiene")
+	context.allocator = alloc
+
+	targets := make([dynamic]string, context.temp_allocator)
+	append(&targets, "mem_11111111")
+	items := make([dynamic]string, context.temp_allocator)
+	append(&items, "archive:mem_11111111:1:recall/lesson.md")
+	prop := Pending_Proposal{
+		kind            = "hygiene_cleanup",
+		signature       = proposal_hygiene_signature("archive_stale", targets[:]),
+		summary         = "Archive 1 unused item",
+		why             = "legacy curator sweep card",
+		seen_sessions   = 1,
+		cleanup_op      = "archive_stale",
+		cleanup_targets = targets,
+		cleanup_items   = items,
+		cleanup_preview = "1 unused item",
+		created_ts      = time.time_to_unix(time.now()) - 60,
+	}
+	id, _, serr := pending_proposals_stage(prop)
+	if !testing.expectf(t, serr == "" && id != "", "stage legacy hygiene_cleanup: %s", serr) do return
+
+	// Approve refuses with exact retired message and leaves card intact on disk.
+	app := run_command(Proposal_Approve{id = id}, fx.ui)
+	testing.expect(t, !app.ok, "approve must refuse retired hygiene_cleanup")
+	testing.expect_value(t, app.error, "weekly curator hygiene cleanup was retired; dismiss this proposal")
+	pending_proposals_reset_cache_for_test()
+	ls_app := run_command(Proposal_List{}, fx.ui)
+	testing.expect(t, ls_app.ok && strings.contains(ls_app.data, id) && strings.contains(ls_app.data, `"count":1`), ls_app.data)
+
+	// Dismiss cleanly removes the legacy card from disk.
+	dis := run_command(Proposal_Dismiss{id = id, remember = true}, fx.ui)
+	testing.expectf(t, dis.ok, "dismiss legacy hygiene_cleanup: %s", dis.error)
+	pending_proposals_reset_cache_for_test()
+	ls_dis := run_command(Proposal_List{}, fx.ui)
+	testing.expect(t, ls_dis.ok && strings.contains(ls_dis.data, `"count":0`) && !strings.contains(ls_dis.data, id), ls_dis.data)
+}

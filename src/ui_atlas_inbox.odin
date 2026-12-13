@@ -742,6 +742,10 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 	linked := atlas_is_linked_patch(p)
 	switch verb {
 	case "approve":
+		if p.kind == "hygiene_cleanup" {
+			toast_show("Weekly curator hygiene cleanup was retired — dismiss this proposal", err = true)
+			return true
+		}
 		if reason := atlas_patch_unavailable(p, atlas_page.inbox_selected_id == p.id); reason != "" {
 			toast_show(reason, err = true)
 			return true

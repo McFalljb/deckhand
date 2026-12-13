@@ -72,18 +72,18 @@ export function receiptLine(r: AtlasWireReceipt): string {
 
 // ---- the honest empty state ----
 // The window's (ui_atlas_inbox_cards.odin atlas_verifying_left): the soonest fix still counting,
-// "due today" at 0, "awaiting the weekly check" when every fix waits for the weekly pass.
+// "due today" at 0, "awaiting next sync" when every fix waits for the next verification pass.
 export function verifyingHeadline(v: AtlasWireVerifying[] | undefined): string {
   const list = Array.isArray(v) ? v : [];
   if (!list.length) return "Nothing needs you";
   let soonest = -1;
   for (const x of list) if (!x.awaiting_sweep && (soonest < 0 || x.days_left < soonest)) soonest = x.days_left;
-  const when = soonest < 0 ? "awaiting the weekly check" : soonest <= 0 ? "due today" : `${soonest}d left`;
+  const when = soonest < 0 ? "awaiting next sync" : soonest <= 0 ? "due today" : `${soonest}d left`;
   return `Nothing needs you · ${plural(list.length, "fix", "fixes")} being verified (${when})`;
 }
 
 export function verifyingWhen(v: AtlasWireVerifying): string {
-  return v.awaiting_sweep ? "awaiting the weekly check" : v.days_left <= 0 ? "due today" : `${v.days_left}d left`;
+  return v.awaiting_sweep ? "awaiting next sync" : v.days_left <= 0 ? "due today" : `${v.days_left}d left`;
 }
 
 // ---- reach ----
@@ -264,12 +264,12 @@ export function caseSection(c: { status: string; muted: boolean }): CaseSection 
 }
 
 // A main-list row's status chip: "Investigating…", "Verifying (5d left)" / "Verifying (awaiting
-// sweep)" for an applied Case (from verifying), else the status (none for observed).
+// check)" for an applied Case (from verifying), else the status (none for observed).
 export function caseStatusChip(c: { case_id: string; status: string }, verifying: AtlasWireVerifying[] = []): string {
   if (c.status === "investigating") return "Investigating…";
   if (c.status === "applied") {
     const v = verifying.find((x) => x.case_id === c.case_id);
-    return v ? (v.awaiting_sweep ? "Verifying (awaiting sweep)" : `Verifying (${Math.max(0, v.days_left)}d left)`) : "Verifying";
+    return v ? (v.awaiting_sweep ? "Verifying (awaiting check)" : `Verifying (${Math.max(0, v.days_left)}d left)`) : "Verifying";
   }
   return c.status && c.status !== "observed" ? statusLabel(c.status) : "";
 }

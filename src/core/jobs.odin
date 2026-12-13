@@ -941,7 +941,7 @@ jobs_tick :: proc() {
 	if !sched.scanned || time.tick_since(sched.scan_at) >= JOBS_SCAN_EVERY do jobs_scan()
 	now := jobs_now()
 	env_ready := sched.env_known || now >= sched.env_until
-	if env_ready && (sched.last_check == 0 || now - sched.last_check >= JOBS_CHECK_EVERY || now < sched.last_check) do jobs_check(now)
+	if env_ready && (sched.last_check == 0 || now - sched.last_check >= JOBS_CHECK_EVERY || now < sched.last_check) do jobs_first_check(now)
 	if time.tick_since(sched.watch_at) >= time.Second {
 		sched.watch_at = time.tick_now()
 		for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
@@ -970,6 +970,71 @@ jobs_timer :: proc() {
 	}
 }
 
+// One-time migration for users upgrading from <= v0.22.1: if Deckhand previously seeded
+// <jobs>/atlas-weekly-curator.md (<data>/metrics/curator-job-seeded present and the note's
+// frontmatter still Deckhand's), switch it to `enabled: false` once and write
+// <data>/metrics/curator-job-retired so it never launches a dead paid LLM job. The note is never
+// deleted; a user-authored note, or one the user re-enables afterwards, is left alone.
+@(private = "file")
+LEGACY_CURATOR_JOB_FILENAME :: "atlas-weekly-curator.md"
+@(private = "file")
+LEGACY_CURATOR_JOB_ID :: "atlas-weekly-curator"
+@(private = "package")
+jobs_legacy_curator_retire_checked: bool
+
+@(private = "package")
+jobs_retire_legacy_curator_job :: proc() -> (changed: bool, err: string) {
+	jobs_dir_raw := folder_of(.Jobs)
+	mdir_raw := skills_metrics_dir(context.temp_allocator)
+	if jobs_dir_raw == "" || mdir_raw == "" do return false, ""
+
+	md := strings.trim_right(mdir_raw, "/")
+	_, seeded, serr := memory_read_text_nofollow(fmt.tprintf("%s/curator-job-seeded", md))
+	if serr != "" do return false, serr
+	if !seeded do return false, ""
+	retired_path := fmt.tprintf("%s/curator-job-retired", md)
+	_, retired, rerr := memory_read_text_nofollow(retired_path)
+	if rerr != "" do return false, rerr
+	if retired do return false, ""
+
+	jobs_dir := strings.trim_right(jobs_dir_raw, "/")
+	abs := fmt.tprintf("%s/%s", jobs_dir, LEGACY_CURATOR_JOB_FILENAME)
+	raw, exists, nerr := memory_read_text_nofollow(abs)
+	if nerr != "" do return false, nerr
+	if exists && strings.has_prefix(raw, "---\n") {
+		fm_end := strings.index(raw[4:], "\n---")
+		if fm_end >= 0 {
+			fm := raw[:4 + fm_end + 1]
+			deckhand_seeded := strings.contains(fm, "\nupdated_by: deckhand\n") && strings.contains(fm, "\nid: atlas-weekly-curator\n")
+			if deckhand_seeded && strings.contains(fm, "\nenabled: true\n") {
+				new_fm, _ := strings.replace(fm, "\nenabled: true\n", "\nenabled: false\n", 1, context.temp_allocator)
+				if wok, werr := memory_write_atomic(jobs_dir, abs, strings.concatenate({new_fm, raw[len(fm):]}, context.temp_allocator)); !wok {
+					return false, werr
+				}
+				changed = true
+				notify_info("Atlas", "The legacy atlas-weekly-curator job was retired, so it was turned off (the note is kept)")
+			}
+		}
+	}
+	mdir, mderr := memory_ensure_dir_nofollow(md)
+	if mderr != "" do return changed, mderr
+	if mok, mwerr := memory_write_atomic(mdir, fmt.tprintf("%s/curator-job-retired", mdir), "1\n"); !mok {
+		return changed, mwerr
+	}
+	return changed, ""
+}
+
+// The due check, with the one-time retirement of the legacy Deckhand-seeded weekly curator job
+// run BEFORE it on the first check of a launch, so a retired job due on that tick never starts.
+@(private = "package")
+jobs_first_check :: proc(now: i64) {
+	if !jobs_legacy_curator_retire_checked && !autotest_active {
+		jobs_legacy_curator_retire_checked = true
+		if changed, _ := jobs_retire_legacy_curator_job(); changed do jobs_scan(true)
+	}
+	jobs_check(now)
+}
+
 // The due check: start what is due, skip (with a reason) what is too late
 // or not allowed now, queue what waits for a free slot.
 jobs_check :: proc(now: i64) {
@@ -977,6 +1042,8 @@ jobs_check :: proc(now: i64) {
 	if sched.started == 0 do sched.started = now
 	sched.last_check = now
 	for j in sched.jobs {
+		// Never start a legacy atlas-weekly-curator before its one-time retirement check (jobs_first_check).
+		if j.def.id == LEGACY_CURATOR_JOB_ID && !jobs_legacy_curator_retire_checked do continue
 		if j.gone || job_runnable(j) != "" || !job_enabled(j) || j.def.schedule.kind == .Manual {
 			if j.next_due != 0 && !j.gone && j.def.schedule.kind != .At {
 				j.next_due = 0 // computed again from when it may run
@@ -2458,5 +2525,6 @@ jobs_reset :: proc() {
 	if sched.log != nil do os.close(sched.log)
 	sched = {}
 	jobs_clock_offset = 0
+	jobs_legacy_curator_retire_checked = false
 	job_handoff_prompts_reset()
 }

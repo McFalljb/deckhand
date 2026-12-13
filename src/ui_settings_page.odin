@@ -74,11 +74,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Overlay_Remove,
 	// Atlas & Learning
 	Atlas_Dial_Set,
-	Atlas_Budget_Preset,
-	Atlas_Budget_Edit,
-	Atlas_Budget_Field,
-	Atlas_Budget_Save,
-	Atlas_Budget_Cancel,
 	Atlas_Retention_Set,
 	// Automation & Jobs
 	Job_Limit_Preset,
@@ -406,8 +401,6 @@ sp_active_field_stale :: proc() -> bool {
 		if spage.edit.kind != .Add_Machine do return true
 	} else if f == &sp_agy_add.dir_field || f == &sp_agy_add.name_field || f == &sp_agy_add.project_field || f == &sp_agy_add.location_field {
 		if spage.section != .Agents || !sp_agy_add.open do return true
-	} else if f == &sp_atlas_budget.field {
-		if spage.section != .Atlas || !sp_atlas_budget.editing do return true
 	} else if f == &sp_job_limit_edit.field {
 		if spage.section != .Jobs || !sp_job_limit_edit.open do return true
 	} else if f == &sp_sub.search_field {
@@ -1043,12 +1036,8 @@ sp_toggle_setting :: proc(id: string) {
 	switch id {
 	case "atlas_learns":
 		ui_do_checked(core.Set_Atlas_Learns{on = !state.settings.atlas_learns}, "Atlas learns")
-	case "review_enabled":
-		ui_do_checked(core.Set_Review_Enabled{on = state.settings.review_disabled}, "Session reviews")
 	case "prompt_recall_enabled":
 		ui_do_checked(core.Set_Prompt_Recall{on = !state.settings.prompt_recall_enabled}, "Prompt recall")
-	case "atlas_auto_investigate": // the switch follows the core's setting (state), never this click
-		ui_do_checked(core.Set_Atlas_Auto_Investigate{on = !state.settings.atlas_auto_investigate}, "Auto-investigate")
 	case "mods_enabled":
 		ui_do_checked(core.Set_Mods_Enabled{on = !state.settings.mods_enabled}, "Lua mods")
 	case "mod_allow_hide_rows":
@@ -1081,7 +1070,7 @@ sp_edit_setting :: proc(id: string, item_k := -1) {
 	case "job_limits":
 		spage.section, spage.top = .Jobs, true
 		tf_set(&spage.search, "")
-	case "dial_mods", "dial_atlas_memory", "dial_atlas_skills", "review_daily_token_budget", "memory_fts_retention_days":
+	case "dial_mods", "dial_atlas_memory", "dial_atlas_skills", "memory_fts_retention_days":
 		spage.section, spage.top = .Atlas, true
 		tf_set(&spage.search, "")
 		sp_refresh_section_resources(.Atlas)
@@ -1934,9 +1923,7 @@ sp_switch_on :: proc(s: ^core.Setting) -> bool {
 	case "machines_reachable":      return st.machines_reachable
 	case "web_access":              return st.web_access
 	case "atlas_learns":            return st.atlas_learns
-	case "review_enabled":          return !st.review_disabled
 	case "prompt_recall_enabled":   return st.prompt_recall_enabled
-	case "atlas_auto_investigate":  return st.atlas_auto_investigate
 	case "mods_enabled":            return st.mods_enabled
 	case "mod_allow_hide_rows":     return st.mod_allow_hide_rows
 	case "jobs_paused":             return st.jobs_paused
@@ -1976,7 +1963,7 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	case "rescan":             return "Rescan", s.hint
 	case "reload_all_pi":      return "Reload", s.hint
 	case "restart_all_claude": return "Restart…", s.hint
-	case "confirm_policy", "confirm_close", "job_limits", "dial_mods", "dial_atlas_memory", "dial_atlas_skills", "review_daily_token_budget", "memory_fts_retention_days":
+	case "confirm_policy", "confirm_close", "job_limits", "dial_mods", "dial_atlas_memory", "dial_atlas_skills", "memory_fts_retention_days":
 		return "Configure →", s.hint
 	}
 	return "Open", hint

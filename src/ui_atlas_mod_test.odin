@@ -59,7 +59,7 @@ atlas_mod_hit_reg_clip_blocks_scrolled_off_buttons :: proc(t: ^testing.T) {
 				layout = {sizing = {clay.SizingFixed(200), clay.SizingFixed(200)}},
 			}) {}
 
-			ui_hit_reg(btn_below_id, Hit_Atlas{what = .Review_Run})
+			ui_hit_reg(btn_below_id, Hit_Atlas{what = .Ledger_Refresh})
 			if clay.UI(btn_below_id)({
 				layout = {sizing = {clay.SizingFixed(200), clay.SizingFixed(40)}},
 			}) {}

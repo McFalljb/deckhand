@@ -394,24 +394,6 @@ customization_skills_invariants_and_asset_guards :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(serr, "hard-linked"), "expected hard-linked scan error, got: %q", serr)
 	cok, cerr := skill_copy_verified_asset_nofollow(hl_path, fmt.tprintf("%s/copy-out.txt", fx.real_root), customization_sha256_hex("sensitive data\n"), false)
 	testing.expectf(t, !cok && strings.contains(cerr, "hard-linked"), "expected hard-linked copy rejection, got: %q", cerr)
-
-	// 3. review_extract_skill_read_path extracts slugs from all 7 exported layouts.
-	layouts := [7]struct{ path, slug: string }{
-		{"/data/harness-skills/pi/global-pi/SKILL.md", "global-pi"},
-		{"/data/harness-skills/pi-explicit/explicit-pi/SKILL.md", "explicit-pi"},
-		{"/data/harness-skills/pi-explicit-projects/0123456789abcdef/explicit-local/SKILL.md", "explicit-local"},
-		{"/data/harness-skills/codex/global-codex/SKILL.md", "global-codex"},
-		{"/data/harness-skills/pi-projects/0123456789abcdef/proj-pi/SKILL.md", "proj-pi"},
-		{"/data/harness-skills/claude-plugin/skills/global-claude/SKILL.md", "global-claude"},
-		{"/data/harness-skills/claude-projects/fedcba9876543210/skills/proj-claude/SKILL.md", "proj-claude"},
-	}
-	paths := make([]string, len(layouts), context.temp_allocator)
-	for l, i in layouts do paths[i] = l.path
-	extracted := make([dynamic]string, 0, len(layouts), context.temp_allocator)
-	review_extract_skill_read_path(strings.join(paths, "\n", context.temp_allocator), &extracted, context.temp_allocator)
-	for l in layouts {
-		testing.expectf(t, cs_has(extracted[:], l.slug), "missing extracted slug %s", l.slug)
-	}
 }
 
 // ---- Test 2: Discovery, pinned dedup JSON, security-adjacent names, refusal matrix & scope flags ----
@@ -1157,18 +1139,16 @@ skills_delivery_watchers_and_review_budget :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(inv, "zzz-agent-skill") && strings.contains(inv, "## User Skills"), "user skills bounded & agent skill preserved")
 
 	state.settings.atlas_learns = true
-	run_dir := fmt.tprintf("%s/review-run", fx.real_root)
-	os.make_directory_all(run_dir)
-	run := Review_Async_Run{
-		run_dir         = run_dir,
-		meta_path       = fmt.tprintf("%s/meta.json", run_dir),
-		applied_path    = fmt.tprintf("%s/applied.json", run_dir),
-		stdout_raw      = learn_test_ndjson(`{"proposals":[{"kind":"skill_patch","target":"aaa-user-skill-00","op":"append_step","content":"2. Extra step.","why":"test"}]}`),
-		surfaced_skills = []string{"aaa-user-skill-00"},
-	}
-	review_apply_typed_proposals(&run)
-	applied_json, _, _ := memory_read_text_nofollow(run.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(applied_json, "does not allow Atlas patches"), applied_json)
+	rt := atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind            = "skill_patch",
+		target          = "aaa-user-skill-00",
+		op              = "append_step",
+		content         = "2. Extra step.",
+		why             = "test",
+		restrict_skills = true,
+		allowed_skills  = []string{"aaa-user-skill-00"},
+	})
+	testing.expect(t, rt.outcome == "not_staged" && strings.contains(rt.note, "does not allow Atlas patches"), rt.note)
 
 	// 3. Watchers: pi, Claude, and Codex watch only their own instruction files & harness-skills dirs.
 	idir := fmt.tprintf("%s/instructions", fx.ir.notes)

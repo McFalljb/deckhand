@@ -4,8 +4,7 @@ package core
 //
 // `atlas_investigate {case_id | problem_id}` runs one tool-less frontier call
 // (`pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* ...`) for one Case on
-// the shared Atlas runner queue (atlas_runner.odin; priority 1 on demand, 3 for the opt-in
-// budgeted auto-investigate), never blocking the core thread.
+// the shared Atlas runner queue (atlas_runner.odin), never blocking the core thread.
 //
 // Trust boundary (non-negotiable):
 // - Evidence: at most 5 distinct root sessions (atlas_root_session_map_build), secrets redacted,
@@ -30,6 +29,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
+import "core:unicode/utf8"
 import jg "../jsonguard"
 import sq "../sqlite"
 
@@ -92,9 +92,6 @@ Investigate_Async_Context :: struct {
 	case_id:          string,
 	has_case:         bool,
 	case_snap:        Atlas_Case,
-	is_auto:          bool, // atomic: cleared when an on-demand request joins (on-demand semantics, no auto budget gate)
-	was_auto:         bool, // submitted by the auto-investigate tick (immutable)
-	auto_reserved_ts: i64,  // > 0 once the worker reserved the auto_investigate budget entry
 	scope:            Memory_Scope,
 	project_labels:   [dynamic]Memory_Query_Project_Label,
 	cred_ids:         [dynamic]Cred_Id,
@@ -257,9 +254,7 @@ atlas_investigate_context_check :: proc(ctx: ^Investigate_Async_Context, pre_har
 	if len(ctx.sent_windows) > INVESTIGATE_MAX_SESSIONS do return "sent windows exceed cap"
 	if len(ctx.evidence_text) > INVESTIGATE_TOTAL_WINDOWS_BYTES + INVESTIGATE_MAX_SESSIONS do return "evidence text exceeds cap"
 	if ctx.fix_count < 0 || ctx.fix_count > INVESTIGATE_MAX_SESSIONS do return "fix source count out of bounds"
-	if ctx.auto_reserved_ts < 0 || (ctx.auto_reserved_ts > 0 && !ctx.was_auto) do return "invalid auto reservation timestamp"
 	if ctx.fix.capture != 0 {
-		if ctx.was_auto || sync.atomic_load(&ctx.is_auto) do return "scoped context marked automatic"
 		if ctx.scope.all_accounts || !ctx.scope.allow_pi || ctx.scope.project_path != "" || ctx.single_proj != "" do return "scoped context broke cohort isolation"
 		if !ctx.has_case || ctx.case_snap.fix.policy != ATLAS_FIX_POLICY || ctx.dup_note != "" do return "scoped context has invalid case state"
 		if len(ctx.sent_windows) > ctx.fix_count do return "sent windows exceed fix sources"
@@ -370,7 +365,7 @@ investigate_fix_generation :: proc(ctx: ^Investigate_Async_Context) -> bool {
 investigate_fix_check :: proc(ctx: ^Investigate_Async_Context, worker := false, final_use := false) -> string {
 	c, snap, revision, err := atlas_case_fix_read(ctx.case_id, ctx.fix, worker)
 	if err != "" do return err
-	if !ctx.has_case || ctx.was_auto || ctx.case_snap.fix != c.fix || revision != ctx.fix_rejection || ctx.scope != snap.scope || ctx.db_path != snap.db_path ||
+	if !ctx.has_case || ctx.case_snap.fix != c.fix || revision != ctx.fix_rejection || ctx.scope != snap.scope || ctx.db_path != snap.db_path ||
 	   ctx.now_s != snap.now_s || ctx.tz_off_s != snap.tz_off_s || ctx.retention_days != snap.retention_days { return ATLAS_FIX_STALE }
 	when ODIN_TEST {
 		if final_use && inv_fix_before_use != nil do inv_fix_before_use()
@@ -396,7 +391,7 @@ investigate_fix_apply :: proc(cid: string, req: Atlas_Fix_Request, request_id: u
 	for k in ([]string{key, fmt.tprintf("investigate:%s", cid), fmt.tprintf("investigate:%s", pid)}) {
 		if atlas_runner_key_pending_other(k, nil) do return fail("Another investigation is active. Wait for it to finish and refresh Cases."), false
 	}
-	r, _, why := investigate_build_run(cs, true, pid, "recurring_failure", snap.scope, false, fix = req)
+	r, _, why := investigate_build_run(cs, true, pid, "recurring_failure", snap.scope, fix = req)
 	if why != "" do return fail("Could not prepare a private run. Check the data directory and retry."), false
 	ctx := r.investigate_ctx
 	if !atlas_fix_load_hits(ctx, virtual.arena_allocator(&ctx.arena)) {
@@ -454,7 +449,7 @@ atlas_investigate_apply :: proc(c: Atlas_Investigate, caller: Caller, request_id
 	sc, serr := memory_resolve_search_scope(caller, Memory_Search{all_accounts = memory_is_local_user(caller)})
 	if serr != "" do return fail(serr), false
 
-	r, run_dir, berr := investigate_build_run(cs, has_case, pid, det, sc, false)
+	r, run_dir, berr := investigate_build_run(cs, has_case, pid, det, sc)
 	if berr != "" do return fail(berr), false
 	if has_case {
 		if ok, cerr := atlas_cases_begin_investigation(cs.case_id); !ok {
@@ -484,7 +479,7 @@ investigate_queued_result :: proc(pid, case_id, run_dir: string, position: int) 
 // Snapshots every core-thread input for one investigation (< 1 ms of cached reads) into a
 // not-yet-started run. Evidence, prompt, spawn and finding parse all happen on its worker.
 @(private = "package")
-investigate_build_run :: proc(cs: Atlas_Case, has_case: bool, pid, det: string, sc: Memory_Scope, is_auto: bool, fix: Atlas_Fix_Request = {}) -> (r: ^Review_Async_Run, run_dir: string, err: string) {
+investigate_build_run :: proc(cs: Atlas_Case, has_case: bool, pid, det: string, sc: Memory_Scope, fix: Atlas_Fix_Request = {}) -> (r: ^Review_Async_Run, run_dir: string, err: string) {
 	db_path := memory_db_path(context.temp_allocator)
 	if db_path == "" do return nil, "", "data directory is not available"
 	scoped := fix.capture != 0
@@ -512,8 +507,6 @@ investigate_build_run :: proc(cs: Atlas_Case, has_case: bool, pid, det: string, 
 		if !scoped do ctx.case_snap.fix = {}
 		ctx.case_id = ctx.case_snap.case_id
 	}
-	ctx.is_auto = is_auto
-	ctx.was_auto = is_auto
 	ctx.scope = sc
 	ctx.scope.project_path = strings.clone(sc.project_path, a); ctx.scope.claude_account = strings.clone(sc.claude_account, a)
 	ctx.scope.codex_account = strings.clone(sc.codex_account, a); ctx.scope.copilot_account = strings.clone(sc.copilot_account, a)
@@ -538,7 +531,7 @@ investigate_build_run :: proc(cs: Atlas_Case, has_case: bool, pid, det: string, 
 		summary_path = fmt.aprintf("%s/events.jsonl", rd, allocator = heap), stderr_path = fmt.aprintf("%s/stderr.log", rd, allocator = heap),
 		meta_path = fmt.aprintf("%s/meta.json", rd, allocator = heap), session_id = strings.clone(label, heap),
 		model = strings.clone(investigator_effective_model(), heap), pi_path = strings.clone(job_pi_path(), heap),
-		budget_path = strings.clone(review_budget_path(context.temp_allocator), heap), daily_budget = review_daily_budget(),
+		budget_path = strings.clone(review_budget_path(context.temp_allocator), heap),
 		started = now, out_fd = -1, err_fd = -1,
 		timeout_override = investigator_run_timeout, investigate_ctx = ctx,
 		provider_env = scripted ? Pi_Provider_Env{} : pi_provider_env_capture(heap),
@@ -870,16 +863,6 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	if !multi_proj && single_proj != "" do ctx.single_proj = strings.clone(single_proj, a)
 	ctx.evidence_text = strings.clone(strings.to_string(ev_b), a)
 
-	// Opt-in background auto-investigation (reserved only once there is evidence to send): at
-	// most one per rolling 24h, and only while the daily budget keeps headroom for on-demand runs.
-	// An on-demand request that joined this run cleared is_auto: no auto gate then.
-	if sync.atomic_load(&ctx.is_auto) {
-		est := INVESTIGATE_PROMPT_MAX_BYTES / 4
-		rok, rerr, rts := review_budget_try_reserve_auto_investigate(r.budget_path, r.daily_budget, est, ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS, label)
-		if !rok do return fail_prep(r, ctx, label, fmt.tprintf("auto-investigate skipped: %s", rerr))
-		ctx.auto_reserved_ts = rts
-	}
-
 	pb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&pb, INVESTIGATE_PROMPT_HEADER)
 	strings.write_string(&pb, "\n")
@@ -931,7 +914,7 @@ investigate_worker_prepare :: proc(r: ^Review_Async_Run) -> bool {
 	when ODIN_TEST { scripted = investigate_scripted }
 	provider_ext, prov_err: string
 	if !scripted {
-		provider_ext, prov_err = pi_provider_resolve_on_worker(r.model, r.provider_env, false, &r.stop_requested, context.temp_allocator)
+		provider_ext, prov_err = pi_provider_resolve_on_worker(r.model, r.provider_env, !scoped, &r.stop_requested, context.temp_allocator)
 		if sync.atomic_load(&r.stop_requested) do return stop_prep(r, ctx, label)
 		if prov_err != "" do return fail_prep(r, ctx, label, prov_err)
 	}
@@ -1359,28 +1342,9 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	ti, to, tt, cost, has_cost := ctx.tok_in, ctx.tok_out, ctx.tok_total, ctx.cost_usd, ctx.has_cost
 	if tt > 0 && r.budget_path != "" do _, _ = review_budget_record_kind_path(r.budget_path, tt, label, "investigate")
 	if ctx.fix.capture != 0 do return investigate_fix_result(r)
-	promoted := ctx.was_auto && !sync.atomic_load(&ctx.is_auto) // a user request joined it
-	no_evidence := ctx.err_msg == INVESTIGATE_NO_EVIDENCE_CASE_MSG || ctx.err_msg == INVESTIGATE_NO_EVIDENCE_PROBLEM_MSG || ctx.err_msg == INVESTIGATE_ALL_EXCLUDED_MSG
-	if ctx.was_auto && !r.runner_spawned {
-		// An auto run that never reached pi spent nothing: refund its reservation (spawn failure).
-		if ctx.auto_reserved_ts > 0 && r.budget_path != "" {
-			_, _ = review_budget_refund_entry(r.budget_path, ctx.auto_reserved_ts, label, "auto_investigate")
-		}
-		// Release the in-memory once-a-day guard when it never got to try (evicted, cancelled,
-		// refused at dequeue, its reservation failed) or found no readable evidence (the Case is
-		// then marked investigated, so the next pick skips it). A spawn failure keeps the guard
-		// (no retry loop), and so does a run a user took over.
-		if !promoted && (ctx.err_msg == "" || no_evidence || strings.has_prefix(ctx.err_msg, "auto-investigate skipped")) do atlas_auto_investigate_release_guard()
-	}
-	// A user-requested run (on-demand, or an auto run a user joined) that was cancelled: the auto
-	// tick must not relaunch that Case within 24h.
-	if ctx.has_case && r.final_status == "stopped" && !sync.atomic_load(&ctx.is_auto) {
-		atlas_auto_investigate_note_cancelled(ctx.case_id, time.now()._nsec / 1_000_000_000)
-	}
 	// Another run for the same Case is already queued (re-investigate during the kill grace of
 	// this one): it owns the investigating status, so this harvest leaves it in place.
 	ctx.superseded = ctx.has_case && atlas_runner_key_pending_other(r.queue_key, r)
-	mark_no_evidence := ctx.was_auto && no_evidence
 	end_case :: proc(ctx: ^Investigate_Async_Context, f: Investigate_Finding = {}, staged_id := "", record_finding := true, mark_investigated := false) {
 		if !ctx.has_case do return
 		_, _ = atlas_cases_end_investigation(ctx.case_id, f.verdict, f.summary, f.cause, f.confidence, staged_id, record_finding = record_finding, mark_investigated = mark_investigated, superseded = ctx.superseded)
@@ -1393,7 +1357,7 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 		eff_status := r.final_status != "ok" ? r.final_status : "failed"
 		if r.runner_spawned do atlas_health_record_outcome(r.model, eff_status, ndjson_out, msg)
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(label, r.model, eff_status, r.finished_ts, r.exit_code, ti, to, tt, has_cost, cost, "", 0, 0, msg))
-		end_case(ctx, mark_investigated = mark_no_evidence)
+		end_case(ctx)
 		return fail(redact_secrets(msg))
 	}
 	if r.ndjson_oversize_dropped && strings.trim_space(ctx.final_text) == "" {
@@ -1460,4 +1424,318 @@ investigate_harvest_run :: proc(r: ^Review_Async_Run) -> Result {
 	if has_cost do fmt.sbprintf(&rb, `,"cost_usd":%.6f`, cost)
 	strings.write_byte(&rb, '}')
 	return Result{ok = true, data = strings.to_string(rb)}
+}
+
+// ---- trusted Deckhand-owned inventory snapshot & JSON block extractor ----
+
+REVIEW_INVENTORY_FENCE_START :: "<<<REVIEW_INVENTORY_START>>>"
+REVIEW_INVENTORY_FENCE_END :: "<<<REVIEW_INVENTORY_END>>>"
+REVIEW_INVENTORY_LOADED_MAX_BYTES :: 1800
+REVIEW_INVENTORY_RECALL_MAX_BYTES :: 1200
+REVIEW_INVENTORY_SKILLS_MAX_BYTES :: 1000
+REVIEW_INVENTORY_USER_SKILLS_MAX_BYTES :: 600
+REVIEW_INVENTORY_ITEM_MAX :: 140
+REVIEW_SURFACED_SKILL_MAX_COUNT :: 2
+REVIEW_SURFACED_SKILL_BODY_MAX_BYTES :: 1200
+
+@(private = "file")
+review_inventory_sanitize :: proc(s: string, max_bytes := REVIEW_INVENTORY_ITEM_MAX) -> string {
+	clean := memory_clean_single_line(s)
+	red := redact_secrets(clean)
+	red = review_neutralize_fences(red, context.temp_allocator)
+	return cut_utf8(red, max_bytes)
+}
+
+@(private = "file")
+review_recall_line_matches_project :: proc(raw_line, project_root: string, global_only := false) -> bool {
+	if !global_only && project_root == "" do return true
+	if sc, has_scope := scope_parse_inline_tag(raw_line); has_scope {
+		if sc.invalid do return false
+		if len(sc.projects) > 0 {
+			if global_only do return false
+			proj_only := sc
+			proj_only.harnesses = nil
+			proj_only.models = nil
+			if !scope_matches(proj_only, project_root, "", "") do return false
+		}
+	}
+	return true
+}
+
+@(private = "package")
+Review_Inv_Skill_Snap :: struct {
+	name, effective_status, description, created_by, body_hash, body: string,
+	scope_projects: [dynamic]string,
+	version: int,
+	locked, scope_invalid: bool,
+}
+
+@(private = "package")
+Review_Inventory_Snapshot :: struct {
+	user_raw, mem_raw: string,
+	recall_raw: [4]string, // fact, lesson, preference, project
+	skills: [dynamic]Review_Inv_Skill_Snap,
+}
+
+@(private = "package")
+review_snapshot_inventory_sources :: proc(alloc := context.temp_allocator, include_skills := true) -> Review_Inventory_Snapshot {
+	snap: Review_Inventory_Snapshot
+	if mem_dir := memory_store_dir(); mem_dir != "" {
+		if r, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir), context.temp_allocator); err == "" && ex do snap.user_raw = strings.clone(r, alloc)
+		if r, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir), context.temp_allocator); err == "" && ex do snap.mem_raw = strings.clone(r, alloc)
+		for rkind, idx in ([4]string{"fact", "lesson", "preference", "project"}) {
+			if raw, ex, err := memory_read_text_nofollow(fmt.tprintf("%s/recall/%s.md", strings.trim_right(mem_dir, "/"), rkind), context.temp_allocator); err == "" && ex && raw != "" {
+				snap.recall_raw[idx] = strings.clone(raw, alloc)
+			}
+		}
+	}
+	if include_skills {
+		if recs, serr := skills_list_records(context.temp_allocator); serr == "" && len(recs) > 0 {
+			snap.skills = make([dynamic]Review_Inv_Skill_Snap, 0, len(recs), alloc)
+			for rec in recs {
+				projs := make([dynamic]string, 0, len(rec.meta.scope.projects), alloc)
+				for p in rec.meta.scope.projects do append(&projs, strings.clone(p, alloc))
+				append(&snap.skills, Review_Inv_Skill_Snap{
+					strings.clone(rec.meta.name, alloc), strings.clone(rec.effective_status, alloc), strings.clone(rec.meta.description, alloc),
+					strings.clone(rec.meta.created_by, alloc), strings.clone(rec.body_hash, alloc), strings.clone(rec.body, alloc),
+					projs, rec.meta.version, rec.meta.locked || !rec.meta.allow_atlas_patches, rec.meta.scope.invalid,
+				})
+			}
+		}
+	}
+	return snap
+}
+
+@(private = "package")
+review_format_inventory_from_snapshot :: proc(
+	snap: Review_Inventory_Snapshot,
+	allocator := context.temp_allocator,
+	surfaced_skills: []string = nil,
+	project_root := "",
+	include_skills := true,
+	global_only := false,
+) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, REVIEW_INVENTORY_FENCE_START)
+	strings.write_byte(&b, '\n')
+
+	user_raw := snap.user_raw
+	mem_raw := snap.mem_raw
+	user_chars := utf8.rune_count_in_string(user_raw)
+	mem_chars := utf8.rune_count_in_string(mem_raw)
+
+	fmt.sbprintf(&b, "## Loaded Memory Capacity\nUSER.md [%d/1,500 chars]\nMEMORY.md [%d/4,000 chars]\n", user_chars, mem_chars)
+
+	source_allowed :: proc(raw_src: string) -> bool {
+		src := strings.to_lower(strings.trim_space(raw_src), context.temp_allocator)
+		return !memory_source_is_untrusted(src)
+	}
+
+	loaded_b := strings.builder_make(context.temp_allocator)
+	append_loaded_section :: proc(dst: ^strings.Builder, heading, raw: string, proj_root: string, global_only: bool) {
+		if raw == "" || strings.builder_len(dst^) >= REVIEW_INVENTORY_LOADED_MAX_BYTES do return
+		wrote_hdr := false
+		for line in strings.split_lines(raw, context.temp_allocator) {
+			if memory_line_is_superseded(line) do continue
+			if (global_only || proj_root != "") && !review_recall_line_matches_project(line, proj_root, global_only) do continue
+			row := ""
+			if e, ok := memory_parse_entry_line(line); ok {
+				if !source_allowed(e.source) do continue
+				san := review_inventory_sanitize(e.text, REVIEW_INVENTORY_ITEM_MAX)
+				if san == "" do continue
+				if e.locked {
+					row = fmt.tprintf("- [locked %s]: %s\n", review_neutralize_fences(e.kind), san)
+				} else {
+					row = fmt.tprintf("- ^%s [%s]: %s\n", review_neutralize_fences(e.id), review_neutralize_fences(e.kind), san)
+				}
+			} else if t := strings.trim_space(line); strings.has_prefix(t, "- ") {
+				bullet_text := strings.trim_space(t[2:])
+				san := review_inventory_sanitize(bullet_text, REVIEW_INVENTORY_ITEM_MAX)
+				if san == "" do continue
+				row = fmt.tprintf("- [legacy]: %s\n", san)
+			} else {
+				continue
+			}
+			hdr := wrote_hdr ? "" : fmt.tprintf("\n### %s\n", heading)
+			if strings.builder_len(dst^) + len(hdr) + len(row) > REVIEW_INVENTORY_LOADED_MAX_BYTES do break
+			if !wrote_hdr {
+				strings.write_string(dst, hdr)
+				wrote_hdr = true
+			}
+			strings.write_string(dst, row)
+		}
+	}
+	append_loaded_section(&loaded_b, "USER.md Entries", user_raw, project_root, global_only)
+	append_loaded_section(&loaded_b, "MEMORY.md Entries", mem_raw, project_root, global_only)
+	if strings.builder_len(loaded_b) > 0 {
+		strings.write_string(&b, strings.to_string(loaded_b))
+	}
+
+	{
+		recall_b := strings.builder_make(context.temp_allocator)
+		wrote_recall_hdr := false
+		recall_kinds := [4]string{"fact", "lesson", "preference", "project"}
+		for rkind, ridx in recall_kinds {
+			if strings.builder_len(recall_b) >= REVIEW_INVENTORY_RECALL_MAX_BYTES do break
+			raw := snap.recall_raw[ridx]
+			if raw == "" do continue
+			for line in strings.split_lines(raw, context.temp_allocator) {
+				t := strings.trim_space(line)
+				if t == "" || strings.has_prefix(t, "#") || strings.has_prefix(t, "<!--") || memory_line_is_superseded(t) {
+					continue
+				}
+				text := t
+				if e, ok := memory_parse_entry_line(t); ok {
+					if !source_allowed(e.source) do continue
+					text = e.text
+				} else if strings.has_prefix(t, "- ") {
+					text = strings.trim_space(t[2:])
+				}
+				if !review_recall_line_matches_project(t, project_root, global_only) do continue
+				san := review_inventory_sanitize(text, REVIEW_INVENTORY_ITEM_MAX)
+				if san == "" do continue
+				row := fmt.tprintf("- [%s]: %s\n", rkind, san)
+				hdr := wrote_recall_hdr ? "" : "\n## Existing Recall Notes\n"
+				if strings.builder_len(recall_b) + len(hdr) + len(row) > REVIEW_INVENTORY_RECALL_MAX_BYTES do break
+				if !wrote_recall_hdr {
+					strings.write_string(&recall_b, hdr)
+					wrote_recall_hdr = true
+				}
+				strings.write_string(&recall_b, row)
+			}
+		}
+		if strings.builder_len(recall_b) > 0 {
+			strings.write_string(&b, strings.to_string(recall_b))
+		}
+	}
+
+	if include_skills {
+		agent_skills_b := strings.builder_make(context.temp_allocator)
+		user_skills_b := strings.builder_make(context.temp_allocator)
+		surf_b := strings.builder_make(context.temp_allocator)
+		if len(snap.skills) > 0 {
+			wrote_agent_hdr := false
+			wrote_user_hdr := false
+			for rec in snap.skills {
+				if rec.effective_status != "active" do continue
+				if len(rec.scope_projects) > 0 {
+					if global_only do continue
+					if project_root != "" {
+						proj_only := Artifact_Scope{projects = rec.scope_projects[:], invalid = rec.scope_invalid}
+						if !scope_matches(proj_only, project_root, "", "") do continue
+					}
+				}
+				slug := review_inventory_sanitize(rec.name, 64)
+				st := review_inventory_sanitize(rec.effective_status, 16)
+				desc := review_inventory_sanitize(rec.description, 100)
+				if slug == "" do continue
+				row := fmt.tprintf("- %s (%s): %s\n", slug, st, desc)
+				if rec.created_by == "user" {
+					hdr := wrote_user_hdr ? "" : "\n## User Skills\n"
+					if strings.builder_len(user_skills_b) + len(hdr) + len(row) > REVIEW_INVENTORY_USER_SKILLS_MAX_BYTES do continue
+					if !wrote_user_hdr {
+						strings.write_string(&user_skills_b, hdr)
+						wrote_user_hdr = true
+					}
+					strings.write_string(&user_skills_b, row)
+				} else {
+					hdr := wrote_agent_hdr ? "" : "\n## Existing Skills\n"
+					if strings.builder_len(agent_skills_b) + len(hdr) + len(row) > REVIEW_INVENTORY_SKILLS_MAX_BYTES do continue
+					if !wrote_agent_hdr {
+						strings.write_string(&agent_skills_b, hdr)
+						wrote_agent_hdr = true
+					}
+					strings.write_string(&agent_skills_b, row)
+				}
+			}
+			if len(surfaced_skills) > 0 {
+				included := 0
+				for slug in surfaced_skills {
+					if included >= REVIEW_SURFACED_SKILL_MAX_COUNT do break
+					if !skill_name_ok(slug) do continue
+					for ss in snap.skills {
+						if ss.name != slug do continue
+						if ss.effective_status == "archived" || ss.locked || ss.scope_invalid do break
+						if strings.trim_space(ss.body) == "" do break
+						if included == 0 {
+							strings.write_string(&surf_b, "\n## Surfaced Skills (Eligible for Additive Patch)\n")
+						}
+						hash_prefix := len(ss.body_hash) >= 12 ? ss.body_hash[:12] : ss.body_hash
+						red_body := review_neutralize_fences(redact_secrets(strings.trim_space(ss.body)), context.temp_allocator)
+						excerpt := cut_utf8(red_body, REVIEW_SURFACED_SKILL_BODY_MAX_BYTES)
+						fmt.sbprintf(&surf_b, "### %s (version=%d base_hash_prefix=%s)\n%s\n", ss.name, ss.version, hash_prefix, excerpt)
+						included += 1
+						break
+					}
+				}
+			}
+		}
+		if strings.builder_len(agent_skills_b) > 0 {
+			strings.write_string(&b, strings.to_string(agent_skills_b))
+		}
+		if strings.builder_len(user_skills_b) > 0 {
+			strings.write_string(&b, strings.to_string(user_skills_b))
+		}
+		if strings.builder_len(surf_b) > 0 {
+			strings.write_string(&b, strings.to_string(surf_b))
+		}
+	}
+
+	strings.write_string(&b, REVIEW_INVENTORY_FENCE_END)
+	return strings.clone(strings.to_string(b), allocator)
+}
+
+@(private = "package")
+review_build_inventory :: proc(allocator := context.temp_allocator, surfaced_skills: []string = nil, project_root := "", global_only := false) -> string {
+	snap := review_snapshot_inventory_sources(context.temp_allocator, include_skills = true)
+	return review_format_inventory_from_snapshot(snap, allocator, surfaced_skills, project_root, include_skills = true, global_only = global_only)
+}
+
+// Extracts the JSON payload from an Investigator reply:
+// 1) fenced ```json ... ``` block,
+// 2) fenced ``` ... ``` block, or
+// 3) raw trimmed JSON object starting with '{'.
+@(private = "package")
+review_extract_json_block :: proc(raw: string, allocator := context.temp_allocator) -> (json_text: string, ok: bool) {
+	lines := strings.split_lines(raw, context.temp_allocator)
+
+	in_fence := false
+	fence_lang := ""
+	b := strings.builder_make(context.temp_allocator)
+	plain_cand := ""
+	for ln in lines {
+		t := strings.trim_space(ln)
+		if !in_fence {
+			if strings.has_prefix(t, "```") {
+				in_fence = true
+				fence_lang = strings.to_lower(strings.trim_space(t[3:]), context.temp_allocator)
+				strings.builder_reset(&b)
+			}
+			continue
+		}
+		if t == "```" {
+			in_fence = false
+			cand := strings.trim_space(strings.to_string(b))
+			if len(cand) >= 2 && cand[0] == '{' && cand[len(cand) - 1] == '}' {
+				if fence_lang == "json" {
+					return strings.clone(cand, allocator), true
+				}
+				if fence_lang == "" && plain_cand == "" {
+					plain_cand = strings.clone(cand, context.temp_allocator)
+				}
+			}
+			continue
+		}
+		if strings.builder_len(b) > 0 do strings.write_byte(&b, '\n')
+		strings.write_string(&b, ln)
+	}
+	if plain_cand != "" {
+		return strings.clone(plain_cand, allocator), true
+	}
+
+	trimmed := strings.trim_space(raw)
+	if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed) - 1] == '}' {
+		return strings.clone(trimmed, allocator), true
+	}
+	return "", false
 }

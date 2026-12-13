@@ -327,7 +327,7 @@ pr6_atlas_retired_check_patterns_and_review_prompt_chip :: proc(t: ^testing.T) {
 		return p6_texts(clay.EndLayout(0))
 	}
 	inbox := render(atlas_tab_inbox)
-	testing.expect(t, strings.contains(inbox, "Review now") && !strings.contains(inbox, "Check patterns"), inbox)
+	testing.expect(t, !strings.contains(inbox, "Review now") && !strings.contains(inbox, "Check patterns"), inbox)
 	atlas_page.overview.paths = {user_md = "/n/memory/USER.md", review_prompt_md = "/n/prompts/review.md"}
 	memory := render(atlas_tab_memory)
 	testing.expect(t, strings.contains(memory, "USER.md") && !strings.contains(memory, "review.md"), memory)

@@ -17,7 +17,6 @@ import "core:math"
 import "core:mem/virtual"
 import "core:strconv"
 import "core:strings"
-import "core:time"
 import "core"
 import clay "../build/clay-odin"
 
@@ -72,12 +71,6 @@ Sp_Overlays_State :: struct {
 	err:        string, // heap
 }
 
-Sp_Atlas_Budget_State :: struct {
-	editing: bool,
-	field:   Text_Field,
-	err:     string, // heap
-}
-
 Sp_Job_Limit_Edit_State :: struct {
 	open:  bool,
 	row:   Job_Limit_Row,
@@ -94,7 +87,6 @@ Sp_Confirm_UI_State :: struct {
 
 sp_agy_add: Sp_Agy_Add_State
 sp_overlays: Sp_Overlays_State
-sp_atlas_budget: Sp_Atlas_Budget_State
 sp_job_limit_edit: Sp_Job_Limit_Edit_State
 sp_confirm_ui: Sp_Confirm_UI_State
 
@@ -591,10 +583,8 @@ sp_section_atlas :: proc(rows: []core.Settings_File_Row) {
 
 	if sp_card("Learning switches") {
 		sp_setting(core.setting_by_id("atlas_learns"), rows)
-		sp_setting(core.setting_by_id("review_enabled"), rows)
 		sp_setting(core.setting_by_id("prompt_recall_enabled"), rows)
 		sp_setting(core.setting_by_id("memory_cross_project"), rows)
-		sp_setting(core.setting_by_id("atlas_auto_investigate"), rows)
 	}
 
 	if sp_card("Safety dials") {
@@ -628,50 +618,6 @@ sp_section_atlas :: proc(rows: []core.Settings_File_Row) {
 	}
 
 	if sp_card("Budgets & retention") {
-		// 24h Review Token Budget (presets + custom numeric input)
-		cur_bud := core.review_daily_budget()
-		presets := [4]struct {
-			val:   int,
-			label: string,
-		}{
-			{25_000, "25k"},
-			{50_000, "50k"},
-			{100_000, "100k"},
-			{250_000, "250k"},
-		}
-		bud_hint := fmt.tprintf("Current: %s tokens / 24h · Used: %s", atlas_fmt_tokens(cur_bud), atlas_fmt_tokens(atlas_page.overview.review_budget.used_24h))
-		bw := sp_ex_btn_w("25k") + sp_ex_btn_w("50k") + sp_ex_btn_w("100k") + sp_ex_btn_w("250k") + sp_ex_btn_w("Custom…") + px(4 * SP_1)
-		if sp_row("24h review token budget", bud_hint, nil, stack = true, controls_w = bw) {
-			for pr, pi in presets {
-				sp_ex_btn(clay.ID("sp_bud_pre", u32(pi)), pr.label, {kind = .Atlas_Budget_Preset, idx = pr.val}, active = cur_bud == pr.val)
-			}
-			sp_ex_btn(clay.ID("sp_bud_cust"), sp_atlas_budget.editing ? "Close" : "Custom…", {kind = .Atlas_Budget_Edit}, active = sp_atlas_budget.editing)
-		}
-		if sp_atlas_budget.editing {
-			room := max(spage.card_w - px(2 * SP_3), px(120))
-			if clay.UI()({
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_1), pu(SP_2)}, childGap = pu(SP_2), layoutDirection = .TopToBottom},
-			}) {
-				if sp_atlas_budget.err != "" do ui_err_line(sp_atlas_budget.err, room, max_lines = 2)
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					bbox := clay.ID("sp_bud_box")
-					ui_hit_reg(bbox, Hit_Spage_Ex{kind = .Atlas_Budget_Field})
-					ui_text_input({
-						box_id      = bbox,
-						text_id     = clay.ID("sp_bud_text"),
-						field       = &sp_atlas_budget.field,
-						placeholder = "Tokens (e.g. 75000; 0 = default 50000)",
-						focused     = sp_field_focused(&sp_atlas_budget.field),
-						width       = clamp(room - px(160), px(90), px(240)),
-						height      = FIELD_H,
-						radius      = RADIUS_MD,
-					})
-					sp_ex_btn(clay.ID("sp_bud_save"), "Save", {kind = .Atlas_Budget_Save}, primary = true)
-					sp_ex_btn(clay.ID("sp_bud_cancel"), "Cancel", {kind = .Atlas_Budget_Cancel})
-				}
-			}
-		}
-
 		// Transcript FTS retention (30d | 90d | 365d | Unlimited)
 		cur_ret := state.settings.memory_fts_retention_chosen && state.settings.memory_fts_retention_days == 0 ? 0 : (state.settings.memory_fts_retention_days > 0 ? state.settings.memory_fts_retention_days : core.MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS)
 		ret_opts := [4]struct {
@@ -847,21 +793,6 @@ sp_job_limit_apply_custom :: proc() {
 	app.redraw = true
 }
 
-sp_atlas_budget_apply_custom :: proc() {
-	raw := strings.trim_space(tf_text(&sp_atlas_budget.field))
-	v, ok := strconv.parse_int(raw)
-	if !ok || v < 0 || v > 10_000_000 {
-		sp_sections_set_str(&sp_atlas_budget.err, "Enter an integer between 0 and 10,000,000 (0 = default 50,000)")
-		app.redraw = true
-		return
-	}
-	sp_sections_set_str(&sp_atlas_budget.err, "")
-	ui_do_checked(core.Set_Review_Budget{tokens = v}, "Review token budget")
-	sp_atlas_budget.editing = false
-	sp_clear_active_field()
-	app.redraw = true
-}
-
 // ---- Click & Enter dispatch for extended sections ----
 
 sp_sections_enter :: proc() -> bool {
@@ -870,10 +801,6 @@ sp_sections_enter :: proc() -> bool {
 	   spage.active_field == &sp_agy_add.project_field ||
 	   spage.active_field == &sp_agy_add.location_field) {
 		sp_agy_add_submit()
-		return true
-	}
-	if sp_atlas_budget.editing && spage.active_field == &sp_atlas_budget.field {
-		sp_atlas_budget_apply_custom()
 		return true
 	}
 	if sp_job_limit_edit.open && spage.active_field == &sp_job_limit_edit.field {
@@ -967,27 +894,6 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 		_ = atlas_op_start(.Projects_Forget_Missing, sp_forget_missing_cmd()) // the listed folders only
 	case .Atlas_Dial_Set:
 		ui_do_checked(core.Set_Safety_Dial{area = core.Safety_Area(h.idx), level = core.Safety_Dial(h.idx2)}, "Safety dial")
-	case .Atlas_Budget_Preset:
-		ui_do_checked(core.Set_Review_Budget{tokens = h.idx}, "Review token budget")
-		sp_atlas_budget.editing = false
-		sp_clear_active_field()
-	case .Atlas_Budget_Edit:
-		sp_atlas_budget.editing = !sp_atlas_budget.editing
-		sp_sections_set_str(&sp_atlas_budget.err, "")
-		if sp_atlas_budget.editing {
-			tf_set(&sp_atlas_budget.field, fmt.tprintf("%d", core.review_daily_budget()))
-			sp_focus_field(&sp_atlas_budget.field, clay.ID("sp_bud_text"), clay.ID("sp_bud_box"))
-		} else {
-			sp_clear_active_field()
-		}
-	case .Atlas_Budget_Field:
-		sp_focus_field(&sp_atlas_budget.field, clay.ID("sp_bud_text"), clay.ID("sp_bud_box"))
-	case .Atlas_Budget_Save:
-		sp_atlas_budget_apply_custom()
-	case .Atlas_Budget_Cancel:
-		sp_atlas_budget.editing = false
-		sp_sections_set_str(&sp_atlas_budget.err, "")
-		sp_clear_active_field()
 	case .Atlas_Retention_Set:
 		ui_do_checked(core.Set_Memory_Fts_Retention{days = h.idx}, "Transcript retention")
 	case .Job_Limit_Preset:

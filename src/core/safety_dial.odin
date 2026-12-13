@@ -1,5 +1,6 @@
 package core
 
+import "core:fmt"
 import "core:time"
 
 // Shared Safety Dial, master switches, and emergency pause controls (#191 item 6 / #192 Step 4).
@@ -132,9 +133,7 @@ apply_set_learning_paused :: proc(c: Set_Learning_Paused, caller: Caller) -> (Re
 		state.settings.learning_paused = true
 		return {ok = true}, true
 	}
-	// Resuming must clear a tripped undo or dismissal circuit breaker even if
-	// learning_paused was still false (for example, when Inbox dismissals crossed
-	// the threshold before a review_run applied learning_paused = true).
+	// Resuming must clear a tripped undo circuit breaker even if learning_paused was still false.
 	was_paused := state.settings.learning_paused
 	cb_tripped := review_check_circuit_breaker(apply_pause = false).tripped
 	if !was_paused && !cb_tripped do return {ok = true}, false
@@ -179,4 +178,82 @@ apply_set_memory_cross_project :: proc(c: Set_Memory_Cross_Project) -> (Result, 
 	if state.settings.memory_cross_project == c.on do return {ok = true}, false
 	state.settings.memory_cross_project = c.on
 	return {ok = true}, true
+}
+
+// ---- learning undo circuit breaker (>30% weekly undo rate) ----
+
+REVIEW_CIRCUIT_BREAKER_MIN_CHANGES :: 5
+REVIEW_CIRCUIT_BREAKER_UNDO_RATIO :: 0.30
+
+Review_Circuit_Status :: struct {
+	tripped:             bool,
+	total_agent_changes: int,
+	reverted_changes:    int,
+	undo_rate:           f64,
+	dismiss_tripped:     bool,
+	decided_proposals:   int,
+	dismissed_proposals: int,
+	dismissal_rate:      f64,
+	reason:              string,
+}
+
+// Pure read-only structural invariant over Review_Circuit_Status.
+@(private = "package")
+review_circuit_status_check :: proc(st: Review_Circuit_Status) -> string {
+	if st.total_agent_changes < 0 || st.reverted_changes < 0 || st.reverted_changes > st.total_agent_changes {
+		return "invalid agent undo counts"
+	}
+	if st.undo_rate < 0 || st.undo_rate > 1.0 || (st.total_agent_changes == 0 && st.undo_rate != 0) {
+		return "invalid undo rate"
+	}
+	if st.decided_proposals < 0 || st.dismissed_proposals < 0 || st.dismissed_proposals > st.decided_proposals {
+		return "invalid proposal decision counts"
+	}
+	if st.dismissal_rate < 0 || st.dismissal_rate > 1.0 || (st.decided_proposals == 0 && st.dismissal_rate != 0) {
+		return "invalid dismissal rate"
+	}
+	undo_tripped := st.total_agent_changes >= REVIEW_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > REVIEW_CIRCUIT_BREAKER_UNDO_RATIO
+	if st.tripped != (undo_tripped || st.dismiss_tripped) do return "circuit breaker tripped flag mismatch"
+	if st.tripped && st.reason == "" do return "tripped circuit breaker missing reason"
+	if !st.tripped && st.reason != "" do return "untripped circuit breaker has reason"
+	return ""
+}
+
+// Inspects the shared ledger's .Memory, .Skill, and .Policy changes since max(now - 7d, learning_resumed_ts)
+// (excluding user/baseline/papercuts). Trips and auto-pauses learning
+// (state.settings.learning_paused = true) when total_agent_changes >= 5 AND undo_rate > 30%.
+review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit_Status) {
+	now := time.now()._nsec / 1_000_000_000
+	window_start := max(now - 7 * 86400, state.settings.learning_resumed_ts)
+	total, reverted := ledger_recent_agent_undo_stats(window_start)
+	st.total_agent_changes = total
+	st.reverted_changes = reverted
+	if total > 0 {
+		st.undo_rate = f64(reverted) / f64(total)
+	}
+	undo_tripped := total >= REVIEW_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > REVIEW_CIRCUIT_BREAKER_UNDO_RATIO
+
+	if undo_tripped {
+		st.tripped = true
+		st.reason = fmt.tprintf("Undo rate exceeded 30%% over last 7 days (%d/%d agent changes undone)", reverted, total)
+		if apply_pause {
+			was_paused := state.settings.learning_paused
+			// Same stop path as a user pause: no queued Atlas run may send transcripts afterwards.
+			atlas_runner_stop_learning_runs()
+			state.settings.learning_paused = true
+			if !was_paused {
+				if core_separate do atlas_case_reject()
+				persist.gen += 1
+				window_state_changed()
+				pct := int(st.undo_rate * 100.0 + 0.5)
+				notify_atlas_warning(
+					"atlas-review-circuit-breaker",
+					"Atlas learning paused (high undo rate)",
+					fmt.tprintf("%d of %d agent changes (%d%%) undone in the last 7 days (>30%%). Resume in Atlas Settings or via set_learning_paused(false).",
+						reverted, total, pct),
+				)
+			}
+		}
+	}
+	return st
 }

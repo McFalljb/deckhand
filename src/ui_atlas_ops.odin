@@ -99,7 +99,6 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Adopt,
 	Subprof_Adopt_All,
 	Drift_Lint,
-	Review_Run,
 	Proposal_Triage,
 	Policy_Toggle,
 	Rejection_Restore,
@@ -874,8 +873,6 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not adopt native subagents", ok_msg = "Adopted global native subagents into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_all_done, on_fail = atlas_subprof_adopt_all_fail}
 	case .Drift_Lint:
 		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
-	case .Review_Run:
-		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
 	case .Proposal_Triage:
 		return {fail_msg = "Could not update suggestion", invalidates = {.Proposals}, refresh_all = true, on_done = atlas_proposal_triage_done, on_fail = atlas_proposal_triage_fail}
 	case .Policy_Toggle:

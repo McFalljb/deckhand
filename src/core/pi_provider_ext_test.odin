@@ -16,10 +16,9 @@ import sq "../sqlite"
 Ppe_Test_Env :: struct {
 	root, notes_dir, claude_dir, agent_dir, proj_dir, db_path, tr_path, prob_id: string,
 	prev_home_root, prev_home_dir, prev_pi_path, prev_atlas_model, prev_review_model, prev_inv_model: string,
-	prev_pi_integ, prev_review_home_ov, prev_pi_env, prev_claude_env: string,
+	prev_pi_integ, prev_pi_env, prev_claude_env: string,
 	prev_has_pi_env, prev_has_claude_env: bool,
 	prev_learns, prev_paused, prev_rev_dis: bool,
-	prev_runner_installed: bool,
 	prev_events:      proc(Event),
 	prev_test_now:    i64,
 	prev_probe_to:    time.Duration,
@@ -145,11 +144,9 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 		prev_review_model   = strings.clone(state.settings.review_model, heap),
 		prev_inv_model      = strings.clone(state.settings.investigator_model, heap),
 		prev_pi_integ       = strings.clone(pi_integration_override, heap),
-		prev_review_home_ov = review_home_dir_override,
 		prev_learns         = state.settings.atlas_learns,
 		prev_paused         = state.settings.learning_paused,
 		prev_rev_dis        = state.settings.review_disabled,
-		prev_runner_installed = review_runner_installed,
 		prev_events         = window.test_event,
 		prev_test_now       = sync.atomic_load(&atlas_problems_test_now_s),
 		prev_probe_to       = pi_provider_probe_timeout,
@@ -167,7 +164,6 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 	}
 
 	home_root = root
-	review_home_dir_override = root
 	pi_integration_override = ""
 	state.settings.home_dir = strings.clone(notes_dir, heap)
 	state.settings.atlas_learns = true
@@ -180,8 +176,8 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 	window.test_event = ppe_capture_event
 	os.set_env("PI_CODING_AGENT_DIR", agent_dir)
 	os.set_env("CLAUDE_CONFIG_DIR", claude_dir)
-	review_loop_reset(root)
-	review_install_jobs_launcher()
+	atlas_runner_reset(root)
+	atlas_runner_install_jobs_launcher()
 	pending_proposals_reset_cache_for_test()
 	memory_query_db_close()
 
@@ -243,7 +239,7 @@ ppe_setup :: proc(t: ^testing.T, tag: string) -> Ppe_Test_Env {
 @(private = "file")
 ppe_teardown :: proc(env: Ppe_Test_Env) {
 	heap := runtime.heap_allocator()
-	review_loop_reset("")
+	atlas_runner_reset("")
 	pi_provider_probe_timeout = env.prev_probe_to
 	pi_provider_refresh_cap = env.prev_ref_cap
 	pi_provider_prefilter_byte_cap = env.prev_byte_cap
@@ -251,9 +247,7 @@ ppe_teardown :: proc(env: Ppe_Test_Env) {
 	ppe_clear_events()
 	window.test_event = env.prev_events
 	sync.atomic_store(&atlas_problems_test_now_s, env.prev_test_now)
-	review_runner_installed = env.prev_runner_installed
 	home_root = env.prev_home_root
-	review_home_dir_override = env.prev_review_home_ov
 	pi_integration_override = env.prev_pi_integ
 	state.settings.home_dir = env.prev_home_dir
 	state.settings.pi_path = env.prev_pi_path
@@ -342,17 +336,13 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 	state.settings.review_model = strings.clone("anthropic/claude-haiku-4-5", runtime.heap_allocator())
 	state.settings.investigator_model = strings.clone("anthropic/claude-haiku-4-5", runtime.heap_allocator())
 
-	txt_argv := review_build_pi_argv("/usr/bin/pi", Review_Job_Spec{model = "anthropic/claude-haiku-4-5"}, json_mode = false)
+	txt_argv := review_build_pi_argv("/usr/bin/pi", "anthropic/claude-haiku-4-5", json_mode = false)
 	for flag in ([]string{"--no-session", "--print", "--no-tools", "--no-mcp", "--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes"}) {
-		testing.expectf(t, slice.contains(txt_argv, flag), "text-mode review argv missing %s: %v", flag, txt_argv)
+		testing.expectf(t, slice.contains(txt_argv, flag), "text-mode argv missing %s: %v", flag, txt_argv)
 	}
-	testing.expect(t, !slice.contains(txt_argv, "-e"), "built-in review argv must not pass -e")
+	testing.expect(t, !slice.contains(txt_argv, "-e"), "built-in argv must not pass -e")
 
 	ui := Caller{kind = .UI}
-	rr, _ := review_run_apply(Review_Run{session_id = "s1", harness = "claude", project = "repo", transcript_path = env.tr_path}, ui)
-	testing.expectf(t, rr.ok, "review_run failed: %s", rr.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes")
-
 	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4001)
 	testing.expectf(t, ir.ok && ir.pending, "investigate failed: %s", ir.error)
 	fin, got := ppe_wait_investigate(4001)
@@ -365,7 +355,7 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 	// Built-in fast path never runs `pi list` or probes third-party packages.
 	testing.expectf(t, !strings.contains(log_s, "|list "), "built-in fast path must never run pi list: %s", log_s)
 
-	saw_review, saw_investigate, probe_cnt := false, false, 0
+	saw_investigate, probe_cnt := false, 0
 	for l in lines {
 		if strings.contains(l, "--list-models") {
 			probe_cnt += 1
@@ -378,14 +368,12 @@ pi_provider_ext_builtin_fast_path_and_all_run_kinds_argv :: proc(t: ^testing.T) 
 		}
 		testing.expectf(t, strings.contains(l, "|NO_TOOLS=1|"), "every Atlas run must set DECKHAND_NO_TOOLS=1: %s", l)
 		testing.expectf(t, !strings.contains(l, " -e "), "built-in model call must not pass -e: %s", l)
-		// /learn (review) and the Investigator both run `--mode json` (review first).
 		if strings.contains(l, "--mode json") {
-			if !saw_review do saw_review = true
-			else do saw_investigate = true
+			saw_investigate = true
 		}
 	}
-	testing.expect_value(t, probe_cnt, 2) // resolves fresh per run (review, investigate)
-	testing.expect(t, saw_review && saw_investigate, fmt.tprintf("expected review and investigate calls; log:\n%s", log_s))
+	testing.expect_value(t, probe_cnt, 1) // resolves fresh per run
+	testing.expect(t, saw_investigate, fmt.tprintf("expected investigate call; log:\n%s", log_s))
 }
 
 // Static bundled manifest (antigravity, antigravity-*) resolves with ZERO probes.
@@ -408,10 +396,6 @@ pi_provider_ext_static_manifest_antigravity :: proc(t: ^testing.T) {
 	state.settings.investigator_model = strings.clone("antigravity/gemini-3-pro", runtime.heap_allocator())
 
 	ui := Caller{kind = .UI}
-	rr, _ := review_run_apply(Review_Run{session_id = "s1", harness = "claude", project = "repo", transcript_path = env.tr_path}, ui)
-	testing.expectf(t, rr.ok, "review failed: %s", rr.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes")
-
 	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4002)
 	testing.expectf(t, ir.ok && ir.pending, "investigate failed: %s", ir.error)
 	fin, got := ppe_wait_investigate(4002)
@@ -441,9 +425,10 @@ pi_provider_ext_loose_only_refuses_with_package_message :: proc(t: ^testing.T) {
 	state.settings.review_model = strings.clone("looseprov/m1", runtime.heap_allocator())
 	state.settings.investigator_model = strings.clone("looseprov/m1", runtime.heap_allocator())
 
-	rr_loose, _ := review_run_apply(Review_Run{session_id = "901", harness = "claude", project = env.proj_dir, transcript_path = env.tr_path}, ui)
-	testing.expectf(t, rr_loose.ok, "explicit review_run should queue worker: %s", rr_loose.error)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "review finishes skipped")
+	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4020)
+	testing.expect(t, ir.ok && ir.pending, ir.error)
+	fin, got := ppe_wait_investigate(4020)
+	testing.expectf(t, got && !fin.result.ok && strings.contains(fin.result.error, "No pi package provides 'looseprov'") && strings.contains(fin.result.error, "pi install") && strings.contains(fin.result.error, "my-loose-prov.ts"), "investigate must refuse with package message: %s", fin.result.error)
 	queued_left, _, _ := atlas_runner_queue_stats()
 	testing.expect_value(t, queued_left, 0)
 	used_after, _ := review_budget_used_24h()
@@ -456,11 +441,6 @@ pi_provider_ext_loose_only_refuses_with_package_message :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(state.review_provider_error, "No pi package provides 'looseprov'") && strings.contains(state.review_provider_error, "pi install") && strings.contains(state.review_provider_error, "my-loose-prov.ts"), "state.review_provider_error: %s", state.review_provider_error)
 	ov_res, _ := atlas_overview_apply(Atlas_Overview{}, ui)
 	testing.expect(t, ov_res.ok && strings.contains(ov_res.data, "No pi package provides 'looseprov'"), ov_res.data)
-
-	ir, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4020)
-	testing.expect(t, ir.ok && ir.pending, ir.error)
-	fin, got := ppe_wait_investigate(4020)
-	testing.expectf(t, got && !fin.result.ok && strings.contains(fin.result.error, "No pi package provides 'looseprov'") && strings.contains(fin.result.error, "pi install"), "investigate must refuse with package message: %s", fin.result.error)
 
 	// Empty pi_path in test refuses without spawning anything.
 	state.settings.pi_path = ""
@@ -716,8 +696,8 @@ pi_provider_ext_hanging_probe_stops_promptly_on_shutdown :: proc(t: ^testing.T) 
 	testing.expect(t, got_start, "probe started")
 
 	t0 := time.tick_now()
-	review_shutdown()
+	atlas_runner_shutdown()
 	elapsed := time.tick_since(t0)
-	testing.expectf(t, elapsed < 5 * time.Second, "review_shutdown must stop hanging probe promptly (took %v)", elapsed)
+	testing.expectf(t, elapsed < 5 * time.Second, "atlas_runner_shutdown must stop hanging probe promptly (took %v)", elapsed)
 }
 

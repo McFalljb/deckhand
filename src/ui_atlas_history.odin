@@ -254,7 +254,6 @@ atlas_tab_history_safety :: proc(w: f32) {
 	ov_slot := &atlas_page.res[.Overview]
 	rc := &ov.review_circuit
 	mc := &ov.mod_circuit
-	bud := &ov.review_budget
 
 	// Live Safety Meters & Emergency Controls Card (static config lives in Settings → Atlas & Learning)
 	if clay.UI(clay.ID("atlas_safety_card"))(atlas_card_cfg(SP_3, SP_2, border_col = (rc.tripped || mc.tripped) ? th.error : th.border)) {
@@ -283,29 +282,11 @@ atlas_tab_history_safety :: proc(w: f32) {
 				}
 			}
 		}
-		atlas_wrap_text("Configure learning toggles, review & investigator models, safety dials, and budgets in Settings → Atlas & Learning.", card_inner, th.text_muted, 2)
+		atlas_wrap_text("Configure learning toggles, Atlas & investigator models, safety dials, and retention in Settings → Atlas & Learning.", card_inner, th.text_muted, 2)
 		atlas_res_err(.Overview, "Atlas overview", card_inner)
 
 		if prov_err := atlas_review_provider_err(); prov_err != "" {
 			ui_err_line(prov_err, card_inner, max_lines = 2)
-		}
-
-		// 24h Review Token Budget (with link to edit cap in Settings)
-		limit := bud.daily_limit > 0 ? bud.daily_limit : 50_000
-		used := bud.used_24h
-		bfrac := f32(used) / f32(max(limit, 1))
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), layoutDirection = .TopToBottom}}) {
-			bud_s := fmt.tprintf("%s / %s tokens (%s left)", atlas_fmt_tokens(used), atlas_fmt_tokens(limit), atlas_fmt_tokens(bud.remaining))
-			edit_w := atlas_pill_w("Edit cap →")
-			rw := min(text_w(bud_s, FONT_UI_SMALL), max(px(40), card_inner * 0.45))
-			lw := max(px(40), card_inner - rw - edit_w - px(2 * SP_2))
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-				clay.TextDynamic(clip("24h Review Token Budget", lw, FONT_UI_SMALL), txt_single(th.text_secondary, FONT_UI_SMALL))
-				spacer()
-				clay.TextDynamic(clip(bud_s, rw, FONT_UI_SMALL), txt_single(bfrac >= 0.9 ? th.waiting : th.text_muted, FONT_UI_SMALL))
-				atlas_pill_btn(clay.ID("atlas_act_edit_cap"), "Edit cap →", {what = .Open_Atlas_Settings})
-			}
-			atlas_meter_bar(bfrac, bfrac >= 0.9 ? th.waiting : th.accent)
 		}
 
 		// 7d Undo Rate (30% breaker) or Inbox Dismiss Rate (75% breaker)
@@ -340,23 +321,20 @@ atlas_tab_history_safety :: proc(w: f32) {
 			}
 		}
 
-		// Emergency Pauses + Review last session trigger (wrapped via ui_flow_rows)
+		// Emergency Pauses (wrapped via ui_flow_rows)
 		{
 			lp := state.settings.learning_paused || rc.tripped
 			mp := state.settings.mods_paused || mc.tripped
 			l_lbl := lp ? "Resume Learning" : "Pause Learning"
 			m_lbl := mp ? "Resume Mods" : "Pause Mods"
-			r_lbl := atlas_op_in_flight(.Review_Run) ? "Reviewing…" : "Review last session now"
-			hsws := [3]f32{atlas_pill_w(l_lbl), atlas_pill_w(m_lbl), atlas_pill_w(r_lbl)}
+			hsws := [2]f32{atlas_pill_w(l_lbl), atlas_pill_w(m_lbl)}
 			hsrows := ui_flow_rows(hsws[:], card_inner, px(SP_2))
 			for r in hsrows {
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					for idx in r[0] ..< r[1] {
-						if idx == 2 && len(hsrows) == 1 do spacer()
 						switch idx {
 						case 0: atlas_pill_btn(clay.ID("atlas_card_pl"), l_lbl, {what = .Pause_Learning}, active = lp, warn = lp)
 						case 1: atlas_pill_btn(clay.ID("atlas_card_pm"), m_lbl, {what = .Pause_Mods}, active = mp, warn = mp)
-						case 2: atlas_pill_btn(clay.ID("atlas_hs_review"), r_lbl, {what = .Review_Run}, disabled = atlas_op_in_flight(.Review_Run))
 						}
 					}
 				}

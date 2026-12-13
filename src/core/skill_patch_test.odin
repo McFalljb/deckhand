@@ -63,7 +63,7 @@ sp_env_begin :: proc(t: ^testing.T, label: string, dial: Safety_Dial = .Balanced
 	testing.cleanup(t, proc(p: rawptr) {
 		context.allocator = runtime.heap_allocator()
 		memory_sync_reset()
-		review_loop_reset()
+		atlas_runner_reset()
 		ledger_reset()
 		skills_snapshot_reset_for_test()
 		pending_proposals_reset_cache_for_test()
@@ -383,10 +383,10 @@ skill_patch_approve_golden_equality_and_guards :: proc(t: ^testing.T) {
 	state.settings.dial_atlas_skills = .Free
 	w_draft, _ := skill_write_apply(Skill_Write{
 		op = "add", name = "grad-draft", description = "Agent draft skill", body = SKILL_PATCH_SAMPLE_BODY,
-	}, REVIEW_CALLER)
+	}, Caller{kind = .Control})
 	if !testing.expectf(t, w_draft.ok, "add grad-draft: %s", w_draft.error) do return
 	for _ in 0 ..< SKILL_GRADUATE_MIN_USES {
-		u_res, _ := skill_record_use_apply(Skill_Record_Use{name = "grad-draft", trigger = "agent", harness = "pi"}, REVIEW_CALLER)
+		u_res, _ := skill_record_use_apply(Skill_Record_Use{name = "grad-draft", trigger = "agent", harness = "pi"}, Caller{kind = .Control})
 		testing.expectf(t, u_res.ok, "skill_record_use: %s", u_res.error)
 	}
 	if rec, ok := sp_find_record(t, "grad-draft"); ok {
@@ -446,53 +446,40 @@ skill_patch_review_relevance_clamp_rejection_and_parse :: proc(t: ^testing.T) {
 		sp_rewrite_frontmatter(t, env.home.notes, nm, "created_by: user\n", "created_by: agent\n")
 	}
 
-	// 1. Transcript surfacing + inventory excerpt isolation.
-	tr_path := fmt.tprintf("%s/s1.jsonl", env.claude_d)
-	tr_body := `{"type":"user","message":{"role":"user","content":"Always run the build check after editing core."}}` + "\n" +
-		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/notes/skills/surfaced-skill/SKILL.md"}}]}}` + "\n" +
-		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"1. Run ./build.sh test"}]}}` + "\n"
-	testing.expect(t, tk_write(tr_path, tr_body), "write s1.jsonl")
-	d, derr := review_build_digest("s1", "claude", "", tr_path, context.temp_allocator)
-	if !testing.expectf(t, derr == "", "digest s1: %s", derr) do return
-	testing.expect(t, len(d.surfaced_skills) == 1 && d.surfaced_skills[0] == "surfaced-skill", "surfaced-skill extracted")
-
+	// 1. Inventory excerpt isolation: only explicitly surfaced skills get excerpts.
+	surfaced := []string{"surfaced-skill"}
 	hash_prefix := skill_body_sha256(SKILL_PATCH_SAMPLE_BODY, context.temp_allocator)[:12]
-	inv := review_build_inventory(context.temp_allocator, d.surfaced_skills[:])
+	inv := review_build_inventory(context.temp_allocator, surfaced)
 	testing.expect(t, strings.contains(inv, fmt.tprintf("### surfaced-skill (version=1 base_hash_prefix=%s)", hash_prefix)), "surfaced-skill excerpt present")
 	testing.expect(t, !strings.contains(inv, "### unrelated-skill"), "unrelated-skill excerpt omitted")
 
-	// R1 Finding 3: skill_list tool outputs & pasted text do NOT surface skills; harness-skills read_file DOES.
-	tr_rel := fmt.tprintf("%s/s_rel.jsonl", env.claude_d)
-	tr_rel_body := `{"type":"user","message":{"role":"user","content":"\u001b[200~pasted skills/pasted-skill/SKILL.md and [skill:pasted-tag]\u001b[201~"}}` + "\n" +
-		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"skill_list","input":{}},{"type":"tool_use","id":"t2","name":"read_file","input":{"path":"/data/harness-skills/pi/real-read-skill/SKILL.md"}}]}}` + "\n" +
-		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"skills\":[{\"path\":\"skills/listed-only-skill/SKILL.md\"}]}"},{"type":"tool_result","tool_use_id":"t2","content":"1. Run test"}]}}` + "\n"
-	testing.expect(t, tk_write(tr_rel, tr_rel_body), "write s_rel.jsonl")
-	d_rel, derr_rel := review_build_digest("s_rel", "claude", "", tr_rel, context.temp_allocator)
-	if !testing.expectf(t, derr_rel == "", "digest s_rel: %s", derr_rel) do return
-	testing.expect(t, len(d_rel.surfaced_skills) == 1 && d_rel.surfaced_skills[0] == "real-read-skill", "only real-read-skill surfaced")
-
 	// 2. Relevance gate refuses unrelated-skill; hard Free-mode clamp stages surfaced-skill to Inbox (never auto-applies).
-	r_unrel := Review_Async_Run{
-		run_dir = env.run_d, meta_path = fmt.tprintf("%s/meta.json", env.run_d),
-		applied_path = fmt.tprintf("%s/applied-unrel.json", env.run_d),
-		session_id = "s1", harness = "claude", surfaced_skills = {"surfaced-skill"},
-		stdout_raw = learn_test_ndjson("```json\n{\"proposals\":[{\"kind\":\"skill_patch\",\"target\":\"unrelated-skill\",\"op\":\"append_step\",\"content\":\"Run `true` and verify exit 0.\",\"why\":\"test\"}]}\n```"),
-	}
-	review_apply_typed_proposals(&r_unrel)
-	raw_unrel, _, _ := memory_read_text_nofollow(r_unrel.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(raw_unrel, `"status":"rejected"`) && strings.contains(raw_unrel, "not surfaced"), "unrelated rejected")
+	rt_unrel := atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind            = "skill_patch",
+		target          = "unrelated-skill",
+		op              = "append_step",
+		content         = "Run `true` and verify exit 0.",
+		why             = "test",
+		session_id      = "s1",
+		restrict_skills = true,
+		allowed_skills  = surfaced,
+	})
+	testing.expect(t, rt_unrel.outcome == "not_staged" && strings.contains(rt_unrel.note, "not surfaced"), rt_unrel.note)
 	testing.expect_value(t, pending_proposals_refresh(), 0)
 
 	step_a := "Run `odin check src/core -no-entry-point` and verify exit 0."
-	r_ok := Review_Async_Run{
-		run_dir = env.run_d, meta_path = fmt.tprintf("%s/meta.json", env.run_d),
-		applied_path = fmt.tprintf("%s/applied-ok.json", env.run_d),
-		session_id = "s1", harness = "claude", surfaced_skills = {"surfaced-skill"},
-		stdout_raw = learn_test_ndjson(fmt.tprintf("```json\n{{\"proposals\":[{{\"kind\":\"skill_patch\",\"target\":\"surfaced-skill\",\"op\":\"append_step\",\"content\":%q,\"why\":\"caught\"}}]}}\n```", step_a)),
+	fix_a := Atlas_Typed_Fix{
+		kind            = "skill_patch",
+		target          = "surfaced-skill",
+		op              = "append_step",
+		content         = step_a,
+		why             = "caught",
+		session_id      = "s1",
+		restrict_skills = true,
+		allowed_skills  = surfaced,
 	}
-	review_apply_typed_proposals(&r_ok)
-	raw_ok, _, _ := memory_read_text_nofollow(r_ok.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(raw_ok, `"status":"pending"`) && strings.contains(raw_ok, `"kind":"skill_patch"`), "Free-mode staged to pending")
+	rt_ok := atlas_stage_typed_fix(fix_a)
+	testing.expect(t, rt_ok.outcome == "staged" && rt_ok.kind == "skill_patch", rt_ok.note)
 	testing.expect_value(t, pending_proposals_refresh(), 1)
 	if rec, ok := sp_find_record(t, "surfaced-skill"); ok {
 		testing.expect_value(t, rec.meta.version, 1)
@@ -505,19 +492,15 @@ skill_patch_review_relevance_clamp_rejection_and_parse :: proc(t: ^testing.T) {
 	dis_res, _ := proposal_dismiss_apply(Proposal_Dismiss{id = prop_id, remember = true, reason = "not needed"}, ui)
 	if !testing.expectf(t, dis_res.ok, "dismiss step_a: %s", dis_res.error) do return
 
-	r_dup := r_ok
-	r_dup.applied_path = fmt.tprintf("%s/applied-dup.json", env.run_d)
-	review_apply_typed_proposals(&r_dup)
-	raw_dup, _, _ := memory_read_text_nofollow(r_dup.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(raw_dup, `"status":"rejected"`) && pending_proposals_refresh() == 0, "dismissed step_a suppressed")
+	rt_dup := atlas_stage_typed_fix(fix_a)
+	testing.expect(t, rt_dup.outcome == "not_staged" && pending_proposals_refresh() == 0, "dismissed step_a suppressed")
 
 	step_b := "Run `scripts/check-env-reads.py` and confirm zero disallowed env reads."
-	r_other := r_ok
-	r_other.applied_path = fmt.tprintf("%s/applied-other.json", env.run_d)
-	r_other.stdout_raw = learn_test_ndjson(fmt.tprintf("```json\n{{\"proposals\":[{{\"kind\":\"skill_patch\",\"target\":\"surfaced-skill\",\"op\":\"append_step\",\"content\":%q,\"why\":\"different\"}}]}}\n```", step_b))
-	review_apply_typed_proposals(&r_other)
-	raw_other, _, _ := memory_read_text_nofollow(r_other.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(raw_other, `"status":"pending"`), "different edit to same skill allowed")
+	fix_b := fix_a
+	fix_b.content = step_b
+	fix_b.why = "different"
+	rt_other := atlas_stage_typed_fix(fix_b)
+	testing.expect(t, rt_other.outcome == "staged", "different edit to same skill allowed")
 
 	step_npm := "Run `npm run typecheck` and verify zero errors before committing."
 	pid_a, _, serr_a := pending_proposals_stage(Pending_Proposal{
@@ -545,14 +528,6 @@ skill_patch_review_relevance_clamp_rejection_and_parse :: proc(t: ^testing.T) {
 		else do allowed_hits += 1
 	}
 	testing.expect(t, blocked_hits == 1 && allowed_hits == 3, "rejection isolation branches reached")
-
-	// 4. /learn typed payload parse: explicit null proposals -> 0; mistyped field fails closed.
-	r_null := Review_Async_Run{stdout_raw = learn_test_ndjson(`{"proposals":null}`)}
-	parsed_null, nerr := review_parse_typed_payload(&r_null)
-	testing.expectf(t, nerr == "" && len(parsed_null.proposals) == 0, "null proposals: err=%q len=%d", nerr, len(parsed_null.proposals))
-	r_bad := Review_Async_Run{stdout_raw = learn_test_ndjson("```json\n{\"proposals\":[{\"kind\":\"skill_patch\",\"evidence_turns\":\"v3\"}]}\n```")}
-	_, berr := review_parse_typed_payload(&r_bad)
-	testing.expect(t, berr != "", "mistyped proposal fields fail closed")
 }
 
 @(test)
@@ -566,10 +541,10 @@ skill_patch_undo_graduation_binding_and_rollover :: proc(t: ^testing.T) {
 	//    subsequent unreviewed agent update to v2 stays "draft".
 	w_draft, _ := skill_write_apply(Skill_Write{
 		op = "add", name = "undo-grad-skill", description = "Graduated draft", body = SKILL_PATCH_SAMPLE_BODY,
-	}, REVIEW_CALLER)
+	}, Caller{kind = .Control})
 	if !testing.expectf(t, w_draft.ok, "add undo-grad-skill: %s", w_draft.error) do return
 	for _ in 0 ..< SKILL_GRADUATE_MIN_USES {
-		u_res, _ := skill_record_use_apply(Skill_Record_Use{name = "undo-grad-skill", trigger = "agent", harness = "pi"}, REVIEW_CALLER)
+		u_res, _ := skill_record_use_apply(Skill_Record_Use{name = "undo-grad-skill", trigger = "agent", harness = "pi"}, Caller{kind = .Control})
 		testing.expectf(t, u_res.ok, "record_use: %s", u_res.error)
 	}
 	ap_res := skill_patch_approve("undo-grad-skill", "append_step", "Run `echo v2` and verify exit 0.", base_h, "patch to v2")
@@ -586,7 +561,7 @@ skill_patch_undo_graduation_binding_and_rollover :: proc(t: ^testing.T) {
 	}
 	w_v2, _ := skill_write_apply(Skill_Write{
 		op = "update", name = "undo-grad-skill", expected_version = 1, body = SKILL_PATCH_SAMPLE_BODY + "\n",
-	}, REVIEW_CALLER)
+	}, Caller{kind = .Control})
 	if !testing.expectf(t, w_v2.ok, "unreviewed update v2: %s", w_v2.error) do return
 	if rec, ok := sp_find_record(t, "undo-grad-skill"); ok {
 		testing.expect_value(t, rec.meta.version, 2)
@@ -597,11 +572,11 @@ skill_patch_undo_graduation_binding_and_rollover :: proc(t: ^testing.T) {
 	//    MUST NOT promote v1 to active.
 	w_np1, _ := skill_write_apply(Skill_Write{
 		op = "add", name = "undo-nonpatch-skill", description = "Non-patch undo", body = SKILL_PATCH_SAMPLE_BODY,
-	}, REVIEW_CALLER)
+	}, Caller{kind = .Control})
 	if !testing.expectf(t, w_np1.ok, "add nonpatch: %s", w_np1.error) do return
 	w_np2, _ := skill_write_apply(Skill_Write{
 		op = "update", name = "undo-nonpatch-skill", expected_version = 1, body = SKILL_PATCH_SAMPLE_BODY + "\n",
-	}, REVIEW_CALLER)
+	}, Caller{kind = .Control})
 	if !testing.expectf(t, w_np2.ok, "update nonpatch v2: %s", w_np2.error) do return
 	v_np2, _ := jg.parse_string(w_np2.data, .JSON, true, context.temp_allocator)
 	np_cid := u64(v_np2.(json.Object)["change_id"].(json.Integer))

@@ -1,13 +1,12 @@
 package core
 
-// Shared Atlas runner: the single execution slot every Atlas
-// LLM run uses (on-demand Investigate, explicit /learn `review_run`, budgeted auto-investigate),
+// Shared Atlas runner: the single execution slot Atlas Investigator runs use,
 // its spawn + NDJSON harvest, provider isolation (pure text-in,
 // JSON-out pi with at most one providing extension and no skills / context files / prompt
-// templates / themes), daily token budget reservation, and Immediate Harness Health.
+// templates / themes), token accounting, and Immediate Harness Health.
 //
-// Threading: the run's digest/evidence build, budget reservation and pi spawn happen on the
-// run's worker thread; harvest (parse + stage) happens on the core thread from review_idle_tick.
+// Threading: evidence build and pi spawn happen on the run's worker thread;
+// harvest (parse + stage) happens on the core thread from atlas_runner_tick.
 
 import "base:runtime"
 import "core:c"
@@ -24,6 +23,216 @@ import "core:time"
 import jg "../jsonguard"
 
 // ---- daily token budget (<data_dir>/metrics/review-budget.json, 0600, rolling 24h) ----
+
+REVIEW_DAILY_TOKEN_BUDGET_DEFAULT :: 50_000
+REVIEW_DAILY_TOKEN_BUDGET_MAX :: 10_000_000
+REVIEW_BUDGET_FILE_MAX :: 256 * 1024
+REVIEW_BUDGET_MAX_RECORDS :: 500
+
+review_daily_budget :: proc() -> int {
+	if state.settings.review_daily_token_budget > 0 {
+		return state.settings.review_daily_token_budget
+	}
+	return REVIEW_DAILY_TOKEN_BUDGET_DEFAULT
+}
+
+// Resolves the consolidated Atlas background/investigator runner model strictly from
+// state.settings.atlas_model (falling back only to legacy state.settings.review_model).
+// NEVER silently falls back to state.settings.agent_model and NEVER performs silent
+// cross-vendor failover.
+atlas_effective_model :: proc() -> string {
+	if m := strings.trim_space(state.settings.atlas_model); m != "" do return m
+	return strings.trim_space(state.settings.review_model)
+}
+
+// Legacy alias returning atlas_effective_model().
+review_effective_model :: proc() -> string {
+	return atlas_effective_model()
+}
+
+// ---- protected prompt paths (<notes_root>/prompts/ and <notes_root>/instructions/) ----
+
+review_prompts_dir :: proc(allocator := context.temp_allocator) -> string {
+	root := memory_notes_root_dir(context.temp_allocator)
+	if root == "" do return ""
+	return fmt.aprintf("%s/prompts", root, allocator = allocator)
+}
+
+@(private = "file")
+review_path_under_dir :: proc(cand, dir: string) -> bool {
+	if dir == "" do return false
+	real_dir := fs_real(dir)
+	if real_dir == "" do real_dir = strings.trim_right(dir, "/")
+	real_dir = strings.trim_right(real_dir, "/")
+	return cand == real_dir || strings.has_prefix(cand, fmt.tprintf("%s/", real_dir))
+}
+
+// Returns true if `path` is inside <notes_root>/prompts/ or <notes_root>/instructions/
+// (protected from non-local/agent/web/hub direct writes).
+review_is_protected_prompt_path :: proc(path: string) -> bool {
+	if path == "" do return false
+	cleaned, _ := filepath.clean(path, context.temp_allocator)
+	cand := fs_real(cleaned)
+	if cand == "" {
+		parent := fs_real(filepath.dir(cleaned))
+		if parent != "" {
+			cand = fmt.tprintf("%s/%s", strings.trim_right(parent, "/"), filepath.base(cleaned))
+		} else {
+			cand = cleaned
+		}
+	}
+	cand = strings.trim_right(cand, "/")
+	return review_path_under_dir(cand, review_prompts_dir(context.temp_allocator)) ||
+		review_path_under_dir(cand, rule_instructions_dir(context.temp_allocator))
+}
+
+// Enforces that only the local user can edit files under <notes_root>/prompts/ or instructions/.
+review_prompt_write_allowed :: proc(caller: Caller, path: string) -> bool {
+	if !review_is_protected_prompt_path(path) do return true
+	return memory_is_local_user(caller)
+}
+
+// ---- shared fence neutralization, folder exclusions, and bounded file reads ----
+
+// Neutralizes all <<<...>>> fence sequences (plus any stray <<< or >>>) so untrusted
+// text can never break out of any data-fenced prompt block.
+@(private = "package")
+review_neutralize_fences :: proc(s: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(s, "<<<") && !strings.contains(s, ">>>") {
+		return strings.clone(s, allocator)
+	}
+	b := strings.builder_make(allocator)
+	rest := s
+	for len(rest) > 0 {
+		open := strings.index(rest, "<<<")
+		if open < 0 {
+			tail, _ := strings.replace_all(rest, ">>>", "[fence]", context.temp_allocator)
+			strings.write_string(&b, tail)
+			break
+		}
+		if open > 0 {
+			pre, _ := strings.replace_all(rest[:open], ">>>", "[fence]", context.temp_allocator)
+			strings.write_string(&b, pre)
+		}
+		after := rest[open + 3:]
+		if close_idx := strings.index(after, ">>>"); close_idx >= 0 {
+			strings.write_string(&b, "[fence]")
+			rest = after[close_idx + 3:]
+		} else {
+			strings.write_string(&b, "[fence]")
+			rest = after
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private = "package")
+Review_Path_Exclusions :: struct {
+	prefixes, exact: [dynamic]string,
+}
+
+@(private = "package")
+review_snapshot_path_exclusions :: proc(alloc := context.temp_allocator) -> Review_Path_Exclusions {
+	out := Review_Path_Exclusions{
+		prefixes = make([dynamic]string, 0, 8, alloc),
+		exact    = make([dynamic]string, 0, 4, alloc),
+	}
+	add_excl :: proc(dst: ^[dynamic]string, raw: string, alloc: runtime.Allocator) {
+		p := strings.trim_right(strings.trim_space(raw), "/")
+		if p == "" do return
+		append(dst, strings.clone(p, alloc))
+		if r := fs_real(p); r != "" {
+			rt := strings.trim_right(r, "/")
+			if rt != "" && rt != p do append(dst, strings.clone(rt, alloc))
+		}
+	}
+	if nr := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/"); nr != "" {
+		add_excl(&out.prefixes, fmt.tprintf("%s/chats", nr), alloc)
+		add_excl(&out.prefixes, fmt.tprintf("%s/atlas", nr), alloc)
+	}
+	if ch := folder_of(.Chats); ch != "" do add_excl(&out.prefixes, ch, alloc)
+	if at := folder_of(.Atlas); at != "" do add_excl(&out.prefixes, at, alloc)
+	if hc := home_cwd(); hc != "" {
+		add_excl(&out.exact, hc, alloc)
+		delete(hc)
+	}
+	if dd := strings.trim_right(data_dir(context.temp_allocator), "/"); dd != "" {
+		add_excl(&out.prefixes, fmt.tprintf("%s/home", dd), alloc)
+	}
+	sync.lock(&review_budget_mu)
+	ov_dd := review_budget_dir_override
+	sync.unlock(&review_budget_mu)
+	if ov_dd != "" do add_excl(&out.prefixes, fmt.tprintf("%s/home", strings.trim_right(ov_dd, "/")), alloc)
+	return out
+}
+
+@(private = "package")
+review_path_matches_exclusions :: proc(cwd, transcript_path: string, ex: Review_Path_Exclusions) -> bool {
+	if (cwd == "" && transcript_path == "") || (len(ex.prefixes) == 0 && len(ex.exact) == 0) do return false
+	matches_excl :: proc(path: string, excl, exact_excl: []string) -> bool {
+		p := strings.trim_right(strings.trim_space(path), "/")
+		if p == "" do return false
+		rp := fs_real(p)
+		if rp != "" do rp = strings.trim_right(rp, "/")
+		for e in exact_excl do if p == e || (rp != "" && rp == e) do return true
+		for e in excl {
+			if p == e || (len(p) > len(e) && strings.has_prefix(p, e) && p[len(e)] == '/') do return true
+			if rp != "" && (rp == e || (len(rp) > len(e) && strings.has_prefix(rp, e) && rp[len(e)] == '/')) do return true
+		}
+		return false
+	}
+	return matches_excl(cwd, ex.prefixes[:], ex.exact[:]) || matches_excl(transcript_path, ex.prefixes[:], ex.exact[:])
+}
+
+@(private = "package")
+review_read_text_bounded :: proc(path: string, max_bytes: i64, nofollow: bool, allocator := context.temp_allocator, tail := false) -> (text: string, ok: bool) {
+	if path == "" do return "", false
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	flags := posix.O_Flags{.NONBLOCK, .CLOEXEC}
+	if nofollow do flags += {.NOFOLLOW}
+	fd := posix.open(cpath, flags)
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) || sb.st_size <= 0 {
+		return "", false
+	}
+	for cid in credential_ids() {
+		if cid.dev == u64(sb.st_dev) && cid.inode == u64(sb.st_ino) {
+			return "", false
+		}
+	}
+
+	sliced_tail := false
+	if tail && i64(sb.st_size) > max_bytes {
+		if posix.lseek(fd, posix.off_t(i64(sb.st_size) - max_bytes), .SET) >= 0 {
+			sliced_tail = true
+		}
+	}
+
+	want_cap := min(i64(sb.st_size), max_bytes)
+	if want_cap <= 0 do return "", false
+	buf := make([dynamic]u8, 0, int(want_cap), allocator)
+	chunk: [8192]u8
+	for i64(len(buf)) < want_cap {
+		want := int(min(i64(len(chunk)), want_cap - i64(len(buf))))
+		n := posix.read(fd, raw_data(chunk[:]), uint(want))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		append(&buf, ..chunk[:n])
+	}
+	res := string(buf[:])
+	if sliced_tail {
+		if nl := strings.index_byte(res, '\n'); nl >= 0 && nl + 1 < len(res) {
+			res = res[nl + 1:]
+		}
+	}
+	return res, true
+}
 
 @(private = "file")
 Review_Budget_Entry :: struct {
@@ -182,98 +391,6 @@ review_budget_record :: proc(tokens: int, session_id: string) -> (ok: bool, err:
 		session_id = papercut_sanitize_name(session_id),
 	})
 	return review_budget_save(path, entries[:])
-}
-
-review_budget_has_room :: proc(estimated_tokens: int) -> (ok: bool, used, budget: int, err: string) {
-	budget = review_daily_budget()
-	used, err = review_budget_used_24h()
-	if err != "" do return false, 0, budget, err
-	if used >= budget do return false, used, budget, ""
-	if estimated_tokens > 0 && used + estimated_tokens > budget do return false, used, budget, ""
-	return true, used, budget, ""
-}
-
-// Worker-safe atomic budget check + reservation using a snapshotted budget_path and daily_budget.
-@(private = "package")
-review_budget_try_reserve_path :: proc(path: string, daily_budget, tokens: int, session_id: string) -> (ok: bool, err: string) {
-	if tokens <= 0 do return true, ""
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	used := 0
-	for e in entries {
-		if e.kind == "investigate" do continue
-		used += e.tokens
-	}
-	if used >= daily_budget || used + tokens > daily_budget {
-		return false, fmt.tprintf("daily review token budget exhausted (%d/%d tokens used in last 24h)", used, daily_budget)
-	}
-	append(&entries, Review_Budget_Entry{
-		ts         = now,
-		tokens     = tokens,
-		session_id = papercut_sanitize_name(session_id),
-	})
-	return review_budget_save(path, entries[:])
-}
-
-// Daily-budget headroom always left for on-demand runs when an opt-in auto-investigation reserves.
-ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS :: 25_000
-ATLAS_AUTO_INVESTIGATE_PER_DAY :: 1
-
-// Reserves budget for one opt-in background auto-investigation: refuses when one already ran in
-// the rolling 24h (kind "auto_investigate"), or when the reservation would not leave
-// headroom_tokens of the daily budget for on-demand runs. Atomic under review_budget_mu.
-@(private = "package")
-review_budget_try_reserve_auto_investigate :: proc(path: string, daily_budget, tokens, headroom_tokens: int, case_id: string) -> (ok: bool, err: string, reserved_ts: i64) {
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	now := time.now()._nsec / 1_000_000_000
-	entries, lerr := review_budget_load(path, now, context.temp_allocator)
-	if lerr != "" do return false, lerr, 0
-	used, autos := 0, 0
-	for e in entries {
-		if e.kind == "auto_investigate" do autos += 1
-		if e.kind == "investigate" do continue
-		used += e.tokens
-	}
-	if autos >= ATLAS_AUTO_INVESTIGATE_PER_DAY do return false, "an auto-investigation already ran in the last 24h", 0
-	if daily_budget <= 0 || used + max(tokens, 1) + max(0, headroom_tokens) > daily_budget {
-		return false, fmt.tprintf("daily budget would not keep headroom for on-demand runs (%d/%d tokens used in last 24h)", used, daily_budget), 0
-	}
-	append(&entries, Review_Budget_Entry{ts = now, tokens = max(tokens, 1), session_id = papercut_sanitize_name(case_id), kind = "auto_investigate"})
-	sok, serr := review_budget_save(path, entries[:])
-	return sok, serr, sok ? now : 0
-}
-
-// Removes one reserved entry (matched by ts, session label and kind) that was never spent.
-@(private = "package")
-review_budget_refund_entry :: proc(path: string, ts: i64, session_id, kind: string) -> (ok: bool, err: string) {
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	entries, lerr := review_budget_load(path, time.now()._nsec / 1_000_000_000, context.temp_allocator)
-	if lerr != "" do return false, lerr
-	sid := papercut_sanitize_name(session_id)
-	for e, i in entries {
-		if e.ts == ts && e.kind == kind && e.session_id == sid {
-			ordered_remove(&entries, i)
-			return review_budget_save(path, entries[:])
-		}
-	}
-	return true, ""
-}
-
-// Number of auto-investigations reserved in the rolling 24h.
-@(private = "package")
-review_budget_auto_investigations_24h :: proc(path: string) -> int {
-	sync.lock(&review_budget_mu)
-	defer sync.unlock(&review_budget_mu)
-	entries, lerr := review_budget_load(path, time.now()._nsec / 1_000_000_000, context.temp_allocator)
-	if lerr != "" do return ATLAS_AUTO_INVESTIGATE_PER_DAY // fail closed
-	n := 0
-	for e in entries do if e.kind == "auto_investigate" do n += 1
-	return n
 }
 
 // ---- Immediate Harness Health (structured NDJSON auth + 3-strike outcome circuit breaker) ----
@@ -785,80 +902,75 @@ review_run_timeout := REVIEW_RUN_TIMEOUT_DEFAULT
 
 @(private = "package")
 Review_Async_Run :: struct {
-	full_inventory_bytes: int,
-	run_dir:          string,
-	prompt_path:      string,
-	summary_path:     string,
-	stderr_path:      string,
-	meta_path:        string,
-	applied_path:     string,
-	session_id:       string,
-	harness:          string,
-	project:          string,
-	project_root:     string,
-	session_model:    string,
-	model:            string,
-	allowed_tools:    string,
-	started:          i64,
-	estimated_tokens: int,
-	pid:              posix.pid_t,
-	out_fd:           posix.FD,
-	err_fd:           posix.FD,
-	th:               ^thread.Thread,
-	stop_requested:   bool,   // atomic
-	done:             bool,   // atomic: worker finished; core thread must harvest
-	// Off-core-thread digest + spawn inputs (heap-owned, snapshotted on core thread):
-	needs_digest:       bool,
-	raw_project_cwd:    string,
-	transcript_path:  string,
-	transcript_real:  string, // canonical transcript path for deterministic sess_<16hex> L2 refs
-	prompt_file:      string,
-	inventory:        string,
-	pi_path:          string,
-	budget_path:      string,
-	daily_budget:     int,
-	digest_env:       Review_Digest_Env,
-	provider_env:     Pi_Provider_Env,
-	worker_env_vars:  []string,
+	run_dir:                 string,
+	prompt_path:             string,
+	summary_path:            string,
+	stderr_path:             string,
+	meta_path:               string,
+	session_id:              string,
+	model:                   string,
+	started:                 i64,
+	pid:                     posix.pid_t,
+	out_fd:                  posix.FD,
+	err_fd:                  posix.FD,
+	th:                      ^thread.Thread,
+	stop_requested:          bool,   // atomic
+	done:                    bool,   // atomic: worker finished; core thread must harvest
+	// Off-core-thread spawn inputs (heap-owned, snapshotted on core thread):
+	pi_path:                 string,
+	budget_path:             string,
+	provider_env:            Pi_Provider_Env,
+	worker_env_vars:         []string,
 	// Written by worker before setting done = true; read by core thread on harvest:
-	surfaced_skills:   []string, // heap-owned slugs surfaced/used in the session
-	digest_text:       string, // heap-owned (used for deterministic skill command grounding)
-	stdout_raw:       string, // heap-owned
-	final_status:     string, // static literal ("ok", "skipped_empty", "failed", "timeout", "stopped")
-	exit_code:        int,
-	finished_ts:      i64,
-	timed_out:        bool,
-	runner_spawned:   bool,   // true ONLY after posix_spawn succeeds (or a test LLM hook actually executes)
-	json_mode:        bool,   // true ONLY when spawned with `--mode json` (NDJSON stdout)
-	// Non-nil when this review slot is running a user-requested problem investigation.
-	investigate_ctx:  ^Investigate_Async_Context,
-	timeout_override: time.Duration, // 0 = use review_run_timeout
+	stdout_raw:              string, // heap-owned
+	final_status:            string, // static literal ("ok", "failed", "timeout", "stopped")
+	exit_code:               int,
+	finished_ts:             i64,
+	timed_out:               bool,
+	runner_spawned:          bool,   // true ONLY after posix_spawn succeeds (or a test LLM hook actually executes)
+	json_mode:               bool,   // true ONLY when spawned with `--mode json` (NDJSON stdout)
+	investigate_ctx:         ^Investigate_Async_Context,
+	timeout_override:        time.Duration, // 0 = use review_run_timeout
 	// Shared queue bookkeeping (guarded by review_runner_mu; see atlas_runner_submit):
-	priority:         Atlas_Run_Priority,
-	queue_key:        string, // heap-owned (kind, target) dedup key
-	queue_seq:        u64,    // FIFO order within a priority
-	waiters:          [dynamic]u64, // request_ids that get this run's Finished_Event (<= ATLAS_RUNNER_MAX_WAITERS)
+	priority:                Atlas_Run_Priority,
+	queue_key:               string, // heap-owned (kind, target) dedup key
+	queue_seq:               u64,    // FIFO order within a priority
+	waiters:                 [dynamic]u64, // request_ids that get this run's Finished_Event (<= ATLAS_RUNNER_MAX_WAITERS)
 	ndjson_oversize_dropped: bool,  // a --mode json stdout line exceeded the NDJSON caps and was dropped
-	learn_turn_count: int,          // /learn: turns in the reviewed transcript (citation bound), set by the worker
 }
 
 @(private = "package")
 review_runner_mu: sync.Mutex
 @(private = "package")
 review_run_active: bool // atomic
-@(private = "file")
-review_run_seq: int // atomic
 @(private = "package")
 review_current_run: ^Review_Async_Run
 
-// Lets an explicit /learn queue runs on the shared Atlas runner (review_dispatch_internal).
-// Called at production startup in serve.odin and main.odin (NOT in unit tests by default).
-review_install_jobs_launcher :: proc() {
-	review_runner_installed = true
+// Production startup recovery for Atlas runner state (called from main.odin and serve.odin).
+atlas_runner_install_jobs_launcher :: proc() {
 	// Cases left "investigating" by a previous core process: their queued/running runs died with it.
 	_, _ = atlas_cases_reset_stale_investigations(time.now()._nsec / 1_000_000_000)
 	// Fix Session isolated worktrees left "preparing" by a previous core process: mark "failed" (never auto-delete).
 	_, _ = fix_worktree_recover_stale()
+}
+
+// Core-thread tick (called from core_loop.odin): harvests any finished async Atlas run.
+atlas_runner_tick :: proc() {
+	_ = review_harvest_finished()
+}
+
+// Resets in-memory Atlas runner state (primarily for unit tests).
+atlas_runner_reset :: proc(budget_dir_override := "") {
+	atlas_runner_shutdown()
+	pi_provider_reset()
+	atlas_health_reset()
+	review_run_timeout = REVIEW_RUN_TIMEOUT_DEFAULT
+	sync.lock(&review_budget_mu)
+	delete(review_budget_dir_override, runtime.heap_allocator())
+	review_budget_dir_override = budget_dir_override != "" ? strings.clone(budget_dir_override, runtime.heap_allocator()) : ""
+	sync.unlock(&review_budget_mu)
+	papercut_daily_agent_cap = PAPERCUT_DAILY_AGENT_CAP
+	atlas_cases_reset_for_test()
 }
 
 @(private = "package")
@@ -901,56 +1013,17 @@ review_async_run_free :: proc(r: ^Review_Async_Run) {
 	delete(r.summary_path, alloc)
 	delete(r.stderr_path, alloc)
 	delete(r.meta_path, alloc)
-	delete(r.applied_path, alloc)
 	delete(r.session_id, alloc)
-	delete(r.harness, alloc)
-	delete(r.project, alloc)
-	delete(r.project_root, alloc)
-	delete(r.session_model, alloc)
 	delete(r.model, alloc)
-	delete(r.allowed_tools, alloc)
-	delete(r.raw_project_cwd, alloc)
-	delete(r.transcript_path, alloc)
-	delete(r.transcript_real, alloc)
-	delete(r.prompt_file, alloc)
-	delete(r.inventory, alloc)
 	delete(r.pi_path, alloc)
 	delete(r.budget_path, alloc)
-	review_digest_env_free(&r.digest_env, alloc)
 	pi_provider_env_free(&r.provider_env, alloc)
 	for ev in r.worker_env_vars do delete(ev, alloc)
 	delete(r.worker_env_vars, alloc)
-	for sk in r.surfaced_skills do delete(sk, alloc)
-	delete(r.surfaced_skills, alloc)
-	delete(r.digest_text, alloc)
 	delete(r.stdout_raw, alloc)
 	delete(r.queue_key, alloc)
 	delete(r.waiters)
 	free(r, alloc)
-}
-
-@(private = "package")
-review_meta_json :: proc(
-	r: ^Review_Async_Run,
-	status: string,
-	ended: i64,
-	exit_code: int,
-	timed_out: bool,
-	allocator := context.temp_allocator,
-) -> string {
-	b := strings.builder_make(allocator)
-	strings.write_string(&b, `{"v":1,"job":"atlas-review","kind":"full"`)
-	strings.write_string(&b, `,"status":`)
-	json_quote(&b, status)
-	strings.write_string(&b, `,"session_id":`); json_quote(&b, r.session_id)
-	strings.write_string(&b, `,"harness":`); json_quote(&b, r.harness)
-	strings.write_string(&b, `,"project":`); json_quote(&b, r.project)
-	strings.write_string(&b, `,"model":`); json_quote(&b, r.model)
-	strings.write_string(&b, `,"allowed_tools":`); json_quote(&b, r.allowed_tools)
-	fmt.sbprintf(&b, `,"no_shell":true,"no_network":true,"started":%d,"ended":%d,"exit_code":%d,"timed_out":%v,"estimated_tokens":%d}`,
-		r.started, ended, exit_code, timed_out, r.estimated_tokens)
-	strings.write_byte(&b, '\n')
-	return strings.to_string(b)
 }
 
 @(private = "package")
@@ -1058,7 +1131,7 @@ review_spawn_pi_process :: proc(
 	out_fd = -1
 	err_fd = -1
 
-	argv := review_build_pi_argv(pi_path, Review_Job_Spec{model = model}, json_mode = json_mode, provider_ext = provider_ext)
+	argv := review_build_pi_argv(pi_path, model, json_mode = json_mode, provider_ext = provider_ext)
 	when ODIN_TEST do test_guard_argv("review_spawn_pi_process", argv[:], loc)
 	c_argv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do c_argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
@@ -1135,10 +1208,6 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 
 	if r.investigate_ctx != nil {
 		if !investigate_worker_prepare(r) {
-			return
-		}
-	} else if r.needs_digest {
-		if !review_worker_prepare(r) {
 			return
 		}
 	}
@@ -1265,8 +1334,6 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 	ended := time.now()._nsec / 1_000_000_000
 	if r.investigate_ctx != nil {
 		_, _ = memory_write_atomic(r.run_dir, r.meta_path, investigate_meta_json(r.investigate_ctx.has_case ? r.investigate_ctx.case_id : r.investigate_ctx.problem_id, r.model, final_status, ended, exit_code, 0, 0, 0, false, 0, "", 0, 0, stopped ? "investigation cancelled" : ""))
-	} else {
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, final_status, ended, exit_code, timed_out, context.temp_allocator))
 	}
 
 	r.stdout_raw = strings.clone(stdout_str, runtime.heap_allocator())
@@ -1282,7 +1349,7 @@ review_run_worker :: proc(r: ^Review_Async_Run) {
 //
 // One run executes at a time (review_current_run). Everything else waits in atlas_runner_queue,
 // ordered by (priority, enqueue seq): FIFO within a priority, and a queued user run (on-demand
-// Investigate, explicit /learn) always starts before queued background work (auto-investigate).
+// On-demand runs (Investigate) always start before queued background work.
 // A running run is never pre-empted. The queue is bounded
 // (ATLAS_RUNNER_QUEUE_CAP); when it is full, queued background items are evicted to make room for
 // a user run, and only a queue holding nothing but user runs refuses a new one.
@@ -1303,13 +1370,12 @@ ATLAS_RUNNER_WAITERS_FULL_MSG :: "too many requests are already waiting for this
 // Lower value = higher priority.
 Atlas_Run_Priority :: enum u8 {
 	On_Demand_Investigate = 1,
-	Learn                 = 2,
-	Auto_Investigate      = 3,
+	Background            = 2,
 }
 
 @(private = "package")
 atlas_run_priority_is_user :: proc(p: Atlas_Run_Priority) -> bool {
-	return p == .On_Demand_Investigate || p == .Learn
+	return p == .On_Demand_Investigate
 }
 
 @(private = "package")
@@ -1373,7 +1439,7 @@ atlas_runner_is_live_current_locked :: proc(key: string) -> bool {
 }
 
 // Why a queued run must not start now (re-checked on the core thread at dequeue, before any
-// digest is built, evidence read or budget reserved). "" = may start.
+// evidence is read or pi is spawned). "" = may start.
 @(private = "file")
 atlas_runner_dequeue_refusal :: proc(r: ^Review_Async_Run) -> string {
 	if !atlas_learning_active() do return "Atlas learning is off or paused"
@@ -1382,12 +1448,6 @@ atlas_runner_dequeue_refusal :: proc(r: ^Review_Async_Run) -> string {
 			ctx.err_msg = ATLAS_FIX_STALE
 			return why
 		}
-	}
-	if r.priority == .Auto_Investigate { // an on-demand join promotes the priority: no auto gates then
-		if !state.settings.atlas_auto_investigate do return "auto-investigation was turned off"
-		if atlas_health_is_paused_for(r.model) do return "Harness Health is paused for the investigator model"
-	} else if r.investigate_ctx == nil && r.needs_digest {
-		if state.settings.review_disabled do return "end-of-session review is disabled"
 	}
 	return ""
 }
@@ -1428,8 +1488,7 @@ atlas_runner_start_next_locked :: proc(refused: ^[dynamic]^Review_Async_Run) {
 }
 
 // Joins an existing queued/running item with the same key (adding request_id as a waiter and
-// promoting its priority when the new request outranks it). A stopping run is never joined. An
-// on-demand request promotes an auto-investigation to on-demand semantics (no auto budget gate).
+// promoting its priority when the new request outranks it). A stopping run is never joined.
 // err != "" when the item already has ATLAS_RUNNER_MAX_WAITERS waiters. Core thread only.
 @(private = "package")
 atlas_runner_join_existing :: proc(key: string, priority: Atlas_Run_Priority, request_id: u64) -> (position: int, joined: bool, err: string) {
@@ -1437,18 +1496,13 @@ atlas_runner_join_existing :: proc(key: string, priority: Atlas_Run_Priority, re
 	_ = review_harvest_finished()
 	sync.lock(&review_runner_mu)
 	defer sync.unlock(&review_runner_mu)
-	promote :: proc(r: ^Review_Async_Run, priority: Atlas_Run_Priority) {
-		if priority == .On_Demand_Investigate && r.investigate_ctx != nil do sync.atomic_store(&r.investigate_ctx.is_auto, false)
-	}
 	if atlas_runner_is_live_current_locked(key) {
 		if !atlas_runner_add_waiter(review_current_run, request_id) do return 0, false, ATLAS_RUNNER_WAITERS_FULL_MSG
-		promote(review_current_run, priority)
 		return 0, true, ""
 	}
 	for q in atlas_runner_queue {
 		if q.queue_key != key do continue
 		if !atlas_runner_add_waiter(q, request_id) do return 0, false, ATLAS_RUNNER_WAITERS_FULL_MSG
-		promote(q, priority)
 		if priority < q.priority do q.priority = priority
 		atlas_runner_sort_queue_locked()
 		pos, _ := atlas_runner_position_locked(key)
@@ -1566,11 +1620,6 @@ atlas_runner_finalize_unstarted :: proc(r: ^Review_Async_Run, why: string, emit 
 	}
 	ended := time.now()._nsec / 1_000_000_000
 	r.final_status, r.exit_code, r.finished_ts = "stopped", 0, ended
-	if r.investigate_ctx == nil && r.run_dir != "" && r.meta_path != "" {
-		// /learn harvests do not rewrite meta for a run that never started: record
-		// the terminal state here so the run directory never keeps saying "running"/"queued".
-		_, _ = memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "stopped", ended, 0, false, context.temp_allocator))
-	}
 	sync.atomic_store(&r.done, true)
 	atlas_runner_harvest_one(r)
 }
@@ -1592,15 +1641,8 @@ atlas_runner_harvest_one :: proc(r: ^Review_Async_Run) {
 		thread.destroy(r.th)
 		r.th = nil
 	}
-	res: Result
-	has_res := false
 	if r.investigate_ctx != nil {
-		res = investigate_harvest_run(r)
-		has_res = true
-	} else {
-		review_harvest_run(r)
-	}
-	if has_res {
+		res := investigate_harvest_run(r)
 		for w in r.waiters do atlas_runner_deliver(r.investigate_ctx, w, res)
 	}
 	review_async_run_free(r)
@@ -1697,7 +1739,7 @@ atlas_runner_cancel_request :: proc(request_id: u64, closed: bool) -> bool {
 
 // Terminates the in-flight run cleanly (joins its worker without applying unharvested proposals),
 // and finalizes every queued run as stopped.
-review_shutdown :: proc() {
+atlas_runner_shutdown :: proc() {
 	sync.lock(&review_runner_mu)
 	r := review_current_run
 	review_current_run = nil
@@ -1723,7 +1765,7 @@ review_shutdown :: proc() {
 }
 
 // Learning turned off or paused (by the user or the circuit breaker): stops the running Atlas
-// run and cancels every queued one. Every kind (/learn, investigations) sends
+// run and cancels every queued one. Every run sends
 // transcript excerpts to a model, so none may start afterwards. Core thread only.
 @(private = "package")
 atlas_runner_stop_learning_runs :: proc() {
@@ -1761,7 +1803,7 @@ review_is_running :: proc() -> bool {
 // Installs an inert placeholder as the running run so tests can exercise queue ordering
 // deterministically (no thread, no pi). Returns nil if a run is already executing.
 @(private = "package")
-atlas_runner_occupy_for_test :: proc(key := "test:occupant", priority := Atlas_Run_Priority.Learn) -> ^Review_Async_Run {
+atlas_runner_occupy_for_test :: proc(key := "test:occupant", priority := Atlas_Run_Priority.On_Demand_Investigate) -> ^Review_Async_Run {
 	r := new(Review_Async_Run, runtime.heap_allocator())
 	r.out_fd, r.err_fd = -1, -1
 	r.priority = priority
@@ -1826,32 +1868,11 @@ review_wait_for_idle :: proc(timeout := 5 * time.Second) -> bool {
 	return !sync.atomic_load(&review_run_active)
 }
 
-// Preflight checks for the built-in review runner (runs before charging token budget).
-@(private = "package")
-review_launch_preflight :: proc() -> string {
-	if review_effective_model() == "" {
-		return REVIEW_NO_MODEL_MSG
-	}
-	if ODIN_TEST && state.settings.pi_path == "" {
-		return JOBS_NEED_PI
-	}
-	if job_pi_path() == "" {
-		return JOBS_NEED_PI
-	}
-	if pi_readonly_too_old() {
-		return PI_READONLY_JOB_TOO_OLD
-	}
-	if review_runs_base_dir(context.temp_allocator) == "" {
-		return "review runs directory unavailable"
-	}
-	return ""
-}
-
-// Builds pure text-in, JSON-out pi CLI arguments for Atlas runs (reviews, investigations).
-// All three pass --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills
+// Builds pure text-in, JSON-out pi CLI arguments for Atlas Investigator runs.
+// Passes --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills
 // --no-context-files --no-prompt-templates --no-themes plus at most one -e <provider_ext>.
 @(private = "package")
-review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := false, provider_ext := "") -> []string {
+review_build_pi_argv :: proc(pi, model: string, json_mode := false, provider_ext := "") -> []string {
 	argv := make([dynamic]string, context.temp_allocator)
 	if json_mode {
 		append(&argv, pi, "--no-session", "--mode", "json")
@@ -1862,88 +1883,8 @@ review_build_pi_argv :: proc(pi: string, spec: Review_Job_Spec, json_mode := fal
 	if provider_ext != "" {
 		append(&argv, "-e", provider_ext)
 	}
-	if spec.model != "" {
-		append(&argv, "--model", spec.model)
+	if model != "" {
+		append(&argv, "--model", model)
 	}
 	return argv[:]
-}
-
-// Snapshots all core-thread inputs in < 1 ms and launches review_run_worker to build the
-// digest, check skip-if-empty, reserve budget, and spawn pi entirely off the core thread.
-@(private = "package")
-review_jobs_launch_async :: proc(
-	session_id, harness, project_cwd, transcript_path, prompt_file: string,
-	daily_budget: int,
-) -> (ok: bool, position: int, err: string) {
-	// Dedup by session target: a second /learn for the same transcript joins the queued/running run.
-	queue_key := fmt.tprintf("learn:%s", transcript_path != "" ? transcript_path : session_id)
-	if pos, joined, _ := atlas_runner_join_existing(queue_key, .Learn, 0); joined {
-		return true, pos, ""
-	}
-
-	if perr := review_launch_preflight(); perr != "" {
-		return false, 0, perr
-	}
-	pi := job_pi_path()
-	runs_base := review_runs_base_dir(context.temp_allocator)
-	budget_path := review_budget_path(context.temp_allocator)
-
-	now := time.now()._nsec / 1_000_000_000
-	utc := time.unix(now, 0)
-	y, mo, d := time.date(utc)
-	h, mi, s := time.clock(utc)
-	seq := sync.atomic_add(&review_run_seq, 1) + 1
-	stamp := fmt.tprintf("%04d%02d%02dT%02d%02d%02dZ-%d", y, int(mo), d, h, mi, s, seq)
-	run_dir_raw := fmt.tprintf("%s/%s", runs_base, stamp)
-	run_dir, derr := memory_ensure_dir_nofollow(run_dir_raw)
-	if derr != "" {
-		return false, 0, fmt.tprintf("cannot create review run directory: %s", derr)
-	}
-
-	alloc := runtime.heap_allocator()
-	r := new(Review_Async_Run, alloc)
-	r.run_dir = strings.clone(run_dir, alloc)
-	r.prompt_path = fmt.aprintf("%s/prompt.md", run_dir, allocator = alloc)
-	r.summary_path = fmt.aprintf("%s/summary.md", run_dir, allocator = alloc)
-	r.stderr_path = fmt.aprintf("%s/stderr.log", run_dir, allocator = alloc)
-	r.meta_path = fmt.aprintf("%s/meta.json", run_dir, allocator = alloc)
-	r.applied_path = fmt.aprintf("%s/applied.json", run_dir, allocator = alloc)
-	r.session_id = strings.clone(papercut_sanitize_name(session_id), alloc)
-	r.harness = strings.clone(harness, alloc)
-	r.project = strings.clone(memory_sanitize_tag(project_cwd != "" ? memory_project_label(project_cwd) : ""), alloc)
-	if project_cwd != "" && (strings.has_prefix(project_cwd, "/") || strings.has_prefix(project_cwd, "~/")) {
-		r.project_root = scope_canonical_repo_root(project_cwd, alloc)
-	}
-	r.model = strings.clone(review_effective_model(), alloc)
-	r.allowed_tools = strings.clone(REVIEW_ALLOWED_TOOLS, alloc)
-	r.started = now
-	r.out_fd = -1
-	r.err_fd = -1
-
-	r.needs_digest = true
-	r.raw_project_cwd = strings.clone(project_cwd, alloc)
-	r.transcript_path = strings.clone(transcript_path, alloc)
-	r.prompt_file = strings.clone(prompt_file, alloc)
-	r.inventory = review_build_inventory(alloc, nil, r.project_root)
-	r.pi_path = strings.clone(pi, alloc)
-	r.budget_path = strings.clone(budget_path, alloc)
-	r.daily_budget = daily_budget
-	r.digest_env = review_digest_env_capture(alloc)
-	r.digest_env.from_worker = true
-	r.provider_env = pi_provider_env_capture(alloc)
-	r.worker_env_vars = pi_atlas_stripped_env(env_with_legacy({
-		"DECKHAND_JOB=atlas-review",
-		"DECKHAND_NO_TOOLS=1",
-		fmt.tprintf("DECKHAND_RUN=%s", stamp),
-		fmt.tprintf("DECKHAND_RUN_DIR=%s", run_dir),
-	}), alloc)
-
-	if wok, werr := memory_write_atomic(r.run_dir, r.meta_path, review_meta_json(r, "running", 0, 0, false, context.temp_allocator)); !wok {
-		review_async_run_free(r)
-		return false, 0, fmt.tprintf("cannot write review meta.json: %s", werr)
-	}
-
-	pos, _, serr := atlas_runner_submit(r, .Learn, queue_key, 0)
-	if serr != "" do return false, 0, serr
-	return true, pos, ""
 }

@@ -77,7 +77,7 @@ pp_fx_begin :: proc(t: ^testing.T, tag: string, with_review := false, with_proj_
 	testing.cleanup(t, proc(p: rawptr) {
 		context.allocator = runtime.heap_allocator()
 		s := (^PP_Saved)(p)
-		review_loop_reset("")
+		atlas_runner_reset("")
 		memory_sync_reset()
 		ledger_reset("")
 		runtime_policies_reset_tab_counts()
@@ -122,10 +122,10 @@ pp_fx_begin :: proc(t: ^testing.T, tag: string, with_review := false, with_proj_
 	skills_snapshot_reset_for_test()
 	scope_canonical_project_cache_reset()
 	if with_review {
-		review_loop_reset(data_d)
-		review_install_jobs_launcher()
+		atlas_runner_reset(data_d)
+		atlas_runner_install_jobs_launcher()
 	} else {
-		review_loop_reset("")
+		atlas_runner_reset("")
 	}
 
 	return PP_Fixture{
@@ -212,59 +212,57 @@ pp_check_invariants :: proc(t: ^testing.T, check_known_kinds := true, canaries: 
 	testing.expect_value(t, pending_proposals_count_fast(), len(entries))
 }
 
-// ---- Test 1: /learn review staging lifecycle, rejection/restore & security regressions ----
+// ---- Test 1: Typed staging lifecycle, rejection/restore & security regressions ----
 
 @(test)
-pending_proposals_learn_review_lifecycle_and_regressions :: proc(t: ^testing.T) {
-	fx, alloc := pp_fx_begin(t, "learn-life", with_review = true)
+pending_proposals_typed_staging_lifecycle_and_regressions :: proc(t: ^testing.T) {
+	fx, alloc := pp_fx_begin(t, "learn-life")
 	context.allocator = alloc
 	Hit :: enum {
 		Staged_Typed, Deduped, Approved_Lesson, Dismissed_Remembered,
 		Suppressed_Free, Restored_Restaged, Approved_Skill_Override,
-		Scope_Injection_Stripped, Bad_Skills_Rejected, Corrupt_Rej_Closed, Paused_Mid_Review,
+		Scope_Injection_Stripped, Bad_Skills_Rejected, Corrupt_Rej_Closed, Paused_Refused,
 	}
 	hits: bit_set[Hit]
 
-	tr_path := fmt.tprintf("%s/s1.jsonl", fx.claude_d)
-	tr_body := fmt.tprintf(
-		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always run ` + "`scripts/check-core-boundary.sh`" + ` and ` + "`odin check src/core`" + ` before committing."}}}}` + "\n" +
-		`{{"type":"assistant","message":{{"role":"assistant","model":"anthropic/claude-haiku-4-5:medium","content":[{{"type":"text","text":"Got it."}}]}}}}` + "\n",
-		fx.proj_a,
-	)
-	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
-
-	payload_path := fmt.tprintf("%s/payload.txt", fx.root)
-	bt := "`"
-	fence := "```"
-	payload_text := fmt.tprintf(
-		"%sjson\n{{\"lessons\":[{{\"text\":\"Run scripts/check-core-boundary.sh before committing.\",\"kind\":\"lesson\",\"why\":\"caught in review\"}}],\"skills\":[{{\"name\":\"inbox-test-skill\",\"description\":\"Verify boundary checks before commit\",\"body\":\"1. Run %sscripts/check-core-boundary.sh%s and verify exit status 0.\",\"evidence\":\"review\",\"why\":\"repeated\"}}]," +
-		"\"proposals\":[{{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:core_boundary_err\",\"content\":\"Run scripts/check-core-boundary.sh before committing.\",\"why\":\"caught in review\"}}," +
-		"{{\"kind\":\"fix_brief\",\"target\":\"pre-commit hook\",\"summary\":\"Add a pre-commit hook for the core boundary check\",\"cause\":\"The boundary check is run by hand and gets skipped\",\"content\":\"Run scripts/check-core-boundary.sh in a pre-commit hook\",\"evidence_turns\":[{{\"from_turn\":1,\"to_turn\":1}}]}}]}}\n%s\n",
-		fence, bt, bt, fence,
-	)
-	_ = os.write_entire_file(payload_path, transmute([]u8)strings.concatenate({learn_test_ndjson(payload_text), "\n"}, context.temp_allocator))
-	fake_pi := fmt.tprintf("%s/fake-pi.sh", fx.root)
-	pp_write_fake_pi(fake_pi, payload_path)
-	state.settings.pi_path = fake_pi
-	state.settings.review_model = "test/review-model"
-
-	run_review :: proc(t: ^testing.T, sid, proj, tr: string) -> bool {
-		r, _ := review_run_apply(Review_Run{session_id = sid, harness = "claude", project = proj, transcript_path = tr}, Caller{kind = .UI})
-		if !testing.expectf(t, r.ok, "review_run %s failed: %s", sid, r.error) do return false
-		return testing.expectf(t, review_wait_for_idle(5 * time.Second), "worker %s timed out", sid)
+	lesson_fix := Atlas_Typed_Fix{
+		kind         = "triggered_lesson",
+		trigger_kind = "err_sig",
+		trigger_key  = "bash:core_boundary_err",
+		content      = "Run scripts/check-core-boundary.sh before committing.",
+		why          = "caught in review",
+		project_root = fx.proj_a,
+		session_id   = "s-bal-1",
+		refs         = []string{"sess_0000000000000001#1-1"},
+	}
+	brief_fix := Atlas_Typed_Fix{
+		kind       = "fix_brief",
+		target     = "pre-commit hook",
+		summary    = "Add a pre-commit hook for the core boundary check",
+		cause      = "The boundary check is run by hand and gets skipped",
+		content    = "Run scripts/check-core-boundary.sh in a pre-commit hook",
+		session_id = "s-bal-1",
+		refs       = []string{"sess_0000000000000001#1-1"},
 	}
 
-	// 1. /learn stages ONLY the 2 typed proposals (legacy lessons/skills arrays ignored).
-	if !run_review(t, "s-bal-1", fx.proj_a, tr_path) do return
-	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", fx.notes_d)), "/learn must not auto-apply memory")
-	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/inbox-test-skill/SKILL.md", fx.notes_d)), "/learn must not create skills")
+	// 1. Typed staging creates 2 pending proposals without auto-applying to memory or skills.
+	r_les1 := atlas_stage_typed_fix(lesson_fix)
+	r_brf1 := atlas_stage_typed_fix(brief_fix)
+	atlas_live_state_sync()
+	testing.expect(t, r_les1.outcome == "staged" && r_brf1.outcome == "staged", "initial typed staging")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", fx.notes_d)), "typed staging must not auto-apply memory")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/skills/inbox-test-skill/SKILL.md", fx.notes_d)), "typed staging must not create skills")
 	testing.expect_value(t, pending_proposals_count_fast(), 2)
 	testing.expect_value(t, state.atlas_pending, 2)
 	pp_check_invariants(t)
 	hits += {.Staged_Typed}
 
-	// Re-running with identical proposals dedupes (count stays 2).
-	if !run_review(t, "s-bal-1b", fx.proj_a, tr_path) do return
+	// Re-staging identical proposals dedupes (count stays 2).
+	lesson_fix.session_id = "s-bal-1b"
+	brief_fix.session_id = "s-bal-1b"
+	r_les2 := atlas_stage_typed_fix(lesson_fix)
+	r_brf2 := atlas_stage_typed_fix(brief_fix)
+	testing.expect(t, r_les2.outcome == "staged" && r_brf2.outcome == "staged", "deduped re-stage")
 	testing.expect_value(t, pending_proposals_count_fast(), 2)
 	pp_check_invariants(t)
 	hits += {.Deduped}
@@ -310,30 +308,23 @@ pending_proposals_learn_review_lifecycle_and_regressions :: proc(t: ^testing.T) 
 	pp_check_invariants(t)
 	hits += {.Dismissed_Remembered}
 
-	// 4. Next /learn under Free dial suppresses BOTH rejected fix_brief & duplicate lesson.
+	// 4. Next staging under Free dial suppresses BOTH rejected fix_brief & duplicate lesson.
 	state.settings.dial_atlas_skills = .Free
 	state.settings.dial_atlas_memory = .Free
-	if !run_review(t, "s-bal-2", fx.proj_a, tr_path) do return
-	testing.expect_value(t, pending_proposals_count_fast(), 0)
-	entries, _ := os.read_all_directory_by_path(fmt.tprintf("%s/jobs/atlas-review/runs", fx.data_d), context.temp_allocator)
-	saw_suppressed := false
-	for e in entries {
-		if ab, aerr := os.read_entire_file(fmt.tprintf("%s/applied.json", e.fullpath), context.temp_allocator); aerr == nil {
-			if strings.contains(string(ab), `"kind":"fix_brief","status":"rejected"`) &&
-			   strings.contains(string(ab), `"kind":"triggered_lesson","status":"rejected"`) {
-				saw_suppressed = true
-			}
-		}
-	}
-	testing.expect(t, saw_suppressed, "applied.json must record suppressed fix_brief and duplicate lesson")
+	inv := review_snapshot_inventory_sources(context.temp_allocator)
+	dup_note := atlas_typed_dedup_hit(lesson_fix.content, inv, fx.proj_a)
+	testing.expect(t, strings.contains(dup_note, "Recall"), dup_note)
+	r_brf_sup := atlas_stage_typed_fix(brief_fix)
+	testing.expect(t, r_brf_sup.outcome == "not_staged" && pending_proposals_count_fast() == 0, r_brf_sup.note)
 	hits += {.Suppressed_Free}
 
-	// 5. Restore rejection -> Balanced /learn re-stages fix_brief.
+	// 5. Restore rejection -> Balanced staging re-stages fix_brief.
 	rest := run_command(Rejection_Restore{id = rej_id}, fx.ui)
 	if !testing.expectf(t, rest.ok, "rejection_restore failed: %s", rest.error) do return
 	state.settings.dial_atlas_skills = .Balanced
 	state.settings.dial_atlas_memory = .Balanced
-	if !run_review(t, "s-bal-3", fx.proj_a, tr_path) do return
+	r_brf_rest := atlas_stage_typed_fix(brief_fix)
+	testing.expect(t, r_brf_rest.outcome == "staged", r_brf_rest.note)
 	testing.expect_value(t, pending_proposals_count_fast(), 1)
 	// Cleanly dismiss restored fix_brief before continuing to regression checks.
 	_, arr_r, _, rok := pp_list(t)
@@ -380,48 +371,44 @@ pending_proposals_learn_review_lifecycle_and_regressions :: proc(t: ^testing.T) 
 	testing.expect(t, !strings.contains(string(rec_b), "harnesses=pi,claude,codex") && strings.contains(string(rec_b), "harnesses=claude"), string(rec_b))
 	hits += {.Scope_Injection_Stripped}
 
-	// 8. Regressions P2-A3/A5 (bad skill/secret/traversal), P2-A6 (corrupt rejection store), P2-A7 (pause mid-review).
-	tr2 := fmt.tprintf("%s/s2.jsonl", fx.claude_d)
-	_ = os.write_entire_file(tr2, transmute([]u8)fmt.tprintf(
-		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Please use ninja instead of make."}}}}` + "\n", fx.proj_a))
+	// 8. Regressions P2-A3/A5 (bad skill/secret/traversal), P2-A6 (corrupt rejection store), P2-A7 (learning paused).
 	bad_sk_tok := "sk-proj-" + "secret1234567890abcdef"
-	payload_bad := fmt.tprintf("%s/payload_bad.txt", fx.root)
-	_ = os.write_entire_file(payload_bad, transmute([]u8)strings.concatenate({learn_test_ndjson(fmt.tprintf(
-		"%sjson\n{{\"skills\":[{{\"name\":\"../escape\",\"description\":\"bad name\",\"body\":\"1. Run foo\",\"evidence\":\"ok\",\"why\":\"x\"}}],\"proposals\":[{{\"kind\":\"skill\",\"target\":\"valid-slug\",\"content\":\"no steps or error recovery %s\"}},{{\"kind\":\"skill_patch\",\"target\":\"../escape\",\"op\":\"append_step\",\"content\":\"1. Run foo\"}}]}}\n%s\n",
-		fence, bad_sk_tok, fence,
-	)), "\n"}, context.temp_allocator))
-	pp_write_fake_pi(fake_pi, payload_bad)
-	if !run_review(t, "s-reg-1", fx.proj_a, tr2) do return
+	rt_bad1 := atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind = "skill", target = "valid-slug", content = fmt.tprintf("no steps or error recovery %s", bad_sk_tok),
+	})
+	rt_bad2 := atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind = "skill_patch", target = "../escape", op = "append_step", content = "1. Run foo",
+	})
+	testing.expect(t, rt_bad1.outcome == "not_staged" && rt_bad2.outcome == "not_staged", "bad skill/traversal refused")
 	testing.expect_value(t, pending_proposals_count_fast(), 0)
 	hits += {.Bad_Skills_Rejected}
 
-	payload_good := fmt.tprintf("%s/payload_good.txt", fx.root)
-	_ = os.write_entire_file(payload_good, transmute([]u8)strings.concatenate({learn_test_ndjson(fmt.tprintf(
-		"%sjson\n{{\"proposals\":[{{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:make_slow_err\",\"content\":\"Prefer ninja over make in this repo.\",\"why\":\"faster\"}}]}}\n%s\n",
-		fence, fence,
-	)), "\n"}, context.temp_allocator))
-	pp_write_fake_pi(fake_pi, payload_good)
-
+	good_fix := Atlas_Typed_Fix{
+		kind         = "triggered_lesson",
+		trigger_kind = "err_sig",
+		trigger_key  = "bash:make_slow_err",
+		content      = "Prefer ninja over make in this repo.",
+		why          = "faster",
+		project_root = fx.proj_a,
+		session_id   = "s-reg-2",
+	}
 	rej_path := rejection_store_path(context.temp_allocator)
 	_ = os.write_entire_file(rej_path, transmute([]u8)string("{corrupt"))
-	if !run_review(t, "s-reg-2", fx.proj_a, tr2) do return
-	testing.expect_value(t, pending_proposals_count_fast(), 0)
+	rt_corrupt := atlas_stage_typed_fix(good_fix)
+	testing.expect(t, rt_corrupt.outcome == "not_staged" && pending_proposals_count_fast() == 0, rt_corrupt.note)
 	_ = os.remove(rej_path)
 	hits += {.Corrupt_Rej_Closed}
 
-	r_pause, _ := review_run_apply(Review_Run{session_id = "s-reg-3", harness = "claude", project = fx.proj_a, transcript_path = tr2}, fx.ui)
-	if !testing.expectf(t, r_pause.ok, "review_run pause failed: %s", r_pause.error) do return
-	testing.expect(t, review_wait_worker_done_for_test(5 * time.Second), "pause worker must finish")
 	state.settings.learning_paused = true
-	_ = review_harvest_finished()
-	testing.expect_value(t, pending_proposals_count_fast(), 0)
+	rt_paused := atlas_stage_typed_fix(good_fix)
+	testing.expect(t, rt_paused.outcome == "not_staged" && pending_proposals_count_fast() == 0, rt_paused.note)
 	pp_check_invariants(t, canaries = {bad_sk_tok})
-	hits += {.Paused_Mid_Review}
+	hits += {.Paused_Refused}
 
 	testing.expect_value(t, hits, bit_set[Hit]{
 		.Staged_Typed, .Deduped, .Approved_Lesson, .Dismissed_Remembered,
 		.Suppressed_Free, .Restored_Restaged, .Approved_Skill_Override,
-		.Scope_Injection_Stripped, .Bad_Skills_Rejected, .Corrupt_Rej_Closed, .Paused_Mid_Review,
+		.Scope_Injection_Stripped, .Bad_Skills_Rejected, .Corrupt_Rej_Closed, .Paused_Refused,
 	})
 }
 

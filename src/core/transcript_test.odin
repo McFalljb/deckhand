@@ -1551,6 +1551,7 @@ tr_script :: proc(tr: ^Tr, kind, name, ext: string) -> []string {
 
 // The stubs back, another machine's mirrors gone, the replica freed.
 tr_stop :: proc(tr: ^Tr) {
+	context.allocator = runtime.heap_allocator()
 	#reverse for a in tr.areas do if a.stop != nil do a.stop(tr)
 	delete(tr.areas)
 	tr_mirrors_free(tr)
@@ -1648,6 +1649,7 @@ tr_open :: proc(t: ^testing.T) -> (^Tr, runtime.Allocator) {
 	tr := new(Tr, runtime.heap_allocator())
 	a := tr_begin(tr, t)
 	testing.cleanup(t, proc(p: rawptr) {
+		context.allocator = runtime.heap_allocator()
 		tr := (^Tr)(p)
 		if tr_cur == tr do tr_stop(tr)
 		free(tr, runtime.heap_allocator())
@@ -1848,6 +1850,7 @@ cmd_harness_clocks_and_diff :: proc(t: ^testing.T) {
 		testing.expectf(t, tr.failures == 0 && tr_check(tr) == "", "slow run failed")
 		tr_expect_all(t, strings.to_string(tr.out), {"~ tabs:10[1].status_since = <now-9m>\n", "~ tabs:10[1].status_since = <now>\n"})
 		tr_stop(tr)
+		testing.expect_value(t, tr_stopped_check(), "")
 	}
 
 	fields :: proc(kv: ..string) -> map[string]string {
@@ -1948,6 +1951,8 @@ cmd_harness_files_masks_and_state :: proc(t: ^testing.T) {
 		hits.pick_laws += 1
 	}
 	testing.expect(t, hits.rm > 0 && hits.symlink_max > 0 && hits.set_noop > 0 && hits.set_refused > 0 && hits.set_mutated > 0 && hits.disk_refresh > 0 && hits.mod_token > 0 && hits.mask_reply > 0 && hits.pick_laws == 5, "sometimes witnesses")
+	tr_stop(tr)
+	testing.expect_value(t, tr_stopped_check(), "")
 }
 
 // Confirmation token redaction & $last(token) replay/user-only refusal, internal command parser
@@ -1973,6 +1978,7 @@ cmd_harness_tokens_stubs_and_panes :: proc(t: ^testing.T) {
 		testing.expect(t, !raw && tr.failures == 2 && tr_check(tr) == "" && strings.count(out, "  $last(token) = \"<token#2>\"\n") == 2 && len(state.pending_confirmations) == 2 && len(tr.tokens) == 3, "token contract")
 		tr_expect_all(t, out, {"FAILED: $last(token): no reply parked a confirmation", "FAILED: $last(token): the last reply that parked one gave no token", `"needs_confirmation":{"token":"<token#1>"`, `"needs_confirmation":{"token":"<token#2>"`, "tabs:5.# = 3", `"by":"user"`})
 		hits.tokens += 1; tr_stop(tr)
+		testing.expect_value(t, tr_stopped_check(), "")
 	}
 
 	{
@@ -2004,6 +2010,7 @@ cmd_harness_tokens_stubs_and_panes :: proc(t: ^testing.T) {
 			"set exited 101\n  [internal] {\"ok\":true}\n", "~ tabs:10[0].status = \"exited\"", "comments_wait = pi is not running in this session\n",
 		})
 		hits.internal_gate += 1; hits.bridge_full += 1; hits.bound_control += 1; tr_stop(tr)
+		testing.expect_value(t, tr_stopped_check(), "")
 	}
 
 	{
@@ -2027,6 +2034,7 @@ cmd_harness_tokens_stubs_and_panes :: proc(t: ^testing.T) {
 		tr_expect_all(t, strings.to_string(tr.out), {"[ui] {\"ok\":false,\"error\":\"not enough room\"}\nset centre 0 0 0\n", "[ui] {\"ok\":true,\"created_id\""})
 		testing.expect(t, s.panes[0].id != s.panes[1].id && s.nodes[s.root].ratio == 0.7, "$pane/$split")
 		hits.centre_room += 1; tr_stop(tr)
+		testing.expect_value(t, tr_stopped_check(), "")
 	}
 	testing.expect(t, hits.tokens == 1 && hits.internal_gate == 1 && hits.bridge_full == 1 && hits.bound_control == 1 && hits.centre_room == 1 && hits.pane_steps == 10, "sometimes witnesses")
 }
@@ -2035,7 +2043,7 @@ cmd_harness_tokens_stubs_and_panes :: proc(t: ^testing.T) {
 // and duplicate-name rejection across core, areas, window tables, and line verbs.
 @(test)
 cmd_harness_verbs_and_areas :: proc(t: ^testing.T) {
-	hits: struct {line_claimed, line_delegated, area_dispatched, area_stopped, dup_detected: int}
+	hits: struct {line_claimed, line_delegated, area_dispatched, area_stopped, dup_detected, cleanup_stopped: int}
 	{
 		tr, alloc := tr_open(t); context.allocator = alloc
 		testing.expect_value(t, tr.failures, 0)
@@ -2073,10 +2081,24 @@ cmd_harness_verbs_and_areas :: proc(t: ^testing.T) {
 		tr, alloc := tr_open(t); context.allocator = alloc
 		lines, out, fails := tr_verbs_twice(tr, {}, {"size", "raw", "snap"}), strings.clone(strings.to_string(tr.out), context.temp_allocator), tr.failures
 		tr_stop(tr); TR_AREAS[0] = saved
+		testing.expect_value(t, tr_stopped_check(), "")
 		testing.expectf(t, fails == 1 && strings.contains(out, "FAILED: defined twice (the core's, TR_AREAS'): set bridge") && lines == " set bridge, line raw", "%s", out)
 		hits.dup_detected += 1
 	}
-	testing.expect(t, hits.line_claimed == len(TR_LINE_VERBS) && hits.line_delegated == 2 && hits.area_dispatched == 4 && hits.area_stopped == 1 && hits.dup_detected == 2, "sometimes witnesses")
+	{
+		// Forced cleanup-via-tr_open path under Tracking_Allocator (no explicit tr_stop).
+		sub: testing.T
+		{
+			tr, alloc := tr_open(&sub); context.allocator = alloc
+			tr_run(tr, {"fixture session id=10 tabs=101:pi.working", "mask n r[0-9]+", "reply sidebar*", "keep k v", `> {"type":"get_state"}`})
+			testing.expect_value(t, tr_check(tr), "")
+		}
+		#reverse for c in sub.cleanups do c.procedure(c.user_data)
+		delete(sub.cleanups)
+		testing.expect_value(t, tr_stopped_check(), "")
+		hits.cleanup_stopped += 1
+	}
+	testing.expect(t, hits.line_claimed == len(TR_LINE_VERBS) && hits.line_delegated == 2 && hits.area_dispatched == 4 && hits.area_stopped == 1 && hits.dup_detected == 2 && hits.cleanup_stopped == 1, "sometimes witnesses")
 }
 
 @(private = "file")

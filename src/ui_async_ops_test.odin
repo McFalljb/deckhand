@@ -708,3 +708,152 @@ settings_open_file_waits_for_the_open_reply :: proc(t: ^testing.T) {
 	testing.expect(t, toast.err && toast.text == "Could not open skills/alpha/SKILL.md: not a full path", toast.text)
 	testing.expect(t, !ua_has_cmd(&fc.core, `"open_file"`), "nothing sent")
 }
+
+// Structural partition check: every Atlas_Op_Kind with settings_timeout != "" (atlas_op_is_settings)
+// is skipped by atlas_page_tick/atlas_ops_poll, polled by settings_page_tick (both reply and timeout),
+// single-flight guarded by atlas_op_start, and cleared by atlas_ops_clear(settings_only = true)
+// without touching non-Settings Atlas ops.
+@(test)
+settings_ops_partition_and_polling_invariants :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	saved_spage := spage
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_cur := state.current_session
+	toast = {}
+	spage = {}
+	state.current_session = 0
+	defer {
+		sp_sections_set_str(&sp_agy_add.err, "")
+		sp_sections_set_str(&sp_overlays.err, "")
+		sp_sections_set_str(&sp_inst_propose.err, "")
+		sp_sections_set_str(&sp_skill.new_err, "")
+		sp_sections_set_str(&sp_pol.err, "")
+		toast_clear()
+		toast = saved_toast
+		spage = saved_spage
+		app.redraw = saved_redraw
+		state.current_session = saved_cur
+	}
+
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	// Clean ops before tk_fake_client_done frees client.results/abandoned.
+	defer {
+		atlas_page_cleanup()
+		settings_page_async_clear(abandon = false)
+	}
+
+	// Partition census + ordering witness: Overlay_Load must poll before Overlay_Mutate so a
+	// follow-up reload started by Overlay_Mutate is never timed out in the same tick.
+	settings_count := 0
+	atlas_count := 0
+	for kind in Atlas_Op_Kind {
+		if atlas_op_is_settings(kind) do settings_count += 1
+		else do atlas_count += 1
+	}
+	testing.expect(t, settings_count > 0 && atlas_count > 0, "both Settings and non-Settings Atlas_Op_Kind partitions must be non-empty")
+	testing.expect(t, int(Atlas_Op_Kind.Overlay_Load) < int(Atlas_Op_Kind.Overlay_Mutate), "Overlay_Load must precede Overlay_Mutate in poll order")
+
+	enqueue_fake :: proc(kind: Atlas_Op_Kind, req_id: string, heap: runtime.Allocator) {
+		if atlas_page.ops == nil {
+			atlas_page.ops = make([dynamic]Atlas_Async_Op, 0, len(Atlas_Op_Kind), heap)
+		}
+		append(&atlas_page.ops, Atlas_Async_Op{
+			kind = kind,
+			async = Client_Async{
+				active  = true,
+				req_id  = strings.clone(req_id, heap),
+				sock    = rawptr(client.sock),
+				sent_at = time.tick_now(),
+			},
+		})
+	}
+
+	// 1. Every Settings op is skipped by atlas_page_tick() (and atlas_ops_poll()) even when ready
+	//    or expired, and IS polled and completed by settings_page_tick() even off-page.
+	for kind in Atlas_Op_Kind {
+		if !atlas_op_is_settings(kind) do continue
+		req_id := fmt.tprintf("ua-set-reply-%d", int(kind))
+		enqueue_fake(kind, req_id, heap)
+		client.results[strings.clone(req_id, heap)] = core.Result{
+			ok    = false,
+			error = strings.clone("probe failure", heap),
+		}
+	}
+	testing.expect_value(t, len(atlas_page.ops), settings_count)
+	testing.expect(t, !atlas_page_tick(), "atlas_page_tick must skip every Settings op")
+	testing.expect(t, !atlas_ops_poll(timeout = 0), "atlas_ops_poll(section=nil) must skip every Settings op")
+	for kind in Atlas_Op_Kind {
+		if !atlas_op_is_settings(kind) do continue
+		testing.expectf(t, atlas_op_in_flight(kind), "Settings op %v must stay in flight after atlas_page_tick", kind)
+	}
+	testing.expect_value(t, len(atlas_page.ops), settings_count)
+
+	testing.expect(t, !settings_page_shown(), "Settings is hidden")
+	testing.expect(t, settings_page_tick(), "settings_page_tick must poll every Settings op off-page")
+	for kind in Atlas_Op_Kind {
+		if !atlas_op_is_settings(kind) do continue
+		req_id := fmt.tprintf("ua-set-reply-%d", int(kind))
+		testing.expectf(t, !atlas_op_in_flight(kind), "Settings op %v must be drained by settings_page_tick", kind)
+		testing.expectf(t, !(req_id in client.results), "Settings op %v reply must be consumed", kind)
+	}
+	testing.expect_value(t, len(atlas_page.ops), 0)
+
+	// 2. Timeout path: every Settings op times out via settings_page_tick(0) and abandons its req_id,
+	//    while a non-Settings Atlas op is left untouched by off-page settings_page_tick(0).
+	for kind in Atlas_Op_Kind {
+		if !atlas_op_is_settings(kind) do continue
+		enqueue_fake(kind, fmt.tprintf("ua-set-to-%d", int(kind)), heap)
+	}
+	enqueue_fake(.Policy_Check, "ua-atlas-keep", heap)
+	testing.expect(t, settings_page_tick(timeout = 0), "settings_page_tick(0) timed out Settings ops")
+	for kind in Atlas_Op_Kind {
+		if !atlas_op_is_settings(kind) do continue
+		req_id := fmt.tprintf("ua-set-to-%d", int(kind))
+		testing.expectf(t, !atlas_op_in_flight(kind), "Settings op %v must time out in settings_page_tick(0)", kind)
+		testing.expectf(t, req_id in client.abandoned, "Settings op %v req_id must be abandoned on timeout", kind)
+	}
+	testing.expect(t, atlas_op_in_flight(.Policy_Check), "non-Settings Atlas op must not be polled by off-page settings_page_tick")
+	testing.expect(t, atlas_ops_poll(timeout = 0), "atlas_ops_poll drains non-Settings Atlas op")
+	testing.expect(t, !atlas_op_in_flight(.Policy_Check), "non-Settings Atlas op drained by atlas_ops_poll")
+	testing.expect_value(t, len(atlas_page.ops), 0)
+
+	// 3. Single-flight guard in atlas_op_start rejects duplicate dispatch for every Settings op.
+	for kind in Atlas_Op_Kind {
+		if !atlas_op_is_settings(kind) do continue
+		enqueue_fake(kind, fmt.tprintf("ua-set-sf-%d", int(kind)), heap)
+		testing.expectf(t, !atlas_op_start(kind, core.Mod_Check{}), "atlas_op_start must enforce single-flight for Settings op %v", kind)
+	}
+	testing.expect_value(t, len(atlas_page.ops), settings_count)
+	atlas_ops_clear(abandon = false, settings_only = true)
+	testing.expect_value(t, len(atlas_page.ops), 0)
+
+	// 4. Exhaustive settings_only clear: enqueue every Atlas_Op_Kind (Settings + non-Settings);
+	//    atlas_ops_clear(abandon = true, settings_only = true) must clear & abandon every Settings op
+	//    while preserving every non-Settings Atlas op untouched.
+	for kind in Atlas_Op_Kind {
+		enqueue_fake(kind, fmt.tprintf("ua-clr-%d", int(kind)), heap)
+	}
+	testing.expect_value(t, len(atlas_page.ops), len(Atlas_Op_Kind))
+	atlas_ops_clear(abandon = true, settings_only = true)
+	testing.expect_value(t, len(atlas_page.ops), atlas_count)
+	for kind in Atlas_Op_Kind {
+		req_id := fmt.tprintf("ua-clr-%d", int(kind))
+		if atlas_op_is_settings(kind) {
+			testing.expectf(t, !atlas_op_in_flight(kind), "settings_only clear must remove Settings op %v", kind)
+			testing.expectf(t, req_id in client.abandoned, "settings_only clear(abandon=true) must abandon Settings op %v", kind)
+		} else {
+			testing.expectf(t, atlas_op_in_flight(kind), "settings_only clear must preserve non-Settings op %v", kind)
+			testing.expectf(t, !(req_id in client.abandoned), "settings_only clear must not abandon non-Settings op %v", kind)
+		}
+	}
+	atlas_ops_clear(abandon = false)
+	testing.expect_value(t, len(atlas_page.ops), 0)
+	testing.expect(t, atlas_page.ops == nil, "full clear frees backing slice")
+
+	client.sock = nil
+}

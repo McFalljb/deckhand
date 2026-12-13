@@ -76,25 +76,47 @@ Run_Status :: enum u8 {
 changes_kill_grace := 2 * time.Second
 
 // argv[0] is looked up on PATH. stderr goes to the output with
-// merge_stderr, else nowhere.
-run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64 << 20, merge_stderr := false, stop: ^bool = nil, loc := #caller_location) -> (out: string, status: Run_Status) {
+// merge_stderr, else nowhere. env_vars == nil inherits posix.environ.
+run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64 << 20, merge_stderr := false, stop: ^bool = nil, env_vars: []string = nil, loc := #caller_location) -> (out: string, status: Run_Status) {
+	if len(argv) == 0 do return "", .Start_Failed
 	when ODIN_TEST do test_guard_argv("run_group", argv, loc, allow_tools = true)
 	// everything the child needs, before it starts
 	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
 	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-	pipe_out: [2]posix.FD
-	if posix.pipe(&pipe_out) != .OK do return "", .Start_Failed
-	defer posix.close(pipe_out[0])
-	// stdin: the input from a pipe (written below; small) or /dev/null
-	pipe_in: [2]posix.FD = {-1, -1}
-	null_fd := posix.open("/dev/null", {.RDWR, .CLOEXEC})
-	defer if null_fd >= 0 do posix.close(null_fd)
-	if input != "" && posix.pipe(&pipe_in) != .OK {
-		posix.close(pipe_out[1])
-		return "", .Start_Failed
+	envp := posix.environ
+	if env_vars != nil {
+		cenv := make([]cstring, len(env_vars) + 1, context.temp_allocator)
+		for e, i in env_vars do cenv[i] = strings.clone_to_cstring(e, context.temp_allocator)
+		envp = raw_data(cenv)
 	}
-	// our ends never reach the child: it must see EOF on stdin when we close ours
-	for fd in ([4]posix.FD{pipe_out[0], pipe_out[1], pipe_in[0], pipe_in[1]}) do cloexec(fd)
+	null_fd := posix.open("/dev/null", {.RDWR, .CLOEXEC})
+	if null_fd < 0 do return "", .Start_Failed
+	defer posix.close(null_fd)
+	// Open pipes + set FD_CLOEXEC under exclusive fork_lock so no concurrent spawn can inherit pipe ends.
+	pipe_out: [2]posix.FD = {-1, -1}
+	pipe_in: [2]posix.FD = {-1, -1}
+	pipes_ok := false
+	sync.rw_mutex_lock(&fork_lock)
+	if posix.pipe(&pipe_out) == .OK {
+		pipes_ok = posix.fcntl(pipe_out[0], .SETFD, i32(posix.FD_CLOEXEC)) >= 0 &&
+		           posix.fcntl(pipe_out[1], .SETFD, i32(posix.FD_CLOEXEC)) >= 0
+		if pipes_ok && input != "" {
+			if posix.pipe(&pipe_in) == .OK {
+				pipes_ok = posix.fcntl(pipe_in[0], .SETFD, i32(posix.FD_CLOEXEC)) >= 0 &&
+				           posix.fcntl(pipe_in[1], .SETFD, i32(posix.FD_CLOEXEC)) >= 0
+			} else {
+				pipes_ok = false
+			}
+		}
+		if !pipes_ok {
+			for fd in ([4]posix.FD{pipe_out[0], pipe_out[1], pipe_in[0], pipe_in[1]}) {
+				if fd >= 0 do posix.close(fd)
+			}
+		}
+	}
+	sync.rw_mutex_unlock(&fork_lock)
+	if !pipes_ok do return "", .Start_Failed
+	defer posix.close(pipe_out[0])
 	attr, fa: [512]u8 // opaque (a pointer on macOS, a struct elsewhere)
 	posix_spawnattr_init(&attr)
 	defer posix_spawnattr_destroy(&attr)
@@ -107,7 +129,7 @@ run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64
 	posix_spawn_file_actions_adddup2(&fa, i32(merge_stderr ? pipe_out[1] : null_fd), 2)
 	pid: posix.pid_t
 	sync.rw_mutex_shared_lock(&fork_lock) // fork_lock, pty.odin
-	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), posix.environ)
+	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), envp)
 	sync.rw_mutex_shared_unlock(&fork_lock)
 	posix.close(pipe_out[1])
 	if input != "" do posix.close(pipe_in[0])
@@ -124,16 +146,22 @@ run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64
 	deadline := time.tick_now()._nsec + i64(timeout)
 	buf: [16 << 10]u8
 	open := true
+	read_err := false
 	exited := false
-	wstatus: i32
 	status = .Ok
 	for {
 		if open {
 			pfd := [1]posix.pollfd{{fd = pipe_out[0], events = {.IN}}}
 			if posix.poll(&pfd[0], 1, 50) > 0 {
 				n := posix.read(pipe_out[0], &buf[0], len(buf))
-				if n <= 0 {
+				if n == 0 {
 					open = false
+				} else if n < 0 {
+					eno := posix.errno()
+					if eno != .EINTR && eno != .EAGAIN {
+						read_err = true
+						open = false
+					}
 				} else {
 					room := cap - strings.builder_len(b)
 					strings.write_bytes(&b, buf[:min(int(n), max(room, 0))])
@@ -146,26 +174,34 @@ run_group :: proc(argv: []string, timeout: time.Duration, input := "", cap := 64
 		} else {
 			time.sleep(20 * time.Millisecond)
 		}
-		if !exited && posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
+		if !exited {
+			si: posix.siginfo_t
+			wr := posix.waitid(.P_PID, posix.id_t(pid), &si, {.EXITED, .NOHANG, .NOWAIT})
+			if wr == 0 && si.si_pid == pid do exited = true
+		}
 		if exited && !open do break
 		if (stop != nil && sync.atomic_load(stop)) || time.tick_now()._nsec > deadline {
 			status = .Timed_Out
 			break
 		}
 	}
+	wstatus: i32
 	if status == .Too_Big || status == .Timed_Out {
-		// the group: git and whatever it started
+		// the group: git and whatever it started; pid stays unreaped until after SIGKILL so PGID cannot be reused.
 		posix.killpg(pid, .SIGTERM)
 		grace_end := time.tick_now()._nsec + i64(changes_kill_grace)
 		for !exited && time.tick_now()._nsec < grace_end {
-			if posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
+			si: posix.siginfo_t
+			wr := posix.waitid(.P_PID, posix.id_t(pid), &si, {.EXITED, .NOHANG, .NOWAIT})
+			if wr == 0 && si.si_pid == pid do exited = true
 			else do time.sleep(20 * time.Millisecond)
 		}
 		posix.killpg(pid, .SIGKILL) // the rest of the group (hooks that ignore TERM)
-		if !exited do posix.waitpid(pid, &wstatus, {})
+		for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
 		return strings.to_string(b), status
 	}
-	if !(posix.WIFEXITED(wstatus) && posix.WEXITSTATUS(wstatus) == 0) do status = .Failed
+	for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
+	if read_err || !(posix.WIFEXITED(wstatus) && posix.WEXITSTATUS(wstatus) == 0) do status = .Failed
 	return strings.to_string(b), status
 }
 

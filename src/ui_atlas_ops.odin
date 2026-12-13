@@ -695,10 +695,16 @@ atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
 	op.arg2 = ""
 }
 
+// Single declarative source of truth for Settings section actions (polled by settings_page_tick,
+// skipped by atlas_page_tick, cleared by settings_only, and single-flight in atlas_op_start).
+atlas_op_is_settings :: proc(kind: Atlas_Op_Kind) -> bool {
+	return atlas_op_spec(kind).settings_timeout != ""
+}
+
 atlas_ops_clear :: proc(abandon := false, settings_only := false) {
 	for i := len(atlas_page.ops) - 1; i >= 0; i -= 1 {
 		op := &atlas_page.ops[i]
-		if settings_only && atlas_op_spec(op.kind).settings_timeout == "" do continue
+		if settings_only && !atlas_op_is_settings(op.kind) do continue
 		atlas_op_free_fields(op, abandon = abandon)
 		ordered_remove(&atlas_page.ops, i)
 	}
@@ -930,11 +936,13 @@ atlas_background_timeout :: proc(kind: Atlas_Op_Kind) {
 }
 
 atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false, now := false) -> bool {
+	spec := atlas_op_spec(kind)
 	// Native removal checks only other removals by source path, not skills by name.
 	if kind == .Skill_Remove && arg1 == "native" {
 		if atlas_op_in_flight(kind, key) do return false
-	} else if len(atlas_page.ops) > 0 && atlas_group_mutating(atlas_op_spec(kind).row, key) {
-		return false
+	} else if len(atlas_page.ops) > 0 {
+		if atlas_op_is_settings(kind) && atlas_op_in_flight(kind) do return false
+		if atlas_group_mutating(spec.row, key) do return false
 	}
 	heap := runtime.heap_allocator()
 	key_t := strings.clone(key, context.temp_allocator)
@@ -947,7 +955,7 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 			atlas_load_str_set(&sp_pol.err, err)
 			return false
 		}
-		if atlas_op_spec(kind).settings_timeout != "" {
+		if atlas_op_is_settings(kind) {
 			return atlas_op_apply(kind, {error = err}, key_t, arg1_t, arg2_t, uval, bval)
 		}
 		if kind == .Memory_Curate {
@@ -957,7 +965,7 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 		} else if kind == .Memory_Write_Update {
 			atlas_load_str_set(&atlas_page.mem_edit_err, err)
 		}
-		if !atlas_op_spec(kind).silent_err {
+		if !spec.silent_err {
 			toast_show(err, err = true)
 		}
 		app.redraw = true
@@ -966,7 +974,7 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 	if kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo {
 		atlas_cases_watch_discard()
 		atlas_cases_revoke_evidence()
-	} else if .Cases in atlas_op_spec(kind).invalidates {
+	} else if .Cases in spec.invalidates {
 		atlas_cases_watch_discard()
 		atlas_cases.list.observed_tick_ns = 0
 	}
@@ -997,7 +1005,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 	i := 0
 	for i < len(atlas_page.ops) {
 		kind := atlas_page.ops[i].kind
-		if section != nil ? section != kind : atlas_op_spec(kind).settings_timeout != "" {
+		if section != nil ? section != kind : atlas_op_is_settings(kind) {
 			i += 1
 			continue
 		}

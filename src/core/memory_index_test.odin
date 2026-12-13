@@ -31,11 +31,11 @@ Mem_Cleanup :: struct {
 	alloc:                   runtime.Allocator,
 }
 
-// LIFO: free temp_allocator LAST; bump claude_accounts_gen AFTER env/home restore;
+// LIFO: bump claude_accounts_gen AFTER env/home restore;
 // join workers and free test-owned State slices BEFORE restoring prior State.
+// Callers register free_all(context.temp_allocator) once at @(test) entry so it runs LAST.
 @(private = "file")
 mem_home :: proc(t: ^testing.T, tag: string) -> Mem_Home {
-	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	h := Mem_Home{home = tk_atlas_dirs(t, tag)}
 	h.pi = fmt.tprintf("%s/pi", h.root)
 	h.claude = fmt.tprintf("%s/claude", h.root)
@@ -204,6 +204,7 @@ test_zstd_wrap_raw :: proc(payload: []u8, allocator := context.temp_allocator) -
 
 @(test)
 memory_index_scoping_redaction_and_security :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	testing.expect_value(t, MEMORY_SCHEMA_VERSION, "12")
 	h := mem_home(t, "sec")
 	notes, proj1, proj2, pi_agent := h.notes, h.alpha, h.beta, h.pi
@@ -381,14 +382,17 @@ memory_index_scoping_redaction_and_security :: proc(t: ^testing.T) {
 	rs2 := run_command(Memory_Search{query = "cobalt_second_section_val"}, ui)
 	testing.expect(t, rs1.ok && strings.contains(rs1.data, "zephyr_first_section_body") && !strings.contains(rs1.data, "cobalt_second_section_val"))
 	testing.expect(t, rs2.ok && strings.contains(rs2.data, "cobalt_second_section_val") && !strings.contains(rs2.data, "zephyr_first_section_body"))
-	for tc in ([]struct{q, secret: string, before, after: int}{
-		{"pem_rotation_marker_99", "MIIEowIBAAKCAQEA", 5, 50},
-		{"unclosed_pem_canary_906", "MIIEowIBAAKCAQEAunclosedsecretbody906", 0, 0},
+	for tc in ([]struct{q: string, secrets: []string, before, after: int}{
+		{"pem_rotation_marker_99", {"MIIEowIBAAKCAQEA"}, 5, 50},
+		{"unclosed_pem_canary_906", {"MIIEowIBAAKCAQEAunclosedsecretbody906", "MoreUnclosedKeyMaterial906"}, 0, 0},
 	}) {
 		rp := run_command(Memory_Search{query = tc.q}, ui)
-		testing.expect(t, rp.ok && !strings.contains(rp.data, tc.secret) && strings.contains(rp.data, "[REDACTED PRIVATE KEY]"))
+		testing.expect(t, rp.ok && strings.contains(rp.data, "[REDACTED PRIVATE KEY]"))
 		ro := run_command(Memory_Open{id = mem_id(t, {query = tc.q}, ui), before = tc.before, after = tc.after}, ui)
-		testing.expect(t, ro.ok && !strings.contains(ro.data, tc.secret) && strings.contains(ro.data, "[REDACTED PRIVATE KEY]"))
+		testing.expect(t, ro.ok && strings.contains(ro.data, "[REDACTED PRIVATE KEY]"))
+		for sec in tc.secrets {
+			testing.expect(t, !strings.contains(rp.data, sec) && !strings.contains(ro.data, sec))
+		}
 	}
 	r_sk := run_command(Memory_Open{id = mem_id(t, {query = "canary rollout", kind = "skill"}, panel1), before = 1, after = 1}, panel1)
 	testing.expect(t, r_sk.ok && strings.contains(r_sk.data, "Line 2 context before") && strings.contains(r_sk.data, "Line 4 context after"))
@@ -472,11 +476,13 @@ memory_index_scoping_redaction_and_security :: proc(t: ^testing.T) {
 	mstr := string(mdata)
 	testing.expect(t, merr == nil && strings.contains(mstr, `"op":"rebuild"`) && strings.contains(mstr, `"op":"search"`) && strings.contains(mstr, `"op":"open"`) && !strings.contains(mstr, "alpha_zeppelin_token"))
 
-	// P0: access-token.txt inside pi_agent_dir when notes root == pi_agent_dir is excluded.
+	// P0: access-token.txt inside pi_agent_dir when notes root == pi_agent_dir is excluded (with benign sibling positive control).
 	state.settings.home_dir = pi_agent
 	claude_accounts_gen += 1
 	testing.expect(t, tk_write(fmt.tprintf("%s/memory/access-token.txt", pi_agent), "PI_AGENT_ACCESS_TOKEN_CANARY_901\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/memory/benign.txt", pi_agent), "PI_AGENT_BENIGN_CANARY_901\n"))
 	mem_rebuild(t, ui)
+	mem_hits(t, {query = "PI_AGENT_BENIGN_CANARY_901"}, ui, 1)
 	mem_hits(t, {query = "PI_AGENT_ACCESS_TOKEN_CANARY_901"}, ui, 0)
 }
 
@@ -484,6 +490,7 @@ memory_index_scoping_redaction_and_security :: proc(t: ^testing.T) {
 
 @(test)
 memory_index_edits_scratch_and_codex_hardening :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	// A. Markdown heading shift, PEM line preservation, fence project label, in-place rewrite, flaky chmod, 25x24KB scratch arena bound.
 	{
 		h := mem_home(t, "edits")
@@ -751,6 +758,7 @@ memory_index_edits_scratch_and_codex_hardening :: proc(t: ^testing.T) {
 
 @(test)
 memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	context.allocator = runtime.heap_allocator()
 	h := mem_home(t, "atlas")
 	ddir, notes, proj_a, proj_b := h.data_root, h.notes, h.alpha, h.beta
@@ -896,6 +904,7 @@ memory_index_atlas_unlock_and_cross_project :: proc(t: ^testing.T) {
 
 @(test)
 memory_index_search_ranking_retention_and_migration :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	ui, ctl := Caller{kind = .UI}, Caller{kind = .Control}
 
 	// A. Cold indexing flag, date filter (`since`), incremental modify + delete.
@@ -1142,6 +1151,7 @@ mem_test_fin_events: [dynamic]Finished_Event
 
 @(test)
 memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	ui := Caller{kind = .UI}
 
 	// A. Async fire-and-forget + pending request_id ordering + non-blocking concurrent search.
@@ -1200,7 +1210,12 @@ memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
 
 	// B. Self-healing v4 migration, policy suggestion via memory_sync_tick, and periodic auto-sync interval gating.
 	{
-		testing.cleanup(t, proc(_: rawptr) { ledger_reset(); _ = pending_proposals_refresh() }, nil)
+		testing.cleanup(t, proc(_: rawptr) {
+			context.allocator = runtime.heap_allocator()
+			ledger_reset()
+			pending_proposals_reset_cache_for_test()
+			_ = pending_proposals_refresh()
+		}, nil)
 		h := mem_home(t, "self-heal")
 		pi_sess, repo := fmt.tprintf("%s/sessions/demo", h.pi), h.alpha
 		old_auto := autotest_active; defer { autotest_active = old_auto }; autotest_active = false
@@ -1296,6 +1311,7 @@ memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
 
 @(test)
 memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	// A. Prospective tool_fact_start_ms, frozen V1 0x54c1 wire value, no string leaks, expiry prune & downgrade column drops.
 	{
 		context.allocator = runtime.heap_allocator()

@@ -27,13 +27,13 @@ Rl_Cleanup :: struct {
 
 @(private = "file")
 rl_env :: proc(t: ^testing.T, tag: string) -> Review_Env {
-	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	test_alloc := context.allocator
 	h := tk_atlas_dirs(t, tag)
 	env := Review_Env{h, fmt.tprintf("%s/claude", h.root), fmt.tprintf("%s/pi", h.root), fmt.tprintf("%s/codex", h.root)}
 	for dir in ([]string{env.notes, env.data_root, env.claude, env.pi, env.codex}) do _ = os.make_directory_all(dir)
-	// LIFO: temp_allocator freed LAST; pending_proposals refreshed AFTER tk_atlas_use restores state/home/env;
+	// LIFO: pending_proposals refreshed AFTER tk_atlas_use restores state/home/env;
 	// inner cleanup joins/resets workers and frees test-allocated State fields FIRST.
+	// Callers register free_all(context.temp_allocator) once at @(test) entry so it runs LAST.
 	testing.cleanup(t, proc(_: rawptr) {
 		context.allocator = runtime.heap_allocator()
 		pending_proposals_reset_cache_for_test()
@@ -43,6 +43,7 @@ rl_env :: proc(t: ^testing.T, tag: string) -> Review_Env {
 	tk_env(t, "CLAUDE_CONFIG_DIR", env.claude)
 	tk_env(t, "PI_CODING_AGENT_DIR", env.pi)
 	tk_env(t, "CODEX_HOME", env.codex)
+	tk_env_unset(t, "COPILOT_HOME")
 
 	heap := runtime.heap_allocator()
 	saved := new_clone(Rl_Cleanup{
@@ -193,6 +194,7 @@ rl_scan_run_file :: proc(env: Review_Env, rel, needle: string) -> (string, bool)
 
 @(test)
 review_invariants_papercuts_and_breaker :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	// A. Valid packets pass; 23 corrupt digest/inventory/job_spec/circuit_status states fail non-vacuously.
 	valid_dig := Review_Digest_Data{digest_text = REVIEW_DIGEST_FENCE_START + "\nsession=s1 harness=pi project=p signals=0\n" + REVIEW_DIGEST_FENCE_END}
 	valid_inv := REVIEW_INVENTORY_FENCE_START + "\n## Loaded Memory Capacity\n" + REVIEW_INVENTORY_FENCE_END
@@ -246,7 +248,8 @@ review_invariants_papercuts_and_breaker :: proc(t: ^testing.T) {
 		{ context.allocator = runtime.heap_allocator(); pending_proposals_reset_cache_for_test(); _ = pending_proposals_refresh() }
 		testing.expect_value(t, pending_proposals_count_fast(), 0)
 		sub_t: testing.T
-		sub_t.cleanups = make([dynamic]testing.Internal_Cleanup, context.temp_allocator)
+		sub_t.cleanups = make([dynamic]testing.Internal_Cleanup, runtime.heap_allocator())
+		defer delete(sub_t.cleanups)
 		_ = rl_env(&sub_t, "rl-td-inner")
 		atlas_health_record_outcome("test/review-model", "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
 		_, _, serr := pending_proposals_stage({kind = "triggered_lesson", signature = "sig-td-1", trigger_kind = "err_sig", trigger_key = "bash:td_err", summary = "td", mem_text = "Run checks.", mem_kind = "lesson"}, context.temp_allocator)
@@ -340,6 +343,7 @@ review_invariants_papercuts_and_breaker :: proc(t: ^testing.T) {
 
 @(test)
 review_digest_harnesses_signals_and_bounds :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	env := rl_env(t, "rl-dig")
 	secret_canary := "ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"
 	pi_uuid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -589,6 +593,7 @@ review_digest_harnesses_signals_and_bounds :: proc(t: ^testing.T) {
 
 @(test)
 review_inventory_acl_and_model_contracts :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	env := rl_env(t, "rl-inv-acl")
 	ui, web := Caller{kind = .UI}, Caller{kind = .UI, web = true}
 
@@ -715,6 +720,7 @@ review_inventory_acl_and_model_contracts :: proc(t: ^testing.T) {
 
 @(test)
 review_launcher_budget_lifecycle_and_shutdown :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	env := rl_env(t, "rl-job-bud")
 	ui := Caller{kind = .UI}
 	tr_path := fmt.tprintf("%s/launcher.jsonl", env.claude)
@@ -872,6 +878,7 @@ review_launcher_budget_lifecycle_and_shutdown :: proc(t: ^testing.T) {
 
 @(test)
 review_typed_proposals_routing_dedup_and_refs :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	env := rl_env(t, "rl-prop")
 	ui := Caller{kind = .UI}
 	sk_canary := "sk-proj-secret1234567890abcdef"
@@ -984,6 +991,7 @@ review_typed_proposals_routing_dedup_and_refs :: proc(t: ^testing.T) {
 
 @(test)
 review_target_selection_taint_and_harness_health :: proc(t: ^testing.T) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
 	// A. Target selection (empty-target picker + 8 /learn target modes) & caller taint matrix.
 	{
 		env := rl_env(t, "rl-tgt")

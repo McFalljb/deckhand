@@ -1100,12 +1100,13 @@ shutdown_and_idle_exit :: proc(t: ^testing.T) {
 	// 3. Idle exit with no core/terms unlinks socket; with a live term waits until it ends.
 	icfg := test_cfg()
 	icfg.run_dir, icfg.idle_exit = run, 80 * time.Millisecond
+	start = time.tick_now() // before holder_new() sets h3.idle_since so setup/scheduling latency cannot trip the lower bound
 	h3 := hl_holder(t, icfg)
 	if h3 == nil do return
 	path3 := strings.clone(h3.sock_path, context.temp_allocator)
-	start = time.tick_now()
 	for !h3.done && time.tick_since(start) < time.Second do holder_step(h3, 20)
-	testing.expect(t, h3.done && time.tick_since(start) >= 70 * time.Millisecond && !os.exists(path3))
+	elapsed := time.tick_since(start)
+	testing.expectf(t, h3.done && elapsed >= icfg.idle_exit && !os.exists(path3), "done=%v elapsed=%v want>=%v exists=%v", h3.done, elapsed, icfg.idle_exit, os.exists(path3))
 	hits += {.Idle_Empty_Unlinked}
 
 	icfg.run_dir = ""

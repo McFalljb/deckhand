@@ -870,7 +870,7 @@ loop_owner_attempts :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_fix_pr(id, 2, lf_pr(4, lf_sha("a"), 401), "core"), "")
 	f: Atlas_Wire_Finding
 	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
-	testing.expect(t, f.status == "fixing" && len(f.actions) == 0 && f.merge_ready_reason == "over 400 changed lines")
+	testing.expect(t, f.status == "fixing" && strings.join(f.actions, ",", context.temp_allocator) == "merge_preview" && f.merge_ready_reason == "over 400 changed lines")
 	testing.expect_value(t, lf_merged(id, lf_sha("b"), NOW), "")
 	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
 	testing.expect(t, f.status == "merged" && f.merge_ready_reason == "" && len(f.actions) == 1 && f.actions[0] == "untracked")

@@ -830,12 +830,13 @@ loop_fix_lane_start :: proc(
 	worker_fn: Loop_Fix_Worker_Fn = nil,
 	now_override: i64 = 0,
 	allocator := context.temp_allocator,
+	caller_resolved := false,
 ) -> (job: Loop_Fix_Job, err: string) {
-	if !loop_owner_caller_ok(caller) {
+	if !loop_owner_caller_ok(caller, caller_resolved) {
 		return {}, "only the owner on Mac or paired phone may start a fix or revert"
 	}
 	now := now_override > 0 ? now_override : loop_now()
-	actor := loop_owner_actor(caller)
+	actor := loop_owner_actor(caller, caller_resolved)
 
 	// Step 1: Read-only pre-validation outside mutex (slow git repo resolution + safety scan).
 	f_pre, fpre_ok := loop_finding_get(finding_id, context.temp_allocator)
@@ -850,7 +851,7 @@ loop_fix_lane_start :: proc(
 		return {}, "a fix or revert is already under way"
 	}
 
-	resolved, rerr := loop_repo_resolve(f_pre.repo, projects, remote_fn, context.temp_allocator)
+	resolved, rerr := loop_repo_resolve(f_pre.repo, projects, remote_fn, context.temp_allocator, projects_snapshot = caller_resolved)
 	if rerr != "" do return {}, rerr
 
 	if serr := loop_fix_scan_finding(f_pre); serr != "" {
@@ -1406,15 +1407,16 @@ loop_fix_lane_stop :: proc(
 	caller: Caller,
 	now_override: i64 = 0,
 	allocator := context.temp_allocator,
+	caller_resolved := false,
 ) -> (job: Loop_Fix_Job, err: string) {
-	if !loop_owner_caller_ok(caller) {
+	if !loop_owner_caller_ok(caller, caller_resolved) {
 		return {}, "only the owner on Mac or paired phone may stop a fix or revert"
 	}
 	if finding_v == 0 {
 		return {}, "finding version is required"
 	}
 	now := now_override > 0 ? now_override : loop_now()
-	actor := loop_owner_actor(caller)
+	actor := loop_owner_actor(caller, caller_resolved)
 
 	sync.guard(&loop_fix_store.mu)
 	loop_fix_lanes_load_locked()
@@ -1459,6 +1461,39 @@ loop_fix_lane_stop :: proc(
 		}
 	}
 	return {}, ""
+}
+
+// Marks a still-.Running lane as .Failed when its background worker exits without opening a PR
+// (e.g. non-zero exit or timeout). Never deletes partial worktree files and never mutates a lane
+// that already transitioned to .PR_Open, .Stopped, .Failed, or .Done.
+@(private = "package")
+loop_fix_lane_mark_failed :: proc(finding_id: string, attempt_n: int, blocker: string, now_override: i64 = 0) {
+	now := now_override > 0 ? now_override : loop_now()
+	sync.guard(&loop_fix_store.mu)
+	loop_fix_lanes_load_locked()
+	if loop_fix_store.snap.load_error != "" do return
+	idx := -1
+	#reverse for j, i in loop_fix_store.snap.lanes {
+		if j.finding_id == finding_id && j.attempt_n == attempt_n {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || loop_fix_store.snap.lanes[idx].phase != .Running do return
+	if f, fok := loop_finding_get(finding_id, context.temp_allocator); fok {
+		k := loop_finding_open_attempt(f)
+		if k >= 0 && f.attempts[k].n == attempt_n {
+			_ = loop_fix_end(finding_id, f.v, "failed", "core")
+		}
+	}
+	list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
+	copy(list, loop_fix_store.snap.lanes)
+	list[idx].phase = .Failed
+	b := strings.trim_space(blocker)
+	if len(b) > 200 do b = b[:200]
+	list[idx].blocker = b != "" ? b : "worker exited before opening a PR"
+	list[idx].updated_at = max(now, list[idx].started_at)
+	_ = loop_fix_lanes_commit_locked(list)
 }
 
 // Crash recovery on restart:

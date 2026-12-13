@@ -22,6 +22,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.type == "notify_post" do return false
 	if caller.job_run != 0 && job_command_type(s.type) do return false // a job run's connection (jobs_control.odin)
 	if s.who == .User_Here && caller_from_hub(caller) do return false
+	if loop_owner_only_cmd_type(s.type) && caller_from_hub(caller) do return false
 	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
 	if s.who == .Report && pi_report_refused(caller) do return false
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
@@ -36,6 +37,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if caller.web && !web_may_run(s.type, s.who) do return false
+	if loop_owner_only_cmd_type(s.type) && caller.hub do return false
 	if s.who == .Report && (caller.hub || caller.web) do return false // a pi tab's reports (pi_report_refused)
 	return true
 }
@@ -626,6 +628,9 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "loop_findings_list", example = `{"type":"loop_findings_list","include_closed":true}`},
 	{type = "loop_finding_get", example = `{"type":"loop_finding_get","id":"f_0123456789ab"}`},
 	{type = "loop_finding_decide", example = `{"type":"loop_finding_decide","id":"f_0123456789ab","v":1,"kind":"later"}`},
+	{type = "loop_finding_fix", example = `{"type":"loop_finding_fix","id":"f_0123456789ab","v":1,"action":"fix"}`},
+	{type = "loop_finding_merge_preview", example = `{"type":"loop_finding_merge_preview","id":"f_0123456789ab","v":2}`},
+	{type = "loop_finding_merge_confirm", example = `{"type":"loop_finding_merge_confirm","id":"f_0123456789ab","v":2,"merge_token":"0123456789abcdef"}`},
 	{type = "atlas_cases_list", example = `{"type":"atlas_cases_list","status":"observed","limit":50}`},
 	{type = "atlas_case_get", example = `{"type":"atlas_case_get","case_id":"case_pc_0123456789ab"}`},
 	{type = "atlas_case_mute", example = `{"type":"atlas_case_mute","case_id":"case_pc_0123456789ab","days":30,"reason":"known noise"}`},

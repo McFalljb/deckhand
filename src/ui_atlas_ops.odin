@@ -10,6 +10,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:strings"
+import "core:sync"
 import "core:time"
 import "core"
 
@@ -128,8 +129,13 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Reject,
 	Rule_Prune,
 	Health_Retry, // the Harness Health banner's Retry (ui_atlas_banner.odin)
-	// Cases (ui_atlas_cases.odin, ui_atlas_fix_session.odin: atlas_cases_op_spec)
+	// Cases & Findings (ui_atlas_cases.odin, ui_atlas_fix_session.odin: atlas_cases_op_spec)
 	Finding_Decide,
+	Finding_Fix,
+	Finding_Stop,
+	Finding_Merge_Preview,
+	Finding_Merge_Confirm,
+	Finding_Revert,
 	Case_Mute,
 	Case_Unmute,
 	Case_Issue_Draft,
@@ -158,14 +164,17 @@ Atlas_Op_Kind :: enum u8 {
 }
 
 Atlas_Async_Op :: struct {
-	kind:      Atlas_Op_Kind,
-	async:     Client_Async,
-	await_res: bit_set[Atlas_Resource], // non-empty after ok reply while follow-up resource refresh is in flight
-	key:       string, // heap; item id / target / proposal id for per-item in-flight guards
-	arg1:      string, // heap; verb / op / label / mode
-	arg2:      string, // heap; target / summary / path
-	uval:      u64,    // change_id, etc.
-	bval:      bool,   // refresh / next_enabled / broad_projects
+	kind:          Atlas_Op_Kind,
+	async:         Client_Async,
+	pending_req:   u64,       // non-zero when Core replied pending=true and we await Finished_Event
+	pending_since: time.Tick,
+	pending_sock:  rawptr,
+	await_res:     bit_set[Atlas_Resource], // non-empty after ok reply while follow-up resource refresh is in flight
+	key:           string, // heap; item id / target / proposal id for per-item in-flight guards
+	arg1:          string, // heap; verb / op / label / mode
+	arg2:          string, // heap; target / summary / path
+	uval:          u64,    // change_id / finding version, etc.
+	bval:          bool,   // refresh / next_enabled / broad_projects
 }
 
 // Operations on the same non-empty row key interlock, including during a refresh hold.
@@ -179,6 +188,7 @@ Atlas_Op_Spec :: struct {
 	refresh_all:        bool,
 	refresh_on_err:     bool,
 	hold_until_refresh: bool, // keep derived mutating true after ok reply until invalidated resource refresh lands
+	awaits_pending:     bool, // true when Core may answer pending=true and finish via Finished_Event
 	silent_err:         bool,
 	row:                Atlas_Op_Row,
 	settings_timeout:   string, // Settings actions deliver transport errors to on_raw like failed replies
@@ -683,10 +693,64 @@ atlas_page_tick :: proc() -> bool {
 
 // ---- Non-blocking Atlas action runner (backed by Client_Async + Atlas_Op_Spec) ----
 
+// Private Finished_Event queue for long_running Atlas ops that answer pending=true.
+@(private = "file")
+atlas_ops_finished_mu: sync.Mutex
+@(private = "file")
+atlas_ops_finished: [dynamic]core.Finished_Event
+
+atlas_ops_on_event :: proc(ev: core.Event) {
+	f, ok := ev.(core.Finished_Event)
+	if !ok || f.request_id == 0 do return
+	heap := runtime.heap_allocator()
+	sync.lock(&atlas_ops_finished_mu)
+	defer sync.unlock(&atlas_ops_finished_mu)
+	if len(atlas_ops_finished) >= 32 {
+		core.result_free(atlas_ops_finished[0].result)
+		ordered_remove(&atlas_ops_finished, 0)
+	}
+	if atlas_ops_finished.allocator.procedure == nil {
+		atlas_ops_finished = make([dynamic]core.Finished_Event, 0, 4, heap)
+	}
+	append(&atlas_ops_finished, core.Finished_Event{
+		request_id = f.request_id,
+		result     = core.result_clone(f.result, heap),
+		private    = f.private,
+	})
+	app.redraw = true
+}
+
+@(private = "file")
+atlas_ops_finished_take :: proc(req_id: u64) -> (res: core.Result, ok: bool) {
+	if req_id == 0 do return {}, false
+	sync.lock(&atlas_ops_finished_mu)
+	defer sync.unlock(&atlas_ops_finished_mu)
+	for f, i in atlas_ops_finished {
+		if f.request_id != req_id do continue
+		res = core.result_clone(f.result, context.temp_allocator)
+		core.result_free(f.result)
+		ordered_remove(&atlas_ops_finished, i)
+		return res, true
+	}
+	return {}, false
+}
+
+@(private = "file")
+atlas_ops_finished_clear :: proc() {
+	sync.lock(&atlas_ops_finished_mu)
+	defer sync.unlock(&atlas_ops_finished_mu)
+	for f in atlas_ops_finished do core.result_free(f.result)
+	delete(atlas_ops_finished)
+	atlas_ops_finished = {}
+}
+
 @(private = "file")
 atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
 	heap := runtime.heap_allocator()
 	client_async_drop(&op.async, abandon = abandon)
+	op.pending_req = 0
+	op.pending_since = {}
+	op.pending_sock = nil
 	delete(op.key, heap)
 	delete(op.arg1, heap)
 	delete(op.arg2, heap)
@@ -711,6 +775,7 @@ atlas_ops_clear :: proc(abandon := false, settings_only := false) {
 	if len(atlas_page.ops) == 0 {
 		delete(atlas_page.ops)
 		atlas_page.ops = {}
+		if !settings_only do atlas_ops_finished_clear()
 	}
 }
 
@@ -753,6 +818,10 @@ atlas_rule_mutating :: proc(id: string) -> bool {
 
 atlas_subprof_mutating :: proc(pk: string) -> bool {
 	return atlas_group_mutating(.Subprof, pk)
+}
+
+atlas_finding_mutating :: proc(id: string) -> bool {
+	return atlas_group_mutating(.Finding, id)
 }
 
 atlas_weekly_mutating :: proc(id: string, change_id: u64) -> bool {
@@ -872,6 +941,8 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, refresh_on_err = true, on_done = atlas_health_retry_done}
 	case .Finding_Decide:
 		return {row = .Finding, fail_msg = "Could not record the decision", invalidates = {.Findings}, refresh_on_err = true, hold_until_refresh = true}
+	case .Finding_Fix, .Finding_Stop, .Finding_Merge_Preview, .Finding_Merge_Confirm, .Finding_Revert:
+		return atlas_cases_op_spec(kind)
 	case .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Fix_Session_Preview, .Fix_Session_Open:
 		return atlas_cases_op_spec(kind)
 	case .Skill_Purge, .Skill_Removed_Restore, .Adoption_Purge:
@@ -1028,10 +1099,37 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			i += 1
 			continue
 		}
-		status, r := client_async_poll(&atlas_page.ops[i].async, timeout)
-		if status == .Pending {
-			i += 1
-			continue
+		status: Client_Async_Status
+		r: core.Result
+		if atlas_page.ops[i].pending_req != 0 {
+			if fin, got := atlas_ops_finished_take(atlas_page.ops[i].pending_req); got {
+				status = .Done
+				r = fin
+			} else if rawptr(client.sock) != atlas_page.ops[i].pending_sock || (client.sock != nil && client.lost) {
+				status = .Lost
+			} else if time.tick_since(atlas_page.ops[i].pending_since) >= timeout {
+				status = .Timed_Out
+			} else {
+				i += 1
+				continue
+			}
+		} else {
+			rid := client.pending[atlas_page.ops[i].async.req_id] or_else 0
+			sock := atlas_page.ops[i].async.sock
+			status, r = client_async_poll(&atlas_page.ops[i].async, timeout)
+			if status == .Pending {
+				i += 1
+				continue
+			}
+			if status == .Done && r.ok && r.pending && rid != 0 && atlas_op_spec(atlas_page.ops[i].kind).awaits_pending {
+				atlas_page.ops[i].pending_req = rid
+				atlas_page.ops[i].pending_since = time.tick_now()
+				atlas_page.ops[i].pending_sock = sock
+				changed = true
+				app.redraw = true
+				i += 1
+				continue
+			}
 		}
 		op := atlas_page.ops[i]
 		key_t := strings.clone(op.key, context.temp_allocator)
@@ -1081,6 +1179,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, LOST_NOTE)
 			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, LOST_NOTE)
 			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, LOST_NOTE, err = true)
+			else if op.kind == .Finding_Merge_Preview || op.kind == .Finding_Merge_Confirm do atlas_findings_merge_preview_clear()
 			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
 		case .Timed_Out:
@@ -1093,6 +1192,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, msg)
 			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, msg)
 			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, msg, err = true)
+			else if op.kind == .Finding_Merge_Preview || op.kind == .Finding_Merge_Confirm do atlas_findings_merge_preview_clear()
 			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
 			if !spec.silent_err {
 				toast_show(msg, err = true)

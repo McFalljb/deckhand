@@ -377,12 +377,37 @@ export function sha256Hex(s: string): string {
 }
 
 export const findingLabels = new Map([
-  ["later", "Later"], ["not_this", "Not this"], ["restore", "Restore"], ["keep", "Keep"], ["untracked", "End tracking"],
+  ["fix", "Fix it"],
+  ["stop", "Stop"],
+  ["merge_preview", "Review & Merge"],
+  ["revert", "Revert"],
+  ["later", "Later"],
+  ["not_this", "Not this"],
+  ["restore", "Restore"],
+  ["keep", "Keep"],
+  ["untracked", "End tracking"],
 ]);
 
 // Mirror Core's restricted PR grammar; never resolve an arbitrary stored URL against this page.
-export function findingDiff(pr: AtlasWireFixPR): string {
+export function findingDiff(pr: Pick<AtlasWireFixPR, "url" | "number">): string {
   const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,9})$/.exec(pr.url);
   if (!m || m[0] !== pr.url || [m[1], m[2]].some((s) => s === "." || s === "..") || !pr.number || Number(m[3]) !== pr.number) return "";
   return pr.url + "/files";
+}
+
+export function findingShortSha(sha?: string): string {
+  if (!sha) return "";
+  return sha.length > 12 ? sha.slice(0, 12) : sha;
+}
+
+export function findingMsDelta(ms: number): string {
+  const sign = ms > 0 ? "+" : "";
+  if (Math.abs(ms) >= 1000) return `${sign}${(ms / 1000).toFixed(1)}s`;
+  return `${sign}${ms}ms`;
+}
+
+export function findingWindowText(w: { hits: number; opportunities: number; log_ms_mean?: number }): string {
+  if (w.log_ms_mean && w.log_ms_mean > 0) return `${w.hits}/${w.opportunities} (log-ms ${w.log_ms_mean.toFixed(2)})`;
+  if (w.opportunities > 0) return `${w.hits}/${w.opportunities} (${((w.hits * 1000) / w.opportunities).toFixed(1)}/1k)`;
+  return `${w.hits}/${w.opportunities}`;
 }

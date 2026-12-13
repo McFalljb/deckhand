@@ -173,16 +173,19 @@ Loop_PR_Merge_Fn :: #type proc(repo: Loop_Resolved_Repo, pr_number: int, head_sh
 
 // ---- caller authority & formatting helpers ----
 
-// Paired phone/web browser or local Mac/hub owner UI ONLY.
+// Paired phone/web browser or local Mac owner UI ONLY.
 // Refuses agents (.Panel, .App, .Tab_Host), mods (.Mod), jobs (.Control with job_run),
-// control (.Control), scripts (.Script), internal (.Internal), and zero (.None).
-loop_owner_caller_ok :: proc(caller: Caller) -> bool {
-	return caller.kind == .UI && caller.tab_id == 0 && caller.job_run == 0 && caller.mod_id == "" && !caller.claude
+// control (.Control), scripts (.Script), internal (.Internal), zero (.None), AND remote hubs.
+loop_owner_caller_ok :: proc(caller: Caller, caller_resolved := false) -> bool {
+	is_hub := caller_resolved ? caller.hub : caller_from_hub(caller)
+	return caller.kind == .UI && caller.tab_id == 0 && caller.job_run == 0 && caller.mod_id == "" && !caller.claude && !is_hub
 }
 
-loop_owner_actor :: proc(caller: Caller) -> string {
-	if caller_from_web(caller) do return "user (phone)"
-	if caller_from_hub(caller) do return "user (hub)"
+loop_owner_actor :: proc(caller: Caller, caller_resolved := false) -> string {
+	is_web := caller_resolved ? caller.web : caller_from_web(caller)
+	if is_web do return "user (phone)"
+	is_hub := caller_resolved ? caller.hub : caller_from_hub(caller)
+	if is_hub do return "user (hub)"
 	return "user (mac)"
 }
 
@@ -317,6 +320,7 @@ loop_repo_resolve :: proc(
 	projects: []Project = nil,
 	remote_fn: Loop_Remote_Fn = nil,
 	allocator := context.temp_allocator,
+	projects_snapshot := false,
 ) -> (resolved: Loop_Resolved_Repo, reason: string) {
 	key := strings.trim_space(repo_key)
 	if key == "" do return {}, "Continue on Mac: finding has no registered repository"
@@ -332,7 +336,7 @@ loop_repo_resolve :: proc(
 		return {}, "Continue on Mac: invalid repository name"
 	}
 
-	list := projects != nil ? projects : state.projects[:]
+	list := (projects_snapshot || projects != nil) ? projects : state.projects[:]
 	get_remote := remote_fn
 	if get_remote == nil do get_remote = loop_git_remote_origin
 
@@ -1691,8 +1695,9 @@ loop_merge_preview_issue :: proc(
 	projects: []Project = nil,
 	remote_fn: Loop_Remote_Fn = nil,
 	allocator := context.temp_allocator,
+	caller_resolved := false,
 ) -> Loop_Merge_Preview_Result {
-	if !loop_owner_caller_ok(caller) {
+	if !loop_owner_caller_ok(caller, caller_resolved) {
 		return {gate = loop_gate_mac("Continue on Mac: only the owner on Mac or paired phone may preview a merge", nil, allocator)}
 	}
 	now_probe := now_override > 0 ? now_override : loop_now()
@@ -1728,7 +1733,7 @@ loop_merge_preview_issue :: proc(
 		}
 	}
 
-	resolved, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator)
+	resolved, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator, projects_snapshot = caller_resolved)
 	if rerr != "" {
 		return {gate = loop_gate_mac(rerr, nil, allocator)}
 	}
@@ -1802,7 +1807,7 @@ loop_merge_preview_issue :: proc(
 		state        = "preview",
 		token_spent  = false,
 		preview      = pv,
-		requested_by = loop_owner_actor(caller),
+		requested_by = loop_owner_actor(caller, caller_resolved),
 	}
 
 	list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents) + 1, context.temp_allocator)
@@ -1848,20 +1853,21 @@ loop_merge_confirm_execute :: proc(
 	projects: []Project = nil,
 	remote_fn: Loop_Remote_Fn = nil,
 	allocator := context.temp_allocator,
+	caller_resolved := false,
 ) -> Loop_Merge_Confirm_Result {
 	fail_res :: proc(reason: string, tok: string, protected: []string = nil, allocator := context.temp_allocator) -> Loop_Merge_Confirm_Result {
 		g := loop_gate_mac(reason, protected, allocator)
 		return {ok = false, gate = g, intent_id = strings.clone(tok, allocator), error = g.reason}
 	}
 
-	if !loop_owner_caller_ok(caller) {
+	if !loop_owner_caller_ok(caller, caller_resolved) {
 		return fail_res("Continue on Mac: only the owner on Mac or paired phone may confirm a merge", merge_token, nil, allocator)
 	}
 	if !loop_merge_token_ok(merge_token) {
 		return fail_res("Continue on Mac: invalid merge confirmation token", merge_token, nil, allocator)
 	}
 	now_start := now_override > 0 ? now_override : loop_now()
-	actor := loop_owner_actor(caller)
+	actor := loop_owner_actor(caller, caller_resolved)
 
 	// Helper to persist a terminal state update for merge_token under mutex (constant-time lookup).
 	mark_failed_locked :: proc(tok, actor, err_msg: string, now: i64) {
@@ -1940,7 +1946,7 @@ loop_merge_confirm_execute :: proc(
 	}
 
 	// Phase 2: Resolve repo & perform fresh live probe AT ACTION TIME (outside mutex).
-	resolved, rerr := loop_repo_resolve(repo_name, projects, remote_fn, context.temp_allocator)
+	resolved, rerr := loop_repo_resolve(repo_name, projects, remote_fn, context.temp_allocator, projects_snapshot = caller_resolved)
 	if rerr != "" {
 		now_fail := now_override > 0 ? now_override : loop_now()
 		sync.guard(&loop_merge_store.mu)

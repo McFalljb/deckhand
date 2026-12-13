@@ -210,6 +210,9 @@ Atlas_Hit_Kind :: enum u8 {
 	Finding_Action,
 	Finding_Note,
 	Finding_Reason,
+	Finding_Merge_Confirm,
+	Finding_Merge_Cancel,
+	Finding_Merge_Diff,
 }
 
 Hit_Atlas :: struct {

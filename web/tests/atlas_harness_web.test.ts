@@ -1411,3 +1411,175 @@ test("Findings: a reconnect drops late reads; only the allowed action and a vali
     assert.equal(root.querySelector("a"), null);
   });
 });
+
+test("Findings v4: Fix it, Stop, two-step Review & Merge -> Confirm merge, Continue on Mac, Revert, telemetry, and disarm on serial/disconnect/stale CAS", async () => {
+  const b = await loadBundle(EXPORTS);
+  await withDom(b, async ({ root }) => {
+    const richAttempt = {
+      n: 1, end: "merged", merged_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", merged_at: 1760000000,
+      pr: { number: 12, url: "https://github.com/acme/tools/pull/12", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", size_known: true, additions: 14, deletions: 3, ci: "success", review: "approve" },
+      live: { at: 1760000200, verified: true, how: "running", installed_at: 1760000060, loaded_at: 1760000120, exposed_at: 1760000200, runtime_id: "rt-mac", commit_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      outcome: {
+        pre: { from: 1759900000, to: 1759999900, hits: 20, opportunities: 100, log_ms_mean: 5.1 },
+        frozen_at: 1760000300, repro_checked: true, repro_passed: true, repro_at: 1760000250,
+        has_control: true, control_pre: { from: 1759900000, to: 1759999900, hits: 10, opportunities: 100, log_ms_mean: 4.8 },
+        verdicts: [{
+          verdict: "didnt_help", why: "control dropped equally",
+          post: { from: 1760000400, to: 1760300000, hits: 10, opportunities: 100, log_ms_mean: 4.95 },
+          at: 1760300100, has_control: true,
+          control_post: { from: 1760000400, to: 1760300000, hits: 5, opportunities: 100, log_ms_mean: 4.65 },
+          adjusted_delta_per_1k: -10, agent_wait_ms_delta: -450, owner_time_ms_delta: -1200,
+        }],
+      },
+    };
+    let row = finding({
+      v: 2, status: "didnt_help", actions: ["fix", "revert", "later", "not_this"],
+      lane_phase: "failed", lane_blocker: "tests timed out", lane_worktree: "/tmp/wt/retry", lane_branch: "loop/f_0123456789ab-a1",
+      attempts: [richAttempt],
+    });
+    let secondRow = finding({ id: "f_second000000", v: 1, title: "Second active finding", actions: ["fix", "later"] });
+    let previewReply: object = {
+      outcome: "preview_ready", continue_on_mac: false, merge_token: "0123456789abcdef",
+      repo: "acme/tools", pr_number: 19, pr_url: "https://github.com/acme/tools/pull/19",
+      diff_url: "https://github.com/acme/tools/pull/19/files", base_ref: "main",
+      base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "cccccccccccccccccccccccccccccccccccccccc",
+      additions: 12, deletions: 4, files: ["src/app.odin"], ci_state: "success", review_decision: "approve",
+    };
+    let holdFix: ((r: object) => void) | null = null;
+    let staleNext = false;
+    const { app, commands, toasts } = makeApp({
+      phone: true,
+      sections: deckSections,
+      onRun: (c) => {
+        if (c.type === "loop_findings_list") return { ok: true, data: { findings: [row, secondRow], reasons: ["wrong_fix"] } };
+        if (c.type === "loop_finding_fix") {
+          if (staleNext) {
+            staleNext = false;
+            row = finding({ ...row, v: row.v + 1 });
+            return { ok: false, error: "changed since you looked" };
+          }
+          if (c.action === "fix") {
+            return new Promise((resolve) => {
+              holdFix = (r) => {
+                row = finding({
+                  v: 3, status: "fixing", lane_phase: "pr_open", lane_branch: "loop/f_0123456789ab-a2",
+                  lane_worktree: "/tmp/wt/retry2", actions: ["merge_preview", "stop"],
+                  attempts: [richAttempt, { n: 2, pr: { number: 19, url: "https://github.com/acme/tools/pull/19", head_sha: "cccccccccccccccccccccccccccccccccccccccc", size_known: true, additions: 12, deletions: 4, ci: "success", review: "approve" }, live: {}, outcome: { verdicts: [] } }],
+                });
+                resolve(r);
+              };
+            });
+          }
+          if (c.action === "stop") {
+            row = finding({ v: 4, status: "didnt_help", lane_phase: "stopped", actions: ["fix", "revert"], attempts: [richAttempt] });
+            return { ok: true, data: { finding_id: row.id, attempt_n: 2, action: "stop", phase: "stopped" } };
+          }
+          if (c.action === "revert") {
+            row = finding({ v: 6, status: "reverting", lane_phase: "pr_open", actions: ["merge_preview", "stop"], attempts: [richAttempt] });
+            return { ok: true, data: { finding_id: row.id, attempt_n: 3, action: "revert", phase: "pr_open", pr_number: 20 } };
+          }
+        }
+        if (c.type === "loop_finding_merge_preview") return { ok: true, data: previewReply };
+        if (c.type === "loop_finding_merge_confirm") {
+          row = finding({ v: 5, status: "merged", lane_phase: "done", actions: ["revert", "untracked"], attempts: [richAttempt] });
+          return { ok: true, data: { ok: true, status: "merged", merged_sha: "dddddddddddddddddddddddddddddddddddddddd", continue_on_mac: false } };
+        }
+        return { ok: true, data: {} };
+      },
+    });
+
+    // Deck shows max 1 actionable card even when 2 active findings exist.
+    await mount(b, root, app, b.h(b.Deck, {}));
+    assert.equal(root.all("finding").length, 1, "max 1 actionable card on phone Deck");
+    root.button("Details")!.click();
+    await flush();
+    const detailText = text(root);
+    for (const want of [
+      "Lane: failed · loop/f_0123456789ab-a1",
+      "Lane blocker: tests timed out",
+      "Worktree: /tmp/wt/retry",
+      "Stages: merged → installed → loaded → exposed",
+      "Repro check: passed",
+      "Baseline: treated 20/100 (log-ms 5.10) · control 10/100 (log-ms 4.80)",
+      "adj Δ -10.0/1k",
+      "Agent wait: -450ms · Owner wait: -1.2s",
+    ]) {
+      assert.ok(detailText.includes(want), `missing ${want}`);
+    }
+
+    // Double-tap guard on Fix it: sends only ONE loop_finding_fix command while pending.
+    const fixBtn = root.button("Fix it")!;
+    fixBtn.click();
+    fixBtn.click();
+    await flush();
+    assert.deepEqual(commands.filter((c) => c.type === "loop_finding_fix"), [{ type: "loop_finding_fix", id: row.id, v: 2, action: "fix" }]);
+    holdFix!({ ok: true, data: { finding_id: row.id, attempt_n: 2, action: "fix", phase: "pr_open", pr_number: 19 } });
+    await flush();
+    await flush();
+
+    // Continue on Mac refusal shows reason and NO Confirm merge button!
+    previewReply = {
+      outcome: "continue_on_mac", continue_on_mac: true, reason: "PR touches protected path .github/workflows/ci.yml",
+      repo: "acme/tools", pr_number: 19, pr_url: "https://github.com/acme/tools/pull/19",
+      base_ref: "main", base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "cccccccccccccccccccccccccccccccccccccccc",
+      additions: 12, deletions: 4, ci_state: "success", review_decision: "approve",
+    };
+    root.button("Review & Merge")!.click();
+    await flush();
+    assert.match(text(root), /Continue on Mac: PR touches protected path \.github\/workflows\/ci\.yml/);
+    assert.equal(root.button("Confirm merge"), null, "no Confirm merge button on Continue on Mac");
+    root.button("Cancel")!.click();
+    await flush();
+
+    // Preview ready -> shows exact SHAs, diff link, +add -del, CI/Review -> serial bump disarms preview!
+    previewReply = {
+      outcome: "preview_ready", continue_on_mac: false, merge_token: "0123456789abcdef",
+      repo: "acme/tools", pr_number: 19, pr_url: "https://github.com/acme/tools/pull/19",
+      base_ref: "main", base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "cccccccccccccccccccccccccccccccccccccccc",
+      additions: 12, deletions: 4, files: ["src/app.odin"], ci_state: "success", review_decision: "approve",
+    };
+    root.button("Review & Merge")!.click();
+    await flush();
+    assert.match(text(root), /Base: main \(aaaaaaaaaaaa\) · Head: cccccccccccc/);
+    assert.match(text(root), /\+12 −4 · 1 file\(s\) · CI: success · Review: approve/);
+    assert.ok(root.button("Confirm merge"), "Confirm merge shown when preview_ready");
+    assert.equal(root.querySelector("a")?.getAttribute("href"), "https://github.com/acme/tools/pull/19/files");
+    // Reconnect / serial bump disarms held merge preview immediately!
+    app.link.serial++;
+    await mount(b, root, app, b.h(b.Deck, {}));
+    await flush();
+    assert.equal(root.button("Confirm merge"), null, "serial bump disarmed merge preview");
+
+    // Re-open preview and complete Confirm merge -> sends exact merge_token!
+    root.button("Review & Merge")!.click();
+    await flush();
+    root.button("Confirm merge")!.click();
+    await flush();
+    await flush();
+    assert.deepEqual(commands.filter((c) => c.type === "loop_finding_merge_confirm"), [
+      { type: "loop_finding_merge_confirm", id: row.id, v: 3, merge_token: "0123456789abcdef" },
+    ]);
+    assert.match(toasts.join("\n"), /Merged \(dddddddddddd\)/);
+
+    // Revert sends loop_finding_fix(action="revert"), then Stop sends loop_finding_fix(action="stop")!
+    root.button("Revert")!.click();
+    await flush();
+    await flush();
+    assert.deepEqual(commands.filter((c) => c.type === "loop_finding_fix").slice(-1), [
+      { type: "loop_finding_fix", id: row.id, v: 5, action: "revert" },
+    ]);
+    root.button("Stop")!.click();
+    await flush();
+    await flush();
+    assert.deepEqual(commands.filter((c) => c.type === "loop_finding_fix").slice(-1), [
+      { type: "loop_finding_fix", id: row.id, v: 6, action: "stop" },
+    ]);
+
+    // Stale CAS refusal toasts & refreshes!
+    staleNext = true;
+    root.button("Fix it")!.click();
+    await flush();
+    await flush();
+    assert.match(toasts.join("\n"), /This finding changed since you looked\. Refreshing…/);
+  });
+});

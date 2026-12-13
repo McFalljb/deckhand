@@ -293,19 +293,124 @@ atlas_case_make_id :: proc(tag: string, parts: []string, allocator := context.te
 	return fmt.aprintf("case_%s_%s", clean_tag, string(hbuf[:]), allocator = allocator)
 }
 
+@(private = "file")
+atlas_case_f64_ok :: proc(v: f64) -> bool {
+	return !math.is_nan(v) && !math.is_inf(v, 0) && v >= 0
+}
+
+@(private = "file")
+atlas_case_rank_less :: proc(a, b: Atlas_Case) -> bool {
+	ta := atlas_case_clamp_tier(a.severity_tier)
+	tb := atlas_case_clamp_tier(b.severity_tier)
+	if ta != tb do return ta < tb
+	fa := atlas_case_clean_f64(a.friction_minutes)
+	fb := atlas_case_clean_f64(b.friction_minutes)
+	if fa != fb do return fa > fb
+	if a.distinct_root_sessions != b.distinct_root_sessions do return a.distinct_root_sessions > b.distinct_root_sessions
+	if a.last_seen_ts != b.last_seen_ts do return a.last_seen_ts > b.last_seen_ts
+	return a.case_id < b.case_id
+}
+
 // Strict ranking sort: (severity_tier ASC, friction_minutes DESC, distinct_root_sessions DESC, last_seen_ts DESC, case_id ASC).
 atlas_cases_sort :: proc(cases: []Atlas_Case) {
-	slice.sort_by(cases, proc(a, b: Atlas_Case) -> bool {
-		ta := atlas_case_clamp_tier(a.severity_tier)
-		tb := atlas_case_clamp_tier(b.severity_tier)
-		if ta != tb do return ta < tb
-		fa := atlas_case_clean_f64(a.friction_minutes)
-		fb := atlas_case_clean_f64(b.friction_minutes)
-		if fa != fb do return fa > fb
-		if a.distinct_root_sessions != b.distinct_root_sessions do return a.distinct_root_sessions > b.distinct_root_sessions
-		if a.last_seen_ts != b.last_seen_ts do return a.last_seen_ts > b.last_seen_ts
-		return a.case_id < b.case_id
-	})
+	slice.sort_by(cases, atlas_case_rank_less)
+}
+
+// Pure read-only structural invariant for one Atlas_Case.
+// Allocates scratch only on context.temp_allocator; preserves forward-compat
+// unknown source_kind/status values while enforcing tier, float, provenance, and collection bounds.
+@(private = "package")
+atlas_case_check :: proc(c: Atlas_Case) -> bool {
+	if c.case_id == "" || c.source_kind == "" || c.status == "" do return false
+	if c.severity_tier < ATLAS_CASE_TIER_BREAKAGE || c.severity_tier > ATLAS_CASE_TIER_HYGIENE do return false
+	if !atlas_case_f64_ok(c.baseline_rate) || !atlas_case_f64_ok(c.current_rate) ||
+	   !atlas_case_f64_ok(c.friction_minutes) || !atlas_case_f64_ok(c.post_rate) {
+		return false
+	}
+	if c.post_hits < 0 || c.post_uses < 0 || c.distinct_root_sessions < 0 || c.distinct_projects < 0 do return false
+	if c.unverified_source && (c.core_stamped || c.origin_project_id != 0) do return false
+
+	if len(c.root_session_keys) > ATLAS_CASES_MAX_ROOT_SESSIONS do return false
+	seen_rk := make(map[string]bool, len(c.root_session_keys), context.temp_allocator)
+	for k in c.root_session_keys {
+		if k == "" || strings.trim_space(k) != k || seen_rk[k] do return false
+		seen_rk[k] = true
+	}
+
+	if len(c.evidence_refs) > ATLAS_CASES_MAX_EVIDENCE_REFS do return false
+	seen_ref := make(map[string]bool, len(c.evidence_refs), context.temp_allocator)
+	for r in c.evidence_refs {
+		if r == "" || !memory_ref_ok(r) || seen_ref[r] do return false
+		seen_ref[r] = true
+	}
+
+	if len(c.linked_session_ids) > ATLAS_CASES_MAX_LINKED_SESSIONS do return false
+	if len(c.linked_session_ids) != len(c.linked_session_cwds) do return false
+	seen_ls := make(map[string]bool, len(c.linked_session_ids), context.temp_allocator)
+	for id in c.linked_session_ids {
+		if id == "" || strings.trim_space(id) != id || seen_ls[id] do return false
+		seen_ls[id] = true
+	}
+	return true
+}
+
+// Pure read-only structural invariant over a slice of Atlas_Case rows.
+@(private = "package")
+atlas_cases_check :: proc(cases: []Atlas_Case, require_sorted := true, require_unique_ids := true) -> bool {
+	if len(cases) > ATLAS_CASES_MAX_CASES do return false
+	seen := make(map[string]bool, len(cases), context.temp_allocator)
+	for c, i in cases {
+		if !atlas_case_check(c) do return false
+		if require_unique_ids {
+			if seen[c.case_id] do return false
+			seen[c.case_id] = true
+		}
+		if require_sorted && i > 0 && atlas_case_rank_less(c, cases[i - 1]) do return false
+	}
+	return true
+}
+
+// Pure read-only structural invariant over an Atlas_Cases_Store.
+@(private = "package")
+atlas_cases_store_check :: proc(store: Atlas_Cases_Store, require_sorted := true, require_unique_ids := true) -> bool {
+	if store.version < 1 do return false
+	inv := store.curator_inventory
+	if inv.skills < 0 || inv.agent_skills < 0 || inv.papercuts < 0 || inv.ts < 0 do return false
+	for ts in store.papercut_inbox_promo_ts {
+		if ts <= 0 do return false
+	}
+	if len(store.stamped_papercuts) > ATLAS_CASES_MAX_STAMPED_PAPERCUTS do return false
+	seen_sp := make(map[string]bool, len(store.stamped_papercuts), context.temp_allocator)
+	for sp in store.stamped_papercuts {
+		if sp.id == "" || sp.content_sha256 == "" || seen_sp[sp.id] do return false
+		seen_sp[sp.id] = true
+	}
+	if len(store.target_project_maps) > ATLAS_CASES_MAX_TARGET_MAPS do return false
+	seen_tm := make(map[string]bool, len(store.target_project_maps), context.temp_allocator)
+	for tm in store.target_project_maps {
+		if tm.target_kind == "" || tm.target_name == "" || tm.project_id == 0 do return false
+		tkey := fmt.tprintf("%s\x00%s", tm.target_kind, tm.target_name)
+		if seen_tm[tkey] do return false
+		seen_tm[tkey] = true
+	}
+	return atlas_cases_check(store.cases[:], require_sorted = require_sorted, require_unique_ids = require_unique_ids)
+}
+
+// Pure read-only in-memory check of the cached Atlas_Cases_Store and its fast counters (zero disk I/O).
+@(private = "package")
+atlas_cases_cache_check :: proc(require_sorted := false, require_unique_ids := true) -> bool {
+	sync.lock(&atlas_cases_mu)
+	defer sync.unlock(&atlas_cases_mu)
+	if !atlas_cases_cache.meta.valid do return true
+	if !atlas_cases_store_check(atlas_cases_cache.store, require_sorted = require_sorted, require_unique_ids = require_unique_ids) do return false
+	if atlas_cases_count_cached != len(atlas_cases_cache.store.cases) do return false
+	open_n := 0
+	for c in atlas_cases_cache.store.cases {
+		if atlas_case_is_open_status(c.status) do open_n += 1
+	}
+	if atlas_cases_open_count_cached != open_n do return false
+	if atlas_cases_last_curator_scan_ts_cached != atlas_cases_cache.store.last_curator_scan_ts do return false
+	return true
 }
 
 @(private = "package")
@@ -939,6 +1044,7 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store, retain := "") -
 	if keep_count < len(store.cases) {
 		resize(&store.cases, keep_count)
 	}
+	when TEST_HOOKS do assert(atlas_cases_store_check(store^, require_sorted = true, require_unique_ids = true))
 	if retain != "" {
 		kept := false
 		for c in store.cases do if c.case_id == retain { kept = true; break }
@@ -1825,6 +1931,24 @@ Atlas_Root_Session_Map :: struct {
 	by_source_id:      map[i64]string,
 	mirror_source_ids: map[i64]struct{},
 	preserve_subagent: bool,
+}
+
+// Pure read-only structural invariant over a built Atlas_Root_Session_Map.
+@(private = "package")
+atlas_root_session_map_check :: proc(m: Atlas_Root_Session_Map) -> bool {
+	for k, v in m.by_session_id {
+		if k == "" || v == "" do return false
+	}
+	for k, v in m.by_source_path {
+		if k == "" || v == "" do return false
+	}
+	for k, v in m.by_source_id {
+		if k == 0 || v == "" do return false
+	}
+	for cs_id in m.mirror_source_ids {
+		if cs_id == 0 do return false
+	}
+	return true
 }
 
 @(private = "file")

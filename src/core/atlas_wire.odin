@@ -20,8 +20,10 @@ package core
 // Decoding is lenient about keys and strict about types: a key with no field is skipped, a missing
 // key or a null leaves the zero value, a value of the wrong type fails the whole decode.
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:reflect"
 import "core:strings"
 import jg "../jsonguard"
 
@@ -54,6 +56,123 @@ atlas_wire_error_text :: proc(uerr: json.Unmarshal_Error) -> string {
 		return "invalid JSON"
 	}
 	return "invalid JSON"
+}
+
+@(private = "file")
+atlas_wire_type_ok :: proc(id: typeid, allow_maybe := true) -> bool {
+	ti := runtime.type_info_base(type_info_of(id))
+	#partial switch info in ti.variant {
+	case runtime.Type_Info_String, runtime.Type_Info_Boolean, runtime.Type_Info_Integer, runtime.Type_Info_Float:
+		return true
+	case runtime.Type_Info_Struct:
+		return true
+	case runtime.Type_Info_Slice:
+		return atlas_wire_type_ok(info.elem.id, allow_maybe = false)
+	case runtime.Type_Info_Union:
+		return allow_maybe && len(info.variants) == 1 && atlas_wire_type_ok(info.variants[0].id, allow_maybe = false)
+	}
+	return false
+}
+
+// Pure read-only reflection invariant for one Atlas_Wire_* struct type:
+// every field carries a unique json tag (`key` or `key,omitempty`) matching its field name
+// (`linked_case` -> `"case"`), every Maybe(T) field is omitempty, and every field type is
+// in the supported wire subset. Scratch allocates only on context.temp_allocator.
+@(private = "package")
+atlas_wire_struct_check :: proc(id: typeid) -> bool {
+	ti := runtime.type_info_base(type_info_of(id))
+	if _, is_struct := ti.variant.(runtime.Type_Info_Struct); !is_struct do return false
+	fields := reflect.struct_fields_zipped(id)
+	if len(fields) == 0 do return false
+	seen := make(map[string]bool, len(fields), context.temp_allocator)
+	for f in fields {
+		tag := reflect.struct_tag_get(f.tag, "json")
+		if tag == "" do return false
+		key := tag
+		omit := false
+		if comma := strings.index_byte(tag, ','); comma >= 0 {
+			key = tag[:comma]
+			if tag[comma:] != ",omitempty" do return false
+			omit = true
+		}
+		if key == "" do return false
+		want := f.name == "linked_case" ? "case" : f.name
+		if key != want || seen[key] do return false
+		seen[key] = true
+		if !atlas_wire_type_ok(f.type.id) do return false
+		if _, is_union := runtime.type_info_base(f.type).variant.(runtime.Type_Info_Union); is_union && !omit {
+			return false
+		}
+	}
+	return true
+}
+
+// Pure read-only structural invariant over a decoded Atlas_Wire_Overview payload.
+@(private = "package")
+atlas_wire_overview_check :: proc(ov: Atlas_Wire_Overview) -> bool {
+	if ov.pending_mods < 0 || ov.pending_rules < 0 || ov.pending_proposals < 0 || ov.draft_skills < 0 do return false
+	if ov.total_pending != ov.pending_mods + ov.pending_rules + ov.pending_proposals do return false
+	if ov.review_budget.used_24h < 0 || ov.review_budget.daily_limit < 0 || ov.review_budget.sessions_24h < 0 do return false
+	if ov.review_budget.remaining != max(0, ov.review_budget.daily_limit - ov.review_budget.used_24h) do return false
+	if ov.synthesis_last_ts != 0 || ov.synthesis_eligible_clusters != 0 || ov.synthesis_active do return false
+	if ov.paths.curator_report_md != "" do return false
+	switch ov.harness_health.kind {
+	case "ok", "auth", "failures", "provider":
+	case:
+		return false
+	}
+	inv := ov.curator_inventory
+	if inv.skills < 0 || inv.agent_skills < 0 || inv.papercuts < 0 || inv.ts < 0 do return false
+	if ov.receipts.verified_count != len(ov.receipts.items) do return false
+	for r in ov.receipts.items {
+		if r.case_id == "" || r.post_uses < 5 || r.verified_ts <= 0 || r.post_hits < 0 || r.baseline_hits < 0 || r.baseline_uses < 0 {
+			return false
+		}
+	}
+	for v in ov.verifying {
+		if v.case_id == "" || v.applied_ts <= 0 || v.days_left < 0 do return false
+	}
+	return true
+}
+
+// Pure read-only structural invariant over a decoded Atlas_Wire_Proposal_List payload.
+@(private = "package")
+atlas_wire_proposal_list_check :: proc(pl: Atlas_Wire_Proposal_List) -> bool {
+	if pl.count < 0 || pl.count < len(pl.proposals) do return false
+	for p in pl.proposals {
+		if p.id == "" || p.kind == "" || p.seen_sessions < 1 do return false
+		if p.linked_case.case_id != "" && p.case_id != "" && p.linked_case.case_id != p.case_id do return false
+		if p.linked_case.unverified_source && p.linked_case.core_stamped do return false
+		if p.payload.fix_unverified_source && (p.payload.fix_core_stamped || p.payload.fix_origin_project_id != 0) do return false
+	}
+	return true
+}
+
+// Pure read-only structural invariant over a decoded Atlas_Wire_Cases_List payload.
+@(private = "package")
+atlas_wire_cases_list_check :: proc(cl: Atlas_Wire_Cases_List) -> bool {
+	if cl.count < 0 || cl.total < 0 || cl.muted_count < 0 do return false
+	if cl.count != len(cl.cases) || cl.count > cl.total || cl.muted_count > cl.total do return false
+	inv := cl.curator_inventory
+	if inv.skills < 0 || inv.agent_skills < 0 || inv.papercuts < 0 || inv.ts < 0 do return false
+	if cl.receipts.verified_count != len(cl.receipts.items) do return false
+	for r in cl.receipts.items {
+		if r.case_id == "" || r.post_uses < 5 || r.verified_ts <= 0 || r.post_hits < 0 || r.baseline_hits < 0 || r.baseline_uses < 0 {
+			return false
+		}
+	}
+	for v in cl.verifying {
+		if v.case_id == "" || v.applied_ts <= 0 || v.days_left < 0 do return false
+	}
+	for c in cl.cases {
+		if c.case_id == "" || c.source_kind == "" || c.status == "" do return false
+		if c.severity_tier < ATLAS_CASE_TIER_BREAKAGE || c.severity_tier > ATLAS_CASE_TIER_HYGIENE do return false
+		if c.unverified_source && (c.core_stamped || c.origin_project_id != 0) do return false
+		if c.muted && (c.severity_tier == ATLAS_CASE_TIER_BREAKAGE || c.mute_auto_lifted) do return false
+		if len(c.linked_session_ids) != len(c.linked_session_cwds) do return false
+		if len(c.root_session_keys) > ATLAS_CASES_MAX_ROOT_SESSIONS || len(c.evidence_refs) > ATLAS_CASES_MAX_EVIDENCE_REFS do return false
+	}
+	return true
 }
 
 // ---- atlas_overview (Atlas_Overview) ----

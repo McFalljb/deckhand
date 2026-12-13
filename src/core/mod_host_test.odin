@@ -77,6 +77,10 @@ mh_fx_init :: proc(t: ^testing.T, tag: string, no_spawn := true, with_socket := 
 		ledger_write_fail_hook = nil
 		window.test_event = td.prev_events
 		mod_host_reset()
+		delete(state.mod_actions)
+		state.mod_actions = {}
+		delete(state.mod_prompt.items)
+		state.mod_prompt = {}
 		if td.with_socket do socket_stop()
 		memory_sync_reset()
 		ledger_reset()
@@ -484,8 +488,9 @@ mod_crash_blame_reload_and_revert_lifecycle :: proc(t: ^testing.T) {
 
 	// 2. Crash-pause with installed mod + resume + core_idle_facts stays idle with live mod host.
 	testing.expect(t, run_command(Mod_Propose{id = "resume_mod", manifest_toml = mh_toml("resume_mod"), init_lua = "return 1\n"}, ui).ok)
+	before_notices := len(state.notices.items)
 	mh_cold_restart(fx.dir, after_crash = true)
-	testing.expect(t, state.settings.mods_paused && len(state.notices.items) > 0)
+	testing.expect(t, state.settings.mods_paused && len(state.notices.items) > before_notices && strings.contains(state.notices.items[len(state.notices.items) - 1].title, "crash"))
 	testing.expect(t, run_command(Set_Mods_Paused{paused = false}, ui).ok)
 	rl := run_command(Mod_List{}, ui)
 	testing.expect(t, strings.contains(rl.data, `"id":"resume_mod"`) && strings.contains(rl.data, `"status":"loaded"`))
@@ -1068,7 +1073,12 @@ mod_actions_and_ui_prompt_protocol :: proc(t: ^testing.T) {
 	mh_check(t, "after_disable_prompt")
 	hit += {.Prompt_Cancel_On_Disable}
 
-	for w in Witness do testing.expectf(t, w in hit, "witness %v never executed", w)
+	for w in Witness {
+		when !TEST_HOOKS {
+			if w == .Prompt_Hub_Or_Web_No_Window do continue
+		}
+		testing.expectf(t, w in hit, "witness %v never executed", w)
+	}
 }
 
 // ---- 7. Real deckhand-mod-host E2E lifecycle (actions, error report, ok reset, syntax reload, keepalive EOF) ----
@@ -1116,6 +1126,19 @@ deck.action({
 	mh_check(t, "e2e_registered")
 	hit += {.Actions_Registered}
 
+	// Prior crash/error count resets to 0 on the first successful action handler on a fresh host
+	// (tests fresh-host report_ok_pending initialization BEFORE any Lua error sets it).
+	mod_host.mods["e2e_mod"].error_count = 2
+	testing.expect(t, run_command(Mod_Action{mod_id = "e2e_mod", action_id = "ping"}, ui).ok)
+	dl_ok := time.tick_add(time.tick_now(), 3 * time.Second)
+	for time.tick_diff(time.tick_now(), dl_ok) > 0 {
+		inbox_drain()
+		if mod_host.mods["e2e_mod"].error_count == 0 do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, mod_host.mods["e2e_mod"].error_count, 0)
+	hit += {.Ok_Resets_Prior_Errors}
+
 	// Post-load deck.on throws Lua error reported via mod_report_error.
 	testing.expect(t, run_command(Mod_Action{mod_id = "e2e_mod", action_id = "bad_on"}, ui).ok)
 	dl2 := time.tick_add(time.tick_now(), 3 * time.Second)
@@ -1131,18 +1154,6 @@ deck.action({
 	}
 	testing.expect(t, got_err, "post-load deck.on error must be reported via mod_report_error")
 	hit += {.Post_Load_On_Error}
-
-	// Prior crash/error count resets to 0 on a successful action handler (report_ok_pending).
-	mod_host.mods["e2e_mod"].error_count = 2
-	testing.expect(t, run_command(Mod_Action{mod_id = "e2e_mod", action_id = "ping"}, ui).ok)
-	dl_ok := time.tick_add(time.tick_now(), 3 * time.Second)
-	for time.tick_diff(time.tick_now(), dl_ok) > 0 {
-		inbox_drain()
-		if mod_host.mods["e2e_mod"].error_count == 0 do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect_value(t, mod_host.mods["e2e_mod"].error_count, 0)
-	hit += {.Ok_Resets_Prior_Errors}
 
 	// Failed Lua syntax reload keeps the existing working host process running (same pid).
 	testing.expect_value(t, len(mod_host.hosts), 1)
@@ -1165,7 +1176,11 @@ deck.action({
 		st: i32
 		last_r = posix.waitpid(posix.pid_t(pid), &st, {.NOHANG})
 		last_e = posix.errno()
-		if last_r == posix.pid_t(pid) { exited = true; break }
+		if last_r == posix.pid_t(pid) {
+			mod_host.hosts[0].pid = 0
+			exited = true
+			break
+		}
 		time.sleep(10 * time.Millisecond)
 	}
 	testing.expectf(t, exited, "deckhand-mod-host must exit on keepalive EOF (pid=%d wait=%d errno=%v)", pid, last_r, last_e)
@@ -1253,7 +1268,8 @@ mod_host_e2e_wire_buffering :: proc(t: ^testing.T) {
 			posix._exit(127)
 		}
 		testing.expect(t, pid > 0)
-		defer { posix.kill(pid, .SIGKILL); st: i32; _ = posix.waitpid(pid, &st, {}) }
+		if pid <= 0 do continue
+		defer if pid > 0 { posix.kill(pid, .SIGKILL); st: i32; _ = posix.waitpid(pid, &st, {}) }
 
 		cfd := posix.FD(-1)
 		acc_dl := time.tick_add(time.tick_now(), 3 * time.Second)

@@ -2381,3 +2381,114 @@ memory_index_equivalent_histories :: proc(t: ^testing.T) {
 		mem_wait(t)
 	}
 }
+
+@(test)
+memory_index_db_check_pre_turn_tool_chunk :: proc(t: ^testing.T) {
+	h := mem_home(t, "db-check-pre-turn")
+	db := mem_db(t)
+	if db == nil do return
+	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
+	testing.expect(t, activation > 0)
+	stamp := log_stamp(time.unix(activation / 1000 + 1, 0))
+
+	testing.expect(t, tk_write(
+		fmt.tprintf("%s/memory/USER.md", h.notes),
+		"# Notes\nCurated note line for chunk bounds check.\n",
+	))
+	tr_path := fmt.tprintf("%s/sessions/--alpha--/pre-turn-tool.jsonl", h.pi)
+	testing.expect(t, tk_write(tr_path, fmt.tprintf(
+		`{{"type":"session","id":"pre-turn","timestamp":%q,"cwd":%q}}` + "\n" +
+		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"toolCall","id":"pre0","name":"bash","arguments":{{"command":"git status pre_turn_zero_canary"}}}}]}}}}` + "\n" +
+		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"pre0","toolName":"bash","isError":true,"content":"Error: pre_turn_zero_fail"}}}}` + "\n" +
+		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"First prose user turn after pre-turn tool"}}}}` + "\n",
+		stamp, h.alpha, stamp, stamp, stamp,
+	)))
+
+	if _, ok := mem_sync(t, 2); !ok do return
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM chunks WHERE kind='transcript' AND role='tool' AND start_pos=0 AND end_pos=0"), i64(1))
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM chunks WHERE kind='transcript' AND role='user' AND start_pos=1"), i64(1))
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM chunks WHERE kind='memory' AND start_pos=1"), i64(1))
+	testing.expect_value(t, memory_index_db_check(db), "")
+
+	for fault in ([]string{
+		"UPDATE chunks SET start_pos=0, end_pos=0 WHERE kind='transcript' AND role='user'",
+		"UPDATE chunks SET start_pos=0, end_pos=0 WHERE kind='memory'",
+		"UPDATE chunks SET role='tool', start_pos=0, end_pos=0 WHERE kind='memory'",
+		"UPDATE chunks SET start_pos=-1, end_pos=-1 WHERE kind='transcript' AND role='tool'",
+		"UPDATE chunks SET start_pos=0, end_pos=-1 WHERE kind='transcript' AND role='tool'",
+	}) {
+		if !testing.expect_value(t, sq.begin_immediate(db), "") do return
+		testing.expect_value(t, sq.exec(db, fault), "")
+		testing.expectf(t, sq.changes(db) > 0, "fault touched no rows: %s", fault)
+		testing.expectf(t, memory_index_db_check(db) != "", "accepted %s", fault)
+		sq.rollback(db)
+		testing.expect_value(t, memory_index_db_check(db), "")
+	}
+}
+
+@(test)
+memory_index_db_check_partial_scan_turn_count :: proc(t: ^testing.T) {
+	h := mem_home(t, "db-check-partial-scan")
+	db := mem_db(t)
+	if db == nil do return
+	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
+	testing.expect(t, activation > 0)
+	stamp := log_stamp(time.unix(activation / 1000 + 1, 0))
+
+	old_limits := [2]i64{memory_max_transcript_bytes, memory_max_stats_stream_bytes}
+	testing.cleanup(t, proc(p: rawptr) {
+		saved := (^[2]i64)(p)
+		memory_max_transcript_bytes, memory_max_stats_stream_bytes = saved[0], saved[1]
+		free(p, runtime.heap_allocator())
+	}, new_clone(old_limits, runtime.heap_allocator()))
+
+	testing.expect(t, tk_write(
+		fmt.tprintf("%s/memory/USER.md", h.notes),
+		"# Notes\nCurated note for partial scan turn_count check.\n",
+	))
+	complete_path := fmt.tprintf("%s/projects/alpha/complete.jsonl", h.claude)
+	testing.expect(t, tk_write(complete_path, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"Complete transcript user turn"}}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":"Complete transcript assistant turn"}}}}` + "\n",
+		h.alpha, stamp, h.alpha, stamp,
+	)))
+	if _, ok := mem_sync(t, 2); !ok do return
+
+	partial_path := fmt.tprintf("%s/projects/alpha/partial.jsonl", h.claude)
+	testing.expect(t, tk_write(partial_path, fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"Partial scan header turn with enough payload to exceed the lowered stream limit cleanly"}}}}` + "\n" +
+		`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":"Partial scan middle reply padding padding padding padding padding padding padding padding"}}}}` + "\n" +
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"Partial scan tail user turn with more payload padding padding padding padding padding"}}}}` + "\n",
+		h.alpha, stamp, h.alpha, stamp, h.alpha, stamp,
+	)))
+	memory_max_transcript_bytes = 128
+	memory_max_stats_stream_bytes = 256
+	_, ok := mem_sync(t, 1)
+	memory_max_transcript_bytes, memory_max_stats_stream_bytes = old_limits[0], old_limits[1]
+	if !ok do return
+
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM sources WHERE kind='memory' AND chunks_complete=1 AND turn_count=0"), i64(1))
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM sources WHERE kind='transcript' AND chunks_complete=1 AND turn_count=2"), i64(1))
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM sources WHERE kind='transcript' AND chunks_complete=0 AND turn_count=-1"), i64(1))
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM session_stats WHERE turn_count=-1"), i64(1))
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM session_stats WHERE turn_count=2"), i64(1))
+	testing.expect_value(t, memory_index_db_check(db), "")
+
+	for fault in ([]string{
+		"UPDATE sources SET turn_count=-2 WHERE kind='transcript' AND chunks_complete=0",
+		"UPDATE sources SET turn_count=-1 WHERE kind='transcript' AND chunks_complete=1",
+		"UPDATE sources SET chunks_complete=1 WHERE kind='transcript' AND turn_count=-1",
+		"UPDATE sources SET turn_count=-1 WHERE kind='memory'",
+		"UPDATE sources SET turn_count=-1, chunks_complete=0 WHERE kind='memory'",
+		"UPDATE session_stats SET turn_count=-2 WHERE turn_count=-1",
+		"UPDATE session_stats SET turn_count=-1 WHERE source_path IN (SELECT path FROM sources WHERE kind='transcript' AND chunks_complete=1)",
+		"UPDATE sources SET turn_count=0 WHERE kind='transcript' AND chunks_complete=0 AND turn_count=-1",
+	}) {
+		if !testing.expect_value(t, sq.begin_immediate(db), "") do return
+		testing.expect_value(t, sq.exec(db, fault), "")
+		testing.expectf(t, sq.changes(db) > 0, "fault touched no rows: %s", fault)
+		testing.expectf(t, memory_index_db_check(db) != "", "accepted %s", fault)
+		sq.rollback(db)
+		testing.expect_value(t, memory_index_db_check(db), "")
+	}
+}

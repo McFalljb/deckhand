@@ -332,6 +332,14 @@ loop_findings_version :: proc() -> u64 {
 	return loop_store.version
 }
 
+// Returns the findings store's load error ("" if healthy).
+@(private = "package")
+loop_findings_load_error :: proc(allocator := context.temp_allocator) -> string {
+	sync.guard(&loop_store.mu)
+	loop_store_load_locked()
+	return loop_store.snap.load_error != "" ? strings.clone(loop_store.snap.load_error, allocator) : ""
+}
+
 // A copy of one finding (allocator).
 loop_finding_get :: proc(id: string, allocator := context.temp_allocator) -> (Finding, bool) {
 	sync.guard(&loop_store.mu)

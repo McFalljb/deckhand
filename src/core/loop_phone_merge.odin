@@ -527,6 +527,17 @@ loop_path_protected :: proc(raw_path: string, extra_protected: []string = nil) -
 	return false, ""
 }
 
+@(private = "file")
+loop_checkout_root_real :: proc(checkout_root: string, allocator := context.temp_allocator) -> string {
+	if checkout_root == "" do return ""
+	r := posix.realpath(strings.clone_to_cstring(checkout_root, context.temp_allocator), nil)
+	if r == nil do return ""
+	defer posix.free(r)
+	real := string(r)
+	if !os.is_dir(real) do return ""
+	return strings.clone(real, allocator)
+}
+
 // Checks every path in files against loop_path_protected (and, when checkout_root != "",
 // verifies any existing on-disk path is not a symlink and stays within checkout_root).
 // Returns deduplicated offending paths in allocator.
@@ -538,11 +549,15 @@ loop_pr_paths_check :: proc(
 ) -> (offending: []string) {
 	seen := make(map[string]bool, context.temp_allocator)
 	out := make([dynamic]string, 0, len(files), allocator)
-	real_root := checkout_root != "" ? fs_real(checkout_root) : ""
+	real_root := loop_checkout_root_real(checkout_root, context.temp_allocator)
+	root_unresolvable := checkout_root != "" && real_root == ""
 
 	for raw in files {
 		if raw in seen do continue
-		hit, _ := loop_path_protected(raw, extra_protected)
+		hit := root_unresolvable
+		if !hit {
+			hit, _ = loop_path_protected(raw, extra_protected)
+		}
 		if !hit && real_root != "" {
 			// Walk EVERY ancestor directory component up to the leaf under checkout_root via lstat
 			// so a brand-new file added beneath an existing symlinked directory is caught even when
@@ -757,6 +772,9 @@ loop_merge_evaluate :: proc(
 	if len(live.files) == 0 {
 		return loop_gate_mac("Continue on Mac: PR has no changed files", nil, allocator)
 	}
+	if checkout_root != "" && loop_checkout_root_real(checkout_root, context.temp_allocator) == "" {
+		return loop_gate_mac("Continue on Mac: local checkout root could not be resolved", nil, allocator)
+	}
 	all_paths := make([]string, len(live.files) + len(live.previous_files), context.temp_allocator)
 	copy(all_paths[:len(live.files)], live.files)
 	copy(all_paths[len(live.files):], live.previous_files)
@@ -846,122 +864,31 @@ loop_gh_env :: proc(allocator := context.temp_allocator) -> []string {
 	return out[:]
 }
 
-// Runs a `gh` subprocess with an allowlisted environment, process group isolation, timeout,
-// and hard output byte cap (killing the process group and returning .Too_Big if exceeded).
-@(private = "file")
-loop_gh_run_capped :: proc(
-	argv: []string,
-	env_vars: []string,
-	timeout: time.Duration,
-	cap := LOOP_GH_OUTPUT_MAX,
-	merge_stderr := false,
-	loc := #caller_location,
-) -> (out: string, code: int, status: Run_Status) {
-	if len(argv) == 0 do return "", 0, .Start_Failed
-	when ODIN_TEST do test_guard_argv("loop_gh_run_capped", argv, loc, allow_tools = true)
-
-	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
-	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-	envp := posix.environ
-	if env_vars != nil {
-		cenv := make([]cstring, len(env_vars) + 1, context.temp_allocator)
-		for e, i in env_vars do cenv[i] = strings.clone_to_cstring(e, context.temp_allocator)
-		envp = raw_data(cenv)
-	}
-
-	pipe_out: [2]posix.FD
-	if posix.pipe(&pipe_out) != .OK do return "", 0, .Start_Failed
-	defer posix.close(pipe_out[0])
-	null_fd := posix.open("/dev/null", {.RDWR, .CLOEXEC})
-	if null_fd < 0 {
-		posix.close(pipe_out[1])
-		return "", 0, .Start_Failed
-	}
-	defer posix.close(null_fd)
-	posix.fcntl(pipe_out[0], .SETFD, i32(posix.FD_CLOEXEC))
-	posix.fcntl(pipe_out[1], .SETFD, i32(posix.FD_CLOEXEC))
-
-	attr, fa: [512]u8
-	posix_spawnattr_init(&attr)
-	defer posix_spawnattr_destroy(&attr)
-	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
-	posix_spawnattr_setpgroup(&attr, 0)
-	posix_spawn_file_actions_init(&fa)
-	defer posix_spawn_file_actions_destroy(&fa)
-	posix_spawn_file_actions_adddup2(&fa, i32(null_fd), 0)
-	posix_spawn_file_actions_adddup2(&fa, i32(pipe_out[1]), 1)
-	posix_spawn_file_actions_adddup2(&fa, i32(merge_stderr ? pipe_out[1] : null_fd), 2)
-
-	pid: posix.pid_t
-	sync.rw_mutex_shared_lock(&fork_lock)
-	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), envp)
-	sync.rw_mutex_shared_unlock(&fork_lock)
-	posix.close(pipe_out[1])
-	if err != .NONE do return "", 0, .Start_Failed
-
-	b := strings.builder_make(context.temp_allocator)
-	deadline := time.tick_add(time.tick_now(), timeout)
-	buf: [16 << 10]u8
-	open := true
-	exited := false
-	wstatus: i32
-	status = .Ok
-
-	for {
-		if open {
-			pfd := [1]posix.pollfd{{fd = pipe_out[0], events = {.IN}}}
-			if posix.poll(&pfd[0], 1, 50) > 0 {
-				n := posix.read(pipe_out[0], &buf[0], len(buf))
-				if n <= 0 {
-					open = false
-				} else {
-					room := cap - strings.builder_len(b)
-					strings.write_bytes(&b, buf[:min(int(n), max(room, 0))])
-					if int(n) > room {
-						status = .Too_Big
-						break
-					}
-				}
-			}
-		} else {
-			time.sleep(10 * time.Millisecond)
-		}
-		if !exited && posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
-		if exited && !open do break
-		if time.tick_diff(time.tick_now(), deadline) <= 0 {
-			status = .Timed_Out
-			break
+// Strict per-section unified git diff mode verifier (from `Accept: application/vnd.github.diff`).
+// Inspects ONLY header lines between `diff --git ` and the first `@@ ` / `--- ` / `+++ ` / binary
+// marker per file. Every section MUST declare a verified regular mode (`100644` or `100755`);
+// `120000` flags `has_symlink`, `160000` flags `has_submodule`, and any section with no mode header
+// (e.g. 100%-similarity pure rename/copy), an unrecognized mode, or zero diff sections flags
+// `mode_unverified` (failing closed via `diff_incomplete`). Code hunk lines are never inspected.
+loop_gh_diff_has_special_mode :: proc(diff_text: string) -> (has_symlink: bool, has_submodule: bool, mode_unverified: bool) {
+	classify_mode :: proc(mode: string, has_symlink, has_submodule, mode_unverified, section_has_mode: ^bool) {
+		switch mode {
+		case "100644", "100755":
+			section_has_mode^ = true
+		case "120000":
+			has_symlink^ = true
+			section_has_mode^ = true
+		case "160000":
+			has_submodule^ = true
+			section_has_mode^ = true
+		case:
+			mode_unverified^ = true
 		}
 	}
 
-	if status == .Too_Big || status == .Timed_Out {
-		posix.killpg(pid, .SIGTERM)
-		grace_end := time.tick_add(time.tick_now(), changes_kill_grace)
-		for !exited && time.tick_diff(time.tick_now(), grace_end) > 0 {
-			if posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
-			else do time.sleep(10 * time.Millisecond)
-		}
-		posix.killpg(pid, .SIGKILL)
-		if !exited {
-			for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
-		}
-		return strings.to_string(b), 0, status
-	}
-
-	switch {
-	case posix.WIFEXITED(wstatus):   code = int(posix.WEXITSTATUS(wstatus))
-	case posix.WIFSIGNALED(wstatus): code = 128 + int(posix.WTERMSIG(wstatus))
-	}
-	if code != 0 do status = .Failed
-	return strings.to_string(b), code, status
-}
-
-// Pure parser over a unified git diff (from `Accept: application/vnd.github.diff`) detecting
-// authoritative symlink (120000) and submodule (160000) file mode headers ONLY in diff header
-// lines (between `diff --git ` and the first `@@ ` / `--- ` / `+++ ` / binary marker per file).
-// Code hunk lines (e.g. `+timeout_ms = 120000`) are never inspected as mode headers.
-loop_gh_diff_has_special_mode :: proc(diff_text: string) -> (has_symlink: bool, has_submodule: bool) {
+	section_count := 0
 	in_header := false
+	section_has_mode := false
 	rest := diff_text
 	for len(rest) > 0 {
 		line: string
@@ -974,7 +901,10 @@ loop_gh_diff_has_special_mode :: proc(diff_text: string) -> (has_symlink: bool, 
 		}
 		line = strings.trim_suffix(line, "\r")
 		if strings.has_prefix(line, "diff --git ") {
+			if section_count > 0 && !section_has_mode do mode_unverified = true
+			section_count += 1
 			in_header = true
+			section_has_mode = false
 			continue
 		}
 		if !in_header do continue
@@ -986,19 +916,26 @@ loop_gh_diff_has_special_mode :: proc(diff_text: string) -> (has_symlink: bool, 
 			in_header = false
 			continue
 		}
-		switch line {
-		case "new file mode 120000", "old mode 120000", "new mode 120000", "deleted file mode 120000":
-			has_symlink = true
-		case "new file mode 160000", "old mode 160000", "new mode 160000", "deleted file mode 160000":
-			has_submodule = true
-		case:
-			if strings.has_prefix(line, "index ") {
-				if strings.has_suffix(line, " 120000") do has_symlink = true
-				else if strings.has_suffix(line, " 160000") do has_submodule = true
+		switch {
+		case strings.has_prefix(line, "new file mode "):
+			classify_mode(strings.trim_space(line[len("new file mode "):]), &has_symlink, &has_submodule, &mode_unverified, &section_has_mode)
+		case strings.has_prefix(line, "deleted file mode "):
+			classify_mode(strings.trim_space(line[len("deleted file mode "):]), &has_symlink, &has_submodule, &mode_unverified, &section_has_mode)
+		case strings.has_prefix(line, "old mode "):
+			classify_mode(strings.trim_space(line[len("old mode "):]), &has_symlink, &has_submodule, &mode_unverified, &section_has_mode)
+		case strings.has_prefix(line, "new mode "):
+			classify_mode(strings.trim_space(line[len("new mode "):]), &has_symlink, &has_submodule, &mode_unverified, &section_has_mode)
+		case strings.has_prefix(line, "index "):
+			toks := strings.fields(line, context.temp_allocator)
+			if len(toks) == 3 {
+				classify_mode(toks[2], &has_symlink, &has_submodule, &mode_unverified, &section_has_mode)
+			} else if len(toks) != 2 {
+				mode_unverified = true
 			}
 		}
 	}
-	return has_symlink, has_submodule
+	if section_count == 0 || !section_has_mode do mode_unverified = true
+	return has_symlink, has_submodule, mode_unverified
 }
 
 // Pure classifier for `gh pr merge` stderr: ONLY unambiguous GitHub pre-merge refusal phrases
@@ -1012,9 +949,7 @@ loop_gh_merge_stderr_is_refusal :: proc(stderr_text: string) -> bool {
 	       strings.contains(low, "required status check") ||
 	       strings.contains(low, "review is required") ||
 	       strings.contains(low, "pull request is a draft") ||
-	       strings.contains(low, "pull request is still a draft") ||
-	       strings.contains(low, "is a draft") ||
-	       strings.contains(low, "draft pull request")
+	       strings.contains(low, "pull request is still a draft")
 }
 
 @(private = "file")
@@ -1128,9 +1063,9 @@ loop_gh_parse_pr_json :: proc(
 	prev_files := make([dynamic]string, 0, 4, allocator)
 	files_complete := false
 	rename_incomplete := false
-	has_symlink, has_submodule := false, false
+	has_symlink, has_submodule, diff_incomplete := false, false, false
 	if diff_text != "" {
-		has_symlink, has_submodule = loop_gh_diff_has_special_mode(diff_text)
+		has_symlink, has_submodule, diff_incomplete = loop_gh_diff_has_special_mode(diff_text)
 	}
 
 	fv, ferr := jg.parse_string(files_json, .JSON, false, context.temp_allocator)
@@ -1328,6 +1263,7 @@ loop_gh_parse_pr_json :: proc(
 		previous_files    = prev_files[:],
 		has_symlink       = has_symlink,
 		has_submodule     = has_submodule,
+		diff_incomplete   = diff_incomplete,
 		checks_incomplete = checks_incomplete,
 		rename_incomplete = rename_incomplete,
 	}
@@ -1350,8 +1286,7 @@ loop_gh_probe_pr :: proc(
 		append(&argv, "gh", "api", "--hostname", "github.com", "--method", "GET")
 		if accept_header != "" do append(&argv, "-H", accept_header)
 		append(&argv, endpoint)
-		out, _, st := loop_gh_run_capped(argv[:], env, LOOP_GH_TIMEOUT, LOOP_GH_OUTPUT_MAX)
-		return out, st
+		return run_group(argv[:], LOOP_GH_TIMEOUT, cap = LOOP_GH_OUTPUT_MAX, env_vars = env)
 	}
 
 	pr_out, pr_st := gh_get(env, fmt.tprintf("repos/%s/pulls/%d", repo.owner_repo, pr_number))
@@ -1408,9 +1343,7 @@ loop_gh_probe_pr :: proc(
 			live.ci_state = ""
 			live.ci_sha = ""
 		}
-		if diff_incomplete {
-			live.diff_incomplete = true
-		}
+		live.diff_incomplete = live.diff_incomplete || diff_incomplete
 	}
 	return live, err
 }
@@ -1433,11 +1366,11 @@ loop_gh_merge_pr :: proc(
 		"--squash",
 		"--match-head-commit", head_sha,
 	}
-	out, code, st := loop_gh_run_capped(argv, env, LOOP_GH_TIMEOUT, LOOP_GH_OUTPUT_MAX, merge_stderr = true)
+	out, st := run_group(argv, LOOP_GH_TIMEOUT, cap = LOOP_GH_OUTPUT_MAX, merge_stderr = true, env_vars = env)
 	if st == .Start_Failed || st == .Timed_Out || st == .Too_Big {
 		return {status = .Ambiguous, error = "gh pr merge timed out, truncated, or failed to start; verify PR state on Mac"}
 	}
-	if code != 0 {
+	if st == .Failed {
 		// Only classify unambiguous GitHub pre-merge rejections as Refused; anything else stays Ambiguous.
 		if loop_gh_merge_stderr_is_refusal(out) {
 			return {status = .Refused, error = strings.clone(cut_utf8(one_line(strings.trim_space(out), context.temp_allocator), 200), allocator)}
@@ -1447,7 +1380,7 @@ loop_gh_merge_pr :: proc(
 
 	// Read back the authoritative merge_commit_sha from GitHub.
 	verify_argv := []string{"gh", "api", "--hostname", "github.com", "--method", "GET", fmt.tprintf("repos/%s/pulls/%d", repo.owner_repo, pr_number)}
-	vout, _, vst := loop_gh_run_capped(verify_argv, env, LOOP_GH_TIMEOUT, LOOP_GH_OUTPUT_MAX)
+	vout, vst := run_group(verify_argv, LOOP_GH_TIMEOUT, cap = LOOP_GH_OUTPUT_MAX, env_vars = env)
 	if vst != .Ok {
 		return {status = .Ambiguous, error = "merge command succeeded but could not confirm merge commit SHA; verify on Mac"}
 	}

@@ -316,15 +316,39 @@ loop_fix_worktree_reserve :: proc(
 		return {}, "registered checkout no longer matches verified git repository"
 	}
 
-	// Refuse repositories with custom git checkout filters (smudge/process) that could execute code on checkout.
-	if filt_out, fok := git_run(repo.cwd, "config", "--get-regexp", `^filter\..*\.(smudge|process)$`); fok {
-		for line in strings.split_lines(filt_out, context.temp_allocator) {
-			trimmed := strings.trim_space(line)
-			if trimmed == "" do continue
-			_, sep, val := strings.partition(trimmed, " ")
-			if sep != "" && strings.trim_space(val) != "" {
-				return {}, "repository configures custom git checkout filters; run on Mac"
+	// Fail-closed NUL-delimited inspection of git checkout filters (smudge/process).
+	// Exact lowercase filter.lfs.smudge / filter.lfs.process are allowed because CLI -c overrides
+	// unconditionally neutralize them below; case-sensitive subsections (e.g. filter.LFS.*) and
+	// any other non-empty filter or git config error (exit >= 2) are refused!
+	filt_cmd := make([dynamic]string, 0, 12, context.temp_allocator)
+	fflags := GIT_FLAGS
+	append(&filt_cmd, ..fflags[:])
+	append(&filt_cmd, "-C", repo.cwd, "config", "-z", "--get-regexp", `^filter\..*\.(smudge|process)$`)
+	filt_out, filt_code, filt_ran := run_bounded_exit("", filt_cmd[:], GIT_TIMEOUT)
+	if !filt_ran || (filt_code != 0 && filt_code != 1) {
+		return {}, "could not inspect git checkout filter configuration; run on Mac"
+	}
+	if filt_code == 0 {
+		effective := make(map[string]string, context.temp_allocator)
+		rest := filt_out
+		for len(rest) > 0 {
+			rec: string
+			if nul := strings.index_byte(rest, 0); nul >= 0 {
+				rec = rest[:nul]
+				rest = rest[nul + 1:]
+			} else {
+				rec = rest
+				rest = ""
 			}
+			if rec == "" do continue
+			key, nl, val := strings.partition(rec, "\n")
+			if nl == "" do return {}, "unexpected git checkout filter configuration; run on Mac"
+			effective[key] = strings.trim_space(val)
+		}
+		for key, val in effective {
+			if val == "" do continue
+			if key == "filter.lfs.smudge" || key == "filter.lfs.process" do continue
+			return {}, "repository configures custom git checkout filters; run on Mac"
 		}
 	}
 
@@ -1450,17 +1474,38 @@ loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: 
 	sync.guard(&loop_fix_store.mu)
 	loop_fix_lanes_load_locked()
 	if loop_fix_store.snap.load_error != "" do return 0, loop_fix_store.snap.load_error
+	// Fail closed BEFORE mutating fix-lanes.json if findings.json failed to load!
+	if ferr := loop_findings_load_error(context.temp_allocator); ferr != "" {
+		return 0, ferr
+	}
 
-	list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
-	copy(list, loop_fix_store.snap.lanes)
+	kept := make([dynamic]Loop_Fix_Job, 0, len(loop_fix_store.snap.lanes), context.temp_allocator)
 	changed := false
 	first_err := ""
 	active_pr_lanes := make(map[string]bool, context.temp_allocator)
 
-	for &j in list {
+	for orig in loop_fix_store.snap.lanes {
+		j := orig
 		if loop_fix_phase_is_running(j.phase) {
+			f, fok := loop_finding_get(j.finding_id, context.temp_allocator)
+			has_attempt := false
+			if fok {
+				for a in f.attempts do if a.n == j.attempt_n {
+					has_attempt = true
+					break
+				}
+			}
+			// Crash between reserving tentative .Preparing slot and loop_fix_start: drop the
+			// uncommitted reservation cleanly instead of leaving a .Failed tombstone that would
+			// permanently block future retries of attempt_n!
+			if j.phase == .Preparing && j.worktree_path == "" && !has_attempt {
+				recovered += 1
+				changed = true
+				continue
+			}
+
 			end_err := ""
-			if f, fok := loop_finding_get(j.finding_id, context.temp_allocator); fok {
+			if fok {
 				k := loop_finding_open_attempt(f)
 				if k >= 0 && f.attempts[k].n == j.attempt_n {
 					end_err = loop_fix_end(j.finding_id, f.v, "failed", "core")
@@ -1469,6 +1514,7 @@ loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: 
 			if end_err != "" {
 				// Keep recovery inconsistency visible: do not mark lane .Failed while findings stays open!
 				if first_err == "" do first_err = end_err
+				append(&kept, j)
 				continue
 			}
 			j.phase = .Failed
@@ -1476,6 +1522,7 @@ loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: 
 			j.updated_at = max(now, j.started_at)
 			recovered += 1
 			changed = true
+			append(&kept, j)
 		} else if j.phase == .PR_Open {
 			reconciled := false
 			if f, fok := loop_finding_get(j.finding_id, context.temp_allocator); fok {
@@ -1504,10 +1551,13 @@ loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: 
 			if !reconciled {
 				active_pr_lanes[fmt.tprintf("%s#%d", j.finding_id, j.attempt_n)] = true
 			}
+			append(&kept, j)
+		} else {
+			append(&kept, j)
 		}
 	}
 	if changed {
-		if cerr := loop_fix_lanes_commit_locked(list); cerr != "" {
+		if cerr := loop_fix_lanes_commit_locked(kept[:]); cerr != "" {
 			return recovered, cerr
 		}
 	}

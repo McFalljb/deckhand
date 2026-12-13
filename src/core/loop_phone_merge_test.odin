@@ -16,6 +16,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 
 @(private = "file")
 LPM_NOW :: i64(1765500000)
@@ -208,6 +209,10 @@ loop_phone_protected_paths_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(sym_dir, context.temp_allocator)) == .OK, "symlink dir")
 	off_anc := loop_pr_paths_check([]string{"src/linked_dir/brand_new_file.odin"}, nil, root)
 	testing.expect_value(t, len(off_anc), 1)
+
+	// Unresolvable checkout_root MUST fail closed (mark all files offending)!
+	off_badroot := loop_pr_paths_check([]string{"src/good.odin"}, nil, fmt.tprintf("%s/nonexistent-root-dir", root))
+	testing.expect_value(t, len(off_badroot), 1)
 }
 
 // ---- 2. Eligible Registered Repo Resolution ----
@@ -1018,11 +1023,18 @@ loop_phone_gh_json_parser :: proc(t: ^testing.T) {
 	live_ren_bad, _ := loop_gh_parse_pr_json(pr_ok, files_ren_bad, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW)
 	testing.expect(t, live_ren_bad.rename_incomplete, "missing previous_filename flagged")
 
-	// Unified git diff special mode parser: real 120000 (symlink) & 160000 (submodule) headers caught,
+	// Unified git diff special mode verifier: real 120000 (symlink) & 160000 (submodule) headers caught,
+	// normal 100644/100755 (including new file mode + 2-token index) passes with mode_unverified=false,
 	// while code hunks containing "timeout_ms = 120000" or "+new file mode 120000" do NOT false-positive!
 	diff_code_only := "diff --git a/src/ok.odin b/src/ok.odin\nindex 1111111..2222222 100644\n--- a/src/ok.odin\n+++ b/src/ok.odin\n@@ -1,2 +1,4 @@\n+timeout_ms := 120000\n+new file mode 120000\n+new file mode 160000\n"
-	sym0, sub0 := loop_gh_diff_has_special_mode(diff_code_only)
-	testing.expect(t, !sym0 && !sub0, "code hunk 120000/160000 must not false-positive")
+	sym0, sub0, unv0 := loop_gh_diff_has_special_mode(diff_code_only)
+	testing.expect(t, !sym0 && !sub0 && !unv0, "code hunk 120000/160000 must not false-positive")
+
+	// Normal new file mode 100644/100755 with 2-token index passes cleanly!
+	diff_new_regular := "diff --git a/src/new.odin b/src/new.odin\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/src/new.odin\n@@ -0,0 +1 @@\n+package core\n" +
+		"diff --git a/scripts/ok.sh b/scripts/ok.sh\nnew file mode 100755\nindex 0000000..2222222\n--- /dev/null\n+++ b/scripts/ok.sh\n@@ -0,0 +1 @@\n+#!/bin/sh\n"
+	sym_reg, sub_reg, unv_reg := loop_gh_diff_has_special_mode(diff_new_regular)
+	testing.expect(t, !sym_reg && !sub_reg && !unv_reg, "new file mode 100644/100755 + 2-token index passes cleanly")
 
 	sym_diffs := []string{
 		"diff --git a/src/lnk b/src/lnk\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/src/lnk\n@@ -0,0 +1 @@\n+../.env\n",
@@ -1032,7 +1044,7 @@ loop_phone_gh_json_parser :: proc(t: ^testing.T) {
 		"diff --git a/src/lnk b/src/lnk\nindex 1111111..2222222 120000\n--- a/src/lnk\n+++ b/src/lnk\n",
 	}
 	for d in sym_diffs {
-		hsym, hsub := loop_gh_diff_has_special_mode(d)
+		hsym, hsub, _ := loop_gh_diff_has_special_mode(d)
 		testing.expectf(t, hsym && !hsub, "expected symlink detection for %q", d)
 	}
 	sub_diffs := []string{
@@ -1040,20 +1052,60 @@ loop_phone_gh_json_parser :: proc(t: ^testing.T) {
 		"diff --git a/vendor/sub b/vendor/sub\nindex 1111111..2222222 160000\n--- a/vendor/sub\n+++ b/vendor/sub\n@@ -1 +1 @@\n-Subproject commit 1\n+Subproject commit 2\n",
 	}
 	for d in sub_diffs {
-		hsym, hsub := loop_gh_diff_has_special_mode(d)
+		hsym, hsub, _ := loop_gh_diff_has_special_mode(d)
 		testing.expectf(t, !hsym && hsub, "expected submodule detection for %q", d)
 	}
+	// Unrecognized mode and empty diff text flag mode_unverified!
+	_, _, unv_weird := loop_gh_diff_has_special_mode("diff --git a/x b/x\nnew file mode 100664\nindex 0000000..1111111\n")
+	testing.expect(t, unv_weird, "unrecognized mode 100664 flags mode_unverified")
+	_, _, unv_empty := loop_gh_diff_has_special_mode("not a git diff\n")
+	testing.expect(t, unv_empty, "diff with zero sections flags mode_unverified")
+
 	live_sym_diff, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW, sym_diffs[0])
 	testing.expect(t, live_sym_diff.has_symlink && !live_sym_diff.has_submodule, "diff symlink propagated")
 	live_sub_diff, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW, sub_diffs[1])
 	testing.expect(t, !live_sub_diff.has_symlink && live_sub_diff.has_submodule, "diff submodule propagated")
 
-	// gh pr merge stderr classifier: bare "draft" in PR title stays Ambiguous (false),
-	// while explicit GitHub draft refusal phrases return Refused (true)!
+	// gh pr merge stderr classifier: bare "draft", "note is a draft", and "draft pull request helper"
+	// stay Ambiguous (false), while explicit GitHub draft refusal phrases return Refused (true)!
 	testing.expect(t, !loop_gh_merge_stderr_is_refusal("failed to merge PR 'fix draft autosave': unexpected EOF"), "bare draft in title stays ambiguous")
+	testing.expect(t, !loop_gh_merge_stderr_is_refusal("note is a draft: connection reset"), "non-PR 'is a draft' stays ambiguous")
+	testing.expect(t, !loop_gh_merge_stderr_is_refusal("draft pull request helper timed out"), "generic 'draft pull request' stays ambiguous")
 	testing.expect(t, loop_gh_merge_stderr_is_refusal("GraphQL: Pull Request is still a draft (mergePullRequest)"), "explicit draft refusal recognized")
-	testing.expect(t, loop_gh_merge_stderr_is_refusal("Pull request is a draft and cannot be merged"), "is a draft recognized")
+	testing.expect(t, loop_gh_merge_stderr_is_refusal("Pull request is a draft and cannot be merged"), "pull request is a draft recognized")
 	testing.expect(t, loop_gh_merge_stderr_is_refusal("Head branch was modified. Review and try the merge again."), "head modified recognized")
+
+	// 100%-similarity pure rename (no mode header in unified diff) MUST mark mode_unverified & diff_incomplete = true!
+	diff_pure_rename := "diff --git a/src/a.odin b/src/b.odin\nsimilarity index 100%\nrename from src/a.odin\nrename to src/b.odin\n"
+	sym_pr, sub_pr, unv_pr := loop_gh_diff_has_special_mode(diff_pure_rename)
+	testing.expect(t, !sym_pr && !sub_pr && unv_pr, "100%-similarity pure rename flags mode_unverified")
+	live_pure_ren, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW, diff_pure_rename)
+	testing.expect(t, live_pure_ren.diff_incomplete, "100%-similarity pure rename without mode header marks diff_incomplete")
+
+	// Verify pure rename diff_incomplete routes to Continue_On_Mac in loop_merge_evaluate!
+	f_dummy := Finding{
+		id      = "f_123456789abc",
+		v       = 3,
+		case_id = "case_ren_0123456789ab",
+		repo    = "acme/desk",
+		attempts = []Fix_Attempt{{
+			n = 1,
+			pr = {
+				number = 19, url = "https://github.com/Acme/Desk/pull/19", head_sha = H,
+				size_known = true, additions = 12, deletions = 4, ci = "success", ci_sha = H, review = "approve", review_sha = H,
+			},
+		}},
+	}
+	g_ren := loop_merge_evaluate(f_dummy, true, live_pure_ren, LPM_NOW, nil, "acme/desk")
+	testing.expect_value(t, g_ren.outcome, Loop_Merge_Outcome.Continue_On_Mac)
+
+	// Unresolvable checkout_root MUST fail closed in loop_merge_evaluate too!
+	live_clean_diff, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW, diff_new_regular)
+	g_ok_no_root := loop_merge_evaluate(f_dummy, true, live_clean_diff, LPM_NOW, nil, "acme/desk")
+	testing.expect_value(t, g_ok_no_root.outcome, Loop_Merge_Outcome.Preview_Ready)
+	g_bad_root := loop_merge_evaluate(f_dummy, true, live_clean_diff, LPM_NOW, nil, "acme/desk", "/nonexistent/deckhand/checkout/root")
+	testing.expect_value(t, g_bad_root.outcome, Loop_Merge_Outcome.Continue_On_Mac)
+	testing.expect(t, strings.contains(g_bad_root.reason, "checkout root"), "unresolvable checkout_root refused")
 
 	// Code hunk containing "120000" MUST NOT false-positive as symlink!
 	files_code_120000 := `[{"filename":"src/core/ok.odin","status":"modified","patch":"@@ -1 +1 @@\n+timeout_ms := 120000"}]`
@@ -1118,4 +1170,138 @@ loop_phone_gh_json_parser :: proc(t: ^testing.T) {
 		if e == "GH_HOST=evil.ghe.internal" || strings.has_prefix(e, "DECKHAND_TOKEN=") || strings.has_prefix(e, "ANTHROPIC_API_KEY=") do saw_leaked = true
 	}
 	testing.expect(t, saw_no_prompt && saw_gh_host && !saw_leaked, "gh env allowlisted and GH_HOST pinned to github.com")
+}
+
+// ---- 6. Hardened run_group (env_vars, cap/.Too_Big, timeout/.Timed_Out, merge_stderr/.Failed) & Re-entrant in_flight ----
+
+@(private = "file")
+lpm_reent: struct {
+	finding_id: string,
+	finding_v:  u64,
+	token:      string,
+	caller:     Caller,
+	projects:   []Project,
+	pv_reent:   Loop_Merge_Outcome,
+	pv_reason:  string,
+	cf_reent:   bool,
+	cf_reason:  string,
+}
+
+@(test)
+loop_phone_run_group_and_inflight :: proc(t: ^testing.T) {
+	base := lpm_setup(t)
+
+	// 1. run_group empty argv fails cleanly (.Start_Failed).
+	_, st_empty := run_group(nil, 2 * time.Second)
+	testing.expect_value(t, st_empty, Run_Status.Start_Failed)
+
+	// 2. run_group env_vars isolation: custom env passes through, ambient secret is NOT inherited!
+	tk_env(t, "LPM_AMBIENT_SECRET", "super-secret-value")
+	out_env, st_env := run_group(
+		{"/bin/sh", "-c", `printf "A=%s;S=%s" "$LPM_ALLOWED" "$LPM_AMBIENT_SECRET"`},
+		5 * time.Second,
+		env_vars = []string{"PATH=/usr/bin:/bin", "LPM_ALLOWED=yes"},
+	)
+	testing.expect_value(t, st_env, Run_Status.Ok)
+	testing.expect_value(t, out_env, "A=yes;S=")
+
+	// 3. run_group cap -> .Too_Big kills child process group promptly.
+	old_grace := changes_kill_grace
+	changes_kill_grace = 50 * time.Millisecond
+	defer { changes_kill_grace = old_grace }
+	out_big, st_big := run_group(
+		{"/bin/sh", "-c", "while true; do printf 0123456789abcdef; done"},
+		5 * time.Second,
+		cap = 64,
+		env_vars = []string{"PATH=/usr/bin:/bin"},
+	)
+	testing.expect_value(t, st_big, Run_Status.Too_Big)
+	testing.expect_value(t, len(out_big), 64)
+
+	// 4. run_group timeout -> .Timed_Out kills child process group cleanly.
+	_, st_to := run_group(
+		{"/bin/sleep", "30"},
+		120 * time.Millisecond,
+		env_vars = []string{"PATH=/usr/bin:/bin"},
+	)
+	testing.expect_value(t, st_to, Run_Status.Timed_Out)
+
+	// 5. run_group non-zero exit with merge_stderr captures stderr and returns .Failed.
+	out_fail, st_fail := run_group(
+		{"/bin/sh", "-c", "echo 'GraphQL: Pull Request is still a draft' >&2; exit 1"},
+		5 * time.Second,
+		merge_stderr = true,
+		env_vars = []string{"PATH=/usr/bin:/bin"},
+	)
+	testing.expect_value(t, st_fail, Run_Status.Failed)
+	testing.expect(t, loop_gh_merge_stderr_is_refusal(out_fail), "merged stderr carries exact GitHub refusal")
+
+	// 6. Deterministic re-entrant (finding_id, attempt_n) in_flight exclusion + cleanup!
+	repo_cwd, _ := lpm_make_git_repo(t, base, "desk", "https://github.com/acme/desk.git")
+	projects := []Project{{id = 1, group = .Projects, machine = 0, name = "desk", cwd = repo_cwd}}
+	H := lpm_sha("a")
+	B := lpm_sha("b")
+	M := lpm_sha("c")
+	id, aerr := loop_finding_add({
+		case_id = "case_infl_0123456789ab",
+		title   = "Test re-entrant in_flight exclusion",
+		change  = "Guard concurrent merge confirms",
+		repo    = "acme/desk",
+		target  = {key = "err:infl", version = 1},
+	})
+	testing.expect_value(t, aerr, "")
+	testing.expect_value(t, loop_fix_start(id, 1, false, "user (phone)"), "")
+	testing.expect_value(t, loop_fix_pr(id, 2, Fix_PR{
+		number = 71, url = "https://github.com/acme/desk/pull/71", head_sha = H,
+		size_known = true, additions = 10, deletions = 2, ci = "success", ci_sha = H, review = "approve", review_sha = H,
+	}, "core"), "")
+
+	phone := Caller{kind = .UI, web = true, web_device = 4}
+	lpm_mock = {}
+	lpm_mock.live = {
+		owner_repo = "acme/desk", pr_number = 71, url = "https://github.com/acme/desk/pull/71",
+		state = "open", mergeable = true, base_ref = "main", base_sha = B, head_sha = H,
+		additions = 10, deletions = 2, size_known = true, files = []string{"src/app.odin"}, files_complete = true,
+		ci_state = "success", ci_sha = H, review_decision = "approve", review_sha = H, reviewer_distinct = true, head_repo = "acme/desk",
+	}
+	pv := loop_merge_preview_issue(id, 3, phone, lpm_mock_probe, LPM_NOW, projects)
+	testing.expect_value(t, pv.gate.outcome, Loop_Merge_Outcome.Preview_Ready)
+
+	lpm_reent = {
+		finding_id = id,
+		finding_v  = 3,
+		token      = pv.preview.merge_token,
+		caller     = phone,
+		projects   = projects,
+	}
+	reentrant_probe :: proc(repo: Loop_Resolved_Repo, pr_number: int, now: i64, allocator := context.temp_allocator) -> (Loop_PR_Live_State, string) {
+		// While outer confirm holds in_flight["<id>#1"], re-entering preview AND confirm MUST both be refused!
+		pv_in := loop_merge_preview_issue(lpm_reent.finding_id, lpm_reent.finding_v, lpm_reent.caller, lpm_mock_probe, now, lpm_reent.projects)
+		lpm_reent.pv_reent = pv_in.gate.outcome
+		lpm_reent.pv_reason = strings.clone(pv_in.gate.reason, context.temp_allocator)
+		cf_in := loop_merge_confirm_execute(lpm_reent.finding_id, lpm_reent.finding_v, lpm_reent.token, lpm_reent.caller, lpm_mock_probe, lpm_mock_merge, now, lpm_reent.projects)
+		lpm_reent.cf_reent = cf_in.ok
+		lpm_reent.cf_reason = strings.clone(cf_in.gate.reason, context.temp_allocator)
+		return lpm_mock_probe(repo, pr_number, now, allocator)
+	}
+
+	lpm_mock.expected_token = pv.preview.merge_token
+	lpm_mock.merge_result = {status = .Refused, error = "Head branch was modified"}
+	cf_outer := loop_merge_confirm_execute(id, 3, pv.preview.merge_token, phone, reentrant_probe, lpm_mock_merge, LPM_NOW + 1, projects)
+	testing.expect(t, !cf_outer.ok, "outer confirm returned Refused")
+	testing.expect_value(t, lpm_reent.pv_reent, Loop_Merge_Outcome.Continue_On_Mac)
+	testing.expect(t, strings.contains(lpm_reent.pv_reason, "already in progress"), "re-entrant preview blocked by in_flight")
+	testing.expect(t, !lpm_reent.cf_reent && strings.contains(lpm_reent.cf_reason, "already in progress"), "re-entrant confirm blocked by in_flight")
+
+	// After outer confirm exits, defer MUST have cleaned up in_flight["<id>#1"] so a fresh preview & confirm succeed!
+	pv_after := loop_merge_preview_issue(id, 3, phone, lpm_mock_probe, LPM_NOW + 2, projects)
+	testing.expect_value(t, pv_after.gate.outcome, Loop_Merge_Outcome.Preview_Ready)
+	lpm_mock.expected_token = pv_after.preview.merge_token
+	lpm_mock.merge_result = {status = .Merged, merged_sha = M}
+	loop_now_for_test = LPM_NOW + 3
+	cf_after := loop_merge_confirm_execute(id, 3, pv_after.preview.merge_token, phone, lpm_mock_probe, lpm_mock_merge, LPM_NOW + 3, projects)
+	testing.expectf(t, cf_after.ok && cf_after.merged_sha == M, "post-cleanup confirm succeeded: %s", cf_after.error)
+
+	when ODIN_TEST do testing.expect_value(t, loop_merge_intents_check(), "")
+	testing.expect_value(t, loop_findings_check(), "")
 }

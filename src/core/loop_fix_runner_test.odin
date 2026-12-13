@@ -761,12 +761,38 @@ loop_fix_hardening_and_negative_controls :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(symroot_err, "symlink"), "symlinked worktrees/ root refused")
 	_ = posix.unlink(strings.clone_to_cstring(wt_root, context.temp_allocator))
 
-	// 5c. Custom git checkout filter (filter.evil.smudge) refused!
+	// 5c. Custom git checkout filter (filter.evil.smudge) AND uppercase filter.LFS.smudge refused,
+	//     while lowercase filter.lfs.smudge/process is allowed (neutralized by CLI -c overrides) without executing!
 	_, fcfg_ok := git_run(repo_cwd, "config", "filter.evil.smudge", "touch /tmp/pwned")
 	testing.expect(t, fcfg_ok, "set filter.evil.smudge")
 	_, filt_err := loop_fix_worktree_reserve(resolved_desk, id_step, 9, false)
 	testing.expect(t, strings.contains(filt_err, "checkout filters"), "custom git filter refused")
 	_, _ = git_run(repo_cwd, "config", "--unset", "filter.evil.smudge")
+
+	_, fcfg_upper := git_run(repo_cwd, "config", "filter.LFS.smudge", "false")
+	testing.expect(t, fcfg_upper, "set filter.LFS.smudge")
+	_, filt_upper_err := loop_fix_worktree_reserve(resolved_desk, id_step, 9, false)
+	testing.expect(t, strings.contains(filt_upper_err, "checkout filters"), "case-sensitive filter.LFS.smudge refused")
+	_, _ = git_run(repo_cwd, "config", "--unset", "filter.LFS.smudge")
+
+	lfs_marker := fmt.tprintf("%s/lfs_ran_marker", base)
+	_, fcfg_lfs := git_run(repo_cwd, "config", "filter.lfs.smudge", fmt.tprintf("touch %s", lfs_marker))
+	_, fcfg_lfs2 := git_run(repo_cwd, "config", "filter.lfs.process", fmt.tprintf("touch %s", lfs_marker))
+	testing.expect(t, fcfg_lfs && fcfg_lfs2, "set filter.lfs.*")
+	wt_lfs, lfs_err := loop_fix_worktree_reserve(resolved_desk, id_step, 9, false)
+	testing.expectf(t, lfs_err == "" && wt_lfs.worktree_path != "", "neutralized filter.lfs.* allowed: %s", lfs_err)
+	testing.expect(t, !os.exists(lfs_marker), "filter.lfs.* must NOT execute during worktree checkout")
+	_, _ = git_run(repo_cwd, "config", "--unset", "filter.lfs.smudge")
+	_, _ = git_run(repo_cwd, "config", "--unset", "filter.lfs.process")
+
+	// 5d. Corrupt .git/config (git config exit >= 2) MUST fail closed!
+	git_cfg_path := fmt.tprintf("%s/.git/config", repo_cwd)
+	orig_git_cfg, cfg_read_err := os.read_entire_file(git_cfg_path, context.temp_allocator)
+	testing.expect(t, cfg_read_err == nil, "read .git/config")
+	testing.expect(t, os.write_entire_file(git_cfg_path, transmute([]u8)string("[broken\n")) == nil, "corrupt .git/config")
+	_, corrupt_cfg_err := loop_fix_worktree_reserve(resolved_desk, id_step, 10, false)
+	testing.expect(t, strings.contains(corrupt_cfg_err, "inspect git checkout filter"), "corrupt .git/config fails closed")
+	testing.expect(t, os.write_entire_file(git_cfg_path, orig_git_cfg) == nil, "restore .git/config")
 
 	// 6. Restart recovery of orphaned open attempt in findings.json (crash between loop_fix_start and
 	//    writing fix-lanes.json) AND orphaned .Preparing lane!
@@ -807,6 +833,57 @@ loop_fix_hardening_and_negative_controls :: proc(t: ^testing.T) {
 	testing.expect(t, has_lpr && lp_rec.phase == .Failed && lp_rec.blocker == "interrupted by restart", ".Preparing lane recovered to Failed")
 	f_prec_after, _ := loop_finding_get(id_prep_rec)
 	testing.expect_value(t, f_prec_after.attempts[0].end, "failed")
+
+	// 6b. Uncommitted .Preparing reservation (crash BEFORE loop_fix_start -> findings has NO attempt 1):
+	//     recovery MUST drop the reservation instead of writing a .Failed tombstone so retry gets attempt_n == 1!
+	id_uncomm, e5 := loop_finding_add({
+		case_id = "case_unco_0123456789ab",
+		title   = "Uncommitted Preparing reservation recovery",
+		change  = "Drop tentative Preparing slot",
+		repo    = "acme/desk",
+		target  = {key = "err:unco", version = 1},
+	})
+	testing.expect_value(t, e5, "")
+	uncomm_json := fmt.tprintf(`{{"version":1,"lanes":[{{"finding_id":"%s","attempt_n":1,"revert":false,"reverts_sha":"","repo_cwd":"%s","owner_repo":"acme/desk","branch":"","worktree_path":"","base_sha":"","phase":"preparing","pr_number":0,"pr_url":"","head_sha":"","blocker":"","started_by":"user (phone)","started_at":%d,"updated_at":%d}}]}}`, id_uncomm, repo_cwd, LFR_NOW + 56, LFR_NOW + 56)
+	testing.expect_value(t, json_store_write(loop_fix_lanes_path(), uncomm_json), "")
+	loop_fix_lanes_reset_for_test()
+	loop_store_reset_for_test()
+	rec_uncomm, rec_uncomm_err := loop_fix_lanes_recover_on_restart(LFR_NOW + 57)
+	testing.expectf(t, rec_uncomm_err == "" && rec_uncomm == 1, "uncommitted .Preparing dropped: n=%d err=%s", rec_uncomm, rec_uncomm_err)
+	_, still_has_uncomm := loop_fix_lane_get(id_uncomm, 1)
+	testing.expect(t, !still_has_uncomm, "uncommitted .Preparing reservation dropped (no tombstone)")
+	lfr_mock = {}
+	lfr_mock.dispatch_res = {started = true}
+	lfr_conc.wt_path = fmt.tprintf("%s/wt_uncomm_retry", base)
+	job_uncomm, uncomm_start_err := loop_fix_lane_start(id_uncomm, 1, false, phone, projects, nil, ok_fake_reserve, lfr_fake_worker, LFR_NOW + 58)
+	testing.expectf(t, uncomm_start_err == "" && job_uncomm.attempt_n == 1 && job_uncomm.phase == .Running, "subsequent start gets attempt_n == 1: %s", uncomm_start_err)
+	f_uncomm_cur, _ := loop_finding_get(id_uncomm)
+	_, _ = loop_fix_lane_stop(id_uncomm, f_uncomm_cur.v, phone, LFR_NOW + 59)
+
+	// 6c. findings.json load error MUST fail closed during loop_fix_lanes_recover_on_restart WITHOUT mutating fix-lanes.json!
+	testing.expect_value(t, json_store_write(loop_fix_lanes_path(), uncomm_json), "")
+	lanes_before_bytes, lb_err := os.read_entire_file(loop_fix_lanes_path(), context.temp_allocator)
+	testing.expect(t, lb_err == nil, "read lanes before")
+	findings_p := loop_findings_path()
+	orig_findings_bytes, fb_err := os.read_entire_file(findings_p, context.temp_allocator)
+	testing.expect(t, fb_err == nil, "read findings before")
+	// Replace findings.json with a symlink so json_store_load sets load_error (unreadable regular file)!
+	bad_sym_target := fmt.tprintf("%s/sym_findings_target.json", base)
+	testing.expect(t, tk_write(bad_sym_target, string(orig_findings_bytes)), "write sym target")
+	_ = os.remove(findings_p)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(bad_sym_target, context.temp_allocator), strings.clone_to_cstring(findings_p, context.temp_allocator)) == .OK, "symlink findings.json")
+	loop_fix_lanes_reset_for_test()
+	loop_store_reset_for_test()
+	rec_badf, rec_badf_err := loop_fix_lanes_recover_on_restart(LFR_NOW + 59)
+	testing.expect(t, rec_badf == 0 && rec_badf_err != "", "findings.json load error fails closed on restart recovery")
+	lanes_after_bytes, la_err := os.read_entire_file(loop_fix_lanes_path(), context.temp_allocator)
+	testing.expect(t, la_err == nil && string(lanes_after_bytes) == string(lanes_before_bytes), "fix-lanes.json NOT mutated when findings.json failed to load")
+	// Restore findings.json & drop the uncommitted lane cleanly so subsequent steps have healthy stores.
+	_ = posix.unlink(strings.clone_to_cstring(findings_p, context.temp_allocator))
+	testing.expect_value(t, json_store_write(findings_p, string(orig_findings_bytes)), "")
+	loop_fix_lanes_reset_for_test()
+	loop_store_reset_for_test()
+	_, _ = loop_fix_lanes_recover_on_restart(LFR_NOW + 59)
 
 	// 7. Stale finding_v refused on loop_fix_lane_stop, and already-merged PR refused on fresh lane!
 	lfr_mock = {}

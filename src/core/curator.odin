@@ -1465,11 +1465,13 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 		}
 	}
 	decay_ids := make(map[string]bool, len(rep.recall_decay_candidates), context.temp_allocator)
+	decay_has_dup := false
 	decay_arch_n := 0
 	decay_arch_rel := ""
 	decay_arch_cid: u64 = 0
 	for c, i in rep.recall_decay_candidates {
-		if c.id == "" || decay_ids[c.id] do return "empty or duplicate recall decay id"
+		if c.id == "" do return "empty recall decay id"
+		if decay_ids[c.id] do decay_has_dup = true
 		decay_ids[c.id] = true
 		if c.rel_path != fmt.tprintf("recall/%s.md", c.kind) || !curator_recall_rel_ok(c.rel_path) {
 			return "recall decay candidate outside recall files"
@@ -1477,7 +1479,7 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 		if c.age_days < CURATOR_RECALL_DECAY_DAYS || c.exposures_60d != 0 do return "recall decay threshold violated"
 		if i > 0 {
 			prev := rep.recall_decay_candidates[i - 1]
-			if prev.rel_path > c.rel_path || (prev.rel_path == c.rel_path && prev.id >= c.id) {
+			if prev.rel_path > c.rel_path || (prev.rel_path == c.rel_path && prev.id > c.id) {
 				return "recall decay candidates unsorted"
 			}
 		}
@@ -1494,17 +1496,21 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 			return "unarchived decay candidate carried change_id"
 		}
 	}
-	if decay_arch_n != rep.recall_archived_count || rep.recall_deferred_files < 0 {
+	if rep.recall_deferred_files < 0 ||
+	   (!decay_has_dup && decay_arch_n != rep.recall_archived_count) ||
+	   (decay_has_dup && ((decay_arch_n == 0) != (rep.recall_archived_count == 0) || rep.recall_archived_count < decay_arch_n)) {
 		return "recall decay archival count mismatch"
 	}
 
 	// Quarantine invariants (Recall-only, statistical thresholds, 1-file-per-run atomic batch).
 	q_ids := make(map[string]bool, len(rep.quarantine_candidates), context.temp_allocator)
+	q_has_dup := false
 	q_arch_n := 0
 	q_arch_rel := ""
 	q_arch_cid: u64 = 0
 	for c, i in rep.quarantine_candidates {
-		if c.id == "" || q_ids[c.id] do return "empty or duplicate quarantine id"
+		if c.id == "" do return "empty quarantine id"
+		if q_ids[c.id] do q_has_dup = true
 		q_ids[c.id] = true
 		if c.rel_path != fmt.tprintf("recall/%s.md", c.kind) || !curator_recall_rel_ok(c.rel_path) {
 			return "quarantine candidate outside recall files"
@@ -1519,7 +1525,7 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 			prev := rep.quarantine_candidates[i - 1]
 			if prev.rel_path > c.rel_path ||
 			   (prev.rel_path == c.rel_path && prev.delta < c.delta) ||
-			   (prev.rel_path == c.rel_path && prev.delta == c.delta && prev.id >= c.id) {
+			   (prev.rel_path == c.rel_path && prev.delta == c.delta && prev.id > c.id) {
 				return "quarantine candidates unsorted"
 			}
 		}
@@ -1536,7 +1542,9 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 			return "unarchived quarantine candidate carried change_id"
 		}
 	}
-	if q_arch_n != rep.quarantine_archived_count || rep.quarantine_deferred_files < 0 {
+	if rep.quarantine_deferred_files < 0 ||
+	   (!q_has_dup && q_arch_n != rep.quarantine_archived_count) ||
+	   (q_has_dup && ((q_arch_n == 0) != (rep.quarantine_archived_count == 0) || rep.quarantine_archived_count < q_arch_n)) {
 		return "quarantine archival count mismatch"
 	}
 
@@ -1549,10 +1557,8 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 	}
 
 	// Promote-to-L0 invariants (read-only suggestions).
-	promo_ids := make(map[string]bool, len(rep.promote_to_l0), context.temp_allocator)
 	for c, i in rep.promote_to_l0 {
-		if c.id == "" || promo_ids[c.id] do return "empty or duplicate promote_to_l0 id"
-		promo_ids[c.id] = true
+		if c.id == "" do return "empty promote_to_l0 id"
 		if c.rel_path != fmt.tprintf("recall/%s.md", c.kind) || !curator_recall_rel_ok(c.rel_path) {
 			return "promote_to_l0 candidate outside recall files"
 		}
@@ -1566,7 +1572,7 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 			prev := rep.promote_to_l0[i - 1]
 			if prev.hits < c.hits ||
 			   (prev.hits == c.hits && prev.distinct_days < c.distinct_days) ||
-			   (prev.hits == c.hits && prev.distinct_days == c.distinct_days && prev.id >= c.id) {
+			   (prev.hits == c.hits && prev.distinct_days == c.distinct_days && prev.id > c.id) {
 				return "promote_to_l0 candidates unsorted"
 			}
 		}
@@ -1586,13 +1592,11 @@ curator_report_check :: proc(rep: Curator_Report_Data) -> string {
 		if len(fh.oldest_unlocked) > min(fh.unlocked_count, CURATOR_LOADED_OLDEST_LIMIT) {
 			return "oldest_unlocked exceeds limit or unlocked_count"
 		}
-		seen := make(map[string]bool, len(fh.oldest_unlocked), context.temp_allocator)
 		saw_known := false
 		for oe, i in fh.oldest_unlocked {
-			if oe.id == "" || seen[oe.id] || oe.age_days < 0 || len(oe.preview) > 120 {
+			if oe.id == "" || oe.age_days < 0 || len(oe.preview) > 120 {
 				return "invalid oldest_unlocked entry"
 			}
-			seen[oe.id] = true
 			if oe.age_unknown {
 				if saw_known do return "legacy unknown-age entry sorted after known-age entry"
 			} else {

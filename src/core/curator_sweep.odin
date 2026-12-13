@@ -1453,10 +1453,8 @@ curator_sweep_result_check :: proc(res: Curator_Sweep_Result, now_s: i64 = 0) ->
 
 @(private = "package")
 curator_hygiene_candidates_check :: proc(cands: []Curator_Hygiene_Candidate, first_scan: bool) -> string {
-	seen_cases := make(map[string]bool, len(cands), context.temp_allocator)
 	for c in cands {
-		if c.case_id == "" || seen_cases[c.case_id] do return "empty or duplicate hygiene case_id"
-		seen_cases[c.case_id] = true
+		if c.case_id == "" do return "empty hygiene case_id"
 		if c.priority < CURATOR_HYGIENE_PRIO_MIGRATION || c.priority > CURATOR_HYGIENE_PRIO_KEYED_LESSON {
 			return "invalid hygiene priority"
 		}
@@ -1477,7 +1475,8 @@ curator_hygiene_candidates_check :: proc(cands: []Curator_Hygiene_Candidate, fir
 					return "dedup card missing valid recall file header"
 				}
 				keeps := make(map[string]bool, 8, context.temp_allocator)
-				arch_ids := make(map[string]bool, len(p.cleanup_targets), context.temp_allocator)
+				arch_counts := make(map[string]int, len(p.cleanup_targets), context.temp_allocator)
+				n_arch := 0
 				for raw in p.cleanup_items[1:] {
 					it, ok := curator_parse_item(raw)
 					if !ok || !memory_id_ok(it.id) do return "malformed dedup item"
@@ -1485,43 +1484,45 @@ curator_hygiene_candidates_check :: proc(cands: []Curator_Hygiene_Candidate, fir
 					case "keep":
 						keeps[it.id] = true
 					case "archive":
-						if !keeps[it.arg] || it.id == it.arg || arch_ids[it.id] {
-							return "invalid dedup archive survivor or duplicate target"
+						if !keeps[it.arg] {
+							return "invalid dedup archive survivor"
 						}
-						arch_ids[it.id] = true
+						arch_counts[it.id] += 1
+						n_arch += 1
 					case:
 						return "unexpected dedup item action"
 					}
 				}
-				if len(arch_ids) != len(p.cleanup_targets) || len(p.cleanup_targets) != c.items {
+				if n_arch != len(p.cleanup_targets) || len(p.cleanup_targets) != c.items {
 					return "dedup target count mismatch"
 				}
 				for tg, i in p.cleanup_targets {
-					if !arch_ids[tg] || (i > 0 && p.cleanup_targets[i - 1] >= tg) {
+					if arch_counts[tg] <= 0 || (i > 0 && p.cleanup_targets[i - 1] > tg) {
 						return "dedup targets unsorted or mismatched"
 					}
+					arch_counts[tg] -= 1
 				}
 			case "archive_stale":
 				if c.priority != CURATOR_HYGIENE_PRIO_DEAD_WEIGHT || len(p.cleanup_items) != c.items ||
 				   len(p.cleanup_targets) != c.items || c.items > CURATOR_CARD_MAX_ITEMS {
 					return "invalid archive_stale candidate counts"
 				}
-				seen_tg := make(map[string]bool, c.items, context.temp_allocator)
+				seen_skills := make(map[string]bool, c.items, context.temp_allocator)
 				for raw, i in p.cleanup_items {
 					it, ok := curator_parse_item(raw)
 					if !ok do return "malformed archive_stale item"
 					tg := p.cleanup_targets[i]
-					if tg == "" || seen_tg[tg] do return "duplicate archive_stale target"
-					seen_tg[tg] = true
+					if tg == "" do return "empty archive_stale target"
 					switch it.action {
 					case "archive":
 						if !memory_id_ok(it.id) || !curator_recall_rel_ok(it.arg) || tg != it.id {
 							return "invalid archive_stale recall item"
 						}
 					case "skill":
-						if !skill_name_ok(it.id) || tg != fmt.tprintf("skill:%s", it.id) {
-							return "invalid archive_stale skill item"
+						if !skill_name_ok(it.id) || seen_skills[it.id] || tg != fmt.tprintf("skill:%s", it.id) {
+							return "invalid or duplicate archive_stale skill item"
 						}
+						seen_skills[it.id] = true
 					case:
 						return "unexpected archive_stale action"
 					}
@@ -1531,14 +1532,12 @@ curator_hygiene_candidates_check :: proc(cands: []Curator_Hygiene_Candidate, fir
 				   len(p.cleanup_items) != c.items || c.items > CURATOR_CARD_MAX_ITEMS {
 					return "invalid migrate_recall candidate"
 				}
-				seen_ids := make(map[string]bool, c.items, context.temp_allocator)
 				n_arch := 0
 				for raw in p.cleanup_items {
 					it, ok := curator_parse_item(raw)
-					if !ok || !memory_id_ok(it.id) || seen_ids[it.id] {
-						return "malformed or duplicate migrate_recall item"
+					if !ok || !memory_id_ok(it.id) {
+						return "malformed migrate_recall item"
 					}
-					seen_ids[it.id] = true
 					switch it.action {
 					case "archive":
 						if !curator_recall_rel_ok(it.arg) do return "migrate_recall archive outside recall"

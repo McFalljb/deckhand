@@ -20,6 +20,7 @@ CS_HARNESS_ENVS :: [4]string{"CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_
 
 @(private = "package")
 cs_reset_globals :: proc() {
+	context.allocator = runtime.heap_allocator()
 	memory_write_set_fail_hook(nil)
 	memory_sync_reset()
 	atlas_cases_reset_for_test()
@@ -44,6 +45,7 @@ cs_env :: proc(t: ^testing.T, label: string) -> IR_Env {
 
 @(private = "package")
 cs_env_locked :: proc(t: ^testing.T, label: string) -> IR_Env {
+	context.allocator = runtime.heap_allocator()
 	e := ir_env_begin(t, label)
 	for k, i in CS_HARNESS_ENVS {
 		d := fmt.tprintf("%s/harness-%d", e.root, i)
@@ -51,14 +53,18 @@ cs_env_locked :: proc(t: ^testing.T, label: string) -> IR_Env {
 		tk_env(t, k, d)
 	}
 	cs_reset_globals()
-	testing.cleanup(t, proc(_: rawptr) {cs_reset_globals()}, nil)
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		cs_reset_globals()
+	}, nil)
 	os.make_directory_all(fmt.tprintf("%s/memory/recall", e.notes))
 	return e
 }
 
 // Explicit mid-test teardown for loop iterations (testing.cleanup still guards fail_now).
-@(private = "file")
+@(private = "package")
 cs_sub_end :: proc(e: ^IR_Env) {
+	context.allocator = runtime.heap_allocator()
 	cs_reset_globals()
 	ir_env_end(e)
 }
@@ -346,6 +352,7 @@ curator_sweep_invariants_and_cadence_worker :: proc(t: ^testing.T) {
 	append(&home_sess.tabs, Tab{id = 101})
 	append(&state.open_sessions, home_sess)
 	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
 		sync.atomic_store(&atlas_problems_test_enable_worker_refresh, false)
 		memory_sync_reset()
 		for &osess in state.open_sessions do delete(osess.tabs)
@@ -369,6 +376,35 @@ curator_sweep_invariants_and_cadence_worker :: proc(t: ^testing.T) {
 	testing.expect(t, !curator_sweep_is_pending(), "not due within 7 days")
 	curator_sweep_capture_request(last + 7 * 86400, true)
 	testing.expect(t, curator_sweep_is_pending(), "due after 7 days")
+
+	// Hand-edited markdown with duplicate mem_* IDs must not trigger false invariant failures
+	// across migrate_recall, dedup_merge, archive_stale, or keyed_lesson scans under ODIN_TEST.
+	{
+		dup_env := cs_env_locked(t, "cs-dupid")
+		defer cs_sub_end(&dup_env)
+		day :: i64(86400)
+		fact_p := fmt.tprintf("%s/memory/recall/fact.md", dup_env.notes)
+		cs_write(t, fact_p,
+			"- [kind:fact v:1 src:agent] Always run the full lint suite before cutting a release build <!-- ^mem_d0000001 -->\n" +
+			"- [kind:fact v:1 src:agent] Always run the full lint suite before cutting a release build <!-- ^mem_d0000001 -->\n" +
+			"- [kind:fact v:1 src:agent] Always run the full lint suite before cutting a release build <!-- ^mem_d0000001 -->\n")
+		cs_set_mtime(t, fact_p, now - 65 * day)
+		lesson_p := fmt.tprintf("%s/memory/recall/lesson.md", dup_env.notes)
+		cs_write(t, lesson_p,
+			"- [kind:lesson v:1 src:agent] When bash:make fails on stale objects, clean first <!-- ^mem_d0000002 -->\n" +
+			"- [kind:lesson v:1 src:agent] When bash:make fails on stale objects, rebuild clean <!-- ^mem_d0000002 -->\n")
+		cs_set_mtime(t, lesson_p, now - 65 * day)
+		testing.expect(t, exposure_log_record("mem_hist0001", "memory", "s0", "pi", "/repo/a", "prompt", now - 65 * day))
+		dup_db := fmt.tprintf("%s/index.db", dup_env.root)
+		db, oerr := memory_open_db(dup_db)
+		if !testing.expectf(t, oerr == "" && db != nil, "open dup db: %s", oerr) do return
+		s0 := cs_source(db, "/tmp/cs-dup.jsonl", now)
+		cs_call(db, s0, (now - 2 * day) * 1000, "bash:make", "", 2)
+		sq.close(db)
+
+		res_dup, err_dup := cs_run(t, now, db_path = dup_db)
+		testing.expectf(t, err_dup == "" && res_dup.ran && res_dup.hygiene_cases >= 4, "duplicate mem_* IDs sweep failed: err=%q cases=%d", err_dup, res_dup.hygiene_cases)
+	}
 }
 
 // 2. Rate-normalised op-scoped verification matrix: all verdict outcomes, Receipts,
@@ -1305,11 +1341,13 @@ curator_sweep_retires_seeded_job_and_first_tick :: proc(t: ^testing.T) {
 
 	when ODIN_TEST {
 		env := cs_env_locked(t, "cs-jobtick")
-		defer cs_sub_end(&env)
 		jobs_reset()
 		testing.cleanup(t, proc(_: rawptr) {
+			context.allocator = runtime.heap_allocator()
 			jobs_reset()
 			jobs_rows_free_all()
+			delete(state.jobs)
+			state.jobs = {}
 		}, nil)
 		jobs_dir := folder_of(.Jobs)
 		if !testing.expect(t, jobs_dir != "", "jobs folder") do return

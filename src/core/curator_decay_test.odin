@@ -240,6 +240,44 @@ curator_decay_invariants_recall_lifecycle_and_north_star :: proc(t: ^testing.T) 
 	cands_sym, _ := curator_scan_recall_decay_candidates(now, context.temp_allocator)
 	for c in cands_sym do testing.expect(t, c.id != "mem_59595959", "symlinked recall file followed")
 
+	// Hand-edited markdown with duplicate mem_* IDs must pass curator_report_check cleanly
+	// (decay, promote_to_l0, loaded_health, and apply_archival=true).
+	{
+		dup_env := cs_env_locked(t, "cd-dupid")
+		defer cs_sub_end(&dup_env)
+		dfact := fmt.tprintf("%s/memory/recall/fact.md", dup_env.notes)
+		cs_write(t, dfact,
+			"- [kind:fact v:1 src:agent] Duplicate stale recall bullet one <!-- ^mem_d1000001 -->\n" +
+			"- [kind:fact v:1 src:agent] Duplicate stale recall bullet two <!-- ^mem_d1000001 -->\n")
+		cs_set_mtime(t, dfact, now - 65 * day)
+		dlesson := fmt.tprintf("%s/memory/recall/lesson.md", dup_env.notes)
+		cs_write(t, dlesson,
+			"- [kind:lesson v:1 src:agent] Duplicate hot lesson one <!-- ^mem_d1000002 -->\n" +
+			"- [kind:lesson v:1 src:agent] Duplicate hot lesson two <!-- ^mem_d1000002 -->\n")
+		pad420 := strings.repeat("p", 420, context.temp_allocator)
+		cs_write(t, fmt.tprintf("%s/memory/USER.md", dup_env.notes), fmt.tprintf(
+			"- [kind:preference v:1 src:user] Duplicate user pref one %s <!-- ^mem_d1000003 -->\n" +
+			"- [kind:preference v:1 src:user] Duplicate user pref two %s <!-- ^mem_d1000003 -->\n" +
+			"- [kind:preference v:1 src:user] Extra user pref three %s <!-- ^mem_d1000004 -->\n",
+			pad420, pad420, pad420))
+		testing.expect(t, exposure_log_record("mem_hist0001", "memory", "s0", "pi", "/repo/a", "prompt", now - 65 * day))
+		for d in 1 ..= 3 do testing.expect(t, exposure_log_record("mem_d1000002", "memory", fmt.tprintf("sd-%d", d), "pi", "/repo/a", "memory_open", now - i64(d) * day))
+
+		r_dup1 := run_command(Curator_Report{apply_archival = false}, ui)
+		testing.expectf(t, r_dup1.ok, "duplicate-id report-only failed: %s", r_dup1.error)
+		if r_dup1.ok {
+			od1 := cs_obj(t, r_dup1.data)
+			testing.expect(t, cs_int(cs_sub(od1, "recall_decay"), "candidates") == 2 &&
+				len(cs_arr(od1, "promote_to_l0")) == 2 &&
+				cs_bool(cs_sub(cs_sub(od1, "loaded_health"), "user"), "at_warn"), "all duplicate-ID report sections populated")
+		}
+		r_dup2 := run_command(Curator_Report{apply_archival = true}, ui)
+		testing.expectf(t, r_dup2.ok, "duplicate-id apply_archival failed: %s", r_dup2.error)
+		if r_dup2.ok {
+			testing.expect_value(t, cs_int(cs_sub(cs_obj(t, r_dup2.data), "recall_decay"), "archived"), 2)
+		}
+	}
+
 	testing.expect(t, skipped_early == 1 && first_blocked == 1 && paused_blocked == 1 && batched == 1 && deferred == 1 && undone == 1, "all lifecycle branches hit")
 }
 

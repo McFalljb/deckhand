@@ -352,8 +352,9 @@ export class FakeDocument extends FakeNode {
   }
 }
 
-export async function flush() {
-  for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 10));
+// Cross a task boundary so renders, effects and resolved mock replies drain as microtasks.
+export function flush() {
+  return new Promise<void>((resolve) => setImmediate(resolve));
 }
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -361,6 +362,7 @@ export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export interface Bundle {
   h: typeof import("preact").h;
   render: typeof import("preact").render;
+  options: typeof import("preact").options;
   AppCtx: any;
   wishes: Map<string, unknown>;
   [name: string]: any;
@@ -379,7 +381,7 @@ export function loadBundle(exports: string): Promise<Bundle> {
   if (!b) {
     b = (async () => {
       const res = await build({
-        stdin: { contents: `export { h, render } from "preact";\nexport { AppCtx, wishes } from "./ctx.ts";\n${exports}`, resolveDir: appDir, loader: "ts" },
+        stdin: { contents: `export { h, render, options } from "preact";\nexport { AppCtx, wishes } from "./ctx.ts";\n${exports}`, resolveDir: appDir, loader: "ts" },
         bundle: true,
         write: false,
         format: "esm",
@@ -388,7 +390,10 @@ export function loadBundle(exports: string): Promise<Bundle> {
         plugins: [stubTerm],
       });
       const url = `data:text/javascript;base64,${Buffer.from(res.outputFiles[0].text).toString("base64")}`;
-      return (await import(url)) as Bundle;
+      const bundle = (await import(url)) as Bundle;
+      // No paint in the fake DOM: don't race Preact's fallback frame timer and nested effect timer.
+      bundle.options.requestAnimationFrame = queueMicrotask;
+      return bundle;
     })();
     bundles.set(exports, b);
   }

@@ -3253,8 +3253,8 @@ atlas_case_papercut_window :: proc(
 	stamps: map[string]Atlas_Stamped_Papercut,
 	target_kind, target_name: string,
 	from_s, to_s: i64,
-) -> (hits, uses: int, measured: bool) {
-	if target_kind != "tool" || db == nil do return 0, 0, false
+) -> (hits, uses: int, measured: bool, query_err: bool) {
+	if target_kind != "tool" || db == nil do return 0, 0, false, false
 	reporters := make(map[string]struct{}, 8, context.temp_allocator)
 	for e in entries {
 		if e.target_kind != target_kind || e.target_name != target_name do continue
@@ -3277,7 +3277,7 @@ atlas_case_papercut_window :: proc(
 		WHERE s.kind = 'transcript' AND tc.ts_ms >= ?1 AND tc.ts_ms < ?2
 		  AND (tn.val = ?3 OR op.val = ?3 OR op.val = ?4 OR substr(op.val, 1, length(?5)) = ?5)
 	`)
-	if perr != "" || st == nil do return 0, 0, false
+	if perr != "" || st == nil do return 0, 0, false, true
 	defer sq.finalize(st)
 	sq.bind_int64(st, 1, from_s * 1000)
 	sq.bind_int64(st, 2, to_s * 1000)
@@ -3291,9 +3291,9 @@ atlas_case_papercut_window :: proc(
 		if rk != "" do users[rk] = {}
 		rc = sq.step(st)
 	}
-	if rc != sq.DONE do return 0, 0, false
+	if rc != sq.DONE do return 0, 0, false, true
 	for rk in reporters do users[rk] = {}
-	return len(reporters), len(users), true
+	return len(reporters), len(users), true, false
 }
 
 @(private = "file")
@@ -3307,22 +3307,23 @@ Atlas_Case_Verify_Ctx :: struct {
 
 // Baseline (saved once) or the counter over [from_s, to_s) for one non-hygiene Case.
 @(private = "file")
-atlas_case_counter :: proc(vc: ^Atlas_Case_Verify_Ctx, c: Atlas_Case, from_s, to_s: i64) -> (hits, uses: int, measured: bool) {
+atlas_case_counter :: proc(vc: ^Atlas_Case_Verify_Ctx, c: Atlas_Case, from_s, to_s: i64) -> (hits, uses: int, measured: bool, query_err: bool) {
 	if c.source_kind == "papercut" {
 		return atlas_case_papercut_window(vc.db, vc.root_map, vc.pc_entries, vc.pc_stamps, c.target_kind, c.target_name, from_s, to_s)
 	}
 	det, key, ok := atlas_case_parse_counter_query(c.counter_query)
-	if !ok || vc.db == nil do return 0, 0, false
+	if !ok || vc.db == nil do return 0, 0, false, false
 	// Op-scoped: the op set comes from the pre-apply window for both baseline and post.
 	op_from, op_to := c.applied_ts - ATLAS_CASE_BASELINE_SECS, c.applied_ts
 	h, u, m, err := atlas_problems_count_case_window(vc.db, vc.scope, det, key, op_from, op_to, from_s, to_s)
-	return h, u, err == "" && m
+	if err != "" do return 0, 0, false, true
+	return h, u, m, false
 }
 
 // Verifies "applied" Cases on index refresh (7-14 days after apply, saving the apply-anchored
 // baseline once on the first pass). Fast-paths with zero SQLite queries when no Cases are applied.
 @(private = "package")
-atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, cancel: ^bool = nil) -> string {
+atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, cancel: ^bool = nil, store_dir := "") -> string {
 	if cancel != nil && sync.atomic_load(cancel) do return ""
 	applied, lerr := atlas_cases_list("applied", "", context.temp_allocator)
 	if lerr != "" do return lerr
@@ -3339,14 +3340,17 @@ atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, ca
 	vc := Atlas_Case_Verify_Ctx{db = db, scope = scope, root_map = &root_map}
 	if has_tool_papercut && db != nil {
 		root_map = atlas_root_session_map_build(db, preserve_subagent = false, allocator = context.temp_allocator)
-		vc.pc_entries = papercut_read_entries(memory_store_dir(), "", "", context.temp_allocator)[:]
+		if cancel != nil && sync.atomic_load(cancel) do return ""
+		if store_dir != "" {
+			vc.pc_entries = papercut_read_entries(store_dir, "tool", "", context.temp_allocator)[:]
+		}
 		vc.pc_stamps, _ = atlas_cases_stamped_papercuts_snapshot(context.temp_allocator)
 	}
 
 	now_s := now > 0 ? now : time.time_to_unix(time.now())
 	cur_ver := TOOL_CALLS_NORMALIZER_VER
 	for c in applied {
-		if cancel != nil && sync.atomic_load(cancel) do break
+		if cancel != nil && sync.atomic_load(cancel) do return ""
 		if c.applied_ts <= 0 do continue
 		age := now_s - c.applied_ts
 
@@ -3358,12 +3362,22 @@ atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, ca
 			continue
 		}
 
+		if c.normalizer_ver <= 0 || c.normalizer_ver != cur_ver {
+			if age < ATLAS_CASE_VERIFY_MIN_SECS do continue
+			status, summary := atlas_case_evaluate_verification(c, 0, 0, cur_ver)
+			_, err := atlas_cases_record_verification(c, status, summary, 0, 0, now_override = now_s)
+			if err != "" do return err
+			continue
+		}
+
 		// Baseline over the window anchored at apply, saved on the first pass (even before day 7)
 		// and never recomputed afterwards.
 		base_h, base_u := c.baseline_hits, c.baseline_uses
 		base_ok := base_u > 0
 		if !base_ok {
-			bh, bu, bm := atlas_case_counter(&vc, c, c.applied_ts - ATLAS_CASE_BASELINE_SECS, c.applied_ts)
+			bh, bu, bm, berr := atlas_case_counter(&vc, c, c.applied_ts - ATLAS_CASE_BASELINE_SECS, c.applied_ts)
+			if cancel != nil && sync.atomic_load(cancel) do return ""
+			if berr do continue
 			if bm && bu > 0 {
 				base_h, base_u, base_ok = bh, bu, true
 				if _, serr := atlas_cases_set_baseline(c, bh, bu); serr != "" do return serr
@@ -3379,7 +3393,9 @@ atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, ca
 			eval.baseline_hits = base_h
 			eval.baseline_uses = base_u
 			eval.baseline_rate = f64(base_h) / f64(base_u)
-			ph, pu, pm := atlas_case_counter(&vc, c, c.applied_ts, now_s + 1)
+			ph, pu, pm, perr := atlas_case_counter(&vc, c, c.applied_ts, now_s + 1)
+			if cancel != nil && sync.atomic_load(cancel) do return ""
+			if perr do continue
 			if pm {
 				measured = true
 				post_hits, post_uses = ph, pu
@@ -3388,9 +3404,7 @@ atlas_cases_verify_applied :: proc(db: ^sq.DB, scope: Memory_Scope, now: i64, ca
 
 		status, summary: string
 		stamp := false
-		if c.normalizer_ver <= 0 || c.normalizer_ver != cur_ver {
-			status, summary = atlas_case_evaluate_verification(eval, post_hits, post_uses, cur_ver)
-		} else if !measured {
+		if !measured {
 			if !final do continue
 			status = "inconclusive"
 			summary = "inconclusive: no per-use counter for this Case (the fixed op or target was never used before apply, the index is unavailable, or the detector has no per-op uses)"

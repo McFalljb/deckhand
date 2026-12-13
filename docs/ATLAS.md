@@ -836,7 +836,7 @@ controlled by the local user from the Atlas Page and CLI.
     or starve other harnesses; subagent rows are removed only when `lstat` fails or the run has aged
     out, never because a walk was truncated. Subagent runs skip FTS chunking and are excluded from
     legacy top-level views (`memory_sessions`, `memory_search`, `session_clusters`,
-    `policy_check`, `routing_telemetry`, `curator`, and status `docs` counts)
+    `policy_check`, and status `docs` counts)
     while remaining readable on demand via `memory_read_session`. Claude Code sessions are never
     hidden from search; `claude-bridge` mirrors are de-duplicated at **read time** by detectors via
     `TOOL_CALLS_DEDUP_PREDICATE_SQL` (skipping a Claude bridge row when a `pi` row with the same

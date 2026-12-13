@@ -497,8 +497,9 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
 
     assert.match(text(kindCard(root, "triggered_lesson")), /^Triggered lesson deckhand 3h ago Use the Homebrew python for tomllib Shown when an error matches ModuleNotFoundError: tomllib: \+ Put \/opt\/homebrew\/bin first on PATH\./);
     const hyg = kindCard(root, "hygiene_cleanup");
-    assert.match(text(hyg), /^Hygiene cleanup unused notes and skills 3h ago Archive 2 of 5 stale notes 2 notes nobody recalled in 90 days/);
+    assert.match(text(hyg), /^Hygiene cleanup unused notes and skills 3h ago Archive 2 of 5 stale notes Weekly curator hygiene cleanup was retired\. Dismiss this proposal\. 2 notes nobody recalled in 90 days/);
     assert.deepEqual(hyg.all("atlas-cleanup-list")[0].findAll((el) => el.localName === "li").map(text), ["Archive note ^mem_b2 (notes/old.md)", "Archive unused skill old-helper"]);
+    assert.deepEqual(hyg.all("atlas-mac-note").map(text), ["Dismiss at your Mac"]);
     assert.match(text(kindCard(root, "subagent_profile").one("atlas-card-row")), /^Subagent profile reviewer 3h ago$/);
 
     const mem = kindCard(root, "memory");
@@ -512,11 +513,17 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
     assert.deepEqual(toasts, []);
   });
 
-  // Phone Take Back note.
+  // Phone Take Back note (normal card + retired hygiene_cleanup card).
   await withHarness(async ({ b, root }) => {
     const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: 1, proposals: [PROPOSALS[0]] } } : { ok: true, data: RUNNING }), { phone: true });
     await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox", phone: true }));
     assert.equal(text(root.one("atlas-mac-note")), "Approve or dismiss at your Mac (Take Back first)");
+  });
+  await withHarness(async ({ b, root }) => {
+    const hygProp = PROPOSALS.find((p) => p.kind === "hygiene_cleanup")!;
+    const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: 1, proposals: [hygProp] } } : { ok: true, data: RUNNING }), { phone: true });
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox", phone: true }));
+    assert.equal(text(root.one("atlas-mac-note")), "Dismiss at your Mac (Take Back first)");
   });
 
   // Honest empty states + overview failure + list refresh failure.

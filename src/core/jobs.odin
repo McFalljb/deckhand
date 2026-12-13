@@ -1028,9 +1028,11 @@ jobs_retire_legacy_curator_job :: proc() -> (changed: bool, err: string) {
 // run BEFORE it on the first check of a launch, so a retired job due on that tick never starts.
 @(private = "package")
 jobs_first_check :: proc(now: i64) {
-	if !jobs_legacy_curator_retire_checked && !autotest_active {
-		jobs_legacy_curator_retire_checked = true
-		if changed, _ := jobs_retire_legacy_curator_job(); changed do jobs_scan(true)
+	if !jobs_legacy_curator_retire_checked && !autotest_active &&
+	   folder_of(.Jobs) != "" && skills_metrics_dir(context.temp_allocator) != "" {
+		changed, err := jobs_retire_legacy_curator_job()
+		if changed do jobs_scan(true)
+		if err == "" do jobs_legacy_curator_retire_checked = true
 	}
 	jobs_check(now)
 }

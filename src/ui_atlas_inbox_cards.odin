@@ -137,7 +137,7 @@ atlas_card_approve_what :: proc(p: core.Atlas_Wire_Proposal) -> string {
 		if p.delivery != "" do return p.delivery // the core's, which already ends with "Approve once it is fixed: …"
 		return "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 	case "hygiene_cleanup":
-		return "Weekly curator hygiene cleanup was retired. Dismiss this proposal."
+		return p.delivery != "" ? p.delivery : "Weekly curator hygiene cleanup was retired. Dismiss this proposal."
 	case "agents_md_promo":
 		return "Approve adds these lessons to the project's AGENTS.md if the file has not changed. Undo it in Activity & Audit."
 	}

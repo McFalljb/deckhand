@@ -2296,16 +2296,17 @@ atlas_prob_open_ro_db :: proc(db_path: string) -> (db: ^sq.DB, status: Atlas_Pro
 
 @(private = "package")
 Atlas_Problems_Refresh_Snap :: struct {
-	db_path:         string,
-	state_path:      string,
-	scope:           Memory_Scope,
-	now_s:           i64,
-	tz_off_s:        i64,
-	retention_days:  int,
-	learning_active: bool,
-	observed_tick:   time.Tick,
-	accounts_gen:    u64,
-	skip:            bool,
+	db_path:          string,
+	state_path:       string,
+	memory_store_dir: string,
+	scope:            Memory_Scope,
+	now_s:            i64,
+	tz_off_s:         i64,
+	retention_days:   int,
+	learning_active:  bool,
+	observed_tick:    time.Tick,
+	accounts_gen:     u64,
+	skip:             bool,
 }
 
 @(private = "package")
@@ -2327,13 +2328,14 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 	}
 	atlas_case_sources_capture() // PR 4: core-thread inputs for the zero-LLM Case sources
 	snap := Atlas_Problems_Refresh_Snap{
-		state_path      = atlas_problem_state_path(alloc),
-		now_s           = now_s,
-		tz_off_s        = atlas_prob_local_tz_offset_s(now_s),
-		retention_days  = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
-		learning_active = atlas_learning_active(),
-		accounts_gen    = claude_accounts_gen,
-		skip            = autotest_active,
+		state_path       = atlas_problem_state_path(alloc),
+		memory_store_dir = memory_store_dir(alloc),
+		now_s            = now_s,
+		tz_off_s         = atlas_prob_local_tz_offset_s(now_s),
+		retention_days   = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
+		learning_active  = atlas_learning_active(),
+		accounts_gen     = claude_accounts_gen,
+		skip             = autotest_active,
 	}
 	if psc, pserr := memory_resolve_search_scope(Caller{kind = .Internal}, Memory_Search{}); pserr == "" {
 		snap.scope = Memory_Scope{
@@ -2355,9 +2357,10 @@ atlas_problems_refresh_snap_capture :: proc(alloc: runtime.Allocator) -> Atlas_P
 @(private = "package")
 atlas_problems_refresh_snap_clone :: proc(src: Atlas_Problems_Refresh_Snap, db_path: string, alloc: runtime.Allocator) -> Atlas_Problems_Refresh_Snap {
 	return Atlas_Problems_Refresh_Snap{
-		db_path        = strings.clone(db_path, alloc),
-		state_path     = strings.clone(src.state_path, alloc),
-		scope          = Memory_Scope{
+		db_path          = strings.clone(db_path, alloc),
+		state_path       = strings.clone(src.state_path, alloc),
+		memory_store_dir = strings.clone(src.memory_store_dir, alloc),
+		scope            = Memory_Scope{
 			is_project_tab  = src.scope.is_project_tab,
 			project_path    = strings.clone(src.scope.project_path, alloc),
 			claude_account  = strings.clone(src.scope.claude_account, alloc),
@@ -2380,6 +2383,7 @@ atlas_problems_refresh_snap_clone :: proc(src: Atlas_Problems_Refresh_Snap, db_p
 atlas_problems_refresh_snap_free :: proc(snap: ^Atlas_Problems_Refresh_Snap, alloc: runtime.Allocator) {
 	delete(snap.db_path, alloc)
 	delete(snap.state_path, alloc)
+	delete(snap.memory_store_dir, alloc)
 	delete(snap.scope.project_path, alloc)
 	delete(snap.scope.claude_account, alloc)
 	delete(snap.scope.codex_account, alloc)
@@ -2608,7 +2612,7 @@ atlas_problems_refresh_state_with_snap :: proc(
 		synced = obs.step_s > 0 && sync_err == ""
 		_, _, _ = atlas_case_sources_sync(ro_db, now_s, cancel_flag) // PR 4: recurring_correction + skill_friction
 		if ro_db != nil && (cancel_flag == nil || !sync.atomic_load(cancel_flag)) {
-			_ = atlas_cases_verify_applied(ro_db, snap.scope, now_s, cancel_flag)
+			_ = atlas_cases_verify_applied(ro_db, snap.scope, now_s, cancel_flag, snap.memory_store_dir)
 		}
 		if synced {
 			if version != 0 && snap.observed_tick._nsec > max(atlas_case_rejected_through(), sync.atomic_load(&atlas_case_synced_ns)) {
@@ -2638,13 +2642,14 @@ atlas_problems_refresh_state_if_due :: proc(completed_gen: u64, now_unix: i64 = 
 	if serr != "" do return false, serr
 	now_s := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	snap := Atlas_Problems_Refresh_Snap{
-		db_path         = memory_db_path(context.temp_allocator),
-		state_path      = atlas_problem_state_path(context.temp_allocator),
-		scope           = sc,
-		now_s           = now_s,
-		tz_off_s        = atlas_prob_local_tz_offset_s(now_s),
-		retention_days  = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
-		learning_active = atlas_learning_active(),
+		db_path          = memory_db_path(context.temp_allocator),
+		state_path       = atlas_problem_state_path(context.temp_allocator),
+		memory_store_dir = memory_store_dir(context.temp_allocator),
+		scope            = sc,
+		now_s            = now_s,
+		tz_off_s         = atlas_prob_local_tz_offset_s(now_s),
+		retention_days   = tool_calls_retention_days > 0 ? tool_calls_retention_days : TOOL_CALLS_RETENTION_DAYS,
+		learning_active  = atlas_learning_active(),
 	}
 	return atlas_problems_refresh_state_with_snap(snap, completed_gen, now_s, force, normaliser_ver, nil)
 }

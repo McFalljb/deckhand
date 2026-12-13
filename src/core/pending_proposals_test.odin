@@ -1347,6 +1347,10 @@ pending_proposals_legacy_hygiene_cleanup_approve_refused_and_dismiss_succeeds ::
 	id, _, serr := pending_proposals_stage(prop)
 	if !testing.expectf(t, serr == "" && id != "", "stage legacy hygiene_cleanup: %s", serr) do return
 
+	// proposal_list returns the retired delivery notice (never "If you turn this on:").
+	ls_init := run_command(Proposal_List{}, fx.ui)
+	testing.expect(t, ls_init.ok && strings.contains(ls_init.data, "Weekly curator hygiene cleanup was retired. Dismiss this proposal.") && !strings.contains(ls_init.data, "If you turn this on:"), ls_init.data)
+
 	// Approve refuses with exact retired message and leaves card intact on disk.
 	app := run_command(Proposal_Approve{id = id}, fx.ui)
 	testing.expect(t, !app.ok, "approve must refuse retired hygiene_cleanup")

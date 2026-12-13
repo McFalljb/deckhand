@@ -20,11 +20,13 @@ import { baseName, proposalRareBadge } from "./shared.ts";
 // ---- the "at your Mac" notes ----
 export const MAC_HEALTH = "Switch model or retry at your Mac";
 export const MAC_APPROVE = "Approve or dismiss at your Mac";
+export const MAC_DISMISS = "Dismiss at your Mac";
 export const MAC_INVESTIGATE = "Investigate at your Mac";
 export const MAC_INVESTIGATE_MUTE = "Investigate or Mute 30d at your Mac";
 export const MAC_UNMUTE = "Unmute at your Mac";
 export const MAC_FIX_OPEN = "Open Fix Session at your Mac: it pre-fills a new pi session and never sends it";
 export const FIX_BRIEF_APPROVE = "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.";
+export const HYGIENE_RETIRED = "Weekly curator hygiene cleanup was retired. Dismiss this proposal.";
 export const UNVERIFIED_SOURCE = "Unverified source";
 // an Inbox card's (the window's ui_atlas_inbox_cards.odin)
 export const UNVERIFIED_INBOX = "Unverified source: Deckhand did not stamp this report itself. Check the evidence before you act on it.";
@@ -179,7 +181,7 @@ export function proposalTarget(p: AtlasWireProposal): string {
   return p.target_file || p.case?.target_name || "";
 }
 
-// A hygiene card's item, "<action>:<id>:<version>:<arg>" (curator_sweep.odin curator_item), in the
+// A persisted legacy hygiene card's item, "<action>:<id>:<version>:<arg>", in the
 // window's words (ui_atlas_inbox_cards.odin atlas_cleanup_item_text): file (a heading for the notes
 // after it; "" without one), keep, archive (arg: its file, or the note it is a copy of), promote and
 // skill. Another action reads as itself.

@@ -2063,25 +2063,7 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 	case "hygiene_cleanup":
 		op := p.cleanup_op != "" ? p.cleanup_op : "cleanup"
 		out.target_file = fmt.tprintf("memory hygiene (%s)", op)
-		out.delivery = fmt.tprintf("If you turn this on: runs %s across %d target(s) with Ledger undo.", op, len(p.cleanup_targets))
-		if len(p.cleanup_items) > 0 {
-			// Curator cards: count every action by kind (cleanup_targets holds archive ids only).
-			n_archive, n_promote, n_skill := 0, 0, 0
-			for ci in p.cleanup_items {
-				switch {
-				case strings.has_prefix(ci, "archive:"): n_archive += 1
-				case strings.has_prefix(ci, "promote:"): n_promote += 1
-				case strings.has_prefix(ci, "skill:"):   n_skill += 1
-				}
-			}
-			db := strings.builder_make(context.temp_allocator)
-			fmt.sbprintf(&db, "If you turn this on: %s archives %d note(s) into ARCHIVE.md", op, n_archive)
-			if n_skill > 0 do fmt.sbprintf(&db, ", archives %d unused skill(s)", n_skill)
-			strings.write_string(&db, " with Ledger undo")
-			if n_promote > 0 do fmt.sbprintf(&db, "; promotes %d note(s) to Loaded (move back to undo)", n_promote)
-			strings.write_string(&db, ".")
-			out.delivery = strings.to_string(db)
-		}
+		out.delivery = "Weekly curator hygiene cleanup was retired. Dismiss this proposal."
 		// Always ground card presentation in real cleanup_targets & redacted cleanup_replacement.
 		pb := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&pb, "Operation: %s (%d target(s))", op, len(p.cleanup_targets))

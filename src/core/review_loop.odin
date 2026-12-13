@@ -15,7 +15,6 @@ package core
 //   (<data_dir>/metrics/review-budget.json), and >30% weekly undo circuit breaker.
 
 import "base:runtime"
-import "core:c"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -27,7 +26,6 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
-import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
@@ -2521,10 +2519,8 @@ Review_Circuit_Status :: struct {
 }
 
 // Inspects the shared ledger's .Memory and .Skill changes since max(now - 7d, learning_resumed_ts)
-// (excluding user/baseline/papercuts) AND sliding-8 Inbox triage outcomes in review-quality.json.
-// Trips and auto-pauses learning (state.settings.learning_paused = true) if EITHER:
-//   - total_agent_changes >= 5 AND undo_rate > 30%, OR
-//   - last 8 eligible decisions since max(reset_ts, learning_resumed_ts) have dismissal_rate >= 75%.
+// (excluding user/baseline/papercuts). Trips and auto-pauses learning
+// (state.settings.learning_paused = true) when total_agent_changes >= 5 AND undo_rate > 30%.
 review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit_Status) {
 	now := time.now()._nsec / 1_000_000_000
 	window_start := max(now - 7 * 86400, state.settings.learning_resumed_ts)

@@ -633,6 +633,8 @@ form_write_steps :: proc(lines: [dynamic]string, f: Job_Form) -> [dynamic]string
 	// else (no step kept) at dflt
 	after := make([][dynamic]int, len(spans), context.temp_allocator)
 	before := make([][dynamic]int, len(spans), context.temp_allocator)
+	for &a in after do a.allocator = context.temp_allocator
+	for &b in before do b.allocator = context.temp_allocator
 	dflt := make([dynamic]int, context.temp_allocator)
 	dflt_at := len(lines)
 	if len(spans) > 0 {

@@ -1205,6 +1205,8 @@ subagent_attach_shadowing :: proc(
 ) {
 	prof_shadows := make([][dynamic]Subagent_Shadow_Info, len(profiles), context.temp_allocator)
 	cust_shadows := make([][dynamic]Subagent_Shadow_Info, len(customs), context.temp_allocator)
+	for &ps in prof_shadows do ps.allocator = context.temp_allocator
+	for &cs in cust_shadows do cs.allocator = context.temp_allocator
 
 	// 1. Managed Deckhand profile vs discovered native agents
 	for &p, pi in profiles {

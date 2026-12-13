@@ -27,11 +27,13 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import "core:time"
 
 LOOP_FIX_LANES_VERSION :: 1
 LOOP_FIX_LANES_MAX :: 256
 LOOP_FIX_LANES_FILE_MAX :: 1 << 20
 LOOP_FIX_MAX_ACTIVE :: 1
+LOOP_WORKTREE_TIMEOUT :: 30 * time.Second
 
 LOOP_FIX_BRIEF_FENCE_START :: "<<<LOOP_FINDING_DATA_START>>>"
 LOOP_FIX_BRIEF_FENCE_END :: "<<<LOOP_FINDING_DATA_END>>>"
@@ -139,15 +141,37 @@ loop_fix_phase_is_active :: proc(p: Loop_Fix_Phase) -> bool {
 loop_fix_scan_field :: proc(label, raw: string, max_bytes := MEMORY_ENTRY_TEXT_MAX) -> (clean: string, err: string) {
 	t := strings.trim_space(raw)
 	if t == "" do return "", ""
+
+	// 1. Reject hidden/invisible/bidi/invalid runes (U+00AD, U+FFFD, variation selectors, etc.)
+	//    BEFORE any paste sanitization so splitting attacks can never reassemble after scanning.
+	for r in t {
+		if rune_hidden(r) || r == 0xfffd {
+			return "", fmt.tprintf("finding field %s contains hidden or invalid Unicode characters", label)
+		}
+	}
+
+	// 2. Scan raw text with memory_scan_write_text and redact_secrets.
 	serr := max_bytes == MEMORY_ENTRY_TEXT_MAX ? memory_scan_write_text(t) : memory_scan_write_text_opts(t, max_bytes, allow_tabs = false)
 	if serr != "" {
 		return "", fmt.tprintf("finding field %s failed safety scan: %s", label, serr)
 	}
-	red := redact_secrets(t)
-	if red != t {
+	if redact_secrets(t) != t {
 		return "", fmt.tprintf("finding field %s contains secret-shaped text", label)
 	}
-	neut := review_neutralize_fences(red, context.temp_allocator)
+
+	// 3. Apply paste normalization BEFORE re-scanning and fence neutralization.
+	pasted := atlas_fix_paste_text(t)
+	if pasted != "" && pasted != t {
+		perr := max_bytes == MEMORY_ENTRY_TEXT_MAX ? memory_scan_write_text(pasted) : memory_scan_write_text_opts(pasted, max_bytes, allow_tabs = false)
+		if perr != "" {
+			return "", fmt.tprintf("finding field %s failed post-paste safety scan: %s", label, perr)
+		}
+		if redact_secrets(pasted) != pasted {
+			return "", fmt.tprintf("finding field %s contains secret-shaped text after paste normalization", label)
+		}
+	}
+
+	neut := review_neutralize_fences(pasted, context.temp_allocator)
 	neut, _ = strings.replace_all(neut, LOOP_FIX_BRIEF_FENCE_START, "[LOOP_FINDING_DATA_START]", context.temp_allocator)
 	neut, _ = strings.replace_all(neut, LOOP_FIX_BRIEF_FENCE_END, "[LOOP_FINDING_DATA_END]", context.temp_allocator)
 	return neut, ""
@@ -251,13 +275,30 @@ loop_fix_build_brief :: proc(
 	strings.write_string(&b, LOOP_FIX_BRIEF_FENCE_END)
 
 	clean_brief := atlas_fix_paste_text(strings.to_string(b))
+	// Defense-in-depth post-paste verification: exact single fence pair and clean fenced body.
+	if strings.count(clean_brief, LOOP_FIX_BRIEF_FENCE_START) != 1 ||
+	   strings.count(clean_brief, LOOP_FIX_BRIEF_FENCE_END) != 1 {
+		return "", "brief failed post-paste fence integrity check"
+	}
+	s_idx := strings.index(clean_brief, LOOP_FIX_BRIEF_FENCE_START)
+	e_idx := strings.index(clean_brief, LOOP_FIX_BRIEF_FENCE_END)
+	if s_idx < 0 || e_idx <= s_idx + len(LOOP_FIX_BRIEF_FENCE_START) {
+		return "", "brief failed post-paste fence order check"
+	}
+	fenced_body := strings.trim_space(clean_brief[s_idx + len(LOOP_FIX_BRIEF_FENCE_START):e_idx])
+	if ferr := memory_scan_write_text_opts(fenced_body, 8192, allow_tabs = false); ferr != "" {
+		return "", fmt.tprintf("brief fenced body failed safety scan: %s", ferr)
+	}
+	if redact_secrets(fenced_body) != fenced_body {
+		return "", "brief fenced body contains secret-shaped text"
+	}
 	return strings.clone(clean_brief, allocator), ""
 }
 
 // ---- Offline isolated worktree reservation ----
 
-// Reserves a fresh, collision-refusing offline git worktree and branch using GIT_FLAGS
-// (no hooks, no fsmonitor, no optional locks, no network fetch).
+// Reserves a fresh, collision-refusing offline git worktree and branch using GIT_FLAGS plus
+// explicit filter/submodule/protocol overrides and lstat symlink containment checks.
 loop_fix_worktree_reserve :: proc(
 	repo: Loop_Resolved_Repo,
 	finding_id: string,
@@ -275,6 +316,18 @@ loop_fix_worktree_reserve :: proc(
 		return {}, "registered checkout no longer matches verified git repository"
 	}
 
+	// Refuse repositories with custom git checkout filters (smudge/process) that could execute code on checkout.
+	if filt_out, fok := git_run(repo.cwd, "config", "--get-regexp", `^filter\..*\.(smudge|process)$`); fok {
+		for line in strings.split_lines(filt_out, context.temp_allocator) {
+			trimmed := strings.trim_space(line)
+			if trimmed == "" do continue
+			_, sep, val := strings.partition(trimmed, " ")
+			if sep != "" && strings.trim_space(val) != "" {
+				return {}, "repository configures custom git checkout filters; run on Mac"
+			}
+		}
+	}
+
 	head_out, hok := git_run(repo.cwd, "rev-parse", "HEAD")
 	if !hok do return {}, "could not resolve repository HEAD commit"
 	base_sha := strings.to_lower(strings.trim_space(head_out), context.temp_allocator)
@@ -283,28 +336,72 @@ loop_fix_worktree_reserve :: proc(
 	ldir := loop_dir(context.temp_allocator)
 	if ldir == "" do return {}, "no data folder"
 	wt_root := fmt.tprintf("%s/worktrees", ldir)
-	if !os.is_dir(wt_root) {
+
+	// Verify wt_root via lstat: refuse symlinked worktrees root!
+	st_root: posix.stat_t
+	c_wt_root := strings.clone_to_cstring(wt_root, context.temp_allocator)
+	if posix.lstat(c_wt_root, &st_root) == .OK {
+		if posix.S_ISLNK(st_root.st_mode) || !posix.S_ISDIR(st_root.st_mode) {
+			return {}, "isolated worktrees root is a symlink or not a regular directory"
+		}
+	} else {
+		if posix.errno() != .ENOENT {
+			return {}, "could not inspect isolated worktrees directory"
+		}
 		if merr := os.make_directory_all(wt_root, {.Read_User, .Write_User, .Execute_User}); merr != nil {
 			return {}, "could not create isolated worktrees directory"
 		}
+		if posix.lstat(c_wt_root, &st_root) != .OK || posix.S_ISLNK(st_root.st_mode) || !posix.S_ISDIR(st_root.st_mode) {
+			return {}, "isolated worktrees root failed directory verification"
+		}
+	}
+	real_wt_root := fs_real(wt_root)
+	if real_wt_root == "" {
+		return {}, "could not resolve isolated worktrees root"
 	}
 
 	branch := revert ? fmt.tprintf("loop/revert-%s-a%d", finding_id, attempt_n) : fmt.tprintf("loop/%s-a%d", finding_id, attempt_n)
 	leaf := revert ? fmt.tprintf("revert-%s-a%d", finding_id, attempt_n) : fmt.tprintf("%s-a%d", finding_id, attempt_n)
-	wt_path := fmt.tprintf("%s/%s", wt_root, leaf)
-	if os.exists(wt_path) {
+	wt_path := fmt.tprintf("%s/%s", real_wt_root, leaf)
+
+	// lstat catches existing directories, files, AND dangling symlinks at wt_path!
+	st_wt: posix.stat_t
+	c_wt_path := strings.clone_to_cstring(wt_path, context.temp_allocator)
+	if posix.lstat(c_wt_path, &st_wt) == .OK {
 		return {}, "isolated worktree path already exists (collision refused)"
 	}
+	if posix.errno() != .ENOENT {
+		return {}, "could not inspect isolated worktree target path"
+	}
 
-	// Create-only branch (-b fails if branch already exists; never force or overwrite).
-	_, wok := git_run(repo.cwd, "worktree", "add", "-b", branch, wt_path, base_sha)
+	// Create-only offline branch & worktree (-b fails if branch already exists; never force or overwrite).
+	cmd := make([dynamic]string, 0, 28, context.temp_allocator)
+	flags := GIT_FLAGS
+	append(&cmd, ..flags[:])
+	append(&cmd,
+		"-c", "filter.lfs.smudge=",
+		"-c", "filter.lfs.process=",
+		"-c", "filter.lfs.required=false",
+		"-c", "submodule.recurse=false",
+		"-c", "protocol.file.allow=never",
+		"-c", "protocol.http.allow=never",
+		"-c", "protocol.https.allow=never",
+		"-c", "protocol.ssh.allow=never",
+		"-c", "protocol.git.allow=never",
+		"-C", repo.cwd,
+		"worktree", "add", "-b", branch, wt_path, base_sha,
+	)
+	_, wok := run_bounded("", cmd[:], LOOP_WORKTREE_TIMEOUT)
 	if !wok {
 		return {}, "could not create isolated git worktree and branch"
 	}
 
+	if posix.lstat(c_wt_path, &st_wt) != .OK || posix.S_ISLNK(st_wt.st_mode) || !posix.S_ISDIR(st_wt.st_mode) {
+		return {}, "created worktree path is not a regular directory"
+	}
 	real_wt := fs_real(wt_path)
-	if real_wt == "" || wt_verified(real_wt) != repo.common_dir {
-		return {}, "created worktree failed repository verification"
+	if real_wt == "" || real_wt == repo.cwd || real_wt == real_wt_root || !wt_within(real_wt, real_wt_root) || wt_verified(real_wt) != repo.common_dir {
+		return {}, "created worktree failed repository containment verification"
 	}
 
 	return {
@@ -676,6 +773,25 @@ loop_fix_lanes_list :: proc(allocator := context.temp_allocator) -> []Loop_Fix_J
 
 // ---- Lifecycle operations ----
 
+@(private = "file")
+loop_finding_pr_used_by_prior_attempt :: proc(f: Finding, pr_number, cur_attempt_n: int) -> bool {
+	if pr_number <= 0 do return false
+	for a in f.attempts {
+		if a.n != cur_attempt_n && a.pr.number == pr_number do return true
+	}
+	return false
+}
+
+@(private = "file")
+loop_finding_revert_target_sha :: proc(f: Finding) -> string {
+	next: #reverse for a in f.attempts {
+		if a.revert || a.end != "merged" do continue
+		for r in f.attempts do if r.revert && r.end == "merged" && r.reverts == a.merged_sha do continue next
+		return a.merged_sha
+	}
+	return ""
+}
+
 // Starts a bounded isolated Fix (`is_revert = false`) or explicit reviewed Revert (`is_revert = true`)
 // PR-only lane. Refuses non-owner callers, active lane conflicts, stale CAS `v`, decided/resolved
 // findings, unregistered repos, and safety-scan failures with zero mutation.
@@ -697,9 +813,32 @@ loop_fix_lane_start :: proc(
 	now := now_override > 0 ? now_override : loop_now()
 	actor := loop_owner_actor(caller)
 
-	// Step 1: Validate lanes store health, active caps, finding eligibility, repo, and safety scan
-	// BEFORE calling loop_fix_start so refusals leave loop_findings untouched.
-	resolved: Loop_Resolved_Repo
+	// Step 1: Read-only pre-validation outside mutex (slow git repo resolution + safety scan).
+	f_pre, fpre_ok := loop_finding_get(finding_id, context.temp_allocator)
+	if !fpre_ok do return {}, "no such finding"
+	if f_pre.v != finding_v do return {}, "changed since you looked"
+	if f_pre.decision.kind != "" do return {}, "finding is put off or decided: restore it first"
+	st_pre := loop_fix_status(f_pre)
+	if !is_revert && (st_pre == .Worked || st_pre == .Inconclusive_Final || st_pre == .Kept || st_pre == .Untracked || st_pre == .Later || st_pre == .Not_This) {
+		return {}, "finding is already resolved or decided"
+	}
+	if st_pre == .Fixing || st_pre == .Reverting {
+		return {}, "a fix or revert is already under way"
+	}
+
+	resolved, rerr := loop_repo_resolve(f_pre.repo, projects, remote_fn, context.temp_allocator)
+	if rerr != "" do return {}, rerr
+
+	if serr := loop_fix_scan_finding(f_pre); serr != "" {
+		return {}, serr
+	}
+
+	// Steps 2 + 3: Under loop_fix_store.mu, enforce caps atomically, reserve the .Preparing slot
+	// in fix-lanes.json BEFORE calling loop_fix_start (preventing TOCTOU cap races from ever
+	// burning findings attempt quota), and roll back the .Preparing slot if loop_fix_start refuses.
+	lane: Loop_Fix_Job
+	f2: Finding
+	a: Fix_Attempt
 	{
 		sync.guard(&loop_fix_store.mu)
 		loop_fix_lanes_load_locked()
@@ -718,83 +857,140 @@ loop_fix_lane_start :: proc(
 		if running >= LOOP_FIX_MAX_ACTIVE {
 			return {}, "another fix or revert is already running"
 		}
-	}
 
-	f, fok := loop_finding_get(finding_id, context.temp_allocator)
-	if !fok do return {}, "no such finding"
-	if f.v != finding_v do return {}, "changed since you looked"
-	if f.decision.kind != "" do return {}, "finding is put off or decided: restore it first"
-	status := loop_fix_status(f)
-	if !is_revert && (status == .Worked || status == .Inconclusive_Final || status == .Kept || status == .Untracked || status == .Later || status == .Not_This) {
-		return {}, "finding is already resolved or decided"
-	}
-	if status == .Fixing || status == .Reverting {
-		return {}, "a fix or revert is already under way"
-	}
+		f_cur, fcur_ok := loop_finding_get(finding_id, context.temp_allocator)
+		if !fcur_ok do return {}, "no such finding"
+		if f_cur.v != finding_v do return {}, "changed since you looked"
+		if f_cur.decision.kind != "" do return {}, "finding is put off or decided: restore it first"
+		if f_cur.repo != f_pre.repo do return {}, "changed since you looked"
+		st_cur := loop_fix_status(f_cur)
+		if !is_revert && (st_cur == .Worked || st_cur == .Inconclusive_Final || st_cur == .Kept || st_cur == .Untracked || st_cur == .Later || st_cur == .Not_This) {
+			return {}, "finding is already resolved or decided"
+		}
+		if st_cur == .Fixing || st_cur == .Reverting {
+			return {}, "a fix or revert is already under way"
+		}
 
-	r, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator)
-	if rerr != "" do return {}, rerr
-	resolved = r
+		reverts_target := ""
+		if is_revert {
+			reverts_target = loop_finding_revert_target_sha(f_cur)
+			if !loop_merge_sha_full(reverts_target) {
+				return {}, "nothing merged to revert"
+			}
+		}
 
-	if serr := loop_fix_scan_finding(f); serr != "" {
-		return {}, serr
-	}
+		next_attempt_n := len(f_cur.attempts) + 1
+		lane = {
+			finding_id  = f_cur.id,
+			attempt_n   = next_attempt_n,
+			revert      = is_revert,
+			reverts_sha = reverts_target,
+			repo_cwd    = resolved.cwd,
+			owner_repo  = resolved.owner_repo,
+			phase       = .Preparing,
+			started_by  = actor,
+			started_at  = now,
+			updated_at  = now,
+		}
 
-	// Step 2: Authoritatively start the fresh attempt in loop_findings.odin.
-	// Guaranteed zero inherited PR, head, CI, review, live, or outcome proof.
-	if start_err := loop_fix_start(finding_id, finding_v, is_revert, actor); start_err != "" {
-		return {}, start_err
-	}
-	f2, f2ok := loop_finding_get(finding_id, context.temp_allocator)
-	if !f2ok || len(f2.attempts) == 0 {
-		return {}, "failed to read started attempt"
-	}
-	a := f2.attempts[len(f2.attempts) - 1]
-	assert(a.revert == is_revert && a.pr == {})
-	if is_revert && !loop_merge_sha_full(a.reverts) {
-		_ = loop_fix_end(finding_id, f2.v, "failed", actor)
-		return {}, "revert attempt missing target merged commit"
-	}
-
-	// Step 3: Durably record the lane in .Preparing.
-	lane := Loop_Fix_Job{
-		finding_id  = f2.id,
-		attempt_n   = a.n,
-		revert      = a.revert,
-		reverts_sha = a.reverts,
-		repo_cwd    = resolved.cwd,
-		owner_repo  = resolved.owner_repo,
-		phase       = .Preparing,
-		started_by  = actor,
-		started_at  = now,
-		updated_at  = now,
-	}
-	{
-		sync.guard(&loop_fix_store.mu)
-		loop_fix_lanes_load_locked()
-		list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes) + 1, context.temp_allocator)
+		// Reserve .Preparing slot BEFORE mutating findings.json.
+		prev_count := len(loop_fix_store.snap.lanes)
+		list := make([]Loop_Fix_Job, prev_count + 1, context.temp_allocator)
 		copy(list, loop_fix_store.snap.lanes)
-		list[len(loop_fix_store.snap.lanes)] = lane
+		list[prev_count] = lane
 		if cerr := loop_fix_lanes_commit_locked(list); cerr != "" {
-			_ = loop_fix_end(finding_id, f2.v, "failed", actor)
 			return {}, cerr
+		}
+
+		// Authoritatively start the fresh attempt in loop_findings.odin (zero inherited PR/CI/review/live/outcome).
+		if start_err := loop_fix_start(finding_id, finding_v, is_revert, actor); start_err != "" {
+			// Roll back tentative .Preparing slot cleanly.
+			rb := make([dynamic]Loop_Fix_Job, 0, len(loop_fix_store.snap.lanes), context.temp_allocator)
+			for j in loop_fix_store.snap.lanes {
+				if j.finding_id == lane.finding_id && j.attempt_n == lane.attempt_n && j.phase == .Preparing do continue
+				append(&rb, j)
+			}
+			_ = loop_fix_lanes_commit_locked(rb[:])
+			return {}, start_err
+		}
+
+		f2_ok: bool
+		f2, f2_ok = loop_finding_get(finding_id, context.temp_allocator)
+		if !f2_ok || len(f2.attempts) == 0 {
+			return {}, "failed to read started attempt"
+		}
+		a = f2.attempts[len(f2.attempts) - 1]
+		assert(a.revert == is_revert && a.pr == {})
+		if a.n != lane.attempt_n || a.reverts != lane.reverts_sha {
+			lane.attempt_n = a.n
+			lane.reverts_sha = a.reverts
+			upd := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
+			copy(upd, loop_fix_store.snap.lanes)
+			for &x in upd do if x.finding_id == lane.finding_id && x.phase == .Preparing {
+				x = lane
+				break
+			}
+			if cerr := loop_fix_lanes_commit_locked(upd); cerr != "" {
+				_ = loop_fix_end(finding_id, f2.v, "failed", actor)
+				return {}, cerr
+			}
+		}
+		if is_revert && !loop_merge_sha_full(a.reverts) {
+			_ = loop_fix_end(finding_id, f2.v, "failed", actor)
+			upd := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
+			copy(upd, loop_fix_store.snap.lanes)
+			for &x in upd do if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+				x.phase = .Failed
+				x.blocker = "revert attempt missing target merged commit"
+				break
+			}
+			_ = loop_fix_lanes_commit_locked(upd)
+			return {}, "revert attempt missing target merged commit"
 		}
 	}
 
 	// Helper to persist failure on this lane and end the loop_findings attempt (never deleting worktrees).
-	fail_lane :: proc(lane: ^Loop_Fix_Job, finding_id: string, cur_v: u64, actor, reason: string, now: i64) {
-		lane.phase = .Failed
-		lane.blocker = reason
-		lane.updated_at = max(now, lane.started_at)
-		_ = loop_fix_end(finding_id, cur_v, "failed", actor)
+	// Guards phase under lock so a concurrent loop_fix_lane_stop (.Stopped) can NEVER be clobbered!
+	fail_lane :: proc(lane: ^Loop_Fix_Job, finding_id, actor, reason: string, now: i64) {
 		sync.guard(&loop_fix_store.mu)
 		loop_fix_lanes_load_locked()
+		if loop_fix_store.snap.load_error != "" do return
+
+		idx := -1
+		for x, i in loop_fix_store.snap.lanes {
+			if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || !loop_fix_phase_is_running(loop_fix_store.snap.lanes[idx].phase) {
+			// Already concurrently .Stopped / .Failed / .PR_Open / .Done: do not clobber!
+			return
+		}
+
+		// Close matching open attempt in findings.json using its CURRENT version.
+		end_err := ""
+		if f_cur, fok := loop_finding_get(finding_id, context.temp_allocator); fok {
+			k := loop_finding_open_attempt(f_cur)
+			if k >= 0 && f_cur.attempts[k].n == lane.attempt_n {
+				end_err = loop_fix_end(finding_id, f_cur.v, "failed", actor)
+			}
+		}
+
 		list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
 		copy(list, loop_fix_store.snap.lanes)
-		for &x in list do if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
-			x = lane^
-			break
+		// Preserve any reserved worktree coordinates on the failed lane.
+		if lane.worktree_path != "" {
+			list[idx].repo_cwd = lane.repo_cwd
+			list[idx].owner_repo = lane.owner_repo
+			list[idx].branch = lane.branch
+			list[idx].worktree_path = lane.worktree_path
+			list[idx].base_sha = lane.base_sha
 		}
+		list[idx].phase = .Failed
+		list[idx].blocker = end_err != "" ? fmt.tprintf("%s (findings end error: %s)", reason, end_err) : reason
+		list[idx].updated_at = max(now, list[idx].started_at)
+		lane^ = list[idx]
 		_ = loop_fix_lanes_commit_locked(list)
 	}
 
@@ -803,108 +999,199 @@ loop_fix_lane_start :: proc(
 	if reserve == nil do reserve = loop_fix_worktree_reserve
 	wt, wterr := reserve(resolved, f2.id, a.n, a.revert, context.temp_allocator)
 	if wterr != "" {
-		fail_lane(&lane, finding_id, f2.v, actor, wterr, now)
+		fail_lane(&lane, finding_id, actor, wterr, now)
 		return {}, wterr
 	}
 	if wt.repo_cwd == "" || wt.branch == "" || wt.worktree_path == "" || !loop_merge_sha_full(wt.base_sha) {
-		fail_lane(&lane, finding_id, f2.v, actor, "worktree reservation returned incomplete metadata", now)
+		fail_lane(&lane, finding_id, actor, "worktree reservation returned incomplete metadata", now)
 		return {}, "worktree reservation returned incomplete metadata"
 	}
 	wt_or, wt_or_ok := loop_github_owner_repo_canonical(wt.owner_repo != "" ? wt.owner_repo : resolved.owner_repo, context.temp_allocator)
 	if !wt_or_ok || wt_or != resolved.owner_repo {
-		fail_lane(&lane, finding_id, f2.v, actor, "worktree repository mismatch", now)
+		fail_lane(&lane, finding_id, actor, "worktree repository mismatch", now)
 		return {}, "worktree repository mismatch"
 	}
 	wt.owner_repo = wt_or
-
-	// Step 5: Build deterministic, sanitized, data-fenced PR-only brief.
-	brief, berr := loop_fix_build_brief(f2, a, wt, context.temp_allocator)
-	if berr != "" {
-		fail_lane(&lane, finding_id, f2.v, actor, berr, now)
-		return {}, berr
+	// Enforce isolated worktree != registered repo checkout even for injected reserve_fn.
+	wt_trim := strings.trim_right(wt.worktree_path, "/")
+	cwd_trim := strings.trim_right(resolved.cwd, "/")
+	real_wt_chk := fs_real(wt.worktree_path)
+	if wt_trim == cwd_trim || (real_wt_chk != "" && real_wt_chk == resolved.cwd) {
+		fail_lane(&lane, finding_id, actor, "isolated worktree path must not equal registered repo checkout", now)
+		return {}, "isolated worktree path must not equal registered repo checkout"
 	}
 
-	// Step 6: Persist .Running BEFORE invoking the isolated worker.
+	// Step 4b: Persist reserved worktree coordinates on .Preparing BEFORE Step 5 so a brief build
+	// failure still preserves the worktree coordinates on disk, and abort cleanly if stopped concurrently.
 	lane.repo_cwd = wt.repo_cwd
 	lane.owner_repo = wt.owner_repo
 	lane.branch = wt.branch
 	lane.worktree_path = wt.worktree_path
 	lane.base_sha = wt.base_sha
+	lane.updated_at = max(now, lane.started_at)
+	prep_err := ""
+	stopped_early := false
+	{
+		sync.guard(&loop_fix_store.mu)
+		loop_fix_lanes_load_locked()
+		idx := -1
+		for x, i in loop_fix_store.snap.lanes {
+			if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || loop_fix_store.snap.lanes[idx].phase != .Preparing {
+			stopped_early = true
+		} else {
+			list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
+			copy(list, loop_fix_store.snap.lanes)
+			list[idx] = lane
+			prep_err = loop_fix_lanes_commit_locked(list)
+		}
+	}
+	if stopped_early {
+		return {}, "fix or revert lane was stopped"
+	}
+	if prep_err != "" {
+		fail_lane(&lane, finding_id, actor, prep_err, now)
+		return {}, prep_err
+	}
+
+	// Step 5: Build deterministic, sanitized, data-fenced PR-only brief.
+	brief, berr := loop_fix_build_brief(f2, a, wt, context.temp_allocator)
+	if berr != "" {
+		fail_lane(&lane, finding_id, actor, berr, now)
+		return {}, berr
+	}
+
+	// Step 6: Persist .Running BEFORE invoking the isolated worker, verifying lane is still .Preparing.
 	lane.phase = .Running
 	lane.updated_at = max(now, lane.started_at)
 	run_cerr := ""
 	{
 		sync.guard(&loop_fix_store.mu)
 		loop_fix_lanes_load_locked()
-		list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
-		copy(list, loop_fix_store.snap.lanes)
-		for &x in list do if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
-			x = lane
-			break
+		idx := -1
+		for x, i in loop_fix_store.snap.lanes {
+			if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+				idx = i
+				break
+			}
 		}
-		run_cerr = loop_fix_lanes_commit_locked(list)
+		if idx < 0 || loop_fix_store.snap.lanes[idx].phase != .Preparing {
+			stopped_early = true
+		} else {
+			list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
+			copy(list, loop_fix_store.snap.lanes)
+			list[idx] = lane
+			run_cerr = loop_fix_lanes_commit_locked(list)
+		}
+	}
+	if stopped_early {
+		return {}, "fix or revert lane was stopped"
 	}
 	if run_cerr != "" {
-		fail_lane(&lane, finding_id, f2.v, actor, run_cerr, now)
+		fail_lane(&lane, finding_id, actor, run_cerr, now)
 		return {}, run_cerr
 	}
 
 	// Step 7: Dispatch bounded isolated worker (PR-only; receives NO merge token or merge capability).
 	if worker_fn == nil {
-		fail_lane(&lane, finding_id, f2.v, actor, "fix worker is not configured", now)
+		fail_lane(&lane, finding_id, actor, "fix worker is not configured", now)
 		return {}, "fix worker is not configured"
 	}
 	dres := worker_fn(lane, brief, context.temp_allocator)
 	if dres.err != "" || !dres.started {
 		why := dres.err != "" ? dres.err : (dres.blocker != "" ? dres.blocker : "isolated fix worker failed to start")
-		fail_lane(&lane, finding_id, f2.v, actor, why, now)
+		fail_lane(&lane, finding_id, actor, why, now)
 		return {}, why
 	}
 
-	// If worker already opened a PR, validate its owner/repo strictly against the registered repo!
+	// If worker already opened a PR, validate its owner/repo, head SHA, and non-reuse strictly,
+	// and re-verify under lock that the lane was not concurrently stopped before mutating findings/lanes!
 	if dres.pr_opened {
 		pr_or, pr_num, pok := loop_pr_url_parse(dres.pr_url, context.temp_allocator)
 		if !pok || pr_num != dres.pr_number || pr_or != resolved.owner_repo {
-			fail_lane(&lane, finding_id, f2.v, actor, "worker reported PR for wrong or invalid repository", now)
+			fail_lane(&lane, finding_id, actor, "worker reported PR for wrong or invalid repository", now)
 			return {}, "worker reported PR for wrong or invalid repository"
 		}
 		if !loop_merge_sha_full(dres.head_sha) {
-			fail_lane(&lane, finding_id, f2.v, actor, "worker reported invalid PR head SHA", now)
+			fail_lane(&lane, finding_id, actor, "worker reported invalid PR head SHA", now)
 			return {}, "worker reported invalid PR head SHA"
 		}
-		pr_err := loop_fix_pr(finding_id, f2.v, Fix_PR{
-			number   = dres.pr_number,
-			url      = dres.pr_url,
-			head_sha = dres.head_sha,
-		}, "core")
-		if pr_err != "" {
-			fail_lane(&lane, finding_id, f2.v, actor, pr_err, now)
-			return {}, pr_err
+
+		fail_reason := ""
+		commit_err := ""
+		{
+			sync.guard(&loop_fix_store.mu)
+			loop_fix_lanes_load_locked()
+			idx := -1
+			for x, i in loop_fix_store.snap.lanes {
+				if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 || loop_fix_store.snap.lanes[idx].phase != .Running {
+				stopped_early = true
+			} else {
+				f_cur, fcur_ok := loop_finding_get(finding_id, context.temp_allocator)
+				k := fcur_ok ? loop_finding_open_attempt(f_cur) : -1
+				if !fcur_ok || k < 0 || f_cur.attempts[k].n != lane.attempt_n {
+					stopped_early = true
+				} else if loop_finding_pr_used_by_prior_attempt(f_cur, dres.pr_number, lane.attempt_n) {
+					fail_reason = "worker reported PR number already used by an earlier attempt"
+				} else if pr_err := loop_fix_pr(finding_id, f_cur.v, Fix_PR{
+					number   = dres.pr_number,
+					url      = dres.pr_url,
+					head_sha = dres.head_sha,
+				}, "core"); pr_err != "" {
+					fail_reason = pr_err
+				} else {
+					lane.phase = .PR_Open
+					lane.pr_number = dres.pr_number
+					lane.pr_url = dres.pr_url
+					lane.head_sha = dres.head_sha
+					lane.blocker = dres.blocker
+					lane.updated_at = max(now, lane.started_at)
+					list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
+					copy(list, loop_fix_store.snap.lanes)
+					list[idx] = lane
+					commit_err = loop_fix_lanes_commit_locked(list)
+				}
+			}
 		}
-		lane.phase = .PR_Open
-		lane.pr_number = dres.pr_number
-		lane.pr_url = dres.pr_url
-		lane.head_sha = dres.head_sha
-		lane.blocker = dres.blocker
-		lane.updated_at = max(now, lane.started_at)
-		sync.guard(&loop_fix_store.mu)
-		loop_fix_lanes_load_locked()
-		list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
-		copy(list, loop_fix_store.snap.lanes)
-		for &x in list do if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
-			x = lane
-			break
+		if stopped_early {
+			return {}, "fix or revert lane was stopped"
 		}
-		if cerr := loop_fix_lanes_commit_locked(list); cerr != "" {
-			return {}, cerr
+		if fail_reason != "" {
+			fail_lane(&lane, finding_id, actor, fail_reason, now)
+			return {}, fail_reason
 		}
+		if commit_err != "" {
+			return {}, commit_err
+		}
+		return loop_fix_job_clone(lane, allocator), ""
 	}
 
+	// Re-check lane phase in case loop_fix_lane_stop ran concurrently during worker_fn.
+	sync.guard(&loop_fix_store.mu)
+	loop_fix_lanes_load_locked()
+	for x in loop_fix_store.snap.lanes {
+		if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+			if x.phase != .Running {
+				return {}, "fix or revert lane was stopped"
+			}
+			return loop_fix_job_clone(x, allocator), ""
+		}
+	}
 	return loop_fix_job_clone(lane, allocator), ""
 }
 
-// Pulls live PR/CI/review facts via probe_fn, strictly verifying that owner/repo matches the
-// registered repo (blocking cross-repo PR number spoofing) before recording via loop_fix_pr.
+// Pulls live PR/CI/review facts via probe_fn, strictly verifying owner/repo, head_repo (no forks or
+// deleted forks), head_ref == lane.branch, no reuse of prior-attempt PRs, and state == "open" on
+// fresh lanes before recording via loop_fix_pr.
 loop_fix_lane_sync_pr :: proc(
 	finding_id: string,
 	pr_number_override := 0,
@@ -945,6 +1232,9 @@ loop_fix_lane_sync_pr :: proc(
 	if lane.pr_number > 0 && pr_number_override > 0 && pr_number_override != lane.pr_number {
 		return {}, {}, "a different PR requires a new attempt"
 	}
+	if loop_finding_pr_used_by_prior_attempt(f, pr_num, lane.attempt_n) {
+		return {}, {}, "PR number was already used by an earlier attempt"
+	}
 
 	resolved, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator)
 	if rerr != "" do return {}, {}, rerr
@@ -957,7 +1247,7 @@ loop_fix_lane_sync_pr :: proc(
 	probed, perr := probe(resolved, pr_num, now, allocator)
 	if perr != "" do return {}, {}, perr
 
-	// Cross-repo PR number spoofing & fork PR guard:
+	// Cross-repo PR number spoofing, deleted-fork/fork PR, and branch binding guards:
 	live_or, live_or_ok := loop_github_owner_repo_canonical(probed.owner_repo, context.temp_allocator)
 	if !live_or_ok || live_or != resolved.owner_repo {
 		return {}, probed, "PR repository does not match registered repository"
@@ -969,17 +1259,28 @@ loop_fix_lane_sync_pr :: proc(
 	if probed.pr_number != pr_num {
 		return {}, probed, "live PR number mismatch"
 	}
-	if probed.head_repo != "" {
-		hr_or, hr_ok := loop_github_owner_repo_canonical(probed.head_repo, context.temp_allocator)
-		if !hr_ok || hr_or != resolved.owner_repo {
-			return {}, probed, "fork PRs are not accepted by the isolated fix lane"
-		}
+	hr_or, hr_ok := loop_github_owner_repo_canonical(probed.head_repo, context.temp_allocator)
+	if !hr_ok || hr_or != resolved.owner_repo {
+		return {}, probed, "fork or missing-source PRs are not accepted by the isolated fix lane"
+	}
+	if probed.head_ref == "" || probed.head_ref != lane.branch {
+		return {}, probed, "PR head branch does not match active fix lane branch"
 	}
 	if !loop_merge_sha_full(probed.head_sha) {
 		return {}, probed, "live PR head is not a full 40-hex commit"
 	}
 
-	// Record fresh facts into loop_findings.odin — never claim approval without distinct reviewer,
+	st_low := strings.to_lower(strings.trim_space(probed.state), context.temp_allocator)
+	if st_low != "open" && st_low != "closed" && st_low != "merged" {
+		return {}, probed, "live PR state is unknown"
+	}
+	// On a fresh .Running lane (no PR attached yet), refuse already-closed or already-merged PRs
+	// BEFORE mutating findings.json via loop_fix_pr!
+	if lane.pr_number == 0 && st_low != "open" {
+		return {}, probed, "cannot attach a closed or merged PR to a fresh fix attempt"
+	}
+
+	// Build fresh PR facts — never claim approval without distinct reviewer,
 	// and never claim green CI when checks are incomplete.
 	ci_val := probed.checks_incomplete ? "pending" : probed.ci_state
 	ci_sha_val := ci_val != "" ? probed.ci_sha : ""
@@ -1006,20 +1307,54 @@ loop_fix_lane_sync_pr :: proc(
 		review_sha = rev_sha_val,
 	}
 
-	if uerr := loop_fix_pr(finding_id, f.v, fix_pr, "core"); uerr != "" {
+	// Under loop_fix_store.mu, re-verify lane is STILL .Running or .PR_Open (never clobbering
+	// a concurrent .Stopped!) before calling loop_fix_pr / loop_fix_end and committing.
+	sync.guard(&loop_fix_store.mu)
+	loop_fix_lanes_load_locked()
+	if loop_fix_store.snap.load_error != "" do return {}, probed, loop_fix_store.snap.load_error
+
+	idx := -1
+	for x, i in loop_fix_store.snap.lanes {
+		if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || (loop_fix_store.snap.lanes[idx].phase != .Running && loop_fix_store.snap.lanes[idx].phase != .PR_Open) {
+		return {}, probed, "fix or revert lane is no longer active"
+	}
+	cur_lane := loop_fix_store.snap.lanes[idx]
+	if cur_lane.pr_number == 0 && st_low != "open" {
+		return {}, probed, "cannot attach a closed or merged PR to a fresh fix attempt"
+	}
+
+	f_cur, fcur_ok := loop_finding_get(finding_id, context.temp_allocator)
+	if !fcur_ok do return {}, probed, "no such finding"
+	k_cur := loop_finding_open_attempt(f_cur)
+	if k_cur < 0 || f_cur.attempts[k_cur].n != lane.attempt_n {
+		return {}, probed, "finding attempt does not match active lane"
+	}
+	if loop_finding_pr_used_by_prior_attempt(f_cur, pr_num, lane.attempt_n) {
+		return {}, probed, "PR number was already used by an earlier attempt"
+	}
+
+	if uerr := loop_fix_pr(finding_id, f_cur.v, fix_pr, "core"); uerr != "" {
 		return {}, probed, uerr
 	}
 
+	lane = loop_fix_job_clone(cur_lane, context.temp_allocator)
 	lane.pr_number = pr_num
 	lane.pr_url = probed.url
 	lane.head_sha = probed.head_sha
 	lane.updated_at = max(now, lane.started_at)
 
-	st_low := strings.to_lower(strings.trim_space(probed.state), context.temp_allocator)
 	if st_low == "closed" {
-		// PR closed without merge: end attempt cleanly and mark lane failed (keep worktree!).
+		// Previously-attached PR closed without merge: end attempt cleanly and propagate any error!
 		f_after, faok := loop_finding_get(finding_id, context.temp_allocator)
-		if faok do _ = loop_fix_end(finding_id, f_after.v, "closed", "core")
+		if !faok do return {}, probed, "could not reload finding after PR sync"
+		if end_err := loop_fix_end(finding_id, f_after.v, "closed", "core"); end_err != "" {
+			return {}, probed, end_err
+		}
 		lane.phase = .Failed
 		lane.blocker = "PR closed without merge"
 	} else if st_low == "merged" {
@@ -1030,20 +1365,12 @@ loop_fix_lane_sync_pr :: proc(
 		lane.blocker = ""
 	}
 
-	{
-		sync.guard(&loop_fix_store.mu)
-		loop_fix_lanes_load_locked()
-		list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
-		copy(list, loop_fix_store.snap.lanes)
-		for &x in list do if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
-			x = lane
-			break
-		}
-		if cerr := loop_fix_lanes_commit_locked(list); cerr != "" {
-			return {}, probed, cerr
-		}
+	list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
+	copy(list, loop_fix_store.snap.lanes)
+	list[idx] = lane
+	if cerr := loop_fix_lanes_commit_locked(list); cerr != "" {
+		return {}, probed, cerr
 	}
-
 	return loop_fix_job_clone(lane, allocator), probed, ""
 }
 
@@ -1059,16 +1386,20 @@ loop_fix_lane_stop :: proc(
 	if !loop_owner_caller_ok(caller) {
 		return {}, "only the owner on Mac or paired phone may stop a fix or revert"
 	}
+	if finding_v == 0 {
+		return {}, "finding version is required"
+	}
 	now := now_override > 0 ? now_override : loop_now()
 	actor := loop_owner_actor(caller)
-
-	f, fok := loop_finding_get(finding_id, context.temp_allocator)
-	if !fok do return {}, "no such finding"
-	if finding_v != 0 && f.v != finding_v do return {}, "changed since you looked"
 
 	sync.guard(&loop_fix_store.mu)
 	loop_fix_lanes_load_locked()
 	if loop_fix_store.snap.load_error != "" do return {}, loop_fix_store.snap.load_error
+	loop_fix_lanes_reconcile_pr_open_locked(now)
+
+	f, fok := loop_finding_get(finding_id, context.temp_allocator)
+	if !fok do return {}, "no such finding"
+	if f.v != finding_v do return {}, "changed since you looked"
 
 	idx := -1
 	#reverse for j, i in loop_fix_store.snap.lanes {
@@ -1078,6 +1409,11 @@ loop_fix_lane_stop :: proc(
 		}
 	}
 	if idx < 0 do return {}, "no active fix or revert lane for this finding"
+
+	k := loop_finding_open_attempt(f)
+	if k < 0 || f.attempts[k].n != loop_fix_store.snap.lanes[idx].attempt_n {
+		return {}, "finding attempt does not match active lane"
+	}
 
 	if end_err := loop_fix_end(finding_id, f.v, "stopped", actor); end_err != "" {
 		return {}, end_err
@@ -1101,9 +1437,14 @@ loop_fix_lane_stop :: proc(
 	return {}, ""
 }
 
-// Crash recovery on restart: any lane left in .Preparing or .Running from a dead process
-// transitions cleanly to .Failed ("interrupted by restart") and closes its orphaned open
-// attempt in loop_findings.odin — NEVER auto-retrying and NEVER deleting partial worktrees!
+// Crash recovery on restart:
+//   - Any lane left in .Preparing or .Running from a dead process closes its matching open attempt
+//     in loop_findings.odin (propagating any error rather than masking drift) and transitions cleanly
+//     to .Failed ("interrupted by restart").
+//   - Any .PR_Open lane whose attempt ended in findings.json is reconciled to .Done/.Stopped/.Failed.
+//   - Any orphaned open attempt in findings.json lacking an active lane (e.g. crash between
+//     loop_fix_start and writing fix-lanes.json) is safely closed as "failed".
+//   - NEVER auto-retries and NEVER deletes partial worktrees!
 loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: int, err: string) {
 	now := now_override > 0 ? now_override : loop_now()
 	sync.guard(&loop_fix_store.mu)
@@ -1113,21 +1454,30 @@ loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: 
 	list := make([]Loop_Fix_Job, len(loop_fix_store.snap.lanes), context.temp_allocator)
 	copy(list, loop_fix_store.snap.lanes)
 	changed := false
+	first_err := ""
+	active_pr_lanes := make(map[string]bool, context.temp_allocator)
+
 	for &j in list {
 		if loop_fix_phase_is_running(j.phase) {
+			end_err := ""
+			if f, fok := loop_finding_get(j.finding_id, context.temp_allocator); fok {
+				k := loop_finding_open_attempt(f)
+				if k >= 0 && f.attempts[k].n == j.attempt_n {
+					end_err = loop_fix_end(j.finding_id, f.v, "failed", "core")
+				}
+			}
+			if end_err != "" {
+				// Keep recovery inconsistency visible: do not mark lane .Failed while findings stays open!
+				if first_err == "" do first_err = end_err
+				continue
+			}
 			j.phase = .Failed
 			j.blocker = "interrupted by restart"
 			j.updated_at = max(now, j.started_at)
 			recovered += 1
 			changed = true
-
-			if f, fok := loop_finding_get(j.finding_id, context.temp_allocator); fok {
-				k := loop_finding_open_attempt(f)
-				if k >= 0 && f.attempts[k].n == j.attempt_n {
-					_ = loop_fix_end(j.finding_id, f.v, "failed", "core")
-				}
-			}
 		} else if j.phase == .PR_Open {
+			reconciled := false
 			if f, fok := loop_finding_get(j.finding_id, context.temp_allocator); fok {
 				for a in f.attempts do if a.n == j.attempt_n {
 					switch a.end {
@@ -1135,18 +1485,24 @@ loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: 
 						j.phase = .Done
 						j.updated_at = max(now, j.started_at)
 						changed = true
+						reconciled = true
 					case "stopped":
 						j.phase = .Stopped
 						j.updated_at = max(now, j.started_at)
 						changed = true
+						reconciled = true
 					case "failed", "closed":
 						j.phase = .Failed
 						if j.blocker == "" do j.blocker = fmt.tprintf("attempt %s", a.end)
 						j.updated_at = max(now, j.started_at)
 						changed = true
+						reconciled = true
 					}
 					break
 				}
+			}
+			if !reconciled {
+				active_pr_lanes[fmt.tprintf("%s#%d", j.finding_id, j.attempt_n)] = true
 			}
 		}
 	}
@@ -1155,7 +1511,34 @@ loop_fix_lanes_recover_on_restart :: proc(now_override: i64 = 0) -> (recovered: 
 			return recovered, cerr
 		}
 	}
-	return recovered, ""
+
+	// Scan findings.json for any orphaned open attempt lacking an active lane (e.g. crash before
+	// fix-lanes.json write) and close it cleanly without deleting any worktree.
+	open_findings := loop_findings_list({.Fixing, .Reverting}, context.temp_allocator)
+	for f in open_findings {
+		k := loop_finding_open_attempt(f)
+		if k < 0 do continue
+		a := f.attempts[k]
+		key := fmt.tprintf("%s#%d", f.id, a.n)
+		if active_pr_lanes[key] do continue
+		// Skip if a lane is still running because closing it above failed with end_err.
+		still_running := false
+		for j in loop_fix_store.snap.lanes {
+			if j.finding_id == f.id && j.attempt_n == a.n && loop_fix_phase_is_running(j.phase) {
+				still_running = true
+				break
+			}
+		}
+		if still_running do continue
+		// Close orphaned open attempt lacking an active lane (without deleting any worktree).
+		if eerr := loop_fix_end(f.id, f.v, "failed", "core"); eerr != "" {
+			if first_err == "" do first_err = eerr
+		} else {
+			recovered += 1
+		}
+	}
+
+	return recovered, first_err
 }
 
 // ---- Test-only read-only store invariant ----

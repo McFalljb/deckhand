@@ -46,6 +46,7 @@ LOOP_MERGE_INTENTS_MAX :: 256
 LOOP_MERGE_INTENTS_FILE_MAX :: 1 << 20
 LOOP_GH_TIMEOUT :: 20 * time.Second
 LOOP_GH_FILES_PAGE_LIMIT :: 100
+LOOP_GH_OUTPUT_MAX :: 2 << 20 // 2 MiB hard stdout/stderr cap for gh subprocesses
 
 Loop_Merge_Outcome :: enum u8 {
 	Continue_On_Mac,
@@ -88,7 +89,9 @@ Loop_PR_Live_State :: struct {
 	head_repo:         string,   // non-empty and != owner_repo => fork PR (refused)
 	previous_files:    []string, // rename source paths (also checked for protected paths)
 	has_symlink:       bool,     // true if any changed file is a symlink (mode 120000)
-	checks_incomplete: bool,     // true if CI check suites / pagination were incomplete
+	has_submodule:     bool,     // true if any changed file is a git submodule (mode 160000)
+	diff_incomplete:   bool,     // true if PR unified diff was unavailable or truncated
+	checks_incomplete: bool,     // true if CI check suites / status / pagination were incomplete
 	rename_incomplete: bool,     // true if rename metadata was missing/truncated
 	expected_base_ref: string,   // non-empty => live.base_ref must match
 	extra_protected:   []string, // optional repo-specific protected path prefixes
@@ -183,16 +186,19 @@ loop_owner_actor :: proc(caller: Caller) -> string {
 	return "user (mac)"
 }
 
-loop_merge_sha_full :: proc(s: string) -> bool {
-	if len(s) != 40 do return false
+@(private = "file")
+loop_hex_lower_ok :: proc(s: string, want_len: int) -> bool {
+	if len(s) != want_len do return false
 	for c in transmute([]u8)s do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return false
 	return true
 }
 
+loop_merge_sha_full :: proc(s: string) -> bool {
+	return loop_hex_lower_ok(s, 40)
+}
+
 loop_merge_token_ok :: proc(tok: string) -> bool {
-	if len(tok) != 16 do return false
-	for c in transmute([]u8)tok do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return false
-	return true
+	return loop_hex_lower_ok(tok, 16)
 }
 
 @(private = "file")
@@ -381,11 +387,16 @@ loop_repo_resolve :: proc(
 		if matched {
 			// Two checkouts of the exact same verified repository are fine; different repos are ambiguous.
 			if resolved.common_dir != common || resolved.owner_repo != owner_repo {
+				delete(resolved.name, allocator)
+				delete(resolved.cwd, allocator)
+				delete(resolved.common_dir, allocator)
+				delete(resolved.owner_repo, allocator)
+				delete(resolved.default_base, allocator)
 				return {}, "Continue on Mac: ambiguous registered repository match"
 			}
 			continue
 		}
-		base := remote_fn == nil ? loop_git_default_base(real_cwd, context.temp_allocator) : ""
+		base := loop_git_default_base(real_cwd, context.temp_allocator)
 		resolved = {
 			project_id   = p.id,
 			name         = strings.clone(key, allocator),
@@ -533,19 +544,41 @@ loop_pr_paths_check :: proc(
 		if raw in seen do continue
 		hit, _ := loop_path_protected(raw, extra_protected)
 		if !hit && real_root != "" {
-			// Check on-disk symlink escape or symlink targeting a protected path.
+			// Walk EVERY ancestor directory component up to the leaf under checkout_root via lstat
+			// so a brand-new file added beneath an existing symlinked directory is caught even when
+			// the leaf itself does not yet exist locally (ENOENT).
 			norm_rel, _ := strings.replace_all(raw, "\\", "/", context.temp_allocator)
-			full := strings.concatenate({strings.trim_right(real_root, "/"), "/", strings.trim_left(norm_rel, "/")}, context.temp_allocator)
-			if fi, lerr := os.lstat(full, context.temp_allocator); lerr == nil {
-				if fi.type == .Symlink {
-					hit = true
-				} else if rp := fs_real(full); rp != "" {
-					if !wt_within(rp, real_root) {
+			root_trim := strings.trim_right(real_root, "/")
+			cur := root_trim
+			for seg in strings.split(norm_rel, "/", context.temp_allocator) {
+				if seg == "" || seg == "." do continue
+				cur = strings.concatenate({cur, "/", seg}, context.temp_allocator)
+				st: posix.stat_t
+				if posix.lstat(strings.clone_to_cstring(cur, context.temp_allocator), &st) == .OK {
+					if posix.S_ISLNK(st.st_mode) {
 						hit = true
-					} else if len(rp) > len(real_root) + 1 {
-						rel_real := rp[len(real_root) + 1:]
-						if rhit, _ := loop_path_protected(rel_real, extra_protected); rhit do hit = true
+						break
 					}
+					rp := fs_real(cur)
+					if rp == "" || !wt_within(rp, real_root) {
+						hit = true
+						break
+					}
+					if len(rp) > len(real_root) + 1 {
+						rel_real := rp[len(real_root) + 1:]
+						if rhit, _ := loop_path_protected(rel_real, extra_protected); rhit {
+							hit = true
+							break
+						}
+					}
+				} else {
+					eno := posix.errno()
+					if eno == .ENOENT || eno == .ENOTDIR {
+						break
+					}
+					// Any non-ENOENT error (e.g. ELOOP, EACCES) fails closed.
+					hit = true
+					break
 				}
 			}
 		}
@@ -605,6 +638,7 @@ loop_merge_evaluate :: proc(
 	now: i64,
 	preview_ref: ^Loop_Merge_Preview = nil,
 	expected_owner_repo := "",
+	checkout_root := "",
 	allocator := context.temp_allocator,
 ) -> Loop_Merge_Gate {
 	if !loop_id_ok(finding.id) || finding.v == 0 || (finding.case_id == "" && finding.seed == "") {
@@ -662,11 +696,10 @@ loop_merge_evaluate :: proc(
 	if live.pr_number <= 0 || live.pr_number != a.pr.number {
 		return loop_gate_mac("Continue on Mac: PR number does not match current attempt", nil, allocator)
 	}
-	if live.head_repo != "" {
-		hr_or, hr_ok := loop_github_owner_repo_canonical(live.head_repo, context.temp_allocator)
-		if !hr_ok || hr_or != canon_or {
-			return loop_gate_mac("Continue on Mac: fork pull requests must be merged on Mac", nil, allocator)
-		}
+	// Fail closed on deleted-fork / missing head_repo or cross-repo fork PRs.
+	hr_or, hr_ok := loop_github_owner_repo_canonical(live.head_repo, context.temp_allocator)
+	if !hr_ok || hr_or != canon_or {
+		return loop_gate_mac("Continue on Mac: fork or missing-source pull requests must be merged on Mac", nil, allocator)
 	}
 
 	// Freshness TTL
@@ -712,11 +745,14 @@ loop_merge_evaluate :: proc(
 	}
 
 	// File manifest & protected paths
-	if !live.files_complete || live.rename_incomplete {
-		return loop_gate_mac("Continue on Mac: PR file list is incomplete", nil, allocator)
+	if !live.files_complete || live.rename_incomplete || live.diff_incomplete {
+		return loop_gate_mac("Continue on Mac: PR file list or diff is incomplete", nil, allocator)
 	}
 	if live.has_symlink {
 		return loop_gate_mac("Continue on Mac: PR touches a symlink", nil, allocator)
+	}
+	if live.has_submodule {
+		return loop_gate_mac("Continue on Mac: PR touches a git submodule", nil, allocator)
 	}
 	if len(live.files) == 0 {
 		return loop_gate_mac("Continue on Mac: PR has no changed files", nil, allocator)
@@ -724,7 +760,7 @@ loop_merge_evaluate :: proc(
 	all_paths := make([]string, len(live.files) + len(live.previous_files), context.temp_allocator)
 	copy(all_paths[:len(live.files)], live.files)
 	copy(all_paths[len(live.files):], live.previous_files)
-	offending := loop_pr_paths_check(all_paths, live.extra_protected, "", allocator)
+	offending := loop_pr_paths_check(all_paths, live.extra_protected, checkout_root, allocator)
 	if len(offending) > 0 {
 		return loop_gate_mac(
 			fmt.tprintf("Continue on Mac: PR touches protected path(s): %s", strings.join(offending, ", ", context.temp_allocator)),
@@ -776,22 +812,23 @@ loop_merge_evaluate :: proc(
 		return loop_gate_mac("Continue on Mac: review or CI commit changed since preview", nil, allocator)
 	}
 	cur_manifest := loop_files_manifest_hash(live.files, live.previous_files, context.temp_allocator)
-	if pv.files_hash != "" && pv.files_hash != cur_manifest {
+	if !loop_hex_lower_ok(pv.files_hash, 64) || pv.files_hash != cur_manifest {
 		return loop_gate_mac("Continue on Mac: PR file list changed since preview", nil, allocator)
 	}
 	return {outcome = .Confirm_Allowed}
 }
 
-// ---- 4. Live GitHub CLI Adapter (allowlisted env, bounded timeout, pure JSON parser) ----
+// ---- 4. Live GitHub CLI Adapter (allowlisted env, bounded timeout + cap, pure JSON & diff parser) ----
 
 @(private = "file")
 LOOP_GH_ENV_ALLOW := [?]string{
 	"HOME", "PATH", "TMPDIR", "XDG_CONFIG_HOME",
-	"GH_CONFIG_DIR", "GH_HOST", "LANG", "LC_ALL",
+	"GH_CONFIG_DIR", "LANG", "LC_ALL",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
 }
 
-// Builds an allowlisted environment for `gh` without leaking Deckhand tokens or agent keys.
+// Builds an allowlisted environment for `gh` without leaking Deckhand tokens or agent keys,
+// explicitly pinning GH_HOST=github.com so an ambient GHE corporate host can never be targeted.
 @(private = "package")
 loop_gh_env :: proc(allocator := context.temp_allocator) -> []string {
 	out := make([dynamic]string, 0, 16, allocator)
@@ -805,8 +842,188 @@ loop_gh_env :: proc(allocator := context.temp_allocator) -> []string {
 			}
 		}
 	}
-	append(&out, "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", "NO_COLOR=1")
+	append(&out, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", "NO_COLOR=1")
 	return out[:]
+}
+
+// Runs a `gh` subprocess with an allowlisted environment, process group isolation, timeout,
+// and hard output byte cap (killing the process group and returning .Too_Big if exceeded).
+@(private = "file")
+loop_gh_run_capped :: proc(
+	argv: []string,
+	env_vars: []string,
+	timeout: time.Duration,
+	cap := LOOP_GH_OUTPUT_MAX,
+	merge_stderr := false,
+	loc := #caller_location,
+) -> (out: string, code: int, status: Run_Status) {
+	if len(argv) == 0 do return "", 0, .Start_Failed
+	when ODIN_TEST do test_guard_argv("loop_gh_run_capped", argv, loc, allow_tools = true)
+
+	cargv := make([]cstring, len(argv) + 1, context.temp_allocator)
+	for a, i in argv do cargv[i] = strings.clone_to_cstring(a, context.temp_allocator)
+	envp := posix.environ
+	if env_vars != nil {
+		cenv := make([]cstring, len(env_vars) + 1, context.temp_allocator)
+		for e, i in env_vars do cenv[i] = strings.clone_to_cstring(e, context.temp_allocator)
+		envp = raw_data(cenv)
+	}
+
+	pipe_out: [2]posix.FD
+	if posix.pipe(&pipe_out) != .OK do return "", 0, .Start_Failed
+	defer posix.close(pipe_out[0])
+	null_fd := posix.open("/dev/null", {.RDWR, .CLOEXEC})
+	if null_fd < 0 {
+		posix.close(pipe_out[1])
+		return "", 0, .Start_Failed
+	}
+	defer posix.close(null_fd)
+	posix.fcntl(pipe_out[0], .SETFD, i32(posix.FD_CLOEXEC))
+	posix.fcntl(pipe_out[1], .SETFD, i32(posix.FD_CLOEXEC))
+
+	attr, fa: [512]u8
+	posix_spawnattr_init(&attr)
+	defer posix_spawnattr_destroy(&attr)
+	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+	posix_spawnattr_setpgroup(&attr, 0)
+	posix_spawn_file_actions_init(&fa)
+	defer posix_spawn_file_actions_destroy(&fa)
+	posix_spawn_file_actions_adddup2(&fa, i32(null_fd), 0)
+	posix_spawn_file_actions_adddup2(&fa, i32(pipe_out[1]), 1)
+	posix_spawn_file_actions_adddup2(&fa, i32(merge_stderr ? pipe_out[1] : null_fd), 2)
+
+	pid: posix.pid_t
+	sync.rw_mutex_shared_lock(&fork_lock)
+	err := posix.posix_spawnp(&pid, cargv[0], &fa, &attr, raw_data(cargv), envp)
+	sync.rw_mutex_shared_unlock(&fork_lock)
+	posix.close(pipe_out[1])
+	if err != .NONE do return "", 0, .Start_Failed
+
+	b := strings.builder_make(context.temp_allocator)
+	deadline := time.tick_add(time.tick_now(), timeout)
+	buf: [16 << 10]u8
+	open := true
+	exited := false
+	wstatus: i32
+	status = .Ok
+
+	for {
+		if open {
+			pfd := [1]posix.pollfd{{fd = pipe_out[0], events = {.IN}}}
+			if posix.poll(&pfd[0], 1, 50) > 0 {
+				n := posix.read(pipe_out[0], &buf[0], len(buf))
+				if n <= 0 {
+					open = false
+				} else {
+					room := cap - strings.builder_len(b)
+					strings.write_bytes(&b, buf[:min(int(n), max(room, 0))])
+					if int(n) > room {
+						status = .Too_Big
+						break
+					}
+				}
+			}
+		} else {
+			time.sleep(10 * time.Millisecond)
+		}
+		if !exited && posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
+		if exited && !open do break
+		if time.tick_diff(time.tick_now(), deadline) <= 0 {
+			status = .Timed_Out
+			break
+		}
+	}
+
+	if status == .Too_Big || status == .Timed_Out {
+		posix.killpg(pid, .SIGTERM)
+		grace_end := time.tick_add(time.tick_now(), changes_kill_grace)
+		for !exited && time.tick_diff(time.tick_now(), grace_end) > 0 {
+			if posix.waitpid(pid, &wstatus, {.NOHANG}) == pid do exited = true
+			else do time.sleep(10 * time.Millisecond)
+		}
+		posix.killpg(pid, .SIGKILL)
+		if !exited {
+			for posix.waitpid(pid, &wstatus, {}) < 0 && posix.errno() == .EINTR {}
+		}
+		return strings.to_string(b), 0, status
+	}
+
+	switch {
+	case posix.WIFEXITED(wstatus):   code = int(posix.WEXITSTATUS(wstatus))
+	case posix.WIFSIGNALED(wstatus): code = 128 + int(posix.WTERMSIG(wstatus))
+	}
+	if code != 0 do status = .Failed
+	return strings.to_string(b), code, status
+}
+
+// Pure parser over a unified git diff (from `Accept: application/vnd.github.diff`) detecting
+// authoritative symlink (120000) and submodule (160000) file mode headers ONLY in diff header
+// lines (between `diff --git ` and the first `@@ ` / `--- ` / `+++ ` / binary marker per file).
+// Code hunk lines (e.g. `+timeout_ms = 120000`) are never inspected as mode headers.
+loop_gh_diff_has_special_mode :: proc(diff_text: string) -> (has_symlink: bool, has_submodule: bool) {
+	in_header := false
+	rest := diff_text
+	for len(rest) > 0 {
+		line: string
+		if nl := strings.index_byte(rest, '\n'); nl >= 0 {
+			line = rest[:nl]
+			rest = rest[nl + 1:]
+		} else {
+			line = rest
+			rest = ""
+		}
+		line = strings.trim_suffix(line, "\r")
+		if strings.has_prefix(line, "diff --git ") {
+			in_header = true
+			continue
+		}
+		if !in_header do continue
+		if strings.has_prefix(line, "@@ ") ||
+		   strings.has_prefix(line, "--- ") ||
+		   strings.has_prefix(line, "+++ ") ||
+		   strings.has_prefix(line, "Binary files ") ||
+		   line == "GIT binary patch" {
+			in_header = false
+			continue
+		}
+		switch line {
+		case "new file mode 120000", "old mode 120000", "new mode 120000", "deleted file mode 120000":
+			has_symlink = true
+		case "new file mode 160000", "old mode 160000", "new mode 160000", "deleted file mode 160000":
+			has_submodule = true
+		case:
+			if strings.has_prefix(line, "index ") {
+				if strings.has_suffix(line, " 120000") do has_symlink = true
+				else if strings.has_suffix(line, " 160000") do has_submodule = true
+			}
+		}
+	}
+	return has_symlink, has_submodule
+}
+
+// Pure classifier for `gh pr merge` stderr: ONLY unambiguous GitHub pre-merge refusal phrases
+// return true (.Refused). Generic errors or PR titles/branches mentioning "draft" return false
+// so ambiguous network/server failures remain durably "pending" (non-retryable).
+loop_gh_merge_stderr_is_refusal :: proc(stderr_text: string) -> bool {
+	low := strings.to_lower(stderr_text, context.temp_allocator)
+	return strings.contains(low, "head branch was modified") ||
+	       strings.contains(low, "not mergeable") ||
+	       strings.contains(low, "pull request is not open") ||
+	       strings.contains(low, "required status check") ||
+	       strings.contains(low, "review is required") ||
+	       strings.contains(low, "pull request is a draft") ||
+	       strings.contains(low, "pull request is still a draft") ||
+	       strings.contains(low, "is a draft") ||
+	       strings.contains(low, "draft pull request")
+}
+
+@(private = "file")
+loop_gh_author_assoc_privileged :: proc(assoc: string) -> bool {
+	switch strings.to_upper(strings.trim_space(assoc), context.temp_allocator) {
+	case "OWNER", "MEMBER", "COLLABORATOR":
+		return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -839,11 +1056,12 @@ loop_json_int :: proc(obj: json.Object, key: string) -> (val: int, ok: bool) {
 	return 0, false
 }
 
-// Pure GitHub API JSON parser used by loop_gh_probe_pr (and unit-tested directly with zero network).
+// Pure GitHub API JSON & unified diff parser used by loop_gh_probe_pr (unit-tested with zero network).
 loop_gh_parse_pr_json :: proc(
 	pr_json, files_json, reviews_json, checks_json, status_json: string,
 	expected_owner_repo: string,
 	now: i64,
+	diff_text := "",
 	allocator := context.temp_allocator,
 ) -> (live: Loop_PR_Live_State, err: string) {
 	pv, perr := jg.parse_string(pr_json, .JSON, false, context.temp_allocator)
@@ -862,11 +1080,8 @@ loop_gh_parse_pr_json :: proc(
 	draft_b, _ := loop_json_bool(pr_obj, "draft")
 	mergeable_b, mergeable_known := loop_json_bool(pr_obj, "mergeable")
 	mergeable_state := strings.to_lower(loop_json_str(pr_obj, "mergeable_state"), context.temp_allocator)
-	is_mergeable := mergeable_known && mergeable_b && (mergeable_state == "" || mergeable_state == "clean" || mergeable_state == "has_hooks" || mergeable_state == "unstable")
-	// Fail closed if mergeable_state is dirty, blocked, behind, or unknown.
-	if mergeable_state == "dirty" || mergeable_state == "blocked" || mergeable_state == "behind" || mergeable_state == "draft" {
-		is_mergeable = false
-	}
+	// Strictly require mergeable == true AND mergeable_state == "clean" (fail closed on unstable/dirty/blocked/behind/unknown/empty).
+	is_mergeable := mergeable_known && mergeable_b && mergeable_state == "clean"
 
 	author_login := ""
 	if uv, uok := pr_obj["user"]; uok {
@@ -908,12 +1123,15 @@ loop_gh_parse_pr_json :: proc(
 	canon_or, _ := loop_github_owner_repo_canonical(owner_repo_raw, allocator)
 	head_or, _ := loop_github_owner_repo_canonical(head_repo, allocator)
 
-	// Files array
+	// Files array (file mode checks come exclusively from unified git diff headers, never patch substring search)
 	files := make([dynamic]string, 0, 16, allocator)
 	prev_files := make([dynamic]string, 0, 4, allocator)
 	files_complete := false
 	rename_incomplete := false
-	has_symlink := false
+	has_symlink, has_submodule := false, false
+	if diff_text != "" {
+		has_symlink, has_submodule = loop_gh_diff_has_special_mode(diff_text)
+	}
 
 	fv, ferr := jg.parse_string(files_json, .JSON, false, context.temp_allocator)
 	if ferr == nil {
@@ -927,15 +1145,16 @@ loop_gh_parse_pr_json :: proc(
 				prev := loop_json_str(fobj, "previous_filename")
 				if prev != "" do append(&prev_files, strings.clone(prev, allocator))
 				if fstatus == "renamed" && prev == "" do rename_incomplete = true
-				patch := loop_json_str(fobj, "patch")
-				if strings.contains(patch, "120000") do has_symlink = true
 			}
 			// Complete only if changed_files is known, <= page limit, and matches len(files).
 			files_complete = cf_ok && changed_files > 0 && changed_files <= LOOP_GH_FILES_PAGE_LIMIT && len(files) == changed_files
 		}
 	}
 
-	// Reviews: latest decisive state per reviewer at exact head_sha; must be distinct from author.
+	// Reviews: latest decisive active state per reviewer at exact head_sha.
+	// - APPROVED requires privileged author_association (OWNER/MEMBER/COLLABORATOR) & distinct from PR author.
+	// - DISMISSED/COMMENTED/PENDING are ignored so a separate DISMISSED review never overwrites an active CHANGES_REQUESTED.
+	// - CHANGES_REQUESTED from a deleted user (user: null / login == "") still blocks merge.
 	review_decision := ""
 	review_sha := ""
 	reviewer_distinct := false
@@ -947,28 +1166,41 @@ loop_gh_parse_pr_json :: proc(
 				Reviewer_State :: struct {
 					state:      string,
 					at_head:    bool,
+					privileged: bool,
 				}
 				latest_by_user := make(map[string]Reviewer_State, context.temp_allocator)
+				anon_changes := false
 				for el in rarr {
 					robj, ok := el.(json.Object)
 					if !ok do continue
 					csha := strings.to_lower(loop_json_str(robj, "commit_id"), context.temp_allocator)
 					st := strings.to_upper(loop_json_str(robj, "state"), context.temp_allocator)
-					if st != "APPROVED" && st != "CHANGES_REQUESTED" && st != "DISMISSED" do continue
+					if st != "APPROVED" && st != "CHANGES_REQUESTED" do continue
+					assoc := loop_json_str(robj, "author_association")
+					priv := loop_gh_author_assoc_privileged(assoc)
 					login := ""
 					if uv, uok := robj["user"]; uok {
 						if uobj, uobj_ok := uv.(json.Object); uobj_ok {
 							login = strings.to_lower(loop_json_str(uobj, "login"), context.temp_allocator)
 						}
 					}
-					if login == "" do continue
-					latest_by_user[login] = {state = st, at_head = (csha == head_sha)}
+					if st == "CHANGES_REQUESTED" {
+						if login == "" {
+							anon_changes = true
+						} else {
+							latest_by_user[login] = {state = "CHANGES_REQUESTED", at_head = (csha == head_sha), privileged = priv}
+						}
+						continue
+					}
+					// APPROVED: ignore unprivileged or anonymous approvals (and never let them clear an earlier CHANGES_REQUESTED).
+					if login == "" || !priv do continue
+					latest_by_user[login] = {state = "APPROVED", at_head = (csha == head_sha), privileged = true}
 				}
-				has_changes := false
+				has_changes := anon_changes
 				has_distinct_approve := false
 				for login, rs in latest_by_user {
 					if rs.state == "CHANGES_REQUESTED" do has_changes = true
-					if rs.state == "APPROVED" && rs.at_head && author_login != "" && login != author_login {
+					if rs.state == "APPROVED" && rs.at_head && rs.privileged && author_login != "" && login != author_login {
 						has_distinct_approve = true
 					}
 				}
@@ -987,6 +1219,7 @@ loop_gh_parse_pr_json :: proc(
 	// CI checks (check-runs + combined commit status) at exact head_sha.
 	checks_incomplete := false
 	total_checks := 0
+	real_pass_checks := 0
 	any_pending := false
 	any_fail := false
 	cv, cerr := jg.parse_string(checks_json, .JSON, false, context.temp_allocator)
@@ -996,20 +1229,28 @@ loop_gh_parse_pr_json :: proc(
 		tc, tc_ok := loop_json_int(cobj, "total_count")
 		runs_val, has_runs := cobj["check_runs"]
 		runs, runs_ok := runs_val.(json.Array)
-		if !tc_ok || !has_runs || !runs_ok || tc > len(runs) || tc > LOOP_GH_FILES_PAGE_LIMIT {
+		if !tc_ok || tc < 0 || !has_runs || !runs_ok || tc > len(runs) || tc > LOOP_GH_FILES_PAGE_LIMIT {
 			checks_incomplete = true
 		} else {
 			for el in runs {
 				ro, ok := el.(json.Object)
-				if !ok do continue
+				if !ok {
+					checks_incomplete = true
+					break
+				}
 				rsha := strings.to_lower(loop_json_str(ro, "head_sha"), context.temp_allocator)
-				if rsha != "" && rsha != head_sha do continue
+				if rsha == "" || rsha != head_sha {
+					checks_incomplete = true
+					break
+				}
 				total_checks += 1
 				status := strings.to_lower(loop_json_str(ro, "status"), context.temp_allocator)
 				concl := strings.to_lower(loop_json_str(ro, "conclusion"), context.temp_allocator)
 				if status != "completed" {
 					any_pending = true
-				} else if concl != "success" && concl != "neutral" && concl != "skipped" {
+				} else if concl == "success" {
+					real_pass_checks += 1
+				} else if concl != "neutral" && concl != "skipped" {
 					any_fail = true
 				}
 			}
@@ -1018,31 +1259,46 @@ loop_gh_parse_pr_json :: proc(
 		checks_incomplete = true
 	}
 
-	if status_json != "" {
+	// Combined commit status MUST be present, parseable, and bound to exact head_sha (fail closed).
+	if strings.trim_space(status_json) == "" {
+		checks_incomplete = true
+	} else {
 		sv, serr := jg.parse_string(status_json, .JSON, false, context.temp_allocator)
-		if serr == nil {
-			if sobj, sok := sv.(json.Object); sok {
-				if st_arr, has_st := sobj["statuses"].(json.Array); has_st && len(st_arr) > 0 {
-					total_checks += len(st_arr)
-					st_state := strings.to_lower(loop_json_str(sobj, "state"), context.temp_allocator)
-					switch st_state {
-					case "success":
-					case "pending": any_pending = true
-					case:           any_fail = true
-					}
+		if serr != nil {
+			checks_incomplete = true
+		} else if sobj, sok := sv.(json.Object); sok {
+			ssha := strings.to_lower(loop_json_str(sobj, "sha"), context.temp_allocator)
+			st_arr, has_st := sobj["statuses"].(json.Array)
+			stc, stc_ok := loop_json_int(sobj, "total_count")
+			if ssha != head_sha || !has_st || (stc_ok && (stc < 0 || stc > len(st_arr))) {
+				checks_incomplete = true
+			} else if len(st_arr) > 0 {
+				total_checks += len(st_arr)
+				st_state := strings.to_lower(loop_json_str(sobj, "state"), context.temp_allocator)
+				switch st_state {
+				case "success": real_pass_checks += 1
+				case "pending": any_pending = true
+				case:           any_fail = true
 				}
 			}
+		} else {
+			checks_incomplete = true
 		}
 	}
 
 	ci_state := ""
 	ci_sha := ""
 	if !checks_incomplete && total_checks > 0 {
-		ci_sha = head_sha
 		switch {
-		case any_fail:    ci_state = "failure"
-		case any_pending: ci_state = "pending"
-		case:             ci_state = "success"
+		case any_fail:
+			ci_state = "failure"
+			ci_sha = head_sha
+		case any_pending:
+			ci_state = "pending"
+			ci_sha = head_sha
+		case real_pass_checks > 0:
+			ci_state = "success"
+			ci_sha = head_sha
 		}
 	}
 
@@ -1071,13 +1327,14 @@ loop_gh_parse_pr_json :: proc(
 		head_repo         = head_or,
 		previous_files    = prev_files[:],
 		has_symlink       = has_symlink,
+		has_submodule     = has_submodule,
 		checks_incomplete = checks_incomplete,
 		rename_incomplete = rename_incomplete,
 	}
 	return live, ""
 }
 
-// Live GitHub probe using `gh api` with allowlisted env and bounded timeout.
+// Live GitHub probe using `gh api --hostname github.com` with allowlisted env, bounded timeout, and hard output cap.
 loop_gh_probe_pr :: proc(
 	repo: Loop_Resolved_Repo,
 	pr_number: int,
@@ -1088,41 +1345,77 @@ loop_gh_probe_pr :: proc(
 		return {}, "invalid repository or PR number"
 	}
 	env := loop_gh_env(context.temp_allocator)
-	gh_get :: proc(env: []string, endpoint: string) -> (string, bool) {
-		argv := []string{"gh", "api", "--method", "GET", endpoint}
-		out, code, ran := run_bounded_exit("", argv, LOOP_GH_TIMEOUT, env_vars = env, pgroup = true)
-		return out, ran && code == 0
+	gh_get :: proc(env: []string, endpoint: string, accept_header := "") -> (string, Run_Status) {
+		argv := make([dynamic]string, 0, 8, context.temp_allocator)
+		append(&argv, "gh", "api", "--hostname", "github.com", "--method", "GET")
+		if accept_header != "" do append(&argv, "-H", accept_header)
+		append(&argv, endpoint)
+		out, _, st := loop_gh_run_capped(argv[:], env, LOOP_GH_TIMEOUT, LOOP_GH_OUTPUT_MAX)
+		return out, st
 	}
 
-	pr_out, pr_ok := gh_get(env, fmt.tprintf("repos/%s/pulls/%d", repo.owner_repo, pr_number))
-	if !pr_ok do return {}, "could not fetch live PR state from GitHub"
+	pr_out, pr_st := gh_get(env, fmt.tprintf("repos/%s/pulls/%d", repo.owner_repo, pr_number))
+	if pr_st != .Ok do return {}, "could not fetch live PR state from GitHub"
 
-	// Extract head_sha quickly to fetch commit checks/status for the exact head.
+	// Extract head_sha and size/file counts to fetch commit checks/status and bounded diff.
 	pv, perr := jg.parse_string(pr_out, .JSON, false, context.temp_allocator)
 	if perr != nil do return {}, "could not parse GitHub PR response"
 	head_sha := ""
+	within_phone_size := false
 	if pr_obj, ok := pv.(json.Object); ok {
 		if hv, hok := pr_obj["head"].(json.Object); hok {
 			head_sha = strings.to_lower(loop_json_str(hv, "sha"), context.temp_allocator)
 		}
+		adds, aok := loop_json_int(pr_obj, "additions")
+		dels, dok := loop_json_int(pr_obj, "deletions")
+		cf, cfok := loop_json_int(pr_obj, "changed_files")
+		if aok && dok && cfok && adds >= 0 && dels >= 0 &&
+		   adds <= LOOP_MERGE_LINES_MAX && dels <= LOOP_MERGE_LINES_MAX &&
+		   adds <= LOOP_MERGE_LINES_MAX - dels &&
+		   cf > 0 && cf <= LOOP_GH_FILES_PAGE_LIMIT {
+			within_phone_size = true
+		}
 	}
 	if !loop_merge_sha_full(head_sha) do return {}, "GitHub PR response missing full head SHA"
 
-	files_out, files_ok := gh_get(env, fmt.tprintf("repos/%s/pulls/%d/files?per_page=%d", repo.owner_repo, pr_number, LOOP_GH_FILES_PAGE_LIMIT))
-	if !files_ok do return {}, "could not fetch PR changed files from GitHub"
+	files_out, files_st := gh_get(env, fmt.tprintf("repos/%s/pulls/%d/files?per_page=%d", repo.owner_repo, pr_number, LOOP_GH_FILES_PAGE_LIMIT))
+	if files_st != .Ok do return {}, "could not fetch PR changed files from GitHub"
 
-	reviews_out, reviews_ok := gh_get(env, fmt.tprintf("repos/%s/pulls/%d/reviews?per_page=%d", repo.owner_repo, pr_number, LOOP_GH_FILES_PAGE_LIMIT))
-	if !reviews_ok do return {}, "could not fetch PR reviews from GitHub"
+	reviews_out, reviews_st := gh_get(env, fmt.tprintf("repos/%s/pulls/%d/reviews?per_page=%d", repo.owner_repo, pr_number, LOOP_GH_FILES_PAGE_LIMIT))
+	if reviews_st != .Ok do return {}, "could not fetch PR reviews from GitHub"
 
-	checks_out, checks_ok := gh_get(env, fmt.tprintf("repos/%s/commits/%s/check-runs?per_page=%d", repo.owner_repo, head_sha, LOOP_GH_FILES_PAGE_LIMIT))
-	if !checks_ok do return {}, "could not fetch PR check runs from GitHub"
+	checks_out, checks_st := gh_get(env, fmt.tprintf("repos/%s/commits/%s/check-runs?per_page=%d", repo.owner_repo, head_sha, LOOP_GH_FILES_PAGE_LIMIT))
+	if checks_st != .Ok do return {}, "could not fetch PR check runs from GitHub"
 
-	status_out, _ := gh_get(env, fmt.tprintf("repos/%s/commits/%s/status", repo.owner_repo, head_sha))
+	status_out, status_st := gh_get(env, fmt.tprintf("repos/%s/commits/%s/status", repo.owner_repo, head_sha))
+	if status_st != .Ok do status_out = "" // fail closed -> checks_incomplete = true
 
-	return loop_gh_parse_pr_json(pr_out, files_out, reviews_out, checks_out, status_out, repo.owner_repo, now, allocator)
+	diff_out := ""
+	diff_incomplete := false
+	if within_phone_size {
+		d_out, d_st := gh_get(env, fmt.tprintf("repos/%s/pulls/%d", repo.owner_repo, pr_number), "Accept: application/vnd.github.diff")
+		if d_st != .Ok || strings.trim_space(d_out) == "" {
+			diff_incomplete = true
+		} else {
+			diff_out = d_out
+		}
+	}
+
+	live, err = loop_gh_parse_pr_json(pr_out, files_out, reviews_out, checks_out, status_out, repo.owner_repo, now, diff_out, allocator)
+	if err == "" {
+		if status_st != .Ok {
+			live.checks_incomplete = true
+			live.ci_state = ""
+			live.ci_sha = ""
+		}
+		if diff_incomplete {
+			live.diff_incomplete = true
+		}
+	}
+	return live, err
 }
 
-// Live GitHub squash-merge adapter bound strictly to `--match-head-commit <head_sha>`.
+// Live GitHub squash-merge adapter bound strictly to `--match-head-commit <head_sha>` on github.com.
 loop_gh_merge_pr :: proc(
 	repo: Loop_Resolved_Repo,
 	pr_number: int,
@@ -1136,32 +1429,26 @@ loop_gh_merge_pr :: proc(
 	argv := []string{
 		"gh", "pr", "merge",
 		fmt.tprintf("%d", pr_number),
-		"--repo", repo.owner_repo,
+		"--repo", fmt.tprintf("github.com/%s", repo.owner_repo),
 		"--squash",
 		"--match-head-commit", head_sha,
 	}
-	out, code, ran := run_bounded_exit("", argv, LOOP_GH_TIMEOUT, env_vars = env, pgroup = true, merge_stderr = true)
-	if !ran {
-		return {status = .Ambiguous, error = "gh pr merge timed out or failed to start; verify PR state on Mac"}
+	out, code, st := loop_gh_run_capped(argv, env, LOOP_GH_TIMEOUT, LOOP_GH_OUTPUT_MAX, merge_stderr = true)
+	if st == .Start_Failed || st == .Timed_Out || st == .Too_Big {
+		return {status = .Ambiguous, error = "gh pr merge timed out, truncated, or failed to start; verify PR state on Mac"}
 	}
 	if code != 0 {
-		low := strings.to_lower(out, context.temp_allocator)
 		// Only classify unambiguous GitHub pre-merge rejections as Refused; anything else stays Ambiguous.
-		if strings.contains(low, "head branch was modified") ||
-		   strings.contains(low, "not mergeable") ||
-		   strings.contains(low, "pull request is not open") ||
-		   strings.contains(low, "required status check") ||
-		   strings.contains(low, "review is required") ||
-		   strings.contains(low, "draft") {
+		if loop_gh_merge_stderr_is_refusal(out) {
 			return {status = .Refused, error = strings.clone(cut_utf8(one_line(strings.trim_space(out), context.temp_allocator), 200), allocator)}
 		}
 		return {status = .Ambiguous, error = "gh pr merge failed with ambiguous status; verify PR state on Mac"}
 	}
 
 	// Read back the authoritative merge_commit_sha from GitHub.
-	verify_argv := []string{"gh", "api", "--method", "GET", fmt.tprintf("repos/%s/pulls/%d", repo.owner_repo, pr_number)}
-	vout, vcode, vran := run_bounded_exit("", verify_argv, LOOP_GH_TIMEOUT, env_vars = env, pgroup = true)
-	if !vran || vcode != 0 {
+	verify_argv := []string{"gh", "api", "--hostname", "github.com", "--method", "GET", fmt.tprintf("repos/%s/pulls/%d", repo.owner_repo, pr_number)}
+	vout, _, vst := loop_gh_run_capped(verify_argv, env, LOOP_GH_TIMEOUT, LOOP_GH_OUTPUT_MAX)
+	if vst != .Ok {
 		return {status = .Ambiguous, error = "merge command succeeded but could not confirm merge commit SHA; verify on Mac"}
 	}
 	pv, perr := jg.parse_string(vout, .JSON, false, context.temp_allocator)
@@ -1199,7 +1486,7 @@ loop_merge_store: struct {
 	path:      string, // heap
 	arena:     virtual.Arena,
 	snap:      Loop_Merge_Intents_Snap,
-	in_flight: map[string]bool, // heap keys: tokens currently executing probe/merge
+	in_flight: map[string]bool, // heap keys: "<finding_id>#<attempt_n>" currently executing probe/merge
 }
 
 loop_merge_intents_path :: proc(allocator := context.temp_allocator) -> string {
@@ -1249,6 +1536,7 @@ loop_merge_intent_valid :: proc(it: Loop_Merge_Intent) -> string {
 	if _, pnum, pok := loop_pr_url_parse(pv.pr_url, context.temp_allocator); !pok || pnum != pv.pr_number do return "invalid PR URL binding"
 	if pv.base_ref == "" || !loop_merge_sha_full(pv.base_sha) || !loop_merge_sha_full(pv.head_sha) do return "invalid base/head SHA binding"
 	if !loop_merge_sha_full(pv.ci_sha) || !loop_merge_sha_full(pv.review_sha) do return "invalid CI/review SHA binding"
+	if !loop_hex_lower_ok(pv.files_hash, 64) do return "invalid files_hash binding"
 	if pv.additions < 0 || pv.deletions < 0 || pv.additions > LOOP_MERGE_LINES_MAX || pv.deletions > LOOP_MERGE_LINES_MAX || pv.additions > LOOP_MERGE_LINES_MAX - pv.deletions {
 		return "invalid diff size binding"
 	}
@@ -1422,13 +1710,32 @@ loop_merge_new_token_locked :: proc() -> string {
 	return ""
 }
 
+// Constant-time full-slice token lookup (no short-circuit break on match).
+@(private = "file")
+loop_merge_find_token_locked :: proc(token: string) -> int {
+	if !loop_merge_token_ok(token) do return -1
+	found := -1
+	tok_bytes := transmute([]u8)token
+	for it, i in loop_merge_store.snap.intents {
+		it_bytes := transmute([]u8)it.token
+		if len(it_bytes) == len(tok_bytes) && crypto.compare_constant_time(it_bytes, tok_bytes) == 1 {
+			found = i
+		}
+	}
+	return found
+}
+
+@(private = "file")
+loop_merge_flight_key :: proc(finding_id: string, attempt_n: int) -> string {
+	return fmt.tprintf("%s#%d", finding_id, attempt_n)
+}
+
 loop_merge_intent_get :: proc(token: string, allocator := context.temp_allocator) -> (Loop_Merge_Intent, bool) {
 	sync.guard(&loop_merge_store.mu)
 	loop_merge_store_load_locked()
-	for it in loop_merge_store.snap.intents {
-		if it.token == token do return loop_merge_intent_clone(it, allocator)
-	}
-	return {}, false
+	idx := loop_merge_find_token_locked(token)
+	if idx < 0 do return {}, false
+	return loop_merge_intent_clone(loop_merge_store.snap.intents[idx], allocator)
 }
 
 loop_merge_intents_list :: proc(allocator := context.temp_allocator) -> []Loop_Merge_Intent {
@@ -1455,7 +1762,7 @@ loop_merge_preview_issue :: proc(
 	if !loop_owner_caller_ok(caller) {
 		return {gate = loop_gate_mac("Continue on Mac: only the owner on Mac or paired phone may preview a merge", nil, allocator)}
 	}
-	now := now_override > 0 ? now_override : loop_now()
+	now_probe := now_override > 0 ? now_override : loop_now()
 	f, fok := loop_finding_get(finding_id, context.temp_allocator)
 	if !fok {
 		return {gate = loop_gate_mac("Continue on Mac: no such finding", nil, allocator)}
@@ -1471,13 +1778,17 @@ loop_merge_preview_issue :: proc(
 	if a.pr.number <= 0 {
 		return {gate = loop_gate_mac("Continue on Mac: no PR recorded for current attempt", nil, allocator)}
 	}
+	fkey := loop_merge_flight_key(f.id, a.n)
 
-	// Refuse if intent store is unhealthy or this attempt already has an unresolved pending merge.
+	// Refuse if intent store is unhealthy, a confirm is already in-flight, or this attempt has an unresolved pending merge.
 	{
 		sync.guard(&loop_merge_store.mu)
 		loop_merge_store_load_locked()
 		if loop_merge_store.snap.load_error != "" {
 			return {gate = loop_gate_mac(fmt.tprintf("Continue on Mac: %s", loop_merge_store.snap.load_error), nil, allocator)}
+		}
+		if loop_merge_store.in_flight[fkey] {
+			return {gate = loop_gate_mac("Continue on Mac: merge confirmation is already in progress", nil, allocator)}
 		}
 		if loop_merge_has_pending_locked(f.id, a.n) {
 			return {gate = loop_gate_mac("Continue on Mac: previous merge outcome is unresolved", nil, allocator)}
@@ -1488,24 +1799,35 @@ loop_merge_preview_issue :: proc(
 	if rerr != "" {
 		return {gate = loop_gate_mac(rerr, nil, allocator)}
 	}
+	if strings.trim_space(resolved.default_base) == "" {
+		return {gate = loop_gate_mac("Continue on Mac: repository default base branch is unknown", nil, allocator)}
+	}
 
 	probe := probe_fn
 	if probe == nil do probe = loop_gh_probe_pr
-	live, perr := probe(resolved, a.pr.number, now, allocator)
+	live, perr := probe(resolved, a.pr.number, now_probe, allocator)
 	if perr != "" {
 		return {gate = loop_gate_mac(fmt.tprintf("Continue on Mac: %s", perr), nil, allocator)}
 	}
+	// Bind expected_base_ref strictly to the registered repository's default base branch.
+	live.expected_base_ref = strings.clone(resolved.default_base, allocator)
 
-	gate := loop_merge_evaluate(f, true, live, now, nil, resolved.owner_repo, allocator)
+	// Re-sample clock after network I/O before evaluating freshness and issuing preview expiry.
+	now_after := now_override > 0 ? now_override : loop_now()
+	gate := loop_merge_evaluate(f, true, live, now_after, nil, resolved.owner_repo, resolved.cwd, allocator)
 	if gate.outcome != .Preview_Ready {
 		return {gate = gate, live = live}
 	}
 
-	// Re-check finding and store under lock, mint CSPRNG token, and persist durably.
+	// Re-check finding and store under lock, supersede older unspent previews for (finding_id, attempt_n),
+	// mint CSPRNG token, and persist durably.
 	sync.guard(&loop_merge_store.mu)
 	loop_merge_store_load_locked()
 	if loop_merge_store.snap.load_error != "" {
 		return {gate = loop_gate_mac(fmt.tprintf("Continue on Mac: %s", loop_merge_store.snap.load_error), nil, allocator), live = live}
+	}
+	if loop_merge_store.in_flight[fkey] {
+		return {gate = loop_gate_mac("Continue on Mac: merge confirmation is already in progress", nil, allocator), live = live}
 	}
 	if loop_merge_has_pending_locked(f.id, a.n) {
 		return {gate = loop_gate_mac("Continue on Mac: previous merge outcome is unresolved", nil, allocator), live = live}
@@ -1538,8 +1860,8 @@ loop_merge_preview_issue :: proc(
 		review_sha  = live.review_sha,
 		ci_sha      = live.ci_sha,
 		files_hash  = loop_files_manifest_hash(live.files, live.previous_files, context.temp_allocator),
-		issued_at   = now,
-		expires_at  = now + LOOP_MERGE_PREVIEW_TTL,
+		issued_at   = now_after,
+		expires_at  = now_after + LOOP_MERGE_PREVIEW_TTL,
 		token_spent = false,
 	}
 	intent := Loop_Merge_Intent{
@@ -1552,6 +1874,18 @@ loop_merge_preview_issue :: proc(
 
 	list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents) + 1, context.temp_allocator)
 	copy(list, loop_merge_store.snap.intents)
+	// Supersede any earlier unspent preview for the same (finding_id, attempt_n).
+	for &old in list[:len(loop_merge_store.snap.intents)] {
+		if old.state == "preview" && !old.token_spent &&
+		   old.preview.finding_id == f.id && old.preview.attempt_n == a.n {
+			old.state = "failed"
+			old.token_spent = true
+			old.preview.token_spent = true
+			old.confirmed_at = now_after
+			old.finished_at = now_after
+			old.error = "superseded by newer preview"
+		}
+	}
 	list[len(loop_merge_store.snap.intents)] = intent
 	if cerr := loop_merge_store_commit_locked(list); cerr != "" {
 		return {gate = loop_gate_mac(fmt.tprintf("Continue on Mac: %s", cerr), nil, allocator), live = live}
@@ -1563,8 +1897,9 @@ loop_merge_preview_issue :: proc(
 
 // Executes a service-enforced phone merge confirmation:
 //   - Owner-only caller check (paired phone/web/mac UI only)
-//   - Single-use token check + in-flight exclusion
-//   - Live re-probe via probe_fn + full loop_merge_evaluate against retained preview snapshot
+//   - Constant-time single-use token check + (finding_id, attempt_n) in-flight exclusion
+//   - Repo resolution + live re-probe OUTSIDE loop_merge_store.mu + fresh clock sampling after I/O
+//   - Full loop_merge_evaluate against retained preview snapshot, default_base, and checkout_root
 //   - Durable 0600 write of `state = "pending", token_spent = true` BEFORE calling merge_fn
 //   - NEVER retries automatically on crash or ambiguous outcome
 //   - On confirmed merge with exact 40-hex merged_sha: records `loop_fix_merged` and marks `"merged"`
@@ -1592,32 +1927,47 @@ loop_merge_confirm_execute :: proc(
 	if !loop_merge_token_ok(merge_token) {
 		return fail_res("Continue on Mac: invalid merge confirmation token", merge_token, nil, allocator)
 	}
-	now := now_override > 0 ? now_override : loop_now()
+	now_start := now_override > 0 ? now_override : loop_now()
 	actor := loop_owner_actor(caller)
 
-	// Phase 1: Under mutex, check store health, token state, pending conflicts, and acquire in-flight lock.
+	// Helper to persist a terminal state update for merge_token under mutex (constant-time lookup).
+	mark_failed_locked :: proc(tok, actor, err_msg: string, now: i64) {
+		idx := loop_merge_find_token_locked(tok)
+		if idx < 0 do return
+		list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents), context.temp_allocator)
+		copy(list, loop_merge_store.snap.intents)
+		list[idx].state = "failed"
+		list[idx].token_spent = true
+		list[idx].preview.token_spent = true
+		list[idx].confirmed_by = actor
+		list[idx].confirmed_at = now
+		list[idx].finished_at = now
+		list[idx].error = err_msg
+		_ = loop_merge_store_commit_locked(list)
+	}
+
+	// Phase 1: Under mutex, check store health, token state, pending conflicts, CAS v, and acquire
+	// in-flight lock keyed by (finding_id, attempt_n). Never run subprocesses (loop_repo_resolve) under mutex!
 	pv_snap: Loop_Merge_Preview
-	resolved: Loop_Resolved_Repo
+	repo_name := ""
+	flight_key := ""
 	{
 		sync.guard(&loop_merge_store.mu)
 		loop_merge_store_load_locked()
 		if loop_merge_store.snap.load_error != "" {
 			return fail_res(fmt.tprintf("Continue on Mac: %s", loop_merge_store.snap.load_error), merge_token, nil, allocator)
 		}
-		if loop_merge_store.in_flight[merge_token] {
-			return fail_res("Continue on Mac: merge confirmation is already in progress", merge_token, nil, allocator)
-		}
-		idx := -1
-		for it, i in loop_merge_store.snap.intents do if it.token == merge_token {
-			idx = i
-			break
-		}
+		idx := loop_merge_find_token_locked(merge_token)
 		if idx < 0 {
 			return fail_res("Continue on Mac: unknown merge confirmation token", merge_token, nil, allocator)
 		}
 		it := loop_merge_store.snap.intents[idx]
 		if it.token_spent || it.state != "preview" {
 			return fail_res("Continue on Mac: merge confirmation token has already been used", merge_token, nil, allocator)
+		}
+		fkey := loop_merge_flight_key(it.preview.finding_id, it.preview.attempt_n)
+		if loop_merge_store.in_flight[fkey] {
+			return fail_res("Continue on Mac: merge confirmation is already in progress", merge_token, nil, allocator)
 		}
 		if loop_merge_has_pending_locked(it.preview.finding_id, it.preview.attempt_n) {
 			return fail_res("Continue on Mac: previous merge outcome is unresolved", merge_token, nil, allocator)
@@ -1633,92 +1983,69 @@ loop_merge_confirm_execute :: proc(
 		}
 		if f0.v != finding_v || it.preview.finding_v != finding_v {
 			// Spend token on stale CAS version so it cannot be replayed later.
-			list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents), context.temp_allocator)
-			copy(list, loop_merge_store.snap.intents)
-			list[idx].state = "failed"
-			list[idx].token_spent = true
-			list[idx].preview.token_spent = true
-			list[idx].confirmed_by = actor
-			list[idx].confirmed_at = now
-			list[idx].finished_at = now
-			list[idx].error = "changed since you looked"
-			_ = loop_merge_store_commit_locked(list)
+			mark_failed_locked(merge_token, actor, "changed since you looked", now_start)
 			return fail_res("Continue on Mac: finding changed since preview", merge_token, nil, allocator)
 		}
 
-		r, rerr := loop_repo_resolve(f0.repo, projects, remote_fn, context.temp_allocator)
-		if rerr != "" {
-			list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents), context.temp_allocator)
-			copy(list, loop_merge_store.snap.intents)
-			list[idx].state = "failed"
-			list[idx].token_spent = true
-			list[idx].preview.token_spent = true
-			list[idx].confirmed_by = actor
-			list[idx].confirmed_at = now
-			list[idx].finished_at = now
-			list[idx].error = rerr
-			_ = loop_merge_store_commit_locked(list)
-			return fail_res(rerr, merge_token, nil, allocator)
-		}
-		resolved = r
 		cloned_it, cok := loop_merge_intent_clone(it, context.temp_allocator)
 		if !cok {
 			return fail_res("Continue on Mac: could not read merge preview", merge_token, nil, allocator)
 		}
 		pv_snap = cloned_it.preview
+		repo_name = strings.clone(f0.repo, context.temp_allocator)
+		flight_key = fkey
 		if loop_merge_store.in_flight == nil {
 			loop_merge_store.in_flight = make(map[string]bool, runtime.heap_allocator())
 		}
-		loop_merge_store.in_flight[strings.clone(merge_token, runtime.heap_allocator())] = true
+		loop_merge_store.in_flight[strings.clone(flight_key, runtime.heap_allocator())] = true
 	}
 	defer {
 		sync.guard(&loop_merge_store.mu)
-		if key, ok := delete_key(&loop_merge_store.in_flight, merge_token); ok {
+		if key, ok := delete_key(&loop_merge_store.in_flight, flight_key); ok {
 			delete(key, runtime.heap_allocator())
 		}
 	}
 
-	// Helper to persist a terminal state update for merge_token under mutex.
-	mark_failed_locked :: proc(tok, actor, err_msg: string, now: i64) {
-		for it, i in loop_merge_store.snap.intents do if it.token == tok {
-			list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents), context.temp_allocator)
-			copy(list, loop_merge_store.snap.intents)
-			list[i].state = "failed"
-			list[i].token_spent = true
-			list[i].preview.token_spent = true
-			list[i].confirmed_by = actor
-			list[i].confirmed_at = now
-			list[i].finished_at = now
-			list[i].error = err_msg
-			_ = loop_merge_store_commit_locked(list)
-			return
-		}
-	}
-
-	// Phase 2: Fresh live probe AT ACTION TIME (outside mutex).
-	probe := probe_fn
-	if probe == nil do probe = loop_gh_probe_pr
-	live, perr := probe(resolved, pv_snap.pr_number, now, context.temp_allocator)
-	if perr != "" {
+	// Phase 2: Resolve repo & perform fresh live probe AT ACTION TIME (outside mutex).
+	resolved, rerr := loop_repo_resolve(repo_name, projects, remote_fn, context.temp_allocator)
+	if rerr != "" {
+		now_fail := now_override > 0 ? now_override : loop_now()
 		sync.guard(&loop_merge_store.mu)
 		loop_merge_store_load_locked()
-		mark_failed_locked(merge_token, actor, perr, now)
-		return fail_res(fmt.tprintf("Continue on Mac: %s", perr), merge_token, nil, allocator)
+		mark_failed_locked(merge_token, actor, rerr, now_fail)
+		return fail_res(rerr, merge_token, nil, allocator)
+	}
+	if strings.trim_space(resolved.default_base) == "" {
+		now_fail := now_override > 0 ? now_override : loop_now()
+		sync.guard(&loop_merge_store.mu)
+		loop_merge_store_load_locked()
+		mark_failed_locked(merge_token, actor, "repository default base branch is unknown", now_fail)
+		return fail_res("Continue on Mac: repository default base branch is unknown", merge_token, nil, allocator)
 	}
 
-	// Phase 3: Re-validate finding + retained preview + live probe under mutex, then
-	// DURABLY WRITE `state = "pending", token_spent = true` BEFORE invoking merge_fn!
+	probe := probe_fn
+	if probe == nil do probe = loop_gh_probe_pr
+	live, perr := probe(resolved, pv_snap.pr_number, now_start, context.temp_allocator)
+	if perr != "" {
+		now_fail := now_override > 0 ? now_override : loop_now()
+		sync.guard(&loop_merge_store.mu)
+		loop_merge_store_load_locked()
+		mark_failed_locked(merge_token, actor, perr, now_fail)
+		return fail_res(fmt.tprintf("Continue on Mac: %s", perr), merge_token, nil, allocator)
+	}
+	// Wire registered repo's default base branch into live evaluation.
+	live.expected_base_ref = resolved.default_base
+
+	// Phase 3: Re-sample clock after network I/O, re-validate finding + retained preview + live probe
+	// under mutex, then DURABLY WRITE `state = "pending", token_spent = true` BEFORE invoking merge_fn!
+	now_phase3 := now_override > 0 ? now_override : loop_now()
 	{
 		sync.guard(&loop_merge_store.mu)
 		loop_merge_store_load_locked()
 		if loop_merge_store.snap.load_error != "" {
 			return fail_res(fmt.tprintf("Continue on Mac: %s", loop_merge_store.snap.load_error), merge_token, nil, allocator)
 		}
-		idx := -1
-		for it, i in loop_merge_store.snap.intents do if it.token == merge_token {
-			idx = i
-			break
-		}
+		idx := loop_merge_find_token_locked(merge_token)
 		if idx < 0 || loop_merge_store.snap.intents[idx].token_spent || loop_merge_store.snap.intents[idx].state != "preview" {
 			return fail_res("Continue on Mac: merge confirmation token has already been used", merge_token, nil, allocator)
 		}
@@ -1728,12 +2055,12 @@ loop_merge_confirm_execute :: proc(
 
 		f_now, fok := loop_finding_get(finding_id, context.temp_allocator)
 		if !fok || f_now.v != finding_v {
-			mark_failed_locked(merge_token, actor, "finding changed before merge", now)
+			mark_failed_locked(merge_token, actor, "finding changed before merge", now_phase3)
 			return fail_res("Continue on Mac: finding changed since preview", merge_token, nil, allocator)
 		}
-		gate := loop_merge_evaluate(f_now, true, live, now, &pv_snap, resolved.owner_repo, allocator)
+		gate := loop_merge_evaluate(f_now, true, live, now_phase3, &pv_snap, resolved.owner_repo, resolved.cwd, allocator)
 		if gate.outcome != .Confirm_Allowed {
-			mark_failed_locked(merge_token, actor, gate.reason, now)
+			mark_failed_locked(merge_token, actor, gate.reason, now_phase3)
 			return {
 				ok        = false,
 				gate      = gate,
@@ -1749,7 +2076,7 @@ loop_merge_confirm_execute :: proc(
 		list[idx].token_spent = true
 		list[idx].preview.token_spent = true
 		list[idx].confirmed_by = actor
-		list[idx].confirmed_at = now
+		list[idx].confirmed_at = now_phase3
 		if cerr := loop_merge_store_commit_locked(list); cerr != "" {
 			return fail_res(fmt.tprintf("Continue on Mac: could not persist merge intent: %s", cerr), merge_token, nil, allocator)
 		}
@@ -1759,6 +2086,7 @@ loop_merge_confirm_execute :: proc(
 	do_merge := merge_fn
 	if do_merge == nil do do_merge = loop_gh_merge_pr
 	exec_res := do_merge(resolved, pv_snap.pr_number, pv_snap.head_sha, context.temp_allocator)
+	now_phase4 := now_override > 0 ? now_override : loop_now()
 
 	// Treat a .Merged claim without a valid full 40-hex merged_sha as Ambiguous!
 	if exec_res.status == .Merged && !loop_merge_sha_full(exec_res.merged_sha) {
@@ -1768,25 +2096,24 @@ loop_merge_confirm_execute :: proc(
 
 	switch exec_res.status {
 	case .Merged:
-		// Record the confirmed merge in loop_findings.odin!
-		merr := loop_fix_merged(finding_id, finding_v, pv_snap.head_sha, exec_res.merged_sha, now, actor)
+		// Record the confirmed merge in loop_findings.odin using fresh post-merge timestamp!
+		merr := loop_fix_merged(finding_id, finding_v, pv_snap.head_sha, exec_res.merged_sha, now_phase4, actor)
 		sync.guard(&loop_merge_store.mu)
 		loop_merge_store_load_locked()
-		for it, i in loop_merge_store.snap.intents do if it.token == merge_token {
+		if idx := loop_merge_find_token_locked(merge_token); idx >= 0 {
 			list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents), context.temp_allocator)
 			copy(list, loop_merge_store.snap.intents)
-			list[i].merged_sha = exec_res.merged_sha
+			list[idx].merged_sha = exec_res.merged_sha
 			if merr == "" {
-				list[i].state = "merged"
-				list[i].finished_at = now
-				list[i].error = ""
+				list[idx].state = "merged"
+				list[idx].finished_at = max(now_phase4, now_phase3)
+				list[idx].error = ""
 			} else {
 				// PR merged on GitHub, but loop_findings refused recording: keep pending & spent!
-				list[i].state = "pending"
-				list[i].error = fmt.tprintf("PR merged as %s but findings update failed: %s", exec_res.merged_sha[:12], merr)
+				list[idx].state = "pending"
+				list[idx].error = fmt.tprintf("PR merged as %s but findings update failed: %s", exec_res.merged_sha[:12], merr)
 			}
 			_ = loop_merge_store_commit_locked(list)
-			break
 		}
 		if merr != "" {
 			msg := fmt.tprintf("Continue on Mac: PR merged as %s but findings store rejected update: %s", exec_res.merged_sha[:12], merr)
@@ -1810,7 +2137,7 @@ loop_merge_confirm_execute :: proc(
 		reason := exec_res.error != "" ? exec_res.error : "GitHub refused merge"
 		sync.guard(&loop_merge_store.mu)
 		loop_merge_store_load_locked()
-		mark_failed_locked(merge_token, actor, reason, now)
+		mark_failed_locked(merge_token, actor, reason, max(now_phase4, now_phase3))
 		return fail_res(fmt.tprintf("Continue on Mac: %s", reason), merge_token, nil, allocator)
 
 	case .Ambiguous:
@@ -1818,15 +2145,14 @@ loop_merge_confirm_execute :: proc(
 		reason := exec_res.error != "" ? exec_res.error : "merge outcome is ambiguous; verify on Mac"
 		sync.guard(&loop_merge_store.mu)
 		loop_merge_store_load_locked()
-		for it, i in loop_merge_store.snap.intents do if it.token == merge_token {
+		if idx := loop_merge_find_token_locked(merge_token); idx >= 0 {
 			list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents), context.temp_allocator)
 			copy(list, loop_merge_store.snap.intents)
-			list[i].state = "pending"
-			list[i].token_spent = true
-			list[i].preview.token_spent = true
-			list[i].error = reason
+			list[idx].state = "pending"
+			list[idx].token_spent = true
+			list[idx].preview.token_spent = true
+			list[idx].error = reason
 			_ = loop_merge_store_commit_locked(list)
-			break
 		}
 		msg := fmt.tprintf("Continue on Mac: %s", reason)
 		return {

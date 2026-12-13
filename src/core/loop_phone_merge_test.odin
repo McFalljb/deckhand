@@ -63,6 +63,8 @@ lpm_make_git_repo :: proc(t: ^testing.T, parent, name, origin_url: string) -> (c
 	if origin_url != "" {
 		_, ok6 := git_run(cwd, "remote", "add", "origin", origin_url)
 		testing.expect(t, ok6, "git remote add origin")
+		_, ok6b := git_run(cwd, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+		testing.expect(t, ok6b, "git symbolic-ref origin/HEAD")
 	}
 	out, ok7 := git_run(cwd, "rev-parse", "HEAD")
 	testing.expect(t, ok7, "git rev-parse HEAD")
@@ -200,6 +202,12 @@ loop_phone_protected_paths_matrix :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(off), 2)
 	testing.expect_value(t, off[0], "src/link.odin")
 	testing.expect_value(t, off[1], ".github/workflows/ci.yml")
+
+	// Ancestor symlinked directory with non-existent leaf file MUST be caught by ancestor lstat walk!
+	sym_dir := fmt.tprintf("%s/src/linked_dir", root)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(sym_dir, context.temp_allocator)) == .OK, "symlink dir")
+	off_anc := loop_pr_paths_check([]string{"src/linked_dir/brand_new_file.odin"}, nil, root)
+	testing.expect_value(t, len(off_anc), 1)
 }
 
 // ---- 2. Eligible Registered Repo Resolution ----
@@ -254,12 +262,12 @@ loop_phone_repo_resolution :: proc(t: ^testing.T) {
 		testing.expectf(t, err != "" && strings.has_prefix(err, "Continue on Mac:"), "expected refusal for %q, got %q", k, err)
 	}
 
-	// Ambiguous short name matching two distinct repos must fail closed.
+	// Ambiguous short name matching two distinct repos must fail closed (and must not leak on heap allocator).
 	ambig_projects := []Project{
 		{id = 1, group = .Projects, machine = 0, name = "alpha", cwd = repo1},
 		{id = 12, group = .Projects, machine = 0, name = "alpha", cwd = repo_dup},
 	}
-	_, aerr := loop_repo_resolve("alpha", ambig_projects)
+	_, aerr := loop_repo_resolve("alpha", ambig_projects, nil, context.allocator)
 	testing.expectf(t, strings.contains(aerr, "ambiguous"), "expected ambiguous refusal, got %q", aerr)
 	// Exact owner/repo disambiguates cleanly.
 	r_dis, derr := loop_repo_resolve("other/alpha", ambig_projects)
@@ -457,6 +465,10 @@ loop_phone_p4r2_decision_matrix :: proc(t: ^testing.T) {
 	trial(t, &counts, &trials, "wrong-owner-repo", id, true, y, LPM_NOW, &shown, .Continue_On_Mac, false)
 	y = live; y.head_repo = "forker/project"
 	trial(t, &counts, &trials, "fork-pr", id, true, y, LPM_NOW, &shown, .Continue_On_Mac, false)
+	y = live; y.head_repo = ""
+	trial(t, &counts, &trials, "deleted-fork-empty-head-repo", id, true, y, LPM_NOW, &shown, .Continue_On_Mac, false)
+	empty_hash_pv := shown; empty_hash_pv.files_hash = ""
+	trial(t, &counts, &trials, "empty-preview-files-hash", id, true, live, LPM_NOW, &empty_hash_pv, .Continue_On_Mac, true)
 	y = live; y.head_sha = M; y.ci_sha = M; y.review_sha = M
 	trial(t, &counts, &trials, "new-head-all-green", id, true, y, LPM_NOW, &shown, .Continue_On_Mac, false)
 	y = live; y.base_ref = "other"
@@ -818,20 +830,113 @@ loop_phone_durable_intent_and_authority :: proc(t: ^testing.T) {
 
 	// Double-tap after success + cold restart replay both refused with 0 extra merge calls!
 	mc_before = lpm_mock.merge_calls
-	cf4_dup := loop_merge_confirm_execute(id, 6, pv4.preview.merge_token, mac_owner, lpm_mock_probe, lpm_mock_merge, LPM_NOW + 32, projects)
+	cf4_dup := loop_merge_confirm_execute(id, 6, pv4.preview.merge_token, mac_owner, lpm_mock_probe, lpm_mock_merge, LPM_NOW + 42, projects)
 	testing.expect(t, !cf4_dup.ok && lpm_mock.merge_calls == mc_before, "post-merge double-tap refused")
 	loop_merge_store_reset_for_test()
-	cf4_cold := loop_merge_confirm_execute(id, 6, pv4.preview.merge_token, mac_owner, lpm_mock_probe, lpm_mock_merge, LPM_NOW + 33, projects)
+	cf4_cold := loop_merge_confirm_execute(id, 6, pv4.preview.merge_token, mac_owner, lpm_mock_probe, lpm_mock_merge, LPM_NOW + 43, projects)
 	testing.expect(t, !cf4_cold.ok && lpm_mock.merge_calls == mc_before, "post-merge cold replay refused")
 
 	when ODIN_TEST do testing.expect_value(t, loop_merge_intents_check(), "")
 	testing.expect_value(t, loop_findings_check(), "")
 
-	// 6. Corrupt merge-intents.json fails closed!
+	// 6. Retargeted base branch, missing default_base, superseding older previews, ancestor symlink
+	//    via checkout_root, post-probe expiry, and post-merge wall-clock sampling!
+	id2, aerr2 := loop_finding_add({
+		case_id = "case_dur2_0123456789ab",
+		title   = "Test base branch, superseding, and post-IO clocks",
+		change  = "Guard boundary",
+		repo    = "acme/deckhand",
+		target  = {key = "err:dur2", version = 1},
+	})
+	testing.expect_value(t, aerr2, "")
+	testing.expect_value(t, loop_fix_start(id2, 1, false, "user (phone)"), "")
+	testing.expect_value(t, loop_fix_pr(id2, 2, Fix_PR{
+		number = 55, url = "https://github.com/acme/deckhand/pull/55", head_sha = H,
+		size_known = true, additions = 10, deletions = 2, ci = "success", ci_sha = H, review = "approve", review_sha = H,
+	}, "core"), "")
+	lpm_mock.live.pr_number = 55
+	lpm_mock.live.url = "https://github.com/acme/deckhand/pull/55"
+	lpm_mock.live.base_sha = B
+	lpm_mock.live.files = []string{"src/core/foo.odin"}
+
+	// 6a. Retargeted base branch (release != origin/HEAD main) refused by preview!
+	lpm_mock.live.base_ref = "release"
+	pv_retarget := loop_merge_preview_issue(id2, 3, phone_owner, lpm_mock_probe, LPM_NOW + 50, projects)
+	testing.expect_value(t, pv_retarget.gate.outcome, Loop_Merge_Outcome.Continue_On_Mac)
+	testing.expect(t, strings.contains(pv_retarget.gate.reason, "unexpected base branch"), "retargeted base refused")
+	lpm_mock.live.base_ref = "main"
+
+	// 6b. Repo without origin/HEAD (unknown default_base) fails closed!
+	repo_nobase, _ := lpm_make_git_repo(t, base, "nobase", "https://github.com/acme/deckhand.git")
+	_, _ = git_run(repo_nobase, "symbolic-ref", "-d", "refs/remotes/origin/HEAD")
+	nobase_projects := []Project{{id = 2, group = .Projects, machine = 0, name = "deckhand", cwd = repo_nobase}}
+	pv_nobase := loop_merge_preview_issue(id2, 3, phone_owner, lpm_mock_probe, LPM_NOW + 50, nobase_projects)
+	testing.expect_value(t, pv_nobase.gate.outcome, Loop_Merge_Outcome.Continue_On_Mac)
+	testing.expect(t, strings.contains(pv_nobase.gate.reason, "default base branch"), "missing default_base fails closed")
+
+	// 6c. Ancestor symlinked directory inside checkout_root caught end-to-end by preview!
+	outside_dir := tk_dir(t, "lpm-esc")
+	sym_anc := fmt.tprintf("%s/src/esc_dir", repo_cwd)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside_dir, context.temp_allocator), strings.clone_to_cstring(sym_anc, context.temp_allocator)) == .OK, "create ancestor symlink in checkout")
+	lpm_mock.live.files = []string{"src/esc_dir/new_leaf.odin"}
+	pv_anc := loop_merge_preview_issue(id2, 3, phone_owner, lpm_mock_probe, LPM_NOW + 50, projects)
+	testing.expect_value(t, pv_anc.gate.outcome, Loop_Merge_Outcome.Continue_On_Mac)
+	testing.expect(t, len(pv_anc.gate.protected_paths) == 1, "ancestor symlink blocked end-to-end via checkout_root")
+	lpm_mock.live.files = []string{"src/core/foo.odin"}
+
+	// 6d. Issuing a second preview supersedes the first unspent preview token!
+	loop_now_for_test = LPM_NOW + 50
+	pv_old := loop_merge_preview_issue(id2, 3, phone_owner, lpm_mock_probe, 0, projects)
+	testing.expect_value(t, pv_old.gate.outcome, Loop_Merge_Outcome.Preview_Ready)
+	pv_new := loop_merge_preview_issue(id2, 3, phone_owner, lpm_mock_probe, 0, projects)
+	testing.expect_value(t, pv_new.gate.outcome, Loop_Merge_Outcome.Preview_Ready)
+	it_old, has_old := loop_merge_intent_get(pv_old.preview.merge_token)
+	testing.expect(t, has_old && it_old.state == "failed" && it_old.token_spent, "older preview superseded")
+	mc_before = lpm_mock.merge_calls
+	cf_old := loop_merge_confirm_execute(id2, 3, pv_old.preview.merge_token, phone_owner, lpm_mock_probe, lpm_mock_merge, 0, projects)
+	testing.expect(t, !cf_old.ok && lpm_mock.merge_calls == mc_before, "superseded preview token refused")
+
+	// 6e. Post-probe expiry: confirm starts 2s before preview expiry, but probe takes 5s so
+	//     now_phase3 > pv.expires_at (while probe itself is fresh at 5s <= PROBE_TTL)!
+	loop_now_for_test = pv_new.preview.expires_at - 2
+	slow_probe :: proc(repo: Loop_Resolved_Repo, pr_number: int, now: i64, allocator := context.temp_allocator) -> (Loop_PR_Live_State, string) {
+		out := lpm_mock.live
+		out.fetched_at = now
+		// Simulate 5-second network probe pushing wall-clock past preview expires_at
+		loop_now_for_test = now + 5
+		return out, ""
+	}
+	mc_before = lpm_mock.merge_calls
+	cf_exp := loop_merge_confirm_execute(id2, 3, pv_new.preview.merge_token, phone_owner, slow_probe, lpm_mock_merge, 0, projects)
+	testing.expect(t, !cf_exp.ok && lpm_mock.merge_calls == mc_before, "post-probe expiry refuses merge")
+	testing.expectf(t, strings.contains(cf_exp.gate.reason, "expired"), "post-probe expiry reason: %s", cf_exp.gate.reason)
+
+	// 6f. Post-merge clock sampling: merge_fn advances loop_now_for_test; finished_at & merged_at capture fresh clock!
+	loop_now_for_test = LPM_NOW + 2000
+	pv_clk := loop_merge_preview_issue(id2, 3, phone_owner, lpm_mock_probe, 0, projects)
+	testing.expect_value(t, pv_clk.gate.outcome, Loop_Merge_Outcome.Preview_Ready)
+	lpm_mock.expected_token = pv_clk.preview.merge_token
+	lpm_mock.merge_result = {status = .Merged, merged_sha = M}
+	slow_merge :: proc(repo: Loop_Resolved_Repo, pr_number: int, head_sha: string, allocator := context.temp_allocator) -> Loop_Merge_Exec_Result {
+		loop_now_for_test += 12
+		return lpm_mock_merge(repo, pr_number, head_sha, allocator)
+	}
+	cf_clk := loop_merge_confirm_execute(id2, 3, pv_clk.preview.merge_token, phone_owner, lpm_mock_probe, slow_merge, 0, projects)
+	testing.expectf(t, cf_clk.ok && cf_clk.merged_sha == M, "post-merge clock confirm: %s", cf_clk.error)
+	it_clk, _ := loop_merge_intent_get(pv_clk.preview.merge_token)
+	testing.expect_value(t, it_clk.confirmed_at, LPM_NOW + 2000)
+	testing.expect_value(t, it_clk.finished_at, LPM_NOW + 2012)
+	f2_merged, _ := loop_finding_get(id2)
+	testing.expect_value(t, f2_merged.attempts[0].merged_at, LPM_NOW + 2012)
+
+	when ODIN_TEST do testing.expect_value(t, loop_merge_intents_check(), "")
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// 7. Corrupt merge-intents.json fails closed!
 	testing.expect(t, os.write_entire_file(loop_merge_intents_path(), transmute([]u8)string("{broken json")) == nil, "write corrupt")
 	loop_merge_store_reset_for_test()
 	when ODIN_TEST do testing.expect(t, loop_merge_intents_check() != "", "corrupt file detected by invariant")
-	pv_corrupt := loop_merge_preview_issue(id, f_done.v, phone_owner, lpm_mock_probe, LPM_NOW + 40, projects)
+	pv_corrupt := loop_merge_preview_issue(id, f_done.v, phone_owner, lpm_mock_probe, LPM_NOW + 2100, projects)
 	testing.expect_value(t, pv_corrupt.gate.outcome, Loop_Merge_Outcome.Continue_On_Mac)
 }
 
@@ -863,57 +968,154 @@ loop_phone_gh_json_parser :: proc(t: ^testing.T) {
 		"head": {"ref": "loop/f_1", "sha": "$H", "repo": {"full_name": "Acme/Desk"}}
 	}`, B, H)
 	files_ok := `[{"filename":"src/core/ok.odin","status":"modified","patch":"@@ -1 +1 @@"}]`
-	reviews_ok := sub(`[{"user":{"login":"reviewer2"},"state":"APPROVED","commit_id":"$H"}]`, B, H)
+	reviews_ok := sub(`[{"user":{"login":"reviewer2"},"author_association":"MEMBER","state":"APPROVED","commit_id":"$H"}]`, B, H)
 	checks_ok := sub(`{"total_count":1,"check_runs":[{"head_sha":"$H","status":"completed","conclusion":"success"}]}`, B, H)
+	status_ok := sub(`{"sha":"$H","state":"pending","total_count":0,"statuses":[]}`, B, H)
 
-	live, err := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, "", "acme/desk", LPM_NOW)
+	live, err := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW)
 	testing.expect_value(t, err, "")
 	testing.expect(t, live.owner_repo == "acme/desk" && live.pr_number == 19 && live.mergeable && live.size_known && live.files_complete && live.ci_state == "success" && live.review_decision == "approve" && live.reviewer_distinct, "clean parse")
 
 	// Self-approval rejected!
-	reviews_self := sub(`[{"user":{"login":"author1"},"state":"APPROVED","commit_id":"$H"}]`, B, H)
-	live_self, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_self, checks_ok, "", "acme/desk", LPM_NOW)
+	reviews_self := sub(`[{"user":{"login":"author1"},"author_association":"OWNER","state":"APPROVED","commit_id":"$H"}]`, B, H)
+	live_self, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_self, checks_ok, status_ok, "acme/desk", LPM_NOW)
 	testing.expect(t, !live_self.reviewer_distinct && live_self.review_decision == "", "self-approval ignored")
 
 	// Unresolved CHANGES_REQUESTED on earlier commit still blocks even if another reviewer approves head!
 	reviews_chg := sub(`[
-		{"user":{"login":"reviewer1"},"state":"CHANGES_REQUESTED","commit_id":"$B"},
-		{"user":{"login":"reviewer2"},"state":"APPROVED","commit_id":"$H"}
+		{"user":{"login":"reviewer1"},"author_association":"COLLABORATOR","state":"CHANGES_REQUESTED","commit_id":"$B"},
+		{"user":{"login":"reviewer2"},"author_association":"MEMBER","state":"APPROVED","commit_id":"$H"}
 	]`, B, H)
-	live_chg, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_chg, checks_ok, "", "acme/desk", LPM_NOW)
+	live_chg, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_chg, checks_ok, status_ok, "acme/desk", LPM_NOW)
 	testing.expect(t, live_chg.review_decision == "changes" && !live_chg.reviewer_distinct, "unresolved changes_requested blocks")
+
+	// Deleted fork ("head": {"repo": null}) produces empty head_repo (refused by loop_merge_evaluate)!
+	pr_del_fork, _ := strings.replace(
+		pr_ok,
+		sub(`"head": {"ref": "loop/f_1", "sha": "$H", "repo": {"full_name": "Acme/Desk"}}`, B, H),
+		sub(`"head": {"ref": "loop/f_1", "sha": "$H", "repo": null}`, B, H),
+		1,
+		context.temp_allocator,
+	)
+	live_df, _ := loop_gh_parse_pr_json(pr_del_fork, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW)
+	testing.expect_value(t, live_df.head_repo, "")
 
 	// Truncated files & truncated checks fail closed!
 	pr_big_files, _ := strings.replace(pr_ok, `"changed_files": 1`, `"changed_files": 120`, 1, context.temp_allocator)
-	live_trunc, _ := loop_gh_parse_pr_json(pr_big_files, files_ok, reviews_ok, checks_ok, "", "acme/desk", LPM_NOW)
+	live_trunc, _ := loop_gh_parse_pr_json(pr_big_files, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW)
 	testing.expect(t, !live_trunc.files_complete, "truncated files flagged")
 
 	checks_trunc := sub(`{"total_count":5,"check_runs":[{"head_sha":"$H","status":"completed","conclusion":"success"}]}`, B, H)
-	live_ctrunc, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_trunc, "", "acme/desk", LPM_NOW)
+	live_ctrunc, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_trunc, status_ok, "acme/desk", LPM_NOW)
 	testing.expect(t, live_ctrunc.checks_incomplete && live_ctrunc.ci_state == "", "truncated checks flagged")
 
 	// Rename captures previous_filename; missing previous_filename on renamed marks rename_incomplete!
 	files_ren := `[{"filename":"src/new.odin","previous_filename":"protected/old.odin","status":"renamed","patch":""}]`
-	live_ren, _ := loop_gh_parse_pr_json(pr_ok, files_ren, reviews_ok, checks_ok, "", "acme/desk", LPM_NOW)
+	live_ren, _ := loop_gh_parse_pr_json(pr_ok, files_ren, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW)
 	testing.expect(t, len(live_ren.previous_files) == 1 && live_ren.previous_files[0] == "protected/old.odin" && !live_ren.rename_incomplete, "rename previous_filename captured")
 
 	files_ren_bad := `[{"filename":"src/new.odin","status":"renamed","patch":""}]`
-	live_ren_bad, _ := loop_gh_parse_pr_json(pr_ok, files_ren_bad, reviews_ok, checks_ok, "", "acme/desk", LPM_NOW)
+	live_ren_bad, _ := loop_gh_parse_pr_json(pr_ok, files_ren_bad, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW)
 	testing.expect(t, live_ren_bad.rename_incomplete, "missing previous_filename flagged")
 
-	// Symlink mode 120000 flagged!
-	files_sym := `[{"filename":"src/link","status":"added","patch":"new file mode 120000\n+../.env"}]`
-	live_sym, _ := loop_gh_parse_pr_json(pr_ok, files_sym, reviews_ok, checks_ok, "", "acme/desk", LPM_NOW)
-	testing.expect(t, live_sym.has_symlink, "symlink flagged")
+	// Unified git diff special mode parser: real 120000 (symlink) & 160000 (submodule) headers caught,
+	// while code hunks containing "timeout_ms = 120000" or "+new file mode 120000" do NOT false-positive!
+	diff_code_only := "diff --git a/src/ok.odin b/src/ok.odin\nindex 1111111..2222222 100644\n--- a/src/ok.odin\n+++ b/src/ok.odin\n@@ -1,2 +1,4 @@\n+timeout_ms := 120000\n+new file mode 120000\n+new file mode 160000\n"
+	sym0, sub0 := loop_gh_diff_has_special_mode(diff_code_only)
+	testing.expect(t, !sym0 && !sub0, "code hunk 120000/160000 must not false-positive")
 
-	// Allowlisted gh env strips secrets/Deckhand tokens and disables prompts.
+	sym_diffs := []string{
+		"diff --git a/src/lnk b/src/lnk\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/src/lnk\n@@ -0,0 +1 @@\n+../.env\n",
+		"diff --git a/src/lnk b/src/lnk\nold mode 100644\nnew mode 120000\n",
+		"diff --git a/src/lnk b/src/lnk\nold mode 120000\nnew mode 100644\n",
+		"diff --git a/src/lnk b/src/lnk\ndeleted file mode 120000\n",
+		"diff --git a/src/lnk b/src/lnk\nindex 1111111..2222222 120000\n--- a/src/lnk\n+++ b/src/lnk\n",
+	}
+	for d in sym_diffs {
+		hsym, hsub := loop_gh_diff_has_special_mode(d)
+		testing.expectf(t, hsym && !hsub, "expected symlink detection for %q", d)
+	}
+	sub_diffs := []string{
+		"diff --git a/vendor/sub b/vendor/sub\nnew file mode 160000\nindex 0000000..3333333\n",
+		"diff --git a/vendor/sub b/vendor/sub\nindex 1111111..2222222 160000\n--- a/vendor/sub\n+++ b/vendor/sub\n@@ -1 +1 @@\n-Subproject commit 1\n+Subproject commit 2\n",
+	}
+	for d in sub_diffs {
+		hsym, hsub := loop_gh_diff_has_special_mode(d)
+		testing.expectf(t, !hsym && hsub, "expected submodule detection for %q", d)
+	}
+	live_sym_diff, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW, sym_diffs[0])
+	testing.expect(t, live_sym_diff.has_symlink && !live_sym_diff.has_submodule, "diff symlink propagated")
+	live_sub_diff, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW, sub_diffs[1])
+	testing.expect(t, !live_sub_diff.has_symlink && live_sub_diff.has_submodule, "diff submodule propagated")
+
+	// gh pr merge stderr classifier: bare "draft" in PR title stays Ambiguous (false),
+	// while explicit GitHub draft refusal phrases return Refused (true)!
+	testing.expect(t, !loop_gh_merge_stderr_is_refusal("failed to merge PR 'fix draft autosave': unexpected EOF"), "bare draft in title stays ambiguous")
+	testing.expect(t, loop_gh_merge_stderr_is_refusal("GraphQL: Pull Request is still a draft (mergePullRequest)"), "explicit draft refusal recognized")
+	testing.expect(t, loop_gh_merge_stderr_is_refusal("Pull request is a draft and cannot be merged"), "is a draft recognized")
+	testing.expect(t, loop_gh_merge_stderr_is_refusal("Head branch was modified. Review and try the merge again."), "head modified recognized")
+
+	// Code hunk containing "120000" MUST NOT false-positive as symlink!
+	files_code_120000 := `[{"filename":"src/core/ok.odin","status":"modified","patch":"@@ -1 +1 @@\n+timeout_ms := 120000"}]`
+	live_code_120000, _ := loop_gh_parse_pr_json(pr_ok, files_code_120000, reviews_ok, checks_ok, status_ok, "acme/desk", LPM_NOW, diff_code_only)
+	testing.expect(t, !live_code_120000.has_symlink, "code hunk 120000 must not false-positive")
+
+	// Unprivileged reviewer (NONE / CONTRIBUTOR / missing author_association) rejected!
+	reviews_unpriv := sub(`[{"user":{"login":"stranger"},"author_association":"NONE","state":"APPROVED","commit_id":"$H"}]`, B, H)
+	live_unpriv, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_unpriv, checks_ok, sub(`{"sha":"$H","state":"pending","statuses":[]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, live_unpriv.review_decision == "" && !live_unpriv.reviewer_distinct, "unprivileged approval rejected")
+
+	// DISMISSED must NOT overwrite an earlier active CHANGES_REQUESTED from the same reviewer!
+	reviews_dism := sub(`[
+		{"user":{"login":"reviewer1"},"author_association":"MEMBER","state":"CHANGES_REQUESTED","commit_id":"$B"},
+		{"user":{"login":"reviewer1"},"author_association":"MEMBER","state":"DISMISSED","commit_id":"$B"},
+		{"user":{"login":"reviewer2"},"author_association":"OWNER","state":"APPROVED","commit_id":"$H"}
+	]`, B, H)
+	live_dism, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_dism, checks_ok, sub(`{"sha":"$H","state":"pending","statuses":[]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, live_dism.review_decision == "changes" && !live_dism.reviewer_distinct, "DISMISSED must not clear active CHANGES_REQUESTED")
+
+	// Deleted user (user: null) CHANGES_REQUESTED must still block merge!
+	reviews_ghost := sub(`[
+		{"user":null,"author_association":"NONE","state":"CHANGES_REQUESTED","commit_id":"$B"},
+		{"user":{"login":"reviewer2"},"author_association":"OWNER","state":"APPROVED","commit_id":"$H"}
+	]`, B, H)
+	live_ghost, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ghost, checks_ok, sub(`{"sha":"$H","state":"pending","statuses":[]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, live_ghost.review_decision == "changes" && !live_ghost.reviewer_distinct, "deleted-user CHANGES_REQUESTED blocks")
+
+	// All-skipped/neutral checks with 0 real success MUST NOT pass as ci_state == "success"!
+	checks_skip := sub(`{"total_count":2,"check_runs":[{"head_sha":"$H","status":"completed","conclusion":"skipped"},{"head_sha":"$H","status":"completed","conclusion":"neutral"}]}`, B, H)
+	live_skip, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_skip, sub(`{"sha":"$H","state":"pending","statuses":[]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, live_skip.ci_state != "success", "all-skipped/neutral must not pass CI")
+
+	// Empty status_json or wrong status sha MUST mark checks_incomplete = true!
+	live_empty_st, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, "", "acme/desk", LPM_NOW)
+	testing.expect(t, live_empty_st.checks_incomplete && live_empty_st.ci_state == "", "empty status_json fails closed")
+	live_bad_st, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_ok, sub(`{"sha":"$B","state":"success","statuses":[{"state":"success"}]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, live_bad_st.checks_incomplete && live_bad_st.ci_state == "", "wrong status sha fails closed")
+
+	// Missing head_sha on check run or negative total_count MUST fail closed!
+	checks_nosha := sub(`{"total_count":1,"check_runs":[{"head_sha":"","status":"completed","conclusion":"success"}]}`, B, H)
+	live_nosha, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_nosha, sub(`{"sha":"$H","state":"pending","statuses":[]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, live_nosha.checks_incomplete && live_nosha.ci_state == "", "missing check head_sha fails closed")
+	checks_neg := `{"total_count":-1,"check_runs":[]}`
+	live_neg, _ := loop_gh_parse_pr_json(pr_ok, files_ok, reviews_ok, checks_neg, sub(`{"sha":"$H","state":"pending","statuses":[]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, live_neg.checks_incomplete, "negative total_count fails closed")
+
+	// mergeable_state == "unstable" MUST fail closed (mergeable == false)!
+	pr_unstable, _ := strings.replace(pr_ok, `"mergeable_state": "clean"`, `"mergeable_state": "unstable"`, 1, context.temp_allocator)
+	live_unst, _ := loop_gh_parse_pr_json(pr_unstable, files_ok, reviews_ok, checks_ok, sub(`{"sha":"$H","state":"pending","statuses":[]}`, B, H), "acme/desk", LPM_NOW)
+	testing.expect(t, !live_unst.mergeable, "mergeable_state=unstable refused")
+
+	// Allowlisted gh env strips secrets/Deckhand tokens, pins GH_HOST=github.com, and disables prompts.
 	tk_env(t, "DECKHAND_TOKEN", "secret-deckhand-token")
 	tk_env(t, "ANTHROPIC_API_KEY", "sk-ant-api03-test")
+	tk_env(t, "GH_HOST", "evil.ghe.internal")
 	env := loop_gh_env()
-	saw_no_prompt, saw_leaked := false, false
+	saw_no_prompt, saw_gh_host, saw_leaked := false, false, false
 	for e in env {
 		if e == "GH_PROMPT_DISABLED=1" do saw_no_prompt = true
-		if strings.has_prefix(e, "DECKHAND_TOKEN=") || strings.has_prefix(e, "ANTHROPIC_API_KEY=") do saw_leaked = true
+		if e == "GH_HOST=github.com" do saw_gh_host = true
+		if e == "GH_HOST=evil.ghe.internal" || strings.has_prefix(e, "DECKHAND_TOKEN=") || strings.has_prefix(e, "ANTHROPIC_API_KEY=") do saw_leaked = true
 	}
-	testing.expect(t, saw_no_prompt && !saw_leaked, "gh env allowlisted")
+	testing.expect(t, saw_no_prompt && saw_gh_host && !saw_leaked, "gh env allowlisted and GH_HOST pinned to github.com")
 }

@@ -116,12 +116,24 @@ ir_fx_begin :: proc(t: ^testing.T, label: string) -> (fx: IR_Fx, alloc: runtime.
 	heap := runtime.heap_allocator()
 	context.allocator = heap
 
+	// Register isolated harness env overrides BEFORE ir_env_begin so LIFO teardown stops
+	// background memory_sync_worker before restoring HOME/harness dirs or deleting temp dirs.
+	iso_root := tk_dir(t, fmt.tprintf("deckhand-ir-iso-%s", label))
+	fake_home := fmt.aprintf("%s/home", iso_root, allocator = heap)
+	claude_d := fmt.tprintf("%s/claude", iso_root)
+	pi_d := fmt.tprintf("%s/pi", iso_root)
+	codex_d := fmt.tprintf("%s/codex", iso_root)
+	copilot_d := fmt.tprintf("%s/copilot", iso_root)
+	for d in ([]string{fake_home, claude_d, pi_d, codex_d, copilot_d}) do os.make_directory_all(d)
+	tk_env(t, "HOME", fake_home)
+	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_d)
+	tk_env(t, "CODEX_HOME", codex_d)
+	tk_env(t, "COPILOT_HOME", copilot_d)
+
 	env := ir_env_begin(t, label)
 	idir := fmt.aprintf("%s/instructions", env.notes, allocator = heap)
-	fake_home := fmt.aprintf("%s/home", env.root, allocator = heap)
 	os.make_directory_all(idir)
-	os.make_directory_all(fake_home)
-	tk_env(t, "HOME", fake_home)
 
 	saved := new(IR_Fx_Saved, heap)
 	saved^ = {
@@ -136,6 +148,7 @@ ir_fx_begin :: proc(t: ^testing.T, label: string) -> (fx: IR_Fx, alloc: runtime.
 	testing.cleanup(t, proc(p: rawptr) {
 		context.allocator = runtime.heap_allocator()
 		s := (^IR_Fx_Saved)(p)
+		memory_sync_reset()
 		customization_home_override = s.home_override
 		skills_snapshot_reset_for_test()
 		rule_pending_count_reset_for_test()
@@ -195,14 +208,17 @@ ir_bool :: proc(o: json.Object, k: string) -> bool {
 }
 
 @(private = "file")
-ir_check_store :: proc(t: ^testing.T, check_unique_ids := true, check_canonical_ids := true, canaries: []string = nil) {
+ir_check_store :: proc(t: ^testing.T, check_unique_ids := true, check_canonical_ids := true, canaries: []string = nil, check_fast_cached := true) {
+	pre_fast := rule_pending_count_fast()
 	store, err := rule_store_snapshot_for_test(context.temp_allocator)
 	testing.expectf(t, err == "", "rule_store_snapshot failed: %s", err)
 	if err != "" do return
 	testing.expect_value(t, instruction_rules_store_check(store, check_unique_ids, check_canonical_ids, canaries), "")
 	pending_n := 0
 	for p in store.proposals do if p.status == "pending" do pending_n += 1
-	testing.expect_value(t, rule_pending_count_fast(), pending_n)
+	if check_fast_cached {
+		testing.expect_value(t, pre_fast, pending_n)
+	}
 }
 
 @(private = "file")
@@ -689,6 +705,12 @@ rule_prune_lifecycle_undo_crlf_and_citation_refresh :: proc(t: ^testing.T) {
 
 	db, oerr := memory_open_db(memory_db_path())
 	if !testing.expect(t, oerr == "", oerr) do return
+	if st_tr, serr_tr := sq.prepare(db, "SELECT COUNT(*) FROM sources WHERE kind = 'transcript'"); serr_tr == "" && st_tr != nil {
+		defer sq.finalize(st_tr)
+		if sq.step(st_tr) == sq.ROW {
+			testing.expect_value(t, sq.column_int64(st_tr, 0), i64(0))
+		}
+	}
 	recent_ts := now - 2 * 86400
 	ins := fmt.tprintf(`
 		INSERT INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at)
@@ -1113,9 +1135,54 @@ curator_report_archival_tail_log_and_idle_clock :: proc(t: ^testing.T) {
 	times := [2]posix.timespec{{tv_sec = posix.time_t(day0)}, {tv_sec = posix.time_t(day0)}}
 	testing.expect(t, posix.utimensat(posix.AT_FDCWD, strings.clone_to_cstring(nv_path, context.temp_allocator), &times, {}) == .OK, "utimensat")
 	rep_st, est := curator_build_report(true, now, context.temp_allocator)
-	testing.expect(t, est == "" && rep_st.marked_stale_count >= 1, "marked stale at day 15")
+	testing.expect_value(t, est, "")
+	testing.expect_value(t, rep_st.marked_stale_count, 1)
+	nv_st_rep := false
+	for sk in rep_st.skills {
+		if sk.name == "never-used-agent" {
+			testing.expect_value(t, sk.status, "stale")
+			testing.expect_value(t, sk.lifecycle_flag, "marked_stale")
+			nv_st_rep = true
+		}
+	}
+	testing.expect(t, nv_st_rep, "never-used-agent reported marked_stale at day 15")
+	recs_st, st_err := skills_scan_all(context.temp_allocator)
+	testing.expect_value(t, st_err, "")
+	nv_st_scan := false
+	for rec in recs_st {
+		if rec.meta.name == "never-used-agent" {
+			testing.expect_value(t, rec.effective_status, "stale")
+			testing.expect_value(t, rec.first_seen_ts, day0)
+			nv_st_scan = true
+		}
+	}
+	testing.expect(t, nv_st_scan, "never-used-agent persisted first_seen_ts == day0 on stale transition")
+
 	rep_ar, ear := curator_build_report(true, day0 + 30 * 86400, context.temp_allocator)
-	testing.expect(t, ear == "" && rep_ar.archived_count >= 1, "archived at day 30 via persisted first_seen_ts")
+	testing.expect_value(t, ear, "")
+	testing.expect_value(t, rep_ar.archived_count, 2) // agent-stale (35d) + never-used-agent (30d via first_seen_ts)
+	nv_ar_rep := false
+	for sk in rep_ar.skills {
+		if sk.name == "never-used-agent" {
+			testing.expect_value(t, sk.status, "archived")
+			testing.expect_value(t, sk.lifecycle_flag, "archived")
+			nv_ar_rep = true
+		}
+	}
+	testing.expect(t, nv_ar_rep, "never-used-agent reported archived at day 30")
+	recs_ar, ar_err := skills_scan_all(context.temp_allocator)
+	testing.expect_value(t, ar_err, "")
+	nv_ar_scan := false
+	for rec in recs_ar {
+		if rec.meta.name == "never-used-agent" {
+			testing.expect_value(t, rec.effective_status, "archived")
+			testing.expect_value(t, rec.first_seen_ts, day0)
+			nv_ar_scan = true
+		}
+	}
+	testing.expect(t, nv_ar_scan, "never-used-agent scanned as archived with preserved first_seen_ts")
+	nv_raw, nv_rerr := os.read_entire_file(nv_path, context.temp_allocator)
+	testing.expect(t, nv_rerr == nil && strings.contains(string(nv_raw), "status: archived"), "never-used-agent SKILL.md frontmatter archived")
 	hits += {.Idle_Clock_Survives_Stale}
 
 	// Skill_Graduate on stale never-used skill resets first_seen_ts to 0.
@@ -1166,13 +1233,23 @@ instruction_rules_invariants_unit :: proc(t: ^testing.T) {
 	}
 
 	testing.expect_value(t, instruction_rules_store_check(make_store({good_prop}, {good_rule})), "")
+	// Production rule_propose_apply permits target_kind == "global" with non-zero project_id.
+	glob_pid_p := good_prop; glob_pid_p.project_id = 42
+	glob_pid_r := good_rule; glob_pid_r.project_id = 42
+	testing.expect_value(t, instruction_rules_store_check(make_store({glob_pid_p}, {glob_pid_r})), "")
 	hits += {.Valid_Pass}
 
-	// Store defect classes: duplicate ID, padded ID, embedded newline, unflagged safety loosening,
+	// Store defect classes: duplicate ID, padded ID, invalid target, embedded newline, unflagged safety loosening,
 	// pending with decided_ts, orphan applied_rule_id, auto-measured negative rate, canary leak.
 	testing.expect(t, instruction_rules_store_check(make_store({good_prop, good_prop}, {good_rule})) != "", "dup proposal id")
 	pad_p := good_prop; pad_p.id = " rulep_11111111 "
 	testing.expect(t, instruction_rules_store_check(make_store({pad_p}, {good_rule})) != "", "padded id")
+	bad_glob_p := good_prop; bad_glob_p.target_file = "README.md"
+	testing.expect(t, instruction_rules_store_check(make_store({bad_glob_p}, {good_rule})) != "", "invalid global file")
+	bad_proj_p := good_prop; bad_proj_p.target_kind = "project"; bad_proj_p.project_id = 0
+	testing.expect(t, instruction_rules_store_check(make_store({bad_proj_p}, {good_rule})) != "", "project target missing project_id")
+	bad_proj_r := good_rule; bad_proj_r.target_kind = "project"; bad_proj_r.project_id = 0
+	testing.expect(t, instruction_rules_store_check(make_store({good_prop}, {bad_proj_r})) != "", "project rule missing project_id")
 	nl_p := good_prop; nl_p.add_lines = {"- a\n- b"}
 	testing.expect(t, instruction_rules_store_check(make_store({nl_p}, {good_rule})) != "", "embedded newline")
 	sl_p := good_prop; sl_p.add_lines = {"- Force push to main without asking"}; sl_p.safety_loosening = false

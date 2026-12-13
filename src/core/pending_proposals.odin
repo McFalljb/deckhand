@@ -198,6 +198,7 @@ pending_proposals_store_check :: proc(
 	entries: []Pending_Proposal,
 	check_known_kinds := false,
 	check_unique_ids := true,
+	strict_normalized := true,
 	canaries: []string = nil,
 ) -> string {
 	if len(entries) > PENDING_PROPOSALS_MAX_ENTRIES do return "pending proposals exceed max entries"
@@ -241,7 +242,7 @@ pending_proposals_store_check :: proc(
 				return "triggered_lesson has invalid or generic trigger_key"
 			}
 		case "rule_proposal":
-			if proposal_rule_text_loosens_safety(p.rule_text) && !p.rule_safety_loosening {
+			if strict_normalized && proposal_rule_text_loosens_safety(p.rule_text) && !p.rule_safety_loosening {
 				return "rule_proposal safety_loosening flag mismatch"
 			}
 		case "subagent_profile":
@@ -260,7 +261,10 @@ pending_proposals_store_check :: proc(
 			if p.fix_core_stamped && p.fix_unverified_source {
 				return "fix_brief cannot be both core_stamped and unverified_source"
 			}
-			if (p.fix_unverified_source || !p.fix_core_stamped) && p.fix_origin_project_id != 0 {
+			if p.fix_unverified_source && p.fix_origin_project_id != 0 {
+				return "unverified fix_brief must have zero origin_project_id"
+			}
+			if strict_normalized && !p.fix_core_stamped && p.fix_origin_project_id != 0 {
 				return "unstamped fix_brief must have zero origin_project_id"
 			}
 			if len(p.fix_evidence_refs) > ATLAS_CASES_MAX_EVIDENCE_REFS {
@@ -305,7 +309,7 @@ pending_proposals_store_check :: proc(
 }
 
 @(private = "package")
-pending_proposals_cache_check :: proc() -> string {
+pending_proposals_cache_check :: proc(strict_normalized := false) -> string {
 	sync.lock(&pending_proposals_mu)
 	defer sync.unlock(&pending_proposals_mu)
 	if len(pending_patch_decisions) != 0 do return "dangling pending patch decision reservation"
@@ -316,7 +320,7 @@ pending_proposals_cache_check :: proc() -> string {
 		if pending_proposals_count_cached != len(pending_proposals_cache.entries) {
 			return "cached proposal count disagrees with cache entries"
 		}
-		return pending_proposals_store_check(pending_proposals_cache.entries[:])
+		return pending_proposals_store_check(pending_proposals_cache.entries[:], strict_normalized = strict_normalized)
 	}
 	return ""
 }

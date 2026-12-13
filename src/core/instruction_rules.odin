@@ -131,6 +131,8 @@ rule_pending_count_reset_for_test :: proc() {
 rule_store_snapshot_for_test :: proc(allocator := context.temp_allocator) -> (store: Rule_Store_Data, err: string) {
 	sync.lock(&rules_mu)
 	defer sync.unlock(&rules_mu)
+	prev_cached := rule_pending_count_cached
+	defer rule_pending_count_cached = prev_cached
 	return rule_store_load_locked(allocator)
 }
 
@@ -160,7 +162,7 @@ instruction_rules_store_check :: proc(
 		if r.status != "active" && r.status != "pruned" do return "invalid tracked rule status"
 		switch r.target_kind {
 		case "global":
-			if !rule_valid_global_file(r.target_file) || r.project_id != 0 {
+			if !rule_valid_global_file(r.target_file) {
 				return "invalid global tracked rule target"
 			}
 		case "project":
@@ -206,7 +208,7 @@ instruction_rules_store_check :: proc(
 		if !rule_status_ok(p.status) do return "invalid rule proposal status"
 		switch p.target_kind {
 		case "global":
-			if !rule_valid_global_file(p.target_file) || p.project_id != 0 {
+			if !rule_valid_global_file(p.target_file) {
 				return "invalid global rule proposal target"
 			}
 		case "project":

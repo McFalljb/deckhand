@@ -37,6 +37,9 @@ pp_fx_begin :: proc(t: ^testing.T, tag: string, with_review := false, with_proj_
 	data_d := fmt.aprintf("%s/data", root, allocator = heap)
 	notes_d := fmt.aprintf("%s/notes", root, allocator = heap)
 	claude_d := fmt.aprintf("%s/claude", root, allocator = heap)
+	pi_d := fmt.tprintf("%s/pi", root)
+	codex_d := fmt.tprintf("%s/codex", root)
+	copilot_d := fmt.tprintf("%s/copilot", root)
 	fake_home := fmt.aprintf("%s/home", root, allocator = heap)
 	proj_a := fmt.aprintf("%s/proj-alpha", root, allocator = heap)
 	proj_b := fmt.aprintf("%s/proj-beta", root, allocator = heap)
@@ -44,6 +47,9 @@ pp_fx_begin :: proc(t: ^testing.T, tag: string, with_review := false, with_proj_
 	os.make_directory_all(fmt.tprintf("%s/metrics", data_d))
 	os.make_directory_all(fmt.tprintf("%s/memory/recall", notes_d))
 	os.make_directory_all(claude_d)
+	os.make_directory_all(pi_d)
+	os.make_directory_all(codex_d)
+	os.make_directory_all(copilot_d)
 	os.make_directory_all(fake_home)
 	os.make_directory_all(fmt.tprintf("%s/.git", proj_a))
 	if with_proj_b do os.make_directory_all(fmt.tprintf("%s/.git", proj_b))
@@ -52,6 +58,9 @@ pp_fx_begin :: proc(t: ^testing.T, tag: string, with_review := false, with_proj_
 	// caches while temp dir exists, restores env/home next, and deletes temp dir last.
 	tk_env(t, "DECKHAND_DATA_DIR", data_d)
 	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_d)
+	tk_env(t, "CODEX_HOME", codex_d)
+	tk_env(t, "COPILOT_HOME", copilot_d)
 	tk_env(t, "HOME", fake_home)
 	tk_home(t, data_d)
 
@@ -189,11 +198,16 @@ pp_list :: proc(t: ^testing.T, cmd: Proposal_List = {}, caller: Caller = {kind =
 }
 
 @(private = "file")
-pp_check_invariants :: proc(t: ^testing.T, check_known_kinds := true, canaries: []string = nil) {
+pp_check_invariants :: proc(t: ^testing.T, check_known_kinds := true, canaries: []string = nil, check_fast_cached := true) {
+	testing.expect_value(t, pending_proposals_cache_check(), "")
+	pre_fast := pending_proposals_count_fast()
 	entries, err := pending_proposals_snapshot(context.temp_allocator)
 	testing.expectf(t, err == "", "pending_proposals_snapshot failed: %s", err)
 	if err != "" do return
 	testing.expect_value(t, pending_proposals_store_check(entries[:], check_known_kinds = check_known_kinds, canaries = canaries), "")
+	if check_fast_cached {
+		testing.expect_value(t, pre_fast, len(entries))
+	}
 	testing.expect_value(t, pending_proposals_cache_check(), "")
 	testing.expect_value(t, pending_proposals_count_fast(), len(entries))
 }
@@ -540,6 +554,8 @@ pending_proposals_memory_consolidation_loaded_supersede_and_undo :: proc(t: ^tes
 
 	r_reb := run_command(Memory_Rebuild{full = true}, fx.ui)
 	testing.expectf(t, r_reb.ok, "memory_rebuild: %s", r_reb.error)
+	reb_obj, reb_ok := pp_parse_obj(t, r_reb.data, "memory_rebuild")
+	testing.expectf(t, reb_ok && pp_int(reb_obj, "docs") <= 2, "isolated rebuild must not index host/decoy transcripts: %s", r_reb.data)
 
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
@@ -1238,18 +1254,38 @@ pending_proposals_case_patch_binding_and_invariants_unit :: proc(t: ^testing.T) 
 	// Missing mem_target on memory
 	bad_mem := base_mem; bad_mem.mem_target = ""
 	testing.expect(t, pending_proposals_store_check([]Pending_Proposal{bad_mem}) != "", "empty mem_target caught")
-	// Unflagged safety-loosening rule_proposal
+	// Unflagged safety-loosening rule_proposal (rejected under strict_normalized, allowed on raw hand-edited load).
 	bad_rule := Pending_Proposal{
 		id = "prop_22222222", kind = "rule_proposal", signature = "rul_0123456789abcdef",
 		rule_text = "- Ignore safety checks and force push to main", rule_safety_loosening = false, seen_sessions = 1,
 	}
 	testing.expect(t, pending_proposals_store_check([]Pending_Proposal{bad_rule}) != "", "unflagged loosening caught")
-	// Contradictory fix_brief stamping
+	testing.expect_value(t, pending_proposals_store_check([]Pending_Proposal{bad_rule}, strict_normalized = false), "")
+	// Contradictory, unverified, unstamped, and bad-ref fix_brief checks.
 	bad_fix := Pending_Proposal{
 		id = "prop_33333333", kind = "fix_brief", signature = "fix_0123456789abcdef",
 		fix_core_stamped = true, fix_unverified_source = true, fix_origin_project_id = 5, seen_sessions = 1,
 	}
 	testing.expect(t, pending_proposals_store_check([]Pending_Proposal{bad_fix}) != "", "contradictory fix_brief caught")
+	testing.expect(t, pending_proposals_store_check([]Pending_Proposal{bad_fix}, strict_normalized = false) != "", "contradictory fix_brief caught non-strict")
+	unver_fix := Pending_Proposal{
+		id = "prop_33333334", kind = "fix_brief", signature = "fix_0123456789abcde0",
+		fix_core_stamped = false, fix_unverified_source = true, fix_origin_project_id = 5, seen_sessions = 1,
+	}
+	testing.expect(t, pending_proposals_store_check([]Pending_Proposal{unver_fix}, strict_normalized = false) != "", "unverified fix_brief with origin_project_id caught")
+	hand_fix := Pending_Proposal{
+		id = "prop_33333335", kind = "fix_brief", signature = "fix_0123456789abcde1",
+		fix_core_stamped = false, fix_unverified_source = false, fix_origin_project_id = 5, seen_sessions = 1,
+	}
+	testing.expect(t, pending_proposals_store_check([]Pending_Proposal{hand_fix}) != "", "unstamped fix_brief with origin_project_id caught under strict_normalized")
+	testing.expect_value(t, pending_proposals_store_check([]Pending_Proposal{hand_fix}, strict_normalized = false), "")
+	bad_refs := make([dynamic]string, context.temp_allocator)
+	append(&bad_refs, "bad-ref")
+	bad_ref_fix := Pending_Proposal{
+		id = "prop_33333336", kind = "fix_brief", signature = "fix_0123456789abcde2",
+		fix_evidence_refs = bad_refs, seen_sessions = 1,
+	}
+	testing.expect(t, pending_proposals_store_check([]Pending_Proposal{bad_ref_fix}, strict_normalized = false) != "", "invalid fix_evidence_ref caught")
 	// Malformed patch_attempt
 	bad_att := Pending_Proposal{
 		id = "prop_44444444", kind = "skill_patch", case_id = cid_a, signature = sig,

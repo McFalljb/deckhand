@@ -120,6 +120,206 @@ rule_pending_count_refresh :: proc() -> int {
 	return rule_pending_count_cached
 }
 
+@(private = "package")
+rule_pending_count_reset_for_test :: proc() {
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+	rule_pending_count_cached = 0
+}
+
+@(private = "package")
+rule_store_snapshot_for_test :: proc(allocator := context.temp_allocator) -> (store: Rule_Store_Data, err: string) {
+	sync.lock(&rules_mu)
+	defer sync.unlock(&rules_mu)
+	prev_cached := rule_pending_count_cached
+	defer rule_pending_count_cached = prev_cached
+	return rule_store_load_locked(allocator)
+}
+
+// Pure read-only structural invariants over Rule_Store_Data, Rule_Drift_Report,
+// and Rule_Prune_Candidate slices (zero disk I/O, zero state mutation, temp_allocator scratch only).
+@(private = "package")
+instruction_rules_store_check :: proc(
+	store: Rule_Store_Data,
+	check_unique_ids := true,
+	check_canonical_ids := true,
+	canaries: []string = nil,
+) -> string {
+	if len(store.proposals) > RULE_MAX_PROPOSALS do return "rule proposals exceed max cap"
+	if len(store.rules) > RULE_MAX_TRACKED do return "tracked rules exceed max cap"
+
+	rule_ids := make(map[string]bool, len(store.rules), context.temp_allocator)
+	for r in store.rules {
+		if r.rule_id == "" do return "tracked rule missing rule_id"
+		trimmed_rid := strings.trim_space(r.rule_id)
+		if check_canonical_ids && trimmed_rid != r.rule_id {
+			return "tracked rule_id is not canonical"
+		}
+		if check_unique_ids {
+			if rule_ids[trimmed_rid] do return "duplicate tracked rule_id"
+		}
+		rule_ids[trimmed_rid] = true
+		if r.status != "active" && r.status != "pruned" do return "invalid tracked rule status"
+		switch r.target_kind {
+		case "global":
+			if !rule_valid_global_file(r.target_file) {
+				return "invalid global tracked rule target"
+			}
+		case "project":
+			if !rule_valid_project_file(r.target_file) || r.project_id == 0 {
+				return "invalid project tracked rule target"
+			}
+		case "skill_or_mod":
+		case:
+			return "invalid tracked rule target_kind"
+		}
+		if math.is_nan(r.baseline_rate) || math.is_inf(r.baseline_rate, 0) || r.baseline_rate < 0 {
+			return "invalid tracked rule baseline_rate"
+		}
+		if math.is_nan(r.current_rate) || math.is_inf(r.current_rate, 0) || (r.current_rate < 0 && r.current_rate != -1.0) {
+			return "invalid tracked rule current_rate"
+		}
+		if r.rate_auto_measured && r.current_rate < 0 {
+			return "auto-measured tracked rule must have non-negative current_rate"
+		}
+		if r.applied_ts < 0 || r.last_cited_ts < 0 {
+			return "negative tracked rule timestamp"
+		}
+		for c in canaries {
+			if c == "" do continue
+			if strings.contains(r.target_friction, c) do return "tracked rule leaked canary"
+			for ln in r.lines {
+				if strings.contains(ln, c) do return "tracked rule line leaked canary"
+			}
+		}
+	}
+
+	prop_ids := make(map[string]bool, len(store.proposals), context.temp_allocator)
+	for p in store.proposals {
+		if p.id == "" do return "rule proposal missing id"
+		trimmed_pid := strings.trim_space(p.id)
+		if check_canonical_ids && trimmed_pid != p.id {
+			return "rule proposal id is not canonical"
+		}
+		if check_unique_ids {
+			if prop_ids[trimmed_pid] do return "duplicate rule proposal id"
+			prop_ids[trimmed_pid] = true
+		}
+		if !rule_status_ok(p.status) do return "invalid rule proposal status"
+		switch p.target_kind {
+		case "global":
+			if !rule_valid_global_file(p.target_file) {
+				return "invalid global rule proposal target"
+			}
+		case "project":
+			if !rule_valid_project_file(p.target_file) || p.project_id == 0 {
+				return "invalid project rule proposal target"
+			}
+		case "skill_or_mod":
+		case:
+			return "invalid rule proposal target_kind"
+		}
+		if len(p.add_lines) > RULE_MAX_LINES_PER_OP || len(p.remove_lines) > RULE_MAX_LINES_PER_OP {
+			return "rule proposal line count exceeds op cap"
+		}
+		if rule_validate_single_lines(p.add_lines) != "" || rule_validate_single_lines(p.remove_lines) != "" {
+			return "rule proposal contains embedded newlines"
+		}
+		if math.is_nan(p.baseline_rate) || math.is_inf(p.baseline_rate, 0) || p.baseline_rate < 0 {
+			return "invalid rule proposal baseline_rate"
+		}
+		if rule_detect_safety_loosening(p.remove_lines, p.add_lines) && !p.safety_loosening {
+			return "rule proposal safety_loosening flag mismatch"
+		}
+		if p.created_ts < 0 || p.decided_ts < 0 {
+			return "negative rule proposal timestamp"
+		}
+		if p.status == "pending" && (p.decided_ts != 0 || p.applied_rule_id != "") {
+			return "pending rule proposal has decision metadata"
+		}
+		if p.status == "rejected" && p.applied_rule_id != "" {
+			return "rejected rule proposal has applied_rule_id"
+		}
+		if p.applied_rule_id != "" {
+			if p.status != "applied" do return "applied_rule_id set on non-applied proposal"
+			if len(store.rules) < RULE_MAX_TRACKED && !rule_ids[strings.trim_space(p.applied_rule_id)] {
+				return "applied_rule_id missing from tracked rules"
+			}
+		}
+		for c in canaries {
+			if c == "" do continue
+			for fld in ([4]string{p.evidence, p.target_friction, p.why, p.diff_summary}) {
+				if strings.contains(fld, c) do return "rule proposal leaked canary"
+			}
+			for ln in p.add_lines do if strings.contains(ln, c) do return "rule proposal add_line leaked canary"
+			for ln in p.remove_lines do if strings.contains(ln, c) do return "rule proposal remove_line leaked canary"
+		}
+	}
+	return ""
+}
+
+@(private = "package")
+instruction_rules_drift_report_check :: proc(rep: Rule_Drift_Report, canaries: []string = nil) -> string {
+	if rep.files_scanned < 0 do return "negative files_scanned"
+	if len(rep.duplicates) > 50 || len(rep.contradictions) > 50 || len(rep.subagent_issues) > 100 {
+		return "drift report exceeds result caps"
+	}
+	for d in rep.duplicates {
+		if d.file_a == "" || d.file_b == "" || d.file_a == d.file_b || d.line_a == "" || d.line_b == "" {
+			return "invalid drift duplicate entry"
+		}
+		for c in canaries {
+			if c != "" && (strings.contains(d.line_a, c) || strings.contains(d.line_b, c)) {
+				return "drift duplicate leaked canary"
+			}
+		}
+	}
+	for x in rep.contradictions {
+		if x.file_a == "" || x.file_b == "" || x.file_a == x.file_b || x.line_a == "" || x.line_b == "" {
+			return "invalid drift contradiction entry"
+		}
+		for c in canaries {
+			if c != "" && (strings.contains(x.line_a, c) || strings.contains(x.line_b, c)) {
+				return "drift contradiction leaked canary"
+			}
+		}
+	}
+	for ob in rep.over_budget {
+		if ob.file == "" || ob.cap <= 0 || ob.lines <= ob.cap {
+			return "invalid drift over_budget entry"
+		}
+	}
+	for si in rep.subagent_issues {
+		if si.file == "" || si.slug == "" || si.code == "" || (si.severity != "error" && si.severity != "warning") {
+			return "invalid drift subagent issue"
+		}
+	}
+	return ""
+}
+
+@(private = "package")
+instruction_rules_prune_candidates_check :: proc(cands: []Rule_Prune_Candidate) -> string {
+	seen := make(map[string]bool, len(cands), context.temp_allocator)
+	for cand in cands {
+		if cand.rule_id == "" || cand.rel_key == "" do return "prune candidate missing identifiers"
+		if seen[cand.rule_id] do return "duplicate prune candidate rule_id"
+		seen[cand.rule_id] = true
+		if cand.days_uncited < 0 || cand.days_since_applied < 0 || cand.baseline_rate < 0 {
+			return "prune candidate has negative metrics"
+		}
+		switch cand.reason {
+		case "uncited_90d":
+		case "non_improving_friction":
+			if cand.baseline_rate <= 0 || cand.current_rate < cand.baseline_rate || cand.days_since_applied < RULE_FRICTION_MIN_AGE_DAYS {
+				return "non_improving_friction candidate violates rate or age bounds"
+			}
+		case:
+			return "invalid prune candidate reason"
+		}
+	}
+	return ""
+}
+
 // ---- data structures ----
 
 Rule_Proposal :: struct {

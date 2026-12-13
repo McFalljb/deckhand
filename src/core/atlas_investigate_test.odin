@@ -28,6 +28,8 @@ Inv_Fixture :: struct {
 	db:                 ^sq.DB,
 	prev_home:          string,
 	prev_home_dir:      string,
+	prev_mem_folder:    string,
+	prev_chats_folder:  string,
 	prev_atlas_learns:  bool,
 	prev_paused:        bool,
 	prev_auto_inv:      bool,
@@ -88,6 +90,7 @@ inv_capture_event :: proc(ev: Event) {
 
 @(private = "file")
 inv_clear_events :: proc() {
+	context.allocator = runtime.heap_allocator()
 	sync.lock(&inv_fin_mu)
 	defer sync.unlock(&inv_fin_mu)
 	for f in inv_fin_events do result_free(f.result)
@@ -114,6 +117,7 @@ inv_fin_count :: proc() -> int {
 @(private = "file")
 inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 1_770_000_000) -> ^Inv_Fixture {
 	heap := runtime.heap_allocator()
+	context.allocator = heap
 	root := tk_dir(t, fmt.tprintf("inv-%s", tag))
 	notes := fmt.aprintf("%s/notes", root, allocator = heap)
 	mem := fmt.aprintf("%s/memory", notes, allocator = heap)
@@ -125,6 +129,8 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 	os.make_directory_all(proj_b)
 	os.make_directory_all(chats)
 
+	prev_test_now := sync.atomic_load(&atlas_problems_test_now_s)
+	memory_sync_reset()
 	review_loop_reset(root)
 	atlas_cases_reset_for_test()
 	pending_proposals_reset_cache_for_test()
@@ -146,6 +152,8 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 		chats_dir         = chats,
 		prev_home         = home_root,
 		prev_home_dir     = strings.clone(state.settings.home_dir, heap),
+		prev_mem_folder   = state.settings.folders[.Memory],
+		prev_chats_folder = state.settings.folders[.Chats],
 		prev_atlas_learns = state.settings.atlas_learns,
 		prev_paused       = state.settings.learning_paused,
 		prev_auto_inv     = state.settings.atlas_auto_investigate,
@@ -156,12 +164,12 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 		prev_agent_model  = strings.clone(state.settings.agent_model, heap),
 		prev_pi_path      = strings.clone(state.settings.pi_path, heap),
 		prev_timeout      = investigator_run_timeout,
-		prev_test_now     = sync.atomic_load(&atlas_problems_test_now_s),
+		prev_test_now     = prev_test_now,
 		prev_events       = window.test_event,
 		prev_projects     = state.projects,
 	}
 	home_root = fx.root
-	delete(state.settings.home_dir)
+	delete(state.settings.home_dir, heap)
 	state.settings.home_dir = strings.clone(notes, heap)
 	fx.db_path = memory_db_path(heap)
 	state.settings.folders[.Memory] = strings.clone(mem, heap)
@@ -170,9 +178,9 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 	state.settings.learning_paused = false
 	state.settings.atlas_auto_investigate = false
 	state.settings.review_daily_token_budget = 0
-	delete(state.settings.atlas_model); state.settings.atlas_model = strings.clone("test/review-model", heap)
-	delete(state.settings.investigator_model); state.settings.investigator_model = strings.clone("test/frontier-model", heap)
-	delete(state.settings.review_model); state.settings.review_model = strings.clone("test/review-model", heap)
+	delete(state.settings.atlas_model, heap); state.settings.atlas_model = strings.clone("test/review-model", heap)
+	delete(state.settings.investigator_model, heap); state.settings.investigator_model = strings.clone("test/frontier-model", heap)
+	delete(state.settings.review_model, heap); state.settings.review_model = strings.clone("test/review-model", heap)
 	window.test_event = inv_capture_event
 	state.projects = make([dynamic]Project, 0, 2, heap)
 	append(&state.projects, Project{id = 9001, cwd = strings.clone(proj_a, heap), label = strings.clone("proj-alpha", heap)})
@@ -186,8 +194,9 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 	}
 
 	testing.cleanup(t, proc(p: rawptr) {
-		fx := (^Inv_Fixture)(p)
 		heap := runtime.heap_allocator()
+		context.allocator = heap
+		fx := (^Inv_Fixture)(p)
 		sync.atomic_store(&inv_hook_release, true)
 		sync.atomic_store(&inv_r2_released, 1000)
 		investigate_test_before_spawn = nil
@@ -195,6 +204,7 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 		inv_fix_write_db = nil
 		when ODIN_TEST { investigate_scripted = false }
 		review_shutdown()
+		memory_sync_reset()
 		if fx.db != nil do sq.close(fx.db)
 		inv_clear_events()
 		atlas_cases_reset_for_test()
@@ -204,18 +214,18 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 		skills_snapshot_reset_for_test()
 		window.test_event = fx.prev_events
 		home_root = fx.prev_home
-		delete(state.settings.home_dir); state.settings.home_dir = fx.prev_home_dir
+		delete(state.settings.home_dir, heap); state.settings.home_dir = fx.prev_home_dir
 		state.settings.atlas_learns = fx.prev_atlas_learns
 		state.settings.learning_paused = fx.prev_paused
 		state.settings.atlas_auto_investigate = fx.prev_auto_inv
 		state.settings.review_daily_token_budget = fx.prev_daily_budget
-		delete(state.settings.atlas_model); state.settings.atlas_model = fx.prev_atlas_model
-		delete(state.settings.investigator_model); state.settings.investigator_model = fx.prev_inv_model
-		delete(state.settings.review_model); state.settings.review_model = fx.prev_rev_model
-		delete(state.settings.agent_model); state.settings.agent_model = fx.prev_agent_model
-		delete(state.settings.pi_path); state.settings.pi_path = fx.prev_pi_path
-		delete(state.settings.folders[.Memory]); state.settings.folders[.Memory] = ""
-		delete(state.settings.folders[.Chats]); state.settings.folders[.Chats] = ""
+		delete(state.settings.atlas_model, heap); state.settings.atlas_model = fx.prev_atlas_model
+		delete(state.settings.investigator_model, heap); state.settings.investigator_model = fx.prev_inv_model
+		delete(state.settings.review_model, heap); state.settings.review_model = fx.prev_rev_model
+		delete(state.settings.agent_model, heap); state.settings.agent_model = fx.prev_agent_model
+		delete(state.settings.pi_path, heap); state.settings.pi_path = fx.prev_pi_path
+		delete(state.settings.folders[.Memory], heap); state.settings.folders[.Memory] = fx.prev_mem_folder
+		delete(state.settings.folders[.Chats], heap); state.settings.folders[.Chats] = fx.prev_chats_folder
 		for pr in state.projects { delete(pr.cwd, heap); delete(pr.label, heap) }
 		delete(state.projects)
 		state.projects = fx.prev_projects
@@ -236,7 +246,7 @@ inv_fx_set_pi :: proc(fx: ^Inv_Fixture, name, body: string) {
 	out_body := strings.has_prefix(body, "#!/bin/sh\n") ? fmt.tprintf("#!/bin/sh\n%s%s", stub, body[len("#!/bin/sh\n"):]) : body
 	_ = os.write_entire_file(p, transmute([]u8)out_body)
 	_ = posix.chmod(strings.clone_to_cstring(p, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
-	delete(state.settings.pi_path)
+	delete(state.settings.pi_path, runtime.heap_allocator())
 	state.settings.pi_path = strings.clone(p, runtime.heap_allocator())
 }
 
@@ -600,6 +610,37 @@ atlas_investigate_sanitizers_parser_and_invariants :: proc(t: ^testing.T) {
 	tampered.evidence_refs = t_refs[:]
 	testing.expect(t, atlas_investigate_finding_check(tampered, sent, check_sent = true) != "", "invariant catches forged verified=true")
 	testing.expect(t, atlas_investigate_route_check(f, {outcome = "staged", kind = "triggered_lesson", proposal_id = ""}) != "", "route invariant catches missing proposal_id")
+
+	// Edge cases matching actual production outputs of investigate_parse_and_validate & investigate_harvest_run:
+	// (a) Bidi/control-only summary & cause pass pre-clean check and sanitize to "".
+	edge_empty_raw := "```json\n{\"verdict\":\"benign\",\"summary\":\"\\u202e\\u0001\",\"cause\":\"\\u202e\\u0001\",\"confidence\":\"medium\",\"evidence_refs\":[],\"fix\":{\"kind\":\"nothing_to_do\"}}\n```"
+	f_empty, e_empty := investigate_parse_and_validate(edge_empty_raw, sent)
+	testing.expectf(t, e_empty == "", "bidi-only summary/cause parse: %s", e_empty)
+	testing.expect(t, f_empty.summary == "" && f_empty.cause == "", "bidi/control stripped to empty")
+	testing.expect_value(t, atlas_investigate_finding_check(f_empty, sent, check_sent = true), "")
+
+	// (b) Bidi-tainted session_id fails memory_session_id_valid before clean -> verified=false even if cleaned id is in sent.
+	edge_sid_raw := "```json\n{\"verdict\":\"benign\",\"summary\":\"ok\",\"cause\":\"ok\",\"confidence\":\"medium\",\"evidence_refs\":[{\"session_id\":\"sess_0123456789abcdef\\u202e\",\"from_turn\":2,\"to_turn\":3,\"why\":\"tainted\",\"verified\":true}],\"fix\":{\"kind\":\"nothing_to_do\"}}\n```"
+	f_bsid, e_bsid := investigate_parse_and_validate(edge_sid_raw, sent)
+	testing.expectf(t, e_bsid == "", "bidi-tainted session_id parse: %s", e_bsid)
+	if testing.expect_value(t, len(f_bsid.evidence_refs), 1) {
+		testing.expect(t, f_bsid.evidence_refs[0].session_id == "sess_0123456789abcdef" && !f_bsid.evidence_refs[0].verified, "tainted session_id stays fail-closed unverified")
+	}
+	testing.expect_value(t, atlas_investigate_finding_check(f_bsid, sent, check_sent = true), "")
+
+	// (c) Ordinary post-harvest context may hold live case_snap.fix refreshed from atlas_cases_get.
+	harvest_ctx: Investigate_Async_Context
+	harvest_ctx.has_case = true
+	harvest_ctx.case_snap.fix = {policy = ATLAS_FIX_POLICY, key = "err:bash:x", tool = "bash", hits = 3, opportunities = 4}
+	testing.expect_value(t, atlas_investigate_context_check(&harvest_ctx), "")
+	testing.expect(t, atlas_investigate_context_check(&harvest_ctx, pre_harvest = true) != "", "pre_harvest still rejects retained case_snap.fix")
+
+	// Stacked inv_fx_setup + inv_clear_events under Odin's default Tracking_Allocator (0 leaks, 0 bad frees).
+	fx_a := inv_fx_setup(t, "track-a")
+	fx_b := inv_fx_setup(t, "track-b")
+	testing.expect(t, state.settings.folders[.Memory] == fx_b.mem_dir && state.settings.folders[.Chats] == fx_b.chats_dir && fx_a.mem_dir != fx_b.mem_dir, "stacked fixture folders")
+	inv_capture_event(Finished_Event{request_id = 1, result = Result{ok = true, data = "ok"}})
+	inv_clear_events()
 
 	parse_rejected := 0
 	oversize := fmt.tprintf("```json\n{{\"verdict\":\"benign\",\"summary\":\"%s\",\"cause\":\"c\",\"confidence\":\"high\",\"evidence_refs\":[],\"fix\":{{\"kind\":\"nothing_to_do\"}}}}\n```", strings.repeat("x", INVESTIGATE_FINDING_MAX_BYTES + 64, context.temp_allocator))
@@ -1639,6 +1680,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	core_separate = true
 	when ODIN_TEST { investigate_scripted = true }
 	testing.cleanup(t, proc(p: rawptr) {
+		context.allocator = runtime.heap_allocator()
 		ex := (^Det_Extra)(p)
 		review_shutdown()
 		if ex.has_win { core_detach_window(); cw.sock_destroy(&ex.win) }
@@ -1984,7 +2026,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	if !testing.expectf(t, ordinary.ok && ordinary.pending && review_current_run != nil, "ordinary: %s", ordinary.error) do return
 	r = review_current_run
 	if !testing.expectf(t, investigate_worker_prepare(r), "prepare: %s", r.investigate_ctx.err_msg) do return
-	testing.expect_value(t, atlas_investigate_context_check(r.investigate_ctx), "")
+	testing.expect_value(t, atlas_investigate_context_check(r.investigate_ctx, pre_harvest = true), "")
 	prompt, _, _ := memory_read_text_nofollow(r.prompt_path, context.temp_allocator)
 	testing.expect(t, r.investigate_ctx.scope.all_accounts && strings.contains(prompt, "count: 3") && strings.contains(send(&ex.win, same), `"ok":false`) && len(r.waiters) == 1)
 	review_shutdown()
@@ -2003,7 +2045,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	ordinary = run_command(Atlas_Investigate{case_id = cid}, {kind = .UI}, 502)
 	testing.expect(t, ordinary.pending && len(r.waiters) == 1 && !finish(t, &ex.win, r).ok)
 	r = review_current_run
-	if !testing.expect(t, r != nil && atlas_investigate_context_check(r.investigate_ctx) == "" && investigate_worker_prepare(r)) do return
+	if !testing.expect(t, r != nil && atlas_investigate_context_check(r.investigate_ctx, pre_harvest = true) == "" && investigate_worker_prepare(r)) do return
 	prompt, _, _ = memory_read_text_nofollow(r.prompt_path, context.temp_allocator)
 	testing.expect(t, r.investigate_ctx.scope.all_accounts && strings.contains(prompt, "count: 4") && strings.contains(send(&ex.win, fix), `"ok":false`))
 	review_shutdown()
@@ -2119,7 +2161,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	picked := atlas_auto_investigate_tick(now)
 	if !testing.expect(t, picked == atlas_case_make_id("err", {"recurring_failure", broken}) && review_current_run != nil) do return
 	auto := review_current_run.investigate_ctx
-	testing.expect_value(t, atlas_investigate_context_check(auto), "")
+	testing.expect_value(t, atlas_investigate_context_check(auto, pre_harvest = true), "")
 	testing.expect(t, auto.was_auto && auto.scope.all_accounts && auto.fix == {} && auto.case_snap.fix.policy == 0)
 	testing.expect(t, inelig_hits == 4 && admit_inval_hits == 12 && mid_inval_hits == 6, "sometimes: all detector-scope invalidation matrices executed")
 }

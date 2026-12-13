@@ -166,8 +166,8 @@ investigate_has_bidi :: proc(s: string) -> bool {
 atlas_investigate_finding_check :: proc(f: Investigate_Finding, sent: []Investigate_Sent_Window = nil, check_sent := false, canaries: []string = nil) -> string {
 	switch f.verdict { case "real_problem", "benign", "detector_noise", "cannot_tell": case: return "invalid verdict" }
 	switch f.confidence { case "low", "medium", "high": case: return "invalid confidence" }
-	if strings.trim_space(f.summary) == "" || len(f.summary) > 2000 do return "invalid summary"
-	if strings.trim_space(f.cause) == "" || len(f.cause) > 2000 do return "invalid cause"
+	if len(f.summary) > 2000 do return "invalid summary"
+	if len(f.cause) > 2000 do return "invalid cause"
 	if len(f.evidence_refs) > INVESTIGATE_MAX_REFS do return "too many evidence refs"
 	switch f.fix.kind { case "skill_patch", "rule_proposal", "triggered_lesson", "fix_brief", "nothing_to_do": case: return "invalid fix kind" }
 	switch f.fix.op { case "", "append_step", "append_recovery": case: return "invalid fix op" }
@@ -181,12 +181,10 @@ atlas_investigate_finding_check :: proc(f: Investigate_Finding, sent: []Investig
 		if len(ref.session_id) > 64 || len(ref.why) > 400 do return "evidence ref exceeds cap"
 		if investigate_has_bidi(ref.session_id) || investigate_has_bidi(ref.why) do return "unsanitized bidi control in evidence ref"
 		if ref.verified && (ref.from_turn < 1 || ref.to_turn < ref.from_turn || !memory_session_id_valid(ref.session_id)) do return "verified ref has invalid bounds"
-		if check_sent {
-			want := false
-			if ref.from_turn >= 1 && ref.to_turn >= ref.from_turn && memory_session_id_valid(ref.session_id) {
-				for sw in sent do if sw.session_id == ref.session_id && sw.from_turn <= ref.from_turn && ref.to_turn <= sw.to_turn { want = true; break }
-			}
-			if ref.verified != want do return "evidence ref verified disagrees with sent windows"
+		if check_sent && ref.verified {
+			in_sent := false
+			for sw in sent do if sw.session_id == ref.session_id && sw.from_turn <= ref.from_turn && ref.to_turn <= sw.to_turn { in_sent = true; break }
+			if !in_sent do return "verified ref not in sent windows"
 		}
 	}
 	for c in canaries {
@@ -252,7 +250,7 @@ atlas_investigate_route_check :: proc(f: Investigate_Finding, rt: Investigate_Ro
 }
 
 @(private = "package")
-atlas_investigate_context_check :: proc(ctx: ^Investigate_Async_Context) -> string {
+atlas_investigate_context_check :: proc(ctx: ^Investigate_Async_Context, pre_harvest := false) -> string {
 	if ctx == nil do return "nil investigate context"
 	if ctx.tok_in < 0 || ctx.tok_out < 0 || ctx.tok_total < 0 do return "negative token counts"
 	if ctx.cost_usd < 0 || (!ctx.has_cost && ctx.cost_usd != 0) do return "invalid cost state"
@@ -272,7 +270,7 @@ atlas_investigate_context_check :: proc(ctx: ^Investigate_Async_Context) -> stri
 		}
 	} else {
 		if ctx.fix != {} || ctx.fix_count != 0 do return "ordinary context carried scoped fix state"
-		if ctx.has_case && ctx.case_snap.fix != {} do return "ordinary context retained case fix state"
+		if pre_harvest && ctx.has_case && ctx.case_snap.fix != {} do return "ordinary context retained case fix state"
 	}
 	if ctx.parsed {
 		if why := atlas_investigate_finding_check(ctx.finding, ctx.sent_windows[:], check_sent = true); why != "" do return why

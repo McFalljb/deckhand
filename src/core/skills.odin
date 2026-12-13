@@ -1278,32 +1278,40 @@ skills_record_first_seen :: proc(name: string, ts: i64) {
 // atomically, recording in the shared ledger and syncing active harness exports (never deletes).
 @(private = "package")
 skill_curator_transition :: proc(name, new_status, why: string) -> (cid: u64, changed: bool, err: string) {
-	if !skill_name_ok(name) do return 0, false, "invalid skill name"
-	if new_status != "stale" && new_status != "archived" do return 0, false, "invalid curator status"
-
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
+	edit, eligible, reason := skill_curator_edit_locked(name, new_status, why)
+	if !eligible do return 0, false, reason
+	cid, err = skill_commit_edit_and_sync(edit, true)
+	return cid, err == "", err
+}
+
+@(private = "package")
+skill_curator_edit_locked :: proc(name, new_status, why: string) -> (Ledger_File_Edit, bool, string) {
+	if !skill_name_ok(name) do return {}, false, "invalid skill name"
+	if new_status != "stale" && new_status != "archived" do return {}, false, "invalid curator status"
 
 	sdir_raw := skills_store_dir()
-	if sdir_raw == "" do return 0, false, "skills directory is not configured"
+	if sdir_raw == "" do return {}, false, "skills directory is not configured"
+	if !os.is_dir(sdir_raw) do return {}, false, "skill does not exist"
 	sdir, derr := memory_ensure_dir_nofollow(sdir_raw)
-	if derr != "" do return 0, false, derr
+	if derr != "" do return {}, false, derr
 
 	abs_path := fmt.tprintf("%s/%s/SKILL.md", sdir, name)
 	prev_raw, exists, rerr := memory_read_text_nofollow(abs_path)
-	if rerr != "" do return 0, false, rerr
-	if !exists do return 0, false, "skill does not exist"
+	if rerr != "" do return {}, false, rerr
+	if !exists do return {}, false, "skill does not exist"
 
 	meta, body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
-	if !fm_ok do return 0, false, fm_err
+	if !fm_ok do return {}, false, fm_err
 	meta.name = name
 
 	// Hard safety invariant: NEVER touch user-written, pinned, locked, or invalid-scope skills.
 	if meta.created_by != "agent" || meta.pinned || meta.locked || meta.scope.invalid {
-		return 0, false, ""
+		return {}, false, ""
 	}
 	if meta.status == new_status || meta.status == "archived" {
-		return 0, false, ""
+		return {}, false, ""
 	}
 
 	next_meta := meta
@@ -1311,9 +1319,7 @@ skill_curator_transition :: proc(name, new_status, why: string) -> (cid: u64, ch
 	next_meta.version += 1
 	next_raw := skill_format_markdown(next_meta, body)
 	summary := fmt.tprintf("curator %s skill %s (v%d)", new_status, name, next_meta.version)
-	c_id, cerr := skill_commit_ledger_and_sync(sdir, abs_path, name, next_raw, prev_raw, true, "curator", why, summary)
-	if cerr != "" do return 0, false, cerr
-	return c_id, true, ""
+	return skill_file_edit(sdir, abs_path, name, next_raw, prev_raw, true, "curator", why, summary), true, ""
 }
 
 skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: string) {
@@ -1954,13 +1960,22 @@ skill_lint_apply :: proc(c: Skill_Lint, caller: Caller) -> (Result, bool) {
 
 @(private = "package")
 skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, sync_harnesses := true, patch: Ledger_Operation = .Replace) -> (cid: u64, err: string) {
-	lid := fmt.tprintf("skill:%s", name)
+	edit := skill_file_edit(skills_dir, abs_path, name, next_raw, prev_raw, prev_exists, who, why, summary, patch)
+	return skill_commit_edit_and_sync(edit, sync_harnesses)
+}
 
-	cid, err = ledger_commit_files([]Ledger_File_Edit{{
+@(private = "file")
+skill_file_edit :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, patch: Ledger_Operation = .Replace) -> Ledger_File_Edit {
+	return {
 		root = skills_dir, before = prev_raw, after = next_raw, exists = prev_exists,
 		baseline_why = "initial pre-write snapshot",
-		item = {id = lid, kind = .Skill, path = abs_path, who = who, why = why, diff_summary = summary, skill_patch = patch},
-	}})
+		item = {id = fmt.tprintf("skill:%s", name), kind = .Skill, path = abs_path, who = who, why = why, diff_summary = summary, skill_patch = patch},
+	}
+}
+
+@(private = "file")
+skill_commit_edit_and_sync :: proc(edit: Ledger_File_Edit, sync_harnesses: bool) -> (u64, string) {
+	cid, err := ledger_commit_files([]Ledger_File_Edit{edit})
 	if err != "" do return 0, err
 
 	// Release writer exclusion before cache, index and harness work.

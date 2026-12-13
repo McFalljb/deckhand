@@ -1007,7 +1007,13 @@ Memory_Located :: struct {
 }
 
 @(private = "package")
-memory_locate_entry :: proc(mem_dir, id: string) -> (loc: Memory_Located, err: string) {
+memory_read_projected :: proc(path: string, projected: map[string]string) -> (string, bool, string) {
+	if raw, ok := projected[path]; ok do return raw, true, ""
+	return memory_read_text_nofollow(path)
+}
+
+@(private = "package")
+memory_locate_entry :: proc(mem_dir, id: string, projected: map[string]string = nil) -> (loc: Memory_Located, err: string) {
 	Candidate :: struct {
 		path:   string,
 		rel:    string,
@@ -1021,7 +1027,7 @@ memory_locate_entry :: proc(mem_dir, id: string) -> (loc: Memory_Located, err: s
 		append(&cands, Candidate{fmt.tprintf("%s/recall/%s.md", mem_dir, k), fmt.tprintf("recall/%s.md", k), "recall", "recall"})
 	}
 	for c in cands {
-		raw, exists, rerr := memory_read_text_nofollow(c.path)
+		raw, exists, rerr := memory_read_projected(c.path, projected)
 		if rerr != "" do return {}, rerr
 		if !exists || raw == "" do continue
 		lines := memory_split_lines_keep(raw)
@@ -1262,12 +1268,12 @@ memory_batch_seed_loc :: proc(b: ^Memory_File_Batch, loc: Memory_Located) -> int
 }
 
 @(private = "package")
-memory_batch_load :: proc(b: ^Memory_File_Batch, rel, abs: string) -> (ix: int, err: string) {
+memory_batch_load :: proc(b: ^Memory_File_Batch, rel, abs: string, projected: map[string]string = nil) -> (ix: int, err: string) {
 	for i in 0 ..< b.count {
 		if b.files[i].abs == abs do return i, ""
 	}
 	if b.count >= len(b.files) do return -1, "internal error: memory batch capacity exceeded"
-	raw, exists, rerr := memory_read_text_nofollow(abs)
+	raw, exists, rerr := memory_read_projected(abs, projected)
 	if rerr != "" do return -1, rerr
 	ix = b.count
 	b.files[ix] = Memory_Staged_File{
@@ -1329,14 +1335,11 @@ memory_locate_for_cas :: proc(mem_dir, id: string, version: int, is_local: bool)
 }
 
 @(private = "package")
-memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary_cid: u64, err: string) {
-	if b.dirty_count == 0 do return 0, ""
-
-	edits := make([]Ledger_File_Edit, b.dirty_count, context.temp_allocator)
-	primary_pos := 0
+memory_batch_edits :: proc(b: ^Memory_File_Batch, who, why: string) -> (edits: []Ledger_File_Edit, primary_pos: int, err: string) {
+	edits = make([]Ledger_File_Edit, b.dirty_count, context.temp_allocator)
 	for &edit, k in edits {
 		f := &b.files[b.dirty_order[k]]
-		if !review_prompt_write_allowed(b.caller, f.abs) do return 0, "only the local user can modify Atlas review prompts under prompts/"
+		if !review_prompt_write_allowed(b.caller, f.abs) do return nil, 0, "only the local user can modify Atlas review prompts under prompts/"
 		if f.primary do primary_pos = k
 		edit = Ledger_File_Edit{
 			root = b.mem_dir, before = f.prev_raw, after = f.next_raw, exists = f.prev_exists,
@@ -1347,21 +1350,32 @@ memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary
 			        link_pair = b.link_pair && b.dirty_count == 2, link_group = b.link_group && b.dirty_count >= 2},
 		}
 	}
+	return
+}
+
+@(private = "package")
+memory_batch_commit :: proc(b: ^Memory_File_Batch, who, why: string) -> (primary_cid: u64, err: string) {
+	if b.dirty_count == 0 do return 0, ""
+	edits, primary_pos, prep_err := memory_batch_edits(b, who, why)
+	if prep_err != "" do return 0, prep_err
 	primary_cid, err = ledger_commit_files(edits, primary_pos)
 	if err != "" do return 0, err
-
-	// Phase 3: write-through memory_snapshot cache, bump memory_sync_gen, kick background index sync, and return primary change_id.
 	for k in 0 ..< b.dirty_count {
 		f := &b.files[b.dirty_order[k]]
 		memory_snapshot_update_file(b.mem_dir, f.rel, f.abs, f.next_raw)
 	}
+	memory_writes_committed()
+	return primary_cid, ""
+}
+
+@(private = "package")
+memory_writes_committed :: proc() {
 	gen := memory_sync_bump_gen()
 	if state.memory_sync_gen != gen {
 		state.memory_sync_gen = gen
 		window_state_changed()
 	}
 	memory_sync_trigger()
-	return primary_cid, ""
 }
 
 // ---- command handlers ----

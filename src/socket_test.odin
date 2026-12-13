@@ -1734,73 +1734,159 @@ socket_bridge_pi_rename_updates_title_immediately :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "New shiny title")
 }
 
+// A request reply fences earlier deliveries on that connection. Compare the entire
+// intervening stream (including trailing duplicates) without a timeout for silence.
+@(test)
+socket_replay_histories :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_ = sk_start(t)
+	defer sk_stop()
+	clients: [2]^Tc
+	defer for c in clients do if c != nil do tc_close(c)
+	for &c in clients {
+		c, _ = tc_hello(core.socket_mint_token({kind = .Control}))
+		if !testing.expect(t, c != nil) do return
+	}
+	// One retained event puts both eviction and replay -> live in reach at depth three.
+	core.event_ring_cap = 1
+	Op :: enum { A, B, Private, Query, All, Only_A, Stop_All, Stop_A }
+	missed, handoffs, private, queries := 0, 0, 0, 0
+	// Breadth first: the first failed fence reports a shortest history.
+	for depth in 1 ..= 3 do for a in Op do for b in Op do for d in Op {
+		if depth < 3 && d != .A || depth < 2 && b != .A do continue // one suffix per prefix
+		defer free_all(context.temp_allocator)
+		steps := [3]Op{a, b, d}
+		path := steps[:depth]
+		core.events_reset()
+		active, replayed: [2]bool
+		want: [2]string
+		last: Op
+		seq := 0
+		for op, i in path {
+			switch op {
+			case .A, .B, .Private:
+				last = op
+				seq += 1
+				if op == .Private {
+					core.emit_event(core.Finished_Event{request_id = 999, private = true, result = {ok = true, data = `"private"`}})
+					if active[0] do private += 1
+				} else {
+					id: u64 = op == .A ? 10 : 20
+					core.emit_event(core.Tab_Status_Event{session_id = id, tab_id = id + 1, harness = "pi", from = "idle", to = "working"})
+					for on, j in active {
+						if !on || (j == 1 && op != .A) do continue
+						want[j] = fmt.tprintf("%s %d:%d", want[j], seq, id)
+						if replayed[j] do handoffs += 1
+					}
+				}
+			case .Query:
+				r := core.run_command(core.Get_State{}, sk_ui)
+				if !testing.expectf(t, r.ok && r.data != "", "%v: get_state: %s", path[:i + 1], r.error) do return
+				if active[0] do queries += 1
+			case .All, .Only_A, .Stop_All, .Stop_A:
+				j := op == .All || op == .Stop_All ? 0 : 1
+				active[j] = op == .All || op == .Only_A
+				replayed[j] = false
+				if active[j] {
+					filter := j == 0 ? "" : `,"session":10`
+					rep := tc_req(clients[j], "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe","since":0%s}}`, filter))
+					defer delete(rep)
+					if !testing.expectf(t, core.json_path(rep, "result.ok") == "true" && core.json_path(rep, "result.data.seq") == fmt.tprintf("%d", seq),
+						"%v: subscribe at %d: %s", path[:i + 1], seq, rep) {return}
+					if seq > 1 do want[j] = fmt.tprintf("%s missed:1-%d", want[j], seq - 1)
+					if seq > 0 && (last == .A || last == .B && j == 0) {
+						want[j] = fmt.tprintf("%s %d:%d", want[j], seq, last == .A ? 10 : 20)
+						replayed[j] = true
+					}
+				} else {
+					rep := tc_req(clients[j], "u", `{"id":"u","v":1,"type":"unsubscribe"}`)
+					defer delete(rep)
+					if !testing.expectf(t, core.json_path(rep, "result.ok") == "true", "%v: unsubscribe: %s", path[:i + 1], rep) do return
+				}
+			}
+			if !testing.expectf(t, core.event_current_seq() == u64(seq), "%v: want seq %d, got %d", path[:i + 1], seq, core.event_current_seq()) do return
+		}
+		for c, j in clients {
+			rep := tc_req(c, "u", `{"id":"u","v":1,"type":"unsubscribe"}`)
+			defer delete(rep)
+			if !testing.expectf(t, core.json_path(rep, "result.ok") == "true", "%v: fence: %s", path, rep) do return
+			got := ""
+			for line in c.events {
+				switch core.json_path(line, "event") {
+				case "missed":
+					got = fmt.tprintf("%s missed:%s-%s", got, core.json_path(line, "from"), core.json_path(line, "to"))
+					missed += 1
+				case "tab.status_changed": got = fmt.tprintf("%s %s:%s", got, core.json_path(line, "seq"), core.json_path(line, "session_id"))
+				case: got = fmt.tprintf("%s unexpected event", got)
+				}
+				delete(line)
+			}
+			clear(&c.events)
+			if !testing.expectf(t, got == want[j], "%v client %d: want %q, got %q", path, j, want[j], got) do return
+		}
+	}
+	testing.expectf(t, missed > 0 && handoffs > 0 && private > 0 && queries > 0,
+		"missed=%d handoffs=%d private=%d non-broadcast=%d", missed, handoffs, private, queries)
+}
+
+// Keep the real handshake, subscribe reply (before any replay), and exact missed range
+// common to the wire examples. Empty options means live only, unlike explicit since:0.
+@(private = "file")
+tc_replay :: proc(t: ^testing.T, options: string, current: int, missed := [2]int{}, tab: u64 = 0) -> ^Tc {
+	c, _ := tc_hello(core.socket_mint_token({kind = .Control, tab_id = tab}))
+	rep := tc_req(c, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe"%s}}`, options))
+	testing.expectf(t, len(c.events) == 0 && core.json_path(rep, "result.ok") == "true" &&
+		core.json_path(rep, "result.data.seq") == fmt.tprintf("%d", current), "%s: want seq %d before replay, got %s", options, current, rep)
+	if missed[0] > 0 {
+		m := tc_recv(c)
+		testing.expectf(t, core.json_path(m, "event") == "missed" && core.json_path(m, "from") == fmt.tprintf("%d", missed[0]) &&
+			core.json_path(m, "to") == fmt.tprintf("%d", missed[1]), "%s: want missed %v, got %s", options, missed, m)
+	}
+	return c
+}
+
+@(private = "file")
+tc_expect_seq :: proc(t: ^testing.T, c: ^Tc, seq: int, event: string) {
+	line := tc_recv(c)
+	testing.expectf(t, core.json_path(line, "event") == event && core.json_path(line, "seq") == fmt.tprintf("%d", seq),
+		"want %s at %d, got %s at %s", event, seq, core.json_path(line, "event"), core.json_path(line, "seq"))
+}
+
 @(test)
 socket_subscribe_since_replay_and_missed :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	_ = sk_start(t)
 	defer sk_stop()
 
-	// Emit 5 events before any subscriber connects.
 	for i in 1 ..= 5 {
 		core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("r%d", i)})
 	}
-	testing.expect_value(t, core.event_current_seq(), u64(5))
-
-	// 1. Exact catch-up: subscribe with since=2 replays seq 3, 4, 5, then live seq 6 with no gap/dup.
-	c1, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(c1)
-	rep1 := tc_req(c1, "s1", `{"id":"s1","v":1,"type":"subscribe","since":2}`)
-	testing.expect_value(t, core.json_path(rep1, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(rep1, "result.data.seq"), "5")
-
-	for want in 3 ..= 5 {
-		ev := tc_recv(c1)
-		testing.expect_value(t, core.json_path(ev, "event"), "tab.status_changed")
-		testing.expect_value(t, core.json_path(ev, "seq"), fmt.tprintf("%d", want))
+	Row :: struct {
+		since, current: int,
+		missed: [2]int,
+		live: core.Event,
+		name: string,
 	}
-	// Live emit after replay: seq 6 arrives next, no gap or duplicate.
-	core.emit_event(core.Turn_Finished_Event{session_id = 10, tab_id = 11, harness = "pi", status = "idle"})
-	live6 := tc_recv(c1)
-	testing.expect_value(t, core.json_path(live6, "event"), "turn.finished")
-	testing.expect_value(t, core.json_path(live6, "seq"), "6")
-
-	// 2. since == current_seq (6): replays nothing, receives only live seq 7.
-	c2, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(c2)
-	rep2 := tc_req(c2, "s2", `{"id":"s2","v":1,"type":"subscribe","since":6}`)
-	testing.expect_value(t, core.json_path(rep2, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(rep2, "result.data.seq"), "6")
-	testing.expect_value(t, tc_recv(c2, 60), "") // nothing replayed
-	core.emit_event(core.Prompt_Submitted_Event{session_id = 10, tab_id = 11, harness = "pi", title = "hello"})
-	live7 := tc_recv(c2)
-	testing.expect_value(t, core.json_path(live7, "event"), "prompt.submitted")
-	testing.expect_value(t, core.json_path(live7, "seq"), "7")
-
-	// 3. Ring wrap-around: cap = 4, emit 10 fresh events -> ring holds 7..10, since=2 gets missed{3..6} + 7..10 + live 11.
-	core.events_reset()
-	core.event_ring_cap = 4
-	for i in 1 ..= 10 {
-		core.emit_event(core.Tab_Status_Event{session_id = 20, tab_id = 21, harness = "claude", from = "idle", to = "working", reason = fmt.tprintf("w%d", i)})
+	for row in ([]Row{
+		{2, 5, {}, core.Turn_Finished_Event{session_id = 10, tab_id = 11, harness = "pi", status = "idle"}, "turn.finished"},
+		{6, 6, {}, core.Prompt_Submitted_Event{session_id = 10, tab_id = 11, harness = "pi", title = "hello"}, "prompt.submitted"},
+		{2, 10, {3, 6}, core.Session_Opened_Event{session_id = 20, project_id = 1, harness = "claude", is_chat = false}, "session.opened"},
+	}) {
+		if row.missed[0] > 0 {
+			core.events_reset()
+			core.event_ring_cap = 4
+			for i in 1 ..= 10 {
+				core.emit_event(core.Tab_Status_Event{session_id = 20, tab_id = 21, harness = "claude", from = "idle", to = "working", reason = fmt.tprintf("w%d", i)})
+			}
+		}
+		testing.expect_value(t, core.event_current_seq(), u64(row.current))
+		c := tc_replay(t, fmt.tprintf(`,"since":%d`, row.since), row.current, row.missed)
+		defer tc_close(c)
+		for seq in max(row.since, row.missed[1]) + 1 ..= row.current do tc_expect_seq(t, c, seq, "tab.status_changed")
+		if row.since == row.current do testing.expect_value(t, tc_recv(c, 60), "")
+		core.emit_event(row.live)
+		tc_expect_seq(t, c, row.current + 1, row.name)
 	}
-	c3, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(c3)
-	rep3 := tc_req(c3, "s3", `{"id":"s3","v":1,"type":"subscribe","since":2}`)
-	testing.expect_value(t, core.json_path(rep3, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(rep3, "result.data.seq"), "10")
-
-	missed := tc_recv(c3)
-	testing.expect_value(t, core.json_path(missed, "event"), "missed")
-	testing.expect_value(t, core.json_path(missed, "from"), "3")
-	testing.expect_value(t, core.json_path(missed, "to"), "6")
-	for want in 7 ..= 10 {
-		ev := tc_recv(c3)
-		testing.expect_value(t, core.json_path(ev, "event"), "tab.status_changed")
-		testing.expect_value(t, core.json_path(ev, "seq"), fmt.tprintf("%d", want))
-	}
-	core.emit_event(core.Session_Opened_Event{session_id = 20, project_id = 1, harness = "claude", is_chat = false})
-	live11 := tc_recv(c3)
-	testing.expect_value(t, core.json_path(live11, "event"), "session.opened")
-	testing.expect_value(t, core.json_path(live11, "seq"), "11")
 }
 
 @(test)
@@ -1830,15 +1916,10 @@ socket_subscribe_since_visibility_filters_and_privacy :: proc(t: ^testing.T) {
 
 	// 1. Tab-bound caller (tab 101 in S1) subscribing with since=1 (and live):
 	//    MUST NOT see S1's events (seq 2) or private Finished_Event (seq 3); MUST see S2's (seq 4, 5).
-	bound, _ := tc_hello(core.socket_mint_token({kind = .Control, tab_id = 101}))
+	bound := tc_replay(t, `,"since":1`, 5, tab = 101)
 	defer tc_close(bound)
-	testing.expect_value(t, core.json_path(tc_req(bound, "sb", `{"id":"sb","v":1,"type":"subscribe","since":1}`), "result.ok"), "true")
-	e4 := tc_recv(bound)
-	testing.expect_value(t, core.json_path(e4, "seq"), "4")
-	testing.expect_value(t, core.json_path(e4, "event"), "turn.finished")
-	e5 := tc_recv(bound)
-	testing.expect_value(t, core.json_path(e5, "seq"), "5")
-	testing.expect_value(t, core.json_path(e5, "event"), "session.closed")
+	tc_expect_seq(t, bound, 4, "turn.finished")
+	tc_expect_seq(t, bound, 5, "session.closed")
 	testing.expect_value(t, tc_recv(bound, 60), "")
 
 	// Live: S1 event is still blocked for bound, S2 event arrives.
@@ -1849,43 +1930,24 @@ socket_subscribe_since_visibility_filters_and_privacy :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(live_other, "tab_id"), "201")
 
 	// 2. Unbound caller subscribing with since=1 must NEVER see private Finished_Event's page content.
-	unb, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	unb := tc_replay(t, `,"since":1`, 7)
 	defer tc_close(unb)
-	testing.expect_value(t, core.json_path(tc_req(unb, "su", `{"id":"su","v":1,"type":"subscribe","since":1}`), "result.ok"), "true")
-	got_seqs := make([dynamic]string, context.temp_allocator)
-	for _ in 0 ..< 5 {
-		l := tc_recv(unb, 200)
-		if l == "" do break
-		testing.expect(t, !strings.contains(l, "SUPER_SECRET_PAGE_CONTENT"), "private page content must never leak via replay")
-		append(&got_seqs, core.json_path(l, "seq"))
-	}
-	// seq 2, 4, 5, 6, 7 (seq 3 was private and skipped).
-	testing.expect_value(t, len(got_seqs), 5)
-	if len(got_seqs) == 5 {
-		testing.expect_value(t, got_seqs[0], "2")
-		testing.expect_value(t, got_seqs[1], "4")
-		testing.expect_value(t, got_seqs[2], "5")
-		testing.expect_value(t, got_seqs[3], "6")
-		testing.expect_value(t, got_seqs[4], "7")
+	for seq in ([]int{2, 4, 5, 6, 7}) {
+		line := tc_recv(unb, 200)
+		testing.expect(t, !strings.contains(line, "SUPER_SECRET_PAGE_CONTENT"), "private page content must never leak via replay")
+		testing.expect_value(t, core.json_path(line, "seq"), fmt.tprintf("%d", seq))
 	}
 
-	// 3. Session filter & tab_id filter on subscribe with since=1.
-	by_tab, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(by_tab)
-	testing.expect_value(t, core.json_path(tc_req(by_tab, "st", `{"id":"st","v":1,"type":"subscribe","tab_id":201,"since":1}`), "result.ok"), "true")
-	// Only tab 201 events: seq 4 and seq 7 (not seq 5 which has tab_id 0).
-	testing.expect_value(t, core.json_path(tc_recv(by_tab), "seq"), "4")
-	testing.expect_value(t, core.json_path(tc_recv(by_tab), "seq"), "7")
-	testing.expect_value(t, tc_recv(by_tab, 60), "")
-
-	by_sess, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(by_sess)
-	testing.expect_value(t, core.json_path(tc_req(by_sess, "ss", `{"id":"ss","v":1,"type":"subscribe","session":200,"since":1}`), "result.ok"), "true")
-	// All S2 events: seq 4, 5, 7.
-	testing.expect_value(t, core.json_path(tc_recv(by_sess), "seq"), "4")
-	testing.expect_value(t, core.json_path(tc_recv(by_sess), "seq"), "5")
-	testing.expect_value(t, core.json_path(tc_recv(by_sess), "seq"), "7")
-	testing.expect_value(t, tc_recv(by_sess, 60), "")
+	// Tab 201 excludes the session-wide close at seq 5; session 200 includes it.
+	for row in ([]struct { options: string, seqs: []int }{
+		{`,"tab_id":201,"since":1`, {4, 7}},
+		{`,"session":200,"since":1`, {4, 5, 7}},
+	}) {
+		c := tc_replay(t, row.options, 7)
+		defer tc_close(c)
+		for seq in row.seqs do testing.expect_value(t, core.json_path(tc_recv(c), "seq"), fmt.tprintf("%d", seq))
+		testing.expect_value(t, tc_recv(c, 60), "")
+	}
 }
 
 @(test)
@@ -1895,52 +1957,22 @@ socket_subscribe_since_zero_restart_and_byte_cap :: proc(t: ^testing.T) {
 	defer sk_stop()
 
 	// 1. since > cur when cur == 0 (fresh core after restart, no events yet): emits missed{1..1}.
-	c_empty, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	c_empty := tc_replay(t, `,"since":500`, 0, {1, 1})
 	defer tc_close(c_empty)
-	rep0 := tc_req(c_empty, "r0", `{"id":"r0","v":1,"type":"subscribe","since":500}`)
-	testing.expect_value(t, core.json_path(rep0, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(rep0, "result.data.seq"), "0")
-	m0 := tc_recv(c_empty)
-	testing.expect_value(t, core.json_path(m0, "event"), "missed")
-	testing.expect_value(t, core.json_path(m0, "from"), "1")
-	testing.expect_value(t, core.json_path(m0, "to"), "1")
 
 	// Emit 3 events (seq 1, 2, 3).
 	for i in 1 ..= 3 {
 		core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("z%d", i)})
 	}
 
-	// 2. Omitted since: live-only (replays nothing).
-	c_live, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(c_live)
-	testing.expect_value(t, core.json_path(tc_req(c_live, "sl", `{"id":"sl","v":1,"type":"subscribe"}`), "result.ok"), "true")
-	testing.expect_value(t, tc_recv(c_live, 60), "")
-
-	// 3. Explicit since: 0 replays from seq 1 (including seq 1!).
-	c_zero, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(c_zero)
-	testing.expect_value(t, core.json_path(tc_req(c_zero, "sz", `{"id":"sz","v":1,"type":"subscribe","since":0}`), "result.ok"), "true")
-	for want in 1 ..= 3 {
-		ev := tc_recv(c_zero)
-		testing.expect_value(t, core.json_path(ev, "event"), "tab.status_changed")
-		testing.expect_value(t, core.json_path(ev, "seq"), fmt.tprintf("%d", want))
-	}
-	testing.expect_value(t, tc_recv(c_zero, 60), "")
-
-	// 4. since > cur when cur == 3 (core restarted): emits missed{1..3} then replays 1, 2, 3!
-	c_restart, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(c_restart)
-	rep_r := tc_req(c_restart, "sr", `{"id":"sr","v":1,"type":"subscribe","since":500}`)
-	testing.expect_value(t, core.json_path(rep_r, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(rep_r, "result.data.seq"), "3")
-	mr := tc_recv(c_restart)
-	testing.expect_value(t, core.json_path(mr, "event"), "missed")
-	testing.expect_value(t, core.json_path(mr, "from"), "1")
-	testing.expect_value(t, core.json_path(mr, "to"), "3")
-	for want in 1 ..= 3 {
-		ev := tc_recv(c_restart)
-		testing.expect_value(t, core.json_path(ev, "event"), "tab.status_changed")
-		testing.expect_value(t, core.json_path(ev, "seq"), fmt.tprintf("%d", want))
+	// Omitted since is live-only; explicit 0 includes seq 1; restart also reports missed.
+	for row in ([]struct { options: string, missed: [2]int }{
+		{"", {}}, {`,"since":0`, {}}, {`,"since":500`, {1, 3}},
+	}) {
+		c := tc_replay(t, row.options, 3, row.missed)
+		defer tc_close(c)
+		if row.options != "" do for seq in 1 ..= 3 do tc_expect_seq(t, c, seq, "tab.status_changed")
+		testing.expect_value(t, tc_recv(c, 60), "")
 	}
 
 	// 5. Byte-cap eviction: lower event_ring_max_bytes so only ~2 events fit, emit 5 events,
@@ -1951,9 +1983,8 @@ socket_subscribe_since_zero_restart_and_byte_cap :: proc(t: ^testing.T) {
 	for i in 1 ..= 5 {
 		core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("b%d", i)})
 	}
-	c_bytes, _ := tc_hello(core.socket_mint_token({kind = .Control}))
+	c_bytes := tc_replay(t, `,"since":0`, 5)
 	defer tc_close(c_bytes)
-	testing.expect_value(t, core.json_path(tc_req(c_bytes, "sb", `{"id":"sb","v":1,"type":"subscribe","since":0}`), "result.ok"), "true")
 	mb := tc_recv(c_bytes)
 	testing.expect_value(t, core.json_path(mb, "event"), "missed")
 	testing.expect_value(t, core.json_path(mb, "from"), "1")

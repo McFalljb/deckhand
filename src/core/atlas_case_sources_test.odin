@@ -331,6 +331,24 @@ atlas_case_sources_reopen_only_on_new_roots_and_stale_retire :: proc(t: ^testing
 	testing.expect_value(t, n, 1)
 	back, _, _ := atlas_cases_get(cid)
 	testing.expectf(t, back.status == "observed" && back.auto_retired_ts == 0, "a new root reopens an auto-retired Case (status=%s auto_retired_ts=%d)", back.status, back.auto_retired_ts)
+
+	// A verified fix's link is history, not a pending card. Recurrence preserves it.
+	ok, why := atlas_cases_mark_applied(cid, 42, "prop_1", now_s + 300)
+	if !testing.expectf(t, ok, "apply: %s", why) do return
+	ok, why = atlas_cases_record_verdict(cid, "verified", "verified", now_override = now_s + 360)
+	if !testing.expectf(t, ok, "verify: %s", why) do return
+	add_root(db, &env, &paths, 6, corr, now_s)
+	n, _, err = atlas_case_sources_sync(db, now_s + 420, nil, force = true)
+	if !testing.expectf(t, err == "" && n == 1, "reopen verified: n=%d err=%s", n, err) do return
+	recurred, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, recurred.status, "observed")
+	testing.expect_value(t, recurred.linked_proposal_id, "prop_1")
+	testing.expect_value(t, recurred.applied_change_id, u64(42))
+
+	// The same persisted link would be stale if withdrawing a staged proposal.
+	staged := recurred
+	staged.status = "change_ready"
+	testing.expect(t, !atlas_case_transition_check(staged, recurred, "prop_1"), "withdrawal must clear the link")
 }
 
 // Round 2 P2 #1: growth is judged against the full root set, also beyond the 32 stored keys (a

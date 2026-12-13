@@ -62,10 +62,30 @@ ch_reset :: proc(env: ^Ch_Env, keep_dirs := false) -> runtime.Allocator {
 }
 
 @(private = "file")
-ch_done :: proc(old_home: string, old_root: string) {
-	os.set_env("HOME", old_home)
-	core.home_root = old_root
-	core.claude_cli_override = ""
+Ch_Cleanup :: struct {
+	old_home: string,
+	old_root: string,
+}
+
+@(private = "file")
+ch_setup :: proc(t: ^testing.T, env: ^Ch_Env) -> runtime.Allocator {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	heap := runtime.heap_allocator()
+	cl := new(Ch_Cleanup, heap)
+	cl.old_home = strings.clone(os.get_env("HOME", context.temp_allocator), heap)
+	cl.old_root = core.home_root
+	testing.cleanup(t, proc(raw: rawptr) {
+		heap := runtime.heap_allocator()
+		context.allocator = heap
+		cl := (^Ch_Cleanup)(raw)
+		_ = tk_window_reset()
+		os.set_env("HOME", cl.old_home)
+		core.home_root = cl.old_root
+		core.claude_cli_override = ""
+		delete(cl.old_home, heap)
+		free(cl, heap)
+	}, cl)
+	return ch_reset(env)
 }
 
 // claude's argv at its next start (call ch_clear before the start)
@@ -116,9 +136,7 @@ ch_full :: proc(t: ^testing.T, argv: []string, loc := #caller_location) {
 @(test)
 ch_chats_full :: proc(t: ^testing.T) {
 	env: Ch_Env
-	old_home, old_root := strings.clone(os.get_env("HOME", context.temp_allocator)), core.home_root
-	defer ch_done(old_home, old_root)
-	context.allocator = ch_reset(&env)
+	context.allocator = ch_setup(t, &env)
 	c := core.chats_project()
 	testing.expect(t, c != nil)
 	if c == nil do return
@@ -153,9 +171,7 @@ ch_chats_full :: proc(t: ^testing.T) {
 @(test)
 ch_chats_offered :: proc(t: ^testing.T) {
 	env: Ch_Env
-	old_home, old_root := strings.clone(os.get_env("HOME", context.temp_allocator)), core.home_root
-	defer ch_done(old_home, old_root)
-	context.allocator = ch_reset(&env)
+	context.allocator = ch_setup(t, &env)
 	c := core.chats_project()
 	if c == nil {testing.fail(t);return}
 	core.harness_installed_probe[.Claude] = proc() -> bool {return true}
@@ -188,9 +204,7 @@ ch_chats_offered :: proc(t: ^testing.T) {
 @(test)
 ch_default_flags :: proc(t: ^testing.T) {
 	env: Ch_Env
-	old_home, old_root := strings.clone(os.get_env("HOME", context.temp_allocator)), core.home_root
-	defer ch_done(old_home, old_root)
-	context.allocator = ch_reset(&env)
+	context.allocator = ch_setup(t, &env)
 	SKIP :: "--dangerously-skip-permissions"
 	args_of :: proc(id: u64) -> string {
 		_, _, ct := core.claude_tab_of(id)
@@ -330,9 +344,7 @@ ch_default_flags :: proc(t: ^testing.T) {
 @(test)
 ch_saved_readonly_ignored :: proc(t: ^testing.T) {
 	env: Ch_Env
-	old_home, old_root := strings.clone(os.get_env("HOME", context.temp_allocator)), core.home_root
-	defer ch_done(old_home, old_root)
-	context.allocator = ch_reset(&env)
+	context.allocator = ch_setup(t, &env)
 	c := core.chats_project()
 	if c == nil {testing.fail(t);return}
 	sid := "0f0f0f0f-1111-4222-8333-444455556666"

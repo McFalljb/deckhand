@@ -1091,8 +1091,13 @@ skills_snapshot_is_fresh_locked :: proc(cur_dir, cur_stats: string) -> bool {
 	if de != skills_snapshot.dir_exists || dms != skills_snapshot.dir_mtime_sec || dmn != skills_snapshot.dir_mtime_nsec {
 		return false
 	}
-	// Throttle per-file (mtime, size) stat validation to at most once every 2 seconds.
+	// Throttle checks of existing files. A launch scan can see a slug
+	// before its SKILL.md arrives; creating it won't touch the root mtime.
 	if skills_snapshot.last_check != {} && time.tick_since(skills_snapshot.last_check) < SKILLS_SNAPSHOT_RECHECK_INTERVAL {
+		for sig in skills_snapshot.file_sigs {
+			if sig.exists do continue
+			if exists, _, _, _ := skills_stat_sig(sig.abs_path); exists do return false
+		}
 		return true
 	}
 	se, sms, smn, ssz := skills_stat_sig(cur_stats)

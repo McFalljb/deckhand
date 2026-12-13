@@ -1131,8 +1131,8 @@ adoption_execute_archive :: proc(a: ^Adoption_Archive) -> string {
 }
 
 @(private = "file")
-adoption_stage :: proc(t: ^Adoption_Object) -> string {
-	return adoption_move(t, fmt.tprintf("%s/.pending-%s", filepath.dir(t.path), rule_gen_id("move")))
+adoption_stage :: proc(t: ^Adoption_Object, dir: string) -> string {
+	return adoption_move(t, fmt.tprintf("%s/.pending-%s", dir, rule_gen_id("move")))
 }
 
 @(private = "file")
@@ -1946,10 +1946,12 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 			if why := adoption_execute_archive(&archive); why != "" do return fail(why), false
 			displaced = {} // the new archive owns this object; never clean it up
 		} else if displaced.path != "" {
-			if why := adoption_stage(&displaced); why != "" do return fail(why), false
+			// A native config directory can forbid unknown filenames. Keep
+			// the displaced object in the private backup until commit instead.
+			err = adoption_stage(&displaced, entry_dir)
 		}
-		err = adoption_move(&payload, clean_src)
-		if err == "" && copy.path != "" do err = adoption_stage(&copy)
+		if err == "" do err = adoption_move(&payload, clean_src)
+		if err == "" && copy.path != "" do err = adoption_stage(&copy, filepath.dir(copy.path))
 		if err == "" do err = adoption_write_update(&override)
 		if err == "" do err = skill_archive_write(&data)
 		uncertain := false

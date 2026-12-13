@@ -1388,10 +1388,9 @@ skills_snapshot_detects_external_fix_to_missing_or_malformed_skill_md :: proc(t:
 	testing.expect_value(t, len(recs0), 0)
 	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 1)
 
-	// 2. Write a malformed SKILL.md externally and expire the recheck window -> cache detects exists=false->true and rescans.
+	// 2. Even inside the recheck window, a newly created SKILL.md invalidates the cached miss.
 	foo_md := fmt.tprintf("%s/SKILL.md", foo_dir)
 	_ = os.write_entire_file(foo_md, transmute([]u8)string("not valid frontmatter yet"))
-	skills_snapshot_expire_recheck_for_test()
 
 	recs1, err1 := skills_scan_all(context.temp_allocator)
 	testing.expect_value(t, err1, "")

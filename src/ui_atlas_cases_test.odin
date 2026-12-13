@@ -53,6 +53,7 @@ uac_setup :: proc(t: ^testing.T, with_home := false, split_insights := false) ->
 		main           = sync.current_thread_id(),
 		results        = make(map[string]core.Result, heap),
 		abandoned      = make(map[string]bool, heap),
+		pending        = make(map[string]u64, heap),
 		tab_facts_sent = make(map[u64]string, heap),
 	}
 	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &env.fds) == .OK, "socketpair") {
@@ -139,19 +140,31 @@ uac_check_invariants :: proc(t: ^testing.T, stage: string, check_await_live := t
 	seen_mute := make(map[string]bool, len(atlas_page.ops), context.temp_allocator)
 	for op in atlas_page.ops {
 		if op.await_res != {} {
-			testing.expectf(t, !op.async.active, "%s: await_res op %v active", stage, op.kind)
+			testing.expectf(t, !op.async.active && op.pending_req == 0 && !op.finished_ok, "%s: await_res op %v active or finished_ok", stage, op.kind)
 			if check_await_live {
 				live := false
 				for res in Atlas_Resource do if res in op.await_res && atlas_page.res[res].load.async.active do live = true
 				testing.expectf(t, live, "%s: await_res op %v has no active resource load", stage, op.kind)
 			}
+		} else if op.pending_req != 0 {
+			testing.expectf(t, !op.async.active, "%s: pending_req op %v still has async.active", stage, op.kind)
 		} else {
 			testing.expectf(t, op.async.active && op.async.req_id != "", "%s: op %v missing req_id", stage, op.kind)
+		}
+		#partial switch op.kind {
+		case .Finding_Fix, .Finding_Revert, .Finding_Merge_Preview, .Finding_Merge_Confirm:
+		case:
+			testing.expectf(t, !op.finished_ok, "%s: non-awaits_pending op %v has finished_ok", stage, op.kind)
 		}
 		if (op.kind == .Case_Mute || op.kind == .Case_Unmute) && op.key != "" {
 			k := fmt.tprintf("%d:%s", int(op.kind), op.key)
 			testing.expectf(t, !seen_mute[k], "%s: duplicate %v for %q", stage, op.kind, op.key)
 			seen_mute[k] = true
+		}
+	}
+	if pv := &atlas_cases.findings.merge_preview; pv.active {
+		if pv.continue_on_mac || pv.outcome != "preview_ready" {
+			testing.expectf(t, pv.merge_token == "", "%s: ineligible preview holds merge_token", stage)
 		}
 	}
 	w := &atlas_cases.watch
@@ -1501,6 +1514,410 @@ cases_findings_rules_settings_and_layout_contracts :: proc(t: ^testing.T) {
 	atlas_cases_reattached()
 	atlas_page_click({what = .Finding_Action, uval = rev})
 	testing.expect(t, !strings.contains(uac_render(), "Retry loop") && uac_none(env, "loop_finding_decide"))
+}
+
+// Loop v4 Wave B Mac UI: Fix it (including pending -> Finished_Event), Stop, two-step Review & Merge ->
+// Confirm Merge, Continue on Mac refusal, Revert, additive repro/live/outcome/lane telemetry, and
+// immediate merge_token disarming on cancel, disconnect/reconnect, and version bump.
+@(test)
+ui_atlas_findings_v4_flow :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := uac_setup(t, with_home = true)
+	if env == nil do return
+
+	@(static) opened_url: string
+	opened_url = ""
+	win_os.open_url = proc(url: string) -> bool {opened_url = url; return true}
+
+	// 1. Load finding with rich additive telemetry (repro, live stages, treated-vs-control outcome,
+	//    separate agent wait vs owner wait, active lane phase/blocker/worktree) and "fix" action.
+	atlas_res_refresh(.Findings)
+	id, _ := uac_cmd(env, "loop_findings_list")
+	uac_reply(env, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_112233445566","case_id":"case_pc_112233445566","v":2,"group":"active","status":"didnt_help",
+		"title":"Retry loop","cause":"Timeout","change":"Add backoff","repo":"tools",
+		"lane_phase":"failed","lane_blocker":"tests timed out","lane_worktree":"/tmp/wt/retry","lane_branch":"loop/f_112233445566-a1",
+		"target":{"key":"poll:build","tools":["build"],"filters":{"harness":"pi","role":"worker"},"version":3},
+		"actions":["fix","revert","later","not_this"],
+		"attempts":[{
+			"n":1,"end":"merged","merged_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","merged_at":1760000000,
+			"pr":{"number":12,"url":"https://github.com/acme/tools/pull/12","head_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size_known":true,"additions":14,"deletions":3,"ci":"success","ci_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","review":"approve","review_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			"live":{"at":1760000200,"verified":true,"how":"running","installed_at":1760000060,"loaded_at":1760000120,"exposed_at":1760000200,"runtime_id":"rt-mac","commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+			"outcome":{
+				"pre":{"from":1759900000,"to":1759999900,"hits":20,"opportunities":100,"log_ms_mean":5.10},
+				"frozen_at":1760000300,"repro_checked":true,"repro_passed":true,"repro_at":1760000250,
+				"has_control":true,"control_pre":{"from":1759900000,"to":1759999900,"hits":10,"opportunities":100,"log_ms_mean":4.80},
+				"verdicts":[{
+					"verdict":"didnt_help","why":"control dropped equally",
+					"post":{"from":1760000400,"to":1760300000,"hits":10,"opportunities":100,"log_ms_mean":4.95},
+					"at":1760300100,"has_control":true,
+					"control_post":{"from":1760000400,"to":1760300000,"hits":5,"opportunities":100,"log_ms_mean":4.65},
+					"adjusted_delta_per_1k":-10.0,"agent_wait_ms_delta":-450,"owner_time_ms_delta":-1200
+				}]
+			}
+		}]
+	}]}`)
+	rev := atlas_cases.findings.revision
+	atlas_page_click({what = .Finding_Details, uval = rev})
+	txt := uac_render()
+	for want in ([]string{
+		"Lane: failed · loop/f_112233445566-a1",
+		"Lane blocker: tests timed out",
+		"Worktree: /tmp/wt/retry",
+		"Stages: merged → installed → loaded → exposed",
+		"Repro check: passed",
+		"Baseline: treated 20/100 (log-ms 5.10) · control 10/100 (log-ms 4.80)",
+		"adj Δ -10.0/1k",
+		"Agent wait: -450ms · Owner wait: -1.2s",
+		"Fix it",
+		"Revert",
+	}) {
+		testing.expectf(t, strings.contains(txt, want), "missing telemetry/label %q", want)
+	}
+	uac_check_invariants(t, "telemetry")
+
+	// 2. Fix it: dispatches loop_finding_fix(action="fix"), handles pending=true -> Finished_Event, single-flight blocks double click.
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	fix_id, fix_cmd := uac_cmd(env, "loop_finding_fix")
+	testing.expect(t, fix_id != "" && strings.contains(fix_cmd, `"action":"fix"`) && strings.contains(fix_cmd, `"v":2`), fix_cmd)
+	// Second click while in-flight is ignored.
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	testing.expect(t, uac_none(env, "loop_finding_fix"), "single-flight blocks duplicate fix")
+	// Core replies pending=true with request_id 501, then delivers private Finished_Event.
+	uac_reply(env, fix_id, `"ok":true,"pending":true`, request_id = 501)
+	uac_check_invariants(t, "pending fix")
+	atlas_ops_on_event(core.Finished_Event{
+		request_id = 501,
+		private    = true,
+		result     = {ok = true, data = `{"finding_id":"f_112233445566","attempt_n":2,"action":"fix","phase":"pr_open","pr_number":19}`},
+	})
+	_ = atlas_ops_poll()
+	// Findings reload triggered automatically.
+	id, _ = uac_cmd(env, "loop_findings_list")
+	testing.expect(t, id != "", "findings reloaded after fix finished")
+	uac_reply(env, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_112233445566","v":3,"group":"active","status":"fixing","title":"Retry loop","repo":"tools",
+		"lane_phase":"pr_open","lane_branch":"loop/f_112233445566-a2","lane_worktree":"/tmp/wt/retry2",
+		"actions":["merge_preview","stop"],
+		"attempts":[{"n":2,"pr":{"number":19,"url":"https://github.com/acme/tools/pull/19","head_sha":"cccccccccccccccccccccccccccccccccccccccc","size_known":true,"additions":12,"deletions":4,"ci":"success","review":"approve"}}]
+	}]}`)
+	rev = atlas_cases.findings.revision
+	txt = uac_render()
+	testing.expect(t, strings.contains(txt, "Review & Merge") && strings.contains(txt, "Stop"), "pr_open actions")
+
+	// 3. Review & Merge -> Continue on Mac refusal shows reason and NO Confirm Merge button!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, pv_cmd := uac_cmd(env, "loop_finding_merge_preview")
+	testing.expect(t, pv_id != "" && strings.contains(pv_cmd, `"v":3`), pv_cmd)
+	uac_reply(env, pv_id, `"ok":true,"data":{"outcome":"continue_on_mac","continue_on_mac":true,"reason":"PR touches protected path .github/workflows/ci.yml","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19","diff_url":"https://github.com/acme/tools/pull/19/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"cccccccccccccccccccccccccccccccccccccccc","additions":12,"deletions":4,"files":[".github/workflows/ci.yml"],"ci_state":"success","review_decision":"approve"}`)
+	txt = uac_render()
+	testing.expect(t, strings.contains(txt, "Continue on Mac: PR touches protected path .github/workflows/ci.yml"), txt)
+	testing.expect(t, !uac_found("finding_merge_confirm", 0), "no Confirm Merge button on Continue on Mac")
+	// Even a direct Confirm hit while Continue on Mac sends nothing.
+	atlas_page_click({what = .Finding_Merge_Confirm, uval = rev})
+	testing.expect(t, uac_none(env, "loop_finding_merge_confirm"))
+	uac_check_invariants(t, "continue on mac")
+
+	// 4. Review & Merge -> preview_ready -> clickable diff link -> Cancel clears token!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ = uac_cmd(env, "loop_finding_merge_preview")
+	uac_reply(env, pv_id, `"ok":true,"data":{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"0123456789abcdef","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19","diff_url":"https://github.com/acme/tools/pull/19/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"cccccccccccccccccccccccccccccccccccccccc","additions":12,"deletions":4,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve"}`)
+	txt = uac_render()
+	testing.expect(t, strings.contains(txt, "Confirm Merge") && strings.contains(txt, "Base: main (aaaaaaaaaaaa) · Head: cccccccccccc"), txt)
+	testing.expect(t, uac_found("finding_merge_confirm", 0) && uac_found("finding_merge_diff", 0))
+	atlas_page_click({what = .Finding_Merge_Diff, uval = rev})
+	testing.expect_value(t, opened_url, "https://github.com/acme/tools/pull/19/files")
+	// Cancel clears held merge_token immediately.
+	atlas_page_click({what = .Finding_Merge_Cancel, uval = rev})
+	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "")
+
+	// 5. Preview ready -> Confirm Merge sends exact token and immediately disarms held token!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ = uac_cmd(env, "loop_finding_merge_preview")
+	uac_reply(env, pv_id, `"ok":true,"data":{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"fedcba9876543210","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19","diff_url":"https://github.com/acme/tools/pull/19/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"cccccccccccccccccccccccccccccccccccccccc","additions":12,"deletions":4,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve"}`)
+	_ = uac_render()
+	atlas_page_click({what = .Finding_Merge_Confirm, uval = rev})
+	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "token cleared immediately on confirm click")
+	cf_id, cf_cmd := uac_cmd(env, "loop_finding_merge_confirm")
+	testing.expect(t, cf_id != "" && strings.contains(cf_cmd, `"merge_token":"fedcba9876543210"`) && strings.contains(cf_cmd, `"v":3`), cf_cmd)
+	uac_reply(env, cf_id, `"ok":true,"data":{"ok":true,"status":"merged","merged_sha":"dddddddddddddddddddddddddddddddddddddddd","continue_on_mac":false}`)
+	id, _ = uac_cmd(env, "loop_findings_list")
+	uac_reply(env, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_112233445566","v":4,"group":"active","status":"merged","title":"Retry loop","repo":"tools",
+		"actions":["revert","untracked"]
+	}]}`)
+	rev = atlas_cases.findings.revision
+
+	// 6. Revert sends loop_finding_fix(action="revert")!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	rv_id, rv_cmd := uac_cmd(env, "loop_finding_fix")
+	testing.expect(t, rv_id != "" && strings.contains(rv_cmd, `"action":"revert"`) && strings.contains(rv_cmd, `"v":4`), rv_cmd)
+	uac_reply(env, rv_id, `"ok":true,"data":{"finding_id":"f_112233445566","attempt_n":3,"action":"revert","phase":"pr_open","pr_number":20}`)
+	id, _ = uac_cmd(env, "loop_findings_list")
+	uac_reply(env, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_112233445566","v":5,"group":"active","status":"reverting","title":"Retry loop","repo":"tools",
+		"lane_phase":"pr_open","actions":["merge_preview","stop"],
+		"attempts":[{"n":3,"revert":true,"pr":{"number":20,"url":"https://github.com/acme/tools/pull/20","head_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","size_known":true,"additions":4,"deletions":12,"ci":"success","review":"approve"}}]
+	}]}`)
+	rev = atlas_cases.findings.revision
+
+	// 7. Disarm on version bump AND on disconnect/reconnect (atlas_cases_reattached), plus Stop!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ = uac_cmd(env, "loop_finding_merge_preview")
+	uac_reply(env, pv_id, `"ok":true,"data":{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"1111222233334444","repo":"acme/tools","pr_number":20,"pr_url":"https://github.com/acme/tools/pull/20","diff_url":"https://github.com/acme/tools/pull/20/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","additions":4,"deletions":12,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve","revert":true,"reverts_sha":"dddddddddddddddddddddddddddddddddddddddd"}`)
+	testing.expect(t, atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "1111222233334444")
+	// Version bump via reload immediately clears held token.
+	atlas_findings_apply({ok = true, data = `{"reasons":["wrong_fix"],"findings":[{"id":"f_112233445566","v":6,"group":"active","status":"reverting","title":"Retry loop","repo":"tools","lane_phase":"pr_open","actions":["merge_preview","stop"]}]}`})
+	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "version bump disarms preview")
+
+	// Stop sends loop_finding_fix(action="stop").
+	rev = atlas_cases.findings.revision
+	atlas_page_click({what = .Finding_Action, sub = 1, uval = rev})
+	st_id, st_cmd := uac_cmd(env, "loop_finding_fix")
+	testing.expect(t, st_id != "" && strings.contains(st_cmd, `"action":"stop"`) && strings.contains(st_cmd, `"v":6`), st_cmd)
+	uac_reply(env, st_id, `"ok":true,"data":{"finding_id":"f_112233445566","attempt_n":3,"action":"stop","phase":"stopped"}`)
+	id, _ = uac_cmd(env, "loop_findings_list")
+	uac_reply(env, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{"id":"f_112233445566","v":7,"group":"active","status":"reverting","title":"Retry loop","repo":"tools","lane_phase":"pr_open","actions":["merge_preview","stop"]}]}`)
+	rev = atlas_cases.findings.revision
+
+	// Disconnect/reconnect disarms preview immediately!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ = uac_cmd(env, "loop_finding_merge_preview")
+	uac_reply(env, pv_id, `"ok":true,"data":{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"5555666677778888","repo":"acme/tools","pr_number":20,"pr_url":"https://github.com/acme/tools/pull/20","diff_url":"https://github.com/acme/tools/pull/20/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","additions":4,"deletions":12,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve"}`)
+	testing.expect(t, atlas_cases.findings.merge_preview.active)
+	atlas_cases_reattached()
+	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "reconnect disarms preview")
+	uac_check_invariants(t, "done")
+}
+
+// Round 1 consequential review regressions (Angle 2: P0 #9, P1 #10, P1 #11, P1 #12, P2 #13).
+@(test)
+ui_atlas_findings_v4_round1_regressions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := uac_setup(t, with_home = true)
+	if env == nil do return
+
+	// Load initial finding on .Insights.
+	atlas_res_refresh(.Findings)
+	id, _ := uac_cmd(env, "loop_findings_list")
+	uac_reply(env, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_r10000000001","v":2,"group":"active","status":"fixing","title":"Retry loop","repo":"tools",
+		"lane_phase":"pr_open","actions":["merge_preview","stop"],
+		"attempts":[{"n":1,"pr":{"number":19,"url":"https://github.com/acme/tools/pull/19","head_sha":"cccccccccccccccccccccccccccccccccccccccc","size_known":true,"additions":12,"deletions":4,"ci":"success","review":"approve"}}]
+	}]}`)
+	rev := atlas_cases.findings.revision
+	_ = uac_render()
+
+	// 1. P1 #10: Real Core stale-CAS merge_preview payload ({ok:true, outcome:"continue_on_mac", reason:"Continue on Mac: changed since you looked", pr_number:0})
+	//    must NOT open a broken "Review PR #0" card, must toast stale refresh, and MUST reload .Findings!
+	toast_clear()
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ := uac_cmd(env, "loop_finding_merge_preview")
+	testing.expect(t, pv_id != "", "merge_preview dispatched")
+	uac_reply(env, pv_id, `"ok":true,"data":{"outcome":"continue_on_mac","continue_on_mac":true,"reason":"Continue on Mac: changed since you looked","pr_number":0}`)
+	testing.expect(t, !atlas_cases.findings.merge_preview.active, "stale-CAS preview must NOT open Review PR #0 card")
+	testing.expect(t, strings.contains(toast.text, "changed since you looked"), "stale-CAS preview toasts refresh")
+	reload_id, _ := uac_cmd(env, "loop_findings_list")
+	testing.expect(t, reload_id != "", "stale-CAS preview must reload .Findings")
+	uac_reply(env, reload_id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_r10000000001","v":3,"group":"active","status":"fixing","title":"Retry loop","repo":"tools",
+		"lane_phase":"pr_open","actions":["merge_preview","stop"],
+		"attempts":[{"n":1,"pr":{"number":19,"url":"https://github.com/acme/tools/pull/19","head_sha":"cccccccccccccccccccccccccccccccccccccccc","size_known":true,"additions":12,"deletions":4,"ci":"success","review":"approve"}}]
+	}]}`)
+	rev = atlas_cases.findings.revision
+
+	// 1b. P1 #10 (merge_confirm): Real Core stale-CAS merge_confirm payload ({ok:true, ok:false, status:"refused", reason:"Continue on Mac: finding changed since preview"})
+	//     must toast the stale refresh message and trigger .Findings reload!
+	toast_clear()
+	_ = atlas_op_apply(.Finding_Merge_Confirm, {ok = true, data = `{"ok":false,"status":"refused","reason":"Continue on Mac: finding changed since preview","continue_on_mac":true}`}, "f_r10000000001", "", "", 3, false)
+	testing.expect(t, strings.contains(toast.text, "changed since you looked"), "stale-CAS confirm toasts refresh")
+	cf_reload_id, _ := uac_cmd(env, "loop_findings_list")
+	testing.expect(t, cf_reload_id != "", "stale-CAS confirm reloads .Findings")
+	uac_reply(env, cf_reload_id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_r10000000001","v":3,"group":"active","status":"fixing","title":"Retry loop","repo":"tools",
+		"lane_phase":"pr_open","actions":["merge_preview","stop"],
+		"attempts":[{"n":1,"pr":{"number":19,"url":"https://github.com/acme/tools/pull/19","head_sha":"cccccccccccccccccccccccccccccccccccccccc","size_known":true,"additions":12,"deletions":4,"ci":"success","review":"approve"}}]
+	}]}`)
+	rev = atlas_cases.findings.revision
+
+	// 2. P2 #13: Real Core pre-probe continue_on_mac (pr_number:0, reason already prefixed "Continue on Mac:")
+	//    must NOT double the prefix or show "Review PR #0" or "+0 −0"!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ = uac_cmd(env, "loop_finding_merge_preview")
+	uac_reply(env, pv_id, `"ok":true,"data":{"outcome":"continue_on_mac","continue_on_mac":true,"reason":"Continue on Mac: no open PR recorded","pr_number":0}`)
+	txt := uac_render()
+	testing.expect(t, strings.contains(txt, "Continue on Mac: no open PR recorded"), txt)
+	testing.expect(t, !strings.contains(txt, "Continue on Mac: Continue on Mac:"), "must not double Continue on Mac prefix")
+	testing.expect(t, !strings.contains(txt, "Review PR #0"), "must not render Review PR #0")
+	testing.expect(t, !strings.contains(txt, "+0 −0"), "must not render synthetic +0 −0 for pr_number=0")
+	atlas_page_click({what = .Finding_Merge_Cancel, uval = rev})
+
+	// 3. P1 #11: Unmatched Finished_Event must NOT be buffered, and atlas_cases_reattached() must clear & wipe buffered Finished_Events!
+	atlas_ops_on_event(core.Finished_Event{
+		request_id = 777,
+		private    = true,
+		result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"9999888877776666","pr_number":19}`},
+	})
+	// Now start a new merge preview that gets request_id = 777: it must NOT consume the prior unmatched event!
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ = uac_cmd(env, "loop_finding_merge_preview")
+	uac_reply(env, pv_id, `"ok":true,"pending":true`, request_id = 777)
+	_ = atlas_ops_poll()
+	testing.expect(t, !atlas_cases.findings.merge_preview.active, "unmatched prior Finished_Event must not collide with later request_id 777")
+	// Deliver real Finished_Event for active op 777, THEN reconnect BEFORE poll consumes it -> must be cleared!
+	atlas_ops_on_event(core.Finished_Event{
+		request_id = 777,
+		private    = true,
+		result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"1234567890abcdef","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19","diff_url":"https://github.com/acme/tools/pull/19/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"cccccccccccccccccccccccccccccccccccccccc","additions":12,"deletions":4,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve"}`},
+	})
+	atlas_cases_reattached()
+	// Reload findings on the "new" core and start a preview with colliding request_id 777: must NOT consume old core's buffered event!
+	atlas_res_refresh(.Findings)
+	id, _ = uac_cmd(env, "loop_findings_list")
+	uac_reply(env, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+		"id":"f_r10000000001","v":3,"group":"active","status":"fixing","title":"Retry loop","repo":"tools",
+		"lane_phase":"pr_open","actions":["merge_preview","stop"]
+	}]}`)
+	rev = atlas_cases.findings.revision
+	atlas_page_click({what = .Finding_Action, sub = 0, uval = rev})
+	pv_id, _ = uac_cmd(env, "loop_finding_merge_preview")
+	uac_reply(env, pv_id, `"ok":true,"pending":true`, request_id = 777)
+	_ = atlas_ops_poll()
+	testing.expect(t, !atlas_cases.findings.merge_preview.active, "atlas_cases_reattached must clear old buffered Finished_Event for req 777")
+	// Deliver fresh preview so we can test P1 #12 disarming.
+	atlas_ops_on_event(core.Finished_Event{
+		request_id = 777,
+		private    = true,
+		result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"aaaa1111bbbb2222","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19","diff_url":"https://github.com/acme/tools/pull/19/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"cccccccccccccccccccccccccccccccccccccccc","additions":12,"deletions":4,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve"}`},
+	})
+	_ = atlas_ops_poll()
+	testing.expect(t, atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "aaaa1111bbbb2222", "fresh preview armed")
+
+	// 4. P1 #12: Leaving .Insights clears & wipes merge_preview via atlas_page_sync(), AND late arrival while hidden is dropped!
+	hs := core.home_session()
+	hs.active_tab = 811
+	core.session_focused_pane(hs).active = 811 // .Inbox
+	atlas_page_sync()
+	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "leaving .Insights must clear merge_preview")
+	// Late arrival while .Insights is NOT visible must be dropped!
+	_ = atlas_op_apply(.Finding_Merge_Preview, {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"deadbeef12345678","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`}, "f_r10000000001", "", "", 3, false)
+	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "late merge_preview while hidden must be dropped")
+
+	// Return to .Insights for Step 6 (while mock core socket is still live).
+	hs.active_tab = 812
+	core.session_focused_pane(hs).active = 812 // .Insights
+	atlas_page_sync()
+
+	// 5. R2 P1 #5a & #5b: Cross-socket Finished_Event rejection, client.lost precedence over buffered finished_ok,
+	//    pre-promotion Finished_Event cleanup on cancel, and immediate single-poll completion on promotion.
+	{
+		// Complete the .Findings refresh that atlas_page_sync() just issued when returning to .Insights.
+		id6, _ := uac_cmd(env, "loop_findings_list")
+		uac_reply(env, id6, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+			"id":"f_r10000000001","v":3,"group":"active","status":"fixing","title":"Retry loop","repo":"tools",
+			"lane_phase":"pr_open","actions":["merge_preview","stop"]
+		}]}`)
+		rev6 := atlas_cases.findings.revision
+		// 5a: Promoted op on S1; swap client.sock to S2 before reattach -> S2's Finished_Event ignored, poll returns .Lost!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6, _ := uac_cmd(env, "loop_finding_merge_preview")
+		uac_reply(env, pv6, `"ok":true,"pending":true`, request_id = 881)
+		if testing.expect(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].pending_req == 881, "5a: promoted op waiting on 881") {
+			dummy_sock: cw.Sock_Transport
+			orig_sock := client.sock
+			{
+				defer client.sock = orig_sock
+				client.sock = &dummy_sock
+				atlas_ops_on_event(core.Finished_Event{
+					request_id = 881,
+					private    = true,
+					result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"bad00000bad00000","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`},
+				})
+				testing.expect(t, !atlas_page.ops[0].finished_ok, "5a: cross-socket Finished_Event must be ignored")
+				_ = atlas_ops_poll()
+			}
+			testing.expect(t, len(atlas_page.ops) == 0 && !atlas_cases.findings.merge_preview.active, "5a: swapped socket resolves as .Lost")
+		}
+
+		// 5b: client.lost = true wins over an already-buffered finished_ok!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6b, _ := uac_cmd(env, "loop_finding_merge_preview")
+		uac_reply(env, pv6b, `"ok":true,"pending":true`, request_id = 882)
+		atlas_ops_on_event(core.Finished_Event{
+			request_id = 882,
+			private    = true,
+			result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"bad11111bad11111","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`},
+		})
+		testing.expect(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].finished_ok, "5b: event buffered on matching socket")
+		client.lost = true
+		_ = atlas_ops_poll()
+		client.lost = false
+		testing.expect(t, len(atlas_page.ops) == 0 && !atlas_cases.findings.merge_preview.active, "5b: client.lost wins over finished_ok and wipes preview")
+
+		// 5c: Pre-promotion Finished_Event (client_io receives result+Finished_Event before atlas_ops_poll promotes pending_req)
+		//     + atlas_op_cancel drops & wipes cleanly (zero leak, no collision on reuse of req 883)!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6c, _ := uac_cmd(env, "loop_finding_merge_preview")
+		p6c := fmt.tprintf(`{{"type":"result","id":"%s","request_id":883,"result":{{"ok":true,"pending":true}}}}`, pv6c)
+		_ = cw.sock_send(&env.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)p6c)
+		_, _ = cw.sock_flush(&env.sock_core)
+		client_io(50) // populates client.pending[pv6c] = 883 WITHOUT calling atlas_ops_poll()
+		atlas_ops_on_event(core.Finished_Event{
+			request_id = 883,
+			private    = true,
+			result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"bad22222bad22222","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`},
+		})
+		testing.expect(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].pending_req == 0 && atlas_page.ops[0].finished_ok, "5c: pre-promotion event stored on op")
+		atlas_op_cancel(.Finding_Merge_Preview)
+		testing.expect(t, len(atlas_page.ops) == 0 && !atlas_cases.findings.merge_preview.active, "5c: pre-promotion cancel wipes and removes op")
+
+		// 5d: Pre-promotion Finished_Event + single atlas_ops_poll() completes immediately!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6d, _ := uac_cmd(env, "loop_finding_merge_preview")
+		p6d := fmt.tprintf(`{{"type":"result","id":"%s","request_id":883,"result":{{"ok":true,"pending":true}}}}`, pv6d)
+		_ = cw.sock_send(&env.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)p6d)
+		_, _ = cw.sock_flush(&env.sock_core)
+		client_io(50)
+		atlas_ops_on_event(core.Finished_Event{
+			request_id = 883,
+			private    = true,
+			result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"good3333good3333","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19","diff_url":"https://github.com/acme/tools/pull/19/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"cccccccccccccccccccccccccccccccccccccccc","additions":5,"deletions":1,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve"}`},
+		})
+		_ = atlas_ops_poll()
+		testing.expect(t, len(atlas_page.ops) == 0 && atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "good3333good3333", "5d: pre-promotion Finished_Event completes in single poll")
+		atlas_findings_merge_preview_clear()
+	}
+
+	// 6. Arm preview on .Insights, then verify client_core_lost() disarms it immediately!
+	_ = atlas_op_apply(.Finding_Merge_Preview, {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"cccc3333dddd4444","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`}, "f_r10000000001", "", "", 3, false)
+	testing.expect(t, atlas_cases.findings.merge_preview.active, "re-armed on .Insights")
+	client_core_lost()
+	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "client_core_lost must disarm merge_preview immediately")
+	client.lost = false // restore for teardown
+
+	// 7. P0 #9: In-process mode (!client.attached, client.sock == nil) must track awaits_pending ops cleanly without immediate failure!
+	saved_attached, saved_sock := client.attached, client.sock
+	saved_test_ev := core.window.test_event
+	defer {
+		client.attached, client.sock = saved_attached, saved_sock
+		core.window.test_event = saved_test_ev
+		core.memory_sync_shutdown()
+	}
+	client.attached, client.sock = false, nil
+	core.window.test_event = proc(ev: core.Event) { atlas_ops_on_event(ev) }
+	toast_clear()
+	started := atlas_op_start(.Finding_Merge_Preview, core.Loop_Finding_Merge_Preview{id = "f_r10000000001", v = 3}, key = "f_r10000000001", uval = 3)
+	testing.expect(t, started, "in-process awaits_pending op must start without immediate failure")
+	testing.expect(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].pending_req != 0, "in-process op must track pending_req")
+	testing.expect(t, !strings.contains(toast.text, "background core reply did not finish"), "in-process op must NOT fail immediately")
+	deadline := time.tick_add(time.tick_now(), 5 * time.Second)
+	for len(atlas_page.ops) > 0 && time.tick_diff(time.tick_now(), deadline) > 0 {
+		core.memory_sync_tick()
+		_ = atlas_ops_poll()
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, len(atlas_page.ops) == 0, "in-process op completed cleanly via Finished_Event")
+	uac_check_invariants(t, "findings v4 r2 closure")
 }
 
 // Opt-in isolated worktree Fix Session UI: toggle -> preview (ready / refused / prior failure) ->

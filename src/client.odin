@@ -217,23 +217,33 @@ client_send_focus :: proc(cmd: core.Command) {
 }
 
 // A ui command's result, after everything queued before it ran (ui_run). Temp-allocated strings.
-client_run :: proc(cmd: core.Command) -> core.Result {
-	if client_lost_refuse() do return core.fail(LOST_NOTE)
+// When the command answered pending=true in-process (or over the in-memory link), req_id carries
+// the core's request id so callers awaiting a private Finished_Event can track it cleanly.
+client_run_with_req_id :: proc(cmd: core.Command) -> (r: core.Result, req_id: u64) {
+	if client_lost_refuse() do return core.fail(LOST_NOTE), 0
 	if !client.attached {
 		reply: core.Reply
-		core.inbox_submit(cmd, {kind = .UI}, &reply)
+		id := core.inbox_submit(cmd, {kind = .UI}, &reply)
 		core.inbox_drain()
 		out := result_temp(reply.result)
 		core.result_free(reply.result)
-		return out
+		return out, out.pending ? id : 0
 	}
 	client_facts()
 	id := client_id()
 	client_raw(core.window_msg_command(cmd, id))
-	if client.sock != nil do return client_wait(id) // over core.sock: a bounded wait (client_core.odin)
+	if client.sock != nil do return client_wait(id), 0 // over core.sock: a bounded wait (client_core.odin)
 	for core.window_link_pump() {} // past the pump's cap too: this caller waits for its result
 	core.inbox_drain()
-	return client_take(id)
+	rid := client.pending[id] or_else 0
+	out := client_take(id)
+	return out, out.pending ? rid : 0
+}
+
+// A ui command's result, after everything queued before it ran (ui_run). Temp-allocated strings.
+client_run :: proc(cmd: core.Command) -> core.Result {
+	r, _ := client_run_with_req_id(cmd)
+	return r
 }
 
 // A command's result now, as a direct core.run_command gave it: a ui command, or (kind .Internal)

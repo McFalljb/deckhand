@@ -394,7 +394,15 @@ Loop_Finding_Decide.note
 Loop_Finding_Decide.reason
 Loop_Finding_Decide.until
 Loop_Finding_Decide.v
+Loop_Finding_Fix.action
+Loop_Finding_Fix.id
+Loop_Finding_Fix.v
 Loop_Finding_Get.id
+Loop_Finding_Merge_Confirm.id
+Loop_Finding_Merge_Confirm.merge_token
+Loop_Finding_Merge_Confirm.v
+Loop_Finding_Merge_Preview.id
+Loop_Finding_Merge_Preview.v
 Loop_Findings_List.case_id
 Loop_Findings_List.include_closed
 Loop_Findings_List.limit
@@ -778,6 +786,7 @@ Set_Antigravity_Account_Default.account
 Set_Appearance.mode
 Set_Atlas_Auto_Investigate.on
 Set_Atlas_Learns.on
+Set_Atlas_Model.model
 Set_Bell.dock
 Set_Bell.errors
 Set_Bell.finished
@@ -864,7 +873,6 @@ Set_Reduce_Motion.on
 Set_Remote_Machines.on
 Set_Review_Budget.tokens
 Set_Review_Enabled.on
-Set_Atlas_Model.model
 Set_Review_Model.model
 Set_Row_Expanded.expanded
 Set_Row_Expanded.path

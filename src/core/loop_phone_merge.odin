@@ -173,16 +173,19 @@ Loop_PR_Merge_Fn :: #type proc(repo: Loop_Resolved_Repo, pr_number: int, head_sh
 
 // ---- caller authority & formatting helpers ----
 
-// Paired phone/web browser or local Mac/hub owner UI ONLY.
+// Paired phone/web browser or local Mac owner UI ONLY.
 // Refuses agents (.Panel, .App, .Tab_Host), mods (.Mod), jobs (.Control with job_run),
-// control (.Control), scripts (.Script), internal (.Internal), and zero (.None).
-loop_owner_caller_ok :: proc(caller: Caller) -> bool {
-	return caller.kind == .UI && caller.tab_id == 0 && caller.job_run == 0 && caller.mod_id == "" && !caller.claude
+// control (.Control), scripts (.Script), internal (.Internal), zero (.None), AND remote hubs.
+loop_owner_caller_ok :: proc(caller: Caller, caller_resolved := false) -> bool {
+	is_hub := caller_resolved ? caller.hub : caller_from_hub(caller)
+	return caller.kind == .UI && caller.tab_id == 0 && caller.job_run == 0 && caller.mod_id == "" && !caller.claude && !is_hub
 }
 
-loop_owner_actor :: proc(caller: Caller) -> string {
-	if caller_from_web(caller) do return "user (phone)"
-	if caller_from_hub(caller) do return "user (hub)"
+loop_owner_actor :: proc(caller: Caller, caller_resolved := false) -> string {
+	is_web := caller_resolved ? caller.web : caller_from_web(caller)
+	if is_web do return "user (phone)"
+	is_hub := caller_resolved ? caller.hub : caller_from_hub(caller)
+	if is_hub do return "user (hub)"
 	return "user (mac)"
 }
 
@@ -287,7 +290,7 @@ loop_git_remote_origin :: proc(cwd: string, allocator := context.temp_allocator)
 	return strings.clone(s, allocator), true
 }
 
-@(private = "file")
+@(private = "package")
 loop_git_default_base :: proc(cwd: string, allocator := context.temp_allocator) -> string {
 	out, ok := git_run(cwd, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
 	if !ok do return ""
@@ -317,6 +320,7 @@ loop_repo_resolve :: proc(
 	projects: []Project = nil,
 	remote_fn: Loop_Remote_Fn = nil,
 	allocator := context.temp_allocator,
+	projects_snapshot := false,
 ) -> (resolved: Loop_Resolved_Repo, reason: string) {
 	key := strings.trim_space(repo_key)
 	if key == "" do return {}, "Continue on Mac: finding has no registered repository"
@@ -332,7 +336,7 @@ loop_repo_resolve :: proc(
 		return {}, "Continue on Mac: invalid repository name"
 	}
 
-	list := projects != nil ? projects : state.projects[:]
+	list := (projects_snapshot || projects != nil) ? projects : state.projects[:]
 	get_remote := remote_fn
 	if get_remote == nil do get_remote = loop_git_remote_origin
 
@@ -860,7 +864,12 @@ loop_gh_env :: proc(allocator := context.temp_allocator) -> []string {
 			}
 		}
 	}
-	append(&out, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1", "GIT_TERMINAL_PROMPT=0", "NO_COLOR=1")
+	append(&out,
+		strings.clone("GH_HOST=github.com", allocator),
+		strings.clone("GH_PROMPT_DISABLED=1", allocator),
+		strings.clone("GIT_TERMINAL_PROMPT=0", allocator),
+		strings.clone("NO_COLOR=1", allocator),
+	)
 	return out[:]
 }
 
@@ -1276,11 +1285,12 @@ loop_gh_probe_pr :: proc(
 	pr_number: int,
 	now: i64,
 	allocator := context.temp_allocator,
+	gh_env: []string = nil,
 ) -> (live: Loop_PR_Live_State, err: string) {
 	if !loop_github_owner_repo_ok(repo.owner_repo) || pr_number <= 0 {
 		return {}, "invalid repository or PR number"
 	}
-	env := loop_gh_env(context.temp_allocator)
+	env := gh_env != nil ? gh_env : loop_gh_env(context.temp_allocator)
 	gh_get :: proc(env: []string, endpoint: string, accept_header := "") -> (string, Run_Status) {
 		argv := make([dynamic]string, 0, 8, context.temp_allocator)
 		append(&argv, "gh", "api", "--hostname", "github.com", "--method", "GET")
@@ -1354,11 +1364,12 @@ loop_gh_merge_pr :: proc(
 	pr_number: int,
 	head_sha: string,
 	allocator := context.temp_allocator,
+	gh_env: []string = nil,
 ) -> Loop_Merge_Exec_Result {
 	if !loop_github_owner_repo_ok(repo.owner_repo) || pr_number <= 0 || !loop_merge_sha_full(head_sha) {
 		return {status = .Refused, error = "invalid merge parameters"}
 	}
-	env := loop_gh_env(context.temp_allocator)
+	env := gh_env != nil ? gh_env : loop_gh_env(context.temp_allocator)
 	argv := []string{
 		"gh", "pr", "merge",
 		fmt.tprintf("%d", pr_number),
@@ -1691,8 +1702,11 @@ loop_merge_preview_issue :: proc(
 	projects: []Project = nil,
 	remote_fn: Loop_Remote_Fn = nil,
 	allocator := context.temp_allocator,
+	caller_resolved := false,
+	gh_env: []string = nil,
+	cancelled: ^bool = nil,
 ) -> Loop_Merge_Preview_Result {
-	if !loop_owner_caller_ok(caller) {
+	if !loop_owner_caller_ok(caller, caller_resolved) {
 		return {gate = loop_gate_mac("Continue on Mac: only the owner on Mac or paired phone may preview a merge", nil, allocator)}
 	}
 	now_probe := now_override > 0 ? now_override : loop_now()
@@ -1728,7 +1742,7 @@ loop_merge_preview_issue :: proc(
 		}
 	}
 
-	resolved, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator)
+	resolved, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator, projects_snapshot = caller_resolved)
 	if rerr != "" {
 		return {gate = loop_gate_mac(rerr, nil, allocator)}
 	}
@@ -1736,9 +1750,13 @@ loop_merge_preview_issue :: proc(
 		return {gate = loop_gate_mac("Continue on Mac: repository default base branch is unknown", nil, allocator)}
 	}
 
-	probe := probe_fn
-	if probe == nil do probe = loop_gh_probe_pr
-	live, perr := probe(resolved, a.pr.number, now_probe, allocator)
+	live: Loop_PR_Live_State
+	perr: string
+	if probe_fn != nil {
+		live, perr = probe_fn(resolved, a.pr.number, now_probe, allocator)
+	} else {
+		live, perr = loop_gh_probe_pr(resolved, a.pr.number, now_probe, allocator, gh_env = gh_env)
+	}
 	if perr != "" {
 		return {gate = loop_gate_mac(fmt.tprintf("Continue on Mac: %s", perr), nil, allocator)}
 	}
@@ -1764,6 +1782,9 @@ loop_merge_preview_issue :: proc(
 	}
 	if loop_merge_has_pending_locked(f.id, a.n) {
 		return {gate = loop_gate_mac("Continue on Mac: previous merge outcome is unresolved", nil, allocator), live = live}
+	}
+	if cancelled != nil && sync.atomic_load(cancelled) {
+		return {gate = loop_gate_mac("Continue on Mac: request cancelled", nil, allocator), live = live}
 	}
 	f_now, fnok := loop_finding_get(finding_id, context.temp_allocator)
 	if !fnok || f_now.v != f.v {
@@ -1802,7 +1823,7 @@ loop_merge_preview_issue :: proc(
 		state        = "preview",
 		token_spent  = false,
 		preview      = pv,
-		requested_by = loop_owner_actor(caller),
+		requested_by = loop_owner_actor(caller, caller_resolved),
 	}
 
 	list := make([]Loop_Merge_Intent, len(loop_merge_store.snap.intents) + 1, context.temp_allocator)
@@ -1848,20 +1869,23 @@ loop_merge_confirm_execute :: proc(
 	projects: []Project = nil,
 	remote_fn: Loop_Remote_Fn = nil,
 	allocator := context.temp_allocator,
+	caller_resolved := false,
+	gh_env: []string = nil,
+	cancelled: ^bool = nil,
 ) -> Loop_Merge_Confirm_Result {
 	fail_res :: proc(reason: string, tok: string, protected: []string = nil, allocator := context.temp_allocator) -> Loop_Merge_Confirm_Result {
 		g := loop_gate_mac(reason, protected, allocator)
 		return {ok = false, gate = g, intent_id = strings.clone(tok, allocator), error = g.reason}
 	}
 
-	if !loop_owner_caller_ok(caller) {
+	if !loop_owner_caller_ok(caller, caller_resolved) {
 		return fail_res("Continue on Mac: only the owner on Mac or paired phone may confirm a merge", merge_token, nil, allocator)
 	}
 	if !loop_merge_token_ok(merge_token) {
 		return fail_res("Continue on Mac: invalid merge confirmation token", merge_token, nil, allocator)
 	}
 	now_start := now_override > 0 ? now_override : loop_now()
-	actor := loop_owner_actor(caller)
+	actor := loop_owner_actor(caller, caller_resolved)
 
 	// Helper to persist a terminal state update for merge_token under mutex (constant-time lookup).
 	mark_failed_locked :: proc(tok, actor, err_msg: string, now: i64) {
@@ -1940,7 +1964,7 @@ loop_merge_confirm_execute :: proc(
 	}
 
 	// Phase 2: Resolve repo & perform fresh live probe AT ACTION TIME (outside mutex).
-	resolved, rerr := loop_repo_resolve(repo_name, projects, remote_fn, context.temp_allocator)
+	resolved, rerr := loop_repo_resolve(repo_name, projects, remote_fn, context.temp_allocator, projects_snapshot = caller_resolved)
 	if rerr != "" {
 		now_fail := now_override > 0 ? now_override : loop_now()
 		sync.guard(&loop_merge_store.mu)
@@ -1956,9 +1980,13 @@ loop_merge_confirm_execute :: proc(
 		return fail_res("Continue on Mac: repository default base branch is unknown", merge_token, nil, allocator)
 	}
 
-	probe := probe_fn
-	if probe == nil do probe = loop_gh_probe_pr
-	live, perr := probe(resolved, pv_snap.pr_number, now_start, context.temp_allocator)
+	live: Loop_PR_Live_State
+	perr: string
+	if probe_fn != nil {
+		live, perr = probe_fn(resolved, pv_snap.pr_number, now_start, context.temp_allocator)
+	} else {
+		live, perr = loop_gh_probe_pr(resolved, pv_snap.pr_number, now_start, context.temp_allocator, gh_env = gh_env)
+	}
 	if perr != "" {
 		now_fail := now_override > 0 ? now_override : loop_now()
 		sync.guard(&loop_merge_store.mu)
@@ -1986,6 +2014,9 @@ loop_merge_confirm_execute :: proc(
 			return fail_res("Continue on Mac: previous merge outcome is unresolved", merge_token, nil, allocator)
 		}
 
+		if cancelled != nil && sync.atomic_load(cancelled) {
+			return fail_res("Continue on Mac: request cancelled", merge_token, nil, allocator)
+		}
 		f_now, fok := loop_finding_get(finding_id, context.temp_allocator)
 		if !fok || f_now.v != finding_v {
 			mark_failed_locked(merge_token, actor, "finding changed before merge", now_phase3)
@@ -2016,9 +2047,12 @@ loop_merge_confirm_execute :: proc(
 	}
 
 	// Phase 4: Execute merge (outside mutex). Intent is ALREADY durably "pending" & spent on disk.
-	do_merge := merge_fn
-	if do_merge == nil do do_merge = loop_gh_merge_pr
-	exec_res := do_merge(resolved, pv_snap.pr_number, pv_snap.head_sha, context.temp_allocator)
+	exec_res: Loop_Merge_Exec_Result
+	if merge_fn != nil {
+		exec_res = merge_fn(resolved, pv_snap.pr_number, pv_snap.head_sha, context.temp_allocator)
+	} else {
+		exec_res = loop_gh_merge_pr(resolved, pv_snap.pr_number, pv_snap.head_sha, context.temp_allocator, gh_env = gh_env)
+	}
 	now_phase4 := now_override > 0 ? now_override : loop_now()
 
 	// Treat a .Merged claim without a valid full 40-hex merged_sha as Ambiguous!

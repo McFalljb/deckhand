@@ -377,12 +377,76 @@ export function sha256Hex(s: string): string {
 }
 
 export const findingLabels = new Map([
-  ["later", "Later"], ["not_this", "Not this"], ["restore", "Restore"], ["keep", "Keep"], ["untracked", "End tracking"],
+  ["fix", "Fix it"],
+  ["stop", "Stop"],
+  ["merge_preview", "Review & Merge"],
+  ["revert", "Revert"],
+  ["later", "Later"],
+  ["not_this", "Not this"],
+  ["restore", "Restore"],
+  ["keep", "Keep"],
+  ["untracked", "End tracking"],
 ]);
 
 // Mirror Core's restricted PR grammar; never resolve an arbitrary stored URL against this page.
-export function findingDiff(pr: AtlasWireFixPR): string {
+export function findingDiff(pr: Pick<AtlasWireFixPR, "url" | "number">): string {
   const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,9})$/.exec(pr.url);
   if (!m || m[0] !== pr.url || [m[1], m[2]].some((s) => s === "." || s === "..") || !pr.number || Number(m[3]) !== pr.number) return "";
   return pr.url + "/files";
+}
+
+export function findingShortSha(sha?: string): string {
+  if (!sha) return "";
+  return sha.length > 12 ? sha.slice(0, 12) : sha;
+}
+
+export function findingMsDelta(ms: number): string {
+  const sign = ms > 0 ? "+" : "";
+  if (Math.abs(ms) >= 1000) return `${sign}${(ms / 1000).toFixed(1)}s`;
+  return `${sign}${ms}ms`;
+}
+
+export function findingWindowText(w: { hits: number; opportunities: number; log_ms_mean?: number }): string {
+  if (w.log_ms_mean && w.log_ms_mean > 0) return `${w.hits}/${w.opportunities} (log-ms ${w.log_ms_mean.toFixed(2)})`;
+  if (w.opportunities > 0) return `${w.hits}/${w.opportunities} (${((w.hits * 1000) / w.opportunities).toFixed(1)}/1k)`;
+  return `${w.hits}/${w.opportunities}`;
+}
+
+export function findingReasonIsStale(reason?: string): boolean {
+  const low = String(reason || "").toLowerCase();
+  return low.includes("changed since you looked") ||
+    low.includes("finding changed during preview") ||
+    low.includes("finding changed since preview");
+}
+
+export function findingContinueOnMacLine(reason?: string): string {
+  const trimmed = String(reason || "").trim();
+  if (!trimmed) return "Continue on Mac: merge preview is not eligible";
+  if (trimmed.toLowerCase().startsWith("continue on mac:")) return trimmed;
+  return `Continue on Mac: ${trimmed}`;
+}
+
+export interface AtlasHarnessSession {
+  serial: number;
+  pending: Set<string>;
+  reload: Set<() => void>;
+  disarm: Set<() => void>;
+  redraw: Set<() => void>;
+}
+
+const harnessSessions = new WeakMap<object, AtlasHarnessSession>();
+
+export function getAtlasHarnessSession(link: object, serial: number): AtlasHarnessSession {
+  let s = harnessSessions.get(link);
+  if (!s || s.serial !== serial) {
+    s = {
+      serial,
+      pending: new Set(),
+      reload: new Set(),
+      disarm: new Set(),
+      redraw: new Set(),
+    };
+    harnessSessions.set(link, s);
+  }
+  return s;
 }

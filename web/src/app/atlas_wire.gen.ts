@@ -1667,6 +1667,11 @@ export interface AtlasWireFixLive {
   at: number;
   verified: boolean;
   how: string;
+  installed_at?: number;
+  loaded_at?: number;
+  exposed_at?: number;
+  runtime_id?: string;
+  commit_sha?: string;
 }
 
 export interface AtlasWireFixWindow {
@@ -1674,6 +1679,7 @@ export interface AtlasWireFixWindow {
   to: number;
   hits: number;
   opportunities: number;
+  log_ms_mean?: number;
 }
 
 export interface AtlasWireFixVerdict {
@@ -1681,12 +1687,22 @@ export interface AtlasWireFixVerdict {
   why: string;
   post: AtlasWireFixWindow;
   at: number;
+  has_control?: boolean;
+  control_post?: AtlasWireFixWindow;
+  adjusted_delta_per_1k?: number;
+  agent_wait_ms_delta?: number;
+  owner_time_ms_delta?: number;
 }
 
 export interface AtlasWireFixOutcome {
   pre: AtlasWireFixWindow;
   frozen_at: number;
   verdicts: AtlasWireFixVerdict[];
+  repro_checked?: boolean;
+  repro_passed?: boolean;
+  repro_at?: number;
+  has_control?: boolean;
+  control_pre?: AtlasWireFixWindow;
 }
 
 export interface AtlasWireFixDecision {
@@ -1720,6 +1736,54 @@ export interface AtlasWireFinding {
   history: AtlasWireFindingEvent[];
   status: string;
   group: string; // active | put_off | dismissed | done
-  actions: string[]; // later | not_this | restore | keep | untracked
+  actions: string[]; // fix | stop | merge_preview | revert | later | not_this | restore | keep | untracked
   merge_ready_reason: string; // blocker for an open attempt, otherwise empty
+  lane_phase?: string; // preparing | running | pr_open | stopped | failed | done
+  lane_blocker?: string;
+  lane_worktree?: string;
+  lane_branch?: string;
+}
+
+// ---- loop_finding_fix, loop_finding_merge_preview, loop_finding_merge_confirm ----
+
+export interface AtlasWireLoopFixResult {
+  finding_id: string;
+  attempt_n?: number;
+  action: string; // fix | revert | stop
+  phase: string; // preparing | running | pr_open | stopped | failed | done
+  branch?: string;
+  worktree_path?: string;
+  pr_number?: number;
+  pr_url?: string;
+  blocker?: string;
+}
+
+export interface AtlasWireLoopMergePreview {
+  outcome: string; // preview_ready | continue_on_mac
+  reason?: string;
+  continue_on_mac?: boolean;
+  merge_token?: string; // populated ONLY when outcome == "preview_ready"
+  repo?: string;
+  pr_number?: number;
+  pr_url?: string;
+  diff_url?: string;
+  base_ref?: string;
+  base_sha?: string;
+  head_sha?: string;
+  additions?: number;
+  deletions?: number;
+  files?: string[];
+  ci_state?: string;
+  review_decision?: string;
+  revert?: boolean;
+  reverts_sha?: string;
+  expires_at?: number;
+}
+
+export interface AtlasWireLoopMergeConfirm {
+  ok: boolean;
+  status: string; // merged | refused | ambiguous
+  merged_sha?: string;
+  reason?: string;
+  continue_on_mac?: boolean;
 }

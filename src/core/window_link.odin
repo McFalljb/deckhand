@@ -403,6 +403,7 @@ core_detach_window :: proc(keep_transport := false) {
 	for req_id in gone_following {
 		atlas_problems_cancel(req_id, "the requester's connection closed")
 		memory_query_cancel(req_id, "the requester's connection closed")
+		loop_rpc_cancel(req_id, "the requester's connection closed")
 	}
 	tab_host_detached() // what the window owed ends: no_window (tabhost_route.odin)
 }

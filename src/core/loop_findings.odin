@@ -1337,7 +1337,7 @@ loop_pr_diff_url :: proc(url: string, number: int) -> string {
 }
 
 @(private = "file")
-loop_finding_wire :: proc(all: []Finding, i: int) -> Atlas_Wire_Finding {
+loop_finding_wire :: proc(all: []Finding, i: int, lanes: []Loop_Fix_Job = nil) -> Atlas_Wire_Finding {
 	f := all[i]
 	s := loop_fix_status(f)
 	w := Atlas_Wire_Finding{
@@ -1351,28 +1351,128 @@ loop_finding_wire :: proc(all: []Finding, i: int) -> Atlas_Wire_Finding {
 		history = make([]Atlas_Wire_Finding_Event, len(f.history), context.temp_allocator),
 	}
 	for e, j in f.history do w.history[j] = {e.at, e.what, e.by}
-	window :: proc(x: Fix_Window) -> Atlas_Wire_Fix_Window {return {x.from, x.to, x.hits, x.opportunities}}
+	window :: proc(x: Fix_Window) -> Atlas_Wire_Fix_Window {return {x.from, x.to, x.hits, x.opportunities, x.log_ms_mean}}
 	for a, j in f.attempts {
 		p := a.pr
 		if loop_pr_diff_url(p.url, p.number) == "" do p.url = ""
 		vs := make([]Atlas_Wire_Fix_Verdict, len(a.outcome.verdicts), context.temp_allocator)
-		for v, k in a.outcome.verdicts do vs[k] = {v.verdict, v.why, window(v.post), v.at}
+		for v, k in a.outcome.verdicts {
+			vs[k] = {
+				verdict               = v.verdict,
+				why                   = v.why,
+				post                  = window(v.post),
+				at                    = v.at,
+				has_control           = v.has_control,
+				control_post          = window(v.control_post),
+				adjusted_delta_per_1k = v.adjusted_delta_per_1k,
+				agent_wait_ms_delta   = v.agent_wait_ms_delta,
+				owner_time_ms_delta   = v.owner_time_ms_delta,
+			}
+		}
 		w.attempts[j] = {
 			n = a.n, revert = a.revert, reverts = a.reverts, started_at = a.started_at, ended_at = a.ended_at, end = a.end,
 			pr = {p.number, p.url, p.head_sha, p.size_known, p.additions, p.deletions, p.ci, p.ci_sha, p.review, p.review_sha},
-			merged_sha = a.merged_sha, merged_at = a.merged_at, live = {a.live.at, a.live.verified, a.live.how},
-			outcome = {window(a.outcome.pre), a.outcome.frozen_at, vs},
+			merged_sha = a.merged_sha, merged_at = a.merged_at,
+			live = {
+				at           = a.live.at,
+				verified     = a.live.verified,
+				how          = a.live.how,
+				installed_at = a.live.installed_at,
+				loaded_at    = a.live.loaded_at,
+				exposed_at   = a.live.exposed_at,
+				runtime_id   = a.live.runtime_id,
+				commit_sha   = a.live.commit_sha,
+			},
+			outcome = {
+				pre           = window(a.outcome.pre),
+				frozen_at     = a.outcome.frozen_at,
+				verdicts      = vs,
+				repro_checked = a.outcome.repro_checked,
+				repro_passed  = a.outcome.repro_passed,
+				repro_at      = a.outcome.repro_at,
+				has_control   = a.outcome.has_control,
+				control_pre   = window(a.outcome.control_pre),
+			},
 		}
 	}
-	if loop_open_attempt(f) >= 0 {
+
+	// Project latest lane state (reconciling PR_Open if the matching attempt already ended).
+	open_idx := loop_open_attempt(f)
+	has_active_lane := false
+	active_lane_matches_open := false
+	have_latest_lane := false
+	#reverse for j in lanes {
+		if j.finding_id != f.id do continue
+		eff_phase := j.phase
+		eff_blocker := j.blocker
+		if eff_phase == .PR_Open {
+			for a in f.attempts {
+				if a.n != j.attempt_n do continue
+				switch a.end {
+				case "merged":
+					eff_phase = .Done
+				case "stopped":
+					eff_phase = .Stopped
+				case "failed", "closed":
+					eff_phase = .Failed
+					if eff_blocker == "" do eff_blocker = fmt.tprintf("attempt %s", a.end)
+				}
+				break
+			}
+		}
+		is_active := eff_phase == .Preparing || eff_phase == .Running || eff_phase == .PR_Open
+		if is_active {
+			has_active_lane = true
+			if open_idx >= 0 && f.attempts[open_idx].n == j.attempt_n {
+				active_lane_matches_open = true
+			}
+		}
+		if !have_latest_lane {
+			have_latest_lane = true
+			w.lane_phase = loop_fix_phase_name(eff_phase)
+			w.lane_blocker = eff_blocker
+			w.lane_worktree = j.worktree_path
+			w.lane_branch = j.branch
+		}
+	}
+
+	actions := make([dynamic]string, context.temp_allocator)
+	if open_idx >= 0 {
 		w.merge_ready_reason = loop_fix_merge_ready(f)
+		a := f.attempts[open_idx]
+		if a.pr.number > 0 && loop_pr_diff_url(a.pr.url, a.pr.number) != "" {
+			append(&actions, "merge_preview")
+		}
+		if active_lane_matches_open {
+			append(&actions, "stop")
+		}
+		w.actions = actions[:]
 		return w
 	}
+
+	// Execution actions ("fix", "revert") gated strictly by the write-side Loop_Start gate + repo + lane state.
+	now := loop_now()
+	if f.repo != "" && !has_active_lane {
+		if s == .Found || s == .Didnt_Help || s == .Regressed {
+			n := f
+			_, why := loop_apply(&n, Loop_Start{revert = false}, now)
+			if why == "" && loop_conflict(all[:i], n, n.id) == "" && loop_conflict(all[i + 1:], n, n.id) == "" {
+				append(&actions, "fix")
+			}
+		}
+		{
+			n := f
+			_, why := loop_apply(&n, Loop_Start{revert = true}, now)
+			if why == "" && loop_conflict(all[:i], n, n.id) == "" && loop_conflict(all[i + 1:], n, n.id) == "" {
+				append(&actions, "revert")
+			}
+		}
+	}
+
 	// Use the write-side gate itself. Loop_Decide replaces only the decision on the copy.
-	actions := make([dynamic]string, context.temp_allocator)
 	for kind in ([]string{"later", "not_this", "", "keep", "untracked"}) {
 		n := f
-		_, why := loop_apply(&n, Loop_Decide{kind = kind, reason = kind == "not_this" ? LOOP_REASONS[0] : ""}, loop_now())
+		_, why := loop_apply(&n, Loop_Decide{kind = kind, reason = kind == "not_this" ? LOOP_REASONS[0] : ""}, now)
 		if why != "" do continue
 		if kind == "" && (loop_conflict(all[:i], n, n.id) != "" || loop_conflict(all[i + 1:], n, n.id) != "") do continue
 		append(&actions, kind == "" ? "restore" : kind)
@@ -1382,6 +1482,8 @@ loop_finding_wire :: proc(all: []Finding, i: int) -> Atlas_Wire_Finding {
 }
 
 loop_findings_read :: proc(c: Loop_Findings_List, id := "") -> Result {
+	// Snapshot lanes BEFORE acquiring loop_store.mu to preserve canonical lock order (loop_fix_store -> loop_store).
+	lanes := loop_fix_lanes_list(context.temp_allocator)
 	sync.guard(&loop_store.mu)
 	loop_store_load_locked()
 	snap := loop_store.snap
@@ -1389,12 +1491,12 @@ loop_findings_read :: proc(c: Loop_Findings_List, id := "") -> Result {
 	if id != "" {
 		i := loop_find_locked(id)
 		if i < 0 do return fail("no such finding")
-		return {ok = true, data = strings.trim_space(json_store_encode(loop_finding_wire(snap.findings, i)))}
+		return {ok = true, data = strings.trim_space(json_store_encode(loop_finding_wire(snap.findings, i, lanes)))}
 	}
 	rows := make([dynamic]Atlas_Wire_Finding, 0, len(snap.findings), context.temp_allocator)
 	for f, i in snap.findings {
 		if c.case_id != "" && c.case_id != f.case_id || !c.include_closed && !loop_finding_open(f) do continue
-		append(&rows, loop_finding_wire(snap.findings, i))
+		append(&rows, loop_finding_wire(snap.findings, i, lanes))
 		if c.limit > 0 && len(rows) >= c.limit do break
 	}
 	return {ok = true, data = strings.trim_space(json_store_encode(Atlas_Wire_Findings_List{rows[:], LOOP_REASONS}))}

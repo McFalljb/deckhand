@@ -558,6 +558,18 @@ client_on_frames :: proc() {
 				delete(k, heap)
 				continue
 			}
+			if m.case_watch > 0 {
+				// Investigations require the live watch. A submitted save's reply
+				// belongs to its original watch, even after a list replacement.
+				watch := atlas_cases.watch.id
+				for &e in atlas_cases.invs {
+					if e.phase == .Done && e.fix_capture != 0 && e.async.active && e.async.req_id == m.id && e.async.sock == rawptr(client.sock) {
+						watch = e.fix_watch
+						break
+					}
+				}
+				if !client_separate() || m.case_watch != watch do m.result = {error = "Observation changed. Refresh Cases and try again."}
+			}
 			r := core.result_clone(m.result, heap)
 			if old, had := client.results[m.id]; had {
 				core.result_free(old)

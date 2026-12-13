@@ -191,6 +191,7 @@ Atlas_Hit_Kind :: enum u8 {
 	// Insights & Problems › Cases (ui_atlas_cases.odin, ui_atlas_fix_session.odin; idx = the Case's index in atlas_cases.list.cases)
 	Case_Investigate,
 	Case_Investigate_Fix,
+	Case_Admit,
 	Case_Mute,
 	Case_Unmute,
 	Case_Issue_Draft,

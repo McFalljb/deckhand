@@ -1726,7 +1726,10 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 		testing.expect_value(t, ig.finding.fix.content, "Check agents/ too.")
 		testing.expect_value(t, ig.finding.evidence_refs[0].verified, true)
 		testing.expect_value(t, ig.routing.outcome, "staged")
+		testing.expect_value(t, ig.admit_token, 0)
 	}
+	_ = wire_check(t, "private case.finished", `{"admit_token":71,"case_id":"case_err_0123456789ab","problem_id":"","finding":{"verdict":"real_problem","summary":"Missing file","cause":"Wrong location","confidence":"high","evidence_refs":[],"fix":{"kind":"fix_brief","target":"","op":"","trigger_kind":"","trigger_key":"","content":"Check the path"}},
+		"routing":{"outcome":"unverified","kind":"","proposal_id":"","note":""},"finding_json_path":"","finding_md_path":"","run_dir":"","input_tokens":0,"output_tokens":0,"tokens":0,"verified_citations":0,"total_citations":0}`, &ig, &marks)
 
 	fl: Atlas_Wire_Findings_List
 	_ = wire_check(t, "loop_findings_list", `{"reasons":["wrong_repo"],"findings":[{

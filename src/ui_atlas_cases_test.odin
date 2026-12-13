@@ -351,6 +351,7 @@ cases_investigate_queued_then_finished :: proc(t: ^testing.T) {
 	shown := ct_render()
 	for s in ([]string{"Real problem", "high confidence", "pi drops custom agents", "Cause: the loader lists 4 roles", "Verified evidence:", "sess_8879d3a3#14", "1 of 2 citations", "load every role", "Sent to Inbox for your approval (fix_brief).", "Open finding"}) do testing.expectf(t, strings.contains(shown, s), "finding: %q", s)
 	testing.expect(t, !strings.contains(shown, "sess_00000000"), "an unverified citation is not shown as evidence")
+	testing.expect(t, !ct_found("atlas_case_admit", 0), "ordinary Investigate never offers admission")
 	testing.expect(t, strings.contains(toast.text, "Real problem"), toast.text)
 
 	// a refused one says why
@@ -2057,6 +2058,121 @@ cases_fix_investigation_is_private_and_transient :: proc(t: ^testing.T) {
 	atlas_cases.invs[1].phase = .Queued
 	ct_send(&h, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":92,"result":{{"ok":false,"error":"uncited"}}}}`, atlas_cases.watch.id))
 	testing.expect(t, ct_none(&h, "atlas_cases_list") && strings.contains(ct_render(), "Scoped diagnosis"), "failure invalidated a completed sibling")
+	testing.expect(t, !ct_found("atlas_case_admit", 0), "older Core: no token")
+	// Without a separate Core even a token alone must never select ordinary Investigate.
+	client.sock = nil
+	a: Client_Async
+	_, ready, why := client_async_start(&a, core.Atlas_Investigate{case_id = "case_err_000000000001"}, admit_token = 73)
+	client.sock = &h.sock_win
+	testing.expect(t, !ready && !a.active && why == LOST_NOTE)
+	for trial, j in ([]string{"nothing_to_do", "benign", "revision", "expire", "reconnect", "wrong watch", "refuse", "save", "offer", "burst", "sibling", "watch", "lost", "timeout", "focus"}) {
+		tick = fresh(&h, 6)
+		watch := atlas_cases.watch.id
+		rid := 101 + j
+		atlas_cases_click({what = .Case_Investigate_Fix, idx = 0, uval = atlas_cases.revision})
+		id, _ = ct_cmd(&h, "case.investigate")
+		if !testing.expectf(t, id != "", "missing investigation: %s", trial) do return
+		if trial == "wrong watch" {
+			ct_send(&h, fmt.tprintf(`{{"type":"case.result","watch":%d,"id":%q,"request_id":%d,"result":{{"ok":true,"pending":true}}}}`, watch+1, id, rid))
+			testing.expect(t, atlas_cases.invs[0].phase == .Failed, "a mismatched investigation reply cannot queue a run")
+			continue
+		}
+		ct_reply(&h, id, `"ok":true,"pending":true`, u64(rid))
+		verdict := trial == "benign" ? trial : "real_problem"
+		kind := trial == "nothing_to_do" ? trial : "fix_brief"
+		ct_send(&h, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":%d,"result":{{"ok":true,"data":{{"case_id":"case_err_000000000001","admit_token":73,"finding":{{"verdict":%q,"summary":"Diagnosis","fix":{{"kind":%q,"content":"Suggestion"}}}},"routing":{{"outcome":"unverified"}}}}}}}}`, watch, rid, verdict, kind))
+		shown = ct_render()
+		if trial == "nothing_to_do" || trial == "benign" {
+			testing.expect(t, !ct_found("atlas_case_admit", 0) && strings.contains(shown, "Diagnosis"))
+			continue
+		}
+		if !testing.expectf(t, ct_found("atlas_case_admit", 0) && strings.contains(shown, "Save as Finding"), "missing action: %s", shown) do return
+		click := Hit_Atlas{what = .Case_Admit, idx = 0, sub = rid, uval = atlas_cases.revision}
+		stale := click
+		stale.uval -= 1
+		atlas_cases_click(stale)
+		stale = click
+		stale.sub -= 1
+		atlas_cases_click(stale)
+		testing.expect(t, ct_none(&h, "case.admit"), "no automatic or stale admission")
+		if trial == "revision" || trial == "expire" || trial == "reconnect" {
+			if trial == "revision" do atlas_cases.revision += 1
+			if trial == "expire" do atlas_cases.list.observed_at -= 901
+			if trial == "reconnect" do atlas_cases_reattached()
+			_ = atlas_cases_tick()
+			atlas_cases_click(click)
+			testing.expect(t, atlas_cases.invs[0].result.admit_token == 0 && ct_none(&h, "case.admit"))
+			continue
+		}
+		if !testing.expectf(t, ct_tab_to(click), "Tab missed Save as Finding: %s", trial) do return
+		if trial == "focus" {
+			// A restarted Core can reuse the run id on another Case. The
+			// previous layout's keyboard focus must not become its consent.
+			atlas_cases_reattached()
+			_ = fresh(&h, 6)
+			atlas_cases_click({what = .Case_Investigate_Fix, idx = 1, uval = atlas_cases.revision})
+			id, _ = ct_cmd(&h, "case.investigate")
+			ct_reply(&h, id, `"ok":true,"pending":true`, u64(rid))
+			ct_send(&h, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":%d,"result":{{"ok":true,"data":{{"case_id":"case_err_000000000002","admit_token":74,"finding":{{"verdict":"real_problem","fix":{{"kind":"fix_brief","content":"Another change"}}}},"routing":{{"outcome":"unverified"}}}}}}}}`, atlas_cases.watch.id, rid))
+			_ = ct_render()
+			testing.expect(t, ct_found("atlas_case_admit", 1) && ct_key(.SPACE) && ct_none(&h, "case.admit") && !atlas_cases.kbd.has, "focus transferred to another Case after restart")
+			continue
+		}
+		testing.expect(t, ct_key(trial == "save" ? .SPACE : .ENTER))
+		id, payload = ct_cmd(&h, "case.admit")
+		atlas_cases_click(click)
+		if !testing.expectf(t, id != "" && payload == core.window_msg_case_admit(id, "case_err_000000000001", watch, tick, 73) && ct_none(&h, "case.admit"), "single flight: %s", payload) do return
+		result := trial == "refuse" ? `"ok":false,"error":"Finding already exists"` : `"ok":true,"data":{"case_id":"case_err_000000000001","finding_id":"f_0123456789ab"}`
+		reply := fmt.tprintf(`{{"type":"case.result","id":%q,"watch":%d,"result":{{%s}}}}`, id, watch, result)
+		offer := fmt.tprintf(`{{"type":"case.offer","watch":%d,"nonce":1}}`, watch)
+		switch trial {
+		case "offer": ct_send(&h, offer)
+		case "burst":
+			// One receive turn: the success is buffered before the new offer.
+			_ = cw.sock_send(&h.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)reply)
+			ct_send(&h, offer)
+		case "sibling":
+			atlas_cases_click({what = .Case_Investigate, idx = 1})
+			sibling, _ := ct_cmd(&h, "atlas_investigate")
+			testing.expect(t, sibling != "")
+			ct_reply(&h, sibling, `"ok":false,"error":"busy"`)
+		case "watch":
+			_ = fresh(&h, 6)
+			testing.expect(t, watch != atlas_cases.watch.id)
+		case "lost", "timeout":
+			if trial == "lost" do client.lost = true
+			else do atlas_cases.invs[0].async.sent_at = time.tick_add(time.tick_now(), -ATLAS_ACTION_TIMEOUT)
+			_ = atlas_page_tick()
+			client.lost = false
+			if trial == "timeout" do ct_send(&h, reply) // late success must be ignored
+			unconfirmed :: "Save not confirmed. Refresh Findings to check."
+			testing.expectf(t, !atlas_cases.invs[0].async.active && atlas_cases.invs[0].err == unconfirmed && strings.contains(ct_render(), unconfirmed) && ct_none(&h, "loop_findings_list"), "%s: missing unconfirmed-save warning", trial)
+			continue
+		}
+		if trial != "burst" {
+			testing.expectf(t, strings.contains(ct_render(), "Saving Finding…"), "%s: lost in-flight save", trial)
+			ct_send(&h, reply)
+		}
+		shown = ct_render()
+		testing.expect(t, !ct_found("atlas_case_admit", 0))
+		if trial == "refuse" {
+			testing.expect(t, ct_none(&h, "loop_findings_list") && !strings.contains(shown, "Saved as Finding"))
+			testing.expect(t, strings.contains(shown, "Finding already exists") && strings.contains(shown, "Diagnosis"))
+			continue
+		}
+		confirmed :: "Saved as Finding f_0123456789ab"
+		read, _ := ct_cmd(&h, "loop_findings_list")
+		testing.expectf(t, read != "" && atlas_cases.invs[0].admitted_finding_id == "f_0123456789ab" && strings.contains(shown, confirmed) && !strings.contains(shown, "not tracked"), "%s: missing confirmation or Findings refresh", trial)
+		if read != "" do ct_reply(&h, read, `"ok":true,"data":{"findings":[]}`)
+		if trial == "save" {
+			atlas_cases.list.observed_at -= 901
+			_ = atlas_page_tick()
+			testing.expect(t, strings.contains(ct_render(), confirmed) && atlas_cases.invs[0].phase == .Done, "expiry turned a saved Finding into a failure")
+			_ = fresh(&h, 6)
+			shown = ct_render()
+			testing.expect(t, strings.contains(shown, confirmed) && !strings.contains(shown, "Observation changed") && !strings.contains(shown, "Diagnosis"), "refresh must preserve only the receipt, not stale evidence")
+		}
+	}
 	_ = fresh(&h, 4)
 	testing.expect(t, !strings.contains(ct_render(), "Scoped diagnosis"))
 	old.uval = atlas_cases.revision

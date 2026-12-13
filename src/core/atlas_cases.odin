@@ -454,6 +454,7 @@ atlas_cases_io_counts_for_test :: proc() -> (reads, writes: int) {
 
 @(private = "package")
 atlas_cases_reset_for_test :: proc() {
+	investigate_fix_forget()
 	atlas_fix_watch_db(nil, 0, 0)
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)

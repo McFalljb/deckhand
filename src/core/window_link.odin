@@ -112,6 +112,7 @@ Window_Link :: struct {
 	subscribed: bool,
 	held_off:   bool, // test mode over core.sock: detach_window's window plays gone, its link kept for the script (script_core_line)
 	case_reject_sent: Maybe(i64), // nil until the first explicit native request
+	fix_offers: [dynamic]^Investigate_Fix_Offer, // core thread only; owned by the current watch
 	case_watch: struct {
 		visible_serial: u64, // only after this window explicitly reported hidden:false
 		nonce: i64, // belongs to the connection; replacing or cancelling a watch never resets it
@@ -210,6 +211,41 @@ Atlas_Fix_Request :: struct {
 
 @(private = "package")
 atlas_fix_mount: u64 // atomic: worker checks revocation without dereferencing a window
+
+// Like link.following, these offers are accessed only on the core thread.
+// At most one per Case, and only for this native connection and mount.
+@(private = "package")
+investigate_fix_forget :: proc(cid := "") {
+	if link == nil do return
+	if cid == "" {
+		for p in link.fix_offers do investigate_fix_offer_free(p)
+		delete(link.fix_offers)
+		link.fix_offers = nil
+		return
+	}
+	for p, i in link.fix_offers do if p.candidate.case_id == cid {
+		unordered_remove(&link.fix_offers, i)
+		investigate_fix_offer_free(p)
+		return
+	}
+}
+
+@(private = "package")
+link_fix_offer :: proc(p: ^Investigate_Fix_Offer, id: u64) -> u64 {
+	if !atlas_fix_native_current(p.check.fix) || id not_in link.following || len(link.fix_offers) >= ATLAS_CASES_MAX_CASES {
+		investigate_fix_offer_free(p)
+		return 0
+	}
+	if link.fix_offers == nil do link.fix_offers = make([dynamic]^Investigate_Fix_Offer, runtime.heap_allocator())
+	append(&link.fix_offers, p)
+	return p.token
+}
+
+@(private = "file")
+atlas_fix_mount_bump :: proc() -> u64 {
+	investigate_fix_forget()
+	return sync.atomic_add(&atlas_fix_mount, 1) + 1
+}
 
 @(private = "package")
 atlas_fix_insights_tab :: proc() -> u64 {
@@ -325,7 +361,10 @@ window_link_orphans_for_test :: proc() -> int {return len(link_orphans)}
 // end (link_close_overflowed): the transport is closed, not freed, so its sends fail instead.
 core_detach_window :: proc(keep_transport := false) {
 	if link == nil do return
-	if core_separate && link.sock != nil && !link.hub && !link.web do atlas_case_reject()
+	if core_separate && link.sock != nil && !link.hub && !link.web {
+		atlas_fix_mount_bump()
+		atlas_case_reject()
+	}
 	heap := runtime.heap_allocator()
 	term_streams_window_gone() // its terminal streams end (term_stream.odin)
 	link_free_replies() // the delivered ones; the inbox may still hold the others
@@ -377,7 +416,7 @@ window_link_dirty :: proc() {
 	link.dirty = true
 	if link.case_watch.insights_tab != 0 && link.case_watch.insights_tab != atlas_fix_insights_tab() {
 		link.case_watch.insights_tab, link.case_watch.fix_revision = 0, 0
-		sync.atomic_add(&atlas_fix_mount, 1)
+		atlas_fix_mount_bump()
 	}
 }
 
@@ -454,6 +493,7 @@ window_link_flush :: proc(sweep := false) {
 		w := &link.case_watch
 		if w.id > 0 && link_case_visible() && atlas_learning_active() && !atlas_case_fallback_active() {
 			if capture := sync.atomic_load(&atlas_case_synced_ns); capture > max(w.capture, ns) {
+				investigate_fix_forget()
 				w.nonce += 1
 				w.capture, w.available, w.fix_revision = capture, true, 0
 				if !link_send(fmt.tprintf(`{{"v":%d,"type":"case.offer","watch":%d,"nonce":%d}}`, PROTOCOL_VERSION, w.id, w.nonce)) {
@@ -847,8 +887,19 @@ window_request_parse :: proc(text: string) -> (id: string, r: Window_Request, er
 }
 
 window_msg_case_fix :: proc(id, case_id: string, watch, capture: i64) -> string {
+	return window_msg_case_action("case.investigate", id, case_id, watch, capture, 0)
+}
+
+window_msg_case_admit :: proc(id, case_id: string, watch, capture: i64, token: u64) -> string {
+	return window_msg_case_action("case.admit", id, case_id, watch, capture, token)
+}
+
+@(private = "file")
+window_msg_case_action :: proc(kind, id, case_id: string, watch, capture: i64, token: u64) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"v":%d,"type":"case.investigate","watch":%d,"capture":%d,"id":`, PROTOCOL_VERSION, watch, capture)
+	fmt.sbprintf(&b, `{{"v":%d,"type":"%s","watch":%d,"capture":%d,`, PROTOCOL_VERSION, kind, watch, capture)
+	if kind == "case.admit" do fmt.sbprintf(&b, `"token":%d,`, token)
+	strings.write_string(&b, `"id":`)
 	json_quote(&b, id)
 	strings.write_string(&b, `,"case_id":`); json_quote(&b, case_id)
 	strings.write_byte(&b, '}')
@@ -1170,7 +1221,10 @@ window_link_fix_finished :: proc(ctx: ^Investigate_Async_Context, id: u64, res: 
 	if _, had := delete_key(&link.following, id); !had do return
 	text := link_fix_frame(id, ctx.fix.watch, res)
 	if res.ok {
-		if why := investigate_fix_check(ctx, final_use = true); why != "" do text = link_fix_frame(id, ctx.fix.watch, fail(ATLAS_FIX_STALE))
+		if why := investigate_fix_check(ctx, final_use = true); why != "" {
+			investigate_fix_forget(ctx.case_id)
+			text = link_fix_frame(id, ctx.fix.watch, fail(ATLAS_FIX_STALE))
+		}
 	}
 	if !atlas_case_window() || link.serial != ctx.fix.serial do return
 	if !link_send(text) do cw.sock_close(link.sock)
@@ -1244,7 +1298,7 @@ link_message :: proc(text: string) -> (command: bool) {
 			case Editor_Tab, Markdown_Tab, Browser_Tab: window_view_open(t.id, t.kind)
 			}
 		}
-	case "case.investigate":
+	case "case.investigate", "case.admit":
 		// Never encode this as a command: an older peer must not accidentally
 		// start the ordinary all-account investigation. Keep its authority gate.
 		command = true
@@ -1259,6 +1313,19 @@ link_message :: proc(text: string) -> (command: bool) {
 			link_reply_now(id, fail(ATLAS_FIX_STALE), 0)
 			return
 		}
+		if type == "case.admit" {
+			token := u64(obj["token"].(json.Integer) or_else 0)
+			res := fail(ATLAS_FIX_STALE)
+			for p, i in link.fix_offers {
+				if p.token != token || p.candidate.case_id != cid || p.check.fix != caller.case_fix do continue
+				unordered_remove(&link.fix_offers, i) // consume before any blocking work, even on refusal
+				res = investigate_fix_admit(p)
+				break
+			}
+			if atlas_case_window() && link.serial == caller.case_fix.serial && !link_send(link_fix_frame(0, caller.case_fix.watch, res, id)) do cw.sock_close(link.sock)
+			return
+		}
+		investigate_fix_forget(cid)
 		res, rid := inbox_run_now(Atlas_Investigate{case_id = cid}, caller)
 		if !atlas_case_window() || link.serial != caller.case_fix.serial do return
 		link_follow(res, rid)
@@ -1269,7 +1336,7 @@ link_message :: proc(text: string) -> (command: bool) {
 		watch := i64(obj["watch"].(json.Integer) or_else 0)
 		nonce := i64(obj["nonce"].(json.Integer) or_else -1)
 		if nonce == 0 && watch == link.case_watch.id {
-			sync.atomic_add(&atlas_fix_mount, 1)
+			atlas_fix_mount_bump()
 			link.case_watch.id, link.case_watch.available = 0, false
 		} else if nonce > 0 {
 			link_case_read(caller, watch, nonce)
@@ -1315,7 +1382,7 @@ link_message :: proc(text: string) -> (command: bool) {
 					w := &link.case_watch
 					w.id, w.capture, w.available, w.fix_revision = watch, sync.atomic_load(&atlas_case_synced_ns), false, 0
 					w.insights_tab = atlas_fix_insights_tab()
-					caller.case_fix = {sync.atomic_add(&atlas_fix_mount, 1) + 1, link.serial, watch, w.capture}
+					caller.case_fix = {atlas_fix_mount_bump(), link.serial, watch, w.capture}
 				}
 				if link.case_reject_sent == nil do link.case_reject_sent = atlas_case_rejected_through()
 			}
@@ -1341,7 +1408,7 @@ link_message :: proc(text: string) -> (command: bool) {
 			if "hidden" in facts && !f.hidden && link_case_native(obj, link_command_caller(obj)) {
 				link.case_watch.visible_serial = link.serial
 			} else {
-				if link.case_watch.id > 0 do sync.atomic_add(&atlas_fix_mount, 1)
+				if link.case_watch.id > 0 do atlas_fix_mount_bump()
 				link.case_watch = {nonce = link.case_watch.nonce}
 			}
 		}

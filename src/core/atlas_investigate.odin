@@ -20,6 +20,7 @@ package core
 //   applied, muted, suppressed or written to rejected-proposals.json / problem-state.json.
 
 import "base:runtime"
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
@@ -1098,13 +1099,98 @@ investigate_fix_result_check :: proc(ctx: ^Investigate_Async_Context) -> string 
 		return ""
 	}
 	if f.fix.kind != "fix_brief" || f.fix.content == "" do return "This suggestion requires ordinary Investigate. Nothing staged."
-	cs := ctx.case_snap
+	return investigate_fix_rejection(ctx.case_snap, f.summary)
+}
+
+@(private = "file")
+investigate_fix_rejection :: proc(cs: Atlas_Case, summary: string) -> string {
 	sig := proposal_fix_brief_signature(cs.case_id, cs.target_kind, cs.target_name, context.temp_allocator)
-	cand := fmt.tprintf("%s/%s: %s", cs.target_kind, cs.target_name, cut_utf8(memory_clean_single_line(f.summary), 200))
+	cand := fmt.tprintf("%s/%s: %s", cs.target_kind, cs.target_name, cut_utf8(memory_clean_single_line(summary), 200))
 	if blocked, _, err := rejection_is_blocked_any_scope(sig, "fix_brief", cand); blocked || err != "" {
 		return "Fix brief suppressed. Check rejection history and refresh Cases."
 	}
 	return ""
+}
+
+// The worker arena is destroyed at harvest. Keep only the inputs needed by
+// the same last-use checks and the canonical finding, never the run or prompt.
+@(private = "package")
+Investigate_Fix_Offer :: struct {
+	token:     u64,
+	candidate: Fix_New,
+	check:     Investigate_Async_Context,
+}
+
+@(private = "file")
+investigate_fix_offer :: proc(ctx: ^Investigate_Async_Context, id: u64) -> u64 {
+	f := ctx.finding
+	if f.verdict != "real_problem" || f.fix.kind != "fix_brief" || f.fix.content == "" do return 0
+	multiline :: proc(s: string, limit: int) -> string {
+		clean, _ := strings.replace_all(mod_sanitize_markdown(s, len(s)), "\t", "", context.temp_allocator)
+		return cut_utf8(clean, limit)
+	}
+	// JSON integers on the private link are signed.
+	rnd: [8]u8
+	crypto.rand_bytes(rnd[:])
+	token := transmute(u64)rnd & 0x7fff_ffff_ffff_ffff
+	if token == 0 do return 0
+	p := new(Investigate_Fix_Offer, runtime.heap_allocator())
+	p.token = token
+	q := &p.check
+	if virtual.arena_init_growing(&q.arena) != nil {
+		free(p, runtime.heap_allocator())
+		return 0
+	}
+	a := virtual.arena_allocator(&q.arena)
+	cs := ctx.case_snap
+	p.candidate = {
+		case_id = strings.clone(ctx.case_id, a),
+		title = strings.clone(cut_utf8(memory_clean_single_line(f.summary), 120), a),
+		cause = strings.clone(multiline(f.cause, 600), a),
+		change = strings.clone(multiline(f.fix.content, 2048), a),
+		repo = "", // never infer a repository from the model or the visible project
+		target = {key = fmt.aprintf("err:%s", cs.fix.key, allocator = a), tools = make([]string, 1, a), version = cs.fix.normalizer},
+	}
+	p.candidate.target.tools[0] = strings.clone(cs.fix.tool, a)
+	if loop_finding_admission_error(p.candidate) != "" {
+		investigate_fix_offer_free(p)
+		return 0
+	}
+	q.fix, q.fix_rejection, q.has_case = ctx.fix, ctx.fix_rejection, true
+	q.case_id = p.candidate.case_id
+	q.case_snap = {case_id = q.case_id, target_kind = strings.clone(cs.target_kind, a), target_name = strings.clone(cs.target_name, a), fix = cs.fix}
+	q.case_snap.fix.key, q.case_snap.fix.tool = strings.clone(cs.fix.key, a), p.candidate.target.tools[0]
+	q.finding.summary = strings.clone(f.summary, a)
+	snap := atlas_problems_refresh_snap_clone({scope = ctx.scope}, ctx.db_path, a)
+	q.scope, q.db_path = snap.scope, snap.db_path
+	q.now_s, q.tz_off_s, q.retention_days = ctx.now_s, ctx.tz_off_s, ctx.retention_days
+	q.sent_windows = make([dynamic]Investigate_Sent_Window, len(ctx.sent_windows), a)
+	for w, i in ctx.sent_windows {
+		q.sent_windows[i] = {strings.clone(w.session_id, a), w.from_turn, w.to_turn}
+		src := ctx.fix_sources[i]
+		q.fix_sources[i] = {path = strings.clone(src.path, a), stamp = src.stamp}
+	}
+	return link_fix_offer(p, id)
+}
+
+@(private = "package")
+investigate_fix_offer_free :: proc(p: ^Investigate_Fix_Offer) {
+	virtual.arena_destroy(&p.check.arena)
+	free(p, runtime.heap_allocator())
+}
+
+@(private = "package")
+investigate_fix_admit :: proc(p: ^Investigate_Fix_Offer) -> Result {
+	defer investigate_fix_offer_free(p)
+	ctx := &p.check
+	if why := loop_findings_check(); why != "" do return fail(why)
+	if why := loop_finding_admission_error(p.candidate); why != "" do return fail(why)
+	if why := investigate_fix_rejection(ctx.case_snap, ctx.finding.summary); why != "" do return fail(why)
+	if why := investigate_fix_check(ctx, final_use = true); why != "" do return fail(why)
+	id, err := loop_finding_add(p.candidate)
+	if err != "" do return fail(err)
+	assert(loop_findings_check() == "")
+	return {ok = true, data = fmt.tprintf(`{{"finding_id":%q,"case_id":%q}}`, id, ctx.case_id)}
 }
 
 // Only the in-memory finding is delivered, directly to its native requester.
@@ -1126,7 +1212,11 @@ investigate_fix_result :: proc(r: ^Review_Async_Run) -> Result {
 	f, err := json.marshal(ctx.finding, allocator = context.temp_allocator)
 	if err != nil do return fail("Could not read the Fix diagnosis. Try again.")
 	n := len(ctx.finding.evidence_refs)
-	return {ok = true, data = fmt.tprintf(`{{"case_id":%q,"finding":%s,"routing":{{"outcome":"unverified","note":"Nothing staged or applied."}},"verified_citations":%d,"total_citations":%d,"tokens":%d}}`, ctx.case_id, string(f), n, n, ctx.tok_total)}
+	offer := ""
+	if len(r.waiters) == 1 {
+		if token := investigate_fix_offer(ctx, r.waiters[0]); token != 0 do offer = fmt.tprintf(`,"admit_token":%d`, token)
+	}
+	return {ok = true, data = fmt.tprintf(`{{"case_id":%q,"finding":%s,"routing":{{"outcome":"unverified","note":"Nothing staged or applied."}},"verified_citations":%d,"total_citations":%d,"tokens":%d%s}}`, ctx.case_id, string(f), n, n, ctx.tok_total, offer)}
 }
 
 // Core-thread harvest: records tokens, routes the finding (staging at most one proposal),

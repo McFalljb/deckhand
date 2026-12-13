@@ -40,8 +40,6 @@ Sp_Inst_Propose_State :: struct {
 	diff:             string, // heap
 	preview_digest:   string, // heap
 	err:              string, // heap
-	applying:         bool,
-	op:               Client_Async,
 }
 
 sp_inst_propose: Sp_Inst_Propose_State
@@ -55,7 +53,6 @@ sp_inst_propose_clear :: proc() {
 	sp_sections_set_str(&sp_inst_propose.diff, "")
 	sp_sections_set_str(&sp_inst_propose.preview_digest, "")
 	sp_sections_set_str(&sp_inst_propose.err, "")
-	sp_inst_propose.applying = false
 }
 
 // The page's project: while "Atlas: what's applied to this tab" filters, the tab's; else one picked
@@ -71,7 +68,7 @@ sp_inst_effective_project :: proc(allocator := context.temp_allocator) -> string
 }
 
 sp_inst_propose_start :: proc(apply: bool) {
-	if sp_inst_propose.op.active do return
+	if atlas_op_in_flight(.Inst_Propose) do return
 	proj := apply ? sp_inst_propose.project_root : sp_inst_effective_project(context.temp_allocator)
 	if proj == "" {
 		sp_sections_set_str(&sp_inst_propose.err, "Focus or choose a local git project first.")
@@ -84,47 +81,36 @@ sp_inst_propose_start :: proc(apply: bool) {
 		return
 	}
 	sp_sections_set_str(&sp_inst_propose.err, "")
-	sp_inst_propose.applying = apply
 	cmd := core.Agents_Md_Propose{
 		project_root    = proj,
 		apply           = apply,
 		expected_digest = apply ? sp_inst_propose.preview_digest : "",
 	}
-	r, ready, err := client_async_start(&sp_inst_propose.op, cmd)
-	if err != "" {
-		sp_inst_propose.applying = false
-		sp_sections_set_str(&sp_inst_propose.err, err)
-		app.redraw = true
-		return
-	}
-	if ready do sp_inst_propose_apply_result(r, apply)
-	app.redraw = true
+	_ = atlas_op_start(.Inst_Propose, cmd, bval = apply)
 }
 
-@(private = "file")
-sp_inst_propose_apply_result :: proc(r: core.Result, was_apply: bool) {
-	sp_inst_propose.applying = false
+sp_inst_propose_apply_result :: proc(r: core.Result, _, _, _: string, _: u64, was_apply: bool) -> bool {
 	if !r.ok {
 		sp_sections_set_str(&sp_inst_propose.err, r.error != "" ? r.error : (was_apply ? "Could not apply AGENTS.md update" : "Could not preview repo AGENTS.md proposal"))
 		app.redraw = true
-		return
+		return false
 	}
 	if r.pending || r.data == "" {
 		sp_sections_set_str(&sp_inst_propose.err, "Background core reply did not finish")
 		app.redraw = true
-		return
+		return false
 	}
 	wire: Sp_Wire_Agents_Md_Propose
 	if ok, _ := core.atlas_wire_decode(r.data, &wire, context.temp_allocator); !ok {
 		sp_sections_set_str(&sp_inst_propose.err, "Could not parse AGENTS.md proposal response")
 		app.redraw = true
-		return
+		return false
 	}
 	if was_apply {
 		sp_inst_propose_clear()
 		toast_show(fmt.tprintf("Updated %s (+%d learned convention(s))", filepath.base(wire.target_path), wire.added_count))
 		app.redraw = true
-		return
+		return true
 	}
 	sp_inst_propose.has_preview = true
 	sp_inst_propose.added_count = wire.added_count
@@ -135,18 +121,6 @@ sp_inst_propose_apply_result :: proc(r: core.Result, was_apply: bool) {
 	sp_sections_set_str(&sp_inst_propose.preview_digest, wire.preview_digest)
 	sp_sections_set_str(&sp_inst_propose.err, "")
 	app.redraw = true
-}
-
-sp_inst_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
-	status, r := client_async_poll(&sp_inst_propose.op, timeout)
-	if status == .Idle || status == .Pending do return false
-	was_apply := sp_inst_propose.applying
-	sp_inst_propose.applying = false
-	#partial switch status {
-	case .Done:      sp_inst_propose_apply_result(r, was_apply)
-	case .Lost:      sp_sections_set_str(&sp_inst_propose.err, LOST_NOTE)
-	case .Timed_Out: sp_sections_set_str(&sp_inst_propose.err, "Timed out waiting for background core")
-	}
 	return true
 }
 
@@ -161,14 +135,9 @@ sp_inst_set_project :: proc(root: string) {
 // The page's project changed (a pick, or the "Applied to" filter on or off): a proposal made for
 // the one before goes.
 sp_inst_drop_proposal :: proc() {
-	sp_inst_async_clear(abandon = true)
+	atlas_op_cancel(.Inst_Propose)
 	sp_inst_propose_clear()
 	app.redraw = true
-}
-
-sp_inst_async_clear :: proc(abandon := false) {
-	client_async_drop(&sp_inst_propose.op, abandon = abandon)
-	sp_inst_propose.applying = false
 }
 
 // The one project picker's options (sp_project_options), one to pick: a repository has one AGENTS.md.
@@ -209,6 +178,7 @@ sp_section_instructions :: proc(w: f32) {
 	proj_name := proj != "" ? filepath.base(proj) : "None picked"
 	room := max(w - px(2 * SP_3), px(120))
 	if sp_card("Repository AGENTS.md", width = w) {
+		busy := atlas_op_in_flight(.Inst_Propose)
 		if proj != "" {
 			agents_p := fmt.tprintf("%s/AGENTS.md", proj)
 			claude_p := fmt.tprintf("%s/CLAUDE.md", proj)
@@ -217,20 +187,20 @@ sp_section_instructions :: proc(w: f32) {
 			status_s := has_a && has_c ? "has AGENTS.md and CLAUDE.md" : (has_a ? "has AGENTS.md" : (has_c ? "has CLAUDE.md, no AGENTS.md" : "no AGENTS.md yet"))
 			bw := sp_ex_btn_w("Choose project ▾") + (has_a ? sp_ex_btn_w("Open AGENTS.md") + px(SP_1) : 0)
 			if sp_row(fmt.tprintf("Project: %s", proj_name), fmt.tprintf("%s · %s", core.fs_display(proj), status_s), stack = true, controls_w = bw) {
-				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = sp_inst_propose.op.active)
+				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = busy)
 				if has_a do sp_ex_btn(clay.ID("sp_inst_repo_open"), "Open AGENTS.md", {kind = .Inst_Repo_Open})
 			}
 		} else {
 			if sp_row("Project", "No project picked. Pick a local git project to suggest additions to its AGENTS.md.", controls_w = sp_ex_btn_w("Choose project ▾")) {
-				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = sp_inst_propose.op.active)
+				sp_ex_btn(clay.ID("sp_inst_proj_pick"), "Choose project ▾", {kind = .Inst_Propose_Project_Pick}, disabled = busy)
 			}
 		}
 
 		// Propose repo AGENTS.md controls
-		busy_prev := sp_inst_propose.op.active && !sp_inst_propose.applying
+		busy_prev := atlas_op_in_flight(.Inst_Propose, bval = false)
 		prev_lbl := busy_prev ? "Previewing…" : "Preview suggestions"
 		if sp_row("Suggest additions", "Gathers the conventions you approved for this repository and shows the change to its AGENTS.md first. Deckhand never commits or pushes it.", controls_w = sp_ex_btn_w(prev_lbl)) {
-			sp_ex_btn(clay.ID("sp_inst_prop_prev"), prev_lbl, {kind = .Inst_Propose_Preview}, primary = !sp_inst_propose.has_preview, disabled = sp_inst_propose.op.active || proj == "")
+			sp_ex_btn(clay.ID("sp_inst_prop_prev"), prev_lbl, {kind = .Inst_Propose_Preview}, primary = !sp_inst_propose.has_preview, disabled = busy || proj == "")
 		}
 
 		if sp_inst_propose.err != "" {
@@ -254,10 +224,10 @@ sp_section_instructions :: proc(w: f32) {
 				clay.TextDynamic(lines, txt_wrap(sp_inst_propose.added_count > 0 ? th.text : th.text_muted, FONT_UI_SMALL))
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 					if sp_inst_propose.added_count > 0 {
-						busy_app := sp_inst_propose.op.active && sp_inst_propose.applying
-						sp_ex_btn(clay.ID("sp_inst_prop_apply"), busy_app ? "Adding…" : "Add to AGENTS.md", {kind = .Inst_Propose_Apply}, primary = true, disabled = sp_inst_propose.op.active)
+						busy_app := atlas_op_in_flight(.Inst_Propose, bval = true)
+						sp_ex_btn(clay.ID("sp_inst_prop_apply"), busy_app ? "Adding…" : "Add to AGENTS.md", {kind = .Inst_Propose_Apply}, primary = true, disabled = busy)
 					}
-					sp_ex_btn(clay.ID("sp_inst_prop_cancel"), "Dismiss", {kind = .Inst_Propose_Cancel}, disabled = sp_inst_propose.op.active)
+					sp_ex_btn(clay.ID("sp_inst_prop_cancel"), "Dismiss", {kind = .Inst_Propose_Cancel}, disabled = busy)
 				}
 				// all of it, below the buttons, in the page's scroll (never cut)
 				if sp_inst_propose.diff != "" do sp_long_text(clay.ID("sp_inst_prop_diff"), sp_inst_propose.diff, room)
@@ -296,7 +266,7 @@ sp_inst_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Inst_Propose_Apply:
 		sp_inst_propose_start(apply = true)
 	case .Inst_Propose_Cancel:
-		if !sp_inst_propose.op.active do sp_inst_propose_clear()
+		if !atlas_op_in_flight(.Inst_Propose) do sp_inst_propose_clear()
 	case:
 		return false
 	}

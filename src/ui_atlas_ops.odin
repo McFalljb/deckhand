@@ -145,6 +145,16 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Purge,
 	// Settings › Sessions, Folders & Safety (ui_settings_sections.odin: sp_sections_op_spec)
 	Projects_Forget_Missing,
+	// Single-flight section actions owned by settings_page_tick, in reply order.
+	Agy_Add,
+	Overlay_Load,
+	Overlay_Mutate,
+	Inst_Propose,
+	Skill_New,
+	Skill_Write,
+	Skill_Verify,
+	Policy_Save,
+	Mod_Check,
 }
 
 Atlas_Async_Op :: struct {
@@ -171,6 +181,7 @@ Atlas_Op_Spec :: struct {
 	hold_until_refresh: bool, // keep derived mutating true after ok reply until invalidated resource refresh lands
 	silent_err:         bool,
 	row:                Atlas_Op_Row,
+	settings_timeout:   string, // Settings actions deliver transport errors to on_raw like failed replies
 	// Optional hooks:
 	//   on_raw: takes full ownership of applying r (including !r.ok / r.pending)
 	//   on_done: runs on r.ok && !r.pending; returns true if it already toasted (suppresses ok_msg)
@@ -668,19 +679,25 @@ atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
 	op.arg2 = ""
 }
 
-atlas_ops_clear :: proc(abandon := false) {
-	for &op in atlas_page.ops {
-		atlas_op_free_fields(&op, abandon = abandon)
+atlas_ops_clear :: proc(abandon := false, settings_only := false) {
+	for i := len(atlas_page.ops) - 1; i >= 0; i -= 1 {
+		op := &atlas_page.ops[i]
+		if settings_only && atlas_op_spec(op.kind).settings_timeout == "" do continue
+		atlas_op_free_fields(op, abandon = abandon)
+		ordered_remove(&atlas_page.ops, i)
 	}
-	delete(atlas_page.ops)
-	atlas_page.ops = {}
+	if len(atlas_page.ops) == 0 {
+		delete(atlas_page.ops)
+		atlas_page.ops = {}
+	}
 }
 
-atlas_op_in_flight :: proc(kind: Atlas_Op_Kind, key := "", uval: u64 = 0) -> bool {
+atlas_op_in_flight :: proc(kind: Atlas_Op_Kind, key := "", uval: u64 = 0, bval: Maybe(bool) = nil) -> bool {
 	for &op in atlas_page.ops {
 		if op.kind != kind do continue
 		if key != "" && op.key != key do continue
 		if uval != 0 && op.uval != uval do continue
+		if bval != nil && bval != op.bval do continue
 		return true
 	}
 	return false
@@ -841,6 +858,24 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return sp_sub_op_spec(kind)
 	case .Projects_Forget_Missing:
 		return sp_sections_op_spec(kind)
+	case .Agy_Add:
+		return {on_raw = sp_agy_add_apply, settings_timeout = "Timed out waiting for background core"}
+	case .Overlay_Load:
+		return {on_raw = sp_overlays_apply, settings_timeout = "Timed out loading overlays"}
+	case .Overlay_Mutate:
+		return {on_raw = sp_overlay_mutate_apply, settings_timeout = "Timed out updating overlay"}
+	case .Inst_Propose:
+		return {on_raw = sp_inst_propose_apply_result, settings_timeout = "Timed out waiting for background core"}
+	case .Skill_New:
+		return {on_raw = sp_skill_new_apply, settings_timeout = "Timed out creating skill"}
+	case .Skill_Write:
+		return {on_raw = sp_skill_write_apply, settings_timeout = "Timed out updating skill"}
+	case .Skill_Verify:
+		return {on_raw = sp_skill_verify_apply, settings_timeout = "Timed out verifying skill"}
+	case .Policy_Save:
+		return {on_raw = sp_pol_apply, settings_timeout = "Timed out saving policy"}
+	case .Mod_Check:
+		return {on_raw = sp_mod_check_apply, settings_timeout = "Timed out checking mods"}
 	}
 	return {}
 }
@@ -892,6 +927,13 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 	a: Client_Async
 	r, ready, err := client_async_start(&a, cmd, now = now)
 	if err != "" {
+		if kind == .Policy_Save { // dispatch failed: always inline, unlike a late reply
+			atlas_load_str_set(&sp_pol.err, err)
+			return false
+		}
+		if atlas_op_spec(kind).settings_timeout != "" {
+			return atlas_op_apply(kind, {error = err}, key_t, arg1_t, arg2_t, uval, bval)
+		}
 		if kind == .Memory_Curate {
 			atlas_mem_set_curate_err(err)
 		} else if kind == .Memory_Write_Add {
@@ -931,11 +973,18 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 	return true
 }
 
-atlas_ops_poll :: proc() -> bool {
+// Settings polls its section actions even when hidden, with its own timeout. Don't
+// poll them a second time from atlas_page_tick (or time out a just-started reload).
+atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_Kind) = nil) -> bool {
 	if len(atlas_page.ops) == 0 do return false
 	changed := false
 	i := 0
 	for i < len(atlas_page.ops) {
+		kind := atlas_page.ops[i].kind
+		if section != nil ? section != kind : atlas_op_spec(kind).settings_timeout != "" {
+			i += 1
+			continue
+		}
 		// Completed op held only while its invalidated resource refresh is still in flight.
 		if atlas_page.ops[i].await_res != {} {
 			still_waiting := false
@@ -955,7 +1004,7 @@ atlas_ops_poll :: proc() -> bool {
 			i += 1
 			continue
 		}
-		status, r := client_async_poll(&atlas_page.ops[i].async, ATLAS_ACTION_TIMEOUT)
+		status, r := client_async_poll(&atlas_page.ops[i].async, timeout)
 		if status == .Pending {
 			i += 1
 			continue
@@ -969,6 +1018,10 @@ atlas_ops_poll :: proc() -> bool {
 		changed = true
 		spec := atlas_op_spec(op.kind)
 		if .Cases in spec.invalidates do atlas_cases_action_result(status, r)
+		if spec.settings_timeout != "" && (status == .Lost || status == .Timed_Out) {
+			r = {error = status == .Lost ? LOST_NOTE : spec.settings_timeout}
+			status = .Done
+		}
 		switch status {
 		case .Done:
 			ok := atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)

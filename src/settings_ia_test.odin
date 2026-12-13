@@ -63,7 +63,7 @@ sp_test_clear :: proc() {
 	}
 	for s in ([]^string{
 		&spage.query, &sp_skill.sel_key, &sp_skill.pending_name, &sp_skill.file_path, &sp_skill.file_text,
-		&sp_skill.new_projects_csv, &sp_skill.new_err, &sp_skill.write_label, &sp_skill.verify_for_skill,
+		&sp_skill.new_projects_csv, &sp_skill.new_err, &sp_skill.verify_for_skill,
 		&sp_skill.verify_summary, &sp_skill.verify_digest, &sp_sub.sel_key, &sp_sub.pending_key, &sp_sub.new_err,
 		&sp_pol.selected_id, &sp_pol.err, &sp_pol.form_sig, &sp_pol.mod_check_summary, &sp_mods.selected_id,
 		&sp_overlays.err, &sp_agy_add.err, &sp_atlas_budget.err, &sp_job_limit_edit.err,
@@ -441,8 +441,22 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	testing.expect(t, sp_skill.verify_has_result && sp_skill.verify_digest != "", "Skill_Verify static returned digest")
 	settings_ex_click({kind = .Skill_Verify_Exec, idx = idx})
 	testing.expect(t, sp_skill.verify_has_result, "Skill_Verify_Exec ran cleanly")
-	sp_skill_verify_apply(core.Result{ok = true, data = "not-json"}, true)
+
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	settings_ex_click({kind = .Skill_Lint_Run, idx = idx})
+	settings_ex_click({kind = .Skill_Verify_Run, idx = idx}) // shares Lint's guard
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {ok = true, data = strings.clone("not-json")}
+	settings_page_tick()
 	testing.expect(t, sp_skill.verify_has_result && !sp_skill.verify_ok && strings.contains(sp_skill.verify_summary, "parse"), "Skill_Lint parse failure sets inline error")
+	settings_ex_click({kind = .Skill_Lock_Toggle, idx = idx})
+	settings_ex_click({kind = .Skill_Lock_Toggle, idx = idx})
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.lost = true
+	settings_page_tick()
+	testing.expect(t, toast.err && toast.text == LOST_NOTE && !sp_skill_busy("ci-smoke"), "link loss releases the write guard")
 }
 
 // 5. Policies CRUD, Safety Prompts, Automation custom Job Limits & pi_path, Antigravity extended add,
@@ -623,6 +637,56 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 	ticked := settings_page_tick()
 	testing.expect(t, ticked, "settings_page_tick polled atlas_page_tick while Settings is open")
 	testing.expect(t, slot.loaded && len(atlas_page.policies) == 1 && atlas_page.policies[0].id == "async-pol", "Policies reply applied while Settings is open")
+}
+
+// Section requests finish even off-page. Their timeout and teardown must not touch Atlas mutations.
+@(test)
+settings_ia_section_async_lifecycle :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, _, proj := sp_ia_test_setup(t)
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	defer atlas_ops_clear()
+	sp_inst_set_project(proj)
+	sp_agy_add.open = true
+	sp_skill_new_open()
+	tf_set(&sp_skill.new_name_field, "smoke")
+	tf_set(&sp_skill.new_desc_field, "Check changes")
+	for _ in 0 ..< 2 {
+		sp_agy_add_submit()
+		sp_overlays_refresh()
+		sp_inst_propose_start(apply = false)
+		sp_skill_new_submit()
+		sp_mod_check_run()
+	}
+	testing.expect(t, !settings_page_shown() && settings_page_tick(0), "off-page timeout")
+	testing.expect_value(t, len(client.abandoned), 5)
+	testing.expect(t, sp_agy_add.open && sp_agy_add.err == "Timed out waiting for background core", "add form stays open")
+	testing.expect_value(t, sp_inst_propose.err, sp_agy_add.err)
+	testing.expect_value(t, sp_overlays.err, "Timed out loading overlays")
+	testing.expect(t, sp_skill.new_open && sp_skill.new_err == "Timed out creating skill", "skill form stays open")
+	testing.expect(t, toast.err && toast.text == "Timed out checking mods", "check uses a toast")
+
+	state.current_session = 0
+	spage.on, spage.section = true, .Agents
+	sp_overlays_refresh()
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {ok = true, data = strings.clone(`{"overlays":[{"overlay_id":"row"}]}`)}
+	settings_page_tick()
+	for _ in 0 ..< 2 do sp_sections_click({kind = .Overlay_Approve, idx = 0})
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {ok = true}
+	settings_page_tick(0)
+	testing.expect(t, toast.text == "Harness overlay updated" && atlas_op_in_flight(.Overlay_Load), "one fresh reload, not timed out in the same tick")
+	_ = atlas_op_start(.Mod_Disable, core.Mod_Disable{id = "m"}, key = "m")
+	settings_page_async_clear(abandon = true)
+	testing.expect_value(t, len(client.abandoned), 6)
+	testing.expect(t, atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "only the reload was abandoned")
+	sp_overlays_refresh()
+	settings_page_async_clear(abandon = false)
+	testing.expect_value(t, len(client.abandoned), 6)
+	testing.expect(t, atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "disconnected: free without abandoning")
 }
 
 // 7. The subagent detail header's quick controls (Model, Thinking) patch only that front-matter key
@@ -882,23 +946,28 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 	// sp_inst_* Propose project switch guard: switching project drops in-flight op & clears stale preview
 	{
 		sp_inst_propose_clear()
-		sp_inst_propose.op.active = true
 		sp_inst_propose.has_preview = true
 		sp_sections_set_str(&sp_inst_propose.project_root, "/tmp/proj-a")
 		sp_sections_set_str(&sp_inst_propose.preview_digest, "digest-a")
+		settings_page_open(.Instructions)
+		core.inbox_drain()
+		fc: Tk_Fake_Client
+		tk_fake_client(t, &fc)
+		defer tk_fake_client_done(&fc)
+		sp_inst_propose_start(apply = true)
+		if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+		req := strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
 		// Cancel button is ignored while op is in flight
 		_ = sp_inst_click({kind = .Inst_Propose_Cancel})
 		testing.expect(t, sp_inst_propose.has_preview, "Dismiss ignored while Propose op is in flight")
 		// Picking a project via the picker invokes on_pick: abandons op, clears preview, updates selected_project
 		p2 := core.Project{id = 2, group = .Projects, cwd = strings.clone("/tmp/proj-b"), label = strings.clone("proj-b")}
 		append(&state.projects, p2)
-		settings_page_open(.Instructions)
-		core.inbox_drain()
 		settings_ex_click({kind = .Inst_Propose_Project_Pick})
 		testing.expect(t, picker_open(), "Propose project picker opened")
 		ent := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
 		_ = picker_event(&ent)
-		testing.expect(t, !sp_inst_propose.op.active && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "", "switching project abandoned in-flight Propose op and cleared preview")
+		testing.expect(t, req in client.abandoned && !atlas_op_in_flight(.Inst_Propose) && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "", "switching project abandoned in-flight Propose op and cleared preview")
 		testing.expect(t, sp_inst_propose.selected_project != "", "selected_project updated by picker")
 	}
 
@@ -923,7 +992,7 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 	//    - an out_of_band mod prevents reporting "Mods clean"
 	//    - a mod reported in BOTH ledger wire.out_of_band (kind="mod", id="mod:<id>") AND atlas_page.mods
 	//      is counted once (not double-counted), and checked != clean with empty out_of_band stays 0.
-	sp_pol_async_clear(abandon = false)
+	settings_page_async_clear(abandon = false)
 	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"drifted-mod","name":"Drifted","version":"1.0.0","description":"","created_by":"user","claim":"","metric":"","status":"out_of_band","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
 	sp_pol.mod_check_ledger_oob = 0
 	sp_pol.mod_check_checked = 1
@@ -931,14 +1000,14 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 	testing.expect(t, sp_pol.mod_check_oob == 1 && !strings.contains(sp_pol.mod_check_summary, "clean"), "drifted mod reported as issue, never clean")
 
 	// Deduplication when ledger out_of_band already lists mod:drifted-mod
-	sp_mod_check_apply(core.Result{ok = true, data = `{"ok":false,"checked":2,"clean":1,"out_of_band":[{"id":"mod:drifted-mod","kind":"mod","expected_hash":"a","actual_hash":"b","missing":false}]}`})
+	atlas_op_apply(.Mod_Check, {ok = true, data = `{"ok":false,"checked":2,"clean":1,"out_of_band":[{"id":"mod:drifted-mod","kind":"mod","expected_hash":"a","actual_hash":"b","missing":false}]}`}, "", "", "", 0, false)
 	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"drifted-mod","name":"Drifted","version":"1.0.0","description":"","created_by":"user","claim":"","metric":"","status":"out_of_band","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
 	sp_mod_check_finalize()
 	testing.expect_value(t, sp_pol.mod_check_oob, 1)
 	testing.expect(t, strings.contains(sp_pol.mod_check_summary, "1 approved mod(s) drifted"), "deduped mod drift summary")
 
 	// Empty out_of_band with checked > clean reports 0 issues (uses len(out_of_band), not checked - clean)
-	sp_mod_check_apply(core.Result{ok = true, data = `{"ok":true,"checked":3,"clean":2,"out_of_band":[]}`})
+	atlas_op_apply(.Mod_Check, {ok = true, data = `{"ok":true,"checked":3,"clean":2,"out_of_band":[]}`}, "", "", "", 0, false)
 	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[]}`})
 	sp_mod_check_finalize()
 	testing.expect_value(t, sp_pol.mod_check_oob, 0)
@@ -997,16 +1066,20 @@ settings_ia_policies_unsaved_and_saving :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
 	sp_clear_active_field()
 	_ = ui_layout(W, H)
-	sp_pol.op.active = true
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	sp_pol_submit()
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
 	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
 	testing.expect(t, settings_page_key(&esc), "Esc taken while saving")
 	testing.expect(t, settings_page_shown() && sp_pol.editing, "Settings and the editor stay")
-	sp_pol.op.active = false
-	sp_pol_cancel()
 
 	// a failed save once the editor closed: a toast
+	sp_pol_select_idx(b)
 	toast_clear()
-	sp_pol_apply(core.Result{ok = false, error = "Could not write policies.json"}, "pa")
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {error = strings.clone("Could not write policies.json")}
+	settings_page_tick()
 	testing.expect(t, toast.err && toast.text == "Could not write policies.json", "a toast")
 	toast_clear()
 }
@@ -1073,14 +1146,19 @@ settings_ia_policies_new_asks_and_waits :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
 	tf_set(&sp_pol.why_field, "Use rg, please")
 	sp_clear_active_field()
-	sp_pol.op.active = true
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	sp_pol_submit()
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
 	_ = ui_layout(W, H)
 	testing.expect(t, !new_hit(), "saving: + New is off")
 	settings_ex_click({kind = .Pol_New_Start})
 	testing.expect(t, sp_pol.editing && !sp_pol.is_new && !sp_md_confirm_any() && tf_text(&sp_pol.why_field) == "Use rg, please", "saving: + New waits")
-	sp_pol.op.active = false
+	settings_page_tick(0)
+	testing.expect(t, sp_pol.editing && sp_pol.err == "Timed out saving policy", "timeout stays in the editor")
 	_ = ui_layout(W, H)
-	testing.expect(t, new_hit(), "saved: + New is on again")
+	testing.expect(t, new_hit(), "no longer saving: + New is on again")
 	sp_pol_cancel()
 }
 

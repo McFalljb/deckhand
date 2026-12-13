@@ -62,11 +62,9 @@ Sp_Policy_Editor_State :: struct {
 	why_field:         Text_Field,
 	search:            Text_Field, // the list's filter
 	err:               string, // heap
-	op:                Client_Async,
 	form_sig:          string, // heap; the editor's fields as they opened (sp_pol_form_sig): another, unsaved changes
 	pending_idx:       int, // the row picked while the editor has changes ("discard"); -1: + New policy
 	// Mod_Check async state
-	mod_check_op:          Client_Async,
 	mod_check_summary:     string, // heap
 	mod_check_oob:         int,
 	mod_check_ledger_oob:  int,
@@ -90,7 +88,7 @@ sp_pol_dirty :: proc() -> bool {return sp_pol.editing && sp_pol_form_sig() != sp
 // unsaved changes asks first, in its header (a narrow window shows it); one saving keeps the editor.
 sp_pol_pick :: proc(idx: int) {
 	if idx < -1 || idx >= len(atlas_page.policies) do return
-	if sp_pol.editing && sp_pol.op.active do return
+	if sp_pol.editing && atlas_op_in_flight(.Policy_Save) do return
 	if sp_pol_dirty() {
 		sp_pol.pending_idx = idx
 		sp_md_confirm_open("discard")
@@ -183,7 +181,7 @@ sp_pol_start_edit :: proc(pol: core.Atlas_Wire_Policy) {
 }
 
 sp_pol_cancel :: proc() {
-	if sp_pol.op.active do return
+	if atlas_op_in_flight(.Policy_Save) do return
 	sp_pol.editing = false
 	sp_sections_set_str(&sp_pol.err, "")
 	sp_clear_active_field()
@@ -191,7 +189,7 @@ sp_pol_cancel :: proc() {
 }
 
 sp_pol_submit :: proc() {
-	if sp_pol.op.active do return
+	if atlas_op_in_flight(.Policy_Save) do return
 	id := strings.trim_space(tf_text(&sp_pol.id_field))
 	if id == "" {
 		sp_sections_set_str(&sp_pol.err, "Policy ID is required (lowercase letters, digits, - or _).")
@@ -274,47 +272,33 @@ sp_pol_submit :: proc() {
 		scope_models             = sm,
 		why                      = why,
 	}
-	r, ready, err := client_async_start(&sp_pol.op, cmd)
-	if err != "" {
-		sp_sections_set_str(&sp_pol.err, err)
-		app.redraw = true
-		return
-	}
-	if ready do sp_pol_apply(r, id)
-	app.redraw = true
+	_ = atlas_op_start(.Policy_Save, cmd)
 }
 
-// A save's reply (sp_pol_submit, sp_pol_tick).
-sp_pol_apply :: proc(r: core.Result, id: string) {
+sp_pol_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		sp_pol_fail(r.error != "" ? r.error : "Could not save policy")
-		return
+		return false
 	}
 	if r.pending {
 		sp_pol_fail("Background core reply did not finish")
-		return
+		return false
 	}
 	sp_pol.editing = false
 	sp_sections_set_str(&sp_pol.err, "")
-	if id != "" do sp_sections_set_str(&sp_pol.selected_id, id)
+	if id := strings.trim_space(tf_text(&sp_pol.id_field)); id != "" do sp_sections_set_str(&sp_pol.selected_id, id)
 	sp_clear_active_field()
 	toast_show("Policy saved")
 	atlas_res_invalidate({.Policies, .Ledger}, refresh = true)
 	app.redraw = true
+	return true
 }
 
 sp_mod_check_run :: proc() {
-	if sp_pol.mod_check_op.active do return
-	r, ready, err := client_async_start(&sp_pol.mod_check_op, core.Mod_Check{})
-	if err != "" {
-		toast_show(err, err = true)
-		return
-	}
-	if ready do sp_mod_check_apply(r)
-	app.redraw = true
+	if atlas_op_in_flight(.Mod_Check) do return
+	_ = atlas_op_start(.Mod_Check, core.Mod_Check{})
 }
 
-@(private = "file")
 sp_mod_check_clear_oob_ids :: proc() {
 	heap := runtime.heap_allocator()
 	for s in sp_pol.mod_check_oob_mod_ids do delete(s, heap)
@@ -349,10 +333,10 @@ sp_mod_check_finalize :: proc() {
 	app.redraw = true
 }
 
-sp_mod_check_apply :: proc(r: core.Result) {
+sp_mod_check_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Mod integrity check failed", err = true)
-		return
+		return false
 	}
 	sp_mod_check_clear_oob_ids()
 	wire: core.Atlas_Wire_Ledger_Check
@@ -384,38 +368,7 @@ sp_mod_check_apply :: proc(r: core.Result) {
 		sp_mod_check_finalize()
 	}
 	app.redraw = true
-}
-
-sp_pol_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
-	changed := false
-	if status, r := client_async_poll(&sp_pol.op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		#partial switch status {
-		case .Done:      sp_pol_apply(r, strings.trim_space(tf_text(&sp_pol.id_field)))
-		case .Lost:      sp_pol_fail(LOST_NOTE)
-		case .Timed_Out: sp_pol_fail("Timed out saving policy")
-		}
-	}
-	if status, r := client_async_poll(&sp_pol.mod_check_op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		#partial switch status {
-		case .Done:      sp_mod_check_apply(r)
-		case .Lost:      toast_show(LOST_NOTE, err = true)
-		case .Timed_Out: toast_show("Timed out checking mods", err = true)
-		}
-	}
-	if sp_pol.mod_check_await_mods && !atlas_page.res[.Mods].load.async.active {
-		changed = true
-		sp_mod_check_finalize()
-	}
-	return changed
-}
-
-sp_pol_async_clear :: proc(abandon := false) {
-	client_async_drop(&sp_pol.op, abandon = abandon)
-	client_async_drop(&sp_pol.mod_check_op, abandon = abandon)
-	sp_pol.mod_check_await_mods = false
-	sp_mod_check_clear_oob_ids()
+	return true
 }
 
 // The selected policy's index (the first while none is picked; -1: no policies).
@@ -461,7 +414,7 @@ sp_pol_step :: proc(d: int) {
 @(private = "file")
 sp_pol_escape :: proc() -> bool {
 	if !sp_pol.editing do return false
-	if !sp_pol.op.active do sp_pol_cancel()
+	if !atlas_op_in_flight(.Policy_Save) do sp_pol_cancel()
 	return true
 }
 
@@ -561,6 +514,7 @@ sp_section_policies :: proc(w: f32) {
 	slot := &atlas_page.res[.Policies]
 
 	// Toolbar (responsive flow rows)
+	saving := atlas_op_in_flight(.Policy_Save)
 	sug_lbl := atlas_op_in_flight(.Policy_Suggest) ? "Checking…" : "Check past sessions for loops"
 	loading := slot.loaded && atlas_load_show_header(slot.load)
 	{
@@ -569,7 +523,7 @@ sp_section_policies :: proc(w: f32) {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				for idx in r[0] ..< r[1] {
 					switch idx {
-					case 0: sp_ex_btn(clay.ID("sp_pol_new"), "+ New policy", {kind = .Pol_New_Start}, primary = true, disabled = sp_pol.op.active, max_w = w, tip = sp_pol.op.active ? "Wait for the save to finish" : "")
+					case 0: sp_ex_btn(clay.ID("sp_pol_new"), "+ New policy", {kind = .Pol_New_Start}, primary = true, disabled = saving, max_w = w, tip = saving ? "Wait for the save to finish" : "")
 					case 1: sp_ex_btn(clay.ID("sp_pol_sug"), sug_lbl, {kind = .Pol_Suggest_Run}, disabled = atlas_op_in_flight(.Policy_Suggest), max_w = w, tip = "Look through recent sessions for loops a policy would have caught")
 					case 2: sp_ex_btn(clay.ID("sp_pol_ref"), "Refresh", {kind = .Pol_Refresh}, max_w = w)
 					case 3: clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
@@ -625,7 +579,6 @@ sp_section_policies :: proc(w: f32) {
 		else if sel_idx >= 0 do key = atlas_page.policies[sel_idx].id
 		if sp_md_detail(md, key) {
 			if sp_pol.editing {
-				saving := sp_pol.op.active
 				acts := []Sp_Md_Action{
 					{id = clay.ID("sp_pol_save"), label = saving ? "Saving…" : "Save", hit = {kind = .Pol_Save}, primary = true, disabled = saving},
 					{id = clay.ID("sp_pol_cancel"), label = "Cancel", hit = {kind = .Pol_Cancel}, disabled = saving, tip = "Esc"},
@@ -852,7 +805,7 @@ sp_pol_mod_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Pol_Select:
 		sp_pol_pick(h.idx)
 	case .Pol_Discard:
-		if !sp_md_confirm_shown("discard") || sp_pol.op.active do break
+		if !sp_md_confirm_shown("discard") || atlas_op_in_flight(.Policy_Save) do break
 		sp_md_confirm_close()
 		sp_pol_open(sp_pol.pending_idx)
 	case .Pol_Search_Box:

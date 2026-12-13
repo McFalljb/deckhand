@@ -86,14 +86,8 @@ Sp_Skill_State :: struct {
 	new_projects_csv:  string, // heap
 	new_harnesses:     [ATLAS_HARNESS_COUNT]bool,
 	new_err:           string, // heap
-	new_op:            Client_Async,
-	// Lock, Pin, Atlas patches and scope updates (async)
-	write_op:          Client_Async,
-	write_label:       string, // heap
-	// Verify / Lint async & latest result
-	verify_op:         Client_Async,
+	// Verify / Lint latest result
 	verify_for_skill:  string, // heap
-	verify_is_lint:    bool,
 	verify_ok:         bool,
 	verify_summary:    string, // heap
 	verify_digest:     string, // heap
@@ -171,7 +165,7 @@ sp_skill_select :: proc(r: Sp_Skill_Row) {
 // A row the user picked (a click, ↑/↓, a search result, a skill just created): any + New skill or
 // Adopt all form showing in the detail closes first.
 sp_skill_pick :: proc(r: Sp_Skill_Row) {
-	if sp_skill.new_open && !sp_skill.new_op.active do sp_skill.new_open = false
+	if sp_skill.new_open && !atlas_op_in_flight(.Skill_New) do sp_skill.new_open = false
 	if _, ok := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); ok && !atlas_op_in_flight(.Skills_Adopt_All_Confirm) {
 		atlas_op_cancel(.Skills_Adopt_All_Preview)
 		atlas_drawer_clear()
@@ -272,7 +266,7 @@ sp_skill_step :: proc(d: int) {
 // Esc, after the confirmation: + New skill closes.
 sp_skill_escape :: proc() -> bool {
 	if !sp_skill.new_open do return false
-	if !sp_skill.new_op.active {
+	if !atlas_op_in_flight(.Skill_New) {
 		sp_skill.new_open = false
 		sp_clear_active_field()
 	}
@@ -305,7 +299,7 @@ sp_skill_new_open :: proc() {
 }
 
 sp_skill_new_submit :: proc() {
-	if sp_skill.new_op.active do return
+	if atlas_op_in_flight(.Skill_New) do return
 	name := strings.to_lower(strings.trim_space(tf_text(&sp_skill.new_name_field)), context.temp_allocator)
 	desc := strings.trim_space(tf_text(&sp_skill.new_desc_field))
 	if name == "" {
@@ -330,28 +324,21 @@ sp_skill_new_submit :: proc() {
 		scope_projects  = sp_skill.new_projects_csv,
 		scope_harnesses = sh,
 	}
-	r, ready, err := client_async_start(&sp_skill.new_op, cmd)
-	if err != "" {
-		sp_sections_set_str(&sp_skill.new_err, err)
-		app.redraw = true
-		return
-	}
-	if ready do sp_skill_new_apply(r, name)
-	app.redraw = true
+	_ = atlas_op_start(.Skill_New, cmd)
 }
 
-@(private = "file")
-sp_skill_new_apply :: proc(r: core.Result, name: string) {
+sp_skill_new_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		sp_sections_set_str(&sp_skill.new_err, r.error != "" ? r.error : "Could not create the skill")
 		app.redraw = true
-		return
+		return false
 	}
 	if r.pending {
 		sp_sections_set_str(&sp_skill.new_err, "Background core reply did not finish")
 		app.redraw = true
-		return
+		return false
 	}
+	name := strings.to_lower(strings.trim_space(tf_text(&sp_skill.new_name_field)), context.temp_allocator)
 	sp_skill.new_open = false
 	sp_sections_set_str(&sp_skill.new_err, "")
 	if name != "" do sp_sections_set_str(&sp_skill.pending_name, name) // picked once listed (sp_skill_ensure_selection)
@@ -365,36 +352,28 @@ sp_skill_new_apply :: proc(r: core.Result, name: string) {
 		toast_show(fmt.tprintf("Created skill %s", name))
 	}
 	app.redraw = true
+	return true
 }
 
 @(private = "file")
 sp_skill_write_start :: proc(cmd: core.Command, ok_msg: string) {
-	if sp_skill.write_op.active do return
-	sp_sections_set_str(&sp_skill.write_label, ok_msg)
-	r, ready, err := client_async_start(&sp_skill.write_op, cmd)
-	if err != "" {
-		sp_sections_set_str(&sp_skill.write_label, "")
-		toast_show(err, err = true)
-		return
-	}
-	if ready do sp_skill_write_apply(r, ok_msg)
-	app.redraw = true
+	if atlas_op_in_flight(.Skill_Write) do return
+	_ = atlas_op_start(.Skill_Write, cmd, arg1 = ok_msg)
 }
 
-@(private = "file")
-sp_skill_write_apply :: proc(r: core.Result, ok_msg: string) {
-	sp_sections_set_str(&sp_skill.write_label, "")
+sp_skill_write_apply :: proc(r: core.Result, _, ok_msg, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Skill update failed", err = true)
-		return
+		return false
 	}
 	if r.pending {
 		toast_show("Skill update did not finish", err = true)
-		return
+		return false
 	}
 	toast_show(ok_msg != "" ? ok_msg : "Skill updated")
 	atlas_res_invalidate({.Skills}, refresh = true)
 	app.redraw = true
+	return true
 }
 
 when core.TEST_HOOKS {
@@ -430,7 +409,7 @@ sp_skill_problem :: proc(name: string) -> string {
 }
 
 sp_skill_run_lint :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
-	if sp_skill.verify_op.active do return
+	if atlas_op_in_flight(.Skill_Verify) do return
 	raw := sp_skill_read_raw_file(sk.path, context.temp_allocator)
 	if raw == "" {
 		toast_show("Could not read SKILL.md for linting", err = true)
@@ -438,18 +417,11 @@ sp_skill_run_lint :: proc(sk: core.Atlas_Wire_Deckhand_Skill) {
 	}
 	sp_skill_clear_verify()
 	sp_sections_set_str(&sp_skill.verify_for_skill, sk.name)
-	sp_skill.verify_is_lint = true
-	r, ready, err := client_async_start(&sp_skill.verify_op, core.Skill_Lint{content = raw})
-	if err != "" {
-		toast_show(err, err = true)
-		return
-	}
-	if ready do sp_skill_verify_apply(r, true)
-	app.redraw = true
+	_ = atlas_op_start(.Skill_Verify, core.Skill_Lint{content = raw}, bval = true)
 }
 
 sp_skill_run_verify :: proc(sk: core.Atlas_Wire_Deckhand_Skill, run_checks: bool) {
-	if sp_skill.verify_op.active do return
+	if atlas_op_in_flight(.Skill_Verify) do return
 	proj := atlas_focused_project_root(context.temp_allocator)
 	if run_checks && proj == "" {
 		toast_show("Focus a local git project before running skill verification checks", err = true)
@@ -457,26 +429,19 @@ sp_skill_run_verify :: proc(sk: core.Atlas_Wire_Deckhand_Skill, run_checks: bool
 	}
 	digest := run_checks ? strings.clone(sp_skill.verify_digest, context.temp_allocator) : ""
 	sp_sections_set_str(&sp_skill.verify_for_skill, sk.name)
-	sp_skill.verify_is_lint = false
-	r, ready, err := client_async_start(&sp_skill.verify_op, core.Skill_Verify{
+	_ = atlas_op_start(.Skill_Verify, core.Skill_Verify{
 		name           = sk.name,
 		project_root   = proj,
 		run_checks     = run_checks,
 		confirm_digest = digest,
 	})
-	if err != "" {
-		toast_show(err, err = true)
-		return
-	}
-	if ready do sp_skill_verify_apply(r, false)
-	app.redraw = true
 }
 
-sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
+sp_skill_verify_apply :: proc(r: core.Result, _, _, _: string, _: u64, is_lint: bool) -> bool {
 	heap := runtime.heap_allocator()
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Skill verification failed", err = true)
-		return
+		return false
 	}
 	for s in sp_skill.verify_issues do delete(s, heap)
 	clear(&sp_skill.verify_issues)
@@ -510,43 +475,7 @@ sp_skill_verify_apply :: proc(r: core.Result, is_lint: bool) {
 		}
 	}
 	app.redraw = true
-}
-
-sp_skill_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
-	changed := false
-	if status, r := client_async_poll(&sp_skill.new_op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		#partial switch status {
-		case .Done:      sp_skill_new_apply(r, strings.to_lower(strings.trim_space(tf_text(&sp_skill.new_name_field)), context.temp_allocator))
-		case .Lost:      sp_sections_set_str(&sp_skill.new_err, LOST_NOTE)
-		case .Timed_Out: sp_sections_set_str(&sp_skill.new_err, "Timed out creating skill")
-		}
-	}
-	if status, r := client_async_poll(&sp_skill.write_op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		lbl := strings.clone(sp_skill.write_label, context.temp_allocator)
-		#partial switch status {
-		case .Done:      sp_skill_write_apply(r, lbl)
-		case .Lost:      toast_show(LOST_NOTE, err = true)
-		case .Timed_Out: toast_show("Timed out updating skill", err = true)
-		}
-	}
-	if status, r := client_async_poll(&sp_skill.verify_op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		is_lint := sp_skill.verify_is_lint
-		#partial switch status {
-		case .Done:      sp_skill_verify_apply(r, is_lint)
-		case .Lost:      toast_show(LOST_NOTE, err = true)
-		case .Timed_Out: toast_show("Timed out verifying skill", err = true)
-		}
-	}
-	return changed
-}
-
-sp_skill_async_clear :: proc(abandon := false) {
-	client_async_drop(&sp_skill.new_op, abandon = abandon)
-	client_async_drop(&sp_skill.write_op, abandon = abandon)
-	client_async_drop(&sp_skill.verify_op, abandon = abandon)
+	return true
 }
 
 sp_skill_matches_filter :: proc(sk: core.Atlas_Wire_Deckhand_Skill, filter: Sp_Skill_Filter, q: string) -> bool {
@@ -636,7 +565,7 @@ sp_skill_click :: proc(h: Hit_Spage_Ex) -> bool {
 	case .Skill_New_Save:
 		sp_skill_new_submit()
 	case .Skill_New_Cancel:
-		if !sp_skill.new_op.active {
+		if !atlas_op_in_flight(.Skill_New) {
 			sp_skill.new_open = false
 			sp_clear_active_field()
 		}
@@ -820,5 +749,5 @@ sp_skill_removed_busy :: proc(id: string) -> bool {
 
 // Something runs on the skill (a Settings write too): its buttons wait.
 sp_skill_busy :: proc(name: string) -> bool {
-	return atlas_skill_mutating(name) || atlas_op_in_flight(.Skill_Purge, name) || sp_skill.write_op.active
+	return atlas_skill_mutating(name) || atlas_op_in_flight(.Skill_Purge, name) || atlas_op_in_flight(.Skill_Write)
 }

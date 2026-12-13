@@ -1671,3 +1671,166 @@ curator_sweep_mark_applied_zero_on_reopened_keeps_change_id :: proc(t: ^testing.
 	testing.expect_value(t, c.linked_proposal_id, "prop_fb")
 	testing.expect(t, c.dismissed_at_hits > 0, "watermark stamped")
 }
+
+// Real mixed cards, with one item made ineligible after staging. The two
+// promotions and the final archive must see each other's edits to fact.md.
+@(private = "file")
+CS_Mixed :: struct {
+	proposal: Pending_Proposal,
+	root, fact, archive, loaded, skill, other, locked: string,
+}
+
+@(private = "file")
+cs_mixed :: proc(t: ^testing.T, migration: bool) -> (m: CS_Mixed) {
+	env := cs_begin(t, "cs-mixed")
+	testing.cleanup(t, proc(p: rawptr) {
+		memory_write_set_fail_hook(nil)
+		cs_end((^IR_Env)(p))
+		free(p, runtime.heap_allocator())
+	}, new_clone(env, runtime.heap_allocator()))
+	m.root = env.data_root
+	m.fact = fmt.tprintf("%s/memory/recall/fact.md", env.notes)
+	m.archive = fmt.tprintf("%s/memory/ARCHIVE.md", env.notes)
+	m.loaded = fmt.tprintf("%s/memory/MEMORY.md", env.notes)
+	m.skill = fmt.tprintf("%s/idle-one/SKILL.md", skills_store_dir())
+	m.other = fmt.tprintf("%s/idle-two/SKILL.md", skills_store_dir())
+	m.locked = fmt.tprintf("%s/idle-locked/SKILL.md", skills_store_dir())
+	cs_write(t, m.loaded, "# Loaded\n")
+	cs_write(t, m.archive, "# Archive\n")
+	archive :: "- [kind:fact v:1 src:agent] Nightly exports land in cold storage <!-- ^mem_a1000001 -->\n"
+	body :: archive + "- [kind:fact v:1 src:user] Release trains leave every second Tuesday <!-- ^mem_a1000002 -->\n" +
+	                  "- [kind:fact v:1 src:user] The cafeteria serves soup on Thursdays <!-- ^mem_a1000003 -->\n"
+	now := time.time_to_unix(time.now())
+	if migration {
+		cs_write(t, m.fact, body + "- [kind:fact v:1 src:user] Visitors sign in downstairs <!-- ^mem_a1000004 -->\n")
+	} else {
+		cs_write(t, m.fact, archive)
+		for name in ([]string{"idle-one", "idle-two", "idle-locked"}) do cs_skill(t, name, "agent", false, false, now)
+		testing.expect(t, exposure_log_record("mem_hist0001", "memory", "s0", "pi", "/repo/a", "prompt", now))
+		now += 90 * 86400
+	}
+	_, err := cs_run(now)
+	testing.expect_value(t, err, "")
+	m.proposal, _ = cs_pending(migration ? "migrate_recall" : "archive_stale")
+	testing.expect_value(t, len(m.proposal.cleanup_items), 4)
+	if migration {
+		cs_write(t, m.fact, body + "- [kind:fact v:2 src:user] Visitors now sign in upstairs <!-- ^mem_a1000004 -->\n")
+	} else {
+		cs_skill(t, "idle-locked", "agent", false, true, now)
+	}
+	return
+}
+
+// A v1 publication with both arrays populated has odd shape. The largest
+// reachable shape is 24,511; one extra optional field takes it to 24,513.
+@(private = "file")
+cs_mixed_boundary :: proc(t: ^testing.T, migration: bool) {
+	context.allocator = runtime.heap_allocator()
+	m := cs_mixed(t, migration)
+	p := m.proposal
+	if len(p.cleanup_items) != 4 do return
+	ui := Caller{kind = .UI}
+	paths := []string{m.fact, m.archive, m.loaded, m.skill, m.other, m.locked, pending_proposals_path(), atlas_cases_path()}
+	before := make([]string, len(paths), context.temp_allocator)
+	for path, i in paths do before[i] = cs_read(path)
+	d := Ledger_Data{next_change_id = 1000, entries = make([dynamic]Ledger_Entry, context.temp_allocator), changes = make([dynamic]Ledger_Change, context.temp_allocator)}
+	// Leave room for exactly the eligible targets and their baselines:
+	// migration adds 3 entries / 9 changes, dead weight 4 / 8.
+	for i in 0 ..< (migration ? 509 : 508) {
+		append(&d.entries, Ledger_Entry{id = fmt.tprintf("pad%d", i), kind = .Prompt, path = fmt.tprintf("/pad%d", i),
+			hash = LEDGER_REMOVED_HASH, status = .Out_Of_Band, pre_oob_status = .Pending, last_oob = "missing",
+			snapshot_path = "a.bak", change_id = u64(i + 1)})
+	}
+	for i in 0 ..< 490 {
+		append(&d.changes, Ledger_Change{entry_id = d.entries[i].id, kind = .Prompt, change_id = u64(i + 1),
+			linked_change_id = i < (migration ? 81 : 96) ? u64((i ~ 1) + 1) : 0})
+	}
+	d.changes[489].linked_change_id = 489
+	full := ledger_serialize(&d)
+	cs_write(t, ledger_file_path(), full)
+	ledger_reset(m.root)
+	r := run_command(Proposal_Approve{id = p.id}, ui)
+	testing.expectf(t, !r.ok && strings.contains(r.error, "capacity"), "expected whole-card refusal: %s %s", r.error, r.data)
+	for path, i in paths do testing.expect(t, cs_read(path) == before[i], path)
+	testing.expect(t, cs_read(ledger_file_path()) == full, "ledger unchanged")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", m.root, LEDGER_BACKUPS_DIR)), "no backup staging")
+	pending, found := cs_pending(p.cleanup_op)
+	if !testing.expect(t, found && pending.id == p.id && cs_case(p.case_id).status == "change_ready", "still pending") do return
+
+	d.changes[489].linked_change_id = 0
+	cs_write(t, ledger_file_path(), ledger_serialize(&d))
+	ledger_reset(m.root)
+	r = run_command(Proposal_Approve{id = p.id}, ui)
+	if !testing.expectf(t, r.ok, "exact fit: %s", r.error) do return
+	body := cs_read(ledger_file_path())
+	testing.expect(t, json_shape_ok(body, 24_511) && !json_shape_ok(body, 24_510), "last readable shape")
+	detail := cs_obj(t, cs_s(cs_obj(t, r.data)["detail"]))
+	testing.expect_value(t, cs_int(detail, "archived"), 1)
+	testing.expect_value(t, cs_int(detail, migration ? "promoted" : "skills_archived"), 2)
+	testing.expect_value(t, cs_case(p.case_id).applied_change_id, u64(migration ? 1009 : 1004))
+	if migration {
+		testing.expect_value(t, len(cs_arr(detail, "skipped")), 1)
+		testing.expect_value(t, cs_read(m.fact), "- [kind:fact v:2 src:user] Visitors now sign in upstairs <!-- ^mem_a1000004 -->\n")
+		for id in ([]string{"mem_a1000002", "mem_a1000003"}) do testing.expect(t, strings.contains(cs_read(m.loaded), id), id)
+	} else {
+		testing.expect_value(t, cs_read(m.locked), before[5])
+	}
+}
+
+@(test)
+curator_sweep_mixed_migration_boundary :: proc(t: ^testing.T) {
+	cs_mixed_boundary(t, true)
+}
+
+@(test)
+curator_sweep_mixed_skills_boundary :: proc(t: ^testing.T) {
+	cs_mixed_boundary(t, false)
+}
+
+@(private = "file")
+cs_mixed_undo :: proc(t: ^testing.T, inject: bool) {
+	context.allocator = runtime.heap_allocator()
+	m := cs_mixed(t, false)
+	p := m.proposal
+	ui := Caller{kind = .UI}
+	paths := []string{m.fact, m.archive, m.skill, m.other, m.locked, pending_proposals_path(), atlas_cases_path()}
+	before := make([]string, len(paths), context.temp_allocator)
+	for path, i in paths do before[i] = cs_read(path)
+	if inject {
+		memory_write_set_fail_hook(proc(path: string) -> bool {
+			if !strings.has_suffix(path, "/SKILL.md") do return false
+			memory_write_set_fail_hook(nil) // A later skill would succeed; it must not run.
+			return true
+		})
+	}
+	r := run_command(Proposal_Approve{id = p.id}, ui)
+	memory_write_set_fail_hook(nil)
+	if inject {
+		testing.expectf(t, !r.ok && strings.contains(r.error, "injected") && strings.contains(r.error, "archived=1") &&
+			strings.contains(r.error, "skills_archived=0") && strings.contains(r.error, "change_ids=[4]"), "partial: %s %s", r.error, r.data)
+		for i in 2 ..< len(paths) do testing.expect(t, cs_read(paths[i]) == before[i], paths[i])
+	} else {
+		if !testing.expectf(t, r.ok, "approve: %s", r.error) do return
+		for i in 2 ..< 4 do testing.expect(t, strings.contains(cs_read(paths[i]), "status: archived"), paths[i])
+		testing.expect_value(t, cs_case(p.case_id).applied_change_id, u64(4))
+		_, pending := cs_pending(p.cleanup_op)
+		testing.expect(t, !pending, "card removed")
+	}
+	testing.expect(t, strings.contains(cs_read(m.archive), "mem_a1000001") && cs_read(m.fact) == "", "archive committed")
+	ledger_reset(m.root)
+	d, ok, err := ledger_parse(cs_read(ledger_file_path()), context.temp_allocator)
+	if !testing.expectf(t, ok && !d.groups_invalid && len(d.groups) == (inject ? 1 : 3), "recoverable groups: %s", err) do return
+	u := run_command(Ledger_Undo{since_ts = 1}, ui)
+	testing.expectf(t, u.ok, "undo: %s", u.error)
+	for i in 0 ..< 5 do testing.expect_value(t, cs_read(paths[i]), before[i])
+}
+
+@(test)
+curator_sweep_mixed_skills_undo :: proc(t: ^testing.T) {
+	cs_mixed_undo(t, false)
+}
+
+@(test)
+curator_sweep_mixed_partial_undo :: proc(t: ^testing.T) {
+	cs_mixed_undo(t, true)
+}

@@ -21,7 +21,7 @@ package core
 //      stays `observed`; Case mutes and remembered proposal rejections are respected.
 //
 // Approval (`curator_hygiene_cleanup_approve`, called from proposal_approve_apply) supersedes retired
-// lines into ARCHIVE.md through one Memory_File_Batch per source file with paired Ledger undo
+// lines into ARCHIVE.md through one linked Memory_File_Batch with grouped Ledger undo
 // (source + ARCHIVE.md), never touches FORGOTTEN.md or locked/pinned entries, and never mints a
 // user-approved survivor: duplicates are retired into the lowest-trust member of their group.
 
@@ -1231,15 +1231,16 @@ Curator_Archive_Outcome :: struct {
 	skipped:   [dynamic]string,
 }
 
-// Supersedes every `archive` item into ARCHIVE.md under ONE memory_write_mu acquisition:
-//   1. pre-validates every file and item before writing anything: an entry whose version changed,
+// Prepare the archive group under the caller's memory_write_mu:
+//   1. pre-validate every file and item before writing anything: an entry whose version changed,
 //      a locked/pinned entry, or (dedup) a group whose survivor changed version, vanished or was
 //      superseded is skipped and reported, never archived; an item already in ARCHIVE.md is done;
-//   2. commits ARCHIVE.md and every touched recall file as ONE linked ledger group (one undo restores
+//   2. stage ARCHIVE.md and every touched recall file as ONE linked ledger group (one undo restores
 //      them all). Never loads or writes FORGOTTEN.md.
 // The source file of an item is its arg, or `fixed_rel` for dedup cards (whose arg is the survivor).
 @(private = "file")
-curator_archive_apply :: proc(items: []Curator_Item, caller: Caller, why: string, fixed_rel := "", dedup := false) -> (out: Curator_Archive_Outcome, err: string) {
+curator_archive_prepare :: proc(items: []Curator_Item, batch: ^Memory_File_Batch, projected: map[string]string, fixed_rel: string) -> (out: Curator_Archive_Outcome, err: string) {
+	dedup := fixed_rel != ""
 	out.skipped = make([dynamic]string, 0, 4, context.temp_allocator)
 	by_rel := make(map[string][dynamic]Curator_Archive_Want, 4, context.temp_allocator)
 	rels := make([dynamic]string, 0, 4, context.temp_allocator)
@@ -1268,9 +1269,6 @@ curator_archive_apply :: proc(items: []Curator_Item, caller: Caller, why: string
 	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
 	if derr != "" do return out, derr
 
-	sync.lock(&memory_write_mu)
-	defer sync.unlock(&memory_write_mu)
-
 	// Dedup survivors: the recorded version, still live (not superseded). Otherwise fail closed.
 	bad_survivor := make(map[string]string, 2, context.temp_allocator)
 	if dedup {
@@ -1294,8 +1292,8 @@ curator_archive_apply :: proc(items: []Curator_Item, caller: Caller, why: string
 		}
 	}
 
-	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller, link_group = true}
-	arch_ix, aerr := memory_batch_load(&batch, "ARCHIVE.md", fmt.tprintf("%s/ARCHIVE.md", mem_dir))
+	batch.mem_dir, batch.link_group = mem_dir, true
+	arch_ix, aerr := memory_batch_load(batch, "ARCHIVE.md", fmt.tprintf("%s/ARCHIVE.md", mem_dir))
 	if aerr != "" do return out, aerr
 	arch := make([dynamic]string, 0, len(batch.files[arch_ix].lines) + 8, context.temp_allocator)
 	for l in batch.files[arch_ix].lines do append(&arch, l)
@@ -1314,7 +1312,7 @@ curator_archive_apply :: proc(items: []Curator_Item, caller: Caller, why: string
 	nexts := make([dynamic]Src_Next, 0, len(rels), context.temp_allocator)
 	today := memory_today_utc()
 	for rel in rels {
-		src_ix, serr := memory_batch_load(&batch, rel, fmt.tprintf("%s/%s", mem_dir, rel))
+		src_ix, serr := memory_batch_load(batch, rel, fmt.tprintf("%s/%s", mem_dir, rel), projected)
 		if serr != "" do return out, serr
 		f := &batch.files[src_ix]
 		want := make(map[string]Curator_Archive_Want, len(by_rel[rel]), context.temp_allocator)
@@ -1368,13 +1366,10 @@ curator_archive_apply :: proc(items: []Curator_Item, caller: Caller, why: string
 
 	summary := fmt.tprintf("curator: supersede %d entr%s into ARCHIVE.md (%d file%s)", out.archived, out.archived == 1 ? "y" : "ies", len(nexts), len(nexts) == 1 ? "" : "s")
 	// Crash-safe order: ARCHIVE.md first, then the source files; all linked for 1-click undo.
-	memory_batch_mark_dirty(&batch, arch_ix, memory_join_lines(arch[:]), summary, primary = false)
+	memory_batch_mark_dirty(batch, arch_ix, memory_join_lines(arch[:]), summary, primary = false)
 	for nx, i in nexts {
-		memory_batch_mark_dirty(&batch, nx.ix, nx.next_raw, fmt.tprintf("curator: supersede %d entr%s (%s) into ARCHIVE.md", nx.n, nx.n == 1 ? "y" : "ies", nx.rel), primary = i == 0)
+		memory_batch_mark_dirty(batch, nx.ix, nx.next_raw, fmt.tprintf("curator: supersede %d entr%s (%s) into ARCHIVE.md", nx.n, nx.n == 1 ? "y" : "ies", nx.rel), primary = i == 0)
 	}
-	cid, cerr := memory_batch_commit(&batch, "atlas", why)
-	if cerr != "" do return out, cerr
-	out.change_id = cid
 	return out, ""
 }
 
@@ -1392,8 +1387,16 @@ curator_write_outcome :: proc(b: ^strings.Builder, op: string, out: Curator_Arch
 	strings.write_byte(b, ']')
 }
 
-// Approves a curator hygiene card. Succeeds when every remaining valid item applied; skipped items
-// (edited, locked, gone, or whose dedup survivor changed) are listed in `skipped`.
+@(private = "file")
+Curator_Group :: struct {
+	action:  enum {Promote, Archive, Skill},
+	edits:   []Ledger_File_Edit,
+	primary: int,
+	plan:    Ledger_File_Plan,
+}
+
+// Approve only the eligible items. Keep both producer locks outside the
+// ledger writer; neither planning nor execution calls a lock-taking writer.
 curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> Result {
 	items := make([dynamic]Curator_Item, 0, len(p.cleanup_items), context.temp_allocator)
 	for raw in p.cleanup_items {
@@ -1402,67 +1405,112 @@ curator_hygiene_cleanup_approve :: proc(p: Pending_Proposal, caller: Caller) -> 
 	if len(items) == 0 {
 		return fail("this cleanup card has no curator items (staged by an older Deckhand); dismiss it and let the weekly curator re-propose")
 	}
-	why := p.why != "" ? p.why : "Atlas weekly curator cleanup"
-	defer memory_sync_trigger()
-	b := strings.builder_make(context.temp_allocator)
-
+	fixed_rel := ""
 	switch p.cleanup_op {
 	case "dedup_merge":
-		rel := ""
-		for it in items {
-			if it.action == "file" do rel = it.arg
-		}
-		if rel == "" do return fail("dedup card is missing its source file")
-		out, err := curator_archive_apply(items[:], caller, why, fixed_rel = rel, dedup = true)
-		if err != "" do return fail(err)
-		curator_write_outcome(&b, "dedup_merge", out, out.archived > 0)
-		strings.write_byte(&b, '}')
-		return {ok = true, data = strings.to_string(b)}
+		for it in items do if it.action == "file" do fixed_rel = it.arg
+		if fixed_rel == "" do return fail("dedup card is missing its source file")
+	case "migrate_recall", "archive_stale":
+	case:
+		return fail(fmt.tprintf("unsupported cleanup_op %q", p.cleanup_op))
+	}
 
-	case "archive_stale":
-		out, err := curator_archive_apply(items[:], caller, why)
-		if err != "" do return fail(err)
-		skills_archived := 0
-		for it in items {
-			if it.action != "skill" do continue
-			// skill_curator_transition itself refuses user-authored, pinned and locked skills.
-			scid, changed, serr := skill_curator_transition(it.id, "archived", "Atlas dead-weight archive: unused for >= 60 days")
-			if serr != "" {
-				append(&out.skipped, fmt.tprintf("skill %s: %s", it.id, serr))
-			} else if changed {
-				skills_archived += 1
-				if out.change_id == 0 do out.change_id = scid
-			}
-		}
-		curator_write_outcome(&b, "archive_stale", out, out.archived > 0 || skills_archived > 0)
-		fmt.sbprintf(&b, `,"skills_archived":%d}}`, skills_archived)
-		return {ok = true, data = strings.to_string(b)}
+	stale := p.cleanup_op == "archive_stale"
+	promoted, archived, skills_archived := 0, 0, 0
+	if stale do sync.lock(&skills_mu)
+	defer if stale do sync.unlock(&skills_mu)
+	defer if skills_archived > 0 {
+		skills_snapshot_invalidate_locked()
+		memory_sync_trigger()
+		_, _ = skills_sync_harnesses_locked()
+	}
+	sync.lock(&memory_write_mu)
+	defer sync.unlock(&memory_write_mu)
 
-	case "migrate_recall":
-		// Archive + promote-to-Loaded only: keyed lessons and AGENTS.md routing are their own Hygiene
-		// Cases, staged through the normal weekly cap (approval never stages more cards).
-		// Promotes run first, so the archive group is the last write to each Recall file and its
-		// change_id (the card's undo) stays undoable; a promoted note is undone by moving it back.
-		promoted := 0
-		promote_skips := make([dynamic]string, 0, 4, context.temp_allocator)
+	// Promote first so the archive owns the final Recall handles (promoted
+	// notes move back to undo). Read each move's exact output in later groups.
+	groups := make([dynamic]Curator_Group, 0, len(items), context.temp_allocator)
+	projected := make(map[string]string, context.temp_allocator)
+	promote_skips := make([dynamic]string, context.temp_allocator)
+	if p.cleanup_op == "migrate_recall" {
 		for it in items {
 			if it.action != "promote" do continue
-			r, _ := memory_curate_apply(Memory_Curate{op = "move", id = it.id, version = it.version, to = it.arg}, caller)
-			if r.ok {
-				promoted += 1
-			} else {
+			move := Memory_Prepared_Move{projected = projected}
+			r, _ := memory_curate_apply({op = "move", id = it.id, version = it.version, to = it.arg}, caller, &move)
+			if !r.ok {
 				append(&promote_skips, fmt.tprintf("^%s: %s", it.id, r.error))
+				continue
+			}
+			append(&groups, Curator_Group{action = .Promote, edits = move.edits, primary = move.primary})
+			for e in move.edits do projected[e.item.path] = e.after
+		}
+	}
+	batch := Memory_File_Batch{caller = caller}
+	out, err := curator_archive_prepare(items[:], &batch, projected, fixed_rel)
+	if err != "" do return fail(err)
+	for s in promote_skips do append(&out.skipped, s)
+	if out.archived > 0 {
+		why := p.why != "" ? p.why : "Atlas weekly curator cleanup"
+		edits, primary, why_not := memory_batch_edits(&batch, "atlas", why)
+		if why_not != "" do return fail(why_not)
+		append(&groups, Curator_Group{action = .Archive, edits = edits, primary = primary})
+	}
+	if stale {
+		seen := make(map[string]bool, context.temp_allocator)
+		for it in items {
+			if it.action != "skill" || seen[it.id] do continue
+			seen[it.id] = true
+			edit, eligible, serr := skill_curator_edit_locked(it.id, "archived", "Atlas dead-weight archive: unused for >= 60 days")
+			if serr != "" do append(&out.skipped, fmt.tprintf("skill %s: %s", it.id, serr))
+			if eligible {
+				edits := slice.clone([]Ledger_File_Edit{edit}, context.temp_allocator)
+				append(&groups, Curator_Group{action = .Skill, edits = edits})
 			}
 		}
-		out, err := curator_archive_apply(items[:], caller, why)
-		if err != "" && promoted == 0 do return fail(err)
-		if err != "" do append(&out.skipped, fmt.tprintf("archive: %s", err))
-		for s in promote_skips do append(&out.skipped, s)
-		curator_write_outcome(&b, "migrate_recall", out, out.archived > 0 || promoted > 0)
+	}
+
+	if len(groups) > 0 {
+		// A single detached draft sees every preceding baseline, edit and
+		// history seal. Publish these exact plans under the same admission.
+		ids := make([dynamic]u64, 0, len(groups), context.temp_allocator)
+		// Do not cache intermediate versions of a shared source file. Reload
+		// from disk after a committed prefix, including on later I/O failure.
+		defer if promoted + archived > 0 {
+			memory_snapshot_invalidate()
+			memory_writes_committed()
+		}
+		draft, begin_err := ledger_begin_admission()
+		defer ledger_end_admission()
+		if begin_err != "" do return fail(begin_err)
+		for &g in groups {
+			g.plan, err = ledger_plan_files(&draft, g.edits)
+			if err != "" do return fail(err)
+		}
+		for g in groups {
+			cid := g.plan.edit.entries[g.primary].change_id
+			if reason := ledger_execute_files(g.plan); reason != "" {
+				return fail(fmt.tprintf("cleanup stopped at %s: %s; committed promoted=%d archived=%d skills_archived=%d change_ids=%v",
+					g.edits[g.primary].item.id, reason, promoted, archived, skills_archived, ids[:]))
+			}
+			append(&ids, cid)
+			switch g.action {
+			case .Promote: promoted += 1
+			case .Archive: archived = out.archived
+			case .Skill:   skills_archived += 1
+			}
+			// Approval binds the existing archive (or first skill) handle;
+			// it does not publish another ledger record.
+			if g.action != .Promote && out.change_id == 0 do out.change_id = cid
+		}
+	}
+
+	b := strings.builder_make(context.temp_allocator)
+	curator_write_outcome(&b, p.cleanup_op, out, archived + promoted + skills_archived > 0)
+	if stale do fmt.sbprintf(&b, `,"skills_archived":%d`, skills_archived)
+	if p.cleanup_op == "migrate_recall" {
 		fmt.sbprintf(&b, `,"promoted":%d`, promoted)
 		if promoted > 0 do strings.write_string(&b, `,"promote_undo":"move back to undo"`)
-		strings.write_string(&b, "}")
-		return {ok = true, data = strings.to_string(b)}
 	}
-	return fail(fmt.tprintf("unsupported cleanup_op %q", p.cleanup_op))
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}
 }

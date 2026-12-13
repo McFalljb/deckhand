@@ -52,7 +52,16 @@ memory_curate_ok_result :: proc(
 	return {ok = true, data = strings.to_string(b)}
 }
 
-memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) {
+// A migration card already holds memory_write_mu. Prepare only the move,
+// against the output of preceding moves, with the same checks as the command.
+@(private = "package")
+Memory_Prepared_Move :: struct {
+	projected: map[string]string,
+	edits:     []Ledger_File_Edit,
+	primary:   int,
+}
+
+memory_curate_apply :: proc(c: Memory_Curate, caller: Caller, move: ^Memory_Prepared_Move = nil) -> (Result, bool) {
 	// Defense-in-depth: command_table also enforces who = .User_Here.
 	if !memory_is_local_user(caller) {
 		return fail("memory_curate is local Mac only"), false
@@ -85,10 +94,14 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
 	if derr != "" do return fail(derr), false
 
-	sync.lock(&memory_write_mu)
-	defer sync.unlock(&memory_write_mu)
+	projected: map[string]string
+	if move != nil {
+		assert(op == "move")
+		projected = move.projected
+	} else do sync.lock(&memory_write_mu)
+	defer if move == nil do sync.unlock(&memory_write_mu)
 
-	loc, lerr := memory_locate_entry(mem_dir, id_req)
+	loc, lerr := memory_locate_entry(mem_dir, id_req, projected)
 	if lerr != "" do return fail(lerr), false
 	if !loc.found do return fail("memory entry not found"), false
 	if loc.entry.version != c.version {
@@ -210,7 +223,7 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 
 		dest_abs, dest_rel, dest_tier := memory_target_path(mem_dir, to_req, updated.kind)
 		loc_ix := memory_batch_seed_loc(&batch, loc)
-		dest_ix, derr2 := memory_batch_load(&batch, dest_rel, dest_abs)
+		dest_ix, derr2 := memory_batch_load(&batch, dest_rel, dest_abs, projected)
 		if derr2 != "" do return fail(derr2), false
 
 		cap_chars := memory_cap_for_target(to_req)
@@ -238,7 +251,13 @@ memory_curate_apply :: proc(c: Memory_Curate, caller: Caller) -> (Result, bool) 
 		memory_batch_mark_dirty(&batch, dest_ix, dest_next, fmt.tprintf("move ^%s -> %s", updated.id, dest_rel), primary = true)
 		memory_batch_mark_dirty(&batch, loc_ix, shrunk, fmt.tprintf("aux: move ^%s out of %s", updated.id, loc.rel), primary = false)
 
-		cid, cerr := memory_batch_commit(&batch, who, fmt.tprintf("memory_curate move to %s", to_req))
+		move_why := fmt.tprintf("memory_curate move to %s", to_req)
+		if move != nil {
+			move.edits, move.primary, lerr = memory_batch_edits(&batch, who, move_why)
+			if lerr != "" do return fail(lerr), false
+			return {ok = true}, false
+		}
+		cid, cerr := memory_batch_commit(&batch, who, move_why)
 		if cerr != "" do return fail(cerr), false
 
 		return memory_curate_ok_result(

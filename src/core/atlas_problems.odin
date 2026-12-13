@@ -202,6 +202,58 @@ Atlas_Problem :: struct {
 	evidence_refs:                                 [dynamic]string,
 }
 
+// Check the ranked detector output and, after status projection, the appended
+// resolved history. Only the title and operation labels are public text: keys
+// and paths used to look up evidence must never be marshaled in their place.
+@(private = "package")
+atlas_problems_check :: proc(problems: []Atlas_Problem) -> bool {
+	seen := make(map[string]bool, len(problems), context.temp_allocator)
+	for p, i in problems {
+		det, ok := atlas_problem_id_parse(p.id)
+		if !ok || det != p.detector || seen[p.id] || p.group_key == "" || p.id != atlas_problem_id(det, p.group_key) do return false
+		seen[p.id] = true
+		if p.severity_tier < 1 || p.severity_tier > 4 || p.severity_tier != atlas_problem_severity_tier(det, p.group_key) do return false
+		if p.trend != "new" && p.trend != "flat" && p.trend != "up" && p.trend != "down" do return false
+		if p.status != "" && p.status != "new" && p.status != "ongoing" && p.status != "resolved" do return false
+		if p.title == "" || atlas_problem_sanitize_text(p.title) != p.title do return false
+		if det == "rate_limit_hotspot" && strings.contains_any(p.group_key, "/\\") do return false
+		if p.count < 0 || p.prev_count < 0 || p.sessions < 0 || p.sessions > p.count || p.days < 0 || p.days > p.count do return false
+		if p.sample_uses != 0 && p.sample_uses < p.count do return false
+		if p.total_ms < 0 || p.p50_ms < 0 || p.baseline_p50_ms < 0 do return false
+		if p.first_seen_ts > p.last_seen_ts || p.score < 0 || p.score != p.friction_minutes do return false
+		if len(p.root_session_keys) > min(p.sessions, ATLAS_CASES_MAX_ROOT_SESSIONS) do return false
+		for key, j in p.root_session_keys {
+			if key == "" || (j > 0 && p.root_session_keys[j - 1] >= key) do return false
+		}
+		if len(p.evidence_refs) > min(p.count, ATLAS_CASES_MAX_EVIDENCE_REFS) do return false
+		for ref in p.evidence_refs do if !memory_ref_ok(ref) do return false
+		if len(p.top_ops) > ATLAS_PROBLEMS_TOP_OPS_LIMIT do return false
+		remaining := p.count
+		for op, j in p.top_ops {
+			if op.count <= 0 || op.count > remaining || op.total_ms < 0 || atlas_problem_sanitize_text(op.op, TOOL_OP_CLASS_MAX_BYTES) != op.op do return false
+			remaining -= op.count
+			if j == 0 do continue
+			prev := p.top_ops[j - 1]
+			if prev.count > op.count do continue
+			if prev.count < op.count || prev.total_ms < op.total_ms do return false
+			if prev.total_ms == op.total_ms && prev.op > op.op do return false
+		}
+		if p.status == "resolved" {
+			if p.count != 0 || p.trend != "down" do return false
+			continue
+		}
+		if p.count == 0 || p.days == 0 do return false
+		if i == 0 do continue
+		prev := problems[i - 1]
+		if prev.status == "resolved" || prev.severity_tier > p.severity_tier do return false
+		if prev.severity_tier < p.severity_tier do continue
+		if prev.friction_minutes > p.friction_minutes do continue
+		if prev.friction_minutes < p.friction_minutes || prev.count < p.count do return false
+		if prev.count == p.count && prev.id > p.id do return false
+	}
+	return true
+}
+
 Atlas_Problem_State_Entry :: struct {
 	id, detector, group_key, title, status: string,
 	normaliser_ver, peak_count:             int,
@@ -1855,6 +1907,9 @@ atlas_problems_detect_ex :: proc(
 		if a.count != b.count do return a.count > b.count
 		return a.id < b.id
 	})
+	when ODIN_TEST {
+		if !atlas_problems_check(problems[:]) do return problems, reindexing, "invalid ranked problems"
+	}
 	return problems, reindexing, ""
 }
 
@@ -2747,6 +2802,9 @@ atlas_problems_run_job :: proc(ctx: rawptr, cancelled: ^bool, allocator: runtime
 
 	can_resolve := use_state && job.may_include_resolved
 	atlas_problems_apply_status(&problems, st, use_state, job.include_resolved && can_resolve, job.detector, job.now_s, context.temp_allocator)
+	when ODIN_TEST {
+		if !atlas_problems_check(problems[:]) do return "", strings.clone("invalid problem list", allocator)
+	}
 	out := atlas_problems_marshal_json(job.now_s, job.days, !use_state, job.include_resolved && !can_resolve, job.indexing, reindexing, problems[:], job.limit)
 	return strings.clone(out, allocator), ""
 }

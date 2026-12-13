@@ -762,3 +762,75 @@ pane_room_need :: proc(s: ^Open_Session, grow: u64, across: bool, divider, min_w
 	return walk(s, s.root, grow, across, divider, across ? min_w : min_h)
 }
 
+when ODIN_TEST {
+// Pure read-only structural invariant deepening session_check(s): checks unique non-zero
+// tab/pane/node ids, exact 2*L-1 full binary tree reachability & acyclicity, leaf order matching
+// s.panes, clean pane_mru (no duplicates or unknown panes), and valid zoomed_pane.
+// Performs zero disk I/O and mutates no state; uses context.temp_allocator scratch only.
+panes_tree_check :: proc(s: ^Open_Session) -> string {
+	if s == nil do return "nil session"
+	if why := session_check(s); why != "" do return why
+	seen_tabs := make(map[u64]bool, len(s.tabs), context.temp_allocator)
+	for tab in s.tabs {
+		if tab.id == 0 do return "tab with zero id"
+		if seen_tabs[tab.id] do return fmt.tprintf("duplicate tab id %d", tab.id)
+		seen_tabs[tab.id] = true
+	}
+	if len(s.panes) == 0 do return ""
+
+	n_panes := len(s.panes)
+	if len(s.nodes) != 2 * n_panes - 1 {
+		return fmt.tprintf("expected %d layout nodes for %d panes, got %d", 2 * n_panes - 1, n_panes, len(s.nodes))
+	}
+
+	seen_panes := make(map[u64]bool, n_panes, context.temp_allocator)
+	for p in s.panes {
+		if p.id == 0 do return "pane with zero id"
+		if seen_panes[p.id] do return fmt.tprintf("duplicate pane id %d", p.id)
+		seen_panes[p.id] = true
+	}
+
+	visited := make([]bool, len(s.nodes), context.temp_allocator)
+	seen_nodes := make(map[u64]bool, len(s.nodes), context.temp_allocator)
+	walk :: proc(s: ^Open_Session, idx, expected_parent: int, visited: []bool, seen_nodes: ^map[u64]bool) -> string {
+		if idx < 0 || idx >= len(s.nodes) do return fmt.tprintf("node index %d out of range", idx)
+		if visited[idx] do return fmt.tprintf("cycle or shared child at node %d", idx)
+		visited[idx] = true
+		n := s.nodes[idx]
+		if n.parent != expected_parent do return fmt.tprintf("node %d parent=%d, expected %d", idx, n.parent, expected_parent)
+		if n.id == 0 do return fmt.tprintf("node %d has zero id", idx)
+		if seen_nodes[n.id] do return fmt.tprintf("duplicate node id %d", n.id)
+		seen_nodes[n.id] = true
+		if n.leaf {
+			if n.id != n.pane do return fmt.tprintf("leaf %d id %d != pane %d", idx, n.id, n.pane)
+			return ""
+		}
+		if n.a == n.b do return fmt.tprintf("split %d has identical children %d", idx, n.a)
+		if err := walk(s, n.a, idx, visited, seen_nodes); err != "" do return err
+		return walk(s, n.b, idx, visited, seen_nodes)
+	}
+	if err := walk(s, s.root, -1, visited, &seen_nodes); err != "" do return err
+	for v, i in visited do if !v do return fmt.tprintf("unreachable orphan layout node %d", i)
+
+	order := pane_leaf_order(s)
+	if len(order) != n_panes do return "leaf order count mismatch"
+	for id, i in order do if s.panes[i].id != id {
+		return fmt.tprintf("pane[%d]=%d disagrees with leaf order %d", i, s.panes[i].id, id)
+	}
+
+	seen_mru := make(map[u64]bool, len(s.pane_mru), context.temp_allocator)
+	for id in s.pane_mru {
+		if !seen_panes[id] do return fmt.tprintf("pane_mru references unknown pane %d", id)
+		if seen_mru[id] do return fmt.tprintf("duplicate pane %d in pane_mru", id)
+		seen_mru[id] = true
+	}
+
+	if s.zoomed_pane != 0 {
+		if n_panes <= 1 || !seen_panes[s.zoomed_pane] {
+			return fmt.tprintf("invalid zoomed_pane %d with %d panes", s.zoomed_pane, n_panes)
+		}
+	}
+	return ""
+}
+}
+

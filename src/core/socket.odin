@@ -2463,3 +2463,134 @@ tokens_load :: proc(path: string, key: []u8) -> (ok: bool, why: string) {
 	for k, r in starts do srv.held_start[k] = r
 	return true, ""
 }
+
+when ODIN_TEST {
+// Pure read-only structural invariant over live control-socket server state.
+// Performs zero disk I/O and mutates no state; uses context.temp_allocator scratch only.
+socket_state_check :: proc() -> string {
+	sync.lock(&srv.mu)
+	defer sync.unlock(&srv.mu)
+
+	// Replay ring invariants hold whether the socket is running or stopped
+	// (socket_publish intentionally buffers events into srv.ring while !srv.running).
+	if srv.ring_count < 0 || srv.ring_bytes < 0 do return "negative replay ring counter"
+	if len(srv.ring) == 0 {
+		if srv.ring_count != 0 || srv.ring_head != 0 || srv.ring_bytes != 0 do return "empty ring has non-zero metadata"
+	} else {
+		if srv.ring_head < 0 || srv.ring_head >= len(srv.ring) do return "ring_head out of range"
+		if srv.ring_count > len(srv.ring) do return "ring_count exceeds ring len"
+		sum_bytes := 0
+		prev_seq: u64 = 0
+		for i in 0 ..< srv.ring_count {
+			re := srv.ring[(srv.ring_head + i) % len(srv.ring)]
+			if re.seq == 0 || re.seq <= prev_seq || re.seq > srv.ring_last_seq {
+				return fmt.tprintf("ring entry %d has non-monotonic seq %d (prev %d, last %d)", i, re.seq, prev_seq, srv.ring_last_seq)
+			}
+			if re.private && re.line != "" do return fmt.tprintf("private event seq %d retained payload in ring", re.seq)
+			prev_seq = re.seq
+			sum_bytes += len(re.line)
+		}
+		if sum_bytes != srv.ring_bytes do return fmt.tprintf("ring_bytes=%d disagrees with sum=%d", srv.ring_bytes, sum_bytes)
+		if srv.ring_count > 0 && srv.ring_bytes > max(event_ring_max_bytes, 1) {
+			return fmt.tprintf("ring_bytes=%d exceeds cap %d", srv.ring_bytes, max(event_ring_max_bytes, 1))
+		}
+	}
+
+	if !srv.running {
+		if srv.path != "" do return "stopped socket retains path"
+		if len(srv.conns) != 0 do return "stopped socket retains connections"
+		if len(srv.tokens) != 0 do return "stopped socket retains tokens"
+		if len(srv.conn_mod_live) != 0 do return "stopped socket retains conn_mod_live"
+		if len(srv.bridge_calls) != 0 do return "stopped socket retains bridge_calls"
+		if len(srv.origins) != 0 do return "stopped socket retains origins"
+		if len(srv.claude_pids) != 0 do return "stopped socket retains claude_pids"
+		if len(srv.peer_tab_ids) != 0 do return "stopped socket retains peer_tab_ids"
+		if srv.tok_on do return "stopped socket retains tok_on"
+		return ""
+	}
+	if srv.path == "" do return "running socket has empty path"
+
+	for tok, e in srv.tokens {
+		if tok == "" do return "empty token key in srv.tokens"
+		if e.ref == 0 || e.ref > srv.next_ref do return fmt.tprintf("token ref %d out of range (next %d)", e.ref, srv.next_ref)
+		if !token_caller_ok(e.caller) do return fmt.tprintf("disallowed token caller %v", e.caller.kind)
+		if e.caller.kind == .Mod && e.caller.mod_token_id == 0 do return "mod token missing mod_token_id"
+		if e.hello == .Challenge {
+			if e.single_use || e.caller.claude do return "invalid challenge token flags"
+			if e.hid != hello_token_id(token_hash(tok)) do return "challenge token hid mismatch"
+		}
+	}
+
+	seen_conns := make(map[u64]bool, len(srv.conns), context.temp_allocator)
+	derived_live := make(map[u64]Mod_Caps, len(srv.conn_mod_live), context.temp_allocator)
+	for c in srv.conns {
+		if c == nil do return "nil conn in srv.conns"
+		if c.id == 0 || c.id > srv.next_conn do return fmt.tprintf("conn id %d out of range", c.id)
+		if seen_conns[c.id] do return fmt.tprintf("duplicate conn id %d", c.id)
+		seen_conns[c.id] = true
+
+		sync.lock(&c.mu)
+		closing := c.closing
+		out_bytes := c.out_bytes
+		sum_out := 0
+		for l in c.out do sum_out += len(l)
+		sync.unlock(&c.mu)
+
+		if out_bytes < 0 || sum_out != out_bytes do return fmt.tprintf("conn %d out_bytes=%d disagrees with queue sum=%d", c.id, out_bytes, sum_out)
+		if c.as_mod_derived && c.caller.mod_token_id != 0 {
+			derived_live[c.caller.mod_token_id] = c.caller.mod_caps
+		}
+		if c.ref != 0 {
+			if !token_caller_ok(c.caller) do return fmt.tprintf("conn %d has disallowed caller %v", c.id, c.caller.kind)
+			if c.caller.kind == .Mod {
+				if !mod_id_ok(c.caller.mod_id) || c.caller.mod_token_id == 0 do return fmt.tprintf("conn %d invalid mod identity", c.id)
+				if c.has_cap_ceiling && (c.caller.mod_caps & ~c.mod_cap_ceiling) != {} {
+					return fmt.tprintf("conn %d mod_caps exceed negotiated ceiling", c.id)
+				}
+				if c.subscribed && .Read_State not_in c.caller.mod_caps {
+					return fmt.tprintf("conn %d subscribed without Read_State", c.id)
+				}
+				if c.as_mod_derived {
+					if .Exec in c.caller.mod_caps do return fmt.tprintf("conn %d as_mod_derived holds Exec", c.id)
+					if !c.has_cap_ceiling do return fmt.tprintf("conn %d as_mod_derived missing cap ceiling", c.id)
+					if !closing {
+						mc, live := srv.conn_mod_live[c.caller.mod_token_id]
+						if !live || mc != c.caller.mod_caps do return fmt.tprintf("conn %d conn_mod_live mismatch", c.id)
+					}
+				}
+			}
+		}
+	}
+	for tid, caps in srv.conn_mod_live {
+		if tid == 0 do return "zero key in conn_mod_live"
+		if .Exec in caps do return "conn_mod_live entry holds Exec"
+		if tid not_in derived_live do return fmt.tprintf("orphaned conn_mod_live token %d", tid)
+	}
+
+	for k, call in srv.bridge_calls {
+		if k == "" || call.request_id == 0 || !seen_conns[call.conn] {
+			return fmt.tprintf("bridge call %q references missing conn %d", k, call.conn)
+		}
+	}
+
+	for tab_id, term in srv.tab_term {
+		if tab_id == 0 || term == 0 do return "zero tab_id or term in tab_term"
+	}
+	for h, he in srv.hashed {
+		if he.term == 0 do return "hashed token with zero term"
+		if !token_caller_ok(he.caller) || he.caller.kind == .Mod || he.caller.kind == .Script {
+			return fmt.tprintf("hashed token has disallowed caller %v", he.caller.kind)
+		}
+		if he.hello == .Challenge {
+			if he.single_use || he.caller.claude do return "invalid hashed challenge token flags"
+			if he.hid != hello_token_id(h) do return "hashed challenge token hid mismatch"
+		}
+	}
+	if !srv.tok_on {
+		if srv.tok_path != "" || srv.tok_body != "" || len(srv.hashed) != 0 || len(srv.held_root) != 0 || len(srv.held_start) != 0 {
+			return "tok_on=false retains persisted token state"
+		}
+	}
+	return ""
+}
+}

@@ -1231,10 +1231,12 @@ layout_atlas_and_right_sidebar_audit :: proc(t: ^testing.T) {
 	})
 	au_report(t, audit(ui_layout(1280, AUDIT_H), "atlas v2.1 inbox collapsed", 1280)[:], &problems)
 	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 0)).found && clay.GetElementData(clay.ID("atlas_prop", 1)).found, "proposal cards drawn")
-	atlas_page.inbox_expanded = 0
+	// Retired memory card (0) is dismiss-only (no Approve button); active policy card (1) expands scope + action controls cleanly.
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_prop_ok", 0)).found && clay.GetElementData(clay.ID("atlas_prop_dismiss", 0)).found, "retired card is dismiss-only")
+	atlas_page.inbox_expanded = 1
 	au_report(t, audit(ui_layout(1280, AUDIT_H), "atlas v2.1 inbox expanded", 1280)[:], &problems)
-	for id in ([]string{"atlas_prop_tgt_loaded", "atlas_prop_tgt_recall", "atlas_prop_dismiss"}) {
-		testing.expectf(t, clay.GetElementData(clay.ID(id, 0)).found, "expanded control %s", id)
+	for id in ([]string{"atlas_prop_sc_proj", "atlas_prop_sc_all", "atlas_prop_ok", "atlas_prop_dismiss", "atlas_prop_not_now"}) {
+		testing.expectf(t, clay.GetElementData(clay.ID(id, 1)).found, "expanded control %s", id)
 	}
 	atlas_page.inbox_expanded = -1
 

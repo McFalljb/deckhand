@@ -137,7 +137,7 @@ CHUNK_WEIGHTS = {
     # a SPLIT file's weight is shared by its parts (by TEST_COSTS); an ALONE test's own is left out of its file's
     "settings_skills_test": 21.9,
     "settings_subagents_test": 13.0,
-    "settings_files_test": 12.1,
+    "settings_files_test": 6.5,
     "changes_test": 11.5,
     "markdown_preview_audit": 10.9,
     "holder_client_test": 4.4,

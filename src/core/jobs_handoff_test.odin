@@ -30,6 +30,12 @@ Hx :: struct {
 @(private = "package")
 hx_wake: sync.Sema
 
+// Drain only between runs. A zero timeout returns false without checking permits.
+@(private = "file")
+hx_wake_drain :: proc() {
+	for sync.sema_wait_with_timeout(&hx_wake, time.Nanosecond) {}
+}
+
 @(private = "file")
 Hx_Note :: struct {
 	tab:  u64,
@@ -72,6 +78,7 @@ hx_setup :: proc(t: ^testing.T, pi_script := HX_PI) -> (fx: Hx) {
 	platform.wake = proc() {sync.sema_post(&hx_wake)}
 	state = {}
 	jobs_reset()
+	hx_wake_drain()
 	state.settings.home_dir = fx.notes
 	state.settings.jobs_path = "/usr/bin:/bin"
 	handoff_test_file_urls = true
@@ -114,6 +121,7 @@ hx_done :: proc(saved: ^State) {
 	for n in hx_notified do delete(n.body)
 	clear(&hx_notified)
 	clear(&hx_connected)
+	hx_wake_drain()
 	state = saved^
 	free(saved)
 }
@@ -173,6 +181,7 @@ hx_wait :: proc(t: ^testing.T, id, before: string, pending := false, loc := #cal
 		jobs_watch_all()
 		run_command(Jobs_Sync{})
 		if r := hx_row(id); r != nil && !r.running && r.last_run != before {
+			if !jobs_any_running() do hx_wake_drain()
 			testing.expect_value(t, jobs_state_check(), "")
 			return r^
 		}
@@ -602,7 +611,8 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	hx_note(fx, "hw", fmt.tprintf("cat %s", path), "", "Go {key}.")
 	started := time.tick_now()
 	if !testing.expect(t, hx_run(t, "hw", pending = true).running, "the run waits for its prompts") do return
-	run, _ := job_run_by_ref(jobs_run_ref("hw"))
+	ref := jobs_run_ref("hw")
+	run, _ := job_run_by_ref(ref)
 	if !testing.expect(t, run != nil && run.handoff.waiting, "delivery wait") do return
 	testing.expect(t, time.tick_diff(started, run.handoff.deadline) >= HANDOFF_READY_WAIT && time.tick_diff(time.tick_now(), run.handoff.deadline) <= HANDOFF_READY_WAIT, "deadline set at delivery")
 	sa, sb, sc := hx_session_in(a), hx_session_in(b), hx_session_in(c)
@@ -625,10 +635,18 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	hx_up(tb)
 	testing.expect_value(t, len(hx_notified), 1)
 	testing.expect_value(t, hx_sent(tb), `"pi.prompt","text":"Go b."`)
-	// c: never ready; the run ends at HANDOFF_READY_WAIT
+	// c: a watch before the deadline must leave its prompt pending. Look up the
+	// run again: a premature settlement would have freed it.
+	inbox_drain()
+	jobs_watch_all()
+	run_command(Jobs_Sync{})
+	run, _ = job_run_by_ref(ref)
+	live := hx_row("hw")
+	if !testing.expect(t, run != nil && run.handoff.waiting && live != nil && live.running && job_handoff_pending(tc) != "", "c still waiting before deadline") do return
 	testing.expect_value(t, jobs_state_check(), "")
 	run.handoff.deadline = time.tick_now()
 	jobs_watch_all()
+	if !testing.expect(t, jobs_run_ref("hw") == 0, "the deadline ends the run") do return
 	row := hx_wait(t, "hw", "")
 	testing.expect_value(t, row.last_status, "needs_you")
 	testing.expect_value(t, row.last_headline, "opened 1 session, failed 2")

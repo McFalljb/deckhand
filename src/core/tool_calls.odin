@@ -51,6 +51,7 @@ import "core:hash"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:unicode"
 
 // ---- constants ----
 
@@ -201,6 +202,44 @@ Tool_Call_Row :: struct {
 	is_polling:      bool,   // true for sleep>=2s / loop..sleep / tail -f / gh run watch / wait
 	in_tail_section: bool,   // true when parsed after a >64MB partial-scan gap
 	stats_key:       string, // session_stats failed_then_succeeded key (stats_canonical_tool_sig; in-memory only)
+}
+
+// Read-only check of a normalized row and its storage envelope. The versions
+// belong to the source/codec, not Tool_Call_Row. Supply known private fragments
+// in lowercase: an arbitrary account name or secret can't be inferred from text.
+@(private = "package")
+tool_call_row_check :: proc(
+	r: Tool_Call_Row, schema_ver, normalizer_ver: int, fact_ver, fact_bits: i64,
+	private_fragments: []string = nil,
+) -> bool {
+	if schema_ver != TOOL_CALLS_SCHEMA_VER || normalizer_ver != TOOL_CALLS_NORMALIZER_VER do return false
+	facts, ok := tool_call_facts_unpack(fact_ver, fact_bits)
+	if !ok || facts != r.facts do return false
+	if r.duration_ms < -1 || (r.dur_reliable &&
+	   (r.duration_ms < 0 || r.duration_ms > TOOL_CALL_MAX_RELIABLE_DURATION_MS ||
+	    r.tool_name == "bash_bg" || facts.execution_mode == .Background)) {
+		return false
+	}
+	if (facts.coverage == .Complete && !r.dur_reliable) ||
+	   (facts.coverage == .Partial_Timing && r.dur_reliable) {
+		return false
+	}
+	if r.is_error != (r.err_sig != "") || (r.is_error && r.is_benign_err) ||
+	   (r.is_error ? r.retry_pos < 1 : r.retry_pos != 0) {
+		return false
+	}
+	if r.tool_name == "" || r.op_class == "" || len(r.op_class) > TOOL_OP_CLASS_MAX_BYTES ||
+	   len(r.err_sig) > TOOL_ERR_SIG_MAX_BYTES || (r.op_class == TOOL_SECRET_REDACTED_OP && r.arg_hash != 0) {
+		return false
+	}
+	for key in ([3]string{r.tool_name, r.op_class, r.err_sig}) {
+		if key != strings.trim_space(key) do return false
+		for ch in key do if unicode.to_lower(ch) != ch do return false
+		for fragment in private_fragments {
+			if fragment != "" && strings.contains(key, fragment) do return false
+		}
+	}
+	return true
 }
 
 @(private = "file")

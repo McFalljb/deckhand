@@ -857,6 +857,8 @@ review_install_jobs_launcher :: proc() {
 	review_runner_installed = true
 	// Cases left "investigating" by a previous core process: their queued/running runs died with it.
 	_, _ = atlas_cases_reset_stale_investigations(time.now()._nsec / 1_000_000_000)
+	// Fix Session isolated worktrees left "preparing" by a previous core process: mark "failed" (never auto-delete).
+	_, _ = fix_worktree_recover_stale()
 }
 
 @(private = "package")

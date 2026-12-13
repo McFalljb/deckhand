@@ -1160,7 +1160,7 @@ cases_drawers_investigate_mute_and_kbd_explorer :: proc(t: ^testing.T) {
 	send_prev(env, id, "for ct", "h2", 6)
 	// Tab trapped inside drawer; Esc blocked during Open; refusal re-previews; Open focuses & never submits.
 	_ = uac_render()
-	for it in atlas_cases.kbd.items do testing.expect(t, it.hit.what == .Case_Fix_Project_Pick || it.hit.what == .Case_Fix_Open || it.hit.what == .Case_Drawer_Close)
+	for it in atlas_cases.kbd.items do testing.expect(t, it.hit.what == .Case_Fix_Project_Pick || it.hit.what == .Case_Fix_Isolate_Toggle || it.hit.what == .Case_Fix_Open || it.hit.what == .Case_Drawer_Close)
 	testing.expect(t, uac_tab_to({what = .Case_Fix_Open}) && uac_key(.ENTER))
 	oid, oq := uac_cmd(env, "atlas_fix_session_open")
 	testing.expect(t, strings.contains(oq, `"expected_prompt_hash":"h2"`))
@@ -1830,4 +1830,196 @@ ui_atlas_findings_v4_round1_regressions :: proc(t: ^testing.T) {
 		time.sleep(10 * time.Millisecond)
 	}
 	testing.expect(t, len(atlas_page.ops) == 0, "in-process op completed cleanly via Finished_Event")
+}
+
+// Opt-in isolated worktree Fix Session UI: toggle -> preview (ready / refused / prior failure) ->
+// explicit confirmation -> Preparing worktree… -> Finished_Event (success & partial-recovery failure) ->
+// layout geometry audit across narrow/medium/wide panes; NEVER labeled "Fix it", NEVER submits.
+@(test)
+ui_atlas_fix_session_isolated_worktree_flow :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := uac_setup(t, with_home = true)
+	if env == nil do return
+	cases := make([]core.Atlas_Wire_Case, 2, context.temp_allocator)
+	cases[0] = uac_case("case_pc_0123456789ab", "observed", tier = 2, kind = "papercut")
+	cases[0].target_kind, cases[0].core_stamped, cases[0].updated_ts = "deckhand", true, 100
+	cases[1] = uac_case("case_pc_fedcba987654", "observed", tier = 2, kind = "papercut")
+	cases[1].target_kind, cases[1].core_stamped, cases[1].updated_ts = "deckhand", true, 101
+	atlas_cases.list.cases = cases
+	atlas_page.res[.Cases].loaded = true
+	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
+
+	// 1. Default preview (isolate=false): never labeled "Fix it", default "Open Fix Session" unchanged.
+	//    Finding #12: Isolate toggle MUST be disabled before initial preview returns (!has_preview).
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	id, q := uac_cmd(env, "atlas_fix_session_preview")
+	testing.expect(t, id != "" && !strings.contains(q, `"isolate":true`), "default preview has isolate off")
+	atlas_cases_click({what = .Case_Fix_Isolate_Toggle})
+	testing.expect(t, !atlas_cases.fix.isolate && uac_none(env, "atlas_fix_session_preview"), "isolate toggle ignored while !has_preview")
+	uac_reply(env, id, `"ok":true,"data":{"case_id":"case_pc_0123456789ab","prompt":"Fix Session text","prompt_hash":"h_plain","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
+	shown := uac_render()
+	testing.expect(t, strings.contains(shown, "Open Fix Session") && strings.contains(shown, "Open in a new isolated worktree") && !strings.contains(shown, "Fix it"))
+	uac_check_invariants(t, "iso default preview")
+
+	// 2. Toggle opt-in isolated worktree: refusal + prior partial-recovery note disables Open.
+	atlas_cases_click({what = .Case_Fix_Isolate_Toggle})
+	id, q = uac_cmd(env, "atlas_fix_session_preview")
+	testing.expect(t, id != "" && strings.contains(q, `"isolate":true`) && strings.contains(q, `"project_id":5`), "isolate toggle sends isolate=true")
+	uac_reply(env, id, `"ok":true,"data":{"case_id":"case_pc_0123456789ab","prompt":"Fix Session text","prompt_hash":"h_plain","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}],"isolate":{"ready":false,"reason":"destination path already exists","prior_state":"failed","prior_error":"interrupted during checkout"}}`)
+	shown = uac_render()
+	testing.expect(t, strings.contains(shown, "destination path already exists") && strings.contains(shown, "interrupted during checkout"))
+	atlas_cases_click({what = .Case_Fix_Open})
+	testing.expect(t, uac_none(env, "atlas_fix_session_open"), "Open blocked when isolate precheck failed")
+
+	// 3. Ready isolated preview: renders destination, branch, base SHA; layout audit passes at all widths.
+	atlas_cases_click({what = .Case_Fix_Isolate_Toggle}) // off
+	id, _ = uac_cmd(env, "atlas_fix_session_preview")
+	uac_reply(env, id, `"ok":true,"data":{"case_id":"case_pc_0123456789ab","prompt":"Fix Session text","prompt_hash":"h_plain","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
+	atlas_cases_click({what = .Case_Fix_Isolate_Toggle}) // on again
+	id, _ = uac_cmd(env, "atlas_fix_session_preview")
+	uac_reply(env, id, `"ok":true,"data":{"case_id":"case_pc_0123456789ab","prompt":"Fix Session text","prompt_hash":"h_iso_1","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}],"isolate":{"ready":true,"repo_common_dir":"/work/deckhand/.git","base_branch":"main","base_sha":"0123456789abcdef0123456789abcdef01234567","branch":"fix/fix-0123456789ab","destination":"/work/deckhand-worktrees/fix-0123456789ab"}}`)
+	shown = uac_render()
+	testing.expect(t, strings.contains(shown, "/work/deckhand-worktrees/fix-0123456789ab") && strings.contains(shown, "fix/fix-0123456789ab") && strings.contains(shown, "0123456789ab") && !strings.contains(shown, "Fix it"))
+	for w in ([]f32{px(CENTRE_MIN), 800, 2000}) {
+		hgt: f32 = 4000
+		ui_hit_reset(); clay.SetLayoutDimensions({w, hgt}); clay.BeginLayout()
+		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFixed(hgt)}, layoutDirection = .TopToBottom}}) do atlas_view_pane_layout(.Insights, w)
+		cmds := clay.EndLayout(0)
+		for b in audit(cmds, fmt.tprintf("iso fix %.0f", w), w, h = hgt) do testing.expectf(t, false, "%s", b)
+	}
+
+	// 4. Click Open -> needs_confirmation keeps preview intact and shows confirmation note.
+	atlas_cases_click({what = .Case_Fix_Open})
+	oid, oq := uac_cmd(env, "atlas_fix_session_open")
+	testing.expect(t, strings.contains(oq, `"isolate":true`) && strings.contains(oq, `"expected_prompt_hash":"h_iso_1"`))
+	uac_reply(env, oid, `"ok":false,"error":"needs_confirmation","confirm_summary":"Create isolated worktree?"`)
+	testing.expect(t, atlas_cases.fix.has_preview && !atlas_cases.fix.note_err && strings.contains(atlas_cases.fix.note, "Confirm in the bar above"))
+
+	// 5. Confirmed open -> Preparing worktree… (Esc blocked) -> Finished_Event failure shows partial-recovery note & re-previews.
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_1", isolate = true, confirm = "tok-1"})
+	testing.expect(t, atlas_fix_opening() && strings.contains(uac_render(), "Preparing worktree…"))
+	_ = atlas_page_event(&esc)
+	testing.expect(t, atlas_fix_drawer_open(), "Esc blocked while preparing worktree")
+	cid_open, cq := uac_cmd(env, "atlas_fix_session_open")
+	testing.expect(t, strings.contains(cq, `"confirm":"tok-1"`) && strings.contains(cq, `"isolate":true`))
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_1","submits":false,"isolated":true}`, request_id = 501)
+	testing.expect(t, atlas_page.fix_prep.active && atlas_page.fix_prep.req_id == 501)
+	uac_send(env, `{"type":"finished","request_id":501,"result":{"ok":false,"error":"atomic branch creation refused"}}`)
+	testing.expect(t, !atlas_fix_opening() && atlas_cases.fix.note_err && strings.contains(atlas_cases.fix.note, "kept (not deleted)"))
+	// Re-preview after failure arrives cleanly.
+	pid_re, _ := uac_cmd(env, "atlas_fix_session_preview")
+	uac_reply(env, pid_re, `"ok":true,"data":{"case_id":"case_pc_0123456789ab","prompt":"Fix Session text","prompt_hash":"h_iso_2","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}],"isolate":{"ready":true,"repo_common_dir":"/work/deckhand/.git","base_branch":"main","base_sha":"0123456789abcdef0123456789abcdef01234567","branch":"fix/fix-0123456789ab","destination":"/work/deckhand-worktrees/fix-0123456789ab"}}`)
+
+	// 6. Confirmed open -> Finished_Event success while STILL viewing drawer on Atlas -> focuses tab, closes drawer, NEVER submits!
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_2", isolate = true, confirm = "tok-2"})
+	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_2","submits":false,"isolated":true}`, request_id = 502)
+	uac_send(env, `{"type":"finished","request_id":502,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":11,"tab_id":88,"pi_session_id":"pi-iso","prompt_hash":"h_iso_2","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
+	focused := false
+	for s in uac_sent(env) {
+		if strings.contains(s, `"type":"focus_tab"`) && strings.contains(s, "88") do focused = true
+		for bad in ([]string{"send", "prompt", "submit", "paste", "type_text", "input"}) {
+			testing.expectf(t, !strings.contains(s, fmt.tprintf(`"type":"%s`, bad)) && !strings.contains(s, fmt.tprintf(`_%s"`, bad)), "submitted: %s", s)
+		}
+	}
+	testing.expect(t, focused && !atlas_fix_drawer_open() && !atlas_fix_opening() && !atlas_fix_prep_in_flight())
+
+	// 7. Findings #9 & #11: page-scoped fix_prep survives drawer navigation, does NOT clobber on second confirm,
+	//    scopes "Preparing worktree…" strictly to prep_case_id == current_drawer_case_id, and surfaces failure toast!
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_3", isolate = true, confirm = "tok-3"})
+	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
+	// Second confirm while prep_async is active MUST NOT clobber active prep_async or send a second command!
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_fedcba987654", project_id = 5, expected_prompt_hash = "h_iso_other", isolate = true, confirm = "tok-clobber"})
+	testing.expect(t, uac_none(env, "atlas_fix_session_open"), "second confirm must not clobber active prep_async")
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_3","submits":false,"isolated":true}`, request_id = 503)
+	testing.expect(t, atlas_page.fix_prep.active && atlas_page.fix_prep.req_id == 503 && atlas_page.fix_prep.case_id == "case_pc_0123456789ab")
+	// Navigate away / clear drawer (simulating Skills/Instructions switch): fix_prep MUST survive!
+	atlas_drawer_clear()
+	testing.expect(t, atlas_page.fix_prep.active && atlas_page.fix_prep.req_id == 503, "fix_prep survives atlas_drawer_clear")
+	// Opening Case 2's drawer while Case 1 prepares MUST NOT show "Preparing worktree…" or disable Case 2's drawer!
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 1})
+	id_c2, _ := uac_cmd(env, "atlas_fix_session_preview")
+	uac_reply(env, id_c2, `"ok":true,"data":{"case_id":"case_pc_fedcba987654","prompt":"Case 2 text","prompt_hash":"h_c2","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}]}`)
+	shown_c2 := uac_render()
+	testing.expect(t, !atlas_fix_opening("case_pc_fedcba987654") && !strings.contains(shown_c2, "Preparing worktree…"), "Preparing worktree UI scoped strictly to preparing case_id")
+	// Failure Finished_Event for req_id=503 still arrives cleanly and clears fix_prep even though Case 2's drawer is open!
+	uac_send(env, `{"type":"finished","request_id":503,"result":{"ok":false,"error":"disk full"}}`)
+	testing.expect(t, !atlas_fix_prep_in_flight() && atlas_page.fix_prep.req_id == 0, "Finished_Event failure handled after drawer navigation")
+	atlas_drawer_clear()
+
+	// 8. Finding #9 / Post-R2: Case 1's Fix Session drawer stays OPEN during prep across:
+	//    (8a) intra-Atlas tab switch to Inbox (atlas_session_active() still true!),
+	//    (8b) switching away from Atlas (state.current_session = 99999),
+	//    (8c) staying on Insights with state.focus_widget != "" (e.g. command palette/filter open).
+	//    In all three cases: zero focus_tab sent, stale drawer closed (!atlas_fix_drawer_open()),
+	//    and !atlas_fix_prep_in_flight().
+	open_case1_drawer :: proc(t: ^testing.T, env: ^UAC_Env) {
+		core.session_show_tab(core.home_session(), 812) // Insights
+		atlas_drawer_clear()
+		atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+		pid, _ := uac_cmd(env, "atlas_fix_session_preview")
+		uac_reply(env, pid, `"ok":true,"data":{"case_id":"case_pc_0123456789ab","prompt":"Fix Session text","prompt_hash":"h_iso_step8","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}],"isolate":{"ready":true,"repo_common_dir":"/work/deckhand/.git","base_branch":"main","base_sha":"0123456789abcdef0123456789abcdef01234567","branch":"fix/fix-0123456789ab","destination":"/work/deckhand-worktrees/fix-0123456789ab"}}`)
+		testing.expect(t, atlas_fix_drawer_open() && atlas_fix_drawer_case() == "case_pc_0123456789ab", "case 1 drawer open")
+	}
+	// (8a) Intra-Atlas tab switch to Inbox while Case 1 drawer stays open.
+	open_case1_drawer(t, env)
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_step8", isolate = true, confirm = "tok-8a"})
+	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_step8","submits":false,"isolated":true}`, request_id = 504)
+	_ = uac_sent(env)
+	core.session_show_tab(core.home_session(), 811) // Inbox
+	testing.expect(t, atlas_session_active(), "8a: still in Atlas session on Inbox tab")
+	testing.expect(t, atlas_fix_drawer_open(), "8a: Case 1 drawer still open before finish")
+	uac_send(env, `{"type":"finished","request_id":504,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":12,"tab_id":89,"pi_session_id":"pi-iso-8a","prompt_hash":"h_iso_step8","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
+	testing.expect(t, uac_none(env, "focus_tab"), "8a: MUST NOT yank focus_tab when switched to Inbox")
+	testing.expect(t, !atlas_fix_drawer_open() && !atlas_fix_prep_in_flight(), "8a: stale drawer cleared and prep finished")
+	core.session_show_tab(core.home_session(), 812) // back to Insights
+
+	// (8b) Switching away from Atlas (another project session active) while Case 1 drawer stays open.
+	open_case1_drawer(t, env)
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_step8", isolate = true, confirm = "tok-8b"})
+	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_step8","submits":false,"isolated":true}`, request_id = 505)
+	_ = uac_sent(env)
+	prev_sess := state.current_session
+	state.current_session = 99999
+	testing.expect(t, !atlas_session_active(), "8b: switched away from Atlas")
+	testing.expect(t, atlas_fix_drawer_open(), "8b: Case 1 drawer still open before finish")
+	uac_send(env, `{"type":"finished","request_id":505,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":13,"tab_id":90,"pi_session_id":"pi-iso-8b","prompt_hash":"h_iso_step8","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
+	testing.expect(t, uac_none(env, "focus_tab"), "8b: MUST NOT yank focus_tab when switched away from Atlas")
+	testing.expect(t, !atlas_fix_drawer_open() && !atlas_fix_prep_in_flight(), "8b: stale drawer cleared and prep finished")
+	state.current_session = prev_sess
+
+	// (8c) Staying on Insights with state.focus_widget != "" (e.g. command palette/filter open) while Case 1 drawer stays open.
+	open_case1_drawer(t, env)
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_step8", isolate = true, confirm = "tok-8c"})
+	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_step8","submits":false,"isolated":true}`, request_id = 506)
+	_ = uac_sent(env)
+	prev_focus := state.focus_widget
+	state.focus_widget = "palette"
+	testing.expect(t, atlas_fix_drawer_open(), "8c: Case 1 drawer still open before finish")
+	uac_send(env, `{"type":"finished","request_id":506,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":14,"tab_id":91,"pi_session_id":"pi-iso-8c","prompt_hash":"h_iso_step8","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
+	testing.expect(t, uac_none(env, "focus_tab"), "8c: MUST NOT yank focus_tab while another widget has focus")
+	testing.expect(t, !atlas_fix_drawer_open() && !atlas_fix_prep_in_flight(), "8c: stale drawer cleared and prep finished")
+	state.focus_widget = prev_focus
+
+	// 9. Post-R2: sync transport error (client.lost == true on separate-core link) on .Case_Fix_Preview
+	//    and .Case_Fix_Isolate_Toggle sets atlas_cases.fix.note_err + note and clears "Building the text…".
+	client.lost = true
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	testing.expect(t, atlas_cases.fix.note_err && atlas_cases.fix.note == LOST_NOTE, "9a: sync preview failure sets note_err and note")
+	testing.expect(t, !strings.contains(uac_render(), "Building the text…"), "9a: sync preview failure does not stay stuck on Building the text…")
+	client.lost = false
+	atlas_drawer_clear()
+
+	open_case1_drawer(t, env)
+	client.lost = true
+	atlas_cases_click({what = .Case_Fix_Isolate_Toggle})
+	testing.expect(t, atlas_cases.fix.note_err && atlas_cases.fix.note == LOST_NOTE, "9b: sync isolate toggle failure sets note_err and note")
+	testing.expect(t, !strings.contains(uac_render(), "Building the text…"), "9b: sync isolate toggle failure does not stay stuck on Building the text…")
+	client.lost = false
+	atlas_drawer_clear()
+	_ = uac_sent(env)
+	uac_check_invariants(t, "iso finished success")
 }

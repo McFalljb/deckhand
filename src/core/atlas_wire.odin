@@ -1682,6 +1682,19 @@ Atlas_Wire_Fix_Session_Preview :: struct {
 	project_id:           u64                              `json:"project_id"`,           // the request's; 0: none asked
 	suggested_project_id: u64                              `json:"suggested_project_id"`, // the remembered project; 0: the user picks
 	projects:             []Atlas_Wire_Fix_Session_Project `json:"projects"`,             // the remembered one first
+	isolate:              Atlas_Wire_Fix_Session_Isolate   `json:"isolate,omitempty"`,    // present when preview requested with isolate=true
+}
+
+Atlas_Wire_Fix_Session_Isolate :: struct {
+	ready:           bool   `json:"ready"`,
+	repo_common_dir: string `json:"repo_common_dir,omitempty"`,
+	base_branch:     string `json:"base_branch,omitempty"`,
+	base_sha:        string `json:"base_sha,omitempty"`,
+	branch:          string `json:"branch,omitempty"`,
+	destination:     string `json:"destination,omitempty"`,
+	reason:          string `json:"reason,omitempty"`,
+	prior_state:     string `json:"prior_state,omitempty"`,
+	prior_error:     string `json:"prior_error,omitempty"`,
 }
 
 Atlas_Wire_Fix_Session_Project :: struct {
@@ -1694,11 +1707,15 @@ Atlas_Wire_Fix_Session_Project :: struct {
 Atlas_Wire_Fix_Session_Open :: struct {
 	case_id:       string `json:"case_id"`,
 	project_id:    u64    `json:"project_id"`,
-	session:       u64    `json:"session"`,
-	tab_id:        u64    `json:"tab_id"`,
-	pi_session_id: string `json:"pi_session_id"`,
+	session:       u64    `json:"session,omitempty"`,
+	tab_id:        u64    `json:"tab_id,omitempty"`,
+	pi_session_id: string `json:"pi_session_id,omitempty"`,
 	prompt_hash:   string `json:"prompt_hash"`,
-	submits:       bool   `json:"submits"`,       // always false
+	submits:       bool   `json:"submits"`,                 // always false
+	isolated:      bool   `json:"isolated,omitempty"`,
+	worktree_path: string `json:"worktree_path,omitempty"`,
+	branch:        string `json:"branch,omitempty"`,
+	base_sha:      string `json:"base_sha,omitempty"`,
 }
 
 // ---- atlas_health_retry (Atlas_Health_Retry) ----

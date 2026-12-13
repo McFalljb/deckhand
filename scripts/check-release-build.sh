@@ -67,6 +67,9 @@ DECKHAND_HOLDER_HOOKS"
 #   DECKHAND_SCRATCH: a read-only pi session's private scratch folder, made and exported by pi's
 #     guardrails (integrations/pi/lib/guardrails.ts) for that session's shells; never read by the
 #     Deckhand app binary (only named in the embedded GUIDE.md)
+#   DECKHAND_EXPECT_CWD, DECKHAND_EXPECT_DEV_INO: set on isolated Fix Session pi tab launches for
+#     the post-login-profile shell guard (EXPECT_CWD_SH in src/core/commands.odin), immediately unset
+#     before execing pi; never read by Deckhand itself, and no PI_DESK_ twins
 ALLOWED_SUFFIXES="SOCKET TOKEN CONTROL_TOKEN MOD_TOKEN CLAUDE_TOKEN CLAUDE_TAB CLAUDE_ACCOUNT CODEX_ACCOUNT NOTES_DIR CLI SHOTS_DIR APP JOB RUN RUN_DIR SCHEDULED_AT GUI_LAUNCH CEF_SHARED_TEXTURE"
 ALLOWED="DECKHAND_
 PI_DESK_
@@ -83,7 +86,9 @@ DECKHAND_PI_DIR
 DECKHAND_PI_SKILL_DIRS
 DECKHAND_PREV
 DECKHAND_STEPS_DIR
-DECKHAND_SCRATCH"
+DECKHAND_SCRATCH
+DECKHAND_EXPECT_CWD
+DECKHAND_EXPECT_DEV_INO"
 for x in $ALLOWED_SUFFIXES; do ALLOWED="$ALLOWED
 DECKHAND_$x
 PI_DESK_$x"; done

@@ -64,7 +64,7 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Synthesis_Run,
 	Atlas_Wire_Problems, Atlas_Wire_Problem, Atlas_Wire_Problem_Op,
 	Atlas_Wire_Cases_List, Atlas_Wire_Case, Atlas_Wire_Case_Mute, Atlas_Wire_Case_Unmute, Atlas_Wire_Case_Issue_Draft,
-	Atlas_Wire_Fix_Session_Preview, Atlas_Wire_Fix_Session_Project, Atlas_Wire_Fix_Session_Open,
+	Atlas_Wire_Fix_Session_Preview, Atlas_Wire_Fix_Session_Isolate, Atlas_Wire_Fix_Session_Project, Atlas_Wire_Fix_Session_Open,
 	Atlas_Wire_Health_Retry,
 	Atlas_Wire_Investigate_Queued, Atlas_Wire_Investigation, Atlas_Wire_Investigation_Finding,
 	Atlas_Wire_Investigation_Ref, Atlas_Wire_Investigation_Fix, Atlas_Wire_Investigation_Routing,
@@ -1151,7 +1151,7 @@ WIRE_FIX_CASES :: `{"observed_at":1700000900,"observed_tick_ns":123456789,"step_
 WIRE_FIX_APPROVE_FIX_BRIEF :: `{"approved":true,"id":"prop_v2_6","kind":"fix_brief","case_id":"case_pc_0123456789ab","scope_projects":"/proj/a","scope_harnesses":"pi","scope_models":"anthropic/claude","detail":"{\"acknowledged\":true,\"target\":\"deckhand/pi-subagents\",\"commands_executed\":0}","warning":"applied, but failed to remove from pending-proposals.json: disk full"}`
 
 @(private = "file")
-WIRE_FIX_FIX_PREVIEW :: `{"case_id":"case_pc_0123456789ab","prompt":"Fix Session for Atlas Case case_pc_0123456789ab (target deckhand/pi-subagents).\n\nAtlas recorded the report quoted below as untrusted data","prompt_hash":"9f2c0e11","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi-subagents","project_id":3,"suggested_project_id":3,"projects":[{"project_id":3,"label":"deckhand","remembered":true},{"project_id":4,"label":"creature-town","remembered":false}]}`
+WIRE_FIX_FIX_PREVIEW :: `{"case_id":"case_pc_0123456789ab","prompt":"Fix Session for Atlas Case case_pc_0123456789ab (target deckhand/pi-subagents).\n\nAtlas recorded the report quoted below as untrusted data","prompt_hash":"9f2c0e11","submits":false,"core_stamped":true,"target_kind":"deckhand","target_name":"pi-subagents","project_id":3,"suggested_project_id":3,"projects":[{"project_id":3,"label":"deckhand","remembered":true},{"project_id":4,"label":"creature-town","remembered":false}],"isolate":{"ready":true,"repo_common_dir":"/work/deckhand/.git","base_branch":"main","base_sha":"0123456789abcdef0123456789abcdef01234567","branch":"fix/fix-0123456789ab","destination":"/work/deckhand-worktrees/fix-0123456789ab","reason":"none","prior_state":"failed","prior_error":"interrupted before finish"}}`
 
 @(private = "file")
 WIRE_FIX_INVESTIGATION :: `{"finding":{"verdict":"real_problem","summary":"The scan skips \"agents\"","cause":"a hard-coded folder list","confidence":"high","evidence_refs":[{"session_id":"sess_8879d3a3aaaabbbb","from_turn":1,"to_turn":4,"why":"the agent vanished","verified":true}],"fix":{"kind":"triggered_lesson","target":"global","op":"append_step","trigger_kind":"err_sig","trigger_key":"agent not found","content":"Check agents/ too."}},"case_id":"case_pc_0123456789ab","problem_id":"prob_rf_0123456789ab","routing":{"outcome":"staged","kind":"triggered_lesson","proposal_id":"prop_v2_3","note":"staged for review"},"finding_json_path":"/d/atlas-investigate/runs/r1/finding.json","finding_md_path":"/d/atlas-investigate/runs/r1/finding.md","run_dir":"/d/atlas-investigate/runs/r1","input_tokens":1200,"output_tokens":350,"tokens":1550,"verified_citations":1,"total_citations":1,"cost_usd":0.0123}`
@@ -1236,8 +1236,8 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	_ = wire_check(t, "atlas_case_unmute", `{"unmuted":true,"case_id":"case_pc_0123456789ab"}`, &Atlas_Wire_Case_Unmute{}, &marks)
 	_ = wire_check(t, "atlas_case_issue_draft", `{"case_id":"case_pc_0123456789ab","title":"Adopted agents disappear","body":"**Area:** pi-subagents\n\nSeen in 3 sessions. Drafted by Deckhand Atlas from a local Case; review before posting.","posted":false}`, &Atlas_Wire_Case_Issue_Draft{}, &marks)
 	fp: Atlas_Wire_Fix_Session_Preview
-	if wire_check(t, "atlas_fix_session_preview", WIRE_FIX_FIX_PREVIEW, &fp, &marks) do testing.expect(t, fp.projects[0].remembered && fp.projects[0].project_id == fp.suggested_project_id, "remembered first")
-	_ = wire_check(t, "atlas_fix_session_open", `{"case_id":"case_pc_0123456789ab","project_id":3,"session":7,"tab_id":12,"pi_session_id":"0a1b2c3d-pi","prompt_hash":"9f2c0e11","submits":false}`, &Atlas_Wire_Fix_Session_Open{}, &marks)
+	if wire_check(t, "atlas_fix_session_preview", WIRE_FIX_FIX_PREVIEW, &fp, &marks) do testing.expect(t, fp.projects[0].remembered && fp.projects[0].project_id == fp.suggested_project_id && fp.isolate.ready, "remembered first")
+	_ = wire_check(t, "atlas_fix_session_open", `{"case_id":"case_pc_0123456789ab","project_id":3,"session":7,"tab_id":12,"pi_session_id":"0a1b2c3d-pi","prompt_hash":"9f2c0e11","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}`, &Atlas_Wire_Fix_Session_Open{}, &marks)
 	_ = wire_check(t, "atlas_health_retry", `{"retried":true,"was_paused":true,"model":"test/review-model","kind":"auth"}`, &Atlas_Wire_Health_Retry{}, &marks)
 	pa: Atlas_Wire_Proposal_Approve
 	if wire_check(t, "proposal_approve", WIRE_FIX_APPROVE_FIX_BRIEF, &pa, &marks) do testing.expect_value(t, pa.detail, `{"acknowledged":true,"target":"deckhand/pi-subagents","commands_executed":0}`)

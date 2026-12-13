@@ -1837,9 +1837,14 @@ Atlas_Wire_Fix_Attempt :: struct {
 }
 
 Atlas_Wire_Fix_Live :: struct {
-	at:       i64    `json:"at"`,
-	verified: bool   `json:"verified"`,
-	how:      string `json:"how"`,
+	at:           i64    `json:"at"`,
+	verified:     bool   `json:"verified"`,
+	how:          string `json:"how"`,
+	installed_at: i64    `json:"installed_at,omitempty"`,
+	loaded_at:    i64    `json:"loaded_at,omitempty"`,
+	exposed_at:   i64    `json:"exposed_at,omitempty"`,
+	runtime_id:   string `json:"runtime_id,omitempty"`,
+	commit_sha:   string `json:"commit_sha,omitempty"`,
 }
 
 Atlas_Wire_Fix_Window :: struct {
@@ -1847,19 +1852,30 @@ Atlas_Wire_Fix_Window :: struct {
 	to:            i64 `json:"to"`,
 	hits:          int `json:"hits"`,
 	opportunities: int `json:"opportunities"`,
+	log_ms_mean:   f64 `json:"log_ms_mean,omitempty"`,
 }
 
 Atlas_Wire_Fix_Verdict :: struct {
-	verdict: string                `json:"verdict"`,
-	why:     string                `json:"why"`,
-	post:    Atlas_Wire_Fix_Window `json:"post"`,
-	at:      i64                   `json:"at"`,
+	verdict:               string                `json:"verdict"`,
+	why:                   string                `json:"why"`,
+	post:                  Atlas_Wire_Fix_Window `json:"post"`,
+	at:                    i64                   `json:"at"`,
+	has_control:           bool                  `json:"has_control,omitempty"`,
+	control_post:          Atlas_Wire_Fix_Window `json:"control_post,omitempty"`,
+	adjusted_delta_per_1k: f64                   `json:"adjusted_delta_per_1k,omitempty"`,
+	agent_wait_ms_delta:   i64                   `json:"agent_wait_ms_delta,omitempty"`,
+	owner_time_ms_delta:   i64                   `json:"owner_time_ms_delta,omitempty"`,
 }
 
 Atlas_Wire_Fix_Outcome :: struct {
-	pre:       Atlas_Wire_Fix_Window    `json:"pre"`,
-	frozen_at: i64                      `json:"frozen_at"`,
-	verdicts:  []Atlas_Wire_Fix_Verdict `json:"verdicts"`,
+	pre:           Atlas_Wire_Fix_Window    `json:"pre"`,
+	frozen_at:     i64                      `json:"frozen_at"`,
+	verdicts:      []Atlas_Wire_Fix_Verdict `json:"verdicts"`,
+	repro_checked: bool                     `json:"repro_checked,omitempty"`,
+	repro_passed:  bool                     `json:"repro_passed,omitempty"`,
+	repro_at:      i64                      `json:"repro_at,omitempty"`,
+	has_control:   bool                     `json:"has_control,omitempty"`,
+	control_pre:   Atlas_Wire_Fix_Window    `json:"control_pre,omitempty"`,
 }
 
 Atlas_Wire_Fix_Decision :: struct {
@@ -1893,6 +1909,54 @@ Atlas_Wire_Finding :: struct {
 	history:            []Atlas_Wire_Finding_Event `json:"history"`,
 	status:             string                     `json:"status"`,
 	group:              string                     `json:"group"`, // active | put_off | dismissed | done
-	actions:            []string                   `json:"actions"`, // later | not_this | restore | keep | untracked
+	actions:            []string                   `json:"actions"`, // fix | stop | merge_preview | revert | later | not_this | restore | keep | untracked
 	merge_ready_reason: string                     `json:"merge_ready_reason"`, // blocker for an open attempt, otherwise empty
+	lane_phase:         string                     `json:"lane_phase,omitempty"`, // preparing | running | pr_open | stopped | failed | done
+	lane_blocker:       string                     `json:"lane_blocker,omitempty"`,
+	lane_worktree:      string                     `json:"lane_worktree,omitempty"`,
+	lane_branch:        string                     `json:"lane_branch,omitempty"`,
+}
+
+// ---- loop_finding_fix, loop_finding_merge_preview, loop_finding_merge_confirm ----
+
+Atlas_Wire_Loop_Fix_Result :: struct {
+	finding_id:    string `json:"finding_id"`,
+	attempt_n:     int    `json:"attempt_n,omitempty"`,
+	action:        string `json:"action"`, // fix | revert | stop
+	phase:         string `json:"phase"`, // preparing | running | pr_open | stopped | failed | done
+	branch:        string `json:"branch,omitempty"`,
+	worktree_path: string `json:"worktree_path,omitempty"`,
+	pr_number:     int    `json:"pr_number,omitempty"`,
+	pr_url:        string `json:"pr_url,omitempty"`,
+	blocker:       string `json:"blocker,omitempty"`,
+}
+
+Atlas_Wire_Loop_Merge_Preview :: struct {
+	outcome:         string   `json:"outcome"`, // preview_ready | continue_on_mac
+	reason:          string   `json:"reason,omitempty"`,
+	continue_on_mac: bool     `json:"continue_on_mac,omitempty"`,
+	merge_token:     string   `json:"merge_token,omitempty"`, // populated ONLY when outcome == "preview_ready"
+	repo:            string   `json:"repo,omitempty"`,
+	pr_number:       int      `json:"pr_number,omitempty"`,
+	pr_url:          string   `json:"pr_url,omitempty"`,
+	diff_url:        string   `json:"diff_url,omitempty"`,
+	base_ref:        string   `json:"base_ref,omitempty"`,
+	base_sha:        string   `json:"base_sha,omitempty"`,
+	head_sha:        string   `json:"head_sha,omitempty"`,
+	additions:       int      `json:"additions,omitempty"`,
+	deletions:       int      `json:"deletions,omitempty"`,
+	files:           []string `json:"files,omitempty"`,
+	ci_state:        string   `json:"ci_state,omitempty"`,
+	review_decision: string   `json:"review_decision,omitempty"`,
+	revert:          bool     `json:"revert,omitempty"`,
+	reverts_sha:     string   `json:"reverts_sha,omitempty"`,
+	expires_at:      i64      `json:"expires_at,omitempty"`,
+}
+
+Atlas_Wire_Loop_Merge_Confirm :: struct {
+	ok:              bool   `json:"ok"`,
+	status:          string `json:"status"`, // merged | refused | ambiguous
+	merged_sha:      string `json:"merged_sha,omitempty"`,
+	reason:          string `json:"reason,omitempty"`,
+	continue_on_mac: bool   `json:"continue_on_mac,omitempty"`,
 }

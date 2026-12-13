@@ -199,8 +199,11 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	switch row {
 	case "policy_set", "policy_suggest", "atlas_fix_session_open", "atlas_health_retry", "skill_purge", "adoption_purge", "subagent_profile_purge":
 		testing.expectf(t, who == .User_Here, "%s requires the local user", row)
-	case "policy_list", "policy_check", "loop_findings_list", "loop_finding_get", "loop_finding_decide":
+	case "policy_list", "policy_check", "loop_findings_list", "loop_finding_get", "loop_finding_decide", "loop_finding_fix", "loop_finding_merge_preview", "loop_finding_merge_confirm":
 		testing.expectf(t, who == .User, "%s requires the user", row)
+		if row == "loop_finding_fix" || row == "loop_finding_merge_preview" || row == "loop_finding_merge_confirm" {
+			refused(t, row, cells, "owner on Mac or paired phone only (never remote hub or internal)", "hub", "lhub", "int")
+		}
 	}
 	if who == .User || who == .User_Here || who == .Internal {
 		refused(t, row, cells, "the user's or Deckhand's", "ctl", "ctlhub", "script", "panel", "panel2", "claude", "claude2", "atlas", "modall", "mod")
@@ -310,13 +313,28 @@ pi_reports_listed_as_allowed :: proc(t: ^testing.T) {
 findings_owner_gate :: proc(t: ^testing.T) {
 	authority_probing = true
 	defer authority_probing = false
-	for cmd in ([]Command{Loop_Findings_List{}, Loop_Finding_Get{}, Loop_Finding_Decide{}}) {
+	for cmd in ([]Command{Loop_Findings_List{}, Loop_Finding_Get{}, Loop_Finding_Decide{}, Loop_Finding_Fix{}, Loop_Finding_Merge_Preview{}, Loop_Finding_Merge_Confirm{}}) {
 		for c in ([]Caller{{kind = .UI}, {kind = .UI, web = true}}) {
 			testing.expect_value(t, run_command(cmd, c).data, AUTHORITY_PROBED)
 		}
 		job := Caller{kind = .Control, job_run = 45}
 		testing.expect(t, !caller_may(job, cmd), "a job is refused independently of run lifetime")
 		testing.expect(t, !run_command(cmd, job).ok)
+	}
+	for cmd in ([]Command{Loop_Finding_Fix{}, Loop_Finding_Merge_Preview{}, Loop_Finding_Merge_Confirm{}}) {
+		for c in ([]Caller{
+			{kind = .UI, hub = true},
+			{kind = .Mod, mod_id = "sample", mod_caps = MOD_CAPS_ALL},
+			{kind = .Panel, tab_id = 101},
+			{kind = .Control},
+			{kind = .Control, job_run = 45},
+			{kind = .Script},
+			{kind = .Internal},
+			{kind = .None},
+		}) {
+			testing.expectf(t, !caller_may(c, cmd), "%s allowed %v", command_type(cmd), c)
+			testing.expectf(t, !run_command(cmd, c).ok, "%s ran for %v", command_type(cmd), c)
+		}
 	}
 }
 

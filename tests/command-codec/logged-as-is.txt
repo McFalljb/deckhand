@@ -137,7 +137,11 @@ List_Worktrees.path
 Loop_Finding_Decide.id
 Loop_Finding_Decide.kind
 Loop_Finding_Decide.reason
+Loop_Finding_Fix.action
+Loop_Finding_Fix.id
 Loop_Finding_Get.id
+Loop_Finding_Merge_Confirm.id
+Loop_Finding_Merge_Preview.id
 Loop_Findings_List.case_id
 Machine_Add.name
 Machine_Add.target
@@ -300,6 +304,7 @@ Session_Info.to
 Set_Agent_Model.model
 Set_Agent_Name.name
 Set_Antigravity_Account_Default.account
+Set_Atlas_Model.model
 Set_Claude_Account_Default.account
 Set_Files_Filter.text
 Set_Filter.text
@@ -315,7 +320,6 @@ Set_Pi_Extension.name
 Set_Pi_Path.path
 Set_Pinned.cwd
 Set_Pinned.pi_session_id
-Set_Atlas_Model.model
 Set_Review_Model.model
 Set_Row_Expanded.path
 Set_Unread.pi_session_id

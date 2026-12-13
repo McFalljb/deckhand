@@ -1789,3 +1789,159 @@ test("Pinned strip: the Atlas session's screen has it (never on another session'
   });
 });
 
+test("phone Deck Findings v4: max 1 actionable card, Fix it / Stop / two-step Review & Merge -> Confirm merge, Continue on Mac, Revert, 0 push notifications", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    let pushCalls = 0;
+    const prevNotif = (globalThis as any).Notification;
+    (globalThis as any).Notification = function () { pushCalls += 1; };
+    try {
+      const { app, commands } = makeApp({ atlasOpen: false, phone: true, deck: [] });
+      let findingRow: any = {
+        id: "f_phone0000001", v: 1, case_id: "case_pc_phone", title: "Retry storm",
+        cause: "no jitter", change: "add jitter", repo: "tools",
+        group: "active", status: "found", actions: ["fix", "later", "not_this"],
+        target: { key: "poll:retry", filters: { harness: "pi", role: "worker" }, tools: ["bash"], version: 3 },
+        attempts: [], decision: { kind: "", reason: "", note: "", until: 0, at: 0 }, history: [],
+        merge_ready_reason: "",
+      };
+      const extraRow: any = { ...findingRow, id: "f_phone0000002", title: "Second finding" };
+      const origRun = app.link.run;
+      app.link.run = async (cmd: any) => {
+        commands.push(cmd);
+        if (cmd.type === "loop_findings_list") {
+          return { ok: true, data: { findings: [findingRow, extraRow], reasons: ["wrong_fix"] } };
+        }
+        if (cmd.type === "loop_finding_fix") {
+          if (cmd.action === "fix") {
+            findingRow = {
+              ...findingRow, v: 2, status: "fixing", lane_phase: "pr_open", actions: ["merge_preview", "stop"],
+              attempts: [{ n: 1, revert: false, reverts: "", started_at: 1, ended_at: 0, end: "", pr: { number: 31, url: "https://github.com/acme/tools/pull/31", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", size_known: true, additions: 9, deletions: 2, ci: "success", ci_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", review: "approve", review_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, merged_sha: "", merged_at: 0, live: { at: 0, verified: false, how: "" }, outcome: { pre: { from: 0, to: 0, hits: 0, opportunities: 0 }, frozen_at: 0, verdicts: [] } }],
+            };
+            return { ok: true, data: { finding_id: findingRow.id, attempt_n: 1, action: "fix", phase: "pr_open", pr_number: 31 } };
+          }
+          if (cmd.action === "revert") {
+            findingRow = { ...findingRow, v: 4, status: "reverting", lane_phase: "running", actions: ["stop"] };
+            return { ok: true, data: { finding_id: findingRow.id, attempt_n: 2, action: "revert", phase: "running" } };
+          }
+          if (cmd.action === "stop") {
+            findingRow = { ...findingRow, v: 5, status: "merged", lane_phase: "stopped", actions: ["revert", "untracked"] };
+            return { ok: true, data: { finding_id: findingRow.id, attempt_n: 2, action: "stop", phase: "stopped" } };
+          }
+        }
+        if (cmd.type === "loop_finding_merge_preview") {
+          return {
+            ok: true,
+            data: {
+              outcome: "preview_ready", continue_on_mac: false, merge_token: "aabbccdd11223344",
+              repo: "acme/tools", pr_number: 31, pr_url: "https://github.com/acme/tools/pull/31",
+              diff_url: "https://github.com/acme/tools/pull/31/files", base_ref: "main",
+              base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              additions: 9, deletions: 2, files: ["src/retry.odin"], ci_state: "success", review_decision: "approve",
+            },
+          };
+        }
+        if (cmd.type === "loop_finding_merge_confirm") {
+          findingRow = { ...findingRow, v: 3, status: "merged", lane_phase: "done", actions: ["revert", "untracked"] };
+          return { ok: true, data: { ok: true, status: "merged", merged_sha: "cccccccccccccccccccccccccccccccccccccccc", continue_on_mac: false } };
+        }
+        return origRun(cmd);
+      };
+
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, bundle.h(bundle.Deck, {})), root as unknown as Element);
+      await flush();
+      await flush();
+      assert.equal(root.all("finding").length, 1, "Deck caps findings at 1 actionable card");
+      // Tap Fix it -> Review & Merge -> Confirm merge -> Revert -> Stop
+      root.button("Fix it")!.click();
+      await flush();
+      await flush();
+      assert.ok(root.button("Review & Merge") && root.button("Stop"), "pr_open buttons rendered");
+      root.button("Review & Merge")!.click();
+      await flush();
+      await flush();
+      assert.ok(root.button("Confirm merge"), "two-step Confirm merge shown");
+      root.button("Confirm merge")!.click();
+      await flush();
+      await flush();
+      assert.deepEqual(commands.filter((c: any) => c.type === "loop_finding_merge_confirm"), [
+        { type: "loop_finding_merge_confirm", id: "f_phone0000001", v: 2, merge_token: "aabbccdd11223344" },
+      ]);
+      root.button("Revert")!.click();
+      await flush();
+      await flush();
+      root.button("Stop")!.click();
+      await flush();
+      await flush();
+      assert.equal(pushCalls, 0, "zero push notifications fired by findings flow");
+    } finally {
+      (globalThis as any).Notification = prevNotif;
+    }
+  });
+});
+
+test("phone Deck Findings v4: opening AtlasPage over Deck disarms Deck's held merge preview", async () => {
+  await withPhoneDom(async ({ root, bundle, makeApp }) => {
+    const { app } = makeApp({ atlasOpen: false, phone: true, deck: [] });
+    app.route = { screen: "deck", session: 0, project: 0 };
+    const row = {
+      id: "f_overlay00001", v: 2, case_id: "case_pc_ov", title: "Overlay disarm",
+      cause: "c", change: "ch", repo: "tools",
+      group: "active", status: "fixing", lane_phase: "pr_open", actions: ["merge_preview", "stop"],
+      target: { key: "poll:ov", filters: { harness: "pi", role: "worker" }, tools: ["bash"], version: 3 },
+      attempts: [{ n: 1, revert: false, reverts: "", started_at: 1, ended_at: 0, end: "", pr: { number: 31, url: "https://github.com/acme/tools/pull/31", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", size_known: true, additions: 9, deletions: 2, ci: "success", ci_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", review: "approve", review_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }, merged_sha: "", merged_at: 0, live: { at: 0, verified: false, how: "" }, outcome: { pre: { from: 0, to: 0, hits: 0, opportunities: 0 }, frozen_at: 0, verdicts: [] } }],
+      decision: { kind: "", reason: "", note: "", until: 0, at: 0 }, history: [], merge_ready_reason: "",
+    };
+    const origRun = app.link.run;
+    app.link.run = async (cmd: any) => {
+      if (cmd.type === "loop_findings_list") return { ok: true, data: { findings: [row], reasons: ["wrong_fix"] } };
+      if (cmd.type === "loop_finding_merge_preview") {
+        return {
+          ok: true,
+          data: {
+            outcome: "preview_ready", continue_on_mac: false, merge_token: "aabbccdd11223344",
+            repo: "acme/tools", pr_number: 31, pr_url: "https://github.com/acme/tools/pull/31",
+            diff_url: "https://github.com/acme/tools/pull/31/files", base_ref: "main",
+            base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            additions: 9, deletions: 2, files: ["src/retry.odin"], ci_state: "success", review_decision: "approve",
+          },
+        };
+      }
+      return origRun(cmd);
+    };
+
+    const renderMain = () => {
+      bundle.render(bundle.h(bundle.AppCtx.Provider, { value: { ...app, overlay: { ...app.overlay } } }, bundle.h(bundle.Main, {})), root as unknown as Element);
+    };
+    renderMain();
+    await flush();
+    await flush();
+
+    // Arm merge preview on Deck.
+    root.button("Review & Merge")!.click();
+    await flush();
+    assert.ok(root.button("Confirm merge"), "Deck preview armed");
+
+    // Open AtlasPage over Deck, then close AtlasPage -> Deck's preview MUST have been disarmed!
+    app.overlay = { ...app.overlay, atlas: true };
+    renderMain();
+    await flush();
+    app.overlay = { ...app.overlay, atlas: false };
+    renderMain();
+    await flush();
+    assert.equal(root.button("Confirm merge"), null, "opening/closing AtlasPage over Deck MUST disarm Deck's merge preview");
+
+    // R2 P1 #4: Navigating Deck -> Home -> Deck (unmount/remount) MUST also disarm merge preview!
+    root.button("Review & Merge")!.click();
+    await flush();
+    assert.ok(root.button("Confirm merge"), "Deck preview re-armed");
+    app.route = { screen: "home", session: 0, project: 0 };
+    renderMain();
+    await flush();
+    app.route = { screen: "deck", session: 0, project: 0 };
+    renderMain();
+    await flush();
+    await flush();
+    assert.equal(root.button("Confirm merge"), null, "navigating Deck -> Home -> Deck MUST disarm merge preview");
+  });
+});
+

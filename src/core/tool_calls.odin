@@ -51,7 +51,6 @@ import "core:hash"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
-import "core:unicode"
 
 // ---- constants ----
 
@@ -206,7 +205,7 @@ Tool_Call_Row :: struct {
 
 // Read-only check of a normalized row and its storage envelope. The versions
 // belong to the source/codec, not Tool_Call_Row. Supply known private fragments
-// in lowercase: an arbitrary account name or secret can't be inferred from text.
+// (matched case-insensitively): an arbitrary account name or secret can't be inferred from text.
 @(private = "package")
 tool_call_row_check :: proc(
 	r: Tool_Call_Row, schema_ver, normalizer_ver: int, fact_ver, fact_bits: i64,
@@ -228,15 +227,73 @@ tool_call_row_check :: proc(
 	   (r.is_error ? r.retry_pos < 1 : r.retry_pos != 0) {
 		return false
 	}
-	if r.tool_name == "" || r.op_class == "" || len(r.op_class) > TOOL_OP_CLASS_MAX_BYTES ||
+	if strings.trim_space(r.tool_name) == "" || strings.trim_space(r.op_class) == "" ||
+	   (r.op_class != r.tool_name && len(r.op_class) > TOOL_OP_CLASS_MAX_BYTES) ||
 	   len(r.err_sig) > TOOL_ERR_SIG_MAX_BYTES || (r.op_class == TOOL_SECRET_REDACTED_OP && r.arg_hash != 0) {
 		return false
 	}
-	for key in ([3]string{r.tool_name, r.op_class, r.err_sig}) {
-		if key != strings.trim_space(key) do return false
-		for ch in key do if unicode.to_lower(ch) != ch do return false
-		for fragment in private_fragments {
-			if fragment != "" && strings.contains(key, fragment) do return false
+	if r.err_sig != "" && strings.trim_space(r.err_sig) == "" do return false
+
+	lead_ws :: proc(s: string) -> string {
+		return s[:len(s) - len(strings.trim_left_space(s))]
+	}
+	casing_ok :: proc(s: string, max_bytes: int) -> bool {
+		markers := [4]string{"[REDACTED PRIVATE KEY]", "[REDACTED EMAIL]", "[REDACTED JWT]", "[REDACTED]"}
+		for i := 0; i < len(s); {
+			if max_bytes > 0 && s[i] == '[' {
+				matched := 0
+				for m in markers {
+					if strings.has_prefix(s[i:], m) {
+						matched = len(m)
+						break
+					}
+					if len(s) == max_bytes && strings.has_prefix(m, s[i:]) {
+						matched = len(s) - i
+						break
+					}
+				}
+				if matched > 0 {
+					i += matched
+					continue
+				}
+			}
+			if s[i] >= 'A' && s[i] <= 'Z' do return false
+			i += 1
+		}
+		return true
+	}
+
+	tool_lead := lead_ws(r.tool_name)
+	Key_Spec :: struct {
+		key:       string,
+		max_bytes: int, // > 0 when produced via `cut_utf8(..., max_bytes)` / `memory_redact`
+		is_tool:   bool,
+	}
+	specs := [3]Key_Spec{
+		{r.tool_name, 0, true},
+		{r.op_class, r.op_class == r.tool_name ? 0 : TOOL_OP_CLASS_MAX_BYTES, false},
+		{r.err_sig, TOOL_ERR_SIG_MAX_BYTES, false},
+	}
+	for sp in specs {
+		if sp.key == "" do continue
+		if strings.contains_any(sp.key, "\r\n") do return false
+		if !sp.is_tool {
+			if lw := lead_ws(sp.key); lw != "" && lw != tool_lead do return false
+		}
+		if rtrim := strings.trim_right_space(sp.key); rtrim != sp.key {
+			// Only `cut_utf8(..., max_bytes)` can leave a trailing ASCII `' '` at the byte cap.
+			if sp.max_bytes <= 0 || sp.max_bytes - len(sp.key) >= 4 || rtrim != strings.trim_right(sp.key, " ") {
+				return false
+			}
+		}
+		if !casing_ok(sp.key, sp.max_bytes) do return false
+		if len(private_fragments) > 0 {
+			low_key := strings.to_lower(sp.key, context.temp_allocator)
+			for fragment in private_fragments {
+				if fragment != "" && strings.contains(low_key, strings.to_lower(fragment, context.temp_allocator)) {
+					return false
+				}
+			}
 		}
 	}
 	return true

@@ -99,7 +99,7 @@ are the user's own shell and keep their profile's value.
     review.md                    legacy user-editable review prompt (retired; never seeded or read)
     curator.md                   legacy Curator prompt (no longer seeded or read)
   instructions/
-    CLAUDE.md, AGENTS.md, pi.md  managed global learned instruction rules (150-line cap)
+    CLAUDE.md, AGENTS.md, pi.md  user-managed global and per-harness instructions (Settings → Instructions)
   jobs/
     <slug>.md                    one note per job: definition + recent runs
 ```

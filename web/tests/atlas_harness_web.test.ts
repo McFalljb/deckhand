@@ -564,6 +564,41 @@ test("Inbox edge cards: retired legacy cards, unknown future_kind, and fix_brief
     checkNoMac(root, commands);
   });
 
+  // 1b. All 8 retired legacy kinds ignore a non-empty legacy delivery from an older core.
+  const retiredKinds = [
+    "memory",
+    "skill",
+    "subagent_profile",
+    "skill_patch",
+    "rule_proposal",
+    "triggered_lesson",
+    "hygiene_cleanup",
+    "agents_md_promo",
+  ];
+  const legacyRetired = retiredKinds.map((rk, i) =>
+    prop(`old-${i}`, rk, `Legacy ${rk} card`, {
+      delivery: "If you turn this on: adds a draft skill (foo) to your sessions.",
+    }),
+  );
+  await withHarness(async ({ b, root }) => {
+    const { app, commands } = toastingApp((c) =>
+      c.type === "proposal_list"
+        ? { ok: true, data: { count: legacyRetired.length, proposals: legacyRetired } }
+        : { ok: true, data: RUNNING },
+    );
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox" }));
+    for (const rk of retiredKinds) {
+      const rc = kindCard(root, rk);
+      assert.ok(rc, `missing retired card for ${rk}`);
+      const cardText = text(rc);
+      assert.match(cardText, /This legacy learning proposal was retired; use Loop v4 Fixes or Settings\. Dismiss this proposal\./, rk);
+      assert.doesNotMatch(cardText, /If you turn this on/, `${rk} leaked legacy delivery`);
+      assert.deepEqual(rc.all("atlas-mac-note").map(text), ["Dismiss at your Mac"], rk);
+      assert.equal(rc.button("Details"), null, rk);
+    }
+    checkNoMac(root, commands);
+  });
+
   // 2. Fix brief Unverified source only for unverified Case, not every unstamped detector Case.
   const brief = (id: string, kase: Record<string, unknown>, stamped: boolean) =>
     prop(id, "fix_brief", `Brief ${id}`, { case_id: kase.case_id, case: { ...PCASE, ...kase }, payload: { fix_target_kind: "deckhand", fix_target_name: "deckhand", fix_core_stamped: stamped, fix_unverified_source: !stamped } });

@@ -12,8 +12,6 @@ import clay "../build/clay-odin"
 // Local UI-only state per pending proposal (keyed by proposal id in atlas_page.prop_ui).
 Atlas_Proposal_UI :: struct {
 	broad_projects:     bool,
-	broad_harness:      bool,
-	override_target:    string, // static literals: "" | "loaded" | "recall"
 	live_check_summary: string, // heap
 }
 
@@ -368,12 +366,6 @@ atlas_policy_what_changes :: proc(kind: string, threshold: int, rule := "", shad
 	return fmt.tprintf("Triggers after %d consecutive events.", threshold)
 }
 
-atlas_prop_is_loaded :: proc(p: core.Atlas_Wire_Proposal, ui: Atlas_Proposal_UI) -> bool {
-	if ui.override_target == "loaded" do return true
-	if ui.override_target == "recall" do return false
-	return p.mem_target == "user" || p.mem_target == "memory" || p.mem_target == "loaded"
-}
-
 atlas_prop_short_projects :: proc(projects: string) -> string {
 	p := strings.trim_space(projects)
 	if p == "" do return ""
@@ -405,13 +397,11 @@ atlas_prop_scope_phrase :: proc(projects, harnesses, models: string, pi_only := 
 }
 
 atlas_prop_effective_file :: proc(p: core.Atlas_Wire_Proposal) -> string {
-	ui := atlas_prop_ui_get(p.id)
-	if ui.override_target == "" && p.target_file != "" {
+	if p.target_file != "" {
 		return p.target_file
 	}
 	if p.kind == "memory" {
-		raw := ui.override_target != "" ? ui.override_target : p.mem_target
-		switch raw {
+		switch p.mem_target {
 		case "user":
 			return "USER.md"
 		case "memory":
@@ -446,13 +436,13 @@ atlas_warn_line :: proc(msg: string) -> string {
 
 atlas_prop_effective_delivery :: proc(p: core.Atlas_Wire_Proposal, ui: Atlas_Proposal_UI) -> string {
 	if core.proposal_is_retired_kind(p.kind) {
-		return p.delivery != "" ? p.delivery : core.PROPOSAL_RETIRED_DELIVERY
+		return core.PROPOSAL_RETIRED_DELIVERY
 	}
-	if !ui.broad_projects && !ui.broad_harness && ui.override_target == "" && p.delivery != "" {
+	if !ui.broad_projects && p.delivery != "" {
 		return p.delivery
 	}
 	eff_projects := ui.broad_projects ? "" : p.scope_projects
-	eff_harnesses := ui.broad_harness ? "" : p.scope_harnesses
+	eff_harnesses := p.scope_harnesses
 	if p.kind == "policy" {
 		if p.policy_kind == core.POLICY_KIND_COMMAND_GUARD {
 			disp_h := eff_harnesses != "" ? eff_harnesses : "claude"
@@ -581,7 +571,7 @@ atlas_tab_inbox :: proc(w: f32) {
 		}) {
 			if !state.settings.atlas_learns {
 				clay.Text("Atlas learns is off", txt(th.text, WEIGHT_BOLD))
-				atlas_wrap_text("When turned on, Deckhand indexes your pi, Claude Code, and Codex sessions locally so you can investigate recurring friction and stage memory, skill, or fix suggestions. Nothing changes how your agents behave without your say-so here in the Inbox (unless you set a Safety Dial to Free), and every change has one-click Undo.", max(px(160), w - px(2 * SP_4)), th.text_secondary, 5)
+				atlas_wrap_text("When turned on, Deckhand indexes your pi, Claude Code, and Codex sessions locally so you can investigate recurring friction and stage fix, policy, or customization suggestions. Nothing changes how your agents behave without your say-so here in the Inbox (unless you set a Safety Dial to Free), and every change has one-click Undo.", max(px(160), w - px(2 * SP_4)), th.text_secondary, 5)
 				atlas_pill_btn(clay.ID("atlas_inb_enable"), "Turn on Atlas learns", {what = .Atlas_Learns}, active = true)
 			} else {
 				atlas_inbox_empty_learning_on(w - px(2 * SP_4)) // ui_atlas_inbox_cards.odin
@@ -636,11 +626,9 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 			return true
 		}
 		sp := ui.broad_projects ? "*" : ""
-		sh := ui.broad_harness ? "*" : ""
 		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Approve{
-			id              = pid,
-			scope_projects  = sp,
-			scope_harnesses = sh,
+			id             = pid,
+			scope_projects = sp,
 		}, key = pid, arg1 = "approve", arg2 = label, uval = atlas_page.inbox_revision)
 		return true
 	case "dismiss_once":
@@ -727,27 +715,6 @@ atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_proposal_set_broad_projects(h.idx, false)
 	case .Proposal_Scope_All:
 		atlas_proposal_set_broad_projects(h.idx, true)
-	case .Proposal_Harness_Toggle:
-		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
-			pid := atlas_page.proposals[h.idx].id
-			ui := atlas_prop_ui_get(pid)
-			ui.broad_harness = !ui.broad_harness
-			atlas_prop_ui_set(pid, ui)
-		}
-	case .Proposal_Target_Loaded:
-		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
-			p := atlas_page.proposals[h.idx]
-			ui := atlas_prop_ui_get(p.id)
-			ui.override_target = (p.mem_target == "user" || p.mem_target == "memory" || p.mem_target == "loaded") ? "" : "loaded"
-			atlas_prop_ui_set(p.id, ui)
-		}
-	case .Proposal_Target_Recall:
-		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
-			p := atlas_page.proposals[h.idx]
-			ui := atlas_prop_ui_get(p.id)
-			ui.override_target = (p.mem_target == "recall" || p.mem_target == "") ? "" : "recall"
-			atlas_prop_ui_set(p.id, ui)
-		}
 	case .Proposal_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
 			atlas_inbox_set_selected(h.idx)

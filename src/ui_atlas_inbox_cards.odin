@@ -108,7 +108,7 @@ atlas_card_approve_label :: proc(p: core.Atlas_Wire_Proposal) -> string {
 // What Approve does, in one sentence (policy & customization say it in their delivery line instead: "").
 atlas_card_approve_what :: proc(p: core.Atlas_Wire_Proposal) -> string {
 	if core.proposal_is_retired_kind(p.kind) {
-		return p.delivery != "" ? p.delivery : core.PROPOSAL_RETIRED_DELIVERY
+		return core.PROPOSAL_RETIRED_DELIVERY
 	}
 	if p.kind == "fix_brief" {
 		if p.delivery != "" do return p.delivery

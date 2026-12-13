@@ -2122,7 +2122,7 @@ rule_managed_files_for_harness :: proc(harness: string, allocator := context.tem
 	return out[:]
 }
 
-@(private = "file")
+@(private = "package")
 rule_truncate_utf8_line :: proc(s: string, max_bytes: int) -> string {
 	if len(s) <= max_bytes do return s
 	cut := cut_utf8(s, max_bytes)

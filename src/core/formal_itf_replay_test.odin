@@ -7,11 +7,12 @@ package core
 //      `link.following`, `window_link_finished`, `link_fix_offer`, `link_take_fix_offer`,
 //      `investigate_fix_forget`, `atlas_fix_native_current`).
 //   2. `tests/formal/traces/recoverable_undo.itf.json` -> REAL `src/core/ledger.odin` +
-//      `src/core/pending_proposals.odin` + `src/core/skills.odin` (3 real opted-in `skill_patch`
-//      groups driven through `apply_ledger_undo` across `Available -> Restoring -> restore_disk_bytes
-//      -> Held -> Released`, cold crash-restart resume via `ledger_reset` + cache resets,
-//      stop-on-first-late-failure leaving later groups untouched, double-undo refusal, and real
-//      spent `patch_attempt` `Proposal_Approve` refusal after restoring original `SKILL.md` bytes).
+//      `src/core/pending_proposals.odin` + `src/core/skills.odin` (3 real `customization`
+//      proposal -> ledger Undo groups driven through `apply_ledger_undo` across `Available ->
+//      Restoring -> restore_disk_bytes -> Held -> Released`, cold crash-restart resume via
+//      `ledger_reset` + cache resets, stop-on-first-late-failure leaving later groups untouched,
+//      double-undo refusal, and one-shot `Proposal_Approve` refusal after restoring original
+//      `SKILL.md` bytes).
 
 import "base:runtime"
 import "core:encoding/json"
@@ -505,7 +506,7 @@ undo_itf_group_state :: proc(st: json.Object, g: int) -> (phase, disk_bytes, pin
 		if int(gid) != g do continue
 		gobj, ook := pair[1].(json.Object)
 		if !ook do return "", "", "", false
-		return core_itf_str(gobj, "phase"), core_itf_str(gobj, "diskBytes"), core_itf_str(gobj, "pinStatus"), true
+		return core_itf_str(gobj, "phase"), core_itf_str(gobj, "diskBytes"), core_itf_str(gobj, "proposalStatus"), true
 	}
 	return "", "", "", false
 }
@@ -725,7 +726,7 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	hits_finalize := 0
 	hits_crash := 0
 	hits_resume := 0
-	hits_refuse_pin := 0
+	hits_refuse_consumed := 0
 	crashed_after_disk_before_held := 0
 
 	for state_val, idx in states {
@@ -829,18 +830,18 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 			}
 			hits_resume += 1
 
-		case "refuse_spent_pin":
-			testing.expect(t, g >= 1 && g <= 3, "refuse_spent_pin group range")
+		case "refuse_consumed_proposal":
+			testing.expect(t, g >= 1 && g <= 3, "refuse_consumed_proposal group range")
 			testing.expect_value(t, undo_itf_read(fixtures[g].path), fixtures[g].before_raw)
 			skills_snapshot_reset_for_test()
 			pending_proposals_reset_cache_for_test()
-			// Real Proposal_Approve replay with the ORIGINAL approval id MUST be refused because the
-			// spent proposal never revives when original bytes return to before_raw!
+			// Real Proposal_Approve replay with the ORIGINAL proposal id MUST be refused because
+			// one-shot consumption never revives when original bytes return to before_raw!
 			r := run_command(fixtures[g].saved_cmd, ui)
 			testing.expectf(t, !r.ok && strings.contains(r.error, "not found"),
-				"step %d: expected refusal for spent approval id grp %d, got ok=%v err=%q", idx, g, r.ok, r.error)
+				"step %d: expected refusal for consumed proposal id grp %d, got ok=%v err=%q", idx, g, r.ok, r.error)
 			testing.expect_value(t, undo_itf_read(fixtures[g].path), fixtures[g].before_raw)
-			hits_refuse_pin += 1
+			hits_refuse_consumed += 1
 
 		case:
 			testing.expectf(t, false, "step %d: unexpected undo ITF event %q", idx, ev)
@@ -850,8 +851,9 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		// Step-by-step real ledger.json + SKILL.md disk agreement with Quint ITF trace
 		testing.expect_value(t, ledger_store_check(), "")
 		for k in 1 ..= 3 {
-			want_phase, want_bytes, _, gok := undo_itf_group_state(cur, k)
+			want_phase, want_bytes, want_prop, gok := undo_itf_group_state(cur, k)
 			testing.expect(t, gok, "group missing in ITF")
+			testing.expect_value(t, want_prop, "Consumed")
 			got_phase := undo_itf_disk_phase(t, fixtures[k].orig_cid, fixtures[k].entry_id)
 			testing.expectf(t, got_phase == want_phase, "step %d (%s): grp %d phase real=%q trace=%q", idx, ev, k, got_phase, want_phase)
 			want_raw := want_bytes == "before" ? fixtures[k].before_raw : fixtures[k].after_raw
@@ -884,7 +886,7 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	testing.expect_value(t, undo_itf_read(bulk_paths[0]), "after")
 	testing.expect_value(t, ledger_store_check(), "")
 
-	testing.expectf(t, hits_start > 0 && hits_begin > 0 && hits_restore_disk > 0 && hits_commit_held > 0 && hits_late_stop > 0 && hits_finalize > 0 && hits_crash > 0 && hits_resume > 0 && hits_refuse_pin > 0 && crashed_after_disk_before_held > 0,
-		"missing coverage in recoverable_undo ITF replay: start=%d begin=%d disk=%d held=%d stop=%d fin=%d crash=%d resume=%d pin=%d diskCrash=%d",
-		hits_start, hits_begin, hits_restore_disk, hits_commit_held, hits_late_stop, hits_finalize, hits_crash, hits_resume, hits_refuse_pin, crashed_after_disk_before_held)
+	testing.expectf(t, hits_start > 0 && hits_begin > 0 && hits_restore_disk > 0 && hits_commit_held > 0 && hits_late_stop > 0 && hits_finalize > 0 && hits_crash > 0 && hits_resume > 0 && hits_refuse_consumed > 0 && crashed_after_disk_before_held > 0,
+		"missing coverage in recoverable_undo ITF replay: start=%d begin=%d disk=%d held=%d stop=%d fin=%d crash=%d resume=%d consumed=%d diskCrash=%d",
+		hits_start, hits_begin, hits_restore_disk, hits_commit_held, hits_late_stop, hits_finalize, hits_crash, hits_resume, hits_refuse_consumed, crashed_after_disk_before_held)
 }

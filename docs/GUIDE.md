@@ -2745,10 +2745,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   transcript text; occurrences can
   point into subagent runs and `memory_read_session` reads them under the same project and account
   scope (while `memory_sessions` still lists top-level sessions only, and `parent_session_id` is
-  emitted only when the parent is in the caller's scope). Staged `"subagent_profile"` proposals
-  targeting `<main folder>/instructions/agents/<slug>.md` wait in
-  **Atlas Inbox** (always requiring local-user approval and never writing directly to protected
-  prompt/instruction paths; approving applies via the CAS + ledger undo pipeline). Allowed for the local user, Home/Atlas,
+  emitted only when the parent is in the caller's scope). Legacy `"subagent_profile"` proposals
+  were retired (manage subagent profiles in **Settings → Subagents**; agent-requested
+  customization edits under Strict/Balanced stage as `"customization"` proposals in **Atlas →
+  Inbox**). Allowed for the local user, Home/Atlas,
   and local project tabs (own project only, even on a hub-attached machine) and refused fail-closed
   for hub callers, web, and `.Mod`. Plain pi tabs expose both commands as an ordinary
   `atlas_problems` tool in the memory extension (optional `problem_id` switches to occurrences and
@@ -2778,13 +2778,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   entries from untrusted sources (`src:job`, `atlas_auto`, `web`, `tool_output`, `pasted`) are never
   sent. A `benign`, `cannot_tell` or `detector_noise` verdict only records on the Case
   (`detector_noise` flags it as a detector candidate and never hides anything); a `real_problem`
-  with medium or high confidence and at least one citation Deckhand could verify stages exactly
-  one change for your approval in the Atlas Inbox (a skill step or recovery note on an unlocked
-  skill that allows Atlas patches, an AGENTS.md rule through the usual rule limits, a triggered
-  lesson, or a fix brief), unless the Case is muted, you rejected the same change before, or the
-  change repeats something already in your memory or the repo's `AGENTS.md`. That duplicate check
-  for lessons is not yet scoped by project: a lesson Recall already holds for one project can stop
-  Atlas proposing the same lesson for another project, so add it there by hand.
+  with medium or high confidence and at least one citation Deckhand could verify stages at most
+  one `fix_brief` for your approval in the Atlas Inbox (or concludes `nothing_to_do` when no fix
+  brief is warranted), unless the Case is muted or you rejected the same fix brief before.
   Background auto-investigation (`set_atlas_auto_investigate`, persisted as
   `atlas_auto_investigate` for legacy workspace compatibility) is retired: investigations run only
   when you start them on demand.
@@ -3116,16 +3112,14 @@ folder (see [Jobs](#jobs)).
 
 ### Instructions
 
-What every agent is told: the global `AGENTS.md`, each harness's override, the effective
-preview and the native instruction files Deckhand found (see
+What every agent is told: the user-managed global `AGENTS.md`, each harness's override, the
+effective preview and the native instruction files Deckhand found (see
 [Instructions, subagents & skills](#instructions-subagents--skills-in-settings)). Below them,
 **Repository AGENTS.md** shows a project's own instructions: **Choose project ▾** is the same
-project picker as everywhere in Settings (one entry per repository, missing folders left out).
-**Preview suggestions** gathers the conventions you approved for that repository and shows the
-whole change to its `AGENTS.md` below its buttons (the page scrolls); **Add to AGENTS.md** writes it
-(Deckhand never commits or pushes it), **Dismiss** drops it. **Learned rules →** opens Atlas's
-**Insights & Problems** tab, where the rules Atlas learned are; **Adoption backups →** opens
-**Activity & Audit**, where an adoption can be undone from its backup.
+project picker as everywhere in Settings (one entry per repository, missing folders left out),
+shows whether the repository has `AGENTS.md` or `CLAUDE.md`, and offers **Open AGENTS.md** when
+one is present. **Adoption backups →** opens **Activity & Audit**, where an adoption can be undone
+from its backup.
 
 ### Policies & guardrails
 
@@ -3350,8 +3344,8 @@ Atlas learning is **optional and off by default** (`Atlas learns: OFF`). Turn it
 One four-step loop governs everything:
 
 1. **Watch (local only):** While you work in pi (including nested subagent runs), Claude Code, and Codex, Deckhand indexes transcripts locally (SQLite schema v12) for search and records per-role subagent telemetry (`agent_role`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, `outcome`), directly observable error streaks, subagent `retry_loop` and `high_compaction` problems (clustered separately from parent sessions so subagent patterns stay isolated), and normalized tool-call telemetry with zero extra model calls (benign no-match exits from search tools like `rg` or `grep` are not counted as errors, and `claude-bridge` mirror calls are deduplicated at read time without hiding Claude conversations from search).
-2. **Suggest:** Deckhand tracks recurring friction locally—from detected error/retry streaks, recurring user corrections, skill friction, and agent-reported papercuts—and lets you investigate problems on demand with your chosen Atlas learning model (or optional `investigator_model` override) or stage memory notes, skills, rules, or `subagent_profile` improvements (`append_guidance`, `replace_text`, or `set_metadata`). Subagent profile proposals always stage in **Atlas → Inbox** (never auto-applied even in Free mode), reject YAML frontmatter injection, preserve existing YAML frontmatter verbatim, and pin the current file hash (or `"absent"` when creating a new override file) so stale edits cannot clobber your changes. Deckhand also checks your local history for repeated error or retry streaks and proposes pi runtime loop-breakers when the same pattern recurs.
-3. **You decide:** Suggestions wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you turn it on (with inline warnings for conflicts, duplicates, or replacements). Choose **Turn on** (`A`), **Dismiss** (`D`, clears and remembers in **Activity & Audit → Dismissed** so it is not re-suggested), or **Not now** (`X` or `Shift+D`, clears the card once without remembering it). Press `Enter` on any card for exact file/diff details, character budget, and **When agents see it** (`Every session` vs `Only when relevant`) and **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
+2. **Suggest:** Deckhand tracks recurring friction locally—from detected error/retry streaks, recurring user corrections, skill friction, and agent-reported papercuts—and lets you investigate problems on demand with your chosen Atlas learning model (or optional `investigator_model` override) to stage a `fix_brief` (or conclude `nothing_to_do`). Deckhand also checks your local history for repeated error or retry streaks and proposes typed runtime policies (`policy`) when the same pattern recurs, while agent-requested Settings edits under Strict or Balanced safety dials stage as `customization` proposals in **Atlas → Inbox** (never auto-applied without your approval).
+3. **You decide:** Active suggestions (`fix_brief`, `policy`, and `customization`) wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you approve or turn it on (with inline warnings for conflicts, duplicates, or locks); any persisted retired legacy proposals appear as dismiss-only `(retired)` cards. Choose **Approve** / **Turn on** (`A`), **Dismiss** (`D`, clears and remembers in **Activity & Audit → Dismissed** so it is not re-suggested), or **Not now** (`X` or `Shift+D`, clears the card once without remembering it). Press `Enter` on a `policy` or `customization` card to expand its exact preview details and (for scoped policies) **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
 4. **Keep checking:** Every approved change has one-click **Undo** in **Activity & Audit**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and a >30% 7-day undo rate automatically pauses learning (and >30% undo rate pauses mods).
 
 **What stays local vs. what leaves your machine:**
@@ -3376,7 +3370,7 @@ One four-step loop governs everything:
 - **Transient nudge notices:** when an enforced policy nudges a pi or Claude Code tab, a brief notice (`Deckhand nudged pi (…) · Why?` or `Deckhand nudged Claude (…) · Why?`) appears above the terminal and clears on your next prompt—no permanent pill is shown when nothing fired.
 
 **Day-in-the-life walkthroughs:**
-1. *Project build habit:* You repeatedly remind Claude Code to run `PATH=/usr/bin:$PATH ./build.sh test` in `deckhand` across sessions. Deckhand spots the recurring correction locally and stages a **Memory note** card in **Atlas → Inbox** scoped to `Only: deckhand`. Press `A` (**Turn on**) — future sessions in `deckhand` (including its worktrees) get the note, while other repos never see it.
+1. *Recurring friction to Fix brief:* A Deckhand or repository problem keeps coming up across sessions. Deckhand tracks it as a Case in **Atlas → Insights & Problems** (or a Finding in Loop v4); run **Investigate** on demand to stage a **Fix brief** card in **Atlas → Inbox** with verified session citations and a suggested fix. Open a pre-filled **Fix Session** (never auto-submitted) to apply the fix, then press `A` (**Approve**) once it is fixed so Deckhand verifies it over the next 7–14 days. For user-managed repository or harness instructions, edit them directly in **Settings → Instructions** (or approve an agent-requested **Customization** card in **Inbox**).
 2. *Model-specific retry loop (suggested from pi sessions):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy** card, scoped to pi, shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice. Atlas looks for these loops, and checks a rule against past sessions, in pi sessions only.
 3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Dismiss**) to clear it and remember the dismissal — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **Activity & Audit → Dismissed Suggestions**. Just want to clear a card for now without remembering it? Press `X` or `Shift+D` (**Not now**). Changed your mind after turning something on? Click **Undo** in **Activity & Audit → Change Log** (or on the policy card itself).
 
@@ -4317,19 +4311,19 @@ seconds, then every minute, and as soon as the page is back in view.
 
 What a browser can do in each tab:
 
-- **Inbox**: every waiting suggestion as one card (**Skill patch**, **Rule**, **Triggered lesson**,
-  **Fix brief**, **Hygiene cleanup**, **AGENTS.md promotion**, **Subagent profile**, **Memory
-  note** and the rest): its kind, what it changes, how much friction it cost (*38 min across 2
-  sessions (2 repos)*) and its age; its cause; its body (a skill patch's added lines, the rule's
-  text, the lesson and when it is shown, the fix brief's suggested fix, the cleanup's items); the
-  evidence refs (`sess_…#turn`, as text to copy: a browser has no transcript to open them in); and
-  what Deckhand watches to verify it (*Watching: …*). A fix brief says *Approve once it is fixed:
-  Deckhand verifies it over 7-14 days and may reopen it.*, and its Fix Session is at the Mac; a
-  brief for a report Deckhand did not stamp itself says *Unverified source*.
-  A suggestion that no longer applies (a skill patch on a changed, locked or archived skill, a rule
-  already decided) says why. Approving and dismissing are at the Mac (*Approve or dismiss at your
-  Mac*). With nothing waiting it says so honestly: *Nothing needs you
-  · 2 fixes being verified (5d left)* (the soonest; *due today* on the last day), and lists them.
+- **Inbox**: every waiting active suggestion as one card (**Fix brief**, **Runtime policy**,
+  **Customization**), plus any persisted retired legacy cards shown as dismiss-only `(retired)`
+  cards: its kind, what it changes, how much friction it cost (*38 min across 2 sessions (2
+  repos)*) and its age; its cause; its body (the fix brief's suggested fix, or expandable
+  **Details** preview for policies and customizations); the evidence refs (`sess_…#turn`, as text
+  to copy: a browser has no transcript to open them in); and what Deckhand watches to verify it
+  (*Watching: …*). A fix brief says *Approve once it is fixed: Deckhand verifies it over 7-14 days
+  and may reopen it.*, and its Fix Session is at the Mac; a brief for a report Deckhand did not
+  stamp itself says *Unverified source*. Active cards are approved or dismissed at the Mac
+  (*Approve or dismiss at your Mac*); persisted retired legacy cards are dismiss-only (*Dismiss at
+  your Mac*, with no expandable details or approve action). With nothing waiting it says so
+  honestly: *Nothing needs you · 2 fixes being verified (5d left)* (the soonest; *due today* on
+  the last day), and lists them.
 - **Insights & Problems**:
   - **Cases**, costliest first: each Case's tier, source, status (*Investigating…*, *Fix waiting
     in Inbox*, *Verifying (5d left)*, *Verifying (awaiting check)*, *Fix had no effect*, *Came back

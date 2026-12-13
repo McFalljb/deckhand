@@ -230,6 +230,52 @@ atlas_v3_cards_render_every_kind :: proc(t: ^testing.T) {
 	}
 }
 
+// All 8 retired legacy kinds MUST unconditionally display the retired notice even when an older
+// core sent a non-empty legacy `delivery` string ("If you turn this on: ...").
+@(test)
+atlas_v3_retired_cards_ignore_legacy_delivery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+
+	retired_kinds := [?]string{
+		"memory",
+		"skill",
+		"subagent_profile",
+		"skill_patch",
+		"rule_proposal",
+		"triggered_lesson",
+		"hygiene_cleanup",
+		"agents_md_promo",
+	}
+	legacy_delivery :: "If you turn this on: adds a draft skill (foo) to your agent sessions."
+	now := time.time_to_unix(time.now())
+
+	for rk, idx in retired_kinds {
+		p := core.Atlas_Wire_Proposal{
+			id         = fmt.tprintf("p-old-%d", idx),
+			kind       = rk,
+			summary    = fmt.tprintf("Legacy %s proposal", rk),
+			delivery   = legacy_delivery,
+			created_ts = now - 600,
+		}
+		testing.expect_value(t, atlas_card_approve_what(p), core.PROPOSAL_RETIRED_DELIVERY)
+		testing.expect_value(t, atlas_prop_effective_delivery(p, {}), core.PROPOSAL_RETIRED_DELIVERY)
+
+		atlas_page_cleanup()
+		_ = atlas_prop_reset_arena()
+		append(&atlas_page.proposals, p)
+		atlas_page.res[.Proposals].loaded = true
+		atlas_page.res[.Mods].loaded = true
+		card_txt := v3_inbox_layout(2000)
+		testing.expectf(t, strings.contains(card_txt, core.PROPOSAL_RETIRED_DELIVERY), "%s card missing retired notice: %s", rk, card_txt)
+		testing.expectf(t, !strings.contains(card_txt, "If you turn this on"), "%s card leaked legacy delivery: %s", rk, card_txt)
+		testing.expectf(t, !strings.contains(card_txt, "Approve  A") && !strings.contains(card_txt, "Turn on  A"), "%s card showed approve button: %s", rk, card_txt)
+		testing.expectf(t, strings.contains(card_txt, "Dismiss  D") && strings.contains(card_txt, "Not now  X"), "%s card missing dismiss actions: %s", rk, card_txt)
+	}
+}
+
 // The text of card i alone (by its element box).
 @(private = "file")
 v3_card_text :: proc(t: ^testing.T, i: int) -> string {

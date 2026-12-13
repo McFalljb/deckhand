@@ -8,6 +8,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 import jg "../jsonguard"
 
 // ---- Shared cross-file test environment contract (preserved for dependent suites) ----
@@ -541,4 +542,159 @@ customization_prune_allowed_on_over_cap_user_file :: proc(t: ^testing.T) {
 	testing.expect(t, read_err == nil, "read edited AGENTS.md")
 	testing.expect_value(t, len(rule_split_lines(string(raw), context.temp_allocator)), 169)
 	testing.expect(t, !strings.contains(string(raw), "- User line 050."), "edited line removed")
+}
+
+@(test)
+customization_managed_instructions_security_and_bounding :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+
+	env := ir_env_begin(t, "cust-inst-security-bound")
+	defer ir_env_end(&env)
+
+	Hit :: enum {
+		Missing_And_Whitespace_Skipped,
+		Symlink_Dir_Refused,
+		Symlink_File_Refused,
+		Harness_Delivery_Matrix,
+		Truncate_UTF8_Boundary,
+		Bounded_Fair_Budget_And_Redacted,
+	}
+	hits: bit_set[Hit]
+
+	ctl := Caller{kind = .Control}
+	idir := fmt.tprintf("%s/instructions", env.notes)
+	agents_path := fmt.tprintf("%s/AGENTS.md", idir)
+	pi_path := fmt.tprintf("%s/pi.md", idir)
+	claude_path := fmt.tprintf("%s/CLAUDE.md", idir)
+	codex_path := fmt.tprintf("%s/codex.md", idir)
+	gh_canary := "ghp_" + "abcdefghijklmnopqrstuvwxyz1234567890"
+	sk_canary := "sk-" + "ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890"
+	email_canary := "ops-secret@example.com"
+
+	// 1. Missing instructions directory returns empty without truncation.
+	raw_none, fmt_none, trunc_none := rule_load_managed_instructions("pi")
+	testing.expect(t, raw_none == "" && fmt_none == "" && !trunc_none && !rule_has_managed_instructions("pi"), "missing dir skipped")
+
+	// 2. Symlinked instructions directory itself is refused.
+	outside_dir := fmt.tprintf("%s/outside_inst", env.root)
+	os.make_directory_all(outside_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/AGENTS.md", outside_dir), transmute([]u8)string("- Escaped dir symlink rule.\n"))
+	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(outside_dir, context.temp_allocator), strings.clone_to_cstring(idir, context.temp_allocator)), posix.result.OK)
+	raw_dsym, fmt_dsym, trunc_dsym := rule_load_managed_instructions("pi")
+	testing.expect(t, raw_dsym == "" && fmt_dsym == "" && !trunc_dsym && !rule_has_managed_instructions("pi"), "symlinked instructions dir refused")
+	_ = os.remove(idir)
+	hits += {.Symlink_Dir_Refused}
+
+	// 3. Symlinked AGENTS.md refused & whitespace-only pi.md skipped.
+	os.make_directory_all(idir)
+	outside_file := fmt.tprintf("%s/outside.md", env.root)
+	_ = os.write_entire_file(outside_file, transmute([]u8)string("- Escaped symlink rule.\n"))
+	testing.expect_value(t, posix.symlink(strings.clone_to_cstring(outside_file, context.temp_allocator), strings.clone_to_cstring(agents_path, context.temp_allocator)), posix.result.OK)
+	_ = os.write_entire_file(pi_path, transmute([]u8)string("   \n\t\n"))
+	raw_sym, fmt_sym, trunc_sym := rule_load_managed_instructions("pi")
+	testing.expect(t, raw_sym == "" && fmt_sym == "" && !trunc_sym && !rule_has_managed_instructions("pi") && !memory_loaded_has_context(ctl), "symlink file & whitespace skipped")
+	_ = os.remove(agents_path)
+	hits += {.Symlink_File_Refused, .Missing_And_Whitespace_Skipped}
+
+	// 4. Harness-specific delivery matrix via Memory_Loaded.
+	_ = os.write_entire_file(agents_path, transmute([]u8)string("- Always run tests before merge.\n"))
+	_ = os.write_entire_file(pi_path, transmute([]u8)string("- Use pi memory tools for recalls.\n"))
+	_ = os.write_entire_file(claude_path, transmute([]u8)string("- Use Read before Edit in Claude Code.\n"))
+	_ = os.write_entire_file(codex_path, transmute([]u8)string("- Keep codex patches surgical.\n"))
+
+	Deliv_Case :: struct { harness, want_a, want_b, forbid_a, forbid_b: string }
+	deliv_cases := [?]Deliv_Case{
+		{"pi",     "## AGENTS.md\n- Always run tests before merge.", "## pi.md\n- Use pi memory tools for recalls.", "CLAUDE.md", "codex.md"},
+		{"claude", "## AGENTS.md\n- Always run tests before merge.", "## CLAUDE.md\n- Use Read before Edit in Claude Code.", "pi.md", "codex.md"},
+		{"codex",  "## AGENTS.md\n- Always run tests before merge.", "## codex.md\n- Keep codex patches surgical.", "pi.md", "CLAUDE.md"},
+	}
+	for dc in deliv_cases {
+		d := cust_parse_data(t, run_command(Memory_Loaded{harness = dc.harness}, ctl))
+		testing.expect_value(t, cust_bool(d, "instructions_available"), true)
+		inst := cust_str(d, "instructions_context")
+		testing.expect(t, strings.has_prefix(inst, "# Deckhand Managed Instructions (user-approved rules)\n"), inst)
+		testing.expect(t, strings.contains(inst, dc.want_a), inst)
+		testing.expect(t, strings.contains(inst, dc.want_b), inst)
+		testing.expect(t, !strings.contains(inst, dc.forbid_a) && !strings.contains(inst, dc.forbid_b), inst)
+	}
+	hits += {.Harness_Delivery_Matrix}
+
+	// 5. Direct UTF-8 / newline boundary tests for rule_truncate_utf8_line (never splits multi-byte runes).
+	short_utf8 := "alpha é 🚀\n"
+	testing.expect_value(t, rule_truncate_utf8_line(short_utf8, len(short_utf8)), short_utf8)
+	two_lines := "first é 🚀\nsecond 中 🦀\n"
+	nl_cut := rule_truncate_utf8_line(two_lines, len("first é 🚀\n") + 5)
+	testing.expect_value(t, nl_cut, "first é 🚀\n")
+	testing.expect(t, utf8.valid_string(nl_cut), "newline-bounded cut is valid UTF-8")
+
+	// Single long line with 2/3/4-byte UTF-8 runes and no newline: every cut length stays valid UTF-8.
+	no_nl := "aé中🚀bé中🚀c"
+	for cap_b in 0 ..= len(no_nl) {
+		cut := rule_truncate_utf8_line(no_nl, cap_b)
+		testing.expectf(t, len(cut) <= cap_b, "cap=%d exceeded: len=%d", cap_b, len(cut))
+		testing.expectf(t, utf8.valid_string(cut), "cap=%d split UTF-8 rune: %q", cap_b, cut)
+		if cap_b >= len(no_nl) {
+			testing.expect_value(t, cut, no_nl)
+		}
+	}
+	hits += {.Truncate_UTF8_Boundary}
+
+	// 6. 16 KiB cap (MEMORY_INSTRUCTIONS_CONTEXT_MAX), fair two-file budget sharing (no starvation in either direction),
+	//    valid UTF-8 newline boundary, and non-email secret token + email redaction.
+	big := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 260 {
+		fmt.sbprintf(&big, "- Rule line %03d: keep managed global instructions bounded cleanly at UTF-8 newlines 🚀é.\n", i)
+	}
+	_ = os.write_entire_file(agents_path, transmute([]u8)strings.to_string(big))
+	_ = os.write_entire_file(pi_path, transmute([]u8)fmt.tprintf(
+		"- Keep pi harness rule visible even when AGENTS.md is huge.\n- Token %s and key %s and %s must redact.\n",
+		gh_canary, sk_canary, email_canary))
+
+	raw_big, fmt_big, trunc_big := rule_load_managed_instructions("pi")
+	testing.expect(t, len(raw_big) > 0 && len(raw_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "raw bounded to 16 KiB")
+	testing.expect(t, len(fmt_big) > 0 && len(fmt_big) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "formatted bounded to 16 KiB")
+	testing.expect_value(t, trunc_big, true)
+	testing.expect(t, utf8.valid_string(raw_big) && utf8.valid_string(fmt_big), "truncated output is valid UTF-8")
+	testing.expect(t, strings.has_suffix(raw_big, "\n") && strings.has_suffix(fmt_big, "\n"), "ends cleanly at newline")
+	testing.expect(t, strings.contains(fmt_big, "Keep pi harness rule visible"), "pi.md not starved by large AGENTS.md")
+	for secret in ([]string{gh_canary, sk_canary, email_canary}) {
+		testing.expectf(t, !strings.contains(raw_big, secret) && !strings.contains(fmt_big, secret), "secret %q leaked", secret)
+	}
+
+	// Also verify heap-allocated return path (non-temp allocator) frees cleanly with 0 leaks.
+	raw_heap, fmt_heap, trunc_heap := rule_load_managed_instructions("pi", context.allocator)
+	defer { delete(raw_heap); delete(fmt_heap) }
+	testing.expect(t, trunc_heap && len(fmt_heap) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX && !strings.contains(fmt_heap, gh_canary), "heap return bounded & redacted")
+
+	// Also verify Memory_Loaded wire output redacts non-email secrets and bounds cleanly.
+	d_ml := cust_parse_data(t, run_command(Memory_Loaded{harness = "pi"}, ctl))
+	inst_ml := cust_str(d_ml, "instructions_context")
+	testing.expect(t, len(inst_ml) > 0 && len(inst_ml) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "Memory_Loaded bounded")
+	testing.expect(t, utf8.valid_string(inst_ml), "Memory_Loaded valid UTF-8")
+	testing.expect(t, strings.contains(inst_ml, "Keep pi harness rule visible"), "Memory_Loaded keeps pi.md")
+	for secret in ([]string{gh_canary, sk_canary, email_canary}) {
+		testing.expectf(t, !strings.contains(inst_ml, secret), "Memory_Loaded leaked secret %q", secret)
+	}
+
+	// Reverse direction: huge pi.md must not starve small AGENTS.md, and both huge share fairly.
+	_ = os.write_entire_file(agents_path, transmute([]u8)string("- Small AGENTS.md rule stays visible.\n"))
+	_ = os.write_entire_file(pi_path, transmute([]u8)strings.to_string(big))
+	_, fmt_rev, trunc_rev := rule_load_managed_instructions("pi")
+	testing.expect(t, trunc_rev && len(fmt_rev) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX && utf8.valid_string(fmt_rev), "reverse bounded valid UTF-8")
+	testing.expect(t, strings.contains(fmt_rev, "Small AGENTS.md rule stays visible."), "AGENTS.md not starved by large pi.md")
+
+	_ = os.write_entire_file(agents_path, transmute([]u8)strings.to_string(big))
+	_, fmt_both, trunc_both := rule_load_managed_instructions("pi")
+	testing.expect(t, trunc_both && len(fmt_both) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX && utf8.valid_string(fmt_both), "both-huge bounded valid UTF-8")
+	testing.expect(t, strings.contains(fmt_both, "## AGENTS.md\n") && strings.contains(fmt_both, "## pi.md\n"), "both-huge keeps both headers")
+	hits += {.Bounded_Fair_Budget_And_Redacted}
+
+	testing.expect_value(t, hits, bit_set[Hit]{
+		.Missing_And_Whitespace_Skipped,
+		.Symlink_Dir_Refused,
+		.Symlink_File_Refused,
+		.Harness_Delivery_Matrix,
+		.Truncate_UTF8_Boundary,
+		.Bounded_Fair_Budget_And_Redacted,
+	})
 }

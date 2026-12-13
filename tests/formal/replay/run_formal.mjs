@@ -125,9 +125,9 @@ const QUINT_MUTANTS = [
   },
   {
     spec: 'recoverable_undo',
-    name: 'undo_revive_spent_pin_on_restore_disk_bytes',
-    find: '      groups: st.groups.set(g, { ...cur, diskBytes: "before", pinStatus: "Spent" }),\n      lastEvent: "restore_disk_bytes",',
-    replace: '      groups: st.groups.set(g, { ...cur, diskBytes: "before", pinStatus: "Applied" }),\n      lastEvent: "restore_disk_bytes",',
+    name: 'undo_revive_consumed_proposal_on_restore_disk_bytes',
+    find: '      groups: st.groups.set(g, { ...cur, diskBytes: "before", proposalStatus: "Consumed" }),\n      lastEvent: "restore_disk_bytes",',
+    replace: '      groups: st.groups.set(g, { ...cur, diskBytes: "before", proposalStatus: "Pending" }),\n      lastEvent: "restore_disk_bytes",',
     seed: '0x31',
   },
   {

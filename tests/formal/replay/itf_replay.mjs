@@ -364,7 +364,7 @@ export function replayRecoverableUndoTraces(tracePaths) {
     crashAfterDiskRestoreBeforeHeld: 0,
     crashMidUndoAndResumed: 0,
     heldCrashFinalizedWithoutReinstall: 0,
-    spentPinRefusedAfterRestore: 0,
+    consumedProposalRefusedAfterRestore: 0,
     allGroupsReleased: 0,
   };
   let totalSteps = 0;
@@ -375,7 +375,7 @@ export function replayRecoverableUndoTraces(tracePaths) {
     assert(s0.lastEvent === 'init' && !s0.crashed && !s0.batchActive, `${tp}: bad init`);
     for (const g of [1, 2, 3]) {
       const gs = s0.groups.get(g);
-      assert(gs.phase === 'Available' && gs.diskBytes === 'after' && gs.pinStatus === 'Applied' && gs.applyCount === 1,
+      assert(gs.phase === 'Available' && gs.diskBytes === 'after' && gs.proposalStatus === 'Consumed' && gs.applyCount === 1,
         `${tp}: bad init group ${g}`);
     }
 
@@ -390,12 +390,10 @@ export function replayRecoverableUndoTraces(tracePaths) {
         const gs = cur.groups.get(g);
         assert(gs.undoCount >= 0 && gs.undoCount <= 1, `${tp}[${i}]: group ${g} double-undone (${gs.undoCount})`);
         assert((gs.phase === 'Released') === (gs.undoCount === 1), `${tp}[${i}]: group ${g} phase/undoCount mismatch`);
-        assert(gs.applyCount === 1, `${tp}[${i}]: group ${g} approval pin re-applied (${gs.applyCount})`);
+        assert(gs.applyCount === 1, `${tp}[${i}]: group ${g} consumed proposal re-applied (${gs.applyCount})`);
+        assert(gs.proposalStatus === 'Consumed', `${tp}[${i}]: group ${g} in ${gs.phase} revived proposalStatus=${gs.proposalStatus}`);
         if (gs.phase === 'Available') {
-          assert(gs.diskBytes === 'after' && gs.pinStatus === 'Applied',
-            `${tp}[${i}]: Available group ${g} bad bytes/pin (${gs.diskBytes}/${gs.pinStatus})`);
-        } else {
-          assert(gs.pinStatus === 'Spent', `${tp}[${i}]: group ${g} in ${gs.phase} revived pinStatus=${gs.pinStatus}`);
+          assert(gs.diskBytes === 'after', `${tp}[${i}]: Available group ${g} bad bytes (${gs.diskBytes})`);
         }
         if (gs.phase === 'Held' || gs.phase === 'Released') {
           assert(gs.diskBytes === 'before', `${tp}[${i}]: ${gs.phase} group ${g} did not restore bytes`);
@@ -405,7 +403,7 @@ export function replayRecoverableUndoTraces(tracePaths) {
         for (const k of [1, 2, 3]) {
           if (k > cur.haltedAt) {
             const ks = cur.groups.get(k);
-            assert(ks.phase === 'Available' && ks.diskBytes === 'after' && ks.pinStatus === 'Applied' && ks.undoCount === 0,
+            assert(ks.phase === 'Available' && ks.diskBytes === 'after' && ks.proposalStatus === 'Consumed' && ks.undoCount === 0,
               `${tp}[${i}]: later group ${k} touched after late failure on group ${cur.haltedAt}`);
           }
         }
@@ -418,15 +416,15 @@ export function replayRecoverableUndoTraces(tracePaths) {
       totalSteps += 1;
       const prev = states[i - 1];
 
-      // Phase & pin monotonicity: Released is absorbing; Spent is absorbing; Held never regresses
+      // Phase & proposal monotonicity: Released is absorbing; Consumed is absorbing; Held never regresses
       for (const g of [1, 2, 3]) {
         const p = prev.groups.get(g);
         const c = cur.groups.get(g);
         const rank = { Available: 0, Restoring: 1, Held: 2, Released: 3 };
         assert(rank[c.phase] >= rank[p.phase], `${tp}[${i}]: group ${g} phase regressed ${p.phase} -> ${c.phase}`);
         assert(c.undoCount >= p.undoCount, `${tp}[${i}]: group ${g} undoCount decreased`);
-        if (p.pinStatus === 'Spent') {
-          assert(c.pinStatus === 'Spent', `${tp}[${i}]: group ${g} pinStatus revived Spent -> ${c.pinStatus}`);
+        if (p.proposalStatus === 'Consumed') {
+          assert(c.proposalStatus === 'Consumed', `${tp}[${i}]: group ${g} proposalStatus revived Consumed -> ${c.proposalStatus}`);
         }
       }
 
@@ -436,9 +434,8 @@ export function replayRecoverableUndoTraces(tracePaths) {
           break;
         case 'begin_restore':
           assert(prev.groups.get(cur.lastGroup).phase === 'Available' &&
-            prev.groups.get(cur.lastGroup).pinStatus === 'Applied' &&
             cur.groups.get(cur.lastGroup).phase === 'Restoring' &&
-            cur.groups.get(cur.lastGroup).pinStatus === 'Spent',
+            cur.groups.get(cur.lastGroup).proposalStatus === 'Consumed',
             `${tp}[${i}]: bad begin_restore`);
           break;
         case 'restore_disk_bytes':
@@ -446,7 +443,7 @@ export function replayRecoverableUndoTraces(tracePaths) {
             prev.groups.get(cur.lastGroup).diskBytes === 'after' &&
             cur.groups.get(cur.lastGroup).phase === 'Restoring' &&
             cur.groups.get(cur.lastGroup).diskBytes === 'before' &&
-            cur.groups.get(cur.lastGroup).pinStatus === 'Spent',
+            cur.groups.get(cur.lastGroup).proposalStatus === 'Consumed',
             `${tp}[${i}]: bad restore_disk_bytes`);
           assert(cur.lastGroup !== resumedHeldGroup, `${tp}[${i}]: Held group re-installed after crash resume!`);
           break;
@@ -486,12 +483,12 @@ export function replayRecoverableUndoTraces(tracePaths) {
             crashedWhileHeldGroup = 0;
           }
           break;
-        case 'refuse_spent_pin':
+        case 'refuse_consumed_proposal':
           assert(prev.groups.get(cur.lastGroup).diskBytes === 'before' &&
-            prev.groups.get(cur.lastGroup).pinStatus === 'Spent' &&
+            prev.groups.get(cur.lastGroup).proposalStatus === 'Consumed' &&
             sameMap(cur.groups, prev.groups),
-            `${tp}[${i}]: refuse_spent_pin mutated state`);
-          hits.spentPinRefusedAfterRestore += 1;
+            `${tp}[${i}]: refuse_consumed_proposal mutated state`);
+          hits.consumedProposalRefusedAfterRestore += 1;
           break;
         default:
           throw new Error(`${tp}[${i}]: unexpected undo event ${cur.lastEvent}`);

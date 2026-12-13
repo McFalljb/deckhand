@@ -137,7 +137,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange, target }: {
             <>
               <strong>Atlas learns is off</strong>
               <p class="muted small">
-                When turned on at your Mac, Deckhand indexes your pi, Claude Code, and Codex sessions locally so you can investigate recurring friction and stage memory, skill, or fix suggestions. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
+                When turned on at your Mac, Deckhand indexes your pi, Claude Code, and Codex sessions locally so you can investigate recurring friction and stage fix, policy, or customization suggestions. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
               </p>
             </>
           ) : (
@@ -182,7 +182,7 @@ function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phon
   const whyLine = p.why && p.why !== title ? p.why : "";
   const cause = isFixBrief ? pl.fix_cause || "" : "";
   const delivery = retired
-    ? p.delivery || PROPOSAL_RETIRED
+    ? PROPOSAL_RETIRED
     : isFixBrief
       ? p.delivery || FIX_BRIEF_APPROVE
       : proposalDeliveryFallback(p);

@@ -44,7 +44,6 @@ sp_test_clear :: proc() {
 	when ODIN_TEST do sp_md_reset()
 	toast_clear()
 
-	sp_inst_propose_clear()
 	sp_sections_set_str(&sp_inst_propose.selected_project, "")
 	for field in ([]^Text_Field{
 		&spage.search, &spage.edit.field, &spage.edit.name_field,
@@ -723,16 +722,10 @@ settings_ia_controls_safety_jobs_harnesses_propose_and_drift :: proc(t: ^testing
 	for m in state.machines do if m.name == "devbox" && m.target == "dev@box.example.com" do found_mach = true
 	testing.expect(t, spage.edit.kind == .None && spage.edit.err == "" && found_mach, "Machine_Add")
 
-	// Agents_Md_Propose 2-step preview + digest CAS apply.
+	// Retired Agents_Md_Propose refuses cleanly without creating AGENTS.md.
 	git_repo := fmt.tprintf("%s/gitproj", base); os.make_directory_all(git_repo)
-	_, _, _, _ = os.process_exec({working_dir = git_repo, command = {"git", "init", "-q"}}, context.temp_allocator)
-	canon := core.scope_canonical_project(git_repo, context.temp_allocator); if canon == "" do canon = git_repo
-	_ = os.write_entire_file(fmt.tprintf("%s/memory/MEMORY.md", notes), transmute([]u8)fmt.tprintf("- [kind:lesson v:1 src:user_approved] Run scripts/check-core-boundary.sh after editing core packages. [scope: projects=%s] <!-- ^mem_aaaa1111 -->\n", canon))
-	sp_sections_set_str(&sp_inst_propose.selected_project, git_repo)
-	sp_inst_propose_start(apply = false)
-	testing.expectf(t, sp_inst_propose.has_preview && sp_inst_propose.err == "" && sp_inst_propose.added_count == 1 && sp_inst_propose.preview_digest != "", "propose preview: %s", sp_inst_propose.err)
-	sp_inst_propose_start(apply = true)
-	testing.expectf(t, !sp_inst_propose.has_preview && sp_inst_propose.err == "" && os.exists(fmt.tprintf("%s/AGENTS.md", git_repo)), "propose apply: %s", sp_inst_propose.err)
+	r_am := core.run_command(core.Agents_Md_Propose{project_root = git_repo, apply = false}, ui)
+	testing.expectf(t, !r_am.ok && r_am.error == core.AGENTS_MD_PROPOSE_RETIRED && !os.exists(fmt.tprintf("%s/AGENTS.md", git_repo)), "retired agents_md_propose: %s", r_am.error)
 
 	// Mod_Check live + 3-case drift/dedup/clean table.
 	sp_mod_check_run(); testing.expect(t, sp_pol.mod_check_done, "Mod_Check ran")
@@ -797,21 +790,14 @@ settings_ia_async_lifecycle_and_active_field_hygiene :: proc(t: ^testing.T) {
 	tk_fake_client(t, &fc)
 	defer { atlas_page_cleanup(); settings_page_async_clear(abandon = false); tk_fake_client_done(&fc) }
 
-	// Propose project switch abandons in-flight op & clears stale preview; Cancel ignored while in flight.
-	sp_inst_propose_clear(); sp_inst_propose.has_preview = true
-	sp_sections_set_str(&sp_inst_propose.project_root, "/tmp/proj-a")
-	sp_sections_set_str(&sp_inst_propose.preview_digest, "digest-a")
+	// Instructions repository project picker updates selected_project.
+	sp_sections_set_str(&sp_inst_propose.selected_project, "")
 	settings_page_open(.Instructions); core.inbox_drain()
-	sp_inst_propose_start(apply = true)
-	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
-	prop_req := strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
-	_ = sp_inst_click({kind = .Inst_Propose_Cancel})
-	testing.expect(t, sp_inst_propose.has_preview, "Dismiss ignored while Propose in flight")
 	append(&state.projects, core.Project{id = 2, group = .Projects, cwd = strings.clone("/tmp/proj-b"), label = strings.clone("proj-b")})
 	settings_ex_click({kind = .Inst_Propose_Project_Pick})
-	testing.expect(t, picker_open(), "Propose picker opened")
+	testing.expect(t, picker_open(), "Instructions project picker opened")
 	ent := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}; _ = picker_event(&ent)
-	testing.expect(t, (prop_req in client.abandoned) && !atlas_op_in_flight(.Inst_Propose) && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "" && sp_inst_propose.selected_project != "", "project switch abandoned Propose & cleared preview")
+	testing.expect(t, sp_inst_propose.selected_project != "", "project switch updated selected_project")
 	for k in client.abandoned do delete(k, runtime.heap_allocator())
 	clear(&client.abandoned)
 
@@ -822,15 +808,15 @@ settings_ia_async_lifecycle_and_active_field_hygiene :: proc(t: ^testing.T) {
 	client.results[strings.clone("sp_pol_req_1")] = {ok = true, data = strings.clone(`{"count":1,"policies":[{"id":"async-pol","kind":"error_streak_redirect","enabled":true,"threshold":3,"max_triggers_per_session":3,"why":"async test"}]}`)}
 	testing.expect(t, settings_page_tick() && slot.loaded && len(atlas_page.policies) == 1 && atlas_page.policies[0].id == "async-pol", "Policies polled while Settings open")
 
-	// Off-page section timeouts (5 deduped ops) + Overlay approve fresh reload + Atlas op isolation.
+	// Off-page section timeouts (4 deduped ops) + Overlay approve fresh reload + Atlas op isolation.
 	spage.on = false
 	sp_inst_set_project(proj); sp_agy_add.open = true; sp_skill_new_open()
 	tf_set(&sp_skill.new_name_field, "smoke"); tf_set(&sp_skill.new_desc_field, "Check changes")
 	for _ in 0 ..< 2 {
-		sp_agy_add_submit(); sp_overlays_refresh(); sp_inst_propose_start(apply = false); sp_skill_new_submit(); sp_mod_check_run()
+		sp_agy_add_submit(); sp_overlays_refresh(); sp_skill_new_submit(); sp_mod_check_run()
 	}
-	testing.expect(t, !settings_page_shown() && settings_page_tick(0) && len(client.abandoned) == 5, "5 off-page ops timed out & abandoned")
-	testing.expect(t, sp_agy_add.open && sp_agy_add.err == "Timed out waiting for background core" && sp_inst_propose.err == sp_agy_add.err && sp_overlays.err == "Timed out loading overlays" && sp_skill.new_open && sp_skill.new_err == "Timed out creating skill" && toast.err && toast.text == "Timed out checking mods", "timeout messages")
+	testing.expect(t, !settings_page_shown() && settings_page_tick(0) && len(client.abandoned) == 4, "4 off-page ops timed out & abandoned")
+	testing.expect(t, sp_agy_add.open && sp_agy_add.err == "Timed out waiting for background core" && sp_overlays.err == "Timed out loading overlays" && sp_skill.new_open && sp_skill.new_err == "Timed out creating skill" && toast.err && toast.text == "Timed out checking mods", "timeout messages")
 
 	state.current_session = 0; spage.on, spage.section = true, .Agents
 	sp_overlays_refresh()
@@ -845,9 +831,9 @@ settings_ia_async_lifecycle_and_active_field_hygiene :: proc(t: ^testing.T) {
 
 	_ = atlas_op_start(.Mod_Disable, core.Mod_Disable{id = "m"}, key = "m")
 	settings_page_async_clear(abandon = true)
-	testing.expect(t, len(client.abandoned) == 6 && atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "abandon=true only abandoned Settings reload")
+	testing.expect(t, len(client.abandoned) == 5 && atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "abandon=true only abandoned Settings reload")
 	sp_overlays_refresh(); settings_page_async_clear(abandon = false)
-	testing.expect(t, len(client.abandoned) == 6 && atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "abandon=false freed without abandoning")
+	testing.expect(t, len(client.abandoned) == 5 && atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "abandon=false freed without abandoning")
 	sp_ia_check_invariants(t, "async-end")
 }
 

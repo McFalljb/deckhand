@@ -83,10 +83,6 @@ export function proposalRareBadge(p: ProposalItem): string {
   return "";
 }
 
-export function proposalIsLoaded(p: ProposalItem): boolean {
-  return p.mem_target === "user" || p.mem_target === "memory" || p.mem_target === "loaded";
-}
-
 export function proposalTitle(p: ProposalItem): string {
   if (p.kind === "policy") return p.summary || policyTitle(p.policy_kind);
   if (p.kind === "skill") return p.summary || p.skill_name || p.id;

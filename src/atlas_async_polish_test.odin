@@ -176,7 +176,6 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 
 	atlas_page = {tab = .History_Safety, inbox_expanded = -1}
 	defer ap_atlas_cleanup()
-	_ = atlas_res_reset_arena(.Rules)
 
 	// 1. atlas_ledger_undo: non-blocking, no false "Reverted" toast while pending, double-click guarded, error reply shows error.
 	t0 := time.tick_now()
@@ -215,18 +214,7 @@ atlas_actions_async_no_false_success_toast :: proc(t: ^testing.T) {
 		testing.expect(t, toast.err, "oob edit toast is error")
 	}
 
-	// 3. atlas_drift_lint_run: non-blocking, no toast while pending, sets drift_summary on reply.
-	toast_clear()
-	atlas_drift_lint_run()
-	testing.expect_value(t, toast.text, "")
-	testing.expect_value(t, atlas_page.drift_summary, "")
-	if did := ap_read_cmd_id(&sock_core, `"rule_drift_lint"`); testing.expect(t, did != "", "rule_drift_lint sent") {
-		ap_complete(t, &sock_core, did, `{"ok":true,"data":{"files_scanned":3,"warning_count":0}}`)
-		testing.expect_value(t, atlas_page.drift_summary, "Drift lint clean (3 files scanned)")
-		testing.expect_value(t, toast.text, "Drift lint clean (3 files scanned)")
-	}
-
-	// 4. atlas_policy_suggest_run: non-blocking, no toast while pending, parses staged count on reply.
+	// 3. atlas_policy_suggest_run: non-blocking, no toast while pending, parses staged count on reply.
 	toast_clear()
 	atlas_policy_suggest_run()
 	testing.expect_value(t, toast.text, "")
@@ -289,9 +277,9 @@ atlas_inbox_triage_and_policy_check_async :: proc(t: ^testing.T) {
 	atlas_page = {tab = .Inbox, inbox_expanded = -1}
 	defer ap_atlas_cleanup()
 	pa := atlas_prop_reset_arena()
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-1", kind = "memory", summary = "Use rg over grep"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-1", kind = "fix_brief", summary = "Use rg over grep"})
 	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-2", kind = "policy", policy_kind = "error_streak_redirect", policy_threshold = 4, scope_projects = "/tmp/repo", summary = "Loop guard"})
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-3", kind = "memory", summary = "Run tests"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-3", kind = "customization", summary = "Run tests"})
 	_ = pa
 
 	// 1. Inbox approve (A): non-blocking, marks mutating, NO toast while pending, double-submit guarded.
@@ -773,9 +761,9 @@ atlas_review_fixes_inbox_selection_open_ops_and_timeout :: proc(t: ^testing.T) {
 	atlas_page = {tab = .Inbox, inbox_expanded = -1}
 	defer ap_atlas_cleanup()
 	pa := atlas_prop_reset_arena()
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-0", kind = "memory", summary = "First"})
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-1", kind = "memory", summary = "Second"})
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-2", kind = "memory", summary = "Third"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-0", kind = "fix_brief", summary = "First"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-1", kind = "policy", summary = "Second"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-2", kind = "customization", summary = "Third"})
 	_ = pa
 
 	// 1. P1: Approve row 0, then move selection to row 2 and expand row 2 while row 0 is in flight.

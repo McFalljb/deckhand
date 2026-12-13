@@ -53,6 +53,8 @@ Proposal_Dismiss :: struct {
 PENDING_PROPOSALS_MAX_ENTRIES :: 200
 PENDING_PROPOSALS_MAX_BYTES :: 2 * 1024 * 1024
 PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES :: 64 * 1024
+PROPOSAL_RETIRED_DELIVERY :: "This legacy learning proposal was retired; use Loop v4 Fixes or Settings. Dismiss this proposal."
+PROPOSAL_RETIRED_APPROVE_ERR :: "legacy learning proposals were retired; dismiss this proposal"
 
 Pending_Proposal :: struct {
 	id:                   string,
@@ -155,8 +157,6 @@ Pending_Proposals_Cache :: struct {
 @(private = "file")
 pending_proposals_mu: sync.Mutex
 @(private = "file")
-pending_patch_decisions: [dynamic]string // ids borrowed until approval/dismissal returns; under pending_proposals_mu
-@(private = "file")
 pending_proposals_count_cached: int
 @(private = "file")
 pending_proposals_cache: Pending_Proposals_Cache
@@ -191,8 +191,8 @@ pending_proposals_reset_count_for_test :: proc() {
 	pending_proposals_disk_writes = 0
 }
 
-// Pure read-only structural invariants over staged/loaded pending proposals, cache state,
-// and Case-linked skill patch bindings (zero disk I/O, zero state mutation, temp_allocator scratch only).
+// Pure read-only structural invariants over staged/loaded pending proposals and cache state
+// (zero disk I/O, zero state mutation, temp_allocator scratch only).
 @(private = "package")
 pending_proposals_store_check :: proc(
 	entries: []Pending_Proposal,
@@ -203,7 +203,7 @@ pending_proposals_store_check :: proc(
 ) -> string {
 	if len(entries) > PENDING_PROPOSALS_MAX_ENTRIES do return "pending proposals exceed max entries"
 	seen_ids := make(map[string]bool, len(entries), context.temp_allocator)
-	for p, i in entries {
+	for p in entries {
 		if p.id == "" || p.kind == "" || p.signature == "" {
 			return "proposal missing required id, kind, or signature"
 		}
@@ -219,45 +219,7 @@ pending_proposals_store_check :: proc(
 		if len(p.custom_cmd_json) > PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES {
 			return "customization payload exceeds byte limit"
 		}
-		if p.kind == "memory" && p.mem_target == "" {
-			return "memory proposal missing mem_target"
-		}
-		if (p.kind == "memory" || p.kind == "triggered_lesson") && p.mem_refs != "" {
-			ref_count := 0
-			rem := p.mem_refs
-			for tok in strings.split_iterator(&rem, ",") {
-				t := strings.trim_space(tok)
-				if t == "" do continue
-				if !memory_ref_ok(t) do return "proposal contains invalid mem_ref"
-				ref_count += 1
-				if ref_count > MEMORY_REFS_MAX_RECALL do return "proposal mem_refs exceed cap"
-			}
-		}
-		switch p.kind {
-		case "triggered_lesson":
-			if _, ok := memory_normalize_trigger_kind(p.trigger_kind); !ok {
-				return "triggered_lesson has invalid trigger_kind"
-			}
-			if !memory_trigger_valid(p.trigger_kind, strings.trim_space(p.trigger_key)) {
-				return "triggered_lesson has invalid or generic trigger_key"
-			}
-		case "rule_proposal":
-			if strict_normalized && proposal_rule_text_loosens_safety(p.rule_text) && !p.rule_safety_loosening {
-				return "rule_proposal safety_loosening flag mismatch"
-			}
-		case "subagent_profile":
-			if subagent_proposal_text_has_frontmatter(p.profile_text) {
-				return "subagent_profile text contains YAML frontmatter"
-			}
-		case "hygiene_cleanup":
-			if len(p.cleanup_targets) > 64 || len(p.cleanup_items) > 128 {
-				return "hygiene_cleanup targets or items exceed cap"
-			}
-		case "agents_md_promo":
-			if len(p.promo_mem_ids) > 64 {
-				return "agents_md_promo mem_ids exceed cap"
-			}
-		case "fix_brief":
+		if p.kind == "fix_brief" {
 			if p.fix_core_stamped && p.fix_unverified_source {
 				return "fix_brief cannot be both core_stamped and unverified_source"
 			}
@@ -272,21 +234,6 @@ pending_proposals_store_check :: proc(
 			}
 			for fr in p.fix_evidence_refs {
 				if !memory_ref_ok(fr) do return "fix_brief contains invalid evidence_ref"
-			}
-		}
-		if proposal_is_skill_patch(p) {
-			if _, conflict := proposal_patch_match(p, entries, i); conflict {
-				return "conflicting skill patches in pending store"
-			}
-			if p.patch_attempt != "" && p.patch_attempt != "invalid" {
-				parts := strings.split(p.patch_attempt, ":", context.temp_allocator)
-				if len(parts) != 3 do return "malformed patch_attempt format"
-				if cid, ok := strconv.parse_u64(parts[0]); !ok || cid == 0 {
-					return "patch_attempt has invalid change_id"
-				}
-				if len(parts[1]) != 64 || len(parts[2]) != 64 {
-					return "patch_attempt has invalid hash length"
-				}
 			}
 		}
 		for c in canaries {
@@ -312,7 +259,6 @@ pending_proposals_store_check :: proc(
 pending_proposals_cache_check :: proc(strict_normalized := false) -> string {
 	sync.lock(&pending_proposals_mu)
 	defer sync.unlock(&pending_proposals_mu)
-	if len(pending_patch_decisions) != 0 do return "dangling pending patch decision reservation"
 	if pending_proposals_count_cached < 0 || pending_proposals_count_cached > PENDING_PROPOSALS_MAX_ENTRIES {
 		return "cached proposal count out of bounds"
 	}
@@ -321,34 +267,6 @@ pending_proposals_cache_check :: proc(strict_normalized := false) -> string {
 			return "cached proposal count disagrees with cache entries"
 		}
 		return pending_proposals_store_check(pending_proposals_cache.entries[:], strict_normalized = strict_normalized)
-	}
-	return ""
-}
-
-@(private = "package")
-pending_proposals_patch_binding_check :: proc(entries: []Pending_Proposal, cases: []Atlas_Case) -> string {
-	if why := pending_proposals_store_check(entries); why != "" do return why
-	seen_links := make(map[string]bool, len(cases), context.temp_allocator)
-	for c in cases {
-		if c.linked_proposal_id == "" do continue
-		if seen_links[c.linked_proposal_id] do return "duplicate linked_proposal_id across cases"
-		seen_links[c.linked_proposal_id] = true
-	}
-	for p in entries {
-		if !proposal_is_skill_patch(p) || p.case_id == "" do continue
-		for c in cases {
-			if c.linked_proposal_id == p.id && c.case_id != p.case_id {
-				return "case linked_proposal_id mismatches proposal case_id"
-			}
-			if c.case_id == p.case_id {
-				if c.source_kind == "skill_friction" && c.target_kind != "skill" {
-					return "skill_friction case must target skill"
-				}
-				if c.target_kind == "skill" && c.target_name != "" && p.skill_name != "" && c.target_name != p.skill_name {
-					return "case target_name mismatches skill patch skill_name"
-				}
-			}
-		}
 	}
 	return ""
 }
@@ -504,43 +422,6 @@ proposal_hash_hex16 :: proc(parts: []string, allocator := context.temp_allocator
 	return strings.clone(string(buf[:]), allocator)
 }
 
-// Deterministic core-computed signature for a memory proposal.
-proposal_memory_signature :: proc(mem_kind, mem_text: string, allocator := context.temp_allocator) -> string {
-	k := strings.to_lower(strings.trim_space(mem_kind), context.temp_allocator)
-	if k == "" do k = "lesson"
-	t := proposal_norm_text(mem_text)
-	h := proposal_hash_hex16({"memory", k, t}, context.temp_allocator)
-	return fmt.aprintf("mem_%s", h, allocator = allocator)
-}
-
-// Deterministic core-computed signature for a skill proposal (keyed on canonical skill slug).
-proposal_skill_signature :: proc(skill_name, skill_description: string, allocator := context.temp_allocator) -> string {
-	n := strings.to_lower(strings.trim_space(skill_name), context.temp_allocator)
-	key_part := n != "" ? n : proposal_norm_text(skill_description)
-	h := proposal_hash_hex16({"skill", key_part}, context.temp_allocator)
-	return fmt.aprintf("skl_%s", h, allocator = allocator)
-}
-
-// Deterministic core-computed signature for an additive skill patch proposal (distinct per slug + op + normalized text).
-proposal_skill_patch_signature :: proc(slug, op, text: string, allocator := context.temp_allocator) -> string {
-	s := strings.to_lower(strings.trim_space(slug), context.temp_allocator)
-	o := strings.to_lower(strings.trim_space(op), context.temp_allocator)
-	t := proposal_norm_text(text)
-	h := proposal_hash_hex16({"skill_patch", s, o, t}, context.temp_allocator)
-	return fmt.aprintf("skp_%s", h, allocator = allocator)
-}
-
-// Deterministic core-computed signature for a subagent_profile proposal.
-proposal_subagent_profile_signature :: proc(slug, op, text, model, thinking: string, allocator := context.temp_allocator) -> string {
-	s := strings.to_lower(strings.trim_space(slug), context.temp_allocator)
-	o := strings.to_lower(strings.trim_space(op), context.temp_allocator)
-	t := proposal_norm_text(text)
-	m := strings.to_lower(strings.trim_space(model), context.temp_allocator)
-	th := strings.to_lower(strings.trim_space(thinking), context.temp_allocator)
-	h := proposal_hash_hex16({"subagent_profile", s, o, t, m, th}, context.temp_allocator)
-	return fmt.aprintf("subp_%s", h, allocator = allocator)
-}
-
 proposal_is_v2_kind :: proc(kind: string) -> bool {
 	switch kind {
 	case "skill_patch", "rule_proposal", "triggered_lesson", "hygiene_cleanup", "agents_md_promo", "fix_brief":
@@ -549,68 +430,24 @@ proposal_is_v2_kind :: proc(kind: string) -> bool {
 	return false
 }
 
-proposal_is_known_kind :: proc(kind: string) -> bool {
+proposal_is_retired_kind :: proc(kind: string) -> bool {
 	switch kind {
-	case "memory", "skill", "policy", "customization", "subagent_profile":
+	case "memory", "skill", "subagent_profile", "skill_patch", "rule_proposal", "triggered_lesson", "hygiene_cleanup", "agents_md_promo":
 		return true
 	}
-	return proposal_is_v2_kind(kind)
+	return false
 }
 
-// A v2 patch is still a patch without an op. Only a legacy skill with an empty
-// op is a new skill; leave malformed ops to patch validation.
-@(private = "file")
-proposal_is_skill_patch :: proc(p: Pending_Proposal) -> bool {
-	return p.kind == "skill_patch" || (p.kind == "skill" && p.skill_op != "")
-}
-
-// Validates a v2 triggered_lesson payload with the ONE trigger contract shared with Recall's
-// on-disk `trigger:<kind>=<key>` header (memory_trigger_valid: err_sig | op_class | path_glob,
-// safe printable ASCII key of 2..MEMORY_TRIGGER_KEY_MAX bytes, never a bare generic token) plus
-// the write scan on the lesson text.
-proposal_validate_triggered_lesson :: proc(trigger_kind, trigger_key, mem_text: string) -> string {
-	if _, ok := memory_normalize_trigger_kind(trigger_kind); !ok {
-		return "triggered_lesson trigger_kind must be err_sig, op_class, or path_glob"
+proposal_is_active_kind :: proc(kind: string) -> bool {
+	switch kind {
+	case "policy", "customization", "fix_brief":
+		return true
 	}
-	key := strings.trim_space(trigger_key)
-	if !memory_trigger_valid(trigger_kind, key) {
-		return fmt.tprintf("triggered_lesson trigger_key %q is invalid or too generic (2..%d safe ASCII bytes, not a bare generic token)", cut_utf8(key, 64), MEMORY_TRIGGER_KEY_MAX)
-	}
-	if strings.trim_space(mem_text) == "" do return "triggered_lesson mem_text is empty"
-	if serr := memory_scan_write_text(mem_text); serr != "" {
-		return fmt.tprintf("triggered_lesson mem_text rejected: %s", serr)
-	}
-	return ""
+	return false
 }
 
-proposal_rule_signature :: proc(rule_target, rule_text: string, allocator := context.temp_allocator) -> string {
-	t := strings.to_lower(strings.trim_space(rule_target), context.temp_allocator)
-	b := proposal_norm_text(rule_text)
-	h := proposal_hash_hex16({"rule_proposal", t, b}, context.temp_allocator)
-	return fmt.aprintf("rul_%s", h, allocator = allocator)
-}
-
-proposal_triggered_lesson_signature :: proc(trigger_kind, trigger_key, mem_text: string, allocator := context.temp_allocator) -> string {
-	tk := strings.to_lower(strings.trim_space(trigger_kind), context.temp_allocator)
-	k := strings.to_lower(strings.trim_space(trigger_key), context.temp_allocator)
-	t := proposal_norm_text(mem_text)
-	h := proposal_hash_hex16({"triggered_lesson", tk, k, t}, context.temp_allocator)
-	return fmt.aprintf("trg_%s", h, allocator = allocator)
-}
-
-proposal_hygiene_signature :: proc(cleanup_op: string, targets: []string, allocator := context.temp_allocator) -> string {
-	op := strings.to_lower(strings.trim_space(cleanup_op), context.temp_allocator)
-	sorted := make([dynamic]string, 0, len(targets), context.temp_allocator)
-	for tgt in targets do append(&sorted, strings.trim_space(tgt))
-	slice.sort(sorted[:])
-	h := proposal_hash_hex16({"hygiene_cleanup", op, strings.join(sorted[:], ",", context.temp_allocator)}, context.temp_allocator)
-	return fmt.aprintf("hyg_%s", h, allocator = allocator)
-}
-
-proposal_agents_md_promo_signature :: proc(project_root, digest: string, allocator := context.temp_allocator) -> string {
-	pr := scope_canonical_project(project_root, context.temp_allocator)
-	h := proposal_hash_hex16({"agents_md_promo", pr, strings.trim_space(digest)}, context.temp_allocator)
-	return fmt.aprintf("amd_%s", h, allocator = allocator)
+proposal_is_known_kind :: proc(kind: string) -> bool {
+	return proposal_is_active_kind(kind) || proposal_is_retired_kind(kind)
 }
 
 proposal_fix_brief_signature :: proc(case_id, target_kind, target_name: string, allocator := context.temp_allocator) -> string {
@@ -905,18 +742,6 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator, fresh
 }
 
 @(private = "file")
-proposal_rule_text_loosens_safety :: proc(rule_text: string) -> bool {
-	rem := strings.trim_space(rule_text)
-	if rem == "" do return false
-	lines := make([dynamic]string, 0, 4, context.temp_allocator)
-	for ln in strings.split_lines_iterator(&rem) {
-		t := strings.trim_space(ln)
-		if t != "" do append(&lines, t)
-	}
-	return rule_detect_safety_loosening(nil, lines[:])
-}
-
-@(private = "file")
 pending_proposal_write_v2_payload :: proc(b: ^strings.Builder, p: Pending_Proposal) -> bool {
 	switch p.kind {
 	case "skill_patch":
@@ -928,12 +753,11 @@ pending_proposal_write_v2_payload :: proc(b: ^strings.Builder, p: Pending_Propos
 		strings.write_byte(b, '}')
 		return true
 	case "rule_proposal":
-		eff_loosening := p.rule_safety_loosening || proposal_rule_text_loosens_safety(p.rule_text)
 		strings.write_string(b, `{"rule_text":`); json_quote(b, p.rule_text)
 		strings.write_string(b, `,"rule_target":`); json_quote(b, p.rule_target)
 		strings.write_string(b, `,"rule_id":`); json_quote(b, p.rule_id)
 		strings.write_string(b, `,"rule_project_root":`); json_quote(b, p.rule_project_root)
-		fmt.sbprintf(b, `,"rule_safety_loosening":%v}`, eff_loosening)
+		fmt.sbprintf(b, `,"rule_safety_loosening":%v}`, p.rule_safety_loosening)
 		return true
 	case "triggered_lesson":
 		strings.write_string(b, `{"trigger_kind":`); json_quote(b, p.trigger_kind)
@@ -1120,9 +944,6 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 	}
 	keep_from := start + keep_rel
 	kept := len(entries) - keep_from
-	for p in entries[:keep_from] {
-		if p.patch_attempt != "" || slice.contains(pending_patch_decisions[:], p.id) do return false, "Inbox full: a patch decision is pending"
-	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, header)
@@ -1141,70 +962,10 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 	return wok, werr
 }
 
-PENDING_PROPOSAL_MAX_SEEN_SESSION_IDS :: 16
-
-@(private = "file")
-proposal_seen_session_add :: proc(csv, sid: string, allocator := context.temp_allocator) -> (next_csv: string, added: bool) {
-	s := strings.trim_space(sid)
-	if s == "" do return csv, false
-	ids := make([dynamic]string, 0, PENDING_PROPOSAL_MAX_SEEN_SESSION_IDS, context.temp_allocator)
-	if csv != "" {
-		for part in strings.split(csv, ",", context.temp_allocator) {
-			t := strings.trim_space(part)
-			if t == "" do continue
-			if t == s do return csv, false
-			append(&ids, t)
-		}
-	}
-	if len(ids) >= PENDING_PROPOSAL_MAX_SEEN_SESSION_IDS {
-		ordered_remove(&ids, 0)
-	}
-	append(&ids, s)
-	return strings.join(ids[:], ",", allocator), true
-}
-
 Pending_Proposal_Stage_Result :: struct {
 	id:              string,
 	already_pending: bool,
 	err:             string,
-}
-
-@(private = "package")
-PATCH_BASE_CHANGED :: "Skill changed. Check Activity & Audit, choose Not now, then investigate again for a fresh patch."
-
-@(private = "file")
-PATCH_CONFLICT :: "A matching skill edit is already waiting. Review the existing card or choose Not now before investigating again."
-
-@(private = "file")
-proposal_card_bytes :: proc(p: Pending_Proposal) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	pending_proposal_serialize_one(&b, p)
-	return strings.to_string(b)
-}
-
-// A legacy edit and a typed patch can name the same addition. Don't split ownership
-// across Cases or /learn, even with a different stored signature or scope key.
-@(private = "file")
-proposal_patch_match :: proc(p: Pending_Proposal, entries: []Pending_Proposal, current := -1) -> (match: int, conflict: bool) {
-	match = -1
-	sig := proposal_skill_patch_signature(p.skill_name, p.skill_op, p.skill_patch_text)
-	for other, i in entries {
-		if i == current do continue
-		if p.id != "" && other.id == p.id && current >= 0 do return -1, true
-		if !proposal_is_skill_patch(other) || (p.case_id == "" && other.case_id == "") do continue
-		if p.signature != other.signature {
-			if strings.trim_space(p.skill_name) != strings.trim_space(other.skill_name) || strings.trim_space(p.skill_op) != strings.trim_space(other.skill_op) do continue
-			if sig != proposal_skill_patch_signature(other.skill_name, other.skill_op, other.skill_patch_text) do continue
-		}
-		if current >= 0 || match >= 0 || p.case_id != other.case_id do return -1, true
-		candidate := p
-		candidate.id, candidate.created_ts = other.id, other.created_ts
-		if candidate.seen_sessions <= 0 do candidate.seen_sessions = 1
-		if candidate.seen_session_ids == "" do candidate.seen_session_ids = candidate.session_id
-		if proposal_card_bytes(candidate) != proposal_card_bytes(other) do return -1, true
-		match = i
-	}
-	return match, false
 }
 
 @(private = "file")
@@ -1213,95 +974,22 @@ pending_proposals_stage_one_locked :: proc(
 	p: Pending_Proposal,
 	allocator := context.temp_allocator,
 ) -> (staged_id: string, already_pending: bool, dirty: bool, err: string) {
-	if !proposal_is_known_kind(p.kind) {
+	if proposal_is_retired_kind(p.kind) {
+		return "", false, false, "legacy proposal kind was retired"
+	}
+	if !proposal_is_active_kind(p.kind) {
 		return "", false, false, "invalid proposal kind"
 	}
 	if p.signature == "" {
 		return "", false, false, "proposal signature is required"
 	}
-	if p.kind == "triggered_lesson" {
-		if verr := proposal_validate_triggered_lesson(p.trigger_kind, p.trigger_key, p.mem_text); verr != "" {
-			return "", false, false, verr
-		}
-	}
 	if len(p.custom_cmd_json) > PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES {
 		return "", false, false, fmt.tprintf("customization command payload exceeds %d-byte limit", PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES)
 	}
 
-	if proposal_is_skill_patch(p) {
-		match, conflict := proposal_patch_match(p, entries[:])
-		if conflict do return "", false, false, PATCH_CONFLICT
-		if match >= 0 do return strings.clone(entries^[match].id, allocator), true, false, ""
-	}
-	for &existing in entries^ {
-		if existing.signature != p.signature || existing.kind != p.kind do continue
-		same_scope := existing.scope_key == p.scope_key
-		if p.kind == "triggered_lesson" {
-			// Decisions update only the card's Case. Keep the empty rejection key used by the
-			// curator, but consolidate by the scope approval actually uses. Never trust a stale key.
-			if existing.case_id != p.case_id do continue
-			key := proposal_scope_key(p.scope_projects, p.scope_harnesses, p.scope_models)
-			same_scope = (p.scope_key == "" || p.scope_key == key) &&
-			             (existing.scope_key == "" || existing.scope_key == key) &&
-			             proposal_scope_key(existing.scope_projects, existing.scope_harnesses, existing.scope_models) == key
-		}
-		if same_scope {
-			// Memory-like cards (incl. a re-proposed triggered lesson) consolidate sessions and citations.
-			if p.kind == "memory" || p.kind == "triggered_lesson" {
-				if p.session_id != "" {
-					base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
-					if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
-						if existing.seen_sessions <= 0 do existing.seen_sessions = 1
-						existing.seen_sessions += 1
-						existing.seen_session_ids = next_ids
-						dirty = true
-					}
-				}
-				if p.mem_refs != "" {
-					if merged_refs, refs_changed := memory_merge_refs_csv(existing.mem_refs, p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator); refs_changed {
-						existing.mem_refs = merged_refs
-						dirty = true
-					}
-				}
-			}
-			return strings.clone(existing.id, allocator), true, dirty, ""
-		}
-	}
-
-	// Consolidate same-surface, same-scope, same-polarity near-duplicate pending memory proposals
-	// (shared >= 3 meaningful body tokens AND Jaccard >= 0.55), incrementing seen_sessions only
-	// for distinct session_ids instead of creating a duplicate card.
-	if p.kind == "memory" && strings.trim_space(p.mem_text) != "" {
-		p_pol, p_tokens := review_extract_polarity_and_tokens(p.mem_text, context.temp_allocator)
-		if len(p_tokens) >= 3 {
-			for &existing in entries^ {
-				if existing.kind != "memory" || existing.scope_key != p.scope_key || strings.trim_space(existing.mem_text) == "" do continue
-				e_pol, e_tokens := review_extract_polarity_and_tokens(existing.mem_text, context.temp_allocator)
-				if p_pol != e_pol do continue
-				shared, jacc := rule_token_overlap(p_tokens, e_tokens)
-				if shared >= 3 && jacc >= 0.55 {
-					if p.session_id != "" {
-						base_ids := existing.seen_session_ids != "" ? existing.seen_session_ids : existing.session_id
-						if next_ids, added := proposal_seen_session_add(base_ids, p.session_id, context.temp_allocator); added {
-							if existing.seen_sessions <= 0 do existing.seen_sessions = 1
-							existing.seen_sessions += 1
-							existing.seen_session_ids = next_ids
-							dirty = true
-						}
-					} else {
-						if existing.seen_sessions <= 0 do existing.seen_sessions = 1
-						existing.seen_sessions += 1
-						dirty = true
-					}
-					if p.mem_refs != "" {
-						if merged_refs, refs_changed := memory_merge_refs_csv(existing.mem_refs, p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator); refs_changed {
-							existing.mem_refs = merged_refs
-							dirty = true
-						}
-					}
-					return strings.clone(existing.id, allocator), true, dirty, ""
-				}
-			}
+	for existing in entries^ {
+		if existing.signature == p.signature && existing.kind == p.kind && existing.scope_key == p.scope_key {
+			return strings.clone(existing.id, allocator), true, false, ""
 		}
 	}
 
@@ -1310,29 +998,14 @@ pending_proposals_stage_one_locked :: proc(
 	if np.created_ts <= 0 do np.created_ts = time.time_to_unix(time.now())
 	if np.seen_sessions <= 0 do np.seen_sessions = 1
 	if np.seen_session_ids == "" && np.session_id != "" do np.seen_session_ids = np.session_id
-	if np.kind == "memory" {
-		if np.mem_target == "" do np.mem_target = "recall"
-		if np.mem_refs != "" do np.mem_refs = memory_clean_refs_csv(np.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
-	}
-	if np.kind == "triggered_lesson" {
-		if np.mem_kind == "" do np.mem_kind = "lesson"
-		if np.mem_refs != "" do np.mem_refs = memory_clean_refs_csv(np.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
-	}
-	if np.kind == "rule_proposal" {
-		if proposal_rule_text_loosens_safety(np.rule_text) {
-			np.rule_safety_loosening = true
-		}
-	}
-	if np.kind == "hygiene_cleanup" {
-		if np.cleanup_replacement != "" do np.cleanup_replacement = redact_secrets(np.cleanup_replacement)
-		if np.cleanup_preview != "" do np.cleanup_preview = redact_secrets(np.cleanup_preview)
-	}
 	if np.kind == "fix_brief" {
 		if np.fix_unverified_source || !np.fix_core_stamped {
 			np.fix_core_stamped = false
 			np.fix_unverified_source = true
 			np.fix_origin_project_id = 0
 		}
+		if np.fix_cause != "" do np.fix_cause = redact_secrets(np.fix_cause)
+		if np.fix_suggested_data != "" do np.fix_suggested_data = redact_secrets(np.fix_suggested_data)
 		clean_refs := make([dynamic]string, 0, min(len(np.fix_evidence_refs), ATLAS_CASES_MAX_EVIDENCE_REFS), context.temp_allocator)
 		for fr in np.fix_evidence_refs {
 			if memory_ref_ok(fr) && len(clean_refs) < ATLAS_CASES_MAX_EVIDENCE_REFS {
@@ -1341,41 +1014,28 @@ pending_proposals_stage_one_locked :: proc(
 		}
 		np.fix_evidence_refs = clean_refs
 	}
-	if np.kind == "subagent_profile" {
-		if subagent_proposal_text_has_frontmatter(np.profile_text) {
-			return "", false, false, "subagent_profile proposal text must not contain YAML frontmatter"
-		}
-		if np.profile_expected_hash == "" {
-			_, _, ex, _, _, cur_h, rerr := subagent_profile_read_current(np.profile_slug, context.temp_allocator)
-			if rerr == "" {
-				np.profile_expected_hash = ex ? cur_h : SUBAGENT_PROFILE_HASH_ABSENT
-			}
-		}
-	}
 	append(entries, np)
 	return strings.clone(np.id, allocator), false, true, ""
 }
 
-// Stages a review proposal into pending-proposals.json (deduping by signature + kind + scope_key).
-// Updates the in-memory cached count and syncs state.atlas_pending.
+// Stages an active proposal (`policy`, `customization`, `fix_brief`) into pending-proposals.json
+// (deduping by signature + kind + scope_key). Updates cached count and syncs state.atlas_pending.
 pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_allocator) -> (staged_id: string, already_pending: bool, err: string) {
-	if !proposal_is_known_kind(p.kind) {
+	if proposal_is_retired_kind(p.kind) {
+		return "", false, "legacy proposal kind was retired"
+	}
+	if !proposal_is_active_kind(p.kind) {
 		return "", false, "invalid proposal kind"
 	}
 	if p.signature == "" {
 		return "", false, "proposal signature is required"
-	}
-	if p.kind == "triggered_lesson" {
-		if verr := proposal_validate_triggered_lesson(p.trigger_kind, p.trigger_key, p.mem_text); verr != "" {
-			return "", false, verr
-		}
 	}
 	if len(p.custom_cmd_json) > PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES {
 		return "", false, fmt.tprintf("customization command payload exceeds %d-byte limit", PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES)
 	}
 
 	sync.lock(&pending_proposals_mu)
-	entries, lerr := pending_proposals_load_locked(fresh = proposal_is_skill_patch(p))
+	entries, lerr := pending_proposals_load_locked()
 	if lerr != "" {
 		sync.unlock(&pending_proposals_mu)
 		return "", false, lerr
@@ -1397,17 +1057,13 @@ pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_a
 	return id, already, ""
 }
 
-// Stages N review proposals in a single load + single atomic write (zero N-write amplification).
-// `live_sync = false` is for memory_sync_worker callers (the weekly curator sweep): it skips the
-// core-thread-only atlas_live_state_sync(); core_tick picks up the cached count on its next tick.
+// Stages N proposals in a single load + single atomic write (zero N-write amplification).
 pending_proposals_stage_batch :: proc(proposals: []Pending_Proposal, allocator := context.temp_allocator, live_sync := true) -> (results: []Pending_Proposal_Stage_Result, err: string) {
 	out := make([]Pending_Proposal_Stage_Result, len(proposals), allocator)
 	if len(proposals) == 0 do return out, ""
 
-	patches := false
-	for p in proposals do if proposal_is_skill_patch(p) {patches = true; break}
 	sync.lock(&pending_proposals_mu)
-	entries, lerr := pending_proposals_load_locked(fresh = patches)
+	entries, lerr := pending_proposals_load_locked()
 	if lerr != "" {
 		sync.unlock(&pending_proposals_mu)
 		return nil, lerr
@@ -1438,24 +1094,6 @@ pending_proposals_stage_batch :: proc(proposals: []Pending_Proposal, allocator :
 }
 
 // ---- presentation helpers for proposal_list ----
-
-@(private = "file")
-proposal_fmt_commas :: proc(n: int) -> string {
-	if n < 1000 && n > -1000 do return fmt.tprintf("%d", n)
-	neg := n < 0
-	v := neg ? -n : n
-	raw := fmt.tprintf("%d", v)
-	b := strings.builder_make(context.temp_allocator)
-	if neg do strings.write_byte(&b, '-')
-	rem := len(raw) % 3
-	for i in 0 ..< len(raw) {
-		if i > 0 && (i - rem) % 3 == 0 {
-			strings.write_byte(&b, ',')
-		}
-		strings.write_byte(&b, raw[i])
-	}
-	return strings.to_string(b)
-}
 
 @(private = "file")
 proposal_scope_phrase :: proc(scope_projects, scope_harnesses, scope_models: string, pi_only := false) -> string {
@@ -1493,238 +1131,18 @@ proposal_scope_phrase :: proc(scope_projects, scope_harnesses, scope_models: str
 }
 
 @(private = "file")
-proposal_effective_mem_target :: proc(mem_target, mem_kind: string) -> string {
-	raw := strings.to_lower(strings.trim_space(mem_target), context.temp_allocator)
-	switch raw {
-	case "loaded":
-		return mem_kind == "preference" ? "user" : "memory"
-	case "user", "memory", "recall":
-		return raw
-	}
-	return "recall"
-}
-
-@(private = "file")
 Proposal_Presentation :: struct {
-	delivery:             string,
-	target_file:          string,
-	preview:              string,
-	capacity_note:        string,
-	loaded_target_file:   string,
-	loaded_capacity_note: string,
-	loaded_preview:       string,
-	target_locked:        bool,
-	conflict_note:        string,
-	// Additive skill patch live state (recomputed via skill_patch_project against skills_snapshot)
-	current_body_hash:     string,
-	patch_scope:           Artifact_Scope,
-	stale:                 bool,
-	skill_locked:          bool,
-	skill_created_by:      string,
-	patch_diff:            []string,
-	patch_error:           string,
-	rule_safety_loosening: bool,
+	delivery:      string,
+	target_file:   string,
+	preview:       string,
+	conflict_note: string,
 }
 
 @(private = "file")
-proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_Snapshot, skills_snap: []Skill_Record) -> (out: Proposal_Presentation) {
+proposal_compute_presentation :: proc(p: Pending_Proposal, skills_snap: []Skill_Record) -> (out: Proposal_Presentation) {
 	out.conflict_note = p.conflict_note
 
 	switch p.kind {
-	case "memory":
-		eff_target := proposal_effective_mem_target(p.mem_target, p.mem_kind)
-		loaded_target := (eff_target == "user" || eff_target == "memory") ? eff_target : (p.mem_kind == "preference" ? "user" : "memory")
-		out.loaded_target_file = loaded_target == "user" ? "USER.md" : "MEMORY.md"
-
-		scope_phrase := proposal_scope_phrase(p.scope_projects, p.scope_harnesses, p.scope_models, pi_only = false)
-		clean_text := scope_strip_inline_tags(p.mem_text, context.temp_allocator)
-		if clean_text == "" do clean_text = strings.trim_space(p.mem_text)
-
-		// Compute exact projected text & project tag matching proposal_approve_apply.
-		final_text := clean_text
-		if inline_tag := proposal_format_inline_scope(p.scope_projects, p.scope_harnesses, p.scope_models); inline_tag != "" {
-			final_text = fmt.tprintf("%s %s", final_text, inline_tag)
-		}
-		proj_tag := p.project_tag
-		if p.scope_projects != "" {
-			first_proj := p.scope_projects
-			if comma := strings.index_byte(first_proj, ','); comma >= 0 {
-				first_proj = strings.trim_space(first_proj[:comma])
-			}
-			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
-		}
-
-		// Always compute Loaded projection from the cached snapshot so switching a Recall card
-		// to "Every session" in the UI immediately has accurate file, capacity, supersede, and lock info.
-		cur_chars, next_chars, cap_chars, old_text, old_target, old_found, old_locked := memory_preview_loaded_from_snapshot(
-			snap, loaded_target, p.mem_kind, final_text, proj_tag, p.supersedes_id, context.temp_allocator,
-		)
-		out.target_locked = old_locked
-		if p.supersedes_id != "" {
-			if old_found {
-				out.loaded_preview = fmt.tprintf("- %s\n+ %s", old_text, clean_text)
-			} else {
-				out.loaded_preview = fmt.tprintf("- (previous note ^%s was already removed or archived)\n+ %s", p.supersedes_id, clean_text)
-			}
-		} else {
-			out.loaded_preview = fmt.tprintf("+ %s", clean_text)
-		}
-
-		if cap_chars > 0 {
-			cur_s := proposal_fmt_commas(cur_chars)
-			next_s := proposal_fmt_commas(next_chars)
-			cap_s := proposal_fmt_commas(cap_chars)
-			if next_chars > cap_chars {
-				out.loaded_capacity_note = fmt.tprintf("%s is full (%s → %s of %s characters) — switch to Only when relevant or shorten an existing note.", out.loaded_target_file, cur_s, next_s, cap_s)
-			} else {
-				out.loaded_capacity_note = fmt.tprintf("%s: %s → %s of %s characters", out.loaded_target_file, cur_s, next_s, cap_s)
-			}
-		}
-
-		if eff_target == "user" || eff_target == "memory" {
-			out.target_file = out.loaded_target_file
-			out.preview = out.loaded_preview
-			out.capacity_note = out.loaded_capacity_note
-			if p.supersedes_id != "" {
-				out.delivery = fmt.tprintf("If you turn this on: replaces an existing note in %s so every agent reads this version at the start of each session, %s.", out.target_file, scope_phrase)
-			} else {
-				out.delivery = fmt.tprintf("If you turn this on: every agent reads this note at the start of each session, %s.", scope_phrase)
-			}
-			if old_locked {
-				lock_warn := fmt.tprintf("Target note ^%s is locked and cannot be replaced — unlock it in %s first.", p.supersedes_id, out.target_file)
-				if out.conflict_note == "" {
-					out.conflict_note = lock_warn
-				} else if !strings.contains(out.conflict_note, "is locked and cannot be replaced") {
-					out.conflict_note = fmt.tprintf("%s %s", out.conflict_note, lock_warn)
-				}
-			}
-			if old_found && old_target != "" && old_target != loaded_target {
-				old_file := old_target == "user" ? "USER.md" : "MEMORY.md"
-				xf_warn := fmt.tprintf("Cannot replace ^%s: entry is in %s, not %s.", p.supersedes_id, old_file, out.target_file)
-				if out.conflict_note == "" {
-					out.conflict_note = xf_warn
-				} else if !strings.contains(out.conflict_note, "Cannot replace ^") {
-					out.conflict_note = fmt.tprintf("%s %s", out.conflict_note, xf_warn)
-				}
-			}
-		} else {
-			// Default target is Recall ("Only when relevant"): NEVER claim replacement or emit "- old" diff.
-			k := "fact"
-			if vk, vok := memory_valid_kind(p.mem_kind); vok {
-				k = vk
-			}
-			out.target_file = fmt.tprintf("recall/%s.md", k)
-			out.delivery = fmt.tprintf("If you turn this on: agents see this note automatically when a prompt matches it, %s.", scope_phrase)
-			out.preview = fmt.tprintf("+ %s", clean_text)
-			out.capacity_note = ""
-		}
-
-	case "skill", "skill_patch":
-		v2_patch := p.kind == "skill_patch"
-		slug := strings.trim_space(p.skill_name)
-		if slug == "" do slug = v2_patch ? "skill" : "draft-skill"
-		out.target_file = fmt.tprintf("skills/%s/SKILL.md", slug)
-		if proposal_is_skill_patch(p) {
-			// Additive skill patch: look up current skill in warm skills_snapshot (0 disk reads)
-			// and recompute diff via skill_patch_project so preview bytes == applied bytes.
-			found := false
-			rec: Skill_Record
-			for sr in skills_snap {
-				if sr.meta.name == slug {
-					rec = sr
-					found = true
-					break
-				}
-			}
-			op_label := p.skill_op == "append_recovery" ? "appends an error recovery bullet to" : "appends a numbered step to"
-			ver := found ? rec.meta.version : p.skill_base_version
-			out.delivery = fmt.tprintf("If you turn this on: %s %s (v%d).", op_label, slug, ver)
-			if !found {
-				out.stale = true
-				out.patch_error = fmt.tprintf("Target skill %q no longer exists.", slug)
-				out.conflict_note = out.patch_error
-			} else if rec.meta.status == "archived" || rec.effective_status == "archived" {
-				out.stale = true
-				out.skill_locked = rec.meta.locked
-				out.skill_created_by = rec.meta.created_by
-				out.patch_error = fmt.tprintf("Target skill %q is archived and cannot be patched.", slug)
-				out.conflict_note = out.patch_error
-			} else {
-				out.current_body_hash = rec.body_hash
-				out.patch_scope = rec.meta.scope
-				out.skill_locked = rec.meta.locked
-				out.skill_created_by = rec.meta.created_by
-				out.target_locked = rec.meta.locked
-				hash_changed := p.skill_base_hash != "" && rec.body_hash != p.skill_base_hash
-				out.stale = hash_changed || rec.meta.locked || (p.case_id != "" && rec.meta.version != p.skill_base_version)
-				// Only legacy skill edits add a lock warning to the conflict note.
-				if !v2_patch && rec.meta.locked {
-					lock_msg := fmt.tprintf("Target skill %q is locked — unlock it before applying this edit.", slug)
-					if out.conflict_note == "" {
-						out.conflict_note = lock_msg
-					} else if !strings.contains(out.conflict_note, "is locked") {
-						out.conflict_note = fmt.tprintf("%s %s", out.conflict_note, lock_msg)
-					}
-				}
-				if p.patch_attempt != "" {
-					out.delivery = ""
-					break // receipt only; never project another addition
-				}
-				if p.case_id != "" {
-					if rec.meta.scope.invalid || !rec.meta.allow_atlas_patches {
-						out.patch_error = "Check skill scope and Atlas patch permissions before applying."
-					} else if rec.body_hash != p.skill_base_hash || rec.meta.version != p.skill_base_version {
-						out.patch_error = PATCH_BASE_CHANGED
-					}
-					if out.patch_error != "" {
-						out.stale = true
-						break
-					}
-				}
-				_, diff_lines, perr := skill_patch_project(rec.body, p.skill_op, p.skill_patch_text)
-				if perr != "" {
-					out.stale = true
-					out.patch_error = perr
-					if out.conflict_note == "" {
-						out.conflict_note = fmt.tprintf("Cannot apply edit to current skill: %s", perr)
-					}
-				} else {
-					out.patch_diff = diff_lines
-					out.preview = strings.join(diff_lines, "\n", context.temp_allocator)
-				}
-			}
-			break
-		}
-		if strings.trim_space(p.scope_projects) != "" || strings.trim_space(p.scope_harnesses) != "" || strings.trim_space(p.scope_models) != "" {
-			scope_phrase := proposal_scope_phrase(p.scope_projects, p.scope_harnesses, p.scope_models, pi_only = false)
-			out.delivery = fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant, %s.", slug, scope_phrase)
-		} else {
-			out.delivery = fmt.tprintf("If you turn this on: adds a draft skill (%s) that agents can load when relevant.", slug)
-		}
-		pb := strings.builder_make(context.temp_allocator)
-		desc := strings.trim_space(p.skill_description)
-		if desc != "" {
-			fmt.sbprintf(&pb, "+ %s: %s", slug, desc)
-		} else {
-			fmt.sbprintf(&pb, "+ %s", slug)
-		}
-		body := strings.trim_space(p.skill_body)
-		if body != "" {
-			added_lines := 0
-			total_bytes := 0
-			for raw_line in strings.split_lines_iterator(&body) {
-				ln := strings.trim_space(raw_line)
-				if ln == "" do continue
-				if added_lines >= 4 || total_bytes >= 240 do break
-				if len(ln) > 100 do ln = fmt.tprintf("%s…", cut_utf8(ln, 97))
-				strings.write_byte(&pb, '\n')
-				strings.write_string(&pb, ln)
-				added_lines += 1
-				total_bytes += len(ln)
-			}
-		}
-		out.preview = strings.to_string(pb)
-
 	case "policy":
 		if p.policy_kind == POLICY_KIND_COMMAND_GUARD {
 			disp_h := strings.trim_space(p.scope_harnesses)
@@ -1952,153 +1370,11 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 		}
 		out.preview = strings.to_string(pb)
 
-	case "subagent_profile":
-		slug, is_builtin, exists, _, _, cur_hash, rerr := subagent_profile_read_current(p.profile_slug, context.temp_allocator)
-		disp_slug := slug != "" ? slug : strings.trim_space(p.profile_slug)
-		if disp_slug == "" do disp_slug = "worker"
-		out.target_file = fmt.tprintf("instructions/agents/%s.md", disp_slug)
-		op := strings.trim_space(p.profile_op)
-		if op == "" do op = "append_guidance"
-		op_phrase := op == "replace_text" ? "replaces" : (op == "set_metadata" ? "updates metadata on" : "appends guidance to")
-		out.delivery = fmt.tprintf("If you turn this on: %s the %s subagent profile (instructions/agents/%s.md).", op_phrase, disp_slug, disp_slug)
-		if rerr != "" {
-			out.stale = true
-			if out.conflict_note == "" do out.conflict_note = rerr
-		} else if !is_builtin && !exists {
-			out.stale = true
-			if out.conflict_note == "" do out.conflict_note = fmt.tprintf("Custom subagent profile %q no longer exists on disk.", disp_slug)
-		} else if p.profile_expected_hash == SUBAGENT_PROFILE_HASH_ABSENT && exists {
-			out.stale = true
-			out.conflict_note = fmt.tprintf("Subagent profile %q was created on disk since this proposal was staged.", disp_slug)
-		} else if p.profile_expected_hash != "" && p.profile_expected_hash != SUBAGENT_PROFILE_HASH_ABSENT && cur_hash != p.profile_expected_hash {
-			out.stale = true
-			out.conflict_note = fmt.tprintf("Subagent profile %q changed on disk since this proposal was created.", disp_slug)
-		}
-		pb := strings.builder_make(context.temp_allocator)
-		if p.profile_model != "" {
-			fmt.sbprintf(&pb, "+ model: %s", p.profile_model)
-		}
-		if p.profile_thinking != "" {
-			if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
-			fmt.sbprintf(&pb, "+ thinking: %s", p.profile_thinking)
-		}
-		if txt := strings.trim_space(p.profile_text); txt != "" {
-			rem := txt
-			added := 0
-			for raw_line in strings.split_lines_iterator(&rem) {
-				if added >= 8 do break
-				if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
-				strings.write_string(&pb, "+ ")
-				strings.write_string(&pb, raw_line)
-				added += 1
-			}
-		}
-		out.preview = strings.to_string(pb)
-
-	case "rule_proposal":
-		rid := strings.trim_space(p.rule_id)
-		if rid != "" {
-			rp, found, lerr := rule_proposal_lookup(rid, context.temp_allocator)
-			if lerr != "" || !found {
-				out.target_file = strings.trim_space(p.rule_target) != "" ? strings.trim_space(p.rule_target) : "global:AGENTS.md"
-				out.delivery = fmt.tprintf("Pending rule proposal %s is no longer available.", rid)
-				out.stale = true
-				out.conflict_note = fmt.tprintf("Referenced pending rule proposal %q no longer exists.", rid)
-				out.preview = ""
-			} else if rp.status != "pending" {
-				tgt := rp.rel_key != "" ? rp.rel_key : fmt.tprintf("%s:%s", rp.target_kind, rp.target_file)
-				out.target_file = tgt
-				out.delivery = fmt.tprintf("Rule proposal %s is already %s.", rp.id, rp.status)
-				out.stale = true
-				out.conflict_note = fmt.tprintf("Referenced rule proposal %q is already %s.", rp.id, rp.status)
-				out.preview = ""
-			} else {
-				tgt := rp.rel_key != "" ? rp.rel_key : fmt.tprintf("%s:%s", rp.target_kind, rp.target_file)
-				out.target_file = tgt
-				out.delivery = fmt.tprintf("If you turn this on: approves pending instruction rule %s for %s.", rp.id, tgt)
-				is_loosening := rule_detect_safety_loosening(rp.remove_lines, rp.add_lines) || rp.safety_loosening
-				out.rule_safety_loosening = is_loosening
-				if is_loosening && out.conflict_note == "" {
-					out.conflict_note = "Warning: this rule proposal loosens or modifies a safety constraint."
-				}
-				pb := strings.builder_make(context.temp_allocator)
-				for ln in rp.remove_lines {
-					if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
-					strings.write_string(&pb, "- ")
-					strings.write_string(&pb, ln)
-				}
-				for ln in rp.add_lines {
-					if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
-					strings.write_string(&pb, "+ ")
-					strings.write_string(&pb, ln)
-				}
-				out.preview = strings.to_string(pb)
-			}
-		} else {
-			tgt := strings.trim_space(p.rule_target)
-			if tgt == "" do tgt = "global:AGENTS.md"
-			out.target_file = tgt
-			out.delivery = fmt.tprintf("If you turn this on: adds an instruction rule to %s via instruction_rules.", tgt)
-			// Deterministically compute safety-loosening in Odin from rule_text (never trusting caller flag alone).
-			is_loosening := proposal_rule_text_loosens_safety(p.rule_text) || p.rule_safety_loosening
-			out.rule_safety_loosening = is_loosening
-			if is_loosening && out.conflict_note == "" {
-				out.conflict_note = "Warning: this rule proposal loosens or modifies a safety constraint."
-			}
-			pb := strings.builder_make(context.temp_allocator)
-			rem := strings.trim_space(p.rule_text)
-			for ln in strings.split_lines_iterator(&rem) {
-				if strings.builder_len(pb) > 0 do strings.write_byte(&pb, '\n')
-				strings.write_string(&pb, "+ ")
-				strings.write_string(&pb, ln)
-			}
-			out.preview = strings.to_string(pb)
-		}
-
-	case "triggered_lesson":
-		out.target_file = fmt.tprintf("recall/%s.md", p.mem_kind != "" ? p.mem_kind : "lesson")
-		out.delivery = fmt.tprintf("If you turn this on: delivers this recovery hint on %s=%s.", p.trigger_kind, p.trigger_key)
-		out.preview = fmt.tprintf("+ [trigger:%s=%s] %s", p.trigger_kind, p.trigger_key, strings.trim_space(p.mem_text))
-
-	case "hygiene_cleanup":
-		op := p.cleanup_op != "" ? p.cleanup_op : "cleanup"
-		out.target_file = fmt.tprintf("memory hygiene (%s)", op)
-		out.delivery = "Weekly curator hygiene cleanup was retired. Dismiss this proposal."
-		// Always ground card presentation in real cleanup_targets & redacted cleanup_replacement.
-		pb := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&pb, "Operation: %s (%d target(s))", op, len(p.cleanup_targets))
-		if len(p.cleanup_targets) > 0 {
-			strings.write_string(&pb, "\nTargets: ")
-			show_n := min(len(p.cleanup_targets), 12)
-			for i in 0 ..< show_n {
-				if i > 0 do strings.write_string(&pb, ", ")
-				strings.write_string(&pb, redact_secrets(memory_clean_single_line(p.cleanup_targets[i])))
-			}
-			if len(p.cleanup_targets) > show_n {
-				fmt.sbprintf(&pb, " (+%d more)", len(p.cleanup_targets) - show_n)
-			}
-		}
-		if rep := strings.trim_space(p.cleanup_replacement); rep != "" {
-			fmt.sbprintf(&pb, "\nReplacement: %s", redact_secrets(memory_clean_single_line(rep)))
-		}
-		if prev := strings.trim_space(p.cleanup_preview); prev != "" {
-			fmt.sbprintf(&pb, "\nNote: %s", redact_secrets(memory_clean_single_line(prev)))
-		}
-		out.preview = strings.to_string(pb)
-
-	case "agents_md_promo":
-		out.target_file = "AGENTS.md"
-		out.delivery = fmt.tprintf("If you turn this on: promotes %d approved lesson(s) into repo AGENTS.md with Ledger undo.", len(p.promo_mem_ids))
-		out.preview = p.promo_diff_preview != "" ? p.promo_diff_preview : p.summary
-
 	case "fix_brief":
 		out.target_file = p.fix_target_name != "" ? fmt.tprintf("%s/%s", p.fix_target_kind, p.fix_target_name) : "fix_brief"
 		if p.fix_core_stamped && !p.fix_unverified_source {
 			out.delivery = "Fix Brief ready: open a pre-filled Fix Session (never auto-submitted). Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 		} else {
-			// fix_unverified_source is set for every unstamped brief (a detector Case's or /learn's too),
-			// so the card says only that there is no Fix Session; the Case join says whether the
-			// source itself is unverified.
 			out.delivery = "No Fix Session for this brief (only a papercut Deckhand stamped from a project tab gets one): fix it by hand. Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 		}
 		pb := strings.builder_make(context.temp_allocator)
@@ -2108,6 +1384,37 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 			fmt.sbprintf(&pb, "Suggested: %s", p.fix_suggested_data)
 		}
 		out.preview = strings.to_string(pb)
+
+	case "memory", "skill", "subagent_profile", "skill_patch", "rule_proposal", "triggered_lesson", "hygiene_cleanup", "agents_md_promo":
+		out.delivery = PROPOSAL_RETIRED_DELIVERY
+		switch p.kind {
+		case "memory":
+			out.target_file = p.mem_target != "" ? p.mem_target : "memory"
+			out.preview = redact_secrets(strings.trim_space(p.mem_text))
+		case "skill", "skill_patch":
+			slug := strings.trim_space(p.skill_name)
+			out.target_file = slug != "" ? fmt.tprintf("skills/%s/SKILL.md", slug) : "skills/"
+			txt := p.skill_patch_text != "" ? p.skill_patch_text : p.skill_description
+			out.preview = redact_secrets(strings.trim_space(txt))
+		case "subagent_profile":
+			slug := strings.trim_space(p.profile_slug)
+			out.target_file = slug != "" ? fmt.tprintf("instructions/agents/%s.md", slug) : "instructions/agents/"
+			out.preview = redact_secrets(strings.trim_space(p.profile_text))
+		case "rule_proposal":
+			tgt := strings.trim_space(p.rule_target)
+			out.target_file = tgt != "" ? tgt : "global:AGENTS.md"
+			out.preview = redact_secrets(strings.trim_space(p.rule_text))
+		case "triggered_lesson":
+			out.target_file = fmt.tprintf("recall/%s.md", p.mem_kind != "" ? p.mem_kind : "lesson")
+			out.preview = redact_secrets(strings.trim_space(p.mem_text))
+		case "hygiene_cleanup":
+			op := p.cleanup_op != "" ? p.cleanup_op : "cleanup"
+			out.target_file = fmt.tprintf("memory hygiene (%s)", op)
+			out.preview = redact_secrets(strings.trim_space(p.cleanup_preview != "" ? p.cleanup_preview : p.summary))
+		case "agents_md_promo":
+			out.target_file = "AGENTS.md"
+			out.preview = redact_secrets(strings.trim_space(p.promo_diff_preview != "" ? p.promo_diff_preview : p.summary))
+		}
 	}
 	return
 }
@@ -2149,84 +1456,9 @@ proposal_write_case_card :: proc(b: ^strings.Builder, c: Atlas_Case, proposal_id
 }
 
 @(private = "file")
-PATCH_INTERRUPTED :: "Interrupted patch: cannot verify the saved change. Check the skill and Activity & Audit before choosing Not now."
-
-// The stable part survives recording this receipt; the review also pins the prior
-// apply cycle. Evidence counts and a temporary investigation may advance.
-@(private = "file")
-proposal_patch_review :: proc(p: Pending_Proposal, cases: []Atlas_Case, scope: Artifact_Scope, saved: Ledger_Entry = {}) -> (pin, stable: string, recorded: bool) {
-	if p.case_id == "" || p.id == "" || p.skill_base_hash == "" || p.skill_base_version < 1 || scope.invalid || !skill_name_ok(p.skill_name) do return "", "", false
-	owner: Atlas_Case
-	for c in cases {
-		if c.case_id != p.case_id && c.linked_proposal_id != p.id do continue
-		if owner.case_id != "" || c.case_id != p.case_id || c.linked_proposal_id != p.id do return "", "", false
-		recorded = saved.change_id != 0 && c.status == "applied" && c.applied_change_id == saved.change_id && c.applied_ts == saved.ts
-		if !recorded && c.status != "change_ready" && !(c.status == "investigating" && c.pre_investigate_status == "change_ready") do return "", "", false
-		// Non-skill Cases can also patch skills cited in their evidence.
-		if c.source_kind == "skill_friction" && c.target_kind != "skill" do return "", "", false
-		if c.target_kind == "skill" && c.target_name != p.skill_name do return "", "", false
-		owner = c
-	}
-	if owner.case_id == "" do return "", "", false
-	card := p
-	card.patch_attempt = ""
-	b := strings.builder_make(context.temp_allocator)
-	pending_proposal_serialize_one(&b, card)
-	fmt.sbprintf(&b, "|%q|%q|%q|%d|", owner.source_kind, owner.target_kind, owner.target_name, owner.first_seen_ts)
-	scope_format_lines(&b, scope)
-	stable = skill_body_sha256(strings.to_string(b))
-	pin = skill_body_sha256(fmt.tprintf("%s:%d:%d", stable, owner.applied_ts, owner.applied_change_id))
-	return
-}
-
-@(private = "package")
-Proposal_Patch_Review :: struct {
-	card:       Pending_Proposal,
-	pin:        string,
-	scope:      Artifact_Scope,
-	change_id:  u64,
-	receipted:  bool,
-	warning:    string,
-}
-
-@(private = "file")
-proposal_patch_attempt :: proc(cid: u64, pin, stable, identity: string) -> string {
-	seal := skill_body_sha256(fmt.tprintf("%s:%s:%s", pin, stable, identity))
-	return fmt.tprintf("%d:%s:%s", cid, pin, seal)
-}
-
-// Only the planner's exact final singleton can complete an interrupted review.
-// The changed pin authorizes receipt/cleanup only, even if the old bytes return.
-@(private = "file")
-proposal_patch_receipt :: proc(p: Pending_Proposal, cases: []Atlas_Case, scope: Artifact_Scope, d: ^Ledger_Data) -> (string, Ledger_Entry, bool) {
-	parts := strings.split(p.patch_attempt, ":", context.temp_allocator)
-	if len(parts) != 3 || !skill_name_ok(p.skill_name) do return "", {}, false
-	cid, ok := strconv.parse_u64(parts[0])
-	if !ok || cid == 0 do return "", {}, false
-	e, identity := ledger_patch_identity(d, cid)
-	if identity == "" || e.id != fmt.tprintf("skill:%s", p.skill_name) || e.path != fs_real_resolve(skill_file_path(p.skill_name)) do return "", {}, false
-	pin, stable, recorded := proposal_patch_review(p, cases, scope, e)
-	if stable == "" || (!recorded && parts[1] != pin) || p.patch_attempt != proposal_patch_attempt(cid, parts[1], stable, identity) do return "", {}, false
-	target, err := ledger_capture_target(e.path)
-	if err != "" || target.digest != e.hash do return "", {}, false
-	return skill_body_sha256(fmt.tprintf("receipt:%s:%v", p.patch_attempt, recorded)), e, recorded
-}
-
-// The full project paths bind the pin but never leave the core on this card.
-@(private = "file")
-proposal_patch_scope :: proc(scope: Artifact_Scope) -> (projects, harnesses, models: string) {
-	labels := make([]string, len(scope.projects), context.temp_allocator)
-	for path, i in scope.projects do labels[i] = filepath.base(path)
-	return strings.join(labels, ",", context.temp_allocator), strings.join(scope.harnesses, ",", context.temp_allocator), strings.join(scope.models, ",", context.temp_allocator)
-}
-
-// Reserve the decision through exact cleanup, including the interval outside
-// producer locks. An id alone isn't a revision, nor is cached mtime/size.
-@(private = "file")
-proposal_begin_decision :: proc(id: string, approving: bool) -> (card: Pending_Proposal, err: string) {
+proposal_load_by_id :: proc(id: string) -> (card: Pending_Proposal, err: string) {
 	sync.lock(&pending_proposals_mu)
 	defer sync.unlock(&pending_proposals_mu)
-	if slice.contains(pending_patch_decisions[:], id) do return {}, "Patch decision already in progress"
 	entries, lerr := pending_proposals_load_locked(fresh = true)
 	if lerr != "" do return {}, lerr
 	idx := -1
@@ -2235,121 +1467,23 @@ proposal_begin_decision :: proc(id: string, approving: bool) -> (card: Pending_P
 		idx = i
 	}
 	if idx < 0 do return {}, "proposal id not found"
-	card = entries[idx]
-	if approving && card.patch_attempt != "" && (!proposal_is_skill_patch(card) || card.case_id == "") do return {}, PATCH_INTERRUPTED
-	if proposal_is_skill_patch(card) {
-		if approving {
-			if _, conflict := proposal_patch_match(card, entries[:], idx); conflict do return {}, PATCH_CONFLICT
-		}
-		if len(pending_patch_decisions) == 0 do pending_patch_decisions = make([dynamic]string, runtime.heap_allocator())
-		append(&pending_patch_decisions, card.id)
-	}
-	return card, ""
+	return entries[idx], ""
 }
 
 @(private = "file")
-proposal_end_patch_decision :: proc(id: string) {
-	sync.lock(&pending_proposals_mu)
-	defer sync.unlock(&pending_proposals_mu)
-	for key, i in pending_patch_decisions do if key == id {
-		unordered_remove(&pending_patch_decisions, i)
-		if len(pending_patch_decisions) == 0 {
-			delete(pending_patch_decisions)
-			pending_patch_decisions = nil
-		}
-		break
-	}
-}
-
-// A replacement must survive cleanup even if it arrived after the Case save.
-@(private = "file")
-proposal_exact_card_locked :: proc(card: Pending_Proposal, removing := false) -> ([dynamic]Pending_Proposal, int, string) {
+proposal_remove_by_id :: proc(id: string) -> string {
+	sync.guard(&pending_proposals_mu)
 	entries, err := pending_proposals_load_locked(fresh = true)
-	if err != "" do return nil, -1, err
+	if err != "" do return err
 	idx := -1
-	for p, i in entries do if p.id == card.id {
-		if idx >= 0 || proposal_card_bytes(p) != proposal_card_bytes(card) do return nil, -1, "Proposal changed. Refresh Inbox."
+	for p, i in entries do if p.id == id {
+		if idx >= 0 do return "ambiguous proposal id"
 		idx = i
 	}
-	if idx < 0 do return nil, -1, "Proposal gone. Refresh Inbox."
-	if !removing {
-		if _, conflict := proposal_patch_match(card, entries[:], idx); conflict do return nil, -1, PATCH_CONFLICT
-	}
-	return entries, idx, ""
-}
-
-@(private = "file")
-proposal_remove_card :: proc(card: Pending_Proposal) -> string {
-	sync.guard(&pending_proposals_mu)
-	entries, idx, err := proposal_exact_card_locked(card, removing = true)
-	if err != "" do return err
+	if idx < 0 do return "Proposal gone. Refresh Inbox."
 	ordered_remove(&entries, idx)
 	_, err = pending_proposals_save_locked(entries[:])
 	return err
-}
-
-// Under skills_mu. Lock producers before ledger admission. The admission ends
-// before the caller refreshes usage, the index, harnesses or live state.
-@(private = "package")
-proposal_commit_patch :: proc(review: ^Proposal_Patch_Review, edit: Ledger_File_Edit = {}) -> (u64, string) {
-	sync.guard(&pending_proposals_mu)
-	entries, idx, err := proposal_exact_card_locked(review.card)
-	if err != "" do return 0, err
-	sync.guard(&atlas_cases_mu)
-	store, cerr := atlas_cases_store_load_locked(fresh = true)
-	if cerr != "" do return 0, cerr
-	d, why := ledger_begin_admission()
-	defer ledger_end_admission()
-	if why != "" do return 0, why
-	recovering := review.card.patch_attempt != ""
-	written_cid: u64
-	if !recovering {
-		pin, stable, _ := proposal_patch_review(review.card, store.cases[:], review.scope)
-		if pin == "" || pin != review.pin do return 0, "Patch, skill scope or Case changed. Refresh Inbox and review again."
-		plan, perr := ledger_plan_files(&d, []Ledger_File_Edit{edit})
-		if perr != "" do return 0, perr
-		cid := plan.edit.entries[0].change_id
-		_, identity := ledger_patch_identity(&d, cid)
-		if identity == "" do return 0, "Could not identify the planned skill change"
-		review.card.patch_attempt = proposal_patch_attempt(cid, pin, stable, identity)
-		entries[idx] = review.card
-		if ok, werr := pending_proposals_save_locked(entries[:]); !ok do return 0, werr
-		if !ledger_sync_dir(pending_proposals_path()) do return 0, PATCH_INTERRUPTED
-		if _, _, stale := proposal_exact_card_locked(review.card); stale != "" do return 0, stale
-		store, cerr = atlas_cases_store_load_locked(fresh = true)
-		if current, _, _ := proposal_patch_review(review.card, store.cases[:], review.scope); cerr != "" || current != pin do return 0, PATCH_INTERRUPTED
-		if failure := ledger_execute_files(plan); failure != "" do return 0, fmt.tprintf("%s %s", PATCH_INTERRUPTED, failure)
-		written_cid = cid
-		// A successful write is not a Case receipt. Recheck both owners on disk.
-		store, cerr = atlas_cases_store_load_locked(fresh = true)
-		if cerr != "" do return written_cid, ""
-		if current, _, _ := proposal_patch_review(review.card, store.cases[:], review.scope); current != pin do return written_cid, ""
-	}
-	cold := ledger_patch_disk()
-	pin, saved, recorded := proposal_patch_receipt(review.card, store.cases[:], review.scope, &cold)
-	if pin == "" || (recovering && pin != review.pin) {
-		if !recovering do return written_cid, ""
-		return 0, PATCH_INTERRUPTED
-	}
-	if _, _, stale := proposal_exact_card_locked(review.card); stale != "" {
-		if !recovering do return written_cid, ""
-		return 0, stale
-	}
-	if !ledger_sync_dir(saved.path) || !ledger_sync_dir(ledger_file_path()) {
-		if !recovering do return written_cid, ""
-		return 0, PATCH_INTERRUPTED
-	}
-	if !recorded {
-		ok, _ := atlas_cases_mark_applied_locked(&store, review.card.case_id, saved.change_id, review.card.id, saved.ts, retain = true)
-		if !ok do return saved.change_id, ""
-	}
-	// Confirm the durable receipt before letting the caller remove this card.
-	if ledger_sync_dir(atlas_cases_path()) {
-		if confirmed, err := atlas_cases_store_load_locked(fresh = true); err == "" {
-			_, _, review.receipted = proposal_patch_review(review.card, confirmed.cases[:], review.scope, saved)
-		}
-	}
-	return saved.change_id, ""
 }
 
 // ---- command handlers ----
@@ -2360,22 +1494,14 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 	sync.unlock(&pending_proposals_mu)
 	if lerr != "" do return fail(lerr), false
 
-	// Read USER.md / MEMORY.md ONCE under memory_write_mu for all proposals.
-	mem_snap := memory_loaded_snapshot_read(context.temp_allocator)
-
-	// Load skills snapshot ONCE (0 disk reads warm) if any skill patch or bulk customization proposal is present.
+	// Load skills snapshot ONCE (0 disk reads warm) if any bulk customization proposal is present.
 	skills_snap: []Skill_Record
-	need_skills_snap := false
 	for p in entries {
-		if proposal_is_skill_patch(p) ||
-		   (p.kind == "customization" && (p.custom_cmd_type == "skills_adopt_all" || p.custom_cmd_type == "skills_trust_all")) {
-			need_skills_snap = true
+		if p.kind == "customization" && (p.custom_cmd_type == "skills_adopt_all" || p.custom_cmd_type == "skills_trust_all") {
+			if recs, serr := skills_list_records(context.temp_allocator); serr == "" {
+				skills_snap = recs[:]
+			}
 			break
-		}
-	}
-	if need_skills_snap {
-		if recs, serr := skills_list_records(context.temp_allocator); serr == "" {
-			skills_snap = recs[:]
 		}
 	}
 
@@ -2383,61 +1509,31 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 
 	// The linked Cases, once, for each card's cost, citations and counter.
 	linked := make(map[string]Atlas_Case, 8, context.temp_allocator)
-	cases: []Atlas_Case
 	for p in entries {
 		if p.case_id == "" do continue
 		all_cases, _ := atlas_cases_list("", "", context.temp_allocator)
-		cases = all_cases[:]
-		for ac in cases do linked[ac.case_id] = ac
+		for ac in all_cases do linked[ac.case_id] = ac
 		break
 	}
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, len(entries))
 	written := 0
-	ledger: Ledger_Data
-	for p in entries do if p.patch_attempt != "" { ledger = ledger_patch_disk(); break }
-	#reverse for p, idx in entries {
+	#reverse for p in entries {
 		if written >= max_out do break
 		if written > 0 do strings.write_byte(&b, ',')
 		written += 1
-		pres := proposal_compute_presentation(p, &mem_snap, skills_snap)
-		patch_review := ""
-		receipt: Ledger_Entry
-		projects, harnesses, models, scope_key := p.scope_projects, p.scope_harnesses, p.scope_models, p.scope_key
-		if proposal_is_skill_patch(p) {
-			if p.case_id != "" {
-				projects, harnesses, models = proposal_patch_scope(pres.patch_scope)
-				scope_key = ""
-			}
-			if _, conflict := proposal_patch_match(p, entries[:], idx); conflict {
-				pres.patch_error = PATCH_CONFLICT
-			} else if p.patch_attempt != "" {
-				if pres.current_body_hash != "" {
-					patch_review, receipt, _ = proposal_patch_receipt(p, cases, pres.patch_scope, &ledger)
-				}
-				pres.stale = false
-				if patch_review == "" do pres.patch_error = PATCH_INTERRUPTED
-			} else if p.case_id != "" && pres.patch_error == "" && !pres.skill_locked {
-				patch_review, _, _ = proposal_patch_review(p, cases, pres.patch_scope)
-				if patch_review == "" do pres.patch_error = "This Case no longer has this patch waiting for review. Refresh Cases."
-			}
-			if pres.patch_error != "" {
-				if p.case_id != "" do pres.delivery = ""
-				pres.stale = true
-				pres.preview, pres.patch_diff = "", nil
-			}
-		}
+		pres := proposal_compute_presentation(p, skills_snap)
 		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
 		if p.case_id != "" {
 			strings.write_string(&b, `,"case_id":`); json_quote(&b, p.case_id)
 		}
 		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
-		strings.write_string(&b, `,"scope_key":`); json_quote(&b, scope_key)
-		strings.write_string(&b, `,"scope_projects":`); json_quote(&b, projects)
-		strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, harnesses)
-		strings.write_string(&b, `,"scope_models":`); json_quote(&b, models)
+		strings.write_string(&b, `,"scope_key":`); json_quote(&b, p.scope_key)
+		strings.write_string(&b, `,"scope_projects":`); json_quote(&b, p.scope_projects)
+		strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, p.scope_harnesses)
+		strings.write_string(&b, `,"scope_models":`); json_quote(&b, p.scope_models)
 		strings.write_string(&b, `,"session_id":`); json_quote(&b, p.session_id)
 		strings.write_string(&b, `,"summary":`); json_quote(&b, p.summary)
 		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
@@ -2455,59 +1551,9 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 		strings.write_string(&b, `,"delivery":`); json_quote(&b, pres.delivery)
 		strings.write_string(&b, `,"target_file":`); json_quote(&b, pres.target_file)
 		strings.write_string(&b, `,"preview":`); json_quote(&b, pres.preview)
-		strings.write_string(&b, `,"capacity_note":`); json_quote(&b, pres.capacity_note)
-		if pres.loaded_target_file != "" {
-			strings.write_string(&b, `,"loaded_target_file":`); json_quote(&b, pres.loaded_target_file)
-		}
-		if pres.loaded_capacity_note != "" {
-			strings.write_string(&b, `,"loaded_capacity_note":`); json_quote(&b, pres.loaded_capacity_note)
-		}
-		if pres.loaded_preview != "" {
-			strings.write_string(&b, `,"loaded_preview":`); json_quote(&b, pres.loaded_preview)
-		}
-		fmt.sbprintf(&b, `,"target_locked":%v`, pres.target_locked)
-		is_skill_patch := proposal_is_skill_patch(p)
-		if p.kind == "memory" {
-			strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
-			strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
-			mem_tgt := p.mem_target != "" ? p.mem_target : "recall"
-			strings.write_string(&b, `,"mem_target":`); json_quote(&b, mem_tgt)
-			if p.mem_refs != "" {
-				strings.write_string(&b, `,"mem_refs":`); json_quote(&b, p.mem_refs)
-			}
-			strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
-		} else if p.kind == "skill" || is_skill_patch {
-			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
-			if p.kind == "skill" {
-				strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
-				if !c.brief {
-					strings.write_string(&b, `,"skill_body":`); json_quote(&b, p.skill_body)
-				}
-				strings.write_string(&b, `,"skill_evidence":`); json_quote(&b, p.skill_evidence)
-			}
-			if is_skill_patch {
-				strings.write_string(&b, `,"skill_op":`); json_quote(&b, p.skill_op)
-				strings.write_string(&b, `,"skill_patch_text":`); json_quote(&b, p.skill_patch_text)
-				fmt.sbprintf(&b, `,"skill_base_version":%d`, p.skill_base_version)
-				strings.write_string(&b, `,"skill_base_hash":`); json_quote(&b, p.skill_base_hash)
-				strings.write_string(&b, `,"current_body_hash":`); json_quote(&b, pres.current_body_hash)
-				if patch_review != "" {
-					strings.write_string(&b, `,"patch_review":`); json_quote(&b, patch_review)
-					if receipt.change_id > 0 do fmt.sbprintf(&b, `,"patch_receipt":"%d"`, receipt.change_id)
-				}
-				fmt.sbprintf(&b, `,"stale":%v,"skill_locked":%v`, pres.stale, pres.skill_locked)
-				strings.write_string(&b, `,"skill_created_by":`); json_quote(&b, pres.skill_created_by)
-				strings.write_string(&b, `,"patch_diff":[`)
-				for dl, di in pres.patch_diff {
-					if di > 0 do strings.write_byte(&b, ',')
-					json_quote(&b, dl)
-				}
-				strings.write_byte(&b, ']')
-				if pres.patch_error != "" {
-					strings.write_string(&b, `,"patch_error":`); json_quote(&b, pres.patch_error)
-				}
-			}
-		} else if p.kind == "policy" {
+		strings.write_string(&b, `,"capacity_note":""`)
+		strings.write_string(&b, `,"target_locked":false`)
+		if p.kind == "policy" {
 			strings.write_string(&b, `,"policy_kind":`); json_quote(&b, p.policy_kind)
 			if p.policy_rule != "" {
 				strings.write_string(&b, `,"policy_rule":`); json_quote(&b, p.policy_rule)
@@ -2522,30 +1568,30 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 			strings.write_string(&b, `,"check_summary":`); json_quote(&b, p.check_summary)
 		} else if p.kind == "customization" {
 			strings.write_string(&b, `,"custom_cmd_type":`); json_quote(&b, p.custom_cmd_type)
+		} else if p.kind == "memory" {
+			strings.write_string(&b, `,"mem_text":`); json_quote(&b, p.mem_text)
+			strings.write_string(&b, `,"mem_kind":`); json_quote(&b, p.mem_kind)
+			strings.write_string(&b, `,"mem_target":`); json_quote(&b, p.mem_target != "" ? p.mem_target : "recall")
+			if p.mem_refs != "" {
+				strings.write_string(&b, `,"mem_refs":`); json_quote(&b, p.mem_refs)
+			}
+			strings.write_string(&b, `,"supersedes_id":`); json_quote(&b, p.supersedes_id)
+		} else if p.kind == "skill" || p.kind == "skill_patch" {
+			strings.write_string(&b, `,"skill_name":`); json_quote(&b, p.skill_name)
+			if p.skill_description != "" {
+				strings.write_string(&b, `,"skill_description":`); json_quote(&b, p.skill_description)
+			}
+			if p.skill_op != "" {
+				strings.write_string(&b, `,"skill_op":`); json_quote(&b, p.skill_op)
+				strings.write_string(&b, `,"skill_patch_text":`); json_quote(&b, p.skill_patch_text)
+			}
 		} else if p.kind == "subagent_profile" {
 			strings.write_string(&b, `,"profile_slug":`); json_quote(&b, p.profile_slug)
 			strings.write_string(&b, `,"profile_op":`); json_quote(&b, p.profile_op != "" ? p.profile_op : "append_guidance")
-			if !c.brief {
-				strings.write_string(&b, `,"profile_text":`); json_quote(&b, p.profile_text)
-			}
-			strings.write_string(&b, `,"profile_expected_hash":`); json_quote(&b, p.profile_expected_hash)
-			if p.profile_model != "" {
-				strings.write_string(&b, `,"profile_model":`); json_quote(&b, p.profile_model)
-			}
-			if p.profile_thinking != "" {
-				strings.write_string(&b, `,"profile_thinking":`); json_quote(&b, p.profile_thinking)
-			}
-			fmt.sbprintf(&b, `,"stale":%v`, pres.stale)
-		} else if p.kind == "rule_proposal" {
-			fmt.sbprintf(&b, `,"stale":%v`, pres.stale)
 		}
 		if proposal_is_v2_kind(p.kind) || p.raw_payload_json != "" {
-			p_emit := p
-			if p.kind == "rule_proposal" && pres.rule_safety_loosening {
-				p_emit.rule_safety_loosening = true
-			}
 			strings.write_string(&b, `,"payload":`)
-			_ = pending_proposal_write_v2_payload(&b, p_emit)
+			_ = pending_proposal_write_v2_payload(&b, p)
 		}
 		if lc, ok := linked[p.case_id]; ok && p.case_id != "" {
 			strings.write_string(&b, `,"case":`)
@@ -2578,18 +1624,12 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	id := strings.trim_space(c.id)
 	if id == "" do return fail("id is required"), false
 
-	p, lerr := proposal_begin_decision(id, true)
+	p, lerr := proposal_load_by_id(id)
 	if lerr != "" do return fail(lerr), false
-	defer if proposal_is_skill_patch(p) do proposal_end_patch_decision(id)
-	linked_patch := proposal_is_skill_patch(p) && p.case_id != ""
-	receipt_only := p.patch_attempt != ""
-	if linked_patch != (c.patch_review != "") || (linked_patch && strings.trim_space(c.base_hash) == "") {
-		return fail("Patch review is stale or missing. Refresh Inbox and review again on this Mac."), false
+
+	if proposal_is_retired_kind(p.kind) {
+		return fail(PROPOSAL_RETIRED_APPROVE_ERR), false
 	}
-	if linked_patch && (c.scope_projects != "" || c.scope_harnesses != "" || c.scope_models != "" || c.target != "") {
-		return fail("A linked skill patch retains the skill's scope and target"), false
-	}
-	review: ^Proposal_Patch_Review
 
 	eff_projects, e1 := proposal_resolve_override_axis("scope_projects", c.scope_projects, p.scope_projects)
 	if e1 != "" do return fail(e1), false
@@ -2598,7 +1638,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	eff_models, e3 := proposal_resolve_override_axis("scope_models", c.scope_models, p.scope_models)
 	if e3 != "" do return fail(e3), false
 
-	// Validate optional target override.
+	// Validate optional target override (grow-only wire tolerance).
 	req_target := strings.to_lower(strings.trim_space(c.target), context.temp_allocator)
 	switch req_target {
 	case "", "recall", "loaded", "user", "memory":
@@ -2612,109 +1652,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	}
 
 	apply_res: Result
-	if p.kind == "memory" {
-		// Always strip any embedded [scope: ...] tag so an agent proposal can never override
-		// the user's chosen scope.
-		final_text := scope_strip_inline_tags(p.mem_text, context.temp_allocator)
-		if final_text == "" do return fail("proposal memory text is empty"), false
-		if inline_tag := proposal_format_inline_scope(eff_projects, eff_harnesses, eff_models); inline_tag != "" {
-			final_text = fmt.tprintf("%s %s", final_text, inline_tag)
-		}
-		proj_tag := ""
-		if eff_projects != "" {
-			first_proj := eff_projects
-			if comma := strings.index_byte(first_proj, ','); comma >= 0 {
-				first_proj = strings.trim_space(first_proj[:comma])
-			}
-			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
-		}
-
-		// Resolve effective target: user override > proposal mem_target > "recall".
-		raw_target := req_target != "" ? req_target : strings.to_lower(strings.trim_space(p.mem_target), context.temp_allocator)
-		eff_target := "recall"
-		switch raw_target {
-		case "loaded":
-			eff_target = p.mem_kind == "preference" ? "user" : "memory"
-		case "user", "memory", "recall":
-			eff_target = raw_target
-		case "", "default":
-			eff_target = "recall"
-		}
-
-		eff_refs := memory_clean_refs_csv(p.mem_refs, memory_refs_cap_for_target(eff_target), context.temp_allocator)
-		if eff_target == "user" || eff_target == "memory" {
-			if p.supersedes_id != "" {
-				ver, entry_target, entry_locked, found, lerr := memory_lookup_entry_version(p.supersedes_id)
-				if lerr != "" do return fail(lerr), false
-				if !found {
-					return fail(fmt.tprintf("cannot supersede ^%s: target memory entry no longer exists", p.supersedes_id)), false
-				}
-				if entry_locked {
-					return fail(fmt.tprintf("refused: target entry ^%s is locked", p.supersedes_id)), false
-				}
-				if entry_target != eff_target {
-					return fail(fmt.tprintf("refused: cannot supersede ^%s in %s when approving to %s", p.supersedes_id, entry_target, eff_target)), false
-				}
-				apply_res, _ = memory_write_apply(Memory_Write{
-					op      = "supersede",
-					id      = p.supersedes_id,
-					version = ver,
-					text    = final_text,
-					tier    = "loaded",
-					target  = eff_target,
-					kind    = p.mem_kind,
-					why     = p.why,
-					source  = "user_approved",
-					project = proj_tag,
-					refs    = eff_refs,
-				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
-			} else {
-				apply_res, _ = memory_write_apply(Memory_Write{
-					op      = "add",
-					text    = final_text,
-					tier    = "loaded",
-					target  = eff_target,
-					kind    = p.mem_kind,
-					why     = p.why,
-					source  = "user_approved",
-					project = proj_tag,
-					refs    = eff_refs,
-				}, caller, ledger_who = "atlas", no_overflow_reroute = true)
-			}
-		} else {
-			apply_res, _ = memory_write_apply(Memory_Write{
-				op      = "add",
-				text    = final_text,
-				tier    = "recall",
-				target  = "recall",
-				kind    = p.mem_kind,
-				why     = p.why,
-				source  = "user_approved",
-				project = proj_tag,
-				refs    = eff_refs,
-			}, caller, ledger_who = "atlas")
-		}
-	} else if proposal_is_skill_patch(p) {
-		pin_hash := strings.trim_space(c.base_hash)
-		if pin_hash == "" do pin_hash = p.skill_base_hash
-		if linked_patch {
-			review = new(Proposal_Patch_Review, context.temp_allocator)
-			review^ = {card = p, pin = c.patch_review}
-		}
-		apply_res = skill_patch_approve(p.skill_name, p.skill_op, p.skill_patch_text, pin_hash, p.why, review = review)
-	} else if p.kind == "skill" {
-		apply_res, _ = skill_write_apply(Skill_Write{
-			op              = "add",
-			name            = p.skill_name,
-			description     = p.skill_description,
-			body            = p.skill_body,
-			evidence        = p.skill_evidence,
-			why             = p.why,
-			scope_projects  = eff_projects,
-			scope_harnesses = eff_harnesses,
-			scope_models    = eff_models,
-		}, caller, agent_proposed = true)
-	} else if p.kind == "policy" {
+	if p.kind == "policy" {
 		norm_h, herr := policy_validate_harnesses(eff_harnesses, context.temp_allocator)
 		if herr != "" {
 			return fail(herr), false
@@ -2786,163 +1724,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		case:
 			return fail("unsupported customization command in proposal"), false
 		}
-	} else if p.kind == "subagent_profile" {
-		slug, is_builtin, exists, raw_text, eff_base, _, rerr := subagent_profile_read_current(p.profile_slug, context.temp_allocator)
-		if rerr != "" do return fail(rerr), false
-		if !is_builtin && !exists {
-			return fail("role must be worker, reviewer, researcher, simplifier, or an existing custom profile"), false
-		}
-		op := strings.to_lower(strings.trim_space(p.profile_op), context.temp_allocator)
-		if op == "" do op = "append_guidance"
-
-		// Security: reject YAML frontmatter injection in profile_text for EVERY op.
-		if subagent_proposal_text_has_frontmatter(p.profile_text) {
-			return fail("subagent_profile proposal text must not contain YAML frontmatter"), false
-		}
-
-		pin_hash := strings.trim_space(c.base_hash)
-		if pin_hash == "" do pin_hash = strings.trim_space(p.profile_expected_hash)
-		if pin_hash == SUBAGENT_PROFILE_HASH_ABSENT && exists {
-			return fail("subagent profile was created on disk since this proposal was staged (expected_hash mismatch)"), false
-		}
-
-		cmd := Subagent_Profile_Set{
-			role          = slug,
-			expected_hash = pin_hash,
-		}
-		if m := strings.trim_space(p.profile_model); m != "" {
-			cmd.model = m
-		}
-		if th := strings.trim_space(p.profile_thinking); th != "" {
-			cmd.thinking = th
-		}
-
-		fm_prefix, existing_body, has_existing_fm := subagent_split_raw_frontmatter(exists ? raw_text : "")
-		ptxt := strings.trim_space(p.profile_text)
-		switch op {
-		case "append_guidance":
-			if ptxt != "" {
-				if has_existing_fm {
-					// Preserve existing frontmatter verbatim and append only to body.
-					body_trimmed := strings.trim_right_space(existing_body)
-					fm_hdr := strings.has_suffix(fm_prefix, "\n") ? fm_prefix : fmt.tprintf("%s\n", fm_prefix)
-					if body_trimmed != "" {
-						cmd.text = fmt.tprintf("%s%s\n\n%s\n", fm_hdr, body_trimmed, ptxt)
-					} else {
-						cmd.text = fmt.tprintf("%s\n%s\n", fm_hdr, ptxt)
-					}
-				} else {
-					base_trimmed := strings.trim_right_space(eff_base)
-					if base_trimmed != "" {
-						cmd.text = fmt.tprintf("%s\n\n%s\n", base_trimmed, ptxt)
-					} else {
-						cmd.text = fmt.tprintf("%s\n", ptxt)
-					}
-				}
-			}
-		case "replace_text":
-			if ptxt == "" do return fail("subagent_profile replace_text proposal is missing profile_text"), false
-			if has_existing_fm {
-				// Preserve existing frontmatter verbatim and replace only body.
-				fm_hdr := strings.has_suffix(fm_prefix, "\n") ? fm_prefix : fmt.tprintf("%s\n", fm_prefix)
-				cmd.text = fmt.tprintf("%s\n%s\n", fm_hdr, ptxt)
-			} else {
-				cmd.text = fmt.tprintf("%s\n", ptxt)
-			}
-		case "set_metadata":
-			if cmd.model == nil && cmd.thinking == nil {
-				return fail("subagent_profile set_metadata proposal has no metadata changes"), false
-			}
-		case:
-			return fail("unsupported subagent_profile op"), false
-		}
-		apply_res, _ = subagent_profile_set_apply_ex(cmd, caller, ledger_who = "atlas", ledger_why = p.why)
-	} else if p.kind == "rule_proposal" {
-		if strings.trim_space(p.rule_id) != "" {
-			apply_res, _ = rule_approve_apply(Rule_Approve{proposal_id = p.rule_id}, caller)
-		} else {
-			// Route strictly through instruction_rules.odin (enforcing 200L cap, 5/week cap, safety scans).
-			tk := "global"
-			tf := "AGENTS.md"
-			raw_tgt := strings.trim_space(p.rule_target)
-			if col := strings.index_byte(raw_tgt, ':'); col > 0 {
-				tk = strings.to_lower(strings.trim_space(raw_tgt[:col]), context.temp_allocator)
-				tf = strings.trim_space(raw_tgt[col + 1:])
-			} else if raw_tgt != "" {
-				tf = raw_tgt
-			}
-			if tf == "" do tf = "AGENTS.md"
-			pid: u64 = 0
-			if tk == "project" && strings.trim_space(p.rule_project_root) != "" {
-				pid = atlas_find_registered_project_id(p.rule_project_root)
-			}
-			lines := make([dynamic]string, 0, 4, context.temp_allocator)
-			rem := strings.trim_space(p.rule_text)
-			for ln in strings.split_lines_iterator(&rem) {
-				t := strings.trim_space(ln)
-				if t != "" do append(&lines, t)
-			}
-			rp_res, _ := rule_propose_apply(Rule_Propose{
-				target_kind     = tk,
-				target_file     = tf,
-				project_id      = pid,
-				add_lines       = lines[:],
-				evidence        = p.why != "" ? p.why : (p.summary != "" ? p.summary : "Atlas Inbox rule proposal"),
-				target_friction = p.case_id != "" ? p.case_id : p.signature,
-				why             = p.why,
-			}, caller)
-			if !rp_res.ok {
-				apply_res = rp_res
-			} else if strings.contains(rp_res.data, `"applied":false`) {
-				// Held pending in instruction-rules.json (safety-loosening, skill_or_mod, or Safety Dial):
-				// DO NOT auto-invoke rule_approve_apply and DO NOT mark the linked Case "applied"!
-				// Remove from Inbox pending queue (now tracked in Rules UI) and return rp_res cleanly.
-				_ = proposal_remove_card(p)
-				atlas_live_state_sync()
-				return {ok = true, data = rp_res.data}, false
-			} else {
-				apply_res = rp_res
-			}
-		}
-	} else if p.kind == "triggered_lesson" {
-		if verr := proposal_validate_triggered_lesson(p.trigger_kind, p.trigger_key, p.mem_text); verr != "" {
-			return fail(verr), false
-		}
-		clean_text := scope_strip_inline_tags(p.mem_text, context.temp_allocator)
-		if clean_text == "" do return fail("triggered_lesson mem_text is empty"), false
-		canon_tk, _ := memory_normalize_trigger_kind(p.trigger_kind)
-		final_text := clean_text
-		if inline_tag := proposal_format_inline_scope(eff_projects, eff_harnesses, eff_models); inline_tag != "" {
-			final_text = fmt.tprintf("%s %s", final_text, inline_tag)
-		}
-		proj_tag := p.project_tag
-		if eff_projects != "" {
-			first_proj := eff_projects
-			if comma := strings.index_byte(first_proj, ','); comma >= 0 {
-				first_proj = strings.trim_space(first_proj[:comma])
-			}
-			proj_tag = memory_sanitize_tag(memory_project_label(first_proj))
-		}
-		eff_refs := memory_clean_refs_csv(p.mem_refs, MEMORY_REFS_MAX_RECALL, context.temp_allocator)
-		apply_res, _ = memory_write_apply(Memory_Write{
-			op      = "add",
-			text    = final_text,
-			tier    = "recall",
-			target  = "recall",
-			kind    = p.mem_kind != "" ? p.mem_kind : "lesson",
-			why     = p.why,
-			source  = "user_approved",
-			project = proj_tag,
-			refs    = eff_refs,
-		}, caller, ledger_who = "atlas", trigger_kind = canon_tk, trigger_key = strings.trim_space(p.trigger_key))
-	} else if p.kind == "hygiene_cleanup" {
-		apply_res = fail("weekly curator hygiene cleanup was retired; dismiss this proposal")
-	} else if p.kind == "agents_md_promo" {
-		apply_res, _ = agents_md_propose_apply(Agents_Md_Propose{
-			project_root    = p.promo_project_root,
-			apply           = true,
-			expected_digest = p.promo_expected_digest,
-		}, caller)
 	} else if p.kind == "fix_brief" {
 		// Safety invariant: approving/resolving a fix_brief NEVER auto-executes shell or agent commands.
 		apply_res = {ok = true, data = fmt.tprintf(`{{"acknowledged":true,"target":%q,"commands_executed":0}}`,
@@ -2955,21 +1736,9 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		return fail(apply_res.error), false
 	}
 
-	// Update linked Atlas Case in atlas-cases.json when a case_id-linked proposal succeeds.
 	warning := ""
-	receipted := false
-	if linked_patch {
-		eff_projects, eff_harnesses, eff_models = proposal_patch_scope(review.scope)
-		receipted, warning = review.receipted, review.warning
-		p = review.card
-		if !receipted {
-			warning = fmt.tprintf("Skill saved (change #%d), but Case not updated. Refresh Inbox and check Activity & Audit.", review.change_id)
-		}
-	} else if p.case_id != "" {
+	if p.case_id != "" {
 		if p.kind == "fix_brief" {
-			// "I fixed it": verify like any apply (baseline, then the 7-14 day verdict; a fix that
-			// did not work reopens). Change id 0: nothing was changed here, so no undo is offered.
-			// The watermark keeps the same card from coming back without a new report or session.
 			_, _ = atlas_cases_mark_applied(p.case_id, 0, p.id, stamp_watermark = true)
 		} else {
 			cid := proposal_extract_json_u64(apply_res.data, "change_id")
@@ -2977,11 +1746,8 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		}
 	}
 
-	// A linked card stays in Inbox until its Case receipt is durable.
-	if !linked_patch || receipted {
-		if err := proposal_remove_card(p); err != "" {
-			warning = "Applied, but Inbox cleanup failed. Refresh Inbox before deciding again."
-		}
+	if err := proposal_remove_by_id(p.id); err != "" {
+		warning = "Applied, but Inbox cleanup failed. Refresh Inbox before deciding again."
 	}
 
 	atlas_live_state_sync()
@@ -2989,7 +1755,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"approved":true,"id":`); json_quote(&b, p.id)
 	strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
-	if p.case_id != "" && (!linked_patch || receipted) {
+	if p.case_id != "" {
 		strings.write_string(&b, `,"case_id":`); json_quote(&b, p.case_id)
 	}
 	strings.write_string(&b, `,"scope_projects":`); json_quote(&b, eff_projects)
@@ -3025,27 +1791,19 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	id := strings.trim_space(c.id)
 	if id == "" do return fail("id is required"), false
 
-	removed, err := proposal_begin_decision(id, false)
+	removed, err := proposal_load_by_id(id)
 	if err != "" do return fail(err), false
-	defer if proposal_is_skill_patch(removed) do proposal_end_patch_decision(id)
 
 	rej_id := ""
 	if c.remember {
-		rej_surface := removed.kind
-		rej_summary := removed.summary
-		if proposal_is_skill_patch(removed) {
-			rej_surface = "skill_patch"
-			pt := removed.skill_patch_text != "" ? removed.skill_patch_text : removed.summary
-			rej_summary = fmt.tprintf("%s/%s: %s", removed.skill_name, removed.skill_op, pt)
-		}
-		re, rok, rerr := rejection_record(removed.signature, rej_surface, removed.scope_key, rej_summary, c.reason, context.temp_allocator)
+		re, rok, rerr := rejection_record(removed.signature, removed.kind, removed.scope_key, removed.summary, c.reason, context.temp_allocator)
 		if !rok {
 			return fail(fmt.tprintf("failed to record rejection: %s", rerr)), false
 		}
 		rej_id = re.id
 	}
 
-	if err := proposal_remove_card(removed); err != "" do return fail(err), false
+	if err := proposal_remove_by_id(removed.id); err != "" do return fail(err), false
 
 	if removed.case_id != "" {
 		_, _ = atlas_cases_on_proposal_dismissed(removed.case_id, removed.id)

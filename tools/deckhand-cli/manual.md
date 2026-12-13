@@ -90,9 +90,9 @@ guess them, use what `tab.describe` lists. Input events:
 
 Pending page/app comments arrive automatically with the user's next message (with image paths to Read). `deckhand comments [TAB]` lists pending comments.
 
-## Memory, skills & rules
+## Memory & skills
 
-`deckhand memory search|sessions|open|read-session|describe|query|write [--refs REFS]|remember [--refs REFS]|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut|rules`.
+`deckhand memory search|sessions|open|read-session|describe|query|write [--refs REFS]|remember [--refs REFS]|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut`.
 
 ## API & Mods
 

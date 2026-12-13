@@ -587,14 +587,12 @@ client_atlas_overview_sync_and_error_recovery :: proc(t: ^testing.T) {
 	atlas_page_sync()
 	ov1 := strings.clone(atlas_page.res[.Overview].load.async.req_id, context.temp_allocator)
 	pr1 := strings.clone(atlas_page.res[.Proposals].load.async.req_id, context.temp_allocator)
-	ru1 := strings.clone(atlas_page.res[.Rules].load.async.req_id, context.temp_allocator)
 	mo1 := strings.clone(atlas_page.res[.Mods].load.async.req_id, context.temp_allocator)
 	testing.expect(t, ov1 != "" && pr1 != "", "overview + proposals dispatched")
 	_ = cc_drain_ids(&env.fc.core, "")
 
 	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"overview failed"}}}}`, ov1))
 	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[]}}}}}}`, pr1))
-	if ru1 != "" do cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[],"rules":[]}}}}}}`, ru1))
 	if mo1 != "" do cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"mods":[]}}}}}}`, mo1))
 	client_io(20)
 	for _ in 0 ..< 3 do atlas_page_sync()
@@ -888,8 +886,8 @@ client_atlas_mutation_dedup_stale_refresh_and_refusal :: proc(t: ^testing.T) {
 	// Proposal_Approve: in-place removal + stale Proposal_List does not resurrect p1.
 	atlas_page.tab = .Inbox
 	pra := atlas_prop_reset_arena()
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = strings.clone("p1", pra), kind = strings.clone("memory", pra), summary = strings.clone("One", pra)})
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = strings.clone("p2", pra), kind = strings.clone("memory", pra), summary = strings.clone("Two", pra)})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = strings.clone("p1", pra), kind = strings.clone("fix_brief", pra), summary = strings.clone("One", pra)})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = strings.clone("p2", pra), kind = strings.clone("policy", pra), summary = strings.clone("Two", pra)})
 	atlas_page.res[.Proposals].loaded = true
 	atlas_proposals_refresh()
 	pr_stale := strings.clone(atlas_page.res[.Proposals].load.async.req_id, context.temp_allocator)
@@ -898,7 +896,7 @@ client_atlas_mutation_dedup_stale_refresh_and_refusal :: proc(t: ^testing.T) {
 	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
 	cc_pump()
 	testing.expect(t, len(atlas_page.proposals) == 1 && atlas_page.proposals[0].id == "p2", "p1 removed in place")
-	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[{{"id":"p1","kind":"memory","summary":"One"}},{{"id":"p2","kind":"memory","summary":"Two"}}]}}}}}}`, pr_stale))
+	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"proposals":[{{"id":"p1","kind":"fix_brief","summary":"One"}},{{"id":"p2","kind":"policy","summary":"Two"}}]}}}}}}`, pr_stale))
 	cc_pump()
 	testing.expect(t, len(atlas_page.proposals) == 1 && atlas_page.proposals[0].id == "p2", "stale proposal_list did not resurrect p1")
 

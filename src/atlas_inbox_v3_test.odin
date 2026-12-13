@@ -42,7 +42,7 @@ v3_case :: proc() -> core.Atlas_Wire_Proposal_Case {
 	}
 }
 
-// One card of every kind the Inbox shows.
+// Active Inbox cards (fix_brief, policy, customization) plus persisted retired legacy cards.
 @(private = "file")
 v3_fill_proposals :: proc() {
 	_ = atlas_prop_reset_arena()
@@ -53,19 +53,19 @@ v3_fill_proposals :: proc() {
 		payload = {fix_target_kind = "deckhand", fix_target_name = "deckhand", fix_core_stamped = true, fix_cause = "Deckhand moved blender-artist.md out of the agents folder",
 			fix_suggested_data = "Load custom agents from agents/ too", fix_evidence_refs = V3_REFS},
 		linked_case = v3_case()})
-	add({id = "p-patch", kind = "skill_patch", summary = "Add recovery step for blender MCP selector cache mismatch", seen_sessions = 3, created_ts = now - 86400,
-		skill_name = "art-studio", skill_op = "append_recovery", skill_base_version = 6, current_body_hash = "abc123", patch_diff = V3_DIFF,
-		payload = {skill_name = "art-studio", skill_base_version = 6}})
-	add({id = "p-rule", kind = "rule_proposal", summary = "Allow force-push to feature branches", why = "You force-pushed after a rebase twice.", seen_sessions = 1, created_ts = now - 600,
-		payload = {rule_text = "- Force-push is fine on your own feature branches.", rule_target = "global:AGENTS.md", rule_safety_loosening = true}})
-	add({id = "p-lesson", kind = "triggered_lesson", summary = "Lesson on a git push error", seen_sessions = 2, created_ts = now - 7200,
-		payload = {trigger_kind = "err_sig", trigger_key = "git-push-rejected", mem_text = "Pull before pushing.", project_tag = "deckhand"}})
-	add({id = "p-hyg", kind = "hygiene_cleanup", summary = "Archive 2 of 5 unused item(s) (60 days, 0 uses)", seen_sessions = 1, created_ts = now - 60,
-		payload = {cleanup_op = "archive_stale", cleanup_preview = "2 of 5 unused items on this card", cleanup_items = V3_ITEMS}})
-	add({id = "p-mem", kind = "memory", summary = "Prefer 2-space indentation", why = "You corrected indentation twice.", mem_text = "Prefer 2-space indentation",
-		mem_kind = "preference", mem_target = "user", seen_sessions = 3, target_file = "USER.md", delivery = "If you turn this on: every agent reads this note at the start of each session, in all projects.", created_ts = now - 300})
+	add({id = "p-pol", kind = "policy", summary = "Break identical retry loops", why = "Retried the same failing command 4 times.",
+		policy_kind = core.POLICY_KIND_EXACT_RETRY, policy_threshold = 3, scope_projects = "/tmp/deckhand", seen_sessions = 2,
+		delivery = "If you turn this on: adds a pi safety check in deckhand.", created_ts = now - 1800})
+	add({id = "p-cust", kind = "customization", summary = "Update pi instructions", why = "Requested from Settings",
+		custom_cmd_type = "instructions_set", target_file = "instructions/pi.md",
+		delivery = "If you turn this on: applies this customization change.", preview = "+ - Keep diffs focused.", created_ts = now - 900})
+	add({id = "p-patch", kind = "skill_patch", summary = "Legacy skill patch card", seen_sessions = 3, created_ts = now - 86400,
+		skill_name = "art-studio", delivery = core.PROPOSAL_RETIRED_DELIVERY})
+	add({id = "p-rule", kind = "rule_proposal", summary = "Legacy rule card", seen_sessions = 1, created_ts = now - 600,
+		delivery = core.PROPOSAL_RETIRED_DELIVERY, payload = {rule_target = "global:AGENTS.md"}})
+	add({id = "p-hyg", kind = "hygiene_cleanup", summary = "Legacy hygiene card", seen_sessions = 1, created_ts = now - 60,
+		delivery = core.PROPOSAL_RETIRED_DELIVERY})
 	atlas_page.res[.Proposals].loaded = true
-	atlas_page.res[.Rules].loaded = true
 	atlas_page.res[.Mods].loaded = true
 }
 
@@ -200,31 +200,80 @@ atlas_v3_cards_render_every_kind :: proc(t: ^testing.T) {
 	v3_fill_proposals()
 	text := v3_inbox_layout(2000)
 	for want in ([]string{
-		// kind tags (the browser's words)
-		"Fix brief", "Skill patch", "Rule", "Triggered lesson", "Hygiene cleanup", "Memory note",
+		// active & retired kind tags
+		"Fix brief", "Runtime policy", "Customization", "Skill patch (retired)", "Rule (retired)", "Hygiene cleanup (retired)",
 		// header: target · cost · age
-		"deckhand · 38 min across 2 sessions (2 repos)", "3h ago", "art-studio (v6 → v7) · came up in 3 sessions", "global AGENTS.md",
-		// title, cause and the kind's body
+		"deckhand · 38 min across 2 sessions (2 repos)", "3h ago", "instructions_set", "global AGENTS.md",
+		// title, cause and the active kinds' bodies
 		"Adopted custom subagents disappear from pi-subagents", "Cause: Deckhand moved blender-artist.md out of the agents folder",
 		"Suggested fix (from the investigation, not verified):", "Load custom agents from agents/ too",
-		"+ - Unresolved MCP selector: verify live server metadata first.",
-		"⚠ Loosens a safety rule", "+ - Force-push is fine on your own feature branches.",
-		"Shown when an error matches git-push-rejected:", "+ Pull before pushing.",
-		"Archive 2 of 5 unused item(s)", "• Archive unused skill old-one", "• Archive note ^mem_55555555 (recall/lesson.md)",
+		"Break identical retry loops", "If you turn this on: adds a pi safety check in deckhand.",
+		"Update pi instructions", "If you turn this on: applies this customization change.",
 		// evidence and what is watched
 		"Evidence:", "sess_8879d3a3#14", "sess_941f68eb#6", "Watching: bash:git push (baseline: 9 in 20 runs)",
-		// what each button does, and the buttons
+		// what each button does, retired notice, and buttons
 		"Fix Brief ready: open a pre-filled Fix Session (never auto-submitted).",
-		"Apply patch adds these lines to art-studio.", "Weekly curator hygiene cleanup was retired. Dismiss this proposal.",
-		"Dismiss: never suggest it again", "Approve  A", "Apply patch  A", "Save lesson  A", "Turn on  A", "Dismiss  D", "Not now  X",
+		core.PROPOSAL_RETIRED_DELIVERY,
+		"Dismiss: never suggest it again", "Approve  A", "Turn on  A", "Dismiss  D", "Not now  X",
 	}) {
 		testing.expectf(t, strings.contains(text, want), "the Inbox shows %q", want)
 	}
-	testing.expect(t, !strings.contains(text, "Clean up  A"), "retired hygiene_cleanup does not render Clean up button")
+	testing.expect(t, !strings.contains(text, "Clean up  A") && !strings.contains(text, "Apply patch  A") && !strings.contains(text, "Save lesson  A"), "retired cards omit legacy approve buttons")
 	// the fix brief: the core's delivery once (it already ends with the Approve sentence), and no Undo anywhere on its card
 	fix_only := v3_card_text(t, 0)
 	testing.expect(t, !strings.contains(strings.to_lower(fix_only, context.temp_allocator), "undo"), fix_only)
 	testing.expect_value(t, strings.count(fix_only, "Approve once it is fixed"), 1)
+	// a persisted retired card alone: no Approve / Turn on button at all, only Dismiss & Not now
+	for idx in ([]int{3, 4, 5}) {
+		ret_txt := v3_card_text(t, idx)
+		testing.expectf(t, strings.contains(ret_txt, core.PROPOSAL_RETIRED_DELIVERY) && !strings.contains(ret_txt, "Approve  A") && !strings.contains(ret_txt, "Turn on  A") && strings.contains(ret_txt, "Dismiss  D") && strings.contains(ret_txt, "Not now  X"), "retired card %d: %s", idx, ret_txt)
+	}
+}
+
+// All 8 retired legacy kinds MUST unconditionally display the retired notice even when an older
+// core sent a non-empty legacy `delivery` string ("If you turn this on: ...").
+@(test)
+atlas_v3_retired_cards_ignore_legacy_delivery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	atlas_page_cleanup()
+	defer atlas_page_cleanup()
+
+	retired_kinds := [?]string{
+		"memory",
+		"skill",
+		"subagent_profile",
+		"skill_patch",
+		"rule_proposal",
+		"triggered_lesson",
+		"hygiene_cleanup",
+		"agents_md_promo",
+	}
+	legacy_delivery :: "If you turn this on: adds a draft skill (foo) to your agent sessions."
+	now := time.time_to_unix(time.now())
+
+	for rk, idx in retired_kinds {
+		p := core.Atlas_Wire_Proposal{
+			id         = fmt.tprintf("p-old-%d", idx),
+			kind       = rk,
+			summary    = fmt.tprintf("Legacy %s proposal", rk),
+			delivery   = legacy_delivery,
+			created_ts = now - 600,
+		}
+		testing.expect_value(t, atlas_card_approve_what(p), core.PROPOSAL_RETIRED_DELIVERY)
+		testing.expect_value(t, atlas_prop_effective_delivery(p, {}), core.PROPOSAL_RETIRED_DELIVERY)
+
+		atlas_page_cleanup()
+		_ = atlas_prop_reset_arena()
+		append(&atlas_page.proposals, p)
+		atlas_page.res[.Proposals].loaded = true
+		atlas_page.res[.Mods].loaded = true
+		card_txt := v3_inbox_layout(2000)
+		testing.expectf(t, strings.contains(card_txt, core.PROPOSAL_RETIRED_DELIVERY), "%s card missing retired notice: %s", rk, card_txt)
+		testing.expectf(t, !strings.contains(card_txt, "If you turn this on"), "%s card leaked legacy delivery: %s", rk, card_txt)
+		testing.expectf(t, !strings.contains(card_txt, "Approve  A") && !strings.contains(card_txt, "Turn on  A"), "%s card showed approve button: %s", rk, card_txt)
+		testing.expectf(t, strings.contains(card_txt, "Dismiss  D") && strings.contains(card_txt, "Not now  X"), "%s card missing dismiss actions: %s", rk, card_txt)
+	}
 }
 
 // The text of card i alone (by its element box).
@@ -419,29 +468,26 @@ atlas_v3_approve_replies_fix_brief_hygiene_and_held_rule :: proc(t: ^testing.T) 
 	testing.expect_value(t, toast.text, "Marked as fixed: Deckhand verifies it over the next 7-14 days and may reopen it")
 	testing.expect(t, !strings.contains(strings.to_lower(toast.text, context.temp_allocator), "undo") && !toast.err, toast.text)
 
-	// a persisted legacy hygiene_cleanup card: approve is refused locally with a retired note, while Dismiss works.
-	v3_fill_proposals()
-	toast_clear()
-	for p, i in atlas_page.proposals do if p.id == "p-hyg" do atlas_inbox_set_selected(i)
-	testing.expect(t, atlas_inbox_triage("approve"), "retired approve handled locally")
-	testing.expect(t, toast.err && strings.contains(toast.text, "retired"), toast.text)
-	toast_clear()
-	testing.expect(t, atlas_inbox_triage("dismiss"), "dismiss dispatched for legacy hygiene_cleanup")
-	cid_hyg, _ := v3_cmd(&h, "proposal_dismiss")
-	v3_reply(&h, cid_hyg, `"ok":true,"data":{"dismissed":true}`)
-	testing.expect(t, !toast.err && strings.contains(toast.text, "Hidden"), toast.text)
+	// persisted legacy cards: approve is refused locally with a retired note (no command sent), while Dismiss works.
+	for legacy_id in ([]string{"p-patch", "p-rule", "p-hyg"}) {
+		v3_fill_proposals()
+		toast_clear()
+		for p, i in atlas_page.proposals do if p.id == legacy_id do atlas_inbox_set_selected(i)
+		testing.expect(t, atlas_inbox_triage("approve"), "retired approve handled locally")
+		testing.expect(t, toast.err && strings.contains(toast.text, "retired"), toast.text)
+		testing.expect(t, v3_none(&h, "proposal_approve"), "no proposal_approve sent for retired card")
+		toast_clear()
+		testing.expect(t, atlas_inbox_triage("dismiss"), "dismiss dispatched for legacy card")
+		cid_leg, _ := v3_cmd(&h, "proposal_dismiss")
+		v3_reply(&h, cid_leg, `"ok":true,"data":{"dismissed":true}`)
+		testing.expect(t, !toast.err && strings.contains(toast.text, "Hidden"), toast.text)
+	}
 
-	// a rule held for a final yes: rule_propose's reply, unwrapped
+	// an active policy card approves cleanly and reports Undo in Activity & Audit
 	v3_fill_proposals()
-	approve(t, &h, "p-rule", `"ok":true,"data":{"proposal_id":"rp_1","status":"pending","rel_key":"global:AGENTS.md","safety_loosening":true,"line_delta":1,"applied":false,"change_id":0}`)
-	testing.expect_value(t, toast.text, "Moved to Project Rules for a final yes: it loosens a safety rule")
+	approve(t, &h, "p-pol", `"ok":true,"data":{"approved":true,"id":"p-pol","kind":"policy","scope_projects":"","scope_harnesses":"","scope_models":"","detail":"{}"}`)
+	testing.expect_value(t, toast.text, "Turned on: Break identical retry loops (undo in Activity & Audit)")
 	testing.expect(t, !toast.err, "not an error")
-
-	// a skill patch pins the previewed body (its base hash)
-	v3_fill_proposals()
-	sent := approve(t, &h, "p-patch", `"ok":true,"data":{"approved":true,"id":"p-patch","kind":"skill_patch","scope_projects":"","scope_harnesses":"","scope_models":"","detail":"{\"change_id\":9}"}`)
-	testing.expect(t, strings.contains(sent, `"base_hash":"abc123"`), sent)
-	testing.expect_value(t, toast.text, "Patch applied: Add recovery step for blender MCP selector cache mismatch (undo in Activity & Audit)")
 }
 
 // ---- the honest empty state ----
@@ -458,7 +504,6 @@ atlas_v3_empty_state_says_what_is_being_verified :: proc(t: ^testing.T) {
 		atlas_page_cleanup()
 	}
 	atlas_page.res[.Proposals].loaded = true
-	atlas_page.res[.Rules].loaded = true
 	atlas_page.res[.Mods].loaded = true
 	atlas_page.res[.Overview].loaded = true
 
@@ -602,77 +647,7 @@ atlas_v3_window_banner_receipts_and_cards_layout :: proc(t: ^testing.T) {
 }
 
 
-// ---- review follow-ups: skill patch states, a stale rule, cleanup items, the banner's reason and refresh, a failed load ----
-
-@(test)
-atlas_v3_skill_patch_states_and_stale_rule :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	atlas_page_cleanup()
-	defer atlas_page_cleanup()
-	one :: proc(p: core.Atlas_Wire_Proposal) -> string {
-		_ = atlas_prop_reset_arena()
-		append(&atlas_page.proposals, p)
-		atlas_page.res[.Proposals].loaded = true
-		atlas_page.res[.Rules].loaded = true
-		atlas_page.res[.Mods].loaded = true
-		return v3_inbox_layout(2000)
-	}
-	patch := core.Atlas_Wire_Proposal{id = "p-patch", kind = "skill_patch", summary = "Add a recovery step", skill_name = "art-studio", skill_op = "append_recovery",
-		current_body_hash = "abc123", patch_diff = V3_DIFF, payload = {skill_name = "art-studio", skill_base_version = 6}}
-
-	// changed since proposed, locked, yours: each said; the diff is against the current text
-	p := patch
-	p.stale, p.skill_locked, p.skill_created_by = true, true, "user"
-	text := one(p)
-	for want in ([]string{"You wrote this skill.", "⚠ This skill is locked: unlock it before applying the patch.", "The skill changed since this was proposed", "+ - Unresolved MCP selector", "Apply patch (unavailable)"}) {
-		testing.expectf(t, strings.contains(text, want), "a stale, locked skill of yours shows %q", want)
-	}
-
-	// a patch that cannot apply: the core's reason as a warning, and no diff at all (not even the raw patch text)
-	p = patch
-	p.patch_error = `Target skill "art-studio" no longer exists.`
-	p.skill_patch_text = "- the raw patch line"
-	text = one(p)
-	testing.expect(t, strings.contains(text, `⚠ Target skill "art-studio" no longer exists.`), text)
-	testing.expect(t, !strings.contains(text, "Unresolved MCP selector") && !strings.contains(text, "the raw patch line"), "no diff with a patch error")
-	testing.expect(t, strings.contains(text, "Apply patch (unavailable)"), "Apply patch is off")
-	testing.expect(t, !strings.contains(text, "You wrote this skill"), "an agent's skill says nothing")
-
-	// a rule whose pending proposal was decided meanwhile: its reason
-	text = one({id = "p-rule", kind = "rule_proposal", summary = "Allow force-push", stale = true, delivery = "Rule proposal rp_1 is already applied.",
-		conflict_note = `Referenced rule proposal "rp_1" is already applied.`, payload = {rule_text = "- Force-push is fine."}})
-	testing.expect(t, strings.contains(text, `⚠ Referenced rule proposal "rp_1" is already applied.`), text)
-	text = one({id = "p-rule", kind = "rule_proposal", summary = "Allow force-push", stale = true, delivery = "Pending rule proposal rp_2 is no longer available.", payload = {rule_text = "- x"}})
-	testing.expect(t, strings.contains(text, "⚠ Pending rule proposal rp_2 is no longer available."), text)
-	text = one({id = "p-rule", kind = "rule_proposal", summary = "Allow force-push", payload = {rule_text = "- x"}})
-	testing.expect(t, !strings.contains(text, "⚠"), "a live rule shows no warning")
-}
-
-@(test)
-atlas_v3_cleanup_items_in_plain_words :: proc(t: ^testing.T) {
-	// the five actions curator_sweep writes ("action:id:version:arg")
-	testing.expect_value(t, atlas_cleanup_item_text("file::0:recall/lesson.md"), "In recall/lesson.md:")
-	testing.expect_value(t, atlas_cleanup_item_text("keep:mem_11111111:2:recall/lesson.md"), "Keep note ^mem_11111111 (the copy that stays)")
-	testing.expect_value(t, atlas_cleanup_item_text("archive:mem_22222222:1:mem_11111111"), "Archive note ^mem_22222222 (a copy of ^mem_11111111)")
-	testing.expect_value(t, atlas_cleanup_item_text("archive:mem_33333333:4:recall/fact.md"), "Archive note ^mem_33333333 (recall/fact.md)")
-	testing.expect_value(t, atlas_cleanup_item_text("promote:mem_44444444:1:user"), "Move note ^mem_44444444 to USER.md (read every session)")
-	testing.expect_value(t, atlas_cleanup_item_text("promote:mem_55555555:1:memory"), "Move note ^mem_55555555 to MEMORY.md (read every session)")
-	testing.expect_value(t, atlas_cleanup_item_text("skill:old-one:3:"), "Archive unused skill old-one")
-
-	// a dedup card: the file as a heading, its notes as items
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	atlas_page_cleanup()
-	defer atlas_page_cleanup()
-	@(static) items := []string{"file::0:recall/lesson.md", "keep:mem_11111111:2:recall/lesson.md", "archive:mem_22222222:1:mem_11111111"}
-	_ = atlas_prop_reset_arena()
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "p-dd", kind = "hygiene_cleanup", summary = "Merge 1 duplicate note", payload = {cleanup_op = "dedup_merge", cleanup_items = items}})
-	atlas_page.res[.Proposals].loaded = true
-	text := v3_inbox_layout(2000)
-	testing.expect(t, strings.contains(text, "In recall/lesson.md:") && !strings.contains(text, "• In "), text)
-	testing.expect(t, strings.contains(text, "• Keep note ^mem_11111111 (the copy that stays)") && strings.contains(text, "• Archive note ^mem_22222222 (a copy of ^mem_11111111)"), text)
-}
+// ---- review follow-ups: the banner's reason and refresh, a failed load ----
 
 @(test)
 atlas_v3_banner_reason_drops_the_cores_prefix :: proc(t: ^testing.T) {
@@ -744,7 +719,7 @@ atlas_v3_empty_state_not_claimed_after_a_failed_load :: proc(t: ^testing.T) {
 		state.settings.atlas_learns = saved_learns
 		atlas_page_cleanup()
 	}
-	for r in ([]Atlas_Resource{.Proposals, .Rules, .Mods, .Overview}) do atlas_page.res[r].loaded = true
+	for r in ([]Atlas_Resource{.Proposals, .Mods, .Overview}) do atlas_page.res[r].loaded = true
 
 	// the overview failed (loaded before, or never): the error, not "Nothing needs you"
 	atlas_load_set_err(&atlas_page.res[.Overview].load, "timed out")
@@ -770,7 +745,7 @@ atlas_v3_empty_state_not_claimed_after_a_failed_load :: proc(t: ^testing.T) {
 v3_one_card :: proc(p: core.Atlas_Wire_Proposal) -> string {
 	_ = atlas_prop_reset_arena()
 	append(&atlas_page.proposals, p)
-	for r in ([]Atlas_Resource{.Proposals, .Rules, .Mods, .Overview}) do atlas_page.res[r].loaded = true
+	for r in ([]Atlas_Resource{.Proposals, .Mods, .Overview}) do atlas_page.res[r].loaded = true
 	return v3_inbox_layout(2000)
 }
 
@@ -835,7 +810,7 @@ atlas_v3_empty_state_waits_for_the_overview :: proc(t: ^testing.T) {
 		state.settings.atlas_learns = saved_learns
 		atlas_page_cleanup()
 	}
-	for r in ([]Atlas_Resource{.Proposals, .Rules, .Mods}) do atlas_page.res[r].loaded = true
+	for r in ([]Atlas_Resource{.Proposals, .Mods}) do atlas_page.res[r].loaded = true
 	atlas_page.res[.Overview].loaded = false
 	atlas_page.res[.Overview].load.async.active = true
 	text := v3_inbox_layout(1200)

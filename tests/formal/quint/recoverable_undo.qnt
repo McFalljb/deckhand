@@ -1,26 +1,27 @@
 // Aspect-scoped protocol spec for Deckhand's serial recoverable Undo change-groups,
 // non-atomic disk-restore vs Held-receipt crash window, stop-on-first-late-failure,
-// crash-restart resume, and real approval-pin lifecycle (Applied -> Spent on Undo,
-// never revived even when original bytes are restored on disk).
+// crash-restart resume, and one-shot Proposal_Approve consumption (a consumed
+// proposal id is permanently removed from pending-proposals.json and is never
+// re-approvable even after ledger Undo restores original bytes on disk).
 //
 // Modeled from:
 //   - src/core/ledger.odin                  (Available -> Restoring -> Held -> Released,
-//                                            ledger_execute_group lines 3412-3456:
+//                                            ledger_execute_group:
 //                                            publish Restoring -> restore disk bytes ->
 //                                            publish Held -> publish Released;
 //                                            apply_ledger_undo serial stop-on-first-error)
-//   - src/core/pending_proposals.odin       (proposal_patch_attempt / proposal_patch_receipt:
-//                                            spent approval pin never revived by restored bytes)
+//   - src/core/pending_proposals.odin       (proposal_approve_apply: one-shot proposal id
+//                                            consumption never revived by restored bytes)
 
 module recoverable_undo {
   val GROUPS: Set[int] = Set(1, 2, 3)
 
   type GroupState = {
-    phase: str,       // "Available" | "Restoring" | "Held" | "Released"
-    diskBytes: str,   // "after" (applied change) | "before" (restored original bytes)
-    pinStatus: str,   // "Applied" -> "Spent" once Undo begins (NEVER revived on restore)
-    applyCount: int,  // total times approval pin applied (starts 1, must never become > 1)
-    undoCount: int,   // total times finalized/released (must never exceed 1)
+    phase: str,          // "Available" | "Restoring" | "Held" | "Released"
+    diskBytes: str,      // "after" (applied change) | "before" (restored original bytes)
+    proposalStatus: str, // "Consumed" once Proposal_Approve runs (NEVER revived on restore)
+    applyCount: int,     // total times proposal applied (starts 1, must never become > 1)
+    undoCount: int,      // total times finalized/released (must never exceed 1)
   }
 
   type UndoState = {
@@ -47,7 +48,7 @@ module recoverable_undo {
       groups: GROUPS.mapBy(_ => {
         phase: "Available",
         diskBytes: "after",
-        pinStatus: "Applied",
+        proposalStatus: "Consumed",
         applyCount: 1,
         undoCount: 0,
       }),
@@ -77,8 +78,7 @@ module recoverable_undo {
     },
   }
 
-  // Phase 1 (ledger.odin:3416): Persist durable Restoring phase BEFORE touching target files.
-  // Transitions the group's approval pin from "Applied" -> "Spent".
+  // Phase 1 (ledger.odin): Persist durable Restoring phase BEFORE touching target files.
   action beginRestore(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),
@@ -86,15 +86,15 @@ module recoverable_undo {
     val cur = st.groups.get(g)
     st' = {
       ...st,
-      groups: st.groups.set(g, { ...cur, phase: "Restoring", pinStatus: "Spent" }),
+      groups: st.groups.set(g, { ...cur, phase: "Restoring" }),
       lastEvent: "begin_restore",
       lastGroup: g,
     },
   }
 
-  // Phase 2a (ledger.odin:3422-3430): Restore original bytes on disk while phase is STILL
+  // Phase 2a (ledger.odin): Restore original bytes on disk while phase is STILL
   // "Restoring" (non-atomic window before durable Held receipt: crashProcess can strike here!).
-  // Restoring "before" bytes NEVER revives the spent approval pin.
+  // Restoring "before" bytes NEVER revives the consumed proposal id.
   action restoreDiskBytes(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),
@@ -103,7 +103,7 @@ module recoverable_undo {
     val cur = st.groups.get(g)
     st' = {
       ...st,
-      groups: st.groups.set(g, { ...cur, diskBytes: "before", pinStatus: "Spent" }),
+      groups: st.groups.set(g, { ...cur, diskBytes: "before", proposalStatus: "Consumed" }),
       lastEvent: "restore_disk_bytes",
       lastGroup: g,
     },
@@ -185,19 +185,20 @@ module recoverable_undo {
     },
   }
 
-  // Attempting to re-apply the old approval pin once disk bytes are restored to "before":
-  // refused when pinStatus == "Spent"; would dangerously re-apply if the pin had been revived!
-  action attemptReapplyWithPin(g: int): bool = all {
+  // Attempting to re-approve the original proposal id once disk bytes are restored to "before":
+  // refused because proposalStatus == "Consumed" (removed from pending-proposals.json on approve);
+  // would dangerously re-apply if the proposal had been revived!
+  action attemptReapproveProposal(g: int): bool = all {
     not(st.crashed), g.in(GROUPS),
     st.groups.get(g).diskBytes == "before",
     val cur = st.groups.get(g)
-    st' = if (cur.pinStatus == "Spent") {
-      { ...st, lastEvent: "refuse_spent_pin", lastGroup: g }
+    st' = if (cur.proposalStatus == "Consumed") {
+      { ...st, lastEvent: "refuse_consumed_proposal", lastGroup: g }
     } else {
       {
         ...st,
         groups: st.groups.set(g, { ...cur, diskBytes: "after", applyCount: cur.applyCount + 1 }),
-        lastEvent: "revived_pin_reapplied",
+        lastEvent: "revived_proposal_reapplied",
         lastGroup: g,
       }
     },
@@ -218,7 +219,7 @@ module recoverable_undo {
     crashProcess,
     restartAndResume,
     nondet g = oneOf(GROUPS)
-    attemptReapplyWithPin(g),
+    attemptReapproveProposal(g),
   }
 
   // Safety 1: Completed independent groups are NEVER double-undone.
@@ -243,19 +244,18 @@ module recoverable_undo {
       k > st.haltedAt implies (
         st.groups.get(k).phase == "Available" and
         st.groups.get(k).diskBytes == "after" and
-        st.groups.get(k).pinStatus == "Applied" and
+        st.groups.get(k).proposalStatus == "Consumed" and
         st.groups.get(k).undoCount == 0
       )
     )
 
-  // Safety 4: Approval pin transitions Applied -> Spent once Undo starts and is NEVER revived
-  // (even when original bytes return to disk), so applyCount never exceeds 1.
-  val inv_spent_pin_never_revived = GROUPS.forall(g =>
+  // Safety 4: One-shot Proposal_Approve consumption is permanent (NEVER revived even when
+  // original bytes return to disk), so applyCount never exceeds 1.
+  val inv_consumed_proposal_never_revived = GROUPS.forall(g =>
     val gs = st.groups.get(g)
     and {
       gs.applyCount == 1,
-      (gs.phase == "Available") implies (gs.pinStatus == "Applied"),
-      (gs.phase != "Available" or gs.diskBytes == "before") implies (gs.pinStatus == "Spent"),
+      gs.proposalStatus == "Consumed",
     }
   )
 
@@ -270,7 +270,7 @@ module recoverable_undo {
     inv_never_double_undone,
     inv_phase_disk_consistent,
     inv_stop_on_first_late_failure,
-    inv_spent_pin_never_revived,
+    inv_consumed_proposal_never_revived,
     inv_serial_order,
   }
 
@@ -280,5 +280,5 @@ module recoverable_undo {
     st.groups.get(g).phase == "Restoring" and st.groups.get(g).diskBytes == "before"
   )
   val obs_crash_resume_completed = st.lastEvent == "restart_resume"
-  val obs_spent_pin_refused = st.lastEvent == "refuse_spent_pin"
+  val obs_consumed_proposal_refused = st.lastEvent == "refuse_consumed_proposal"
 }

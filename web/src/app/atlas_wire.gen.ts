@@ -255,8 +255,7 @@ export interface AtlasWireProposalCase {
 
 // ---- proposal_approve (Proposal_Approve) ----
 
-// An approved card. A fix_brief's has no change id anywhere (nothing was changed: no undo); a
-// rule_proposal held for review in Project Rules answers with Atlas_Wire_Rule_Propose instead.
+// An approved card. A fix_brief's has no change id anywhere (nothing was changed: no undo).
 export interface AtlasWireProposalApprove {
   approved: boolean; // always true
   id: string;
@@ -265,34 +264,8 @@ export interface AtlasWireProposalApprove {
   scope_projects: string;
   scope_harnesses: string;
   scope_models: string;
-  detail: string; // the apply's own reply as text (JSON for most kinds; hygiene_cleanup: Atlas_Wire_Hygiene_Cleanup_Result)
+  detail: string; // the apply's own reply as text
   warning?: string; // applied, but Case or Inbox bookkeeping failed
-}
-
-// A hygiene_cleanup card's apply (Atlas_Wire_Proposal_Approve.detail).
-export interface AtlasWireHygieneCleanupResult {
-  applied: boolean; // false: every item was skipped (nothing to undo)
-  op: string; // dedup_merge, archive_stale, migrate_recall
-  archived: number;
-  already_archived: number;
-  change_id?: number; // its undo; only when applied
-  skipped: string[]; // one line per skipped item, and why
-  skills_archived?: number; // archive_stale only
-  promoted?: number; // migrate_recall only
-  promote_undo?: string; // migrate_recall, when it promoted
-}
-
-// rule_propose's reply; also proposal_approve's for a rule_proposal held for review in Project Rules
-// (it loosens a safety rule, or the Safety Dial holds it): applied false, nothing changed yet.
-export interface AtlasWireRulePropose {
-  proposal_id: string;
-  status: string; // pending, applied, rejected
-  rel_key: string;
-  safety_loosening: boolean;
-  line_delta: number;
-  applied: boolean;
-  change_id: number; // 0 unless applied
-  rule_id?: string;
 }
 
 // ---- policy_list (Policy_List), policy_check (Policy_Check), policy_suggest (Policy_Suggest) ----
@@ -878,86 +851,6 @@ export interface AtlasWireAdoption {
 export interface AtlasWireAdoptionSymlink {
   link_path: string;
   target: string;
-}
-
-// ---- rule_list (Rule_List), rule_drift_lint (Rule_Drift_Lint) ----
-
-export interface AtlasWireRuleList {
-  proposals: AtlasWireRuleProposal[];
-  rules: AtlasWireTrackedRule[];
-  pending_count: number;
-  proposal_count: number;
-  tracked_count: number;
-}
-
-export interface AtlasWireRuleProposal {
-  id: string;
-  status: string; // pending, applied, rejected, pruned
-  target_kind: string; // global, project, skill_or_mod
-  target_file: string;
-  project_id: number;
-  rel_key: string;
-  add_lines: string[];
-  remove_lines: string[];
-  evidence: string;
-  target_friction: string;
-  baseline_rate: number;
-  why: string;
-  who: string;
-  safety_loosening: boolean;
-  line_delta: number;
-  created_ts: number;
-  decided_ts: number;
-  applied_rule_id?: string;
-  diff_summary: string;
-}
-
-export interface AtlasWireTrackedRule {
-  rule_id: string;
-  proposal_id: string;
-  target_kind: string;
-  target_file: string;
-  project_id: number;
-  rel_key: string;
-  lines: string[];
-  target_friction: string;
-  baseline_rate: number;
-  current_rate: number;
-  rate_auto_measured: boolean;
-  applied_ts: number;
-  last_cited_ts: number;
-  status: string;
-}
-
-export interface AtlasWireDriftLint {
-  ok: boolean;
-  files_scanned: number;
-  warning_count: number;
-  duplicates: AtlasWireDriftPair[];
-  contradictions: AtlasWireDriftPair[];
-  over_budget: AtlasWireDriftOverBudget[];
-  subagent_issues: AtlasWireDriftSubagentIssue[];
-}
-
-export interface AtlasWireDriftPair {
-  file_a: string;
-  file_b: string;
-  line_a: string; // the line's text
-  line_b: string;
-}
-
-export interface AtlasWireDriftOverBudget {
-  file: string;
-  lines: number;
-  cap: number;
-}
-
-export interface AtlasWireDriftSubagentIssue {
-  file: string;
-  slug: string;
-  code: string;
-  severity: string;
-  message: string;
 }
 
 // ---- synthesis_run (Synthesis_Run, not dry_run) ----

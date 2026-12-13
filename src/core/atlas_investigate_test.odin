@@ -592,7 +592,7 @@ atlas_investigate_sanitizers_parser_and_invariants :: proc(t: ^testing.T) {
 	gh_tok :: "ghp_1234567890abcdef1234567890abcdef1234"
 	pem_hdr :: "-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYDATA\n-----END RSA PRIVATE KEY-----"
 	pem_esc, _ := strings.replace_all(pem_hdr, "\n", "\\n", context.temp_allocator)
-	good := fmt.tprintf("```json\n{{\"verdict\":\"real_problem\",\"summary\":\"Leaked %s \\u202e\",\"cause\":\"Key %s\",\"confidence\":\"medium\",\"evidence_refs\":[{{\"session_id\":\"sess_0123456789abcdef\",\"from_turn\":2,\"to_turn\":3,\"why\":\"w\",\"verified\":false}},{{\"session_id\":\"sess_0123456789abcdef\",\"from_turn\":3,\"to_turn\":9,\"why\":\"outside\",\"verified\":true}},{{\"session_id\":\"sess_ffffffffffffffff\",\"from_turn\":1,\"to_turn\":2,\"why\":\"invented\",\"verified\":true}},{{\"session_id\":\"sess_0123456789abcdef\",\"from_turn\":4,\"to_turn\":2,\"why\":\"inverted\",\"verified\":true}}],\"fix\":{{\"kind\":\"triggered_lesson\",\"target\":\"\",\"op\":\"\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:widget_err\",\"content\":\"Pass --safe\"}}}}\n```",
+	good := fmt.tprintf("```json\n{{\"verdict\":\"real_problem\",\"summary\":\"Leaked %s \\u202e\",\"cause\":\"Key %s\",\"confidence\":\"medium\",\"evidence_refs\":[{{\"session_id\":\"sess_0123456789abcdef\",\"from_turn\":2,\"to_turn\":3,\"why\":\"w\",\"verified\":false}},{{\"session_id\":\"sess_0123456789abcdef\",\"from_turn\":3,\"to_turn\":9,\"why\":\"outside\",\"verified\":true}},{{\"session_id\":\"sess_ffffffffffffffff\",\"from_turn\":1,\"to_turn\":2,\"why\":\"invented\",\"verified\":true}},{{\"session_id\":\"sess_0123456789abcdef\",\"from_turn\":4,\"to_turn\":2,\"why\":\"inverted\",\"verified\":true}}],\"fix\":{{\"kind\":\"fix_brief\",\"target\":\"widget-cli\",\"op\":\"\",\"trigger_kind\":\"\",\"trigger_key\":\"\",\"content\":\"Pass --safe\"}}}}\n```",
 		gh_tok, pem_esc)
 	f, err := investigate_parse_and_validate(good, sent)
 	testing.expectf(t, err == "", "parse: %s", err)
@@ -608,7 +608,7 @@ atlas_investigate_sanitizers_parser_and_invariants :: proc(t: ^testing.T) {
 	t_refs[0].verified = true
 	tampered.evidence_refs = t_refs[:]
 	testing.expect(t, atlas_investigate_finding_check(tampered, sent, check_sent = true) != "", "invariant catches forged verified=true")
-	testing.expect(t, atlas_investigate_route_check(f, {outcome = "staged", kind = "triggered_lesson", proposal_id = ""}) != "", "route invariant catches missing proposal_id")
+	testing.expect(t, atlas_investigate_route_check(f, {outcome = "staged", kind = "fix_brief", proposal_id = ""}) != "", "route invariant catches missing proposal_id")
 
 	// Edge cases matching actual production outputs of investigate_parse_and_validate & investigate_harvest_run:
 	// (a) Bidi/control-only summary & cause pass pre-clean check and sanitize to "".
@@ -647,8 +647,9 @@ atlas_investigate_sanitizers_parser_and_invariants :: proc(t: ^testing.T) {
 		`{"verdict":"maybe","summary":"s","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"nothing_to_do"}}`,
 		`{"verdict":"benign","summary":"s","cause":"c","confidence":"sure","evidence_refs":[],"fix":{"kind":"nothing_to_do"}}`,
 		`{"verdict":"benign","summary":"s","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"instruction_change"}}`,
-		`{"verdict":"benign","summary":"s","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"skill_patch","op":"rewrite_all"}}`,
-		`{"verdict":"benign","summary":"s","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"triggered_lesson","trigger_kind":"bogus"}}`,
+		`{"verdict":"benign","summary":"s","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"skill_patch","op":"append_step","content":"x"}}`,
+		`{"verdict":"benign","summary":"s","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"rule_proposal","target":"global","content":"x"}}`,
+		`{"verdict":"benign","summary":"s","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:x","content":"x"}}`,
 		`{"verdict":"benign","summary":"","cause":"c","confidence":"high","evidence_refs":[],"fix":{"kind":"nothing_to_do"}}`,
 		`{"verdict":"benign","summary":"s","cause":"","confidence":"high","evidence_refs":[],"fix":{"kind":"nothing_to_do"}}`,
 		`not json at all`,
@@ -658,7 +659,7 @@ atlas_investigate_sanitizers_parser_and_invariants :: proc(t: ^testing.T) {
 		testing.expectf(t, berr != "", "fail closed on %s", cut_utf8(bad, 80))
 		parse_rejected += 1
 	}
-	testing.expect_value(t, parse_rejected, 9)
+	testing.expect_value(t, parse_rejected, 10)
 }
 
 // ---- 3. E2E pack, redaction, retention, budget, metamorphic noise, truncation & secondary account ----
@@ -707,7 +708,7 @@ atlas_investigate_pack_redaction_metamorphic_and_budget :: proc(t: ^testing.T) {
 	prob_id := atlas_problem_id("recurring_failure", "bash:widget_err", context.temp_allocator)
 	argv_log, env_log := fmt.tprintf("%s/argv.txt", fx.root), fmt.tprintf("%s/env.txt", fx.root)
 	refs_j := fmt.tprintf(`[{{"session_id":%q,"from_turn":1,"to_turn":3,"why":"Observed error"}},{{"session_id":"sess_deadbeefdeadbeef","from_turn":1,"to_turn":2,"why":"Invented"}}]`, sids[0])
-	fix_j := `{"kind":"rule_proposal","target":"global","op":"","trigger_kind":"","trigger_key":"","content":"Use --safe"}`
+	fix_j := `{"kind":"fix_brief","target":"widget-cli","op":"","trigger_kind":"","trigger_key":"","content":"Use --safe"}`
 	payload := inv_finding_fenced("real_problem", fmt.tprintf("Failing with token %s", secret_in), "Bad flag", "high", refs_j, fix_j)
 	nd_file := fmt.tprintf("%s/out.jsonl", fx.root)
 	_ = os.write_entire_file(nd_file, inv_ndjson_msg(payload, 1200, 350, 1550, 0.0123, has_cost = true))
@@ -1083,7 +1084,7 @@ atlas_investigate_case_trust_boundary_and_mid_run_lifecycle :: proc(t: ^testing.
 	for verdict, vi in ([]string{"benign", "detector_noise"}) {
 		payload := inv_finding_fenced(verdict, "Not a real problem", "Expected probe", "high",
 			fmt.tprintf(`[{{"session_id":%q,"from_turn":1,"to_turn":2,"why":"seen"}}]`, sids[0]),
-			`{"kind":"rule_proposal","target":"global","op":"","trigger_kind":"","trigger_key":"","content":"Never stage this"}`)
+			`{"kind":"fix_brief","target":"widget-cli","op":"","trigger_kind":"","trigger_key":"","content":"Never stage this"}`)
 		inv_fx_set_pi_ndjson(fx, fmt.tprintf("v%d", vi), inv_ndjson_msg(payload))
 		req := u64(7300 + vi)
 		r, held := inv_fx_start_held(t, Atlas_Investigate{case_id = case_id}, req)
@@ -1111,8 +1112,8 @@ atlas_investigate_case_trust_boundary_and_mid_run_lifecycle :: proc(t: ^testing.
 		verdicts_hit += 1
 	}
 	testing.expect_value(t, verdicts_hit, 2)
-	n_rule, _ := inv_count_pending("rule_proposal")
-	testing.expect_value(t, n_rule, 0)
+	n_fb, _ := inv_count_pending("fix_brief")
+	testing.expect_value(t, n_fb, 0)
 	rej_b, rej_rerr := os.read_entire_file(rejection_store_path(context.temp_allocator), context.temp_allocator)
 	testing.expect(t, rej_rerr != nil || !strings.contains(string(rej_b), "Never stage this"), "0 suppressions written")
 	state_after, _ := os.read_entire_file(state_path, context.temp_allocator)
@@ -1208,13 +1209,12 @@ atlas_investigate_case_trust_boundary_and_mid_run_lifecycle :: proc(t: ^testing.
 	testing.expect_value(t, mid_hits, 3)
 }
 
-// ---- 6. Deterministic Odin routing matrix, invariants & semantic dedup ----
+// ---- 6. Deterministic Odin routing matrix & fix_brief sanitization ----
 
 @(test)
-atlas_investigate_routing_matrix_and_dedup :: proc(t: ^testing.T) {
+atlas_investigate_routing_matrix_and_fix_brief_staging :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	fx := inv_fx_setup(t, "route")
-	ui := Caller{kind = .UI}
 
 	route_checked :: proc(t: ^testing.T, f: Investigate_Finding, ctx: ^Investigate_Async_Context) -> Investigate_Route {
 		rt := investigate_route_finding(f, ctx)
@@ -1223,281 +1223,64 @@ atlas_investigate_routing_matrix_and_dedup :: proc(t: ^testing.T) {
 	}
 	staged_hits, refused_hits := 0, 0
 
-	// 1. skill_patch: default refuses -> allow_atlas_patches enables -> target/lines/confidence/verified gates -> live base_version/hash -> locked refuses.
-	w1, _ := skill_write_apply(Skill_Write{op = "add", name = "widget-deploy", description = "Widget deploy checklist", body = "1. Run `widget-cli check` and verify exit 0.\n2. Run `widget-cli run`.\n\n## Error Recovery\n- On failure: re-run with -v."}, ui)
-	if !testing.expectf(t, w1.ok, "add skill: %s", w1.error) do return
-	skills_snapshot_reset_for_test()
-	sk_case := Atlas_Case{case_id = "case_skfr_0123456789ab", source_kind = "skill_friction", severity_tier = 2, status = "observed", title = "widget-deploy friction", target_kind = "skill", target_name = "widget-deploy"}
-	_, _, _ = atlas_cases_upsert(sk_case)
-	ctx := inv_route_ctx(t, sk_case, "evidence")
-	f_sk := inv_real_finding("skill_patch", "widget-deploy", "append_recovery", "", "", "- If widget-cli fails with E42, pass --safe.")
-	rt := route_checked(t, f_sk, ctx)
-	testing.expect(t, rt.outcome == "not_staged" && strings.contains(rt.note, "allow Atlas patches"), "default skill refuses Atlas patches")
-	refused_hits += 1
-
-	sp := fmt.tprintf("%s/skills/widget-deploy/SKILL.md", fx.notes_dir)
-	raw, _, _ := memory_read_text_nofollow(sp, context.temp_allocator)
-	patched, _ := strings.replace_all(raw, "status: active\n", "status: active\nallow_atlas_patches: true\n", context.temp_allocator)
-	_ = os.write_entire_file(sp, transmute([]u8)patched)
-	skills_snapshot_reset_for_test()
-	for bad in ([]Investigate_Finding{
-		inv_real_finding("skill_patch", "other-skill", "append_recovery", "", "", "x"),
-		inv_real_finding("skill_patch", "widget-deploy", "append_step", "", "", "1\n2\n3\n4\n5\n6\n7\n8"),
-		inv_real_finding("skill_patch", "widget-deploy", "append_recovery", "", "", "x", confidence = "low"),
-		inv_real_finding("skill_patch", "widget-deploy", "append_recovery", "", "", "x", verified = false),
-	}) {
-		testing.expect_value(t, route_checked(t, bad, ctx).outcome, "not_staged")
-		refused_hits += 1
-	}
-	rt = route_checked(t, f_sk, ctx)
-	testing.expect(t, rt.outcome == "staged" && rt.kind == "skill_patch", "allowed skill stages")
-	staged_hits += 1
-	recs, _ := skills_list_records(context.temp_allocator)
-	live: Skill_Record
-	for sr in recs do if sr.meta.name == "widget-deploy" do live = sr
-	n_sk, p_sk := inv_count_pending("skill_patch")
-	testing.expect(t, n_sk == 1 && p_sk.case_id == sk_case.case_id && p_sk.skill_base_version == live.meta.version && p_sk.skill_base_hash == live.body_hash, "skill_patch links Case + live version/hash")
-	wl, _ := skill_write_apply(Skill_Write{op = "update", name = "widget-deploy", expected_version = live.meta.version, locked = true}, ui)
-	testing.expectf(t, wl.ok, "lock: %s", wl.error)
-	skills_snapshot_reset_for_test()
-	rt = route_checked(t, inv_real_finding("skill_patch", "widget-deploy", "append_step", "", "", "Run `widget-cli verify`."), ctx)
-	testing.expect(t, rt.outcome == "not_staged" && strings.contains(rt.note, "locked"), "locked skill refused")
-	refused_hits += 1
-
-	// 2. rule_proposal: rule_propose safety highlight, 5/week agent cap, agents_md_propose refuses Control.
-	tool_case := Atlas_Case{case_id = "case_tool_aaaaaaaaaaaa", source_kind = "tool_problem", severity_tier = 2, status = "observed", title = "widget failure"}
-	_, _, _ = atlas_cases_upsert(tool_case)
-	ctx2 := inv_route_ctx(t, tool_case, "evidence")
-	rt = route_checked(t, inv_real_finding("rule_proposal", "global", "", "", "", "Skipping tests is fine when only docs change."), ctx2)
-	testing.expect(t, rt.outcome == "staged" && rt.kind == "rule_proposal", "rule staged")
-	staged_hits += 1
-	_, p_rule := inv_count_pending("rule_proposal")
-	rl, _ := rule_list_apply(Rule_List{}, ui)
-	testing.expect(t, p_rule.rule_id != "" && p_rule.case_id == tool_case.case_id && p_rule.rule_safety_loosening && strings.contains(rl.data, p_rule.rule_id) && strings.contains(rl.data, `"who":"agent"`), "rule links Case + safety highlight + agent")
-	for i in 0 ..< 4 {
-		cs_i := tool_case; cs_i.case_id = fmt.tprintf("case_tool_bbbbbbbbbb%02d", i)
-		_, _, _ = atlas_cases_upsert(cs_i)
-		testing.expect_value(t, route_checked(t, inv_real_finding("rule_proposal", "global", "", "", "", fmt.tprintf("Run widget-cli check %d before deploys.", i)), inv_route_ctx(t, cs_i, "evidence")).outcome, "staged")
-		staged_hits += 1
-	}
-	cs6 := tool_case; cs6.case_id = "case_tool_cccccccccccc"; _, _, _ = atlas_cases_upsert(cs6)
-	rt = route_checked(t, inv_real_finding("rule_proposal", "global", "", "", "", "Prefer widget-cli dry runs."), inv_route_ctx(t, cs6, "evidence"))
-	testing.expect(t, rt.outcome == "not_staged" && strings.contains(rt.note, "weekly"), "weekly cap enforced")
-	refused_hits += 1
-	am, _ := agents_md_propose_apply(Agents_Md_Propose{project_root = fx.proj_a}, Caller{kind = .Control})
-	testing.expect(t, !am.ok, "agents_md_propose refuses untrusted caller")
-
-	// 3. triggered_lesson: generic key refused -> specific stages -> approve -> header token -> post_tool_error recall; Memory_Write has no trigger field.
-	lcase := Atlas_Case{case_id = "case_tool_dddddddddddd", source_kind = "tool_problem", severity_tier = 2, status = "observed", title = "odin exit 1"}
-	_, _, _ = atlas_cases_upsert(lcase)
-	ctx3 := inv_route_ctx(t, lcase, "evidence")
-	testing.expect_value(t, route_checked(t, inv_real_finding("triggered_lesson", "", "", "err_sig", "bash", "Pass PATH=/usr/bin first."), ctx3).outcome, "not_staged")
-	refused_hits += 1
-	rt = route_checked(t, inv_real_finding("triggered_lesson", "", "", "err_sig", "bash:odin:exit_1", "Pass PATH=/usr/bin:$PATH before ./build.sh to use Xcode clang."), ctx3)
-	testing.expect(t, rt.outcome == "staged" && rt.kind == "triggered_lesson", "lesson staged")
-	staged_hits += 1
-	testing.expect(t, run_command(Proposal_Approve{id = rt.proposal_id}, ui).ok, "approve lesson")
-	rec_b, _ := os.read_entire_file(fmt.tprintf("%s/recall/lesson.md", fx.mem_dir), context.temp_allocator)
-	rec_s := string(rec_b)
-	testing.expect(t, strings.contains(rec_s, "trigger:err_sig=bash:odin:exit_1") && !strings.contains(rec_s, "[trigger:"), "header token, no inline prefix")
-	found_entry := false
-	for ln in strings.split_lines(rec_s, context.temp_allocator) {
-		if e, ok := memory_parse_entry_line(ln); ok && strings.contains(e.text, "Xcode clang") {
-			found_entry = e.trigger_kind == "err_sig" && e.trigger_key == "bash:odin:exit_1" && !strings.contains(e.text, "trigger")
-		}
-	}
-	testing.expect(t, found_entry, "parsed entry carries trigger metadata")
-	rr := run_command(Memory_Recall{prompt = "bash odin test src/core exit code 1", trigger = "post_tool_error"}, ui)
-	testing.expect(t, rr.ok && strings.contains(rr.data, "Xcode clang"), "post_tool_error recall delivers lesson")
+	// 1. Memory_Write never exposes trigger fields.
 	if named, ok := type_info_of(Memory_Write).variant.(runtime.Type_Info_Named); ok {
 		if st, sok := named.base.variant.(runtime.Type_Info_Struct); sok {
 			for i in 0 ..< int(st.field_count) do testing.expectf(t, !strings.contains(st.names[i], "trigger"), "Memory_Write must not expose %s", st.names[i])
 		}
 	}
 
-	// 4. fix_brief: stages once, second refused while Case has pending linked_proposal_id.
+	// 2. fix_brief: low confidence, unverified refs, empty content, and retired kinds refuse; valid stages once, second refused while Case has pending linked_proposal_id.
 	pc := Atlas_Case{case_id = "case_papr_eeeeeeeeeeee", source_kind = "papercut", severity_tier = 2, status = "observed", title = "tab focus", target_kind = "deckhand", target_name = "tabs", core_stamped = true}
 	_, _, _ = atlas_cases_upsert(pc)
-	ctx4 := inv_route_ctx(t, pc, "evidence")
-	rt = route_checked(t, inv_real_finding("fix_brief", "", "", "", "", "Restore focus after tab close."), ctx4)
+	ctx := inv_route_ctx(t, pc, "evidence")
+	for bad in ([]Investigate_Finding{
+		inv_real_finding("fix_brief", "", "", "", "", "Restore focus.", confidence = "low"),
+		inv_real_finding("fix_brief", "", "", "", "", "Restore focus.", verified = false),
+		inv_real_finding("fix_brief", "", "", "", "", ""),
+		inv_real_finding("skill_patch", "widget-deploy", "append_recovery", "", "", "retired"),
+		inv_real_finding("rule_proposal", "global", "", "", "", "retired"),
+		inv_real_finding("triggered_lesson", "", "", "err_sig", "bash:x", "retired"),
+	}) {
+		testing.expect_value(t, route_checked(t, bad, ctx).outcome, "not_staged")
+		refused_hits += 1
+	}
+
+	rt := route_checked(t, inv_real_finding("fix_brief", "", "", "", "", "Restore focus after tab close."), ctx)
 	testing.expect(t, rt.outcome == "staged" && rt.kind == "fix_brief", "fix_brief staged")
 	staged_hits += 1
 	_, _ = atlas_cases_end_investigation(pc.case_id, "real_problem", "s", "c", "high", rt.proposal_id)
 	live_pc, _, _ := atlas_cases_get(pc.case_id)
 	testing.expect_value(t, live_pc.status, "change_ready")
-	ctx4.case_snap.linked_proposal_id = strings.clone(rt.proposal_id, virtual.arena_allocator(&ctx4.arena))
-	testing.expect_value(t, route_checked(t, inv_real_finding("fix_brief", "", "", "", "", "Another brief."), ctx4).outcome, "not_staged")
+	ctx.case_snap.linked_proposal_id = strings.clone(rt.proposal_id, virtual.arena_allocator(&ctx.arena))
+	testing.expect_value(t, route_checked(t, inv_real_finding("fix_brief", "", "", "", "", "Another brief."), ctx).outcome, "not_staged")
 	refused_hits += 1
 
-	// 5. Odin-side semantic dedup against Recall.
-	ctx3.inv_snap.recall_raw[1] = "- [kind:lesson v:1 src:user_approved] Always pass PATH=/usr/bin:$PATH before running ./build.sh so Xcode clang is used <!-- ^mem_cccc0001 -->\n"
-	testing.expect(t, investigate_dedup_hit("Pass PATH=/usr/bin:$PATH before ./build.sh to use Xcode clang.", ctx3) != "", "near-duplicate detected")
-	testing.expect_value(t, investigate_dedup_hit("Use --safe with widget-cli on E42.", ctx3), "")
-	testing.expect(t, staged_hits == 8 && refused_hits == 9, "sometimes: all routing staged and refused paths ran")
-}
-
-// ---- 7. Typed staging: fix_brief sanitization, rule scope/dedup, lesson ownership & undo ----
-
-@(test)
-atlas_typed_staging_scope_dedup_ownership_and_undo :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	fx := inv_fx_setup(t, "staging")
-	ui := Caller{kind = .UI}
-	refs := []string{"sess_0123456789abcdef#1-2"}
-
-	// 1. fix_brief secret redaction & length caps.
+	// 3. fix_brief secret redaction & length caps.
 	secret :: "abcdef1234567890xyz"
-	_ = atlas_stage_typed_fix(Atlas_Typed_Fix{
-		kind = "fix_brief", target = "build script", content = "set API_KEY=" + secret + " in build.sh", summary = "Build key",
-		cause = "Key missing from env", refs = refs, session_id = "sess-learn-1", label = "Atlas /learn",
-	})
+	refs := []string{"sess_0123456789abcdef#1-2"}
+	_ = atlas_stage_fix_brief(
+		target = "build script", content = "set API_KEY=" + secret + " in build.sh", summary = "Build key",
+		cause = "Key missing from env", why = "Key missing from env", refs = refs, session_id = "sess-learn-1",
+	)
 	snap0, _ := pending_proposals_snapshot(context.temp_allocator)
 	for p in snap0 do testing.expect(t, !strings.contains(p.fix_suggested_data, secret) && !strings.contains(p.fix_cause, secret), "secret never staged")
-	rt_long := atlas_stage_typed_fix(Atlas_Typed_Fix{
-		kind = "fix_brief", target = "build toolchain", content = strings.repeat("Prefer the Xcode clang toolchain. ", 200, context.temp_allocator),
-		summary = "Toolchain", cause = strings.repeat("cause ", 600, context.temp_allocator), refs = refs, session_id = "sess-learn-1", label = "Atlas /learn",
-	})
+	rt_long := atlas_stage_fix_brief(
+		target = "build toolchain", content = strings.repeat("Prefer the Xcode clang toolchain. ", 200, context.temp_allocator),
+		summary = "Toolchain", cause = strings.repeat("cause ", 600, context.temp_allocator), why = "toolchain", refs = refs, session_id = "sess-learn-1",
+	)
 	if testing.expectf(t, rt_long.outcome == "staged", "long brief stages: %v", rt_long) {
 		_, fb := inv_count_pending("fix_brief")
 		testing.expect(t, len(fb.fix_suggested_data) <= INVESTIGATE_FIX_CONTENT_MAX && len(fb.fix_cause) <= 1200, "suggestion & cause capped")
+		staged_hits += 1
 	}
 
-	// 2. rule_proposal dedup + project-scoped signatures (repo A vs B, global, legacy project signature).
-	count_rules :: proc() -> int { rl, _ := rule_list_apply(Rule_List{}, Caller{kind = .UI}); return strings.count(rl.data, `"who":"agent"`) }
-	rule := Atlas_Typed_Fix{kind = "rule_proposal", target = "global", content = "Run widget-cli check before every deploy.", summary = "Check first", refs = refs, session_id = "sess-learn-2", label = "Atlas /learn"}
-	r1 := atlas_stage_typed_fix(rule)
-	rule.session_id = "sess-learn-3"
-	r2 := atlas_stage_typed_fix(rule)
-	testing.expect(t, r1.outcome == "staged" && r2.outcome == "staged" && r2.proposal_id == r1.proposal_id && count_rules() == 1, "duplicate /learn rule joins 1 card / 1 pending rule")
-	rp_dir, _ := rule_propose_apply(Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"Prefer widget-cli dry runs."}, evidence = "e", why = "w", target_friction = "widget dry runs"}, Caller{kind = .Control})
-	testing.expect(t, rp_dir.ok, "direct agent rule")
-	r3 := atlas_stage_typed_fix(Atlas_Typed_Fix{kind = "rule_proposal", target = "global", content = "Prefer widget-cli dry runs.", summary = "Dry runs", refs = refs, session_id = "sess-learn-4", label = "Atlas /learn"})
-	testing.expect(t, r3.outcome == "not_staged" && count_rules() == 2, "identical pending rule refused")
-
-	// 3. Triggered lesson scope & Case ownership (stale scope_key, legacy scope_projects, 2 Cases).
-	_ = os.remove(pending_proposals_path(context.temp_allocator))
-	pending_proposals_reset_cache_for_test()
-	learn := Atlas_Typed_Fix{
-		kind = "triggered_lesson", trigger_kind = "err_sig", trigger_key = "bash:widget_err", content = "Pass --safe to widget-cli.",
-		project_root = fx.proj_a, session_id = "review-1", refs = []string{"sess_1111111111111111"}, label = "Atlas /learn",
-	}
-	legacy := Pending_Proposal{
-		kind = learn.kind, signature = proposal_triggered_lesson_signature(learn.trigger_kind, learn.trigger_key, learn.content),
-		trigger_kind = learn.trigger_kind, trigger_key = learn.trigger_key, mem_text = learn.content, scope_key = proposal_scope_key(fx.proj_a, "", ""),
-	}
-	stale_id, _, serr := pending_proposals_stage(legacy)
-	if !testing.expectf(t, serr == "", "stale card: %s", serr) do return
-	a := atlas_stage_typed_fix(learn)
-	testing.expect(t, a.outcome == "staged" && a.proposal_id != stale_id, "stale scope_key does not absorb project evidence")
-	learn.project_root, learn.session_id, learn.refs = "", "review-global", []string{"sess_4444444444444444"}
-	glob := atlas_stage_typed_fix(learn)
-	testing.expect(t, glob.outcome == "staged" && glob.proposal_id != stale_id, "stale card does not absorb global evidence")
-	legacy.scope_key, legacy.scope_projects = "", fx.proj_b
-	legacy_id, _, lerr2 := pending_proposals_stage(legacy)
-	if !testing.expectf(t, lerr2 == "", "legacy lesson card: %s", lerr2) do return
-	pending_proposals_reset_cache_for_test()
-	learn.project_root, learn.session_id, learn.refs = fx.proj_b, "review-2", []string{"sess_2222222222222222"}
-	b := atlas_stage_typed_fix(learn)
-	testing.expect(t, b.outcome == "staged" && b.proposal_id != a.proposal_id && b.proposal_id == legacy_id, "legacy project card reused only for proj_b")
-	learn.project_root, learn.session_id, learn.refs = fx.proj_a, "review-3", []string{"sess_3333333333333333"}
-	testing.expect_value(t, atlas_stage_typed_fix(learn).proposal_id, a.proposal_id)
-
-	cases := [2]string{"case_tool_aaaaaaaaaaaa", "case_tool_bbbbbbbbbbbb"}
-	ids: [2]string
-	for cid, i in cases {
-		cs := Atlas_Case{case_id = cid, source_kind = "tool_problem", status = "observed", title = "widget failure"}
-		_, _, _ = atlas_cases_upsert(cs)
-		ctx := inv_route_ctx(t, cs, "evidence")
-		ctx.single_proj = fx.proj_a
-		f := inv_real_finding(learn.kind, "", "", learn.trigger_kind, learn.trigger_key, learn.content)
-		f.evidence_refs[0].from_turn = i + 1
-		ctx.dup_note = investigate_dedup_hit(learn.content, ctx)
-		rt := investigate_route_finding(f, ctx)
-		if !testing.expectf(t, rt.outcome == "staged", "route case %d: %v", i, rt) do return
-		ids[i] = rt.proposal_id
-		_, _ = atlas_cases_end_investigation(cid, f.verdict, f.summary, f.cause, f.confidence, rt.proposal_id)
-	}
-	pending_proposals_reset_cache_for_test()
-	snap, perr := pending_proposals_snapshot(context.temp_allocator)
-	testing.expect(t, perr == "" && len(snap) == 6, "6 distinct cards (stale, a, global, legacy_b, case0, case1)")
-	for p in snap {
-		if p.id == stale_id do testing.expect_value(t, p.mem_refs, "")
-		if p.id == a.proposal_id do testing.expect(t, p.seen_session_ids == "review-1,review-3" && p.mem_refs == "sess_1111111111111111,sess_3333333333333333", "proj_a card accumulates")
-		for id, i in ids do if p.id == id do testing.expect(t, p.case_id == cases[i] && p.mem_refs == fmt.tprintf("sess_0123456789abcdef#%d-3", i + 1), "case-owned card")
-	}
-	testing.expect(t, run_command(Proposal_Dismiss{id = ids[0], remember = true}, ui).ok, "dismiss case 0")
-	blocked, rerr := rejection_is_blocked(legacy.signature, learn.kind, "")
-	testing.expect(t, blocked && rerr == "", "remembered dismissal blocks curator")
-	testing.expect(t, run_command(Proposal_Approve{id = ids[1]}, ui).ok, "approve case 1")
-	c_dis, _, _ := atlas_cases_get(cases[0]); c_app, _, _ := atlas_cases_get(cases[1])
-	testing.expect(t, c_dis.status == "observed" && c_app.status == "applied", "case 0 observed, case 1 applied")
-
-	// 4b. Project-scoped rule signatures in a fresh fixture (isolated from the 5/week cap above).
-	{
-		fx_rs := inv_fx_setup(t, "rulesig")
-		mk_rule :: proc(content, root: string, refs: []string, target := "project") -> Atlas_Typed_Fix {
-			return {kind = "rule_proposal", target = target, content = content, summary = "rule", refs = refs, session_id = "sess-r2", project_root = root, label = "Atlas /learn"}
-		}
-		rb := atlas_stage_typed_fix(mk_rule("Run widget-cli lint before committing.", fx_rs.proj_b, refs))
-		ra := atlas_stage_typed_fix(mk_rule("Run widget-cli lint before committing.", fx_rs.proj_a, refs))
-		testing.expect(t, rb.outcome == "staged" && ra.outcome == "staged" && ra.proposal_id != rb.proposal_id, "project rules scoped per repo")
-		rg := atlas_stage_typed_fix(mk_rule("Prefer widget-cli dry runs everywhere.", "", refs, "global"))
-		if testing.expect(t, rg.outcome == "staged", "global rule") {
-			snap_g, _ := pending_proposals_snapshot(context.temp_allocator)
-			for p in snap_g do if p.id == rg.proposal_id do testing.expect_value(t, p.signature, proposal_rule_signature("global:AGENTS.md", "Prefer widget-cli dry runs everywhere."))
-		}
-		legacy_text := "Keep widget fixtures under testdata."
-		rp_leg, _ := rule_propose_apply(Rule_Propose{target_kind = "project", target_file = "AGENTS.md", project_id = 9001, add_lines = []string{legacy_text}, evidence = "e", why = "w", target_friction = "fixtures"}, Caller{kind = .Control})
-		if !testing.expectf(t, rp_leg.ok, "legacy rule: %s", rp_leg.error) do return
-		legacy_rid, _, lerr := pending_proposals_stage(Pending_Proposal{
-			kind = "rule_proposal", signature = proposal_rule_signature("project:AGENTS.md", legacy_text), summary = "legacy", why = "w",
-			rule_text = legacy_text, rule_target = "project:AGENTS.md", rule_id = json_path(rp_leg.data, "proposal_id"), rule_project_root = fx_rs.proj_a,
-		}, context.temp_allocator)
-		if !testing.expectf(t, lerr == "", "legacy card: %s", lerr) do return
-		rl_leg := atlas_stage_typed_fix(mk_rule(legacy_text, fx_rs.proj_a, refs))
-		testing.expect(t, rl_leg.proposal_id == legacy_rid && rl_leg.note == "already pending", "legacy project card matches its own project")
-	}
-
-	// 5. Separate Case vs /learn approvals, Ledger_Undo of latest only, & post_tool_error recall dedup across both orderings.
-	orders_checked := 0
-	for case_first in ([]bool{false, true}) {
-		fx2 := inv_fx_setup(t, case_first ? "ord-t" : "ord-f")
-		ledger_reset(fx2.root)
-		testing.cleanup(t, proc(_: rawptr) { ledger_reset() }, nil)
-		path := fmt.tprintf("%s/recall/lesson.md", fx2.mem_dir)
-		_ = os.write_entire_file(path, transmute([]u8)string(
-			"- [kind:lesson v:1 src:user_approved trigger:err_sig=bash:widget_err] Check widget settings. <!-- ^mem_aaaaaaaa -->\n" +
-			"- [kind:lesson v:1 src:user_approved trigger:err_sig=bash:io_err] Check available space. <!-- ^mem_bbbbbbbb -->\n"))
-		cs := Atlas_Case{case_id = "case_tool_aaaaaaaaaaaa", source_kind = "tool_problem", status = "observed", title = "widget failure"}
-		_, _, _ = atlas_cases_upsert(cs)
-		orefs := [2]string{"sess_1111111111111111", "sess_2222222222222222"}
-		oids: [2]string
-		for ref, i in orefs {
-			owned := case_first == (i == 0)
-			rt := atlas_stage_typed_fix(Atlas_Typed_Fix{
-				kind = "triggered_lesson", trigger_kind = "err_sig", trigger_key = owned ? "BASH:Widget_Err" : "bash:widget_err", content = "Pass --safe to widget-cli.",
-				project_root = fx2.proj_a, refs = []string{ref}, has_case = owned, case_snap = cs, session_id = owned ? "" : "review-1",
-			})
-			if !testing.expectf(t, rt.outcome == "staged", "stage %d: %v", i, rt) do return
-			oids[i] = rt.proposal_id
-			if owned do _, _ = atlas_cases_end_investigation(cs.case_id, "real_problem", "s", "c", "high", rt.proposal_id)
-		}
-		latest: u64
-		for id in oids {
-			ap := run_command(Proposal_Approve{id = id}, ui)
-			if !testing.expectf(t, ap.ok, "approve: %s", ap.error) do return
-			latest = proposal_extract_json_u64(json_path(ap.data, "detail"), "change_id")
-		}
-		for undo in ([]bool{false, true}) {
-			if undo && !testing.expect(t, run_command(Ledger_Undo{change_id = latest}, ui).ok, "undo latest") do return
-			raw, _ := os.read_entire_file(path, context.temp_allocator)
-			testing.expect(t, strings.contains(string(raw), orefs[0]) && strings.contains(string(raw), orefs[1]) != undo, "undo removes latest citation only")
-			rr := run_command(Memory_Recall{prompt = "bash:widget_err bash:io_err", project_id = 9001, trigger = "post_tool_error"}, ui)
-			testing.expect(t, rr.ok && strings.count(rr.data, "Pass --safe") == 1 && strings.contains(rr.data, "Check widget settings") && strings.contains(rr.data, "Check available space"), "deduped recall leaves room for other hints")
-		}
-		orders_checked += 1
-	}
-	testing.expect_value(t, orders_checked, 2)
+	// 4. Retired agents_md_propose refuses untrusted callers and local UI cleanly.
+	am_ctrl := run_command(Agents_Md_Propose{project_root = fx.proj_a}, Caller{kind = .Control})
+	testing.expect(t, !am_ctrl.ok, "agents_md_propose refuses untrusted caller")
+	am_ui := run_command(Agents_Md_Propose{project_root = fx.proj_a}, Caller{kind = .UI})
+	testing.expect(t, !am_ui.ok && am_ui.error == AGENTS_MD_PROPOSE_RETIRED, "agents_md_propose retired refusal")
+	testing.expect(t, staged_hits == 2 && refused_hits == 7, "sometimes: all routing staged and refused paths ran")
 }
 
 // ---- 8. Tracked vs ordinary investigation separation (#557 ai-19 & #579 Findings) ----

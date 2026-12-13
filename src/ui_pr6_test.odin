@@ -279,20 +279,11 @@ pr6_insights_case_problem_details_occurrences_and_prune :: proc(t: ^testing.T) {
 	p6_reply(&h, oid, `"ok":true,"data":{"problem_id":"prob_poll_b557777951fc","total":12,"occurrences":[{"session_id":"s1","turn_idx":3}]}`)
 	testing.expect(t, atlas_page.prob_occ_id == "" && len(atlas_page.prob_occ_items) == 0, "Occurrences folded and dropped")
 	testing.expect_value(t, atlas_cases_details_detector(), "")
-
-	// rule_prune uses the picked minimum age
-	atlas_insights_click({what = .Rule_Prune_Days, idx = 30})
-	testing.expect_value(t, atlas_page.prune_min_age_days, 30)
-	atlas_insights_click({what = .Rule_Prune_Days, idx = 45}) // not offered: ignored
-	testing.expect_value(t, atlas_page.prune_min_age_days, 30)
-	_ = atlas_skills_click({what = .Rule_Prune})
-	_, q = p6_cmd(&h, "rule_prune")
-	testing.expect(t, strings.contains(q, `"min_age_days":30`), q)
 	atlas_cases.list = {}
 }
 
 @(test)
-pr6_insights_retires_routing_and_curator_controls :: proc(t: ^testing.T) {
+pr6_insights_retires_routing_curator_and_rules_controls :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	atlas_page_cleanup()
@@ -303,7 +294,7 @@ pr6_insights_retires_routing_and_curator_controls :: proc(t: ^testing.T) {
 		atlas_tab_insights(900)
 	}
 	full := p6_texts(clay.EndLayout(0))
-	testing.expect(t, strings.contains(full, "Rules Hygiene") && strings.contains(full, "Run Drift Lint") && strings.contains(full, "Queue Pruning Proposals"), full)
+	testing.expect(t, !strings.contains(full, "Rules Hygiene") && !strings.contains(full, "Run Drift Lint") && !strings.contains(full, "Queue Pruning Proposals"), full)
 	testing.expect(t, !strings.contains(full, "Model & Role Routing Telemetry") && !strings.contains(full, "Curator Inventory") && !strings.contains(full, "Run Curator Report") && !strings.contains(full, "Apply Archival") && !strings.contains(full, "Open Latest Report"), full)
 }
 
@@ -869,47 +860,4 @@ pr6_activity_change_log_empty_text_only_for_a_loaded_empty_list :: proc(t: ^test
 	id, _ = p6_cmd(&h, "ledger_list")
 	p6_reply(&h, id, `"ok":true,"data":{"changes":[]}`)
 	testing.expect(t, strings.contains(render(), EMPTY), "a loaded empty list says so again")
-}
-
-// Queue Pruning Proposals (rule_prune) says what its reply did: how many removal proposals it
-// queued, or how many candidates there were with none new to queue, or none.
-@(test)
-pr6_insights_queue_pruning_proposals_reports_the_reply :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	h: P6_Harness
-	if !testing.expect(t, p6_begin(&h), "socketpair") do return
-	defer p6_end(&h)
-	if testing.expect(t, audit_ui(), "fonts") {
-		clay.SetLayoutDimensions({1280, 2400})
-		clay.BeginLayout()
-		if clay.UI(clay.ID("root"))({layout = {sizing = {clay.SizingFixed(1280), clay.SizingFixed(2400)}, layoutDirection = .TopToBottom}}) {
-			atlas_tab_insights(900)
-		}
-		shown := p6_texts(clay.EndLayout(0))
-		testing.expect(t, strings.contains(shown, "Queue Pruning Proposals (90d)") && !strings.contains(shown, "Check Pruning"), shown)
-	}
-	CAND :: `{{"rule_id":"r%d","rel_key":"AGENTS.md","target_friction":"","reason":"uncited","days_uncited":120,"days_since_applied":120,"baseline_rate":0.1,"current_rate":0.1}}`
-	cases := [?]struct{ made, cands: int, want: string }{
-		{2, 3, "Queued 2 rule removal proposals for approval"},
-		{1, 1, "Queued 1 rule removal proposal for approval"},
-		{0, 2, "2 pruning candidates; none new to queue"},
-		{0, 1, "1 pruning candidate; none new to queue"},
-		{0, 0, "No pruning candidates"},
-	}
-	for c in cases {
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `"ok":true,"data":{{"min_age_days":90,"proposals_created":%d,"candidates":[`, c.made)
-		for i in 0 ..< c.cands {
-			if i > 0 do strings.write_byte(&b, ',')
-			fmt.sbprintf(&b, CAND, i)
-		}
-		strings.write_string(&b, "]}")
-		toast_clear()
-		_ = atlas_skills_click({what = .Rule_Prune})
-		id, q := p6_cmd(&h, "rule_prune")
-		if !testing.expectf(t, id != "", "%v: sent", c) do continue
-		testing.expect(t, strings.contains(q, `"min_age_days":90`), q)
-		p6_reply(&h, id, strings.to_string(b))
-		testing.expect_value(t, toast.text, c.want)
-	}
 }

@@ -172,7 +172,6 @@ serve_main :: proc(args: []string) -> int {
 	core.core_collect_after_adopt(data) // the installed versions no tab uses any more (core_versions.odin)
 	if files {
 		core.mod_host_on_startup(core.hc.previous == "crash")
-		_ = core.rule_pending_count_refresh()
 		_ = core.pending_proposals_refresh()
 		_ = core.atlas_cases_refresh()
 		if rec, rerr := core.loop_fix_lanes_recover_on_restart(); rerr != "" {

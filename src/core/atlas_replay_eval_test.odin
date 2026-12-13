@@ -722,27 +722,6 @@ atlas_replay_sessions_15_to_17_dedup_inventory_and_recall :: proc(t: ^testing.T)
 		trigger = "post_tool_error",
 	}, Caller{kind = .Panel, tab_id = 1501})
 	testing.expectf(t, r_rec.ok && strings.contains(r_rec.data, "[mem:mem_15000005]"), "memory_recall must deliver matching recall/lesson.md entry: %s", r_rec.data)
-
-	// === Session 16: typed dedup against Recall ===
-	inv_snap := review_snapshot_inventory_sources(context.temp_allocator)
-	dup_txt := "Use PATH=/usr/bin:$PATH on Nix hosts for quartz_recall_gate_15 Xcode clang linking"
-	new_txt := "Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches"
-	dup_note := atlas_typed_dedup_hit(dup_txt, inv_snap, env.repo_main)
-	testing.expectf(t, strings.contains(dup_note, "duplicates an existing Recall entry"), "duplicate proposal must be detected: %s", dup_note)
-	testing.expect_value(t, atlas_typed_dedup_hit(new_txt, inv_snap, env.repo_main), "")
-	rt_new := atlas_stage_typed_fix(Atlas_Typed_Fix{
-		kind         = "triggered_lesson",
-		trigger_kind = "err_sig",
-		trigger_key  = "bash:nix_linker_err",
-		content      = new_txt,
-		why          = "specific new rule",
-		project_root = env.repo_main,
-		session_id   = "sess-16",
-	})
-	testing.expect(t, rt_new.outcome == "staged", rt_new.note)
-	ls16 := run_command(Proposal_List{}, ui)
-	testing.expect(t, ls16.ok && !strings.contains(ls16.data, "quartz_recall_gate_15"), "suppressed duplicate must not be staged")
-	testing.expect(t, strings.contains(ls16.data, "nix clang linker mismatches"), "distinct specific lesson must be staged")
 }
 
 // PR 3 (Spec §§5.1 #8/#9/#10/#11 & 5.2): Deterministic Telemetry Precision Replay &

@@ -140,7 +140,7 @@ atlas_inbox_card_case_join_and_verifying :: proc(t: ^testing.T) {
 		fix_origin_project_id = 4, fix_cause = "agents moved", fix_evidence_refs = fix_refs,
 	})
 	testing.expectf(t, serr == "" && pid != "", "stage: %s", serr)
-	_, _, s2 := pending_proposals_stage(Pending_Proposal{kind = "memory", signature = "mem_nocase0000001", summary = "No case", mem_text = "Keep notes short", mem_kind = "lesson"})
+	_, _, s2 := pending_proposals_stage(Pending_Proposal{kind = "policy", signature = proposal_policy_signature(POLICY_KIND_ERROR_STREAK, ""), summary = "No case", policy_kind = POLICY_KIND_ERROR_STREAK, policy_threshold = 3})
 	testing.expect_value(t, s2, "")
 
 	ls := run_command(Proposal_List{}, ui)
@@ -198,8 +198,9 @@ atlas_inbox_only_current_proposal_has_backlink :: proc(t: ^testing.T) {
 	ids: [2]string
 	for &id, i in ids {
 		id, _, err = pending_proposals_stage({
-			kind = "memory", case_id = cid, signature = fmt.tprintf("mem_drawer%d", i),
-			summary = "Drawer", mem_text = fmt.tprintf("Note %d", i), mem_kind = "lesson",
+			kind = "fix_brief", case_id = cid, signature = fmt.tprintf("fix_drawer%d", i),
+			summary = "Drawer", fix_target_kind = "deckhand", fix_target_name = fmt.tprintf("drawer-%d", i),
+			fix_cause = fmt.tprintf("Cause %d", i),
 		})
 		if !testing.expect(t, id != "" && err == "", err) do return
 		ok, why := atlas_cases_end_investigation(cid, "", "", "", "", id)

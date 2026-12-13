@@ -3240,3 +3240,22 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 
 	return strings.clone(target_dir, allocator)
 }
+
+@(private = "package")
+rule_commit_file_and_ledger :: proc(
+	base_dir, abs_path, rel_key, next_raw, prev_raw: string,
+	prev_exists: bool,
+	who, why, summary: string,
+) -> (cid: u64, err: string) {
+	lid := fmt.tprintf("rule:%s", rel_key)
+
+	cid, err = ledger_commit_files([]Ledger_File_Edit{{
+		root = base_dir, before = prev_raw, after = next_raw, exists = prev_exists,
+		baseline_why = "initial pre-write instruction snapshot",
+		item = {id = lid, kind = .Prompt, path = abs_path, who = who, why = why, diff_summary = summary},
+	}})
+	if err != "" do return 0, err
+
+	memory_sync_trigger()
+	return cid, ""
+}

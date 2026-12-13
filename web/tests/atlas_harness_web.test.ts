@@ -122,21 +122,20 @@ const PROPOSALS = [
       fix_suggested_data: "Load custom roles as well as the 4 built-in ones",
     },
   }),
-  prop("p2", "skill_patch", "Add recovery step for blender MCP selector cache mismatch", {
-    case: { ...PCASE, case_id: "case_sf", friction_minutes: 24, distinct_root_sessions: 3, distinct_projects: 1, evidence_refs: ["sess_3f21a904dddddddd#9"], watching: "skill_friction/art-studio (baseline: 3 in 7 runs)" },
-    payload: { skill_name: "art-studio", skill_op: "append_recovery", skill_patch_text: "## Error Recovery\n- Unresolved MCP selector `blender`: verify live server metadata first.", skill_base_version: 6 },
+  prop("p2", "policy", "Break identical retry loops", {
+    policy_kind: "exact_retry", policy_threshold: 3, target_file: "pi policy",
+    delivery: "If you turn this on: adds a pi safety check in deckhand.",
+    preview: "+ After 3 identical tool calls in a row, Deckhand sends a short reminder.",
   }),
-  prop("p3", "rule_proposal", "Run the web checks before a PR", {
-    payload: { rule_text: "Run `npm run check` in web/ before a PR.", rule_target: "project:AGENTS.md", rule_project_root: "/Users/me/code/app", rule_safety_loosening: true },
+  prop("p3", "customization", "Update pi instructions", {
+    custom_cmd_type: "instructions_set", target_file: "instructions/pi.md",
+    delivery: "If you turn this on: applies this customization change.",
+    preview: "+ - Keep diffs focused.",
   }),
-  prop("p4", "triggered_lesson", "Use the Homebrew python for tomllib", {
-    payload: { trigger_kind: "err_sig", trigger_key: "ModuleNotFoundError: tomllib", mem_text: "Put /opt/homebrew/bin first on PATH.", project_tag: "deckhand" },
-  }),
-  prop("p5", "hygiene_cleanup", "Archive 2 of 5 stale notes", {
-    payload: { cleanup_op: "archive_stale", cleanup_preview: "2 notes nobody recalled in 90 days", cleanup_items: ["archive:mem_b2:1:notes/old.md", "skill:old-helper:4:"] },
-  }),
-  prop("p6", "subagent_profile", "Update reviewer profile", { profile_slug: "reviewer", target_file: "~/.pi/agent/agents/reviewer.md" }),
-  prop("p7", "memory", "Prefer rg over grep", { mem_text: "Prefer rg", mem_target: "memory", target_file: "MEMORY.md", preview: "+ Prefer rg over grep" }),
+  prop("p4", "skill_patch", "Legacy skill patch card", { skill_name: "art-studio" }),
+  prop("p5", "rule_proposal", "Legacy rule card", { payload: { rule_target: "project:AGENTS.md", rule_project_root: "/Users/me/code/app" } }),
+  prop("p6", "hygiene_cleanup", "Legacy hygiene card", {}),
+  prop("p7", "memory", "Legacy memory card", { mem_text: "Prefer rg", target_file: "MEMORY.md" }),
 ];
 
 const caseRow = (extra: Record<string, unknown>) => ({
@@ -173,7 +172,7 @@ const VERIFYING = [
 const CASES_LIST = { count: CASES.length, total: CASES.length, muted_count: 1, cases: CASES, verifying: VERIFYING, receipts: RECEIPTS };
 const READY = caseRow({ case_id: "ready", status: "change_ready", linked_proposal_id: "p1", target_kind: "deckhand" });
 const JOINED = { ...PCASE, case_id: "ready", links_proposal: true };
-const LINKED = prop("p1", "memory", "Same", { case_id: "ready", case: JOINED, preview: "exact body" });
+const LINKED = prop("p1", "policy", "Same", { case_id: "ready", case: JOINED, preview: "exact body" });
 
 const card = (root: FakeElement, id: string) => root.find((el) => el.getAttribute("data-case") === id)!;
 const kindCard = (root: FakeElement, kind: string) => root.find((el) => el.getAttribute("data-kind") === kind)!;
@@ -201,7 +200,7 @@ test("fakedom inspection stays shallow and harness helpers match core/window con
   await withHarness(async ({ b, root }) => {
     const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: PROPOSALS.length, proposals: PROPOSALS } } : { ok: true, data: RUNNING }));
     await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox" }));
-    const c = kindCard(root, "skill_patch");
+    const c = kindCard(root, "fix_brief");
     const lines = inspect(c, { compact: false, customInspect: false, depth: 1000, maxArrayLength: Infinity, showHidden: false, showProxy: false, sorted: true, getters: true }).split("\n").length;
     assert.ok(lines < 200, `a card inspects to ${lines} lines`);
     const t0 = Date.now();
@@ -256,27 +255,6 @@ test("fakedom inspection stays shallow and harness helpers match core/window con
     assert.equal(H.proposalCost(withCase(0, 2, 3)), "seen in 2 sessions (3 repos)");
     assert.equal(H.proposalCost({ kind: "x", seen_sessions: 3 } as any), "came up in 3 sessions");
     assert.equal(H.proposalCost({ kind: "x", seen_sessions: 1 } as any), "");
-
-    for (const [k, pat, want] of [
-      ["err_sig", "ModuleNotFoundError: tomllib", "Shown when an error matches ModuleNotFoundError: tomllib:"],
-      ["op_class", " git push ", "Shown when a command matches git push:"],
-      ["path_glob", "web/**/*.ts", "Shown when a file matches web/**/*.ts:"],
-      ["op_class", "", "Shown when a command matches:"],
-    ]) assert.equal(H.triggerLine(k, pat), want);
-
-    for (const [raw, want] of [
-      ["file::0:MEMORY.md", "In MEMORY.md:"], ["file::0:", ""],
-      ["keep:mem_a1:3:MEMORY.md", "Keep note ^mem_a1 (the copy that stays)"],
-      ["archive:mem_b2:1:mem_a1", "Archive note ^mem_b2 (a copy of ^mem_a1)"],
-      ["archive:mem_b2:1:notes/old.md", "Archive note ^mem_b2 (notes/old.md)"],
-      ["archive:mem_b2:1:", "Archive note ^mem_b2"],
-      ["promote:mem_c3:2:user", "Move note ^mem_c3 to USER.md (read every session)"],
-      ["promote:mem_d4:2:memory", "Move note ^mem_d4 to MEMORY.md (read every session)"],
-      ["promote:mem_d4:2:", "Move note ^mem_d4 to every session"],
-      ["skill:old-helper:4:", "Archive unused skill old-helper"],
-      ["later:x:1:y", "later x"], ["odd", "odd"],
-    ]) assert.equal(H.cleanupItemLine(raw), want, raw);
-    assert.deepEqual(["dedup_merge", "archive_stale", "migrate_recall"].map(H.cleanupOpLabel), ["duplicate notes", "unused notes and skills", "Recall notes"]);
 
     const t = 1_000_000;
     for (const [exp, want] of [[0, "Muted"], [t + 3600, "Muted for less than a day more"], [t - 60, "Muted for less than a day more"], [t + 86400, "Muted for 1 more day"], [t + 86401, "Muted for 2 more days"]] as const) {
@@ -486,28 +464,24 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
     assert.deepEqual(fix.all("atlas-mac-note").map(text), ["Approve or dismiss at your Mac", "· Fix Session: at your Mac"]);
     assert.equal(fix.button("Details"), null);
 
-    const sp = kindCard(root, "skill_patch");
-    assert.match(text(sp.one("atlas-card-row")), /^Skill patch art-studio \(v6 → v7\) · 24 min across 3 sessions 3h ago$/);
-    assert.deepEqual(sp.all("atlas-diff-add").map(text), ["+ ## Error Recovery", "+ - Unresolved MCP selector `blender`: verify live server metadata first."]);
-    assert.match(text(sp), /Evidence: sess_3f21a904dddddddd#9 Watching: skill_friction\/art-studio \(baseline: 3 in 7 runs\)/);
-
-    const rule = kindCard(root, "rule_proposal");
-    assert.match(text(rule), /^Rule app\/AGENTS\.md 3h ago Run the web checks before a PR ⚠ Loosens a safety rule \+ Run `npm run check` in web\/ before a PR\./);
-    assert.ok(rule.hasClass("warn"));
-
-    assert.match(text(kindCard(root, "triggered_lesson")), /^Triggered lesson deckhand 3h ago Use the Homebrew python for tomllib Shown when an error matches ModuleNotFoundError: tomllib: \+ Put \/opt\/homebrew\/bin first on PATH\./);
-    const hyg = kindCard(root, "hygiene_cleanup");
-    assert.match(text(hyg), /^Hygiene cleanup unused notes and skills 3h ago Archive 2 of 5 stale notes Weekly curator hygiene cleanup was retired\. Dismiss this proposal\. 2 notes nobody recalled in 90 days/);
-    assert.deepEqual(hyg.all("atlas-cleanup-list")[0].findAll((el) => el.localName === "li").map(text), ["Archive note ^mem_b2 (notes/old.md)", "Archive unused skill old-helper"]);
-    assert.deepEqual(hyg.all("atlas-mac-note").map(text), ["Dismiss at your Mac"]);
-    assert.match(text(kindCard(root, "subagent_profile").one("atlas-card-row")), /^Subagent profile reviewer 3h ago$/);
-
-    const mem = kindCard(root, "memory");
-    assert.match(text(mem.one("atlas-card-row")), /^Memory note MEMORY\.md 3h ago$/);
-    mem.button("Details")!.click();
+    const pol = kindCard(root, "policy");
+    assert.match(text(pol), /Break identical retry loops/);
+    pol.button("Details")!.click();
     await flush();
-    assert.equal(mem.button("Hide details")!.getAttribute("aria-expanded"), "true");
-    assert.match(text(mem), /Text added to MEMORY\.md: \+ Prefer rg over grep/);
+    assert.equal(pol.button("Hide details")!.getAttribute("aria-expanded"), "true");
+    assert.match(text(pol), /After 3 identical tool calls/);
+
+    const cust = kindCard(root, "customization");
+    assert.match(text(cust.one("atlas-card-row")), /^Customization instructions_set 3h ago$/);
+    assert.deepEqual(cust.all("atlas-mac-note").map(text), ["Approve or dismiss at your Mac"]);
+
+    for (const rk of ["skill_patch", "rule_proposal", "hygiene_cleanup", "memory"]) {
+      const rc = kindCard(root, rk);
+      assert.match(text(rc), /retired/i);
+      assert.match(text(rc), /This legacy learning proposal was retired; use Loop v4 Fixes or Settings\. Dismiss this proposal\./);
+      assert.deepEqual(rc.all("atlas-mac-note").map(text), ["Dismiss at your Mac"]);
+      assert.equal(rc.button("Details"), null);
+    }
     assert.equal(root.all("atlas-mac-note").length, PROPOSALS.length + 1);
     checkNoMac(root, commands);
     assert.deepEqual(toasts, []);
@@ -569,55 +543,18 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
   });
 });
 
-test("Inbox edge cards: skill_patch/legacy skill warnings, stale rule + unknown kind, fix_brief Unverified source", async () => {
-  // 1. Skill patches & legacy skill edits.
-  const sp = (id: string, extra: Record<string, unknown>) =>
-    prop(id, "skill_patch", `Patch ${id}`, {
-      delivery: "If you turn this on: appends an error recovery bullet to art-studio (v6).",
-      payload: { skill_name: "art-studio", skill_op: "append_recovery", skill_patch_text: "- verify live server metadata first", skill_base_version: 6 },
-      current_body_hash: "h", patch_diff: ["  ## Error Recovery", "+ - verify live server metadata first"], ...extra,
-    });
-  const patches = [
-    sp("err", { stale: true, patch_error: 'Target skill "art-studio" is archived and cannot be patched.', conflict_note: 'Target skill "art-studio" is archived and cannot be patched.', patch_diff: [], current_body_hash: "" }),
-    sp("stale", { stale: true }),
-    sp("locked", { stale: true, skill_locked: true, target_locked: true }),
-    sp("mine", { skill_created_by: "user" }),
-    prop("old-stale", "skill", "Patch old-stale", { skill_name: "art-studio", skill_op: "append_recovery", current_body_hash: "h", stale: true, patch_diff: ["+ - a line"] }),
-    prop("old-locked", "skill", "Patch old-locked", { skill_name: "art-studio", skill_op: "append_recovery", skill_locked: true, stale: true, skill_created_by: "user", patch_diff: ["+ - a line"] }),
-  ];
-  await withHarness(async ({ b, root }) => {
-    const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: patches.length, proposals: patches } } : { ok: true, data: RUNNING }));
-    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox" }));
-    const byTitle = (t: string) => root.all("atlas-card").find((c) => text(c).includes(`Patch ${t}`))!;
-
-    const err = byTitle("err");
-    assert.ok(err.hasClass("warn") && err.one("atlas-diff-box") === null);
-    assert.equal(err.all("atlas-warn-line").map(text).join(" | "), '⚠ Target skill "art-studio" is archived and cannot be patched.');
-    assert.doesNotMatch(text(err), /The skill changed since/);
-    assert.match(text(byTitle("stale")), /The skill changed since this was proposed: the diff is against its current text\. ## Error Recovery \+ - verify/);
-    assert.deepEqual(byTitle("stale").all("atlas-diff-add").map(text), ["+ - verify live server metadata first"]);
-    assert.match(text(byTitle("locked")), /⚠ This skill is locked: unlock it before applying the patch\. The skill changed since this was proposed/);
-    assert.match(text(byTitle("mine")), /You wrote this skill\..*art-studio \(v6 → v7\)|art-studio \(v6 → v7\).*You wrote this skill\./);
-    assert.match(text(byTitle("old-stale")), /Skill updated since proposed — showing fresh diff against current body\./);
-    const oldLocked = text(byTitle("old-locked"));
-    assert.match(oldLocked, /You wrote this skill ⚠ Skill "art-studio" is locked — unlock it before applying this edit/);
-    assert.doesNotMatch(oldLocked, /showing fresh diff/);
-  });
-
-  // 2. Stale rules & unknown future_kind.
-  const rulesAndFuture = [
-    prop("r1", "rule_proposal", "Run the web checks before a PR", { stale: true, delivery: "Rule proposal rp_7 is already approved.", conflict_note: 'Referenced rule proposal "rp_7" is already approved.', payload: { rule_text: "Run `npm run check` in web/ before a PR.", rule_target: "project:AGENTS.md", rule_id: "rp_7" } }),
-    prop("r2", "rule_proposal", "A rule with no reason", { stale: true, payload: { rule_text: "x", rule_target: "AGENTS.md" } }),
+test("Inbox edge cards: retired legacy cards, unknown future_kind, and fix_brief Unverified source", async () => {
+  // 1. Unknown future_kind + persisted retired legacy card.
+  const mixed = [
+    prop("r1", "rule_proposal", "Legacy rule", { payload: { rule_target: "project:AGENTS.md", rule_project_root: "/Users/me/code/app" } }),
     prop("u1", "future_kind", "Something a newer core proposes", { delivery: "If you turn this on: does a new thing.", target_file: "notes/new.md", preview: "+ a new line" }),
   ];
   await withHarness(async ({ b, root }) => {
-    const { app, commands } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: rulesAndFuture.length, proposals: rulesAndFuture } } : { ok: true, data: RUNNING }));
+    const { app, commands } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: mixed.length, proposals: mixed } } : { ok: true, data: RUNNING }));
     await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox" }));
     const r1 = kindCard(root, "rule_proposal");
-    assert.ok(r1.hasClass("warn"));
-    assert.match(text(r1), /Rule proposal rp_7 is already approved\. ⚠ Referenced rule proposal "rp_7" is already approved\./);
-    assert.equal(text(r1.one("atlas-diff-box")), "+ Run `npm run check` in web/ before a PR.");
-    assert.match(text(root.all("atlas-card").find((el) => text(el).includes("A rule with no reason"))), /^Rule global AGENTS\.md 3h ago A rule with no reason ⚠ This rule proposal is no longer pending\./);
+    assert.match(text(r1), /Rule \(retired\) app\/AGENTS\.md/);
+    assert.deepEqual(r1.all("atlas-mac-note").map(text), ["Dismiss at your Mac"]);
     const u = kindCard(root, "future_kind");
     assert.equal(text(u.one("atlas-card-row")), "future_kind notes/new.md 3h ago");
     assert.match(text(u), /Something a newer core proposes If you turn this on: does a new thing\. Approve or dismiss at your Mac Details/);
@@ -627,7 +564,42 @@ test("Inbox edge cards: skill_patch/legacy skill warnings, stale rule + unknown 
     checkNoMac(root, commands);
   });
 
-  // 3. Fix brief Unverified source only for unverified Case, not every unstamped detector Case.
+  // 1b. All 8 retired legacy kinds ignore a non-empty legacy delivery from an older core.
+  const retiredKinds = [
+    "memory",
+    "skill",
+    "subagent_profile",
+    "skill_patch",
+    "rule_proposal",
+    "triggered_lesson",
+    "hygiene_cleanup",
+    "agents_md_promo",
+  ];
+  const legacyRetired = retiredKinds.map((rk, i) =>
+    prop(`old-${i}`, rk, `Legacy ${rk} card`, {
+      delivery: "If you turn this on: adds a draft skill (foo) to your sessions.",
+    }),
+  );
+  await withHarness(async ({ b, root }) => {
+    const { app, commands } = toastingApp((c) =>
+      c.type === "proposal_list"
+        ? { ok: true, data: { count: legacyRetired.length, proposals: legacyRetired } }
+        : { ok: true, data: RUNNING },
+    );
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox" }));
+    for (const rk of retiredKinds) {
+      const rc = kindCard(root, rk);
+      assert.ok(rc, `missing retired card for ${rk}`);
+      const cardText = text(rc);
+      assert.match(cardText, /This legacy learning proposal was retired; use Loop v4 Fixes or Settings\. Dismiss this proposal\./, rk);
+      assert.doesNotMatch(cardText, /If you turn this on/, `${rk} leaked legacy delivery`);
+      assert.deepEqual(rc.all("atlas-mac-note").map(text), ["Dismiss at your Mac"], rk);
+      assert.equal(rc.button("Details"), null, rk);
+    }
+    checkNoMac(root, commands);
+  });
+
+  // 2. Fix brief Unverified source only for unverified Case, not every unstamped detector Case.
   const brief = (id: string, kase: Record<string, unknown>, stamped: boolean) =>
     prop(id, "fix_brief", `Brief ${id}`, { case_id: kase.case_id, case: { ...PCASE, ...kase }, payload: { fix_target_kind: "deckhand", fix_target_name: "deckhand", fix_core_stamped: stamped, fix_unverified_source: !stamped } });
   const briefs = [
@@ -667,28 +639,28 @@ test("Cases → Inbox: invalid joins refused, V2 warnings retained, focus/draft 
       root.button("View in Inbox")!.click();
       await flush();
       assert.match(text(root), /no longer available/);
-      assert.equal(kindCard(root, "memory"), null);
+      assert.equal(kindCard(root, "policy"), null);
       root.button("Hide proposal")!.click();
       await flush();
     }
     checkNoMac(root, commands);
   });
 
-  // 2. Desktop & phone: V2 conflict/similarity warnings, late read focus/draft preservation, and patch -> receipt -> applied lifecycle.
+  // 2. Desktop & phone: active card conflict/similarity warnings, late read focus/draft preservation, and Case applied lifecycle.
   for (const phone of [false, true]) {
     await withHarness(async ({ b, root }) => {
-      const lesson = { ...LINKED, kind: "triggered_lesson", conflict_note: "Conflicts with a rule", similar_to: "Similar to a note" };
-      const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "atlas_cases_list" ? { cases: [READY] } : { proposals: [lesson] } }), { phone });
+      const brief = { ...LINKED, kind: "fix_brief", conflict_note: "Conflicts with a rule", similar_to: "Similar to a note" };
+      const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "atlas_cases_list" ? { cases: [READY] } : { proposals: [brief] } }), { phone });
       await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "insights", phone }));
       for (const warning of ["Conflicts with a rule", "Similar to a note"]) {
         root.button("View in Inbox")!.click();
         await flush();
-        const body = text(kindCard(root, "triggered_lesson"));
+        const body = text(kindCard(root, "fix_brief"));
         assert.equal(body.includes("Take Back first"), phone);
         assert.ok(body.includes(warning));
         root.button("Hide proposal")!.click();
         await flush();
-        lesson.conflict_note = "";
+        brief.conflict_note = "";
       }
       checkNoMac(root, commands);
     });
@@ -742,31 +714,16 @@ test("Cases → Inbox: invalid joins refused, V2 warnings retained, focus/draft 
 
     await withHarness(async ({ b, root }) => {
       const ready = { ...READY, applied_change_id: 0, source_kind: "skill_friction", target_kind: "skill", target_name: "widget-deploy" };
-      const patch = prop("p1", "skill_patch", "Add check", {
+      const brief = prop("p1", "fix_brief", "Fix widget deploy", {
         case_id: ready.case_id, case: { ...JOINED, target_kind: "skill", target_name: ready.target_name },
-        skill_name: ready.target_name, skill_base_version: 2, skill_base_hash: "123456abcdef1234", patch_diff: ["+ 2. Check the logs."], patch_review: "reviewed",
-        scope_projects: "widget", scope_harnesses: "pi", scope_models: "model-a",
+        payload: { fix_target_kind: "skill", fix_target_name: ready.target_name, fix_core_stamped: false, fix_cause: "Missing check", fix_suggested_data: "Check the logs." },
       });
       let row = ready;
-      let current: object = patch;
-      const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "proposal_list" ? { proposals: [current] } : { cases: [row] } }), { phone });
+      const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "proposal_list" ? { proposals: [brief] } : { cases: [row] } }), { phone });
       await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "insights", phone }));
       card(root, "ready").button("View in Inbox")!.click();
       await flush();
       assert.match(text(card(root, "ready")), /Check the logs/);
-      assert.match(text(card(root, "ready")), /projects: widget · harnesses: pi · models: model-a/);
-      assert.match(text(card(root, "ready")), /Reviewed base: v2 · 123456abcdef/);
-      for (const proof of [false, true]) {
-        current = proof ? { ...patch, patch_receipt: "42" } : { ...patch, patch_review: "", stale: true, patch_error: "Interrupted patch: cannot verify the saved change." };
-        app.link.serial++;
-        root.button("Refresh")!.click();
-        await flush();
-        card(root, "ready").button("View in Inbox")!.click();
-        await flush();
-        const shown = text(card(root, "ready"));
-        assert.match(shown, proof ? /Saved change #42.*without editing/ : /Interrupted patch/);
-        assert.doesNotMatch(shown, /Check the logs|v2 → v3/);
-      }
       app.link.serial++;
       row = { ...ready, status: "applied", applied_change_id: 42 };
       root.button("Refresh")!.click();

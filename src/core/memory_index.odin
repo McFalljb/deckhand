@@ -4441,7 +4441,7 @@ memory_fts_expr :: proc(tokens: []string, use_or: bool) -> string {
 }
 
 // Scoped FTS5 query parser strictly for memory_search_apply (does NOT alter memory_fts_tokens /
-// memory_fts_expr used by internal callers like memory_recall, review_loop, instruction_rules).
+// memory_fts_expr used by internal callers like memory_recall, review_loop).
 // Supports double-quoted exact phrases ("prc_v2") and trailing prefix wildcards always emitted
 // quoted ("sqlite"*), enforcing >=3 alphanumeric chars on the final underscore-delimited segment
 // so unicode61 never errors or runs 1-char wildcard scans. Strips all other FTS5 metacharacters

@@ -99,7 +99,7 @@ are the user's own shell and keep their profile's value.
     review.md                    legacy user-editable review prompt (retired; never seeded or read)
     curator.md                   legacy Curator prompt (no longer seeded or read)
   instructions/
-    CLAUDE.md, AGENTS.md, pi.md  managed global learned instruction rules (150-line cap)
+    CLAUDE.md, AGENTS.md, pi.md  user-managed global and per-harness instructions (Settings → Instructions)
   jobs/
     <slug>.md                    one note per job: definition + recent runs
 ```
@@ -799,17 +799,11 @@ controlled by the local user from the Atlas Page and CLI.
   `<data dir>/metrics/skill-stats.json` so `SKILL.md` stays hash-clean in the ledger. Active skills
   sync symlink-safely to `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`, and
   prompt-time recall (`skill_recall`) injects data-fenced matches with zero LLM calls.
-- **Learned instruction rules** (`src/core/instruction_rules.odin`, `deckhand rules`): manages
-  proposals and tracked rules in `<data dir>/metrics/instruction-rules.json` for global files
-  (`<notes root>/instructions/{CLAUDE.md,AGENTS.md,pi.md}`, 150-line cap; delivered per-harness at
-  `SessionStart` via `memory_loaded` as `# Deckhand Managed Instructions (user-approved rules)`,
-  separate from the data-only memory block, without modifying user dotfiles) and registered project
-  files (`<Project.cwd>/{CLAUDE.md,AGENTS.md}`, 200-line cap). Enforces a 5 proposals/week cap,
-  net-zero line growth at ≥80% of cap, unconditional `User_Here` approval for all non-local
-  `rule_propose` calls even under `free` (with an extra safety-loosening warning banner),
-  zero-LLM cross-harness drift lint (`rule_drift_lint`), and automatic post-rule friction
-  re-measurement with 14-day friction-rate / 90-day uncited pruning (`rule_prune`, proposing
-  removals rather than silently deleting).
+- **Learned instruction rules & AGENTS.md promotion (retired in Loop v4):** `rule_list`,
+  `rule_propose`, `rule_approve`, `rule_prune`, `rule_drift_lint`, and `agents_md_propose` remain
+  registered on the grow-only wire and always refuse cleanly with zero disk writes (use Loop v4
+  Fixes or **Settings → Instructions** instead). Any legacy `<data dir>/metrics/instruction-rules.json`
+  on disk is ignored and never deleted.
 - **Scoped runtime injection (`src/core/scope.odin`)**: plain AND-filter scope across `projects`
   (matched by canonical repo root / git common dir so worktrees resolve to their repo), `harnesses`
   (`pi`, `claude`, `codex`), and `models` (provider-stripped matching). Unparseable scope
@@ -1017,7 +1011,7 @@ controlled by the local user from the Atlas Page and CLI.
   |---|---|---|---|
   | **Mods** (`dial_mods`) | Every mod and update requires `User_Here` approval | Display-only agent mods without new capabilities can load; all other mods require `User_Here` approval | Agent mods allowed within 20-mod cap (still hash-pinned, 3-error auto-blame, and 30% undo breaker) |
   | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; suggestions stage in Inbox | Suggestions stage in Inbox; direct untrusted writes to Loaded tier route to Recall | Allows direct Loaded writes alongside Recall writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
-  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; suggestions stage in Inbox | Suggestions stage in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Allows direct agent skill writes and activation (all non-local `rule_propose` calls still require `User_Here` approval) |
+  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; suggestions stage in Inbox | Suggestions stage in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Allows direct agent skill writes and activation |
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
 - **Weekly Curator & Sweep (retired in Loop v4):** `curator_report` remains on the grow-only wire

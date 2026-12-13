@@ -1017,12 +1017,10 @@ skill_adopt_scope_trust_restore_lifecycle :: proc(t: ^testing.T) {
 		witnesses.scope_updated += 1
 	}
 
-	// 4. skill_patch_approve refused when allow_atlas_patches=false + export idempotency (inode & mtime preserved).
+	// 4. Export idempotency (inode & mtime preserved across repeated syncs).
 	np_body := "1. Step one.\n\n## Error Recovery\n- Recover.\n"
 	_ = cs_write_skill(fmt.tprintf("%s/skills/no-patch-skill", fx.ir.notes), "no-patch-skill", "User skill", "version: 1\ncreated_by: user\nstatus: active\n", fmt.tprintf("\n%s", np_body))
 	skills_snapshot_reset_for_test()
-	pa_res := skill_patch_approve("no-patch-skill", "append_step", "Step two.", skill_body_sha256(np_body, context.temp_allocator), "test")
-	testing.expect(t, !pa_res.ok && strings.contains(pa_res.error, "does not allow automatic Atlas patches"), pa_res.error)
 
 	_, _ = skills_sync_harnesses()
 	exp_root := skills_harness_export_root(context.temp_allocator)
@@ -1135,20 +1133,8 @@ skills_delivery_watchers_and_review_budget :: proc(t: ^testing.T) {
 	}
 	_ = cs_write_skill(fmt.tprintf("%s/skills/zzz-agent-skill", fx.ir.notes), "zzz-agent-skill", "Atlas learned skill that must never be crowded out", "version: 1\ncreated_by: agent\nstatus: active\n", "\n1. Step.\n\n## Error Recovery\n- Recover.\n")
 	skills_snapshot_reset_for_test()
-	inv := review_build_inventory(context.temp_allocator)
-	testing.expect(t, strings.contains(inv, "zzz-agent-skill") && strings.contains(inv, "## User Skills"), "user skills bounded & agent skill preserved")
-
-	state.settings.atlas_learns = true
-	rt := atlas_stage_typed_fix(Atlas_Typed_Fix{
-		kind            = "skill_patch",
-		target          = "aaa-user-skill-00",
-		op              = "append_step",
-		content         = "2. Extra step.",
-		why             = "test",
-		restrict_skills = true,
-		allowed_skills  = []string{"aaa-user-skill-00"},
-	})
-	testing.expect(t, rt.outcome == "not_staged" && strings.contains(rt.note, "does not allow Atlas patches"), rt.note)
+	inv := review_build_inventory(context.temp_allocator, surfaced_skills = []string{"aaa-user-skill-00"})
+	testing.expect(t, strings.contains(inv, "zzz-agent-skill") && strings.contains(inv, "## User Skills") && !strings.contains(inv, "## Surfaced Skills"), "user skills bounded, agent skill preserved & allow_atlas_patches=false excluded from surfaced skills")
 
 	// 3. Watchers: pi, Claude, and Codex watch only their own instruction files & harness-skills dirs.
 	idir := fmt.tprintf("%s/instructions", fx.ir.notes)

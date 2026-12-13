@@ -5,7 +5,6 @@ package main
 
 import "base:runtime"
 import "core:fmt"
-import "core:mem/virtual"
 import "core:path/filepath"
 import "core:strings"
 import "core"
@@ -73,47 +72,6 @@ atlas_skill_matches_scope :: proc(sk: core.Atlas_Wire_Deckhand_Skill) -> bool {
 		atlas_join_csv(sk.scope_harnesses),
 		atlas_join_csv(sk.scope_models),
 	)
-}
-
-atlas_rules_apply :: proc(r: core.Result) {
-	wire: core.Atlas_Wire_Rule_List
-	ok, a := atlas_res_decode(.Rules, r, &wire, "tracked rules")
-	if !ok do return
-	props := make([dynamic]core.Atlas_Wire_Rule_Proposal, len(wire.proposals), len(wire.proposals), a)
-	copy(props[:], wire.proposals)
-	atlas_page.rules_revision += 1
-	atlas_page.rule_proposals = props
-	atlas_page.tracked_rules = wire.rules
-	atlas_page.drift_summary = ""
-}
-
-atlas_drift_lint_run :: proc() {
-	if atlas_op_in_flight(.Drift_Lint) do return
-	_ = atlas_op_start(.Drift_Lint, core.Rule_Drift_Lint{})
-}
-
-atlas_drift_lint_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
-	wire: core.Atlas_Wire_Drift_Lint
-	if atlas_decode_temp(r.data, &wire) {
-		msg := wire.warning_count == 0 ? fmt.tprintf("Drift lint clean (%d files scanned)", wire.files_scanned) : fmt.tprintf("Drift lint: %d warning(s) across %d files", wire.warning_count, wire.files_scanned)
-		if atlas_page.res[.Rules].arena_init {
-			atlas_page.drift_summary = strings.clone(msg, virtual.arena_allocator(&atlas_page.res[.Rules].arena))
-		}
-		toast_show(msg, err = wire.warning_count > 0)
-	}
-	return true
-}
-
-atlas_rule_decision_done :: proc(kind: Atlas_Op_Kind, _: core.Result, key, _, _: string, _: u64, _: bool) -> bool {
-	reject := kind == .Rule_Reject
-	for &p in atlas_page.rule_proposals {
-		if p.id == key {
-			p.status = reject ? "rejected" : "approved"
-			break
-		}
-	}
-	toast_show(reject ? fmt.tprintf("Dismissed rule %s", key) : fmt.tprintf("Turned on rule %s", key))
-	return true
 }
 
 atlas_skill_status_done :: proc(kind: Atlas_Op_Kind, _: core.Result, key, _, _: string, _: u64, _: bool) -> bool {
@@ -705,52 +663,7 @@ atlas_skill_remove_native_path :: proc(source_path, name: string, is_symlink, cl
 	}, key = spath, arg1 = "native", arg2 = sname, bval = is_symlink)
 }
 
-// ---- Rule & Skill cards ----
-
-atlas_rule_join_lines :: proc(lines: []string, prefix: string, b: ^strings.Builder) {
-	for s in lines {
-		if strings.builder_len(b^) > 0 do strings.write_string(b, "  ")
-		strings.write_string(b, prefix)
-		strings.write_string(b, strings.trim_space(s))
-	}
-}
-
-atlas_rule_proposal_card :: proc(p: core.Atlas_Wire_Rule_Proposal, i: int, w: f32, ns: string) {
-	th := theme()
-	inner_w := max(px(60), w - px(2 * SP_2))
-	mutating := atlas_rule_mutating(p.id)
-	cap_n := p.target_kind == "project" ? 200 : 150
-	if clay.UI(clay.ID(fmt.tprintf("atlas_%s_rp", ns), u32(i)))(atlas_card_cfg(SP_2, SP_1, border_col = p.safety_loosening ? th.error : with_alpha(th.waiting, 0.75))) {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			ui_badge(p.target_kind == "project" ? "Project rule" : "Global rule", th.accent)
-			clay.TextDynamic(clip(p.rel_key != "" ? p.rel_key : p.target_file, max(px(60), w - px(220)), WEIGHT_BOLD), txt(th.text, WEIGHT_BOLD))
-			if p.safety_loosening do ui_badge("safety loosening", th.error)
-			spacer()
-			clay.TextDynamic(fmt.tprintf("%+d lines (cap %d)", p.line_delta, cap_n), txt_single(th.text_muted, FONT_UI_SMALL))
-		}
-		clay.TextDynamic(clip(fmt.tprintf("Applies to: %s", p.target_kind == "project" ? (p.rel_key != "" ? p.rel_key : "This project") : "All projects"), inner_w, FONT_UI_SMALL), txt(th.text_secondary, FONT_UI_SMALL))
-		sb := strings.builder_make(context.temp_allocator)
-		atlas_rule_join_lines(p.add_lines, "+ ", &sb)
-		atlas_rule_join_lines(p.remove_lines, "- ", &sb)
-		if sum_s := strings.to_string(sb); sum_s != "" {
-			atlas_wrap_text(fmt.tprintf("What changes: %s", sum_s), inner_w, th.text, 3)
-		}
-		rationale := p.why != "" ? p.why : p.evidence
-		if rationale != "" {
-			atlas_wrap_text(fmt.tprintf("Why: %s", rationale), inner_w, th.text_muted, 4)
-		}
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-			if mutating {
-				atlas_updating_label()
-			} else {
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i)), "Turn on", {what = .Rule_Approve, idx = i, uval = atlas_page.rules_revision}, active = true)
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Reject", {what = .Rule_Reject, idx = i, uval = atlas_page.rules_revision})
-			}
-		}
-	}
-}
-
-// ---- Skills & Rules click handler ----
+// ---- Skills click handler ----
 
 atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
@@ -847,19 +760,6 @@ atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_drawer_clear_if(Atlas_Drawer_Skills_Adopt_All)
 	case .Skills_Trust_All:
 		atlas_skills_trust_all_run()
-	case .Rule_Approve, .Rule_Reject:
-		if h.uval != atlas_page.rules_revision || h.idx < 0 || h.idx >= len(atlas_page.rule_proposals) do break
-		p := atlas_page.rule_proposals[h.idx]
-		if p.status != "pending" do break
-		pid := strings.clone(p.id, context.temp_allocator)
-		reject := h.what == .Rule_Reject
-		_ = atlas_op_start(reject ? .Rule_Reject : .Rule_Approve, core.Rule_Approve{proposal_id = pid, reject = reject}, key = pid)
-	case .Rule_Drift_Lint:
-		atlas_drift_lint_run()
-	case .Rule_Prune:
-		if atlas_op_in_flight(.Rule_Prune) do break
-		days := atlas_page.prune_min_age_days > 0 ? atlas_page.prune_min_age_days : 90
-		_ = atlas_op_start(.Rule_Prune, core.Rule_Prune{min_age_days = days}, uval = u64(days))
 	case:
 		return false
 	}

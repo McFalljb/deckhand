@@ -728,7 +728,6 @@ settings_ops_partition_and_polling_invariants :: proc(t: ^testing.T) {
 	defer {
 		sp_sections_set_str(&sp_agy_add.err, "")
 		sp_sections_set_str(&sp_overlays.err, "")
-		sp_sections_set_str(&sp_inst_propose.err, "")
 		sp_sections_set_str(&sp_skill.new_err, "")
 		sp_sections_set_str(&sp_pol.err, "")
 		toast_clear()

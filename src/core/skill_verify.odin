@@ -1468,6 +1468,12 @@ skill_verify_apply :: proc(c: Skill_Verify, caller: Caller) -> (Result, bool) {
 	skill_path := fmt.tprintf("%s/SKILL.md", sub_dir)
 	if memory_is_symlink_path(skill_path) do return fail("refused symlink for SKILL.md"), false
 
+	// Keep the reservation check and capture of the verification job on
+	// the same side of Undo's install, for preview and execution alike.
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	if _, ready := ledger_authority(); !ready do return fail(LEDGER_RECOVERY_ERROR), false
+	if ledger_reserved(fmt.tprintf("skill:%s", name), skill_path) do return fail("skill Undo is pending"), false
 	raw, exists, rerr := memory_read_text_nofollow(skill_path, context.temp_allocator)
 	if rerr != "" do return fail(rerr), false
 	if !exists do return fail("skill not found"), false

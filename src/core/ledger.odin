@@ -898,12 +898,18 @@ ledger_read_groups :: proc(d: ^Ledger_Data, raw: string, a: runtime.Allocator) -
 
 LEDGER_RECOVERY_ERROR :: "invalid Undo recovery record; preserve ledger and backups for manual recovery"
 
-// Keep the final component even for a missing or replaced leaf. Only
-// validated logical operations may share a policy store.
+// Comparison key only. Canonicalize an existing leaf, but never follow
+// a symlink leaf. Missing destinations still reserve their spelling on APFS.
 @(private = "file")
 ledger_destination :: proc(path: string) -> string {
 	if path == "" do return ""
-	return fmt.tprintf("%s/%s", strings.trim_right(fs_real_resolve(filepath.dir(path)), "/"), filepath.base(path))
+	clean, _ := filepath.clean(path, context.temp_allocator)
+	if clean == "/" do return clean
+	key := ""
+	if !memory_is_symlink_path(clean) do key = fs_real(clean)
+	if key == "" do key = fmt.tprintf("%s/%s", strings.trim_right(fs_real_resolve(filepath.dir(clean)), "/"), filepath.base(clean))
+	when ODIN_OS == .Darwin do return strings.to_lower(key, context.temp_allocator)
+	else do return key
 }
 
 @(private = "file")
@@ -916,7 +922,7 @@ ledger_conflicts :: proc(id, path: string, policy: bool, other: Ledger_Entry, de
 		reserved = ledger_destination(other.path)
 		if destinations != nil do destinations^[other.path] = reserved
 	}
-	return within(path, reserved) || within(reserved, path)
+	return path == "/" || reserved == "/" || within(path, reserved) || within(reserved, path)
 }
 
 @(private = "package")
@@ -942,7 +948,7 @@ ledger_undo_refusal :: proc(d: ^Ledger_Data, g: Ledger_Group, destinations: ^map
 		e := m.entry
 		policy := ledger_is_policy(e)
 		path := ledger_destination(e.path)
-		if err := ledger_write_refusal(d, e.id, path, policy, g.identity); err != "" do return err
+		if err := ledger_write_refusal(d, e.id, e.path, policy, g.identity); err != "" do return err
 		if g.phase == .Held || g.phase == .Restoring do continue
 		for other in d.entries {
 			if other.id == e.id do continue
@@ -954,7 +960,7 @@ ledger_undo_refusal :: proc(d: ^Ledger_Data, g: Ledger_Group, destinations: ^map
 
 @(private = "file")
 ledger_is_policy :: proc(e: Ledger_Entry) -> bool {
-	return e.kind == .Policy && strings.has_prefix(e.id, "policy:") && policy_id_valid(e.id[len("policy:"):]) && e.path == runtime_policies_path()
+	return e.kind == .Policy && strings.has_prefix(e.id, "policy:") && policy_id_valid(e.id[len("policy:"):]) && ledger_destination(e.path) == ledger_destination(runtime_policies_path())
 }
 
 // Read-side check under the domain lock. A mutating producer must also
@@ -1007,6 +1013,23 @@ ledger_supersede :: proc(d: ^Ledger_Data) -> bool {
 	if d.groups_invalid do return false
 	#reverse for g, i in d.groups {
 		if g.blocked do continue // retain the original evidence, including missing entries
+		// A denial belongs to a disputed handle, not whichever claimant
+		// happens to be first. Retire it only after the last claimant moves.
+		if g.phase == .Denied {
+			kept := 0
+			for m in g.members {
+				if e := ledger_entry_for(d, m.entry.change_id); e != nil {
+					g.members[kept] = m
+					g.members[kept].entry = e^
+					kept += 1
+				} else {
+					for &ch in d.changes do if ch.change_id == m.entry.change_id do ch.undoable = false
+				}
+			}
+			if kept == 0 do ordered_remove(&d.groups, i)
+			else do d.groups[i].members = g.members[:kept]
+			continue
+		}
 		stale := false
 		for m in g.members {
 			e := ledger_entry_for(d, m.entry.change_id)
@@ -1418,11 +1441,16 @@ ledger_preserve_history :: proc(d: ^Ledger_Data, count: int, a: runtime.Allocato
 	// Classify against the entire pre-publication image. A batch can evict
 	// several rows and replace the very entries that disprove a legacy run.
 	excess := len(d.changes) + count - LEDGER_MAX_CHANGES
-	if count == 0 || excess < 0 do return
 	claims := make(map[u64]bool, context.temp_allocator)
+	owners := make(map[u64]^Ledger_Entry, context.temp_allocator)
+	for &e in d.entries {
+		if e.change_id in owners do claims[e.change_id] = true
+		owners[e.change_id] = &e
+	}
 	ids := make(map[string]bool, context.temp_allocator)
 	present := make(map[u64]bool, context.temp_allocator)
 	for ch, i in d.changes {
+		if excess < 0 || count == 0 do break
 		present[ch.change_id] = true
 		if i >= excess do continue
 		claims[ch.change_id] = true
@@ -1430,11 +1458,21 @@ ledger_preserve_history :: proc(d: ^Ledger_Data, count: int, a: runtime.Allocato
 		claims[ch.group_id] = true
 		ids[ch.entry_id] = true
 	}
+	// A legacy run also depends on its successor: an earlier duplicate
+	// row can disappear, or a current entry can stop proving that a
+	// Reverted row was a distinct Undo, even before history fills up.
+	for ch, i in d.changes {
+		if i == 0 || d.changes[i-1].group_id == 0 || ch.group_id == d.changes[i-1].group_id do continue
+		owner := owners[ch.change_id]
+		if claims[ch.change_id] || (owner != nil && (ch.action == .Reverted || owner.id != ch.entry_id || owner.kind != ch.kind)) {
+			claims[d.changes[i-1].change_id] = true
+		}
+	}
 	for e in d.entries {
 		cid := e.change_id
 		if cid == 0 || (e.status == .Out_Of_Band ? e.snapshot_path : e.prev_snapshot_path) == "" do continue
 		if !claims[cid] && !ids[e.id] {
-			if present[cid] do continue
+			if excess < 0 || count == 0 || present[cid] do continue
 			// Missing rows only become admissible on a full history with a later head.
 			before := len(d.changes) == LEDGER_MAX_CHANGES && d.changes[0].change_id > cid
 			after := excess >= len(d.changes) || d.changes[excess].change_id > cid
@@ -1591,7 +1629,7 @@ ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, conten
 		item.path, _ = filepath.clean(item.path, a)
 		canon := fs_real_resolve(item.path)
 		if canon == "" || len(canon) > LEDGER_PATH_MAX do return {}, "cannot verify canonical path"
-		if item.kind == .Policy && strings.has_prefix(item.id, "policy:") && canon == ledger_destination(runtime_policies_path()) do return {}, "use the logical policy writer"
+		if item.kind == .Policy && strings.has_prefix(item.id, "policy:") && ledger_destination(canon) == ledger_destination(runtime_policies_path()) do return {}, "use the logical policy writer"
 		if why := ledger_write_refusal(d, item.id, canon); why != "" do return {}, why
 		digest := ""
 		is_dir := false

@@ -251,6 +251,46 @@ agy_sync_managed_plugin_link :: proc(profile_dir, link_name, target_dir: string)
 	return true
 }
 
+// Pi's Antigravity ACP can reuse any managed profile, including one
+// previously linked by a standalone tab. With no authority, leave the
+// exports alone; remove only Deckhand's symlinks. Called under skills_mu.
+@(private = "package")
+agy_withdraw_pi_plugins_locked :: proc(held: []string, ready: bool) -> bool {
+	if ready && len(held) == 0 do return true
+	clean := true
+	if ready {
+		base := skills_harness_export_root()
+		root := fs_real_resolve(base)
+		clean = root != "" && !memory_is_symlink_path(base) && skills_mount_ready_locked(root, fmt.tprintf("%s/agy-plugin/skills", root), held)
+	}
+	profiles := agy_profiles_root()
+	if profiles == "" do return clean
+	if memory_is_symlink_path(agy_root()) do return false
+	fd := posix.open(strings.clone_to_cstring(profiles, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return posix.errno() == .ENOENT && clean
+	d := posix.fdopendir(fd)
+	if d == nil {
+		posix.close(fd)
+		return false
+	}
+	defer posix.closedir(d)
+	for {
+		posix.set_errno(nil)
+		ent := posix.readdir(d)
+		if ent == nil do return posix.errno() == nil && clean
+		name := string(cstring(&ent.d_name[0]))
+		if name == "." || name == ".." do continue
+		profile := fmt.tprintf("%s/%s", profiles, name)
+		link := fmt.tprintf("%s/config/plugins/deckhand-skills", profile)
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(link, context.temp_allocator), &st) != .OK {
+			if posix.errno() != .ENOENT && posix.errno() != .ENOTDIR do clean = false
+			continue
+		}
+		if posix.S_ISLNK(st.st_mode) && !agy_remove_managed_plugin_link(profile, "deckhand-skills") do clean = false
+	}
+}
+
 // Creates/maintains `<profile_dir>/config/plugins/deckhand-skills` -> `<data_dir>/harness-skills/agy-plugin`
 // strictly inside Deckhand-managed profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`
 // or user `.Found`/`.Added` folders). Never clobbers an existing non-symlink file/dir.

@@ -971,7 +971,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 		}
 		seg1 := after[:s1]
 		after_1 := after[s1 + 1:]
-		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" || seg1 == "copilot" {
+		if seg1 == "pi" || seg1 == "pi-explicit" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" || seg1 == "copilot" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 > 0 {
 				slug := after_1[:s2]
@@ -980,9 +980,9 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					review_append_unique(dst, strings.clone(slug, alloc))
 				}
 			}
-		} else if seg1 == "pi-projects" {
+		} else if seg1 == "pi-projects" || seg1 == "pi-explicit-projects" {
 			s2 := strings.index_byte(after_1, '/')
-			if s2 == 16 {
+			if s2 > 0 && skill_is_proj_hash_dir(after_1[:s2]) {
 				after_2 := after_1[s2 + 1:]
 				s3 := strings.index_byte(after_2, '/')
 				if s3 > 0 {

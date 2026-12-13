@@ -1951,6 +1951,21 @@ test("deckhand-first hook command: /bin/sh -c denies listed tools with accurate 
 	}
 });
 
+test("prepareProfile never recreates the core-withdrawn deckhand-skills plugin", () => {
+	const root = mkdtempSync(path.join(TMP_ROOT, "withdrawn-profile-"));
+	const acct: Account = { name: "default", method: "oauth-personal" };
+	const fakeHome = path.join(root, "home");
+	const prof = prepareProfile(root, acct, fakeHome);
+	const link = path.join(prof.geminiHome, "config", "plugins", "deckhand-skills");
+	const userPlugin = path.join(fakeHome, ".gemini", "config", "plugins", "deckhand-skills");
+	mkdirSync(userPlugin, { recursive: true });
+	mkdirSync(path.dirname(link), { recursive: true });
+	symlinkSync(userPlugin, link);
+	rmSync(link);
+	prepareProfile(root, acct, fakeHome);
+	assert.equal(lstatSync(link, { throwIfNoEntry: false }), undefined);
+});
+
 test("deckhand-first hooks.json management: created, upgrades 4-matcher entry to 3, preserves enabled:false opt-out & other entries/order, idempotent, mode 0600, fail-open on bad JSON or symlinks, never touches inPlace", () => {
 	const root = mkdtempSync(path.join(TMP_ROOT, "df-hooks-root-"));
 	const fakeHome = mkdtempSync(path.join(TMP_ROOT, "df-hooks-home-"));

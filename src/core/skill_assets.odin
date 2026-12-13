@@ -88,7 +88,7 @@ skill_project_hash :: proc(project_root: string, allocator := context.temp_alloc
 	return string(hex.encode(digest[:8], allocator))
 }
 
-@(private = "file")
+@(private = "package")
 skill_is_proj_hash_dir :: proc(s: string) -> bool {
 	if len(s) != 16 do return false
 	for i in 0 ..< len(s) {
@@ -1073,15 +1073,18 @@ skills_copilot_plugin_ready :: proc(plugin_dir: string) -> bool {
 
 // Returns the deterministic harness-skills directories to pass at launch time for a
 // given harness ("pi" | "claude" | "codex" | "copilot") and working directory `cwd`.
-skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator, profile_dirs: ^[dynamic]string = nil) -> (dirs: []string) {
+skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator, profile_dirs: ^[dynamic]string = nil, pi_blocked: ^bool = nil) -> (dirs: []string) {
 	h := scope_normalize_harness(harness)
 	if h == "" do return nil
 	exp_root := skills_harness_export_root(context.temp_allocator)
-	if exp_root == "" || memory_is_symlink_path(exp_root) do return nil
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
 	held, ready := ledger_held_skills()
-	if !ready do return nil
+	if h == "pi" && !agy_withdraw_pi_plugins_locked(held[:], ready) {
+		if pi_blocked != nil do pi_blocked^ = true
+		return nil
+	}
+	if !ready || exp_root == "" || memory_is_symlink_path(exp_root) do return nil
 	if h == "pi" && profile_dirs != nil && !os.is_dir(fmt.tprintf("%s/pi-explicit", exp_root)) && os.is_dir(skills_store_dir()) {
 		// First start after upgrading may precede the background sync.
 		_, _ = skills_sync_harnesses_locked()
@@ -1090,14 +1093,12 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 	if real_exp == "" do real_exp = fs_real_resolve(exp_root)
 
 	out := make([dynamic]string, 0, 2, allocator)
-
+	pi_project := ""
 	switch h {
 	case "pi":
-		gdir := fmt.tprintf("%s/pi", real_exp)
-		append(&out, strings.clone(gdir, allocator))
-		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/pi-projects", real_exp), cwd, skills_dir_has_exported_skills, allocator); pdir != "" {
-			append(&out, pdir)
-		}
+		append(&out, fmt.aprintf("%s/pi", real_exp, allocator = allocator))
+		pi_project = skills_find_project_export_dir(fmt.tprintf("%s/pi-projects", real_exp), cwd, skills_dir_has_exported_skills, allocator)
+		if pi_project != "" do append(&out, pi_project)
 	case "claude":
 		gdir := fmt.tprintf("%s/claude-plugin", real_exp)
 		if skills_claude_plugin_ready(gdir) {
@@ -1130,9 +1131,21 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		if !skills_dir_has_exported_skills(mount) do ordered_remove(&out, i)
 	}
 	if h == "pi" {
-		// Profile-only copies are capabilities for named selections, never --skill roots.
-		for dir in ([]string{fmt.tprintf("%s/pi-explicit", real_exp), skills_find_project_export_dir(fmt.tprintf("%s/pi-explicit-projects", real_exp), cwd, skills_dir_has_exported_skills, allocator)}) {
-			if dir == "" || !skills_mount_ready_locked(real_exp, dir, held[:]) do continue
+		// A tab outlives graduation and Undo. Grant both checked project
+		// directories even when one has not been created yet. Only populated
+		// ordinary mounts above ever reach --skill.
+		explicit := fmt.tprintf("%s/pi-explicit-projects", real_exp)
+		matching := skills_find_project_export_dir(explicit, cwd, skills_dir_has_exported_skills, allocator)
+		candidates := make([dynamic]string, context.temp_allocator)
+		append(&candidates, fmt.tprintf("%s/pi-explicit", real_exp))
+		// Non-git subdirectories may inherit an ancestor's scoped export.
+		for hash in ([]string{skill_project_hash(skills_canonical_cwd(cwd)), filepath.base(pi_project), filepath.base(matching)}) {
+			if !skill_is_proj_hash_dir(hash) do continue
+			append(&candidates, fmt.tprintf("%s/pi-projects/%s", real_exp, hash), fmt.tprintf("%s/%s", explicit, hash))
+		}
+		for dir in candidates {
+			if profile_dirs != nil && slice.contains(profile_dirs^[:], dir) do continue
+			if !skills_mount_ready_locked(real_exp, dir, held[:]) do continue
 			if profile_dirs != nil do append(profile_dirs, strings.clone(dir, allocator))
 		}
 	}

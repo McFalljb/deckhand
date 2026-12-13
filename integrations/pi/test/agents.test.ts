@@ -783,14 +783,15 @@ test("extensions/agents live-refreshes on before_agent_start only when profile s
 		const agentsDir = path.join(notesDir, "instructions", "agents");
 		mkdirSync(agentsDir, { recursive: true });
 		process.env.PI_KIT_NOTES_DIR = notesDir;
-		const explicit = path.join(notesDir, "harness-skills", "pi-explicit");
+		const explicit = path.join(notesDir, "harness-skills", "pi-explicit-projects", "0123456789abcdef");
+		const activeRoot = path.join(notesDir, "harness-skills", "pi-projects", "0123456789abcdef");
 		const checked = path.join(explicit, "checked");
 		mkdirSync(checked, { recursive: true });
 		writeFileSync(path.join(checked, "SKILL.md"), "Checked copy");
 		mkdirSync(path.join(notesDir, "skills", "checked"), { recursive: true });
 		writeFileSync(path.join(notesDir, "skills", "checked", "SKILL.md"), "Mutable raw");
 		writeFileSync(path.join(agentsDir, "worker.md"), "---\nskills: [checked]\n---\nWorker");
-		process.env.DECKHAND_PI_SKILL_DIRS = JSON.stringify([explicit]);
+		process.env.DECKHAND_PI_SKILL_DIRS = JSON.stringify([activeRoot, explicit]);
 
 		const handlers = new Map<string, ((...a: any[]) => any)[]>();
 		const registeredDefs = new Map<string, any>();
@@ -862,6 +863,12 @@ test("extensions/agents live-refreshes on before_agent_start only when profile s
 
 		assert.deepEqual(registeredDefs.get("deckhand.worker").skillPath, [checked]);
 		rmSync(checked, { recursive: true });
+		const graduated = path.join(activeRoot, "checked");
+		mkdirSync(graduated, { recursive: true });
+		writeFileSync(path.join(graduated, "SKILL.md"), "Active copy");
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.deepEqual(registeredDefs.get("deckhand.worker").skillPath, [graduated]);
+		rmSync(graduated, { recursive: true });
 		for (const fn of handlers.get("before_agent_start") ?? []) fn();
 		assert.equal(registeredDefs.get("deckhand.worker").skills, undefined);
 		assert.equal(registeredDefs.get("deckhand.worker").skillPath, undefined);

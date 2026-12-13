@@ -140,6 +140,8 @@ test_phase2b_review_extract_all_exported_layouts :: proc(t: ^testing.T) {
 	dst := make([dynamic]string, 0, 8, context.temp_allocator)
 	sample := strings.join({
 		"/data/harness-skills/pi/global-pi/SKILL.md",
+		"/data/harness-skills/pi-explicit/explicit-pi/SKILL.md",
+		"/data/harness-skills/pi-explicit-projects/0123456789abcdef/explicit-local/SKILL.md",
 		"/data/harness-skills/codex/global-codex/SKILL.md",
 		"/data/harness-skills/pi-projects/0123456789abcdef/proj-pi/SKILL.md",
 		"/data/harness-skills/claude-plugin/skills/global-claude/SKILL.md",
@@ -151,6 +153,7 @@ test_phase2b_review_extract_all_exported_layouts :: proc(t: ^testing.T) {
 		for s in list do if s == want do return true
 		return false
 	}
+	testing.expect(t, has_slug(dst[:], "explicit-pi") && has_slug(dst[:], "explicit-local"))
 	testing.expect(t, has_slug(dst[:], "global-pi"), "missing global-pi")
 	testing.expect(t, has_slug(dst[:], "global-codex"), "missing global-codex")
 	testing.expect(t, has_slug(dst[:], "proj-pi"), "missing proj-pi")

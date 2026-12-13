@@ -8,7 +8,6 @@ package holder
 // `trust.successor_secret_ok`, `goodbye_handover`, `successor_expire`, PTY `Spawn`/`Release`,
 // and abrupt core-crash disconnect).
 
-import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -104,7 +103,6 @@ itf_wait_term_released :: proc(h: ^Holder, tid: u32, timeout := 3 * time.Second)
 
 @(test)
 formal_itf_replay_holder_handover :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)
 
 	root := strings.trim_suffix(strings.trim_right(#directory, "/"), "/src/holder")

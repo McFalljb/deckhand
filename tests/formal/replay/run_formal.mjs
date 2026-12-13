@@ -56,7 +56,7 @@ const QUINT_SPECS = [
     name: 'window_core_reconnect',
     file: path.join(FORMAL_ROOT, 'quint', 'window_core_reconnect.qnt'),
     traceFile: path.join(TRACES_DIR, 'window_core_reconnect.itf.json'),
-    traceSeed: '0x5f',
+    traceSeed: '0x2',
     traceSteps: 40,
     seed: '0x5f',
     maxSamples: 200,

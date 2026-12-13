@@ -382,8 +382,14 @@ loop_fix_lane_stop_retry_and_restart_recovery :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_fix_merged(id, 3, lfr_sha("a"), M0, LFR_NOW, "user (mac)"), "")
 	loop_now_for_test = LFR_NOW + 100
 	testing.expect_value(t, loop_fix_observed(id, 4, M0, LFR_NOW + 10, "build", "core"), "")
-	testing.expect_value(t, loop_fix_baseline(id, 5, {from = LFR_NOW - 1000, to = LFR_NOW, hits = 5, opportunities = 20}, "core"), "")
-	testing.expect_value(t, loop_fix_verdict(id, 6, "didnt_help", "no drop", {from = LFR_NOW + 10, to = LFR_NOW + 100, hits = 5, opportunities = 20}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(id, 5, {from = LFR_NOW - 1000, to = LFR_NOW, hits = 5, opportunities = 20}, "core", {from = LFR_NOW - 1000, to = LFR_NOW, hits = 5, opportunities = 20}, true), "")
+	testing.expect_value(t, loop_fix_verdict(id, 6, "didnt_help", "no drop", {from = LFR_NOW + 10, to = LFR_NOW + 100, hits = 5, opportunities = 20}, "core", {
+		control_post = {from = LFR_NOW + 10, to = LFR_NOW + 100, hits = 5, opportunities = 20},
+		has_control = true,
+		evidence_commit = M0,
+		evidence_target = "poll:wait",
+		runtime_id = "mac-test",
+	}), "")
 	f_before, _ := loop_finding_get(id)
 	prior_att0_json := json_store_encode(f_before.attempts[0])
 	testing.expect_value(t, loop_fix_status(f_before), Fix_Status.Didnt_Help)
@@ -537,9 +543,15 @@ loop_full_end_to_end_lifecycle :: proc(t: ^testing.T) {
 	loop_now_for_test = LFR_NOW + 200
 	testing.expect_value(t, loop_fix_observed(id, f_merged.v, M1, LFR_NOW + 50, "deployed", "core"), "")
 	f_live, _ := loop_finding_get(id)
-	testing.expect_value(t, loop_fix_baseline(id, f_live.v, {from = LFR_NOW - 1000, to = LFR_NOW + 16, hits = 10, opportunities = 50}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(id, f_live.v, {from = LFR_NOW - 1000, to = LFR_NOW + 16, hits = 10, opportunities = 50}, "core", {from = LFR_NOW - 1000, to = LFR_NOW + 16, hits = 10, opportunities = 50}, true), "")
 	f_meas, _ := loop_finding_get(id)
-	testing.expect_value(t, loop_fix_verdict(id, f_meas.v, "didnt_help", "rate unchanged", {from = LFR_NOW + 50, to = LFR_NOW + 200, hits = 10, opportunities = 50}, "core"), "")
+	testing.expect_value(t, loop_fix_verdict(id, f_meas.v, "didnt_help", "rate unchanged", {from = LFR_NOW + 50, to = LFR_NOW + 200, hits = 10, opportunities = 50}, "core", {
+		control_post = {from = LFR_NOW + 50, to = LFR_NOW + 200, hits = 10, opportunities = 50},
+		has_control = true,
+		evidence_commit = M1,
+		evidence_target = "poll:closed",
+		runtime_id = "mac-test",
+	}), "")
 	f_dh, _ := loop_finding_get(id)
 	testing.expect_value(t, loop_fix_status(f_dh), Fix_Status.Didnt_Help)
 

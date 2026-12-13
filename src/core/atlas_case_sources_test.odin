@@ -781,6 +781,7 @@ atlas_patch_receipt_boundaries :: proc(t: ^testing.T) {
 	for fault in ([]string{"capacity", "rollback", "cleanup", "replacement", "relink"}) {
 		env := cs_setup(fault)
 		defer cs_teardown(&env)
+		defer memory_sync_reset()
 		ledger_reset(env.root); defer ledger_reset()
 		pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
 		prev_hook := memory_write_get_fail_hook()
@@ -892,6 +893,7 @@ atlas_patch_post_write_failure_preserves_carry_and_sync :: proc(t: ^testing.T) {
 	for fault in ([]string{"cases_unreadable", "card_edited"}) {
 		env := cs_setup(fault)
 		defer cs_teardown(&env)
+		defer memory_sync_reset()
 		ledger_reset(env.root); defer ledger_reset()
 		pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
 		prev_hook := memory_write_get_fail_hook()
@@ -1011,6 +1013,7 @@ atlas_patch_review_refuses_noncanonical_skill_name :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := cs_setup("noncanon-skill")
 	defer cs_teardown(&env)
+	defer memory_sync_reset()
 	ledger_reset(env.root); defer ledger_reset()
 	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
 	ui := Caller{kind = .UI}

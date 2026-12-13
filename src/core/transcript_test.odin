@@ -672,20 +672,21 @@ tr_expand :: proc(tr: ^Tr, s: string) -> (string, bool) {
 	}
 	strings.write_string(&b, rest)
 	out := strings.to_string(b)
-	for name in ([?]string{"$sent(", "$keep("}) {
+	for name in ([?]string{"$sent(", "$keep(", "$pane(", "$split("}) {
 		for {
 			i := strings.index(out, name)
 			if i < 0 do break
 			end := strings.index_byte(out[i:], ')')
 			arg := out[i + len(name):i + end] if end > 0 else ""
 			v: string
-			if name == "$keep(" {
+			switch name {
+			case "$keep(":
 				ok: bool
 				if v, ok = tr.kept[arg]; !ok {
 					tr_fail(tr, fmt.tprintf("$keep(%s): not kept (keep NAME TEXT)", arg))
 					return "", false
 				}
-			} else {
+			case "$sent(":
 				stub: Tr_Stub
 				if !tr_enum(&stub, arg) {
 					tr_fail(tr, "$sent(STUB): bridge, prompt or attach")
@@ -696,22 +697,16 @@ tr_expand :: proc(tr: ^Tr, s: string) -> (string, bool) {
 					return "", false
 				}
 				v = fmt.tprint(tr.stubbed[stub])
+			case:
+				ref: u64
+				if end > 0 do if tab, ok := strconv.parse_u64(arg); ok do ref = tr_pane_ref(tab, name == "$split(")
+				if ref == 0 {
+					tr_fail(tr, fmt.tprintf("%sTAB): TAB a tab in a pane (a split above it)", name))
+					return "", false
+				}
+				v = fmt.tprint(ref)
 			}
 			out = fmt.tprintf("%s%s%s", out[:i], v, out[i + end + 1:])
-		}
-	}
-	for name in ([?]string{"$pane(", "$split("}) {
-		for {
-			i := strings.index(out, name)
-			if i < 0 do break
-			end := strings.index_byte(out[i:], ')')
-			ref: u64
-			if end > 0 do if tab, ok := strconv.parse_u64(out[i + len(name):i + end]); ok do ref = tr_pane_ref(tab, name == "$split(")
-			if ref == 0 {
-				tr_fail(tr, fmt.tprintf("%sTAB): TAB a tab in a pane (a split above it)", name))
-				return "", false
-			}
-			out = fmt.tprintf("%s%d%s", out[:i], ref, out[i + end + 1:])
 		}
 	}
 	return out, true
@@ -1219,25 +1214,58 @@ tr_masked :: proc(tr: ^Tr, s: string) -> string {
 	return out
 }
 
+// The verb table of `t` for `verb` ("fixture", "set", "show", "check").
+@(private = "file")
+tr_table_verbs :: proc(t: Tr_Tables, verb: string) -> []Tr_Verb {
+	switch verb {
+	case "fixture": return t.fixtures
+	case "set":     return t.sets
+	case "show":    return t.shows
+	}
+	return t.checks
+}
+
+@(private = "file")
+tr_core_tables :: proc() -> Tr_Tables {
+	return {TR_FIXTURES[:], TR_SETS[:], TR_SHOWS[:], TR_CHECKS[:]}
+}
+
+// Read-only invariant check over a live transcript harness (Rule 1). "" = ok.
+@(private = "file")
+tr_check :: proc(tr: ^Tr) -> string {
+	if tr.who == "" || tr.failures < 0 || tr.mark < 0 || tr.mark > len(tr.out.buf) do return "header/mark invariant"
+	for tok, i in tr.tokens {
+		if tok == "" || slice.contains(tr.tokens[i + 1:], tok) do return "empty or duplicate token"
+	}
+	if tr.last_token != "" && (!tr.parked || !slice.contains(tr.tokens[:], tr.last_token)) do return "last_token/parked mismatch"
+	for r in tr.raws do if r.path == "" || r.hits < 0 do return "invalid raw entry"
+	for m in tr.mirrors do if m == nil || m.no == 0 do return "invalid mirror entry"
+	if !tr.settle && tr.failures == 0 && (tr.sent.version != state.version || tr.replica.version != state.version) {
+		return fmt.tprintf("version skew sent=%d replica=%d state=%d", tr.sent.version, tr.replica.version, state.version)
+	}
+	return ""
+}
+
+// Post-stop invariant check: every harness-owned global hook is restored. "" = ok.
+@(private = "file")
+tr_stopped_check :: proc() -> string {
+	if tr_cur != nil || ledger_write_fail_hook != nil || platform.notify != nil || action_item_bridge_send != socket_bridge_send_raw {
+		return "global harness hook leaked after tr_stop"
+	}
+	return ""
+}
+
 // The fixture, set, show and check names defined more than once across the window's tables
 // (extra), the core's and the areas' (" set ping, show x"); "" when each is once. A line runs the
 // first one found, so a name twice would hide the other: tr_begin and ui_run fail on any.
 tr_verbs_twice :: proc(tr: ^Tr, extra := Tr_Tables{}, extra_lines: []string = nil) -> string {
-	pick :: proc(t: Tr_Tables, verb: string) -> []Tr_Verb {
-		switch verb {
-		case "fixture": return t.fixtures
-		case "set":     return t.sets
-		case "show":    return t.shows
-		}
-		return t.checks
-	}
 	b := strings.builder_make(context.temp_allocator)
 	for verb in ([]string{"fixture", "set", "show", "check"}) {
 		tables := make([dynamic]Tr_Tables, context.temp_allocator)
-		append(&tables, extra, Tr_Tables{TR_FIXTURES[:], TR_SETS[:], TR_SHOWS[:], TR_CHECKS[:]})
+		append(&tables, extra, tr_core_tables())
 		for a in tr.areas do append(&tables, a.tables)
 		seen := make(map[string]bool, context.temp_allocator)
-		for t in tables do for v in pick(t, verb) {
+		for t in tables do for v in tr_table_verbs(t, verb) {
 			if seen[v.name] do fmt.sbprintf(&b, "%s %s %s", strings.builder_len(b) > 0 ? "," : "", verb, v.name)
 			seen[v.name] = true
 		}
@@ -1267,7 +1295,7 @@ tr_parse :: proc(text: string, internal: bool) -> (Command, string) {
 	return parse_command(text, context.temp_allocator)
 }
 
-// The first words of the lines tr_line runs (cmd_harness_line_verbs holds it to tr_line's switch).
+// The first words of the lines tr_line runs (cmd_harness_verbs_and_areas holds it to tr_line's switch).
 TR_LINE_VERBS :: [?]string{"as", ">", "each", "never", "mask", "reply", "files", "raw", "keep", "fixture", "set", "show", "check"}
 
 @(private = "file")
@@ -1462,21 +1490,8 @@ tr_line :: proc(tr: ^Tr, line_in: string, extra := Tr_Tables{}) -> bool {
 			tr_fail(tr, fmt.tprintf("%s: no name", verb))
 			return true
 		}
-		v: ^Tr_Verb
-		switch verb {
-		case "fixture": v = tr_find(args[0], extra.fixtures, TR_FIXTURES[:])
-		case "set":     v = tr_find(args[0], extra.sets, TR_SETS[:])
-		case "show":    v = tr_find(args[0], extra.shows, TR_SHOWS[:])
-		case "check":   v = tr_find(args[0], extra.checks, TR_CHECKS[:])
-		}
-		for &a in tr.areas do if v == nil {
-			switch verb {
-			case "fixture": v = tr_find(args[0], a.tables.fixtures)
-			case "set":     v = tr_find(args[0], a.tables.sets)
-			case "show":    v = tr_find(args[0], a.tables.shows)
-			case "check":   v = tr_find(args[0], a.tables.checks)
-			}
-		}
+		v := tr_find(args[0], tr_table_verbs(extra, verb), tr_table_verbs(tr_core_tables(), verb))
+		for &a in tr.areas do if v == nil do v = tr_find(args[0], tr_table_verbs(a.tables, verb))
 		tr.poked = false
 		if v != nil {
 			if bad := tr_misuse(v, args[1:], kv); bad != "" do tr_fail(tr, fmt.tprintf("%s %s: %s", verb, args[0], bad))
@@ -1571,6 +1586,7 @@ tr_finish :: proc(tr: ^Tr, kind, name: string) -> (ok: bool, msg: string) {
 	tr_settle(tr)
 	tr_replica_compare(tr, {}, at_end = true)
 	for x in tr.raws do if x.hits == 0 do tr_fail(tr, fmt.tprintf("raw %s: no field written there", x.path))
+	if why := tr_check(tr); why != "" do tr_fail(tr, fmt.tprintf("TR INVARIANT: %s", why))
 	tr_stop(tr)
 	got := strings.to_string(tr.out)
 	if tr.home != "" do got, _ = strings.replace_all(got, tr.home, "$HOME", context.temp_allocator)
@@ -1626,9 +1642,28 @@ cmdlog :: proc(t: ^testing.T, name: string) {
 	tr_end(&tr, "cmd", name)
 }
 
-// The harness reports each of its failure modes: the script fails, also while
-// DECKHAND_GOLDEN_UPDATE=1 writes the golden (here into a temp folder), and the lines after a
-// failure still run. A clean script passes the same way.
+// Composable test harness fixture with LIFO testing.cleanup teardown (safe even if a check traps).
+@(private = "file")
+tr_open :: proc(t: ^testing.T) -> (^Tr, runtime.Allocator) {
+	tr := new(Tr, runtime.heap_allocator())
+	a := tr_begin(tr, t)
+	testing.cleanup(t, proc(p: rawptr) {
+		tr := (^Tr)(p)
+		if tr_cur == tr do tr_stop(tr)
+		free(tr, runtime.heap_allocator())
+	}, tr)
+	return tr, a
+}
+
+@(private = "file")
+tr_expect_all :: proc(t: ^testing.T, text: string, wants: []string) {
+	for w in wants do testing.expectf(t, strings.contains(text, w), "missing %q in:\n%s", w, text)
+}
+
+// Exhaustive harness failure-mode matrix: stateless & fixture-parse refusals (asserting unchanged
+// State on stateless refusals and continue-after-failure), isolated golden-update / never / mask /
+// replica-damage cases (DECKHAND_GOLDEN_UPDATE=1 writes golden yet still fails on FAILED: and
+// restores every global hook), plus tr_under_home and tr_assign refusal matrices.
 @(test)
 cmd_harness_reports :: proc(t: ^testing.T) {
 	root := tk_dir(t, "trh")
@@ -1636,482 +1671,416 @@ cmd_harness_reports :: proc(t: ^testing.T) {
 	tk_env(t, "DECKHAND_GOLDEN_UPDATE", "1")
 	S :: "fixture session id=10 tabs=101:pi.working"
 	SET :: `> {"type":"action_items.set","tab_id":101,"items":[{"id":"ai-1","title":"Pick","mode":"open"}]}`
-	Case :: struct {
-		name:  string,
-		want:  string, // in the FAILED lines
-		lines: []string,
-		hook:  proc(tr: ^Tr), // after the lines: what a script cannot do (the replica damaged)
+
+	Class :: enum {Clean, Caller, Never, Misuse, Set_Bad, Fixture_Bad, Expand_Bad, Directive, Check_Bad, Replica_Bad}
+	hits: [Class]int
+	Row :: struct {cls: Class, lines: []string, want: string}
+
+	// 1. Stateless & shared-home refusals (asserting refusal leaves State unchanged and next line runs).
+	{
+		tr, alloc := tr_open(t); context.allocator = alloc
+		tr_run(tr, {S, "show fleet"})
+		testing.expect_value(t, tr_check(tr), "")
+		run_refusal :: proc(t: ^testing.T, tr: ^Tr, hits: ^[Class]int, cls: Class, lines: []string, want: string, check_state := true) {
+			tr.who = "ui"
+			f0, v0, m0 := tr.failures, state.version, len(tr.out.buf)
+			tr_run(tr, lines)
+			tr_run(tr, {"show fleet"})
+			seg := string(tr.out.buf[m0:])
+			testing.expectf(t, tr.failures > f0 && strings.contains(seg, want) && strings.contains(seg, "need="), "%v: want %q in:\n%s", lines, want, seg)
+			if check_state do testing.expectf(t, state.version == v0 && len(state.open_sessions) == 1, "%v: refusal mutated State (%d->%d)", lines, v0, state.version)
+			hits[cls] += 1
+		}
+		for v in ([]string{"fixture", "check", "show", "set"}) do run_refusal(t, tr, &hits, .Misuse, {fmt.tprintf("%s nonsense", v)}, fmt.tprintf("no %s nonsense", v))
+		for r in ([]Row{
+			{.Caller, {"as contrl"}, `no caller "contrl"`}, {.Caller, {"as panel"}, `no caller "panel"`},
+			{.Caller, {"each app:x > {}"}, `no caller "app:x"`}, {.Caller, {"as mod:m:display,dsplay"}, `no caller "mod:m:display,dsplay"`},
+			{.Caller, {"as control:999"}, `no caller "control:999"`}, {.Caller, {"as control:x"}, `no caller "control:x"`},
+			{.Caller, {"as mod:ghost:token"}, `no caller "mod:ghost:token"`},
+			{.Misuse, {`  > {"type":"set_sidebar_view","view":"attention"}`}, "an indented line"},
+			{.Misuse, {"frobnicate"}, "unknown line: frobnicate"}, {.Misuse, {"each ui control {}"}, "each C1 C2"},
+			{.Misuse, {"fixture session id=5 titel=Hello tabs=51:pi.working"}, "no key titel="},
+			{.Misuse, {"fixture session id=5 tabs=51:pi.working extra"}, "1 words, it takes 0"},
+			{.Misuse, {"show status 101 102"}, "2 words, it takes 1"},
+			{.Misuse, {`set session:10.title "unterminated`}, "a quote left open"}, {.Misuse, {`set session:10.title "a"b`}, "not one quoted text"},
+			{.Misuse, {"set layout.left_width w=1"}, "no set layout.left_width"},
+			{.Misuse, {`> {"type":"set_sidebar_view","view":"projects"} trailing`}, "something after the JSON: trailing"},
+			{.Set_Bad, {"set layout.nonsense 1"}, "no field nonsense"}, {.Set_Bad, {"set layout.left_open yes"}, "not true or false"},
+			{.Set_Bad, {"set layout.left_width wide"}, "not a number: wide"}, {.Set_Bad, {"set current_session x"}, "not a number: x"},
+			{.Set_Bad, {"set bridge sideways"}, "set bridge up|down|full"}, {.Set_Bad, {"set centre 100 2"}, "set centre W H SCALE"},
+			{.Set_Bad, {"set centre 100 x 1"}, "set centre W H SCALE"}, {.Set_Bad, {"set exited"}, "set exited TAB"},
+			{.Set_Bad, {"set exited 999"}, "set exited: no tab 999"}, {.Set_Bad, {"set ledger sideways"}, "set ledger fail|ok"},
+			{.Set_Bad, {"set project:9.missing true"}, "no such project"},
+			{.Fixture_Bad, {"fixture session id=5"}, "session: no tabs="}, {.Fixture_Bad, {"fixture dir x"}, "dir PATH: under a fixture home"},
+			{.Expand_Bad, {`> {"type":"focus_pane","pane":$pane(999)}`}, "$pane(TAB)"},
+			{.Expand_Bad, {`> {"type":"set_split","split":$split(101),"ratio":0.5}`}, "$split(TAB)"},
+			{.Expand_Bad, {"as internal", `> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}`}, "$sent(prompt): nothing sent yet"},
+			{.Expand_Bad, {"as internal", `> {"type":"bridge_done","request_id":$sent(nope),"ok":true}`}, "$sent(STUB)"},
+			{.Expand_Bad, {`> {"type":"focus_pane","pane":$keep(nope)}`}, "$keep(nope): not kept"}, {.Expand_Bad, {"keep x"}, "keep NAME TEXT"},
+			{.Expand_Bad, {`> {"type":"action_items.set","tab_id":101,"items":[$rep(x,{"id":"a"})]}`}, "$rep(N,TEXT)"},
+			{.Expand_Bad, {"as panel:101", `> {"type":"action_items.set","tab_id":101,"items":[$rep(2,{"id":"ai-%d","title":"(a)","mode":"open"})]}`}, "$rep(N,TEXT)"},
+			{.Directive, {"show snapshot"}, "show snapshot PATH.."},
+			{.Directive, {"show snapshot open_sessions.0.title open_sessions.0.nonsense"}, "show snapshot: no open_sessions.0.nonsense (<missing>)"},
+			{.Directive, {"raw"}, "raw PATH"}, {.Directive, {"mask bak"}, "mask NAME REGEX"},
+			{.Directive, {"show claude_agent nobody"}, "a built-in role"},
+		}) {run_refusal(t, tr, &hits, r.cls, r.lines, r.want)}
+		// Shared fixture-home path/arg refusals & partial-fixture parse errors (sessions reset each step).
+		tr_run(tr, {"fixture home"})
+		for r in ([]Row{
+			{.Fixture_Bad, {"fixture link x"}, "link PATH TARGET"}, {.Fixture_Bad, {"fixture file a.md x n=3"}, "PATH with a %d"},
+			{.Fixture_Bad, {"fixture rm ../x"}, "rm PATH: under a fixture home"}, {.Fixture_Bad, {"fixture rm nothing"}, "rm nothing: not there"},
+			{.Directive, {"show file a/../../x"}, "show file PATH: under a fixture home"},
+		}) {run_refusal(t, tr, &hits, r.cls, r.lines, r.want)}
+		for r in ([]Row{
+			{.Fixture_Bad, {"fixture session id=abc tabs=1"}, `not a number: "abc"`},
+			{.Fixture_Bad, {"fixture session id=5 tabs=1:waiting:30"}, "an age is N"},
+			{.Fixture_Bad, {"fixture session id=5 tabs=1:wating"}, "no state wating"},
+			{.Fixture_Bad, {"fixture session id=10 tabs=101:pi.idle home=yes"}, "session: home=1"},
+			{.Fixture_Bad, {S, "fixture session id=5 tabs=51,52 panes=101|52"}, "no tab 101 of the session's"},
+			{.Fixture_Bad, {S, "fixture session id=5 tabs=101"}, "tab 101: an id in use"},
+			{.Fixture_Bad, {"fixture session id=5 tabs=51,52 panes=51|7"}, "no tab 7 of the session's"},
+			{.Fixture_Bad, {"fixture session id=5 id=6 tabs=51"}, "id= twice"},
+		}) {
+			tr_run(tr, {"fixture clear sessions"})
+			run_refusal(t, tr, &hits, r.cls, r.lines, r.want, check_state = false)
+		}
+		tr_stop(tr)
+		testing.expect_value(t, tr_stopped_check(), "")
 	}
-	cases := []Case {
-		{"clean", "", {S, "as panel:101", SET, "show status 101"}, nil},
-		{"unknown caller", "no caller \"contrl\"", {S, "as contrl"}, nil},
-		{"caller without its tab", "no caller \"panel\"", {S, "as panel"}, nil},
-		{"caller with a bad tab", "no caller \"app:x\"", {S, "each app:x > {}"}, nil},
-		{"mod with an unknown cap", "no caller \"mod:m:display,dsplay\"", {S, "as mod:m:display,dsplay"}, nil},
-		{"never written", "never \"Pick\": written", {S, "never Pick", "as panel:101", SET}, nil},
-		{"never in a file", "in workspace.json", {"fixture home", "fixture workspace", `never "attention"`, `> {"type":"set_sidebar_view","view":"attention"}`}, nil},
-		{"unknown fixture", "no fixture nonsense", {"fixture nonsense"}, nil},
-		{"unknown check", "no check nonsense", {"check nonsense"}, nil},
-		{"unknown show", "no show nonsense", {"show nonsense"}, nil},
-		{"unknown set", "no set nonsense", {"set nonsense"}, nil},
-		{"set an unknown field", "no field nonsense", {"set layout.nonsense 1"}, nil},
-		{"set a bool to yes", "not true or false", {"set layout.left_open yes"}, nil},
-		{"set a float to a word", "not a number: wide", {"set layout.left_width wide"}, nil},
-		{"set an integer to a word", "not a number: x", {"set current_session x"}, nil},
-		{"set bridge sideways", "set bridge up|down|full", {"set bridge sideways"}, nil},
-		{"indented line", "an indented line", {S, `  > {"type":"set_sidebar_view","view":"attention"}`}, nil},
-		{"unknown verb", "unknown line: frobnicate", {"frobnicate"}, nil},
-		{"each without >", "each C1 C2", {"each ui control {}"}, nil},
-		{"bad number", "not a number: \"abc\"", {"fixture session id=abc tabs=1"}, nil},
-		{"age without a unit", "an age is N", {"fixture session id=5 tabs=1:waiting:30"}, nil},
-		{"unknown tab state", "no state wating", {"fixture session id=5 tabs=1:wating"}, nil},
-		{"no tabs=", "session: no tabs=", {"fixture session id=5"}, nil},
-		{"set centre short", "set centre W H SCALE", {"set centre 100 2"}, nil},
-		{"set centre not a number", "set centre W H SCALE", {"set centre 100 x 1"}, nil},
-		{"home not 1", "session: home=1", {"fixture session id=10 tabs=101:pi.idle home=yes"}, nil},
-		{"$pane of no tab", "$pane(TAB)", {S, `> {"type":"focus_pane","pane":$pane(999)}`}, nil},
-		{"$split of a lone pane", "$split(TAB)", {S, `> {"type":"set_split","split":$split(101),"ratio":0.5}`}, nil},
-		{"set exited with no tab", "set exited TAB", {"set exited"}, nil},
-		{"show snapshot with no path", "show snapshot PATH..", {"show snapshot"}, nil},
-		{"set exited of no tab", "set exited: no tab 999", {S, "set exited 999"}, nil},
-		{"control bound to no tab", "no caller \"control:999\"", {S, "as control:999"}, nil},
-		{"control bound to a word", "no caller \"control:x\"", {S, "as control:x"}, nil},
-		{"show snapshot of a missing path", "show snapshot: no open_sessions.0.nonsense (<missing>)", {S, "show snapshot open_sessions.0.title open_sessions.0.nonsense"}, nil},
-		{"$sent before anything was sent", "$sent(prompt): nothing sent yet", {S, "as internal", `> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}`}, nil},
-		{"$sent of no stub", "$sent(STUB)", {S, "as internal", `> {"type":"bridge_done","request_id":$sent(nope),"ok":true}`}, nil},
-		{"$keep of a name not kept", "$keep(nope): not kept", {S, `> {"type":"focus_pane","pane":$keep(nope)}`}, nil},
-		{"keep with no text", "keep NAME TEXT", {"keep x"}, nil},
-		{"panes= with another session's tab first", "no tab 101 of the session's", {S, "fixture session id=5 tabs=51,52 panes=101|52"}, nil},
-		{"a fixture tab id in use", "tab 101: an id in use", {S, "fixture session id=5 tabs=101"}, nil},
-		{"two tabs with one id", "tab 101 twice", {S, "fixture session id=5 tabs=51"}, proc(tr: ^Tr) {
-			s := find_session(5)
-			s.tabs[0].id = 101 // what no fixture makes: the check finds it
-			tr_run(tr, {"check panes"})
-			s.tabs[0].id = 51
+
+	// 2. Isolated lifecycle, golden-update, never/mask, $last, check, and replica-damage cases.
+	Iso :: struct {cls: Class, want: string, lines: []string, hook: proc(tr: ^Tr)}
+	for c in ([]Iso{
+		{.Clean, "", {S, "as panel:101", SET, "show status 101"}, nil},
+		{.Never, `never "Pick": written`, {S, "never Pick", "as panel:101", SET}, nil},
+		{.Never, "in workspace.json", {"fixture home", "fixture workspace", `never "attention"`, `> {"type":"set_sidebar_view","view":"attention"}`}, nil},
+		{.Never, `never "attention": in the reply`, {`> {"type":"set_sidebar_view","view":"attention"}`, "reply nothing", "never attention", `> {"type":"get_state"}`}, nil},
+		{.Never, `never "Secret-1": hidden by a mask`, {S, "mask n Secret-[0-9]", "never Secret-1", "set session:10.title Secret-1"}, nil},
+		{.Never, `never "Secret-1": hidden by a mask`, {"fixture home", "fixture file a.txt Secret-1", "mask n Secret-[0-9]", "never Secret-1", "show file a.txt"}, nil},
+		{.Expand_Bad, "$HOME before fixture home", {"fixture project id=1 cwd=$HOME/p"}, nil},
+		{.Expand_Bad, "$last(nothing): no such field", {`> {"type":"get_state"}`, `> {"type":"set_sidebar_view","view":$last(nothing)}`}, nil},
+		{.Expand_Bad, "$last(version): the last reply had no data", {`> {"type":"get_state"}`, `> {"type":"set_sidebar_view","view":"projects"}`, `> {"type":"set_sidebar_view","view":$last(version)}`}, nil},
+		{.Directive, "raw nothing.here: no field written there", {"raw nothing.here"}, nil},
+		{.Set_Bad, "set ledger fail|ok", {"set ledger fail", "set ledger sideways"}, nil},
+		{.Set_Bad, "no such mod", {"fixture home", "fixture notes", "fixture mods", "set mod:nope.use_count 1"}, nil},
+		{.Check_Bad, "tab 101 twice", {S, "fixture session id=5 tabs=51"}, proc(tr: ^Tr) {
+			s := find_session(5); s.tabs[0].id = 101; tr_run(tr, {"check panes"}); s.tabs[0].id = 51
 		}},
-		{"panes= with a tab not there", "no tab 7 of the session's", {"fixture session id=5 tabs=51,52 panes=51|7"}, nil},
-		{"panes broken", "panes of session 10", {S}, proc(tr: ^Tr) {
-			state.open_sessions[0].focused_pane = 999
-			tr_run(tr, {"check panes"})
-			state.open_sessions[0].focused_pane = state.open_sessions[0].panes[0].id
+		{.Check_Bad, "panes of session 10", {S}, proc(tr: ^Tr) {
+			state.open_sessions[0].focused_pane = 999; tr_run(tr, {"check panes"}); state.open_sessions[0].focused_pane = state.open_sessions[0].panes[0].id
 		}},
-		{"$rep without a number", "$rep(N,TEXT)", {`> {"type":"action_items.set","tab_id":101,"items":[$rep(x,{"id":"a"})]}`}, nil},
-		{"$rep with ) inside", "$rep(N,TEXT)", {S, "as panel:101", `> {"type":"action_items.set","tab_id":101,"items":[$rep(2,{"id":"ai-%d","title":"(a)","mode":"open"})]}`}, nil},
-		{"fixture with a key it does not take", "no key titel=", {"fixture session id=5 titel=Hello tabs=51:pi.working"}, nil},
-		{"machine with a key it does not take", "no key staus=", {"fixture machine no=3 name=nuc staus=offline"}, nil},
-		{"fixture with an extra word", "1 words, it takes 0", {"fixture session id=5 tabs=51:pi.working extra"}, nil},
-		{"check with an extra word", "2 words, it takes 0", {"check attention_counts junk more"}, nil},
-		{"show with an extra word", "2 words, it takes 1", {S, "show status 101 102"}, nil},
-		{"a key twice", "id= twice", {"fixture session id=5 id=6 tabs=51"}, nil},
-		{"a quote left open", "a quote left open", {S, `set session:10.title "unterminated`}, nil},
-		{"a quoted word that is not one", "not one quoted text", {S, `set session:10.title "a"b`}, nil},
-		{"set PATH with a k=", "no set layout.left_width", {"set layout.left_width w=1"}, nil},
-		{"something after the JSON", "something after the JSON: trailing", {`> {"type":"set_sidebar_view","view":"projects"} trailing`}, nil},
-		{"raw never written", "raw nothing.here: no field written there", {"raw nothing.here"}, nil},
-		{"raw with no path", "raw PATH", {"raw"}, nil},
-		{"$HOME before a fixture home", "$HOME before fixture home", {"fixture project id=1 cwd=$HOME/p"}, nil},
-		{"$last of a field the reply lacks", "$last(nothing): no such field", {`> {"type":"get_state"}`, `> {"type":"set_sidebar_view","view":$last(nothing)}`}, nil},
-		{"mask with no regex", "mask NAME REGEX", {"mask bak"}, nil},
-		{"never in a reply reply does not write", "never \"attention\": in the reply", {`> {"type":"set_sidebar_view","view":"attention"}`, "reply nothing", "never attention", `> {"type":"get_state"}`}, nil},
-		{"a home fixture without a home", "dir PATH: under a fixture home", {"fixture dir x"}, nil},
-		{"link without a target", "link PATH TARGET", {"fixture home", "fixture link x"}, nil},
-		{"set ledger sideways", "set ledger fail|ok", {"set ledger sideways"}, nil},
-		{"show claude_agent of no role", "a built-in role", {"show claude_agent nobody"}, nil},
-		{"never hidden by a mask in a stream line", "never \"Secret-1\": hidden by a mask", {S, "mask n Secret-[0-9]", "never Secret-1", "set session:10.title Secret-1"}, nil},
-		{"never hidden by a mask in show file", "never \"Secret-1\": hidden by a mask", {"fixture home", "fixture file a.txt Secret-1", "mask n Secret-[0-9]", "never Secret-1", "show file a.txt"}, nil},
-		{"$last after a reply with no data", "$last(version): the last reply had no data", {`> {"type":"get_state"}`, `> {"type":"set_sidebar_view","view":"projects"}`, `> {"type":"set_sidebar_view","view":$last(version)}`}, nil},
-		{"set ledger fail, then a mistake", "set ledger fail|ok", {"set ledger fail", "set ledger sideways"}, nil},
-		{"file n=N without a placeholder", "PATH with a %d", {"fixture home", "fixture file a.md x n=3"}, nil},
-		{"rm outside the home", "rm PATH: under a fixture home", {"fixture home", "fixture rm ../x"}, nil},
-		{"rm what is not there", "rm nothing: not there", {"fixture home", "fixture rm nothing"}, nil},
-		{"rm an absolute path", "rm PATH: under a fixture home", {"fixture home", "fixture rm /tmp/x"}, nil},
-		{"show file outside the home", "show file PATH: under a fixture home", {"fixture home", "show file a/../../x"}, nil},
-		{"set a field of no mod", "no such mod", {"fixture home", "fixture notes", "fixture mods", "set mod:nope.use_count 1"}, nil},
-		{"set a field of no project", "no such project", {"set project:9.missing true"}, nil},
-		{"a mod's token when it has none", "no caller \"mod:ghost:token\"", {"as mod:ghost:token"}, nil},
-		{"replica refuses a delta", "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {})}},
-		{"duplicate tab IDs hide misplaced action items", "REPLICA DUPLICATE: panels:101", {S + ",101", "as panel:101", SET}, nil},
-		{"replica writes a section back differently", "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
-			names := []string{"view"}
+		{.Replica_Bad, "REPLICA REFUSED", {S}, proc(tr: ^Tr) {tr_replica_check(tr, "not json", {})}},
+		{.Replica_Bad, "REPLICA DUPLICATE: panels:101", {S + ",101", "as panel:101", SET}, nil},
+		{.Replica_Bad, "REPLICA DIFFERS: view", {S}, proc(tr: ^Tr) {
 			delta := strings.concatenate({`{"v":1,"type":"state.delta","version":`, fmt.tprint(state.version), `,"sections":{"view":{"focus_widget":"zzz"}}}`}, context.temp_allocator)
-			tr_replica_check(tr, delta, names)
+			tr_replica_check(tr, delta, {"view"})
 		}},
-		{"replica damaged where no delta went", "REPLICA DIFFERS at the end: view", {S}, proc(tr: ^Tr) {tr.replica.sidebar.view = .Attention}},
-	}
-	for c in cases {
-		tr: Tr
-		context.allocator = tr_begin(&tr, t)
+		{.Replica_Bad, "REPLICA DIFFERS at the end: view", {S}, proc(tr: ^Tr) {tr.replica.sidebar.view = .Attention}},
+	}) {
+		tr, alloc := tr_open(t); context.allocator = alloc
 		tr.root = root
-		tr_run(&tr, c.lines)
-		if c.hook != nil do c.hook(&tr)
-		tr_run(&tr, {"show fleet"}) // a line after the failure still runs
-		ok, msg := tr_finish(&tr, "cmd", "self")
-		testing.expectf(t, ledger_write_fail_hook == nil, "%s: the ledger writes again after the script", c.name)
+		tr_run(tr, c.lines)
+		if c.hook != nil do c.hook(tr)
+		tr_run(tr, {"show fleet"})
+		ok, msg := tr_finish(tr, "cmd", "self")
+		testing.expect_value(t, tr_stopped_check(), "")
 		out := strings.to_string(tr.out)
 		golden, _ := os.read_entire_file(fmt.tprintf("%s/tests/cmd/self.golden", root), context.temp_allocator)
 		run, _ := os.read_entire_file(fmt.tprintf("%s/build/cmd/self.out", root), context.temp_allocator)
-		testing.expectf(t, len(golden) > 0 && string(golden) == string(run), "%s: the update wrote the golden", c.name)
+		testing.expectf(t, len(golden) > 0 && string(golden) == string(run), "%v: update wrote golden", c.cls)
 		os.remove(fmt.tprintf("%s/tests/cmd/self.golden", root))
-		testing.expectf(t, strings.contains(out, "need="), "%s: the lines after it ran:\n%s", c.name, out)
-		if c.name == "clean" do testing.expectf(t, ok && tr.failures == 0, "clean: %s", msg)
-		else do testing.expectf(t, !ok && tr.failures > 0 && strings.contains(msg, c.want), "%s: not reported as %q:\n%s", c.name, c.want, out)
+		testing.expectf(t, strings.contains(out, "need="), "%v: line after it ran:\n%s", c.cls, out)
+		if c.cls == .Clean do testing.expectf(t, ok && tr.failures == 0, "clean: %s", msg)
+		else do testing.expectf(t, !ok && tr.failures > 0 && strings.contains(msg, c.want), "%v: want %q:\n%s", c.cls, c.want, out)
+		hits[c.cls] += 1
 	}
-	// what a field set cannot write is refused, not written wrong
-	cs: cstring
-	wide: i128
-	testing.expect(t, tr_assign(&cs, type_info_of(cstring), "x") != "" && cs == nil, "a cstring")
-	testing.expect(t, tr_assign(&wide, type_info_of(i128), "1") != "" && wide == 0, "an i128")
+
+	// 3. Direct edge matrices: tr_under_home path-jail & tr_assign unsupported types (unchanged on refusal).
+	for p in ([]string{"", "/tmp/x", "../x", "a/../../x"}) do testing.expect(t, !tr_under_home(p), p)
+	testing.expect(t, tr_under_home("ok/a.txt"))
+	cs: cstring; wide: i128; half: f16; agg: struct {a: int}
+	refused := int(tr_assign(&cs, type_info_of(cstring), "x") != "" && cs == nil) +
+		int(tr_assign(&wide, type_info_of(i128), "1") != "" && wide == 0) +
+		int(tr_assign(&half, type_info_of(f16), "1.5") != "" && half == 0) +
+		int(tr_assign(&agg, type_info_of(type_of(agg)), "1") != "" && agg.a == 0)
+	testing.expect_value(t, refused, 4)
+	for cls in Class do testing.expectf(t, hits[cls] > 0, "failure class %v never fired", cls)
 }
 
-// fixture rm removes a file, a link (never what it points at) and a folder with all in it.
+// Clocks (ns/ms/s, TR_CLOCK_WINDOW/RUN edges, shift-invariance, slow-run age invariance) and
+// tr_diff (clock `(changed)`, raw glob hits, list-element folding, identity & add/remove round-trip).
 @(test)
-cmd_harness_rm :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	tr_run(&tr, {"fixture home", "fixture file a.txt x", "fixture file d/in.txt y", "fixture file keep/k.txt z", "fixture link l $HOME/keep"})
-	tr_run(&tr, {"fixture rm a.txt", "fixture rm l", "fixture rm d"})
-	there :: proc(p: string) -> bool {
-		st: posix.stat_t
-		return posix.lstat(fmt.ctprintf("%s", p), &st) == .OK
-	}
-	testing.expect(t, !there(fmt.tprintf("%s/a.txt", tr.home)) && !there(fmt.tprintf("%s/l", tr.home)) && !there(fmt.tprintf("%s/d", tr.home)), "a file, a link and a folder removed")
-	testing.expect(t, os.is_file(fmt.tprintf("%s/keep/k.txt", tr.home)), "what the link pointed at stays")
-	testing.expect_value(t, tr.failures, 0)
-}
-
-// What the core's harness grew for the mods' and archive's scripts does what it says, checked where
-// a golden update cannot take a mistake: the mod: and project: paths, the fixtures' tr_disk, a
-// symlink's @ line and the mod:ID:token caller (the areas' own rows: cmd_harness_mods,
-// cmd_harness_archive).
-@(test)
-cmd_harness_core_rows :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","init_lua":"return 1"}`
-	tr_run(&tr, {"fixture home", "fixture notes", "fixture mods", "fixture project id=3 label=p cwd=$HOME/p", "fixture project id=7 label=q cwd=$HOME/q", "as control", PROPOSE})
-	testing.expectf(t, tr.failures == 0 && mod_host.mods["m1"] != nil, "%s", strings.to_string(tr.out))
-
-	tr_run(&tr, {"set mod:m1.use_count 7", "set project:7.missing true"})
-	testing.expect(t, mod_host.mods["m1"].use_count == 7 && find_project(7).missing && !find_project(3).missing, "mod: and project: paths")
-
-	// a file fixture's edit is seen by the next command at once (the skills' snapshot read again;
-	// on its own it looks at a skill's file at most every 2 s)
-	tr_run(&tr, {"as ui", "reply skills[*].description", `fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: first\nstatus: active\nversion: 1\n---\nbody\n"`, `> {"type":"skill_list"}`})
-	tr_run(&tr, {`fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: second\nstatus: active\nversion: 1\n---\nbody\n"`})
-	mark := len(tr.out.buf)
-	tr_run(&tr, {`> {"type":"skill_list"}`})
-	testing.expectf(t, strings.contains(string(tr.out.buf[mark:]), `"second"`), "%s", string(tr.out.buf[mark:]))
-
-	// a symlink's line: where it points, whole (macOS's longest, 1023 bytes), never followed
-	long := strings.repeat("a/", 511, context.temp_allocator)
-	long = fmt.tprintf("%sb", long)
-	posix.symlink(fmt.ctprintf("%s", long), fmt.ctprintf("%s/l1", tr.home))
-	lines: [dynamic]string
-	tr_files(&tr, &lines)
-	testing.expectf(t, len(lines) == 1 && lines[0] == fmt.tprintf("@ l1 -> %s", long), "%v", lines)
-	_, ok := tr_link_target(fmt.tprintf("%s/data/mod-state.json", tr.home))
-	testing.expect(t, !ok, "a file that is not a link: no target")
-
-	// mod:ID:token: the token the mods' host minted for the mod; revoked, still that one
-	host_tok, has_tok := socket_mod_token_id_for_test("m1")
-	c, cok := tr_caller(&tr, "mod:m1:token")
-	testing.expect(t, has_tok && cok && c.mod_token_id == host_tok && c.mod_caps == MOD_CAPS_ALL, "the host's token")
-	socket_revoke_mod_token("m1")
-	c, cok = tr_caller(&tr, "mod:m1:token")
-	_, alive := socket_mod_token_live(c.mod_token_id)
-	testing.expect(t, cok && c.mod_token_id == host_tok && !alive, "revoked: the same token, refused")
-	testing.expect_value(t, tr.failures, 0)
-}
-
-// A clock reads relative to the script's start: a fixture's age exactly however slow the run, what
-// the product stamped as <now>; seconds and milliseconds too, in the window only; raw PATH exempts
-// a field; one that moved within the same text says so.
-@(test)
-cmd_harness_clocks :: proc(t: ^testing.T) {
-	now := time.now()
-	n := now._nsec
+cmd_harness_clocks_and_diff :: proc(t: ^testing.T) {
+	now := time.now(); n := now._nsec
 	ns :: proc(x: i64) -> string {return fmt.tprint(x)}
 	DAY :: i64(24 * time.Hour)
-	testing.expect_value(t, tr_render(now, ns(n)), "<now>")
-	testing.expect_value(t, tr_render(now, ns(n + i64(9 * time.Minute))), "<now>") // stamped while the script ran
-	testing.expect_value(t, tr_render(now, ns(n + i64(11 * time.Minute))), "<now+11m>")
-	testing.expect_value(t, tr_render(now, ns(n - i64(3 * time.Minute))), "<now-3m>")
-	testing.expect_value(t, tr_render(now, ns(n - 1)), "<now>")
-	testing.expect_value(t, tr_render(now, ns(n + i64(2 * time.Hour))), "<now+2h>")
-	testing.expect_value(t, tr_render(now, ns(n - i64(90 * time.Second))), "<now-90s>")
-	testing.expect_value(t, tr_render(now, ns(n - 399 * DAY)), "<now-9576h>")
-	testing.expect_value(t, tr_render(now, ns(n - 401 * DAY)), ns(n - 401 * DAY))
-	s, ms := n / 1_000_000_000, n / 1_000_000 // what the product writes in seconds, in ms
-	testing.expect_value(t, tr_render(now, ns(s)), "<now:s>")
-	testing.expect_value(t, tr_render(now, ns(s - 3600)), "<now-1h:s>")
-	testing.expect_value(t, tr_render(now, ns(s + 399 * 86400)), "<now+9576h:s>")
-	testing.expect_value(t, tr_render(now, ns(s - 401 * 86400)), ns(s - 401 * 86400))
-	testing.expect_value(t, tr_render(now, ns(ms)), "<now:ms>")
-	testing.expect_value(t, tr_render(now, ns(ms - 90_000)), "<now-90s:ms>")
-	testing.expect_value(t, tr_render(now, ns(ms + 401 * 86_400_000)), ns(ms + 401 * 86_400_000))
-	testing.expect_value(t, tr_render(now, "800"), "800")
-	testing.expect_value(t, tr_render(now, `"x"`), `"x"`)
+	s, ms := n / 1_000_000_000, n / 1_000_000
 
-	tr := Tr{now = now}
-	append(&tr.raws, Tr_Raw{path = "x.h*"})
-	defer delete(tr.raws)
-	lines: [dynamic]string
-	defer delete(lines)
-	old, cur := make(map[string]string, context.temp_allocator), make(map[string]string, context.temp_allocator)
-	old["x.a"], old["x.b"] = ns(n - 1000), "800"
-	// a second's and a ms's stamp rewritten a moment later, and one in seconds going back: written
-	old["x.s"], old["x.ms"], old["x.back"] = ns(s), ns(ms), ns(s)
-	cur["x.a"], cur["x.b"], cur["x.c"], cur["x.hash"], cur["x.s"], cur["x.ms"], cur["x.back"] = ns(n), ns(n), "0", ns(s), ns(s + 1), ns(ms + 1), ns(s - 1)
-	tr_diff(&tr, &lines, "~ ", old, cur)
-	slice.sort(lines[:])
-	testing.expectf(t, slice.equal(lines[:], []string{"~ x.a = <now> (changed)", "~ x.b = <now>", "~ x.back = <now-1s:s>", "~ x.c = 0", fmt.tprintf("~ x.hash = %d", s), "~ x.ms = <now:ms> (changed)", "~ x.s = <now:s> (changed)"}), "%v", lines)
-	testing.expect_value(t, tr.raws[0].hits, 1)
-}
-
-// A fixture's age reads the same however long the script took to reach the line that writes it:
-// here the script started 0.6 s before its first line (as after a stall), which the wall clock
-// would write as <now-541s>.
-@(test)
-cmd_harness_slow_run :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	tr.now = time.time_add(tr.now, -600 * time.Millisecond)
-	tr_run(&tr, {"fixture session id=10 tabs=101,102,103:waiting:9m"})
-	_, tab, _ := find_tab(103)
-	testing.expect_value(t, tr_render(time.now(), fmt.tprint(tab.status_since._nsec)), "<now-541s>")
-	// tab 103's fields move to [1]: its since is written
-	tr_run(&tr, {`> {"type":"close_tab","tab_id":102}`, "set tab:103.prog.state working"})
-	out := strings.to_string(tr.out)
-	testing.expectf(t, tr.failures == 0 && strings.contains(out, "~ tabs:10[1].status_since = <now-9m>\n") && strings.contains(out, "~ tabs:10[1].status_since = <now>\n"), "%s", out)
-}
-
-// A set derives (after_change) only when it changed State, as run_command after a command.
-@(test)
-cmd_harness_set_derives :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	tr_run(&tr, {"fixture session id=10 tabs=101:pi.working", "set tab:101.status running"})
-	v := state.version
-	tr_run(&tr, {"set tab:101.status running", "set tab:101.status nonsense", "set bridge down"})
-	testing.expectf(t, state.version == v && tr.failures == 1, "no change, no derivation: version %d -> %d", v, state.version)
-	tr_run(&tr, {"set tab:101.agent idle"})
-	out := strings.to_string(tr.out)
-	testing.expectf(t, state.version == v + 1 && strings.contains(out, "set tab:101.agent idle\n  ~ tabs:10[0].agent = \"idle\"\n  ~ tabs:10[0].status_key = 0\n  ~ tabs:10[0].status_since = <now>\n"), "%s", out)
-}
-
-// reply writes the reply's fields it picks (-GLOB: not those; the first a -GLOB: all others);
-// files the files; mask writes a random name as <NAME>; $last reuses a reply's field; $HOME is the
-// fixture home.
-@(test)
-cmd_harness_reply_files_mask :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	tr_run(&tr, {
-		"fixture home",
-		"fixture workspace",
-		"fixture file b/x.txt \"r123 and r45\"",
-		"mask n r[0-9]+",
-		"files -workspace.json",
-		`> {"type":"set_sidebar_view","view":"attention"}`,
-		"files workspace.json",
-		`> {"type":"set_sidebar_view","view":"projects"}`,
-		"reply sidebar* -sidebar.view",
-		`> {"type":"get_state"}`,
-		`> {"type":"set_sidebar_view","view":$last(sidebar.view)}`,
-		"show file b/none.txt",
-		"show file b/x.txt",
-	})
-	out := strings.to_string(tr.out)
-	before, _, _ := strings.partition(out, "files workspace.json")
-	testing.expectf(t, tr.failures == 0 && strings.contains(out, "@ workspace.json") && !strings.contains(before, "@ workspace.json"), "files: %s", out)
-	testing.expectf(t, strings.contains(out, "  | <n> and <n>\n") && strings.contains(out, "  (no file)\n"), "mask, show file: %s", out)
-	testing.expectf(t, strings.contains(out, "[ui] {\"ok\":true}\n  = sidebar.") && !strings.contains(out, "= sidebar.view "), "reply: %s", out)
-	testing.expectf(t, strings.contains(out, "view\":$last(sidebar.view)}\n  $last(sidebar.view) = \"projects\"\n  [ui] {\"ok\":true}\n"), "$last: %s", out)
-	testing.expect(t, tr_picked({"-x*"}, "y") && !tr_picked({"-x*"}, "xy") && !tr_picked({"x*"}, "y") && tr_picked({"*", "-x*", "xy"}, "xy"), "picks")
-}
-
-// $last(token) is the token the last reply that parked a confirmation gave, whatever replies came
-// since (a used one can be sent again, and is refused); none parked yet, or the last parked only
-// for the user (no token), fails the script. Every token is written <token#N>, N the order the
-// script saw it (a reply's, the one $last uses, one only State holds), so with two parked the
-// golden says which was sent.
-@(test)
-cmd_harness_last_token :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	tr_run(&tr, {
-		"fixture session id=5 title=a tabs=51:pi.idle,52,53,54",
-		"as ui",
-		`> {"type":"close_tab","tab_id":51,"confirm":$last(token)}`,
-		`> {"type":"set_close_confirm","tab_kind":"shell","rule":"always"}`,
-		`> {"type":"close_tab","tab_id":52}`,
-		`> {"type":"close_tab","tab_id":53}`,
-		`> {"type":"close_tab","tab_id":53,"confirm":$last(token)}`,
-		`> {"type":"close_tab","tab_id":53,"confirm":$last(token)}`,
-		"as control",
-		`> {"type":"close_tab","tab_id":54}`,
-		`> {"type":"close_tab","tab_id":54,"confirm":$last(token)}`,
-	})
-	out := strings.to_string(tr.out)
-	re, _ := regex.create("[0-9a-f]{8}-[0-9a-f]{4}")
-	defer regex.destroy(re)
-	_, raw := regex.match_and_allocate_capture(re, out, context.temp_allocator)
-	testing.expectf(t, !raw, "no token written: %s", out)
-	testing.expectf(t, tr.failures == 2 && strings.contains(out, "FAILED: $last(token): no reply parked a confirmation") && strings.contains(out, "FAILED: $last(token): the last reply that parked one gave no token"), "fails: %s", out)
-	// 52 parked <token#1>, 53 <token#2>; the second is the one sent, twice; the first stays parked
-	testing.expectf(t, strings.contains(out, `"needs_confirmation":{"token":"<token#1>"`) && strings.contains(out, `"needs_confirmation":{"token":"<token#2>"`) && strings.count(out, "  $last(token) = \"<token#2>\"\n") == 2, "numbered: %s", out)
-	testing.expectf(t, strings.contains(out, "tabs:5.# = 3") && strings.contains(out, `"by":"user"`), "53 closed once, 54 parked for the user: %s", out)
-	testing.expect(t, len(state.pending_confirmations) == 2 && len(tr.tokens) == 3, "52's and 54's parked; three tokens seen (54's from State)")
-}
-
-// An area's verbs (fixture, set, show, check) are looked up after the core's (one of its own
-// fails as the core's do, a key it does not take too), its stub writes under the line that reached
-// it, and its stop runs at the end. A name the core, an area or the window defines twice fails.
-@(test)
-cmd_harness_areas :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	testing.expect_value(t, tr.failures, 0) // the core's and TR_AREAS' names are each defined once
-	@(static) stopped: bool
-	stopped = false
-	say :: proc(tr: ^Tr, args: []string, _: map[string]string) {
-		if len(args) != 1 do tr_fail(tr, "ping WORD")
-		else do fmt.sbprintf(&tr.out, "  ! pong %s\n", args[0])
+	Clock_Case :: struct {val, want: string, tag: u8} // 1=ns 2=ms 3=s 4=raw/out-of-window
+	tag_hits: [5]int
+	for c in ([]Clock_Case{
+		{ns(n), "<now>", 1}, {ns(n + i64(9 * time.Minute)), "<now>", 1}, {ns(n + i64(11 * time.Minute)), "<now+11m>", 1},
+		{ns(n - i64(3 * time.Minute)), "<now-3m>", 1}, {ns(n - 1), "<now>", 1}, {ns(n + i64(2 * time.Hour)), "<now+2h>", 1},
+		{ns(n - i64(90 * time.Second)), "<now-90s>", 1}, {ns(n - 399 * DAY), "<now-9576h>", 1}, {ns(n - 401 * DAY), ns(n - 401 * DAY), 4},
+		{ns(s), "<now:s>", 3}, {ns(s - 3600), "<now-1h:s>", 3}, {ns(s + 399 * 86400), "<now+9576h:s>", 3}, {ns(s - 401 * 86400), ns(s - 401 * 86400), 4},
+		{ns(ms), "<now:ms>", 2}, {ns(ms - 90_000), "<now-90s:ms>", 2}, {ns(ms + 401 * 86_400_000), ns(ms + 401 * 86_400_000), 4},
+		{"800", "800", 4}, {`"x"`, `"x"`, 4},
+	}) {
+		testing.expect_value(t, tr_render(now, c.val), c.want)
+		tag_hits[c.tag] += 1
 	}
-	area := Tr_Area {
-		tables = {
-			fixtures = []Tr_Verb{{"ping", "loud", 1, say}},
-			sets = []Tr_Verb{{"ping", "", 1, say}},
-			shows = []Tr_Verb{{"ping", "", 1, say}},
-			checks = []Tr_Verb{{"ping", "", 1, say}},
-		},
-		stop = proc(_: ^Tr) {stopped = true},
-	}
-	append(&tr.areas, area)
-	testing.expect_value(t, tr_verbs_twice(&tr), "")
-	tr_run(&tr, {"fixture ping f", "set ping a", "show ping s", "check ping c", "set ping", "fixture ping", "fixture ping x quiet=1", "set nonsense"})
-	out := strings.clone(strings.to_string(tr.out), context.temp_allocator)
-	failures := tr.failures
-	// another area, the core and the window naming one of them again
-	append(&tr.areas, Tr_Area{tables = {sets = []Tr_Verb{{"ping", "", 0, say}}, fixtures = []Tr_Verb{{"session", "", 0, say}}}})
-	twice := tr_verbs_twice(&tr, {checks = []Tr_Verb{{"ping", "", 0, say}}})
-	tr_stop(&tr)
-	for l in ([]string{"fixture ping f\n  ! pong f\n", "set ping a\n  ! pong a\n", "show ping s\n  ! pong s\n", "check ping c\n  ! pong c\n", "set ping\n  FAILED: ping WORD\n", "fixture ping\n  FAILED: ping WORD\n", "FAILED: fixture ping: no key quiet= (it takes: loud)", "FAILED: no set nonsense"}) {
-		testing.expectf(t, strings.contains(out, l), "%q in\n%s", l, out)
-	}
-	testing.expect_value(t, failures, 4)
-	testing.expect_value(t, twice, " fixture session, set ping, check ping")
-	testing.expect(t, stopped, "the area's stop ran")
-}
 
-// A list's new element is one line of every field it has (zero ones too: 0, "" and null stay
-// apart; a list inside it too), a removed one one gone line; a changed field of an element that
-// was there is its own line, as before.
-@(test)
-cmd_harness_elements :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
+	shift_hits := 0
+	for delta in ([]i64{17 * DAY, -53 * DAY, 123 * i64(time.Second)}) {
+		base := time.Time{_nsec = n + delta}
+		testing.expect_value(t, tr_render(base, ns(base._nsec - i64(3 * time.Minute))), "<now-3m>")
+		testing.expect_value(t, tr_render(base, ns(base._nsec / 1_000_000 - 90_000)), "<now-90s:ms>")
+		testing.expect_value(t, tr_render(base, ns(base._nsec / 1_000_000_000 + 7200)), "<now+2h:s>")
+		shift_hits += 1
+	}
+	{
+		tr, alloc := tr_open(t); context.allocator = alloc
+		tr.now = time.time_add(tr.now, -600 * time.Millisecond)
+		tr_run(tr, {"fixture session id=10 tabs=101,102,103:waiting:9m"})
+		_, tab, _ := find_tab(103)
+		testing.expect_value(t, tr_render(time.now(), fmt.tprint(tab.status_since._nsec)), "<now-541s>")
+		tr_run(tr, {`> {"type":"close_tab","tab_id":102}`, "set tab:103.prog.state working"})
+		testing.expectf(t, tr.failures == 0 && tr_check(tr) == "", "slow run failed")
+		tr_expect_all(t, strings.to_string(tr.out), {"~ tabs:10[1].status_since = <now-9m>\n", "~ tabs:10[1].status_since = <now>\n"})
+		tr_stop(tr)
+	}
+
 	fields :: proc(kv: ..string) -> map[string]string {
 		m := make(map[string]string, context.temp_allocator)
 		for i := 0; i + 1 < len(kv); i += 2 do m[kv[i]] = kv[i + 1]
 		return m
 	}
-	old := fields("s.xs.#", "1", "s.xs[0].a", "1", "s.xs[0].b", `""`, "s.ys.#", "1", "s.ys[0]", `"k"`, "s.zs.#", "1", "s.zs[0].n", "0", "s.zs[0].m", `"q"`)
-	cur := fields("s.xs.#", "2", "s.xs[0].a", "2", "s.xs[0].b", `""`, "s.xs[1].a", "0", "s.xs[1].b", `""`, "s.xs[1].c", "null", "s.xs[1].d.#", "1", "s.xs[1].d[0].e", "1", "s.ys.#", "2", "s.ys[0]", `"k"`, "s.ys[1]", `"m"`, "s.zs.#", "0")
+	diff_sorted :: proc(tr: ^Tr, old, cur: map[string]string) -> []string {
+		ls := make([dynamic]string, context.temp_allocator)
+		tr_diff(tr, &ls, "~ ", old, cur)
+		slice.sort(ls[:])
+		return ls[:]
+	}
+	tr := Tr{now = now}
+	append(&tr.raws, Tr_Raw{path = "x.h*"}); defer delete(tr.raws)
+	got_clk := diff_sorted(&tr, fields("x.a", ns(n - 1000), "x.b", "800", "x.s", ns(s), "x.ms", ns(ms), "x.back", ns(s)),
+		fields("x.a", ns(n), "x.b", ns(n), "x.c", "0", "x.hash", ns(s), "x.s", ns(s + 1), "x.ms", ns(ms + 1), "x.back", ns(s - 1)))
+	testing.expectf(t, slice.equal(got_clk, []string{"~ x.a = <now> (changed)", "~ x.b = <now>", "~ x.back = <now-1s:s>", "~ x.c = 0", fmt.tprintf("~ x.hash = %d", s), "~ x.ms = <now:ms> (changed)", "~ x.s = <now:s> (changed)"}) && tr.raws[0].hits == 1, "%v", got_clk)
+
+	old_el := fields("s.xs.#", "1", "s.xs[0].a", "1", "s.xs[0].b", `""`, "s.ys.#", "1", "s.ys[0]", `"k"`, "s.zs.#", "1", "s.zs[0].n", "0", "s.zs[0].m", `"q"`)
+	cur_el := fields("s.xs.#", "2", "s.xs[0].a", "2", "s.xs[0].b", `""`, "s.xs[1].a", "0", "s.xs[1].b", `""`, "s.xs[1].c", "null", "s.xs[1].d.#", "1", "s.xs[1].d[0].e", "1", "s.ys.#", "2", "s.ys[0]", `"k"`, "s.ys[1]", `"m"`, "s.zs.#", "0")
+	testing.expect(t, slice.equal(diff_sorted(&tr, old_el, cur_el), []string{`~ s.xs.# = 2`, `~ s.xs[0].a = 2`, `~ s.xs[1] = {a = 0, b = "", c = null, d.# = 1, d[0].e = 1}`, `~ s.ys.# = 2`, `~ s.ys[1] = "m"`, `~ s.zs.# = 0`, `~ s.zs[0] gone`}), "element diff")
+	testing.expect_value(t, len(diff_sorted(&tr, cur_el, cur_el)), 0)
+	base_el, plus_el := fields("s.xs.#", "0"), fields("s.xs.#", "1", "s.xs[0].a", "7", "s.xs[0].b", `""`)
+	testing.expect(t, slice.equal(diff_sorted(&tr, base_el, plus_el), []string{`~ s.xs.# = 1`, `~ s.xs[0] = {a = 7, b = ""}`}) && slice.equal(diff_sorted(&tr, plus_el, base_el), []string{`~ s.xs.# = 0`, `~ s.xs[0] gone`}), "add/remove round-trip")
+	testing.expect(t, tag_hits[1] > 0 && tag_hits[2] > 0 && tag_hits[3] > 0 && tag_hits[4] > 0 && shift_hits == 3, "sometimes witnesses")
+}
+
+// Filesystem fixtures (rm file/symlink/dir, 1023-byte symlink @ line, tr_disk live skill refresh),
+// entity set paths & derivation-only-on-change laws, mod:ID:token revocation, files/reply/mask/$last,
+// and tr_picked algebraic glob laws.
+@(test)
+cmd_harness_files_masks_and_state :: proc(t: ^testing.T) {
+	tr, alloc := tr_open(t); context.allocator = alloc
+	hits: struct {rm, symlink_max, set_noop, set_refused, set_mutated, disk_refresh, mod_token, mask_reply, pick_laws: int}
+
+	tr_run(tr, {
+		"fixture home", "fixture file a.txt x", "fixture file d/in.txt y", "fixture file keep/k.txt z", "fixture link l $HOME/keep",
+		"fixture rm a.txt", "fixture rm l", "fixture rm d",
+		"fixture workspace", "fixture file b/x.txt \"r123 and r45\"", "mask n r[0-9]+",
+		"files -workspace.json", `> {"type":"set_sidebar_view","view":"attention"}`,
+		"files workspace.json", `> {"type":"set_sidebar_view","view":"projects"}`,
+		"reply sidebar* -sidebar.view", `> {"type":"get_state"}`, `> {"type":"set_sidebar_view","view":$last(sidebar.view)}`,
+		"show file b/none.txt", "show file b/x.txt", "reply", "files",
+	})
+	there :: proc(p: string) -> bool {st: posix.stat_t; return posix.lstat(fmt.ctprintf("%s", p), &st) == .OK}
+	testing.expect(t, !there(fmt.tprintf("%s/a.txt", tr.home)) && !there(fmt.tprintf("%s/l", tr.home)) && !there(fmt.tprintf("%s/d", tr.home)) && os.is_file(fmt.tprintf("%s/keep/k.txt", tr.home)), "rm preserved link target")
+	out := strings.to_string(tr.out)
+	before, _, _ := strings.partition(out, "files workspace.json")
+	testing.expect(t, tr.failures == 0 && !strings.contains(before, "@ workspace.json") && !strings.contains(out, "= sidebar.view "), "files/reply exclusions")
+	tr_expect_all(t, out, {"@ workspace.json", "  | <n> and <n>\n", "  (no file)\n", "[ui] {\"ok\":true}\n  = sidebar.", "view\":$last(sidebar.view)}\n  $last(sidebar.view) = \"projects\"\n  [ui] {\"ok\":true}\n"})
+	hits.rm += 1; hits.mask_reply += 1
+
+	PROPOSE :: `> {"type":"mod_propose","id":"m1","manifest_toml":"id = \"m1\"\nversion = \"1.0.0\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n","init_lua":"return 1"}`
+	tr_run(tr, {"fixture notes", "fixture mods", "fixture project id=3 label=p cwd=$HOME/p", "fixture project id=7 label=q cwd=$HOME/q", "as control", PROPOSE, "set mod:m1.use_count 7", "set project:7.missing true"})
+	testing.expect(t, tr.failures == 0 && mod_host.mods["m1"] != nil && mod_host.mods["m1"].use_count == 7 && find_project(7).missing && !find_project(3).missing, "mod:/project: paths")
+
+	tr_run(tr, {"as ui", "reply skills[*].description", `fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: first\nstatus: active\nversion: 1\n---\nbody\n"`, `> {"type":"skill_list"}`, `fixture file notes/skills/s1/SKILL.md "---\nname: s1\ndescription: second\nstatus: active\nversion: 1\n---\nbody\n"`})
+	mark := len(tr.out.buf)
+	tr_run(tr, {`> {"type":"skill_list"}`})
+	testing.expectf(t, strings.contains(string(tr.out.buf[mark:]), `"second"`), "%s", string(tr.out.buf[mark:]))
+	hits.disk_refresh += 1
+
+	long := fmt.tprintf("%sb", strings.repeat("a/", 511, context.temp_allocator))
+	posix.symlink(fmt.ctprintf("%s", long), fmt.ctprintf("%s/l1", tr.home))
 	lines := make([dynamic]string, context.temp_allocator)
-	tr_diff(&tr, &lines, "~ ", old, cur)
-	slice.sort(lines[:])
-	want := []string{`~ s.xs.# = 2`, `~ s.xs[0].a = 2`, `~ s.xs[1] = {a = 0, b = "", c = null, d.# = 1, d[0].e = 1}`, `~ s.ys.# = 2`, `~ s.ys[1] = "m"`, `~ s.zs.# = 0`, `~ s.zs[0] gone`}
-	testing.expectf(t, slice.equal(lines[:], want), "%#v", lines)
+	tr_files(tr, &lines)
+	_, ok := tr_link_target(fmt.tprintf("%s/data/mod-state.json", tr.home))
+	testing.expectf(t, len(lines) == 1 && lines[0] == fmt.tprintf("@ l1 -> %s", long) && !ok, "%v", lines)
+	hits.symlink_max += 1
+
+	host_tok, has_tok := socket_mod_token_id_for_test("m1")
+	c, cok := tr_caller(tr, "mod:m1:token")
+	testing.expect(t, has_tok && cok && c.mod_token_id == host_tok && c.mod_caps == MOD_CAPS_ALL, "host token")
+	socket_revoke_mod_token("m1")
+	c, cok = tr_caller(tr, "mod:m1:token")
+	_, alive := socket_mod_token_live(c.mod_token_id)
+	testing.expect(t, cok && c.mod_token_id == host_tok && !alive, "revoked token stays same and refused")
+	hits.mod_token += 1
+
+	tr_run(tr, {"fixture session id=10 tabs=101:pi.working", "set tab:101.status running"})
+	testing.expect_value(t, tr_check(tr), "")
+	v := state.version
+	tr_run(tr, {"set tab:101.status running", "set bridge down"})
+	testing.expect(t, state.version == v && tr.failures == 0, "noop set bumped version"); hits.set_noop += 1
+	tr_run(tr, {"set tab:101.status nonsense"})
+	testing.expect(t, state.version == v && tr.failures == 1, "refused set bumped version"); hits.set_refused += 1
+	mark = len(tr.out.buf)
+	tr_run(tr, {"set tab:101.agent idle"})
+	testing.expect(t, state.version == v + 1 && strings.contains(string(tr.out.buf[mark:]), "set tab:101.agent idle\n  ~ tabs:10[0].agent = \"idle\"\n  ~ tabs:10[0].status_key = 0\n  ~ tabs:10[0].status_since = <now>\n"), "mutating set derived")
+	hits.set_mutated += 1
+
+	Pick :: struct {globs: []string, s: string, want: bool}
+	for pc in ([]Pick{{{"-x*"}, "y", true}, {{"-x*"}, "xy", false}, {{"x*"}, "y", false}, {{"*", "-x*", "xy"}, "xy", true}, {{"*", "-x*", "xy", "-xy"}, "xy", false}}) {
+		testing.expect_value(t, tr_picked(pc.globs, pc.s), pc.want)
+		testing.expect(t, tr_picked(slice.concatenate([][]string{pc.globs, {pc.s}}, context.temp_allocator), pc.s), "trailing include wins")
+		testing.expect(t, !tr_picked(slice.concatenate([][]string{pc.globs, {fmt.tprintf("-%s", pc.s)}}, context.temp_allocator), pc.s), "trailing exclude wins")
+		hits.pick_laws += 1
+	}
+	testing.expect(t, hits.rm > 0 && hits.symlink_max > 0 && hits.set_noop > 0 && hits.set_refused > 0 && hits.set_mutated > 0 && hits.disk_refresh > 0 && hits.mod_token > 0 && hits.mask_reply > 0 && hits.pick_laws == 5, "sometimes witnesses")
 }
 
-// An internal command (bridge_done) parses for `as internal` only; the stubs write what reaches
-// the bridge: a pushed comment, Send now's prompt (refused while the queue is full); $sent(prompt)
-// answers it and $sent(attach) reports the last attachment; keep and $keep hold a created id;
-// a control caller bound to a tab may not send its own session's comments; `set exited` is
-// tab_exited; `show snapshot` reads get_state's fields.
+// Confirmation token redaction & $last(token) replay/user-only refusal, internal command parser
+// isolation, bridge stubs ($sent, keep/$keep, bound control:TAB, set exited, show snapshot), Home
+// pinned views, set centre room check, $pane/$split, and a step-checked pane/replica trace.
 @(test)
-cmd_harness_internal_and_stubs :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	tr_run(&tr, {"fixture comments_bridge", "fixture session id=10 title=alpha tabs=101:pi.idle,102:browser", "fixture session id=20 tabs=201:pi.idle", "as ui", `> {"type":"bridge_done","request_id":1,"ok":true}`, "as internal",
-		`> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"hi $sentence"}`, "set bridge full", "as ui", `> {"type":"comments_send_now","session":10}`,
-		"show snapshot open_sessions.0.comments_wait open_sessions.0.id", "set bridge up",
-		"as control:101", `> {"type":"comments_send_now","session":10}`,
-		"as control:201", `> {"type":"comments_send_now","session":10}`, "as internal", `> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}`,
-		`> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"again"}`, "keep again $last(created_id)",
-		"as script", `> {"type":"comment_edit","comment_id":$keep(again),"text":"edited"}`,
-		"as panel:101", `> {"type":"pi.attached","tab_id":101,"attachment_id":$sent(attach)}`,
-		"as internal", `> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"still here"}`, "set exited 101", "show snapshot open_sessions.0.comments_wait"})
-	out := strings.to_string(tr.out)
-	testing.expectf(t, tr.failures == 0, "%s", out)
-	testing.expectf(t, strings.contains(out, "[ui] parse: unknown command bridge_done"), "ui may not send it:\n%s", out)
-	testing.expectf(t, strings.contains(out, "[internal] {\"ok\":true") && strings.contains(out, "! push tab=101 up=true {\"pi.attach\"") && strings.contains(out, `hi $sentence`), "internal added a comment, pushed to the bridge, $sentence kept:\n%s", out)
-	testing.expectf(t, strings.contains(out, "! prompt tab=101 req=2 up=true full=true images=0  \"") && strings.contains(out, "busy, try again"), "a full queue:\n%s", out)
-	testing.expectf(t, strings.contains(out, "open_sessions.0.comments_wait = \n  open_sessions.0.id = 10\n"), "show snapshot, two paths:\n%s", out)
-	testing.expectf(t, strings.contains(out, "[control:101] {\"ok\":false,\"error\":\"a caller cannot act on its own tab\"}\nas control:201\n") && strings.contains(out, "[control:201] {\"ok\":true,\"pending\":true}"), "a bound control caller: not its own session's:\n%s", out)
-	testing.expectf(t, strings.contains(out, `> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}`+"\n  [internal] {\"ok\":true}\n  ~ sessions.open_sessions[0].attach.sending = 0"), "$sent(prompt) answered the prompt:\n%s", out)
-	testing.expectf(t, strings.contains(out, "keep again $last(created_id)\n  $last(created_id) = ") && strings.contains(out, "\"text\":\"edited\"}\n  ! push") && strings.contains(out, "attachment_id\":$sent(attach)}\n  [panel:101] {\"ok\":true}\n"), "keep, $keep, $sent(attach):\n%s", out)
-	testing.expectf(t, strings.contains(out, "set exited 101\n  [internal] {\"ok\":true}\n") && strings.contains(out, "~ tabs:10[0].status = \"exited\"") && strings.contains(out, "comments_wait = pi is not running in this session\n"), "pi exited: they wait:\n%s", out)
+cmd_harness_tokens_stubs_and_panes :: proc(t: ^testing.T) {
+	hits: struct {tokens, internal_gate, bridge_full, bound_control, centre_room, pane_steps: int}
+
+	{
+		tr, alloc := tr_open(t); context.allocator = alloc
+		tr_run(tr, {
+			"fixture session id=5 title=a tabs=51:pi.idle,52,53,54", "as ui",
+			`> {"type":"close_tab","tab_id":51,"confirm":$last(token)}`,
+			`> {"type":"set_close_confirm","tab_kind":"shell","rule":"always"}`,
+			`> {"type":"close_tab","tab_id":52}`, `> {"type":"close_tab","tab_id":53}`,
+			`> {"type":"close_tab","tab_id":53,"confirm":$last(token)}`, `> {"type":"close_tab","tab_id":53,"confirm":$last(token)}`,
+			"as control", `> {"type":"close_tab","tab_id":54}`, `> {"type":"close_tab","tab_id":54,"confirm":$last(token)}`,
+		})
+		out := strings.to_string(tr.out)
+		re, _ := regex.create("[0-9a-f]{8}-[0-9a-f]{4}"); defer regex.destroy(re)
+		_, raw := regex.match_and_allocate_capture(re, out, context.temp_allocator)
+		testing.expect(t, !raw && tr.failures == 2 && tr_check(tr) == "" && strings.count(out, "  $last(token) = \"<token#2>\"\n") == 2 && len(state.pending_confirmations) == 2 && len(tr.tokens) == 3, "token contract")
+		tr_expect_all(t, out, {"FAILED: $last(token): no reply parked a confirmation", "FAILED: $last(token): the last reply that parked one gave no token", `"needs_confirmation":{"token":"<token#1>"`, `"needs_confirmation":{"token":"<token#2>"`, "tabs:5.# = 3", `"by":"user"`})
+		hits.tokens += 1; tr_stop(tr)
+	}
+
+	{
+		tr, alloc := tr_open(t); context.allocator = alloc
+		tr_run(tr, {
+			"fixture comments_bridge", "fixture session id=10 title=alpha tabs=101:pi.idle,102:browser", "fixture session id=20 tabs=201:pi.idle",
+			"as ui", `> {"type":"bridge_done","request_id":1,"ok":true}`,
+			"as internal", `> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"hi $sentence"}`,
+			"set bridge full", "as ui", `> {"type":"comments_send_now","session":10}`,
+			"show snapshot open_sessions.0.comments_wait open_sessions.0.id", "set bridge up",
+			"as control:101", `> {"type":"comments_send_now","session":10}`, "as control:201", `> {"type":"comments_send_now","session":10}`,
+			"as internal", `> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}`,
+			"as ui", `> {"type":"bridge_done","request_id":1,"ok":true}`,
+			"as internal", `> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"again"}`,
+			"keep again $last(created_id)", "as script", `> {"type":"comment_edit","comment_id":$keep(again),"text":"edited"}`,
+			"as panel:101", `> {"type":"pi.attached","tab_id":101,"attachment_id":$sent(attach)}`,
+			"as internal", `> {"type":"comment_add","source":"browser","tab_id":102,"what":"x","text":"still here"}`,
+			"set exited 101", "show snapshot open_sessions.0.comments_wait",
+		})
+		out := strings.to_string(tr.out)
+		testing.expect(t, tr.failures == 0 && tr_check(tr) == "" && strings.count(out, "[ui] parse: unknown command bridge_done") == 2, "internal gate")
+		tr_expect_all(t, out, {
+			"[internal] {\"ok\":true", "! push tab=101 up=true {\"pi.attach\"", `hi $sentence`,
+			"! prompt tab=101 req=2 up=true full=true images=0  \"", "busy, try again",
+			"open_sessions.0.comments_wait = \n  open_sessions.0.id = 10\n",
+			"[control:101] {\"ok\":false,\"error\":\"a caller cannot act on its own tab\"}\nas control:201\n", "[control:201] {\"ok\":true,\"pending\":true}",
+			`> {"type":"bridge_done","request_id":$sent(prompt),"ok":true}` + "\n  [internal] {\"ok\":true}\n  ~ sessions.open_sessions[0].attach.sending = 0",
+			"keep again $last(created_id)\n  $last(created_id) = ", "\"text\":\"edited\"}\n  ! push", "attachment_id\":$sent(attach)}\n  [panel:101] {\"ok\":true}\n",
+			"set exited 101\n  [internal] {\"ok\":true}\n", "~ tabs:10[0].status = \"exited\"", "comments_wait = pi is not running in this session\n",
+		})
+		hits.internal_gate += 1; hits.bridge_full += 1; hits.bound_control += 1; tr_stop(tr)
+	}
+
+	{
+		tr, alloc := tr_open(t); context.allocator = alloc
+		tr_run(tr, {"fixture session id=1 tabs=1:pi.idle,2,3 home=1", "check panes"})
+		if h := find_session(1); h != nil do for a, i in h.tabs do for b in h.tabs[i + 1:] do testing.expectf(t, a.id != b.id, "tab %d twice", a.id)
+		tr_run(tr, {"fixture clear sessions", "fixture session id=10 tabs=101:pi.idle,102,103 home=1"})
+		s := find_session(10)
+		testing.expect(t, s != nil && s.home && state.home == 10 && len(s.tabs) > 3 && s.tabs[1].pinned, "Home pinned views")
+		split102 := `> {"type":"split_pane","pane":$pane(101),"direction":"right","tab_id":102}`
+		for step in ([]string{
+			"set centre 480 1000 1", split102, "set centre 0 0 0", split102,
+			`> {"type":"set_split","split":$split(102),"ratio":0.7}`, `> {"type":"split_pane","pane":$pane(102),"direction":"down","tab_id":103}`,
+			`> {"type":"focus_pane","pane":$pane(101)}`, `> {"type":"set_split","split":$split(103),"ratio":0.5}`,
+			`> {"type":"close_tab","tab_id":103}`, `> {"type":"set_sidebar_view","view":"attention"}`,
+		}) {
+			tr_run(tr, {step})
+			testing.expectf(t, tr.failures == 0 && workspace_panes_check() == "" && tr_check(tr) == "", "step %s: panes=%q tr=%q", step, workspace_panes_check(), tr_check(tr))
+			hits.pane_steps += 1
+		}
+		tr_expect_all(t, strings.to_string(tr.out), {"[ui] {\"ok\":false,\"error\":\"not enough room\"}\nset centre 0 0 0\n", "[ui] {\"ok\":true,\"created_id\""})
+		testing.expect(t, s.panes[0].id != s.panes[1].id && s.nodes[s.root].ratio == 0.7, "$pane/$split")
+		hits.centre_room += 1; tr_stop(tr)
+	}
+	testing.expect(t, hits.tokens == 1 && hits.internal_gate == 1 && hits.bridge_full == 1 && hits.bound_control == 1 && hits.centre_room == 1 && hits.pane_steps == 10, "sometimes witnesses")
 }
 
-// `fixture session home=1` is Home, with its pinned views; `set centre` is the size split_pane's room
-// check reads, and 0 0 0 none (a new script starts with none); $pane and $split name a tab's pane
-// and the split above it.
+// Verb-table registration, TR_LINE_VERBS dispatch partition, custom Tr_Area lookup/misuse/stop,
+// and duplicate-name rejection across core, areas, window tables, and line verbs.
 @(test)
-cmd_harness_home_and_centre :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	tr_run(&tr, {"fixture session id=1 tabs=1:pi.idle,2,3 home=1", "check panes"}) // the pinned views take no fixture id
-	if h := find_session(1); h != nil do for a, i in h.tabs do for b in h.tabs[i + 1:] do testing.expectf(t, a.id != b.id, "tab %d twice", a.id)
-	tr_run(&tr, {"fixture clear sessions", "fixture session id=10 tabs=101:pi.idle,102 home=1"})
-	s := find_session(10)
-	testing.expect(t, s != nil && s.home && state.home == 10 && len(s.tabs) > 2 && s.tabs[1].pinned, "Home, its views pinned")
-	split := `> {"type":"split_pane","pane":$pane(101),"direction":"right","tab_id":102}`
-	tr_run(&tr, {"set centre 480 1000 1", split, "set centre 0 0 0", split, `> {"type":"set_split","split":$split(102),"ratio":0.7}`})
-	out := strings.to_string(tr.out)
-	testing.expectf(t, tr.failures == 0, "%s", out)
-	testing.expectf(t, strings.contains(out, "[ui] {\"ok\":false,\"error\":\"not enough room\"}\nset centre 0 0 0\n") && strings.contains(out, "[ui] {\"ok\":true,\"created_id\""), "the room check reads it:\n%s", out)
-	testing.expectf(t, s.panes[0].id != s.panes[1].id && s.nodes[s.root].ratio == 0.7, "$pane and $split name them:\n%s", out)
-}
-
-// tr_begin fails every script while an area defines a name the core does (here `set bridge`), and
-// a line's first word the window takes itself must not be one tr_line runs.
-@(test)
-cmd_harness_names_twice :: proc(t: ^testing.T) {
-	saved := TR_AREAS[0]
-	TR_AREAS[0] = proc() -> Tr_Area {return {tables = {sets = TR_TWICE_SETS[:]}}}
-	defer TR_AREAS[0] = saved
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	lines := tr_verbs_twice(&tr, {}, {"size", "raw", "snap"})
-	out := strings.clone(strings.to_string(tr.out), context.temp_allocator)
-	tr_stop(&tr)
-	testing.expectf(t, tr.failures == 1 && strings.contains(out, "FAILED: defined twice (the core's, TR_AREAS'): set bridge"), "%s", out)
-	testing.expect_value(t, lines, " set bridge, line raw")
+cmd_harness_verbs_and_areas :: proc(t: ^testing.T) {
+	hits: struct {line_claimed, line_delegated, area_dispatched, area_stopped, dup_detected: int}
+	{
+		tr, alloc := tr_open(t); context.allocator = alloc
+		testing.expect_value(t, tr.failures, 0)
+		for v in TR_LINE_VERBS {testing.expectf(t, tr_line(tr, fmt.tprintf("%s x", v)), "%s", v); hits.line_claimed += 1}
+		for ext in ([]string{"snap x", "bogus x"}) {testing.expectf(t, !tr_line(tr, ext), "%s", ext); hits.line_delegated += 1}
+		tr_stop(tr); testing.expect_value(t, tr_stopped_check(), "")
+	}
+	{
+		tr, alloc := tr_open(t); context.allocator = alloc
+		@(static) stopped: bool; stopped = false
+		say :: proc(tr: ^Tr, args: []string, _: map[string]string) {
+			if len(args) != 1 do tr_fail(tr, "ping WORD")
+			else do fmt.sbprintf(&tr.out, "  ! pong %s\n", args[0])
+		}
+		append(&tr.areas, Tr_Area{
+			tables = {fixtures = []Tr_Verb{{"ping", "loud", 1, say}}, sets = []Tr_Verb{{"ping", "", 1, say}}, shows = []Tr_Verb{{"ping", "", 1, say}}, checks = []Tr_Verb{{"ping", "", 1, say}}},
+			stop   = proc(_: ^Tr) {stopped = true},
+		})
+		testing.expect_value(t, tr_verbs_twice(tr), "")
+		tr_run(tr, {"fixture ping f", "set ping a", "show ping s", "check ping c", "set ping", "fixture ping", "fixture ping x quiet=1", "set nonsense"})
+		out, failures := strings.clone(strings.to_string(tr.out), context.temp_allocator), tr.failures
+		append(&tr.areas, Tr_Area{tables = {sets = []Tr_Verb{{"ping", "", 0, say}}, fixtures = []Tr_Verb{{"session", "", 0, say}}}})
+		twice := tr_verbs_twice(tr, {checks = []Tr_Verb{{"ping", "", 0, say}}})
+		tr_stop(tr)
+		tr_expect_all(t, out, {"fixture ping f\n  ! pong f\n", "set ping a\n  ! pong a\n", "show ping s\n  ! pong s\n", "check ping c\n  ! pong c\n",
+			"set ping\n  FAILED: ping WORD\n", "fixture ping\n  FAILED: ping WORD\n", "FAILED: fixture ping: no key quiet= (it takes: loud)", "FAILED: no set nonsense"})
+		hits.area_dispatched += 4
+		testing.expect(t, failures == 4 && twice == " fixture session, set ping, check ping" && stopped && tr_stopped_check() == "", "area stop/dups")
+		hits.area_stopped += 1; hits.dup_detected += 1
+	}
+	{
+		saved := TR_AREAS[0]
+		testing.cleanup(t, proc(p: rawptr) {TR_AREAS[0] = (^proc() -> Tr_Area)(p)^; free(p, runtime.heap_allocator())}, new_clone(saved, runtime.heap_allocator()))
+		TR_AREAS[0] = proc() -> Tr_Area {return {tables = {sets = TR_TWICE_SETS[:]}}}
+		tr, alloc := tr_open(t); context.allocator = alloc
+		lines, out, fails := tr_verbs_twice(tr, {}, {"size", "raw", "snap"}), strings.clone(strings.to_string(tr.out), context.temp_allocator), tr.failures
+		tr_stop(tr); TR_AREAS[0] = saved
+		testing.expectf(t, fails == 1 && strings.contains(out, "FAILED: defined twice (the core's, TR_AREAS'): set bridge") && lines == " set bridge, line raw", "%s", out)
+		hits.dup_detected += 1
+	}
+	testing.expect(t, hits.line_claimed == len(TR_LINE_VERBS) && hits.line_delegated == 2 && hits.area_dispatched == 4 && hits.area_stopped == 1 && hits.dup_detected == 2, "sometimes witnesses")
 }
 
 @(private = "file")
 TR_TWICE_SETS := [?]Tr_Verb{{"bridge", "", 0, proc(_: ^Tr, _: []string, _: map[string]string) {}}}
-
-// TR_LINE_VERBS is what tr_line runs: each of them it takes, another word it leaves to the window.
-@(test)
-cmd_harness_line_verbs :: proc(t: ^testing.T) {
-	tr: Tr
-	context.allocator = tr_begin(&tr, t)
-	defer tr_stop(&tr)
-	for v in TR_LINE_VERBS do testing.expectf(t, tr_line(&tr, fmt.tprintf("%s x", v)), "%s: tr_line's", v)
-	testing.expect(t, !tr_line(&tr, "snap x") && !tr_line(&tr, "bogus x"), "the window's, or nobody's")
-}
 
 // One test per script (here or in an area's transcript_AREA_test.odin), so each runs alone
 // (--only cmd_NAME) and a script cannot be left out.

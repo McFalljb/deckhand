@@ -425,51 +425,57 @@ loop_fix_proc_reaper :: proc(t: ^thread.Thread) {
 			loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, "fix worker timed out before opening a PR", now_override = now)
 		} else if !reaped {
 			loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, "fix worker exited unexpectedly", now_override = now)
-		} else if posix.WIFSIGNALED(wstatus) {
-			loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, fmt.tprintf("fix worker terminated by signal %d", posix.WTERMSIG(wstatus)), now_override = now)
-		} else if posix.WIFEXITED(wstatus) && posix.WEXITSTATUS(wstatus) != 0 {
-			loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, fmt.tprintf("fix worker exited with status %d", posix.WEXITSTATUS(wstatus)), now_override = now)
-		} else if posix.WIFEXITED(wstatus) && posix.WEXITSTATUS(wstatus) == 0 {
-			attached := false
-			fail_reason := "fix worker exited without opening a PR"
-			if p.owner_repo != "" && p.head_branch != "" {
-				disc: Loop_Fix_PR_Discovery
-				if p.hooks.sync_pr_fn != nil {
-					disc = p.hooks.sync_pr_fn(p.owner_repo, p.head_branch, p.base_branch, p.gh_env, context.temp_allocator)
-				} else {
-					disc = loop_gh_find_open_pr(p.owner_repo, p.head_branch, p.base_branch, p.gh_env, context.temp_allocator)
-				}
-				// Re-check stop_requested after blocking gh discovery so concurrent stop/shutdown wins cleanly.
-				if sync.atomic_load(&p.stop_requested) do return
-				head_low := strings.to_lower(strings.trim_space(disc.head_sha), context.temp_allocator)
-				url_or, url_num, url_ok := loop_pr_url_parse(disc.pr_url, context.temp_allocator)
-				base_ok := p.base_branch == "" || disc.base_ref == p.base_branch
-				if disc.found && disc.pr_number > 0 && base_ok && url_ok && url_or == p.owner_repo && url_num == disc.pr_number && loop_merge_sha_full(head_low) {
-					_, _, sync_err := loop_fix_lane_sync_pr(
-						p.finding_id,
-						pr_number_override = disc.pr_number,
-						probe_fn           = p.hooks.probe_fn,
-						now_override       = now,
-						projects           = p.projects,
-						remote_fn          = p.hooks.remote_fn,
-						allocator          = context.temp_allocator,
-						projects_snapshot  = true,
-						gh_env             = p.gh_env,
-					)
-					if sync_err == "" {
-						attached = true
+		} else if posix.WIFEXITED(wstatus) {
+			// Check WIFEXITED before signal status: Odin dev-2026-09's Linux posix.WIFSIGNALED(0)
+			// returns true for exit 0 (missing unsigned cast in musl's macro; see login_env.odin).
+			if code := posix.WEXITSTATUS(wstatus); code != 0 {
+				loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, fmt.tprintf("fix worker exited with status %d", code), now_override = now)
+			} else {
+				attached := false
+				fail_reason := "fix worker exited without opening a PR"
+				if p.owner_repo != "" && p.head_branch != "" {
+					disc: Loop_Fix_PR_Discovery
+					if p.hooks.sync_pr_fn != nil {
+						disc = p.hooks.sync_pr_fn(p.owner_repo, p.head_branch, p.base_branch, p.gh_env, context.temp_allocator)
 					} else {
-						fail_reason = sync_err
+						disc = loop_gh_find_open_pr(p.owner_repo, p.head_branch, p.base_branch, p.gh_env, context.temp_allocator)
 					}
-				} else if disc.err != "" {
-					fail_reason = disc.err
-				} else {
-					fail_reason = "fix worker exited without opening a valid PR"
+					// Re-check stop_requested after blocking gh discovery so concurrent stop/shutdown wins cleanly.
+					if sync.atomic_load(&p.stop_requested) do return
+					head_low := strings.to_lower(strings.trim_space(disc.head_sha), context.temp_allocator)
+					url_or, url_num, url_ok := loop_pr_url_parse(disc.pr_url, context.temp_allocator)
+					base_ok := p.base_branch == "" || disc.base_ref == p.base_branch
+					if disc.found && disc.pr_number > 0 && base_ok && url_ok && url_or == p.owner_repo && url_num == disc.pr_number && loop_merge_sha_full(head_low) {
+						_, _, sync_err := loop_fix_lane_sync_pr(
+							p.finding_id,
+							pr_number_override = disc.pr_number,
+							probe_fn           = p.hooks.probe_fn,
+							now_override       = now,
+							projects           = p.projects,
+							remote_fn          = p.hooks.remote_fn,
+							allocator          = context.temp_allocator,
+							projects_snapshot  = true,
+							gh_env             = p.gh_env,
+						)
+						if sync_err == "" {
+							attached = true
+						} else {
+							fail_reason = sync_err
+						}
+					} else if disc.err != "" {
+						fail_reason = disc.err
+					} else {
+						fail_reason = "fix worker exited without opening a valid PR"
+					}
+				}
+				if !attached && !sync.atomic_load(&p.stop_requested) {
+					loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, fail_reason, now_override = now)
 				}
 			}
-			if !attached && !sync.atomic_load(&p.stop_requested) {
-				loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, fail_reason, now_override = now)
-			}
+		} else if sig := wstatus & 0x7f; sig != 0 && sig != 0x7f {
+			loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, fmt.tprintf("fix worker terminated by signal %d", sig), now_override = now)
+		} else {
+			loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, "fix worker exited unexpectedly", now_override = now)
 		}
 	}
 }

@@ -231,12 +231,15 @@ atlas_fix_prep_finish :: proc(r: core.Result) {
 	if r.ok && !r.pending {
 		w: core.Atlas_Wire_Fix_Session_Open
 		_ = atlas_decode_temp(r.data, &w)
-		// Never steal focus if the user switched away from Atlas or closed this Fix Session drawer:
-		// typing Enter in another tab must never accidentally submit the Fix Session prompt.
-		still_viewing := atlas_session_active() && cid != "" && atlas_fix_drawer_case() == cid
+		// Never steal focus if the user switched away from Atlas, switched to another Atlas view,
+		// focused another widget (e.g. command palette/filter), or closed this Fix Session drawer:
+		// typing Enter elsewhere must never accidentally submit the Fix Session prompt.
+		same_drawer := cid != "" && atlas_fix_drawer_case() == cid
+		av, has_av := atlas_active_view()
+		still_viewing := same_drawer && has_av && av == .Insights && state.focus_widget == ""
+		if same_drawer do atlas_drawer_clear()
 		if still_viewing {
 			if w.tab_id != 0 do ui_do(core.Focus_Tab{w.tab_id}) // pasted text is never submitted
-			atlas_drawer_clear()
 			toast_show("Isolated Fix Session opened. Its text is in the pi input, not sent: read it, then press Enter.")
 		} else {
 			toast_show("Isolated Fix Session ready in the sidebar (not focused while you work here). Its text is in its pi input, not sent.")

@@ -121,6 +121,7 @@ fix_worktree_store_check :: proc(s: Fix_Worktree_Store) -> bool {
 		seen_dest[r.destination] = true
 		switch r.state {
 		case "preparing":
+			if r.error != "" do return false
 			if seen_prep_case[r.case_id] do return false
 			seen_prep_case[r.case_id] = true
 		case "ready":
@@ -231,7 +232,10 @@ fix_wt_store_upsert :: proc(rec: Fix_Worktree_Record) -> string {
 	out := make([dynamic]Fix_Worktree_Record, 0, len(s.records) + 1, context.temp_allocator)
 	replaced := false
 	for r in s.records {
-		if rec.state == "preparing" && r.state == "preparing" && r.case_id == rec.case_id && r.destination != rec.destination {
+		if r.state == "preparing" && r.destination == rec.destination {
+			return "an isolated worktree at this destination is already preparing"
+		}
+		if rec.state == "preparing" && r.state == "preparing" && r.case_id == rec.case_id {
 			return "an isolated worktree for this Case is already preparing"
 		}
 		if r.destination == rec.destination {
@@ -265,8 +269,11 @@ fix_wt_store_upsert :: proc(rec: Fix_Worktree_Record) -> string {
 	return fix_wt_store_save_locked(path, s)
 }
 
-@(private = "file")
+@(private = "package")
 fix_wt_store_transition :: proc(destination, next_state, err_msg: string) -> string {
+	if next_state != "ready" && next_state != "failed" {
+		return "invalid worktree intent transition target state"
+	}
 	sync.lock(&fix_wt_store_mu)
 	defer sync.unlock(&fix_wt_store_mu)
 	path := fix_worktrees_path(context.temp_allocator)
@@ -276,6 +283,9 @@ fix_wt_store_transition :: proc(destination, next_state, err_msg: string) -> str
 	found := false
 	for &r in s.records {
 		if r.destination != destination do continue
+		if r.state != "preparing" {
+			return "intent record is not in preparing state"
+		}
 		r.state = next_state
 		r.error = next_state == "failed" ? (err_msg != "" ? err_msg : "isolated worktree preparation failed") : ""
 		r.updated_at = max(now, r.created_at)
@@ -355,7 +365,7 @@ fix_wt_git_env :: proc(empty_dir: string) -> []string {
 // Runs git offline with allowlisted env, no hooks/fsmonitor/protocols/submodules/attributesFile/templates.
 @(private = "file")
 fix_wt_git_run_impl :: proc(dir, empty_dir: string, timeout: time.Duration, input: string, merge_stderr: bool, args: []string) -> (out: string, code: int, ok: bool) {
-	cmd := make([dynamic]string, 0, 24 + len(args), context.temp_allocator)
+	cmd := make([dynamic]string, 0, 26 + len(args), context.temp_allocator)
 	append(&cmd,
 		"git",
 		"-c", "core.hooksPath=/dev/null",
@@ -363,6 +373,7 @@ fix_wt_git_run_impl :: proc(dir, empty_dir: string, timeout: time.Duration, inpu
 		"-c", "protocol.allow=never",
 		"-c", "submodule.recurse=false",
 		"-c", "core.attributesFile=/dev/null",
+		"-c", "core.sparseCheckout=false",
 		"-c", "worktree.useRelativePaths=false",
 		"-c", "gc.auto=0",
 		"-c", "maintenance.auto=false",
@@ -633,12 +644,41 @@ fix_wt_default_branch_offline :: proc(main_dir, empty_dir: string) -> (branch, s
 	return "", "", "could not resolve a local default branch commit offline"
 }
 
+// Pure key-refusal policy for local Git configuration before running any other Git command.
+@(private = "package")
+fix_wt_config_key_refusal :: proc(key: string) -> string {
+	low := strings.to_lower(strings.trim_space(key), context.temp_allocator)
+	switch {
+	case strings.has_prefix(low, "include."), strings.has_prefix(low, "includeif."):
+		return "repository uses git include/includeIf configuration; isolated worktree is refused for safety"
+	case low == "extensions.worktreeconfig":
+		return "repository enables extensions.worktreeConfig; isolated worktree is refused for safety"
+	case strings.has_prefix(low, "filter."):
+		return "repository defines git filter.* configuration; isolated worktree is refused for safety"
+	case low == "core.attributesfile":
+		return "repository defines core.attributesfile; isolated worktree is refused for safety"
+	case strings.has_prefix(low, "submodule."):
+		return "repository configures submodules; isolated worktree is refused for safety"
+	case low == "extensions.partialclone", strings.has_prefix(low, "remote.") && strings.has_suffix(low, ".promisor"):
+		return "repository uses partial-clone or promisor remotes; isolated worktree is refused offline for safety"
+	case low == "protocol.allow", strings.has_prefix(low, "protocol.") && strings.has_suffix(low, ".allow"):
+		return "repository overrides git protocol.*.allow configuration; isolated worktree is refused for safety"
+	case strings.has_prefix(low, "credential."):
+		return "repository defines git credential.* configuration; isolated worktree is refused for safety"
+	case low == "core.worktree":
+		return "repository defines core.worktree; isolated worktree is refused for safety"
+	case low == "core.sparsecheckout", low == "core.sparsecheckoutcone":
+		return "repository defines sparse-checkout configuration; isolated worktree is refused for safety"
+	}
+	return ""
+}
+
+// Inspects repo configuration with --no-includes before any other Git command runs:
+// skips our hardcoded command-scope -c overrides, fails closed on any non-local scope,
+// and refuses indirection / execution / isolation keys in local scope.
 @(private = "file")
-fix_wt_check_repo_safety :: proc(main_dir, repo_common_dir, base_sha, empty_dir: string) -> string {
-	// 1. Inspect repo local / worktree / included config (system & global excluded by env,
-	//    command scope skipped so our own hardened -c overrides do not trip): refuse filter.*,
-	//    core.attributesfile, and submodule.*.
-	cfg_out, cfg_code, cfg_ok := fix_wt_git_run(main_dir, empty_dir, FIX_WORKTREE_PREVIEW_TIMEOUT, "", "config", "--show-scope", "--includes", "--list", "--null")
+fix_wt_check_config :: proc(main_dir, empty_dir: string) -> string {
+	cfg_out, cfg_code, cfg_ok := fix_wt_git_run(main_dir, empty_dir, FIX_WORKTREE_PREVIEW_TIMEOUT, "", "config", "--show-scope", "--no-includes", "--list", "--null")
 	if !cfg_ok && cfg_code != 1 { // exit 1 = empty config (rare but valid)
 		return "could not inspect repository git configuration"
 	}
@@ -647,38 +687,58 @@ fix_wt_check_repo_safety :: proc(main_dir, repo_common_dir, base_sha, empty_dir:
 		for i := 0; i + 1 < len(toks); i += 2 {
 			scope := strings.trim_space(toks[i])
 			rec := toks[i + 1]
-			if scope == "command" || rec == "" do continue
+			if scope == "command" do continue
+			if scope != "local" {
+				return fmt.tprintf("repository uses unsupported git config scope %q; isolated worktree is refused for safety", scope)
+			}
+			if rec == "" do continue
 			key := rec
 			if nl := strings.index_byte(rec, '\n'); nl >= 0 do key = rec[:nl]
-			low := strings.to_lower(strings.trim_space(key), context.temp_allocator)
-			if strings.has_prefix(low, "filter.") {
-				return "repository defines git filter.* configuration; isolated worktree is refused for safety"
-			}
-			if low == "core.attributesfile" {
-				return "repository defines core.attributesfile; isolated worktree is refused for safety"
-			}
-			if strings.has_prefix(low, "submodule.") {
-				return "repository configures submodules; isolated worktree is refused for safety"
-			}
-			if low == "extensions.partialclone" || (strings.has_prefix(low, "remote.") && strings.has_suffix(low, ".promisor")) {
-				return "repository uses partial-clone or promisor remotes; isolated worktree is refused offline for safety"
-			}
-			if low == "protocol.allow" || (strings.has_prefix(low, "protocol.") && strings.has_suffix(low, ".allow")) {
-				return "repository overrides git protocol.*.allow configuration; isolated worktree is refused for safety"
-			}
-			if strings.has_prefix(low, "credential.") {
-				return "repository defines git credential.* configuration; isolated worktree is refused for safety"
-			}
-			if low == "core.worktree" {
-				return "repository defines core.worktree; isolated worktree is refused for safety"
-			}
-			if low == "core.sparsecheckout" {
-				return "repository defines core.sparsecheckout; isolated worktree is refused for safety"
+			if refusal := fix_wt_config_key_refusal(key); refusal != "" {
+				return refusal
 			}
 		}
 	}
+	return ""
+}
 
-	// 2. Refuse existing .git/modules metadata (submodules).
+// Direct on-disk loose ref check for case/NFC/D-F collision under <common>/refs/heads.
+// Uses actual on-disk casing (fi.name) so unrelated FIX/other-branch passes on Linux and macOS APFS,
+// while FIX file/symlink and FIX/<slug> (any case) are refused on both.
+@(private = "file")
+fix_wt_check_loose_ref_collision :: proc(common, slug, target_ref: string) -> string {
+	refs_heads_dir := fmt.tprintf("%s/refs/heads", common)
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(refs_heads_dir, context.temp_allocator), &st) != .OK {
+		if posix.errno() == .ENOENT do return ""
+		return "cannot inspect repository refs/heads directory"
+	}
+	if _, _, rhok := fix_wt_dir_stat_nofollow(refs_heads_dir); !rhok {
+		return "repository refs/heads is not a real non-symlink directory"
+	}
+	infos, rerr := os.read_all_directory_by_path(refs_heads_dir, context.temp_allocator)
+	if rerr != nil do return "cannot list repository refs/heads directory"
+	for fi in infos {
+		if !strings.equal_fold(fi.name, "fix") do continue
+		if fi.type != .Directory {
+			return fmt.tprintf("ref prefix refs/heads/%s already exists as a file or symlink", fi.name)
+		}
+		entry_dir := fmt.tprintf("%s/%s", refs_heads_dir, fi.name)
+		if _, _, eok := fix_wt_dir_stat_nofollow(entry_dir); !eok {
+			return fmt.tprintf("ref prefix refs/heads/%s is not a real directory", fi.name)
+		}
+		slug_exists, _, slug_err := fix_wt_check_dir_collision(entry_dir, slug)
+		if slug_err != "" do return slug_err
+		if slug_exists {
+			return fmt.tprintf("branch ref %s already exists or collides on disk", target_ref)
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+fix_wt_check_repo_safety :: proc(main_dir, repo_common_dir, base_sha, empty_dir: string) -> string {
+	// 1. Refuse existing .git/modules metadata (submodules).
 	mods_dir := fmt.tprintf("%s/modules", repo_common_dir)
 	mst: posix.stat_t
 	if posix.lstat(strings.clone_to_cstring(mods_dir, context.temp_allocator), &mst) == .OK {
@@ -821,12 +881,23 @@ fix_worktree_preview_impl :: proc(case_id, project_cwd: string, check_in_process
 		}
 	}
 
+	if plan.prior_state == "preparing" || other_case_preparing || (check_in_process_active && fix_wt_case_or_dest_active(case_id, plan.destination)) {
+		plan.reason = "an isolated worktree for this Case is already preparing or was interrupted; inspect partial state before retrying"
+		return
+	}
+
 	empty_dir, eok := fix_wt_make_empty_dir()
 	if !eok {
 		plan.reason = "could not create temporary isolated git template directory"
 		return
 	}
 	defer fix_wt_remove_empty_dir(empty_dir)
+
+	// Structural Git config closure BEFORE any other Git command (default branch, worktree list, refs, ls-tree).
+	if cfg_err := fix_wt_check_config(main_dir, empty_dir); cfg_err != "" {
+		plan.reason = cfg_err
+		return
+	}
 
 	// Offline default branch & exact commit SHA (never fetches).
 	base_br, base_sha, berr := fix_wt_default_branch_offline(main_dir, empty_dir)
@@ -836,11 +907,6 @@ fix_worktree_preview_impl :: proc(case_id, project_cwd: string, check_in_process
 	}
 	plan.base_branch = base_br
 	plan.base_sha = base_sha
-
-	if plan.prior_state == "preparing" || other_case_preparing || (check_in_process_active && fix_wt_case_or_dest_active(case_id, plan.destination)) {
-		plan.reason = "an isolated worktree for this Case is already preparing or was interrupted; inspect partial state before retrying"
-		return
-	}
 
 	// Parent & destination filesystem verification + collision checks.
 	if _, _, pok := fix_wt_dir_stat_nofollow(parent_dir); !pok {
@@ -901,34 +967,10 @@ fix_worktree_preview_impl :: proc(case_id, project_cwd: string, check_in_process
 			return
 		}
 	}
-	// Direct on-disk loose ref check for case/NFC/D-F collision under refs/heads/fix.
-	refs_heads_dir := fmt.tprintf("%s/refs/heads", common)
-	if os.is_dir(refs_heads_dir) {
-		fix_exists, fix_is_dir, fix_err := fix_wt_check_dir_collision(refs_heads_dir, "fix")
-		if fix_err != "" {
-			plan.reason = fix_err
-			return
-		}
-		if fix_exists {
-			if !fix_is_dir {
-				plan.reason = "ref prefix refs/heads/fix already exists as a file or symlink"
-				return
-			}
-			refs_fix_dir := fmt.tprintf("%s/fix", refs_heads_dir)
-			if _, _, rfok := fix_wt_dir_stat_nofollow(refs_fix_dir); !rfok {
-				plan.reason = "ref prefix refs/heads/fix is not a real directory"
-				return
-			}
-			slug_ref_exists, _, slug_ref_err := fix_wt_check_dir_collision(refs_fix_dir, plan.slug)
-			if slug_ref_err != "" {
-				plan.reason = slug_ref_err
-				return
-			}
-			if slug_ref_exists {
-				plan.reason = fmt.tprintf("branch ref %s already exists or collides on disk", target_ref)
-				return
-			}
-		}
+	// Direct on-disk loose ref check for case/NFC/D-F collision under refs/heads.
+	if lerr := fix_wt_check_loose_ref_collision(common, plan.slug, target_ref); lerr != "" {
+		plan.reason = lerr
+		return
 	}
 
 	// Symbolic / unborn peer HEAD collision check.

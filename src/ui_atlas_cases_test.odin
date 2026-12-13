@@ -1618,19 +1618,79 @@ ui_atlas_fix_session_isolated_worktree_flow :: proc(t: ^testing.T) {
 	testing.expect(t, !atlas_fix_prep_in_flight() && atlas_page.fix_prep.req_id == 0, "Finished_Event failure handled after drawer navigation")
 	atlas_drawer_clear()
 
-	// 8. Finding #9: when user switches away from Atlas (another project tab active) OR closes the drawer,
-	//    async completion MUST NEVER steal keyboard focus (zero focus_tab sent)!
-	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_4", isolate = true, confirm = "tok-4"})
+	// 8. Finding #9 / Post-R2: Case 1's Fix Session drawer stays OPEN during prep across:
+	//    (8a) intra-Atlas tab switch to Inbox (atlas_session_active() still true!),
+	//    (8b) switching away from Atlas (state.current_session = 99999),
+	//    (8c) staying on Insights with state.focus_widget != "" (e.g. command palette/filter open).
+	//    In all three cases: zero focus_tab sent, stale drawer closed (!atlas_fix_drawer_open()),
+	//    and !atlas_fix_prep_in_flight().
+	open_case1_drawer :: proc(t: ^testing.T, env: ^UAC_Env) {
+		core.session_show_tab(core.home_session(), 812) // Insights
+		atlas_drawer_clear()
+		atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+		pid, _ := uac_cmd(env, "atlas_fix_session_preview")
+		uac_reply(env, pid, `"ok":true,"data":{"case_id":"case_pc_0123456789ab","prompt":"Fix Session text","prompt_hash":"h_iso_step8","submits":false,"core_stamped":true,"project_id":5,"suggested_project_id":5,"projects":[{"project_id":5,"label":"deckhand","remembered":true}],"isolate":{"ready":true,"repo_common_dir":"/work/deckhand/.git","base_branch":"main","base_sha":"0123456789abcdef0123456789abcdef01234567","branch":"fix/fix-0123456789ab","destination":"/work/deckhand-worktrees/fix-0123456789ab"}}`)
+		testing.expect(t, atlas_fix_drawer_open() && atlas_fix_drawer_case() == "case_pc_0123456789ab", "case 1 drawer open")
+	}
+	// (8a) Intra-Atlas tab switch to Inbox while Case 1 drawer stays open.
+	open_case1_drawer(t, env)
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_step8", isolate = true, confirm = "tok-8a"})
 	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
-	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_4","submits":false,"isolated":true}`, request_id = 504)
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_step8","submits":false,"isolated":true}`, request_id = 504)
 	_ = uac_sent(env)
-	// Switch current_session away from Atlas (user working in another project tab).
+	core.session_show_tab(core.home_session(), 811) // Inbox
+	testing.expect(t, atlas_session_active(), "8a: still in Atlas session on Inbox tab")
+	testing.expect(t, atlas_fix_drawer_open(), "8a: Case 1 drawer still open before finish")
+	uac_send(env, `{"type":"finished","request_id":504,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":12,"tab_id":89,"pi_session_id":"pi-iso-8a","prompt_hash":"h_iso_step8","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
+	testing.expect(t, uac_none(env, "focus_tab"), "8a: MUST NOT yank focus_tab when switched to Inbox")
+	testing.expect(t, !atlas_fix_drawer_open() && !atlas_fix_prep_in_flight(), "8a: stale drawer cleared and prep finished")
+	core.session_show_tab(core.home_session(), 812) // back to Insights
+
+	// (8b) Switching away from Atlas (another project session active) while Case 1 drawer stays open.
+	open_case1_drawer(t, env)
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_step8", isolate = true, confirm = "tok-8b"})
+	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_step8","submits":false,"isolated":true}`, request_id = 505)
+	_ = uac_sent(env)
 	prev_sess := state.current_session
 	state.current_session = 99999
-	testing.expect(t, !atlas_session_active(), "switched away from Atlas")
-	uac_send(env, `{"type":"finished","request_id":504,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":12,"tab_id":89,"pi_session_id":"pi-iso-bg","prompt_hash":"h_iso_4","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
-	testing.expect(t, uac_none(env, "focus_tab"), "MUST NOT yank focus_tab when user switched away from Atlas")
-	testing.expect(t, !atlas_fix_prep_in_flight())
+	testing.expect(t, !atlas_session_active(), "8b: switched away from Atlas")
+	testing.expect(t, atlas_fix_drawer_open(), "8b: Case 1 drawer still open before finish")
+	uac_send(env, `{"type":"finished","request_id":505,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":13,"tab_id":90,"pi_session_id":"pi-iso-8b","prompt_hash":"h_iso_step8","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
+	testing.expect(t, uac_none(env, "focus_tab"), "8b: MUST NOT yank focus_tab when switched away from Atlas")
+	testing.expect(t, !atlas_fix_drawer_open() && !atlas_fix_prep_in_flight(), "8b: stale drawer cleared and prep finished")
 	state.current_session = prev_sess
+
+	// (8c) Staying on Insights with state.focus_widget != "" (e.g. command palette/filter open) while Case 1 drawer stays open.
+	open_case1_drawer(t, env)
+	atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{case_id = "case_pc_0123456789ab", project_id = 5, expected_prompt_hash = "h_iso_step8", isolate = true, confirm = "tok-8c"})
+	cid_open, _ = uac_cmd(env, "atlas_fix_session_open")
+	uac_reply(env, cid_open, `"ok":true,"pending":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"prompt_hash":"h_iso_step8","submits":false,"isolated":true}`, request_id = 506)
+	_ = uac_sent(env)
+	prev_focus := state.focus_widget
+	state.focus_widget = "palette"
+	testing.expect(t, atlas_fix_drawer_open(), "8c: Case 1 drawer still open before finish")
+	uac_send(env, `{"type":"finished","request_id":506,"result":{"ok":true,"data":{"case_id":"case_pc_0123456789ab","project_id":5,"session":14,"tab_id":91,"pi_session_id":"pi-iso-8c","prompt_hash":"h_iso_step8","submits":false,"isolated":true,"worktree_path":"/work/deckhand-worktrees/fix-0123456789ab","branch":"fix/fix-0123456789ab","base_sha":"0123456789abcdef0123456789abcdef01234567"}}}`)
+	testing.expect(t, uac_none(env, "focus_tab"), "8c: MUST NOT yank focus_tab while another widget has focus")
+	testing.expect(t, !atlas_fix_drawer_open() && !atlas_fix_prep_in_flight(), "8c: stale drawer cleared and prep finished")
+	state.focus_widget = prev_focus
+
+	// 9. Post-R2: sync transport error (client.lost == true on separate-core link) on .Case_Fix_Preview
+	//    and .Case_Fix_Isolate_Toggle sets atlas_cases.fix.note_err + note and clears "Building the text…".
+	client.lost = true
+	atlas_cases_click({what = .Case_Fix_Preview, idx = 0})
+	testing.expect(t, atlas_cases.fix.note_err && atlas_cases.fix.note == LOST_NOTE, "9a: sync preview failure sets note_err and note")
+	testing.expect(t, !strings.contains(uac_render(), "Building the text…"), "9a: sync preview failure does not stay stuck on Building the text…")
+	client.lost = false
+	atlas_drawer_clear()
+
+	open_case1_drawer(t, env)
+	client.lost = true
+	atlas_cases_click({what = .Case_Fix_Isolate_Toggle})
+	testing.expect(t, atlas_cases.fix.note_err && atlas_cases.fix.note == LOST_NOTE, "9b: sync isolate toggle failure sets note_err and note")
+	testing.expect(t, !strings.contains(uac_render(), "Building the text…"), "9b: sync isolate toggle failure does not stay stuck on Building the text…")
+	client.lost = false
+	atlas_drawer_clear()
+	_ = uac_sent(env)
 	uac_check_invariants(t, "iso finished success")
 }

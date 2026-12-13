@@ -839,6 +839,9 @@ fix_worktree_store_invariant_and_crash_recovery :: proc(t: ^testing.T) {
 	bad_failed := good; bad_failed.state = "failed"; bad_failed.error = ""
 	bf_recs := [1]Fix_Worktree_Record{bad_failed}
 	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = bf_recs[:]}), "failed without error refused")
+	bad_prep_err := good; bad_prep_err.state = "preparing"; bad_prep_err.error = "unexpected err"
+	bpe_recs := [1]Fix_Worktree_Record{bad_prep_err}
+	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = bpe_recs[:]}), "preparing with non-empty error refused")
 	bad_sha := good; bad_sha.base_sha = "not-a-sha"
 	bsha_recs := [1]Fix_Worktree_Record{bad_sha}
 	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = bsha_recs[:]}), "bad sha refused")
@@ -857,6 +860,21 @@ fix_worktree_store_invariant_and_crash_recovery :: proc(t: ^testing.T) {
 	prep.error = ""
 	werr := fix_wt_store_upsert(prep)
 	testing.expect_value(t, werr, "")
+
+	// Upserting on the SAME destination while "preparing" must refuse and preserve the original record!
+	clobber_prep := prep
+	clobber_prep.updated_at = 200
+	testing.expect(t, fix_wt_store_upsert(clobber_prep) != "", "upsert preparing on same destination while preparing refused")
+	clobber_fail := prep
+	clobber_fail.state = "failed"
+	clobber_fail.error = "should not clobber"
+	clobber_fail.updated_at = 201
+	testing.expect(t, fix_wt_store_upsert(clobber_fail) != "", "upsert failed on same destination while preparing refused")
+	store_pre, serr_pre := fix_worktree_store_read(context.temp_allocator)
+	testing.expect_value(t, serr_pre, "")
+	testing.expect_value(t, len(store_pre.records), 1)
+	testing.expect_value(t, store_pre.records[0].state, "preparing")
+	testing.expect_value(t, store_pre.records[0].updated_at, i64(100))
 
 	mode, mok := fix_wt_file_mode(fix_worktrees_path(context.temp_allocator))
 	testing.expect(t, mok && mode == {.IRUSR, .IWUSR}, "fix-worktrees.json must be 0600")
@@ -887,6 +905,17 @@ fix_worktree_store_invariant_and_crash_recovery :: proc(t: ^testing.T) {
 	testing.expect(t, !(iso_after["ready"].(bool) or_else true), "existing partial destination still refused")
 	testing.expect_value(t, iso_after["prior_state"].(string) or_else "", "failed")
 	testing.expect(t, (iso_after["prior_error"].(string) or_else "") != "", "prior_error surfaced in preview")
+
+	// Transition from non-"preparing" ("failed" or "ready") must fail and leave record unchanged.
+	testing.expect(t, fix_wt_store_transition(dest, "ready", "") != "", "transition from failed -> ready refused")
+	store_unch, serr_unch := fix_worktree_store_read(context.temp_allocator)
+	testing.expect_value(t, serr_unch, "")
+	testing.expect_value(t, store_unch.records[0].state, "failed")
+	testing.expect_value(t, fix_wt_store_upsert(good), "")
+	testing.expect(t, fix_wt_store_transition(dest, "failed", "late err") != "", "transition from ready -> failed refused")
+	store_ready, serr_ready := fix_worktree_store_read(context.temp_allocator)
+	testing.expect_value(t, serr_ready, "")
+	testing.expect_value(t, store_ready.records[0].state, "ready")
 }
 
 @(test)
@@ -1519,4 +1548,105 @@ atlas_fix_session_isolated_child_cwd_and_no_fallback :: proc(t: ^testing.T) {
 	if len(fix_rec.fallbacks) == 1 {
 		testing.expect(t, strings.contains(fix_rec.fallbacks[0], "changed before pasting"), "fallback explains destination mismatch")
 	}
+}
+
+// Post-R2 Simplifier Blueprint (8bc559f2): structural Git config closure (include/includeIf/
+// worktreeConfig/sparseCheckoutCone), on-disk loose-ref casing (FIX/other-branch vs FIX/<slug> vs
+// FIX loose file), and caller_may / machine_route local-only authority & routing closure.
+@(test)
+atlas_fix_session_post_r2_closure :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+
+	base_sha := fix_wt_init_repo(t, e.proj_a)
+	real_a := fs_real(e.proj_a)
+	cid := fix_case(t, "iso-r2-close", true)
+	slug := fix_worktree_slug(cid, context.temp_allocator)
+
+	// 1. Structural Git config closure: direct key policy assertions + real-repo
+	//    [includeIf "gitdir:**/worktrees/**"], [includeIf "onbranch:fix/"], [include] path,
+	//    extensions.worktreeConfig, core.sparseCheckoutCone.
+	for bad_key in ([]string{
+		"include.path",
+		"INCLUDE.PATH",
+		"includeIf.gitdir:**/worktrees/**.path",
+		"includeIf.onbranch:fix/.path",
+		"extensions.worktreeConfig",
+		"filter.lfs.smudge",
+		"core.attributesFile",
+		"submodule.foo.url",
+		"extensions.partialClone",
+		"remote.origin.promisor",
+		"protocol.allow",
+		"protocol.file.allow",
+		"credential.helper",
+		"core.worktree",
+		"core.sparseCheckout",
+		"core.sparseCheckoutCone",
+	}) {
+		testing.expectf(t, fix_wt_config_key_refusal(bad_key) != "", "fix_wt_config_key_refusal must refuse %q", bad_key)
+	}
+	for ok_key in ([]string{
+		"extensions.objectFormat",
+		"core.bare",
+		"core.repositoryformatversion",
+		"user.name",
+		"remote.origin.url",
+	}) {
+		testing.expectf(t, fix_wt_config_key_refusal(ok_key) == "", "fix_wt_config_key_refusal must NOT refuse %q", ok_key)
+	}
+	cfg_path := fmt.tprintf("%s/.git/config", real_a)
+	orig_cfg_bytes, orig_cfg_err := os.read_entire_file(cfg_path, context.temp_allocator)
+	if !testing.expect(t, orig_cfg_err == nil, "read original .git/config") do return
+	orig_cfg := string(orig_cfg_bytes)
+	inc_target := fmt.tprintf("%s/included.gitconfig", e.root)
+	_ = os.write_entire_file(inc_target, transmute([]u8)string("[user]\n\tname = Included\n"))
+
+	for snippet in ([]struct {name, text: string}{
+		{"includeIf gitdir", fmt.tprintf("\n[includeIf \"gitdir:**/worktrees/**\"]\n\tpath = %s\n", inc_target)},
+		{"includeIf onbranch", fmt.tprintf("\n[includeIf \"onbranch:fix/\"]\n\tpath = %s\n", inc_target)},
+		{"include path", fmt.tprintf("\n[include]\n\tpath = %s\n", inc_target)},
+		{"extensions.worktreeConfig", "\n[extensions]\n\tworktreeConfig = true\n"},
+		{"core.sparseCheckoutCone", "\n[core]\n\tsparseCheckoutCone = true\n"},
+	}) {
+		_ = os.write_entire_file(cfg_path, transmute([]u8)strings.concatenate({orig_cfg, snippet.text}, context.temp_allocator))
+		_, _, iso_cfg := fix_wt_preview_iso(t, cid, 3)
+		testing.expectf(t, !(iso_cfg["ready"].(bool) or_else true), "real-repo config %s must be refused (reason=%q)", snippet.name, iso_cfg["reason"].(string) or_else "")
+		_ = os.write_entire_file(cfg_path, transmute([]u8)orig_cfg)
+	}
+
+	// 2. On-disk loose-ref casing: unrelated FIX/other-branch passes; FIX/<slug> and FIX file refused.
+	refs_heads := fmt.tprintf("%s/.git/refs/heads", real_a)
+	fix_upper_dir := fmt.tprintf("%s/FIX", refs_heads)
+	_ = os.make_directory_all(fix_upper_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/other-branch", fix_upper_dir), transmute([]u8)fmt.tprintf("%s\n", base_sha))
+	_, _, iso_other := fix_wt_preview_iso(t, cid, 3)
+	testing.expectf(t, iso_other["ready"].(bool) or_else false, "unrelated FIX/other-branch must pass (reason=%q)", iso_other["reason"].(string) or_else "")
+
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", fix_upper_dir, slug), transmute([]u8)fmt.tprintf("%s\n", base_sha))
+	_, _, iso_slug_col := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_slug_col["ready"].(bool) or_else true), "FIX/<slug> loose ref collision must be refused")
+	_ = os.remove_all(fix_upper_dir)
+
+	_ = os.write_entire_file(fix_upper_dir, transmute([]u8)fmt.tprintf("%s\n", base_sha))
+	_, _, iso_fix_file := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_fix_file["ready"].(bool) or_else true), "FIX loose ref file must be refused")
+	_ = os.remove(fix_upper_dir)
+
+	// 3. Authority & local routing closure: packed remote project_id never forwarded over SSH;
+	//    paired web caller refused in caller_may before machine_route!
+	packed_remote, packed_ok := id_pack(1, 3)
+	testing.expect(t, packed_ok, "packed remote project id")
+	web_caller := Caller{kind = .UI, web = true}
+	web_iso_cmd := Atlas_Fix_Session_Preview{case_id = cid, project_id = packed_remote, isolate = true}
+	testing.expect(t, !caller_may(web_caller, web_iso_cmd), "caller_may refuses paired web isolate=true preview")
+	r_web := run_command(web_iso_cmd, web_caller)
+	testing.expectf(t, !r_web.ok && r_web.error == "not allowed for this caller", "web isolate=true preview stopped at caller_may (got ok=%v err=%q)", r_web.ok, r_web.error)
+
+	r_local_prev := run_command(Atlas_Fix_Session_Preview{case_id = cid, project_id = packed_remote, isolate = true}, FIX_UI)
+	testing.expectf(t, !r_local_prev.ok && r_local_prev.error == "project_id is not a registered local Deckhand project", "local UI preview with packed remote id fails locally (got ok=%v err=%q)", r_local_prev.ok, r_local_prev.error)
+
+	r_local_open := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = packed_remote, expected_prompt_hash = "h", isolate = true}, FIX_UI)
+	testing.expectf(t, !r_local_open.ok && r_local_open.error == "project_id is not a registered local Deckhand project", "local UI open with packed remote id fails locally (got ok=%v err=%q)", r_local_open.ok, r_local_open.error)
 }

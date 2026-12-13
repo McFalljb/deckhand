@@ -1313,6 +1313,9 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if apo, is_apo := cmd.(Atlas_Problem_Occurrences); is_apo {
 		return atlas_caller_may_problem_occurrences(caller, apo)
 	}
+	if afp, is_afp := cmd.(Atlas_Fix_Session_Preview); is_afp && afp.isolate {
+		return memory_is_local_user(caller)
+	}
 	if _, is_np := cmd.(Notify_Post); is_np {
 		return caller.kind == .Internal || caller.kind == .Mod
 	}

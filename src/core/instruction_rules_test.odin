@@ -770,6 +770,8 @@ rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
 	d_a := ir_parse_data(t, r_a)
 	rid := ir_str(d_a, "rule_id")
 	testing.expect(t, rid != "", "expected tracked rule_id")
+	// Approval starts an index sync that would prune the synthetic transcript seeded below.
+	if !testing.expect(t, memory_sync_wait_refresh(), "rule index sync timed out") do return
 
 	cands_15d, err1 := rule_find_prune_candidates(90, now + 15 * 86400, context.temp_allocator)
 	testing.expect(t, err1 == "", err1)
@@ -796,17 +798,17 @@ rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_old)
 
 	db, oerr := memory_open_db(memory_db_path())
-	testing.expect(t, oerr == "", oerr)
-	defer sq.close(db)
+	if !testing.expect(t, oerr == "", oerr) do return
 	recent_ts := now - 2 * 86400
 	ins := fmt.tprintf(`
 		INSERT INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at)
-		VALUES ('/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', 't1', %d, 100, 1, %d);
+		VALUES ('t1.jsonl', 'transcript', 'pi', '', '', '', 't1', %d, 100, 1, %d);
 		INSERT INTO chunks(rowid, chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body)
-		VALUES (1, 'c1', '/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', '2026-11-27', 't1', 0, 80, 'Followed rule_cited99 to verify schema migrations with dry-run first.');
+		VALUES (1, 'c1', 't1.jsonl', 'transcript', 'pi', '', '', '', '2026-11-27', 't1', 0, 80, 'Followed rule_cited99 to verify schema migrations with dry-run first.');
 		INSERT INTO transcript_fts(rowid, title, body) VALUES (1, 't1', 'Followed rule_cited99 to verify schema migrations with dry-run first.');
 	`, recent_ts * 1_000_000_000, recent_ts)
 	ierr := sq.exec(db, ins)
+	sq.close(db)
 	testing.expect(t, ierr == "", ierr)
 
 	cands_refreshed, err3 := rule_find_prune_candidates(90, now, context.temp_allocator)

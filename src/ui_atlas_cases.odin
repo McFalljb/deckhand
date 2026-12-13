@@ -335,7 +335,7 @@ atlas_cases_watch_frame :: proc(m: core.Window_Msg) {
 // stay in flight until it settles. A queued run no longer owns the list.
 @(private = "file")
 atlas_cases_mutating :: proc() -> bool {
-	if atlas_inbox_undo_pending() || atlas_op_in_flight(.Case_Mute) || atlas_op_in_flight(.Case_Unmute) || atlas_op_in_flight(.Fix_Session_Open) do return true
+	if atlas_inbox_undo_pending() || atlas_op_in_flight(.Case_Mute) || atlas_op_in_flight(.Case_Unmute) || atlas_fix_opening() do return true
 	for e in atlas_cases.invs do if e.phase == .Sending || e.async.active do return true
 	return false
 }
@@ -471,7 +471,7 @@ atlas_cases_replace :: proc(r: core.Result, automatic: bool) {
 	}
 	// A Case that left the list or changed closes its preview or draft (its text may be
 	// stale); an unchanged one keeps it, with any note. Not while Open runs: its reply decides.
-	if open_id == "" || atlas_op_in_flight(.Fix_Session_Open) do return
+	if open_id == "" || atlas_fix_opening() do return
 	now_ts, has := atlas_case_timestamp(wire.cases, open_id)
 	if !has || (had && now_ts != old_ts) do atlas_drawer_clear()
 }
@@ -798,6 +798,8 @@ atlas_cases_tick :: proc() -> bool {
 		atlas_res_refresh(.Cases)
 		changed = true
 	}
+	if atlas_fix_tick() do changed = true
+	if atlas_cases.fix.prep_async.active do sending = true
 	// matched under the lock, applied after it (applying may run commands whose events come back here)
 	ready := make([dynamic]core.Finished_Event, 0, 2, context.temp_allocator)
 	sync.lock(&atlas_cases.finished_mu)
@@ -805,6 +807,7 @@ atlas_cases_tick :: proc() -> bool {
 		f := atlas_cases.finished[j]
 		matched := false
 		for e in atlas_cases.invs do if e.phase == .Queued && e.request_id == f.request_id do matched = true
+		if atlas_cases.fix.preparing && atlas_cases.fix.prep_req_id != 0 && atlas_cases.fix.prep_req_id == f.request_id do matched = true
 		if matched do append(&ready, core.Finished_Event{request_id = f.request_id, result = core.result_clone(f.result, context.temp_allocator)})
 		if matched || !sending { // nobody waits for its request id any more
 			core.result_free(f.result)
@@ -815,6 +818,11 @@ atlas_cases_tick :: proc() -> bool {
 	}
 	sync.unlock(&atlas_cases.finished_mu)
 	for f in ready {
+		if atlas_cases.fix.preparing && atlas_cases.fix.prep_req_id != 0 && atlas_cases.fix.prep_req_id == f.request_id {
+			atlas_fix_prep_finish(f.result)
+			changed = true
+			continue
+		}
 		for e, i in atlas_cases.invs do if e.phase == .Queued && e.request_id == f.request_id {
 			atlas_case_inv_done(i, f.result)
 			changed = true
@@ -945,7 +953,7 @@ atlas_cases_kbd_begin :: proc() {
 @(private = "file")
 atlas_cases_in_drawer :: proc(h: Hit_Atlas) -> bool {
 	#partial switch h.what {
-	case .Case_Issue_Copy, .Case_Drawer_Close, .Case_Fix_Project_Pick, .Case_Fix_Open: return true
+	case .Case_Issue_Copy, .Case_Drawer_Close, .Case_Fix_Project_Pick, .Case_Fix_Isolate_Toggle, .Case_Fix_Open: return true
 	}
 	return false
 }
@@ -1543,7 +1551,7 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 			atlas_drawer_clear() // its button again: closed
 			break
 		}
-		if atlas_op_in_flight(.Fix_Session_Open) do break // an Open's reply decides first
+		if atlas_fix_opening() do break // an Open's reply decides first
 		if !atlas_cases_drawer_mine() {
 			toast_show(ATLAS_CASES_OTHER_FORM, err = true) // another view's form stays
 			break
@@ -1565,8 +1573,8 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 			toast_show("Copied the issue text. Nothing was posted.")
 		}
 	case .Case_Drawer_Close:
-		if atlas_cases_drawer_case() != "" && !atlas_op_in_flight(.Fix_Session_Open) do atlas_drawer_clear()
-	case .Case_Fix_Preview, .Case_Fix_Project_Pick, .Case_Fix_Open:
+		if atlas_cases_drawer_case() != "" && !atlas_fix_opening() do atlas_drawer_clear()
+	case .Case_Fix_Preview, .Case_Fix_Project_Pick, .Case_Fix_Isolate_Toggle, .Case_Fix_Open:
 		return atlas_fix_click(h)
 	case:
 		return false

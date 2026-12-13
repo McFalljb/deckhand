@@ -199,6 +199,7 @@ Atlas_Hit_Kind :: enum u8 {
 	Case_Drawer_Close,
 	Case_Fix_Preview,
 	Case_Fix_Project_Pick,
+	Case_Fix_Isolate_Toggle,
 	Case_Fix_Open,
 	Case_Details_Toggle,
 	Case_Inbox,
@@ -1534,7 +1535,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 			case Atlas_Drawer_Ledger_Bulk_Undo: // as its Cancel: not while the undo runs
 				if atlas_op_in_flight(.Ledger_Bulk_Undo) do can_clear = false
 			case Atlas_Drawer_Fix_Session: // its reply focuses the new tab: not while Open runs
-				if atlas_op_in_flight(.Fix_Session_Open) do can_clear = false
+				if atlas_fix_opening() do can_clear = false
 			case Atlas_Drawer_Case_Issue:
 			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_Adopt,
 			     Atlas_Drawer_Subprof_Adopt_All:

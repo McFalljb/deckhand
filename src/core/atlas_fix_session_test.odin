@@ -82,6 +82,14 @@ fix_setup :: proc(t: ^testing.T) -> Fix_Env {
 @(private = "file")
 fix_teardown :: proc(e: Fix_Env) {
 	for len(atlas_fix_pending) > 0 do atlas_fix_pending_drop(atlas_fix_pending[0].tab)
+	for fix_worktree_active_count() > 0 {
+		atlas_fix_pending_tick()
+		time.sleep(5 * time.Millisecond)
+	}
+	atlas_fix_pending_tick()
+	fix_worktree_reset_for_test()
+	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
+	delete(state.pending_confirmations)
 	for s in state.open_sessions do for tab in s.tabs do drop_term(tab.id)
 	review_loop_reset("")
 	ledger_reset("")
@@ -746,4 +754,418 @@ atlas_fix_session_non_user_close_falls_back :: proc(t: ^testing.T) {
 find_tab_session_id :: proc(tab: u64) -> u64 {
 	s, _, _ := find_tab(tab)
 	return s == nil ? 0 : s.id
+}
+
+// ---- Isolated Worktree Fix Session tests (Track 2A / fix_worktree.odin) ----
+
+@(private = "file")
+fix_wt_test_git :: proc(t: ^testing.T, dir: string, args: ..string) -> string {
+	cmd := make([dynamic]string, 0, 8 + len(args), context.temp_allocator)
+	append(&cmd, "git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-C", dir)
+	append(&cmd, ..args)
+	env := []string{
+		fmt.tprintf("PATH=%s", os.get_env("PATH", context.temp_allocator)),
+		fmt.tprintf("HOME=%s", dir),
+		"LC_ALL=C",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+	}
+	out, code, ran := run_bounded_exit("", cmd[:], 10 * time.Second, env_vars = env, pgroup = true, merge_stderr = true)
+	testing.expectf(t, ran && code == 0, "git %v in %s failed (code=%d): %s", args, dir, code, out)
+	return strings.trim_space(out)
+}
+
+@(private = "file")
+fix_wt_init_repo :: proc(t: ^testing.T, dir: string) -> string {
+	_ = os.make_directory_all(dir)
+	_ = fix_wt_test_git(t, dir, "init", "-b", "main")
+	_ = os.write_entire_file(fmt.tprintf("%s/hello.txt", dir), transmute([]u8)string("hello world\n"))
+	_ = fix_wt_test_git(t, dir, "add", "hello.txt")
+	_ = fix_wt_test_git(t, dir, "commit", "-m", "initial")
+	return fix_wt_test_git(t, dir, "rev-parse", "HEAD")
+}
+
+@(private = "file")
+fix_wt_preview_iso :: proc(t: ^testing.T, cid: string, project_id: u64) -> (r: Result, obj: json.Object, iso: json.Object) {
+	r = run_command(Atlas_Fix_Session_Preview{case_id = cid, project_id = project_id, isolate = true}, FIX_UI)
+	if !r.ok do return
+	v, err := jg.parse_string(r.data, .JSON, true, context.temp_allocator)
+	testing.expect_value(t, err, nil)
+	obj, _ = v.(json.Object)
+	if iv, ok := obj["isolate"]; ok {
+		iso, _ = iv.(json.Object)
+	}
+	return
+}
+
+@(private = "file")
+fix_wt_file_mode :: proc(path: string) -> (posix.mode_t, bool) {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK do return {}, false
+	return st.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}, true
+}
+
+@(test)
+fix_worktree_store_invariant_and_crash_recovery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+
+	base_sha := fix_wt_init_repo(t, e.proj_a)
+	real_a := fs_real(e.proj_a)
+	common := fmt.tprintf("%s/.git", real_a)
+	cid := fix_case(t, "crash-rec", true)
+	slug := fix_worktree_slug(cid, context.temp_allocator)
+	dest := fmt.tprintf("%s-worktrees/%s", real_a, slug)
+
+	// 1. Structural invariant fix_worktree_store_check() covers valid and invalid states.
+	good := Fix_Worktree_Record{
+		case_id         = cid,
+		repo_common_dir = common,
+		base_sha        = base_sha,
+		branch          = fmt.tprintf("fix/%s", slug),
+		destination     = dest,
+		state           = "ready",
+		created_at      = 100,
+		updated_at      = 100,
+	}
+	good_recs := [1]Fix_Worktree_Record{good}
+	testing.expect(t, fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = good_recs[:]}), "valid store passes")
+	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = 99, records = good_recs[:]}), "bad version refused")
+	bad_state := good; bad_state.state = "bogus"
+	bs_recs := [1]Fix_Worktree_Record{bad_state}
+	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = bs_recs[:]}), "bad state refused")
+	bad_failed := good; bad_failed.state = "failed"; bad_failed.error = ""
+	bf_recs := [1]Fix_Worktree_Record{bad_failed}
+	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = bf_recs[:]}), "failed without error refused")
+	bad_sha := good; bad_sha.base_sha = "not-a-sha"
+	bsha_recs := [1]Fix_Worktree_Record{bad_sha}
+	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = bsha_recs[:]}), "bad sha refused")
+	bad_rel := good; bad_rel.destination = "relative/path"
+	brel_recs := [1]Fix_Worktree_Record{bad_rel}
+	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = brel_recs[:]}), "relative dest refused")
+	dup_recs := [2]Fix_Worktree_Record{good, good}
+	testing.expect(t, !fix_worktree_store_check(Fix_Worktree_Store{version = FIX_WORKTREES_VERSION, records = dup_recs[:]}), "duplicate destination refused")
+
+	// 2. Crash recovery: leftover "preparing" record + partial files on disk.
+	_ = os.make_directory_all(dest)
+	partial_file := fmt.tprintf("%s/partial.txt", dest)
+	_ = os.write_entire_file(partial_file, transmute([]u8)string("do not delete me\n"))
+	prep := good
+	prep.state = "preparing"
+	prep.error = ""
+	werr := fix_wt_store_upsert(prep)
+	testing.expect_value(t, werr, "")
+
+	mode, mok := fix_wt_file_mode(fix_worktrees_path(context.temp_allocator))
+	testing.expect(t, mok && mode == {.IRUSR, .IWUSR}, "fix-worktrees.json must be 0600")
+
+	// Preview while "preparing" refuses.
+	_, _, iso_prep := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_prep["ready"].(bool) or_else true), "preparing blocks preview")
+	testing.expect_value(t, iso_prep["prior_state"].(string) or_else "", "preparing")
+
+	// Simulate restart recovery: transitions "preparing" -> "failed", NEVER deletes partial files!
+	recovered, rerr := fix_worktree_recover_stale()
+	testing.expect_value(t, rerr, "")
+	testing.expect_value(t, recovered, 1)
+
+	store, serr := fix_worktree_store_read(context.temp_allocator)
+	testing.expect_value(t, serr, "")
+	testing.expect(t, fix_worktree_store_check(store), "recovered store passes invariant")
+	testing.expect_value(t, len(store.records), 1)
+	testing.expect_value(t, store.records[0].state, "failed")
+	testing.expect(t, store.records[0].error != "", "failed record carries recovery reason")
+
+	// Partial files MUST still exist byte-for-byte!
+	pdata, pok := os.read_entire_file(partial_file, context.temp_allocator)
+	testing.expect(t, pok == nil && string(pdata) == "do not delete me\n", "crash recovery must never delete partial worktree files")
+
+	// Preview after recovery surfaces prior_state="failed" + prior_error and refuses existing destination.
+	_, _, iso_after := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_after["ready"].(bool) or_else true), "existing partial destination still refused")
+	testing.expect_value(t, iso_after["prior_state"].(string) or_else "", "failed")
+	testing.expect(t, (iso_after["prior_error"].(string) or_else "") != "", "prior_error surfaced in preview")
+}
+
+@(test)
+atlas_fix_session_isolated_happy_path_and_default_unchanged :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+	fix_hooks_on()
+	defer fix_hooks_off()
+
+	base_sha := fix_wt_init_repo(t, e.proj_a)
+	real_a := fs_real(e.proj_a)
+
+	// Create an unrelated sibling worktree with uncommitted local edits: MUST remain 100% untouched!
+	peer_dir := fmt.tprintf("%s-worktrees/unrelated-peer", real_a)
+	_ = os.make_directory_all(fmt.tprintf("%s-worktrees", real_a))
+	_ = fix_wt_test_git(t, real_a, "worktree", "add", "-b", "peer-branch", peer_dir, base_sha)
+	peer_local := fmt.tprintf("%s/local-uncommitted.txt", peer_dir)
+	_ = os.write_entire_file(peer_local, transmute([]u8)string("precious local work\n"))
+	peer_head_before := fix_wt_test_git(t, peer_dir, "rev-parse", "HEAD")
+
+	// Install an executable repo hook AFTER peer setup: MUST NEVER RUN during our isolated worktree creation!
+	hook_sentinel := fmt.tprintf("%s/hook-ran.txt", e.root)
+	hook_path := fmt.tprintf("%s/.git/hooks/post-checkout", real_a)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git/hooks", real_a))
+	_ = os.write_entire_file(hook_path, transmute([]u8)fmt.tprintf("#!/bin/sh\necho PWNED > %q\n", hook_sentinel))
+	_ = posix.chmod(strings.clone_to_cstring(hook_path, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
+	testing.expect(t, !os.exists(hook_sentinel), "hook sentinel absent before isolated worktree open")
+
+	// 1. Default isolate=false stays 100% unchanged (no isolate field, no confirmation, opens in main checkout).
+	cid_def := fix_case(t, "default-unchanged", true)
+	r_def, obj_def := fix_preview(t, cid_def, 3)
+	testing.expect(t, r_def.ok, "default preview ok")
+	_, has_iso_default := obj_def["isolate"]
+	testing.expect(t, !has_iso_default, "default preview omits isolate")
+	def_hash := obj_def["prompt_hash"].(string) or_else ""
+	ro_def := run_command(Atlas_Fix_Session_Open{case_id = cid_def, project_id = 3, expected_prompt_hash = def_hash}, FIX_UI)
+	testing.expectf(t, ro_def.ok && !ro_def.pending, "default open synchronous and unconfirmed: err=%q", ro_def.error)
+	if s_def := find_session(ro_def.created_id); testing.expect(t, s_def != nil, "default session opened") {
+		testing.expect_value(t, s_def.cwd, e.proj_a)
+		close_session(s_def.id, FIX_UI, "done")
+	}
+
+	// 2. Opt-in isolated preview on a new Case.
+	cid := fix_case(t, "iso-happy", true)
+	r_iso, obj_iso, iso := fix_wt_preview_iso(t, cid, 3)
+	if !testing.expectf(t, r_iso.ok, "isolated preview ok: %s", r_iso.error) do return
+	testing.expect(t, iso["ready"].(bool) or_else false, fmt.tprintf("isolated preview ready (reason=%q)", iso["reason"].(string) or_else ""))
+	dest := iso["destination"].(string) or_else ""
+	branch := iso["branch"].(string) or_else ""
+	slug := fix_worktree_slug(cid, context.temp_allocator)
+	testing.expect_value(t, dest, fmt.tprintf("%s-worktrees/%s", real_a, slug))
+	testing.expect_value(t, branch, fmt.tprintf("fix/%s", slug))
+	testing.expect_value(t, iso["base_sha"].(string) or_else "", base_sha)
+	testing.expect_value(t, iso["base_branch"].(string) or_else "", "main")
+	iso_hash := obj_iso["prompt_hash"].(string) or_else ""
+	_, obj_plain := fix_preview(t, cid, 3)
+	plain_hash := obj_plain["prompt_hash"].(string) or_else ""
+	testing.expect(t, iso_hash != "" && iso_hash != plain_hash, "isolated prompt_hash covers full isolate tuple")
+
+	// 3. Authority & confirmation gate checks.
+	for bad_caller in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}, {kind = .Script}, {kind = .Control}, {kind = .Panel, tab_id = 1}, {kind = .Mod}}) {
+		rb := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = 3, expected_prompt_hash = iso_hash, isolate = true}, bad_caller)
+		testing.expectf(t, !rb.ok, "non-local/non-UI caller %v refused", bad_caller)
+	}
+
+	// Local UI caller without confirm gets needs_confirmation + token; nothing created on disk yet!
+	r_ask := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = 3, expected_prompt_hash = iso_hash, isolate = true}, FIX_UI)
+	testing.expect(t, !r_ask.ok && r_ask.error == "needs_confirmation" && r_ask.confirm_token != "", "isolated open requires explicit confirmation")
+	testing.expect(t, !os.exists(dest), "nothing created before confirmation")
+	testing.expect(t, !os.exists(fix_worktrees_path(context.temp_allocator)), "no intent record before confirmation")
+
+	// Wrong token refused.
+	r_bad_tok := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = 3, expected_prompt_hash = iso_hash, isolate = true, confirm = "wrong-token"}, FIX_UI)
+	testing.expect(t, !r_bad_tok.ok, "wrong confirmation token refused")
+
+	// Capture Finished_Event via window.test_event hook.
+	@(static) got_fin: bool
+	@(static) fin_ev: Finished_Event
+	got_fin = false
+	fin_ev = {}
+	old_on_event := window.test_event
+	window.test_event = proc(ev: Event) {
+		if f, ok := ev.(Finished_Event); ok && f.request_id == 777 {
+			fin_ev = Finished_Event{request_id = f.request_id, result = result_clone(f.result, runtime.heap_allocator()), private = f.private}
+			got_fin = true
+		}
+	}
+	defer {
+		window.test_event = old_on_event
+		if got_fin do result_free(fin_ev.result)
+	}
+
+	// Confirm isolated open -> returns pending=true and runs worker.
+	tok := strings.clone(r_ask.confirm_token, context.temp_allocator)
+	r_open := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = 3, expected_prompt_hash = iso_hash, isolate = true, confirm = tok}, FIX_UI, request_id = 777)
+	if !testing.expectf(t, r_open.ok && r_open.pending, "confirmed isolated open pending: err=%q", r_open.error) do return
+
+	// Wait for worker completion and drain on main thread.
+	deadline := time.tick_add(time.tick_now(), 15 * time.Second)
+	for !got_fin && time.tick_diff(time.tick_now(), deadline) > 0 {
+		atlas_fix_pending_tick()
+		if !got_fin do time.sleep(10 * time.Millisecond)
+	}
+	if !testing.expect(t, got_fin, "Finished_Event delivered for isolated worktree open") do return
+	testing.expect(t, fin_ev.private, "Finished_Event must be private (never broadcast)")
+	if !testing.expectf(t, fin_ev.result.ok, "isolated worktree open succeeded: %s", fin_ev.result.error) do return
+
+	fv, ferr := jg.parse_string(fin_ev.result.data, .JSON, true, context.temp_allocator)
+	testing.expect_value(t, ferr, nil)
+	fobj := fv.(json.Object)
+	testing.expect(t, fobj["isolated"].(bool) or_else false, "result isolated=true")
+	testing.expect(t, !(fobj["submits"].(bool) or_else true), "result submits=false")
+	testing.expect_value(t, fobj["worktree_path"].(string) or_else "", dest)
+	testing.expect_value(t, fobj["branch"].(string) or_else "", branch)
+	testing.expect_value(t, fobj["base_sha"].(string) or_else "", base_sha)
+	tab_id := u64(fix_num(fobj["tab_id"]))
+	sess_id := u64(fix_num(fobj["session"]))
+	testing.expect(t, tab_id != 0 && sess_id != 0, "opened session and tab")
+
+	// Verify session runs in verified sibling destination while belonging to project 3.
+	s_iso := find_session(sess_id)
+	if !testing.expect(t, s_iso != nil, "isolated session exists") do return
+	testing.expect_value(t, s_iso.project_id, u64(3))
+	testing.expect_value(t, s_iso.cwd, dest)
+
+	// Verify filesystem & Git state: 0700 dir, exact HEAD, branch, clean tree, locked, zero hook execution!
+	dmode, dmok := fix_wt_file_mode(dest)
+	testing.expect(t, dmok && dmode == {.IRUSR, .IWUSR, .IXUSR}, "isolated worktree leaf is 0700")
+	testing.expect_value(t, fix_wt_test_git(t, dest, "rev-parse", "HEAD"), base_sha)
+	testing.expect_value(t, fix_wt_test_git(t, dest, "symbolic-ref", "--short", "HEAD"), branch)
+	testing.expect_value(t, fix_wt_test_git(t, dest, "status", "--porcelain"), "")
+	testing.expect(t, os.exists(fmt.tprintf("%s/hello.txt", dest)), "tracked file checked out")
+	testing.expect(t, !os.exists(hook_sentinel), "repo post-checkout hook MUST NOT execute")
+	testing.expect(t, os.exists(fmt.tprintf("%s/.git/worktrees/%s/locked", real_a, slug)), "worktree registration is locked")
+
+	// Verify unrelated sibling worktree is 100% untouched!
+	testing.expect_value(t, fix_wt_test_git(t, peer_dir, "rev-parse", "HEAD"), peer_head_before)
+	peer_data, perr := os.read_entire_file(peer_local, context.temp_allocator)
+	testing.expect(t, perr == nil && string(peer_data) == "precious local work\n", "unrelated sibling worktree untouched")
+
+	// Verify durable 0600 intent record transitioned preparing -> ready.
+	imode, imok := fix_wt_file_mode(fix_worktrees_path(context.temp_allocator))
+	testing.expect(t, imok && imode == {.IRUSR, .IWUSR}, "intent store is 0600")
+	store, serr := fix_worktree_store_read(context.temp_allocator)
+	testing.expect_value(t, serr, "")
+	testing.expect(t, fix_worktree_store_check(store), "intent store passes invariant")
+	testing.expect_value(t, len(store.records), 1)
+	testing.expect_value(t, store.records[0].state, "ready")
+	testing.expect_value(t, store.records[0].destination, dest)
+
+	// Verify unsubmitted bracketed paste delivery!
+	fix_rec.running = true
+	fix_rec.paste_on = true
+	atlas_fix_pending_status(tab_id, waiting = false)
+	testing.expect_value(t, len(fix_rec.pastes), 1)
+	testing.expect_value(t, fix_rec.submits, 0) // isolated Fix Session paste NEVER auto-submits
+	if len(fix_rec.pastes) == 1 {
+		testing.expect(t, strings.contains(fix_rec.pastes[0], cid), "pasted text references case_id")
+	}
+
+	// Verify Case link: isolated Fix Session tab can call atlas_case_get (linked via p.cwd),
+	// while a different project's tab is refused.
+	r_get_iso := run_command(Atlas_Case_Get{case_id = cid}, Caller{kind = .Panel, tab_id = tab_id})
+	testing.expectf(t, r_get_iso.ok, "isolated Fix Session tab may read linked Case: %s", r_get_iso.error)
+	// A different project (project 4 = origin_project_id, so add a fresh project 7 unrelated to Case) is refused.
+	proj_c := fmt.tprintf("%s/work/unrelated-c", e.root)
+	_ = os.make_directory_all(proj_c)
+	append(&state.projects, Project{id = 7, cwd = proj_c, label = "unrelated-c", group = .Projects})
+	p7 := find_project(7)
+	other_sid := new_uuid()
+	defer delete(other_sid)
+	r7, _ := open_new_session(p7^, other_sid, "")
+	if testing.expect(t, r7.ok, "open session in project 7") {
+		if s7 := find_session(r7.created_id); s7 != nil {
+			r_get_other := run_command(Atlas_Case_Get{case_id = cid}, Caller{kind = .Panel, tab_id = s7.active_tab})
+			testing.expect(t, !r_get_other.ok, "unrelated project tab refused atlas_case_get")
+		}
+	}
+}
+
+@(test)
+atlas_fix_session_isolated_refusals_fail_closed :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	e := fix_setup(t)
+	defer fix_teardown(e)
+
+	base_sha := fix_wt_init_repo(t, e.proj_a)
+	real_a := fs_real(e.proj_a)
+	cid := fix_case(t, "iso-refusals", true)
+	slug := fix_worktree_slug(cid, context.temp_allocator)
+	dest := fmt.tprintf("%s-worktrees/%s", real_a, slug)
+
+	// 1. Non-registered / remote / Chats / non-git folder refused.
+	r_rem, _, _ := fix_wt_preview_iso(t, cid, 5)
+	testing.expect(t, !r_rem.ok, "remote project refused")
+	r_ch, _, _ := fix_wt_preview_iso(t, cid, 6)
+	testing.expect(t, !r_ch.ok, "Chats project refused")
+	r_nogit, _, iso_nogit := fix_wt_preview_iso(t, cid, 4) // proj_b is not a git repo
+	testing.expect(t, r_nogit.ok && !(iso_nogit["ready"].(bool) or_else true), "non-git project refused in isolate preview")
+
+	// 2. Stale prompt_hash / moved base HEAD refused at Open.
+	_, obj_pre, iso_pre := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, iso_pre["ready"].(bool) or_else false, "clean baseline ready")
+	stale_hash := obj_pre["prompt_hash"].(string) or_else ""
+	// Advance main HEAD by 1 commit after preview!
+	_ = os.write_entire_file(fmt.tprintf("%s/hello.txt", real_a), transmute([]u8)string("moved head\n"))
+	_ = fix_wt_test_git(t, real_a, "add", "hello.txt")
+	_ = fix_wt_test_git(t, real_a, "commit", "-m", "advance main")
+	r_stale := run_command(Atlas_Fix_Session_Open{case_id = cid, project_id = 3, expected_prompt_hash = stale_hash, isolate = true}, FIX_UI)
+	testing.expect(t, !r_stale.ok && !os.exists(dest), "moved base HEAD refuses open with stale hash")
+
+	// 3. Existing destination path collision refused.
+	_ = os.make_directory_all(dest)
+	_, _, iso_dest := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_dest["ready"].(bool) or_else true), "existing destination refused")
+	_ = os.remove_all(dest)
+
+	// 4. Existing branch collision & D-F ref collision refused.
+	_ = fix_wt_test_git(t, real_a, "branch", fmt.tprintf("fix/%s", slug))
+	_, _, iso_br := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_br["ready"].(bool) or_else true), "existing branch refused")
+	_ = fix_wt_test_git(t, real_a, "branch", "-D", fmt.tprintf("fix/%s", slug))
+
+	_ = fix_wt_test_git(t, real_a, "branch", "fix")
+	_, _, iso_df := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_df["ready"].(bool) or_else true), "D-F ref prefix refs/heads/fix refused")
+	_ = fix_wt_test_git(t, real_a, "branch", "-D", "fix")
+
+	// 5. Symbolic / unborn peer HEAD targeting refs/heads/fix/<slug> refused.
+	peer_head_dir := fmt.tprintf("%s/.git/worktrees/fake-peer", real_a)
+	_ = os.make_directory_all(peer_head_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/HEAD", peer_head_dir), transmute([]u8)fmt.tprintf("ref: refs/heads/fix/%s\n", slug))
+	_, _, iso_peer := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_peer["ready"].(bool) or_else true), "symbolic/unborn peer HEAD collision refused")
+	_ = os.remove_all(peer_head_dir)
+
+	// 6. Repo .git/info/attributes with filter= refused.
+	info_attr := fmt.tprintf("%s/.git/info/attributes", real_a)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git/info", real_a))
+	_ = os.write_entire_file(info_attr, transmute([]u8)string("*.txt filter=evil\n"))
+	_, _, iso_info := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_info["ready"].(bool) or_else true), ".git/info/attributes filter= refused")
+	_ = os.remove(info_attr)
+
+	// 7. Repo filter.* config and core.attributesfile refused.
+	_ = fix_wt_test_git(t, real_a, "config", "filter.evil.smudge", "echo pwned")
+	_, _, iso_cfg := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_cfg["ready"].(bool) or_else true), "filter.* config refused")
+	_ = fix_wt_test_git(t, real_a, "config", "--unset", "filter.evil.smudge")
+
+	_ = fix_wt_test_git(t, real_a, "config", "core.attributesfile", "/tmp/evil-attr")
+	_, _, iso_af := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_af["ready"].(bool) or_else true), "core.attributesfile config refused")
+	_ = fix_wt_test_git(t, real_a, "config", "--unset", "core.attributesfile")
+
+	// 8. Committed .gitattributes with filter= refused.
+	_ = os.write_entire_file(fmt.tprintf("%s/.gitattributes", real_a), transmute([]u8)string("*.txt filter=lfs\n"))
+	_ = fix_wt_test_git(t, real_a, "add", ".gitattributes")
+	_ = fix_wt_test_git(t, real_a, "commit", "-m", "add gitattributes filter")
+	_, _, iso_attr := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_attr["ready"].(bool) or_else true), "committed .gitattributes filter= refused")
+	_ = fix_wt_test_git(t, real_a, "reset", "--hard", base_sha)
+
+	// 9. Submodule (.gitmodules / submodule.*) refused.
+	_ = os.write_entire_file(fmt.tprintf("%s/.gitmodules", real_a), transmute([]u8)string("[submodule \"sub\"]\n\tpath = sub\n\turl = https://example.com/sub.git\n"))
+	_ = fix_wt_test_git(t, real_a, "add", ".gitmodules")
+	_ = fix_wt_test_git(t, real_a, "commit", "-m", "add gitmodules")
+	_, _, iso_sub := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_sub["ready"].(bool) or_else true), "committed .gitmodules refused")
+	_ = fix_wt_test_git(t, real_a, "reset", "--hard", base_sha)
+
+	// 10. Corrupt fix-worktrees.json fails closed.
+	_ = os.write_entire_file(fix_worktrees_path(context.temp_allocator), transmute([]u8)string("{not valid json"))
+	_, _, iso_corrupt := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, !(iso_corrupt["ready"].(bool) or_else true), "corrupt fix-worktrees.json fails closed")
+	_ = os.remove(fix_worktrees_path(context.temp_allocator))
+
+	// Sanity: after cleaning up every hazard, preview is ready again!
+	_, _, iso_ok := fix_wt_preview_iso(t, cid, 3)
+	testing.expect(t, iso_ok["ready"].(bool) or_else false, "clean repo ready again after hazards cleared")
 }

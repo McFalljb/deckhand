@@ -2155,7 +2155,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Atlas_Fix_Session_Preview:
 		return atlas_fix_session_preview_apply(c, caller)
 	case Atlas_Fix_Session_Open:
-		return atlas_fix_session_open_apply(c, caller)
+		return atlas_fix_session_open_apply(c, caller, request_id)
 	case Atlas_Case_Issue_Draft:
 		return atlas_case_issue_draft_apply(c, caller)
 	case Atlas_Health_Retry:
@@ -3245,6 +3245,9 @@ same_target :: proc(a, b: Command) -> bool {
 		if !ok || x.path != y.path || len(x.paths) != len(y.paths) do return false
 		for p, i in x.paths do if p != y.paths[i] do return false
 		return true
+	case Atlas_Fix_Session_Open:
+		y, ok := b.(Atlas_Fix_Session_Open)
+		return ok && x.case_id == y.case_id && x.project_id == y.project_id && x.expected_prompt_hash == y.expected_prompt_hash && x.isolate == y.isolate
 	case Create_File:
 		y, ok := b.(Create_File)
 		return ok && x.path == y.path

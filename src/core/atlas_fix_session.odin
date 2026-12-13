@@ -28,12 +28,15 @@ import "core:time"
 Atlas_Fix_Session_Preview :: struct {
 	case_id:    string,
 	project_id: u64 `cmd:"omit"`,
+	isolate:    bool `cmd:"omit"`,
 }
 
 Atlas_Fix_Session_Open :: struct {
 	case_id:              string,
 	project_id:           u64,
 	expected_prompt_hash: string,
+	isolate:              bool `cmd:"omit"`,
+	confirm:              string `cmd:"omit,red=token"`,
 }
 
 ATLAS_FIX_FIELD_MAX :: 300 // bytes of one quoted Case field in the text
@@ -57,23 +60,24 @@ atlas_fix_paste_text :: proc(text: string) -> string {
 }
 
 // The registered local projects a Fix Session may open in.
-@(private = "file")
+@(private = "package")
 atlas_fix_project_ok :: proc(p: Project) -> bool {
 	return p.group == .Projects && p.machine == 0 && id_machine(p.id) == 0 && !p.missing && !p.temp && p.cwd != ""
 }
 
-@(private = "file")
+@(private = "package")
 Atlas_Fix_Plan :: struct {
 	case_id:      string,
 	target_kind:  string,
 	target_name:  string,
+	updated_ts:   i64,
 	text:         string,
 	hash:         string,
 	suggested_id: u64, // the remembered project, if it is still registered (0: the user picks)
 }
 
 // Builds the text from the fixed template (temp allocator); err: why not (refused).
-@(private = "file")
+@(private = "package")
 atlas_fix_plan :: proc(case_id: string) -> (plan: Atlas_Fix_Plan, err: string) {
 	cid := strings.trim_space(case_id)
 	if cid == "" do return plan, "case_id is required"
@@ -131,6 +135,7 @@ atlas_fix_plan :: proc(case_id: string) -> (plan: Atlas_Fix_Plan, err: string) {
 	plan.case_id = c.case_id
 	plan.target_kind = c.target_kind
 	plan.target_name = c.target_name
+	plan.updated_ts = c.updated_ts
 	plan.text = atlas_fix_paste_text(strings.to_string(b))
 	plan.hash = customization_sha256_hex(plan.text)
 	// The remembered project: by its id while that id is still the same folder (ids are per core
@@ -154,13 +159,27 @@ atlas_fix_session_preview_apply :: proc(c: Atlas_Fix_Session_Preview, caller: Ca
 	if caller.kind == .Mod do return fail("atlas_fix_session_preview is not allowed for mods"), false
 	plan, err := atlas_fix_plan(c.case_id)
 	if err != "" do return fail(err), false
+	picked: ^Project
 	if c.project_id != 0 {
-		if p := find_project(c.project_id); p == nil || !atlas_fix_project_ok(p^) do return fail("project_id is not a registered local Deckhand project"), false
+		picked = find_project(c.project_id)
+		if picked == nil || !atlas_fix_project_ok(picked^) do return fail("project_id is not a registered local Deckhand project"), false
+	}
+	prompt_hash := plan.hash
+	iso: Fix_Worktree_Plan
+	if c.isolate {
+		if picked != nil {
+			iso = fix_worktree_preview(plan.case_id, picked.cwd)
+		} else {
+			iso.reason = "Choose a registered local project first"
+		}
+		if iso.ready {
+			prompt_hash = fix_worktree_prompt_hash(iso.repo_common_dir, iso.base_sha, iso.branch, iso.destination, plan.updated_ts, plan.text)
+		}
 	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"case_id":`); json_quote(&b, plan.case_id)
 	strings.write_string(&b, `,"prompt":`); json_quote(&b, plan.text)
-	strings.write_string(&b, `,"prompt_hash":`); json_quote(&b, plan.hash)
+	strings.write_string(&b, `,"prompt_hash":`); json_quote(&b, prompt_hash)
 	strings.write_string(&b, `,"submits":false,"core_stamped":true,"target_kind":`); json_quote(&b, plan.target_kind)
 	strings.write_string(&b, `,"target_name":`); json_quote(&b, plan.target_name)
 	fmt.sbprintf(&b, `,"project_id":%d,"suggested_project_id":%d,"projects":[`, c.project_id, plan.suggested_id)
@@ -174,18 +193,66 @@ atlas_fix_session_preview_apply :: proc(c: Atlas_Fix_Session_Preview, caller: Ca
 	}
 	if p := find_project(plan.suggested_id); p != nil do emit(&b, p^, true, &n)
 	for p in state.projects do if atlas_fix_project_ok(p) && p.id != plan.suggested_id do emit(&b, p, false, &n)
-	strings.write_string(&b, `]}`)
+	strings.write_byte(&b, ']')
+	if c.isolate {
+		fmt.sbprintf(&b, `,"isolate":{{"ready":%v`, iso.ready)
+		if iso.repo_common_dir != "" { strings.write_string(&b, `,"repo_common_dir":`); json_quote(&b, iso.repo_common_dir) }
+		if iso.base_branch != ""     { strings.write_string(&b, `,"base_branch":`);     json_quote(&b, iso.base_branch) }
+		if iso.base_sha != ""        { strings.write_string(&b, `,"base_sha":`);        json_quote(&b, iso.base_sha) }
+		if iso.branch != ""          { strings.write_string(&b, `,"branch":`);          json_quote(&b, iso.branch) }
+		if iso.destination != ""     { strings.write_string(&b, `,"destination":`);     json_quote(&b, iso.destination) }
+		if iso.reason != ""          { strings.write_string(&b, `,"reason":`);          json_quote(&b, iso.reason) }
+		if iso.prior_state != ""     { strings.write_string(&b, `,"prior_state":`);     json_quote(&b, iso.prior_state) }
+		if iso.prior_error != ""     { strings.write_string(&b, `,"prior_error":`);     json_quote(&b, iso.prior_error) }
+		strings.write_byte(&b, '}')
+	}
+	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-atlas_fix_session_open_apply :: proc(c: Atlas_Fix_Session_Open, caller: Caller) -> (Result, bool) {
+atlas_fix_session_open_apply :: proc(c: Atlas_Fix_Session_Open, caller: Caller, request_id: u64 = 0) -> (Result, bool) {
 	if !memory_is_local_user(caller) do return fail("atlas_fix_session_open requires the local user"), false
 	plan, err := atlas_fix_plan(c.case_id)
 	if err != "" do return fail(err), false
 	p := find_project(c.project_id)
 	if c.project_id == 0 || p == nil || !atlas_fix_project_ok(p^) do return fail("project_id is not a registered local Deckhand project"), false
+	if c.isolate {
+		iso := fix_worktree_preview(plan.case_id, p.cwd)
+		if !iso.ready {
+			return fail(iso.reason != "" ? iso.reason : "isolated worktree precheck failed"), false
+		}
+		want_hash := fix_worktree_prompt_hash(iso.repo_common_dir, iso.base_sha, iso.branch, iso.destination, plan.updated_ts, plan.text)
+		if strings.trim_space(c.expected_prompt_hash) != want_hash {
+			return fail("the Fix Session preview changed since its preview: preview it again"), false
+		}
+		for e in atlas_fix_pending do if e.case_id == plan.case_id do return fail("a Fix Session for this Case is still opening"), false
+		if len(atlas_fix_pending) + fix_worktree_active_count() >= ATLAS_FIX_PENDING_MAX do return fail("too many Fix Sessions are opening: wait for them"), false
+		short_sha := len(iso.base_sha) >= 12 ? iso.base_sha[:12] : iso.base_sha
+		what := fmt.tprintf("Create isolated worktree %s (branch %s at %s) for Case %s?", iso.destination, iso.branch, short_sha, plan.case_id)
+		park := Atlas_Fix_Session_Open{
+			case_id              = plan.case_id,
+			project_id           = p.id,
+			expected_prompt_hash = want_hash,
+			isolate              = true,
+		}
+		cr, proceed, cch := confirm_gate(park, .Fs_Write, caller, c.confirm, what, force_ask = true)
+		if !proceed do return cr, cch
+		if serr := fix_worktree_start(request_id, plan, p^, iso, want_hash, caller); serr != "" {
+			return fail(serr), cch
+		}
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"case_id":`); json_quote(&b, plan.case_id)
+		fmt.sbprintf(&b, `,"project_id":%d,"prompt_hash":`, p.id)
+		json_quote(&b, want_hash)
+		strings.write_string(&b, `,"submits":false,"isolated":true,"worktree_path":`); json_quote(&b, iso.destination)
+		strings.write_string(&b, `,"branch":`); json_quote(&b, iso.branch)
+		strings.write_string(&b, `,"base_sha":`); json_quote(&b, iso.base_sha)
+		strings.write_byte(&b, '}')
+		return {ok = true, pending = true, data = strings.to_string(b)}, cch
+	}
 	if strings.trim_space(c.expected_prompt_hash) != plan.hash do return fail("the Fix Session text changed since its preview: preview it again"), false
 	for e in atlas_fix_pending do if e.case_id == plan.case_id do return fail("a Fix Session for this Case is still opening"), false
+	if fix_wt_case_or_dest_active(plan.case_id, "") do return fail("an isolated worktree for this Case is still preparing"), false
 	if len(atlas_fix_pending) >= ATLAS_FIX_PENDING_MAX do return fail("too many Fix Sessions are opening: wait for them"), false
 
 	pi_sid := new_uuid()
@@ -355,6 +422,7 @@ atlas_fix_pending_forget :: proc(tab: u64) {
 
 // The frame's tick: in once pi reported and its input takes a paste; said once past the deadline.
 atlas_fix_pending_tick :: proc(now := time.Tick{}) {
+	fix_worktree_tick()
 	if len(atlas_fix_pending) == 0 do return
 	n := now == {} ? time.tick_now() : now
 	for i := len(atlas_fix_pending) - 1; i >= 0; i -= 1 {

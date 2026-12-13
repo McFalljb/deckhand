@@ -726,7 +726,10 @@ child_process_hygiene :: proc(t: ^testing.T) {
 	lines := strings.split_lines(strings.trim_space(out2), context.temp_allocator)
 	testing.expectf(t, ok2 && strings.contains(out2, "st=141"), "SIGPIPE not default: %q", out2)
 	hits += {.Child_Sigpipe_Default}
-	testing.expectf(t, strings.contains(out2, fmt.tprintf("NOFILE=%d", low.cur)), "NOFILE not restored: %q", out2)
+	want_nofile := fmt.tprintf("NOFILE=%d", low.cur)
+	has_nofile := false
+	for line in strings.split_lines(out2, context.temp_allocator) do if strings.trim_space(line) == want_nofile {has_nofile = true; break}
+	testing.expectf(t, has_nofile, "NOFILE not restored (want %q): %q", want_nofile, out2)
 	hits += {.Child_Orig_Nofile}
 	testing.expectf(t, len(lines) > 0 && mask_empty(lines[len(lines) - 1]), "sigmask not empty: %q", out2)
 	hits += {.Child_Mask_Empty}
@@ -745,7 +748,7 @@ child_process_hygiene :: proc(t: ^testing.T) {
 @(test)
 handover_tail_and_successor_protocol :: proc(t: ^testing.T) {
 	cfg := test_cfg()
-	cfg.successor_ttl = 150 * time.Millisecond
+	cfg.successor_ttl = time.Hour
 	h, a, wa := hl_rig(t, cfg)
 	if h == nil do return
 	Hit :: enum {
@@ -836,7 +839,15 @@ handover_tail_and_successor_protocol :: proc(t: ^testing.T) {
 	expect_refused(t, h, sec1)
 	hits += {.Secret_One_Use}
 
-	pump(h, cfg.successor_ttl + 30 * time.Millisecond)
+	s_ok2 := hl_connect(t, h)
+	fake_send(s_ok2, .Hello, 0, holderwire.Hello{wire = holderwire.WIRE, successor_secret = sec2})
+	_, welcomed2 := wait_for(h, s_ok2, .Welcome)
+	testing.expect(t, welcomed2)
+
+	h.cfg.successor_ttl = 150 * time.Millisecond
+	sec3 := strings.clone(hl_handover(t, h, s_ok2, true).successor_secret, context.temp_allocator)
+	testing.expect(t, len(sec3) == 64 && sec3 != sec2)
+	pump(h, h.cfg.successor_ttl + 30 * time.Millisecond)
 	after_exp := hl_connect(t, h)
 	hello(t, h, after_exp)
 	hits += {.Secret_Expired}
@@ -845,8 +856,9 @@ handover_tail_and_successor_protocol :: proc(t: ^testing.T) {
 	testing.expect_value(t, wf.previous, "handover")
 	hits += {.Plain_No_Secret}
 
-	for fk in ([]^Fake{c1, s_ok}) do for fr in fk.frames {
+	for fk in ([]^Fake{c1, s_ok, s_ok2}) do for fr in fk.frames {
 		testing.expectf(t, !strings.contains(string(fr.payload), sec2) || fr.kind == .Goodbye_Ack, "secret2 in %v frame", fr.kind)
+		testing.expectf(t, !strings.contains(string(fr.payload), sec3) || fr.kind == .Goodbye_Ack, "secret3 in %v frame", fr.kind)
 	}
 	hl_check(t, h)
 	for hit in Hit do testing.expectf(t, hit in hits, "handover witness %v never reached", hit)
@@ -870,7 +882,7 @@ connection_admission_ping_and_rejoin :: proc(t: ^testing.T) {
 	hits += {.Awake_Clock}
 
 	cfg := test_cfg()
-	cfg.hello_timeout, cfg.pong_timeout = 150 * time.Millisecond, 250 * time.Millisecond
+	cfg.hello_timeout, cfg.pong_timeout = 150 * time.Millisecond, time.Hour
 	h := hl_holder(t, cfg)
 	if h == nil do return
 
@@ -942,18 +954,25 @@ connection_admission_ping_and_rejoin :: proc(t: ^testing.T) {
 		hits += {rc.hit}
 	}
 
+	fake_send(a, .Ping, 0, holderwire.Empty{})
+	_, pok0 := wait_for(h, a, .Pong)
+	testing.expect(t, pok0)
+
+	h.cfg.pong_timeout = time.Second
 	start = time.tick_now()
-	for time.tick_since(start) < 400 * time.Millisecond {
+	for time.tick_since(start) < 1200 * time.Millisecond {
 		fake_send(a, .Ping, 0, holderwire.Empty{})
 		_, pok := wait_for(h, a, .Pong)
 		testing.expect(t, pok)
-		pump(h, 25 * time.Millisecond, a)
+		pump(h, 40 * time.Millisecond, a)
 	}
 	testing.expect(t, !a.eof && h.core != nil, "pinging core dropped")
 	hits += {.Ping_Kept_Alive}
 
+	h.cfg.pong_timeout = 250 * time.Millisecond
 	testing.expect(t, wait_eof(h, a, 5 * time.Second) && h.core == nil, "silent core not dropped")
 	hits += {.Silent_Dropped}
+	h.cfg.pong_timeout = time.Hour
 
 	b := hl_connect(t, h)
 	wb := hello(t, h, b)
@@ -1003,7 +1022,8 @@ flow_control_backpressure_and_input_cap :: proc(t: ^testing.T) {
 	hits += {.Out_Drained_All}
 
 	// Part B: Input queue cap + stall drop keeps core attached.
-	spawn_ok(t, h, f, 2, "stty raw -echo; exec /bin/sleep 60")
+	spawn_ok(t, h, f, 2, `stty raw -echo; printf 'ready\n'; exec /bin/sleep 60`)
+	testing.expect(t, wait_output(t, h, f, 2, "ready"))
 	chunk := make([]u8, 64 * 1024, context.temp_allocator)
 	for &b in chunk do b = 'x'
 	frame := make([dynamic]u8, context.temp_allocator)
@@ -1276,7 +1296,12 @@ linux_orphan_and_stray_reaping :: proc(t: ^testing.T) {
 		pid := c.int(posix.fork())
 		if pid == 0 {for {posix.sleep(60)}}
 		sync.mutex_unlock(&fork_lock)
-		defer kill(pid, SIGKILL)
+		defer if pid > 0 {
+			kill(pid, SIGKILL)
+			st: c.int
+			waitpid(pid, &st, 0)
+		}
+		if !testing.expect(t, pid > 0, "fork failed") do return
 		h := Holder{kq = -1, cfg = Config{quiet = true}}
 		term := Term{id = 7, pid = pid, orphan = true, master = -1}
 		append(&h.terms, &term)
@@ -1289,6 +1314,7 @@ linux_orphan_and_stray_reaping :: proc(t: ^testing.T) {
 		kill(pid, SIGKILL)
 		st: c.int
 		waitpid(pid, &st, 0)
+		pid = 0
 		orphans_poll(&h)
 		testing.expect(t, term.reaped && term.exit.code == i64(-1))
 
@@ -1300,12 +1326,26 @@ linux_orphan_and_stray_reaping :: proc(t: ^testing.T) {
 			return p
 		}
 		k, l := spawn_exit(), spawn_exit()
+		defer if k > 0 {
+			st2: c.int
+			waitpid(k, &st2, 0)
+		}
+		defer if l > 0 {
+			st2: c.int
+			waitpid(l, &st2, 0)
+		}
+		if !testing.expect(t, k > 0, "spawn_exit k failed") || !testing.expect(t, l > 0, "spawn_exit l failed") do return
 		h2 := Holder{keeper_pid = k}
 		append(&h2.sup_launchers, l)
 		defer delete(h2.sup_launchers)
 		time.sleep(200 * time.Millisecond)
 		reap_strays(&h2)
-		testing.expect_value(t, waitpid(k, &st, WNOHANG), k)
-		testing.expect_value(t, waitpid(l, &st, WNOHANG), l)
+		ek, el := k, l
+		rk := waitpid(k, &st, WNOHANG)
+		if rk != 0 do k = 0
+		testing.expect_value(t, rk, ek)
+		rl := waitpid(l, &st, WNOHANG)
+		if rl != 0 do l = 0
+		testing.expect_value(t, rl, el)
 	}
 }

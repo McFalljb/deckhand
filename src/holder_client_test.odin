@@ -252,12 +252,12 @@ hc_wait_count :: proc(f: ^core.Fake_Holder, kind: hw.Kind, term: u32 = 0, want :
 	return core.fake_holder_count(f, kind, term) >= want
 }
 
-// Sends a PING and waits for the fake holder to record it, fencing earlier wire frames without blind sleeps.
+// Sends a RESIZE fence and waits for the fake holder to record it, fencing earlier wire frames without blind sleeps.
 @(private = "file")
-hc_fence_ping :: proc(f: ^core.Fake_Holder) {
-	before := core.fake_holder_count(f, .Ping)
+hc_fence_ping :: proc(t: ^testing.T, f: ^core.Fake_Holder) {
+	before := core.fake_holder_count(f, .Resize)
 	core.holder_resize(0, 80, 24, 0, 0) // goes through holder_write; fake records every frame in order
-	_ = hc_wait_count(f, .Resize, 0, core.fake_holder_count(f, .Resize) + (before >= 0 ? 1 : 0))
+	testing.expect(t, hc_wait_count(f, .Resize, 0, before + 1), "fence resize delivered")
 }
 
 @(private = "file")
@@ -873,7 +873,7 @@ holder_quit_handover_and_clean_stop :: proc(t: ^testing.T) {
 		core.core_handover_quit_set(true)
 		testing.expect(t, !core.holder_handover())
 		core.holder_stop_clean()
-		hc_fence_ping(&w4.f)
+		hc_fence_ping(t, &w4.f)
 		testing.expect_value(t, core.fake_holder_count(&w4.f, .Goodbye), 0)
 		core.core_handover_quit_set(false)
 		hits += {.Handover_Quit_Skips_Goodbye}
@@ -991,7 +991,7 @@ holder_adopt_auth_and_harness_matrix :: proc(t: ^testing.T) {
 	hc_adopt_run(t, &w4.f, text4, binds3)
 	s4 := &state.open_sessions[len(state.open_sessions) - 1]
 	testing.expect_value(t, s4.tabs[1].status, core.Tab_Status.Not_Started)
-	hc_fence_ping(&w4.f)
+	hc_fence_ping(t, &w4.f)
 	testing.expect_value(t, core.fake_holder_count(&w4.f, .Release, 3), 0)
 	x4 := core.new_term(9201)
 	x4.running, x4.pty = true, core.Pty{fd = -1, held = 3}
@@ -1177,7 +1177,7 @@ holder_unclaimed_and_unattached_policy :: proc(t: ^testing.T) {
 	toast_clear()
 	hc_adopt_run(t, &w1.f, `{"v":1,"projects":[],"open_sessions":[]}`, nil, clean = false)
 	testing.expect(t, hc_wait_count(&w1.f, .Release, 7))
-	hc_fence_ping(&w1.f)
+	hc_fence_ping(t, &w1.f)
 	testing.expect(t, core.fake_holder_count(&w1.f, .Release, 3) == 0 && core.fake_holder_count(&w1.f, .Release, 7) == 1 && strings.contains(toast.text, "1 kept session wasn't restored"))
 	sync.lock(&core.hc.mu)
 	testing.expect(t, core.hc.held[3] != nil && core.hc.held[3].kept)
@@ -1192,7 +1192,7 @@ holder_unclaimed_and_unattached_policy :: proc(t: ^testing.T) {
 	text2 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"bbbb-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":0}}]}}`, w2.f.instance, proj, proj, proj, proj)
 	hc_adopt_run(t, &w2.f, text2, b2)
 	testing.expect(t, hc_wait_count(&w2.f, .Release, 3))
-	hc_fence_ping(&w2.f)
+	hc_fence_ping(t, &w2.f)
 	testing.expect(t, core.fake_holder_count(&w2.f, .Release, 3) == 1 && core.fake_holder_count(&w2.f, .Release, 8) == 0)
 	hc_fake_done(w2)
 	hits += {.Listed_Mismatch_Released, .Unlisted_Kept}
@@ -1267,7 +1267,7 @@ holder_lost_and_recover_lifecycle :: proc(t: ^testing.T) {
 		r := core.run_command(core.Holder_Recover{}, {kind = .UI})
 		testing.expect(t, r.ok && core.hc.on && tab.status == .Exited && core.tab_held_away(tab) == 0 && core.tab_is_dead(tab))
 		testing.expect(t, hc_term_shows(tab.id, "session holder stopped") && core.fake_holder_count(&w2.f, .Spawn) == 0)
-		hc_fence_ping(&w2.f)
+		hc_fence_ping(t, &w2.f)
 		testing.expect(t, core.fake_holder_count(&w2.f, .Release, 4) == 0 && !core.run_command(core.Holder_Recover{}, {kind = .UI}).ok)
 		hits += {.Recover_Old_Run_Gone}
 	}
@@ -1376,7 +1376,7 @@ holder_rejoin_and_drop_resilience :: proc(t: ^testing.T) {
 	hc_fake_done(w2)
 
 	// C. Quit while rejoining waits for relisten/reattach and sends GOODBYE{shutdown} on conn 2.
-	w3 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, relisten_delay = 80 * time.Millisecond})
+	w3 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, relisten_delay = 400 * time.Millisecond})
 	if testing.expect(t, core.holder_wanted()) {
 		sync.atomic_store(&w3.f.drop, true)
 		if testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.rejoining)})) {

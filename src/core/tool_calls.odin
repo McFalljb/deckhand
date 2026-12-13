@@ -1105,46 +1105,6 @@ tc_shell_effective_idx :: proc(toks: []string) -> int {
 	return i
 }
 
-// Extracts the remote command string/slice from `ssh [flags] <host> <remote...>`.
-@(private = "file")
-tc_ssh_remote_cmd :: proc(args: []string) -> string {
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		if !strings.has_prefix(a, "-") || a == "-" do break
-		i += 1
-		if a == "--" do break
-		// Single-letter flags that take a separate argument (when not attached like `-p22`).
-		if len(a) == 2 {
-			switch a[1] {
-			case 'B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J', 'L', 'l', 'm', 'O', 'o', 'P', 'p', 'Q', 'R', 'S', 'W', 'w':
-				if i < len(args) do i += 1
-			}
-		}
-	}
-	if i >= len(args) do return ""
-	i += 1 // skip <host>
-	if i >= len(args) do return ""
-	if i + 1 == len(args) do return args[i]
-	return strings.join(args[i:], " ", context.temp_allocator)
-}
-
-// Extracts the inner command from `bash/sh/zsh [-...] -c <script>`.
-@(private = "file")
-tc_shell_dash_c_cmd :: proc(args: []string) -> string {
-	for i := 0; i < len(args); i += 1 {
-		a := args[i]
-		if a == "--" do break
-		if !strings.has_prefix(a, "-") do break
-		if a == "-c" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0) {
-			if i + 1 < len(args) do return args[i + 1]
-			return ""
-		}
-		if a == "-o" && i + 1 < len(args) do i += 1
-	}
-	return ""
-}
-
 // Classifies a single unwrapped command token list (handles public runners `devbox run`, `uv run`,
 // `npx`, `npm/pnpm/yarn run`, `bash/sh/zsh -c`, `ssh`, plus ONE generic structural rule for local
 // wrapper scripts `*.sh` / `./script` wrapping another runner or script, bounded by depth <= 4).
@@ -1169,7 +1129,7 @@ tc_classify_tokens :: proc(
 	// 1. Public shell/runner wrappers: unwrap to the real command inside.
 	switch base {
 	case "bash", "sh", "zsh":
-		if inner := tc_shell_dash_c_cmd(args); inner != "" {
+		if inner := memory_shell_extract_dash_c_cmd(args); inner != "" {
 			iop, ipoll, isrch := tc_classify_shell_inner(inner, depth + 1)
 			return strings.trim_prefix(iop, "bash:"), ipoll, isrch
 		}
@@ -1178,7 +1138,7 @@ tc_classify_tokens :: proc(
 			return tc_classify_tokens(args, depth + 1)
 		}
 	case "ssh":
-		if remote := tc_ssh_remote_cmd(args); remote != "" {
+		if remote := memory_shell_extract_ssh_cmd(args); remote != "" {
 			iop, ipoll, isrch := tc_classify_shell_inner(remote, depth + 1)
 			inner_b := strings.trim_prefix(iop, "bash:")
 			if inner_b != "" && inner_b != "bash" {
@@ -1741,8 +1701,10 @@ tc_strip_ansi :: proc(s: string) -> string {
 }
 
 @(private = "file")
-tc_strip_ansi_and_xml :: proc(s: string) -> string {
-	no_ansi := tc_strip_ansi(s)
+tc_strip_tool_use_xml :: proc(no_ansi: string) -> string {
+	if !strings.contains(no_ansi, "<tool_use_error>") && !strings.contains(no_ansi, "</tool_use_error>") {
+		return strings.trim_space(no_ansi)
+	}
 	b := strings.builder_make(context.temp_allocator)
 	i := 0
 	for i < len(no_ansi) {
@@ -1761,6 +1723,11 @@ tc_strip_ansi_and_xml :: proc(s: string) -> string {
 		i += 1
 	}
 	return strings.trim_space(strings.to_string(b))
+}
+
+@(private = "file")
+tc_strip_ansi_and_xml :: proc(s: string) -> string {
+	return tc_strip_tool_use_xml(tc_strip_ansi(s))
 }
 
 // Replaces all occurrences of `real_home` and `home` with `~` EVERYWHERE (case-insensitive for
@@ -2107,7 +2074,7 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 	it := red_out
 	for raw in strings.split_lines_iterator(&it) {
 		no_ansi := tc_strip_ansi(raw)
-		t := tc_strip_ansi_and_xml(no_ansi)
+		t := tc_strip_tool_use_xml(no_ansi)
 		if t == "" do continue
 		low := strings.to_lower(t, context.temp_allocator)
 		if tc_is_wrapper_exit_line(low) {
@@ -2524,6 +2491,46 @@ tc_match_family :: proc(low_text, tool_name: string) -> (sig: string, ok: bool) 
 	return "", false
 }
 
+// Screens already-bounded (<= 16 KiB head+tail), ANSI- and XML-stripped error text for
+// secret paths, inline env expressions, or unambiguous secret-access CLI invocations.
+// Invoked inside `tool_calls_normalize_error` when `screen_output_for_secrets == true`
+// (orphan tool results and error-ending assistant turns) so the screened text is always a
+// strict superset of every byte that can reach `tool_calls_pick_error_line` or `err_sig`.
+@(private = "file")
+tc_text_has_secret_reference :: proc(clean, home, real_home: string) -> bool {
+	if clean == "" do return false
+	if strings.contains(clean, "process.env") || strings.contains(clean, "os.environ") || strings.contains(clean, "ENV[") {
+		return true
+	}
+	if memory_tool_path_is_secret(clean, home, real_home) do return true
+	if memory_shell_cmd_has_secret_path(clean, home, real_home) do return true
+
+	raw_fields := strings.fields(clean, context.temp_allocator)
+	if len(raw_fields) == 0 do return false
+	toks := make([dynamic]string, 0, len(raw_fields), context.temp_allocator)
+	for f in raw_fields {
+		if memory_tool_path_is_secret(f, home, real_home) do return true
+		t := strings.trim(f, " \t\r\n\"'`()[]{},;:!?<>=")
+		t = strings.trim_right(t, ".")
+		t = strings.trim_right(t, " \t\r\n\"'`()[]{},;:!?<>=")
+		if t == "" do continue
+		append(&toks, strings.to_lower(t, context.temp_allocator))
+	}
+	base_of :: proc(tok: string) -> string {
+		if sl := strings.last_index_byte(tok, '/'); sl >= 0 && sl + 1 < len(tok) {
+			return tok[sl + 1:]
+		}
+		return tok
+	}
+	for tok, i in toks {
+		end := min(len(toks), i + 8)
+		if memory_secret_cli_matches(base_of(tok), toks[i + 1:end], prose_mode = true) {
+			return true
+		}
+	}
+	return false
+}
+
 // Normalizes tool error output into a stable `err_sig`.
 // Strips ANSI escapes and scrubs home paths BEFORE redaction; matches families on the chosen error
 // line first (full text only as fallback when the chosen line is generic/wrapper).
@@ -2535,12 +2542,16 @@ tool_calls_normalize_error :: proc(
 	real_home := "",
 	is_local_target := false,
 	is_secret_sensitive := false,
+	screen_output_for_secrets := false,
 ) -> string {
 	if is_secret_sensitive || op_class == TOOL_SECRET_REDACTED_OP {
 		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc)
 	}
 	bounded := memory_tool_bound_output(raw_out)
 	no_ansi := bounded != "" ? tc_strip_ansi(bounded) : ""
+	if screen_output_for_secrets && no_ansi != "" && tc_text_has_secret_reference(tc_strip_tool_use_xml(no_ansi), home, real_home) {
+		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc)
+	}
 	scrubbed := no_ansi != "" ? tc_scrub_home(no_ansi, home, real_home) : ""
 	red_out := scrubbed != "" ? memory_redact(scrubbed, context.temp_allocator) : ""
 	diag := tool_calls_pick_error_line(red_out)
@@ -2770,16 +2781,12 @@ tool_tracker_record_result :: proc(
 
 	err_sig := ""
 	if is_actionable_err {
-		orphan_secret := !has_meta && out_text != "" && (
-			memory_shell_cmd_has_secret_path(out_text, tr.home, tr.real_home) ||
-			memory_tool_json_has_secret_path(json.String(out_text), tr.home, tr.real_home) ||
-			tool_calls_prose_mentions_secret_tool(out_text)
-		)
 		err_sig = tool_calls_normalize_error(
 			meta.tool_name, meta.op_class, out_text,
 			tr.alloc, tr.home, tr.real_home,
 			is_local_target = meta.is_local_target,
-			is_secret_sensitive = meta.is_secret_sensitive || orphan_secret,
+			is_secret_sensitive = meta.is_secret_sensitive,
+			screen_output_for_secrets = !has_meta,
 		)
 	}
 
@@ -3064,96 +3071,6 @@ tool_tracker_record_user_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, is_sub
 	tr.last_asst_ts_ms = 0
 }
 
-// Scans prose error text (assistant turn errors and orphan tool results) across ALL tokens for
-// unambiguous secret-access tools and phrases, without matching generic English words like
-// "export", "env", "eval", or "set".
-@(private = "package")
-tool_calls_prose_mentions_secret_tool :: proc(text: string) -> bool {
-	if text == "" do return false
-	scan := len(text) > 4096 ? text[:4096] : text
-	if strings.contains(scan, "process.env") || strings.contains(scan, "os.environ") || strings.contains(scan, "ENV[") {
-		return true
-	}
-	raw_fields := strings.fields(scan, context.temp_allocator)
-	if len(raw_fields) == 0 do return false
-	toks := make([dynamic]string, 0, len(raw_fields), context.temp_allocator)
-	for f in raw_fields {
-		t := strings.trim(f, " \t\r\n\"'`()[]{},;:!?<>=")
-		if t == "" do continue
-		append(&toks, strings.to_lower(t, context.temp_allocator))
-	}
-	base_of :: proc(tok: string) -> string {
-		if sl := strings.last_index_byte(tok, '/'); sl >= 0 && sl + 1 < len(tok) {
-			return tok[sl + 1:]
-		}
-		return tok
-	}
-	for tok, i in toks {
-		b := base_of(tok)
-		switch b {
-		case "sops", "printenv", "ssh-keygen", "keychain", "1password":
-			return true
-		case "security":
-			end := min(len(toks), i + 4)
-			for j in i + 1 ..< end {
-				switch toks[j] {
-				case "find-generic-password", "find-internet-password", "dump-keychain", "find-key", "find-identity":
-					return true
-				}
-			}
-		case "op":
-			if i + 1 < len(toks) {
-				switch toks[i + 1] {
-				case "read", "item", "inject", "signin":
-					return true
-				}
-			}
-		case "gh":
-			if i + 1 < len(toks) && toks[i + 1] == "auth" {
-				end := min(len(toks), i + 5)
-				for j in i + 2 ..< end {
-					if toks[j] == "token" || toks[j] == "--show-token" || toks[j] == "-t" do return true
-				}
-			}
-		case "vault":
-			if i + 1 < len(toks) && (toks[i + 1] == "kv" || toks[i + 1] == "read") {
-				return true
-			}
-		case "aws":
-			end := min(len(toks), i + 4)
-			for j in i + 1 ..< end {
-				if toks[j] == "secretsmanager" || toks[j] == "ssm" || toks[j] == "sts" do return true
-			}
-		case "kubectl", "oc":
-			if i + 1 < len(toks) && (toks[i + 1] == "get" || toks[i + 1] == "describe") {
-				end := min(len(toks), i + 6)
-				for j in i + 2 ..< end {
-					a := toks[j]
-					if a == "secret" || a == "secrets" ||
-					   strings.has_prefix(a, "secret/") || strings.has_prefix(a, "secrets/") ||
-					   strings.has_prefix(a, "secret.") || strings.has_prefix(a, "secrets.") {
-						return true
-					}
-				}
-			}
-		case "gpg", "gpg2":
-			end := min(len(toks), i + 5)
-			for j in i + 1 ..< end {
-				a := toks[j]
-				if a == "-d" || a == "--decrypt" || a == "decrypt" do return true
-			}
-		case "age":
-			end := min(len(toks), i + 3)
-			for j in i + 1 ..< end {
-				if toks[j] == "-d" || toks[j] == "--decrypt" do return true
-			}
-		case "pass":
-			if i + 1 < len(toks) && toks[i + 1] == "show" do return true
-		}
-	}
-	return false
-}
-
 @(private = "package")
 tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_tool_calls: bool, stop_error: bool, err_msg: string, turn_idx: int = -1) {
 	if !has_tool_calls && ts_ms > 0 {
@@ -3161,16 +3078,11 @@ tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_to
 	}
 	if stop_error {
 		tr.ended_in_error = true
-		secret_err := err_msg != "" && (
-			memory_shell_cmd_has_secret_path(err_msg, tr.home, tr.real_home) ||
-			memory_tool_json_has_secret_path(json.String(err_msg), tr.home, tr.real_home) ||
-			tool_calls_prose_mentions_secret_tool(err_msg)
-		)
 		tr.end_error_sig = tool_calls_normalize_error(
 			"session", "session",
 			err_msg != "" ? err_msg : "session ended in error",
 			tr.alloc, tr.home, tr.real_home,
-			is_secret_sensitive = secret_err,
+			screen_output_for_secrets = err_msg != "",
 		)
 		eff_turn: int
 		if tr.saw_user_turn {

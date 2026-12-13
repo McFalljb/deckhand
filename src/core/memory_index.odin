@@ -2470,110 +2470,119 @@ memory_index_one :: proc(
 	}
 
 	// Write tool_calls (preserving pre-tail history on >64MB partial scans only once already on current schema).
-	if src.kind == "transcript" && (src.harness == "pi" || src.harness == "claude") && stats_row.valid {
-		if has_prev_src && prev_tc_ver < TOOL_CALLS_SCHEMA_VER {
-			memory_mark_tool_strings_prune_needed(stmts)
-		}
-		tc_cutoff_ms: i64 = 0
-		if tool_calls_retention_days > 0 {
-			ret_secs := i64(tool_calls_retention_days) * 86400
-			if now_s > ret_secs do tc_cutoff_ms = (now_s - ret_secs) * 1000
-		}
-		fallback_mtime_ms := read_stamp.mtime > 0 ? read_stamp.mtime / 1_000_000 : 0
-
-		// Preserve pre-tail tool_calls on partial scans ONLY when already at TOOL_CALLS_SCHEMA_VER.
-		// Upgrading from pre-v4 fails closed by deleting all prior rows for this source so unredacted
-		// pre-tail rows are never carried forward under the new schema version.
-		preserve_pre_tail := stats_row.partial_scan && prev_tc_ver >= TOOL_CALLS_SCHEMA_VER
-
-		// On partial scans, load preserved call keys ONCE into memory (zero per-row SQLite lookups).
-		seen_call_ids: map[i64]bool
-		seen_fallbacks: map[i64]bool
-		fallback_key :: proc(ts_ms, tool_id, arg_hash: i64) -> i64 {
-			return tool_calls_hash64(fmt.tprintf("%d|%d|%d", ts_ms, tool_id, arg_hash))
-		}
-		if preserve_pre_tail {
-			if stats_row.tail_min_ts_ms > 0 {
-				sq.reset(stmts.del_tc_by_src_since); sq.clear_bindings(stmts.del_tc_by_src_since)
-				sq.bind_int64(stmts.del_tc_by_src_since, 1, source_id)
-				sq.bind_int64(stmts.del_tc_by_src_since, 2, stats_row.tail_min_ts_ms)
-				sq.step(stmts.del_tc_by_src_since)
-			}
-			seen_call_ids = make(map[i64]bool, 64, scratch_alloc)
-			seen_fallbacks = make(map[i64]bool, 16, scratch_alloc)
-			sq.reset(stmts.sel_src_tc_keys); sq.clear_bindings(stmts.sel_src_tc_keys)
-			sq.bind_int64(stmts.sel_src_tc_keys, 1, source_id)
-			for sq.step(stmts.sel_src_tc_keys) == sq.ROW {
-				ch := sq.column_int64(stmts.sel_src_tc_keys, 0)
-				if ch != 0 {
-					seen_call_ids[ch] = true
-				} else {
-					seen_fallbacks[fallback_key(
-						sq.column_int64(stmts.sel_src_tc_keys, 1),
-						sq.column_int64(stmts.sel_src_tc_keys, 2),
-						sq.column_int64(stmts.sel_src_tc_keys, 3),
-					)] = true
-				}
-			}
-			sq.reset(stmts.sel_src_tc_keys)
-		} else {
+	if src.kind == "transcript" && (src.harness == "pi" || src.harness == "claude") {
+		if !stats_row.valid {
 			sq.reset(stmts.del_tc_by_src); sq.clear_bindings(stmts.del_tc_by_src)
 			sq.bind_int64(stmts.del_tc_by_src, 1, source_id)
 			sq.step(stmts.del_tc_by_src)
-		}
+			if (has_prev_src && prev_tc_ver < TOOL_CALLS_SCHEMA_VER) || sq.changes(db) > 0 {
+				memory_mark_tool_strings_prune_needed(stmts)
+			}
+		} else {
+			if has_prev_src && prev_tc_ver < TOOL_CALLS_SCHEMA_VER {
+				memory_mark_tool_strings_prune_needed(stmts)
+			}
+			tc_cutoff_ms: i64 = 0
+			if tool_calls_retention_days > 0 {
+				ret_secs := i64(tool_calls_retention_days) * 86400
+				if now_s > ret_secs do tc_cutoff_ms = (now_s - ret_secs) * 1000
+			}
+			fallback_mtime_ms := read_stamp.mtime > 0 ? read_stamp.mtime / 1_000_000 : 0
 
-		for tc in stats_row.tool_call_rows {
-			// Never store ts_ms <= 0 (so every row participates in retention expiry).
-			eff_ts := tc.ts_ms > 0 ? tc.ts_ms : fallback_mtime_ms
-			if eff_ts <= 0 do continue
-			if tc_cutoff_ms > 0 && eff_ts < tc_cutoff_ms do continue
+			// Preserve pre-tail tool_calls on partial scans ONLY when already at TOOL_CALLS_SCHEMA_VER.
+			// Upgrading from pre-v4 fails closed by deleting all prior rows for this source so unredacted
+			// pre-tail rows are never carried forward under the new schema version.
+			preserve_pre_tail := stats_row.partial_scan && prev_tc_ver >= TOOL_CALLS_SCHEMA_VER
 
-			tool_id := memory_intern_tool_str(stmts, str_cache, tc.tool_name)
-
-			// O(1) in-memory dedup against preserved rows on partial scans.
+			// On partial scans, load preserved call keys ONCE into memory (zero per-row SQLite lookups).
+			seen_call_ids: map[i64]bool
+			seen_fallbacks: map[i64]bool
+			fallback_key :: proc(ts_ms, tool_id, arg_hash: i64) -> i64 {
+				return tool_calls_hash64(fmt.tprintf("%d|%d|%d", ts_ms, tool_id, arg_hash))
+			}
 			if preserve_pre_tail {
-				if tc.call_id_hash != 0 {
-					if seen_call_ids[tc.call_id_hash] do continue
-					seen_call_ids[tc.call_id_hash] = true
-				} else {
-					fk := fallback_key(eff_ts, tool_id, tc.arg_hash)
-					if seen_fallbacks[fk] do continue
-					seen_fallbacks[fk] = true
+				if stats_row.tail_min_ts_ms > 0 {
+					sq.reset(stmts.del_tc_by_src_since); sq.clear_bindings(stmts.del_tc_by_src_since)
+					sq.bind_int64(stmts.del_tc_by_src_since, 1, source_id)
+					sq.bind_int64(stmts.del_tc_by_src_since, 2, stats_row.tail_min_ts_ms)
+					sq.step(stmts.del_tc_by_src_since)
 				}
+				seen_call_ids = make(map[i64]bool, 64, scratch_alloc)
+				seen_fallbacks = make(map[i64]bool, 16, scratch_alloc)
+				sq.reset(stmts.sel_src_tc_keys); sq.clear_bindings(stmts.sel_src_tc_keys)
+				sq.bind_int64(stmts.sel_src_tc_keys, 1, source_id)
+				for sq.step(stmts.sel_src_tc_keys) == sq.ROW {
+					ch := sq.column_int64(stmts.sel_src_tc_keys, 0)
+					if ch != 0 {
+						seen_call_ids[ch] = true
+					} else {
+						seen_fallbacks[fallback_key(
+							sq.column_int64(stmts.sel_src_tc_keys, 1),
+							sq.column_int64(stmts.sel_src_tc_keys, 2),
+							sq.column_int64(stmts.sel_src_tc_keys, 3),
+						)] = true
+					}
+				}
+				sq.reset(stmts.sel_src_tc_keys)
+			} else {
+				sq.reset(stmts.del_tc_by_src); sq.clear_bindings(stmts.del_tc_by_src)
+				sq.bind_int64(stmts.del_tc_by_src, 1, source_id)
+				sq.step(stmts.del_tc_by_src)
 			}
 
-			model_id := memory_intern_tool_str(stmts, str_cache, tc.model)
-			op_id := memory_intern_tool_str(stmts, str_cache, tc.op_class)
-			err_sig_id := memory_intern_tool_str(stmts, str_cache, tc.err_sig)
+			for tc in stats_row.tool_call_rows {
+				// Never store ts_ms <= 0 (so every row participates in retention expiry).
+				eff_ts := tc.ts_ms > 0 ? tc.ts_ms : fallback_mtime_ms
+				if eff_ts <= 0 do continue
+				if tc_cutoff_ms > 0 && eff_ts < tc_cutoff_ms do continue
 
-			sq.reset(stmts.ins_tc); sq.clear_bindings(stmts.ins_tc)
-			sq.bind_int64(stmts.ins_tc, 1, source_id)
-			sq.bind_int64(stmts.ins_tc, 2, eff_ts)
-			sq.bind_int64(stmts.ins_tc, 3, tc.call_id_hash)
-			sq.bind_int64(stmts.ins_tc, 4, tc.is_bridge_id ? 1 : 0)
-			sq.bind_int64(stmts.ins_tc, 5, model_id)
-			sq.bind_int64(stmts.ins_tc, 6, tool_id)
-			sq.bind_int64(stmts.ins_tc, 7, op_id)
-			sq.bind_int64(stmts.ins_tc, 8, tc.arg_hash)
-			sq.bind_int64(stmts.ins_tc, 9, tc.is_error ? 1 : 0)
-			sq.bind_int64(stmts.ins_tc, 10, tc.is_benign_err ? 1 : 0)
-			sq.bind_int64(stmts.ins_tc, 11, err_sig_id)
-			sq.bind_int64(stmts.ins_tc, 12, tc.duration_ms)
-			sq.bind_int64(stmts.ins_tc, 13, tc.dur_reliable ? 1 : 0)
-			sq.bind_int64(stmts.ins_tc, 14, i64(tc.retry_pos))
-			sq.bind_int64(stmts.ins_tc, 15, i64(tc.turn_idx))
-			sq.bind_int64(stmts.ins_tc, 16, tc.is_polling ? 1 : 0)
-			// A re-read (including appends and partial scans) must not grant
-			// facts to old results. Never use fallback file mtime for eligibility.
-			ver, bits := i64(0), i64(0)
-			if stmts.fact_start_ms > 0 && tc.ts_ms >= stmts.fact_start_ms && tc.facts != {} {
-				if packed := tool_call_facts_pack(tc.facts); packed >= 0 {
-					ver, bits = TOOL_CALL_FACT_VER, packed
+				tool_id := memory_intern_tool_str(stmts, str_cache, tc.tool_name)
+
+				// O(1) in-memory dedup against preserved rows on partial scans.
+				if preserve_pre_tail {
+					if tc.call_id_hash != 0 {
+						if seen_call_ids[tc.call_id_hash] do continue
+						seen_call_ids[tc.call_id_hash] = true
+					} else {
+						fk := fallback_key(eff_ts, tool_id, tc.arg_hash)
+						if seen_fallbacks[fk] do continue
+						seen_fallbacks[fk] = true
+					}
 				}
+
+				model_id := memory_intern_tool_str(stmts, str_cache, tc.model)
+				op_id := memory_intern_tool_str(stmts, str_cache, tc.op_class)
+				err_sig_id := memory_intern_tool_str(stmts, str_cache, tc.err_sig)
+
+				sq.reset(stmts.ins_tc); sq.clear_bindings(stmts.ins_tc)
+				sq.bind_int64(stmts.ins_tc, 1, source_id)
+				sq.bind_int64(stmts.ins_tc, 2, eff_ts)
+				sq.bind_int64(stmts.ins_tc, 3, tc.call_id_hash)
+				sq.bind_int64(stmts.ins_tc, 4, tc.is_bridge_id ? 1 : 0)
+				sq.bind_int64(stmts.ins_tc, 5, model_id)
+				sq.bind_int64(stmts.ins_tc, 6, tool_id)
+				sq.bind_int64(stmts.ins_tc, 7, op_id)
+				sq.bind_int64(stmts.ins_tc, 8, tc.arg_hash)
+				sq.bind_int64(stmts.ins_tc, 9, tc.is_error ? 1 : 0)
+				sq.bind_int64(stmts.ins_tc, 10, tc.is_benign_err ? 1 : 0)
+				sq.bind_int64(stmts.ins_tc, 11, err_sig_id)
+				sq.bind_int64(stmts.ins_tc, 12, tc.duration_ms)
+				sq.bind_int64(stmts.ins_tc, 13, tc.dur_reliable ? 1 : 0)
+				sq.bind_int64(stmts.ins_tc, 14, i64(tc.retry_pos))
+				sq.bind_int64(stmts.ins_tc, 15, i64(tc.turn_idx))
+				sq.bind_int64(stmts.ins_tc, 16, tc.is_polling ? 1 : 0)
+				// A re-read (including appends and partial scans) must not grant
+				// facts to old results. Never use fallback file mtime for eligibility.
+				ver, bits := i64(0), i64(0)
+				if stmts.fact_start_ms > 0 && tc.ts_ms >= stmts.fact_start_ms && tc.facts != {} {
+					if packed := tool_call_facts_pack(tc.facts); packed >= 0 {
+						ver, bits = TOOL_CALL_FACT_VER, packed
+					}
+				}
+				sq.bind_int64(stmts.ins_tc, 17, ver)
+				sq.bind_int64(stmts.ins_tc, 18, bits)
+				sq.step(stmts.ins_tc)
 			}
-			sq.bind_int64(stmts.ins_tc, 17, ver)
-			sq.bind_int64(stmts.ins_tc, 18, bits)
-			sq.step(stmts.ins_tc)
 		}
 	}
 
@@ -3755,6 +3764,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 				   sq.exec(db, "DELETE FROM meta WHERE key = 'tool_strings_prune_needed';") == "" &&
 				   sq.commit(db) == "" {
 					ok_tx = true
+					pruned += 1
 				}
 			}
 		}

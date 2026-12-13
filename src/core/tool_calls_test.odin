@@ -2438,3 +2438,233 @@ tool_calls_claude_secret_error_and_api_error_redaction :: proc(t: ^testing.T) {
 		tc_query(t, db, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), lower(?1)) > 0", leak)
 	}
 }
+
+@(test)
+tool_calls_posix_shell_argv_and_screening_parity :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	alloc := context.temp_allocator
+
+	// 1. POSIX -c / su / --command= / fish secret-path & denylist bypasses.
+	secret_path_cmds := []string{
+		`sh -c -e 'cat .env.local'`,
+		`fish --command='cat .env.local'`,
+		`fish -C 'cat .env.local'`,
+		`su --command='cat .env.local'`,
+		`su -s /bin/sh -c 'cat .env.local'`,
+		`sudo -- bash -c 'cat .env.local'`,
+		`env --split-string='cat .env.local'`,
+		`KEY=~/.ssh/id_rsa`,
+	}
+	for cmd in secret_path_cmds {
+		op, hash, poll, search, secret := tool_calls_classify_op("bash", tc_json(t, tc_cmd(cmd)), "/Users/fakeacct", "/home/realacct")
+		testing.expectf(t, op == TOOL_SECRET_REDACTED_OP && hash == 0 && !poll && !search && secret,
+			"secret-path cmd %q: got op=%q hash=%d secret=%v", cmd, op, hash, secret)
+	}
+
+	secret_deny_cmds := []string{
+		`bash -c -- 'sops -d secrets.yaml'`,
+		`sh -c -e 'sops -d secrets.yaml'`,
+		`su -lc 'sops -d secrets.yaml'`,
+		`su --command='sops -d secrets.yaml'`,
+		`fish --command='sops -d secrets.yaml'`,
+		`kubectl -n prod get secret db-creds`,
+		`kubectl --all-namespaces get pods,secrets`,
+		`op --account work read op://vault/item/pw`,
+		`vault -namespace=prod kv get secret/prod`,
+		`gh --hostname corp auth token`,
+		`aws --profile prod secretsmanager get-secret-value`,
+	}
+	for cmd in secret_deny_cmds {
+		op, hash, _, _, secret := tool_calls_classify_op("bash", tc_json(t, tc_cmd(cmd)), "/Users/fakeacct", "/home/realacct")
+		testing.expectf(t, op != "" && hash == 0 && secret,
+			"secret-deny cmd %q: got op=%q hash=%d secret=%v", cmd, op, hash, secret)
+	}
+
+	// Script-arg negative controls: must NOT treat script arguments after positional script as shell `-c`.
+	for cmd in ([]string{
+		`bash scripts/deploy.sh -c export`,
+		`sh run.sh -color env`,
+	}) {
+		_, hash, _, _, secret := tool_calls_classify_op("bash", tc_json(t, tc_cmd(cmd)), "/Users/fakeacct", "/home/realacct")
+		testing.expectf(t, !secret && hash != 0,
+			"script-arg negative control %q: got hash=%d secret=%v", cmd, hash, secret)
+	}
+
+	// 2. Lossless argv quoting & round-trip + array-form commands with inner quotes.
+	roundtrip_argvs := [][]string{
+		{"git", "status"},
+		{"sed", "-i", "", "s/a/b/", "src/a.txt"},
+		{"bash", "-c", `echo "hello world" && cat .env.local`, "_", "arg1"},
+		{"bash", "-c", "echo 'it'\"'\"'s a test' && ls -la", "_", "arg with spaces"},
+		{"bash", "-ic", `echo "a;b|c&&$(whoami)" 'single' ''`},
+		{"prog", "", "a'b", "'", `"quoted"`, "foo\tbar"},
+	}
+	for argv in roundtrip_argvs {
+		arr := make(json.Array, len(argv), alloc)
+		for a, i in argv do arr[i] = json.String(a)
+		obj := make(json.Object, 1, alloc)
+		obj["command"] = arr
+		cmd_str := memory_tool_extract_shell_cmd(obj)
+		// 3-element bash/sh/zsh -c/-lc/-cl unwraps directly; all other argvs must round-trip losslessly.
+		got := memory_shell_tokenize(cmd_str)
+		testing.expectf(t, len(got) == len(argv), "argv roundtrip len mismatch for %v -> %q -> %v", argv, cmd_str, got[:])
+		if len(got) == len(argv) {
+			for a, i in argv {
+				testing.expectf(t, got[i] == a, "argv roundtrip[%d] for %v -> %q: got %q want %q", i, argv, cmd_str, got[i], a)
+			}
+		}
+	}
+
+	array_secret_path := []string{
+		`{"command":["bash","-c","echo \"hello world\" && cat .env.local","_","arg1"]}`,
+		`{"command":["bash","-c","echo 'it'\"'\"'s ok' && cat .env.local","_","arg1"]}`,
+	}
+	for raw in array_secret_path {
+		op, hash, _, _, secret := tool_calls_classify_op("bash", tc_json(t, raw), "/Users/fakeacct", "/home/realacct")
+		testing.expectf(t, op == TOOL_SECRET_REDACTED_OP && hash == 0 && secret,
+			"array secret-path %s: got op=%q hash=%d secret=%v", raw, op, hash, secret)
+	}
+	{
+		raw := `{"command":["bash","-ic","echo \"hello world\" && sops -d secrets.yaml"]}`
+		_, hash, _, _, secret := tool_calls_classify_op("bash", tc_json(t, raw), "/Users/fakeacct", "/home/realacct")
+		testing.expectf(t, hash == 0 && secret, "array -ic sops: hash=%d secret=%v", hash, secret)
+	}
+
+	// 3. Prose / orphan error screening parity: trailing `.`, >4 KiB tail, ANSI, XML, pre-subcommand flags.
+	head_pad := strings.repeat("benign progress log line 1234567890\n", 200, alloc) // ~7.2 KiB (> 4 KiB)
+	huge_pad := strings.repeat("benign progress log line 1234567890\n", 700, alloc) // ~25.2 KiB (> 16 KiB)
+	must_redact_prose := []string{
+		"Failed running sops. CANARY",
+		"Tool error: gh auth token. CANARY",
+		"Error running printenv.",
+		"Failed to unlock 1Password.",
+		"Error: aws secretsmanager. CANARY",
+		"Permission denied: credentials.json.",
+		"Cannot open server.pem.",
+		strings.concatenate({head_pad, "Error: sops -d secrets.yaml failed: TAIL_CANARY_7K"}, alloc),
+		strings.concatenate({huge_pad, "Error: sops -d secrets.yaml failed: TAIL_CANARY_25K"}, alloc),
+		"\x1b[31msops\x1b[0m failed: ANSI_SOPS_CANARY",
+		"Error: cannot open \x1b[31m.env\x1b[0m: ANSI_ENV_CANARY",
+		"<tool_use_error>sops decrypt failed: XML_SOPS_CANARY</tool_use_error>",
+		"Command failed: kubectl -n prod get secret db-creds: K8S_FLAG_CANARY",
+		"Command failed: kubectl --all-namespaces get pods,secrets: K8S_COMMA_CANARY",
+		"Command failed: op --account work read op://vault/item/pw: OP_FLAG_CANARY",
+		"Command failed: vault -namespace=prod kv get secret/prod: VAULT_FLAG_CANARY",
+	}
+	for msg in must_redact_prose {
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/home/realacct", alloc)
+		tool_tracker_record_asst_turn(&tr, 1000, false, true, msg, 1)
+		testing.expectf(t, tr.end_error_sig == TOOL_SECRET_REDACTED_OP, "asst_turn must redact %q, got %q", cut_utf8(msg, 80), tr.end_error_sig)
+
+		tr2: Tool_Call_Tracker
+		tool_tracker_init(&tr2, "/Users/fakeacct", "/home/realacct", alloc)
+		tool_tracker_record_result(&tr2, "orphan_1", "bash", true, msg, 2000, 1, "model-a")
+		testing.expectf(t, len(tr2.rows) == 1 && tr2.rows[0].err_sig == TOOL_SECRET_REDACTED_OP,
+			"orphan result must redact %q, got %q", cut_utf8(msg, 80), len(tr2.rows) == 1 ? tr2.rows[0].err_sig : "")
+	}
+
+	// Prose negative controls: English words containing op/vault/pass must NOT false-positive.
+	for msg in ([]string{
+		"Invalid op: cannot read file",
+		"vault failed to read",
+		"pass test failed: show output",
+	}) {
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/home/realacct", alloc)
+		tool_tracker_record_asst_turn(&tr, 1000, false, true, msg, 1)
+		testing.expectf(t, tr.end_error_sig != TOOL_SECRET_REDACTED_OP, "prose negative control %q falsely redacted", msg)
+
+		tr2: Tool_Call_Tracker
+		tool_tracker_init(&tr2, "/Users/fakeacct", "/home/realacct", alloc)
+		tool_tracker_record_result(&tr2, "orphan_neg", "bash", true, msg, 2000, 1, "model-a")
+		testing.expectf(t, len(tr2.rows) == 1 && tr2.rows[0].err_sig != TOOL_SECRET_REDACTED_OP,
+			"orphan negative control %q falsely redacted", msg)
+	}
+
+	// Matched non-secret tool call mentioning sops in test failure output must NOT be falsely redacted.
+	{
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/home/realacct", alloc)
+		tool_tracker_record_call(&tr, "c_build", "bash", tc_json(t, tc_cmd("./build.sh test")), 1000, 1, 1, "model-a")
+		tool_tracker_record_result(&tr, "c_build", "bash", true, "FAIL: sops test assertion failed", 1500, 1, "model-a", has_status = true)
+		testing.expectf(t, len(tr.rows) == 1 && tr.rows[0].err_sig != TOOL_SECRET_REDACTED_OP,
+			"matched non-secret build test mentioning sops must not redact: got %q", len(tr.rows) == 1 ? tr.rows[0].err_sig : "")
+	}
+}
+
+@(test)
+tool_calls_invalid_transition_and_drain_only_gc :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "invalid-drain")
+	now_s := time.time_to_unix(time.now())
+	t0 := now_s - 300
+
+	// 1. Pre-v4 Claude transcript transitioning to read_ok == true && !stats_row.valid (isSidechain rewrite)
+	//    must delete stale tool_calls, mark tool_strings_prune_needed, and purge leaked tool_strings.
+	cl_p := fmt.tprintf("%s/projects/alpha/rewrite-sidechain.jsonl", env.claude_a)
+	cl_v1 := fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"check status"}}}}`+"\n"+
+		TC_CLAUDE_STEP,
+		env.proj, tc_iso_at(t0),
+		env.proj, tc_iso_at(t0 + 1), "claude-sonnet-4-5", "toolu_sc_0001", "Bash", tc_cmd("git status"),
+		env.proj, tc_iso_at(t0 + 2), "toolu_sc_0001", true, "fatal: initial error",
+	)
+	testing.expect(t, tk_write(cl_p, cl_v1))
+	tc_set_mtime(cl_p, t0 + 5)
+	_ = tc_rebuild(t, true)
+	real_cl := fs_real(cl_p)
+
+	tc_exec(t, fmt.tprintf(`
+		INSERT INTO tool_strings(val) VALUES ('bash:sidechain_stale_leak_canary');
+		UPDATE tool_calls SET err_sig_id = (SELECT id FROM tool_strings WHERE val = 'bash:sidechain_stale_leak_canary')
+			WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s');
+		UPDATE sources SET tool_calls_ver = 3 WHERE path = '%s';`,
+		real_cl, real_cl))
+
+	// Rewrite as a Claude sidechain transcript (read_ok == true, stats_row.valid == false).
+	cl_sidechain := fmt.tprintf(
+		`{{"type":"user","isSidechain":true,"cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"sidechain prompt"}}}}`+"\n",
+		env.proj, tc_iso_at(t0 + 10),
+	)
+	testing.expect(t, tk_write(cl_p, cl_sidechain))
+	tc_set_mtime(cl_p, t0 + 20)
+
+	db := tc_rebuild(t, false)
+	tc_query(t, db, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_cl)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM session_stats WHERE source_path = ?1", real_cl)
+	tc_query(t, db, 0, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", real_cl)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE val = 'bash:sidechain_stale_leak_canary'")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
+
+	// 2. Post-pass drain-only sync (no changed files, only tool_strings_prune_needed = '1')
+	//    must purge orphan tool_strings AND run incremental_vacuum + wal_checkpoint(TRUNCATE).
+	{
+		memory_query_db_close()
+		rw, oerr := sq.open_readwrite(memory_db_path())
+		if !testing.expectf(t, rw != nil && oerr == "", "open rw: %s", oerr) do return
+		testing.expect_value(t, sq.exec(rw, "PRAGMA auto_vacuum = INCREMENTAL;"), "")
+		testing.expect_value(t, sq.vacuum(rw), "")
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "BEGIN IMMEDIATE;\n")
+		pad := strings.repeat("x", 180, context.temp_allocator)
+		for i in 0 ..< 400 {
+			fmt.sbprintf(&sb, "INSERT INTO tool_strings(val) VALUES ('drain_only_orphan_canary_%04d_%s');\n", i, pad)
+		}
+		strings.write_string(&sb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_strings_prune_needed', '1');\nCOMMIT;")
+		testing.expect_value(t, sq.exec(rw, strings.to_string(sb)), "")
+		sq.close(rw)
+	}
+
+	job := memory_sync_job_make(full = false, budgeted = false)
+	defer memory_sync_job_free(job)
+	st, serr := memory_sync_run_job(job)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, st.indexed, 0)
+
+	db = tc_db(t)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'drain_only_orphan_canary_') > 0")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
+	// Deleting 400 x ~210B rows frees >15 SQLite pages; PRAGMA incremental_vacuum(200) must reclaim them to 0.
+	tc_query(t, db, 0, "PRAGMA freelist_count")
+}

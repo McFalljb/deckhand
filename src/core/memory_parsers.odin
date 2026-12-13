@@ -111,7 +111,9 @@ TOOL_SUMMARY_MAX_BYTES :: 200
 @(private = "package")
 memory_tool_path_is_secret :: proc(raw_tok, home, real_home: string) -> bool {
 	check_one :: proc(raw, home, real_home: string) -> bool {
-		t := strings.trim(raw, " \t\r\n\"'`()[],;:")
+		t := strings.trim(raw, " \t\r\n\"'`()[]{},;:!?<>")
+		t = strings.trim_right(t, ".")
+		t = strings.trim_right(t, " \t\r\n\"'`()[]{},;:!?<>")
 		if t == "" do return false
 
 		expanded := t
@@ -271,34 +273,40 @@ memory_shell_tokenize :: proc(seg: string) -> [dynamic]string {
 	toks := make([dynamic]string, 0, 8, context.temp_allocator)
 	cur := strings.builder_make(context.temp_allocator)
 	quote: u8 = 0
+	has_tok := false
 	for i := 0; i < len(seg); i += 1 {
 		ch := seg[i]
 		if quote != 0 {
 			if ch == '\\' && quote == '"' && i + 1 < len(seg) {
 				strings.write_byte(&cur, seg[i + 1])
+				has_tok = true
 				i += 1
 				continue
 			}
 			if ch == quote { quote = 0; continue }
 			strings.write_byte(&cur, ch)
+			has_tok = true
 			continue
 		}
 		if ch == '\\' && i + 1 < len(seg) {
 			strings.write_byte(&cur, seg[i + 1])
+			has_tok = true
 			i += 1
 			continue
 		}
-		if ch == '\'' || ch == '"' { quote = ch; continue }
+		if ch == '\'' || ch == '"' { quote = ch; has_tok = true; continue }
 		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
-			if strings.builder_len(cur) > 0 {
+			if has_tok {
 				append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
 				strings.builder_reset(&cur)
+				has_tok = false
 			}
 			continue
 		}
 		strings.write_byte(&cur, ch)
+		has_tok = true
 	}
-	if strings.builder_len(cur) > 0 {
+	if has_tok {
 		append(&toks, strings.clone(strings.to_string(cur), context.temp_allocator))
 	}
 	return toks
@@ -325,6 +333,7 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 			for i < len(toks) && strings.has_prefix(toks[i], "-") {
 				f := toks[i]
 				i += 1
+				if f == "--" do break
 				if (f == "-u" || f == "-g" || f == "-C" || f == "-p" || f == "-r" || f == "-t") && i < len(toks) {
 					i += 1
 				}
@@ -335,6 +344,7 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 			for i < len(toks) && strings.has_prefix(toks[i], "-") {
 				f := toks[i]
 				i += 1
+				if f == "--" do break
 				if (f == "-n" || f == "--adjustment") && i < len(toks) do i += 1
 			}
 			continue
@@ -343,13 +353,16 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 			for i < len(toks) && strings.has_prefix(toks[i], "-") {
 				f := toks[i]
 				i += 1
+				if f == "--" do break
 				if (f == "-i" || f == "-o" || f == "-e" || f == "--input" || f == "--output" || f == "--error") && i < len(toks) do i += 1
 			}
 			continue
 		case "command", "builtin", "nohup", "time", "exec", "xargs":
 			i += 1
 			for i < len(toks) && strings.has_prefix(toks[i], "-") {
+				f := toks[i]
 				i += 1
+				if f == "--" do break
 			}
 			continue
 		case "timeout":
@@ -357,6 +370,7 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 			for i < len(toks) && strings.has_prefix(toks[i], "-") {
 				f := toks[i]
 				i += 1
+				if f == "--" do break
 				if (f == "-k" || f == "-s") && i < len(toks) do i += 1
 			}
 			if i < len(toks) do i += 1 // duration
@@ -367,141 +381,208 @@ memory_shell_cmd_start_idx :: proc(toks: []string) -> int {
 	return i
 }
 
-// Defensive fail-closed denylist for secret-dumping shell commands across pipes, chains,
-// subshells `$(...)` / `` `...` ``, wrappers (`sudo`, `doas`, `nice`, `stdbuf`, `su`, `ssh`, `command`),
-// inline env dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
+// Losslessly serializes one POSIX argv element so `memory_shell_tokenize` (and `tc_tokenize_shell`)
+// round-trips every argv verbatim regardless of spaces, quotes, empty strings, or metacharacters.
 @(private = "package")
-memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
-	if cmd == "" do return false
-	if depth > 4 do return true
-	if strings.contains(cmd, "process.env") || strings.contains(cmd, "os.environ") || strings.contains(cmd, "ENV[") {
-		return true
+memory_shell_quote_arg :: proc(b: ^strings.Builder, s: string) {
+	if s == "" {
+		strings.write_string(b, "''")
+		return
 	}
+	safe := true
+	for i in 0 ..< len(s) {
+		c := s[i]
+		is_safe := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '.' || c == '/' || c == ':' || c == '-' || c == '+' ||
+			c == '@' || c == ',' || c == '=' || c == '%' || c == '~'
+		if !is_safe {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		strings.write_string(b, s)
+		return
+	}
+	strings.write_byte(b, '\'')
+	for i in 0 ..< len(s) {
+		if s[i] == '\'' {
+			strings.write_string(b, "'\\''")
+		} else {
+			strings.write_byte(b, s[i])
+		}
+	}
+	strings.write_byte(b, '\'')
+}
+
+// Extracts the inner command from POSIX shell `-c` / `--command[=...]` (and fish `-C` / `--init-command[=...]`).
+// Scans leading `-`/`+` options only and stops at the first positional operand so script arguments
+// like `bash scripts/deploy.sh -c export` never false-positive.
+@(private = "package")
+memory_shell_extract_dash_c_cmd :: proc(args: []string, is_fish := false) -> string {
+	saw_dash_c := false
+	init_cmd := ""
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--" || a == "-" {
+			i += 1
+			break
+		}
+		if a == "" || (a[0] != '-' && a[0] != '+') {
+			break
+		}
+		if a == "--command" {
+			cmd := i + 1 < len(args) ? args[i + 1] : ""
+			if init_cmd != "" && cmd != "" do return strings.concatenate({init_cmd, "; ", cmd}, context.temp_allocator)
+			return cmd != "" ? cmd : init_cmd
+		}
+		if strings.has_prefix(a, "--command=") {
+			cmd := a[len("--command="):]
+			if init_cmd != "" && cmd != "" do return strings.concatenate({init_cmd, "; ", cmd}, context.temp_allocator)
+			return cmd != "" ? cmd : init_cmd
+		}
+		if is_fish {
+			if a == "--init-command" || a == "-C" {
+				if i + 1 < len(args) {
+					init_cmd = args[i + 1]
+					i += 2
+					continue
+				}
+				break
+			}
+			if strings.has_prefix(a, "--init-command=") {
+				init_cmd = a[len("--init-command="):]
+				i += 1
+				continue
+			}
+			if strings.has_prefix(a, "-C") && len(a) > 2 {
+				init_cmd = a[2:]
+				i += 1
+				continue
+			}
+		}
+		if a == "-o" || a == "+o" || a == "-O" || a == "+O" || a == "--rcfile" || a == "--init-file" {
+			i += 2
+			continue
+		}
+		if strings.has_prefix(a, "--") {
+			i += 1
+			continue
+		}
+		if a[0] == '-' && len(a) >= 2 && strings.index_byte(a[1:], 'c') >= 0 {
+			saw_dash_c = true
+		}
+		if (strings.index_byte(a[1:], 'o') >= 0 || strings.index_byte(a[1:], 'O') >= 0) && i + 1 < len(args) {
+			i += 2
+			continue
+		}
+		i += 1
+	}
+	cmd := (saw_dash_c && i < len(args)) ? args[i] : ""
+	if init_cmd != "" && cmd != "" {
+		return strings.concatenate({init_cmd, "; ", cmd}, context.temp_allocator)
+	}
+	return cmd != "" ? cmd : init_cmd
+}
+
+// Extracts the inner command from `su` options (`-c`, `-lc`, `-mc`, attached `-c'cmd'`, `--command[=...]`).
+// Stops at `--` and skips option values for `-s`/`--shell`/`-g`/`--group`/`-G`/`--supp-group`.
+@(private = "package")
+memory_shell_extract_su_cmd :: proc(args: []string) -> string {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "--" do break
+		if a == "--command" {
+			if i + 1 < len(args) do return args[i + 1]
+			return ""
+		}
+		if strings.has_prefix(a, "--command=") {
+			return a[len("--command="):]
+		}
+		if a == "--shell" || a == "--group" || a == "--supp-group" {
+			i += 2
+			continue
+		}
+		if len(a) >= 2 && a[0] == '-' && a[1] != '-' {
+			for k := 1; k < len(a); k += 1 {
+				switch a[k] {
+				case 's', 'g', 'G':
+					if k + 1 == len(a) && i + 1 < len(args) {
+						i += 1
+					}
+					k = len(a)
+				case 'c':
+					if k + 1 < len(a) do return a[k + 1:]
+					if i + 1 < len(args) do return args[i + 1]
+					return ""
+				}
+			}
+		}
+		i += 1
+	}
+	return ""
+}
+
+// Extracts the remote command string from `ssh [flags] <host> <remote...>`.
+@(private = "package")
+memory_shell_extract_ssh_cmd :: proc(args: []string) -> string {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if !strings.has_prefix(a, "-") || a == "-" do break
+		i += 1
+		if a == "--" do break
+		// Single-letter flags that take a separate argument (when not attached like `-p22`).
+		if len(a) == 2 {
+			switch a[1] {
+			case 'B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J', 'L', 'l', 'm', 'O', 'o', 'P', 'p', 'Q', 'R', 'S', 'W', 'w':
+				if i < len(args) do i += 1
+			}
+		}
+	}
+	if i >= len(args) do return ""
+	i += 1 // skip <host>
+	if i >= len(args) do return ""
+	if i + 1 == len(args) do return args[i]
+	return strings.join(args[i:], " ", context.temp_allocator)
+}
+
+// Single shared recursive command walker across segments, `env` unwrapping, shells (`bash`/`sh`/`zsh`/
+// `dash`/`ksh`/`ash`/`fish`), `su`, `ssh`, and `eval` (bounded by `depth <= 4`).
+// Invokes `visit(toks, fi, base, args, ud)` before unwrapping each segment, including `fi >= len(toks)`
+// segments (with `base == ""`) so env-only assignments like `KEY=~/.ssh/id_rsa` are still inspected.
+@(private = "package")
+memory_shell_walk_commands :: proc(
+	cmd: string,
+	visit: proc(toks: []string, fi: int, base: string, args: []string, ud: rawptr) -> bool,
+	ud: rawptr,
+	on_max_depth := false,
+	depth := 0,
+) -> bool {
+	if cmd == "" do return false
+	if depth > 4 do return on_max_depth
 	segs := make([dynamic]string, 0, 8, context.temp_allocator)
 	memory_shell_extract_segments(cmd, &segs)
 	for seg in segs {
 		toks := memory_shell_tokenize(seg)
 		if len(toks) == 0 do continue
 		fi := memory_shell_cmd_start_idx(toks[:])
-		if fi >= len(toks) do continue
+		if fi >= len(toks) {
+			if visit(toks[:], fi, "", nil, ud) do return true
+			continue
+		}
 		raw_exe := toks[fi]
 		sl := strings.last_index_byte(raw_exe, '/')
 		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
 		args := toks[fi + 1:]
-		switch base {
-		case "env", "printenv", "export", "eval":
-			return true
-		case "set":
-			// Only bare `set` (no args) dumps all shell variables; allow `set -euo pipefail` / `set -e`.
-			if len(args) == 0 do return true
-		case "declare", "typeset":
-			// Bare `declare`/`typeset` or `-p`/`-x` (e.g. `declare -px`, `typeset -x`) dumps env vars.
-			if len(args) == 0 do return true
-			for a in args {
-				if a == "-p" || a == "-x" ||
-				   (len(a) >= 2 && a[0] == '-' && a[1] != '-' && (strings.index_byte(a[1:], 'p') >= 0 || strings.index_byte(a[1:], 'x') >= 0)) {
-					return true
-				}
-			}
-		case "security":
-			for a in args {
-				la := strings.to_lower(a, context.temp_allocator)
-				if strings.has_prefix(la, "find-") || la == "dump-keychain" do return true
-			}
-		case "sops":
-			for a in args {
-				la := strings.to_lower(a, context.temp_allocator)
-				if la == "-d" || la == "--decrypt" || la == "decrypt" do return true
-				if len(la) >= 2 && la[0] == '-' && la[1] != '-' && strings.index_byte(la[1:], 'd') >= 0 do return true
-			}
-		case "op":
-			for a in args {
-				la := strings.to_lower(a, context.temp_allocator)
-				if la == "read" || la == "item" || la == "inject" || la == "signin" do return true
-			}
-		case "gh":
-			saw_auth := false
-			for a in args {
-				la := strings.to_lower(a, context.temp_allocator)
-				if la == "auth" do saw_auth = true
-				else if saw_auth && (la == "token" || la == "--show-token" || la == "-t") do return true
-			}
-		case "aws":
-			for a in args {
-				la := strings.to_lower(a, context.temp_allocator)
-				if la == "sts" || la == "secretsmanager" || la == "ssm" do return true
-			}
-		case "kubectl", "oc":
-			saw_get := false
-			for a in args {
-				la := strings.to_lower(a, context.temp_allocator)
-				if la == "get" || la == "describe" {
-					saw_get = true
-				} else if saw_get {
-					if la == "secret" || la == "secrets" ||
-					   strings.has_prefix(la, "secret/") || strings.has_prefix(la, "secrets/") ||
-					   strings.has_prefix(la, "secret.") || strings.has_prefix(la, "secrets.") {
-						return true
-					}
-					if strings.index_byte(la, ',') >= 0 {
-						for part in strings.split(la, ",", context.temp_allocator) {
-							if part == "secret" || part == "secrets" do return true
-						}
-					}
-				}
-			}
-		case "bash", "sh", "zsh", "dash", "ksh", "ash", "fish":
-			for a, ai in args {
-				if a == "--" do break
-				if (a == "--command" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0)) && ai + 1 < len(args) {
-					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
-					break
-				}
-			}
-		case "su":
-			for a, ai in args {
-				if (a == "-c" || a == "--command") && ai + 1 < len(args) {
-					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
-				}
-			}
-		case "ssh":
-			ai := 0
-			for ai < len(args) && strings.has_prefix(args[ai], "-") {
-				f := args[ai]
-				ai += 1
-				switch f {
-				case "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B":
-					if ai < len(args) do ai += 1
-				}
-			}
-			if ai < len(args) do ai += 1 // destination host
-			if ai < len(args) {
-				remote := strings.join(args[ai:], " ", context.temp_allocator)
-				if memory_shell_cmd_is_secret_denied(remote, depth + 1) do return true
-			}
-		}
-	}
-	return false
-}
+		if visit(toks[:], fi, base, args, ud) do return true
 
-@(private = "package")
-memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string, depth := 0) -> bool {
-	if cmd == "" || depth > 4 do return false
-	segs := make([dynamic]string, 0, 8, context.temp_allocator)
-	memory_shell_extract_segments(cmd, &segs)
-	for seg in segs {
-		toks := memory_shell_tokenize(seg)
-		for tok in toks {
-			if memory_tool_path_is_secret(tok, home, real_home) do return true
-		}
-		if len(toks) == 0 do continue
-		fi := memory_shell_cmd_start_idx(toks[:])
-		// Unwrap `env` (kept intact by memory_shell_cmd_start_idx so bare `env` is caught by the denylist).
-		for fi < len(toks) {
-			raw_exe := toks[fi]
-			sl := strings.last_index_byte(raw_exe, '/')
-			base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
-			if base != "env" do break
+		// Unwrap `env` in-place (kept intact by `memory_shell_cmd_start_idx` so visitors see `env` first).
+		unwrapped_env := false
+		for fi < len(toks) && base == "env" {
+			unwrapped_env = true
 			fi += 1
 			for fi < len(toks) {
 				a := toks[fi]
@@ -513,9 +594,13 @@ memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string, depth := 
 					fi += 1
 					if a == "-S" || a == "--split-string" {
 						if fi < len(toks) {
-							if memory_shell_cmd_has_secret_path(toks[fi], home, real_home, depth + 1) do return true
+							if memory_shell_walk_commands(toks[fi], visit, ud, on_max_depth, depth + 1) do return true
 							fi += 1
 						}
+					} else if strings.has_prefix(a, "--split-string=") {
+						if memory_shell_walk_commands(a[len("--split-string="):], visit, ud, on_max_depth, depth + 1) do return true
+					} else if strings.has_prefix(a, "-S") && len(a) > 2 {
+						if memory_shell_walk_commands(a[2:], visit, ud, on_max_depth, depth + 1) do return true
 					} else if (a == "-u" || a == "-C" || a == "--unset" || a == "--chdir") && fi < len(toks) {
 						fi += 1
 					}
@@ -530,51 +615,203 @@ memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string, depth := 
 			if fi < len(toks) {
 				fi += memory_shell_cmd_start_idx(toks[fi:])
 			}
+			if fi >= len(toks) {
+				base = ""
+				args = nil
+				break
+			}
+			raw_exe = toks[fi]
+			sl = strings.last_index_byte(raw_exe, '/')
+			base = strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+			args = toks[fi + 1:]
 		}
-		if fi >= len(toks) do continue
-		raw_exe := toks[fi]
-		sl := strings.last_index_byte(raw_exe, '/')
-		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
-		args := toks[fi + 1:]
+		if unwrapped_env && base != "" {
+			if visit(toks[:], fi, base, args, ud) do return true
+		}
+		if base == "" do continue
 		switch base {
 		case "bash", "sh", "zsh", "dash", "ksh", "ash", "fish":
-			for a, ai in args {
-				if a == "--" do break
-				if (a == "--command" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0)) && ai + 1 < len(args) {
-					if memory_shell_cmd_has_secret_path(args[ai + 1], home, real_home, depth + 1) do return true
-					break
-				}
+			if inner := memory_shell_extract_dash_c_cmd(args, base == "fish"); inner != "" {
+				if memory_shell_walk_commands(inner, visit, ud, on_max_depth, depth + 1) do return true
 			}
 		case "su":
-			for a, ai in args {
-				if (a == "--command" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0)) && ai + 1 < len(args) {
-					if memory_shell_cmd_has_secret_path(args[ai + 1], home, real_home, depth + 1) do return true
-				}
+			if inner := memory_shell_extract_su_cmd(args); inner != "" {
+				if memory_shell_walk_commands(inner, visit, ud, on_max_depth, depth + 1) do return true
 			}
 		case "ssh":
-			ai := 0
-			for ai < len(args) && strings.has_prefix(args[ai], "-") {
-				f := args[ai]
-				ai += 1
-				if f == "--" do break
-				switch f {
-				case "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B":
-					if ai < len(args) do ai += 1
-				}
-			}
-			if ai < len(args) do ai += 1 // destination host
-			if ai < len(args) {
-				remote := strings.join(args[ai:], " ", context.temp_allocator)
-				if memory_shell_cmd_has_secret_path(remote, home, real_home, depth + 1) do return true
+			if remote := memory_shell_extract_ssh_cmd(args); remote != "" {
+				if memory_shell_walk_commands(remote, visit, ud, on_max_depth, depth + 1) do return true
 			}
 		case "eval":
 			if len(args) > 0 {
 				joined := strings.join(args, " ", context.temp_allocator)
-				if memory_shell_cmd_has_secret_path(joined, home, real_home, depth + 1) do return true
+				if memory_shell_walk_commands(joined, visit, ud, on_max_depth, depth + 1) do return true
 			}
 		}
 	}
 	return false
+}
+
+// Skips leading `-flag` / `--flag=val` / `-flag val` options without consuming tokens already in
+// `subcmds`, and returns the index of the first non-option word iff it matches `subcmds` (entries
+// ending in `-` match as prefixes, e.g. `"find-"`). Returns -1 on any other non-option word so
+// English prose like `"Invalid op: cannot read file"` never false-positives.
+@(private = "package")
+memory_cli_find_subcmd :: proc(args, subcmds: []string) -> int {
+	in_set :: proc(s: string, set: []string) -> bool {
+		for x in set {
+			if strings.has_suffix(x, "-") {
+				if strings.has_prefix(s, x) do return true
+			} else if s == x {
+				return true
+			}
+		}
+		return false
+	}
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if a == "" { i += 1; continue }
+		if a == "--" { i += 1; break }
+		if strings.has_prefix(a, "-") && a != "-" {
+			i += 1
+			if strings.index_byte(a, '=') < 0 && i < len(args) {
+				next := args[i]
+				if next != "" && !strings.has_prefix(next, "-") {
+					if !in_set(strings.to_lower(next, context.temp_allocator), subcmds) {
+						i += 1
+					}
+				}
+			}
+			continue
+		}
+		if in_set(strings.to_lower(a, context.temp_allocator), subcmds) do return i
+		return -1
+	}
+	if i < len(args) && in_set(strings.to_lower(args[i], context.temp_allocator), subcmds) do return i
+	return -1
+}
+
+// Single source of truth for secret-access CLI matching shared by shell denylisting and prose/orphan
+// error screening. Shell-only builtins (`env`/`export`/`eval`/bare `set`/`declare`/`typeset`) stay
+// exclusively in `memory_shell_cmd_is_secret_denied`; unambiguous prose-only nouns (`sops` bare,
+// `ssh-keygen`, `keychain`, `1password`) match only when `prose_mode == true`.
+@(private = "package")
+memory_secret_cli_matches :: proc(base: string, args: []string, prose_mode := false) -> bool {
+	switch base {
+	case "printenv":
+		return true
+	case "ssh-keygen", "keychain", "1password":
+		return prose_mode
+	case "sops":
+		if prose_mode do return true
+		for a in args {
+			la := strings.to_lower(a, context.temp_allocator)
+			if la == "-d" || la == "--decrypt" || la == "decrypt" do return true
+			if len(la) >= 2 && la[0] == '-' && la[1] != '-' && strings.index_byte(la[1:], 'd') >= 0 do return true
+		}
+	case "security":
+		return memory_cli_find_subcmd(args, {"find-", "dump-keychain"}) >= 0
+	case "op":
+		return memory_cli_find_subcmd(args, {"read", "item", "inject", "signin"}) >= 0
+	case "gh":
+		if idx := memory_cli_find_subcmd(args, {"auth"}); idx >= 0 {
+			for a in args[idx + 1:] {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "token" || la == "--show-token" || la == "-t" do return true
+			}
+		}
+	case "vault":
+		return memory_cli_find_subcmd(args, {"kv", "read"}) >= 0
+	case "aws":
+		return memory_cli_find_subcmd(args, {"sts", "secretsmanager", "ssm"}) >= 0
+	case "kubectl", "oc":
+		if idx := memory_cli_find_subcmd(args, {"get", "describe"}); idx >= 0 {
+			for a in args[idx + 1:] {
+				la := strings.to_lower(a, context.temp_allocator)
+				if la == "secret" || la == "secrets" ||
+				   strings.has_prefix(la, "secret/") || strings.has_prefix(la, "secrets/") ||
+				   strings.has_prefix(la, "secret.") || strings.has_prefix(la, "secrets.") {
+					return true
+				}
+				if strings.index_byte(la, ',') >= 0 {
+					for part in strings.split(la, ",", context.temp_allocator) {
+						if part == "secret" || part == "secrets" ||
+						   strings.has_prefix(part, "secret/") || strings.has_prefix(part, "secrets/") ||
+						   strings.has_prefix(part, "secret.") || strings.has_prefix(part, "secrets.") {
+							return true
+						}
+					}
+				}
+			}
+		}
+	case "gpg", "gpg2":
+		for a in args {
+			la := strings.to_lower(a, context.temp_allocator)
+			if la == "-d" || la == "--decrypt" || la == "decrypt" do return true
+			if len(la) >= 2 && la[0] == '-' && la[1] != '-' && strings.index_byte(la[1:], 'd') >= 0 do return true
+		}
+	case "age":
+		for a in args {
+			la := strings.to_lower(a, context.temp_allocator)
+			if la == "-d" || la == "--decrypt" do return true
+			if len(la) >= 2 && la[0] == '-' && la[1] != '-' && strings.index_byte(la[1:], 'd') >= 0 do return true
+		}
+	case "pass":
+		return memory_cli_find_subcmd(args, {"show"}) >= 0
+	}
+	return false
+}
+
+// Defensive fail-closed denylist for secret-dumping shell commands across pipes, chains,
+// subshells `$(...)` / `` `...` ``, wrappers (`sudo`, `doas`, `nice`, `stdbuf`, `su`, `ssh`, `command`),
+// inline env dumps (`process.env`, `os.environ`, `ENV[`), and `sh`/`fish -c` scripts.
+@(private = "package")
+memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
+	if cmd == "" do return false
+	if depth > 4 do return true
+	if strings.contains(cmd, "process.env") || strings.contains(cmd, "os.environ") || strings.contains(cmd, "ENV[") {
+		return true
+	}
+	visit :: proc(toks: []string, fi: int, base: string, args: []string, ud: rawptr) -> bool {
+		if base == "" do return false
+		switch base {
+		case "env", "export", "eval":
+			return true
+		case "set":
+			// Only bare `set` (no args) dumps all shell variables; allow `set -euo pipefail` / `set -e`.
+			return len(args) == 0
+		case "declare", "typeset":
+			// Bare `declare`/`typeset` or `-p`/`-x` (e.g. `declare -px`, `typeset -x`) dumps env vars.
+			if len(args) == 0 do return true
+			for a in args {
+				if a == "-p" || a == "-x" ||
+				   (len(a) >= 2 && a[0] == '-' && a[1] != '-' && (strings.index_byte(a[1:], 'p') >= 0 || strings.index_byte(a[1:], 'x') >= 0)) {
+					return true
+				}
+			}
+			return false
+		}
+		return memory_secret_cli_matches(base, args, prose_mode = false)
+	}
+	return memory_shell_walk_commands(cmd, visit, nil, on_max_depth = true, depth = depth)
+}
+
+@(private = "package")
+memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string, depth := 0) -> bool {
+	if cmd == "" || depth > 4 do return false
+	Ctx :: struct {
+		home, real_home: string,
+	}
+	ctx := Ctx{home = home, real_home = real_home}
+	visit :: proc(toks: []string, fi: int, base: string, args: []string, ud: rawptr) -> bool {
+		c := (^Ctx)(ud)
+		for tok in toks {
+			if memory_tool_path_is_secret(tok, c.home, c.real_home) do return true
+		}
+		return false
+	}
+	return memory_shell_walk_commands(cmd, visit, &ctx, on_max_depth = false, depth = depth)
 }
 
 @(private = "file")
@@ -833,22 +1070,22 @@ memory_tool_extract_shell_cmd_with_key :: proc(v: json.Value) -> (cmd: string, k
 					}
 				}
 			}
+			has_non_empty := false
+			for el in x {
+				if sv, sok := el.(json.String); sok && strings.trim_space(string(sv)) != "" {
+					has_non_empty = true
+					break
+				}
+			}
+			if !has_non_empty do return ""
 			sb := strings.builder_make(context.temp_allocator)
 			for el in x {
 				if sv, sok := el.(json.String); sok {
-					t := strings.trim_space(string(sv))
-					if t == "" do continue
 					if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
-					if strings.contains_any(t, " \t") {
-						strings.write_byte(&sb, '"')
-						strings.write_string(&sb, t)
-						strings.write_byte(&sb, '"')
-					} else {
-						strings.write_string(&sb, t)
-					}
+					memory_shell_quote_arg(&sb, string(sv))
 				}
 			}
-			return strings.trim_space(strings.to_string(sb))
+			return strings.to_string(sb)
 		}
 		return ""
 	}

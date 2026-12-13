@@ -1549,6 +1549,7 @@ export interface AtlasWireInvestigateQueued {
 
 // The finished result.
 export interface AtlasWireInvestigation {
+  admit_token?: number; // private native Fix result only
   finding: AtlasWireInvestigationFinding;
   case_id: string;
   problem_id: string;

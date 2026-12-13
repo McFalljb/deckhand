@@ -352,6 +352,26 @@ loop_findings_list :: proc(statuses: bit_set[Fix_Status], allocator := context.t
 	return out[:]
 }
 
+// A native detector offer is for the whole signature, even if another
+// open finding tracks only a subset. Never offer it again for a saved Case.
+@(private = "package")
+loop_finding_admission_error :: proc(f: Fix_New) -> string {
+	if !loop_case_id_ok(f.case_id) || f.title == "" || f.change == "" || f.repo != "" ||
+	   !loop_text_ok(f.title, 120) || !loop_text_ok(f.cause, 600, false) || !loop_text_ok(f.change, 2048, false) ||
+	   !loop_text_ok(f.target.key, 200) || len(f.target.tools) != 1 || !loop_text_ok(f.target.tools[0], 64) {
+		return "Invalid detector finding."
+	}
+	sync.guard(&loop_store.mu)
+	loop_store_load_locked()
+	if loop_store.snap.load_error != "" do return loop_store.snap.load_error
+	for g in loop_store.snap.findings {
+		if g.case_id == f.case_id || (g.target.key == f.target.key && loop_finding_open(g)) {
+			return "A Finding already exists for this Case or detector. Refresh Findings."
+		}
+	}
+	return ""
+}
+
 // Adds a finding for a Case. "" err = added.
 loop_finding_add :: proc(f: Fix_New) -> (id: string, err: string) {
 	if !loop_case_id_ok(f.case_id) do return "", "not a Case id"

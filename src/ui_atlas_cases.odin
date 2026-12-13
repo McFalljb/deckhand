@@ -53,7 +53,8 @@ Atlas_Case_Inv :: struct {
 	phase:      Atlas_Case_Inv_Phase,
 	fix_capture, fix_watch: i64,
 	fix_revision: u64,
-	async:      Client_Async, // a separate core's first reply
+	async:      Client_Async, // first reply; reused for explicit admission only in .Done
+	admitted_finding_id: string, // in atlas_cases.inv_arena
 	request_id: u64, // the core's id for the run (its finished event's)
 	link:       rawptr, // client.sock it was queued over (nil in process): its finished event comes only there
 	position:   int,
@@ -252,7 +253,16 @@ atlas_cases_watch_visible :: proc() -> bool {
 	       .Insights in atlas_page.visible_views && atlas_view_visible(.Insights)
 }
 
+@(private = "file")
+atlas_cases_disarm_admission :: proc() {
+	for &e in atlas_cases.invs do if e.fix_capture != 0 && e.phase == .Done {
+		e.result.admit_token = 0
+		if e.async.active do client_async_drop(&e.async)
+	}
+}
+
 atlas_cases_watch_cancel :: proc() {
+	atlas_cases_disarm_admission()
 	w := &atlas_cases.watch
 	w.sent_at = {}
 	atlas_load_str_set(&w.reply, "")
@@ -276,6 +286,7 @@ atlas_cases_watch_discard :: proc() {
 }
 
 atlas_cases_revoke_evidence :: proc() {
+	atlas_cases_disarm_admission()
 	atlas_cases.want_evidence, atlas_cases.asked_evidence = false, false
 	atlas_cases.list.observed_tick_ns = 0
 }
@@ -313,6 +324,7 @@ atlas_cases_watch_frame :: proc(m: core.Window_Msg) {
 	w := &atlas_cases.watch
 	if w.id == 0 || m.case_watch != w.id || m.case_nonce <= 0 || w.link != rawptr(client.sock) || !atlas_cases_watch_visible() do return
 	if m.kind == .Case_Offer {
+		if m.case_nonce > w.newest do atlas_cases_disarm_admission()
 		w.newest = max(w.newest, m.case_nonce)
 	} else if w.sent_at != {} && m.case_nonce == w.sent && w.reply == "" {
 		text := m.text == "" || len(m.text) > core.ATLAS_CASE_SNAPSHOT_MAX_BYTES ? "null" : m.text
@@ -326,7 +338,7 @@ atlas_cases_watch_frame :: proc(m: core.Window_Msg) {
 @(private = "file")
 atlas_cases_mutating :: proc() -> bool {
 	if atlas_inbox_undo_pending() || atlas_op_in_flight(.Case_Mute) || atlas_op_in_flight(.Case_Unmute) || atlas_op_in_flight(.Fix_Session_Open) do return true
-	for e in atlas_cases.invs do if e.phase == .Sending do return true
+	for e in atlas_cases.invs do if e.phase == .Sending || e.async.active do return true
 	return false
 }
 
@@ -442,6 +454,7 @@ atlas_cases_replace :: proc(r: core.Result, automatic: bool) {
 	}
 	atlas_cases.previous_cases = nil
 	atlas_cases.observed_through = max(atlas_cases.observed_through, wire.observed_tick_ns)
+	atlas_cases_disarm_admission()
 	atlas_cases.list = wire
 	atlas_cases.revision += 1
 	if atlas_page.inbox_selected_case != "" && atlas_inbox_case_index(atlas_page.inbox_selected_case, atlas_page.inbox_selected_id) < 0 {
@@ -591,6 +604,14 @@ atlas_case_fix_current :: proc(e: ^Atlas_Case_Inv) -> bool {
 }
 
 @(private = "file")
+atlas_case_can_admit :: proc(e: ^Atlas_Case_Inv) -> bool {
+	f := &e.result.finding
+	return e.fix_capture != 0 && e.phase == .Done && e.result.admit_token != 0 && e.admitted_finding_id == "" &&
+	       f.verdict == "real_problem" && f.fix.kind == "fix_brief" && f.fix.content != "" && atlas_case_fix_current(e) &&
+	       !atlas_cases_mutating() && !atlas_page.res[.Cases].load.async.active && !atlas_op_in_flight(.Finding_Decide)
+}
+
+@(private = "file")
 atlas_case_investigate :: proc(idx: int, scoped := false) {
 	c := atlas_case_at(idx)
 	if c == nil || !atlas_case_can_investigate(c^) || atlas_case_investigating(c^) do return
@@ -604,6 +625,8 @@ atlas_case_investigate :: proc(idx: int, scoped := false) {
 		i = len(atlas_cases.invs) - 1
 	}
 	e := &atlas_cases.invs[i]
+	if e.async.active do return
+	e.admitted_finding_id = ""
 	atlas_load_str_set(&e.err, "")
 	e.phase, e.request_id, e.position, e.result = .Sending, 0, 0, {}
 	cmd := core.Atlas_Investigate{case_id = cid}
@@ -752,10 +775,23 @@ atlas_cases_tick :: proc() -> bool {
 	for i := 0; i < len(atlas_cases.invs); i += 1 {
 		e := &atlas_cases.invs[i]
 		if e.fix_capture != 0 && (e.phase == .Queued || e.phase == .Done) && !atlas_case_fix_current(e) {
+			if e.async.active do client_async_drop(&e.async)
 			e.result = {}
 			atlas_case_inv_fail(i, "Observation changed. Refresh Cases and try again.")
 			changed = true
 			continue
+		}
+		if e.fix_capture != 0 && e.phase == .Done && e.async.active {
+			status, r := client_async_poll(&e.async, ATLAS_ACTION_TIMEOUT)
+			if status == .Pending do continue
+			saved: struct {case_id, finding_id: string}
+			if status == .Done && r.ok && !r.pending && atlas_decode_temp(r.data, &saved) && saved.case_id == e.case_id && core.loop_id_ok(saved.finding_id) {
+				e.admitted_finding_id = strings.clone(saved.finding_id, virtual.arena_allocator(&atlas_cases.inv_arena))
+				atlas_res_refresh(.Findings)
+			} else {
+				atlas_load_str_set(&e.err, r.error != "" ? r.error : "Save not confirmed. Refresh Findings to check.")
+			}
+			changed = true
 		}
 		if e.phase != .Queued || e.link == nil do continue
 		if rawptr(client.sock) == e.link && !client.lost do continue
@@ -923,6 +959,8 @@ atlas_cases_kbd_key :: proc(hit: Hit_Atlas) -> u64 {
 		if c := atlas_case_at(hit.idx); c != nil {
 			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%s", c.case_id, c.linked_proposal_id)) | 1
 		}
+	case .Case_Admit:
+		return u64(hit.sub)
 	case .Case_Investigate_Fix:
 		if c := atlas_case_at(hit.idx); c != nil {
 			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%d", c.case_id, atlas_cases.revision)) | 1
@@ -1234,7 +1272,9 @@ atlas_case_row :: proc(i: int, w: f32) {
 			}
 			if atlas_case_can_investigate(c^) {
 				busy := atlas_case_investigating(c^)
-				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_inv", u32(i)), label = busy ? "Investigating…" : "Investigate", hit = {what = .Case_Investigate, idx = i}, disabled = busy})
+				ei := atlas_case_inv_index(c.case_id)
+				saving := ei >= 0 && atlas_cases.invs[ei].phase == .Done && atlas_cases.invs[ei].async.active
+				append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_inv", u32(i)), label = busy ? "Investigating…" : "Investigate", hit = {what = .Case_Investigate, idx = i}, disabled = busy || saving})
 				if !busy && !atlas_cases_mutating() && !atlas_page.res[.Cases].load.async.active && atlas_case_fix_available(c^) {
 					append(&acts, Atlas_Case_Action{id = clay.ID("atlas_case_inv_fix", u32(i)), label = "Investigate for Fix", hit = {what = .Case_Investigate_Fix, idx = i, uval = atlas_cases.revision}})
 				}
@@ -1314,7 +1354,11 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 	case .Done:
 		if !atlas_case_fix_current(e) do return
 		if e.fix_capture != 0 {
-			atlas_wrap_text("Temporary Fix investigation · unverified · not tracked", w, th.text_secondary, 2)
+			if e.admitted_finding_id != "" {
+				atlas_wrap_text(fmt.tprintf("Saved as Finding %s", e.admitted_finding_id), w, th.done, 2)
+			} else {
+				atlas_wrap_text("Temporary Fix investigation · unverified · not tracked", w, th.text_secondary, 2)
+			}
 			atlas_wrap_text(fmt.tprintf("%d observed hits / %d eligible calls · 14 days through %s · all projects, default accounts at cutoff + Pi", c.observed_hits, c.observed_opportunities, atlas_fmt_local_ts(atlas_cases.list.observed_at)), w, th.text_secondary, 4)
 		}
 		f := &e.result.finding
@@ -1367,6 +1411,13 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 			}
 			if rt.note != "" do route = route != "" ? fmt.tprintf("%s %s", route, rt.note) : rt.note
 			if route != "" do atlas_wrap_text(route, fw, th.text_muted, 3)
+			if atlas_case_can_admit(e) {
+				atlas_cases_btn(clay.ID("atlas_case_admit", u32(i)), "Save as Finding", {what = .Case_Admit, idx = i, sub = int(e.request_id), uval = e.fix_revision})
+			} else if e.fix_capture != 0 && e.async.active {
+				atlas_wrap_text("Saving Finding…", fw, th.text_muted, 1)
+			} else if e.err != "" {
+				ui_err_line(e.err, fw, max_lines = 3)
+			}
 		}
 	}
 }
@@ -1452,6 +1503,17 @@ atlas_cases_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_case_investigate(h.idx)
 	case .Case_Investigate_Fix:
 		if h.uval == atlas_cases.revision do atlas_case_investigate(h.idx, scoped = true)
+	case .Case_Admit:
+		c := atlas_case_at(h.idx)
+		if c == nil || h.uval != atlas_cases.revision do break
+		i := atlas_case_inv_index(c.case_id)
+		if i < 0 do break
+		e := &atlas_cases.invs[i]
+		if h.sub != int(e.request_id) || !atlas_case_can_admit(e) do break
+		token := e.result.admit_token
+		e.result.admit_token = 0
+		_, _, err := client_async_start(&e.async, core.Atlas_Investigate{case_id = e.case_id}, case_watch = e.fix_watch, fix_capture = e.fix_capture, admit_token = token)
+		if err != "" do atlas_load_str_set(&e.err, err)
 	case .Prob_Open_Finding:
 		if c := atlas_case_at(h.idx); c != nil {
 			if i := atlas_case_inv_index(c.case_id); i >= 0 && atlas_case_fix_current(&atlas_cases.invs[i]) && atlas_cases.invs[i].result.finding_md_path != "" {

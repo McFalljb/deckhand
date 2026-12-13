@@ -2184,6 +2184,8 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := inv_test_setup("detector")
 	defer inv_test_teardown(&env)
+	loop_store_reset_for_test()
+	testing.cleanup(t, proc(_: rawptr) {loop_store_reset_for_test()}, nil)
 	old := core_separate
 	core_separate = true
 	when ODIN_TEST { investigate_scripted = true }
@@ -2291,11 +2293,14 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(prompt, "3 hits in ") && strings.contains(prompt, "error: build failed") && !strings.contains(prompt, "adjacent prose") && !strings.contains(prompt, "foreign input") && !strings.contains(prompt, "### Evidence:"))
 		return r
 	}
-	finish :: proc(t: ^testing.T, win: ^cw.Sock_Transport, r: ^Review_Async_Run, wrong := false, hidden := false, auth := false) -> Result {
+	finish :: proc(t: ^testing.T, win: ^cw.Sock_Transport, r: ^Review_Async_Run, wrong := false, hidden := false, auth := false, verdict := "real_problem", noop := false) -> Result {
 		ctx := r.investigate_ctx
 		sid := ctx.sent_windows[0].session_id
 		turn := wrong ? 99 : ctx.sent_windows[0].from_turn
-		answer := fmt.tprintf(`{{"verdict":"real_problem","confidence":"high","summary":"Test diagnosis","cause":"Test cause","fix":{{"kind":%q,"content":"Try this change"}},"evidence_refs":[{{"session_id":%q,"from_turn":%d,"to_turn":%d,"why":"hit"}}]}}`, hidden ? "nothing_to_do" : "fix_brief", sid, turn, turn)
+		brief := `{"kind":"fix_brief","target":"untrusted/example","content":"Try this change\r\nthen\ttest\u007f"}`
+		if noop do brief = `{"kind":"nothing_to_do"}`
+		if hidden do brief = `{"kind":"nothing_to_do","content":"hidden"}`
+		answer := fmt.tprintf(`{{"verdict":%q,"confidence":"high","summary":"Test\r\ndiagnosis %s🙂","cause":"Test\tcause\rnext\u0001%s🙂","fix":%s,"evidence_refs":[{{"session_id":%q,"from_turn":%d,"to_turn":%d,"why":"hit"}}]}}`, verdict, strings.repeat("x", 104, context.temp_allocator), strings.repeat("y", 585, context.temp_allocator), brief, sid, turn, turn)
 		raw := auth ? `{"type":"error","status":401,"message":"Rejected input: PRIVATE_CASE_MARKER"}` : string(inv_ndjson_for(answer))
 		r.stdout_raw = strings.clone(raw, runtime.heap_allocator())
 		r.runner_spawned = auth
@@ -2316,6 +2321,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 		return {}
 	}
 	same := window_msg_case_fix("trial", cid, 9, capture)
+	testing.expect(t, strings.contains(send(&win, window_msg_case_admit("trial", cid, 9, capture, 1)), `"ok":false`), "forged before any run")
 	started := time.tick_now()
 	r := begin(t, &win, same)
 	if r == nil do return
@@ -2359,6 +2365,131 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	wire: Atlas_Wire_Investigation
 	if ok, _ := atlas_wire_decode(res.data, &wire, context.temp_allocator); testing.expect(t, ok) {
 		testing.expect(t, wire.finding_md_path == "" && wire.finding_json_path == "" && wire.run_dir == "" && wire.routing.proposal_id == "")
+	}
+	// Only this native request may spend the offer. Neither extra frame
+	// fields nor the suggested repository have any authority over the record.
+	if !testing.expectf(t, wire.admit_token != 0, "no Save as Finding offer on a verified scoped diagnosis") do return
+	path_f := loop_findings_path()
+	testing.expect(t, path_kind(path_f) == .Missing && loop_findings_check() == "", "no automatic admission")
+	admit := window_msg_case_admit("trial", cid, 9, capture, wire.admit_token)
+	for bad in ([]string{window_msg_case_admit("trial", cid, 8, capture, wire.admit_token),
+	                     window_msg_case_admit("trial", cid, 9, capture-1, wire.admit_token),
+	                     window_msg_case_admit("trial", "case_err_000000000000", 9, capture, wire.admit_token),
+	                     window_msg_case_admit("trial", cid, 9, capture, wire.admit_token+1)}) {
+		testing.expect(t, strings.contains(send(&win, bad), `"ok":false`), "tampered admission")
+	}
+	for extra in ([]string{`"as":{"kind":"agent"}`, `"as":{"kind":"mod"}`, `"as":{"kind":"control"}`, `"on_behalf":"ui"`, `"menu":"test"`}) {
+		bad := fmt.tprintf(`{{%s,%s`, extra, admit[1:])
+		testing.expectf(t, strings.contains(send(&win, bad), `"ok":false`), "forwarded admission: %s", extra)
+	}
+	when TEST_HOOKS {
+		l := window_link_swap_for_test(nil)
+		_ = window_link_swap_for_test(l)
+		for hub in ([]bool{true, false}) {
+			l.hub, l.web = hub, !hub
+			testing.expect(t, strings.contains(send(&win, admit), `"ok":false`), "non-native admission")
+			l.hub, l.web = false, false
+		}
+	}
+	testing.expect(t, path_kind(path_f) == .Missing)
+	message, parse_err := window_msg_parse(send(&win, fmt.tprintf(`{{"title":"forged","repo":"forged","target":"forged","cause":"forged","change":"forged",%s`, admit[1:])))
+	saved: struct {finding_id, case_id: string}
+	decoded, _ := atlas_wire_decode(message.result.data, &saved)
+	if !testing.expectf(t, parse_err == "" && message.kind == .Result && message.case_watch == 9 && message.result.ok && decoded && saved.case_id == cid && loop_id_ok(saved.finding_id), "save: %s %s", parse_err, message.result.error) do return
+	loop_store_reset_for_test()
+	finding, found := loop_finding_get(saved.finding_id)
+	testing.expect(t, found && loop_findings_check() == "" && finding.case_id == cid && finding.repo == "", "persisted finding with no repository")
+	testing.expect(t, finding.target.key == "err:" + key && finding.target.filters == {} && len(finding.target.tools) == 1 && finding.target.tools[0] == "bash" && finding.target.version == TOOL_CALLS_NORMALIZER_VER)
+	testing.expectf(t, finding.title == fmt.tprintf("Test diagnosis %s", strings.repeat("x", 104, context.temp_allocator)) && finding.cause == fmt.tprintf("Testcause\nnext%s", strings.repeat("y", 585, context.temp_allocator)) && finding.change == "Try this change\nthentest", "clean fields: %q %q %q", finding.title, finding.cause, finding.change)
+	unchanged, _, _ := memory_read_text_nofollow(atlas_cases_path(), context.temp_allocator)
+	cs, exists, _ := atlas_cases_get(cid)
+	testing.expect(t, unchanged == before && exists && cs.status == "observed" && cs.linked_proposal_id == "")
+	// Remove the duplicate guard too: the token itself must be single-use.
+	testing.expect(t, os.remove(path_f) == nil)
+	loop_store_reset_for_test()
+	testing.expect(t, strings.contains(send(&win, admit), `"ok":false`) && path_kind(path_f) == .Missing, "replayed admission")
+
+	for kind in ([]string{"nothing_to_do", "benign", "detector_noise", "cannot_tell"}) {
+		r = begin(t, &win, same)
+		if r == nil do return
+		noop := kind == "nothing_to_do"
+		res = finish(t, &win, r, verdict = noop ? "real_problem" : kind, noop = noop)
+		ok, _ := atlas_wire_decode(res.data, &wire)
+		testing.expectf(t, res.ok && ok && wire.admit_token == 0 && strings.contains(send(&win, admit), `"ok":false`), "ineligible: %s", kind)
+	}
+	for trial, i in ([]string{"source", "watch", "replace", "new run", "duplicate case", "open target", "load error", "capacity", "rejection", "db", "scope", "expired"}) {
+		r = begin(t, &win, same)
+		if r == nil do return
+		res = finish(t, &win, r)
+		ok, _ := atlas_wire_decode(res.data, &wire)
+		if !testing.expectf(t, res.ok && ok && wire.admit_token != 0, "%s: missing offer: %s", trial, res.error) do return
+		admit = window_msg_case_admit("trial", cid, 9, capture, wire.admit_token)
+		source := strings.clone_to_cstring(fmt.tprintf("%s/source-0.jsonl", root), context.temp_allocator)
+		rejection: Rejection_Entry
+		switch trial {
+		case "source": testing.expect(t, posix.chmod(source, {.IRUSR}) == .OK)
+		case "watch": _ = send(&win, window_msg_case(9, 0))
+		case "replace": _ = send(&win, watch)
+		case "new run":
+			r = begin(t, &win, same)
+			if r == nil do return
+			testing.expect(t, finish(t, &win, r, noop = true).ok)
+		case "duplicate case", "open target":
+			other := Fix_New{case_id = cid, title = "existing", target = {key = "err:other"}}
+			if trial == "open target" {
+				other.case_id, other.target.key = "case_err_000000000000", "err:" + key
+				other.target.filters.harness = "pi"
+			}
+			_, why := loop_finding_add(other)
+			testing.expect_value(t, why, "")
+		case "capacity":
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, `{"version":1,"findings":[`)
+			for j in 0 ..< LOOP_FINDINGS_MAX {
+				if j > 0 do strings.write_byte(&b, ',')
+				fmt.sbprintf(&b, `{{"id":"f_%012d","v":1,"title":"existing","target":{{"key":"err:%d"}}}}`, j, j)
+			}
+			strings.write_string(&b, `]}`)
+			testing.expect(t, tk_write(path_f, strings.to_string(b)))
+			loop_store_reset_for_test()
+			testing.expect_value(t, len(loop_findings_list(~bit_set[Fix_Status]{})), LOOP_FINDINGS_MAX)
+		case "load error":
+			_ = os.make_directory_all(path_f)
+			loop_store_reset_for_test()
+			testing.expect(t, loop_findings_check() != "")
+		case "rejection":
+			sig := proposal_fix_brief_signature(cid, cs.target_kind, cs.target_name, context.temp_allocator)
+			rejection, ok, _ = rejection_record(sig, "fix_brief", "", "Rejected", "not now")
+			testing.expect(t, ok)
+		case "db": testing.expect_value(t, sq.exec(db, "UPDATE tool_calls SET turn_idx=turn_idx+1 WHERE is_error=1"), "")
+		case "scope": claude_accounts_gen += 1
+		case "expired": atlas_case_reject(capture)
+		}
+		version := loop_findings_version()
+		denied := send(&win, admit)
+		if !testing.expectf(t, strings.contains(denied, `"ok":false`) && loop_findings_version() == version, "admission survived %s", trial) do return
+		switch trial {
+		case "source": testing.expect(t, posix.chmod(source, {.IRUSR, .IWUSR}) == .OK)
+		case "capacity":
+			testing.expect(t, strings.contains(denied, "already 300 findings") && os.remove(path_f) == nil)
+			loop_store_reset_for_test()
+		case "duplicate case", "open target", "load error":
+			r = begin(t, &win, same)
+			if r == nil do return
+			res = finish(t, &win, r)
+			ok, _ = atlas_wire_decode(res.data, &wire)
+			testing.expectf(t, res.ok && ok && wire.admit_token == 0, "offer survived %s", trial)
+			testing.expect(t, os.remove(path_f) == nil)
+			loop_store_reset_for_test()
+		case "rejection":
+			restored, _ := rejection_restore_apply({id = rejection.id}, {kind = .UI})
+			testing.expect(t, restored.ok)
+		case "db": testing.expect_value(t, sq.exec(db, "UPDATE tool_calls SET turn_idx=turn_idx-1 WHERE is_error=1"), "")
+		}
+		testing.expectf(t, strings.contains(send(&win, admit), `"ok":false`) && path_kind(path_f) == .Missing, "refused ticket revived: %s", trial)
+		capture = refresh(t, env.db_path, u64(301+i))
+		_ = send(&win, watch)
+		same = window_msg_case_fix("trial", cid, 9, capture)
 	}
 	r = begin(t, &win, same)
 	if r == nil do return

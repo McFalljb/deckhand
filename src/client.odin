@@ -558,6 +558,9 @@ client_on_frames :: proc() {
 				delete(k, heap)
 				continue
 			}
+			if m.case_watch > 0 && (!client_separate() || m.case_watch != atlas_cases.watch.id) {
+				m.result = {error = "Observation changed. Refresh Cases and try again."}
+			}
 			r := core.result_clone(m.result, heap)
 			if old, had := client.results[m.id]; had {
 				core.result_free(old)

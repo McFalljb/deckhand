@@ -1603,6 +1603,7 @@ Atlas_Wire_Investigate_Queued :: struct {
 
 // The finished result.
 Atlas_Wire_Investigation :: struct {
+	admit_token:        u64                              `json:"admit_token,omitempty"`, // private native Fix result only
 	finding:            Atlas_Wire_Investigation_Finding `json:"finding"`,
 	case_id:            string                           `json:"case_id"`,
 	problem_id:         string                           `json:"problem_id"`,

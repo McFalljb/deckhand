@@ -261,7 +261,11 @@ mirror_since :: proc(key: u16, theirs: time.Time, prev: Mirror_Since, seen: bool
 machine_mirror_check :: proc() -> string {
 	if why := workspace_panes_check(); why != "" do return why // active session, tabs unique and owned
 	machines := make(map[u64]Machine_Status, context.temp_allocator)
-	for m in state.machines do machines[m.no] = m.status
+	for m in state.machines {
+		if m.no == 0 || m.no in machines do return fmt.tprintf("invalid machine number %d", m.no)
+		machines[m.no] = m.status
+	}
+	for job in state.machine_jobs do if job.machine not_in machines do return "job on unknown machine"
 	projects := make(map[u64]bool, context.temp_allocator)
 	for p in state.projects {
 		if id_machine(p.id) != p.machine do return "project on wrong machine"
@@ -283,11 +287,7 @@ machine_mirror_check :: proc() -> string {
 		if s.project_id != 0 && id_machine(s.project_id) != s.machine do return "session names another machine's project"
 		if len(s.panes) != 1 || s.focused_pane != s.id || s.active_tab == 0 do return "invalid mirrored focus"
 	}
-	for r in machine_relays() {
-		if r.machine not_in machines || id_machine(r.tab_id) != r.machine do return "relay on wrong machine"
-		if machines[r.machine] != .Online && (r.remote != 0 || r.asking) do return "live relay on offline machine"
-	}
-	return ""
+	return machine_route_check(machines)
 }
 
 // Machine no's entries from r (its replica) into State, replacing what was there of it.

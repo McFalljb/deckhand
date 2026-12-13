@@ -446,9 +446,109 @@ mirror_peers: [2]^cw.Sock_Transport
 mirror_trace_close :: proc(i: int) {
 	if p := mirror_peers[i]; p != nil {
 		cw.sock_destroy(p)
-		free(p)
+		free(p, runtime.heap_allocator())
 		mirror_peers[i] = nil
 	}
+}
+
+@(private = "file")
+mirror_trace_begin :: proc(t: ^testing.T) -> runtime.Allocator {
+	heap := tk_state(t)
+	testing.cleanup(t, proc(_: rawptr) {
+		window.test_event = nil
+		for i in 0 ..< 2 {
+			machine_trace_remove(u64(i + 3))
+			mirror_trace_close(i)
+		}
+	}, nil)
+	return heap
+}
+
+@(private = "file")
+mirror_hello :: proc(gen: int) -> string {
+	return fmt.tprintf(`{{"result":{{"ok":true,"data":{{"framed":true,"generation":%d}}}}}}`, gen)
+}
+
+// Replace a live socket twice, the second time with a rejected hello. Drain
+// each subscription so EOF, not just the absence of a frame, proves closure.
+@(test)
+mirror_replace_live_link :: proc(t: ^testing.T) {
+	mirror_trace_begin(t) // keep the test's tracking allocator, not the heap
+	for gen, i in ([?]int{cw.GENERATION, cw.GENERATION, cw.GENERATION - 1}) {
+		peer := machine_trace_open(3, mirror_hello(gen))
+		if !testing.expectf(t, peer != nil, "open %d", i) do return
+		mirror_peers[i % 2] = peer
+		if i > 0 {
+			old := (i - 1) % 2
+			_, err := cw.sock_recv(mirror_peers[old])
+			testing.expectf(t, err == .Closed, "replacement %d left the old peer open: %v", i, err)
+			mirror_trace_close(old)
+		}
+		f, err := cw.sock_recv(peer)
+		if gen == cw.GENERATION {
+			if !testing.expectf(t, err == .None && json_path(string(f.payload), "type") == "state.subscribe", "open %d did not subscribe", i) do return
+		} else do testing.expectf(t, err == .Closed, "rejected peer left open: %v", err)
+	}
+}
+
+// Break one ownership edge at a time. A forward and the confirmation it
+// becomes require an online peer; a job and a detached relay survive offline.
+@(test)
+mirror_ownership_check :: proc(t: ^testing.T) {
+	context.allocator = mirror_trace_begin(t)
+	peer := machine_trace_open(3, mirror_hello(cw.GENERATION))
+	if !testing.expectf(t, peer != nil, "open") do return
+	mirror_peers[0] = peer
+	_, sub := cw.sock_recv(peer)
+	if !testing.expectf(t, sub == .None && len(state.machines) == 1, "subscription") do return
+	views := state.machines
+	for no in ([?]u64{0, 3}) {
+		state.machines = []Machine_View{views[0], {no = no}}
+		testing.expectf(t, machine_mirror_check() != "", "accepted machine number %d", no)
+	}
+	state.machines = views
+	tid, _ := id_pack(3, 10)
+	r, routed := machine_route(Close_Tab{tab_id = tid}, {kind = .UI}, 1)
+	f, err := cw.sock_recv(peer)
+	if !testing.expectf(t, routed && r.pending && err == .None, "no forward") do return
+	for stage in ([?]string{"forward", "proxy"}) {
+		if stage == "proxy" {
+			machine_route_reply(3, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"needs_confirmation","needs_confirmation":{{"token":"example","summary":"close?"}}}}}}`, json_path(string(f.payload), "id")))
+			if !testing.expectf(t, len(state.pending_confirmations) == 1, "no confirmation") do return
+		}
+		testing.expect_value(t, machine_mirror_check(), "")
+		state.machines = nil
+		testing.expectf(t, machine_mirror_check() != "", "accepted orphaned %s", stage)
+		state.machines = views
+		views[0].status = .Offline
+		testing.expectf(t, machine_mirror_check() != "", "accepted offline %s", stage)
+		views[0].status = .Online
+	}
+	machine_route_down(3)
+	full := `{"type":"state.full","version":1,"state":{"projects":{"projects":[{"id":5}]},"jobs":{"jobs":[{"id":"daily"}]},"sessions":{"open_sessions":[{"id":9,"project_id":5}]},"tabs:9":[{"id":10,"has_term":true}]}}`
+	if !testing.expectf(t, cw.sock_send(peer, cw.JSON_CHANNEL, .Data, transmute([]u8)full) == .None, "snapshot") do return
+	cw.sock_flush(peer)
+	machine_trace_pump(3)
+	if !testing.expectf(t, len(state.machine_jobs) == 1 && len(state.projects) == 1, "missing mirrored rows") do return
+	state.selected_project = state.projects[0].id + 1
+	testing.expectf(t, machine_mirror_check() != "", "accepted a missing selected project")
+	state.selected_project = state.projects[0].id
+	state.machine_jobs[0].machine = 4
+	testing.expectf(t, machine_mirror_check() != "", "accepted a removed machine's job")
+	state.machine_jobs[0].machine = 3
+	machine_term_attach("attach", tid, 0)
+	if !testing.expectf(t, len(machine_relays()) == 1 && machine_relays()[0].asking, "no live relay") do return
+	relay := machine_relays()[0]
+	testing.expect_value(t, machine_mirror_check(), "")
+	relay.tab_id = 10
+	testing.expectf(t, machine_mirror_check() != "", "accepted a relay to a local tab")
+	relay.tab_id = tid
+	state.machines[0].status = .Offline
+	testing.expectf(t, machine_mirror_check() != "", "accepted an offline attach")
+	relay.asking, relay.remote = false, 1
+	testing.expectf(t, machine_mirror_check() != "", "accepted an offline relay")
+	machine_route_down(3)
+	testing.expect_value(t, machine_mirror_check(), "")
 }
 
 @(private = "file")
@@ -472,7 +572,7 @@ mirror_replay :: proc(t: ^testing.T, trace: []Mirror_Step, hits: ^Mirror_Hits) -
 		case .Connect, .Stale:
 			stale := step.move == .Stale
 			gen := stale ? cw.GENERATION - 1 : cw.GENERATION
-			peer = machine_trace_open(no, fmt.tprintf(`{{"result":{{"ok":true,"data":{{"framed":true,"generation":%d}}}}}}`, gen))
+			peer = machine_trace_open(no, mirror_hello(gen))
 			if !testing.expectf(t, peer != nil, "%v: socketpair", trace) do return
 			mirror_peers[i] = peer
 			f, err := cw.sock_recv(peer)
@@ -552,15 +652,8 @@ mirror_replay :: proc(t: ^testing.T, trace: []Mirror_Step, hits: ^Mirror_Hits) -
 
 @(test)
 mirror_route_protocol :: proc(t: ^testing.T) {
-	context.allocator = tk_state(t)
+	context.allocator = mirror_trace_begin(t)
 	tk_shell_session("/local")
-	testing.cleanup(t, proc(_: rawptr) {
-		window.test_event = nil
-		for i in 0 ..< 2 {
-			machine_trace_remove(u64(i + 3))
-			mirror_trace_close(i)
-		}
-	}, nil)
 	window.test_event = proc(ev: Event) {
 		if e, ok := ev.(Finished_Event); ok && e.request_id >= 3 && e.request_id <= 4 {
 			route_trace_finished[e.request_id - 3] += json_path(e.result.data, "code") == "machine_offline" ? 1 : -1

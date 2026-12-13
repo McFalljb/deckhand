@@ -731,14 +731,16 @@ when TEST_HOOKS && ODIN_TEST {
 	machine_trace_open :: proc(no: u64, hello: string) -> ^cw.Sock_Transport {
 		fds: [2]posix.FD
 		if posix.socketpair(.UNIX, .STREAM, .IP, &fds) != .OK do return nil
+		heap := runtime.heap_allocator()
 		l, _ := mlink_find(no)
 		if l == nil {
-			l = new(Mach_Link)
+			l = new(Mach_Link, heap)
 			l.no, l.err_fd = no, -1
+			if mach.links == nil do mach.links = make([dynamic]^Mach_Link, heap)
 			append(&mach.links, l)
-		}
-		peer := new(cw.Sock_Transport)
-		cw.sock_open(peer, fds[1])
+		} else do mlink_close(l) // close the previous socket before replacing its fd
+		peer := new(cw.Sock_Transport, heap)
+		cw.sock_open(peer, fds[1], allocator = heap)
 		l.fd, l.phase = fds[0], .Hello
 		mlink_hello(l, hello, nil)
 		return peer

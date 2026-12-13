@@ -38,7 +38,8 @@ Proposal_Approve :: struct {
 	scope_harnesses: string `cmd:"omit"`,
 	scope_models:    string `cmd:"omit"`,
 	target:          string `cmd:"omit"`, // "", "recall", "loaded", "user", "memory"
-	base_hash:       string `cmd:"omit"`, // optional SHA-256 hash pin for additive skill patch approval
+	base_hash:       string `cmd:"omit"`, // SHA-256 hash pin for additive skill patch approval
+	patch_review:    string `cmd:"omit,log=bytes,full"`, // echo proposal_list for a Case-linked skill patch
 }
 
 Proposal_Dismiss :: struct {
@@ -87,6 +88,7 @@ Pending_Proposal :: struct {
 	skill_patch_text:     string,
 	skill_base_version:   int,
 	skill_base_hash:      string, // SHA-256 hex of trimmed base body
+	patch_attempt:        string, // private; a spent review, never permission to write again
 	// kind == "policy"
 	policy_kind:          string,
 	policy_rule:          string,
@@ -153,6 +155,8 @@ Pending_Proposals_Cache :: struct {
 @(private = "file")
 pending_proposals_mu: sync.Mutex
 @(private = "file")
+pending_patch_decisions: [dynamic]string // ids borrowed until approval/dismissal returns; under pending_proposals_mu
+@(private = "file")
 pending_proposals_count_cached: int
 @(private = "file")
 pending_proposals_cache: Pending_Proposals_Cache
@@ -208,6 +212,7 @@ pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pen
 	out.skill_op = strings.clone(p.skill_op, a)
 	out.skill_patch_text = strings.clone(p.skill_patch_text, a)
 	out.skill_base_hash = strings.clone(p.skill_base_hash, a)
+	out.patch_attempt = strings.clone(p.patch_attempt, a)
 	out.policy_kind = strings.clone(p.policy_kind, a)
 	out.policy_rule = strings.clone(p.policy_rule, a)
 	out.check_summary = strings.clone(p.check_summary, a)
@@ -519,13 +524,13 @@ pending_proposal_gen_id :: proc(allocator := context.temp_allocator) -> string {
 }
 
 @(private = "file")
-pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (entries: [dynamic]Pending_Proposal, err: string) {
+pending_proposals_load_locked :: proc(allocator := context.temp_allocator, fresh := false) -> (entries: [dynamic]Pending_Proposal, err: string) {
 	entries = make([dynamic]Pending_Proposal, allocator)
 	path := pending_proposals_path(context.temp_allocator)
 	if path == "" do return entries, "metrics directory unavailable"
 
 	file, is_sym := learning_store_stat(path)
-	if !is_sym && pending_proposals_cache.meta.valid && pending_proposals_cache.meta.file == file {
+	if !fresh && !is_sym && pending_proposals_cache.meta.valid && pending_proposals_cache.meta.file == file {
 		for p in pending_proposals_cache.entries {
 			append(&entries, pending_proposal_clone(p, allocator))
 		}
@@ -637,6 +642,7 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			skill_patch_text      = str_of(o, "skill_patch_text", allocator),
 			skill_base_version    = int_of(o, "skill_base_version"),
 			skill_base_hash       = str_of(o, "skill_base_hash", allocator),
+			patch_attempt         = str_of(o, "patch_attempt", allocator),
 			policy_kind           = str_of(o, "policy_kind", allocator),
 			policy_rule           = str_of(o, "policy_rule", allocator),
 			policy_threshold      = int_of(o, "policy_threshold"),
@@ -663,6 +669,9 @@ pending_proposals_load_locked :: proc(allocator := context.temp_allocator) -> (e
 			created_ts            = cts,
 		}
 
+		if _, present := o["patch_attempt"]; present && np.patch_attempt == "" {
+			np.patch_attempt = "invalid" // a malformed attempt must not become a new decision
+		}
 		// Parse v2 typed payload object (and preserve unknown future v2 kinds cleanly on round-trip).
 		if pv, has_payload := o["payload"]; has_payload {
 			if po, pok := pv.(json.Object); pok {
@@ -837,6 +846,9 @@ pending_proposal_serialize_one :: proc(b: ^strings.Builder, p: Pending_Proposal)
 	if p.case_id != "" {
 		strings.write_string(b, `,"case_id":`); json_quote(b, p.case_id)
 	}
+	if p.patch_attempt != "" {
+		strings.write_string(b, `,"patch_attempt":`); json_quote(b, p.patch_attempt)
+	}
 	strings.write_string(b, `,"signature":`); json_quote(b, p.signature)
 	strings.write_string(b, `,"scope_key":`); json_quote(b, p.scope_key)
 	strings.write_string(b, `,"scope_projects":`); json_quote(b, p.scope_projects)
@@ -945,6 +957,9 @@ pending_proposals_save_locked :: proc(entries: []Pending_Proposal) -> (ok: bool,
 	}
 	keep_from := start + keep_rel
 	kept := len(entries) - keep_from
+	for p in entries[:keep_from] {
+		if p.patch_attempt != "" || slice.contains(pending_patch_decisions[:], p.id) do return false, "Inbox full: a patch decision is pending"
+	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, header)
@@ -991,6 +1006,44 @@ Pending_Proposal_Stage_Result :: struct {
 	err:             string,
 }
 
+@(private = "package")
+PATCH_BASE_CHANGED :: "Skill changed. Check Activity & Audit, choose Not now, then investigate again for a fresh patch."
+
+@(private = "file")
+PATCH_CONFLICT :: "A matching skill edit is already waiting. Review the existing card or choose Not now before investigating again."
+
+@(private = "file")
+proposal_card_bytes :: proc(p: Pending_Proposal) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	pending_proposal_serialize_one(&b, p)
+	return strings.to_string(b)
+}
+
+// A legacy edit and a typed patch can name the same addition. Don't split ownership
+// across Cases or /learn, even with a different stored signature or scope key.
+@(private = "file")
+proposal_patch_match :: proc(p: Pending_Proposal, entries: []Pending_Proposal, current := -1) -> (match: int, conflict: bool) {
+	match = -1
+	sig := proposal_skill_patch_signature(p.skill_name, p.skill_op, p.skill_patch_text)
+	for other, i in entries {
+		if i == current do continue
+		if p.id != "" && other.id == p.id && current >= 0 do return -1, true
+		if !proposal_is_skill_patch(other) || (p.case_id == "" && other.case_id == "") do continue
+		if p.signature != other.signature {
+			if strings.trim_space(p.skill_name) != strings.trim_space(other.skill_name) || strings.trim_space(p.skill_op) != strings.trim_space(other.skill_op) do continue
+			if sig != proposal_skill_patch_signature(other.skill_name, other.skill_op, other.skill_patch_text) do continue
+		}
+		if current >= 0 || match >= 0 || p.case_id != other.case_id do return -1, true
+		candidate := p
+		candidate.id, candidate.created_ts = other.id, other.created_ts
+		if candidate.seen_sessions <= 0 do candidate.seen_sessions = 1
+		if candidate.seen_session_ids == "" do candidate.seen_session_ids = candidate.session_id
+		if proposal_card_bytes(candidate) != proposal_card_bytes(other) do return -1, true
+		match = i
+	}
+	return match, false
+}
+
 @(private = "file")
 pending_proposals_stage_one_locked :: proc(
 	entries: ^[dynamic]Pending_Proposal,
@@ -1012,6 +1065,11 @@ pending_proposals_stage_one_locked :: proc(
 		return "", false, false, fmt.tprintf("customization command payload exceeds %d-byte limit", PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES)
 	}
 
+	if proposal_is_skill_patch(p) {
+		match, conflict := proposal_patch_match(p, entries[:])
+		if conflict do return "", false, false, PATCH_CONFLICT
+		if match >= 0 do return strings.clone(entries^[match].id, allocator), true, false, ""
+	}
 	for &existing in entries^ {
 		if existing.signature != p.signature || existing.kind != p.kind do continue
 		same_scope := existing.scope_key == p.scope_key
@@ -1154,7 +1212,7 @@ pending_proposals_stage :: proc(p: Pending_Proposal, allocator := context.temp_a
 	}
 
 	sync.lock(&pending_proposals_mu)
-	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	entries, lerr := pending_proposals_load_locked(fresh = proposal_is_skill_patch(p))
 	if lerr != "" {
 		sync.unlock(&pending_proposals_mu)
 		return "", false, lerr
@@ -1183,8 +1241,10 @@ pending_proposals_stage_batch :: proc(proposals: []Pending_Proposal, allocator :
 	out := make([]Pending_Proposal_Stage_Result, len(proposals), allocator)
 	if len(proposals) == 0 do return out, ""
 
+	patches := false
+	for p in proposals do if proposal_is_skill_patch(p) {patches = true; break}
 	sync.lock(&pending_proposals_mu)
-	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
+	entries, lerr := pending_proposals_load_locked(fresh = patches)
 	if lerr != "" {
 		sync.unlock(&pending_proposals_mu)
 		return nil, lerr
@@ -1294,6 +1354,7 @@ Proposal_Presentation :: struct {
 	conflict_note:        string,
 	// Additive skill patch live state (recomputed via skill_patch_project against skills_snapshot)
 	current_body_hash:     string,
+	patch_scope:           Artifact_Scope,
 	stale:                 bool,
 	skill_locked:          bool,
 	skill_created_by:      string,
@@ -1427,11 +1488,12 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 				out.conflict_note = out.patch_error
 			} else {
 				out.current_body_hash = rec.body_hash
+				out.patch_scope = rec.meta.scope
 				out.skill_locked = rec.meta.locked
 				out.skill_created_by = rec.meta.created_by
 				out.target_locked = rec.meta.locked
 				hash_changed := p.skill_base_hash != "" && rec.body_hash != p.skill_base_hash
-				out.stale = hash_changed || rec.meta.locked
+				out.stale = hash_changed || rec.meta.locked || (p.case_id != "" && rec.meta.version != p.skill_base_version)
 				// Only legacy skill edits add a lock warning to the conflict note.
 				if !v2_patch && rec.meta.locked {
 					lock_msg := fmt.tprintf("Target skill %q is locked — unlock it before applying this edit.", slug)
@@ -1441,7 +1503,22 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 						out.conflict_note = fmt.tprintf("%s %s", out.conflict_note, lock_msg)
 					}
 				}
-				_, diff_lines, perr := skill_patch_project(rec.body, p.skill_op, p.skill_patch_text, context.temp_allocator)
+				if p.patch_attempt != "" {
+					out.delivery = ""
+					break // receipt only; never project another addition
+				}
+				if p.case_id != "" {
+					if rec.meta.scope.invalid || !rec.meta.allow_atlas_patches {
+						out.patch_error = "Check skill scope and Atlas patch permissions before applying."
+					} else if rec.body_hash != p.skill_base_hash || rec.meta.version != p.skill_base_version {
+						out.patch_error = PATCH_BASE_CHANGED
+					}
+					if out.patch_error != "" {
+						out.stale = true
+						break
+					}
+				}
+				_, diff_lines, perr := skill_patch_project(rec.body, p.skill_op, p.skill_patch_text)
 				if perr != "" {
 					out.stale = true
 					out.patch_error = perr
@@ -1926,6 +2003,199 @@ proposal_write_case_card :: proc(b: ^strings.Builder, c: Atlas_Case, proposal_id
 	strings.write_byte(b, '}')
 }
 
+@(private = "file")
+PATCH_INTERRUPTED :: "Interrupted patch: cannot verify the saved change. Check the skill and Activity & Audit before choosing Not now."
+
+// The stable part survives recording this receipt; the review also pins the prior
+// apply cycle. Evidence counts and a temporary investigation may advance.
+@(private = "file")
+proposal_patch_review :: proc(p: Pending_Proposal, cases: []Atlas_Case, scope: Artifact_Scope, saved: Ledger_Entry = {}) -> (pin, stable: string, recorded: bool) {
+	if p.case_id == "" || p.id == "" || p.skill_base_hash == "" || p.skill_base_version < 1 || scope.invalid do return "", "", false
+	owner: Atlas_Case
+	for c in cases {
+		if c.case_id != p.case_id && c.linked_proposal_id != p.id do continue
+		if owner.case_id != "" || c.case_id != p.case_id || c.linked_proposal_id != p.id do return "", "", false
+		recorded = saved.change_id != 0 && c.status == "applied" && c.applied_change_id == saved.change_id && c.applied_ts == saved.ts
+		if !recorded && c.status != "change_ready" && !(c.status == "investigating" && c.pre_investigate_status == "change_ready") do return "", "", false
+		// Non-skill Cases can also patch skills cited in their evidence.
+		if c.source_kind == "skill_friction" && c.target_kind != "skill" do return "", "", false
+		if c.target_kind == "skill" && c.target_name != p.skill_name do return "", "", false
+		owner = c
+	}
+	if owner.case_id == "" do return "", "", false
+	card := p
+	card.patch_attempt = ""
+	b := strings.builder_make(context.temp_allocator)
+	pending_proposal_serialize_one(&b, card)
+	fmt.sbprintf(&b, "|%q|%q|%q|%d|", owner.source_kind, owner.target_kind, owner.target_name, owner.first_seen_ts)
+	scope_format_lines(&b, scope)
+	stable = skill_body_sha256(strings.to_string(b))
+	pin = skill_body_sha256(fmt.tprintf("%s:%d:%d", stable, owner.applied_ts, owner.applied_change_id))
+	return
+}
+
+@(private = "package")
+Proposal_Patch_Review :: struct {
+	card:       Pending_Proposal,
+	pin:        string,
+	scope:      Artifact_Scope,
+	change_id:  u64,
+	receipted:  bool,
+	warning:    string,
+}
+
+@(private = "file")
+proposal_patch_attempt :: proc(cid: u64, pin, stable, identity: string) -> string {
+	seal := skill_body_sha256(fmt.tprintf("%s:%s:%s", pin, stable, identity))
+	return fmt.tprintf("%d:%s:%s", cid, pin, seal)
+}
+
+// Only the planner's exact final singleton can complete an interrupted review.
+// The changed pin authorizes receipt/cleanup only, even if the old bytes return.
+@(private = "file")
+proposal_patch_receipt :: proc(p: Pending_Proposal, cases: []Atlas_Case, scope: Artifact_Scope, d: ^Ledger_Data) -> (string, Ledger_Entry, bool) {
+	parts := strings.split(p.patch_attempt, ":", context.temp_allocator)
+	if len(parts) != 3 || !skill_name_ok(p.skill_name) do return "", {}, false
+	cid, ok := strconv.parse_u64(parts[0])
+	if !ok || cid == 0 do return "", {}, false
+	e, identity := ledger_patch_identity(d, cid)
+	if identity == "" || e.id != fmt.tprintf("skill:%s", p.skill_name) || e.path != fs_real_resolve(skill_file_path(p.skill_name)) do return "", {}, false
+	pin, stable, recorded := proposal_patch_review(p, cases, scope, e)
+	if stable == "" || (!recorded && parts[1] != pin) || p.patch_attempt != proposal_patch_attempt(cid, parts[1], stable, identity) do return "", {}, false
+	target, err := ledger_capture_target(e.path)
+	if err != "" || target.digest != e.hash do return "", {}, false
+	return skill_body_sha256(fmt.tprintf("receipt:%s:%v", p.patch_attempt, recorded)), e, recorded
+}
+
+// The full project paths bind the pin but never leave the core on this card.
+@(private = "file")
+proposal_patch_scope :: proc(scope: Artifact_Scope) -> (projects, harnesses, models: string) {
+	labels := make([]string, len(scope.projects), context.temp_allocator)
+	for path, i in scope.projects do labels[i] = filepath.base(path)
+	return strings.join(labels, ",", context.temp_allocator), strings.join(scope.harnesses, ",", context.temp_allocator), strings.join(scope.models, ",", context.temp_allocator)
+}
+
+// Reserve the decision through exact cleanup, including the interval outside
+// producer locks. An id alone isn't a revision, nor is cached mtime/size.
+@(private = "file")
+proposal_begin_decision :: proc(id: string, approving: bool) -> (card: Pending_Proposal, err: string) {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	if slice.contains(pending_patch_decisions[:], id) do return {}, "Patch decision already in progress"
+	entries, lerr := pending_proposals_load_locked(fresh = true)
+	if lerr != "" do return {}, lerr
+	idx := -1
+	for p, i in entries do if p.id == id {
+		if idx >= 0 do return {}, "ambiguous proposal id"
+		idx = i
+	}
+	if idx < 0 do return {}, "proposal id not found"
+	card = entries[idx]
+	if approving && card.patch_attempt != "" && (!proposal_is_skill_patch(card) || card.case_id == "") do return {}, PATCH_INTERRUPTED
+	if proposal_is_skill_patch(card) {
+		if approving {
+			if _, conflict := proposal_patch_match(card, entries[:], idx); conflict do return {}, PATCH_CONFLICT
+		}
+		if len(pending_patch_decisions) == 0 do pending_patch_decisions = make([dynamic]string, runtime.heap_allocator())
+		append(&pending_patch_decisions, card.id)
+	}
+	return card, ""
+}
+
+@(private = "file")
+proposal_end_patch_decision :: proc(id: string) {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	for key, i in pending_patch_decisions do if key == id {
+		unordered_remove(&pending_patch_decisions, i)
+		if len(pending_patch_decisions) == 0 {
+			delete(pending_patch_decisions)
+			pending_patch_decisions = nil
+		}
+		break
+	}
+}
+
+// A replacement must survive cleanup even if it arrived after the Case save.
+@(private = "file")
+proposal_exact_card_locked :: proc(card: Pending_Proposal, removing := false) -> ([dynamic]Pending_Proposal, int, string) {
+	entries, err := pending_proposals_load_locked(fresh = true)
+	if err != "" do return nil, -1, err
+	idx := -1
+	for p, i in entries do if p.id == card.id {
+		if idx >= 0 || proposal_card_bytes(p) != proposal_card_bytes(card) do return nil, -1, "Proposal changed. Refresh Inbox."
+		idx = i
+	}
+	if idx < 0 do return nil, -1, "Proposal gone. Refresh Inbox."
+	if !removing {
+		if _, conflict := proposal_patch_match(card, entries[:], idx); conflict do return nil, -1, PATCH_CONFLICT
+	}
+	return entries, idx, ""
+}
+
+@(private = "file")
+proposal_remove_card :: proc(card: Pending_Proposal) -> string {
+	sync.guard(&pending_proposals_mu)
+	entries, idx, err := proposal_exact_card_locked(card, removing = true)
+	if err != "" do return err
+	ordered_remove(&entries, idx)
+	_, err = pending_proposals_save_locked(entries[:])
+	return err
+}
+
+// Under skills_mu. Lock producers before ledger admission. The admission ends
+// before the caller refreshes usage, the index, harnesses or live state.
+@(private = "package")
+proposal_commit_patch :: proc(review: ^Proposal_Patch_Review, edit: Ledger_File_Edit = {}) -> (u64, string) {
+	sync.guard(&pending_proposals_mu)
+	entries, idx, err := proposal_exact_card_locked(review.card)
+	if err != "" do return 0, err
+	sync.guard(&atlas_cases_mu)
+	store, cerr := atlas_cases_store_load_locked(fresh = true)
+	if cerr != "" do return 0, cerr
+	d, why := ledger_begin_admission()
+	defer ledger_end_admission()
+	if why != "" do return 0, why
+	recovering := review.card.patch_attempt != ""
+	if !recovering {
+		pin, stable, _ := proposal_patch_review(review.card, store.cases[:], review.scope)
+		if pin == "" || pin != review.pin do return 0, "Patch, skill scope or Case changed. Refresh Inbox and review again."
+		plan, perr := ledger_plan_files(&d, []Ledger_File_Edit{edit})
+		if perr != "" do return 0, perr
+		cid := plan.edit.entries[0].change_id
+		_, identity := ledger_patch_identity(&d, cid)
+		if identity == "" do return 0, "Could not identify the planned skill change"
+		review.card.patch_attempt = proposal_patch_attempt(cid, pin, stable, identity)
+		entries[idx] = review.card
+		if ok, werr := pending_proposals_save_locked(entries[:]); !ok do return 0, werr
+		if !ledger_sync_dir(pending_proposals_path()) do return 0, PATCH_INTERRUPTED
+		if _, _, stale := proposal_exact_card_locked(review.card); stale != "" do return 0, stale
+		store, cerr = atlas_cases_store_load_locked(fresh = true)
+		if current, _, _ := proposal_patch_review(review.card, store.cases[:], review.scope); cerr != "" || current != pin do return 0, PATCH_INTERRUPTED
+		if failure := ledger_execute_files(plan); failure != "" do return 0, fmt.tprintf("%s %s", PATCH_INTERRUPTED, failure)
+		// A successful write is not a Case receipt. Recheck both owners on disk.
+		store, cerr = atlas_cases_store_load_locked(fresh = true)
+		if cerr != "" do return 0, PATCH_INTERRUPTED
+		if current, _, _ := proposal_patch_review(review.card, store.cases[:], review.scope); current != pin do return cid, ""
+	}
+	cold := ledger_patch_disk()
+	pin, saved, recorded := proposal_patch_receipt(review.card, store.cases[:], review.scope, &cold)
+	if pin == "" || (recovering && pin != review.pin) do return 0, PATCH_INTERRUPTED
+	if _, _, stale := proposal_exact_card_locked(review.card); stale != "" do return 0, stale
+	if !ledger_sync_dir(saved.path) || !ledger_sync_dir(ledger_file_path()) do return 0, PATCH_INTERRUPTED
+	if !recorded {
+		ok, _ := atlas_cases_mark_applied_locked(&store, review.card.case_id, saved.change_id, review.card.id, saved.ts, retain = true)
+		if !ok do return saved.change_id, ""
+	}
+	// Confirm the durable receipt before letting the caller remove this card.
+	if ledger_sync_dir(atlas_cases_path()) {
+		if confirmed, err := atlas_cases_store_load_locked(fresh = true); err == "" {
+			_, _, review.receipted = proposal_patch_review(review.card, confirmed.cases[:], review.scope, saved)
+		}
+	}
+	return saved.change_id, ""
+}
+
 // ---- command handlers ----
 
 proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) {
@@ -1957,31 +2227,61 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 
 	// The linked Cases, once, for each card's cost, citations and counter.
 	linked := make(map[string]Atlas_Case, 8, context.temp_allocator)
+	cases: []Atlas_Case
 	for p in entries {
 		if p.case_id == "" do continue
 		all_cases, _ := atlas_cases_list("", "", context.temp_allocator)
-		for ac in all_cases do linked[ac.case_id] = ac
+		cases = all_cases[:]
+		for ac in cases do linked[ac.case_id] = ac
 		break
 	}
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"count":%d,"proposals":[`, len(entries))
 	written := 0
-	#reverse for p in entries {
+	ledger: Ledger_Data
+	for p in entries do if p.patch_attempt != "" { ledger = ledger_patch_disk(); break }
+	#reverse for p, idx in entries {
 		if written >= max_out do break
 		if written > 0 do strings.write_byte(&b, ',')
 		written += 1
 		pres := proposal_compute_presentation(p, &mem_snap, skills_snap)
+		patch_review := ""
+		receipt: Ledger_Entry
+		projects, harnesses, models, scope_key := p.scope_projects, p.scope_harnesses, p.scope_models, p.scope_key
+		if proposal_is_skill_patch(p) {
+			if p.case_id != "" {
+				projects, harnesses, models = proposal_patch_scope(pres.patch_scope)
+				scope_key = ""
+			}
+			if _, conflict := proposal_patch_match(p, entries[:], idx); conflict {
+				pres.patch_error = PATCH_CONFLICT
+			} else if p.patch_attempt != "" {
+				if pres.current_body_hash != "" {
+					patch_review, receipt, _ = proposal_patch_receipt(p, cases, pres.patch_scope, &ledger)
+				}
+				pres.stale = false
+				if patch_review == "" do pres.patch_error = PATCH_INTERRUPTED
+			} else if p.case_id != "" && pres.patch_error == "" && !pres.skill_locked {
+				patch_review, _, _ = proposal_patch_review(p, cases, pres.patch_scope)
+				if patch_review == "" do pres.patch_error = "This Case no longer has this patch waiting for review. Refresh Cases."
+			}
+			if pres.patch_error != "" {
+				if p.case_id != "" do pres.delivery = ""
+				pres.stale = true
+				pres.preview, pres.patch_diff = "", nil
+			}
+		}
 		strings.write_string(&b, `{"id":`); json_quote(&b, p.id)
 		strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
 		if p.case_id != "" {
 			strings.write_string(&b, `,"case_id":`); json_quote(&b, p.case_id)
 		}
 		strings.write_string(&b, `,"signature":`); json_quote(&b, p.signature)
-		strings.write_string(&b, `,"scope_key":`); json_quote(&b, p.scope_key)
-		strings.write_string(&b, `,"scope_projects":`); json_quote(&b, p.scope_projects)
-		strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, p.scope_harnesses)
-		strings.write_string(&b, `,"scope_models":`); json_quote(&b, p.scope_models)
+		strings.write_string(&b, `,"scope_key":`); json_quote(&b, scope_key)
+		strings.write_string(&b, `,"scope_projects":`); json_quote(&b, projects)
+		strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, harnesses)
+		strings.write_string(&b, `,"scope_models":`); json_quote(&b, models)
 		strings.write_string(&b, `,"session_id":`); json_quote(&b, p.session_id)
 		strings.write_string(&b, `,"summary":`); json_quote(&b, p.summary)
 		strings.write_string(&b, `,"why":`); json_quote(&b, p.why)
@@ -2035,6 +2335,10 @@ proposal_list_apply :: proc(c: Proposal_List, caller: Caller) -> (Result, bool) 
 				fmt.sbprintf(&b, `,"skill_base_version":%d`, p.skill_base_version)
 				strings.write_string(&b, `,"skill_base_hash":`); json_quote(&b, p.skill_base_hash)
 				strings.write_string(&b, `,"current_body_hash":`); json_quote(&b, pres.current_body_hash)
+				if patch_review != "" {
+					strings.write_string(&b, `,"patch_review":`); json_quote(&b, patch_review)
+					if receipt.change_id > 0 do fmt.sbprintf(&b, `,"patch_receipt":"%d"`, receipt.change_id)
+				}
 				fmt.sbprintf(&b, `,"stale":%v,"skill_locked":%v`, pres.stale, pres.skill_locked)
 				strings.write_string(&b, `,"skill_created_by":`); json_quote(&b, pres.skill_created_by)
 				strings.write_string(&b, `,"patch_diff":[`)
@@ -2118,20 +2422,18 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	id := strings.trim_space(c.id)
 	if id == "" do return fail("id is required"), false
 
-	sync.lock(&pending_proposals_mu)
-	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
-	sync.unlock(&pending_proposals_mu)
+	p, lerr := proposal_begin_decision(id, true)
 	if lerr != "" do return fail(lerr), false
-
-	found_idx := -1
-	for p, i in entries {
-		if p.id == id {
-			found_idx = i
-			break
-		}
+	defer if proposal_is_skill_patch(p) do proposal_end_patch_decision(id)
+	linked_patch := proposal_is_skill_patch(p) && p.case_id != ""
+	receipt_only := p.patch_attempt != ""
+	if linked_patch != (c.patch_review != "") || (linked_patch && strings.trim_space(c.base_hash) == "") {
+		return fail("Patch review is stale or missing. Refresh Inbox and review again on this Mac."), false
 	}
-	if found_idx < 0 do return fail("proposal id not found"), false
-	p := entries[found_idx]
+	if linked_patch && (c.scope_projects != "" || c.scope_harnesses != "" || c.scope_models != "" || c.target != "") {
+		return fail("A linked skill patch retains the skill's scope and target"), false
+	}
+	review: ^Proposal_Patch_Review
 
 	eff_projects, e1 := proposal_resolve_override_axis("scope_projects", c.scope_projects, p.scope_projects)
 	if e1 != "" do return fail(e1), false
@@ -2239,7 +2541,11 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	} else if proposal_is_skill_patch(p) {
 		pin_hash := strings.trim_space(c.base_hash)
 		if pin_hash == "" do pin_hash = p.skill_base_hash
-		apply_res = skill_patch_approve(p.skill_name, p.skill_op, p.skill_patch_text, pin_hash, p.why, context.temp_allocator)
+		if linked_patch {
+			review = new(Proposal_Patch_Review, context.temp_allocator)
+			review^ = {card = p, pin = c.patch_review}
+		}
+		apply_res = skill_patch_approve(p.skill_name, p.skill_op, p.skill_patch_text, pin_hash, p.why, review = review)
 	} else if p.kind == "skill" {
 		apply_res, _ = skill_write_apply(Skill_Write{
 			op              = "add",
@@ -2435,17 +2741,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 				// Held pending in instruction-rules.json (safety-loosening, skill_or_mod, or Safety Dial):
 				// DO NOT auto-invoke rule_approve_apply and DO NOT mark the linked Case "applied"!
 				// Remove from Inbox pending queue (now tracked in Rules UI) and return rp_res cleanly.
-				sync.lock(&pending_proposals_mu)
-				if cur_entries, lerr_h := pending_proposals_load_locked(context.temp_allocator); lerr_h == "" {
-					for item, i in cur_entries {
-						if item.id == id {
-							ordered_remove(&cur_entries, i)
-							break
-						}
-					}
-					_, _ = pending_proposals_save_locked(cur_entries[:])
-				}
-				sync.unlock(&pending_proposals_mu)
+				_ = proposal_remove_card(p)
 				atlas_live_state_sync()
 				return {ok = true, data = rp_res.data}, false
 			} else {
@@ -2506,7 +2802,16 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	}
 
 	// Update linked Atlas Case in atlas-cases.json when a case_id-linked proposal succeeds.
-	if p.case_id != "" {
+	warning := ""
+	receipted := false
+	if linked_patch {
+		eff_projects, eff_harnesses, eff_models = proposal_patch_scope(review.scope)
+		receipted, warning = review.receipted, review.warning
+		p = review.card
+		if !receipted {
+			warning = fmt.tprintf("Skill saved (change #%d), but Case not updated. Refresh Inbox and check Activity & Audit.", review.change_id)
+		}
+	} else if p.case_id != "" {
 		if p.kind == "fix_brief" {
 			// "I fixed it": verify like any apply (baseline, then the 7-14 day verdict; a fix that
 			// did not work reopens). Change id 0: nothing was changed here, so no undo is offered.
@@ -2526,42 +2831,30 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 		}
 	}
 
-	// Remove from pending queue now that apply succeeded; surface any persistence failure as a warning.
-	remove_warning := ""
-	sync.lock(&pending_proposals_mu)
-	cur_entries, lerr2 := pending_proposals_load_locked(context.temp_allocator)
-	if lerr2 != "" {
-		remove_warning = fmt.tprintf("applied, but failed to reload pending-proposals.json: %s", lerr2)
-	} else {
-		for item, i in cur_entries {
-			if item.id == id {
-				ordered_remove(&cur_entries, i)
-				break
-			}
-		}
-		if wok, werr := pending_proposals_save_locked(cur_entries[:]); !wok {
-			remove_warning = fmt.tprintf("applied, but failed to remove from pending-proposals.json: %s", werr)
+	// A linked card stays in Inbox until its Case receipt is durable.
+	if !linked_patch || receipted {
+		if err := proposal_remove_card(p); err != "" {
+			warning = "Applied, but Inbox cleanup failed. Refresh Inbox before deciding again."
 		}
 	}
-	sync.unlock(&pending_proposals_mu)
 
 	atlas_live_state_sync()
-	if proposal_counts_for_quality(p.kind) {
+	if !receipt_only && proposal_counts_for_quality(p.kind) {
 		_, _ = review_quality_record_decision(true, p.kind)
 	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"approved":true,"id":`); json_quote(&b, p.id)
 	strings.write_string(&b, `,"kind":`); json_quote(&b, p.kind)
-	if p.case_id != "" {
+	if p.case_id != "" && (!linked_patch || receipted) {
 		strings.write_string(&b, `,"case_id":`); json_quote(&b, p.case_id)
 	}
 	strings.write_string(&b, `,"scope_projects":`); json_quote(&b, eff_projects)
 	strings.write_string(&b, `,"scope_harnesses":`); json_quote(&b, eff_harnesses)
 	strings.write_string(&b, `,"scope_models":`); json_quote(&b, eff_models)
 	strings.write_string(&b, `,"detail":`); json_quote(&b, apply_res.data)
-	if remove_warning != "" {
-		strings.write_string(&b, `,"warning":`); json_quote(&b, remove_warning)
+	if warning != "" {
+		strings.write_string(&b, `,"warning":`); json_quote(&b, warning)
 	}
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
@@ -2589,26 +2882,9 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	id := strings.trim_space(c.id)
 	if id == "" do return fail("id is required"), false
 
-	sync.lock(&pending_proposals_mu)
-	entries, lerr := pending_proposals_load_locked(context.temp_allocator)
-	if lerr != "" {
-		sync.unlock(&pending_proposals_mu)
-		return fail(lerr), false
-	}
-
-	found_idx := -1
-	for p, i in entries {
-		if p.id == id {
-			found_idx = i
-			break
-		}
-	}
-	if found_idx < 0 {
-		sync.unlock(&pending_proposals_mu)
-		return fail("proposal id not found"), false
-	}
-	removed := entries[found_idx]
-	sync.unlock(&pending_proposals_mu)
+	removed, err := proposal_begin_decision(id, false)
+	if err != "" do return fail(err), false
+	defer if proposal_is_skill_patch(removed) do proposal_end_patch_decision(id)
 
 	rej_id := ""
 	if c.remember {
@@ -2626,21 +2902,7 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 		rej_id = re.id
 	}
 
-	sync.lock(&pending_proposals_mu)
-	cur_entries, lerr2 := pending_proposals_load_locked(context.temp_allocator)
-	if lerr2 != "" {
-		sync.unlock(&pending_proposals_mu)
-		return fail(lerr2), false
-	}
-	for item, i in cur_entries {
-		if item.id == id {
-			ordered_remove(&cur_entries, i)
-			break
-		}
-	}
-	wok, werr := pending_proposals_save_locked(cur_entries[:])
-	sync.unlock(&pending_proposals_mu)
-	if !wok do return fail(werr), false
+	if err := proposal_remove_card(removed); err != "" do return fail(err), false
 
 	if removed.case_id != "" {
 		_, _ = atlas_cases_on_proposal_dismissed(removed.case_id, removed.id)

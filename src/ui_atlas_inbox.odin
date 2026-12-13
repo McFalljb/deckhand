@@ -200,6 +200,19 @@ atlas_proposals_apply :: proc(r: core.Result) {
 		atlas_page.inbox_expanded_id = strings.clone(atlas_page.proposals[atlas_page.inbox_expanded].id)
 	}
 
+	// The successful decoder destroys the old arena. A list refresh may keep the
+	// decision target only if this exact linked review is still in the same row.
+	old_idx := atlas_page.inbox_selected
+	linked := false
+	pin, base := "", ""
+	if old_idx >= 0 && old_idx < len(atlas_page.proposals) {
+		old := atlas_page.proposals[old_idx]
+		linked = atlas_is_linked_patch(old)
+		if linked {
+			pin = strings.clone(old.patch_review, context.temp_allocator)
+			base = strings.clone(old.current_body_hash, context.temp_allocator)
+		}
+	}
 	wire: core.Atlas_Wire_Proposal_List
 	ok, a := atlas_res_decode(.Proposals, r, &wire, "proposals")
 	if !ok do return
@@ -214,6 +227,15 @@ atlas_proposals_apply :: proc(r: core.Result) {
 	atlas_page.inbox_revision += 1
 	atlas_prop_ui_prune()
 	if atlas_page.inbox_selected < 0 do return // a reload must not silently re-arm a failed jump
+	for p, i in list {
+		if p.id != atlas_page.inbox_selected_id && !(atlas_page.inbox_selected_id == "" && i == 0) do continue
+		if !linked && !atlas_is_linked_patch(p) do continue
+		if !linked || !atlas_is_linked_patch(p) || i != old_idx || pin == "" || p.patch_review != pin || p.current_body_hash != base {
+			if atlas_cases.inbox_case != "" do atlas_case_inbox_clear()
+			else do atlas_inbox_disarm()
+			return
+		}
+	}
 
 	if atlas_page.inbox_selected_case != "" {
 		idx := atlas_inbox_case_index(atlas_page.inbox_selected_case, atlas_page.inbox_selected_id)
@@ -464,6 +486,7 @@ atlas_warn_line :: proc(msg: string) -> string {
 }
 
 atlas_prop_effective_delivery :: proc(p: core.Atlas_Wire_Proposal, ui: Atlas_Proposal_UI) -> string {
+	if atlas_is_linked_patch(p) do return p.delivery
 	if !ui.broad_projects && !ui.broad_harness && ui.override_target == "" && p.delivery != "" {
 		return p.delivery
 	}
@@ -716,6 +739,25 @@ atlas_weekly_learned_section :: proc(w: f32) {
 
 // ---- Inbox triage ----
 
+atlas_is_linked_patch :: proc(p: core.Atlas_Wire_Proposal) -> bool {
+	return (p.kind == "skill_patch" || (p.kind == "skill" && p.skill_op != "")) && (p.case_id != "" || p.linked_case.case_id != "")
+}
+
+// One gate for the displayed action, direct hits, keyboard and palette. Older
+// cores know only the body hash; never send a linked approval to them.
+atlas_patch_unavailable :: proc(p: core.Atlas_Wire_Proposal, selected: bool) -> string {
+	if p.kind != "skill_patch" && !(p.kind == "skill" && p.skill_op != "") do return ""
+	if p.skill_locked do return fmt.tprintf("Skill %q is locked — unlock it before applying this edit", p.skill_name)
+	if p.patch_error != "" do return p.patch_error
+	if p.current_body_hash == "" do return "Target skill is missing or archived"
+	if atlas_is_linked_patch(p) {
+		if p.patch_review == "" || p.stale do return "Refresh Inbox or update the core to review this linked patch."
+		if atlas_page.res[.Proposals].load.async.active do return "Refreshing Inbox…"
+		if !selected do return "Select this patch to review it before applying."
+	}
+	return ""
+}
+
 atlas_inbox_triage :: proc(verb: string) -> bool {
 	if atlas_cases.inbox_case != "" || atlas_inbox_decisions_blocked() do return true // keyboard and palette
 	if len(atlas_page.proposals) == 0 do return false
@@ -732,44 +774,37 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 	pid := strings.clone(p.id, context.temp_allocator)
 	label := strings.clone(p.summary != "" ? p.summary : p.id, context.temp_allocator)
 	ui := atlas_prop_ui_get(p.id)
+	linked := atlas_is_linked_patch(p)
 	switch verb {
 	case "approve":
-		if (p.kind == "skill" && p.skill_op != "") || p.kind == "skill_patch" {
-			if p.skill_locked {
-				toast_show(fmt.tprintf("Skill %q is locked — unlock it before applying this edit", p.skill_name), err = true)
-				return true
-			}
-			if p.patch_error != "" || p.current_body_hash == "" {
-				toast_show(p.patch_error != "" ? p.patch_error : "Target skill is missing or archived", err = true)
-				return true
-			}
+		if reason := atlas_patch_unavailable(p, atlas_page.inbox_selected_id == p.id); reason != "" {
+			toast_show(reason, err = true)
+			return true
 		}
-		sp := ui.broad_projects ? "*" : ""
-		sh := ui.broad_harness ? "*" : ""
+		sp := !linked && ui.broad_projects ? "*" : ""
+		sh := !linked && ui.broad_harness ? "*" : ""
 		tgt := p.kind == "memory" ? ui.override_target : ""
-		bhash := ""
-		if (p.kind == "skill" && p.skill_op != "") || p.kind == "skill_patch" {
-			bhash = p.current_body_hash != "" ? p.current_body_hash : (p.skill_base_hash != "" ? p.skill_base_hash : p.payload.skill_base_hash)
-		}
 		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Approve{
 			id              = pid,
 			scope_projects  = sp,
 			scope_harnesses = sh,
 			target          = tgt,
-			base_hash       = bhash,
-		}, key = pid, arg1 = "approve", arg2 = label)
+			base_hash       = p.current_body_hash,
+			patch_review    = p.patch_review,
+		}, key = pid, arg1 = "approve", arg2 = label, uval = atlas_page.inbox_revision, bval = linked)
 		return true
 	case "dismiss_once":
-		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Dismiss{id = pid, remember = false}, key = pid, arg1 = "dismiss_once", arg2 = label)
+		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Dismiss{id = pid, remember = false}, key = pid, arg1 = "dismiss_once", arg2 = label, uval = atlas_page.inbox_revision, bval = linked)
 		return true
 	case "dismiss":
-		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Dismiss{id = pid, remember = true}, key = pid, arg1 = "dismiss", arg2 = label)
+		_ = atlas_op_start(.Proposal_Triage, core.Proposal_Dismiss{id = pid, remember = true}, key = pid, arg1 = "dismiss", arg2 = label, uval = atlas_page.inbox_revision, bval = linked)
 		return true
 	}
 	return false
 }
 
-atlas_proposal_triage_fail :: proc(_: Atlas_Op_Kind, r: core.Result, _, verb, _: string, _: u64, _: bool) -> bool {
+atlas_proposal_triage_fail :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, verb, _: string, _: u64, linked: bool) -> bool {
+	if linked && atlas_page.inbox_selected_id == prop_id do atlas_inbox_disarm()
 	err_fb := verb == "approve" ? "Could not turn on suggestion" : "Could not dismiss suggestion"
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : err_fb, err = true)
@@ -779,10 +814,15 @@ atlas_proposal_triage_fail :: proc(_: Atlas_Op_Kind, r: core.Result, _, verb, _:
 	return true
 }
 
-atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, verb, label: string, _: u64, _: bool) -> bool {
+atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, verb, label: string, revision: u64, linked: bool) -> bool {
 	switch verb {
 	case "approve":
 		toast_show(atlas_inbox_approve_message(r.data, label != "" ? label : prop_id))
+		pa: core.Atlas_Wire_Proposal_Approve
+		if linked && (!atlas_decode_temp(r.data, &pa) || pa.warning != "") {
+			if atlas_page.inbox_selected_id == prop_id do atlas_inbox_disarm()
+			return true // wait for the authoritative reload; the card may still exist
+		}
 	case "dismiss_once":
 		toast_show("Dismissed from Inbox")
 	case "dismiss":
@@ -797,6 +837,7 @@ atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, ve
 		}
 	}
 	if cur_idx >= 0 {
+		if revision != atlas_page.inbox_revision && (linked || atlas_is_linked_patch(atlas_page.proposals[cur_idx])) do return true
 		was_selected := atlas_page.inbox_selected == cur_idx || (atlas_page.inbox_selected_id != "" && atlas_page.inbox_selected_id == prop_id)
 		was_expanded := atlas_page.inbox_expanded == cur_idx || (atlas_page.inbox_expanded_id != "" && atlas_page.inbox_expanded_id == prop_id)
 		ordered_remove(&atlas_page.proposals, cur_idx)
@@ -807,9 +848,12 @@ atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, ve
 			atlas_inbox_set_expanded(atlas_page.inbox_expanded - 1)
 		}
 		if was_selected {
-			atlas_inbox_set_selected(cur_idx)
+			next := min(cur_idx, len(atlas_page.proposals) - 1)
+			if linked || (next >= 0 && atlas_is_linked_patch(atlas_page.proposals[next])) do atlas_inbox_disarm()
+			else do atlas_inbox_set_selected(cur_idx)
 		} else if atlas_page.inbox_selected > cur_idx {
-			atlas_inbox_set_selected(atlas_page.inbox_selected - 1)
+			if atlas_is_linked_patch(atlas_page.proposals[atlas_page.inbox_selected - 1]) do atlas_inbox_disarm()
+			else do atlas_inbox_set_selected(atlas_page.inbox_selected - 1)
 		}
 	}
 	return true
@@ -866,6 +910,7 @@ atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
 		}
 	case .Proposal_Approve:
 		if h.idx >= 0 && h.idx < len(atlas_page.proposals) {
+			if atlas_patch_unavailable(atlas_page.proposals[h.idx], atlas_page.inbox_selected == h.idx) != "" do return true
 			atlas_inbox_set_selected(h.idx)
 			_ = atlas_inbox_triage("approve")
 		}

@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:sys/posix"
 import "core:time"
 import sq "../sqlite"
 
@@ -574,4 +575,307 @@ atlas_case_source_new_fix_roots_truncated_set :: proc(t: ^testing.T) {
 	append(&inrange, "sess_k15a")
 	ts["sess_k15a"] = applied + 3 * 86400
 	testing.expect_value(t, atlas_case_source_new_fix_roots(cur, inrange[:], ts), 1) // a new key inside the stored range counts
+}
+
+// Edit the file without changing the learning-store cache key. Decision-time reads
+// must see what is on disk even when size and mtime are identical.
+@(private = "file")
+cs_patch_replace :: proc(path, from, to: string) -> bool {
+	before, _ := learning_store_stat(path)
+	raw, _, _ := memory_read_text_nofollow(path)
+	changed, _ := strings.replace_all(raw, from, to, context.temp_allocator)
+	if raw == changed || os.write_entire_file(path, transmute([]u8)changed) != nil do return false
+	ts := posix.timespec{tv_sec = posix.time_t(before.mtime_sec), tv_nsec = before.mtime_nsec}
+	times := [2]posix.timespec{ts, ts}
+	_ = posix.utimensat(posix.AT_FDCWD, fmt.ctprintf("%s", path), &times, {})
+	after, _ := learning_store_stat(path)
+	return before == after
+}
+
+@(test)
+atlas_skill_friction_patch_approval :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_setup("patch")
+	defer cs_teardown(&env)
+	ledger_reset(env.root); defer ledger_reset()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	ui := Caller{kind = .UI}
+	name := "widget-deploy"
+	w, _ := skill_write_apply(Skill_Write{op = "add", name = name, description = "Widget checklist", body = "1. Run `widget check` and verify exit 0.\n\n```\n1. Run `widget test` and verify exit 0.\n```", scope_projects = env.proj, scope_harnesses = "pi", scope_models = "model-a"}, ui)
+	if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+	path := fmt.tprintf("%s/skills/%s/SKILL.md", env.notes, name)
+	raw, _, _ := memory_read_text_nofollow(path)
+	opted_in, _ := strings.replace_all(raw, "status: active\n", "status: active\nallow_atlas_patches: true\n", context.temp_allocator)
+	_ = os.write_entire_file(path, transmute([]u8)opted_in)
+	skills_snapshot_reset_for_test()
+	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))
+	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
+	defer sq.close(db)
+	now := time.time_to_unix(time.now())
+	for i in 0 ..< 2 {
+		p := fmt.tprintf("%s/root%d.jsonl", env.proj, i)
+		cs_write_transcript(p, path, false)
+		id, _ := cs_insert_src(db, p, env.proj, "pi", now - 600)
+		cs_insert_tc(db, id, (now - 600) * 1000, 2, true, false)
+	}
+	atlas_case_sources_capture()
+	_, _, _ = atlas_case_sources_sync(db, now, nil, force = true)
+	cases, _ := atlas_cases_list("", "skill_friction")
+	if !testing.expect_value(t, len(cases), 1) do return
+	c := cases[0]
+	fix := Atlas_Typed_Fix{kind = "skill_patch", target = name, op = "append_step", content = "Run `widget verify` and verify exit 0.", refs = c.evidence_refs[:], has_case = true, case_snap = c}
+	staged := atlas_stage_typed_fix(fix)
+	if !testing.expectf(t, staged.outcome == "staged", "stage: %v", staged) do return
+	read :: proc(t: ^testing.T, id: string) -> Proposal_Approve {
+		list: Atlas_Wire_Proposal_List
+		r := run_command(Proposal_List{brief = true}, Caller{kind = .UI})
+		if wire_check(t, "proposal_list", r.data, &list) {
+			for p in list.proposals do if p.id == id {
+				if p.patch_review != "" {
+					testing.expect(t, p.scope_projects == "proj" && p.scope_harnesses == "pi" && p.scope_models == "model-a", "show retained scope without private paths")
+				}
+				return {id = id, base_hash = p.current_body_hash, patch_review = p.patch_review}
+			}
+		}
+		return {}
+	}
+	// Pending is committed before the investigation records its link. No decision yet.
+	testing.expect_value(t, read(t, staged.proposal_id).patch_review, "")
+	_, _ = atlas_cases_end_investigation(c.case_id, "real_problem", "", "", "high", staged.proposal_id)
+	old := read(t, staged.proposal_id)
+	testing.expect(t, old.patch_review != "" && old.base_hash != "", "linked review")
+	learn := fix
+	learn.has_case, learn.restrict_skills, learn.allowed_skills = false, true, []string{name}
+	testing.expect_value(t, atlas_stage_typed_fix(fix).proposal_id, old.id)
+	testing.expect_value(t, atlas_stage_typed_fix(learn).outcome, "not_staged")
+	learn.content = "Run `widget info` and verify exit 0."
+	other := atlas_stage_typed_fix(learn)
+	if !testing.expect_value(t, other.outcome, "staged") do return
+	fix.content = learn.content
+	testing.expect_value(t, atlas_stage_typed_fix(fix).outcome, "not_staged")
+	legacy := Pending_Proposal{kind = "skill", signature = "old", skill_op = fix.op, skill_name = name, skill_patch_text = "Run `widget VERIFY` and verify exit 0."}
+	_, _, conflict := pending_proposals_stage(legacy)
+	testing.expect(t, conflict != "", "legacy and typed forms cannot split ownership")
+	fix.content = "Run `widget test` and verify exit 0."
+	fresh := atlas_stage_typed_fix(fix)
+	_, _ = atlas_cases_end_investigation(c.case_id, "real_problem", "", "", "high", fresh.proposal_id)
+	testing.expect(t, !run_command(old, ui).ok, "obsolete review must not overwrite the new Case link")
+	cmd := read(t, fresh.proposal_id)
+	if !testing.expect(t, cmd.patch_review != "", "fresh patch review") do return
+	testing.expect(t, !run_command(Proposal_Approve{id = cmd.id, base_hash = cmd.base_hash}, ui).ok, "id and body hash alone do not identify the linked patch")
+
+	// A pre-existing split (including a legacy edit with a stale signature) is
+	// ambiguous in either direction until one card is explicitly dismissed.
+	pending, _, _ := memory_read_text_nofollow(pending_proposals_path())
+	split, _ := strings.replace_all(pending, `"proposals":[`, `"proposals":[{"id":"legacy","kind":"skill","signature":"old","skill_name":"widget-deploy","skill_op":"append_step","skill_patch_text":"Run ` + "`widget TEST`" + ` and verify exit 0."},`, context.temp_allocator)
+	_ = os.write_entire_file(pending_proposals_path(), transmute([]u8)split)
+	testing.expect(t, !run_command(cmd, ui).ok && !run_command(Proposal_Approve{id = "legacy", base_hash = cmd.base_hash}, ui).ok, "do not execute either colliding card")
+	testing.expect(t, run_command(Proposal_Dismiss{id = "legacy"}, ui).ok, "explicitly resolve the conflict")
+	testing.expect_value(t, read(t, cmd.id), cmd)
+
+	wrong := c
+	wrong.target_name = "another-skill"
+	_, _, _ = atlas_cases_upsert(wrong)
+	testing.expect(t, !run_command(cmd, ui).ok && read(t, cmd.id).patch_review == "", "the Case now targets another skill")
+	_, _, _ = atlas_cases_upsert(c)
+
+	for override in ([]Proposal_Approve{{scope_projects = "*"}, {scope_harnesses = "codex"}, {scope_models = "*"}, {target = "user"}}) {
+		request := override
+		request.id, request.base_hash, request.patch_review = cmd.id, cmd.base_hash, cmd.patch_review
+		testing.expect(t, !run_command(request, ui).ok, "a patch cannot change scope or target")
+	}
+
+	// Same id, same live skill and even the same normalized signature, different bytes.
+	testing.expect(t, cs_patch_replace(pending_proposals_path(), "widget test", "widget TEST"))
+	testing.expect(t, !run_command(cmd, ui).ok, "the reviewed card was replaced")
+	testing.expect(t, cs_patch_replace(pending_proposals_path(), "widget TEST", "widget test"))
+	testing.expect(t, cs_patch_replace(atlas_cases_path(), cmd.id, old.id))
+	testing.expect(t, !run_command(cmd, ui).ok, "the Case now links another proposal")
+	testing.expect(t, cs_patch_replace(atlas_cases_path(), old.id, cmd.id))
+	for pair in ([][2]string{{"locked: false", "locked: true"}, {"widget check", "widget changed"}, {"name: widget-deploy", "name: different"}, {"version: 1", "version: 2"}, {"scope_harnesses: pi\n", ""}, {"model-a", "model-b"}, {env.proj, fmt.tprintf("%s/other/proj", env.root)}}) {
+		changed, _ := strings.replace_all(opted_in, pair[0], pair[1], context.temp_allocator)
+		_ = os.write_entire_file(path, transmute([]u8)changed)
+		testing.expectf(t, !run_command(cmd, ui).ok, "refuse %s", pair[0])
+		if pair[0] == "version: 1" || pair[0] == "widget check" {
+			testing.expect_value(t, read(t, cmd.id).patch_review, "")
+		}
+	}
+	_ = os.remove(path)
+	testing.expect(t, !run_command(cmd, ui).ok, "missing skill")
+	_ = os.write_entire_file(path, transmute([]u8)opted_in)
+	skills_snapshot_reset_for_test()
+
+	prev := memory_write_get_fail_hook()
+	defer memory_write_set_fail_hook(prev)
+	memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, "/pending-proposals.json")})
+	testing.expect(t, !run_command(cmd, ui).ok, "attempt persistence failed before writing the skill")
+	saved, _, _ := memory_read_text_nofollow(path)
+	testing.expect_value(t, saved, opted_in)
+	testing.expect_value(t, read(t, cmd.id), cmd)
+
+	memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, "/atlas-cases.json")})
+	partial := run_command(cmd, ui)
+	memory_write_set_fail_hook(nil)
+	pa: Atlas_Wire_Proposal_Approve
+	if !testing.expectf(t, partial.ok, "skill saved: %s", partial.error) || !wire_check(t, "partial", partial.data, &pa) do return
+	testing.expect(t, pa.approved && pa.case_id == "" && strings.contains(pa.warning, "Case not updated") && proposal_extract_json_u64(pa.detail, "change_id") > 0, "warn without claiming a linked receipt")
+	atlas_cases_reset_for_test()
+	pending_proposals_reset_cache_for_test()
+	after, _, _ := atlas_cases_get(c.case_id)
+	testing.expect(t, after.status == "change_ready" && after.applied_change_id == 0 && after.linked_proposal_id == cmd.id, "no false receipt")
+	testing.expect(t, !run_command(cmd, ui).ok, "no replay after reload")
+	testing.expect(t, pa.scope_projects == "proj" && pa.scope_harnesses == "pi" && pa.scope_models == "model-a", "report the retained scope")
+	leftover := read(t, cmd.id)
+	if !testing.expect(t, leftover.id == cmd.id && leftover.patch_review != "" && leftover.patch_review != cmd.patch_review, "fresh receipt-only review") do return
+	ledger_before, _, _ := memory_read_text_nofollow(ledger_file_path())
+	skill_before, _, _ := memory_read_text_nofollow(path)
+	// A real ledger record isn't enough if the skill has since drifted, even back to the original base.
+	_ = os.write_entire_file(path, transmute([]u8)opted_in)
+	skills_snapshot_reset_for_test()
+	testing.expect(t, !run_command(cmd, ui).ok && !run_command(leftover, ui).ok, "restored bytes never revive a spent approval or authorize a receipt")
+	testing.expect_value(t, read(t, cmd.id).patch_review, "")
+	_ = os.write_entire_file(path, transmute([]u8)skill_before)
+	skills_snapshot_reset_for_test()
+	// Even matching post-write bytes cannot substitute for a cold, intact ledger group.
+	stripped, _ := strings.replace_all(ledger_before, `"undo_v1"`, `"lost_v1"`, context.temp_allocator)
+	_ = os.write_entire_file(ledger_file_path(), transmute([]u8)stripped)
+	testing.expect(t, !run_command(leftover, ui).ok && read(t, cmd.id).patch_review == "", "missing proof blocks recovery despite a warm ledger")
+	_ = os.write_entire_file(ledger_file_path(), transmute([]u8)ledger_before)
+	ledger_reset(env.root)
+	recovered := run_command(leftover, ui)
+	testing.expect(t, recovered.ok && read(t, cmd.id).id == "", recovered.error)
+	atlas_cases_reset_for_test()
+	receipt, _, _ := atlas_cases_get(c.case_id)
+	testing.expect(t, receipt.status == "applied" && receipt.applied_change_id == proposal_extract_json_u64(pa.detail, "change_id"), "durable receipt for the same change")
+	ledger_after, _, _ := memory_read_text_nofollow(ledger_file_path())
+	skill_after, _, _ := memory_read_text_nofollow(path)
+	testing.expect(t, ledger_before == ledger_after && skill_before == skill_after, "receipt recovery never replays the skill write")
+
+	// A later investigation can stage a fresh patch for the same skill and Case.
+	_, _ = atlas_cases_record_verdict(c.case_id, "no_effect", "no_effect")
+	fix.content = "Run `widget audit` and verify exit 0."
+	retry := atlas_stage_typed_fix(fix)
+	_, _ = atlas_cases_end_investigation(c.case_id, "real_problem", "", "", "high", retry.proposal_id)
+	decision := read(t, retry.proposal_id)
+	_, _ = atlas_cases_begin_investigation(c.case_id)
+	applied := run_command(decision, ui)
+	if !testing.expectf(t, applied.ok, "new patch: %s", applied.error) || !wire_check(t, "approval", applied.data, &pa) do return
+	_, _ = atlas_cases_end_investigation(c.case_id, "", "", "", "")
+	atlas_cases_reset_for_test()
+	list: Atlas_Wire_Cases_List
+	result := run_command(Atlas_Cases_List{include_muted = true}, ui)
+	if !wire_check(t, "atlas_cases_list", result.data, &list) || !testing.expect_value(t, len(list.cases), 1) do return
+	row := list.cases[0]
+	testing.expect(t, row.case_id == c.case_id && row.status == "applied" && row.linked_proposal_id == decision.id && row.verified_ts == 0, "same Case; not verified")
+	testing.expect(t, row.applied_change_id > 0 && row.applied_change_id == proposal_extract_json_u64(pa.detail, "change_id"), "receipt matches the committed change")
+	testing.expect(t, !run_command(decision, ui).ok && read(t, other.proposal_id).id == other.proposal_id, "one decision, unrelated card intact")
+	testing.expect_value(t, read(t, decision.id).id, "")
+	final, _, _ := memory_read_text_nofollow(path)
+	testing.expect(t, strings.contains(final, "2. Run `widget test` and verify exit 0.\n3. Run `widget audit` and verify exit 0."), "each saved once")
+}
+
+// Fail independently at the ledger, rollback and exact-cleanup boundaries.
+@(test)
+atlas_patch_receipt_boundaries :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for fault in ([]string{"capacity", "rollback", "cleanup", "replacement", "relink"}) {
+		env := cs_setup(fault)
+		defer cs_teardown(&env)
+		ledger_reset(env.root); defer ledger_reset()
+		pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+		defer memory_write_set_fail_hook(memory_write_get_fail_hook())
+		ui := Caller{kind = .UI}
+		name := "widget"
+		w, _ := skill_write_apply(Skill_Write{op = "add", name = name, description = "Widget checklist", body = "1. Run `widget check` and verify exit 0."}, ui)
+		if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+		path := fmt.tprintf("%s/skills/%s/SKILL.md", env.notes, name)
+		raw, _, _ := memory_read_text_nofollow(path)
+		opted, _ := strings.replace_all(raw, "status: active\n", "status: active\nallow_atlas_patches: true\n", context.temp_allocator)
+		_ = os.write_entire_file(path, transmute([]u8)opted)
+		skills_snapshot_reset_for_test()
+		c := Atlas_Case{case_id = "case_skfr_0123456789ab", status = "observed", severity_tier = 2, source_kind = "skill_friction", target_kind = "skill", target_name = name}
+		_, _, _ = atlas_cases_upsert(c)
+		p := atlas_stage_typed_fix({kind = "skill_patch", target = name, op = "append_step", content = "Run `widget test` and verify exit 0.", has_case = true, case_snap = c})
+		_, _ = atlas_cases_end_investigation(c.case_id, "real_problem", "", "", "high", p.proposal_id)
+		list: Atlas_Wire_Proposal_List
+		if !wire_check(t, "list", run_command(Proposal_List{}, ui).data, &list) || !testing.expect_value(t, len(list.proposals), 1) do return
+		card := list.proposals[0]
+		cmd := Proposal_Approve{id = card.id, patch_review = card.patch_review, base_hash = card.current_body_hash}
+		switch fault {
+		case "capacity":
+			// An untracked skill needs a baseline AND a final change. Only the baseline fits.
+			full := `{"v":1,"next_change_id":9223372036854775806,"entries":[],"changes":[]}`
+			_ = os.write_entire_file(ledger_file_path(), transmute([]u8)full)
+			ledger_reset(env.root)
+			r := run_command(cmd, ui)
+			unchanged, _, _ := memory_read_text_nofollow(path)
+			pending, _, _ := memory_read_text_nofollow(pending_proposals_path())
+			testing.expect(t, !r.ok && strings.contains(r.error, "capacity") && unchanged == opted && !strings.contains(pending, `"patch_attempt"`), "refusal precedes attempt and target write")
+			continue
+		case "rollback":
+			ledger_write_fail_hook = proc() -> bool {
+				memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, "/SKILL.md")})
+				return true
+			}
+		case "cleanup":
+			memory_write_set_fail_hook(proc(path: string) -> bool {
+				if !strings.has_suffix(path, "/pending-proposals.json") do return false
+				before, _, _ := memory_read_text_nofollow(path)
+				return strings.contains(before, `"patch_attempt"`)
+			})
+		case "replacement":
+			memory_write_set_fail_hook(proc(path: string) -> bool {
+				if strings.has_suffix(path, "/atlas-cases.json") do _ = cs_patch_replace(pending_proposals_path(), "widget test", "widget TEST")
+				return false
+			})
+		case "relink":
+			memory_write_set_fail_hook(proc(path: string) -> bool {
+				if strings.has_suffix(path, "/SKILL.md") do _ = cs_patch_replace(atlas_cases_path(), "change_ready", "inconclusive")
+				return false
+			})
+		}
+		r := run_command(cmd, ui)
+		ledger_write_fail_hook = nil
+		memory_write_set_fail_hook(nil)
+		after, _, _ := atlas_cases_get(c.case_id)
+		q, _, _ := memory_read_text_nofollow(pending_proposals_path())
+		testing.expect(t, strings.contains(q, cmd.id), "preserve card through receipt failure")
+		if fault == "rollback" {
+			testing.expect(t, !r.ok && after.applied_change_id == 0, "uncertain skill write is not a receipt")
+			_ = os.write_entire_file(path, transmute([]u8)opted)
+			ledger_reset(env.root)
+			pending_proposals_reset_cache_for_test()
+			skills_snapshot_reset_for_test()
+			testing.expect(t, !run_command(cmd, ui).ok, "restored bytes must never revive the old approval after interrupted rollback")
+			blocked: Atlas_Wire_Proposal_List
+			if !wire_check(t, "blocked", run_command(Proposal_List{}, ui).data, &blocked) || !testing.expect_value(t, len(blocked.proposals), 1) do return
+			row := blocked.proposals[0]
+			testing.expect(t, row.patch_review == "" && strings.contains(row.patch_error, "Interrupted") && row.stale, "missing proof must explicitly block, not re-arm")
+			batch := make([]Pending_Proposal, PENDING_PROPOSALS_MAX_ENTRIES, context.temp_allocator)
+			for &item, i in batch do item = {kind = "policy", signature = fmt.tprintf("other-%d", i)}
+			_, overflow := pending_proposals_stage_batch(batch)
+			testing.expect(t, overflow != "", "cap must not evict an interrupted card")
+			testing.expect(t, run_command(Proposal_Dismiss{id = cmd.id}, ui).ok, "explicitly discard a blocked card")
+		} else {
+			pa: Atlas_Wire_Proposal_Approve
+			if !testing.expectf(t, r.ok, "%s: %s", fault, r.error) || !wire_check(t, "partial", r.data, &pa) do return
+			testing.expect(t, pa.warning != "", "partial outcome")
+			if fault == "relink" {
+				testing.expect(t, after.status == "inconclusive" && pa.case_id == "", "never overwrite a newer cycle")
+			} else {
+				testing.expect(t, after.status == "applied" && pa.case_id == c.case_id, "cleanup warning keeps the real receipt")
+				if fault == "replacement" do testing.expect(t, strings.contains(q, "widget TEST"), "retain replacement")
+				if fault == "cleanup" {
+					refreshed: Atlas_Wire_Proposal_List
+					if !wire_check(t, "cleanup", run_command(Proposal_List{}, ui).data, &refreshed) || !testing.expect_value(t, len(refreshed.proposals), 1) do return
+					row := refreshed.proposals[0]
+					testing.expect(t, row.patch_receipt == fmt.tprintf("%d", after.applied_change_id) && row.patch_review != "" && len(row.patch_diff) == 0, "cleanup only")
+					before, _, _ := memory_read_text_nofollow(atlas_cases_path())
+					testing.expect(t, run_command(Proposal_Approve{id = row.id, base_hash = row.current_body_hash, patch_review = row.patch_review}, ui).ok)
+					unchanged, _, _ := memory_read_text_nofollow(atlas_cases_path())
+					testing.expect(t, before == unchanged && pending_proposals_count_fast() == 0, "cleanup must not reset the verification window")
+				}
+			}
+		}
+	}
 }

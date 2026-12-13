@@ -1684,6 +1684,7 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 		testing.expect(t, pl2.proposals[5].linked_case.links_proposal && !pl2.proposals[0].linked_case.links_proposal, "only explicit backlinks count")
 		testing.expect(t, pl2.proposals[1].case_id == "" && pl2.proposals[1].linked_case.case_id == "", "no Case: no case_id, no case")
 	}
+	_ = wire_check(t, "proposal_list receipt", `{"count":1,"proposals":[{"id":"p","case_id":"c","kind":"skill_patch","signature":"sig","scope_key":"","scope_projects":"","scope_harnesses":"pi","scope_models":"","session_id":"","summary":"Patch widget","why":"","suggested_scope":"","seen_sessions":1,"similar_to":"","conflict_note":"","delivery":"","target_file":"","preview":"","capacity_note":"","target_locked":false,"patch_review":"pin","patch_receipt":"42","current_body_hash":"saved","created_ts":1700001000}]}`, &pl2, &marks)
 	cl: Atlas_Wire_Cases_List
 	if wire_check(t, "atlas_cases_list", WIRE_FIX_CASES, &cl, &marks) do testing.expect_value(t, len(cl.cases), 2)
 	cm: Atlas_Wire_Case_Mute

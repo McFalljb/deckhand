@@ -256,6 +256,10 @@ cases_rows_order_and_every_status_section :: proc(t: ^testing.T) {
 	_ = ct_render(px(CENTRE_MIN))
 	inv, rt = clay.GetElementData(clay.ID("atlas_curator_inv")), clay.GetElementData(clay.ID("atlas_routing_card"))
 	testing.expect(t, inv.found && rt.found && inv.boundingBox.y >= rt.boundingBox.y + rt.boundingBox.height, "under it when narrow")
+	// A saved patch has a change number, separate from the verification status.
+	cases[1].source_kind, cases[1].applied_change_id = "skill_friction", 42
+	shown = ct_render(460)
+	testing.expect(t, strings.contains(shown, "Last recorded change: #42") && strings.contains(shown, "Verifying (6d left)"), "receipt on the applied Case")
 	// before the list loads, the overview's
 	atlas_page.res[.Cases].loaded = false
 	atlas_page.overview.curator_inventory = {skills = 2, ts = 1}
@@ -797,6 +801,67 @@ inbox_rule_decisions_belong_to_the_drawn_list :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+cases_inbox_patch_review_survives_only_unchanged_selection :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	core.session_show_tab(core.home_session(), 811)
+	atlas_page.visible_views = {.Inbox}
+	show :: proc(pin: string, prefix := "", kind := "skill_patch") {
+		atlas_proposals_apply({ok = true, data = fmt.tprintf(`{{"proposals":[%s{{"id":"p","case_id":"case","kind":%q,"skill_name":"widget","skill_op":"append_step","current_body_hash":"base","patch_review":%q,"scope_projects":"widget","scope_harnesses":"pi","scope_models":"model-a","case":{{"case_id":"case","status":"change_ready","links_proposal":true}}}}]}}`, prefix, kind, pin)})
+	}
+	key := sapp.Event{type = .KEY_DOWN, key_code = .A}
+	for kind in ([]string{"skill_patch", "skill"}) {
+		show("", "", kind)
+		atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+		shown := ct_render(860, 1600, .Inbox)
+		testing.expect(t, !ct_found("atlas_prop_ok", 0) && strings.contains(shown, "update the core"), "old core: no Apply button")
+		atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
+		_ = atlas_page_event(&key)
+		action_run("atlas_inbox_approve")
+		testing.expect(t, ct_none(&h, "proposal_approve"), "old core: no keyboard, palette or mouse approval")
+		show("one", "", kind)
+		testing.expect_value(t, atlas_page.inbox_selected, -1)
+		atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+		shown = ct_render(860, 1600, .Inbox)
+		testing.expect(t, strings.contains(shown, "projects: widget") && strings.contains(shown, "harnesses: pi") && strings.contains(shown, "models: model-a"), "show all inherited axes")
+	}
+	atlas_proposals_apply({ok = true, data = `{"proposals":[{"id":"p","case_id":"case","kind":"skill_patch","patch_error":"Interrupted patch: cannot verify the saved change.","stale":true}]}`})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	blocked := ct_render(860, 1600, .Inbox)
+	testing.expect(t, strings.contains(blocked, "Interrupted patch") && !ct_found("atlas_prop_ok", 0), "no write without proof")
+	atlas_proposals_apply({ok = true, data = `{"proposals":[{"id":"p","case_id":"case","kind":"skill_patch","patch_receipt":"42","patch_review":"receipt","current_body_hash":"saved"}]}`})
+	testing.expect_value(t, atlas_page.inbox_selected, -1)
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	recovery := ct_render(860, 1600, .Inbox)
+	testing.expect(t, strings.contains(recovery, "Saved change #42") && strings.contains(recovery, "Finish receipt") && !strings.contains(recovery, "Apply patch"))
+	show("two")
+	testing.expect_value(t, atlas_page.inbox_selected, -1)
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	show("two")
+	testing.expect_value(t, atlas_page.inbox_selected_id, "p")
+	stale := atlas_proposal_hit(.Proposal_Approve, 0)
+	show("two", `{"id":"m","kind":"memory"},`)
+	testing.expect_value(t, atlas_page.inbox_selected, -1)
+	atlas_page_click(stale)
+	_ = atlas_page_event(&key)
+	action_run("atlas_inbox_approve")
+	testing.expect(t, ct_none(&h, "proposal_approve"), "moved card needs deliberate selection")
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	_ = atlas_proposal_triage_done(.Proposal_Triage, {}, "m", "dismiss_once", "", atlas_page.inbox_revision, false)
+	testing.expect_value(t, atlas_page.inbox_selected, -1)
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	_ = atlas_page_event(&key)
+	decision, cmd := ct_cmd(&h, "proposal_approve")
+	testing.expect(t, strings.contains(cmd, `"patch_review":"two"`), "a deliberate fresh approval sends the new pin")
+	if decision != "" do ct_reply(&h, decision, `"ok":false,"error":"test rejection"`)
+}
+
 // The last layout had Inbox focused. A press in the other pane focuses Insights immediately;
 // the jump back to Inbox and the proposal list both await the separate core.
 @(test)
@@ -851,7 +916,7 @@ cases_inbox_interlocks_decisions_until_reveal :: proc(t: ^testing.T) {
 	for what, i in ([]Atlas_Hit_Kind{.Proposal_Approve, .Proposal_Dismiss, .Proposal_Dismiss_Once}) do atlas_page_click(atlas_proposal_hit(what, i))
 	testing.expect(t, atlas_cases.inbox_proposal == "b" && atlas_page.inbox_selected == -1 && atlas_page.inbox_expanded == -1, "no other card selected or expanded")
 	for sent in ct_sent(&h) do testing.expect(t, !strings.contains(sent, "proposal_approve") && !strings.contains(sent, "proposal_dismiss"), "no mutation while waiting for B")
-	VALID :: `"ok":true,"data":{"proposals":[{"id":"a","kind":"memory"},{"id":"b","kind":"memory","case_id":"c","case":{"case_id":"c","status":"change_ready","links_proposal":true}}]}`
+	VALID :: `"ok":true,"data":{"proposals":[{"id":"a","kind":"memory"},{"id":"b","kind":"skill_patch","skill_name":"widget-deploy","patch_diff":["+ 2. Check the logs."],"current_body_hash":"live-body","patch_review":"exact-card","case_id":"c","case":{"case_id":"c","status":"change_ready","links_proposal":true}}]}`
 	ct_reply(&h, list, VALID)
 	atlas_page_sync()
 	testing.expect(t, atlas_page.inbox_selected_id == "b" && atlas_page.inbox_expanded_id == "b", "only the requested card opens")
@@ -865,7 +930,7 @@ cases_inbox_interlocks_decisions_until_reveal :: proc(t: ^testing.T) {
 	e = {type = .KEY_DOWN, key_code = .A}
 	_ = atlas_page_event(&e)
 	decision, cmd := ct_cmd(&h, "proposal_approve")
-	testing.expect(t, strings.contains(cmd, `"id":"b"`), "after reveal only a fresh decision acts on B")
+	testing.expect(t, strings.contains(cmd, `"id":"b"`) && strings.contains(cmd, `"base_hash":"live-body"`) && strings.contains(cmd, `"patch_review":"exact-card"`), "after reveal only a fresh decision acts on the exact patch")
 	ct_reply(&h, decision, `"ok":false,"error":"test rejection"`)
 
 	// The other order: a good list alone never establishes focus. A failed or uncertain

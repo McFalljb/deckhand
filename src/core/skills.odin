@@ -1974,8 +1974,9 @@ skill_file_edit :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, 
 }
 
 @(private = "file")
-skill_commit_edit_and_sync :: proc(edit: Ledger_File_Edit, sync_harnesses: bool) -> (u64, string) {
-	cid, err := ledger_commit_files([]Ledger_File_Edit{edit})
+skill_commit_edit_and_sync :: proc(edit: Ledger_File_Edit, sync_harnesses: bool, review: ^Proposal_Patch_Review = nil) -> (cid: u64, err: string) {
+	if review != nil do cid, err = proposal_commit_patch(review, edit)
+	else do cid, err = ledger_commit_files([]Ledger_File_Edit{edit})
 	if err != "" do return 0, err
 
 	// Release writer exclusion before cache, index and harness work.
@@ -2284,6 +2285,7 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 skill_patch_approve :: proc(
 	name, op, patch_text, expected_base_hash, why: string,
 	allocator := context.temp_allocator,
+	review: ^Proposal_Patch_Review = nil,
 ) -> Result {
 	clean_name := strings.trim_space(name)
 	if !skill_name_ok(clean_name) {
@@ -2312,6 +2314,9 @@ skill_patch_approve :: proc(
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
 
+	// Even a refused linked decision must let Refresh see metadata edits that
+	// preserved mtime and size. Only the live file authorizes this write.
+	if review != nil do skills_snapshot_invalidate_locked()
 	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path)
 	if rerr != "" do return fail(rerr)
 	if !prev_exists do return fail(fmt.tprintf("skill %q not found", clean_name))
@@ -2332,11 +2337,26 @@ skill_patch_approve :: proc(
 	}
 
 	cur_hash := skill_body_sha256(existing_body, context.temp_allocator)
+	if review != nil {
+		if existing_meta.name != clean_name do return fail("Skill name changed since review")
+		review.scope = existing_meta.scope
+		if review.card.patch_attempt != "" {
+			if cur_hash != pin_hash do return fail("Skill changed since receipt review. Refresh Inbox.")
+			cid, err := proposal_commit_patch(review)
+			if err != "" do return fail(err)
+			if !review.receipted do return fail("Case receipt not confirmed. Refresh Inbox and check Activity & Audit.")
+			review.change_id = cid
+			return {ok = true, data = fmt.tprintf(`{{"change_id":%d,"receipt_only":true}}`, cid)}
+		}
+	}
+	if review != nil && (cur_hash != review.card.skill_base_hash || existing_meta.version != review.card.skill_base_version) {
+		return fail(PATCH_BASE_CHANGED)
+	}
 	if cur_hash != pin_hash {
 		return fail("skill changed since preview (stale): refresh Inbox and review the updated diff")
 	}
 
-	next_body, _, proj_err := skill_patch_project(existing_body, clean_op, patch_text, context.temp_allocator)
+	next_body, _, proj_err := skill_patch_project(existing_body, clean_op, patch_text)
 	if proj_err != "" do return fail(proj_err)
 
 	next_meta := existing_meta
@@ -2355,15 +2375,20 @@ skill_patch_approve :: proc(
 	prior := skill_stat_for_file(stats[clean_name], existing_meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
 	carry := existing_meta.status == "draft" && skill_effective_status(existing_meta, prior) == "active"
 	summary := fmt.tprintf("patch skill:%s %s v%d", clean_name, clean_op, next_meta.version)
-	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary, patch = carry ? .Skill_Patch_Carry : .Skill_Patch)
+	edit := skill_file_edit(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary, carry ? .Skill_Patch_Carry : .Skill_Patch)
+	cid, cerr := skill_commit_edit_and_sync(edit, true, review)
 	if cerr != "" do return fail(cerr)
+	if review != nil do review.change_id = cid
 
 	if _, has := stats[clean_name]; has {
 		st := skill_stat_for_file(prior, next_meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, next_raw, context.temp_allocator))
 		st.first_seen_ts = 0
 		if carry do st.graduated_version = next_meta.version
 		stats[clean_name] = st
-		if saved, err := skills_stats_save_locked(stats); !saved do return fail(fmt.tprintf("patch applied; cannot save usage stats: %s", err))
+		if saved, err := skills_stats_save_locked(stats); !saved {
+			if review == nil do return fail(fmt.tprintf("patch applied; cannot save usage stats: %s", err))
+			review.warning = "Patch applied, but usage stats could not be saved."
+		}
 		if carry do _, _ = skills_sync_harnesses_locked()
 	}
 

@@ -149,6 +149,7 @@ export function proposalTarget(p: AtlasWireProposal): string {
     // the window's (atlas_card_target) for the new kinds
     case "skill_patch": {
       const name = p.skill_name || pl.skill_name || "";
+      if (p.case_id && (p.stale || p.patch_receipt)) return name;
       const v = Number(p.skill_base_version || pl.skill_base_version || 0);
       return v > 0 ? `${name} (v${v} → v${v + 1})` : name; // a patch bumps the version by one
     }
@@ -216,7 +217,7 @@ export function evidenceRefs(p: AtlasWireProposal): string[] {
 // The lines a skill patch adds, as a diff ("+ " each), unless the core sent the diff itself; none
 // when the patch no longer applies (patch_error).
 export function skillPatchLines(p: AtlasWireProposal): string[] {
-  if (p.patch_error) return [];
+  if (p.patch_error || p.patch_receipt) return [];
   if (Array.isArray(p.patch_diff) && p.patch_diff.length) return p.patch_diff;
   const text = p.payload?.skill_patch_text || p.skill_patch_text || "";
   return text ? text.split("\n").map((ln) => `+ ${ln}`) : [];

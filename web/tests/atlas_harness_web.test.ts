@@ -988,6 +988,48 @@ test("Cases → Inbox: reconnect invalidates a held phone read; recovery is read
   });
 });
 
+test("Cases → Inbox: desktop and phone refresh from an exact patch to the saved change, not verified impact", async () => {
+  const bundle = await loadBundle(EXPORTS);
+  for (const phone of [false, true]) await withDom(bundle, async ({ root }) => {
+    const ready = { ...READY, applied_change_id: 0, source_kind: "skill_friction", target_kind: "skill", target_name: "widget-deploy" };
+    const patch = prop("p1", "skill_patch", "Add check", {
+      case_id: ready.case_id, case: { ...JOINED, target_kind: "skill", target_name: ready.target_name },
+      skill_name: ready.target_name, skill_base_version: 2, skill_base_hash: "123456abcdef1234", patch_diff: ["+ 2. Check the logs."], patch_review: "reviewed",
+      scope_projects: "widget", scope_harnesses: "pi", scope_models: "model-a",
+    });
+    let row = ready;
+    let current: object = patch;
+    const { app, commands } = toastingApp((c) => ({ ok: true, data: c.type === "proposal_list" ? { proposals: [current] } : { cases: [row] } }), { phone });
+    await mount(bundle, root, app, bundle.h(bundle.AtlasViewPanel, { view: "insights", phone }));
+    card(root, "ready").button("View in Inbox")!.click();
+    await flush();
+    assert.match(text(card(root, "ready")), /Check the logs/);
+    assert.match(text(card(root, "ready")), /projects: widget · harnesses: pi · models: model-a/);
+    assert.match(text(card(root, "ready")), /Reviewed base: v2 · 123456abcdef/);
+    for (const proof of [false, true]) {
+      current = proof ? { ...patch, patch_receipt: "42" } : { ...patch, patch_review: "", stale: true, patch_error: "Interrupted patch: cannot verify the saved change." };
+      app.link.serial++;
+      root.button("Refresh")!.click();
+      await flush();
+      card(root, "ready").button("View in Inbox")!.click();
+      await flush();
+      const shown = text(card(root, "ready"));
+      assert.match(shown, proof ? /Saved change #42.*without editing/ : /Interrupted patch/);
+      assert.doesNotMatch(shown, /Check the logs|v2 → v3/);
+    }
+    app.link.serial++;
+    row = { ...ready, status: "applied", applied_change_id: 42 };
+    root.button("Refresh")!.click();
+    await flush();
+    const applied = card(root, "ready");
+    assert.match(text(applied), /Last recorded change: #42/);
+    assert.match(text(applied), /Verifying/);
+    assert.doesNotMatch(text(applied), /Verified|View in Inbox|Check the logs/);
+    noMacOnly(commands);
+    noMacButtons(root);
+  });
+});
+
 test("Cases → Inbox: an old Cases response cannot borrow the next Undo generation", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {

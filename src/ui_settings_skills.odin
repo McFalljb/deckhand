@@ -336,6 +336,7 @@ sp_skill_new_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> 
 	}
 	if r.pending {
 		sp_sections_set_str(&sp_skill.new_err, "Background core reply did not finish")
+		if !client.lost do atlas_res_invalidate({.Skills}, refresh = true)
 		app.redraw = true
 		return false
 	}

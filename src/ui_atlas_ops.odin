@@ -559,7 +559,7 @@ atlas_res_invalidate :: proc(set: bit_set[Atlas_Resource], refresh := false, for
 			} else {
 				atlas_res_refresh(res, force)
 			}
-		} else if slot.loaded {
+		} else if slot.loaded || slot.load.err != "" {
 			slot.stale = true
 		}
 	}
@@ -872,9 +872,9 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Subprof_Patch:
 		return {row = .Subprof, fail_msg = "Could not update subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = sp_sub_patch_done, on_fail = sp_sub_patch_fail}
 	case .Subprof_Create:
-		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_create_done, on_fail = atlas_subprof_create_fail}
+		return {fail_msg = "Could not create subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_create_done, on_fail = atlas_subprof_create_fail}
 	case .Subprof_Clone:
-		return {fail_msg = "Could not clone subagent profile", invalidates = {.Subagents}, on_done = atlas_subprof_clone_done, on_fail = atlas_subprof_clone_fail}
+		return {fail_msg = "Could not clone subagent profile", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_clone_done, on_fail = atlas_subprof_clone_fail}
 	case .Subprof_Delete:
 		return {row = .Subprof, fail_msg = "Could not delete subagent profile", ok_msg = "Deleted subagent profile (undoable in Change Log)", invalidates = {.Subagents}, refresh_on_err = true, on_done = atlas_subprof_reset_done, on_fail = atlas_subprof_reset_fail}
 	case .Subprof_Adopt:
@@ -912,7 +912,7 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 	case .Skill_Remove:
 		return {row = .Skill, fail_msg = "Could not remove skill", invalidates = {.Skills, .Adoptions}, on_done = atlas_skill_remove_done, on_fail = atlas_skill_remove_fail}
 	case .Skill_Trust_Assets:
-		return {row = .Skill, fail_msg = "Could not sync skill files", invalidates = {.Skills}, on_done = atlas_skill_trust_done}
+		return {row = .Skill, fail_msg = "Could not sync skill files", invalidates = {.Skills}, refresh_on_err = true, on_done = atlas_skill_trust_done}
 	case .Skills_Trust_All:
 		return {fail_msg = "Could not sync skill files", invalidates = {.Skills}, on_done = atlas_skills_trust_all_done, on_timeout = atlas_background_timeout}
 	case .Skill_Scope:

@@ -247,10 +247,13 @@ settings_ia_sections_layout_search_and_navigation :: proc(t: ^testing.T) {
 	}
 
 	// Seed 2 items per live entity so non-zero idx=1 jump-and-select & narrow detail are verified.
-	atlas_subprof_apply({ok = true, data = `{"agents_dir":"/tmp","profiles":[{"role":"first-agent","slug":"first-agent","scope_kind":"global","mode":"writer","path":"/tmp/first.md","exists":true,"customized":true,"hash":"h0"},{"role":"sec-auditor","slug":"sec-auditor","scope_kind":"global","title":"Security Auditor","description":"Checks auth invariants","read_only":true,"mode":"read-only","model":"anthropic/claude-sonnet-4","thinking":"high","tools":["read"],"path":"/tmp/sec-auditor.md","exists":true,"customized":true,"hash":"h1"}],"custom_files":[],"templates":[]}`})
-	atlas_skills_apply({ok = true, data = `{"deckhand_skills":[{"name":"alpha-skill","description":"Active skill","status":"active","created_by":"user","version":1,"allow_atlas_patches":true,"path":"/tmp/alpha/SKILL.md","assets":{"trusted":true}},{"name":"deploy-verify","description":"Verify deploy checklist","status":"stale","created_by":"agent","version":2,"allow_atlas_patches":true,"evidence":"Failed twice in CI","path":"/tmp/SKILL.md","assets":{"trusted":true}}],"native_skills":[]}`})
-	atlas_policies_apply({ok = true, data = `{"count":2,"policies":[{"id":"err-first","kind":"error_streak_redirect","enabled":true,"threshold":3,"max_triggers_per_session":3,"why":"First"},{"id":"rg-guard","kind":"command_guard","rule":"prefer_rg_over_grep","enabled":true,"threshold":1,"max_triggers_per_session":3,"scope_harnesses":"pi","why":"Faster search"}]}`})
-	atlas_mods_apply({ok = true, data = `{"enabled":true,"dial":"balanced","mods":[{"id":"first-mod","name":"First Mod","version":"1.0.0","status":"loaded","hash":"abc0"},{"id":"focus-timer","name":"Focus Timer","version":"1.0.0","description":"Tracks focus intervals","status":"loaded","hash":"abc"}]}`})
+	seed_live :: proc() {
+		atlas_subprof_apply({ok = true, data = `{"agents_dir":"/tmp","profiles":[{"role":"first-agent","slug":"first-agent","scope_kind":"global","mode":"writer","path":"/tmp/first.md","exists":true,"customized":true,"hash":"h0"},{"role":"sec-auditor","slug":"sec-auditor","scope_kind":"global","title":"Security Auditor","description":"Checks auth invariants","read_only":true,"mode":"read-only","model":"anthropic/claude-sonnet-4","thinking":"high","tools":["read"],"path":"/tmp/sec-auditor.md","exists":true,"customized":true,"hash":"h1"}],"custom_files":[],"templates":[]}`})
+		atlas_skills_apply({ok = true, data = `{"deckhand_skills":[{"name":"alpha-skill","description":"Active skill","status":"active","created_by":"user","version":1,"allow_atlas_patches":true,"path":"/tmp/alpha/SKILL.md","assets":{"trusted":true}},{"name":"deploy-verify","description":"Verify deploy checklist","status":"stale","created_by":"agent","version":2,"allow_atlas_patches":true,"evidence":"Failed twice in CI","path":"/tmp/SKILL.md","assets":{"trusted":true}}],"native_skills":[]}`})
+		atlas_policies_apply({ok = true, data = `{"count":2,"policies":[{"id":"err-first","kind":"error_streak_redirect","enabled":true,"threshold":3,"max_triggers_per_session":3,"why":"First"},{"id":"rg-guard","kind":"command_guard","rule":"prefer_rg_over_grep","enabled":true,"threshold":1,"max_triggers_per_session":3,"scope_harnesses":"pi","why":"Faster search"}]}`})
+		atlas_mods_apply({ok = true, data = `{"enabled":true,"dial":"balanced","mods":[{"id":"first-mod","name":"First Mod","version":"1.0.0","status":"loaded","hash":"abc0"},{"id":"focus-timer","name":"Focus Timer","version":"1.0.0","description":"Tracks focus intervals","status":"loaded","hash":"abc"}]}`})
+	}
+	seed_live()
 
 	Live_Case :: struct {
 		query:    string,
@@ -264,11 +267,13 @@ settings_ia_sections_layout_search_and_navigation :: proc(t: ^testing.T) {
 		{"rg-guard", .Policy, {kind = .Search_Jump_Policy, idx = 1}, .Policies},
 		{"Focus Timer", .Mod, {kind = .Search_Jump_Mod, idx = 1}, .Mods},
 	}) {
+		seed_live()
 		hits := sp_live_search_matches(lc.query)
 		testing.expectf(t, len(hits) == 1 && hits[0].kind == lc.hit_kind && hits[0].idx == 1, "live search %q", lc.query)
 		settings_ex_click(lc.jump)
 		testing.expect_value(t, spage.section, lc.sec)
 	}
+	seed_live()
 	testing.expect(t, !sp_skill_matches_filter(atlas_page.skills[0], .Stale, "") && sp_skill_matches_filter(atlas_page.skills[1], .Stale, ""), "Stale filter")
 	testing.expect(t, sp_sub.sel_key == "sec-auditor" && sp_skill.sel_key == "deploy-verify" && sp_pol.selected_id == "rg-guard" && sp_mods_find_selected() == 1, "wide jumps selected idx=1")
 
@@ -279,7 +284,9 @@ settings_ia_sections_layout_search_and_navigation :: proc(t: ^testing.T) {
 	tf_set(&spage.search, "")
 	for jump in ([?]Hit_Spage_Ex{{kind = .Search_Jump_Subagent, idx = 1}, {kind = .Search_Jump_Skill, idx = 1}, {kind = .Search_Jump_Policy, idx = 1}, {kind = .Search_Jump_Mod, idx = 1}}) {
 		spage.section = .Appearance; _ = ui_layout(800, 600); sp_md_back()
+		seed_live()
 		settings_ex_click(jump)
+		seed_live()
 		frame := ui_settle(800, 600, 3)
 		if jump.kind == .Search_Jump_Skill do testing.expect(t, strings.contains(ia_texts(frame), "Verify deploy checklist"), "skill detail rendered")
 		back_d := clay.GetElementData(clay.ID("sp_md_back"))
@@ -916,4 +923,47 @@ settings_skills_cas_conflict_and_reopen_refresh :: proc(t: ^testing.T) {
 	sk_idx = -1
 	for sk, i in atlas_page.skills do if sk.name == "cas-demo" do sk_idx = i
 	testing.expectf(t, sk_idx >= 0 && atlas_page.skills[sk_idx].version == 4, "reopen Settings refreshed to v4, got idx=%d v=%d", sk_idx, sk_idx >= 0 ? atlas_page.skills[sk_idx].version : 0)
+
+	// Active Global Settings Search with unchanged spage.query: invalidating .Skills (stale=true)
+	// must refresh on the next settings_page_layout() without requiring query != spage.query.
+	tf_set(&spage.search, "cas-demo")
+	_ = ui_settle(1440, 900, 2)
+	testing.expect_value(t, spage.query, "cas-demo")
+	r_ext5 := core.run_command(core.Skill_Write{
+		op               = "update",
+		name             = "cas-demo",
+		expected_version = 4,
+		description      = "Updated externally to v5 draft",
+	}, agent)
+	if !testing.expectf(t, r_ext5.ok, "agent update to v5: %s", r_ext5.error) do return
+	atlas_res_invalidate({.Skills}, refresh = false)
+	testing.expect(t, atlas_page.res[.Skills].stale, ".Skills marked stale while search active")
+	_ = ui_settle(1440, 900, 2)
+	sk_idx = -1
+	for sk, i in atlas_page.skills do if sk.name == "cas-demo" do sk_idx = i
+	testing.expectf(t, sk_idx >= 0 && atlas_page.skills[sk_idx].version == 5, "layout refreshed stale search resource to v5, got v%d", sk_idx >= 0 ? atlas_page.skills[sk_idx].version : 0)
+
+	// .Search_Jump_Skill selects cas-demo and refreshes to latest v6.
+	r_ext6 := core.run_command(core.Skill_Write{
+		op               = "update",
+		name             = "cas-demo",
+		expected_version = 5,
+		description      = "Updated externally to v6 draft",
+	}, agent)
+	if !testing.expectf(t, r_ext6.ok, "agent update to v6: %s", r_ext6.error) do return
+	settings_ex_click({kind = .Search_Jump_Skill, idx = sk_idx}); core.inbox_drain()
+	testing.expect_value(t, sp_skill.sel_key, "cas-demo")
+	sk_idx = -1
+	for sk, i in atlas_page.skills do if sk.name == "cas-demo" do sk_idx = i
+	testing.expectf(t, sk_idx >= 0 && atlas_page.skills[sk_idx].version == 6, "Search_Jump_Skill refreshed to v6, got v%d", sk_idx >= 0 ? atlas_page.skills[sk_idx].version : 0)
+
+	// .Search_Jump_Mod must store sp_mods.selected_id from the displayed search snapshot BEFORE
+	// refreshing .Mods synchronously (so an updated/empty live list never clobbers h.idx selection).
+	atlas_mods_apply({ok = true, data = `{"enabled":true,"dial":"balanced","mods":[{"id":"mod-a","name":"Mod A","version":"1.0.0","status":"approved","hash":"ha"},{"id":"mod-b","name":"Mod B","version":"1.0.0","status":"approved","hash":"hb"}]}`})
+	atlas_res_invalidate({.Mods}, refresh = false)
+	tf_set(&spage.search, "mod-b")
+	sp_sections_set_str(&sp_mods.selected_id, "")
+	settings_ex_click({kind = .Search_Jump_Mod, idx = 1}); core.inbox_drain()
+	testing.expect_value(t, sp_mods.selected_id, "mod-b")
+	testing.expect_value(t, spage.section, core.Setting_Section.Mods)
 }

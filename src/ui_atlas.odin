@@ -805,6 +805,7 @@ atlas_page_sync :: proc() {
 	}
 	if state.memory_sync_gen != atlas_page.last_memory_sync_gen {
 		atlas_page.last_memory_sync_gen = state.memory_sync_gen
+		settings_sync_memory_gen()
 		atlas_overview_refresh()
 		if .Memory in cur_views && atlas_page.mem_mode == .Browse {
 			atlas_memory_browse_refresh(reset = true, reset_scroll = false, preserve_pages = true)
@@ -812,7 +813,6 @@ atlas_page_sync :: proc() {
 		if atlas_page.mem_searched && strings.trim_space(tf_text(&atlas_page.mem_field)) != "" {
 			atlas_memory_do_search()
 		}
-		settings_sync_memory_gen()
 	}
 	mb_slot := &atlas_page.res[.Mem_Browse]
 	if .Memory in cur_views && atlas_page.mem_mode == .Browse && !mb_slot.loaded && !mb_slot.load.async.active && mb_slot.load.err == "" {

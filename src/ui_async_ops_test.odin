@@ -13,6 +13,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core"
@@ -1047,6 +1048,297 @@ settings_atlas_refresh_on_open_switch_sync_gen_and_manual_refresh :: proc(t: ^te
 	atlas_res_ensure(.Policies)
 	testing.expect(t, len(ua_read_cmd_ids_now(&fc.core, `"policy_list"`)) == 1, "settings_refresh invalidated hidden loaded .Policies")
 	clear_loads(&fc.core)
+
+	client.sock = nil
+}
+
+// Round 1 review regressions for #552:
+//  1. Global Settings Search active across reopen (⌘,), separate-core async open_op settings_refresh,
+//     and memory_sync_gen (including before layout copies spage.search -> spage.query).
+//  2. All 5 .Search_Jump_* cases pick from the displayed snapshot first and refresh the target section.
+//  3. Failed unloaded slots (!loaded && err != "") recover after atlas_res_invalidate(..., refresh = false)
+//     without retry-looping when a retry fails again.
+//  4. atlas_page_sync() does not mark its newly dispatched .Overview request mutated/dirty.
+//  5. Reconnected separate-core socket supersedes an orphaned in-flight load in sp_refresh_section_resources.
+//  6. sp_skill_new_apply r.pending and .Subprof_Create/.Subprof_Clone/.Skill_Trust_Assets refresh on error.
+@(test)
+settings_refresh_round1_review_regressions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	heap := runtime.heap_allocator()
+
+	saved_client := client
+	saved_spage := spage
+	saved_atlas := atlas_page
+	saved_toast := toast
+	saved_redraw := app.redraw
+	saved_cur := state.current_session
+	saved_home := state.home
+	saved_home_open := state.home_open
+	saved_open := state.open_sessions
+	saved_focus := state.focus_widget
+	saved_sync_gen := state.memory_sync_gen
+	saved_settings_gen := core.settings_gen
+	toast = {}
+	spage = {sel = -1, section = .Appearance}
+	atlas_page = {tab = .Inbox, inbox_expanded = -1}
+	state.current_session = 0
+	state.home = 0
+	state.home_open = false
+	state.focus_widget = ""
+	state.memory_sync_gen = 20
+	defer {
+		atlas_page_cleanup()
+		settings_page_async_clear(abandon = false)
+		sp_edit_end()
+		delete(spage.edit.field.buf)
+		delete(spage.search.buf)
+		sp_sections_set_str(&spage.query, "")
+		sp_sections_set_str(&sp_sub.sel_key, "")
+		sp_sections_set_str(&sp_skill.sel_key, "")
+		sp_sections_set_str(&sp_skill.new_err, "")
+		sp_sections_set_str(&sp_pol.selected_id, "")
+		sp_sections_set_str(&sp_pol.err, "")
+		sp_sections_set_str(&sp_mods.selected_id, "")
+		toast_clear()
+		toast = saved_toast
+		client = saved_client
+		spage = saved_spage
+		atlas_page = saved_atlas
+		app.redraw = saved_redraw
+		state.current_session = saved_cur
+		state.home = saved_home
+		state.home_open = saved_home_open
+		state.open_sessions = saved_open
+		state.focus_widget = saved_focus
+		state.memory_sync_gen = saved_sync_gen
+		core.settings_gen = saved_settings_gen
+	}
+
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc, restore = false)
+
+	drain_all :: proc(sock_core: ^cw.Sock_Transport) {
+		for _ in 0 ..< 64 {
+			if _, err := cw.sock_recv(sock_core, context.temp_allocator); err != .None do break
+		}
+	}
+
+	clear_loads :: proc(sock_core: ^cw.Sock_Transport) {
+		for res in Atlas_Resource {
+			atlas_load_clear(&atlas_page.res[res].load, abandon = false)
+		}
+		drain_all(sock_core)
+	}
+
+	seed_all :: proc() {
+		atlas_instructions_apply({ok = true, data = `{"global":{"path":"/tmp/AGENTS.md","exists":true,"lines":1,"bytes":5},"harnesses":{"pi":{"mode":"inherit"},"claude":{"mode":"inherit"},"codex":{"mode":"inherit"},"agy":{"mode":"inherit"},"copilot":{"mode":"inherit"}}}`})
+		atlas_subprof_apply({ok = true, data = `{"agents_dir":"/tmp","profiles":[{"role":"reviewer","slug":"reviewer","scope_kind":"global","mode":"read-only","path":"/tmp/reviewer.md","exists":true,"hash":"h1"}],"custom_files":[],"templates":[]}`})
+		atlas_skills_apply({ok = true, data = `{"deckhand_skills":[{"name":"demo-skill","description":"v2 desc","status":"active","created_by":"agent","version":2,"path":"/tmp/demo/SKILL.md","assets":{"trusted":true}}],"native_skills":[{"name":"native-sk","description":"native desc","harness":"pi","source_path":"/tmp/native/SKILL.md"}]}`})
+		atlas_adoptions_apply({ok = true, data = `{"adoptions":[]}`})
+		atlas_policies_apply({ok = true, data = `{"count":1,"policies":[{"id":"p1","kind":"error_streak_redirect","enabled":true,"threshold":3,"max_triggers_per_session":3,"why":"test"}]}`})
+		atlas_ledger_apply({ok = true, data = `{"changes":[]}`})
+		atlas_mods_apply({ok = true, data = `{"enabled":true,"dial":"balanced","mods":[{"id":"m1","name":"Mod 1","version":"1.0.0","status":"pending_approval","hash":"mh1"}]}`})
+		atlas_overview_apply({ok = true, data = `{"paths":{"mods_dir":"/tmp/mods"}}`})
+	}
+
+	SEARCH_RES :: bit_set[Atlas_Resource]{.Subagents, .Skills, .Policies, .Mods}
+
+	// ---- Finding #1: Global Settings Search active on reopen (⌘,), async open_op settings_refresh, and memory_sync_gen ----
+	seed_all()
+	spage.section = .Appearance
+	tf_set(&spage.search, "demo")
+	spage.on = false
+	clear_loads(&fc.core)
+
+	// 1a. Reopening Settings (⌘,) while search text is active must refresh all 4 search resources.
+	settings_page_open()
+	for res in SEARCH_RES {
+		testing.expectf(t, atlas_page.res[res].load.async.active, "reopen with active search must refresh %v", res)
+	}
+	clear_loads(&fc.core)
+
+	// 1b. memory_sync_gen while Settings is open with search text in spage.search (even before layout syncs spage.query).
+	testing.expect_value(t, spage.query, "")
+	state.memory_sync_gen += 1
+	settings_page_sync()
+	for res in SEARCH_RES {
+		testing.expectf(t, atlas_page.res[res].load.async.active, "memory_sync_gen with active search must refresh %v", res)
+	}
+	testing.expect(t, !atlas_page.res[.Instructions].load.async.active && atlas_page.res[.Instructions].stale, "hidden .Instructions invalidated without background RPC")
+	clear_loads(&fc.core)
+
+	// 1c. Separate-core async open_op path via settings_refresh while a session is open and search is active.
+	settings_page_off()
+	sess_arr := make([dynamic]core.Open_Session, 0, 1, heap)
+	append(&sess_arr, core.Open_Session{id = 42})
+	defer delete(sess_arr)
+	state.open_sessions = sess_arr
+	state.current_session = 42
+	action_run("settings_refresh")
+	testing.expect(t, !spage.on && spage.open_op.active, "settings_refresh with open session waits for Show_No_Session")
+	oid := ua_read_cmd_id(&fc.core, `"show_no_session"`)
+	if testing.expect(t, oid != "", "show_no_session dispatched") {
+		state.current_session = 0
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, oid))
+		client_io(50)
+		testing.expect(t, settings_page_tick(), "settings_page_tick completed open_op")
+		testing.expect(t, spage.on, "Settings opened after open_op reply")
+		for res in SEARCH_RES {
+			testing.expectf(t, atlas_page.res[res].load.async.active, "async open_op settings_refresh must refresh search resource %v", res)
+		}
+	}
+	clear_loads(&fc.core)
+	state.open_sessions = nil
+	state.current_session = 0
+
+	// ---- Finding #2: All 5 .Search_Jump_* cases select from displayed snapshot AND refresh target section ----
+	Jump_Case :: struct {
+		kind:     Sp_Ex_Hit_Kind,
+		want_sec: core.Setting_Section,
+		want_res: bit_set[Atlas_Resource],
+	}
+	for jc in ([?]Jump_Case{
+		{.Search_Jump_Subagent, .Subagents, {.Subagents, .Skills}},
+		{.Search_Jump_Skill, .Skills, {.Skills, .Adoptions}},
+		{.Search_Jump_Native_Skill, .Skills, {.Skills, .Adoptions}},
+		{.Search_Jump_Policy, .Policies, {.Policies, .Ledger}},
+		{.Search_Jump_Mod, .Mods, {.Mods, .Overview}},
+	}) {
+		seed_all()
+		spage.on = true
+		spage.section = .Appearance
+		tf_set(&spage.search, "demo")
+		clear_loads(&fc.core)
+		settings_ex_click({kind = jc.kind, idx = 0})
+		testing.expect_value(t, spage.section, jc.want_sec)
+		for res in jc.want_res {
+			testing.expectf(t, atlas_page.res[res].load.async.active, "%v must refresh %v", jc.kind, res)
+		}
+		#partial switch jc.kind {
+		case .Search_Jump_Subagent:
+			testing.expect(t, sp_sub.sel_key != "", "Search_Jump_Subagent selected subagent")
+		case .Search_Jump_Skill:
+			testing.expect_value(t, sp_skill.sel_key, "demo-skill")
+		case .Search_Jump_Native_Skill:
+			testing.expect_value(t, sp_skill.sel_key, "/tmp/native/SKILL.md")
+		case .Search_Jump_Policy:
+			testing.expect_value(t, sp_pol.selected_id, "p1")
+		case .Search_Jump_Mod:
+			testing.expect_value(t, sp_mods.selected_id, "m1")
+		}
+		clear_loads(&fc.core)
+	}
+
+	// ---- Finding #3: Failed unloaded slot (!loaded && err != "") recovers after invalidate(refresh = false) without retry loop ----
+	atlas_page_cleanup()
+	pol_slot := &atlas_page.res[.Policies]
+	atlas_load_set_err(&pol_slot.load, "temporary load error")
+	testing.expect(t, !pol_slot.loaded && !pol_slot.stale && pol_slot.load.err != "", "failed unloaded slot seeded")
+	// Before invalidation, atlas_res_ensure must NOT retry in a loop.
+	atlas_res_ensure(.Policies)
+	testing.expect(t, !pol_slot.load.async.active && len(ua_read_cmd_ids_now(&fc.core, `"policy_list"`)) == 0, "failed unloaded slot does not loop before invalidate")
+	// After atlas_res_invalidate(..., refresh = false), slot becomes stale and atlas_res_ensure retries once.
+	atlas_res_invalidate({.Policies}, refresh = false)
+	testing.expect(t, pol_slot.stale, "invalidate(refresh=false) marks failed unloaded slot stale")
+	atlas_res_ensure(.Policies)
+	testing.expect(t, !pol_slot.stale && pol_slot.load.async.active, "atlas_res_ensure clears stale and retries failed slot")
+	pol_id := ua_read_cmd_id(&fc.core, `"policy_list"`)
+	if testing.expect(t, pol_id != "", "retry policy_list sent") {
+		// If retry fails again, slot.stale remains false and another atlas_res_ensure must NOT loop.
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"still failing"}}}}`, pol_id))
+		client_io(50)
+		testing.expect(t, atlas_page_tick(), "failed retry reply consumed")
+		testing.expect(t, !pol_slot.loaded && !pol_slot.stale && pol_slot.load.err == "still failing", "failed retry preserves non-stale error state")
+		atlas_res_ensure(.Policies)
+		testing.expect(t, !pol_slot.load.async.active && len(ua_read_cmd_ids_now(&fc.core, `"policy_list"`)) == 0, "no retry loop after second failure")
+	}
+	clear_loads(&fc.core)
+
+	// ---- Finding #4: atlas_page_sync() must not mark its newly dispatched .Overview mutated/dirty ----
+	settings_page_off()
+	home_arr := make([dynamic]core.Open_Session, 0, 1, heap)
+	hs := core.Open_Session{id = 1, home = true, active_tab = 2}
+	append(&hs.tabs, core.Tab{id = 2, kind = core.Atlas_View_Tab{view = .Inbox}})
+	core.session_panes_init(&hs)
+	append(&home_arr, hs)
+	defer {
+		core.session_panes_free(&home_arr[0])
+		delete(home_arr[0].tabs)
+		delete(home_arr)
+	}
+	state.open_sessions = home_arr
+	state.home = 1
+	state.current_session = 1
+	state.home_open = true
+	atlas_overview_apply({ok = true, data = `{"paths":{"mods_dir":"/tmp/mods"}}`})
+	atlas_page.visible_views = {.Inbox}
+	atlas_page.last_atlas_pending = state.atlas_pending
+	atlas_page.last_memory_sync_gen = state.memory_sync_gen
+	spage.last_memory_sync_gen = state.memory_sync_gen
+	clear_loads(&fc.core)
+
+	state.memory_sync_gen += 1
+	atlas_page_sync()
+	ov_slot := &atlas_page.res[.Overview]
+	testing.expect(t, ov_slot.load.async.active, "atlas_page_sync started .Overview refresh")
+	testing.expect(t, !ov_slot.load.mutated && !ov_slot.load.dirty, "newly dispatched .Overview must not be immediately marked mutated/dirty")
+	ov_id := ua_read_cmd_id(&fc.core, `"atlas_overview"`)
+	if testing.expect(t, ov_id != "", "single atlas_overview dispatched") {
+		ua_send_reply(t, &fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"paths":{{"mods_dir":"/tmp/mods"}}}}}}}}`, ov_id))
+		client_io(50)
+		testing.expect(t, atlas_page_tick(), "overview reply applied")
+		testing.expect(t, !ov_slot.load.async.active && len(ua_read_cmd_ids_now(&fc.core, `"atlas_overview"`)) == 0, "no duplicate atlas_overview RPC after reply")
+	}
+	state.open_sessions = nil
+	state.home = 0
+	state.current_session = 0
+	state.home_open = false
+	clear_loads(&fc.core)
+
+	// ---- Finding #5: Reconnected separate-core socket supersedes orphaned in-flight load ----
+	settings_page_open(.Skills)
+	testing.expect(t, atlas_page.res[.Skills].load.async.active && atlas_page.res[.Skills].load.async.sock == rawptr(&fc.win), "skills load in flight on socket 1")
+	drain_all(&fc.core)
+
+	// Simulate reconnect to a brand new socket pair.
+	fds2: [2]posix.FD
+	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds2) == .OK, "socketpair 2") do return
+	sock_win2, sock_core2: cw.Sock_Transport
+	cw.sock_open(&sock_win2, fds2[0])
+	cw.sock_open(&sock_core2, fds2[1])
+	defer {
+		if client.sock == &sock_win2 do client.sock = &fc.win
+		cw.sock_destroy(&sock_win2)
+		cw.sock_destroy(&sock_core2)
+	}
+	client.sock = &sock_win2
+	client.lost = false
+	settings_page_open(.Skills)
+	testing.expect(t, atlas_page.res[.Skills].load.async.active && atlas_page.res[.Skills].load.async.sock == rawptr(&sock_win2), "reconnected socket superseded orphaned in-flight load")
+	testing.expect_value(t, len(ua_read_cmd_ids_now(&sock_core2, `"skills_inventory"`)), 1)
+	client.sock = &fc.win
+	clear_loads(&sock_core2)
+	clear_loads(&fc.core)
+
+	// ---- Finding #6: sp_skill_new_apply r.pending + Subprof_Create/Subprof_Clone/Skill_Trust_Assets refresh_on_err ----
+	sp_sections_set_str(&sp_skill.new_err, "")
+	_ = sp_skill_new_apply({ok = true, pending = true}, "", "", "", 0, false)
+	testing.expect(t, sp_skill.new_err != "", "sp_skill_new_apply r.pending sets inline error")
+	testing.expect(t, atlas_page.res[.Skills].load.async.active && len(ua_read_cmd_ids_now(&fc.core, `"skills_inventory"`)) == 1, "sp_skill_new_apply r.pending refreshes .Skills")
+	clear_loads(&fc.core)
+
+	for ec in ([?]struct{ kind: Atlas_Op_Kind, res: Atlas_Resource }{
+		{.Subprof_Create, .Subagents},
+		{.Subprof_Clone, .Subagents},
+		{.Skill_Trust_Assets, .Skills},
+	}) {
+		toast_clear()
+		_ = atlas_op_apply(ec.kind, {ok = false, error = "stale err"}, "k", "", "", 0, false)
+		testing.expectf(t, toast.err && toast.text == "stale err", "%v preserves error toast", ec.kind)
+		testing.expectf(t, atlas_page.res[ec.res].load.async.active, "%v refreshes %v on error", ec.kind, ec.res)
+		clear_loads(&fc.core)
+	}
 
 	client.sock = nil
 }

@@ -15,7 +15,6 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import "core"
@@ -25,13 +24,16 @@ import cw "corewire"
 
 @(private = "file")
 CC_Env :: struct {
-	t:             ^testing.T,
-	fc:            Tk_Fake_Client,
-	saved_atlas:   Atlas_Page_State,
-	saved_redraw:  bool,
-	saved_home:    bool,
-	saved_pending: int,
-	has_home:      bool,
+	t:                 ^testing.T,
+	fc:                Tk_Fake_Client,
+	saved_atlas:       Atlas_Page_State,
+	saved_redraw:      bool,
+	saved_home:        bool,
+	saved_pending:     int,
+	saved_sessions:    [dynamic]core.Open_Session,
+	saved_home_id:     u64,
+	saved_cur_session: u64,
+	has_home:          bool,
 }
 
 @(private = "file")
@@ -49,6 +51,10 @@ cc_setup :: proc(t: ^testing.T, tab := Atlas_Tab.Skills_Rules, mem_mode := Atlas
 	tk_fake_client(t, &env.fc)
 	atlas_page = {tab = tab, inbox_expanded = -1, mem_mode = mem_mode}
 	if with_home {
+		env.saved_sessions = state.open_sessions
+		env.saved_home_id = state.home
+		env.saved_cur_session = state.current_session
+		state.open_sessions = {}
 		hs := core.Open_Session{id = 9001, home = true, cwd = "/tmp"}
 		append(&hs.tabs, core.Tab{id = 9010, title = "Chat", kind = core.Pi_Tab{}, pinned = true, status = .Running})
 		if home_inbox {
@@ -77,8 +83,10 @@ cc_setup :: proc(t: ^testing.T, tab := Atlas_Tab.Skills_Rules, mem_mode := Atlas
 				delete(s.nodes)
 				delete(s.pane_mru)
 			}
-			clear(&state.open_sessions)
-			state.home, state.current_session = 0, 0
+			delete(state.open_sessions)
+			state.open_sessions = e.saved_sessions
+			state.home = e.saved_home_id
+			state.current_session = e.saved_cur_session
 		}
 		tk_fake_client_done(&e.fc)
 		atlas_page = e.saved_atlas
@@ -567,7 +575,8 @@ client_atlas_overview_sync_and_error_recovery :: proc(t: ^testing.T) {
 	// (b) Inbox tab: overview error does NOT block Inbox loaders; atlas_pending change retries once.
 	atlas_page_cleanup()
 	atlas_page = {tab = .Inbox, inbox_expanded = -1}
-	hs := &state.open_sessions[0]
+	hs := core.find_session(9001)
+	if !testing.expect(t, hs != nil, "home session 9001 exists") do return
 	core.session_panes_free(hs)
 	append(&hs.tabs, core.Tab{id = 9011, title = "Inbox", kind = core.Atlas_View_Tab{view = .Inbox}, pinned = true, status = .Running})
 	hs.active_tab = 9011

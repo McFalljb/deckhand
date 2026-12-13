@@ -59,6 +59,10 @@ fb_setup :: proc(t: ^testing.T) -> runtime.Allocator {
 	fb_reset()
 	testing.cleanup(t, proc(_: rawptr) {fb_reset()}, nil)
 	fb_check_invariants(t, "setup")
+	for h in ([2]core.Harness{.Claude, .Codex}) {
+		for a in core.claude_accounts(h) do testing.expectf(t, !strings.contains(a.dir, "/fb-acct") && !strings.contains(a.dir, "/fb-setup-agy"), "leaked temp %v account dir: %q", h, a.dir)
+	}
+	for a in core.agy_accounts() do testing.expectf(t, !strings.contains(a.dir, "/fb-acct") && !strings.contains(a.dir, "/fb-setup-agy"), "leaked temp Agy account dir: %q", a.dir)
 	return heap
 }
 
@@ -289,9 +293,13 @@ feedback_security_toasts_account_confirm_and_checked_ops :: proc(t: ^testing.T) 
 	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", cl_work), transmute([]u8)string("{}"))
 	_ = os.write_entire_file(fmt.tprintf("%s/auth.json", cx_work), transmute([]u8)string("{}"))
 	_ = os.write_entire_file(fmt.tprintf("%s/antigravity-acp/installation_id", ag_work), transmute([]u8)string("id"))
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		core.claude_accounts_refresh()
+		core.agy_accounts_refresh()
+	}, nil)
 	core.tk_env(t, "HOME", home); core.tk_env_unset(t, "CLAUDE_CONFIG_DIR"); core.tk_env_unset(t, "CODEX_HOME")
 	core.tk_home(t, fmt.tprintf("%s/data", base)); os.make_directory_all(core.home_root)
-	defer { core.claude_accounts_refresh(); core.agy_accounts_refresh() }
 	core.claude_accounts_refresh(); core.agy_accounts_refresh()
 
 	// Default accounts refused immediately without parking confirmation.
@@ -587,16 +595,17 @@ feedback_notification_reply_drafts_setup_validation_and_agy_card :: proc(t: ^tes
 	_ = os.write_entire_file(fmt.tprintf("%s/antigravity-acp/installation_id", ag_work), transmute([]u8)string("id"))
 	_ = os.write_entire_file(invalid_main, transmute([]u8)string("file"))
 
-	core.tk_env(t, "HOME", home); core.tk_env_unset(t, "CLAUDE_CONFIG_DIR")
-	core.tk_home(t, fmt.tprintf("%s/data", base)); os.make_directory_all(core.home_root)
-	core.harness_installed_probe[.Agy] = stand_in_installed
-	core.harness_checklist_forget()
-	defer {
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
 		core.harness_installed_probe[.Agy] = nil
 		core.harness_checklist_forget()
 		core.claude_accounts_refresh()
 		core.agy_accounts_refresh()
-	}
+	}, nil)
+	core.tk_env(t, "HOME", home); core.tk_env_unset(t, "CLAUDE_CONFIG_DIR")
+	core.tk_home(t, fmt.tprintf("%s/data", base)); os.make_directory_all(core.home_root)
+	core.harness_installed_probe[.Agy] = stand_in_installed
+	core.harness_checklist_forget()
 	core.agy_accounts_refresh()
 
 	// Duplicate label blocked before apply.

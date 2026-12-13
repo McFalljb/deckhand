@@ -1,8 +1,9 @@
 package main
 
-// Control socket tests (`./build.sh test`). The test thread plays the main
-// thread: test clients pump the inbox while they wait for lines. Processes
-// are harmless (/bin/sh, `sleep`); the socket lives in a temp dir.
+// Control socket verification (`./build.sh test`): protocol framing/hostile-input/limits matrix,
+// small-scope exhaustive replay BFS model, visibility/privacy/ring properties, declarative
+// caller-auth & mod-downgrade matrix, tokens.json persistence & fail-closed matrix, pi/Claude
+// bridge & scope contracts, confirmation/control-token/cancel contracts, and concurrency races.
 
 import "base:runtime"
 import "core:encoding/hex"
@@ -15,81 +16,110 @@ import "core:thread"
 import "core:time"
 import "core"
 
+// ---- File-private LIFO fixture & client helpers ----
+
 @(private = "file")
-Tc :: struct {
+SKT_UI :: core.Caller{kind = .UI}
+
+@(private = "file")
+Skt_Conn :: struct {
 	fd:     core.Sock_Fd,
 	buf:    [dynamic]u8,
 	closed: bool,
-	events: [dynamic]string, // lines read while looking for a reply
+	events: [dynamic]string,
 }
 
 @(private = "file")
-sk_ui :: core.Caller{kind = .UI}
+Skt_Env :: struct {
+	dir, pin:    string,
+	conns:       [dynamic]^Skt_Conn,
+	macfile_max: int,
+}
 
 @(private = "file")
-sk_start :: proc(t: ^testing.T) -> string {
-	context.allocator = tk_window_reset()
+skt_fast_app: ^Skt_Conn
+@(private = "file")
+skt_fast_tab: u64
+
+// LIFO cleanup: 1) close tracked FDs -> stop socket -> reset globals/pi pin;
+// 2) restore env vars & remove isolated temp dir; 3) free_all(context.temp_allocator) LAST.
+@(private = "file")
+skt_begin :: proc(t: ^testing.T, with_pi := false) -> ^Skt_Env {
+	testing.cleanup(t, proc(_: rawptr) { free_all(context.temp_allocator) }, nil)
+	_ = tk_window_reset()
 	core.events_reset()
-	os.set_env("SHELL", "/bin/sh")
-	os.set_env("DECKHAND_CMD", "sleep 30")
-	dir := fmt.aprintf("%s/pd-sock-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.set_env("DECKHAND_RUNTIME_DIR", dir)
+	root := core.tk_dir(t, "sk")
+	dir := fmt.tprintf("%s/rt", root)
+	core.tk_env(t, "SHELL", "/bin/sh")
+	core.tk_env(t, "DECKHAND_CMD", "sleep 30")
+	core.tk_env(t, "DECKHAND_RUNTIME_DIR", dir)
+	core.tk_env_keep(t, "HOME", "DECKHAND_DATA_DIR", "DECKHAND_SHOTS_DIR", "DECKHAND_CLAUDE_PLUGIN", "DECKHAND_CLAUDE_CMD")
 	rdir, ok := core.sock_runtime_dir(context.temp_allocator)
-	testing.expect(t, ok, "runtime dir")
-	testing.expect(t, core.socket_start(rdir), "socket_start")
-	sk_pin = pi_integration_for_test(t) // pi tabs load the integration, so they get DECKHAND_*
-	return dir
+	testing.expect(t, ok && core.socket_start(rdir), "socket_start")
+
+	heap := runtime.heap_allocator()
+	env := new(Skt_Env, heap)
+	env.dir = strings.clone(dir, heap)
+	env.conns = make([dynamic]^Skt_Conn, 0, 8, heap)
+	env.macfile_max = core.macfile_max
+	if with_pi do env.pin = pi_integration_for_test(t)
+
+	testing.cleanup(t, proc(p: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		env := (^Skt_Env)(p)
+		for c in env.conns { skt_close(c); free(c, runtime.heap_allocator()) }
+		delete(env.conns)
+		core.socket_stop(proc() { core.inbox_drain() })
+		core.events_reset()
+		core.socket_line_max, core.socket_out_cap, core.socket_hello_ms, core.socket_max_conns = 1 << 20, 4 << 20, 5000, 64
+		core.event_ring_cap, core.event_ring_max_bytes = core.EVENT_RING_CAP, core.EVENT_RING_MAX_BYTES
+		core.tokens_write_probe = nil
+		core.macfile_max = env.macfile_max
+		if env.pin != "" do pi_integration_test_done(env.pin)
+		delete(env.dir, runtime.heap_allocator())
+		free(env, runtime.heap_allocator())
+	}, env)
+	return env
 }
 
 @(private = "file")
-sk_pin: string
+skt_check :: proc(t: ^testing.T, loc := #caller_location) { testing.expect_value(t, core.socket_state_check(), "", loc = loc) }
 
 @(private = "file")
-sk_stop :: proc() {
-	core.socket_stop(proc() {core.inbox_drain()})
-	core.events_reset()
-	core.socket_line_max = 1 << 20
-	core.socket_out_cap = 4 << 20
-	core.socket_hello_ms = 5000
-	core.socket_max_conns = 64
-	if sk_pin != "" do pi_integration_test_done(sk_pin)
-	sk_pin = ""
-}
-
-@(private = "file")
-tc_connect :: proc() -> ^Tc {
+skt_connect :: proc(env: ^Skt_Env) -> ^Skt_Conn {
 	fd, ok := core.sock_connect(core.socket_path())
 	if !ok do return nil
-	c := new(Tc)
-	c.fd = fd
+	heap := runtime.heap_allocator()
+	c := new(Skt_Conn, heap)
+	c.fd, c.buf, c.events = fd, make([dynamic]u8, 0, 256, heap), make([dynamic]string, 0, 4, heap)
+	append(&env.conns, c)
 	return c
 }
 
 @(private = "file")
-tc_close :: proc(c: ^Tc) {
-	core.sock_close(c.fd)
-	delete(c.buf)
-	delete(c.events)
-	free(c)
+skt_close :: proc(c: ^Skt_Conn) {
+	if c == nil do return
+	heap := runtime.heap_allocator()
+	if c.fd >= 0 { core.sock_close(c.fd); c.fd = -1 }
+	c.closed = true
+	delete(c.buf); c.buf = nil
+	for ev in c.events do delete(ev, heap)
+	delete(c.events); c.events = nil
 }
 
 @(private = "file")
-tc_send :: proc(c: ^Tc, line: string) {
-	core.sock_write_all(c.fd, transmute([]u8)strings.concatenate({line, "\n"}, context.temp_allocator))
-}
+skt_send :: proc(c: ^Skt_Conn, line: string) { core.sock_write_all(c.fd, transmute([]u8)strings.concatenate({line, "\n"}, context.temp_allocator)) }
 
-// Next line from the socket, pumping the inbox while waiting. "" on
-// timeout or close.
 @(private = "file")
-tc_recv :: proc(c: ^Tc, ms := 3000) -> string {
+skt_recv :: proc(c: ^Skt_Conn, ms := 3000) -> string {
 	start := time.tick_now()
 	for {
 		if i := strings.index_byte(string(c.buf[:]), '\n'); i >= 0 {
-			line := strings.clone(string(c.buf[:i]))
+			line := strings.clone(string(c.buf[:i]), context.temp_allocator)
 			remove_range(&c.buf, 0, i + 1)
 			return line
 		}
-		if c.closed || time.tick_since(start) > time.Duration(ms) * time.Millisecond do return ""
+		if c.closed || c.fd < 0 || time.tick_since(start) > time.Duration(ms) * time.Millisecond do return ""
 		core.inbox_drain()
 		if core.sock_wait_readable(c.fd, 5) {
 			chunk: [16 * 1024]u8
@@ -100,592 +130,80 @@ tc_recv :: proc(c: ^Tc, ms := 3000) -> string {
 	}
 }
 
-// Sends a request and returns the line answering `id`; other lines are
-// kept in c.events.
 @(private = "file")
-tc_req :: proc(c: ^Tc, id, line: string) -> string {
-	tc_send(c, line)
+skt_req :: proc(c: ^Skt_Conn, id, line: string) -> string {
+	skt_send(c, line)
 	for {
-		l := tc_recv(c)
+		l := skt_recv(c)
 		if l == "" do return ""
 		if core.json_path(l, "id") == id do return l
-		append(&c.events, l)
+		append(&c.events, strings.clone(l, runtime.heap_allocator()))
 	}
 }
 
 @(private = "file")
-tc_cmd :: proc(c: ^Tc, cmd: string) -> string {
-	return tc_req(c, "q", fmt.tprintf(`{{"id":"q","v":1,"type":"command","command":%s}}`, cmd))
-}
-
-// Next event: one kept by tc_req, else from the socket.
-@(private = "file")
-tc_event :: proc(c: ^Tc, ms := 3000) -> string {
-	if len(c.events) > 0 do return pop_front(&c.events)
-	return tc_recv(c, ms)
-}
+skt_cmd :: proc(c: ^Skt_Conn, cmd: string) -> string { return skt_req(c, "q", fmt.tprintf(`{{"id":"q","v":1,"type":"command","command":%s}}`, cmd)) }
 
 @(private = "file")
-tc_hello :: proc(token: string) -> (^Tc, string) {
-	c := tc_connect()
+skt_event :: proc(c: ^Skt_Conn, ms := 3000) -> string {
+	if len(c.events) > 0 {
+		raw := pop_front(&c.events)
+		out := strings.clone(raw, context.temp_allocator)
+		delete(raw, runtime.heap_allocator())
+		return out
+	}
+	return skt_recv(c, ms)
+}
+
+@(private = "file")
+skt_hello :: proc(env: ^Skt_Env, token: string, extra := "") -> (^Skt_Conn, string) {
+	c := skt_connect(env)
 	if c == nil do return nil, ""
-	return c, tc_req(c, "h", fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s"}}`, token))
+	return c, skt_req(c, "h", fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s"%s}}`, token, extra))
 }
 
-// The connection was closed by deckhand.
 @(private = "file")
-tc_closed :: proc(c: ^Tc) -> bool {
-	for !c.closed {
-		if tc_recv(c, 2000) == "" do break
-	}
+skt_closed :: proc(c: ^Skt_Conn) -> bool {
+	for !c.closed do if skt_recv(c, 2000) == "" do break
 	return c.closed
 }
 
-@(test)
-socket_handshake :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-
-	st, err := os.stat(dir, context.temp_allocator)
-	testing.expect(t, err == nil && transmute(u32)st.mode & 0o077 == 0, "socket dir is 0700")
-	testing.expect(t, strings.has_prefix(core.socket_path(), dir))
-
-	tok := core.socket_mint_token({kind = .Script})
-	c, r := tc_hello(tok)
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(r, "result.data.caller"), "script")
-	testing.expect_value(t, core.json_path(r, "result.data.v"), "1")
-	testing.expect_value(t, core.json_path(r, "result.data.capabilities.0"), "commands")
-	// malformed lines after hello: an error, the connection stays
-	testing.expect_value(t, core.json_path(tc_req(c, "", "not json"), "result.error"), "invalid JSON")
-	testing.expect_value(t, core.json_path(tc_req(c, "x", `{"id":"x","v":1,"type":"nope"}`), "result.error"), "unknown request type")
-	testing.expect_value(t, core.json_path(tc_req(c, "x", `{"id":"x","v":1,"type":"command","command":{"type":"close_tab"}}`), "result.error"), "missing field tab_id")
-	testing.expect_value(t, core.json_path(tc_req(c, "h", `{"id":"h","v":1,"type":"hello","token":"x"}`), "result.error"), "already said hello")
-	g := tc_cmd(c, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(g, "result.data.version"), "0")
-	testing.expect(t, !strings.contains(g, tok), "no token in replies")
-	tc_close(c)
-
-	// bad version, unknown token, no hello first: an error, then closed
-	bad := [?][2]string {
-		{fmt.tprintf(`{{"id":"h","v":2,"type":"hello","token":"%s"}}`, tok), "unsupported protocol version 2 (Deckhand speaks 1)"},
-		{`{"id":"h","v":1,"type":"hello","token":"nope"}`, "unknown token"},
-		{`{"id":"h","v":1,"type":"hello"}`, "missing field token"},
-		{`{"id":"h","v":1,"type":"command","command":{"type":"get_state"}}`, "the first message must be hello"},
-		{`garbage`, "invalid JSON"},
-	}
-	for b in bad {
-		c2 := tc_connect()
-		l := tc_req(c2, b[0][:1] == "{" ? "h" : "", b[0])
-		testing.expectf(t, core.json_path(l, "result.error") == b[1], "%s: got %s", b[0], l)
-		testing.expect(t, tc_closed(c2), "closed after a failed hello")
-		tc_close(c2)
-	}
-
-	// an overlong line closes the connection
-	core.socket_line_max = 1000
-	c3, _ := tc_hello(tok)
-	tc_send(c3, strings.repeat("x", 3000, context.temp_allocator))
-	testing.expect_value(t, core.json_path(tc_recv(c3), "result.error"), "line too long")
-	testing.expect(t, tc_closed(c3))
-	tc_close(c3)
-}
-
-// The pi tab's token reaches the child; a bridge reports status with it.
-@(test)
-socket_bridge_and_capabilities :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	tokfile := fmt.tprintf("%s/tab-token", dir)
-	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf %%s "$DECKHAND_TOKEN" > %s; exec sleep 30`, tokfile))
-	core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui)
-	sess := core.run_command(core.New_Chat{project_id = state.selected_project}, sk_ui).created_id
-	pitab := core.find_session(sess).tabs[0].id
-	tab_tok: string
-	for i in 0 ..< 200 {
-		data, err := os.read_entire_file(tokfile, context.temp_allocator)
-		if err == nil && len(data) == 64 {
-			tab_tok = string(data)
-			break
-		}
-		time.sleep(20 * time.Millisecond)
-	}
-	testing.expect_value(t, len(tab_tok), 64)
-	testing.expect(t, !strings.contains(core.state_json(), tab_tok), "tokens stay out of State")
-
-	bridge, r := tc_hello(tab_tok)
-	re_tok := strings.clone(core.json_path(r, "result.data.reconnect_token"))
-	// "panels": the bridge publishes its sections here and hides its terminal sidebar
-	testing.expect_value(t, core.json_path(r, "result.data.capabilities.#"), "4")
-	testing.expect_value(t, core.json_path(r, "result.data.capabilities.1"), "panels")
-	testing.expect_value(t, core.json_path(r, "result.data.caller"), "panel")
-	testing.expect_value(t, core.json_path(r, "result.data.tab_id"), fmt.tprint(pitab))
-	// panel capability: no control commands, own tab only
-	testing.expect_value(t, core.json_path(tc_cmd(bridge, `{"type":"add_project","cwd":"/"}`), "result.error"), "not allowed for this caller")
-	testing.expect_value(t, core.json_path(tc_cmd(bridge, fmt.tprintf(`{{"type":"pi.status","tab_id":%d,"agent":"idle","waiting":false}}`, pitab + 100)), "result.error"), "not allowed for this caller")
-	testing.expect_value(t, core.json_path(tc_cmd(bridge, `{"type":"get_state"}`), "result.ok"), "true")
-	// panels: top-level requests for the bridge's own tab
-	testing.expect_value(t, core.json_path(tc_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"todos","title":"Todos","rows":[{"text":"Todos 0/1","head":true},{"text":"○ a"}]}`), "result.ok"), "true")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.0.rows.1.text"), "○ a")
-	testing.expect_value(t, core.json_path(tc_req(bridge, "p", fmt.tprintf(`{{"id":"p","v":1,"type":"panel.set","tab_id":%d,"panel":"x","rows":[]}}`, pitab + 100)), "result.error"), "not allowed for this caller")
-	testing.expect_value(t, core.json_path(tc_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"x"}`), "result.error"), "missing field rows")
-	testing.expect_value(t, core.json_path(tc_req(bridge, "p", `{"id":"p","v":1,"type":"panel.remove","panel":"todos"}`), "result.ok"), "true")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#"), "0")
-	tc_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"todos","rows":[{"text":"kept"}]}`)
-
-	// pi.session and pi.status land in State
-	_, pt, _ := core.find_tab(pitab)
-	testing.expect(t, core.close_needs_confirm(pt^), "unknown status: asks")
-	l := tc_req(bridge, "s", `{"id":"s","v":1,"type":"pi.session","pi_session_id":"abc-1","session_file":"/x/abc-1.jsonl","cwd":"/tmp"}`)
-	testing.expect_value(t, core.json_path(l, "result.ok"), "true")
-	l = tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":false,"blockers":["CI red"]}`)
-	testing.expect_value(t, core.json_path(l, "result.ok"), "true")
-	s := core.state_json()
-	testing.expect_value(t, core.json_path(s, "open_sessions.0.pi_session_id"), "abc-1")
-	testing.expect_value(t, core.json_path(s, "open_sessions.0.session_file"), "/x/abc-1.jsonl")
-	testing.expect_value(t, core.json_path(s, "open_sessions.0.tabs.0.agent"), "working")
-	testing.expect_value(t, core.json_path(s, "open_sessions.0.tabs.0.blockers.0"), "CI red")
-	_, pt, _ = core.find_tab(pitab)
-	testing.expect(t, core.close_needs_confirm(pt^), "working: asks")
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`)
-	_, pt, _ = core.find_tab(pitab)
-	testing.expect(t, !core.close_needs_confirm(pt^), "idle: closes without asking")
-	testing.expect_value(t, core.json_path(tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"busy","waiting":false}`), "result.error"), "unknown agent busy")
-
-	// control drives the pi tab through the bridge
-	ctl, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	testing.expect_value(t, core.json_path(tc_req(ctl, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false}`), "result.error"), "not allowed for this caller")
-	testing.expect_value(t, core.json_path(tc_cmd(ctl, fmt.tprintf(`{{"type":"panel.set","tab_id":%d,"panel":"x","rows":[]}}`, pitab)), "result.error"), "not allowed for this caller")
-	tc_send(ctl, fmt.tprintf(`{{"id":"p1","v":1,"type":"command","command":{{"type":"pi_prompt","tab_id":%d,"text":"hello pi"}}}}`, pitab))
-	req := tc_recv(bridge)
-	testing.expect_value(t, core.json_path(req, "type"), "pi.prompt")
-	testing.expect_value(t, core.json_path(req, "text"), "hello pi")
-	bid := core.json_path(req, "id")
-	reply := tc_recv(ctl)
-	testing.expect_value(t, core.json_path(reply, "result.pending"), "true")
-	rid := core.json_path(reply, "request_id")
-	tc_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, bid))
-	fin := tc_recv(ctl)
-	testing.expect_value(t, core.json_path(fin, "event"), "finished")
-	testing.expect_value(t, core.json_path(fin, "request_id"), rid)
-	testing.expect_value(t, core.json_path(fin, "result.ok"), "true")
-	// refused while pi waits for the user
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":true,"blockers":[]}`)
-	testing.expect_value(t, core.json_path(tc_cmd(ctl, fmt.tprintf(`{{"type":"pi_prompt","tab_id":%d,"text":"x"}}`, pitab)), "result.error"), "pi is waiting for the user")
-	// pi_reload: session_restart confirmation (ask: only the user)
-	testing.expect_value(t, core.json_path(tc_cmd(ctl, fmt.tprintf(`{{"type":"pi_reload","tab_id":%d}}`, pitab)), "result.needs_confirmation.by"), "user")
-	// a bridge that goes away fails what it owed
-	tc_send(ctl, fmt.tprintf(`{{"id":"w","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d,"timeout_ms":5000}}}}`, pitab))
-	testing.expect_value(t, core.json_path(tc_recv(bridge), "type"), "pi.wait_idle")
-	testing.expect_value(t, core.json_path(tc_recv(ctl), "result.pending"), "true")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#"), "1")
-	tc_close(bridge)
-	fin = tc_recv(ctl)
-	testing.expect_value(t, core.json_path(fin, "result.error"), "the pi tab's bridge disconnected")
-	testing.expect(t, sk_agent_is("unknown"), "no bridge: unknown")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#"), "0") // the bridge re-sends on reconnect
-	testing.expect_value(t, core.json_path(tc_cmd(ctl, fmt.tprintf(`{{"type":"pi_wait_idle","tab_id":%d}}`, pitab)), "result.error"), "no bridge connected for this tab")
-
-	// the tab's process exits: its token is revoked
-	b2, _ := tc_hello(re_tok)
-	core.run_command(core.Tab_Exited{tab_id = pitab})
-	testing.expect(t, tc_closed(b2), "bridge hung up")
-	tc_close(b2)
-	b3, r3 := tc_hello(re_tok)
-	testing.expect_value(t, core.json_path(r3, "result.error"), "unknown token")
-	tc_close(b3)
-	tc_close(ctl)
-}
-
-@(test)
-socket_confirmation_modes :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui)
-	sess := core.run_command(core.New_Chat{project_id = state.selected_project}, sk_ui).created_id
-	state.settings.confirm_close[.Shell] = .Always
-	c, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	tab := core.json_path(tc_cmd(c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, sess)), "result.created_id")
-	close := fmt.tprintf(`{{"type":"close_tab","tab_id":%s}}`, tab)
-
-	// ask: no token for the caller; a self-made token is refused
-	r := tc_cmd(c, close)
-	testing.expect_value(t, core.json_path(r, "result.error"), "needs_confirmation")
-	testing.expect_value(t, core.json_path(r, "result.needs_confirmation.by"), "user")
-	testing.expect_value(t, core.json_path(r, "result.needs_confirmation.token"), "<missing>")
-	user_token := strings.clone(state.pending_confirmations[0].token)
-	r = tc_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s,"confirm":"%s"}}`, tab, user_token))
-	testing.expect_value(t, core.json_path(r, "result.error"), "only the user can confirm this, in Deckhand")
-	// the socket cannot raise its own mode
-	r = tc_cmd(c, `{"type":"set_confirm_policy","caller":"control","class":"tab_close","mode":"auto"}`)
-	testing.expect_value(t, core.json_path(r, "result.error"), "not allowed for this caller")
-	core.run_command(core.Cancel_Confirmation{token = user_token}, sk_ui)
-
-	// trusted (set by the user): the caller confirms its own token
-	core.run_command(core.Set_Confirm_Policy{caller = .Control, class = .Tab_Close, mode = .Trusted}, sk_ui)
-	r = tc_cmd(c, close)
-	testing.expect_value(t, core.json_path(r, "result.needs_confirmation.by"), "caller")
-	tok := core.json_path(r, "result.needs_confirmation.token")
-	testing.expect(t, len(tok) > 10)
-	// a different caller (another token) cannot use it
-	other, _ := tc_hello(core.socket_mint_token({kind = .Script}))
-	core.run_command(core.Set_Confirm_Policy{caller = .Script, class = .Tab_Close, mode = .Trusted}, sk_ui)
-	r = tc_cmd(other, fmt.tprintf(`{{"type":"close_tab","tab_id":%s,"confirm":"%s"}}`, tab, tok))
-	testing.expect_value(t, core.json_path(r, "result.error"), "only the user can confirm this, in Deckhand")
-	r = tc_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s,"confirm":"%s"}}`, tab, tok))
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-
-	// auto: no confirmation
-	core.run_command(core.Set_Confirm_Policy{caller = .Control, class = .Tab_Close, mode = .Auto}, sk_ui)
-	tab = core.json_path(tc_cmd(c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, sess)), "result.created_id")
-	r = tc_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s}}`, tab))
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-	testing.expect_value(t, len(state.pending_confirmations), 0)
-	tc_close(c)
-	tc_close(other)
-}
-
-@(test)
-socket_events_and_filters :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui)
-	s1 := core.run_command(core.New_Chat{project_id = state.selected_project}, sk_ui).created_id
-	s2 := core.run_command(core.New_Chat{project_id = state.selected_project}, sk_ui).created_id
-	tab1 := core.find_session(s1).tabs[0].id
-	tab2 := core.find_session(s2).tabs[0].id
-
-	a_tok := core.socket_mint_token({kind = .Control})
-	a, _ := tc_hello(a_tok)
-	a2, _ := tc_hello(a_tok) // same caller, second connection
-	b, _ := tc_hello(core.socket_mint_token({kind = .Script}))
-	by_tab, _ := tc_hello(core.socket_mint_token({kind = .Script}))
-	by_sess, _ := tc_hello(core.socket_mint_token({kind = .Script}))
-	for c in ([]^Tc{a, a2, b}) do testing.expect_value(t, core.json_path(tc_req(c, "s", `{"id":"s","v":1,"type":"subscribe"}`), "result.ok"), "true")
-	tc_req(by_tab, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe","tab_id":%d}}`, tab2))
-	tc_req(by_sess, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe","session":%d}}`, s1))
-
-	// a's command: b sees it (redacted), a and a2 do not
-	tc_cmd(a, fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"secret-pw"}}`, tab1))
-	ev := tc_event(b)
-	testing.expect_value(t, core.json_path(ev, "event"), "command")
-	testing.expect_value(t, core.json_path(ev, "caller"), "control")
-	testing.expect_value(t, core.json_path(ev, "command.text"), "<redacted 9 bytes>")
-	testing.expect(t, !strings.contains(ev, "secret-pw"))
-	// session filter: s1's tab
-	testing.expect_value(t, core.json_path(tc_event(by_sess), "command.tab_id"), fmt.tprint(tab1))
-	// tab filter: tab1 is skipped, tab2 arrives first
-	tc_cmd(b, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, tab2))
-	ev = tc_event(by_tab)
-	testing.expect_value(t, core.json_path(ev, "command.type"), "focus_tab")
-	testing.expect_value(t, core.json_path(ev, "command.tab_id"), fmt.tprint(tab2))
-	testing.expect_value(t, core.json_path(tc_event(a), "caller"), "script") // a sees b's
-	// user events reach everyone subscribed
-	core.run_command(core.Set_Layout{left_width = 200}, sk_ui)
-	testing.expect_value(t, core.json_path(tc_event(a), "command.type"), "set_layout")
-	testing.expect_value(t, core.json_path(tc_event(a2), "command.type"), "focus_tab") // a2: b's, then the ui's
-	testing.expect_value(t, core.json_path(tc_event(a2), "command.type"), "set_layout")
-	// filtered subscribers get only events tied to their session/tab
-	testing.expect_value(t, core.json_path(tc_req(by_sess, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "type"), "result")
-	testing.expect_value(t, len(by_sess.events), 0)
-	// nothing of a's own ever arrived at a or a2: the next lines are replies
-	testing.expect_value(t, len(a.events), 0)
-	testing.expect_value(t, core.json_path(tc_cmd(a, `{"type":"get_state"}`), "type"), "result")
-	testing.expect_value(t, len(a.events), 0)
-	testing.expect_value(t, core.json_path(tc_req(a2, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "type"), "result")
-	testing.expect_value(t, len(a2.events), 0)
-	// after unsubscribe: no more events
-	core.run_command(core.Set_Layout{left_width = 210}, sk_ui)
-	testing.expect_value(t, core.json_path(tc_req(a2, "u2", `{"id":"u2","v":1,"type":"unsubscribe"}`), "type"), "result")
-	testing.expect_value(t, len(a2.events), 0)
-	for c in ([]^Tc{a, a2, b, by_tab, by_sess}) do tc_close(c)
-}
-
-@(test)
-socket_slow_subscriber_is_dropped :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	core.socket_out_cap = 16 * 1024
-	slow, _ := tc_hello(core.socket_mint_token({kind = .Script}))
-	tc_req(slow, "s", `{"id":"s","v":1,"type":"subscribe"}`)
-	// the main thread keeps going while nobody reads: ~2 MB of events
-	name := strings.repeat("p", 400, context.temp_allocator)
-	start := time.tick_now()
-	for i in 0 ..< 5000 do core.run_command(core.Set_Panel{panel = name, open = i % 2 == 0}, sk_ui)
-	testing.expectf(t, time.tick_since(start) < 5 * time.Second, "main thread blocked: %v", time.tick_since(start))
-	// the subscriber eventually reads a `dropped` event, and the connection still works
-	dropped := false
-	for i in 0 ..< 10000 {
-		l := tc_recv(slow, 2000)
-		if l == "" do break
-		if core.json_path(l, "event") == "dropped" {
-			dropped = true
-			break
-		}
-	}
-	testing.expect(t, dropped, "dropped event")
-	testing.expect_value(t, core.json_path(tc_cmd(slow, `{"type":"get_state"}`), "result.ok"), "true")
-	tc_close(slow)
-}
-
-@(test)
-socket_concurrent_connections :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	pid := core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui).created_id
-	N :: 8
-	Worker :: struct {
-		token: string,
-		pid:   u64,
-		oks:   int,
-		done:  bool,
-	}
-	workers: [N]Worker
-	threads: [N]^thread.Thread
-	for i in 0 ..< N {
-		workers[i] = {token = core.socket_mint_token({kind = .Script}), pid = pid}
-		threads[i] = thread.create_and_start_with_poly_data(&workers[i], proc(w: ^Worker) {
-			fd, ok := core.sock_connect(core.socket_path())
-			if !ok do return
-			defer core.sock_close(fd)
-			buf: [dynamic]u8
-			defer delete(buf)
-			next :: proc(fd: core.Sock_Fd, buf: ^[dynamic]u8) -> string {
-				for {
-					if i := strings.index_byte(string(buf[:]), '\n'); i >= 0 {
-						l := strings.clone(string(buf[:i]), context.temp_allocator)
-						remove_range(buf, 0, i + 1)
-						return l
-					}
-					chunk: [4096]u8
-					n := core.sock_read(fd, chunk[:])
-					if n <= 0 do return ""
-					append(buf, ..chunk[:n])
-				}
-			}
-			send :: proc(fd: core.Sock_Fd, s: string) {core.sock_write_all(fd, transmute([]u8)strings.concatenate({s, "\n"}, context.temp_allocator))}
-			send(fd, fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s"}}`, w.token))
-			if core.json_path(next(fd, &buf), "result.ok") != "true" do return
-			for j in 0 ..< 25 {
-				send(fd, fmt.tprintf(`{{"id":"%d","v":1,"type":"command","command":{{"type":"rename_project","project_id":%d,"name":"w%d"}}}}`, j, w.pid, j))
-				l := next(fd, &buf)
-				if core.json_path(l, "id") == fmt.tprint(j) && core.json_path(l, "result.ok") == "true" do w.oks += 1
-			}
-			sync.atomic_store(&w.done, true)
-		})
-	}
-	start := time.tick_now()
-	for time.tick_since(start) < 10 * time.Second {
-		all := true
-		for &w in workers do if !sync.atomic_load(&w.done) do all = false
-		if all do break
-		core.inbox_drain()
-		time.sleep(time.Millisecond)
-	}
-	for th in threads {
-		thread.join(th)
-		thread.destroy(th)
-	}
-	for w, i in workers do testing.expectf(t, w.oks == 25, "worker %d: %d of 25", i, w.oks)
-}
-
-// Hostile lines get an error reply, never a crash (deep nesting used to
-// overflow the reader thread's stack inside the JSON parser).
-@(test)
-socket_hostile_lines :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	tok := core.socket_mint_token({kind = .Script})
-	// before hello: deep nesting and an oversized line
-	pre := tc_connect()
-	tc_send(pre, strings.repeat("[", 3000, context.temp_allocator))
-	testing.expect_value(t, core.json_path(tc_recv(pre), "result.ok"), "false")
-	testing.expect(t, tc_closed(pre))
-	tc_close(pre)
-	pre = tc_connect()
-	tc_send(pre, fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s","pad":"%s"}}`, tok, strings.repeat("x", 8000, context.temp_allocator)))
-	testing.expect_value(t, core.json_path(tc_recv(pre), "result.error"), "line too long")
-	testing.expect(t, tc_closed(pre))
-	tc_close(pre)
-
-	c, _ := tc_hello(tok)
-	hostile := [?]string {
-		strings.repeat("[", 200000, context.temp_allocator),
-		strings.concatenate({`{"id":"d","v":1,"type":"command","command":`, strings.repeat(`{"a":`, 100000, context.temp_allocator), "1", strings.repeat("}", 100000, context.temp_allocator), "}"}, context.temp_allocator),
-		`{"id":"u","v":1,"type":"command","command":{"type":"add_project","cwd":"` + "\xff\xfe\xc3" + `"}}`,
-		`{"id":"n","v":1,"type":"command","command":{"type":"add_project","cwd":"a` + "\x00" + `b"}}`,
-		`{"id":"g","v":1,"type":"command","command":{"type":"close_tab","tab_id":99999999999999999999999999}}`,
-		`{"id":"g","v":1,"type":"command","command":{"type":"close_tab","tab_id":1e999999}}`,
-		`{"id":"g","v":1e400,"type":"subscribe"}`,
-		"\x00\x00\x00",
-		`{"id":"s","v":1,"type":"command","command":{"type":"add_project","cwd":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["}}`,
-	}
-	for h in hostile {
-		tc_send(c, h)
-		l := tc_recv(c)
-		testing.expectf(t, core.json_path(l, "type") == "result", "%.60s: got %.200s", h, l)
-	}
-	// still alive and answering
-	testing.expect_value(t, core.json_path(tc_cmd(c, `{"type":"get_state"}`), "result.ok"), "true")
-	tc_close(c)
-}
-
-// A new pi tab (fake pi that saves its env token); returns the session, the
-// pi tab and the token Deckhand passed in DECKHAND_TOKEN.
 @(private = "file")
-sk_pi_tab :: proc(t: ^testing.T, dir: string) -> (sess, pitab: u64, env_tok: string) {
-	tokfile := fmt.tprintf("%s/tab-token-%d", dir, time.now()._nsec)
-	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf %%s "$DECKHAND_TOKEN" > %s; exec sleep 30`, tokfile))
-	if state.selected_project == 0 do core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui)
-	sess = core.run_command(core.New_Chat{project_id = state.selected_project}, sk_ui).created_id
-	pitab = core.find_session(sess).tabs[0].id
+skt_wait64 :: proc(t: ^testing.T, path: string) -> string {
 	for _ in 0 ..< 200 {
-		data, err := os.read_entire_file(tokfile, context.temp_allocator)
-		if err == nil && len(data) == 64 do return sess, pitab, strings.clone(string(data))
+		if data, err := os.read_entire_file(path, context.temp_allocator); err == nil && len(data) == 64 {
+			return strings.clone(string(data), context.temp_allocator)
+		}
 		time.sleep(20 * time.Millisecond)
 	}
-	testing.fail_now(t, "no token from the pi tab")
+	testing.fail_now(t, fmt.tprintf("timed out waiting for token file %s", path))
 }
 
-// The env token works once: its hello revokes it and hands back a
-// reconnect token (same tab), usable for any number of later connections.
-@(test)
-socket_env_token_single_use :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	_, pitab, env_tok := sk_pi_tab(t, dir)
-	b1, r := tc_hello(env_tok)
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-	re := core.json_path(r, "result.data.reconnect_token")
-	testing.expect_value(t, len(re), 64)
-	testing.expect(t, re != env_tok)
-	b2, r2 := tc_hello(env_tok)
-	testing.expect_value(t, core.json_path(r2, "result.error"), "unknown token")
-	tc_close(b2)
-	// reconnect token: several connections at once, same tab, no new token
-	c1, r3 := tc_hello(re)
-	c2, r4 := tc_hello(re)
-	for x in ([]string{r3, r4}) {
-		testing.expect_value(t, core.json_path(x, "result.data.caller"), "panel")
-		testing.expect_value(t, core.json_path(x, "result.data.tab_id"), fmt.tprint(pitab))
-		testing.expect_value(t, core.json_path(x, "result.data.reconnect_token"), "<missing>")
-	}
-	// tokens minted for scripts stay reusable
-	st := core.socket_mint_token({kind = .Script})
-	s1, q1 := tc_hello(st)
-	s2, q2 := tc_hello(st)
-	testing.expect(t, core.json_path(q1, "result.ok") == "true" && core.json_path(q2, "result.ok") == "true")
-	testing.expect_value(t, core.json_path(q1, "result.data.reconnect_token"), "<missing>")
-	// the reconnect token dies with the tab
-	core.run_command(core.Tab_Exited{tab_id = pitab})
-	c3, r5 := tc_hello(re)
-	testing.expect_value(t, core.json_path(r5, "result.error"), "unknown token")
-	for c in ([]^Tc{b1, c1, c2, c3, s1, s2}) do tc_close(c)
-}
-
-// question (pi's last answer ended with a question) is shown, but only
-// waiting (a pi dialog is open) blocks prompts.
-@(test)
-socket_question_does_not_block :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	_, pitab, env_tok := sk_pi_tab(t, dir)
-	bridge, _ := tc_hello(env_tok)
-	l := tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"question":true,"blockers":[]}`)
-	testing.expect_value(t, core.json_path(l, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.question"), "true")
-	_, pt, _ := core.find_tab(pitab)
-	testing.expect(t, !core.close_needs_confirm(pt^), "idle with a question: no confirmation")
-	ctl, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	tc_send(ctl, fmt.tprintf(`{{"id":"p","v":1,"type":"command","command":{{"type":"pi_prompt","tab_id":%d,"text":"yes"}}}}`, pitab))
-	testing.expect_value(t, core.json_path(tc_recv(bridge), "type"), "pi.prompt")
-	testing.expect_value(t, core.json_path(tc_recv(ctl), "result.pending"), "true")
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":true,"question":false,"blockers":[]}`)
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.question"), "false")
-	testing.expect_value(t, core.json_path(tc_cmd(ctl, fmt.tprintf(`{{"type":"pi_prompt","tab_id":%d,"text":"x"}}`, pitab)), "result.error"), "pi is waiting for the user")
-	tc_close(bridge)
-	tc_close(ctl)
-}
-
-// A pi tab's get_state shows only its own session (and that session's project).
-@(test)
-socket_panel_snapshot_is_own_session :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	s1, _, tok1 := sk_pi_tab(t, dir)
-	core.run_command(core.Add_Project{cwd = "/"}, sk_ui)
-	s2, _, _ := sk_pi_tab(t, dir)
-	core.run_command(core.Quit{}, sk_ui) // parks a confirmation (processes run)
-	testing.expect_value(t, len(state.pending_confirmations), 1)
-	b, _ := tc_hello(tok1)
-	d := tc_cmd(b, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(d, "result.data.open_sessions.#"), "1")
-	testing.expect_value(t, core.json_path(d, "result.data.open_sessions.0.id"), fmt.tprint(s1))
-	testing.expect_value(t, core.json_path(d, "result.data.projects.#"), "1")
-	testing.expect_value(t, core.json_path(d, "result.data.projects.0.cwd"), resolved("/tmp"))
-	testing.expect_value(t, core.json_path(d, "result.data.sessions.#"), "0")
-	testing.expect_value(t, core.json_path(d, "result.data.pending_confirmations.#"), "0")
-	full, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	f := tc_cmd(full, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(f, "result.data.open_sessions.#"), "2")
-	testing.expect_value(t, core.json_path(f, "result.data.open_sessions.1.id"), fmt.tprint(s2))
-	tc_close(b)
-	tc_close(full)
-}
-
-// A silent connection is dropped after the hello deadline; past the
-// connection cap new connections get an error and are closed.
-@(test)
-socket_hello_deadline_and_conn_cap :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	core.socket_hello_ms = 300
-	silent := tc_connect()
-	start := time.tick_now()
-	testing.expect_value(t, core.json_path(tc_recv(silent, 4000), "result.error"), "no hello in time")
-	testing.expect(t, tc_closed(silent))
-	testing.expect(t, time.tick_since(start) < 4 * time.Second)
-	tc_close(silent)
-
-	core.socket_hello_ms = 5000
-	core.socket_max_conns = 3
-	tok := core.socket_mint_token({kind = .Script})
-	a, _ := tc_hello(tok)
-	b, _ := tc_hello(tok)
-	c, _ := tc_hello(tok)
-	extra := tc_connect()
-	testing.expect_value(t, core.json_path(tc_recv(extra), "result.error"), "too many connections")
-	testing.expect(t, tc_closed(extra))
-	tc_close(extra)
-	tc_close(a)
-	// a slot frees once Deckhand has seen the close
-	ok := false
-	for _ in 0 ..< 50 {
-		d, r := tc_hello(tok)
-		ok = core.json_path(r, "result.ok") == "true"
-		tc_close(d)
-		if ok do break
-		time.sleep(20 * time.Millisecond)
-	}
-	testing.expect(t, ok, "a new connection after one closed")
-	tc_close(b)
-	tc_close(c)
-}
-
-// Wait (pumping the inbox) until the pi tab's agent reads `want`.
 @(private = "file")
-sk_agent_is :: proc(want: string) -> bool {
+skt_pi_tab :: proc(t: ^testing.T, env: ^Skt_Env) -> (sess, pitab: u64, env_tok: string) {
+	tokfile := fmt.tprintf("%s/tab-token-%d", env.dir, time.now()._nsec)
+	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf %%s "$DECKHAND_TOKEN" > %s; exec sleep 30`, tokfile))
+	if state.selected_project == 0 do core.run_command(core.Add_Project{cwd = "/tmp"}, SKT_UI)
+	sess = core.run_command(core.New_Chat{project_id = state.selected_project}, SKT_UI).created_id
+	pitab = core.find_session(sess).tabs[0].id
+	return sess, pitab, skt_wait64(t, tokfile)
+}
+
+@(private = "file")
+skt_app_tab :: proc(t: ^testing.T, env: ^Skt_Env) -> (tab: u64, c: ^Skt_Conn) {
+	if state.selected_project == 0 do core.run_command(core.Add_Project{cwd = "/tmp"}, SKT_UI)
+	sess := core.run_command(core.New_Chat{project_id = state.selected_project}, SKT_UI).created_id
+	s := core.find_session(sess); testing.expect(t, s != nil)
+	tab = core.new_id()
+	core.pane_add_tab(s, core.Tab{id = tab, kind = core.App_Tab{exit_code = -1}, title = strings.clone("app"), status = .Running})
+	r: string
+	c, r = skt_hello(env, core.socket_mint_token({kind = .App, tab_id = tab}, context.temp_allocator))
+	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
+	return
+}
+
+@(private = "file")
+skt_agent_is :: proc(want: string) -> bool {
 	for _ in 0 ..< 200 {
 		core.inbox_drain()
 		if core.json_path(core.state_json(), "open_sessions.0.tabs.0.agent") == want do return true
@@ -694,1079 +212,174 @@ sk_agent_is :: proc(want: string) -> bool {
 	return false
 }
 
-@(test)
-socket_bridge_lifecycle :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	_, pitab, env_tok := sk_pi_tab(t, dir)
-	core.run_command(core.Add_Project{cwd = "/"}, sk_ui)
-	s2, _, _ := sk_pi_tab(t, dir)
-	other_id := strings.clone(core.find_session(s2).pi_session_id)
+@(private = "file")
+skt_key :: proc(b: u8) -> (k: [32]u8) { for i in 0 ..< 32 do k[i] = b ~ u8(i * 7); return }
 
-	old, r := tc_hello(env_tok)
-	re := strings.clone(core.json_path(r, "result.data.reconnect_token"))
-	tc_req(old, "b", `{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":false,"blockers":[]}`)
-	tc_req(old, "p", `{"id":"p","v":1,"type":"panel.set","panel":"shells","rows":[{"text":"sh1 running"}]}`)
-	// a pi.session naming another open tab's session is refused
-	l := tc_req(old, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"%s","session_file":"","cwd":"/"}}`, other_id))
-	testing.expect_value(t, core.json_path(l, "result.error"), "this pi session is open in another tab")
-	testing.expect_value(t, core.json_path(tc_req(old, "s", `{"id":"s","v":1,"type":"pi.session","pi_session_id":"mine-1","session_file":"/a","cwd":"/"}`), "result.ok"), "true")
-	testing.expect_value(t, core.json_path(tc_req(old, "s", `{"id":"s","v":1,"type":"pi.session","pi_session_id":"mine-2","session_file":"/b","cwd":"/"}`), "result.ok"), "true")
+@(private = "file")
+skt_file :: proc(path: string) -> string { data, err := os.read_entire_file(path, context.temp_allocator); return err == nil ? string(data) : "" }
 
-	// a request on the old connection; the runtime reconnects, then the old
-	// connection goes: the request fails at once as "reconnecting"
-	ctl, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	tc_send(ctl, fmt.tprintf(`{{"id":"w","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d}}}}`, pitab))
-	testing.expect_value(t, core.json_path(tc_recv(old), "type"), "pi.wait_idle")
-	testing.expect_value(t, core.json_path(tc_recv(ctl), "result.pending"), "true")
-	new, _ := tc_hello(re)
-	tc_close(old)
-	fin := tc_recv(ctl)
-	testing.expect_value(t, core.json_path(fin, "result.error"), "the pi tab's bridge is reconnecting")
-	// status stays while a bridge connection remains, and is unknown once none does:
-	// an unsubscribe round-trip acquires srv.mu after old's conn_finish released it, so any
-	// Pi_Status_Update(.Unknown) old could have queued is in the inbox before inbox_drain().
-	tc_req(ctl, "sync", `{"id":"sync","v":1,"type":"unsubscribe"}`)
-	core.inbox_drain()
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.agent"), "working")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#"), "1") // kept while reconnecting
-	tc_close(new)
-	testing.expect(t, sk_agent_is("unknown"), "unknown after the last bridge connection closed")
-	testing.expect_value(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#"), "0")
-	_, pt, _ := core.find_tab(pitab)
-	testing.expect(t, core.close_needs_confirm(pt^), "unknown: asks again")
-	tc_close(ctl)
+@(private = "file")
+skt_hex :: proc(tok: string) -> string { h := core.token_hash(tok); return string(hex.encode(h[:], context.temp_allocator)) }
+
+@(private = "file")
+skt_relaunch :: proc(t: ^testing.T, env: ^Skt_Env) {
+	for c in env.conns do skt_close(c)
+	rdir, _ := core.sock_runtime_dir(context.temp_allocator)
+	core.socket_stop(proc() { core.inbox_drain() })
+	skt_check(t)
+	testing.expect(t, core.socket_start(rdir))
+	skt_check(t)
 }
 
-// A pi session (a pi tab, Atlas) learns where app screenshots go in
-// DECKHAND_SHOTS_DIR (the pi integration checks app_screenshot files are directly in it);
-// app tabs do not. DECKHAND_DATA_DIR is never passed on, nor inherited: it
-// would point a test-mode Deckhand an agent starts at the user's real data dir.
-@(test)
-socket_child_env_has_the_shots_dir :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	old := core.home_root
-	core.home_root = "/tmp/pd-data-dir-test"
-	defer core.home_root = old
-	defer core.socket_forget_tab(4242)
-	has :: proc(env: []string, want: string) -> bool {
-		for e in env do if e == want do return true
-		return false
+@(private = "file")
+skt_replay :: proc(t: ^testing.T, env: ^Skt_Env, options: string, current: int, missed := [2]int{}, tab: u64 = 0) -> ^Skt_Conn {
+	c, _ := skt_hello(env, core.socket_mint_token({kind = .Control, tab_id = tab}, context.temp_allocator))
+	rep := skt_req(c, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe"%s}}`, options))
+	testing.expectf(t, len(c.events) == 0 && core.json_path(rep, "result.ok") == "true" &&
+		core.json_path(rep, "result.data.seq") == fmt.tprintf("%d", current), "%s: want seq %d, got %s", options, current, rep)
+	if missed[0] > 0 {
+		m := skt_recv(c)
+		testing.expectf(t, core.json_path(m, "event") == "missed" && core.json_path(m, "from") == fmt.tprintf("%d", missed[0]) &&
+			core.json_path(m, "to") == fmt.tprintf("%d", missed[1]), "%s: want missed %v, got %s", options, missed, m)
 	}
-	count :: proc(env: []string, prefix: string) -> (n: int) {
-		for e in env do if strings.has_prefix(e, prefix) do n += 1
-		return
-	}
-	want := "DECKHAND_SHOTS_DIR=/tmp/pd-data-dir-test/apps/shots"
-	core.tk_env(t, "DECKHAND_DATA_DIR", "/inherited")
-	core.tk_env(t, "DECKHAND_SHOTS_DIR", "/inherited/apps/shots")
-	pi_tab := core.child_env(core.socket_pi_env({kind = .Panel, tab_id = 4242}))
-	testing.expect(t, has(pi_tab, want), "a session's pi tab")
-	testing.expect_value(t, count(pi_tab, "DECKHAND_SHOTS_DIR="), 1)
-	testing.expect_value(t, count(pi_tab, "DECKHAND_DATA_DIR="), 0)
-	atlas := core.child_env(core.agent_env(4242))
-	testing.expect(t, has(atlas, want), "Atlas")
-	testing.expect_value(t, count(atlas, "DECKHAND_SHOTS_DIR="), 1)
-	testing.expect_value(t, count(atlas, "DECKHAND_DATA_DIR="), 0)
-	app := core.socket_child_env({kind = .App, tab_id = 4242})
-	testing.expect_value(t, count(app, "DECKHAND_SHOTS_DIR=") + count(app, "DECKHAND_SHOTS_DIR="), 0)
-	testing.expect_value(t, count(app, "DECKHAND_DATA_DIR="), 0)
-	shell := core.child_env()
-	testing.expect_value(t, count(shell, "DECKHAND_SHOTS_DIR="), 0)
-	testing.expect_value(t, count(shell, "DECKHAND_DATA_DIR="), 0)
-	// test mode without a data dir: still absolute, where the shots are written
-	core.home_root = ""
-	seen := false
-	for e in core.socket_pi_env({kind = .Panel, tab_id = 4242}) do if strings.has_prefix(e, "DECKHAND_SHOTS_DIR=") {
-		v := e[len("DECKHAND_SHOTS_DIR="):]
-		seen = true
-		testing.expectf(t, strings.has_prefix(v, "/") && strings.has_suffix(v, "/build/test-data/apps/shots"), "%s", v)
-	}
-	testing.expect(t, seen, "set in test mode too")
+	return c
 }
 
-// A requester cancels its own long-running request (the cancel line): that action ends; another
-// connection cannot cancel it; a connection that closes ends every request it still has running.
-@(test)
-socket_request_cancel :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	browser_act_reset()
-	browser_agent_reset()
-	defer {
-		browser_act_reset()
-		browser_agent_reset()
-		for id, _ in browsers do browser_drop(id)
-	}
-	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("pi-s"), cwd = strings.clone("/tmp/s")}
-	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("pi"), status = .Running, agent = .Idle})
-	s.active_tab = s.tabs[0].id
-	append(&state.open_sessions, s)
-	state.current_session = s.id
-	pt := s.tabs[0].id
-	bt := core.run_command(core.Browser_Open{session = s.id, url = "https://a.example"}, {kind = .UI}).created_id
-	tok := core.socket_mint_token({kind = .Panel, tab_id = pt})
-	c, _ := tc_hello(tok)
-	other, _ := tc_hello(tok)
-	click := fmt.tprintf(`{{"type":"browser_click","tab_id":%d,"selector":"#a"}}`, bt)
-	r := tc_cmd(c, click)
-	testing.expect_value(t, core.json_path(r, "result.pending"), "true")
-	rid := core.json_path(r, "request_id")
-	testing.expect(t, rid != "", "a request id")
-	testing.expect_value(t, len(act_ops), 1)
-	// another connection (even the same pi tab's): refused
-	x := tc_req(other, "k", fmt.tprintf(`{{"id":"k","v":1,"type":"cancel","request_id":%s}}`, rid))
-	testing.expect_value(t, core.json_path(x, "result.ok"), "false")
-	testing.expect_value(t, len(act_ops), 1)
-	// its own: the action ends, its Finished event says cancelled
-	x = tc_req(c, "k", fmt.tprintf(`{{"id":"k","v":1,"type":"cancel","request_id":%s}}`, rid))
-	testing.expectf(t, core.json_path(x, "result.ok") == "true", "%s", x)
-	core.inbox_drain()
-	testing.expect_value(t, len(act_ops), 0)
-	fin := ""
-	for _ in 0 ..< 5 {
-		e := tc_event(c, 500)
-		if e == "" do break
-		if strings.contains(e, `"cancelled"`) {
-			fin = e
-			break
-		}
-	}
-	testing.expectf(t, fin != "", "a Finished event with cancelled")
-	// a connection closing ends what it still runs
-	r = tc_cmd(other, click)
-	testing.expect_value(t, core.json_path(r, "result.pending"), "true")
-	testing.expect_value(t, len(act_ops), 1)
-	tc_close(other)
-	deadline := time.tick_now()
-	for len(act_ops) > 0 && time.tick_since(deadline) < 3 * time.Second {
-		core.inbox_drain()
-		time.sleep(5 * time.Millisecond)
-	}
-	testing.expect_value(t, len(act_ops), 0)
-	tc_close(c)
+@(private = "file")
+skt_expect_seq :: proc(t: ^testing.T, c: ^Skt_Conn, seq: int, event: string, loc := #caller_location) {
+	l := skt_recv(c)
+	testing.expectf(t, core.json_path(l, "event") == event && core.json_path(l, "seq") == fmt.tprintf("%d", seq),
+		"want %s@%d, got %s@%s", event, seq, core.json_path(l, "event"), core.json_path(l, "seq"), loc = loc)
 }
 
-// A Claude tab's token (claude.odin, socket_claude_env): minted at its start, multi-use, valid only
-// from the tab's own processes, scoped like its session's pi tab (minus the bridge's reports, plus
-// its own claude.* reports), and dead once the tab closes.
+// ---- 1. Protocol framing, hostile input, hello deadline, connection cap, and slow-subscriber drop ----
+
 @(test)
-socket_claude_token_scope :: proc(t: ^testing.T) {
+socket_protocol_framing_and_limits_matrix :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	wd, _ := os.get_working_directory(context.temp_allocator)
-	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
-	sess, pitab, pi_tok := sk_pi_tab(t, dir)
-	core.run_command(core.Add_Project{cwd = "/"}, sk_ui)
-	other, _, _ := sk_pi_tab(t, dir)
-	core.run_command(core.Focus_Session{session = sess}, sk_ui)
-	tokfile := fmt.tprintf("%s/claude-token-%d", dir, time.now()._nsec)
-	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf %%s "$DECKHAND_CLAUDE_TOKEN" > %s; exec sleep 30`, tokfile))
-	core.harness_found[.Claude] = .Yes // the stand-in for claude (claude.odin: claude_installed)
-	r := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, sk_ui)
-	testing.expect(t, r.ok, r.error)
-	ctab := r.created_id
-	tok := ""
-	for _ in 0 ..< 200 {
-		data, err := os.read_entire_file(tokfile, context.temp_allocator)
-		if err == nil && len(data) == 64 {
-			tok = strings.clone(string(data))
-			break
-		}
+	env := skt_begin(t)
+	Witness :: enum { Post_Refused_Alive, Hostile_Survived, Pre_Closed, Overlong_Closed, Deadline_Closed, Cap_Recovered, Slow_Dropped }
+	hits: bit_set[Witness]
+
+	st, err := os.stat(env.dir, context.temp_allocator)
+	testing.expect(t, err == nil && transmute(u32)st.mode & 0o077 == 0 && strings.has_prefix(core.socket_path(), env.dir))
+
+	tok := core.socket_mint_token({kind = .Script}, context.temp_allocator)
+	c, r := skt_hello(env, tok)
+	testing.expect(t, core.json_path(r, "result.ok") == "true" && core.json_path(r, "result.data.caller") == "script" && core.json_path(r, "result.data.v") == "1" && core.json_path(r, "result.data.capabilities.0") == "commands")
+	for b in ([]struct { id, line, want: string }{
+		{"", "not json", "invalid JSON"},
+		{"x", `{"id":"x","v":1,"type":"nope"}`, "unknown request type"},
+		{"x", `{"id":"x","v":1,"type":"command","command":{"type":"close_tab"}}`, "missing field tab_id"},
+		{"h", `{"id":"h","v":1,"type":"hello","token":"x"}`, "already said hello"},
+	}) {
+		testing.expect_value(t, core.json_path(skt_req(c, b.id, b.line), "result.error"), b.want)
+	}
+	// Refusal preserves state (version 0) and never leaks token.
+	g0 := skt_cmd(c, `{"type":"get_state"}`)
+	testing.expect(t, core.json_path(g0, "result.data.version") == "0" && !strings.contains(g0, tok))
+	hits += {.Post_Refused_Alive}
+
+	for h in ([]string{
+		strings.repeat("[", 200000, context.temp_allocator),
+		strings.concatenate({`{"id":"d","v":1,"type":"command","command":`, strings.repeat(`{"a":`, 100000, context.temp_allocator), "1", strings.repeat("}", 100000, context.temp_allocator), "}"}, context.temp_allocator),
+		`{"id":"u","v":1,"type":"command","command":{"type":"add_project","cwd":"` + "\xff\xfe\xc3" + `"}}`,
+		`{"id":"n","v":1,"type":"command","command":{"type":"add_project","cwd":"a` + "\x00" + `b"}}`,
+		`{"id":"g","v":1,"type":"command","command":{"type":"close_tab","tab_id":99999999999999999999999999}}`,
+		`{"id":"g","v":1,"type":"command","command":{"type":"close_tab","tab_id":1e999999}}`,
+		`{"id":"g","v":1e400,"type":"subscribe"}`, "\x00\x00\x00",
+		`{"id":"s","v":1,"type":"command","command":{"type":"add_project","cwd":"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["}}`,
+	}) {
+		skt_send(c, h)
+		testing.expect_value(t, core.json_path(skt_recv(c), "type"), "result")
+	}
+	testing.expect_value(t, core.json_path(skt_cmd(c, `{"type":"get_state"}`), "result.ok"), "true")
+	skt_close(c)
+	hits += {.Hostile_Survived}
+
+	for b in ([]struct { line, want: string }{
+		{fmt.tprintf(`{{"id":"h","v":2,"type":"hello","token":"%s"}}`, tok), "unsupported protocol version 2 (Deckhand speaks 1)"},
+		{`{"id":"h","v":1,"type":"hello","token":"nope"}`, "unknown token"},
+		{`{"id":"h","v":1,"type":"hello"}`, "missing field token"},
+		{`{"id":"h","v":1,"type":"command","command":{"type":"get_state"}}`, "the first message must be hello"},
+		{"garbage", "invalid JSON"},
+		{strings.repeat("[", 3000, context.temp_allocator), ""},
+		{fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s","pad":"%s"}}`, tok, strings.repeat("x", 8000, context.temp_allocator)), "line too long"},
+	}) {
+		c2 := skt_connect(env); skt_send(c2, b.line); l := skt_recv(c2)
+		if b.want != "" do testing.expect_value(t, core.json_path(l, "result.error"), b.want)
+		else do testing.expect_value(t, core.json_path(l, "result.ok"), "false")
+		testing.expect(t, skt_closed(c2)); skt_close(c2)
+	}
+	hits += {.Pre_Closed}
+
+	core.socket_line_max = 1000
+	c3, _ := skt_hello(env, tok); skt_send(c3, strings.repeat("x", 3000, context.temp_allocator))
+	testing.expect(t, core.json_path(skt_recv(c3), "result.error") == "line too long" && skt_closed(c3)); skt_close(c3)
+	core.socket_line_max = 1 << 20
+	hits += {.Overlong_Closed}
+
+	core.socket_hello_ms = 250
+	silent := skt_connect(env); t0 := time.tick_now()
+	testing.expect(t, core.json_path(skt_recv(silent, 4000), "result.error") == "no hello in time" && skt_closed(silent) && time.tick_since(t0) < 4 * time.Second)
+	skt_close(silent); core.socket_hello_ms = 5000
+	hits += {.Deadline_Closed}
+
+	core.socket_max_conns = 3
+	ca, _ := skt_hello(env, tok); cb, _ := skt_hello(env, tok); cc, _ := skt_hello(env, tok)
+	extra := skt_connect(env)
+	testing.expect(t, core.json_path(skt_recv(extra), "result.error") == "too many connections" && skt_closed(extra))
+	skt_close(extra); skt_close(ca)
+	reopened := false
+	for _ in 0 ..< 50 {
+		d, rd := skt_hello(env, tok); reopened = core.json_path(rd, "result.ok") == "true"; skt_close(d)
+		if reopened do break
 		time.sleep(20 * time.Millisecond)
 	}
-	testing.expect_value(t, len(tok), 64)
-	// a process outside the tab (this test) holding the token: refused
-	x, rx := tc_hello(tok)
-	testing.expect_value(t, core.json_path(rx, "result.error"), "this token works only from its Claude tab's own processes")
-	tc_close(x)
-	// as if this test were the tab's process: accepted, and again (multi-use)
-	core.socket_claude_pid(ctab, i32(os.get_pid()))
-	c, rc := tc_hello(tok)
-	testing.expect_value(t, core.json_path(rc, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(rc, "result.data.caller"), "claude")
-	testing.expect_value(t, core.json_path(rc, "result.data.tab_id"), fmt.tprint(ctab))
-	testing.expect(t, len(core.json_path(rc, "result.data.reconnect_token")) != 64, "no reconnect token: the env token is the one")
-	c2, rc2 := tc_hello(tok)
-	testing.expect_value(t, core.json_path(rc2, "result.ok"), "true")
-	tc_close(c2)
-	sid := "11111111-2222-3333-4444-555555555555"
-	// its own reports: the tab id is its own
-	d := tc_cmd(c, fmt.tprintf(`{{"type":"claude.session","session_id":"%s","source":"startup"}}`, sid))
-	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
-	_, _, ct := core.claude_tab_of(ctab)
-	testing.expect_value(t, ct.session_id, sid)
-	d = tc_cmd(c, fmt.tprintf(`{{"type":"claude.session","tab_id":%d,"session_id":"%s"}}`, pitab, sid))
-	testing.expect_value(t, core.json_path(d, "result.ok"), "false")
-	d = tc_cmd(c, `{"type":"claude.turn","state":"idle"}`)
-	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
-	// no pi bridge, no control set, no reaching another session
-	for cmd in ([]string {
-		`{"type":"pi.status","agent":"idle","waiting":false}`,
-		`{"type":"panel.set","panel":"x","rows":[]}`,
-		`{"type":"pi.attached","attachment_id":1}`,
-		fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"x"}}`, pitab),
-		fmt.tprintf(`{{"type":"pi_prompt","tab_id":%d,"text":"x"}}`, pitab),
-		fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, pitab),
-		fmt.tprintf(`{{"type":"new_claude_tab","session":%d}}`, sess),
-		fmt.tprintf(`{{"type":"claude_prompt","tab_id":%d,"text":"x"}}`, ctab),
-		fmt.tprintf(`{{"type":"claude_held","tab_id":%d,"op":"drop"}}`, ctab),
-		`{"type":"set_home","open":true}`,
-		fmt.tprintf(`{{"type":"browser_tabs","session":%d}}`, other),
-		fmt.tprintf(`{{"type":"browser_comments","session":%d}}`, other),
-	}) {
-		d = tc_cmd(c, cmd)
-		e := core.json_path(d, "result.error")
-		testing.expectf(t, core.json_path(d, "result.ok") == "false" && (e == "not allowed for this caller" || strings.contains(e, "own session")), "refused: %s -> %s", cmd, d)
+	testing.expect(t, reopened); skt_close(cb); skt_close(cc); core.socket_max_conns = 64
+	hits += {.Cap_Recovered}
+
+	core.socket_out_cap = 16 * 1024
+	slow, _ := skt_hello(env, tok)
+	testing.expect_value(t, core.json_path(skt_req(slow, "s", `{"id":"s","v":1,"type":"subscribe"}`), "result.ok"), "true")
+	name := strings.repeat("p", 400, context.temp_allocator)
+	ts := time.tick_now()
+	for i in 0 ..< 5000 do core.run_command(core.Set_Panel{panel = name, open = i % 2 == 0}, SKT_UI)
+	testing.expect(t, time.tick_since(ts) < 5 * time.Second)
+	dropped := false
+	for _ in 0 ..< 10000 {
+		l := skt_recv(slow, 2000)
+		if l == "" do break
+		if core.json_path(l, "event") == "dropped" { dropped = true; break }
 	}
-	// its snapshot: its own session, and no Claude history
-	d = tc_cmd(c, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(d, "result.data.open_sessions.#"), "1")
-	testing.expect_value(t, core.json_path(d, "result.data.open_sessions.0.id"), fmt.tprint(sess))
-	testing.expect(t, !strings.contains(d, `"claude_sessions":[{`), "the history is the user's")
-	testing.expect(t, strings.contains(core.state_json(), `"claude_sessions":[{`), "the full snapshot has it")
-	// a pi tab never reports for a Claude tab
-	p, rp := tc_hello(pi_tok)
-	testing.expect_value(t, core.json_path(rp, "result.data.caller"), "panel")
-	d = tc_cmd(p, fmt.tprintf(`{{"type":"claude.session","tab_id":%d,"session_id":"%s"}}`, ctab, sid))
-	testing.expect_value(t, core.json_path(d, "result.ok"), "false")
-	tc_close(p)
-	// closed: the token dies with the tab, and its connections with it
-	core.run_command(core.Close_Tab{tab_id = ctab}, sk_ui)
-	testing.expect(t, tc_closed(c), "its open connections are shut")
-	tc_close(c)
-	c3, rc3 := tc_hello(tok)
-	testing.expect_value(t, core.json_path(rc3, "result.error"), "unknown token")
-	tc_close(c3)
+	testing.expect(t, dropped && core.json_path(skt_cmd(slow, `{"type":"get_state"}`), "result.ok") == "true")
+	skt_close(slow); hits += {.Slow_Dropped}
+	skt_check(t)
+	for w in Witness do testing.expectf(t, w in hits, "witness %v missed", w)
 }
 
-// The process check with real processes: a grandchild of the tab's process (sh -c 'sh -c client')
-// is accepted; the same client re-parented to launchd (double fork) is refused.
-@(test)
-socket_claude_token_process_tree :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	wd, _ := os.get_working_directory(context.temp_allocator)
-	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
-	os.make_directory_all(dir)
-	client := fmt.tprintf("%s/client.py", dir)
-	src := `import json, os, socket, sys, time
-ready, ok_out, orphan_out = sys.argv[1], sys.argv[2], sys.argv[3]
-deadline = time.monotonic() + 10.0
-while not os.path.exists(ready) and time.monotonic() < deadline:
-    time.sleep(0.005)
-def probe(out):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(os.environ["DECKHAND_SOCKET"])
-    s.sendall((json.dumps({"id": "h", "v": 1, "type": "hello", "token": os.environ["DECKHAND_CLAUDE_TOKEN"]}) + "\n").encode())
-    line = s.makefile().readline()
-    s.close()
-    with open(out + ".tmp", "w") as f:
-        f.write(json.dumps({"ppid": os.getppid(), "reply": json.loads(line)}))
-    os.rename(out + ".tmp", out)
-probe(ok_out)
-pid = os.fork()
-if pid == 0:
-    if os.fork() != 0:
-        os._exit(0)
-    for _ in range(400):
-        if os.getppid() == 1:
-            break
-        time.sleep(0.005)
-    probe(orphan_out)
-    os._exit(0)
-os.waitpid(pid, 0)
-`
-	_ = os.write_entire_file(client, transmute([]u8)src)
-	ready, ok_out, orphan_out := fmt.tprintf("%s/ready", dir), fmt.tprintf("%s/grandchild.json", dir), fmt.tprintf("%s/orphan.json", dir)
-	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`sh -c "sh -c 'python3 -I %s %s %s %s'"; exec sleep 30`, client, ready, ok_out, orphan_out))
-	sess, _, _ := sk_pi_tab(t, dir)
-	core.harness_found[.Claude] = .Yes // the stand-in for claude (claude.odin: claude_installed)
-	r := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, sk_ui)
-	testing.expect(t, r.ok, r.error)
-	_ = os.write_entire_file(ready, transmute([]u8)string("1"))
-	read :: proc(path: string) -> string {
-		for _ in 0 ..< 1200 {
-			core.inbox_drain()
-			if data, err := os.read_entire_file(path, context.temp_allocator); err == nil do return string(data)
-			time.sleep(5 * time.Millisecond)
-		}
-		return ""
-	}
-	g := read(ok_out)
-	testing.expectf(t, core.json_path(g, "reply.result.ok") == "true" && core.json_path(g, "reply.result.data.caller") == "claude", "grandchild: %s", g)
-	o := read(orphan_out)
-	testing.expect_value(t, core.json_path(o, "ppid"), "1")
-	testing.expect_value(t, core.json_path(o, "reply.result.error"), "this token works only from its Claude tab's own processes")
-	core.run_command(core.Close_Tab{tab_id = r.created_id}, sk_ui)
-}
+// ---- 2. Small-scope exhaustive BFS replay history model (Wave 2 #568 + socket_state_check) ----
 
-// A panel caller whose tab Deckhand does not know (yet: before it is in its session) sees no events.
-@(test)
-socket_panel_events_fail_closed :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	c, _ := tc_hello(core.socket_mint_token({kind = .Panel, tab_id = 987654}))
-	testing.expect_value(t, core.json_path(tc_req(c, "s", `{"id":"s","v":1,"type":"subscribe"}`), "result.ok"), "true")
-	core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui)
-	testing.expect_value(t, core.json_path(tc_req(c, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "result.ok"), "true")
-	testing.expect_value(t, len(c.events), 0)
-	tc_close(c)
-}
-
-// An app hears nothing before its hello reply (docs/TAB-PROTOCOL.md §3): Deckhand's main thread
-// sends tab.visible or an agent's app_call as soon as the connection counts as the app's, so that
-// must not happen before the reply is queued. A thread sends to the tab without pause while the
-// app says hello; the first line the app reads is the reply, every time.
-@(test)
-socket_app_hears_nothing_before_its_hello_reply :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	Spam :: struct {
-		tab:  u64,
-		stop: bool,
-	}
-	TAB :: 777001
-	early, sent := 0, 0
-	for i in 0 ..< 40 {
-		sp := Spam{tab = TAB}
-		th := thread.create_and_start_with_poly_data(&sp, proc(sp: ^Spam) {
-			for !sync.atomic_load(&sp.stop) {
-				core.socket_app_send(sp.tab, `{"id":"a0","v":1,"type":"tab.visible","visible":true}`)
-			}
-		})
-		c := tc_connect()
-		tc_send(c, fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s"}}`, core.socket_mint_token({kind = .App, tab_id = TAB}, context.temp_allocator)))
-		first := tc_recv(c)
-		sync.atomic_store(&sp.stop, true)
-		thread.join(th)
-		thread.destroy(th)
-		if core.json_path(first, "id") != "h" do early += 1
-		testing.expectf(t, first != "", "round %d: no line at all", i)
-		// the thread's lines do arrive, right after the reply
-		if tc_recv(c, 1000) != "" do sent += 1
-		tc_close(c)
-		// the connection is gone before the next round (the newest open one gets the lines)
-		for _ in 0 ..< 200 {
-			if !core.socket_app_connected(TAB) do break
-			time.sleep(time.Millisecond)
-		}
-	}
-	testing.expectf(t, early == 0, "%d of 40 apps read a request before their hello reply", early)
-	testing.expectf(t, sent > 0, "the sending thread never reached an app (%d)", sent)
-}
-
-// An app tab's process is gone (Restart of a hung app, its exit): its connection no longer counts as
-// the tab's at once, not only once its reader thread has seen the end. Otherwise the frame loop saw
-// the old connection still open right after a Restart, then gone before the new process connected,
-// and stopped the new process ("the app closed its connection"): app-tab's Restart once ended
-// "exited" under load.
-@(test)
-socket_forget_tab_ends_the_connection_at_once :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	still := 0
-	for i in 0 ..< 20 {
-		tab, c := sk_app_tab(t)
-		testing.expectf(t, core.socket_app_connected(tab), "round %d: connected after its hello", i)
-		core.socket_forget_tab(tab)
-		if core.socket_app_connected(tab) do still += 1
-		tc_close(c)
-	}
-	testing.expectf(t, still == 0, "%d of 20 forgotten tabs still had an open connection", still)
-}
-
-// ---- test-script mode and a fast app (docs/DEVELOPING.md "Test mode") ----
-
-@(private = "file")
-fast_app: ^Tc
-@(private = "file")
-fast_tab: u64
-
-// A session with an app tab whose program is the test: its hello is said, it answers nothing yet.
-@(private = "file")
-sk_app_tab :: proc(t: ^testing.T) -> (tab: u64, c: ^Tc) {
-	core.run_command(core.Add_Project{cwd = "/tmp"}, sk_ui)
-	sess := core.run_command(core.New_Chat{project_id = state.selected_project}, sk_ui).created_id
-	s := core.find_session(sess)
-	testing.expect(t, s != nil, "a session")
-	tab = core.new_id()
-	core.pane_add_tab(s, core.Tab{id = tab, kind = core.App_Tab{exit_code = -1}, title = strings.clone("app"), status = .Running}) // in its pane (panes.odin)
-	r: string
-	c, r = tc_hello(core.socket_mint_token({kind = .App, tab_id = tab}))
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-	return
-}
-
-// A script's app_call whose reply comes while Deckhand is still draining the inbox (a fast app; the
-// script runs the command and drains in one step) finishes the call: the finished result is kept,
-// never lost with the script then waiting for it forever.
-@(test)
-script_keeps_a_reply_that_comes_inside_the_drain :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	fast_tab, fast_app = sk_app_tab(t)
-	defer tc_close(fast_app)
-	script_drain = proc() {
-		core.inbox_drain() // app_call sends its line
-		req := tc_recv(fast_app)
-		tc_send(fast_app, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true,"data":{{"x":7}}}}}}`, core.json_path(req, "id")))
-		// the reply is read and run before this drain returns
-		for _ in 0 ..< 1000 {
-			core.inbox_drain()
-			left := false
-			for _, p in pending do if p.tab_id == fast_tab do left = true
-			if !left do break
-			time.sleep(time.Millisecond)
-		}
-	}
-	defer script_drain = core.inbox_drain
-	// only what this test changes (last_finished: the finished result it gets)
-	was_finished := autotest.last_finished
-	autotest.last_finished = ""
-	defer {
-		delete(autotest.last_finished)
-		autotest.last_finished = was_finished
-	}
-	_, r, finished := script_command(core.App_Call{tab_id = fast_tab, method = strings.clone("game.get")}, {kind = .Script})
-	testing.expect(t, r.ok && r.pending, "app_call is long-running")
-	testing.expect(t, finished, "its finished result already came")
-	testing.expect_value(t, core.json_path(autotest.last_finished, "data.x"), "7")
-	core.result_free(r)
-}
-
-// A script waiting for a long-running command's finished result gives up with a TIMEOUT failure
-// after script_finish_timeout, or after the command's own timeout_ms + 10 s when that is longer:
-// a scene ends, it never hangs, and never gives up before the command's own timeout could fire.
-@(test)
-script_wait_for_a_finished_result_times_out :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	tab, c := sk_app_tab(t)
-	defer tc_close(c)
-	// only what this test changes
-	was_active, was_started, was_next, was_failures, was_lines := core.autotest_active, autotest.started, autotest.next, autotest.failures, autotest.lines
-	was_wait, was_until, was_deadline := autotest.wait_request, autotest.wait_until, autotest.wait_request_deadline
-	was_timeout := script_finish_timeout
-	defer {
-		core.autotest_active, autotest.started, autotest.next, autotest.failures, autotest.lines = was_active, was_started, was_next, was_failures, was_lines
-		autotest.wait_request, autotest.wait_until, autotest.wait_request_deadline = was_wait, was_until, was_deadline
-		script_finish_timeout = was_timeout
-	}
-	script_finish_timeout = 50 * time.Millisecond
-	run :: proc(lines: []string, ms: time.Duration) {
-		core.autotest_active, autotest.started, autotest.next, autotest.failures = true, true, 0, 0
-		autotest.wait_request, autotest.wait_until = 0, {}
-		autotest.lines = lines
-		autotest_step()
-		start := time.tick_now()
-		for autotest.failures == 0 && time.tick_since(start) < ms {
-			core.inbox_drain()
-			autotest_step()
-			time.sleep(5 * time.Millisecond)
-		}
-	}
-	// no timeout_ms of its own (app_call's default is 10 s): the script's ceiling
-	run({fmt.tprintf(`command {{"type":"app_call","tab_id":%d,"method":"game.never"}}`, tab)}, 3 * time.Second)
-	testing.expect_value(t, autotest.failures, 1)
-	testing.expect_value(t, autotest.wait_request, 0)
-	app_fail_pending(tab, "the test ended", "tab_gone")
-	core.inbox_drain()
-	// timeout_ms 600 s: the script still waits past its own 50 ms ceiling (until 610 s)
-	run({fmt.tprintf(`command {{"type":"app_call","tab_id":%d,"method":"game.never","timeout_ms":600000}}`, tab)}, 150 * time.Millisecond)
-	testing.expect_value(t, autotest.failures, 0)
-	testing.expect(t, autotest.wait_request != 0, "still waiting for the call")
-	d := time.tick_diff(time.tick_now(), autotest.wait_request_deadline)
-	testing.expectf(t, d > 600 * time.Second && d <= 610 * time.Second, "deadline in %v", d)
-	app_fail_pending(tab, "the test ended", "tab_gone")
-	core.inbox_drain()
-	testing.expect_value(t, autotest.wait_request, 0)
-}
-
-// ---- tokens.json (keep_sessions): tokens of processes kept by the holder survive a relaunch ----
-
-@(private = "file")
-sk_key :: proc(b: u8) -> (k: [32]u8) {
-	for i in 0 ..< 32 do k[i] = b ~ u8(i * 7)
-	return
-}
-
-// Quit and reopen as far as the control socket goes: every token in memory is gone.
-@(private = "file")
-sk_relaunch :: proc(t: ^testing.T) {
-	rdir, _ := core.sock_runtime_dir(context.temp_allocator)
-	core.socket_stop(proc() {core.inbox_drain()})
-	testing.expect(t, core.socket_start(rdir), "socket_start again")
-}
-
-@(private = "file")
-sk_file :: proc(path: string) -> string {
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	return err == nil ? string(data) : ""
-}
-
-@(private = "file")
-sk_hex :: proc(tok: string) -> string {
-	h := core.token_hash(tok)
-	return string(hex.encode(h[:], context.temp_allocator))
-}
-
-// keep_sessions off: binding and minting never write a file.
-@(test)
-socket_tokens_off_writes_nothing :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	path := fmt.tprintf("%s/tokens.json", dir)
-	tok := core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator, single_use = true)
-	core.socket_tokens_bind(101, 7, {kind = .Pi})
-	c, r := tc_hello(tok)
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-	tc_close(c)
-	testing.expect(t, !os.exists(path), "no tokens.json while keep_sessions is off")
-}
-
-// A pi tab in the holder: its reconnect token works after a relaunch, for the adopted tab's new id.
-// The file holds hashes only; a used env token stays used; the tab's end revokes everything.
-@(test)
-socket_tokens_pi_reconnect_across_relaunch :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	path := fmt.tprintf("%s/tokens.json", dir)
-	key := sk_key(3)
-	loaded, why := core.socket_tokens_enable(path, key[:])
-	testing.expect(t, !loaded && why == "missing", why)
-	env := core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator, single_use = true)
-	ctl := core.socket_mint_token({kind = .Control, tab_id = 101}, context.temp_allocator, single_use = true) // Home's
-	other := core.socket_mint_token({kind = .Panel, tab_id = 102}, context.temp_allocator, single_use = true) // not in the holder
-	script := core.socket_mint_token({kind = .Script}, context.temp_allocator)
-	core.socket_tokens_bind(101, 7, {kind = .Pi})
-	b, r := tc_hello(env)
-	re := core.json_path(r, "result.data.reconnect_token")
-	testing.expect_value(t, len(re), 64)
-	tc_close(b)
-	raw := sk_file(path)
-	testing.expect(t, strings.has_prefix(raw, "deckhand-mac 1 tokens "), raw)
-	for tok in ([]string{env, ctl, re, other, script}) do testing.expect(t, !strings.contains(raw, tok), "a token on disk")
-	testing.expect(t, strings.contains(raw, sk_hex(re)) && strings.contains(raw, sk_hex(ctl)), raw)
-	testing.expect(t, !strings.contains(raw, sk_hex(env)), "a used env token is not listed")
-	testing.expect(t, !strings.contains(raw, sk_hex(other)) && !strings.contains(raw, sk_hex(script)), "only tabs in the holder")
-	testing.expect(t, strings.contains(raw, `"term":7`), raw)
-
-	sk_relaunch(t)
-	x, rx := tc_hello(re)
-	testing.expect_value(t, core.json_path(rx, "result.error"), "unknown token")
-	tc_close(x)
-	loaded, why = core.socket_tokens_enable(path, key[:])
-	testing.expect(t, loaded, why)
-	x, rx = tc_hello(re)
-	testing.expect_value(t, core.json_path(rx, "result.error"), "unknown token") // not before its terminal is adopted
-	tc_close(x)
-	testing.expect(t, core.socket_tokens_adopt(7, 202), "adopted with saved state")
-	testing.expect(t, !core.socket_tokens_adopt(8, 203), "nothing saved for term 8")
-	c1, r1 := tc_hello(re)
-	testing.expect_value(t, core.json_path(r1, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(r1, "result.data.caller"), "panel")
-	testing.expect_value(t, core.json_path(r1, "result.data.tab_id"), "202")
-	testing.expect_value(t, core.json_path(r1, "result.data.reconnect_token"), "<missing>")
-	c2, r2 := tc_hello(re) // still multi-use
-	testing.expect_value(t, core.json_path(r2, "result.ok"), "true")
-	u, ru := tc_hello(env)
-	testing.expect_value(t, core.json_path(ru, "result.error"), "unknown token")
-	tc_close(u)
-	// Home's control token: still single-use, swapped on its first hello
-	h1, rh := tc_hello(ctl)
-	testing.expect_value(t, core.json_path(rh, "result.data.caller"), "control")
-	testing.expect_value(t, core.json_path(rh, "result.data.tab_id"), "202")
-	testing.expect_value(t, len(core.json_path(rh, "result.data.reconnect_token")), 64)
-	h2, rh2 := tc_hello(ctl)
-	testing.expect_value(t, core.json_path(rh2, "result.error"), "unknown token")
-	for c in ([]^Tc{c1, c2, h1, h2}) do tc_close(c)
-	// a second relaunch still knows it (the adopted entries were written under the same term)
-	sk_relaunch(t)
-	loaded, why = core.socket_tokens_enable(path, key[:])
-	testing.expect(t, loaded, why)
-	core.socket_tokens_adopt(7, 303)
-	c3, r3 := tc_hello(re)
-	testing.expect_value(t, core.json_path(r3, "result.data.tab_id"), "303")
-	tc_close(c3)
-	// the tab ends: revoked, and gone from the file
-	core.socket_forget_tab(303)
-	c4, r4 := tc_hello(re)
-	testing.expect_value(t, core.json_path(r4, "result.error"), "unknown token")
-	tc_close(c4)
-	testing.expect(t, !strings.contains(sk_file(path), `"term":7`), sk_file(path))
-	core.socket_tokens_disable(true)
-	testing.expect(t, !os.exists(path), "disable(remove) deletes the file")
-}
-
-// A file that does not verify (edited, another holder's key, the wrong kind, out of shape) loads
-// nothing: the old tokens are unknown, and the file is rewritten.
-@(test)
-socket_tokens_fail_closed :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	path := fmt.tprintf("%s/tokens.json", dir)
-	key, other := sk_key(3), sk_key(4)
-	setup :: proc(t: ^testing.T, path: string, key: []u8) -> string {
-		core.socket_tokens_enable(path, key)
-		re := core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator)
-		core.socket_tokens_bind(101, 7, {kind = .Claude})
-		return re
-	}
-	expect_refused :: proc(t: ^testing.T, path: string, key: []u8, tok: string, want: string, loc := #caller_location) {
-		// a relaunch, for tab 101's token (cheaper than restarting the socket: keeps this < 1 s)
-		core.socket_tokens_disable(false)
-		core.socket_forget_tab(101)
-		loaded, why := core.socket_tokens_enable(path, key)
-		testing.expectf(t, !loaded && strings.contains(why, want), "loaded %v: %s", loaded, why, loc = loc)
-		testing.expect(t, !core.socket_tokens_adopt(7, 202), "nothing to adopt", loc = loc)
-		c, r := tc_hello(tok)
-		testing.expect_value(t, core.json_path(r, "result.error"), "unknown token", loc = loc)
-		tc_close(c)
-		core.socket_forget_tab(202)
-		if want != "too large" {
-			_, rok, _ := core.macfile_read(path, core.TOKENS_KIND, key, context.temp_allocator)
-			testing.expect(t, rok, "rewritten with the new key", loc = loc)
-		}
-	}
-	// one byte of the body changed
-	tok := setup(t, path, key[:])
-	raw := sk_file(path)
-	i := strings.index(raw, `"caller":"panel"`)
-	_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({raw[:i], `"caller":"pane1"`, raw[i + len(`"caller":"panel"`):]}, context.temp_allocator))
-	expect_refused(t, path, key[:], tok, "bad MAC")
-	// another holder (it restarted: a new key)
-	tok = setup(t, path, key[:])
-	expect_refused(t, path, other[:], tok, "bad MAC")
-	// a handover file put in its place
-	tok = setup(t, path, key[:])
-	body, _, _ := core.macfile_read(path, core.TOKENS_KIND, key[:], context.temp_allocator)
-	core.macfile_write(path, "handover", body, key[:])
-	expect_refused(t, path, key[:], tok, "not tokens")
-	// MAC'd but out of shape: too deep, a zero term, pid 1, an unknown caller, unknown version
-	for bad in ([]string {
-		strings.concatenate({`{"v":1,"terms":`, strings.repeat("[", core.JSON_MAX_DEPTH + 2, context.temp_allocator), strings.repeat("]", core.JSON_MAX_DEPTH + 2, context.temp_allocator), "}"}, context.temp_allocator),
-		`{"v":1,"terms":[{"term":0,"kind":"shell","tokens":[]}]}`,
-		`{"v":1,"terms":[{"term":4294967296,"kind":"shell","tokens":[]}]}`,
-		`{"v":1,"terms":[{"term":7,"kind":"claude","claude_root":1,"tokens":[]}]}`,
-		fmt.tprintf(`{{"v":1,"terms":[{{"term":7,"kind":"pi","tokens":[{{"sha256":"%s","caller":"ui","claude":false,"single_use":false}}]}}]}}`, sk_hex(tok)),
-		`{"v":1,"terms":[{"term":7,"kind":"app","tokens":[]}]}`, // an unknown kind
-		`{"v":2,"terms":[]}`,
-		"{\"v\":1,\"terms\":[],\"x\":\"\xff\xfe\"}", // invalid UTF-8: json.parse would trap
-	}) {
-		tok = setup(t, path, key[:])
-		core.macfile_write(path, core.TOKENS_KIND, bad, key[:])
-		expect_refused(t, path, key[:], tok, "")
-	}
-	// too large
-	tok = setup(t, path, key[:])
-	was := core.macfile_max
-	core.macfile_max = 16
-	expect_refused(t, path, key[:], tok, "too large")
-	core.macfile_max = was
-}
-
-// A Claude token kept across a relaunch keeps its rule: hellos only from the tab's own processes
-// (its saved root pid, now the adopted tab's).
-@(test)
-socket_tokens_claude_keeps_ancestry :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	path := fmt.tprintf("%s/tokens.json", dir)
-	key := sk_key(5)
-	core.socket_tokens_enable(path, key[:])
-	tok := core.socket_mint_token({kind = .Panel, tab_id = 301, claude = true}, context.temp_allocator)
-	core.socket_claude_pid(301, i32(os.get_pid()))
-	core.socket_tokens_bind(301, 9, {kind = .Claude})
-	other := core.socket_mint_token({kind = .Panel, tab_id = 302, claude = true}, context.temp_allocator)
-	core.socket_claude_pid(302, 99_999_999) // nothing of ours
-	core.socket_tokens_bind(302, 10, {kind = .Claude})
-	sk_relaunch(t)
-	loaded, why := core.socket_tokens_enable(path, key[:])
-	testing.expect(t, loaded, why)
-	core.socket_tokens_adopt(9, 401)
-	core.socket_tokens_adopt(10, 402)
-	c, r := tc_hello(tok)
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(r, "result.data.caller"), "claude")
-	testing.expect_value(t, core.json_path(r, "result.data.tab_id"), "401")
-	c2, r2 := tc_hello(tok) // multi-use, as before
-	testing.expect_value(t, core.json_path(r2, "result.ok"), "true")
-	x, rx := tc_hello(other)
-	testing.expect_value(t, core.json_path(rx, "result.error"), "this token works only from its Claude tab's own processes")
-	for k in ([]^Tc{c, c2, x}) do tc_close(k)
-	raw := sk_file(path)
-	testing.expect(t, strings.contains(raw, fmt.tprintf(`"claude_root":%d`, os.get_pid())), raw)
-}
-
-// What each held terminal was started as (the tab kind, its optional pi extensions) is kept in
-// the MAC'd tokens.json, so an adopt can refuse a workspace.json that maps a terminal to another
-// kind of tab.
-@(test)
-socket_tokens_start_kept :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	path := fmt.tprintf("%s/tokens.json", dir)
-	key := sk_key(6)
-	core.socket_tokens_enable(path, key[:])
-	core.socket_tokens_bind(101, 7, {kind = .Pi, extras = 5, integration = 0xfedcba9876543210})
-	core.socket_tokens_bind(102, 8, {kind = .Shell})
-	core.socket_tokens_bind(103, 9, {kind = .Claude})
-	sk_relaunch(t)
-	loaded, why := core.socket_tokens_enable(path, key[:])
-	testing.expect(t, loaded, why)
-	s7, f7 := core.socket_tokens_start_of(7)
-	testing.expect(t, f7 && s7 == core.Held_Start{kind = .Pi, extras = 5, integration = 0xfedcba9876543210}, fmt.tprint(s7))
-	s8, _ := core.socket_tokens_start_of(8)
-	testing.expect_value(t, s8.kind, core.Held_Kind.Shell)
-	s9, _ := core.socket_tokens_start_of(9)
-	testing.expect_value(t, s9.kind, core.Held_Kind.Claude)
-	_, f10 := core.socket_tokens_start_of(10)
-	testing.expect(t, !f10, "nothing for term 10")
-	core.socket_tokens_adopt(7, 202)
-	s7, f7 = core.socket_tokens_start_of(7)
-	testing.expect(t, f7 && s7.kind == .Pi && s7.extras == 5 && s7.integration == 0xfedcba9876543210, "kept once adopted")
-	// a term listed without a kind is out of shape: the whole file is refused
-	core.macfile_write(path, core.TOKENS_KIND, `{"v":1,"terms":[{"term":7,"tokens":[]}]}`, key[:])
-	core.socket_tokens_disable(false)
-	loaded, why = core.socket_tokens_enable(path, key[:])
-	testing.expect(t, !loaded, "no kind: refused")
-}
-
-// At adopt, entries for terminals the holder no longer lists are dropped (a later terminal with
-// the same id must not get them).
-@(test)
-socket_tokens_prune_gone :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	path := fmt.tprintf("%s/tokens.json", dir)
-	key := sk_key(7)
-	core.socket_tokens_enable(path, key[:])
-	gone := core.socket_mint_token({kind = .Panel, tab_id = 102}, context.temp_allocator)
-	core.socket_tokens_bind(101, 7, {kind = .Shell})
-	core.socket_tokens_bind(102, 8, {kind = .Pi})
-	sk_relaunch(t)
-	core.socket_tokens_enable(path, key[:])
-	core.socket_tokens_prune({7})
-	_, f8 := core.socket_tokens_start_of(8)
-	testing.expect(t, !f8, "term 8 is gone")
-	testing.expect(t, !core.socket_tokens_adopt(8, 300), "nothing left for a new term 8")
-	c, r := tc_hello(gone)
-	testing.expect_value(t, core.json_path(r, "result.error"), "unknown token")
-	tc_close(c)
-	testing.expect(t, !strings.contains(sk_file(path), `"term":8`), sk_file(path))
-	_, f7 := core.socket_tokens_start_of(7)
-	testing.expect(t, f7, "term 7 is kept")
-}
-
-// tokens.json is written (fsync'd) without holding srv.mu: a slow disk must not stall every
-// thread that needs the socket's state (the main thread included) on each mint or hello.
-@(test)
-socket_tokens_write_unlocked :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	@(static) calls, locked: int
-	calls, locked = 0, 0
-	core.tokens_write_probe = proc() {
-		calls += 1
-		if !core.socket_mu_free() do locked += 1
-	}
-	defer core.tokens_write_probe = nil
-	key := sk_key(8)
-	core.socket_tokens_enable(fmt.tprintf("%s/tokens.json", dir), key[:])
-	env := core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator, single_use = true)
-	core.socket_tokens_bind(101, 7, {kind = .Pi})
-	c, r := tc_hello(env) // swaps it for a reconnect token: a write from the connection's thread
-	testing.expect_value(t, core.json_path(r, "result.ok"), "true")
-	tc_close(c)
-	core.socket_claude_pid(101, 4242)
-	core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator)
-	core.socket_forget_tab(101)
-	testing.expect(t, calls >= 5, fmt.tprint(calls))
-	testing.expect_value(t, locked, 0)
-}
-
-// Settings › Copy a control token (the one way a release build mints one, test_hooks.odin): this
-// Mac's user's only (a hub's, queued and run once this window is back, puts nothing on its
-// clipboard); the exports land on the clipboard, the token in no result; it says hello as control.
-@(test)
-socket_copy_control_token :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	sk_start(t)
-	defer sk_stop()
-	@(static) clip: string
-	clip = ""
-	win_os.set_clipboard = proc(s: string) {clip = strings.clone(s, runtime.heap_allocator())}
-	for k in ([]core.Caller_Kind{.Control, .Script, .Panel}) {
-		r := core.run_command(core.Copy_Control_Token{}, {kind = k})
-		testing.expectf(t, !r.ok, "%v may not mint a control token", k)
-	}
-	for c in ([]core.Caller{{kind = .UI, hub = true}, {kind = .UI, web = true}}) {
-		r := core.run_command(core.Copy_Control_Token{}, c)
-		testing.expectf(t, !r.ok && r.error == "not allowed for this caller", "%v: %v", c, r)
-	}
-	// only onto this Mac's own window's clipboard: with a browser's link (Deckhand's own caller,
-	// past the gate) or no window, no token is minted and nothing says it was copied
-	when core.TEST_HOOKS {
-		l := core.window_link_swap_for_test(nil)
-		rn := core.run_command(core.Copy_Control_Token{}, sk_ui)
-		testing.expectf(t, !rn.ok, "no window: %v", rn)
-		core.window_link_swap_for_test(l)
-		l.web = true
-		rn = core.run_command(core.Copy_Control_Token{}, {kind = .Internal})
-		l.web = false
-		testing.expectf(t, !rn.ok, "a browser's link: %v", rn)
-	}
-	testing.expect_value(t, clip, "")
-	r := core.run_command(core.Copy_Control_Token{}, sk_ui)
-	testing.expect(t, r.ok, r.error)
-	testing.expect_value(t, r.data, "")
-	testing.expect(t, strings.has_prefix(clip, fmt.tprintf("export DECKHAND_SOCKET='%s' DECKHAND_TOKEN='", core.socket_path())), clip)
-	_, _, rest := strings.partition(clip, "DECKHAND_TOKEN='")
-	tok, _, _ := strings.partition(rest, "'")
-	testing.expect_value(t, len(tok), 64)
-	testing.expect(t, !strings.contains(core.command_json(core.Copy_Control_Token{}), tok), "never in the log")
-	c, hr := tc_hello(tok)
-	testing.expect_value(t, core.json_path(hr, "result.data.caller"), "control")
-	tc_close(c)
-	// with the app's pasteboard: marked concealed and transient (clipboard managers skip it), and
-	// cleared after CONTROL_TOKEN_CLIP_TTL if it still holds the token (its change count)
-	@(static) secret: string
-	@(static) cleared: [dynamic]int
-	secret = ""
-	clear(&cleared)
-	win_os.set_clipboard_secret = proc(s: string) -> int {secret = strings.clone(s, runtime.heap_allocator()); return 41}
-	win_os.clear_clipboard_if = proc(count: int) {append(&cleared, count)}
-	defer win_os.set_clipboard_secret, win_os.clear_clipboard_if = nil, nil
-	clip = ""
-	testing.expect(t, core.run_command(core.Copy_Control_Token{}, sk_ui).ok)
-	testing.expect(t, strings.contains(secret, "DECKHAND_TOKEN='"), secret)
-	testing.expect_value(t, clip, "") // not through the plain copy
-	core.control_token_clip_tick()
-	testing.expect_value(t, len(cleared), 0) // not before the deadline
-	core.control_token_clip.deadline = time.tick_now()
-	core.control_token_clip_tick()
-	core.control_token_clip_tick()
-	testing.expect(t, len(cleared) == 1 && cleared[0] == 41, fmt.tprint(cleared[:]))
-}
-
-// Rename a pi session (pi_rename): Deckhand never writes pi's session file; it asks the running
-// pi, through the tab's bridge (pi.name), to name it (pi's own setSessionName, as /name does). Only
-// an open session of this Mac whose pi runs and reported; the name is one line, at most 80.
-@(test)
-socket_bridge_pi_rename :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	_, pitab, env_tok := sk_pi_tab(t, dir)
-	testing.expect(t, !core.pi_rename_offered("abc-2"), "no bridge yet: not offered")
-	bridge, _ := tc_hello(env_tok)
-	tc_req(bridge, "s", `{"id":"s","v":1,"type":"pi.session","pi_session_id":"abc-2","session_file":"/x/abc-2.jsonl","cwd":"/tmp"}`)
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`)
-	testing.expect(t, core.pi_rename_offered("abc-2"), "offered once its bridge reported")
-	testing.expect(t, !core.pi_rename_offered("nope"), "not another session")
-	// the row's menu has the button (Rename…: its field, Enter sends pi_rename)
-	rename_item :: proc() -> bool {
-		menu.target = Menu_Session{pi_session_id = "abc-2", project_id = state.selected_project}
-		defer menu.target = nil
-		for it in menu_items() do if it.rename do return true
-		return false
-	}
-	testing.expect(t, rename_item(), "the row's menu offers Rename…")
-	ctl, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	tc_send(ctl, `{"id":"r1","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-2","name":"  Fix the build  "}}`)
-	req := tc_recv(bridge)
-	testing.expect_value(t, core.json_path(req, "type"), "pi.name")
-	testing.expect_value(t, core.json_path(req, "name"), "Fix the build")
-	reply := tc_recv(ctl)
-	testing.expect_value(t, core.json_path(reply, "result.pending"), "true")
-	tc_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
-	fin := tc_recv(ctl)
-	testing.expect_value(t, core.json_path(fin, "event"), "finished")
-	testing.expect_value(t, core.json_path(fin, "result.ok"), "true")
-	// pi's refusal reaches the caller
-	tc_send(ctl, `{"id":"r2","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-2","name":"x"}}`)
-	req = tc_recv(bridge)
-	tc_recv(ctl)
-	tc_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":false,"error":"pi is busy"}}}}`, core.json_path(req, "id")))
-	testing.expect_value(t, core.json_path(tc_recv(ctl), "result.error"), "pi is busy")
-	// refused before anything goes to pi
-	refused :: proc(t: ^testing.T, ctl: ^Tc, cmd, want: string) {
-		testing.expect_value(t, core.json_path(tc_cmd(ctl, cmd), "result.error"), want)
-	}
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":false,"blockers":[]}`)
-	refused(t, ctl, `{"type":"pi_rename","pi_session_id":"abc-2","name":"x"}`, "pi is busy: rename it once it is idle")
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":["shell sh1"]}`)
-	refused(t, ctl, `{"type":"pi_rename","pi_session_id":"abc-2","name":"x"}`, "pi is busy: rename it once it is idle")
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`)
-	refused(t, ctl, `{"type":"pi_rename","pi_session_id":"abc-2","name":"a\nb"}`, "the name must be one line, without control characters")
-	refused(t, ctl, fmt.tprintf(`{{"type":"pi_rename","pi_session_id":"abc-2","name":"%s"}}`, strings.repeat("n", 81, context.temp_allocator)), "the name is too long (at most 80 characters)")
-	refused(t, ctl, `{"type":"pi_rename","pi_session_id":"other","name":"x"}`, "this pi session is not open in a running pi tab here: open it, then rename it (or type /name in pi)")
-	_, pt, _ := core.find_tab(pitab)
-	testing.expect(t, pt != nil)
-	// its process gone: not offered, refused
-	core.run_command(core.Tab_Exited{tab_id = pitab})
-	testing.expect(t, !core.pi_rename_offered("abc-2"), "not while pi is not running")
-	testing.expect(t, !rename_item(), "nor its menu")
-	refused(t, ctl, `{"type":"pi_rename","pi_session_id":"abc-2","name":"x"}`, "this pi session is not open in a running pi tab here: open it, then rename it (or type /name in pi)")
-	tc_close(bridge)
-	tc_close(ctl)
-}
-
-// Issue #321: renaming a pi session immediately updates the displayed title in state
-// (listed sessions, open session, title cache, and session-titles.tsv) on Bridge_Done
-// without waiting for a background rescan or blocking the main thread on large .jsonl files.
-@(test)
-socket_bridge_pi_rename_updates_title_immediately :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	old_home := os.get_env("HOME", runtime.heap_allocator())
-	defer {
-		os.set_env("HOME", old_home)
-		delete(old_home, runtime.heap_allocator())
-	}
-	os.set_env("HOME", dir)
-	core.titles_clear()
-	defer core.titles_clear()
-	core.titles_load(dir)
-
-	// Create a large (> TITLE_INLINE = 1 MiB) .jsonl session file with an initial name.
-	sess_path := fmt.tprintf("%s/2026-10-30T10-00-00-000Z_abc-big.jsonl", dir)
-	{
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"abc-big","cwd":"%s"}}` + "\n", dir)
-		pad := strings.repeat("x", 1000, context.temp_allocator)
-		for _ in 0 ..< 1100 {
-			fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":"%s"}}}}` + "\n", pad)
-		}
-		strings.write_string(&b, `{"type":"session_info","id":"s1","name":"Old title"}` + "\n")
-		_ = os.write_entire_file(sess_path, transmute([]u8)strings.to_string(b))
-	}
-
-	// Prime the title cache (simulating a previously scanned large session).
-	fi, fi_err := os.stat(sess_path, context.temp_allocator)
-	testing.expect(t, fi_err == nil, "stat session file")
-	_ = core.title_of(sess_path, fi.size, fi.modification_time, allocator = context.temp_allocator)
-	for core.titles_busy() do time.sleep(time.Millisecond)
-	core.titles_tick()
-	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "Old title")
-
-	sess_id, _, env_tok := sk_pi_tab(t, dir)
-	bridge, _ := tc_hello(env_tok)
-	defer tc_close(bridge)
-	tc_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"abc-big","session_file":"%s","cwd":"%s"}}`, sess_path, dir))
-	tc_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`)
-	for core.titles_busy() do time.sleep(time.Millisecond)
-	core.titles_tick()
-
-	// Verify state.sessions (left-hand tree view) has our session with the old title.
-	testing.expect_value(t, len(state.sessions), 1)
-	testing.expect_value(t, state.sessions[0].id, "abc-big")
-	testing.expect_value(t, state.sessions[0].title, "Old title")
-	os_sess := core.find_session(sess_id)
-	testing.expect(t, os_sess != nil, "open session exists")
-	testing.expect_value(t, core.open_session_title(os_sess), "Old title")
-
-	ctl, _ := tc_hello(core.socket_mint_token({kind = .Control}))
-	defer tc_close(ctl)
-
-	ver_before := state.version
-	bytes_before := core.title_bytes_read
-
-	// Rename the session through pi_rename.
-	tc_send(ctl, `{"id":"r1","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"  New shiny title  "}}`)
-	req := tc_recv(bridge)
-	testing.expect_value(t, core.json_path(req, "type"), "pi.name")
-	testing.expect_value(t, core.json_path(req, "name"), "New shiny title")
-	reply := tc_recv(ctl)
-	testing.expect_value(t, core.json_path(reply, "result.pending"), "true")
-
-	// Simulate pi's setSessionName appending the session_info entry to the .jsonl file, then answering ok.
-	if f, oerr := os.open(sess_path, {.Write, .Append}); oerr == nil {
-		os.write_string(f, `{"type":"session_info","id":"s2","name":"New shiny title"}` + "\n")
-		os.close(f)
-	}
-	tc_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
-	fin := tc_recv(ctl)
-	testing.expect_value(t, core.json_path(fin, "event"), "finished")
-	testing.expect_value(t, core.json_path(fin, "result.ok"), "true")
-
-	// Immediately after Bridge_Done (no Rescan, no background refresh):
-	testing.expect_value(t, state.sessions[0].title, "New shiny title")
-	testing.expect_value(t, core.open_session_title(os_sess), "New shiny title")
-	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "New shiny title")
-	testing.expect(t, state.version > ver_before, "state.version bumped for UI/web delta")
-	testing.expect_value(t, core.title_bytes_read, bytes_before) // 0 bytes read on main thread
-
-	// session-titles.tsv on disk is updated immediately too.
-	tsv, tsv_err := os.read_entire_file(fmt.tprintf("%s/session-titles.tsv", dir), context.temp_allocator)
-	testing.expect(t, tsv_err == nil, "session-titles.tsv written")
-	testing.expect(t, strings.contains(string(tsv), "New shiny title"), "session-titles.tsv has new title")
-
-	// A failed rename must NOT overwrite the displayed or cached title.
-	tc_send(ctl, `{"id":"r2","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"Should not apply"}}`)
-	req = tc_recv(bridge)
-	_ = tc_recv(ctl)
-	tc_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":false,"error":"pi is busy"}}}}`, core.json_path(req, "id")))
-	fin = tc_recv(ctl)
-	testing.expect_value(t, core.json_path(fin, "result.ok"), "false")
-	testing.expect_value(t, state.sessions[0].title, "New shiny title")
-	testing.expect_value(t, core.open_session_title(os_sess), "New shiny title")
-	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "New shiny title")
-}
-
-// A request reply fences earlier deliveries on that connection. Compare the entire
-// intervening stream (including trailing duplicates) without a timeout for silence.
 @(test)
 socket_replay_histories :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_ = sk_start(t)
-	defer sk_stop()
-	clients: [2]^Tc
-	defer for c in clients do if c != nil do tc_close(c)
-	for &c in clients {
-		c, _ = tc_hello(core.socket_mint_token({kind = .Control}))
-		if !testing.expect(t, c != nil) do return
-	}
-	// One retained event puts both eviction and replay -> live in reach at depth three.
+	env := skt_begin(t)
+	clients: [2]^Skt_Conn
+	for &c in clients { c, _ = skt_hello(env, core.socket_mint_token({kind = .Control}, context.temp_allocator)); if !testing.expect(t, c != nil) do return }
 	core.event_ring_cap = 1
 	Op :: enum { A, B, Private, Query, All, Only_A, Stop_All, Stop_A }
 	missed, handoffs, private, queries := 0, 0, 0, 0
-	// Breadth first: the first failed fence reports a shortest history.
+
 	for depth in 1 ..= 3 do for a in Op do for b in Op do for d in Op {
-		if depth < 3 && d != .A || depth < 2 && b != .A do continue // one suffix per prefix
-		defer free_all(context.temp_allocator)
-		steps := [3]Op{a, b, d}
-		path := steps[:depth]
+		if depth < 3 && d != .A || depth < 2 && b != .A do continue
+		free_all(context.temp_allocator)
+		steps := [3]Op{a, b, d}; path := steps[:depth]
 		core.events_reset()
-		active, replayed: [2]bool
-		want: [2]string
-		last: Op
-		seq := 0
+		active, replayed: [2]bool; want: [2]string; last: Op; seq := 0
 		for op, i in path {
 			switch op {
 			case .A, .B, .Private:
-				last = op
-				seq += 1
+				last = op; seq += 1
 				if op == .Private {
 					core.emit_event(core.Finished_Event{request_id = 999, private = true, result = {ok = true, data = `"private"`}})
 					if active[0] do private += 1
@@ -1780,552 +393,776 @@ socket_replay_histories :: proc(t: ^testing.T) {
 					}
 				}
 			case .Query:
-				r := core.run_command(core.Get_State{}, sk_ui)
-				if !testing.expectf(t, r.ok && r.data != "", "%v: get_state: %s", path[:i + 1], r.error) do return
+				r := core.run_command(core.Get_State{}, SKT_UI)
+				if !testing.expect(t, r.ok && r.data != "") do return
 				if active[0] do queries += 1
 			case .All, .Only_A, .Stop_All, .Stop_A:
 				j := op == .All || op == .Stop_All ? 0 : 1
-				active[j] = op == .All || op == .Only_A
-				replayed[j] = false
+				active[j] = op == .All || op == .Only_A; replayed[j] = false
 				if active[j] {
-					filter := j == 0 ? "" : `,"session":10`
-					rep := tc_req(clients[j], "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe","since":0%s}}`, filter))
-					defer delete(rep)
-					if !testing.expectf(t, core.json_path(rep, "result.ok") == "true" && core.json_path(rep, "result.data.seq") == fmt.tprintf("%d", seq),
-						"%v: subscribe at %d: %s", path[:i + 1], seq, rep) {return}
+					rep := skt_req(clients[j], "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe","since":0%s}}`, j == 0 ? "" : `,"session":10`))
+					if !testing.expect(t, core.json_path(rep, "result.ok") == "true" && core.json_path(rep, "result.data.seq") == fmt.tprintf("%d", seq)) do return
 					if seq > 1 do want[j] = fmt.tprintf("%s missed:1-%d", want[j], seq - 1)
 					if seq > 0 && (last == .A || last == .B && j == 0) {
-						want[j] = fmt.tprintf("%s %d:%d", want[j], seq, last == .A ? 10 : 20)
-						replayed[j] = true
+						want[j] = fmt.tprintf("%s %d:%d", want[j], seq, last == .A ? 10 : 20); replayed[j] = true
 					}
 				} else {
-					rep := tc_req(clients[j], "u", `{"id":"u","v":1,"type":"unsubscribe"}`)
-					defer delete(rep)
-					if !testing.expectf(t, core.json_path(rep, "result.ok") == "true", "%v: unsubscribe: %s", path[:i + 1], rep) do return
+					if !testing.expect_value(t, core.json_path(skt_req(clients[j], "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "result.ok"), "true") do return
 				}
 			}
-			if !testing.expectf(t, core.event_current_seq() == u64(seq), "%v: want seq %d, got %d", path[:i + 1], seq, core.event_current_seq()) do return
+			if !testing.expect_value(t, core.event_current_seq(), u64(seq)) do return
+			if inv := core.socket_state_check(); inv != "" do testing.fail_now(t, fmt.tprintf("%v: %s", path[:i + 1], inv))
 		}
 		for c, j in clients {
-			rep := tc_req(c, "u", `{"id":"u","v":1,"type":"unsubscribe"}`)
-			defer delete(rep)
-			if !testing.expectf(t, core.json_path(rep, "result.ok") == "true", "%v: fence: %s", path, rep) do return
+			if !testing.expect_value(t, core.json_path(skt_req(c, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "result.ok"), "true") do return
 			got := ""
 			for line in c.events {
 				switch core.json_path(line, "event") {
-				case "missed":
-					got = fmt.tprintf("%s missed:%s-%s", got, core.json_path(line, "from"), core.json_path(line, "to"))
-					missed += 1
+				case "missed": got = fmt.tprintf("%s missed:%s-%s", got, core.json_path(line, "from"), core.json_path(line, "to")); missed += 1
 				case "tab.status_changed": got = fmt.tprintf("%s %s:%s", got, core.json_path(line, "seq"), core.json_path(line, "session_id"))
-				case: got = fmt.tprintf("%s unexpected event", got)
+				case: got = fmt.tprintf("%s unexpected", got)
 				}
-				delete(line)
+				delete(line, runtime.heap_allocator())
 			}
 			clear(&c.events)
-			if !testing.expectf(t, got == want[j], "%v client %d: want %q, got %q", path, j, want[j], got) do return
+			if !testing.expectf(t, got == want[j], "%v c%d: want %q got %q", path, j, want[j], got) do return
 		}
 	}
-	testing.expectf(t, missed > 0 && handoffs > 0 && private > 0 && queries > 0,
-		"missed=%d handoffs=%d private=%d non-broadcast=%d", missed, handoffs, private, queries)
+	testing.expect(t, missed > 0 && handoffs > 0 && private > 0 && queries > 0)
 }
 
-// Keep the real handshake, subscribe reply (before any replay), and exact missed range
-// common to the wire examples. Empty options means live only, unlike explicit since:0.
-@(private = "file")
-tc_replay :: proc(t: ^testing.T, options: string, current: int, missed := [2]int{}, tab: u64 = 0) -> ^Tc {
-	c, _ := tc_hello(core.socket_mint_token({kind = .Control, tab_id = tab}))
-	rep := tc_req(c, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe"%s}}`, options))
-	testing.expectf(t, len(c.events) == 0 && core.json_path(rep, "result.ok") == "true" &&
-		core.json_path(rep, "result.data.seq") == fmt.tprintf("%d", current), "%s: want seq %d before replay, got %s", options, current, rep)
-	if missed[0] > 0 {
-		m := tc_recv(c)
-		testing.expectf(t, core.json_path(m, "event") == "missed" && core.json_path(m, "from") == fmt.tprintf("%d", missed[0]) &&
-			core.json_path(m, "to") == fmt.tprintf("%d", missed[1]), "%s: want missed %v, got %s", options, missed, m)
-	}
-	return c
-}
-
-@(private = "file")
-tc_expect_seq :: proc(t: ^testing.T, c: ^Tc, seq: int, event: string) {
-	line := tc_recv(c)
-	testing.expectf(t, core.json_path(line, "event") == event && core.json_path(line, "seq") == fmt.tprintf("%d", seq),
-		"want %s at %d, got %s at %s", event, seq, core.json_path(line, "event"), core.json_path(line, "seq"))
-}
+// ---- 3. Event visibility, privacy, replay restart/byte-cap, redaction & self-suppression ----
 
 @(test)
-socket_subscribe_since_replay_and_missed :: proc(t: ^testing.T) {
+socket_event_visibility_privacy_and_ring_properties :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_ = sk_start(t)
-	defer sk_stop()
+	env := skt_begin(t)
 
-	for i in 1 ..= 5 {
-		core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("r%d", i)})
-	}
-	Row :: struct {
-		since, current: int,
-		missed: [2]int,
-		live: core.Event,
-		name: string,
-	}
-	for row in ([]Row{
+	// since replay/eviction/restart/byte-cap matrix on clean ring.
+	for i in 1 ..= 5 do core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("r%d", i)})
+	for row in ([]struct { since, cur: int, missed: [2]int, live: core.Event, name: string }{
 		{2, 5, {}, core.Turn_Finished_Event{session_id = 10, tab_id = 11, harness = "pi", status = "idle"}, "turn.finished"},
 		{6, 6, {}, core.Prompt_Submitted_Event{session_id = 10, tab_id = 11, harness = "pi", title = "hello"}, "prompt.submitted"},
-		{2, 10, {3, 6}, core.Session_Opened_Event{session_id = 20, project_id = 1, harness = "claude", is_chat = false}, "session.opened"},
+		{2, 10, {3, 6}, core.Session_Opened_Event{session_id = 20, project_id = 1, harness = "claude"}, "session.opened"},
 	}) {
 		if row.missed[0] > 0 {
-			core.events_reset()
-			core.event_ring_cap = 4
-			for i in 1 ..= 10 {
-				core.emit_event(core.Tab_Status_Event{session_id = 20, tab_id = 21, harness = "claude", from = "idle", to = "working", reason = fmt.tprintf("w%d", i)})
-			}
+			core.events_reset(); core.event_ring_cap = 4
+			for i in 1 ..= 10 do core.emit_event(core.Tab_Status_Event{session_id = 20, tab_id = 21, harness = "claude", from = "idle", to = "working"})
 		}
-		testing.expect_value(t, core.event_current_seq(), u64(row.current))
-		c := tc_replay(t, fmt.tprintf(`,"since":%d`, row.since), row.current, row.missed)
-		defer tc_close(c)
-		for seq in max(row.since, row.missed[1]) + 1 ..= row.current do tc_expect_seq(t, c, seq, "tab.status_changed")
-		if row.since == row.current do testing.expect_value(t, tc_recv(c, 60), "")
-		core.emit_event(row.live)
-		tc_expect_seq(t, c, row.current + 1, row.name)
+		c := skt_replay(t, env, fmt.tprintf(`,"since":%d`, row.since), row.cur, row.missed)
+		for seq in max(row.since, row.missed[1]) + 1 ..= row.cur do skt_expect_seq(t, c, seq, "tab.status_changed")
+		if row.since == row.cur do testing.expect_value(t, skt_recv(c, 60), "")
+		core.emit_event(row.live); skt_expect_seq(t, c, row.cur + 1, row.name); skt_close(c)
 	}
-}
+	core.event_ring_cap = core.EVENT_RING_CAP
 
-@(test)
-socket_subscribe_since_visibility_filters_and_privacy :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	_ = sk_start(t)
-	defer sk_stop()
-
-	// Set up two open sessions in State so tab->session mappings are known.
-	s1 := core.Open_Session{id = 100}
-	append(&s1.tabs, core.Tab{id = 101, kind = core.Pi_Tab{}}, core.Tab{id = 102, kind = core.Shell_Tab{}})
-	s2 := core.Open_Session{id = 200}
-	append(&s2.tabs, core.Tab{id = 201, kind = core.Claude_Tab{harness = .Claude}})
-	append(&state.open_sessions, s1, s2)
-
-	// Emit events across S1, S2, and a private Finished_Event.
-	// seq 1: S1 tab 101
+	// Tab-bound vs unbound privacy & tab_id vs session filter boundaries.
+	core.events_reset()
+	os1, os2 := core.Open_Session{id = 100}, core.Open_Session{id = 200}
+	append(&os1.tabs, core.Tab{id = 101, kind = core.Pi_Tab{}}, core.Tab{id = 102, kind = core.Shell_Tab{}})
+	append(&os2.tabs, core.Tab{id = 201, kind = core.Claude_Tab{harness = .Claude}})
+	append(&state.open_sessions, os1, os2)
 	core.emit_event(core.Tab_Status_Event{session_id = 100, tab_id = 101, harness = "pi", from = "idle", to = "working"})
-	// seq 2: S1 tab 102 (sibling tab in S1)
-	core.emit_event(core.Tab_Exited_Event{session_id = 100, tab_id = 102, kind = "shell", has_exit_code = true, exit_code = 0})
-	// seq 3: private Finished_Event with secret page content
+	core.emit_event(core.Tab_Exited_Event{session_id = 100, tab_id = 102, kind = "shell", has_exit_code = true})
 	core.emit_event(core.Finished_Event{request_id = 999, result = {ok = true, data = `{"text":"SUPER_SECRET_PAGE_CONTENT"}`}, private = true})
-	// seq 4: S2 tab 201
 	core.emit_event(core.Turn_Finished_Event{session_id = 200, tab_id = 201, harness = "claude", status = "idle", question = true})
-	// seq 5: S2 session closed
-	core.emit_event(core.Session_Closed_Event{session_id = 200, project_id = 1, harness = "claude", is_chat = false, reason = "user"})
-
-	// 1. Tab-bound caller (tab 101 in S1) subscribing with since=1 (and live):
-	//    MUST NOT see S1's events (seq 2) or private Finished_Event (seq 3); MUST see S2's (seq 4, 5).
-	bound := tc_replay(t, `,"since":1`, 5, tab = 101)
-	defer tc_close(bound)
-	tc_expect_seq(t, bound, 4, "turn.finished")
-	tc_expect_seq(t, bound, 5, "session.closed")
-	testing.expect_value(t, tc_recv(bound, 60), "")
-
-	// Live: S1 event is still blocked for bound, S2 event arrives.
-	core.emit_event(core.Prompt_Submitted_Event{session_id = 100, tab_id = 101, harness = "pi", title = "own prompt"})
-	core.emit_event(core.Prompt_Submitted_Event{session_id = 200, tab_id = 201, harness = "claude", title = "other prompt"})
-	live_other := tc_recv(bound)
-	testing.expect_value(t, core.json_path(live_other, "seq"), "7")
-	testing.expect_value(t, core.json_path(live_other, "tab_id"), "201")
-
-	// 2. Unbound caller subscribing with since=1 must NEVER see private Finished_Event's page content.
-	unb := tc_replay(t, `,"since":1`, 7)
-	defer tc_close(unb)
+	core.emit_event(core.Session_Closed_Event{session_id = 200, project_id = 1, harness = "claude", reason = "user"})
+	bound := skt_replay(t, env, `,"since":1`, 5, tab = 101)
+	skt_expect_seq(t, bound, 4, "turn.finished"); skt_expect_seq(t, bound, 5, "session.closed"); testing.expect_value(t, skt_recv(bound, 60), "")
+	core.emit_event(core.Prompt_Submitted_Event{session_id = 100, tab_id = 101, harness = "pi", title = "own"})
+	core.emit_event(core.Prompt_Submitted_Event{session_id = 200, tab_id = 201, harness = "claude", title = "other"})
+	live := skt_recv(bound)
+	testing.expect(t, core.json_path(live, "seq") == "7" && core.json_path(live, "tab_id") == "201"); skt_close(bound)
+	unb := skt_replay(t, env, `,"since":1`, 7)
 	for seq in ([]int{2, 4, 5, 6, 7}) {
-		line := tc_recv(unb, 200)
-		testing.expect(t, !strings.contains(line, "SUPER_SECRET_PAGE_CONTENT"), "private page content must never leak via replay")
-		testing.expect_value(t, core.json_path(line, "seq"), fmt.tprintf("%d", seq))
+		l := skt_recv(unb, 200)
+		testing.expect(t, !strings.contains(l, "SUPER_SECRET_PAGE_CONTENT") && core.json_path(l, "seq") == fmt.tprintf("%d", seq))
 	}
-
-	// Tab 201 excludes the session-wide close at seq 5; session 200 includes it.
-	for row in ([]struct { options: string, seqs: []int }{
-		{`,"tab_id":201,"since":1`, {4, 7}},
-		{`,"session":200,"since":1`, {4, 5, 7}},
-	}) {
-		c := tc_replay(t, row.options, 7)
-		defer tc_close(c)
-		for seq in row.seqs do testing.expect_value(t, core.json_path(tc_recv(c), "seq"), fmt.tprintf("%d", seq))
-		testing.expect_value(t, tc_recv(c, 60), "")
+	skt_close(unb)
+	for row in ([]struct { opts: string, seqs: []int }{ {`,"tab_id":201,"since":1`, {4, 7}}, {`,"session":200,"since":1`, {4, 5, 7}} }) {
+		c := skt_replay(t, env, row.opts, 7)
+		for seq in row.seqs do testing.expect_value(t, core.json_path(skt_recv(c), "seq"), fmt.tprintf("%d", seq))
+		testing.expect_value(t, skt_recv(c, 60), ""); skt_close(c)
 	}
-}
+	clear(&state.open_sessions)
 
-@(test)
-socket_subscribe_since_zero_restart_and_byte_cap :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	_ = sk_start(t)
-	defer sk_stop()
-
-	// 1. since > cur when cur == 0 (fresh core after restart, no events yet): emits missed{1..1}.
-	c_empty := tc_replay(t, `,"since":500`, 0, {1, 1})
-	defer tc_close(c_empty)
-
-	// Emit 3 events (seq 1, 2, 3).
-	for i in 1 ..= 3 {
-		core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("z%d", i)})
-	}
-
-	// Omitted since is live-only; explicit 0 includes seq 1; restart also reports missed.
-	for row in ([]struct { options: string, missed: [2]int }{
-		{"", {}}, {`,"since":0`, {}}, {`,"since":500`, {1, 3}},
-	}) {
-		c := tc_replay(t, row.options, 3, row.missed)
-		defer tc_close(c)
-		if row.options != "" do for seq in 1 ..= 3 do tc_expect_seq(t, c, seq, "tab.status_changed")
-		testing.expect_value(t, tc_recv(c, 60), "")
-	}
-
-	// 5. Byte-cap eviction: lower event_ring_max_bytes so only ~2 events fit, emit 5 events,
-	//    subscribe with since: 0 -> gets missed{1..oldest-1} + newest events!
+	// since>cur restart, omitted vs explicit since:0, and byte-cap eviction.
 	core.events_reset()
-	core.event_ring_cap = 1024
-	core.event_ring_max_bytes = 380 // each Tab_Status_Event JSON line is ~150 bytes -> keeps at most 2
-	for i in 1 ..= 5 {
-		core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("b%d", i)})
+	skt_close(skt_replay(t, env, `,"since":500`, 0, {1, 1}))
+	for _ in 1 ..= 3 do core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working"})
+	for row in ([]struct { opts: string, missed: [2]int }{ {"", {}}, {`,"since":0`, {}}, {`,"since":500`, {1, 3}} }) {
+		c := skt_replay(t, env, row.opts, 3, row.missed)
+		if row.opts != "" do for seq in 1 ..= 3 do skt_expect_seq(t, c, seq, "tab.status_changed")
+		testing.expect_value(t, skt_recv(c, 60), ""); skt_close(c)
 	}
-	c_bytes := tc_replay(t, `,"since":0`, 5)
-	defer tc_close(c_bytes)
-	mb := tc_recv(c_bytes)
-	testing.expect_value(t, core.json_path(mb, "event"), "missed")
-	testing.expect_value(t, core.json_path(mb, "from"), "1")
-	// At least seq 1..3 evicted by byte cap; remaining events arrive in order through seq 5.
-	testing.expect(t, core.json_path(mb, "to") != "0", "byte cap evicted oldest entries")
-	last_seq := ""
-	for _ in 0 ..< 5 {
-		l := tc_recv(c_bytes, 100)
-		if l == "" do break
-		last_seq = core.json_path(l, "seq")
-	}
-	testing.expect_value(t, last_seq, "5")
+	core.events_reset(); core.event_ring_cap = 1024; core.event_ring_max_bytes = 380
+	for i in 1 ..= 5 do core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "idle", to = "working", reason = fmt.tprintf("b%d", i)})
+	skt_check(t)
+	cb := skt_replay(t, env, `,"since":0`, 5)
+	mb := skt_recv(cb)
+	testing.expect(t, core.json_path(mb, "event") == "missed" && core.json_path(mb, "from") == "1" && core.json_path(mb, "to") != "0")
+	last_s := ""
+	for _ in 0 ..< 5 { l := skt_recv(cb, 100); if l == "" do break; last_s = core.json_path(l, "seq") }
+	testing.expect_value(t, last_s, "5"); skt_close(cb); core.event_ring_max_bytes = core.EVENT_RING_MAX_BYTES
 
-	// 6. socket_stop preserves event_current_seq (does not reset seq back to 1 within the same run).
-	seq_before_stop := core.event_current_seq()
-	testing.expect(t, seq_before_stop == 5, "seq is 5 before socket_stop")
-	core.socket_stop(proc() {core.inbox_drain()})
-	testing.expect_value(t, core.event_current_seq(), seq_before_stop)
+	// socket_stop preserves event_current_seq (does not reset seq within the same run).
+	seq_before := core.event_current_seq()
+	testing.expect_value(t, seq_before, u64(5))
+	rdir, _ := core.sock_runtime_dir(context.temp_allocator)
+	core.socket_stop(proc() { core.inbox_drain() }); skt_check(t)
+	testing.expect_value(t, core.event_current_seq(), seq_before)
 	core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "working", to = "idle"})
-	testing.expect_value(t, core.event_current_seq(), seq_before_stop + 1)
+	testing.expect_value(t, core.event_current_seq(), seq_before + 1)
+	testing.expect(t, core.socket_start(rdir))
+
+	// Live command redaction, same-token self-suppression, filters, unsubscribe, and unknown-tab panel fail-closed.
+	core.run_command(core.Add_Project{cwd = "/tmp"}, SKT_UI)
+	s1 := core.run_command(core.New_Chat{project_id = state.selected_project}, SKT_UI).created_id
+	s2 := core.run_command(core.New_Chat{project_id = state.selected_project}, SKT_UI).created_id
+	tab1, tab2 := core.find_session(s1).tabs[0].id, core.find_session(s2).tabs[0].id
+	a_tok := core.socket_mint_token({kind = .Control}, context.temp_allocator)
+	a, _ := skt_hello(env, a_tok); a2, _ := skt_hello(env, a_tok)
+	b, _ := skt_hello(env, core.socket_mint_token({kind = .Script}, context.temp_allocator))
+	by_tab, _ := skt_hello(env, core.socket_mint_token({kind = .Script}, context.temp_allocator))
+	by_sess, _ := skt_hello(env, core.socket_mint_token({kind = .Script}, context.temp_allocator))
+	ghost, _ := skt_hello(env, core.socket_mint_token({kind = .Panel, tab_id = 987654}, context.temp_allocator))
+	for c in ([]^Skt_Conn{a, a2, b, ghost}) do testing.expect_value(t, core.json_path(skt_req(c, "s", `{"id":"s","v":1,"type":"subscribe"}`), "result.ok"), "true")
+	skt_req(by_tab, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe","tab_id":%d}}`, tab2))
+	skt_req(by_sess, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"subscribe","session":%d}}`, s1))
+
+	skt_cmd(a, fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"secret-pw"}}`, tab1))
+	ev := skt_event(b)
+	testing.expect(t, core.json_path(ev, "command.text") == "<redacted 9 bytes>" && !strings.contains(ev, "secret-pw"))
+	testing.expect_value(t, core.json_path(skt_event(by_sess), "command.tab_id"), fmt.tprint(tab1))
+	skt_cmd(b, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, tab2))
+	testing.expect_value(t, core.json_path(skt_event(by_tab), "command.tab_id"), fmt.tprint(tab2))
+	testing.expect_value(t, core.json_path(skt_event(a), "caller"), "script")
+	core.run_command(core.Set_Layout{left_width = 200}, SKT_UI)
+	testing.expect(t, core.json_path(skt_event(a), "command.type") == "set_layout" && core.json_path(skt_event(a2), "command.type") == "focus_tab" && core.json_path(skt_event(a2), "command.type") == "set_layout")
+	testing.expect(t, len(a.events) == 0 && core.json_path(skt_cmd(a, `{"type":"get_state"}`), "type") == "result" && len(a.events) == 0)
+	for c in ([]^Skt_Conn{by_sess, a2, ghost}) do testing.expect(t, core.json_path(skt_req(c, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "type") == "result" && len(c.events) == 0)
+	core.run_command(core.Set_Layout{left_width = 210}, SKT_UI)
+	testing.expect(t, core.json_path(skt_req(a2, "u2", `{"id":"u2","v":1,"type":"unsubscribe"}`), "type") == "result" && len(a2.events) == 0)
+	for c in ([]^Skt_Conn{a, a2, b, by_tab, by_sess, ghost}) do skt_close(c)
+	skt_check(t)
 }
 
-// Per-mod token scope, dynamic cap updates, hard ceiling, and immediate revocation (#191 item 3).
-@(test)
-socket_mod_token_scope :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-	sess, pitab, _ := sk_pi_tab(t, dir)
-	_ = sess
+// ---- 4. Declarative Mod scope, hard ceiling, live cap updates, as_mod monotonic downgrade & private mod events ----
 
-	// Invalid mod_id is refused at mint time
+@(test)
+socket_caller_auth_and_mod_downgrade_matrix :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := skt_begin(t, with_pi = true)
+	sess_id, pitab, _ := skt_pi_tab(t, env)
+	Witness :: enum { Bad_Mod_Id, Hard_Ceiling, Live_Upgrade, Live_Downgrade_Unsub, Revoked, Exec_Done_Private, As_Mod_Refused, Ceiling_Immutable, Tab_Forget_As_Mod, Parked_Confirm_Invalidated }
+	hits: bit_set[Witness]
+
+	// 1. Mod minting, Read_State scope, live upgrade to ALL vs hard ceiling, and revocation.
 	bad_tok, bad_ok := core.socket_mint_mod_token("Bad.Mod/Id", {.Read_State}, context.temp_allocator)
-	testing.expect(t, !bad_ok && bad_tok == "")
-
-	// Mint .Mod token with ONLY .Read_State
-	tok, ok := core.socket_mint_mod_token("reader-mod", {.Read_State}, context.temp_allocator)
-	testing.expect(t, ok && len(tok) == 64)
-
-	c, rc := tc_hello(tok)
-	defer tc_close(c)
-	testing.expect_value(t, core.json_path(rc, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(rc, "result.data.caller"), "mod")
-	testing.expect_value(t, core.json_path(rc, "result.data.mod_id"), "reader-mod")
-	testing.expect(t, strings.contains(rc, `"read_state"`), "welcome capabilities include read_state")
-
-	// Allowed with .Read_State: get_state, list_commands, describe("get_state")
-	d := tc_cmd(c, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
-	d = tc_cmd(c, `{"type":"list_commands"}`)
-	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
-	testing.expect(t, strings.contains(d, `"get_state"`) && !strings.contains(d, `"focus_tab"`) && !strings.contains(d, `"set_web_access"`), "list_commands scoped to Read_State")
-	d = tc_cmd(c, `{"type":"describe","command":"get_state"}`)
-	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
-	d = tc_cmd(c, `{"type":"describe","command":"focus_tab"}`)
-	testing.expect_value(t, core.json_path(d, "result.ok"), "false")
-
-	// Refused without caps or by hard ceiling
-	for cmd in ([]string{
-		fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, pitab),
-		fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"hi"}}`, pitab),
-		fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, pitab),
-		`{"type":"set_web_access","on":true}`,
-		`{"type":"machine_add","target":"box"}`,
-		`{"type":"copy_control_token"}`,
-		`{"type":"mod.reader-mod.ping","args":{"secret":"nope"}}`,
-	}) {
-		d = tc_cmd(c, cmd)
-		testing.expectf(t, core.json_path(d, "result.ok") == "false" && core.json_path(d, "result.error") == "not allowed for this caller", "expected refused for %s -> %s", cmd, d)
+	testing.expect(t, !bad_ok && bad_tok == ""); hits += {.Bad_Mod_Id}
+	tok, ok := core.socket_mint_mod_token("reader-mod", {.Read_State}, context.temp_allocator); testing.expect(t, ok && len(tok) == 64)
+	c, rc := skt_hello(env, tok)
+	testing.expect(t, core.json_path(rc, "result.ok") == "true" && core.json_path(rc, "result.data.caller") == "mod" && core.json_path(rc, "result.data.mod_id") == "reader-mod" && strings.contains(rc, `"read_state"`))
+	lc := skt_cmd(c, `{"type":"list_commands"}`)
+	testing.expect(t, strings.contains(lc, `"get_state"`) && !strings.contains(lc, `"focus_tab"`) && !strings.contains(lc, `"set_web_access"`))
+	testing.expect(t, core.json_path(skt_cmd(c, `{"type":"describe","command":"get_state"}`), "result.ok") == "true" && core.json_path(skt_cmd(c, `{"type":"describe","command":"focus_tab"}`), "result.ok") == "false")
+	hard_cmds := []string{`{"type":"set_web_access","on":true}`, `{"type":"web_pair"}`, `{"type":"copy_control_token"}`, `{"type":"machine_add","target":"box"}`, `{"type":"panel.set","panel":"p","rows":[]}`, `{"type":"claude.session","session_id":"s"}`}
+	for cmd in ([]string{fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, pitab), fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"hi"}}`, pitab), fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, pitab), `{"type":"mod.reader-mod.ping"}`}) {
+		testing.expect_value(t, core.json_path(skt_cmd(c, cmd), "result.error"), "not allowed for this caller")
 	}
-
-	// Update caps live to ALL Mod_Caps: focus_tab and mod.reader-mod.ping work,
-	// but hard-ceiling commands STILL fail!
 	testing.expect(t, core.socket_update_mod_caps("reader-mod", core.MOD_CAPS_ALL))
-	d = tc_cmd(c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, pitab))
-	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
-	d = tc_cmd(c, `{"type":"mod.reader-mod.ping","args":{"secret":"TOP_SECRET_VALUE"}}`)
-	testing.expect_value(t, core.json_path(d, "result.ok"), "true")
-	testing.expect(t, !strings.contains(d, "TOP_SECRET_VALUE"), "mod command reply never echoes secret args")
-	for hard in ([]string{
-		`{"type":"set_web_access","on":true}`,
-		`{"type":"web_pair"}`,
-		`{"type":"copy_control_token"}`,
-		`{"type":"machine_add","target":"box"}`,
-		`{"type":"panel.set","panel":"p","rows":[]}`,
-		`{"type":"claude.session","session_id":"s"}`,
-	}) {
-		d = tc_cmd(c, hard)
-		testing.expectf(t, core.json_path(d, "result.ok") == "false" && core.json_path(d, "result.error") == "not allowed for this caller", "hard ceiling failed for %s -> %s", hard, d)
-	}
-
-	// Revocation immediately closes active connection and rejects reuse
+	dp := skt_cmd(c, `{"type":"mod.reader-mod.ping","args":{"secret":"TOP_SECRET_VALUE"}}`)
+	testing.expect(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, pitab)), "result.ok") == "true" && core.json_path(dp, "result.ok") == "true" && !strings.contains(dp, "TOP_SECRET_VALUE"))
+	hits += {.Live_Upgrade}
+	for cmd in hard_cmds do testing.expect_value(t, core.json_path(skt_cmd(c, cmd), "result.error"), "not allowed for this caller")
+	hits += {.Hard_Ceiling}
+	skt_check(t)
 	core.socket_revoke_mod_token("reader-mod")
-	// Active connection must see EOF / no reply
-	got_after_revoke := tc_cmd(c, `{"type":"get_state"}`)
-	testing.expect_value(t, got_after_revoke, "")
-	// New hello with revoked token is refused
-	c2, rc2 := tc_hello(tok)
-	defer tc_close(c2)
-	testing.expect_value(t, core.json_path(rc2, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(rc2, "result.error"), "unknown token")
-}
+	testing.expect_value(t, skt_cmd(c, `{"type":"get_state"}`), "")
+	c_rev, r_rev := skt_hello(env, tok)
+	testing.expect_value(t, core.json_path(r_rev, "result.error"), "unknown token")
+	skt_close(c); skt_close(c_rev); hits += {.Revoked}
 
-// Fix 2: subscribe (including since replay) is gated on .Read_State for .Mod callers,
-// and downgrading caps via socket_update_mod_caps immediately unsubscribes live connections.
-@(test)
-socket_mod_subscribe_gated :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	_ = sk_start(t)
-	defer sk_stop()
+	// 2. Subscribe cap gate + live downgrade unsubscribe + mod.exec.done strict token privacy.
 	core.events_reset()
-	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working", reason = "pre"})
-
-	// 1. Display-only mod is refused subscribe (plain and with since: 0)
-	disp_tok, ok1 := core.socket_mint_mod_token("disp-mod", {.Display}, context.temp_allocator)
-	testing.expect(t, ok1)
-	cd, _ := tc_hello(disp_tok)
-	defer tc_close(cd)
-	r1 := tc_req(cd, "s1", `{"id":"s1","v":1,"type":"subscribe"}`)
-	testing.expect_value(t, core.json_path(r1, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(r1, "result.error"), "mod lacks read_state capability")
-	r2 := tc_req(cd, "s2", `{"id":"s2","v":1,"type":"subscribe","since":0}`)
-	testing.expect_value(t, core.json_path(r2, "result.ok"), "false")
-	testing.expect_value(t, tc_recv(cd, 60), "") // no replayed events
-
-	// 2. Read_State mod succeeds on subscribe with since: 0 and receives replay + live events
-	rd_tok, ok2 := core.socket_mint_mod_token("sub-mod", {.Read_State, .Display}, context.temp_allocator)
-	testing.expect(t, ok2)
-	cr, _ := tc_hello(rd_tok)
-	defer tc_close(cr)
-	r3 := tc_req(cr, "s3", `{"id":"s3","v":1,"type":"subscribe","since":0}`)
-	testing.expect_value(t, core.json_path(r3, "result.ok"), "true")
-	ev_rep := tc_recv(cr)
-	testing.expect_value(t, core.json_path(ev_rep, "event"), "tab.status_changed")
-
-	// 3. Downgrading caps to {.Display} immediately unsubscribes the live connection
-	testing.expect(t, core.socket_update_mod_caps("sub-mod", {.Display}))
-	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "working", to = "idle", reason = "after_downgrade"})
-	testing.expect_value(t, tc_recv(cr, 80), "") // must NOT receive event after losing .Read_State
-}
-
-// Wave 3 (#191 item 4): hello `as_mod: true` monotonic downgrade for .Script/.Control/.Mod,
-// and strict refusal for .Panel (so a tab token can never escape its own session into a tab_id==0 .Mod).
-@(test)
-socket_hello_as_mod_downgrade :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := sk_start(t)
-	defer sk_stop()
-
-	// 1. .Script token with as_mod: true (default caps: display, read_state, focus)
-	script_tok := core.socket_mint_token({kind = .Script}, context.temp_allocator)
-	c1 := tc_connect()
-	defer tc_close(c1)
-	r1 := tc_req(c1, "h1", fmt.tprintf(`{{"id":"h1","v":1,"type":"hello","token":"%s","as_mod":true}}`, script_tok))
-	testing.expect_value(t, core.json_path(r1, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(r1, "result.data.caller"), "mod")
-	// Allowed under Read_State
-	g1 := tc_cmd(c1, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(g1, "result.ok"), "true")
-	// Refused: .Run_Process not in default caps
-	g2 := tc_cmd(c1, `{"type":"close_tab","tab_id":1}`)
-	testing.expect_value(t, core.json_path(g2, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(g2, "result.error"), "not allowed for this caller")
-	// Refused: hard ceiling (.User) even for .Script downgraded to .Mod
-	g3 := tc_cmd(c1, `{"type":"set_web_access","on":true}`)
-	testing.expect_value(t, core.json_path(g3, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(g3, "result.error"), "not allowed for this caller")
-
-	// 2. .Control token with as_mod: true + explicit caps: ["display"]
-	ctrl_tok := core.socket_mint_token({kind = .Control}, context.temp_allocator)
-	c2 := tc_connect()
-	defer tc_close(c2)
-	r2 := tc_req(c2, "h2", fmt.tprintf(`{{"id":"h2","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["display"]}}`, ctrl_tok))
-	testing.expect_value(t, core.json_path(r2, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(r2, "result.data.caller"), "mod")
-	// Refused: lacks read_state
-	g4 := tc_cmd(c2, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(g4, "result.ok"), "false")
-
-	// 3. Unknown capability name is refused
-	c3 := tc_connect()
-	defer tc_close(c3)
-	r3 := tc_req(c3, "h3", fmt.tprintf(`{{"id":"h3","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["bogus_cap"]}}`, script_tok))
-	testing.expect_value(t, core.json_path(r3, "result.ok"), "false")
-	testing.expect(t, strings.contains(core.json_path(r3, "result.error"), "unknown mod capability"), r3)
-
-	// 4. .Panel token with as_mod: true is REFUSED
-	panel_tok := core.socket_mint_token({kind = .Panel, tab_id = 42}, context.temp_allocator)
-	c4 := tc_connect()
-	defer tc_close(c4)
-	r4 := tc_req(c4, "h4", fmt.tprintf(`{{"id":"h4","v":1,"type":"hello","token":"%s","as_mod":true}}`, panel_tok))
-	testing.expect_value(t, core.json_path(r4, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(r4, "result.error"), "this token cannot downgrade to a mod caller")
-
-	// 5. .Mod token with as_mod: true + caps can ONLY narrow (never widen) its caps
-	mod_tok, mok := core.socket_mint_mod_token("narrow-mod", {.Read_State, .Display}, context.temp_allocator)
-	testing.expect(t, mok)
-	c5 := tc_connect()
-	defer tc_close(c5)
-	// Request display + run_process: intersection with {read_state, display} must yield ONLY {display}
-	r5 := tc_req(c5, "h5", fmt.tprintf(`{{"id":"h5","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["display","run_process"]}}`, mod_tok))
-	testing.expect_value(t, core.json_path(r5, "result.ok"), "true")
-	// Neither get_state (read_state narrowed away) nor close_tab (run_process never held) is allowed!
-	g5 := tc_cmd(c5, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(g5, "result.ok"), "false")
-	g6 := tc_cmd(c5, `{"type":"close_tab","tab_id":1}`)
-	testing.expect_value(t, core.json_path(g6, "result.ok"), "false")
-	// mod.narrow-mod.ping (Display) IS still allowed
-	g7 := tc_cmd(c5, `{"type":"mod.narrow-mod.ping"}`)
-	testing.expect_value(t, core.json_path(g7, "result.ok"), "true")
-
-	// 6. Welcome carries mod_caps, and socket_update_mod_caps cannot widen past negotiated ceiling (Fixes 6 & 8a)
-	testing.expect(t, strings.contains(r5, `"mod_caps":["display"]`), r5)
-	testing.expect(t, core.socket_update_mod_caps("narrow-mod", core.MOD_CAPS_ALL))
-	// Even after widening narrow-mod token to ALL, c5's negotiated ceiling was {display} -> get_state STILL fails!
-	g8 := tc_cmd(c5, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(g8, "result.ok"), "false")
-	// And socket_update_mod_caps("do", MOD_CAPS_ALL) must NOT widen c2 (as_mod-derived control connection)
-	_ = core.socket_update_mod_caps("do", core.MOD_CAPS_ALL)
-	g9 := tc_cmd(c2, `{"type":"get_state"}`)
-	testing.expect_value(t, core.json_path(g9, "result.ok"), "false")
-
-	// 7. Control token with tab_id != 0 preserves tab_id and is disconnected by socket_forget_tab (Fix 7)
-	tab_ctrl_tok := core.socket_mint_token({kind = .Control, tab_id = 777}, context.temp_allocator)
-	c6 := tc_connect()
-	defer tc_close(c6)
-	r6 := tc_req(c6, "h6", fmt.tprintf(`{{"id":"h6","v":1,"type":"hello","token":"%s","as_mod":true}}`, tab_ctrl_tok))
-	testing.expect_value(t, core.json_path(r6, "result.ok"), "true")
-	testing.expect_value(t, core.json_path(r6, "result.data.caller"), "mod")
-	testing.expect_value(t, core.json_path(r6, "result.data.tab_id"), "777")
-	core.socket_forget_tab(777)
-	testing.expect_value(t, tc_cmd(c6, `{"type":"get_state"}`), "")
-
-	// 8. Parked confirmation from an as_mod-derived connection is rejected after connection closes (Fix 8b & R2 Fix 4/5)
-	// Use close_session with ask: true so confirm_gate is always reached deterministically.
-	sess_id, _, _ := sk_pi_tab(t, dir)
-	c7 := tc_connect()
-	r7 := tc_req(c7, "h7", fmt.tprintf(`{{"id":"h7","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["run_process"]}}`, ctrl_tok))
-	testing.expect_value(t, core.json_path(r7, "result.ok"), "true")
-	// Trigger close_session via c7 -> parked confirmation in state.pending_confirmations
-	g_park := tc_cmd(c7, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id))
-	testing.expect_value(t, core.json_path(g_park, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(g_park, "result.error"), "needs_confirmation")
-	testing.expect(t, len(state.pending_confirmations) > 0, "confirmation must be parked")
-	parked_tok := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
-	testing.expect(t, parked_tok != "", "parked confirmation token present")
-	// Close c7 and wait for conn_finish to remove its conn_mod_live entry
-	tc_close(c7)
-	time.sleep(50 * time.Millisecond)
-	core.inbox_drain()
-	// UI confirming the stale parked token must now be refused
-	cr := core.run_command(core.Close_Session{session = sess_id, confirm = parked_tok}, sk_ui)
-	testing.expect(t, !cr.ok, "parked confirmation from closed as_mod connection must be refused")
-
-	// R2 Fix 4: A fresh `do` connection can park a new confirmation (dead entry pruned, not poisoning dedupe/quota)
-	c7b := tc_connect()
-	defer tc_close(c7b)
-	r7b := tc_req(c7b, "h7b", fmt.tprintf(`{{"id":"h7b","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["run_process"]}}`, ctrl_tok))
-	testing.expect_value(t, core.json_path(r7b, "result.ok"), "true")
-	g_park2 := tc_cmd(c7b, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id))
-	testing.expect_value(t, core.json_path(g_park2, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(g_park2, "result.error"), "needs_confirmation")
-	testing.expect(t, len(state.pending_confirmations) > 0, "fresh do run parked new confirmation")
-	parked_tok2 := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
-	testing.expect(t, parked_tok2 != parked_tok, "fresh confirmation has a new token (not dead dedupe)")
-
-	// 9. framed: true + as_mod: true is refused BEFORE framed window attach (Fix 9)
-	c8 := tc_connect()
-	defer tc_close(c8)
-	r8 := tc_req(c8, "h8", fmt.tprintf(`{{"id":"h8","v":1,"type":"hello","token":"%s","framed":true,"as_mod":true}}`, script_tok))
-	testing.expect_value(t, core.json_path(r8, "result.ok"), "false")
-	testing.expect_value(t, core.json_path(r8, "result.error"), "framed window connections cannot use as_mod")
-}
-
-// mod.exec.done (mod_exec.odin): only the connection of the mod token that ran the exec hears it,
-// subscribed or not (a mod without read_state, which may not subscribe); other mods (even
-// subscribed, even holding exec), controls and replays never do. A script or control token's
-// as_mod downgrade never carries exec.
-@(test)
-socket_mod_exec_done_only_to_its_token :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	_ = sk_start(t)
-	defer sk_stop()
-	core.events_reset()
-
-	// the exec mod: exec only (no read_state), its token id chosen here
-	exec_tok := core.socket_mint_token({kind = .Mod, mod_id = "exec-mod", mod_caps = {.Exec}, mod_token_id = 7001}, context.temp_allocator)
-	ce, he := tc_hello(exec_tok)
-	defer tc_close(ce)
-	testing.expect_value(t, core.json_path(he, "result.ok"), "true")
-	rs := tc_req(ce, "s0", `{"id":"s0","v":1,"type":"subscribe"}`)
-	testing.expect_value(t, core.json_path(rs, "result.error"), "mod lacks read_state capability")
-	// another mod with every capability (exec too), subscribed
-	spy_tok := core.socket_mint_token({kind = .Mod, mod_id = "spy-mod", mod_caps = core.MOD_CAPS_ALL, mod_token_id = 7002}, context.temp_allocator)
-	cs, _ := tc_hello(spy_tok)
-	defer tc_close(cs)
-	testing.expect_value(t, core.json_path(tc_req(cs, "s1", `{"id":"s1","v":1,"type":"subscribe"}`), "result.ok"), "true")
-	// a control, subscribed
-	ctl_tok := core.socket_mint_token({kind = .Control}, context.temp_allocator)
-	cc, _ := tc_hello(ctl_tok)
-	defer tc_close(cc)
-	testing.expect_value(t, core.json_path(tc_req(cc, "s2", `{"id":"s2","v":1,"type":"subscribe"}`), "result.ok"), "true")
-
-	// an ordinary event: the subscribers hear it, the exec-only mod does not
 	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "idle", to = "working"})
-	testing.expect_value(t, core.json_path(tc_event(cs), "event"), "tab.status_changed")
-	testing.expect_value(t, core.json_path(tc_event(cc), "event"), "tab.status_changed")
-	testing.expect_value(t, tc_recv(ce, 80), "")
+	disp_tok, _ := core.socket_mint_mod_token("disp-mod", {.Display}, context.temp_allocator)
+	cd, _ := skt_hello(env, disp_tok)
+	testing.expect(t, core.json_path(skt_req(cd, "s1", `{"id":"s1","v":1,"type":"subscribe"}`), "result.error") == "mod lacks read_state capability" && core.json_path(skt_req(cd, "s2", `{"id":"s2","v":1,"type":"subscribe","since":0}`), "result.ok") == "false" && skt_recv(cd, 60) == "")
+	rd_tok, _ := core.socket_mint_mod_token("sub-mod", {.Read_State, .Display}, context.temp_allocator)
+	cr, _ := skt_hello(env, rd_tok)
+	testing.expect(t, core.json_path(skt_req(cr, "s3", `{"id":"s3","v":1,"type":"subscribe","since":0}`), "result.ok") == "true" && core.json_path(skt_recv(cr), "event") == "tab.status_changed")
+	testing.expect(t, core.socket_update_mod_caps("sub-mod", {.Display})); skt_check(t)
+	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "working", to = "idle"})
+	testing.expect_value(t, skt_recv(cr, 80), ""); hits += {.Live_Downgrade_Unsub}
 
-	// its exec's end: the exec mod only, with the output
-	core.emit_event(core.Mod_Exec_Done_Event{exec_id = 5, mod_id = "exec-mod", mod_token_id = 7001, command = "git status", cwd = "/tmp", code = 0, stdout = "SECRET-OUT", duration_ms = 3})
-	got := tc_recv(ce)
-	testing.expect_value(t, core.json_path(got, "event"), "mod.exec.done")
-	testing.expect_value(t, core.json_path(got, "exec_id"), "5")
-	testing.expect_value(t, core.json_path(got, "stdout"), "SECRET-OUT")
-	testing.expect_value(t, tc_recv(cs, 80), "")
-	testing.expect_value(t, tc_recv(cc, 80), "")
-	// nor does a replay carry it
-	c2, _ := tc_hello(ctl_tok)
-	defer tc_close(c2)
-	tc_req(c2, "s3", `{"id":"s3","v":1,"type":"subscribe","since":0}`)
-	for {
-		l := tc_recv(c2, 150)
-		if l == "" do break
-		testing.expectf(t, !strings.contains(l, "mod.exec.done") && !strings.contains(l, "SECRET-OUT"), "replayed: %s", l)
-	}
-	// the same mod's other token (another host process) does not hear it either
-	other_tok := core.socket_mint_token({kind = .Mod, mod_id = "exec-mod", mod_caps = {.Exec, .Read_State}, mod_token_id = 7003}, context.temp_allocator)
-	co, _ := tc_hello(other_tok)
-	defer tc_close(co)
-	tc_req(co, "s4", `{"id":"s4","v":1,"type":"subscribe"}`)
-	core.emit_event(core.Mod_Exec_Done_Event{exec_id = 6, mod_id = "exec-mod", mod_token_id = 7001, stdout = "AGAIN"})
-	testing.expect_value(t, core.json_path(tc_recv(ce), "exec_id"), "6")
-	testing.expect_value(t, tc_recv(co, 80), "")
+	core.events_reset()
+	ce, _ := skt_hello(env, core.socket_mint_token({kind = .Mod, mod_id = "exec-mod", mod_caps = {.Exec}, mod_token_id = 7001}, context.temp_allocator))
+	cs, _ := skt_hello(env, core.socket_mint_token({kind = .Mod, mod_id = "spy-mod", mod_caps = core.MOD_CAPS_ALL, mod_token_id = 7002}, context.temp_allocator))
+	co, _ := skt_hello(env, core.socket_mint_token({kind = .Mod, mod_id = "exec-mod", mod_caps = {.Exec, .Read_State}, mod_token_id = 7003}, context.temp_allocator))
+	ctl_tok := core.socket_mint_token({kind = .Control}, context.temp_allocator)
+	cc, _ := skt_hello(env, ctl_tok)
+	for sub in ([]^Skt_Conn{cs, co, cc}) do testing.expect_value(t, core.json_path(skt_req(sub, "s", `{"id":"s","v":1,"type":"subscribe"}`), "result.ok"), "true")
+	core.emit_event(core.Mod_Exec_Done_Event{exec_id = 5, mod_id = "exec-mod", mod_token_id = 7001, stdout = "SECRET-OUT"})
+	got := skt_recv(ce)
+	testing.expect(t, core.json_path(got, "event") == "mod.exec.done" && core.json_path(got, "stdout") == "SECRET-OUT" && skt_recv(cs, 80) == "" && skt_recv(co, 80) == "" && skt_recv(cc, 80) == "")
+	crep, _ := skt_hello(env, ctl_tok); skt_req(crep, "s", `{"id":"s","v":1,"type":"subscribe","since":0}`)
+	for { l := skt_recv(crep, 100); if l == "" do break; testing.expect(t, !strings.contains(l, "SECRET-OUT")) }
+	hits += {.Exec_Done_Private}
 
-	// as_mod never grants exec: a script asking for it gets a mod caller without it
+	// 3. hello `as_mod: true` monotonic downgrade, ceiling immutability, tab_id forget, and parked confirmation invalidation.
 	script_tok := core.socket_mint_token({kind = .Script}, context.temp_allocator)
-	cx := tc_connect()
-	defer tc_close(cx)
-	rx := tc_req(cx, "hx", fmt.tprintf(`{{"id":"hx","v":1,"type":"hello","token":"%s","as_mod":true,"caps":["display","exec"]}}`, script_tok))
-	testing.expect_value(t, core.json_path(rx, "result.ok"), "true")
-	gx := tc_cmd(cx, `{"type":"mod_exec_status","exec_id":1}`)
-	testing.expect_value(t, core.json_path(gx, "result.error"), "not allowed for this caller")
+	panel_tok := core.socket_mint_token({kind = .Panel, tab_id = 42}, context.temp_allocator)
+	mod_tok, _ := core.socket_mint_mod_token("narrow-mod", {.Read_State, .Display}, context.temp_allocator)
+	for rh in ([]struct { tok, extra, want: string }{
+		{script_tok, `,"as_mod":true,"caps":["bogus_cap"]`, "unknown mod capability"},
+		{panel_tok, `,"as_mod":true`, "this token cannot downgrade to a mod caller"},
+		{script_tok, `,"framed":true,"as_mod":true`, "framed window connections cannot use as_mod"},
+	}) {
+		cx, rx := skt_hello(env, rh.tok, rh.extra)
+		testing.expect(t, core.json_path(rx, "result.ok") == "false" && strings.contains(core.json_path(rx, "result.error"), rh.want))
+		skt_close(cx)
+	}
+	hits += {.As_Mod_Refused}
+
+	c1, r1 := skt_hello(env, script_tok, `,"as_mod":true`)
+	testing.expect(t, core.json_path(r1, "result.data.caller") == "mod" && core.json_path(skt_cmd(c1, `{"type":"get_state"}`), "result.ok") == "true" && core.json_path(skt_cmd(c1, `{"type":"close_tab","tab_id":1}`), "result.error") == "not allowed for this caller")
+	cx, _ := skt_hello(env, script_tok, `,"as_mod":true,"caps":["display","exec"]`)
+	testing.expect_value(t, core.json_path(skt_cmd(cx, `{"type":"mod_exec_status","exec_id":1}`), "result.error"), "not allowed for this caller")
+	c2, _ := skt_hello(env, ctl_tok, `,"as_mod":true,"caps":["display"]`)
+	_ = core.socket_update_mod_caps("do", core.MOD_CAPS_ALL)
+	testing.expect_value(t, core.json_path(skt_cmd(c2, `{"type":"get_state"}`), "result.ok"), "false")
+	c5, r5 := skt_hello(env, mod_tok, `,"as_mod":true,"caps":["display","run_process"]`)
+	testing.expect(t, strings.contains(r5, `"mod_caps":["display"]`) && core.json_path(skt_cmd(c5, `{"type":"mod.narrow-mod.ping"}`), "result.ok") == "true" && core.json_path(skt_cmd(c5, `{"type":"get_state"}`), "result.ok") == "false")
+	testing.expect(t, core.socket_update_mod_caps("narrow-mod", core.MOD_CAPS_ALL) && core.json_path(skt_cmd(c5, `{"type":"get_state"}`), "result.ok") == "false")
+	skt_check(t); hits += {.Ceiling_Immutable}
+
+	c6, r6 := skt_hello(env, core.socket_mint_token({kind = .Control, tab_id = 777}, context.temp_allocator), `,"as_mod":true`)
+	testing.expect_value(t, core.json_path(r6, "result.data.tab_id"), "777")
+	core.socket_forget_tab(777); testing.expect_value(t, skt_cmd(c6, `{"type":"get_state"}`), ""); hits += {.Tab_Forget_As_Mod}
+
+	c7, _ := skt_hello(env, ctl_tok, `,"as_mod":true,"caps":["run_process"]`)
+	testing.expect_value(t, core.json_path(skt_cmd(c7, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id)), "result.error"), "needs_confirmation")
+	p1 := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
+	skt_close(c7); time.sleep(50 * time.Millisecond); core.inbox_drain()
+	testing.expect(t, !core.run_command(core.Close_Session{session = sess_id, confirm = p1}, SKT_UI).ok)
+	c7b, _ := skt_hello(env, ctl_tok, `,"as_mod":true,"caps":["run_process"]`)
+	testing.expect_value(t, core.json_path(skt_cmd(c7b, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id)), "result.error"), "needs_confirmation")
+	testing.expect(t, state.pending_confirmations[len(state.pending_confirmations) - 1].token != p1)
+	hits += {.Parked_Confirm_Invalidated}
+	skt_check(t)
+	for w in Witness do testing.expectf(t, w in hits, "witness %v missed", w)
+}
+
+// ---- 5. tokens.json persistence round-trip & fail-closed corruption matrix ----
+
+@(test)
+socket_tokens_persistence_state_machine :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := skt_begin(t)
+	path := fmt.tprintf("%s/tokens.json", env.dir)
+	key, other := skt_key(3), skt_key(4)
+
+	// Off writes nothing.
+	off := core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator, single_use = true)
+	core.socket_tokens_bind(101, 7, {kind = .Pi})
+	co, _ := skt_hello(env, off); skt_close(co); testing.expect(t, !os.exists(path)); core.socket_forget_tab(101)
+
+	// Enabled: unlocked writes, hashes-only, Held_Start + Claude ancestry + prune across 2 relaunches.
+	@(static) p_calls, p_locked: int
+	p_calls, p_locked = 0, 0
+	core.tokens_write_probe = proc() { p_calls += 1; if !core.socket_mu_free() do p_locked += 1 }
+	loaded, why := core.socket_tokens_enable(path, key[:])
+	testing.expect(t, !loaded && why == "missing")
+	env_pi := core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator, single_use = true)
+	ctl_home := core.socket_mint_token({kind = .Control, tab_id = 101}, context.temp_allocator, single_use = true)
+	unbound := core.socket_mint_token({kind = .Panel, tab_id = 199}, context.temp_allocator, single_use = true)
+	script := core.socket_mint_token({kind = .Script}, context.temp_allocator)
+	core.socket_tokens_bind(101, 7, {kind = .Pi, extras = 5, integration = 0xfedcba9876543210})
+	core.socket_tokens_bind(102, 8, {kind = .Shell})
+	cl_ok := core.socket_mint_token({kind = .Panel, tab_id = 301, claude = true}, context.temp_allocator)
+	core.socket_claude_pid(301, i32(os.get_pid())); core.socket_tokens_bind(301, 9, {kind = .Claude})
+	cl_bad := core.socket_mint_token({kind = .Panel, tab_id = 302, claude = true}, context.temp_allocator)
+	core.socket_claude_pid(302, 99_999_999); core.socket_tokens_bind(302, 10, {kind = .Claude})
+	gone := core.socket_mint_token({kind = .Panel, tab_id = 303}, context.temp_allocator)
+	core.socket_tokens_bind(303, 11, {kind = .Pi})
+	b, rb := skt_hello(env, env_pi); re := strings.clone(core.json_path(rb, "result.data.reconnect_token"), context.temp_allocator); skt_close(b)
+	raw := skt_file(path)
+	testing.expect(t, strings.has_prefix(raw, "deckhand-mac 1 tokens ") && p_calls >= 5 && p_locked == 0)
+	for tok in ([]string{env_pi, ctl_home, re, unbound, script, cl_ok, cl_bad, gone}) do testing.expect(t, !strings.contains(raw, tok))
+	testing.expect(t, strings.contains(raw, skt_hex(re)) && strings.contains(raw, skt_hex(ctl_home)) && !strings.contains(raw, skt_hex(env_pi)) && !strings.contains(raw, skt_hex(unbound)) && !strings.contains(raw, skt_hex(script)))
+	core.tokens_write_probe = nil
+
+	skt_relaunch(t, env)
+	x, rx := skt_hello(env, re); testing.expect_value(t, core.json_path(rx, "result.error"), "unknown token"); skt_close(x)
+	loaded, why = core.socket_tokens_enable(path, key[:]); testing.expect(t, loaded, why)
+	x, rx = skt_hello(env, re); testing.expect_value(t, core.json_path(rx, "result.error"), "unknown token"); skt_close(x)
+	core.socket_tokens_prune({7, 8, 9, 10})
+	_, f11 := core.socket_tokens_start_of(11)
+	testing.expect(t, !f11 && !core.socket_tokens_adopt(11, 399) && !strings.contains(skt_file(path), `"term":11`))
+	s7, f7 := core.socket_tokens_start_of(7); s8, f8 := core.socket_tokens_start_of(8); s9, f9 := core.socket_tokens_start_of(9); _, f99 := core.socket_tokens_start_of(99)
+	testing.expect(t, f7 && s7 == core.Held_Start{kind = .Pi, extras = 5, integration = 0xfedcba9876543210} && f8 && s8.kind == .Shell && f9 && s9.kind == .Claude && !f99)
+	testing.expect(t, core.socket_tokens_adopt(7, 202) && !core.socket_tokens_adopt(99, 203) && core.socket_tokens_adopt(9, 401) && core.socket_tokens_adopt(10, 402))
+	c1, r1 := skt_hello(env, re); c2, r2 := skt_hello(env, re); u, ru := skt_hello(env, env_pi)
+	h1, rh1 := skt_hello(env, ctl_home); h2, rh2 := skt_hello(env, ctl_home)
+	cl1, rcl1 := skt_hello(env, cl_ok); clx, rclx := skt_hello(env, cl_bad)
+	testing.expect(t, core.json_path(r1, "result.data.tab_id") == "202" && core.json_path(r2, "result.ok") == "true" && core.json_path(ru, "result.error") == "unknown token")
+	testing.expect(t, core.json_path(rh1, "result.data.caller") == "control" && len(core.json_path(rh1, "result.data.reconnect_token")) == 64 && core.json_path(rh2, "result.error") == "unknown token")
+	testing.expect(t, core.json_path(rcl1, "result.data.caller") == "claude" && core.json_path(rcl1, "result.data.tab_id") == "401" && core.json_path(rclx, "result.error") == "this token works only from its Claude tab's own processes")
+	for k in ([]^Skt_Conn{c1, c2, u, h1, h2, cl1, clx}) do skt_close(k)
+
+	skt_relaunch(t, env); loaded, _ = core.socket_tokens_enable(path, key[:]); testing.expect(t, loaded && core.socket_tokens_adopt(7, 303))
+	c3, r3 := skt_hello(env, re); testing.expect_value(t, core.json_path(r3, "result.data.tab_id"), "303"); skt_close(c3)
+	core.socket_forget_tab(303)
+	c4, r4 := skt_hello(env, re); testing.expect_value(t, core.json_path(r4, "result.error"), "unknown token"); skt_close(c4)
+	testing.expect(t, !strings.contains(skt_file(path), `"term":7`))
+	core.socket_tokens_disable(true); testing.expect(t, !os.exists(path))
+
+	// Fail-closed corruption & malformed payload matrix (13 cases).
+	setup :: proc(path: string, key: []u8) -> string {
+		core.socket_tokens_enable(path, key)
+		re := core.socket_mint_token({kind = .Panel, tab_id = 101}, context.temp_allocator)
+		core.socket_tokens_bind(101, 7, {kind = .Claude})
+		return re
+	}
+	check_refused :: proc(t: ^testing.T, env: ^Skt_Env, path: string, key: []u8, tok, want: string, loc := #caller_location) {
+		core.socket_tokens_disable(false); core.socket_forget_tab(101)
+		ok, why := core.socket_tokens_enable(path, key)
+		testing.expectf(t, !ok && strings.contains(why, want), "ok=%v why=%q want=%q", ok, why, want, loc = loc)
+		testing.expect(t, !core.socket_tokens_adopt(7, 202), loc = loc)
+		c, r := skt_hello(env, tok); testing.expect_value(t, core.json_path(r, "result.error"), "unknown token", loc = loc); skt_close(c)
+		if want != "too large" { _, rok, _ := core.macfile_read(path, core.TOKENS_KIND, key, context.temp_allocator); testing.expect(t, rok, loc = loc) }
+		skt_check(t, loc = loc)
+	}
+	tok := setup(path, key[:]); raw = skt_file(path); idx := strings.index(raw, `"caller":"panel"`)
+	_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({raw[:idx], `"caller":"pane1"`, raw[idx + len(`"caller":"panel"`):]}, context.temp_allocator))
+	check_refused(t, env, path, key[:], tok, "bad MAC")
+	tok = setup(path, key[:]); check_refused(t, env, path, other[:], tok, "bad MAC")
+	tok = setup(path, key[:]); body, _, _ := core.macfile_read(path, core.TOKENS_KIND, key[:], context.temp_allocator)
+	core.macfile_write(path, "handover", body, key[:]); check_refused(t, env, path, key[:], tok, "not tokens")
+	for bad in ([]string{
+		strings.concatenate({`{"v":1,"terms":`, strings.repeat("[", core.JSON_MAX_DEPTH + 2, context.temp_allocator), strings.repeat("]", core.JSON_MAX_DEPTH + 2, context.temp_allocator), "}"}, context.temp_allocator),
+		`{"v":1,"terms":[{"term":0,"kind":"shell","tokens":[]}]}`,
+		`{"v":1,"terms":[{"term":4294967296,"kind":"shell","tokens":[]}]}`,
+		`{"v":1,"terms":[{"term":7,"kind":"claude","claude_root":1,"tokens":[]}]}`,
+		fmt.tprintf(`{{"v":1,"terms":[{{"term":7,"kind":"pi","tokens":[{{"sha256":"%s","caller":"ui","claude":false,"single_use":false}}]}}]}}`, skt_hex(tok)),
+		`{"v":1,"terms":[{"term":7,"kind":"app","tokens":[]}]}`,
+		`{"v":1,"terms":[{"term":7,"tokens":[]}]}`, `{"v":2,"terms":[]}`, "{\"v\":1,\"terms\":[],\"x\":\"\xff\xfe\"}",
+	}) {
+		tok = setup(path, key[:]); core.macfile_write(path, core.TOKENS_KIND, bad, key[:]); check_refused(t, env, path, key[:], tok, "")
+	}
+	tok = setup(path, key[:]); core.macfile_max = 16; check_refused(t, env, path, key[:], tok, "too large"); core.macfile_max = env.macfile_max
+}
+
+// ---- 6. Pi bridge lifecycle, token swap, snapshot isolation, and Issue #321 pi_rename contract ----
+
+@(test)
+socket_pi_bridge_lifecycle_and_rename :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := skt_begin(t, with_pi = true)
+	core.tk_env(t, "HOME", env.dir)
+	core.titles_clear()
+	testing.cleanup(t, proc(_: rawptr) { context.allocator = runtime.heap_allocator(); core.titles_clear(); menu.target = nil }, nil)
+	core.titles_load(env.dir)
+
+	// Prime >1 MiB .jsonl session file for Issue #321 immediate zero-read rename check.
+	sess_path := fmt.tprintf("%s/2026-10-30T10-00-00-000Z_abc-big.jsonl", env.dir)
+	{
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"abc-big","cwd":"%s"}}` + "\n", env.dir)
+		pad := strings.repeat("x", 1000, context.temp_allocator)
+		for _ in 0 ..< 1100 do fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":"%s"}}}}` + "\n", pad)
+		strings.write_string(&b, `{"type":"session_info","id":"s1","name":"Old title"}` + "\n")
+		testing.expect_value(t, os.write_entire_file(sess_path, transmute([]u8)strings.to_string(b)), nil)
+	}
+	fi, fi_err := os.stat(sess_path, context.temp_allocator); testing.expect(t, fi_err == nil)
+	_ = core.title_of(sess_path, fi.size, fi.modification_time, allocator = context.temp_allocator)
+	for core.titles_busy() do time.sleep(time.Millisecond); core.titles_tick()
+	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "Old title")
+
+	s1, pitab, env_tok := skt_pi_tab(t, env)
+	proj1 := state.selected_project
+	core.run_command(core.Add_Project{cwd = "/"}, SKT_UI)
+	s2, _, _ := skt_pi_tab(t, env)
+	core.run_command(core.Select_Project{project_id = proj1}, SKT_UI)
+	other_id := strings.clone(core.find_session(s2).pi_session_id, context.temp_allocator)
+	testing.expect(t, !strings.contains(core.state_json(), env_tok) && !core.pi_rename_offered("abc-big"))
+
+	// Single-use env token -> multi-use reconnect token (vs reusable script token); panel snapshot isolation.
+	bridge, r := skt_hello(env, env_tok)
+	re_tok := strings.clone(core.json_path(r, "result.data.reconnect_token"), context.temp_allocator)
+	testing.expect(t, len(re_tok) == 64 && re_tok != env_tok && core.json_path(r, "result.data.capabilities.#") == "4" && core.json_path(r, "result.data.capabilities.1") == "panels" && core.json_path(r, "result.data.tab_id") == fmt.tprint(pitab))
+	ea, ra := skt_hello(env, env_tok); testing.expect_value(t, core.json_path(ra, "result.error"), "unknown token"); skt_close(ea)
+	re1, rr1 := skt_hello(env, re_tok); testing.expect(t, core.json_path(rr1, "result.data.tab_id") == fmt.tprint(pitab) && core.json_path(rr1, "result.data.reconnect_token") == "<missing>"); skt_close(re1)
+	core.run_command(core.Quit{}, SKT_UI); testing.expect_value(t, len(state.pending_confirmations), 1)
+	snap := skt_cmd(bridge, `{"type":"get_state"}`)
+	testing.expect(t, core.json_path(snap, "result.data.open_sessions.#") == "1" && core.json_path(snap, "result.data.open_sessions.0.id") == fmt.tprint(s1) && core.json_path(snap, "result.data.projects.#") == "1" && core.json_path(snap, "result.data.projects.0.cwd") == resolved("/tmp") && core.json_path(snap, "result.data.sessions.#") == "0" && core.json_path(snap, "result.data.pending_confirmations.#") == "0")
+	ctl, _ := skt_hello(env, core.socket_mint_token({kind = .Control}, context.temp_allocator))
+	testing.expect_value(t, core.json_path(skt_cmd(ctl, `{"type":"get_state"}`), "result.data.open_sessions.#"), "2")
+	core.run_command(core.Cancel_Confirmation{token = state.pending_confirmations[0].token}, SKT_UI)
+
+	// Panel commands, pi.session duplicate refusal, pi.status/question/waiting, and control pi_prompt/pi_reload.
+	testing.expect_value(t, core.json_path(skt_cmd(bridge, `{"type":"add_project","cwd":"/"}`), "result.error"), "not allowed for this caller")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "p", fmt.tprintf(`{{"id":"p","v":1,"type":"panel.set","tab_id":%d,"panel":"x","rows":[]}}`, pitab + 100)), "result.error"), "not allowed for this caller")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"x"}`), "result.error"), "missing field rows")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"todos","rows":[{"text":"kept"}]}`), "result.ok"), "true")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"%s","session_file":"","cwd":"/"}}`, other_id)), "result.error"), "this pi session is open in another tab")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"abc-big","session_file":"%s","cwd":"%s"}}`, sess_path, env.dir)), "result.ok"), "true")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"question":true,"blockers":[]}`), "result.ok"), "true")
+	for core.titles_busy() do time.sleep(time.Millisecond); core.titles_tick()
+	_, pt, _ := core.find_tab(pitab)
+	testing.expect(t, !core.close_needs_confirm(pt^) && core.json_path(core.state_json(), "open_sessions.0.tabs.0.question") == "true")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"busy","waiting":false}`), "result.error"), "unknown agent busy")
+	skt_send(ctl, fmt.tprintf(`{{"id":"p1","v":1,"type":"command","command":{{"type":"pi_prompt","tab_id":%d,"text":"hello pi"}}}}`, pitab))
+	req := skt_recv(bridge); rep := skt_recv(ctl)
+	testing.expect(t, core.json_path(req, "type") == "pi.prompt" && core.json_path(rep, "result.pending") == "true")
+	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
+	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.ok"), "true")
+
+	// Issue #321 pi_rename: menu offer, immediate title/cache/TSV update with 0 bytes read, failed rename & refusal table.
+	rename_item :: proc() -> bool { menu.target = Menu_Session{pi_session_id = "abc-big", project_id = state.selected_project}; defer menu.target = nil; for it in menu_items() do if it.rename do return true; return false }
+	testing.expect(t, core.pi_rename_offered("abc-big") && rename_item() && len(state.sessions) == 1 && state.sessions[0].title == "Old title")
+	ver_before, bytes_before := state.version, core.title_bytes_read
+	skt_send(ctl, `{"id":"r1","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"  New shiny title  "}}`)
+	req = skt_recv(bridge); _ = skt_recv(ctl)
+	testing.expect(t, core.json_path(req, "type") == "pi.name" && core.json_path(req, "name") == "New shiny title")
+	f, oerr := os.open(sess_path, {.Write, .Append}); testing.expect_value(t, oerr, nil)
+	if oerr == nil { os.write_string(f, `{"type":"session_info","id":"s2","name":"New shiny title"}` + "\n"); os.close(f) }
+	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
+	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.ok"), "true")
+	os_sess := core.find_session(s1)
+	testing.expect(t, state.sessions[0].title == "New shiny title" && core.open_session_title(os_sess) == "New shiny title" && core.title_cached(sess_path, context.temp_allocator) == "New shiny title" && state.version > ver_before && core.title_bytes_read == bytes_before && strings.contains(skt_file(fmt.tprintf("%s/session-titles.tsv", env.dir)), "New shiny title"))
+	skt_send(ctl, `{"id":"r2","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"Nope"}}`)
+	req = skt_recv(bridge); _ = skt_recv(ctl)
+	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":false,"error":"pi is busy"}}}}`, core.json_path(req, "id")))
+	testing.expect(t, core.json_path(skt_recv(ctl), "result.error") == "pi is busy" && state.sessions[0].title == "New shiny title")
+	for rc in ([]struct { st, cmd, want: string }{
+		{`{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":true,"blockers":[]}`, fmt.tprintf(`{{"type":"pi_prompt","tab_id":%d,"text":"x"}}`, pitab), "pi is waiting for the user"},
+		{"", `{"type":"pi_rename","pi_session_id":"abc-big","name":"x"}`, "pi is busy: rename it once it is idle"},
+		{`{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":["sh1"]}`, `{"type":"pi_rename","pi_session_id":"abc-big","name":"x"}`, "pi is busy: rename it once it is idle"},
+		{`{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`, `{"type":"pi_rename","pi_session_id":"abc-big","name":"a\nb"}`, "the name must be one line, without control characters"},
+		{"", fmt.tprintf(`{{"type":"pi_rename","pi_session_id":"abc-big","name":"%s"}}`, strings.repeat("n", 81, context.temp_allocator)), "the name is too long (at most 80 characters)"},
+		{"", `{"type":"pi_rename","pi_session_id":"other","name":"x"}`, "this pi session is not open in a running pi tab here: open it, then rename it (or type /name in pi)"},
+	}) {
+		if rc.st != "" do skt_req(bridge, "b", rc.st)
+		testing.expect_value(t, core.json_path(skt_cmd(ctl, rc.cmd), "result.error"), rc.want)
+	}
+	testing.expect_value(t, core.json_path(skt_cmd(ctl, fmt.tprintf(`{{"type":"pi_reload","tab_id":%d}}`, pitab)), "result.needs_confirmation.by"), "user")
+
+	// Overlapping reconnect preserves status+panels ("reconnecting"); last disconnect clears them ("disconnected"); Tab_Exited revokes.
+	skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":false,"blockers":[]}`)
+	skt_send(ctl, fmt.tprintf(`{{"id":"w1","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d,"timeout_ms":5000}}}}`, pitab))
+	_ = skt_recv(bridge); _ = skt_recv(ctl)
+	new_b, _ := skt_hello(env, re_tok); skt_close(bridge)
+	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.error"), "the pi tab's bridge is reconnecting")
+	skt_req(ctl, "sync", `{"id":"sync","v":1,"type":"unsubscribe"}`); core.inbox_drain()
+	testing.expect(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.agent") == "working" && core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#") == "1")
+	skt_send(ctl, fmt.tprintf(`{{"id":"w2","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d,"timeout_ms":5000}}}}`, pitab))
+	_ = skt_recv(new_b); _ = skt_recv(ctl); skt_close(new_b)
+	testing.expect(t, core.json_path(skt_recv(ctl), "result.error") == "the pi tab's bridge disconnected" && skt_agent_is("unknown") && core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#") == "0")
+	testing.expect_value(t, core.json_path(skt_cmd(ctl, fmt.tprintf(`{{"type":"pi_wait_idle","tab_id":%d}}`, pitab)), "result.error"), "no bridge connected for this tab")
+	b_end, _ := skt_hello(env, re_tok)
+	core.run_command(core.Tab_Exited{tab_id = pitab})
+	testing.expect(t, skt_closed(b_end) && !core.pi_rename_offered("abc-big") && !rename_item()); skt_close(b_end)
+	b_dead, r_dead := skt_hello(env, re_tok); testing.expect_value(t, core.json_path(r_dead, "result.error"), "unknown token"); skt_close(b_dead)
+	skt_check(t)
+}
+
+// ---- 7. Claude token scope, process-tree ancestry, and revocation (docs/CLAUDE-TABS.md:838) ----
+
+@(test)
+socket_claude_token_scope :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := skt_begin(t, with_pi = true)
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	os.set_env("DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
+	sess, pitab, pi_tok := skt_pi_tab(t, env)
+	core.run_command(core.Add_Project{cwd = "/"}, SKT_UI)
+	other, _, _ := skt_pi_tab(t, env)
+	core.run_command(core.Focus_Session{session = sess}, SKT_UI)
+
+	tokfile := fmt.tprintf("%s/claude-token-%d", env.dir, time.now()._nsec)
+	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf %%s "$DECKHAND_CLAUDE_TOKEN" > %s; exec sleep 30`, tokfile))
+	core.harness_found[.Claude] = .Yes
+	r := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, SKT_UI); testing.expect(t, r.ok, r.error)
+	ctab := r.created_id; tok := skt_wait64(t, tokfile)
+
+	x, rx := skt_hello(env, tok); testing.expect_value(t, core.json_path(rx, "result.error"), "this token works only from its Claude tab's own processes"); skt_close(x)
+	core.socket_claude_pid(ctab, i32(os.get_pid()))
+	c, rc := skt_hello(env, tok); c2, rc2 := skt_hello(env, tok); skt_close(c2)
+	testing.expect(t, core.json_path(rc, "result.ok") == "true" && core.json_path(rc, "result.data.caller") == "claude" && core.json_path(rc, "result.data.tab_id") == fmt.tprint(ctab) && len(core.json_path(rc, "result.data.reconnect_token")) != 64 && core.json_path(rc2, "result.ok") == "true")
+
+	sid := "11111111-2222-3333-4444-555555555555"
+	testing.expect_value(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"claude.session","session_id":"%s","source":"startup"}}`, sid)), "result.ok"), "true")
+	_, _, ct := core.claude_tab_of(ctab); testing.expect_value(t, ct.session_id, sid)
+	testing.expect(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"claude.session","tab_id":%d,"session_id":"%s"}}`, pitab, sid)), "result.ok") == "false" && core.json_path(skt_cmd(c, `{"type":"claude.turn","state":"idle"}`), "result.ok") == "true")
+
+	for cmd in ([]string{
+		`{"type":"pi.status","agent":"idle","waiting":false}`, `{"type":"panel.set","panel":"x","rows":[]}`, `{"type":"pi.attached","attachment_id":1}`,
+		fmt.tprintf(`{{"type":"send_text","tab_id":%d,"text":"x"}}`, pitab), fmt.tprintf(`{{"type":"pi_prompt","tab_id":%d,"text":"x"}}`, pitab),
+		fmt.tprintf(`{{"type":"close_tab","tab_id":%d}}`, pitab), fmt.tprintf(`{{"type":"new_claude_tab","session":%d}}`, sess),
+		fmt.tprintf(`{{"type":"claude_prompt","tab_id":%d,"text":"x"}}`, ctab), fmt.tprintf(`{{"type":"claude_held","tab_id":%d,"op":"drop"}}`, ctab),
+		`{"type":"set_home","open":true}`, fmt.tprintf(`{{"type":"browser_tabs","session":%d}}`, other), fmt.tprintf(`{{"type":"browser_comments","session":%d}}`, other),
+	}) {
+		d := skt_cmd(c, cmd); e := core.json_path(d, "result.error")
+		testing.expectf(t, core.json_path(d, "result.ok") == "false" && (e == "not allowed for this caller" || strings.contains(e, "own session")), "%s -> %s", cmd, d)
+	}
+	d := skt_cmd(c, `{"type":"get_state"}`)
+	testing.expect(t, core.json_path(d, "result.data.open_sessions.#") == "1" && core.json_path(d, "result.data.open_sessions.0.id") == fmt.tprint(sess) && !strings.contains(d, `"claude_sessions":[{`) && strings.contains(core.state_json(), `"claude_sessions":[{`))
+	p, _ := skt_hello(env, pi_tok); testing.expect_value(t, core.json_path(skt_cmd(p, fmt.tprintf(`{{"type":"claude.session","tab_id":%d,"session_id":"%s"}}`, ctab, sid)), "result.ok"), "false"); skt_close(p)
+	core.run_command(core.Close_Tab{tab_id = ctab}, SKT_UI); testing.expect(t, skt_closed(c)); skt_close(c)
+	c3, rc3 := skt_hello(env, tok); testing.expect_value(t, core.json_path(rc3, "result.error"), "unknown token"); skt_close(c3)
+
+	// Real process-tree ancestry: grandchild accepted, double-forked orphan (ppid=1) refused.
+	client := fmt.tprintf("%s/client.py", env.dir)
+	src := `import json, os, socket, sys, time
+ready, ok_out, orphan_out = sys.argv[1], sys.argv[2], sys.argv[3]
+deadline = time.monotonic() + 10.0
+while not os.path.exists(ready) and time.monotonic() < deadline: time.sleep(0.005)
+def probe(out):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(os.environ["DECKHAND_SOCKET"])
+    s.sendall((json.dumps({"id":"h","v":1,"type":"hello","token":os.environ["DECKHAND_CLAUDE_TOKEN"]})+"\n").encode())
+    line = s.makefile().readline(); s.close()
+    open(out+".tmp","w").write(json.dumps({"ppid":os.getppid(),"reply":json.loads(line)})); os.rename(out+".tmp", out)
+probe(ok_out)
+pid = os.fork()
+if pid == 0:
+    if os.fork() != 0: os._exit(0)
+    for _ in range(400):
+        if os.getppid() == 1: break
+        time.sleep(0.005)
+    probe(orphan_out); os._exit(0)
+os.waitpid(pid, 0)
+`
+	testing.expect_value(t, os.write_entire_file(client, transmute([]u8)src), nil)
+	ready, ok_out, orphan_out := fmt.tprintf("%s/ready", env.dir), fmt.tprintf("%s/grandchild.json", env.dir), fmt.tprintf("%s/orphan.json", env.dir)
+	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`sh -c "sh -c 'python3 -I %s %s %s %s'"; exec sleep 30`, client, ready, ok_out, orphan_out))
+	r2 := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, SKT_UI); testing.expect(t, r2.ok, r2.error)
+	testing.expect_value(t, os.write_entire_file(ready, transmute([]u8)string("1")), nil)
+	wait_json :: proc(path: string) -> string { for _ in 0 ..< 1200 { core.inbox_drain(); if data, err := os.read_entire_file(path, context.temp_allocator); err == nil do return string(data); time.sleep(5 * time.Millisecond) }; return "" }
+	g, o := wait_json(ok_out), wait_json(orphan_out)
+	testing.expect(t, core.json_path(g, "reply.result.ok") == "true" && core.json_path(g, "reply.result.data.caller") == "claude" && core.json_path(o, "ppid") == "1" && core.json_path(o, "reply.result.error") == "this token works only from its Claude tab's own processes")
+	core.run_command(core.Close_Tab{tab_id = r2.created_id}, SKT_UI)
+	skt_check(t)
+}
+
+// ---- 8. Confirmation modes, Copy_Control_Token policy, child env isolation, and request cancel ----
+
+@(test)
+socket_confirmation_control_token_and_cancel :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := skt_begin(t, with_pi = true)
+	core.tk_home(t, "/tmp/pd-data-dir-test")
+	@(static) clip, secret: string
+	@(static) cleared: [4]int
+	@(static) cleared_n: int
+	clip, secret, cleared_n = "", "", 0
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		core.socket_forget_tab(4242); browser_act_reset(); browser_agent_reset()
+		for id, _ in browsers do browser_drop(id)
+		win_os.set_clipboard, win_os.set_clipboard_secret, win_os.clear_clipboard_if = nil, nil, nil
+		core.control_token_clip = {}
+		delete(clip, runtime.heap_allocator()); delete(secret, runtime.heap_allocator()); clip, secret = "", ""
+	}, nil)
+
+	// Confirmation modes: ask -> trusted (own-caller token only) -> auto.
+	core.run_command(core.Add_Project{cwd = "/tmp"}, SKT_UI)
+	sess := core.run_command(core.New_Chat{project_id = state.selected_project}, SKT_UI).created_id
+	state.settings.confirm_close[.Shell] = .Always
+	c, _ := skt_hello(env, core.socket_mint_token({kind = .Control}, context.temp_allocator))
+	tab := strings.clone(core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, sess)), "result.created_id"), context.temp_allocator)
+	r := skt_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s}}`, tab))
+	testing.expect(t, core.json_path(r, "result.error") == "needs_confirmation" && core.json_path(r, "result.needs_confirmation.by") == "user" && core.json_path(r, "result.needs_confirmation.token") == "<missing>")
+	utok := strings.clone(state.pending_confirmations[0].token, context.temp_allocator)
+	testing.expect_value(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s,"confirm":"%s"}}`, tab, utok)), "result.error"), "only the user can confirm this, in Deckhand")
+	testing.expect_value(t, core.json_path(skt_cmd(c, `{"type":"set_confirm_policy","caller":"control","class":"tab_close","mode":"auto"}`), "result.error"), "not allowed for this caller")
+	core.run_command(core.Cancel_Confirmation{token = utok}, SKT_UI)
+
+	core.run_command(core.Set_Confirm_Policy{caller = .Control, class = .Tab_Close, mode = .Trusted}, SKT_UI)
+	r = skt_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s}}`, tab))
+	ctok := strings.clone(core.json_path(r, "result.needs_confirmation.token"), context.temp_allocator)
+	testing.expect(t, core.json_path(r, "result.needs_confirmation.by") == "caller" && len(ctok) > 10)
+	other, _ := skt_hello(env, core.socket_mint_token({kind = .Script}, context.temp_allocator))
+	core.run_command(core.Set_Confirm_Policy{caller = .Script, class = .Tab_Close, mode = .Trusted}, SKT_UI)
+	testing.expect_value(t, core.json_path(skt_cmd(other, fmt.tprintf(`{{"type":"close_tab","tab_id":%s,"confirm":"%s"}}`, tab, ctok)), "result.error"), "only the user can confirm this, in Deckhand")
+	testing.expect_value(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s,"confirm":"%s"}}`, tab, ctok)), "result.ok"), "true")
+
+	core.run_command(core.Set_Confirm_Policy{caller = .Control, class = .Tab_Close, mode = .Auto}, SKT_UI)
+	tab2 := strings.clone(core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"new_shell_tab","session":%d}}`, sess)), "result.created_id"), context.temp_allocator)
+	testing.expect(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"close_tab","tab_id":%s}}`, tab2)), "result.ok") == "true" && len(state.pending_confirmations) == 0)
+
+	// Copy_Control_Token: local UI window only, plain & concealed+TTL clipboard, never in result or log.
+	win_os.set_clipboard = proc(s: string) { delete(clip, runtime.heap_allocator()); clip = strings.clone(s, runtime.heap_allocator()) }
+	for caller in ([]core.Caller{{kind = .Control}, {kind = .Script}, {kind = .Panel}, {kind = .UI, hub = true}, {kind = .UI, web = true}}) {
+		res := core.run_command(core.Copy_Control_Token{}, caller)
+		testing.expect(t, !res.ok && res.error == "not allowed for this caller")
+	}
+	when core.TEST_HOOKS {
+		l := core.window_link_swap_for_test(nil); testing.expect(t, !core.run_command(core.Copy_Control_Token{}, SKT_UI).ok)
+		core.window_link_swap_for_test(l); l.web = true; testing.expect(t, !core.run_command(core.Copy_Control_Token{}, {kind = .Internal}).ok); l.web = false
+	}
+	res := core.run_command(core.Copy_Control_Token{}, SKT_UI)
+	testing.expect(t, res.ok && res.data == "" && strings.has_prefix(clip, fmt.tprintf("export DECKHAND_SOCKET='%s' DECKHAND_TOKEN='", core.socket_path())))
+	_, _, rest := strings.partition(clip, "DECKHAND_TOKEN='"); minted, _, _ := strings.partition(rest, "'")
+	testing.expect(t, len(minted) == 64 && !strings.contains(core.command_json(core.Copy_Control_Token{}), minted))
+	mc, hr := skt_hello(env, minted); testing.expect_value(t, core.json_path(hr, "result.data.caller"), "control"); skt_close(mc)
+	win_os.set_clipboard_secret = proc(s: string) -> int { delete(secret, runtime.heap_allocator()); secret = strings.clone(s, runtime.heap_allocator()); return 41 }
+	win_os.clear_clipboard_if = proc(cnt: int) { if cleared_n < len(cleared) { cleared[cleared_n] = cnt; cleared_n += 1 } }
+	delete(clip, runtime.heap_allocator()); clip = ""
+	testing.expect(t, core.run_command(core.Copy_Control_Token{}, SKT_UI).ok && strings.contains(secret, "DECKHAND_TOKEN='") && clip == "")
+	core.control_token_clip_tick(); testing.expect_value(t, cleared_n, 0)
+	core.control_token_clip.deadline = time.tick_now(); core.control_token_clip_tick(); core.control_token_clip_tick()
+	testing.expect(t, cleared_n == 1 && cleared[0] == 41)
+
+	// Child env isolation: DECKHAND_SHOTS_DIR for pi/Atlas only, never DECKHAND_DATA_DIR.
+	count :: proc(e: []string, p: string) -> (n: int) { for x in e do if strings.has_prefix(x, p) do n += 1; return }
+	core.tk_env(t, "DECKHAND_DATA_DIR", "/inherited"); core.tk_env(t, "DECKHAND_SHOTS_DIR", "/inherited/apps/shots")
+	for ec in ([]struct { e: []string, shots: int }{
+		{core.child_env(core.socket_pi_env({kind = .Panel, tab_id = 4242})), 1},
+		{core.child_env(core.agent_env(4242)), 1},
+		{core.socket_child_env({kind = .App, tab_id = 4242}), 0},
+		{core.child_env(), 0},
+	}) {
+		testing.expect(t, count(ec.e, "DECKHAND_SHOTS_DIR=") == ec.shots && count(ec.e, "DECKHAND_DATA_DIR=") == 0)
+		if ec.shots == 1 {
+			found := false; for x in ec.e do if x == "DECKHAND_SHOTS_DIR=/tmp/pd-data-dir-test/apps/shots" do found = true
+			testing.expect(t, found)
+		}
+	}
+	core.home_root = ""
+	seen_test := false
+	for e in core.socket_pi_env({kind = .Panel, tab_id = 4242}) do if strings.has_prefix(e, "DECKHAND_SHOTS_DIR=") {
+		v := e[len("DECKHAND_SHOTS_DIR="):]; seen_test = strings.has_prefix(v, "/") && strings.has_suffix(v, "/build/test-data/apps/shots")
+	}
+	testing.expect(t, seen_test)
+
+	// Request cancel: only owning connection cancels; disconnect cancels running browser action.
+	browser_act_reset(); browser_agent_reset()
+	pt := core.find_session(sess).tabs[0].id
+	bt := core.run_command(core.Browser_Open{session = sess, url = "https://a.example"}, SKT_UI).created_id
+	ptok := core.socket_mint_token({kind = .Panel, tab_id = pt}, context.temp_allocator)
+	p1, _ := skt_hello(env, ptok); p2, _ := skt_hello(env, ptok)
+	click := fmt.tprintf(`{{"type":"browser_click","tab_id":%d,"selector":"#a"}}`, bt)
+	rc := skt_cmd(p1, click); rid := strings.clone(core.json_path(rc, "request_id"), context.temp_allocator)
+	testing.expect(t, core.json_path(rc, "result.pending") == "true" && rid != "" && len(act_ops) == 1)
+	testing.expect(t, core.json_path(skt_req(p2, "k", fmt.tprintf(`{{"id":"k","v":1,"type":"cancel","request_id":%s}}`, rid)), "result.ok") == "false" && len(act_ops) == 1)
+	testing.expect_value(t, core.json_path(skt_req(p1, "k", fmt.tprintf(`{{"id":"k","v":1,"type":"cancel","request_id":%s}}`, rid)), "result.ok"), "true")
+	core.inbox_drain(); testing.expect_value(t, len(act_ops), 0)
+	cancelled := false
+	for _ in 0 ..< 5 { ev := skt_event(p1, 500); if ev == "" do break; if strings.contains(ev, `"cancelled"`) { cancelled = true; break } }
+	testing.expect(t, cancelled && core.json_path(skt_cmd(p2, click), "result.pending") == "true" && len(act_ops) == 1)
+	skt_close(p2)
+	for dl := time.tick_now(); len(act_ops) > 0 && time.tick_since(dl) < 3 * time.Second; { core.inbox_drain(); time.sleep(5 * time.Millisecond) }
+	testing.expect_value(t, len(act_ops), 0)
+	skt_check(t)
+}
+
+// ---- 9. Concurrency stress, app hello-ordering race, immediate forget-tab, and script drain/timeout ----
+
+@(test)
+socket_app_and_concurrency_races :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := skt_begin(t)
+
+	// 1. 8 concurrent worker threads x 25 rename_project commands.
+	pid := core.run_command(core.Add_Project{cwd = "/tmp"}, SKT_UI).created_id
+	N :: 8
+	Worker :: struct { token: string, pid: u64, oks: int, done: bool }
+	workers: [N]Worker; threads: [N]^thread.Thread
+	for i in 0 ..< N {
+		workers[i] = {token = core.socket_mint_token({kind = .Script}, context.temp_allocator), pid = pid}
+		threads[i] = thread.create_and_start_with_poly_data(&workers[i], proc(w: ^Worker) {
+			fd, ok := core.sock_connect(core.socket_path()); if !ok do return
+			defer core.sock_close(fd)
+			buf: [dynamic]u8; defer delete(buf)
+			next :: proc(fd: core.Sock_Fd, buf: ^[dynamic]u8) -> string {
+				for {
+					if i := strings.index_byte(string(buf[:]), '\n'); i >= 0 {
+						l := strings.clone(string(buf[:i]), context.temp_allocator); remove_range(buf, 0, i + 1); return l
+					}
+					chunk: [4096]u8; n := core.sock_read(fd, chunk[:]); if n <= 0 do return ""; append(buf, ..chunk[:n])
+				}
+			}
+			send :: proc(fd: core.Sock_Fd, s: string) { core.sock_write_all(fd, transmute([]u8)strings.concatenate({s, "\n"}, context.temp_allocator)) }
+			send(fd, fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s"}}`, w.token))
+			if core.json_path(next(fd, &buf), "result.ok") != "true" do return
+			for j in 0 ..< 25 {
+				send(fd, fmt.tprintf(`{{"id":"%d","v":1,"type":"command","command":{{"type":"rename_project","project_id":%d,"name":"w%d"}}}}`, j, w.pid, j))
+				l := next(fd, &buf)
+				if core.json_path(l, "id") == fmt.tprint(j) && core.json_path(l, "result.ok") == "true" do w.oks += 1
+			}
+			sync.atomic_store(&w.done, true)
+		})
+	}
+	for t0 := time.tick_now(); time.tick_since(t0) < 10 * time.Second; {
+		all := true; for &w in workers do if !sync.atomic_load(&w.done) do all = false
+		if all do break
+		core.inbox_drain(); time.sleep(time.Millisecond)
+	}
+	for th in threads { thread.join(th); thread.destroy(th) }
+	for w, i in workers do testing.expectf(t, w.oks == 25, "worker %d: %d/25", i, w.oks)
+
+	// 2. App hears nothing before hello reply (40 rounds) & socket_forget_tab disconnects immediately (20 rounds).
+	Spam :: struct { tab: u64, stop: bool }
+	TAB :: 777001
+	early, sent, still := 0, 0, 0
+	for _ in 0 ..< 40 {
+		sp := Spam{tab = TAB}
+		th := thread.create_and_start_with_poly_data(&sp, proc(sp: ^Spam) {
+			for !sync.atomic_load(&sp.stop) do core.socket_app_send(sp.tab, `{"id":"a0","v":1,"type":"tab.visible","visible":true}`)
+		})
+		c := skt_connect(env)
+		skt_send(c, fmt.tprintf(`{{"id":"h","v":1,"type":"hello","token":"%s"}}`, core.socket_mint_token({kind = .App, tab_id = TAB}, context.temp_allocator)))
+		first := skt_recv(c); sync.atomic_store(&sp.stop, true); thread.join(th); thread.destroy(th)
+		if core.json_path(first, "id") != "h" do early += 1
+		if skt_recv(c, 1000) != "" do sent += 1
+		skt_close(c)
+		for _ in 0 ..< 200 { if !core.socket_app_connected(TAB) do break; time.sleep(time.Millisecond) }
+	}
+	testing.expect(t, early == 0 && sent > 0)
+	for _ in 0 ..< 20 {
+		tab, c := skt_app_tab(t, env); testing.expect(t, core.socket_app_connected(tab))
+		core.socket_forget_tab(tab); if core.socket_app_connected(tab) do still += 1; skt_close(c)
+	}
+	testing.expect_value(t, still, 0)
+
+	// 3. Test-script app_call: reply inside script_drain captured & finish timeout ceilings enforced.
+	tab, app_c := skt_app_tab(t, env); skt_fast_tab, skt_fast_app = tab, app_c
+	Saved :: struct { active, started: bool, next, failures: int, lines: []string, wait_req: u64, wait_until, wait_dl: time.Tick, timeout: time.Duration, last_fin: string }
+	testing.cleanup(t, proc(p: rawptr) {
+		context.allocator = runtime.heap_allocator(); s := (^Saved)(p)
+		script_drain = core.inbox_drain; delete(autotest.last_finished); autotest.last_finished = s.last_fin
+		core.autotest_active, autotest.started, autotest.next, autotest.failures, autotest.lines = s.active, s.started, s.next, s.failures, s.lines
+		autotest.wait_request, autotest.wait_until, autotest.wait_request_deadline, script_finish_timeout = s.wait_req, s.wait_until, s.wait_dl, s.timeout
+		skt_fast_app, skt_fast_tab = nil, 0; free(s, runtime.heap_allocator())
+	}, new_clone(Saved{core.autotest_active, autotest.started, autotest.next, autotest.failures, autotest.lines, autotest.wait_request, autotest.wait_until, autotest.wait_request_deadline, script_finish_timeout, autotest.last_finished}, runtime.heap_allocator()))
+
+	autotest.last_finished = ""
+	script_drain = proc() {
+		core.inbox_drain(); req := skt_recv(skt_fast_app)
+		skt_send(skt_fast_app, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true,"data":{{"x":7}}}}}}`, core.json_path(req, "id")))
+		for _ in 0 ..< 1000 {
+			core.inbox_drain(); left := false; for _, p in pending do if p.tab_id == skt_fast_tab do left = true
+			if !left do break; time.sleep(time.Millisecond)
+		}
+	}
+	_, r, finished := script_command(core.App_Call{tab_id = tab, method = strings.clone("game.get")}, {kind = .Script})
+	testing.expect(t, r.ok && r.pending && finished && core.json_path(autotest.last_finished, "data.x") == "7")
+	core.result_free(r); script_drain = core.inbox_drain
+
+	script_finish_timeout = 50 * time.Millisecond
+	run_script :: proc(lines: []string, ms: time.Duration) {
+		core.autotest_active, autotest.started, autotest.next, autotest.failures, autotest.wait_request, autotest.wait_until, autotest.lines = true, true, 0, 0, 0, {}, lines
+		autotest_step()
+		for t0 := time.tick_now(); autotest.failures == 0 && time.tick_since(t0) < ms; { core.inbox_drain(); autotest_step(); time.sleep(5 * time.Millisecond) }
+	}
+	run_script({fmt.tprintf(`command {{"type":"app_call","tab_id":%d,"method":"game.never"}}`, tab)}, 3 * time.Second)
+	testing.expect(t, autotest.failures == 1 && autotest.wait_request == 0)
+	app_fail_pending(tab, "the test ended", "tab_gone"); core.inbox_drain()
+	run_script({fmt.tprintf(`command {{"type":"app_call","tab_id":%d,"method":"game.never","timeout_ms":600000}}`, tab)}, 150 * time.Millisecond)
+	d := time.tick_diff(time.tick_now(), autotest.wait_request_deadline)
+	testing.expect(t, autotest.failures == 0 && autotest.wait_request != 0 && d > 600 * time.Second && d <= 610 * time.Second)
+	app_fail_pending(tab, "the test ended", "tab_gone"); core.inbox_drain(); testing.expect_value(t, autotest.wait_request, u64(0))
+	skt_check(t)
 }

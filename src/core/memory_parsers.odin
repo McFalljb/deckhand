@@ -450,10 +450,12 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 					}
 				}
 			}
-		case "bash", "sh", "zsh", "dash", "fish":
+		case "bash", "sh", "zsh", "dash", "ksh", "ash", "fish":
 			for a, ai in args {
-				if (a == "-c" || a == "-lc" || a == "-cl" || a == "--command") && ai + 1 < len(args) {
+				if a == "--" do break
+				if (a == "--command" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0)) && ai + 1 < len(args) {
 					if memory_shell_cmd_is_secret_denied(args[ai + 1], depth + 1) do return true
+					break
 				}
 			}
 		case "su":
@@ -483,13 +485,93 @@ memory_shell_cmd_is_secret_denied :: proc(cmd: string, depth := 0) -> bool {
 }
 
 @(private = "package")
-memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string) -> bool {
-	if cmd == "" do return false
+memory_shell_cmd_has_secret_path :: proc(cmd, home, real_home: string, depth := 0) -> bool {
+	if cmd == "" || depth > 4 do return false
 	segs := make([dynamic]string, 0, 8, context.temp_allocator)
 	memory_shell_extract_segments(cmd, &segs)
 	for seg in segs {
-		for tok in memory_shell_tokenize(seg) {
+		toks := memory_shell_tokenize(seg)
+		for tok in toks {
 			if memory_tool_path_is_secret(tok, home, real_home) do return true
+		}
+		if len(toks) == 0 do continue
+		fi := memory_shell_cmd_start_idx(toks[:])
+		// Unwrap `env` (kept intact by memory_shell_cmd_start_idx so bare `env` is caught by the denylist).
+		for fi < len(toks) {
+			raw_exe := toks[fi]
+			sl := strings.last_index_byte(raw_exe, '/')
+			base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+			if base != "env" do break
+			fi += 1
+			for fi < len(toks) {
+				a := toks[fi]
+				if a == "--" {
+					fi += 1
+					break
+				}
+				if strings.has_prefix(a, "-") {
+					fi += 1
+					if a == "-S" || a == "--split-string" {
+						if fi < len(toks) {
+							if memory_shell_cmd_has_secret_path(toks[fi], home, real_home, depth + 1) do return true
+							fi += 1
+						}
+					} else if (a == "-u" || a == "-C" || a == "--unset" || a == "--chdir") && fi < len(toks) {
+						fi += 1
+					}
+					continue
+				}
+				if eq := strings.index_byte(a, '='); eq > 0 && !strings.has_prefix(a, "/") && !strings.has_prefix(a, ".") {
+					fi += 1
+					continue
+				}
+				break
+			}
+			if fi < len(toks) {
+				fi += memory_shell_cmd_start_idx(toks[fi:])
+			}
+		}
+		if fi >= len(toks) do continue
+		raw_exe := toks[fi]
+		sl := strings.last_index_byte(raw_exe, '/')
+		base := strings.to_lower(sl >= 0 ? raw_exe[sl + 1:] : raw_exe, context.temp_allocator)
+		args := toks[fi + 1:]
+		switch base {
+		case "bash", "sh", "zsh", "dash", "ksh", "ash", "fish":
+			for a, ai in args {
+				if a == "--" do break
+				if (a == "--command" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0)) && ai + 1 < len(args) {
+					if memory_shell_cmd_has_secret_path(args[ai + 1], home, real_home, depth + 1) do return true
+					break
+				}
+			}
+		case "su":
+			for a, ai in args {
+				if (a == "--command" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0)) && ai + 1 < len(args) {
+					if memory_shell_cmd_has_secret_path(args[ai + 1], home, real_home, depth + 1) do return true
+				}
+			}
+		case "ssh":
+			ai := 0
+			for ai < len(args) && strings.has_prefix(args[ai], "-") {
+				f := args[ai]
+				ai += 1
+				if f == "--" do break
+				switch f {
+				case "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B":
+					if ai < len(args) do ai += 1
+				}
+			}
+			if ai < len(args) do ai += 1 // destination host
+			if ai < len(args) {
+				remote := strings.join(args[ai:], " ", context.temp_allocator)
+				if memory_shell_cmd_has_secret_path(remote, home, real_home, depth + 1) do return true
+			}
+		case "eval":
+			if len(args) > 0 {
+				joined := strings.join(args, " ", context.temp_allocator)
+				if memory_shell_cmd_has_secret_path(joined, home, real_home, depth + 1) do return true
+			}
 		}
 	}
 	return false
@@ -731,56 +813,63 @@ memory_tool_json_has_secret_path :: proc(v: json.Value, home, real_home: string,
 }
 
 @(private = "package")
-memory_tool_extract_shell_cmd :: proc(v: json.Value) -> string {
-	if v == nil do return ""
-	extract_from_obj :: proc(o: json.Object) -> string {
-		for k in ([3]string{"command", "cmd", "CommandLine"}) {
-			val, has := o[k]
-			if !has do continue
-			#partial switch x in val {
-			case json.String:
-				return strings.trim_space(string(x))
-			case json.Array:
-				if len(x) >= 3 {
-					s0, ok0 := x[0].(json.String)
-					s1, ok1 := x[1].(json.String)
-					s2, ok2 := x[2].(json.String)
-					if ok0 && ok1 && ok2 {
-						sl := strings.last_index_byte(string(s0), '/')
-						b0 := strings.to_lower(sl >= 0 ? string(s0)[sl + 1:] : string(s0), context.temp_allocator)
-						f1 := strings.trim_space(string(s1))
-						if (b0 == "bash" || b0 == "sh" || b0 == "zsh") && (f1 == "-c" || f1 == "-lc" || f1 == "-cl") {
-							return strings.trim_space(string(s2))
-						}
+memory_tool_extract_shell_cmd_with_key :: proc(v: json.Value) -> (cmd: string, key: string) {
+	if v == nil do return "", ""
+	extract_val :: proc(val: json.Value) -> string {
+		#partial switch x in val {
+		case json.String:
+			return strings.trim_space(string(x))
+		case json.Array:
+			if len(x) == 3 {
+				s0, ok0 := x[0].(json.String)
+				s1, ok1 := x[1].(json.String)
+				s2, ok2 := x[2].(json.String)
+				if ok0 && ok1 && ok2 {
+					sl := strings.last_index_byte(string(s0), '/')
+					b0 := strings.to_lower(sl >= 0 ? string(s0)[sl + 1:] : string(s0), context.temp_allocator)
+					f1 := strings.trim_space(string(s1))
+					if (b0 == "bash" || b0 == "sh" || b0 == "zsh") && (f1 == "-c" || f1 == "-lc" || f1 == "-cl") {
+						return strings.trim_space(string(s2))
 					}
 				}
-				sb := strings.builder_make(context.temp_allocator)
-				for el in x {
-					if sv, sok := el.(json.String); sok {
-						t := strings.trim_space(string(sv))
-						if t == "" do continue
-						if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
-						if strings.contains_any(t, " \t") {
-							strings.write_byte(&sb, '"')
-							strings.write_string(&sb, t)
-							strings.write_byte(&sb, '"')
-						} else {
-							strings.write_string(&sb, t)
-						}
-					}
-				}
-				return strings.trim_space(strings.to_string(sb))
 			}
+			sb := strings.builder_make(context.temp_allocator)
+			for el in x {
+				if sv, sok := el.(json.String); sok {
+					t := strings.trim_space(string(sv))
+					if t == "" do continue
+					if strings.builder_len(sb) > 0 do strings.write_byte(&sb, ' ')
+					if strings.contains_any(t, " \t") {
+						strings.write_byte(&sb, '"')
+						strings.write_string(&sb, t)
+						strings.write_byte(&sb, '"')
+					} else {
+						strings.write_string(&sb, t)
+					}
+				}
+			}
+			return strings.trim_space(strings.to_string(sb))
 		}
 		return ""
 	}
 	#partial switch x in v {
 	case json.Object:
-		return extract_from_obj(x)
+		for k in ([3]string{"command", "cmd", "CommandLine"}) {
+			val, has := x[k]
+			if !has do continue
+			if c := extract_val(val); c != "" do return c, k
+		}
+		return "", ""
 	case json.String:
-		return strings.trim_space(string(x))
+		return strings.trim_space(string(x)), ""
 	}
-	return ""
+	return "", ""
+}
+
+@(private = "package")
+memory_tool_extract_shell_cmd :: proc(v: json.Value) -> string {
+	cmd, _ := memory_tool_extract_shell_cmd_with_key(v)
+	return cmd
 }
 
 @(private = "file")

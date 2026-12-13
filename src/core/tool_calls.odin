@@ -1511,17 +1511,19 @@ tool_calls_classify_op :: proc(
 	alloc := context.temp_allocator,
 ) -> (op_class: string, arg_hash: i64, is_polling: bool, is_search_cmd: bool, is_secret_sensitive: bool) {
 	if tc_is_shell_tool(canon_name) {
-		cmd_str := memory_tool_extract_shell_cmd(inp)
+		cmd_str, cmd_key := memory_tool_extract_shell_cmd_with_key(inp)
 		if cmd_str != "" && memory_shell_cmd_has_secret_path(cmd_str, home, real_home) {
 			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
 		}
-		if obj, ok := inp.(json.Object); ok && len(obj) > 1 {
+		if obj, ok := inp.(json.Object); ok {
 			for k, val in obj {
-				if k == "command" || k == "cmd" || k == "CommandLine" do continue
+				if cmd_str != "" && k == cmd_key do continue
 				if memory_tool_json_has_secret_path(val, home, real_home) {
 					return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
 				}
 			}
+		} else if cmd_str == "" && memory_tool_json_has_secret_path(inp, home, real_home) {
+			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
 		}
 		is_secret_denied := cmd_str != "" && memory_shell_cmd_is_secret_denied(cmd_str)
 		op, poll, srch := tool_calls_classify_shell(cmd_str, alloc)
@@ -2770,7 +2772,8 @@ tool_tracker_record_result :: proc(
 	if is_actionable_err {
 		orphan_secret := !has_meta && out_text != "" && (
 			memory_shell_cmd_has_secret_path(out_text, tr.home, tr.real_home) ||
-			memory_tool_json_has_secret_path(json.String(out_text), tr.home, tr.real_home)
+			memory_tool_json_has_secret_path(json.String(out_text), tr.home, tr.real_home) ||
+			tool_calls_prose_mentions_secret_tool(out_text)
 		)
 		err_sig = tool_calls_normalize_error(
 			meta.tool_name, meta.op_class, out_text,
@@ -3061,6 +3064,96 @@ tool_tracker_record_user_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, is_sub
 	tr.last_asst_ts_ms = 0
 }
 
+// Scans prose error text (assistant turn errors and orphan tool results) across ALL tokens for
+// unambiguous secret-access tools and phrases, without matching generic English words like
+// "export", "env", "eval", or "set".
+@(private = "package")
+tool_calls_prose_mentions_secret_tool :: proc(text: string) -> bool {
+	if text == "" do return false
+	scan := len(text) > 4096 ? text[:4096] : text
+	if strings.contains(scan, "process.env") || strings.contains(scan, "os.environ") || strings.contains(scan, "ENV[") {
+		return true
+	}
+	raw_fields := strings.fields(scan, context.temp_allocator)
+	if len(raw_fields) == 0 do return false
+	toks := make([dynamic]string, 0, len(raw_fields), context.temp_allocator)
+	for f in raw_fields {
+		t := strings.trim(f, " \t\r\n\"'`()[]{},;:!?<>=")
+		if t == "" do continue
+		append(&toks, strings.to_lower(t, context.temp_allocator))
+	}
+	base_of :: proc(tok: string) -> string {
+		if sl := strings.last_index_byte(tok, '/'); sl >= 0 && sl + 1 < len(tok) {
+			return tok[sl + 1:]
+		}
+		return tok
+	}
+	for tok, i in toks {
+		b := base_of(tok)
+		switch b {
+		case "sops", "printenv", "ssh-keygen", "keychain", "1password":
+			return true
+		case "security":
+			end := min(len(toks), i + 4)
+			for j in i + 1 ..< end {
+				switch toks[j] {
+				case "find-generic-password", "find-internet-password", "dump-keychain", "find-key", "find-identity":
+					return true
+				}
+			}
+		case "op":
+			if i + 1 < len(toks) {
+				switch toks[i + 1] {
+				case "read", "item", "inject", "signin":
+					return true
+				}
+			}
+		case "gh":
+			if i + 1 < len(toks) && toks[i + 1] == "auth" {
+				end := min(len(toks), i + 5)
+				for j in i + 2 ..< end {
+					if toks[j] == "token" || toks[j] == "--show-token" || toks[j] == "-t" do return true
+				}
+			}
+		case "vault":
+			if i + 1 < len(toks) && (toks[i + 1] == "kv" || toks[i + 1] == "read") {
+				return true
+			}
+		case "aws":
+			end := min(len(toks), i + 4)
+			for j in i + 1 ..< end {
+				if toks[j] == "secretsmanager" || toks[j] == "ssm" || toks[j] == "sts" do return true
+			}
+		case "kubectl", "oc":
+			if i + 1 < len(toks) && (toks[i + 1] == "get" || toks[i + 1] == "describe") {
+				end := min(len(toks), i + 6)
+				for j in i + 2 ..< end {
+					a := toks[j]
+					if a == "secret" || a == "secrets" ||
+					   strings.has_prefix(a, "secret/") || strings.has_prefix(a, "secrets/") ||
+					   strings.has_prefix(a, "secret.") || strings.has_prefix(a, "secrets.") {
+						return true
+					}
+				}
+			}
+		case "gpg", "gpg2":
+			end := min(len(toks), i + 5)
+			for j in i + 1 ..< end {
+				a := toks[j]
+				if a == "-d" || a == "--decrypt" || a == "decrypt" do return true
+			}
+		case "age":
+			end := min(len(toks), i + 3)
+			for j in i + 1 ..< end {
+				if toks[j] == "-d" || toks[j] == "--decrypt" do return true
+			}
+		case "pass":
+			if i + 1 < len(toks) && toks[i + 1] == "show" do return true
+		}
+	}
+	return false
+}
+
 @(private = "package")
 tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_tool_calls: bool, stop_error: bool, err_msg: string, turn_idx: int = -1) {
 	if !has_tool_calls && ts_ms > 0 {
@@ -3071,7 +3164,7 @@ tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_to
 		secret_err := err_msg != "" && (
 			memory_shell_cmd_has_secret_path(err_msg, tr.home, tr.real_home) ||
 			memory_tool_json_has_secret_path(json.String(err_msg), tr.home, tr.real_home) ||
-			memory_shell_cmd_is_secret_denied(err_msg)
+			tool_calls_prose_mentions_secret_tool(err_msg)
 		)
 		tr.end_error_sig = tool_calls_normalize_error(
 			"session", "session",

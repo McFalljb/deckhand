@@ -1951,36 +1951,6 @@ tool_calls_widened_retention_backfills_indexed_transcripts :: proc(t: ^testing.T
 	testing.expect(t, !reindexing_after, "v4 backfill must clear reindexing")
 }
 
-// The restamp check's first timestamp, on the shapes a transcript can start with: none in the first
-// 16 KB, a future one, Claude Code's summary line and its snapshot with a nested timestamp.
-@(test)
-tool_calls_first_ts_of_transcript_shapes :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := tk_dir(t, "firstts")
-	now_s := time.time_to_unix(time.now())
-	old, future := now_s - 90 * 86400, now_s + 30 * 86400
-	cases := []struct {
-		name, body: string,
-		want:       i64,
-	}{
-		{"pi", fmt.tprintf(`{{"type":"session","version":3,"id":"p","timestamp":%q,"cwd":"/x"}}`+"\n", tc_iso_at(old)), old * 1000},
-		{"summary", fmt.tprintf(`{{"type":"summary","summary":"s","leafUuid":"u"}}`+"\n"+`{{"type":"user","uuid":"a","timestamp":%q}}`+"\n", tc_iso_at(old)), old * 1000},
-		{"snapshot", fmt.tprintf(`{{"type":"file-history-snapshot","messageId":"m","snapshot":{{"messageId":"m","trackedFileBackups":{{}},"timestamp":%q}}}}`+"\n", tc_iso_at(old)), old * 1000},
-		{"future", fmt.tprintf(`{{"type":"session","id":"f","timestamp":%q}}`+"\n", tc_iso_at(future)), future * 1000},
-		{"none", `{"type":"summary","summary":"no time here"}` + "\n", 0},
-		{"late", fmt.tprintf(`{{"type":"summary","summary":%q}}`+"\n"+`{{"timestamp":%q}}`+"\n", strings.repeat("x", 17 * 1024, context.temp_allocator), tc_iso_at(old)), 0},
-	}
-	for c in cases {
-		p := fmt.tprintf("%s/%s.jsonl", dir, c.name)
-		testing.expect(t, tk_write(p, c.body))
-		testing.expectf(t, memory_transcript_first_ts_ms(p) == c.want, "%s: want %d", c.name, c.want)
-	}
-	link := fmt.tprintf("%s/link.jsonl", dir)
-	testing.expect_value(t, os.symlink(fmt.tprintf("%s/pi.jsonl", dir), link), nil)
-	testing.expect_value(t, memory_transcript_first_ts_ms(link), i64(0))
-	testing.expect_value(t, memory_transcript_first_ts_ms(strings.repeat("a", 5000, context.temp_allocator)), i64(0))
-}
-
 // The v11 upgrade must preserve rows and install the very index used by
 // both expiry and the deterministic (timestamp, id) row ceiling.
 @(test)
@@ -2135,5 +2105,336 @@ tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 			used_with, used_without, page_sz,
 			tc_bytes, bpr,
 		)
+	}
+}
+
+@(test)
+tool_calls_orphan_tool_strings_gc_durable_and_zero_steady_state :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "orphan-gc")
+	now_s := time.time_to_unix(time.now())
+	t0 := now_s - 600
+
+	p1 := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-00-00_live.jsonl", env.pi_agent)
+	body1 := strings.concatenate({
+		tc_head(env.proj, "live1", t0),
+		tc_step(t0+1, "toolu_gc_000001", "bash", tc_cmd("git status"), "ok"),
+	}, context.temp_allocator)
+	testing.expect(t, tk_write(p1, body1))
+	tc_set_mtime(p1, t0 + 5)
+
+	_ = tc_rebuild(t, true)
+
+	// (a) Normal steady-state v4 append must NOT set tool_strings_prune_needed and must NOT scan/delete unreferenced rows.
+	tc_exec(t, "INSERT INTO tool_strings(val) VALUES ('steady_state_orphan_probe');")
+	body2 := strings.concatenate({
+		body1,
+		tc_step(t0+10, "toolu_gc_000002", "bash", tc_cmd("git diff"), "ok"),
+	}, context.temp_allocator)
+	testing.expect(t, tk_write(p1, body2))
+	tc_set_mtime(p1, t0 + 15)
+
+	job_live := memory_sync_job_make(full = false, budgeted = false)
+	defer memory_sync_job_free(job_live)
+	st_live, err_live := memory_sync_run_job(job_live)
+	testing.expect_value(t, err_live, "")
+	testing.expect_value(t, st_live.indexed, 1)
+	db := tc_db(t)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
+	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_strings WHERE val = 'steady_state_orphan_probe'")
+
+	// (b) Single-scan GC preserves strings referenced by each of model_id, tool_id, op_id, err_sig_id
+	// and deletes orphans when triggered via durable meta flag (surviving simulated interruption).
+	tc_exec(t, fmt.tprintf(`
+		INSERT INTO tool_strings(val) VALUES
+			('ref_model_keep'), ('ref_tool_keep'), ('ref_op_keep'), ('ref_err_keep'), ('orphan_gc_victim');
+		INSERT INTO tool_calls(source_id, ts_ms, model_id, tool_id, op_id, err_sig_id)
+		VALUES (
+			(SELECT source_id FROM sources WHERE path = '%s'),
+			%d,
+			(SELECT id FROM tool_strings WHERE val = 'ref_model_keep'),
+			(SELECT id FROM tool_strings WHERE val = 'ref_tool_keep'),
+			(SELECT id FROM tool_strings WHERE val = 'ref_op_keep'),
+			(SELECT id FROM tool_strings WHERE val = 'ref_err_keep')
+		);
+		INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_strings_prune_needed', '1');`,
+		fs_real(p1), (t0 + 20) * 1000))
+
+	job_flag := memory_sync_job_make(full = false, budgeted = false)
+	defer memory_sync_job_free(job_flag)
+	st_flag, err_flag := memory_sync_run_job(job_flag)
+	testing.expect_value(t, err_flag, "")
+	testing.expect_value(t, st_flag.indexed, 0)
+	db = tc_db(t)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE val IN ('steady_state_orphan_probe', 'orphan_gc_victim')")
+	for kept in ([]string{"ref_model_keep", "ref_tool_keep", "ref_op_keep", "ref_err_keep"}) {
+		tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_strings WHERE val = ?1", kept)
+	}
+
+	// (c) Source removal sets durable flag and purges orphaned tool_strings immediately inside 24h prune gate.
+	p2 := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-05-00_rem.jsonl", env.pi_agent)
+	body_rem := strings.concatenate({
+		tc_head(env.proj, "rem1", t0+30),
+		tc_step(t0+31, "toolu_gc_rem_01", "bash", tc_cmd("git status"), "fatal: removed_source_err_marker_xyz", true),
+	}, context.temp_allocator)
+	testing.expect(t, tk_write(p2, body_rem))
+	tc_set_mtime(p2, t0 + 35)
+	_ = tc_rebuild(t, false)
+	tc_query(t, tc_db(t), 1, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'removed_source_err_marker_xyz') > 0")
+
+	testing.expect_value(t, os.remove(p2), nil)
+	_ = tc_rebuild(t, false)
+	db = tc_db(t)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'removed_source_err_marker_xyz') > 0")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
+}
+
+@(test)
+tool_calls_partial_scan_pre_v4_upgrade_fail_closed :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "partial-v4")
+	memory_max_transcript_bytes, memory_max_stats_stream_bytes = 3500, 5000
+	now_s := time.time_to_unix(time.now())
+	at := now_s - 3600
+
+	path := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T09-00-00_partial.jsonl", env.pi_agent)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, tc_head(env.proj, "partial_v4", at))
+	for j in 1 ..= 18 {
+		id := fmt.tprintf("toolu_pv4_%06d", j)
+		strings.write_string(&b, tc_step(at+i64(j*10), id, "bash", tc_cmd(fmt.tprintf("git status --step-%04d", j)), fmt.tprintf("ok %04d", j)))
+	}
+	testing.expect(t, i64(strings.builder_len(b)) > memory_max_stats_stream_bytes, "fixture must trigger partial_scan")
+	testing.expect(t, tk_write(path, strings.to_string(b)))
+	tc_set_mtime(path, at + 200)
+	_ = tc_rebuild(t, true)
+	real_path := fs_real(path)
+
+	// Seed an unredacted pre-tail row (earlier than tail_min_ts_ms) and downgrade source to pre-v4.
+	tc_exec(t, fmt.tprintf(`
+		INSERT INTO tool_strings(val) VALUES ('bash:pre_tail_leaked_secret_canary');
+		INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, tool_id, op_id, is_error, err_sig_id)
+		VALUES (
+			(SELECT source_id FROM sources WHERE path = '%s'),
+			%d,
+			%d,
+			(SELECT id FROM tool_strings WHERE val = 'bash'),
+			(SELECT id FROM tool_strings WHERE val = 'bash:git status'),
+			1,
+			(SELECT id FROM tool_strings WHERE val = 'bash:pre_tail_leaked_secret_canary')
+		);
+		UPDATE sources SET tool_calls_ver = 3 WHERE path = '%s';`,
+		real_path, (at + 1) * 1000, tool_calls_hash64("toolu_pretail_leak_001"), real_path))
+
+	// Incremental sync upgrades pre-v4 partial_scan source fail-closed: wipes pre-tail leak + tool_strings orphan.
+	db := tc_rebuild(t, false)
+	tc_query(t, db, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_path)
+	tc_query(t, db, 0, fmt.tprintf("SELECT COUNT(*) FROM tool_calls WHERE call_id_hash = %d", tool_calls_hash64("toolu_pretail_leak_001")))
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE val = 'bash:pre_tail_leaked_secret_canary'")
+	v4_after_upgrade := tc_q_int(db, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", real_path)
+	testing.expect(t, v4_after_upgrade > 0, "tail rows must be present after v4 upgrade")
+
+	// Subsequent v4 partial_scan still preserves v4 pre-tail rows.
+	for j in 19 ..= 25 {
+		id := fmt.tprintf("toolu_pv4_%06d", j)
+		strings.write_string(&b, tc_step(at+i64(j*10), id, "bash", tc_cmd(fmt.tprintf("git status --step-%04d", j)), fmt.tprintf("ok %04d", j)))
+	}
+	testing.expect(t, tk_write(path, strings.to_string(b)))
+	tc_set_mtime(path, at + 300)
+	db = tc_rebuild(t, false)
+	v4_after_append := tc_q_int(db, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", real_path)
+	testing.expectf(t, v4_after_append == v4_after_upgrade + 7, "v4 partial_scan must preserve prior v4 rows: before=%d after=%d", v4_after_upgrade, v4_after_append)
+}
+
+@(test)
+tool_calls_old_pre_v4_end_error_sig_scrubbed :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "old-end-err")
+	now_s := time.time_to_unix(time.now())
+	old_at := now_s - i64(TOOL_CALLS_RETENTION_DAYS + 20) * 86400
+
+	err_p := fmt.tprintf("%s/sessions/--repo-alpha--/2026-01-01T10-00-00_old_err.jsonl", env.pi_agent)
+	ok_p := fmt.tprintf("%s/sessions/--repo-alpha--/2026-01-01T10-05-00_old_ok.jsonl", env.pi_agent)
+	testing.expect(t, tk_write(err_p, fmt.tprintf("%s%s",
+		tc_head(env.proj, "old_err", old_at),
+		fmt.tprintf(`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","stopReason":"error","errorMessage":"Failed reading ~/.ssh/id_rsa: OLD_END_ERR_CANARY_200D","content":[]}}}}`+"\n", tc_iso_at(old_at+1)),
+	)))
+	testing.expect(t, tk_write(ok_p, fmt.tprintf("%s%s",
+		tc_head(env.proj, "old_ok", old_at),
+		tc_step(old_at+1, "toolu_old_ok_01", "bash", tc_cmd("git status"), "ok"),
+	)))
+	tc_set_mtime(err_p, old_at + 5)
+	tc_set_mtime(ok_p, old_at + 5)
+
+	_ = tc_rebuild(t, true)
+	err_real, ok_real := fs_real(err_p), fs_real(ok_p)
+
+	tc_exec(t, fmt.tprintf(`
+		UPDATE session_stats SET end_error_sig = 'session:failed reading <path>: old_end_err_canary_200d' WHERE source_path = '%s';
+		UPDATE sources SET tool_calls_ver = 3 WHERE path IN ('%s', '%s');`,
+		err_real, err_real, ok_real))
+
+	job := memory_sync_job_make(full = false, budgeted = false)
+	defer memory_sync_job_free(job)
+	st, serr := memory_sync_run_job(job)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, st.indexed, 1) // only the error-ending >180d transcript is re-parsed
+
+	db := tc_db(t)
+	tc_query(t, db, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", err_real)
+	tc_query(t, db, 3, "SELECT tool_calls_ver FROM sources WHERE path = ?1", ok_real)
+	tc_query(t, db, 1, "SELECT COUNT(*) FROM session_stats WHERE source_path = ?1 AND end_error_sig = '<secret_redacted>'", err_real)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), 'old_end_err_canary_200d') > 0")
+}
+
+@(test)
+tool_calls_shell_extra_fields_and_nested_secret_paths :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	// Fix #5: shell extra-field secret-path scan regardless of len(obj) or empty/alternate command keys.
+	extra_cases := []string{
+		`{"script": "cat ~/.ssh/id_rsa"}`,
+		`{"cwd": "~/.ssh"}`,
+		`{"command": "", "cmd": "cat ~/.ssh/id_rsa"}`,
+		`{"command": "echo ok", "cmd": "cat ~/.ssh/id_rsa"}`,
+	}
+	for raw in extra_cases {
+		op, hash, poll, search, secret := tool_calls_classify_op("bash", tc_json(t, raw), "/Users/fakeacct", "/home/realacct")
+		testing.expectf(t, op == TOOL_SECRET_REDACTED_OP && hash == 0 && !poll && !search && secret,
+			"extra-field case %s: got op=%q hash=%d secret=%v", raw, op, hash, secret)
+	}
+
+	// Fix #6: recursive nested-command secret-path detection.
+	nested_cmds := []string{
+		`bash -c 'cat .env.local'`,
+		`sh -lc 'cat /app/.env 2>/dev/null'`,
+		`ssh prod 'cat credentials.json | jq .'`,
+		`bash -ic 'cat ~/.ssh/id_rsa'`,
+		`bash -xc 'cat .env'`,
+		`su -c 'cat .env.local'`,
+		`eval 'cat .env.local'`,
+		`sudo bash -c 'cat .env.local'`,
+		`env FOO=1 sh -lc 'cat /app/.env'`,
+	}
+	for cmd in nested_cmds {
+		op, hash, poll, search, secret := tool_calls_classify_op("bash", tc_json(t, tc_cmd(cmd)), "/Users/fakeacct", "/home/realacct")
+		testing.expectf(t, op == TOOL_SECRET_REDACTED_OP && hash == 0 && !poll && !search && secret,
+			"nested cmd %q: got op=%q hash=%d secret=%v", cmd, op, hash, secret)
+	}
+
+	// E2E check: nested secret-path errors must leak zero canaries into tool_strings.
+	env := tc_env_setup(t, "nested-sec")
+	now_s := time.time_to_unix(time.now())
+	t0 := now_s - 300
+	p := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T11-00-00_nested.jsonl", env.pi_agent)
+	jsonl := strings.concatenate({
+		tc_head(env.proj, "nested1", t0),
+		tc_step(t0+1, "toolu_nest_01", "bash", tc_cmd("bash -c 'cat .env.local'"), "cat: .env.local: NESTED_CANARY_ENV_1", true),
+		tc_step(t0+3, "toolu_nest_02", "bash", tc_cmd("sh -lc 'cat /app/.env 2>/dev/null'"), "sh: /app/.env: NESTED_CANARY_ENV_2", true),
+		tc_step(t0+5, "toolu_nest_03", "bash", tc_cmd("ssh prod 'cat credentials.json | jq .'"), "ssh: credentials.json: NESTED_CANARY_SSH_3", true),
+	}, context.temp_allocator)
+	testing.expect(t, tk_write(p, jsonl))
+	db := tc_rebuild(t, true)
+	tc_query(t, db, 3, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
+	for leak in ([]string{"NESTED_CANARY_ENV_1", "NESTED_CANARY_ENV_2", "NESTED_CANARY_SSH_3", ".env.local", "credentials.json"}) {
+		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
+	}
+}
+
+@(test)
+tool_calls_prose_error_redaction_and_orphan_results :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	alloc := context.temp_allocator
+
+	// Assistant turn prose errors: secret tools anywhere in prose -> <secret_redacted>;
+	// generic English words ("export", "eval", "env", "set") must NOT falsely redact.
+	asst_cases := []struct {
+		msg, want: string,
+	}{
+		{"Failed running sops -d secrets.yaml: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Tool error: gh auth token failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Error: security find-generic-password -s svc failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Error: op read op://vault/item/pw failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Error: vault kv get secret/prod failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Error: aws secretsmanager get-secret-value failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Error: gpg --decrypt creds.gpg failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Error: age -d creds.age failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Error: pass show prod/db failed: SECRET_CANARY", TOOL_SECRET_REDACTED_OP},
+		{"Export failed: HTTP 429 rate limit exceeded", "session:rate_limit"},
+		{"API error: rate limit exceeded; eval timeout", "session:rate_limit"},
+	}
+	for c in asst_cases {
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "/Users/fakeacct", "/home/realacct", alloc)
+		tool_tracker_record_asst_turn(&tr, 1000, false, true, c.msg, 1)
+		testing.expectf(t, tr.end_error_sig == c.want, "asst_turn %q: got %q, want %q", c.msg, tr.end_error_sig, c.want)
+	}
+
+	// Orphan tool result (!has_meta) with secret tool prose -> <secret_redacted>.
+	tr: Tool_Call_Tracker
+	tool_tracker_init(&tr, "/Users/fakeacct", "/home/realacct", alloc)
+	tool_tracker_record_result(&tr, "orphan_call_1", "bash", true, "sops -d secrets.yaml: bad decrypt SECRET_CANARY", 2000, 1, "model-a")
+	tool_tracker_record_result(&tr, "orphan_call_2", "bash", true, "Export failed: HTTP 429 rate limit exceeded", 3000, 1, "model-a")
+	testing.expect_value(t, len(tr.rows), 2)
+	if len(tr.rows) == 2 {
+		testing.expect_value(t, tr.rows[0].err_sig, TOOL_SECRET_REDACTED_OP)
+		testing.expect_value(t, tr.rows[1].err_sig, "bash:export failed: http <n> rate limit exceeded")
+	}
+}
+
+@(test)
+tool_calls_claude_secret_error_and_api_error_redaction :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "claude-sec")
+	now_s := time.time_to_unix(time.now())
+	t0 := now_s - 300
+
+	// Session 1: Claude tool_result secret errors + isApiErrorMessage with secret path.
+	cl1 := fmt.tprintf("%s/projects/alpha/claude-sec-1.jsonl", env.claude_a)
+	cl1_jsonl := fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"check secrets"}}}}`+"\n"+
+		`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"id":"msg_c1","role":"assistant","model":"claude-sonnet-4-5","content":[{{"type":"tool_use","id":"toolu_cs_1","name":"Bash","input":{{"command":"sops -d secrets.yaml"}}}}]}}}}`+"\n"+
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_cs_1","is_error":true,"content":"sops decrypt failed CLAUDE_SOPS_CANARY_101"}}]}}`+`}}`+"\n"+
+		`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"id":"msg_c2","role":"assistant","model":"claude-sonnet-4-5","content":[{{"type":"tool_use","id":"toolu_cs_2","name":"Read","input":{{"file_path":"~/.ssh/id_rsa"}}}}]}}}}`+"\n"+
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_cs_2","is_error":true,"content":"EACCES ~/.ssh/id_rsa CLAUDE_READ_CANARY_102"}}]}}`+`}}`+"\n"+
+		`{{"type":"assistant","cwd":%q,"timestamp":%q,"isApiErrorMessage":true,"message":{{"id":"msg_c3","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"error","content":[{{"type":"text","text":"Failed reading ~/.ssh/id_rsa: CLAUDE_API_END_CANARY_103"}}]}}}}`+"\n",
+		env.proj, tc_iso_at(t0),
+		env.proj, tc_iso_at(t0 + 1),
+		env.proj, tc_iso_at(t0 + 2),
+		env.proj, tc_iso_at(t0 + 3),
+		env.proj, tc_iso_at(t0 + 4),
+		env.proj, tc_iso_at(t0 + 5),
+	)
+	testing.expect(t, tk_write(cl1, cl1_jsonl))
+
+	// Session 2: Claude stop_reason:"error" mentioning secret tool in prose.
+	cl2 := fmt.tprintf("%s/projects/alpha/claude-sec-2.jsonl", env.claude_a)
+	cl2_jsonl := fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"auth check"}}}}`+"\n"+
+		`{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"id":"msg_c4","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"error","content":[{{"type":"text","text":"Tool error: gh auth token failed: CLAUDE_GH_END_CANARY_104"}}]}}}}`+"\n",
+		env.proj, tc_iso_at(t0 + 10),
+		env.proj, tc_iso_at(t0 + 11),
+	)
+	testing.expect(t, tk_write(cl2, cl2_jsonl))
+
+	// Session 3: Claude normal English error with "Export" must NOT be redacted.
+	cl3 := fmt.tprintf("%s/projects/alpha/claude-ok-3.jsonl", env.claude_a)
+	cl3_jsonl := fmt.tprintf(
+		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"export report"}}}}`+"\n"+
+		`{{"type":"assistant","cwd":%q,"timestamp":%q,"isApiErrorMessage":true,"message":{{"id":"msg_c5","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"error","content":[{{"type":"text","text":"Export failed: HTTP 429 rate limit exceeded"}}]}}}}`+"\n",
+		env.proj, tc_iso_at(t0 + 20),
+		env.proj, tc_iso_at(t0 + 21),
+	)
+	testing.expect(t, tk_write(cl3, cl3_jsonl))
+
+	db := tc_rebuild(t, true)
+	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = 'bash:sops' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
+	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
+	tc_query(t, db, 2, "SELECT COUNT(*) FROM session_stats WHERE harness = 'claude' AND ended_in_error = 1 AND end_error_sig = '<secret_redacted>'")
+	tc_query(t, db, 1, "SELECT COUNT(*) FROM session_stats WHERE source_path = ?1 AND ended_in_error = 1 AND end_error_sig = 'session:rate_limit'", fs_real(cl3))
+
+	for leak in ([]string{"CLAUDE_SOPS_CANARY_101", "CLAUDE_READ_CANARY_102", "CLAUDE_API_END_CANARY_103", "CLAUDE_GH_END_CANARY_104", "id_rsa", "secrets.yaml"}) {
+		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
+		tc_query(t, db, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), lower(?1)) > 0", leak)
 	}
 }

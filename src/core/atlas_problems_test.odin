@@ -3683,6 +3683,11 @@ atlas_problems_excludes_secret_redacted_sentinel :: proc(t: ^testing.T) {
 				op_class = TOOL_SECRET_REDACTED_OP, is_error = true, err_sig = TOOL_SECRET_REDACTED_OP,
 				duration_ms = 60_000, dur_reliable = true, is_polling = true,
 			})
+			// Current-window non-polling slow_step calls on TOOL_SECRET_REDACTED_OP (distinct from polling rows)
+			ap_insert_call(t, db, {
+				source_id = sid, ts_ms = ts + 15_000, tool_name = "bash",
+				op_class = TOOL_SECRET_REDACTED_OP, duration_ms = 60_000, dur_reliable = true, is_polling = false,
+			})
 			// Baseline slow_step calls in prior window
 			ap_insert_call(t, db, {
 				source_id = sid, ts_ms = (day_s - 20 * 86400 + i64(k * 60)) * 1000, tool_name = "bash",

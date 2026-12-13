@@ -934,13 +934,16 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20, *, slow_bas
     for ts, root, sig in db.execute(f"SELECT tc.ts_ms, {ROOT_SQL}, es.val {frm} JOIN tool_strings es ON es.id = tc.err_sig_id {where} AND tc.is_error = 1", (lo, c)):
         groups.setdefault(sig, []).append((ts, root))
     for sig, rows in groups.items():
-        if not normal_work(sig):
-            add("err", sig, rows, len(rows) * step_s)
+        if sig == TOOL_SECRET_REDACTED_OP or normal_work(sig):
+            continue
+        add("err", sig, rows, len(rows) * step_s)
 
     groups = {}
     for ts, root, op in db.execute(f"SELECT tc.ts_ms, {ROOT_SQL}, op.val {frm} JOIN tool_strings op ON op.id = tc.op_id {where} AND tc.is_polling = 1", (lo, c)):
         groups.setdefault(op, []).append((ts, root))
     for op, rows in groups.items():
+        if op == TOOL_SECRET_REDACTED_OP:
+            continue
         add("poll", op, rows, len(rows) * step_s)
 
     durs: dict[str, list[tuple]] = {}
@@ -949,6 +952,8 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20, *, slow_bas
 			{where} AND {SLOW_ROWS_SQL}""", (lo - BASELINE_DAYS * DAY_MS, c)):
         durs.setdefault(op, []).append((ts, root, d))
     for op, rows in durs.items():
+        if op == TOOL_SECRET_REDACTED_OP:
+            continue
         before = [d for ts, _, d in rows if ts < lo]
         cur = [(ts, root, d) for ts, root, d in rows if ts >= lo]
         b50, c50 = p50(before), p50([d for *_, d in cur])
@@ -967,6 +972,7 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20, *, slow_bas
 
 # As in loop_discovery_json: private to offline replay, never a new rank or sheet format.
 TOOL_CALLS_SCHEMA_VER = 4  # tool_calls.odin: sources not yet backfilled can have incomplete history
+TOOL_SECRET_REDACTED_OP = "<secret_redacted>"
 ERROR_FAMILIES = {"read_only_blocked", "blocked_sleep", "enoent", "python_import_error", "timeout",
                   "sed_invalid_command", "cwd_missing", "text_not_found", "compiler_linker_error", "rate_limit"}
 BLIND_OPS = {"bash:sleep": "sleep", "bash:wait": "wait", "bash:build": "build", "bash:test": "test"}

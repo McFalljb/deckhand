@@ -347,7 +347,7 @@ loop_rank_snapshot :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(M
 		if rc != sq.DONE do return nil, 0, loop_step_err(db, LOOP_CLASS_NAMES[class])
 		for g in loop_groups_sorted(groups) {
 			key, ok := loop_string(strs, g.id, context.temp_allocator)
-			if !ok || (class == .Err && loop_normal_work(key)) do continue
+			if !ok || key == TOOL_SECRET_REDACTED_OP || (class == .Err && loop_normal_work(key)) do continue
 			x := loop_add(&ctx, class, key, g.rows[:], f64(len(g.rows)) * step_s)
 			if x == nil do continue
 			x.estimated.basis = "hits × mean step"
@@ -403,7 +403,7 @@ loop_rank_snapshot :: proc(db: ^sq.DB, cutoff_ms, tz_off_ms: i64, scope: Maybe(M
 		b50, c50 := loop_median(before[:]), loop_median(cur_d)
 		if len(before) < LOOP_SLOW_MIN_BASE || len(cur) < LOOP_SLOW_MIN_CUR || c50 < LOOP_SLOW_RATIO * b50 || c50 - b50 < LOOP_SLOW_MIN_DELTA_MS do continue
 		key, ok := loop_string(strs, g.id, context.temp_allocator)
-		if !ok do continue
+		if !ok || key == TOOL_SECRET_REDACTED_OP do continue
 		excess := make([dynamic]Loop_Row, 0, len(cur), context.temp_allocator)
 		waste, measured := 0.0, i64(0)
 		for r in cur {

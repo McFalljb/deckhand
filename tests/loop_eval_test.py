@@ -789,6 +789,36 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(rp.normal_work("bash:grep:exit_2"), "")
         self.assertNotEqual(rp.normal_work("bash:cat x > rg:exit_1"), "")
 
+    def test_rank_excludes_secret_redacted_sentinel(self):
+        root = self.copy_root()
+        db_path = os.path.join(root, "index.db")
+        with contextlib.closing(sqlite3.connect(db_path)) as db:
+            db.execute("DELETE FROM tool_calls")
+            db.execute("INSERT INTO tool_strings(id, val) VALUES (99, '<secret_redacted>'), (100, 'bash:real_control_err')")
+            rows = []
+            # 1. err (breakage-shaped: 3 roots in last 24h) + normal control error
+            for sid in (1, 2, 3):
+                rows.append((sid, C_MS - 3_600_000 + sid * 1000, 12, 1, 99, 1, 99, -1, 0, 0))
+                rows.append((sid, C_MS - 1_800_000 + sid * 1000, 12, 1, 1, 1, 100, -1, 0, 0))
+            # 2. poll on <secret_redacted>
+            for d in (1, 2, 3):
+                rows.append((1, C_MS - d * DAY, 12, 1, 99, 0, 0, 30_000, 1, 1))
+                rows.append((2, C_MS - d * DAY, 12, 1, 99, 0, 0, 30_000, 1, 1))
+            # 3. slow on <secret_redacted> (non-polling, 1s baseline -> 40s current)
+            for k in range(6):
+                rows.append((1 + k % 3, C_MS - (16 + k * 3) * DAY, 12, 1, 99, 0, 0, 1_000, 1, 0))
+            for k in range(6):
+                rows.append((1 + k % 3, C_MS - (1 + k % 3) * DAY - k * 1000, 12, 1, 99, 0, 0, 40_000, 1, 0))
+            db.executemany("""INSERT INTO tool_calls(source_id, ts_ms, model_id, tool_id, op_id,
+                is_error, err_sig_id, duration_ms, dur_reliable, is_polling) VALUES (?,?,?,?,?,?,?,?,?,?)""", rows)
+            db.commit()
+        db = rp.open_ro(db_path)
+        self.addCleanup(db.close)
+        baselines = {}
+        cands = rp.rank(db, C, 0, slow_baselines=baselines)
+        self.assertEqual([(x["class"], x["key"]) for x in cands], [("err", "bash:real_control_err")])
+        self.assertNotIn("<secret_redacted>", baselines)
+
     def test_score_and_held_out_sheet(self):
         code, out = run("score", "--config", self.cfg, "--root", self.root)
         self.assertEqual(code, 0, out)

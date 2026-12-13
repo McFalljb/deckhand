@@ -408,14 +408,14 @@ settings_polish_overlay_confirmations :: proc(t: ^testing.T) {
 	testing.expect(t, sp_md_confirm_any(), "Reject asks")
 	settings_ex_click({kind = .Overlay_Confirm, idx = 0, idx2 = 0})
 	core.inbox_drain()
-	sp_sections_tick()
+	settings_page_tick()
 	testing.expect(t, toast.err && strings.contains(toast.text, "not pending"), "reject sent: the core's error in the toast")
 	toast_clear()
 	// Remove, confirmed: gone
 	settings_ex_click({kind = .Overlay_Remove, idx = 0})
 	settings_ex_click({kind = .Overlay_Confirm, idx = 0, idx2 = 1})
 	core.inbox_drain()
-	sp_sections_tick()
+	settings_page_tick()
 	testing.expect_value(t, len(sp_overlays.list.overlays), 0)
 	testing.expect_value(t, toast.text, "Harness overlay removed")
 }

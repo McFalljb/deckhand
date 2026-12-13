@@ -87,7 +87,8 @@ sp_section_mods :: proc(w: f32) {
 	asking := sp_md_confirm_shown(SP_MODS_RESTART_CONFIRM)
 	paused := state.settings.mods_paused
 	{
-		chk_lbl := sp_pol.mod_check_op.active ? "Checking…" : "Run check"
+		checking := atlas_op_in_flight(.Mod_Check)
+		chk_lbl := checking ? "Checking…" : "Run check"
 		safe_lbl := restarting ? "Stopping…" : "Restart without mods"
 		third := paused ? "Resume mods" : safe_lbl
 		summary := sp_pol.mod_check_done ? sp_pol.mod_check_summary : ""
@@ -97,7 +98,7 @@ sp_section_mods :: proc(w: f32) {
 			if clay.UI()({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
 				for idx in r[0] ..< r[1] {
 					switch idx {
-					case 0: sp_ex_btn(clay.ID("sp_mod_check"), chk_lbl, {kind = .Mod_Run_Check}, disabled = sp_pol.mod_check_op.active, max_w = w, tip = "Check every mod's files against what you approved")
+					case 0: sp_ex_btn(clay.ID("sp_mod_check"), chk_lbl, {kind = .Mod_Run_Check}, disabled = checking, max_w = w, tip = "Check every mod's files against what you approved")
 					case 1: sp_ex_btn(clay.ID("sp_mod_reload_all"), "Reload all", {kind = .Mod_Reload_All}, max_w = w)
 					case 2:
 						if paused do sp_ex_btn(clay.ID("sp_mod_resume"), "Resume mods", {kind = .Mod_Resume}, primary = true, max_w = w, tip = "Mods are paused: run them again")

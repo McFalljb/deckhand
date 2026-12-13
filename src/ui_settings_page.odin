@@ -806,10 +806,14 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			toast_show("Timed out waiting for Deckhand's background core", true)
 		}
 	}
-	if sp_sections_tick(timeout) do changed = true
-	if sp_inst_tick(timeout) do changed = true
-	if sp_skill_tick(timeout) do changed = true
-	if sp_pol_tick(timeout) do changed = true
+	for kind in Atlas_Op_Kind.Agy_Add ..= Atlas_Op_Kind.Mod_Check {
+		if atlas_ops_poll(timeout, kind) do changed = true
+	}
+	// Run check is available again once Mod_Check replies, before its forced reload finishes.
+	if sp_pol.mod_check_await_mods && !atlas_page.res[.Mods].load.async.active {
+		sp_mod_check_finalize()
+		changed = true
+	}
 	if settings_page_shown() && atlas_page_tick() do changed = true
 	return changed
 }
@@ -823,10 +827,9 @@ settings_page_async_clear :: proc(abandon := false) {
 	spage.edit.pending_kind = .None
 	for &d in spage.detached_edits do sp_detached_free(&d, abandon = abandon)
 	clear(&spage.detached_edits)
-	sp_sections_async_clear(abandon = abandon)
-	sp_inst_async_clear(abandon = abandon)
-	sp_skill_async_clear(abandon = abandon)
-	sp_pol_async_clear(abandon = abandon)
+	atlas_ops_clear(abandon, settings_only = true)
+	sp_pol.mod_check_await_mods = false
+	sp_mod_check_clear_oob_ids()
 }
 
 // ---- items ----

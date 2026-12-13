@@ -62,7 +62,6 @@ Sp_Agy_Add_State :: struct {
 	project_field:  Text_Field,
 	location_field: Text_Field,
 	err:            string, // heap
-	op:             Client_Async,
 }
 
 Sp_Overlays_State :: struct {
@@ -71,9 +70,6 @@ Sp_Overlays_State :: struct {
 	loaded:     bool,
 	list:       Sp_Wire_Harness_Overlay_List,
 	err:        string, // heap
-	load_op:    Client_Async,
-	mut_op:     Client_Async,
-	mut_id:     string, // heap
 }
 
 Sp_Atlas_Budget_State :: struct {
@@ -164,7 +160,7 @@ sp_agy_add_open :: proc() {
 }
 
 sp_agy_add_close :: proc() {
-	if sp_agy_add.op.active do return
+	if atlas_op_in_flight(.Agy_Add) do return
 	sp_agy_add.open = false
 	sp_sections_set_str(&sp_agy_add.err, "")
 	if spage.active_field == &sp_agy_add.dir_field ||
@@ -187,7 +183,7 @@ sp_agy_pick_folder_deferred :: proc() {
 }
 
 sp_agy_add_submit :: proc() {
-	if sp_agy_add.op.active do return
+	if atlas_op_in_flight(.Agy_Add) do return
 	sp_sections_set_str(&sp_agy_add.err, "")
 	dir := strings.trim_space(tf_text(&sp_agy_add.dir_field))
 	name := strings.trim_space(tf_text(&sp_agy_add.name_field))
@@ -201,67 +197,52 @@ sp_agy_add_submit :: proc() {
 		gcp_project  = proj,
 		gcp_location = loc,
 	}
-	r, ready, err := client_async_start(&sp_agy_add.op, cmd)
-	if err != "" {
-		sp_sections_set_str(&sp_agy_add.err, err)
-		app.redraw = true
-		return
-	}
-	if ready {
-		sp_agy_add_apply(r)
-	}
-	app.redraw = true
+	_ = atlas_op_start(.Agy_Add, cmd)
 }
 
-@(private = "file")
-sp_agy_add_apply :: proc(r: core.Result) {
+sp_agy_add_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		sp_sections_set_str(&sp_agy_add.err, r.error != "" ? r.error : "Could not add Antigravity account")
 		app.redraw = true
-		return
+		return false
 	}
 	if r.pending {
 		sp_sections_set_str(&sp_agy_add.err, "Background core reply did not finish")
 		app.redraw = true
-		return
+		return false
 	}
 	sp_agy_add.open = false
 	sp_sections_set_str(&sp_agy_add.err, "")
 	sp_clear_active_field()
 	toast_show("Antigravity account added")
 	app.redraw = true
+	return true
 }
 
 // ---- Harness Overlays loader & actions ----
 
 sp_overlays_ensure :: proc() {
-	if !sp_overlays.loaded && !sp_overlays.load_op.active && sp_overlays.err == "" {
+	if !sp_overlays.loaded && !atlas_op_in_flight(.Overlay_Load) && sp_overlays.err == "" {
 		sp_overlays_refresh()
 	}
 }
 
 sp_overlays_refresh :: proc() {
-	if sp_overlays.load_op.active do return
+	if atlas_op_in_flight(.Overlay_Load) do return
 	sp_sections_set_str(&sp_overlays.err, "")
-	r, ready, err := client_async_start(&sp_overlays.load_op, core.Harness_Overlay_List{})
-	if err != "" {
-		sp_sections_set_str(&sp_overlays.err, err)
-		return
-	}
-	if ready do sp_overlays_apply(r)
+	_ = atlas_op_start(.Overlay_Load, core.Harness_Overlay_List{})
 }
 
-@(private = "file")
-sp_overlays_apply :: proc(r: core.Result) {
+sp_overlays_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		sp_sections_set_str(&sp_overlays.err, r.error != "" ? r.error : "Could not load harness overlays")
 		app.redraw = true
-		return
+		return false
 	}
 	if r.pending || r.data == "" {
 		sp_sections_set_str(&sp_overlays.err, "Background core reply did not finish")
 		app.redraw = true
-		return
+		return false
 	}
 	next_arena: virtual.Arena
 	_ = virtual.arena_init_growing(&next_arena)
@@ -272,7 +253,7 @@ sp_overlays_apply :: proc(r: core.Result) {
 		virtual.arena_destroy(&next_arena)
 		sp_sections_set_str(&sp_overlays.err, "Could not parse harness overlays")
 		app.redraw = true
-		return
+		return false
 	}
 	if sp_overlays.arena_init do virtual.arena_destroy(&sp_overlays.arena)
 	sp_overlays.arena = next_arena
@@ -281,69 +262,25 @@ sp_overlays_apply :: proc(r: core.Result) {
 	sp_overlays.loaded = true
 	sp_sections_set_str(&sp_overlays.err, "")
 	app.redraw = true
+	return true
 }
 
 @(private = "file")
 sp_overlay_mutate :: proc(overlay_id: string, cmd: core.Command, ok_msg: string) {
-	if sp_overlays.mut_op.active || overlay_id == "" do return
-	sp_sections_set_str(&sp_overlays.mut_id, overlay_id)
-	r, ready, err := client_async_start(&sp_overlays.mut_op, cmd)
-	if err != "" {
-		sp_sections_set_str(&sp_overlays.mut_id, "")
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		sp_sections_set_str(&sp_overlays.mut_id, "")
-		if !r.ok {
-			toast_show(r.error != "" ? r.error : "Overlay update failed", err = true)
-		} else {
-			toast_show(ok_msg)
-			sp_overlays_refresh()
-		}
-	}
+	if atlas_op_in_flight(.Overlay_Mutate) || overlay_id == "" do return
+	// The separate core has one acknowledgement for all three mutations.
+	msg := client.attached && client_separate() ? "Harness overlay updated" : ok_msg
+	_ = atlas_op_start(.Overlay_Mutate, cmd, key = overlay_id, arg1 = msg)
 }
 
-sp_sections_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
-	changed := false
-	if status, r := client_async_poll(&sp_agy_add.op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		#partial switch status {
-		case .Done:      sp_agy_add_apply(r)
-		case .Lost:      sp_sections_set_str(&sp_agy_add.err, LOST_NOTE)
-		case .Timed_Out: sp_sections_set_str(&sp_agy_add.err, "Timed out waiting for background core")
-		}
+sp_overlay_mutate_apply :: proc(r: core.Result, _, ok_msg, _: string, _: u64, _: bool) -> bool {
+	if !r.ok {
+		toast_show(r.error != "" ? r.error : "Overlay update failed", err = true)
+		return false
 	}
-	if status, r := client_async_poll(&sp_overlays.load_op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		#partial switch status {
-		case .Done:      sp_overlays_apply(r)
-		case .Lost:      sp_sections_set_str(&sp_overlays.err, LOST_NOTE)
-		case .Timed_Out: sp_sections_set_str(&sp_overlays.err, "Timed out loading overlays")
-		}
-	}
-	if status, r := client_async_poll(&sp_overlays.mut_op, timeout); status != .Idle && status != .Pending {
-		changed = true
-		sp_sections_set_str(&sp_overlays.mut_id, "")
-		#partial switch status {
-		case .Done:
-			if !r.ok do toast_show(r.error != "" ? r.error : "Overlay update failed", err = true)
-			else {
-				toast_show("Harness overlay updated")
-				sp_overlays_refresh()
-			}
-		case .Lost:      toast_show(LOST_NOTE, err = true)
-		case .Timed_Out: toast_show("Timed out updating overlay", err = true)
-		}
-	}
-	return changed
-}
-
-sp_sections_async_clear :: proc(abandon := false) {
-	client_async_drop(&sp_agy_add.op, abandon = abandon)
-	client_async_drop(&sp_overlays.load_op, abandon = abandon)
-	client_async_drop(&sp_overlays.mut_op, abandon = abandon)
-	sp_sections_set_str(&sp_overlays.mut_id, "")
+	toast_show(ok_msg)
+	sp_overlays_refresh()
+	return true
 }
 
 // ---- Grouped searchable model picker for Atlas Review & Investigator models ----
@@ -494,6 +431,7 @@ sp_section_agents :: proc(rows: []core.Settings_File_Row) {
 // Upgraded inline Add Antigravity Account form (optional dir + Browse…, name, auth method, GCP project/location)
 sp_agy_add_form :: proc() {
 	if !sp_agy_add.open do return
+	busy := atlas_op_in_flight(.Agy_Add)
 	th := theme()
 	room := max(spage.card_w - px(2 * SP_3), px(120))
 	fw := clamp(room, px(120), px(420))
@@ -543,7 +481,7 @@ sp_agy_add_form :: proc() {
 				height      = FIELD_H,
 				radius      = RADIUS_MD,
 			})
-			sp_ex_btn(clay.ID("sp_agy_browse"), "Browse…", {kind = .Agy_Add_Browse}, disabled = sp_agy_add.op.active)
+			sp_ex_btn(clay.ID("sp_agy_browse"), "Browse…", {kind = .Agy_Add_Browse}, disabled = busy)
 		}
 		// GCP Project & Location (required for Gemini Enterprise / optional otherwise)
 		is_ent := core.AGY_METHODS[clamp(sp_agy_add.method_idx, 0, len(core.AGY_METHODS) - 1)] == "oauth-business"
@@ -574,8 +512,8 @@ sp_agy_add_form :: proc() {
 			radius      = RADIUS_MD,
 		})
 		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			sp_ex_btn(clay.ID("sp_agy_save"), sp_agy_add.op.active ? "Adding…" : "Add account", {kind = .Agy_Add_Save}, primary = true, disabled = sp_agy_add.op.active)
-			sp_ex_btn(clay.ID("sp_agy_cancel"), "Cancel", {kind = .Agy_Add_Cancel}, disabled = sp_agy_add.op.active)
+			sp_ex_btn(clay.ID("sp_agy_save"), busy ? "Adding…" : "Add account", {kind = .Agy_Add_Save}, primary = true, disabled = busy)
+			sp_ex_btn(clay.ID("sp_agy_cancel"), "Cancel", {kind = .Agy_Add_Cancel}, disabled = busy)
 		}
 	}
 }
@@ -587,7 +525,8 @@ sp_overlays_card :: proc() {
 	badge := sp_overlays.list.pending_count > 0 ? fmt.tprintf("%d pending", sp_overlays.list.pending_count) : ""
 	if sp_card("Harness overlays", badge) {
 		if sp_row("Overlays", "What mods add to a coding agent's row: a minimum version, install and update commands, status rules.", controls_w = sp_ex_btn_w("Refresh")) {
-			sp_ex_btn(clay.ID("sp_ov_refresh"), sp_overlays.load_op.active ? "Loading…" : "Refresh", {kind = .Overlay_Refresh}, disabled = sp_overlays.load_op.active)
+			loading := atlas_op_in_flight(.Overlay_Load)
+			sp_ex_btn(clay.ID("sp_ov_refresh"), loading ? "Loading…" : "Refresh", {kind = .Overlay_Refresh}, disabled = loading)
 		}
 		if sp_overlays.err != "" {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(SP_1), pu(SP_2)}}}) {
@@ -600,7 +539,7 @@ sp_overlays_card :: proc() {
 		} else {
 			for ov, i in sp_overlays.list.overlays {
 				is_pending := ov.status == "pending"
-				busy := sp_overlays.mut_op.active && sp_overlays.mut_id == ov.overlay_id
+				busy := atlas_op_in_flight(.Overlay_Mutate, ov.overlay_id)
 				title := fmt.tprintf("%s · %s (%s)", ov.harness, ov.row_id, ov.mod_id != "" ? ov.mod_id : ov.owner_kind)
 				detail_parts := make([dynamic]string, 0, 4, context.temp_allocator)
 				if ov.min_version != "" do append(&detail_parts, fmt.tprintf("min %s", ov.min_version))
@@ -1009,7 +948,7 @@ sp_sections_click :: proc(h: Hit_Spage_Ex) -> bool {
 			sp_overlay_mutate(ov.overlay_id, core.Harness_Overlay_Approve{overlay_id = ov.overlay_id, reject = false}, "Harness overlay approved")
 		}
 	case .Overlay_Reject, .Overlay_Remove: // they ask first, inline under their row
-		if h.idx >= 0 && h.idx < len(sp_overlays.list.overlays) && !sp_overlays.mut_op.active {
+		if h.idx >= 0 && h.idx < len(sp_overlays.list.overlays) && !atlas_op_in_flight(.Overlay_Mutate) {
 			sp_md_confirm_open(sp_overlay_confirm_key(sp_overlays.list.overlays[h.idx].overlay_id, h.kind == .Overlay_Remove))
 		}
 	case .Overlay_Confirm:

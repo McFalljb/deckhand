@@ -601,6 +601,87 @@ memory_budget_runes :: proc(content: string, max_ref_overhead := MEMORY_MEMORY_R
 	return max(0, raw_total - capped_excluded)
 }
 
+// Pure read-only structural invariants for Memory_Entry, typed memory files, and Loaded payloads.
+// Allocates scratch only on context.temp_allocator; performs zero disk I/O and zero mutation.
+@(private = "package")
+memory_entry_check :: proc(e: Memory_Entry, tier := "") -> string {
+	if !memory_id_ok(e.id) do return "invalid memory entry id"
+	if _, ok := memory_valid_kind(e.kind); !ok do return "invalid memory entry kind"
+	if e.version < 1 do return "memory entry version must be >= 1"
+	if e.text == "" do return "empty memory entry text"
+	if strings.contains_any(e.text, "\r\n") do return "memory entry text contains newline"
+	if (e.trigger_kind == "") != (e.trigger_key == "") do return "incomplete memory trigger pair"
+	if e.trigger_kind != "" {
+		if !memory_trigger_valid(e.trigger_kind, e.trigger_key) do return "invalid memory trigger"
+		if tier == "loaded" do return "loaded entry carries recall-only trigger"
+	}
+	if tier == "loaded" && e.source == "atlas_auto" do return "atlas_auto entry present in loaded tier"
+	max_refs := tier == "loaded" ? MEMORY_REFS_MAX_LOADED : MEMORY_REFS_MAX_RECALL
+	if len(e.refs) > max_refs do return "entry refs exceed tier cap"
+	for r, i in e.refs {
+		if !memory_ref_ok(r) do return "malformed ref in memory entry"
+		for j in 0 ..< i {
+			if e.refs[j] == r do return "duplicate ref in memory entry"
+		}
+	}
+	return ""
+}
+
+@(private = "package")
+memory_file_content_check :: proc(content: string, target: string, check_clean := true) -> string {
+	tier := (target == "user" || target == "memory") ? "loaded" : "recall"
+	if tier == "loaded" {
+		cap_chars := memory_cap_for_target(target)
+		ref_ovh := memory_ref_overhead_for_target(target)
+		if memory_budget_runes(content, ref_ovh) > cap_chars do return "loaded file exceeds budget cap"
+		if utf8.rune_count_in_string(content) > cap_chars + ref_ovh do return "loaded file exceeds cap plus ref overhead"
+	}
+	seen_ids := make(map[string]bool, 8, context.temp_allocator)
+	it := content
+	for line in strings.split_lines_iterator(&it) {
+		trimmed := strings.trim_space(line)
+		if trimmed == "" do continue
+		if e, ok := memory_parse_entry_line(line, MEMORY_REFS_MAX_RECALL); ok {
+			if err := memory_entry_check(e, tier); err != "" do return err
+			if seen_ids[e.id] do return "duplicate memory entry id in file"
+			seen_ids[e.id] = true
+			if check_clean && memory_scan_write_text(e.text) != "" do return "entry text fails write scan"
+		}
+	}
+	return ""
+}
+
+@(private = "package")
+memory_loaded_payload_check :: proc(user_md, memory_md: string, sessions: []Memory_Recent_Session, ctx: string, enabled: bool) -> string {
+	if !enabled {
+		if user_md != "" || memory_md != "" || len(sessions) != 0 || ctx != "" {
+			return "disabled memory_loaded returned non-empty payload"
+		}
+		return ""
+	}
+	if len(sessions) > MEMORY_RECENT_SESSIONS_MAX do return "recent sessions exceed cap"
+	if memory_budget_runes(user_md, MEMORY_USER_REF_OVERHEAD_MAX) > MEMORY_USER_CAP do return "loaded user_md exceeds budget cap"
+	if memory_budget_runes(memory_md, MEMORY_MEMORY_REF_OVERHEAD_MAX) > MEMORY_MEMORY_CAP do return "loaded memory_md exceeds budget cap"
+	for md in ([2]string{user_md, memory_md}) {
+		it := md
+		for line in strings.split_lines_iterator(&it) {
+			if memory_line_is_superseded(line) do return "loaded markdown leaked superseded marker line"
+		}
+	}
+	if user_md == "" && memory_md == "" && len(sessions) == 0 {
+		if ctx != "" do return "empty loaded inputs produced non-empty context"
+		return ""
+	}
+	if !strings.has_prefix(ctx, "# Deckhand Loaded Memory") do return "loaded context missing data header"
+	if len(sessions) > 0 {
+		if !strings.contains(ctx, "\n## Recent Sessions\n") do return "loaded context dropped Recent Sessions section"
+		for s in sessions {
+			if s.title != "" && !strings.contains(ctx, s.title) do return "loaded context dropped recent session title"
+		}
+	}
+	return ""
+}
+
 // ---- paths & safe atomic file I/O ----
 
 memory_notes_root_dir :: proc(allocator := context.temp_allocator) -> string {

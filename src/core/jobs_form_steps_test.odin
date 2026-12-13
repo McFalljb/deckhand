@@ -376,3 +376,43 @@ jobs_form_steps_script_edit_cleared_and_notice :: proc(t: ^testing.T) {
 	testing.expect_value(t, job_form_steps_notice(note, e), "")
 	testing.expect_value(t, job_form_steps_notice("", grown), "")
 }
+
+// Regression: inserting new steps both before and after existing spans in form_write_steps keeps
+// scratch dynamic arrays on temp_allocator and leaks zero heap memory.
+@(test)
+jobs_form_steps_insert_before_and_after_no_heap_leak :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	note := FRONT + "## Prompt: triage\nTriage findings.\n\n## Follow-up\nReview top items.\n\n" + RECENT
+	f := sheet_form_of(t, note)
+
+	// New step inserted BEFORE the first existing span (hits form_write_steps `before`)
+	bi, berr := job_form_step_add(&f, .Script)
+	testing.expect_value(t, berr, "")
+	testing.expect_value(t, bi, 2)
+	testing.expect(t, job_form_step_move(&f, 2, -1), "move up once")
+	testing.expect(t, job_form_step_move(&f, 1, -1), "move to index 0")
+	f.steps[0].name = "collect"
+	f.steps[0].text = "collect --json"
+
+	// New step inserted AFTER the last existing span (hits form_write_steps `after`)
+	ai, aerr := job_form_step_add(&f, .Prompt)
+	testing.expect_value(t, aerr, "")
+	testing.expect_value(t, ai, 3)
+	f.steps[3].name = "summary"
+	f.steps[3].text = "Summarize {prev}."
+
+	out, err := job_note_apply_form(note, f)
+	testing.expect_value(t, err, "")
+	want := FRONT +
+		"## Script: collect\n```sh\ncollect --json\n```\n\n" +
+		"## Prompt: triage\nTriage findings.\n\n" +
+		"## Follow-up\nReview top items.\n\n" +
+		"## Prompt: summary\nSummarize {prev}.\n\n" +
+		RECENT
+	testing.expect_value(t, out, want)
+
+	parsed := job_parse(out, "/n/jobs/st1.md", context.temp_allocator)
+	testing.expect_value(t, parsed.err, "")
+	testing.expect_value(t, len(parsed.steps), 4)
+}

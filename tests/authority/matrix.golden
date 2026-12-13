@@ -481,6 +481,9 @@ mod_exec_cancel                              own_session   Y  Y   Y   Y   Y     
 loop_findings_list                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 loop_finding_get                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 loop_finding_decide                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+loop_finding_fix                             user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
+loop_finding_merge_preview                   user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
+loop_finding_merge_confirm                   user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: memory_cross_project false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

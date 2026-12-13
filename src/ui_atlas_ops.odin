@@ -128,8 +128,13 @@ Atlas_Op_Kind :: enum u8 {
 	Rule_Reject,
 	Rule_Prune,
 	Health_Retry, // the Harness Health banner's Retry (ui_atlas_banner.odin)
-	// Cases (ui_atlas_cases.odin, ui_atlas_fix_session.odin: atlas_cases_op_spec)
+	// Cases & Findings (ui_atlas_cases.odin, ui_atlas_fix_session.odin: atlas_cases_op_spec)
 	Finding_Decide,
+	Finding_Fix,
+	Finding_Stop,
+	Finding_Merge_Preview,
+	Finding_Merge_Confirm,
+	Finding_Revert,
 	Case_Mute,
 	Case_Unmute,
 	Case_Issue_Draft,
@@ -158,14 +163,19 @@ Atlas_Op_Kind :: enum u8 {
 }
 
 Atlas_Async_Op :: struct {
-	kind:      Atlas_Op_Kind,
-	async:     Client_Async,
-	await_res: bit_set[Atlas_Resource], // non-empty after ok reply while follow-up resource refresh is in flight
-	key:       string, // heap; item id / target / proposal id for per-item in-flight guards
-	arg1:      string, // heap; verb / op / label / mode
-	arg2:      string, // heap; target / summary / path
-	uval:      u64,    // change_id, etc.
-	bval:      bool,   // refresh / next_enabled / broad_projects
+	kind:          Atlas_Op_Kind,
+	async:         Client_Async,
+	pending_req:   u64,       // non-zero when Core replied pending=true and we await Finished_Event
+	pending_since: time.Tick,
+	pending_sock:  rawptr,
+	finished_ok:   bool,        // true once matching main-thread Finished_Event arrived for this op
+	finished_res:  core.Result, // heap-cloned result wiped via core.trust_wipe on consume/cancel/clear
+	await_res:     bit_set[Atlas_Resource], // non-empty after ok reply while follow-up resource refresh is in flight
+	key:           string, // heap; item id / target / proposal id for per-item in-flight guards
+	arg1:          string, // heap; verb / op / label / mode
+	arg2:          string, // heap; target / summary / path
+	uval:          u64,    // change_id / finding version, etc.
+	bval:          bool,   // refresh / next_enabled / broad_projects
 }
 
 // Operations on the same non-empty row key interlock, including during a refresh hold.
@@ -179,6 +189,7 @@ Atlas_Op_Spec :: struct {
 	refresh_all:        bool,
 	refresh_on_err:     bool,
 	hold_until_refresh: bool, // keep derived mutating true after ok reply until invalidated resource refresh lands
+	awaits_pending:     bool, // true when Core may answer pending=true and finish via Finished_Event
 	silent_err:         bool,
 	row:                Atlas_Op_Row,
 	settings_timeout:   string, // Settings actions deliver transport errors to on_raw like failed replies
@@ -684,9 +695,55 @@ atlas_page_tick :: proc() -> bool {
 // ---- Non-blocking Atlas action runner (backed by Client_Async + Atlas_Op_Spec) ----
 
 @(private = "file")
+atlas_op_wipe_finished :: proc(op: ^Atlas_Async_Op) {
+	if !op.finished_ok do return
+	if op.finished_res.data != "" do core.trust_wipe(transmute([]u8)op.finished_res.data)
+	if op.finished_res.error != "" do core.trust_wipe(transmute([]u8)op.finished_res.error)
+	if op.finished_res.confirm_token != "" do core.trust_wipe(transmute([]u8)op.finished_res.confirm_token)
+	core.result_free(op.finished_res)
+	op.finished_res = {}
+	op.finished_ok = false
+}
+
+// Main-thread delivery of private Finished_Events directly onto their owning awaits_pending op,
+// strictly bound to both request_id and the active core socket pointer.
+atlas_ops_on_event :: proc(ev: core.Event) {
+	f, ok := ev.(core.Finished_Event)
+	if !ok || f.request_id == 0 do return
+	if client.sock != nil && client.lost do return
+	cur_sock := rawptr(client.sock)
+	heap := runtime.heap_allocator()
+	for &op in atlas_page.ops {
+		if op.await_res != {} || op.finished_ok do continue
+		if !atlas_op_spec(op.kind).awaits_pending do continue
+		matched := false
+		if op.pending_req != 0 {
+			matched = op.pending_req == f.request_id && op.pending_sock == cur_sock
+		} else if op.async.active && op.async.req_id != "" && op.async.sock == cur_sock {
+			if rid, has := client.pending[op.async.req_id]; has && rid == f.request_id {
+				matched = true
+			}
+		}
+		if !matched do continue
+		op.finished_res = core.result_clone(f.result, heap)
+		op.finished_ok = true
+		app.redraw = true
+		return
+	}
+}
+
+atlas_ops_finished_clear :: proc() {
+	for &op in atlas_page.ops do atlas_op_wipe_finished(&op)
+}
+
+@(private = "file")
 atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
 	heap := runtime.heap_allocator()
 	client_async_drop(&op.async, abandon = abandon)
+	atlas_op_wipe_finished(op)
+	op.pending_req = 0
+	op.pending_since = {}
+	op.pending_sock = nil
 	delete(op.key, heap)
 	delete(op.arg1, heap)
 	delete(op.arg2, heap)
@@ -695,16 +752,23 @@ atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
 	op.arg2 = ""
 }
 
+// Single declarative source of truth for Settings section actions (polled by settings_page_tick,
+// skipped by atlas_page_tick, cleared by settings_only, and single-flight in atlas_op_start).
+atlas_op_is_settings :: proc(kind: Atlas_Op_Kind) -> bool {
+	return atlas_op_spec(kind).settings_timeout != ""
+}
+
 atlas_ops_clear :: proc(abandon := false, settings_only := false) {
 	for i := len(atlas_page.ops) - 1; i >= 0; i -= 1 {
 		op := &atlas_page.ops[i]
-		if settings_only && atlas_op_spec(op.kind).settings_timeout == "" do continue
+		if settings_only && !atlas_op_is_settings(op.kind) do continue
 		atlas_op_free_fields(op, abandon = abandon)
 		ordered_remove(&atlas_page.ops, i)
 	}
 	if len(atlas_page.ops) == 0 {
 		delete(atlas_page.ops)
 		atlas_page.ops = {}
+		if !settings_only do atlas_ops_finished_clear()
 	}
 }
 
@@ -747,6 +811,10 @@ atlas_rule_mutating :: proc(id: string) -> bool {
 
 atlas_subprof_mutating :: proc(pk: string) -> bool {
 	return atlas_group_mutating(.Subprof, pk)
+}
+
+atlas_finding_mutating :: proc(id: string) -> bool {
+	return atlas_group_mutating(.Finding, id)
 }
 
 atlas_weekly_mutating :: proc(id: string, change_id: u64) -> bool {
@@ -866,6 +934,8 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, refresh_on_err = true, on_done = atlas_health_retry_done}
 	case .Finding_Decide:
 		return {row = .Finding, fail_msg = "Could not record the decision", invalidates = {.Findings}, refresh_on_err = true, hold_until_refresh = true}
+	case .Finding_Fix, .Finding_Stop, .Finding_Merge_Preview, .Finding_Merge_Confirm, .Finding_Revert:
+		return atlas_cases_op_spec(kind)
 	case .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Fix_Session_Preview, .Fix_Session_Open:
 		return atlas_cases_op_spec(kind)
 	case .Skill_Purge, .Skill_Removed_Restore, .Adoption_Purge:
@@ -929,35 +999,50 @@ atlas_background_timeout :: proc(kind: Atlas_Op_Kind) {
 	atlas_refresh_all()
 }
 
+@(private = "file")
+atlas_op_transport_err :: proc(kind: Atlas_Op_Kind, key: string, msg: string, bval := false) {
+	#partial switch kind {
+	case .Memory_Curate:
+		atlas_mem_set_curate_err(msg)
+	case .Memory_Write_Add:
+		atlas_load_str_set(&atlas_page.mem_add_err, msg)
+	case .Memory_Write_Update:
+		atlas_load_str_set(&atlas_page.mem_edit_err, msg)
+	case .Fix_Session_Preview, .Fix_Session_Open:
+		atlas_fix_set_note(key, msg, err = true)
+	case .Finding_Merge_Preview, .Finding_Merge_Confirm:
+		atlas_findings_merge_preview_clear()
+	case .Proposal_Triage:
+		if bval && atlas_page.inbox_selected_id == key do atlas_inbox_disarm()
+	}
+}
+
 atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false, now := false) -> bool {
+	spec := atlas_op_spec(kind)
 	// Native removal checks only other removals by source path, not skills by name.
 	if kind == .Skill_Remove && arg1 == "native" {
 		if atlas_op_in_flight(kind, key) do return false
-	} else if len(atlas_page.ops) > 0 && atlas_group_mutating(atlas_op_spec(kind).row, key) {
-		return false
+	} else if len(atlas_page.ops) > 0 {
+		if atlas_op_is_settings(kind) && atlas_op_in_flight(kind) do return false
+		if atlas_group_mutating(spec.row, key) do return false
 	}
 	heap := runtime.heap_allocator()
 	key_t := strings.clone(key, context.temp_allocator)
 	arg1_t := strings.clone(arg1, context.temp_allocator)
 	arg2_t := strings.clone(arg2, context.temp_allocator)
 	a: Client_Async
-	r, ready, err := client_async_start(&a, cmd, now = now)
+	inproc_req_id: u64
+	r, ready, err := client_async_start(&a, cmd, now = now, out_req_id = &inproc_req_id)
 	if err != "" {
 		if kind == .Policy_Save { // dispatch failed: always inline, unlike a late reply
 			atlas_load_str_set(&sp_pol.err, err)
 			return false
 		}
-		if atlas_op_spec(kind).settings_timeout != "" {
+		if atlas_op_is_settings(kind) {
 			return atlas_op_apply(kind, {error = err}, key_t, arg1_t, arg2_t, uval, bval)
 		}
-		if kind == .Memory_Curate {
-			atlas_mem_set_curate_err(err)
-		} else if kind == .Memory_Write_Add {
-			atlas_load_str_set(&atlas_page.mem_add_err, err)
-		} else if kind == .Memory_Write_Update {
-			atlas_load_str_set(&atlas_page.mem_edit_err, err)
-		}
-		if !atlas_op_spec(kind).silent_err {
+		atlas_op_transport_err(kind, key_t, err, bval)
+		if !spec.silent_err {
 			toast_show(err, err = true)
 		}
 		app.redraw = true
@@ -966,11 +1051,29 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 	if kind == .Ledger_Undo || kind == .Ledger_Bulk_Undo {
 		atlas_cases_watch_discard()
 		atlas_cases_revoke_evidence()
-	} else if .Cases in atlas_op_spec(kind).invalidates {
+	} else if .Cases in spec.invalidates {
 		atlas_cases_watch_discard()
 		atlas_cases.list.observed_tick_ns = 0
 	}
 	if ready {
+		if r.ok && r.pending && inproc_req_id != 0 && spec.awaits_pending {
+			if atlas_page.ops == nil {
+				atlas_page.ops = make([dynamic]Atlas_Async_Op, 0, 4, heap)
+			}
+			append(&atlas_page.ops, Atlas_Async_Op{
+				kind          = kind,
+				pending_req   = inproc_req_id,
+				pending_since = time.tick_now(),
+				pending_sock  = rawptr(client.sock),
+				key           = key_t != "" ? strings.clone(key_t, heap) : "",
+				arg1          = arg1_t != "" ? strings.clone(arg1_t, heap) : "",
+				arg2          = arg2_t != "" ? strings.clone(arg2_t, heap) : "",
+				uval          = uval,
+				bval          = bval,
+			})
+			app.redraw = true
+			return true
+		}
 		return atlas_op_apply(kind, r, key_t, arg1_t, arg2_t, uval, bval)
 	}
 	if atlas_page.ops == nil {
@@ -997,7 +1100,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 	i := 0
 	for i < len(atlas_page.ops) {
 		kind := atlas_page.ops[i].kind
-		if section != nil ? section != kind : atlas_op_spec(kind).settings_timeout != "" {
+		if section != nil ? section != kind : atlas_op_is_settings(kind) {
 			i += 1
 			continue
 		}
@@ -1020,10 +1123,48 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			i += 1
 			continue
 		}
-		status, r := client_async_poll(&atlas_page.ops[i].async, timeout)
-		if status == .Pending {
-			i += 1
-			continue
+		status: Client_Async_Status
+		r: core.Result
+		if atlas_page.ops[i].pending_req != 0 {
+			if rawptr(client.sock) != atlas_page.ops[i].pending_sock || (client.sock != nil && client.lost) {
+				status = .Lost
+			} else if atlas_page.ops[i].finished_ok {
+				status = .Done
+				r = core.result_clone(atlas_page.ops[i].finished_res, context.temp_allocator)
+				atlas_op_wipe_finished(&atlas_page.ops[i])
+			} else if time.tick_since(atlas_page.ops[i].pending_since) >= timeout {
+				status = .Timed_Out
+			} else {
+				i += 1
+				continue
+			}
+		} else {
+			sock := atlas_page.ops[i].async.sock
+			if rawptr(client.sock) != sock || (client.sock != nil && client.lost) {
+				client_async_drop(&atlas_page.ops[i].async, abandon = false)
+				status = .Lost
+			} else {
+				rid := client.pending[atlas_page.ops[i].async.req_id] or_else 0
+				status, r = client_async_poll(&atlas_page.ops[i].async, timeout)
+				if status == .Pending {
+					i += 1
+					continue
+				}
+				if status == .Done && r.ok && r.pending && rid != 0 && atlas_op_spec(atlas_page.ops[i].kind).awaits_pending {
+					if atlas_page.ops[i].finished_ok {
+						r = core.result_clone(atlas_page.ops[i].finished_res, context.temp_allocator)
+						atlas_op_wipe_finished(&atlas_page.ops[i])
+					} else {
+						atlas_page.ops[i].pending_req = rid
+						atlas_page.ops[i].pending_since = time.tick_now()
+						atlas_page.ops[i].pending_sock = sock
+						changed = true
+						app.redraw = true
+						i += 1
+						continue
+					}
+				}
+			}
 		}
 		op := atlas_page.ops[i]
 		key_t := strings.clone(op.key, context.temp_allocator)
@@ -1069,11 +1210,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			}
 		case .Lost:
 			if op.kind == .Ledger_Undo || op.kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
-			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
-			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, LOST_NOTE)
-			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, LOST_NOTE)
-			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, LOST_NOTE, err = true)
-			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
+			atlas_op_transport_err(op.kind, key_t, LOST_NOTE, op.bval)
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
 		case .Timed_Out:
 			if spec.on_timeout != nil {
@@ -1081,11 +1218,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 				break
 			}
 			msg := "Timed out waiting for Deckhand's background core"
-			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
-			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, msg)
-			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, msg)
-			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, msg, err = true)
-			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
+			atlas_op_transport_err(op.kind, key_t, msg, op.bval)
 			if !spec.silent_err {
 				toast_show(msg, err = true)
 				if op.kind == .Ledger_Undo || op.kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
@@ -1158,6 +1291,7 @@ atlas_page_cleanup :: proc() {
 	atlas_clear_tab_scope_filter()
 	atlas_prop_ui_clear()
 	atlas_adopt_restore_op_clear(abandon = false)
+	atlas_fix_prep_cleanup()
 	for res in Atlas_Resource {
 		slot := &atlas_page.res[res]
 		if slot.arena_init do virtual.arena_destroy(&slot.arena)

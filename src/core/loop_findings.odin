@@ -36,6 +36,7 @@ import "base:runtime"
 import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:strings"
 import "core:sync"
@@ -60,6 +61,7 @@ Fix_Status :: enum u8 {
 	Measuring,
 	Worked,
 	Didnt_Help,
+	Regressed,
 	Inconclusive, // one more window to go
 	Inconclusive_Final,
 	Reverted, // the revert merged, not yet seen live
@@ -107,29 +109,68 @@ Fix_Attempt :: struct {
 }
 
 Fix_Live :: struct {
-	at:        i64, // when it was first seen live (verified: when it went live); 0: not seen
-	verified:  bool, // a seed's trustworthy date, not a sighting
-	how:       string,
+	at:           i64, // when it was first seen live (verified: when it went live); 0: not seen
+	verified:     bool, // a seed's trustworthy date, not a sighting
+	how:          string,
+	installed_at: i64, // 0: not recorded separately
+	loaded_at:    i64, // 0: not recorded separately
+	exposed_at:   i64, // 0: not recorded separately (active route / first eligible exposure)
+	runtime_id:   string, // canonical non-empty runtime identity when observed
+	commit_sha:   string, // full 40-hex commit seen running
+}
+
+// Optional exposure lineage passed to loop_fix_observed.
+Fix_Exposure :: struct {
+	installed_at: i64,
+	loaded_at:    i64,
+	exposed_at:   i64,
+	runtime_id:   string,
 }
 
 Fix_Window :: struct {
 	from, to:      i64,
 	hits:          int,
 	opportunities: int,
+	log_ms_mean:   f64, // slow:* only: mean ln(duration_ms + 50); 0 for err/poll and centered control_pre
+}
+
+// Evidence and control measurement passed to loop_fix_verdict.
+Fix_Verdict_Evidence :: struct {
+	control_post:        Fix_Window,
+	has_control:         bool,
+	evidence_commit:     string,
+	evidence_target:     string,
+	runtime_id:          string,
+	agent_wait_ms_delta: i64,
+	owner_time_ms_delta: i64,
 }
 
 Fix_Verdict :: struct {
-	verdict: string, // worked | didnt_help | inconclusive
-	why:     string,
-	post:    Fix_Window,
-	at:      i64,
+	verdict:               string, // worked | didnt_help | regressed | inconclusive
+	why:                   string,
+	post:                  Fix_Window,
+	control_post:          Fix_Window,
+	has_control:           bool,
+	evidence_commit:       string,
+	evidence_target:       string,
+	runtime_id:            string,
+	adjusted_delta_per_1k: f64,
+	agent_wait_ms_delta:   i64,
+	owner_time_ms_delta:   i64,
+	at:                    i64,
 }
 
 // A second verdict only after an inconclusive first.
+// repro_* tracks immediate deterministic reproduction checks, strictly separate from field outcomes.
 Fix_Outcome :: struct {
-	pre:       Fix_Window,
-	frozen_at: i64,
-	verdicts:  []Fix_Verdict,
+	pre:           Fix_Window,
+	control_pre:   Fix_Window,
+	has_control:   bool,
+	frozen_at:     i64,
+	repro_checked: bool,
+	repro_passed:  bool,
+	repro_at:      i64,
+	verdicts:      []Fix_Verdict,
 }
 
 Fix_Decision :: struct {
@@ -173,13 +214,17 @@ Fix_New :: struct {
 
 // A fix made before the loop (one of the retro fixes).
 Fix_Seed :: struct {
-	title:      string,
-	target:     Finding_Target,
-	pr_url:     string,
-	merged_sha: string, // full
-	merged_at:  i64, // 0: not known
-	live_at:    i64, // a trustworthy date it went live; 0: not known (measured from when it is seen)
-	how:        string, // what says it went live then
+	title:        string,
+	target:       Finding_Target,
+	pr_url:       string,
+	merged_sha:   string, // full
+	merged_at:    i64, // 0: not known
+	live_at:      i64, // a trustworthy date it went live; 0: not known (measured from when it is seen)
+	how:          string, // what says it went live then
+	installed_at: i64,
+	loaded_at:    i64,
+	exposed_at:   i64,
+	runtime_id:   string,
 }
 
 @(private = "file")
@@ -189,7 +234,7 @@ LOOP_REVIEW := []string{"", "approve", "changes"}
 @(private = "file")
 LOOP_ENDS := []string{"", "merged", "stopped", "failed", "closed"}
 @(private = "file")
-LOOP_VERDICTS := []string{"worked", "didnt_help", "inconclusive"}
+LOOP_VERDICTS := []string{"worked", "didnt_help", "regressed", "inconclusive"}
 @(private = "file")
 LOOP_REASONS := []string{"not_a_problem", "already_handled", "not_worth_it", "wrong_fix", "wrong_repo"}
 
@@ -223,6 +268,7 @@ loop_fix_progress :: proc(f: Finding) -> Fix_Status {
 	switch vs[len(vs) - 1].verdict {
 	case "worked":     return .Worked
 	case "didnt_help": return .Didnt_Help
+	case "regressed":  return .Regressed
 	}
 	return len(vs) == 1 ? .Inconclusive : .Inconclusive_Final
 }
@@ -270,7 +316,7 @@ loop_last_merged :: proc(f: Finding) -> int {
 
 // The fix in effect: the newest merged fix that no revert seen live (merged: any merged revert)
 // has undone; -1: none.
-@(private = "file")
+@(private = "package")
 loop_fix_current :: proc(f: Finding, merged := false) -> int {
 	next: #reverse for a, i in f.attempts {
 		if a.revert || a.end != "merged" do continue
@@ -330,6 +376,14 @@ loop_findings_version :: proc() -> u64 {
 	sync.guard(&loop_store.mu)
 	loop_store_load_locked()
 	return loop_store.version
+}
+
+// Returns the findings store's load error ("" if healthy).
+@(private = "package")
+loop_findings_load_error :: proc(allocator := context.temp_allocator) -> string {
+	sync.guard(&loop_store.mu)
+	loop_store_load_locked()
+	return loop_store.snap.load_error != "" ? strings.clone(loop_store.snap.load_error, allocator) : ""
 }
 
 // A copy of one finding (allocator).
@@ -392,7 +446,18 @@ loop_fix_seed :: proc(s: Fix_Seed) -> (id: string, err: string) {
 		if !ok do return "", "pr_url is not a GitHub pull request"
 		a.pr = {number = num, url = s.pr_url}
 	}
-	if s.live_at > 0 do a.live = {at = s.live_at, verified = true, how = s.how}
+	if s.live_at > 0 {
+		if s.runtime_id != "" && !loop_runtime_id_ok(s.runtime_id) do return "", "invalid runtime identity"
+		live := Fix_Live{
+			at = s.live_at, verified = true, how = s.how,
+			installed_at = s.installed_at, loaded_at = s.loaded_at, exposed_at = s.exposed_at,
+			runtime_id = s.runtime_id, commit_sha = s.merged_sha,
+		}
+		if !loop_live_stages_ok(s.merged_at, live, now) do return "", "exposure stages are not monotonic"
+		a.live = live
+	} else if s.installed_at != 0 || s.loaded_at != 0 || s.exposed_at != 0 || s.runtime_id != "" {
+		return "", "exposure metadata requires live_at"
+	}
 	attempts := []Fix_Attempt{a}
 	return loop_add(Finding{seed = s.merged_sha, title = s.title, target = s.target, attempts = attempts}, "seeded")
 }
@@ -420,20 +485,27 @@ loop_fix_merged :: proc(id: string, v: u64, head, sha: string, at: i64, by: stri
 }
 
 // Records that merge commit sha (of this finding) was seen running at `at`, and how.
-loop_fix_observed :: proc(id: string, v: u64, sha: string, at: i64, how: string, by: string) -> string {
-	return loop_op(id, v, Loop_Observed{sha, at, how}, by)
+loop_fix_observed :: proc(id: string, v: u64, sha: string, at: i64, how: string, by: string, exposure: Fix_Exposure = {}) -> string {
+	return loop_op(id, v, Loop_Observed{sha, at, how, exposure}, by)
+}
+
+// Records an immediate deterministic reproduction check on the current merged fix. Kept strictly
+// separate from the field outcome: passing repro never marks a fix Worked.
+loop_fix_repro :: proc(id: string, v: u64, passed: bool, at: i64, by: string) -> string {
+	return loop_op(id, v, Loop_Repro{passed, at}, by)
 }
 
 // Freezes the before window of the fix in effect, once it is live: it ends before the fix could have
-// been live.
-loop_fix_baseline :: proc(id: string, v: u64, pre: Fix_Window, by: string) -> string {
-	return loop_op(id, v, Loop_Baseline{pre}, by)
+// been live. Optionally freezes a matched untreated control before window alongside it.
+loop_fix_baseline :: proc(id: string, v: u64, pre: Fix_Window, by: string, control_pre: Fix_Window = {}, has_control := false) -> string {
+	return loop_op(id, v, Loop_Baseline{pre, control_pre, has_control}, by)
 }
 
 // Records a verdict on the fix in effect, over an after window; an inconclusive first one gets one
-// more window.
-loop_fix_verdict :: proc(id: string, v: u64, verdict, why: string, post: Fix_Window, by: string) -> string {
-	return loop_op(id, v, Loop_Verdict{verdict, why, post}, by)
+// more window. Non-inconclusive verdicts require matched control, exposure lineage, and a
+// control-adjusted difference-in-differences result supporting the claimed verdict.
+loop_fix_verdict :: proc(id: string, v: u64, verdict, why: string, post: Fix_Window, by: string, evidence: Fix_Verdict_Evidence = {}) -> string {
+	return loop_op(id, v, Loop_Verdict{verdict, why, post, evidence}, by)
 }
 
 // The owner's decision: later (until a date, or 0: until it grows), not_this (a reason), keep (it
@@ -447,11 +519,12 @@ loop_fix_decide :: proc(id: string, v: u64, kind, reason, note: string, until: i
 @(private = "file") Loop_PR :: struct {pr: Fix_PR}
 @(private = "file") Loop_End :: struct {end: string}
 @(private = "file") Loop_Merged :: struct {head, sha: string, at: i64}
-@(private = "file") Loop_Observed :: struct {sha: string, at: i64, how: string}
-@(private = "file") Loop_Baseline :: struct {pre: Fix_Window}
-@(private = "file") Loop_Verdict :: struct {verdict, why: string, post: Fix_Window}
+@(private = "file") Loop_Observed :: struct {sha: string, at: i64, how: string, exposure: Fix_Exposure}
+@(private = "file") Loop_Repro :: struct {passed: bool, at: i64}
+@(private = "file") Loop_Baseline :: struct {pre, control_pre: Fix_Window, has_control: bool}
+@(private = "file") Loop_Verdict :: struct {verdict, why: string, post: Fix_Window, evidence: Fix_Verdict_Evidence}
 @(private = "file") Loop_Decide :: struct {kind, reason, note: string, until: i64}
-@(private = "file") Loop_Op :: union {Loop_Start, Loop_PR, Loop_End, Loop_Merged, Loop_Observed, Loop_Baseline, Loop_Verdict, Loop_Decide}
+@(private = "file") Loop_Op :: union {Loop_Start, Loop_PR, Loop_End, Loop_Merged, Loop_Observed, Loop_Repro, Loop_Baseline, Loop_Verdict, Loop_Decide}
 
 @(private = "file")
 loop_add :: proc(n: Finding, what: string) -> (id: string, err: string) {
@@ -577,8 +650,28 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		b := &n.attempts[j]
 		if b.live.at != 0 do return "", "already seen live"
 		if o.at <= 0 || o.at > now || o.at < b.merged_at do return "", "not when it was seen live"
-		b.live = {at = o.at, how = o.how}
+		if o.exposure.runtime_id != "" && !loop_runtime_id_ok(o.exposure.runtime_id) do return "", "invalid runtime identity"
+		live := Fix_Live{
+			at = o.at, how = o.how,
+			installed_at = o.exposure.installed_at, loaded_at = o.exposure.loaded_at, exposed_at = o.exposure.exposed_at,
+			runtime_id = o.exposure.runtime_id, commit_sha = o.sha,
+		}
+		if !loop_live_stages_ok(b.merged_at, live, now) do return "", "exposure stages are not monotonic"
+		b.live = live
 		return fmt.tprintf("%s live (%s)", o.sha[:12], o.how), ""
+	case Loop_Repro:
+		c := loop_fix_current(n^)
+		if c < 0 do return "", "no merged fix to reproduce"
+		if last := loop_last_merged(n^); last >= 0 && n.attempts[last].revert && n.attempts[last].live.at == 0 {
+			return "", "a revert has merged but is not seen live yet"
+		}
+		a := &n.attempts[c]
+		if o.at <= 0 || o.at > now || (a.merged_at > 0 && o.at < a.merged_at) do return "", "not when the reproduction check ran"
+		if a.outcome.repro_checked && o.at < a.outcome.repro_at do return "", "reproduction check time went backwards"
+		a.outcome.repro_checked = true
+		a.outcome.repro_passed = o.passed
+		a.outcome.repro_at = o.at
+		return o.passed ? "reproduction check passed" : "reproduction check failed", ""
 	case Loop_Baseline:
 		c := loop_fix_current(n^)
 		if c < 0 || n.attempts[c].live.at == 0 do return "", "no fix is live"
@@ -586,13 +679,32 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		if a.outcome.frozen_at != 0 do return "", "the before window is already frozen"
 		if w := loop_settled(n^); w != "" do return "", w
 		// it could have gone live from its merge on; a seed's verified date only stands in for an unknown merge time
-		end := a.merged_at > 0 ? a.merged_at : a.live.verified ? a.live.at : 0
+		end := loop_pre_upper_bound(a.merged_at, a.live)
 		if end <= 0 do return "", "no clean before window: when it went live is not known"
+		is_slow := loop_target_is_slow(n.target.key)
 		lo, _ := loop_quiet(n^, c)
 		w := o.pre
 		if w.from < lo do return "", "the before window must not reach back to another attempt's merge"
-		if w.from < 0 || w.to <= w.from || w.to > end || w.hits < 0 || w.opportunities < 0 do return "", "the before window must end before it could have been live"
-		a.outcome = {pre = w, frozen_at = now}
+		if w.from < 0 || w.to <= w.from || w.to > end || w.hits < 0 || w.opportunities < 0 || w.hits > w.opportunities {
+			return "", "the before window must end before it could have been live"
+		}
+		if !loop_window_log_ok(w, is_slow, false) do return "", "invalid window log latency"
+		if o.has_control {
+			cw := o.control_pre
+			if cw.from != w.from || cw.to != w.to do return "", "control before window must match treated before window"
+			if cw.hits < 0 || cw.opportunities < 0 || cw.hits > cw.opportunities do return "", "invalid control window counts"
+			if !loop_window_log_ok(cw, is_slow, true, true) do return "", "invalid control window log latency"
+		} else if o.control_pre != {} {
+			return "", "control_pre requires has_control"
+		}
+		// Preserve immediate reproduction check facts recorded before baseline freeze.
+		a.outcome.pre = w
+		a.outcome.control_pre = o.control_pre
+		a.outcome.has_control = o.has_control
+		a.outcome.frozen_at = now
+		if is_slow && w.opportunities > 0 {
+			return fmt.tprintf("before window frozen: %.0fms mean in %d", max(0.0, math.exp(w.log_ms_mean) - LOOP_SLOW_LOG_FLOOR_MS), w.opportunities), ""
+		}
 		return fmt.tprintf("before window frozen: %d in %d", w.hits, w.opportunities), ""
 	case Loop_Verdict:
 		c := loop_fix_current(n^)
@@ -602,15 +714,71 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		if len(vs) == 2 || len(vs) == 1 && vs[0].verdict != "inconclusive" do return "", "already judged"
 		if !loop_in(LOOP_VERDICTS, o.verdict) do return "", "not a verdict"
 		if w := loop_settled(n^); w != "" do return "", w
-		from := len(vs) == 1 ? vs[0].post.to : a.live.at
+		if now <= 0 do return "", "independent observation clock required"
+		is_slow := loop_target_is_slow(n.target.key)
+		from := len(vs) == 1 ? vs[0].post.to : max(a.live.at, a.live.installed_at, a.live.loaded_at, a.live.exposed_at)
 		_, hi := loop_quiet(n^, c)
 		w := o.post
-		if w.from < from || w.to <= w.from || w.to > now || w.hits < 0 || w.opportunities < 0 do return "", "the after window must follow it going live (and the last window), and be over"
+		if a.live.at <= 0 || w.from < from || w.to <= w.from || w.to > now || w.hits < 0 || w.opportunities < 0 || w.hits > w.opportunities {
+			return "", "the after window must follow it going live (and the last window), and be over"
+		}
 		if w.to > hi do return "", "the after window must end before another attempt's merge"
-		if o.verdict != "inconclusive" && (a.outcome.pre.opportunities == 0 || w.opportunities == 0) do return "", "no uses to judge by: inconclusive at most"
+		if !loop_window_log_ok(w, is_slow, false) do return "", "invalid window log latency"
+		ev_in := o.evidence
+		if ev_in.has_control {
+			if !a.outcome.has_control do return "", "control before window is not frozen"
+			cw := ev_in.control_post
+			if cw.from != w.from || cw.to != w.to do return "", "control after window must match treated after window"
+			if cw.hits < 0 || cw.opportunities < 0 || cw.hits > cw.opportunities do return "", "invalid control window counts"
+			if !loop_window_log_ok(cw, is_slow, true, false) do return "", "invalid control window log latency"
+		} else if ev_in.control_post != {} {
+			return "", "control_post requires has_control"
+		}
+		if ev_in.evidence_commit != "" && (!loop_sha_full(ev_in.evidence_commit) || ev_in.evidence_commit != a.merged_sha) {
+			return "", "evidence commit must match the merged commit"
+		}
+		if ev_in.evidence_target != "" && ev_in.evidence_target != n.target.key {
+			return "", "evidence belongs to another issue"
+		}
+		if ev_in.runtime_id != "" {
+			if !loop_runtime_id_ok(ev_in.runtime_id) do return "", "non-empty canonical runtime identity required"
+			if a.live.runtime_id != "" && ev_in.runtime_id != a.live.runtime_id do return "", "runtime identity does not match live observation"
+		}
+		eval, refusal := loop_outcome_check_verdict(Loop_Outcome_Input{
+			finding_target_key = n.target.key,
+			merged_sha = a.merged_sha,
+			merged_at = a.merged_at,
+			live = a.live,
+			pre = a.outcome.pre,
+			post = w,
+			control_pre = a.outcome.control_pre,
+			control_post = ev_in.control_post,
+			has_control = a.outcome.has_control && ev_in.has_control,
+			evidence_commit = ev_in.evidence_commit,
+			evidence_target = ev_in.evidence_target,
+			runtime_id = ev_in.runtime_id,
+			now = now,
+			prior_post_to = len(vs) == 1 ? vs[0].post.to : 0,
+			agent_wait_ms_delta = ev_in.agent_wait_ms_delta,
+			owner_time_ms_delta = ev_in.owner_time_ms_delta,
+		}, o.verdict)
+		if refusal != "" do return "", refusal
 		list := make([]Fix_Verdict, len(vs) + 1, context.temp_allocator)
 		copy(list, vs)
-		list[len(vs)] = {verdict = o.verdict, why = o.why, post = w, at = now}
+		list[len(vs)] = {
+			verdict = o.verdict,
+			why = o.why,
+			post = w,
+			control_post = ev_in.control_post,
+			has_control = ev_in.has_control,
+			evidence_commit = ev_in.evidence_commit,
+			evidence_target = ev_in.evidence_target,
+			runtime_id = ev_in.runtime_id,
+			adjusted_delta_per_1k = eval.has_diff ? eval.diff_per_1k : 0,
+			agent_wait_ms_delta = ev_in.agent_wait_ms_delta,
+			owner_time_ms_delta = ev_in.owner_time_ms_delta,
+			at = now,
+		}
 		a.outcome.verdicts = list
 		return fmt.tprintf("judged %s", o.verdict), ""
 	case Loop_Decide:
@@ -618,13 +786,13 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		s, d := loop_fix_progress(n^), n.decision.kind
 		switch o.kind {
 		case "later":
-			if d != "" || s != .Found && s != .Didnt_Help do return "", "cannot put this off"
+			if d != "" || s != .Found && s != .Didnt_Help && s != .Regressed do return "", "cannot put this off"
 			if o.until < 0 do return "", "not a date"
 		case "not_this":
-			if d != "" && d != "later" || s != .Found && s != .Didnt_Help do return "", "cannot dismiss this"
+			if d != "" && d != "later" || s != .Found && s != .Didnt_Help && s != .Regressed do return "", "cannot dismiss this"
 			if !loop_in(LOOP_REASONS, o.reason) do return "", "not a reason"
 		case "keep":
-			if d != "" || s != .Didnt_Help do return "", "nothing to keep"
+			if d != "" || s != .Didnt_Help && s != .Regressed do return "", "nothing to keep"
 		case "untracked":
 			if d != "" || !loop_untrackable(s) do return "", "nothing to stop tracking"
 		case "":
@@ -727,10 +895,10 @@ loop_decision_ok :: proc(f: Finding) -> bool {
 	if loop_open_attempt(f) >= 0 do return false
 	p := loop_fix_progress(f)
 	switch f.decision.kind {
-	case "keep":      return p == .Didnt_Help
+	case "keep":      return p == .Didnt_Help || p == .Regressed
 	case "untracked": return loop_untrackable(p)
 	}
-	return p == .Found || p == .Didnt_Help
+	return p == .Found || p == .Didnt_Help || p == .Regressed
 }
 
 // Waiting on a merge to be seen live or on a measure: what the owner may stop tracking.
@@ -937,6 +1105,7 @@ loop_check :: proc(f: Finding) -> string {
 	if t.key == "" || !loop_text_ok(t.key, 200) do return "the target key must be one line of at most 200 bytes"
 	if !loop_text_ok(t.filters.harness, 64) || !loop_text_ok(t.filters.role, 64) || len(t.tools) > 16 do return "the target's filters or tools are too long"
 	for x in t.tools do if !loop_text_ok(x, 64) do return "the target's filters or tools are too long"
+	is_slow := loop_target_is_slow(f.target.key)
 	fixes, reverts := 0, 0
 	for a, i in f.attempts {
 		if a.n != i + 1 || a.end == "" && i != len(f.attempts) - 1 || !loop_in(LOOP_ENDS, a.end) do return "the attempts are out of order"
@@ -944,9 +1113,105 @@ loop_check :: proc(f: Finding) -> string {
 		else do fixes += 1
 		if (a.end == "merged") != (a.merged_sha != "") || a.revert != (a.reverts != "") || a.live.at != 0 && a.end != "merged" do return "an attempt's facts disagree"
 		if a.live.at < 0 || !loop_text_ok(a.live.how, 120) do return "how it was seen live must be one line of at most 120 bytes"
+		if a.live.at == 0 && (a.live.verified || a.live.how != "" || a.live.installed_at != 0 || a.live.loaded_at != 0 || a.live.exposed_at != 0 || a.live.runtime_id != "" || a.live.commit_sha != "") {
+			return "live exposure metadata without live sighting"
+		}
+		if !loop_live_stages_ok(a.merged_at, a.live) do return "exposure stages out of order"
+		if a.live.runtime_id != "" && !loop_runtime_id_ok(a.live.runtime_id) do return "invalid live runtime_id"
+		if a.live.commit_sha != "" && (!loop_sha_full(a.live.commit_sha) || a.live.commit_sha != a.merged_sha) do return "live commit does not match merged commit"
 		vs := a.outcome.verdicts
-		if len(vs) > 2 || len(vs) > 0 && a.outcome.frozen_at == 0 || a.revert && a.outcome.frozen_at != 0 do return "not an outcome"
-		for x in vs do if !loop_in(LOOP_VERDICTS, x.verdict) || !loop_text_ok(x.why, 300, false) do return "not a verdict"
+		if len(vs) > 2 || len(vs) > 0 && a.outcome.frozen_at == 0 || a.outcome.frozen_at < 0 {
+			return "not an outcome"
+		}
+		if a.outcome.frozen_at != 0 && (a.end != "merged" || a.live.at == 0) {
+			return "not an outcome"
+		}
+		if a.revert && (a.outcome.frozen_at != 0 || a.outcome.repro_checked || a.outcome.repro_passed || a.outcome.repro_at != 0 || a.outcome.has_control || len(vs) > 0) {
+			return "not an outcome"
+		}
+		if !a.outcome.repro_checked && (a.outcome.repro_passed || a.outcome.repro_at != 0) do return "invalid reproduction state"
+		if a.outcome.repro_checked && (a.outcome.repro_at <= 0 || a.end != "merged") do return "invalid reproduction state"
+		attempt_modern := a.outcome.has_control || a.outcome.repro_checked ||
+			a.outcome.pre.log_ms_mean != 0 || a.outcome.control_pre.log_ms_mean != 0 ||
+			a.live.runtime_id != "" || a.live.commit_sha != "" ||
+			a.live.installed_at != 0 || a.live.loaded_at != 0 || a.live.exposed_at != 0
+		if a.outcome.frozen_at != 0 && attempt_modern {
+			pre_end := loop_pre_upper_bound(a.merged_at, a.live)
+			if pre_end <= 0 || a.outcome.pre.from < 0 || a.outcome.pre.to <= a.outcome.pre.from || a.outcome.pre.to > pre_end {
+				return "the before window must end before it could have been live"
+			}
+		}
+		if a.outcome.pre.hits < 0 || a.outcome.pre.opportunities < 0 || a.outcome.pre.hits > a.outcome.pre.opportunities do return "invalid window counts"
+		if !loop_window_log_ok(a.outcome.pre, is_slow, false, false, !attempt_modern) do return "invalid window log latency"
+		if !a.outcome.has_control && a.outcome.control_pre != {} do return "control_pre without has_control"
+		if a.outcome.has_control {
+			if a.outcome.frozen_at == 0 do return "not an outcome"
+			cp := a.outcome.control_pre
+			if cp.from != a.outcome.pre.from || cp.to != a.outcome.pre.to || cp.hits < 0 || cp.opportunities < 0 || cp.hits > cp.opportunities {
+				return "invalid control before window"
+			}
+			if !loop_window_log_ok(cp, is_slow, true, true) do return "invalid control before window"
+		}
+		if len(vs) == 2 && vs[0].verdict != "inconclusive" do return "second verdict after final verdict"
+		for x, vi in vs {
+			if !loop_in(LOOP_VERDICTS, x.verdict) || !loop_text_ok(x.why, 300, false) do return "not a verdict"
+			if x.post.hits < 0 || x.post.opportunities < 0 || x.post.hits > x.post.opportunities do return "invalid window counts"
+			if math.is_nan(x.adjusted_delta_per_1k) || math.is_inf(x.adjusted_delta_per_1k, 0) do return "invalid verdict delta"
+			has_modern := attempt_modern || x.verdict == "regressed" ||
+				x.has_control || x.post.log_ms_mean != 0 || x.control_post.log_ms_mean != 0 ||
+				x.evidence_commit != "" || x.evidence_target != "" || x.runtime_id != "" ||
+				x.agent_wait_ms_delta != 0 || x.owner_time_ms_delta != 0
+			if !loop_window_log_ok(x.post, is_slow, false, false, !has_modern) do return "invalid window log latency"
+			if !x.has_control && (x.control_post != {} || x.adjusted_delta_per_1k != 0) do return "control_post without has_control"
+			if x.has_control {
+				if !a.outcome.has_control do return "verdict control without baseline control"
+				cp := x.control_post
+				if cp.from != x.post.from || cp.to != x.post.to || cp.hits < 0 || cp.opportunities < 0 || cp.hits > cp.opportunities {
+					return "invalid control after window"
+				}
+				if !loop_window_log_ok(cp, is_slow, true, false) do return "invalid control after window"
+			}
+			if x.evidence_commit != "" && (!loop_sha_full(x.evidence_commit) || x.evidence_commit != a.merged_sha) do return "evidence commit does not match merged commit"
+			if x.evidence_target != "" && x.evidence_target != f.target.key do return "evidence belongs to another issue"
+			if x.runtime_id != "" && (!loop_runtime_id_ok(x.runtime_id) || (a.live.runtime_id != "" && x.runtime_id != a.live.runtime_id)) do return "invalid verdict runtime_id"
+			// Verify stored control-adjusted diff matches exact 4-cell math whenever all 4 cells are populated.
+			if x.has_control && a.outcome.has_control {
+				expected_diff: f64
+				ok: bool
+				if is_slow {
+					expected_diff, ok = loop_outcome_slow_diff_per_1k(a.outcome.pre, x.post, a.outcome.control_pre, x.control_post)
+				} else {
+					expected_diff, ok = loop_outcome_diff_per_1k(a.outcome.pre, x.post, a.outcome.control_pre, x.control_post)
+				}
+				if ok {
+					if math.abs(x.adjusted_delta_per_1k - expected_diff) > 1e-6 do return "verdict delta disagrees with windows"
+				} else if x.adjusted_delta_per_1k != 0 {
+					return "invalid verdict delta"
+				}
+			}
+			// Modern non-inconclusive verdicts (those carrying any verification metadata) must satisfy the full gate.
+			// Legacy findings.json entries with all new fields zero-valued remain readable without migration.
+			if x.verdict != "inconclusive" && has_modern {
+				prior_to := vi == 1 ? vs[0].post.to : 0
+				_, refusal := loop_outcome_check_verdict(Loop_Outcome_Input{
+					finding_target_key = f.target.key,
+					merged_sha = a.merged_sha,
+					merged_at = a.merged_at,
+					live = a.live,
+					pre = a.outcome.pre,
+					post = x.post,
+					control_pre = a.outcome.control_pre,
+					control_post = x.control_post,
+					has_control = a.outcome.has_control && x.has_control,
+					evidence_commit = x.evidence_commit,
+					evidence_target = x.evidence_target,
+					runtime_id = x.runtime_id,
+					now = x.at,
+					prior_post_to = prior_to,
+				}, x.verdict)
+				if refusal != "" do return refusal
+			}
+		}
 		for s in ([]string{a.merged_sha, a.reverts, a.pr.head_sha, a.pr.ci_sha, a.pr.review_sha}) do if s != "" && !loop_sha_full(s) do return "not a full commit"
 		p := a.pr
 		if p.number < 0 || p.additions < 0 || p.deletions < 0 || !loop_text_ok(p.url, 300) || !loop_in(LOOP_CI, p.ci) || !loop_in(LOOP_REVIEW, p.review) do return "not a PR"
@@ -997,7 +1262,7 @@ loop_case_id_ok :: proc(id: string) -> bool {
 }
 
 // A full commit id: 40 lower-case hex (an abbreviation names no one commit).
-@(private = "file")
+@(private = "package")
 loop_sha_full :: proc(s: string) -> bool {
 	if len(s) != 40 do return false
 	for c in transmute([]u8)s do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return false
@@ -1072,7 +1337,7 @@ loop_pr_diff_url :: proc(url: string, number: int) -> string {
 }
 
 @(private = "file")
-loop_finding_wire :: proc(all: []Finding, i: int) -> Atlas_Wire_Finding {
+loop_finding_wire :: proc(all: []Finding, i: int, lanes: []Loop_Fix_Job = nil) -> Atlas_Wire_Finding {
 	f := all[i]
 	s := loop_fix_status(f)
 	w := Atlas_Wire_Finding{
@@ -1086,28 +1351,128 @@ loop_finding_wire :: proc(all: []Finding, i: int) -> Atlas_Wire_Finding {
 		history = make([]Atlas_Wire_Finding_Event, len(f.history), context.temp_allocator),
 	}
 	for e, j in f.history do w.history[j] = {e.at, e.what, e.by}
-	window :: proc(x: Fix_Window) -> Atlas_Wire_Fix_Window {return {x.from, x.to, x.hits, x.opportunities}}
+	window :: proc(x: Fix_Window) -> Atlas_Wire_Fix_Window {return {x.from, x.to, x.hits, x.opportunities, x.log_ms_mean}}
 	for a, j in f.attempts {
 		p := a.pr
 		if loop_pr_diff_url(p.url, p.number) == "" do p.url = ""
 		vs := make([]Atlas_Wire_Fix_Verdict, len(a.outcome.verdicts), context.temp_allocator)
-		for v, k in a.outcome.verdicts do vs[k] = {v.verdict, v.why, window(v.post), v.at}
+		for v, k in a.outcome.verdicts {
+			vs[k] = {
+				verdict               = v.verdict,
+				why                   = v.why,
+				post                  = window(v.post),
+				at                    = v.at,
+				has_control           = v.has_control,
+				control_post          = window(v.control_post),
+				adjusted_delta_per_1k = v.adjusted_delta_per_1k,
+				agent_wait_ms_delta   = v.agent_wait_ms_delta,
+				owner_time_ms_delta   = v.owner_time_ms_delta,
+			}
+		}
 		w.attempts[j] = {
 			n = a.n, revert = a.revert, reverts = a.reverts, started_at = a.started_at, ended_at = a.ended_at, end = a.end,
 			pr = {p.number, p.url, p.head_sha, p.size_known, p.additions, p.deletions, p.ci, p.ci_sha, p.review, p.review_sha},
-			merged_sha = a.merged_sha, merged_at = a.merged_at, live = {a.live.at, a.live.verified, a.live.how},
-			outcome = {window(a.outcome.pre), a.outcome.frozen_at, vs},
+			merged_sha = a.merged_sha, merged_at = a.merged_at,
+			live = {
+				at           = a.live.at,
+				verified     = a.live.verified,
+				how          = a.live.how,
+				installed_at = a.live.installed_at,
+				loaded_at    = a.live.loaded_at,
+				exposed_at   = a.live.exposed_at,
+				runtime_id   = a.live.runtime_id,
+				commit_sha   = a.live.commit_sha,
+			},
+			outcome = {
+				pre           = window(a.outcome.pre),
+				frozen_at     = a.outcome.frozen_at,
+				verdicts      = vs,
+				repro_checked = a.outcome.repro_checked,
+				repro_passed  = a.outcome.repro_passed,
+				repro_at      = a.outcome.repro_at,
+				has_control   = a.outcome.has_control,
+				control_pre   = window(a.outcome.control_pre),
+			},
 		}
 	}
-	if loop_open_attempt(f) >= 0 {
+
+	// Project latest lane state (reconciling PR_Open if the matching attempt already ended).
+	open_idx := loop_open_attempt(f)
+	has_active_lane := false
+	active_lane_matches_open := false
+	have_latest_lane := false
+	#reverse for j in lanes {
+		if j.finding_id != f.id do continue
+		eff_phase := j.phase
+		eff_blocker := j.blocker
+		if eff_phase == .PR_Open {
+			for a in f.attempts {
+				if a.n != j.attempt_n do continue
+				switch a.end {
+				case "merged":
+					eff_phase = .Done
+				case "stopped":
+					eff_phase = .Stopped
+				case "failed", "closed":
+					eff_phase = .Failed
+					if eff_blocker == "" do eff_blocker = fmt.tprintf("attempt %s", a.end)
+				}
+				break
+			}
+		}
+		is_active := eff_phase == .Preparing || eff_phase == .Running || eff_phase == .PR_Open
+		if is_active {
+			has_active_lane = true
+			if open_idx >= 0 && f.attempts[open_idx].n == j.attempt_n {
+				active_lane_matches_open = true
+			}
+		}
+		if !have_latest_lane {
+			have_latest_lane = true
+			w.lane_phase = loop_fix_phase_name(eff_phase)
+			w.lane_blocker = eff_blocker
+			w.lane_worktree = j.worktree_path
+			w.lane_branch = j.branch
+		}
+	}
+
+	actions := make([dynamic]string, context.temp_allocator)
+	if open_idx >= 0 {
 		w.merge_ready_reason = loop_fix_merge_ready(f)
+		a := f.attempts[open_idx]
+		if a.pr.number > 0 && loop_pr_diff_url(a.pr.url, a.pr.number) != "" {
+			append(&actions, "merge_preview")
+		}
+		if active_lane_matches_open {
+			append(&actions, "stop")
+		}
+		w.actions = actions[:]
 		return w
 	}
+
+	// Execution actions ("fix", "revert") gated strictly by the write-side Loop_Start gate + repo + lane state.
+	now := loop_now()
+	if f.repo != "" && !has_active_lane {
+		if s == .Found || s == .Didnt_Help || s == .Regressed {
+			n := f
+			_, why := loop_apply(&n, Loop_Start{revert = false}, now)
+			if why == "" && loop_conflict(all[:i], n, n.id) == "" && loop_conflict(all[i + 1:], n, n.id) == "" {
+				append(&actions, "fix")
+			}
+		}
+		{
+			n := f
+			_, why := loop_apply(&n, Loop_Start{revert = true}, now)
+			if why == "" && loop_conflict(all[:i], n, n.id) == "" && loop_conflict(all[i + 1:], n, n.id) == "" {
+				append(&actions, "revert")
+			}
+		}
+	}
+
 	// Use the write-side gate itself. Loop_Decide replaces only the decision on the copy.
-	actions := make([dynamic]string, context.temp_allocator)
 	for kind in ([]string{"later", "not_this", "", "keep", "untracked"}) {
 		n := f
-		_, why := loop_apply(&n, Loop_Decide{kind = kind, reason = kind == "not_this" ? LOOP_REASONS[0] : ""}, loop_now())
+		_, why := loop_apply(&n, Loop_Decide{kind = kind, reason = kind == "not_this" ? LOOP_REASONS[0] : ""}, now)
 		if why != "" do continue
 		if kind == "" && (loop_conflict(all[:i], n, n.id) != "" || loop_conflict(all[i + 1:], n, n.id) != "") do continue
 		append(&actions, kind == "" ? "restore" : kind)
@@ -1117,6 +1482,8 @@ loop_finding_wire :: proc(all: []Finding, i: int) -> Atlas_Wire_Finding {
 }
 
 loop_findings_read :: proc(c: Loop_Findings_List, id := "") -> Result {
+	// Snapshot lanes BEFORE acquiring loop_store.mu to preserve canonical lock order (loop_fix_store -> loop_store).
+	lanes := loop_fix_lanes_list(context.temp_allocator)
 	sync.guard(&loop_store.mu)
 	loop_store_load_locked()
 	snap := loop_store.snap
@@ -1124,12 +1491,12 @@ loop_findings_read :: proc(c: Loop_Findings_List, id := "") -> Result {
 	if id != "" {
 		i := loop_find_locked(id)
 		if i < 0 do return fail("no such finding")
-		return {ok = true, data = strings.trim_space(json_store_encode(loop_finding_wire(snap.findings, i)))}
+		return {ok = true, data = strings.trim_space(json_store_encode(loop_finding_wire(snap.findings, i, lanes)))}
 	}
 	rows := make([dynamic]Atlas_Wire_Finding, 0, len(snap.findings), context.temp_allocator)
 	for f, i in snap.findings {
 		if c.case_id != "" && c.case_id != f.case_id || !c.include_closed && !loop_finding_open(f) do continue
-		append(&rows, loop_finding_wire(snap.findings, i))
+		append(&rows, loop_finding_wire(snap.findings, i, lanes))
 		if c.limit > 0 && len(rows) >= c.limit do break
 	}
 	return {ok = true, data = strings.trim_space(json_store_encode(Atlas_Wire_Findings_List{rows[:], LOOP_REASONS}))}

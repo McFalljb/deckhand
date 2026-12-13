@@ -62,7 +62,9 @@ when ODIN_OS == .Linux {
 dying: [dynamic]i32
 
 // argv[0] must be an absolute path (no PATH search). env entries are "K=V".
-pty_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, loc := #caller_location) -> (p: Pty, ok: bool) {
+// When expect_dev or expect_ino is non-zero, the child verifies stat(".") matches (expect_dev, expect_ino)
+// immediately after chdir and exits 126 before execve if it mismatches.
+pty_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, expect_dev: u64 = 0, expect_ino: u64 = 0, loc := #caller_location) -> (p: Pty, ok: bool) {
 	when ODIN_TEST do test_guard_argv("pty_spawn", argv, loc)
 	// Everything the child needs is prepared before fork: after fork only
 	// async-signal-safe calls (chdir, execve, _exit) are allowed.
@@ -100,6 +102,14 @@ pty_spawn :: proc(argv: []string, cwd: string, env: []string, cols, rows: u16, l
 	if pid == 0 {
 		close(exec_pipe[0])
 		if cwd == "" || chdir(c_cwd) == 0 {
+			if expect_dev != 0 || expect_ino != 0 {
+				st: posix.stat_t
+				if cwd == "" || posix.stat(".", &st) != .OK || u64(st.st_dev) != expect_dev || u64(st.st_ino) != expect_ino {
+					failed: u8 = 1
+					write(exec_pipe[1], &failed, 1)
+					_exit(126)
+				}
+			}
 			execve(c_argv[0], raw_data(c_argv), raw_data(c_env))
 		}
 		failed: u8 = 1

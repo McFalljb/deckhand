@@ -184,6 +184,11 @@ init :: proc "c" () {
 		_ = core.rule_pending_count_refresh()
 		_ = core.pending_proposals_refresh()
 		_ = core.atlas_cases_refresh()
+		if rec, rerr := core.loop_fix_lanes_recover_on_restart(); rerr != "" {
+			core.log_ln("Deckhand: loop fix lanes recovery:", rerr)
+		} else if rec > 0 {
+			core.log_fln("Deckhand: loop fix lanes recovery marked %d interrupted attempt(s) failed (partial worktrees preserved)", rec)
+		}
 		core.atlas_live_state_sync()
 	}
 	core.harness_no_sudo_sweep(at_quit = false) // no-sudo folders of runs whose Deckhand is gone (harness_install.odin)
@@ -374,7 +379,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); atlas_evidence_on_event(ev); atlas_cases_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin), an evidence read's (ui_atlas_evidence.odin), an Atlas Case's investigation (ui_atlas_cases.odin)
+		test_event = proc(ev: core.Event) {files_copy_on_event(ev); files_drops_on_event(ev); action_item_on_event(ev); notification_on_event(ev); panel_action_on_event(ev); investigate_on_event(ev); atlas_evidence_on_event(ev); atlas_cases_on_event(ev); atlas_ops_on_event(ev); autotest_on_event(ev)}, // a Files copy's finished (ui_files_clip.odin), a Finder drop's (ui_files_drops.odin), an action item answer's (ui_action_item.odin), an inline notification reply's (notifications.odin), a panel action's (ui_panel.odin), an investigation's (palette.odin), an evidence read's (ui_atlas_evidence.odin), an Atlas Case's investigation (ui_atlas_cases.odin), a pending Atlas op's finished (ui_atlas_ops.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -1515,6 +1520,8 @@ confirm_action_feedback :: proc(cmd: core.Command) -> (label, done: string) {
 		return "Delete job", ""
 	case core.Changes_Discard:
 		return "Discard changes", ""
+	case core.Atlas_Fix_Session_Open:
+		return "Open in a new isolated worktree", ""
 	case core.Quit:
 		return "Quit", ""
 	}
@@ -1574,6 +1581,15 @@ confirm_pending :: proc(token: string) {
 				text    = c.text != "" ? strings.clone(c.text, context.temp_allocator) : "",
 			}
 			panel_action_run(pa)
+			return
+		case core.Atlas_Fix_Session_Open:
+			atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{
+				case_id              = strings.clone(c.case_id, context.temp_allocator),
+				project_id           = c.project_id,
+				expected_prompt_hash = strings.clone(c.expected_prompt_hash, context.temp_allocator),
+				isolate              = c.isolate,
+				confirm              = token,
+			})
 			return
 		}
 		if p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, true) // the user's own close: ⇧⌘T (closed_tabs.odin)

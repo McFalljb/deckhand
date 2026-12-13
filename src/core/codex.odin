@@ -995,3 +995,82 @@ claude_conversation_seen :: proc(p: ^Project, id: string) -> bool {
 	_, ok := claude_disk_find(p, id)
 	return ok
 }
+
+when ODIN_TEST {
+	// Pure read-only structural invariant over Codex runtime state (codex_plain, codex_login,
+	// history, live tabs, and found disk rows). Zero disk I/O; temp_allocator scratch only.
+	codex_runtime_check :: proc() -> string {
+		for _, ver in codex_plain {
+			if ver == "" do return "codex_plain entry has empty version"
+			if !claude_version_below(ver, CODEX_MIN_VERSION) do return "codex_plain entry not below CODEX_MIN_VERSION"
+			if claude_version_below(ver, CODEX_PLAIN_MIN_VERSION) do return "codex_plain entry below CODEX_PLAIN_MIN_VERSION"
+		}
+		if codex_login[0].home != "" do return "codex_login slot 0 must be default home"
+		seen_login := make(map[string]bool, CODEX_LOGIN_SLOTS, context.temp_allocator)
+		for i in 1 ..< CODEX_LOGIN_SLOTS {
+			h := codex_login[i].home
+			if h == "" do continue
+			if !filepath.is_abs(h) do return "codex_login slot home is not absolute"
+			if seen_login[h] do return "duplicate codex_login slot home"
+			seen_login[h] = true
+			st := Codex_Login(sync.atomic_load(&codex_login[i].state))
+			if st < .Unknown || st > .Signed_Out do return "invalid codex_login state"
+		}
+		hist_harness := make(map[string]Harness, len(state.claude_history), context.temp_allocator)
+		for r in state.claude_history {
+			if r.id != "" {
+				if prev, dup := hist_harness[r.id]; dup {
+					_ = prev
+					return "duplicate id in state.claude_history"
+				}
+				hist_harness[r.id] = r.harness
+			}
+			if r.harness == .Codex {
+				if r.id != "" && !codex_id_ok(r.id) do return "codex history record has non-UUID id"
+				if r.transcript != "" do return "codex history record keeps a transcript path"
+				if codex_args_check(r.args) != "" do return "codex history record holds refused flags"
+			}
+		}
+		live_ids := make(map[string]Harness, len(state.open_sessions) * 2, context.temp_allocator)
+		for s in state.open_sessions {
+			if s.machine != 0 do continue
+			for tb in s.tabs {
+				if tb.machine != 0 do continue
+				ct, is := tb.kind.(Claude_Tab)
+				if !is do continue
+				if ct.harness == .Codex && ct.session_id != "" {
+					if !codex_id_ok(ct.session_id) do return "codex tab has non-UUID session_id"
+				}
+				if ct.session_id != "" {
+					if prev, dup := live_ids[ct.session_id]; dup {
+						_ = prev
+						return "two live tabs claim the same session_id"
+					}
+					live_ids[ct.session_id] = ct.harness
+					if hh, has := hist_harness[ct.session_id]; has && hh != ct.harness {
+						return "live tab harness disagrees with history record harness"
+					}
+				}
+			}
+		}
+		check_disk :: proc(list: []Claude_Disk) -> string {
+			listed_ids := make(map[string]bool, len(list), context.temp_allocator)
+			for f in list {
+				if f.harness == .Codex {
+					if f.path != "" do return "codex disk row keeps a filesystem path"
+					if f.gone do return "codex disk row marked gone"
+					if f.listed && !codex_id_ok(f.id) do return "listed codex disk row has non-UUID id"
+				}
+				if f.listed {
+					if f.id == "" do return "listed disk row has empty id"
+					if listed_ids[f.id] do return "duplicate listed disk row id"
+					listed_ids[f.id] = true
+				}
+			}
+			return ""
+		}
+		if err := check_disk(state.claude_disk[:]); err != "" do return err
+		if err := check_disk(state.claude_disk_chats[:]); err != "" do return err
+		return ""
+	}
+}

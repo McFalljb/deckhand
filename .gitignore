@@ -12,3 +12,6 @@ __pycache__/
 # the browser client's build and packages (scripts/build-web.sh)
 /web/dist/
 /web/node_modules/
+# formal verification packages and temporary traces (tests/formal/traces/*.itf.json is tracked)
+/tests/formal/node_modules/
+/tests/formal/.tmp/

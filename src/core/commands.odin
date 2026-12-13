@@ -1038,6 +1038,9 @@ Command :: union {
 	Loop_Findings_List,
 	Loop_Finding_Get,
 	Loop_Finding_Decide,
+	Loop_Finding_Fix,
+	Loop_Finding_Merge_Preview,
+	Loop_Finding_Merge_Confirm,
 }
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
@@ -1214,7 +1217,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
 	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
-	case Loop_Findings_List, Loop_Finding_Get, Loop_Finding_Decide: q3 = true // private evidence and owner notes
+	case Loop_Findings_List, Loop_Finding_Get, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm: q3 = true // private evidence, owner notes, fix lanes, and merge tokens
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Mod_Exec, Mod_Exec_Status: q3 = true // a command line and its output: the mod's only; mod.exec.done is its one log line (mod_exec.odin)
 	case Web_Pair, Web_Devices: q3 = true // a pairing code: its caller's only, never in an event or the log (web.odin)
@@ -1279,6 +1282,8 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	#partial switch _ in cmd {
 	case Pi_Session_Update, Pi_Status_Update:
 		if pi_report_refused(caller) do return false
+	case Loop_Finding_Fix, Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm:
+		return loop_owner_caller_ok(caller)
 	}
 	// a Claude tab (panel + claude): its own claude.* reports, never a pi bridge's; and only
 	// a Claude tab sends those (scripts too, for tests)
@@ -1312,6 +1317,9 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	}
 	if apo, is_apo := cmd.(Atlas_Problem_Occurrences); is_apo {
 		return atlas_caller_may_problem_occurrences(caller, apo)
+	}
+	if afp, is_afp := cmd.(Atlas_Fix_Session_Preview); is_afp && afp.isolate {
+		return memory_is_local_user(caller)
 	}
 	if _, is_np := cmd.(Notify_Post); is_np {
 		return caller.kind == .Internal || caller.kind == .Mod
@@ -2142,6 +2150,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return loop_findings_read({}, c.id), false
 	case Loop_Finding_Decide:
 		return loop_finding_decide_apply(c, caller), false
+	case Loop_Finding_Fix:
+		return loop_finding_fix_apply(c, caller, request_id)
+	case Loop_Finding_Merge_Preview:
+		return loop_finding_merge_preview_apply(c, caller, request_id)
+	case Loop_Finding_Merge_Confirm:
+		return loop_finding_merge_confirm_apply(c, caller, request_id)
 	case Atlas_Cases_List:
 		return atlas_cases_list_apply(c, caller)
 	case Atlas_Case_Get:
@@ -2155,7 +2169,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Atlas_Fix_Session_Preview:
 		return atlas_fix_session_preview_apply(c, caller)
 	case Atlas_Fix_Session_Open:
-		return atlas_fix_session_open_apply(c, caller)
+		return atlas_fix_session_open_apply(c, caller, request_id)
 	case Atlas_Case_Issue_Draft:
 		return atlas_case_issue_draft_apply(c, caller)
 	case Atlas_Health_Retry:
@@ -3245,6 +3259,9 @@ same_target :: proc(a, b: Command) -> bool {
 		if !ok || x.path != y.path || len(x.paths) != len(y.paths) do return false
 		for p, i in x.paths do if p != y.paths[i] do return false
 		return true
+	case Atlas_Fix_Session_Open:
+		y, ok := b.(Atlas_Fix_Session_Open)
+		return ok && x.case_id == y.case_id && x.project_id == y.project_id && x.expected_prompt_hash == y.expected_prompt_hash && x.isolate == y.isolate
 	case Create_File:
 		y, ok := b.(Create_File)
 		return ok && x.path == y.path
@@ -3703,7 +3720,7 @@ find_session_file :: proc(p: Project, pi_session_id: string, session_dir := "") 
 // path = "" starts a new chat with `pi --session-id <id>`, so Deckhand knows
 // which file it will be; otherwise resumes the file.
 // extra: pi's flags for this start (the user's, harness_flags.odin), after Deckhand's.
-open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd := "", session_dir := "", fork := "", extra: []string = nil, focus := true, caller := Caller{kind = .Internal}) -> (Result, bool) {
+open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd := "", session_dir := "", fork := "", extra: []string = nil, focus := true, caller := Caller{kind = .Internal}, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false) -> (Result, bool) {
 	tab := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi"}
 	// the bridge in this pi finds Deckhand with these (token = this tab, panel)
 	env := socket_pi_env({kind = .Panel, tab_id = tab.id})
@@ -3713,7 +3730,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 		os.make_directory_all(p.cwd) // made on the first chat, with its instructions (folders.odin)
 		chats_instructions_ensure(date_stamp())
 	}
-	if !start_pi(new_term(tab.id), &tab, pi_session_id, path, session_dir, at, env, extra, fork = fork) {
+	if !start_pi(new_term(tab.id), &tab, pi_session_id, path, session_dir, at, env, extra, fork = fork, expect_dev = expect_dev, expect_ino = expect_ino, no_fallback = no_fallback) {
 		socket_forget_tab(tab.id)
 		drop_term(tab.id)
 		return fail("could not start pi"), false
@@ -3877,9 +3894,22 @@ pi_tab_cmd :: proc(bin := "") -> string {
 	return strings.concatenate({harness_found_sh(bin), PI_TAB_CMD}, context.temp_allocator)
 }
 
+// Post-login-profile working directory & (dev, ino) verification guard for isolated worktree launches:
+// runs after login profiles finish sourcing and immediately before `exec pi`, refusing mismatch with exit 78
+// across both direct PTY and holder spawns (without bumping holder_rev).
+when ODIN_OS == .Darwin {
+	@(private = "package")
+	EXPECT_CWD_STAT_SH :: `/usr/bin/stat -f '%d:%i' .`
+} else {
+	@(private = "package")
+	EXPECT_CWD_STAT_SH :: `stat -c '%d:%i' .`
+}
+@(private = "package")
+EXPECT_CWD_SH :: `if [ -n "${DECKHAND_EXPECT_CWD:-}" ] || [ -n "${DECKHAND_EXPECT_DEV_INO:-}" ]; then _dh_pwd=$(pwd -P 2>/dev/null) || _dh_pwd=""; _dh_di=$(` + EXPECT_CWD_STAT_SH + ` 2>/dev/null) || _dh_di=""; if [ "$_dh_pwd" != "$DECKHAND_EXPECT_CWD" ] || [ "$_dh_di" != "$DECKHAND_EXPECT_DEV_INO" ]; then printf '%s\n' "Deckhand: refusing to start pi: working directory mismatch (expected $DECKHAND_EXPECT_CWD [$DECKHAND_EXPECT_DEV_INO], got $_dh_pwd [$_dh_di])"; exit 78; fi; unset DECKHAND_EXPECT_CWD DECKHAND_EXPECT_DEV_INO _dh_pwd _dh_di; fi; `
+
 // atlas: Atlas's start (its desk skill, through the same folder as its -e).
 @(private = "file")
-start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false) -> bool {
+start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false) -> bool {
 	argv: [dynamic]string
 	// A login shell finds pi on the user's PATH (from Finder or the Dock, PATH
 	// is the interactive shell's: login_env.odin). DECKHAND_CMD replaces pi (benchmarks: e.g.
@@ -3888,7 +3918,9 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	bin := hook_env(.Cmd) != "" ? "" : harness_path(.Pi) // DECKHAND_CMD replaces pi: none
 	pi_start_bin = bin
 	defer pi_start_bin = ""
-	argv = shell_script_argv(login_shell(), strings.concatenate({NOTES_DIR_SH, pi_tab_cmd(bin)}, context.temp_allocator), "pi") // fish and co.: /bin/sh; the notes root again after the profile (folders.odin)
+	verify_cwd := expect_dev != 0 || expect_ino != 0
+	script := verify_cwd ? strings.concatenate({NOTES_DIR_SH, EXPECT_CWD_SH, pi_tab_cmd(bin)}, context.temp_allocator) : strings.concatenate({NOTES_DIR_SH, pi_tab_cmd(bin)}, context.temp_allocator)
+	argv = shell_script_argv(login_shell(), script, "pi") // fish and co.: /bin/sh; the notes root again after the profile (folders.odin)
 	// the integration's folder, read once: its -e, Atlas's --skill, DECKHAND_PI_DIR and the tab's
 	// record agree (through core/current when that is this core's: pi_integration.odin)
 	launch := pi_launch_now()
@@ -3905,19 +3937,25 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	}
 	pi_reload_record_start(tab, launch) // its extensions, stamp and folder: a later change offers a reload or restart
 	env := env
-	if len(integration) > 0 {
+	if len(integration) > 0 || verify_cwd {
 		// what the integration hands its subagents and reads later (lib/integration-dir.ts)
-		more := make([dynamic]string, 0, len(env) + 1, context.temp_allocator)
+		more := make([dynamic]string, 0, len(env) + 4, context.temp_allocator)
 		append(&more, ..env)
-		append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, launch.given))
-		checked := strings.builder_make(context.temp_allocator)
-		strings.write_string(&checked, "DECKHAND_PI_SKILL_DIRS=[")
-		for dir, i in profile_dirs {
-			if i > 0 do strings.write_byte(&checked, ',')
-			json_quote(&checked, dir)
+		if len(integration) > 0 {
+			append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, launch.given))
+			checked := strings.builder_make(context.temp_allocator)
+			strings.write_string(&checked, "DECKHAND_PI_SKILL_DIRS=[")
+			for dir, i in profile_dirs {
+				if i > 0 do strings.write_byte(&checked, ',')
+				json_quote(&checked, dir)
+			}
+			strings.write_byte(&checked, ']')
+			append(&more, strings.to_string(checked))
 		}
-		strings.write_byte(&checked, ']')
-		append(&more, strings.to_string(checked))
+		if verify_cwd {
+			append(&more, fmt.tprintf("DECKHAND_EXPECT_CWD=%s", fs_real(cwd)))
+			append(&more, fmt.tprintf("DECKHAND_EXPECT_DEV_INO=%d:%d", expect_dev, expect_ino))
+		}
 		env = more[:]
 	}
 	if session_dir != "" do append(&argv, "--session-dir", session_dir)
@@ -3926,7 +3964,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	else do append(&argv, "--session-id", pi_session_id)
 	append(&argv, ..extra) // Atlas's (agent_extra_args)
 	if atlas do append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill (pi_integration.odin), as agent_extra_args gave it before
-	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}) // + PI_KIT_NOTES_DIR (folders.odin)
+	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
 }
 
 // Runtime upkeep, not state changes: read every terminal (background tabs

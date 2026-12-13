@@ -241,6 +241,17 @@ link_fix_offer :: proc(p: ^Investigate_Fix_Offer, id: u64) -> u64 {
 	return p.token
 }
 
+@(private = "package")
+link_take_fix_offer :: proc(cid: string, fix: Atlas_Fix_Request, token: u64) -> ^Investigate_Fix_Offer {
+	if !atlas_fix_native_current(fix) || link.case_watch.fix_revision == 0 do return nil
+	for p, i in link.fix_offers {
+		if p.token != token || p.candidate.case_id != cid || p.check.fix != fix do continue
+		unordered_remove(&link.fix_offers, i) // consume before any blocking work, even on refusal
+		return p
+	}
+	return nil
+}
+
 @(private = "file")
 atlas_fix_mount_bump :: proc() -> u64 {
 	investigate_fix_forget()
@@ -403,6 +414,7 @@ core_detach_window :: proc(keep_transport := false) {
 	for req_id in gone_following {
 		atlas_problems_cancel(req_id, "the requester's connection closed")
 		memory_query_cancel(req_id, "the requester's connection closed")
+		loop_rpc_cancel(req_id, "the requester's connection closed")
 	}
 	tab_host_detached() // what the window owed ends: no_window (tabhost_route.odin)
 }
@@ -1316,11 +1328,8 @@ link_message :: proc(text: string) -> (command: bool) {
 		if type == "case.admit" {
 			token := u64(obj["token"].(json.Integer) or_else 0)
 			res := fail(ATLAS_FIX_STALE)
-			for p, i in link.fix_offers {
-				if p.token != token || p.candidate.case_id != cid || p.check.fix != caller.case_fix do continue
-				unordered_remove(&link.fix_offers, i) // consume before any blocking work, even on refusal
+			if p := link_take_fix_offer(cid, caller.case_fix, token); p != nil {
 				res = investigate_fix_admit(p)
-				break
 			}
 			if atlas_case_window() && link.serial == caller.case_fix.serial && !link_send(link_fix_frame(0, caller.case_fix.watch, res, id)) do cw.sock_close(link.sock)
 			return

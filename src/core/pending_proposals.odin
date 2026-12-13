@@ -181,6 +181,178 @@ pending_proposals_reset_cache_for_test :: proc() {
 	pending_proposals_disk_writes = 0
 }
 
+@(private = "package")
+pending_proposals_reset_count_for_test :: proc() {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	pending_proposals_count_cached = 0
+	pending_proposals_cache.meta.valid = false
+	pending_proposals_disk_reads = 0
+	pending_proposals_disk_writes = 0
+}
+
+// Pure read-only structural invariants over staged/loaded pending proposals, cache state,
+// and Case-linked skill patch bindings (zero disk I/O, zero state mutation, temp_allocator scratch only).
+@(private = "package")
+pending_proposals_store_check :: proc(
+	entries: []Pending_Proposal,
+	check_known_kinds := false,
+	check_unique_ids := true,
+	strict_normalized := true,
+	canaries: []string = nil,
+) -> string {
+	if len(entries) > PENDING_PROPOSALS_MAX_ENTRIES do return "pending proposals exceed max entries"
+	seen_ids := make(map[string]bool, len(entries), context.temp_allocator)
+	for p, i in entries {
+		if p.id == "" || p.kind == "" || p.signature == "" {
+			return "proposal missing required id, kind, or signature"
+		}
+		if check_known_kinds && !proposal_is_known_kind(p.kind) {
+			return "unknown proposal kind"
+		}
+		if check_unique_ids {
+			if seen_ids[p.id] do return "duplicate proposal id"
+			seen_ids[p.id] = true
+		}
+		if p.seen_sessions < 1 do return "proposal seen_sessions must be >= 1"
+		if p.created_ts < 0 do return "proposal created_ts must be >= 0"
+		if len(p.custom_cmd_json) > PENDING_PROPOSAL_CUSTOM_CMD_MAX_BYTES {
+			return "customization payload exceeds byte limit"
+		}
+		if p.kind == "memory" && p.mem_target == "" {
+			return "memory proposal missing mem_target"
+		}
+		if (p.kind == "memory" || p.kind == "triggered_lesson") && p.mem_refs != "" {
+			ref_count := 0
+			rem := p.mem_refs
+			for tok in strings.split_iterator(&rem, ",") {
+				t := strings.trim_space(tok)
+				if t == "" do continue
+				if !memory_ref_ok(t) do return "proposal contains invalid mem_ref"
+				ref_count += 1
+				if ref_count > MEMORY_REFS_MAX_RECALL do return "proposal mem_refs exceed cap"
+			}
+		}
+		switch p.kind {
+		case "triggered_lesson":
+			if _, ok := memory_normalize_trigger_kind(p.trigger_kind); !ok {
+				return "triggered_lesson has invalid trigger_kind"
+			}
+			if !memory_trigger_valid(p.trigger_kind, strings.trim_space(p.trigger_key)) {
+				return "triggered_lesson has invalid or generic trigger_key"
+			}
+		case "rule_proposal":
+			if strict_normalized && proposal_rule_text_loosens_safety(p.rule_text) && !p.rule_safety_loosening {
+				return "rule_proposal safety_loosening flag mismatch"
+			}
+		case "subagent_profile":
+			if subagent_proposal_text_has_frontmatter(p.profile_text) {
+				return "subagent_profile text contains YAML frontmatter"
+			}
+		case "hygiene_cleanup":
+			if len(p.cleanup_targets) > 64 || len(p.cleanup_items) > 128 {
+				return "hygiene_cleanup targets or items exceed cap"
+			}
+		case "agents_md_promo":
+			if len(p.promo_mem_ids) > 64 {
+				return "agents_md_promo mem_ids exceed cap"
+			}
+		case "fix_brief":
+			if p.fix_core_stamped && p.fix_unverified_source {
+				return "fix_brief cannot be both core_stamped and unverified_source"
+			}
+			if p.fix_unverified_source && p.fix_origin_project_id != 0 {
+				return "unverified fix_brief must have zero origin_project_id"
+			}
+			if strict_normalized && !p.fix_core_stamped && p.fix_origin_project_id != 0 {
+				return "unstamped fix_brief must have zero origin_project_id"
+			}
+			if len(p.fix_evidence_refs) > ATLAS_CASES_MAX_EVIDENCE_REFS {
+				return "fix_brief evidence_refs exceed cap"
+			}
+			for fr in p.fix_evidence_refs {
+				if !memory_ref_ok(fr) do return "fix_brief contains invalid evidence_ref"
+			}
+		}
+		if proposal_is_skill_patch(p) {
+			if _, conflict := proposal_patch_match(p, entries, i); conflict {
+				return "conflicting skill patches in pending store"
+			}
+			if p.patch_attempt != "" && p.patch_attempt != "invalid" {
+				parts := strings.split(p.patch_attempt, ":", context.temp_allocator)
+				if len(parts) != 3 do return "malformed patch_attempt format"
+				if cid, ok := strconv.parse_u64(parts[0]); !ok || cid == 0 {
+					return "patch_attempt has invalid change_id"
+				}
+				if len(parts[1]) != 64 || len(parts[2]) != 64 {
+					return "patch_attempt has invalid hash length"
+				}
+			}
+		}
+		for c in canaries {
+			if c == "" do continue
+			for fld in ([8]string{
+				p.summary,
+				p.why,
+				p.mem_text,
+				p.cleanup_replacement,
+				p.cleanup_preview,
+				p.rule_text,
+				p.fix_cause,
+				p.fix_suggested_data,
+			}) {
+				if strings.contains(fld, c) do return "proposal leaked canary"
+			}
+		}
+	}
+	return ""
+}
+
+@(private = "package")
+pending_proposals_cache_check :: proc(strict_normalized := false) -> string {
+	sync.lock(&pending_proposals_mu)
+	defer sync.unlock(&pending_proposals_mu)
+	if len(pending_patch_decisions) != 0 do return "dangling pending patch decision reservation"
+	if pending_proposals_count_cached < 0 || pending_proposals_count_cached > PENDING_PROPOSALS_MAX_ENTRIES {
+		return "cached proposal count out of bounds"
+	}
+	if pending_proposals_cache.meta.valid {
+		if pending_proposals_count_cached != len(pending_proposals_cache.entries) {
+			return "cached proposal count disagrees with cache entries"
+		}
+		return pending_proposals_store_check(pending_proposals_cache.entries[:], strict_normalized = strict_normalized)
+	}
+	return ""
+}
+
+@(private = "package")
+pending_proposals_patch_binding_check :: proc(entries: []Pending_Proposal, cases: []Atlas_Case) -> string {
+	if why := pending_proposals_store_check(entries); why != "" do return why
+	seen_links := make(map[string]bool, len(cases), context.temp_allocator)
+	for c in cases {
+		if c.linked_proposal_id == "" do continue
+		if seen_links[c.linked_proposal_id] do return "duplicate linked_proposal_id across cases"
+		seen_links[c.linked_proposal_id] = true
+	}
+	for p in entries {
+		if !proposal_is_skill_patch(p) || p.case_id == "" do continue
+		for c in cases {
+			if c.linked_proposal_id == p.id && c.case_id != p.case_id {
+				return "case linked_proposal_id mismatches proposal case_id"
+			}
+			if c.case_id == p.case_id {
+				if c.source_kind == "skill_friction" && c.target_kind != "skill" {
+					return "skill_friction case must target skill"
+				}
+				if c.target_kind == "skill" && c.target_name != "" && p.skill_name != "" && c.target_name != p.skill_name {
+					return "case target_name mismatches skill patch skill_name"
+				}
+			}
+		}
+	}
+	return ""
+}
+
 @(private = "file")
 pending_proposal_clone :: proc(p: Pending_Proposal, a: runtime.Allocator) -> Pending_Proposal {
 	out := p

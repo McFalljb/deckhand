@@ -175,6 +175,11 @@ serve_main :: proc(args: []string) -> int {
 		_ = core.rule_pending_count_refresh()
 		_ = core.pending_proposals_refresh()
 		_ = core.atlas_cases_refresh()
+		if rec, rerr := core.loop_fix_lanes_recover_on_restart(); rerr != "" {
+			core.log_ln("Deckhand: loop fix lanes recovery:", rerr)
+		} else if rec > 0 {
+			core.log_fln("Deckhand: loop fix lanes recovery marked %d interrupted attempt(s) failed (partial worktrees preserved)", rec)
+		}
 		core.atlas_live_state_sync()
 	}
 	// the restored current tab is focused (its session starts), as the in-process window does after

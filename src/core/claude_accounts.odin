@@ -835,3 +835,68 @@ claude_project_dir_override :: proc(account: string) -> string {
 	if claude_account_dir(account, .Claude) == claude_home_config() do return ""
 	return strings.clone(v, context.temp_allocator)
 }
+
+when ODIN_TEST {
+	// Pure read-only structural invariant over an already-resolved Claude/Codex account list and
+	// the persisted account settings table. Zero disk I/O; temp_allocator scratch only.
+	claude_accounts_check :: proc(accts: []Claude_Account, harness: Harness) -> string {
+		list := settings_of(harness)^
+		if len(list) > 64 do return "account settings exceed 64 cap"
+		seen_set := make(map[string]bool, len(list), context.temp_allocator)
+		removed_dirs := make(map[string]bool, len(list), context.temp_allocator)
+		for s in list {
+			if s.dir == "" || !filepath.is_abs(s.dir) do return "account setting dir is not absolute"
+			if clean_dir(s.dir) != s.dir do return "account setting dir is not clean"
+			if seen_set[s.dir] do return "duplicate account setting dir"
+			seen_set[s.dir] = true
+			if s.added && s.removed do return "account setting cannot be both added and removed"
+			if len(s.label) > CLAUDE_ACCOUNT_LABEL_MAX do return "account setting label exceeds max"
+			if strings.contains_any(s.label, "\r\n") do return "account setting label has line break"
+			if s.removed do removed_dirs[s.dir] = true
+		}
+		if ch := chosen_of(harness)^; ch != "" && (!filepath.is_abs(ch) || clean_dir(ch) != ch) {
+			return "chosen default account dir is not clean absolute"
+		}
+		if last := claude_account_last_of(harness)^; last != "" && (!filepath.is_abs(last) || clean_dir(last) != last) {
+			return "last used account dir is not clean absolute"
+		}
+		if len(accts) == 0 do return ""
+		if !accts[0].default || accts[0].source != .Default do return "first account must be default"
+		def_n, chosen_n := 0, 0
+		seen_dir := make(map[string]bool, len(accts), context.temp_allocator)
+		chosen_setting := chosen_of(harness)^
+		chosen_present := false
+		for a, i in accts {
+			if a.label == "" do return "account has empty label"
+			if a.dir == "" || !filepath.is_abs(a.dir) || clean_dir(a.dir) != a.dir do return "account dir is not clean absolute"
+			if seen_dir[a.dir] do return "duplicate account dir"
+			seen_dir[a.dir] = true
+			if a.default {
+				def_n += 1
+				if i != 0 do return "default account must be index 0"
+			}
+			if a.chosen do chosen_n += 1
+			if i > 0 && removed_dirs[a.dir] do return "removed non-default account still listed"
+			if harness == .Codex && a.source == .Found do return "codex account cannot have Found source"
+			if harness == .Codex && a.dir == "/" do return "codex account dir cannot be root"
+			if i > 0 && chosen_setting != "" && a.dir == chosen_setting {
+				chosen_present = true
+				if !a.chosen do return "chosen_of setting present in accounts but not marked chosen"
+			}
+		}
+		if def_n != 1 do return "must have exactly one default account"
+		if chosen_n != 1 do return "must have exactly one chosen account"
+		if !chosen_present && !accts[0].chosen do return "fallback chosen account must be default"
+		return ""
+	}
+
+	// Pure read-only check of the cached accounts list & settings without triggering disk I/O.
+	// When the cache entry is lazily invalidated (stale key awaiting rebuild on next claude_accounts
+	// call), validate settings only (passing nil) rather than false-failing against stale cached slices.
+	claude_accounts_cache_check :: proc(harness: Harness) -> string {
+		c := &accounts_cache[claude_kind_harness(harness)]
+		list := settings_of(harness)
+		fresh := c.ok && c.key.gen == claude_accounts_gen && c.key.settings == raw_data(list^) && c.key.n == len(list^) && c.key.chosen == chosen_of(harness)^
+		return claude_accounts_check(fresh ? c.list[:] : nil, harness)
+	}
+}

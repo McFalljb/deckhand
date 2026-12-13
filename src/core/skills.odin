@@ -928,6 +928,84 @@ skills_snapshot_invalidate :: proc() {
 	skills_snapshot_invalidate_locked()
 }
 
+// Pure read-only structural invariant check for a scanned skills slice.
+// Verifies canonical unique sorted slugs, valid metadata/status bounds,
+// effective_status & always_listed derivation, path shape, and body_hash match.
+@(private = "package")
+skills_records_check :: proc(records: []Skill_Record) -> string {
+	prev_name := ""
+	for rec in records {
+		name := rec.meta.name
+		if !skill_name_ok(name) do return "invalid skill slug"
+		if prev_name != "" && name <= prev_name do return "skill records not strictly sorted/unique"
+		prev_name = name
+		if rec.meta.version < 1 do return "invalid skill version"
+		if rec.meta.created_by != "user" && rec.meta.created_by != "agent" do return "invalid skill created_by"
+		if !skill_status_ok(rec.meta.status) do return "invalid skill status"
+		if !skill_status_ok(rec.effective_status) do return "invalid skill effective_status"
+		if rec.meta.status != "draft" && rec.effective_status != rec.meta.status do return "non-draft effective_status diverged"
+		if rec.meta.status == "draft" && rec.effective_status != "draft" && rec.effective_status != "active" do return "invalid draft effective_status"
+		if rec.always_listed != (rec.effective_status == "active") do return "always_listed disagrees with effective_status"
+		if rec.meta.usage_count < 0 || rec.meta.last_used_ts < 0 || rec.first_seen_ts < 0 do return "negative skill usage metadata"
+		if !rec.meta.allow_atlas_patches_set do return "allow_atlas_patches_set unset"
+		if rec.rel_path != fmt.tprintf("skills/%s/SKILL.md", name) do return "unexpected skill rel_path"
+		if rec.abs_path == "" || !strings.has_suffix(rec.abs_path, "/SKILL.md") do return "invalid skill abs_path"
+		if len(rec.body_hash) != 64 || rec.body_hash != skill_body_sha256(rec.body, context.temp_allocator) do return "skill body_hash mismatch"
+	}
+	return ""
+}
+
+// Pure read-only structural invariant check on the in-memory skills snapshot cache.
+// Performs zero filesystem I/O and mutates no state; returns "" when valid (or invalid/cold).
+@(private = "package")
+skills_snapshot_check :: proc() -> string {
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	if !skills_snapshot.valid do return ""
+	if !skills_snapshot.arena_init do return "valid snapshot without arena"
+	if err := skills_records_check(skills_snapshot.records[:]); err != "" do return err
+
+	sig_paths := make(map[string]bool, len(skills_snapshot.file_sigs), context.temp_allocator)
+	for sig in skills_snapshot.file_sigs {
+		if sig.abs_path == "" || !strings.has_suffix(sig.abs_path, "/SKILL.md") do return "invalid snapshot file_sig path"
+		if sig_paths[sig.abs_path] do return "duplicate snapshot file_sig path"
+		sig_paths[sig.abs_path] = true
+		if !sig.exists {
+			if sig.size != 0 || sig.mtime_sec != 0 || sig.mtime_nsec != 0 do return "missing file_sig has non-zero stat fields"
+		} else if sig.size < 0 {
+			return "negative file_sig size"
+		}
+	}
+	for k, st in skills_snapshot.stats {
+		if !skill_name_ok(k) do return "invalid snapshot stat slug"
+		if st.usage_count < 0 || st.last_used_ts < 0 || st.first_seen_ts < 0 ||
+		   st.graduated_version < 0 || st.version_uses < 0 || st.last_version < 0 {
+			return "negative snapshot stat counter"
+		}
+		if st.draft_hash != "" && len(st.draft_hash) != 64 do return "invalid snapshot stat draft_hash"
+	}
+	for rec in skills_snapshot.records {
+		if !sig_paths[rec.abs_path] do return "snapshot record missing file_sig"
+		st, has_stat := skills_snapshot.stats[rec.meta.name]
+		if has_stat {
+			if rec.meta.usage_count < st.usage_count || rec.meta.last_used_ts < st.last_used_ts || rec.first_seen_ts != st.first_seen_ts {
+				return "snapshot record disagrees with stat counters"
+			}
+		}
+		if rec.meta.status == "draft" && rec.effective_status == "active" {
+			if !has_stat || st.graduated_version <= 0 || st.graduated_version != rec.meta.version {
+				return "graduated draft missing matching stat graduated_version"
+			}
+		}
+	}
+	for prob in skills_snapshot.problems {
+		if !skill_name_ok(prob.name) || prob.path == "" || prob.message == "" || !sig_paths[prob.path] {
+			return "invalid snapshot problem entry"
+		}
+	}
+	return ""
+}
+
 // Never infer a draft's identity from a version or from trimmed body text.
 @(private = "file")
 skill_stat_for_file :: proc(st: Skill_Stat, version: int, digest: string) -> Skill_Stat {

@@ -390,3 +390,73 @@ skill_patch_project :: proc(
 	}
 	return strings.clone(next_tmp, allocator), diff_dyn[:], ""
 }
+
+// Pure read-only structural invariant check for a successful skill_patch_project result.
+// Verifies strict additivity (exact base prefix+suffix preservation, zero deletions/edits),
+// bounds, write security, lint-delta cleanliness, and display diff framing.
+@(private = "package")
+skill_patch_result_check :: proc(base_body, op, next_body: string, diff_lines: []string) -> string {
+	op_clean := strings.trim_space(op)
+	if op_clean != "append_step" && op_clean != "append_recovery" do return "invalid patch op"
+	if next_body == "" || len(next_body) > SKILL_BODY_MAX do return "invalid patched body length"
+	if scan_err := memory_scan_write_text_opts(next_body, SKILL_BODY_MAX, allow_tabs = true); scan_err != "" {
+		return "patched body failed write security scan"
+	}
+
+	norm_base, _ := strings.replace_all(base_body, "\r\n", "\n", context.temp_allocator)
+	trimmed_base := strings.trim_space(norm_base)
+	if trimmed_base == "" do return "empty base body"
+	base_lines := strings.split(trimmed_base, "\n", context.temp_allocator)
+	next_lines := strings.split(next_body, "\n", context.temp_allocator)
+	added_count := len(next_lines) - len(base_lines)
+	if added_count < 1 || added_count > SKILL_PATCH_TEXT_MAX_LINES {
+		return "patch line delta out of additive bounds"
+	}
+
+	// Strictly additive iff longest common prefix + longest common suffix >= len(base_lines)
+	// and at least the first base line precedes the insertion point.
+	pref := 0
+	for pref < len(base_lines) && base_lines[pref] == next_lines[pref] {
+		pref += 1
+	}
+	if pref == 0 do return "patch modified or preceded first base line"
+	suff := 0
+	for suff < len(base_lines) && base_lines[len(base_lines) - 1 - suff] == next_lines[len(next_lines) - 1 - suff] {
+		suff += 1
+	}
+	if pref + suff < len(base_lines) do return "patch deleted or modified existing base lines"
+
+	if lint_err := skill_patch_check_lint_delta(trimmed_base, next_body); lint_err != "" {
+		return "patched body violates lint-delta rule"
+	}
+
+	if len(diff_lines) == 0 || len(diff_lines) > SKILL_PATCH_DIFF_MAX_LINES {
+		return "diff line count out of bounds"
+	}
+	phase := 0 // 0 = context ("  "), 1 = added ("+ "), 2 = truncation marker ("… ")
+	ctx_count := 0
+	plus_count := 0
+	non_marker_bytes := 0
+	for dl in diff_lines {
+		if strings.has_prefix(dl, "- ") do return "diff line styled as deletion"
+		if strings.has_prefix(dl, "  ") {
+			if phase > 0 do return "context line after added/marker line"
+			ctx_count += 1
+			non_marker_bytes += len(dl)
+		} else if strings.has_prefix(dl, "+ ") {
+			if phase > 1 do return "added line after truncation marker"
+			phase = 1
+			plus_count += 1
+			non_marker_bytes += len(dl)
+		} else if strings.has_prefix(dl, "… ") {
+			if phase >= 2 do return "duplicate truncation marker"
+			phase = 2
+		} else {
+			return "unexpected diff line prefix"
+		}
+	}
+	if ctx_count > 2 do return "diff has more than 2 context lines"
+	if plus_count < 1 do return "diff has no added lines"
+	if non_marker_bytes > SKILL_PATCH_DIFF_MAX_BYTES do return "diff exceeds byte budget"
+	return ""
+}

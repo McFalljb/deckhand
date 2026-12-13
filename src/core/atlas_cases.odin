@@ -972,6 +972,18 @@ Atlas_Case_Transition :: struct {
 	auto_retired_ts: i64,      // auto_retired_ts after the transition (0 = a reopen / manual move)
 }
 
+// Staging or withdrawing a card never starts a verification window or loses an older
+// Undo. An all-skipped approval withdraws even during investigation; only its end
+// restores the status. A real apply (including a zero-id brief) uses mark_applied.
+@(private = "package")
+atlas_case_transition_check :: proc(before, after: Atlas_Case, link: string) -> bool {
+	if before.status == "investigating" && after.status != "investigating" do return false
+	if after.status == "change_ready" && link == "" do return false
+	if after.status == "observed" && link != "" do return false
+	return after.linked_proposal_id == link && before.applied_ts == after.applied_ts &&
+	       before.applied_change_id == after.applied_change_id
+}
+
 // Inserts or updates a Case by field ownership:
 //   - observation fields (title, summary, cause, target, counter, counts, rates, friction, root keys,
 //     evidence refs, provenance, papercut text) always come from the caller;
@@ -1086,6 +1098,7 @@ atlas_cases_upsert :: proc(
 						norm.dismissed_at_hits = 0
 						norm.dismissed_at_sessions = 0
 					}
+					when TEST_HOOKS do assert(atlas_case_transition_check(existing, norm, transition.linked_to))
 				}
 			}
 
@@ -1158,6 +1171,7 @@ atlas_cases_transition :: proc(case_id: string, tr: Atlas_Case_Transition, now_o
 		if c.case_id != cid do continue
 		if tr.from != nil && !slice.contains(tr.from, c.status) do return false, ""
 		if tr.expect_linked && c.linked_proposal_id != tr.linked_from do return false, ""
+		before := c
 		c.status = tr.to
 		c.linked_proposal_id = tr.linked_to
 		c.auto_retired_ts = tr.auto_retired_ts
@@ -1165,6 +1179,7 @@ atlas_cases_transition :: proc(case_id: string, tr: Atlas_Case_Transition, now_o
 			c.dismissed_at_hits = 0
 			c.dismissed_at_sessions = 0
 		}
+		when TEST_HOOKS do assert(atlas_case_transition_check(before, c, tr.linked_to))
 		c.updated_ts = now
 		ok, serr := atlas_cases_store_save_locked(&store)
 		return ok, serr

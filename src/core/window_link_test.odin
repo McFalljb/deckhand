@@ -475,3 +475,82 @@ window_link_untracked_change_before_reply :: proc(t: ^testing.T) {
 		testing.expectf(t, replica.selected_project == mark, "now=%v: the replica has %d", now, replica.selected_project)
 	}
 }
+
+// Exhaust the four-step histories of a two-slot FIFO and a replaceable window. Detach
+// revokes the old window's replies, not its commands. Compare before window_link_check
+// can flush or repair the replica: a new full snapshot must agree with the deltas.
+@(test)
+window_link_queue_histories :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	Op :: enum { Drain, Name, Created, Toggle }
+	detached, deltas := 0, 0
+	for a in ([]Op{.Name, .Created, .Toggle, .Drain}) do for b in Op do for c in Op do for d in Op {
+		path := [4]Op{a, b, c, d}
+		defer free_all(context.temp_allocator)
+		wl_begin()
+		replica: State
+		defer {
+			wl_end_test(&replica)
+			window_link_pump() // collect any replies orphaned by teardown
+		}
+		wl_send(window_msg_subscribe())
+		if !testing.expect(t, len(wl_frames) == 1 && wl_type(wl_frames[0]) == STATE_FULL && replica_apply(&replica, wl_frames[0]) == "") do return
+		attached := true
+		want := Sort_By.Recent
+		queue: [2]Sort_By
+		pending, orphans := 0, 0
+		history: for op, i in path {
+			steps := path[:i + 1]
+			start := len(wl_frames)
+			next, end := 0, 0 // range of request ids still owed to this window
+			switch op {
+			case .Name, .Created:
+				if !attached || pending == len(queue) do break history
+				queue[pending] = op == .Name ? .Name : .Created
+				wl_send(window_msg_command(Set_Sort{section = .Projects, by = queue[pending]}, fmt.tprintf("q%d", pending)))
+				pending += 1
+			case .Toggle:
+				if attached {
+					core_detach_window()
+					orphans = pending
+				} else {
+					ok: bool
+					wl_end, ok = core_attach_window(wl_on_frames)
+					if !testing.expectf(t, ok, "%v: reconnect", steps) do return
+					wl_send(window_msg_subscribe())
+					if !testing.expectf(t, len(wl_frames) == start + 1 && wl_type(wl_frames[start]) == STATE_FULL, "%v: need full", steps) do return
+				}
+				attached = !attached
+			case .Drain:
+				next, end = orphans, pending
+				if pending > 0 do want = queue[pending - 1]
+				inbox_drain()
+				window_link_pump()
+				if orphans > 0 do detached += 1
+				pending, orphans = 0, 0
+			}
+			if !testing.expectf(t, window_link_orphans_for_test() == orphans && state.sidebar.sort[.Projects] == want,
+				"%v: want %d orphan(s), sort %v; got %d, %v", steps, orphans, want, window_link_orphans_for_test(), state.sidebar.sort[.Projects]) {return}
+			for f in wl_frames[start:] {
+				kind := wl_type(f)
+				if kind == "result" {
+					if !testing.expectf(t, next < end && json_path(f, "id") == fmt.tprintf("q%d", next) &&
+						json_path(f, "result.ok") == "true" && replica.sidebar.sort[.Projects] == queue[next],
+						"%v: expected delta before q%d (end %d), got %s with sort %v", steps, next, end, f, replica.sidebar.sort[.Projects]) {return}
+					next += 1
+				} else {
+					if why := replica_apply(&replica, f); !testing.expectf(t, why == "", "%v: %s", steps, why) do return
+					if kind == STATE_DELTA do deltas += 1
+				}
+			}
+			if !testing.expectf(t, next == end, "%v: missing replies q%d..<q%d", steps, next, end) do return
+			if !attached || op == .Name || op == .Created do continue
+			if replica.sidebar.sort[.Projects] != want || state_full_json(&replica) != state_full_json(&state) {
+				testing.expectf(t, false, "%v: expected full state with sort %v, replica %v: %s", steps, want, replica.sidebar.sort[.Projects], window_link_diverged(&replica))
+				return
+			}
+			if why := window_link_check(&replica); !testing.expectf(t, why == "", "%v: %s", steps, why) do return
+		}
+	}
+	testing.expectf(t, detached > 0 && deltas > 0, "orphan drains=%d, deltas=%d", detached, deltas)
+}

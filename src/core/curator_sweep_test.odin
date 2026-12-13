@@ -23,6 +23,11 @@ CS_HARNESS_ENVS :: [4]string{"CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "CODEX_
 @(private = "file")
 cs_begin :: proc(t: ^testing.T, label: string) -> IR_Env {
 	tk_atlas_lock(t) // callers already use the heap allocator
+	return cs_begin_locked(t, label)
+}
+
+@(private = "file")
+cs_begin_locked :: proc(t: ^testing.T, label: string) -> IR_Env {
 	e := ir_env_begin(t, label)
 	// Resolve /tmp -> /private/tmp so SQLite and O_NOFOLLOW paths open, and isolate harness folders.
 	if real := fs_real(e.root); real != "" && real != e.root {
@@ -432,9 +437,10 @@ curator_sweep_dedup_fixture_trust_archive_and_undo :: proc(t: ^testing.T) {
 	p, found := cs_pending("dedup_merge")
 	if !testing.expectf(t, found, "dedup card staged (staged=%v)", res.staged_case_ids) do return
 	testing.expect(t, p.case_id != "", "card is linked to its Hygiene Case")
-	testing.expect_value(t, cs_case(p.case_id).source_kind, "hygiene")
-	testing.expect_value(t, cs_case(p.case_id).severity_tier, ATLAS_CASE_TIER_HYGIENE)
-	testing.expect_value(t, cs_case(p.case_id).status, "change_ready")
+	staged := cs_case(p.case_id)
+	testing.expect_value(t, staged.source_kind, "hygiene")
+	testing.expect_value(t, staged.severity_tier, ATLAS_CASE_TIER_HYGIENE)
+	testing.expect_value(t, staged.status, "change_ready")
 	// Group 1: survivor is the lowest-trust src:job entry; agent + user_approved are retired into it.
 	// Group 2: the locked entry survives (never touched); both unlocked variants are retired.
 	want := []string{"mem_aa000001", "mem_aa000003", "mem_bb000001", "mem_bb000002"}
@@ -823,6 +829,111 @@ curator_sweep_multi_file_archive_skips_edited_entry_and_undoes_all :: proc(t: ^t
 	testing.expect(t, !strings.contains(cs_read(archive_path), "mem_f1"), cs_read(archive_path))
 }
 
+// Check persisted identities, not live caches, after staging and after approval.
+@(private = "file")
+cs_reload :: proc(t: ^testing.T, case_id: string) -> (Atlas_Case, []Pending_Proposal) {
+	pending_proposals_reset_cache_for_test()
+	atlas_cases_reset_for_test()
+	cards, err := pending_proposals_snapshot(context.temp_allocator)
+	testing.expect_value(t, err, "")
+	return cs_case(case_id), cards[:]
+}
+
+// Exhaust independent edits to two targets before approval, with/without an open
+// investigation. After undo the next weekly pass can stage the restored duplicates;
+// a retry of the old card must not consume its replacement.
+@(test)
+curator_sweep_edit_histories :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	ui := Caller{kind = .UI}
+	now := time.time_to_unix(time.now())
+	partial, skipped, reapplied := 0, 0, 0
+	for edits in 0 ..< 4 do for investigate in ([]bool{false, true}) {
+		env := cs_begin_locked(t, "cs-history")
+		defer cs_end(&env)
+		path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes)
+		archive := fmt.tprintf("%s/memory/ARCHIVE.md", env.notes)
+		atlas_cases_set_last_curator_scan_ts(now - 30 * 86400) // skip one-off migration
+		keep := "- [kind:lesson v:1 src:job] Use rg and fd instead of grep and find for repo search <!-- ^mem_aa000002 -->\n"
+		ids := [2]string{"mem_aa000001", "mem_aa000003"}
+		line :: proc(id: string, version: int) -> string {
+			return fmt.tprintf("- [kind:lesson v:%d src:agent] Use rg and fd instead of grep and find for repository search <!-- ^%s -->\n", version, id)
+		}
+		lines := [2]string{line(ids[0], 1), line(ids[1], 1)}
+		cs_write(t, path, strings.concatenate({keep, lines[0], lines[1]}, context.temp_allocator))
+		old_id, case_id := "", ""
+		last_change: u64
+		for mask, round in ([2]int{edits, 0}) {
+			steps := fmt.tprintf("edits=%02b investigate=%v round=%d", edits, investigate, round)
+			_, err := cs_run(now + i64(round) * 8 * 86400)
+			if !testing.expectf(t, err == "", "stage %v: %s", steps, err) do return
+			p, found := cs_pending("dedup_merge")
+			if !testing.expectf(t, found && p.id != old_id && len(p.cleanup_targets) == 2, "stage %v: expected fresh two-entry card", steps) do return
+			if round == 0 do case_id = p.case_id
+			if old_id != "" {
+				r := run_command(Proposal_Approve{id = old_id}, ui)
+				if !testing.expectf(t, !r.ok && r.error == "proposal id not found", "stale retry %v: %s", steps, r.error) do return
+			}
+			before, cards := cs_reload(t, case_id)
+			if !testing.expectf(t, len(cards) == 1 && cards[0].id == p.id && cards[0].case_id == case_id &&
+				before.status == "change_ready" && before.linked_proposal_id == p.id, "stage %s: missing pending backlink", steps) {return}
+			if round == 0 && investigate {
+				ok, why := atlas_cases_begin_investigation(case_id)
+				if !testing.expectf(t, ok, "begin %s: %s", steps, why) do return
+				before = cs_case(case_id)
+			}
+
+			// Model: only the still-current entries move, in original order.
+			remain, moved := keep, 2
+			for id, j in ids {
+				if mask & (1 << uint(j)) == 0 do continue
+				lines[j] = line(id, 2)
+				remain = strings.concatenate({remain, lines[j]}, context.temp_allocator)
+				moved -= 1
+			}
+			original := strings.concatenate({keep, lines[0], lines[1]}, context.temp_allocator)
+			if mask != 0 do cs_write(t, path, original)
+			r := run_command(Proposal_Approve{id = p.id}, ui)
+			if !testing.expectf(t, r.ok, "approve %v: %s", steps, r.error) do return
+			detail := cs_obj(t, cs_s(cs_obj(t, r.data)["detail"]))
+			change := u64(max(cs_int(detail, "change_id"), 0))
+			if !testing.expectf(t, cs_int(detail, "archived") == moved && len(cs_arr(detail, "skipped")) == 2 - moved &&
+				(change > 0) == (moved > 0), "approve %v: want %d moved, got %s", steps, moved, r.data) {return}
+			old_id = p.id
+			retry := run_command(Proposal_Approve{id = old_id}, ui)
+			if !testing.expectf(t, !retry.ok && retry.error == "proposal id not found", "retry %v: %s", steps, retry.error) do return
+			after, remaining := cs_reload(t, case_id)
+			if !testing.expectf(t, len(remaining) == 0 && cs_read(path) == remain, "approve %v: pending=%d, source=%q", steps, len(remaining), cs_read(path)) do return
+			arch := cs_read(archive)
+			for id, j in ids {
+				want := mask & (1 << uint(j)) == 0 ? 1 : 0
+				if !testing.expectf(t, strings.count(arch, id) == want, "approve %v: want %d archived %s, got %q", steps, want, id, arch) do return
+			}
+			if moved == 0 {
+				status := investigate ? "investigating" : "observed"
+				if !testing.expectf(t, after.status == status && atlas_case_transition_check(before, after, "") && arch == "",
+					"approve %s: all skipped; expected %s with no link, got %s link=%q", steps, status, after.status, after.linked_proposal_id) {return}
+				if investigate {
+					ok, why := atlas_cases_end_investigation(case_id, "", "", "", "")
+					if !testing.expectf(t, ok && cs_case(case_id).status == "observed", "end %s: %s", steps, why) do return
+				}
+				skipped += 1
+				break
+			}
+			if !testing.expectf(t, after.status == "applied" && after.linked_proposal_id == p.id && after.applied_change_id == change &&
+				change != last_change, "approve %v: expected linked change %d, got %s/%d", steps, change, after.status, after.applied_change_id) {return}
+			if moved == 1 do partial += 1
+			if last_change != 0 do reapplied += 1
+			last_change = change
+			u := run_command(Ledger_Undo{change_id = change}, ui)
+			_, pending := cs_reload(t, case_id)
+			if !testing.expectf(t, u.ok && len(pending) == 0 && cs_read(path) == original && cs_read(archive) == "",
+				"undo %s: %s; pending=%d source=%q", steps, u.error, len(pending), cs_read(path)) {return}
+		}
+	}
+	testing.expectf(t, partial > 0 && skipped > 0 && reapplied > 0, "partial=%d skipped=%d reapplied=%d", partial, skipped, reapplied)
+}
+
 // Dedup approval verifies the survivor's recorded version and that it is not superseded; a changed
 // survivor skips its group (fail closed) and the card reports it.
 @(test)
@@ -1012,6 +1123,11 @@ curator_sweep_papercut_unused_target_is_inconclusive :: proc(t: ^testing.T) {
 // back to observed: no mark_applied, no applied_ts, no undo with change id 0.
 @(test)
 curator_sweep_all_skipped_approval_reopens_case :: proc(t: ^testing.T) {
+	cs_all_skipped(t, false)
+}
+
+@(private = "file")
+cs_all_skipped :: proc(t: ^testing.T, investigate: bool) {
 	context.allocator = runtime.heap_allocator()
 	env := cs_begin(t, "cs-allskip")
 	defer cs_end(&env)
@@ -1024,6 +1140,10 @@ curator_sweep_all_skipped_approval_reopens_case :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "")
 	p, found := cs_pending("migrate_recall")
 	if !testing.expect(t, found, "migration card staged") do return
+	if investigate {
+		ok, why := atlas_cases_begin_investigation(p.case_id)
+		if !testing.expectf(t, ok, "begin: %s", why) do return
+	}
 	edited := "- [kind:lesson v:2 src:agent] Prefer short feature branches behind a flag <!-- ^mem_f4000001 -->\n"
 	cs_write(t, lesson_path, edited)
 
@@ -1035,6 +1155,13 @@ curator_sweep_all_skipped_approval_reopens_case :: proc(t: ^testing.T) {
 	testing.expect(t, cs_int(detail, "change_id") <= 0, "no undo offered for an empty change")
 	_, still := cs_pending("migrate_recall")
 	testing.expect(t, !still, "card removed")
+	if investigate {
+		mid := cs_case(p.case_id)
+		testing.expect_value(t, mid.status, "investigating")
+		testing.expect_value(t, mid.linked_proposal_id, "")
+		ok, why := atlas_cases_end_investigation(p.case_id, "", "", "", "")
+		testing.expectf(t, ok, "end: %s", why)
+	}
 	c := cs_case(p.case_id)
 	testing.expect_value(t, c.status, "observed")
 	testing.expect_value(t, c.linked_proposal_id, "")
@@ -1220,31 +1347,7 @@ curator_sweep_stack_upsert_never_takes_investigation_fields :: proc(t: ^testing.
 // the investigation's end restores `observed` (never change_ready pointing at a removed card).
 @(test)
 curator_sweep_stack_all_skipped_while_investigating_restores_observed :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	env := cs_begin(t, "cs-allskip-inv")
-	defer cs_end(&env)
-	ui := Caller{kind = .UI}
-	now := time.time_to_unix(time.now())
-	lesson_path := fmt.tprintf("%s/memory/recall/lesson.md", env.notes)
-	cs_write(t, lesson_path, "- [kind:lesson v:1 src:agent] Prefer short feature branches for risky refactors <!-- ^mem_f4100001 -->\n")
-	_, err := cs_run(now)
-	testing.expect_value(t, err, "")
-	p, found := cs_pending("migrate_recall")
-	if !testing.expect(t, found, "migration card staged") do return
-	ok, berr := atlas_cases_begin_investigation(p.case_id)
-	if !testing.expectf(t, ok, "begin: %s", berr) do return
-	cs_write(t, lesson_path, "- [kind:lesson v:2 src:agent] Prefer short feature branches behind a flag <!-- ^mem_f4100001 -->\n")
-
-	ar := run_command(Proposal_Approve{id = p.id}, ui)
-	if !testing.expectf(t, ar.ok, "approve: %s", ar.error) do return
-	mid := cs_case(p.case_id)
-	testing.expect_value(t, mid.status, "investigating")
-	testing.expect_value(t, mid.linked_proposal_id, "")
-	_, _ = atlas_cases_end_investigation(p.case_id, "", "", "", "")
-	c := cs_case(p.case_id)
-	testing.expect_value(t, c.status, "observed")
-	testing.expect_value(t, c.linked_proposal_id, "")
-	testing.expect_value(t, c.applied_ts, i64(0))
+	cs_all_skipped(t, true)
 }
 
 // Stack: a keyed-lesson Hygiene Case never stages a second triggered_lesson card for a trigger that

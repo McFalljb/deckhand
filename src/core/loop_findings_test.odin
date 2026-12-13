@@ -1121,4 +1121,61 @@ loop_findings_legacy_and_tamper_compat :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(list), 1)
 	testing.expect_value(t, list[0].id, "f_0000000000a1")
 	testing.expect_value(t, loop_findings_check(), "")
+
+	// Additional R1 tamper & verified-seed pre_upper_bound checks:
+	// - forged x.at == 0 or x.post.to > x.at must be rejected on reload;
+	// - forged "regressed" or repro_checked:true + unsupported "worked" must not bypass the modern gate;
+	// - frozen_at != 0 on unmerged or un-live attempts must be rejected;
+	// - verified seed with merged_at == 0 bounds pre.to by earliest positive exposure stage.
+	r1_tampered := strings.concatenate({`{"version":1,"findings":[`,
+		// Valid anchor
+		`{"id":"f_0000000000a1","v":4,"created_at":1765300000,"updated_at":1765390000,"seed":"`, S1,
+		`","title":"legacy worked","target":{"key":"err:legacy:one"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S1,
+		`","merged_at":1765310000,"live":{"at":1765320000,"verified":true,"how":"release 0.23.1"},"outcome":{"pre":{"from":1765300000,"to":1765310000,"hits":10,"opportunities":40},"frozen_at":1765320001,"verdicts":[{"verdict":"worked","why":"legacy win","post":{"from":1765320000,"to":1765390000,"hits":1,"opportunities":40},"at":1765390000}]}}]},`,
+		// Tamper 4: modern worked with x.at == 0 (missing observation clock)
+		`{"id":"f_0000000000c1","v":2,"title":"zero at","target":{"key":"err:tamper:4"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":100,"hits":28,"opportunities":56},"control_pre":{"from":0,"to":100,"hits":14,"opportunities":56},"has_control":true,"frozen_at":201,"verdicts":[{"verdict":"worked","post":{"from":200,"to":300,"hits":14,"opportunities":56},"control_post":{"from":200,"to":300,"hits":14,"opportunities":56},"has_control":true,"evidence_commit":"`, S2, `","evidence_target":"err:tamper:4","runtime_id":"host1","adjusted_delta_per_1k":-250,"at":0}]}}]},`,
+		// Tamper 5: modern worked with future post.to > x.at
+		`{"id":"f_0000000000c2","v":2,"title":"future post","target":{"key":"err:tamper:5"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":100,"hits":28,"opportunities":56},"control_pre":{"from":0,"to":100,"hits":14,"opportunities":56},"has_control":true,"frozen_at":201,"verdicts":[{"verdict":"worked","post":{"from":200,"to":300,"hits":14,"opportunities":56},"control_post":{"from":200,"to":300,"hits":14,"opportunities":56},"has_control":true,"evidence_commit":"`, S2, `","evidence_target":"err:tamper:5","runtime_id":"host1","adjusted_delta_per_1k":-250,"at":250}]}}]},`,
+		// Tamper 6: forged "regressed" without control/lineage
+		`{"id":"f_0000000000c3","v":2,"title":"forged regressed","target":{"key":"err:tamper:6"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200},"outcome":{"pre":{"from":0,"to":100,"hits":10,"opportunities":40},"frozen_at":201,"verdicts":[{"verdict":"regressed","post":{"from":200,"to":300,"hits":20,"opportunities":40},"at":301}]}}]},`,
+		// Tamper 7: repro_checked:true + unsupported "worked" without control
+		`{"id":"f_0000000000c4","v":2,"title":"repro worked","target":{"key":"err:tamper:7"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200},"outcome":{"pre":{"from":0,"to":100,"hits":10,"opportunities":40},"frozen_at":201,"repro_checked":true,"repro_passed":true,"repro_at":150,"verdicts":[{"verdict":"worked","post":{"from":200,"to":300,"hits":1,"opportunities":40},"at":301}]}}]},`,
+		// Tamper 8: frozen_at != 0 on unmerged attempt
+		`{"id":"f_0000000000c5","v":2,"title":"unmerged frozen","target":{"key":"err:tamper:8"},"attempts":[{"n":1,"end":"stopped","outcome":{"pre":{"from":0,"to":100,"hits":1,"opportunities":10},"frozen_at":101}}]},`,
+		// Tamper 9: frozen_at != 0 on merged but un-live attempt
+		`{"id":"f_0000000000c6","v":2,"title":"unlive frozen","target":{"key":"err:tamper:9"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"outcome":{"pre":{"from":0,"to":100,"hits":1,"opportunities":10},"frozen_at":101}}]},`,
+		// Tamper 10: verified seed with merged_at == 0 where pre.to exceeds earliest exposure stage (installed_at=120)
+		`{"id":"f_0000000000c7","v":2,"title":"seed pre leak","target":{"key":"err:tamper:10"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":0,"live":{"at":200,"verified":true,"installed_at":120,"loaded_at":150,"exposed_at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":150,"hits":28,"opportunities":56},"control_pre":{"from":0,"to":150,"hits":14,"opportunities":56},"has_control":true,"frozen_at":201,"verdicts":[{"verdict":"worked","post":{"from":200,"to":300,"hits":14,"opportunities":56},"control_post":{"from":200,"to":300,"hits":14,"opportunities":56},"has_control":true,"evidence_commit":"`, S2, `","evidence_target":"err:tamper:10","runtime_id":"host1","adjusted_delta_per_1k":-250,"at":301}]}}]}`,
+		`],"seeded":["`, S1, `"]}`}, context.temp_allocator)
+	testing.expect(t, tk_write(path, r1_tampered))
+	loop_store_reset_for_test()
+	list = loop_findings_list(LF_ALL)
+	testing.expect_value(t, len(list), 1)
+	testing.expect_value(t, list[0].id, "f_0000000000a1")
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// Verified seed with merged_at == 0: Loop_Baseline must bound pre.to by min positive exposure stage (installed_at).
+	S3 := lf_sha("3")
+	sid, serr := loop_fix_seed({
+		title = "verified seed no merge date",
+		target = {key = "err:seed:bound"},
+		merged_sha = S3,
+		merged_at = 0,
+		live_at = NOW - 100,
+		how = "release",
+		installed_at = NOW - 300,
+		loaded_at = NOW - 200,
+		exposed_at = NOW - 100,
+		runtime_id = "host1",
+	})
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, loop_fix_baseline(sid, lf_v(sid), {from = NOW - 1000, to = NOW - 299, hits = 10, opportunities = 20}, "core"), "the before window must end before it could have been live")
+	testing.expect_value(t, loop_fix_baseline(sid, lf_v(sid), {from = NOW - 1000, to = NOW - 300, hits = 10, opportunities = 20}, "core"), "")
+	testing.expect_value(t, loop_findings_check(), "")
 }

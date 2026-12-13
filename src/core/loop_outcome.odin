@@ -75,6 +75,18 @@ loop_exposure_stages_ok :: proc(merged_at: i64, live: Fix_Live, post_from, now: 
 	return prev <= post_from
 }
 
+// Latest valid end time for the before window: merged_at when known; otherwise, for a seed with
+// a verified live date, the earliest positive live/exposure stage timestamp; else 0 (no clean baseline).
+loop_pre_upper_bound :: proc(merged_at: i64, live: Fix_Live) -> i64 {
+	if merged_at > 0 do return merged_at
+	if !live.verified || live.at <= 0 do return 0
+	end := live.at
+	if live.installed_at > 0 && live.installed_at < end do end = live.installed_at
+	if live.loaded_at > 0 && live.loaded_at < end do end = live.loaded_at
+	if live.exposed_at > 0 && live.exposed_at < end do end = live.exposed_at
+	return end
+}
+
 // Control-adjusted difference-in-differences per 1,000 eligible opportunities:
 //   1000 * [(T1/N1 - T0/N0) - (C1/M1 - C0/M0)]
 // Negative values indicate a control-adjusted failure-rate drop (improvement);
@@ -169,7 +181,11 @@ loop_outcome_evaluate :: proc(inp: Loop_Outcome_Input, allocator := context.temp
 	if inp.pre.to > inp.now || inp.post.to > inp.now {
 		return fail_inconclusive(&ev, "future watermark beyond observation clock", allocator)
 	}
-	if inp.merged_at > 0 && inp.pre.to > inp.merged_at {
+	pre_end := loop_pre_upper_bound(inp.merged_at, inp.live)
+	if pre_end <= 0 {
+		return fail_inconclusive(&ev, "no clean before window: when it went live is not known", allocator)
+	}
+	if inp.pre.to > pre_end {
 		return fail_inconclusive(&ev, "the before window must end before it could have been live", allocator)
 	}
 	if inp.pre.to > inp.post.from {
@@ -233,17 +249,49 @@ loop_outcome_evaluate :: proc(inp: Loop_Outcome_Input, allocator := context.temp
 	}
 
 	// 5. Control-adjusted difference-in-differences classification.
-	treated_dropped := i64(inp.post.hits) * i64(inp.pre.opportunities) < i64(inp.pre.hits) * i64(inp.post.opportunities)
-	treated_rose := i64(inp.post.hits) * i64(inp.pre.opportunities) > i64(inp.pre.hits) * i64(inp.post.opportunities)
+	// Use i128 cross-multiplication so large counts never overflow i64, and exact i128 rational
+	// comparison at the ±10.0/1k (±1/100) threshold when all 4 denominators <= 1e9.
+	lhs := i128(inp.post.hits) * i128(inp.pre.opportunities)
+	rhs := i128(inp.pre.hits) * i128(inp.post.opportunities)
+	treated_dropped := lhs < rhs
+	treated_rose := lhs > rhs
+
+	meets_worked_delta, meets_regressed_delta: bool
+	EXACT_DEN_LIMIT :: 1_000_000_000
+	if inp.pre.opportunities <= EXACT_DEN_LIMIT && inp.post.opportunities <= EXACT_DEN_LIMIT &&
+	   inp.control_pre.opportunities <= EXACT_DEN_LIMIT && inp.control_post.opportunities <= EXACT_DEN_LIMIT {
+		dt_num := lhs - rhs
+		dt_den := i128(inp.pre.opportunities) * i128(inp.post.opportunities)
+		dc_num := i128(inp.control_post.hits) * i128(inp.control_pre.opportunities) -
+			i128(inp.control_pre.hits) * i128(inp.control_post.opportunities)
+		dc_den := i128(inp.control_pre.opportunities) * i128(inp.control_post.opportunities)
+		num := dt_num * dc_den - dc_num * dt_den // |num| <= 2e36 < max(i128)
+		den := dt_den * dc_den // 0 < den <= 1e36
+		if num <= -den {
+			meets_worked_delta = true
+		} else if num < 0 {
+			// 0 < -num < den <= 1e36 => (-num) * 100 < 1e38 < max(i128) (~1.70e38)
+			meets_worked_delta = (-num) * 100 >= den
+		}
+		if num >= den {
+			meets_regressed_delta = true
+		} else if num > 0 {
+			meets_regressed_delta = num * 100 >= den
+		}
+	} else {
+		meets_worked_delta = ev.diff_per_1k <= -LOOP_WORKED_MIN_DELTA_PER_1K + 1e-12
+		meets_regressed_delta = ev.diff_per_1k >= LOOP_REGRESSED_MIN_DELTA_PER_1K - 1e-12
+	}
+
 	ev.valid_for_definitive = true
-	if ev.diff_per_1k <= -LOOP_WORKED_MIN_DELTA_PER_1K && treated_dropped {
+	if meets_worked_delta && treated_dropped {
 		ev.recommended_verdict = strings.clone("worked", allocator)
 		ev.why = fmt.aprintf(
 			"control-adjusted %.1f/1k (treated %.1f -> %.1f, control %.1f -> %.1f)",
 			ev.diff_per_1k, ev.treated_pre_per_1k, ev.treated_post_per_1k, ev.control_pre_per_1k, ev.control_post_per_1k,
 			allocator = allocator,
 		)
-	} else if ev.diff_per_1k >= LOOP_REGRESSED_MIN_DELTA_PER_1K && treated_rose {
+	} else if meets_regressed_delta && treated_rose {
 		ev.recommended_verdict = strings.clone("regressed", allocator)
 		ev.why = fmt.aprintf(
 			"control-adjusted +%.1f/1k regression (treated %.1f -> %.1f, control %.1f -> %.1f)",
@@ -262,14 +310,15 @@ loop_outcome_evaluate :: proc(inp: Loop_Outcome_Input, allocator := context.temp
 }
 
 // Single source of truth for gating a claimed verdict against the measured evidence.
-// Returns refusal == "" when claimed_verdict is supported, or the exact refusal reason.
+// Returns refusal == "" when claimed_verdict is supported, or the exact refusal reason (uniquely
+// owned in `allocator`, independent of `ev.refusal_reason`).
 loop_outcome_check_verdict :: proc(inp: Loop_Outcome_Input, claimed_verdict: string, allocator := context.temp_allocator) -> (ev: Loop_Outcome_Eval, refusal: string) {
 	ev = loop_outcome_evaluate(inp, allocator)
 	if claimed_verdict == "inconclusive" {
 		return ev, ""
 	}
 	if !ev.valid_for_definitive {
-		return ev, ev.refusal_reason
+		return ev, strings.clone(ev.refusal_reason, allocator)
 	}
 	switch claimed_verdict {
 	case "worked":
@@ -281,8 +330,11 @@ loop_outcome_check_verdict :: proc(inp: Loop_Outcome_Input, claimed_verdict: str
 			return ev, strings.clone("claimed regressed without control-adjusted worsening", allocator)
 		}
 	case "didnt_help":
-		if ev.recommended_verdict == "worked" {
-			return ev, strings.clone("claimed didnt_help despite control-adjusted improvement", allocator)
+		if ev.recommended_verdict != "didnt_help" {
+			if ev.recommended_verdict == "worked" {
+				return ev, strings.clone("claimed didnt_help despite control-adjusted improvement", allocator)
+			}
+			return ev, strings.clone("claimed didnt_help despite control-adjusted worsening", allocator)
 		}
 	case:
 		return ev, strings.clone("not a verdict", allocator)
@@ -355,34 +407,40 @@ loop_outcome_measure_from_db :: proc(
 	scope: Maybe(Memory_Scope) = nil,
 	allocator := context.temp_allocator,
 ) -> (m: Loop_Outcome_Measurement, err: string) {
-	if db == nil do return {}, "nil database"
-	if now <= 0 do return {}, "independent observation clock required"
-	if pre_from < 0 || pre_to <= pre_from do return {}, "invalid before window"
-	if post_from < 0 || post_to <= post_from do return {}, "invalid after window"
-	if pre_to > post_from do return {}, "before and after windows overlap"
-	if pre_to > now || post_to > now do return {}, "future watermark beyond observation clock"
-	if pre_to > max(i64) / 1000 || post_to > max(i64) / 1000 do return {}, "timestamp overflow"
+	if db == nil do return {}, strings.clone("nil database", allocator)
+	if now <= 0 do return {}, strings.clone("independent observation clock required", allocator)
+	if pre_from < 0 || pre_to <= pre_from do return {}, strings.clone("invalid before window", allocator)
+	if post_from < 0 || post_to <= post_from do return {}, strings.clone("invalid after window", allocator)
+	if pre_to > post_from do return {}, strings.clone("before and after windows overlap", allocator)
+	if pre_to > now || post_to > now do return {}, strings.clone("future watermark beyond observation clock", allocator)
+	if pre_to > max(i64) / 1000 || post_to > max(i64) / 1000 do return {}, strings.clone("timestamp overflow", allocator)
 
 	class, needle, key_ok := loop_outcome_parse_target(finding.target.key)
-	if !key_ok do return {}, "unsupported target key"
+	if !key_ok do return {}, strings.clone("unsupported target key", allocator)
 
 	if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" {
 		return {}, fmt.aprintf("loop outcome: %s", berr, allocator = allocator)
 	}
 	defer sq.rollback(db)
 
-	// Check optional session_stats availability (used for role filter and separate owner wait time).
-	has_session_stats := false
+	// Probe optional session_stats columns separately so schema-v10 DBs (no agent_role) still
+	// compute owner_time_ms_delta when filters.role is empty, while role filtering fails closed.
+	has_owner_wait_cols, has_agent_role := false, false
 	{
-		st, perr := sq.prepare(db, "SELECT count(*) FROM pragma_table_info('session_stats') WHERE name IN ('source_path', 'agent_role', 'user_wait_ms', 'date_ts')")
+		st, perr := sq.prepare(db, `SELECT
+			COALESCE(SUM(CASE WHEN name IN ('source_path', 'user_wait_ms', 'date_ts') THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN name = 'agent_role' THEN 1 ELSE 0 END), 0)
+			FROM pragma_table_info('session_stats')`)
 		if perr != "" do return {}, fmt.aprintf("loop outcome: %s", perr, allocator = allocator)
 		defer sq.finalize(st)
-		if sq.step(st) == sq.ROW && sq.column_int64(st, 0) == 4 {
-			has_session_stats = true
+		if prc := sq.step(st); prc != sq.ROW {
+			return {}, fmt.aprintf("loop outcome: session_stats probe: %s", string(sq.errmsg(db)), allocator = allocator)
 		}
+		has_owner_wait_cols = sq.column_int64(st, 0) == 3
+		has_agent_role = sq.column_int64(st, 1) == 1
 	}
-	if finding.target.filters.role != "" && !has_session_stats {
-		return {}, "loop outcome: session_stats missing for role filter"
+	if finding.target.filters.role != "" && !has_agent_role {
+		return {}, strings.clone("loop outcome: session_stats missing agent_role for role filter", allocator)
 	}
 
 	// Build detector-matched scoped CTE (`ai-19`): shadowing `sources` guarantees bridge dedup
@@ -459,7 +517,7 @@ loop_outcome_measure_from_db :: proc(
 			for tl in finding.target.tools do treated_tools[tl] = true
 		} else {
 			for r in rows {
-				if !r.is_post && r.is_error && r.err_sig == needle && r.tool != "" {
+				if r.is_error && r.err_sig == needle && r.tool != "" {
 					treated_tools[r.tool] = true
 				}
 			}
@@ -497,7 +555,7 @@ loop_outcome_measure_from_db :: proc(
 						else do pre_agent_wait_ms += r.duration_ms
 					}
 				}
-			} else if r.op != "" && r.op != needle {
+			} else if tool_ok && r.op != "" && r.op != needle {
 				cw := r.is_post ? &c_post : &c_pre
 				cw.opportunities += 1
 				if r.is_polling {
@@ -506,10 +564,13 @@ loop_outcome_measure_from_db :: proc(
 			}
 		}
 	case .Slow:
+		Slow_Op_Pair :: struct {
+			pre:  [dynamic]i64,
+			post: [dynamic]i64,
+		}
 		t_pre_durs := make([dynamic]i64, 0, 32, context.temp_allocator)
 		t_post_durs := make([dynamic]i64, 0, 32, context.temp_allocator)
-		c_pre_durs := make([dynamic]i64, 0, 32, context.temp_allocator)
-		c_post_durs := make([dynamic]i64, 0, 32, context.temp_allocator)
+		ctrl_ops := make(map[string]Slow_Op_Pair, 16, context.temp_allocator)
 		for r in rows {
 			if !r.dur_reliable || r.is_polling || !tc_is_shell_tool(r.tool) ||
 			   r.duration_ms < 0 || r.duration_ms > TOOL_CALL_MAX_RELIABLE_DURATION_MS {
@@ -524,41 +585,52 @@ loop_outcome_measure_from_db :: proc(
 					append(&t_pre_durs, r.duration_ms)
 					pre_agent_wait_ms += r.duration_ms
 				}
-			} else if r.op != "" && r.op != needle {
-				if r.is_post do append(&c_post_durs, r.duration_ms)
-				else do append(&c_pre_durs, r.duration_ms)
+			} else if tool_ok && r.op != "" && r.op != needle {
+				_, pair, inserted, _ := map_entry(&ctrl_ops, r.op)
+				if inserted {
+					pair^ = {
+						pre = make([dynamic]i64, 0, 16, context.temp_allocator),
+						post = make([dynamic]i64, 0, 16, context.temp_allocator),
+					}
+				}
+				if r.is_post do append(&pair.post, r.duration_ms)
+				else do append(&pair.pre, r.duration_ms)
 			}
 		}
-		count_over_median :: proc(pre_durs, post_durs: []i64) -> (pre_hits, post_hits: int) {
-			if len(pre_durs) == 0 do return 0, 0
-			p50 := loop_outcome_median(pre_durs)
-			strict := false
-			for d in pre_durs do if f64(d) > p50 {
-				strict = true
-				break
-			}
-			for d in pre_durs do if (strict ? f64(d) > p50 : f64(d) >= p50) do pre_hits += 1
-			for d in post_durs do if (strict ? f64(d) > p50 : f64(d) >= p50) do post_hits += 1
+		count_slow_op :: proc(pre_durs, post_durs: []i64) -> (pre_hits, post_hits: int) {
+			if len(pre_durs) == 0 || len(post_durs) == 0 do return 0, 0
+			p50_pre := loop_outcome_median(pre_durs)
+			p50_post := loop_outcome_median(post_durs)
+			mid := (p50_pre + p50_post) / 2.0
+			tol := max(50.0, 0.05 * mid)
+			for d in pre_durs do if f64(d) > mid + tol do pre_hits += 1
+			for d in post_durs do if f64(d) > mid + tol do post_hits += 1
 			return
 		}
 		m.pre.opportunities = len(t_pre_durs)
 		m.post.opportunities = len(t_post_durs)
-		m.pre.hits, m.post.hits = count_over_median(t_pre_durs[:], t_post_durs[:])
-		c_pre.opportunities = len(c_pre_durs)
-		c_post.opportunities = len(c_post_durs)
-		c_pre.hits, c_post.hits = count_over_median(c_pre_durs[:], c_post_durs[:])
+		m.pre.hits, m.post.hits = count_slow_op(t_pre_durs[:], t_post_durs[:])
+		for _, pair in ctrl_ops {
+			if len(pair.pre) == 0 || len(pair.post) == 0 do continue // skip unpaired one-sided control ops
+			ph, qh := count_slow_op(pair.pre[:], pair.post[:])
+			c_pre.opportunities += len(pair.pre)
+			c_post.opportunities += len(pair.post)
+			c_pre.hits += ph
+			c_post.hits += qh
+		}
 	}
 
 	m.agent_wait_ms_delta = post_agent_wait_ms - pre_agent_wait_ms
 
-	// Separate owner wait time from agent tool duration.
-	if has_session_stats {
+	// Separate owner wait time from agent tool duration, excluding Claude bridge mirror sessions.
+	if has_owner_wait_cols {
 		osql := fmt.tprintf(`%sSELECT
 			COALESCE(SUM(CASE WHEN ss.date_ts >= ?1 AND ss.date_ts < ?2 AND ss.user_wait_ms > 0 THEN ss.user_wait_ms ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN ss.date_ts >= ?3 AND ss.date_ts < ?4 AND ss.user_wait_ms > 0 THEN ss.user_wait_ms ELSE 0 END), 0)
 			FROM session_stats ss
 			JOIN sources s ON s.path = ss.source_path
-			WHERE (ss.date_ts >= ?1 AND ss.date_ts < ?2) OR (ss.date_ts >= ?3 AND ss.date_ts < ?4)`, prefix)
+			WHERE ((ss.date_ts >= ?1 AND ss.date_ts < ?2) OR (ss.date_ts >= ?3 AND ss.date_ts < ?4))
+			  AND NOT (%s)`, prefix, TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL)
 		ost, oerr := sq.prepare(db, osql)
 		if oerr != "" do return {}, fmt.aprintf("loop outcome: owner wait: %s", oerr, allocator = allocator)
 		defer sq.finalize(ost)
@@ -567,14 +639,15 @@ loop_outcome_measure_from_db :: proc(
 		sq.bind_int64(ost, 3, post_from)
 		sq.bind_int64(ost, 4, post_to)
 		for b, i in binds[4:] do sq.bind_text(ost, i + 5, b)
-		if sq.step(ost) == sq.ROW {
-			pre_owner_ms := sq.column_int64(ost, 0)
-			post_owner_ms := sq.column_int64(ost, 1)
-			m.owner_time_ms_delta = post_owner_ms - pre_owner_ms
+		if orc := sq.step(ost); orc != sq.ROW {
+			return {}, fmt.aprintf("loop outcome: owner wait: %s", string(sq.errmsg(db)), allocator = allocator)
 		}
+		pre_owner_ms := sq.column_int64(ost, 0)
+		post_owner_ms := sq.column_int64(ost, 1)
+		m.owner_time_ms_delta = post_owner_ms - pre_owner_ms
 	}
 
-	if c_pre.opportunities > 0 || c_post.opportunities > 0 {
+	if c_pre.opportunities > 0 {
 		m.has_control = true
 		m.control_pre = c_pre
 		m.control_post = c_post
@@ -585,6 +658,7 @@ loop_outcome_measure_from_db :: proc(
 	merged_at: i64 = 0
 	live: Fix_Live
 	prior_post_to: i64 = 0
+	frozen_without_control := false
 	if c := loop_fix_current(finding); c >= 0 {
 		a := finding.attempts[c]
 		merged_sha = a.merged_sha
@@ -593,7 +667,14 @@ loop_outcome_measure_from_db :: proc(
 		if len(a.outcome.verdicts) == 1 {
 			prior_post_to = a.outcome.verdicts[0].post.to
 		}
+		if a.outcome.frozen_at != 0 && !a.outcome.has_control {
+			frozen_without_control = true
+		}
 	}
+
+	effective_has_control := m.has_control && !frozen_without_control
+	effective_cpre := effective_has_control ? m.control_pre : Fix_Window{}
+	effective_cpost := effective_has_control ? m.control_post : Fix_Window{}
 
 	eval := loop_outcome_evaluate(Loop_Outcome_Input{
 		finding_target_key = finding.target.key,
@@ -602,9 +683,9 @@ loop_outcome_measure_from_db :: proc(
 		live = live,
 		pre = m.pre,
 		post = m.post,
-		control_pre = m.control_pre,
-		control_post = m.control_post,
-		has_control = m.has_control,
+		control_pre = effective_cpre,
+		control_post = effective_cpost,
+		has_control = effective_has_control,
 		evidence_commit = merged_sha,
 		evidence_target = finding.target.key,
 		runtime_id = runtime_id,
@@ -620,8 +701,8 @@ loop_outcome_measure_from_db :: proc(
 	m.why = eval.why
 	m.refusal_reason = eval.refusal_reason
 	m.evidence = {
-		control_post = m.control_post,
-		has_control = m.has_control,
+		control_post = effective_cpost,
+		has_control = effective_has_control,
 		evidence_commit = strings.clone(merged_sha, allocator),
 		evidence_target = strings.clone(finding.target.key, allocator),
 		runtime_id = strings.clone(runtime_id, allocator),

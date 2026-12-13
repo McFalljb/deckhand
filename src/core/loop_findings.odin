@@ -670,7 +670,7 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		if a.outcome.frozen_at != 0 do return "", "the before window is already frozen"
 		if w := loop_settled(n^); w != "" do return "", w
 		// it could have gone live from its merge on; a seed's verified date only stands in for an unknown merge time
-		end := a.merged_at > 0 ? a.merged_at : a.live.verified ? a.live.at : 0
+		end := loop_pre_upper_bound(a.merged_at, a.live)
 		if end <= 0 do return "", "no clean before window: when it went live is not known"
 		lo, _ := loop_quiet(n^, c)
 		w := o.pre
@@ -1104,6 +1104,9 @@ loop_check :: proc(f: Finding) -> string {
 		if len(vs) > 2 || len(vs) > 0 && a.outcome.frozen_at == 0 || a.outcome.frozen_at < 0 {
 			return "not an outcome"
 		}
+		if a.outcome.frozen_at != 0 && (a.end != "merged" || a.live.at == 0) {
+			return "not an outcome"
+		}
 		if a.revert && (a.outcome.frozen_at != 0 || a.outcome.repro_checked || a.outcome.repro_passed || a.outcome.repro_at != 0 || a.outcome.has_control || len(vs) > 0) {
 			return "not an outcome"
 		}
@@ -1144,12 +1147,12 @@ loop_check :: proc(f: Finding) -> string {
 			}
 			// Modern non-inconclusive verdicts (those carrying any verification metadata) must satisfy the full gate.
 			// Legacy findings.json entries with all new fields zero-valued remain readable without migration.
-			has_modern := x.has_control || a.outcome.has_control || x.evidence_commit != "" || x.evidence_target != "" || x.runtime_id != "" ||
+			has_modern := x.verdict == "regressed" || a.outcome.repro_checked ||
+				x.has_control || a.outcome.has_control || x.evidence_commit != "" || x.evidence_target != "" || x.runtime_id != "" ||
 				x.agent_wait_ms_delta != 0 || x.owner_time_ms_delta != 0 ||
 				a.live.runtime_id != "" || a.live.commit_sha != "" || a.live.installed_at != 0 || a.live.loaded_at != 0 || a.live.exposed_at != 0
 			if x.verdict != "inconclusive" && has_modern {
 				prior_to := vi == 1 ? vs[0].post.to : 0
-				check_now := max(x.at, x.post.to, a.live.at, a.live.exposed_at, a.merged_at)
 				_, refusal := loop_outcome_check_verdict(Loop_Outcome_Input{
 					finding_target_key = f.target.key,
 					merged_sha = a.merged_sha,
@@ -1163,7 +1166,7 @@ loop_check :: proc(f: Finding) -> string {
 					evidence_commit = x.evidence_commit,
 					evidence_target = x.evidence_target,
 					runtime_id = x.runtime_id,
-					now = check_now,
+					now = x.at,
 					prior_post_to = prior_to,
 				}, x.verdict)
 				if refusal != "" do return refusal

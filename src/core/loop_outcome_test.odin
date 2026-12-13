@@ -707,7 +707,7 @@ loop_outcome_measure_from_db_end_to_end :: proc(t: ^testing.T) {
 	m3, merr3 := loop_outcome_measure_from_db(db, lo_get(id3), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1", ai19_scope)
 	testing.expect_value(t, merr3, "")
 	testing.expect(t, m3.pre.hits == 10 && m3.pre.opportunities == 10 && m3.post.hits == 0 && m3.post.opportunities == 10)
-	testing.expect(t, m3.has_control && m3.control_pre.hits == 10 && m3.control_pre.opportunities == 10 && m3.control_post.hits == 10 && m3.control_post.opportunities == 10)
+	testing.expect(t, m3.has_control && m3.control_pre.hits == 0 && m3.control_pre.opportunities == 10 && m3.control_post.hits == 0 && m3.control_post.opportunities == 10)
 	testing.expect(t, m3.has_diff && math.abs(m3.diff_per_1k - -1000.0) < 1e-9)
 	testing.expect_value(t, m3.recommended_verdict, "worked")
 	testing.expect_value(t, m3.agent_wait_ms_delta, i64(-200_000))
@@ -773,4 +773,526 @@ loop_outcome_measure_from_db_end_to_end :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_fix_verdict(id5, lo_v(id5), m5.recommended_verdict, m5.why, m5.post, "core", m5.evidence), "")
 	testing.expect_value(t, lo_status(id5), Fix_Status.Didnt_Help)
 	testing.expect_value(t, loop_findings_check(), "")
+}
+
+// 4. R1 math, boundary, symmetry, pre-bound, and allocator-ownership tests (Findings 6, 8, 11, 12, 13).
+@(test)
+loop_outcome_r1_math_and_symmetry :: proc(t: ^testing.T) {
+	lo_setup_store(t)
+	M := lo_sha("a")
+	base := lo_base_input(M, "err:r1:math")
+
+	// Finding 6: i128 cross-multiplication prevents i64 overflow on large counts (2e9/4e9 -> 3e9/4e9).
+	{
+		big_reg := base
+		big_reg.pre.hits = 2_000_000_000; big_reg.pre.opportunities = 4_000_000_000
+		big_reg.post.hits = 3_000_000_000; big_reg.post.opportunities = 4_000_000_000
+		big_reg.control_pre.hits = 10; big_reg.control_pre.opportunities = 20
+		big_reg.control_post.hits = 10; big_reg.control_post.opportunities = 20
+		ev := loop_outcome_evaluate(big_reg)
+		testing.expect(t, ev.valid_for_definitive && math.abs(ev.diff_per_1k - 250.0) < 1e-6)
+		testing.expect_value(t, ev.recommended_verdict, "regressed")
+
+		big_win := big_reg
+		big_win.pre.hits = 3_000_000_000; big_win.post.hits = 2_000_000_000
+		ev_w := loop_outcome_evaluate(big_win)
+		testing.expect(t, ev_w.valid_for_definitive && math.abs(ev_w.diff_per_1k - -250.0) < 1e-6)
+		testing.expect_value(t, ev_w.recommended_verdict, "worked")
+	}
+
+	// Finding 11: Exact ±10.0/1k rational boundary without IEEE 754 drift (3/100 -> 2/100 and 2/100 -> 3/100).
+	{
+		exact_win := base
+		exact_win.pre.hits = 3; exact_win.pre.opportunities = 100
+		exact_win.post.hits = 2; exact_win.post.opportunities = 100
+		exact_win.control_pre.hits = 0; exact_win.control_pre.opportunities = 100
+		exact_win.control_post.hits = 0; exact_win.control_post.opportunities = 100
+		testing.expect_value(t, loop_outcome_evaluate(exact_win).recommended_verdict, "worked")
+
+		exact_reg := exact_win
+		exact_reg.pre.hits = 2; exact_reg.post.hits = 3
+		testing.expect_value(t, loop_outcome_evaluate(exact_reg).recommended_verdict, "regressed")
+
+		// Just inside ±10/1k: 3/101 -> 2/101 (-9.90099/1k) and 2/101 -> 3/101 (+9.90099/1k) -> didnt_help.
+		near_win := exact_win
+		near_win.pre.opportunities = 101; near_win.post.opportunities = 101
+		near_win.control_pre.opportunities = 101; near_win.control_post.opportunities = 101
+		testing.expect_value(t, loop_outcome_evaluate(near_win).recommended_verdict, "didnt_help")
+
+		near_reg := near_win
+		near_reg.pre.hits = 2; near_reg.post.hits = 3
+		testing.expect_value(t, loop_outcome_evaluate(near_reg).recommended_verdict, "didnt_help")
+	}
+
+	// Finding 12: Strict didnt_help vs regressed symmetry (claiming didnt_help on regression MUST fail).
+	{
+		reg := base
+		reg.pre.hits = 28; reg.post.hits = 42
+		reg.control_pre.hits = 14; reg.control_post.hits = 14
+		ev, ref := loop_outcome_check_verdict(reg, "didnt_help")
+		testing.expect_value(t, ev.recommended_verdict, "regressed")
+		testing.expectf(t, ref != "", "claiming didnt_help on clear regression must be refused")
+
+		S := lo_sha("f")
+		id := lo_measuring_finding(t, "err:r1:reg_sym", S, 28, 56, 14, 56)
+		post := Fix_Window{from = LO_EXPOSE, to = LO_POST_END, hits = 42, opportunities = 56}
+		ev_in := Fix_Verdict_Evidence{
+			control_post = {from = LO_EXPOSE, to = LO_POST_END, hits = 14, opportunities = 56},
+			has_control = true,
+			evidence_commit = S,
+			evidence_target = "err:r1:reg_sym",
+			runtime_id = "host1",
+		}
+		testing.expect(t, loop_fix_verdict(id, lo_v(id), "didnt_help", "trying to downgrade regression", post, "core", ev_in) != "")
+		testing.expect_value(t, lo_status(id), Fix_Status.Measuring)
+		testing.expect_value(t, loop_findings_check(), "")
+	}
+
+	// Finding 8: merged_at == 0 pre.to bounding in loop_outcome_evaluate.
+	{
+		seed_in := base
+		seed_in.merged_at = 0
+		seed_in.live.verified = true
+		seed_in.live.installed_at = LO_INSTALL
+		seed_in.live.loaded_at = LO_LOAD
+		seed_in.live.exposed_at = LO_EXPOSE
+		seed_in.live.at = LO_EXPOSE
+		seed_in.pre.to = LO_INSTALL + 1
+		seed_in.control_pre.to = LO_INSTALL + 1
+		ev_bad := loop_outcome_evaluate(seed_in)
+		testing.expect(t, !ev_bad.valid_for_definitive && ev_bad.recommended_verdict == "inconclusive")
+
+		seed_in.pre.to = LO_INSTALL
+		seed_in.control_pre.to = LO_INSTALL
+		ev_ok := loop_outcome_evaluate(seed_in)
+		testing.expect(t, ev_ok.valid_for_definitive && ev_ok.recommended_verdict == "worked")
+
+		// Unverified sighting with merged_at == 0 has no clean pre window.
+		seed_unv := seed_in
+		seed_unv.live.verified = false
+		ev_unv := loop_outcome_evaluate(seed_unv)
+		testing.expect(t, !ev_unv.valid_for_definitive && ev_unv.recommended_verdict == "inconclusive")
+	}
+
+	// Finding 13: Non-temp context.allocator ownership (freeing ev.refusal_reason & refusal independently, and err).
+	{
+		bad := base
+		bad.has_control = false
+		bad.control_pre = {}
+		bad.control_post = {}
+		ev, refusal := loop_outcome_check_verdict(bad, "worked", context.allocator)
+		testing.expect(t, refusal != "" && ev.refusal_reason != "")
+		delete(ev.recommended_verdict, context.allocator)
+		delete(ev.why, context.allocator)
+		delete(ev.refusal_reason, context.allocator)
+		delete(refusal, context.allocator)
+
+		// Early error returns from loop_outcome_measure_from_db must also be heap-owned in allocator.
+		_, err_nil := loop_outcome_measure_from_db(nil, {}, 0, 10, 20, 30, 40, "host1", nil, context.allocator)
+		testing.expect(t, err_nil != "")
+		delete(err_nil, context.allocator)
+	}
+}
+
+// 5. R1 DB measurement edge cases (Findings 1, 2, 3, 4, 5, 10, 14) using real read-only SQLite handles.
+@(test)
+loop_outcome_r1_db_edge_cases :: proc(t: ^testing.T) {
+	lo_setup_store(t)
+	db_dir := tk_dir(t, "loopor1")
+	db_path := fmt.tprintf("%s/memory-index.db", db_dir)
+
+	intern :: proc(db: ^sq.DB, strs: ^map[string]i64, s: string) -> i64 {
+		if s == "" do return 0
+		if id, ok := strs[s]; ok do return id
+		ins, _ := sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
+		sq.bind_text(ins, 1, s)
+		sq.step(ins)
+		sq.finalize(ins)
+		sel, _ := sq.prepare(db, "SELECT id FROM tool_strings WHERE val = ?1")
+		defer sq.finalize(sel)
+		sq.bind_text(sel, 1, s)
+		sq.step(sel)
+		id := sq.column_int64(sel, 0)
+		strs[strings.clone(s, context.temp_allocator)] = id
+		return id
+	}
+	add_src :: proc(db: ^sq.DB, sid: i64, harness, account, role, project: string, date_ts, user_wait_ms: i64) {
+		path := fmt.tprintf("/t/%d.jsonl", sid)
+		st, _ := sq.prepare_any(db, `INSERT INTO sources(path, source_id, kind, harness, account_id, account_label, project_path,
+			canonical_project, project_root, session_id, parent_session_id, is_subagent, tool_calls_ver, title, mtime_ns, size, updated_at)
+			VALUES (?1, ?2, 'transcript', ?3, ?4, '', ?5, ?5, ?5, ?6, '', 0, 3, 't', 1, 1, 1)`)
+		sq.bind_text(st, 1, path)
+		sq.bind_int64(st, 2, sid)
+		sq.bind_text(st, 3, harness)
+		sq.bind_text(st, 4, account)
+		sq.bind_text(st, 5, project)
+		sq.bind_text(st, 6, fmt.tprintf("sess_%d", sid))
+		sq.step(st)
+		sq.finalize(st)
+
+		ss, _ := sq.prepare_any(db, `INSERT INTO session_stats(source_path, session_id, harness, account_id, project_root, date_ts, user_wait_ms, agent_role)
+			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`)
+		sq.bind_text(ss, 1, path)
+		sq.bind_text(ss, 2, fmt.tprintf("sess_%d", sid))
+		sq.bind_text(ss, 3, harness)
+		sq.bind_text(ss, 4, account)
+		sq.bind_text(ss, 5, project)
+		sq.bind_int64(ss, 6, date_ts)
+		sq.bind_int64(ss, 7, user_wait_ms)
+		sq.bind_text(ss, 8, role)
+		sq.step(ss)
+		sq.finalize(ss)
+	}
+	add_call :: proc(
+		db: ^sq.DB, strs: ^map[string]i64,
+		sid, ts_s: i64, tool, op, err_sig: string,
+		is_err, is_poll, dur_rel: bool, dur_ms: i64,
+		bridge_hash: i64 = 0, is_bridge := false,
+	) {
+		st, _ := sq.prepare_any(db, `INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, tool_id, op_id,
+			is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, is_polling) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10, ?11)`)
+		defer sq.finalize(st)
+		sq.bind_int64(st, 1, sid)
+		sq.bind_int64(st, 2, ts_s * 1000)
+		sq.bind_int64(st, 3, bridge_hash)
+		sq.bind_int64(st, 4, is_bridge ? 1 : 0)
+		sq.bind_int64(st, 5, intern(db, strs, tool))
+		sq.bind_int64(st, 6, intern(db, strs, op))
+		sq.bind_int64(st, 7, is_err ? 1 : 0)
+		sq.bind_int64(st, 8, intern(db, strs, err_sig))
+		sq.bind_int64(st, 9, dur_ms)
+		sq.bind_int64(st, 10, dur_rel ? 1 : 0)
+		sq.bind_int64(st, 11, is_poll ? 1 : 0)
+		sq.step(st)
+	}
+
+	pre_from, pre_to := LO_MERGE - LO_WIN, LO_MERGE
+	post_from, post_to := LO_EXPOSE, LO_POST_END
+	recheck_from, recheck_to := LO_POST_END, LO_RECHECK_END
+	pre_ts := pre_from + 100
+	post_ts := post_from + 100
+	recheck_ts := recheck_from + 100
+
+	// Populate via read-write handle, then close and reopen with sq.open_readonly_wal!
+	{
+		wdb, oerr := memory_open_db(db_path)
+		if !testing.expectf(t, oerr == "" && wdb != nil, "memory_open_db: %s", oerr) do return
+		defer sq.close(wdb)
+		strs := make(map[string]i64, 64, context.temp_allocator)
+
+		// (A) Bridge mirror user_wait_ms dedup + project-scoped bridge dedup + bad durations:
+		// Project /projA: Pi pre (user_wait=50_000), Pi post (user_wait=20_000), Claude mirror post (user_wait=77_000, mirrored bridge call)
+		// Project /projB: Pi post with bridge_hash=8888, Claude post in /projA with bridge_hash=8888 (out-of-project Pi twin MUST NOT suppress /projA Claude!)
+		add_src(wdb, 1, "pi", "", "mirror_role", "/projA", pre_ts, 50_000)
+		add_src(wdb, 2, "pi", "", "mirror_role", "/projA", post_ts, 20_000)
+		add_src(wdb, 3, "claude", "acct_default", "mirror_role", "/projA", post_ts, 77_000)
+		add_src(wdb, 4, "pi", "", "mirror_role", "/projB", post_ts, 99_000)
+		add_src(wdb, 5, "claude", "acct_default", "mirror_role", "/projA", post_ts, 5_000)
+
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, 1, pre_ts + i64(i), "read", "read", i < 6 ? "read:mir" : "", i < 6, false, true, i < 6 ? 1000 : 100)
+			add_call(wdb, &strs, 1, pre_ts + 50 + i64(i), "edit", "edit", i < 3 ? "edit:c" : "", i < 3, false, true, 100)
+			// Pi post: call 0 has bridge twin 7777 on Claude source 3
+			add_call(wdb, &strs, 2, post_ts + i64(i), "read", "read", i < 2 ? "read:mir" : "", i < 2, false, true, i < 2 ? 1000 : 100, i == 0 ? 7777 : 0, i == 0)
+			add_call(wdb, &strs, 2, post_ts + 50 + i64(i), "edit", "edit", i < 3 ? "edit:c" : "", i < 3, false, true, 100)
+		}
+		// Claude mirror session 3: its bridge call matches Pi source 2 in /projA -> both call and session user_wait_ms (77_000) must be excluded!
+		add_call(wdb, &strs, 3, post_ts, "read", "read", "read:mir", true, false, true, 1000, 7777, true)
+		// Out-of-project Pi twin in /projB (hash 8888) vs in-project Claude session 5 in /projA (hash 8888): NOT suppressed under /projA scope!
+		add_call(wdb, &strs, 4, post_ts, "read", "read", "read:mir", true, false, true, 1000, 8888, true)
+		add_call(wdb, &strs, 5, post_ts + 20, "read", "read", "read:mir", true, false, true, 1000, 8888, true)
+		// Unreliable, negative, and over-cap durations on treated hits must NOT pollute agent_wait_ms_delta.
+		add_call(wdb, &strs, 2, post_ts + 30, "read", "read", "read:mir", true, false, false, 999_999)
+		add_call(wdb, &strs, 2, post_ts + 31, "read", "read", "read:mir", true, false, true, -5)
+		add_call(wdb, &strs, 2, post_ts + 32, "read", "read", "read:mir", true, false, true, TOOL_CALL_MAX_RELIABLE_DURATION_MS + 1)
+
+		// (B) .Poll with mixed non-shell tools (`read`/`edit`): must NOT pollute control when target.tools = {"bash"}.
+		add_src(wdb, 10, "pi", "", "poll_mix", "/projA", pre_ts, 0)
+		add_src(wdb, 11, "pi", "", "poll_mix", "/projA", post_ts, 0)
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, 10, pre_ts + i64(i), "bash", "bash:sleep", "", false, i < 6, true, 100)
+			add_call(wdb, &strs, 10, pre_ts + 20 + i64(i), "bash", "bash:wait", "", false, i < 2, true, 100)
+			add_call(wdb, &strs, 11, post_ts + i64(i), "bash", "bash:sleep", "", false, i < 2, true, 100)
+			add_call(wdb, &strs, 11, post_ts + 20 + i64(i), "bash", "bash:wait", "", false, i < 2, true, 100)
+		}
+		for i in 0 ..< 50 {
+			add_call(wdb, &strs, 10, pre_ts + 100 + i64(i), "read", "read:file", "", false, false, true, 10)
+			add_call(wdb, &strs, 11, post_ts + 100 + i64(i), "edit", "edit:file", "", false, false, true, 10)
+		}
+
+		// (C) .Err empty target.tools with 0 pre errors + 10 post errors on `read`.
+		add_src(wdb, 12, "pi", "", "err_empty_tools", "/projA", pre_ts, 0)
+		add_src(wdb, 13, "pi", "", "err_empty_tools", "/projA", post_ts, 0)
+		for i in 0 ..< 50 {
+			add_call(wdb, &strs, 12, pre_ts + i64(i), "read", "read", "", false, false, true, 10)
+			add_call(wdb, &strs, 12, pre_ts + 100 + i64(i), "edit", "edit", "", false, false, true, 10)
+			add_call(wdb, &strs, 13, post_ts + i64(i), "read", "read", i < 10 ? "read:late_boom" : "", i < 10, false, true, 10)
+			add_call(wdb, &strs, 13, post_ts + 100 + i64(i), "edit", "edit", "", false, false, true, 10)
+		}
+
+		// (D) .Slow sub-scenarios (isolated by role):
+		// D1: constant-baseline speedup ([30_000]*10 -> [5_000]*10, control [20_000]*10 -> [20_000]*10) -> -1000/1k worked
+		// D2: constant-baseline 10x regression ([30_000]*10 -> [300_000]*10, control flat) -> +1000/1k regressed
+		// D3: 1 ms downward jitter ([20_000]*10 -> [19_999]*5 + [20_000]*5) -> 0/1k didnt_help
+		// D4: 1 ms upward jitter ([20_000]*10 -> [20_001]*10) -> 0/1k didnt_help
+		// D5: control op-mix shift (bash:git 100ms 5->15, bash:test 20_000ms 5->5, plus unpaired bash:only_post 25_000ms 0->8) -> 0/1k control drift
+		// D6: placebo global slowdown (treated 5s->30s, control 5s->20s) -> 0/1k didnt_help
+		// D7: placebo global speedup (treated 30s->5s, control 20s->5s) -> 0/1k didnt_help
+		add_src(wdb, 20, "pi", "", "slow_speedup", "/projA", pre_ts, 0)
+		add_src(wdb, 21, "pi", "", "slow_speedup", "/projA", post_ts, 0)
+		add_src(wdb, 22, "pi", "", "slow_regress", "/projA", pre_ts, 0)
+		add_src(wdb, 23, "pi", "", "slow_regress", "/projA", post_ts, 0)
+		add_src(wdb, 24, "pi", "", "slow_jit_dn", "/projA", pre_ts, 0)
+		add_src(wdb, 25, "pi", "", "slow_jit_dn", "/projA", post_ts, 0)
+		add_src(wdb, 26, "pi", "", "slow_jit_up", "/projA", pre_ts, 0)
+		add_src(wdb, 27, "pi", "", "slow_jit_up", "/projA", post_ts, 0)
+		add_src(wdb, 28, "pi", "", "slow_mix", "/projA", pre_ts, 0)
+		add_src(wdb, 29, "pi", "", "slow_mix", "/projA", post_ts, 0)
+		add_src(wdb, 30, "pi", "", "slow_pl_slow", "/projA", pre_ts, 0)
+		add_src(wdb, 31, "pi", "", "slow_pl_slow", "/projA", post_ts, 0)
+		add_src(wdb, 32, "pi", "", "slow_pl_fast", "/projA", pre_ts, 0)
+		add_src(wdb, 33, "pi", "", "slow_pl_fast", "/projA", post_ts, 0)
+
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, 20, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 30_000)
+			add_call(wdb, &strs, 20, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 21, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 5_000)
+			add_call(wdb, &strs, 21, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+
+			add_call(wdb, &strs, 22, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 30_000)
+			add_call(wdb, &strs, 22, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 23, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 300_000)
+			add_call(wdb, &strs, 23, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+			// Unreliable / negative / over-cap durations must be ignored in .Slow.
+			if i == 0 {
+				add_call(wdb, &strs, 23, post_ts + 90, "bash", "bash:build", "", false, false, false, 1)
+				add_call(wdb, &strs, 23, post_ts + 91, "bash", "bash:build", "", false, false, true, -10)
+				add_call(wdb, &strs, 23, post_ts + 92, "bash", "bash:build", "", false, false, true, TOOL_CALL_MAX_RELIABLE_DURATION_MS + 1)
+			}
+
+			add_call(wdb, &strs, 24, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 24, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 25, post_ts + i64(i), "bash", "bash:build", "", false, false, true, i < 5 ? 19_999 : 20_000)
+			add_call(wdb, &strs, 25, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+
+			add_call(wdb, &strs, 26, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 26, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 27, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 20_001)
+			add_call(wdb, &strs, 27, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+
+			add_call(wdb, &strs, 28, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 29, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 20_000)
+
+			add_call(wdb, &strs, 30, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 5_000)
+			add_call(wdb, &strs, 30, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 5_000)
+			add_call(wdb, &strs, 31, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 30_000)
+			add_call(wdb, &strs, 31, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+
+			add_call(wdb, &strs, 32, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 30_000)
+			add_call(wdb, &strs, 32, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 33, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 5_000)
+			add_call(wdb, &strs, 33, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 5_000)
+		}
+		// Control op-mix shift in slow_mix (28/29): bash:git 100ms 5->15, bash:test 20_000ms 5->5, unpaired bash:only_post 25_000ms 0->8.
+		for i in 0 ..< 5 {
+			add_call(wdb, &strs, 28, pre_ts + 50 + i64(i), "bash", "bash:git", "", false, false, true, 100)
+			add_call(wdb, &strs, 28, pre_ts + 70 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+			add_call(wdb, &strs, 29, post_ts + 70 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
+		}
+		for i in 0 ..< 15 {
+			add_call(wdb, &strs, 29, post_ts + 50 + i64(i), "bash", "bash:git", "", false, false, true, 100)
+		}
+		for i in 0 ..< 8 {
+			add_call(wdb, &strs, 29, post_ts + 90 + i64(i), "bash", "bash:only_post", "", false, false, true, 25_000)
+		}
+
+		// (E) Recheck when baseline was frozen WITHOUT control, then post/recheck gains control rows (Finding 10).
+		add_src(wdb, 40, "pi", "", "recheck_noctrl", "/projA", pre_ts, 0)
+		add_src(wdb, 41, "pi", "", "recheck_noctrl", "/projA", post_ts, 0)
+		add_src(wdb, 42, "pi", "", "recheck_noctrl", "/projA", recheck_ts, 0)
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, 40, pre_ts + i64(i), "read", "read", "read:rc", true, false, true, 100)
+			add_call(wdb, &strs, 41, post_ts + i64(i), "read", "read", "", false, false, true, 100)
+			add_call(wdb, &strs, 41, post_ts + 50 + i64(i), "edit", "edit", "", false, false, true, 100) // c_post only (c_pre == 0!)
+			add_call(wdb, &strs, 42, recheck_ts + i64(i), "read", "read", "", false, false, true, 100)
+			add_call(wdb, &strs, 42, recheck_ts + 50 + i64(i), "edit", "edit", "", false, false, true, 100)
+		}
+	}
+
+	// Open with a REAL read-only SQLite connection!
+	ro_db, ro_err := sq.open_readonly_wal(db_path)
+	if !testing.expectf(t, ro_err == "" && ro_db != nil, "open_readonly_wal: %s", ro_err) do return
+	defer sq.close(ro_db)
+
+	seed_live :: proc(t: ^testing.T, key, sha, role: string, tools: []string) -> string {
+		id, err := loop_fix_seed({
+			title = fmt.tprintf("r1 %s", key),
+			target = {key = key, filters = {role = role}, tools = tools},
+			merged_sha = sha,
+			merged_at = LO_MERGE,
+			live_at = LO_EXPOSE,
+			how = "deployed",
+			installed_at = LO_INSTALL,
+			loaded_at = LO_LOAD,
+			exposed_at = LO_EXPOSE,
+			runtime_id = "host1",
+		})
+		testing.expectf(t, err == "", "seed %s: %s", key, err)
+		return id
+	}
+
+	// Verify (A): Bridge mirror user_wait_ms dedup + project-scoped bridge dedup + bad-duration exclusion.
+	{
+		id := seed_live(t, "err:read:mir", lo_sha("1"), "mirror_role", {"read"})
+		projA_scope := Memory_Scope{project_path = "/projA", claude_account = "acct_default", allow_pi = true}
+		m, err := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1", projA_scope)
+		testing.expect_value(t, err, "")
+		// Owner wait: pre = 50_000 (src 1), post = 20_000 (src 2) + 5_000 (src 5, non-mirror in /projA) = 25_000 -> delta = -25_000!
+		// Claude mirror src 3 (77_000) MUST be excluded; out-of-project src 4 (99_000) MUST be excluded!
+		testing.expect_value(t, m.owner_time_ms_delta, i64(-25_000))
+		// Treated post: 10 from Pi src 2 (2 hits) + 1 from Claude src 5 (1 hit, not suppressed by /projB Pi) + 3 bad-dur hits = 14 opps, 6 hits.
+		// Agent wait: pre = 6*1000 = 6000; post = 2*1000 (Pi) + 1*1000 (Claude src 5) = 3000 (3 bad-dur hits excluded!) -> delta = -3000.
+		testing.expect_value(t, m.post.opportunities, 14)
+		testing.expect_value(t, m.post.hits, 6)
+		testing.expect_value(t, m.agent_wait_ms_delta, i64(-3_000))
+
+		// Verify non-temp context.allocator ownership on a successful measurement return (all strings uniquely owned).
+		m_heap, err_heap := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1", projA_scope, context.allocator)
+		testing.expect_value(t, err_heap, "")
+		delete(m_heap.recommended_verdict, context.allocator)
+		delete(m_heap.why, context.allocator)
+		delete(m_heap.refusal_reason, context.allocator)
+		delete(m_heap.evidence.evidence_commit, context.allocator)
+		delete(m_heap.evidence.evidence_target, context.allocator)
+		delete(m_heap.evidence.runtime_id, context.allocator)
+	}
+
+	// Verify (B): .Poll control excludes non-target tools (`read`/`edit`).
+	{
+		id := seed_live(t, "poll:bash:sleep", lo_sha("2"), "poll_mix", {"bash"})
+		m, err := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err, "")
+		testing.expect(t, m.pre.hits == 6 && m.pre.opportunities == 10 && m.post.hits == 2 && m.post.opportunities == 10)
+		// Control MUST be ONLY the 10 bash:wait calls (not 60 with read/edit)!
+		testing.expect(t, m.has_control && m.control_pre.hits == 2 && m.control_pre.opportunities == 10)
+		testing.expect(t, m.control_post.hits == 2 && m.control_post.opportunities == 10)
+		testing.expect_value(t, m.recommended_verdict, "worked")
+	}
+
+	// Verify (C): .Err with empty target.tools and 0 pre hits + 10 post hits infers treated_tools from BOTH pre & post!
+	{
+		id := seed_live(t, "err:read:late_boom", lo_sha("3"), "err_empty_tools", nil)
+		m, err := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err, "")
+		testing.expect(t, m.pre.hits == 0 && m.pre.opportunities == 50)
+		testing.expect(t, m.post.hits == 10 && m.post.opportunities == 50)
+		testing.expect(t, m.has_control && m.control_pre.hits == 0 && m.control_pre.opportunities == 50)
+		testing.expect(t, m.control_post.hits == 0 && m.control_post.opportunities == 50)
+		testing.expect(t, m.has_diff && math.abs(m.diff_per_1k - 200.0) < 1e-9)
+		testing.expect_value(t, m.recommended_verdict, "regressed")
+	}
+
+	// Verify (D): All 7 .Slow cases (speedup, 10x regression, 1ms down/up jitter, control op-mix shift, global slow/fast placebos).
+	Slow_Case :: struct {
+		role, sha, want_verdict: string,
+		want_diff:               f64,
+	}
+	for sc in ([]Slow_Case{
+		{"slow_speedup", lo_sha("4"), "worked",     -1000.0},
+		{"slow_regress", lo_sha("5"), "regressed",   1000.0},
+		{"slow_jit_dn",  lo_sha("6"), "didnt_help",     0.0},
+		{"slow_jit_up",  lo_sha("7"), "didnt_help",     0.0},
+		{"slow_mix",     lo_sha("8"), "didnt_help",     0.0},
+		{"slow_pl_slow", lo_sha("9"), "didnt_help",     0.0},
+		{"slow_pl_fast", lo_sha("a"), "didnt_help",     0.0},
+	}) {
+		id := seed_live(t, fmt.tprintf("slow:bash:build"), sc.sha, sc.role, {"bash"})
+		m, err := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
+		testing.expectf(t, err == "", "%s: %s", sc.role, err)
+		testing.expectf(t, m.has_control && m.has_diff && math.abs(m.diff_per_1k - sc.want_diff) < 1e-6,
+			"%s: diff=%.3f want=%.3f (T %d/%d->%d/%d, C %d/%d->%d/%d)",
+			sc.role, m.diff_per_1k, sc.want_diff, m.pre.hits, m.pre.opportunities, m.post.hits, m.post.opportunities,
+			m.control_pre.hits, m.control_pre.opportunities, m.control_post.hits, m.control_post.opportunities)
+		testing.expectf(t, m.recommended_verdict == sc.want_verdict, "%s: verdict=%q want=%q", sc.role, m.recommended_verdict, sc.want_verdict)
+		// Dismiss so the next slow_case can open a finding on the same target key cleanly if needed.
+		testing.expect_value(t, loop_fix_decide(id, lo_v(id), "untracked", "", "", 0, "core"), "")
+	}
+
+	// Verify (E): c_pre == 0 with c_post > 0 keeps has_control == false; recheck transitions cleanly to Inconclusive_Final.
+	{
+		id := seed_live(t, "err:read:rc", lo_sha("b"), "recheck_noctrl", {"read"})
+		m1, err1 := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err1, "")
+		testing.expect(t, !m1.has_control && m1.control_pre == {} && m1.control_post == {} && !m1.evidence.has_control && m1.evidence.control_post == {})
+		testing.expect_value(t, m1.recommended_verdict, "inconclusive")
+		testing.expect_value(t, loop_fix_baseline(id, lo_v(id), m1.pre, "core", m1.control_pre, m1.has_control), "")
+		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m1.recommended_verdict, m1.why, m1.post, "core", m1.evidence), "")
+		testing.expect_value(t, lo_status(id), Fix_Status.Inconclusive)
+
+		// Recheck window where control rows exist in both post & recheck: since baseline was frozen WITHOUT control,
+		// m2.evidence.has_control MUST stay false so loop_fix_verdict transitions cleanly to Inconclusive_Final!
+		m2, err2 := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, recheck_from, recheck_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err2, "")
+		testing.expect(t, !m2.evidence.has_control && m2.evidence.control_post == {})
+		testing.expect_value(t, m2.recommended_verdict, "inconclusive")
+		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m2.recommended_verdict, m2.why, m2.post, "core", m2.evidence), "")
+		testing.expect_value(t, lo_status(id), Fix_Status.Inconclusive_Final)
+		testing.expect_value(t, loop_findings_check(), "")
+	}
+
+	// Verify (F): Schema-v10 session_stats (no agent_role), missing session_stats, and missing tool_calls table (Findings 3 & 14).
+	{
+		// F1: Schema-v10 session_stats (has source_path, date_ts, user_wait_ms; NO agent_role), read via sq.open_readonly.
+		v10_path := fmt.tprintf("%s/v10.db", db_dir)
+		{
+			v10_w, v10_err := sq.open_readwrite(v10_path)
+			testing.expect_value(t, v10_err, "")
+			defer sq.close(v10_w)
+			testing.expect_value(t, sq.exec(v10_w, `
+				CREATE TABLE sources (path TEXT PRIMARY KEY, source_id INTEGER, kind TEXT, harness TEXT, account_id TEXT, project_path TEXT, canonical_project TEXT);
+				CREATE TABLE tool_strings (id INTEGER PRIMARY KEY, val TEXT UNIQUE);
+				CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, source_id INTEGER, ts_ms INTEGER, call_id_hash INTEGER, is_bridge_id INTEGER, tool_id INTEGER, op_id INTEGER, is_error INTEGER, is_benign_err INTEGER, err_sig_id INTEGER, duration_ms INTEGER, dur_reliable INTEGER, is_polling INTEGER);
+				CREATE TABLE session_stats (source_path TEXT PRIMARY KEY, date_ts INTEGER, user_wait_ms INTEGER);
+				INSERT INTO sources VALUES ('/v10/1', 1, 'transcript', 'pi', '', '/p', '/p'), ('/v10/2', 2, 'transcript', 'pi', '', '/p', '/p');
+				INSERT INTO session_stats VALUES ('/v10/1', 1797580900, 40000), ('/v10/2', 1800604900, 15000);
+			`), "")
+		}
+		v10_db, v10_ro_err := sq.open_readonly(v10_path)
+		testing.expect_value(t, v10_ro_err, "")
+		defer sq.close(v10_db)
+		f_norole := Finding{target = {key = "err:read:v10", tools = {"read"}}}
+		mv10, err_v10 := loop_outcome_measure_from_db(v10_db, f_norole, pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err_v10, "")
+		testing.expect_value(t, mv10.owner_time_ms_delta, i64(-25_000))
+
+		f_withrole := Finding{target = {key = "err:read:v10", filters = {role = "worker"}, tools = {"read"}}}
+		_, err_v10_role := loop_outcome_measure_from_db(v10_db, f_withrole, pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1", nil, context.allocator)
+		testing.expect(t, err_v10_role != "")
+		delete(err_v10_role, context.allocator)
+
+		// F2: DB without session_stats at all -> role filter errors, no role succeeds with 0 owner delta.
+		noss_path := fmt.tprintf("%s/noss.db", db_dir)
+		noss_db, noss_err := sq.open_readwrite(noss_path)
+		testing.expect_value(t, noss_err, "")
+		defer sq.close(noss_db)
+		testing.expect_value(t, sq.exec(noss_db, `
+			CREATE TABLE sources (path TEXT PRIMARY KEY, source_id INTEGER, kind TEXT, harness TEXT, account_id TEXT, project_path TEXT, canonical_project TEXT);
+			CREATE TABLE tool_strings (id INTEGER PRIMARY KEY, val TEXT UNIQUE);
+			CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, source_id INTEGER, ts_ms INTEGER, call_id_hash INTEGER, is_bridge_id INTEGER, tool_id INTEGER, op_id INTEGER, is_error INTEGER, is_benign_err INTEGER, err_sig_id INTEGER, duration_ms INTEGER, dur_reliable INTEGER, is_polling INTEGER);
+		`), "")
+		mnoss, err_noss := loop_outcome_measure_from_db(noss_db, f_norole, pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err_noss, "")
+		testing.expect_value(t, mnoss.owner_time_ms_delta, i64(0))
+		_, err_noss_role := loop_outcome_measure_from_db(noss_db, f_withrole, pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
+		testing.expect(t, err_noss_role != "")
+
+		// F3: DB missing tool_calls table -> explicit error.
+		notc_path := fmt.tprintf("%s/notc.db", db_dir)
+		notc_db, notc_err := sq.open_readwrite(notc_path)
+		testing.expect_value(t, notc_err, "")
+		defer sq.close(notc_db)
+		_, err_notc := loop_outcome_measure_from_db(notc_db, f_norole, pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1", nil, context.allocator)
+		testing.expect(t, err_notc != "")
+		delete(err_notc, context.allocator)
+	}
 }

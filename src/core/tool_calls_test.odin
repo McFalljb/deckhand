@@ -214,23 +214,23 @@ tool_calls_normalization :: proc(t: ^testing.T) {
 	for name in ([]string{"bash", "shell", "run_command", "bash_bg"}) {
 		for raw in ([]string{`"git status"`, `{"cmd":" git   status "}`, `{"CommandLine":"git\tstatus"}`,
 			`{"command":["git","status"]}`, `{"command":["/bin/zsh","-lc","git status"]}`}) {
-			op, hash, poll, search := tool_calls_classify_op(name, tc_json(t, raw), "", "")
-			testing.expectf(t, op == "bash:git status" && hash == tool_calls_hash64(fmt.tprintf("%s|git status", name)) && !poll && !search, "%s: %s", name, raw)
+			op, hash, poll, search, secret := tool_calls_classify_op(name, tc_json(t, raw), "", "")
+			testing.expectf(t, op == "bash:git status" && hash == tool_calls_hash64(fmt.tprintf("%s|git status", name)) && !poll && !search && !secret, "%s: %s", name, raw)
 		}
 	}
 	for key in ([]string{"path", "file_path", "filepath", "file", "target_file", "Path", "notebook_path"}) {
-		op, hash, _, _ := tool_calls_classify_op("read", tc_json(t, fmt.tprintf(`{{%q:" a.txt ","limit":3}}`, key)), "", "")
-		testing.expect(t, op == "read" && hash == tool_calls_hash64("read|a.txt"), key)
+		op, hash, _, _, secret := tool_calls_classify_op("read", tc_json(t, fmt.tprintf(`{{%q:" a.txt ","limit":3}}`, key)), "", "")
+		testing.expect(t, op == "read" && hash == tool_calls_hash64("read|a.txt") && !secret, key)
 	}
 	for path in ([]string{"~/.ssh/id_rsa", "/Users/fakeacct/.ssh/id_rsa", "/home/realacct/.ssh/id_rsa"}) {
 		for tool in ([]string{"read", "bash"}) {
 			raw := tool == "read" ? fmt.tprintf(`{{"path":%q}}`, path) : tc_cmd(fmt.tprintf("cat %s", path))
-			op, hash, poll, search := tool_calls_classify_op(tool, tc_json(t, raw), "/Users/fakeacct", "/home/realacct")
-			testing.expect(t, op == "<secret_redacted>" && hash == 0 && !poll && !search, tool)
+			op, hash, poll, search, secret := tool_calls_classify_op(tool, tc_json(t, raw), "/Users/fakeacct", "/home/realacct")
+			testing.expect(t, op == "<secret_redacted>" && hash == 0 && !poll && !search && secret, tool)
 		}
 	}
-	op, _, _, _ := tool_calls_classify_op("subagent", tc_json(t, `{"action":"Resume"}`), "", "")
-	testing.expect_value(t, op, "subagent:resume")
+	op, _, _, _, secret_sub := tool_calls_classify_op("subagent", tc_json(t, `{"action":"Resume"}`), "", "")
+	testing.expect(t, op == "subagent:resume" && !secret_sub)
 	testing.expect_value(t, tool_calls_parse_iso_ms("2026-12-01T10:00:01.345Z") - tool_calls_parse_iso_ms("2026-12-01T10:00:00.120Z"), i64(1225))
 }
 
@@ -361,22 +361,23 @@ tool_calls_shell_and_benign_misses :: proc(t: ^testing.T) {
 		check(t, c.cmd, c.key, c.poll, c.search)
 	}
 
-	for c in ([]struct{cmd, key: string, search: bool}{
-		{"export K=v; ./build.sh test", "bash:build.sh test", false},
-		{"FOO=1 env -u BAR ./build.sh test", "bash:build.sh test", false},
-		{"FOO=$(git rev-parse HEAD) ./build.sh test", "bash:build.sh test", false},
-		{"for i in $(seq 5); do ./runner.sh check; done", "bash:runner.sh check", false},
-		{"cat > /tmp/x.sh <<'EOF'\n#!/bin/sh\nsleep 5\npython3 -c 'import os; print(os.environ)'\nEOF", "bash:cat", false},
-		{"grep -q needle f.txt && ./build.sh test", "bash:build.sh test", false},
-		{"grep needle f.txt | head", "bash:grep", true},
-		{"cd /tmp/wt && perl -e 'alarm shift; exec @ARGV' 600 ./build.sh test", "bash:build.sh test", false},
-		{`test -n "$X" && ./deploy.sh`, "bash:test", false},
-		{"sed -i '' 's/a/b/' src/a.txt && rg needle src/", "bash:rg", false},
-		{"sed -n 1,5p f.txt | rg needle", "bash:rg", true},
-		{"rg alpha src/; rg beta src/", "bash:rg", true},
+	for c in ([]struct{cmd, key: string, search, secret: bool}{
+		{"export K=v; ./build.sh test", "bash:build.sh test", false, true},
+		{"FOO=1 env -u BAR ./build.sh test", "bash:build.sh test", false, true},
+		{"FOO=$(git rev-parse HEAD) ./build.sh test", "bash:build.sh test", false, false},
+		{"for i in $(seq 5); do ./runner.sh check; done", "bash:runner.sh check", false, false},
+		{"cat > /tmp/x.sh <<'EOF'\n#!/bin/sh\nsleep 5\npython3 -c 'import os; print(os.environ)'\nEOF", "bash:cat", false, true},
+		{"grep -q needle f.txt && ./build.sh test", "bash:build.sh test", false, false},
+		{"grep needle f.txt | head", "bash:grep", true, false},
+		{"cd /tmp/wt && perl -e 'alarm shift; exec @ARGV' 600 ./build.sh test", "bash:build.sh test", false, false},
+		{`test -n "$X" && ./deploy.sh`, "bash:test", false, false},
+		{"sed -i '' 's/a/b/' src/a.txt && rg needle src/", "bash:rg", false, false},
+		{"sed -n 1,5p f.txt | rg needle", "bash:rg", true, false},
+		{"rg alpha src/; rg beta src/", "bash:rg", true, false},
 	}) {
-		op, hash, poll, search := tool_calls_classify_op("bash", tc_json(t, tc_cmd(c.cmd)), "/Users/fakeuser", "/Users/fakeuser")
-		testing.expectf(t, op == c.key && !poll && hash != 0 && search == c.search, "classify_op %q -> %q", c.cmd, op)
+		op, hash, poll, search, secret := tool_calls_classify_op("bash", tc_json(t, tc_cmd(c.cmd)), "/Users/fakeuser", "/Users/fakeuser")
+		hash_ok := c.secret ? (hash == 0) : (hash != 0)
+		testing.expectf(t, op == c.key && !poll && hash_ok && search == c.search && secret == c.secret, "classify_op %q -> %q hash=%d secret=%v", c.cmd, op, hash, secret)
 		for out in ([]string{"Command exited with code 1", "(no output)\nCommand exited with code 1", "src/app.odin:12:alpha := 1\nsrc/app.odin:14:alpha_two := 2\nCommand exited with code 1"}) {
 			testing.expect_value(t, tool_calls_is_benign_search_miss(search, out), c.search)
 		}
@@ -416,7 +417,7 @@ tool_calls_shell_and_benign_misses :: proc(t: ^testing.T) {
 		{"git diff badref | grep y", "fatal: ambiguous argument 'badref'\nCommand exited with code 1"},
 		{"git diff | grep y", "git: 'bad' is not a git command.\nCommand exited with code 1"},
 	}) {
-		_, _, _, search := tool_calls_classify_op("bash", tc_json(t, tc_cmd(dc.cmd)), "", "")
+		_, _, _, search, _ := tool_calls_classify_op("bash", tc_json(t, tc_cmd(dc.cmd)), "", "")
 		testing.expect(t, search && !tool_calls_is_benign_search_miss(search, dc.out), dc.cmd)
 	}
 }
@@ -810,10 +811,21 @@ tool_calls_duration_and_row_invariants :: proc(t: ^testing.T) {
 			TOOL_CALL_FACT_VER, tool_call_facts_pack(pos.rows[0].facts), {"BUILD"}), "uppercase ASCII fragment matches lowercase key")
 	}
 
+	// Direct secret-path / secret-sensitive error normalization always emits the redacted sentinel.
+	testing.expect_value(t, tool_calls_normalize_error("bash", TOOL_SECRET_REDACTED_OP, "cat: ~/.ssh/id_rsa: Permission denied SECRET_DIRECT_CANARY"), TOOL_SECRET_REDACTED_OP)
+	testing.expect_value(t, tool_calls_normalize_error("bash", "bash:sops", "sops error SECRET_DIRECT_SOPS", is_secret_sensitive = true), TOOL_SECRET_REDACTED_OP)
+	testing.expect_value(t, tool_calls_normalize_error("read", TOOL_SECRET_REDACTED_OP, "ENOENT: no such file or directory"), TOOL_SECRET_REDACTED_OP)
+
 	// Table-driven negative assertions covering every guard in tool_call_row_check.
 	base := Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1}
 	testing.expect(t, tool_call_row_check(base, TOOL_CALLS_SCHEMA_VER, TOOL_CALLS_NORMALIZER_VER, 0, 0))
-	for bad in ([][4]int{{0,2,0,0}, {3,0,0,0}, {3,2,0,1}, {3,2,1,0x2009}, {3,2,2,0}, {3,2,1,-1}, {3,2,1,1<<19}}) {
+	secret_err_row := Tool_Call_Row{
+		tool_name = "read", op_class = TOOL_SECRET_REDACTED_OP, arg_hash = 0,
+		duration_ms = -1, is_error = true, err_sig = TOOL_SECRET_REDACTED_OP, retry_pos = 1,
+	}
+	testing.expect(t, tool_call_row_check(secret_err_row, TOOL_CALLS_SCHEMA_VER, TOOL_CALLS_NORMALIZER_VER, 0, 0))
+	sv, nv := TOOL_CALLS_SCHEMA_VER, TOOL_CALLS_NORMALIZER_VER
+	for bad in ([][4]int{{0,nv,0,0}, {sv,0,0,0}, {sv,nv,0,1}, {sv,nv,1,0x2009}, {sv,nv,2,0}, {sv,nv,1,-1}, {sv,nv,1,1<<19}}) {
 		testing.expectf(t, !tool_call_row_check(base, bad[0], bad[1], i64(bad[2]), i64(bad[3])), "bad envelope %v", bad)
 	}
 	// Valid packed facts that mismatch r.facts.
@@ -847,6 +859,7 @@ tool_calls_duration_and_row_invariants :: proc(t: ^testing.T) {
 		{"non_orphan_op_over_96", Tool_Call_Row{tool_name = "bash", op_class = strings.repeat("z", TOOL_OP_CLASS_MAX_BYTES+1, context.temp_allocator), duration_ms = -1}, nil},
 		{"err_sig_over_160", Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1, is_error = true, err_sig = strings.repeat("z", TOOL_ERR_SIG_MAX_BYTES+1, context.temp_allocator), retry_pos = 1}, nil},
 		{"secret_op_nonzero_hash", Tool_Call_Row{tool_name = "read", op_class = TOOL_SECRET_REDACTED_OP, arg_hash = 42, duration_ms = -1}, nil},
+		{"secret_op_error_unredacted_sig", Tool_Call_Row{tool_name = "read", op_class = TOOL_SECRET_REDACTED_OP, arg_hash = 0, duration_ms = -1, is_error = true, err_sig = "read:enoent", retry_pos = 1}, nil},
 		{"upper_tool_name", Tool_Call_Row{tool_name = "Read", op_class = "read", duration_ms = -1}, nil},
 		{"non_ascii_upper_tool_name", Tool_Call_Row{tool_name = "Édit", op_class = "édit", duration_ms = -1}, nil},
 		{"redacted_in_tool_name", Tool_Call_Row{tool_name = "[REDACTED]", op_class = "read", duration_ms = -1}, nil},
@@ -1804,22 +1817,37 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 		tc_step(t0+1, "toolu_priv_000001", "bash", tc_cmd("cat ~/.ssh/id_rsa"), "cat: ~/.ssh/id_rsa: Permission denied SECRET_SSH_CANARY_991", true),
 		tc_step(t0+3, "toolu_priv_000002", "bash", tc_cmd("sops -d secrets.yaml"), "sops error SECRET_SOPS_CANARY_992", true),
 		tc_step(t0+5, "toolu_priv_000003", "bash", tc_cmd("curl -H 'Authorization: Bearer " + token + "' https://example.com"), curl_error, true),
+		tc_step(t0+7, "toolu_priv_000004", "bash", tc_cmd("env | grep TOKEN"), "env error SECRET_ENV_CANARY_993", true),
+		tc_step(t0+9, "toolu_priv_000005", "bash", tc_cmd("gh auth token"), "gh error SECRET_GH_CANARY_994", true),
+		tc_step(t0+11, "toolu_priv_000006", "bash", tc_cmd("kubectl get secret prod-db -o yaml"), "kubectl error SECRET_K8S_CANARY_995", true),
+		tc_step(t0+13, "toolu_priv_000007", "read", `{"path":"~/.ssh/id_rsa"}`, "read failed SECRET_READ_SSH_CANARY_996", true),
+		fmt.tprintf(`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","stopReason":"error","errorMessage":"Failed reading ~/.ssh/id_rsa: SECRET_END_ERR_CANARY_997","content":[]}}}}`+"\n", tc_iso_at(t0+15)),
 	}, context.temp_allocator)
 	testing.expect(t, tk_write(pi_path, pi_jsonl))
+	pi_path2 := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T12-05-00_priv2.jsonl", env.pi_agent)
+	pi_jsonl2 := strings.concatenate({tc_head(env.proj, "priv2", t0+20),
+		fmt.tprintf(`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","stopReason":"error","errorMessage":"sops -d secrets.yaml failed: SECRET_END_SOPS_CANARY_998","content":[]}}}}`+"\n", tc_iso_at(t0+21)),
+	}, context.temp_allocator)
+	testing.expect(t, tk_write(pi_path2, pi_jsonl2))
 	db := tc_rebuild(t, true)
-	// Secret-path command (`cat ~/.ssh/id_rsa`) collapses to `<secret_redacted>` + arg_hash=0;
-	// denylist-only command (`sops -d secrets.yaml`) keeps its template (`bash:sops`).
-	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0")
-	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id WHERE op.val = 'bash:sops'")
-
-	// Known privacy bug: tool_calls_normalize_error lowercases but does not
-	// suppress diagnostics for <secret_redacted> and sops. These two original
-	// pins check raw bytes only; their lowercase forms still reach tool_strings.
-	for leak in ([]string{"SECRET_SSH_CANARY_991", "SECRET_SOPS_CANARY_992"}) {
-		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, ?1) > 0", leak)
+	// Secret-path calls (`cat ~/.ssh/id_rsa`, `read ~/.ssh/id_rsa`) collapse to `<secret_redacted>` + arg_hash=0 + err_sig=`<secret_redacted>`.
+	tc_query(t, db, 2, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
+	// Denylist-only shell commands keep their op_class template, zero arg_hash, and suppress err_sig to `<secret_redacted>`.
+	for want_op in ([]string{"bash:sops", "bash:grep", "bash:gh auth", "bash:kubectl get"}) {
+		tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = ?1 AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'", want_op)
 	}
-	for leak in ([]string{"id_rsa", "secrets.yaml", token, "alice@secret.example", "MIIEowPRIVKEYCANARY"}) {
+	// Secret-leaking session endings suppress session_stats.end_error_sig to `<secret_redacted>`.
+	tc_query(t, db, 2, "SELECT COUNT(*) FROM session_stats WHERE ended_in_error = 1 AND end_error_sig = '<secret_redacted>'")
+
+	// Case-insensitive leak checks across both tool_strings and session_stats.end_error_sig.
+	for leak in ([]string{
+		"SECRET_SSH_CANARY_991", "SECRET_SOPS_CANARY_992", "SECRET_ENV_CANARY_993",
+		"SECRET_GH_CANARY_994", "SECRET_K8S_CANARY_995", "SECRET_READ_SSH_CANARY_996",
+		"SECRET_END_ERR_CANARY_997", "SECRET_END_SOPS_CANARY_998",
+		"id_rsa", "secrets.yaml", token, "alice@secret.example", "MIIEowPRIVKEYCANARY",
+	}) {
 		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
+		tc_query(t, db, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), lower(?1)) > 0", leak)
 	}
 	rw, err := sq.open_readwrite(memory_db_path())
 	if !testing.expectf(t, err == "" && rw != nil, "open: %s", err) do return
@@ -1830,52 +1858,97 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 	last_prune_s := tc_q_int(rw, "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tool_calls_last_prune_s'")
 	testing.expect(t, last_prune_s > 0, "Memory_Rebuild must record meta.tool_calls_last_prune_s")
 	old_ms := (last_prune_s - i64(TOOL_CALLS_RETENTION_DAYS + 5) * 86400) * 1000
-	testing.expect_value(t, sq.exec(rw, fmt.tprintf(`UPDATE tool_calls SET ts_ms = %d WHERE id = (SELECT MIN(id) FROM tool_calls);
+	testing.expect_value(t, sq.exec(rw, fmt.tprintf(`INSERT INTO tool_strings(val) VALUES ('orphan_prune_canary');
+		UPDATE tool_calls SET ts_ms = %d, err_sig_id = (SELECT id FROM tool_strings WHERE val = 'orphan_prune_canary') WHERE id = (SELECT MIN(id) FROM tool_calls);
 		INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id) VALUES (1, 0, 1, 1);`, old_ms)), "")
 	for day in 0 ..= 1 {
 		pruned, perr := memory_prune_expired_tool_calls(rw, last_prune_s+i64(day)*86400)
 		testing.expect_value(t, perr, "")
 		testing.expect_value(t, pruned, day*2) // daily gate, then expired + zero timestamp
-		tc_query(t, rw, i64(4-day*2), "SELECT COUNT(*) FROM tool_calls")
+		tc_query(t, rw, i64(8-day*2), "SELECT COUNT(*) FROM tool_calls")
+		tc_query(t, rw, i64(1-day), "SELECT COUNT(*) FROM tool_strings WHERE val = 'orphan_prune_canary'")
 	}
 }
 
-// A transcript indexed while retention was 60 days (tool_calls_ver 2) lost only calls older than
-// now - 60 days. One that started before that is re-read and gets them back; one that started after
-// is complete, so it is restamped without being re-read.
+// Upgrading from tool_calls_ver 2 or 3 re-normalises all in-retention transcripts (including
+// transcripts started within the old 60-day window — no restamp shortcut across a normaliser bump),
+// refreshes session_stats.end_error_sig, and purges orphaned leaked rows from tool_strings.
 @(test)
 tool_calls_widened_retention_backfills_indexed_transcripts :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := tc_env_setup(t, "widen")
 
 	now_s := time.time_to_unix(time.now())
-	write_session :: proc(env: ^Tc_Test_Env, name, id: string, at: i64) -> string {
+	write_session :: proc(env: ^Tc_Test_Env, name, id: string, at: i64, secret_err := false) -> string {
 		path := fmt.tprintf("%s/sessions/--repo-alpha--/%s.jsonl", env.pi_agent, name)
 		call := fmt.tprintf("toolu_%s_000001", id)
-		ok := tk_write(path, fmt.tprintf("%s%s", tc_head(env.proj, id, at), tc_step(at+1, call, "bash", tc_cmd("git status"), "ok")))
+		body: string
+		if secret_err {
+			body = fmt.tprintf("%s%s%s",
+				tc_head(env.proj, id, at),
+				tc_step(at+1, call, "bash", tc_cmd("sops -d secrets.yaml"), "sops error MIGRATION_LEAK_CANARY", true),
+				fmt.tprintf(`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","stopReason":"error","errorMessage":"Failed reading ~/.ssh/id_rsa: MIGRATION_END_CANARY","content":[]}}}}`+"\n", tc_iso_at(at+2)),
+			)
+		} else {
+			body = fmt.tprintf("%s%s", tc_head(env.proj, id, at), tc_step(at+1, call, "bash", tc_cmd("git status"), "ok"))
+		}
+		ok := tk_write(path, body)
 		if !ok do return ""
-		tc_set_mtime(path, at + 2)
+		tc_set_mtime(path, at + 3)
 		return fs_real(path)
 	}
-	// "old" started 61 days ago: its call was dropped under 60 days. "recent" started 59 days ago.
+	// "old" started 61 days ago (dropped under 60-day retention); "v2_recent" and "v3_recent"
+	// started within 60 days and carry simulated pre-v4 leaked err_sig / end_error_sig values.
 	old_path := write_session(&env, "2026-10-01T10-00-00_old", "old", now_s - 61 * 86400)
-	recent_path := write_session(&env, "2026-10-03T10-00-00_recent", "recent", now_s - 59 * 86400)
-	testing.expect(t, old_path != "" && recent_path != "")
+	v2_path := write_session(&env, "2026-10-03T10-00-00_v2", "v2", now_s - 59 * 86400, secret_err = true)
+	v3_path := write_session(&env, "2026-10-04T10-00-00_v3", "v3", now_s - 10 * 86400, secret_err = true)
+	testing.expect(t, old_path != "" && v2_path != "" && v3_path != "")
 
-	// The core before this change: 60-day retention, sources stamped with its tool_calls_ver (2).
 	tool_calls_retention_days = 60
 	rw := tc_rebuild(t)
 	tc_query(t, rw, 0, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", old_path)
-	tc_query(t, rw, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", recent_path)
-	// Drop the recent one's row: a re-read would bring it back, a restamp leaves it gone.
-	tc_exec(t, fmt.tprintf("DELETE FROM tool_calls WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s'); UPDATE sources SET tool_calls_ver = 2;", recent_path))
+	tc_query(t, rw, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v2_path)
+	tc_query(t, rw, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v3_path)
+
+	// Simulate an upgraded DB stamped v2/v3 with pre-existing leaked tool_strings and end_error_sig.
+	tc_exec(t, fmt.tprintf(`
+		INSERT INTO tool_strings(val) VALUES ('bash:sops error migration_leak_v2_canary'), ('bash:sops error migration_leak_v3_canary');
+		UPDATE tool_calls SET err_sig_id = (SELECT id FROM tool_strings WHERE val = 'bash:sops error migration_leak_v2_canary')
+			WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s');
+		UPDATE tool_calls SET err_sig_id = (SELECT id FROM tool_strings WHERE val = 'bash:sops error migration_leak_v3_canary')
+			WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s');
+		UPDATE session_stats SET end_error_sig = 'session:failed reading <path>: migration_end_v2_canary' WHERE source_path = '%s';
+		UPDATE session_stats SET end_error_sig = 'session:failed reading <path>: migration_end_v3_canary' WHERE source_path = '%s';
+		UPDATE sources SET tool_calls_ver = 2 WHERE path IN ('%s', '%s');
+		UPDATE sources SET tool_calls_ver = 3 WHERE path = '%s';`,
+		v2_path, v3_path, v2_path, v3_path, old_path, v2_path, v3_path))
+
+	// Before incremental sync, atlas_problems must report reindexing=true for v2/v3 DBs.
+	ro_pre, pre_err := sq.open_readonly(memory_db_path())
+	if !testing.expectf(t, pre_err == "" && ro_pre != nil, "reopen pre-upgrade db: %s", pre_err) do return
+	_, reindexing_before, perr := atlas_problems_detect(ro_pre, Memory_Scope{allow_pi = true}, 14, "", now_s)
+	sq.close(ro_pre)
+	testing.expect_value(t, perr, "")
+	testing.expect(t, reindexing_before, "v2/v3 DB must report reindexing=true until v4 backfill completes")
 
 	tool_calls_retention_days = TOOL_CALLS_RETENTION_DAYS
 	ro := tc_rebuild(t)
 	tc_query(t, ro, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", old_path)
-	tc_query(t, ro, 0, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", recent_path)
+	tc_query(t, ro, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v2_path)
+	tc_query(t, ro, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v3_path)
 	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", old_path)
-	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", recent_path)
+	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", v2_path)
+	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", v3_path)
+	// Re-normalised rows carry `<secret_redacted>` and every pre-existing leaked canary is purged.
+	tc_query(t, ro, 2, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings es ON es.id = tc.err_sig_id WHERE es.val = '<secret_redacted>'")
+	tc_query(t, ro, 2, "SELECT COUNT(*) FROM session_stats WHERE ended_in_error = 1 AND end_error_sig = '<secret_redacted>'")
+	for leak in ([]string{"migration_leak_v2_canary", "migration_leak_v3_canary", "migration_leak_canary", "migration_end_v2_canary", "migration_end_v3_canary", "migration_end_canary"}) {
+		tc_query(t, ro, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
+		tc_query(t, ro, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), lower(?1)) > 0", leak)
+	}
+	_, reindexing_after, perr2 := atlas_problems_detect(ro, Memory_Scope{allow_pi = true}, 14, "", now_s)
+	testing.expect_value(t, perr2, "")
+	testing.expect(t, !reindexing_after, "v4 backfill must clear reindexing")
 }
 
 // The restamp check's first timestamp, on the shapes a transcript can start with: none in the first

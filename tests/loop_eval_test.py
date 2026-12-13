@@ -841,10 +841,10 @@ class TriageTest(unittest.TestCase):
         rp.cut_index(self.snap, self.db, C)
         # V1 complete trusted success (2057) and runtime failure (2097).
         with contextlib.closing(sqlite3.connect(self.db)) as db:
-            db.executescript("""
+            db.executescript(f"""
                 ALTER TABLE tool_calls ADD COLUMN fact_ver INTEGER DEFAULT 1;
                 ALTER TABLE tool_calls ADD COLUMN fact_bits INTEGER DEFAULT 2057;
-                UPDATE sources SET tool_calls_ver = 3;
+                UPDATE sources SET tool_calls_ver = {rp.TOOL_CALLS_SCHEMA_VER};
                 UPDATE tool_calls SET fact_bits = 2097, dur_reliable = 1, duration_ms = 100 WHERE err_sig_id = 3;
                 UPDATE tool_strings SET val = 'bash:/CANARY/private text' WHERE id = 11;
             """)
@@ -1126,8 +1126,8 @@ class TriageTest(unittest.TestCase):
                     self.assertEqual(row["fact_counts"]["unknown"], row["observations"])
             else:
                 with contextlib.closing(sqlite3.connect(self.db)) as db:
-                    db.executescript("UPDATE sources SET tool_calls_ver = 2" if mode == "partial" else
-                                     "UPDATE sources SET tool_calls_ver = 3; UPDATE tool_calls SET fact_bits = 2057")
+                    db.executescript(f"UPDATE sources SET tool_calls_ver = {rp.TOOL_CALLS_SCHEMA_VER - 1}" if mode == "partial" else
+                                     f"UPDATE sources SET tool_calls_ver = {rp.TOOL_CALLS_SCHEMA_VER}; UPDATE tool_calls SET fact_bits = 2057")
                 key = self.export()
             for path in (self.a, self.b):
                 rp.write_private(path, json.dumps([dict(row_id=k, real="yes", worth_fixing="yes") for k in key["rows"]]))

@@ -966,7 +966,7 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20, *, slow_bas
 
 
 # As in loop_discovery_json: private to offline replay, never a new rank or sheet format.
-TOOL_CALLS_SCHEMA_VER = 3  # tool_calls.odin: sources not yet backfilled can have incomplete history
+TOOL_CALLS_SCHEMA_VER = 4  # tool_calls.odin: sources not yet backfilled can have incomplete history
 ERROR_FAMILIES = {"read_only_blocked", "blocked_sleep", "enoent", "python_import_error", "timeout",
                   "sed_invalid_command", "cwd_missing", "text_not_found", "compiler_linker_error", "rate_limit"}
 BLIND_OPS = {"bash:sleep": "sleep", "bash:wait": "wait", "bash:build": "build", "bash:test": "test"}

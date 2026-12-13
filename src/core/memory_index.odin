@@ -3328,6 +3328,22 @@ memory_transcript_first_ts_ms :: proc(path: string) -> i64 {
 	return end > 0 ? tool_calls_parse_iso_ms(v[:end]) : 0
 }
 
+// Deletes any `tool_strings` rows no longer referenced by `tool_calls` (e.g. after retention
+// pruning, source removal, or re-normalisation upgrades so superseded signatures never linger).
+@(private = "file")
+memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> string {
+	if db == nil do return ""
+	return sq.exec(db, `DELETE FROM tool_strings WHERE id NOT IN (
+		SELECT model_id FROM tool_calls WHERE model_id != 0
+		UNION
+		SELECT tool_id FROM tool_calls WHERE tool_id != 0
+		UNION
+		SELECT op_id FROM tool_calls WHERE op_id != 0
+		UNION
+		SELECT err_sig_id FROM tool_calls WHERE err_sig_id != 0
+	);`)
+}
+
 // Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
 // ceiling tool_calls_max_rows (oldest rows first). Runs at most
 // once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
@@ -3376,6 +3392,8 @@ memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: i
 			}
 		}
 	}
+
+	if oerr := memory_prune_orphan_tool_strings(db); oerr != "" do return pruned, oerr
 
 	_ = sq.exec(db, fmt.tprintf("INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_calls_last_prune_s', '%d');", now_unix))
 
@@ -3479,8 +3497,6 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	}
 	live := make(map[string]bool, len(sources), context.temp_allocator)
 	to_index := make([dynamic]Memory_Source, context.temp_allocator)
-	to_restamp := make([dynamic]string, context.temp_allocator)
-	v2_cutoff_ms := now_disc_ns / 1_000_000 - i64(TOOL_CALLS_V2_RETENTION_DAYS) * 86400 * 1000
 	for s0 in sources {
 		s := s0
 		live[s.path] = true
@@ -3501,15 +3517,6 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 				prev.tool_calls_ver < TOOL_CALLS_SCHEMA_VER &&
 				(backfill_cutoff_ns == 0 || s.mtime_ns == 0 || s.mtime_ns >= backfill_cutoff_ns)
 			if !needs_tc_backfill do continue
-			// Stamped 2 (60-day retention): only calls older than now - 60 days are missing, so a
-			// transcript that started after that is complete and is restamped, not re-read.
-			// Accepted: a pi session forked recently from an older one has a new header but copied
-			// older calls, so it is restamped; those calls are the original session's, which is
-			// re-read, so nothing unique is lost.
-			if prev.tool_calls_ver == 2 && memory_transcript_first_ts_ms(s.path) >= v2_cutoff_ms {
-				append(&to_restamp, s.path)
-				continue
-			}
 			s.tc_only_backfill = true
 		}
 		append(&to_index, s)
@@ -3552,23 +3559,6 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		ok_tx = true
 	}
 
-	if len(to_restamp) > 0 && !memory_sync_stopping() {
-		if berr := sq.begin_immediate(db); berr != "" do return stats, berr
-		ok_tx := false
-		defer if !ok_tx do sq.rollback(db)
-		st, perr := sq.prepare_any(db, "UPDATE sources SET tool_calls_ver = ?1 WHERE path = ?2 AND tool_calls_ver = 2")
-		if perr != "" do return stats, perr
-		for p in to_restamp {
-			sq.reset(st); sq.clear_bindings(st)
-			sq.bind_int64(st, 1, TOOL_CALLS_SCHEMA_VER)
-			sq.bind_text(st, 2, p)
-			_ = sq.step(st)
-		}
-		sq.finalize(st)
-		if cerr := sq.commit(db); cerr != "" do return stats, cerr
-		ok_tx = true
-	}
-
 	// Order work notes-first, then newest transcripts first so recent sessions backfill in pass 1.
 	if len(to_index) > 1 {
 		slice.sort_by(to_index[:], proc(a, b: Memory_Source) -> bool {
@@ -3581,6 +3571,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 	}
 
 	pruned := 0
+	tc_updated := false
 	if len(to_index) > 0 && !memory_sync_stopping() {
 		scratch: virtual.Arena
 		_ = virtual.arena_init_growing(&scratch)
@@ -3632,6 +3623,7 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					str_cache = &str_cache,
 				) {
 					stats.indexed += 1
+					if s.kind == "transcript" && (s.harness == "pi" || s.harness == "claude") do tc_updated = true
 					if s.kind == "transcript" && !s.tc_only_backfill do transcript_indexed_in_window = true
 				} else {
 					// A failed ownership change can leave the previous account's calls in place.
@@ -3673,6 +3665,17 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		if !memory_sync_stopping() {
 			pruned_tc, terr := memory_prune_expired_tool_calls(db, now_prune)
 			if terr == "" do pruned += pruned_tc
+		}
+		// Purge unreferenced tool_strings immediately after incremental removal or re-normalisation
+		// so previously leaked signatures never survive the 24h prune gate.
+		if !job.full && (len(to_remove) > 0 || tc_updated) && !memory_sync_stopping() {
+			if berr := sq.begin_immediate(db); berr == "" {
+				if memory_prune_orphan_tool_strings(db) == "" {
+					_ = sq.commit(db)
+				} else {
+					sq.rollback(db)
+				}
+			}
 		}
 	}
 

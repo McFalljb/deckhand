@@ -2143,8 +2143,8 @@ memory_index_prospective_tool_facts :: proc(t: ^testing.T) {
 	path := memory_db_path()
 	raw, err := sq.open_readwrite(path)
 	if !testing.expectf(t, err == "", "index SQL: %s", err) do return
-	// Restore the exact pre-facts schema and a normally indexed source stamped v3.
-	testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources"), i64(3))
+	// Restore the exact pre-facts schema and a normally indexed source stamped at the current schema version.
+	testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources"), i64(TOOL_CALLS_SCHEMA_VER))
 	testing.expect_value(t, sq.exec(raw, `ALTER TABLE tool_calls DROP COLUMN fact_bits;
 		ALTER TABLE tool_calls DROP COLUMN fact_ver;
 		DELETE FROM meta WHERE key = 'tool_fact_start_ms'; UPDATE tool_calls SET id = 1234;`), "")

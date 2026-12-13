@@ -1,9 +1,9 @@
 package main
 
-// The session holder's pure parts on the app side (holder_client.odin, holder_adopt.odin): the
-// socket name, OUTPUT and TAIL offset arithmetic, handover.json's checks, the query-reply drop
-// for replayed bytes, and held ids in workspace.json. No holder runs here (holder_test_allowed
-// stays false: holder_client_start never connects or launches under odin test).
+// The session holder's app side (holder_client.odin, holder_adopt.odin, holder_recover.odin,
+// holder_restart.odin): pure rules, handshake/trust refusals, socket liveness, adoption, recovery,
+// rejoin/upgrade concurrency races, foreground busy checks, and INPUT_IF_IDLE guarding.
+// No real holder runs here (holder_test_allowed stays false outside tests using Fake_Holder).
 
 import "base:runtime"
 import "core:c"
@@ -20,380 +20,198 @@ import gh "ghostty"
 import hw "holderwire"
 import "trust"
 
-// A send into a fake that stopped reading fails after this (SO_SNDTIMEO; the app's is HOLDER_WAIT):
-// the tests that lose the holder that way need only the timeout, not its length.
 @(private = "file")
 SEND_TIMEOUT_LOST :: 50 * time.Millisecond
 
-// HOLDER_RECHECKS' four retries with no wait between them, for a socket whose every connect is
-// refused at once and stays refused (nothing listens, or a backlog nothing drains): the tries are
-// the same, only the waits go. holder_never_drained_unlinked and holder_full_backlog_not_unlinked
-// keep the real waits (they check them).
 @(private = "file")
 RECHECKS_NOW :: [len(core.HOLDER_RECHECKS)]time.Duration{}
 
-@(test)
-holder_sock_names :: proc(t: ^testing.T) {
-	testing.expect(t, core.holder_sock_name_ok("holder-0123abcd.sock"))
-	for bad in ([]string{"holder-0123ABCD.sock", "holder-0123abc.sock", "holder-0123abcde.sock", "holder-0123abcd.sock.x", "core.sock", "holder-../ab.sock", "xholder-0123abcd.sock", ""}) {
-		testing.expectf(t, !core.holder_sock_name_ok(bad), "%q accepted", bad)
-	}
-}
-
-@(test)
-held_output_offsets :: proc(t: ^testing.T) {
-	cases := []struct {
-		next, start: u64,
-		n:           int,
-		skip:        int,
-		gap:         bool,
-	} {
-		{100, 100, 10, 0, false}, // contiguous
-		{100, 95, 10, 5, false}, // overlap: the first 5 were received
-		{100, 90, 10, 10, false}, // all of it was received
-		{100, 50, 10, 10, false},
-		{100, 101, 10, 0, true}, // a byte never came
-		{0, 0, 0, 0, false},
-		{max(u64), 0, 10, 10, false}, // no overflow
-	}
-	for c, i in cases {
-		skip, gap := core.held_output_place(c.next, c.start, c.n)
-		testing.expectf(t, skip == c.skip && gap == c.gap, "case %d: skip %d gap %v", i, skip, gap)
-	}
-}
-
-@(test)
-held_tail_offsets :: proc(t: ^testing.T) {
-	cases := []struct {
-		snap, start, end: u64,
-		skip:             int,
-		exact, ok:        bool,
-	} {
-		{100, 100, 150, 0, true, true}, // the tail starts at the snapshot: exact
-		{100, 60, 150, 40, true, true}, // skip the overlap
-		{150, 60, 150, 90, true, true}, // nothing printed since
-		{100, 120, 150, 0, false, true}, // 20 bytes lost (the tail's cap): inexact, the whole tail
-		{200, 60, 150, 0, false, false}, // a snapshot ahead of the holder: not this terminal's
-		{100, 160, 150, 0, false, false}, // a tail ending before it starts
-		{0, 0, 0, 0, true, true},
-	}
-	for c, i in cases {
-		skip, exact, ok := core.held_tail_skip(c.snap, c.start, c.end)
-		testing.expectf(t, skip == c.skip && exact == c.exact && ok == c.ok, "case %d: %d %v %v", i, skip, exact, ok)
-	}
-}
-
-@(test)
-handover_parse_rules :: proc(t: ^testing.T) {
-	SHA :: "abababababababababababababababababababababababababababababababab"
-	sha := SHA
-	good := fmt.tprintf(`{{"v":1,"min_reader":1,"holder":"aa","written":9,"terminals":[{{"term":3,"offset":10,"sha256":"%s","format":"ghostsnp/1","inexact":false}}]}}`, sha)
-	f, ok, why := core.handover_parse(good)
-	testing.expect(t, ok, why)
-	testing.expect(t, len(f.terminals) == 1 && f.terminals[0].term == 3 && f.terminals[0].offset == 10)
-	testing.expect_value(t, f.holder, "aa")
-	bad := []string {
-		"",
-		"[1]",
-		"{not json",
-		strings.repeat("[", 10000, context.temp_allocator), // a depth bomb
-		`{"v":1,"terminals":[{"term":0,"offset":1,"sha256":"` + SHA + `"}]}`, // id 0
-		`{"v":1,"terminals":[{"term":4294967296,"offset":1,"sha256":"` + SHA + `"}]}`, // past u32
-		`{"v":1,"terminals":[{"term":-1,"offset":1,"sha256":"` + SHA + `"}]}`,
-		`{"v":1,"terminals":[{"term":3,"offset":1,"sha256":"` + SHA + `"},{"term":3,"offset":1,"sha256":"` + SHA + `"}]}`, // twice
-		`{"v":1,"terminals":[{"term":3,"offset":1,"sha256":"abc"}]}`, // short hash
-		`{"v":1,"terminals":[{"term":3,"offset":1,"sha256":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}]}`, // not hex
-		`{"v":1,"terminals":[{"term":"3","offset":1,"sha256":"` + SHA + `"}]}`, // wrong type
-		"{\"v\":1,\"holder\":\"\xff\"}", // invalid UTF-8
-	}
-	for b, i in bad {
-		_, bok, _ := core.handover_parse(b)
-		testing.expectf(t, !bok, "bad case %d accepted", i)
-	}
-}
-
-// §7.2 P4: a query in bytes replayed at adopt gets no reply; one in live output does.
-@(test)
-replayed_queries_dropped :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	term := new(core.Term)
-	defer free(term)
-	testing.expect(t, core.term_init(term, 40, 4))
-	defer core.term_free(term)
-	core.term_feed_replayed(term, transmute([]u8)string("hi\x1b[c\x1b[6n\x1b]11;?\x07"))
-	testing.expect_value(t, term.replies_dropped, 3)
-	testing.expect(t, !term.mute_replies)
-	before := term.replies_dropped
-	q := "\x1b[c"
-	gh.terminal_vt_write(term.gt, raw_data(q), len(q)) // live: answered (to a closed pty here)
-	testing.expect_value(t, term.replies_dropped, before)
-}
-
-// Held ids in workspace.json: written for a running held tab while the holder keeps sessions,
-// read back into the restored tabs (pi tab, shells, Home), and refused when out of range.
-@(test)
-held_ids_persist :: proc(t: ^testing.T) {
-	context.allocator = tk_window_reset()
-	os.set_env("SHELL", "/bin/sh")
-	os.set_env("DECKHAND_CMD", "sleep 30")
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	proj := fmt.aprintf("%s/deckhand-held-%d", strings.trim_right(tmp, "/"), os.get_pid())
-	os.make_directory_all(proj)
-	defer os.remove(proj)
-
-	text := fmt.tprintf(`{{"v":1,"projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"hhhh-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":7,"readonly":true}},{{"kind":"shell","title":"a","cwd":"%s","held":8}},{{"kind":"shell","title":"b","cwd":"%s","held":4294967296}},{{"kind":"shell","title":"c","cwd":"%s","held":0}}],"active_tab":1}}]}}`, proj, proj, proj, proj, proj, proj)
-	testing.expect_value(t, core.workspace_restore(text), "")
-	testing.expect_value(t, len(state.open_sessions), 1)
-	if len(state.open_sessions) != 1 do return
-	s := &state.open_sessions[0]
-	testing.expect_value(t, len(s.tabs), 4)
-	if len(s.tabs) != 4 do return
-	testing.expect_value(t, s.tabs[0].held, u32(7))
-	testing.expect(t, !s.tabs[0].kind.(core.Pi_Tab).readonly) // an older file's read-only mark: ignored (read-only chats were removed)
-	testing.expect_value(t, s.tabs[1].held, u32(8))
-	testing.expect_value(t, s.tabs[2].held, u32(0)) // past u32: refused
-	testing.expect_value(t, s.tabs[3].held, u32(0))
-
-	// written only while the holder keeps sessions, and only for running held terminals
-	x := core.new_term(s.tabs[1].id)
-	x.running = true
-	x.pty.held = 8
-	testing.expect(t, !strings.contains(core.workspace_json(), `"held"`))
-	core.hc.handover = true
-	saved := core.workspace_json()
-	core.hc.handover = false
-	testing.expect(t, strings.contains(saved, `"held":8`), saved)
-	testing.expect(t, !strings.contains(saved, `"held":7`), saved) // the pi tab did not start here
-	x.pty.held = 0 // never a RELEASE from a test
-	x.running = false
-}
-
-// A holder socket that answers but gives no WELCOME (refused, another wire after an update, too
-// slow, a bad TAIL) means a holder runs there with its sessions: no second holder is launched
-// (restored tabs would start duplicates of what it runs); the app runs without one, and says so.
-@(test)
-holder_answered_no_second_launch :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Refuse}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	toast_clear()
-	testing.expect(t, !core.holder_client_start(), "attached to something")
-	files, _ := os.read_all_directory_by_path(f.dir, context.temp_allocator)
-	for x in files do testing.expectf(t, !core.holder_sock_name_ok(x.name) || x.name == "holder-0000fa01.sock", "a second holder: %s", x.name)
-	testing.expect(t, os.exists(f.path), "the answering holder's socket is kept")
-	testing.expect(t, strings.contains(toast.text, "session holder"), toast.text)
-	testing.expect(t, !core.holder_wanted(), "new tabs run on their own PTYs")
-}
-
-// A holder whose code is not ours (an older build signed otherwise) gets nothing, not even a HELLO:
-// no second holder starts beside it, and the user is asked once whether to replace it. "No" runs
-// on without one; "yes" signals only a process that runs a holder binary (here the fake is this
-// test binary: refused).
-@(test)
-holder_other_build_asked :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	when core.TEST_HOOKS do core.holder_peer_ids = trust.CORE_IDS // the fake's own identifier is not the holder's
-	toast_clear()
-	testing.expect(t, !core.holder_client_start(), "attached to another build's holder")
-	testing.expect_value(t, core.state.holder_ask.pid, i32(posix.getpid()))
-	testing.expect_value(t, len(core.fake_holder_got(&f)), 0)
-	testing.expect(t, !sync.atomic_load(&f.helloed), "a HELLO went to another build's holder")
-	files, _ := os.read_all_directory_by_path(f.dir, context.temp_allocator)
-	for x in files do testing.expectf(t, !core.holder_sock_name_ok(x.name) || x.name == "holder-0000fa01.sock", "a second holder: %s", x.name)
-	r := core.run_command(core.Holder_Replace{stop = true}, {kind = .UI})
-	testing.expect(t, !r.ok && strings.contains(r.error, "gone"), r.error) // not a holder binary: never signalled
-	core.state.holder_ask = {pid = i32(posix.getpid())}
-	r = core.run_command(core.Holder_Replace{stop = false}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	testing.expect_value(t, core.state.holder_ask, core.Holder_Ask{})
-	testing.expect(t, strings.contains(toast.text, "without a session holder"), toast.text)
-	testing.expect(t, !core.holder_wanted(), "new tabs run on their own PTYs")
-}
-
-// A holder that waits for the Deckhand an update relaunches (REFUSED{secret}) runs every kept
-// session: like any holder that answers without a WELCOME, the restored tabs it keeps must wait
-// for it (hc.unreachable: held_away, their held ids saved again), never start a second copy.
-@(test)
-holder_refused_secret_unreachable :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Refuse, refuse_code = "secret"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	toast_clear()
-	testing.expect(t, !core.holder_client_start(), "attached to something")
-	testing.expect(t, core.hc.refused_secret)
-	testing.expect(t, core.hc.unreachable, "not taken for a holder that keeps sessions")
-	testing.expect(t, strings.contains(toast.text, "update"), toast.text)
-	testing.expect(t, !strings.contains(toast.text, "another copy"), toast.text) // it may be the successor itself
-	testing.expect(t, !core.holder_wanted(), "new tabs run on their own PTYs")
-}
-
-// The reservation lapses after SUCCESSOR_TTL (the successor never came, or this was it without
-// its secret): the attach is tried again then, once, and the tabs that waited are adopted.
-@(test)
-holder_refused_secret_retried :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Refuse, refuse_code = "secret"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	testing.expect(t, !core.holder_client_start())
-	core.holder_successor_retry_tick()
-	testing.expect(t, !core.hc.on, "retried before the reservation lapsed")
-	testing.expect(t, core.hc.successor_retry != {}, "no retry planned")
-	f.mode = .Welcome // the reservation lapsed: the holder welcomes anyone
-	core.hc.successor_retry = time.tick_now()
-	core.holder_successor_retry_tick()
-	testing.expect(t, core.hc.on, "not attached on the retry")
-	testing.expect(t, !core.hc.unreachable)
-	testing.expect(t, core.hc.adopt_done, "the retry's adopt did not run")
-}
-
-// A dead holder's socket (nobody listening: kill -9) is removed, and with keep_sessions off it
-// does not use up the one start of this run: turning the setting on later still starts one.
-@(test)
-holder_stale_socket_removed :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{no_listen = true}
-	core.fake_holder_start(t, &f, keep = false)
-	defer core.fake_holder_stop(&f)
-	stale := fmt.tprintf("%s/holder-0000dead.sock", f.dir)
-	fd, ok := core.sock_listen(stale)
-	testing.expect(t, ok)
-	core.sock_close(fd) // the file stays; a connect is refused
-	was := core.HOLDER_RECHECKS
-	core.HOLDER_RECHECKS = RECHECKS_NOW
-	defer core.HOLDER_RECHECKS = was
-	testing.expect(t, !core.holder_client_start())
-	testing.expect(t, !os.exists(stale), "the dead holder's socket is removed")
-	testing.expect(t, !core.hc.tried, "the start is not used up")
-}
-
-// A holder started mid-run (keep_sessions turned on, then the first new tab) writes tokens.json
-// from then on, as one attached at launch does: else a quit and relaunch finds no tokens for
-// the tabs it spawned (pi "can't reach Deckhand").
-@(test)
-holder_midrun_writes_tokens :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, previous = "none"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	testing.expect(t, core.holder_wanted(), "attached")
-	core.socket_tokens_bind(101, 1, {kind = .Shell})
-	path := fmt.tprintf("%s/tokens.json", core.home_root)
-	_, ok, why := core.macfile_read(path, core.TOKENS_KIND, f.key[:], context.temp_allocator)
-	testing.expect(t, ok, why)
-}
-
-// A send that times out part-way (the holder stopped reading) leaves half a frame on the wire:
-// the connection is done for, the holder lost (never more frames after the half one).
-@(test)
-holder_partial_send_loses :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, previous = "none", no_read = true}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	was := core.holder_send_timeout
-	core.holder_send_timeout = SEND_TIMEOUT_LOST
-	defer core.holder_send_timeout = was
-	testing.expect(t, core.holder_wanted(), "attached")
-	big := make([]u8, 4 << 20)
-	defer delete(big)
-	core.holder_input(1, big) // fills the socket buffer, then times out
-	testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.lost)}), "the holder is lost after a partial send")
-}
-
-// §7.7 "disk full while writing the handover: abort before GOODBYE; sessions kept": when the
-// handover folder can't be written, no GOODBYE goes out and neither does a RELEASE at close:
-// the held tabs run on (the next launch restores them crash-style, from the tails).
-@(test)
-holder_handover_unwritable_keeps :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, previous = "none"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	testing.expect(t, core.holder_wanted(), "attached")
-	h := new(core.Held)
-	h.id, h.spawn, h.pid = 5, .Spawned, i32(os.get_pid())
-	core.hc.held[5] = h
-	x := core.new_term(9101)
-	x.running, x.pty = true, core.Pty{fd = -1, held = 5}
-	defer {
-		x.pty.held, x.running = 0, false
-		core.drop_term(9101)
-	}
-	// the handover folder is a file: it cannot be made
-	_ = os.write_entire_file(fmt.tprintf("%s/handover", core.home_root), transmute([]u8)string("x"))
-	core.holder_handover()
-	testing.expect(t, core.holder_keeps_sessions(), "the held tabs are saved as held")
-	core.pty_close(&x.pty) // close_all
-	time.sleep(150 * time.Millisecond)
-	testing.expect_value(t, core.fake_holder_count(&f, .Goodbye), 0)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release), 0)
-}
-
-// #135: a separate core's clean stop with no held tab (holder_handover has nothing to hand over)
-// still says GOODBYE, so the holder records a handover, not a crash; once only.
-@(test)
-holder_clean_stop_says_goodbye :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, previous = "none"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	testing.expect(t, core.holder_wanted(), "attached")
-	testing.expect(t, !core.holder_handover(), "no held tab: nothing handed over")
-	core.holder_stop_clean()
-	core.holder_stop_clean()
-	for i := 0; i < 200 && core.fake_holder_count(&f, .Goodbye) == 0; i += 1 do time.sleep(10 * time.Millisecond)
-	time.sleep(50 * time.Millisecond) // a second one would be there by now
-	got := core.fake_holder_got(&f)
-	n := 0
-	for g in got do if g.kind == .Goodbye {
-		n += 1
-		testing.expect_value(t, g.mode, "handover")
-	}
-	testing.expect_value(t, n, 1)
-}
-
-// Review of #137: an update's quit with nothing handed over keeps the old crash-style end (no
-// GOODBYE), so the holder's supervisor still relaunches a core if the successor never comes.
-@(test)
-holder_clean_stop_not_at_handover :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, previous = "none"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	testing.expect(t, core.holder_wanted(), "attached")
-	when core.TEST_HOOKS {
-		core.core_handover_quit_set(true)
-		defer core.core_handover_quit_set(false)
-		testing.expect(t, !core.holder_handover(), "no held tab: nothing handed over")
-		core.holder_stop_clean()
-		time.sleep(150 * time.Millisecond)
-		testing.expect_value(t, core.fake_holder_count(&f, .Goodbye), 0)
-	}
-}
-
-// ---- adopt at launch, against a fake holder ----
+@(private = "file")
+FG_UNKNOWN :: "this tab's state is not known yet (the session holder has not answered); try again in a moment"
 
 @(private = "file")
-fake_term :: proc(id: i64, tail: string) -> hw.Welcome_Terminal {
+FG_BUSY :: "a program is running in this tab; control callers type only at a shell prompt"
+
+@(private = "file")
+BRACKETED :: "\x1b[?2004h"
+
+// ---- Structural invariant (Rule 1: pure read-only, zero disk I/O, temp scratch only) ----
+
+@(private = "file")
+hc_check :: proc(t: ^testing.T, check_tabs := false, loc := #caller_location) {
+	sync.lock(&core.hc.wmu)
+	defer sync.unlock(&core.hc.wmu)
+	sync.lock(&core.hc.mu)
+	defer sync.unlock(&core.hc.mu)
+
+	upgrading := sync.atomic_load(&core.hc.upgrading)
+	rejoining := sync.atomic_load(&core.hc.rejoining)
+	lost := sync.atomic_load(&core.hc.lost)
+	testing.expect(t, !(upgrading && rejoining), "hc.upgrading and hc.rejoining simultaneously set", loc = loc)
+	testing.expect(t, !(core.hc.on && lost), "hc.on and hc.lost simultaneously set", loc = loc)
+	testing.expectf(t, core.hc.successor_len >= 0 && core.hc.successor_len <= len(core.hc.successor), "bad successor_len %d", core.hc.successor_len, loc = loc)
+	if !upgrading && !rejoining {
+		testing.expectf(t, len(core.hc.pending) == 0, "pending frames (%d bytes) outside upgrade/rejoin", len(core.hc.pending), loc = loc)
+	}
+	if core.hc.on && core.hc.fd >= 0 {
+		testing.expect(t, core.hc.instance != "" && core.hc.path != "" && core.hc.pid > 0 && core.hc.next_id >= 1, "attached hc missing identity", loc = loc)
+		testing.expect(t, core.hc.rx.buf.allocator.procedure == runtime.heap_allocator_proc, "hc.rx not pinned to heap allocator", loc = loc)
+	}
+	for id, h in core.hc.held {
+		testing.expectf(t, id != 0 && h != nil && h.id == id, "held map entry mismatch id=%d", id, loc = loc)
+		if h == nil do continue
+		testing.expectf(t, !(h.claimed && h.kept), "held %d both claimed and kept", id, loc = loc)
+		if h.kept do testing.expectf(t, len(h.buf) == 0 && h.tail_len == 0, "kept held %d retained output buf=%d tail=%d", id, len(h.buf), h.tail_len, loc = loc)
+		testing.expectf(t, h.tail_len >= 0 && h.tail_len <= len(h.buf), "held %d bad tail_len=%d buf=%d", id, h.tail_len, len(h.buf), loc = loc)
+		testing.expectf(t, h.tail_start <= h.next, "held %d tail_start %d > next %d", id, h.tail_start, h.next, loc = loc)
+		if lost && !core.hc.handed do testing.expectf(t, h.eof, "lost holder left held %d non-eof", id, loc = loc)
+		if !upgrading && !rejoining do testing.expectf(t, !core.hc.released[id], "held %d also in hc.released", id, loc = loc)
+	}
+	if check_tabs {
+		seen_held := make(map[u32]bool, len(core.terms), context.temp_allocator)
+		for _, x in core.terms {
+			if x == nil || x.pty.held == 0 do continue
+			testing.expectf(t, !(x.pty.held in seen_held), "duplicate Term pty.held %d", x.pty.held, loc = loc)
+			seen_held[x.pty.held] = true
+			if x.running do testing.expectf(t, x.pty.fd == -1, "running held Term %d still has local fd %d", x.pty.held, x.pty.fd, loc = loc)
+		}
+		seen_away := make(map[u32]bool, 8, context.temp_allocator)
+		for s in state.open_sessions do for tab in s.tabs {
+			if tab.held_away == 0 do continue
+			testing.expectf(t, !(tab.held_away in seen_away), "duplicate tab.held_away %d", tab.held_away, loc = loc)
+			seen_away[tab.held_away] = true
+		}
+	}
+}
+
+// ---- Composable LIFO testing.cleanup fixtures ----
+
+@(private = "file")
+Hc_Globals :: struct {
+	send_timeout:  time.Duration,
+	rechecks:      [len(core.HOLDER_RECHECKS)]time.Duration,
+	quit_wait:     time.Duration,
+	pi_override:   string,
+	keep_sessions: bool,
+	orig_alloc:    runtime.Allocator,
+}
+
+@(private = "file")
+Hc_Fake_Wrap :: struct {
+	t:    ^testing.T,
+	f:    core.Fake_Holder,
+	home: string,
+	live: bool,
+}
+
+@(private = "file")
+Hc_Dir_Clean :: struct {
+	path: string,
+}
+
+@(private = "file")
+hc_clear_terms :: proc() {
+	for _, x in core.terms {
+		x.pty.held, x.running = 0, false // never send RELEASE or kill from test teardown
+		core.term_free(x)
+		free(x, runtime.heap_allocator())
+	}
+	clear(&core.terms)
+}
+
+@(private = "file")
+hc_begin :: proc(t: ^testing.T, heap := true) -> runtime.Allocator {
+	// Registered FIRST so temp_allocator outlives all later LIFO cleanups.
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	g := new(Hc_Globals, runtime.heap_allocator())
+	g^ = {
+		send_timeout  = core.holder_send_timeout,
+		rechecks      = core.HOLDER_RECHECKS,
+		quit_wait     = core.holder_quit_upgrade_wait,
+		pi_override   = core.pi_integration_override,
+		keep_sessions = state.settings.keep_sessions,
+		orig_alloc    = context.allocator,
+	}
+	testing.cleanup(t, proc(p: rawptr) {
+		g := (^Hc_Globals)(p)
+		context.allocator = runtime.heap_allocator()
+		hc_race_hooks_clear()
+		when core.TEST_HOOKS do core.core_handover_quit_set(false)
+		hc_clear_terms()
+		core.holder_client_forget()
+		delete(core.held_holder)
+		core.held_holder = ""
+		core.holder_send_timeout = g.send_timeout
+		core.HOLDER_RECHECKS = g.rechecks
+		core.holder_quit_upgrade_wait = g.quit_wait
+		if core.pi_integration_override != g.pi_override {
+			core.pi_integration_override = g.pi_override
+			core.pi_integration_forget()
+		}
+		state.settings.keep_sessions = g.keep_sessions
+		context.allocator = g.orig_alloc
+		free(g, runtime.heap_allocator())
+	}, g)
+	return heap ? runtime.heap_allocator() : context.allocator
+}
+
+@(private = "file")
+hc_fake_new :: proc(t: ^testing.T, cfg: core.Fake_Holder, keep := true) -> ^Hc_Fake_Wrap {
+	w := new(Hc_Fake_Wrap, runtime.heap_allocator())
+	w.t = t
+	w.f = cfg
+	core.fake_holder_start(t, &w.f, keep)
+	w.home = core.home_root
+	w.live = true
+	testing.cleanup(t, proc(p: rawptr) {
+		w := (^Hc_Fake_Wrap)(p)
+		context.allocator = runtime.heap_allocator()
+		hc_fake_done(w)
+		free(w, runtime.heap_allocator())
+	}, w)
+	return w
+}
+
+@(private = "file")
+hc_fake_done :: proc(w: ^Hc_Fake_Wrap, check := true) {
+	if w == nil || !w.live do return
+	w.live = false
+	if check do hc_check(w.t)
+	hc_clear_terms()
+	dir, path, home := w.f.dir, w.f.path, w.home
+	core.fake_holder_stop(&w.f)
+	if dir != "" do _ = os.remove_all(dir)
+	delete(home, runtime.heap_allocator())
+	delete(path, runtime.heap_allocator())
+	delete(dir, runtime.heap_allocator())
+	w.f.dir, w.f.path, w.home = "", "", ""
+	delete(core.held_holder, runtime.heap_allocator())
+	core.held_holder = ""
+}
+
+@(private = "file")
+hc_temp_dir :: proc(t: ^testing.T, prefix: string) -> string {
+	dir, err := os.make_directory_temp("", prefix, runtime.heap_allocator())
+	testing.expect(t, err == nil, "make_directory_temp")
+	cl := new(Hc_Dir_Clean, runtime.heap_allocator())
+	cl.path = dir
+	testing.cleanup(t, proc(p: rawptr) {
+		cl := (^Hc_Dir_Clean)(p)
+		_ = os.remove_all(cl.path)
+		delete(cl.path, runtime.heap_allocator())
+		free(cl, runtime.heap_allocator())
+	}, cl)
+	return dir
+}
+
+@(private = "file")
+hc_fake_term :: proc(id: i64, tail := "") -> hw.Welcome_Terminal {
 	return {id = id, pid = i64(os.get_pid()), pgid = i64(os.get_pid()), cols = 80, rows = 24, offset = u64(len(tail))}
 }
 
-// A clean State, the fake's tokens.json written as an earlier run would have (binds: term ->
-// what it was started as), then workspace `text` restored and holder_adopt_all run.
 @(private = "file")
-adopt_run :: proc(t: ^testing.T, f: ^core.Fake_Holder, text: string, binds: map[u32]core.Held_Start, clean := true, tokens := true) {
-	for _, x in core.terms {
-		x.pty.held, x.running = 0, false // never a RELEASE or kill from here
-		core.term_free(x)
-		free(x)
-	}
-	clear(&core.terms)
+hc_adopt_run :: proc(t: ^testing.T, f: ^core.Fake_Holder, text: string, binds: map[u32]core.Held_Start, clean := true, tokens := true) {
+	hc_clear_terms()
 	context.allocator = tk_window_reset()
 	state.settings = {keep_sessions = true}
 	os.set_env("SHELL", "/bin/sh")
@@ -406,1080 +224,119 @@ adopt_run :: proc(t: ^testing.T, f: ^core.Fake_Holder, text: string, binds: map[
 		core.socket_tokens_bind(tab, term, st)
 	}
 	core.socket_tokens_disable(false)
-	if !tokens do os.remove(path) // removed (or failing its MAC): nothing authenticated says what a terminal is
+	if !tokens do os.remove(path)
 	testing.expect_value(t, core.workspace_restore(text), "")
 	core.persist.restored_clean = clean
 	core.holder_adopt_all()
 }
 
 @(private = "file")
-adopt_proj :: proc() -> string {
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	proj := fmt.aprintf("%s/deckhand-adopt-%d", strings.trim_right(tmp, "/"), os.get_pid())
-	os.make_directory_all(proj)
-	return proj
+hc_term_shows :: proc(tab_id: u64, text: string) -> bool {
+	tm := core.term_of(tab_id)
+	return tm != nil && strings.contains(gt_screen_text(tm.gt), text)
 }
 
-// What a terminal was started as comes from the MAC'd tokens.json: a pi tab keeps the extensions
-// it started with (no false restart offer), Atlas keeps its applied model; a terminal mapped to another kind of tab (a
-// Claude into a shell tab) is not adopted; entries for terminals the holder no longer lists go.
-@(test)
-holder_adopt_checks_start :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "pi\r\n"), fake_term(4, "claude\r\n"), fake_term(5, "atlas\r\n")}, tails = {transmute([]u8)string("pi\r\n"), transmute([]u8)string("claude\r\n"), transmute([]u8)string("atlas\r\n")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi, extras = 9}
-	binds[4] = {kind = .Claude}
-	binds[5] = {kind = .Pi}
-	binds[6] = {kind = .Shell} // gone from the holder
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"aaaa-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}},{{"kind":"shell","title":"a","cwd":"%s","held":4}}],"active_tab":0}}],"home":{{"pi_session_id":"hhhh-home","held":5,"model_applied":"m-applied"}}}}`, f.instance, proj, proj, proj, proj)
-	delete(core.agent_model_starting)
-	core.agent_model_starting = strings.clone("m-other")
-	adopt_run(t, &f, text, binds)
-	s: ^core.Open_Session
-	for &x in state.open_sessions do if !x.home do s = &x
-	testing.expect(t, s != nil && len(s.tabs) == 2, "restored")
-	if s == nil || len(s.tabs) != 2 do return
-	testing.expect_value(t, s.tabs[0].status, core.Tab_Status.Running)
-	testing.expect_value(t, s.tabs[0].reload.extras, u64(9))
-	testing.expect_value(t, s.tabs[1].status, core.Tab_Status.Not_Started) // a Claude is not a shell tab
-	testing.expect(t, core.term_of(s.tabs[1].id) == nil, "not adopted")
-	hs := core.home_session()
-	testing.expect(t, hs != nil && hs.tabs[0].status == .Running, "Atlas adopted")
-	testing.expect_value(t, core.agent_model_starting, "m-applied")
-	_, f6 := core.socket_tokens_start_of(6)
-	testing.expect(t, !f6, "term 6 is no longer listed: pruned")
-}
-
-// Regression for #281: after a Deckhand Core upgrade handover, adopted pi/Atlas tabs whose
-// bundled integrations/pi stamp differs from the new core's (including 0 from a pre-stamp core)
-// are flagged integration_stale and surface the Restart bar ("Deckhand updated"), while tabs
-// matching the new core's stamp are not flagged.
-@(test)
-holder_adopt_flags_outdated_pi_integration :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	tmp_base, terr := os.make_directory_temp("", "dh-int-adopt-*", context.temp_allocator)
-	testing.expect(t, terr == nil, "temp dir")
-	defer os.remove_all(tmp_base)
-	make_int :: proc(root, body: string) {
-		os.make_directory_all(fmt.tprintf("%s/extensions/desk", root))
-		_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", root), transmute([]u8)string(`{"v":1,"extensions":[{"name":"desk","required":true,"does":"desk"}]}`))
-		_ = os.write_entire_file(fmt.tprintf("%s/extensions/desk/index.ts", root), transmute([]u8)body)
-	}
-	int_v1 := fmt.tprintf("%s/core-v1/pi", tmp_base)
-	int_v1_copy := fmt.tprintf("%s/core-v1-copy/pi", tmp_base)
-	int_v2 := fmt.tprintf("%s/core-v2/pi", tmp_base)
-	make_int(int_v1, "// desk v1\n")
-	make_int(int_v1_copy, "// desk v1\n")
-	make_int(int_v2, "// desk v2\n")
-
-	saved_ov := core.pi_integration_override
-	defer {
-		core.pi_integration_override = saved_ov
-		core.pi_integration_forget()
-	}
-	core.pi_integration_override = int_v1
-	core.pi_integration_forget()
-	stamp_v1 := core.pi_integration_stamp()
-	testing.expect(t, stamp_v1 != 0, "v1 stamp non-zero")
-
-	// Identical content in a different core path keeps the exact same stamp (no false restart bar).
-	core.pi_integration_override = int_v1_copy
-	core.pi_integration_forget()
-	testing.expect_value(t, core.pi_integration_stamp(), stamp_v1)
-
-	// Updated integration content produces a distinct stamp.
-	core.pi_integration_override = int_v2
-	core.pi_integration_forget()
-	stamp_v2 := core.pi_integration_stamp()
-	testing.expect(t, stamp_v2 != 0 && stamp_v2 != stamp_v1, "v2 stamp differs from v1")
-	extras_now := core.pi_integration_extras()
-
-	f := core.Fake_Holder{
-		mode = .Welcome,
-		terms = {fake_term(3, "pi-old\r\n"), fake_term(4, "pi-cur\r\n"), fake_term(5, "atlas-legacy\r\n")},
-		tails = {transmute([]u8)string("pi-old\r\n"), transmute([]u8)string("pi-cur\r\n"), transmute([]u8)string("atlas-legacy\r\n")},
-	}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi, extras = extras_now, integration = stamp_v1} // old core with stamp
-	binds[4] = {kind = .Pi, extras = extras_now, integration = stamp_v2} // already on new core
-	binds[5] = {kind = .Pi, extras = extras_now, integration = 0}        // pre-stamp core (0.11.4)
-	text := fmt.tprintf(
-		`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[` +
-		`{{"pi_session_id":"old-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}},` +
-		`{{"pi_session_id":"cur-2","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":4}}],"active_tab":0}}` +
-		`],"home":{{"pi_session_id":"atlas-3","held":5}}}}`,
-		f.instance, proj, proj, proj, proj, proj,
-	)
-	adopt_run(t, &f, text, binds)
-
-	old_tab, cur_tab: ^core.Tab
-	for &s in state.open_sessions {
-		if s.home do continue
-		if s.pi_session_id == "old-1" do old_tab = &s.tabs[0]
-		if s.pi_session_id == "cur-2" do cur_tab = &s.tabs[0]
-	}
-	hs := core.home_session()
-	testing.expect(t, old_tab != nil && cur_tab != nil && hs != nil, "all 3 sessions restored")
-	if old_tab == nil || cur_tab == nil || hs == nil do return
-	atlas_tab := &hs.tabs[0]
-
-	testing.expect(t, old_tab.reload.integration_stale && core.reload_outdated(old_tab), "old core pi tab flagged stale")
-	testing.expect(t, atlas_tab.reload.integration_stale && core.reload_outdated(atlas_tab), "pre-stamp Atlas tab flagged stale")
-	testing.expect(t, !cur_tab.reload.integration_stale && !core.reload_outdated(cur_tab), "current core pi tab not flagged")
-
-	// Original integration stamp is preserved in tokens.json for a subsequent handover.
-	s3, f3 := core.socket_tokens_start_of(3)
-	testing.expect(t, f3 && s3.integration == stamp_v1, "v1 stamp preserved across adopt")
-
-	// Restart bar shows "Deckhand updated" for the 2 outdated tabs.
-	old_tab.agent = .Idle
-	atlas_tab.agent = .Idle
-	cur_tab.agent = .Idle
-	testing.expect(t, core.restart_bar_shows(), "restart bar shows after upgrade handover")
-	msg, can := core.reload_message(true)
-	testing.expect(t, can && strings.has_prefix(msg, "Deckhand updated — Restart 2 idle tabs"), msg)
-}
-
-// After an update, pi tabs that load the integration through <data>/core/current take changed
-// content with /reload (the reload bar: "Deckhand updated — Reload N idle tabs"), never a restart;
-// with the same content nothing is offered. A tab on an older version's own folder, or adopted
-// from a core that kept no record of its folder, is offered a restart even with the same content,
-// and keeps the collection of old versions from removing what it uses (core_collect_keep).
-@(test)
-holder_adopt_pi_tabs_follow_current :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	root, terr := os.make_directory_temp("", "dh-follow-*", context.temp_allocator)
-	testing.expect(t, terr == nil, "temp dir")
-	defer os.remove_all(root)
-	vdir := fmt.tprintf("%s/core", root)
-	old_key, new_key := "0.1.0-aaaaaaaaaaaa", "0.2.0-bbbbbbbbbbbb"
-	rel := "Deckhand Core.app/Contents/Resources/integrations/pi"
-	make_int :: proc(root, body: string) {
-		os.make_directory_all(fmt.tprintf("%s/extensions/desk", root))
-		_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", root), transmute([]u8)string(`{"v":1,"extensions":[{"name":"desk","required":true,"does":"desk"}]}`))
-		_ = os.write_entire_file(fmt.tprintf("%s/extensions/desk/index.ts", root), transmute([]u8)body)
-	}
-	make_int(fmt.tprintf("%s/%s/%s", vdir, old_key, rel), "// desk v1\n")
-	new_int := fmt.tprintf("%s/%s/%s", vdir, new_key, rel)
-	make_int(new_int, "// desk v2\n")
-	testing.expect_value(t, core.core_make_current(vdir, old_key), "")
-	testing.expect_value(t, core.core_make_current(vdir, new_key), "") // the update
-	saved_ov := core.pi_integration_override
-	defer {
-		core.pi_integration_override = saved_ov
-		core.pi_integration_forget()
-	}
-	core.pi_integration_override = fmt.tprintf("%s/%s/%s", vdir, old_key, rel)
-	core.pi_integration_forget()
-	stamp_v1 := core.pi_integration_stamp()
-	core.pi_integration_override = new_int // this core: the new version, current
-	core.pi_integration_forget()
-	stamp_v2 := core.pi_integration_stamp()
-	testing.expect(t, stamp_v1 != 0 && stamp_v2 != 0 && stamp_v1 != stamp_v2, "the update changed the integration")
-	old_build, _ := core.core_key_build(old_key)
-	new_build, _ := core.core_key_build(new_key)
-	extras := core.pi_integration_extras()
-
-	f := core.Fake_Holder{
-		mode = .Welcome,
-		terms = {fake_term(3, "a\r\n"), fake_term(4, "b\r\n"), fake_term(5, "c\r\n"), fake_term(6, "d\r\n")},
-		tails = {transmute([]u8)string("a\r\n"), transmute([]u8)string("b\r\n"), transmute([]u8)string("c\r\n"), transmute([]u8)string("d\r\n")},
-	}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi, extras = extras, integration = stamp_v1, origin = .Link, build = old_build} // through current, before the update
-	binds[4] = {kind = .Pi, extras = extras, integration = stamp_v2, origin = .Link, build = new_build} // through current, already the new content
-	binds[5] = {kind = .Pi, extras = extras, integration = stamp_v2, origin = .Version, build = old_build} // the old version's own folder, same content
-	binds[6] = {kind = .Pi, extras = extras, integration = stamp_v2} // an older core's record: no folder
-	text := fmt.tprintf(
-		`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[` +
-		`{{"pi_session_id":"link-old","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}},` +
-		`{{"pi_session_id":"link-new","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":4}}],"active_tab":0}},` +
-		`{{"pi_session_id":"version-old","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":5}}],"active_tab":0}},` +
-		`{{"pi_session_id":"unknown","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":6}}],"active_tab":0}}` +
-		`]}}`,
-		f.instance, proj, proj, proj, proj, proj, proj, proj, proj, proj,
-	)
-	adopt_run(t, &f, text, binds)
-	tabs: map[string]^core.Tab
-	defer delete(tabs)
-	for &s in state.open_sessions do if !s.home && len(s.tabs) > 0 do tabs[s.pi_session_id] = &s.tabs[0]
-	link_old, link_new, version_old, unknown := tabs["link-old"], tabs["link-new"], tabs["version-old"], tabs["unknown"]
-	testing.expect(t, link_old != nil && link_new != nil && version_old != nil && unknown != nil, "all four adopted")
-	if link_old == nil || link_new == nil || version_old == nil || unknown == nil do return
-	for x in ([]^core.Tab{link_old, link_new, version_old, unknown}) {
-		testing.expect_value(t, x.status, core.Tab_Status.Running)
-		x.agent = .Idle
-	}
-	// through current, content changed: a reload, not a restart
-	testing.expect(t, link_old.reload.stale && !link_old.reload.integration_stale && !core.reload_outdated(link_old), "link tab with changed content: reload")
-	testing.expect_value(t, link_old.reload.origin, core.Pi_Origin.Link)
-	// through current, same content: nothing
-	testing.expect(t, !link_new.reload.stale && !core.reload_outdated(link_new), "link tab with the same content: nothing")
-	// the old version's folder and no record: a restart, though the content is the same
-	testing.expect(t, !version_old.reload.stale && core.reload_outdated(version_old), "old version's folder: restart")
-	testing.expect(t, !unknown.reload.stale && core.reload_outdated(unknown), "unknown folder: restart")
-	msg, can := core.reload_message(false)
-	testing.expect(t, core.reload_bar_shows() && can && strings.has_prefix(msg, "Deckhand updated — Reload 1 idle tab"), msg)
-	rmsg, rcan := core.reload_message(true)
-	testing.expect(t, core.restart_bar_shows() && rcan && strings.has_prefix(rmsg, "Deckhand updated — Restart 2 idle tabs"), rmsg)
-	// the records stay for the next handover
-	s3, f3 := core.socket_tokens_start_of(3)
-	testing.expect(t, f3 && s3.origin == .Link && s3.build == old_build && s3.integration == stamp_v1, "link record kept")
-	// the collection keeps the old version's folder for its tab, and nothing goes while a tab of
-	// unknown folder runs
-	keep, unk := core.core_collect_keep()
-	testing.expect(t, unk, "a tab of unknown folder")
-	testing.expect(t, len(keep) == 1 && keep[0] == old_build, "the old version's tab keeps it")
-	unknown.status = .Exited
-	_, unk = core.core_collect_keep()
-	testing.expect(t, !unk, "known once that tab ended")
-	// a reload with another -e list than a start passes now loaded the old list: no restamp, a restart
-	names := link_old.reload.names
-	link_old.reload.names = 12345
-	core.reload_took_integration(link_old)
-	testing.expect(t, link_old.reload.integration == stamp_v1 && link_old.reload.integration_stale, "another -e list: restart, no restamp")
-	link_old.reload.names, link_old.reload.integration_stale = names, false
-	// the reload went through: the tab runs the new content, its record too
-	core.reload_took_integration(link_old)
-	testing.expect_value(t, link_old.reload.integration, stamp_v2)
-	testing.expect_value(t, link_old.reload.build, new_build)
-	s3, f3 = core.socket_tokens_start_of(3)
-	testing.expect(t, f3 && s3.integration == stamp_v2 && s3.build == new_build, "record restamped")
-}
-
-// The collection's keep list (core_collect_keep) beyond the open pi tabs: a pi terminal kept
-// running unseen keeps its version folder; one with no record of how it started, a tab waiting for
-// a holder that did not attach, and a holder that did not attach or was lost stop every removal.
-@(test)
-holder_collect_keep_kept_and_away :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	old_key :: "0.1.0-aaaaaaaaaaaa"
-	old_build, _ := core.core_key_build(old_key)
-	f := core.Fake_Holder{
-		mode = .Welcome,
-		terms = {fake_term(3, "a\r\n"), fake_term(4, "b\r\n")},
-		tails = {transmute([]u8)string("a\r\n"), transmute([]u8)string("b\r\n")},
-	}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi, origin = .Version, build = old_build} // no tab claims it: kept unseen
-	// term 4: no record at all, no tab: kept unseen
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[]}}`, f.instance, proj)
-	adopt_run(t, &f, text, binds, clean = false)
-	kept := 0
-	for _, h in core.hc.held do if h.kept do kept += 1
-	testing.expect_value(t, kept, 2)
-	keep, unk := core.core_collect_keep()
-	testing.expect(t, unk, "a kept terminal with no record: unknown")
-	testing.expect(t, len(keep) == 1 && keep[0] == old_build, "the kept pi keeps its version")
-	core.hc.held[4].eof = true // it ended
-	keep, unk = core.core_collect_keep()
-	testing.expect(t, !unk && len(keep) == 1 && keep[0] == old_build, "known once it ended")
-	// a tab waiting for a holder that kept its process (held_away)
-	tab := core.Tab{id = 77, kind = core.Shell_Tab{}, held_away = 9}
-	append(&state.open_sessions, core.Open_Session{id = 76})
-	append(&state.open_sessions[len(state.open_sessions) - 1].tabs, tab)
-	_, unk = core.core_collect_keep()
-	testing.expect(t, unk, "a tab waiting for a holder: unknown")
-	state.open_sessions[len(state.open_sessions) - 1].tabs[0].held_away = 0
-	_, unk = core.core_collect_keep()
-	testing.expect(t, !unk, "known again")
-	// a holder that answered but did not attach, or was lost
-	core.hc.unreachable = true
-	_, unk = core.core_collect_keep()
-	testing.expect(t, unk, "an unreachable holder: unknown")
-	core.hc.unreachable = false
-	core.hc.lost = true
-	_, unk = core.core_collect_keep()
-	testing.expect(t, unk, "a lost holder: unknown")
-	core.hc.lost = false
-}
-
-// A Codex tab's codex is recorded as "codex" (tokens.json, MAC'd), not "claude": a saved tab
-// relabelled from "codex" to "claude" (workspace.json is not MAC'd) never adopts a running codex as
-// a Claude tab (Claude's looser composer rule), nor the reverse; a Codex tab adopts its own.
-@(test)
-holder_adopt_codex_kind :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "pi\r\n"), fake_term(4, "codex\r\n"), fake_term(5, "codex\r\n"), fake_term(6, "claude\r\n")}, tails = {transmute([]u8)string("pi\r\n"), transmute([]u8)string("codex\r\n"), transmute([]u8)string("codex\r\n"), transmute([]u8)string("claude\r\n")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi}
-	binds[4] = {kind = .Codex} // relabelled "claude" below
-	binds[5] = {kind = .Codex}
-	binds[6] = {kind = .Claude} // relabelled "codex" below
-	id1, id2, id3 := "01a1d0d6-5353-7ff3-9308-ff91070ad531", "01a1d0d6-5353-7ff3-9308-ff91070ad532", "01a1d0d6-5353-7ff3-9308-ff91070ad533"
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"aaaa-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}},{{"kind":"claude","claude_session_id":"%s","held":4}},{{"kind":"codex","claude_session_id":"%s","held":5}},{{"kind":"codex","claude_session_id":"%s","held":6}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj, id1, id2, id3)
-	adopt_run(t, &f, text, binds)
-	s: ^core.Open_Session
-	for &x in state.open_sessions do if !x.home do s = &x
-	testing.expect(t, s != nil && len(s.tabs) == 4, "restored")
-	if s == nil || len(s.tabs) != 4 do return
-	testing.expect_value(t, s.tabs[0].status, core.Tab_Status.Running)
-	testing.expect(t, core.term_of(s.tabs[1].id) == nil, "a codex never adopted as a Claude tab")
-	testing.expect(t, core.tab_harness(s.tabs[2]) == .Codex && core.term_of(s.tabs[2].id) != nil, "a Codex tab adopts its codex")
-	testing.expect(t, core.term_of(s.tabs[3].id) == nil, "a claude never adopted as a Codex tab")
-	st, _ := core.socket_tokens_start_of(5)
-	testing.expect_value(t, st.kind, core.Held_Kind.Codex)
-}
-
-// A plain Codex tab (an old Codex, codex.odin) keeps its mark across a relaunch: tokens.json says
-// it started plain, whatever its token trust and whatever codex is on disk now (none here), so a
-// prompt is still refused rather than queued for hooks it never had; and the record says so again
-// for the next relaunch. A Codex tab started with hooks is not marked.
-@(test)
-holder_adopt_codex_plain :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "pi\r\n"), fake_term(4, "codex\r\n"), fake_term(5, "codex\r\n")}, tails = {transmute([]u8)string("pi\r\n"), transmute([]u8)string("codex\r\n"), transmute([]u8)string("codex\r\n")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi}
-	binds[4] = {kind = .Codex, plain = {0, 160, 2}}
-	binds[5] = {kind = .Codex}
-	id1, id2 := "01a1d0d6-5353-7ff3-9308-ff91070ad541", "01a1d0d6-5353-7ff3-9308-ff91070ad542"
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"aaaa-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}},{{"kind":"codex","claude_session_id":"%s","held":4}},{{"kind":"codex","claude_session_id":"%s","held":5}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj, id1, id2)
-	adopt_run(t, &f, text, binds)
-	s: ^core.Open_Session
-	for &x in state.open_sessions do if !x.home do s = &x
-	testing.expect(t, s != nil && len(s.tabs) == 3, "restored")
-	if s == nil || len(s.tabs) != 3 do return
-	plain, full := s.tabs[1].id, s.tabs[2].id
-	testing.expect(t, core.term_of(plain) != nil && core.term_of(full) != nil, "both adopted")
-	testing.expect_value(t, core.codex_plain_version(plain), "0.160.2")
-	testing.expect_value(t, core.codex_plain_version(full), "")
-	r := core.run_command(core.Claude_Prompt{tab_id = plain, text = "hello"}, {kind = .Control})
-	testing.expect_value(t, r.error, core.CODEX_PLAIN_REFUSAL)
-	st4, _ := core.socket_tokens_start_of(4)
-	st5, _ := core.socket_tokens_start_of(5)
-	testing.expect(t, st4.plain == {0, 160, 2} && st5.plain == {}, fmt.tprint("the records after the adoption:", st4, st5))
-	for tab in s.tabs do if x := core.term_of(tab.id); x != nil do x.pty.held, x.running = 0, false // never a RELEASE from a test
-}
-
-// No authenticated record (tokens.json removed, or failing its MAC): workspace.json alone never
-// decides what a live agent process is, so no held pi, Claude or Codex is adopted into an agent tab
-// (the path of a terminal tokens.json does not vouch for: not adopted, the tab starts afresh when
-// shown); a shell tab still adopts its shell.
-@(test)
-holder_adopt_needs_record :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "pi\r\n"), fake_term(4, "codex\r\n"), fake_term(5, "sh\r\n")}, tails = {transmute([]u8)string("pi\r\n"), transmute([]u8)string("codex\r\n"), transmute([]u8)string("sh\r\n")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi}
-	binds[4] = {kind = .Codex}
-	binds[5] = {kind = .Shell}
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"aaaa-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}},{{"kind":"claude","claude_session_id":"01a1d0d6-5353-7ff3-9308-ff91070ad531","held":4}},{{"kind":"shell","title":"a","cwd":"%s","held":5}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj, proj)
-	adopt_run(t, &f, text, binds, clean = false, tokens = false)
-	s: ^core.Open_Session
-	for &x in state.open_sessions do if !x.home do s = &x
-	testing.expect(t, s != nil && len(s.tabs) == 3, "restored")
-	if s == nil || len(s.tabs) != 3 do return
-	testing.expect(t, core.term_of(s.tabs[0].id) == nil, "no pi adopted without a record")
-	testing.expect(t, core.term_of(s.tabs[1].id) == nil, "a relabelled codex is never adopted as a Claude tab")
-	testing.expect_value(t, s.tabs[2].status, core.Tab_Status.Running) // a shell has no harness
-}
-
-// Terminals no restored tab claims are hung up only when that is known to be safe: the saved
-// workspace restored cleanly and listed them (or they already ended). Otherwise (--fresh, a
-// workspace moved aside, a crash before the first save) they keep running in the holder, their
-// output not kept by the app, and a toast says so: a launch never hangs up a kept pi or Claude
-// it knows nothing about.
-@(test)
-holder_unclaimed_kept :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	ended := fake_term(7, "")
-	ended.exit = hw.Exit_Status{code = 0}
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, ""), ended}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	toast_clear()
-	adopt_run(t, &f, `{"v":1,"projects":[],"open_sessions":[]}`, nil, clean = false) // as --fresh
-	for _ in 0 ..< 400 {
-		if core.fake_holder_count(&f, .Release, 7) >= 1 do break
-		time.sleep(5 * time.Millisecond)
-	}
-	time.sleep(80 * time.Millisecond)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 0)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 7), 1) // it ended: nothing to lose
-	testing.expect(t, strings.contains(toast.text, "1 kept session wasn't restored"), toast.text)
-	sync.lock(&core.hc.mu)
-	h := core.hc.held[3]
-	testing.expect(t, h != nil && h.kept, "kept, not shown")
-	sync.unlock(&core.hc.mu)
-}
-
-// A clean restore whose tab listed the terminal but could not take it (here: tokens.json says it
-// was started as a pi, the tab is a shell): released, as before. One nobody listed: kept.
-@(test)
-holder_unclaimed_released_when_known :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, ""), fake_term(8, "")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi}
-	binds[8] = {kind = .Shell}
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"bbbb-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj, proj)
-	adopt_run(t, &f, text, binds)
-	for _ in 0 ..< 400 {
-		if core.fake_holder_count(&f, .Release, 3) >= 1 do break
-		time.sleep(5 * time.Millisecond)
-	}
-	time.sleep(80 * time.Millisecond)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 1)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 8), 0)
-}
-
-// A session saved without a pi session file (no pi on that machine, #135: "no_file") comes back
-// not gone, its held shell adopts its terminal (none left unclaimed), and it is saved again while
-// that shell runs.
-@(test)
-holder_adopt_session_without_pi :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "sh\r\n")}, tails = {transmute([]u8)string("sh\r\n")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Shell}
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"dddd-nopi","no_file":true,"cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":1}}]}}`, f.instance, proj, proj, proj, proj)
-	toast_clear()
-	adopt_run(t, &f, text, binds)
-	s: ^core.Open_Session
-	for &x in state.open_sessions do if !x.home do s = &x
-	testing.expect(t, s != nil && len(s.tabs) == 2, "restored")
-	if s == nil || len(s.tabs) != 2 do return
-	testing.expect(t, !s.missing, "not gone")
-	testing.expect_value(t, s.tabs[1].status, core.Tab_Status.Running)
-	testing.expect(t, core.term_of(s.tabs[1].id) != nil, "adopted")
-	testing.expect_value(t, s.tabs[0].status, core.Tab_Status.Not_Started) // pi: tried again when shown
-	testing.expect(t, !strings.contains(toast.text, "wasn't restored"), toast.text)
-	testing.expect(t, strings.contains(core.workspace_json(), `"pi_session_id":"dddd-nopi","no_file":true`), core.workspace_json())
-	if x := core.term_of(s.tabs[1].id); x != nil do x.pty.held, x.running = 0, false // never a RELEASE from a test
-}
-
-// workspace.json's held ids are for the holder they were saved with (its instance id): another
-// holder's terminals with the same numbers are never adopted (two holders both count from 1).
-@(test)
-holder_adopt_needs_same_instance :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Shell}
-	text := fmt.tprintf(`{{"v":1,"holder":"another-holder","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"cccc-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":0}}]}}`, proj, proj, proj, proj)
-	adopt_run(t, &f, text, binds)
-	s := &state.open_sessions[len(state.open_sessions) - 1]
-	testing.expect_value(t, s.tabs[1].status, core.Tab_Status.Not_Started)
-	core.wait_until(80, proc() -> bool {return false})
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 0) // not this workspace's: kept
-	// and the instance is saved with the held ids
-	x := core.new_term(9201)
-	x.running, x.pty = true, core.Pty{fd = -1, held = 3}
-	defer {
-		x.pty.held, x.running = 0, false
-		core.drop_term(9201)
-	}
-	testing.expect(t, strings.contains(core.workspace_json(), fmt.tprintf(`"holder":"%s"`, f.instance)), core.workspace_json())
-}
-
-// A holder attached mid-run (after the launch's adopt) that lists terminals keeps them, not shown.
-@(test)
-holder_midrun_lists_kept :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "x")}, tails = {transmute([]u8)string("x")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	core.hc.adopt_done = true
-	testing.expect(t, core.holder_wanted(), "attached")
-	sync.lock(&core.hc.mu)
-	h := core.hc.held[3]
-	testing.expect(t, h != nil && h.kept && len(h.buf) == 0, "kept, its output not kept")
-	sync.unlock(&core.hc.mu)
-}
-
-// Its OUTPUT may come while the app is still attaching: the reader thread runs by then, so the
-// terminals are marked kept before it starts (no unlocked write beside its hc.mu reads; a
-// -sanitize:thread build reported one), and that OUTPUT is not kept either.
-@(test)
-holder_midrun_kept_before_reader :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "x")}, tails = {transmute([]u8)string("x")}, output = transmute([]u8)string("more output")}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	core.hc.adopt_done = true
-	testing.expect(t, core.holder_wanted(), "attached")
-	core.wait_until(2000, proc() -> bool {
-		sync.lock(&core.hc.mu)
-		defer sync.unlock(&core.hc.mu)
-		h := core.hc.held[3]
-		return h != nil && h.next == u64(1 + len("more output"))
-	})
-	sync.lock(&core.hc.mu)
-	h := core.hc.held[3]
-	testing.expect(t, h != nil && h.kept && len(h.buf) == 0 && h.tail_len == 0, "kept, its output not kept")
-	if h != nil do testing.expect_value(t, h.next, u64(1 + len("more output"))) // its offset still followed
-	sync.unlock(&core.hc.mu)
-}
-
-@(test)
-held_release_unclaimed_rule :: proc(t: ^testing.T) {
-	cases := []struct {
-		ended, clean, same, listed, want: bool,
-	} {
-		{true, false, false, false, true}, // ended: nothing to lose
-		{false, true, true, true, true}, // a clean restore listed it, and no tab could take it
-		{false, false, true, true, false}, // --fresh, moved aside, missing
-		{false, true, false, true, false}, // saved with another holder
-		{false, true, true, false, false}, // a crash before the save that would have listed it
-	}
-	for c, i in cases do testing.expectf(t, core.held_release_unclaimed(c.ended, c.clean, c.same, c.listed) == c.want, "case %d", i)
-}
-
-// A holder that answers but does not attach (here: refused, as after an update to another wire)
-// still runs the sessions it kept: a restored pi or Claude tab with a held id stays not started
-// (no `pi --session` beside the holder's copy on the same file), says so, and keeps its held id
-// in workspace.json, so the launch that reaches the holder again adopts it.
-@(test)
-holder_unattached_held_tabs_wait :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Refuse}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"dddd-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}},{{"kind":"shell","title":"a","cwd":"%s","held":4}},{{"kind":"shell","title":"b","cwd":"%s"}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj, proj, proj)
-	adopt_run(t, &f, text, nil)
-	s := &state.open_sessions[len(state.open_sessions) - 1]
-	if !testing.expect_value(t, len(s.tabs), 3) do return
-	s.missing = false // its session file is not made here
-	core.focus_session(s.id, {kind = .UI}) // shown: its restored tabs start
-	testing.expect_value(t, s.tabs[0].status, core.Tab_Status.Not_Started)
-	testing.expect(t, core.term_of(s.tabs[0].id) == nil, "a pi started beside the holder's")
-	testing.expect_value(t, s.tabs[1].status, core.Tab_Status.Not_Started)
-	testing.expect_value(t, s.tabs[2].status, core.Tab_Status.Running) // never held: starts as always
-	saved := core.workspace_json()
-	testing.expect(t, strings.contains(saved, `"held":3`) && strings.contains(saved, `"held":4`), saved)
-	testing.expect(t, strings.contains(saved, fmt.tprintf(`"holder":"%s"`, f.instance)), saved)
-	testing.expect_value(t, core.fake_holder_count(&f, .Spawn), 0)
-	_, _, extra := tab_label(s, s.tabs[0])
-	testing.expect(t, strings.contains(extra, "session holder"), extra)
-	if x := core.term_of(s.tabs[2].id); x != nil do core.pty_kill_group(&x.pty, i32(posix.Signal.SIGKILL))
-}
-
-// Mid-run, the holder lost (a send timed out) but still running: it keeps the sessions, so a held
-// pi tab is not "dead": no Restart, no restart on opening its session, an explicit restart is
-// refused, and workspace.json keeps its held id and the holder's instance for the next launch.
-@(test)
-holder_lost_alive_no_restart :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, no_read = true, terms = {fake_term(3, "")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	was := core.holder_send_timeout
-	core.holder_send_timeout = SEND_TIMEOUT_LOST
-	defer core.holder_send_timeout = was
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi}
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"eeee-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj)
-	adopt_run(t, &f, text, binds)
-	s := &state.open_sessions[len(state.open_sessions) - 1]
-	s.missing = false // its session file is not made here
-	tab := &s.tabs[0]
-	if !testing.expect_value(t, tab.status, core.Tab_Status.Running) do return
-	big := make([]u8, 4 << 20)
-	defer delete(big)
-	core.holder_input(3, big) // fills the socket buffer, then times out: lost
-	testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.lost)}), "lost")
-	for _ in 0 ..< 50 {
-		core.pump_all()
-		if tab.status == .Exited do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect_value(t, tab.status, core.Tab_Status.Exited)
-	testing.expect(t, !core.tab_is_dead(tab), "offered a Restart while the holder runs it")
-	core.restart_if_dead(s, user = true)
-	testing.expect_value(t, tab.status, core.Tab_Status.Exited)
-	r := core.run_command(core.Pi_Restart{tab_id = tab.id}, {kind = .UI})
-	testing.expect(t, !r.ok, "restarted while the holder runs it")
-	testing.expect_value(t, tab.status, core.Tab_Status.Exited)
-	saved := core.workspace_json()
-	testing.expect(t, strings.contains(saved, `"held":3`), saved)
-	testing.expect(t, strings.contains(saved, fmt.tprintf(`"holder":"%s"`, f.instance)), saved)
-}
-
-// The state holder_lost_alive_no_restart reaches: a pi tab adopted from terminal 3, then the holder
-// lost while it still runs (a send timed out), the tab ended here and its process held away.
 @(private = "file")
-lost_alive_setup :: proc(t: ^testing.T, f: ^core.Fake_Holder, proj: string) -> (s: ^core.Open_Session, ok: bool) {
+hc_got_payload :: proc(f: ^core.Fake_Holder, kind: hw.Kind, term: u32) -> string {
+	last := ""
+	for g in core.fake_holder_got(f) do if g.kind == kind && g.terminal == term do last = g.payload
+	return last
+}
+
+@(private = "file")
+hc_wait_count :: proc(f: ^core.Fake_Holder, kind: hw.Kind, term: u32 = 0, want := 1) -> bool {
+	for _ in 0 ..< 400 {
+		if core.fake_holder_count(f, kind, term) >= want do return true
+		time.sleep(5 * time.Millisecond)
+	}
+	return core.fake_holder_count(f, kind, term) >= want
+}
+
+// Sends a PING and waits for the fake holder to record it, fencing earlier wire frames without blind sleeps.
+@(private = "file")
+hc_fence_ping :: proc(f: ^core.Fake_Holder) {
+	before := core.fake_holder_count(f, .Ping)
+	core.holder_resize(0, 80, 24, 0, 0) // goes through holder_write; fake records every frame in order
+	_ = hc_wait_count(f, .Resize, 0, core.fake_holder_count(f, .Resize) + (before >= 0 ? 1 : 0))
+}
+
+@(private = "file")
+hc_lost_alive_setup :: proc(t: ^testing.T, f: ^core.Fake_Holder, proj: string) -> (s: ^core.Open_Session, ok: bool) {
 	binds := make(map[u32]core.Held_Start, context.temp_allocator)
 	binds[3] = {kind = .Pi}
 	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"eeee-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj)
-	adopt_run(t, f, text, binds)
+	hc_adopt_run(t, f, text, binds)
 	s = &state.open_sessions[len(state.open_sessions) - 1]
-	s.missing = false // its session file is not made here
+	s.missing = false
 	tab := &s.tabs[0]
 	if !testing.expect_value(t, tab.status, core.Tab_Status.Running) do return
 	big := make([]u8, 4 << 20)
 	defer delete(big)
-	core.holder_input(3, big) // fills the socket buffer, then times out: lost
+	core.holder_input(3, big) // fills socket buffer -> SO_SNDTIMEO -> lost
 	if !testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.lost)}), "lost") do return
 	for _ in 0 ..< 50 {
 		core.pump_all()
 		if tab.status == .Exited do break
 		time.sleep(10 * time.Millisecond)
 	}
-	if !testing.expect_value(t, tab.status, core.Tab_Status.Exited) do return
-	if !testing.expect_value(t, core.tab_held_away(tab), u32(3)) do return
+	if !testing.expect(t, tab.status == .Exited && core.tab_held_away(tab) == 3, "tab not waiting after loss") do return
+	hc_check(t, check_tabs = true)
 	return s, true
 }
 
-// #108: the holder lost while it still runs. The window says so (holder_lost_view: what it means)
-// and offers one action. When the old holder answers again, Restart session holder attaches to
-// it (no second holder) and the tab that waited for it gets its terminal back, the same process:
-// nothing spawned, nothing restarted, and new tabs are held again.
-@(test)
-holder_recover_reattaches :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, no_read = true, terms = {fake_term(3, "")}, rejoin_output = transmute([]u8)string("back again")}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	was := core.holder_send_timeout
-	core.holder_send_timeout = SEND_TIMEOUT_LOST
-	defer core.holder_send_timeout = was
-	proj := adopt_proj()
-	defer os.remove(proj)
-	s, ok := lost_alive_setup(t, &f, proj)
-	if !ok do return
-	tab := &s.tabs[0]
-	v := core.holder_lost_view()
-	testing.expect(t, v.lost && v.alive && !v.stop, "the window is not told the holder is lost")
-	sync.atomic_store(&f.no_read, false) // it answers again
-	r := core.run_command(core.Holder_Recover{}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "not attached again")
-	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
-	testing.expect_value(t, tab.status, core.Tab_Status.Running)
-	testing.expect_value(t, core.tab_held_away(tab), u32(0))
-	if x := core.term_of(tab.id); testing.expect(t, x != nil, "no terminal") do testing.expect_value(t, x.pty.held, u32(3))
-	for _ in 0 ..< 50 {
-		core.pump_all()
-		if term_shows(tab.id, "back again") do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect(t, term_shows(tab.id, "back again"), "the holder's output after the reattach never reached the tab")
-	testing.expect(t, !core.holder_lost_view().lost, "the notice stays")
-	testing.expect(t, core.holder_wanted(), "new tabs are not held again")
-	testing.expect_value(t, core.fake_holder_count(&f, .Spawn), 0)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 3), 0)
-}
-
-// Another holder run answers on that socket (the old one is gone: its pid now runs another
-// instance): the tab whose terminal was in it ends, saying why, and restarts as usual; new tabs
-// are held by the new holder. And Restart is refused when nothing is lost.
-@(test)
-holder_recover_old_run_gone :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	// terminal 4: kept unseen at launch; this core's "let go of" set names it (review #145, 4): an
-	// id of the old run, never released in another run that happens to list the same id
-	f := core.Fake_Holder{mode = .Welcome, no_read = true, terms = {fake_term(3, ""), fake_term(4, "")}, rejoin_instance = "another-holder-run"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	was := core.holder_send_timeout
-	core.holder_send_timeout = SEND_TIMEOUT_LOST
-	defer core.holder_send_timeout = was
-	proj := adopt_proj()
-	defer os.remove(proj)
-	s, ok := lost_alive_setup(t, &f, proj)
-	if !ok do return
-	tab := &s.tabs[0]
-	sync.lock(&core.hc.mu)
-	core.hc.released[4] = true
-	sync.unlock(&core.hc.mu)
-	sync.atomic_store(&f.no_read, false)
-	r := core.run_command(core.Holder_Recover{}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	testing.expect(t, core.hc.on, "not attached")
-	testing.expect_value(t, tab.status, core.Tab_Status.Exited)
-	testing.expect_value(t, core.tab_held_away(tab), u32(0))
-	testing.expect(t, core.tab_is_dead(tab), "no Restart offered")
-	testing.expect(t, term_shows(tab.id, "session holder stopped"), "the tab does not say why it ended")
-	testing.expect_value(t, core.fake_holder_count(&f, .Spawn), 0) // nothing restarted by itself
-	time.sleep(100 * time.Millisecond)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 4), 0)
-	r = core.run_command(core.Holder_Recover{}, {kind = .UI})
-	testing.expect(t, !r.ok, "a restart with nothing lost")
-}
-
-// Review #145, 1 and 3: the old holder runs but takes no connection (paused; its listen backlog
-// full: macOS refuses then). Restart never takes its socket for a dead one's: the socket stays,
-// nothing is launched, the action says it still isn't answering and offers the stop; and what this
-// core let go of meanwhile is still to be released at a later attach.
-@(test)
-holder_recover_alive_attach_only :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, no_read = true, terms = {fake_term(3, "")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	was := core.holder_send_timeout
-	core.holder_send_timeout = SEND_TIMEOUT_LOST
-	defer core.holder_send_timeout = was
-	proj := adopt_proj()
-	defer os.remove(proj)
-	if _, ok := lost_alive_setup(t, &f, proj); !ok do return
-	// the fake stops taking connections: its socket is a full backlog's now
-	sync.atomic_store(&f.stop, true)
-	thread.join(f.th)
-	thread.destroy(f.th)
-	f.th = nil
-	core.sock_close(f.lfd)
-	core.sock_unlink(f.path)
-	f.lfd = -1
-	b := backlog_full(t, f.dir)
-	defer backlog_done(&b)
-	delete(core.hc.path)
-	core.hc.path = strings.clone(b.path)
-	sync.lock(&core.hc.mu)
-	core.hc.released[9] = true // a tab closed while it waited
-	sync.unlock(&core.hc.mu)
-	rechecks := core.HOLDER_RECHECKS
-	core.HOLDER_RECHECKS = RECHECKS_NOW
-	defer core.HOLDER_RECHECKS = rechecks
-	r := core.run_command(core.Holder_Recover{}, {kind = .UI})
-	testing.expect(t, !r.ok && strings.contains(r.error, "still isn't answering"), r.error)
-	testing.expect(t, os.exists(b.path), "the running holder's socket was removed")
-	files, _ := os.read_all_directory_by_path(f.dir, context.temp_allocator)
-	for x in files do testing.expectf(t, !core.holder_sock_name_ok(x.name) || x.name == "holder-0000b10c.sock", "another holder: %s", x.name)
-	testing.expect(t, sync.atomic_load(&core.hc.lost) && core.holder_lost_view().stop, "the stop is not offered")
-	sync.lock(&core.hc.mu)
-	testing.expect(t, core.hc.released[9], "the closed tab's terminal is forgotten: never released later")
-	sync.unlock(&core.hc.mu)
-}
-
-// Review #145, 2: Stop signals only the holder this core attached to: the process at that pid now
-// must have started when that one did (a pid reused by another Deckhand's holder is not ours).
-@(test)
-holder_stop_identity_rule :: proc(t: ^testing.T) {
-	ours := core.Lock_Holder{pid = 42, start = 1000, exe = "/x/deckhand-core"}
-	testing.expect(t, core.holder_stop_ours(1000, ours, true))
-	testing.expect(t, !core.holder_stop_ours(1000, ours, false), "gone")
-	testing.expect(t, !core.holder_stop_ours(0, ours, true), "no start recorded")
-	other := ours
-	other.start = 2000
-	testing.expect(t, !core.holder_stop_ours(1000, other, true), "a reused pid")
-	other = ours
-	other.exe = "/x/zsh"
-	testing.expect(t, !core.holder_stop_ours(1000, other, true), "not a holder binary")
-	// the stop itself checks again right before each signal (round 2): a process at that pid that
-	// is not the holder (here a sleep, as a pid reused during the wait would be) gets none
-	pid := posix.fork()
-	if pid == 0 {
-		posix.execv("/bin/sleep", raw_data([]cstring{"/bin/sleep", "30", nil}))
-		posix._exit(1)
-	}
-	if !testing.expect(t, pid > 0, "fork") do return
-	defer {
-		posix.kill(pid, .SIGKILL)
-		st: c.int
-		posix.waitpid(pid, &st, {})
-	}
-	for i := 0; i < 5000 && !strings.has_suffix(core.holder_pid_exe(i32(pid)), "/sleep"); i += 1 do time.sleep(time.Millisecond) // exec'd
-	testing.expect(t, strings.has_suffix(core.holder_pid_exe(i32(pid)), "/sleep"), "the child did not exec /bin/sleep")
-	core.holder_stop_pid(i32(pid), core.holder_pid_start(i32(pid)))
-	st: c.int
-	testing.expect(t, posix.waitpid(pid, &st, {.NOHANG}) == 0, "a process that is not the holder was signalled")
-}
-
-// The old holder still runs but does not answer: no second holder beside it. The action then
-// says it stops it and ends its sessions; it signals only a process that runs a session holder
-// binary (the fake is this test binary: refused, nothing changes).
-@(test)
-holder_recover_hung_asks_to_stop :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, no_read = true, terms = {fake_term(3, "")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	was := core.holder_send_timeout
-	core.holder_send_timeout = SEND_TIMEOUT_LOST
-	defer core.holder_send_timeout = was
-	proj := adopt_proj()
-	defer os.remove(proj)
-	s, ok := lost_alive_setup(t, &f, proj)
-	if !ok do return
-	tab := &s.tabs[0]
-	core.hc.recover_failed = true // a reconnect found it still not answering (5 s per try: not run here)
-	v := core.holder_lost_view()
-	testing.expect(t, v.lost && v.alive && v.stop, "the stop is not offered")
-	msg, button := holder_bar_text(v)
-	testing.expect(t, strings.contains(button, "Stop") && strings.contains(button, "end"), button)
-	testing.expect(t, strings.contains(msg, "can't be reached"), msg)
-	r := core.run_command(core.Holder_Recover{stop = true}, {kind = .UI})
-	testing.expect(t, !r.ok && strings.contains(r.error, "not a session holder"), r.error)
-	testing.expect(t, sync.atomic_load(&core.hc.lost), "no longer lost")
-	testing.expect_value(t, core.tab_held_away(tab), u32(3))
-	saved := core.workspace_json()
-	testing.expect(t, strings.contains(saved, `"held":3`), saved) // still kept for the next launch
-}
-
-// What the bar says: the holder gone (its sessions ended) or not answering; new tabs not kept.
-@(test)
-holder_bar_texts :: proc(t: ^testing.T) {
-	msg, button := holder_bar_text({lost = true})
-	testing.expect(t, strings.contains(msg, "stopped") && strings.contains(msg, "new tabs"), msg)
-	testing.expect_value(t, button, "Restart session holder")
-	msg, button = holder_bar_text({lost = true, alive = true})
-	testing.expect(t, strings.contains(msg, "isn't answering") && strings.contains(msg, "new tabs"), msg)
-	testing.expect_value(t, button, "Restart session holder")
-	msg, button = holder_bar_text({lost = true, alive = true, stop = true, sessions = 2})
-	testing.expect(t, strings.contains(button, "2 sessions"), button)
-	_, button = holder_bar_text({lost = true, alive = true, stop = true, sessions = 1})
-	testing.expect(t, strings.contains(button, "1 session") && !strings.contains(button, "sessions"), button)
-	spec := core.command_spec("holder_recover")
-	testing.expect(t, spec != nil && spec.who == .User_Here, "holder_recover is not this machine's user's only")
-}
-
-// #108: the holder dropped this core (its pong timeout: the core was stopped, or the Mac slept)
-// while both still run. The core attaches to the same holder again, as after an upgrade, and the
-// pi tab stays the same running terminal: the holder's TAIL and what follows reach it, input
-// reaches the holder on the new connection, nothing is spawned or restarted, nothing is lost.
-@(test)
-holder_dropped_core_rejoins :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, rejoin_output = transmute([]u8)string("after the drop")}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Pi}
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"eeee-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}}]}}`, f.instance, proj, proj, proj)
-	adopt_run(t, &f, text, binds)
-	s := &state.open_sessions[len(state.open_sessions) - 1]
-	s.missing = false
-	tab := &s.tabs[0]
-	if !testing.expect_value(t, tab.status, core.Tab_Status.Running) do return
-	fp := &f
-	sync.atomic_store(&fp.drop, true)
-	rejoined := false
-	for _ in 0 ..< 300 { // the drop, then the second HELLO and its OUTPUT
-		core.pump_all()
-		sync.lock(&core.hc.mu)
-		h := core.hc.held[3]
-		got := h != nil && strings.contains(string(h.buf[:]), "after the drop")
-		sync.unlock(&core.hc.mu)
-		if sync.atomic_load(&fp.hellos) >= 2 && (got || term_shows(tab.id, "after the drop")) {
-			rejoined = true
-			break
-		}
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expectf(t, rejoined, "not attached again: hellos %d, lost %v", sync.atomic_load(&fp.hellos), sync.atomic_load(&core.hc.lost))
-	testing.expect(t, !sync.atomic_load(&core.hc.lost), "the holder was taken for lost")
-	testing.expect(t, core.hc.on, "not attached")
-	for _ in 0 ..< 20 {
-		core.pump_all()
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect_value(t, tab.status, core.Tab_Status.Running)
-	testing.expect_value(t, core.tab_held_away(tab), u32(0))
-	testing.expect(t, !core.holder_term_lost(3), "its terminal was marked lost")
-	testing.expect(t, term_shows(tab.id, "after the drop"), "the output after the rejoin never reached the tab")
-	core.holder_input(3, transmute([]u8)string("typed after"))
-	typed := false
-	for _ in 0 ..< 200 {
-		for g in core.fake_holder_got(fp) do if g.kind == .Input && g.terminal == 3 && g.conn == 2 && strings.contains(g.payload, "typed after") do typed = true
-		if typed do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect(t, typed, "input after the rejoin did not reach the holder on the new connection")
-	testing.expect_value(t, core.fake_holder_count(fp, .Spawn), 0)
-	testing.expect_value(t, core.fake_holder_count(fp, .Release), 0)
-}
-
-// The rejoin takes only the same holder run: a WELCOME with another instance (another holder on
-// that socket) is not adopted. The core loses the holder as before, and its tab is never
-// restarted while the holder still runs (holder_lost_alive_no_restart).
-@(test)
-holder_rejoin_other_instance_refused :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, rejoin_instance = "another-holder-run", terms = {fake_term(3, "")}, rejoin_output = transmute([]u8)string("not ours")}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	sync.atomic_store(&f.drop, true)
-	testing.expect(t, core.wait_until(3000, proc() -> bool {return sync.atomic_load(&core.hc.lost)}), "not lost")
-	testing.expect_value(t, sync.atomic_load(&f.hellos), 2) // it tried the rejoin
-	sync.lock(&core.hc.mu)
-	h := core.hc.held[3]
-	testing.expect(t, h != nil && h.lost && !strings.contains(string(h.buf[:]), "not ours"), "took another holder run's terminal")
-	sync.unlock(&core.hc.mu)
-	testing.expect_value(t, core.fake_holder_count(&f, .Spawn), 0)
-}
-
-// Review #117, 1: Quit Deckhand and Stop All Sessions while the core reattaches: the GOODBYE waits
-// for the reattach and goes to the holder on the new connection (not dropped while fd is -1).
-@(test)
-holder_quit_during_rejoin_says_goodbye :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, relisten_delay = 400 * time.Millisecond}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	sync.atomic_store(&f.drop, true)
-	if !testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.rejoining)}), "no rejoin") do return
-	core.holder_shutdown()
-	fp := &f
-	said := false
-	for _ in 0 ..< 200 {
-		for g in core.fake_holder_got(fp) do if g.kind == .Goodbye && g.mode == "shutdown" && g.conn == 2 do said = true
-		if said do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect(t, said, "the GOODBYE{shutdown} never reached the holder after the reattach")
-}
-
-// INPUT alone bypasses the held table. Also check what a reader of the original
-// terminal sees: neither lost nor EOF, and the fake received the bytes after HELLO #2.
 @(private = "file")
-expect_rejoined_terminal :: proc(t: ^testing.T, f: ^core.Fake_Holder, input: string) {
-	testing.expect_value(t, sync.atomic_load(&f.hellos), 2)
+Hc_Backlog :: struct {
+	path:   string,
+	lfd:    posix.FD,
+	filled: [dynamic]core.Sock_Fd,
+}
+
+@(private = "file")
+hc_backlog_full :: proc(t: ^testing.T, dir: string) -> (b: Hc_Backlog) {
+	b.path = fmt.tprintf("%s/holder-0000b10c.sock", dir)
+	b.lfd = posix.socket(.UNIX, .STREAM)
+	addr := posix.sockaddr_un{sun_family = .UNIX}
+	for i in 0 ..< len(b.path) do addr.sun_path[i] = c.char(b.path[i])
+	testing.expect(t, posix.bind(b.lfd, (^posix.sockaddr)(&addr), size_of(addr)) == .OK)
+	testing.expect(t, posix.listen(b.lfd, 1) == .OK)
+	b.filled = make([dynamic]core.Sock_Fd, context.temp_allocator)
+	for _ in 0 ..< 8 {
+		fd, ok, refused := core.sock_connect_why(b.path)
+		if !ok {testing.expect(t, refused, "not refused"); break}
+		append(&b.filled, fd)
+	}
+	_, ok0, _ := core.sock_connect_why(b.path)
+	testing.expect(t, !ok0, "backlog is not full")
+	return
+}
+
+@(private = "file")
+hc_backlog_done :: proc(b: ^Hc_Backlog) {
+	for fd in b.filled do core.sock_close(fd)
+	posix.close(b.lfd)
+	posix.unlink(strings.clone_to_cstring(b.path, context.temp_allocator))
+}
+
+@(private = "file")
+hc_expect_rejoined_terminal :: proc(t: ^testing.T, f: ^core.Fake_Holder, input: string, loc := #caller_location) {
+	testing.expect_value(t, sync.atomic_load(&f.hellos), 2, loc = loc)
 	r: core.Reader
 	core.holder_pull(3, &r)
 	defer delete(r.inbox)
-	testing.expect(t, !core.holder_term_lost(3) && !r.eof, "terminal 3 lost or ended")
+	testing.expect(t, !core.holder_term_lost(3) && !r.eof, "terminal 3 lost or ended", loc = loc)
 	for _ in 0 ..< 200 {
 		for g in core.fake_holder_got(f) {
 			if g.kind == .Input && g.terminal == 3 && g.conn == 2 && g.payload == input do return
 		}
 		time.sleep(10 * time.Millisecond)
 	}
-	testing.expectf(t, false, "%q never reached terminal 3 on connection 2 after HELLO", input)
+	testing.expectf(t, false, "%q never reached terminal 3 on conn 2", input, loc = loc)
 }
 
-// Review #117, 2: an upgrade asked for while the core reattaches is refused at once (try again),
-// never sent ahead of the new connection's HELLO, and leaves nothing upgrading: input flows after.
-@(test)
-holder_upgrade_during_rejoin_refused :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, rejoin_delay = 400 * time.Millisecond}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	sync.atomic_store(&f.drop, true)
-	if !testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.rejoining)}), "no rejoin") do return
-	r := core.holder_upgrade("/fake/deckhand-core")
-	defer delete(r.error)
-	testing.expectf(t, !r.ok && strings.contains(r.error, "reattaching"), "upgrade during a rejoin: ok %v %q", r.ok, r.error)
-	testing.expect(t, !core.holder_upgrading(), "left upgrading")
-	testing.expect(t, core.wait_until(3000, proc() -> bool {return !sync.atomic_load(&core.hc.rejoining) && core.hc.on}), "not reattached")
-	core.holder_input(3, transmute([]u8)string("after"))
-	expect_rejoined_terminal(t, &f, "after")
-	testing.expect_value(t, core.fake_holder_count(&f, .Upgrade), 0)
-}
-
-// Review #117, 2: an UPGRADE the holder never took (it dropped this core, unread) is answered on the
-// reattach by the same image with previous = crash: reported as not upgraded, nothing left upgrading.
-@(test)
-holder_upgrade_answered_by_a_drop :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, upgrade_drops = true}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	r := core.holder_upgrade("/fake/deckhand-core")
-	defer delete(r.error)
-	testing.expectf(t, !r.ok && strings.contains(r.error, "nothing was upgraded"), "ok %v %q", r.ok, r.error)
-	testing.expect(t, !core.holder_upgrading(), "left upgrading")
-	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "not attached")
-}
-
-// Deterministic regression test for the race between upgrade_finish_locked (setting up_done) and
-// upgrade_release (clearing hc.upgrading and flushing pending frames): even if the reader thread is
-// preempted between the two, holder_upgrade must not return while holder_upgrading() is still true,
-// and an immediate second holder_upgrade call must not be refused as "already running".
-@(test)
-holder_upgrade_waits_for_release :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, upgrade_drops = true}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	when ODIN_TEST do core.holder_test_before_upgrade_release = proc() {time.sleep(150 * time.Millisecond)}
-	defer when ODIN_TEST do core.holder_test_before_upgrade_release = nil
-	r := core.holder_upgrade("/fake/deckhand-core")
-	defer delete(r.error)
-	testing.expectf(t, !r.ok && strings.contains(r.error, "nothing was upgraded"), "ok %v %q", r.ok, r.error)
-	testing.expect(t, !core.holder_upgrading(), "holder_upgrade returned before upgrade_release cleared upgrading")
-	testing.expect(t, core.holder_wanted(), "holder_wanted refused a new tab right after holder_upgrade returned")
-	// A second upgrade right after the first must not be refused as "already running".
-	r2 := core.holder_upgrade("/fake/deckhand-core")
-	defer delete(r2.error)
-	testing.expectf(t, !r2.ok && strings.contains(r2.error, "nothing was upgraded"), "second upgrade refused or unexpected: ok %v %q", r2.ok, r2.error)
-	testing.expect(t, !core.holder_upgrading(), "second holder_upgrade left upgrading set")
-	testing.expect_value(t, core.fake_holder_count(&f, .Upgrade), 2)
-}
-
-// Losing the holder during an upgrade (a different holder answers the reattach, so holder_lose
-// runs) must report lost, clear hc.upgrading, and drop any queued pending frames without sending them.
-@(test)
-holder_upgrade_lost_clears_upgrading :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, upgrade_drops = true, rejoin_instance = "another-holder-run"}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	// Seed a pending frame so the test proves upgrade_release clears the queue on loss.
-	rel := make([dynamic]u8, context.temp_allocator)
-	hw.encode(&rel, .Release, 9, hw.Empty{})
-	sync.lock(&core.hc.wmu)
-	append(&core.hc.pending, ..rel[:])
-	sync.unlock(&core.hc.wmu)
-	r := core.holder_upgrade("/fake/deckhand-core")
-	defer delete(r.error)
-	testing.expectf(t, r.lost && !r.ok, "expected lost result, got ok=%v lost=%v err=%q", r.ok, r.lost, r.error)
-	testing.expect(t, !core.holder_upgrading(), "left upgrading after holder loss")
-	sync.lock(&core.hc.wmu)
-	pending_len := len(core.hc.pending)
-	sync.unlock(&core.hc.wmu)
-	testing.expect_value(t, pending_len, 0)
-	testing.expect_value(t, core.fake_holder_count(&f, .Release, 9), 0)
-}
+// ---- Race synchronization helpers (for deterministic upgrade/rejoin concurrency tests) ----
 
 @(private = "file")
-Upgrade_Race_Sync :: struct {
+Hc_Race_Sync :: struct {
 	reader_at_drop:      sync.Sema,
 	release_reader:      sync.Sema,
 	upgrade_after_send:  sync.Sema,
@@ -1489,34 +346,34 @@ Upgrade_Race_Sync :: struct {
 	pause_reader:        bool,
 	pause_upgrade_fail:  bool,
 	pause_connect_close: bool,
-	connect_closed:      bool, // atomic: holder_connect_again closed the dead fd
-	both_seen:           bool, // atomic: upgrading && rejoining ever observed simultaneously
-	reattached:          bool, // atomic: holder_reattach ran before upgrade_release
+	connect_closed:      bool,
+	both_seen:           bool,
+	reattached:          bool,
 	fake:                ^core.Fake_Holder,
 }
 
 @(private = "file")
-race_sync: Upgrade_Race_Sync
+hc_race: Hc_Race_Sync
 
 @(private = "file")
-race_check_mutex_invariant :: proc() {
+hc_race_check_mutex :: proc() {
 	if sync.atomic_load(&core.hc.upgrading) && sync.atomic_load(&core.hc.rejoining) {
-		sync.atomic_store(&race_sync.both_seen, true)
+		sync.atomic_store(&hc_race.both_seen, true)
 	}
 }
 
 @(private = "file")
-race_hooks_unblock :: proc() {
-	sync.atomic_store(&race_sync.pause_reader, false)
-	sync.atomic_store(&race_sync.pause_upgrade_fail, false)
-	sync.atomic_store(&race_sync.pause_connect_close, false)
-	sync.sema_post(&race_sync.release_reader)
-	sync.sema_post(&race_sync.release_upgrade)
-	sync.sema_post(&race_sync.release_rejoin_conn)
+hc_race_unblock :: proc() {
+	sync.atomic_store(&hc_race.pause_reader, false)
+	sync.atomic_store(&hc_race.pause_upgrade_fail, false)
+	sync.atomic_store(&hc_race.pause_connect_close, false)
+	sync.sema_post(&hc_race.release_reader)
+	sync.sema_post(&hc_race.release_upgrade)
+	sync.sema_post(&hc_race.release_rejoin_conn)
 }
 
 @(private = "file")
-race_hooks_clear :: proc() {
+hc_race_hooks_clear :: proc() {
 	when ODIN_TEST {
 		core.holder_test_after_reader_drop = nil
 		core.holder_test_after_upgrade_send = nil
@@ -1526,385 +383,361 @@ race_hooks_clear :: proc() {
 }
 
 @(private = "file")
-race_upgrade_worker :: proc(res: ^core.Holder_Upgrade_Result) {
+hc_race_upgrade_worker :: proc(res: ^core.Holder_Upgrade_Result) {
 	context.allocator = runtime.heap_allocator()
 	res^ = core.holder_upgrade("/fake/deckhand-core")
 }
 
-// Behaviour check: upgrade gets EPIPE while reader pauses after seeing EOF; both resume and
-// settle "cannot send UPGRADE" while the reader rejoins and keeps terminal 3. The guarantee
-// against the old unlocked double-read rests on both flags being written under hc.wmu; this test
-// checks the settled outcome, not the old interleaving.
-@(test)
-holder_upgrade_racing_reader_drop_keeps_holder :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}}
-	race_sync = {pause_reader = true, pause_upgrade_fail = true, fake = &f}
-	defer race_hooks_clear()
-	when ODIN_TEST {
-		core.holder_test_after_reader_drop = proc() {
-			race_check_mutex_invariant()
-			if sync.atomic_load(&race_sync.pause_reader) {
-				sync.atomic_store(&race_sync.pause_reader, false)
-				sync.sema_post(&race_sync.reader_at_drop)
-				sync.sema_wait(&race_sync.release_reader)
-			}
-			race_check_mutex_invariant()
-		}
-		core.holder_test_after_upgrade_send = proc(sent: bool) {
-			race_check_mutex_invariant()
-			if !sent && sync.atomic_load(&race_sync.pause_upgrade_fail) {
-				sync.atomic_store(&race_sync.pause_upgrade_fail, false)
-				sync.sema_post(&race_sync.upgrade_after_send)
-				sync.sema_wait(&race_sync.release_upgrade)
-			}
-			race_check_mutex_invariant()
-		}
-		core.holder_test_after_connect_close = proc() {
-			race_check_mutex_invariant()
-			sync.atomic_store(&race_sync.connect_closed, true)
-		}
+// ---- Foreground synchronization helpers ----
+
+@(private = "file")
+hc_fg_unasked: bool
+
+@(private = "file")
+hc_fg_asked_locked :: proc() {
+	sync.lock(&core.hc.mu)
+	for i := 0; i < 5000 && !core.hc.held[3].fg_out; i += 1 {
+		sync.unlock(&core.hc.mu)
+		time.sleep(time.Millisecond)
+		sync.lock(&core.hc.mu)
 	}
-
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	defer race_hooks_unblock()
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-
-	sync.atomic_store(&f.drop, true)
-	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.reader_at_drop, 3 * time.Second), "reader did not see drop") do return
-
-	res: core.Holder_Upgrade_Result
-	th := thread.create_and_start_with_poly_data(&res, race_upgrade_worker)
-	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.upgrade_after_send, 3 * time.Second), "upgrade did not hit EPIPE send fail") {
-		race_hooks_unblock()
-		thread.join(th)
-		thread.destroy(th)
-		delete(res.error)
-		return
-	}
-	sync.sema_post(&race_sync.release_reader)
-	sync.sema_post(&race_sync.release_upgrade)
-	thread.join(th)
-	thread.destroy(th)
-	defer delete(res.error)
-
-	// Wait for the rejoin itself to close the dead fd and complete HELLO #2 (or for a broken build
-	// to mark hc.lost); do not rely on !rejoining && hc.on alone, which is already true before
-	// the reader runs.
-	testing.expect(t, core.wait_until(3000, proc() -> bool {
-		if sync.atomic_load(&core.hc.lost) do return true
-		return sync.atomic_load(&race_sync.connect_closed) && !sync.atomic_load(&core.hc.rejoining) && core.hc.on && sync.atomic_load(&race_sync.fake.hellos) >= 2
-	}), "rejoin did not settle")
-	testing.expectf(t, !res.ok && !res.lost && strings.contains(res.error, "cannot send UPGRADE"), "expected cannot send UPGRADE, got ok=%v lost=%v err=%q", res.ok, res.lost, res.error)
-	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder was spuriously lost")
-	testing.expect(t, !core.holder_upgrading(), "left upgrading")
-	testing.expect(t, !sync.atomic_load(&core.hc.rejoining), "left rejoining")
-	testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
-	core.holder_input(3, transmute([]u8)string("after"))
-	expect_rejoined_terminal(t, &f, "after")
-}
-
-// Behaviour check: when the reader has already entered rejoin and closed the dead socket, a
-// concurrent holder_upgrade is refused as "reattaching: try again" and the rejoin still finishes
-// with terminal 3 kept.
-@(test)
-holder_upgrade_refused_while_rejoin_paused_after_close :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}}
-	race_sync = {pause_connect_close = true, fake = &f}
-	defer race_hooks_clear()
-	when ODIN_TEST {
-		core.holder_test_after_connect_close = proc() {
-			race_check_mutex_invariant()
-			if sync.atomic_load(&race_sync.pause_connect_close) {
-				sync.atomic_store(&race_sync.pause_connect_close, false)
-				sync.sema_post(&race_sync.rejoin_fd_closed)
-				sync.sema_wait(&race_sync.release_rejoin_conn)
-			}
-			race_check_mutex_invariant()
-		}
-	}
-
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	defer race_hooks_unblock()
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-
-	sync.atomic_store(&f.drop, true)
-	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.rejoin_fd_closed, 3 * time.Second), "reader did not enter rejoin") do return
-
-	r2 := core.holder_upgrade("/fake/deckhand-core")
-	defer delete(r2.error)
-	race_check_mutex_invariant()
-	sync.sema_post(&race_sync.release_rejoin_conn)
-
-	testing.expectf(t, !r2.ok && !r2.lost && strings.contains(r2.error, "reattaching"), "expected reattaching refusal, got ok=%v lost=%v err=%q", r2.ok, r2.lost, r2.error)
-	testing.expect(t, !core.holder_upgrading(), "left upgrading")
-	testing.expect(t, core.wait_until(3000, proc() -> bool {
-		if sync.atomic_load(&core.hc.lost) do return true
-		return !sync.atomic_load(&core.hc.rejoining) && core.hc.on && sync.atomic_load(&race_sync.fake.hellos) >= 2
-	}), "rejoin did not finish")
-	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder lost")
-	testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
-	core.holder_input(3, transmute([]u8)string("after"))
-	expect_rejoined_terminal(t, &f, "after")
-}
-
-// A failed UPGRADE write (!sent) must settle and clear hc.upgrading
-// before unlocking hc.wmu so upgrade_release never runs after hc.wmu is free to race holder_rejoin
-// or holder_reattach (which would wipe hc.pending while hc.fd == -1 or write ahead of HELLO).
-@(test)
-holder_upgrade_failed_write_does_not_corrupt_rejoin_pending :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}}
-	race_sync = {pause_reader = true, pause_upgrade_fail = true, pause_connect_close = true, fake = &f}
-	defer race_hooks_clear()
-	when ODIN_TEST {
-		core.holder_test_after_reader_drop = proc() {
-			race_check_mutex_invariant()
-			if sync.atomic_load(&race_sync.pause_reader) {
-				sync.atomic_store(&race_sync.pause_reader, false)
-				sync.sema_post(&race_sync.reader_at_drop)
-				sync.sema_wait(&race_sync.release_reader)
-			}
-			race_check_mutex_invariant()
-		}
-		core.holder_test_after_upgrade_send = proc(sent: bool) {
-			race_check_mutex_invariant()
-			if !sent && sync.atomic_load(&race_sync.pause_upgrade_fail) {
-				sync.atomic_store(&race_sync.pause_upgrade_fail, false)
-				sync.sema_post(&race_sync.upgrade_after_send)
-				sync.sema_wait(&race_sync.release_upgrade)
-			}
-			race_check_mutex_invariant()
-		}
-		core.holder_test_after_connect_close = proc() {
-			race_check_mutex_invariant()
-			if sync.atomic_load(&race_sync.pause_connect_close) {
-				sync.atomic_store(&race_sync.pause_connect_close, false)
-				sync.sema_post(&race_sync.rejoin_fd_closed)
-				sync.sema_wait(&race_sync.release_rejoin_conn)
-			}
-			race_check_mutex_invariant()
-		}
-	}
-
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	defer race_hooks_unblock()
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-
-	sync.atomic_store(&f.drop, true)
-	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.reader_at_drop, 3 * time.Second), "reader did not see drop") do return
-
-	res: core.Holder_Upgrade_Result
-	th := thread.create_and_start_with_poly_data(&res, race_upgrade_worker)
-	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.upgrade_after_send, 3 * time.Second), "upgrade did not hit EPIPE") {
-		race_hooks_unblock()
-		thread.join(th)
-		thread.destroy(th)
-		delete(res.error)
-		return
-	}
-
-	// While upgrade is paused right after !sent (before settling), hc.wmu must still be held.
-	// Checking via try_lock is event-driven (no sleep/timeout race): on a broken build that
-	// unlocks hc.wmu early, wmu_released_early is deterministically true and we drive the reader
-	// straight into holder_connect_again to observe the dropped pending frame as well.
-	wmu_released_early := sync.try_lock(&core.hc.wmu)
-	if wmu_released_early do sync.unlock(&core.hc.wmu)
-	sync.sema_post(&race_sync.release_reader)
-	if wmu_released_early {
-		// Unfixed race path: reader does not wait for upgrade; pause it with hc.fd == -1, queue
-		// input, then let upgrade_release run while hc.fd == -1.
-		if sync.sema_wait_with_timeout(&race_sync.rejoin_fd_closed, 3 * time.Second) {
-			core.holder_input(3, transmute([]u8)string("queued-during-rejoin"))
-		}
-		sync.sema_post(&race_sync.release_upgrade)
-		thread.join(th)
-		thread.destroy(th)
-		sync.sema_post(&race_sync.release_rejoin_conn)
-	} else {
-		// Fixed path: reader waits on hc.wmu; release upgrade so it finishes upgrade_release_locked
-		// and unlocks hc.wmu, then reader enters rejoin and pauses with hc.fd == -1 && hc.rejoining.
-		sync.sema_post(&race_sync.release_upgrade)
-		thread.join(th)
-		thread.destroy(th)
-		if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.rejoin_fd_closed, 3 * time.Second), "reader did not reach rejoin close") {
-			delete(res.error)
-			return
-		}
-		core.holder_input(3, transmute([]u8)string("queued-during-rejoin"))
-		sync.sema_post(&race_sync.release_rejoin_conn)
-	}
-	defer delete(res.error)
-
-	testing.expect(t, !wmu_released_early, "failed UPGRADE write unlocked hc.wmu before upgrade_release finished")
-	testing.expect(t, !sync.atomic_load(&race_sync.both_seen), "upgrading and rejoining observed together")
-	testing.expect(t, core.wait_until(3000, proc() -> bool {
-		if sync.atomic_load(&core.hc.lost) do return true
-		return !sync.atomic_load(&core.hc.rejoining) && core.hc.on && sync.atomic_load(&race_sync.fake.hellos) >= 2
-	}), "rejoin did not complete")
-	testing.expect(t, !sync.atomic_load(&core.hc.lost) && !core.holder_upgrading(), "lost or left upgrading")
-
-	expect_rejoined_terminal(t, &f, "queued-during-rejoin")
-}
-
-// Behaviour check: when the peer half-closes the connection (shutdown(SHUT_WR)) so the reader sees
-// EOF while a concurrent holder_upgrade's write still succeeds, the reader takes holder_reattach
-// once hc.upgrading is set, settles "nothing was upgraded", clears hc.upgrading, and keeps
-// terminal 3. Checks the reattach path and the half-closed fake; mutual exclusion against the old
-// unlocked race rests on both flags being written under hc.wmu.
-@(test)
-holder_upgrade_reattach_after_half_close :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, drop_half_close = true}
-	race_sync = {pause_reader = true, fake = &f}
-	defer race_hooks_clear()
-	when ODIN_TEST {
-		core.holder_test_after_reader_drop = proc() {
-			if sync.atomic_load(&race_sync.pause_reader) {
-				sync.atomic_store(&race_sync.pause_reader, false)
-				sync.sema_post(&race_sync.reader_at_drop)
-				sync.sema_wait(&race_sync.release_reader)
-			}
-		}
-		core.holder_test_after_upgrade_send = proc(sent: bool) {
-			if sent do sync.sema_post(&race_sync.upgrade_after_send)
-		}
-		core.holder_test_before_upgrade_release = proc() {
-			sync.atomic_store(&race_sync.reattached, true)
-		}
-	}
-
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	defer race_hooks_unblock()
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-
-	sync.atomic_store(&f.drop, true)
-	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.reader_at_drop, 3 * time.Second), "reader did not see EOF") do return
-
-	res: core.Holder_Upgrade_Result
-	th := thread.create_and_start_with_poly_data(&res, race_upgrade_worker)
-	if !testing.expect(t, sync.sema_wait_with_timeout(&race_sync.upgrade_after_send, 3 * time.Second), "upgrade write did not succeed on half-closed socket") {
-		race_hooks_unblock()
-		thread.join(th)
-		thread.destroy(th)
-		delete(res.error)
-		return
-	}
-	// Now sent == true && hc.upgrading == true; wake the reader to make its decision.
-	sync.sema_post(&race_sync.release_reader)
-	thread.join(th)
-	thread.destroy(th)
-	defer delete(res.error)
-
-	testing.expect(t, sync.atomic_load(&race_sync.reattached), "reader did not take holder_reattach when upgrading was set")
-	testing.expectf(t, !res.ok && !res.lost && !res.timed_out && strings.contains(res.error, "nothing was upgraded"), "expected nothing was upgraded, got ok=%v lost=%v timed_out=%v err=%q", res.ok, res.lost, res.timed_out, res.error)
-	testing.expect(t, !core.holder_upgrading(), "left upgrading after reattach")
-	testing.expect(t, !sync.atomic_load(&core.hc.rejoining), "left rejoining")
-	testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost), "holder not attached after reattach")
-	core.holder_input(3, transmute([]u8)string("after"))
-	expect_rejoined_terminal(t, &f, "after")
-}
-
-// Review #117, 3: a tab closed while the holder is dropping this core: its RELEASE sat unread when
-// the holder closed the connection. After the reattach the holder still lists that terminal, so
-// its RELEASE goes again; a terminal this core still holds is not released.
-@(test)
-holder_release_lost_in_drop_resent :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, ""), fake_term(4, "")}}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	sync.atomic_store(&f.deaf, true)
-	core.holder_release(3)
-	sync.atomic_store(&f.drop, true)
-	fp := &f
-	again := false
-	for _ in 0 ..< 300 {
-		for g in core.fake_holder_got(fp) do if g.kind == .Release && g.terminal == 3 && g.conn == 2 do again = true
-		if again do break
-		time.sleep(10 * time.Millisecond)
-	}
-	testing.expect(t, again, "terminal 3's RELEASE was not sent again after the reattach")
-	testing.expect_value(t, core.fake_holder_count(fp, .Release, 4), 0)
-	testing.expect(t, !sync.atomic_load(&core.hc.lost), "lost")
+	if !core.hc.held[3].fg_out do sync.atomic_store(&hc_fg_unasked, true)
 }
 
 @(private = "file")
-term_shows :: proc(tab_id: u64, text: string) -> bool {
-	tm := core.term_of(tab_id)
-	return tm != nil && strings.contains(gt_screen_text(tm.gt), text)
-}
-
-// macOS refuses a connect with ECONNREFUSED when the listen backlog is full, too: a live
-// holder's socket refused is tried again, with backoff (HOLDER_RECHECKS), before it is taken
-// for a dead one's and removed.
-@(private = "file")
-Backlog :: struct {
-	path:     string,
-	lfd:      posix.FD,
-	filled:   [dynamic]core.Sock_Fd,
-}
-
-// A listening socket at <dir>/holder-0000b10c.sock with its backlog full: connects are refused.
-@(private = "file")
-backlog_full :: proc(t: ^testing.T, dir: string) -> (b: Backlog) {
-	b.path = fmt.tprintf("%s/holder-0000b10c.sock", dir)
-	b.lfd = posix.socket(.UNIX, .STREAM)
-	addr: posix.sockaddr_un
-	addr.sun_family = .UNIX
-	for i in 0 ..< len(b.path) do addr.sun_path[i] = c.char(b.path[i])
-	testing.expect(t, posix.bind(b.lfd, (^posix.sockaddr)(&addr), size_of(addr)) == .OK)
-	testing.expect(t, posix.listen(b.lfd, 1) == .OK)
-	b.filled = make([dynamic]core.Sock_Fd, context.temp_allocator)
-	for _ in 0 ..< 8 {
-		fd, ok, refused := core.sock_connect_why(b.path)
-		if !ok {
-			testing.expect(t, refused, "not refused")
-			break
-		}
-		append(&b.filled, fd)
-	}
-	_, ok0, _ := core.sock_connect_why(b.path)
-	testing.expect(t, !ok0, "the backlog is not full")
-	return
+hc_fg_reattach_soon :: proc() {
+	hc_fg_asked_locked()
+	core.hc.epoch += 1
+	for _, h in core.hc.held do h.fg_out = false
+	sync.cond_broadcast(&core.hc.cond)
+	sync.unlock(&core.hc.mu)
 }
 
 @(private = "file")
-backlog_done :: proc(b: ^Backlog) {
-	for fd in b.filled do core.sock_close(fd)
-	posix.close(b.lfd)
-	posix.unlink(strings.clone_to_cstring(b.path, context.temp_allocator))
+hc_fg_answer_late :: proc() {
+	hc_fg_asked_locked()
+	h := core.hc.held[3]
+	h.fg, h.fg_out = i32(os.get_pid()), false
+	sync.cond_broadcast(&core.hc.cond)
+	time.sleep(250 * time.Millisecond)
+	sync.unlock(&core.hc.mu)
 }
+
+@(private = "file")
+hc_fg_adopt :: proc(t: ^testing.T, f: ^core.Fake_Holder, proj: string) -> ^core.Open_Session {
+	binds := make(map[u32]core.Held_Start, context.temp_allocator)
+	binds[3] = {kind = .Shell}
+	binds[4] = {kind = .Shell, command = true}
+	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"ffff-nopi","no_file":true,"cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}},{{"kind":"shell","title":"Log in to x","cwd":"%s","held":4}}],"active_tab":1}}]}}`, f.instance, proj, proj, proj, proj, proj)
+	hc_adopt_run(t, f, text, binds)
+	s := &state.open_sessions[len(state.open_sessions) - 1]
+	testing.expect(t, len(s.tabs) == 3 && s.tabs[1].status == .Running && s.tabs[2].status == .Running, "fg_adopt")
+	return s
+}
+
+// ---- 1. Pure rules, exhaustive truth tables, parsers, texts, dev-build path, and secret wipe ----
 
 @(test)
-holder_full_backlog_not_unlinked :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{no_listen = true}
-	core.fake_holder_start(t, &f, keep = false)
-	defer core.fake_holder_stop(&f)
-	b := backlog_full(t, f.dir)
-	defer backlog_done(&b)
-	// the holder is busy for longer than the first recheck, and starts accepting well inside the
-	// retry window (HOLDER_RECHECKS adds up to 750 ms; a slow machine has 600 ms of slack)
-	Drain :: struct {
-		lfd:  posix.FD,
-		done: bool,
+holder_pure_rules_and_parsers :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t, heap = false)
+	Hit :: enum {
+		Sock_Names, Output_Offsets, Tail_Offsets, Handover_Parse, Unclaimed_Exhaustive,
+		Rev_Order_Exhaustive, Upgrade_Due_Exhaustive, Exit_Wire, Restart_Texts, Bar_Texts,
+		Dev_Build_Paths, Secret_Wiped,
 	}
-	dr := Drain{lfd = b.lfd}
+	hits: bit_set[Hit]
+
+	// 1. Socket name grammar.
+	testing.expect(t, core.holder_sock_name_ok("holder-0123abcd.sock"))
+	for bad in ([]string{"holder-0123ABCD.sock", "holder-0123abc.sock", "holder-0123abcde.sock", "holder-0123abcd.sock.x", "core.sock", "holder-../ab.sock", "xholder-0123abcd.sock", ""}) {
+		testing.expectf(t, !core.holder_sock_name_ok(bad), "%q accepted", bad)
+	}
+	hits += {.Sock_Names}
+
+	// 2. OUTPUT offset arithmetic (table + overflow boundary).
+	for c, i in ([]struct {next, start: u64, n, skip: int, gap: bool} {
+		{100, 100, 10, 0, false}, {100, 95, 10, 5, false}, {100, 90, 10, 10, false},
+		{100, 50, 10, 10, false}, {100, 101, 10, 0, true}, {0, 0, 0, 0, false},
+		{max(u64), 0, 10, 10, false},
+	}) {
+		skip, gap := core.held_output_place(c.next, c.start, c.n)
+		testing.expectf(t, skip == c.skip && gap == c.gap, "output case %d: skip=%d gap=%v", i, skip, gap)
+	}
+	hits += {.Output_Offsets}
+
+	// 3. TAIL offset arithmetic.
+	for c, i in ([]struct {snap, start, end: u64, skip: int, exact, ok: bool} {
+		{100, 100, 150, 0, true, true}, {100, 60, 150, 40, true, true},
+		{150, 60, 150, 90, true, true}, {100, 120, 150, 0, false, true},
+		{200, 60, 150, 0, false, false}, {100, 160, 150, 0, false, false},
+		{0, 0, 0, 0, true, true},
+	}) {
+		skip, exact, ok := core.held_tail_skip(c.snap, c.start, c.end)
+		testing.expectf(t, skip == c.skip && exact == c.exact && ok == c.ok, "tail case %d: %d %v %v", i, skip, exact, ok)
+	}
+	hits += {.Tail_Offsets}
+
+	// 4. handover.json parse rules (valid + malformed + depth bomb + bad ids/hashes/types/UTF-8).
+	SHA :: "abababababababababababababababababababababababababababababababab"
+	good := fmt.tprintf(`{{"v":1,"min_reader":1,"holder":"aa","written":9,"terminals":[{{"term":3,"offset":10,"sha256":"%s","format":"ghostsnp/1","inexact":false}}]}}`, SHA)
+	hf, hok, why := core.handover_parse(good)
+	testing.expect(t, hok && len(hf.terminals) == 1 && hf.terminals[0].term == 3 && hf.terminals[0].offset == 10 && hf.holder == "aa", why)
+	for b, i in ([]string{
+		"", "[1]", "{not json", strings.repeat("[", 10000, context.temp_allocator),
+		`{"v":1,"terminals":[{"term":0,"offset":1,"sha256":"` + SHA + `"}]}`,
+		`{"v":1,"terminals":[{"term":4294967296,"offset":1,"sha256":"` + SHA + `"}]}`,
+		`{"v":1,"terminals":[{"term":-1,"offset":1,"sha256":"` + SHA + `"}]}`,
+		`{"v":1,"terminals":[{"term":3,"offset":1,"sha256":"` + SHA + `"},{"term":3,"offset":1,"sha256":"` + SHA + `"}]}`,
+		`{"v":1,"terminals":[{"term":3,"offset":1,"sha256":"abc"}]}`,
+		`{"v":1,"terminals":[{"term":3,"offset":1,"sha256":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"}]}`,
+		`{"v":1,"terminals":[{"term":"3","offset":1,"sha256":"` + SHA + `"}]}`,
+		"{\"v\":1,\"holder\":\"\xff\"}",
+	}) {
+		_, bok, _ := core.handover_parse(b)
+		testing.expectf(t, !bok, "bad handover case %d accepted", i)
+	}
+	hits += {.Handover_Parse}
+
+	// 5. Exhaustive 2^4 sweep of held_release_unclaimed.
+	for mask in 0 ..< 16 {
+		ended, clean, same, listed := (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0
+		want := ended || (clean && same && listed)
+		testing.expectf(t, core.held_release_unclaimed(ended, clean, same, listed) == want, "unclaimed mask %d", mask)
+	}
+	hits += {.Unclaimed_Exhaustive}
+
+	// 6. Exhaustive sweep of holder_upgradable over running in -1..4, bundled in 1..4, keeper in {false, true}.
+	for running in i64(-1) ..= 4 do for bundled in i64(1) ..= 4 do for keeper in ([]bool{false, true}) {
+		want := running >= 2 && running < bundled && !keeper
+		testing.expectf(t, core.holder_upgradable(running, bundled, keeper) == want, "upgradable %d %d %v", running, bundled, keeper)
+	}
+	hits += {.Rev_Order_Exhaustive}
+
+	// 7. Exhaustive 2^4 sweep of holder_upgrade_due.
+	for mask in 0 ..< 16 {
+		tried, adopt_done, wanted, running := (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0
+		want := !tried && adopt_done && wanted && !running
+		testing.expectf(t, core.holder_upgrade_due(tried, adopt_done, wanted, running) == want, "upgrade_due mask %d", mask)
+	}
+	hits += {.Upgrade_Due_Exhaustive}
+
+	// 8. Wire exit status mapping & clamping.
+	testing.expect_value(t, core.exit_of_wire(3, 0), core.Exit_Info{known = true, code = 3})
+	testing.expect_value(t, core.exit_of_wire(0, 15), core.Exit_Info{known = true, signal = 15})
+	testing.expect_value(t, core.exit_of_wire(-1, 0), core.Exit_Info{})
+	testing.expect_value(t, core.exit_of_wire(999, 0), core.Exit_Info{known = true, code = 255})
+	hits += {.Exit_Wire}
+
+	// 9. Restart outcome texts (freeing every returned string so Tracking_Allocator sees 0 leaks).
+	for tc in ([]struct {r: core.Holder_Upgrade_Result, err: bool, want, forbid: string} {
+		{{ok = true, holder_rev = 2}, false, "every session kept", ""},
+		{{adopted = true, error = "x"}, true, "degraded", ""},
+		{{timed_out = true, error = "slow"}, true, "still", "as before"},
+		{{error = "refused"}, true, "as before", ""},
+		{{lost = true, error = "gone"}, true, "lost", ""},
+	}) {
+		m, e := core.holder_restart_text(tc.r)
+		testing.expectf(t, e == tc.err && strings.contains(m, tc.want) && (tc.forbid == "" || !strings.contains(m, tc.forbid)), "restart text: %q err=%v", m, e)
+		delete(m)
+	}
+	hits += {.Restart_Texts}
+
+	// 10. Holder lost bar copy & command caller authority.
+	msg, btn := holder_bar_text({lost = true})
+	testing.expect(t, strings.contains(msg, "stopped") && strings.contains(msg, "new tabs") && btn == "Restart session holder", msg)
+	msg, btn = holder_bar_text({lost = true, alive = true})
+	testing.expect(t, strings.contains(msg, "isn't answering") && strings.contains(msg, "new tabs") && btn == "Restart session holder", msg)
+	_, btn = holder_bar_text({lost = true, alive = true, stop = true, sessions = 2})
+	testing.expect(t, strings.contains(btn, "2 sessions"), btn)
+	_, btn = holder_bar_text({lost = true, alive = true, stop = true, sessions = 1})
+	testing.expect(t, strings.contains(btn, "1 session") && !strings.contains(btn, "sessions"), btn)
+	spec := core.command_spec("holder_recover")
+	testing.expect(t, spec != nil && spec.who == .User_Here, "holder_recover not User_Here")
+	hits += {.Bar_Texts}
+
+	// 11. Dev-build detection for palette Restart.
+	d := hc_temp_dir(t, "hc-devbuild-*")
+	os.make_directory_all(fmt.tprintf("%s/repo/build", d))
+	_ = os.write_entire_file(fmt.tprintf("%s/repo/build.sh", d), transmute([]byte)string("#!/bin/sh\n"))
+	for tc in ([]struct {rel: string, want: bool} {
+		{"repo/build/Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand-core", true},
+		{"Applications/Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand-core", false},
+		{"repo/build/Deckhand.app/Contents/Helpers/deckhand-core", true},
+		{"repo/build/deckhand-core", true},
+		{"Applications/Deckhand.app/Contents/Helpers/deckhand-core", false},
+		{"other/build/deckhand-core", false},
+	}) {
+		testing.expectf(t, core.holder_bin_dev_build(fmt.tprintf("%s/%s", d, tc.rel)) == tc.want, "dev_build %s", tc.rel)
+	}
+	hits += {.Dev_Build_Paths}
+
+	// 12. GOODBYE_ACK successor secret stored in fixed buffer and wire frame bytes wiped.
+	{
+		context.allocator = runtime.heap_allocator()
+		core.holder_client_forget()
+		secret := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+		out := make([dynamic]u8, context.temp_allocator)
+		hw.encode(&out, .Goodbye_Ack, 0, hw.Goodbye_Ack{terminals = {{id = 3, offset = 9}}, successor_secret = secret})
+		rx: hw.Stream
+		defer hw.stream_destroy(&rx)
+		hw.stream_feed(&rx, out[:])
+		fr, err := hw.stream_next(&rx)
+		testing.expect(t, err == .None && core.goodbye_ack_take(fr))
+		testing.expect(t, string(core.hc.successor[:core.hc.successor_len]) == secret && core.hc.ack[3] == 9)
+		for b, i in fr.payload do if b != 0 {testing.expectf(t, false, "payload byte %d not wiped", i); break}
+		hc_check(t)
+	}
+	hits += {.Secret_Wiped}
+	for hit in Hit do testing.expectf(t, hit in hits, "pure rule witness %v never reached", hit)
+}
+
+// ---- 2. Replayed VT query suppression (§7.2 P4) & workspace.json held id persistence ----
+
+@(test)
+holder_replay_and_workspace_persistence :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Replayed_Muted, Live_Unmuted, Restored_Held_Ids, Saved_Only_On_Handover}
+	hits: bit_set[Hit]
+
+	// 1. Queries in replayed bytes dropped; live VT write not dropped.
+	term := new(core.Term)
+	defer free(term)
+	testing.expect(t, core.term_init(term, 40, 4))
+	defer core.term_free(term)
+	core.term_feed_replayed(term, transmute([]u8)string("hi\x1b[c\x1b[6n\x1b]11;?\x07"))
+	testing.expect(t, term.replies_dropped == 3 && !term.mute_replies)
+	hits += {.Replayed_Muted}
+	before := term.replies_dropped
+	q := "\x1b[c"
+	gh.terminal_vt_write(term.gt, raw_data(q), len(q))
+	testing.expect_value(t, term.replies_dropped, before)
+	hits += {.Live_Unmuted}
+
+	// 2. Held ids in workspace.json: restored across tab kinds, out-of-range/0 rejected, saved only during handover.
+	context.allocator = tk_window_reset()
+	os.set_env("SHELL", "/bin/sh")
+	os.set_env("DECKHAND_CMD", "sleep 30")
+	proj := hc_temp_dir(t, "dh-held-*")
+	text := fmt.tprintf(`{{"v":1,"projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"hhhh-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":7,"readonly":true}},{{"kind":"shell","title":"a","cwd":"%s","held":8}},{{"kind":"shell","title":"b","cwd":"%s","held":4294967296}},{{"kind":"shell","title":"c","cwd":"%s","held":0}}],"active_tab":1}}]}}`, proj, proj, proj, proj, proj, proj)
+	testing.expect_value(t, core.workspace_restore(text), "")
+	if !testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 4) do return
+	s := &state.open_sessions[0]
+	testing.expect(t, s.tabs[0].held == 7 && !s.tabs[0].kind.(core.Pi_Tab).readonly && s.tabs[1].held == 8 && s.tabs[2].held == 0 && s.tabs[3].held == 0)
+	hits += {.Restored_Held_Ids}
+
+	x := core.new_term(s.tabs[1].id)
+	x.running, x.pty.held = true, 8
+	testing.expect(t, !strings.contains(core.workspace_json(), `"held"`))
+	core.hc.handover = true
+	saved := core.workspace_json()
+	core.hc.handover = false
+	testing.expect(t, strings.contains(saved, `"held":8`) && !strings.contains(saved, `"held":7`), saved)
+	x.pty.held, x.running = 0, false
+	hits += {.Saved_Only_On_Handover}
+	for hit in Hit do testing.expectf(t, hit in hits, "replay/persist witness %v never reached", hit)
+}
+
+// ---- 3. Attach refusals, peer code trust, secret reservation retry, and heap-pinned rx ----
+
+@(test)
+holder_attach_refusals_and_peer_trust :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Refused_Wire, Other_Build_Asked, Replace_Stop_Refused, Replace_Decline_Ok, Refused_Secret, Secret_Retry_Attached, Rx_Heap_Pinned}
+	hits: bit_set[Hit]
+
+	no_second_sock :: proc(t: ^testing.T, dir: string) {
+		files, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
+		for x in files do testing.expectf(t, !core.holder_sock_name_ok(x.name) || x.name == "holder-0000fa01.sock", "second holder sock: %s", x.name)
+	}
+
+	// A. Answering holder refusing wire: no second launch, socket kept, toast shown.
+	w1 := hc_fake_new(t, {mode = .Refuse})
+	toast_clear()
+	testing.expect(t, !core.holder_client_start() && os.exists(w1.f.path) && strings.contains(toast.text, "session holder") && !core.holder_wanted())
+	no_second_sock(t, w1.f.dir)
+	hc_fake_done(w1)
+	hits += {.Refused_Wire}
+
+	// B. Holder from another build: no HELLO sent, holder_ask populated, stop=true refuses non-holder binary, stop=false declines cleanly.
+	w2 := hc_fake_new(t, {mode = .Welcome})
+	when core.TEST_HOOKS do core.holder_peer_ids = trust.CORE_IDS
+	toast_clear()
+	testing.expect(t, !core.holder_client_start() && core.state.holder_ask.pid == i32(posix.getpid()) && len(core.fake_holder_got(&w2.f)) == 0 && !sync.atomic_load(&w2.f.helloed))
+	no_second_sock(t, w2.f.dir)
+	hits += {.Other_Build_Asked}
+	r := core.run_command(core.Holder_Replace{stop = true}, {kind = .UI})
+	testing.expect(t, !r.ok && strings.contains(r.error, "gone"), r.error)
+	hits += {.Replace_Stop_Refused}
+	core.state.holder_ask = {pid = i32(posix.getpid())}
+	r = core.run_command(core.Holder_Replace{stop = false}, {kind = .UI})
+	testing.expect(t, r.ok && core.state.holder_ask == {} && strings.contains(toast.text, "without a session holder") && !core.holder_wanted())
+	hc_fake_done(w2)
+	hits += {.Replace_Decline_Ok}
+
+	// C. REFUSED{secret}: unreachable, update toast, premature tick is no-op, expired tick attaches & adopts.
+	w3 := hc_fake_new(t, {mode = .Refuse, refuse_code = "secret"})
+	toast_clear()
+	testing.expect(t, !core.holder_client_start() && core.hc.refused_secret && core.hc.unreachable)
+	testing.expect(t, strings.contains(toast.text, "update") && !strings.contains(toast.text, "another copy") && !core.holder_wanted())
+	core.holder_successor_retry_tick()
+	testing.expect(t, !core.hc.on && core.hc.successor_retry != {})
+	hits += {.Refused_Secret}
+	w3.f.mode = .Welcome
+	core.hc.successor_retry = time.tick_now()
+	core.holder_successor_retry_tick()
+	testing.expect(t, core.hc.on && !core.hc.unreachable && core.hc.adopt_done)
+	hc_fake_done(w3)
+	hits += {.Secret_Retry_Attached}
+
+	// D. hc.rx buffer stays on heap allocator even when holder_client_start is called with a different allocator.
+	w4 := hc_fake_new(t, {mode = .Welcome})
+	forward :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+		return runtime.heap_allocator_proc(data, mode, size, alignment, old_memory, old_size, loc)
+	}
+	context.allocator = runtime.Allocator{forward, nil}
+	ok := core.holder_client_start()
+	context.allocator = runtime.heap_allocator()
+	testing.expect(t, ok && core.hc.rx.buf.allocator.procedure == runtime.heap_allocator_proc)
+	hc_fake_done(w4)
+	hits += {.Rx_Heap_Pinned}
+
+	for hit in Hit do testing.expectf(t, hit in hits, "attach/refusal witness %v never reached", hit)
+}
+
+// ---- 4. Socket liveness: stale unlink, full backlog backoff vs unlink, and hangup rescan ----
+
+@(test)
+holder_socket_liveness_and_backlog :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Stale_Removed, Backlog_Drained_Kept, Backlog_Stuck_Unlinked, Hangup_Rescanned}
+	hits: bit_set[Hit]
+
+	// 1. Dead socket (listen + close) unlinked without burning hc.tried when keep_sessions=false.
+	w1 := hc_fake_new(t, {no_listen = true}, keep = false)
+	stale := fmt.tprintf("%s/holder-0000dead.sock", w1.f.dir)
+	fd, ok := core.sock_listen(stale)
+	testing.expect(t, ok)
+	core.sock_close(fd)
+	saved_rechecks := core.HOLDER_RECHECKS
+	core.HOLDER_RECHECKS = RECHECKS_NOW
+	testing.expect(t, !core.holder_client_start() && !os.exists(stale) && !core.hc.tried)
+	core.HOLDER_RECHECKS = saved_rechecks
+	hc_fake_done(w1)
+	hits += {.Stale_Removed}
+
+	// 2. Full backlog that begins draining inside real HOLDER_RECHECKS window is NOT unlinked.
+	w2 := hc_fake_new(t, {no_listen = true}, keep = false)
+	b2 := hc_backlog_full(t, w2.f.dir)
+	Drain :: struct {lfd: posix.FD, done: bool}
+	dr := Drain{lfd = b2.lfd}
 	drain := thread.create_and_start_with_poly_data(&dr, proc(dr: ^Drain) {
 		time.sleep(150 * time.Millisecond)
 		posix.fcntl(dr.lfd, .SETFL, posix.O_Flags{.NONBLOCK})
-		for !sync.atomic_load(&dr.done) { // every connect of holder_client_start is taken and closed
+		for !sync.atomic_load(&dr.done) {
 			for {
-				fd := posix.accept(dr.lfd, nil, nil)
-				if fd < 0 do break
-				posix.close(fd)
+				cfd := posix.accept(dr.lfd, nil, nil)
+				if cfd < 0 do break
+				posix.close(cfd)
 			}
 			time.sleep(5 * time.Millisecond)
 		}
@@ -1913,637 +746,1143 @@ holder_full_backlog_not_unlinked :: proc(t: ^testing.T) {
 	sync.atomic_store(&dr.done, true)
 	thread.join(drain)
 	thread.destroy(drain)
-	testing.expect(t, os.exists(b.path), "a live holder's socket was removed")
-}
+	testing.expect(t, os.exists(b2.path), "live draining holder socket was removed")
+	hc_backlog_done(&b2)
+	hc_fake_done(w2)
+	hits += {.Backlog_Drained_Kept}
 
-// A socket whose backlog never drains (nothing will ever accept) is still a dead holder's once
-// the retries are used up: removed, within the retry window.
-@(test)
-holder_never_drained_unlinked :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{no_listen = true}
-	core.fake_holder_start(t, &f, keep = false)
-	defer core.fake_holder_stop(&f)
-	b := backlog_full(t, f.dir)
-	defer backlog_done(&b)
+	// 3. Full backlog that never drains is unlinked only after real HOLDER_RECHECKS (~750ms) expire.
+	w3 := hc_fake_new(t, {no_listen = true}, keep = false)
+	b3 := hc_backlog_full(t, w3.f.dir)
 	start := time.tick_now()
 	testing.expect(t, !core.holder_client_start())
 	took := time.tick_since(start)
-	testing.expect(t, !os.exists(b.path), "a socket nobody accepts on is left")
-	testing.expectf(t, took >= 700 * time.Millisecond, "removed after %v: before the retries were used up", took)
-	testing.expectf(t, took < 3 * time.Second, "removed after %v", took)
-}
+	testing.expectf(t, !os.exists(b3.path) && took >= 700 * time.Millisecond && took < 3 * time.Second, "exists=%v took=%v", os.exists(b3.path), took)
+	hc_backlog_done(&b3)
+	hc_fake_done(w3)
+	hits += {.Backlog_Stuck_Unlinked}
 
-// A holder that closes an attaching app's connection without a byte (or never answers it) may be
-// one that was shutting down ("Quit and Stop All Sessions", then a relaunch at once): looked for
-// again once a moment later, and gone by then, it is no "holder that runs but does not answer".
-@(test)
-holder_hangup_rescanned :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Hangup}
-	core.fake_holder_start(t, &f, keep = false)
-	defer core.fake_holder_stop(&f)
+	// 4. Shutting-down holder closing unanswered (.Hangup) is rescanned after HOLDER_RESCAN and not flagged unreachable.
+	w4 := hc_fake_new(t, {mode = .Hangup}, keep = false)
 	toast_clear()
-	testing.expect(t, !core.holder_client_start())
-	testing.expect(t, !core.hc.unreachable, "taken for a holder that runs and does not answer")
-	testing.expect(t, !strings.contains(toast.text, "isn't answering"), toast.text)
-	testing.expect(t, !core.hc.tried, "the start is used up: a holder is never launched this run")
+	testing.expect(t, !core.holder_client_start() && !core.hc.unreachable && !strings.contains(toast.text, "isn't answering") && !core.hc.tried)
+	hc_fake_done(w4)
+	hits += {.Hangup_Rescanned}
+
+	for hit in Hit do testing.expectf(t, hit in hits, "socket liveness witness %v never reached", hit)
 }
 
-// An upgrade only goes up (§7.3); a holder that never said its rev is not upgraded, nor one that
-// cannot upgrade at all: rev 1 (before UPGRADE existed) or an upgrade's keeper (it never exec'd).
-@(test)
-holder_rev_order :: proc(t: ^testing.T) {
-	cases := []struct {
-		running, bundled: i64,
-		keeper, want:     bool,
-	} {
-		{2, 3, false, true},
-		{2, 2, false, false},
-		{3, 2, false, false}, // never down
-		{1, 2, false, false}, // rev 1 answers "does not upgrade yet": not asked
-		{0, 2, false, false},
-		{-1, 2, false, false},
-		{2, 3, true, false}, // a keeper serves: it ends with its sessions
-	}
-	for c, i in cases do testing.expectf(t, core.holder_upgradable(c.running, c.bundled, c.keeper) == c.want, "case %d", i)
-}
+// ---- 5. Mid-run attach: tokens.json MAC write & kept terminals marked before reader starts ----
 
-// What the palette's Restart says: an adoption says degraded, a slow outcome never claims "as
-// before" (it may still succeed, or the keeper may have the sessions).
 @(test)
-holder_restart_texts :: proc(t: ^testing.T) {
-	m, e := core.holder_restart_text({ok = true, holder_rev = 2})
-	testing.expect(t, !e && strings.contains(m, "every session kept"), m)
-	m, e = core.holder_restart_text({adopted = true, error = "x"})
-	testing.expect(t, e && strings.contains(m, "degraded"), m)
-	m, e = core.holder_restart_text({timed_out = true, error = "slow"})
-	testing.expect(t, e && !strings.contains(m, "as before") && strings.contains(m, "still"), m)
-	m, e = core.holder_restart_text({error = "refused"})
-	testing.expect(t, e && strings.contains(m, "as before"), m)
-	m, e = core.holder_restart_text({lost = true, error = "gone"})
-	testing.expect(t, e && strings.contains(m, "lost"), m)
-}
+holder_midrun_tokens_and_kept_sessions :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Tokens_Mac_Written, Midrun_Kept_No_Buf, Midrun_Output_Offset_Tracked}
+	hits: bit_set[Hit]
 
-// A SPAWN while an upgrade runs fails at once (the tab starts directly), never queued behind it:
-// queued, it blocked the main thread for the whole spawn wait, and the holder later ran it too.
-@(test)
-holder_spawn_during_upgrade_fails_fast :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	sync.lock(&core.hc.wmu)
-	core.hc.upgrading = true
-	sync.unlock(&core.hc.wmu)
-	start := time.tick_now()
-	_, ok := core.holder_spawn({"/bin/sh"}, "/", {"PATH=/usr/bin:/bin"}, 80, 24, 640, 384)
-	took := time.tick_since(start)
-	sync.lock(&core.hc.wmu)
-	queued := len(core.hc.pending)
-	core.hc.upgrading = false
-	clear(&core.hc.pending)
-	sync.unlock(&core.hc.wmu)
-	testing.expect(t, !ok, "spawned while upgrading")
-	testing.expectf(t, took < time.Second, "the spawn waited %v", took)
-	testing.expect_value(t, queued, 0)
-}
-
-// Quit while an upgrade has not finished: no GOODBYE into it (it would go to the old image's
-// closed socket and the handover be lost): after a bounded wait, which keeps pulling output,
-// the app leaves crash-style (the holder keeps every terminal, restored from the tails).
-@(test)
-holder_goodbye_during_upgrade_leaves :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	was := core.holder_quit_upgrade_wait
-	core.holder_quit_upgrade_wait = 80 * time.Millisecond
-	defer core.holder_quit_upgrade_wait = was
-	sync.lock(&core.hc.wmu)
-	core.hc.upgrading = true
-	sync.unlock(&core.hc.wmu)
-	@(static) pumped: int
-	pumped = 0
-	start := time.tick_now()
-	sent := core.holder_goodbye("handover", proc(_: rawptr) {pumped += 1})
-	took := time.tick_since(start)
-	testing.expect(t, !sent, "a GOODBYE went out mid-upgrade")
-	testing.expectf(t, took < 2 * time.Second, "quit waited %v", took)
-	testing.expect(t, core.hc.handed && core.hc.handover, "not left crash-style (holder_leave)")
-	testing.expect(t, pumped > 0, "output was not pulled while it waited")
-	core.wait_until(80, proc() -> bool {return false})
-	testing.expect_value(t, core.fake_holder_count(&f, .Goodbye), 0)
-	sync.lock(&core.hc.wmu)
-	core.hc.upgrading = false
-	sync.unlock(&core.hc.wmu)
-}
-
-// The upgrade's outcome is in, but the frames held back during it are not sent yet: a GOODBYE
-// waits for them (a queued RELEASE must reach the holder first, or it keeps a closed tab's
-// process as a kept session).
-@(test)
-holder_goodbye_after_pending :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	rel := make([dynamic]u8, context.temp_allocator)
-	hw.encode(&rel, .Release, 9, hw.Empty{})
-	sync.lock(&core.hc.wmu)
-	core.hc.upgrading = true
-	append(&core.hc.pending, ..rel[:])
-	sync.unlock(&core.hc.wmu)
-	sync.lock(&core.hc.mu)
-	core.hc.up_done = true // the reattach set the outcome; upgrade_release has not run yet
-	sync.unlock(&core.hc.mu)
-	th := thread.create_and_start(proc() {
-		time.sleep(80 * time.Millisecond)
-		core.upgrade_release()
+	w := hc_fake_new(t, {
+		mode     = .Welcome,
+		previous = "none",
+		terms    = {hc_fake_term(3, "x")},
+		tails    = {transmute([]u8)string("x")},
+		output   = transmute([]u8)string("more output"),
 	})
-	defer thread.destroy(th)
-	testing.expect(t, core.holder_goodbye("shutdown"), "no GOODBYE")
-	thread.join(th)
-	for _ in 0 ..< 400 {
-		if core.fake_holder_count(&f, .Goodbye) > 0 do break
-		time.sleep(5 * time.Millisecond)
-	}
-	got := core.fake_holder_got(&f)
-	ri, gi := -1, -1
-	for g, i in got {
-		if g.kind == .Release && g.terminal == 9 && ri < 0 do ri = i
-		if g.kind == .Goodbye && gi < 0 do gi = i
-	}
-	testing.expectf(t, ri >= 0 && gi > ri, "RELEASE at %d, GOODBYE at %d: the GOODBYE overtook it", ri, gi)
-}
+	core.hc.adopt_done = true
+	testing.expect(t, core.holder_wanted(), "midrun attach")
 
-// Exit codes from the wire: -1 is unknown (an orphan that ended before its keeper watched it).
-@(test)
-holder_exit_of_wire :: proc(t: ^testing.T) {
-	testing.expect_value(t, core.exit_of_wire(3, 0), core.Exit_Info{known = true, code = 3})
-	testing.expect_value(t, core.exit_of_wire(0, 15), core.Exit_Info{known = true, signal = 15})
-	testing.expect_value(t, core.exit_of_wire(-1, 0), core.Exit_Info{})
-	testing.expect_value(t, core.exit_of_wire(999, 0), core.Exit_Info{known = true, code = 255})
-}
+	// tokens.json written and MAC-verified with the holder's key.
+	core.socket_tokens_bind(101, 1, {kind = .Shell})
+	_, tok_ok, why := core.macfile_read(fmt.tprintf("%s/tokens.json", core.home_root), core.TOKENS_KIND, w.f.key[:], context.temp_allocator)
+	testing.expect(t, tok_ok, why)
+	hits += {.Tokens_Mac_Written}
 
-// Restart session holder is offered only for a holder built from source (build/ beside build.sh).
-@(test)
-holder_restart_dev_only :: proc(t: ^testing.T) {
-	d := fmt.tprintf("%s/hc-devbuild-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid())
-	defer os.remove_all(d)
-	os.make_directory_all(fmt.tprintf("%s/repo/build", d))
-	_ = os.write_entire_file(fmt.tprintf("%s/repo/build.sh", d), transmute([]byte)string("#!/bin/sh\n"))
-	testing.expect(t, core.holder_bin_dev_build(fmt.tprintf("%s/repo/build/Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand-core", d)))
-	testing.expect(t, !core.holder_bin_dev_build(fmt.tprintf("%s/Applications/Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand-core", d)))
-	testing.expect(t, core.holder_bin_dev_build(fmt.tprintf("%s/repo/build/Deckhand.app/Contents/Helpers/deckhand-core", d)))
-	testing.expect(t, core.holder_bin_dev_build(fmt.tprintf("%s/repo/build/deckhand-core", d)))
-	testing.expect(t, !core.holder_bin_dev_build(fmt.tprintf("%s/Applications/Deckhand.app/Contents/Helpers/deckhand-core", d)))
-	testing.expect(t, !core.holder_bin_dev_build(fmt.tprintf("%s/other/build/deckhand-core", d))) // no build.sh beside it
-}
-
-// After an upgrade the new image's WELCOME, TAILs and the frames behind them (OUTPUT, then
-// EXITED) can arrive in one read, and a quiet session sends nothing more: the reattach handles
-// them at once, not when the next bytes come (as holder_reader does after a first attach).
-@(test)
-holder_reattach_frames_behind_tails :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "x")}, tails = {transmute([]u8)string("x")}, upgrade_output = transmute([]u8)string("after the upgrade")}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	if !testing.expect(t, core.holder_wanted(), "attached") do return
-	r := core.holder_upgrade("/fake/deckhand-core")
-	defer delete(r.error)
-	testing.expectf(t, r.ok, "upgrade: %q", r.error)
-	done := core.wait_until(1000, proc() -> bool {
+	// Terminal 3 marked kept before reader ran: output dropped (buf & tail_len == 0) while offset advances.
+	testing.expect(t, core.wait_until(2000, proc() -> bool {
 		sync.lock(&core.hc.mu)
 		defer sync.unlock(&core.hc.mu)
 		h := core.hc.held[3]
-		return h != nil && h.eof && strings.contains(string(h.buf[:]), "after the upgrade")
-	})
+		return h != nil && h.next == u64(1 + len("more output"))
+	}))
 	sync.lock(&core.hc.mu)
 	h := core.hc.held[3]
-	testing.expectf(t, done, "the frames behind the TAILs waited for more bytes: %q, eof %v", h != nil ? string(h.buf[:]) : "", h != nil && h.eof)
-	if h != nil do testing.expect_value(t, h.exit, core.Exit_Info{known = true, code = 7})
+	testing.expect(t, h != nil && h.kept && len(h.buf) == 0 && h.tail_len == 0)
+	if h != nil do testing.expect_value(t, h.next, u64(1 + len("more output")))
 	sync.unlock(&core.hc.mu)
+	hits += {.Midrun_Kept_No_Buf, .Midrun_Output_Offset_Tracked}
+	hc_fake_done(w)
+	for hit in Hit do testing.expectf(t, hit in hits, "midrun witness %v never reached", hit)
 }
 
-// The automatic upgrade (holder_upgrade_tick): once per run, only after the launch's adopt, only
-// for an older holder, never beside a running one (the palette's Restart).
+// ---- 6. Partial send loss, unwritable handover fallback, and clean-stop GOODBYE rules ----
+
 @(test)
-holder_upgrade_due_rule :: proc(t: ^testing.T) {
-	cases := []struct {
-		tried, adopt_done, wanted, running, want: bool,
-	} {
-		{false, true, true, false, true},
-		{true, true, true, false, false}, // once: a failed upgrade is not tried again this run
-		{false, false, true, false, false}, // the adopt first (its tabs claim their terminals)
-		{false, true, false, false, false}, // same rev, newer, or no holder
-		{false, true, true, true, false}, // Restart session holder runs
+holder_quit_handover_and_clean_stop :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Partial_Send_Lost, Unwritable_Handover_Keeps, Clean_Stop_Once, Handover_Quit_Skips_Goodbye}
+	hits: bit_set[Hit]
+
+	// 1. Partial send timeout loses the holder.
+	w1 := hc_fake_new(t, {mode = .Welcome, previous = "none", no_read = true})
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
+	testing.expect(t, core.holder_wanted())
+	big := make([]u8, 4 << 20)
+	defer delete(big)
+	core.holder_input(1, big)
+	testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.lost)}))
+	hc_fake_done(w1)
+	core.holder_send_timeout = core.HOLDER_WAIT
+	hits += {.Partial_Send_Lost}
+
+	// 2. Unwritable handover folder: aborts before GOODBYE, keeps sessions, close sends no RELEASE.
+	w2 := hc_fake_new(t, {mode = .Welcome, previous = "none"})
+	testing.expect(t, core.holder_wanted())
+	h5 := new(core.Held)
+	h5.id, h5.spawn, h5.pid = 5, .Spawned, i32(os.get_pid())
+	core.hc.held[5] = h5
+	x := core.new_term(9101)
+	x.running, x.pty = true, core.Pty{fd = -1, held = 5}
+	_ = os.write_entire_file(fmt.tprintf("%s/handover", core.home_root), transmute([]u8)string("x"))
+	core.holder_handover()
+	testing.expect(t, core.holder_keeps_sessions())
+	core.pty_close(&x.pty)
+	time.sleep(40 * time.Millisecond)
+	testing.expect(t, core.fake_holder_count(&w2.f, .Goodbye) == 0 && core.fake_holder_count(&w2.f, .Release) == 0)
+	hc_fake_done(w2)
+	hits += {.Unwritable_Handover_Keeps}
+
+	// 3. Clean stop with no held tabs sends GOODBYE{handover} exactly once.
+	w3 := hc_fake_new(t, {mode = .Welcome, previous = "none"})
+	testing.expect(t, core.holder_wanted() && !core.holder_handover())
+	core.holder_stop_clean()
+	core.holder_stop_clean()
+	testing.expect(t, hc_wait_count(&w3.f, .Goodbye))
+	time.sleep(30 * time.Millisecond)
+	n := 0
+	for g in core.fake_holder_got(&w3.f) do if g.kind == .Goodbye {
+		n += 1
+		testing.expect_value(t, g.mode, "handover")
 	}
-	for c, i in cases do testing.expectf(t, core.holder_upgrade_due(c.tried, c.adopt_done, c.wanted, c.running) == c.want, "case %d", i)
-}
+	testing.expect_value(t, n, 1)
+	hc_fake_done(w3)
+	hits += {.Clean_Stop_Once}
 
-// GOODBYE_ACK's successor secret is kept in hc's fixed buffer only: the frame's bytes (in the
-// reader's stream) and the decoded copy are wiped once it is taken.
-@(test)
-goodbye_ack_secret_wiped :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	core.holder_client_forget()
-	defer core.holder_client_forget()
-	secret := "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	out := make([dynamic]u8, context.temp_allocator)
-	hw.encode(&out, .Goodbye_Ack, 0, hw.Goodbye_Ack{terminals = {{id = 3, offset = 9}}, successor_secret = secret})
-	rx: hw.Stream
-	defer hw.stream_destroy(&rx)
-	hw.stream_feed(&rx, out[:])
-	f, err := hw.stream_next(&rx)
-	testing.expect_value(t, err, hw.Frame_Error.None)
-	testing.expect(t, core.goodbye_ack_take(f))
-	testing.expect_value(t, string(core.hc.successor[:core.hc.successor_len]), secret)
-	testing.expect_value(t, core.hc.ack[3], u64(9))
-	for b, i in f.payload do if b != 0 {
-		testing.expectf(t, false, "payload byte %d not wiped", i)
-		break
+	// 4. Update handover quit with no held tabs sends NO GOODBYE (keeps crash-style relaunch safety).
+	w4 := hc_fake_new(t, {mode = .Welcome, previous = "none"})
+	testing.expect(t, core.holder_wanted())
+	when core.TEST_HOOKS {
+		core.core_handover_quit_set(true)
+		testing.expect(t, !core.holder_handover())
+		core.holder_stop_clean()
+		hc_fence_ping(&w4.f)
+		testing.expect_value(t, core.fake_holder_count(&w4.f, .Goodbye), 0)
+		core.core_handover_quit_set(false)
+		hits += {.Handover_Quit_Skips_Goodbye}
 	}
+	hc_fake_done(w4)
+	for hit in Hit do testing.expectf(t, hit in hits, "quit/handover witness %v never reached", hit)
 }
 
-// A tab opened while the holder upgrades runs on its own PTY (it stops at quit): the user is told
-// once per upgrade, not at every tab.
+// ---- 7. Authenticated adoption matrix: kinds, Codex/plain, missing tokens, no_file, instance match ----
+
 @(test)
-holder_upgrading_told_once :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	core.holder_client_forget()
-	defer core.holder_client_forget()
-	saved := state.settings.keep_sessions
-	defer state.settings.keep_sessions = saved
-	state.settings.keep_sessions = true
-	core.hc.on, core.hc.tried, core.hc.upgrading = true, true, true
+holder_adopt_auth_and_harness_matrix :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {
+		Pi_Extras_Kept, Atlas_Model_Kept, Kind_Mismatch_Blocked, Codex_Kind_Verified,
+		Codex_Plain_Refused, Missing_Tokens_Agent_Blocked, Missing_Tokens_Shell_Ok,
+		No_File_Session_Ok, Other_Instance_Blocked, Vanished_Pruned,
+	}
+	hits: bit_set[Hit]
+	proj := hc_temp_dir(t, "dh-adopt-*")
+
+	// Case 1: Authenticated tokens.json — Pi extras, Atlas model, Shell/Claude/Codex kind boundaries, plain Codex, pruning.
+	w1 := hc_fake_new(t, {
+		mode  = .Welcome,
+		terms = {hc_fake_term(3, "pi\r\n"), hc_fake_term(4, "cl\r\n"), hc_fake_term(5, "at\r\n"), hc_fake_term(7, "cx\r\n"), hc_fake_term(8, "cx\r\n"), hc_fake_term(9, "cx\r\n"), hc_fake_term(10, "cl\r\n")},
+		tails = {transmute([]u8)string("pi\r\n"), transmute([]u8)string("cl\r\n"), transmute([]u8)string("at\r\n"), transmute([]u8)string("cx\r\n"), transmute([]u8)string("cx\r\n"), transmute([]u8)string("cx\r\n"), transmute([]u8)string("cl\r\n")},
+	})
+	binds := make(map[u32]core.Held_Start, context.temp_allocator)
+	binds[3] = {kind = .Pi, extras = 9}
+	binds[4] = {kind = .Claude}                 // relabelled shell -> blocked
+	binds[5] = {kind = .Pi}                     // Atlas home
+	binds[6] = {kind = .Shell}                  // vanished -> pruned
+	binds[7] = {kind = .Codex}                  // relabelled claude -> blocked
+	binds[8] = {kind = .Codex, plain = {0, 160, 2}} // plain Codex -> adopted & prompt refused
+	binds[9] = {kind = .Codex}                  // full Codex -> adopted
+	binds[10] = {kind = .Claude}                // relabelled codex -> blocked
+	u1, u2, u3, u4 := "01a1d0d6-5353-7ff3-9308-ff91070ad531", "01a1d0d6-5353-7ff3-9308-ff91070ad532", "01a1d0d6-5353-7ff3-9308-ff91070ad533", "01a1d0d6-5353-7ff3-9308-ff91070ad534"
+	text1 := fmt.tprintf(
+		`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"aaaa-1","cwd":"%s","session_dir":"","project":"%s","tabs":[` +
+		`{{"kind":"pi","held":3}},{{"kind":"shell","title":"a","cwd":"%s","held":4}},{{"kind":"claude","claude_session_id":"%s","held":7}},` +
+		`{{"kind":"codex","claude_session_id":"%s","held":8}},{{"kind":"codex","claude_session_id":"%s","held":9}},{{"kind":"codex","claude_session_id":"%s","held":10}}` +
+		`],"active_tab":0}}],"home":{{"pi_session_id":"hhhh-home","held":5,"model_applied":"m-applied"}}}}`,
+		w1.f.instance, proj, proj, proj, proj, u1, u2, u3, u4,
+	)
+	delete(core.agent_model_starting)
+	core.agent_model_starting = strings.clone("m-other")
+	hc_adopt_run(t, &w1.f, text1, binds)
+	s1: ^core.Open_Session
+	for &x in state.open_sessions do if !x.home do s1 = &x
+	if testing.expect(t, s1 != nil && len(s1.tabs) == 6) {
+		testing.expect(t, s1.tabs[0].status == .Running && s1.tabs[0].reload.extras == 9)
+		hits += {.Pi_Extras_Kept}
+		testing.expect(t, s1.tabs[1].status == .Not_Started && core.term_of(s1.tabs[1].id) == nil)
+		testing.expect(t, core.term_of(s1.tabs[2].id) == nil && core.term_of(s1.tabs[5].id) == nil)
+		hits += {.Kind_Mismatch_Blocked}
+		plain_id, full_id := s1.tabs[3].id, s1.tabs[4].id
+		testing.expect(t, core.tab_harness(s1.tabs[4]) == .Codex && core.term_of(plain_id) != nil && core.term_of(full_id) != nil)
+		st8, _ := core.socket_tokens_start_of(8)
+		st9, _ := core.socket_tokens_start_of(9)
+		testing.expect(t, st9.kind == .Codex && st8.plain == {0, 160, 2} && st9.plain == {})
+		hits += {.Codex_Kind_Verified}
+		testing.expect(t, core.codex_plain_version(plain_id) == "0.160.2" && core.codex_plain_version(full_id) == "")
+		r := core.run_command(core.Claude_Prompt{tab_id = plain_id, text = "hello"}, {kind = .Control})
+		testing.expect_value(t, r.error, core.CODEX_PLAIN_REFUSAL)
+		hits += {.Codex_Plain_Refused}
+	}
+	hs := core.home_session()
+	testing.expect(t, hs != nil && hs.tabs[0].status == .Running && core.agent_model_starting == "m-applied")
+	hits += {.Atlas_Model_Kept}
+	_, f6 := core.socket_tokens_start_of(6)
+	testing.expect(t, !f6, "vanished terminal 6 not pruned")
+	hits += {.Vanished_Pruned}
+	hc_check(t, check_tabs = true)
+	hc_fake_done(w1)
+
+	// Case 2: Missing tokens.json blocks all agents but still allows shell adoption.
+	w2 := hc_fake_new(t, {
+		mode  = .Welcome,
+		terms = {hc_fake_term(3, "pi\r\n"), hc_fake_term(4, "cx\r\n"), hc_fake_term(5, "sh\r\n")},
+		tails = {transmute([]u8)string("pi\r\n"), transmute([]u8)string("cx\r\n"), transmute([]u8)string("sh\r\n")},
+	})
+	binds2 := make(map[u32]core.Held_Start, context.temp_allocator)
+	binds2[3], binds2[4], binds2[5] = {kind = .Pi}, {kind = .Codex}, {kind = .Shell}
+	text2 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"aaaa-2","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}},{{"kind":"claude","claude_session_id":"%s","held":4}},{{"kind":"shell","title":"a","cwd":"%s","held":5}}],"active_tab":0}}]}}`, w2.f.instance, proj, proj, proj, u1, proj)
+	hc_adopt_run(t, &w2.f, text2, binds2, clean = false, tokens = false)
+	s2: ^core.Open_Session
+	for &x in state.open_sessions do if !x.home do s2 = &x
+	if testing.expect(t, s2 != nil && len(s2.tabs) == 3) {
+		testing.expect(t, core.term_of(s2.tabs[0].id) == nil && core.term_of(s2.tabs[1].id) == nil)
+		hits += {.Missing_Tokens_Agent_Blocked}
+		testing.expect_value(t, s2.tabs[2].status, core.Tab_Status.Running)
+		hits += {.Missing_Tokens_Shell_Ok}
+	}
+	hc_fake_done(w2)
+
+	// Case 3: no_file session without pi adopts its shell and preserves no_file in workspace.json.
+	w3 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3, "sh\r\n")}, tails = {transmute([]u8)string("sh\r\n")}})
+	binds3 := make(map[u32]core.Held_Start, context.temp_allocator)
+	binds3[3] = {kind = .Shell}
+	text3 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"dddd-nopi","no_file":true,"cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":1}}]}}`, w3.f.instance, proj, proj, proj, proj)
 	toast_clear()
-	testing.expect(t, !core.holder_wanted(), "spawned in the holder mid-upgrade")
-	testing.expect(t, strings.contains(toast.text, "upgrad"), toast.text)
-	toast_clear()
-	testing.expect(t, !core.holder_wanted())
-	testing.expect_value(t, toast.text, "")
-	core.hc.upgrading = false
+	hc_adopt_run(t, &w3.f, text3, binds3)
+	s3: ^core.Open_Session
+	for &x in state.open_sessions do if !x.home do s3 = &x
+	if testing.expect(t, s3 != nil && len(s3.tabs) == 2) {
+		testing.expect(t, !s3.missing && s3.tabs[1].status == .Running && core.term_of(s3.tabs[1].id) != nil && s3.tabs[0].status == .Not_Started)
+		testing.expect(t, !strings.contains(toast.text, "wasn't restored") && strings.contains(core.workspace_json(), `"pi_session_id":"dddd-nopi","no_file":true`))
+		hits += {.No_File_Session_Ok}
+	}
+	hc_fake_done(w3)
+
+	// Case 4: Another holder instance in workspace.json blocks adoption, keeps terminal, and saves current instance.
+	w4 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}})
+	text4 := fmt.tprintf(`{{"v":1,"holder":"another-holder","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"cccc-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":0}}]}}`, proj, proj, proj, proj)
+	hc_adopt_run(t, &w4.f, text4, binds3)
+	s4 := &state.open_sessions[len(state.open_sessions) - 1]
+	testing.expect_value(t, s4.tabs[1].status, core.Tab_Status.Not_Started)
+	hc_fence_ping(&w4.f)
+	testing.expect_value(t, core.fake_holder_count(&w4.f, .Release, 3), 0)
+	x4 := core.new_term(9201)
+	x4.running, x4.pty = true, core.Pty{fd = -1, held = 3}
+	testing.expect(t, strings.contains(core.workspace_json(), fmt.tprintf(`"holder":"%s"`, w4.f.instance)))
+	x4.pty.held, x4.running = 0, false
+	hc_fake_done(w4)
+	hits += {.Other_Instance_Blocked}
+
+	for hit in Hit do testing.expectf(t, hit in hits, "adopt matrix witness %v never reached", hit)
 }
 
-// An older holder that can't be upgraded in place (rev 1): holder_upgrade_tick says so once per
-// run, as plain information, and starts no upgrade.
+// ---- 8. Adopted pi integration stamps (#281), core/current reload vs restart, and core_collect_keep ----
+
 @(test)
-holder_upgrade_unavailable_told_once :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
+holder_adopt_pi_integration_and_collect_keep :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {
+		Stamp_Equiv, Outdated_Flagged, Current_Clean, Link_Reloads, Version_Restarts,
+		Names_Mismatch_Restarts, Restamped_On_Reload, Collect_Keep_Kept, Collect_Keep_Guards,
+	}
+	hits: bit_set[Hit]
+
+	root := hc_temp_dir(t, "dh-piint-*")
+	proj := hc_temp_dir(t, "dh-piint-proj-*")
+	vdir := fmt.tprintf("%s/core", root)
+	old_key, new_key := "0.1.0-aaaaaaaaaaaa", "0.2.0-bbbbbbbbbbbb"
+	rel := "Deckhand Core.app/Contents/Resources/integrations/pi"
+	make_int :: proc(dir, body: string) {
+		os.make_directory_all(fmt.tprintf("%s/extensions/desk", dir))
+		_ = os.write_entire_file(fmt.tprintf("%s/extensions.json", dir), transmute([]u8)string(`{"v":1,"extensions":[{"name":"desk","required":true,"does":"desk"}]}`))
+		_ = os.write_entire_file(fmt.tprintf("%s/extensions/desk/index.ts", dir), transmute([]u8)body)
+	}
+	old_int := fmt.tprintf("%s/%s/%s", vdir, old_key, rel)
+	new_int := fmt.tprintf("%s/%s/%s", vdir, new_key, rel)
+	make_int(old_int, "// desk v1\n")
+	make_int(new_int, "// desk v2\n")
+	testing.expect(t, core.core_make_current(vdir, old_key) == "" && core.core_make_current(vdir, new_key) == "")
+
+	// Part A: #281 outdated stamp vs current stamp vs pre-stamp Atlas (plain non-versioned integration dirs).
+	plain_v1 := fmt.tprintf("%s/core-v1/pi", root)
+	plain_v1_copy := fmt.tprintf("%s/core-v1-copy/pi", root)
+	plain_v2 := fmt.tprintf("%s/core-v2/pi", root)
+	make_int(plain_v1, "// desk v1\n")
+	make_int(plain_v1_copy, "// desk v1\n")
+	make_int(plain_v2, "// desk v2\n")
+	core.pi_integration_override = plain_v1; core.pi_integration_forget()
+	stamp_v1 := core.pi_integration_stamp()
+	core.pi_integration_override = plain_v1_copy; core.pi_integration_forget()
+	testing.expect(t, stamp_v1 != 0 && core.pi_integration_stamp() == stamp_v1, "same content stamp differs")
+	core.pi_integration_override = plain_v2; core.pi_integration_forget()
+	stamp_v2 := core.pi_integration_stamp()
+	testing.expect(t, stamp_v2 != 0 && stamp_v2 != stamp_v1, "v2 stamp must differ")
+	hits += {.Stamp_Equiv}
+
+	old_build, _ := core.core_key_build(old_key)
+	new_build, _ := core.core_key_build(new_key)
+	extras := core.pi_integration_extras()
+
+	w1 := hc_fake_new(t, {
+		mode  = .Welcome,
+		terms = {hc_fake_term(3, "a\r\n"), hc_fake_term(4, "b\r\n"), hc_fake_term(5, "c\r\n")},
+		tails = {transmute([]u8)string("a\r\n"), transmute([]u8)string("b\r\n"), transmute([]u8)string("c\r\n")},
+	})
+	b1 := make(map[u32]core.Held_Start, context.temp_allocator)
+	b1[3] = {kind = .Pi, extras = extras, integration = stamp_v1}
+	b1[4] = {kind = .Pi, extras = extras, integration = stamp_v2}
+	b1[5] = {kind = .Pi, extras = extras, integration = 0}
+	text1 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"old-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}},{{"pi_session_id":"cur-2","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":4}}],"active_tab":0}}],"home":{{"pi_session_id":"atlas-3","held":5}}}}`, w1.f.instance, proj, proj, proj, proj, proj)
+	hc_adopt_run(t, &w1.f, text1, b1)
+	old_tab, cur_tab: ^core.Tab
+	for &s in state.open_sessions do if !s.home {
+		if s.pi_session_id == "old-1" do old_tab = &s.tabs[0]
+		if s.pi_session_id == "cur-2" do cur_tab = &s.tabs[0]
+	}
+	hs := core.home_session()
+	if testing.expect(t, old_tab != nil && cur_tab != nil && hs != nil) {
+		atlas_tab := &hs.tabs[0]
+		testing.expect(t, old_tab.reload.integration_stale && core.reload_outdated(old_tab) && atlas_tab.reload.integration_stale && core.reload_outdated(atlas_tab))
+		hits += {.Outdated_Flagged}
+		testing.expect(t, !cur_tab.reload.integration_stale && !core.reload_outdated(cur_tab))
+		hits += {.Current_Clean}
+		s3, f3 := core.socket_tokens_start_of(3)
+		testing.expect(t, f3 && s3.integration == stamp_v1)
+		old_tab.agent, atlas_tab.agent, cur_tab.agent = .Idle, .Idle, .Idle
+		msg, can := core.reload_message(true)
+		testing.expect(t, core.restart_bar_shows() && can && strings.has_prefix(msg, "Deckhand updated — Restart 2 idle tabs"), msg)
+	}
+	hc_fake_done(w1)
+
+	// Part B: core/current link reloads, old version/unknown restarts, reload_took_integration & core_collect_keep.
+	core.pi_integration_override = new_int; core.pi_integration_forget()
+	testing.expect_value(t, core.pi_integration_stamp(), stamp_v2)
+	w2 := hc_fake_new(t, {
+		mode  = .Welcome,
+		terms = {hc_fake_term(3, "a\r\n"), hc_fake_term(4, "b\r\n"), hc_fake_term(5, "c\r\n"), hc_fake_term(6, "d\r\n")},
+		tails = {transmute([]u8)string("a\r\n"), transmute([]u8)string("b\r\n"), transmute([]u8)string("c\r\n"), transmute([]u8)string("d\r\n")},
+	})
+	b2 := make(map[u32]core.Held_Start, context.temp_allocator)
+	b2[3] = {kind = .Pi, extras = extras, integration = stamp_v1, origin = .Link, build = old_build}
+	b2[4] = {kind = .Pi, extras = extras, integration = stamp_v2, origin = .Link, build = new_build}
+	b2[5] = {kind = .Pi, extras = extras, integration = stamp_v2, origin = .Version, build = old_build}
+	b2[6] = {kind = .Pi, extras = extras, integration = stamp_v2}
+	text2 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"link-old","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}},{{"pi_session_id":"link-new","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":4}}],"active_tab":0}},{{"pi_session_id":"version-old","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":5}}],"active_tab":0}},{{"pi_session_id":"unknown","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":6}}],"active_tab":0}}]}}`, w2.f.instance, proj, proj, proj, proj, proj, proj, proj, proj, proj)
+	hc_adopt_run(t, &w2.f, text2, b2)
+	tabs := make(map[string]^core.Tab, 4, context.temp_allocator)
+	for &s in state.open_sessions do if !s.home && len(s.tabs) > 0 do tabs[s.pi_session_id] = &s.tabs[0]
+	lo, ln, vo, un := tabs["link-old"], tabs["link-new"], tabs["version-old"], tabs["unknown"]
+	if testing.expect(t, lo != nil && ln != nil && vo != nil && un != nil) {
+		for x in ([]^core.Tab{lo, ln, vo, un}) {testing.expect_value(t, x.status, core.Tab_Status.Running); x.agent = .Idle}
+		testing.expect(t, lo.reload.stale && !lo.reload.integration_stale && !core.reload_outdated(lo) && lo.reload.origin == .Link)
+		testing.expect(t, !ln.reload.stale && !core.reload_outdated(ln))
+		msg, can := core.reload_message(false)
+		testing.expect(t, core.reload_bar_shows() && can && strings.has_prefix(msg, "Deckhand updated — Reload 1 idle tab"), msg)
+		hits += {.Link_Reloads}
+
+		testing.expect(t, !vo.reload.stale && core.reload_outdated(vo) && !un.reload.stale && core.reload_outdated(un))
+		rmsg, rcan := core.reload_message(true)
+		testing.expect(t, core.restart_bar_shows() && rcan && strings.has_prefix(rmsg, "Deckhand updated — Restart 2 idle tabs"), rmsg)
+		hits += {.Version_Restarts}
+
+		s3, f3 := core.socket_tokens_start_of(3)
+		testing.expect(t, f3 && s3.origin == .Link && s3.build == old_build && s3.integration == stamp_v1)
+		keep, unk := core.core_collect_keep()
+		testing.expect(t, unk && len(keep) == 1 && keep[0] == old_build)
+		un.status = .Exited
+		_, unk = core.core_collect_keep()
+		testing.expect(t, !unk)
+
+		names := lo.reload.names
+		lo.reload.names = 12345
+		core.reload_took_integration(lo)
+		testing.expect(t, lo.reload.integration == stamp_v1 && lo.reload.integration_stale)
+		hits += {.Names_Mismatch_Restarts}
+
+		lo.reload.names, lo.reload.integration_stale = names, false
+		core.reload_took_integration(lo)
+		s3, f3 = core.socket_tokens_start_of(3)
+		testing.expect(t, lo.reload.integration == stamp_v2 && lo.reload.build == new_build && f3 && s3.integration == stamp_v2 && s3.build == new_build)
+		hits += {.Restamped_On_Reload}
+	}
+	hc_fake_done(w2)
+
+	// Part C: core_collect_keep guards for unseen kept terminals, held_away, unreachable, and lost.
+	w3 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3, "a\r\n"), hc_fake_term(4, "b\r\n")}, tails = {transmute([]u8)string("a\r\n"), transmute([]u8)string("b\r\n")}})
+	b3 := make(map[u32]core.Held_Start, context.temp_allocator)
+	b3[3] = {kind = .Pi, origin = .Version, build = old_build}
+	hc_adopt_run(t, &w3.f, fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[]}}`, w3.f.instance, proj), b3, clean = false)
+	kept := 0
+	for _, h in core.hc.held do if h.kept do kept += 1
+	keep, unk := core.core_collect_keep()
+	testing.expect(t, kept == 2 && unk && len(keep) == 1 && keep[0] == old_build)
+	core.hc.held[4].eof = true
+	keep, unk = core.core_collect_keep()
+	testing.expect(t, !unk && len(keep) == 1 && keep[0] == old_build)
+	hits += {.Collect_Keep_Kept}
+
+	append(&state.open_sessions, core.Open_Session{id = 76})
+	append(&state.open_sessions[len(state.open_sessions) - 1].tabs, core.Tab{id = 77, kind = core.Shell_Tab{}, held_away = 9})
+	_, unk = core.core_collect_keep(); testing.expect(t, unk, "held_away")
+	state.open_sessions[len(state.open_sessions) - 1].tabs[0].held_away = 0
+	_, unk = core.core_collect_keep(); testing.expect(t, !unk)
+	core.hc.unreachable = true; _, unk = core.core_collect_keep(); testing.expect(t, unk, "unreachable"); core.hc.unreachable = false
+	core.hc.lost = true; _, unk = core.core_collect_keep(); testing.expect(t, unk, "lost"); core.hc.lost = false
+	hc_fake_done(w3)
+	hits += {.Collect_Keep_Guards}
+
+	for hit in Hit do testing.expectf(t, hit in hits, "pi integration witness %v never reached", hit)
+}
+
+// ---- 9. Unclaimed terminal policy & unattached held tabs waiting ----
+
+@(test)
+holder_unclaimed_and_unattached_policy :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Unclaimed_Kept, Unclaimed_Ended_Released, Listed_Mismatch_Released, Unlisted_Kept, Unattached_Waits, Unattached_Direct_Starts}
+	hits: bit_set[Hit]
+	proj := hc_temp_dir(t, "dh-uncl-*")
+
+	// A. --fresh (clean=false): live unclaimed terminal kept with toast, ended unclaimed released.
+	ended := hc_fake_term(7)
+	ended.exit = hw.Exit_Status{code = 0}
+	w1 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3), ended}})
+	toast_clear()
+	hc_adopt_run(t, &w1.f, `{"v":1,"projects":[],"open_sessions":[]}`, nil, clean = false)
+	testing.expect(t, hc_wait_count(&w1.f, .Release, 7))
+	hc_fence_ping(&w1.f)
+	testing.expect(t, core.fake_holder_count(&w1.f, .Release, 3) == 0 && core.fake_holder_count(&w1.f, .Release, 7) == 1 && strings.contains(toast.text, "1 kept session wasn't restored"))
+	sync.lock(&core.hc.mu)
+	testing.expect(t, core.hc.held[3] != nil && core.hc.held[3].kept)
+	sync.unlock(&core.hc.mu)
+	hc_fake_done(w1)
+	hits += {.Unclaimed_Kept, .Unclaimed_Ended_Released}
+
+	// B. Clean restore: listed-but-mismatched terminal released; unlisted terminal kept.
+	w2 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3), hc_fake_term(8)}})
+	b2 := make(map[u32]core.Held_Start, context.temp_allocator)
+	b2[3], b2[8] = {kind = .Pi}, {kind = .Shell}
+	text2 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"bbbb-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":0}}]}}`, w2.f.instance, proj, proj, proj, proj)
+	hc_adopt_run(t, &w2.f, text2, b2)
+	testing.expect(t, hc_wait_count(&w2.f, .Release, 3))
+	hc_fence_ping(&w2.f)
+	testing.expect(t, core.fake_holder_count(&w2.f, .Release, 3) == 1 && core.fake_holder_count(&w2.f, .Release, 8) == 0)
+	hc_fake_done(w2)
+	hits += {.Listed_Mismatch_Released, .Unlisted_Kept}
+
+	// C. Unreachable holder (.Refuse): held tabs wait (not started, held ids preserved), never-held shell starts directly.
+	w3 := hc_fake_new(t, {mode = .Refuse})
+	text3 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"dddd-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}},{{"kind":"shell","title":"a","cwd":"%s","held":4}},{{"kind":"shell","title":"b","cwd":"%s"}}],"active_tab":0}}]}}`, w3.f.instance, proj, proj, proj, proj, proj)
+	hc_adopt_run(t, &w3.f, text3, nil)
+	s3 := &state.open_sessions[len(state.open_sessions) - 1]
+	if testing.expect_value(t, len(s3.tabs), 3) {
+		s3.missing = false
+		core.focus_session(s3.id, {kind = .UI})
+		testing.expect(t, s3.tabs[0].status == .Not_Started && core.term_of(s3.tabs[0].id) == nil && s3.tabs[1].status == .Not_Started)
+		testing.expect_value(t, s3.tabs[2].status, core.Tab_Status.Running)
+		saved := core.workspace_json()
+		testing.expect(t, strings.contains(saved, `"held":3`) && strings.contains(saved, `"held":4`) && strings.contains(saved, fmt.tprintf(`"holder":"%s"`, w3.f.instance)))
+		testing.expect_value(t, core.fake_holder_count(&w3.f, .Spawn), 0)
+		_, _, extra := tab_label(s3, s3.tabs[0])
+		testing.expect(t, strings.contains(extra, "session holder"), extra)
+		if x := core.term_of(s3.tabs[2].id); x != nil do core.pty_kill_group(&x.pty, i32(posix.Signal.SIGKILL))
+		hits += {.Unattached_Waits, .Unattached_Direct_Starts}
+	}
+	hc_fake_done(w3)
+	for hit in Hit do testing.expectf(t, hit in hits, "unclaimed/unattached witness %v never reached", hit)
+}
+
+// ---- 10. Holder loss, recovery (reattach / gone / alive-attach-only / hung stop), and stop identity ----
+
+@(test)
+holder_lost_and_recover_lifecycle :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {
+		Lost_No_Restart, Recover_Reattached, Recover_Old_Run_Gone, Recover_Alive_Attach_Only,
+		Recover_Hung_Stop_Refused, Stop_Identity_Rule, Stop_Non_Holder_Ignored,
+	}
+	hits: bit_set[Hit]
+	proj := hc_temp_dir(t, "dh-rec-*")
+	core.holder_send_timeout = SEND_TIMEOUT_LOST
+
+	// 1. Lost while alive: no restart offered/allowed, workspace keeps held id; then Holder_Recover reattaches same run.
+	w1 := hc_fake_new(t, {mode = .Welcome, no_read = true, terms = {hc_fake_term(3)}, rejoin_output = transmute([]u8)string("back again")})
+	if s, ok := hc_lost_alive_setup(t, &w1.f, proj); ok {
+		tab := &s.tabs[0]
+		testing.expect(t, !core.tab_is_dead(tab))
+		core.restart_if_dead(s, user = true)
+		testing.expect(t, tab.status == .Exited && !core.run_command(core.Pi_Restart{tab_id = tab.id}, {kind = .UI}).ok && tab.status == .Exited)
+		saved := core.workspace_json()
+		testing.expect(t, strings.contains(saved, `"held":3`) && strings.contains(saved, fmt.tprintf(`"holder":"%s"`, w1.f.instance)))
+		v := core.holder_lost_view()
+		testing.expect(t, v.lost && v.alive && !v.stop)
+		hits += {.Lost_No_Restart}
+
+		sync.atomic_store(&w1.f.no_read, false)
+		r := core.run_command(core.Holder_Recover{}, {kind = .UI})
+		testing.expect(t, r.ok && core.hc.on && !sync.atomic_load(&core.hc.lost) && sync.atomic_load(&w1.f.hellos) == 2, r.error)
+		testing.expect(t, tab.status == .Running && core.tab_held_away(tab) == 0)
+		if x := core.term_of(tab.id); testing.expect(t, x != nil) do testing.expect_value(t, x.pty.held, u32(3))
+		for _ in 0 ..< 50 {core.pump_all(); if hc_term_shows(tab.id, "back again") do break; time.sleep(10 * time.Millisecond)}
+		testing.expect(t, hc_term_shows(tab.id, "back again") && !core.holder_lost_view().lost && core.holder_wanted())
+		testing.expect(t, core.fake_holder_count(&w1.f, .Spawn) == 0 && core.fake_holder_count(&w1.f, .Release, 3) == 0)
+		hc_check(t, check_tabs = true)
+		hits += {.Recover_Reattached}
+	}
+	hc_fake_done(w1)
+
+	// 2. Old run gone (another instance answers): tab ends saying why, old hc.released[4] NOT sent to new run, second recover refused.
+	w2 := hc_fake_new(t, {mode = .Welcome, no_read = true, terms = {hc_fake_term(3), hc_fake_term(4)}, rejoin_instance = "another-holder-run"})
+	if s, ok := hc_lost_alive_setup(t, &w2.f, proj); ok {
+		tab := &s.tabs[0]
+		sync.lock(&core.hc.mu); core.hc.released[4] = true; sync.unlock(&core.hc.mu)
+		sync.atomic_store(&w2.f.no_read, false)
+		r := core.run_command(core.Holder_Recover{}, {kind = .UI})
+		testing.expect(t, r.ok && core.hc.on && tab.status == .Exited && core.tab_held_away(tab) == 0 && core.tab_is_dead(tab))
+		testing.expect(t, hc_term_shows(tab.id, "session holder stopped") && core.fake_holder_count(&w2.f, .Spawn) == 0)
+		hc_fence_ping(&w2.f)
+		testing.expect(t, core.fake_holder_count(&w2.f, .Release, 4) == 0 && !core.run_command(core.Holder_Recover{}, {kind = .UI}).ok)
+		hits += {.Recover_Old_Run_Gone}
+	}
+	hc_fake_done(w2)
+
+	// 3. Running holder not accepting (full backlog): attach-only keeps socket, launches no second holder, preserves hc.released[9], offers stop;
+	//    and stop=true refuses non-holder binary leaving state unchanged.
+	w3 := hc_fake_new(t, {mode = .Welcome, no_read = true, terms = {hc_fake_term(3)}})
+	if s, ok := hc_lost_alive_setup(t, &w3.f, proj); ok {
+		tab := &s.tabs[0]
+		sync.atomic_store(&w3.f.stop, true)
+		thread.join(w3.f.th); thread.destroy(w3.f.th); w3.f.th = nil
+		core.sock_close(w3.f.lfd); core.sock_unlink(w3.f.path); w3.f.lfd = -1
+		b := hc_backlog_full(t, w3.f.dir)
+		defer hc_backlog_done(&b)
+		delete(core.hc.path); core.hc.path = strings.clone(b.path)
+		sync.lock(&core.hc.mu); core.hc.released[9] = true; sync.unlock(&core.hc.mu)
+		core.HOLDER_RECHECKS = RECHECKS_NOW
+		r := core.run_command(core.Holder_Recover{}, {kind = .UI})
+		testing.expect(t, !r.ok && strings.contains(r.error, "still isn't answering") && os.exists(b.path))
+		files, _ := os.read_all_directory_by_path(w3.f.dir, context.temp_allocator)
+		for x in files do testing.expectf(t, !core.holder_sock_name_ok(x.name) || x.name == "holder-0000b10c.sock", "extra holder: %s", x.name)
+		v := core.holder_lost_view()
+		testing.expect(t, sync.atomic_load(&core.hc.lost) && v.alive && v.stop)
+		sync.lock(&core.hc.mu); testing.expect(t, core.hc.released[9]); sync.unlock(&core.hc.mu)
+		hits += {.Recover_Alive_Attach_Only}
+
+		msg, btn := holder_bar_text(v)
+		testing.expect(t, strings.contains(btn, "Stop") && strings.contains(btn, "end") && strings.contains(msg, "can't be reached"))
+		rs := core.run_command(core.Holder_Recover{stop = true}, {kind = .UI})
+		testing.expect(t, !rs.ok && strings.contains(rs.error, "not a session holder") && sync.atomic_load(&core.hc.lost) && core.tab_held_away(tab) == 3)
+		testing.expect(t, strings.contains(core.workspace_json(), `"held":3`))
+		hits += {.Recover_Hung_Stop_Refused}
+	}
+	hc_fake_done(w3)
+
+	// 4. holder_stop_ours pure rule + live /bin/sleep child never signalled by holder_stop_pid.
+	ours := core.Lock_Holder{pid = 42, start = 1000, exe = "/x/deckhand-core"}
+	testing.expect(t, core.holder_stop_ours(1000, ours, true) && !core.holder_stop_ours(1000, ours, false) && !core.holder_stop_ours(0, ours, true))
+	reused, other_exe := ours, ours
+	reused.start, other_exe.exe = 2000, "/x/zsh"
+	testing.expect(t, !core.holder_stop_ours(1000, reused, true) && !core.holder_stop_ours(1000, other_exe, true))
+	hits += {.Stop_Identity_Rule}
+
+	pid := posix.fork()
+	if pid == 0 {posix.execv("/bin/sleep", raw_data([]cstring{"/bin/sleep", "30", nil})); posix._exit(1)}
+	if testing.expect(t, pid > 0, "fork") {
+		defer {posix.kill(pid, .SIGKILL); st: c.int; posix.waitpid(pid, &st, {})}
+		for i := 0; i < 5000 && !strings.has_suffix(core.holder_pid_exe(i32(pid)), "/sleep"); i += 1 do time.sleep(time.Millisecond)
+		testing.expect(t, strings.has_suffix(core.holder_pid_exe(i32(pid)), "/sleep"))
+		core.holder_stop_pid(i32(pid), core.holder_pid_start(i32(pid)))
+		st: c.int
+		testing.expect(t, posix.waitpid(pid, &st, {.NOHANG}) == 0, "non-holder child was signalled")
+		hits += {.Stop_Non_Holder_Ignored}
+	}
+
+	for hit in Hit do testing.expectf(t, hit in hits, "recover witness %v never reached", hit)
+}
+
+// ---- 11. Automatic rejoin after holder drop (#108), other-instance refusal, quit & lost RELEASE ----
+
+@(test)
+holder_rejoin_and_drop_resilience :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Rejoined_Same, Rejoin_Other_Refused, Quit_During_Rejoin_Goodbye, Lost_Release_Resent}
+	hits: bit_set[Hit]
+	proj := hc_temp_dir(t, "dh-rej-*")
+
+	// A. #108: holder drops core -> automatic rejoin keeps tab Running, receives output & sends input on conn 2.
+	w1 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, rejoin_output = transmute([]u8)string("after the drop")})
+	b1 := make(map[u32]core.Held_Start, context.temp_allocator)
+	b1[3] = {kind = .Pi}
+	hc_adopt_run(t, &w1.f, fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"eeee-1","cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi","held":3}}],"active_tab":0}}]}}`, w1.f.instance, proj, proj, proj), b1)
+	s1 := &state.open_sessions[len(state.open_sessions) - 1]
+	s1.missing = false
+	tab := &s1.tabs[0]
+	if testing.expect_value(t, tab.status, core.Tab_Status.Running) {
+		sync.atomic_store(&w1.f.drop, true)
+		rejoined := false
+		for _ in 0 ..< 300 {
+			core.pump_all()
+			if sync.atomic_load(&w1.f.hellos) >= 2 && hc_term_shows(tab.id, "after the drop") {rejoined = true; break}
+			time.sleep(10 * time.Millisecond)
+		}
+		testing.expect(t, rejoined && !sync.atomic_load(&core.hc.lost) && core.hc.on && tab.status == .Running && core.tab_held_away(tab) == 0 && !core.holder_term_lost(3))
+		core.holder_input(3, transmute([]u8)string("typed after"))
+		hc_expect_rejoined_terminal(t, &w1.f, "typed after")
+		testing.expect(t, core.fake_holder_count(&w1.f, .Spawn) == 0 && core.fake_holder_count(&w1.f, .Release) == 0)
+		hc_check(t, check_tabs = true)
+		hits += {.Rejoined_Same}
+	}
+	hc_fake_done(w1)
+
+	// B. Rejoin refuses a WELCOME from a different holder instance.
+	w2 := hc_fake_new(t, {mode = .Welcome, rejoin_instance = "another-holder-run", terms = {hc_fake_term(3)}, rejoin_output = transmute([]u8)string("not ours")})
+	if testing.expect(t, core.holder_wanted()) {
+		sync.atomic_store(&w2.f.drop, true)
+		testing.expect(t, core.wait_until(3000, proc() -> bool {return sync.atomic_load(&core.hc.lost)}) && sync.atomic_load(&w2.f.hellos) == 2)
+		sync.lock(&core.hc.mu)
+		h := core.hc.held[3]
+		testing.expect(t, h != nil && h.lost && !strings.contains(string(h.buf[:]), "not ours"))
+		sync.unlock(&core.hc.mu)
+		testing.expect_value(t, core.fake_holder_count(&w2.f, .Spawn), 0)
+		hits += {.Rejoin_Other_Refused}
+	}
+	hc_fake_done(w2)
+
+	// C. Quit while rejoining waits for relisten/reattach and sends GOODBYE{shutdown} on conn 2.
+	w3 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, relisten_delay = 80 * time.Millisecond})
+	if testing.expect(t, core.holder_wanted()) {
+		sync.atomic_store(&w3.f.drop, true)
+		if testing.expect(t, core.wait_until(2000, proc() -> bool {return sync.atomic_load(&core.hc.rejoining)})) {
+			core.holder_shutdown()
+			said := false
+			for _ in 0 ..< 200 {
+				for g in core.fake_holder_got(&w3.f) do if g.kind == .Goodbye && g.mode == "shutdown" && g.conn == 2 do said = true
+				if said do break
+				time.sleep(10 * time.Millisecond)
+			}
+			testing.expect(t, said, "GOODBYE{shutdown} did not reach conn 2")
+			hits += {.Quit_During_Rejoin_Goodbye}
+		}
+	}
+	hc_fake_done(w3)
+
+	// D. Unread RELEASE lost in a drop is resent on conn 2; still-held terminal 4 is not released.
+	w4 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3), hc_fake_term(4)}})
+	if testing.expect(t, core.holder_wanted()) {
+		sync.atomic_store(&w4.f.deaf, true)
+		core.holder_release(3)
+		sync.atomic_store(&w4.f.drop, true)
+		again := false
+		for _ in 0 ..< 300 {
+			for g in core.fake_holder_got(&w4.f) do if g.kind == .Release && g.terminal == 3 && g.conn == 2 do again = true
+			if again do break
+			time.sleep(10 * time.Millisecond)
+		}
+		testing.expect(t, again && core.fake_holder_count(&w4.f, .Release, 4) == 0 && !sync.atomic_load(&core.hc.lost))
+		hits += {.Lost_Release_Resent}
+	}
+	hc_fake_done(w4)
+	for hit in Hit do testing.expectf(t, hit in hits, "rejoin witness %v never reached", hit)
+}
+
+// ---- 12. Upgrade lifecycle, release-wait, loss cleanup, mid-upgrade quiesce, and once-per-run notices ----
+
+@(test)
+holder_upgrade_lifecycle_and_quiesce :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {
+		Frames_Behind_Tails, Drop_Waits_For_Release, Lost_Clears_Pending, Spawn_Fails_Fast,
+		Upgrading_Told_Once, Goodbye_Leaves_Crash_Style, Goodbye_After_Pending, Rev1_Unavailable_Once,
+	}
+	hits: bit_set[Hit]
+
+	// A. Reattach processes OUTPUT + EXITED that arrived in the same write behind TAILs.
+	w1 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3, "x")}, tails = {transmute([]u8)string("x")}, upgrade_output = transmute([]u8)string("after the upgrade")})
+	if testing.expect(t, core.holder_wanted()) {
+		r := core.holder_upgrade("/fake/deckhand-core")
+		defer delete(r.error)
+		testing.expect(t, r.ok, r.error)
+		done := core.wait_until(1000, proc() -> bool {
+			sync.lock(&core.hc.mu); defer sync.unlock(&core.hc.mu)
+			h := core.hc.held[3]
+			return h != nil && h.eof && strings.contains(string(h.buf[:]), "after the upgrade")
+		})
+		sync.lock(&core.hc.mu)
+		h := core.hc.held[3]
+		testing.expect(t, done && h != nil && h.exit == core.Exit_Info{known = true, code = 7})
+		sync.unlock(&core.hc.mu)
+		hits += {.Frames_Behind_Tails}
+	}
+	hc_fake_done(w1)
+
+	// B. Upgrade answered by drop waits for upgrade_release before returning, so immediate second upgrade is never refused as "already running".
+	w2 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, upgrade_drops = true})
+	if testing.expect(t, core.holder_wanted()) {
+		when ODIN_TEST do core.holder_test_before_upgrade_release = proc() {time.sleep(30 * time.Millisecond)}
+		r1 := core.holder_upgrade("/fake/deckhand-core")
+		defer delete(r1.error)
+		testing.expect(t, !r1.ok && strings.contains(r1.error, "nothing was upgraded") && !core.holder_upgrading() && core.holder_wanted())
+		r2 := core.holder_upgrade("/fake/deckhand-core")
+		defer delete(r2.error)
+		testing.expect(t, !r2.ok && strings.contains(r2.error, "nothing was upgraded") && !core.holder_upgrading() && core.fake_holder_count(&w2.f, .Upgrade) == 2)
+		when ODIN_TEST do core.holder_test_before_upgrade_release = nil
+		hits += {.Drop_Waits_For_Release}
+	}
+	hc_fake_done(w2)
+
+	// C. Losing holder during upgrade reports lost, clears upgrading, and drops pending frames without sending them.
+	w3 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, upgrade_drops = true, rejoin_instance = "another-holder-run"})
+	if testing.expect(t, core.holder_wanted()) {
+		rel := make([dynamic]u8, context.temp_allocator)
+		hw.encode(&rel, .Release, 9, hw.Empty{})
+		sync.lock(&core.hc.wmu); append(&core.hc.pending, ..rel[:]); sync.unlock(&core.hc.wmu)
+		r := core.holder_upgrade("/fake/deckhand-core")
+		defer delete(r.error)
+		sync.lock(&core.hc.wmu); plen := len(core.hc.pending); sync.unlock(&core.hc.wmu)
+		testing.expect(t, r.lost && !r.ok && !core.holder_upgrading() && plen == 0 && core.fake_holder_count(&w3.f, .Release, 9) == 0)
+		hits += {.Lost_Clears_Pending}
+	}
+	hc_fake_done(w3)
+
+	// D. Mid-upgrade guards: spawn fails fast, upgrading toast shown once, goodbye waits then leaves crash-style.
+	w4 := hc_fake_new(t, {mode = .Welcome})
+	if testing.expect(t, core.holder_wanted()) {
+		sync.lock(&core.hc.wmu); core.hc.upgrading = true; sync.unlock(&core.hc.wmu)
+		start := time.tick_now()
+		_, sok := core.holder_spawn({"/bin/sh"}, "/", {"PATH=/usr/bin:/bin"}, 80, 24, 640, 384)
+		sync.lock(&core.hc.wmu); qlen := len(core.hc.pending); sync.unlock(&core.hc.wmu)
+		testing.expect(t, !sok && time.tick_since(start) < time.Second && qlen == 0)
+		hits += {.Spawn_Fails_Fast}
+
+		toast_clear()
+		testing.expect(t, !core.holder_wanted() && strings.contains(toast.text, "upgrad"))
+		toast_clear()
+		testing.expect(t, !core.holder_wanted() && toast.text == "")
+		hits += {.Upgrading_Told_Once}
+
+		core.holder_quit_upgrade_wait = 60 * time.Millisecond
+		@(static) pumped: int
+		pumped = 0
+		start = time.tick_now()
+		sent := core.holder_goodbye("handover", proc(_: rawptr) {pumped += 1})
+		testing.expect(t, !sent && time.tick_since(start) < 2 * time.Second && core.hc.handed && core.hc.handover && pumped > 0)
+		time.sleep(30 * time.Millisecond)
+		testing.expect_value(t, core.fake_holder_count(&w4.f, .Goodbye), 0)
+		sync.lock(&core.hc.wmu); core.hc.upgrading = false; sync.unlock(&core.hc.wmu)
+		hits += {.Goodbye_Leaves_Crash_Style}
+	}
+	hc_fake_done(w4)
+
+	// E. GOODBYE waits for upgrade_release to flush queued RELEASE before sending GOODBYE.
+	w5 := hc_fake_new(t, {mode = .Welcome})
+	if testing.expect(t, core.holder_wanted()) {
+		core.holder_quit_upgrade_wait = core.HOLDER_WAIT
+		rel := make([dynamic]u8, context.temp_allocator)
+		hw.encode(&rel, .Release, 9, hw.Empty{})
+		sync.lock(&core.hc.wmu); core.hc.upgrading = true; append(&core.hc.pending, ..rel[:]); sync.unlock(&core.hc.wmu)
+		sync.lock(&core.hc.mu); core.hc.up_done = true; sync.unlock(&core.hc.mu)
+		th := thread.create_and_start(proc() {time.sleep(30 * time.Millisecond); core.upgrade_release()})
+		defer thread.destroy(th)
+		testing.expect(t, core.holder_goodbye("shutdown"))
+		thread.join(th)
+		testing.expect(t, hc_wait_count(&w5.f, .Goodbye))
+		ri, gi := -1, -1
+		for g, i in core.fake_holder_got(&w5.f) {
+			if g.kind == .Release && g.terminal == 9 && ri < 0 do ri = i
+			if g.kind == .Goodbye && gi < 0 do gi = i
+		}
+		testing.expectf(t, ri >= 0 && gi > ri, "RELEASE at %d, GOODBYE at %d", ri, gi)
+		hits += {.Goodbye_After_Pending}
+	}
+	hc_fake_done(w5)
+
+	// F. Rev-1 holder upgrade unavailable notice shown once as non-error without starting upgrade.
 	core.holder_client_forget()
-	defer core.holder_client_forget()
 	core.hc.on, core.hc.adopt_done, core.hc.holder_rev = true, true, 1
 	toast_clear()
 	core.holder_upgrade_tick()
-	testing.expect(t, strings.contains(toast.text, "can't be updated in place"), toast.text)
-	testing.expect(t, !toast.err, "shown as an error")
-	testing.expect(t, !core.hc.upgrading, "an upgrade started for a rev-1 holder")
+	testing.expect(t, strings.contains(toast.text, "can't be updated in place") && !toast.err && !core.hc.upgrading)
 	toast_clear()
 	core.holder_upgrade_tick()
 	testing.expect_value(t, toast.text, "")
+	core.holder_client_forget()
+	hits += {.Rev1_Unavailable_Once}
+
+	for hit in Hit do testing.expectf(t, hit in hits, "upgrade lifecycle witness %v never reached", hit)
 }
 
-// hc.rx lives as long as the connection and the reader thread appends to it: its buffer is the
-// heap's whatever allocator holder_client_start's caller has (the app switches context.allocator
-// to temp in places; a temp buffer would be freed under the reader by the next free_all).
+// ---- 13. Deterministic upgrade/rejoin concurrency race matrix ----
+
 @(test)
-holder_rx_on_the_heap :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	// the heap underneath (what the caller's allocations are freed with later), but not the heap's
-	// procedure, so a buffer that adopted the caller's allocator shows
-	forward :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
-		return runtime.heap_allocator_proc(data, mode, size, alignment, old_memory, old_size, loc)
+holder_upgrade_rejoin_concurrency_races :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Race_Epipe_Rejoin, Race_Rejoin_Refuses_Upgrade, Race_Wmu_Held_Pending_Safe, Race_Half_Close_Reattach}
+	hits: bit_set[Hit]
+
+	// Race 1: UPGRADE gets EPIPE while reader pauses after EOF; both settle, holder rejoins, !both_seen.
+	{
+		w := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}})
+		hc_race = {pause_reader = true, pause_upgrade_fail = true, fake = &w.f}
+		when ODIN_TEST {
+			core.holder_test_after_reader_drop = proc() {
+				hc_race_check_mutex()
+				if sync.atomic_load(&hc_race.pause_reader) {
+					sync.atomic_store(&hc_race.pause_reader, false)
+					sync.sema_post(&hc_race.reader_at_drop)
+					sync.sema_wait(&hc_race.release_reader)
+				}
+				hc_race_check_mutex()
+			}
+			core.holder_test_after_upgrade_send = proc(sent: bool) {
+				hc_race_check_mutex()
+				if !sent && sync.atomic_load(&hc_race.pause_upgrade_fail) {
+					sync.atomic_store(&hc_race.pause_upgrade_fail, false)
+					sync.sema_post(&hc_race.upgrade_after_send)
+					sync.sema_wait(&hc_race.release_upgrade)
+				}
+				hc_race_check_mutex()
+			}
+			core.holder_test_after_connect_close = proc() {hc_race_check_mutex(); sync.atomic_store(&hc_race.connect_closed, true)}
+		}
+		if testing.expect(t, core.holder_wanted()) {
+			sync.atomic_store(&w.f.drop, true)
+			if testing.expect(t, sync.sema_wait_with_timeout(&hc_race.reader_at_drop, 3 * time.Second)) {
+				res: core.Holder_Upgrade_Result
+				th := thread.create_and_start_with_poly_data(&res, hc_race_upgrade_worker)
+				ok_send := testing.expect(t, sync.sema_wait_with_timeout(&hc_race.upgrade_after_send, 3 * time.Second))
+				hc_race_unblock()
+				thread.join(th); thread.destroy(th)
+				defer delete(res.error)
+				if ok_send {
+					testing.expect(t, core.wait_until(3000, proc() -> bool {
+						return sync.atomic_load(&core.hc.lost) || (sync.atomic_load(&hc_race.connect_closed) && !sync.atomic_load(&core.hc.rejoining) && core.hc.on && sync.atomic_load(&hc_race.fake.hellos) >= 2)
+					}))
+					testing.expect(t, !res.ok && !res.lost && strings.contains(res.error, "cannot send UPGRADE") && core.hc.on && !sync.atomic_load(&core.hc.lost) && !core.holder_upgrading() && !sync.atomic_load(&core.hc.rejoining) && !sync.atomic_load(&hc_race.both_seen))
+					core.holder_input(3, transmute([]u8)string("after-r1"))
+					hc_expect_rejoined_terminal(t, &w.f, "after-r1")
+					hits += {.Race_Epipe_Rejoin}
+				}
+			}
+		}
+		hc_race_unblock(); hc_race_hooks_clear(); hc_fake_done(w)
 	}
-	context.allocator = runtime.Allocator{forward, nil}
-	ok := core.holder_client_start()
-	context.allocator = runtime.heap_allocator()
-	testing.expect(t, ok, "not attached")
-	testing.expect(t, core.hc.rx.buf.allocator.procedure == runtime.heap_allocator_proc, "hc.rx took the caller's allocator")
-}
 
-
-// ---- #135: is a held shell tab at its prompt? ----
-
-@(private = "file")
-FG_UNKNOWN :: "this tab's state is not known yet (the session holder has not answered); try again in a moment"
-@(private = "file")
-FG_BUSY :: "a program is running in this tab; control callers type only at a shell prompt"
-
-@(private = "file")
-fg_held :: proc(id: u32) -> ^core.Held {
-	sync.lock(&core.hc.mu)
-	defer sync.unlock(&core.hc.mu)
-	return core.hc.held[id]
-}
-
-// A session with a held shell tab (term 3) and a held Log in… tab (term 4, started as a command:
-// tokens.json says so), adopted from the fake.
-@(private = "file")
-fg_adopt :: proc(t: ^testing.T, f: ^core.Fake_Holder, proj: string) -> ^core.Open_Session {
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Shell}
-	binds[4] = {kind = .Shell, command = true}
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"ffff-nopi","no_file":true,"cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}},{{"kind":"shell","title":"Log in to x","cwd":"%s","held":4}}],"active_tab":1}}]}}`, f.instance, proj, proj, proj, proj, proj)
-	adopt_run(t, f, text, binds)
-	s := &state.open_sessions[len(state.open_sessions) - 1]
-	testing.expect(t, len(s.tabs) == 3 && s.tabs[1].status == .Running && s.tabs[2].status == .Running, "adopted")
-	return s
-}
-
-@(private = "file")
-fg_unhold :: proc(s: ^core.Open_Session) {
-	for tab in s.tabs do if x := core.term_of(tab.id); x != nil do x.pty.held, x.running = 0, false // never a RELEASE from a test
-}
-
-// Set (atomic) when fg_asked_locked gave up without seeing the question: the helper then acted
-// before the check asked, so what the test checks did not happen. The test fails on it.
-@(private = "file")
-fg_unasked: bool
-
-// Takes hc.mu once the check under way has asked: its FOREGROUND for terminal 3 is out and it
-// waits for the answer on hc.cond (hc.mu free). Polls for at most 5 s (an upper bound, not a
-// timing requirement); past it, fg_unasked says so.
-@(private = "file")
-fg_asked_locked :: proc() {
-	sync.lock(&core.hc.mu)
-	for i := 0; i < 5000 && !core.hc.held[3].fg_out; i += 1 {
-		sync.unlock(&core.hc.mu)
-		time.sleep(time.Millisecond)
-		sync.lock(&core.hc.mu)
+	// Race 2: Reader paused inside rejoin after closing dead fd; concurrent holder_upgrade refused "reattaching", 0 UPGRADE sent.
+	{
+		w := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}})
+		hc_race = {pause_connect_close = true, fake = &w.f}
+		when ODIN_TEST {
+			core.holder_test_after_connect_close = proc() {
+				hc_race_check_mutex()
+				if sync.atomic_load(&hc_race.pause_connect_close) {
+					sync.atomic_store(&hc_race.pause_connect_close, false)
+					sync.sema_post(&hc_race.rejoin_fd_closed)
+					sync.sema_wait(&hc_race.release_rejoin_conn)
+				}
+				hc_race_check_mutex()
+			}
+		}
+		if testing.expect(t, core.holder_wanted()) {
+			sync.atomic_store(&w.f.drop, true)
+			if testing.expect(t, sync.sema_wait_with_timeout(&hc_race.rejoin_fd_closed, 3 * time.Second)) {
+				r2 := core.holder_upgrade("/fake/deckhand-core")
+				defer delete(r2.error)
+				hc_race_check_mutex()
+				sync.sema_post(&hc_race.release_rejoin_conn)
+				testing.expect(t, !r2.ok && !r2.lost && strings.contains(r2.error, "reattaching") && !core.holder_upgrading())
+				testing.expect(t, core.wait_until(3000, proc() -> bool {
+					return sync.atomic_load(&core.hc.lost) || (!sync.atomic_load(&core.hc.rejoining) && core.hc.on && sync.atomic_load(&hc_race.fake.hellos) >= 2)
+				}))
+				testing.expect(t, core.hc.on && !sync.atomic_load(&core.hc.lost) && !sync.atomic_load(&hc_race.both_seen) && core.fake_holder_count(&w.f, .Upgrade) == 0)
+				core.holder_input(3, transmute([]u8)string("after-r2"))
+				hc_expect_rejoined_terminal(t, &w.f, "after-r2")
+				hits += {.Race_Rejoin_Refuses_Upgrade}
+			}
+		}
+		hc_race_unblock(); hc_race_hooks_clear(); hc_fake_done(w)
 	}
-	if !core.hc.held[3].fg_out do sync.atomic_store(&fg_unasked, true)
+
+	// Race 3: Failed UPGRADE write holds hc.wmu until upgrade_release_locked finishes, protecting pending frames queued during rejoin.
+	{
+		w := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}})
+		hc_race = {pause_reader = true, pause_upgrade_fail = true, pause_connect_close = true, fake = &w.f}
+		when ODIN_TEST {
+			core.holder_test_after_reader_drop = proc() {
+				hc_race_check_mutex()
+				if sync.atomic_load(&hc_race.pause_reader) {sync.atomic_store(&hc_race.pause_reader, false); sync.sema_post(&hc_race.reader_at_drop); sync.sema_wait(&hc_race.release_reader)}
+				hc_race_check_mutex()
+			}
+			core.holder_test_after_upgrade_send = proc(sent: bool) {
+				hc_race_check_mutex()
+				if !sent && sync.atomic_load(&hc_race.pause_upgrade_fail) {sync.atomic_store(&hc_race.pause_upgrade_fail, false); sync.sema_post(&hc_race.upgrade_after_send); sync.sema_wait(&hc_race.release_upgrade)}
+				hc_race_check_mutex()
+			}
+			core.holder_test_after_connect_close = proc() {
+				hc_race_check_mutex()
+				if sync.atomic_load(&hc_race.pause_connect_close) {sync.atomic_store(&hc_race.pause_connect_close, false); sync.sema_post(&hc_race.rejoin_fd_closed); sync.sema_wait(&hc_race.release_rejoin_conn)}
+				hc_race_check_mutex()
+			}
+		}
+		if testing.expect(t, core.holder_wanted()) {
+			sync.atomic_store(&w.f.drop, true)
+			if testing.expect(t, sync.sema_wait_with_timeout(&hc_race.reader_at_drop, 3 * time.Second)) {
+				res: core.Holder_Upgrade_Result
+				th := thread.create_and_start_with_poly_data(&res, hc_race_upgrade_worker)
+				if testing.expect(t, sync.sema_wait_with_timeout(&hc_race.upgrade_after_send, 3 * time.Second)) {
+					wmu_released_early := sync.try_lock(&core.hc.wmu)
+					if wmu_released_early do sync.unlock(&core.hc.wmu)
+					sync.sema_post(&hc_race.release_reader)
+					if wmu_released_early {
+						if sync.sema_wait_with_timeout(&hc_race.rejoin_fd_closed, 3 * time.Second) do core.holder_input(3, transmute([]u8)string("queued-during-rejoin"))
+						sync.sema_post(&hc_race.release_upgrade)
+						thread.join(th); thread.destroy(th)
+						sync.sema_post(&hc_race.release_rejoin_conn)
+					} else {
+						sync.sema_post(&hc_race.release_upgrade)
+						thread.join(th); thread.destroy(th)
+						if testing.expect(t, sync.sema_wait_with_timeout(&hc_race.rejoin_fd_closed, 3 * time.Second)) {
+							core.holder_input(3, transmute([]u8)string("queued-during-rejoin"))
+						}
+						sync.sema_post(&hc_race.release_rejoin_conn)
+					}
+					defer delete(res.error)
+					testing.expect(t, !wmu_released_early && !sync.atomic_load(&hc_race.both_seen))
+					testing.expect(t, core.wait_until(3000, proc() -> bool {
+						return sync.atomic_load(&core.hc.lost) || (!sync.atomic_load(&core.hc.rejoining) && core.hc.on && sync.atomic_load(&hc_race.fake.hellos) >= 2)
+					}))
+					testing.expect(t, !sync.atomic_load(&core.hc.lost) && !core.holder_upgrading())
+					hc_expect_rejoined_terminal(t, &w.f, "queued-during-rejoin")
+					hits += {.Race_Wmu_Held_Pending_Safe}
+				} else {
+					hc_race_unblock(); thread.join(th); thread.destroy(th); delete(res.error)
+				}
+			}
+		}
+		hc_race_unblock(); hc_race_hooks_clear(); hc_fake_done(w)
+	}
+
+	// Race 4: Half-closed peer lets UPGRADE write succeed while reader sees EOF -> takes holder_reattach cleanly.
+	{
+		w := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, drop_half_close = true})
+		hc_race = {pause_reader = true, fake = &w.f}
+		when ODIN_TEST {
+			core.holder_test_after_reader_drop = proc() {
+				if sync.atomic_load(&hc_race.pause_reader) {sync.atomic_store(&hc_race.pause_reader, false); sync.sema_post(&hc_race.reader_at_drop); sync.sema_wait(&hc_race.release_reader)}
+			}
+			core.holder_test_after_upgrade_send = proc(sent: bool) {if sent do sync.sema_post(&hc_race.upgrade_after_send)}
+			core.holder_test_before_upgrade_release = proc() {sync.atomic_store(&hc_race.reattached, true)}
+		}
+		if testing.expect(t, core.holder_wanted()) {
+			sync.atomic_store(&w.f.drop, true)
+			if testing.expect(t, sync.sema_wait_with_timeout(&hc_race.reader_at_drop, 3 * time.Second)) {
+				res: core.Holder_Upgrade_Result
+				th := thread.create_and_start_with_poly_data(&res, hc_race_upgrade_worker)
+				ok_send := testing.expect(t, sync.sema_wait_with_timeout(&hc_race.upgrade_after_send, 3 * time.Second))
+				sync.sema_post(&hc_race.release_reader)
+				thread.join(th); thread.destroy(th)
+				defer delete(res.error)
+				if ok_send {
+					testing.expect(t, sync.atomic_load(&hc_race.reattached) && !res.ok && !res.lost && !res.timed_out && strings.contains(res.error, "nothing was upgraded"))
+					testing.expect(t, !core.holder_upgrading() && !sync.atomic_load(&core.hc.rejoining) && core.hc.on && !sync.atomic_load(&core.hc.lost))
+					core.holder_input(3, transmute([]u8)string("after-r4"))
+					hc_expect_rejoined_terminal(t, &w.f, "after-r4")
+					hits += {.Race_Half_Close_Reattach}
+				}
+			}
+		}
+		hc_race_unblock(); hc_race_hooks_clear(); hc_fake_done(w)
+	}
+
+	for hit in Hit do testing.expectf(t, hit in hits, "concurrency race witness %v never reached", hit)
 }
 
-@(private = "file")
-reattach_soon :: proc() {
-	fg_asked_locked()
-	core.hc.epoch += 1 // as holder_reattach_on
-	for _, h in core.hc.held do h.fg_out = false
-	sync.cond_broadcast(&core.hc.cond)
-	sync.unlock(&core.hc.mu)
-}
+// ---- 14. Shell foreground busy check (#135), full socket non-blocking, and missing-record fail-closed ----
 
-@(private = "file")
-answer_late :: proc() {
-	fg_asked_locked()
-	h := core.hc.held[3]
-	h.fg, h.fg_out = i32(os.get_pid()), false // "at the prompt", taken in now
-	sync.cond_broadcast(&core.hc.cond)
-	time.sleep(250 * time.Millisecond) // the waiter gets hc.mu back past its deadline
-	sync.unlock(&core.hc.mu)
-}
-
-// A close under auto and a control send_text ask the holder each time and take only the answer to
-// that question, on the same connection, within one 200 ms deadline: no answer, a late one (to an
-// earlier question, saying "at the prompt"), a reattach meanwhile, a lost holder: not idle (close
-// asks, control is refused). A Log in… tab (ssh in place) stays busy after an adoption. Only an
-// exit the holder reported ends it.
 @(test)
 holder_shell_busy_check :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	pid := i64(os.get_pid()) // the shell's own group: at its prompt
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, ""), fake_term(4, "")}, fg_pgid = pid}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	s := fg_adopt(t, &f, proj)
-	if len(s.tabs) != 3 do return
-	defer fg_unhold(s)
-	sh, login := s.tabs[1].id, s.tabs[2].id
+	context.allocator = hc_begin(t)
+	Hit :: enum {
+		Login_Busy, Prompt_Idle, Timeout_Unknown, Fg_Busy, Reattach_Unknown, Late_Unknown,
+		Multi_Shared_Deadline, Lost_Unknown, Exited_Idle, Full_Socket_Fast, No_Record_Fail_Closed,
+	}
+	hits: bit_set[Hit]
+	proj := hc_temp_dir(t, "dh-fg-*")
+	pid := i64(os.get_pid())
 	send :: proc(tab: u64) -> string {return core.run_command(core.Send_Text{tab_id = tab, text = "y"}, {kind = .Control}).error}
 
-	// Log in…'s ssh (adopted: tokens.json said it was a command) is never at a prompt, and its
-	// record still says so for the next relaunch; the shell's record (no key: 0.4.0's) is a shell
-	testing.expect(t, core.close_needs_confirm(s.tabs[2]), "login: closing asks")
-	testing.expect_value(t, send(login), FG_BUSY)
-	st4, _ := core.socket_tokens_start_of(4)
-	st3, _ := core.socket_tokens_start_of(3)
-	testing.expect(t, st4.command && !st3.command, "the records after the adoption")
+	// Part A: Full FOREGROUND state machine (login command, idle, timeout, busy, reattach, late, 8-term deadline, lost, exited).
+	w1 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3), hc_fake_term(4)}, fg_pgid = pid})
+	s1 := hc_fg_adopt(t, &w1.f, proj)
+	if len(s1.tabs) == 3 {
+		sh, login := s1.tabs[1].id, s1.tabs[2].id
+		st4, _ := core.socket_tokens_start_of(4)
+		st3, _ := core.socket_tokens_start_of(3)
+		testing.expect(t, core.close_needs_confirm(s1.tabs[2]) && send(login) == FG_BUSY && st4.command && !st3.command)
+		hits += {.Login_Busy}
 
-	// at the prompt: both go through
-	testing.expect(t, !core.close_needs_confirm(s.tabs[1]), "at the prompt: closes")
-	testing.expect_value(t, send(sh), "")
+		testing.expect(t, !core.close_needs_confirm(s1.tabs[1]) && send(sh) == "")
+		hits += {.Prompt_Idle}
 
-	// no answer in time: closing asks, control is refused
-	sync.atomic_store(&f.fg_pgid, 0)
-	testing.expect(t, core.close_needs_confirm(s.tabs[1]), "no answer: closing asks")
-	testing.expect_value(t, send(sh), FG_UNKNOWN)
+		sync.atomic_store(&w1.f.fg_pgid, 0)
+		testing.expect(t, core.close_needs_confirm(s1.tabs[1]) && send(sh) == FG_UNKNOWN)
+		hits += {.Timeout_Unknown}
 
-	// ssh started: the late answer to the earlier question ("at the prompt") is not this check's
-	sync.atomic_store(&f.fg_pgid, 424242)
-	testing.expect(t, core.close_needs_confirm(s.tabs[1]), "busy: closing asks")
-	testing.expect_value(t, send(sh), FG_BUSY)
+		sync.atomic_store(&w1.f.fg_pgid, 424242)
+		testing.expect(t, core.close_needs_confirm(s1.tabs[1]) && send(sh) == FG_BUSY)
+		hits += {.Fg_Busy}
 
-	// a reattach while a check waits: unknown, never the old connection's "at the prompt"
-	sync.atomic_store(&f.fg_pgid, pid)
-	testing.expect(t, !core.close_needs_confirm(s.tabs[1]), "at the prompt again")
-	sync.atomic_store(&f.fg_pgid, 0)
-	sync.atomic_store(&fg_unasked, false)
-	th := thread.create_and_start(reattach_soon)
-	x := core.term_of(sh)
-	testing.expect_value(t, core.pty_foreground(&x.pty), core.Foreground.Unknown)
-	thread.join(th)
-	thread.destroy(th)
-	testing.expect(t, !sync.atomic_load(&fg_unasked), "the reattach came before the check's FOREGROUND was seen")
+		sync.atomic_store(&w1.f.fg_pgid, pid)
+		testing.expect(t, !core.close_needs_confirm(s1.tabs[1]))
+		sync.atomic_store(&w1.f.fg_pgid, 0)
+		sync.atomic_store(&hc_fg_unasked, false)
+		th := thread.create_and_start(hc_fg_reattach_soon)
+		x := core.term_of(sh)
+		testing.expect_value(t, core.pty_foreground(&x.pty), core.Foreground.Unknown)
+		thread.join(th); thread.destroy(th)
+		testing.expect(t, !sync.atomic_load(&hc_fg_unasked))
+		hits += {.Reattach_Unknown}
 
-	// an answer taken in only after the deadline does not count
-	sync.atomic_store(&fg_unasked, false)
-	th = thread.create_and_start(answer_late)
-	testing.expect_value(t, core.pty_foreground(&x.pty), core.Foreground.Unknown)
-	thread.join(th)
-	thread.destroy(th)
-	testing.expect(t, !sync.atomic_load(&fg_unasked), "the late answer came before the check's FOREGROUND was seen")
+		sync.atomic_store(&hc_fg_unasked, false)
+		th = thread.create_and_start(hc_fg_answer_late)
+		testing.expect_value(t, core.pty_foreground(&x.pty), core.Foreground.Unknown)
+		thread.join(th); thread.destroy(th)
+		testing.expect(t, !sync.atomic_load(&hc_fg_unasked))
+		hits += {.Late_Unknown}
 
-	// a session's close: many unanswered terminals, one deadline (not 200 ms each)
-	ids := make([dynamic]u32, context.temp_allocator)
-	pids := make([dynamic]i32, context.temp_allocator)
-	for _ in 0 ..< 8 {
-		p, ok := core.holder_spawn({"/bin/sh"}, "/", {"PATH=/usr/bin:/bin"}, 80, 24, 640, 384)
-		testing.expect(t, ok, "spawned")
-		append(&ids, p.held)
-		append(&pids, p.pid)
+		ids := make([dynamic]u32, context.temp_allocator)
+		pids := make([dynamic]i32, context.temp_allocator)
+		for _ in 0 ..< 8 {
+			p, ok := core.holder_spawn({"/bin/sh"}, "/", {"PATH=/usr/bin:/bin"}, 80, 24, 640, 384)
+			testing.expect(t, ok)
+			append(&ids, p.held); append(&pids, p.pid)
+		}
+		start := time.tick_now()
+		testing.expect(t, core.holder_foreground_check(ids[:], pids[:]) == .Unknown && time.tick_since(start) < time.Second)
+		hits += {.Multi_Shared_Deadline}
+
+		sync.lock(&core.hc.mu); h3 := core.hc.held[3]; h3.eof, h3.lost = true, true; sync.unlock(&core.hc.mu)
+		testing.expect(t, core.close_needs_confirm(s1.tabs[1]) && send(sh) == FG_UNKNOWN)
+		hits += {.Lost_Unknown}
+
+		sync.lock(&core.hc.mu); h3.lost = false; sync.unlock(&core.hc.mu)
+		testing.expect(t, core.pty_foreground(&x.pty) == .Idle && !core.close_needs_confirm(s1.tabs[1]))
+		hits += {.Exited_Idle}
 	}
-	start := time.tick_now()
-	testing.expect_value(t, core.holder_foreground_check(ids[:], pids[:]), core.Foreground.Unknown)
-	took := time.tick_since(start)
-	testing.expectf(t, took < 1 * time.Second, "8 unanswered took %v", took)
+	hc_fake_done(w1)
 
-	// the holder went away (EOF without an exit): it may run on, so not idle
-	h := fg_held(3)
-	sync.lock(&core.hc.mu)
-	h.eof, h.lost = true, true
-	sync.unlock(&core.hc.mu)
-	testing.expect(t, core.close_needs_confirm(s.tabs[1]), "lost: closing asks")
-	testing.expect_value(t, send(sh), FG_UNKNOWN)
+	// Part B: Full socket returns Unknown immediately without blocking or marking stuck.
+	w2 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3), hc_fake_term(4)}, fg_pgid = pid, no_read = true})
+	core.holder_send_timeout = 200 * time.Millisecond
+	s2 := hc_fg_adopt(t, &w2.f, proj)
+	if len(s2.tabs) == 3 {
+		fd := posix.FD(core.hc.fd)
+		fl := posix.fcntl(fd, .GETFL)
+		posix.fcntl(fd, .SETFL, fl | i32(posix.O_Flags{.NONBLOCK}))
+		junk := make([]u8, 64 * 1024, context.temp_allocator)
+		for posix.write(fd, raw_data(junk), len(junk)) > 0 {}
+		posix.fcntl(fd, .SETFL, fl)
+		start := time.tick_now()
+		testing.expect(t, core.close_needs_confirm(s2.tabs[1]) && time.tick_since(start) < 150 * time.Millisecond)
+		sync.lock(&core.hc.mu)
+		fg_out := core.hc.held[3].fg_out
+		stuck := sync.atomic_load(&core.hc.stuck)
+		sync.unlock(&core.hc.mu)
+		testing.expect(t, !fg_out && !stuck && send(s2.tabs[1].id) == FG_UNKNOWN)
+		hits += {.Full_Socket_Fast}
+	}
+	hc_fake_done(w2)
 
-	// it exited (EXITED): idle
-	sync.lock(&core.hc.mu)
-	h.lost = false
-	sync.unlock(&core.hc.mu)
-	testing.expect_value(t, core.pty_foreground(&x.pty), core.Foreground.Idle)
-	testing.expect(t, !core.close_needs_confirm(s.tabs[1]), "exited: closes")
+	// Part C: Adopted shell without tokens.json record fails closed as busy.
+	w3 := hc_fake_new(t, {mode = .Welcome, terms = {hc_fake_term(3)}, fg_pgid = pid})
+	b3 := make(map[u32]core.Held_Start, context.temp_allocator)
+	b3[3] = {kind = .Shell}
+	text3 := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"ffff-nopi","no_file":true,"cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":1}}]}}`, w3.f.instance, proj, proj, proj, proj)
+	hc_adopt_run(t, &w3.f, text3, b3, tokens = false)
+	s3 := &state.open_sessions[len(state.open_sessions) - 1]
+	if testing.expect(t, len(s3.tabs) == 2 && s3.tabs[1].status == .Running) {
+		testing.expect(t, core.close_needs_confirm(s3.tabs[1]) && send(s3.tabs[1].id) == FG_BUSY)
+		hits += {.No_Record_Fail_Closed}
+	}
+	hc_fake_done(w3)
+	for hit in Hit do testing.expectf(t, hit in hits, "busy check witness %v never reached", hit)
 }
 
-// A FOREGROUND that can't go out at once (the socket full: a holder that does not read) is never
-// waited behind: unknown at once.
+// ---- 15. INPUT_IF_IDLE guarding (#141, rev 8) and legacy FOREGROUND+INPUT fallback (rev 7) ----
+
 @(test)
-holder_busy_check_full_socket :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, ""), fake_term(4, "")}, fg_pgid = i64(os.get_pid()), no_read = true}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	was := core.holder_send_timeout
-	core.holder_send_timeout = 200 * time.Millisecond // the teardown's GOODBYE gives up soon
-	defer core.holder_send_timeout = was
-	proj := adopt_proj()
-	defer os.remove(proj)
-	s := fg_adopt(t, &f, proj)
-	if len(s.tabs) != 3 do return
-	defer fg_unhold(s)
-	// fill the socket without blocking (what goes in is never read)
-	fd := posix.FD(core.hc.fd)
-	fl := posix.fcntl(fd, .GETFL)
-	posix.fcntl(fd, .SETFL, fl | i32(posix.O_Flags{.NONBLOCK}))
-	junk := make([]u8, 64 * 1024, context.temp_allocator)
-	for posix.write(fd, raw_data(junk), len(junk)) > 0 {}
-	posix.fcntl(fd, .SETFL, fl)
-	start := time.tick_now()
-	testing.expect(t, core.close_needs_confirm(s.tabs[1]), "full: closing asks")
-	took := time.tick_since(start)
-	testing.expectf(t, took < 150 * time.Millisecond, "waited %v", took)
-	h := fg_held(3)
-	sync.lock(&core.hc.mu)
-	fg_out := h.fg_out
-	stuck := sync.atomic_load(&core.hc.stuck)
-	sync.unlock(&core.hc.mu)
-	testing.expect(t, !fg_out && !stuck, "full socket: FOREGROUND returned immediately without sending or blocking")
-	testing.expect_value(t, core.run_command(core.Send_Text{tab_id = s.tabs[1].id, text = "y"}, {kind = .Control}).error, FG_UNKNOWN)
-}
-
-// A shell tab adopted with no record of how it started (tokens.json missing or rejected) may be
-// Log in…'s ssh: busy until it exits (fails closed).
-@(test)
-holder_busy_check_no_record :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, terms = {fake_term(3, "")}, fg_pgid = i64(os.get_pid())}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	binds := make(map[u32]core.Held_Start, context.temp_allocator)
-	binds[3] = {kind = .Shell}
-	text := fmt.tprintf(`{{"v":1,"holder":"%s","projects":[{{"cwd":"%s","added":true}}],"open_sessions":[{{"pi_session_id":"ffff-nopi","no_file":true,"cwd":"%s","session_dir":"","project":"%s","tabs":[{{"kind":"pi"}},{{"kind":"shell","title":"a","cwd":"%s","held":3}}],"active_tab":1}}]}}`, f.instance, proj, proj, proj, proj)
-	adopt_run(t, &f, text, binds, tokens = false)
-	s := &state.open_sessions[len(state.open_sessions) - 1]
-	if !testing.expect(t, len(s.tabs) == 2 && s.tabs[1].status == .Running, "adopted") do return
-	defer fg_unhold(s)
-	testing.expect(t, core.close_needs_confirm(s.tabs[1]), "no record: closing asks")
-	testing.expect_value(t, core.run_command(core.Send_Text{tab_id = s.tabs[1].id, text = "y"}, {kind = .Control}).error, FG_BUSY)
-}
-
-// ---- #141: the holder checks a control send_text as it writes it ----
-
-@(private = "file")
-BRACKETED :: "\x1b[?2004h" // the shell turned bracketed paste on
-
-@(private = "file")
-got_payload :: proc(f: ^core.Fake_Holder, kind: hw.Kind, term: u32) -> string {
-	last := ""
-	for g in core.fake_holder_got(f) do if g.kind == kind && g.terminal == term do last = g.payload
-	return last
-}
-
-// A holder that checks input itself (holder_rev 8): a control send_text into a held shell tab is
-// one INPUT_IF_IDLE, ok only on its "written"; busy, gone or no answer is refused, with no
-// FOREGROUND asked and no plain INPUT sent. Its Enter lands after the bracketed paste, as a key.
-@(test)
-holder_input_guarded :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
+holder_input_guard_matrix :: proc(t: ^testing.T) {
+	context.allocator = hc_begin(t)
+	Hit :: enum {Rev8_Written, Rev8_Login_Blocked, Rev8_Too_Long, Rev8_Busy, Rev8_Unknown, Rev8_Gone, Ui_Plain_Input, Rev7_Legacy_Fallback}
+	hits: bit_set[Hit]
+	proj := hc_temp_dir(t, "dh-guard-*")
 	pid := i64(os.get_pid())
-	f := core.Fake_Holder{mode = .Welcome, holder_rev = 8, terms = {fake_term(3, ""), fake_term(4, "")}, fg_pgid = pid}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	s := fg_adopt(t, &f, proj)
-	if len(s.tabs) != 3 do return
-	defer fg_unhold(s)
-	sh, login := s.tabs[1].id, s.tabs[2].id
-	core.term_feed_replayed(core.term_of(sh), transmute([]u8)string(BRACKETED))
 	send :: proc(tab: u64, text := "ls\n") -> string {return core.run_command(core.Send_Text{tab_id = tab, text = text}, {kind = .Control}).error}
 
-	testing.expect_value(t, send(sh), "")
-	for _ in 0 ..< 400 {
-		if core.fake_holder_count(&f, .Input_If_Idle, 3) >= 1 do break
-		time.sleep(5 * time.Millisecond)
+	// Part A: holder_rev 8 uses INPUT_IF_IDLE for control send_text, plain INPUT for UI paste.
+	w1 := hc_fake_new(t, {mode = .Welcome, holder_rev = 8, terms = {hc_fake_term(3), hc_fake_term(4)}, fg_pgid = pid})
+	s1 := hc_fg_adopt(t, &w1.f, proj)
+	if len(s1.tabs) == 3 {
+		sh, login := s1.tabs[1].id, s1.tabs[2].id
+		core.term_feed_replayed(core.term_of(sh), transmute([]u8)string(BRACKETED))
+
+		testing.expect(t, send(sh) == "" && hc_wait_count(&w1.f, .Input_If_Idle, 3, 1))
+		testing.expect(t, hc_got_payload(&w1.f, .Input_If_Idle, 3) == "\x1b[200~ls\x1b[201~\r" && core.fake_holder_count(&w1.f, .Foreground, 3) == 0 && core.fake_holder_count(&w1.f, .Input, 3) == 0)
+		hits += {.Rev8_Written}
+
+		testing.expect(t, send(login) == FG_BUSY && core.fake_holder_count(&w1.f, .Input_If_Idle, 4) == 0)
+		hits += {.Rev8_Login_Blocked}
+
+		testing.expect(t, send(sh, strings.repeat("x", 65 * 1024, context.temp_allocator)) == "text too long for a shell prompt: a control caller sends at most 64 KB" && core.fake_holder_count(&w1.f, .Input_If_Idle, 3) == 1)
+		hits += {.Rev8_Too_Long}
+
+		sync.atomic_store(&w1.f.fg_pgid, 424242); testing.expect_value(t, send(sh), FG_BUSY); hits += {.Rev8_Busy}
+		sync.atomic_store(&w1.f.fg_pgid, 0);      testing.expect_value(t, send(sh), FG_UNKNOWN); hits += {.Rev8_Unknown}
+		sync.atomic_store(&w1.f.input_gone, true); testing.expect_value(t, send(sh), "the tab's process has exited"); hits += {.Rev8_Gone}
+		testing.expect(t, hc_wait_count(&w1.f, .Input_If_Idle, 3, 4) && core.fake_holder_count(&w1.f, .Foreground, 3) == 0 && core.fake_holder_count(&w1.f, .Input, 3) == 0)
+
+		core.run_command(core.Send_Text{tab_id = sh, text = "ls\n"}, {kind = .UI})
+		testing.expect(t, hc_wait_count(&w1.f, .Input, 3, 1) && strings.has_suffix(hc_got_payload(&w1.f, .Input, 3), "\x1b[201~"))
+		hits += {.Ui_Plain_Input}
 	}
-	testing.expect_value(t, got_payload(&f, .Input_If_Idle, 3), "\x1b[200~ls\x1b[201~\r")
-	testing.expect_value(t, core.fake_holder_count(&f, .Foreground, 3), 0)
-	testing.expect_value(t, core.fake_holder_count(&f, .Input, 3), 0)
+	hc_fake_done(w1)
 
-	// Log in…'s ssh: refused in the core, nothing sent
-	testing.expect_value(t, send(login), FG_BUSY)
-	testing.expect_value(t, core.fake_holder_count(&f, .Input_If_Idle, 4), 0)
-
-	// more than a prompt takes: refused before anything is sent (a big frame could block the main
-	// thread on a holder that does not read)
-	testing.expect_value(t, send(sh, strings.repeat("x", 65 * 1024, context.temp_allocator)), "text too long for a shell prompt: a control caller sends at most 64 KB")
-	testing.expect_value(t, core.fake_holder_count(&f, .Input_If_Idle, 3), 1)
-
-	sync.atomic_store(&f.fg_pgid, 424242)
-	testing.expect_value(t, send(sh), FG_BUSY)
-	sync.atomic_store(&f.fg_pgid, 0)
-	testing.expect_value(t, send(sh), FG_UNKNOWN)
-	sync.atomic_store(&f.input_gone, true)
-	testing.expect_value(t, send(sh), "the tab's process has exited")
-	for _ in 0 ..< 400 {
-		if core.fake_holder_count(&f, .Input_If_Idle, 3) >= 4 do break
-		time.sleep(5 * time.Millisecond)
+	// Part B: holder_rev 7 falls back to FOREGROUND + plain INPUT with trailing Enter after bracketed paste.
+	w2 := hc_fake_new(t, {mode = .Welcome, holder_rev = 7, terms = {hc_fake_term(3), hc_fake_term(4)}, fg_pgid = pid})
+	s2 := hc_fg_adopt(t, &w2.f, proj)
+	if len(s2.tabs) == 3 {
+		core.term_feed_replayed(core.term_of(s2.tabs[1].id), transmute([]u8)string(BRACKETED))
+		testing.expect_value(t, send(s2.tabs[1].id, "ls\r\n"), "")
+		testing.expect(t, core.fake_holder_count(&w2.f, .Input_If_Idle) == 0 && core.fake_holder_count(&w2.f, .Foreground, 3) >= 1)
+		testing.expect(t, hc_wait_count(&w2.f, .Input, 3, 1) && hc_got_payload(&w2.f, .Input, 3) == "\x1b[200~ls\x1b[201~\r")
+		hits += {.Rev7_Legacy_Fallback}
 	}
-	testing.expect_value(t, core.fake_holder_count(&f, .Input_If_Idle, 3), 4)
-	testing.expect_value(t, core.fake_holder_count(&f, .Foreground, 3), 0)
-	testing.expect_value(t, core.fake_holder_count(&f, .Input, 3), 0)
-
-	// the user's own paste is unchanged: plain INPUT, its newline kept inside the paste
-	core.run_command(core.Send_Text{tab_id = sh, text = "ls\n"}, {kind = .UI})
-	for _ in 0 ..< 400 {
-		if core.fake_holder_count(&f, .Input, 3) >= 1 do break
-		time.sleep(5 * time.Millisecond)
-	}
-	ui := got_payload(&f, .Input, 3)
-	testing.expectf(t, strings.has_suffix(ui, "\x1b[201~"), "the user's paste: %q", ui)
-}
-
-// An older holder (no INPUT_IF_IDLE): #140's check, FOREGROUND then INPUT; the Enter after the
-// paste all the same.
-@(test)
-holder_input_old_holder :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f := core.Fake_Holder{mode = .Welcome, holder_rev = 7, terms = {fake_term(3, ""), fake_term(4, "")}, fg_pgid = i64(os.get_pid())}
-	core.fake_holder_start(t, &f)
-	defer core.fake_holder_stop(&f)
-	proj := adopt_proj()
-	defer os.remove(proj)
-	s := fg_adopt(t, &f, proj)
-	if len(s.tabs) != 3 do return
-	defer fg_unhold(s)
-	core.term_feed_replayed(core.term_of(s.tabs[1].id), transmute([]u8)string(BRACKETED))
-	testing.expect_value(t, core.run_command(core.Send_Text{tab_id = s.tabs[1].id, text = "ls\r\n"}, {kind = .Control}).error, "")
-	testing.expect_value(t, core.fake_holder_count(&f, .Input_If_Idle), 0)
-	testing.expect(t, core.fake_holder_count(&f, .Foreground, 3) >= 1, "asked FOREGROUND")
-	for _ in 0 ..< 400 {
-		if core.fake_holder_count(&f, .Input, 3) >= 1 do break
-		time.sleep(5 * time.Millisecond)
-	}
-	testing.expect_value(t, got_payload(&f, .Input, 3), "\x1b[200~ls\x1b[201~\r")
+	hc_fake_done(w2)
+	for hit in Hit do testing.expectf(t, hit in hits, "input guard witness %v never reached", hit)
 }

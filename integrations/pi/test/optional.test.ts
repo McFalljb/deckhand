@@ -1,277 +1,207 @@
-// Deckhand's optional pi extensions (guardrails, shell, notes; extensions.json `required: false`) and
-// Atlas's desk skill: what each does in a fake pi, and how each steps back for another copy.
-// node --test test/optional.test.ts (Node 22.18+ strips the types; never runs pi).
+// Deckhand's optional pi extensions (guardrails, shell, notes; extensions.json `required: false`),
+// Atlas's desk skill, and shell's pi-subagents bg_wait background-work provider (never runs pi).
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { registerHooks } from "node:module";
-import os from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { CAPS_CLAIM, CAPS_QUERY, GUARDRAILS_CAP, NOTES_CAP } from "../lib/claims.ts";
 import { blockers, MODE_EVENT, PANELS_EVENT, SHELL_ROWS_EVENT, shellRows } from "../lib/protocol.ts";
+import {
+	assertSubstringsOrdered,
+	createFakePi,
+	fakeTimers,
+	installPiStubs,
+	realisticWidth,
+	type Scope,
+	waitUntil,
+	withScope,
+	witnesses,
+} from "./pi-suite-helpers.ts";
 
-// Run from inside a pi subagent (a Deckhand worker), these are inherited; the extensions read them.
+// Run from inside a pi subagent (a Deckhand worker), these are inherited; extensions read them.
 for (const k of ["PI_SUBAGENT_CHILD", "DECKHAND_WORKER_BRIEF_FILE"]) delete process.env[k];
+installPiStubs();
 
-// every temp folder this file makes goes in one of its own, removed when its tests end (they were
-// left in $TMPDIR)
-const TMP_ROOT = mkdtempSync(path.join(os.tmpdir(), "deckhand-test-"));
-process.on("exit", () => rmSync(TMP_ROOT, { recursive: true, force: true }));
+const ROOT = path.resolve(import.meta.dirname, "..");
+const BG_REGISTRY = Symbol.for("pi-subagents.background-work.v1");
+const BG_SHARED = Symbol.for("deckhand.shell.background-work.v1");
+const forcePush = { toolName: "bash", input: { command: "git push --force origin x" } };
+const normalEnd = { messages: [{ role: "assistant", stopReason: "stop" }] };
+const abortedEnd = { messages: [{ role: "assistant", stopReason: "aborted" }] };
+const toolTurn = { toolResults: [{}] };
 
-// pi supplies these packages to extensions; here, stubs (only what the shell's code touches)
-const piTuiStub = [
-	"const ESC = /\\x1b\\[[0-9;?]*[ -/]*[@-~]|\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)/g;",
-	"const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });",
-	"const gw = (g) => {",
-	"  if (g === '\\t') return 3;",
-	"  if (/^[\\p{Mn}\\p{Me}\\p{Cf}]+$/u.test(g)) return 0;",
-	"  if (g.includes('\\u200d') || /\\p{Extended_Pictographic}/u.test(g)) return 2;",
-	"  const cp = g.codePointAt(0);",
-	"  if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0x303e) || (cp >= 0x3041 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe10 && cp <= 0xfe6f) || (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) || (cp >= 0x20000 && cp <= 0x3fffd)) return 2;",
-	"  return 1;",
-	"};",
-	"export const visibleWidth = (s) => { let w = 0; for (const { segment } of seg.segment(String(s).replace(ESC, ''))) w += gw(segment); return w; };",
-	"export const truncateToWidth = (s, max) => {",
-	"  if (max <= 0) return '';",
-	"  if (visibleWidth(s) <= max) return s;",
-	"  if (max <= 3) return '.'.repeat(max);",
-	"  let out = '', w = 0;",
-	"  for (const { segment } of seg.segment(String(s).replace(ESC, ''))) {",
-	"    const cw = gw(segment);",
-	"    if (w + cw > max - 3) break;",
-	"    out += segment; w += cw;",
-	"  }",
-	"  return out + '...';",
-	"};",
-].join("\n");
-const stubs: Record<string, string> = {
-	typebox: "export const Type = new Proxy({}, { get: () => (...a) => ({}) });",
-	"@earendil-works/pi-tui": piTuiStub,
-};
-registerHooks({ resolve: (spec, ctx, next) => (spec in stubs ? { url: `data:text/javascript,${encodeURIComponent(stubs[spec])}`, shortCircuit: true } : next(spec, ctx)) });
-
-const HERE = path.dirname(new URL(import.meta.url).pathname);
-const ROOT = path.join(HERE, "..");
-
-/**
- * A fake pi that keeps pi's run-time rules for several extensions in one process: the first
- * extension that registers a tool name has it (getAllTools); every copy of a command is kept and
- * named `name:1`, `name:2` when there are several (getCommands, as pi's resolveRegisteredCommands);
- * every handler of every extension runs. pi's start-up check (two extensions that register one tool
- * name while loading stop pi) is test/pi-rules.ts's, in test/conflicts.test.ts.
- */
-function fakePi() {
-	const tools = new Map<string, { owner: string; tool: any; file: string }>();
-	const commands: { name: string; owner: string; cmd: any; file: string }[] = [];
-	const handlers = new Map<string, any[]>();
-	const listeners = new Map<string, ((x: any) => void)[]>();
-	const emitted: [string, any][] = [];
-	const sent: any[] = [];
-	const asked: string[] = [];
-	const widgets = new Map<string, unknown>();
-	const statuses = new Map<string, unknown>();
-	const branch: any[] = [];
-	const renderers = new Map<string, any>();
-	const events = {
-		on: (e: string, f: any) => (listeners.set(e, [...(listeners.get(e) ?? []), f]), () => listeners.set(e, (listeners.get(e) ?? []).filter((g) => g !== f))),
-		emit: (e: string, x: any) => {
-			emitted.push([e, x]);
-			for (const f of listeners.get(e) ?? []) f(x);
-		},
-	};
-	const notices: string[] = [];
-	let streaming = false;
-	let settling = false;
-	let idleOverride: boolean | undefined;
-	const deferredSettled: (() => void)[] = [];
-	const recordSend = (m: any, o: any, deferredFromSettle = false) => {
-		sent.push({ ...m, options: o, ...(deferredFromSettle ? { deferredFromSettle: true } : {}) });
-		branch.push({ type: "custom_message", customType: m.customType });
-	};
-	const api = (owner: string, file = `/${owner}/extension.ts`): any => ({
-		registerTool: (t: any) => void (tools.has(t.name) || tools.set(t.name, { owner, tool: t, file })),
-		getAllTools: () => [...tools].map(([name, t]) => ({ name, sourceInfo: { path: t.file } })),
-		registerCommand: (name: string, cmd: any) => commands.push({ name, owner, cmd, file }),
-		getCommands: () => {
-			const n = (name: string) => commands.filter((c) => c.name === name).length;
-			const seen = new Map<string, number>();
-			return commands.map((c) => {
-				const k = (seen.get(c.name) ?? 0) + 1;
-				seen.set(c.name, k);
-				return { name: n(c.name) > 1 ? `${c.name}:${k}` : c.name, source: "extension", owner: c.owner, sourceInfo: { path: c.file } };
-			});
-		},
-		on: (e: string, f: any) => handlers.set(e, [...(handlers.get(e) ?? []), f]),
-		events,
-		sendMessage: (m: any, o: any) => {
-			// Model pi 1.8.0's _emitAgentSettled: triggering sends inside agent_settled defer into a new run,
-			// while triggerTurn:false appends synchronously (agent-session.js:757-776, 2006-2029).
-			if (settling && o?.triggerTurn) {
-				deferredSettled.push(() => recordSend(m, o, true));
-				return;
-			}
-			recordSend(m, o);
-		},
-		sendUserMessage: () => {},
-		registerMessageRenderer: (type: string, r: any) => void renderers.set(type, r),
-	});
-	let percent = 0;
-	const ui = {
-		confirm: async (_t: string, m: string) => (asked.push(m), true),
-		notify: (m: string) => void notices.push(m),
-		setWidget: (k: string, w: unknown) => void widgets.set(k, w),
-		setStatus: (k: string, v: unknown) => void statuses.set(k, v),
-		select: async () => undefined,
-	};
-	const ctx: any = {
-		mode: "tui",
-		cwd: os.tmpdir(),
-		hasUI: true,
-		ui,
-		isIdle: () => (idleOverride !== undefined ? idleOverride : !streaming),
-		hasPendingMessages: () => false,
-		getContextUsage: () => ({ percent }),
-		sessionManager: { getBranch: () => branch },
-	};
-	const fire = async (e: string, ev: any = {}) => {
-		if (e === "agent_start") streaming = true;
-		if (e === "agent_settled") {
-			streaming = false;
-			settling = true;
-		}
-		if (e === "session_shutdown") {
-			streaming = false;
-			settling = false;
-			deferredSettled.length = 0;
-		}
-		const out: any[] = [];
-		try {
-			for (const f of handlers.get(e) ?? []) out.push(await f(ev, ctx));
-		} finally {
-			if (e === "agent_settled") {
-				settling = false;
-				for (const action of deferredSettled.splice(0)) action();
-			}
-		}
-		return out;
-	};
-	return {
-		api,
-		notices,
-		tools,
-		commands,
-		emitted,
-		sent,
-		asked,
-		widgets,
-		statuses,
-		branch,
-		renderers,
-		events,
-		fire,
-		ctx,
-		setPercent: (p: number) => void (percent = p),
-		setIdle: (v: boolean | undefined) => void (idleOverride = v),
-	};
-}
-
-/** Runs `f` with these environment variables set (undefined: unset), then puts them back. */
-async function withEnv<T>(env: Record<string, string | undefined>, f: () => T | Promise<T>): Promise<T> {
-	const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
-	for (const [k, v] of Object.entries(env)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-	try {
-		return await f();
-	} finally {
-		for (const [k, v] of Object.entries(saved)) v === undefined ? delete process.env[k] : (process.env[k] = v);
-	}
-}
-
-/** A pi agent dir whose guardrails config asks before a force push (both copies read this file). */
-function askConfig(): string {
-	const dir = mkdtempSync(path.join(TMP_ROOT, "deckhand-optional-"));
+function askConfig(s: Scope): string {
+	const dir = s.tempDir("dh-opt-");
 	mkdirSync(path.join(dir, "extensions/guardrails"), { recursive: true });
 	writeFileSync(path.join(dir, "extensions/guardrails/config.json"), '{"enable": {"force-push": "ask"}}');
 	return dir;
 }
-const forcePush = { toolName: "bash", input: { command: "git push --force origin x" } };
 
-// ---- the manifest and the skill ----
+function shellEnv(s: Scope, extra: Record<string, string | undefined> = {}) {
+	s.deckhandEnv({
+		PI_KIT_READONLY: undefined,
+		DECKHAND_SOCKET: "/nonexistent/x.sock",
+		DECKHAND_TOKEN: "t",
+		PI_CODING_AGENT_DIR: askConfig(s),
+		...extra,
+	});
+}
 
-test("manifest: guardrails, shell, notes, agents, model-rules, memory and action-items are optional, with their defaults and a one-line description; each folder exists", () => {
-	const m = JSON.parse(readFileSync(path.join(ROOT, "extensions.json"), "utf8"));
-	const opt = m.extensions.filter((e: any) => !e.required);
-	assert.deepEqual(opt.map((e: any) => [e.name, e.default]), [["guardrails", true], ["shell", true], ["notes", false], ["agents", true], ["model-rules", true], ["memory", true], ["action-items", true]]);
-	for (const e of m.extensions) assert.ok(existsSync(path.join(ROOT, "extensions", e.name, "index.ts")), e.name);
-	for (const e of opt) assert.ok(typeof e.does === "string" && e.does && !e.does.includes("\n") && e.does.length <= 120, `${e.name}: one line for Settings`);
-});
-
-test("Atlas's skill: deckhand-desk; Deckhand's names, no env variable names", () => {
-	const text = readFileSync(path.join(ROOT, "skills/deckhand-desk/SKILL.md"), "utf8");
-	assert.match(text, /^---\nname: deckhand-desk\ndescription: How Deckhand works/);
-	assert.doesNotMatch(text, /pi-desk|PI_DESK|DECKHAND_[A-Z]/);
-	assert.doesNotMatch(text, /\bHome agent\b/);
-});
-
-// ---- guardrails ----
-
-async function guardrailsIn(f: ReturnType<typeof fakePi>, owner = "deckhand") {
+async function guardrailsIn(f: ReturnType<typeof createFakePi>, owner = "deckhand") {
 	const { default: load } = await import(`../extensions/guardrails/index.ts?${Math.random()}`);
 	load(f.api(owner, path.join(ROOT, "extensions/guardrails/index.ts")));
 }
 
-/** What guardrails' own tool_call or tool_result hook returned: lib/tool-batch.ts's (registered first) left out. */
-async function rails(f: ReturnType<typeof fakePi>, e: string, ev: any): Promise<any[]> {
-	return (await f.fire(e, ev)).slice(1);
+/** Guardrails' own hook result (excluding lib/tool-batch.ts registered first). */
+const rails = async (f: ReturnType<typeof createFakePi>, e: string, ev: any) => (await f.fire(e, ev)).slice(1);
+
+async function shellIn(s: Scope, f: ReturnType<typeof createFakePi>, owner = "deckhand", opts?: any) {
+	const { default: load } = await import(`../extensions/shell/index.ts?${Math.random()}`);
+	load(f.api(owner), opts);
+	let shutDown = false;
+	const origFire = f.fire;
+	f.fire = (e: string, ev?: any, c?: any) => {
+		if (e === "session_shutdown") shutDown = true;
+		return origFire(e, ev, c);
+	};
+	s.defer(async () => {
+		if (!shutDown) await origFire("session_shutdown");
+	});
 }
 
-test("guardrails: PI_KIT_READONLY=1 (Deckhand's read-only jobs) blocks edits, writes and mutating bash; without it they run", async () => {
+async function notesIn(s: Scope, f: ReturnType<typeof createFakePi>, env: Record<string, string | undefined> = {}) {
+	s.env({ PI_SUBAGENT_CHILD: undefined, PI_KIT_NOTES_REMIND_PERCENT: undefined, ...env });
+	const { default: load } = await import(`../extensions/notes/index.ts?${Math.random()}`);
+	load(f.api("deckhand"));
+	await f.fire("session_start");
+}
+
+function setupBgRegistry(s: Scope, registry: unknown) {
+	s.globalSym(BG_REGISTRY, registry);
+	s.globalSym(BG_SHARED, undefined);
+}
+
+const lastShellRows = (f: ReturnType<typeof createFakePi>) => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)?.[1] ?? [];
+const exitedAll = (f: ReturnType<typeof createFakePi>, label: string, remain = 0) =>
+	waitUntil(() => lastShellRows(f).length === remain, { timeoutMs: 5000, label });
+const waitOpen = (f: ReturnType<typeof createFakePi>, id: string) => f.fire("tool_execution_start", { toolName: "bg_wait", toolCallId: id });
+const waitClose = (f: ReturnType<typeof createFakePi>, id: string) => f.fire("tool_execution_end", { toolName: "bg_wait", toolCallId: id });
+const injected = (f: ReturnType<typeof createFakePi>, i: number) =>
+	f.fire("message_end", { message: { role: "custom", customType: "deckhand-shell", content: f.sent[i].content } });
+const listFor = (provider: any, ...sessionIds: string[]) => provider.listActiveWork({ sessionId: sessionIds[0], sessionIds, nowMs: Date.now() });
+
+/** Pure read-only invariant check for pi-subagents background-work provider schema. */
+function checkBgProviderShape(reg: any, providerName: string, wakeChannel: string) {
+	assert.equal(reg.version, 1);
+	assert.ok(reg.providers instanceof Map);
+	const provider = reg.providers.get(providerName);
+	assert.ok(provider, `provider ${providerName} registered`);
+	assert.deepEqual(Object.keys(provider).sort(), ["listActiveWork", "name", "wakeChannels"]);
+	assert.equal(provider.name, "deckhand-shell");
+	assert.deepEqual(provider.wakeChannels, [wakeChannel]);
+	return provider;
+}
+
+/** Pure read-only width invariant checker for one-line transcript renderers. */
+function assertRendererNeverOverflows(render: any, messages: any[], widths: number[], withKeyModes: boolean[], theme: any) {
+	for (const msg of messages) {
+		for (const withKey of withKeyModes) {
+			const o = { expanded: false, outputPad: 1, ...(withKey ? { keyHint: (_a: string, d: string) => `ctrl+o ${d}` } : {}) };
+			for (const w of widths) {
+				const lines = render(msg, o, theme).render(w);
+				assert.equal(lines.length, 1);
+				const vis = realisticWidth(lines[0]);
+				assert.ok(vis <= w, `renderer overflowed width ${w} (key=${withKey}): visible=${vis} for ${JSON.stringify(lines[0])}`);
+			}
+		}
+	}
+}
+
+// ---- Manifest, Atlas skill, and Guardrails extension ----
+
+test("manifest and Atlas skill: exact optional defaults, single-line descriptions, and Deckhand-only naming", () => {
+	const m = JSON.parse(readFileSync(path.join(ROOT, "extensions.json"), "utf8"));
+	const opt = m.extensions.filter((e: any) => !e.required);
+	assert.deepEqual(
+		opt.map((e: any) => [e.name, e.default]),
+		[["guardrails", true], ["shell", true], ["notes", false], ["agents", true], ["model-rules", true], ["memory", true], ["action-items", true]],
+	);
+	for (const e of m.extensions) assert.ok(existsSync(path.join(ROOT, "extensions", e.name, "index.ts")), e.name);
+	for (const e of opt) assert.ok(typeof e.does === "string" && e.does && !e.does.includes("\n") && e.does.length <= 120, `${e.name}: one line for Settings`);
+
+	const skill = readFileSync(path.join(ROOT, "skills/deckhand-desk/SKILL.md"), "utf8");
+	assert.match(skill, /^---\nname: deckhand-desk\ndescription: How Deckhand works/);
+	assert.doesNotMatch(skill, /pi-desk|PI_DESK|DECKHAND_[A-Z]/);
+	assert.doesNotMatch(skill, /\bHome agent\b/);
+});
+
+test("guardrails: readonly matrix, ask+redaction, CAPS_CLAIM step-back, unclaimed /guardrails immunity, and [REDACTED] write/edit protection", async () => {
+	const w = witnesses(["readonly_on", "readonly_off", "ask_redact", "claim_step_back", "unclaimed_cmd", "redacted_guard"]);
+
+	// 1. PI_KIT_READONLY=1 vs unset.
 	for (const [ro, blocked] of [["1", true], [undefined, false]] as const) {
-		const f = fakePi();
-		await withEnv({ PI_KIT_READONLY: ro, PI_CODING_AGENT_DIR: askConfig() }, async () => {
+		await withScope(async (s) => {
+			s.env({ PI_KIT_READONLY: ro, PI_CODING_AGENT_DIR: askConfig(s) });
+			const f = createFakePi();
 			await guardrailsIn(f);
 			await f.fire("session_start");
 			for (const ev of [{ toolName: "edit", input: {} }, { toolName: "write", input: {} }, { toolName: "bash", input: { command: "rm -rf x" } }]) {
 				const [r] = await rails(f, "tool_call", ev);
 				assert.equal(!!r?.block, blocked, `${ro} ${ev.toolName}`);
 			}
+			w.hit(blocked ? "readonly_on" : "readonly_off");
 		});
 	}
-});
 
-test("guardrails: alone it asks once for a rule's command and redacts secrets in tool output", async () => {
-	const f = fakePi();
-	await withEnv({ PI_KIT_READONLY: undefined, PI_CODING_AGENT_DIR: askConfig() }, async () => {
+	// 2. Alone: emits CAPS_QUERY, asks once, redacts secrets; then blocks writing/editing session [REDACTED] marker.
+	await withScope(async (s) => {
+		s.env({ PI_KIT_READONLY: undefined, PI_CODING_AGENT_DIR: askConfig(s) });
+		const f = createFakePi();
 		await guardrailsIn(f);
 		await f.fire("session_start");
 		assert.deepEqual(f.emitted.find(([e]) => e === CAPS_QUERY)?.[1], { from: "deckhand", capabilities: [GUARDRAILS_CAP] });
+
+		const writeRed = { toolName: "write", input: { path: "/w/.env.local", content: "A=1\nKEY=sk-[REDACTED]\n" } };
+		const editRed = { toolName: "edit", input: { path: "/w/cfg.ts", edits: [{ oldText: "x", newText: "const k = '[REDACTED]'" }] } };
+		assert.deepEqual(await rails(f, "tool_call", writeRed), [undefined], "nothing redacted yet: literal [REDACTED] allowed");
+
 		await rails(f, "tool_call", forcePush);
 		assert.equal(f.asked.length, 1);
-		const [r] = await rails(f, "tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] });
-		assert.equal(r.content[0].text, "token=[REDACTED]");
-	});
-});
+		const [r1] = await rails(f, "tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] });
+		assert.equal(r1.content[0].text, "token=[REDACTED]");
+		w.hit("ask_redact");
 
-test("guardrails: steps back for an extension that claims guardrails", async () => {
-	await withEnv({ PI_KIT_READONLY: "1", PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		// a claim, answering the query
-		const a = fakePi();
+		const [r2] = await rails(f, "tool_result", { toolName: "read", input: { path: "/w/cfg.ts" }, content: [{ type: "text", text: "const k = 'sk-ant-abcdefghijklmnopqrstuvwxyz'" }] });
+		assert.match(r2.content[0].text, /\[REDACTED\]/);
+		for (const ev of [writeRed, editRed]) {
+			const [b] = await rails(f, "tool_call", ev);
+			assert.equal(b?.block, true, ev.toolName);
+			assert.match(b.reason, /\[REDACTED\].*real value/s);
+		}
+		assert.deepEqual(await rails(f, "tool_call", { toolName: "write", input: { path: "/w/a.txt", content: "plain" } }), [undefined]);
+		w.hit("redacted_guard");
+	});
+
+	// 3. Steps back for CAPS_CLAIM (notifying once across restarts); ignores unclaimed /guardrails commands.
+	await withScope(async (s) => {
+		s.env({ PI_KIT_READONLY: "1", PI_CODING_AGENT_DIR: askConfig(s) });
+		const a = createFakePi();
 		a.events.on(CAPS_QUERY, (q: any) => q.capabilities.includes(GUARDRAILS_CAP) && a.events.emit(CAPS_CLAIM, { capability: GUARDRAILS_CAP, owner: "other", version: "1" }));
 		await guardrailsIn(a);
 		await a.fire("session_start");
 		assert.deepEqual(await rails(a, "tool_call", forcePush), [undefined]);
-		assert.deepEqual(await rails(a, "tool_call", { toolName: "edit", input: {} }), [undefined], "its read-only blocking is the other's too");
+		assert.deepEqual(await rails(a, "tool_call", { toolName: "edit", input: {} }), [undefined]);
 		assert.deepEqual(await rails(a, "tool_result", { toolName: "bash", input: {}, content: [{ type: "text", text: "token=abcdefghijklmnop1234" }] }), [undefined]);
 		assert.equal(a.asked.length, 0);
-		assert.equal(a.notices.filter((n) => /Deckhand's guardrails stepped back/.test(n)).length, 1, a.notices.join("\n"));
+		assert.equal(a.notices.filter((n) => /Deckhand's guardrails stepped back/.test(n)).length, 1);
 		await a.fire("session_start");
-		assert.equal(a.notices.filter((n) => /stepped back/.test(n)).length, 1, "once");
+		assert.equal(a.notices.filter((n) => /stepped back/.test(n)).length, 1, "notifies once");
+		w.hit("claim_step_back");
 	});
-});
-
-test("guardrails: another extension's /guardrails (without a claim) does not turn ours off", async () => {
-	await withEnv({ PI_KIT_READONLY: undefined, PI_CODING_AGENT_DIR: askConfig() }, async () => {
+	await withScope(async (s) => {
+		s.env({ PI_KIT_READONLY: undefined, PI_CODING_AGENT_DIR: askConfig(s) });
 		for (const file of ["/somewhere/else/guardrails/index.ts", "/x/my-rails.ts", path.join(ROOT, "extensions/guardrails/index.ts")]) {
-			const f = fakePi();
+			const f = createFakePi();
 			await guardrailsIn(f);
 			f.api("other", file).registerCommand("guardrails", { handler: async () => {} });
 			await f.fire("session_start");
@@ -279,127 +209,101 @@ test("guardrails: another extension's /guardrails (without a claim) does not tur
 			assert.equal(f.asked.length, 1, `still on next to ${file}`);
 			assert.equal(f.notices.filter((n) => /stepped back/.test(n)).length, 0);
 		}
+		w.hit("unclaimed_cmd");
 	});
+
+	w.assertAllHit("guardrails");
 });
 
-test("guardrails: a write or edit that would put this session's [REDACTED] marker into a file is blocked (the real value would be lost)", async () => {
-	await withEnv({ PI_KIT_READONLY: undefined, PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		const f = fakePi();
-		await guardrailsIn(f);
-		await f.fire("session_start");
-		const write = { toolName: "write", input: { path: "/w/.env.local", content: "A=1\nKEY=sk-[REDACTED]\n" } };
-		const edit = { toolName: "edit", input: { path: "/w/cfg.ts", edits: [{ oldText: "x", newText: "const k = '[REDACTED]'" }] } };
-		assert.deepEqual(await rails(f, "tool_call", write), [undefined], "nothing redacted yet: a literal [REDACTED] is the model's own");
-		const [r] = await rails(f, "tool_result", { toolName: "read", input: { path: "/w/cfg.ts" }, content: [{ type: "text", text: "const k = 'sk-ant-abcdefghijklmnopqrstuvwxyz'" }] });
-		assert.match(r.content[0].text, /\[REDACTED\]/);
-		for (const ev of [write, edit]) {
-			const [b] = await rails(f, "tool_call", ev);
-			assert.equal(b?.block, true, ev.toolName);
-			assert.match(b.reason, /\[REDACTED\].*real value/s);
-		}
-		assert.deepEqual(await rails(f, "tool_call", { toolName: "write", input: { path: "/w/a.txt", content: "plain" } }), [undefined]);
-	});
-});
+// ---- Shell extension: panels, renderer, read-only, fast-exit, pgrep fallback, copy ----
 
-// ---- shell ----
-
-async function shellIn(f: ReturnType<typeof fakePi>, owner = "deckhand", opts?: any) {
-	const { default: load } = await import(`../extensions/shell/index.ts?${Math.random()}`);
-	load(f.api(owner), opts);
-}
-
-function fakeTimers() {
-	let nextId = 1;
-	const entries: { id: number; fn: () => void; ms: number; cleared: boolean; fired: boolean }[] = [];
-	const setTimer = ((fn: () => void, ms: number) => {
-		const e = { id: nextId++, fn, ms, cleared: false, fired: false };
-		entries.push(e);
-		return { id: e.id, unref() { return this; } } as unknown as NodeJS.Timeout;
-	}) as unknown as typeof setTimeout;
-	const clearTimer = ((t: any) => {
-		const e = entries.find((x) => x.id === t?.id);
-		if (e) e.cleared = true;
-	}) as unknown as typeof clearTimeout;
-	const pending = () => entries.filter((e) => !e.cleared && !e.fired);
-	const fireAll = () => {
-		for (const e of pending()) {
-			e.fired = true;
-			e.fn();
-		}
-	};
-	const fireMatching = (ms: number) => {
-		for (const e of pending().filter((x) => x.ms === ms)) {
-			e.fired = true;
-			e.fn();
-		}
-	};
-	return { entries, setTimer, clearTimer, pending, fireAll, fireMatching };
-}
-
-async function waitFor(pred: () => boolean, timeoutMs = 5000, msg = "condition") {
-	const until = Date.now() + timeoutMs;
-	while (!pred() && Date.now() < until) await new Promise((r) => setTimeout(r, 15));
-	assert.ok(pred(), `timed out waiting for ${msg}`);
-}
-
-test("shell: rows on kit:shell:rows become the Shells panel and the bridge's blockers; its widget steps aside while Deckhand draws panels", async () => {
-	const f = fakePi();
-	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		(await import("../extensions/panels/index.ts")).default(f.api("deckhand"));
-		await shellIn(f, "deckhand", { fastExitMs: 0 });
-		await f.fire("session_start");
-		const exec = f.tools.get("bash_bg")!.tool.execute;
-		await exec("1", { command: "sleep 5" }, undefined, undefined, f.ctx);
-		const rows = f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1];
-		assert.equal(rows[0].id, "sh1");
-		assert.deepEqual(blockers(rows, []), ["shell sh1: sleep 5"], "what the bridge reports, and Deckhand's reload waits for");
-		assert.ok(f.widgets.get("deckhand-shell"), "its widget, before Deckhand draws panels");
-		f.events.emit(MODE_EVENT, true);
-		assert.equal(f.widgets.get("deckhand-shell"), undefined, "Deckhand's Shells panel instead");
-		assert.equal(f.statuses.get("deckhand-shell"), undefined);
-		const shells = f.emitted.filter(([e]) => e === PANELS_EVENT).at(-1)![1].find((p: any) => p.panel === "shells");
-		assert.equal(shells.rows[0].text, "Shells");
-		assert.match(shells.rows[1].text, /^sh1 /);
-		await f.fire("session_shutdown");
-	});
-});
-
-test("shell: a notice is one line in the transcript, and the agent still gets all of it", async () => {
+test("shell: panel rows, widget step-aside, shellRows tagging, read-only skip, notice renderer width law, and tool copy", async () => {
 	const { noticeSummary } = await import("../lib/shell.ts");
-	assert.deepEqual(noticeSummary("Background shell sh1 exited with code 0 after 2s: `make`\nOutput: /tmp/x/sh1.log\nLast lines:\na\nb\n"), { head: "Background shell sh1 exited with code 0 after 2s: `make`", more: 4 });
+	assert.deepEqual(noticeSummary("Background shell sh1 exited with code 0 after 2s: `make`\nOutput: /tmp/x/sh1.log\nLast lines:\na\nb\n"), {
+		head: "Background shell sh1 exited with code 0 after 2s: `make`",
+		more: 4,
+	});
 	assert.deepEqual(noticeSummary("Wake-up wk1 after 1m: check the build"), { head: "Wake-up wk1 after 1m: check the build", more: 0 });
 	assert.deepEqual(noticeSummary(""), { head: "", more: 0 });
 
-	const f = fakePi();
-	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		await shellIn(f, "deckhand", { fastExitMs: 0 });
+	// Pure shellRows tagging contract.
+	const seen = { ours: false };
+	const ours = (rows: object[]) => Object.assign(rows, { [Symbol.for("deckhand.shell.rows")]: true });
+	assert.deepEqual(shellRows(seen, [{ id: "sh9" }]), [{ id: "sh9" }]);
+	assert.deepEqual([...shellRows(seen, ours([{ id: "sh1" }]))!], [{ id: "sh1" }]);
+	assert.equal(shellRows(seen, []), undefined);
+	assert.deepEqual([...shellRows(seen, ours([]))!], []);
+	assert.equal(shellRows(seen, "junk"), undefined);
+
+	// Read-only session registers 0 shell tools.
+	await withScope(async (s) => {
+		s.env({ PI_KIT_READONLY: "1" });
+		const f = createFakePi();
+		await shellIn(s, f);
+		assert.equal(f.tools.size, 0);
+	});
+
+	// Panels integration, widget step-aside, foreign empty rows immunity, renderer width invariant, and tool copy.
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi();
+		(await import(`../extensions/panels/index.ts?${Math.random()}`)).default(f.api("deckhand"));
+		await shellIn(s, f, "deckhand", { fastExitMs: 0 });
 		await f.fire("session_start");
+
+		// Tool copy contract.
+		const bgTool = f.tools.get("bash_bg")!.tool;
+		for (const re of [
+			/longer than a few seconds|more than a few seconds/i,
+			/quick/i,
+			/normal shell tool/i,
+			/no reply/i,
+			/bg_wait\(\{stopOnAttention: false\}\) blocks until the first running task ends \(call it again for the next\)/,
+			/Use all: true only when every running task is work that will end; shell_stop servers and watchers you no longer need/,
+			/In a subagent: start long builds and test runs here, keep working, then collect them with bg_wait before you report\./,
+			/Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them\./,
+		]) assert.match(bgTool.description, re);
+		assert.doesNotMatch(bgTool.description, /\bbash\b/i, "must not name bash");
+		assert.doesNotMatch(bgTool.description, /run work whose result you need synchronously/);
+		assert.match(bgTool.promptSnippet, /quick/i);
+		assert.ok(Array.isArray(bgTool.promptGuidelines) && bgTool.promptGuidelines.some((g: string) => /quick/i.test(g)) && bgTool.promptGuidelines.some((g: string) => /no reply/i.test(g)));
+		assert.match(f.tools.get("shell_list")!.tool.description, /After bg_wait returns/);
+
+		// Running shell -> panel + blockers + widget step-aside + foreign empty rows ignored.
+		await bgTool.execute("1", { command: "sleep 5" }, undefined, undefined, f.ctx);
+		const rows = lastShellRows(f);
+		assert.equal(rows[0].id, "sh1");
+		assert.deepEqual(blockers(rows, []), ["shell sh1: sleep 5"]);
+		assert.ok(f.widgets.get("deckhand-shell"));
+		f.events.emit(MODE_EVENT, true);
+		assert.equal(f.widgets.get("deckhand-shell"), undefined);
+		assert.equal(f.statuses.get("deckhand-shell"), undefined);
+		const shellsPanel = () => f.emitted.filter(([e]) => e === PANELS_EVENT).at(-1)![1].find((p: any) => p.panel === "shells");
+		assert.equal(shellsPanel().rows[0].text, "Shells");
+		assert.match(shellsPanel().rows[1].text, /^sh1 /);
+		f.events.emit(SHELL_ROWS_EVENT, []); // another shell's untagged empty rows
+		assert.match(shellsPanel().rows[1]?.text ?? "", /^sh1 /, "foreign empty rows must not empty Shells panel");
+
+		// Notice renderer: full agent content, 1-line transcript summary, expanded undefined, adversarial width law.
 		const render = f.renderers.get("deckhand-shell");
-		assert.equal(typeof render, "function", "the shell registers a renderer for its notices");
-		const exec = f.tools.get("bash_bg")!.tool.execute;
-		await exec("c1", { command: "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo line-$i; done" }, undefined, undefined, f.ctx);
-		const until = Date.now() + 10_000;
-		while (!f.sent.some((m) => m.customType === "deckhand-shell") && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
-		const notice = f.sent.find((m) => m.customType === "deckhand-shell");
-		assert.ok(notice, "the exit notice was sent");
-		// the agent's copy: the whole notice, with the output path and the last lines
-		assert.match(notice.content, /^Background shell sh1 exited with code 0/);
+		assert.equal(typeof render, "function");
+		await bgTool.execute("c1", { command: "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo line-$i; done" }, undefined, undefined, f.ctx);
+		const notice = await waitUntil(() => f.sent.find((m) => m.customType === "deckhand-shell"), { timeoutMs: 8000, label: "sh2 exit notice" });
+		assert.match(notice.content, /^Background shell sh2 exited with code 0/);
 		assert.match(notice.content, /\nOutput: /);
 		assert.match(notice.content, /\nLast lines:\n(.*\n)*line-12/);
-		// the transcript: one line, the first, and how many more there are
-		const theme = { fg: (_c: string, t: string) => t };
+
+		const plainTheme = { fg: (_c: string, t: string) => t };
 		const opts = { expanded: false, outputPad: 1, keyHint: (_a: string, d: string) => `ctrl+o ${d}` };
-		const shown = render(notice, opts, theme).render(100);
+		const shown = render(notice, opts, plainTheme).render(100);
 		assert.equal(shown.length, 1);
-		assert.match(shown[0], /^ Background shell sh1 exited with code 0 after /);
+		assert.match(shown[0], /^ Background shell sh2 exited with code 0 after /);
 		assert.match(shown[0], /\(\+12 lines, ctrl\+o to expand\)$/);
 		assert.doesNotMatch(shown[0], /line-12|Output: /);
-		// expanded: pi's own rendering of the full text
-		assert.equal(render(notice, { ...opts, expanded: true }, theme), undefined);
-		// a one-line notice has no hint; a narrow terminal keeps the hint whole when it fits and never exceeds width
-		assert.deepEqual(render({ content: "Wake-up wk1 after 1m: check" }, opts, theme).render(100), [" Wake-up wk1 after 1m: check"]);
-		assert.match(render(notice, opts, theme).render(60)[0], /\(\+12 lines, ctrl\+o to expand\)$/);
-		const { visibleWidth } = await import("@earendil-works/pi-tui");
+		assert.equal(render(notice, { ...opts, expanded: true }, plainTheme), undefined);
+		assert.deepEqual(render({ content: "Wake-up wk1 after 1m: check" }, opts, plainTheme).render(100), [" Wake-up wk1 after 1m: check"]);
+		assert.match(render(notice, opts, plainTheme).render(60)[0], /\(\+12 lines, ctrl\+o to expand\)$/);
+
 		const styledTheme = { fg: (_c: string, t: string) => `\x1b[2m${t}\x1b[0m` };
 		const headCases = [
 			notice,
@@ -411,965 +315,766 @@ test("shell: a notice is one line in the transcript, and the agent still gets al
 			{ content: "Devanagari नमस्ते and e\u0301 combining\nmore" },
 			{ content: "\x1b[2Acursor up non-SGR notice\nmore" },
 		];
-		for (const msg of headCases) {
-			for (const withKey of [true, false]) {
-				const o = { expanded: false, outputPad: 1, ...(withKey ? { keyHint: opts.keyHint } : {}) };
-				for (const w of [0, 1, 10, 20, 30, 80]) {
-					const lines = render(msg, o, styledTheme).render(w);
-					assert.equal(lines.length, 1);
-					const vis = visibleWidth(lines[0]);
-					assert.ok(vis <= w, `shell renderer at width ${w} (key=${withKey}): got visible width ${vis} for ${JSON.stringify(lines[0])}`);
-				}
-			}
-		}
-		await f.fire("session_shutdown");
+		assertRendererNeverOverflows(render, headCases, [0, 1, 10, 20, 30, 80], [true, false], styledTheme);
 	});
 });
 
-test("shell: not registered in read-only sessions", async () => {
-	const f = fakePi();
-	await withEnv({ PI_KIT_READONLY: "1" }, async () => {
-		await shellIn(f);
-		assert.equal(f.tools.size, 0);
-	});
-});
+test("shell: fast-exit inline contract (exit 0/7/SIGTERM, leftover, pgrep miss, slow timer, abort, KEEP_FINISHED eviction)", async () => {
+	const w = witnesses(["exit0", "exit7", "sigterm", "leftover", "slow_timer", "abort_wait", "eviction", "pgrep_miss"]);
 
-test("shell: fast-finishing bash_bg returns inline with no notice (exit 0, non-zero, signal, leftover, shell_list, monitor, eviction, slow, abort)", async () => {
-	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
-	await withEnv(env, async () => {
-		const f = fakePi();
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi();
 		const ft = fakeTimers();
-		await shellIn(f, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await shellIn(s, f, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
 		await f.fire("session_start");
 		const bg = f.tools.get("bash_bg")!.tool.execute;
 		const list = f.tools.get("shell_list")!.tool.execute;
 		const mon = f.tools.get("monitor")!.tool.execute;
 		const stop = f.tools.get("shell_stop")!.tool.execute;
 
-		// 1. Fast exit 0: answered inline with status, duration, output path, last lines, redaction, and no-notice sentence
-		const r1 = await bg("c1", { command: "echo alpha && echo password=supersecretvalue123" }, undefined, undefined, f.ctx);
-		const t1 = r1.content[0].text;
+		// 1. Fast exit 0 inline + redaction + shell_list + monitor refusal + empty rows.
+		const t1 = (await bg("c1", { command: "echo alpha && echo password=supersecretvalue123" }, undefined, undefined, f.ctx)).content[0].text;
 		assert.match(t1, /^Background shell sh1 exited with code 0 after /);
 		assert.match(t1, /\nOutput: .*sh1\.log/);
 		assert.match(t1, /\nLast lines:\nalpha\npassword=\[REDACTED\]/);
-		assert.ok(!t1.includes("supersecretvalue123"), "inline result redacts secrets");
+		assert.ok(!t1.includes("supersecretvalue123"));
 		assert.match(t1, /already finished.*no .*notice/i);
-		assert.equal(f.sent.length, 0, "no follow-up notice for fast-finishing command");
-		// shell_list still sees it, monitor rejects it, SHELL_ROWS_EVENT removed it
+		assert.equal(f.sent.length, 0);
 		assert.match((await list("l1", {}, undefined, undefined, f.ctx)).content[0].text, /sh1\s+exit 0/);
 		await assert.rejects(() => mon("m1", { id: "sh1" }, undefined, undefined, f.ctx), /No running task sh1/);
-		assert.deepEqual([...f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1]], []);
+		assert.deepEqual([...lastShellRows(f)], []);
+		w.hit("exit0");
 
-		// 2. Non-zero exit code during fast wait
-		const r2 = await bg("c2", { command: "echo oops; exit 7" }, undefined, undefined, f.ctx);
-		assert.match(r2.content[0].text, /^Background shell sh2 exited with code 7 after /);
-		assert.match(r2.content[0].text, /oops/);
+		// 2. Non-zero exit 7 & 3. SIGTERM.
+		const t2 = (await bg("c2", { command: "echo oops; exit 7" }, undefined, undefined, f.ctx)).content[0].text;
+		assert.match(t2, /^Background shell sh2 exited with code 7 after /);
+		assert.match(t2, /oops/);
+		w.hit("exit7");
+		const t3 = (await bg("c3", { command: "kill -TERM $$" }, undefined, undefined, f.ctx)).content[0].text;
+		assert.match(t3, /^Background shell sh3 killed by SIGTERM after /);
 		assert.equal(f.sent.length, 0);
+		w.hit("sigterm");
 
-		// 3. Killed by signal during fast wait
-		const r3 = await bg("c3", { command: "kill -TERM $$" }, undefined, undefined, f.ctx);
-		assert.match(r3.content[0].text, /^Background shell sh3 killed by SIGTERM after /);
+		// 4. Leftover process group warning + warn sidebar row + shell_stop.
+		const t4 = (await bg("c4", { command: "sleep 30 &" }, undefined, undefined, f.ctx)).content[0].text;
+		assert.match(t4, /^Background shell sh4 exited with code 0 after /);
+		assert.match(t4, /still running in its group; shell_stop sh4 kills them\./);
 		assert.equal(f.sent.length, 0);
-
-		// 4. Leftover process group warning during fast wait + sidebar row + shell_stop cleanup
-		const r4 = await bg("c4", { command: "sleep 30 &" }, undefined, undefined, f.ctx);
-		assert.match(r4.content[0].text, /^Background shell sh4 exited with code 0 after /);
-		assert.match(r4.content[0].text, /still running in its group; shell_stop sh4 kills them\./);
-		assert.equal(f.sent.length, 0);
-		const rows4 = f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1];
-		assert.ok(rows4.some((r: any) => r.id === "sh4" && r.warn === true), "leftover warning row stays in sidebar");
+		assert.ok(lastShellRows(f).some((r: any) => r.id === "sh4" && r.warn === true));
 		await stop("s4", { id: "sh4" }, undefined, undefined, f.ctx);
+		w.hit("leftover");
 
-		// 5. Slow command: waits FAST_EXIT_MS (1000 ms via fake timer), then returns "Started ..." and sends notice on exit
-		const p5 = bg("c5", { command: "sleep 0.15 && echo slow-done" }, undefined, undefined, f.ctx);
-		await waitFor(() => ft.pending().some((t) => t.ms === 1000), 1000, "1000ms fast-exit timer");
+		// 5. Slow command hits 1000ms fast-exit timer -> Started + notice on exit.
+		const p5 = bg("c5", { command: "sleep 0.12 && echo slow-done" }, undefined, undefined, f.ctx);
+		await waitUntil(() => ft.pending().some((t) => t.ms === 1000), { timeoutMs: 2000, label: "1000ms fast-exit timer" });
 		ft.fireMatching(1000);
-		const r5 = await p5;
-		assert.match(r5.content[0].text, /^Started sh5 \(pid \d+\)/);
-		assert.match(r5.content[0].text, /A notice arrives when it exits\./);
-		await waitFor(() => f.sent.some((m) => m.customType === "deckhand-shell" && /sh5/.test(m.content)), 5000, "slow exit notice");
+		const t5 = (await p5).content[0].text;
+		assert.match(t5, /^Started sh5 \(pid \d+\)/);
+		assert.match(t5, /A notice arrives when it exits\./);
+		await waitUntil(() => f.sent.some((m) => m.customType === "deckhand-shell" && /sh5/.test(m.content)), { timeoutMs: 5000, label: "sh5 notice" });
 		assert.match(f.sent.at(-1).content, /slow-done/);
+		w.hit("slow_timer");
 
-		// 6. Abort signal during fast-exit wait returns promptly without killing the task; notice arrives on exit
+		// 6. Abort during fast-exit wait returns Started promptly without killing; notice still arrives.
 		const ac = new AbortController();
-		const p6 = bg("c6", { command: "sleep 0.15 && echo after-abort" }, ac.signal, undefined, f.ctx);
-		await waitFor(() => ft.pending().some((t) => t.ms === 1000), 1000, "fast-exit timer before abort");
+		const p6 = bg("c6", { command: "sleep 0.12 && echo after-abort" }, ac.signal, undefined, f.ctx);
+		await waitUntil(() => ft.pending().some((t) => t.ms === 1000), { timeoutMs: 2000, label: "fast-exit timer before abort" });
 		ac.abort();
-		const r6 = await p6;
-		assert.match(r6.content[0].text, /^Started sh6 \(pid \d+\)/);
-		await waitFor(() => f.sent.some((m) => m.customType === "deckhand-shell" && /sh6/.test(m.content)), 5000, "notice after abort");
+		assert.match((await p6).content[0].text, /^Started sh6 \(pid \d+\)/);
+		await waitUntil(() => f.sent.some((m) => m.customType === "deckhand-shell" && /sh6/.test(m.content)), { timeoutMs: 5000, label: "sh6 notice" });
 		assert.match(f.sent.at(-1).content, /after-abort/);
+		w.hit("abort_wait");
 
-		// 7. Eviction of finished tasks beyond KEEP_FINISHED (20) still works for inline-finished tasks
-		for (let i = 0; i < 22; i++) {
-			await bg(`ev-${i}`, { command: "true" }, undefined, undefined, f.ctx);
-		}
+		// 7. Eviction past KEEP_FINISHED (20).
+		for (let i = 0; i < 22; i++) await bg(`ev-${i}`, { command: "true" }, undefined, undefined, f.ctx);
 		const listed = (await list("l2", {}, undefined, undefined, f.ctx)).content[0].text;
-		assert.doesNotMatch(listed, /\bsh1\b/, "oldest finished task evicted past KEEP_FINISHED");
-		assert.match(listed, /\bsh28\b/, "newest finished task kept");
-
-		await f.fire("session_shutdown");
+		assert.doesNotMatch(listed, /\bsh1\b/);
+		assert.match(listed, /\bsh28\b/);
+		w.hit("eviction");
 	});
-});
 
-test("shell: a live group still gets an inline warning when pgrep misses its process", async () => {
-	const bin = mkdtempSync(path.join(TMP_ROOT, "bin-"));
-	const pgrep = path.join(bin, "pgrep");
-	writeFileSync(pgrep, '#!/bin/sh\n: > "$0.called"\nexit 1\n', { mode: 0o700 });
-	await withEnv({ ...bgEnv(), PATH: `${bin}${path.delimiter}${process.env.PATH}` }, async () => {
-		const f = fakePi();
+	// 8. Live group inline warning still fires when pgrep misses the process.
+	await withScope(async (s) => {
+		const bin = s.tempDir("dh-bin-");
+		const pgrep = path.join(bin, "pgrep");
+		writeFileSync(pgrep, '#!/bin/sh\n: > "$0.called"\nexit 1\n', { mode: 0o700 });
+		shellEnv(s, { PATH: `${bin}${path.delimiter}${process.env.PATH}` });
+		const f = createFakePi();
 		const ft = fakeTimers();
-		await shellIn(f, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
-		try {
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			const stop = f.tools.get("shell_stop")!.tool.execute;
-			const r = await bg("c1", { command: "sleep 30 &" }, undefined, undefined, f.ctx);
-			assert.ok(existsSync(`${pgrep}.called`));
-			assert.match(r.content[0].text, /^Background shell sh1 exited with code 0 after /);
-			assert.match(r.content[0].text, /\nProcesses are still running in its group; shell_stop sh1 kills them\./);
-			assert.equal(f.sent.length, 0);
-			const rows = f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1];
-			assert.ok(rows.some((r: any) => r.id === "sh1" && r.warn));
-			await stop("s1", { id: "sh1" }, undefined, undefined, f.ctx);
-		} finally {
-			await f.fire("session_shutdown");
-		}
+		await shellIn(s, f, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await f.fire("session_start");
+		const r = await f.tools.get("bash_bg")!.tool.execute("c1", { command: "sleep 30 &" }, undefined, undefined, f.ctx);
+		assert.ok(existsSync(`${pgrep}.called`));
+		assert.match(r.content[0].text, /^Background shell sh1 exited with code 0 after /);
+		assert.match(r.content[0].text, /\nProcesses are still running in its group; shell_stop sh1 kills them\./);
+		assert.equal(f.sent.length, 0);
+		assert.ok(lastShellRows(f).some((row: any) => row.id === "sh1" && row.warn));
+		await f.tools.get("shell_stop")!.tool.execute("s1", { id: "sh1" }, undefined, undefined, f.ctx);
+		w.hit("pgrep_miss");
 	});
+
+	w.assertAllHit("shell fast-exit");
 });
 
-test("shell: notices during a run coalesce into one combined message on agent_end, in order, with one-line summary", async () => {
-	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
-	await withEnv(env, async () => {
-		const f = fakePi();
-		await shellIn(f, "deckhand", { fastExitMs: 0 });
+test("shell: notice coalescing, idle merge window, and lifecycle state invariants (reload, /tree, /compact, abort, settle, async reject)", async () => {
+	const w = witnesses([
+		"coalesce_run",
+		"idle_merge",
+		"reload_flush",
+		"tree_compact",
+		"abort_settle",
+		"between_aborted",
+		"poll_aborted",
+		"between_normal",
+		"async_reject_retry",
+	]);
+
+	// 1. Notices during an active run coalesce into one combined followUp on agent_end + 1-line renderer width law.
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi();
+		await shellIn(s, f, "deckhand", { fastExitMs: 0 });
 		await f.fire("session_start");
 		const bg = f.tools.get("bash_bg")!.tool.execute;
-		const list = f.tools.get("shell_list")!.tool.execute;
-
 		await f.fire("agent_start");
-		await bg("1", { command: "echo first" }, undefined, undefined, f.ctx);
-		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh1 exit");
-		await bg("2", { command: "echo second" }, undefined, undefined, f.ctx);
-		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh2 exit");
-		await bg("3", { command: "echo third" }, undefined, undefined, f.ctx);
-		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh3 exit");
-		// Sanity: all 3 finished while run is active
-		const listed = (await list("l", {}, undefined, undefined, f.ctx)).content[0].text;
+		for (const [id, word] of [["1", "first"], ["2", "second"], ["3", "third"]] as const) {
+			await bg(id, { command: `echo ${word}` }, undefined, undefined, f.ctx);
+			await exitedAll(f, `sh${id} exit`);
+		}
+		const listed = (await f.tools.get("shell_list")!.tool.execute("l", {}, undefined, undefined, f.ctx)).content[0].text;
 		assert.match(listed, /sh1\s+exit 0/);
 		assert.match(listed, /sh2\s+exit 0/);
 		assert.match(listed, /sh3\s+exit 0/);
-		assert.equal(f.sent.length, 0, "notices are held during an active run");
+		assert.equal(f.sent.length, 0);
 
-		await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
-		assert.equal(f.sent.length, 1, "all 3 notices delivered as ONE combined message");
+		await f.fire("agent_end", normalEnd);
+		assert.equal(f.sent.length, 1);
 		const msg = f.sent[0];
 		assert.equal(msg.customType, "deckhand-shell");
 		assert.deepEqual(msg.options, { triggerTurn: true, deliverAs: "followUp" });
 		assert.match(msg.content, /^3 background shells finished: sh1, sh2, sh3\n\n/);
-		assert.ok(msg.content.indexOf("first") < msg.content.indexOf("second"));
-		assert.ok(msg.content.indexOf("second") < msg.content.indexOf("third"));
+		assertSubstringsOrdered(msg.content, "first", "second", "third");
 
-		// One-line renderer shows the combined summary and never exceeds width
 		const render = f.renderers.get("deckhand-shell");
 		const theme = { fg: (_c: string, t: string) => t };
 		const opts = { expanded: false, outputPad: 1, keyHint: (_a: string, d: string) => `ctrl+o ${d}` };
-		const shown = render(msg, opts, theme).render(100);
-		assert.equal(shown.length, 1);
-		assert.match(shown[0], /^ 3 background shells finished: sh1, sh2, sh3 \(\+\d+ lines, ctrl\+o to expand\)$/);
-		const { visibleWidth } = await import("@earendil-works/pi-tui");
-		for (const w of [0, 1, 10, 20, 40, 80]) {
-			const lines = render(msg, opts, theme).render(w);
-			assert.equal(lines.length, 1);
-			assert.ok(visibleWidth(lines[0]) <= w, `combined summary overflowed width ${w}`);
-		}
-		await f.fire("session_shutdown");
+		assert.match(render(msg, opts, theme).render(100)[0], /^ 3 background shells finished: sh1, sh2, sh3 \(\+\d+ lines, ctrl\+o to expand\)$/);
+		assertRendererNeverOverflows(render, [msg], [0, 1, 10, 20, 40, 80], [true], theme);
+		w.hit("coalesce_run");
 	});
-});
 
-test("shell: idle merge window merges rapid notices into one and never delays beyond mergeWindowMs", async () => {
-	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
-	await withEnv(env, async () => {
-		const f = fakePi();
+	// 2. Idle merge window (250ms) merges rapid notices into one; reload flushes held notice with triggerTurn: false.
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi();
 		const ft = fakeTimers();
-		await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await shellIn(s, f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
 		await f.fire("session_start");
 		const bg = f.tools.get("bash_bg")!.tool.execute;
-
-		// Keep a 3rd task running so busy() > 0 when sh1 and sh2 exit
 		await bg("0", { command: "sleep 30" }, undefined, undefined, f.ctx);
 		await bg("1", { command: "echo one" }, undefined, undefined, f.ctx);
-		await waitFor(() => ft.pending().some((t) => t.ms === 250), 5000, "250ms merge timer after sh2 exit");
-		assert.equal(f.sent.length, 0, "waiting inside short merge window");
-
-		// Second exit arrives before the 250ms merge timer fires
-		await bg("2", { command: "echo two" }, undefined, undefined, f.ctx);
-		await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 1, 5000, "sh3 exit");
+		await waitUntil(() => ft.pending().some((t) => t.ms === 250), { timeoutMs: 5000, label: "250ms merge timer" });
 		assert.equal(f.sent.length, 0);
-
-		// Merge timer fires at 250ms -> ONE combined message with both sh2 and sh3
+		await bg("2", { command: "echo two" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "sh3 exit", 1);
+		assert.equal(f.sent.length, 0);
 		ft.fireMatching(250);
 		assert.equal(f.sent.length, 1);
 		assert.match(f.sent[0].content, /^2 background shells finished: sh2, sh3/);
-		assert.ok(f.sent[0].content.indexOf("one") < f.sent[0].content.indexOf("two"));
+		assertSubstringsOrdered(f.sent[0].content, "one", "two");
+		w.hit("idle_merge");
 
-		await f.fire("session_shutdown");
+		// Held notice before reload flushes with triggerTurn: false.
+		await bg("3", { command: "echo before-shutdown" }, undefined, undefined, f.ctx);
+		await waitUntil(() => ft.pending().some((t) => t.ms === 250), { timeoutMs: 5000, label: "held notice before reload" });
+		assert.equal(f.sent.length, 1);
+		await f.fire("session_shutdown", { reason: "reload" });
+		assert.equal(f.sent.length, 2);
+		assert.equal(f.sent[1].options.triggerTurn, false);
+		assert.match(f.sent[1].content, /before-shutdown/);
+		w.hit("reload_flush");
 	});
+
+	// 3. /tree and /compact hold while !isIdle(); deliver on session_tree and poll once idle.
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi();
+		const ft = fakeTimers();
+		await shellIn(s, f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await f.fire("session_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+
+		f.setIdle(false);
+		await f.fire("session_before_tree");
+		await bg("1", { command: "echo during-tree" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "exit during tree");
+		assert.equal(f.sent.length, 0);
+		f.setIdle(true);
+		await f.fire("session_tree");
+		assert.equal(f.sent.length, 1);
+		assert.equal(f.sent[0].options.triggerTurn, true);
+		assert.match(f.sent[0].content, /during-tree/);
+
+		f.setIdle(false);
+		await bg("2", { command: "echo during-compact" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "exit during compact");
+		await f.fire("session_compact");
+		assert.equal(f.sent.length, 1);
+		f.setIdle(true);
+		ft.fireAll();
+		assert.equal(f.sent.length, 2);
+		assert.equal(f.sent[1].options.triggerTurn, true);
+		assert.match(f.sent[1].content, /during-compact/);
+		w.hit("tree_compact");
+	});
+
+	// 4. Aborted vs normal agent_end -> agent_settled & poll-before-settle paths.
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi();
+		const ft = fakeTimers();
+		await shellIn(s, f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		await f.fire("session_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+
+		// 4a. Exit during aborted run -> flushed on settle with triggerTurn: false, not deferred.
+		await f.fire("agent_start");
+		assert.equal(f.ctx.isIdle(), false);
+		await bg("1", { command: "echo during-abort" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "during-abort");
+		await f.fire("agent_end", abortedEnd);
+		assert.equal(f.sent.length, 0);
+		assert.equal(f.ctx.isIdle(), false);
+		await f.fire("agent_settled", { aborted: true });
+		assert.equal(f.sent.length, 1);
+		assert.equal(f.sent[0].options.triggerTurn, false);
+		assert.equal(f.sent[0].deferredFromSettle, undefined);
+		assert.match(f.sent[0].content, /during-abort/);
+		w.hit("abort_settle");
+
+		// 4b. Exit between aborted agent_end and agent_settled -> triggerTurn: false.
+		await f.fire("agent_start");
+		await f.fire("agent_end", abortedEnd);
+		await bg("2", { command: "echo between-aborted" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "between-aborted");
+		assert.equal(f.sent.length, 1);
+		await f.fire("agent_settled", { aborted: true });
+		assert.equal(f.sent.length, 2);
+		assert.equal(f.sent[1].options.triggerTurn, false);
+		assert.match(f.sent[1].content, /between-aborted/);
+		w.hit("between_aborted");
+
+		// 4c. Poll firing after aborted agent_end once isIdle flips true -> triggerTurn: false.
+		await f.fire("agent_start");
+		await bg("3", { command: "echo poll-aborted" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "poll-aborted");
+		await f.fire("agent_end", abortedEnd);
+		f.setIdle(true);
+		ft.fireAll();
+		assert.equal(f.sent.length, 3);
+		assert.equal(f.sent[2].options.triggerTurn, false);
+		assert.match(f.sent[2].content, /poll-aborted/);
+		f.setIdle(undefined);
+		await f.fire("agent_settled", { aborted: true });
+		w.hit("poll_aborted");
+
+		// 4d. Exit between normal agent_end and agent_settled -> deferred wake (triggerTurn: true, followUp).
+		await f.fire("agent_start");
+		await f.fire("agent_end", normalEnd);
+		assert.equal(f.ctx.isIdle(), false);
+		await bg("4", { command: "echo between-normal" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "between-normal");
+		assert.equal(f.sent.length, 3);
+		await f.fire("agent_settled", { aborted: false });
+		assert.equal(f.sent.length, 4);
+		assert.deepEqual(f.sent[3].options, { triggerTurn: true, deliverAs: "followUp" });
+		assert.equal(f.sent[3].deferredFromSettle, true);
+		assert.match(f.sent[3].content, /between-normal/);
+		w.hit("between_normal");
+	});
+
+	// 5. Async rejection from sendMessage puts batch back once for next combined flush.
+	await withScope(async (s) => {
+		shellEnv(s);
+		const f = createFakePi();
+		let shouldReject = true;
+		let rejected = false;
+		const origApi = f.api("deckhand");
+		const wrappedApi = {
+			...origApi,
+			sendMessage: (m: any, o: any) => {
+				if (shouldReject) {
+					rejected = true;
+					return Promise.reject(new Error("async send failure"));
+				}
+				return origApi.sendMessage(m, o);
+			},
+		};
+		const { default: load } = await import(`../extensions/shell/index.ts?${Math.random()}`);
+		load(wrappedApi, { fastExitMs: 0 });
+		s.defer(() => f.fire("session_shutdown"));
+		await f.fire("session_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+		await bg("1", { command: "echo first-reject" }, undefined, undefined, f.ctx);
+		await waitUntil(() => rejected, { timeoutMs: 5000, label: "first send rejection" });
+		await new Promise((r) => setImmediate(r));
+		assert.equal(f.sent.length, 0);
+
+		shouldReject = false;
+		await bg("2", { command: "echo second-ok" }, undefined, undefined, f.ctx);
+		await waitUntil(() => f.sent.length === 1, { timeoutMs: 5000, label: "retry combined delivery" });
+		assert.match(f.sent[0].content, /^2 background shells finished: sh1, sh2/);
+		assertSubstringsOrdered(f.sent[0].content, "first-reject", "second-ok");
+		w.hit("async_reject_retry");
+	});
+
+	w.assertAllHit("shell lifecycle invariants");
 });
 
-test("shell: invariants — shutdown/reload, /tree, /compact, abort (never starts a run), between agent_end and settle, and async send rejection", async () => {
-	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
-	await withEnv(env, async () => {
-		// 1. session_shutdown / reload flushes held notices with triggerTurn: false
-		{
-			const f = fakePi();
-			const ft = fakeTimers();
-			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await bg("0", { command: "sleep 30" }, undefined, undefined, f.ctx);
-			await bg("1", { command: "echo before-shutdown" }, undefined, undefined, f.ctx);
-			await waitFor(() => ft.pending().some((t) => t.ms === 250), 5000, "held notice before shutdown");
-			assert.equal(f.sent.length, 0);
-			await f.fire("session_shutdown", { reason: "reload" });
-			assert.equal(f.sent.length, 1, "held notice flushed on reload/shutdown");
-			assert.equal(f.sent[0].options.triggerTurn, false, "shutdown flush must not trigger a new LLM turn");
-			assert.match(f.sent[0].content, /before-shutdown/);
-		}
-
-		// 2. /tree and /compact: held while isIdle() is false; delivered on session_tree or poll once idle again
-		{
-			const f = fakePi();
-			const ft = fakeTimers();
-			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			f.setIdle(false);
-			await f.fire("session_before_tree");
-			await bg("1", { command: "echo during-tree" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during tree");
-			assert.equal(f.sent.length, 0, "held while /tree is in progress");
-			f.setIdle(true);
-			await f.fire("session_tree");
-			assert.equal(f.sent.length, 1, "delivered on session_tree");
-			assert.equal(f.sent[0].options.triggerTurn, true);
-			assert.match(f.sent[0].content, /during-tree/);
-
-			// Manual /compact: isIdle() is still false during session_compact; poll delivers once idle returns
-			f.setIdle(false);
-			await bg("2", { command: "echo during-compact" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during compact");
-			await f.fire("session_compact");
-			assert.equal(f.sent.length, 1, "still held while compaction holds isIdle false");
-			f.setIdle(true);
-			ft.fireAll();
-			assert.equal(f.sent.length, 2, "poll delivers once manual compaction finishes and session is idle");
-			assert.equal(f.sent[1].options.triggerTurn, true);
-			assert.match(f.sent[1].content, /during-compact/);
-			await f.fire("session_shutdown");
-		}
-
-		// 3a. Aborted run: flushed on agent_settled with triggerTurn: false (no new run inside abort/Esc/quit)
-		{
-			const f = fakePi();
-			const ft = fakeTimers();
-			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await f.fire("agent_start");
-			assert.equal(f.ctx.isIdle(), false, "fakePi models isIdle() false during run");
-			await bg("1", { command: "echo during-abort" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during aborted run");
-			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-			assert.equal(f.sent.length, 0, "not sent inside aborted agent_end");
-			assert.equal(f.ctx.isIdle(), false, "still busy between agent_end and agent_settled");
-			await f.fire("agent_settled", { aborted: true });
-			assert.equal(f.sent.length, 1, "flushed once run settles");
-			assert.equal(f.sent[0].options.triggerTurn, false, "aborted run must flush without starting a new run");
-			assert.equal(f.sent[0].deferredFromSettle, undefined, "appended immediately during settle, not deferred");
-			assert.match(f.sent[0].content, /during-abort/);
-			await f.fire("session_shutdown");
-		}
-
-		// 3b. Notice arriving between aborted agent_end and agent_settled (both settle and poll-before-settle paths)
-		{
-			const f = fakePi();
-			const ft = fakeTimers();
-			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await f.fire("agent_start");
-			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-			// Notice arrives between agent_end and agent_settled (isIdle still false)
-			await bg("1", { command: "echo between-aborted" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit between aborted end and settle");
-			assert.equal(f.sent.length, 0, "held while still settling");
-			await f.fire("agent_settled", { aborted: true });
-			assert.equal(f.sent.length, 1);
-			assert.equal(f.sent[0].options.triggerTurn, false, "between-aborted-end notice also uses triggerTurn: false");
-			assert.match(f.sent[0].content, /between-aborted/);
-
-			// Poll firing after _isAgentRunActive flips false while another extension's agent_settled awaits
-			await f.fire("agent_start");
-			await bg("2", { command: "echo poll-aborted" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit during 2nd aborted run");
-			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-			f.setIdle(true); // _isAgentRunActive just turned false before our agent_settled handler runs
-			ft.fireAll();
-			assert.equal(f.sent.length, 2, "poll flushed after run went inactive");
-			assert.equal(f.sent[1].options.triggerTurn, false, "poll path after abort must also use triggerTurn: false");
-			assert.match(f.sent[1].content, /poll-aborted/);
-			f.setIdle(undefined);
-			await f.fire("agent_settled", { aborted: true });
-			await f.fire("session_shutdown");
-		}
-
-		// 3c. Notice arriving between NORMAL agent_end and agent_settled still wakes the agent (deferred settle run)
-		{
-			const f = fakePi();
-			const ft = fakeTimers();
-			await shellIn(f, "deckhand", { fastExitMs: 0, setTimer: ft.setTimer, clearTimer: ft.clearTimer });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await f.fire("agent_start");
-			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
-			assert.equal(f.ctx.isIdle(), false, "busy between normal agent_end and agent_settled");
-			await bg("1", { command: "echo between-normal" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "exit between normal end and settle");
-			assert.equal(f.sent.length, 0);
-			await f.fire("agent_settled", { aborted: false });
-			assert.equal(f.sent.length, 1);
-			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
-			assert.equal(f.sent[0].deferredFromSettle, true, "wakes via deferred agent_settled run");
-			assert.match(f.sent[0].content, /between-normal/);
-			await f.fire("session_shutdown");
-		}
-
-		// 4. Async rejection from sendMessage puts the batch back once and keeps sent consistent for the next flush
-		{
-			const f = fakePi();
-			let shouldReject = true;
-			const origApi = f.api("deckhand");
-			const wrappedApi = {
-				...origApi,
-				sendMessage: (m: any, o: any) => {
-					if (shouldReject) return Promise.reject(new Error("async send failure"));
-					return origApi.sendMessage(m, o);
-				},
-			};
-			const { default: load } = await import(`../extensions/shell/index.ts?${Math.random()}`);
-			load(wrappedApi, { fastExitMs: 0 });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-
-			await bg("1", { command: "echo first-reject" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh1 exit");
-			await new Promise((r) => setTimeout(r, 10)); // let rejected promise settle
-			assert.equal(f.sent.length, 0);
-
-			shouldReject = false;
-			await bg("2", { command: "echo second-ok" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.sent.length === 1, 5000, "combined delivery after async rejection");
-			assert.match(f.sent[0].content, /^2 background shells finished: sh1, sh2/);
-			assert.ok(f.sent[0].content.indexOf("first-reject") < f.sent[0].content.indexOf("second-ok"));
-			await f.fire("session_shutdown");
-		}
-	});
-});
-
-test("shell: headless wake (subagent child), monitor cadence, and wake_later timer stay intact", async () => {
+test("shell: headless wake (subagent child), monitor cadence, and wake_later timer", async () => {
 	const { BATCH_MS, POLL_MS } = await import("../extensions/shell/index.ts");
 	assert.equal(POLL_MS, 250);
 	assert.equal(BATCH_MS, 1000);
-	const env = { PI_KIT_READONLY: undefined, PI_SUBAGENT_CHILD: "1", DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
-	await withEnv(env, async () => {
-		// 1. Headless / subagent child: agent_end waits via wake and unblocks immediately when last task exits
-		const f = fakePi();
-		f.ctx.hasUI = false;
-		f.ctx.mode = "print";
-		await shellIn(f, "deckhand", { fastExitMs: 0, pollMs: 30, batchMs: 120 });
+
+	await withScope(async (s) => {
+		shellEnv(s, { PI_SUBAGENT_CHILD: "1" });
+		const f = createFakePi({ hasUI: false });
+		await shellIn(s, f, "deckhand", { fastExitMs: 0, pollMs: 30, batchMs: 120 });
 		await f.fire("session_start");
-		assert.ok(f.tools.has("bash_bg"), "registered in subagent child");
+		assert.ok(f.tools.has("bash_bg"));
 		const bg = f.tools.get("bash_bg")!.tool.execute;
 		await f.fire("agent_start");
 		await bg("1", { command: "sleep 0.05 && echo headless-done" }, undefined, undefined, f.ctx);
 		const t0 = Date.now();
-		await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
+		await f.fire("agent_end", normalEnd);
 		assert.ok(Date.now() - t0 < 2000, "headless agent_end unblocked promptly via wake");
 		assert.equal(f.sent.length, 1);
 		assert.match(f.sent[0].content, /headless-done/);
 
-		// 2. monitor keeps its batch cadence (default 1 s, scaled to 120 ms here) and includes Output: <path> as its last line
+		// Monitor batch cadence + Output: last line.
 		const mon = f.tools.get("monitor")!.tool.execute;
 		const stop = f.tools.get("shell_stop")!.tool.execute;
 		await f.fire("agent_settled", { aborted: false });
 		f.ctx.hasUI = true;
 		await mon("m1", { command: "echo HIT-1; echo HIT-2; sleep 5", pattern: "HIT-" }, undefined, undefined, f.ctx);
 		const mt0 = Date.now();
-		await waitFor(() => f.sent.length >= 2, 4000, "monitor batch notice");
+		await waitUntil(() => f.sent.length >= 2, { timeoutMs: 4000, label: "monitor batch notice" });
 		const elapsed = Date.now() - mt0;
-		assert.ok(elapsed >= 80 && elapsed < 1500, `monitor batch cadence ~120ms (got ${elapsed}ms)`);
+		assert.ok(elapsed >= 80 && elapsed < 1500, `monitor cadence ~120ms (got ${elapsed}ms)`);
 		assert.match(f.sent[1].content, /Monitor sh2: 2 new matching lines/);
 		assert.match(f.sent[1].content, /\nOutput: .*sh2\.log$/);
 		await stop("st", { id: "sh2" }, undefined, undefined, f.ctx);
 
-		// 3. wake_later fires on time and delivers immediately when idle with no other tasks
+		// wake_later exact 60s timer.
 		const ft = fakeTimers();
-		const g = fakePi();
-		await shellIn(g, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
+		const g = createFakePi();
+		await shellIn(s, g, "deckhand", { setTimer: ft.setTimer, clearTimer: ft.clearTimer });
 		await g.fire("session_start");
-		const wl = g.tools.get("wake_later")!.tool.execute;
-		await wl("w1", { seconds: 60, prompt: "check build" }, undefined, undefined, g.ctx);
-		const wakeTimer = ft.pending().find((t) => t.ms === 60_000);
-		assert.ok(wakeTimer, "wake_later schedules exact 60s timer");
+		await g.tools.get("wake_later")!.tool.execute("w1", { seconds: 60, prompt: "check build" }, undefined, undefined, g.ctx);
+		assert.ok(ft.pending().some((t) => t.ms === 60_000));
 		ft.fireMatching(60_000);
-		assert.equal(g.sent.length, 1, "wake_later delivers immediately when it fires");
+		assert.equal(g.sent.length, 1);
 		assert.match(g.sent[0].content, /^Wake-up wk1 after 1m00s: check build$/);
-
-		await f.fire("session_shutdown");
-		await g.fire("session_shutdown");
 	});
 });
 
-test("shell: bash_bg tool copy steers quick commands to bash and notes notices need no reply", async () => {
-	const env = { PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() };
-	await withEnv(env, async () => {
-		const f = fakePi();
-		await shellIn(f);
-		await f.fire("session_start");
-		const tool = f.tools.get("bash_bg")!.tool;
-		assert.match(tool.description, /longer than a few seconds|more than a few seconds/i);
-		assert.match(tool.description, /quick/i);
-		assert.match(tool.description, /normal shell tool/i);
-		assert.doesNotMatch(tool.description, /\bbash\b/i, "description must not name bash (Antigravity does not have it)");
-		assert.match(tool.description, /no reply/i);
-		assert.match(tool.promptSnippet, /quick/i);
-		assert.ok(Array.isArray(tool.promptGuidelines) && tool.promptGuidelines.some((g: string) => /quick/i.test(g)));
-		assert.ok(tool.promptGuidelines.some((g: string) => /no reply/i.test(g)));
-		// Long work in a subagent: bash_bg, then blocking bg_wait; tasks still die at turn end.
-		assert.match(tool.description, /bg_wait\(\{stopOnAttention: false\}\) blocks until the first running task ends \(call it again for the next\)/);
-		assert.match(tool.description, /Use all: true only when every running task is work that will end; shell_stop servers and watchers you no longer need/);
-		assert.match(tool.description, /In a subagent: start long builds and test runs here, keep working, then collect them with bg_wait before you report\./);
-		assert.match(tool.description, /Your tasks still die when your turn ends, so never end or report with tasks running: wait for them or shell_stop them\./);
-		assert.doesNotMatch(tool.description, /run work whose result you need synchronously/);
-		assert.match(f.tools.get("shell_list")!.tool.description, /After bg_wait returns/);
-		await f.fire("session_shutdown");
-	});
-});
+// ---- Shell as pi-subagents' background-work provider (bg_wait) ----
 
-// ---- shell as pi-subagents' background-work provider (bg_wait) ----
-
-const BG_REGISTRY = Symbol.for("pi-subagents.background-work.v1");
-const BG_SHARED = Symbol.for("deckhand.shell.background-work.v1");
-
-/** Runs `f` with pi-subagents' registry (and the shell's shared provider) set as given, then puts them back. */
-async function withBgRegistry<T>(registry: unknown, f: () => Promise<T>): Promise<T> {
-	const g = globalThis as any;
-	const saved = [g[BG_REGISTRY], g[BG_SHARED]];
-	if (registry === undefined) delete g[BG_REGISTRY];
-	else g[BG_REGISTRY] = registry;
-	delete g[BG_SHARED];
-	try {
-		return await f();
-	} finally {
-		for (const [k, v] of [[BG_REGISTRY, saved[0]], [BG_SHARED, saved[1]]] as const) v === undefined ? delete g[k] : (g[k] = v);
-	}
-}
-
-/** A fake pi session whose session manager has an id, as bg_wait matches tasks to sessions by it. */
-function sessionPi(id: string, hasUI = true) {
-	const f = fakePi();
-	f.ctx.sessionManager.getSessionId = () => id;
-	f.ctx.hasUI = hasUI;
-	if (!hasUI) f.ctx.mode = "print";
-	return f;
-}
-
-const bgEnv = () => ({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() });
-const listFor = (provider: any, ...sessionIds: string[]) => provider.listActiveWork({ sessionId: sessionIds[0], sessionIds, nowMs: Date.now() });
-/** pi's events around one bg_wait tool call (pi awaits each before the tool runs and before its result is used). */
-const waitOpen = (f: ReturnType<typeof fakePi>, id: string) => f.fire("tool_execution_start", { toolName: "bg_wait", toolCallId: id });
-const waitClose = (f: ReturnType<typeof fakePi>, id: string) => f.fire("tool_execution_end", { toolName: "bg_wait", toolCallId: id });
-/** pi injecting message i of f.sent into the conversation (a steer at the next turn start, a follow-up, an append). */
-const injected = (f: ReturnType<typeof fakePi>, i: number) => f.fire("message_end", { message: { role: "custom", customType: "deckhand-shell", content: f.sent[i].content } });
-const exitedAll = (f: ReturnType<typeof fakePi>, what: string) => waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, what);
-const normalEnd = { messages: [{ role: "assistant", stopReason: "stop" }] };
-
-test("shell bg_wait provider: one provider for every session in the process, each listing only its own running tasks while a bg_wait call is open in it; a task drops out (and wakes bg_wait) when it exits; it leaves on shutdown", async () => {
+test("shell bg_wait provider: multi-session scoping, wake channel, reload-safe sharing, unclosed wait cleanup, monitored exclusion, and broken registries", async () => {
 	const { BG_PROVIDER, BG_WAKE } = await import("../extensions/shell/index.ts");
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			// Two sessions in one process (an async runner hosts many children), each with its own shell copy.
-			const a = sessionPi("sess-A", false);
-			const b = sessionPi("sess-B", false);
-			await shellIn(a, "deckhand", { fastExitMs: 0 });
-			await shellIn(b, "deckhand", { fastExitMs: 0 });
-			await a.fire("session_start");
-			await b.fire("session_start");
+	const w = witnesses(["multi_session", "wake_exit", "reload_safe", "unclosed_wait", "monitored_excluded", "broken_registry"]);
 
-			// No registry before: the shell made one as pi-subagents makes it (version 1, a Map by name).
-			const reg = (globalThis as any)[BG_REGISTRY];
-			assert.equal(reg.version, 1);
-			assert.ok(reg.providers instanceof Map);
-			assert.deepEqual([...reg.providers.keys()], [BG_PROVIDER]);
-			const provider = reg.providers.get(BG_PROVIDER);
-			// pi-subagents rejects a provider with any other field.
-			assert.deepEqual(Object.keys(provider).sort(), ["listActiveWork", "name", "wakeChannels"]);
-			assert.equal(provider.name, "deckhand-shell");
-			assert.deepEqual(provider.wakeChannels, [BG_WAKE]);
+	// 1. Two sessions sharing one provider: scoped to open bg_wait, wake on exit, unregister when last leaves, reload-safe.
+	await withScope(async (s) => {
+		shellEnv(s);
+		setupBgRegistry(s, undefined);
+		const a = createFakePi({ sessionId: "sess-A", hasUI: false });
+		const b = createFakePi({ sessionId: "sess-B", hasUI: false });
+		await shellIn(s, a, "deckhand", { fastExitMs: 0 });
+		await shellIn(s, b, "deckhand", { fastExitMs: 0 });
+		await a.fire("session_start");
+		await b.fire("session_start");
 
-			const bgA = a.tools.get("bash_bg")!.tool.execute;
-			const bgB = b.tools.get("bash_bg")!.tool.execute;
-			for (const f of [a, b]) {
-				await f.fire("agent_start");
-				await f.fire("turn_start");
-			}
-			await bgA("1", { command: "sleep 30" }, undefined, undefined, a.ctx);
-			await bgB("1", { command: "sleep 30" }, undefined, undefined, b.ctx);
-			// Mid-turn with no bg_wait open (so also at agent_end, where pi-subagents' drain reads it): nothing.
-			assert.deepEqual(listFor(provider, "sess-A"), [], "not listed mid-turn without an open bg_wait");
-			await waitOpen(a, "wa");
-			await waitOpen(b, "wb");
-			// bg_wait passes every form of its session (file path and id); items carry the id.
-			assert.deepEqual(listFor(provider, "/sessions/a.jsonl", "sess-A"), [{ id: "sh1", sessionId: "sess-A" }]);
-			assert.deepEqual(listFor(provider, "/sessions/b.jsonl", "sess-B"), [{ id: "sh1", sessionId: "sess-B" }]);
-			assert.deepEqual(listFor(provider, "sess-C"), []);
-			assert.equal(provider.listActiveWork().length, 2, "a zero-argument call lists every session's (pi-subagents filters)");
+		const reg = (globalThis as any)[BG_REGISTRY];
+		assert.deepEqual([...reg.providers.keys()], [BG_PROVIDER]);
+		const provider = checkBgProviderShape(reg, BG_PROVIDER, BG_WAKE);
 
-			// A task that exits drops out, and its exit is announced on the wake channel.
-			const woke: any[] = [];
-			a.events.on(BG_WAKE, (x: any) => woke.push(x));
-			await bgA("2", { command: "sleep 0.2" }, undefined, undefined, a.ctx);
-			assert.deepEqual(listFor(provider, "sess-A").map((i: any) => i.id), ["sh1", "sh2"]);
-			await waitFor(() => woke.length > 0, 5000, "sh2 exit wake");
-			assert.deepEqual(woke, [{ id: "sh2", session: "sess-A" }]);
-			assert.deepEqual(listFor(provider, "sess-A"), [{ id: "sh1", sessionId: "sess-A" }]);
-
-			// Once A's bg_wait returns, A lists nothing; B's open wait is its own.
-			await waitClose(a, "wa");
-			assert.deepEqual(listFor(provider, "sess-A"), [], "not listed after bg_wait returns");
-			assert.deepEqual(listFor(provider, "sess-B"), [{ id: "sh1", sessionId: "sess-B" }], "another session's wait is its own");
-
-			// One session ends: its tasks are gone, the provider stays for the other; the last one removes it.
-			await a.fire("session_shutdown");
-			assert.equal(reg.providers.get(BG_PROVIDER), provider);
-			assert.deepEqual(listFor(provider, "sess-A"), []);
-			assert.deepEqual(listFor(provider, "sess-B"), [{ id: "sh1", sessionId: "sess-B" }]);
-			await b.fire("session_shutdown");
-			assert.equal(reg.providers.size, 0, "the last session out unregisters it");
-
-			// Reload-safe: a fresh copy (a new module load) registers the same shared provider again.
-			const c = sessionPi("sess-A");
-			await shellIn(c, "deckhand", { fastExitMs: 0 });
-			await c.fire("session_start");
-			assert.equal(reg.providers.get(BG_PROVIDER), provider);
-			await c.fire("session_shutdown");
-			assert.equal(reg.providers.size, 0);
-		}),
-	);
-});
-
-test("shell bg_wait provider: a bg_wait whose tool_execution_end never came does not outlive its run (nothing listed, nothing steered next run)", async () => {
-	const { BG_PROVIDER } = await import("../extensions/shell/index.ts");
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			const f = sessionPi("sess-A");
-			await shellIn(f, "deckhand", { fastExitMs: 0 });
-			await f.fire("session_start");
-			const provider = (globalThis as any)[BG_REGISTRY].providers.get(BG_PROVIDER);
-			const bg = f.tools.get("bash_bg")!.tool.execute;
+		for (const f of [a, b]) {
 			await f.fire("agent_start");
 			await f.fire("turn_start");
-			await bg("1", { command: "sleep 30" }, undefined, undefined, f.ctx);
-			await waitOpen(f, "lost"); // its tool_execution_end is never seen
-			assert.equal(listFor(provider, "sess-A").length, 1);
-			await f.fire("agent_end", normalEnd);
-			await f.fire("agent_settled", { aborted: false });
-			assert.deepEqual(listFor(provider, "sess-A"), [], "not listed after the run");
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			assert.deepEqual(listFor(provider, "sess-A"), [], "not listed in the next run's turn");
-			// An exit in the next run (no bg_wait open) is held for agent_end as before, not steered.
-			await bg("2", { command: "echo next-run" }, undefined, undefined, f.ctx);
-			await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 1, 5000, "sh2 exit");
-			await waitClose(f, "other"); // some other bg_wait's end in this run does not release it either
-			assert.equal(f.sent.length, 0, "held, not steered");
-			await f.fire("turn_end");
-			await f.fire("agent_end", normalEnd);
-			assert.equal(f.sent.length, 1);
-			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
-			assert.match(f.sent[0].content, /next-run/);
-			await f.fire("session_shutdown");
-		}),
-	);
-});
+			await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 30" }, undefined, undefined, f.ctx);
+		}
+		assert.deepEqual(listFor(provider, "sess-A"), []);
+		await waitOpen(a, "wa");
+		await waitOpen(b, "wb");
+		assert.deepEqual(listFor(provider, "/sessions/a.jsonl", "sess-A"), [{ id: "sh1", sessionId: "sess-A" }]);
+		assert.deepEqual(listFor(provider, "/sessions/b.jsonl", "sess-B"), [{ id: "sh1", sessionId: "sess-B" }]);
+		assert.deepEqual(listFor(provider, "sess-C"), []);
+		assert.equal(provider.listActiveWork().length, 2);
+		w.hit("multi_session");
 
-test("shell bg_wait provider: a task under a monitor is not waitable work (bg_wait({all:true}) must not wait on a server or watcher)", async () => {
-	const { BG_PROVIDER } = await import("../extensions/shell/index.ts");
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			const f = sessionPi("sess-A");
-			await shellIn(f, "deckhand", { fastExitMs: 0 });
-			await f.fire("session_start");
-			const provider = (globalThis as any)[BG_REGISTRY].providers.get(BG_PROVIDER);
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			const mon = f.tools.get("monitor")!.tool.execute;
-			const stop = f.tools.get("shell_stop")!.tool.execute;
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			await bg("1", { command: "sleep 30" }, undefined, undefined, f.ctx); // sh1: a build
-			await mon("2", { command: "sleep 30", pattern: "x" }, undefined, undefined, f.ctx); // sh2: a monitored command
-			await bg("3", { command: "sleep 30" }, undefined, undefined, f.ctx); // sh3: a server, then watched
-			await mon("4", { id: "sh3", pattern: "ready" }, undefined, undefined, f.ctx);
-			await waitOpen(f, "w1");
-			assert.deepEqual(listFor(provider, "sess-A").map((i: any) => i.id), ["sh1"], "monitored tasks are not listed");
-			// The watch ended: it is ordinary background work again.
-			await stop("5", { id: "sh3", watch_only: true }, undefined, undefined, f.ctx);
-			assert.deepEqual(listFor(provider, "sess-A").map((i: any) => i.id), ["sh1", "sh3"]);
-			await waitClose(f, "w1");
-			await f.fire("session_shutdown");
-		}),
-	);
-});
+		const woke: any[] = [];
+		a.events.on(BG_WAKE, (x: any) => woke.push(x));
+		await a.tools.get("bash_bg")!.tool.execute("2", { command: "sleep 0.1" }, undefined, undefined, a.ctx);
+		assert.deepEqual(listFor(provider, "sess-A").map((i: any) => i.id), ["sh1", "sh2"]);
+		await waitUntil(() => woke.length > 0, { timeoutMs: 5000, label: "sh2 exit wake" });
+		assert.deepEqual(woke, [{ id: "sh2", session: "sess-A" }]);
+		assert.deepEqual(listFor(provider, "sess-A"), [{ id: "sh1", sessionId: "sess-A" }]);
+		w.hit("wake_exit");
 
-test("shell bg_wait provider: exits during one bg_wait reach the run as ONE combined steer when it returns; with no bg_wait open they are held for agent_end as before", async () => {
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			const f = sessionPi("sess-A", false);
-			await shellIn(f, "deckhand", { fastExitMs: 0 });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await f.fire("agent_start");
-			await f.fire("turn_start");
+		await waitClose(a, "wa");
+		assert.deepEqual(listFor(provider, "sess-A"), []);
+		assert.deepEqual(listFor(provider, "sess-B"), [{ id: "sh1", sessionId: "sess-B" }]);
+		await a.fire("session_shutdown");
+		assert.equal(reg.providers.get(BG_PROVIDER), provider);
+		assert.deepEqual(listFor(provider, "sess-B"), [{ id: "sh1", sessionId: "sess-B" }]);
+		await b.fire("session_shutdown");
+		assert.equal(reg.providers.size, 0);
 
-			// 1. sh1 ends before the wait, sh2 and sh3 during it: all held while it is open, then one steer.
-			await bg("1", { command: "echo early" }, undefined, undefined, f.ctx);
-			await exitedAll(f, "sh1 exit");
-			await bg("2", { command: "sleep 0.2; echo built-ok" }, undefined, undefined, f.ctx);
-			await bg("3", { command: "sleep 0.4; echo tests-ok; exit 3" }, undefined, undefined, f.ctx);
-			await waitOpen(f, "w1");
-			assert.equal(f.sent.length, 0, "nothing sent when bg_wait starts");
-			await exitedAll(f, "sh2 and sh3 exit");
-			assert.equal(f.sent.length, 0, "held while bg_wait is open (pi steers one message per turn)");
-			await waitClose(f, "w1");
-			assert.equal(f.sent.length, 1, "exactly one message");
-			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
-			assert.match(f.sent[0].content, /^3 background shells finished: sh1, sh2, sh3\n/);
-			assert.match(f.sent[0].content, /sh2 exited with code 0 [^\n]*\nOutput: [^\n]*sh2\.log\nLast lines:\nbuilt-ok/);
-			assert.match(f.sent[0].content, /sh3 exited with code 3 [^\n]*\nOutput: [^\n]*sh3\.log\nLast lines:\ntests-ok/);
-			assert.match(f.sent[0].content, /sh1 exited with code 0/);
+		const c = createFakePi({ sessionId: "sess-A" });
+		await shellIn(s, c, "deckhand", { fastExitMs: 0 });
+		await c.fire("session_start");
+		assert.equal(reg.providers.get(BG_PROVIDER), provider);
+		await c.fire("session_shutdown");
+		assert.equal(reg.providers.size, 0);
+		w.hit("reload_safe");
+	});
 
-			// 2. Two bg_wait calls in one tool batch: the first's steer is not injected yet when the second
-			// returns, so the second's notice is held (a second queued steer would only arrive a turn later).
-			await waitOpen(f, "w2");
-			await bg("4", { command: "echo four" }, undefined, undefined, f.ctx);
-			await exitedAll(f, "sh4 exit");
-			await waitClose(f, "w2");
-			assert.equal(f.sent.length, 1, "first steer still queued: held");
-			await f.fire("turn_end");
-			await injected(f, 0); // pi injects the steer at the next turn start
-			await f.fire("turn_start");
-			// 3. A later bg_wait brings it in (and its own exits) as one steer.
-			await bg("5", { command: "sleep 0.2; echo five" }, undefined, undefined, f.ctx);
-			await waitOpen(f, "w3");
-			await exitedAll(f, "sh5 exit");
-			await waitClose(f, "w3");
-			assert.equal(f.sent.length, 2);
-			assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" });
-			assert.match(f.sent[1].content, /^2 background shells finished: sh4, sh5\n/);
-			await f.fire("turn_end");
-			await injected(f, 1);
-			await f.fire("turn_start");
-			await f.fire("turn_end");
-			// Nothing is sent twice: agent_end has nothing left to deliver.
-			await f.fire("agent_end", normalEnd);
-			assert.equal(f.sent.length, 2, "no second (followUp) copy at agent_end");
+	// 2. Unclosed bg_wait does not outlive its run; monitored tasks excluded until watch_only stop.
+	await withScope(async (s) => {
+		shellEnv(s);
+		setupBgRegistry(s, undefined);
+		const f = createFakePi({ sessionId: "sess-A" });
+		await shellIn(s, f, "deckhand", { fastExitMs: 0 });
+		await f.fire("session_start");
+		const provider = checkBgProviderShape((globalThis as any)[BG_REGISTRY], BG_PROVIDER, BG_WAKE);
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+		const mon = f.tools.get("monitor")!.tool.execute;
+		const stop = f.tools.get("shell_stop")!.tool.execute;
 
-			// 4. Next run, no bg_wait: an exit is held and comes as one followUp at agent_end, exactly as before.
-			await f.fire("agent_settled", { aborted: false });
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			await bg("6", { command: "echo held" }, undefined, undefined, f.ctx);
-			await exitedAll(f, "sh6 exit");
-			await f.fire("tool_execution_end", { toolName: "bash", toolCallId: "b1" });
-			assert.equal(f.sent.length, 2, "another tool's end does not release it");
-			await f.fire("turn_end");
-			await f.fire("agent_end", normalEnd);
-			assert.equal(f.sent.length, 3);
-			assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "followUp" });
-			assert.match(f.sent[2].content, /sh6 exited with code 0/);
-			await f.fire("session_shutdown");
-		}),
-	);
-});
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+		await bg("1", { command: "sleep 30" }, undefined, undefined, f.ctx);
+		await mon("2", { command: "sleep 30", pattern: "x" }, undefined, undefined, f.ctx);
+		await bg("3", { command: "sleep 30" }, undefined, undefined, f.ctx);
+		await mon("4", { id: "sh3", pattern: "ready" }, undefined, undefined, f.ctx);
+		await waitOpen(f, "lost");
+		assert.deepEqual(listFor(provider, "sess-A").map((i: any) => i.id), ["sh1"]);
+		await stop("5", { id: "sh3", watch_only: true }, undefined, undefined, f.ctx);
+		assert.deepEqual(listFor(provider, "sess-A").map((i: any) => i.id), ["sh1", "sh3"]);
+		w.hit("monitored_excluded");
 
-test("shell bg_wait provider: a steer cleared by Esc before pi injected it is appended at the aborted run's end (triggerTurn: false), and the headless hold still waits next run", async () => {
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			const f = sessionPi("sess-A", false);
-			await shellIn(f, "deckhand", { fastExitMs: 0 });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			await bg("1", { command: "sleep 0.2; echo lost-on-esc" }, undefined, undefined, f.ctx);
-			await waitOpen(f, "w1");
-			await exitedAll(f, "sh1 exit");
-			await waitClose(f, "w1");
-			assert.equal(f.sent.length, 1);
-			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
-			// Esc: pi clears its queues (clearAllQueues) before injecting the steer, so no message_end; the run aborts.
-			await f.fire("turn_end");
-			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-			await f.fire("agent_settled", { aborted: true });
-			assert.equal(f.sent.length, 2, "the notice is sent again");
-			assert.deepEqual(f.sent[1].options, { triggerTurn: false }, "appended, never starting a run after Esc");
-			assert.match(f.sent[1].content, /sh1 exited with code 0[\s\S]*lost-on-esc/);
-			await injected(f, 1);
+		// End run WITHOUT waitClose("lost").
+		await f.fire("agent_end", normalEnd);
+		await f.fire("agent_settled", { aborted: false });
+		assert.deepEqual(listFor(provider, "sess-A"), []);
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+		assert.deepEqual(listFor(provider, "sess-A"), []);
+		await bg("6", { command: "echo next-run" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "sh4 exit", 3);
+		await waitClose(f, "other");
+		assert.equal(f.sent.length, 0);
+		await f.fire("turn_end");
+		await f.fire("agent_end", normalEnd);
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
+		assert.match(f.sent[0].content, /next-run/);
+		w.hit("unclosed_wait");
+	});
 
-			// Counters stay even: the next run's headless agent_end still holds for its own task.
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			await bg("2", { command: "sleep 0.4; echo next-done" }, undefined, undefined, f.ctx);
-			await f.fire("turn_end");
-			const t0 = Date.now();
-			await f.fire("agent_end", normalEnd);
-			assert.ok(Date.now() - t0 >= 250, "the headless hold waited for sh2 (no stale queued notice counted)");
-			assert.equal(f.sent.length, 3);
-			assert.match(f.sent[2].content, /next-done/);
-			await f.fire("session_shutdown");
-		}),
-	);
-});
-
-test("shell bg_wait provider: Esc while a bg_wait is open: the held notice is appended once at the aborted run's end, never also steered", async () => {
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			const f = sessionPi("sess-A");
-			await shellIn(f, "deckhand", { fastExitMs: 0 });
-			await f.fire("session_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			const run = new AbortController();
-			f.ctx.signal = run.signal; // pi's ctx.signal: the active run's abort signal
-			await bg("1", { command: "sleep 0.2; echo held-at-esc" }, undefined, undefined, f.ctx);
-			await waitOpen(f, "w1");
-			await exitedAll(f, "sh1 exit");
-			assert.equal(f.sent.length, 0, "held while bg_wait is open");
-			// Esc: pi clears its queues, then aborts the run; the abort ends bg_wait, so its tool_execution_end comes after.
-			run.abort();
-			await waitClose(f, "w1");
-			assert.equal(f.sent.length, 0, "no steer into the aborting run (it would be injected again at the next prompt)");
-			await f.fire("turn_end");
-			await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-			await f.fire("agent_settled", { aborted: true });
-			assert.equal(f.sent.length, 1, "exactly one delivery");
-			assert.deepEqual(f.sent[0].options, { triggerTurn: false }, "appended, never starting a run after Esc");
-			assert.match(f.sent[0].content, /sh1 exited with code 0[\s\S]*held-at-esc/);
-			f.ctx.signal = undefined;
-			await f.fire("session_shutdown");
-		}),
-	);
-});
-
-test("shell bg_wait provider: a headless parent still holds at agent_end for its tasks, and pi-subagents' agent_end drain sees none of them", async () => {
-	const { BG_PROVIDER } = await import("../extensions/shell/index.ts");
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			const f = sessionPi("sess-A", false);
-			await shellIn(f, "deckhand", { fastExitMs: 0 });
-			await f.fire("session_start");
-			const provider = (globalThis as any)[BG_REGISTRY].providers.get(BG_PROVIDER);
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 0.4; echo parent-done" }, undefined, undefined, f.ctx);
-			await waitOpen(f, "w1");
-			assert.equal(listFor(provider, "sess-A").length, 1, "waitable while bg_wait is open");
-			await waitClose(f, "w1"); // its window ended with the task still running
-			await f.fire("turn_end");
-			// pi-subagents' headless agent_end drain (it may run before the shell's handler) finds no work, so it never waits out its 30 min.
-			assert.deepEqual(listFor(provider, "sess-A"), []);
-			const t0 = Date.now();
-			await f.fire("agent_end", normalEnd);
-			assert.ok(Date.now() - t0 >= 200, "the shell's own headless hold waited for the task");
-			assert.equal(f.sent.length, 1);
-			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "followUp" });
-			assert.match(f.sent[0].content, /parent-done/);
-			await f.fire("session_shutdown");
-		}),
-	);
-});
-
-test("shell bg_wait provider: an unknown registry version or a broken one is left alone, and the shell works as before", async () => {
+	// 3. Unknown/broken registries are left untouched and shell works normally.
 	for (const registry of [{ version: 2, providers: new Map() }, { version: 1, providers: {} }, "not a registry"]) {
-		await withEnv(bgEnv(), () =>
-			withBgRegistry(registry, async () => {
-				const f = sessionPi("sess-A");
-				await shellIn(f, "deckhand", { fastExitMs: 0 });
-				await f.fire("session_start");
-				assert.ok(f.tools.has("bash_bg"));
-				assert.equal((globalThis as any)[BG_REGISTRY], registry, "not replaced");
-				if (registry instanceof Object && (registry as any).providers instanceof Map) assert.equal((registry as any).providers.size, 0);
-				await f.fire("agent_start");
-				await f.fire("turn_start");
-				await f.tools.get("bash_bg")!.tool.execute("1", { command: "echo still-works" }, undefined, undefined, f.ctx);
-				await waitFor(() => f.emitted.filter(([e]) => e === SHELL_ROWS_EVENT).at(-1)![1].length === 0, 5000, "sh1 exit");
-				await f.fire("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] });
-				assert.equal(f.sent.length, 1);
-				assert.match(f.sent[0].content, /still-works/);
-				await f.fire("session_shutdown");
-			}),
-		);
+		await withScope(async (s) => {
+			shellEnv(s);
+			setupBgRegistry(s, registry);
+			const f = createFakePi({ sessionId: "sess-A" });
+			await shellIn(s, f, "deckhand", { fastExitMs: 0 });
+			await f.fire("session_start");
+			assert.ok(f.tools.has("bash_bg"));
+			assert.equal((globalThis as any)[BG_REGISTRY], registry);
+			if (registry instanceof Object && (registry as any).providers instanceof Map) assert.equal((registry as any).providers.size, 0);
+			await f.fire("agent_start");
+			await f.fire("turn_start");
+			await f.tools.get("bash_bg")!.tool.execute("1", { command: "echo still-works" }, undefined, undefined, f.ctx);
+			await exitedAll(f, "sh1 exit");
+			await f.fire("agent_end", normalEnd);
+			assert.equal(f.sent.length, 1);
+			assert.match(f.sent[0].content, /still-works/);
+		});
 	}
+	w.hit("broken_registry");
+	w.assertAllHit("bg_wait provider core");
 });
 
-// With PI_SUBAGENTS_DIR set to an installed pi-subagents package (e.g. ~/.pi/agent/npm/node_modules/pi-subagents),
-// its own code runs against our provider: the registry, bg_wait's wait loop and the agent_end drain. Without it, skipped.
+test("shell bg_wait provider: combined steer batching, Esc queue-clear recovery, Esc mid-wait no-steer, and headless agent_end hold", async () => {
+	const { BG_PROVIDER } = await import("../extensions/shell/index.ts");
+	const w = witnesses(["combined_steer", "queued_steer_hold", "no_wait_followup", "esc_cleared_steer", "esc_mid_wait", "headless_hold"]);
+
+	// 1. Combined steer on waitClose, queued-steer deferral across two bg_waits, no duplicate at agent_end, normal followUp next run.
+	await withScope(async (s) => {
+		shellEnv(s);
+		setupBgRegistry(s, undefined);
+		const f = createFakePi({ sessionId: "sess-A", hasUI: false });
+		await shellIn(s, f, "deckhand", { fastExitMs: 0 });
+		await f.fire("session_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+
+		await bg("1", { command: "echo early" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "sh1 exit");
+		await bg("2", { command: "sleep 0.1; echo built-ok" }, undefined, undefined, f.ctx);
+		await bg("3", { command: "sleep 0.2; echo tests-ok; exit 3" }, undefined, undefined, f.ctx);
+		await waitOpen(f, "w1");
+		assert.equal(f.sent.length, 0);
+		await exitedAll(f, "sh2+sh3 exit");
+		assert.equal(f.sent.length, 0);
+		await waitClose(f, "w1");
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
+		assert.match(f.sent[0].content, /^3 background shells finished: sh1, sh2, sh3\n/);
+		assert.match(f.sent[0].content, /sh2 exited with code 0 [^\n]*\nOutput: [^\n]*sh2\.log\nLast lines:\nbuilt-ok/);
+		assert.match(f.sent[0].content, /sh3 exited with code 3 [^\n]*\nOutput: [^\n]*sh3\.log\nLast lines:\ntests-ok/);
+		assert.match(f.sent[0].content, /sh1 exited with code 0/);
+		w.hit("combined_steer");
+
+		await waitOpen(f, "w2");
+		await bg("4", { command: "echo four" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "sh4 exit");
+		await waitClose(f, "w2");
+		assert.equal(f.sent.length, 1, "first steer still queued -> held");
+		await f.fire("turn_end");
+		await injected(f, 0);
+		await f.fire("turn_start");
+		await bg("5", { command: "sleep 0.1; echo five" }, undefined, undefined, f.ctx);
+		await waitOpen(f, "w3");
+		await exitedAll(f, "sh5 exit");
+		await waitClose(f, "w3");
+		assert.equal(f.sent.length, 2);
+		assert.deepEqual(f.sent[1].options, { triggerTurn: true, deliverAs: "steer" });
+		assert.match(f.sent[1].content, /^2 background shells finished: sh4, sh5\n/);
+		await f.fire("turn_end");
+		await injected(f, 1);
+		await f.fire("turn_start");
+		await f.fire("turn_end");
+		await f.fire("agent_end", normalEnd);
+		assert.equal(f.sent.length, 2, "no duplicate followUp");
+		w.hit("queued_steer_hold");
+
+		await f.fire("agent_settled", { aborted: false });
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+		await bg("6", { command: "echo held" }, undefined, undefined, f.ctx);
+		await exitedAll(f, "sh6 exit");
+		await f.fire("tool_execution_end", { toolName: "bash", toolCallId: "b1" });
+		assert.equal(f.sent.length, 2);
+		await f.fire("turn_end");
+		await f.fire("agent_end", normalEnd);
+		assert.equal(f.sent.length, 3);
+		assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "followUp" });
+		assert.match(f.sent[2].content, /sh6 exited with code 0/);
+		w.hit("no_wait_followup");
+	});
+
+	// 2. Steer cleared by Esc is appended at aborted settle (triggerTurn: false); next headless run still waits at agent_end.
+	await withScope(async (s) => {
+		shellEnv(s);
+		setupBgRegistry(s, undefined);
+		const f = createFakePi({ sessionId: "sess-A", hasUI: false });
+		await shellIn(s, f, "deckhand", { fastExitMs: 0 });
+		await f.fire("session_start");
+		const provider = (globalThis as any)[BG_REGISTRY].providers.get(BG_PROVIDER);
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+		await bg("1", { command: "sleep 0.1; echo lost-on-esc" }, undefined, undefined, f.ctx);
+		await waitOpen(f, "w1");
+		await exitedAll(f, "sh1 exit");
+		await waitClose(f, "w1");
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
+		await f.fire("turn_end");
+		await f.fire("agent_end", abortedEnd);
+		await f.fire("agent_settled", { aborted: true });
+		assert.equal(f.sent.length, 2);
+		assert.deepEqual(f.sent[1].options, { triggerTurn: false });
+		assert.match(f.sent[1].content, /sh1 exited with code 0[\s\S]*lost-on-esc/);
+		await injected(f, 1);
+		w.hit("esc_cleared_steer");
+
+		// Next headless run: bg_wait closes while task still running -> provider lists empty for drain, shell's own agent_end waits.
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+		await bg("2", { command: "sleep 0.3; echo next-done" }, undefined, undefined, f.ctx);
+		await waitOpen(f, "w2");
+		assert.equal(listFor(provider, "sess-A").length, 1);
+		await waitClose(f, "w2");
+		await f.fire("turn_end");
+		assert.deepEqual(listFor(provider, "sess-A"), [], "pi-subagents drain sees nothing");
+		const t0 = Date.now();
+		await f.fire("agent_end", normalEnd);
+		assert.ok(Date.now() - t0 >= 180, "headless hold waited for sh2");
+		assert.equal(f.sent.length, 3);
+		assert.deepEqual(f.sent[2].options, { triggerTurn: true, deliverAs: "followUp" });
+		assert.match(f.sent[2].content, /next-done/);
+		w.hit("headless_hold");
+	});
+
+	// 3. Esc while bg_wait is open: no steer on waitClose, single append at aborted settle.
+	await withScope(async (s) => {
+		shellEnv(s);
+		setupBgRegistry(s, undefined);
+		const f = createFakePi({ sessionId: "sess-A" });
+		await shellIn(s, f, "deckhand", { fastExitMs: 0 });
+		await f.fire("session_start");
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+		const run = new AbortController();
+		f.ctx.signal = run.signal;
+		await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 0.1; echo held-at-esc" }, undefined, undefined, f.ctx);
+		await waitOpen(f, "w1");
+		await exitedAll(f, "sh1 exit");
+		assert.equal(f.sent.length, 0);
+		run.abort();
+		await waitClose(f, "w1");
+		assert.equal(f.sent.length, 0, "no steer into aborting run");
+		await f.fire("turn_end");
+		await f.fire("agent_end", abortedEnd);
+		await f.fire("agent_settled", { aborted: true });
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: false });
+		assert.match(f.sent[0].content, /sh1 exited with code 0[\s\S]*held-at-esc/);
+		w.hit("esc_mid_wait");
+	});
+
+	w.assertAllHit("bg_wait steer/esc");
+});
+
+// With PI_SUBAGENTS_DIR set to an installed pi-subagents package, exercises real pi-subagents code against our provider.
 const SUBAGENTS = process.env.PI_SUBAGENTS_DIR ?? "";
 const noSubagents = !SUBAGENTS || !existsSync(path.join(SUBAGENTS, "src/api/background-work.js")) ? "PI_SUBAGENTS_DIR (an installed pi-subagents) not set" : false;
 test("shell bg_wait provider: pi-subagents' own registry, bg_wait and agent_end drain take it, scoped to the session", { skip: noSubagents }, async () => {
 	const bgWork = await import(path.join(SUBAGENTS, "src/api/background-work.js"));
 	const { waitForSubagents } = await import(path.join(SUBAGENTS, "src/runs/background/subagent-wait.js"));
 	const { drainOutstandingWork } = await import(path.join(SUBAGENTS, "src/runs/background/auto-drain.js"));
-	const runs = mkdtempSync(path.join(TMP_ROOT, "subagents-"));
-	await withEnv(bgEnv(), () =>
-		withBgRegistry(undefined, async () => {
-			const f = sessionPi("sess-A", false);
-			await shellIn(f, "deckhand", { fastExitMs: 0 });
-			await f.fire("session_start");
-			await f.fire("agent_start");
-			await f.fire("turn_start");
-			const bg = f.tools.get("bash_bg")!.tool.execute;
-			await bg("1", { command: "sleep 30" }, undefined, undefined, f.ctx);
-			assert.deepEqual(bgWork.listBackgroundWorkWakeChannels(), ["deckhand-shell:task-ended"]);
-			assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/a.jsonl", "sess-A"]).items, [], "no bg_wait open: nothing to wait on");
-			await waitOpen(f, "w0");
-			assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/a.jsonl", "sess-A"]), { providers: ["deckhand-shell"], items: [{ provider: "deckhand-shell", id: "sh1", sessionId: "sess-A" }] });
-			assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/b.jsonl", "sess-B"]).items, []);
-			await waitClose(f, "w0");
+	await withScope(async (s) => {
+		const runs = s.tempDir("dh-subagents-");
+		shellEnv(s);
+		setupBgRegistry(s, undefined);
+		const f = createFakePi({ sessionId: "sess-A", hasUI: false });
+		await shellIn(s, f, "deckhand", { fastExitMs: 0 });
+		await f.fire("session_start");
+		await f.fire("agent_start");
+		await f.fire("turn_start");
+		const bg = f.tools.get("bash_bg")!.tool.execute;
+		await bg("1", { command: "sleep 30" }, undefined, undefined, f.ctx);
+		assert.deepEqual(bgWork.listBackgroundWorkWakeChannels(), ["deckhand-shell:task-ended"]);
+		assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/a.jsonl", "sess-A"]).items, []);
+		await waitOpen(f, "w0");
+		assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/a.jsonl", "sess-A"]), {
+			providers: ["deckhand-shell"],
+			items: [{ provider: "deckhand-shell", id: "sh1", sessionId: "sess-A" }],
+		});
+		assert.deepEqual(bgWork.snapshotBackgroundWork(["/sessions/b.jsonl", "sess-B"]).items, []);
+		await waitClose(f, "w0");
 
-			// bg_wait as a child runs it: session file first, then the id. A 60 s poll: only our wake channel ends it fast.
-			const deps = { state: { currentSessionId: "/sessions/a.jsonl", supervisorOwnerSessionId: "sess-A" }, events: f.events, asyncDirRoot: path.join(runs, "async"), resultsDir: path.join(runs, "results"), pollIntervalMs: 60_000, stopOnAttention: false };
-			await bg("2", { command: "sleep 0.3; echo built-ok" }, undefined, undefined, f.ctx);
-			const t0 = Date.now();
-			await waitOpen(f, "w1");
-			const res = await waitForSubagents({ stopOnAttention: false, timeoutMs: 20_000 }, undefined, deps);
-			await waitClose(f, "w1");
-			assert.ok(Date.now() - t0 < 5000, `bg_wait returned on the wake channel, not its poll (${Date.now() - t0} ms)`);
-			assert.ok(!res.isError, JSON.stringify(res.content));
-			assert.match(res.content[0].text, /1 provider item\(s\) finished/);
-			// The exit notice is steered in when bg_wait returns, so the model reads it right after its result.
-			assert.equal(f.sent.length, 1);
-			assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
-			assert.match(f.sent[0].content, /sh2 exited with code 0[\s\S]*built-ok/);
-			await injected(f, 0);
+		const deps = { state: { currentSessionId: "/sessions/a.jsonl", supervisorOwnerSessionId: "sess-A" }, events: f.events, asyncDirRoot: path.join(runs, "async"), resultsDir: path.join(runs, "results"), pollIntervalMs: 60_000, stopOnAttention: false };
+		await bg("2", { command: "sleep 0.25; echo built-ok" }, undefined, undefined, f.ctx);
+		const t0 = Date.now();
+		await waitOpen(f, "w1");
+		const res = await waitForSubagents({ stopOnAttention: false, timeoutMs: 20_000 }, undefined, deps);
+		await waitClose(f, "w1");
+		assert.ok(Date.now() - t0 < 5000);
+		assert.ok(!res.isError, JSON.stringify(res.content));
+		assert.match(res.content[0].text, /1 provider item\(s\) finished/);
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: true, deliverAs: "steer" });
+		assert.match(f.sent[0].content, /sh2 exited with code 0[\s\S]*built-ok/);
+		await injected(f, 0);
 
-			// The agent_end drain (every child, a headless parent) after turn_end finds nothing and returns at once,
-			// though sh1 still runs: ending the turn is as before.
-			await f.fire("turn_end");
-			const d0 = Date.now();
-			await drainOutstandingWork({ ...deps, timeoutMs: 20_000 });
-			assert.ok(Date.now() - d0 < 2000, "drain did not wait on bash_bg tasks");
+		await f.fire("turn_end");
+		const d0 = Date.now();
+		await drainOutstandingWork({ ...deps, timeoutMs: 20_000 });
+		assert.ok(Date.now() - d0 < 2000);
 
-			await f.fire("session_shutdown");
-			assert.deepEqual(bgWork.snapshotBackgroundWork(["sess-A"]), { providers: [], items: [] });
-		}),
-	);
-});
-
-// ---- notes ----
-
-async function notesIn(f: ReturnType<typeof fakePi>, env: Record<string, string | undefined> = {}) {
-	await withEnv({ PI_SUBAGENT_CHILD: undefined, PI_KIT_NOTES_REMIND_PERCENT: undefined, ...env }, async () => {
-		const { default: load } = await import(`../extensions/notes/index.ts?${Math.random()}`);
-		load(f.api("deckhand"));
+		await f.fire("session_shutdown");
+		assert.deepEqual(bgWork.snapshotBackgroundWork(["sess-A"]), { providers: [], items: [] });
 	});
-	await f.fire("session_start");
-}
-const toolTurn = { toolResults: [{}] };
-
-test("notes: past 75% on a turn that ran tools, one reminder at the next turn start, never a turn of its own; again after a compaction", async () => {
-	const f = fakePi();
-	await notesIn(f);
-	assert.deepEqual(f.emitted.find(([e]) => e === CAPS_QUERY)?.[1], { from: "deckhand", capabilities: [NOTES_CAP] });
-	f.setPercent(80);
-	await f.fire("turn_end", { toolResults: [] });
-	await f.fire("turn_start");
-	assert.equal(f.sent.length, 0, "a turn without tools (a final answer): nothing");
-	await f.fire("turn_end", toolTurn);
-	assert.equal(f.sent.length, 0, "not from turn_end");
-	await f.fire("turn_start");
-	assert.equal(f.sent.length, 1);
-	assert.deepEqual(f.sent[0].options, { triggerTurn: false });
-	assert.equal(f.sent[0].customType, "deckhand-notes");
-	await f.fire("turn_end", toolTurn);
-	await f.fire("agent_end");
-	assert.equal(f.sent.length, 1, "once until compaction");
-	await f.fire("session_compact");
-	await f.fire("turn_end", toolTurn);
-	await f.fire("agent_end");
-	assert.equal(f.sent.length, 2, "re-armed; sent at the run's end if no turn follows");
 });
 
-test("notes: names the notes folder only from PI_KIT_NOTES_DIR (no path of its own); PI_KIT_NOTES_REMIND_PERCENT moves or turns off the threshold", async () => {
+// ---- Notes extension ----
+
+test("notes: threshold cadence, compaction re-arm, PI_KIT_NOTES_DIR/REMIND_PERCENT, no hardcoded paths, and CAPS_CLAIM step-back", async () => {
 	const src = readFileSync(path.join(ROOT, "extensions/notes/index.ts"), "utf8");
 	assert.doesNotMatch(src, /\/Users\/|~\/|workspace|Notes\//, "no user-specific path");
-	for (const [dir, want] of [["/n/notes", /session note \(in \/n\/notes\), rewrite/], [undefined, /session note, rewrite/]] as const) {
-		const f = fakePi();
-		await notesIn(f);
-		f.setPercent(76);
+
+	const w = witnesses(["cadence", "notes_dir_set", "notes_dir_unset", "threshold_raised", "threshold_off", "claim_step_back"]);
+
+	// 1. Default 75% threshold, tool-turn requirement, once until compaction, agent_end fallback.
+	await withScope(async (s) => {
+		const f = createFakePi();
+		await notesIn(s, f);
+		assert.deepEqual(f.emitted.find(([e]) => e === CAPS_QUERY)?.[1], { from: "deckhand", capabilities: [NOTES_CAP] });
+		f.setPercent(80);
+		await f.fire("turn_end", { toolResults: [] });
+		await f.fire("turn_start");
+		assert.equal(f.sent.length, 0);
 		await f.fire("turn_end", toolTurn);
-		await withEnv({ PI_KIT_NOTES_DIR: dir }, () => f.fire("turn_start"));
-		assert.match(f.sent[0].content, want);
-	}
-	const g = fakePi();
-	await notesIn(g, { PI_KIT_NOTES_REMIND_PERCENT: "90" });
-	g.setPercent(80);
-	await g.fire("turn_end", toolTurn);
-	await g.fire("turn_start");
-	assert.equal(g.sent.length, 0);
-	const off = fakePi();
-	await notesIn(off, { PI_KIT_NOTES_REMIND_PERCENT: "0" });
-	off.setPercent(99);
-	await off.fire("turn_end", toolTurn);
-	await off.fire("turn_start");
-	assert.equal(off.sent.length, 0);
-});
-
-test("notes: steps back for a claim", async () => {
-	const g = fakePi();
-	await notesIn(g);
-	g.events.emit(CAPS_CLAIM, { capability: NOTES_CAP, owner: "other" });
-	g.setPercent(80);
-	await g.fire("turn_end", toolTurn);
-	await g.fire("turn_start");
-	assert.equal(g.sent.length, 0);
-});
-
-// ---- shell rows: only ours, once ours are seen ----
-
-test("shellRows: rows tagged as ours always count; untagged ones (another shell) only until ours were seen", () => {
-	const seen = { ours: false };
-	const ours = (rows: object[]) => Object.assign(rows, { [Symbol.for("deckhand.shell.rows")]: true });
-	assert.deepEqual(shellRows(seen, [{ id: "sh9" }]), [{ id: "sh9" }], "another shell alone: its rows");
-	assert.deepEqual([...shellRows(seen, ours([{ id: "sh1" }]))!], [{ id: "sh1" }]);
-	assert.equal(shellRows(seen, []), undefined, "another shell's empty rows next to ours: ignored");
-	assert.deepEqual([...shellRows(seen, ours([]))!], []);
-	assert.deepEqual(shellRows(seen, "junk"), undefined);
-});
-
-test("shell: another shell's empty kit:shell:rows does not empty our Shells panel", async () => {
-	const f = fakePi();
-	await withEnv({ PI_KIT_READONLY: undefined, DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PI_CODING_AGENT_DIR: askConfig() }, async () => {
-		(await import(`../extensions/panels/index.ts?${Math.random()}`)).default(f.api("deckhand"));
-		await shellIn(f, "deckhand", { fastExitMs: 0 });
-		await f.fire("session_start");
-		f.events.emit(MODE_EVENT, true);
-		await f.tools.get("bash_bg")!.tool.execute("1", { command: "sleep 5" }, undefined, undefined, f.ctx);
-		f.events.emit(SHELL_ROWS_EVENT, []); // another shell's rows
-		const shells = f.emitted.filter(([e]) => e === PANELS_EVENT).at(-1)![1].find((p: any) => p.panel === "shells");
-		assert.match(shells.rows[1]?.text ?? "", /^sh1 /);
-		await f.fire("session_shutdown");
+		assert.equal(f.sent.length, 0);
+		await f.fire("turn_start");
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual(f.sent[0].options, { triggerTurn: false });
+		assert.equal(f.sent[0].customType, "deckhand-notes");
+		await f.fire("turn_end", toolTurn);
+		await f.fire("agent_end");
+		assert.equal(f.sent.length, 1);
+		await f.fire("session_compact");
+		await f.fire("turn_end", toolTurn);
+		await f.fire("agent_end");
+		assert.equal(f.sent.length, 2);
+		w.hit("cadence");
 	});
+
+	// 2. PI_KIT_NOTES_DIR wording matrix + PI_KIT_NOTES_REMIND_PERCENT thresholds + CAPS_CLAIM step-back.
+	for (const [id, dir, want] of [
+		["notes_dir_set", "/n/notes", /session note \(in \/n\/notes\), rewrite/],
+		["notes_dir_unset", undefined, /session note, rewrite/],
+	] as const) {
+		await withScope(async (s) => {
+			const f = createFakePi();
+			await notesIn(s, f);
+			f.setPercent(76);
+			await f.fire("turn_end", toolTurn);
+			s.env({ PI_KIT_NOTES_DIR: dir });
+			await f.fire("turn_start");
+			assert.match(f.sent[0].content, want);
+			w.hit(id);
+		});
+	}
+	for (const [id, pctEnv, usage] of [["threshold_raised", "90", 80], ["threshold_off", "0", 99]] as const) {
+		await withScope(async (s) => {
+			const f = createFakePi();
+			await notesIn(s, f, { PI_KIT_NOTES_REMIND_PERCENT: pctEnv });
+			f.setPercent(usage);
+			await f.fire("turn_end", toolTurn);
+			await f.fire("turn_start");
+			assert.equal(f.sent.length, 0);
+			w.hit(id);
+		});
+	}
+	await withScope(async (s) => {
+		const f = createFakePi();
+		await notesIn(s, f);
+		f.events.emit(CAPS_CLAIM, { capability: NOTES_CAP, owner: "other" });
+		f.setPercent(80);
+		await f.fire("turn_end", toolTurn);
+		await f.fire("turn_start");
+		assert.equal(f.sent.length, 0);
+		w.hit("claim_step_back");
+	});
+
+	w.assertAllHit("notes");
 });

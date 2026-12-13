@@ -175,7 +175,7 @@ pn_two :: proc(t: ^testing.T) -> Two {
 
 @(private = "file")
 pn_check :: proc(t: ^testing.T, s: ^core.Open_Session, loc := #caller_location) {
-	testing.expect_value(t, core.panes_tree_check(s), "", loc = loc)
+	when ODIN_TEST do testing.expect_value(t, core.panes_tree_check(s), "", loc = loc)
 	testing.expect_value(t, core.workspace_panes_check(), "", loc = loc)
 }
 
@@ -208,6 +208,11 @@ pn_layout_passes :: proc(s: ^core.Open_Session, w, h: f32, passes := 3) {
 @(test)
 panes_tree_dfs_reference_model :: proc(t: ^testing.T) {
 	context.allocator = pn_begin(t)
+	along :: proc(s: ^core.Open_Session, idx: int, dir: core.Split_Dir) -> int {
+		node := s.nodes[idx]
+		if node.leaf || node.dir != dir do return 1
+		return along(s, node.a, dir) + along(s, node.b, dir)
+	}
 	Op :: enum { Split_Right, Split_Down_First, Move_Shell_0, Move_Pi, Focus_Next, Close_Focused, Ratio_Clamp, Equalize, Zoom_Toggle, Tab_Gone }
 	Witness :: enum { Two_Panes, Three_Panes, Empty_Collapse, Pi_Non_Zero_Slot, Close_Merged, Zoom_On, Zoom_Auto_Ended, Tab_Handover, Ratio_Clamped, Equalized, Last_Pane_Refused }
 	hits: bit_set[Witness]
@@ -291,8 +296,21 @@ panes_tree_dfs_reference_model :: proc(t: ^testing.T) {
 				}
 			case .Equalize:
 				if len(s.panes) >= 2 {
+					was_skewed := false
+					for n in s.nodes do if !n.leaf {
+						a, b := along(s, n.a, n.dir), along(s, n.b, n.dir)
+						want := clamp(f32(a) / f32(a + b), core.RATIO_MIN, 1 - core.RATIO_MIN)
+						if abs(n.ratio - want) > 1e-4 do was_skewed = true
+					}
 					core.panes_equalize(s)
-					hits += {.Equalized}
+					for n in s.nodes do if !n.leaf {
+						a, b := along(s, n.a, n.dir), along(s, n.b, n.dir)
+						want := clamp(f32(a) / f32(a + b), core.RATIO_MIN, 1 - core.RATIO_MIN)
+						if abs(n.ratio - want) > 1e-5 {
+							testing.fail_now(t, fmt.tprintf("%v: equalize left node %d ratio=%v, want %v", path, n.id, n.ratio, want))
+						}
+					}
+					if was_skewed do hits += {.Equalized}
 				}
 			case .Zoom_Toggle:
 				r := core.run_command(core.Zoom_Pane{}, PT_UI)
@@ -324,7 +342,9 @@ panes_tree_dfs_reference_model :: proc(t: ^testing.T) {
 			if core.pane_of_tab(s, ids[0]).slot != 0 do hits += {.Pi_Non_Zero_Slot}
 
 			// Structural invariants + reference twin + area conservation + visibility law + 0 PTYs.
-			if why := core.panes_tree_check(s); why != "" do testing.fail_now(t, fmt.tprintf("%v: %s", path, why))
+			when ODIN_TEST {
+				if why := core.panes_tree_check(s); why != "" do testing.fail_now(t, fmt.tprintf("%v: %s", path, why))
+			}
 			if why := core.workspace_panes_check(); why != "" do testing.fail_now(t, fmt.tprintf("%v: %s", path, why))
 			if s.tabs[0].id != ids[0] || s.active_tab != core.session_focused_id(s) || core.session_zoomed(s) != zoomed || len(core.terms) != 0 {
 				testing.fail_now(t, fmt.tprintf("%v: twin mismatch zoom=%d/%d active=%d", path, core.session_zoomed(s), zoomed, s.active_tab))
@@ -394,7 +414,8 @@ panes_geometry_limits_and_ids_properties :: proc(t: ^testing.T) {
 	testing.expect(t, core.session_focused_id(&bare) == bare.tabs[1].id && core.session_tab_shown(&bare, bare.tabs[1].id) && !core.session_tab_shown(&bare, bare.tabs[0].id))
 	testing.expect_value(t, len(core.pane_strip(&bare, core.session_focused_pane(&bare))), 2)
 	core.session_show_tab(&bare, bare.tabs[0].id)
-	testing.expect(t, len(bare.panes) == 1 && bare.active_tab == bare.tabs[0].id && core.panes_tree_check(&bare) == "")
+	testing.expect(t, len(bare.panes) == 1 && bare.active_tab == bare.tabs[0].id)
+	when ODIN_TEST do testing.expect_value(t, core.panes_tree_check(&bare), "")
 	core.session_panes_free(&bare)
 	delete(bare.tabs)
 
@@ -435,7 +456,8 @@ panes_geometry_limits_and_ids_properties :: proc(t: ^testing.T) {
 	core.home_ensure_pinned_tabs(&h)
 	core.session_panes_init(&h)
 	hp2 := core.pane_split(&h, h.panes[0].id, .Right)
-	testing.expect(t, hp2 != 0 && core.pane_move_tab(&h, h.tabs[1].id, hp2) && len(h.panes) == 2 && core.panes_tree_check(&h) == "")
+	testing.expect(t, hp2 != 0 && core.pane_move_tab(&h, h.tabs[1].id, hp2) && len(h.panes) == 2)
+	when ODIN_TEST do testing.expect_value(t, core.panes_tree_check(&h), "")
 	core.session_panes_free(&h); delete(h.tabs)
 
 	s2 := pt_one(3)
@@ -781,8 +803,6 @@ panes_pointer_capture_drag_and_leave :: proc(t: ^testing.T) {
 panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	context.allocator = pn_begin(t)
 	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
-	Witness :: enum { Divider_Clamped, Room_Refused, Changes_Stable, Url_Slot1, Bars_Clipped, Prompt_Outside, Agent_Strip, Page_Plan, Bars_Guard }
-	hits: bit_set[Witness]
 
 	// Part A: Split layout, strips, tab/"+" hits, divider drag + clamp + double-click, room check, and Changes stability.
 	s := pn_one(t, 3)
@@ -815,14 +835,15 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	testing.expect(t, abs(s.panes[0].rect.z - core.PANE_MIN_W) < 1)
 	pane_divider_press(split, 2); core.inbox_drain()
 	testing.expect(t, s.nodes[s.root].ratio == 0.5 && !pane_drag.active)
-	hits += {.Divider_Clamped}
 
 	_ = ui_layout(1000, 860); ui_pane_rects(s)
 	testing.expect(t, core.run_command(core.Set_Split{split = split, ratio = 0.95}, PT_UI).ok)
 	_ = ui_layout(1000, 860); ui_pane_rects(s)
 	testing.expect(t, core.session_pane(s, b).rect.z >= core.PANE_MIN_W - 1)
 	testing.expect_value(t, core.run_command(core.Split_Pane{pane = a, direction = .Right, tab_id = ids[1]}, PT_UI).error, "not enough room")
+	testing.expect(t, s.nodes[s.root].ratio > 0.55)
 	testing.expect(t, core.run_command(core.Equalize_Panes{}, PT_UI).ok)
+	testing.expect_value(t, s.nodes[s.root].ratio, f32(0.5))
 	_ = ui_layout(1400, 860); ui_pane_rects(s)
 	testing.expect(t, core.run_command(core.Split_Pane{pane = b, direction = .Down, tab_id = ids[2]}, PT_UI).ok)
 	_ = ui_layout(1400, 860); ui_pane_rects(s)
@@ -830,7 +851,6 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	_ = ui_layout(1000, 860); ui_pane_rects(s)
 	testing.expect_value(t, core.run_command(core.Split_Pane{pane = b, direction = .Right}, PT_UI).error, "not enough room")
 	pn_check(t, s)
-	hits += {.Room_Refused}
 
 	// Changes tab does not refresh on repeated layouts.
 	sc := pt_one(1)
@@ -848,7 +868,6 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	core.session_show_tab(sc, cid, focus = false); _ = ui_layout(1400, 860); gen := repo.gen
 	_ = ui_layout(1400, 860); _ = ui_layout(1400, 860)
 	testing.expect_value(t, repo.gen, gen)
-	hits += {.Changes_Stable}
 
 	// Part B: Narrow-pane URL/prompt fields, clipped bar hit bounds, and agent strip buttons.
 	x := pn_two(t)
@@ -864,7 +883,6 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	f, tid, bid := focused_field()
 	testing.expect(t, f == &browser_url_field && clay.GetElementData(bid).found && clay.GetElementData(tid).found && bid.id == pid(pb, "br_url_box").id)
 	state.focus_widget = ""; browser_url_tab = 0
-	hits += {.Url_Slot1}
 
 	pn_layout_passes(x.s, 800, 860)
 	pb = core.session_pane(x.s, x.b)
@@ -875,18 +893,21 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	state.layout.right_open = true
 	pe := page_extra(x.browser); pe.perm = PERM_NOTIFICATIONS; pe.dialog, pe.dialog_kind = true, .Prompt
 	pn_layout_passes(x.s, 1180, 860); pb = core.session_pane(x.s, x.b); right := pb.frame.x + pb.frame.z
+	testing.expectf(t, right < 1180 - px(100), "the right column is beside B: %v", pb.frame)
 	old_p := ids_pane_begin(pb)
+	outside_clicks := 0
 	for name in ([]string{"browser_bar", "pg_perm", "pg_dialog"}) {
 		d := clay.GetElementData(pid(pb, name))
 		testing.expect(t, d.found && d.boundingBox.x + d.boundingBox.width <= right + 0.5)
 		y := d.boundingBox.y + d.boundingBox.height / 2
 		for xx := right + 2; xx < 1178; xx += 16 {
+			outside_clicks += 1
 			e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = xx, mouse_y = y}
 			testing.expect(t, !browser_polish_event(pb, &e) && !browser_bar_click(pb, &e) && !annot_event(pb, &e))
 		}
 	}
+	testing.expect(t, outside_clicks > 0)
 	ids_pane_end(old_p); core.inbox_drain()
-	hits += {.Bars_Clipped}
 
 	pe.perm = 0; page_prompt_tab = x.browser; state.focus_widget = "browser_prompt"
 	pn_layout_passes(x.s, 1180, 860); pb = core.session_pane(x.s, x.b); right = pb.frame.x + pb.frame.z
@@ -895,7 +916,6 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 		ep := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = right + 2, mouse_y = pd.boundingBox.y + pd.boundingBox.height / 2}
 		testing.expect(t, !widget_event(&ep)); core.inbox_drain()
 		testing.expect_value(t, state.focus_widget, "")
-		hits += {.Prompt_Outside}
 	}
 	page_prompt_tab = 0; pe.dialog = false
 
@@ -920,13 +940,11 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	at.user_control = true; testing.expect(t, pn_action_offered("browser_agent_handback") && pn_action_offered("browser_agent_stop"))
 	at.user_control = false; testing.expect(t, !pn_action_offered("browser_agent_handback") && pn_action_offered("browser_agent_takeover"))
 	core.inbox_drain()
-	hits += {.Agent_Strip}
 
 	// Part C: Browser page plan & per-tab bars click guard.
 	p1 := browser_page_plan({{session = 1, wants = true, visible = true, shown = 10}, {session = 1, wants = true, visible = true, shown = 11}, {session = 1, live = true, shown = 5}, {session = 1, live = true, visible = true, shown = 12}}, 0)
 	p2 := browser_page_plan({{session = 1, wants = true, visible = true, shown = 10}, {session = 1, live = true, visible = true, shown = 12}}, 0)
 	testing.expect(t, len(p1.unload) == 1 && p1.unload[0] == 2 && len(p1.load) == 1 && len(p1.wait) == 1 && len(p2.unload) == 0 && len(p2.wait) == 1)
-	hits += {.Page_Plan}
 
 	other := core.new_id()
 	core.pane_add_tab(x.s, core.Tab{id = other, kind = core.Browser_Tab{url = "about:blank"}, title = "Other", status = .Running}, pane = x.a)
@@ -939,7 +957,4 @@ panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
 	testing.expect(t, bars_click_ok(x.browser, later) && bars_click_ok(other, later))
 	core.session_show_tab(x.s, x.shell, focus = false); browser_polish_pending_tick(); core.session_show_tab(x.s, other, focus = false)
 	testing.expect(t, !bars_click_ok(other, time.tick_add(later, time.Millisecond)))
-	hits += {.Bars_Guard}
-
-	for w in Witness do testing.expectf(t, w in hits, "witness %v missed", w)
 }

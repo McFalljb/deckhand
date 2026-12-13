@@ -51,7 +51,7 @@ skt_begin :: proc(t: ^testing.T, with_pi := false) -> ^Skt_Env {
 	root := core.tk_dir(t, "sk")
 	dir := fmt.tprintf("%s/rt", root)
 	core.tk_env(t, "SHELL", "/bin/sh")
-	core.tk_env(t, "DECKHAND_CMD", "sleep 30")
+	core.tk_env(t, "DECKHAND_CMD", "exec sleep 30")
 	core.tk_env(t, "DECKHAND_RUNTIME_DIR", dir)
 	core.tk_env_keep(t, "HOME", "DECKHAND_DATA_DIR", "DECKHAND_SHOTS_DIR", "DECKHAND_CLAUDE_PLUGIN", "DECKHAND_CLAUDE_CMD")
 	rdir, ok := core.sock_runtime_dir(context.temp_allocator)
@@ -70,6 +70,7 @@ skt_begin :: proc(t: ^testing.T, with_pi := false) -> ^Skt_Env {
 		for c in env.conns { skt_close(c); free(c, runtime.heap_allocator()) }
 		delete(env.conns)
 		core.socket_stop(proc() { core.inbox_drain() })
+		_ = tk_window_reset()
 		core.events_reset()
 		core.socket_line_max, core.socket_out_cap, core.socket_hello_ms, core.socket_max_conns = 1 << 20, 4 << 20, 5000, 64
 		core.event_ring_cap, core.event_ring_max_bytes = core.EVENT_RING_CAP, core.EVENT_RING_MAX_BYTES
@@ -83,7 +84,9 @@ skt_begin :: proc(t: ^testing.T, with_pi := false) -> ^Skt_Env {
 }
 
 @(private = "file")
-skt_check :: proc(t: ^testing.T, loc := #caller_location) { testing.expect_value(t, core.socket_state_check(), "", loc = loc) }
+skt_check :: proc(t: ^testing.T, loc := #caller_location) {
+	when ODIN_TEST do testing.expect_value(t, core.socket_state_check(), "", loc = loc)
+}
 
 @(private = "file")
 skt_connect :: proc(env: ^Skt_Env) -> ^Skt_Conn {
@@ -258,8 +261,6 @@ skt_expect_seq :: proc(t: ^testing.T, c: ^Skt_Conn, seq: int, event: string, loc
 socket_protocol_framing_and_limits_matrix :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := skt_begin(t)
-	Witness :: enum { Post_Refused_Alive, Hostile_Survived, Pre_Closed, Overlong_Closed, Deadline_Closed, Cap_Recovered, Slow_Dropped }
-	hits: bit_set[Witness]
 
 	st, err := os.stat(env.dir, context.temp_allocator)
 	testing.expect(t, err == nil && transmute(u32)st.mode & 0o077 == 0 && strings.has_prefix(core.socket_path(), env.dir))
@@ -278,7 +279,6 @@ socket_protocol_framing_and_limits_matrix :: proc(t: ^testing.T) {
 	// Refusal preserves state (version 0) and never leaks token.
 	g0 := skt_cmd(c, `{"type":"get_state"}`)
 	testing.expect(t, core.json_path(g0, "result.data.version") == "0" && !strings.contains(g0, tok))
-	hits += {.Post_Refused_Alive}
 
 	for h in ([]string{
 		strings.repeat("[", 200000, context.temp_allocator),
@@ -295,7 +295,6 @@ socket_protocol_framing_and_limits_matrix :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, core.json_path(skt_cmd(c, `{"type":"get_state"}`), "result.ok"), "true")
 	skt_close(c)
-	hits += {.Hostile_Survived}
 
 	for b in ([]struct { line, want: string }{
 		{fmt.tprintf(`{{"id":"h","v":2,"type":"hello","token":"%s"}}`, tok), "unsupported protocol version 2 (Deckhand speaks 1)"},
@@ -311,19 +310,16 @@ socket_protocol_framing_and_limits_matrix :: proc(t: ^testing.T) {
 		else do testing.expect_value(t, core.json_path(l, "result.ok"), "false")
 		testing.expect(t, skt_closed(c2)); skt_close(c2)
 	}
-	hits += {.Pre_Closed}
 
 	core.socket_line_max = 1000
 	c3, _ := skt_hello(env, tok); skt_send(c3, strings.repeat("x", 3000, context.temp_allocator))
 	testing.expect(t, core.json_path(skt_recv(c3), "result.error") == "line too long" && skt_closed(c3)); skt_close(c3)
 	core.socket_line_max = 1 << 20
-	hits += {.Overlong_Closed}
 
 	core.socket_hello_ms = 250
 	silent := skt_connect(env); t0 := time.tick_now()
 	testing.expect(t, core.json_path(skt_recv(silent, 4000), "result.error") == "no hello in time" && skt_closed(silent) && time.tick_since(t0) < 4 * time.Second)
 	skt_close(silent); core.socket_hello_ms = 5000
-	hits += {.Deadline_Closed}
 
 	core.socket_max_conns = 3
 	ca, _ := skt_hello(env, tok); cb, _ := skt_hello(env, tok); cc, _ := skt_hello(env, tok)
@@ -337,7 +333,6 @@ socket_protocol_framing_and_limits_matrix :: proc(t: ^testing.T) {
 		time.sleep(20 * time.Millisecond)
 	}
 	testing.expect(t, reopened); skt_close(cb); skt_close(cc); core.socket_max_conns = 64
-	hits += {.Cap_Recovered}
 
 	core.socket_out_cap = 16 * 1024
 	slow, _ := skt_hello(env, tok)
@@ -353,9 +348,8 @@ socket_protocol_framing_and_limits_matrix :: proc(t: ^testing.T) {
 		if core.json_path(l, "event") == "dropped" { dropped = true; break }
 	}
 	testing.expect(t, dropped && core.json_path(skt_cmd(slow, `{"type":"get_state"}`), "result.ok") == "true")
-	skt_close(slow); hits += {.Slow_Dropped}
+	skt_close(slow)
 	skt_check(t)
-	for w in Witness do testing.expectf(t, w in hits, "witness %v missed", w)
 }
 
 // ---- 2. Small-scope exhaustive BFS replay history model (Wave 2 #568 + socket_state_check) ----
@@ -411,7 +405,9 @@ socket_replay_histories :: proc(t: ^testing.T) {
 				}
 			}
 			if !testing.expect_value(t, core.event_current_seq(), u64(seq)) do return
-			if inv := core.socket_state_check(); inv != "" do testing.fail_now(t, fmt.tprintf("%v: %s", path[:i + 1], inv))
+			when ODIN_TEST {
+				if inv := core.socket_state_check(); inv != "" do testing.fail_now(t, fmt.tprintf("%v: %s", path[:i + 1], inv))
+			}
 		}
 		for c, j in clients {
 			if !testing.expect_value(t, core.json_path(skt_req(c, "u", `{"id":"u","v":1,"type":"unsubscribe"}`), "result.ok"), "true") do return
@@ -513,6 +509,7 @@ socket_event_visibility_privacy_and_ring_properties :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.event_current_seq(), seq_before)
 	core.emit_event(core.Tab_Status_Event{session_id = 30, tab_id = 31, harness = "pi", from = "working", to = "idle"})
 	testing.expect_value(t, core.event_current_seq(), seq_before + 1)
+	skt_check(t) // replay ring stays consistent when events publish while stopped
 	testing.expect(t, core.socket_start(rdir))
 
 	// Live command redaction, same-token self-suppression, filters, unsubscribe, and unknown-tab panel fail-closed.
@@ -554,12 +551,10 @@ socket_caller_auth_and_mod_downgrade_matrix :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := skt_begin(t, with_pi = true)
 	sess_id, pitab, _ := skt_pi_tab(t, env)
-	Witness :: enum { Bad_Mod_Id, Hard_Ceiling, Live_Upgrade, Live_Downgrade_Unsub, Revoked, Exec_Done_Private, As_Mod_Refused, Ceiling_Immutable, Tab_Forget_As_Mod, Parked_Confirm_Invalidated }
-	hits: bit_set[Witness]
 
 	// 1. Mod minting, Read_State scope, live upgrade to ALL vs hard ceiling, and revocation.
 	bad_tok, bad_ok := core.socket_mint_mod_token("Bad.Mod/Id", {.Read_State}, context.temp_allocator)
-	testing.expect(t, !bad_ok && bad_tok == ""); hits += {.Bad_Mod_Id}
+	testing.expect(t, !bad_ok && bad_tok == "")
 	tok, ok := core.socket_mint_mod_token("reader-mod", {.Read_State}, context.temp_allocator); testing.expect(t, ok && len(tok) == 64)
 	c, rc := skt_hello(env, tok)
 	testing.expect(t, core.json_path(rc, "result.ok") == "true" && core.json_path(rc, "result.data.caller") == "mod" && core.json_path(rc, "result.data.mod_id") == "reader-mod" && strings.contains(rc, `"read_state"`))
@@ -573,15 +568,13 @@ socket_caller_auth_and_mod_downgrade_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, core.socket_update_mod_caps("reader-mod", core.MOD_CAPS_ALL))
 	dp := skt_cmd(c, `{"type":"mod.reader-mod.ping","args":{"secret":"TOP_SECRET_VALUE"}}`)
 	testing.expect(t, core.json_path(skt_cmd(c, fmt.tprintf(`{{"type":"focus_tab","tab_id":%d}}`, pitab)), "result.ok") == "true" && core.json_path(dp, "result.ok") == "true" && !strings.contains(dp, "TOP_SECRET_VALUE"))
-	hits += {.Live_Upgrade}
 	for cmd in hard_cmds do testing.expect_value(t, core.json_path(skt_cmd(c, cmd), "result.error"), "not allowed for this caller")
-	hits += {.Hard_Ceiling}
 	skt_check(t)
 	core.socket_revoke_mod_token("reader-mod")
 	testing.expect_value(t, skt_cmd(c, `{"type":"get_state"}`), "")
 	c_rev, r_rev := skt_hello(env, tok)
 	testing.expect_value(t, core.json_path(r_rev, "result.error"), "unknown token")
-	skt_close(c); skt_close(c_rev); hits += {.Revoked}
+	skt_close(c); skt_close(c_rev)
 
 	// 2. Subscribe cap gate + live downgrade unsubscribe + mod.exec.done strict token privacy.
 	core.events_reset()
@@ -594,7 +587,7 @@ socket_caller_auth_and_mod_downgrade_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, core.json_path(skt_req(cr, "s3", `{"id":"s3","v":1,"type":"subscribe","since":0}`), "result.ok") == "true" && core.json_path(skt_recv(cr), "event") == "tab.status_changed")
 	testing.expect(t, core.socket_update_mod_caps("sub-mod", {.Display})); skt_check(t)
 	core.emit_event(core.Tab_Status_Event{session_id = 10, tab_id = 11, harness = "pi", from = "working", to = "idle"})
-	testing.expect_value(t, skt_recv(cr, 80), ""); hits += {.Live_Downgrade_Unsub}
+	testing.expect_value(t, skt_recv(cr, 80), "")
 
 	core.events_reset()
 	ce, _ := skt_hello(env, core.socket_mint_token({kind = .Mod, mod_id = "exec-mod", mod_caps = {.Exec}, mod_token_id = 7001}, context.temp_allocator))
@@ -608,7 +601,6 @@ socket_caller_auth_and_mod_downgrade_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, core.json_path(got, "event") == "mod.exec.done" && core.json_path(got, "stdout") == "SECRET-OUT" && skt_recv(cs, 80) == "" && skt_recv(co, 80) == "" && skt_recv(cc, 80) == "")
 	crep, _ := skt_hello(env, ctl_tok); skt_req(crep, "s", `{"id":"s","v":1,"type":"subscribe","since":0}`)
 	for { l := skt_recv(crep, 100); if l == "" do break; testing.expect(t, !strings.contains(l, "SECRET-OUT")) }
-	hits += {.Exec_Done_Private}
 
 	// 3. hello `as_mod: true` monotonic downgrade, ceiling immutability, tab_id forget, and parked confirmation invalidation.
 	script_tok := core.socket_mint_token({kind = .Script}, context.temp_allocator)
@@ -623,7 +615,6 @@ socket_caller_auth_and_mod_downgrade_matrix :: proc(t: ^testing.T) {
 		testing.expect(t, core.json_path(rx, "result.ok") == "false" && strings.contains(core.json_path(rx, "result.error"), rh.want))
 		skt_close(cx)
 	}
-	hits += {.As_Mod_Refused}
 
 	c1, r1 := skt_hello(env, script_tok, `,"as_mod":true`)
 	testing.expect(t, core.json_path(r1, "result.data.caller") == "mod" && core.json_path(skt_cmd(c1, `{"type":"get_state"}`), "result.ok") == "true" && core.json_path(skt_cmd(c1, `{"type":"close_tab","tab_id":1}`), "result.error") == "not allowed for this caller")
@@ -635,23 +626,33 @@ socket_caller_auth_and_mod_downgrade_matrix :: proc(t: ^testing.T) {
 	c5, r5 := skt_hello(env, mod_tok, `,"as_mod":true,"caps":["display","run_process"]`)
 	testing.expect(t, strings.contains(r5, `"mod_caps":["display"]`) && core.json_path(skt_cmd(c5, `{"type":"mod.narrow-mod.ping"}`), "result.ok") == "true" && core.json_path(skt_cmd(c5, `{"type":"get_state"}`), "result.ok") == "false")
 	testing.expect(t, core.socket_update_mod_caps("narrow-mod", core.MOD_CAPS_ALL) && core.json_path(skt_cmd(c5, `{"type":"get_state"}`), "result.ok") == "false")
-	skt_check(t); hits += {.Ceiling_Immutable}
+	skt_check(t)
 
 	c6, r6 := skt_hello(env, core.socket_mint_token({kind = .Control, tab_id = 777}, context.temp_allocator), `,"as_mod":true`)
 	testing.expect_value(t, core.json_path(r6, "result.data.tab_id"), "777")
-	core.socket_forget_tab(777); testing.expect_value(t, skt_cmd(c6, `{"type":"get_state"}`), ""); hits += {.Tab_Forget_As_Mod}
+	core.socket_forget_tab(777); testing.expect_value(t, skt_cmd(c6, `{"type":"get_state"}`), "")
 
 	c7, _ := skt_hello(env, ctl_tok, `,"as_mod":true,"caps":["run_process"]`)
 	testing.expect_value(t, core.json_path(skt_cmd(c7, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id)), "result.error"), "needs_confirmation")
-	p1 := strings.clone(state.pending_confirmations[len(state.pending_confirmations) - 1].token, context.temp_allocator)
-	skt_close(c7); time.sleep(50 * time.Millisecond); core.inbox_drain()
+	pc := state.pending_confirmations[len(state.pending_confirmations) - 1]
+	p1 := strings.clone(pc.token, context.temp_allocator)
+	tid := pc.caller.mod_token_id
+	_, alive_before := core.socket_mod_token_live(tid)
+	testing.expect(t, tid != 0 && alive_before)
+	skt_close(c7)
+	dead := false
+	for dl := time.tick_now(); time.tick_since(dl) < 2 * time.Second; {
+		core.inbox_drain()
+		if _, alive := core.socket_mod_token_live(tid); !alive { dead = true; break }
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expect(t, dead)
+	core.inbox_drain()
 	testing.expect(t, !core.run_command(core.Close_Session{session = sess_id, confirm = p1}, SKT_UI).ok)
 	c7b, _ := skt_hello(env, ctl_tok, `,"as_mod":true,"caps":["run_process"]`)
 	testing.expect_value(t, core.json_path(skt_cmd(c7b, fmt.tprintf(`{{"type":"close_session","session":%d,"ask":true}}`, sess_id)), "result.error"), "needs_confirmation")
 	testing.expect(t, state.pending_confirmations[len(state.pending_confirmations) - 1].token != p1)
-	hits += {.Parked_Confirm_Invalidated}
 	skt_check(t)
-	for w in Witness do testing.expectf(t, w in hits, "witness %v missed", w)
 }
 
 // ---- 5. tokens.json persistence round-trip & fail-closed corruption matrix ----

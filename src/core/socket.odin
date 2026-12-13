@@ -2471,6 +2471,31 @@ socket_state_check :: proc() -> string {
 	sync.lock(&srv.mu)
 	defer sync.unlock(&srv.mu)
 
+	// Replay ring invariants hold whether the socket is running or stopped
+	// (socket_publish intentionally buffers events into srv.ring while !srv.running).
+	if srv.ring_count < 0 || srv.ring_bytes < 0 do return "negative replay ring counter"
+	if len(srv.ring) == 0 {
+		if srv.ring_count != 0 || srv.ring_head != 0 || srv.ring_bytes != 0 do return "empty ring has non-zero metadata"
+	} else {
+		if srv.ring_head < 0 || srv.ring_head >= len(srv.ring) do return "ring_head out of range"
+		if srv.ring_count > len(srv.ring) do return "ring_count exceeds ring len"
+		sum_bytes := 0
+		prev_seq: u64 = 0
+		for i in 0 ..< srv.ring_count {
+			re := srv.ring[(srv.ring_head + i) % len(srv.ring)]
+			if re.seq == 0 || re.seq <= prev_seq || re.seq > srv.ring_last_seq {
+				return fmt.tprintf("ring entry %d has non-monotonic seq %d (prev %d, last %d)", i, re.seq, prev_seq, srv.ring_last_seq)
+			}
+			if re.private && re.line != "" do return fmt.tprintf("private event seq %d retained payload in ring", re.seq)
+			prev_seq = re.seq
+			sum_bytes += len(re.line)
+		}
+		if sum_bytes != srv.ring_bytes do return fmt.tprintf("ring_bytes=%d disagrees with sum=%d", srv.ring_bytes, sum_bytes)
+		if srv.ring_count > 0 && srv.ring_bytes > max(event_ring_max_bytes, 1) {
+			return fmt.tprintf("ring_bytes=%d exceeds cap %d", srv.ring_bytes, max(event_ring_max_bytes, 1))
+		}
+	}
+
 	if !srv.running {
 		if srv.path != "" do return "stopped socket retains path"
 		if len(srv.conns) != 0 do return "stopped socket retains connections"
@@ -2481,7 +2506,6 @@ socket_state_check :: proc() -> string {
 		if len(srv.claude_pids) != 0 do return "stopped socket retains claude_pids"
 		if len(srv.peer_tab_ids) != 0 do return "stopped socket retains peer_tab_ids"
 		if srv.tok_on do return "stopped socket retains tok_on"
-		if srv.ring_count != 0 || srv.ring_bytes != 0 do return "stopped socket retains replay ring"
 		return ""
 	}
 	if srv.path == "" do return "running socket has empty path"
@@ -2546,29 +2570,6 @@ socket_state_check :: proc() -> string {
 	for k, call in srv.bridge_calls {
 		if k == "" || call.request_id == 0 || !seen_conns[call.conn] {
 			return fmt.tprintf("bridge call %q references missing conn %d", k, call.conn)
-		}
-	}
-
-	if srv.ring_count < 0 || srv.ring_bytes < 0 do return "negative replay ring counter"
-	if len(srv.ring) == 0 {
-		if srv.ring_count != 0 || srv.ring_head != 0 || srv.ring_bytes != 0 do return "empty ring has non-zero metadata"
-	} else {
-		if srv.ring_head < 0 || srv.ring_head >= len(srv.ring) do return "ring_head out of range"
-		if srv.ring_count > len(srv.ring) do return "ring_count exceeds ring len"
-		sum_bytes := 0
-		prev_seq: u64 = 0
-		for i in 0 ..< srv.ring_count {
-			re := srv.ring[(srv.ring_head + i) % len(srv.ring)]
-			if re.seq == 0 || re.seq <= prev_seq || re.seq > srv.ring_last_seq {
-				return fmt.tprintf("ring entry %d has non-monotonic seq %d (prev %d, last %d)", i, re.seq, prev_seq, srv.ring_last_seq)
-			}
-			if re.private && re.line != "" do return fmt.tprintf("private event seq %d retained payload in ring", re.seq)
-			prev_seq = re.seq
-			sum_bytes += len(re.line)
-		}
-		if sum_bytes != srv.ring_bytes do return fmt.tprintf("ring_bytes=%d disagrees with sum=%d", srv.ring_bytes, sum_bytes)
-		if srv.ring_count > 0 && srv.ring_bytes > max(event_ring_max_bytes, 1) {
-			return fmt.tprintf("ring_bytes=%d exceeds cap %d", srv.ring_bytes, max(event_ring_max_bytes, 1))
 		}
 	}
 

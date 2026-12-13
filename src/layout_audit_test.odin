@@ -300,16 +300,127 @@ audit :: proc(cmds: clay.ClayArray(clay.RenderCommand), where_: string, w: f32, 
 	return bad
 }
 
+// Fonts and Clay once, at 1x, without a window (layout only, no drawing).
+audit_ui :: proc() -> bool {
+	@(static) ready: bool
+	if ready do return true
+	core.app_context = context // text measuring (Clay's callback) runs in it
+	app.dpi = 1
+	font.size = ATLAS_MIN
+	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
+	if !fonts_apply(theme_font_config(theme()), 1) do return false
+	if ui_memory == nil do ui_init()
+	ready = true
+	return true
+}
+
 @(private = "file")
-au_reset :: proc(data_dir: string) -> runtime.Allocator {
-	context.allocator = tk_window_reset()
+AU_Cleanup :: struct {
+	saved_root:    string,
+	saved_replica: bool,
+	saved_win:     core.Window_Hooks,
+}
+
+// Composable LIFO fixture: registers temp_allocator cleanup FIRST (runs last), resets DPI/fonts/
+// Clay/overlays/editors/sessions cleanly so every audit test is order-independent and leak-free.
+@(private = "file")
+au_begin :: proc(t: ^testing.T, data_dir := "") -> (alloc: runtime.Allocator, ok: bool) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	heap := runtime.heap_allocator()
+	context.allocator = heap
+	if !testing.expect(t, audit_ui(), "fonts") do return heap, false
+	cl := new(AU_Cleanup, heap)
+	cl.saved_root = core.home_root
+	cl.saved_replica = core.replica_process
+	cl.saved_win = core.window
+	_ = tk_window_reset()
 	state.layout.left_open = true
 	state.layout.right_open = true
 	menu = {}
 	core.home_root = data_dir
-	os.set_env("SHELL", "/bin/sh")
-	os.set_env("DECKHAND_CMD", "sleep 30")
-	return runtime.heap_allocator()
+	core.tk_env(t, "SHELL", "/bin/sh")
+	core.tk_env(t, "DECKHAND_CMD", "sleep 30")
+	testing.cleanup(t, proc(raw: rawptr) {
+		heap := runtime.heap_allocator()
+		context.allocator = heap
+		c := (^AU_Cleanup)(raw)
+		for _, ed in editors do if ed != nil do editor_free(ed)
+		clear(&editors)
+		for _, x in core.terms do core.reader_stop_and_close(x)
+		if picker_open() do picker_close()
+		picker_destroy()
+		if menu.open do menu_close()
+		toast_clear()
+		panel_prompt_close()
+		jobs_ui_set("", false)
+		files_cancel_edit()
+		if job_sheet_open() do _, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
+		if action_item_open() do action_item_close(save_draft = false)
+		delete(mod_prompt_ui.field.buf)
+		delete(mod_prompt_ui.filter.buf)
+		mod_prompt_ui = {}
+		setup_ui.edit = SETUP_EDIT_NONE
+		setup_ui.step = 0
+		setup_ui.acct_show = false
+		spage.on = false
+		spage.edit.kind = .None
+		upage.on = false
+		upage.period = .Today
+		atlas_page_cleanup()
+		atlas_page.tab = .Chat
+		atlas_page.mem_mode = .Browse
+		atlas_page.inbox_selected = 0
+		atlas_page.inbox_expanded = -1
+		tf_set(&atlas_page.sr_field, "")
+		ui_hover = nil
+		core.notice_test_now = {}
+		core.replica_process = c.saved_replica
+		core.window = c.saved_win
+		core.home_root = c.saved_root
+		state.usage = nil
+		state.usage_subagents = {}
+		state.home_open = false
+		state.focus_widget = ""
+		state.live = {}
+		state.reload = {}
+		clear(&state.jobs)
+		clear(&state.mod_bars)
+		clear(&state.mod_panels)
+		clear(&state.pending_confirmations)
+		clear(&state.settings.claude_accounts)
+		state.settings.text_size = .Default
+		state.settings.theme = .Graphite
+		state.settings.appearance = .Dark
+		app.dpi = 1
+		fonts_apply(theme_font_config(theme()), 1)
+		_ = tk_window_reset()
+		free(c, heap)
+	}, cl)
+	return heap, true
+}
+
+@(private = "file")
+au_report :: proc(t: ^testing.T, bad: []string, problems: ^int, cap_n := 80, loc := #caller_location) {
+	for b in bad {
+		problems^ += 1
+		if problems^ <= cap_n do testing.expectf(t, false, "%v text: %s", state.settings.text_size, b, loc = loc)
+	}
+}
+
+@(private = "file")
+au_expect_el :: proc(t: ^testing.T, id: clay.ElementId, label: string, loc := #caller_location) {
+	d := clay.GetElementData(id)
+	testing.expectf(t, d.found && d.boundingBox.width > 0.5 && d.boundingBox.height > 0.5, "%s: expected non-zero box (found=%v w=%.1f h=%.1f)", label, d.found, d.boundingBox.width, d.boundingBox.height, loc = loc)
+}
+
+@(private = "file")
+au_has_text :: proc(cmds: clay.ClayArray(clay.RenderCommand), needle: string) -> bool {
+	for i in 0 ..< cmds.length {
+		c := &cmds.internalArray[i]
+		if c.commandType != .Text do continue
+		if strings.contains(string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length]), needle) do return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -324,8 +435,9 @@ au_session :: proc(home, cwd, id, title: string, minute: int) {
 	_ = os.write_entire_file(path, transmute([]u8)text)
 }
 
-// The sweep below in four parts (every fourth width/look/appearance), each a test of its own, so
-// tests/unit.py runs them in parallel: together they are the whole sweep.
+// The full chrome sweep in four parts (every fourth width/look/appearance) so tests/unit.py runs
+// them in parallel (`ALONE`): together they cover the entire matrix.
+@(private = "file")
 LAYOUT_PARTS :: 4
 @(test)
 layout_no_overlap_1 :: proc(t: ^testing.T) {layout_no_overlap(t, 0)}
@@ -336,17 +448,19 @@ layout_no_overlap_3 :: proc(t: ^testing.T) {layout_no_overlap(t, 2)}
 @(test)
 layout_no_overlap_4 :: proc(t: ^testing.T) {layout_no_overlap(t, 3)}
 
+@(private = "file")
 layout_no_overlap :: proc(t: ^testing.T, part: int) {
-	root := fmt.tprintf("%s/pd-audit-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
-	os.make_directory_all(root)
+	root := core.tk_dir(t, "pd-audit")
 	buf: [posix.PATH_MAX]u8
 	if r := posix.realpath(strings.clone_to_cstring(root, context.temp_allocator), raw_data(buf[:])); r != nil do root = strings.clone(string(r), context.temp_allocator)
 	home := fmt.tprintf("%s/home", root)
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
-	os.set_env("HOME", home)
-	defer os.set_env("HOME", old_home)
-	context.allocator = au_reset(fmt.tprintf("%s/data", root))
-	if !testing.expect(t, audit_ui(), "fonts") do return
+	core.tk_env(t, "HOME", home)
+	core.tk_env(t, "GIT_CONFIG_NOSYSTEM", "1")
+	core.tk_env_unset(t, "PI_CODING_AGENT_DIR")
+	core.tk_env_unset(t, "XDG_CONFIG_HOME")
+	alloc, ok := au_begin(t, fmt.tprintf("%s/data", root))
+	if !ok do return
+	context.allocator = alloc
 
 	alpha := fmt.tprintf("%s/code/recipe-box", home)
 	long := fmt.tprintf("%s/code/garden-planner-with-a-rather-long-folder-name-that-keeps-going", home)
@@ -355,15 +469,12 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 	au_session(home, alpha, "r2", "Why does the search index miss accents in titles and ingredient names and units?", 2)
 	au_session(home, alpha, "r3", "", 3)
 	for i in 4 ..< 14 do au_session(home, alpha, fmt.tprintf("r%d", i), fmt.tprintf("Session number %d with a fairly long title", i), i)
-	// a title as long as titles.odin keeps (TITLE_MAX), with no spaces to break at
 	au_session(home, alpha, "r14", strings.repeat("Averyveryverylongtitlewithoutanyspaces", 8, context.temp_allocator), 14)
 	au_session(home, long, "g1", "Frost dates per planting zone", 5)
 	au_session(home, chats, "c1", "What is the difference between a mutex and a semaphore, in practice?", 6)
 	au_session(home, chats, "c2", "", 7)
 	_ = os.write_entire_file(fmt.tprintf("%s/main.c", alpha), transmute([]u8)string("int main(void) {\n    return 0;\n}\n"))
-	// alpha is a git repository with worktrees (the Files tab's checkout switcher)
-	os.set_env("GIT_CONFIG_NOSYSTEM", "1")
-	defer os.unset_env("GIT_CONFIG_NOSYSTEM")
+
 	au_git :: proc(dir: string, args: ..string) {
 		full := make([dynamic]string, context.temp_allocator)
 		append(&full, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main")
@@ -381,9 +492,7 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 	au_git(alpha, "worktree", "add", "-q", "--detach", fmt.tprintf("%s/code/recipe-box-detached", home), "HEAD")
 	au_git(alpha, "branch", "search-accents-in-titles-and-ingredient-names-and-units")
 	au_git(alpha, "branch", "topic")
-	// pi's settings files for the Settings tab (a fake agent dir under the fake HOME)
-	os.unset_env("PI_CODING_AGENT_DIR")
-	os.unset_env("XDG_CONFIG_HOME")
+
 	os.make_directory_all(fmt.tprintf("%s/.pi/agent/prompts", home))
 	os.make_directory_all(fmt.tprintf("%s/.pi/agent/skills/a-skill-with-a-rather-long-name-that-keeps-going-on", home))
 	os.make_directory_all(fmt.tprintf("%s/.pi/agent/extensions/an-extension-with-a-long-folder-name", home))
@@ -391,6 +500,7 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 	_ = os.write_entire_file(fmt.tprintf("%s/.pi/agent/skills/a-skill-with-a-rather-long-name-that-keeps-going-on/SKILL.md", home), transmute([]u8)string("# s"))
 	_ = os.write_entire_file(fmt.tprintf("%s/.pi/agent/APPEND_SYSTEM.md", home), transmute([]u8)string("x"))
 	for f in ([]string{"settings.json", "models.json", "keybindings.json", "mcp.json", "AGENTS.md", "SYSTEM.md"}) do _ = os.write_entire_file(fmt.tprintf("%s/.pi/agent/%s", home, f), transmute([]u8)string("{}"))
+
 	core.rescan_now()
 	pa, pl: u64
 	for p in state.projects {
@@ -399,12 +509,13 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 	}
 	c := core.chats_project()
 	if !testing.expect(t, pa != 0 && pl != 0 && c != nil, "projects and Chats scanned") do return
-	core.run_command(core.Select_Project{pa}, {kind = .UI})
-	core.run_command(core.Open_Session_Cmd{project_id = pl, pi_session_id = "g1"}, {kind = .UI})
-	core.run_command(core.Open_Session_Cmd{project_id = c.id, pi_session_id = "c1"}, {kind = .UI})
-	core.run_command(core.New_Chat{project_id = pa}, {kind = .UI})
-	core.run_command(core.Open_Session_Cmd{project_id = pa, pi_session_id = "r2"}, {kind = .UI})
-	core.run_command(core.New_Shell_Tab{session = core.cur().id}, {kind = .UI})
+	ui := core.Caller{kind = .UI}
+	core.run_command(core.Select_Project{pa}, ui)
+	core.run_command(core.Open_Session_Cmd{project_id = pl, pi_session_id = "g1"}, ui)
+	core.run_command(core.Open_Session_Cmd{project_id = c.id, pi_session_id = "c1"}, ui)
+	core.run_command(core.New_Chat{project_id = pa}, ui)
+	core.run_command(core.Open_Session_Cmd{project_id = pa, pi_session_id = "r2"}, ui)
+	core.run_command(core.New_Shell_Tab{session = core.cur().id}, ui)
 	if wr := core.wt_repo_for(alpha); wr != nil {
 		for _ in 0 ..< 1000 {
 			core.inbox_drain()
@@ -413,18 +524,16 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 		}
 		testing.expect(t, len(wr.checkouts) == 4, "worktrees scanned")
 	}
-	// the Changes tab of the long-named worktree (ui_changes.odin): a commit ahead of
-	// main, uncommitted changes with long names, a staged file, an untracked one
+
 	_ = os.write_entire_file(fmt.tprintf("%s/added-in-the-branch.c", wt_long), transmute([]u8)string("int x;\n"))
 	au_git(wt_long, "add", "added-in-the-branch.c")
-	au_git(wt_long, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "branch work")
+	au_git(wt_long, "commit", "-qm", "branch work")
 	os.make_directory_all(fmt.tprintf("%s/src/importers/csv-with-a-rather-long-folder-name", wt_long))
 	_ = os.write_entire_file(fmt.tprintf("%s/src/importers/csv-with-a-rather-long-folder-name/parse-the-recipe-rows-and-units.c", wt_long), transmute([]u8)string("int y;\n"))
 	_ = os.write_entire_file(fmt.tprintf("%s/staged.c", wt_long), transmute([]u8)string("int z;\n"))
 	au_git(wt_long, "add", "staged.c")
-	// in g1's session (its own tabs: the pi tab only), so r2's tab strip stays as it was
 	ch_session := open_session_of(pl, "g1")
-	r := core.run_command(core.Changes_Open{session = ch_session, path = wt_long}, {kind = .UI})
+	r := core.run_command(core.Changes_Open{session = ch_session, path = wt_long}, ui)
 	testing.expect(t, r.ok, r.error)
 	ch_tab := r.created_id
 	if cr := core.changes_repo(wt_long); cr != nil {
@@ -435,35 +544,28 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 			if v := core.changes_view(ch_tab); cr.loaded && !cr.loading && v != nil && !v.diff_loading do break
 			time.sleep(10 * time.Millisecond)
 		}
-		testing.expect(t, cr.loaded && len(cr.files) >= 4, "the changes scanned")
+		testing.expect(t, cr.loaded && len(cr.files) >= 4, "changes scanned")
 	}
 	if v := core.changes_view(ch_tab); v != nil {
 		v.notice = strings.clone("git commit failed: pre-commit: lint found 3 problems in src/importers/csv-with-a-rather-long-folder-name/parse.c and more")
 		v.notice_err = true
-		v.diff_lines = 12000 // "Show more" shows
+		v.diff_lines = 12000
 	}
-	// a Markdown tab in g1's session too (its toolbar, preview and source)
 	md_file := fmt.tprintf("%s/NOTES.md", alpha)
 	_ = os.write_entire_file(md_file, transmute([]u8)string(MD_AUDIT_DOC))
-	r = core.run_command(core.Markdown_Open{path = md_file, session = ch_session}, {kind = .UI})
+	r = core.run_command(core.Markdown_Open{path = md_file, session = ch_session}, ui)
 	testing.expect(t, r.ok, r.error)
 	md_tab := r.created_id
-	core.run_command(core.Focus_Session{session = open_session_of(pa, "r2")}, {kind = .UI})
-	r = core.run_command(core.Open_File{path = fmt.tprintf("%s/main.c", alpha)}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	// Atlas's drawer (shown below): a long model id, a working status
-	r = core.run_command(core.Set_Home{open = true}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	core.run_command(core.Set_Home{open = false}, {kind = .UI})
+	core.run_command(core.Focus_Session{session = open_session_of(pa, "r2")}, ui)
+	testing.expect(t, core.run_command(core.Open_File{path = fmt.tprintf("%s/main.c", alpha)}, ui).ok)
+	testing.expect(t, core.run_command(core.Set_Home{open = true}, ui).ok)
+	core.run_command(core.Set_Home{open = false}, ui)
 	state.focus_widget = ""
-	core.run_command(core.Set_Agent_Model{model = "opencode-go/muse-spark-1.2-contributor-with-a-rather-long-model-id"}, {kind = .UI})
+	core.run_command(core.Set_Agent_Model{model = "opencode-go/muse-spark-1.2-contributor-with-a-rather-long-model-id"}, ui)
 	for d in ([]string{"skills", "skills/a-skill-with-a-rather-long-name-that-keeps-going-on", "extensions"}) {
-		r = core.run_command(core.Files_Expand{path = fmt.tprintf("%s/.pi/agent/%s", home, d), expanded = true}, {kind = .UI})
-		testing.expect(t, r.ok, r.error)
+		testing.expect(t, core.run_command(core.Files_Expand{path = fmt.tprintf("%s/.pi/agent/%s", home, d), expanded = true}, ui).ok)
 	}
 
-	// status marks (status_marks_test.odin): r2's shell waits for a yes or no with a long
-	// question for 3 minutes (its tab's mark, its open row's "3m · …"), g1's pi works at 40%
 	if rs := core.find_session(open_session_of(pa, "r2")); rs != nil {
 		for &tb in rs.tabs do if _, is := tb.kind.(core.Shell_Tab); is {
 			tb.prog = {state = .Blocked, kind = .Permission, progress = -1, app = strings.clone("claude-code"), msg = strings.clone("Apply these edits to every file under src/importers and the folders with long names?")}
@@ -475,75 +577,44 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 		gs.tabs[0].prog = {state = .Working, progress = 40}
 		gs.tabs[0].status_key = core.status_key(core.tab_status_view(gs.tabs[0]))
 		gs.tabs[0].status_since = time.time_add(time.now(), -75 * time.Minute)
-	}
-	// the bell: entries of every kind (unread ones: the button's count), one
-	// from yesterday (the Earlier group), long titles
-	{
-		gs := core.find_session(open_session_of(pl, "g1"))
-		testing.expect(t, gs != nil, "g1 is open")
-		if gs != nil {
-			core.notice_test_now = time.now()
-			defer core.notice_test_now = {}
-			for k in ([]core.Notice_Kind{.Error, .Exited, .Waiting, .Finished}) {
-				core.notice_test_now._nsec += i64(11 * time.Second) // past coalescing: each its own entry
-				core.notify_session(gs, &gs.tabs[0], k)
-			}
-			for st in core.Job_Status {
-				core.run_command(core.Notify_Post{job = {job_id = fmt.tprintf("nightly-%v", st), title = "Nightly dependency audit across every project with a long name", status = st, summary = "3 advisories, 1 needs a decision about the lockfile and the pinned versions", run_dir = "/tmp/x"}})
-				core.inbox_drain()
-			}
-			state.notices.items[0].at._nsec -= i64(36 * time.Hour)
-			state.notices.items[1].read = true
+		core.notice_test_now = time.now()
+		for k in ([]core.Notice_Kind{.Error, .Exited, .Waiting, .Finished}) {
+			core.notice_test_now._nsec += i64(11 * time.Second)
+			core.notify_session(gs, &gs.tabs[0], k)
 		}
+		for st in core.Job_Status {
+			core.run_command(core.Notify_Post{job = {job_id = fmt.tprintf("nightly-%v", st), title = "Nightly dependency audit across every project with a long name", status = st, summary = "3 advisories, 1 needs a decision about the lockfile and the pinned versions", run_dir = "/tmp/x"}})
+			core.inbox_drain()
+		}
+		state.notices.items[0].at._nsec -= i64(36 * time.Hour)
+		state.notices.items[1].read = true
+		core.notice_test_now = {}
 	}
 	testing.expect(t, core.notices_unread() >= 6, "bell entries for the audit")
-	// the Jobs tab: a notes folder and rows of every kind (long names, an
-	// error, a change to review, needs you, unread, run lines)
-	saved_notes := state.settings.home_dir
+
 	state.settings.home_dir = strings.clone(fmt.tprintf("%s/notes-in-a-folder-with-a-long-name", root))
 	os.make_directory_all(fmt.tprintf("%s/memory", state.settings.home_dir))
-	// a custom subfolder (the Folders group's Reset and Reveal), an old main folder
 	os.make_directory_all(fmt.tprintf("%s/memory-elsewhere-with-a-long-name", root))
 	state.settings.folders[.Memory] = strings.clone(fmt.tprintf("%s/memory-elsewhere-with-a-long-name", root))
 	state.home_dir_prev = strings.clone(fmt.tprintf("%s/memory", state.settings.home_dir))
 	core.settings_gen += 1
 	state.settings.jobs_paused = true
 	mk :: proc(id, name, project: string) -> core.Job_Row {
-		r := core.Job_Row{id = id, name = name, project = project, schedule = "0 7 * * 1-5", path = "/tmp/pd-audit-notes/jobs/x.md", enabled = true}
-		return r
+		return core.Job_Row{id = id, name = name, project = project, schedule = "0 7 * * 1-5", path = "/tmp/pd-audit-notes/jobs/x.md", enabled = true}
 	}
 	j1 := mk("a1", "Morning triage of every open pull request across all of my repositories", "pi-kit")
 	j1.last_status, j1.last_headline, j1.unread, j1.last_run, j1.next_due = "ok", "3 PRs wait on you (oldest: pi-kit#9) and a very long headline that keeps on going", 2, "20261101T070000Z-1", core.jobs_now() + 3600
 	append(&j1.recent, "- 2026-11-01 07:00 ✅ ok 1m12s $0.08 — 3 PRs wait on you (oldest: pi-kit#9) with more text · [run](file:///x/summary.md)", "- 2026-10-31 07:00 ⏭ skipped (asleep) ×3")
 	append(&j1.needs_you, "blocked: bash `git push origin main --force-with-lease` in ~/workspace/pi-kit")
-	j2 := mk("b2", "Heartbeat", "")
-	append(&j2.warnings, "runs more often than every 30 minutes (cost)")
-	j3 := mk("c3", "broken", "")
-	j3.err = "frontmatter line 4: indented lines are not supported (flat key: value only)"
-	j4 := mk("d4", "Paused one", "")
-	j4.paused, j4.paused_why = true, "3 failures in a row"
+	j2 := mk("b2", "Heartbeat", ""); append(&j2.warnings, "runs more often than every 30 minutes (cost)")
+	j3 := mk("c3", "broken", ""); j3.err = "frontmatter line 4: indented lines are not supported (flat key: value only)"
+	j4 := mk("d4", "Paused one", ""); j4.paused, j4.paused_why = true, "3 failures in a row"
 	append(&state.jobs, j1, j2, j3, j4)
 	state.jobs_unread = 2
-	defer {
-		clear(&state.jobs) // literals: not freed
-		state.jobs_unread = 0
-		state.settings.home_dir = saved_notes
-		state.settings.folders = {}
-		state.home_dir_prev = ""
-		state.settings.jobs_paused = false
-		jobs_ui_set("", false)
-	}
 
 	problems := 0
-	report :: proc(t: ^testing.T, bad: []string, problems: ^int) {
-		for b in bad {
-			problems^ += 1
-			if problems^ <= 400 do testing.expectf(t, false, "%v text: %s", state.settings.text_size, b)
-		}
-	}
-	// every width at every text size; the looks, light and dark at the default size
 	widths, sizes := AUDIT_WIDTHS, TEXT_SIZE_ORDER
-	combo := 0 // the width/look/appearance combinations so far: this part takes every LAYOUT_PARTS-th
+	combo := 0
 	for run in 0 ..< len(core.Text_Size) * len(widths) {
 		w := widths[run % len(widths)]
 		if size := sizes[run / len(widths)]; size != state.settings.text_size {
@@ -554,135 +625,116 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 			for light in ([]bool{false, true}) {
 				if state.settings.text_size != .Default && (look != .Graphite || light) do continue
 				combo += 1
-				if (combo - 1) % LAYOUT_PARTS != part do continue // another part's
+				if (combo - 1) % LAYOUT_PARTS != part do continue
 				state.settings.theme = look
 				state.settings.appearance = light ? .Light : .Dark
 				for cols in 0 ..< 4 {
 					state.layout.left_open = cols & 1 == 0
 					state.layout.right_open = cols & 2 == 0
+					pfx := fmt.tprintf("w=%.0f %v %s cols=%d", w, look, light ? "light" : "dark", cols)
 					for tab in core.Left_Tab {
 						state.layout.left_tab = tab
-						where_ := fmt.tprintf("w=%.0f %v %s left=%v right=%v %v", w, look, light ? "light" : "dark", state.layout.left_open, state.layout.right_open, tab)
-						cmds := ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, where_, w)[:], &problems)
+						au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s %v", pfx, tab), w)[:], &problems, 400)
 						if tab == .Jobs && state.layout.left_open {
 							for open in ([]string{"a1", "b2"}) {
 								jobs_ui_set(open, open == "b2")
-								cmds = ui_layout(w, AUDIT_H)
-								report(t, audit(cmds, fmt.tprintf("%s open %s", where_, open), w)[:], &problems)
+								au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s Jobs open %s", pfx, open), w)[:], &problems, 400)
 							}
 							jobs_ui_set("", false)
 							menu_open(Menu_Job{id = "a1"}, {w - 40, 40})
-							cmds = ui_layout(w, AUDIT_H)
-							report(t, audit(cmds, fmt.tprintf("%s job menu", where_), w)[:], &problems)
+							au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s job menu", pfx), w)[:], &problems, 400)
 							menu_close()
 						}
 					}
-					// hovered rows (their buttons instead of the time) and open menus
 					if state.layout.left_open {
 						first_open := core.sidebar_open()[0].id
 						for h in ([]Hit{Hit_Open_Row(first_open), Hit_Project(pl), Hit_Project(pa), Hit_Session("r2"), Hit_Chat("c1")}) {
 							ui_hover = h
-							cmds := ui_layout(w, AUDIT_H)
-							report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d hover %v", w, look, light ? "light" : "dark", cols, h), w)[:], &problems)
+							au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s hover %v", pfx, h), w)[:], &problems, 400)
 						}
 						ui_hover = nil
 					}
 					for target in ([]Menu_Target{Menu_New{}, Menu_Project(pl), Menu_Sort(.Projects)}) {
 						menu_open(target, {w - 40, 40})
-						cmds := ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d menu %v", w, look, light ? "light" : "dark", cols, target), w)[:], &problems)
+						au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s menu %v", pfx, target), w)[:], &problems, 400)
 						menu_close()
 					}
-					// the fleet (ui_fleet.odin): the pill hovered; no session on screen: the empty
-					// centre's summary (r2 waits, g1 works), a row hovered
+					// Fleet pill + empty centre summary
 					{
 						prev := state.current_session
 						for hv in ([]Hit{Hit_Button(.Fleet), nil, Hit_Fleet_Row(open_session_of(pl, "g1"))}) {
 							if hv == nil do state.current_session = 0
 							ui_hover = hv
-							cmds := ui_layout(w, AUDIT_H)
-							report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d fleet hover %v session %d", w, look, light ? "light" : "dark", cols, hv, state.current_session), w)[:], &problems)
+							au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s fleet %v", pfx, hv), w)[:], &problems, 400)
 						}
-						if !clay.GetElementData(clay.ID("fleetrow", 1)).found do testing.expectf(t, false, "w=%.0f cols=%d: the empty centre lists what runs", w, cols)
-						if !clay.GetElementData(clay.ID("fleetpill")).found do testing.expectf(t, false, "w=%.0f cols=%d: the pill", w, cols)
+						testing.expectf(t, clay.GetElementData(clay.ID("fleetrow", 1)).found && clay.GetElementData(clay.ID("fleetpill")).found, "%s: fleet rows & pill", pfx)
 						ui_hover = nil
 						state.current_session = prev
 					}
-					// Unified Atlas session: top tab strip + right sidebar health card, idle and working
+					// Unified Atlas session (idle & working)
 					prev_atlas_cur := state.current_session
-					_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
+					_ = core.run_command(core.Set_Home{open = true}, ui)
 					state.settings.reduce_motion = true
 					for working in ([]bool{false, true}) {
 						if ht := core.home_tab(); ht != nil do ht.agent = working ? .Working : .Idle
-						cmds := ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d atlas working=%v", w, look, light ? "light" : "dark", cols, working), w)[:], &problems)
+						au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s atlas working=%v", pfx, working), w)[:], &problems, 400)
 					}
 					_, _, _, _, shown := ui_terminal_rect()
-					testing.expectf(t, shown, "w=%.0f: Atlas Chat terminal has a rect while Atlas is active", w)
+					testing.expectf(t, shown, "w=%.0f: Atlas Chat terminal rect", w)
 					if ht := core.home_tab(); ht != nil do ht.agent = .Idle
-					_ = core.run_command(core.Set_Home{open = false}, {kind = .UI})
+					_ = core.run_command(core.Set_Home{open = false}, ui)
 					if state.current_session == 0 do state.current_session = prev_atlas_cur
 					_ = ui_layout(w, AUDIT_H)
 					state.settings.reduce_motion = false
-					// the Files tab's checkout switcher open (rows hovered), and a worktree's actions
+					// Files checkout switcher & worktree menu
 					if state.layout.left_open {
 						state.layout.left_tab = .Files
-						_ = ui_layout(w, AUDIT_H) // the menu anchors to the switcher's last box
+						_ = ui_layout(w, AUDIT_H)
 						wt_menu_toggle()
 						for hv in ([]Hit{nil, Hit_Files{what = .Switcher}, Hit_Picker{what = .Row, index = 1}, Hit_Picker{what = .Row_More, index = 1}, Hit_Picker{what = .Row, index = 6}}) {
 							ui_hover = hv
-							cmds := ui_layout(w, AUDIT_H)
-							report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d switcher hover %v", w, look, light ? "light" : "dark", cols, hv), w)[:], &problems)
+							au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s switcher %v", pfx, hv), w)[:], &problems, 400)
 						}
 						ui_hover = nil
-						if !clay.GetElementData(clay.ID("wtrow", 5)).found do testing.expect(t, false, "the switcher's menu lists the branches")
+						testing.expect(t, clay.GetElementData(clay.ID("wtrow", 5)).found, "switcher lists branches")
 						wt_menu_close()
 						menu_open(Menu_Worktree{path = alpha, branch = "main"}, {40, 160})
-						cmds := ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d worktree menu", w, look, light ? "light" : "dark", cols), w)[:], &problems)
+						au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s worktree menu", pfx), w)[:], &problems, 400)
 						menu_close()
 					}
-					// the Changes tab: header, commit row, notice, list, file bar, Show more; hovered
-					if cs := core.find_session(ch_session); cs != nil && ch_tab != 0 {
+					// Changes & Markdown tabs in g1's session
+					if cs := core.find_session(ch_session); cs != nil {
 						prev := state.current_session
 						state.current_session = cs.id
-						cs.active_tab = ch_tab
-						for hv in ([]Hit{nil, Hit_Changes{what = .Row, index = 2}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Stage)}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Discard)}, Hit_Changes{what = .Button}}) {
-							ui_hover = hv
-							_ = ui_layout(w, AUDIT_H) // the list's height
-							cmds := ui_layout(w, AUDIT_H)
-							report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d changes hover %v", w, look, light ? "light" : "dark", cols, hv), w)[:], &problems)
+						if ch_tab != 0 {
+							cs.active_tab = ch_tab
+							for hv in ([]Hit{nil, Hit_Changes{what = .Row, index = 2}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Stage)}, Hit_Changes{what = .Tool, index = int(Changes_Tool.Discard)}, Hit_Changes{what = .Button}}) {
+								ui_hover = hv
+								_ = ui_layout(w, AUDIT_H)
+								au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s changes %v", pfx, hv), w)[:], &problems, 400)
+							}
+							state.focus_widget = "changes_message"
+							au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s changes message", pfx), w)[:], &problems, 400)
+							state.focus_widget = ""
+							ui_hover = nil
 						}
-						state.focus_widget = "changes_message"
-						cmds := ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d changes message", w, look, light ? "light" : "dark", cols), w)[:], &problems)
-						state.focus_widget = ""
-						ui_hover = nil
+						if md_tab != 0 {
+							cs.active_tab = md_tab
+							for source in ([]bool{false, true}) {
+								core.run_command(core.Markdown_Set_View{tab_id = md_tab, source = source}, ui)
+								au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s markdown src=%v", pfx, source), w)[:], &problems, 400)
+							}
+							core.run_command(core.Markdown_Set_View{tab_id = md_tab, source = false}, ui)
+						}
 						state.current_session = prev
 					}
-					// the Markdown tab's toolbar: preview and source
-					if cs := core.find_session(ch_session); cs != nil && md_tab != 0 {
-						prev := state.current_session
-						state.current_session = cs.id
-						cs.active_tab = md_tab
-						for source in ([]bool{false, true}) {
-							core.run_command(core.Markdown_Set_View{tab_id = md_tab, source = source}, {kind = .UI})
-							cmds := ui_layout(w, AUDIT_H)
-							report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d markdown source=%v", w, look, light ? "light" : "dark", cols, source), w)[:], &problems)
-						}
-						core.run_command(core.Markdown_Set_View{tab_id = md_tab, source = false}, {kind = .UI})
-						state.current_session = prev
-					}
-					// the settings popover over it all
+					// Settings popover
 					state.layout.left_tab = .Sessions
 					state.focus_widget = "settings"
-					_ = ui_layout(w, AUDIT_H) // the popover anchors to the button's last box
-					cmds := ui_layout(w, AUDIT_H)
-					report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d settings", w, look, light ? "light" : "dark", cols), w)[:], &problems)
+					_ = ui_layout(w, AUDIT_H)
+					au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s settings", pfx), w)[:], &problems, 400)
 					state.focus_widget = ""
-					// the first-run sheet (ui_setup.odin): every step, a long found
-					// path, a picked folder, a separate chats folder, hovered
+					// First-run setup sheet (every step, both variants, hovers)
 					if cols == 0 {
 						setup_begin()
 						delete(setup_ui.detected)
@@ -690,7 +742,6 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 						delete(setup_ui.why)
 						setup_ui.why = strings.clone("named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder")
 						state.focus_widget = "setup"
-						// the accounts step: found ones, one typed in without Claude Code's files, a long label, a warning
 						for d, k in ([]string{"/Users/someone/.claude", "/Users/someone/.claude-work", "/Volumes/External/a-very-long-folder-name-for-claude/config-of-the-team"}) {
 							append(&setup_ui.accounts, core.Setup_Account{dir = strings.clone(d), label = strings.clone(k == 2 ? "A rather long account name for here" : core.claude_account_label_of(d, .Claude)), orig_label = strings.clone(""), keep = k != 1, fixed = k == 0, hand = k == 2, marked = k != 2})
 						}
@@ -707,9 +758,8 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 								setup_ui.separate = variant == 1
 								for hv in ([]Hit{nil, Hit_Setup{what = .Option, index = 1}, Hit_Setup{what = .Next}}) {
 									ui_hover = hv
-									cmds = ui_layout(w, AUDIT_H)
-									report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s setup step %d variant %d hover %v", w, look, light ? "light" : "dark", step + 1, variant, hv), w)[:], &problems)
-									if !clay.GetElementData(clay.ID("setupbtn", u32(Setup_Hit_Kind.Next))).found do testing.expectf(t, false, "w=%.0f: the sheet has its Next/Done", w)
+									au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s setup s=%d v=%d %v", pfx, step + 1, variant, hv), w)[:], &problems, 400)
+									testing.expectf(t, clay.GetElementData(clay.ID("setupbtn", u32(Setup_Hit_Kind.Next))).found, "w=%.0f: setup Next/Done", w)
 								}
 							}
 						}
@@ -717,69 +767,24 @@ layout_no_overlap :: proc(t: ^testing.T, part: int) {
 						state.focus_widget = ""
 						setup_ui.acct_show = false
 					}
-					// the bell's popover over it all, a row hovered
+					// Bell popover
 					state.focus_widget = "notifications"
-					_ = ui_layout(w, AUDIT_H) // anchors to the bell's last box
+					_ = ui_layout(w, AUDIT_H)
 					for hv in ([]Hit{nil, Hit_Bell{what = .Row, id = state.notices.items[2].id}, Hit_Bell{what = .Mark_All}}) {
 						ui_hover = hv
-						cmds = ui_layout(w, AUDIT_H)
-						report(t, audit(cmds, fmt.tprintf("w=%.0f %v %s cols=%d bell hover %v", w, look, light ? "light" : "dark", cols, hv), w)[:], &problems)
-						if !clay.GetElementData(clay.ID("bellrow", 6)).found do testing.expectf(t, false, "w=%.0f: the bell lists its entries", w)
+						au_report(t, audit(ui_layout(w, AUDIT_H), fmt.tprintf("%s bell %v", pfx, hv), w)[:], &problems, 400)
+						testing.expectf(t, clay.GetElementData(clay.ID("bellrow", 6)).found, "w=%.0f: bell entries", w)
 					}
 					ui_hover = nil
 					state.focus_widget = ""
-					// (Settings: the page's own audit, settings_page_test.odin)
 				}
 			}
 		}
 	}
-	state.settings.text_size = .Default
-	fonts_apply(theme_font_config(theme()), 1)
 	testing.expectf(t, problems == 0, "%d layout problems", problems)
-	state.layout.left_open, state.layout.right_open = true, true
-	core.close_all()
 }
 
-// Fonts and Clay once, at 1x, without a window (layout only, no drawing).
-audit_ui :: proc() -> bool {
-	@(static) ready: bool
-	if ready do return true
-	core.app_context = context // text measuring (Clay's callback) runs in it
-	app.dpi = 1
-	font.size = ATLAS_MIN
-	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
-	if !fonts_apply(theme_font_config(theme()), 1) do return false
-	if ui_memory == nil do ui_init()
-	ready = true
-	return true
-}
-
-
-// Rename (palette, menu) always has a field to type into: also while
-// Projects is folded or the filter leaves the selected project out.
-@(test)
-rename_field_always_shows :: proc(t: ^testing.T) {
-	root := core.tk_dir(t, "pd-rename")
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	r := core.run_command(core.Add_Project{cwd = root}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	shown :: proc() -> bool {
-		_ = ui_layout(1400, AUDIT_H)
-		return clay.GetElementData(clay.ID("rename_field")).found
-	}
-	state.focus_widget = "rename_project"
-	testing.expect(t, shown(), "the row's field")
-	state.sidebar.folded[.Projects] = true
-	testing.expect(t, shown(), "Projects folded")
-	state.sidebar.folded[.Projects] = false
-	core.run_command(core.Set_Filter{text = "zzzz"}, {kind = .UI})
-	testing.expect(t, shown(), "filtered out")
-	core.run_command(core.Set_Filter{text = ""}, {kind = .UI})
-	state.focus_widget = ""
-}
-
-// Every construct, long words, wide tables, deep lists, long code lines.
+@(private = "file")
 MD_AUDIT_DOC :: "# A heading long enough to wrap across more than one line at the narrowest widths we lay out\n\n" +
 	"Body text with *emphasis*, **strong**, ~~struck~~, `code spans`, a [link](https://example.com), an autolink www.example.com and an ![image of a bowl of soup](soup.png). " +
 	"A very long word: Averyveryverylongwordwithoutanyspacesthatmustbecutbetweencharacters. Glued runs: a built-in assistant, **Atlas**, in a drawer; [x](#y), `z`; (**bold**).\n\n" +
@@ -789,23 +794,16 @@ MD_AUDIT_DOC :: "# A heading long enough to wrap across more than one line at th
 	"```go\nfunc main() {\n\tfmt.Println(\"a long line of code that goes on and on past the right edge of the pane at narrow widths\")\n}\n```\n\n" +
 	"```mermaid\ngraph TD\n  A --> B\n```\n\n    indented code\n\n<div>an html block</div>\n\n---\n\n###### A small heading\n\nThe end.\n"
 
+@(private = "file")
 MD_GUIDE :: #load("../docs/GUIDE.md", string)
 
-// The preview's own layout (drawn by md_draw, not Clay): at pane widths from
-// narrow to wide, every text size and 1x/2x, no text overlaps other text, all
-// of it stays inside the pane, each piece is as wide as its shaped run (words
-// measured one by one add up to more at 2x), and punctuation glued to a styled
-// run never starts a line on its own.
+// Preview layout (md_draw, not Clay): across pane widths, text sizes & 1x/2x, no overlaps, stays
+// inside pane, shaped run widths match, and glued punctuation never starts a line alone.
 @(test)
 markdown_preview_audit :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	saved_size := state.settings.text_size
-	defer {
-		state.settings.text_size = saved_size
-		app.dpi = 1
-		fonts_apply(theme_font_config(theme()), 1)
-	}
+	alloc, ok := au_begin(t)
+	if !ok do return
+	context.allocator = alloc
 	problems := 0
 	bad :: proc(t: ^testing.T, problems: ^int, format: string, args: ..any) {
 		problems^ += 1
@@ -814,11 +812,7 @@ markdown_preview_audit :: proc(t: ^testing.T) {
 	for text in ([]string{MD_AUDIT_DOC, MD_GUIDE}) {
 		v := new(Md_View)
 		v.doc = md_parse(text)
-		defer {
-			md_free(v.doc)
-			lay_free(&v.lay)
-			free(v)
-		}
+		defer { md_free(v.doc); lay_free(&v.lay); free(v) }
 		for size in core.Text_Size do for dpi in ([]f32{1, 2}) {
 			state.settings.text_size = size
 			app.dpi = dpi
@@ -828,25 +822,23 @@ markdown_preview_audit :: proc(t: ^testing.T) {
 				md_layout(v, w)
 				where_ := fmt.tprintf("%v %vx pane=%v", size, dpi, pane)
 				ps := v.lay.pieces[:]
-				line_x0: map[f32]f32 // each line's leftmost text
+				line_x0: map[f32]f32
 				defer delete(line_x0)
 				for p in ps do if p.kind == .Text {
-					if p.x < -0.5 || p.x + p.w > w + 0.5 do bad(t, &problems, "%s: %q outside the pane (x %.1f..%.1f of %.1f)", where_, p.text, p.x, p.x + p.w, w)
+					if p.x < -0.5 || p.x + p.w > w + 0.5 do bad(t, &problems, "%s: %q outside pane (%.1f..%.1f of %.1f)", where_, p.text, p.x, p.x + p.w, w)
 					if !(p.font == .Mono && p.scale == 1 && !p.code) {
 						real := md_measure(p.text, {font = p.font, bold = p.bold, italic = p.italic, scale = p.scale})
-						if abs(real - p.w) > 0.5 && p.find >= 0 do bad(t, &problems, "%s: %q is %.1f wide, its run %.1f", where_, p.text, p.w, real)
+						if abs(real - p.w) > 0.5 && p.find >= 0 do bad(t, &problems, "%s: %q is %.1f wide, run %.1f", where_, p.text, p.w, real)
 					}
-					if x, ok := line_x0[p.y]; !ok || p.x < x do line_x0[p.y] = p.x
+					if x, has := line_x0[p.y]; !has || p.x < x do line_x0[p.y] = p.x
 				}
 				for p, i in ps do if p.kind == .Text && p.find >= 0 && !p.code && p.font != .Mono && len(p.text) > 0 && strings.index_byte(",.;)", p.text[0]) >= 0 {
 					if line_x0[p.y] != p.x || p.x <= 0 do continue
-					// unavoidable only when the run before it already starts its line (a narrow table column)
 					k := i - 1
 					for k >= 0 && (ps[k].kind != .Text || ps[k].y >= p.y) do k -= 1
 					if k >= 0 && line_x0[ps[k].y] == ps[k].x do continue
-					bad(t, &problems, "%s: a line starts with %q (after %q)", where_, p.text, k >= 0 ? ps[k].text : "")
+					bad(t, &problems, "%s: line starts with %q (after %q)", where_, p.text, k >= 0 ? ps[k].text : "")
 				}
-				// overlap: pieces sorted by y; compare each with the following ones on overlapping lines
 				for a, i in ps do if a.kind == .Text {
 					for j := i + 1; j < len(ps) && ps[j].y < a.y + a.h - 0.5; j += 1 {
 						b := ps[j]
@@ -861,15 +853,12 @@ markdown_preview_audit :: proc(t: ^testing.T) {
 	}
 }
 
-// Layout of inputs that are slow for a naive line breaker: a long word, a
-// long inline code span, a long URL and long link text. 16 KB versions first
-// (a quadratic layout shows there, in tenths of a second and a few hundred
-// MB); only if they are fast, the 200 KB versions (quadratic: minutes and
-// tens of GB, so never run them on a layout that failed the small ones).
+// TIMING: linear-time layout on pathological 16 KB and 200 KB words, code spans, URLs, links.
 @(test)
 markdown_layout_pathological :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
+	alloc, ok := au_begin(t)
+	if !ok do return
+	context.allocator = alloc
 	rep :: proc(s: string, n: int) -> string {return strings.repeat(s, n, context.temp_allocator)}
 	cases :: proc(k: int) -> [4][2]string {
 		return {
@@ -882,1113 +871,671 @@ markdown_layout_pathological :: proc(t: ^testing.T) {
 	run :: proc(t: ^testing.T, name, text: string, limit: time.Duration) -> (gate_ok, budget_ok: bool) {
 		v := new(Md_View)
 		v.doc = md_parse(text)
-		t0 := core.thread_cpu_now() // CPU time: a busy machine does not fail it
+		t0 := core.thread_cpu_now()
 		for w in ([]f32{700, 1300}) do md_layout(v, w)
 		d := core.thread_cpu_since(t0)
 		fmt.printfln("markdown layout: %s (%d KB) in %.1f ms", name, len(text) / 1000, f64(d) / f64(time.Millisecond))
-		md_free(v.doc)
-		lay_free(&v.lay)
-		free(v)
+		md_free(v.doc); lay_free(&v.lay); free(v)
 		free_all(context.temp_allocator)
-		gate_ok = core.perf_expect(t, fmt.tprintf("markdown layout: %s (%d KB)", name, len(text) / 1000), d, limit)
-		return gate_ok, d <= limit
+		return core.perf_expect(t, fmt.tprintf("markdown layout: %s (%d KB)", name, len(text) / 1000), d, limit), d <= limit
 	}
 	small_gate, small_budget := true, true
 	for c in cases(1_600) {
 		g, b := run(t, c[0], c[1], 50 * time.Millisecond)
-		small_gate &= g
-		small_budget &= b
+		small_gate &= g; small_budget &= b
 	}
-	if !small_gate do return // failed: not linear, and the 200 KB cases would take minutes and tens of GB
+	if !small_gate do return
 	big := cases(20_000)
 	n := len(big)
 	if !small_budget {
-		// over the budget but within the gate (a busy machine, most likely): one 200 KB case still
-		// runs, so the large size is never silently left out
 		fmt.printfln("PERF OVER BUDGET markdown layout: a 16 KB case was over budget: only one 200 KB case runs")
 		n = 1
 	}
 	for c in big[:n] do run(t, c[0], c[1], time.Second)
-	for c in cases(20_000) do run(t, c[0], c[1], time.Second)
 }
 
-// An HTML block whose '<'s never close (each scanned to the end: quadratic).
+// TIMING: linear-time layout on 1 MB HTML block with unclosed '<'.
 @(test)
 markdown_html_pathological :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	if !testing.expect(t, audit_ui(), "fonts") do return
+	alloc, ok := au_begin(t)
+	if !ok do return
+	context.allocator = alloc
 	v := new(Md_View)
 	v.doc = md_parse(strings.concatenate({"<div>\n", strings.repeat("<a ", 350_000, context.temp_allocator), "\n"}, context.temp_allocator))
-	t0 := core.thread_cpu_now() // CPU time: a busy machine does not fail it
+	t0 := core.thread_cpu_now()
 	md_layout(v, 700)
 	d := core.thread_cpu_since(t0)
 	fmt.printfln("markdown layout: an unclosed '<' in HTML, 1 MB, in %.1f ms", f64(d) / f64(time.Millisecond))
 	core.perf_expect(t, "markdown_html_pathological: an unclosed '<' in HTML, 1 MB", d, time.Second)
-	md_free(v.doc)
-	lay_free(&v.lay)
-	free(v)
+	md_free(v.doc); lay_free(&v.lay); free(v)
 }
 
-// The confirmation bar keeps Cancel and Confirm inside the window however long
-// its summary is: the summary wraps (at most CONFIRM_LINES lines, the last cut
-// with an ellipsis) and the bar grows to hold it, at the narrowest window, with
-// the left column open or closed; a short summary keeps the one-line bar.
+// Consolidated chrome geometry laws: rename field visibility, confirm bar button containment &
+// wrapping, short-window settings popover scrolling, error vs info toast wrapping, and editor
+// changed-on-disk banner button containment.
 @(test)
-confirm_bar_keeps_its_buttons :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	defer clear(&state.pending_confirmations)
-	long := "Reload 3 pi tabs? Background work that a reload would stop: ~/code/garden-planner-with-a-rather-long-folder-name-that-keeps-going (shell sh1: npm test -- --watch --coverage --reporter=verbose; shell sh2: cargo build --release; +4). Those tabs wait until it ends, then reload on their own. " +
+layout_bars_overlays_and_banners_audit :: proc(t: ^testing.T) {
+	root := core.tk_dir(t, "pd-bars")
+	alloc, ok := au_begin(t)
+	if !ok do return
+	context.allocator = alloc
+	ui := core.Caller{kind = .UI}
+	testing.expect(t, core.run_command(core.Add_Project{cwd = root}, ui).ok)
+
+	// 1. Rename field always shows: normal, Projects folded, and filtered out.
+	state.focus_widget = "rename_project"
+	for tc in ([]struct{ label: string, folded: bool, filter: string }{
+		{"row", false, ""},
+		{"folded", true, ""},
+		{"filtered", false, "zzzz"},
+	}) {
+		state.sidebar.folded[.Projects] = tc.folded
+		core.run_command(core.Set_Filter{text = tc.filter}, ui)
+		_ = ui_layout(1400, AUDIT_H)
+		testing.expectf(t, clay.GetElementData(clay.ID("rename_field")).found, "rename_field shown (%s)", tc.label)
+	}
+	state.sidebar.folded[.Projects] = false
+	core.run_command(core.Set_Filter{text = ""}, ui)
+	state.focus_widget = ""
+
+	// 2. Confirm bar keeps Cancel & Confirm inside bar & window, wraps <= CONFIRM_LINES, ellipsis on overflow.
+	long_sum := "Reload 3 pi tabs? Background work that a reload would stop: ~/code/garden-planner-with-a-rather-long-folder-name-that-keeps-going (shell sh1: npm test -- --watch --coverage --reporter=verbose; shell sh2: cargo build --release; +4). Those tabs wait until it ends, then reload on their own. " +
 		"Unsaved comments stay where they are and go with the next message typed into each pi tab, so nothing is lost by reloading now rather than later on."
-	path := fmt.tprintf("Delete %s?", strings.repeat("/averyveryverylongfoldernamewithoutanyspaces", 12, context.temp_allocator))
-	for summary in ([]string{"Close this session?", long, path}) {
+	path_sum := fmt.tprintf("Delete %s?", strings.repeat("/averyveryverylongfoldernamewithoutanyspaces", 12, context.temp_allocator))
+	for summary in ([]string{"Close this session?", long_sum, path_sum}) {
 		clear(&state.pending_confirmations)
-		append(&state.pending_confirmations, core.Pending_Confirmation{token = "tok", summary = summary, command = core.Quit{}, class = .App_Quit, caller = {kind = .UI}})
+		append(&state.pending_confirmations, core.Pending_Confirmation{token = "tok", summary = summary, command = core.Quit{}, class = .App_Quit, caller = ui})
 		for left_open in ([]bool{true, false}) {
 			state.layout.left_open = left_open
 			for w in ([]f32{WINDOW_MIN_W, 1280}) {
 				cmds := ui_layout(w, AUDIT_H)
 				bar := clay.GetElementData(clay.ID("confirm_bar"))
-				if !testing.expectf(t, bar.found, "%v: no confirm_bar", w) do continue
-				bb := box_of(bar.boundingBox)
-				win := Box{0, 0, w, AUDIT_H}
-				for name in ([]string{"confirm_no", "confirm_yes"}) {
-					d := clay.GetElementData(clay.ID(name))
+				if !testing.expectf(t, bar.found, "w=%v: no confirm_bar", w) do continue
+				bb, win := box_of(bar.boundingBox), Box{0, 0, w, AUDIT_H}
+				for btn in ([]string{"confirm_no", "confirm_yes"}) {
+					d := clay.GetElementData(clay.ID(btn))
 					b := box_of(d.boundingBox)
-					testing.expectf(t, d.found && inside_box(b, win) && inside_box(b, bb), "w=%v left=%v %q: %s at %v, bar %v", w, left_open, summary[:12], name, b, bb)
+					testing.expectf(t, d.found && inside_box(b, win) && inside_box(b, bb), "w=%v left=%v: %s %v outside %v", w, left_open, btn, b, bb)
 				}
-				// the summary's text: inside the bar, clear of the buttons, at most CONFIRM_LINES lines
 				cancel := box_of(clay.GetElementData(clay.ID("confirm_no")).boundingBox)
-				lines := 0
-				text := ""
+				lines, last_txt := 0, ""
 				for p in pieces(cmds) {
 					mid := (p.box.y0 + p.box.y1) / 2
-					if p.text == "" || p.text == "Cancel" || p.text == "Confirm" || p.text == "Esc" || p.text == "Enter" || mid < bb.y0 || mid > bb.y1 do continue
-					if p.box.x1 <= bb.x0 + 0.5 do continue // the sidebar's own text beside the bar
-					testing.expectf(t, inside_box(p.box, bb) && p.box.x1 <= cancel.x0 + 0.5, "w=%v left=%v: text %q at %v outside the bar %v or under Cancel %v", w, left_open, p.text, p.box, bb, cancel)
-					lines += 1
-					text = p.text
+					if p.text == "" || p.text == "Cancel" || p.text == "Confirm" || p.text == "Esc" || p.text == "Enter" || mid < bb.y0 || mid > bb.y1 || p.box.x1 <= bb.x0 + 0.5 do continue
+					testing.expectf(t, inside_box(p.box, bb) && p.box.x1 <= cancel.x0 + 0.5, "w=%v: %q outside bar or under Cancel", w, p.text)
+					lines += 1; last_txt = p.text
 				}
 				testing.expectf(t, lines >= 1 && lines <= CONFIRM_LINES, "w=%v left=%v: %d lines", w, left_open, lines)
-				if summary == long && w == WINDOW_MIN_W do testing.expectf(t, strings.has_suffix(text, "…"), "cut with an ellipsis: %q", text)
-				if summary == "Close this session?" do testing.expectf(t, abs(bar.boundingBox.height - px(BAR_H)) < 0.5, "short: one-line bar, got %v", bar.boundingBox.height)
+				if summary == long_sum && w == WINDOW_MIN_W do testing.expectf(t, strings.has_suffix(last_txt, "…"), "ellipsis: %q", last_txt)
+				if summary == "Close this session?" do testing.expectf(t, abs(bar.boundingBox.height - px(BAR_H)) < 0.5, "short 1-line bar, got %v", bar.boundingBox.height)
 			}
 		}
 	}
+	clear(&state.pending_confirmations)
 	state.layout.left_open = true
-}
 
-// Quick settings (the gear) in a short window: it stays inside the window and its rows scroll,
-// the keyboard's row kept in view; its groups have headers.
-@(test)
-settings_popover_short_window :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	W, H :: 1280, 600
+	// 3. Settings popover in short window (1280x600): inside window, group headers, keyboard scroll-into-view.
 	state.focus_widget = "settings"
-	defer state.focus_widget = ""
-	_ = ui_layout(W, H) // anchors to the gear's last box
-	_ = ui_layout(W, H)
-	pop := clay.GetElementData(clay.ID("settings_pop"))
-	list := clay.GetElementData(clay.ID("settings_list"))
-	if !testing.expect(t, pop.found && list.found, "the popover and its list") do return
-	testing.expectf(t, inside_box(box_of(pop.boundingBox), Box{0, 0, W, H}), "the popover %v leaves the %vx%v window", pop.boundingBox, W, H)
-	for g in 0 ..< len(POP_GROUPS) do testing.expectf(t, clay.GetElementData(clay.ID("pop_head", u32(g))).found, "group header %d", g)
-	// the last row, picked with the keyboard, scrolls into the list's view
-	popover.selected = int(Pop_Item.Settings_Files)
-	_ = ui_layout(W, H)
-	_ = ui_layout(W, H)
-	row := clay.GetElementData(clay.ID("pop", u32(Pop_Item.Settings_Files)))
-	list = clay.GetElementData(clay.ID("settings_list"))
-	testing.expectf(t, row.found && inside_box(box_of(row.boundingBox), box_of(list.boundingBox)), "the selected last row %v shows in the list %v", row.boundingBox, list.boundingBox)
-}
+	_ = ui_layout(1280, 600); _ = ui_layout(1280, 600)
+	pop, list := clay.GetElementData(clay.ID("settings_pop")), clay.GetElementData(clay.ID("settings_list"))
+	if testing.expect(t, pop.found && list.found, "settings popover & list") {
+		testing.expect(t, inside_box(box_of(pop.boundingBox), Box{0, 0, 1280, 600}), "popover inside 1280x600")
+		for g in 0 ..< len(POP_GROUPS) do testing.expectf(t, clay.GetElementData(clay.ID("pop_head", u32(g))).found, "group header %d", g)
+		popover.selected = int(Pop_Item.Settings_Files)
+		_ = ui_layout(1280, 600); _ = ui_layout(1280, 600)
+		row := clay.GetElementData(clay.ID("pop", u32(Pop_Item.Settings_Files)))
+		list = clay.GetElementData(clay.ID("settings_list"))
+		testing.expect(t, row.found && inside_box(box_of(row.boundingBox), box_of(list.boundingBox)), "last row scrolled into view")
+	}
+	state.focus_widget = ""
 
-// An error toast wraps to two lines inside its box; an info toast stays one line.
-@(test)
-toast_error_wraps :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	defer toast_clear()
-	long := "No coding agent is installed on that machine: Settings › Machines lists what it needs, and a little more so it is surely longer than one line of the toast"
+	// 4. Error toast wraps to 2 lines; info toast stays 1 line, both inside toast box & window.
+	long_toast := "No coding agent is installed on that machine: Settings › Machines lists what it needs, and a little more so it is surely longer than one line of the toast"
 	for err in ([]bool{true, false}) {
-		toast_show(long, err)
+		toast_show(long_toast, err)
 		cmds := ui_layout(WINDOW_MIN_W, AUDIT_H)
 		d := clay.GetElementData(clay.ID("toast"))
-		if !testing.expect(t, d.found, "the toast") do continue
-		box := box_of(d.boundingBox)
-		lines := 0
+		if !testing.expect(t, d.found, "toast drawn") do continue
+		box, lines := box_of(d.boundingBox), 0
 		for p in pieces(cmds) do if p.z == Z_TOAST && p.text != "" {
 			lines += 1
-			testing.expectf(t, inside_box(p.box, box), "err=%v: %q outside the toast %v", err, p.text, box)
+			testing.expectf(t, inside_box(p.box, box), "err=%v: %q outside toast", err, p.text)
 		}
 		testing.expectf(t, lines == (err ? 2 : 1), "err=%v: %d lines", err, lines)
-		testing.expect(t, inside_box(box, Box{0, 0, WINDOW_MIN_W, AUDIT_H}), "the toast is inside the window")
+		testing.expect(t, inside_box(box, Box{0, 0, WINDOW_MIN_W, AUDIT_H}), "toast inside window")
 	}
-}
+	toast_clear()
 
-// The editor's changed-on-disk banner keeps its buttons inside the window
-// for a long file name (its message is cut with an ellipsis).
-@(test)
-disk_banner_keeps_its_buttons :: proc(t: ^testing.T) {
-	root := core.tk_dir(t, "pd-banner")
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	ui := core.Caller{kind = .UI}
-	core.run_command(core.Add_Project{cwd = root}, ui)
+	// 5. Editor changed-on-disk banner keeps Compare/Keep/Reload inside banner & window for long filenames.
 	core.run_command(core.New_Chat{project_id = state.selected_project}, ui)
 	file := fmt.tprintf("%s/%s.txt", root, strings.repeat("a-file-with-a-long-name-", 8, context.temp_allocator))
 	_ = os.write_entire_file(file, transmute([]u8)string("hello\n"))
-	r := core.run_command(core.Open_File{path = file}, ui)
-	if !testing.expect(t, r.ok, r.error) do return
-	e := tab_editor()
-	if !testing.expect(t, e != nil, "an editor tab") do return
-	e.disk_changed = true
-	defer e.disk_changed = false
-	for w in ([]f32{WINDOW_MIN_W, 1280}) {
-		_ = ui_layout(w, AUDIT_H)
-		banner := clay.GetElementData(clay.ID("ed_banner"))
-		if !testing.expect(t, banner.found, "the banner") do continue
-		bb := box_of(banner.boundingBox)
-		for name in ([]string{"ed_compare", "ed_keep", "ed_reload"}) {
-			b := box_of(clay.GetElementData(clay.ID(name)).boundingBox)
-			testing.expectf(t, inside_box(b, Box{0, 0, w, AUDIT_H}) && inside_box(b, bb), "w=%v: %s at %v, banner %v", w, name, b, bb)
+	if testing.expect(t, core.run_command(core.Open_File{path = file}, ui).ok, "open long file") {
+		if e := tab_editor(); testing.expect(t, e != nil, "editor tab") {
+			e.disk_changed = true
+			for w in ([]f32{WINDOW_MIN_W, 1280}) {
+				_ = ui_layout(w, AUDIT_H)
+				banner := clay.GetElementData(clay.ID("ed_banner"))
+				if !testing.expect(t, banner.found, "ed_banner") do continue
+				bb := box_of(banner.boundingBox)
+				for btn in ([]string{"ed_compare", "ed_keep", "ed_reload"}) {
+					b := box_of(clay.GetElementData(clay.ID(btn)).boundingBox)
+					testing.expectf(t, inside_box(b, Box{0, 0, w, AUDIT_H}) && inside_box(b, bb), "w=%v: %s outside banner", w, btn)
+				}
+			}
+			e.disk_changed = false
 		}
 	}
-	if cs := core.cur(); cs != nil do core.run_command(core.Close_Session{session = cs.id}, ui)
-	for p in state.pending_confirmations do core.run_command(core.Cancel_Confirmation{token = p.token}, ui)
 }
 
-// The USAGE section (ui_usage.odin): every kind of row (bars near and at their limits, a reset
-// Usage rows (ui_usage.odin): every state (fresh, warm, full/limit reached, reset time
-// passed, faded, no plan limits, signed out, a long error, a long name), unfolded and folded, in
-// a narrow right sidebar and the default one, every look: no text or icon overlaps another or
-// leaves the column, and every bar's percent is drawn.
+// Usage sidebar layout sweep + exhaustive 16-state usage_visible_now() truth-table + full Usage page
+// audit (populated, empty, and period-empty no-30d-leak contract).
 @(test)
-usage_section_layout :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
+layout_usage_sidebar_visibility_and_page_audit :: proc(t: ^testing.T) {
+	alloc, ok := au_begin(t)
+	if !ok do return
+	context.allocator = alloc
 	now := core.usage_now()
-	main_ws := []core.Usage_Window{{used_percent = 42, window_mins = 300, resets_at = now + 3 * 3600}, {used_percent = 18, window_mins = 10080, resets_at = now + 4 * 86400}}
+	claude_ws := []core.Usage_Window{
+		{used_percent = 42, window_mins = 300, resets_at = now + 3 * 3600},
+		{used_percent = 18, window_mins = 10080, resets_at = now + 4 * 86400},
+		{name = "Opus", used_percent = 72, window_mins = 10080, resets_at = now + 4 * 86400},
+		{name = "Sonnet", used_percent = 12, window_mins = 10080, resets_at = now + 4 * 86400},
+	}
 	hot_ws := []core.Usage_Window{{used_percent = 100, window_mins = 300, resets_at = now + 600}, {used_percent = 85, window_mins = 10080, resets_at = now + 6 * 86400}}
 	old_ws := []core.Usage_Window{{used_percent = 64, window_mins = 300, resets_at = now - 1800}, {used_percent = 30, window_mins = 10080, resets_at = now + 86400}}
-	entries := []core.Usage_Account {
-		{key = "codex:/a", home = "/a", label = "Codex", status = .Ok, plan = "plus", windows = main_ws, read_at = now - 240},
+	oa_models := []core.Usage_Model_Totals{
+		{model = "gpt-6-astra", today = {turns = 2, input = 100_000, output = 20_000, cache_read = 180_000, cost = 1.00}, week = {turns = 8, input = 400_000, output = 80_000, cache_read = 800_000, cost = 5.10}, month = {turns = 20, input = 1_000_000, output = 200_000, cache_read = 2_000_000, cost = 12.93}},
+		{model = "gpt-6.1-sol", today = {turns = 1, input = 50_000, output = 10_000, cache_read = 60_000, cost = 0.24}, week = {turns = 4, input = 200_000, output = 40_000, cache_read = 400_000, cost = 1.61}, month = {turns = 10, input = 500_000, output = 100_000, cache_read = 1_000_000, cost = 5.47}},
+	}
+	entries := []core.Usage_Account{
+		{key = "claude:/c", source = .Claude, home = "/c", label = "Claude Code", status = .Ok, plan = "max", via = .Background, credits = "$12 / $50", windows = claude_ws, read_at = now - 120},
 		{key = "codex:/b", home = "/b", label = "A rather long account name that keeps going", status = .Ok, plan = "pro", windows = hot_ws, limit_hit = true, read_at = now - 30},
 		{key = "codex:/c", home = "/c", label = "Old", status = .Ok, windows = old_ws, read_at = now - 2 * 3600},
 		{key = "codex:/d", home = "/d", label = "Key", status = .No_Limits, read_at = now - 60},
 		{key = "codex:/e", home = "/e", label = "Out", status = .Signed_Out},
 		{key = "codex:/f", home = "/f", label = "Broken", status = .Error, error = "codex app-server ended without an answer (is Codex installed and new enough?)"},
 		{key = "antigravity:antigravity", source = .Antigravity, home = "/sessions", label = "Antigravity", provider = "antigravity", status = .Ok, read_at = now - 30, today = {turns = 4, input = 200_000, output = 40_000, cache_read = 1_200_000}, week = {turns = 18, input = 900_000, output = 180_000, cache_read = 8_000_000}, month = {turns = 50, input = 2_000_000, output = 400_000, cache_read = 20_000_000}},
-		{key = "pi:openai", source = .Pi, home = "/sessions", label = "OpenAI (pi)", provider = "openai", status = .Ok, read_at = now - 30, today = {turns = 3, input = 150_000, output = 30_000, cache_read = 240_000, cost = 1.24}, week = {turns = 12, input = 600_000, output = 120_000, cache_read = 1_200_000, cost = 6.71}, month = {turns = 30, input = 1_500_000, output = 300_000, cache_read = 3_000_000, cost = 18.40}},
+		{key = "pi:openai", source = .Pi, home = "/sessions", label = "OpenAI (pi)", provider = "openai", status = .Ok, read_at = now - 30, today = {turns = 3, input = 150_000, output = 30_000, cache_read = 240_000, cost = 1.24}, week = {turns = 12, input = 600_000, output = 120_000, cache_read = 1_200_000, cost = 6.71}, month = {turns = 30, input = 1_500_000, output = 300_000, cache_read = 3_000_000, cost = 18.40}, models = oa_models},
 	}
-	saved := state.usage
-	defer {
-		state.usage = saved
-		state.sidebar.folded[.Usage] = false
-		state.layout.right_width = core.RIGHT_WIDTH_DEFAULT
-		state.layout.right_open = true
-	}
+
+	// 1. Sidebar USAGE section sweep (folded/unfolded x narrow/default right width x every theme).
 	state.usage = entries
 	state.layout.right_open = true
+	problems := 0
 	for folded in ([]bool{false, true}) {
 		state.sidebar.folded[.Usage] = folded
 		for rw in ([]f32{200, core.RIGHT_WIDTH_DEFAULT}) {
 			state.layout.right_width = rw
 			for look in core.Theme_Id {
 				state.settings.theme = look
-				where_ := fmt.tprintf("usage folded=%v right=%v %v", folded, rw, look)
+				where_ := fmt.tprintf("usage folded=%v rw=%v %v", folded, rw, look)
 				cmds := ui_layout(1280, AUDIT_H)
-				for b in audit(cmds, where_, 1280) do testing.expectf(t, false, "%s", b)
-				// every row drawn, and each bar's percent (a narrow column drops the reset time first)
+				au_report(t, audit(cmds, where_, 1280)[:], &problems)
 				for _, i in entries do testing.expectf(t, clay.GetElementData(clay.ID("usagerow", u32(i))).found, "%s: row %d", where_, i)
 				if !folded {
 					texts := make(map[string]bool, context.temp_allocator)
 					for p in pieces(cmds) do texts[p.text] = true
-					for want in ([]string{"42%", "18%", "100%", "85%", "30%"}) do testing.expectf(t, texts[want], "%s: %s not drawn", where_, want)
+					for want in ([]string{"42%", "18%", "100%", "85%", "30%"}) do testing.expectf(t, texts[want], "%s: %s missing", where_, want)
 				}
 			}
 		}
 	}
 	state.settings.theme = .Graphite
-}
+	state.layout.right_width = core.RIGHT_WIDTH_DEFAULT
 
-// Review #1: the window tells the core the USAGE section can be seen (usage_visible) only when it
-// was drawn unfolded in the open right sidebar: not folded or with the right sidebar closed.
-// Switching or closing the left sidebar does not hide it.
-@(test)
-usage_visible_only_when_drawn :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	now := core.usage_now()
-	saved := state.usage
-	defer {
-		state.usage = saved
-		state.sidebar.folded[.Usage] = false
-		state.sidebar.view = .Projects
-		state.layout.left_open, state.layout.left_tab = true, .Sessions
-		state.layout.right_open = true
+	// 2. Exhaustive 16-state truth-table + stale-frame guards for usage_visible_now() with paired sometimes witnesses.
+	Vis_Witness :: enum { Visible_Sidebar, Visible_Page_Only, Hidden_Folded, Hidden_Right_Closed, Stale_Frame_Folded, Stale_Frame_Right_Closed }
+	vw: bit_set[Vis_Witness]
+	for right_open in ([2]bool{false, true}) {
+		for folded in ([2]bool{false, true}) {
+			for left_mode in 0 ..< 2 { // 0 = left open Files, 1 = left closed
+				for page_on in ([2]bool{false, true}) {
+					state.layout.right_open = right_open
+					state.sidebar.folded[.Usage] = folded
+					state.layout.left_open = left_mode == 0
+					state.layout.left_tab = .Files
+					upage.on = page_on
+					_ = ui_layout(1280, AUDIT_H)
+					got := usage_visible_now()
+					want := page_on || (right_open && !folded)
+					testing.expectf(t, got == want, "usage_visible_now(r=%v fold=%v l=%d page=%v)=%v want %v", right_open, folded, left_mode, page_on, got, want)
+					if right_open && !folded && !page_on do vw += {.Visible_Sidebar}
+					if !right_open && page_on do vw += {.Visible_Page_Only}
+					if right_open && folded && !page_on do vw += {.Hidden_Folded}
+					if !right_open && !folded && !page_on do vw += {.Hidden_Right_Closed}
+				}
+			}
+		}
 	}
-	state.usage = []core.Usage_Account{{key = "codex:/a", home = "/a", label = "Codex", status = .Ok, read_at = now - 60, windows = []core.Usage_Window{{used_percent = 42, window_mins = 300}}}}
-	shown :: proc() -> bool {
-		ui_layout(1280, AUDIT_H)
-		return usage_visible_now()
-	}
-	state.layout.right_open, state.sidebar.folded[.Usage] = true, false
-	testing.expect(t, shown(), "drawn: visible")
+	// Stale-frame transitions: unfolded layout followed by fold or closing right column BEFORE next ui_layout.
+	state.layout.right_open, state.sidebar.folded[.Usage], upage.on = true, false, false
+	_ = ui_layout(1280, AUDIT_H)
+	testing.expect(t, usage_visible_now(), "visible before stale-frame fold")
 	state.sidebar.folded[.Usage] = true
-	testing.expect(t, !shown(), "folded")
+	testing.expect(t, !usage_visible_now(), "stale frame after fold must not report visible")
+	vw += {.Stale_Frame_Folded}
 	state.sidebar.folded[.Usage] = false
-	state.layout.left_tab = .Files
-	testing.expect(t, shown(), "left column on Files tab: right sidebar still shows usage")
-	state.layout.left_open = false
-	testing.expect(t, shown(), "left column closed: right sidebar still shows usage")
-	state.layout.left_open, state.layout.left_tab = true, .Sessions
 	state.layout.right_open = false
-	testing.expect(t, !shown(), "right column closed")
-	state.layout.right_open = true
-	testing.expect(t, shown(), "back")
-	// Opening the full Usage page keeps usage_visible true even when the right sidebar is closed.
-	state.layout.right_open = false
-	upage.on = true
-	defer { upage.on = false }
-	testing.expect(t, shown(), "full Usage page visible with right sidebar closed")
-}
+	testing.expect(t, !usage_visible_now(), "stale frame after right_open=false must not report visible")
+	vw += {.Stale_Frame_Right_Closed}
+	for w in Vis_Witness do testing.expectf(t, w in vw, "usage visibility witness %v reached", w)
 
-@(test)
-usage_page_layout_audit :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	now := core.usage_now()
-	claude_ws := []core.Usage_Window {
-		{used_percent = 42, window_mins = 300, resets_at = now + 3 * 3600},
-		{used_percent = 18, window_mins = 10080, resets_at = now + 4 * 86400},
-		{name = "Opus", used_percent = 72, window_mins = 10080, resets_at = now + 4 * 86400},
-		{name = "Sonnet", used_percent = 12, window_mins = 10080, resets_at = now + 4 * 86400},
-	}
-	oa_models := []core.Usage_Model_Totals {
-		{model = "gpt-6-astra", today = {turns = 2, input = 100_000, output = 20_000, cache_read = 180_000, cost = 1.00}, week = {turns = 8, input = 400_000, output = 80_000, cache_read = 800_000, cost = 5.10}, month = {turns = 20, input = 1_000_000, output = 200_000, cache_read = 2_000_000, cost = 12.93}},
-		{model = "gpt-6.1-sol", today = {turns = 1, input = 50_000, output = 10_000, cache_read = 60_000, cost = 0.24}, week = {turns = 4, input = 200_000, output = 40_000, cache_read = 400_000, cost = 1.61}, month = {turns = 10, input = 500_000, output = 100_000, cache_read = 1_000_000, cost = 5.47}},
-	}
-	entries := []core.Usage_Account {
-		{key = "claude:/c", source = .Claude, home = "/c", label = "Claude Code", status = .Ok, plan = "max", via = .Background, credits = "$12 / $50", windows = claude_ws, read_at = now - 120},
-		{key = "antigravity:antigravity", source = .Antigravity, home = "/sessions", label = "Antigravity", provider = "antigravity", status = .Ok, read_at = now - 30, today = {turns = 4, input = 200_000, output = 40_000, cache_read = 1_200_000}, week = {turns = 18, input = 900_000, output = 180_000, cache_read = 8_000_000}, month = {turns = 50, input = 2_000_000, output = 400_000, cache_read = 20_000_000}},
-		{key = "pi:openai", source = .Pi, home = "/sessions", label = "OpenAI (pi)", provider = "openai", status = .Ok, read_at = now - 30, today = {turns = 3, input = 150_000, output = 30_000, cache_read = 240_000, cost = 1.24}, week = {turns = 12, input = 600_000, output = 120_000, cache_read = 1_200_000, cost = 6.71}, month = {turns = 30, input = 1_500_000, output = 300_000, cache_read = 3_000_000, cost = 18.40}, models = oa_models},
-	}
-	sub_roles := []core.Usage_Subagent_Role {
+	// 3. Full Usage page: populated (with subagent breakdown) & empty x periods x widths x themes.
+	sub_roles := []core.Usage_Subagent_Role{
 		{role = "deckhand.worker", runs = 6, today_runs = 2, week_runs = 4, avg_duration_ms = 42_000, today = {turns = 6, input = 80_000, output = 18_000, cache_read = 120_000, cost = 0.62}, week = {turns = 16, input = 240_000, output = 52_000, cache_read = 420_000, cost = 2.15}, month = {turns = 28, input = 450_000, output = 90_000, cache_read = 800_000, cost = 4.20}},
 		{role = "deckhand.reviewer", runs = 4, today_runs = 1, week_runs = 3, avg_duration_ms = 19_000, today = {turns = 3, input = 40_000, output = 8_000, cache_read = 60_000, cost = 0.31}, week = {turns = 9, input = 120_000, output = 24_000, cache_read = 180_000, cost = 0.98}, month = {turns = 14, input = 200_000, output = 40_000, cache_read = 320_000, cost = 1.65}},
 		{role = "custom-very-long-subagent-role-name-for-clipping-test", runs = 2, today_runs = 1, week_runs = 2, avg_duration_ms = 75_000, today = {turns = 2, input = 20_000, output = 5_000, cost = 0.14}, week = {turns = 4, input = 50_000, output = 12_000, cost = 0.35}, month = {turns = 4, input = 50_000, output = 12_000, cost = 0.35}},
 	}
-	sub_summary := core.Usage_Subagent_Summary {
-		parent_today   = {turns = 4, input = 210_000, output = 39_000, cache_read = 1_260_000, cost = 0.80},
-		parent_week    = {turns = 14, input = 1_090_000, output = 212_000, cache_read = 8_600_000, cost = 3.23},
-		parent_month   = {turns = 34, input = 2_800_000, output = 558_000, cache_read = 21_880_000, cost = 12.20},
+	sub_summary := core.Usage_Subagent_Summary{
+		parent_today = {turns = 4, input = 210_000, output = 39_000, cache_read = 1_260_000, cost = 0.80},
+		parent_week = {turns = 14, input = 1_090_000, output = 212_000, cache_read = 8_600_000, cost = 3.23},
+		parent_month = {turns = 34, input = 2_800_000, output = 558_000, cache_read = 21_880_000, cost = 12.20},
 		subagent_today = {turns = 11, input = 140_000, output = 31_000, cache_read = 180_000, cost = 1.07},
-		subagent_week  = {turns = 29, input = 410_000, output = 88_000, cache_read = 600_000, cost = 3.48},
+		subagent_week = {turns = 29, input = 410_000, output = 88_000, cache_read = 600_000, cost = 3.48},
 		subagent_month = {turns = 46, input = 700_000, output = 142_000, cache_read = 1_120_000, cost = 6.20},
-		subagent_runs  = 12,
-		roles          = sub_roles,
+		subagent_runs = 12, roles = sub_roles,
 	}
-	saved := state.usage
-	saved_sub := state.usage_subagents
-	saved_period := upage.period
-	defer {
-		state.usage = saved
-		state.usage_subagents = saved_sub
-		upage.on = false
-		upage.period = saved_period
-		state.settings.theme = .Graphite
-	}
-	upage.on = true
-	// Test both populated (with subagent breakdown across periods & widths) and empty state
+	page_entries := []core.Usage_Account{entries[0], entries[6], entries[7]}
+	state.layout.left_open, state.layout.right_open, upage.on = true, true, true
 	for empty in ([]bool{false, true}) {
-		state.usage = empty ? nil : entries
+		state.usage = empty ? nil : page_entries
 		state.usage_subagents = empty ? {} : sub_summary
 		for p in Usage_Page_Period {
 			upage.period = p
 			for w in ([]f32{900, 1280}) {
 				for look in core.Theme_Id {
 					state.settings.theme = look
-					where_ := fmt.tprintf("upage empty=%v period=%v w=%.0f %v", empty, p, w, look)
-					cmds := ui_layout(w, AUDIT_H)
-					for b in audit(cmds, where_, w) do testing.expectf(t, false, "%s", b)
-					testing.expectf(t, clay.GetElementData(clay.ID("upage")).found, "%s: upage not drawn", where_)
-					testing.expectf(t, clay.GetElementData(clay.ID("up_subagents")).found == !empty, "%s: up_subagents visibility mismatch", where_)
+					where_ := fmt.tprintf("upage empty=%v %v w=%.0f %v", empty, p, w, look)
+					au_report(t, audit(ui_layout(w, AUDIT_H), where_, w)[:], &problems)
+					testing.expectf(t, clay.GetElementData(clay.ID("upage")).found, "%s: upage", where_)
+					testing.expectf(t, clay.GetElementData(clay.ID("up_subagents")).found == !empty, "%s: up_subagents", where_)
 				}
 			}
 		}
 	}
-	// Also audit period-empty state (month subagent spend only, Today selected -> shows muted empty note without 30d fallback).
-	{
-		month_only_roles := []core.Usage_Subagent_Role {
-			{role = "deckhand.worker", runs = 2, avg_duration_ms = 30_000, month = {turns = 6, input = 50_000, output = 10_000, cost = 0.85}},
-		}
-		state.usage = entries
-		state.usage_subagents = core.Usage_Subagent_Summary {
-			parent_today   = {turns = 2, input = 50_000, output = 10_000, cost = 0.30},
-			parent_month   = {turns = 10, input = 200_000, output = 40_000, cost = 1.20},
-			subagent_month = {turns = 6, input = 50_000, output = 10_000, cost = 0.85},
-			subagent_runs  = 2,
-			roles          = month_only_roles,
-		}
-		upage.period = .Today
-		cmds := ui_layout(1024, AUDIT_H)
-		for b in audit(cmds, "upage month-only Today", 1024) do testing.expectf(t, false, "%s", b)
-		saw_empty_note := false
-		saw_30d_leak := false
-		for p in pieces(cmds) {
-			if strings.contains(p.text, "No subagent activity in period") do saw_empty_note = true
-			if strings.contains(p.text, "$0.85") do saw_30d_leak = true
-		}
-		testing.expect(t, saw_empty_note, "Today view with zero Today subagent activity must show muted empty note")
-		testing.expect(t, !saw_30d_leak, "Today view must not fall back to 30d subagent role numbers")
-	}
+	// Period-empty Today view with month-only subagent spend: muted note, zero 30d fallback leak.
+	month_only := []core.Usage_Subagent_Role{{role = "deckhand.worker", runs = 2, avg_duration_ms = 30_000, month = {turns = 6, input = 50_000, output = 10_000, cost = 0.85}}}
+	state.usage = page_entries
+	state.usage_subagents = {parent_today = {turns = 2, input = 50_000, output = 10_000, cost = 0.30}, parent_month = {turns = 10, input = 200_000, output = 40_000, cost = 1.20}, subagent_month = {turns = 6, input = 50_000, output = 10_000, cost = 0.85}, subagent_runs = 2, roles = month_only}
+	upage.period = .Today
+	cmds := ui_layout(1024, AUDIT_H)
+	au_report(t, audit(cmds, "upage month-only Today", 1024)[:], &problems)
+	testing.expect(t, au_has_text(cmds, "No subagent activity in period"), "Today muted empty note")
+	testing.expect(t, !au_has_text(cmds, "$0.85"), "Today must not leak 30d numbers")
+	testing.expect_value(t, problems, 0)
 }
 
+// Atlas Control Center + 4 pinned views + Inbox v2 memory/policy cards + file tab + Right Sidebar v2
+// subagent execution cards & inline reply prompt (zero leaks).
 @(test)
-atlas_control_center_layout_and_right_sidebar :: proc(t: ^testing.T) {
-	dir := fmt.aprintf("%s/pd-audit-cc-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(dir)
-	context.allocator = au_reset(dir)
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	defer {
-		for _, x in core.terms do core.reader_stop_and_close(x)
-		state.home_open = false
-		atlas_page.tab = .Chat
-		state.layout.right_open = true
-		os.remove_all(dir)
-	}
+layout_atlas_and_right_sidebar_audit :: proc(t: ^testing.T) {
+	dir := core.tk_dir(t, "pd-audit-atlas")
+	alloc, ok := au_begin(t, dir)
+	if !ok do return
+	context.allocator = alloc
+	state.settings.home_dir = strings.clone(dir)
+	tmp_path := fmt.tprintf("%s/MEMORY.md", dir)
+	_ = os.write_entire_file(tmp_path, transmute([]u8)string("# Memory\n- line 1\n"))
+	ui := core.Caller{kind = .UI}
+	problems := 0
 
-	state.layout.left_open = true
-	state.layout.right_open = true
-	r := core.run_command(core.Set_Home{open = true}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-
-	// Right sidebar follows state.layout.right_open on Atlas, with no duplicate inspector.
-	testing.expect(t, right_column_shown(), "right sidebar stays shown while Atlas is active")
+	// 1. Unified Atlas Chat + right sidebar health card + all 4 pinned views + right_open toggle.
+	testing.expect(t, core.run_command(core.Set_Home{open = true}, ui).ok)
 	_, right_w := column_widths()
-	testing.expect(t, right_w > 0, "right sidebar width is non-zero while Atlas is active")
-
-	cmds := ui_layout(1280, AUDIT_H)
-	for b in audit(cmds, "atlas unified chat", 1280) do testing.expectf(t, false, "%s", b)
-	testing.expect(t, clay.GetElementData(clay.ID("tabs")).found, "unified top tab strip drawn")
-	testing.expect(t, clay.GetElementData(clay.ID("terminal")).found, "Chat terminal drawn in standard pane")
-	testing.expect(t, !clay.GetElementData(clay.ID("atlas_page")).found, "legacy atlas_page overlay removed")
-	testing.expect(t, !clay.GetElementData(clay.ID("atlas_inspector")).found, "no duplicate internal inspector")
-	testing.expect(t, clay.GetElementData(clay.ID("right")).found, "dedicated Atlas right sidebar should be drawn")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_health_card")).found, "Atlas Health card should be drawn in right sidebar")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_model")).found, "Atlas Model button should be drawn in right sidebar health card")
+	testing.expect(t, right_column_shown() && right_w > 0, "right sidebar active on Atlas")
+	au_report(t, audit(ui_layout(1280, AUDIT_H), "atlas unified chat", 1280)[:], &problems)
+	for id in ([]string{"tabs", "terminal", "right", "atlas_health_card", "atlas_model"}) {
+		testing.expectf(t, clay.GetElementData(clay.ID(id)).found, "Atlas chat has %s", id)
+	}
+	testing.expect(t, !clay.GetElementData(clay.ID("atlas_page")).found && !clay.GetElementData(clay.ID("atlas_inspector")).found, "no legacy atlas overlay/inspector")
 	_, _, _, _, chat_term_ok := ui_terminal_rect()
 	testing.expect(t, chat_term_ok, "ui_terminal_rect ok on Chat tab")
 
-	// All 4 pinned Atlas_View_Tabs lay out cleanly in the centre pane with zero terminal element.
 	for v in core.ATLAS_PINNED_VIEWS {
 		tab := atlas_view_to_tab(v)
 		atlas_page_open(tab)
 		core.inbox_drain()
 		atlas_page_sync()
-		tcmds := ui_layout(1280, AUDIT_H)
-		for b in audit(tcmds, fmt.tprintf("atlas tab %v", tab), 1280) do testing.expectf(t, false, "%s", b)
-		v, ok := atlas_tab_to_view(tab)
-		testing.expect(t, ok && clay.GetElementData(clay.ID("atlas_view_pane", u32(v))).found, "Atlas view pane laid out")
-		testing.expectf(t, !clay.GetElementData(clay.ID("terminal")).found, "terminal element must not lay out on tab %v", tab)
+		au_report(t, audit(ui_layout(1280, AUDIT_H), fmt.tprintf("atlas tab %v", tab), 1280)[:], &problems)
+		tv, tok := atlas_tab_to_view(tab)
+		testing.expectf(t, tok && clay.GetElementData(clay.ID("atlas_view_pane", u32(tv))).found && !clay.GetElementData(clay.ID("terminal")).found, "pinned view %v without terminal", tab)
 	}
-
-	// Toggling right_open hides the right sidebar on Atlas, identical to normal sessions.
-	atlas_page_open(.Chat)
-	core.inbox_drain()
+	atlas_page_open(.Chat); core.inbox_drain()
 	state.layout.right_open = false
-	testing.expect(t, !right_column_shown(), "right_column_shown follows state.layout.right_open")
 	_ = ui_layout(1280, AUDIT_H)
-	testing.expect(t, !clay.GetElementData(clay.ID("right")).found, "right sidebar hidden when right_open is false")
-}
-
-@(test)
-atlas_v2_inbox_policy_card_and_file_tab_audit :: proc(t: ^testing.T) {
-	dir := fmt.aprintf("%s/pd-audit-mem-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(dir)
-	context.allocator = au_reset(dir)
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	state.settings.home_dir = dir
-	tmp_path := fmt.aprintf("%s/MEMORY.md", dir)
-	_ = os.write_entire_file(tmp_path, transmute([]u8)string("# Memory\n- line 1\n"))
-	defer {
-		for _, ed in editors do if ed != nil do editor_free(ed)
-		clear(&editors)
-		for _, x in core.terms do core.reader_stop_and_close(x)
-		state.home_open = false
-		atlas_page.tab = .Chat
-		atlas_page.inbox_selected = 0
-		atlas_page.inbox_expanded = -1
-		tf_set(&atlas_page.sr_field, "")
-		_ = atlas_prop_reset_arena()
-		os.remove_all(dir)
-	}
-
-	state.layout.left_open = true
+	testing.expect(t, !right_column_shown() && !clay.GetElementData(clay.ID("right")).found, "right_open=false hides right sidebar")
 	state.layout.right_open = true
-	_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
-	atlas_page_open(.Inbox)
-	core.inbox_drain()
-	atlas_page_sync()
-	atlas_page.res[.Overview].loaded = true
 
-	// Audit Inbox with populated memory (supersede + capacity + conflict) and pi policy cards, collapsed & expanded
+	// 2. Inbox v2 memory (supersede/capacity/conflict) + policy cards (collapsed & expanded) + file tab.
+	atlas_page_open(.Inbox); core.inbox_drain(); atlas_page_sync()
+	atlas_page.res[.Overview].loaded = true
 	a := atlas_prop_reset_arena()
 	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{
-		id              = strings.clone("p-audit-mem", a),
-		kind            = strings.clone("memory", a),
-		scope_projects  = strings.clone("/Users/me/deckhand", a),
-		summary         = strings.clone("Prefer 2-space indentation", a),
-		why             = strings.clone("You corrected indentation twice.", a),
-		mem_text        = strings.clone("Prefer 2-space indentation", a),
-		mem_kind        = strings.clone("preference", a),
-		mem_target      = strings.clone("user", a),
-		supersedes_id   = strings.clone("mem_11223344", a),
-		suggested_scope = strings.clone("global", a),
-		seen_sessions   = 3,
-		conflict_note   = strings.clone("Conflicts with an existing formatting note.", a),
-		delivery        = strings.clone("If you turn this on: replaces an existing note in USER.md so every agent reads this version at the start of each session, in deckhand.", a),
-		target_file     = strings.clone("USER.md", a),
-		preview         = strings.clone("- Prefer tabs over spaces\n+ Prefer 2-space indentation", a),
-		capacity_note   = strings.clone("USER.md: 180 → 210 of 1,500 characters", a),
+		id = strings.clone("p-audit-mem", a), kind = strings.clone("memory", a), scope_projects = strings.clone("/Users/me/deckhand", a),
+		summary = strings.clone("Prefer 2-space indentation", a), why = strings.clone("You corrected indentation twice.", a),
+		mem_text = strings.clone("Prefer 2-space indentation", a), mem_kind = strings.clone("preference", a), mem_target = strings.clone("user", a),
+		supersedes_id = strings.clone("mem_11223344", a), suggested_scope = strings.clone("global", a), seen_sessions = 3,
+		conflict_note = strings.clone("Conflicts with an existing formatting note.", a),
+		delivery = strings.clone("If you turn this on: replaces an existing note in USER.md so every agent reads this version at the start of each session, in deckhand.", a),
+		target_file = strings.clone("USER.md", a), preview = strings.clone("- Prefer tabs over spaces\n+ Prefer 2-space indentation", a),
+		capacity_note = strings.clone("USER.md: 180 → 210 of 1,500 characters", a),
 	})
 	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{
-		id               = strings.clone("p-audit-1", a),
-		kind             = strings.clone("policy", a),
-		policy_kind      = strings.clone(core.POLICY_KIND_EXACT_RETRY, a),
-		policy_threshold = 3,
-		scope_projects   = strings.clone("/Users/me/deckhand", a),
-		scope_harnesses  = strings.clone("pi", a),
-		scope_models     = strings.clone("qwen", a),
-		summary          = strings.clone("Break identical retry loops", a),
-		why              = strings.clone("In 4 sessions this week, Qwen repeated the exact same failing command 5 to 8 times in a row.", a),
-		delivery         = strings.clone("If you turn this on: adds a pi safety check for qwen in deckhand.", a),
-		target_file      = strings.clone("pi policy", a),
-		preview          = strings.clone("+ After 3 identical tool calls in a row, remind pi to inspect the error before retrying.", a),
-		check_summary    = strings.clone("Would have stepped in during 4 of 5 sessions; would not have fired in 26 other recent Qwen sessions.", a),
+		id = strings.clone("p-audit-1", a), kind = strings.clone("policy", a), policy_kind = strings.clone(core.POLICY_KIND_EXACT_RETRY, a),
+		policy_threshold = 3, scope_projects = strings.clone("/Users/me/deckhand", a), scope_harnesses = strings.clone("pi", a), scope_models = strings.clone("qwen", a),
+		summary = strings.clone("Break identical retry loops", a), why = strings.clone("In 4 sessions this week, Qwen repeated the exact same failing command 5 to 8 times in a row.", a),
+		delivery = strings.clone("If you turn this on: adds a pi safety check for qwen in deckhand.", a), target_file = strings.clone("pi policy", a),
+		preview = strings.clone("+ After 3 identical tool calls in a row, remind pi to inspect the error before retrying.", a),
+		check_summary = strings.clone("Would have stepped in during 4 of 5 sessions; would not have fired in 26 other recent Qwen sessions.", a),
 	})
-	cmds := ui_layout(1280, AUDIT_H)
-	for b in audit(cmds, "atlas v2.1 inbox collapsed cards", 1280) do testing.expectf(t, false, "%s", b)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 0)).found, "memory proposal card laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 1)).found, "policy proposal card laid out")
-
-	// Expanded memory card with diff preview, capacity note, and When/Where controls
+	au_report(t, audit(ui_layout(1280, AUDIT_H), "atlas v2.1 inbox collapsed", 1280)[:], &problems)
+	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop", 0)).found && clay.GetElementData(clay.ID("atlas_prop", 1)).found, "proposal cards drawn")
 	atlas_page.inbox_expanded = 0
-	ecmds := ui_layout(1280, AUDIT_H)
-	for b in audit(ecmds, "atlas v2.1 inbox expanded memory card", 1280) do testing.expectf(t, false, "%s", b)
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop_tgt_loaded", 0)).found, "Every session toggle laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop_tgt_recall", 0)).found, "Only when relevant toggle laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("atlas_prop_dismiss", 0)).found, "Dismiss X button laid out")
+	au_report(t, audit(ui_layout(1280, AUDIT_H), "atlas v2.1 inbox expanded", 1280)[:], &problems)
+	for id in ([]string{"atlas_prop_tgt_loaded", "atlas_prop_tgt_recall", "atlas_prop_dismiss"}) {
+		testing.expectf(t, clay.GetElementData(clay.ID(id, 0)).found, "expanded control %s", id)
+	}
 	atlas_page.inbox_expanded = -1
 
-	// Audit real Editor_Tab open inside Atlas's unified top tab bar
-	old_win := core.window
 	core.window = window_hooks_app()
-	defer core.window = old_win
-	r := core.run_command(core.Open_File{path = tmp_path, session = state.home}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	fcmds := ui_layout(1280, AUDIT_H)
-	for b in audit(fcmds, "atlas v2 file tab", 1280) do testing.expectf(t, false, "%s", b)
-	testing.expect(t, clay.GetElementData(clay.ID("ed_tools")).found, "standard editor toolbar laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("tab_pin_div")).found, "divider separates pinned Atlas views from file tab")
-}
+	testing.expect(t, core.run_command(core.Open_File{path = tmp_path, session = state.home}, ui).ok)
+	au_report(t, audit(ui_layout(1280, AUDIT_H), "atlas v2 file tab", 1280)[:], &problems)
+	testing.expect(t, clay.GetElementData(clay.ID("ed_tools")).found && clay.GetElementData(clay.ID("tab_pin_div")).found, "editor toolbar & divider in Atlas")
 
-@(test)
-layout_audit_right_sidebar_v2_cards_and_prompt :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
+	// 3. Right sidebar v2 subagent cards + inline panel_prompt across narrow/default/wide right column.
+	state.home_open = false
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("pi-v2-aud"), cwd = strings.clone("/pd-test")}
 	pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("pi"), status = .Running}
 	p := core.Panel{id = strings.clone("subagents"), title = strings.clone("Subagents")}
 	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
 	chips := make([]core.Panel_Chip, 3)
-	chips[0] = core.Panel_Chip{label = strings.clone("claude-sonnet-4-5"), tone = .Muted}
-	chips[1] = core.Panel_Chip{label = strings.clone("176k/200k"), tone = .Error}
-	chips[2] = core.Panel_Chip{label = strings.clone("run_command"), tone = .Accent}
+	chips[0] = {label = strings.clone("claude-sonnet-4-5"), tone = .Muted}
+	chips[1] = {label = strings.clone("176k/200k"), tone = .Error}
+	chips[2] = {label = strings.clone("run_command"), tone = .Accent}
 	acts := make([]core.Panel_Row_Action, 1)
-	acts[0] = core.Panel_Row_Action{id = strings.clone("reply"), label = strings.clone("Reply to supervisor…"), tone = .Warning, prompt = strings.clone("Reply to supervisor…")}
+	acts[0] = {id = strings.clone("reply"), label = strings.clone("Reply to supervisor…"), tone = .Warning, prompt = strings.clone("Reply to supervisor…")}
 	append(&p.rows,
 		core.Panel_Row{text = strings.clone("Subagents · 2 running"), head = true},
-		core.Panel_Row{
-			text = strings.clone("● workflow · 2 agents"), title = strings.clone("workflow · 2 agents"),
-			tone = .Accent, id = strings.clone("wf-aud:group"), group_id = strings.clone("wf-aud"),
-			badge = strings.clone("Running"), cost_text = strings.clone("$0.32"),
-			started_ms = now_ms - 95_000, clickable = true,
-		},
-		core.Panel_Row{
-			text = strings.clone("● deckhand.worker"), title = strings.clone("deckhand.worker"),
-			subtitle = strings.clone("Implement live execution right-sidebar cards and verify zero overlap"),
-			tone = .Warning, id = strings.clone("wf-aud:task-1"), group_id = strings.clone("wf-aud"),
-			indent = 1, badge = strings.clone("Waiting on supervisor"), cost_text = strings.clone("$0.18"),
-			chips = chips, progress = 0.88, progress_tone = .Error,
-			started_ms = now_ms - 45_000, clickable = true, actions = acts,
-		},
+		core.Panel_Row{text = strings.clone("● workflow · 2 agents"), title = strings.clone("workflow · 2 agents"), tone = .Accent, id = strings.clone("wf-aud:group"), group_id = strings.clone("wf-aud"), badge = strings.clone("Running"), cost_text = strings.clone("$0.32"), started_ms = now_ms - 95_000, clickable = true},
+		core.Panel_Row{text = strings.clone("● deckhand.worker"), title = strings.clone("deckhand.worker"), subtitle = strings.clone("Implement live execution right-sidebar cards and verify zero overlap"), tone = .Warning, id = strings.clone("wf-aud:task-1"), group_id = strings.clone("wf-aud"), indent = 1, badge = strings.clone("Waiting on supervisor"), cost_text = strings.clone("$0.18"), chips = chips, progress = 0.88, progress_tone = .Error, started_ms = now_ms - 45_000, clickable = true, actions = acts},
 	)
-	append(&pi.panels, p)
-	append(&s.tabs, pi)
-	s.active_tab = pi.id
-	append(&state.open_sessions, s)
-	saved_cur := state.current_session
-	saved_rw := state.layout.right_width
-	saved_ro := state.layout.right_open
-	state.current_session = s.id
-	defer {
-		panel_prompt_close()
-		state.current_session = saved_cur
-		state.layout.right_width = saved_rw
-		state.layout.right_open = saved_ro
-	}
-	state.layout.right_open = true
+	append(&pi.panels, p); append(&s.tabs, pi); s.active_tab = pi.id
+	append(&state.open_sessions, s); state.current_session = s.id
 	panel_prompt_open(pi.id, "subagents", "wf-aud:task-1", "reply", "Reply to supervisor…", "Reply to supervisor…")
 	for rw in ([]f32{200, core.RIGHT_WIDTH_DEFAULT, 360}) {
 		state.layout.right_width = rw
-		cmds := ui_layout(1280, AUDIT_H)
-		for b in audit(cmds, fmt.tprintf("v2 subagent cards rw=%.0f", rw), 1280) do testing.expectf(t, false, "%s", b)
+		au_report(t, audit(ui_layout(1280, AUDIT_H), fmt.tprintf("v2 subagent cards rw=%.0f", rw), 1280)[:], &problems)
 	}
+	testing.expect_value(t, problems, 0)
 }
 
-// Hardened layout audit across narrow centres (360, 450, 540, 660), heights (480, 860),
-// and DPI (1, 2) covering every verified P1/Critical overflow & layout fixture:
-//   - Banners (update, reload, claude_reload, dead_tab, holder_bar, claude held/status, comments, mod hint bar)
-//   - Mod panels (28-char mod id + 8-column table)
-//   - Placeholders (HELD_AWAY_TEXT, remote machine, missing session, Atlas chat empty)
-//   - Focused long-text fields (140-char text across sidebar rename/filter, files rename, panel prompt, Changes, Setup, Job Sheet, Atlas)
-//   - Active sidebar filter with waiting sessions
-//   - 35-char Claude account tags (2 accounts)
-//   - Depth-10 file trees
-//   - 160-char unbroken tokens in Jobs expanded rows & Action Item
-//   - Settings sp_edit_row (narrow & card_w >= 520pt)
-//   - Usage empty state (116-char description)
-//   - Job Sheet with Preview open + long path + Thinking/Access/Notify chips
-//   - Action Item multiline
-//   - Split panes (ordinary + Changes + Atlas views)
-//   - Shortcuts sheet (⌘/)
+// Hardened adversarial layout sweep (narrow centres 360..660, heights 480/860, DPI 1/2) covering
+// banners, 8-col mod tables, depth-10 trees, 160-char unbroken tokens, long focused fields, settings
+// sp_edit_row, usage empty, job sheet preview, action item multiline, shortcuts, setup, Atlas memory,
+// Changes, split panes, PLUS narrow & DPI=2 single/multi Pickers and Mod .Pick prompts.
 @(test)
-layout_hardened_adversarial_audit :: proc(t: ^testing.T) {
-	root := fmt.tprintf("%s/pd-hard-audit-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	os.make_directory_all(root)
-	defer os.remove_all(root)
-	context.allocator = au_reset(fmt.tprintf("%s/data", root))
-	if !testing.expect(t, audit_ui(), "fonts") do return
-
-	saved_dpi := app.dpi
-	saved_replica := core.replica_process
-	saved_home_dir := state.settings.home_dir
-	saved_remote := state.settings.remote_machines
-	state.settings.home_dir = root
+layout_hardened_adversarial_and_picker_audit :: proc(t: ^testing.T) {
+	root := core.tk_dir(t, "pd-hard-audit")
+	alloc, ok := au_begin(t, fmt.tprintf("%s/data", root))
+	if !ok do return
+	context.allocator = alloc
+	ui := core.Caller{kind = .UI}
+	state.settings.home_dir = strings.clone(root)
 	state.settings.remote_machines = true
-	defer {
-		app.dpi = saved_dpi
-		fonts_apply(theme_font_config(theme()), app.dpi)
-		core.replica_process = saved_replica
-		state.settings.home_dir = saved_home_dir
-		state.settings.remote_machines = saved_remote
-		state.live = {}
-		state.reload = {}
-		clear(&state.mod_bars)
-		clear(&state.mod_panels)
-		clear(&state.jobs)
-		clear(&state.settings.claude_accounts)
-		state.focus_widget = ""
-		files_cancel_edit()
-		setup_ui.edit = SETUP_EDIT_NONE
-		setup_ui.step = 0
-		setup_ui.acct_show = false
-		_ = core.run_command(core.Set_Filter{text = ""}, {kind = .UI})
-		spage.on = false
-		spage.edit.kind = .None
-		upage.on = false
-		state.home_open = false
-		if job_sheet_open() do _, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
-		if action_item_open() do action_item_close(save_draft = false)
-		panel_prompt_close()
-		core.close_all()
-	}
 
-	// Build a depth-10 file tree project (with a minimal .git dir so Changes tab opens cleanly).
+	// Depth-10 project tree + minimal .git so Changes tab opens cleanly.
 	proj_dir := fmt.tprintf("%s/deep-proj", root)
 	deep := proj_dir
-	for d in 1 ..= 10 {
-		deep = fmt.tprintf("%s/level-%02d-segment", deep, d)
-	}
+	for d in 1 ..= 10 do deep = fmt.tprintf("%s/level-%02d-segment", deep, d)
 	os.make_directory_all(deep)
 	os.make_directory_all(fmt.tprintf("%s/.git/objects", proj_dir))
 	os.make_directory_all(fmt.tprintf("%s/.git/refs", proj_dir))
 	_ = os.write_entire_file(fmt.tprintf("%s/.git/HEAD", proj_dir), transmute([]u8)string("ref: refs/heads/main\n"))
 	_ = os.write_entire_file(fmt.tprintf("%s/very-long-leaf-filename-for-depth-ten-tree.odin", deep), transmute([]u8)string("package p\n"))
-	r := core.run_command(core.Add_Project{cwd = proj_dir}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
+	testing.expect(t, core.run_command(core.Add_Project{cwd = proj_dir}, ui).ok)
 	pid_val := state.selected_project
-
-	// Expand all 10 levels in the file tree.
 	cur_dir := proj_dir
 	for d in 1 ..= 10 {
 		cur_dir = fmt.tprintf("%s/level-%02d-segment", cur_dir, d)
-		_ = core.run_command(core.Files_Expand{path = cur_dir, expanded = true}, {kind = .UI})
+		_ = core.run_command(core.Files_Expand{path = cur_dir, expanded = true}, ui)
 	}
 
-	// Two 35-char Claude accounts so Claude account tags are active in sidebar rows.
 	append(&state.settings.claude_accounts,
 		core.Claude_Account_Setting{dir = strings.clone("/Users/me/.claude-a"), label = strings.clone("enterprise-production-account-alpha")},
 		core.Claude_Account_Setting{dir = strings.clone("/Users/me/.claude-b"), label = strings.clone("enterprise-staging-account-bravo-35")},
 	)
-
-	// Create ordinary session with a Pi tab + Dead Pi tab + Held-away tab + Claude tab + Changes tab.
-	s := core.Open_Session{
-		id            = core.new_id(),
-		project_id    = pid_val,
-		agent         = .Claude,
-		pi_session_id = strings.clone("hard-sess-1"),
-		cwd           = strings.clone(proj_dir),
-		title         = strings.clone("Production cluster migration and database pool audit"),
-	}
+	s := core.Open_Session{id = core.new_id(), project_id = pid_val, agent = .Claude, pi_session_id = strings.clone("hard-sess-1"), cwd = strings.clone(proj_dir), title = strings.clone("Production cluster migration and database pool audit")}
 	t_pi := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("pi"), status = .Running, agent = .Idle, waiting = true}
 	t_dead := core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = strings.clone("dead-pi"), status = .Exited, exit = {known = true, code = 137}}
 	t_away := core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, title = strings.clone("held"), status = .Running, held_away = 99999}
 	t_cl := core.Tab{id = core.new_id(), kind = core.Claude_Tab{account = strings.clone("/Users/me/.claude-a")}, title = strings.clone("claude"), status = .Running, agent = .Working, waiting = true}
-	append(&s.tabs, t_pi, t_dead, t_away, t_cl)
-	s.active_tab = t_pi.id
-	append(&state.open_sessions, s)
-	state.current_session = s.id
+	append(&s.tabs, t_pi, t_dead, t_away, t_cl); s.active_tab = t_pi.id
+	append(&state.open_sessions, s); state.current_session = s.id
 
-	// 160-char unbroken token in Jobs expanded row.
 	tok160 := strings.repeat("abcdefghij0123456789", 8, context.temp_allocator)
-	j_adv := core.Job_Row{
-		id            = "j-tok",
-		name          = "Long token job",
-		schedule      = "0 7 * * *",
-		path          = "/tmp/jobs/j-tok.md",
-		enabled       = true,
-		last_status   = "ok",
-		last_headline = fmt.tprintf("https://example.com/%s", tok160),
-	}
+	j_adv := core.Job_Row{id = "j-tok", name = "Long token job", schedule = "0 7 * * *", path = "/tmp/jobs/j-tok.md", enabled = true, last_status = "ok", last_headline = fmt.tprintf("https://example.com/%s", tok160)}
 	append(&j_adv.recent, fmt.tprintf("- 2026-11-01 07:00 ok https://example.com/%s", tok160))
 	append(&j_adv.needs_you, fmt.tprintf("token:%s", tok160))
 	append(&state.jobs, j_adv)
 
-	// Mod panel (28-char mod id + 8-column table) and Mod hint bar (160-char unbroken URL).
 	mod_id_28 := "mod-twenty-eight-char-id-001"
 	cols8 := make([dynamic]string, 0, 8, context.temp_allocator)
 	row8 := make([dynamic]string, 0, 8, context.temp_allocator)
-	for ci in 1 ..= 8 {
-		append(&cols8, fmt.tprintf("Col%d", ci))
-		append(&row8, fmt.tprintf("ValueLong%d", ci))
-	}
-	rows_tbl := make([dynamic][dynamic]string, 0, 1, context.temp_allocator)
-	append(&rows_tbl, row8)
-	append(&state.mod_panels, core.Mod_Panel{
-		mod_id     = mod_id_28,
-		session_id = s.id,
-		panel_id   = "tbl1",
-		kind       = "table",
-		title      = "Eight column metrics table with long header",
-		columns    = cols8,
-		rows       = rows_tbl,
-	})
-	append(&state.mod_bars, core.Mod_Bar{
-		mod_id     = mod_id_28,
-		session_id = s.id,
-		bar_id     = "bar1",
-		text       = fmt.tprintf("See https://example.com/%s for details", tok160),
-		tone       = "waiting",
-		action_id  = "open_url",
-	})
+	for ci in 1 ..= 8 { append(&cols8, fmt.tprintf("Col%d", ci)); append(&row8, fmt.tprintf("ValueLong%d", ci)) }
+	rows_tbl := make([dynamic][dynamic]string, 0, 1, context.temp_allocator); append(&rows_tbl, row8)
+	append(&state.mod_panels, core.Mod_Panel{mod_id = mod_id_28, session_id = s.id, panel_id = "tbl1", kind = "table", title = "Eight column metrics table with long header", columns = cols8, rows = rows_tbl})
+	append(&state.mod_bars, core.Mod_Bar{mod_id = mod_id_28, session_id = s.id, bar_id = "bar1", text = fmt.tprintf("See https://example.com/%s for details", tok160), tone = "waiting", action_id = "open_url"})
 
 	long_input := strings.repeat("segment_0123456789_", 8, context.temp_allocator)
 	rename_target := fmt.tprintf("%s/level-01-segment", core.files_root())
-
-	expect_el :: proc(t: ^testing.T, id: clay.ElementId, label: string) {
-		d := clay.GetElementData(id)
-		testing.expectf(t, d.found && d.boundingBox.width > 0.5 && d.boundingBox.height > 0.5, "%s: expected non-zero box (found=%v w=%.1f h=%.1f)", label, d.found, d.boundingBox.width, d.boundingBox.height)
-	}
-	has_text_cmd :: proc(cmds: clay.ClayArray(clay.RenderCommand), needle: string) -> bool {
-		for i in 0 ..< cmds.length {
-			c := &cmds.internalArray[i]
-			if c.commandType != .Text do continue
-			txt := string(c.renderData.text.stringContents.chars[:c.renderData.text.stringContents.length])
-			if strings.contains(txt, needle) do return true
-		}
-		return false
-	}
-
 	problems := 0
-	check :: proc(t: ^testing.T, cmds: clay.ClayArray(clay.RenderCommand), label: string, w, h: f32, problems: ^int) {
-		for b in audit(cmds, label, w, h = h) {
-			problems^ += 1
-			if problems^ <= 80 do testing.expectf(t, false, "%s", b)
-		}
-	}
-
-	// Sweep narrow centres {360, 450, 540, 660}, heights {480, 860}, DPI {1, 2}.
-	for dpi in ([]f32{1, 2}) {
-		app.dpi = dpi
-		fonts_apply(theme_font_config(theme()), dpi)
-		for log_h in ([]f32{480, 860}) {
-			h := log_h * dpi
-			for centre_w in ([]f32{360, 450, 540, 660}) {
-				state.current_session = s.id
-				state.layout.left_open = true
-				state.layout.right_open = true
-				state.layout.left_width = 240
-				state.layout.right_width = 240
-				w := (240 + centre_w + 240) * dpi
-				tag := fmt.tprintf("dpi=%.0f c=%.0f h=%.0f", dpi, centre_w, log_h)
-
-				// 1. Banners (update, holder, reload, claude_reload, comments, mod bar) + Mod panel + 35-char Claude account tag + active sidebar filter.
-				_ = core.run_command(core.Set_Filter{text = "nomatch-filter-xyz"}, {kind = .UI})
-				tf_set(&filter_field, "nomatch-filter-xyz")
-				core.replica_process = true
-				state.live.update = {offered = true, release = {version = "0.99.0"}, phase = .None}
-				state.live.holder_lost = {lost = true, alive = true, sessions = 3, stop = true}
-				state.reload.from_save = true
-				state.reload.claude.from_save = true
-				if cs := core.find_session(s.id); cs != nil {
-					append(&cs.comments, core.Pending_Comment{id = core.new_id(), tab_id = t_pi.id, what = "src/main.odin:12", text = "Please verify overflow behavior"})
-				}
-				state.layout.left_tab = .Sessions
-				cmds1 := ui_layout(w, h)
-				expect_el(t, clay.ID("update_bar"), fmt.tprintf("%s update_bar", tag))
-				expect_el(t, clay.ID("holder_bar"), fmt.tprintf("%s holder_bar", tag))
-				expect_el(t, clay.ID("reload_bar"), fmt.tprintf("%s reload_bar", tag))
-				expect_el(t, clay.ID("claude_reload_bar"), fmt.tprintf("%s claude_reload_bar", tag))
-				expect_el(t, clay.ID("cm_strip"), fmt.tprintf("%s cm_strip", tag))
-				testing.expectf(t, has_text_cmd(cmds1, "[mod:"), "%s: mod bar rendered", tag)
-				testing.expectf(t, has_text_cmd(cmds1, "mod: "), "%s: mod panel rendered", tag)
-				check(t, cmds1, fmt.tprintf("%s banners+mod+filter", tag), w, h, &problems)
-				if cs := core.find_session(s.id); cs != nil do clear(&cs.comments)
-				state.reload = {}
-				state.live.update = {}
-				state.live.holder_lost = {}
-				core.replica_process = false
-				_ = core.run_command(core.Set_Filter{text = ""}, {kind = .UI})
-				tf_set(&filter_field, "")
-
-				// 2. Depth-10 file tree + focused long-text file rename.
-				state.layout.left_tab = .Files
-				_ = ui_layout(w, h) // ensure tree_view has scanned proj_dir
-				files_begin_edit(.Rename, rename_target, long_input)
-				core.inbox_drain()
-				state.focus_widget = "files_name"
-				cmds2 := ui_layout(w, h)
-				expect_el(t, clay.ID("files_name_box"), fmt.tprintf("%s files_name_box", tag))
-				check(t, cmds2, fmt.tprintf("%s files-depth10+rename", tag), w, h, &problems)
-				files_cancel_edit()
-				core.inbox_drain()
-				state.focus_widget = ""
-				tf_set(&files_name_field, "")
-
-				// 3. Jobs tab with 160-char unbroken token expanded.
-				state.layout.left_tab = .Jobs
-				jobs_ui_set("j-tok", false)
-				cmds3 := ui_layout(w, h)
-				expect_el(t, clay.ID("jobs_list"), fmt.tprintf("%s jobs_list", tag))
-				testing.expectf(t, has_text_cmd(cmds3, "Long token job"), "%s: job row rendered", tag)
-				check(t, cmds3, fmt.tprintf("%s jobs-160tok", tag), w, h, &problems)
-				jobs_ui_set("", false)
-				state.layout.left_tab = .Sessions
-
-				// 4. Placeholders: HELD_AWAY_TEXT & dead tab banner.
-				if cs := core.find_session(s.id); cs != nil {
-					cs.active_tab = t_away.id
-					cmds4a := ui_layout(w, h)
-					testing.expectf(t, has_text_cmd(cmds4a, "session holder"), "%s: HELD_AWAY_TEXT rendered", tag)
-					check(t, cmds4a, fmt.tprintf("%s held-away-placeholder", tag), w, h, &problems)
-					cs.active_tab = t_dead.id
-					cmds4b := ui_layout(w, h)
-					expect_el(t, pid(core.focused_pane(), "dead_bar"), fmt.tprintf("%s dead_bar", tag))
-					check(t, cmds4b, fmt.tprintf("%s dead-tab-banner", tag), w, h, &problems)
-					cs.active_tab = t_pi.id
-				}
-
-				// 5. Focused long-text sidebar rename field.
-				state.focus_widget = "rename_session"
-				rename_session = s.pi_session_id
-				tf_set(&rename_field, long_input)
-				cmds5 := ui_layout(w, h)
-				expect_el(t, clay.ID("rename_field"), fmt.tprintf("%s rename_field", tag))
-				check(t, cmds5, fmt.tprintf("%s sidebar-rename-long", tag), w, h, &problems)
-				state.focus_widget = ""
-				tf_set(&rename_field, "")
-
-				// 6. Settings page with sp_edit_row open (both narrow centre and wide card_w >= 520pt).
-				if log_h == 860 {
-					settings_page_open(.Machines)
-					core.inbox_drain()
-					sp_edit_begin(.Add_Machine, core.MACHINE_ADD_ROW, long_input)
-					core.inbox_drain()
-					_ = ui_layout(w, h)
-					cmds6 := ui_layout(w, h)
-					expect_el(t, clay.ID("spage"), fmt.tprintf("%s spage", tag))
-					expect_el(t, clay.ID("sp_edit_box"), fmt.tprintf("%s sp_edit_box", tag))
-					check(t, cmds6, fmt.tprintf("%s settings-sp_edit_row", tag), w, h, &problems)
-					spage.edit.kind = .None
-					spage.on = false
-					state.focus_widget = ""
-					state.current_session = s.id // restore session cleared by settings_page_open
-				}
-
-				// 7. Usage empty state (116-char description).
-				if log_h == 860 {
-					saved_u := state.usage
-					state.usage = nil
-					usage_page_open()
-					core.inbox_drain()
-					cmds7 := ui_layout(w, h)
-					expect_el(t, clay.ID("upage"), fmt.tprintf("%s upage", tag))
-					testing.expectf(t, has_text_cmd(cmds7, "Usage"), "%s: usage page rendered", tag)
-					check(t, cmds7, fmt.tprintf("%s usage-empty", tag), w, h, &problems)
-					upage.on = false
-					state.usage = saved_u
-					state.current_session = s.id
-				}
-
-				// 8. Job Sheet with Preview open + long path + Thinking/Access/Notify chips + long field.
-				if log_h == 860 && (centre_w == 360 || centre_w == 660) {
-					_, _ = job_sheet_apply(core.Job_Sheet{open = true}, {kind = .UI})
-					job_sheet.show_note = true
-					tf_set(&job_sheet.fields[.Name], long_input)
-					tf_set(&job_sheet.fields[.Model], "anthropic/claude-opus-4-6:high")
-					job_sheet.focus = .Name
-					cmds8 := ui_layout(w, h)
-					expect_el(t, clay.ID("jobsheet_head"), fmt.tprintf("%s jobsheet_head", tag))
-					expect_el(t, clay.ID("jsfield", u32(Sheet_Field.Name)), fmt.tprintf("%s jsfield", tag))
-					check(t, cmds8, fmt.tprintf("%s job-sheet-preview", tag), w, h, &problems)
-					_, _ = job_sheet_apply(core.Job_Sheet{open = false}, {kind = .UI})
-				}
-
-				// 9. Action Item multiline modal with 160-char unbroken token.
-				if log_h == 860 && (centre_w == 360 || centre_w == 660) {
-					bridge := core.Caller{kind = .Panel, tab_id = t_pi.id}
-					_ = core.run_command(core.Action_Items_Set{
-						tab_id = t_pi.id,
-						items  = []core.Action_Item_In{{
-							id              = "hard-action-item-id-32-chars-001",
-							rev             = 1,
-							title           = "Verify unbroken token wrap",
-							body            = fmt.tprintf("Token: %s and trailing context sentence.", tok160),
-							default_plan    = fmt.tprintf("Plan with %s", tok160),
-							mode            = .Single,
-							options         = []core.Action_Item_Option_In{{label = "Approve rollout across all regions immediately", description = "Verify health checks before cutover."}},
-							allow_free_text = true,
-							status          = .Open,
-						}},
-					}, bridge)
-					opened := action_item_open_for(t_pi.id, "hard-action-item-id-32-chars-001")
-					testing.expectf(t, opened, "%s: action item opened", tag)
-					if opened {
-						action_item_ui.focus = .Field
-						tf_set(&action_item_ui.field, long_input)
-						cmds9 := ui_layout(w, h)
-						expect_el(t, clay.ID("act_body"), fmt.tprintf("%s act_body", tag))
-						expect_el(t, clay.ID("actfield"), fmt.tprintf("%s actfield", tag))
-						check(t, cmds9, fmt.tprintf("%s action-item-multiline", tag), w, h, &problems)
-						action_item_close(save_draft = false)
-					}
-				}
-
-				// 10. Shortcuts sheet (⌘/).
-				if centre_w == 360 || centre_w == 660 {
-					state.focus_widget = "shortcuts"
-					cmds10 := ui_layout(w, h)
-					expect_el(t, clay.ID("sheet_box"), fmt.tprintf("%s shortcuts sheet", tag))
-					check(t, cmds10, fmt.tprintf("%s shortcuts-sheet", tag), w, h, &problems)
-					state.focus_widget = ""
-				}
-			}
-		}
-	}
-
-	// 11. Setup sheet (accounts step + long-text setup_field_box), Changes tab, Atlas page, and Split panes (1x, 860h).
-	app.dpi = 1
-	fonts_apply(theme_font_config(theme()), 1)
-	state.current_session = s.id
-	state.layout.left_open = true
-	state.layout.right_open = true
-	state.layout.left_width = 240
-	state.layout.right_width = 240
-	{
-		w := f32(240 + 450 + 240)
-		// Setup sheet with path input active (step 3 = Accounts when acct_show is true).
-		setup_ui.acct_show = true
-		setup_ui.step = 3
-		setup_ui.edit = SETUP_EDIT_PATH
-		tf_set(&setup_ui.field, long_input)
-		state.focus_widget = "setup"
-		cmds_setup := ui_layout(w, 860)
-		expect_el(t, clay.ID("setup_field_box"), "setup_field_box")
-		check(t, cmds_setup, "setup-sheet-field", w, 860, &problems)
-		state.focus_widget = ""
-		setup_ui.edit = SETUP_EDIT_NONE
-		setup_ui.acct_show = false
-		setup_ui.step = 0
-
-		// Atlas page (Memory Browse + Memory Search with atlas_mem_box).
-		_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
-		atlas_page_open(.Memory)
-		core.inbox_drain()
-		atlas_page_sync()
-		atlas_page.res[.Overview].loaded = true
-		atlas_page.mem_mode = .Browse
-		cmds_atlas_b := ui_layout(w, 860)
-		expect_el(t, clay.ID("atlas_mem_browse_wrap"), "atlas_mem_browse_wrap")
-		check(t, cmds_atlas_b, "atlas-memory-browse", w, 860, &problems)
-		atlas_page.mem_mode = .Search
-		state.focus_widget = "atlas_memory_search"
-		tf_set(&atlas_page.mem_field, long_input)
-		cmds_atlas := ui_layout(w, 860)
-		expect_el(t, clay.ID("atlas_mem_box"), "atlas_mem_box")
-		check(t, cmds_atlas, "atlas-memory-search", w, 860, &problems)
-		state.focus_widget = ""
-		state.home_open = false
-		atlas_page.tab = .Chat
-		atlas_page.mem_mode = .Browse
-		state.current_session = s.id
-	}
-	if cs := core.find_session(s.id); cs != nil {
-		// Changes tab with long commit message field (opened via core.Changes_Open so Changes_View exists).
-		r_ch := core.run_command(core.Changes_Open{}, {kind = .UI})
-		testing.expect(t, r_ch.ok, r_ch.error)
-		state.focus_widget = "changes_message"
-		tf_set(&changes_message_field, long_input)
-		cmds_ch := ui_layout(240 + 450 + 240, 860)
-		expect_el(t, pid(core.focused_pane(), "ch_field"), "changes ch_field")
-		check(t, cmds_ch, "changes-tab-field", 240 + 450 + 240, 860, &problems)
-		state.focus_widget = ""
-		tf_set(&changes_message_field, "")
-		cs.active_tab = t_pi.id
-
-		// Split panes (ordinary + Changes).
-		_ = core.run_command(core.Split_Pane{direction = .Right}, {kind = .UI})
-		for centre_w in ([]f32{450, 660}) {
-			w := 240 + centre_w + 240
-			cmds_sp := ui_layout(w, 860)
-			testing.expectf(t, len(cs.panes) >= 2, "split panes active (got %d)", len(cs.panes))
-			check(t, cmds_sp, fmt.tprintf("split-panes c=%.0f", centre_w), w, 860, &problems)
-		}
-	}
-
-	testing.expectf(t, problems == 0, "%d hardened adversarial layout problems", problems)
-}
-
-@(test)
-layout_audit_ui_picker_narrow_and_dpi2 :: proc(t: ^testing.T) {
-	context.allocator = au_reset("")
-	if !testing.expect(t, audit_ui(), "fonts") do return
-	defer {
-		if picker_open() do picker_close()
-		picker_destroy()
-		state.mod_prompt = {}
-		delete(mod_prompt_ui.field.buf)
-		delete(mod_prompt_ui.filter.buf)
-		mod_prompt_ui = {}
-		app.dpi = 1
-		fonts_apply(theme_font_config(theme()), 1)
-	}
-
-	problems := 0
-	check :: proc(t: ^testing.T, cmds: clay.ClayArray(clay.RenderCommand), tag: string, w, h: f32, problems: ^int) {
-		for b in audit(cmds, tag, w, h = h) {
-			testing.expectf(t, false, "%s", b)
-			problems^ += 1
-		}
-	}
-
-	// Build 260 provider-grouped model options with long realistic IDs.
-	provs := [4]string{"anthropic", "antigravity", "claude-bridge", "openai-codex"}
-	model_opts := make([dynamic]Picker_Option, 0, 260, context.temp_allocator)
-	for i in 0 ..< 260 {
-		p := provs[i % 4]
-		append(&model_opts, Picker_Option{
-			id           = fmt.tprintf("%s/very-long-model-identifier-preview-2026-%03d", p, i),
-			label        = fmt.tprintf("very-long-model-identifier-preview-2026-%03d", i),
-			group        = p,
-			detail       = i % 2 == 0 ? "thinking" : "",
-			search_extra = fmt.tprintf("%s/very-long-model-identifier-preview-2026-%03d", p, i),
-			checked      = i == 3,
-		})
-	}
-
-	// Build 40 multi-select project options with long paths and badges.
-	multi_opts := make([dynamic]Picker_Option, 0, 40, context.temp_allocator)
-	for i in 0 ..< 40 {
-		append(&multi_opts, Picker_Option{
-			id      = fmt.tprintf("/Users/developer/workspace/organization-monorepo/service-component-%02d", i),
-			label   = fmt.tprintf("service-component-with-long-name-%02d", i),
-			detail  = fmt.tprintf("~/workspace/organization-monorepo/service-component-%02d", i),
-			badge   = i == 0 ? "focused" : (i == 1 ? "open" : ""),
-			checked = i < 3,
-		})
-	}
-	multi_presets := [?]Picker_Preset{
-		{id = "global", label = "Global (all)", active = false},
-		{id = "only_focused", label = "Only service-component-with-long-name-00", active = false},
-		{id = "all", label = "All"},
-	}
 
 	for dpi in ([2]f32{1, 2}) {
 		app.dpi = dpi
 		fonts_apply(theme_font_config(theme()), dpi)
-		for log_w in ([2]f32{WINDOW_MIN_W, 1024}) {
-			for log_h in ([2]f32{540, 860}) {
-				w := log_w * dpi
-				h := log_h * dpi
+		for log_h in ([2]f32{480, 860}) {
+			h := log_h * dpi
+			for centre_w in ([4]f32{360, 450, 540, 660}) {
+				state.current_session = s.id
+				state.layout.left_open, state.layout.right_open = true, true
+				state.layout.left_width, state.layout.right_width = 240, 240
+				w := (240 + centre_w + 240) * dpi
+				tag := fmt.tprintf("dpi=%.0f c=%.0f h=%.0f", dpi, centre_w, log_h)
 
-				// 1. Single-select 260-model picker anchored near top-right (tests horizontal clamp + scroll_thumb + custom footer).
-				picker_open_with({
-					mode         = .Single,
-					anchor       = {w - px(140), px(90), px(120), px(28)},
-					searchable   = true,
-					allow_custom = true,
-					placeholder  = "Search models (provider/id)…",
-				}, model_opts[:])
-				tf_set(&picker.search, "claude")
-				picker_rebuild_rows()
-				cmds1 := ui_layout(w, h)
-				testing.expect(t, clay.GetElementData(clay.ID("picker")).found, "single picker laid out")
-				testing.expect(t, clay.GetElementData(clay.ID("picker_custom")).found, "custom footer laid out")
-				check(t, cmds1, fmt.tprintf("picker-single dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h, &problems)
-				picker_close()
+				// 1. Banners + Mod panel/bar + active sidebar filter + 35-char Claude tags.
+				_ = core.run_command(core.Set_Filter{text = "nomatch-filter-xyz"}, ui); tf_set(&filter_field, "nomatch-filter-xyz")
+				core.replica_process = true
+				state.live.update = {offered = true, release = {version = "0.99.0"}, phase = .None}
+				state.live.holder_lost = {lost = true, alive = true, sessions = 3, stop = true}
+				state.reload.from_save, state.reload.claude.from_save = true, true
+				if cs := core.find_session(s.id); cs != nil do append(&cs.comments, core.Pending_Comment{id = core.new_id(), tab_id = t_pi.id, what = "src/main.odin:12", text = "Please verify overflow behavior"})
+				state.layout.left_tab = .Sessions
+				c1 := ui_layout(w, h)
+				for id in ([]string{"update_bar", "holder_bar", "reload_bar", "claude_reload_bar", "cm_strip"}) do au_expect_el(t, clay.ID(id), fmt.tprintf("%s %s", tag, id))
+				testing.expectf(t, au_has_text(c1, "[mod:") && au_has_text(c1, "mod: "), "%s: mod bar & panel", tag)
+				au_report(t, audit(c1, fmt.tprintf("%s banners+mod", tag), w, h = h)[:], &problems)
+				if cs := core.find_session(s.id); cs != nil do clear(&cs.comments)
+				state.reload, state.live.update, state.live.holder_lost, core.replica_process = {}, {}, {}, false
+				_ = core.run_command(core.Set_Filter{text = ""}, ui); tf_set(&filter_field, "")
 
-				// 2. Multi-select 40-item picker anchored near bottom edge (tests flip-above + presets + footer + scroll_thumb).
-				picker_open_with({
-					mode            = .Multi,
-					anchor          = {px(40), h - px(48), px(180), px(28)},
-					searchable      = true,
-					empty_means_all = true,
-					empty_all_label = "All projects (Global)",
-					apply_label     = "Apply",
-					presets         = multi_presets[:],
-				}, multi_opts[:])
-				cmds2 := ui_layout(w, h)
-				testing.expect(t, clay.GetElementData(clay.ID("picker")).found, "multi picker laid out")
-				testing.expect(t, clay.GetElementData(clay.ID("picker_foot")).found, "multi picker footer laid out")
-				testing.expect(t, picker.box_rect[1] + picker.box_rect[3] <= h - px(SP_2) + 1, "flipped picker stays inside viewport")
-				check(t, cmds2, fmt.tprintf("picker-multi-flip dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h, &problems)
-				picker_close()
+				// 2. Depth-10 file tree + focused long rename.
+				state.layout.left_tab = .Files
+				_ = ui_layout(w, h)
+				files_begin_edit(.Rename, rename_target, long_input); core.inbox_drain(); state.focus_widget = "files_name"
+				c2 := ui_layout(w, h)
+				au_expect_el(t, clay.ID("files_name_box"), fmt.tprintf("%s files_name_box", tag))
+				au_report(t, audit(c2, fmt.tprintf("%s files-depth10", tag), w, h = h)[:], &problems)
+				files_cancel_edit(); core.inbox_drain(); state.focus_widget = ""; tf_set(&files_name_field, "")
 
-				// 3. Mod .Pick prompt with 40 long options + search filter + scroll_thumb.
-				mod_items := make([dynamic]string, 0, 40, context.temp_allocator)
-				for i in 0 ..< 40 {
-					append(&mod_items, fmt.tprintf("very-long-mod-pick-option-for-narrow-window-verification-%02d", i))
+				// 3. Jobs 160-char unbroken token expanded.
+				state.layout.left_tab = .Jobs; jobs_ui_set("j-tok", false)
+				c3 := ui_layout(w, h)
+				au_expect_el(t, clay.ID("jobs_list"), fmt.tprintf("%s jobs_list", tag))
+				testing.expectf(t, au_has_text(c3, "Long token job"), "%s: job row", tag)
+				au_report(t, audit(c3, fmt.tprintf("%s jobs-160tok", tag), w, h = h)[:], &problems)
+				jobs_ui_set("", false); state.layout.left_tab = .Sessions
+
+				// 4. Held-away placeholder & dead tab banner.
+				if cs := core.find_session(s.id); cs != nil {
+					cs.active_tab = t_away.id
+					c4a := ui_layout(w, h)
+					testing.expectf(t, au_has_text(c4a, "session holder"), "%s: HELD_AWAY", tag)
+					au_report(t, audit(c4a, fmt.tprintf("%s held-away", tag), w, h = h)[:], &problems)
+					cs.active_tab = t_dead.id
+					c4b := ui_layout(w, h)
+					au_expect_el(t, pid(core.focused_pane(), "dead_bar"), fmt.tprintf("%s dead_bar", tag))
+					au_report(t, audit(c4b, fmt.tprintf("%s dead-tab", tag), w, h = h)[:], &problems)
+					cs.active_tab = t_pi.id
 				}
-				state.mod_prompt = {
-					request_id = u64(1000 + int(dpi) * 100 + int(log_w)),
-					kind       = .Pick,
-					mod_id     = "audit-mod",
-					prompt     = "Select one of many long options without overflowing narrow viewports",
-					items      = mod_items,
+
+				// 5. Focused long sidebar rename field.
+				state.focus_widget = "rename_session"; rename_session = s.pi_session_id; tf_set(&rename_field, long_input)
+				c5 := ui_layout(w, h)
+				au_expect_el(t, clay.ID("rename_field"), fmt.tprintf("%s rename_field", tag))
+				au_report(t, audit(c5, fmt.tprintf("%s sidebar-rename", tag), w, h = h)[:], &problems)
+				state.focus_widget = ""; tf_set(&rename_field, "")
+
+				// 6 & 7. Settings sp_edit_row + Usage empty state (at h=860).
+				if log_h == 860 {
+					settings_page_open(.Machines); core.inbox_drain()
+					sp_edit_begin(.Add_Machine, core.MACHINE_ADD_ROW, long_input); core.inbox_drain()
+					_ = ui_layout(w, h); c6 := ui_layout(w, h)
+					au_expect_el(t, clay.ID("spage"), fmt.tprintf("%s spage", tag))
+					au_expect_el(t, clay.ID("sp_edit_box"), fmt.tprintf("%s sp_edit_box", tag))
+					au_report(t, audit(c6, fmt.tprintf("%s sp_edit_row", tag), w, h = h)[:], &problems)
+					spage.edit.kind, spage.on, state.focus_widget, state.current_session = .None, false, "", s.id
+
+					state.usage = nil; usage_page_open(); core.inbox_drain()
+					c7 := ui_layout(w, h)
+					au_expect_el(t, clay.ID("upage"), fmt.tprintf("%s upage", tag))
+					au_report(t, audit(c7, fmt.tprintf("%s usage-empty", tag), w, h = h)[:], &problems)
+					upage.on, state.current_session = false, s.id
 				}
-				mod_prompt_ui = {}
-				cmds3 := ui_layout(w, h)
-				testing.expect(t, clay.GetElementData(clay.ID("mod_prompt_filter_box")).found, "mod_prompt filter laid out")
-				testing.expect(t, clay.GetElementData(clay.ID("mod_prompt_thumb")).found, "mod_prompt thumb laid out")
-				check(t, cmds3, fmt.tprintf("mod-prompt-pick dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h, &problems)
-				state.mod_prompt = {}
-				mod_prompt_ui = {}
+
+				// 8 & 9. Job Sheet preview + Action Item multiline (at h=860, c in {360, 660}).
+				if log_h == 860 && (centre_w == 360 || centre_w == 660) {
+					_, _ = job_sheet_apply(core.Job_Sheet{open = true}, ui)
+					job_sheet.show_note = true; job_sheet.focus = .Name
+					tf_set(&job_sheet.fields[.Name], long_input); tf_set(&job_sheet.fields[.Model], "anthropic/claude-opus-4-6:high")
+					c8 := ui_layout(w, h)
+					au_expect_el(t, clay.ID("jobsheet_head"), fmt.tprintf("%s jobsheet_head", tag))
+					au_expect_el(t, clay.ID("jsfield", u32(Sheet_Field.Name)), fmt.tprintf("%s jsfield", tag))
+					au_report(t, audit(c8, fmt.tprintf("%s job-sheet", tag), w, h = h)[:], &problems)
+					_, _ = job_sheet_apply(core.Job_Sheet{open = false}, ui)
+
+					_ = core.run_command(core.Action_Items_Set{tab_id = t_pi.id, items = []core.Action_Item_In{{
+						id = "hard-action-item-id-32-chars-001", rev = 1, title = "Verify unbroken token wrap",
+						body = fmt.tprintf("Token: %s and trailing context sentence.", tok160), default_plan = fmt.tprintf("Plan with %s", tok160),
+						mode = .Single, options = []core.Action_Item_Option_In{{label = "Approve rollout across all regions immediately", description = "Verify health checks before cutover."}},
+						allow_free_text = true, status = .Open,
+					}}}, core.Caller{kind = .Panel, tab_id = t_pi.id})
+					if testing.expectf(t, action_item_open_for(t_pi.id, "hard-action-item-id-32-chars-001"), "%s: action item", tag) {
+						action_item_ui.focus = .Field; tf_set(&action_item_ui.field, long_input)
+						c9 := ui_layout(w, h)
+						au_expect_el(t, clay.ID("act_body"), fmt.tprintf("%s act_body", tag))
+						au_expect_el(t, clay.ID("actfield"), fmt.tprintf("%s actfield", tag))
+						au_report(t, audit(c9, fmt.tprintf("%s action-item", tag), w, h = h)[:], &problems)
+						action_item_close(save_draft = false)
+					}
+				}
+
+				// 10. Shortcuts sheet.
+				if centre_w == 360 || centre_w == 660 {
+					state.focus_widget = "shortcuts"
+					c10 := ui_layout(w, h)
+					au_expect_el(t, clay.ID("sheet_box"), fmt.tprintf("%s sheet_box", tag))
+					au_report(t, audit(c10, fmt.tprintf("%s shortcuts", tag), w, h = h)[:], &problems)
+					state.focus_widget = ""
+				}
 			}
 		}
 	}
 
-	testing.expectf(t, problems == 0, "%d picker layout audit problems", problems)
+	// 11. Setup field, Atlas Memory Browse/Search, Changes commit field, and Split panes (1x).
+	app.dpi = 1; fonts_apply(theme_font_config(theme()), 1)
+	state.current_session, state.layout.left_open, state.layout.right_open, state.layout.left_width, state.layout.right_width = s.id, true, true, 240, 240
+	w_mid := f32(240 + 450 + 240)
+	setup_ui.acct_show, setup_ui.step, setup_ui.edit, state.focus_widget = true, 3, SETUP_EDIT_PATH, "setup"
+	tf_set(&setup_ui.field, long_input)
+	c_su := ui_layout(w_mid, 860)
+	au_expect_el(t, clay.ID("setup_field_box"), "setup_field_box")
+	au_report(t, audit(c_su, "setup-sheet-field", w_mid, h = 860)[:], &problems)
+	state.focus_widget, setup_ui.edit, setup_ui.acct_show, setup_ui.step = "", SETUP_EDIT_NONE, false, 0
+
+	_ = core.run_command(core.Set_Home{open = true}, ui)
+	atlas_page_open(.Memory); core.inbox_drain(); atlas_page_sync(); atlas_page.res[.Overview].loaded = true
+	atlas_page.mem_mode = .Browse
+	c_ab := ui_layout(w_mid, 860)
+	au_expect_el(t, clay.ID("atlas_mem_browse_wrap"), "atlas_mem_browse_wrap")
+	au_report(t, audit(c_ab, "atlas-memory-browse", w_mid, h = 860)[:], &problems)
+	atlas_page.mem_mode, state.focus_widget = .Search, "atlas_memory_search"
+	tf_set(&atlas_page.mem_field, long_input)
+	c_as := ui_layout(w_mid, 860)
+	au_expect_el(t, clay.ID("atlas_mem_box"), "atlas_mem_box")
+	au_report(t, audit(c_as, "atlas-memory-search", w_mid, h = 860)[:], &problems)
+	state.focus_widget, state.home_open, atlas_page.tab, atlas_page.mem_mode, state.current_session = "", false, .Chat, .Browse, s.id
+
+	if cs := core.find_session(s.id); cs != nil {
+		testing.expect(t, core.run_command(core.Changes_Open{}, ui).ok)
+		state.focus_widget = "changes_message"; tf_set(&changes_message_field, long_input)
+		c_ch := ui_layout(w_mid, 860)
+		au_expect_el(t, pid(core.focused_pane(), "ch_field"), "changes ch_field")
+		au_report(t, audit(c_ch, "changes-tab-field", w_mid, h = 860)[:], &problems)
+		state.focus_widget = ""; tf_set(&changes_message_field, ""); cs.active_tab = t_pi.id
+		_ = core.run_command(core.Split_Pane{direction = .Right}, ui)
+		for cw_ in ([2]f32{450, 660}) {
+			testing.expect(t, len(cs.panes) >= 2, "split panes active")
+			au_report(t, audit(ui_layout(240 + cw_ + 240, 860), fmt.tprintf("split-panes c=%.0f", cw_), 240 + cw_ + 240, h = 860)[:], &problems)
+		}
+	}
+
+	// 12. Narrow & DPI=2 Pickers (260-model single w/ custom footer, 40-item bottom-edge multi flip) + Mod .Pick.
+	// Reset split-pane session so narrow WINDOW_MIN_W (800px) audits overlay pickers cleanly.
+	core.close_all()
+	clear(&state.mod_bars); clear(&state.mod_panels); clear(&state.jobs); clear(&state.settings.claude_accounts)
+	state.current_session = 0
+	state.layout.left_width, state.layout.right_width = core.LEFT_WIDTH_DEFAULT, core.RIGHT_WIDTH_DEFAULT
+	provs := [4]string{"anthropic", "antigravity", "claude-bridge", "openai-codex"}
+	model_opts := make([dynamic]Picker_Option, 0, 260, context.temp_allocator)
+	for i in 0 ..< 260 {
+		pr := provs[i % 4]
+		append(&model_opts, Picker_Option{id = fmt.tprintf("%s/very-long-model-identifier-preview-2026-%03d", pr, i), label = fmt.tprintf("very-long-model-identifier-preview-2026-%03d", i), group = pr, detail = i % 2 == 0 ? "thinking" : "", search_extra = fmt.tprintf("%s/very-long-model-identifier-preview-2026-%03d", pr, i), checked = i == 3})
+	}
+	multi_opts := make([dynamic]Picker_Option, 0, 40, context.temp_allocator)
+	for i in 0 ..< 40 {
+		append(&multi_opts, Picker_Option{id = fmt.tprintf("/Users/developer/workspace/organization-monorepo/service-component-%02d", i), label = fmt.tprintf("service-component-with-long-name-%02d", i), detail = fmt.tprintf("~/workspace/organization-monorepo/service-component-%02d", i), badge = i == 0 ? "focused" : (i == 1 ? "open" : ""), checked = i < 3})
+	}
+	multi_presets := [?]Picker_Preset{{id = "global", label = "Global (all)"}, {id = "only_focused", label = "Only service-component-with-long-name-00"}, {id = "all", label = "All"}}
+	mod_items := make([dynamic]string, 0, 40, context.temp_allocator)
+	for i in 0 ..< 40 do append(&mod_items, fmt.tprintf("very-long-mod-pick-option-for-narrow-window-verification-%02d", i))
+
+	for dpi in ([2]f32{1, 2}) {
+		app.dpi = dpi; fonts_apply(theme_font_config(theme()), dpi)
+		for log_w in ([2]f32{WINDOW_MIN_W, 1024}) {
+			for log_h in ([2]f32{540, 860}) {
+				w, h := log_w * dpi, log_h * dpi
+				picker_open_with({mode = .Single, anchor = {w - px(140), px(90), px(120), px(28)}, searchable = true, allow_custom = true, placeholder = "Search models (provider/id)…"}, model_opts[:])
+				tf_set(&picker.search, "claude"); picker_rebuild_rows()
+				c_ps := ui_layout(w, h)
+				testing.expect(t, clay.GetElementData(clay.ID("picker")).found && clay.GetElementData(clay.ID("picker_custom")).found, "single picker + custom")
+				au_report(t, audit(c_ps, fmt.tprintf("picker-single dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h = h)[:], &problems)
+				picker_close()
+
+				picker_open_with({mode = .Multi, anchor = {px(40), h - px(48), px(180), px(28)}, searchable = true, empty_means_all = true, empty_all_label = "All projects (Global)", apply_label = "Apply", presets = multi_presets[:]}, multi_opts[:])
+				c_pm := ui_layout(w, h)
+				testing.expect(t, clay.GetElementData(clay.ID("picker")).found && clay.GetElementData(clay.ID("picker_foot")).found && picker.box_rect[1] + picker.box_rect[3] <= h - px(SP_2) + 1, "multi picker flip")
+				au_report(t, audit(c_pm, fmt.tprintf("picker-multi-flip dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h = h)[:], &problems)
+				picker_close()
+
+				state.mod_prompt = {request_id = u64(1000 + int(dpi) * 100 + int(log_w)), kind = .Pick, mod_id = "audit-mod", prompt = "Select one of many long options without overflowing narrow viewports", items = mod_items}
+				mod_prompt_ui = {}
+				c_mp := ui_layout(w, h)
+				testing.expect(t, clay.GetElementData(clay.ID("mod_prompt_filter_box")).found && clay.GetElementData(clay.ID("mod_prompt_thumb")).found, "mod_prompt filter & thumb")
+				au_report(t, audit(c_mp, fmt.tprintf("mod-prompt-pick dpi=%.0f %.0fx%.0f", dpi, log_w, log_h), w, h = h)[:], &problems)
+				state.mod_prompt = {}; mod_prompt_ui = {}
+			}
+		}
+	}
+	testing.expectf(t, problems == 0, "%d hardened/picker layout problems", problems)
 }

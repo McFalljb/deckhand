@@ -93,6 +93,182 @@ Native_Skill_Item :: struct {
 	has_writable_link:    bool,
 }
 
+@(private = "file")
+customization_skill_harness_ok :: proc(h: string) -> bool {
+	switch h {
+	case "pi", "claude", "codex", "agy", "copilot":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+customization_skill_status_ok :: proc(s: string) -> bool {
+	switch s {
+	case "draft", "active", "stale", "archived":
+		return true
+	}
+	return false
+}
+
+// Pure read-only structural invariant over discovered native skills.
+// Verifies valid harness/account enums, clean non-escaping non-credential/non-profile paths,
+// flag consistency (symlink/archive/read-only/copilot), sorted unique asset paths, distinct
+// linked_paths, and unique canonical realpaths when deduplicated.
+@(private = "package")
+customization_native_skills_check :: proc(items: []Native_Skill_Item, deduplicated := true) -> bool {
+	seen_src := make(map[string]bool, len(items), context.temp_allocator)
+	seen_real := make(map[string]bool, len(items), context.temp_allocator)
+	for ns in items {
+		if ns.name == "" || !customization_skill_harness_ok(ns.harness) || ns.account == "" do return false
+		if ns.source_path == "" || !strings.has_prefix(ns.source_path, "/") || strings.index_byte(ns.source_path, 0) >= 0 || customization_path_has_dotdot(ns.source_path) {
+			return false
+		}
+		if customization_is_agy_profile_path(ns.source_path) || settings_credential_name(ns.source_path) || settings_credential(ns.source_path) {
+			return false
+		}
+		if ns.is_symlink && !ns.has_symlink_ancestor do return false
+		if ns.can_archive && (ns.read_only || ns.is_symlink || ns.has_symlink_ancestor) do return false
+		if ns.harness == "copilot" && (!ns.read_only || ns.can_archive) do return false
+		if ns.file_count < 0 || ns.file_count != len(ns.asset_files) do return false
+		for af, j in ns.asset_files {
+			if af == "" || strings.has_prefix(af, "/") || strings.index_byte(af, 0) >= 0 || customization_path_has_dotdot(af) {
+				return false
+			}
+			if j > 0 && ns.asset_files[j - 1] >= af do return false
+		}
+		seen_lp := make(map[string]bool, len(ns.linked_paths), context.temp_allocator)
+		for lp in ns.linked_paths {
+			if lp == "" || lp == ns.source_path || !strings.has_prefix(lp, "/") || strings.index_byte(lp, 0) >= 0 || customization_path_has_dotdot(lp) {
+				return false
+			}
+			if seen_lp[lp] do return false
+			seen_lp[lp] = true
+		}
+		if deduplicated {
+			if seen_src[ns.source_path] do return false
+			seen_src[ns.source_path] = true
+			rp := strings.trim_right(fs_real(ns.source_path), "/")
+			if rp == "" do rp = ns.source_path
+			if seen_real[rp] do return false
+			seen_real[rp] = true
+		}
+	}
+	return true
+}
+
+@(private = "file")
+customization_native_allowed_for_session :: proc(ns: Native_Skill_Item, harness, via_harness: string) -> bool {
+	switch harness {
+	case "pi":
+		return ns.harness == "pi" || (via_harness == "agy" && ns.harness == "agy")
+	case "claude":
+		return ns.harness == "claude"
+	case "codex":
+		return ns.harness == "codex" || (ns.harness == "pi" && ns.also_codex)
+	case "agy":
+		return ns.harness == "agy" || (ns.harness == "pi" && ns.also_codex)
+	case "copilot":
+		return ns.harness == "copilot" || (ns.harness == "pi" && ns.also_codex)
+	}
+	return false
+}
+
+// Pure read-only structural invariant over skills_inventory state before JSON marshaling.
+// Validates Deckhand records (strictly sorted unique slugs, valid status/provenance/scope/paths),
+// raw and deduplicated native skills (conservation of sources & linked_paths), and session-scope
+// isolation when sess_scope.scoped is true.
+@(private = "package")
+skills_inventory_check :: proc(
+	visible_records: []Skill_Record,
+	raw_natives: []Native_Skill_Item,
+	natives: []Native_Skill_Item,
+	sess_scope: Skill_Session_Scope,
+) -> bool {
+	if !customization_native_skills_check(raw_natives, deduplicated = false) do return false
+	if !customization_native_skills_check(natives, deduplicated = true) do return false
+	if len(natives) > len(raw_natives) do return false
+
+	raw_paths := make(map[string]bool, len(raw_natives), context.temp_allocator)
+	for ns in raw_natives {
+		raw_paths[ns.source_path] = true
+	}
+	for ns in natives {
+		if !raw_paths[ns.source_path] do return false
+		for lp in ns.linked_paths {
+			if !raw_paths[lp] do return false
+		}
+	}
+
+	if sess_scope.scoped {
+		if sess_scope.harness != "" && !customization_skill_harness_ok(sess_scope.harness) do return false
+		if sess_scope.via_harness != "" && sess_scope.via_harness != "agy" do return false
+		if sess_scope.harness == "" && (len(raw_natives) != 0 || len(natives) != 0) do return false
+		for ns in raw_natives {
+			if !customization_native_allowed_for_session(ns, sess_scope.harness, sess_scope.via_harness) do return false
+		}
+		for ns in natives {
+			if !customization_native_allowed_for_session(ns, sess_scope.harness, sess_scope.via_harness) do return false
+		}
+	}
+
+	for rec, i in visible_records {
+		if !skill_name_ok(rec.meta.name) do return false
+		if i > 0 && visible_records[i - 1].meta.name >= rec.meta.name do return false
+		if rec.meta.version < 1 || rec.meta.usage_count < 0 || rec.meta.last_used_ts < 0 do return false
+		if rec.meta.created_by != "user" && rec.meta.created_by != "agent" do return false
+		if !customization_skill_status_ok(rec.meta.status) || !customization_skill_status_ok(rec.effective_status) do return false
+		if rec.always_listed != (rec.effective_status == "active") do return false
+		if rec.abs_path == "" || !strings.has_prefix(rec.abs_path, "/") || customization_path_has_dotdot(rec.abs_path) || !strings.has_suffix(rec.abs_path, "/SKILL.md") {
+			return false
+		}
+		if !rec.meta.scope.invalid {
+			for sh in rec.meta.scope.harnesses {
+				if !customization_skill_harness_ok(sh) do return false
+			}
+		}
+		if sess_scope.scoped {
+			if !skill_receivable_by_session(rec, sess_scope.project_root, sess_scope.harness, sess_scope.model, sess_scope.via_harness) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+@(private = "file")
+customization_bulk_adopt_plan_check :: proc(
+	selected: []Bulk_Adopt_Plan_Item,
+	excluded: map[string]bool,
+	dh_slugs: map[string]bool,
+) -> bool {
+	seen_slugs := make(map[string]bool, len(selected), context.temp_allocator)
+	for it, i in selected {
+		if !skill_name_ok(it.slug) || seen_slugs[it.slug] do return false
+		seen_slugs[it.slug] = true
+		if excluded[it.slug] || dh_slugs[it.slug] do return false
+		if it.digest == "" || it.real_s == "" || !strings.has_prefix(it.real_s, "/") || customization_path_has_dotdot(it.real_s) {
+			return false
+		}
+		if customization_is_agy_profile_path(it.ns.source_path) || customization_is_deckhand_owned_path(it.ns.source_path) {
+			return false
+		}
+		if customization_is_agy_profile_path(it.real_s) || settings_credential_name(it.real_s) || settings_credential(it.real_s) || customization_is_deckhand_owned_path(it.real_s) {
+			return false
+		}
+		if it.can_archive && (!it.ns.can_archive || it.ns.read_only || it.ns.is_symlink || it.ns.has_symlink_ancestor) {
+			return false
+		}
+		if i > 0 {
+			prev := selected[i - 1]
+			if prev.slug > it.slug || (prev.slug == it.slug && prev.ns.source_path > it.ns.source_path) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ---- read-only native skill discovery ----
 
 @(private = "file")
@@ -463,7 +639,11 @@ customization_discover_native_skills_for_session :: proc(
 @(private = "package")
 customization_discover_native_skills :: proc(allocator := context.temp_allocator, only_project_for_path := "") -> [dynamic]Native_Skill_Item {
 	raw := customization_discover_native_skills_raw(context.temp_allocator, only_project_for_path = only_project_for_path)
-	return customization_dedup_native_skills(raw[:], allocator)
+	out := customization_dedup_native_skills(raw[:], allocator)
+	when ODIN_TEST {
+		assert(customization_native_skills_check(out[:], deduplicated = true), "customization_native_skills_check failed")
+	}
+	return out
 }
 
 // ---- scope overlap helpers ----
@@ -544,6 +724,11 @@ skills_inventory_apply :: proc(c: Skills_Inventory, caller: Caller) -> (Result, 
 		raw_natives = customization_discover_native_skills_raw(context.temp_allocator)
 	}
 	natives := customization_dedup_native_skills(raw_natives[:], context.temp_allocator)
+	when ODIN_TEST {
+		if !skills_inventory_check(visible_records, raw_natives[:], natives[:], sess_scope) {
+			return fail("invalid skills inventory"), false
+		}
+	}
 
 	// Index visible non-archived Deckhand skill slugs for `already_in_deckhand`
 	// (scoped callers only see slugs already visible to their session).
@@ -1979,6 +2164,11 @@ skills_adopt_all_apply :: proc(c: Skills_Adopt_All, caller: Caller) -> (Result, 
 		if a.slug != b.slug do return a.slug < b.slug
 		return a.ns.source_path < b.ns.source_path
 	})
+	when ODIN_TEST {
+		if !customization_bulk_adopt_plan_check(selected[:], excluded, dh_slugs) {
+			return fail("invalid bulk adopt plan"), false
+		}
+	}
 
 	bctx: sha2.Context_256
 	sha2.init_256(&bctx)

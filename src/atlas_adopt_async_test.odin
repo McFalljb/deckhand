@@ -258,8 +258,6 @@ atlas_adopt_state_machine_explorer :: proc(t: ^testing.T) {
 		Confirm_Err_Keeps_Drawer,
 		Confirm_Ok_Clears_And_Refreshes,
 		Confirm_Timeout_Clears_Bg,
-		Inst_Supersede_Stale_Drop,
-		Restore_Conflict_To_Confirm,
 	}
 	hit: bit_set[Witness]
 
@@ -279,6 +277,9 @@ atlas_adopt_state_machine_explorer :: proc(t: ^testing.T) {
 		else if atlas_op_in_flight(.Skills_Adopt_All_Confirm) do real_op = .Bulk_Confirm
 		testing.expectf(t, real_op == tw.op, "%s: op real=%v twin=%v", stage, real_op, tw.op)
 		testing.expectf(t, len(atlas_page.ops) == (tw.op == .None ? 0 : 1), "%s: ops len=%d twin=%v", stage, len(atlas_page.ops), tw.op)
+		if tw.op != .None {
+			testing.expectf(t, atlas_page.ops[0].async.req_id == tw.req_id, "%s: req_id real=%q twin=%q", stage, atlas_page.ops[0].async.req_id, tw.req_id)
+		}
 		if tw.abandoned_id != "" {
 			testing.expectf(t, tw.abandoned_id in client.abandoned, "%s: expected %q abandoned", stage, tw.abandoned_id)
 		}
@@ -318,14 +319,15 @@ atlas_adopt_state_machine_explorer :: proc(t: ^testing.T) {
 			if tw.op == .None && tw.drawer != .None {
 				if tw.drawer == .Skill {
 					atlas_page_click({what = .Native_Skill_Adopt_Confirm})
-					atlas_page_click({what = .Native_Skill_Adopt_Confirm}) // dedup
+					tw.req_id = strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
+					atlas_page_click({what = .Native_Skill_Adopt_Confirm}) // dedup must keep exact req_id
 					tw.op = .Skill_Confirm
 				} else {
 					atlas_skills_adopt_all_confirm()
-					atlas_skills_adopt_all_confirm() // dedup
+					tw.req_id = strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
+					atlas_skills_adopt_all_confirm() // dedup must keep exact req_id
 					tw.op = .Bulk_Confirm
 				}
-				tw.req_id = strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
 			} else if tw.drawer == .Skill {
 				atlas_page_click({what = .Native_Skill_Adopt_Confirm})
 			} else if tw.drawer == .Bulk {
@@ -448,7 +450,6 @@ atlas_adopt_state_machine_explorer :: proc(t: ^testing.T) {
 	testing.expect(t, cid != "" && atlas_page.drawer != nil && !atlas_page.res[.Instructions].load.async.active)
 	aaa_reply(env, cid, `"ok":true,"data":{"dry_run":false,"adopt_id":"ad1"}`, "inst confirm")
 	testing.expect(t, atlas_page.drawer == nil && toast.text == "Adopted instructions into pi" && atlas_page.res[.Instructions].load.async.active)
-	hit += {.Inst_Supersede_Stale_Drop}
 
 	// #553 Adoption restore: double-click guard, conflict promotes force_overwrite with dual-owner
 	// heap independence checked by aaa_check_invariants, then confirm succeeds.
@@ -476,7 +477,6 @@ atlas_adopt_state_machine_explorer :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, len(r2), 1) do return
 	aaa_reply(env, r2[0], `"ok":true,"data":{"id":"adopt-1","source_path":"/tmp/home/.pi/agent/AGENTS.md","dest_path":"/tmp/notes/AGENTS.md","restored":true,"removed_deckhand_copy":false}`, "restore ok")
 	testing.expect(t, atlas_page.drawer == nil && !atlas_page.adopt_restore_async.active && toast.text == "Restored original AGENTS.md")
-	hit += {.Restore_Conflict_To_Confirm}
 
 	for w in Witness do testing.expectf(t, w in hit, "sometimes witness %v never reached", w)
 }
@@ -530,6 +530,22 @@ atlas_adopt_failure_nav_and_remove_matrices :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, cells, 32)
+
+	// 1b. Skills_Trust_All double-click dedup & 4-branch completion decode (ui_atlas_skills.odin:318-341).
+	for row in ([]struct {rep, want_toast: string, want_err: bool}{
+		{`"ok":true,"data":{"trusted_count":2,"failed":[]}`, "Synced updated files for 2 skill(s)", false},
+		{`"ok":true,"data":{"trusted_count":0,"failed":[]}`, "All skill files are already synced", false},
+		{`"ok":true,"data":{"trusted_count":1,"failed":[{"name":"bad"}]}`, "Synced 1 skill(s), 1 failed", true},
+		{`"ok":true,"data":{"trusted_count":0,"failed":[{"name":"bad"}]}`, "Failed to sync 1 skill(s)", true},
+	}) {
+		aaa_reset_step(env)
+		atlas_skills_trust_all_run()
+		atlas_skills_trust_all_run() // dedup
+		tids := aaa_drain(env, `"skills_trust_all"`)
+		if !testing.expect_value(t, len(tids), 1) do return
+		aaa_reply(env, tids[0], row.rep, "trust all")
+		testing.expectf(t, toast.err == row.want_err && toast.text == row.want_toast && atlas_page.res[.Skills].load.async.active, "%s", toast.text)
+	}
 
 	// 2. 3 adopt pairs x 3 nav cancels (preview) + confirm immunity across nav & drawer swap.
 	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
@@ -681,6 +697,30 @@ atlas_skill_scope_picker_properties_cas_and_symlinks :: proc(t: ^testing.T) {
 	c2, c2p := aaa_cmd(env, "skill_set_scope")
 	testing.expect(t, c2 != "" && strings.contains(c2p, `"expected_version":5`), c2p)
 	aaa_reply(env, c2, `"ok":true,"data":{"name":"cas-sk","version":6}`, "cas retry")
+	aaa_clear_loads(env)
+
+	// Multi-project CSV serialization & removing a pre-selected "missing" project (ui_atlas_skills.odin:446-450).
+	sp_mix := make([]string, 2, sa)
+	sp_mix[0] = strings.clone("/moved/legacy-repo", sa)
+	sp_mix[1] = strings.clone("/fake/workspace/open-app", sa)
+	atlas_page.skills[0].scope_projects = sp_mix
+	atlas_page.skills[0].version = 6
+	atlas_page_click({what = .Skill_Scope_Toggle, idx = 0})
+	aaa_check_invariants(t, "multi-proj picker")
+	found_missing := false
+	for &opt in picker.options {
+		if opt.id == "/moved/legacy-repo" {
+			found_missing = opt.badge == "missing" && opt.checked
+			opt.checked = false // remove pre-selected missing project
+		} else if opt.id == "/fake/workspace/pinned-app" {
+			opt.checked = true
+		}
+	}
+	if !testing.expect(t, found_missing, "pre-selected missing option") do return
+	testing.expect(t, picker_event(&enter_ev))
+	mid, mp := aaa_cmd(env, "skill_set_scope")
+	testing.expect(t, mid != "" && strings.contains(mp, `"projects":"/fake/workspace/open-app,/fake/workspace/pinned-app"`) && !strings.contains(mp, "legacy-repo"), mp)
+	aaa_reply(env, mid, `"ok":true,"data":{"name":"cas-sk","version":7}`, "multi csv")
 	aaa_clear_loads(env)
 
 	// Invalid-scope fix passes harnesses alongside projects.

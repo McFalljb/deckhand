@@ -3,17 +3,19 @@
  * CI-bound Formal Verification Runner for Deckhand (`tests/formal/`).
  *
  * Executes:
- *   1. Z3 SMT proofs + positive reachability witnesses + negative-control mutants
- *      (smt/authority_and_merge_gate.mjs, smt/bit_packing_and_facts.mjs).
+ *   1. Direct Odin source-binding + Z3 SMT proofs + positive reachability witnesses
+ *      + negative-control mutants + red-first Odin source-mutation tests
+ *      (smt/odin_bind.mjs, smt/authority_and_merge_gate.mjs, smt/bit_packing_and_facts.mjs).
  *   2. Quint typecheck + deterministic offline simulation (`--backend typescript`) +
- *      ITF trace generation across all 3 aspect-scoped protocol specs.
+ *      checked-in ITF trace parity check (`tests/formal/traces/*.itf.json` MUST match
+ *      exact seeded Quint output so Quint specs and Odin ITF replay tests can never drift!).
  *   3. Strict ITF contract replay oracle (`replay/itf_replay.mjs`) checking every
  *      transition, safety invariant, and mandatory `sometimes` reachability witness.
- *   4. Automated Quint negative-control mutant suite: injects a broken transition
- *      into temp copies of each spec and asserts `quint run` catches an invariant
- *      violation RED.
+ *   4. Automated Quint negative-control mutant suite: injects a real guard bug into
+ *      temp copies of each spec and asserts `quint run` catches an invariant violation RED.
  *
- * Cleans up all temporary ITF traces and mutant specs in a finally block.
+ * Pass `--update-traces` only when intentionally updating a Quint spec to refresh
+ * `tests/formal/traces/*.itf.json`.
  */
 
 import { execFile } from 'node:child_process';
@@ -34,21 +36,28 @@ const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FORMAL_ROOT = path.resolve(THIS_DIR, '..');
 const QUINT_BIN = path.join(FORMAL_ROOT, 'node_modules', '.bin', 'quint');
+const TRACES_DIR = path.join(FORMAL_ROOT, 'traces');
 const TMP_DIR = path.join(FORMAL_ROOT, '.tmp');
 
 const QUINT_SPECS = [
   {
     name: 'holder_handover',
     file: path.join(FORMAL_ROOT, 'quint', 'holder_handover.qnt'),
+    traceFile: path.join(TRACES_DIR, 'holder_handover.itf.json'),
+    traceSeed: '0xb',
+    traceSteps: 60,
     seed: '0x2a',
     maxSamples: 200,
-    maxSteps: 40,
+    maxSteps: 45,
     nTraces: 12,
     replay: replayHolderHandoverTraces,
   },
   {
     name: 'window_core_reconnect',
     file: path.join(FORMAL_ROOT, 'quint', 'window_core_reconnect.qnt'),
+    traceFile: path.join(TRACES_DIR, 'window_core_reconnect.itf.json'),
+    traceSeed: '0x5f',
+    traceSteps: 40,
     seed: '0x5f',
     maxSamples: 200,
     maxSteps: 45,
@@ -58,16 +67,19 @@ const QUINT_SPECS = [
   {
     name: 'recoverable_undo',
     file: path.join(FORMAL_ROOT, 'quint', 'recoverable_undo.qnt'),
+    traceFile: path.join(TRACES_DIR, 'recoverable_undo.itf.json'),
+    traceSeed: '0x9c',
+    traceSteps: 40,
     seed: '0x9c',
     maxSamples: 200,
-    maxSteps: 45,
+    maxSteps: 50,
     nTraces: 12,
     replay: replayRecoverableUndoTraces,
   },
 ];
 
-// Negative-control mutants: each injects one realistic protocol bug into a temp copy
-// of the spec and verifies `quint run` catches an invariant violation RED.
+// Negative-control mutants: each drops a REAL guard on a real transition action
+// (never mutating a dead no-op) and verifies `quint run` catches an invariant violation RED.
 const QUINT_MUTANTS = [
   {
     spec: 'holder_handover',
@@ -77,6 +89,18 @@ const QUINT_MUTANTS = [
     find2: 'else if (st.reservedSecret != 0 and presentedSecret == st.reservedSecret)',
     replace2: 'else if (st.reservedSecret != 0)',
     seed: '0x11',
+    // Verify specifically that a LEGITIMATE core (not rogue!) stole the other core's reserved slot!
+    assertCounterexample(combined) {
+      if (!combined.includes('hello_welcome_successor')) {
+        throw new Error('Mutant 1 did not fail on hello_welcome_successor takeover');
+      }
+      if (combined.includes('attachedCore: "rogue"')) {
+        throw new Error('Mutant 1 failed via rogue instead of legit core stealing reserved successor slot');
+      }
+      if (!combined.includes('lastTakeoverExpected: "core')) {
+        throw new Error('Mutant 1 counterexample missing lastTakeoverExpected for legit core takeover');
+      }
+    },
   },
   {
     spec: 'holder_handover',
@@ -87,9 +111,9 @@ const QUINT_MUTANTS = [
   },
   {
     spec: 'window_core_reconnect',
-    name: 'window_keep_armed_token_across_disconnect',
-    find: '      armedToken: disarmedToken,\n      lastEvent: "disconnect",',
-    replace: '      armedToken: st.armedToken,\n      lastEvent: "disconnect",',
+    name: 'window_keep_fix_offers_across_disconnect',
+    find: '      fixOffers: Set(),\n      uiArmedPreview: disarmedUi,\n      lastEvent: "disconnect",',
+    replace: '      fixOffers: st.fixOffers,\n      uiArmedPreview: disarmedUi,\n      lastEvent: "disconnect",',
     seed: '0x21',
   },
   {
@@ -101,17 +125,24 @@ const QUINT_MUTANTS = [
   },
   {
     spec: 'recoverable_undo',
-    name: 'undo_revive_spent_approval_pin_on_restore',
-    find: '      groups: st.groups.set(g, { ...st.groups.get(g), phase: "Held", diskBytes: "before" }),\n      lastEvent: "hold_receipt",',
-    replace: '      groups: st.groups.set(g, { ...st.groups.get(g), phase: "Held", diskBytes: "before" }),\n      pins: st.pins.set(g, { spent: false, revived: true }),\n      lastEvent: "hold_receipt",',
+    name: 'undo_revive_spent_pin_on_restore_disk_bytes',
+    find: '      groups: st.groups.set(g, { ...cur, diskBytes: "before", pinStatus: "Spent" }),\n      lastEvent: "restore_disk_bytes",',
+    replace: '      groups: st.groups.set(g, { ...cur, diskBytes: "before", pinStatus: "Applied" }),\n      lastEvent: "restore_disk_bytes",',
     seed: '0x31',
   },
   {
     spec: 'recoverable_undo',
-    name: 'undo_allow_double_undo_of_released_group',
-    find: '    st\' = { ...st, lastEvent: "refuse_double_undo", lastGroup: g },',
-    replace: '    st\' = { ...st, groups: st.groups.set(g, { ...st.groups.get(g), undoCount: st.groups.get(g).undoCount + 1 }), lastEvent: "refuse_double_undo", lastGroup: g },',
+    name: 'undo_drop_held_guard_on_finalize_release',
+    find: '    st.groups.get(g).phase == "Held",\n    val cur = st.groups.get(g)\n    st\' = {\n      ...st,\n      groups: st.groups.set(g, { ...cur, phase: "Released", undoCount: cur.undoCount + 1 }),',
+    replace: '    st.groups.get(g).phase != "Available",\n    val cur = st.groups.get(g)\n    st\' = {\n      ...st,\n      groups: st.groups.set(g, { ...cur, phase: "Released", undoCount: cur.undoCount + 1 }),',
     seed: '0x32',
+  },
+  {
+    spec: 'recoverable_undo',
+    name: 'undo_drop_cursor_guard_on_begin_restore',
+    find: '    g == st.batchCursor, g.in(GROUPS),\n    st.groups.get(g).phase == "Available",',
+    replace: '    g.in(GROUPS),\n    st.groups.get(g).phase == "Available",',
+    seed: '0x33',
   },
 ];
 
@@ -134,13 +165,73 @@ async function runQuint(args) {
   }
 }
 
-async function runQuintSpec(spec) {
+// Canonicalize a Quint ITF JSON file for deterministic checked-in storage & parity comparison:
+// keeps all vars/states 100% verbatim while keeping `#meta` stable across machines.
+function canonicalizeItf(rawText, spec) {
+  const parsed = JSON.parse(rawText);
+  const meta = {
+    format: parsed['#meta']?.format ?? 'ITF',
+    'format-description': 'https://apalache.informal.systems/docs/adr/015adr-trace.html',
+    source: `tests/formal/quint/${spec.name}.qnt`,
+    seed: spec.traceSeed,
+    maxSteps: spec.traceSteps,
+  };
+  const lines = [
+    '{',
+    `  "#meta": ${JSON.stringify(meta)},`,
+    `  "vars": ${JSON.stringify(parsed.vars)},`,
+    '  "states": [',
+    ...parsed.states.map((s, idx) => `    ${JSON.stringify(s)}${idx + 1 < parsed.states.length ? ',' : ''}`),
+    '  ]',
+    '}',
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+async function runQuintSpec(spec, { updateTraces }) {
   const t0 = performance.now();
   const tc = await runQuint(['typecheck', spec.file]);
   if (!tc.ok) {
     throw new Error(`quint typecheck failed for ${spec.name}:\n${tc.stdout}\n${tc.stderr}`);
   }
 
+  // 1. Generate the exact single-trace deterministic ITF checked into tests/formal/traces/<name>.itf.json
+  const pinnedTmpPath = path.join(TMP_DIR, `${spec.name}_pinned.itf.json`);
+  const pinnedRun = await runQuint([
+    'run',
+    '--backend', 'typescript',
+    '--seed', spec.traceSeed,
+    '--max-samples', '1',
+    '--max-steps', String(spec.traceSteps),
+    '--out-itf', pinnedTmpPath,
+    '--invariant', 'inv_all',
+    '--verbosity', '0',
+    spec.file,
+  ]);
+  if (!pinnedRun.ok || !fs.existsSync(pinnedTmpPath)) {
+    throw new Error(`quint pinned trace run failed for ${spec.name}:\n${pinnedRun.stdout}\n${pinnedRun.stderr}`);
+  }
+  const canonicalPinned = canonicalizeItf(fs.readFileSync(pinnedTmpPath, 'utf8'), spec);
+  if (updateTraces) {
+    fs.mkdirSync(TRACES_DIR, { recursive: true });
+    fs.writeFileSync(spec.traceFile, canonicalPinned, 'utf8');
+  } else {
+    if (!fs.existsSync(spec.traceFile)) {
+      throw new Error(
+        `Missing checked-in ITF trace ${path.relative(FORMAL_ROOT, spec.traceFile)}. ` +
+          `Run: (cd tests/formal && node replay/run_formal.mjs --update-traces)`,
+      );
+    }
+    const checkedIn = fs.readFileSync(spec.traceFile, 'utf8');
+    if (checkedIn !== canonicalPinned) {
+      throw new Error(
+        `Checked-in ITF trace DRIFT detected for ${spec.name} (${path.relative(FORMAL_ROOT, spec.traceFile)} differs from live Quint output for seed ${spec.traceSeed}). ` +
+          `Regenerate with: (cd tests/formal && node replay/run_formal.mjs --update-traces)`,
+      );
+    }
+  }
+
+  // 2. Run multi-sample simulation and replay all traces (including the checked-in trace!)
   const outPattern = path.join(TMP_DIR, `${spec.name}_{seq}.itf.json`);
   const sim = await runQuint([
     'run',
@@ -158,13 +249,13 @@ async function runQuintSpec(spec) {
     throw new Error(`quint run failed for ${spec.name}:\n${sim.stdout}\n${sim.stderr}`);
   }
 
-  const tracePaths = [];
+  const tracePaths = [spec.traceFile];
   for (let i = 0; i < spec.nTraces; i += 1) {
     const p = path.join(TMP_DIR, `${spec.name}_${i}.itf.json`);
     if (fs.existsSync(p)) tracePaths.push(p);
   }
-  if (tracePaths.length !== spec.nTraces) {
-    throw new Error(`Expected ${spec.nTraces} ITF traces for ${spec.name}, found ${tracePaths.length}`);
+  if (tracePaths.length !== spec.nTraces + 1) {
+    throw new Error(`Expected ${spec.nTraces} sim ITF traces for ${spec.name}, found ${tracePaths.length - 1}`);
   }
 
   const replayRes = spec.replay(tracePaths);
@@ -204,9 +295,9 @@ async function runQuintMutant(mut) {
     '--main', spec.name,
     '--seed', mut.seed,
     '--max-samples', '150',
-    '--max-steps', '35',
+    '--max-steps', '40',
     '--invariant', 'inv_all',
-    '--verbosity', '1',
+    '--verbosity', '2',
     mutPath,
   ]);
 
@@ -216,11 +307,15 @@ async function runQuintMutant(mut) {
       `NEGATIVE-CONTROL MUTANT ESCAPED [${mut.name}]: expected Quint invariant violation, got ok=${res.ok}\n${combined}`,
     );
   }
+  if (mut.assertCounterexample) {
+    mut.assertCounterexample(combined);
+  }
   return mut.name;
 }
 
 async function main() {
   const quintOnly = process.argv.includes('--quint-only');
+  const updateTraces = process.argv.includes('--update-traces');
   const wallStart = performance.now();
 
   fs.rmSync(TMP_DIR, { recursive: true, force: true });
@@ -240,13 +335,13 @@ async function main() {
       }
     }
 
-    const quintResults = await Promise.all(QUINT_SPECS.map((s) => runQuintSpec(s)));
+    const quintResults = await Promise.all(QUINT_SPECS.map((s) => runQuintSpec(s, { updateTraces })));
     for (const r of quintResults) {
       const witnessSummary = Object.entries(r.hits)
         .map(([k, v]) => `${k}=${v}`)
         .join(', ');
       console.log(
-        `[quint] ${r.name}: typecheck ok, ${r.samples} samples ok, ${r.traces} ITF traces (${r.steps} steps) replayed [${witnessSummary}] (${r.elapsedMs}ms)`,
+        `[quint] ${r.name}: typecheck ok, pinned trace parity ok, ${r.samples} samples ok, ${r.traces} ITF traces (${r.steps} steps) replayed [${witnessSummary}] (${r.elapsedMs}ms)`,
       );
     }
 

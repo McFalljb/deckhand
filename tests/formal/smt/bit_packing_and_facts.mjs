@@ -13,44 +13,35 @@
  */
 
 import { init } from 'z3-solver';
+import {
+  extractBitPackingBindings,
+  runOdinBindingRedFirstTests,
+} from './odin_bind.mjs';
 
 const QUERY_TIMEOUT_MS = 5000;
+const JS_SAFE_INT_LIMIT = 1n << 53n; // 2^53 (TS exact integer ceiling)
 
-// Exact constants from src/core/machine_mirror.odin:49-50 & src/core/machines.odin:175
-const MACHINE_ID_SHIFT = 40n;
-const MACHINE_ID_MASK = (1n << MACHINE_ID_SHIFT) - 1n; // 0xFFFFFFFFFFn
-const MACHINE_NO_MAX = 8191n;                          // 2^13 - 1
-const JS_SAFE_INT_LIMIT = 1n << 53n;                   // 2^53 (TS exact integer ceiling)
-
-// Exact 19-bit fact_bits field descriptors from src/core/tool_calls.odin:111-181
-const FACT_FIELDS = [
-  { name: 'provenance',     shift: 0n,  bits: 3n, max: 4n }, // 0..4 (Unknown..Validator_Event)
-  { name: 'outcome',        shift: 3n,  bits: 3n, max: 6n }, // 0..6 (Unknown..Runtime_Failure)
-  { name: 'execution_mode', shift: 6n,  bits: 2n, max: 3n }, // 0..3 (Unknown..Parallel_Batch)
-  { name: 'phase',          shift: 8n,  bits: 3n, max: 7n }, // 0..7 (Unknown..Control_Guard)
-  { name: 'coverage',       shift: 11n, bits: 3n, max: 4n }, // 0..4 (Unknown..Unsupported_Producer)
-  { name: 'mechanism',      shift: 14n, bits: 3n, max: 6n }, // 0..6 (Unknown..Python_Import_Error)
-  { name: 'destination',    shift: 17n, bits: 2n, max: 3n }, // 0..3 (Unknown..External_Path)
-];
-
-const FACT_TOTAL_BITS = 19n;
-const FACT_FULL_MASK = (1n << FACT_TOTAL_BITS) - 1n; // 0x7FFFFn
-const TOOL_CALL_FACT_VER = 1n;
-
-// Exact enum values from src/core/tool_calls.odin:112-121
-const PROV = { Unknown: 0n, Trusted_Tool_Event: 1n, Transcript_Inferred: 2n, Guard_Event: 3n, Validator_Event: 4n };
-const OUTC = { Unknown: 0n, Success: 1n, Dev_Failure: 2n, User_Cancel: 3n, Policy_Denial: 4n, Validation_Refusal: 5n, Runtime_Failure: 6n };
-const MODE = { Unknown: 0n, Foreground: 1n, Background: 2n, Parallel_Batch: 3n };
-const PHASE = { Unknown: 0n, Setup_Worktree: 1n, Build: 2n, Test: 3n, Search_Read: 4n, Edit_Write: 5n, Wait_Watch: 6n, Control_Guard: 7n };
-const COV = { Unknown: 0n, Complete: 1n, Partial_Timing: 2n, Missing_Result: 3n, Unsupported_Producer: 4n };
-const MECH = {
-  Unknown: 0n, Batch_Write_Read: 1n, Explicit_Watch_Wait: 2n, Repeated_Foreground_Poll: 3n,
-  Pre_Dispatch_Refusal: 4n, Missing_Runtime_Prerequisite: 5n, Python_Import_Error: 6n,
-};
-const DEST = { Unknown: 0n, Repo_Write_Protected: 1n, Scratch_Denied: 2n, External_Path: 3n };
-
-export async function runBitPackingAndFactsProofs() {
+export async function runBitPackingAndFactsProofs(overrides = {}) {
   const t0 = performance.now();
+  // Bind directly to real Odin production constants, enums, bit shifts, masks, and guards.
+  const bind = extractBitPackingBindings(overrides);
+  const MACHINE_ID_SHIFT = bind.machineIdShift;
+  const MACHINE_ID_MASK = bind.machineIdMask;
+  const MACHINE_NO_MAX = bind.machineNoMax;
+  const FACT_FIELDS = bind.factFields;
+  const FACT_TOTAL_BITS = bind.factTotalBits;
+  const FACT_FULL_MASK = bind.factFullMask;
+  const TOOL_CALL_FACT_VER = bind.toolCallFactVer;
+
+  const fieldByName = Object.fromEntries(FACT_FIELDS.map((f) => [f.name, f]));
+  const PROV = bind.enums.provenance.bigMap;
+  const OUTC = bind.enums.outcome.bigMap;
+  const MODE = bind.enums.execution_mode.bigMap;
+  const PHASE = bind.enums.phase.bigMap;
+  const COV = bind.enums.coverage.bigMap;
+  const MECH = bind.enums.mechanism.bigMap;
+  const DEST = bind.enums.destination.bigMap;
+
   const { Context } = await init();
   const z3 = new Context('bit_packing_facts');
   const { Solver, BitVec, Bool, Int, And, Or, Not, If, Implies } = z3;
@@ -267,13 +258,13 @@ export async function runBitPackingAndFactsProofs() {
 
   function factsCheck(f) {
     const inRange = And(
-      f.prov.ule(bv64(4n)),
-      f.outc.ule(bv64(6n)),
-      f.mode.ule(bv64(3n)),
-      f.phase.ule(bv64(7n)),
-      f.cov.ule(bv64(4n)),
-      f.mech.ule(bv64(6n)),
-      f.dest.ule(bv64(3n)),
+      f.prov.ule(bv64(fieldByName.provenance.max)),
+      f.outc.ule(bv64(fieldByName.outcome.max)),
+      f.mode.ule(bv64(fieldByName.execution_mode.max)),
+      f.phase.ule(bv64(fieldByName.phase.max)),
+      f.cov.ule(bv64(fieldByName.coverage.max)),
+      f.mech.ule(bv64(fieldByName.mechanism.max)),
+      f.dest.ule(bv64(fieldByName.destination.max)),
     );
     const noMissingSuccess = Not(And(f.cov.eq(bv64(COV.Missing_Result)), f.outc.eq(bv64(OUTC.Success))));
     const untrustedProv = Or(f.prov.eq(bv64(PROV.Unknown)), f.prov.eq(bv64(PROV.Transcript_Inferred)));
@@ -300,25 +291,25 @@ export async function runBitPackingAndFactsProofs() {
   }
 
   function factsPack(f, opts = {}) {
-    const phaseShift = bv64(opts.phaseShift ?? 8n);
-    return f.prov
-      .or(f.outc.shl(bv64(3n)))
-      .or(f.mode.shl(bv64(6n)))
+    const phaseShift = bv64(opts.phaseShift ?? fieldByName.phase.shift);
+    return f.prov.shl(bv64(fieldByName.provenance.shift))
+      .or(f.outc.shl(bv64(fieldByName.outcome.shift)))
+      .or(f.mode.shl(bv64(fieldByName.execution_mode.shift)))
       .or(f.phase.shl(phaseShift))
-      .or(f.cov.shl(bv64(11n)))
-      .or(f.mech.shl(bv64(14n)))
-      .or(f.dest.shl(bv64(17n)));
+      .or(f.cov.shl(bv64(fieldByName.coverage.shift)))
+      .or(f.mech.shl(bv64(fieldByName.mechanism.shift)))
+      .or(f.dest.shl(bv64(fieldByName.destination.shift)));
   }
 
   function factsUnpackFields(bits) {
     return {
-      prov:  bits.and(bv64(7n)),
-      outc:  bits.lshr(bv64(3n)).and(bv64(7n)),
-      mode:  bits.lshr(bv64(6n)).and(bv64(3n)),
-      phase: bits.lshr(bv64(8n)).and(bv64(7n)),
-      cov:   bits.lshr(bv64(11n)).and(bv64(7n)),
-      mech:  bits.lshr(bv64(14n)).and(bv64(7n)),
-      dest:  bits.lshr(bv64(17n)).and(bv64(3n)),
+      prov:  bits.lshr(bv64(fieldByName.provenance.shift)).and(bv64(fieldByName.provenance.mask)),
+      outc:  bits.lshr(bv64(fieldByName.outcome.shift)).and(bv64(fieldByName.outcome.mask)),
+      mode:  bits.lshr(bv64(fieldByName.execution_mode.shift)).and(bv64(fieldByName.execution_mode.mask)),
+      phase: bits.lshr(bv64(fieldByName.phase.shift)).and(bv64(fieldByName.phase.mask)),
+      cov:   bits.lshr(bv64(fieldByName.coverage.shift)).and(bv64(fieldByName.coverage.mask)),
+      mech:  bits.lshr(bv64(fieldByName.mechanism.shift)).and(bv64(fieldByName.mechanism.mask)),
+      dest:  bits.lshr(bv64(fieldByName.destination.shift)).and(bv64(fieldByName.destination.mask)),
     };
   }
 
@@ -487,8 +478,39 @@ export async function runBitPackingAndFactsProofs() {
     ], 'mutant');
   }
 
+  // 3. Red-first Odin source-binding mutation tests (proving production constant/shift/guard drift fails RED)
+  const bindingChecks = await runOdinBindingRedFirstTests({
+    checkMachineNoMaxWithZ3: async (mutBind) => {
+      const m = BitVec.const('mut_m', 64);
+      const id = BitVec.const('mut_id', 64);
+      const s = makeSolver();
+      const packed = m.shl(bv64(mutBind.machineIdShift)).or(id);
+      s.add(m.ule(bv64(mutBind.machineNoMax)));
+      s.add(Not(m.eq(bv64(0n))));
+      s.add(Not(id.eq(bv64(0n))));
+      s.add(id.ule(bv64(mutBind.machineIdMask)));
+      s.add(packed.uge(bv64(JS_SAFE_INT_LIMIT)));
+      const res = await s.check();
+      return res === 'sat';
+    },
+    checkFactFieldsDisjointWithZ3: async (mutBind) => {
+      const masks = mutBind.factFields.map((f) => ((1n << f.bits) - 1n) << f.shift);
+      const overlaps = [];
+      for (let i = 0; i < masks.length; i += 1) {
+        for (let j = i + 1; j < masks.length; j += 1) {
+          overlaps.push(Not(bv64(masks[i]).and(bv64(masks[j])).eq(bv64(0n))));
+        }
+      }
+      const s = makeSolver();
+      s.add(Or(...overlaps));
+      const res = await s.check();
+      return res === 'sat';
+    },
+  });
+  mutants += bindingChecks;
+
   const elapsedMs = Math.round(performance.now() - t0);
-  return { name: 'bit_packing_and_facts', proofs, witnesses, mutants, elapsedMs };
+  return { name: 'bit_packing_and_facts', proofs, witnesses, mutants, bindingChecks, elapsedMs };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

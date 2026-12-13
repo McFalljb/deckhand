@@ -2,9 +2,10 @@
 // single-use successor secret, and crash/rejoin ownership guarantees.
 //
 // Modeled from:
+//   - src/holder/holder.odin         (holder_attach trust.peer_allowed at accept,
+//                                     HELLO, goodbye_handover, successor_expire)
 //   - src/holder/detach.odin         (__detach, ready_handshake, READY_SECRET_KEY)
-//   - src/holder/holder.odin         (HELLO, goodbye_handover, successor_expire)
-//   - src/trust/trust.odin           (hello_answer, successor_secret_ok)
+//   - src/trust/trust.odin           (peer_allowed, hello_answer, successor_secret_ok)
 //   - src/core/holder_client.odin    (holder_client_start, holder_rejoin, adopt)
 //   - src/core/holder_successor.odin (successor_secret_take)
 
@@ -18,6 +19,7 @@ module holder_handover {
     reservedSecret: int,
     nextSecret: int,
     secretHolder: str,
+    lastTakeoverExpected: str,
     previousMode: str,
     termKnown: Set[str],
     termClaimedBy: str -> str,
@@ -32,30 +34,43 @@ module holder_handover {
   action init = all {
     st' = {
       attachedCore: "", reservedSecret: 0, nextSecret: 1, secretHolder: "",
-      previousMode: "none", termKnown: Set(), termClaimedBy: emptyClaims,
+      lastTakeoverExpected: "", previousMode: "none",
+      termKnown: Set(), termClaimedBy: emptyClaims,
       lastEvent: "init", lastActor: "none",
     },
   }
 
-  // Exact decision table from src/trust/trust.odin (hello_answer + peer_allowed).
+  // Exact accept + HELLO decision order from:
+  //   1. src/holder/holder.odin:375-381 (trust.peer_allowed rejects untrusted peers at accept BEFORE reading any HELLO bytes)
+  //   2. src/trust/trust.odin:266-271  (hello_answer: attached -> Refuse_Attached; reserved -> Welcome_Successor / Refuse_Secret; else Welcome)
   action helloAttach(c: str, presentedSecret: int): bool = all {
     c.in(CORES),
-    st' = if (st.attachedCore != "") {
+    st' = if (not(c.in(LEGIT_CORES))) {
+      // Untrusted peer closed immediately at accept by trust.peer_allowed before any HELLO frame is read.
+      { ...st, lastEvent: "hello_refused_peer", lastActor: c }
+    } else if (st.attachedCore != "") {
       { ...st, lastEvent: "hello_refused_attached", lastActor: c }
     } else if (st.reservedSecret != 0 and presentedSecret != st.reservedSecret) {
       { ...st, lastEvent: "hello_refused_secret", lastActor: c }
     } else if (st.reservedSecret != 0 and presentedSecret == st.reservedSecret) {
       {
-        ...st, attachedCore: c, reservedSecret: 0, secretHolder: "",
-        termClaimedBy: emptyClaims, lastEvent: "hello_welcome_successor", lastActor: c,
+        ...st,
+        attachedCore: c,
+        reservedSecret: 0,
+        secretHolder: "",
+        lastTakeoverExpected: st.secretHolder,
+        termClaimedBy: emptyClaims,
+        lastEvent: "hello_welcome_successor",
+        lastActor: c,
       }
-    } else if (not(c.in(LEGIT_CORES))) {
-      // Untrusted peer refused by trust.peer_allowed / holder_peer_code_ok
-      { ...st, lastEvent: "hello_refused_peer", lastActor: c }
     } else {
       {
-        ...st, attachedCore: c, termClaimedBy: emptyClaims,
-        lastEvent: "hello_welcome", lastActor: c,
+        ...st,
+        attachedCore: c,
+        lastTakeoverExpected: "",
+        termClaimedBy: emptyClaims,
+        lastEvent: "hello_welcome",
+        lastActor: c,
       }
     },
   }
@@ -108,6 +123,7 @@ module holder_handover {
       reservedSecret: if (withSuccessor) st.nextSecret else 0,
       nextSecret: if (withSuccessor) st.nextSecret + 1 else st.nextSecret,
       secretHolder: if (withSuccessor) successorCore else "",
+      lastTakeoverExpected: "",
       previousMode: "handover",
       termClaimedBy: emptyClaims,
       lastEvent: if (withSuccessor) "goodbye_handover_successor" else "goodbye_handover",
@@ -120,17 +136,18 @@ module holder_handover {
     st.attachedCore != "",
     st' = {
       ...st, attachedCore: "", reservedSecret: 0, secretHolder: "",
-      previousMode: "crash", termClaimedBy: emptyClaims,
+      lastTakeoverExpected: "", previousMode: "crash", termClaimedBy: emptyClaims,
       lastEvent: "core_crash", lastActor: st.attachedCore,
     },
   }
 
-  // Successor TTL expires before successor connects: clears reservation for recovery.
+  // Successor TTL expires before successor connects: clears reservation for recovery
+  // (src/holder/holder.odin:975-980 clears h.successor while keeping h.previous unchanged).
   action expireSuccessorSecret: bool = all {
     st.reservedSecret != 0,
     st.attachedCore == "",
     st' = {
-      ...st, reservedSecret: 0, secretHolder: "", previousMode: "crash",
+      ...st, reservedSecret: 0, secretHolder: "", lastTakeoverExpected: "",
       lastEvent: "secret_expired", lastActor: "holder",
     },
   }
@@ -139,7 +156,7 @@ module holder_handover {
     nondet c = oneOf(LEGIT_CORES)
     val secret = if (c == st.secretHolder) st.reservedSecret else 0
     helloAttach(c, secret),
-    // Rogue core never receives the secret from ready_handshake / successor.sock
+    // Untrusted peer attempts connection (refused at accept by trust.peer_allowed before HELLO)
     helloAttach("rogue", 0),
     nondet t = oneOf(TERMS)
     spawnTerm(t),
@@ -173,20 +190,30 @@ module holder_handover {
     st.termClaimedBy.get(t) != "" implies t.in(st.termKnown)
   )
 
-  // Safety 4: Rogue core never attaches or takes over the holder.
+  // Safety 4: Untrusted peer never attaches or takes over the holder.
   val inv_rogue_never_takes_over =
     st.attachedCore != "rogue" and
     not(st.lastEvent == "hello_welcome_successor" and st.lastActor == "rogue")
+
+  // Safety 5: Whenever a handover takeover completes, the attaching core MUST equal the reserved secretHolder.
+  val inv_only_secret_holder_takes_over =
+    (st.lastEvent == "hello_welcome_successor") implies and {
+      st.lastTakeoverExpected != "",
+      st.attachedCore == st.lastTakeoverExpected,
+      st.lastActor == st.lastTakeoverExpected,
+    }
 
   val inv_all = and {
     inv_at_most_one_owner,
     inv_successor_secret_exclusive,
     inv_claimed_subset_of_known,
     inv_rogue_never_takes_over,
+    inv_only_secret_holder_takes_over,
   }
 
   // Reachability witnesses (sometimes goals verified during simulation + ITF replay)
   val obs_successor_handover = st.lastEvent == "hello_welcome_successor"
-  val obs_rogue_refused = st.lastEvent == "hello_refused_secret" and st.lastActor == "rogue"
+  val obs_rogue_refused_peer = st.lastEvent == "hello_refused_peer" and st.lastActor == "rogue"
+  val obs_wrong_secret_refused = st.lastEvent == "hello_refused_secret"
   val obs_crash_rejoin = st.lastEvent == "claim" and st.previousMode == "crash"
 }

@@ -59,17 +59,14 @@ function sameMap(a, b) {
   return true;
 }
 
-function hasObj(arr, pred) {
-  return arr.some(pred);
-}
-
 // ============================================================================
 // 1. Holder Handover Contract Oracle
 // ============================================================================
 export function replayHolderHandoverTraces(tracePaths) {
   const hits = {
     successorHandover: 0,
-    rogueRefusedSecret: 0,
+    rogueRefusedPeer: 0,
+    legitRefusedWrongSecret: 0,
     attachedRefused: 0,
     crashPreservedAndClaimed: 0,
     secretExpired: 0,
@@ -105,14 +102,26 @@ export function replayHolderHandoverTraces(tracePaths) {
       if (cur.reservedSecret !== 0) {
         assert(cur.attachedCore === '', `${tp}[${i}]: core attached while successor secret reserved`);
       }
+      if (cur.lastEvent === 'hello_welcome_successor') {
+        assert(cur.lastTakeoverExpected !== '' && cur.attachedCore === cur.lastTakeoverExpected && cur.lastActor === cur.lastTakeoverExpected,
+          `${tp}[${i}]: non-secret-holder ${cur.attachedCore} took over slot reserved for ${cur.lastTakeoverExpected}`);
+      }
 
       if (i === 0) continue;
       totalSteps += 1;
       const prev = states[i - 1];
 
       switch (cur.lastEvent) {
+        case 'hello_refused_peer':
+          assert(cur.lastActor === 'rogue', `${tp}[${i}]: refused_peer for legit actor ${cur.lastActor}`);
+          assert(cur.attachedCore === prev.attachedCore && cur.reservedSecret === prev.reservedSecret &&
+            sameSet(cur.termKnown, prev.termKnown) && sameMap(cur.termClaimedBy, prev.termClaimedBy),
+            `${tp}[${i}]: refused_peer mutated state`);
+          hits.rogueRefusedPeer += 1;
+          break;
+
         case 'hello_refused_attached':
-          assert(prev.attachedCore !== '', `${tp}[${i}]: refused_attached when detached`);
+          assert(prev.attachedCore !== '' && cur.lastActor !== 'rogue', `${tp}[${i}]: bad refused_attached`);
           assert(cur.attachedCore === prev.attachedCore && sameSet(cur.termKnown, prev.termKnown) &&
             sameMap(cur.termClaimedBy, prev.termClaimedBy),
             `${tp}[${i}]: refused_attached mutated state`);
@@ -120,11 +129,14 @@ export function replayHolderHandoverTraces(tracePaths) {
           break;
 
         case 'hello_refused_secret':
-          assert(prev.attachedCore === '' && prev.reservedSecret !== 0, `${tp}[${i}]: refused_secret without reservation`);
+          assert(prev.attachedCore === '' && prev.reservedSecret !== 0 && cur.lastActor !== 'rogue',
+            `${tp}[${i}]: bad refused_secret (actor=${cur.lastActor})`);
+          assert(cur.lastActor !== prev.secretHolder,
+            `${tp}[${i}]: actual secretHolder ${cur.lastActor} refused_secret`);
           assert(cur.attachedCore === '' && cur.reservedSecret === prev.reservedSecret &&
             sameSet(cur.termKnown, prev.termKnown),
             `${tp}[${i}]: refused_secret mutated state`);
-          if (cur.lastActor === 'rogue') hits.rogueRefusedSecret += 1;
+          hits.legitRefusedWrongSecret += 1;
           break;
 
         case 'hello_welcome_successor':
@@ -137,15 +149,9 @@ export function replayHolderHandoverTraces(tracePaths) {
           hits.successorHandover += 1;
           break;
 
-        case 'hello_refused_peer':
-          assert(prev.attachedCore === '' && prev.reservedSecret === 0 && cur.lastActor === 'rogue',
-            `${tp}[${i}]: bad hello_refused_peer`);
-          assert(cur.attachedCore === '' && sameSet(cur.termKnown, prev.termKnown),
-            `${tp}[${i}]: refused_peer mutated state`);
-          break;
-
         case 'hello_welcome':
-          assert(prev.attachedCore === '' && prev.reservedSecret === 0, `${tp}[${i}]: welcome when attached or reserved`);
+          assert(prev.attachedCore === '' && prev.reservedSecret === 0 && cur.lastActor !== 'rogue',
+            `${tp}[${i}]: welcome when attached, reserved, or rogue`);
           assert(cur.attachedCore === cur.lastActor, `${tp}[${i}]: attachedCore mismatch on welcome`);
           assert(sameSet(cur.termKnown, prev.termKnown), `${tp}[${i}]: welcome lost terminal identity`);
           break;
@@ -224,42 +230,50 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
     reconnectedEpoch2Plus: 0,
     staleFinishedDropped: 0,
     validFinishedDelivered: 0,
-    tokenDisarmedOnDisconnectOrBump: 0,
-    mergeConfirmed: 0,
-    spentTokenRefused: 0,
+    fixOffersRevokedOnDetach: 0,
+    admitFixOk: 0,
+    staleOrSpentAdmitRefused: 0,
+    uiPreviewDisarmedOnDisconnectOrBump: 0,
   };
   let totalSteps = 0;
 
   for (const tp of tracePaths) {
     const states = loadItfTrace(tp);
     const s0 = states[0];
-    assert(s0.lastEvent === 'init' && !s0.connected && s0.serial === 0 && !s0.armedToken.active,
+    assert(s0.lastEvent === 'init' && !s0.connected && s0.serial === 0 && s0.mount === 1 && !s0.uiArmedPreview.active,
       `${tp}: bad init`);
 
     for (let i = 0; i < states.length; i += 1) {
       const cur = states[i];
 
       // Independent invariants at every step
-      assert(cur.serial >= 0 && (!cur.connected || cur.serial >= 1), `${tp}[${i}]: bad serial`);
+      assert(cur.serial >= 0 && cur.mount >= 1 && (!cur.connected || cur.serial >= 1), `${tp}[${i}]: bad serial/mount`);
       for (const s of cur.satisfiedReqs) {
         assert(s.reqEpoch === s.finEpoch, `${tp}[${i}]: stale Finished_Event satisfied request!`);
       }
       if (!cur.connected) {
         assert(cur.winPending.length === 0 && cur.coreFollowing.length === 0,
           `${tp}[${i}]: disconnected with non-empty pending/following`);
-        assert(!cur.armedToken.active, `${tp}[${i}]: armed merge_token survived disconnect`);
+        assert(cur.fixOffers.length === 0, `${tp}[${i}]: connection-bound link.fix_offers survived core_detach_window`);
+        assert(!cur.uiArmedPreview.active, `${tp}[${i}]: UI armed preview survived disconnect`);
       } else {
         for (const r of cur.winPending) assert(r.epoch === cur.serial, `${tp}[${i}]: stale winPending epoch`);
         for (const r of cur.coreFollowing) assert(r.epoch === cur.serial, `${tp}[${i}]: stale coreFollowing epoch`);
-        if (cur.armedToken.active) {
-          assert(cur.armedToken.epoch === cur.serial, `${tp}[${i}]: armed token epoch mismatch`);
-          assert(cur.armedToken.version === cur.stateVersion, `${tp}[${i}]: armed token version mismatch`);
-          assert(!cur.spentTokens.includes(cur.armedToken.tokenId), `${tp}[${i}]: armed token already spent`);
+        for (const o of cur.fixOffers) {
+          assert(o.mount === cur.mount && o.serial === cur.serial && o.watch === cur.watch && o.capture === cur.capture,
+            `${tp}[${i}]: stale fix_offer ${o.tokenId} in link.fix_offers`);
+          assert(!cur.spentAdmitTokens.includes(o.tokenId), `${tp}[${i}]: spent admit_token still in link.fix_offers`);
+        }
+        if (cur.uiArmedPreview.active) {
+          assert(cur.uiArmedPreview.epoch === cur.serial, `${tp}[${i}]: UI preview epoch mismatch`);
+          assert(cur.uiArmedPreview.version === cur.stateVersion, `${tp}[${i}]: UI preview version mismatch`);
         }
       }
-      for (const m of cur.acceptedMerges) {
-        assert(m.armedEpoch === m.curEpoch && m.armedVersion === m.curVersion && cur.spentTokens.includes(m.tokenId),
-          `${tp}[${i}]: invalid accepted merge`);
+      for (const a of cur.admittedOffers) {
+        assert(a.offerMount === a.curMount && a.offerSerial === a.curSerial &&
+          a.offerWatch === a.curWatch && a.offerCapture === a.curCapture &&
+          cur.spentAdmitTokens.includes(a.tokenId),
+          `${tp}[${i}]: invalid admitted offer ${a.tokenId}`);
       }
 
       if (i === 0) continue;
@@ -268,21 +282,24 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
 
       // Monotonicity across every step
       assert(cur.serial >= prev.serial, `${tp}[${i}]: serial moved backwards`);
+      assert(cur.mount >= prev.mount, `${tp}[${i}]: atlas_fix_mount moved backwards`);
       assert(cur.stateVersion >= prev.stateVersion, `${tp}[${i}]: stateVersion moved backwards`);
-      for (const tid of prev.spentTokens) {
-        assert(cur.spentTokens.includes(tid), `${tp}[${i}]: spent token ${tid} un-spent!`);
+      for (const tid of prev.spentAdmitTokens) {
+        assert(cur.spentAdmitTokens.includes(tid), `${tp}[${i}]: spent admit_token ${tid} un-spent!`);
       }
 
       switch (cur.lastEvent) {
         case 'attach':
-          assert(!prev.connected && cur.connected && cur.serial === prev.serial + 1 && !cur.armedToken.active,
+          assert(!prev.connected && cur.connected && cur.serial === prev.serial + 1 && !cur.uiArmedPreview.active,
             `${tp}[${i}]: bad attach`);
           if (cur.serial >= 2) hits.reconnectedEpoch2Plus += 1;
           break;
         case 'disconnect':
-          assert(prev.connected && !cur.connected && cur.serial === prev.serial && !cur.armedToken.active,
+          assert(prev.connected && !cur.connected && cur.serial === prev.serial && cur.mount === prev.mount + 1 &&
+            cur.fixOffers.length === 0 && !cur.uiArmedPreview.active,
             `${tp}[${i}]: bad disconnect`);
-          if (prev.armedToken.active) hits.tokenDisarmedOnDisconnectOrBump += 1;
+          if (prev.fixOffers.length > 0) hits.fixOffersRevokedOnDetach += 1;
+          if (prev.uiArmedPreview.active) hits.uiPreviewDisarmedOnDisconnectOrBump += 1;
           break;
         case 'send_request':
           assert(prev.connected && cur.winPending.length === prev.winPending.length + 1, `${tp}[${i}]: bad send_request`);
@@ -301,23 +318,30 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
             `${tp}[${i}]: drop_stale_finished mutated pending/satisfied`);
           hits.staleFinishedDropped += 1;
           break;
-        case 'arm_token':
-          assert(prev.connected && !prev.armedToken.active && cur.armedToken.active, `${tp}[${i}]: bad arm_token`);
+        case 'register_fix_offer':
+          assert(prev.connected && cur.fixOffers.length === prev.fixOffers.length + 1,
+            `${tp}[${i}]: bad register_fix_offer`);
+          break;
+        case 'admit_fix_ok':
+          assert(prev.connected && cur.fixOffers.length === prev.fixOffers.length - 1 &&
+            cur.admittedOffers.length === prev.admittedOffers.length + 1 &&
+            cur.spentAdmitTokens.includes(cur.lastTokenId),
+            `${tp}[${i}]: bad admit_fix_ok`);
+          hits.admitFixOk += 1;
+          break;
+        case 'refuse_stale_admit':
+          assert(prev.connected && sameSet(cur.fixOffers, prev.fixOffers) &&
+            sameSet(cur.admittedOffers, prev.admittedOffers),
+            `${tp}[${i}]: refuse_stale_admit mutated offers/admitted`);
+          hits.staleOrSpentAdmitRefused += 1;
+          break;
+        case 'arm_ui_preview':
+          assert(prev.connected && !prev.uiArmedPreview.active && cur.uiArmedPreview.active,
+            `${tp}[${i}]: bad arm_ui_preview`);
           break;
         case 'state_bump':
-          assert(cur.stateVersion === prev.stateVersion + 1 && !cur.armedToken.active, `${tp}[${i}]: bad state_bump`);
-          if (prev.armedToken.active) hits.tokenDisarmedOnDisconnectOrBump += 1;
-          break;
-        case 'confirm_merge':
-          assert(prev.connected && prev.armedToken.active && !cur.armedToken.active, `${tp}[${i}]: bad confirm_merge`);
-          assert(cur.acceptedMerges.length === prev.acceptedMerges.length + 1, `${tp}[${i}]: merge not recorded`);
-          assert(cur.spentTokens.includes(prev.armedToken.tokenId), `${tp}[${i}]: token not marked spent`);
-          hits.mergeConfirmed += 1;
-          break;
-        case 'refuse_spent_token':
-          assert(sameSet(cur.acceptedMerges, prev.acceptedMerges) && cur.stateVersion === prev.stateVersion,
-            `${tp}[${i}]: refuse_spent_token mutated state`);
-          hits.spentTokenRefused += 1;
+          assert(cur.stateVersion === prev.stateVersion + 1 && !cur.uiArmedPreview.active, `${tp}[${i}]: bad state_bump`);
+          if (prev.uiArmedPreview.active) hits.uiPreviewDisarmedOnDisconnectOrBump += 1;
           break;
         default:
           throw new Error(`${tp}[${i}]: unexpected reconnect event ${cur.lastEvent}`);
@@ -337,10 +361,10 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
 export function replayRecoverableUndoTraces(tracePaths) {
   const hits = {
     lateFailureHaltedWithUntouchedLaterGroup: 0,
+    crashAfterDiskRestoreBeforeHeld: 0,
     crashMidUndoAndResumed: 0,
     heldCrashFinalizedWithoutReinstall: 0,
     spentPinRefusedAfterRestore: 0,
-    doubleUndoRefused: 0,
     allGroupsReleased: 0,
   };
   let totalSteps = 0;
@@ -349,6 +373,11 @@ export function replayRecoverableUndoTraces(tracePaths) {
     const states = loadItfTrace(tp);
     const s0 = states[0];
     assert(s0.lastEvent === 'init' && !s0.crashed && !s0.batchActive, `${tp}: bad init`);
+    for (const g of [1, 2, 3]) {
+      const gs = s0.groups.get(g);
+      assert(gs.phase === 'Available' && gs.diskBytes === 'after' && gs.pinStatus === 'Applied' && gs.applyCount === 1,
+        `${tp}: bad init group ${g}`);
+    }
 
     let crashedWhileHeldGroup = 0;
     let resumedHeldGroup = 0;
@@ -359,21 +388,24 @@ export function replayRecoverableUndoTraces(tracePaths) {
       // Independent invariants at every step
       for (const g of [1, 2, 3]) {
         const gs = cur.groups.get(g);
-        const ps = cur.pins.get(g);
         assert(gs.undoCount >= 0 && gs.undoCount <= 1, `${tp}[${i}]: group ${g} double-undone (${gs.undoCount})`);
         assert((gs.phase === 'Released') === (gs.undoCount === 1), `${tp}[${i}]: group ${g} phase/undoCount mismatch`);
-        if (gs.phase === 'Available') assert(gs.diskBytes === 'after', `${tp}[${i}]: Available group ${g} has wrong bytes`);
+        assert(gs.applyCount === 1, `${tp}[${i}]: group ${g} approval pin re-applied (${gs.applyCount})`);
+        if (gs.phase === 'Available') {
+          assert(gs.diskBytes === 'after' && gs.pinStatus === 'Applied',
+            `${tp}[${i}]: Available group ${g} bad bytes/pin (${gs.diskBytes}/${gs.pinStatus})`);
+        } else {
+          assert(gs.pinStatus === 'Spent', `${tp}[${i}]: group ${g} in ${gs.phase} revived pinStatus=${gs.pinStatus}`);
+        }
         if (gs.phase === 'Held' || gs.phase === 'Released') {
           assert(gs.diskBytes === 'before', `${tp}[${i}]: ${gs.phase} group ${g} did not restore bytes`);
         }
-        assert(ps.spent === true && ps.revived === false,
-          `${tp}[${i}]: spent approval pin for group ${g} was revived!`);
       }
       if (cur.batchHalted && cur.haltedAt > 0) {
         for (const k of [1, 2, 3]) {
           if (k > cur.haltedAt) {
             const ks = cur.groups.get(k);
-            assert(ks.phase === 'Available' && ks.diskBytes === 'after' && ks.undoCount === 0,
+            assert(ks.phase === 'Available' && ks.diskBytes === 'after' && ks.pinStatus === 'Applied' && ks.undoCount === 0,
               `${tp}[${i}]: later group ${k} touched after late failure on group ${cur.haltedAt}`);
           }
         }
@@ -386,13 +418,16 @@ export function replayRecoverableUndoTraces(tracePaths) {
       totalSteps += 1;
       const prev = states[i - 1];
 
-      // Phase monotonicity: Released is absorbing; Held never regresses to Restoring/Available
+      // Phase & pin monotonicity: Released is absorbing; Spent is absorbing; Held never regresses
       for (const g of [1, 2, 3]) {
         const p = prev.groups.get(g);
         const c = cur.groups.get(g);
         const rank = { Available: 0, Restoring: 1, Held: 2, Released: 3 };
         assert(rank[c.phase] >= rank[p.phase], `${tp}[${i}]: group ${g} phase regressed ${p.phase} -> ${c.phase}`);
         assert(c.undoCount >= p.undoCount, `${tp}[${i}]: group ${g} undoCount decreased`);
+        if (p.pinStatus === 'Spent') {
+          assert(c.pinStatus === 'Spent', `${tp}[${i}]: group ${g} pinStatus revived Spent -> ${c.pinStatus}`);
+        }
       }
 
       switch (cur.lastEvent) {
@@ -401,13 +436,27 @@ export function replayRecoverableUndoTraces(tracePaths) {
           break;
         case 'begin_restore':
           assert(prev.groups.get(cur.lastGroup).phase === 'Available' &&
-            cur.groups.get(cur.lastGroup).phase === 'Restoring', `${tp}[${i}]: bad begin_restore`);
+            prev.groups.get(cur.lastGroup).pinStatus === 'Applied' &&
+            cur.groups.get(cur.lastGroup).phase === 'Restoring' &&
+            cur.groups.get(cur.lastGroup).pinStatus === 'Spent',
+            `${tp}[${i}]: bad begin_restore`);
           break;
-        case 'hold_receipt':
+        case 'restore_disk_bytes':
           assert(prev.groups.get(cur.lastGroup).phase === 'Restoring' &&
-            cur.groups.get(cur.lastGroup).phase === 'Held' &&
-            cur.groups.get(cur.lastGroup).diskBytes === 'before', `${tp}[${i}]: bad hold_receipt`);
+            prev.groups.get(cur.lastGroup).diskBytes === 'after' &&
+            cur.groups.get(cur.lastGroup).phase === 'Restoring' &&
+            cur.groups.get(cur.lastGroup).diskBytes === 'before' &&
+            cur.groups.get(cur.lastGroup).pinStatus === 'Spent',
+            `${tp}[${i}]: bad restore_disk_bytes`);
           assert(cur.lastGroup !== resumedHeldGroup, `${tp}[${i}]: Held group re-installed after crash resume!`);
+          break;
+        case 'commit_held_receipt':
+          assert(prev.groups.get(cur.lastGroup).phase === 'Restoring' &&
+            prev.groups.get(cur.lastGroup).diskBytes === 'before' &&
+            cur.groups.get(cur.lastGroup).phase === 'Held' &&
+            cur.groups.get(cur.lastGroup).diskBytes === 'before',
+            `${tp}[${i}]: bad commit_held_receipt`);
+          assert(cur.lastGroup !== resumedHeldGroup, `${tp}[${i}]: Held group re-committed after crash resume!`);
           break;
         case 'late_failure_stop':
           assert(!cur.batchActive && cur.batchHalted && cur.haltedAt === cur.lastGroup, `${tp}[${i}]: bad late_failure_stop`);
@@ -425,6 +474,9 @@ export function replayRecoverableUndoTraces(tracePaths) {
         case 'crash':
           assert(!prev.crashed && cur.crashed && sameMap(cur.groups, prev.groups), `${tp}[${i}]: crash altered durable groups`);
           crashedWhileHeldGroup = [1, 2, 3].find((g) => cur.groups.get(g).phase === 'Held') ?? 0;
+          if ([1, 2, 3].some((g) => cur.groups.get(g).phase === 'Restoring' && cur.groups.get(g).diskBytes === 'before')) {
+            hits.crashAfterDiskRestoreBeforeHeld += 1;
+          }
           break;
         case 'restart_resume':
           assert(prev.crashed && !cur.crashed && sameMap(cur.groups, prev.groups), `${tp}[${i}]: restart altered durable groups`);
@@ -435,14 +487,11 @@ export function replayRecoverableUndoTraces(tracePaths) {
           }
           break;
         case 'refuse_spent_pin':
-          assert(prev.groups.get(cur.lastGroup).diskBytes === 'before' && sameMap(cur.groups, prev.groups) &&
-            sameMap(cur.pins, prev.pins), `${tp}[${i}]: refuse_spent_pin mutated state`);
+          assert(prev.groups.get(cur.lastGroup).diskBytes === 'before' &&
+            prev.groups.get(cur.lastGroup).pinStatus === 'Spent' &&
+            sameMap(cur.groups, prev.groups),
+            `${tp}[${i}]: refuse_spent_pin mutated state`);
           hits.spentPinRefusedAfterRestore += 1;
-          break;
-        case 'refuse_double_undo':
-          assert(prev.groups.get(cur.lastGroup).phase === 'Released' && sameMap(cur.groups, prev.groups),
-            `${tp}[${i}]: refuse_double_undo mutated state`);
-          hits.doubleUndoRefused += 1;
           break;
         default:
           throw new Error(`${tp}[${i}]: unexpected undo event ${cur.lastEvent}`);
@@ -455,6 +504,3 @@ export function replayRecoverableUndoTraces(tracePaths) {
   }
   return { traces: tracePaths.length, steps: totalSteps, hits };
 }
-
-// Keep unused helper referenced cleanly if needed by future specs
-void hasObj;

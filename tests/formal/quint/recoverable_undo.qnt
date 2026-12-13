@@ -1,10 +1,16 @@
 // Aspect-scoped protocol spec for Deckhand's serial recoverable Undo change-groups,
-// stop-on-first-late-failure, crash-restart resume, and spent approval pin non-revival.
+// non-atomic disk-restore vs Held-receipt crash window, stop-on-first-late-failure,
+// crash-restart resume, and real approval-pin lifecycle (Applied -> Spent on Undo,
+// never revived even when original bytes are restored on disk).
 //
 // Modeled from:
 //   - src/core/ledger.odin                  (Available -> Restoring -> Held -> Released,
-//                                            ledger_execute_group, apply_ledger_undo serial stop)
-//   - src/core/atlas_case_sources_test.odin (restored original bytes never revive spent approval pin)
+//                                            ledger_execute_group lines 3412-3456:
+//                                            publish Restoring -> restore disk bytes ->
+//                                            publish Held -> publish Released;
+//                                            apply_ledger_undo serial stop-on-first-error)
+//   - src/core/pending_proposals.odin       (proposal_patch_attempt / proposal_patch_receipt:
+//                                            spent approval pin never revived by restored bytes)
 
 module recoverable_undo {
   val GROUPS: Set[int] = Set(1, 2, 3)
@@ -12,14 +18,13 @@ module recoverable_undo {
   type GroupState = {
     phase: str,       // "Available" | "Restoring" | "Held" | "Released"
     diskBytes: str,   // "after" (applied change) | "before" (restored original bytes)
+    pinStatus: str,   // "Applied" -> "Spent" once Undo begins (NEVER revived on restore)
+    applyCount: int,  // total times approval pin applied (starts 1, must never become > 1)
     undoCount: int,   // total times finalized/released (must never exceed 1)
   }
 
-  type PinState = { spent: bool, revived: bool }
-
   type UndoState = {
     groups: int -> GroupState,
-    pins: int -> PinState,
     batchActive: bool,
     batchCursor: int,
     batchHalted: bool,
@@ -39,10 +44,20 @@ module recoverable_undo {
 
   action init = all {
     st' = {
-      groups: GROUPS.mapBy(_ => { phase: "Available", diskBytes: "after", undoCount: 0 }),
-      pins: GROUPS.mapBy(_ => { spent: true, revived: false }),
-      batchActive: false, batchCursor: 1, batchHalted: false, haltedAt: 0,
-      crashed: false, lastEvent: "init", lastGroup: 0,
+      groups: GROUPS.mapBy(_ => {
+        phase: "Available",
+        diskBytes: "after",
+        pinStatus: "Applied",
+        applyCount: 1,
+        undoCount: 0,
+      }),
+      batchActive: false,
+      batchCursor: 1,
+      batchHalted: false,
+      haltedAt: 0,
+      crashed: false,
+      lastEvent: "init",
+      lastGroup: 0,
     },
   }
 
@@ -52,34 +67,60 @@ module recoverable_undo {
     not(st.batchActive),
     earliestPending(st.groups) <= 3,
     st' = {
-      ...st, batchActive: true, batchCursor: earliestPending(st.groups),
-      batchHalted: false, haltedAt: 0,
-      lastEvent: "start_batch", lastGroup: earliestPending(st.groups),
+      ...st,
+      batchActive: true,
+      batchCursor: earliestPending(st.groups),
+      batchHalted: false,
+      haltedAt: 0,
+      lastEvent: "start_batch",
+      lastGroup: earliestPending(st.groups),
     },
   }
 
-  // Phase 1: Persist durable Restoring phase BEFORE modifying target files on disk.
+  // Phase 1 (ledger.odin:3416): Persist durable Restoring phase BEFORE touching target files.
+  // Transitions the group's approval pin from "Applied" -> "Spent".
   action beginRestore(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),
     st.groups.get(g).phase == "Available",
+    val cur = st.groups.get(g)
     st' = {
       ...st,
-      groups: st.groups.set(g, { ...st.groups.get(g), phase: "Restoring" }),
-      lastEvent: "begin_restore", lastGroup: g,
+      groups: st.groups.set(g, { ...cur, phase: "Restoring", pinStatus: "Spent" }),
+      lastEvent: "begin_restore",
+      lastGroup: g,
     },
   }
 
-  // Phase 2: Restore original bytes on disk and persist terminal Held receipt.
-  // Restoring original bytes NEVER revives the spent approval pin.
-  action restoreBytesAndHold(g: int): bool = all {
+  // Phase 2a (ledger.odin:3422-3430): Restore original bytes on disk while phase is STILL
+  // "Restoring" (non-atomic window before durable Held receipt: crashProcess can strike here!).
+  // Restoring "before" bytes NEVER revives the spent approval pin.
+  action restoreDiskBytes(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),
     st.groups.get(g).phase == "Restoring",
+    st.groups.get(g).diskBytes == "after",
+    val cur = st.groups.get(g)
     st' = {
       ...st,
-      groups: st.groups.set(g, { ...st.groups.get(g), phase: "Held", diskBytes: "before" }),
-      lastEvent: "hold_receipt", lastGroup: g,
+      groups: st.groups.set(g, { ...cur, diskBytes: "before", pinStatus: "Spent" }),
+      lastEvent: "restore_disk_bytes",
+      lastGroup: g,
+    },
+  }
+
+  // Phase 2b (ledger.odin:3436-3438): Confirm restored target bytes and durably persist Held receipt.
+  action commitHeldReceipt(g: int): bool = all {
+    not(st.crashed), st.batchActive, not(st.batchHalted),
+    g == st.batchCursor, g.in(GROUPS),
+    st.groups.get(g).phase == "Restoring",
+    st.groups.get(g).diskBytes == "before",
+    val cur = st.groups.get(g)
+    st' = {
+      ...st,
+      groups: st.groups.set(g, { ...cur, phase: "Held" }),
+      lastEvent: "commit_held_receipt",
+      lastGroup: g,
     },
   }
 
@@ -89,12 +130,17 @@ module recoverable_undo {
     g == st.batchCursor, g.in(GROUPS),
     st.groups.get(g).phase.in(Set("Restoring", "Held")),
     st' = {
-      ...st, batchActive: false, batchCursor: g, batchHalted: true, haltedAt: g,
-      lastEvent: "late_failure_stop", lastGroup: g,
+      ...st,
+      batchActive: false,
+      batchCursor: g,
+      batchHalted: true,
+      haltedAt: g,
+      lastEvent: "late_failure_stop",
+      lastGroup: g,
     },
   }
 
-  // Phase 3: Finalize Held -> Released (single-finalization, advances serial cursor).
+  // Phase 3 (ledger.odin:3449): Finalize Held -> Released (single-finalization, advances serial cursor).
   action finalizeRelease(g: int): bool = all {
     not(st.crashed), st.batchActive, not(st.batchHalted),
     g == st.batchCursor, g.in(GROUPS),
@@ -103,45 +149,58 @@ module recoverable_undo {
     st' = {
       ...st,
       groups: st.groups.set(g, { ...cur, phase: "Released", undoCount: cur.undoCount + 1 }),
-      batchActive: g < 3, batchCursor: g + 1,
-      lastEvent: "finalize_release", lastGroup: g,
+      batchActive: g < 3,
+      batchCursor: g + 1,
+      lastEvent: "finalize_release",
+      lastGroup: g,
     },
   }
 
-  // Process crash mid-Restoring or mid-Held: durable ledger state survives on disk.
+  // Process crash mid-Restoring (before OR after restoreDiskBytes!) or mid-Held:
+  // durable ledger state & on-disk bytes survive on disk.
   action crashProcess: bool = all {
     not(st.crashed),
     GROUPS.exists(g => st.groups.get(g).phase.in(Set("Restoring", "Held"))),
     st' = {
-      ...st, batchActive: false, batchHalted: false, haltedAt: 0, crashed: true,
-      lastEvent: "crash", lastGroup: earliestPending(st.groups),
+      ...st,
+      batchActive: false,
+      batchHalted: false,
+      haltedAt: 0,
+      crashed: true,
+      lastEvent: "crash",
+      lastGroup: earliestPending(st.groups),
     },
   }
 
-  // Cold restart resumes from durable phase: Restoring retries safely, Held only finalizes.
+  // Cold restart resumes from durable phase: Restoring finishes from disk state, Held only finalizes.
   action restartAndResume: bool = all {
     st.crashed,
     st' = {
-      ...st, crashed: false,
+      ...st,
+      crashed: false,
       batchActive: earliestPending(st.groups) <= 3,
       batchCursor: earliestPending(st.groups),
-      lastEvent: "restart_resume", lastGroup: earliestPending(st.groups),
+      lastEvent: "restart_resume",
+      lastGroup: earliestPending(st.groups),
     },
   }
 
-  // Replay attempt of a spent approval pin after restoring original bytes is always refused.
-  action attemptReplaySpentPin(g: int): bool = all {
+  // Attempting to re-apply the old approval pin once disk bytes are restored to "before":
+  // refused when pinStatus == "Spent"; would dangerously re-apply if the pin had been revived!
+  action attemptReapplyWithPin(g: int): bool = all {
     not(st.crashed), g.in(GROUPS),
     st.groups.get(g).diskBytes == "before",
-    st.pins.get(g).spent,
-    st' = { ...st, lastEvent: "refuse_spent_pin", lastGroup: g },
-  }
-
-  // Second Undo attempt on an already-Released group is always refused (no double-undo).
-  action attemptDoubleUndo(g: int): bool = all {
-    not(st.crashed), g.in(GROUPS),
-    st.groups.get(g).phase == "Released",
-    st' = { ...st, lastEvent: "refuse_double_undo", lastGroup: g },
+    val cur = st.groups.get(g)
+    st' = if (cur.pinStatus == "Spent") {
+      { ...st, lastEvent: "refuse_spent_pin", lastGroup: g }
+    } else {
+      {
+        ...st,
+        groups: st.groups.set(g, { ...cur, diskBytes: "after", applyCount: cur.applyCount + 1 }),
+        lastEvent: "revived_pin_reapplied",
+        lastGroup: g,
+      }
+    },
   }
 
   action step = any {
@@ -149,7 +208,9 @@ module recoverable_undo {
     nondet g = oneOf(GROUPS)
     beginRestore(g),
     nondet g = oneOf(GROUPS)
-    restoreBytesAndHold(g),
+    restoreDiskBytes(g),
+    nondet g = oneOf(GROUPS)
+    commitHeldReceipt(g),
     nondet g = oneOf(GROUPS)
     lateFailureStop(g),
     nondet g = oneOf(GROUPS)
@@ -157,9 +218,7 @@ module recoverable_undo {
     crashProcess,
     restartAndResume,
     nondet g = oneOf(GROUPS)
-    attemptReplaySpentPin(g),
-    nondet g = oneOf(GROUPS)
-    attemptDoubleUndo(g),
+    attemptReapplyWithPin(g),
   }
 
   // Safety 1: Completed independent groups are NEVER double-undone.
@@ -168,7 +227,7 @@ module recoverable_undo {
     gs.undoCount <= 1 and ((gs.phase == "Released") == (gs.undoCount == 1))
   )
 
-  // Safety 2: Phase and on-disk bytes remain consistent across crashes and restarts.
+  // Safety 2: Phase and on-disk bytes remain consistent across non-atomic disk restore, crashes, and restarts.
   val inv_phase_disk_consistent = GROUPS.forall(g =>
     val gs = st.groups.get(g)
     and {
@@ -184,13 +243,20 @@ module recoverable_undo {
       k > st.haltedAt implies (
         st.groups.get(k).phase == "Available" and
         st.groups.get(k).diskBytes == "after" and
+        st.groups.get(k).pinStatus == "Applied" and
         st.groups.get(k).undoCount == 0
       )
     )
 
-  // Safety 4: Restoring original bytes NEVER revives a spent approval pin.
+  // Safety 4: Approval pin transitions Applied -> Spent once Undo starts and is NEVER revived
+  // (even when original bytes return to disk), so applyCount never exceeds 1.
   val inv_spent_pin_never_revived = GROUPS.forall(g =>
-    st.pins.get(g).spent and not(st.pins.get(g).revived)
+    val gs = st.groups.get(g)
+    and {
+      gs.applyCount == 1,
+      (gs.phase == "Available") implies (gs.pinStatus == "Applied"),
+      (gs.phase != "Available" or gs.diskBytes == "before") implies (gs.pinStatus == "Spent"),
+    }
   )
 
   // Safety 5: Strict serial order across independent groups.
@@ -210,6 +276,9 @@ module recoverable_undo {
 
   // Reachability witnesses
   val obs_late_failure_stop = st.lastEvent == "late_failure_stop" and st.haltedAt < 3
+  val obs_crash_after_disk_before_held = st.lastEvent == "crash" and GROUPS.exists(g =>
+    st.groups.get(g).phase == "Restoring" and st.groups.get(g).diskBytes == "before"
+  )
   val obs_crash_resume_completed = st.lastEvent == "restart_resume"
   val obs_spent_pin_refused = st.lastEvent == "refuse_spent_pin"
 }

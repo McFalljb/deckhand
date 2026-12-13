@@ -20,49 +20,29 @@
  */
 
 import { init } from 'z3-solver';
+import { extractAuthorityAndMergeBindings } from './odin_bind.mjs';
 
 const QUERY_TIMEOUT_MS = 5000;
 
-// Exact enum indices from src/core/commands.odin:1061
-const CALLER_KIND = {
-  None: 0,
-  Internal: 1,
-  UI: 2,
-  Script: 3,
-  Control: 4,
-  Panel: 5,
-  App: 6,
-  Tab_Host: 7,
-  Mod: 8,
-};
-
-// Exact enum indices from src/core/command_table.odin:10
-const COMMAND_WHO = {
-  Anyone: 0,
-  Query: 1,
-  User: 2,
-  Report: 3,
-  Bridge: 4,
-  Internal: 5,
-  Own_Session: 6,
-  User_Control: 7,
-  Claude: 8,
-  User_Here: 9,
-};
-
-// Exact Safety_Dial strictness ordering (src/core/safety_dial.odin:17)
+// Safety_Dial strictness ordering (Strict < Balanced < Free for monotonicity proof)
 const SAFETY_DIAL = {
   Strict: 0,
   Balanced: 1,
   Free: 2,
 };
 
-const LOOP_MERGE_PROBE_TTL = 15 * 60; // 900s (src/core/loop_phone_merge.odin:42)
-const LOOP_MERGE_LINES_MAX = 400;     // (src/core/loop_findings.odin:51)
-const POLICY_CHECK_MIN_SESSIONS = 20; // (src/core/policy_check.odin:44)
-
-export async function runAuthorityAndMergeProofs() {
+export async function runAuthorityAndMergeProofs(overrides = {}) {
   const t0 = performance.now();
+  // Bind directly to real Odin production constants, enums, WEB_USER_HERE_OK, WEB_REFUSED & guards.
+  const bind = extractAuthorityAndMergeBindings(overrides);
+  const CALLER_KIND = bind.callerKind;
+  const COMMAND_WHO = bind.commandWho;
+  const LOOP_MERGE_PROBE_TTL = bind.loopMergeProbeTtl;
+  const LOOP_MERGE_LINES_MAX = bind.loopMergeLinesMax;
+  const POLICY_CHECK_MIN_SESSIONS = bind.policyCheckMinSessions;
+  const WEB_USER_HERE_OK = bind.webUserHereOk;
+  const WEB_REFUSED = bind.webRefused;
+
   const { Context } = await init();
   const z3 = new Context('authority_merge');
   const { Solver, Int, Bool, BitVec, And, Or, Not, Implies } = z3;
@@ -115,7 +95,7 @@ export async function runAuthorityAndMergeProofs() {
     const winLinkHub = Bool.const(`${prefix}_win_link_hub`);
     const winLinkWeb = Bool.const(`${prefix}_win_link_web`);
     const domain = And(
-      kind.ge(0), kind.le(8),
+      kind.ge(0), kind.le(bind.callerKindMax),
       tabId.ge(0),
       jobRun.ge(0),
     );
@@ -130,6 +110,13 @@ export async function runAuthorityAndMergeProofs() {
   function whoAllows(kind, who) {
     if (who === COMMAND_WHO.User || who === COMMAND_WHO.User_Here) {
       return Or(kind.eq(CALLER_KIND.UI), kind.eq(CALLER_KIND.Internal));
+    }
+    if (who === COMMAND_WHO.Own_Session) {
+      return And(
+        Not(kind.eq(CALLER_KIND.None)),
+        Not(kind.eq(CALLER_KIND.Tab_Host)),
+        Not(kind.eq(CALLER_KIND.App)),
+      );
     }
     throw new Error(`Unsupported who=${who}`);
   }
@@ -167,11 +154,39 @@ export async function runAuthorityAndMergeProofs() {
     );
   }
 
-  // Exact: src/core/commands.odin:1277-1278 for .User_Here commands (e.g. set_safety_dial, atlas_fix_session_open)
-  function callerMayUserHere(c, opts = {}) {
-    const baseWho = whoAllows(c.kind, COMMAND_WHO.User_Here);
-    const hubGuard = opts.dropHubGuard ? Bool.val(true) : Not(c.fromHub);
-    const webGuard = opts.dropWebGuard ? Bool.val(true) : Not(c.fromWeb);
+  // Exact: src/core/commands.odin:1096-1115 & 1264-1278 (web_may_run + caller_may)
+  // Command IDs are indexed directly from the Odin-extracted WEB_USER_HERE_OK and WEB_REFUSED arrays:
+  //   0 .. WEB_USER_HERE_OK.length - 1                     => WEB_USER_HERE_OK commands (.User_Here)
+  //   WEB_USER_HERE_OK.length .. + WEB_REFUSED.length - 1  => WEB_REFUSED commands
+  //   >= WEB_USER_HERE_OK.length + WEB_REFUSED.length      => arbitrary other commands
+  const WEB_OK_IDS = WEB_USER_HERE_OK.map((_, idx) => idx);
+  const WEB_REFUSED_OFFSET = WEB_USER_HERE_OK.length;
+  const WEB_REFUSED_IDS = WEB_REFUSED.map((_, idx) => WEB_REFUSED_OFFSET + idx);
+
+  function inIdList(cmdId, ids) {
+    if (ids.length === 0) return Bool.val(false);
+    return Or(...ids.map((id) => cmdId.eq(id)));
+  }
+
+  function webMayRun(cmdId, who, opts = {}) {
+    const isRefused = inIdList(cmdId, WEB_REFUSED_IDS);
+    const isUserHereOk = inIdList(cmdId, WEB_OK_IDS);
+    const refusedGuard = opts.dropWebRefusedGuard ? Bool.val(true) : Not(isRefused);
+    if (who === COMMAND_WHO.User_Here) {
+      const allowlistGuard = opts.dropWebUserHereGuard ? Bool.val(true) : isUserHereOk;
+      return And(refusedGuard, allowlistGuard);
+    }
+    return refusedGuard;
+  }
+
+  function callerMayCommand(c, cmdId, who, opts = {}) {
+    const baseWho = whoAllows(c.kind, who);
+    const hubGuard = who === COMMAND_WHO.User_Here
+      ? (opts.dropHubGuard ? Bool.val(true) : Not(c.fromHub))
+      : Bool.val(true);
+    const webGuard = opts.dropWebGuard
+      ? Bool.val(true)
+      : Implies(c.fromWeb, webMayRun(cmdId, who, opts));
     return And(
       Not(c.kind.eq(CALLER_KIND.None)),
       Not(c.kind.eq(CALLER_KIND.Tab_Host)),
@@ -179,6 +194,10 @@ export async function runAuthorityAndMergeProofs() {
       hubGuard,
       webGuard,
     );
+  }
+
+  function callerMayUserHere(c, cmdId, opts = {}) {
+    return callerMayCommand(c, cmdId, COMMAND_WHO.User_Here, opts);
   }
 
   // 1a. Non-owner / agent / mod / job / control / script / internal / bound-tab / claude can NEVER pass loop_owner_caller_ok
@@ -235,9 +254,12 @@ export async function runAuthorityAndMergeProofs() {
     ], 'mutant');
   }
 
-  // 1b. Atlas_Fix_Session_Preview{isolate = true} blocks ALL non-local, agent, mod, job, control, script, web, and remote-hub callers
+  // 1b. Atlas_Fix_Session_Preview{isolate = true}, .User_Here + WEB_USER_HERE_OK, and WEB_REFUSED
   {
     const c = makeCaller('fix_iso');
+    const cmdId = Int.const('cmd_id');
+    const cmdDomain = cmdId.ge(0);
+
     const nonLocalOrNonOwner = Or(
       And(Not(c.kind.eq(CALLER_KIND.UI)), Not(c.kind.eq(CALLER_KIND.Internal))),
       And(c.kind.eq(CALLER_KIND.UI), Or(c.fromHub, c.fromWeb)),
@@ -248,11 +270,50 @@ export async function runAuthorityAndMergeProofs() {
       callerMayFixPreviewIsolate(c),
     ]);
 
-    // Also prove remote hub / paired web UI cannot pass .User_Here commands
-    await expectUnsat('auth.user_here_blocks_hub_web_and_non_owners', [
+    // Paired web CAN invoke every WEB_USER_HERE_OK .User_Here command (show_no_session, set_sidebar_view, machine_connect)
+    for (let i = 0; i < WEB_USER_HERE_OK.length; i += 1) {
+      const name = WEB_USER_HERE_OK[i];
+      await expectSat(`auth.paired_web_allowed_user_here_ok_${name}`, [
+        c.domain,
+        cmdDomain,
+        c.kind.eq(CALLER_KIND.UI),
+        c.web,
+        Not(c.fromHub),
+        cmdId.eq(i),
+        callerMayUserHere(c, cmdId),
+      ]);
+    }
+
+    // Paired web CANNOT invoke ANY non-WEB_USER_HERE_OK .User_Here command
+    await expectUnsat('auth.paired_web_blocked_non_allowlisted_user_here', [
       c.domain,
-      nonLocalOrNonOwner,
-      callerMayUserHere(c),
+      cmdDomain,
+      c.fromWeb,
+      Not(inIdList(cmdId, WEB_OK_IDS)),
+      callerMayUserHere(c, cmdId),
+    ]);
+
+    // Paired web CANNOT invoke ANY WEB_REFUSED command (whether .User, .Own_Session, or .User_Here)
+    for (const who of [COMMAND_WHO.User, COMMAND_WHO.Own_Session, COMMAND_WHO.User_Here]) {
+      await expectUnsat(`auth.paired_web_blocked_web_refused_who_${who}`, [
+        c.domain,
+        cmdDomain,
+        c.fromWeb,
+        inIdList(cmdId, WEB_REFUSED_IDS),
+        callerMayCommand(c, cmdId, who),
+      ]);
+    }
+
+    // Remote hubs & non-owners CANNOT invoke ANY .User_Here command (not even WEB_USER_HERE_OK!)
+    const hubOrNonOwner = Or(
+      c.fromHub,
+      And(Not(c.kind.eq(CALLER_KIND.UI)), Not(c.kind.eq(CALLER_KIND.Internal))),
+    );
+    await expectUnsat('auth.hub_and_non_owners_blocked_all_user_here', [
+      c.domain,
+      cmdDomain,
+      hubOrNonOwner,
+      callerMayUserHere(c, cmdId),
     ]);
 
     // Positive witness: local Mac UI passes Atlas_Fix_Session_Preview{isolate=true}
@@ -275,6 +336,35 @@ export async function runAuthorityAndMergeProofs() {
       c.kind.eq(CALLER_KIND.UI),
       c.fromWeb,
       callerMayFixPreviewIsolate(c, { dropWebGuard: true }),
+    ], 'mutant');
+
+    await expectSat('mutant.user_here_drop_web_allowlist_allows_any_user_here', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.UI),
+      c.web,
+      Not(c.fromHub),
+      Not(inIdList(cmdId, WEB_OK_IDS)),
+      Not(inIdList(cmdId, WEB_REFUSED_IDS)),
+      callerMayUserHere(c, cmdId, { dropWebUserHereGuard: true }),
+    ], 'mutant');
+
+    await expectSat('mutant.web_drop_refused_list_allows_web_refused_user_cmd', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.UI),
+      c.web,
+      inIdList(cmdId, WEB_REFUSED_IDS),
+      callerMayCommand(c, cmdId, COMMAND_WHO.User, { dropWebRefusedGuard: true }),
+    ], 'mutant');
+
+    await expectSat('mutant.user_here_drop_hub_guard_allows_hub', [
+      c.domain,
+      cmdDomain,
+      c.kind.eq(CALLER_KIND.UI),
+      c.fromHub,
+      Not(c.fromWeb),
+      callerMayUserHere(c, cmdId, { dropHubGuard: true }),
     ], 'mutant');
 
     await expectSat('mutant.fix_isolate_drop_who_guard_allows_agent', [

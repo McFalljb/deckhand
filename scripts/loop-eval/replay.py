@@ -1116,6 +1116,21 @@ def unpack_facts(ver: int, bits: int) -> tuple | None:
     return fields
 
 
+def challenger_class(f: tuple | None) -> str | None:
+    if not f:
+        return None
+    source, outcome, _, _, coverage, mechanism, _ = f
+    if source not in ('Trusted_Tool_Event', 'Guard_Event', 'Validator_Event') or coverage == 'Missing_Result':
+        return None
+    if outcome in ('User_Cancel', 'Dev_Failure'):
+        return None
+    if outcome in ('Policy_Denial', 'Validation_Refusal', 'Runtime_Failure'):
+        return outcome.lower()
+    if mechanism in ('Batch_Write_Read', 'Repeated_Foreground_Poll'):
+        return mechanism.lower()
+    return 'clean' if outcome == 'Success' else None
+
+
 def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
     """One read snapshot. One episode per root/local day, regardless of retry count."""
     hi, off = ms(cutoff), tz_ms(cutoff)
@@ -1141,7 +1156,9 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
             AND (s.harness NOT IN ('pi','claude') OR s.tool_calls_ver < {TOOL_CALLS_SCHEMA_VER}) AND (
             EXISTS (SELECT 1 FROM tool_calls t WHERE t.source_id = s.source_id AND t.ts_ms >= ?1 AND t.ts_ms < ?2)
             OR EXISTS (SELECT 1 FROM session_stats st WHERE st.source_path = s.path
-            AND st.date_ts * 1000 >= ?1 AND st.date_ts * 1000 < ?2)))""", window).fetchone()
+            AND st.date_ts * 1000 >= ?1 AND st.date_ts * 1000 < ?2)))
+            OR EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2
+            AND NOT EXISTS (SELECT 1 FROM main.sources ms WHERE ms.source_id = tc.source_id))""", window).fetchone()
         rows = db.execute(f"""SELECT tc.fact_ver, tc.fact_bits, tc.op_id, tc.tool_id, {ROOT_SQL},
             tc.ts_ms, tc.dur_reliable, tc.duration_ms {source}""", window)
         for ver, bits, op, tool, root, ts, reliable, duration in rows:
@@ -1149,30 +1166,23 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
             key = (op, 0) if op else (0, tool)
             counts = strata.setdefault(key, [0, 0])  # unknown, clean
             f = unpack_facts(ver, bits)
-            if (not f or f[0] not in ('Trusted_Tool_Event', 'Guard_Event', 'Validator_Event')
-                    or f[4] == 'Missing_Result' or not root or not (op or tool)):
+            name = challenger_class(f) if root and (op or tool) else None
+            if name is None:
                 counts[0] += 1
                 unknown += 1
                 continue
-            _, outcome, _, _, coverage, mechanism, _ = f
-            if outcome in ('Policy_Denial', 'Validation_Refusal', 'Runtime_Failure'):
-                name = outcome.lower()
-            elif mechanism in ('Batch_Write_Read', 'Repeated_Foreground_Poll'):
-                name = mechanism.lower()
-            elif outcome == 'Success':
+            if name == 'clean':
                 counts[1] += 1
                 continue
-            else:
-                counts[0] += 1
-                unknown += 1
-                continue
             if name not in groups:
-                groups[name] = dict(keys=set(), episodes=set(), calls=0, duration=0, missing=0)
+                groups[name] = dict(keys=set(), tools=set(), episodes=set(), calls=0, duration=0, missing=0)
             g = groups[name]
             g['keys'].add(key)
+            if op > 0 and tool:
+                g['tools'].add(tool)
             g['episodes'].add((root, (ts + off) // DAY_MS))
             g['calls'] += 1
-            if coverage == 'Complete' and reliable == 1 and isinstance(duration, int) and 0 <= duration <= 7_200_000:
+            if f[4] == 'Complete' and reliable == 1 and isinstance(duration, int) and 0 <= duration <= 7_200_000:
                 g['duration'] += duration
             else:
                 g['missing'] += 1
@@ -1186,13 +1196,15 @@ def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
         days = len({d for r, d in g['episodes']})
         if episodes < 3 or roots < 2 or days < 2:
             continue
-        unseen = sum(strata[k][0] for k in g['keys'])
+        possible = g['keys'] | {(0, tool) for tool in g['tools']} | {(0, 0)}
+        unseen = sum(strata[k][0] for k in possible if k in strata)
         clean = sum(strata[k][1] for k in g['keys'])
-        partial = incomplete or unseen or g['missing']
+        counts_known = not incomplete and unseen == 0
         ranked.append(dict(mechanism=name, supporting_calls=g['calls'], supporting_episodes=episodes,
-                           distinct_roots=roots, distinct_days=days, counterexamples='unknown' if partial else clean,
+                           distinct_roots=roots, distinct_days=days, counterexamples=clean if counts_known else 'unknown',
                            unknown_observations=unseen, reliable_duration_ms=g['duration'], missing_timing=g['missing'],
-                           evidence_status='partial' if partial else 'observed', avoidability='unknown'))
+                           evidence_status='observed' if counts_known and not g['missing'] else 'partial',
+                           avoidability='unknown'))
     ranked.sort(key=lambda p: (-p['supporting_episodes'], -p['reliable_duration_ms'], p['mechanism']))
     partial = incomplete or unknown or any(g['missing'] for g in groups.values())
     status = 'unknown' if total == unknown else 'partial' if partial else 'observed'

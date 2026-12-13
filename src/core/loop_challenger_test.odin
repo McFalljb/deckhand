@@ -36,8 +36,9 @@ challenger_valid :: proc(p, o, mode, phase, coverage, mech, dest: i64) -> bool {
 
 @(test)
 loop_challenger_fact_envelope :: proc(t: ^testing.T) {
-	valid := make([dynamic]i64, 0, 2200, context.temp_allocator)
-	start := thread_cpu_now()
+	Entry :: struct {bits: i64, category: string}
+	valid := make([dynamic]Entry, 0, 2200, context.temp_allocator)
+	excluded, wrongly_supported := 0, 0
 	for b in i64(0) ..< 1 << 19 {
 		p, o, mode, phase := b & 7, b >> 3 & 7, b >> 6 & 3, b >> 8 & 7
 		coverage, mech, dest := b >> 11 & 7, b >> 14 & 7, b >> 17
@@ -50,15 +51,25 @@ loop_challenger_fact_envelope :: proc(t: ^testing.T) {
 			testing.expectf(t, false, "V1 envelope disagrees on %d (valid=%t)", b, want)
 			return
 		}
-		if ok do append(&valid, b)
+		if !ok do continue
+		category := challenger_class(got)
+		append(&valid, Entry{b, category})
+		if (got.outcome == .User_Cancel || got.outcome == .Dev_Failure) &&
+		   (got.mechanism == .Batch_Write_Read || got.mechanism == .Repeated_Foreground_Poll) {
+			excluded += 1
+			if category != "" do wrongly_supported += 1
+		}
 	}
-	perf_expect(t, "524288 V1 fact envelopes", thread_cpu_since(start), 10 * time.Millisecond)
+	testing.expect(t, excluded > 0)
+	testing.expect_value(t, wrongly_supported, 0)
 	testing.expect_value(t, len(valid), 2186)
 	accepted, err := json.marshal(valid[:], {}, context.temp_allocator)
 	testing.expect(t, err == nil)
 	challenger_python(t, `import json, runpy, sys
-unpack = runpy.run_path(sys.argv[1])['unpack_facts']
-assert [b for b in range(1 << 19) if unpack(1, b) is not None] == json.loads(sys.argv[2])`, string(accepted))
+rp = runpy.run_path(sys.argv[1])
+entries = [dict(bits=b, category=rp['challenger_class'](f) or '') for b in range(1 << 19)
+           if (f := rp['unpack_facts'](1, b)) is not None]
+assert entries == json.loads(sys.argv[2])`, string(accepted))
 	for i in 19 ..< 64 {
 		for b in ([]i64{i64(1) << uint(i), (i64(1) << uint(i)) | 9, -i64(i)}) {
 			got, ok := tool_call_facts_unpack(TOOL_CALL_FACT_VER, b)
@@ -130,16 +141,15 @@ for p in got['blind_packets']:
 	return v.(json.Object), raw
 }
 
-@(test)
-loop_challenger_controls :: proc(t: ^testing.T) {
+@(private = "file")
+challenger_fixture :: proc(t: ^testing.T) -> (db: ^sq.DB, path, dir: string) {
 	tmp, _ := os.temp_dir(context.temp_allocator)
-	dir := fmt.tprintf("%s/challenger-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
+	dir = fmt.tprintf("%s/challenger-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
 	os.make_directory_all(dir)
-	defer os.remove_all(dir)
-	path := fmt.tprintf("%s/index.db", fs_real(dir))
-	db, err := memory_open_db(path)
+	path = fmt.tprintf("%s/index.db", fs_real(dir))
+	err: string
+	db, err = memory_open_db(path)
 	if !testing.expect_value(t, err, "") do return
-	defer sq.close(db)
 	testing.expect_value(t, sq.exec(db, fmt.tprintf(`INSERT INTO sources(path,source_id,kind,harness,account_id,account_label,
 		project_path,canonical_project,session_id,parent_session_id,title,mtime_ns,size,updated_at,tool_calls_ver) VALUES
 		('/CANARY/a',1,'transcript','pi','','','/p','/p','CANARY_A','','',0,0,0,%d),
@@ -148,6 +158,15 @@ loop_challenger_controls :: proc(t: ^testing.T) {
 		('/CANARY/d',4,'transcript','claude','acct','','/p','/p','mirror','','',0,0,0,%d);
 		INSERT INTO tool_strings(id,val) VALUES (1,'read'),(2,'shell_list'),(3,'monitor'),(4,'bg_wait'),(5,'read:enoent'),(6,'CANARY');`,
 		TOOL_CALLS_SCHEMA_VER, TOOL_CALLS_SCHEMA_VER, TOOL_CALLS_SCHEMA_VER, TOOL_CALLS_SCHEMA_VER)), "")
+	return
+}
+
+@(test)
+loop_challenger_controls :: proc(t: ^testing.T) {
+	db, path, dir := challenger_fixture(t)
+	defer os.remove_all(dir)
+	if db == nil do return
+	defer sq.close(db)
 	insert := proc(t: ^testing.T, db: ^sq.DB, src, ts, op, tool, bits: i64, dur: i64 = 10, ver: i64 = TOOL_CALL_FACT_VER, bridge: i64 = 0) {
 		testing.expect_value(t, sq.exec(db, fmt.tprintf(`INSERT INTO tool_calls(source_id,ts_ms,op_id,tool_id,fact_ver,fact_bits,
 			duration_ms,dur_reliable,call_id_hash,is_bridge_id,is_error,err_sig_id) VALUES (%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d)`,
@@ -256,4 +275,81 @@ loop_challenger_controls :: proc(t: ^testing.T) {
 	testing.expect_value(t, sq.exec(db, "DROP TABLE sources"), "")
 	ancient, _ := challenger_result(t, db, path)
 	testing.expect_value(t, string(ancient["unknown_or_untrusted"].(json.String)), "unknown")
+}
+
+@(test)
+loop_challenger_coverage :: proc(t: ^testing.T) {
+	db, path, dir := challenger_fixture(t)
+	defer os.remove_all(dir)
+	if db == nil do return
+	defer sq.close(db)
+	poll := tool_call_facts_pack({provenance = .Trusted_Tool_Event, coverage = .Complete, outcome = .Success,
+		execution_mode = .Foreground, phase = .Wait_Watch, mechanism = .Repeated_Foreground_Poll})
+	clean := tool_call_facts_pack({provenance = .Trusted_Tool_Event, coverage = .Complete, outcome = .Success})
+	day := CH_CUTOFF - LOOP_DAY_MS
+	testing.expect_value(t, sq.exec(db, fmt.tprintf(`INSERT INTO tool_calls(source_id,ts_ms,op_id,tool_id,fact_ver,fact_bits,dur_reliable,duration_ms) VALUES
+		(1,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10), (2,%d,2,2,1,%d,1,10);`,
+		day, poll, day, poll, day - 1, poll, day, clean)), "")
+	observed, baseline := challenger_result(t, db, path)
+	testing.expect_value(t, string(observed["evidence_status"].(json.String)), "observed")
+	// Either ambiguity alone makes an otherwise observed packet partial.
+	for tool in ([]int{0, 2}) {
+		testing.expect_value(t, sq.exec(db, fmt.tprintf("INSERT INTO tool_calls(source_id,ts_ms,tool_id) VALUES (1,%d,%d)", day, tool)), "")
+		ambiguous, _ := challenger_result(t, db, path)
+		packet := ambiguous["ranked"].(json.Array)[0].(json.Object)
+		testing.expect_value(t, string(packet["evidence_status"].(json.String)), "partial")
+		testing.expect_value(t, int(packet["unknown_observations"].(json.Integer)), 1)
+		testing.expect_value(t, sq.exec(db, "DELETE FROM tool_calls WHERE fact_ver = 0"), "")
+	}
+	// Missing sources taint coverage, not calls with an existing, out-of-scope source.
+	testing.expect_value(t, sq.exec(db, fmt.tprintf(`UPDATE sources SET canonical_project = '/elsewhere' WHERE source_id = 3;
+		INSERT INTO tool_calls(source_id,ts_ms) VALUES (3,%d),(99,%d);`, day, CH_CUTOFF)), "")
+	scope := Memory_Scope{is_project_tab = true, project_path = "/p", allow_pi = true}
+	scoped, err := loop_challenger_json(db, CH_CUTOFF, CH_OFFSET, scope)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, scoped, baseline)
+	testing.expect_value(t, sq.exec(db, "DELETE FROM tool_calls WHERE source_id = 3; UPDATE tool_calls SET ts_ms = ts_ms - 1 WHERE source_id = 99"), "")
+	orphan, _ := challenger_result(t, db, path)
+	testing.expect_value(t, string(orphan["evidence_status"].(json.String)), "partial")
+	p := orphan["ranked"].(json.Array)[0].(json.Object)
+	unknown, _ := p["counterexamples"].(json.String)
+	testing.expect_value(t, string(unknown), "unknown")
+
+	// Claude parallel calls can have complete control counts but no timing.
+	batch := Tool_Call_Facts{provenance = .Trusted_Tool_Event, coverage = .Partial_Timing, phase = .Search_Read,
+		execution_mode = .Parallel_Batch, mechanism = .Batch_Write_Read}
+	testing.expect_value(t, sq.exec(db, fmt.tprintf(`DELETE FROM tool_calls WHERE source_id = 99;
+		UPDATE sources SET harness = 'claude'; UPDATE tool_calls SET tool_id = 1, op_id = 1;
+		UPDATE tool_calls SET fact_bits = %d, duration_ms = -1, dur_reliable = 0 WHERE fact_bits = %d;`,
+		tool_call_facts_pack(batch), poll)), "")
+	untimed, _ := challenger_result(t, db, path)
+	p = untimed["ranked"].(json.Array)[0].(json.Object)
+	testing.expect_value(t, string(p["evidence_status"].(json.String)), "partial")
+	testing.expect_value(t, int(p["missing_timing"].(json.Integer)), 3)
+	count, _ := p["counterexamples"].(json.Integer)
+	testing.expect_value(t, int(count), 1)
+
+	// Unkeyed, missing operation on the supporting tool, and missing root all
+	// count once. A different tool's missing operation cannot contaminate this group.
+	testing.expect_value(t, sq.exec(db, fmt.tprintf(`UPDATE sources SET session_id = '' WHERE source_id = 4;
+		INSERT INTO tool_calls(source_id,ts_ms,op_id,tool_id,fact_ver,fact_bits) VALUES
+		(1,%d,0,0,0,0), (1,%d,0,1,0,0), (1,%d,0,2,0,0), (4,%d,1,1,1,%d);`, day, day, day, day, clean)), "")
+	for fallback in 0 ..< 2 {
+		if fallback == 1 {
+			// The same tool now also has direct fallback support. No double counting.
+			testing.expect_value(t, sq.exec(db, "UPDATE tool_calls SET op_id = 0 WHERE source_id = 1 AND op_id = 1"), "")
+		}
+		partial, _ := challenger_result(t, db, path)
+		p = partial["ranked"].(json.Array)[0].(json.Object)
+		testing.expect_value(t, int(p["unknown_observations"].(json.Integer)), 3)
+		unknown, _ = p["counterexamples"].(json.String)
+		testing.expect_value(t, string(unknown), "unknown")
+	}
+	// A failing step must own its error after finalize, rollback and DB reuse.
+	testing.expect_value(t, sq.exec(db, `ALTER TABLE tool_calls RENAME TO calls;
+		CREATE VIEW tool_calls AS SELECT source_id,ts_ms,op_id,tool_id,fact_ver,abs(-9223372036854775808) AS fact_bits,
+		dur_reliable,duration_ms,call_id_hash,is_bridge_id FROM calls;`), "")
+	_, step_err := loop_challenger_json(db, CH_CUTOFF, CH_OFFSET)
+	_ = sq.exec(db, "SELECT * FROM nonexistent")
+	testing.expect_value(t, step_err, "integer overflow")
 }

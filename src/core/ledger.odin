@@ -1436,60 +1436,80 @@ ledger_commit_locked :: proc(durable := false) -> (outcome: Ledger_Publication, 
 	return .Durable, ""
 }
 
+// The rows share immutable strings, but supersession can compact a
+// denial's member slice in place. Keep that evidence independent too.
 @(private = "file")
-ledger_preserve_history :: proc(d: ^Ledger_Data, count: int, a: runtime.Allocator) {
-	// Classify against the entire pre-publication image. A batch can evict
-	// several rows and replace the very entries that disprove a legacy run.
-	excess := len(d.changes) + count - LEDGER_MAX_CHANGES
-	claims := make(map[u64]bool, context.temp_allocator)
-	owners := make(map[u64]^Ledger_Entry, context.temp_allocator)
-	for &e in d.entries {
-		if e.change_id in owners do claims[e.change_id] = true
-		owners[e.change_id] = &e
+ledger_snapshot_state :: proc(d: ^Ledger_Data, a: runtime.Allocator) -> Ledger_Data {
+	before := Ledger_Data{
+		next_change_id = d.next_change_id,
+		groups_invalid = d.groups_invalid,
+		entries = make([dynamic]Ledger_Entry, len(d.entries), a),
+		changes = make([dynamic]Ledger_Change, len(d.changes), a),
+		groups = make([dynamic]Ledger_Group, len(d.groups), a),
 	}
-	ids := make(map[string]bool, context.temp_allocator)
-	present := make(map[u64]bool, context.temp_allocator)
-	for ch, i in d.changes {
-		if excess < 0 || count == 0 do break
-		present[ch.change_id] = true
-		if i >= excess do continue
-		claims[ch.change_id] = true
-		claims[ch.linked_change_id] = true
-		claims[ch.group_id] = true
-		ids[ch.entry_id] = true
-	}
-	// A legacy run also depends on its successor: an earlier duplicate
-	// row can disappear, or a current entry can stop proving that a
-	// Reverted row was a distinct Undo, even before history fills up.
-	for ch, i in d.changes {
-		if i == 0 || d.changes[i-1].group_id == 0 || ch.group_id == d.changes[i-1].group_id do continue
-		owner := owners[ch.change_id]
-		if claims[ch.change_id] || (owner != nil && (ch.action == .Reverted || owner.id != ch.entry_id || owner.kind != ch.kind)) {
-			claims[d.changes[i-1].change_id] = true
-		}
-	}
-	for e in d.entries {
+	copy(before.entries[:], d.entries[:])
+	copy(before.changes[:], d.changes[:])
+	copy(before.groups[:], d.groups[:])
+	for &g in before.groups do g.members = slice.clone(g.members, a)
+	return before
+}
+
+// Compare the actual membership proofs on either side of one mutation.
+// Probe without applying any seals: one entry's decision must not become
+// evidence for the next. Destination and backup eligibility are transient.
+@(private = "file")
+ledger_seal_delta :: proc(before, after: ^Ledger_Data, a: runtime.Allocator) {
+	if !ledger_supersede(after) do return
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	context.temp_allocator = virtual.arena_allocator(&scratch)
+	untouched := make(map[string]u64, context.temp_allocator)
+	for e in before.entries do untouched[e.id] = e.change_id
+	handled := make(map[u64]bool, context.temp_allocator)
+	deny := make([dynamic]Ledger_Entry, context.temp_allocator)
+	seal := make([dynamic][]Ledger_Member, context.temp_allocator)
+	retire := make(map[u64]bool, context.temp_allocator)
+	for e in after.entries {
 		cid := e.change_id
-		if cid == 0 || (e.status == .Out_Of_Band ? e.snapshot_path : e.prev_snapshot_path) == "" do continue
-		if !claims[cid] && !ids[e.id] {
-			if excess < 0 || count == 0 || present[cid] do continue
-			// Missing rows only become admissible on a full history with a later head.
-			before := len(d.changes) == LEDGER_MAX_CHANGES && d.changes[0].change_id > cid
-			after := excess >= len(d.changes) || d.changes[excess].change_id > cid
-			if before == after do continue
-		}
-		known := ledger_group_for(d, cid)
+		if cid == 0 || untouched[e.id] != cid || handled[cid] do continue
+		if (e.status == .Out_Of_Band ? e.snapshot_path : e.prev_snapshot_path) == "" do continue
+		known := ledger_group_for(after, cid)
 		if known != nil && (known.phase != .Available || known.blocked) do continue
-		g, err := ledger_undo_group(d, e)
-		if known != nil {
-			if err != "" do known.phase = .Denied
-		} else if err == "" {
-			ledger_add_group(d, g.members, a)
+		prior, prior_err := ledger_undo_group(before, e)
+		current, current_err := ledger_undo_group(after, e)
+		if prior_err != "" {
+			if current_err == "" do append(&deny, e)
+			handled[cid] = true
+			continue
+		}
+		for m in prior.members do handled[m.entry.change_id] = true
+		if known != nil || (current_err == "" && prior.identity == current.identity) do continue
+		intact := true
+		for m in prior.members {
+			other := ledger_entry_for(after, m.entry.change_id)
+			if other == nil || other.id != m.entry.id {
+				intact = false
+				break
+			}
+		}
+		if intact {
+			append(&seal, prior.members)
 		} else {
-			ledger_add_group(d, []Ledger_Member{{entry = e}}, a)
-			d.groups[len(d.groups)-1].phase = .Denied
+			// A genuine replacement retires the entire original move.
+			for m in prior.members do retire[m.entry.change_id] = true
 		}
 	}
+	for e in deny {
+		if known := ledger_group_for(after, e.change_id); known != nil {
+			known.phase = .Denied
+		} else {
+			ledger_add_group(after, []Ledger_Member{{entry = e}}, a)
+			after.groups[len(after.groups)-1].phase = .Denied
+		}
+	}
+	for members in seal do ledger_add_group(after, members, a)
+	for &ch in after.changes do if retire[ch.change_id] do ch.undoable = false
 }
 
 @(private = "file")
@@ -1545,7 +1565,11 @@ Ledger_Record_Plan :: struct {
 // the files, to the store immediately before its parse-before-write commit.
 @(private = "file")
 ledger_apply_batch :: proc(d: ^Ledger_Data, plan: Ledger_Record_Plan, a: runtime.Allocator) {
-	ledger_preserve_history(d, len(plan.entries), a)
+	if len(plan.entries) == 0 do return
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	before := ledger_snapshot_state(d, virtual.arena_allocator(&scratch))
 	linked := len(plan.items) >= 2
 	for item in plan.items do if !item.link_group do linked = false
 	if len(plan.items) == 2 && plan.items[0].link_pair && plan.items[1].link_pair do linked = true
@@ -1589,6 +1613,7 @@ ledger_apply_batch :: proc(d: ^Ledger_Data, plan: Ledger_Record_Plan, a: runtime
 		}, a)
 	}
 	if len(members) == len(plan.entries) do ledger_add_group(d, members[:], a)
+	ledger_seal_delta(&before, d, a)
 }
 
 // Plan each publication on the same detached data in order. Supply the
@@ -2188,13 +2213,17 @@ Ledger_Drop :: struct {
 
 @(private = "file")
 ledger_apply_drop :: proc(d: ^Ledger_Data, change: Ledger_Change, a: runtime.Allocator) {
-	ledger_preserve_history(d, 1, a)
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	before := ledger_snapshot_state(d, virtual.arena_allocator(&scratch))
 	for e, i in d.entries do if e.id == change.entry_id {
 		ordered_remove(&d.entries, i)
 		break
 	}
 	d.next_change_id = change.change_id
 	ledger_append_change(d, change, a)
+	ledger_seal_delta(&before, d, a)
 }
 
 @(private = "package")
@@ -2748,12 +2777,9 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 	sync.lock(&ledger_store.mu)
 	a := ledger_arena_alloc_locked()
 	dirty := false
-	appending := 0
-	for res in results {
-		if res.clean || (res.snap.status == .Out_Of_Band && res.snap.last_oob == res.obs_code) do continue
-		if !res.snap.reserved do appending += 1
-	}
-	ledger_preserve_history(&ledger_store.data, appending, a)
+	scratch: virtual.Arena
+	before: Ledger_Data
+	defer if dirty do virtual.arena_destroy(&scratch)
 	for res in results {
 		idx := -1
 		for e, i in ledger_store.data.entries {
@@ -2767,31 +2793,13 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 		if e.change_id != res.snap.change_id do continue // concurrently modified
 		if res.snap.reserved do continue
 
-		if res.clean {
-			if e.status == .Out_Of_Band {
-				restore_st := e.pre_oob_status
-				if restore_st == .Out_Of_Band do restore_st = .Active
-				e.status = restore_st
-				e.pre_oob_status = .Active
-				e.last_oob = ""
-				ledger_store.data.next_change_id += 1
-				e.change_id = ledger_store.data.next_change_id
-				e.ts = now
-				for &ch in ledger_store.data.changes {
-					if ch.entry_id == e.id do ch.undoable = false
-				}
-				dirty = true
-			}
-			continue
+		if res.clean && e.status != .Out_Of_Band do continue
+		if !res.clean && e.status == .Out_Of_Band && e.last_oob == res.obs_code do continue
+		if !dirty {
+			_ = virtual.arena_init_growing(&scratch)
+			before = ledger_snapshot_state(&ledger_store.data, virtual.arena_allocator(&scratch))
+			dirty = true
 		}
-		if e.status == .Out_Of_Band && e.last_oob == res.obs_code {
-			continue // already recorded this exact OOB observation
-		}
-		if e.status != .Out_Of_Band {
-			e.pre_oob_status = e.status
-		}
-		e.status = .Out_Of_Band
-		e.last_oob = strings.clone(res.obs_code, a)
 		ledger_store.data.next_change_id += 1
 		cid := ledger_store.data.next_change_id
 		e.change_id = cid
@@ -2799,6 +2807,15 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 		for &ch in ledger_store.data.changes {
 			if ch.entry_id == e.id do ch.undoable = false
 		}
+		if res.clean {
+			e.status = e.pre_oob_status == .Out_Of_Band ? .Active : e.pre_oob_status
+			e.pre_oob_status = .Active
+			e.last_oob = ""
+			continue
+		}
+		if e.status != .Out_Of_Band do e.pre_oob_status = e.status
+		e.status = .Out_Of_Band
+		e.last_oob = strings.clone(res.obs_code, a)
 		ledger_append_change(&ledger_store.data, Ledger_Change {
 			change_id    = cid,
 			entry_id     = res.snap.id,
@@ -2813,11 +2830,11 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 		if res.snap.has_snap && res.obs_code != "error" {
 			ledger_add_group(&ledger_store.data, []Ledger_Member{{e^, .Repair, .Out_Of_Band}}, a)
 		}
-		dirty = true
 	}
 	save_ok := true
 	save_why := ""
 	if dirty {
+		ledger_seal_delta(&before, &ledger_store.data, a)
 		_, save_why = ledger_commit_locked()
 		save_ok = save_why == ""
 	}
@@ -3203,7 +3220,13 @@ ledger_file_restore :: proc(m: Ledger_Member, phase: Ledger_Phase, bdfd: posix.F
 // Completion consumes no individual member ahead of any other.
 @(private = "file")
 ledger_transition :: proc(d: ^Ledger_Data, g: Ledger_Group, phase: Ledger_Phase, a: runtime.Allocator) {
-	if phase == .Released do ledger_preserve_history(d, len(g.members), a)
+	scratch: virtual.Arena
+	before: Ledger_Data
+	if phase == .Released {
+		_ = virtual.arena_init_growing(&scratch)
+		before = ledger_snapshot_state(d, virtual.arena_allocator(&scratch))
+	}
+	defer if phase == .Released do virtual.arena_destroy(&scratch)
 	for cur, i in d.groups do if cur.identity == g.identity {
 		ordered_remove(&d.groups, i)
 		break
@@ -3241,6 +3264,7 @@ ledger_transition :: proc(d: ^Ledger_Data, g: Ledger_Group, phase: Ledger_Phase,
 			ts           = g.completed,
 		}, a)
 	}
+	if phase == .Released do ledger_seal_delta(&before, d, a)
 }
 
 @(private = "file")

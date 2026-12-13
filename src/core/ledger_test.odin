@@ -2870,3 +2870,122 @@ ledger_skill_verify_waits_for_authority :: proc(t: ^testing.T) {
 		testing.expect(t, !r.ok)
 	}
 }
+
+@(test)
+ledger_clean_check_does_not_seal_history :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("clean-check")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	x := lt_group(t, dir, "other", 1)[0]
+	group := lt_group(t, dir, "legacy", 3)
+	u, _ := apply_ledger_undo({id = x.id}, {kind = .UI})
+	if !testing.expect(t, u.ok, u.error) do return
+	path := ledger_file_path()
+	legacy := lt_v1(lt_read(path))
+	for full in ([2]bool{false, true}) {
+		d, parsed, _ := ledger_parse(legacy, context.temp_allocator)
+		if !testing.expect(t, parsed) do return
+		if full {
+			// There is no room for a speculative triple in the private register.
+			members := make([]Ledger_Member, LEDGER_MAX_ENTRIES - 2, context.temp_allocator)
+			for &m in members {
+				d.next_change_id += 1
+				m.entry.change_id = d.next_change_id
+			}
+			d.groups = make([dynamic]Ledger_Group, context.temp_allocator)
+			append(&d.groups, Ledger_Group{phase = .Denied, identity = x.hash, members = members})
+		} else {
+			d.entries[1].change_id = d.entries[2].change_id // contradictory v1 claims
+		}
+		body := ledger_serialize(&d)
+		testing.expect(t, lt_write_file(path, body))
+		ledger_reset(dir)
+		before, err := ledger_begin_admission()
+		ledger_end_admission()
+		if !testing.expect(t, err == "", err) do return
+		check, _ := apply_ledger_check({id = group[0].id})
+		testing.expect(t, check.ok && strings.contains(check.data, `"clean":1`) && lt_read(path) == body)
+		// Admission reads the live store, not a cold reload of the unchanged disk file.
+		after, why := ledger_begin_admission()
+		ledger_end_admission()
+		testing.expectf(t, why == "" && ledger_serialize(&after) == ledger_serialize(&before), "clean check changed admission (full=%v): %s", full, why)
+	}
+}
+
+@(test)
+ledger_legacy_tail_survives_drop_and_clean_recovery :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for drop in ([2]bool{true, false}) {
+		dir := lt_tmp_dir("tail")
+		defer os.remove_all(dir)
+		ledger_reset(dir)
+		defer ledger_reset()
+		x := lt_group(t, dir, "other", 1)[0]
+		if !drop {
+			testing.expect(t, lt_write_file(x.path, "external"))
+			check, _ := apply_ledger_check({id = x.id})
+			testing.expect(t, check.ok && strings.contains(check.data, `"clean":0`))
+		}
+		group := lt_group(t, dir, "legacy", 3)
+		path := ledger_file_path()
+		testing.expect(t, lt_write_file(path, lt_v1(lt_read(path))))
+		ledger_reset(dir)
+		if drop {
+			d, err := ledger_begin_admission()
+			defer ledger_end_admission()
+			if !testing.expect(t, err == "", err) do return
+			plan, why := ledger_plan_drop(&d, x.id, x.kind, x.path, "remove", "drop")
+			if !testing.expect(t, why == "" && plan.change.change_id != 0, why) do return
+			uncertain := false
+			testing.expect_value(t, ledger_publish_drop(plan, &uncertain), "")
+			testing.expect(t, lt_read(path) == ledger_serialize(&d), "plan and publication agree")
+		} else {
+			testing.expect(t, lt_write_file(x.path, "after"))
+			check, _ := apply_ledger_check({id = x.id})
+			testing.expect(t, check.ok && strings.contains(check.data, `"clean":1`))
+		}
+		ledger_reset(dir)
+		u, _ := apply_ledger_undo({id = group[0].id}, {kind = .UI})
+		testing.expectf(t, u.ok, "lost high-water proof (drop=%v): %s", drop, u.error)
+		for e in group do testing.expect_value(t, lt_read(e.path), "before")
+	}
+}
+
+@(test)
+ledger_legacy_pair_witness_duplicate_eviction :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := lt_tmp_dir("peer-witness")
+	defer os.remove_all(dir)
+	ledger_reset(dir)
+	defer ledger_reset()
+	group := lt_group(t, dir, "legacy", 3)
+	_ = lt_group(t, dir, "pair", 2)
+	path := ledger_file_path()
+	d, ok, _ := ledger_parse(lt_v1(lt_read(path)), context.temp_allocator)
+	if !testing.expect(t, ok) do return
+	// The immediate successor is a pair. An earlier claim on its peer,
+	// not on the successor itself, contradicts the end of the triple.
+	peer := d.changes[6].linked_change_id
+	if !testing.expect(t, peer == d.changes[7].change_id) do return
+	d.changes[0] = Ledger_Change{entry_id = "gone", change_id = peer, kind = .Prompt}
+	for len(d.changes) < LEDGER_MAX_CHANGES {
+		d.next_change_id += 1
+		append(&d.changes, Ledger_Change{entry_id = "gone", change_id = d.next_change_id, kind = .Prompt})
+	}
+	_, proof := ledger_undo_group(&d, group[0])
+	testing.expect(t, proof != "")
+	testing.expect(t, lt_write_file(path, ledger_serialize(&d)))
+	ledger_reset(dir)
+	file := fmt.tprintf("%s/new", dir)
+	testing.expect(t, lt_write_file(file, "new"))
+	_, saved, why := ledger_record_internal("new", .Prompt, file, "user", "", "")
+	if !testing.expect(t, saved, why) do return
+	ledger_reset(dir)
+	for e in group {
+		u, _ := apply_ledger_undo({id = e.id}, {kind = .UI})
+		testing.expect(t, !u.ok && strings.contains(u.error, "conflicting prior history"), u.error)
+		testing.expect_value(t, lt_read(e.path), "after")
+	}
+}

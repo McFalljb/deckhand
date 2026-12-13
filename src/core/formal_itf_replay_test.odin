@@ -585,9 +585,20 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	env.notes = fmt.aprintf("%s/notes", dir, allocator = heap)
 	env.ddir = fmt.aprintf("%s/data", dir, allocator = heap)
 
-	_ = os.make_directory_all(fmt.tprintf("%s/memory/recall", env.notes))
-	_ = os.make_directory_all(env.ddir)
+	home_d := fmt.tprintf("%s/home", dir)
+	claude_d := fmt.tprintf("%s/claude", dir)
+	pi_d := fmt.tprintf("%s/pi", dir)
+	codex_d := fmt.tprintf("%s/codex", dir)
+	copilot_d := fmt.tprintf("%s/copilot", dir)
+	for d in ([]string{fmt.tprintf("%s/memory/recall", env.notes), env.ddir, home_d, claude_d, pi_d, codex_d, copilot_d}) {
+		_ = os.make_directory_all(d)
+	}
 	tk_env(t, "DECKHAND_DATA_DIR", env.ddir)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_d)
+	tk_env(t, "CODEX_HOME", codex_d)
+	tk_env(t, "COPILOT_HOME", copilot_d)
 	home_root = dir
 	state.settings.home_dir = env.notes
 	state.settings.atlas_learns = true
@@ -616,6 +627,7 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		free(e, runtime.heap_allocator())
 	}, env)
 
+	memory_sync_reset()
 	ledger_reset(dir)
 	pending_proposals_reset_cache_for_test()
 	atlas_cases_reset_for_test()

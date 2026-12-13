@@ -1718,6 +1718,18 @@ mod_host_archive_unused :: proc(id, why: string) -> (archived: bool, err: string
 	}
 	if r.archived && r.hold == .Disabled do return false, ""
 
+	if r.dir != "" {
+		if _, ok, err := ledger_record_internal(
+			fmt.tprintf("mod:%s", id),
+			.Mod,
+			r.dir,
+			"curator",
+			why != "" ? why : "unused for 30+ days",
+			"archived unused agent mod (files preserved on disk)",
+			.Active,
+			.Paused,
+		); !ok do return false, err
+	}
 	r.hold = .Disabled
 	r.archived = true
 	r.host_mode = .None
@@ -1727,18 +1739,6 @@ mod_host_archive_unused :: proc(id, why: string) -> (archived: bool, err: string
 	mod_actions_remove_for_mod(id)
 	mod_host_stop_mod_host(id)
 	harness_overlays_deactivate_for_mod(id)
-	if r.dir != "" {
-		_, _, _ = ledger_record_internal(
-			fmt.tprintf("mod:%s", id),
-			.Mod,
-			r.dir,
-			"curator",
-			why != "" ? why : "unused for 30+ days",
-			"archived unused agent mod (files preserved on disk)",
-			.Active,
-			.Paused,
-		)
-	}
 	mod_history_push(r, "archived by curator (unused)")
 	return true, ""
 }
@@ -1855,6 +1855,13 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 			mod_snapshot_free(&s)
 			return false, MOD_AGENT_CAP_ERROR
 		}
+		diff_summary := fmt.tprintf("mod %s v%s caps=%s", s.manifest.id, s.manifest.version, mod_caps_json(s.manifest.capabilities, context.temp_allocator))
+		if record_ledger && r.dir != "" {
+			if _, ok, err := ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Active, .Recorded); !ok {
+				mod_snapshot_free(&s)
+				return false, err
+			}
+		}
 		if r.has_approved do mod_snapshot_free(&r.approved)
 		r.approved = s
 		r.has_approved = true
@@ -1865,10 +1872,6 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		r.drift = false
 		r.error_count = 0
 		mod_state_save()
-		diff_summary := fmt.tprintf("mod %s v%s caps=%s", r.approved.manifest.id, r.approved.manifest.version, mod_caps_json(r.approved.manifest.capabilities, context.temp_allocator))
-		if record_ledger && r.dir != "" {
-			_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Active, .Recorded)
-		}
 		if origin == .Agent && safety_dial_of(.Mods) == .Free && r.hold == .None {
 			notify_failed(fmt.tprintf("Mod %s loaded", r.id), diff_summary)
 		}
@@ -1879,13 +1882,16 @@ mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, w
 		mod_snapshot_free(&s)
 		return true, ""
 	}
+	diff_summary := fmt.tprintf("mod %s v%s caps=%s", s.manifest.id, s.manifest.version, mod_caps_json(s.manifest.capabilities, context.temp_allocator))
+	if record_ledger && r.dir != "" {
+		if _, ok, err := ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Pending, .Recorded); !ok {
+			mod_snapshot_free(&s)
+			return false, err
+		}
+	}
 	if r.has_candidate do mod_snapshot_free(&r.candidate)
 	r.candidate = s
 	r.has_candidate = true
-	diff_summary := fmt.tprintf("mod %s v%s caps=%s", r.candidate.manifest.id, r.candidate.manifest.version, mod_caps_json(r.candidate.manifest.capabilities, context.temp_allocator))
-	if record_ledger && r.dir != "" {
-		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, who, why, diff_summary, .Pending, .Recorded)
-	}
 	notify_failed(fmt.tprintf("Mod %s needs approval", r.id), fmt.tprintf("%s — approve in Atlas → Skills & Mods", diff_summary))
 	return true, ""
 }
@@ -2385,6 +2391,54 @@ apply_mod_reload :: proc(c: Mod_Reload) -> (Result, bool) {
 	return {ok = true, data = fmt.tprintf(`{{"count":%d}}`, len(mod_host.mods))}, true
 }
 
+// Project exactly the two installed files into the ordinary directory
+// digest. All other siblings still pass through the checked tree walker.
+@(private = "file")
+mod_plan_install :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, manifest, script: string) -> (Ledger_Record_Plan, string) {
+	files := make(map[string]string, 2, context.temp_allocator)
+	files[MOD_MANIFEST_FILE], files[MOD_ENTRY_FILE] = manifest, script
+	return ledger_plan_records(d, []Ledger_Record_Item{item}, nil, nil, files)
+}
+
+@(private = "file")
+mod_install_files :: proc(plan: Ledger_Record_Plan, id, manifest, script: string, local: bool) -> (old_manifest, old_script: string, had_prev: bool, err: string) {
+	root := mod_mods_dir()
+	if root == "" || !private_dir(root) do return "", "", false, "cannot create mods directory"
+	dir := fmt.tprintf("%s/%s", strings.trim_right(root, "/"), id)
+	if !os.is_dir(dir) && os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}) != nil do return "", "", false, "cannot create mod directory"
+	fd, canon, ok, why := mod_open_dir_checked(root, id)
+	if !ok do return "", "", false, why
+	defer posix.close(fd)
+	if canon != plan.entries[0].path do return "", "", false, "mod directory changed"
+	original, installed: [2]Ledger_Target
+	previous: [2]string
+	for name, i in ([2]string{MOD_MANIFEST_FILE, MOD_ENTRY_FILE}) {
+		original[i], why = ledger_capture_target(fmt.tprintf("%s/%s", canon, name))
+		if why != "" do return "", "", false, why
+		if original[i].digest == "missing" do continue
+		previous[i], ok, why = mod_read_file_in_dir(fd, name, i == 0 ? MOD_MANIFEST_MAX : MOD_SCRIPT_MAX)
+		if !ok do return "", "", false, why
+		if ledger_payload_hash(LEDGER_FILE_DOMAIN, previous[i], context.temp_allocator) != original[i].digest do return "", "", false, "mod changed on disk"
+	}
+	if !local && original[0].digest != "missing" {
+		if m, valid, _ := mod_manifest_parse(previous[0], expected_id = id, allocator = context.temp_allocator); valid && m.created_by == "user" {
+			return "", "", false, "cannot overwrite user-owned mod; propose a separate mod id instead"
+		}
+	}
+	for body, i in ([2]string{manifest, script}) {
+		installed[i], why = ledger_install(original[i], body)
+		if why != "" do break
+	}
+	if why == "" do why = ledger_publish_batch(plan)
+	if why != "" {
+		partial := false
+		#reverse for target, i in installed do if target.path != "" && ledger_rollback(target, original[i], previous[i]) != "" do partial = true
+		if partial do why = fmt.tprintf("%s; could not safely restore previous mod files", why)
+		return "", "", false, why
+	}
+	return previous[0], previous[1], original[0].digest != "missing" && original[1].digest != "missing", ""
+}
+
 apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 	mod_host_ensure_init()
 	if !mod_id_ok(c.id) do return fail("invalid mod_id"), false
@@ -2413,7 +2467,8 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	origin: Mod_Origin = is_local_user ? .Local_User : .Agent
 	// Enforce max 20 active agent-made mods cap BEFORE writing files if this proposal would become active immediately.
-	if mod_policy_accepts(&snap, has_existing && existing.has_approved ? &existing.approved : nil, origin) {
+	accepted := mod_policy_accepts(&snap, has_existing && existing.has_approved ? &existing.approved : nil, origin)
+	if accepted {
 		next_hold := has_existing ? existing.hold : Mod_Hold.None
 		if mod_would_exceed_agent_cap(has_existing ? existing : nil, snap.manifest, next_hold) {
 			return fail(MOD_AGENT_CAP_ERROR), false
@@ -2422,40 +2477,38 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	root := mod_mods_dir(context.temp_allocator)
 	if root == "" do return fail("no mods directory"), false
-	if !private_dir(root) do return fail("cannot create mods directory"), false
+	who := is_local_user ? "user" : (snap.manifest.created_by != "" ? snap.manifest.created_by : "agent")
+	why := c.why != "" ? c.why : "proposed mod"
 
-	mod_dir := fmt.tprintf("%s/%s", strings.trim_right(root, "/"), c.id)
-	if !os.is_dir(mod_dir) {
-		if os.make_directory_all(mod_dir, {.Read_User, .Write_User, .Execute_User}) != nil {
-			return fail("cannot create mod directory"), false
+	// mod_offer does not record unchanged approved bytes or an already
+	// parked candidate. Avoid both writes only when disk still agrees.
+	already_approved := has_existing && existing.has_approved && existing.approved.hash == snap.hash
+	already_parked := has_existing && !accepted && existing.has_candidate && existing.candidate.hash == snap.hash
+	if already_approved || already_parked {
+		disk, canon, ok, _ := mod_snapshot_read(root, c.id, false, context.temp_allocator)
+		if ok && disk.hash == snap.hash && canon == existing.dir {
+			snap_owned = false
+			if offered, err := mod_offer(existing, snap, origin, who, why); !offered do return fail(err), false
+			return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, existing.id, enum_wire_name(mod_status(existing)), enum_wire_name(existing.host_mode))}, true
 		}
 	}
 
-	// Verify mod_dir is not a symlink escaping mods_root
-	dir_fd, canon_dir, dok, derr := mod_open_dir_checked(root, c.id)
-	if !dok do return fail(derr), false
-
-	// Save previous files in memory for mod_revert before overwriting, AND check on-disk created_by!
-	prev_toml, prev_lua := "", ""
+	prev_toml, prev_lua, canon_dir: string
 	had_prev := false
-	if pt, pok, _ := mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX, context.temp_allocator); pok {
-		if !is_local_user {
-			if prev_m, pmok, _ := mod_manifest_parse(pt, expected_id = c.id, allocator = context.temp_allocator); pmok && prev_m.created_by == "user" {
-				posix.close(dir_fd)
-				return fail("cannot overwrite user-owned mod; propose a separate mod id instead"), false
-			}
+	{
+		d, err := ledger_begin_admission()
+		defer ledger_end_admission()
+		if err != "" do return fail(err), false
+		item := Ledger_Record_Item{
+			id = fmt.tprintf("mod:%s", c.id), kind = .Mod, path = fmt.tprintf("%s/%s", root, c.id), who = who, why = why,
+			status = (accepted || already_approved) ? .Active : .Pending,
+			diff_summary = fmt.tprintf("mod %s v%s caps=%s", c.id, snap.manifest.version, mod_caps_json(snap.manifest.capabilities, context.temp_allocator)),
 		}
-		if pl, lok, _ := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator); lok {
-			prev_toml, prev_lua, had_prev = pt, pl, true
-		}
-	}
-	posix.close(dir_fd)
-
-	if wok, werr := mod_write_file_atomic(canon_dir, MOD_MANIFEST_FILE, c.manifest_toml); !wok {
-		return fail(werr), false
-	}
-	if wok, werr := mod_write_file_atomic(canon_dir, MOD_ENTRY_FILE, c.init_lua); !wok {
-		return fail(werr), false
+		plan, perr := mod_plan_install(&d, item, c.manifest_toml, c.init_lua)
+		if perr != "" do return fail(perr), false
+		canon_dir = plan.entries[0].path
+		prev_toml, prev_lua, had_prev, err = mod_install_files(plan, c.id, c.manifest_toml, c.init_lua, is_local_user)
+		if err != "" do return fail(err), false
 	}
 
 	r := mod_record_get_or_create(c.id)
@@ -2471,11 +2524,8 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 		r.has_prev_backup = true
 	}
 
-	who := is_local_user ? "user" : (snap.manifest.created_by != "" ? snap.manifest.created_by : "agent")
-	why := c.why != "" ? c.why : "proposed mod"
-
 	snap_owned = false
-	if ook, oerr := mod_offer(r, snap, origin, who, why); !ook {
+	if ook, oerr := mod_offer(r, snap, origin, who, why, record_ledger = false); !ook {
 		return fail(oerr), false
 	}
 
@@ -2520,9 +2570,7 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 	if mod_would_exceed_agent_cap(r, next_manifest, .None) {
 		return fail(MOD_AGENT_CAP_ERROR), false
 	}
-	if !harness_overlays_retry_removal(c.id) {
-		return fail("Cannot enable this mod because its overlay removal was not saved. Restore write access and retry Enable."), false
-	}
+	if why := overlay_admit_mod_approval(c.id, r.dir, mod_caps_json(next_manifest.capabilities, context.temp_allocator)); why != "" do return fail(why), false
 
 	a := runtime.heap_allocator()
 	if promote_candidate {
@@ -2553,10 +2601,6 @@ apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {
 	mod_history_push(r, promote_candidate ? "approved by user" : "enabled by user")
 	mod_state_save()
 
-	if r.dir != "" {
-		diff_summary := fmt.tprintf("approved mod %s caps=%s", r.id, mod_caps_json(r.approved.manifest.capabilities, context.temp_allocator))
-		_, _, _ = ledger_record_internal(fmt.tprintf("mod:%s", r.id), .Mod, r.dir, "user", "approved mod", diff_summary, .Active, .Approved)
-	}
 	if mods_active() do mod_host_reconcile()
 	return {
 		ok   = true,
@@ -2632,20 +2676,41 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 	r, has := mod_host.mods[c.id]
 	if !has do return fail("unknown mod"), false
 
-	// Set hold = .Disabled BEFORE stopping host so shared-host reconcile does NOT restart this mod!
-	r.hold = .Disabled
-	r.host_mode = .None
-	mod_prompt_cancel_for_mod(c.id)
-	socket_revoke_mod_token(c.id)
-	mod_actions_remove_for_mod(c.id)
-	mod_host_stop_mod_host(c.id)
+	revert_err: string
+	reverted := r.has_prev_backup && r.dir != ""
+	if r.dir == "" do return fail("no mod directory to record"), false
+	{
+		d, err := ledger_begin_admission()
+		defer ledger_end_admission()
+		if err != "" do return fail(err), false
+		item := Ledger_Record_Item{id = fmt.tprintf("mod:%s", c.id), kind = .Mod, path = r.dir, who = "user", why = "reverted mod",
+		                           status = .Reverted, action = .Reverted, diff_summary = reverted ? "restored previous version" : "disabled mod (no previous backup)"}
+		plan: Ledger_Record_Plan
+		if reverted do plan, err = mod_plan_install(&d, item, r.prev_manifest_toml, r.prev_init_lua)
+		else do plan, err = ledger_plan_batch(&d, []Ledger_Record_Item{item}, nil)
+		if err != "" do return fail(err), false
+		// Set hold = .Disabled BEFORE stopping host so shared-host reconcile does NOT restart this mod!
+		r.hold = .Disabled
+		r.host_mode = .None
+		mod_prompt_cancel_for_mod(c.id)
+		socket_revoke_mod_token(c.id)
+		mod_actions_remove_for_mod(c.id)
+		mod_host_stop_mod_host(c.id)
+		if reverted do _, _, _, err = mod_install_files(plan, c.id, r.prev_manifest_toml, r.prev_init_lua, true)
+		else do err = ledger_publish_batch(plan)
+		revert_err = err
+	}
+
+	// Overlay writers enter the ledger under the overlay lock. Do not
+	// acquire that lock until writer exclusion is released.
 	harness_overlays_deactivate_for_mod(c.id)
+	if revert_err != "" {
+		mod_state_save()
+		return fail(fmt.tprintf("mod disabled; revert failed: %s", revert_err)), false
+	}
 
 	a := runtime.heap_allocator()
-	reverted := false
-	if r.has_prev_backup && r.dir != "" {
-		_, _ = mod_write_file_atomic(r.dir, MOD_MANIFEST_FILE, r.prev_manifest_toml)
-		_, _ = mod_write_file_atomic(r.dir, MOD_ENTRY_FILE, r.prev_init_lua)
+	if reverted {
 		delete(r.prev_manifest_toml, a)
 		delete(r.prev_init_lua, a)
 		r.prev_manifest_toml = ""
@@ -2654,22 +2719,9 @@ apply_mod_revert :: proc(c: Mod_Revert) -> (Result, bool) {
 		// Refresh snapshot from disk while keeping r.hold = .Disabled (do NOT record a new
 		// agent ledger entry that would dilute the mod undo circuit breaker).
 		_, _ = mod_refresh(c.id, record_ledger = false)
-		reverted = true
 	}
 	mod_state_save()
-	if r.dir != "" {
-		_, _, _ = ledger_record_internal(
-			fmt.tprintf("mod:%s", c.id),
-			.Mod,
-			r.dir,
-			"user",
-			"reverted mod",
-			reverted ? "restored previous version" : "disabled mod (no previous backup)",
-			.Reverted,
-			.Reverted,
-		)
-		_ = mod_check_circuit_breaker(apply_pause = true)
-	}
+	_ = mod_check_circuit_breaker(apply_pause = true)
 	mod_history_push(r, reverted ? "reverted to previous version" : "reverted (disabled; no backup)")
 	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"disabled","reverted":%s}}`, c.id, reverted ? "true" : "false")}, true
 }

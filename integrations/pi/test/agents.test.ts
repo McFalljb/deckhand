@@ -783,6 +783,15 @@ test("extensions/agents live-refreshes on before_agent_start only when profile s
 		const agentsDir = path.join(notesDir, "instructions", "agents");
 		mkdirSync(agentsDir, { recursive: true });
 		process.env.PI_KIT_NOTES_DIR = notesDir;
+		const explicit = path.join(notesDir, "harness-skills", "pi-explicit-projects", "0123456789abcdef");
+		const activeRoot = path.join(notesDir, "harness-skills", "pi-projects", "0123456789abcdef");
+		const checked = path.join(explicit, "checked");
+		mkdirSync(checked, { recursive: true });
+		writeFileSync(path.join(checked, "SKILL.md"), "Checked copy");
+		mkdirSync(path.join(notesDir, "skills", "checked"), { recursive: true });
+		writeFileSync(path.join(notesDir, "skills", "checked", "SKILL.md"), "Mutable raw");
+		writeFileSync(path.join(agentsDir, "worker.md"), "---\nskills: [checked]\n---\nWorker");
+		process.env.DECKHAND_PI_SKILL_DIRS = JSON.stringify([activeRoot, explicit]);
 
 		const handlers = new Map<string, ((...a: any[]) => any)[]>();
 		const registeredDefs = new Map<string, any>();
@@ -813,6 +822,7 @@ test("extensions/agents live-refreshes on before_agent_start only when profile s
 		};
 
 		deckhandAgentsExtension(pi);
+		assert.equal(process.env.DECKHAND_PI_SKILL_DIRS, undefined);
 		for (const fn of handlers.get("session_start") ?? []) fn();
 		assert.equal(registerCalls, 4);
 		assert.equal(active, 4);
@@ -851,9 +861,25 @@ test("extensions/agents live-refreshes on before_agent_start only when profile s
 		assert.equal(active, 4);
 		assert.equal(registeredDefs.get("deckhand.researcher").inheritGlobalContext, true);
 
+		assert.deepEqual(registeredDefs.get("deckhand.worker").skillPath, [checked]);
+		rmSync(checked, { recursive: true });
+		const graduated = path.join(activeRoot, "checked");
+		mkdirSync(graduated, { recursive: true });
+		writeFileSync(path.join(graduated, "SKILL.md"), "Active copy");
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.deepEqual(registeredDefs.get("deckhand.worker").skillPath, [graduated]);
+		rmSync(graduated, { recursive: true });
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.equal(registeredDefs.get("deckhand.worker").skills, undefined);
+		assert.equal(registeredDefs.get("deckhand.worker").skillPath, undefined);
+		mkdirSync(checked);
+		writeFileSync(path.join(checked, "SKILL.md"), "Confirmed again");
+		for (const fn of handlers.get("before_agent_start") ?? []) fn();
+		assert.deepEqual(registeredDefs.get("deckhand.worker").skillPath, [checked]);
 		for (const fn of handlers.get("session_shutdown") ?? []) fn();
 		assert.equal(active, 0);
 	} finally {
+		forgetDeckhandEnv(["DECKHAND_PI_SKILL_DIRS"]);
 		if (prevNotes === undefined) delete process.env.PI_KIT_NOTES_DIR;
 		else process.env.PI_KIT_NOTES_DIR = prevNotes;
 		rmSync(notesDir, { recursive: true, force: true });
@@ -1052,13 +1078,15 @@ test("dynamic global + project custom agent discovery, project override, harness
 		const otherDir = path.join(tmp, "other");
 		mkdirSync(path.join(notesDir, "instructions", "agents"), { recursive: true });
 		mkdirSync(path.join(notesDir, "skills", "notes-skill"), { recursive: true });
+		mkdirSync(path.join(dataDir, "harness-skills", "pi-explicit", "notes-skill"), { recursive: true });
 		mkdirSync(path.join(dataDir, "harness-skills", "pi", "exported-skill"), { recursive: true });
 		mkdirSync(path.join(repoDir, ".git"), { recursive: true });
 		mkdirSync(path.join(repoDir, ".deckhand", "agents"), { recursive: true });
 		mkdirSync(subCwd, { recursive: true });
 		mkdirSync(otherDir, { recursive: true });
 
-		writeFileSync(path.join(notesDir, "skills", "notes-skill", "SKILL.md"), "# Notes skill\n");
+		writeFileSync(path.join(notesDir, "skills", "notes-skill", "SKILL.md"), "---\nname: notes-skill\ndescription: Example\nstatus: draft\n---\n# Mutable notes skill\n");
+		writeFileSync(path.join(dataDir, "harness-skills", "pi-explicit", "notes-skill", "SKILL.md"), "# Checked copy\n");
 		writeFileSync(path.join(dataDir, "harness-skills", "pi", "exported-skill", "SKILL.md"), "# Exported skill\n");
 
 		// Built-in worker flipped to read-only (no mode lockout!)
@@ -1152,9 +1180,15 @@ test("dynamic global + project custom agent discovery, project override, harness
 		assert.ok(byName["deckhand.worker"].subagentOnlyExtensions?.some((p) => p.endsWith("guardrails/readonly.ts")));
 		assert.deepEqual(byName["deckhand.worker"].skills, ["notes-skill", "exported-skill"]);
 		assert.deepEqual(byName["deckhand.worker"].skillPath, [
-			path.join(notesDir, "skills", "notes-skill"),
+			path.join(dataDir, "harness-skills", "pi-explicit", "notes-skill"),
 			path.join(dataDir, "harness-skills", "pi", "exported-skill"),
 		]);
+
+		rmSync(path.join(dataDir, "harness-skills", "pi-explicit", "notes-skill"), { recursive: true });
+		symlinkSync(path.join(notesDir, "skills", "notes-skill"), path.join(repoDir, ".deckhand", "skills", "notes-skill"));
+		const held = deckhandAgentSpecs(ROOT, new Set(["read"]), notesDir, { dataDir, cwd: subCwd, projectTrusted: true }).find((s) => s.name === "deckhand.worker")?.definition;
+		assert.deepEqual(held?.skills, ["exported-skill"]);
+		assert.deepEqual(held?.skillPath, [path.join(dataDir, "harness-skills", "pi", "exported-skill")]);
 
 		// Built-in reviewer auto-routed cross-provider to claude-bridge/claude-opus-5-5
 		assert.equal(byName["deckhand.reviewer"].model, "claude-bridge/claude-opus-5-5");

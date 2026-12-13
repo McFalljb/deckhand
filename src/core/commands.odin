@@ -3894,8 +3894,14 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	launch := pi_launch_now()
 	integration := pi_integration_args_for(launch)
 	append(&argv, ..integration) // first: Deckhand's pi integration, `-e` per extension (pi_integration.odin)
-	for sdir in skills_launch_dirs_for("pi", cwd, context.temp_allocator) {
+	profile_dirs := make([dynamic]string, context.temp_allocator)
+	blocked := false
+	for sdir in skills_launch_dirs_for("pi", cwd, context.temp_allocator, &profile_dirs, &blocked) {
 		append(&argv, "--skill", sdir)
+	}
+	if blocked {
+		term_note(t, "Pi cannot start until managed Antigravity skill links can be checked.")
+		return false
 	}
 	pi_reload_record_start(tab, launch) // its extensions, stamp and folder: a later change offers a reload or restart
 	env := env
@@ -3904,6 +3910,14 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 		more := make([dynamic]string, 0, len(env) + 1, context.temp_allocator)
 		append(&more, ..env)
 		append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, launch.given))
+		checked := strings.builder_make(context.temp_allocator)
+		strings.write_string(&checked, "DECKHAND_PI_SKILL_DIRS=[")
+		for dir, i in profile_dirs {
+			if i > 0 do strings.write_byte(&checked, ',')
+			json_quote(&checked, dir)
+		}
+		strings.write_byte(&checked, ']')
+		append(&more, strings.to_string(checked))
 		env = more[:]
 	}
 	if session_dir != "" do append(&argv, "--session-dir", session_dir)

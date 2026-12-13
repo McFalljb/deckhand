@@ -489,11 +489,6 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 		return fail(rerr), false
 	}
 
-	// Record baseline if file existed before and is not yet tracked in ledger.
-	if prev_exists && !ledger_has_entry(lid) {
-		_, _, _ = ledger_record_internal(lid, .Memory, abs, "baseline", "initial pre-papercut snapshot", "baseline")
-	}
-
 	next_b := strings.builder_make(context.temp_allocator)
 	if !prev_exists || strings.trim_space(prev_raw) == "" {
 		fmt.sbprintf(&next_b, "# Papercuts (%s)\n\n", tk)
@@ -505,30 +500,15 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	strings.write_byte(&next_b, '\n')
 	next_raw := strings.to_string(next_b)
 
-	if wok, werr := memory_write_atomic(mem_dir, abs, next_raw); !wok {
-		sync.unlock(&papercut_mu)
-		return fail(werr), false
-	}
-
-	le, lok, lerr := ledger_record_internal(
-		lid,
-		.Memory,
-		abs,
-		who,
-		fmt.tprintf("papercut %s/%s", tk, tname),
-		fmt.tprintf("papercut ^%s (%s/%s)", entry.id, tk, tname),
-	)
-	if !lok {
-		// Rollback on ledger failure.
-		if prev_exists {
-			_, _ = memory_write_atomic(mem_dir, abs, prev_raw)
-		} else {
-			_ = posix.unlink(strings.clone_to_cstring(abs, context.temp_allocator))
-		}
-		sync.unlock(&papercut_mu)
-		return fail(lerr), false
-	}
+	cid, lerr := ledger_commit_files([]Ledger_File_Edit{{
+		root = mem_dir, before = prev_raw, after = next_raw, exists = prev_exists,
+		baseline_why = "initial pre-papercut snapshot",
+		item = {id = lid, kind = .Memory, path = abs, who = who,
+		        why = fmt.tprintf("papercut %s/%s", tk, tname),
+		        diff_summary = fmt.tprintf("papercut ^%s (%s/%s)", entry.id, tk, tname)},
+	}})
 	sync.unlock(&papercut_mu)
+	if lerr != "" do return fail(lerr), false
 
 	// Record tamper-evident provenance stamp in core-owned atlas-cases.json and cluster into Cases/Inbox.
 	root_key := atlas_root_session_key(entry.session_id, "", "", nil, preserve_subagent = false, allocator = context.temp_allocator)
@@ -543,7 +523,7 @@ papercut_report_apply :: proc(c: Papercut_Report, caller: Caller) -> (Result, bo
 	strings.write_string(&b, `,"target_name":`); json_quote(&b, tname)
 	strings.write_string(&b, `,"file":`); json_quote(&b, rel)
 	strings.write_string(&b, `,"tier":"recall"`)
-	fmt.sbprintf(&b, `,"origin_project_id":%d,"core_stamped":%v,"change_id":%d}`, entry.origin_project_id, entry.core_stamped, le.change_id)
+	fmt.sbprintf(&b, `,"origin_project_id":%d,"core_stamped":%v,"change_id":%d}`, entry.origin_project_id, entry.core_stamped, cid)
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
@@ -991,7 +971,7 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 		}
 		seg1 := after[:s1]
 		after_1 := after[s1 + 1:]
-		if seg1 == "pi" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" || seg1 == "copilot" {
+		if seg1 == "pi" || seg1 == "pi-explicit" || seg1 == "claude" || seg1 == "codex" || seg1 == "agy" || seg1 == "copilot" {
 			s2 := strings.index_byte(after_1, '/')
 			if s2 > 0 {
 				slug := after_1[:s2]
@@ -1000,9 +980,9 @@ review_extract_skill_read_path :: proc(text: string, dst: ^[dynamic]string, allo
 					review_append_unique(dst, strings.clone(slug, alloc))
 				}
 			}
-		} else if seg1 == "pi-projects" {
+		} else if seg1 == "pi-projects" || seg1 == "pi-explicit-projects" {
 			s2 := strings.index_byte(after_1, '/')
-			if s2 == 16 {
+			if s2 > 0 && skill_is_proj_hash_dir(after_1[:s2]) {
 				after_2 := after_1[s2 + 1:]
 				s3 := strings.index_byte(after_2, '/')
 				if s3 > 0 {

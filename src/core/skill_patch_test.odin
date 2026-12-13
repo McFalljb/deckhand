@@ -801,3 +801,58 @@ test_skill_patch_r1_review_regressions_relevance_rejection_undo_and_parse :: pro
 		}
 	}
 }
+
+@(test)
+ledger_patch_graduation_is_bound_to_exact_draft :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "patch-proof")
+	defer ir_env_end(&env)
+	old := state.settings.dial_atlas_skills
+	state.settings.dial_atlas_skills = .Free
+	defer state.settings.dial_atlas_skills = old
+	for uses in 1 ..= 3 {
+		slug := fmt.tprintf("proof-%d", uses)
+		path := fmt.tprintf("%s/skills/%s/SKILL.md", env.notes, slug)
+		raw := fmt.tprintf("---\nname: %s\ndescription: test\nversion: 1\nstatus: draft\ncreated_by: agent\nallow_atlas_patches: true\n---\n\n%s\n", slug, SKILL_PATCH_SAMPLE_BODY)
+		tk_write(path, raw)
+		use := Skill_Record_Use{name = slug, trigger = "user", harness = "pi"}
+		if uses == 1 {
+			for _ in 0 ..< 3 {
+				r, _ := skill_record_use_apply(use, {kind = .UI})
+				testing.expect(t, r.ok, r.error)
+			}
+		}
+		patch := skill_patch_approve(slug, "append_step", "Run `echo ok` and verify exit 0.", skill_body_sha256(SKILL_PATCH_SAMPLE_BODY), "edit")
+		if !testing.expect(t, patch.ok, patch.error) do return
+		patched, _, _ := memory_read_text_nofollow(path)
+		for _ in 0 ..< uses {
+			r, _ := skill_record_use_apply(use, {kind = .UI})
+			testing.expect(t, r.ok, r.error)
+		}
+		if uses == 1 {
+			// The carry, not the public change label, survives history rollover.
+			body, _, _ := memory_read_text_nofollow(ledger_file_path())
+			d, ok, _ := ledger_parse(body, context.temp_allocator)
+			if !testing.expect(t, ok) do return
+			clear(&d.changes)
+			for _ in 0 ..< LEDGER_MAX_CHANGES {
+				d.next_change_id += 1
+				append(&d.changes, Ledger_Change{entry_id = "gone", change_id = d.next_change_id, kind = .Prompt})
+			}
+			testing.expect(t, tk_write(ledger_file_path(), ledger_serialize(&d)))
+		}
+		ledger_reset(env.data_root)
+		u, _ := apply_ledger_undo({id = fmt.tprintf("skill:%s", slug)}, {kind = .UI})
+		restored, _, _ := memory_read_text_nofollow(path)
+		testing.expect(t, u.ok && restored == raw, u.error)
+		stats := skills_stats_load_locked()
+		st := stats[slug]
+		testing.expect(t, st.usage_count == (uses == 1 ? 4 : uses) && st.version_uses == 0)
+		testing.expect_value(t, st.graduated_version, uses == 1 ? 1 : 0)
+		tk_write(path, fmt.tprintf("%s\n", patched)) // same version, editor replacement
+		for n in 1 ..= 3 {
+			r, _ := skill_record_use_apply(use, {kind = .UI})
+			testing.expect(t, r.ok && strings.contains(r.data, `"graduated":true`) == (n == 3), r.data)
+		}
+	}
+}

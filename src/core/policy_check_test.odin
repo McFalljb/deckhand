@@ -462,7 +462,7 @@ policy_active_and_trigger_matrix :: proc(t: ^testing.T) {
 		for enabled in ([]bool{false, true}) {
 			for shadow in ([]bool{false, true}) {
 				p := Runtime_Policy{kind = POLICY_KIND_COMMAND_GUARD, enabled = enabled, shadow_mode = shadow,
-				                    scope_projects = scope.project, scope_harnesses = scope.harness, max_triggers_per_session = 1}
+				                    scope_projects = scope.project, scope_harnesses = scope.harness, threshold = 1, max_triggers_per_session = 1}
 				d: Decision = shadow ? .Shadow : .Nudge
 				if !scope.matches do d = .Outside
 				if !enabled do d = .Disabled

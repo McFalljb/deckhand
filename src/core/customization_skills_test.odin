@@ -140,6 +140,8 @@ test_phase2b_review_extract_all_exported_layouts :: proc(t: ^testing.T) {
 	dst := make([dynamic]string, 0, 8, context.temp_allocator)
 	sample := strings.join({
 		"/data/harness-skills/pi/global-pi/SKILL.md",
+		"/data/harness-skills/pi-explicit/explicit-pi/SKILL.md",
+		"/data/harness-skills/pi-explicit-projects/0123456789abcdef/explicit-local/SKILL.md",
 		"/data/harness-skills/codex/global-codex/SKILL.md",
 		"/data/harness-skills/pi-projects/0123456789abcdef/proj-pi/SKILL.md",
 		"/data/harness-skills/claude-plugin/skills/global-claude/SKILL.md",
@@ -151,6 +153,7 @@ test_phase2b_review_extract_all_exported_layouts :: proc(t: ^testing.T) {
 		for s in list do if s == want do return true
 		return false
 	}
+	testing.expect(t, has_slug(dst[:], "explicit-pi") && has_slug(dst[:], "explicit-local"))
 	testing.expect(t, has_slug(dst[:], "global-pi"), "missing global-pi")
 	testing.expect(t, has_slug(dst[:], "global-codex"), "missing global-codex")
 	testing.expect(t, has_slug(dst[:], "proj-pi"), "missing proj-pi")
@@ -248,6 +251,15 @@ test_phase2b_inventory_scope_trust_and_multi_file_adopt_restore :: proc(t: ^test
 
 	saved_md, _, _ := memory_read_text_nofollow(fmt.tprintf("%s/SKILL.md", dh_existing), context.temp_allocator)
 	testing.expect(t, strings.contains(saved_md, "disable-model-invocation: true"), "extra_frontmatter must be preserved losslessly")
+
+	linked := fmt.tprintf("%s/.agents/skills/owned-link", fake_home)
+	os.make_directory_all(linked)
+	owned := fmt.tprintf("%s/owned.md", env.data_root)
+	testing.expect(t, tk_write(owned, "---\nname: owned-link\ndescription: owned\n---\nExample\n"))
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(owned, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/SKILL.md", linked), context.temp_allocator)) == .OK)
+	one, _ := skill_adopt_apply({source_path = linked}, ui)
+	bulk, _ := skills_adopt_all_apply({}, ui)
+	testing.expect(t, !one.ok && bulk.ok && strings.contains(bulk.data, "refused_realpath"))
 
 	// 3. Skill_Adopt dry-run + execute with multi-file copy, executable bit preservation, auto-trust, and archive_source=true.
 	dry_res, _ := skill_adopt_apply(Skill_Adopt{

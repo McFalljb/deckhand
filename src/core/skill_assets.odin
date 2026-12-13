@@ -88,7 +88,7 @@ skill_project_hash :: proc(project_root: string, allocator := context.temp_alloc
 	return string(hex.encode(digest[:8], allocator))
 }
 
-@(private = "file")
+@(private = "package")
 skill_is_proj_hash_dir :: proc(s: string) -> bool {
 	if len(s) != 16 do return false
 	for i in 0 ..< len(s) {
@@ -291,16 +291,19 @@ skill_scan_assets :: proc(skill_dir: string, allocator := context.temp_allocator
 // ---- trusted asset manifest store (<data_dir>/skill-asset-manifests.json) ----
 
 @(private = "package")
-skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator, path_override := "") -> map[string]Skill_Asset_Manifest {
+skills_asset_manifests_load_locked :: proc(allocator := context.temp_allocator, path_override := "", read_error: ^bool = nil) -> map[string]Skill_Asset_Manifest {
 	out := make(map[string]Skill_Asset_Manifest, 16, allocator)
 	p := path_override != "" ? path_override : skills_asset_manifests_path(context.temp_allocator)
 	if p == "" do return out
 	raw, exists, rerr := memory_read_text_nofollow(p, context.temp_allocator)
-	if rerr != "" || !exists || strings.trim_space(raw) == "" do return out
+	if rerr == "" && !exists do return out
+	if read_error != nil do read_error^ = true
+	if rerr != "" || strings.trim_space(raw) == "" do return out
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return out
 	root, ok := val.(json.Object)
 	if !ok do return out
+	if read_error != nil do read_error^ = false
 	for k, v in root {
 		if !skill_name_ok(k) do continue
 		o, is_obj := v.(json.Object)
@@ -372,6 +375,7 @@ skill_assets_trust_slug :: proc(slug: string, allocator := context.temp_allocato
 	skill_dir := fmt.tprintf("%s/%s", sdir, slug)
 	if memory_is_symlink_path(skill_dir) do return "", 0, "refused symlink skill directory"
 	skill_md := fmt.tprintf("%s/SKILL.md", skill_dir)
+	if ledger_reserved(fmt.tprintf("skill:%s", slug), skill_md) do return "", 0, "skill Undo is pending"
 	raw_md, exists, rerr := memory_read_text_nofollow(skill_md, context.temp_allocator)
 	if rerr != "" do return "", 0, rerr
 	if !exists do return "", 0, fmt.tprintf("skill %q not found", slug)
@@ -631,7 +635,7 @@ skill_write_file_nofollow_mode :: proc(path: string, data: []u8, mode: posix.mod
 }
 
 @(private = "package")
-skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool) -> (ok: bool, err: string) {
+skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: string, executable: bool, created: ^Ledger_Target = nil) -> (ok: bool, err: string) {
 	csrc := strings.clone_to_cstring(src_path, context.temp_allocator)
 	sfd := posix.open(csrc, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
 	if sfd < 0 do return false, "cannot open source skill asset"
@@ -672,11 +676,17 @@ skill_copy_verified_asset_nofollow :: proc(src_path, dst_path, expected_sha256: 
 	}
 
 	mode: posix.mode_t = executable ? {.IRUSR, .IWUSR, .IXUSR} : {.IRUSR, .IWUSR}
+	if created != nil {
+		original, why := ledger_capture_target(dst_path)
+		if why != "" || original.digest != "missing" do return false, "asset destination changed"
+		created^, why = ledger_install(original, string(data), restore_mode = mode)
+		return why == "", why
+	}
 	return skill_write_file_nofollow_mode(dst_path, data, mode)
 }
 
 @(private = "package")
-skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string) -> (ok: bool, err: string) {
+skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string, owned: ^[dynamic]Adoption_Object = nil) -> (ok: bool, err: string) {
 	if rel_dir == "" || rel_dir == "." do return true, ""
 	cur := base_dir
 	for seg in strings.split(rel_dir, "/", context.temp_allocator) {
@@ -691,9 +701,13 @@ skill_mkdir_rel_nofollow :: proc(base_dir, rel_dir: string) -> (ok: bool, err: s
 			continue
 		}
 		if posix.mkdir(ccur, {.IRUSR, .IWUSR, .IXUSR}) != .OK {
-			if posix.errno() != .EEXIST {
+			if owned != nil || posix.errno() != .EEXIST {
 				return false, fmt.tprintf("cannot create export staging subdir: %s", posix.strerror(posix.errno()))
 			}
+		} else if owned != nil {
+			t, err := adoption_capture(cur)
+			if err != "" do return false, err
+			append(owned, t)
 		}
 	}
 	return true, ""
@@ -907,6 +921,64 @@ skill_cleanup_stale_project_dirs :: proc(real_export_root, real_proj_parent: str
 	}
 }
 
+// Unlike best-effort stale cleanup, Undo needs proof that a previously
+// delivered path no longer exists. A symlink, an unreadable parent or a
+// failed removal is not absence. All calls run under skills_mu.
+@(private = "file")
+skill_withdraw_from :: proc(root, dir, slug: string) -> bool {
+	path := fmt.tprintf("%s/%s", dir, slug)
+	cp := strings.clone_to_cstring(path, context.temp_allocator)
+	st: posix.stat_t
+	if posix.lstat(cp, &st) != .OK do return posix.errno() == .ENOENT
+	if !posix.S_ISDIR(st.st_mode) || fs_real(dir) != dir do return false
+	skill_remove_tree_nofollow(root, path)
+	return posix.lstat(cp, &st) != .OK && posix.errno() == .ENOENT && ledger_sync_dir(path)
+}
+
+@(private = "package")
+skill_withdraw_exports_locked :: proc(slug: string) -> bool {
+	base := skills_harness_export_root()
+	if base == "" || memory_is_symlink_path(base) do return false
+	root := fs_real_resolve(base)
+	for rel in ([]string{"pi", "pi-explicit", "codex", "claude-plugin/skills", "copilot-plugin/skills", "agy-plugin/skills"}) {
+		if !skill_withdraw_from(root, fmt.tprintf("%s/%s", root, rel), slug) do return false
+	}
+	for harness in ([]string{"pi", "pi-explicit", "claude", "copilot", "agy"}) {
+		parent := fmt.tprintf("%s/%s-projects", root, harness)
+		fd := posix.open(strings.clone_to_cstring(parent, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+		if fd < 0 {
+			if posix.errno() == .ENOENT do continue
+			return false
+		}
+		d := posix.fdopendir(fd)
+		if d == nil {
+			posix.close(fd)
+			return false
+		}
+		defer posix.closedir(d)
+		for {
+			posix.set_errno(nil)
+			ent := posix.readdir(d)
+			if ent == nil {
+				if posix.errno() != nil do return false
+				break
+			}
+			hash := string(cstring(&ent.d_name[0]))
+			if !skill_is_proj_hash_dir(hash) do continue
+			suffix := harness == "pi" || harness == "pi-explicit" ? "" : "/skills"
+			if !skill_withdraw_from(root, fmt.tprintf("%s/%s%s", parent, hash, suffix), slug) do return false
+		}
+	}
+	return true
+}
+
+@(private = "package")
+skills_mount_ready_locked :: proc(root, dir: string, held: []string) -> bool {
+	if memory_is_symlink_path(dir) || fs_real_resolve(dir) != dir do return false
+	for slug in held do if !skill_withdraw_from(root, dir, slug) do return false
+	return true
+}
+
 // ---- launch resolution helpers (ready for Phase 2b) ----
 
 @(private = "file")
@@ -1001,25 +1073,32 @@ skills_copilot_plugin_ready :: proc(plugin_dir: string) -> bool {
 
 // Returns the deterministic harness-skills directories to pass at launch time for a
 // given harness ("pi" | "claude" | "codex" | "copilot") and working directory `cwd`.
-skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator) -> (dirs: []string) {
+skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator, profile_dirs: ^[dynamic]string = nil, pi_blocked: ^bool = nil) -> (dirs: []string) {
 	h := scope_normalize_harness(harness)
 	if h == "" do return nil
 	exp_root := skills_harness_export_root(context.temp_allocator)
-	if exp_root == "" do return nil
+	sync.lock(&skills_mu)
+	defer sync.unlock(&skills_mu)
+	held, ready := ledger_held_skills()
+	if h == "pi" && !agy_withdraw_pi_plugins_locked(held[:], ready) {
+		if pi_blocked != nil do pi_blocked^ = true
+		return nil
+	}
+	if !ready || exp_root == "" || memory_is_symlink_path(exp_root) do return nil
+	if h == "pi" && profile_dirs != nil && !os.is_dir(fmt.tprintf("%s/pi-explicit", exp_root)) && os.is_dir(skills_store_dir()) {
+		// First start after upgrading may precede the background sync.
+		_, _ = skills_sync_harnesses_locked()
+	}
 	real_exp := strings.trim_right(fs_real(exp_root), "/")
-	if real_exp == "" do real_exp = strings.trim_right(exp_root, "/")
+	if real_exp == "" do real_exp = fs_real_resolve(exp_root)
 
 	out := make([dynamic]string, 0, 2, allocator)
-
+	pi_project := ""
 	switch h {
 	case "pi":
-		gdir := fmt.tprintf("%s/pi", real_exp)
-		if skills_dir_has_exported_skills(gdir) {
-			append(&out, strings.clone(gdir, allocator))
-		}
-		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/pi-projects", real_exp), cwd, skills_dir_has_exported_skills, allocator); pdir != "" {
-			append(&out, pdir)
-		}
+		append(&out, fmt.aprintf("%s/pi", real_exp, allocator = allocator))
+		pi_project = skills_find_project_export_dir(fmt.tprintf("%s/pi-projects", real_exp), cwd, skills_dir_has_exported_skills, allocator)
+		if pi_project != "" do append(&out, pi_project)
 	case "claude":
 		gdir := fmt.tprintf("%s/claude-plugin", real_exp)
 		if skills_claude_plugin_ready(gdir) {
@@ -1040,6 +1119,34 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		}
 		if pdir := skills_find_project_export_dir(fmt.tprintf("%s/copilot-projects", real_exp), cwd, skills_copilot_plugin_ready, allocator); pdir != "" {
 			append(&out, pdir)
+		}
+	}
+	#reverse for dir, i in out {
+		mount := h == "pi" || h == "codex" ? dir : fmt.tprintf("%s/skills", dir)
+		if !skills_mount_ready_locked(real_exp, mount, held[:]) {
+			ordered_remove(&out, i)
+			continue
+		}
+		if h == "pi" && profile_dirs != nil do append(profile_dirs, dir)
+		if !skills_dir_has_exported_skills(mount) do ordered_remove(&out, i)
+	}
+	if h == "pi" {
+		// A tab outlives graduation and Undo. Grant both checked project
+		// directories even when one has not been created yet. Only populated
+		// ordinary mounts above ever reach --skill.
+		explicit := fmt.tprintf("%s/pi-explicit-projects", real_exp)
+		matching := skills_find_project_export_dir(explicit, cwd, skills_dir_has_exported_skills, allocator)
+		candidates := make([dynamic]string, context.temp_allocator)
+		append(&candidates, fmt.tprintf("%s/pi-explicit", real_exp))
+		// Non-git subdirectories may inherit an ancestor's scoped export.
+		for hash in ([]string{skill_project_hash(skills_canonical_cwd(cwd)), filepath.base(pi_project), filepath.base(matching)}) {
+			if !skill_is_proj_hash_dir(hash) do continue
+			append(&candidates, fmt.tprintf("%s/pi-projects/%s", real_exp, hash), fmt.tprintf("%s/%s", explicit, hash))
+		}
+		for dir in candidates {
+			if profile_dirs != nil && slice.contains(profile_dirs^[:], dir) do continue
+			if !skills_mount_ready_locked(real_exp, dir, held[:]) do continue
+			if profile_dirs != nil do append(profile_dirs, strings.clone(dir, allocator))
 		}
 	}
 	return out[:]

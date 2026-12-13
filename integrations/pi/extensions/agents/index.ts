@@ -21,6 +21,7 @@ import {
 	type RegisterSummary,
 } from "../../lib/agents.ts";
 import { integrationDir } from "../../lib/integration-dir.ts";
+import { adoptEnv } from "../../lib/protocol.ts";
 import { ANSI } from "../../lib/text.ts";
 
 /** Control characters and the invisible ones that reorder or hide text (bidi marks, overrides and isolates, zero-width, line separators). */
@@ -80,6 +81,7 @@ function availableModelsSignature(models: (string | ModelRef)[] | undefined): st
 }
 
 export default function deckhandAgents(pi: any) {
+	adoptEnv(); // keep the core-checked skill mounts out of child process environments
 	let active: RegisterSummary | undefined;
 	let lastNotesDir: string | undefined;
 	let lastCwd: string | undefined;

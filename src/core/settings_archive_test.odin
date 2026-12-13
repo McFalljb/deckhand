@@ -184,3 +184,169 @@ projects_drop_forgotten_keeps_added :: proc(t: ^testing.T) {
 		if p.cwd == named do testing.expect(t, p.added == t1, "the scan's row: its added time")
 	}
 }
+
+@(test)
+purge_profile_refuses_before_deleting_archive :: proc(t: ^testing.T) {
+	read :: proc(path: string) -> string {
+		b, _ := os.read_entire_file(path, context.temp_allocator)
+		return string(b)
+	}
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "profile-admission")
+	defer ir_env_end(&env)
+	active := fmt.tprintf("%s/instructions/agents/example.md", env.notes)
+	archive := fmt.tprintf("%s/instructions/agents/.archived/example.md", env.notes)
+	testing.expect(t, tk_write(active, "original"))
+	cmd := Subagent_Profile_Archive{role = "example", archived = true}
+	ledger_sync_fail_hook = proc() -> bool {return true}
+	refused := run_command(cmd, {kind = .UI})
+	ledger_sync_fail_hook = nil
+	testing.expect(t, !refused.ok && read(active) == "original" && !os.exists(fmt.tprintf("%s/instructions/agents/.archived", env.notes)), refused.error)
+	r := run_command(cmd, {kind = .UI})
+	if !testing.expect(t, r.ok, r.error) do return
+	body, _ := strings.replace(read(ledger_file_path()), `"next_change_id":1`, `"next_change_id":9223372036854775807`, 1, context.temp_allocator)
+	testing.expect(t, tk_write(ledger_file_path(), body))
+	ledger_reset(env.data_root)
+	purged := run_command(Subagent_Profile_Purge{role = "example"}, {kind = .UI})
+	testing.expect(t, !purged.ok && read(ledger_file_path()) == body)
+	testing.expect_value(t, read(archive), "original")
+}
+
+@(private = "file")
+sa_occupied: string
+
+@(test)
+archive_manifest_failure_and_rejected_restore_preserve_payload :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "archive-retry")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+	file := fmt.tprintf("%s/skills/example/SKILL.md", env.notes)
+	text := "---\nname: example\ndescription: Example\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# Original\n"
+	testing.expect(t, tk_write(file, text))
+	removed := run_command(Skill_Remove{kind = "deckhand", name = "example"}, ui)
+	if !testing.expect(t, removed.ok, removed.error) do return
+	id := json_path(removed.data, "backup_id")
+	payload := fmt.tprintf("%s/%s/payload/example/SKILL.md", adoption_backups_root(), id)
+	testing.expect(t, tk_write(file, "replacement"))
+	ledger_write_fail_hook = proc() -> bool {return true}
+	r := run_command(Adoption_Restore{id = id, force_overwrite = true}, ui)
+	ledger_write_fail_hook = nil
+	b, _ := os.read_entire_file(file, context.temp_allocator)
+	testing.expect(t, !r.ok && os.exists(payload) && string(b) == "replacement")
+	testing.expect(t, tk_write(file, text))
+	sa_occupied = file
+	defer sa_occupied = ""
+	memory_write_set_fail_hook(proc(path: string) -> bool {
+		if !strings.has_suffix(path, "/manifest.json") do return false
+		_ = tk_write(sa_occupied, "new occupant")
+		return true
+	})
+	defer memory_write_set_fail_hook(nil)
+	r = run_command(Skill_Remove{kind = "deckhand", name = "example"}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "payload"), r.error)
+	b, _ = os.read_entire_file(file, context.temp_allocator)
+	testing.expect_value(t, string(b), "new occupant")
+	entries, _ := os.read_all_directory_by_path(adoption_backups_root(), context.temp_allocator)
+	kept := false
+	for e in entries {
+		if e.name == id do continue
+		p := fmt.tprintf("%s/%s/payload/example/SKILL.md", adoption_backups_root(), e.name)
+		bytes, _ := os.read_entire_file(p, context.temp_allocator)
+		if string(bytes) == text do kept = true
+	}
+	testing.expect(t, kept, "original payload must survive an occupied reverse destination")
+}
+
+@(test)
+purge_rejected_drop_is_not_sweepable_trash :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "rejected-purge")
+	defer ir_env_end(&env)
+	root := fmt.tprintf("%s/skills", env.notes)
+	sa_occupied = fmt.tprintf("%s/first/SKILL.md", root)
+	defer sa_occupied = ""
+	body := "---\nname: first\ndescription: Archive\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# First\n"
+	testing.expect(t, tk_write(sa_occupied, body))
+	_, tracked, why := ledger_record_internal("skill:first", .Skill, sa_occupied, "user", "", "")
+	testing.expect(t, tracked, why)
+	ledger_write_fail_hook = proc() -> bool {
+		_ = tk_write(sa_occupied, "new occupant")
+		return true
+	}
+	ui := Caller{kind = .UI}
+	r := run_command(Skill_Purge{name = "first"}, ui)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !r.ok)
+	testing.expect(t, tk_write(fmt.tprintf("%s/other/SKILL.md", root), body))
+	testing.expect(t, run_command(Skill_Purge{name = "other"}, ui).ok)
+	entries, _ := os.read_all_directory_by_path(root, context.temp_allocator)
+	kept := false
+	for e in entries {
+		b, _ := os.read_entire_file(fmt.tprintf("%s/%s/SKILL.md", root, e.name), context.temp_allocator)
+		if string(b) == body && strings.contains(r.error, e.name) do kept = true
+	}
+	testing.expect(t, kept, "report and retain an unconfirmed original across unrelated purges")
+}
+
+@(test)
+purge_staged_change_and_uncertain_publication_retain_originals :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "staged-purge")
+	defer ir_env_end(&env)
+	sa_occupied = fmt.tprintf("%s/skills", env.notes)
+	defer sa_occupied = ""
+	ui := Caller{kind = .UI}
+	for name in ([]string{"edited", "uncertain"}) {
+		file := fmt.tprintf("%s/%s/SKILL.md", sa_occupied, name)
+		text := fmt.tprintf("---\nname: %s\ndescription: Archive\nversion: 1\ncreated_by: user\nstatus: archived\n---\n\n# Original\n", name)
+		testing.expect(t, tk_write(file, text))
+		_, tracked, why := ledger_record_internal(fmt.tprintf("skill:%s", name), .Skill, file, "user", "", "")
+		testing.expect(t, tracked, why)
+		if name == "edited" {
+			ledger_write_fail_hook = proc() -> bool {
+				entries, _ := os.read_all_directory_by_path(sa_occupied, context.temp_allocator)
+				for e in entries {
+					if strings.has_prefix(e.name, ".") do _ = tk_write(fmt.tprintf("%s/%s/SKILL.md", sa_occupied, e.name), "locked replacement")
+				}
+				return false
+			}
+		} else {
+			ledger_sync_fail_hook = proc() -> bool {return true}
+		}
+		r := run_command(Skill_Purge{name = name, expected_version = 1}, ui)
+		ledger_write_fail_hook = nil
+		ledger_sync_fail_hook = nil
+		testing.expect(t, !r.ok)
+		entries, _ := os.read_all_directory_by_path(sa_occupied, context.temp_allocator)
+		kept := false
+		for e in entries {
+			body, _ := os.read_entire_file(fmt.tprintf("%s/%s/SKILL.md", sa_occupied, e.name), context.temp_allocator)
+			if string(body) == (name == "edited" ? "locked replacement" : text) && strings.contains(r.error, e.name) do kept = true
+		}
+		testing.expect(t, kept, r.error)
+	}
+}
+
+@(test)
+skill_uncertain_remove_and_restore_refresh_harness_exports :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := ir_env_begin(t, "uncertain-export")
+	defer ir_env_end(&env)
+	ui := Caller{kind = .UI}
+	file := fmt.tprintf("%s/skills/example/SKILL.md", env.notes)
+	export := fmt.tprintf("%s/pi/example/SKILL.md", skills_harness_export_root())
+	testing.expect(t, tk_write(file, "---\nname: example\ndescription: Example\nversion: 1\ncreated_by: user\nstatus: active\n---\n\n# Example\n"))
+	_, tracked, why := ledger_record_internal("skill:example", .Skill, file, "user", "", "")
+	if !testing.expect(t, tracked, why) do return
+	_, _ = skills_sync_harnesses()
+	if !testing.expect(t, os.exists(export)) do return
+	ledger_sync_fail_hook = proc() -> bool {return true}
+	defer ledger_sync_fail_hook = nil
+	r := run_command(Skill_Remove{kind = "deckhand", name = "example"}, ui)
+	testing.expect(t, !r.ok && !os.exists(file) && !os.exists(export), r.error)
+	entries, _ := os.read_all_directory_by_path(adoption_backups_root(), context.temp_allocator)
+	if !testing.expect(t, len(entries) == 1) do return
+	r = run_command(Adoption_Restore{id = entries[0].name}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "completion uncertain") && os.exists(file) && os.exists(export), r.error)
+}

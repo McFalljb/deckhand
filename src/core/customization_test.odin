@@ -311,6 +311,9 @@ customization_symlink_ancestor_adopt_restore_and_security :: proc(t: ^testing.T)
 	// 1. Setup real native files + symlinked parent dir (dotfiles) + agy ~/.gemini + forbidden agy profile.
 	claude_dir := fmt.tprintf("%s/.claude", fake_home)
 	os.make_directory_all(claude_dir)
+	// Mark the config directory before its first cached credential check.
+	cred_path := fmt.tprintf("%s/.credentials.json", claude_dir)
+	testing.expect(t, tk_write(cred_path, "{}"))
 	claude_md := fmt.tprintf("%s/CLAUDE.md", claude_dir)
 	_ = os.write_entire_file(claude_md, transmute([]u8)string("- Native Claude rule.\n"))
 
@@ -400,8 +403,6 @@ customization_symlink_ancestor_adopt_restore_and_security :: proc(t: ^testing.T)
 	testing.expect(t, os.exists(pi_md), "copy-only adoption leaves original file untouched")
 
 	// 6. Credential path, antigravity/profiles path, and Deckhand-owned notes/data paths refused.
-	cred_path := fmt.tprintf("%s/.claude/.credentials.json", fake_home)
-	_ = os.write_entire_file(cred_path, transmute([]u8)string(`{"token":"abc"}`))
 	r_cred := run_command(Instructions_Adopt{source_path = cred_path, target = "global"}, ui)
 	testing.expect(t, !r_cred.ok, "credential path must be refused")
 	r_agy_prof := run_command(Instructions_Adopt{source_path = agy_prof_md, target = "global"}, ui)
@@ -422,9 +423,21 @@ customization_symlink_ancestor_adopt_restore_and_security :: proc(t: ^testing.T)
 	r_clobber := run_command(Adoption_Restore{id = adopt_id}, ui)
 	testing.expect(t, !r_clobber.ok, "Adoption_Restore must refuse to clobber newly created file at source_path")
 
+	// A failed ledger drop must put the displaced file back under its
+	// allowed native name and retain both copies for a subsequent retry.
+	restore := Adoption_Restore{id = adopt_id, remove_deckhand_copy = true, force_overwrite = true}
+	ledger_write_fail_hook = proc() -> bool {return true}
+	failed := run_command(restore, ui)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !failed.ok && strings.contains(failed.error, "injected write failure"), failed.error)
+	recreated, recreate_err := os.read_entire_file(claude_md, context.temp_allocator)
+	testing.expect(t, recreate_err == nil && string(recreated) == "- Newly recreated native file.\n")
+	testing.expect(t, os.exists(fmt.tprintf("%s/instructions/CLAUDE.md", env.notes)))
+	testing.expect_value(t, instruction_override_mode("claude"), Instruction_Override_Mode.Replace)
+
 	// With force_overwrite=true and remove_deckhand_copy=true, restore succeeds, removes Deckhand copy,
 	// resets claude mode from replace -> inherit, and keeps ledger_check clean (0 out_of_band).
-	r_restore := run_command(Adoption_Restore{id = adopt_id, remove_deckhand_copy = true, force_overwrite = true}, ui)
+	r_restore := run_command(restore, ui)
 	d_restore := cust_parse_data(t, r_restore)
 	testing.expect_value(t, cust_bool(d_restore, "restored"), true)
 	testing.expect_value(t, cust_bool(d_restore, "removed_deckhand_copy"), true)

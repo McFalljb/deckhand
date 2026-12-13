@@ -392,6 +392,9 @@ agents_md_propose_apply_idempotent_and_ledger_undo :: proc(t: ^testing.T) {
 	testing.expect(t, rerr == nil && string(restored_raw) == orig_agents, "Ledger_Undo must restore exact prior AGENTS.md")
 }
 
+@(private = "file")
+am_reject_path: string
+
 // (d) Brand-new AGENTS.md (no pre-existing file) creates an empty baseline exclusively with
 // O_CREAT|O_EXCL so Ledger_Undo works cleanly.
 @(test)
@@ -423,6 +426,17 @@ agents_md_propose_brand_new_file_and_ledger_undo :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(agents_path), "dry-run must not create AGENTS.md")
 	digest := am_str(d_dry, "preview_digest")
 	testing.expect_value(t, len(digest), 64)
+
+	am_reject_path = agents_path
+	defer am_reject_path = ""
+	ledger_write_fail_hook = proc() -> bool {
+		b, _ := os.read_entire_file(am_reject_path, context.temp_allocator)
+		return len(b) > 0
+	}
+	refused := run_command(Agents_Md_Propose{project_root = repo, apply = true, expected_digest = digest}, {kind = .UI})
+	ledger_write_fail_hook = nil
+	testing.expect(t, !refused.ok && !os.exists(agents_path))
+	testing.expect(t, !os.exists(ledger_file_path()))
 
 	// apply=true creates AGENTS.md with empty baseline so undoable=true and Ledger_Undo succeeds.
 	r_app := run_command(Agents_Md_Propose{project_root = repo, apply = true, expected_digest = digest}, {kind = .UI})
@@ -660,7 +674,7 @@ agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) 
 	testing.expectf(t, derr == "" && dir_fd >= 0, "open root dirfd failed: %s", derr)
 	defer posix.close(dir_fd)
 
-	_, ok_excl, err_excl := agents_md_create_empty_baseline_excl(dir_fd)
+	_, ok_excl, err_excl := agents_md_write_atomic_nofollow_dirfd(dir_fd, "")
 	testing.expect(t, !ok_excl && strings.contains(err_excl, "appeared concurrently"), err_excl)
 	after_excl, _ := os.read_entire_file(agents_path, context.temp_allocator)
 	testing.expect_value(t, string(after_excl), user_file)
@@ -685,7 +699,7 @@ agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) 
 	// Inode-checked rollback unlinkat: refuses to unlink if AGENTS.md was replaced by a different inode,
 	// and unlinks cleanly when (st_dev, st_ino) still matches.
 	_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
-	bid, ok_b, err_b := agents_md_create_empty_baseline_excl(dir_fd)
+	bid, ok_b, err_b := agents_md_write_atomic_nofollow_dirfd(dir_fd, "")
 	testing.expectf(t, ok_b && bid.valid, "baseline create failed: %s", err_b)
 	// Replace AGENTS.md atomically via another file (distinct inode).
 	other_tmp := fmt.tprintf("%s/.user-race.tmp", repo)
@@ -696,7 +710,7 @@ agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) 
 	testing.expect_value(t, string(after_rb), user_file)
 	// Matching inode IS unlinked cleanly.
 	_ = posix.unlinkat(dir_fd, "AGENTS.md", {})
-	bid2, ok_b2, _ := agents_md_create_empty_baseline_excl(dir_fd)
+	bid2, ok_b2, _ := agents_md_write_atomic_nofollow_dirfd(dir_fd, "")
 	testing.expect(t, ok_b2 && bid2.valid, "second baseline create failed")
 	testing.expect(t, agents_md_unlink_if_same_inode(dir_fd, bid2), "rollback must unlink matching baseline inode")
 	testing.expect(t, !os.exists(agents_path), "matching baseline inode must be removed")
@@ -705,7 +719,7 @@ agents_md_propose_refuses_concurrent_brand_new_agents_md :: proc(t: ^testing.T) 
 	outside := fmt.tprintf("%s/outside-race.md", env.root)
 	testing.expect(t, os.write_entire_file(outside, transmute([]u8)string("untouched-target\n")) == nil)
 	posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(agents_path, context.temp_allocator))
-	_, ok_sym, err_sym := agents_md_create_empty_baseline_excl(dir_fd)
+	_, ok_sym, err_sym := agents_md_write_atomic_nofollow_dirfd(dir_fd, "")
 	testing.expect(t, !ok_sym && err_sym != "", "O_CREAT|O_EXCL must refuse existing symlink")
 	outside_after, _ := os.read_entire_file(outside, context.temp_allocator)
 	testing.expect_value(t, string(outside_after), "untouched-target\n")
@@ -758,4 +772,46 @@ agents_md_propose_preserves_crlf_line_endings :: proc(t: ^testing.T) {
 	testing.expectf(t, r_undo.ok, "Ledger_Undo failed on CRLF file: %s", r_undo.error)
 	restored_raw, rerr := os.read_entire_file(agents_path, context.temp_allocator)
 	testing.expect(t, rerr == nil && string(restored_raw) == orig_crlf, "Ledger_Undo must restore exact original CRLF bytes")
+}
+
+@(test)
+agents_md_propose_preserves_lowercase_on_case_insensitive_volume :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	env := am_env_begin(t, "lowercase")
+	repo := am_init_git_repo(t, fmt.tprintf("%s/repo", env.root))
+	path := fmt.tprintf("%s/agents.md", repo)
+	original := "# Repo Rules\n"
+	testing.expect(t, tk_write(path, original))
+	if !os.exists(fmt.tprintf("%s/AGENTS.md", repo)) do return // case-sensitive volume
+	mem := memory_format_entry(Memory_Entry{
+		id = "mem_92000001", kind = "fact", version = 1, source = "user_approved",
+		text = fmt.tprintf("Preserve the project's existing file names [scope: projects=%s]", repo),
+	})
+	testing.expect(t, tk_write(fmt.tprintf("%s/MEMORY.md", env.mem_dir), fmt.tprintf("%s\n", mem)))
+	ui := Caller{kind = .UI}
+	preview := am_parse_data(t, run_command(Agents_Md_Propose{project_root = repo}, ui))
+	testing.expect_value(t, am_int(preview, "added_count"), 1)
+	apply := Agents_Md_Propose{project_root = repo, apply = true, expected_digest = am_str(preview, "preview_digest")}
+	ledger_write_fail_hook = proc() -> bool {return true}
+	r := run_command(apply, ui)
+	ledger_write_fail_hook = nil
+	testing.expect(t, !r.ok && strings.contains(r.error, "injected write failure"), r.error)
+	testing.expect_value(t, fs_real(path), path)
+	body, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(body), original)
+	r = run_command(apply, ui)
+	testing.expect(t, r.ok, r.error)
+	testing.expect_value(t, fs_real(path), path)
+	first := am_u64(am_parse_data(t, r), "change_id")
+	second := memory_format_entry(Memory_Entry{
+		id = "mem_92000002", kind = "fact", version = 1, source = "user_approved",
+		text = fmt.tprintf("Verify Linux cross-compile target before opening a PR [scope: projects=%s]", repo),
+	})
+	testing.expect(t, tk_write(fmt.tprintf("%s/MEMORY.md", env.mem_dir), fmt.tprintf("%s\n%s\n", mem, second)))
+	memory_snapshot_invalidate()
+	preview = am_parse_data(t, run_command(Agents_Md_Propose{project_root = repo}, ui))
+	testing.expect_value(t, am_int(preview, "added_count"), 1)
+	apply.expected_digest = am_str(preview, "preview_digest")
+	next := am_parse_data(t, run_command(apply, ui))
+	testing.expect_value(t, am_u64(next, "change_id"), first + 1) // no redundant baseline
 }

@@ -120,6 +120,7 @@ Skill_Stat :: struct {
 	usage_count:       int,
 	last_used_ts:      i64,
 	first_seen_ts:     i64,
+	draft_hash:        string, // exact SKILL.md ledger digest for all per-version facts
 	graduated_version: int,
 	version_uses:      int,
 	last_version:      int,
@@ -127,7 +128,7 @@ Skill_Stat :: struct {
 
 Skill_Record :: struct {
 	meta:             Skill_Meta,
-	effective_status: string, // "active" when draft & graduated_version == meta.version
+	effective_status: string, // drafts must have graduated on this exact file
 	always_listed:    bool,
 	first_seen_ts:    i64,
 	rel_path:         string, // skills/<slug>/SKILL.md
@@ -782,16 +783,19 @@ skill_lint_markdown :: proc(content: string, allocator := context.temp_allocator
 // and ledger_check always stays clean!
 
 @(private = "package")
-skills_stats_load_locked :: proc(allocator := context.temp_allocator, path_override := "") -> map[string]Skill_Stat {
+skills_stats_load_locked :: proc(allocator := context.temp_allocator, path_override := "", read_error: ^bool = nil) -> map[string]Skill_Stat {
 	stats := make(map[string]Skill_Stat, 16, allocator)
 	p := path_override != "" ? path_override : skills_stats_path()
 	if p == "" do return stats
 	raw, exists, err := memory_read_text_nofollow(p)
-	if err != "" || !exists || strings.trim_space(raw) == "" do return stats
+	if err == "" && !exists do return stats
+	if read_error != nil do read_error^ = true
+	if err != "" || strings.trim_space(raw) == "" do return stats
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return stats
 	root, ok := val.(json.Object)
 	if !ok do return stats
+	if read_error != nil do read_error^ = false
 	for k, v in root {
 		if !skill_name_ok(k) do continue
 		o, is_obj := v.(json.Object)
@@ -803,6 +807,7 @@ skills_stats_load_locked :: proc(allocator := context.temp_allocator, path_overr
 		else if tsf, tfok := o["last_used_ts"].(json.Float); tfok && tsf >= 0 do st.last_used_ts = i64(tsf)
 		if fs, fok := o["first_seen_ts"].(json.Integer); fok && fs >= 0 do st.first_seen_ts = i64(fs)
 		else if fsf, ffok := o["first_seen_ts"].(json.Float); ffok && fsf >= 0 do st.first_seen_ts = i64(fsf)
+		if h, ok := o["draft_hash"].(json.String); ok && len(h) == 64 do st.draft_hash = strings.clone(string(h), allocator)
 		if gv, gok := o["graduated_version"].(json.Integer); gok && gv >= 0 do st.graduated_version = int(gv)
 		else if gvf, gfok := o["graduated_version"].(json.Float); gfok && gvf >= 0 do st.graduated_version = int(gvf)
 		if vu, vok := o["version_uses"].(json.Integer); vok && vu >= 0 do st.version_uses = int(vu)
@@ -826,7 +831,9 @@ skills_stats_format_json :: proc(stats: map[string]Skill_Stat, allocator := cont
 		if i > 0 do strings.write_byte(&b, ',')
 		st := stats[k]
 		json_quote(&b, k)
-		fmt.sbprintf(&b, `:{{"usage_count":%d,"last_used_ts":%d,"first_seen_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
+		strings.write_string(&b, `:{"draft_hash":`)
+		json_quote(&b, st.draft_hash)
+		fmt.sbprintf(&b, `,"usage_count":%d,"last_used_ts":%d,"first_seen_ts":%d,"graduated_version":%d,"version_uses":%d,"last_version":%d}}`,
 			st.usage_count, st.last_used_ts, st.first_seen_ts, st.graduated_version, st.version_uses, st.last_version)
 	}
 	strings.write_string(&b, "}\n")
@@ -860,6 +867,7 @@ Skill_File_Stat_Sig :: struct {
 
 @(private = "file")
 Skills_Snapshot_Cache :: struct {
+	ledger_epoch:     u64,
 	valid:            bool,
 	arena_init:       bool,
 	arena:            virtual.Arena,
@@ -920,49 +928,67 @@ skills_snapshot_invalidate :: proc() {
 	skills_snapshot_invalidate_locked()
 }
 
-// Called after ledger_undo restores a .Skill file to an earlier version:
-// - When undoing a `patch skill:` change that carried graduation forward from vN -> v(N+1),
-//   restore `graduated_version` to vN so the previously graduated draft remains active.
-// - When undoing a non-patch skill change (e.g. an agent rewrite v2 -> v3 that later graduated),
-//   NEVER promote the restored un-graduated v2 to graduated; instead clear `graduated_version`
-//   if it exceeded the restored version so a future unreviewed v3 cannot inherit graduation.
-@(private = "package")
-skill_stats_reconcile_after_undo :: proc(name, abs_path: string, is_patch_undo: bool) {
-	if !skill_name_ok(name) do return
-	sync.lock(&skills_mu)
-	defer sync.unlock(&skills_mu)
+// Never infer a draft's identity from a version or from trimmed body text.
+@(private = "file")
+skill_stat_for_file :: proc(st: Skill_Stat, version: int, digest: string) -> Skill_Stat {
+	if st.draft_hash == digest && st.last_version == version do return st
+	return {usage_count = st.usage_count, last_used_ts = st.last_used_ts, first_seen_ts = st.first_seen_ts, last_version = version, draft_hash = digest}
+}
 
-	skills_snapshot_invalidate_locked()
-	if abs_path == "" do return
-	raw, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
-	if rerr != "" || !exists do return
-	restored_meta, _, fm_ok, _ := skill_parse_frontmatter(raw, context.temp_allocator)
-	if !fm_ok do return
-
-	stats := skills_stats_load_locked(context.temp_allocator)
-	if st, has := stats[name]; has {
-		changed := false
-		if is_patch_undo {
-			if st.graduated_version > 0 && st.graduated_version == restored_meta.version + 1 {
-				st.graduated_version = restored_meta.version
-				if st.last_version > restored_meta.version {
-					st.last_version = restored_meta.version
-				}
-				changed = true
-			}
-		} else if st.graduated_version > restored_meta.version {
-			st.graduated_version = 0
-			if st.last_version > restored_meta.version {
-				st.last_version = restored_meta.version
-			}
-			changed = true
-		}
-		if changed {
-			stats[name] = st
-			_, _ = skills_stats_save_locked(stats)
-		}
-		_, _ = skills_sync_harnesses_locked()
+@(private = "file")
+skill_stat_record_use :: proc(st: Skill_Stat, meta: Skill_Meta, raw: string, version: int, now: i64) -> (next: Skill_Stat, graduated: bool) {
+	next = skill_stat_for_file(st, meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator))
+	next.usage_count = max(meta.usage_count, st.usage_count) + 1
+	next.last_used_ts = now
+	if version != meta.version do return
+	next.version_uses += 1
+	if meta.status == "draft" && safety_dial_of(.Atlas_Skills) != .Strict && next.version_uses >= SKILL_GRADUATE_MIN_USES {
+		graduated = next.graduated_version != meta.version
+		next.graduated_version = meta.version
 	}
+	return
+}
+
+// A generic file may share a display name or a kind. Only a managed
+// destination can affect harness delivery, and only its owner changes stats.
+@(private = "package")
+skill_managed_slug :: proc(path: string) -> string {
+	if filepath.base(path) != "SKILL.md" do return ""
+	parent := filepath.dir(path)
+	slug := filepath.base(parent)
+	root := skills_store_dir()
+	if !skill_name_ok(slug) || root == "" || filepath.dir(parent) != fs_real_resolve(root) do return ""
+	return slug
+}
+
+@(private = "package")
+skill_stats_reconcile_after_undo_locked :: proc(m: Ledger_Member, target: Ledger_Target) -> string {
+	name := skill_managed_slug(m.entry.path)
+	if name == "" || m.entry.kind != .Skill || m.entry.id != fmt.tprintf("skill:%s", name) {
+		if m.op == .Skill_Patch_Carry do return "cannot verify graduated draft destination"
+		return ""
+	}
+	if target.path != m.entry.path || memory_is_symlink_path(filepath.dir(target.path)) do return "invalid restored skill path"
+	raw, exists, rerr := memory_read_text_nofollow(target.path, context.temp_allocator)
+	if rerr != "" || !exists do return "cannot read restored skill"
+	digest := m.op == .Repair ? m.entry.hash : m.entry.prev_hash
+	if target.digest != digest || ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) != digest do return "restored skill changed"
+	meta, _, ok, _ := skill_parse_frontmatter(raw, context.temp_allocator)
+	if !ok do return "cannot parse restored skill"
+	read_error := false
+	stats := skills_stats_load_locked(context.temp_allocator, read_error = &read_error)
+	if read_error do return "cannot read skill usage stats"
+	prior, has := stats[name]
+	if !has && m.op != .Skill_Patch_Carry do return ""
+	st := skill_stat_for_file(prior, meta.version, digest)
+	if m.op == .Skill_Patch_Carry && meta.status == "draft" do st.graduated_version = meta.version
+	if st != prior {
+		stats[name] = st
+		if saved, err := skills_stats_save_locked(stats); !saved do return err
+	}
+	// Retry directory sync even if a previous write is already visible.
+	if !ledger_sync_dir(skills_stats_path()) do return "cannot sync skill usage stats"
+	return ""
 }
 
 @(private = "package")
@@ -1065,8 +1091,13 @@ skills_snapshot_is_fresh_locked :: proc(cur_dir, cur_stats: string) -> bool {
 	if de != skills_snapshot.dir_exists || dms != skills_snapshot.dir_mtime_sec || dmn != skills_snapshot.dir_mtime_nsec {
 		return false
 	}
-	// Throttle per-file (mtime, size) stat validation to at most once every 2 seconds.
+	// Throttle checks of existing files. A launch scan can see a slug
+	// before its SKILL.md arrives; creating it won't touch the root mtime.
 	if skills_snapshot.last_check != {} && time.tick_since(skills_snapshot.last_check) < SKILLS_SNAPSHOT_RECHECK_INTERVAL {
+		for sig in skills_snapshot.file_sigs {
+			if sig.exists do continue
+			if exists, _, _, _ := skills_stat_sig(sig.abs_path); exists do return false
+		}
 		return true
 	}
 	se, sms, smn, ssz := skills_stat_sig(cur_stats)
@@ -1098,7 +1129,12 @@ skill_effective_status :: proc(meta: Skill_Meta, st: Skill_Stat) -> string {
 skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records: [dynamic]Skill_Record, err: string) {
 	sdir := skills_store_dir(context.temp_allocator)
 	spath := skills_stats_path(context.temp_allocator)
-	if skills_snapshot_is_fresh_locked(sdir, spath) {
+	generation, ready := ledger_authority()
+	if !ready {
+		skills_snapshot_invalidate_locked()
+		return nil, LEDGER_RECOVERY_ERROR
+	}
+	if skills_snapshot.ledger_epoch == generation && skills_snapshot_is_fresh_locked(sdir, spath) {
 		return skills_clone_records(skills_snapshot.records[:], allocator), ""
 	}
 
@@ -1108,6 +1144,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 	}
 	if memory_is_symlink_path(sdir) do return records, "skills directory is a symlink"
 
+	skills_snapshot.ledger_epoch = generation
 	skills_snapshot_disk_scans += 1
 
 	if !skills_snapshot.arena_init {
@@ -1167,6 +1204,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 		real_sub := fs_real(sub)
 		if real_sub == "" || !strings.has_prefix(real_sub, fmt.tprintf("%s/", real_root)) do continue
 		f := fmt.tprintf("%s/SKILL.md", real_sub)
+		if ledger_reserved(fmt.tprintf("skill:%s", nm), f) do continue
 		f_owned := strings.clone(f, ca)
 		// Stat BEFORE reading (and record even when missing/unreadable/malformed) so out-of-band
 		// fixes to a broken/missing SKILL.md invalidate the cache and concurrent edits can never
@@ -1187,7 +1225,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 		if !fm_ok do continue
 		// Always key skill identity on the validated directory slug `nm` (ignoring mismatched frontmatter `name:`).
 		meta.name = strings.clone(nm, ca)
-		st := stats[nm]
+		st := skill_stat_for_file(stats[nm], meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator))
 		if st.usage_count > meta.usage_count do meta.usage_count = st.usage_count
 		if st.last_used_ts > meta.last_used_ts do meta.last_used_ts = st.last_used_ts
 		eff := skill_effective_status(meta, st)
@@ -1368,6 +1406,8 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	// Split active, valid-scope, non-model-scoped skills into global vs project-scoped,
 	// and track live non-archived user/agent skills vs explicitly archived skills for
 	// orphan manifest pruning (never prune a manifest merely because SKILL.md failed to parse mid-edit).
+	pi_explicit := make(map[string]Skill_Record, context.temp_allocator)
+	pi_explicit_projects := make(map[string]map[string]Skill_Record, context.temp_allocator)
 	global_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	project_exportable := make([dynamic]Skill_Record, 0, len(records), context.temp_allocator)
 	live_trustable_slugs := make(map[string]bool, len(records), context.temp_allocator)
@@ -1378,10 +1418,21 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		} else {
 			prune_parsed_slugs[rec.meta.name] = true
 		}
-		if rec.effective_status != "active" do continue
-		if rec.meta.scope.invalid do continue
-		if rec.problem != "" do continue // not exported until it is fixed (Settings shows why)
-		if len(rec.meta.scope.models) > 0 do continue
+		if rec.effective_status == "archived" || rec.meta.scope.invalid || rec.problem != "" || len(rec.meta.scope.models) > 0 do continue
+		if rec.effective_status != "active" {
+			// Pi can request a draft by name. Never add it to a discovery mount.
+			if len(rec.meta.scope.projects) == 0 && scope_matches(rec.meta.scope, "", "pi", "") do pi_explicit[rec.meta.name] = rec
+			for project in rec.meta.scope.projects {
+				canon := skills_canonical_cwd(project)
+				if canon == "" || !scope_matches(rec.meta.scope, canon, "pi", "") do continue
+				h := skill_project_hash(canon)
+				if h not_in pi_explicit_projects do pi_explicit_projects[h] = make(map[string]Skill_Record, context.temp_allocator)
+				selected := pi_explicit_projects[h]
+				selected[rec.meta.name] = rec
+				pi_explicit_projects[h] = selected
+			}
+			continue
+		}
 		if len(rec.meta.scope.projects) > 0 {
 			append(&project_exportable, rec)
 		} else {
@@ -1407,7 +1458,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 			if sdir != "" {
 				md_path := fmt.tprintf("%s/%s/SKILL.md", sdir, slug)
 				st: posix.stat_t
-				if posix.lstat(strings.clone_to_cstring(md_path, context.temp_allocator), &st) != .OK {
+				if posix.lstat(strings.clone_to_cstring(md_path, context.temp_allocator), &st) != .OK && posix.errno() == .ENOENT && !ledger_reserved(fmt.tprintf("skill:%s", slug), md_path) {
 					append(&stale_keys, slug)
 				}
 			}
@@ -1420,13 +1471,20 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		}
 	}
 
-	first_err := ""
-
 	// 0. Remove legacy pre-2a <export_root>/claude/ directory if present (symlink-safe).
 	legacy_claude := fmt.tprintf("%s/claude", real_export)
 	if os.is_dir(legacy_claude) && !memory_is_symlink_path(legacy_claude) {
 		skill_remove_tree_nofollow(real_export, legacy_claude)
 	}
+
+	first_err := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/pi-explicit", real_export), pi_explicit, manifests)
+	explicit_projects := fmt.tprintf("%s/pi-explicit-projects", real_export)
+	explicit_keep := make(map[string]bool, context.temp_allocator)
+	for h, skill_map in pi_explicit_projects {
+		explicit_keep[h] = true
+		if err := skills_sync_skill_map_locked(real_export, fmt.tprintf("%s/%s", explicit_projects, h), skill_map, manifests); err != "" && first_err == "" do first_err = err
+	}
+	if os.is_dir(explicit_projects) && !memory_is_symlink_path(explicit_projects) do skill_cleanup_stale_project_dirs(real_export, explicit_projects, explicit_keep)
 
 	// 1. Global pi & codex exports: <export_root>/{pi,codex}/<slug>/SKILL.md (+ trusted assets).
 	for harness in ([2]string{"pi", "codex"}) {
@@ -1895,46 +1953,17 @@ skill_lint_apply :: proc(c: Skill_Lint, caller: Caller) -> (Result, bool) {
 }
 
 @(private = "package")
-skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, sync_harnesses := true) -> (cid: u64, err: string) {
+skill_commit_ledger_and_sync :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, prev_exists: bool, who, why, summary: string, sync_harnesses := true, patch: Ledger_Operation = .Replace) -> (cid: u64, err: string) {
 	lid := fmt.tprintf("skill:%s", name)
 
-	// Phase 0: baseline snapshot for pre-existing untracked files so one-click Undo works.
-	if prev_exists && !ledger_has_entry(lid) {
-		base_items := [1]Ledger_Record_Item{{
-			id           = lid,
-			kind         = .Skill,
-			path         = abs_path,
-			who          = "baseline",
-			why          = "initial pre-write snapshot",
-			diff_summary = "baseline",
-		}}
-		if _, bok, berr := ledger_record_batch_internal(base_items[:]); !bok {
-			return 0, berr
-		}
-	}
+	cid, err = ledger_commit_files([]Ledger_File_Edit{{
+		root = skills_dir, before = prev_raw, after = next_raw, exists = prev_exists,
+		baseline_why = "initial pre-write snapshot",
+		item = {id = lid, kind = .Skill, path = abs_path, who = who, why = why, diff_summary = summary, skill_patch = patch},
+	}})
+	if err != "" do return 0, err
 
-	// Phase 1: atomic 0600 O_NOFOLLOW write.
-	if wok, werr := memory_write_atomic(skills_dir, abs_path, next_raw); !wok {
-		return 0, werr
-	}
-
-	// Phase 2: record in shared ledger; rollback file on failure.
-	items := [1]Ledger_Record_Item{{
-		id           = lid,
-		kind         = .Skill,
-		path         = abs_path,
-		who          = who,
-		why          = why,
-		diff_summary = summary,
-	}}
-	entries, lok, lerr := ledger_record_batch_internal(items[:])
-	if !lok {
-		memory_restore_file(skills_dir, abs_path, prev_raw, prev_exists)
-		return 0, lerr
-	}
-	if len(entries) > 0 do cid = entries[0].change_id
-
-	// Phase 3: invalidate in-memory skills snapshot, then trigger FTS5 index refresh and cross-harness active export.
+	// Release writer exclusion before cache, index and harness work.
 	skills_snapshot_invalidate_locked()
 	memory_sync_trigger()
 	if sync_harnesses {
@@ -2304,32 +2333,23 @@ skill_patch_approve :: proc(
 		return fail(serr)
 	}
 
+	// Seal the *prior* draft's graduation in the operation before planning.
+	read_error := false
+	stats := skills_stats_load_locked(context.temp_allocator, read_error = &read_error)
+	if read_error do return fail("cannot read skill usage stats")
+	prior := skill_stat_for_file(stats[clean_name], existing_meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
+	carry := existing_meta.status == "draft" && skill_effective_status(existing_meta, prior) == "active"
 	summary := fmt.tprintf("patch skill:%s %s v%d", clean_name, clean_op, next_meta.version)
-	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary)
+	cid, cerr := skill_commit_ledger_and_sync(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary, patch = carry ? .Skill_Patch_Carry : .Skill_Patch)
 	if cerr != "" do return fail(cerr)
 
-	// Preserve usage-graduation for graduated drafts across version bump, and reset curator idle clock.
-	stats := skills_stats_load_locked(context.temp_allocator)
-	if st, has := stats[clean_name]; has {
-		stats_dirty := false
-		grad_carried := false
-		if existing_meta.status == "draft" && st.graduated_version > 0 && st.graduated_version == existing_meta.version {
-			st.graduated_version = next_meta.version
-			st.last_version = next_meta.version
-			stats_dirty = true
-			grad_carried = true
-		}
-		if st.first_seen_ts > 0 {
-			st.first_seen_ts = 0
-			stats_dirty = true
-		}
-		if stats_dirty {
-			stats[clean_name] = st
-			_, _ = skills_stats_save_locked(stats)
-			if grad_carried {
-				_, _ = skills_sync_harnesses_locked()
-			}
-		}
+	if _, has := stats[clean_name]; has {
+		st := skill_stat_for_file(prior, next_meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, next_raw, context.temp_allocator))
+		st.first_seen_ts = 0
+		if carry do st.graduated_version = next_meta.version
+		stats[clean_name] = st
+		if saved, err := skills_stats_save_locked(stats); !saved do return fail(fmt.tprintf("patch applied; cannot save usage stats: %s", err))
+		if carry do _, _ = skills_sync_harnesses_locked()
 	}
 
 	next_hash := skill_body_sha256(next_body, context.temp_allocator)
@@ -2450,6 +2470,7 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
 
+	if ledger_reserved(fmt.tprintf("skill:%s", name), abs_path) do return fail("skill Undo is pending"), false
 	raw_skill, exists, rerr := memory_read_text_nofollow(abs_path)
 	if rerr != "" do return fail(rerr), false
 	if !exists do return fail(fmt.tprintf("skill %q not found", name)), false
@@ -2482,32 +2503,13 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	// 2. Update dynamic usage counters in <data_dir>/metrics/skill-stats.json (NOT SKILL.md!)
 	//    so ledger_check never flags usage bumps as out_of_band.
 	stats := skills_stats_load_locked(context.temp_allocator)
-	cur := stats[name]
-	prev_count := max(meta.usage_count, cur.usage_count)
-	next_count := prev_count + 1
-	ver_uses := cur.last_version == meta.version ? cur.version_uses + 1 : 1
-	grad_ver := cur.graduated_version
-	was_active := skill_effective_status(meta, cur) == "active"
-	// Under Safety_Dial.Strict, NEVER auto-graduate via skill_record_use (only explicit local user skill_graduate).
-	// Under .Balanced / .Free, auto-graduate only after SKILL_GRADUATE_MIN_USES on the current version.
-	if meta.status == "draft" && safety_dial_of(.Atlas_Skills) != .Strict && ver_uses >= SKILL_GRADUATE_MIN_USES {
-		grad_ver = meta.version
-	}
-	next_stat := Skill_Stat{
-		usage_count       = next_count,
-		last_used_ts      = now_unix,
-		first_seen_ts     = cur.first_seen_ts,
-		graduated_version = grad_ver,
-		version_uses      = ver_uses,
-		last_version      = meta.version,
-	}
+	next_stat, graduated := skill_stat_record_use(stats[name], meta, raw_skill, ver, now_unix)
 	stats[name] = next_stat
 	if sok, serr := skills_stats_save_locked(stats); !sok {
 		return fail(serr), false
 	}
 
 	eff_status := skill_effective_status(meta, next_stat)
-	graduated := meta.status == "draft" && !was_active && eff_status == "active"
 	if graduated {
 		_, _ = skills_sync_harnesses_locked()
 	}
@@ -2515,7 +2517,7 @@ skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
 	strings.write_string(&b, `"skill":`); json_quote(&b, name)
-	fmt.sbprintf(&b, `,"version":%d,"usage_count":%d,"last_used_ts":%d`, ver, next_count, now_unix)
+	fmt.sbprintf(&b, `,"version":%d,"usage_count":%d,"last_used_ts":%d`, ver, next_stat.usage_count, now_unix)
 	strings.write_string(&b, `,"status":`); json_quote(&b, eff_status)
 	fmt.sbprintf(&b, `,"graduated":%v}}`, graduated)
 	return {ok = true, data = strings.to_string(b)}, false
@@ -2677,6 +2679,7 @@ skills_record_codex_session_uses :: proc(session_id: string, slugs: []string, ha
 		}
 	}
 	if len(pending_slugs) == 0 do return 0
+	if _, ready := ledger_authority(); !ready do return 0
 
 	stats := skills_stats_load_locked(context.temp_allocator)
 	log_path := skills_usage_log_path(context.temp_allocator)
@@ -2688,6 +2691,7 @@ skills_record_codex_session_uses :: proc(session_id: string, slugs: []string, ha
 	for slug in pending_slugs {
 		abs_path, _, perr := skills_resolve_file_path(skills_dir, slug)
 		if perr != "" do continue
+		if ledger_reserved(fmt.tprintf("skill:%s", slug), abs_path) do continue
 		raw_skill, exists, rerr := memory_read_text_nofollow(abs_path, context.temp_allocator)
 		if rerr != "" || !exists do continue
 		meta, _, fm_ok, _ := skill_parse_frontmatter(raw_skill, context.temp_allocator)
@@ -2708,27 +2712,9 @@ skills_record_codex_session_uses :: proc(session_id: string, slugs: []string, ha
 		memory_metrics_append_to(log_path, strings.to_string(eb))
 
 		// Update dynamic usage stats in skill-stats.json (never modifies SKILL.md).
-		cur := stats[slug]
-		prev_count := max(meta.usage_count, cur.usage_count)
-		next_count := prev_count + 1
-		ver_uses := cur.last_version == meta.version ? cur.version_uses + 1 : 1
-		grad_ver := cur.graduated_version
-		was_active := skill_effective_status(meta, cur) == "active"
-		if meta.status == "draft" && safety_dial_of(.Atlas_Skills) != .Strict && ver_uses >= SKILL_GRADUATE_MIN_USES {
-			grad_ver = meta.version
-		}
-		next_stat := Skill_Stat{
-			usage_count       = next_count,
-			last_used_ts      = now_unix,
-			first_seen_ts     = cur.first_seen_ts,
-			graduated_version = grad_ver,
-			version_uses      = ver_uses,
-			last_version      = meta.version,
-		}
+		next_stat, graduated := skill_stat_record_use(stats[slug], meta, raw_skill, meta.version, now_unix)
 		stats[slug] = next_stat
-		if meta.status == "draft" && !was_active && skill_effective_status(meta, next_stat) == "active" {
-			any_graduated = true
-		}
+		if graduated do any_graduated = true
 		recorded += 1
 	}
 

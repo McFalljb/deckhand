@@ -1480,3 +1480,162 @@ capabilities = ["display", "run_process"]
 	testing.expect(t, .Run_Process in rec.approved.manifest.capabilities, "v2 caps active")
 	testing.expect_value(t, rec.approved.hash, v2_hash)
 }
+
+@(test)
+mod_admission_precedes_install_approval_revert_and_overlay :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "admission")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	proposal := Mod_Propose{id = "example", manifest_toml = "id = \"example\"\nversion = \"1\"\napi = 1\ncreated_by = \"agent\"\ncapabilities = [\"display\"]\n", init_lua = "return 1"}
+	state.settings.dial_mods = .Strict
+	testing.expect(t, run_command(proposal, {kind = .Control}).ok)
+	path := ledger_file_path()
+	body := `{"v":1,"next_change_id":9223372036854775807,"entries":[],"changes":[]}`
+	testing.expect(t, tk_write(path, body))
+	ledger_reset(dir)
+	// The same parked candidate is a genuine no-op, not a new save.
+	testing.expect(t, run_command(proposal, {kind = .Control}).ok)
+	new_proposal := proposal
+	new_proposal.id = "unwritten"
+	new_proposal.manifest_toml, _ = strings.replace_all(proposal.manifest_toml, "example", new_proposal.id, context.temp_allocator)
+	testing.expect(t, !run_command(new_proposal, ui).ok && !os.exists(fmt.tprintf("%s/mods/unwritten", dir)))
+	r := mod_host.mods["example"]
+	testing.expect(t, !run_command(Mod_Approve{id = "example"}, ui).ok && r.has_candidate && !r.has_approved)
+	proposal.init_lua = "return 2"
+	testing.expect(t, !run_command(proposal, ui).ok)
+	bytes, _ := os.read_entire_file(fmt.tprintf("%s/%s", r.dir, MOD_ENTRY_FILE), context.temp_allocator)
+	testing.expect_value(t, string(bytes), "return 1")
+	testing.expect(t, !run_command(Mod_Revert{id = "example"}, ui).ok && r.hold == .None)
+	testing.expect(t, !run_command(Harness_Overlay_Set{harness = .Pi, row_id = "pi-subagents", install_cmd = "pi install example"}, ui).ok)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)))
+	disabled := run_command(Mod_Disable{id = "example"}, ui)
+	testing.expect(t, disabled.ok && r.hold == .Disabled && strings.contains(disabled.data, "Not recorded"))
+	bytes, _ = os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, string(bytes) == body)
+}
+
+@(test)
+mod_rejected_install_restores_executable_digest :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	_ = mod_test_setup(t, "exe")
+	defer ledger_reset()
+	ui := Caller{kind = .UI}
+	proposal := Mod_Propose{id = "example", manifest_toml = "id = \"example\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"display\"]\n", init_lua = "return 1"}
+	if !testing.expect(t, run_command(proposal, ui).ok) do return
+	dir := mod_host.mods["example"].dir
+	file := fmt.tprintf("%s/%s", dir, MOD_ENTRY_FILE)
+	testing.expect(t, posix.chmod(strings.clone_to_cstring(file, context.temp_allocator), posix.S_IRWXU) == .OK)
+	before, _, _, _ := ledger_hash_path(dir)
+	ledger_write_fail_hook = proc() -> bool {return true}
+	proposal.init_lua = "return 2"
+	testing.expect(t, !run_command(proposal, ui).ok)
+	after, _, _, _ := ledger_hash_path(dir)
+	testing.expect(t, before == after, "executable mode participates in the directory digest")
+}
+
+@(test)
+mod_disable_all_unreadable_overlay_cannot_revive_on_refresh :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := mod_test_setup(t, "disable-invalid")
+	tk_home(t, dir)
+	defer ledger_reset()
+	harness_overlays_reset(dir)
+	defer harness_overlays_reset()
+	state.settings.dial_mods = .Free
+	ui := Caller{kind = .UI}
+	toml := "id = \"pins\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"harness_overlay\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "pins", manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	mc := Caller{kind = .Mod, mod_id = "pins", mod_caps = {.Harness_Overlay}}
+	row, _ := harness_row("pi-subagents")
+	testing.expect(t, run_command(Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.95.0"}, mc).ok)
+	path := fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)
+	before, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, tk_write(path, "not JSON"))
+	r := run_command(Mod_Disable{all = true}, ui)
+	testing.expect(t, r.ok && strings.contains(r.data, "warning") && !mod_should_run(mod_host.mods["pins"]))
+	r = run_command(Mod_Approve{id = "pins"}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "cannot verify"), r.error)
+	testing.expect(t, tk_write(path, string(before)))
+	testing.expect(t, !strings.contains(run_command(Harness_Overlay_List{}, ui).data, "pins"))
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	harness_overlays_reset(dir)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+}
+
+@(private = "file")
+mod_undo_writes: int
+
+@(private = "file")
+mod_test_active_pin :: proc(t: ^testing.T) -> (dir: string, row: Harness_Row) {
+	dir = mod_test_setup(t, "overlay-undo")
+	tk_home(t, dir)
+	harness_overlays_reset(dir)
+	state.settings.dial_mods = .Free
+	ui := Caller{kind = .UI}
+	toml := "id = \"pins\"\nversion = \"1\"\napi = 1\ncreated_by = \"user\"\ncapabilities = [\"harness_overlay\"]\n"
+	testing.expect(t, run_command(Mod_Propose{id = "pins", manifest_toml = toml, init_lua = "return 1"}, ui).ok)
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	// A pre-existing overlay has no ledger alias to prevent Undo of the new edit.
+	row, _ = harness_row("pi-subagents")
+	body := `{"v":1,"overlays":[{"overlay_id":"ov1","owner_kind":"mod","mod_id":"pins","harness":"pi","row_id":"pi-subagents","status":"active","min_version":"0.95.0"}]}`
+	testing.expect(t, tk_write(fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE), body))
+	testing.expect_value(t, harness_effective_row(row).min_version, "0.95.0")
+	return
+}
+
+@(test)
+mod_disable_undo_unrelated_overlay_never_restores_revoked_owner :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir, row := mod_test_active_pin(t)
+	defer ledger_reset()
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	memory_write_set_fail_hook(proc(path: string) -> bool {return strings.has_suffix(path, HARNESS_OVERLAYS_FILE)})
+	r := run_command(Mod_Disable{id = "pins"}, ui)
+	testing.expect(t, r.ok && strings.contains(r.data, "Overlay removal not saved."))
+	set := Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.96.0"}
+	testing.expect(t, !run_command(set, ui).ok)
+	memory_write_set_fail_hook(nil)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+	r = run_command(set, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	u := run_command(Ledger_Undo{id = fmt.tprintf("mod:overlay:%s", json_path(r.data, "overlay_id"))}, ui)
+	testing.expect(t, u.ok, u.error)
+	harness_overlays_reset(dir)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+	testing.expect(t, !strings.contains(run_command(Harness_Overlay_List{}, ui).data, "pins"))
+}
+
+@(test)
+mod_disable_held_overlay_preserves_finalization :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir, row := mod_test_active_pin(t)
+	defer ledger_reset()
+	defer harness_overlays_reset()
+	ui := Caller{kind = .UI}
+	path := fmt.tprintf("%s/%s", dir, HARNESS_OVERLAYS_FILE)
+	before, _ := os.read_entire_file(path, context.temp_allocator)
+	r := run_command(Harness_Overlay_Set{harness = .Pi, row_id = row.id, min_version = "0.96.0"}, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	undo := Ledger_Undo{id = fmt.tprintf("mod:overlay:%s", json_path(r.data, "overlay_id"))}
+	mod_undo_writes = 0
+	ledger_write_fail_hook = proc() -> bool {mod_undo_writes += 1; return mod_undo_writes == 3}
+	r = run_command(undo, ui)
+	ledger_write_fail_hook = nil
+	if !testing.expect(t, !r.ok && strings.contains(r.error, "finalization"), r.error) do return
+	r = run_command(Mod_Disable{id = "pins"}, ui)
+	testing.expect(t, r.ok && strings.contains(r.data, "Overlay removal not saved.") && !mod_should_run(mod_host.mods["pins"]), r.data)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+	testing.expect(t, !run_command(Mod_Approve{id = "pins"}, ui).ok)
+	after, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(after), string(before))
+	r = run_command(undo, ui)
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, run_command(Mod_Approve{id = "pins"}, ui).ok)
+	testing.expect_value(t, harness_effective_row(row).min_version, row.min_version)
+}

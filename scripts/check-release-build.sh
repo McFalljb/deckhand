@@ -62,6 +62,8 @@ DECKHAND_HOLDER_HOOKS"
 #     (src/core/pi_integration.odin: through <data>/core/current), set for the tab and read only
 #     by the integration (integrations/pi/lib/integration-dir.ts); never read by the app. Not
 #     DECKHAND_PI_INTEGRATION_DIR: a name holding a hook's (DECKHAND_PI_INTEGRATION) fails above
+#   DECKHAND_PI_SKILL_DIRS: core sets checked pi profile skill directories (including Notes-only
+#     selections) for the integration; never read by core itself
 #   DECKHAND_SCRATCH: a read-only pi session's private scratch folder, made and exported by pi's
 #     guardrails (integrations/pi/lib/guardrails.ts) for that session's shells; never read by the
 #     Deckhand app binary (only named in the embedded GUIDE.md)
@@ -78,6 +80,7 @@ DECKHAND_NO_TOOLS
 DECKHAND_COPILOT_SESSION
 DECKHAND_WORKER_BRIEF_FILE
 DECKHAND_PI_DIR
+DECKHAND_PI_SKILL_DIRS
 DECKHAND_PREV
 DECKHAND_STEPS_DIR
 DECKHAND_SCRATCH"

@@ -722,6 +722,15 @@ test("memory extension: tool_result fires skill_record_use once per session for 
 			assert.equal(recorded[7].name, "sock-cl-plugin");
 			assert.equal(recorded[8].name, "sock-cl-proj");
 			assert.equal(recorded[9].name, "sock-pi-proj");
+			for (const base of ["/tmp/custom-dh-data", "/home/u/.local/share/deckhand"]) {
+				await pi.start();
+				const start = recorded.length;
+				for (const rel of ["pi-explicit/named", "pi-explicit-projects/fedcba9876543210/local", "pi-explicit-projects/invalid/not-managed"]) {
+					await pi.fire("tool_result", { toolName: "read", input: { path: `${base}/harness-skills/${rel}/SKILL.md` }, isError: false });
+					await new Promise((r) => setImmediate(r));
+				}
+				assert.deepEqual(recorded.slice(start).map((r) => r.name), ["named", "local"]);
+			}
 		} finally {
 			if (prevSock === undefined) delete process.env.DECKHAND_SOCKET;
 			else process.env.DECKHAND_SOCKET = prevSock;

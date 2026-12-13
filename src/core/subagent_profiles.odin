@@ -1933,7 +1933,7 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 	if c.reset {
 		if prev_exists {
 			diff_s := fmt.tprintf("reset %s to built-in default", tp.rel_key)
-			cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user reset subagent profile to built-in default", diff_s)
+			cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user reset subagent profile to built-in default", diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
 			if !uok {
 				return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before reset"), false
 			}
@@ -1976,7 +1976,7 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 		if is_empty_file {
 			if prev_exists {
 				diff_s := fmt.tprintf("cleared %s to built-in default", tp.rel_key)
-				cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user cleared subagent profile", diff_s)
+				cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", "user cleared subagent profile", diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
 				if !uok {
 					return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before removal"), false
 				}
@@ -2276,7 +2276,7 @@ subagent_profile_delete_apply :: proc(c: Subagent_Profile_Delete, caller: Caller
 
 	why := is_builtin ? "user reset subagent profile to built-in default" : "user deleted custom subagent profile"
 	diff_s := is_builtin ? fmt.tprintf("reset %s to built-in default", tp.rel_key) : fmt.tprintf("deleted %s", tp.rel_key)
-	cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", why, diff_s)
+	cid, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", why, diff_s, expected_hash = ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
 	if !uok {
 		return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before removal"), false
 	}
@@ -2344,11 +2344,16 @@ subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Call
 	sync.lock(&rules_mu)
 	defer sync.unlock(&rules_mu)
 
-	slug, tp, arch_dir, arch_path, perr := subagent_custom_target_locked(c.role, c.scope, c.project_cwd)
+	slug, tp, _, arch_path, perr := subagent_custom_target_locked(c.role, c.scope, c.project_cwd)
 	if perr != "" do return fail(perr), false
 	active_exists := os.exists(tp.abs_path) || memory_is_symlink_path(tp.abs_path)
 	arch_exists := os.exists(arch_path)
 
+	changed := false
+	defer if changed {
+		memory_sync_trigger()
+		if tp.scope_kind == "global" do claude_reload_note_save(tp.abs_path)
+	}
 	if c.archived {
 		if !active_exists do return fail(fmt.tprintf("custom subagent profile %q not found", slug)), false
 		raw, _, ex, rerr := subagent_read_file_bounded_nofollow(tp.abs_path, SUBAGENT_PROFILE_RAW_READ_CAP, context.temp_allocator)
@@ -2360,15 +2365,9 @@ subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Call
 		if arch_exists {
 			return fail(fmt.tprintf("an archived profile named %q already exists: restore it or delete it permanently first", slug)), false
 		}
-		real_arch_dir, derr := memory_ensure_dir_nofollow(arch_dir)
-		if derr != "" do return fail(derr), false
-		arch_real_path := fmt.tprintf("%s/%s.md", real_arch_dir, slug)
-		if wok, werr := memory_write_atomic(real_arch_dir, arch_real_path, raw); !wok do return fail(werr), false
-		_, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", SUBAGENT_ARCHIVE_WHY, fmt.tprintf("archived %s", tp.rel_key))
-		if !uok {
-			_ = posix.unlink(strings.clone_to_cstring(arch_real_path, context.temp_allocator))
-			return fail(uerr != "" ? uerr : "failed to snapshot subagent profile before archiving"), false
-		}
+		_, uok, uerr := ledger_record_undoable_removal_internal(tp.ledger_id, .Prompt, tp.abs_path, "user_direct", SUBAGENT_ARCHIVE_WHY, fmt.tprintf("archived %s", tp.rel_key), arch_path, raw)
+		if !uok do return fail(uerr), false
+		changed = true
 	} else {
 		if !arch_exists do return fail(fmt.tprintf("no archived subagent profile named %q", slug)), false
 		raw, _, ex, rerr := subagent_read_file_bounded_nofollow(arch_path, SUBAGENT_PROFILE_RAW_READ_CAP, context.temp_allocator)
@@ -2383,15 +2382,23 @@ subagent_profile_archive_apply :: proc(c: Subagent_Profile_Archive, caller: Call
 		if len(raw) > SUBAGENT_PROFILE_MAX_BYTES {
 			return fail(fmt.tprintf("subagent profile exceeds %d-byte limit", SUBAGENT_PROFILE_MAX_BYTES)), false
 		}
-		_, _, cerr := subagent_commit_profile_locked(tp, slug, raw, "", false, "user restored archived subagent profile", fmt.tprintf("restored %s from archive", tp.rel_key))
-		if cerr != "" do return fail(cerr), false
-		if posix.unlink(strings.clone_to_cstring(arch_path, context.temp_allocator)) != .OK {
+		d, err := ledger_begin_admission()
+		defer ledger_end_admission()
+		if err != "" do return fail(err), false
+		if why := ledger_write_refusal(&d, "", fs_real_resolve(arch_path)); why != "" do return fail(why), false
+		archive, why := ledger_capture_target(arch_path)
+		if why != "" || archive.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) do return fail("archived profile changed"), false
+		plan, perr := ledger_plan_files(&d, []Ledger_File_Edit{{
+			root = tp.agents_dir, after = raw,
+			item = {id = tp.ledger_id, kind = .Prompt, path = tp.abs_path, who = "user_direct",
+			        why = "user restored archived subagent profile", diff_summary = fmt.tprintf("restored %s from archive", tp.rel_key)},
+		}})
+		if perr != "" do return fail(perr), false
+		if err := ledger_execute_files(plan); err != "" do return fail(err), false
+		changed = true
+		if why := ledger_confirm_target(archive); why != "" || posix.unlink(strings.clone_to_cstring(arch_path, context.temp_allocator)) != .OK {
 			return fail(fmt.tprintf("profile %q was restored, but its archived copy could not be removed", slug)), false
 		}
-	}
-	memory_sync_trigger()
-	if tp.scope_kind == "global" {
-		claude_reload_note_save(tp.abs_path)
 	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"ok":true,"role":`); json_quote(&b, slug)
@@ -2416,12 +2423,26 @@ subagent_profile_purge_apply :: proc(c: Subagent_Profile_Purge, caller: Caller) 
 	cpath := strings.clone_to_cstring(arch_path, context.temp_allocator)
 	if posix.lstat(cpath, &lst) != .OK do return fail(fmt.tprintf("no archived subagent profile named %q", slug)), false
 	if !posix.S_ISREG(lst.st_mode) do return fail("archived subagent profile is not a regular file"), false
-	if posix.unlink(cpath) != .OK do return fail(fmt.tprintf("cannot delete archived subagent profile: %s", posix.strerror(posix.errno()))), false
-	// The ledger's entry for the slug holds the archive's undo snapshot: dropped with a non-undoable
-	// record, and its snapshot with it. Only while the entry's current change is the archive's: an
-	// active profile of that slug made since (its undo, an undone archive) keeps its entry.
-	if !os.exists(tp.abs_path) && !memory_is_symlink_path(tp.abs_path) {
-		_, _ = ledger_record_removal_internal(tp.ledger_id, .Prompt, "user_direct", "user permanently deleted archived subagent profile", fmt.tprintf("deleted archived %s permanently", tp.rel_key), drop_snapshots = true, only_if_why = SUBAGENT_ARCHIVE_WHY)
+	archive, why := adoption_capture(arch_path)
+	if why != "" || archive.object.st_ino != lst.st_ino || archive.object.st_dev != lst.st_dev do return fail("archive changed"), false
+	{
+		d, err := ledger_begin_admission()
+		defer ledger_end_admission()
+		if err != "" do return fail(err), false
+		if why := ledger_write_refusal(&d, tp.ledger_id, fs_real_resolve(arch_path)); why != "" do return fail(why), false
+		drop: Ledger_Drop
+		if !os.exists(tp.abs_path) && !memory_is_symlink_path(tp.abs_path) {
+			drop, err = ledger_plan_drop(&d, tp.ledger_id, .Prompt, tp.abs_path, "user permanently deleted archived subagent profile", fmt.tprintf("deleted archived %s permanently", tp.rel_key), purge = true, only_if_why = SUBAGENT_ARCHIVE_WHY)
+			if err != "" do return fail(err), false
+		}
+		stage := fmt.tprintf("%s.pending-%s", arch_path, rule_gen_id("profile"))
+		if err := adoption_move(&archive, stage); err != "" do return fail(err), false
+		uncertain := false
+		if err := ledger_publish_drop(drop, &uncertain); err != "" {
+			if uncertain || adoption_move(&archive, arch_path) != "" do return fail(fmt.tprintf("%s; inspect %s", err, archive.path)), false
+			return fail(err), false
+		}
+		if !adoption_matches(archive) || posix.unlink(strings.clone_to_cstring(stage, context.temp_allocator)) != .OK do return fail(fmt.tprintf("cannot remove archived profile at %s", stage)), false
 	}
 	memory_sync_trigger()
 	b := strings.builder_make(context.temp_allocator)
@@ -2523,11 +2544,21 @@ Subagent_Adopt_One_Result :: struct {
 }
 
 @(private = "file")
-subagent_adopt_one_locked :: proc(
+Subagent_Adoption :: struct {
+	result:  Subagent_Adopt_One_Result,
+	source:  Adoption_Object,
+	edit:    Ledger_File_Edit,
+	plan:    Ledger_File_Plan,
+	archive: Adoption_Archive,
+	account: string,
+}
+
+@(private = "file")
+subagent_adopt_prepare_locked :: proc(
 	cf: Subagent_Custom_File,
 	desired_slug, scope_raw, project_cwd: string,
 	archive_native: bool,
-) -> (res: Subagent_Adopt_One_Result, err: string) {
+) -> (res: Subagent_Adoption, err: string) {
 	slug := strings.to_lower(strings.trim_space(desired_slug), context.temp_allocator)
 	if slug == "" {
 		slug = subagent_slug_from_name(cf.name, context.temp_allocator)
@@ -2573,80 +2604,53 @@ subagent_adopt_one_locked :: proc(
 	converted, cerr := subagent_convert_native_to_canonical(cf, raw, slug, context.temp_allocator)
 	if cerr != "" do return {}, cerr
 
-	adopt_id := ""
-	archived := false
-	backup_entry_dir := ""
-	backup_dst := ""
-	if archive_native {
-		backups_root := adoption_backups_root(context.temp_allocator)
-		if backups_root == "" {
-			return {}, "data directory is not available for adoption backup"
-		}
-		real_broot, berr := memory_ensure_dir_nofollow(backups_root)
-		if berr != "" do return {}, berr
-
-		adopt_id = rule_gen_id("adopt", context.temp_allocator)
-		backup_entry_dir = fmt.tprintf("%s/%s", real_broot, adopt_id)
-		payload_dir := fmt.tprintf("%s/payload", backup_entry_dir)
-		if _, perr := memory_ensure_dir_nofollow(payload_dir); perr != "" {
-			return {}, perr
-		}
-		base := filepath.base(cf.path)
-		backup_dst = fmt.tprintf("%s/%s", payload_dir, base)
-		if merr := adoption_move_path(cf.path, backup_dst); merr != "" {
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			return {}, merr
-		}
-		now := time.now()._nsec / 1_000_000_000
-		manifest := Adoption_Manifest {
-			id          = adopt_id,
-			kind        = "subagent",
-			harness     = cf.harness,
-			account     = cf.account != "" ? cf.account : "default",
-			source_path = cf.path,
-			dest_path   = tp.abs_path,
-			archived    = true,
-			backup_rel  = fmt.tprintf("payload/%s", base),
-			ts          = now,
-			restored    = false,
-			restored_ts = 0,
-		}
-		mb := strings.builder_make(context.temp_allocator)
-		adoption_write_manifest_json(&mb, manifest)
-		strings.write_byte(&mb, '\n')
-		mpath := fmt.tprintf("%s/manifest.json", backup_entry_dir)
-		if mok, merr2 := memory_write_atomic(backup_entry_dir, mpath, strings.to_string(mb)); !mok {
-			_ = adoption_move_path(backup_dst, cf.path)
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
-			return {}, merr2
-		}
-		archived = true
+	source, why := adoption_capture(cf.path)
+	if why != "" || source.digest != ledger_payload_hash(LEDGER_FILE_DOMAIN, raw, context.temp_allocator) do return {}, "native subagent changed during preview"
+	res.source = source
+	res.result = {slug = slug, source_path = cf.path, dest_path = tp.abs_path, scope_kind = tp.scope_kind, harness = cf.harness, archived = archive_native}
+	res.account = cf.account != "" ? cf.account : "default"
+	res.edit = Ledger_File_Edit{
+		root = tp.agents_dir, after = converted,
+		item = {id = tp.ledger_id, kind = .Prompt, path = tp.abs_path, who = "user_direct",
+		        why = fmt.tprintf("adopted native subagent from %s", cf.path),
+		        diff_summary = fmt.tprintf("adopted %s subagent %s -> %s (%d bytes)", cf.harness, cf.name, tp.rel_key, len(converted))},
 	}
+	return res, ""
+}
 
-	summary := fmt.tprintf("adopted %s subagent %s -> %s (%d bytes)", cf.harness, cf.name, tp.rel_key, len(converted))
-	final_path, cid, lerr := subagent_commit_profile_locked(tp, slug, converted, "", false, fmt.tprintf("adopted native subagent from %s", cf.path), summary)
-	if lerr != "" {
-		if archived {
-			_ = adoption_move_path(backup_dst, cf.path)
-			_ = adoption_remove_recursive_nofollow(backup_entry_dir)
+// A negative count means admission failed before any source was touched.
+@(private = "file")
+subagent_adopt_selected_locked :: proc(items: []Subagent_Adoption) -> (count: int, err: string) {
+	if len(items) == 0 do return 0, ""
+	defer if count > 0 {
+		memory_sync_trigger()
+		for it in items[:count] do if it.result.scope_kind == "global" do claude_reload_note_save(it.result.dest_path)
+	}
+	d, why := ledger_begin_admission()
+	defer ledger_end_admission()
+	if why != "" do return -1, why
+	for &it in items {
+		if !adoption_matches(it.source) do return -1, "native subagent changed"
+		if why := adoption_preflight(&d, it.result.dest_path); why != "" do return -1, why
+		if it.result.archived {
+			it.result.adoption_id = rule_gen_id("adopt")
+			it.archive, why = adoption_prepare_archive(&d, it.source, Adoption_Manifest{
+				id = it.result.adoption_id, kind = "subagent", harness = it.result.harness, account = it.account,
+				source_path = it.result.source_path, dest_path = it.result.dest_path,
+			})
+			if why != "" do return -1, why
 		}
-		return {}, lerr
+		it.plan, why = ledger_plan_files(&d, []Ledger_File_Edit{it.edit})
+		if why != "" do return -1, why
 	}
-
-	if tp.scope_kind == "global" {
-		claude_reload_note_save(final_path)
+	for &it in items {
+		if !adoption_matches(it.source) do return count, "native subagent changed"
+		if why := adoption_execute_archive(&it.archive); why != "" do return count, why
+		if why := ledger_execute_files(it.plan); why != "" do return count, adoption_cancel_archive(&it.archive, why)
+		it.result.change_id = it.plan.edit.entries[0].change_id
+		count += 1
 	}
-
-	return Subagent_Adopt_One_Result {
-		slug        = slug,
-		source_path = cf.path,
-		dest_path   = final_path,
-		scope_kind  = tp.scope_kind,
-		harness     = cf.harness,
-		archived    = archived,
-		adoption_id = adopt_id,
-		change_id   = cid,
-	}, ""
+	return
 }
 
 subagent_adopt_apply :: proc(c: Subagent_Adopt, caller: Caller) -> (Result, bool) {
@@ -2679,8 +2683,11 @@ subagent_adopt_apply :: proc(c: Subagent_Adopt, caller: Caller) -> (Result, bool
 	sync.lock(&rules_mu)
 	defer sync.unlock(&rules_mu)
 
-	res, err := subagent_adopt_one_locked(matched, c.slug, c.scope, c.project_cwd, c.archive_native)
+	item, err := subagent_adopt_prepare_locked(matched, c.slug, c.scope, c.project_cwd, c.archive_native)
 	if err != "" do return fail(err), false
+	items := []Subagent_Adoption{item}
+	if _, why := subagent_adopt_selected_locked(items); why != "" do return fail(why), false
+	res := items[0].result
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"slug":`); json_quote(&b, res.slug)
@@ -2693,6 +2700,9 @@ subagent_adopt_apply :: proc(c: Subagent_Adopt, caller: Caller) -> (Result, bool
 	fmt.sbprintf(&b, `,"change_id":%d}`, res.change_id)
 	return {ok = true, data = strings.to_string(b)}, false
 }
+
+@(private = "package")
+subagent_test_before_bulk_admission: proc(last: string)
 
 subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Result, bool) {
 	if !memory_is_local_user(caller) {
@@ -2726,6 +2736,8 @@ subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Re
 	sync.lock(&rules_mu)
 	defer sync.unlock(&rules_mu)
 
+	selected := make([dynamic]Subagent_Adoption, context.temp_allocator)
+	reserved := make(map[string]bool, context.temp_allocator)
 	for cf in customs {
 		if sc == "global" {
 			// NEVER silently pull project-scoped native agents into global scope.
@@ -2750,18 +2762,31 @@ subagents_adopt_all_apply :: proc(c: Subagents_Adopt_All, caller: Caller) -> (Re
 			append(&skipped, Skipped_Item{cf.path, cf.harness, cf.name, tperr})
 			continue
 		}
-		if os.exists(tp.abs_path) || memory_is_symlink_path(tp.abs_path) {
+		if reserved[tp.abs_path] || os.exists(tp.abs_path) || memory_is_symlink_path(tp.abs_path) {
 			append(&skipped, Skipped_Item{cf.path, cf.harness, cf.name, "already_exists"})
 			continue
 		}
 		do_archive := c.archive_native && cf.can_archive
-		res, err := subagent_adopt_one_locked(cf, slug, sc, c.project_cwd, do_archive)
+		item, err := subagent_adopt_prepare_locked(cf, slug, sc, c.project_cwd, do_archive)
 		if err != "" {
 			append(&skipped, Skipped_Item{cf.path, cf.harness, cf.name, err})
 			continue
 		}
-		if res.archived do archived_count += 1
-		append(&adopted, res)
+		reserved[tp.abs_path] = true
+		append(&selected, item)
+	}
+	when ODIN_TEST {
+		if len(selected) > 0 && subagent_test_before_bulk_admission != nil do subagent_test_before_bulk_admission(selected[len(selected)-1].result.dest_path)
+	}
+	count, err := subagent_adopt_selected_locked(selected[:])
+	if count < 0 do return fail(err), false
+	for item in selected[:count] {
+		if item.result.archived do archived_count += 1
+		append(&adopted, item.result)
+	}
+	for it, i in selected[count:] {
+		r := it.result
+		append(&skipped, Skipped_Item{r.source_path, r.harness, r.slug, i == 0 ? err : "not attempted after failure"})
 	}
 
 	b := strings.builder_make(context.temp_allocator)

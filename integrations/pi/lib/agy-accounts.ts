@@ -822,8 +822,8 @@ export function prepareProfile(root: string, a: Account, home = os.homedir(), op
 		fs.chmodSync(d, 0o700);
 	}
 	writeSettings(p, a);
-	// Preserves <profile>/config/plugins/deckhand-skills (if linked by Deckhand core) since
-	// linkUserConfig only manages USER_CONFIG paths.
+	// Only core may mount or withdraw config/plugins/deckhand-skills.
+	// USER_CONFIG must not include plugins or recreate a withdrawn link.
 	linkUserConfig(p.geminiHome, path.join(home, ".gemini"));
 	const deckhandFirstHook = ensureDeckhandFirstHook(p.geminiHome);
 	const noToolsAgent = opts?.noTools === true ? ensureNoToolsAgent(p.geminiHome) : false;

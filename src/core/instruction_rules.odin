@@ -269,17 +269,26 @@ instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
 // Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).
 // Returns a map of harness ("pi", "claude", "codex") -> mode for entries explicitly present.
 @(private = "package")
-instruction_read_overrides_map :: proc(allocator := context.temp_allocator) -> map[string]Instruction_Override_Mode {
+instruction_read_overrides_map :: proc(allocator := context.temp_allocator, input: ^string = nil, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
 	out := make(map[string]Instruction_Override_Mode, 4, allocator)
-	idir := rule_instructions_dir(context.temp_allocator)
-	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return out
-	opath := fmt.tprintf("%s/overrides.json", idir)
-	raw, exists, err := memory_read_text_nofollow(opath, context.temp_allocator)
-	if err != "" || !exists || len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
+	raw: string
+	if input != nil {
+		raw = input^
+	} else {
+		idir := rule_instructions_dir(context.temp_allocator)
+		if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return out
+		opath := fmt.tprintf("%s/overrides.json", idir)
+		exists: bool
+		err: string
+		raw, exists, err = memory_read_text_nofollow(opath, context.temp_allocator)
+		if err != "" || !exists do return out
+	}
+	if len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
 	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
 	if perr != nil do return out
 	obj, ok := val.(json.Object)
 	if !ok do return out
+	if valid != nil do valid^ = true
 	for h in ([5]string{"pi", "claude", "codex", "agy", "copilot"}) {
 		if s, sok := obj[h].(json.String); sok {
 			if m, mok := instruction_parse_mode(s); mok {
@@ -1064,41 +1073,12 @@ rule_commit_file_and_ledger :: proc(
 ) -> (cid: u64, err: string) {
 	lid := fmt.tprintf("rule:%s", rel_key)
 
-	// Phase 0: baseline snapshot for pre-existing untracked files so one-click ledger_undo works.
-	if prev_exists && !ledger_has_entry(lid) {
-		base_items := [1]Ledger_Record_Item{{
-			id           = lid,
-			kind         = .Prompt,
-			path         = abs_path,
-			who          = "baseline",
-			why          = "initial pre-write instruction snapshot",
-			diff_summary = "baseline",
-		}}
-		if _, bok, berr := ledger_record_batch_internal(base_items[:]); !bok {
-			return 0, berr
-		}
-	}
-
-	// Phase 1: atomic 0600 O_NOFOLLOW write.
-	if wok, werr := memory_write_atomic(base_dir, abs_path, next_raw); !wok {
-		return 0, werr
-	}
-
-	// Phase 2: record in shared ledger; rollback file on failure.
-	items := [1]Ledger_Record_Item{{
-		id           = lid,
-		kind         = .Prompt,
-		path         = abs_path,
-		who          = who,
-		why          = why,
-		diff_summary = summary,
-	}}
-	entries, lok, lerr := ledger_record_batch_internal(items[:])
-	if !lok {
-		memory_restore_file(base_dir, abs_path, prev_raw, prev_exists)
-		return 0, lerr
-	}
-	if len(entries) > 0 do cid = entries[0].change_id
+	cid, err = ledger_commit_files([]Ledger_File_Edit{{
+		root = base_dir, before = prev_raw, after = next_raw, exists = prev_exists,
+		baseline_why = "initial pre-write instruction snapshot",
+		item = {id = lid, kind = .Prompt, path = abs_path, who = who, why = why, diff_summary = summary},
+	}})
+	if err != "" do return 0, err
 
 	// Phase 3: refresh FTS5 index.
 	memory_sync_trigger()

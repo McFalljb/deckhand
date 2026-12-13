@@ -208,6 +208,8 @@ async function withPhoneDom(
     };
   }) => Promise<void>,
 ) {
+  const bundle = await loadPhoneBundle();
+
   const g = globalThis as any;
   const cleanups: Array<() => void> = [];
   const saveProp = (obj: any, key: string, val: any) => {
@@ -236,27 +238,40 @@ async function withPhoneDom(
     ((typeof cap === "boolean" ? cap : !!cap?.capture) ? winCapture : winBubble).get(type)?.delete(fn);
   };
 
-  saveProp(g, "document", doc);
-  saveProp(g, "Event", FakeEvent);
-  saveProp(g, "requestAnimationFrame", (cb: () => void) => setTimeout(cb, 0));
-  saveProp(g, "cancelAnimationFrame", (id: any) => clearTimeout(id));
-  saveProp(g, "ResizeObserver", class { observe() {} disconnect() {} });
-  saveProp(g, "window", {
-    innerWidth: 1280,
-    isSecureContext: true,
-    matchMedia: (q: string) => ({ matches: q === "(pointer: coarse)" || q === "(max-width: 760px)", media: q, addEventListener() {}, removeEventListener() {} }),
-    setTimeout, clearTimeout, setInterval, clearInterval,
-    addEventListener: addWin, removeEventListener: rmWin,
-    dispatchEvent(e: any) {
-      for (const fn of [...(winCapture.get(e.type) ?? [])]) fn(e);
-      if (!e.propagationStopped) for (const fn of [...(winBubble.get(e.type) ?? [])]) fn(e);
-    },
-    visualViewport: { height: 700, offsetTop: 0, addEventListener() {}, removeEventListener() {} },
-  });
+  const timeouts = new Set<ReturnType<typeof setTimeout>>();
+  const intervals = new Set<ReturnType<typeof setInterval>>();
+  const rafs = new Set<ReturnType<typeof setTimeout>>();
+  const cancelPendingTimers = () => {
+    for (const id of rafs) clearTimeout(id);
+    rafs.clear();
+    for (const id of timeouts) clearTimeout(id);
+    timeouts.clear();
+    for (const id of intervals) clearInterval(id);
+    intervals.clear();
+  };
 
-  const bundle = await loadPhoneBundle();
-  bundle.composerDrafts.reset();
-  bundle.composerModes.reset();
+  let hasTeardownErr = false;
+  let teardownErr: unknown;
+  const runGuarded = (fn: () => void) => {
+    try {
+      fn();
+    } catch (e) {
+      if (!hasTeardownErr) {
+        hasTeardownErr = true;
+        teardownErr = e;
+      }
+    }
+  };
+  const runGuardedAsync = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (e) {
+      if (!hasTeardownErr) {
+        hasTeardownErr = true;
+        teardownErr = e;
+      }
+    }
+  };
 
   const mount = async (app: App, node: any) => {
     bundle.render(bundle.h(bundle.AppCtx.Provider, { value: app }, node), root as unknown as Element);
@@ -335,18 +350,75 @@ async function withPhoneDom(
   };
 
   try {
+    saveProp(g, "document", doc);
+    saveProp(g, "Event", FakeEvent);
+    saveProp(g, "requestAnimationFrame", (cb: () => void) => {
+      const id = setTimeout(() => {
+        rafs.delete(id);
+        cb();
+      }, 0);
+      rafs.add(id);
+      return id;
+    });
+    saveProp(g, "cancelAnimationFrame", (id: any) => {
+      rafs.delete(id);
+      clearTimeout(id);
+    });
+    saveProp(g, "ResizeObserver", class { observe() {} disconnect() {} });
+    saveProp(g, "window", {
+      innerWidth: 1280,
+      isSecureContext: true,
+      matchMedia: (q: string) => ({ matches: q === "(pointer: coarse)" || q === "(max-width: 760px)", media: q, addEventListener() {}, removeEventListener() {} }),
+      setTimeout: (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+        const id = setTimeout((...cbArgs: any[]) => {
+          timeouts.delete(id);
+          fn(...cbArgs);
+        }, ms, ...args);
+        timeouts.add(id);
+        return id;
+      },
+      clearTimeout: (id: any) => {
+        timeouts.delete(id);
+        clearTimeout(id);
+      },
+      setInterval: (fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+        const id = setInterval(fn, ms, ...args);
+        intervals.add(id);
+        return id;
+      },
+      clearInterval: (id: any) => {
+        intervals.delete(id);
+        clearInterval(id);
+      },
+      addEventListener: addWin, removeEventListener: rmWin,
+      dispatchEvent(e: any) {
+        for (const fn of [...(winCapture.get(e.type) ?? [])]) fn(e);
+        if (!e.propagationStopped) for (const fn of [...(winBubble.get(e.type) ?? [])]) fn(e);
+      },
+      visualViewport: { height: 700, offsetTop: 0, addEventListener() {}, removeEventListener() {} },
+    });
+
+    bundle.composerDrafts.reset();
+    bundle.composerModes.reset();
+
     await run({
       doc, root, bundle, mount, makeApp,
       onCleanup: (fn) => cleanups.push(fn),
       setClipboard: (readText) => saveProp(g, "navigator", { clipboard: { readText } }),
     });
   } finally {
-    bundle.render(null, root as unknown as Element);
-    bundle.composerDrafts.reset();
-    bundle.composerModes.reset();
-    await flush();
-    while (cleanups.length) cleanups.pop()!();
+    runGuarded(() => bundle.render(null, root as unknown as Element));
+    runGuarded(() => bundle.composerDrafts.reset());
+    runGuarded(() => bundle.composerModes.reset());
+    runGuarded(cancelPendingTimers);
+    await runGuardedAsync(flush);
+    runGuarded(cancelPendingTimers);
+    while (cleanups.length) {
+      const fn = cleanups.pop()!;
+      runGuarded(fn);
+    }
   }
+  if (hasTeardownErr) throw teardownErr;
 }
 
 const findKeysToggle = (el: FakeElement) => el.find((n) => n.localName === "button" && n.getAttribute("aria-label") === "Switch to terminal keys");

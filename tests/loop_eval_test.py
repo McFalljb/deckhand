@@ -747,7 +747,9 @@ class TriageTest(unittest.TestCase):
     FACT_KEYS = set("batch_write_read repeated_foreground_poll policy_denial runtime_failure validation_refusal unknown".split())
 
     def setUp(self):
-        self.root = self.enterContext(tempfile.TemporaryDirectory(prefix="triage-CANARY-"))
+        self._stack = contextlib.ExitStack()
+        self.addCleanup(self._stack.close)
+        self.root = self._stack.enter_context(tempfile.TemporaryDirectory(prefix="triage-CANARY-"))
         self.snap, self.db, self.blind, self.key, self.a, self.b = (
             os.path.join(self.root, n) for n in ("old.db", "index.db", "blind", "key", "a", "b"))
         make_snapshot(self.snap)

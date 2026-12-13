@@ -4,6 +4,7 @@ Run with python3 -B tests/memory_bench_test.py -q or python3 -m unittest tests/m
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timezone
 import json
 import os
@@ -30,7 +31,9 @@ def _write_jsonl(path: Path, lines: list[str | dict]) -> None:
 
 class MemoryBenchMetricsReportTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="dh-mem-bench-test-")))
+        self._stack = contextlib.ExitStack()
+        self.addCleanup(self._stack.close)
+        self.tmp = Path(self._stack.enter_context(tempfile.TemporaryDirectory(prefix="dh-mem-bench-test-")))
 
     def _run_cli(self, *args: str, env_override: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         env = dict(os.environ, **(env_override or {}))

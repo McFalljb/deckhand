@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for tests/scenes.py: --changed selection, build freshness, core sweep, and runner limits
 (./build.sh test runs it; no git, no app). Run with python3 -B (no __pycache__ in tests/)."""
+from __future__ import annotations
+
 import contextlib
 import io
 import os
@@ -162,8 +164,10 @@ class FreshnessAndSweep(unittest.TestCase):
     """Build freshness input tracking and core_sweep process matching."""
 
     def setUp(self):
-        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="scenes-test-"))
-        self.enterContext(patch.object(scenes, "ROOT", self.tmp))
+        self._stack = contextlib.ExitStack()
+        self.addCleanup(self._stack.close)
+        self.tmp = self._stack.enter_context(tempfile.TemporaryDirectory(prefix="scenes-test-"))
+        self._stack.enter_context(patch.object(scenes, "ROOT", self.tmp))
         os.makedirs(os.path.join(self.tmp, "src"))
         os.makedirs(os.path.join(self.tmp, "build"))
         for f in ("src/a.odin", "src/b.odin"):
@@ -214,11 +218,13 @@ class RunnerLimits(unittest.TestCase):
     """Timeouts, budgets, cancellation, unconfirmed children, runtime dirs, and fresh-checked env."""
 
     def setUp(self):
-        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="scenes-test-"))
-        self.enterContext(patch.object(scenes, "LOGS", self.tmp))
-        self.sweep = self.enterContext(patch.object(scenes, "core_sweep", return_value=0))
-        self.enterContext(patch.object(scenes.Runner, "sample_memory", return_value=None))
-        self.discovery = self.enterContext(patch.object(scenes.subprocess, "run", return_value=SimpleNamespace(stdout="")))
+        self._stack = contextlib.ExitStack()
+        self.addCleanup(self._stack.close)
+        self.tmp = self._stack.enter_context(tempfile.TemporaryDirectory(prefix="scenes-test-"))
+        self._stack.enter_context(patch.object(scenes, "LOGS", self.tmp))
+        self.sweep = self._stack.enter_context(patch.object(scenes, "core_sweep", return_value=0))
+        self._stack.enter_context(patch.object(scenes.Runner, "sample_memory", return_value=None))
+        self.discovery = self._stack.enter_context(patch.object(scenes.subprocess, "run", return_value=SimpleNamespace(stdout="")))
 
     def scene(self, name, command):
         return scenes.Scene(name, "full", set(), 1, [], command)

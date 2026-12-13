@@ -59,11 +59,13 @@ function withDom(
 ) {
   const g = globalThis as any;
   const cleanups: Array<() => void> = [];
+  const handles: Array<ReturnType<typeof installTouchScroll>> = [];
   const save = (obj: any, key: string, val: any) => {
-    const prev = obj[key];
-    obj[key] = val;
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    Object.defineProperty(obj, key, { configurable: true, writable: true, value: val });
     cleanups.push(() => {
-      obj[key] = prev;
+      if (desc) Object.defineProperty(obj, key, desc);
+      else delete obj[key];
     });
   };
 
@@ -73,16 +75,29 @@ function withDom(
   let nextFrame = 1;
   const frames = new Map<number, (t: number) => void>();
 
-  save(g, "document", doc);
-  save(g, "requestAnimationFrame", (cb: (t: number) => void) => {
-    const id = nextFrame++;
-    frames.set(id, cb);
-    return id;
-  });
-  save(g, "cancelAnimationFrame", (id: number) => void frames.delete(id));
-  save(performance, "now", () => now);
+  let hasTeardownErr = false;
+  let teardownErr: unknown;
+  const runGuarded = (fn: () => void) => {
+    try {
+      fn();
+    } catch (e) {
+      if (!hasTeardownErr) {
+        hasTeardownErr = true;
+        teardownErr = e;
+      }
+    }
+  };
 
   try {
+    save(g, "document", doc);
+    save(g, "requestAnimationFrame", (cb: (t: number) => void) => {
+      const id = nextFrame++;
+      frames.set(id, cb);
+      return id;
+    });
+    save(g, "cancelAnimationFrame", (id: number) => void frames.delete(id));
+    save(performance, "now", () => now);
+
     run({
       el,
       doc,
@@ -97,17 +112,23 @@ function withDom(
       },
       install(opts) {
         const handle = installTouchScroll(el as unknown as HTMLElement, opts);
-        cleanups.push(() => {
-          handle.dispose();
-          assert.equal(el.listenerCount(), 0, "dispose removes all el listeners");
-          assert.equal(doc.listenerCount(), 0, "dispose removes all doc listeners");
-        });
+        handles.push(handle);
         return handle;
       },
     });
   } finally {
-    while (cleanups.length) cleanups.pop()!();
+    while (handles.length) {
+      const handle = handles.pop()!;
+      runGuarded(() => handle.dispose());
+    }
+    while (cleanups.length) {
+      const fn = cleanups.pop()!;
+      runGuarded(fn);
+    }
   }
+  if (hasTeardownErr) throw teardownErr;
+  assert.equal(el.listenerCount(), 0, "dispose removes all el listeners");
+  assert.equal(doc.listenerCount(), 0, "dispose removes all doc listeners");
 }
 
 test("vertical drag scrolls for positive, zero, and negative Touch.identifier values (iOS WebKit)", () => {

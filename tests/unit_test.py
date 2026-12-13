@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Tests for tests/unit.py: per-process timeout, process-group/setsid kill, leak sweeps,
 sharding, and scheduling (./build.sh test runs it; no odin). Run with python3 -B."""
+from __future__ import annotations
+
+import contextlib
 import json
 import os
 import shutil
@@ -159,7 +162,9 @@ class Output:
 
 class UnitRunnerTimeout(unittest.TestCase):
     def setUp(self):
-        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="unit-test-", dir="/tmp"))
+        self._stack = contextlib.ExitStack()
+        self.addCleanup(self._stack.close)
+        self.tmp = self._stack.enter_context(tempfile.TemporaryDirectory(prefix="unit-test-", dir="/tmp"))
         os.makedirs(os.path.join(self.tmp, "src"))
         os.makedirs(os.path.join(self.tmp, "build"))
         fake = os.path.join(self.tmp, "build", "fake-test-bin")
@@ -184,7 +189,7 @@ class UnitRunnerTimeout(unittest.TestCase):
             fh.write("\n".join(body))
 
     def no_sample(self):
-        d = self.enterContext(tempfile.TemporaryDirectory(prefix="no-sample-", dir="/tmp"))
+        d = self._stack.enter_context(tempfile.TemporaryDirectory(prefix="no-sample-", dir="/tmp"))
         path = os.path.join(d, "sample")
         with open(path, "w") as fh:
             fh.write("#!/bin/sh\nexit 0\n")

@@ -72,10 +72,11 @@ async function withLinkEnv(
   const g = globalThis as any;
   const cleanups: Array<() => void> = [];
   const save = (obj: any, key: string, val: any) => {
-    const prev = obj[key];
-    obj[key] = val;
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    Object.defineProperty(obj, key, { configurable: true, writable: true, value: val });
     cleanups.push(() => {
-      obj[key] = prev;
+      if (desc) Object.defineProperty(obj, key, desc);
+      else delete obj[key];
     });
   };
 
@@ -90,51 +91,64 @@ async function withLinkEnv(
     if (i >= 0) listeners.splice(i, 1);
   };
   const doc = { addEventListener: listen, removeEventListener: unlisten, visibilityState: "visible" };
-
-  save(FakeSocket, "onCreate", (ws: FakeSocket) => sockets.push(ws));
-  save(g, "WebSocket", FakeSocket);
-  save(g, "window", {
-    setTimeout: (fn: () => void, ms: number) => {
-      const id = nextTimerId++;
-      timers.push({ id, fn, ms, cleared: false });
-      return id;
-    },
-    clearTimeout: (id: number) => {
-      const t = timers.find((x) => x.id === id);
-      if (t) t.cleared = true;
-    },
-    addEventListener: listen,
-    removeEventListener: unlisten,
-  });
-  save(g, "document", doc);
-  save(g, "location", { protocol: "http:", host: "127.0.0.1:1", reload: () => {} });
-  save(g, "localStorage", { getItem: () => "a".repeat(64), setItem: () => {}, removeItem: () => {} });
-  save(g, "fetch", async () => ({ ok: true, status: 200, json: async () => ({ paired: true }) }));
-  save(Date, "now", () => now);
-
-  const activeTimers = () => timers.filter((t) => !t.cleared);
-  const fireTimer = (t: Timer) => {
-    t.cleared = true;
-    t.fn();
-  };
-  const checkInvariants = (link: Link, statuses: any[]) => {
-    if (link.up) {
-      assert.ok(link.store.version > 0, "up implies store received state.full");
-      assert.equal(link.store.stale, false, "up implies !store.stale");
-    }
-    if (statuses.at(-1)?.kind === "displaced") {
-      assert.equal(activeTimers().length, 0, "displaced leaves zero timers");
-    }
-  };
   const links: Link[] = [];
-  const makeLink = () => {
-    const statuses: any[] = [];
-    const link = new Link({ up: () => {}, status: (s: any) => statuses.push(s) } as any);
-    links.push(link);
-    return { link, statuses };
+
+  let hasTeardownErr = false;
+  let teardownErr: unknown;
+  const runGuarded = (fn: () => void) => {
+    try {
+      fn();
+    } catch (e) {
+      if (!hasTeardownErr) {
+        hasTeardownErr = true;
+        teardownErr = e;
+      }
+    }
   };
 
   try {
+    save(FakeSocket, "onCreate", (ws: FakeSocket) => sockets.push(ws));
+    save(g, "WebSocket", FakeSocket);
+    save(g, "window", {
+      setTimeout: (fn: () => void, ms: number) => {
+        const id = nextTimerId++;
+        timers.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        const t = timers.find((x) => x.id === id);
+        if (t) t.cleared = true;
+      },
+      addEventListener: listen,
+      removeEventListener: unlisten,
+    });
+    save(g, "document", doc);
+    save(g, "location", { protocol: "http:", host: "127.0.0.1:1", reload: () => {} });
+    save(g, "localStorage", { getItem: () => "a".repeat(64), setItem: () => {}, removeItem: () => {} });
+    save(g, "fetch", async () => ({ ok: true, status: 200, json: async () => ({ paired: true }) }));
+    save(Date, "now", () => now);
+
+    const activeTimers = () => timers.filter((t) => !t.cleared);
+    const fireTimer = (t: Timer) => {
+      t.cleared = true;
+      t.fn();
+    };
+    const checkInvariants = (link: Link, statuses: any[]) => {
+      if (link.up) {
+        assert.ok(link.store.version > 0, "up implies store received state.full");
+        assert.equal(link.store.stale, false, "up implies !store.stale");
+      }
+      if (statuses.at(-1)?.kind === "displaced") {
+        assert.equal(activeTimers().length, 0, "displaced leaves zero timers");
+      }
+    };
+    const makeLink = () => {
+      const statuses: any[] = [];
+      const link = new Link({ up: () => {}, status: (s: any) => statuses.push(s) } as any);
+      links.push(link);
+      return { link, statuses };
+    };
+
     await run({
       sockets,
       timers,
@@ -153,9 +167,13 @@ async function withLinkEnv(
       listenerCount: () => listeners.length,
     });
   } finally {
-    for (const l of links) l.dispose();
-    while (cleanups.length) cleanups.pop()!();
+    for (const l of links) runGuarded(() => l.dispose());
+    while (cleanups.length) {
+      const fn = cleanups.pop()!;
+      runGuarded(fn);
+    }
   }
+  if (hasTeardownErr) throw teardownErr;
 }
 
 test("redial: fast only after state.full and staying up; else back-off; new socket advances serial and forgets old channels", () =>

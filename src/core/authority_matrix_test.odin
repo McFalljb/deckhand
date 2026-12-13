@@ -172,7 +172,7 @@ am_row :: proc(t: ^testing.T, b: ^strings.Builder, row: string, cmd: Command, co
 	}
 	cells["mod"] = len(caps) == 0 ? "." : "Y"
 	fmt.sbprintf(b, " %s\n", len(caps) == 0 ? "." : strings.join(caps[:], "+", context.temp_allocator))
-	if spec != nil do am_invariants(t, row, cmd, spec.who, cells)
+	if testing.expectf(t, spec != nil, "%s has no authority spec", row) do am_invariants(t, row, cmd, spec.who, cells)
 }
 
 // What no golden update may loosen: nobody's caller and an app's program send nothing; another
@@ -186,7 +186,22 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 		for c in cols do testing.expectf(t, cells[c] == ".", "%s: %s let through (%s)", row, c, why)
 	}
 	refused(t, row, cells, "nobody's, an app's program", "none", "app")
-	if who == .User_Here do refused(t, row, cells, "this Mac's user's", "hub", "ctlhub", "lhub")
+	if who == .User_Here {
+		refused(t, row, cells, "this Mac's user's", "hub", "ctlhub", "lhub")
+		// The browser's only exceptions are view state and Take back.
+		if row != "show_no_session" && row != "set_sidebar_view" && row != "machine_connect" {
+			refused(t, row, cells, "not a browser view command", "web")
+		}
+	}
+	if who == .User_Control do refused(t, row, cells, "user and control only", "script", "panel", "panel2", "claude", "claude2", "atlas", "host")
+	for name in WEB_REFUSED do if name == command_type(cmd) do refused(t, row, cells, "denied to browsers", "web")
+	// Keep these owner gates even if a spec and its golden change together.
+	switch row {
+	case "policy_set", "policy_suggest", "atlas_fix_session_open", "atlas_health_retry", "skill_purge", "adoption_purge", "subagent_profile_purge":
+		testing.expectf(t, who == .User_Here, "%s requires the local user", row)
+	case "policy_list", "policy_check", "loop_findings_list", "loop_finding_get", "loop_finding_decide":
+		testing.expectf(t, who == .User, "%s requires the user", row)
+	}
 	if who == .User || who == .User_Here || who == .Internal {
 		refused(t, row, cells, "the user's or Deckhand's", "ctl", "ctlhub", "script", "panel", "panel2", "claude", "claude2", "atlas", "modall", "mod")
 	}
@@ -322,8 +337,11 @@ authority_matrix :: proc(t: ^testing.T) {
 	b := strings.builder_make()
 	defer strings.builder_destroy(&b)
 	strings.write_string(&b, "# tests/authority/matrix.golden: src/core/authority_matrix_test.odin says how it is made\n")
-	for c in AM_COLS {
+	covered: bit_set[Caller_Kind]
+	for c, i in AM_COLS {
 		x := c.caller
+		covered += {x.kind}
+		for prev in AM_COLS[:i] do testing.expectf(t, prev.name != c.name, "duplicate column %s", c.name)
 		fmt.sbprintf(&b, "# %-8s %v", c.name, x.kind)
 		if x.tab_id != 0 do fmt.sbprintf(&b, " tab %d", x.tab_id)
 		if x.claude do strings.write_string(&b, " claude")
@@ -333,19 +351,25 @@ authority_matrix :: proc(t: ^testing.T) {
 		if x.kind == .Mod do strings.write_string(&b, " every cap")
 		strings.write_byte(&b, '\n')
 	}
+	testing.expect_value(t, covered, ~bit_set[Caller_Kind]{})
+	testing.expect_value(t, MOD_CAPS_ALL, ~Mod_Caps{})
 	strings.write_string(&b, "# mod      Mod (mod_id sample) holding only this cap\n")
 	fmt.sbprintf(&b, "%-44s %-13s", "# command", "who")
 	for c in AM_COLS do fmt.sbprintf(&b, " %s", c.name)
 	strings.write_string(&b, " mod\n")
 	u := runtime.type_info_base(type_info_of(Command)).variant.(runtime.Type_Info_Union)
 	scoped := make([dynamic]Command, context.temp_allocator)
-	for _, i in u.variants {
+	rows := make(map[string]bool, context.temp_allocator)
+	for variant, i in u.variants {
 		cmd := cg_sample(i, 0)
+		testing.expect_value(t, reflect.union_variant_typeid(cmd), variant.id)
 		am_set(&cmd, "tab_id", "101")
 		am_set(&cmd, "session", "5")
 		am_set(&cmd, "project_id", "1")
 		am_set(&cmd, "cmd_type", "mod.sample.ping")
 		name := command_type(cmd)
+		testing.expectf(t, name not_in rows, "duplicate command row %s", name)
+		rows[name] = true
 		scope := false
 		for v in AM_VARIANTS do scope ||= v.type == name && v.field == "project_id"
 		if scope do append(&scoped, cmd)
@@ -356,6 +380,9 @@ authority_matrix :: proc(t: ^testing.T) {
 			am_row(t, &b, fmt.tprintf("%s{{%s=%s}}", name, v.field, v.value), x, AM_COLS[:])
 		}
 	}
+	testing.expect_value(t, len(rows), len(COMMAND_SPECS))
+	for spec in COMMAND_SPECS do testing.expectf(t, spec.type in rows, "%s has no command row", spec.type)
+	for v in AM_VARIANTS do testing.expectf(t, v.type in rows, "untested variant %s.%s", v.type, v.field)
 	// the scope section: each memory or atlas query by the callers its scope reads
 	for cross in ([]bool{false, true}) {
 		state.settings.memory_cross_project = cross

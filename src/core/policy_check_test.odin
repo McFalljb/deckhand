@@ -1,5 +1,6 @@
 package core
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -431,4 +432,101 @@ policy_suggest_prose_escalations_stages_shadow_guardrail :: proc(t: ^testing.T) 
 	testing.expectf(t, r_csv.ok, "create csv scope policy: %s", r_csv.error)
 	testing.expect(t, runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, "/proj/a, /proj/b", "sonnet, opus", "", "claude", POLICY_RULE_TESTS_BEFORE_PUSH), "CSV scope must be covered by matching CSV policy")
 	testing.expect(t, !runtime_policy_covers_scope(POLICY_KIND_COMMAND_GUARD, "/proj/a, /proj/c", "sonnet", "", "claude", POLICY_RULE_TESTS_BEFORE_PUSH), "CSV scope with uncovered project must return false")
+}
+
+// The core doesn't choose a winning rule. Policy_Active exports a set, and
+// Policy_Trigger_Record checks each id independently: disabled and wrong scope
+// refuse before shadow; the stored mode, never the caller, decides whether to
+// nudge. A live cap must not suppress another rule or a shadow observation.
+@(test)
+policy_active_and_trigger_matrix :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	root := tk_dir(t, "policy")
+	tk_home(t, root)
+	tk_env(t, "DECKHAND_DATA_DIR", root)
+	tr_session(5, "test", "101:pi.idle", cwd = root)
+	caller := Caller{kind = .Panel, tab_id = 101}
+	defer runtime_policies_reset_tab_counts()
+	defer tab_set_nudge_notice(&state.open_sessions[0].tabs[0], "")
+
+	Scope :: struct {project, harness: string, matches: bool}
+	other := fmt.aprintf("%s/other", root)
+	defer delete(other)
+	scopes := [?]Scope{{"", "", true}, {root, "pi", true}, {other, "", false}, {"", "claude", false}}
+	Decision :: enum {Disabled, Outside, Shadow, Nudge, Capped}
+	hits: [Decision]int
+	Case :: struct {policy: Runtime_Policy, decision: Decision}
+	cases := make([dynamic]Case)
+	defer delete(cases)
+	for scope in scopes {
+		for enabled in ([]bool{false, true}) {
+			for shadow in ([]bool{false, true}) {
+				p := Runtime_Policy{kind = POLICY_KIND_COMMAND_GUARD, enabled = enabled, shadow_mode = shadow,
+				                    scope_projects = scope.project, scope_harnesses = scope.harness, max_triggers_per_session = 1}
+				d: Decision = shadow ? .Shadow : .Nudge
+				if !scope.matches do d = .Outside
+				if !enabled do d = .Disabled
+				append(&cases, Case{p, d})
+			}
+		}
+	}
+	ids := [2]string{"search", "files"}
+	rules := [2]string{POLICY_RULE_PREFER_RG, POLICY_RULE_PREFER_FD}
+	Store :: struct {version: int, policies: [2]Runtime_Policy}
+	Active :: struct {policies: []Runtime_Policy}
+	Trigger :: struct {recorded, capped, shadow: bool, notice: string, policy_id: string}
+	for left, a in cases {
+		for right, b in cases {
+			store := Store{version = 1, policies = {left.policy, right.policy}}
+			want := [2]Decision{left.decision, right.decision}
+			for &p, i in store.policies do p.id, p.rule = ids[i], rules[i]
+			for reverse in ([]bool{false, true}) {
+				defer free_all(context.temp_allocator)
+				if reverse do store.policies[0], store.policies[1] = store.policies[1], store.policies[0]
+				data, err := json.marshal(store, {}, context.temp_allocator)
+				if !testing.expect(t, err == nil && tk_write(runtime_policies_path(), string(data))) do return
+				r := run_command(Policy_Active{}, caller)
+				active: Active
+				if !testing.expect(t, r.ok && json.unmarshal(transmute([]u8)r.data, &active, .JSON, context.temp_allocator) == nil, r.error) do return
+				seen: [2]bool
+				for p in active.policies {
+					i := p.id == ids[0] ? 0 : 1
+					testing.expect(t, !seen[i] && p.id == ids[i] && p.rule == rules[i] && p.shadow_mode == (want[i] == .Shadow))
+					seen[i] = true
+				}
+				for d, i in want do testing.expectf(t, seen[i] == (d == .Shadow || d == .Nudge), "pair %d/%d reverse %v: %s expected %v", a, b, reverse, ids[i], d)
+
+				// All two-trigger histories: a repeated id exhausts a live cap,
+				// a different id is unaffected. Claim the opposite shadow mode.
+				for trace in ([4][2]int{{0, 0}, {0, 1}, {1, 0}, {1, 1}}) {
+					runtime_policies_reset_tab_counts()
+					tab_set_nudge_notice(&state.open_sessions[0].tabs[0], "")
+					for i, step in trace {
+						d := step > 0 && trace[0] == i && want[i] == .Nudge ? Decision.Capped : want[i]
+						v := state.version
+						before := strings.clone(state.open_sessions[0].tabs[0].nudge_notice, context.temp_allocator)
+						tr := run_command(Policy_Trigger_Record{policy_id = ids[i], shadow = d != .Shadow}, caller)
+						got: Trigger
+						if tr.ok do testing.expect(t, json.unmarshal(transmute([]u8)tr.data, &got, .JSON, context.temp_allocator) == nil)
+						valid := false
+						switch d {
+						case .Disabled: valid = !tr.ok && tr.error == "active runtime policy not found"
+						case .Outside: valid = !tr.ok && tr.error == "policy does not apply to calling tab scope"
+						case .Nudge, .Capped, .Shadow:
+							valid = tr.ok && got.policy_id == ids[i] && got.shadow == (d == .Shadow) &&
+							        got.recorded == (d != .Capped) && got.capped == (d == .Capped) && (got.notice != "") == (d == .Nudge)
+						}
+						if !testing.expectf(t, valid, "pair %d/%d reverse %v trace %v step %d: want %v, got %s %s", a, b, reverse, trace, step, d, tr.error, tr.data) do return
+						testing.expect_value(t, state.open_sessions[0].tabs[0].nudge_notice, d == .Nudge ? got.notice : before)
+						testing.expect(t, d == .Nudge ? state.version > v : state.version == v)
+						testing.expect_value(t, workspace_panes_check(), "")
+						hits[d] += 1
+					}
+				}
+			}
+		}
+	}
+	for n, d in hits do testing.expectf(t, n > 0, "never reached %v", d)
+	log, err := os.read_entire_file(policy_triggers_log_path(), context.temp_allocator)
+	testing.expect(t, err == nil && strings.count(string(log), "\n") == hits[.Shadow] + hits[.Nudge])
 }

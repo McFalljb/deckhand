@@ -483,9 +483,11 @@ window_link_untracked_change_before_reply :: proc(t: ^testing.T) {
 window_link_queue_histories :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	Op :: enum { Drain, Name, Created, Toggle }
-	detached, deltas := 0, 0
+	detached, mixed_drains, deltas := 0, 0, 0
 	for a in ([]Op{.Name, .Created, .Toggle, .Drain}) do for b in Op do for c in Op do for d in Op {
-		path := [4]Op{a, b, c, d}
+		// Drain the final prefix too: queue, detach, reconnect, queue leaves
+		// one orphan and one live reply in the same FIFO.
+		path := [5]Op{a, b, c, d, .Drain}
 		defer free_all(context.temp_allocator)
 		wl_begin()
 		replica: State
@@ -527,6 +529,7 @@ window_link_queue_histories :: proc(t: ^testing.T) {
 				inbox_drain()
 				window_link_pump()
 				if orphans > 0 do detached += 1
+				if orphans > 0 && orphans < pending do mixed_drains += 1
 				pending, orphans = 0, 0
 			}
 			if !testing.expectf(t, window_link_orphans_for_test() == orphans && state.sidebar.sort[.Projects] == want,
@@ -552,5 +555,5 @@ window_link_queue_histories :: proc(t: ^testing.T) {
 			if why := window_link_check(&replica); !testing.expectf(t, why == "", "%v: %s", steps, why) do return
 		}
 	}
-	testing.expectf(t, detached > 0 && deltas > 0, "orphan drains=%d, deltas=%d", detached, deltas)
+	testing.expectf(t, detached > 0 && mixed_drains > 0 && deltas > 0, "orphan drains=%d, mixed=%d, deltas=%d", detached, mixed_drains, deltas)
 }

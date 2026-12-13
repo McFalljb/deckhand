@@ -1754,6 +1754,7 @@ socket_replay_histories :: proc(t: ^testing.T) {
 	// Breadth first: the first failed fence reports a shortest history.
 	for depth in 1 ..= 3 do for a in Op do for b in Op do for d in Op {
 		if depth < 3 && d != .A || depth < 2 && b != .A do continue // one suffix per prefix
+		defer free_all(context.temp_allocator)
 		steps := [3]Op{a, b, d}
 		path := steps[:depth]
 		core.events_reset()

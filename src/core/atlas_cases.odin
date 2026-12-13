@@ -979,7 +979,12 @@ Atlas_Case_Transition :: struct {
 atlas_case_transition_check :: proc(before, after: Atlas_Case, link: string) -> bool {
 	if before.status == "investigating" && after.status != "investigating" do return false
 	if after.status == "change_ready" && link == "" do return false
-	if after.status == "observed" && link != "" do return false
+	if after.status == "observed" {
+		// Withdrawal and hygiene re-staging clear the link. A recurring source
+		// Case keeps the earlier fix's link when new evidence reopens it.
+		clear_link := before.status == "change_ready" || before.source_kind == "hygiene"
+		if link != (clear_link ? "" : before.linked_proposal_id) do return false
+	}
 	return after.linked_proposal_id == link && before.applied_ts == after.applied_ts &&
 	       before.applied_change_id == after.applied_change_id
 }

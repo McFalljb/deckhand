@@ -812,6 +812,56 @@ loop_candidates_worker_throttle :: proc(t: ^testing.T) {
 	testing.expect(t, !loop_candidates_latest().ready)
 }
 
+@(test)
+loop_rank_excludes_secret_redacted_sentinel :: proc(t: ^testing.T) {
+	dir := lc_dir("secret-redacted")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	path := fmt.tprintf("%s/index.db", dir)
+	f, ok := lc_open(t, path)
+	if !ok do return
+	for i in i64(1) ..= LOOP_BREAKAGE_MIN_ROOTS {
+		lc_source(&f, i, fmt.tprintf("root_%d", i), "", i % 3 == 0 ? "claude" : "pi")
+	}
+	lc_stats(&f, "/t/st1", LC_C / 1000 - 86400, 300_000, 30)
+	// 1. .Err (including breakage: all hits in last 24h across 10 roots, never seen before)
+	for i in i64(1) ..= LOOP_BREAKAGE_MIN_ROOTS {
+		lc_call(&f, i, LC_C - 3600_000 + i * 1000, {op = TOOL_SECRET_REDACTED_OP, err = TOOL_SECRET_REDACTED_OP})
+		lc_call(&f, i, LC_C - 1800_000 + i * 1000, {op = "bash:make", err = "bash:real_control_err"})
+	}
+	// 2. .Poll on TOOL_SECRET_REDACTED_OP
+	for d in i64(1) ..= 3 {
+		lc_call(&f, 1, LC_C - d * LC_DAY, {op = TOOL_SECRET_REDACTED_OP, polling = true, dur = 30_000})
+		lc_call(&f, 2, LC_C - d * LC_DAY, {op = TOOL_SECRET_REDACTED_OP, polling = true, dur = 30_000})
+	}
+	// 3. .Slow on TOOL_SECRET_REDACTED_OP (non-polling, 1s baseline -> 40s current)
+	for k in i64(0) ..< 6 {
+		lc_call(&f, 1 + k % 3, LC_C - (16 + k * 3) * LC_DAY, {op = TOOL_SECRET_REDACTED_OP, dur = 1_000})
+	}
+	for k in i64(0) ..< 6 {
+		lc_call(&f, 1 + k % 3, LC_C - (1 + k % 3) * LC_DAY - k * 1000, {op = TOOL_SECRET_REDACTED_OP, dur = 40_000})
+	}
+	lc_close(&f)
+
+	db, oerr := sq.open_readonly(path)
+	if !testing.expectf(t, oerr == "" && db != nil, "open ro: %s", oerr) do return
+	defer sq.close(db)
+
+	cs, _, rerr := loop_rank(db, LC_C, LC_OFF, nil, context.temp_allocator)
+	testing.expect_value(t, rerr, "")
+	testing.expect_value(t, len(cs), 1)
+	if len(cs) > 0 {
+		testing.expect_value(t, cs[0].class, Loop_Class.Err)
+		testing.expect_value(t, cs[0].key, "bash:real_control_err")
+		testing.expect(t, cs[0].breakage, "control error must trigger breakage")
+	}
+	for x in cs {
+		testing.expectf(t, x.key != TOOL_SECRET_REDACTED_OP, "loop_rank emitted %s for class %v", x.key, x.class)
+	}
+	disc, derr := loop_discovery_json(db, LC_C, LC_OFF, nil)
+	testing.expect_value(t, derr, "")
+	testing.expect(t, !strings.contains(disc, TOOL_SECRET_REDACTED_OP), "loop_discovery_json must not emit secret sentinel")
+}
+
 // The worker pass on a synthetic index of DECKHAND_LOOP_BENCH_ROWS rows (a build define; 0, the
 // default, skips it): `odin build src/core -build-mode:test -define:DECKHAND_LOOP_BENCH_ROWS=3000000 ...`
 // then `-tests:loop_candidates_bench`. 180 days, 17k calls a day: about 2% errors over 400

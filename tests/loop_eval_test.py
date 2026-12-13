@@ -683,6 +683,35 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual((rp.normal_work("bash:python3:exit_1"), rp.normal_work("bash:grep:exit_2")), ("", ""))
         self.assertNotEqual(rp.normal_work("bash:cat x > rg:exit_1"), "")
 
+        # Secret-redacted sentinel exclusion (err, poll, slow + slow_baselines).
+        sec_root = self.copy_root()
+        sec_db_path = os.path.join(sec_root, "index.db")
+        with contextlib.closing(sqlite3.connect(sec_db_path)) as sdb:
+            sdb.execute("DELETE FROM tool_calls")
+            sdb.execute("INSERT INTO tool_strings(id, val) VALUES (99, '<secret_redacted>'), (100, 'bash:real_control_err')")
+            srows = []
+            # 1. err (breakage-shaped: 3 roots in last 24h) + normal control error
+            for sid in (1, 2, 3):
+                srows.append((sid, C_MS - 3_600_000 + sid * 1000, 12, 1, 99, 1, 99, -1, 0, 0))
+                srows.append((sid, C_MS - 1_800_000 + sid * 1000, 12, 1, 1, 1, 100, -1, 0, 0))
+            # 2. poll on <secret_redacted>
+            for d in (1, 2, 3):
+                srows.append((1, C_MS - d * DAY, 12, 1, 99, 0, 0, 30_000, 1, 1))
+                srows.append((2, C_MS - d * DAY, 12, 1, 99, 0, 0, 30_000, 1, 1))
+            # 3. slow on <secret_redacted> (non-polling, 1s baseline -> 40s current)
+            for k in range(6):
+                srows.append((1 + k % 3, C_MS - (16 + k * 3) * DAY, 12, 1, 99, 0, 0, 1_000, 1, 0))
+            for k in range(6):
+                srows.append((1 + k % 3, C_MS - (1 + k % 3) * DAY - k * 1000, 12, 1, 99, 0, 0, 40_000, 1, 0))
+            sdb.executemany("""INSERT INTO tool_calls(source_id, ts_ms, model_id, tool_id, op_id,
+                is_error, err_sig_id, duration_ms, dur_reliable, is_polling) VALUES (?,?,?,?,?,?,?,?,?,?)""", srows)
+            sdb.commit()
+        with contextlib.closing(rp.open_ro(sec_db_path)) as sdb:
+            baselines = {}
+            sec_cands = rp.rank(sdb, C, 0, slow_baselines=baselines)
+            self.assertEqual([(x["class"], x["key"]) for x in sec_cands], [("err", "bash:real_control_err")])
+            self.assertNotIn("<secret_redacted>", baselines)
+
         # Score & held-out sheet.
         code, out = run("score", "--config", self.cfg, "--root", self.root)
         self.assertEqual(code, 0, out)
@@ -754,10 +783,10 @@ class TriageTest(unittest.TestCase):
             os.path.join(self.root, n) for n in ("old.db", "index.db", "blind", "key", "a", "b"))
         make_snapshot(self.snap)
         rp.cut_index(self.snap, self.db, C)
-        exec_sql(self.db, """
+        exec_sql(self.db, f"""
             ALTER TABLE tool_calls ADD COLUMN fact_ver INTEGER DEFAULT 1;
             ALTER TABLE tool_calls ADD COLUMN fact_bits INTEGER DEFAULT 2057;
-            UPDATE sources SET tool_calls_ver = 3;
+            UPDATE sources SET tool_calls_ver = {rp.TOOL_CALLS_SCHEMA_VER};
             UPDATE tool_calls SET fact_bits = 2097, dur_reliable = 1, duration_ms = 100 WHERE err_sig_id = 3;
             UPDATE tool_strings SET val = 'bash:/CANARY/private text' WHERE id = 11;
         """, script=True)
@@ -1009,8 +1038,8 @@ class TriageTest(unittest.TestCase):
                 for row in json.loads(read(self.blind)):
                     self.assertEqual(row["fact_counts"]["unknown"], row["observations"])
             else:
-                exec_sql(self.db, "UPDATE sources SET tool_calls_ver = 2" if mode == "partial"
-                         else "UPDATE sources SET tool_calls_ver = 3; UPDATE tool_calls SET fact_bits = 2057", script=True)
+                exec_sql(self.db, f"UPDATE sources SET tool_calls_ver = {rp.TOOL_CALLS_SCHEMA_VER - 1}" if mode == "partial"
+                         else f"UPDATE sources SET tool_calls_ver = {rp.TOOL_CALLS_SCHEMA_VER}; UPDATE tool_calls SET fact_bits = 2057", script=True)
                 k = self.export()
             for path in (self.a, self.b):
                 self._write_verdicts(path, k["rows"])

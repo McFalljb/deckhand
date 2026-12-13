@@ -998,8 +998,8 @@ atlas_detect_recurring_failure :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_Prob
 	groups, err := atlas_prob_scan_groups(ctx, atlas_problems_recurring_failure_sql, "recurring_failure", track_ops = true)
 	if err != "" do return err
 	for err_sig, &g in groups {
-		// External website 4xx/JS-render/PDF errors (`web:*`) are excluded from local harness friction.
-		if tool_calls_is_external_web_sig(err_sig) do continue
+		// External website 4xx/JS-render/PDF errors (`web:*`) and redacted secret errors are excluded from local harness friction.
+		if tool_calls_is_external_web_sig(err_sig) || err_sig == TOOL_SECRET_REDACTED_OP do continue
 		sess_n, days_n := len(g.sessions), len(g.days)
 		if g.cur_calls < ATLAS_PROB_ERR_MIN_CALLS || sess_n < ATLAS_PROB_ERR_MIN_SESSIONS || days_n < ATLAS_PROB_ERR_MIN_DAYS do continue
 		atlas_prob_emit(
@@ -1018,6 +1018,7 @@ atlas_detect_polling_loop :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_Problem, 
 	groups, err := atlas_prob_scan_groups(ctx, atlas_problems_polling_loop_sql, "polling_loop", track_ops = false)
 	if err != "" do return err
 	for op_class, &g in groups {
+		if op_class == TOOL_SECRET_REDACTED_OP do continue
 		sess_n, days_n := len(g.sessions), len(g.days)
 		if g.cur_calls < ATLAS_PROB_POLL_MIN_CALLS || days_n < ATLAS_PROB_POLL_MIN_DAYS do continue
 		if g.reliable_ms < ATLAS_PROB_POLL_MIN_RELIABLE_MS && g.cur_calls < ATLAS_PROB_POLL_MIN_CALLS_FALLBACK do continue
@@ -1317,7 +1318,7 @@ atlas_detect_session_error_end :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_Prob
 	rc := sq.step(st)
 	for rc == sq.ROW {
 		sig := sq.column_text(st, 0)
-		if sig != "" {
+		if sig != "" && sig != TOOL_SECRET_REDACTED_OP {
 			g, ok := &groups[sig]
 			if !ok {
 				groups[strings.clone(sig, context.temp_allocator)] = Prob_Group_Accum{
@@ -1728,7 +1729,7 @@ atlas_detect_cross_harness_failure :: proc(ctx: ^Prob_Ctx, out: ^[dynamic]Atlas_
 	rc := sq.step(st)
 	for rc == sq.ROW {
 		err_sig := sq.column_text(st, 0)
-		if err_sig == "" || tool_calls_is_external_web_sig(err_sig) {
+		if err_sig == "" || err_sig == TOOL_SECRET_REDACTED_OP || tool_calls_is_external_web_sig(err_sig) {
 			rc = sq.step(st)
 			continue
 		}

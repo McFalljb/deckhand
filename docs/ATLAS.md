@@ -873,24 +873,34 @@ controlled by the local user from the Atlas Page and CLI.
     re-chunking FTS (transcripts stay on disk).
   - **Migration, downgrade safety, retention & bounds:** v11 → v12 adds a plain `tool_calls(ts_ms)`
     index in place, so the daily expiry and the row ceiling walk it rather than scanning and sorting
-    the table inside the write lock. `TOOL_CALLS_SCHEMA_VER` 3 (retention 60 → 180 days): a pi or
-    Claude Code transcript stamped 2 whose first timestamp is older than now − 60 days is re-read
-    once, newest first, so its older calls come back; one that started later lost nothing and is
-    only restamped. Cases and problem state key on `TOOL_CALLS_NORMALIZER_VER` (still 2), which
-    moves only when rows change meaning, so this bump leaves them alone. v9 → v10 migrates in place without
-    dropping `chunks`/FTS, adding a plain index on deterministic path-hash `sources.source_id` (no
-    migration `UPDATE`; on the negligible chance of a 63-bit collision between two distinct paths,
-    the second path is skipped with one log line so rows are never shared). Switching back to an
-    older core ("Use previous core") rebuilds `memory-index.db` from scratch; re-upgrading to v10
-    drops any leftover tool tables before recreating them, and deterministic path hashes ensure
-    rows can never misattribute across rebuilds. Backfill runs tool-calls-only whenever the file
-    stamp is unchanged (preserving existing FTS chunks regardless of `chunks_complete`, skipping
-    Codex/Copilot) newest-first in byte- and count-capped transactions within 5 s automatic
-    background passes (re-kicked after 60 s while paused on budget). Long-lived sessions crossing
-    the 64 MB partial header+tail scan preserve pre-tail `tool_calls` rows across sync passes and
-    transient read errors (capped at 5,000 calls per parse and 3,000,000 rows globally, about
-    450 MB with the table's indexes, oldest dropped first; expired rows older than 180 days are pruned at most once a day via
-    `meta.tool_calls_last_prune_s`).
+    the table inside the write lock. `TOOL_CALLS_SCHEMA_VER = 4` / `TOOL_CALLS_NORMALIZER_VER = 4`
+    suppresses `err_sig` and `session_stats.end_error_sig` to `<secret_redacted>` (and zeros
+    `arg_hash`) for credential-path tool calls, secret-denied shell commands, and prose errors
+    referencing secret paths or secret-access tools; detectors (`atlas_problems`, `loop_rank`, and
+    `scripts/loop-eval/replay.py`) exclude `<secret_redacted>` from problem rankings. Upgrading any
+    pre-v4 (`tool_calls_ver < 4`) pi or Claude Code transcript re-normalises all in-retention
+    sessions (180 days) tool-calls-only without touching FTS, also re-parses pre-v4 transcripts
+    older than 180 days that carry a non-empty `session_stats.end_error_sig` (leaving older healthy
+    sessions untouched), and fails closed on >64 MB partial scans by deleting prior pre-v4 rows
+    rather than carrying unredacted pre-tail rows forward under v4. Removing sources or upgrading
+    pre-v4 transcripts sets a durable `meta.tool_strings_prune_needed = '1'` flag inside the same
+    transaction (ordinary steady-state v4 live appends do not set it); unreferenced `tool_strings`
+    rows are purged via a single sequential scan of `tool_calls` (zero temp B-trees) on the daily
+    prune or immediately after the pass when `tool_strings_prune_needed` is set, clearing the flag
+    atomically so interrupted passes finish on the next sync without waiting 24 h. v9 → v10 migrates
+    in place without dropping `chunks`/FTS, adding a plain index on deterministic path-hash
+    `sources.source_id` (no migration `UPDATE`; on the negligible chance of a 63-bit collision
+    between two distinct paths, the second path is skipped with one log line so rows are never
+    shared). Switching back to an older core ("Use previous core") rebuilds `memory-index.db` from
+    scratch; re-upgrading to v10 drops any leftover tool tables before recreating them, and
+    deterministic path hashes ensure rows can never misattribute across rebuilds. Backfill runs
+    tool-calls-only whenever the file stamp is unchanged (preserving existing FTS chunks regardless
+    of `chunks_complete`, skipping Codex/Copilot) newest-first in byte- and count-capped transactions
+    within 5 s automatic background passes (re-kicked after 60 s while paused on budget). Long-lived
+    sessions crossing the 64 MB partial header+tail scan preserve v4 pre-tail `tool_calls` rows
+    across sync passes and transient read errors (capped at 5,000 calls per parse and 3,000,000 rows
+    globally, about 450 MB with the table's indexes, oldest dropped first; expired rows older than
+    180 days are pruned at most once a day via `meta.tool_calls_last_prune_s`).
   - **Cross-session problem detectors (`src/core/atlas_problems.odin`, `atlas_problems`):** read-only
     deterministic SQL + Odin detectors over `tool_calls`. Default scope is the **active default
     accounts plus `pi` across all projects** (not every account; `all_accounts` is local-user

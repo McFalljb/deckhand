@@ -200,26 +200,36 @@ workspace_atomic_write :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
-bad_files :: proc(dir, tag: string) -> int {
+bad_files :: proc(dir, tag: string, want := "") -> int {
 	n := 0
 	files, _ := os.read_all_directory_by_path(dir, context.temp_allocator)
-	for f in files do if strings.has_prefix(f.name, fmt.tprintf("workspace.json.%s-", tag)) do n += 1
+	for f in files do if strings.has_prefix(f.name, fmt.tprintf("workspace.json.%s-", tag)) {
+		if want != "" {
+			data, err := os.read_entire_file(fmt.tprintf("%s/%s", dir, f.name), context.temp_allocator)
+			if err != nil || string(data) != want do return -1
+		}
+		n += 1
+	}
 	return n
 }
 
 @(test)
 workspace_corrupt_and_version :: proc(t: ^testing.T) {
-	cases := [?]string{"{not json", `[1,2]`, `{"projects":[]}`, `{"v":2,"open_sessions":[]}`, `{"v":"1"}`}
+	cases := [?]string{
+		"{not json", `[1,2]`, `{"projects":[]}`, `{"v":2,"open_sessions":[]}`, `{"v":"1"}`,
+		`{"v":1,"settings":{"reduce_motion":true},"projects":[`, "\xff\x00\xfe",
+	}
 	for text, i in cases {
 		context.allocator = ws_reset()
 		ws_home({}, {})
 		dir := tmp_dir(fmt.tprintf("bad%d", i))
 		path := fmt.tprintf("%s/workspace.json", dir)
-		_ = os.write_entire_file(path, transmute([]u8)text)
+		if !testing.expect(t, core.tk_write(path, text)) do return
 		core.persist_init(dir)
 		core.persist_load()
 		testing.expectf(t, !os.exists(path), "%s: file still in place", text)
-		testing.expectf(t, bad_files(dir, "bad") == 1, "%s: no backup", text)
+		testing.expectf(t, bad_files(dir, "bad", text) == 1, "case %d: missing or altered backup", i)
+		testing.expect(t, !core.persist.restored_clean && !state.settings.reduce_motion)
 		testing.expect_value(t, len(state.open_sessions), 0)
 		testing.expect_value(t, len(state.projects), 0)
 	}
@@ -228,11 +238,12 @@ workspace_corrupt_and_version :: proc(t: ^testing.T) {
 	ws_home({}, {})
 	dir := tmp_dir("fresh")
 	path := fmt.tprintf("%s/workspace.json", dir)
-	_ = os.write_entire_file(path, transmute([]u8)string(`{"v":1,"projects":[{"cwd":"/tmp"}]}`))
+	original := `{"v":1,"projects":[{"cwd":"/tmp"}]}`
+	if !testing.expect(t, core.tk_write(path, original)) do return
 	core.persist_init(dir)
 	core.persist_load(fresh = true)
 	testing.expect_value(t, len(state.projects), 0)
-	testing.expect_value(t, bad_files(dir, "bak"), 1)
+	testing.expect_value(t, bad_files(dir, "bak", original), 1)
 	// a good file is restored and stays
 	_ = os.write_entire_file(path, transmute([]u8)string(`{"v":1,"projects":[{"cwd":"/tmp","name":"T"}]}`))
 	core.persist_load()
@@ -273,8 +284,15 @@ workspace_missing_dirs :: proc(t: ^testing.T) {
 		testing.expect(t, core.term_of(tab.id) == nil)
 	}
 	// closing a gone session's shell tab works (no process to ask about)
+	if !testing.expect(t, len(dead.tabs) == 2) do return
+	closed_tabs_clear()
+	defer closed_tabs_clear()
+	closed_tab_record(dead.tabs[1].id)
 	r := core.run_command(core.Close_Tab{tab_id = dead.tabs[1].id}, {kind = .UI})
 	testing.expect(t, r.ok, r.error)
+	closed_tabs_settle()
+	// Reopen Closed Tab is window-only. Prove the stack really held this tab.
+	testing.expect(t, len(closed_tabs) == 1 && !closed_tabs[0].pending && closed_tabs[0].what == "/nowhere/x")
 	// state JSON shows them
 	sj := core.state_json()
 	testing.expect(t, strings.contains(sj, `"missing":true`) && strings.contains(sj, `"status":"not_started"`), sj)
@@ -282,9 +300,20 @@ workspace_missing_dirs :: proc(t: ^testing.T) {
 	// back): the save right after launch must not drop them
 	saved := core.workspace_json()
 	for id in ([]string{"dead-0", "nope-3", "gggg-2"}) do testing.expectf(t, strings.contains(saved, id), "%s dropped:\n%s", id, saved)
-	// a second restore of that file brings back the same sessions
-	relaunch(t, strings.clone(saved, context.temp_allocator))
-	testing.expect_value(t, len(state.open_sessions), 3)
+	// A second restore brings back the same sessions but not the closed tab.
+	dir := tmp_dir("closed")
+	core.persist_init(dir)
+	core.persist_save()
+	data, err := os.read_entire_file(core.persist.path, context.temp_allocator)
+	testing.expect(t, err == nil && string(data) == saved && !strings.contains(string(data), "/nowhere/x"))
+	closed_tabs_clear()
+	ws_reset()
+	core.rescan_now()
+	core.persist_init(dir)
+	core.persist_load()
+	core.persist_after_layout(skip = false)
+	if !testing.expect(t, core.persist.restored_clean && len(state.open_sessions) == 3) do return
+	testing.expect(t, len(state.open_sessions[0].tabs) == 1 && len(closed_tabs) == 0)
 }
 
 // A new chat pi has not written yet is not saved; once its file appears it is.

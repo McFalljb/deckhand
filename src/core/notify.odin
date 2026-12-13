@@ -346,9 +346,9 @@ notify_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		}
 		if st.bell_os_off { 	// an older core's one switch: as per group
 			st.bell_os_off = false
-			for g in Bell_Group do st.bell_os[g] = .Never
+			for g in Bell_Group do st.bell_os[g] = BELL_OS_DEFAULT[g] == .Never ? .Default : .Never
 		}
-		if on, set := c.os.?; set do for g in Bell_Group do st.bell_os[g] = on ? .Default : .Never
+		if on, set := c.os.?; set do for g in Bell_Group do st.bell_os[g] = on || BELL_OS_DEFAULT[g] == .Never ? .Default : .Never
 		// kept as Default when it is the default (saved files keep only what differs)
 		for v, g in c.macos do if w, set := v.?; set do st.bell_os[g] = w == BELL_OS_DEFAULT[g] ? .Default : w
 		for v, g in c.sound do if s, set := v.?; set do st.bell_sound[g] = s == BELL_SOUND_DEFAULT[g] ? .Default : s

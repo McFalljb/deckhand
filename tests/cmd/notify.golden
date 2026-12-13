@@ -775,7 +775,6 @@ show channels
 > {"type":"set_notifications","os":false}
   [ui] {"ok":true}
   ~ settings.settings.bell_os.errors = "never"
-  ~ settings.settings.bell_os.finished = "never"
   ~ settings.settings.bell_os.jobs = "never"
   ~ settings.settings.bell_os.waiting = "never"
   ~ settings.settings.bell_os_off = true
@@ -801,7 +800,6 @@ show channels
   Job_Failed: behind bell=true os=false sound=None front bell=true os=false sound=None
 > {"type":"set_notifications","os":true}
   [ui] {"ok":true}
-  ~ settings.settings.bell_os.finished = "default"
   ~ settings.settings.bell_os.jobs = "default"
   ~ settings.settings.bell_os.waiting = "default"
 > {"type":"set_notifications","sound":{"waiting":"Submarine"}}
@@ -1344,7 +1342,6 @@ as ui
   @ workspace.json settings.bell.finished = false
   @ workspace.json settings.bell.jobs = false
   @ workspace.json settings.bell.macos.errors = "never"
-  @ workspace.json settings.bell.macos.finished = "never"
   @ workspace.json settings.bell.macos.jobs = "never"
   @ workspace.json settings.bell.macos.waiting = "never"
   @ workspace.json settings.bell.os = false
@@ -1355,7 +1352,7 @@ as ui
   ~ settings.settings.bell_off[0] = "finished"
   ~ settings.settings.bell_off[1] = "jobs"
   ~ settings.settings.bell_os.errors = "never"
-  ~ settings.settings.bell_os.finished = "never"
+  ~ settings.settings.bell_os.finished = "default"
   ~ settings.settings.bell_os.jobs = "never"
   ~ settings.settings.bell_os.waiting = "never"
   ~ settings.settings.bell_os_off = true
@@ -1372,14 +1369,12 @@ set fresh_settings
   ~ settings.settings.bell_off[0] gone
   ~ settings.settings.bell_off[1] gone
   ~ settings.settings.bell_os.errors = "default"
-  ~ settings.settings.bell_os.finished = "default"
   ~ settings.settings.bell_os.jobs = "default"
   ~ settings.settings.bell_os.waiting = "default"
   ~ settings.settings.bell_os_off = false
   ~ settings.settings.bell_sound.errors = "default"
   ~ settings.settings.bell_sound.waiting = "default"
 set restore
-  @ workspace.json settings.bell.macos.finished gone
   ~ settings.settings.bell_off.# = 2
   ~ settings.settings.bell_off[0] = "finished"
   ~ settings.settings.bell_off[1] = "jobs"
@@ -1461,13 +1456,11 @@ set restore
   @ workspace.json open_sessions.# = 0
   @ workspace.json projects.# = 0
   @ workspace.json settings.bell.macos.errors = "never"
-  @ workspace.json settings.bell.macos.finished = "never"
   @ workspace.json settings.bell.macos.jobs = "never"
   @ workspace.json settings.bell.macos.waiting = "never"
   ~ settings.settings.bell_off.# = 1
   ~ settings.settings.bell_off[0] = "jobs"
   ~ settings.settings.bell_os.errors = "never"
-  ~ settings.settings.bell_os.finished = "never"
   ~ settings.settings.bell_os.jobs = "never"
   ~ settings.settings.bell_os.waiting = "never"
   ~ settings.settings.bell_os_off = true
@@ -1484,7 +1477,6 @@ set fresh_settings
   ~ settings.settings.bell_off.# = 0
   ~ settings.settings.bell_off[0] gone
   ~ settings.settings.bell_os.errors = "default"
-  ~ settings.settings.bell_os.finished = "default"
   ~ settings.settings.bell_os.jobs = "default"
   ~ settings.settings.bell_os.waiting = "default"
   ~ settings.settings.bell_os_off = false

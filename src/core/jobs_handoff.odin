@@ -584,6 +584,36 @@ handoff_prompts: map[u64]Handoff_Pending // tab id → its prompt
 handoff_bridge_notify := socket_bridge_notify
 handoff_bridge_connected := socket_bridge_connected
 
+// Main thread only. Worker results aren't readable until the delivery wait.
+@(private = "package")
+jobs_handoff_check :: proc(r: ^Job_Run) -> string {
+	h := &r.handoff
+	if !h.launched do return h.waiting ? "waiting without handoff" : ""
+	if r.step <= 0 || r.step >= len(r.steps) do return "handoff without source step"
+	prev := r.steps[r.step - 1]
+	if h.source != prev.out || h.from_agent != (prev.kind != .Script) || (h.from_agent && r.access != .Full) do return "bad handoff source"
+	if h.max < 1 || h.max > HANDOFF_SESSIONS_MAX do return "bad session limit"
+	if !h.waiting do return ""
+	if len(h.items) < 1 || len(h.items) > HANDOFF_ITEMS_MAX || h.err != "" || h.missing do return "waiting on invalid handoff"
+	opened := 0
+	for it in h.items {
+		if it.status == .Planned do return "unprocessed handoff item"
+		if it.status != .Sending && it.status != .Opened do continue
+		opened += 1
+		if it.session == 0 || it.pi_session_id == "" || !handoff_key_valid(it.key) do return "invalid handoff session"
+		pending := 0
+		for _, p in handoff_prompts do if p.run == r.ref && p.session == it.session do pending += 1
+		if pending != int(it.status == .Sending) do return "wrong pending prompt count"
+	}
+	return opened > h.max ? "session limit exceeded" : ""
+}
+
+@(private = "package")
+jobs_pending_check :: proc() -> string {
+	for tab, p in handoff_prompts do if tab == 0 || handoff_pending_item(p) == nil do return "orphan handoff prompt"
+	return ""
+}
+
 // The waiting item of a pending prompt (nil: its run ended).
 @(private = "file")
 handoff_pending_item :: proc(p: Handoff_Pending) -> ^Handoff_Item {

@@ -196,6 +196,48 @@ Sched :: struct {
 @(private = "file")
 sched: Sched
 
+// Between commands, only active runs own a worker or pending prompts. The note may
+// already have changed: check the run's frozen steps, not the current definition.
+@(private = "package")
+jobs_state_check :: proc(reloaded := false) -> string {
+	if jobs_running_count() != sync.atomic_load(&sched.running) do return "wrong live run count"
+	for j, i in sched.jobs {
+		duplicate := false
+		for k in sched.jobs[:i] {
+			if !j.gone && !k.gone && j.def.id != "" && j.def.id == k.def.id do duplicate = true
+			if a, b := j.run, k.run; a != nil && b != nil && (a.ref == b.ref || a.job_id == b.job_id || a.name == b.name || a.lock_fd == b.lock_fd) do return "duplicate run or lock"
+		}
+		if duplicate != (j.dup_of != "") do return "ambiguous job id"
+		if j.def.err == "" && (!job_id_valid(j.def.id) || len(j.def.steps) < 1 || len(j.def.steps) > JOB_STEPS_MAX) do return "invalid runnable note"
+		if !j.loaded || len(j.recent) > RECENT_MAX || len(j.last_opened) > JOB_OPENED_MAX || j.failures < 0 || j.skip_count < 0 do return "bad job record"
+		// Load caps these lists; a finished run in memory can have more entries.
+		if reloaded && (len(j.needs_you) > 50 || len(j.handoff_open) > 1000 || j.run != nil || j.queued) do return "bad reloaded job"
+		if j.queued && j.queued_due == 0 do return "queued without due time"
+		if (j.skip_count == 0) != (j.skip_reason == "") || j.paused != (j.paused_why != "") do return "inconsistent skip or pause"
+		if (j.last_run == "") != (j.last_status == "") || (j.script_hash != "" && len(j.script_hash) != 64) do return "bad last run"
+		switch j.last_status {
+		case "", "ok", "needs_you", "quiet", "unchanged", "folder_missing", "over_limit", JOB_STOPPED_PAUSED, "stopped (quit)", "stopped (update)":
+		case: if !job_failure(j.last_status) do return "invalid terminal status"
+		}
+		for k, sid in j.handoff_open {
+			if !handoff_key_valid(k) || strings.contains_any(k, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") || sid == "" do return "bad handoff key or session"
+		}
+		r := j.run
+		if r == nil do continue
+		if !job_id_valid(r.job_id) || r.ref == 0 || r.name == "" || r.name == j.last_run || r.lock_fd < 0 do return "bad live run identity"
+		if len(r.steps) > JOB_STEPS_MAX || r.step < 0 || r.step >= len(r.steps) do return "invalid step index"
+		for st, n in r.steps {
+			if (st.started != 0) != (n <= r.step) || (st.ended != 0) != (n < r.step) || st.status != (n < r.step ? "ok" : "") do return "steps out of order"
+			if st.kind == .Handoff && (n == 0 || n != len(r.steps)-1) do return "handoff out of order"
+		}
+		kind := r.steps[r.step].kind
+		if r.script_phase != (kind == .Script) || r.agent_phase != (kind == .Prompt || kind == .Follow_Up) do return "wrong worker phase"
+		if r.handoff.launched != (kind == .Handoff) || r.handoff_phase != (r.handoff.launched && !r.handoff.waiting) || (r.th == nil) != r.handoff.waiting do return "wrong handoff phase"
+		if why := jobs_handoff_check(r); why != "" do return why
+	}
+	return jobs_pending_check()
+}
+
 // Test mode moves the scheduler's clock (autotest `jobs_clock`).
 jobs_clock_offset: i64
 

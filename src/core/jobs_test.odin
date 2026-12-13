@@ -7,9 +7,7 @@ package core
 
 import "base:runtime"
 import "core:fmt"
-import "core:mem/virtual"
 import "core:os"
-import "core:time"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -53,9 +51,7 @@ List open PRs that wait on me.
 
 @(private = "file")
 parse :: proc(text: string, path := "/n/jobs/triage.md") -> Job_Def {
-	arena: virtual.Arena
-	_ = virtual.arena_init_growing(&arena)
-	return job_parse(text, path, virtual.arena_allocator(&arena)) // leaked in tests
+	return job_parse(text, path, context.temp_allocator)
 }
 
 @(test)
@@ -151,18 +147,11 @@ jobs_note_writers_enabled_and_recent :: proc(t: ^testing.T) {
 	testing.expect(t, parse(en).enabled, en)
 }
 
-@(private = "file")
-with_tz :: proc(tz: cstring) -> cstring {
-	old := posix.getenv("TZ")
-	posix.setenv("TZ", tz, true)
-	posix.tzset()
-	return old
-}
-
 @(test)
 jobs_cron_next_and_dst :: proc(t: ^testing.T) {
-	with_tz("America/New_York")
-	defer {posix.unsetenv("TZ"); posix.tzset()}
+	testing.cleanup(t, proc(_: rawptr) {posix.tzset()}, nil)
+	tk_env(t, "TZ", "America/New_York")
+	posix.tzset()
 	at :: proc(s: string) -> i64 {v, _ := parse_local_minute(s); return v}
 	s, err := schedule_parse("0 7 * * 1-5")
 	testing.expect_value(t, err, "")
@@ -270,26 +259,12 @@ jobs_redaction :: proc(t: ^testing.T) {
 @(test)
 jobs_commands_callers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	dir := fmt.aprintf("%s/pd-jobs-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-	notes := fmt.aprintf("%s/notes", dir)
-	os.make_directory_all(fmt.tprintf("%s/jobs", notes))
-	old_root := home_root
-	home_root = fmt.aprintf("%s/data", dir)
-	os.make_directory_all(home_root)
-	jobs_reset()
-	saved := state.settings
+	fx := hx_setup(t)
 	state.settings.home_dir = ""
-	defer {
-		jobs_reset()
-		jobs_rows_free_all()
-		state.settings = saved
-		home_root = old_root
-		os.remove_all(dir)
-	}
 	ui := Caller{kind = .UI}
 	ctl := Caller{kind = .Control}
-	testing.expect(t, !run_command(Set_Home_Dir{path = notes}, ctl).ok, "set_notes_dir is the user's")
-	testing.expect(t, run_command(Set_Home_Dir{path = notes}, ui).ok)
+	testing.expect(t, !run_command(Set_Home_Dir{path = fx.notes}, ctl).ok, "set_notes_dir is the user's")
+	testing.expect(t, run_command(Set_Home_Dir{path = fx.notes}, ui).ok)
 	// control (an agent) creates a job: enabled, nothing to approve
 	r := run_command(Job_Create{name = "Morning triage", schedule = "0 7 * * *", prompt = "List PRs."}, ctl)
 	testing.expect(t, r.ok, r.error)
@@ -346,33 +321,18 @@ jobs_commands_callers :: proc(t: ^testing.T) {
 jobs_wait_for_a_handover :: proc(t: ^testing.T) {
 	when ODIN_TEST {
 		context.allocator = runtime.heap_allocator()
-		dir := fmt.aprintf("%s/pd-jobs-ho-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
-		notes := fmt.aprintf("%s/notes", dir)
-		os.make_directory_all(fmt.tprintf("%s/jobs", notes))
-		old_root := home_root
-		home_root = fmt.aprintf("%s/data", dir)
-		os.make_directory_all(home_root)
-		jobs_reset()
-		saved := state.settings
+		fx := hx_setup(t)
 		state.settings.home_dir = ""
-		defer {
-			core_handover_pending_set(false)
-			jobs_test_busy = 0
-			jobs_reset()
-			jobs_rows_free_all()
-			state.settings = saved
-			home_root = old_root
-			os.remove_all(dir)
-		}
 		ui := Caller{kind = .UI}
-		testing.expect(t, run_command(Set_Home_Dir{path = notes}, ui).ok)
-		gone := fmt.tprintf("%s/no-such-folder", dir)
+		testing.expect(t, run_command(Set_Home_Dir{path = fx.notes}, ui).ok)
+		gone := fmt.tprintf("%s/no-such-folder", fx.dir)
 		r := run_command(Job_Create{name = "Queued", schedule = "at 2030-01-01 08:00", prompt = "x", folder = gone}, ui)
 		testing.expect(t, r.ok, r.error)
 		r = run_command(Job_Create{name = "Later", schedule = "at 2030-01-01 09:00", prompt = "x", folder = gone}, ui)
 		testing.expect(t, r.ok, r.error)
 		jobs_scan(true)
 		jobs_check(1_800_000_000) // 2027: their due times computed
+		testing.expect_value(t, jobs_state_check(), "")
 		row :: proc(name: string) -> Job_Row {
 			run_command(Jobs_Sync{})
 			for j in state.jobs do if j.name == name do return j
@@ -382,24 +342,122 @@ jobs_wait_for_a_handover :: proc(t: ^testing.T) {
 		testing.expect(t, q_due > 0 && l_due > q_due)
 		// Queued waits behind the limit; then the handover starts
 		state.settings.job_limits.concurrency = 1
+		testing.cleanup(t, proc(_: rawptr) {core_handover_pending_set(false); jobs_test_busy = 0}, nil)
 		jobs_test_busy = 1
 		jobs_check(q_due + 1)
+		testing.expect_value(t, jobs_state_check(), "")
 		testing.expect(t, row("Queued").queued)
 		core_handover_pending_set(true)
 		jobs_test_busy = 0 // the slot frees: still nothing starts while it hands over
 		jobs_check(l_due + 1)
+		testing.expect_value(t, jobs_state_check(), "")
 		for name in ([]string{"Queued", "Later"}) {
 			rw := row(name)
 			testing.expectf(t, rw.next_due != 0 && rw.enabled && rw.last_at == 0, "%s kept for the successor: %v", name, rw)
 		}
 		// the successor: the scheduler again, from the notes and the saved state
 		core_handover_pending_set(false)
-		jobs_reset()
-		jobs_scan(true)
+		hx_reload(t)
+		testing.expect(t, row("Queued").next_due == q_due && row("Later").next_due == l_due, "due times survived restart")
 		jobs_check(l_due + 2)
+		testing.expect_value(t, jobs_state_check(), "")
 		for name in ([]string{"Queued", "Later"}) {
 			rw := row(name)
 			testing.expectf(t, rw.next_due == 0 && !rw.enabled && rw.last_status == "folder_missing", "%s ran on the successor: %v", name, rw)
 		}
 	}
+}
+
+// All three-move words on two full-access jobs sharing one slot. Only draining the
+// inbox advances a step: A writes a valid empty handoff, B fails before its handoff.
+// Restart after each settlement, forgetting the entire scheduler, not the files.
+@(test)
+jobs_protocol :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t, `#!/bin/sh
+[ "$DECKHAND_JOB" = b ] && exit 1
+printf '%s' '{"items":[]}' > "$DECKHAND_RUN_DIR/handoff.json"
+`)
+	state.settings.job_limits.concurrency = 1
+	Move :: enum {A, B, Toggle, Stop, Finish}
+	Hit :: enum {Duplicate, Busy, Nested, Cancel, Disabled, Complete, Failed, Retry, Reload}
+	hits: [Hit]int
+	ui := Caller{kind = .UI}
+	ids := [2]string{"a", "b"}
+	for x in Move do for y in Move do for z in Move {
+		jobs_reset()
+		os.remove_all(fmt.tprintf("%s/jobs", fx.data))
+		os.remove_all(fmt.tprintf("%s/jobs", fx.notes))
+		for id, i in ids {
+			note := fmt.tprintf("---\nid: %s\nschedule: manual\naccess: full\n---\n# %s\n## Prompt: list\nList.\n## Handoff\nGo.\n", id, id)
+			res := run_command(Job_Save{text = note}, ui)
+			run_command(Jobs_Sync{})
+			if !testing.expectf(t, res.ok && len(state.jobs) == i + 1 && hx_row(id) != nil && hx_row(id).enabled && jobs_state_check() == "", "create %s: %s", id, res.error) do return
+		}
+		active := -1
+		enabled, started_enabled := true, true
+		status, last: [2]string
+		ref: u64
+		trace := [?]Move{x, y, z, .Finish}
+		for move, n in trace {
+			switch move {
+			case .A, .B:
+				i := move == .A ? 0 : 1
+				res := run_command(Job_Run_Now{job = ids[i]}, ui)
+				if active >= 0 {
+					why := active == i ? "this job is running" : "no free slot (Runs at once limit)"
+					if !testing.expectf(t, !res.ok && res.error == why, "%v: expected %s, got %s", trace[:n + 1], why, res.error) do return
+					hits[active == i ? .Duplicate : .Busy] += 1
+				} else {
+					active, started_enabled, ref = i, enabled, jobs_run_ref(ids[i])
+					if !testing.expectf(t, res.ok && ref != 0, "%v: start: %s", trace[:n + 1], res.error) do return
+					if status[i] == "failed" do hits[.Retry] += 1
+					caller := Caller{kind = .Control, job_run = ref}
+					if !testing.expect(t, run_command(Job_List{}, caller).ok, "a live job may list jobs") do return
+					r := run_command(Job_Run_Now{job = ids[1 - i]}, caller)
+					if !testing.expectf(t, !r.ok && strings.contains(r.error, "a job run cannot"), "nested run: %s", r.error) do return
+					hits[.Nested] += 1
+				}
+			case .Toggle:
+				enabled = !enabled
+				if !testing.expect(t, run_command(Job_Set_Enabled{job = "a", on = enabled}, ui).ok) do return
+			case .Stop, .Finish:
+				if move == .Stop {
+					if !testing.expect(t, run_command(Job_Stop{}, ui).ok) do return
+					testing.expect_value(t, jobs_state_check(), "")
+				}
+				if active >= 0 {
+					i := active
+					r := hx_wait(t, ids[i], last[i])
+					hit := move == .Stop ? Hit.Cancel : i == 1 ? Hit.Failed : started_enabled && !enabled ? Hit.Disabled : Hit.Complete
+					status[i] = hit == .Complete ? "ok" : hit == .Disabled ? JOB_STOPPED_PAUSED : "failed"
+					meta := hx_read(fmt.tprintf("%s/meta.json", hx_run_dir(fx, ids[i], r)))
+					want := hit == .Complete ? "ok" : "not run"
+					if !testing.expectf(t, strings.contains(meta, fmt.tprintf(`"kind":"handoff","name":"","status":"%s"`, want)), "%v: %s", trace[:n + 1], meta) do return
+					if !testing.expect_value(t, r.last_status, status[i]) do return
+					ended := run_command(Job_List{}, Caller{kind = .Control, job_run = ref})
+					if !testing.expect(t, !ended.ok && ended.error == "this job run has ended", "stale caller") do return
+					if hit == .Cancel do testing.expect_value(t, r.last_headline, "stopped by the user")
+					hits[hit] += 1
+					last[i], active = strings.clone(r.last_run, context.temp_allocator), -1
+					hx_reload(t)
+					hits[.Reload] += 1
+				}
+			}
+			run_command(Jobs_Sync{})
+			if why := jobs_state_check(); !testing.expectf(t, why == "" && len(state.jobs) == 2, "%v: %s", trace[:n + 1], why) do return
+			for id, i in ids {
+				r := hx_row(id)
+				ok := r != nil && r.err == "" && r.enabled == (i == 1 || enabled) && r.running == (active == i) && !r.queued && r.last_status == status[i] && r.last_run == last[i]
+				if !testing.expectf(t, ok && jobs_run_ref(id) == (active == i ? ref : 0), "%v: %s: %v", trace[:n + 1], id, r) do return
+				if active == i || last[i] != "" {
+					fd := run_lock(fmt.tprintf("%s/jobs/%s/run.lock", fx.data, id))
+					if fd >= 0 do posix.close(posix.FD(fd))
+					if !testing.expectf(t, (fd < 0) == (active == i), "%v: lock %s", trace[:n + 1], id) do return
+				}
+			}
+		}
+		free_all(context.temp_allocator)
+	}
+	for count, hit in hits do testing.expectf(t, count > 0, "never reached %v", hit)
 }

@@ -1,11 +1,15 @@
-// The session view's choices (src/app/phone.ts): typing straight in by default (the text box a
-// one-time compose, never a saved mode), the exit bar, what covers a terminal, the composer.
+// Session view, composer, key bar, Deck inline actions, waiting navigation, and Atlas header helpers (src/app/phone.ts).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  AT_BOTTOM,
+  ATLAS_START,
   atlasButtonLabel,
   atlasHeaderStatus,
+  atlasNeedsStart,
+  atlasShown,
+  atlasTabs,
   COMPOSER_MAX_HEIGHT,
   COMPOSER_MIN_HEIGHT,
   ComposerDrafts,
@@ -13,6 +17,7 @@ import {
   composerHeight,
   composeSend,
   confirmPendingCommand,
+  covering,
   deckCardAction,
   detectHeaderSwipe,
   exitBar,
@@ -22,16 +27,34 @@ import {
   insertTextAt,
   isAgentTab,
   isComposerSendKey,
+  newestButtonLabel,
+  nextScrollBackState,
   nextWaitingTarget,
   OLD_TYPING_KEY,
+  PanelFolds,
+  panelView,
   phoneSessionItems,
   readClipboardForComposer,
+  readClipboardForPaste,
   sessionActionItems,
+  sessionPanels,
   sessionPendingConfirmation,
+  SHIFT_TAB,
   waitingBarKeys,
 } from "../src/app/phone.ts";
+import { ownFilter } from "../src/app/treefilter.ts";
+import { scrollBackOutputLines } from "../src/termtext.ts";
 import { sessionView, tabView } from "../src/status.ts";
-import { Store, type ActionItem, type PendingConfirmation, type Tab, type WebAttention, type WebView } from "../src/state.ts";
+import {
+  REOPEN_TRIES,
+  ReopenGuard,
+  Store,
+  type ActionItem,
+  type PendingConfirmation,
+  type Tab,
+  type WebAttention,
+  type WebView,
+} from "../src/state.ts";
 
 const tab = (id: number, kind: string, status = "running", extra: Partial<Tab> = {}): Tab => ({
   id,
@@ -46,424 +69,277 @@ const tab = (id: number, kind: string, status = "running", extra: Partial<Tab> =
   ...extra,
 });
 
-function mem(init: Record<string, string>) {
+const mem = (init: Record<string, string>) => {
   const m = new Map(Object.entries(init));
   return { m, get: (k: string) => m.get(k) ?? null, remove: (k: string) => void m.delete(k) };
-}
+};
 
-test("typing: a browser left in the saved text-box mode types straight in again, once; nothing else is touched", () => {
+const mkWeb = (over: Partial<WebView> = {}): WebView => ({
+  fleet: { waiting: 0, errors: 0, unseen: 0, working: 0 },
+  next: 0,
+  open: [],
+  attention: [],
+  deck: [],
+  filtered: 0,
+  here: { name: "mac", label: "mac" },
+  watch: [],
+  ...over,
+});
+
+test("typing migration: forgetTypingMode clears OLD_TYPING_KEY once, preserves other keys, and handles stuck/throwing storage", () => {
   const s = mem({ [OLD_TYPING_KEY]: "field", "deckhand.termFont": "14" });
-  assert.equal(forgetTypingMode(s, { done: false }), true);
+  const once = { done: false };
+  assert.equal(forgetTypingMode(s, once), true);
   assert.equal(s.m.has(OLD_TYPING_KEY), false);
   assert.equal(s.m.get("deckhand.termFont"), "14");
-  assert.equal(forgetTypingMode(s, { done: false }), false, "once: nothing saved any more");
-  const d = mem({ [OLD_TYPING_KEY]: "direct" });
-  assert.equal(forgetTypingMode(d, { done: false }), false);
-  assert.equal(d.m.has(OLD_TYPING_KEY), false, "the old key goes either way");
+  assert.equal(forgetTypingMode(s, { done: false }), false, "nothing saved any more");
+  s.m.set(OLD_TYPING_KEY, "field");
+  assert.equal(forgetTypingMode(s, once), false, "at most once per page load");
+
+  const direct = mem({ [OLD_TYPING_KEY]: "direct" });
+  assert.equal(forgetTypingMode(direct, { done: false }), false);
+  assert.equal(direct.m.has(OLD_TYPING_KEY), false, "direct key removed either way");
+
+  const stuck = { get: (_k: string) => "field", remove: (_k: string) => {} };
+  assert.equal(forgetTypingMode(stuck, { done: false }), false, "unremovable storage never toasts");
+  const throwing = {
+    get: (_k: string): string | null => { throw new Error("SecurityError"); },
+    remove: (_k: string) => { throw new Error("SecurityError"); },
+  };
+  assert.equal(forgetTypingMode(throwing, { done: false }), false, "throwing storage ignored");
 });
 
-test("typing: the text box is a one-time compose in the session menu; its Send pastes once, Enter apart, and closes", () => {
+test("phoneSessionItems: menu labels and callbacks for shell, agent, and non-terminal tabs", () => {
   const calls: string[] = [];
   const f = (n: string) => () => void calls.push(n);
-  const base = { smaller: f("s"), larger: f("l"), copy: f("c"), compose: f("compose"), select: f("select"), closeTab: f("ct"), closeSession: f("cs") };
-  const items = phoneSessionItems({ ...base, tab: tab(1, "shell_tab"), terminal: true });
-  const labels = items.filter((i) => !i.sep).map((i) => i.label);
-  assert.ok(labels.includes("Type in a text box"));
-  assert.ok(!labels.some((l) => /straight into the terminal|text field/.test(l ?? "")), "no mode switch");
-  items.find((i) => i.label === "Type in a text box")!.run!();
-  assert.deepEqual(calls, ["compose"]);
-  assert.ok(!phoneSessionItems({ ...base, tab: tab(2, "changes_tab"), terminal: false }).some((i) => i.label === "Type in a text box"), "only over a terminal");
-  assert.ok(!phoneSessionItems({ ...base, tab: tab(3, "pi_tab"), terminal: true }).some((i) => i.label === "Close this tab"), "pi's tab closes with its session");
-  assert.deepEqual(composeSend("fix the tests\nplease", true), { paste: "fix the tests\nplease", enter: true, close: true });
-  assert.deepEqual(composeSend("", true), { paste: null, enter: true, close: true });
+  const base = { smaller: f("s"), larger: f("l"), copy: f("c"), compose: f("compose"), toggleCompose: f("toggle"), select: f("select"), closeTab: f("ct"), closeSession: f("cs") };
+
+  const shellRaw = phoneSessionItems({ ...base, tab: tab(1, "shell_tab"), terminal: true, composing: false });
+  const shellLabels = shellRaw.filter((i) => !i.sep).map((i) => i.label);
+  assert.ok(shellLabels.includes("Type in a text box"));
+  assert.ok(shellLabels.includes("Select text"));
+  assert.ok(!shellLabels.some((l) => /straight into the terminal|text field/.test(l ?? "")), "no mode switch");
+  shellRaw.find((i) => i.label === "Type in a text box")!.run!();
+  shellRaw.find((i) => i.label === "Select text")!.run!();
+
+  assert.ok(phoneSessionItems({ ...base, tab: tab(1, "shell_tab"), terminal: true, composing: true }).some((i) => i.label === "Terminal keys"));
+
+  const nonTerm = phoneSessionItems({ ...base, tab: tab(2, "changes_tab"), terminal: false });
+  assert.ok(!nonTerm.some((i) => i.label === "Type in a text box" || i.label === "Select text"), "terminal-only items omitted");
+
+  const agentComposing = phoneSessionItems({ ...base, tab: tab(3, "pi_tab"), terminal: true, composing: true });
+  assert.ok(!agentComposing.some((i) => i.label === "Close this tab"), "pi tab closes with session");
+  agentComposing.find((i) => i.label === "Terminal keys")!.run!();
+
+  const agentKeys = phoneSessionItems({ ...base, tab: tab(4, "claude_tab"), terminal: true, composing: false });
+  agentKeys.find((i) => i.label === "Message composer")!.run!();
+
+  assert.deepEqual(calls, ["compose", "select", "toggle", "toggle"]);
 });
 
-test("exit bar: an exited agent tab offers Restart (and Close but for pi), as the desktop's; a running tab has none", () => {
+test("composer helpers: composeSend, isComposerSendKey, composerHeight, insertTextAt, isAgentTab, drafts & mode stores", () => {
+  const disconnected = { keep: true, error: "Not sent: this tab's terminal is not connected. Your text is still in the box." };
+  const sendCases: Array<[string, boolean, boolean | undefined, unknown, string]> = [
+    ["fix the tests\nplease", true, undefined, { paste: "fix the tests\nplease", enter: true, close: true }, "one-shot multi-line"],
+    ["", true, undefined, { paste: null, enter: true, close: true }, "one-shot empty sends Enter"],
+    ["a long message", false, undefined, disconnected, "one-shot detached keeps text"],
+    ["", false, undefined, disconnected, "one-shot detached empty keeps box"],
+    ["ls -la", true, false, { paste: "ls -la", enter: true, close: true }, "explicit non-persistent"],
+    ["", true, false, { paste: null, enter: true, close: true }, "explicit non-persistent empty"],
+    ["line 1\nline 2", true, true, { paste: "line 1\nline 2", enter: true, close: false }, "persistent stays open"],
+    ["", true, true, { noop: true }, "persistent empty is noop"],
+    ["   \n\t ", true, true, { noop: true }, "persistent whitespace is noop"],
+    ["", false, true, { noop: true }, "persistent detached empty is noop"],
+    ["line 1\nline 2", false, true, disconnected, "persistent detached keeps text"],
+  ];
+  for (const [text, attached, persist, want, label] of sendCases) {
+    assert.deepEqual(composeSend(text, attached, persist), want, label);
+  }
+
+  const keyCases: Array<[Parameters<typeof isComposerSendKey>[0], boolean]> = [
+    [{ key: "Enter" }, false],
+    [{ key: "Enter", metaKey: false, ctrlKey: false }, false],
+    [{ key: "Enter", metaKey: true }, true],
+    [{ key: "Enter", ctrlKey: true }, true],
+    [{ key: "Enter", metaKey: true, isComposing: true }, false],
+    [{ key: "a", metaKey: true }, false],
+  ];
+  for (const [ev, want] of keyCases) assert.equal(isComposerSendKey(ev), want);
+
+  assert.deepEqual(composerHeight(28), { height: COMPOSER_MIN_HEIGHT, overflowY: "hidden" });
+  assert.deepEqual(composerHeight(88), { height: 88, overflowY: "hidden" });
+  assert.deepEqual(composerHeight(240), { height: COMPOSER_MAX_HEIGHT, overflowY: "auto" });
+
+  assert.deepEqual(insertTextAt("", 0, 0, "/"), { text: "/", cursor: 1 });
+  assert.deepEqual(insertTextAt("hello world", 5, 11, " deckhand"), { text: "hello deckhand", cursor: 14 });
+  assert.deepEqual(insertTextAt("abc", 1, 1, "/"), { text: "a/bc", cursor: 2 });
+
+  const agentCases: Array<[Tab | null | undefined, boolean]> = [
+    [tab(1, "pi_tab"), true],
+    [tab(2, "claude_tab"), true],
+    [{ ...tab(3, "claude_tab"), kind: { claude_tab: { codex: true } } }, true],
+    [tab(4, "agy_tab"), true],
+    [tab(5, "copilot_tab"), true],
+    [tab(6, "shell_tab"), false],
+    [tab(7, "changes_tab"), false],
+    [tab(8, "editor_tab"), false],
+    [tab(9, "markdown_tab"), false],
+    [undefined, false],
+    [null, false],
+  ];
+  for (const [t, want] of agentCases) assert.equal(isAgentTab(t), want);
+
+  // ComposerDrafts & ComposerModes per-tab lifecycle and pruning.
+  const drafts = new ComposerDrafts();
+  drafts.set(1, "draft one");
+  drafts.set(2, "draft two");
+  assert.deepEqual([drafts.get(1), drafts.get(2), drafts.get(3), drafts.size], ["draft one", "draft two", "", 2]);
+  drafts.clear(1);
+  assert.deepEqual([drafts.get(1), drafts.get(2)], ["", "draft two"]);
+  drafts.prune(new Set([2]));
+  assert.deepEqual([drafts.get(2), drafts.get(3), drafts.size], ["draft two", "", 1]);
+  drafts.set(2, "");
+  assert.equal(drafts.size, 0, "empty string drops entry");
+
+  const modes = new ComposerModes();
+  assert.equal(modes.get(1), undefined);
+  modes.set(1, false);
+  modes.set(2, true);
+  assert.deepEqual([modes.get(1), modes.get(2), modes.size], [false, true, 2]);
+  modes.prune(new Set([1]));
+  assert.deepEqual([modes.get(1), modes.get(2), modes.size], [false, undefined, 1]);
+  modes.clear(1);
+  assert.deepEqual([modes.get(1), modes.size], [undefined, 0]);
+});
+
+test("exitBar, covering overlays, ReopenGuard cap/reset, and ownFilter", () => {
   assert.equal(exitBar(tab(1, "pi_tab")), null);
   assert.deepEqual(exitBar(tab(1, "pi_tab", "exited", { exit: { known: true, code: 1, signal: 0 } })), { text: "Exited (code 1)", restart: "pi_restart", close: false });
   assert.deepEqual(exitBar(tab(2, "claude_tab", "exited", { exit: { known: true, code: 0, signal: 9 } })), { text: "Exited (signal 9)", restart: "claude_restart", close: true });
   assert.deepEqual(exitBar(tab(3, "shell_tab", "exited")), { text: "Exited", restart: "", close: true });
-});
 
-test("covering: every menu, sheet and Atlas stops a terminal's typing; Atlas's own terminal is not under Atlas", async () => {
-  const { covering } = await import("../src/app/phone.ts");
   const none = { menu: null, sheet: null, bell: false, link: null, copy: null, atlas: false, panels: null, select: null };
   assert.equal(covering(none), false);
   const over: Record<string, unknown> = { menu: { items: [], x: 0, y: 0 }, sheet: { title: "", items: [] }, bell: true, link: "https://x", copy: "t", panels: 3, select: "" };
   for (const [k, v] of Object.entries(over)) {
     assert.equal(covering({ ...none, [k]: v }), true, k);
-    assert.equal(covering({ ...none, [k]: v }, true), true, k + " over Atlas's own terminal");
+    assert.equal(covering({ ...none, [k]: v }, true), true, `${k} over Atlas terminal`);
   }
-  assert.equal(covering({ ...none, atlas: true }), true, "the session under Atlas");
+  assert.equal(covering({ ...none, atlas: true }), true, "session under Atlas");
   assert.equal(covering({ ...none, atlas: true }, true), false, "Atlas's own terminal");
+
+  const g1 = new ReopenGuard();
+  assert.equal(g1.want("running", true), true);
+  g1.live();
+  assert.equal(g1.want("exited", true), false);
+  assert.equal(g1.want("running", true), true);
+  assert.equal(g1.want("running", false), false);
+  assert.equal(g1.want(undefined, true), false);
+
+  const g2 = new ReopenGuard();
+  let tries = 0;
+  for (let i = 0; i < 50; i++) if (g2.want("running", true)) tries++;
+  assert.equal(tries, REOPEN_TRIES, "capped: no loop");
+  g2.status("exited");
+  assert.equal(g2.want("running", true), true, "exited resets cap for next Restart");
+
+  const g3 = new ReopenGuard();
+  assert.equal(g3.want("running", true), true);
+  g3.status("exited");
+  assert.equal(g3.want("running", true), true, "error before bytes does not block next Restart");
+
+  assert.deepEqual(ownFilter(null), { text: "", running: false, waiting: false, pinned: false });
+  assert.deepEqual(ownFilter({ filter: { text: "api", running: true, waiting: false, pinned: false } } as any), { text: "api", running: true, waiting: false, pinned: false });
+  assert.deepEqual(ownFilter({} as any), { text: "", running: false, waiting: false, pinned: false });
 });
 
-test("exit bar: after Restart the pane attaches to the new process (its old terminal's close is not the end)", async () => {
-  const { ReopenGuard } = await import("../src/state.ts");
-  const g = new ReopenGuard();
-  assert.equal(g.want("running", true), true, "the new process: attach");
-  g.live(); // its bytes came: it worked
-  assert.equal(g.want("exited", true), false, "still dead: its last output stays");
-  assert.equal(g.want("running", true), true, "the next Restart attaches again");
-  assert.equal(g.want("running", false), false, "not attachable");
-  assert.equal(g.want(undefined, true), false, "the tab is gone");
-});
-
-test("reopen: a stream that is attached then closed at once (another machine's missing terminal) stops after a few tries", async () => {
-  const { ReopenGuard, REOPEN_TRIES } = await import("../src/state.ts");
-  const g = new ReopenGuard();
-  let n = 0;
-  for (let i = 0; i < 50; i++) if (g.want("running", true)) n++; // attached, no bytes, Close, again…
-  assert.equal(n, REOPEN_TRIES, "capped: no loop");
-  g.status("exited"); // the process went again: a new Restart is a new chance
-  assert.equal(g.want("running", true), true);
-});
-
-test("reopen: a reattach that got an error does not block the next real Restart", async () => {
-  const { ReopenGuard } = await import("../src/state.ts");
-  const g = new ReopenGuard();
-  assert.equal(g.want("running", true), true); // reattach … error (no bytes ever came)
-  g.status("exited"); // the user's next Restart: the tab leaves running…
-  assert.equal(g.want("running", true), true, "…and attaches again");
-});
-test("text box: Send while the terminal is not attached keeps the box open with its text, and says why", () => {
-  assert.deepEqual(composeSend("a long message", false), { keep: true, error: "Not sent: this tab's terminal is not connected. Your text is still in the box." });
-  assert.deepEqual(composeSend("", false), { keep: true, error: "Not sent: this tab's terminal is not connected. Your text is still in the box." });
-});
-
-test("typing: the switch back shows its toast at most once per page, and a storage that cannot remove is treated as done", () => {
-  const once = { done: false };
-  const stuck = { get: (_k: string) => "field", remove: (_k: string) => {} }; // removeItem failed (swallowed)
-  assert.equal(forgetTypingMode(stuck, once), false, "the key is still there after remove: no toast, every load");
-  const s = mem({ [OLD_TYPING_KEY]: "field" });
-  const once2 = { done: false };
-  assert.equal(forgetTypingMode(s, once2), true);
-  s.m.set(OLD_TYPING_KEY, "field");
-  assert.equal(forgetTypingMode(s, once2), false, "once per page load");
-  const throwing = { get: (_k: string): string | null => { throw new Error("SecurityError"); }, remove: (_k: string) => { throw new Error("SecurityError"); } };
-  assert.equal(forgetTypingMode(throwing, { done: false }), false, "no storage: nothing to switch");
-});
-
-test("Atlas: Start Atlas shows until its pi has started", async () => {
-  const { atlasNeedsStart } = await import("../src/app/phone.ts");
-  assert.equal(atlasNeedsStart(undefined), true, "never started: no tab");
-  assert.equal(atlasNeedsStart("not_started"), true, "restored, not started");
-  assert.equal(atlasNeedsStart("running"), false);
-  assert.equal(atlasNeedsStart("exited"), false, "the exit bar's Restart");
-});
-
-test("Atlas on a phone: Start Atlas starts its pi without the Mac's drawer (start_home, never set_home)", async () => {
-  const { ATLAS_START } = await import("../src/app/phone.ts");
+test("Atlas chrome, session panels, scroll-back state, and clipboard paste helpers", async () => {
   assert.deepEqual(ATLAS_START, { type: "start_home" });
-});
+  for (const [st, want] of [[undefined, true], ["not_started", true], ["running", false], ["exited", false]] as const) {
+    assert.equal(atlasNeedsStart(st), want, String(st));
+  }
+  assert.equal(atlasShown(7, null), true);
+  assert.equal(atlasShown(0, { atlas: true } as any), true);
+  assert.equal(atlasShown(0, { atlas: false } as any), false);
+  assert.equal(atlasShown(0, null), false);
 
-test("filter: a browser's filter and chips are its own (\"web\".filter), never the Mac's sidebar filter", async () => {
-  const { ownFilter } = await import("../src/app/treefilter.ts");
-  assert.deepEqual(ownFilter(null), { text: "", running: false, waiting: false, pinned: false }, "before the core's first answer");
-  const web = { filter: { text: "api", running: true, waiting: false, pinned: false } } as any;
-  assert.deepEqual(ownFilter(web), { text: "api", running: true, waiting: false, pinned: false });
-  assert.deepEqual(ownFilter({} as any), { text: "", running: false, waiting: false, pinned: false }, "none set yet");
-});
+  assert.deepEqual(atlasTabs(true).map(([, l]) => l), ["Chat", "Inbox", "Memory", "Insights", "Activity"]);
+  assert.deepEqual(atlasTabs(false).map(([, l]) => l), ["Chat", "Inbox", "Memory", "Insights & Problems", "Activity & Audit"]);
+  assert.deepEqual(atlasTabs(true).map(([id]) => id), atlasTabs(false).map(([id]) => id));
 
-test("panels on a phone: the session's panels (pi's, a Claude tab's subagents, background and todos) once each, in tab order", async () => {
-  const { sessionPanels, panelView } = await import("../src/app/phone.ts");
-  const P = (id: string, title: string, rows: { text: string; tone?: string; head?: boolean }[] = []) => ({ id, title, rows: rows.map((r) => ({ text: r.text, tone: r.tone ?? "normal", head: !!r.head })) });
+  const P = (id: string, title: string, rows: Array<{ text: string; tone?: string; head?: boolean }> = []) => ({
+    id, title, rows: rows.map((r) => ({ text: r.text, tone: r.tone ?? "normal", head: !!r.head })),
+  });
   const of: Record<number, any[]> = {
     1: [P("todos", "Todos", [{ text: "Todos 1/2", head: true }, { text: "✓ a" }, { text: "○ b" }])],
     2: [P("subagents", "Subagents", [{ text: "explore: running" }]), P("background", "Background", [{ text: "npm test" }])],
     3: [P("todos", "Todos (another tab)")],
   };
-  const got = sessionPanels([tab(1, "pi_tab"), tab(2, "claude_tab"), tab(3, "shell_tab")], (id) => of[id] ?? []);
-  assert.deepEqual(got.map((p) => p.id), ["todos", "subagents", "background"], "one per id, the first tab's");
+  const panels = sessionPanels([tab(1, "pi_tab"), tab(2, "claude_tab"), tab(3, "shell_tab")], (id) => of[id] ?? []);
+  assert.deepEqual(panels.map((p) => p.id), ["todos", "subagents", "background"]);
   assert.deepEqual(sessionPanels([], () => []), []);
-  // a bridge's first head row is the panel's title, as the window draws it
-  const v = panelView(got[0]);
-  assert.equal(v.head, "Todos 1/2");
-  assert.deepEqual(v.rows.map((r) => r.text), ["✓ a", "○ b"]);
-  assert.deepEqual(panelView(got[1]), { head: "Subagents", rows: got[1].rows });
-});
+  const v0 = panelView(panels[0]);
+  assert.equal(v0.head, "Todos 1/2");
+  assert.deepEqual(v0.rows.map((r) => r.text), ["✓ a", "○ b"]);
+  assert.deepEqual(panelView(panels[1]), { head: "Subagents", rows: panels[1].rows });
 
-test("select text: over a terminal the session menu has Select text (the scrollback and screen in a sheet to select from)", () => {
-  const calls: string[] = [];
-  const f = (n: string) => () => void calls.push(n);
-  const base = { smaller: f("s"), larger: f("l"), copy: f("copy"), compose: f("compose"), select: f("select"), closeTab: f("ct"), closeSession: f("cs") };
-  const items = phoneSessionItems({ ...base, tab: tab(1, "shell_tab"), terminal: true });
-  items.find((i) => i.label === "Select text")!.run!();
-  assert.deepEqual(calls, ["select"]);
-  assert.ok(!phoneSessionItems({ ...base, tab: tab(2, "changes_tab"), terminal: false }).some((i) => i.label === "Select text"), "only over a terminal");
-});
+  const folds = new PanelFolds();
+  folds.toggle(1, "todos");
+  assert.deepEqual([folds.has(1, "todos"), folds.has(2, "todos")], [true, false]);
+  folds.toggle(1, "todos");
+  assert.equal(folds.has(1, "todos"), false);
 
-test("Atlas's button: shown once Atlas has a session, or before its first start when the core offers it (pi installed)", async () => {
-  const { atlasShown } = await import("../src/app/phone.ts");
-  assert.equal(atlasShown(7, null), true, "a Home session");
-  assert.equal(atlasShown(0, { atlas: true } as any), true, "never started: Start Atlas starts it");
-  assert.equal(atlasShown(0, { atlas: false } as any), false, "no pi: no button");
-  assert.equal(atlasShown(0, null), false);
-});
-
-test("panels on a phone: a fold is that session's own, never another session's", async () => {
-  const { PanelFolds } = await import("../src/app/phone.ts");
-  const f = new PanelFolds();
-  f.toggle(1, "todos");
-  assert.equal(f.has(1, "todos"), true);
-  assert.equal(f.has(2, "todos"), false, "another session's Todos stay open");
-  f.toggle(1, "todos");
-  assert.equal(f.has(1, "todos"), false);
-});
-
-test("Atlas tabs: phone uses crisp short labels, desktop keeps full labels", async () => {
-  const { atlasTabs } = await import("../src/app/phone.ts");
-  assert.deepEqual(
-    atlasTabs(true).map(([, label]) => label),
-    ["Chat", "Inbox", "Memory", "Insights", "Activity"],
-  );
-  assert.deepEqual(
-    atlasTabs(false).map(([, label]) => label),
-    ["Chat", "Inbox", "Memory", "Insights & Problems", "Activity & Audit"],
-  );
-  assert.deepEqual(
-    atlasTabs(true).map(([id]) => id),
-    atlasTabs(false).map(([id]) => id),
-    "same 5 tab ids in both modes",
-  );
-});
-
-test("phone terminal scroll-back state: tracks scrolled-up state, new output counts, alt-screen and reset", async () => {
-  const { AT_BOTTOM, newestButtonLabel, nextScrollBackState } = await import("../src/app/phone.ts");
+  // Scroll-back state & output line counting.
   let s = AT_BOTTOM;
-  assert.equal(nextScrollBackState(s, { kind: "output", lines: 5 }), AT_BOTTOM, "output at bottom stays at bottom");
+  assert.equal(nextScrollBackState(s, { kind: "output", lines: 5 }), AT_BOTTOM);
   assert.equal(nextScrollBackState(s, { kind: "scroll", baseY: 50, viewportY: 50, alternate: false }), AT_BOTTOM);
-
   s = nextScrollBackState(s, { kind: "scroll", baseY: 50, viewportY: 20, alternate: false });
   assert.deepEqual(s, { scrolledUp: true, newOutput: 0 });
   assert.equal(newestButtonLabel(s), "↓ Newest");
-
   s = nextScrollBackState(s, { kind: "output", lines: 3 });
   assert.deepEqual(s, { scrolledUp: true, newOutput: 3 });
   assert.equal(newestButtonLabel(s), "↓ Newest · 3");
-
-  // Zero-line writes (spinner/status redraws) are a no-op and preserve reference equality.
   assert.equal(nextScrollBackState(s, { kind: "output", lines: 0 }), s);
   assert.equal(nextScrollBackState(s, { kind: "output" }), s);
-
-  // Staying scrolled up keeps accumulated newOutput.
   assert.equal(nextScrollBackState(s, { kind: "scroll", baseY: 53, viewportY: 20, alternate: false }), s);
-
   s = nextScrollBackState(s, { kind: "output", lines: 120 });
   assert.equal(newestButtonLabel(s), "↓ Newest · 99+");
-
-  // Entering alternate screen or returning to bottom clears state.
   assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 0, viewportY: 0, alternate: true }), AT_BOTTOM);
   assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 173, viewportY: 173, alternate: false }), AT_BOTTOM);
   assert.deepEqual(nextScrollBackState(s, { kind: "reset" }), AT_BOTTOM);
-});
 
-test("scrollBackOutputLines ignores in-place spinner redraws and counts real new lines", async () => {
-  const { scrollBackOutputLines } = await import("../src/termtext.ts");
-  // Spinner / progress redraw with no newlines and no baseY growth -> 0
-  assert.equal(scrollBackOutputLines(100, 100, 5000, 0), 0);
-  // Multi-line in-place TUI redraw below scrollback cap (baseY unchanged) -> 0
-  assert.equal(scrollBackOutputLines(100, 100, 5000, 3), 0);
-  // Real new lines growing scrollback -> exact baseY delta
-  assert.equal(scrollBackOutputLines(100, 104, 5000, 4), 4);
-  // At scrollback cap (baseY can no longer grow): real newlines count, spinner ticks still report 0
-  assert.equal(scrollBackOutputLines(5000, 5000, 5000, 0), 0);
-  assert.equal(scrollBackOutputLines(5000, 5000, 5000, 2), 2);
-});
+  for (const [b0, b1, cap, nl, want] of [[100, 100, 5000, 0, 0], [100, 100, 5000, 3, 0], [100, 104, 5000, 4, 4], [5000, 5000, 5000, 0, 0], [5000, 5000, 5000, 2, 2]]) {
+    assert.equal(scrollBackOutputLines(b0, b1, cap, nl), want);
+  }
 
-test("phone key bar: Shift+Tab sends CSI Z and Paste reads clipboard with graceful fallback", async () => {
-  const { readClipboardForPaste, SHIFT_TAB } = await import("../src/app/phone.ts");
+  // Shift+Tab and clipboard helpers.
   assert.equal(SHIFT_TAB, "\x1b[Z");
+  const deny = async (): Promise<string> => { throw new Error("NotAllowedError"); };
+  assert.deepEqual(await readClipboardForPaste({ readText: async () => "hello world", secureContext: true, attached: true, canCompose: true }), { kind: "pasted", text: "hello world" });
+  assert.deepEqual(await readClipboardForPaste({ readText: async () => "", secureContext: true, attached: true, canCompose: true }), { kind: "empty", message: "Clipboard is empty." });
+  assert.deepEqual(await readClipboardForPaste({ readText: async () => "x", secureContext: true, attached: false, canCompose: true }), { kind: "empty", message: "Terminal is not connected." });
+  const insec = await readClipboardForPaste({ readText: null, secureContext: false, attached: true, canCompose: true });
+  assert.deepEqual([insec.kind, insec.kind === "fallback" && insec.openCompose], ["fallback", true]);
+  const denSess = await readClipboardForPaste({ readText: deny, secureContext: true, attached: true, canCompose: true });
+  assert.deepEqual([denSess.kind, denSess.kind === "fallback" && denSess.openCompose], ["fallback", true]);
+  const denDraw = await readClipboardForPaste({ readText: deny, secureContext: true, attached: true, canCompose: false });
+  assert.equal(denDraw.kind, "fallback");
+  if (denDraw.kind === "fallback") {
+    assert.equal(denDraw.openCompose, false);
+    assert.match(denDraw.message, /Paste/);
+  }
 
-  assert.deepEqual(
-    await readClipboardForPaste({ readText: async () => "hello world", secureContext: true, attached: true, canCompose: true }),
-    { kind: "pasted", text: "hello world" },
-  );
-  assert.deepEqual(
-    await readClipboardForPaste({ readText: async () => "", secureContext: true, attached: true, canCompose: true }),
-    { kind: "empty", message: "Clipboard is empty." },
-  );
-  assert.deepEqual(
-    await readClipboardForPaste({ readText: async () => "x", secureContext: true, attached: false, canCompose: true }),
-    { kind: "empty", message: "Terminal is not connected." },
-  );
-
-  // Safari / non-secure context fallback: opens compose box when available.
-  const insecure = await readClipboardForPaste({ readText: null, secureContext: false, attached: true, canCompose: true });
-  assert.equal(insecure.kind, "fallback");
-  assert.equal(insecure.openCompose, true);
-
-  // Clipboard permission denied: opens compose box in session, or shows clear instruction in drawer.
-  const deniedSession = await readClipboardForPaste({
-    readText: async () => {
-      throw new Error("NotAllowedError");
-    },
-    secureContext: true,
-    attached: true,
-    canCompose: true,
-  });
-  assert.equal(deniedSession.kind, "fallback");
-  assert.equal(deniedSession.openCompose, true);
-
-  const deniedDrawer = await readClipboardForPaste({
-    readText: async () => {
-      throw new Error("NotAllowedError");
-    },
-    secureContext: true,
-    attached: true,
-    canCompose: false,
-  });
-  assert.equal(deniedDrawer.kind, "fallback");
-  assert.equal(deniedDrawer.openCompose, false);
-  assert.match(deniedDrawer.message, /Paste/);
+  assert.deepEqual(await readClipboardForComposer({ readText: async () => "multi\nline", secureContext: true }), { kind: "pasted", text: "multi\nline" });
+  assert.deepEqual(await readClipboardForComposer({ readText: async () => "", secureContext: true }), { kind: "empty", message: "Clipboard is empty." });
+  const cInsec = await readClipboardForComposer({ readText: null, secureContext: false });
+  assert.deepEqual([cInsec.kind, cInsec.kind === "fallback" && cInsec.openCompose], ["fallback", false]);
+  const cDen = await readClipboardForComposer({ readText: deny, secureContext: true });
+  assert.equal(cDen.kind, "fallback");
+  if (cDen.kind === "fallback") assert.match(cDen.message, /Paste/);
 });
 
-test("isAgentTab classifies all agent harnesses and excludes shell and non-terminal tabs", () => {
-  assert.equal(isAgentTab(tab(1, "pi_tab")), true);
-  assert.equal(isAgentTab(tab(2, "claude_tab")), true);
-  assert.equal(isAgentTab({ ...tab(3, "claude_tab"), kind: { claude_tab: { codex: true } } }), true);
-  assert.equal(isAgentTab(tab(4, "agy_tab")), true);
-  assert.equal(isAgentTab(tab(5, "copilot_tab")), true);
-
-  assert.equal(isAgentTab(tab(6, "shell_tab")), false);
-  assert.equal(isAgentTab(tab(7, "changes_tab")), false);
-  assert.equal(isAgentTab(tab(8, "editor_tab")), false);
-  assert.equal(isAgentTab(tab(9, "markdown_tab")), false);
-  assert.equal(isAgentTab(undefined), false);
-  assert.equal(isAgentTab(null), false);
-});
-
-test("composer helpers: persistent send keeps agent composer open, empty/whitespace persistent send is a no-op, Enter inserts newline, Cmd/Ctrl+Enter sends", () => {
-  assert.deepEqual(composeSend("line 1\nline 2", true, true), { paste: "line 1\nline 2", enter: true, close: false });
-  assert.deepEqual(composeSend("", true, true), { noop: true }, "empty persistent composer must never send bare CR");
-  assert.deepEqual(composeSend("   \n\t ", true, true), { noop: true }, "whitespace-only persistent composer is a no-op");
-  assert.deepEqual(composeSend("", false, true), { noop: true }, "empty persistent composer is a no-op even when detached");
-  assert.deepEqual(composeSend("", true, false), { paste: null, enter: true, close: true }, "shell one-shot box preserves empty Enter send");
-  assert.deepEqual(composeSend("ls -la", true, false), { paste: "ls -la", enter: true, close: true });
-  assert.deepEqual(composeSend("line 1\nline 2", false, true), {
-    keep: true,
-    error: "Not sent: this tab's terminal is not connected. Your text is still in the box.",
-  });
-
-  // Return/Enter inserts a newline instead of sending; Cmd+Enter / Ctrl+Enter sends.
-  assert.equal(isComposerSendKey({ key: "Enter" }), false);
-  assert.equal(isComposerSendKey({ key: "Enter", metaKey: false, ctrlKey: false }), false);
-  assert.equal(isComposerSendKey({ key: "Enter", metaKey: true }), true);
-  assert.equal(isComposerSendKey({ key: "Enter", ctrlKey: true }), true);
-  assert.equal(isComposerSendKey({ key: "Enter", metaKey: true, isComposing: true }), false);
-  assert.equal(isComposerSendKey({ key: "a", metaKey: true }), false);
-
-  // Auto-grow height clamps cleanly between min and max (~5 lines) with internal scroll beyond max.
-  assert.deepEqual(composerHeight(28), { height: COMPOSER_MIN_HEIGHT, overflowY: "hidden" });
-  assert.deepEqual(composerHeight(88), { height: 88, overflowY: "hidden" });
-  assert.deepEqual(composerHeight(240), { height: COMPOSER_MAX_HEIGHT, overflowY: "auto" });
-
-  // Cursor text insertion (for "/" and Paste).
-  assert.deepEqual(insertTextAt("", 0, 0, "/"), { text: "/", cursor: 1 });
-  assert.deepEqual(insertTextAt("hello world", 5, 11, " deckhand"), { text: "hello deckhand", cursor: 14 });
-  assert.deepEqual(insertTextAt("abc", 1, 1, "/"), { text: "a/bc", cursor: 2 });
-});
-
-test("phoneSessionItems offers Terminal keys / Message composer on agent tabs and preserves Type in a text box on shells", () => {
-  const calls: string[] = [];
-  const f = (n: string) => () => void calls.push(n);
-  const base = { smaller: f("s"), larger: f("l"), copy: f("c"), compose: f("compose"), toggleCompose: f("toggle"), select: f("select"), closeTab: f("ct"), closeSession: f("cs") };
-
-  const agentComposing = phoneSessionItems({ ...base, tab: tab(1, "pi_tab"), terminal: true, composing: true });
-  assert.ok(agentComposing.some((i) => i.label === "Terminal keys"));
-  agentComposing.find((i) => i.label === "Terminal keys")!.run!();
-
-  const agentKeys = phoneSessionItems({ ...base, tab: tab(2, "claude_tab"), terminal: true, composing: false });
-  assert.ok(agentKeys.some((i) => i.label === "Message composer"));
-  agentKeys.find((i) => i.label === "Message composer")!.run!();
-
-  const shellRaw = phoneSessionItems({ ...base, tab: tab(3, "shell_tab"), terminal: true, composing: false });
-  assert.ok(shellRaw.some((i) => i.label === "Type in a text box"));
-  shellRaw.find((i) => i.label === "Type in a text box")!.run!();
-
-  const shellBox = phoneSessionItems({ ...base, tab: tab(3, "shell_tab"), terminal: true, composing: true });
-  assert.ok(shellBox.some((i) => i.label === "Terminal keys"));
-
-  assert.deepEqual(calls, ["toggle", "toggle", "compose"]);
-});
-
-test("ComposerDrafts persists drafts per tab and prunes closed tabs", () => {
-  const drafts = new ComposerDrafts();
-  drafts.set(1, "draft one");
-  drafts.set(2, "draft two");
-  assert.equal(drafts.get(1), "draft one");
-  assert.equal(drafts.get(2), "draft two");
-  assert.equal(drafts.get(3), "");
-  assert.equal(drafts.size, 2);
-
-  drafts.clear(1);
-  assert.equal(drafts.get(1), "");
-  assert.equal(drafts.get(2), "draft two");
-
-  // Pruning removes closed tabs and keeps live ones.
-  drafts.prune(new Set([2]));
-  assert.equal(drafts.get(2), "draft two");
-  assert.equal(drafts.get(3), "");
-  assert.equal(drafts.size, 1);
-
-  drafts.set(2, "");
-  assert.equal(drafts.size, 0, "setting empty string drops the entry");
-});
-
-test("ComposerModes stores per-tab composer/keys overrides and prunes closed tabs", () => {
-  const modes = new ComposerModes();
-  assert.equal(modes.get(1), undefined);
-  modes.set(1, false);
-  modes.set(2, true);
-  assert.equal(modes.get(1), false);
-  assert.equal(modes.get(2), true);
-  assert.equal(modes.size, 2);
-
-  modes.prune(new Set([1]));
-  assert.equal(modes.get(1), false);
-  assert.equal(modes.get(2), undefined);
-  assert.equal(modes.size, 1);
-
-  modes.clear(1);
-  assert.equal(modes.get(1), undefined);
-  assert.equal(modes.size, 0);
-});
-
-test("readClipboardForComposer pastes clipboard text or falls back gracefully", async () => {
-  assert.deepEqual(
-    await readClipboardForComposer({ readText: async () => "multi\nline", secureContext: true }),
-    { kind: "pasted", text: "multi\nline" },
-  );
-  assert.deepEqual(
-    await readClipboardForComposer({ readText: async () => "", secureContext: true }),
-    { kind: "empty", message: "Clipboard is empty." },
-  );
-  const insecure = await readClipboardForComposer({ readText: null, secureContext: false });
-  assert.equal(insecure.kind, "fallback");
-  assert.equal(insecure.openCompose, false);
-  const denied = await readClipboardForComposer({
-    readText: async () => {
-      throw new Error("NotAllowedError");
-    },
-    secureContext: true,
-  });
-  assert.equal(denied.kind, "fallback");
-  assert.match(denied.message, /Paste/);
-});
-
-test("attention-first initial phone route: lands on Deck once when attention is needed on root route, never hijacks deep links, desktop, or later updates", () => {
-  const mkWeb = (over: Partial<WebView> = {}): WebView => ({
-    fleet: { waiting: 0, errors: 0, unseen: 0, working: 0 },
-    next: 0,
-    open: [],
-    attention: [],
-    deck: [],
-    filtered: 0,
-    here: { name: "mac", label: "mac" },
-    watch: [],
-    ...over,
-  });
-
+test("attention-first initial phone route, waitingBarKeys, nextWaitingTarget, detectHeaderSwipe, and Atlas header status", () => {
+  const waitingWeb = mkWeb({ fleet: { waiting: 2, errors: 0, unseen: 0, working: 0 } });
   assert.equal(hasDeckAttention(null), false);
   assert.equal(hasDeckAttention(mkWeb()), false);
   assert.equal(hasDeckAttention(mkWeb({ fleet: { waiting: 1, errors: 0, unseen: 0, working: 0 } })), true);
@@ -471,242 +347,41 @@ test("attention-first initial phone route: lands on Deck once when attention is 
   assert.equal(hasDeckAttention(mkWeb({ deck: [{ session: 2, group: "needs_you", tab: 5 }] })), true);
   assert.equal(hasDeckAttention(mkWeb({ deck: [{ session: 2, group: "working", tab: 5 }] })), false);
 
-  // Not ready yet: stays unresolved until store.ready && store.web.
-  assert.deepEqual(
-    initialPhoneScreen({ phone: true, ready: false, web: null, hash: "", currentScreen: "home", alreadyResolved: false }),
-    { resolved: false, nextScreen: null },
-  );
-  assert.deepEqual(
-    initialPhoneScreen({ phone: true, ready: true, web: null, hash: "", currentScreen: "home", alreadyResolved: false }),
-    { resolved: false, nextScreen: null },
-  );
-
-  // Phone + root route + waiting session -> one-shot redirect to Deck.
-  const waitingWeb = mkWeb({ fleet: { waiting: 2, errors: 0, unseen: 0, working: 0 } });
-  assert.deepEqual(
-    initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: false }),
-    { resolved: true, nextScreen: "deck" },
-  );
-  assert.deepEqual(
-    initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash: "#", currentScreen: "home", alreadyResolved: false }),
-    { resolved: true, nextScreen: "deck" },
-  );
-
-  // One-shot guard: once resolved (e.g., user tapped Sessions), never hijack back to Deck.
-  assert.deepEqual(
-    initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: true }),
-    { resolved: true, nextScreen: null },
-  );
-
-  // Phone + root route + no attention -> stays on home and marks resolved so later waiting never hijacks.
-  assert.deepEqual(
-    initialPhoneScreen({ phone: true, ready: true, web: mkWeb(), hash: "", currentScreen: "home", alreadyResolved: false }),
-    { resolved: true, nextScreen: null },
-  );
-
-  // Explicit deep links are preserved untouched.
-  for (const hash of ["#s/7", "#jobs", "#settings", "#deck"]) {
-    assert.deepEqual(
-      initialPhoneScreen({ phone: true, ready: true, web: waitingWeb, hash, currentScreen: "home", alreadyResolved: false }),
-      { resolved: true, nextScreen: null },
-      hash,
-    );
-  }
-
-  // Desktop routing is completely unchanged.
-  assert.deepEqual(
-    initialPhoneScreen({ phone: false, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: false }),
-    { resolved: true, nextScreen: null },
-  );
-});
-
-test("Deck inline actions: confirmation caller-only matching, open action items ahead of waiting bars, info/error bars excluded, and safe jump fallback", () => {
-  const t1 = tab(10, "pi_tab");
-  const t2 = tab(11, "claude_tab");
-  const confOwn: PendingConfirmation = {
-    token: "tok-1",
-    summary: "Close running tab?",
-    command: { type: "close_tab", tab_id: 11 },
-    class: "tab_close",
-    caller: { kind: "panel", tab_id: 11 },
-  };
-  const fsConf: PendingConfirmation = {
-    token: "tok-fs",
-    summary: "Move to Trash?",
-    command: { type: "delete_path", session: 5, path: "a.ts" },
-    class: "fs_delete",
-    caller: { kind: "ui" },
-  };
-  const modCallerConf: PendingConfirmation = {
-    token: "tok-mod",
-    summary: "Mod action targeting session 5?",
-    command: { type: "close_session", session: 5 },
-    class: "tab_close",
-    caller: { kind: "mod", mod_id: "helper" },
-  };
-  const badConf: PendingConfirmation = {
-    token: "tok-bad",
-    summary: "Future command?",
-    command: null,
-    class: "unknown",
-    caller: { kind: "panel", tab_id: 11 },
-  };
-
-  // Safe confirmation command builder mirrors ConfirmBar semantics.
-  assert.deepEqual(confirmPendingCommand([confOwn], "tok-1"), {
-    ok: true,
-    command: { type: "close_tab", tab_id: 11, confirm: "tok-1" },
-  });
-  assert.deepEqual(confirmPendingCommand([fsConf], "tok-fs"), {
-    ok: true,
-    command: { type: "delete_path", session: 5, path: "a.ts", confirm: "tok-fs" },
-  });
-  assert.deepEqual(confirmPendingCommand([confOwn], "gone"), { ok: false, stale: true });
-  assert.equal(confirmPendingCommand([badConf], "tok-bad").ok, false);
-
-  assert.equal(
-    sessionPendingConfirmation([modCallerConf, fsConf], new Set([10, 11]), 11),
-    null,
-    "non-tab caller targeting this session must NOT attach to this session's card",
-  );
-
-  // Action items reader filters to open items only and prefers target tab.
-  const openItem: ActionItem = {
-    id: "ai-1",
-    rev: 2,
-    title: "Rollout strategy",
-    mode: "single",
-    options: [{ label: "Canary" }, { label: "Full" }, { label: "Skip" }, { label: "Hold" }],
-    status: "open",
-  };
-  const pendingItem: ActionItem = { ...openItem, id: "ai-2", status: "answered_pending" };
-  const items = sessionActionItems([t1, t2], (id) => (id === 10 ? [pendingItem] : [openItem]), 11);
-  assert.equal(items.length, 1);
-  assert.equal(items[0].item.id, "ai-1");
-
-  // Priority: confirmation > open action item > waiting per-tab bar > phone jump fallback; non-needs_you -> none.
-  assert.equal(
-    deckCardAction({
-      group: "working",
-      tabs: [t1, t2],
-      targetTab: t2,
-      confirmations: [confOwn],
-      tabBars: [],
-      openActionItems: items,
-      dot: "working",
-      phone: true,
-    }).kind,
-    "none",
-  );
-
-  const actConf = deckCardAction({
-    group: "needs_you",
-    tabs: [t1, t2],
-    targetTab: t2,
-    confirmations: [confOwn],
-    tabBars: [{ tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 held", actions: [{ label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] }],
-    openActionItems: items,
-    dot: "waiting",
-    phone: true,
-  });
-  assert.equal(actConf.kind, "confirmation");
-
-  // Open action item ranks ahead of waiting/info webbars (and never sends doomed action_item_answer).
-  const actItemOverBar = deckCardAction({
-    group: "needs_you",
-    tabs: [t1, t2],
-    targetTab: t2,
-    confirmations: [],
-    tabBars: [
-      { tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 message waits", actions: [{ label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] },
-    ],
-    openActionItems: [
-      ...items,
-      { tabId: 10, item: { id: "ai-3", rev: 1, title: "Second Q", mode: "open", status: "open" } },
-    ],
-    dot: "question",
-    phone: true,
-  });
-  assert.equal(actItemOverBar.kind, "action_item");
-  if (actItemOverBar.kind === "action_item") {
-    assert.equal(actItemOverBar.item.id, "ai-1");
-    assert.equal(actItemOverBar.more, 1);
-    assert.deepEqual(actItemOverBar.previewOptions, ["Canary", "Full", "Skip"]);
-  }
-
-  // Per-tab waiting bar (tab: 11, tone: "waiting") surfaces when there is no confirmation or open action item;
-  // harness-wide bars (tab: 0) and non-waiting bars (tone: "info" / "error") are ignored.
-  const actBar = deckCardAction({
-    group: "needs_you",
-    tabs: [t1, t2],
-    targetTab: t2,
-    confirmations: [],
-    tabBars: [
-      { tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "reload", actions: [{ label: "Later", command: { type: "claude_reload_later" } }] },
-      { tab: 11, harness: "claude", kind: "claude_update", tone: "info", text: "Restart available", actions: [{ label: "Restart", command: { type: "claude_restart_changed" } }] },
-      { tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 message waits", actions: [{ label: "Drop", command: { type: "claude_held", tab_id: 11, op: "drop" } }, { label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] },
-    ],
-    openActionItems: [],
-    dot: "waiting",
-    phone: true,
-  });
-  assert.equal(actBar.kind, "bar");
-  if (actBar.kind === "bar") assert.equal(actBar.bar.kind, "held");
-
-  // Waiting tab with an "info" Restart bar (or "error" bar) still gets its safe Reply jump instead of Restart.
-  assert.deepEqual(
-    deckCardAction({
-      group: "needs_you",
-      tabs: [t2],
-      targetTab: t2,
-      confirmations: [],
-      tabBars: [
-        { tab: 11, harness: "claude", kind: "claude_reload", tone: "info", text: "Restart available", actions: [{ label: "Restart", command: { type: "claude_restart_changed" } }] },
-        { tab: 11, harness: "claude", kind: "status", tone: "error", text: "Hooks silent", actions: [{ label: "Show settings", settings: "agents" }] },
+  const routeCases: Array<[Parameters<typeof initialPhoneScreen>[0], ReturnType<typeof initialPhoneScreen>, string]> = [
+    [{ phone: true, ready: false, web: null, hash: "", currentScreen: "home", alreadyResolved: false }, { resolved: false, nextScreen: null }, "not ready"],
+    [{ phone: true, ready: true, web: null, hash: "", currentScreen: "home", alreadyResolved: false }, { resolved: false, nextScreen: null }, "no web yet"],
+    [{ phone: true, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: false }, { resolved: true, nextScreen: "deck" }, "root empty hash"],
+    [{ phone: true, ready: true, web: waitingWeb, hash: "#", currentScreen: "home", alreadyResolved: false }, { resolved: true, nextScreen: "deck" }, "root # hash"],
+    [{ phone: true, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: true }, { resolved: true, nextScreen: null }, "already resolved"],
+    [{ phone: true, ready: true, web: mkWeb(), hash: "", currentScreen: "home", alreadyResolved: false }, { resolved: true, nextScreen: null }, "no attention"],
+    [{ phone: false, ready: true, web: waitingWeb, hash: "", currentScreen: "home", alreadyResolved: false }, { resolved: true, nextScreen: null }, "desktop unchanged"],
+    ...["#s/7", "#jobs", "#settings", "#deck"].map(
+      (hash): [Parameters<typeof initialPhoneScreen>[0], ReturnType<typeof initialPhoneScreen>, string] => [
+        { phone: true, ready: true, web: waitingWeb, hash, currentScreen: "home", alreadyResolved: false },
+        { resolved: true, nextScreen: null },
+        `deep link ${hash}`,
       ],
-      openActionItems: [],
-      dot: "waiting",
-      phone: true,
-    }),
-    { kind: "jump", label: "Reply" },
-    "waiting tab with info Restart bar or error bar keeps Reply jump instead of surfacing unrelated bar",
-  );
+    ),
+  ];
+  for (const [arg, want, label] of routeCases) assert.deepEqual(initialPhoneScreen(arg), want, label);
 
-  // Waiting terminal prompt fallback: Reply / Open on phone, crisp none on desktop.
-  assert.deepEqual(
-    deckCardAction({ group: "needs_you", tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: true }),
-    { kind: "jump", label: "Reply" },
-  );
-  assert.deepEqual(
-    deckCardAction({ group: "needs_you", tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "error", phone: true }),
-    { kind: "jump", label: "Open" },
-  );
-  assert.deepEqual(
-    deckCardAction({ group: "needs_you", tabs: [t1], targetTab: t1, confirmations: [], tabBars: [], openActionItems: [], dot: "waiting", phone: false }),
-    { kind: "none" },
-  );
-});
-
-test("waitingBarKeys: agent-aware ordering always keeps arrows, Enter, Esc, ^C, and quick answers available", () => {
-  const labels = (h: Parameters<typeof waitingBarKeys>[0]) => waitingBarKeys(h).map((k) => k.label);
-  assert.deepEqual(labels("claude"), ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]);
-  assert.deepEqual(labels("codex"), ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]);
-  assert.deepEqual(labels("pi"), ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]);
-  assert.deepEqual(labels("agy"), ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]);
-  assert.deepEqual(labels("copilot"), ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]);
-  assert.deepEqual(labels(null), ["y", "n", "Enter", "^C", "Esc", "↑", "↓", "1", "2", "3"]);
-
-  for (const h of ["claude", "codex", "pi", "agy", "copilot", null] as const) {
+  // waitingBarKeys: exact order + universal navigation/cancel invariant.
+  const keyOrders: Array<[Parameters<typeof waitingBarKeys>[0], string[]]> = [
+    ["claude", ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]],
+    ["codex", ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]],
+    ["pi", ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]],
+    ["agy", ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]],
+    ["copilot", ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]],
+    [null, ["y", "n", "Enter", "^C", "Esc", "↑", "↓", "1", "2", "3"]],
+  ];
+  for (const [h, wantLabels] of keyOrders) {
     const keys = waitingBarKeys(h);
-    assert.ok(keys.some((k) => k.kind === "arrow" && k.dir === "A"), `${String(h)} has Up arrow`);
-    assert.ok(keys.some((k) => k.kind === "arrow" && k.dir === "B"), `${String(h)} has Down arrow`);
-    assert.ok(keys.some((k) => k.kind === "ctrl_c"), `${String(h)} has ^C`);
-    assert.ok(keys.some((k) => k.kind === "seq" && k.seq === "\r"), `${String(h)} has Enter`);
-    assert.ok(keys.some((k) => k.kind === "seq" && k.seq === "\x1b"), `${String(h)} has Esc`);
+    assert.deepEqual(keys.map((k) => k.label), wantLabels, String(h));
+    assert.ok(keys.some((k) => k.kind === "arrow" && k.dir === "A") && keys.some((k) => k.kind === "arrow" && k.dir === "B"));
+    assert.ok(keys.some((k) => k.kind === "ctrl_c") && keys.some((k) => k.kind === "seq" && k.seq === "\r") && keys.some((k) => k.kind === "seq" && k.seq === "\x1b"));
   }
-});
 
-test("nextWaitingTarget: skips current (session, tab), wraps forward/backward in Deck attention order, and counts other targets", () => {
+  // nextWaitingTarget: wrap forward/backward, skip current, count others.
   const rows: WebAttention[] = [
     { session: 1, group: "needs_you", tab: 10 },
     { session: 2, group: "needs_you", tab: 20 },
@@ -714,67 +389,102 @@ test("nextWaitingTarget: skips current (session, tab), wraps forward/backward in
     { session: 4, group: "working", tab: 40 },
     { session: 5, group: "idle", tab: 50 },
   ];
-
   assert.deepEqual(nextWaitingTarget([], 1, 10), { target: null, count: 0 });
-  assert.deepEqual(nextWaitingTarget([rows[0]], 1, 10), { target: null, count: 0 }, "only current waiting -> none");
-  assert.deepEqual(nextWaitingTarget([rows[0]], 1, 11), { target: rows[0], count: 1 }, "another waiting tab in same session -> returned");
-
-  // Forward and backward cycling with wrap-around.
+  assert.deepEqual(nextWaitingTarget([rows[0]], 1, 10), { target: null, count: 0 });
+  assert.deepEqual(nextWaitingTarget([rows[0]], 1, 11), { target: rows[0], count: 1 });
   assert.deepEqual(nextWaitingTarget(rows, 1, 10, 1), { target: rows[1], count: 2 });
   assert.deepEqual(nextWaitingTarget(rows, 3, 30, 1), { target: rows[0], count: 2 });
   assert.deepEqual(nextWaitingTarget(rows, 1, 10, -1), { target: rows[2], count: 2 });
   assert.deepEqual(nextWaitingTarget(rows, 2, 20, -1), { target: rows[0], count: 2 });
-
-  // Current session is not waiting -> forward picks first, backward picks last.
   assert.deepEqual(nextWaitingTarget(rows, 4, 40, 1), { target: rows[0], count: 3 });
   assert.deepEqual(nextWaitingTarget(rows, 4, 40, -1), { target: rows[2], count: 3 });
-});
 
-test("detectHeaderSwipe: guards left screen edge, minimum travel, horizontal axis dominance, duration, and multi-touch", () => {
-  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 152, endY: 25, elapsedMs: 180 }), 1, "swipe left 48px -> next");
-  assert.equal(detectHeaderSwipe({ startX: 60, startY: 20, endX: 120, endY: 22, elapsedMs: 180 }), -1, "swipe right from x=60 -> prev");
-  assert.equal(detectHeaderSwipe({ startX: 60, startY: 20, endX: 10, endY: 22, elapsedMs: 180 }), 1, "swipe left from x=60 -> next");
-  assert.equal(detectHeaderSwipe({ startX: 12, startY: 20, endX: 100, endY: 20, elapsedMs: 180 }), 0, "left edge startX=12 ignored (iOS Safari back-swipe)");
-  assert.equal(detectHeaderSwipe({ startX: 23, startY: 20, endX: 100, endY: 20, elapsedMs: 180 }), 0, "left edge startX=23 ignored");
-  assert.equal(detectHeaderSwipe({ startX: 24, startY: 20, endX: 72, endY: 20, elapsedMs: 180 }), -1, "startX=24 allowed");
-  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 153, endY: 20, elapsedMs: 180 }), 0, "47px too short");
-  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 140, endY: 60, elapsedMs: 180 }), 0, "diagonal |dx| == |dy|*1.5 rejected");
-  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: 601 }), 0, "too slow (>600ms)");
-  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: -1 }), 0, "negative elapsed");
-  assert.equal(detectHeaderSwipe({ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: 150, multiTouch: true }), 0, "multi-touch ignored");
-});
+  // detectHeaderSwipe boundary table.
+  const swipeCases: Array<[Parameters<typeof detectHeaderSwipe>[0], number, string]> = [
+    [{ startX: 200, startY: 20, endX: 152, endY: 25, elapsedMs: 180 }, 1, "left 48px"],
+    [{ startX: 60, startY: 20, endX: 120, endY: 22, elapsedMs: 180 }, -1, "right from 60"],
+    [{ startX: 60, startY: 20, endX: 10, endY: 22, elapsedMs: 180 }, 1, "left from 60"],
+    [{ startX: 12, startY: 20, endX: 100, endY: 20, elapsedMs: 180 }, 0, "left edge 12"],
+    [{ startX: 23, startY: 20, endX: 100, endY: 20, elapsedMs: 180 }, 0, "left edge 23"],
+    [{ startX: 24, startY: 20, endX: 72, endY: 20, elapsedMs: 180 }, -1, "startX=24 allowed"],
+    [{ startX: 200, startY: 20, endX: 153, endY: 20, elapsedMs: 180 }, 0, "47px short"],
+    [{ startX: 200, startY: 20, endX: 140, endY: 60, elapsedMs: 180 }, 0, "diagonal 1.5x"],
+    [{ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: 601 }, 0, ">600ms"],
+    [{ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: -1 }, 0, "negative elapsed"],
+    [{ startX: 200, startY: 20, endX: 100, endY: 20, elapsedMs: 150, multiTouch: true }, 0, "multi-touch"],
+  ];
+  for (const [ev, want, label] of swipeCases) assert.equal(detectHeaderSwipe(ev), want, label);
 
-test("atlasHeaderStatus & atlasButtonLabel: reflects waiting/error/working/unseen status and unread count", () => {
+  // atlasHeaderStatus & atlasButtonLabel.
   const s = new Store();
-  const baseState = (tabOver: Partial<Tab> = {}, mark?: [string, string, number, string?], unread = 0) => ({
-    sessions: {
-      home: 100,
-      open_sessions: [{ id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 500, home: true, title: "Atlas" }],
-    },
-    notifications: { agent: { unread } },
-    "tabs:100": [tab(500, "pi_tab", "running", tabOver)],
-    ...(mark ? { "webst:100": { from: 500, tabs: { "500": mark } } } : {}),
+  const statusCases: Array<[Partial<Tab>, [string, string, number, string?] | undefined, number, { dot: string; unread: number }, string]> = [
+    [{}, undefined, 0, { dot: "none", unread: 0 }, "Atlas"],
+    [{ waiting: true }, ["waiting", "waiting", -1, "Approve?"], 3, { dot: "waiting", unread: 3 }, "Atlas, needs you, 3 unread"],
+    [{ agent: "error" }, ["error", "error", -1], 0, { dot: "error", unread: 0 }, "Atlas, error"],
+    [{ agent: "working" }, undefined, 1, { dot: "working", unread: 1 }, "Atlas, working, 1 unread"],
+    [{ unseen: true }, ["unseen", "done", -1], 0, { dot: "unseen", unread: 0 }, "Atlas, finished"],
+  ];
+  statusCases.forEach(([tabOver, mark, unread, wantSt, wantLabel], idx) => {
+    s.applyFull({
+      version: idx + 1,
+      state: {
+        sessions: { home: 100, open_sessions: [{ id: 100, machine: 0, agent: "pi", pi_session_id: "h", project_id: 0, cwd: "/h", active_tab: 500, home: true, title: "Atlas" }] },
+        notifications: { agent: { unread } },
+        "tabs:100": [tab(500, "pi_tab", "running", tabOver)],
+        ...(mark ? { "webst:100": { from: 500, tabs: { "500": mark } } } : {}),
+      },
+    });
+    assert.deepEqual(atlasHeaderStatus(s), wantSt);
+    assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), wantLabel);
   });
+});
 
-  s.applyFull({ version: 1, state: baseState() });
-  assert.deepEqual(atlasHeaderStatus(s), { dot: "none", unread: 0 });
-  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas");
+test("Deck inline actions: confirmation caller matching, priority ordering, bar filtering, and jump fallback", () => {
+  const t1 = tab(10, "pi_tab");
+  const t2 = tab(11, "claude_tab");
+  const confOwn: PendingConfirmation = { token: "tok-1", summary: "Close running tab?", command: { type: "close_tab", tab_id: 11 }, class: "tab_close", caller: { kind: "panel", tab_id: 11 } };
+  const fsConf: PendingConfirmation = { token: "tok-fs", summary: "Move to Trash?", command: { type: "delete_path", session: 5, path: "a.ts" }, class: "fs_delete", caller: { kind: "ui" } };
+  const modConf: PendingConfirmation = { token: "tok-mod", summary: "Mod?", command: { type: "close_session", session: 5 }, class: "tab_close", caller: { kind: "mod", mod_id: "helper" } };
+  const modTabConf: PendingConfirmation = { token: "tok-mod-tab", summary: "Mod close tab?", command: { type: "close_tab", tab_id: 11 }, class: "tab_close", caller: { kind: "mod", mod_id: "helper" } };
+  const badConf: PendingConfirmation = { token: "tok-bad", summary: "Future?", command: null, class: "unknown", caller: { kind: "panel", tab_id: 11 } };
 
-  s.applyFull({ version: 2, state: baseState({ waiting: true }, ["waiting", "waiting", -1, "Approve?"], 3) });
-  assert.deepEqual(atlasHeaderStatus(s), { dot: "waiting", unread: 3 });
-  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, needs you, 3 unread");
+  assert.deepEqual(confirmPendingCommand([confOwn], "tok-1"), { ok: true, command: { type: "close_tab", tab_id: 11, confirm: "tok-1" } });
+  assert.deepEqual(confirmPendingCommand([fsConf], "tok-fs"), { ok: true, command: { type: "delete_path", session: 5, path: "a.ts", confirm: "tok-fs" } });
+  assert.deepEqual(confirmPendingCommand([confOwn], "gone"), { ok: false, stale: true });
+  assert.equal(confirmPendingCommand([badConf], "tok-bad").ok, false);
+  assert.equal(sessionPendingConfirmation([modConf, modTabConf, fsConf], new Set([10, 11]), 11), null, "non-tab caller never attaches to card even when command targets tab_id");
 
-  s.applyFull({ version: 3, state: baseState({ agent: "error" }, ["error", "error", -1], 0) });
-  assert.deepEqual(atlasHeaderStatus(s), { dot: "error", unread: 0 });
-  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, error");
+  const openItem: ActionItem = { id: "ai-1", rev: 2, title: "Rollout strategy", mode: "single", options: [{ label: "Canary" }, { label: "Full" }, { label: "Skip" }, { label: "Hold" }], status: "open" };
+  const pendingItem: ActionItem = { ...openItem, id: "ai-2", status: "answered_pending" };
+  const items = sessionActionItems([t1, t2], (id) => (id === 10 ? [pendingItem] : [openItem]), 11);
+  assert.deepEqual(items.map((x) => x.item.id), ["ai-1"]);
 
-  s.applyFull({ version: 4, state: baseState({ agent: "working" }, undefined, 1) });
-  assert.deepEqual(atlasHeaderStatus(s), { dot: "working", unread: 1 });
-  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, working, 1 unread");
+  const heldBar = { tab: 11, harness: "claude", kind: "held", tone: "waiting", text: "1 held", actions: [{ label: "Send now", command: { type: "claude_held", tab_id: 11, op: "send" } }] };
+  const infoBar = { tab: 11, harness: "claude", kind: "claude_reload", tone: "info", text: "Restart available", actions: [{ label: "Restart", command: { type: "claude_restart_changed" } }] };
+  const harnessBar = { tab: 0, harness: "claude", kind: "claude_reload", tone: "info", text: "reload", actions: [{ label: "Later", command: { type: "claude_reload_later" } }] };
+  const errBar = { tab: 11, harness: "claude", kind: "status", tone: "error", text: "Hooks silent", actions: [{ label: "Show settings", settings: "agents" }] };
 
-  s.applyFull({ version: 5, state: baseState({ unseen: true }, ["unseen", "done", -1], 0) });
-  assert.deepEqual(atlasHeaderStatus(s), { dot: "unseen", unread: 0 });
-  assert.equal(atlasButtonLabel("Atlas", atlasHeaderStatus(s)), "Atlas, finished");
+  const base = { group: "needs_you" as const, tabs: [t1, t2], targetTab: t2, confirmations: [] as PendingConfirmation[], tabBars: [] as any[], openActionItems: [] as any[], dot: "waiting" as const, phone: true };
+  assert.equal(deckCardAction({ ...base, group: "working", confirmations: [confOwn], openActionItems: items, dot: "working" }).kind, "none");
+  assert.equal(deckCardAction({ ...base, confirmations: [confOwn], tabBars: [heldBar], openActionItems: items }).kind, "confirmation");
+
+  const actItem = deckCardAction({
+    ...base, tabBars: [heldBar], dot: "question",
+    openActionItems: [...items, { tabId: 10, item: { id: "ai-3", rev: 1, title: "Second Q", mode: "open", status: "open" } }],
+  });
+  assert.equal(actItem.kind, "action_item");
+  if (actItem.kind === "action_item") {
+    assert.deepEqual([actItem.item.id, actItem.more, actItem.previewOptions], ["ai-1", 1, ["Canary", "Full", "Skip"]]);
+  }
+
+  const actBar = deckCardAction({ ...base, tabBars: [harnessBar, infoBar, heldBar] });
+  assert.equal(actBar.kind, "bar");
+  if (actBar.kind === "bar") assert.equal(actBar.bar.kind, "held");
+
+  assert.deepEqual(deckCardAction({ ...base, tabs: [t2], tabBars: [infoBar, errBar] }), { kind: "jump", label: "Reply" });
+  assert.deepEqual(deckCardAction({ ...base, tabs: [t1], targetTab: t1 }), { kind: "jump", label: "Reply" });
+  assert.deepEqual(deckCardAction({ ...base, tabs: [t1], targetTab: t1, dot: "error" }), { kind: "jump", label: "Open" });
+  assert.deepEqual(deckCardAction({ ...base, tabs: [t1], targetTab: t1, phone: false }), { kind: "none" });
 });
 
 test("phone DFS: confirmations follow callers across status changes, never the target session", () => {
@@ -782,7 +492,7 @@ test("phone DFS: confirmations follow callers across status changes, never the t
   const ids = [10, 11, 20, 21];
   const tabs = (id: number) => [tab(id * 10, "pi_tab"), tab(id * 10 + 1, "shell_tab")];
   const sessions = [1, 2].map((id) => ({ id, active_tab: id * 10 + 1 }));
-  // Toggle a request from any tab. Each one targets the other session's active tab.
+
   function visit(path: number[]) {
     if (path.length < 4) {
       for (const id of ids) visit([...path, id]);
@@ -802,24 +512,27 @@ test("phone DFS: confirmations follow callers across status changes, never the t
       const owner = caller < 20 ? 1 : 2;
       const waiting = tabs(owner).filter((t) => pending.has(t.id));
       const marks = Object.fromEntries(waiting.map((t) => [t.id, ["waiting", "permission", -1, pending.get(t.id)]]));
-      assert.ok(s.applyDelta({ version: step + 2, sections: {
-        confirmations: { pending_confirmations: confirmations },
-        [`webst:${owner}`]: waiting.length ? { from: waiting[0].id, tabs: marks } : null,
-      } }));
+      assert.ok(s.applyDelta({
+        version: step + 2,
+        sections: {
+          confirmations: { pending_confirmations: confirmations },
+          [`webst:${owner}`]: waiting.length ? { from: waiting[0].id, tabs: marks } : null,
+        },
+      }));
       if (old) {
         assert.deepEqual(confirmPendingCommand(s.confirmations, old), { ok: false, stale: true }, trace);
         sometimes.stale++;
       }
       for (const session of s.openSessions) {
         const [first, active] = s.tabs(session.id);
-        const preferred = pending.get(active.id), fallback = pending.get(first.id);
+        const preferred = pending.get(active.id);
+        const fallback = pending.get(first.id);
         const token = preferred ?? fallback;
         const view = sessionView(s, session);
         assert.equal(view.msg, fallback ?? preferred ?? "", trace);
         assert.equal(view.dot, token ? "waiting" : "none", trace);
         for (const t of [first, active]) assert.equal(tabView(s, t).msg, pending.get(t.id) ?? "", trace);
-        const match = sessionPendingConfirmation(s.confirmations, new Set([first.id, active.id]), active.id);
-        assert.equal(match, confirmations.find((c) => c.token === token) ?? null, trace);
+        assert.equal(sessionPendingConfirmation(s.confirmations, new Set([first.id, active.id]), active.id), confirmations.find((c) => c.token === token) ?? null, trace);
         const action = deckCardAction({
           group: "needs_you", tabs: [first, active], targetTab: active,
           confirmations: s.confirmations, tabBars: [], openActionItems: [], dot: view.dot, phone: true,

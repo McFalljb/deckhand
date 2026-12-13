@@ -1,10 +1,16 @@
-// The link's redial timing (#148): a fake socket and timers, no page.
+// The link's redial timing, take semantics, stale-while-reconnecting, single-view lock, and heartbeat (#148).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Link, PING_WAKE_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT } from "../src/link.ts";
+import { jsonFrame, encodeFrame, decodeFrame, text, Kind } from "../src/wire.ts";
 
-const timers: { id: number; fn: () => void; ms: number; cleared: boolean }[] = [];
-let nextTimerId = 1;
-const sockets: FakeSocket[] = [];
+interface Timer {
+  id: number;
+  fn: () => void;
+  ms: number;
+  cleared: boolean;
+}
+
 class FakeSocket {
   static CONNECTING = 0;
   static OPEN = 1;
@@ -18,11 +24,12 @@ class FakeSocket {
   onerror: (() => void) | null = null;
   closed = false;
   url: string;
+  sent: Uint8Array[] = [];
   constructor(url: string) {
     this.url = url;
-    sockets.push(this);
+    FakeSocket.onCreate?.(this);
   }
-  sent: Uint8Array[] = [];
+  static onCreate: ((ws: FakeSocket) => void) | null = null;
   send(b: Uint8Array) {
     this.sent.push(b);
   }
@@ -31,244 +38,260 @@ class FakeSocket {
     this.readyState = FakeSocket.CLOSED;
   }
 }
-const g = globalThis as any;
-g.WebSocket = FakeSocket;
-// the listeners the links added (each link's, in order): a test calls the ones its link added
-const listeners: { type: string; fn: (ev?: any) => void }[] = [];
-const listen = (type: string, fn: (ev?: any) => void) => listeners.push({ type, fn });
-const unlisten = (type: string, fn: (ev?: any) => void) => {
-  const i = listeners.findIndex((l) => l.type === type && l.fn === fn);
-  if (i >= 0) listeners.splice(i, 1);
-};
-g.window = {
-  setTimeout: (fn: () => void, ms: number) => {
-    const id = nextTimerId++;
-    timers.push({ id, fn, ms, cleared: false });
-    return id;
-  },
-  clearTimeout: (id: number) => {
-    const t = timers.find((x) => x.id === id);
-    if (t) t.cleared = true;
-  },
-  addEventListener: listen,
-  removeEventListener: unlisten,
-};
-g.document = { addEventListener: listen, removeEventListener: unlisten, visibilityState: "visible" };
-g.location = { protocol: "http:", host: "127.0.0.1:1", reload: () => {} };
-g.localStorage = { getItem: () => "a".repeat(64), setItem: () => {}, removeItem: () => {} };
-g.fetch = async () => ({ ok: true, status: 200, json: async () => ({ paired: true }) });
 
-const { Link, PING_WAKE_TIMEOUT, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT } = await import("../src/link.ts");
-const { jsonFrame, encodeFrame, decodeFrame, text, Kind } = await import("../src/wire.ts");
-
-function deliver(ws: FakeSocket, msg: object) {
-  const f = jsonFrame(msg);
-  ws.onmessage!({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer });
-}
-function helloOk(ws: FakeSocket) {
+const toBuf = (f: Uint8Array) => f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer;
+const deliver = (ws: FakeSocket, msg: object) => ws.onmessage!({ data: toBuf(jsonFrame(msg)) });
+const deliverData = (ws: FakeSocket, ch: number, byte = 0x41) =>
+  ws.onmessage!({ data: toBuf(encodeFrame(ch, Kind.Data, new Uint8Array([byte]))) });
+const sentJsons = (ws: FakeSocket): any[] => ws.sent.map((b) => JSON.parse(text(decodeFrame(b)!.payload)));
+const helloOf = (ws: FakeSocket): any => {
   ws.readyState = 1;
   ws.onopen!();
+  return sentJsons(ws)[0];
+};
+const helloOk = (ws: FakeSocket) => {
+  helloOf(ws);
   deliver(ws, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
-}
+};
 
-test("redial: fast only after a link that got its state and stayed up; else the back-off", async () => {
-  const realNow = Date.now;
-  let now = 1_000_000;
-  Date.now = () => now;
-  try {
-    const link = new Link({ up: () => {}, status: () => {} } as any);
-    link.start();
-    // up a while with its state: a drop is a blip, the first redial comes soon
-    helloOk(sockets.at(-1)!);
-    deliver(sockets.at(-1)!, { type: "state.full", version: 1, state: {} });
-    now += 5000;
-    sockets.at(-1)!.onclose!({ code: 1006 });
-    assert.equal(timers.at(-1)!.ms, 100);
-    // the next connection says hello but closes before its state.full (the last one's time is old):
-    // backs off, again and again
-    timers.at(-1)!.fn();
-    helloOk(sockets.at(-1)!);
-    now += 5000;
-    sockets.at(-1)!.onclose!({ code: 1006 });
-    assert.equal(timers.at(-1)!.ms, 1000);
-    timers.at(-1)!.fn();
-    helloOk(sockets.at(-1)!);
-    now += 5000;
-    sockets.at(-1)!.onclose!({ code: 1006 });
-    assert.equal(timers.at(-1)!.ms, 2000);
-  } finally {
-    Date.now = realNow;
-  }
-});
-
-// A Take back (or any redial) is a new socket: a terminal channel is the old socket's only. The
-// link counts its sockets (termstream.ts: a stream attached on an older one is not attached, and
-// attaches again: a fresh snapshot and this page's grid) and forgets the old socket's channels (a
-// channel number on the new one is another stream's).
-test("a new socket: the serial moves on and the old socket's channels are forgotten", () => {
-  const link = new Link({ up: () => {}, status: () => {} } as any);
-  link.start();
-  helloOk(sockets.at(-1)!);
-  deliver(sockets.at(-1)!, { type: "state.full", version: 1, state: {} });
-  const first = link.serial;
-  let old = 0;
-  link.onChannel(3, () => old++);
-  const frame = (ch: number) => {
-    const f = encodeFrame(ch, Kind.Data, new Uint8Array([0x41]));
-    sockets.at(-1)!.onmessage!({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer });
+async function withLinkEnv(
+  run: (ctx: {
+    sockets: FakeSocket[];
+    timers: Timer[];
+    activeTimers: () => Timer[];
+    fireTimer: (t: Timer) => void;
+    latestWs: () => FakeSocket;
+    fire: (type: string, ev?: any) => void;
+    setVisibility: (v: string) => void;
+    advance: (ms: number) => void;
+    makeLink: () => { link: Link; statuses: any[] };
+    checkInvariants: (link: Link, statuses: any[]) => void;
+    listenerCount: () => number;
+  }) => void | Promise<void>,
+) {
+  const g = globalThis as any;
+  const cleanups: Array<() => void> = [];
+  const save = (obj: any, key: string, val: any) => {
+    const prev = obj[key];
+    obj[key] = val;
+    cleanups.push(() => {
+      obj[key] = prev;
+    });
   };
-  frame(3);
-  assert.equal(old, 1);
-  // displaced, then Take back
-  link.takeBack();
-  helloOk(sockets.at(-1)!);
-  assert.ok(link.serial > first, "a new socket");
-  frame(3); // channel 3 on the new socket: not the old stream's
-  assert.equal(old, 1);
-});
 
-// The hello a socket said (its first message).
-function helloOf(ws: FakeSocket): any {
-  ws.readyState = 1;
-  ws.onopen!();
-  return JSON.parse(text(decodeFrame(ws.sent[0])!.payload));
+  let now = 1_000_000;
+  let nextTimerId = 1;
+  const timers: Timer[] = [];
+  const sockets: FakeSocket[] = [];
+  const listeners: Array<{ type: string; fn: (ev?: any) => void }> = [];
+  const listen = (type: string, fn: (ev?: any) => void) => listeners.push({ type, fn });
+  const unlisten = (type: string, fn: (ev?: any) => void) => {
+    const i = listeners.findIndex((l) => l.type === type && l.fn === fn);
+    if (i >= 0) listeners.splice(i, 1);
+  };
+  const doc = { addEventListener: listen, removeEventListener: unlisten, visibilityState: "visible" };
+
+  save(FakeSocket, "onCreate", (ws: FakeSocket) => sockets.push(ws));
+  save(g, "WebSocket", FakeSocket);
+  save(g, "window", {
+    setTimeout: (fn: () => void, ms: number) => {
+      const id = nextTimerId++;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    addEventListener: listen,
+    removeEventListener: unlisten,
+  });
+  save(g, "document", doc);
+  save(g, "location", { protocol: "http:", host: "127.0.0.1:1", reload: () => {} });
+  save(g, "localStorage", { getItem: () => "a".repeat(64), setItem: () => {}, removeItem: () => {} });
+  save(g, "fetch", async () => ({ ok: true, status: 200, json: async () => ({ paired: true }) }));
+  save(Date, "now", () => now);
+
+  const activeTimers = () => timers.filter((t) => !t.cleared);
+  const fireTimer = (t: Timer) => {
+    t.cleared = true;
+    t.fn();
+  };
+  const checkInvariants = (link: Link, statuses: any[]) => {
+    if (link.up) {
+      assert.ok(link.store.version > 0, "up implies store received state.full");
+      assert.equal(link.store.stale, false, "up implies !store.stale");
+    }
+    if (statuses.at(-1)?.kind === "displaced") {
+      assert.equal(activeTimers().length, 0, "displaced leaves zero timers");
+    }
+  };
+  const links: Link[] = [];
+  const makeLink = () => {
+    const statuses: any[] = [];
+    const link = new Link({ up: () => {}, status: (s: any) => statuses.push(s) } as any);
+    links.push(link);
+    return { link, statuses };
+  };
+
+  try {
+    await run({
+      sockets,
+      timers,
+      activeTimers,
+      fireTimer,
+      latestWs: () => sockets.at(-1)!,
+      fire: (type, ev) => listeners.filter((l) => l.type === type).forEach((l) => l.fn(ev)),
+      setVisibility: (v) => {
+        doc.visibilityState = v;
+      },
+      advance: (ms) => {
+        now += ms;
+      },
+      makeLink,
+      checkInvariants,
+      listenerCount: () => listeners.length,
+    });
+  } finally {
+    for (const l of links) l.dispose();
+    while (cleanups.length) cleanups.pop()!();
+  }
 }
 
-// A browser's own connects (the page's start, a redial) never take the view from the Mac's window:
-// their hello has no "take". Only its user's View here (or Take back), or the first connect after
-// pairing, says "take": true; a redial after that says it again only until a hello was answered.
-test("take: only on the user's action", async () => {
-  timers.length = 0; // the earlier tests' links' redials
-  const statuses: any[] = [];
-  const link = new Link({ up: () => {}, status: (s: any) => statuses.push(s) } as any);
-  link.start();
-  let ws = sockets.at(-1)!;
-  assert.equal(helloOf(ws).take, undefined, "the page's own connect");
-  deliver(ws, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
-  // the Mac's window is attached: the core says the hello's result, then web.taken by the window
-  deliver(ws, { type: "web.taken", by: "window", name: "" });
-  assert.deepEqual(statuses.at(-1), { kind: "displaced", by: "" });
-  const n = sockets.length;
-  timers.splice(0).forEach((t) => t.fn());
-  assert.equal(sockets.length, n, "displaced: no redial of its own");
-  // View here
-  link.takeBack();
-  ws = sockets.at(-1)!;
-  assert.equal(helloOf(ws).take, true, "View here takes");
-  // it fails before its hello is answered: the redial still takes
-  ws.onclose!({ code: 1006 });
-  await new Promise((r) => setImmediate(r)); // refused before the hello: whoami, then the redial
-  timers.at(-1)!.fn();
-  ws = sockets.at(-1)!;
-  assert.equal(helloOf(ws).take, true, "a redial of View here");
-  deliver(ws, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
-  deliver(ws, { type: "state.full", version: 1, state: {} });
-  // up: a later drop's redial is the browser's own again
-  ws.onclose!({ code: 1006 });
-  timers.at(-1)!.fn();
-  assert.equal(helloOf(sockets.at(-1)!).take, undefined, "a redial after it was up");
-  // the first connect after pairing is the user's own
-  const paired = new Link({ up: () => {}, status: () => {} } as any);
-  paired.start(true);
-  assert.equal(helloOf(sockets.at(-1)!).take, true, "just paired");
-});
-
-// A View here that fails keeps saying "take" only for a while (TAKE_FOR, from the tap): a redial
-// soon after it still takes, but the back-off's later redials, the network coming back or the
-// phone waking an hour later never take the view without a tap; the page going hidden ends it.
-test("take: only soon after the tap, and not after the page was hidden", async () => {
-  const realNow = Date.now;
-  let now = 2_000_000;
-  Date.now = () => now;
-  try {
-    timers.length = 0;
-    const from = listeners.length;
-    const link = new Link({ up: () => {}, status: () => {} } as any);
-    const fire = (type: string) => listeners.slice(from).filter((l) => l.type === type).forEach((l) => l.fn());
+test("redial: fast only after state.full and staying up; else back-off; new socket advances serial and forgets old channels", () =>
+  withLinkEnv(({ latestWs, timers, fireTimer, advance, makeLink, checkInvariants }) => {
+    const { link, statuses } = makeLink();
     link.start();
-    let ws = sockets.at(-1)!;
-    helloOf(ws);
+    helloOk(latestWs());
+    deliver(latestWs(), { type: "state.full", version: 1, state: {} });
+    checkInvariants(link, statuses);
+
+    // Channel on socket 1 works, then drop after 5s -> fast 100ms redial.
+    let oldHits = 0;
+    link.onChannel(3, () => oldHits++);
+    deliverData(latestWs(), 3);
+    assert.equal(oldHits, 1);
+
+    const firstSerial = link.serial;
+    advance(5000);
+    latestWs().onclose!({ code: 1006 });
+    assert.equal(timers.at(-1)!.ms, 100);
+
+    // Next two connections close before state.full -> exponential back-off (1000, 2000).
+    for (const expectedMs of [1000, 2000]) {
+      fireTimer(timers.at(-1)!);
+      helloOk(latestWs());
+      advance(5000);
+      latestWs().onclose!({ code: 1006 });
+      assert.equal(timers.at(-1)!.ms, expectedMs);
+    }
+
+    // Take back -> fresh socket serial advances and old channel 3 handler is forgotten.
+    link.takeBack();
+    helloOk(latestWs());
+    assert.ok(link.serial > firstSerial, "new socket advances serial");
+    deliverData(latestWs(), 3);
+    assert.equal(oldHits, 1, "old socket's channels are forgotten");
+  }));
+
+test("take: only on explicit user action, bounded by TAKE_FOR window, and cleared on visibility change", () =>
+  withLinkEnv(async ({ sockets, latestWs, timers, activeTimers, fireTimer, fire, setVisibility, advance, makeLink, checkInvariants }) => {
+    const { link, statuses } = makeLink();
+    link.start();
+    let ws = latestWs();
+    assert.equal(helloOf(ws).take, undefined, "page's own connect never takes");
     deliver(ws, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
     deliver(ws, { type: "web.taken", by: "window", name: "" });
-    const fail = async (s: FakeSocket) => {
-      s.onclose!({ code: 1006 });
-      await new Promise((r) => setImmediate(r)); // refused before the hello: whoami, then the redial
-    };
-    // View here, the socket fails: a redial within the window still takes
-    link.takeBack();
-    await fail(sockets.at(-1)!);
-    now += 5000;
-    timers.at(-1)!.fn();
-    assert.equal(helloOf(sockets.at(-1)!).take, true, "a redial soon after the tap");
-    // it fails again, and the back-off's redial comes after the window: a plain hello
-    await fail(sockets.at(-1)!);
-    now += 20_000;
-    timers.at(-1)!.fn();
-    assert.equal(helloOf(sockets.at(-1)!).take, undefined, "a redial long after the tap");
-    // View here, it fails, the network comes back after the window: a plain hello
-    link.takeBack();
-    await fail(sockets.at(-1)!);
-    now += 25_000;
+    assert.deepEqual(statuses.at(-1), { kind: "displaced", by: "" });
+    checkInvariants(link, statuses);
+
+    // Displaced: no redial timers and wake events never bypass single-view lock.
+    const n = sockets.length;
+    setVisibility("visible");
+    fire("visibilitychange");
     fire("online");
-    assert.equal(helloOf(sockets.at(-1)!).take, undefined, "online, long after the tap");
-    // View here, it fails, the page goes hidden and comes back at once: a plain hello
+    fire("pageshow", { persisted: true });
+    assert.equal(sockets.length, n, "displaced: no auto-reconnect");
+
+    const failPreHello = async (s: FakeSocket) => {
+      s.onclose!({ code: 1006 });
+      await new Promise((r) => setImmediate(r)); // whoami check before scheduling redial
+    };
+
+    // View here takes, keeps take across pre-hello failure within window, resets once up.
     link.takeBack();
-    await fail(sockets.at(-1)!);
-    (globalThis as any).document.visibilityState = "hidden";
+    ws = latestWs();
+    assert.equal(helloOf(ws).take, true, "View here takes");
+    await failPreHello(ws);
+    advance(5000);
+    fireTimer(activeTimers().at(-1)!);
+    ws = latestWs();
+    assert.equal(helloOf(ws).take, true, "redial soon after tap still takes");
+
+    // Failing again past TAKE_FOR window drops take.
+    await failPreHello(ws);
+    advance(20_000);
+    fireTimer(activeTimers().at(-1)!);
+    assert.equal(helloOf(latestWs()).take, undefined, "redial long after tap drops take");
+
+    // Online event long after tap drops take.
+    link.takeBack();
+    await failPreHello(latestWs());
+    advance(25_000);
+    fire("online");
+    assert.equal(helloOf(latestWs()).take, undefined, "online long after tap drops take");
+
+    // Hiding then showing the page ends take immediately even within 1s.
+    link.takeBack();
+    await failPreHello(latestWs());
+    setVisibility("hidden");
     fire("visibilitychange");
-    now += 1000;
-    (globalThis as any).document.visibilityState = "visible";
+    advance(1000);
+    setVisibility("visible");
     fire("visibilitychange");
-    ws = sockets.at(-1)!;
-    assert.equal(helloOf(ws).take, undefined, "woken: never the tap's take");
-    link.dispose();
-  } finally {
-    Date.now = realNow;
-  }
-});
+    assert.equal(helloOf(latestWs()).take, undefined, "woken after hidden never keeps tap's take");
 
-function sentJsons(ws: FakeSocket): any[] {
-  return ws.sent.map((b) => JSON.parse(text(decodeFrame(b)!.payload)));
-}
+    // Once a taking connect completes state.full, a later drop redials without take.
+    link.takeBack();
+    ws = latestWs();
+    assert.equal(helloOf(ws).take, true);
+    deliver(ws, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
+    deliver(ws, { type: "state.full", version: 1, state: {} });
+    ws.onclose!({ code: 1006 });
+    fireTimer(timers.at(-1)!);
+    assert.equal(helloOf(latestWs()).take, undefined, "redial after up does not take");
 
-function activeTimers() {
-  return timers.filter((t) => !t.cleared);
-}
+    // First connect immediately after pairing sends take: true.
+    const { link: paired } = makeLink();
+    paired.start(true);
+    assert.equal(helloOf(latestWs()).take, true, "just paired takes");
+  }));
 
-function fireTimer(t: (typeof timers)[number]) {
-  t.cleared = true;
-  t.fn();
-}
-
-test("stale-while-reconnecting: cold connect shows connecting; reconnect preserves state until fresh state.full", () => {
-  timers.length = 0;
-  const statuses: any[] = [];
-  const link = new Link({ up: () => {}, status: (s: any) => statuses.push(s) } as any);
-  try {
+test("stale-while-reconnecting and single-view lock across automatic reconnect", () =>
+  withLinkEnv(({ latestWs, activeTimers, fireTimer, makeLink, checkInvariants }) => {
+    const { link, statuses } = makeLink();
     link.start();
     assert.deepEqual(statuses.at(-1), { kind: "connecting" });
     assert.equal(link.store.ready, false);
     assert.equal(link.store.stale, false);
     assert.equal(link.up, false);
 
-    // hello alone does not flip link.up until state.full arrives
-    const ws1 = sockets.at(-1)!;
+    // Hello alone does not flip link.up until state.full arrives.
+    const ws1 = latestWs();
     helloOk(ws1);
     assert.equal(link.up, false);
     assert.equal(link.store.ready, false);
 
-    // initial state.full populates the store
     deliver(ws1, {
       type: "state.full",
       version: 1,
       state: { sessions: { open_sessions: [{ id: 7, title: "alpha", active_tab: 11 }], current_session: 7 } },
     });
+    checkInvariants(link, statuses);
     assert.equal(link.up, true);
-    assert.equal(link.store.ready, true);
-    assert.equal(link.store.stale, false);
     assert.equal(link.store.session(7)?.title, "alpha");
 
-    // socket drops -> store stays ready & populated (marked stale), never wiped
+    // Drop -> store stays ready & populated (stale), never wiped across redial + hello.
     ws1.onclose!({ code: 1006 });
     assert.equal(link.up, false);
     assert.equal(statuses.at(-1).kind, "reconnecting");
@@ -276,18 +299,17 @@ test("stale-while-reconnecting: cold connect shows connecting; reconnect preserv
     assert.equal(link.store.stale, true);
     assert.equal(link.store.session(7)?.title, "alpha");
 
-    // redial opens & completes hello -> STILL keeps last-known snapshot (no store.clear()!)
-    const retry = activeTimers().find((t) => t.ms === 100 || t.ms === 1000)!;
-    fireTimer(retry);
-    const ws2 = sockets.at(-1)!;
+    fireTimer(activeTimers().find((t) => t.ms === 100 || t.ms === 1000)!);
+    const ws2 = latestWs();
     assert.notEqual(ws2, ws1);
-    helloOk(ws2);
+    assert.equal(helloOf(ws2).take, undefined, "reconnect never bypasses single-view lock");
+    deliver(ws2, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
     assert.equal(link.store.ready, true);
     assert.equal(link.store.stale, true);
     assert.equal(link.store.session(7)?.title, "alpha");
     assert.equal(link.up, false);
 
-    // stray state.delta arriving before the new state.full is ignored
+    // Stray state.delta before new state.full is ignored.
     deliver(ws2, {
       type: "state.delta",
       version: 2,
@@ -295,135 +317,86 @@ test("stale-while-reconnecting: cold connect shows connecting; reconnect preserv
     });
     assert.equal(link.store.session(7)?.title, "alpha");
 
-    // fresh state.full reconciles in-place and clears stale
+    // Fresh state.full reconciles in-place and clears stale.
     deliver(ws2, {
       type: "state.full",
       version: 3,
       state: { sessions: { open_sessions: [{ id: 7, title: "beta", active_tab: 11 }], current_session: 7 } },
     });
-    assert.equal(link.up, true);
-    assert.equal(link.store.ready, true);
-    assert.equal(link.store.stale, false);
+    checkInvariants(link, statuses);
     assert.equal(statuses.at(-1).kind, "up");
     assert.equal(link.store.session(7)?.title, "beta");
-  } finally {
-    link.dispose();
-  }
-});
 
-test("single-view lock: Mac taking the view while disconnected still triggers View here (displaced)", () => {
-  timers.length = 0;
-  const statuses: any[] = [];
-  const from = listeners.length;
-  const link = new Link({ up: () => {}, status: (s: any) => statuses.push(s) } as any);
-  const fire = (type: string, ev?: any) => listeners.slice(from).filter((l) => l.type === type).forEach((l) => l.fn(ev));
-  try {
-    link.start();
-    const ws1 = sockets.at(-1)!;
-    helloOk(ws1);
-    deliver(ws1, { type: "state.full", version: 1, state: { sessions: { open_sessions: [{ id: 1, title: "s1" }] } } });
-    // disconnect and reconnect automatically (without take)
-    ws1.onclose!({ code: 1006 });
+    // Disconnect + automatic reconnect displaced by Mac window triggers displaced cleanly.
+    ws2.onclose!({ code: 1006 });
     fireTimer(activeTimers().find((t) => t.ms === 100 || t.ms === 1000)!);
-    const ws2 = sockets.at(-1)!;
-    assert.equal(helloOf(ws2).take, undefined, "reconnect never bypasses single-view lock");
-    deliver(ws2, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
-    deliver(ws2, { type: "web.taken", by: "window", name: "" });
-
+    const ws3 = latestWs();
+    assert.equal(helloOf(ws3).take, undefined);
+    deliver(ws3, { type: "result", id: "hello", result: { ok: true, data: { core: "c1" } } });
+    deliver(ws3, { type: "web.taken", by: "window", name: "" });
     assert.deepEqual(statuses.at(-1), { kind: "displaced", by: "" });
-    assert.equal(activeTimers().length, 0, "no heartbeat or reconnect timers left when displaced");
+    checkInvariants(link, statuses);
+  }));
 
-    // waking the phone while displaced must NOT auto-reconnect or bypass View here
-    const countBefore = sockets.length;
-    (globalThis as any).document.visibilityState = "visible";
-    fire("visibilitychange");
-    fire("online");
-    fire("pageshow", { persisted: true });
-    assert.equal(sockets.length, countBefore);
-
-    // explicit View here sends take: true
-    link.takeBack();
-    assert.equal(helloOf(sockets.at(-1)!).take, true);
-  } finally {
-    link.dispose();
-  }
-});
-
-test("heartbeat: foreground return (<30s) probes with ping; pong keeps socket; timeout forces fast reconnect", () => {
-  const realNow = Date.now;
-  let now = 5_000_000;
-  Date.now = () => now;
-  timers.length = 0;
-  const from = listeners.length;
-  const link = new Link({ up: () => {}, status: () => {} } as any);
-  const fire = (type: string, ev?: any) => listeners.slice(from).filter((l) => l.type === type).forEach((l) => l.fn(ev));
-  try {
+test("heartbeat: visibility pause, wake ping/pong & incoming frame clear, dead-socket & idle timeout reconnect, dispose cleanup", () =>
+  withLinkEnv(({ sockets, latestWs, activeTimers, fireTimer, fire, setVisibility, advance, makeLink, listenerCount }) => {
+    const { link } = makeLink();
     link.start();
-    const ws1 = sockets.at(-1)!;
+    const ws1 = latestWs();
     helloOk(ws1);
     deliver(ws1, { type: "state.full", version: 1, state: { sessions: { open_sessions: [{ id: 2, title: "keep" }] } } });
 
-    // hide for only 5s (<30s): heartbeat pauses while hidden
-    (globalThis as any).document.visibilityState = "hidden";
+    // Hidden pauses heartbeat; foreground return (<30s) probes with ping + PING_WAKE_TIMEOUT.
+    setVisibility("hidden");
     fire("visibilitychange");
     assert.equal(activeTimers().length, 0, "timers paused while hidden");
-
-    // return to foreground: immediately sends ping and arms 2.5s deadline
-    now += 5000;
-    (globalThis as any).document.visibilityState = "visible";
+    advance(5000);
+    setVisibility("visible");
     fire("visibilitychange");
     assert.equal(sentJsons(ws1).at(-1).type, "ping");
-    const wakeTimer1 = activeTimers().find((t) => t.ms === PING_WAKE_TIMEOUT);
-    assert.ok(wakeTimer1, "wake ping deadline armed");
+    const wake1 = activeTimers().find((t) => t.ms === PING_WAKE_TIMEOUT)!;
+    assert.ok(wake1);
 
-    // server replies pong -> deadline cleared, socket stays open (no reconnect)
-    const countBeforePong = sockets.length;
+    // Pong clears wake deadline and reschedules HEARTBEAT_INTERVAL without reconnecting.
+    const countBefore = sockets.length;
     deliver(ws1, { type: "pong" });
-    assert.equal(wakeTimer1.cleared, true, "pong clears wake deadline");
-    assert.equal(sockets.length, countBeforePong);
-    assert.ok(activeTimers().some((t) => t.ms === HEARTBEAT_INTERVAL), "periodic idle heartbeat rescheduled");
+    assert.equal(wake1.cleared, true);
+    assert.equal(sockets.length, countBefore);
+    assert.ok(activeTimers().some((t) => t.ms === HEARTBEAT_INTERVAL));
 
-    // any incoming server frame (e.g. terminal data) also clears a wake probe deadline
+    // Any incoming frame also clears an armed wake probe deadline.
     fire("online");
-    const wakeTimer2 = activeTimers().find((t) => t.ms === PING_WAKE_TIMEOUT);
-    assert.ok(wakeTimer2);
-    const dataFrame = encodeFrame(3, Kind.Data, new Uint8Array([0x41]));
-    ws1.onmessage!({ data: dataFrame.buffer.slice(dataFrame.byteOffset, dataFrame.byteOffset + dataFrame.byteLength) as ArrayBuffer });
-    assert.equal(wakeTimer2.cleared, true, "any incoming frame proves socket alive");
+    const wake2 = activeTimers().find((t) => t.ms === PING_WAKE_TIMEOUT)!;
+    assert.ok(wake2);
+    deliverData(ws1, 3);
+    assert.equal(wake2.cleared, true, "any incoming frame proves socket alive");
 
-    // now simulate a dead socket on pageshow: no pong arrives -> forces immediate reconnect
+    // Dead socket on pageshow times out -> closes ws1 and dials ws2 preserving stale state.
     fire("pageshow", { persisted: true });
-    const wakeTimer3 = activeTimers().find((t) => t.ms === PING_WAKE_TIMEOUT);
-    assert.ok(wakeTimer3);
-    now += PING_WAKE_TIMEOUT;
-    fireTimer(wakeTimer3);
-    assert.equal(ws1.closed, true, "dead socket closed");
-    const ws2 = sockets.at(-1)!;
-    assert.notEqual(ws2, ws1, "immediately dials a fresh socket");
-    assert.equal(link.store.ready, true, "stale state preserved across heartbeat reconnect");
+    const wake3 = activeTimers().find((t) => t.ms === PING_WAKE_TIMEOUT)!;
+    advance(PING_WAKE_TIMEOUT);
+    fireTimer(wake3);
+    assert.equal(ws1.closed, true);
+    const ws2 = latestWs();
+    assert.notEqual(ws2, ws1);
+    assert.equal(link.store.ready, true);
     assert.equal(link.store.stale, true);
 
-    // periodic idle heartbeat while visible -> timeout forces reconnect
+    // Periodic idle heartbeat timeout forces reconnect.
     helloOk(ws2);
     deliver(ws2, { type: "state.full", version: 2, state: { sessions: { open_sessions: [{ id: 2, title: "keep" }] } } });
-    const idleTimer = activeTimers().find((t) => t.ms === HEARTBEAT_INTERVAL);
-    assert.ok(idleTimer);
-    now += HEARTBEAT_INTERVAL;
+    const idleTimer = activeTimers().find((t) => t.ms === HEARTBEAT_INTERVAL)!;
+    advance(HEARTBEAT_INTERVAL);
     fireTimer(idleTimer);
     assert.equal(sentJsons(ws2).at(-1).type, "ping");
-    const hbDeadline = activeTimers().find((t) => t.ms === HEARTBEAT_TIMEOUT);
-    assert.ok(hbDeadline);
-    now += HEARTBEAT_TIMEOUT;
+    const hbDeadline = activeTimers().find((t) => t.ms === HEARTBEAT_TIMEOUT)!;
+    advance(HEARTBEAT_TIMEOUT);
     fireTimer(hbDeadline);
     assert.equal(ws2.closed, true);
-    assert.notEqual(sockets.at(-1), ws2, "periodic heartbeat timeout forces reconnect");
+    assert.notEqual(latestWs(), ws2);
 
-    // dispose cleans up all timers and listeners
+    // Dispose removes every active timer and event listener.
     link.dispose();
-    assert.equal(activeTimers().length, 0, "all timers cleared on dispose");
-    assert.equal(listeners.slice(from).length, 0, "all event listeners removed on dispose");
-  } finally {
-    (globalThis as any).document.visibilityState = "visible";
-    Date.now = realNow;
-  }
-});
+    assert.equal(activeTimers().length, 0);
+    assert.equal(listenerCount(), 0);
+  }));

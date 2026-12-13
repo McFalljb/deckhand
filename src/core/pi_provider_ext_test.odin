@@ -701,3 +701,68 @@ pi_provider_ext_hanging_probe_stops_promptly_on_shutdown :: proc(t: ^testing.T) 
 	testing.expectf(t, elapsed < 5 * time.Second, "atlas_runner_shutdown must stop hanging probe promptly (took %v)", elapsed)
 }
 
+// Harness Health & provider-error sync with investigator_model and Set_Investigator_Model:
+// (a) atlas_model fails provider resolution -> Set_Investigator_Model("good/m") clears paused error;
+// (b) atlas_model = "good/m", investigator_model = "badprov/m2" fails -> snapshot blames "badprov/m2".
+@(test)
+pi_provider_ext_investigator_model_health_sync :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := ppe_setup(t, "inv-health-sync")
+	defer {
+		for &n in state.notices.items do notice_free(&n)
+		delete(state.notices.items)
+		state.notices.items = nil
+	}
+	ui := Caller{kind = .UI}
+
+	log_file := fmt.tprintf("%s/calls.log", env.root)
+	fake_pi := ppe_write_fake_pi(env.root, "fake-pi.sh", log_file, env.prob_id, "No packages installed.", "good m 200K 64K yes yes", "")
+	state.settings.pi_path = strings.clone(fake_pi, runtime.heap_allocator())
+
+	// (a) atlas_model = "badprov/m1" (investigator_model unset) fails provider resolution ->
+	// Set_Investigator_Model("good/m") must clear the paused provider error immediately.
+	testing.expect(t, run_command(Set_Atlas_Model{model = "badprov/m1"}, ui).ok, "set atlas_model")
+	testing.expect(t, run_command(Set_Investigator_Model{model = ""}, ui).ok, "unset investigator_model")
+
+	ir1, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4090)
+	testing.expectf(t, ir1.ok && ir1.pending, "launch a: %s", ir1.error)
+	fin1, got1 := ppe_wait_investigate(4090)
+	testing.expectf(t, got1 && !fin1.result.ok && strings.contains(fin1.result.error, "No pi package provides 'badprov'"), "a must fail on badprov: %s", fin1.result.error)
+
+	atlas_live_state_sync()
+	hh_a := atlas_health_snapshot(context.temp_allocator)
+	testing.expectf(t, hh_a.paused && hh_a.kind == "provider" && hh_a.model == "badprov/m1", "a snapshot paused on badprov/m1: %v", hh_a)
+	testing.expectf(t, strings.contains(state.review_provider_error, "badprov"), "a review_provider_error populated: %q", state.review_provider_error)
+
+	testing.expect(t, run_command(Set_Investigator_Model{model = "good/m"}, ui).ok, "switch investigator_model to good/m")
+	hh_cleared := atlas_health_snapshot(context.temp_allocator)
+	testing.expectf(t, !hh_cleared.paused && hh_cleared.kind == "ok" && hh_cleared.model == "good/m", "Set_Investigator_Model must clear paused provider error: %v", hh_cleared)
+	testing.expect_value(t, state.review_provider_error, "")
+	testing.expect_value(t, state.auth_paused_model, "")
+
+	// Also verify auth-pause on fallback atlas_model clears when switching investigator_model.
+	testing.expect(t, run_command(Set_Investigator_Model{model = ""}, ui).ok, "clear investigator_model")
+	atlas_health_record_outcome("badprov/m1", "failed", `{"type":"error","status":401,"errorCode":"token_expired","message":"OAuth token expired"}`, "401 token expired")
+	atlas_live_state_sync()
+	testing.expect_value(t, state.auth_paused_model, "badprov/m1")
+	testing.expect(t, run_command(Set_Investigator_Model{model = "good/m"}, ui).ok, "switch investigator_model after auth pause")
+	testing.expect_value(t, state.auth_paused_model, "")
+	testing.expect_value(t, state.review_provider_error, "")
+
+	// (b) atlas_model = "good/m", investigator_model = "badprov/m2" fails ->
+	// atlas_health_snapshot().model must report "badprov/m2", NOT "good/m".
+	testing.expect(t, run_command(Set_Atlas_Model{model = "good/m"}, ui).ok, "set atlas_model good/m")
+	testing.expect(t, run_command(Set_Investigator_Model{model = "badprov/m2"}, ui).ok, "set investigator_model badprov/m2")
+
+	ir2, _ := atlas_investigate_apply(Atlas_Investigate{problem_id = env.prob_id}, ui, request_id = 4091)
+	testing.expectf(t, ir2.ok && ir2.pending, "launch b: %s", ir2.error)
+	fin2, got2 := ppe_wait_investigate(4091)
+	testing.expectf(t, got2 && !fin2.result.ok && strings.contains(fin2.result.error, "No pi package provides 'badprov'"), "b must fail on badprov: %s", fin2.result.error)
+
+	atlas_live_state_sync()
+	hh_b := atlas_health_snapshot(context.temp_allocator)
+	testing.expectf(t, hh_b.paused && hh_b.kind == "provider", "b snapshot paused provider: %v", hh_b)
+	testing.expect_value(t, hh_b.model, "badprov/m2")
+	testing.expectf(t, strings.contains(state.review_provider_error, "badprov"), "b review_provider_error populated: %q", state.review_provider_error)
+}
+

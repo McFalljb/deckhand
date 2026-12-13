@@ -445,7 +445,7 @@ settings_page_bell_grid :: proc(t: ^testing.T) {
 	}
 }
 
-// Review provider pause reason surfaces in BOTH Settings > Atlas > Review model hint and Atlas overview.
+// Provider pause reason surfaces in BOTH Settings > Atlas > Atlas learning model hint and Atlas overview.
 @(test)
 settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -461,9 +461,9 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	s := core.setting_by_id("review_model")
 	testing.expect(t, s != nil, "review_model setting exists")
 
-	// Empty review_model -> standard paused hint.
+	// Empty atlas/review model -> standard unset hint.
 	_, h_empty := sp_button_text(s)
-	testing.expect_value(t, h_empty, "Not set (reviews paused)")
+	testing.expect_value(t, h_empty, "Not set")
 
 	// Set review_model + provider error -> Settings hint includes the exact pause reason.
 	state.settings.atlas_learns = true

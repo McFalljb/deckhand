@@ -626,7 +626,7 @@ atlas_tab_inbox :: proc(w: f32) {
 		}) {
 			if !state.settings.atlas_learns {
 				clay.Text("Atlas learns is off", txt(th.text, WEIGHT_BOLD))
-				atlas_wrap_text("When turned on, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes how your agents behave without your say-so here in the Inbox (unless you set a Safety Dial to Free), and every change has one-click Undo.", max(px(160), w - px(2 * SP_4)), th.text_secondary, 5)
+				atlas_wrap_text("When turned on, Deckhand indexes your pi, Claude Code, and Codex sessions locally so you can investigate recurring friction and stage memory, skill, or fix suggestions. Nothing changes how your agents behave without your say-so here in the Inbox (unless you set a Safety Dial to Free), and every change has one-click Undo.", max(px(160), w - px(2 * SP_4)), th.text_secondary, 5)
 				atlas_pill_btn(clay.ID("atlas_inb_enable"), "Turn on Atlas learns", {what = .Atlas_Learns}, active = true)
 			} else {
 				atlas_inbox_empty_learning_on(w - px(2 * SP_4)) // ui_atlas_inbox_cards.odin

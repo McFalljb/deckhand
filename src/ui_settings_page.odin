@@ -263,7 +263,7 @@ Sp_Edit_Kind :: enum u8 {
 	Rename_Machine,
 	Rename_Account,
 	Web_Listen, // web access's listen address
-	Review_Model, // Atlas end-of-session review runner model
+	Review_Model, // Atlas learning model
 	Investigator_Model, // Atlas on-demand problem investigator model
 	Harness_Flags, // a harness's Default flags (target: its wire name; ui_flags.odin)
 	Agent_Name, // Atlas display name (Set_Agent_Name)
@@ -643,7 +643,7 @@ sp_edit_done_toast :: proc(kind: Sp_Edit_Kind) -> string {
 	case .Rename_Machine:     return "Machine renamed"
 	case .Rename_Account:     return "Account renamed"
 	case .Web_Listen:         return "Listen address updated"
-	case .Review_Model:       return "Review model updated"
+	case .Review_Model:       return "Atlas model updated"
 	case .Investigator_Model: return "Investigator model updated"
 	case .Harness_Flags:      return "Default flags updated"
 	case .Agent_Name:         return "Atlas name updated"
@@ -749,7 +749,7 @@ sp_edit_commit :: proc() {
 	case .Web_Listen:
 		cmd, has_cmd = core.Set_Web_Listen{address = name}, true
 	case .Review_Model:
-		cmd, has_cmd = core.Set_Review_Model{model = name}, true
+		cmd, has_cmd = core.Set_Atlas_Model{model = name}, true
 	case .Investigator_Model:
 		cmd, has_cmd = core.Set_Investigator_Model{model = name}, true
 	case .Harness_Flags:
@@ -1942,9 +1942,10 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	case "agent_name":         return "Rename…", core.agent_name()
 	case "atlas_model":        return "Change…", action_detail("agent_model")
 	case "review_model":
-		if state.settings.review_model == "" do return "Choose…", "Not set (reviews paused)"
-		if state.review_provider_error != "" do return "Choose…", fmt.tprintf("%s — %s", state.settings.review_model, state.review_provider_error)
-		return "Choose…", state.settings.review_model
+		m := core.atlas_effective_model()
+		if m == "" do return "Choose…", "Not set"
+		if state.review_provider_error != "" do return "Choose…", fmt.tprintf("%s — %s", m, state.review_provider_error)
+		return "Choose…", m
 	case "investigator_model": return "Choose…", state.settings.investigator_model != "" ? state.settings.investigator_model : "Not set"
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)

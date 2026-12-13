@@ -458,13 +458,6 @@ papercut_group_entries :: proc(entries: []Papercut_Entry, allocator := context.t
 	return groups
 }
 
-@(private = "package")
-papercut_collect_groups :: proc(allocator := context.temp_allocator) -> (total: int, groups: [dynamic]Papercut_Group) {
-	mem_dir := memory_store_dir()
-	entries := papercut_read_entries(mem_dir, "", "", allocator)
-	return len(entries), papercut_group_entries(entries[:], allocator)
-}
-
 papercut_list_apply :: proc(c: Papercut_List, caller: Caller) -> (Result, bool) {
 	kind_filter := ""
 	if strings.trim_space(c.target_kind) != "" {

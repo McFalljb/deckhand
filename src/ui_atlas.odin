@@ -1319,12 +1319,12 @@ atlas_notes_warning :: proc(avail_w: f32) {
 
 atlas_open_review_model_picker :: proc(anchor: [4]f32) {
 	core.pi_models_refresh()
-	cur := state.settings.review_model
+	cur := core.atlas_effective_model()
 	am := core.agent_model()
 	top := make([dynamic]Picker_Option, 0, 2, context.temp_allocator)
 	append(&top, Picker_Option{
 		id      = "",
-		label   = "Not set (reviews paused)",
+		label   = "Not set",
 		checked = cur == "",
 	})
 	if am != "" {

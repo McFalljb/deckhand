@@ -375,12 +375,11 @@ pi_provider_clear_review_error :: proc() { pi_provider_set_review_status("", "")
 
 @(private = "package")
 pi_provider_review_error_cached :: proc(alloc := context.temp_allocator) -> (msg: string, since_ts: i64) {
-	rm := review_effective_model()
 	im := investigator_effective_model()
-	if rm == "" && im == "" do return "", 0
+	if im == "" do return "", 0
 	sync.lock(&pi_prov_state.mu)
 	defer sync.unlock(&pi_prov_state.mu)
-	if pi_prov_state.review_err != "" && ((rm != "" && pi_prov_state.review_model == rm) || (im != "" && pi_prov_state.review_model == im)) {
+	if pi_prov_state.review_err != "" && pi_prov_state.review_model == im {
 		return fmt.aprintf("Atlas paused: %s", pi_prov_state.review_err, allocator = alloc), pi_prov_state.review_err_ts
 	}
 	return "", 0

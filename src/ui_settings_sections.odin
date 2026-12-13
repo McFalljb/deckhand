@@ -275,19 +275,19 @@ sp_overlay_mutate_apply :: proc(r: core.Result, _, ok_msg, _: string, _: u64, _:
 	return true
 }
 
-// ---- Grouped searchable model picker for Atlas Review & Investigator models ----
+// ---- Grouped searchable model picker for Atlas & Investigator models ----
 
 sp_open_atlas_model_picker :: proc(is_review: bool, anchor: [4]f32) {
 	core.pi_models_refresh()
-	cur := is_review ? state.settings.review_model : state.settings.investigator_model
+	cur := is_review ? core.atlas_effective_model() : state.settings.investigator_model
 	top := [1]Picker_Option{{
 		id      = "",
-		label   = is_review ? "Not set (reviews paused)" : "Not set (unset)",
+		label   = is_review ? "Not set" : "Not set (unset)",
 		checked = cur == "",
 	}}
 	opts := picker_build_pi_model_options(top = top[:], cur_model = cur, cur_in_top = cur == "")
 	on_pick_review :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
-		ui_do_checked(core.Set_Review_Model{model = val}, "Review model")
+		ui_do_checked(core.Set_Atlas_Model{model = val}, "Atlas model")
 	}
 	on_pick_inv :: proc(val: string, _: bool, _: [2]f32, _: rawptr) {
 		ui_do_checked(core.Set_Investigator_Model{model = val}, "Investigator model")
@@ -308,7 +308,7 @@ sp_open_atlas_model_picker :: proc(is_review: bool, anchor: [4]f32) {
 
 sp_atlas_model_picker_row :: proc(label: string, s: ^core.Setting, is_review: bool) {
 	_, hint := sp_button_text(s)
-	cur := is_review ? state.settings.review_model : state.settings.investigator_model
+	cur := is_review ? core.atlas_effective_model() : state.settings.investigator_model
 	btn_lbl := cur != "" ? fmt.tprintf("%s ▾", clip(cur, px(180), FONT_UI_SMALL)) : "Choose model ▾"
 	cw := text_w(btn_lbl, FONT_UI_SMALL) + px(2 * (SP_2 + 2))
 	// Register in spage.items so review_model / investigator_model stay keyboard Tab/Space reachable.
@@ -617,7 +617,7 @@ sp_section_atlas :: proc(rows: []core.Settings_File_Row) {
 		}
 	}
 
-	if sp_card("Budgets & retention") {
+	if sp_card("Retention") {
 		// Transcript FTS retention (30d | 90d | 365d | Unlimited)
 		cur_ret := state.settings.memory_fts_retention_chosen && state.settings.memory_fts_retention_days == 0 ? 0 : (state.settings.memory_fts_retention_days > 0 ? state.settings.memory_fts_retention_days : core.MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS)
 		ret_opts := [4]struct {

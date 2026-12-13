@@ -740,8 +740,7 @@ atlas_health_is_paused_for :: proc(model: string) -> bool {
 
 @(private = "package")
 atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atlas_Health_Snapshot) {
-	active_model := atlas_effective_model()
-	if active_model == "" do active_model = investigator_effective_model()
+	active_model := investigator_effective_model()
 	prov_err, prov_since := pi_provider_review_error_cached(context.temp_allocator)
 
 	sync.lock(&atlas_health_state.mu)
@@ -784,7 +783,7 @@ atlas_health_snapshot :: proc(allocator := context.temp_allocator) -> (snap: Atl
 	snap.auth_paused_model = ""
 	snap.kind = "ok"
 	snap.reason = ""
-	snap.consecutive_failures = (fm != "" && (fm == active_model || fm == investigator_effective_model())) ? cf : 0
+	snap.consecutive_failures = (fm != "" && (fm == active_model || fm == atlas_effective_model())) ? cf : 0
 	return snap
 }
 

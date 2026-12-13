@@ -2108,13 +2108,15 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Investigator_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		old_model := strings.clone(state.settings.investigator_model, context.temp_allocator)
+		old_model := strings.clone(investigator_effective_model(), context.temp_allocator)
 		changed := model != state.settings.investigator_model
 		if changed {
 			delete(state.settings.investigator_model)
 			state.settings.investigator_model = strings.clone(model)
+			pi_provider_clear_review_error()
 			if old_model != "" do atlas_health_clear_for_model(old_model)
 			if model != "" do atlas_health_clear_for_model(model)
+			if eff := investigator_effective_model(); eff != "" do atlas_health_clear_for_model(eff)
 		}
 		atlas_live_state_sync()
 		return {ok = true}, changed

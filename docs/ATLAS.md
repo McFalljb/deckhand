@@ -998,10 +998,11 @@ controlled by the local user from the Atlas Page and CLI.
     under `kind = "investigate"` (excluded from review totals). Pausing learning or
     turning `atlas_learns` off stops an active investigation before or after spawn. Nothing can be
     staged or applied from an investigation finding.
-  - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
-    proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
-    Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,
-    which Odin code enforces at stage/apply time (restorable from History & Safety → Dismissed).
+  - Staged Atlas proposals—including recurring-friction / Case suggestions and deterministic
+    loop-breaker policy proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`,
+    `O_NOFOLLOW`, max 200). Dismissing a proposal with "Don't suggest this again" writes
+    `<data dir>/metrics/rejected-proposals.json`, which Odin code enforces at stage/apply time
+    (restorable from Activity & Audit → Dismissed).
 - **Pi-only typed runtime policies & SQL past-session check** (`src/core/runtime_policies.odin`,
   `src/core/policy_check.odin`, `integrations/pi`): two deterministic loop-breakers for **pi only**—
   `error_streak_redirect` (`threshold` 2..10) and `exact_retry_blocker` (`threshold` 2..5)—stored in
@@ -1015,8 +1016,8 @@ controlled by the local user from the Atlas Page and CLI.
   | Area | `Strict` | `Balanced` (default) | `Free` |
   |---|---|---|---|
   | **Mods** (`dial_mods`) | Every mod and update requires `User_Here` approval | Display-only agent mods without new capabilities can load; all other mods require `User_Here` approval | Agent mods allowed within 20-mod cap (still hash-pinned, 3-error auto-blame, and 30% undo breaker) |
-  | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; stages all review proposals in Inbox | Stages review proposals in Inbox; direct untrusted writes to Loaded tier route to Recall | Auto-applies review Recall notes and allows direct Loaded writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
-  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; stages all review proposals in Inbox | Stages review proposals in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Auto-writes review Draft skills and allows direct agent skill writes (all non-local `rule_propose` calls still require `User_Here` approval) |
+  | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; suggestions stage in Inbox | Suggestions stage in Inbox; direct untrusted writes to Loaded tier route to Recall | Allows direct Loaded writes alongside Recall writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
+  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; suggestions stage in Inbox | Suggestions stage in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Allows direct agent skill writes and activation (all non-local `rule_propose` calls still require `User_Here` approval) |
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
 - **Weekly Curator & Sweep (retired in Loop v4):** `curator_report` remains on the grow-only wire

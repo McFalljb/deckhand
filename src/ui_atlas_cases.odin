@@ -253,12 +253,10 @@ atlas_cases_watch_visible :: proc() -> bool {
 	       .Insights in atlas_page.visible_views && atlas_view_visible(.Insights)
 }
 
+// A pending save may already have committed. Revoke only unspent offers.
 @(private = "file")
 atlas_cases_disarm_admission :: proc() {
-	for &e in atlas_cases.invs do if e.fix_capture != 0 && e.phase == .Done {
-		e.result.admit_token = 0
-		if e.async.active do client_async_drop(&e.async)
-	}
+	for &e in atlas_cases.invs do if e.fix_capture != 0 && e.phase == .Done do e.result.admit_token = 0
 }
 
 atlas_cases_watch_cancel :: proc() {
@@ -774,13 +772,7 @@ atlas_cases_tick :: proc() -> bool {
 	// ended (a lost connection, a core restart), nothing will ever finish it here.
 	for i := 0; i < len(atlas_cases.invs); i += 1 {
 		e := &atlas_cases.invs[i]
-		if e.fix_capture != 0 && (e.phase == .Queued || e.phase == .Done) && !atlas_case_fix_current(e) {
-			if e.async.active do client_async_drop(&e.async)
-			e.result = {}
-			atlas_case_inv_fail(i, "Observation changed. Refresh Cases and try again.")
-			changed = true
-			continue
-		}
+		// The observation gates the offer, not the outcome of a submitted save.
 		if e.fix_capture != 0 && e.phase == .Done && e.async.active {
 			status, r := client_async_poll(&e.async, ATLAS_ACTION_TIMEOUT)
 			if status == .Pending do continue
@@ -792,6 +784,13 @@ atlas_cases_tick :: proc() -> bool {
 				atlas_load_str_set(&e.err, r.error != "" ? r.error : "Save not confirmed. Refresh Findings to check.")
 			}
 			changed = true
+		}
+		if e.fix_capture != 0 && (e.phase == .Queued || e.phase == .Done) && !atlas_case_fix_current(e) {
+			e.result = {} // never attach stale evidence to the new observation
+			if e.admitted_finding_id != "" || e.err != "" do continue
+			atlas_case_inv_fail(i, "Observation changed. Refresh Cases and try again.")
+			changed = true
+			continue
 		}
 		if e.phase != .Queued || e.link == nil do continue
 		if rawptr(client.sock) == e.link && !client.lost do continue
@@ -960,7 +959,9 @@ atlas_cases_kbd_key :: proc(hit: Hit_Atlas) -> u64 {
 			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%s", c.case_id, c.linked_proposal_id)) | 1
 		}
 	case .Case_Admit:
-		return u64(hit.sub)
+		if c := atlas_case_at(hit.idx); c != nil {
+			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%d\x00%d", c.case_id, atlas_cases.revision, hit.sub)) | 1
+		}
 	case .Case_Investigate_Fix:
 		if c := atlas_case_at(hit.idx); c != nil {
 			return hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%d", c.case_id, atlas_cases.revision)) | 1
@@ -1352,13 +1353,18 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 	case .Failed:
 		ui_err_line(e.err, w, max_lines = 3)
 	case .Done:
-		if !atlas_case_fix_current(e) do return
 		if e.fix_capture != 0 {
-			if e.admitted_finding_id != "" {
+			current := atlas_case_fix_current(e)
+			if e.async.active {
+				atlas_wrap_text("Saving Finding…", w, th.text_muted, 1)
+			} else if e.admitted_finding_id != "" {
 				atlas_wrap_text(fmt.tprintf("Saved as Finding %s", e.admitted_finding_id), w, th.done, 2)
-			} else {
+			} else if e.err != "" {
+				ui_err_line(e.err, w, max_lines = 3)
+			} else if current {
 				atlas_wrap_text("Temporary Fix investigation · unverified · not tracked", w, th.text_secondary, 2)
 			}
+			if !current do return
 			atlas_wrap_text(fmt.tprintf("%d observed hits / %d eligible calls · 14 days through %s · all projects, default accounts at cutoff + Pi", c.observed_hits, c.observed_opportunities, atlas_fmt_local_ts(atlas_cases.list.observed_at)), w, th.text_secondary, 4)
 		}
 		f := &e.result.finding
@@ -1413,10 +1419,6 @@ atlas_case_inv_panel :: proc(i: int, c: core.Atlas_Wire_Case, w: f32) {
 			if route != "" do atlas_wrap_text(route, fw, th.text_muted, 3)
 			if atlas_case_can_admit(e) {
 				atlas_cases_btn(clay.ID("atlas_case_admit", u32(i)), "Save as Finding", {what = .Case_Admit, idx = i, sub = int(e.request_id), uval = e.fix_revision})
-			} else if e.fix_capture != 0 && e.async.active {
-				atlas_wrap_text("Saving Finding…", fw, th.text_muted, 1)
-			} else if e.err != "" {
-				ui_err_line(e.err, fw, max_lines = 3)
 			}
 		}
 	}

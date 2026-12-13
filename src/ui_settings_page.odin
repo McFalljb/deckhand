@@ -1944,9 +1944,15 @@ sp_button_text :: proc(s: ^core.Setting) -> (button, hint: string) {
 	case "review_model":
 		m := core.atlas_effective_model()
 		if m == "" do return "Choose…", "Not set"
+		if strings.trim_space(state.settings.investigator_model) == "" && state.review_provider_error != "" {
+			return "Choose…", fmt.tprintf("%s — %s", m, state.review_provider_error)
+		}
+		return "Choose…", m
+	case "investigator_model":
+		m := strings.trim_space(state.settings.investigator_model)
+		if m == "" do return "Choose…", "Not set"
 		if state.review_provider_error != "" do return "Choose…", fmt.tprintf("%s — %s", m, state.review_provider_error)
 		return "Choose…", m
-	case "investigator_model": return "Choose…", state.settings.investigator_model != "" ? state.settings.investigator_model : "Not set"
 	case "machine_add":        return "Add…", s.hint
 	case "web_listen":         return "Change…", fmt.tprintf("%s · %s", core.web_listen_address(), s.hint)
 	case "claude_default_flags":  return "Change…", flags_default_hint(.Claude)

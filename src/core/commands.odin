@@ -2083,7 +2083,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			state.settings.atlas_model = strings.clone(model)
 			delete(state.settings.review_model)
 			state.settings.review_model = strings.clone(model)
-			pi_provider_clear_review_error()
+			if strings.trim_space(state.settings.investigator_model) == "" do pi_provider_clear_review_error()
 			if old_model != "" do atlas_health_clear_for_model(old_model)
 			if model != "" do atlas_health_clear_for_model(model)
 		}
@@ -2099,7 +2099,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			state.settings.atlas_model = strings.clone(model)
 			delete(state.settings.review_model)
 			state.settings.review_model = strings.clone(model)
-			pi_provider_clear_review_error()
+			if strings.trim_space(state.settings.investigator_model) == "" do pi_provider_clear_review_error()
 			if old_model != "" do atlas_health_clear_for_model(old_model)
 			if model != "" do atlas_health_clear_for_model(model)
 		}

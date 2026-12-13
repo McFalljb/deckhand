@@ -764,5 +764,12 @@ pi_provider_ext_investigator_model_health_sync :: proc(t: ^testing.T) {
 	testing.expectf(t, hh_b.paused && hh_b.kind == "provider", "b snapshot paused provider: %v", hh_b)
 	testing.expect_value(t, hh_b.model, "badprov/m2")
 	testing.expectf(t, strings.contains(state.review_provider_error, "badprov"), "b review_provider_error populated: %q", state.review_provider_error)
+
+	// Changing only fallback atlas_model while explicit investigator_model is set must NOT clear
+	// the active investigator_model's provider pause error.
+	testing.expect(t, run_command(Set_Atlas_Model{model = "other/m3"}, ui).ok, "change unused fallback atlas_model")
+	hh_still := atlas_health_snapshot(context.temp_allocator)
+	testing.expectf(t, hh_still.paused && hh_still.kind == "provider" && hh_still.model == "badprov/m2", "changing fallback atlas_model must keep active investigator_model pause: %v", hh_still)
+	testing.expectf(t, strings.contains(state.review_provider_error, "badprov"), "fallback change keeps review_provider_error: %q", state.review_provider_error)
 }
 

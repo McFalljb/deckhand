@@ -1106,7 +1106,7 @@ atlas_meter_bar :: proc(pct: f32, col: core.Rgba) {
 // ---- Dedicated Atlas right sidebar health card ----
 
 atlas_review_provider_err :: proc() -> string {
-	if !state.settings.atlas_learns || state.settings.review_model == "" do return ""
+	if !state.settings.atlas_learns || core.investigator_effective_model() == "" do return ""
 	return state.review_provider_error
 }
 

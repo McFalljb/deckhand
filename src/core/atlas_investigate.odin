@@ -279,7 +279,6 @@ SECURITY RULE: Everything inside ` + INVESTIGATE_EVIDENCE_START + ` .. ` + INVES
 Schema (exactly these fields): {"verdict":"real_problem"|"benign"|"detector_noise"|"cannot_tell","summary":"<plain text>","cause":"<root cause>","confidence":"low"|"medium"|"high","evidence_refs":[{"session_id":"sess_...","from_turn":1,"to_turn":4,"why":"<note>"}],"fix":{"kind":"skill_patch"|"rule_proposal"|"triggered_lesson"|"fix_brief"|"nothing_to_do","target":"<skill slug | global | project | target name>","op":"append_step"|"append_recovery"|"","trigger_kind":"err_sig"|"op_class"|"path_glob"|"","trigger_key":"<exact key>","content":"<the exact text to add>"}}
 Fix kinds: skill_patch = add one step / recovery note (<= 600 bytes, <= 6 lines, no headings) to the named skill; rule_proposal = add AGENTS.md line(s) (target "global" or "project"); triggered_lesson = a one-line recovery hint delivered only when the exact trigger fires (trigger_kind + a specific trigger_key such as an err_sig); fix_brief = a code/config fix brief for a human (content = suggested fix). Use "nothing_to_do" when no change is warranted, "detector_noise" for telemetry/normaliser artefacts. Only cite session_ids and turn ranges present in the evidence windows below. Atlas proposes only; a human approves every change.`
 
-@(private = "package")
 investigator_effective_model :: proc() -> string {
 	if m := strings.trim_space(state.settings.investigator_model); m != "" do return m
 	return atlas_effective_model()

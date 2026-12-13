@@ -1324,7 +1324,7 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 		testing.expect(t, tk_write(old_path, old_body))
 		if _, ok := mem_sync(t, 1); !ok do return
 		if raw, err := sq.open_readwrite(memory_db_path()); testing.expect(t, err == "") {
-			testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources"), i64(3))
+			testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources"), i64(TOOL_CALLS_SCHEMA_VER))
 			testing.expect_value(t, sq.exec(raw, `ALTER TABLE tool_calls DROP COLUMN fact_bits; ALTER TABLE tool_calls DROP COLUMN fact_ver; DELETE FROM meta WHERE key = 'tool_fact_start_ms'; UPDATE tool_calls SET id = 1234;`), "")
 			sq.close(raw)
 		}

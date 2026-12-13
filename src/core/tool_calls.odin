@@ -57,12 +57,14 @@ import "core:strings"
 // What a row means (the normaliser above). Cases and problem state key on it, so it moves only
 // when rows change meaning; TOOL_CALLS_SCHEMA_VER (sources.tool_calls_ver) also moves when only
 // what is kept changes, so the indexer re-reads what it skipped.
-TOOL_CALLS_NORMALIZER_VER :: 2
-// 3: retention went from 60 to 180 days. A transcript stamped 2 that started before the cutoff of
-// then (now - 60 days) is re-read for its older calls; one that started after is only restamped.
-TOOL_CALLS_SCHEMA_VER :: 3
+// 4: suppress err_sig / end_error_sig to TOOL_SECRET_REDACTED_OP and zero arg_hash for
+// secret-path and secret-denied calls. v3 was a retention-only 60->180d bump (normaliser stayed
+// 2); aligning NORMALIZER_VER with SCHEMA_VER at 4 ensures `sources.tool_calls_ver < TOOL_CALLS_NORMALIZER_VER`
+// reports `reindexing = true` for existing v2 and v3 DBs until leaked signatures are re-normalised,
+// while preserving the contract that future schema-only bumps do not set `reindexing`.
+TOOL_CALLS_NORMALIZER_VER :: 4
+TOOL_CALLS_SCHEMA_VER :: 4
 #assert(TOOL_CALLS_SCHEMA_VER >= TOOL_CALLS_NORMALIZER_VER) // a normaliser bump re-reads, so it bumps both
-TOOL_CALLS_V2_RETENTION_DAYS :: 60
 // Long enough to replay the loop's eval at a past cutoff. After the 60 -> 180 change, until the
 // one-time backfill of the older calls finishes, readers of the whole window (investigate's older
 // window, the loop eval) may see only about 60 days: reindexing keys on the normaliser, not on this.
@@ -229,7 +231,8 @@ tool_call_row_check :: proc(
 	}
 	if strings.trim_space(r.tool_name) == "" || r.op_class == "" ||
 	   (r.op_class != r.tool_name && len(r.op_class) > TOOL_OP_CLASS_MAX_BYTES) ||
-	   len(r.err_sig) > TOOL_ERR_SIG_MAX_BYTES || (r.op_class == TOOL_SECRET_REDACTED_OP && r.arg_hash != 0) {
+	   len(r.err_sig) > TOOL_ERR_SIG_MAX_BYTES ||
+	   (r.op_class == TOOL_SECRET_REDACTED_OP && (r.arg_hash != 0 || (r.is_error && r.err_sig != TOOL_SECRET_REDACTED_OP))) {
 		return false
 	}
 	if strings.to_lower(r.tool_name, context.temp_allocator) != r.tool_name do return false
@@ -261,10 +264,11 @@ Pending_Call_Meta :: struct {
 	arg_hash:        i64,
 	is_polling:      bool,
 	is_search_cmd:   bool,
-	is_bg_launch:    bool,
-	is_local_target: bool,
-	call_id_hash:    i64,
-	is_bridge_id:    bool,
+	is_bg_launch:        bool,
+	is_local_target:     bool,
+	is_secret_sensitive: bool,
+	call_id_hash:        i64,
+	is_bridge_id:        bool,
 }
 
 @(private = "package")
@@ -1101,46 +1105,6 @@ tc_shell_effective_idx :: proc(toks: []string) -> int {
 	return i
 }
 
-// Extracts the remote command string/slice from `ssh [flags] <host> <remote...>`.
-@(private = "file")
-tc_ssh_remote_cmd :: proc(args: []string) -> string {
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		if !strings.has_prefix(a, "-") || a == "-" do break
-		i += 1
-		if a == "--" do break
-		// Single-letter flags that take a separate argument (when not attached like `-p22`).
-		if len(a) == 2 {
-			switch a[1] {
-			case 'B', 'b', 'c', 'D', 'E', 'e', 'F', 'I', 'i', 'J', 'L', 'l', 'm', 'O', 'o', 'P', 'p', 'Q', 'R', 'S', 'W', 'w':
-				if i < len(args) do i += 1
-			}
-		}
-	}
-	if i >= len(args) do return ""
-	i += 1 // skip <host>
-	if i >= len(args) do return ""
-	if i + 1 == len(args) do return args[i]
-	return strings.join(args[i:], " ", context.temp_allocator)
-}
-
-// Extracts the inner command from `bash/sh/zsh [-...] -c <script>`.
-@(private = "file")
-tc_shell_dash_c_cmd :: proc(args: []string) -> string {
-	for i := 0; i < len(args); i += 1 {
-		a := args[i]
-		if a == "--" do break
-		if !strings.has_prefix(a, "-") do break
-		if a == "-c" || (len(a) >= 2 && a[0] == '-' && a[1] != '-' && strings.index_byte(a[1:], 'c') >= 0) {
-			if i + 1 < len(args) do return args[i + 1]
-			return ""
-		}
-		if a == "-o" && i + 1 < len(args) do i += 1
-	}
-	return ""
-}
-
 // Classifies a single unwrapped command token list (handles public runners `devbox run`, `uv run`,
 // `npx`, `npm/pnpm/yarn run`, `bash/sh/zsh -c`, `ssh`, plus ONE generic structural rule for local
 // wrapper scripts `*.sh` / `./script` wrapping another runner or script, bounded by depth <= 4).
@@ -1165,7 +1129,7 @@ tc_classify_tokens :: proc(
 	// 1. Public shell/runner wrappers: unwrap to the real command inside.
 	switch base {
 	case "bash", "sh", "zsh":
-		if inner := tc_shell_dash_c_cmd(args); inner != "" {
+		if inner := memory_shell_extract_dash_c_cmd(args); inner != "" {
 			iop, ipoll, isrch := tc_classify_shell_inner(inner, depth + 1)
 			return strings.trim_prefix(iop, "bash:"), ipoll, isrch
 		}
@@ -1174,7 +1138,7 @@ tc_classify_tokens :: proc(
 			return tc_classify_tokens(args, depth + 1)
 		}
 	case "ssh":
-		if remote := tc_ssh_remote_cmd(args); remote != "" {
+		if remote := memory_shell_extract_ssh_cmd(args); remote != "" {
 			iop, ipoll, isrch := tc_classify_shell_inner(remote, depth + 1)
 			inner_b := strings.trim_prefix(iop, "bash:")
 			if inner_b != "" && inner_b != "bash" {
@@ -1496,27 +1460,49 @@ tool_calls_classify_shell :: proc(cmd: string, alloc := context.temp_allocator) 
 }
 
 // Derives canonical `op_class` for any tool call (shell or non-shell).
-// Credential-file accesses collapse to `<secret_redacted>` (`arg_hash = 0`).
+// Credential-file accesses collapse to `<secret_redacted>` (`arg_hash = 0`, `is_secret_sensitive = true`).
+// Secret-denied shell commands keep their command template `op_class` with `arg_hash = 0` and
+// `is_secret_sensitive = true` so neither secret arguments nor raw diagnostics are stored.
 @(private = "package")
 tool_calls_classify_op :: proc(
 	canon_name: string,
 	inp: json.Value,
 	home, real_home: string,
 	alloc := context.temp_allocator,
-) -> (op_class: string, arg_hash: i64, is_polling: bool, is_search_cmd: bool) {
+) -> (op_class: string, arg_hash: i64, is_polling: bool, is_search_cmd: bool, is_secret_sensitive: bool) {
 	if tc_is_shell_tool(canon_name) {
-		cmd_str := memory_tool_extract_shell_cmd(inp)
+		cmd_str, cmd_key := memory_tool_extract_shell_cmd_with_key(inp)
 		if cmd_str != "" && memory_shell_cmd_has_secret_path(cmd_str, home, real_home) {
-			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false
+			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
 		}
+		if obj, ok := inp.(json.Object); ok {
+			for k, val in obj {
+				if cmd_str != "" && k == cmd_key do continue
+				if memory_tool_json_has_secret_path(val, home, real_home) {
+					return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
+				}
+			}
+		} else if cmd_str == "" && memory_tool_json_has_secret_path(inp, home, real_home) {
+			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
+		}
+		is_secret_denied := cmd_str != "" && memory_shell_cmd_is_secret_denied(cmd_str)
 		op, poll, srch := tool_calls_classify_shell(cmd_str, alloc)
-		ah := tool_calls_hash_normalized_args(canon_name, cmd_str, inp)
-		return op, ah, poll, srch
+		ah := is_secret_denied ? 0 : tool_calls_hash_normalized_args(canon_name, cmd_str, inp)
+		return op, ah, poll, srch, is_secret_denied
 	}
 
 	// Any non-shell tool touching a secret path is suppressed.
 	if memory_tool_json_has_secret_path(inp, home, real_home) {
-		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false
+		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
+	}
+	is_secret_denied := false
+	if cmd_str := memory_tool_extract_shell_cmd(inp); cmd_str != "" {
+		if memory_shell_cmd_has_secret_path(cmd_str, home, real_home) {
+			return strings.clone(TOOL_SECRET_REDACTED_OP, alloc), 0, false, false, true
+		}
+		if memory_shell_cmd_is_secret_denied(cmd_str) {
+			is_secret_denied = true
+		}
 	}
 
 	// Non-shell tools with an `action` field (e.g. subagent, manage_task) include the verb.
@@ -1526,8 +1512,8 @@ tool_calls_classify_op :: proc(
 			op_raw = fmt.tprintf("%s:%s", canon_name, strings.to_lower(string(act), context.temp_allocator))
 		}
 	}
-	ah := tool_calls_hash_normalized_args(canon_name, "", inp)
-	return strings.clone(cut_utf8(op_raw, TOOL_OP_CLASS_MAX_BYTES), alloc), ah, false, false
+	ah := is_secret_denied ? 0 : tool_calls_hash_normalized_args(canon_name, "", inp)
+	return strings.clone(cut_utf8(op_raw, TOOL_OP_CLASS_MAX_BYTES), alloc), ah, false, false, is_secret_denied
 }
 
 // Produces a 64-bit hash of normalized arguments for consecutive retry-loop detection.
@@ -1715,8 +1701,10 @@ tc_strip_ansi :: proc(s: string) -> string {
 }
 
 @(private = "file")
-tc_strip_ansi_and_xml :: proc(s: string) -> string {
-	no_ansi := tc_strip_ansi(s)
+tc_strip_tool_use_xml :: proc(no_ansi: string) -> string {
+	if !strings.contains(no_ansi, "<tool_use_error>") && !strings.contains(no_ansi, "</tool_use_error>") {
+		return strings.trim_space(no_ansi)
+	}
 	b := strings.builder_make(context.temp_allocator)
 	i := 0
 	for i < len(no_ansi) {
@@ -1735,6 +1723,11 @@ tc_strip_ansi_and_xml :: proc(s: string) -> string {
 		i += 1
 	}
 	return strings.trim_space(strings.to_string(b))
+}
+
+@(private = "file")
+tc_strip_ansi_and_xml :: proc(s: string) -> string {
+	return tc_strip_tool_use_xml(tc_strip_ansi(s))
 }
 
 // Replaces all occurrences of `real_home` and `home` with `~` EVERYWHERE (case-insensitive for
@@ -2081,7 +2074,7 @@ tool_calls_pick_error_line :: proc(red_out: string) -> string {
 	it := red_out
 	for raw in strings.split_lines_iterator(&it) {
 		no_ansi := tc_strip_ansi(raw)
-		t := tc_strip_ansi_and_xml(no_ansi)
+		t := tc_strip_tool_use_xml(no_ansi)
 		if t == "" do continue
 		low := strings.to_lower(t, context.temp_allocator)
 		if tc_is_wrapper_exit_line(low) {
@@ -2498,6 +2491,46 @@ tc_match_family :: proc(low_text, tool_name: string) -> (sig: string, ok: bool) 
 	return "", false
 }
 
+// Screens already-bounded (<= 16 KiB head+tail), ANSI- and XML-stripped error text for
+// secret paths, inline env expressions, or unambiguous secret-access CLI invocations.
+// Invoked inside `tool_calls_normalize_error` when `screen_output_for_secrets == true`
+// (orphan tool results and error-ending assistant turns) so the screened text is always a
+// strict superset of every byte that can reach `tool_calls_pick_error_line` or `err_sig`.
+@(private = "file")
+tc_text_has_secret_reference :: proc(clean, home, real_home: string) -> bool {
+	if clean == "" do return false
+	if strings.contains(clean, "process.env") || strings.contains(clean, "os.environ") || strings.contains(clean, "ENV[") {
+		return true
+	}
+	if memory_tool_path_is_secret(clean, home, real_home) do return true
+	if memory_shell_cmd_has_secret_path(clean, home, real_home) do return true
+
+	raw_fields := strings.fields(clean, context.temp_allocator)
+	if len(raw_fields) == 0 do return false
+	toks := make([dynamic]string, 0, len(raw_fields), context.temp_allocator)
+	for f in raw_fields {
+		if memory_tool_path_is_secret(f, home, real_home) do return true
+		t := strings.trim(f, " \t\r\n\"'`()[]{},;:!?<>=")
+		t = strings.trim_right(t, ".")
+		t = strings.trim_right(t, " \t\r\n\"'`()[]{},;:!?<>=")
+		if t == "" do continue
+		append(&toks, strings.to_lower(t, context.temp_allocator))
+	}
+	base_of :: proc(tok: string) -> string {
+		if sl := strings.last_index_byte(tok, '/'); sl >= 0 && sl + 1 < len(tok) {
+			return tok[sl + 1:]
+		}
+		return tok
+	}
+	for tok, i in toks {
+		end := min(len(toks), i + 8)
+		if memory_secret_cli_matches(base_of(tok), toks[i + 1:end], prose_mode = true) {
+			return true
+		}
+	}
+	return false
+}
+
 // Normalizes tool error output into a stable `err_sig`.
 // Strips ANSI escapes and scrubs home paths BEFORE redaction; matches families on the chosen error
 // line first (full text only as fallback when the chosen line is generic/wrapper).
@@ -2508,9 +2541,17 @@ tool_calls_normalize_error :: proc(
 	home := "",
 	real_home := "",
 	is_local_target := false,
+	is_secret_sensitive := false,
+	screen_output_for_secrets := false,
 ) -> string {
+	if is_secret_sensitive || op_class == TOOL_SECRET_REDACTED_OP {
+		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc)
+	}
 	bounded := memory_tool_bound_output(raw_out)
 	no_ansi := bounded != "" ? tc_strip_ansi(bounded) : ""
+	if screen_output_for_secrets && no_ansi != "" && tc_text_has_secret_reference(tc_strip_tool_use_xml(no_ansi), home, real_home) {
+		return strings.clone(TOOL_SECRET_REDACTED_OP, alloc)
+	}
 	scrubbed := no_ansi != "" ? tc_scrub_home(no_ansi, home, real_home) : ""
 	red_out := scrubbed != "" ? memory_redact(scrubbed, context.temp_allocator) : ""
 	diag := tool_calls_pick_error_line(red_out)
@@ -2655,7 +2696,7 @@ tool_tracker_record_call :: proc(
 	if call_id == "" do return
 	canon_name, _ := tool_calls_canonical_name(raw_tool_name, tr.alloc)
 
-	op_class, arg_hash, is_polling, is_search_cmd := tool_calls_classify_op(
+	op_class, arg_hash, is_polling, is_search_cmd, is_secret_sensitive := tool_calls_classify_op(
 		canon_name, inp, tr.home, tr.real_home, tr.alloc,
 	)
 
@@ -2672,21 +2713,22 @@ tool_tracker_record_call :: proc(
 		clear(&tr.pending)
 	}
 	tr.pending[strings.clone(call_id, tr.alloc)] = Pending_Call_Meta{
-		facts           = tool_call_observation(tr, raw_tool_name, inp, assistant ? turn_batch_n : 0, is_bg),
-		call_ts_ms      = call_ts_ms,
-		turn_batch_n    = max(turn_batch_n, 1),
-		turn_idx        = turn_idx,
-		user_turn_idx   = tr.cur_user_turn_idx,
-		model           = model != "" ? strings.clone(model, tr.alloc) : "",
-		tool_name       = canon_name,
-		op_class        = op_class,
-		arg_hash        = arg_hash,
-		is_polling      = is_polling,
-		is_search_cmd   = is_search_cmd,
-		is_bg_launch    = is_bg,
-		is_local_target = tc_input_targets_loopback(inp),
-		call_id_hash    = tool_calls_hash64(call_id),
-		is_bridge_id    = len(call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN,
+		facts               = tool_call_observation(tr, raw_tool_name, inp, assistant ? turn_batch_n : 0, is_bg),
+		call_ts_ms          = call_ts_ms,
+		turn_batch_n        = max(turn_batch_n, 1),
+		turn_idx            = turn_idx,
+		user_turn_idx       = tr.cur_user_turn_idx,
+		model               = model != "" ? strings.clone(model, tr.alloc) : "",
+		tool_name           = canon_name,
+		op_class            = op_class,
+		arg_hash            = arg_hash,
+		is_polling          = is_polling,
+		is_search_cmd       = is_search_cmd,
+		is_bg_launch        = is_bg,
+		is_local_target     = tc_input_targets_loopback(inp),
+		is_secret_sensitive = is_secret_sensitive,
+		call_id_hash        = tool_calls_hash64(call_id),
+		is_bridge_id        = len(call_id) >= TOOL_CALL_BRIDGE_ID_MIN_LEN,
 	}
 }
 
@@ -2739,7 +2781,13 @@ tool_tracker_record_result :: proc(
 
 	err_sig := ""
 	if is_actionable_err {
-		err_sig = tool_calls_normalize_error(meta.tool_name, meta.op_class, out_text, tr.alloc, tr.home, tr.real_home, is_local_target = meta.is_local_target)
+		err_sig = tool_calls_normalize_error(
+			meta.tool_name, meta.op_class, out_text,
+			tr.alloc, tr.home, tr.real_home,
+			is_local_target = meta.is_local_target,
+			is_secret_sensitive = meta.is_secret_sensitive,
+			screen_output_for_secrets = !has_meta,
+		)
 	}
 
 	// Consecutive identical-arg failing run (`retry_pos`). Resets on any non-error call in between.
@@ -3030,7 +3078,12 @@ tool_tracker_record_asst_turn :: proc(tr: ^Tool_Call_Tracker, ts_ms: i64, has_to
 	}
 	if stop_error {
 		tr.ended_in_error = true
-		tr.end_error_sig = tool_calls_normalize_error("session", "session", err_msg != "" ? err_msg : "session ended in error", tr.alloc, tr.home, tr.real_home)
+		tr.end_error_sig = tool_calls_normalize_error(
+			"session", "session",
+			err_msg != "" ? err_msg : "session ended in error",
+			tr.alloc, tr.home, tr.real_home,
+			screen_output_for_secrets = err_msg != "",
+		)
 		eff_turn: int
 		if tr.saw_user_turn {
 			eff_turn = tr.cur_user_turn_idx

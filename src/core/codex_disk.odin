@@ -902,3 +902,36 @@ when TEST_HOOKS {
 		codex_cache.started = {}
 	}
 }
+
+when ODIN_TEST {
+	// Pure read-only structural invariant over the in-memory Codex rollout meta cache and
+	// session_index title cache. Zero disk I/O; temp_allocator scratch only.
+	codex_cache_check :: proc() -> string {
+		sync.lock(&codex_cache.mu)
+		defer sync.unlock(&codex_cache.mu)
+		if len(codex_cache.entries) > CODEX_CACHE_MAX do return "codex_cache.entries exceeds CODEX_CACHE_MAX"
+		for path, e in codex_cache.entries {
+			if path == "" || !filepath.is_abs(path) || strings.index_byte(path, 0) >= 0 do return "codex_cache entry path invalid"
+			if e.size < 0 do return "codex_cache entry has negative size"
+			if !codex_id_ok(e.id) do return "codex_cache entry has invalid UUID"
+			if e.account == "" || !filepath.is_abs(e.account) do return "codex_cache entry has non-absolute account"
+			if source_kept(e.source) != e.source do return "codex_cache entry has unnormalized source"
+			if e.cwd != "" {
+				if !filepath.is_abs(e.cwd) do return "codex_cache entry has non-absolute cwd"
+				if len(e.cwd) > CODEX_CWD_MAX || strings.index_byte(e.cwd, 0) >= 0 do return "codex_cache entry cwd violates bounds"
+				if len(e.cwd) > 1 && strings.has_suffix(e.cwd, "/") do return "codex_cache entry cwd not cleaned"
+			}
+			if codex_source_listed(e.source) && e.cwd == "" do return "listed codex_cache entry has empty cwd"
+		}
+		for home, ix in codex_cache.index {
+			if home == "" || !filepath.is_abs(home) do return "codex_cache.index home is not absolute"
+			if ix.size < 0 do return "codex_cache.index has negative size"
+			for id, title in ix.titles {
+				if !codex_id_ok(id) do return "codex_cache.index title key is not a UUID"
+				if len(title) > CLAUDE_TITLE_MAX do return "codex_cache.index title exceeds CLAUDE_TITLE_MAX"
+				if strings.contains_any(title, "\r\n\x00\x07") do return "codex_cache.index title contains control characters"
+			}
+		}
+		return ""
+	}
+}

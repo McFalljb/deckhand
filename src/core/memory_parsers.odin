@@ -4683,3 +4683,50 @@ memory_chunk_copilot_transcript :: proc(
 
 	return transcript_finish(&ctx.output, src, st, collect_turns, partial_scan, "copilot", ctx.first_prompt, "Copilot session")
 }
+
+@(private = "file")
+review_has_nonzero_exit_code :: proc(low: string) -> bool {
+	prefixes := [?]string{
+		"exited with status",
+		"exited with code",
+		"exit status",
+		"exit code",
+	}
+	for pre in prefixes {
+		rest := low
+		for {
+			idx := strings.index(rest, pre)
+			if idx < 0 do break
+			after := rest[idx + len(pre):]
+			rest = after
+			i := 0
+			for i < len(after) && (after[i] == ' ' || after[i] == ':' || after[i] == '=' || after[i] == '\t') {
+				i += 1
+			}
+			if i >= len(after) do continue
+			sign := 1
+			if after[i] == '-' {
+				sign = -1
+				i += 1
+			}
+			start := i
+			for i < len(after) && after[i] >= '0' && after[i] <= '9' {
+				i += 1
+			}
+			if i == start do continue
+			if code, ok := strconv.parse_int(after[start:i]); ok && code * sign != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+@(private = "package")
+review_output_looks_error :: proc(s: string) -> bool {
+	low := strings.to_lower(s, context.temp_allocator)
+	if strings.contains(low, "permission denied") || strings.contains(low, "user denied") do return true
+	if review_has_nonzero_exit_code(low) do return true
+	if strings.has_prefix(low, "error:") || strings.contains(low, "\nerror:") do return true
+	return false
+}

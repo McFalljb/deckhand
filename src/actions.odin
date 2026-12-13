@@ -355,13 +355,13 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() do return nil, false
 		return core.Agent_Model_Picker{}, true
 	}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}},
-	// Atlas end-of-session review runner model (Settings -> Atlas or Atlas Page -> History & Safety)
+	// Atlas learning model (Settings -> Atlas or Atlas Page -> Activity & Audit)
 	{id = "review_model", title = proc() -> string {return core.setting_title("review_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
 	}, ui = settings_page_review_model_edit, detail = proc() -> string {
-		m := state.settings.review_model
-		return m != "" ? m : "Not set (reviews paused)"
+		m := core.atlas_effective_model()
+		return m != "" ? m : "Not set"
 	}},
 	{id = "investigator_model", title = proc() -> string {return core.setting_title("investigator_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false

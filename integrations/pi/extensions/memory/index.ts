@@ -1239,7 +1239,7 @@ export default function memory(pi: ExtensionAPI) {
 		pi.registerTool({
 			name: "papercut_report",
 			label: "Report a tool/skill/Deckhand papercut",
-			description: "Record a friction report (papercut) for a skill, tool, or Deckhand into Recall-only memory/papercuts/<target_kind>.md (never auto-loaded) for end-of-session review and weekly rollups. Rejects secrets and prompt injection.",
+			description: "Record a friction report (papercut) for a skill, tool, or Deckhand into Recall-only memory/papercuts/<target_kind>.md (never auto-loaded) for Atlas Cases and Loop v4 Fixes. Rejects secrets and prompt injection.",
 			promptSnippet: "Report a skill, tool, or Deckhand papercut (Recall-only)",
 			parameters: Type.Object({
 				target_kind: Type.Union([Type.Literal("skill"), Type.Literal("tool"), Type.Literal("deckhand")], { description: "Target category: skill, tool, or deckhand" }),

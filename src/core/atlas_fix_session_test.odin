@@ -69,7 +69,7 @@ fix_setup :: proc(t: ^testing.T) -> Fix_Env {
 	state.settings.atlas_learns = true
 	memory_sync_reset()
 	ledger_reset(data_dir)
-	review_loop_reset(data_dir)
+	atlas_runner_reset(data_dir)
 	pending_proposals_reset_cache_for_test()
 	atlas_cases_reset_for_test()
 	append(&state.projects, Project{id = 3, cwd = e.proj_a, label = "deckhand", group = .Projects})
@@ -91,7 +91,7 @@ fix_teardown :: proc(e: Fix_Env) {
 	for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)
 	delete(state.pending_confirmations)
 	for s in state.open_sessions do for tab in s.tabs do drop_term(tab.id)
-	review_loop_reset("")
+	atlas_runner_reset("")
 	ledger_reset("")
 	memory_sync_reset()
 	pending_proposals_reset_cache_for_test()

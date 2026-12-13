@@ -1390,29 +1390,7 @@ cases_findings_rules_settings_and_layout_contracts :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(uac_render(), row.want), row.want)
 	}
 
-	// 4. Auto-investigate setting follows core state without optimistic flip.
-	s := core.setting_by_id("atlas_auto_investigate")
-	testing.expect(t, s != nil && s.label == "Auto-investigate")
-	saved_cur := state.current_session
-	state.current_session = 0
-	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
-	state.home_open = true
-	settings_page_open(.Atlas)
-	_ = ui_layout(1600, 2400)
-	find_sw :: proc() -> int {for it, k in spage.items do if it.do_ == .Toggle_Setting && it.action == "atlas_auto_investigate" do return k; return -1}
-	sw_idx := find_sw()
-	if !testing.expect(t, sw_idx >= 0, "atlas_auto_investigate switch") do return
-	settings_page_click(sw_idx)
-	_, q := uac_cmd(env, "set_atlas_auto_investigate")
-	testing.expect(t, strings.contains(q, `"on":true`) && !state.settings.atlas_auto_investigate)
-	state.settings.atlas_auto_investigate = true; _ = ui_layout(1600, 2400)
-	settings_page_click(find_sw())
-	_, q = uac_cmd(env, "set_atlas_auto_investigate")
-	testing.expect(t, strings.contains(q, `"on":false`))
-	settings_page_off()
-	state.current_session = saved_cur
-
-	// 5. Inbox rule decisions (#550): Approve/Reject x {replace, insert, reorder, identical} geometry guard + ID completion.
+	// 4. Inbox rule decisions (#550): Approve/Reject x {replace, insert, reorder, identical} geometry guard + ID completion.
 	A :: `{"id":"rulep_a","status":"pending","why":"First"}`
 	B :: `{"id":"rulep_b","status":"pending","why":"Second"}`
 	click_pt :: proc(pt: [2]f32) {e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = pt.x, mouse_y = pt.y}; event(&e); e.type = .MOUSE_UP; event(&e)}

@@ -131,10 +131,9 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 
 	prev_test_now := sync.atomic_load(&atlas_problems_test_now_s)
 	memory_sync_reset()
-	review_loop_reset(root)
+	atlas_runner_reset(root)
 	atlas_cases_reset_for_test()
 	pending_proposals_reset_cache_for_test()
-	atlas_auto_investigate_reset_for_test()
 	atlas_health_reset()
 	skills_snapshot_reset_for_test()
 	inv_clear_events()
@@ -204,13 +203,12 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 		inv_fix_before_use = nil
 		inv_fix_write_db = nil
 		when ODIN_TEST { investigate_scripted = false }
-		review_shutdown()
+		atlas_runner_shutdown()
 		memory_sync_reset()
 		if fx.db != nil do sq.close(fx.db)
 		inv_clear_events()
 		atlas_cases_reset_for_test()
 		pending_proposals_reset_cache_for_test()
-		atlas_auto_investigate_reset_for_test()
 		atlas_health_reset()
 		skills_snapshot_reset_for_test()
 		window.test_event = fx.prev_events
@@ -230,7 +228,7 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 		for pr in state.projects { delete(pr.cwd, heap); delete(pr.label, heap) }
 		delete(state.projects)
 		state.projects = fx.prev_projects
-		review_loop_reset("")
+		atlas_runner_reset("")
 		investigator_run_timeout = fx.prev_timeout
 		sync.atomic_store(&atlas_problems_test_now_s, fx.prev_test_now)
 		delete(fx.root, heap); delete(fx.notes_dir, heap); delete(fx.mem_dir, heap)
@@ -729,7 +727,7 @@ atlas_investigate_pack_redaction_metamorphic_and_budget :: proc(t: ^testing.T) {
 	for flag in ([]string{"--no-session", "--mode\njson", "--no-tools", "--no-mcp", "--exclude-tools\nmcp__*", "--model\ntest/frontier-model", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes"}) {
 		testing.expectf(t, strings.contains(argv_s, flag), "argv missing %q: %s", flag, argv_s)
 	}
-	text_argv := review_build_pi_argv("pi", Review_Job_Spec{model = "a/b"}, json_mode = false)
+	text_argv := review_build_pi_argv("pi", "a/b", json_mode = false)
 	for flag in ([]string{"--no-extensions", "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-themes"}) {
 		found_f := false
 		for a in text_argv do if a == flag do found_f = true
@@ -754,7 +752,7 @@ atlas_investigate_pack_redaction_metamorphic_and_budget :: proc(t: ^testing.T) {
 	testing.expect_value(t, dir_cnt, 20)
 	testing.expect(t, !os.exists(fmt.tprintf("%s/20260101T000000Z-000001", runs_base)), "oldest run dir pruned")
 
-	// Artifacts & budget exclusion (review budget and try_reserve_path ignore kind=investigate).
+	// Artifacts & budget exclusion (review budget ignores kind=investigate).
 	fmd_b, _ := os.read_entire_file(fmt.tprintf("%s/finding.md", run_dir), context.temp_allocator)
 	fmd := string(fmd_b)
 	testing.expect(t, strings.contains(fmd, "1200 in / 350 out (1550 total; est. cost $0.0123)") && strings.contains(fmd, "Citations verified:** 1 of 2") && strings.contains(fmd, "Nothing was changed and nothing can be applied from this page.") && !strings.contains(fmd, secret_in), "finding.md footer & redaction")
@@ -764,11 +762,9 @@ atlas_investigate_pack_redaction_metamorphic_and_budget :: proc(t: ^testing.T) {
 	used_rev, _ := review_budget_used_24h()
 	testing.expect_value(t, used_rev, 0)
 	testing.expect_value(t, review_budget_sessions_24h(), 0)
-	room_ok, _, _, _ := review_budget_has_room(1000)
-	testing.expect(t, room_ok, "review budget unaffected")
 	_, _ = review_budget_record_kind_path(bpath, 900_000, prob_id, "investigate")
-	ok_res, err_res := review_budget_try_reserve_path(bpath, 50_000, 1_000, "sess-rev-1")
-	testing.expectf(t, ok_res, "try_reserve excludes investigate: %s", err_res)
+	used_rev_after, _ := review_budget_used_24h()
+	testing.expect_value(t, used_rev_after, 0)
 
 	// Metamorphic property: unrelated noise sessions in proj_b with a different err_sig do not alter sampled windows or inventory.
 	_, noise_sid1, noise_sid2 := inv_fx_seed_problem(fx, "noise", "bash:unrelated_noise", fx.proj_b, fx.proj_b, now_s, age_days = 1)
@@ -950,13 +946,6 @@ atlas_investigate_stream_caps_lifecycle_and_health :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(ents_after), len(ents_before))
 	hits.joined += 1
 
-	q_before, _, _ := atlas_runner_queue_stats()
-	review_session_record_activity(99001, "pi", fx.proj_a, fmt.tprintf("%s/multi-1.jsonl", fx.proj_a), now = time.now())
-	review_on_session_closed(99001, "pi", fx.proj_a)
-	q_after, _, _ := atlas_runner_queue_stats()
-	testing.expect_value(t, q_after, q_before)
-	testing.expect_value(t, review_last_closed.session_id, "99001")
-
 	// atlas_learns=false kills running pi -> cancelled Finished_Event + honest meta.json + no partial finding.
 	_ = run_command(Set_Atlas_Learns{on = false}, ui)
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "learns=false stops running pi")
@@ -966,7 +955,7 @@ atlas_investigate_stream_caps_lifecycle_and_health :: proc(t: ^testing.T) {
 	state.settings.atlas_learns = true
 	hits.c_learns += 1
 
-	// Pre-spawn review_shutdown() and Set_Learning_Paused{paused=true} (must never spawn pi).
+	// Pre-spawn atlas_runner_shutdown() and Set_Learning_Paused{paused=true} (must never spawn pi).
 	for is_pause in ([]bool{false, true}) {
 		_ = os.remove(started)
 		rid := u64(is_pause ? 6109 : 6108)
@@ -980,7 +969,7 @@ atlas_investigate_stream_caps_lifecycle_and_health :: proc(t: ^testing.T) {
 			testing.expect(t, !os.exists(started), "paused run never spawns pi")
 			hits.c_paused += 1
 		} else {
-			review_shutdown()
+			atlas_runner_shutdown()
 			hits.c_shutdown += 1
 		}
 		investigate_test_before_spawn = nil
@@ -1385,21 +1374,7 @@ atlas_typed_staging_scope_dedup_ownership_and_undo :: proc(t: ^testing.T) {
 	r3 := atlas_stage_typed_fix(Atlas_Typed_Fix{kind = "rule_proposal", target = "global", content = "Prefer widget-cli dry runs.", summary = "Dry runs", refs = refs, session_id = "sess-learn-4", label = "Atlas /learn"})
 	testing.expect(t, r3.outcome == "not_staged" && count_rules() == 2, "identical pending rule refused")
 
-	// 3. /learn unknown turn count keeps bare session ref only.
-	tp := fmt.tprintf("%s/learn-session.jsonl", fx.proj_a)
-	inv_write_pi_transcript(tp, "run it", "./build.sh", "boom")
-	sess := memory_session_id(tp, context.temp_allocator)
-	lrun := fmt.tprintf("%s/learn-run", fx.root); _ = os.make_directory_all(lrun)
-	lr := Review_Async_Run{
-		run_dir = lrun, meta_path = fmt.tprintf("%s/meta.json", lrun), applied_path = fmt.tprintf("%s/applied.json", lrun),
-		session_id = "sess-learn-5", harness = "pi", transcript_real = tp, learn_turn_count = 0,
-		stdout_raw = learn_test_ndjson(`{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:widget_cite_err","content":"Pass --safe when widget-cli exits 3","why":"w","evidence_turns":[{"from_turn":900,"to_turn":905}]}]}`),
-	}
-	testing.expect(t, review_apply_typed_proposals(&lr), "typed payload parses")
-	_, tl := inv_count_pending("triggered_lesson")
-	testing.expect_value(t, tl.mem_refs, sess)
-
-	// 4. Triggered lesson scope & Case ownership (stale scope_key, legacy scope_projects, 2 Cases).
+	// 3. Triggered lesson scope & Case ownership (stale scope_key, legacy scope_projects, 2 Cases).
 	_ = os.remove(pending_proposals_path(context.temp_allocator))
 	pending_proposals_reset_cache_for_test()
 	learn := Atlas_Typed_Fix{
@@ -1525,133 +1500,7 @@ atlas_typed_staging_scope_dedup_ownership_and_undo :: proc(t: ^testing.T) {
 	testing.expect_value(t, orders_checked, 2)
 }
 
-// ---- 8. Opt-in auto-investigation: eligibility matrix, budget, join-promotion, no-evidence & cooldown ----
-
-@(test)
-atlas_auto_investigate_eligibility_budget_and_lifecycle :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	fx := inv_fx_setup(t, "auto", with_db = true)
-	if fx.db == nil do return
-	ui := Caller{kind = .UI}
-	now := time.now()._nsec / 1_000_000_000
-
-	inv_fx_set_pi_ndjson(fx, "auto", inv_ndjson_msg(inv_finding_fenced("benign", "Expected", "Probe", "high")))
-	pc := "case_pc_0123456789ab"
-	_ = inv_fx_seed_papercut(fx, pc, 0)
-
-	// 1. Default off, .User_Here switch & persistence.
-	fresh: Settings
-	testing.expect(t, !fresh.atlas_auto_investigate, "default off")
-	_, ok0, why0 := atlas_auto_investigate_pick(now)
-	testing.expect(t, !ok0 && strings.contains(why0, "off") && atlas_auto_investigate_tick(now, force = true) == "", "off refuses")
-	testing.expect(t, !run_command(Set_Atlas_Auto_Investigate{on = true}, Caller{kind = .Control}).ok && !run_command(Set_Atlas_Auto_Investigate{on = true}, Caller{kind = .UI, web = true}).ok && !state.settings.atlas_auto_investigate, "non-local callers refused without mutation")
-	testing.expect(t, run_command(Set_Atlas_Auto_Investigate{on = true}, ui).ok && state.settings.atlas_auto_investigate && strings.contains(workspace_json(), `"atlas_auto_investigate":true`), "local UI enables & persists")
-
-	// 2. Launch condition refusals: paused, Harness Health pause, low daily budget headroom.
-	state.settings.learning_paused = true
-	_, ok1, why1 := atlas_auto_investigate_pick(now)
-	testing.expect(t, !ok1 && strings.contains(why1, "learning"), "paused learning refuses")
-	state.settings.learning_paused = false
-
-	atlas_health_record_outcome(investigator_effective_model(), "failed", `{"type":"error","status":401,"errorCode":"authentication_error","message":"bad key"}`, "")
-	_, ok2, why2 := atlas_auto_investigate_pick(now)
-	testing.expect(t, atlas_health_is_paused_for(investigator_effective_model()) && !ok2 && strings.contains(why2, "Harness Health"), "Harness Health pause refuses")
-	atlas_health_reset()
-
-	state.settings.review_daily_token_budget = ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS / 2
-	_, ok3, why3 := atlas_auto_investigate_pick(now)
-	testing.expect(t, !ok3 && strings.contains(why3, "budget"), "low budget headroom refuses")
-	state.settings.review_daily_token_budget = 0
-
-	// 3. Exhaustive eligibility matrix (3 accepted, 10 rejected, plus muted Case).
-	elig_ok, elig_no := 0, 0
-	for tc in ([]struct { cs: Atlas_Case, want: bool }{
-		{{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 10}, true},
-		{{case_id = "case_tool_aaaaaaaaaaaa", source_kind = "tool_problem", severity_tier = ATLAS_CASE_TIER_BREAKAGE, status = "observed", updated_ts = 10}, true},
-		{{case_id = "case_pc_bbbbbbbbbbbb", source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 99, last_seen_ts = 60, last_investigated_ts = 50}, true},
-		{{case_id = "case_pc_bbbbbbbbbbbb", source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 99, last_seen_ts = 10, last_investigated_ts = 50}, false},
-		{{case_id = "case_pc_bbbbbbbbbbbb", source_kind = "papercut", core_stamped = false, severity_tier = 2, status = "observed", updated_ts = 10}, false},
-		{{case_id = "case_pc_cccccccccccc", source_kind = "papercut", core_stamped = true, unverified_source = true, severity_tier = 2, status = "observed", updated_ts = 10}, false},
-		{{case_id = "case_corr_dddddddddddd", source_kind = "recurring_correction", severity_tier = 2, status = "observed", updated_ts = 10}, false},
-		{{case_id = "case_tool_eeeeeeeeeeee", source_kind = "tool_problem", severity_tier = 2, status = "observed", updated_ts = 10}, false},
-		{{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "change_ready", updated_ts = 10}, false},
-		{{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "applied", updated_ts = 10}, false},
-		{{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "investigating", updated_ts = 10}, false},
-		{{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "resolved", updated_ts = 10}, false},
-		{{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 10, last_investigated_ts = 10}, false},
-	}) {
-		got := atlas_auto_investigate_case_eligible(tc.cs)
-		testing.expectf(t, got == tc.want, "eligible %s %s tier=%d status=%s: got %v want %v", tc.cs.case_id, tc.cs.source_kind, tc.cs.severity_tier, tc.cs.status, got, tc.want)
-		if got do elig_ok += 1; else do elig_no += 1
-	}
-	testing.expect(t, elig_ok == 3 && elig_no == 10, "sometimes: eligibility matrix covered both sides")
-
-	// 4. Higher-priority tier-1 Case with no readable evidence consumes 0 auto budget, marks itself investigated, and yields pick to Case B.
-	refs_missing := make([dynamic]string, 0, 1, context.temp_allocator)
-	append(&refs_missing, "sess_00000000deadbee1#1-2")
-	noev_cid := "case_tool_eeeeeeeeeee4"
-	_, _, _ = atlas_cases_upsert(Atlas_Case{case_id = noev_cid, source_kind = "tool_problem", severity_tier = ATLAS_CASE_TIER_BREAKAGE, status = "observed", title = "breakage no evidence", evidence_refs = refs_missing})
-	testing.expect_value(t, atlas_auto_investigate_tick(now, force = true), noev_cid)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "no-evidence auto run finishes")
-	ca, _, _ := atlas_cases_get(noev_cid)
-	testing.expect(t, ca.last_investigated_ts > 0 && ca.status == "observed" && review_budget_auto_investigations_24h(review_budget_path()) == 0, "no-evidence Case marked investigated with 0 auto budget spent")
-
-	// 5. Next tick picks pc (priority 3), blocks second launch same day, persists 24h cap across reset, and muted Case is rejected.
-	sync.atomic_store(&inv_hook_ready, false); sync.atomic_store(&inv_hook_release, false)
-	investigate_test_before_spawn = inv_hold_before_spawn
-	testing.expect_value(t, atlas_auto_investigate_tick(now + 1, force = true), pc)
-	dl := time.tick_now()
-	for !sync.atomic_load(&inv_hook_ready) && time.tick_since(dl) < 10 * time.Second do time.sleep(5 * time.Millisecond)
-	testing.expect(t, sync.atomic_load(&inv_hook_ready), "auto run held before spawn")
-	c_mid, _, _ := atlas_cases_get(pc)
-	testing.expect(t, c_mid.status == "investigating" && atlas_auto_investigate_tick(now + 1, force = true) == "", "investigating & no second launch same day")
-	inv_fx_release(t)
-	c_after, _, _ := atlas_cases_get(pc)
-	testing.expect(t, c_after.last_verdict == "benign" && pending_proposals_refresh() == 0 && review_budget_auto_investigations_24h(review_budget_path()) == 1, "auto run recorded 1/day budget & 0 cards")
-	atlas_auto_investigate_reset_for_test()
-	_, ok5, why5 := atlas_auto_investigate_pick(now + 1)
-	testing.expect(t, !ok5 && strings.contains(why5, "24h"), "persisted 24h cap survives reset")
-	_, _, merr := rejection_mute_case(pc, "build script papercut", "noise", 2, 0)
-	testing.expect(t, merr == "" && !atlas_auto_investigate_case_eligible(Atlas_Case{case_id = pc, source_kind = "papercut", core_stamped = true, severity_tier = 2, status = "observed", updated_ts = 99}), "muted Case ineligible")
-
-	// 6. Fresh budget: on-demand request joins queued auto run -> promotes past auto headroom gate (0 auto budget spent).
-	_ = os.remove(review_budget_path(context.temp_allocator))
-	atlas_auto_investigate_reset_for_test()
-	_ = run_command(Atlas_Case_Resolve{case_id = pc}, ui)
-	cid_j := "case_pc_dddddddddddd"
-	_ = inv_fx_seed_papercut(fx, cid_j, 3)
-	occ := atlas_runner_occupy_for_test("test:occupant", .Learn)
-	if !testing.expect(t, occ != nil, "occupant") do return
-	testing.expect_value(t, atlas_auto_investigate_tick(now + 2, force = true), cid_j)
-	j := run_command(Atlas_Investigate{case_id = cid_j}, ui, request_id = 9601)
-	testing.expect(t, j.ok && j.pending, "on-demand joins queued auto run")
-	state.settings.review_daily_token_budget = ATLAS_AUTO_INVESTIGATE_HEADROOM_TOKENS / 2
-	atlas_runner_release_for_test(occ)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "promoted run finishes")
-	fin_j, got_j := inv_find_fin(9601)
-	testing.expect(t, got_j && fin_j.result.ok && review_budget_auto_investigations_24h(review_budget_path()) == 0, "promoted run bypasses auto budget gate")
-	state.settings.review_daily_token_budget = 0
-	_ = run_command(Atlas_Case_Resolve{case_id = cid_j}, ui)
-
-	// 7. User joins queued auto run and cancels -> once-a-day guard stays AND Case cools down for 24h even after guard release.
-	atlas_auto_investigate_reset_for_test()
-	cid_c := "case_pc_eeeeeeeeeee2"
-	_ = inv_fx_seed_papercut(fx, cid_c, 4)
-	occ2 := atlas_runner_occupy_for_test("test:occupant", .Learn)
-	if !testing.expect(t, occ2 != nil, "occupant 2") do return
-	testing.expect_value(t, atlas_auto_investigate_tick(now + 3, force = true), cid_c)
-	jc := run_command(Atlas_Investigate{case_id = cid_c}, ui, request_id = 9801)
-	testing.expect(t, jc.ok && jc.pending && atlas_runner_cancel_request(9801, false), "user joins & cancels")
-	atlas_runner_release_for_test(occ2)
-	testing.expect(t, review_wait_for_idle(20 * time.Second), "cancelled auto run idle")
-	testing.expect_value(t, atlas_auto_investigate_tick(now + 600, force = true), "")
-	atlas_auto_investigate_release_guard()
-	_, ok_cool, _ := atlas_auto_investigate_pick(now + 600)
-	_, ok_after, why_after := atlas_auto_investigate_pick(now + 25 * 3600)
-	testing.expectf(t, !ok_cool && ok_after, "Case cools down for 24h then recovers: %s", why_after)
-}
-
-// ---- 9. Tracked vs ordinary/automatic investigation separation (#557 ai-19 & #579 Findings) ----
+// ---- 8. Tracked vs ordinary investigation separation (#557 ai-19 & #579 Findings) ----
 
 @(test)
 atlas_investigate_detector_scope :: proc(t: ^testing.T) {
@@ -1683,7 +1532,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	testing.cleanup(t, proc(p: rawptr) {
 		context.allocator = runtime.heap_allocator()
 		ex := (^Det_Extra)(p)
-		review_shutdown()
+		atlas_runner_shutdown()
 		if ex.has_win { core_detach_window(); cw.sock_destroy(&ex.win) }
 		if ex.has_sessions {
 			for &s in state.open_sessions do delete(s.tabs)
@@ -1974,7 +1823,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_runner_cancel_request(cancelled, false) && sync.atomic_load(&r.stop_requested))
 	_, shared_cancel := inv_find_fin(cancelled)
 	testing.expect(t, !shared_cancel)
-	review_shutdown()
+	atlas_runner_shutdown()
 
 	// Last-use race gate at spawn & delivery phases.
 	inv_fix_write_db = db
@@ -1992,7 +1841,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 		}
 		if phase == "spawn" {
 			testing.expect(t, !investigate_worker_prepare(r) && !r.runner_spawned)
-			review_shutdown()
+			atlas_runner_shutdown()
 		} else {
 			late := finish(t, &ex.win, r)
 			testing.expect(t, !late.ok && late.data == "", "stale success delivered")
@@ -2021,7 +1870,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	r = review_current_run
 	testing.expect(t, r != nil && !investigate_worker_prepare(r) && len(r.investigate_ctx.sent_windows) == 0)
 	if !testing.expect(t, os.rename(fx.db_path, alt.db_path) == nil && os.rename(backup, fx.db_path) == nil) do return
-	review_shutdown()
+	atlas_runner_shutdown()
 
 	ordinary := run_command(Atlas_Investigate{case_id = cid}, {kind = .UI}, 501)
 	if !testing.expectf(t, ordinary.ok && ordinary.pending && review_current_run != nil, "ordinary: %s", ordinary.error) do return
@@ -2030,7 +1879,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	testing.expect_value(t, atlas_investigate_context_check(r.investigate_ctx, pre_harvest = true), "")
 	prompt, _, _ := memory_read_text_nofollow(r.prompt_path, context.temp_allocator)
 	testing.expect(t, r.investigate_ctx.scope.all_accounts && strings.contains(prompt, "count: 3") && strings.contains(send(&ex.win, same), `"ok":false`) && len(r.waiters) == 1)
-	review_shutdown()
+	atlas_runner_shutdown()
 
 	inv_insert_tc(db, other, now * 1000, key, "build", 1)
 	capture = refresh(t, fx.db_path, 2)
@@ -2049,7 +1898,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	if !testing.expect(t, r != nil && atlas_investigate_context_check(r.investigate_ctx, pre_harvest = true) == "" && investigate_worker_prepare(r)) do return
 	prompt, _, _ = memory_read_text_nofollow(r.prompt_path, context.temp_allocator)
 	testing.expect(t, r.investigate_ctx.scope.all_accounts && strings.contains(prompt, "count: 4") && strings.contains(send(&ex.win, fix), `"ok":false`))
-	review_shutdown()
+	atlas_runner_shutdown()
 
 	// Tool substitution, two-WAL-commit same-bytes, mixed/incomplete denominator suppression, and 6 mid-run invalidation trials.
 	capture = refresh(t, fx.db_path, 3); _ = send(&ex.win, watch)
@@ -2062,7 +1911,7 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	testing.expect(t, before == after && !finish(t, &ex.win, r).ok && strings.contains(send(&ex.win, watch), `"observed_opportunities":4`) && strings.contains(send(&ex.win, fix), `"ok":false`))
 	fix = window_msg_case_fix("trial", cid, 9, capture)
 	testing.expect(t, strings.contains(send(&ex.win, fix), `"pending":true`) && review_current_run != nil && !investigate_worker_prepare(review_current_run))
-	review_shutdown()
+	atlas_runner_shutdown()
 
 	testing.expect_value(t, sq.exec(db, `UPDATE tool_calls SET tool_id=(SELECT id FROM tool_strings WHERE val='bash') WHERE is_error=1`), "")
 	capture = refresh(t, fx.db_path, 100); _ = send(&ex.win, watch)
@@ -2152,18 +2001,9 @@ atlas_investigate_detector_scope :: proc(t: ^testing.T) {
 	if !testing.expect(t, r != nil && len(r.investigate_ctx.case_snap.evidence_refs) > 0) do return
 	inv_write_pi_transcript(fmt.tprintf("%s/source-0.jsonl", root), "changed after capture", "test", "error")
 	testing.expect(t, !investigate_worker_prepare(r) && len(r.investigate_ctx.sent_windows) == 0)
-	review_shutdown(); atlas_cases_reset_for_test()
+	atlas_runner_shutdown(); atlas_cases_reset_for_test()
 	testing.expect(t, !strings.contains(send(&ex.win, watch), "observed_opportunities") && strings.contains(send(&ex.win, fix), `"ok":false`))
 
-	broken :: "tool_use_error:no_such_tool:build"
-	testing.expect_value(t, sq.exec(db, fmt.tprintf("UPDATE tool_strings SET val='%s' WHERE val='%s'", broken, key)), "")
-	_ = refresh(t, fx.db_path, 17)
-	state.settings.atlas_auto_investigate, state.settings.review_daily_token_budget = true, 250_000
-	picked := atlas_auto_investigate_tick(now)
-	if !testing.expect(t, picked == atlas_case_make_id("err", {"recurring_failure", broken}) && review_current_run != nil) do return
-	auto := review_current_run.investigate_ctx
-	testing.expect_value(t, atlas_investigate_context_check(auto, pre_harvest = true), "")
-	testing.expect(t, auto.was_auto && auto.scope.all_accounts && auto.fix == {} && auto.case_snap.fix.policy == 0)
 	testing.expect(t, inelig_hits == 4 && admit_inval_hits == 12 && mid_inval_hits == 6, "sometimes: all detector-scope invalidation matrices executed")
 }
 

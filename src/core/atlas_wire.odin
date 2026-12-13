@@ -1128,50 +1128,6 @@ Atlas_Wire_Drift_Subagent_Issue :: struct {
 	message:  string `json:"message"`,
 }
 
-// ---- review_run (Review_Run) ----
-
-Atlas_Wire_Review_Run :: struct {
-	launched:        bool                          `json:"launched"`,
-	dry_run:         bool                          `json:"dry_run"`,
-	skipped:         bool                          `json:"skipped"`,
-	signal_count:    int                           `json:"signal_count"`,
-	tokens_used:     int                           `json:"tokens_used"`,
-	busy:            bool                          `json:"busy"`,                  // always false: a busy slot queues the run (Harness v3 PR 4)
-	queued:          bool                          `json:"queued,omitempty"`,      // only for an async run handed to the queue
-	position:        int                           `json:"position,omitempty"`,    // 0 = running now
-	skip_reason:     string                        `json:"skip_reason,omitempty"`,
-	job_spec:        Atlas_Wire_Review_Job_Spec    `json:"job_spec,omitempty"`,    // absent when skipped
-	budget:          Atlas_Wire_Review_Run_Budget  `json:"budget"`,
-	circuit_breaker: Atlas_Wire_Review_Run_Circuit `json:"circuit_breaker"`,
-}
-
-Atlas_Wire_Review_Run_Budget :: struct {
-	used_24h:    int `json:"used_24h"`,
-	daily_limit: int `json:"daily_limit"`,
-	remaining:   int `json:"remaining"`,
-}
-
-Atlas_Wire_Review_Job_Spec :: struct {
-	model:            string `json:"model"`,
-	allowed_tools:    string `json:"allowed_tools"`,
-	no_shell:         bool   `json:"no_shell"`,
-	no_network:       bool   `json:"no_network"`,
-	estimated_tokens: int    `json:"estimated_tokens"`,
-	prompt_file:      string `json:"prompt_file"`,
-	digest:           string `json:"digest"`,
-}
-
-Atlas_Wire_Review_Run_Circuit :: struct {
-	tripped:             bool   `json:"tripped"`,
-	total_agent_changes: int    `json:"total_agent_changes"`,
-	reverted_changes:    int    `json:"reverted_changes"`,
-	undo_rate:           f64    `json:"undo_rate"`,
-	decided_proposals:   int    `json:"decided_proposals"`,
-	dismissed_proposals: int    `json:"dismissed_proposals"`,
-	dismissal_rate:      f64    `json:"dismissal_rate"`,      // 0..1
-	reason:              string `json:"reason,omitempty"`,
-}
-
 // ---- synthesis_run (Synthesis_Run, not dry_run) ----
 
 // Retired: synthesis_run always refuses and no client calls it; the struct

@@ -38,7 +38,7 @@ ui_data_setup :: proc() -> Ui_Data_Env {
 	state.settings.atlas_learns = true
 	memory_sync_reset()
 	ledger_reset(data)
-	review_loop_reset(data)
+	atlas_runner_reset(data)
 	pending_proposals_reset_cache_for_test()
 	atlas_cases_reset_for_test()
 	return e
@@ -46,7 +46,7 @@ ui_data_setup :: proc() -> Ui_Data_Env {
 
 @(private = "file")
 ui_data_teardown :: proc(e: Ui_Data_Env) {
-	review_loop_reset("")
+	atlas_runner_reset("")
 	ledger_reset("")
 	memory_sync_reset()
 	pending_proposals_reset_cache_for_test()

@@ -3465,9 +3465,18 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	done := make([dynamic]Ledger_Member, context.temp_allocator)
 	skipped := make([dynamic]string, context.temp_allocator)
 	defer {
-		for m in done do if m.entry.kind == .Memory {
-			memory_snapshot_invalidate()
-			_ = memory_sync_bump_gen()
+		check_review_cb := false
+		for m in done {
+			if m.entry.kind == .Memory {
+				memory_snapshot_invalidate()
+				_ = memory_sync_bump_gen()
+			}
+			if m.op != .Repair && (m.entry.kind == .Memory || m.entry.kind == .Skill || m.entry.kind == .Policy) {
+				check_review_cb = true
+			}
+		}
+		if check_review_cb {
+			_ = review_check_circuit_breaker(apply_pause = true)
 		}
 	}
 	// Domain exclusion precedes the ledger writer. Keep skill publication

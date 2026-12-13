@@ -1,8 +1,7 @@
 // Atlas › Activity & Audit (the window's src/ui_atlas_history.odin), as a browser may use it:
-//   1. Live Safety Meters & Emergency Controls (atlas_overview): the 24h review token budget, the
-//      7-day undo (or Inbox dismiss) rate, Pause Learning / Pause Mods. Resuming is the local
-//      user's only (the core refuses a browser); the settings themselves are in Settings › Atlas &
-//      Learning.
+//   1. Live Safety Meters & Emergency Controls (atlas_overview): the 7-day undo (or Inbox dismiss)
+//      rate, Pause Learning / Pause Mods. Resuming is the local user's only (the core refuses a
+//      browser); the settings themselves are in Settings › Atlas & Learning.
 //   2. Change Log (ledger_list, by kind), Check Integrity and one change's Undo. Undo since… (bulk
 //      rollback) is this Mac's user's only: the core refuses ledger_undo since_ts from a browser.
 //   3. Adopted Native Files & Skills and Dismissed Suggestions: read-only here (adoption_restore and
@@ -31,12 +30,6 @@ export const LEDGER_KINDS: ReadonlyArray<readonly [string, string]> = [
   ["policy", "policy"],
   ["mod", "mod"],
 ];
-
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  return String(Math.round(n));
-}
 
 function Meter({ frac, level }: { frac: number; level: "ok" | "warn" | "over" }) {
   return (
@@ -127,10 +120,6 @@ export function AtlasActivityPanel() {
   const mc = overview?.mod_circuit;
   const learningPaused = !!s.learning_paused || !!rc?.tripped;
   const modsPaused = !!s.mods_paused || !!mc?.tripped;
-  const bud = overview?.review_budget;
-  const limit = bud && bud.daily_limit > 0 ? bud.daily_limit : 50_000;
-  const used = bud?.used_24h ?? 0;
-  const budFrac = used / Math.max(limit, 1);
   const worstUndo = Math.max(rc?.undo_rate ?? 0, mc?.undo_rate ?? 0);
   const undoTripped = (!!rc && rc.total_agent_changes >= 5 && rc.undo_rate > 0.3) || !!mc?.tripped || (!!rc?.tripped && !rc.dismiss_tripped);
   const undoPct = Math.round(worstUndo * 100);
@@ -151,18 +140,8 @@ export function AtlasActivityPanel() {
               <div class="atlas-card-row">
                 <h3>Live Safety Meters &amp; Emergency Controls</h3>
               </div>
-              <p class="muted small">Learning toggles, review &amp; investigator models, safety dials and budgets are in Settings › Atlas &amp; Learning at your Mac.</p>
+              <p class="muted small">Learning toggles, Atlas &amp; investigator models, safety dials and retention are in Settings › Atlas &amp; Learning at your Mac.</p>
               {overview?.review_provider_error ? <div class="small atlas-warn-line">{overview.review_provider_error}</div> : null}
-              <div class="atlas-meter">
-                <div class="atlas-card-row">
-                  <span class="small">24h Review Token Budget</span>
-                  <span class="spacer" />
-                  <span class="muted small">
-                    {fmtTokens(used)} / {fmtTokens(limit)} tokens ({fmtTokens(bud?.remaining ?? limit)} left)
-                  </span>
-                </div>
-                <Meter frac={budFrac} level={budFrac >= 0.9 ? "warn" : "ok"} />
-              </div>
               {rc?.dismiss_tripped && !undoTripped ? (
                 <div class="atlas-meter">
                   <div class="atlas-card-row">

@@ -21,7 +21,6 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -243,6 +242,37 @@ Curator_Report :: struct {
 	apply_archival: bool `cmd:"omit"`,
 }
 CURATOR_REPORT_RETIRED :: "curator report was retired; use Loop v4 Fixes"
+// Removed (end-of-session review /learn, Loop v4 retirement): kept on the grow-only wire, always refused.
+Review_Digest :: struct {
+	session_id:      string `cmd:"omit"`,
+	harness:         string `cmd:"omit"`,
+	project:         string `cmd:"omit"`,
+	transcript_path: string `cmd:"omit,red=path"`,
+}
+Review_Run :: struct {
+	session_id:      string `cmd:"omit"`,
+	harness:         string `cmd:"omit"`,
+	project:         string `cmd:"omit"`,
+	transcript_path: string `cmd:"omit,red=path"`,
+	dry_run:         bool   `cmd:"omit"`,
+}
+REVIEW_RETIRED :: "session review (/learn) was retired; use Loop v4 Fixes"
+// Removed (SQL session_clusters, Loop v4 retirement): kept on the grow-only wire, always refused.
+Session_Clusters :: struct {
+	days:        int `cmd:"omit,nonneg,max=365"`,
+	min_support: int `cmd:"omit,nonneg,max=100"`,
+}
+SESSION_CLUSTERS_RETIRED :: "session_clusters was retired; use Loop v4 Findings"
+// Legacy settings commands kept on the grow-only wire so persisted workspace.json files replay cleanly.
+Set_Review_Enabled :: struct {
+	on: bool,
+}
+Set_Review_Budget :: struct {
+	tokens: int `cmd:"nonneg,max=10000000"`,
+}
+Set_Atlas_Auto_Investigate :: struct {
+	on: bool,
+}
 // The default Claude Code flags for the tabs the user starts (user-only; claude_with_defaults), or
 // with harness .Codex (wire: harness "codex") Codex's (codex_with_defaults).
 Set_Claude_Default_Flags :: struct {
@@ -916,7 +946,7 @@ Command :: union {
 	Set_Mods_Enabled,
 	Set_Learning_Paused,
 	Set_Mods_Paused,
-	// Atlas A3 end-of-session review loop & papercuts (review_loop.odin; #192 A3)
+	// Papercuts & retired Atlas review/auto-investigate settings (papercuts.odin; review_digest/review_run retired)
 	Papercut_Report,
 	Papercut_List,
 	Review_Digest,
@@ -948,7 +978,7 @@ Command :: union {
 	Skills_Adopt_All,
 	Skills_Trust_All,
 	Skill_Remove,
-	// Self-Improving Harness v2 Slice 2: SQL clustering, code-enforced rejections, pending inbox (session_clusters.odin, rejections.odin, pending_proposals.odin)
+	// Self-Improving Harness v2 Slice 2: code-enforced rejections & pending inbox (rejections.odin, pending_proposals.odin; session_clusters retired)
 	Session_Clusters,
 	Rejection_List,
 	Rejection_Restore,
@@ -2024,15 +2054,25 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Papercut_List:
 		return papercut_list_apply(c, caller)
 	case Review_Digest:
-		return review_digest_apply(c, caller)
+		return fail(REVIEW_RETIRED), false
 	case Review_Run:
-		return review_run_apply(c, caller)
+		return fail(REVIEW_RETIRED), false
 	case Set_Review_Enabled:
-		return apply_set_review_enabled(c)
+		want_disabled := !c.on
+		if state.settings.review_disabled == want_disabled do return {ok = true}, false
+		state.settings.review_disabled = want_disabled
+		return {ok = true}, true
 	case Set_Review_Budget:
-		return apply_set_review_budget(c)
+		if c.tokens < 0 || c.tokens > REVIEW_DAILY_TOKEN_BUDGET_MAX {
+			return fail("tokens must be between 0 and 10000000"), false
+		}
+		if state.settings.review_daily_token_budget == c.tokens do return {ok = true}, false
+		state.settings.review_daily_token_budget = c.tokens
+		return {ok = true}, true
 	case Set_Atlas_Auto_Investigate:
-		return apply_set_atlas_auto_investigate(c)
+		if state.settings.atlas_auto_investigate == c.on do return {ok = true}, false
+		state.settings.atlas_auto_investigate = c.on
+		return {ok = true}, true
 	case Set_Atlas_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
@@ -2043,7 +2083,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			state.settings.atlas_model = strings.clone(model)
 			delete(state.settings.review_model)
 			state.settings.review_model = strings.clone(model)
-			pi_provider_clear_review_error()
+			if strings.trim_space(state.settings.investigator_model) == "" do pi_provider_clear_review_error()
 			if old_model != "" do atlas_health_clear_for_model(old_model)
 			if model != "" do atlas_health_clear_for_model(model)
 		}
@@ -2059,7 +2099,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			state.settings.atlas_model = strings.clone(model)
 			delete(state.settings.review_model)
 			state.settings.review_model = strings.clone(model)
-			pi_provider_clear_review_error()
+			if strings.trim_space(state.settings.investigator_model) == "" do pi_provider_clear_review_error()
 			if old_model != "" do atlas_health_clear_for_model(old_model)
 			if model != "" do atlas_health_clear_for_model(model)
 		}
@@ -2068,13 +2108,15 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Investigator_Model:
 		model := strings.trim_space(c.model)
 		if model != "" && !agent_model_valid(model) do return fail(`model must be "provider/id" (optionally ":thinking")`), false
-		old_model := strings.clone(state.settings.investigator_model, context.temp_allocator)
+		old_model := strings.clone(investigator_effective_model(), context.temp_allocator)
 		changed := model != state.settings.investigator_model
 		if changed {
 			delete(state.settings.investigator_model)
 			state.settings.investigator_model = strings.clone(model)
+			pi_provider_clear_review_error()
 			if old_model != "" do atlas_health_clear_for_model(old_model)
 			if model != "" do atlas_health_clear_for_model(model)
+			if eff := investigator_effective_model(); eff != "" do atlas_health_clear_for_model(eff)
 		}
 		atlas_live_state_sync()
 		return {ok = true}, changed
@@ -2180,7 +2222,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Atlas_Health_Retry:
 		return atlas_health_retry_apply(c, caller)
 	case Session_Clusters:
-		return session_clusters_apply(c, caller)
+		return fail(SESSION_CLUSTERS_RETIRED), false
 	case Rejection_List:
 		return rejection_list_apply(c, caller)
 	case Rejection_Restore:
@@ -3414,8 +3456,6 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 	closed_project := s.project_id
 	closed_harness := event_session_harness(s)
 	closed_is_chat := open_session_is_chat(s)
-	closed_cwd := strings.clone(s.cwd, context.temp_allocator)
-	closed_clean_eligible := review_session_is_clean_eligible(s)
 	user_here := caller.kind == .UI && memory_is_local_user(caller)
 	for &tab in s.tabs {
 		claude_tab_gone(&tab)
@@ -3471,7 +3511,6 @@ close_session :: proc(id: u64, caller: Caller, reason := "") {
 		}
 	}
 	emit_session_closed(id, closed_project, closed_harness, closed_is_chat, reason)
-	review_on_session_closed(id, closed_harness, closed_cwd, closed_clean_eligible)
 }
 
 forget_confirmations_for :: proc(tab_id: u64) {

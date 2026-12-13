@@ -267,8 +267,8 @@ Open_Session :: struct {
 	focused_pane:  u64, // the pane that gets the keyboard
 	pane_mru:             [dynamic]u64, // panes most recently focused last: where focus goes when one closes
 	zoomed_pane:          u64, // the pane filling the panes' area (zoom_pane; 0 = none): follows the session, never saved; cleared by a split, a close or focus moving to another pane (panes.odin)
-	agent_text_delivered:       bool, // core-only taint: true once any non-local caller delivers text/prompts to this session (review_loop.odin)
-	opened_existing_transcript: bool, // core-only: true when opened from an existing, resumed, or forked/handed-off transcript (review_loop.odin)
+	agent_text_delivered:       bool, // core-only taint: true once any non-local caller delivers text/prompts to this session
+	opened_existing_transcript: bool, // core-only: true when opened from an existing, resumed, or forked/handed-off transcript
 	origin_job:                 string, // a job run opened it: the job's id ("" = none; jobs_control.odin)
 	origin_run:                 string, // ...and that run (its folder's name)
 }
@@ -438,10 +438,10 @@ Settings :: struct {
 	learning_resumed_ts:   i64,  // Unix ts when user last resumed learning (watermark for circuit breaker)
 	mods_paused:           bool, // emergency pause for Lua mods (default false)
 	mods_resumed_ts:       i64,  // Unix ts when user last resumed mods (watermark for mod undo circuit breaker)
-	// Atlas A3 end-of-session review loop settings (review_loop.odin; #192 A3)
-	review_disabled:           bool, // default false (enabled when atlas_learns is on)
-	review_daily_token_budget: int,  // 0 = REVIEW_DAILY_TOKEN_BUDGET_DEFAULT (50_000)
-	atlas_auto_investigate:    bool, // opt-in propose-only background Investigator (default false; atlas_auto_investigate.odin)
+	// Legacy persisted review/auto-investigate compatibility settings (retired in Loop v4)
+	review_disabled:           bool, // legacy persisted compatibility field (no active review loop reads it)
+	review_daily_token_budget: int,  // legacy persisted compatibility field (no active review loop reads it)
+	atlas_auto_investigate:    bool, // legacy persisted compatibility field (background auto-investigation retired)
 	// Atlas A4 prompt-time no-model recall switch (skills.odin; #192 A4)
 	prompt_recall_enabled:     bool, // prompt-time no-model recall switch (default false)
 	// Opt-in cross-project memory search for local project tabs (memory_index.odin; default false)

@@ -155,15 +155,6 @@ test_copilot_pr2_customization_and_skills_parity :: proc(t: ^testing.T) {
 	// Skill_Record_Use accepts harness="copilot".
 	r_use := run_command(Skill_Record_Use{name = "shared-shadow", trigger = "agent", harness = "copilot"}, ui)
 	testing.expect(t, r_use.ok, r_use.error)
-
-	// 5. Review skill-read extraction & existing-lines collection for Copilot.
-	extracted := make([dynamic]string, 0, 4, context.temp_allocator)
-	review_extract_skill_read_path(
-		"read /data/harness-skills/copilot-plugin/skills/shared-shadow/SKILL.md and /data/harness-skills/copilot-projects/0123456789abcdef/skills/proj-only-cop/SKILL.md",
-		&extracted,
-		context.temp_allocator,
-	)
-	testing.expect_value(t, len(extracted), 2)
 }
 
 // Regression (Finding 1): both single Skill_Adopt{archive_source = true} AND bulk

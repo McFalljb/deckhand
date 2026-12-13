@@ -445,13 +445,14 @@ settings_page_bell_grid :: proc(t: ^testing.T) {
 	}
 }
 
-// Review provider pause reason surfaces in BOTH Settings > Atlas > Review model hint and Atlas overview.
+// Provider pause reason surfaces in BOTH Settings > Atlas > Atlas learning model hint and Atlas overview.
 @(test)
 settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	sp_test_setup()
 	defer {
 		delete(state.settings.review_model); state.settings.review_model = ""
+		delete(state.settings.investigator_model); state.settings.investigator_model = ""
 		delete(state.review_provider_error); state.review_provider_error = ""
 		state.settings.atlas_learns = false
 		atlas_page.overview = {}
@@ -461,9 +462,9 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	s := core.setting_by_id("review_model")
 	testing.expect(t, s != nil, "review_model setting exists")
 
-	// Empty review_model -> standard paused hint.
+	// Empty atlas/review model -> standard unset hint.
 	_, h_empty := sp_button_text(s)
-	testing.expect_value(t, h_empty, "Not set (reviews paused)")
+	testing.expect_value(t, h_empty, "Not set")
 
 	// Set review_model + provider error -> Settings hint includes the exact pause reason.
 	state.settings.atlas_learns = true
@@ -487,6 +488,25 @@ settings_and_atlas_surface_review_provider_pause_reason :: proc(t: ^testing.T) {
 	_, h_ok := sp_button_text(s)
 	testing.expect_value(t, h_ok, "missing-prov/m1")
 	testing.expect_value(t, atlas_review_provider_err(), "")
+
+	// Explicit investigator_model with empty atlas/review_model surfaces provider error on investigator_model + Atlas sidebar.
+	si := core.setting_by_id("investigator_model")
+	testing.expect(t, si != nil, "investigator_model setting exists")
+	delete(state.settings.review_model); state.settings.review_model = ""
+	state.settings.investigator_model = strings.clone("badprov/m1")
+	state.review_provider_error = strings.clone("Atlas paused: No pi package provides 'badprov'")
+	testing.expect_value(t, atlas_review_provider_err(), "Atlas paused: No pi package provides 'badprov'")
+	_, h_rm_unset := sp_button_text(s)
+	_, h_inv_err := sp_button_text(si)
+	testing.expect_value(t, h_rm_unset, "Not set")
+	testing.expectf(t, strings.contains(h_inv_err, "badprov/m1") && strings.contains(h_inv_err, "Atlas paused"), "investigator_model row surfaces error: %q", h_inv_err)
+
+	// When both atlas/review_model and investigator_model are set, provider error attaches to investigator_model (not review_model).
+	state.settings.review_model = strings.clone("good/m1")
+	_, h_rm_clean := sp_button_text(s)
+	_, h_inv_err2 := sp_button_text(si)
+	testing.expect_value(t, h_rm_clean, "good/m1")
+	testing.expectf(t, strings.contains(h_inv_err2, "badprov/m1") && strings.contains(h_inv_err2, "Atlas paused"), "investigator_model keeps error when review_model set: %q", h_inv_err2)
 }
 
 // A nav row cut short (an ellipsis drawn) names its section whole in its tooltip, and its note

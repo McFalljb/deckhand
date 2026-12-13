@@ -32,7 +32,6 @@ import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
-import jg "../jsonguard"
 import sq "../sqlite"
 
 @(private = "file")
@@ -154,8 +153,7 @@ atlas_replay_begin :: proc(t: ^testing.T, tag: string) -> Atlas_Replay_Env {
 
 	memory_sync_reset()
 	ledger_reset(data_dir)
-	review_loop_reset(data_dir)
-	review_home_dir_override = fake_home
+	atlas_runner_reset(data_dir)
 	skills_snapshot_reset_for_test()
 	memory_snapshot_reset_for_test()
 	scope_canonical_project_cache_reset()
@@ -167,7 +165,7 @@ atlas_replay_begin :: proc(t: ^testing.T, tag: string) -> Atlas_Replay_Env {
 atlas_replay_end :: proc(env: ^Atlas_Replay_Env) {
 	heap := runtime.heap_allocator()
 	memory_sync_reset()
-	review_loop_reset("")
+	atlas_runner_reset("")
 	ledger_reset()
 	skills_snapshot_reset_for_test()
 	memory_snapshot_reset_for_test()
@@ -399,25 +397,7 @@ atlas_replay_sessions_01_to_10_pi_and_claude_corpus :: proc(t: ^testing.T) {
 	testing.expect(t, f5 && h5 == "pi" && pr5 == env.repo_main, "s05 present in session_stats")
 	testing.expect_value(t, rep5, 1) // genuine repeated user prompt IS counted once (automated notices ignored)
 
-	// Automated notices MUST NOT appear in digests or FTS search.
-	d01, err01 := review_build_digest("pi-s01", "pi", "", s01, context.temp_allocator)
-	testing.expect_value(t, err01, "")
-	testing.expect(t, d01.should_review && len(d01.user_messages) == 1, "s01 captures only the 1 real user correction")
-	testing.expect(t, !strings.contains(d01.digest_text, "<pi_subagents_notice") && !strings.contains(d01.digest_text, "Background shell sh1 exited") && !strings.contains(d01.digest_text, "**From subagent-control**"), "automated notices must never appear in s01 digest")
-
-	d02, err02 := review_build_digest("pi-s02", "pi", "", s02, context.temp_allocator)
-	testing.expect_value(t, err02, "")
-	testing.expect(t, d02.should_review && d02.project_root == env.repo_main, "s02 worktree digest normalizes to canonical parent repo root")
-	testing.expect(t, !strings.contains(d02.digest_text, "**From subagent-control**"), "subagent-control notice absent from s02 digest")
-
-	d03, err03 := review_build_digest("pi-s03", "pi", "", s03, context.temp_allocator)
-	testing.expect_value(t, err03, "")
-	testing.expect(t, !d03.should_review && d03.signal_count == 0 && len(d03.user_messages) == 0, "pure automated-notice session must have 0 signals")
-
-	d04, err04 := review_build_digest("pi-s04", "pi", "", s04, context.temp_allocator)
-	testing.expect_value(t, err04, "")
-	testing.expect_value(t, d04.project_root, env.repo_main)
-
+	// Automated notices MUST NOT appear in FTS search.
 	r_auto_fts := run_command(Memory_Search{query = "notice_token_01", kind = "transcript"}, ui)
 	testing.expectf(t, r_auto_fts.ok && strings.contains(r_auto_fts.data, `"total":0`), "automated notice must not be indexed in FTS: %s", r_auto_fts.data)
 	r_real_fts := run_command(Memory_Search{query = "pi_real_token_01", kind = "transcript"}, ui)
@@ -434,28 +414,20 @@ atlas_replay_sessions_01_to_10_pi_and_claude_corpus :: proc(t: ^testing.T) {
 		r_ex := run_command(Memory_Search{query = excluded_tok, kind = "transcript"}, ui)
 		testing.expectf(t, r_ex.ok && strings.contains(r_ex.data, `"total":0`), "%s must be excluded from FTS: %s", excluded_tok, r_ex.data)
 	}
-	d06, _ := review_build_digest("cl-s06", "claude", "", s06, context.temp_allocator)
-	testing.expect(t, !d06.should_review && d06.signal_count == 0, "pure sdk-ts session must be excluded from review")
-	d07, _ := review_build_digest("cl-s07", "claude", "", s07, context.temp_allocator)
-	testing.expect(t, !d07.should_review && d07.signal_count == 0, "pure isSidechain session must be excluded from review")
 
 	// Mixed CLI session (s08) with later sdk-ts attachment MUST be preserved!
 	f8, h8, pr8, m8, _, _ := atlas_replay_query_stats(db, s08)
 	testing.expect(t, f8 && h8 == "claude" && pr8 == env.repo_main && m8 == "claude-sonnet-4-5", "mixed cli+sdk-ts attachment session must be preserved in session_stats")
 	r_mix := run_command(Memory_Search{query = "mixed_cli_preserved_token_08", kind = "transcript"}, ui)
 	testing.expectf(t, r_mix.ok && strings.contains(r_mix.data, "mixed_cli_preserved_token_08"), "mixed cli session must be searchable: %s", r_mix.data)
-	d08, _ := review_build_digest("cl-s08", "claude", "", s08, context.temp_allocator)
-	testing.expect(t, d08.should_review && d08.signal_count >= 1, "mixed cli session must be reviewable")
 
 	// Session 9 preserves real model (ignores trailing <synthetic>) and normalizes worktree cwd.
 	f9, h9, pr9, m9, _, _ := atlas_replay_query_stats(db, s09)
 	testing.expect(t, f9 && h9 == "claude" && pr9 == env.repo_main && m9 == "claude-sonnet-4-5", "s09 preserves real model and normalizes worktree")
 
-	// <synthetic>-only session NEVER records "<synthetic>" in session_stats or review digest and has 0 review signal!
+	// <synthetic>-only session NEVER records "<synthetic>" in session_stats!
 	_, _, _, m10_syn, _, _ := atlas_replay_query_stats(db, s10_synth)
 	testing.expect_value(t, m10_syn, "")
-	d10_syn, _ := review_build_digest("cl-s10-syn", "claude", "", s10_synth, context.temp_allocator)
-	testing.expect(t, !d10_syn.should_review && d10_syn.session_model == "", "<synthetic>-only session must have empty model and should_review=false")
 	if st_syn, pe := sq.prepare(db, "SELECT COUNT(*) FROM session_stats WHERE lower(model) LIKE '%synthetic%'"); pe == "" && st_syn != nil {
 		defer sq.finalize(st_syn)
 		if sq.step(st_syn) == sq.ROW {
@@ -668,11 +640,6 @@ atlas_replay_sessions_11_to_14_codex_zst_and_skill_usage :: proc(t: ^testing.T) 
 	testing.expect(t, strings.contains(usage_s, `"skill":"codex-replay-managed"`) && strings.contains(usage_s, `"harness":"codex"`), usage_s)
 	testing.expect(t, !strings.contains(usage_s, `"skill":"foo"`), "unmanaged repo skills/foo/SKILL.md must NEVER record usage")
 	testing.expect(t, !strings.contains(usage_s, `"skill":"codex-replay-edited"`), "sed -i edit must NEVER record usage")
-
-	// Also verify review_build_digest decodes s11 .jsonl.zst cleanly.
-	d11, d11_err := review_build_digest("cx-s11", "codex", "", real_p11, context.temp_allocator)
-	testing.expect_value(t, d11_err, "")
-	testing.expect(t, d11.should_review && d11.signal_count == 1 && d11.session_model == "gpt-5.4", "codex .jsonl.zst digest must extract signal and model")
 }
 
 // ---- Sessions 15–17: Dedup, Watermarks, REVIEW_INVENTORY, & Recall Delivery ----
@@ -756,97 +723,26 @@ atlas_replay_sessions_15_to_17_dedup_inventory_and_recall :: proc(t: ^testing.T)
 	}, Caller{kind = .Panel, tab_id = 1501})
 	testing.expectf(t, r_rec.ok && strings.contains(r_rec.data, "[mem:mem_15000005]"), "memory_recall must deliver matching recall/lesson.md entry: %s", r_rec.data)
 
-	// === Session 16: typed /learn dedup against Recall ===
-	// Apply typed /learn proposals from Session 16: a duplicate of recall/lesson.md MUST NOT stage
-	// while the distinct specific lesson IS staged!
-	run16_dir := fmt.tprintf("%s/run-s16", env.data_dir)
-	_ = os.make_directory_all(run16_dir)
-	r16 := Review_Async_Run{
-		run_dir       = run16_dir,
-		meta_path     = fmt.tprintf("%s/meta.json", run16_dir),
-		applied_path  = fmt.tprintf("%s/applied.json", run16_dir),
-		session_id    = "sess-16",
-		harness       = "claude",
-		project       = "atlas-app",
-		project_root  = env.repo_main,
-		session_model = "claude-sonnet-4-5",
-		stdout_raw    = learn_test_ndjson("```json\n{\"proposals\":[" +
-			"{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:clang_link_err\",\"content\":\"Use PATH=/usr/bin:$PATH on Nix hosts for quartz_recall_gate_15 Xcode clang linking\",\"why\":\"dup recall\"}," +
-			"{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:nix_linker_err\",\"content\":\"Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches\",\"why\":\"specific new rule\"}" +
-			"]}\n```"),
-	}
-	review_apply_typed_proposals(&r16)
-	app16_raw, a16_err := os.read_entire_file(r16.applied_path, context.temp_allocator)
-	testing.expectf(t, a16_err == nil && strings.contains(string(app16_raw), "duplicates an existing Recall entry"), "duplicate proposal must not stage: %s", string(app16_raw))
+	// === Session 16: typed dedup against Recall ===
+	inv_snap := review_snapshot_inventory_sources(context.temp_allocator)
+	dup_txt := "Use PATH=/usr/bin:$PATH on Nix hosts for quartz_recall_gate_15 Xcode clang linking"
+	new_txt := "Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches"
+	dup_note := atlas_typed_dedup_hit(dup_txt, inv_snap, env.repo_main)
+	testing.expectf(t, strings.contains(dup_note, "duplicates an existing Recall entry"), "duplicate proposal must be detected: %s", dup_note)
+	testing.expect_value(t, atlas_typed_dedup_hit(new_txt, inv_snap, env.repo_main), "")
+	rt_new := atlas_stage_typed_fix(Atlas_Typed_Fix{
+		kind         = "triggered_lesson",
+		trigger_kind = "err_sig",
+		trigger_key  = "bash:nix_linker_err",
+		content      = new_txt,
+		why          = "specific new rule",
+		project_root = env.repo_main,
+		session_id   = "sess-16",
+	})
+	testing.expect(t, rt_new.outcome == "staged", rt_new.note)
 	ls16 := run_command(Proposal_List{}, ui)
 	testing.expect(t, ls16.ok && !strings.contains(ls16.data, "quartz_recall_gate_15"), "suppressed duplicate must not be staged")
 	testing.expect(t, strings.contains(ls16.data, "nix clang linker mismatches"), "distinct specific lesson must be staged")
-
-	// === Session 17: closing a session never auto-reviews it; an explicit /learn of it runs once ===
-	// Uses a local 3-line /bin/sh stub (NEVER starts a real pi binary!) behind the production launcher.
-	review_install_jobs_launcher()
-	wm_calls_file := fmt.tprintf("%s/s17-wm-calls.txt", env.root)
-	fake_pi := fmt.tprintf("%s/fake-s17-pi.sh", env.root)
-	s17_payload := atlas_replay_write_file(t, fmt.tprintf("%s/s17-payload.ndjson", env.root), strings.concatenate({learn_test_ndjson(`{"proposals":[]}`), "\n"}, context.temp_allocator))
-	fake_script := fmt.tprintf("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = \"--list-models\" ] && printf 'provider model context max-out thinking images\\ntest review-model 200K 64K yes yes\\nanthropic claude-haiku-4-5 200K 64K yes yes\\n' && exit 0; done\nprintf 'x' >> %q\ncat > /dev/null\ncat %q\n", wm_calls_file, s17_payload)
-	_ = atlas_replay_write_file(t, fake_pi, fake_script)
-	_ = posix.chmod(strings.clone_to_cstring(fake_pi, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR})
-	state.settings.pi_path = fake_pi
-
-	call_count :: proc(p: string) -> int {
-		b, err := os.read_entire_file(p, context.temp_allocator)
-		if err != nil do return 0
-		return len(b)
-	}
-
-	s17_path := fmt.tprintf("%s/projects/atlas-repo/claude-s17-wm.jsonl", env.claude_dir)
-	s17_turn1 := fmt.tprintf(
-		`{{"type":"user","cwd":%q,"message":{{"role":"user","content":"Always verify watermarks before spawning a review job"}}}}`+"\n"+
-		`{{"type":"assistant","message":{{"role":"assistant","model":"claude-sonnet-4-5","content":[{{"type":"text","text":"Will do."}}]}}}}`+"\n",
-		env.repo_main,
-	)
-	_ = atlas_replay_write_file(t, s17_path, s17_turn1)
-
-	// v3: review_on_session_closed MUST NOT auto-spawn background single-session reviews,
-	// while still recording review_last_closed for explicit /learn (`review_run`).
-	review_session_record_activity(1700, "claude", env.repo_main, s17_path)
-	review_on_session_closed(1700, "claude", env.repo_main)
-	testing.expect(t, !review_is_running(), "v3: review_on_session_closed must not auto-spawn background reviews")
-	testing.expect_value(t, call_count(wm_calls_file), 0)
-
-	// An explicit /learn of the closed session queues on the shared runner and spawns pi once.
-	r17, _ := review_run_apply(Review_Run{session_id = "1701", harness = "claude", project = env.repo_main, transcript_path = s17_path}, ui)
-	testing.expectf(t, r17.ok && strings.contains(r17.data, `"launched":true`), "s17 /learn: %s %s", r17.error, r17.data)
-	testing.expect(t, review_wait_for_idle(5 * time.Second), "s17 review finishes")
-	testing.expect_value(t, call_count(wm_calls_file), 1)
-}
-
-// ---- Session 20: fail->succeed digest grounding ----
-
-@(test)
-atlas_replay_session_20_fail_to_succeed_digest :: proc(t: ^testing.T) {
-	sync.lock(&atlas_replay_mu)
-	defer sync.unlock(&atlas_replay_mu)
-	context.allocator = runtime.heap_allocator()
-
-	env := atlas_replay_begin(t, "s20")
-	defer atlas_replay_end(&env)
-
-	// Build real digest for Session 20 with a grounded fail->succeed command (`./scripts/check-core-boundary.sh`)
-	// and assert the digest captures it.
-	iso20 := atlas_replay_recent_iso(0)
-	s20_path := atlas_replay_write_file(t, fmt.tprintf("%s/sessions/encoded-atlas-app/2026-11-28T19-00-00Z_pi-s20.jsonl", env.pi_dir), fmt.tprintf(
-		`{{"type":"session","id":"pi-s20","timestamp":%q,"cwd":%q}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"user","content":"Always verify the core boundary script before merging"}}}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"toolCall","id":"g1","name":"bash","arguments":{{"command":"./scripts/check-core-boundary.sh"}}}}]}}}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"g1","toolName":"bash","isError":true,"content":"window import found"}}}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"toolCall","id":"g2","name":"bash","arguments":{{"command":"./scripts/check-core-boundary.sh"}}}}]}}}}`+"\n"+
-		`{{"type":"message","timestamp":%q,"message":{{"role":"toolResult","toolCallId":"g2","toolName":"bash","isError":false,"content":"ok"}}}}`+"\n",
-		iso20, env.repo_main, iso20, iso20, iso20, iso20, iso20,
-	))
-	d20, d20_err := review_build_digest("pi-s20", "pi", "", s20_path, context.temp_allocator)
-	testing.expect_value(t, d20_err, "")
-	testing.expect(t, d20.should_review && len(d20.fail_to_succeed) >= 1, "s20 digest captures fail->succeed command")
 }
 
 // PR 3 (Spec §§5.1 #8/#9/#10/#11 & 5.2): Deterministic Telemetry Precision Replay &

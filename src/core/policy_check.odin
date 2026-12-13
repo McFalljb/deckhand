@@ -240,11 +240,18 @@ Policy_Suggest_Spec :: struct {
 }
 
 @(private = "file")
+POLICY_SUGGEST_DEFAULT_MIN_SUPPORT :: 2
+@(private = "file")
+POLICY_SUGGEST_ERR_STREAK_MIN :: 3
+@(private = "file")
+POLICY_SUGGEST_IDENTICAL_RETRY_MIN :: 3
+
+@(private = "file")
 POLICY_SUGGEST_SPECS := [2]Policy_Suggest_Spec{
 	{
 		policy_kind = POLICY_KIND_ERROR_STREAK,
 		column      = "max_err_streak",
-		min_streak  = SESSION_CLUSTER_ERR_STREAK_MIN,
+		min_streak  = POLICY_SUGGEST_ERR_STREAK_MIN,
 		max_bound   = POLICY_ERR_STREAK_MAX,
 		title       = "Break failing tool-call streaks",
 		desc_verb   = "consecutive failing tool calls",
@@ -252,7 +259,7 @@ POLICY_SUGGEST_SPECS := [2]Policy_Suggest_Spec{
 	{
 		policy_kind = POLICY_KIND_EXACT_RETRY,
 		column      = "max_identical_call_streak",
-		min_streak  = SESSION_CLUSTER_IDENTICAL_RETRY_MIN,
+		min_streak  = POLICY_SUGGEST_IDENTICAL_RETRY_MIN,
 		max_bound   = POLICY_EXACT_RETRY_MAX,
 		title       = "Break identical retry loops",
 		desc_verb   = "identical tool calls in a row",
@@ -266,13 +273,13 @@ POLICY_SUGGEST_SPECS := [2]Policy_Suggest_Spec{
 policy_suggest_from_clusters_db :: proc(
 	db: ^sq.DB,
 	days: int = POLICY_CHECK_DEFAULT_DAYS,
-	min_support: int = SESSION_CLUSTERS_DEFAULT_MIN_SUPPORT,
+	min_support: int = POLICY_SUGGEST_DEFAULT_MIN_SUPPORT,
 	now_unix: i64 = 0,
 ) -> (rep: Policy_Suggest_Report, err: string) {
 	if db == nil do return {}, "memory index database is unavailable"
 
 	d := days > 0 ? min(days, 365) : POLICY_CHECK_DEFAULT_DAYS
-	ms := min_support > 0 ? min(min_support, 100) : SESSION_CLUSTERS_DEFAULT_MIN_SUPPORT
+	ms := min_support > 0 ? min(min_support, 100) : POLICY_SUGGEST_DEFAULT_MIN_SUPPORT
 	now := now_unix > 0 ? now_unix : time.time_to_unix(time.now())
 	cutoff := now - i64(d) * 86400
 
@@ -1006,7 +1013,7 @@ policy_suggest_prose_escalations :: proc(
 
 policy_suggest_from_clusters :: proc(
 	days: int = POLICY_CHECK_DEFAULT_DAYS,
-	min_support: int = SESSION_CLUSTERS_DEFAULT_MIN_SUPPORT,
+	min_support: int = POLICY_SUGGEST_DEFAULT_MIN_SUPPORT,
 	now_unix: i64 = 0,
 ) -> (rep: Policy_Suggest_Report, err: string) {
 	db_path := memory_db_path(context.temp_allocator)
@@ -1053,7 +1060,7 @@ policy_suggest_apply :: proc(c: Policy_Suggest, caller: Caller) -> (Result, bool
 		return fail("policy_suggest requires the local user"), false
 	}
 	days := c.days > 0 ? min(c.days, 365) : POLICY_CHECK_DEFAULT_DAYS
-	min_sup := c.min_support > 0 ? min(c.min_support, 100) : SESSION_CLUSTERS_DEFAULT_MIN_SUPPORT
+	min_sup := c.min_support > 0 ? min(c.min_support, 100) : POLICY_SUGGEST_DEFAULT_MIN_SUPPORT
 	rep, err := policy_suggest_from_clusters(days, min_sup)
 	if err != "" do return fail(err), false
 

@@ -509,7 +509,8 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 
 	// 6. atlas_auto untrusted & Recall-only guards + REVIEW_INVENTORY exclusion.
 	testing.expect(t, memory_source_is_untrusted("atlas_auto"))
-	for c in ([]Caller{ui, panel, ctl, REVIEW_CALLER}) {
+	review_caller := Caller{kind = .Control}
+	for c in ([]Caller{ui, panel, ctl, review_caller}) {
 		testing.expect(t, !run_command(Memory_Write{op = "add", text = "Nope", tier = "recall", target = "recall", kind = "lesson", source = "atlas_auto"}, c).ok)
 	}
 	for bad_aa in ([]Memory_Write{
@@ -517,7 +518,7 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 		{op = "add", text = "No user", tier = "recall", target = "user", kind = "preference", source = "atlas_auto"},
 		{op = "add", text = "No omit tier", kind = "lesson", source = "atlas_auto"},
 	}) {
-		r_aa, _ := memory_write_apply(bad_aa, REVIEW_CALLER, allow_atlas_auto = true)
+		r_aa, _ := memory_write_apply(bad_aa, review_caller, allow_atlas_auto = true)
 		testing.expect(t, !r_aa.ok)
 	}
 	r_seed := run_command(Memory_Write{op = "add", text = "Loaded guard target", tier = "loaded", target = "memory", kind = "fact", source = "user"}, ui)
@@ -525,10 +526,10 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	testing.expect(t, r_seed.ok && ok_seed)
 	seed_id := mw_str(d_seed, "id")
 	for cas_op in ([]string{"update", "supersede", "archive"}) {
-		r_aa, _ := memory_write_apply(Memory_Write{op = cas_op, id = seed_id, version = 1, text = "Mutate loaded", tier = "recall", target = "recall", kind = "fact", source = "atlas_auto"}, REVIEW_CALLER, allow_atlas_auto = true)
+		r_aa, _ := memory_write_apply(Memory_Write{op = cas_op, id = seed_id, version = 1, text = "Mutate loaded", tier = "recall", target = "recall", kind = "fact", source = "atlas_auto"}, review_caller, allow_atlas_auto = true)
 		testing.expectf(t, !r_aa.ok, "atlas_auto %s on Loaded must be refused", cas_op)
 	}
-	r_aa_ok, _ := memory_write_apply(Memory_Write{op = "add", text = "Internal recall auto-write verification lesson", tier = "recall", target = "recall", kind = "lesson", source = "atlas_auto"}, REVIEW_CALLER, ledger_who = "atlas", allow_atlas_auto = true)
+	r_aa_ok, _ := memory_write_apply(Memory_Write{op = "add", text = "Internal recall auto-write verification lesson", tier = "recall", target = "recall", kind = "lesson", source = "atlas_auto"}, review_caller, ledger_who = "atlas", allow_atlas_auto = true)
 	testing.expectf(t, r_aa_ok.ok, "internal atlas_auto recall add failed: %s", r_aa_ok.error)
 	rec_raw, rerr := os.read_entire_file(fmt.tprintf("%s/recall/lesson.md", fx.mem_dir), context.temp_allocator)
 	testing.expect(t, rerr == nil && strings.contains(string(rec_raw), "src:atlas_auto"))

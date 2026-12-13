@@ -111,7 +111,6 @@ export function AtlasInboxPanel({ phone, onWaitingChange, target }: {
   const inboxWaiting = overview?.total_pending !== undefined ? Number(overview.total_pending) : proposals.length;
   const pendingRulesCount = Number(overview?.pending_rules ?? 0);
   const pendingModsCount = Number(overview?.pending_mods ?? 0);
-  const sessionsReviewed24h = Number(overview?.review_budget?.sessions_24h ?? 0);
   const verifying = Array.isArray(overview?.verifying) ? overview!.verifying : [];
 
   return (
@@ -156,7 +155,7 @@ export function AtlasInboxPanel({ phone, onWaitingChange, target }: {
             <>
               <strong>Atlas learns is off</strong>
               <p class="muted small">
-                When turned on at your Mac, Deckhand watches your pi, Claude Code, and Codex sessions locally and sends a redacted summary to your chosen review model after a session ends. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
+                When turned on at your Mac, Deckhand indexes your pi, Claude Code, and Codex sessions locally so you can investigate recurring friction and stage memory, skill, or fix suggestions. Nothing changes without your approval at your Mac (unless you set a Safety Dial to Free), and every change has one-click Undo.
               </p>
             </>
           ) : (
@@ -172,7 +171,6 @@ export function AtlasInboxPanel({ phone, onWaitingChange, target }: {
                 </ul>
               ) : null}
               <p class="muted small">
-                {sessionsReviewed24h > 0 ? `Reviewed ${sessionsReviewed24h} ${sessionsReviewed24h === 1 ? "session" : "sessions"} today. ` : ""}
                 Suggestions and fixes that need you will appear here.
               </p>
             </>
@@ -211,7 +209,7 @@ function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phon
   const delivery = v2 ? p.delivery || (p.kind === "fix_brief" ? FIX_BRIEF_APPROVE : retired ? HYGIENE_RETIRED : "") : proposalDeliveryFallback(p);
   const fixSessionHere = p.kind === "fix_brief" && !!pl.fix_core_stamped && !pl.fix_unverified_source;
   // only a Case that is an unverified report (an unstamped papercut): the core marks every unstamped
-  // brief fix_unverified_source, a detector Case's and /learn's too (atlas_cases.odin)
+  // brief fix_unverified_source, a detector Case's too (atlas_cases.odin)
   const unverified = p.kind === "fix_brief" && !!p.case?.unverified_source;
   const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked || p.skill_locked || p.stale || p.patch_error || pl.rule_safety_loosening);
   const targetFile = p.target_file || (p.kind === "policy" ? "runtime policy" : "");

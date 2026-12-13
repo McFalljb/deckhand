@@ -96,7 +96,7 @@ are the user's own shell and keep their profile's value.
   skills/
     <slug>/SKILL.md              shared skills (frontmatter + body, synced when active)
   prompts/
-    review.md                    legacy user-editable review prompt (no longer seeded or read by /learn)
+    review.md                    legacy user-editable review prompt (retired; never seeded or read)
     curator.md                   legacy Curator prompt (no longer seeded or read)
   instructions/
     CLAUDE.md, AGENTS.md, pi.md  managed global learned instruction rules (150-line cap)
@@ -786,17 +786,13 @@ controlled by the local user from the Atlas Page and CLI.
   and a fail-closed check against `memory/FORGOTTEN.md`; removed or superseded entries are logged to
   `memory/ARCHIVE.md`. At session start, `memory_loaded` attaches a frozen Loaded snapshot across
   pi, Claude Code and Codex (`SessionStart` hooks).
-- **Toolless end-of-session review runner** (`src/core/review_loop.odin`): builds a deterministic,
-  secret-redacted, data-fenced digest in Odin from session transcripts (no LLM), then runs
-  `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__*` with no extensions or socket
-  environment on the shared Atlas runner queue (`src/core/atlas_runner.odin`), using the Odin-owned
-  `REVIEW_TYPED_PROMPT`. The typed JSON reply is validated on the core thread and staged only
-  (never applied) through `atlas_stage_typed_fix` (`src/core/atlas_typed_staging.odin`), the same
-  path the Investigator uses. Run artifacts are written `0600` `O_NOFOLLOW` under
-  `<data dir>/jobs/atlas-review/runs/`. Runs are gated by a rolling 24-hour token budget
-  (`<data dir>/metrics/review-budget.json`) and a >30% 7-day undo circuit breaker. Friction reports
-  (`papercut_report`, `deckhand papercut`) write Recall-only notes under
-  `<notes root>/memory/papercuts/<target_kind>.md`.
+- **Papercut reports & shared Atlas runner** (`src/core/papercuts.odin`, `src/core/atlas_runner.odin`):
+  friction reports (`papercut_report`, `deckhand papercut`) write Recall-only notes under
+  `<notes root>/memory/papercuts/<target_kind>.md`. The legacy end-of-session `/learn` review loop
+  (`review_digest`, `review_run`) and background auto-investigate (`atlas_auto_investigate`) are
+  retired in favor of Loop v4 Fixes; the shared Atlas runner queue (`src/core/atlas_runner.odin`)
+  serializes on-demand Case investigations (`atlas_investigate`), while the >30% 7-day undo circuit
+  breaker lives in `src/core/safety_dial.odin`.
 - **Shared skills** (`src/core/skills.odin`): stored at `<notes root>/skills/<slug>/SKILL.md` and
   written via `skill_write` through a static linter with `draft` → `active` graduation. Runtime
   usage is tracked separately in `<data dir>/metrics/skill-usage.jsonl` (no prompt text) and
@@ -819,9 +815,9 @@ controlled by the local user from the Atlas Page and CLI.
   (`pi`, `claude`, `codex`), and `models` (provider-stripped matching). Unparseable scope
   frontmatter fails closed (matches nowhere). Enforced at `memory_loaded` (`SessionStart`),
   `memory_recall`, and pi runtime policies.
-- **`session_stats`, `tool_calls`, clustering, pending queue, and code-enforced rejections**
-  (`src/core/memory_index.odin`, `src/core/tool_calls.odin`, `src/core/session_clusters.odin`,
-  `src/core/pending_proposals.odin`, `src/core/rejections.odin`): the background indexer (schema v10)
+- **`session_stats`, `tool_calls`, pending queue, and code-enforced rejections**
+  (`src/core/memory_index.odin`, `src/core/tool_calls.odin`,
+  `src/core/pending_proposals.odin`, `src/core/rejections.odin`): the background indexer (schema v12)
   records per-session counters (zero prompt/output text) into `session_stats` and per-tool-call
   telemetry into `tool_calls` (with deterministic positive 63-bit path-hash `source_id` joining
   `sources.source_id`, and repeated strings interned in `tool_strings`; no error sample lines are
@@ -835,7 +831,7 @@ controlled by the local user from the Atlas Page and CLI.
     by mtime before descending) so an oversized subagent tree can never disable top-level deletions
     or starve other harnesses; subagent rows are removed only when `lstat` fails or the run has aged
     out, never because a walk was truncated. Subagent runs skip FTS chunking and are excluded from
-    legacy top-level views (`memory_sessions`, `memory_search`, `session_clusters`,
+    legacy top-level views (`memory_sessions`, `memory_search`,
     `policy_check`, and status `docs` counts)
     while remaining readable on demand via `memory_read_session`. Claude Code sessions are never
     hidden from search; `claude-bridge` mirrors are de-duplicated at **read time** by detectors via
@@ -979,8 +975,8 @@ controlled by the local user from the Atlas Page and CLI.
   - **On-demand problem investigation (`src/core/atlas_investigate.odin`, `atlas_investigate`, `set_investigator_model`):**
     local-user-only (`User_Here`, `long_running = true`, never broadcast) single-call tool-less
     investigation of one `prob_<tag>_<12hex>` problem on the shared `review_run_active` slot
-    (300 s timeout; it queues on the shared Atlas runner, `atlas_runner_submit`, so it and an
-    explicit `/learn` wait their turn rather than being dropped).
+    (300 s timeout; queued on the shared Atlas runner, `atlas_runner_submit`, so overlapping
+    requests wait their turn rather than being dropped).
     Requires `atlas_learns` on, `!learning_paused`, explicit `investigator_model` (zero silent
     fallback), and `pi` preflight (`ODIN_TEST && pi_path == ""` fails closed). Assembles a bounded,
     secret-redacted, bidi-stripped, fence-neutralised evidence pack (problem stats, 3-day vs.
@@ -1002,10 +998,11 @@ controlled by the local user from the Atlas Page and CLI.
     under `kind = "investigate"` (excluded from review totals). Pausing learning or
     turning `atlas_learns` off stops an active investigation before or after spawn. Nothing can be
     staged or applied from an investigation finding.
-  - Review runner proposals in `Balanced` and `Strict` modes—and deterministic loop-breaker policy
-    proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`, `O_NOFOLLOW`, max 200).
-    Dismissing a proposal with "Don't suggest this again" writes `<data dir>/metrics/rejected-proposals.json`,
-    which Odin code enforces at stage/apply time (restorable from History & Safety → Dismissed).
+  - Staged Atlas proposals—including recurring-friction / Case suggestions and deterministic
+    loop-breaker policy proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`,
+    `O_NOFOLLOW`, max 200). Dismissing a proposal with "Don't suggest this again" writes
+    `<data dir>/metrics/rejected-proposals.json`, which Odin code enforces at stage/apply time
+    (restorable from Activity & Audit → Dismissed).
 - **Pi-only typed runtime policies & SQL past-session check** (`src/core/runtime_policies.odin`,
   `src/core/policy_check.odin`, `integrations/pi`): two deterministic loop-breakers for **pi only**—
   `error_streak_redirect` (`threshold` 2..10) and `exact_retry_blocker` (`threshold` 2..5)—stored in
@@ -1019,8 +1016,8 @@ controlled by the local user from the Atlas Page and CLI.
   | Area | `Strict` | `Balanced` (default) | `Free` |
   |---|---|---|---|
   | **Mods** (`dial_mods`) | Every mod and update requires `User_Here` approval | Display-only agent mods without new capabilities can load; all other mods require `User_Here` approval | Agent mods allowed within 20-mod cap (still hash-pinned, 3-error auto-blame, and 30% undo breaker) |
-  | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; stages all review proposals in Inbox | Stages review proposals in Inbox; direct untrusted writes to Loaded tier route to Recall | Auto-applies review Recall notes and allows direct Loaded writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
-  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; stages all review proposals in Inbox | Stages review proposals in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Auto-writes review Draft skills and allows direct agent skill writes (all non-local `rule_propose` calls still require `User_Here` approval) |
+  | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; suggestions stage in Inbox | Suggestions stage in Inbox; direct untrusted writes to Loaded tier route to Recall | Allows direct Loaded writes alongside Recall writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
+  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; suggestions stage in Inbox | Suggestions stage in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Allows direct agent skill writes and activation (all non-local `rule_propose` calls still require `User_Here` approval) |
   | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
 
 - **Weekly Curator & Sweep (retired in Loop v4):** `curator_report` remains on the grow-only wire

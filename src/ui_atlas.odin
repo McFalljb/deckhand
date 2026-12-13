@@ -115,7 +115,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Prob_Open_Finding,
 	Rule_Open_File,
 	Rule_Prune_Days,
-	Review_Run,
 	Proposal_Select,
 	Proposal_Toggle_Details,
 	Proposal_Scope_Project,
@@ -1107,7 +1106,7 @@ atlas_meter_bar :: proc(pct: f32, col: core.Rgba) {
 // ---- Dedicated Atlas right sidebar health card ----
 
 atlas_review_provider_err :: proc() -> string {
-	if !state.settings.atlas_learns || state.settings.review_model == "" do return ""
+	if !state.settings.atlas_learns || core.investigator_effective_model() == "" do return ""
 	return state.review_provider_error
 }
 
@@ -1120,16 +1119,12 @@ atlas_sidebar_health_card :: proc(w: f32) {
 	ui_hit_clip_begin(clay.ID("panels"))
 	defer ui_hit_clip_end()
 
-	limit := ov.review_budget.daily_limit > 0 ? ov.review_budget.daily_limit : 50_000
-	used := ov.review_budget.used_24h
-	bfrac := f32(used) / f32(max(limit, 1))
 	prov_err := atlas_review_provider_err()
 	tripped := ov.review_circuit.tripped || ov.mod_circuit.tripped
 	paused := state.settings.learning_paused || state.settings.mods_paused
-	budget_high := bfrac >= 0.90
-	has_exception := tripped || paused || budget_high || prov_err != ""
+	has_exception := tripped || paused || prov_err != ""
 
-	border_col := (tripped || prov_err != "") ? th.error : (paused || budget_high || pending > 0 ? with_alpha(th.waiting, 0.65) : th.border)
+	border_col := (tripped || prov_err != "") ? th.error : (paused || pending > 0 ? with_alpha(th.waiting, 0.65) : th.border)
 
 	if clay.UI(clay.ID("atlas_health_card"))(atlas_card_cfg(SP_2, SP_1, border_col = border_col)) {
 		status, scol := atlas_status_text()
@@ -1188,9 +1183,6 @@ atlas_sidebar_health_card :: proc(w: f32) {
 			}
 			if prov_err != "" {
 				atlas_wrap_text(prov_err, inner, th.error, 2)
-			}
-			if budget_high {
-				atlas_wrap_text(fmt.tprintf("Daily review budget: %s / %s", atlas_fmt_tokens(used), atlas_fmt_tokens(limit)), inner, th.waiting, 2)
 			}
 		}
 
@@ -1327,12 +1319,12 @@ atlas_notes_warning :: proc(avail_w: f32) {
 
 atlas_open_review_model_picker :: proc(anchor: [4]f32) {
 	core.pi_models_refresh()
-	cur := state.settings.review_model
+	cur := core.atlas_effective_model()
 	am := core.agent_model()
 	top := make([dynamic]Picker_Option, 0, 2, context.temp_allocator)
 	append(&top, Picker_Option{
 		id      = "",
-		label   = "Not set (reviews paused)",
+		label   = "Not set",
 		checked = cur == "",
 	})
 	if am != "" {
@@ -1401,8 +1393,6 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_refresh_all(force = true)
 	case .Sr_Scope_Clear:
 		atlas_clear_tab_scope_filter()
-	case .Review_Run:
-		atlas_review_run()
 	case:
 		if !atlas_banner_click(h) &&
 		   !atlas_evidence_click(h) &&

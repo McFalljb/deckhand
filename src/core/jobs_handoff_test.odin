@@ -16,17 +16,19 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
-@(private = "file")
+@(private = "package")
 Hx :: struct {
-	dir, notes, data, home:          string,
-	old_root, old_home, old_cmd:     string,
-	old_shell, old_path:             string,
-	saved:                           State,
+	dir, notes, data, home: string,
 }
+
+// Each worker posts Job_Run_Done. Keep wakes that precede the wait.
+@(private = "package")
+hx_wake: sync.Sema
 
 @(private = "file")
 Hx_Note :: struct {
@@ -37,41 +39,44 @@ Hx_Note :: struct {
 hx_notified: [dynamic]Hx_Note
 @(private = "file")
 hx_connected: map[u64]bool
-@(private = "file")
-hx_auto: bool // hx_run: each handed-off session's pi comes up (connected, idle) at once
 // The waits below poll this often (each loop's count × HX_POLL is its deadline): a run's phases
 // end on threads and child processes, and the next poll sees each one.
 @(private = "file")
 HX_POLL :: 2 * time.Millisecond
 
 @(private = "file")
-hx_setup :: proc() -> (fx: Hx) {
-	fx.dir = fmt.aprintf("%s/pd-jobhandoff-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec % 1_000_000_000)
+HX_PI :: `#!/bin/sh
+D=@D@
+printf '%s\n' "$@" > "$D/pi.args"
+i=0; while [ -f "$D/pi.hold" ] && [ ! -f "$D/pi.go" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done
+[ -f "$D/items.json" ] && cp "$D/items.json" "$DECKHAND_RUN_DIR/handoff.json"
+[ -f "$D/pi.fail" ] && exit 1
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"## Summary\nThe agent listed its items."}]}}'
+`
+
+@(private = "package")
+hx_setup :: proc(t: ^testing.T, pi_script := HX_PI) -> (fx: Hx) {
+	fx.dir = tk_dir(t, "jobs")
 	fx.notes = fmt.aprintf("%s/notes", fx.dir)
 	fx.data = fmt.aprintf("%s/data", fx.dir)
 	fx.home = fmt.aprintf("%s/home", fx.dir)
 	for d in ([]string{fmt.tprintf("%s/jobs", fx.notes), fx.data, fx.home, fmt.tprintf("%s/work", fx.dir)}) do os.make_directory_all(d)
-	fx.old_root = home_root
-	fx.old_home = os.get_env("HOME", context.allocator)
-	fx.old_cmd = os.get_env("DECKHAND_CMD", context.allocator)
-	fx.old_shell = os.get_env("SHELL", context.allocator)
-	fx.old_path = os.get_env("PATH", context.allocator)
-	os.set_env("HOME", fx.home)
-	os.set_env("DECKHAND_CMD", "sleep 60") // pi tabs: a stand-in
-	os.set_env("SHELL", "/bin/sh")
-	home_root = fx.data
-	fx.saved = state
+	tk_home(t, fx.data)
+	tk_env(t, "HOME", fx.home)
+	tk_env(t, "DECKHAND_CMD", "sleep 60") // pi tabs: a stand-in
+	tk_env(t, "SHELL", "/bin/sh")
+	tk_env_keep(t, "PATH")
+	saved := new_clone(state, runtime.heap_allocator())
+	testing.cleanup(t, proc(p: rawptr) {platform.wake = transmute(proc())p}, transmute(rawptr)platform.wake)
+	testing.cleanup(t, proc(p: rawptr) {hx_done((^State)(p))}, saved)
+	platform.wake = proc() {sync.sema_post(&hx_wake)}
 	state = {}
-	state.settings = fx.saved.settings
 	jobs_reset()
 	state.settings.home_dir = fx.notes
-	state.settings.jobs_paused = false
-	state.settings.job_limits = {}
 	state.settings.jobs_path = "/usr/bin:/bin"
 	handoff_test_file_urls = true
 	clear(&hx_notified)
 	clear(&hx_connected)
-	hx_auto = true
 	handoff_bridge_notify = proc(tab_id: u64, body: string) -> bool {
 		if !hx_connected[tab_id] do return false
 		append(&hx_notified, Hx_Note{tab_id, strings.clone(body)})
@@ -80,21 +85,16 @@ hx_setup :: proc() -> (fx: Hx) {
 	handoff_bridge_connected = proc(tab_id: u64) -> bool {return hx_connected[tab_id]}
 	// a fake pi for agent runs: writes the items in its run folder when items.json is there
 	pi := fmt.aprintf("%s/pi", fx.dir)
-	body := fmt.tprintf(`#!/bin/sh
-printf '%%s\n' "$@" > %s/pi.args
-i=0; while [ -f %s/pi.hold ] && [ ! -f %s/pi.go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done
-[ -f %s/items.json ] && cp %s/items.json "$DECKHAND_RUN_DIR/handoff.json"
-[ -f %s/pi.fail ] && exit 1
-`, fx.dir, fx.dir, fx.dir, fx.dir, fx.dir, fx.dir)
-	body = strings.concatenate({body, `printf '%s\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"## Summary\nThe agent listed its items."}]}}'`, "\n"}, context.temp_allocator)
-	_ = os.write_entire_file(pi, transmute([]u8)body)
+	body, _ := strings.replace_all(pi_script, "@D@", fx.dir, context.temp_allocator)
+	tk_write(pi, body)
 	os.chmod(pi, {.Read_User, .Write_User, .Execute_User})
 	state.settings.pi_path = pi
 	return
 }
 
 @(private = "file")
-hx_done :: proc(fx: Hx) {
+hx_done :: proc(saved: ^State) {
+	context.allocator = runtime.heap_allocator()
 	jobs_shutdown()
 	for _ in 0 ..< 2000 {
 		inbox_drain()
@@ -109,71 +109,74 @@ hx_done :: proc(fx: Hx) {
 	terms = {}
 	handoff_test_file_urls = false
 	HANDOFF_CLONE_TIMEOUT = 10 * time.Minute
-	HANDOFF_READY_WAIT = 120 * time.Second
 	handoff_bridge_notify = socket_bridge_notify
 	handoff_bridge_connected = socket_bridge_connected
 	for n in hx_notified do delete(n.body)
 	clear(&hx_notified)
 	clear(&hx_connected)
-	settings := state.settings
-	state = fx.saved
-	state.settings = settings
-	state.settings.home_dir = fx.saved.settings.home_dir
-	state.settings.jobs_paused = fx.saved.settings.jobs_paused
-	state.settings.job_limits = fx.saved.settings.job_limits
-	state.settings.jobs_path = fx.saved.settings.jobs_path
-	state.settings.pi_path = fx.saved.settings.pi_path
-	home_root = fx.old_root
-	os.set_env("HOME", fx.old_home)
-	if fx.old_cmd != "" do os.set_env("DECKHAND_CMD", fx.old_cmd)
-	else do os.unset_env("DECKHAND_CMD")
-	os.set_env("SHELL", fx.old_shell)
-	os.set_env("PATH", fx.old_path)
-	os.remove_all(fx.dir)
+	state = saved^
+	free(saved)
 }
 
 // A job note (manual, enabled) with a ## Handoff, and a ## Script and/or a ## Prompt.
 @(private = "file")
 hx_note :: proc(fx: Hx, id, script, prompt, handoff: string, extra: ..string) {
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "---\nid: %s\nenabled: true\nschedule: manual\naccess: full\n", id)
-	for l in extra do fmt.sbprintf(&b, "%s\n", l)
-	fmt.sbprintf(&b, "---\n# Job %s\n", id)
-	if prompt != "" do fmt.sbprintf(&b, "\n## Prompt\n%s\n", prompt)
-	if script != "" do fmt.sbprintf(&b, "\n## Script\n```sh\n%s\n```\n", script)
-	fmt.sbprintf(&b, "\n## Handoff\n%s\n", handoff)
-	_ = os.write_entire_file(fmt.tprintf("%s/jobs/%s.md", fx.notes, id), transmute([]u8)strings.to_string(b))
-	jobs_scan(true)
-	run_command(Jobs_Sync{})
+	sections := make([dynamic]string, context.temp_allocator)
+	if prompt != "" do append(&sections, fmt.tprintf("## Prompt\n%s", prompt))
+	if script != "" do append(&sections, fmt.tprintf("## Script\n```sh\n%s\n```", script))
+	append(&sections, fmt.tprintf("## Handoff\n%s", handoff))
+	stx_note(fx, id, extra, ..sections[:])
 }
 
-@(private = "file")
+@(private = "package")
 hx_row :: proc(id: string) -> ^Job_Row {
 	for &r in state.jobs do if r.id == id do return &r
 	return nil
 }
 
+// A fresh scheduler, one second on so the reset run counter cannot reuse a folder.
+@(private = "package")
+hx_reload :: proc(t: ^testing.T) {
+	if !testing.expect(t, !jobs_any_running(), "reload requires stopped workers") do return
+	clock := jobs_clock_offset
+	jobs_reset()
+	jobs_clock_offset = clock + 1
+	jobs_scan(true)
+	run_command(Jobs_Sync{})
+	testing.expect_value(t, jobs_state_check(reloaded = true), "")
+}
+
 // Runs the job now and waits for that run's end; its row then.
-@(private = "file")
-hx_run :: proc(t: ^testing.T, id: string, loc := #caller_location) -> Job_Row {
+@(private = "package")
+hx_run :: proc(t: ^testing.T, id: string, pending := false, loc := #caller_location) -> Job_Row {
 	before := ""
 	if r := hx_row(id); r != nil do before = strings.clone(r.last_run, context.temp_allocator)
 	res := run_command(Job_Run_Now{job = id}, Caller{kind = .UI})
-	testing.expectf(t, res.ok, "run now: %s", res.error, loc = loc)
-	return hx_wait(t, id, before, loc)
+	if !testing.expectf(t, res.ok, "run now: %s", res.error, loc = loc) do return {}
+	if !testing.expect_value(t, jobs_state_check(), "") do return {}
+	return hx_wait(t, id, before, pending, loc)
 }
 
-// Waits for the job's run after `before` to end (its row then); with hx_auto, every handed-off
-// session waiting for its prompt comes up meanwhile.
-@(private = "file")
-hx_wait :: proc(t: ^testing.T, id, before: string, loc := #caller_location) -> Job_Row {
-	for _ in 0 ..< 15000 {
+// Stop at the delivery barrier on request; otherwise bring up all the fake tabs.
+@(private = "package")
+hx_wait :: proc(t: ^testing.T, id, before: string, pending := false, loc := #caller_location) -> Job_Row {
+	start := time.tick_now()
+	for time.tick_since(start) < 30 * time.Second {
 		inbox_drain()
-		if hx_auto do hx_up_all()
+		if !testing.expect_value(t, jobs_state_check(), "") do return {}
+		if pending {
+			if run, _ := job_run_by_ref(jobs_run_ref(id)); run != nil && run.handoff.waiting {
+				run_command(Jobs_Sync{})
+				return hx_row(id)^
+			}
+		} else do hx_up_all()
 		jobs_watch_all()
 		run_command(Jobs_Sync{})
-		if r := hx_row(id); r != nil && !r.running && r.last_run != before do return r^
-		time.sleep(HX_POLL)
+		if r := hx_row(id); r != nil && !r.running && r.last_run != before {
+			testing.expect_value(t, jobs_state_check(), "")
+			return r^
+		}
+		sync.sema_wait_with_timeout(&hx_wake, 20 * time.Millisecond)
 	}
 	testing.expectf(t, false, "%s: the run did not end", id, loc = loc)
 	return {}
@@ -200,13 +203,13 @@ hx_sent :: proc(tab: u64) -> string {
 	return ""
 }
 
-@(private = "file")
+@(private = "package")
 hx_read :: proc(path: string) -> string {
 	data, _ := os.read_entire_file(path, context.temp_allocator)
 	return string(data)
 }
 
-@(private = "file")
+@(private = "package")
 hx_run_dir :: proc(fx: Hx, id: string, r: Job_Row) -> string {
 	return fmt.tprintf("%s/jobs/%s/runs/%s", fx.data, id, r.last_run)
 }
@@ -346,8 +349,7 @@ jobs_handoff_checks_and_render :: proc(t: ^testing.T) {
 @(test)
 jobs_handoff_from_script :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	known := hx_mkdir(fx, "known")
 	fresh := hx_mkdir(fx, "fresh")
 	cloned := fmt.tprintf("%s/work/cloned", fx.dir)
@@ -431,8 +433,7 @@ jobs_handoff_from_script :: proc(t: ^testing.T) {
 @(test)
 jobs_handoff_dedupe_across_runs :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	a := hx_mkdir(fx, "a")
 	b := hx_mkdir(fx, "b")
 	c := hx_mkdir(fx, "c")
@@ -449,12 +450,8 @@ jobs_handoff_dedupe_across_runs :: proc(t: ^testing.T) {
 	// the same output again: unchanged, no handoff at all
 	r2 := hx_run(t, "hd")
 	testing.expect_value(t, r2.last_status, "unchanged")
-	// a new item; the job's state read again from disk first (a restarted core; its clock a second
-	// on, so the run folders' names, a UTC stamp and a counter that starts again, stay new)
-	jobs_reset()
-	jobs_clock_offset = 1
-	jobs_scan(true)
-	run_command(Jobs_Sync{})
+	// A new item after restart: the other sessions are still open.
+	hx_reload(t)
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"a", a, "", "", ""}, {"b", b, "", "", ""}, {"c", c, "", "", ""}))
 	r3 := hx_run(t, "hd")
 	testing.expect_value(t, r3.last_headline, "opened 1 session, skipped 2 (still open)")
@@ -473,8 +470,8 @@ jobs_handoff_dedupe_across_runs :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(path, transmute([]u8)string(`{"items": []}`))
 	r5 := hx_run(t, "hd")
 	testing.expect_value(t, r5.last_status, "quiet")
-	// not the shape: failed, nothing opened
-	_ = os.write_entire_file(path, transmute([]u8)string(`[{"key":"a"}]`))
+	// Wrong shape from the script (distinct from the agent's handoff.json).
+	tk_write(path, `[{"key":"a"}]`)
 	r6 := hx_run(t, "hd")
 	testing.expect_value(t, r6.last_status, "failed")
 	testing.expect(t, strings.has_prefix(r6.last_headline, "Nothing was handed off: the items are not"), r6.last_headline)
@@ -486,8 +483,7 @@ jobs_handoff_dedupe_across_runs :: proc(t: ^testing.T) {
 @(test)
 jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	// the sessions' pi records its arguments (handoff_model reaches it as --model)
 	os.set_env("DECKHAND_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s/tab.args; exec sleep 60`, fx.dir))
 	repo := hx_mkdir(fx, "repo")
@@ -542,16 +538,7 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 	}
 	run_command(Jobs_Pause{job = "ha"}, Caller{kind = .UI})
 	_ = os.write_entire_file(fmt.tprintf("%s/pi.go", fx.dir), transmute([]u8)string("x"))
-	row: Job_Row
-	for _ in 0 ..< 15000 {
-		inbox_drain()
-		run_command(Jobs_Sync{})
-		if r := hx_row("ha"); r != nil && !r.running && r.last_run != last3 {
-			row = r^
-			break
-		}
-		time.sleep(HX_POLL)
-	}
+	row := hx_wait(t, "ha", last3)
 	testing.expect_value(t, row.last_status, JOB_STOPPED_PAUSED)
 	testing.expect_value(t, row.last_headline, "paused while its agent ran: no sessions opened")
 	testing.expect_value(t, hx_count_sessions_in(other), 0)
@@ -563,8 +550,7 @@ jobs_handoff_from_agent :: proc(t: ^testing.T) {
 @(test)
 jobs_handoff_clone_timeout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	bin := fmt.tprintf("%s/bin", fx.dir)
 	os.make_directory_all(bin)
 	git := fmt.tprintf(`#!/bin/sh
@@ -576,9 +562,8 @@ sleep 30
 `, fx.dir, fx.dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/git", bin), transmute([]u8)git)
 	os.chmod(fmt.tprintf("%s/git", bin), {.Read_User, .Write_User, .Execute_User})
-	os.set_env("PATH", fmt.tprintf("%s:%s", bin, fx.old_path))
-	os.set_env("GIT_ASKPASS", "/bin/false")
-	defer os.unset_env("GIT_ASKPASS")
+	os.set_env("PATH", fmt.tprintf("%s:%s", bin, os.get_env("PATH", context.temp_allocator)))
+	tk_env(t, "GIT_ASKPASS", "/bin/false")
 	HANDOFF_CLONE_TIMEOUT = 600 * time.Millisecond
 	slow := fmt.tprintf("%s/work/slow", fx.dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/items.json", fx.dir), transmute([]u8)hx_items({"slow", slow, "https://git.example.com/acme/slow.git", "", ""}))
@@ -603,35 +588,26 @@ sleep 30
 
 // The handoff waits for each session it opened to take its prompt: one whose pi exits before
 // its first idle status is failed (pi exited), one not ready within HANDOFF_READY_WAIT failed (pi
-// not ready) and left open, one that took it opened. The prompt goes only on an idle status with
+// not ready) and closed, one that took it opened. The prompt goes only on an idle status with
 // the bridge connected, once. Only a delivered key is recorded: the next run opens the others again.
 @(test)
 jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
-	hx_auto = false
-	HANDOFF_READY_WAIT = 1500 * time.Millisecond
+	fx := hx_setup(t)
 	a := hx_mkdir(fx, "a")
 	b := hx_mkdir(fx, "b")
 	c := hx_mkdir(fx, "c")
 	path := fmt.tprintf("%s/items.json", fx.dir)
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"a", a, "", "", ""}, {"b", b, "", "", ""}, {"c", c, "", "", ""}))
 	hx_note(fx, "hw", fmt.tprintf("cat %s", path), "", "Go {key}.")
-	res := run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
-	testing.expect(t, res.ok, res.error)
-	// the sessions open; the run goes on while their prompts wait
-	for _ in 0 ..< 5000 {
-		inbox_drain()
-		jobs_watch_all()
-		if hx_session_in(c) != nil do break
-		time.sleep(HX_POLL)
-	}
+	started := time.tick_now()
+	if !testing.expect(t, hx_run(t, "hw", pending = true).running, "the run waits for its prompts") do return
+	run, _ := job_run_by_ref(jobs_run_ref("hw"))
+	if !testing.expect(t, run != nil && run.handoff.waiting, "delivery wait") do return
+	testing.expect(t, time.tick_diff(started, run.handoff.deadline) >= HANDOFF_READY_WAIT && time.tick_diff(time.tick_now(), run.handoff.deadline) <= HANDOFF_READY_WAIT, "deadline set at delivery")
 	sa, sb, sc := hx_session_in(a), hx_session_in(b), hx_session_in(c)
 	if !testing.expect(t, sa != nil && sb != nil && sc != nil, "the three sessions") do return
 	ta, tb, tc := session_pi_tab(sa).id, session_pi_tab(sb).id, session_pi_tab(sc).id
-	run_command(Jobs_Sync{})
-	testing.expect(t, hx_row("hw").running, "the run waits for its prompts")
 	// a: pi exits before its first idle status
 	run_command(Tab_Exited{tab_id = ta}, Caller{kind = .Internal})
 	testing.expect_value(t, job_handoff_pending(ta), "")
@@ -650,6 +626,9 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(hx_notified), 1)
 	testing.expect_value(t, hx_sent(tb), `"pi.prompt","text":"Go b."`)
 	// c: never ready; the run ends at HANDOFF_READY_WAIT
+	testing.expect_value(t, jobs_state_check(), "")
+	run.handoff.deadline = time.tick_now()
+	jobs_watch_all()
 	row := hx_wait(t, "hw", "")
 	testing.expect_value(t, row.last_status, "needs_you")
 	testing.expect_value(t, row.last_headline, "opened 1 session, failed 2")
@@ -663,67 +642,33 @@ jobs_handoff_waits_for_delivery :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(st, `"handoff_open":{"b":"`) && !strings.contains(st, `"a":"`) && !strings.contains(st, `"c":"`), st)
 	testing.expect(t, strings.contains(st, `"script_hash":""`), "retried: the output is not kept as seen")
 	// the next run: b skipped (still open), a and c opened again (delivered this time)
-	hx_auto = true
 	r2 := hx_run(t, "hw")
 	testing.expect_value(t, r2.last_headline, "opened 2 sessions, skipped 1 (still open)")
 	testing.expect_value(t, hx_count_sessions_in(a), 2)
 	testing.expect_value(t, hx_count_sessions_in(c), 1) // exactly one: the not-ready one was closed
 	// a prompt is dropped with its session (the user closed it): failed (session closed)
-	hx_auto = false
 	d := hx_mkdir(fx, "d")
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"d", d, "", "", ""}))
 	before3 := strings.clone(r2.last_run, context.temp_allocator)
-	run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
-	for _ in 0 ..< 5000 {
-		inbox_drain()
-		jobs_watch_all()
-		if hx_session_in(d) != nil do break
-		time.sleep(HX_POLL)
-	}
+	hx_run(t, "hw", pending = true)
 	if sd := hx_session_in(d); testing.expect(t, sd != nil, "d's session") do close_session(sd.id, Caller{kind = .Internal})
 	r3 := hx_wait(t, "hw", before3)
 	testing.expect_value(t, r3.last_status, "failed")
 	testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hw", r3))), "- `d`: failed (session closed)"), "closed")
 	// Stop during the wait: the run ends at once, the session stays, its prompt goes
 	before4 := strings.clone(r3.last_run, context.temp_allocator)
-	run_command(Job_Run_Now{job = "hw"}, Caller{kind = .UI})
-	sd: ^Open_Session
-	for _ in 0 ..< 5000 {
-		inbox_drain()
-		jobs_watch_all()
-		if sd = hx_session_in(d); sd != nil do break
-		time.sleep(HX_POLL)
-	}
+	hx_run(t, "hw", pending = true)
+	sd := hx_session_in(d)
 	if !testing.expect(t, sd != nil, "d's session again") do return
 	td := session_pi_tab(sd).id
 	testing.expect(t, job_handoff_pending(td) != "", "waiting")
 	run_command(Job_Stop{job = "hw"}, Caller{kind = .UI})
+	jobs_watch_all()
 	r4 := hx_wait(t, "hw", before4)
 	testing.expect_value(t, r4.last_headline, "stopped by the user")
 	testing.expect(t, strings.contains(hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hw", r4))), "- `d`: failed (stopped)"), "stopped")
 	testing.expect_value(t, job_handoff_pending(td), "")
 	testing.expect(t, hx_session_in(d) != nil, "the session stays")
-}
-
-// Keys differ by case only: the same file on a case-insensitive disk, so the second is a
-// duplicate; dedupe folds case too.
-@(test)
-jobs_handoff_keys_fold_case :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
-	a := hx_mkdir(fx, "a")
-	b := hx_mkdir(fx, "b")
-	path := fmt.tprintf("%s/items.json", fx.dir)
-	_ = os.write_entire_file(path, transmute([]u8)hx_items({"Svc", a, "", "", "one"}, {"svc", b, "", "", "two"}))
-	hx_note(fx, "hk", fmt.tprintf("cat %s", path), "", "Go {key}.")
-	r1 := hx_run(t, "hk")
-	summary := hx_read(fmt.tprintf("%s/summary.md", hx_run_dir(fx, "hk", r1)))
-	testing.expect(t, strings.contains(summary, "- `svc`: failed (invalid: duplicate key)"), summary)
-	testing.expect_value(t, hx_read(fmt.tprintf("%s/handoff/Svc.md", hx_run_dir(fx, "hk", r1))), "one")
-	_ = os.write_entire_file(path, transmute([]u8)hx_items({"SVC", a, "", "", "three"}))
-	r2 := hx_run(t, "hk")
-	testing.expect_value(t, r2.last_headline, "opened 0 sessions, skipped 1 (still open)")
 }
 
 // At most max_sessions clones are tried per run (each may take HANDOFF_CLONE_TIMEOUT): a later
@@ -732,8 +677,7 @@ jobs_handoff_keys_fold_case :: proc(t: ^testing.T) {
 @(test)
 jobs_handoff_clone_cap :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	there := hx_mkdir(fx, "there")
 	nope := fmt.tprintf("file://%s/nope.git", fx.dir)
 	path := fmt.tprintf("%s/items.json", fx.dir)
@@ -748,50 +692,69 @@ jobs_handoff_clone_cap :: proc(t: ^testing.T) {
 	}
 }
 
-// What is retried and how long: an invalid item is never retried (the output is kept as seen, so
-// the same output is unchanged next time); an item that failed for another reason is retried,
-// and such runs count toward the job's failure streak (paused after 3 in a row).
+// Same script output after restart: invalid input is final, a transient failure
+// retries, but only runs without progress count toward the three-strike pause.
 @(test)
-jobs_handoff_retry_bounds :: proc(t: ^testing.T) {
+jobs_handoff_recovery :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
-	ok := hx_mkdir(fx, "ok")
+	fx := hx_setup(t)
+	a, b := hx_mkdir(fx, "a"), hx_mkdir(fx, "b")
 	path := fmt.tprintf("%s/items.json", fx.dir)
-	_ = os.write_entire_file(path, transmute([]u8)hx_items({"ok", ok, "", "", ""}, {"bad key", ok, "", "", ""}))
-	hx_note(fx, "hr", fmt.tprintf("cat %s", path), "", "Go.")
-	r1 := hx_run(t, "hr")
-	testing.expect_value(t, r1.last_status, "needs_you")
-	r2 := hx_run(t, "hr")
-	testing.expect_value(t, r2.last_status, "unchanged")
-	// a folder that is missing (no clone_url), next to an item that opens: retried, but a run that
-	// opened something made progress and never counts
-	ok2 := hx_mkdir(fx, "ok2")
-	_ = os.write_entire_file(path, transmute([]u8)hx_items({"ok2", ok2, "", "", ""}, {"gone", fmt.tprintf("%s/work/gone", fx.dir), "", "", ""}))
-	r3 := hx_run(t, "hr")
-	testing.expect_value(t, r3.last_headline, "opened 1 session, failed 1")
-	testing.expect_value(t, hx_failures(fx, "hr"), 0)
-	// then runs that open nothing (ok2 still open, gone failing) count: paused after 3
-	for i in 0 ..< 3 {
+	hx_note(fx, "hr", fmt.tprintf("cat %s", path), "", "Go {key}.")
+	tk_write(path, hx_items({"Svc", a, "", "", "one"}, {"svc", b, "", "", "two"}))
+	dir := hx_run_dir(fx, "hr", hx_run(t, "hr"))
+	summary := hx_read(fmt.tprintf("%s/summary.md", dir))
+	testing.expect(t, strings.contains(summary, "- `svc`: failed (invalid: duplicate key)"), summary)
+	testing.expect_value(t, hx_read(fmt.tprintf("%s/handoff/Svc.md", dir)), "one")
+	tk_write(path, hx_items({"SVC", a, "", "", "three"}))
+	testing.expect_value(t, hx_run(t, "hr").last_headline, "opened 0 sessions, skipped 1 (still open)")
+	tk_write(path, hx_items({"ok", a, "", "", ""}, {"bad key", a, "", "", ""}))
+	testing.expect_value(t, hx_run(t, "hr").last_status, "needs_you")
+	testing.expect_value(t, hx_run(t, "hr").last_status, "unchanged")
+	tk_write(path, hx_items({"ok2", b, "", "", ""}, {"gone", fmt.tprintf("%s/work/gone", fx.dir), "", "", ""}))
+	retries, halts := 0, 0
+	for failures in 0 ..= 3 {
 		r := hx_run(t, "hr")
-		testing.expectf(t, r.last_status == "needs_you", "run %d: %s", i, r.last_status)
-		testing.expect_value(t, hx_failures(fx, "hr"), i + 1)
-		testing.expect_value(t, r.paused, i == 2)
+		want := failures == 0 ? "opened 1 session, failed 1" : "opened 0 sessions, skipped 1 (still open), failed 1"
+		if !testing.expectf(t, r.last_headline == want && r.last_status == "needs_you" && r.paused == (failures == 3), "%d: %v", failures, r) do return
+		testing.expect_value(t, hx_failures(fx, "hr"), failures)
+		if failures > 0 do retries += 1
+		if r.paused do halts += 1
+		hx_reload(t)
+		if row := hx_row("hr"); !testing.expect(t, row != nil && row.paused == (failures == 3), "pause after reload") do return
 	}
+	testing.expect(t, retries > 0 && halts > 0, "retry and auto-pause")
 }
 
-// The job's failure streak from its state.json.
+// A malformed agent file must never open a session. Pad valid JSON so the
+// one-byte-over refusal cannot accidentally pass via a syntax error.
+@(test)
+jobs_handoff_faults :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	hx_note(fx, "hf", "", "List.", "Go.")
+	valid := hx_items({"a", hx_mkdir(fx, "a"), "", "", ""})
+	limit := strings.concatenate({valid, strings.repeat(" ", HANDOFF_JSON_MAX - len(valid) + 1, context.temp_allocator)}, context.temp_allocator)
+	Fault :: enum {Corrupt, Truncated, Oversized, Boundary}
+	files := [Fault]string{.Corrupt = `{"items":false}`, .Truncated = valid[:len(valid) - 2], .Oversized = limit, .Boundary = limit[:HANDOFF_JSON_MAX]}
+	hits: [Fault]int
+	for body, fault in files {
+		if !testing.expect(t, tk_write(fmt.tprintf("%s/items.json", fx.dir), body)) do return
+		r := hx_run(t, "hf")
+		opened := fault == .Boundary
+		want := opened ? "opened 1 session" : fault == .Oversized ? "Nothing was handed off: the items' file is over 8 MiB." : `Nothing was handed off: the items are not {"items": [...]} JSON.`
+		if !testing.expectf(t, r.last_headline == want && r.last_status == (opened ? "ok" : "failed") && len(state.open_sessions) == int(opened) && len(hx_notified) == int(opened), "%v: %s", fault, r.last_headline) do return
+		hits[fault] += 1
+	}
+	for count, fault in hits do testing.expectf(t, count > 0, "never reached %v", fault)
+}
+
 @(private = "file")
 hx_failures :: proc(fx: Hx, id: string) -> int {
-	st := hx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, id))
-	i := strings.index(st, `"failures":`)
-	if i < 0 do return -1
-	n := 0
-	for c in transmute([]u8)st[i + len(`"failures":`):] {
-		if c < '0' || c > '9' do break
-		n = n * 10 + int(c - '0')
-	}
-	return n
+	v, _ := json.parse_string(hx_read(fmt.tprintf("%s/jobs/%s/state.json", fx.data, id)), parse_integers = true, allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	if (o["v"].(json.Integer) or_else 0) != 3 do return -1
+	return int(o["failures"].(json.Integer) or_else -1)
 }
 
 // A stopped run never counts toward the streak: a pause while a clone runs (the gate stops the
@@ -800,13 +763,12 @@ hx_failures :: proc(fx: Hx, id: string) -> int {
 @(test)
 jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	bin := fmt.tprintf("%s/bin", fx.dir)
 	os.make_directory_all(bin)
 	_ = os.write_entire_file(fmt.tprintf("%s/git", bin), transmute([]u8)fmt.tprintf("#!/bin/sh\ntouch %s/git.ran\ni=0; while [ ! -f %s/git.go ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done\nexit 1\n", fx.dir, fx.dir))
 	os.chmod(fmt.tprintf("%s/git", bin), {.Read_User, .Write_User, .Execute_User})
-	os.set_env("PATH", fmt.tprintf("%s:%s", bin, fx.old_path))
+	os.set_env("PATH", fmt.tprintf("%s:%s", bin, os.get_env("PATH", context.temp_allocator)))
 	HANDOFF_CLONE_TIMEOUT = 1500 * time.Millisecond
 	there := hx_mkdir(fx, "there")
 	path := fmt.tprintf("%s/items.json", fx.dir)
@@ -829,16 +791,9 @@ jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
 	testing.expect_value(t, hx_count_sessions_in(there), 0)
 	run_command(Jobs_Resume{job = "hp"}, Caller{kind = .UI})
 	// quit mid-wait: the sessions' pi never comes up
-	hx_auto = false
 	_ = os.write_entire_file(path, transmute([]u8)hx_items({"there", there, "", "", ""}))
 	before := strings.clone(r1.last_run, context.temp_allocator)
-	run_command(Job_Run_Now{job = "hp"}, Caller{kind = .UI})
-	for _ in 0 ..< 5000 {
-		inbox_drain()
-		jobs_watch_all()
-		if hx_session_in(there) != nil do break
-		time.sleep(HX_POLL)
-	}
+	hx_run(t, "hp", pending = true)
 	testing.expect(t, hx_session_in(there) != nil, "its session")
 	jobs_shutdown()
 	r2 := hx_row("hp")
@@ -851,10 +806,9 @@ jobs_handoff_stops_do_not_count :: proc(t: ^testing.T) {
 @(test)
 jobs_handoff_secrets_and_overflow :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
+	tk_env_keep(t, "HX_TOKEN")
 	os.set_env("HX_TOKEN", "tok-9f8e7d6c5b")
-	defer os.unset_env("HX_TOKEN")
 	a := hx_mkdir(fx, "a")
 	script := strings.concatenate({`printf '{"items":[{"key":"a","folder":"`, a, `","title":"t %s","data":"x %s y"}]}' "$HX_TOKEN" "$HX_TOKEN"`}, context.temp_allocator)
 	hx_note(fx, "hsec", script, "", "Fix {title}: {item_file}", "script_env: [HX_TOKEN]")
@@ -888,8 +842,7 @@ jobs_handoff_secrets_and_overflow :: proc(t: ^testing.T) {
 @(test)
 jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	a := hx_mkdir(fx, "a")
 	b := hx_mkdir(fx, "b")
 	path := fmt.tprintf("%s/items.json", fx.dir)
@@ -914,12 +867,8 @@ jobs_handoff_row_links_opened_sessions :: proc(t: ^testing.T) {
 	// b closed: no link (the row says it is closed)
 	close_session(sb.id, Caller{kind = .Internal})
 	testing.expect(t, job_opened_session(hx_row("hl").opened[1], "hl") == nil, "closed")
-	// read again from disk: a still found by its conversation id (the clock a second on: new run
-	// folder names after the reset)
-	jobs_reset()
-	jobs_clock_offset = 1
-	jobs_scan(true)
-	run_command(Jobs_Sync{})
+	// Read again from disk: a still found by its conversation id.
+	hx_reload(t)
 	row := hx_row("hl")
 	if testing.expect(t, row != nil && len(row.opened) == 2, "kept across a restart") {
 		testing.expect_value(t, row.opened[0].session, u64(0))
@@ -1005,8 +954,7 @@ jobs_example_cve_renovate_sweep :: proc(t: ^testing.T) {
 @(test)
 jobs_example_runs_with_findings :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	repo := hx_mkdir(fx, "billing")
 	items := hx_items({"billing", repo, "", "billing: 2 CVEs", "CVE-2026-1000 in left-pad"})
 	_ = os.write_entire_file(fmt.tprintf("%s/items.json", fx.dir), transmute([]u8)items)
@@ -1038,18 +986,9 @@ jobs_example_runs_with_findings :: proc(t: ^testing.T) {
 @(test)
 jobs_steps_legacy_shapes_as_before :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	fx := hx_setup()
-	defer hx_done(fx)
+	fx := hx_setup(t)
 	work := hx_mkdir(fx, "repo")
 	items := fmt.tprintf("%s/items.json", fx.dir)
-	write :: proc(fx: Hx, id: string, sections: ..string) {
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, "---\nid: %s\nenabled: true\nschedule: manual\naccess: full\n---\n# Job %s\n", id, id)
-		for s in sections do fmt.sbprintf(&b, "\n%s\n", s)
-		_ = os.write_entire_file(fmt.tprintf("%s/jobs/%s.md", fx.notes, id), transmute([]u8)strings.to_string(b))
-		jobs_scan(true)
-		run_command(Jobs_Sync{})
-	}
 	norm :: proc(fx: Hx, s, run: string, scheduled: i64) -> string {
 		out, _ := strings.replace_all(s, real_path(fx.dir), "<DIR>", context.temp_allocator)
 		out, _ = strings.replace_all(out, fx.dir, "<DIR>", context.temp_allocator)
@@ -1084,21 +1023,21 @@ jobs_steps_legacy_shapes_as_before :: proc(t: ^testing.T) {
 		// what the handed-off sessions were sent
 		for n in hx_notified[sent:] do fmt.sbprintf(dump, "--- sent\n%s\n", norm(fx, n.body, row.last_run, scheduled))
 	}
-	write(fx, "l1", "## Script\n```sh\nprintf 'a\\nb\\n'\n```")
-	write(fx, "l2", "## Prompt\nSay hello.")
-	write(fx, "l3", "## Script\n```sh\necho found\n```", "## Prompt\nRead {script_output}.")
-	write(fx, "l4", "## Prompt\nRead {script_output}.", "## Script\n```sh\necho found\n```")
+	stx_note(fx, "l1", nil, "## Script\n```sh\nprintf 'a\\nb\\n'\n```")
+	stx_note(fx, "l2", nil, "## Prompt\nSay hello.")
+	stx_note(fx, "l3", nil, "## Script\n```sh\necho found\n```", "## Prompt\nRead {script_output}.")
+	stx_note(fx, "l4", nil, "## Prompt\nRead {script_output}.", "## Script\n```sh\necho found\n```")
 	for id in ([]string{"l1", "l2", "l3", "l4", "l1", "l3"}) do run(t, fx, &dump, id)
 	_ = os.write_entire_file(items, transmute([]u8)hx_items({"k1", work, "", "Fix it", "the details"}))
 	HANDOFF :: "## Handoff\nGo {key} in {folder}: {item_file}."
-	write(fx, "l5", HANDOFF, fmt.tprintf("## Script\n```sh\ncat %s\n```", items))
-	write(fx, "l6", "## Prompt\nList them.", HANDOFF)
-	write(fx, "l7", HANDOFF, "## Prompt\nRead {script_output}.", "## Script\n```sh\necho found\n```")
+	stx_note(fx, "l5", nil, HANDOFF, fmt.tprintf("## Script\n```sh\ncat %s\n```", items))
+	stx_note(fx, "l6", nil, "## Prompt\nList them.", HANDOFF)
+	stx_note(fx, "l7", nil, HANDOFF, "## Prompt\nRead {script_output}.", "## Script\n```sh\necho found\n```")
 	// headings that only look like steps' are the prompt's text, as they were
-	write(fx, "l8", "## Prompt\nAnswer with:\n## Prompts\none\n## Followup\ntwo\n## Follow up\nthree\n## Scripts\n## Checks\n## Handoffs\n## Script: what to run\nfour\n## Prompt:\nfive", "## Script\n```sh\necho found\n```")
+	stx_note(fx, "l8", nil, "## Prompt\nAnswer with:\n## Prompts\none\n## Followup\ntwo\n## Follow up\nthree\n## Scripts\n## Checks\n## Handoffs\n## Script: what to run\nfour\n## Prompt:\nfive", "## Script\n```sh\necho found\n```")
 	// {out} and {prev} are text in a note of no named step, in a prompt and a handoff's
-	write(fx, "l9", "## Prompt\nList them; keep {out} and {prev} as they are.", "## Handoff\nGo {key}: {prev} {out} {script_output}.")
-	write(fx, "l10", "## Script\n```sh\necho found\n```", "## Prompt\nRead {script_output}, not {prev} or {out}.")
+	stx_note(fx, "l9", nil, "## Prompt\nList them; keep {out} and {prev} as they are.", "## Handoff\nGo {key}: {prev} {out} {script_output}.")
+	stx_note(fx, "l10", nil, "## Script\n```sh\necho found\n```", "## Prompt\nRead {script_output}, not {prev} or {out}.")
 	for id in ([]string{"l5", "l6", "l7", "l8", "l9", "l10"}) {
 		// each opens its session again: the one before is closed first
 		for s := hx_session_in(work); s != nil; s = hx_session_in(work) do close_session(s.id, Caller{kind = .Internal})

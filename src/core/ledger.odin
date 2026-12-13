@@ -896,6 +896,102 @@ ledger_read_groups :: proc(d: ^Ledger_Data, raw: string, a: runtime.Allocator) -
 	return true
 }
 
+// Pure read-only structural invariant over a parsed or live Ledger_Data.
+// Never mutates state or touches disk; returns "" when structurally sound.
+@(private = "package")
+ledger_data_check :: proc(d: ^Ledger_Data) -> string {
+	if d == nil do return "nil ledger data"
+	if len(d.entries) > LEDGER_MAX_ENTRIES do return "too many ledger entries"
+	if len(d.changes) > LEDGER_MAX_CHANGES do return "too many ledger changes"
+	if d.next_change_id > u64(max(i64)) do return "next_change_id exceeds signed limit"
+
+	scratch: virtual.Arena
+	_ = virtual.arena_init_growing(&scratch)
+	defer virtual.arena_destroy(&scratch)
+	sa := virtual.arena_allocator(&scratch)
+	saved_temp := context.temp_allocator
+	context.temp_allocator = sa
+	defer context.temp_allocator = saved_temp
+
+	seen_entries := make(map[string]bool, len(d.entries), sa)
+	for e in d.entries {
+		if e.id == "" || len(e.id) > LEDGER_ID_MAX do return "invalid entry id"
+		if seen_entries[e.id] do return "duplicate entry id"
+		seen_entries[e.id] = true
+		if len(e.path) > LEDGER_PATH_MAX || len(e.who) > LEDGER_WHO_MAX || len(e.why) > LEDGER_WHY_MAX || len(e.diff_summary) > LEDGER_ENTRY_DIFF_MAX {
+			return "entry field exceeds cap"
+		}
+		if !ledger_hex64_ok(e.hash) do return "invalid entry hash"
+		if e.prev_hash != "" && !ledger_hex64_ok(e.prev_hash) do return "invalid entry prev_hash"
+		if !ledger_backup_name_ok(e.prev_snapshot_path) || !ledger_backup_name_ok(e.snapshot_path) do return "invalid entry backup name"
+		if !ledger_oob_ok(e.last_oob) do return "invalid entry last_oob"
+		if e.pre_oob_status == .Out_Of_Band do return "invalid entry pre_oob_status"
+		if e.change_id > d.next_change_id do return "entry change_id exceeds next_change_id"
+	}
+
+	for c in d.changes {
+		if c.entry_id == "" || len(c.entry_id) > LEDGER_ID_MAX do return "invalid change entry_id"
+		if len(c.who) > LEDGER_WHO_MAX || len(c.why) > LEDGER_WHY_MAX || len(c.diff_summary) > LEDGER_CHANGE_DIFF_MAX {
+			return "change field exceeds cap"
+		}
+		if c.change_id > d.next_change_id do return "change change_id exceeds next_change_id"
+	}
+
+	if d.groups_invalid do return ""
+
+	seen_group_ids := make(map[string]bool, len(d.groups), sa)
+	seen_group_cids := make(map[u64]bool, len(d.entries), sa)
+	total_members := 0
+	for g in d.groups {
+		if g.phase == .Released do return "released group retained in ledger"
+		if !ledger_hex64_ok(g.identity) do return "invalid group identity"
+		if seen_group_ids[g.identity] do return "duplicate group identity"
+		seen_group_ids[g.identity] = true
+		if len(g.members) == 0 do return "empty undo group"
+		total_members += len(g.members)
+		if total_members > LEDGER_MAX_ENTRIES do return "too many group members"
+		if g.phase == .Held && (g.completed <= 0 || (g.actor != "user" && g.actor != "user (web)")) {
+			return "invalid held group receipt"
+		}
+		if g.phase == .Denied && g.blocked do return "denied group marked blocked"
+		for m in g.members {
+			cid := m.entry.change_id
+			if cid == 0 || seen_group_cids[cid] do return "invalid or duplicate group member change_id"
+			seen_group_cids[cid] = true
+			if !ledger_backup_name_ok(m.entry.prev_snapshot_path) || !ledger_backup_name_ok(m.entry.snapshot_path) {
+				return "invalid group member backup name"
+			}
+			if !g.blocked && g.phase != .Denied {
+				e := ledger_entry_for(d, cid)
+				if e == nil || e.id != m.entry.id do return "group member missing matching entry"
+				if g.phase == .Restoring || g.phase == .Held {
+					if e.prev_snapshot_path != "" || e.snapshot_path != "" do return "in-flight group retains public snapshot handle"
+				} else if e.prev_snapshot_path != m.entry.prev_snapshot_path || e.snapshot_path != m.entry.snapshot_path {
+					return "available group snapshot mismatch"
+				}
+			}
+		}
+		if !g.blocked && g.phase != .Denied && ledger_group_identity(g.members) != g.identity {
+			return "group identity mismatch"
+		}
+	}
+	return ""
+}
+
+// Pure read-only structural check over the live loaded ledger store (no disk I/O).
+@(private = "package")
+ledger_store_check :: proc() -> string {
+	sync.lock(&ledger_store.mu)
+	defer sync.unlock(&ledger_store.mu)
+	if !ledger_store.loaded do return ""
+	if ledger_store.data.groups_invalid {
+		if ledger_store.reject_reason == "" do return "invalid ledger missing reject_reason"
+		return ""
+	}
+	if ledger_store.reject_reason != "" do return "valid ledger has stale reject_reason"
+	return ledger_data_check(&ledger_store.data)
+}
+
 LEDGER_RECOVERY_ERROR :: "invalid Undo recovery record; preserve ledger and backups for manual recovery"
 
 // Comparison key only. Canonicalize an existing leaf, but never follow

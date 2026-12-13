@@ -16,7 +16,6 @@ import {
 	readdirSync,
 	readFileSync,
 	readlinkSync,
-	realpathSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -44,7 +43,7 @@ import {
 	SignInRequired,
 	signInLink,
 } from "../lib/acp.ts";
-import { AgySession, agyVersion, modelsOf, probeModels, SIGN_IN_HINT } from "../lib/agy.ts";
+import { AgySession, modelsOf, probeModels, SIGN_IN_HINT } from "../lib/agy.ts";
 import {
 	agyEnvFor,
 	cachedModels,
@@ -62,14 +61,13 @@ import {
 	riderReason,
 	secretEnvName,
 	seenAgyVersion,
-	storedAccounts,
 	supportsNoToolsFlags,
 	sweepRunDirs,
 	updateAccounts,
 } from "../lib/agy-accounts.ts";
 import { fileLedger } from "../lib/agy-ledger.ts";
 import { agyLogin, CODE_REDIRECT_URI, linkInLine, loginAnswer, parseSignInLink } from "../lib/agy-login.ts";
-import { boundSummaryPrompt, compactionNotice, createAntigravity, DEFAULT_IDLE_TIMEOUT_MS, modelList, planTurn, RETRY_NOTE, thinkingLevelMapOf } from "../lib/antigravity.ts";
+import { boundSummaryPrompt, createAntigravity, DEFAULT_IDLE_TIMEOUT_MS, modelList, planTurn, RETRY_NOTE, thinkingLevelMapOf } from "../lib/antigravity.ts";
 import { adoptEnv, forgetDeckhandEnv } from "../lib/protocol.ts";
 import { piRules } from "./pi-rules.ts";
 import {
@@ -274,15 +272,24 @@ async function checkEscalation(t: TestContext, children: ChildProcess[], times: 
 	assert.deepEqual(await closing, children.map(() => "SIGKILL"), "close awaited every child's exit");
 }
 async function racing<T>(lock: string, livePid: number, f: () => T | Promise<T>): Promise<T> {
-	const { openSync, closeSync } = await import("node:fs");
-	let swapped = false;
-	const orig = (await import("node:fs")).unlinkSync;
-	// Helper for stale lock race test: writes live pid to a sibling lock when stale lock is removed
-	void openSync;
-	void closeSync;
-	void orig;
-	void swapped;
-	return await f();
+	const fsm = (await import("node:fs")).default as any;
+	const { rmSync: origRm, renameSync: origRename, writeFileSync: write } = fsm;
+	let planted = false;
+	const plant = (p: unknown) => {
+		if (planted || p !== lock) return;
+		planted = true;
+		const t = `${lock}.planted`;
+		write(t, JSON.stringify({ pid: livePid }));
+		origRename(t, lock); // a new live-holder lock replaces the stale lock mid-takeover
+	};
+	fsm.rmSync = (p: any, ...a: any[]) => (plant(p), origRm(p, ...a));
+	fsm.renameSync = (p: any, ...a: any[]) => (plant(p), origRename(p, ...a));
+	try {
+		return await f();
+	} finally {
+		fsm.rmSync = origRm;
+		fsm.renameSync = origRename;
+	}
 }
 
 const PROBE = (globalThis as any)[Symbol.for("deckhand.antigravity.probe")];
@@ -508,7 +515,7 @@ test("bounded-exhaustive fileLedger state machine: rev monotonicity, sectionHash
 	const checkInvariants = (step: string) => {
 		assert.equal(ledger.rev("sess-1"), modelRev, `${step}: rev`);
 		assert.deepEqual(ledger.readSectionHashes("sess-1"), modelHashes, `${step}: readSectionHashes`);
-		const raw = readJson(ledgerFileFor("sess-1", dir) ? ledgerFileFor(dir, "sess-1") : "");
+		const raw = readJson(ledgerFileFor(dir, "sess-1"));
 		assert.deepEqual(raw.baseSectionHashes, modelBase, `${step}: baseSectionHashes`);
 		assert.deepEqual(raw.sectionHashes, modelHashes, `${step}: raw sectionHashes`);
 		assert.equal(raw.busyPid ?? undefined, modelBusy ? process.pid : undefined, `${step}: busyPid`);
@@ -829,12 +836,35 @@ test("extension without/with agy: /antigravity path/login/logout/remove/status, 
 		assert.equal(noKeyRes.msg.stopReason, "error");
 		assert.match(noKeyRes.msg.errorMessage, /\/login|api key/i);
 
-		// With key: reaches ONLY work's agy in its own --gemini-dir
+		// With key: reaches ONLY work's agy in its own --gemini-dir, never accounts.json and never default's agy
 		const workOk = await drive(workProv.streamSimple({ ...MODEL, provider: "antigravity-work" }, { messages: [user("hi")] }, { sessionId: "with-key", apiKey: "work-secret-key" }));
 		assert.equal(workOk.msg.stopReason, "stop");
 		const workStart = f.read().filter((m) => m.argv).at(-1)!;
 		assert.match(profArg(workStart) ?? "", /profiles\/work$/);
 		assert.equal(workStart.env?.GEMINI_API_KEY, "work-secret-key");
+		assert.equal(workStart.env?.SSH_CONNECTION, undefined, "no keyring trick for an API-key account");
+		assert.equal(readFileSync(path.join(a.root, "accounts.json"), "utf8").includes("work-secret-key"), false, "API key must never be written to accounts.json");
+		const defStarts = f.read().filter((m) => m.argv && profArg(m) === path.join(a.root, "profiles", "default"));
+		assert.ok(defStarts.length >= 1 && defStarts.every((s) => s.env?.GEMINI_API_KEY === undefined), "work API key never reaches default's agy");
+
+		// Gemini Enterprise: project & location in profile settings; browser sign-in flow shows link without SSH_CONNECTION
+		const fEnt = fake();
+		const aEnt = accountsEnv({ FAKE_AGY_LOG: fEnt.log, FAKE_AGY_BROWSER_SIGNIN: "1" });
+		await withEnv(aEnt.env, async () => {
+			const piEnt = await loadExtension();
+			await piEnt.start();
+			const { ctx: entCtx, notes: entNotes } = cmdCtx(piEnt, { input: ["ent", "my-proj", "us-central1"], select: ["Gemini Enterprise"] });
+			await run(piEnt, "antigravity", "add", entCtx);
+			assert.match(entNotes.at(-1)!, /Added the Antigravity account "ent" \(Gemini Enterprise\).*Next: \/antigravity login ent/);
+			await run(piEnt, "antigravity", "login ent", entCtx);
+			assert.match(entNotes.at(-3)!, /Open this link and sign in with Google \(account "ent"\):\nhttps:\/\/accounts\.google\.com\//);
+			assert.equal(entNotes.at(-2), 'Signed in to Antigravity (account "ent")');
+			assert.deepEqual(readJson(path.join(aEnt.root, "profiles", "ent", "antigravity-acp", "settings.json")), {
+				auth: { type: "oauth-business" },
+				gcp: { project: "my-proj", location: "us-central1" },
+			});
+			assert.ok(fEnt.read().filter((m) => m.argv).every((m) => m.env.SSH_CONNECTION === undefined), "Enterprise uses browser sign-in without SSH_CONNECTION");
+		});
 
 		// ADC variables reach ONLY an Agent Platform account with gcpProject+gcpLocation and no key; secret-looking vars are always scrubbed by agyEnvFor
 		const adcBase = { PATH: "/bin", GOOGLE_APPLICATION_CREDENTIALS: "/k.json", CLOUDSDK_CONFIG: "/gc", CLOUDSDK_AUTH_ACCESS_TOKEN_FILE: "/t", cloudsdk_auth_x: "y", OPENAI_API_KEY: "sk-leak", SENTRY_DSN: "https://dsn" };
@@ -1090,7 +1120,42 @@ test("Finding 4 & Gaps A1-A5: stdin->SIGTERM->SIGKILL escalation, TMPDIR/group s
 		W.hit("sweeps_and_lazy_dir");
 	}
 
-	// 5d. Gap A4: closeAll closes multiple held agy processes in parallel with exact escalation timing
+	// 5d. Gap A2: concurrent stale-lock takeover race never steals a lock another live process acquired in between (fileLedger & accounts.json)
+	{
+		const other = spawn("sleep", ["30"]);
+		try {
+			const dead = spawnSync("true").pid!;
+			const dir = makeDir("ledger-a2-");
+			const ledger = fileLedger(dir);
+			const lock = path.join(dir, `${createHash("sha256").update("S").digest("hex").slice(0, 32)}.lock`);
+			writeFileSync(lock, JSON.stringify({ pid: dead }));
+			const me = {};
+			assert.equal(await racing(lock, other.pid!, () => ledger.claim("S", me)), false, "live lock planted during race is not stolen");
+			assert.equal(readJson(lock).pid, other.pid);
+
+			const accRoot = makeDir("acct-a2-");
+			const alock = path.join(accRoot, "accounts.json.lock");
+			writeFileSync(alock, JSON.stringify({ pid: dead }));
+			await assert.rejects(
+				racing(alock, other.pid!, () => updateAccounts(accRoot, (accounts) => ({ accounts }), 200)),
+				/Another pi .* is changing the Antigravity accounts/,
+			);
+			assert.equal(readJson(alock).pid, other.pid);
+
+			// Uncontested stale locks are still taken over cleanly
+			writeFileSync(lock, JSON.stringify({ pid: dead }));
+			assert.equal(ledger.claim("S", me), true);
+			ledger.releaseAll(me);
+			writeFileSync(alock, JSON.stringify({ pid: dead }));
+			await updateAccounts(accRoot, (accounts) => ({ accounts }), 200);
+			assert.equal(existsSync(alock), false);
+		} finally {
+			other.kill("SIGKILL");
+		}
+		W.hit("stale_lock_race");
+	}
+
+	// 5e. Gap A4: closeAll closes multiple held agy processes in parallel with exact escalation timing
 	{
 		assert.equal(CLOSE_STDIN_WAIT_MS, 1000);
 		assert.equal(CLOSE_TERM_GRACE_MS, 2000);
@@ -1106,7 +1171,7 @@ test("Finding 4 & Gaps A1-A5: stdin->SIGTERM->SIGKILL escalation, TMPDIR/group s
 		W.hit("parallel_closeAll");
 	}
 
-	W.assertAll(["escalation", "process_groups", "sweeps_and_lazy_dir", "parallel_closeAll"]);
+	W.assertAll(["escalation", "process_groups", "sweeps_and_lazy_dir", "stale_lock_race", "parallel_closeAll"]);
 });
 
 // ============================================================================
@@ -1184,7 +1249,8 @@ test("PR #211 accounts.json, locks, inPlace, keyring, defaultAccount, riderReaso
 		writeFileSync(path.join(p.acpDir, "acp_token.json"), "{}");
 		assert.equal(hasSavedLogin(p), true);
 	});
-	// Removing keychain inPlace account mentions folder stays & macOS keychain signed out
+	// Removing keychain inPlace account mentions folder stays & macOS keychain signed out;
+	// Confirmed keychain removal invokes logout (and reports FAKE_AGY_LOGOUT_FAIL until --force)
 	const fKc = fake();
 	const aKc = accountsEnv({ FAKE_AGY_LOG: fKc.log });
 	const kcOwn = makeDir("kc-own-");
@@ -1200,6 +1266,158 @@ test("PR #211 accounts.json, locks, inPlace, keyring, defaultAccount, riderReaso
 		await run(pi, "antigravity", "remove kc", ctx);
 		assert.match(asked[0], /its folder .* stays, but its macOS keychain sign-in is signed out, for agy outside Deckhand too\.$/);
 	});
+	for (const failing of [false, true]) {
+		const fRm = fake();
+		const aRm = accountsEnv({ FAKE_AGY_LOG: fRm.log, ...(failing ? { FAKE_AGY_LOGOUT_FAIL: "1" } : {}) });
+		const kcFile = path.join(aRm.home, ".fake-agy-keychain");
+		writeFileSync(kcFile, "{}");
+		mkdirSync(aRm.root, { recursive: true });
+		writeFileSync(path.join(aRm.root, "accounts.json"), JSON.stringify({ accounts: [{ name: "kc", method: "oauth-personal", storage: "keyring" }] }));
+		await withEnv(aRm.env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			const asked: string[] = [];
+			const { ctx, notes } = cmdCtx(pi);
+			ctx.ui.confirm = async (_t: string, body: string) => (asked.push(body), true);
+			ctx.hasUI = false;
+			await run(pi, "antigravity", "remove kc", ctx);
+			assert.match(notes.at(-1)!, /Its sign-in in the macOS keychain is signed out first\. Run \/antigravity remove kc --yes$/);
+			ctx.hasUI = true;
+			await run(pi, "antigravity", "remove kc", ctx);
+			assert.match(asked[0], /Its sign-in in the macOS keychain is signed out first\.$/);
+			assert.equal(fRm.read().filter((m) => m.method === "logout").length, 1);
+			assert.equal(fRm.read().filter((m) => m.argv).at(-1).env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, "logout runs in keychain mode");
+			if (failing) {
+				assert.equal(existsSync(kcFile), true);
+				assert.match(notes.at(-1)!, /is kept: agy could not sign its macOS keychain sign-in out.*logout failed.*--force/);
+				assert.ok(readJson(path.join(aRm.root, "accounts.json")).accounts.some((x: any) => x.name === "kc"));
+				await run(pi, "antigravity", "remove kc --force", ctx);
+				assert.match(notes.at(-1)!, /^Removed the Antigravity account "kc"; its sign-in stays in the macOS keychain/);
+				assert.ok(!readJson(path.join(aRm.root, "accounts.json")).accounts.some((x: any) => x.name === "kc"));
+			} else {
+				assert.equal(existsSync(kcFile), false, "keychain entry signed out");
+				assert.match(notes.at(-1)!, /^Removed the Antigravity account "kc"; signed out of the macOS keychain/);
+			}
+		});
+	}
+
+	// 6b2. Keychain vs file isolation (AGY_CLI_FORCE_FILE_TOKEN_STORAGE), unsigned-in Google refusal, defaultAccount routing/reset, removed-elsewhere
+	{
+		// Only first storage:keyring entry runs in keychain mode; every other uses AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+		const fKr = fake();
+		const aKr = accountsEnv({ FAKE_AGY_LOG: fKr.log });
+		const gemDir = path.join(aKr.home, ".gemini");
+		mkdirSync(aKr.root, { recursive: true });
+		const accJson = path.join(aKr.root, "accounts.json");
+		writeFileSync(accJson, JSON.stringify({ accounts: [{ name: "gemini", method: "oauth-personal", dir: gemDir, source: "found", storage: "keyring" }, { name: "second", method: "oauth-personal", storage: "keyring" }] }));
+		const [defAcc, gemAcc, secAcc] = loadAccounts(aKr.root);
+		assert.deepEqual([defAcc.keyring, gemAcc.keyring, secAcc.keyring], [undefined, true, undefined]);
+		const e1 = agyEnvFor(gemAcc, profileOf(aKr.root, gemAcc), undefined, { PATH: "/bin", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" });
+		assert.deepEqual([e1.SSH_CONNECTION, e1.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, e1.AGY_ACP_FORCE_FILE_STORAGE], [undefined, undefined, undefined]);
+		assert.equal(agyEnvFor(gemAcc, profileOf(aKr.root, gemAcc), undefined, { SSH_CONNECTION: "10.0.0.1 5 10.0.0.2 22" }).SSH_CONNECTION, "10.0.0.1 5 10.0.0.2 22");
+		const e2 = agyEnvFor(secAcc, profileOf(aKr.root, secAcc), undefined, {});
+		assert.deepEqual([e2.SSH_CONNECTION, e2.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, e2.AGY_ACP_FORCE_FILE_STORAGE], ["127.0.0.1 0 127.0.0.1 0", "1", undefined]);
+		await withEnv(aKr.env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			const { ctx, notes } = cmdCtx(pi, { input: ["good-code"] });
+			await run(pi, "antigravity", "login gemini", ctx);
+			assert.equal(notes[1], 'Signed in to Antigravity (account "gemini")');
+			const login = fKr.read().find((m) => m.argv?.includes("--login"));
+			assert.deepEqual([login.env.SSH_CONNECTION, login.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE], [undefined, undefined]);
+			assert.ok(fKr.read().some((m) => m.loginStored === "keyring"));
+			await drive(prov(pi, "antigravity-gemini").streamSimple({ id: "default", provider: "antigravity-gemini", api: "antigravity-acp" }, { messages: [user("k")] }, { sessionId: "k1" }));
+			const turn = fKr.read().filter((m) => m.argv).at(-1);
+			assert.equal(profArg(turn), gemDir);
+			assert.deepEqual([turn.env.SSH_CONNECTION, turn.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE], [undefined, undefined]);
+			assert.ok(fKr.read().some((m) => m.authenticatedVia === "keyring"));
+		});
+
+		// Unsigned-in Google account refused across turns, tool, models, status & logout; login fixes it in file mode without moving keychain
+		const fUs = fake();
+		const aUs = accountsEnv({ FAKE_AGY_LOG: fUs.log });
+		writeFileSync(path.join(aUs.home, ".fake-agy-keychain"), "{}");
+		mkdirSync(aUs.root, { recursive: true });
+		const usFile = path.join(aUs.root, "accounts.json");
+		writeFileSync(usFile, JSON.stringify({ accounts: [{ name: "work", method: "oauth-personal" }] }));
+		const refusal = 'Antigravity account "work" has no sign-in of its own (it would run as default\'s). Run /antigravity login work.';
+		const turnOn = (pi: any, id: string) =>
+			drive(prov(pi, id).streamSimple({ id: "default", provider: id, api: "antigravity-acp" }, { messages: [user("hi")] }, { sessionId: `t-${id}-${n++}` }));
+		await withEnv(aUs.env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			const r = await turnOn(pi, "antigravity-work");
+			assert.equal(r.msg.stopReason, "error");
+			assert.equal(r.msg.errorMessage, refusal);
+			assert.deepEqual(fUs.read().filter((m) => m.method === "authenticate"), []);
+			const delTool = pi.extensions[0].tools.get("antigravity");
+			await assert.rejects(delTool.execute("p1", { task: "x", account: "work" }, undefined, () => {}, { ...pi.ctx, cwd: TMP_ROOT }), { message: refusal });
+			const { ctx, notes } = cmdCtx(pi, { input: ["good-code"] });
+			await run(pi, "antigravity", "models work", ctx);
+			assert.equal(notes.at(-1), refusal);
+			await run(pi, "antigravity", "logout work", ctx);
+			assert.match(notes.at(-1)!, /has no sign-in of its own: nothing to sign out/);
+			assert.deepEqual(fUs.read().filter((m) => m.method === "logout"), []);
+			await run(pi, "antigravity", "login work", ctx);
+			assert.equal(existsSync(path.join(aUs.root, "profiles", "work", "antigravity-acp", "acp_token.json")), true);
+			assert.equal((await turnOn(pi, "antigravity-work")).msg.stopReason, "stop");
+			assert.equal(fUs.read().filter((m) => m.authenticatedVia).at(-1).authenticatedVia, "file");
+			assert.deepEqual(readJson(usFile).accounts, [{ name: "work", method: "oauth-personal" }]);
+		});
+		// default marked storage:file with no sign-in refused too
+		writeFileSync(usFile, JSON.stringify({ accounts: [{ name: "default", method: "oauth-personal", storage: "file" }] }));
+		await withEnv(aUs.env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			assert.equal((await turnOn(pi, "antigravity")).msg.errorMessage, 'Antigravity account "default" has no sign-in of its own (it would run as the macOS keychain\'s sign-in). Run /antigravity login.');
+		});
+
+		// defaultAccount routing, live update, unknown fallback, and reset on remove
+		const fDef = fake();
+		const aDef = signedInAccountsEnv({ FAKE_AGY_LOG: fDef.log });
+		const defFile = path.join(aDef.root, "accounts.json");
+		writeFileSync(defFile, JSON.stringify({ defaultAccount: "work", accounts: [{ name: "work", method: "oauth-personal" }] }));
+		mkdirSync(path.join(aDef.root, "profiles", "work", "antigravity-acp"), { recursive: true });
+		writeFileSync(path.join(aDef.root, "profiles", "work", "antigravity-acp", "acp_token.json"), "{}");
+		await withEnv(aDef.env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			const delTool = pi.extensions[0].tools.get("antigravity");
+			await delTool.execute("d1", { task: "hello" }, undefined, () => {}, { ...pi.ctx, cwd: TMP_ROOT });
+			assert.equal(profArg(fDef.read().filter((m) => m.argv).at(-1)), path.join(aDef.root, "profiles", "work"));
+			await delTool.execute("d2", { task: "hello", account: "default" }, undefined, () => {}, { ...pi.ctx, cwd: TMP_ROOT });
+			assert.equal(profArg(fDef.read().filter((m) => m.argv).at(-1)), path.join(aDef.root, "profiles", "default"));
+			const { ctx, notes } = cmdCtx(pi);
+			await run(pi, "antigravity", "models", ctx);
+			assert.equal(notes.at(-1), '2 models of the Antigravity account "work" in /model (provider antigravity-work)');
+			await run(pi, "antigravity", "status", ctx);
+			assert.match(notes.at(-1)!, /- work → antigravity-work .* · 2 models · the default account$/);
+			writeFileSync(defFile, JSON.stringify({ defaultAccount: "nope", accounts: [{ name: "work", method: "oauth-personal" }] }));
+			await delTool.execute("d3", { task: "hello" }, undefined, () => {}, { ...pi.ctx, cwd: TMP_ROOT });
+			assert.equal(profArg(fDef.read().filter((m) => m.argv).at(-1)), path.join(aDef.root, "profiles", "default"));
+			writeFileSync(defFile, JSON.stringify({ defaultAccount: "work", accounts: [{ name: "work", method: "oauth-personal" }] }));
+			await run(pi, "antigravity", "remove work", ctx);
+			assert.equal(readJson(defFile).defaultAccount, undefined);
+			await run(pi, "antigravity", "remove default", ctx);
+			assert.match(notes.at(-1)!, /The default account stays/);
+		});
+
+		// Account removed elsewhere: turn fails immediately without recreating profile or starting agy
+		const fRem = fake();
+		const aRem = accountsEnv({ FAKE_AGY_LOG: fRem.log });
+		mkdirSync(aRem.root, { recursive: true });
+		const remFile = path.join(aRem.root, "accounts.json");
+		writeFileSync(remFile, JSON.stringify({ accounts: [{ name: "work", method: "gemini-api-key" }] }));
+		await withEnv(aRem.env, async () => {
+			const pi = await loadExtension();
+			await pi.start();
+			writeFileSync(remFile, JSON.stringify({ accounts: [] }));
+			const r = await drive(prov(pi, "antigravity-work").streamSimple({ id: "default", provider: "antigravity-work", api: "antigravity-acp" }, { messages: [user("hi")] }, { sessionId: "gone", apiKey: "k" }));
+			assert.equal(r.msg.errorMessage, 'The Antigravity account "work" was removed');
+			assert.equal(existsSync(path.join(aRem.root, "profiles", "work")), false);
+			assert.deepEqual(fRem.read().filter((m) => m.argv), []);
+		});
+	}
 	W.hit("inplace_keyring_rider");
 
 	// 6c. Background model probe + claimListing lock + bad cache ignored + thinkingByModel persistence across restarts
@@ -1223,16 +1441,39 @@ test("PR #211 accounts.json, locks, inPlace, keyring, defaultAccount, riderReaso
 	assert.equal(agCached.models.find((m) => m.id === "gemini-4-neon")?.thinkingLevelMap?.xhigh, "xhigh");
 	assert.equal(agCached.models.find((m) => m.id === "gemini-4-hydrogen")?.thinkingLevelMap?.xhigh, null);
 
-	// Background probe refreshes stale/unlisted account once; fresh cache starts no agy
+	// Background probe refreshes stale (>10m) & never-listed accounts once (SSH_CONNECTION set, no browser), while fresh cache starts no agy
 	const fPr = fake();
 	const aPr = signedInAccountsEnv({ FAKE_AGY_LOG: fPr.log });
-	noteModels(aPr.root, "default", [{ id: "cached-m", name: "Cached" }], ["low", "high"], 1);
+	const ownNever = makeDir("never-listed-");
+	mkdirSync(path.join(ownNever, "antigravity-acp"), { recursive: true });
+	writeFileSync(path.join(ownNever, "antigravity-acp", "acp_token.json"), "{}");
+	writeFileSync(path.join(aPr.root, "accounts.json"), JSON.stringify({ accounts: [{ name: "personal", method: "oauth-personal", dir: ownNever, source: "added" }] }));
+	const listsPath = path.join(aPr.root, "agy-model-lists.json");
+	writeFileSync(listsPath, JSON.stringify({ default: { models: [{ id: "gemini-old", name: "Old" }], thinking: ["low"], at: Date.now() - 11 * 60_000 } }));
+	const probeSettled = async () => {
+		for (let i = 0; i < 50 && !PROBE.last; i++) await new Promise((r) => setTimeout(r, 10));
+		await PROBE.last;
+	};
 	await withProbe(() =>
 		withEnv(aPr.env, async () => {
 			const pi = await loadExtension();
+			assert.deepEqual(prov(pi, "antigravity").getModels().map((m: any) => m.id), ["default", "gemini-old"]);
+			assert.deepEqual(prov(pi, "antigravity-personal").getModels().map((m: any) => m.id), ["default"]);
 			await pi.start();
-			assert.ok(prov(pi, "antigravity").getModels().some((m: any) => m.id === "cached-m"));
-			assert.equal(fPr.read().filter((m) => m.argv).length, 0, "fresh cache starts no agy");
+			await probeSettled();
+			assert.deepEqual(prov(pi, "antigravity").getModels().map((m: any) => m.id), ["default", "gemini-3.8-pro", "gemini-3.8-flash"]);
+			assert.deepEqual(prov(pi, "antigravity-personal").getModels().map((m: any) => m.id), ["default", "gemini-3.8-pro", "gemini-3.8-flash"]);
+			const runs = fPr.read().filter((m) => Array.isArray(m.argv));
+			assert.equal(runs.length, 2, "probed stale default + never-listed personal once each");
+			for (const r of runs) assert.ok(r.env.SSH_CONNECTION, "background probe never opens browser");
+			assert.equal(statSync(listsPath).mode & 0o777, 0o600);
+			assert.equal(readJson(path.join(aPr.root, "agy-models.json")).personal.count, 2);
+			// Second pi right after sees fresh cache and starts zero agy
+			const pi2 = await loadExtension();
+			await pi2.start();
+			PROBE.last = undefined;
+			await probeSettled();
+			assert.equal(fPr.read().filter((m) => Array.isArray(m.argv)).length, 2, "fresh cache starts no agy");
 		}),
 	);
 	W.hit("probe_and_cache");
@@ -1444,6 +1685,24 @@ test("passthrough provider core: turns, images, same-ms timestamps, model/thinki
 	} finally {
 		await pLat.closeAll();
 	}
+	// Round 2 Finding 2: a resume that does not happen (FAKE_AGY_RESUME_FAIL or FAKE_AGY_NO_RESUME) releases the lock so another pi session can resume it
+	for (const knob of ["FAKE_AGY_RESUME_FAIL", "FAKE_AGY_NO_RESUME"] as const) {
+		const lRel = makeDir(`ledger-rel-${knob}-`);
+		const rSeed = rig({}, { ledgerDir: lRel });
+		const seedA1 = (await rSeed.turn("one")).msg;
+		await rSeed.ag.closeAll();
+		const tried = createAntigravity({ agyPath: FAKE_AGY, cwd: () => rSeed.f.cwd, env: { ...rSeed.f.env, [knob]: "1" }, ledgerDir: lRel });
+		const other = createAntigravity({ agyPath: FAKE_AGY, cwd: () => rSeed.f.cwd, env: rSeed.f.env, ledgerDir: lRel });
+		try {
+			const t = await drive(tried.provider.streamSimple(MODEL, { messages: [...rSeed.messages, user("try")] }, { sessionId: "pi-a" }));
+			assert.notEqual(t.msg.responseId === seedA1.responseId && t.msg.stopReason === "stop", true, `${knob}: not resumed`);
+			const o = await drive(other.provider.streamSimple(MODEL, { messages: [...rSeed.messages, user("other")] }, { sessionId: "pi-b" }));
+			assert.equal(o.msg.responseId, seedA1.responseId, `${knob}: session lock released for other pi session`);
+		} finally {
+			await tried.closeAll();
+			await other.closeAll();
+		}
+	}
 	W.hit("ledger_restart_branching");
 
 	W.assertAll(["core_turns_and_hooks", "xhigh_and_off", "drift_guards", "abort_crash_catchup", "ledger_restart_branching"]);
@@ -1482,33 +1741,221 @@ test("mid-turn & post-turn auto-compaction: boundaries, parallel/text-only, abor
 		await r.ag.closeAll();
 	}
 
-	// Mid-turn user abort during compaction & cancel watchdog timeout
-	const rWatch = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5, cancelWaitMs: 80 });
-	try {
-		const res = await rWatch.turn("midturn:stubborn-cancel", { keep: false });
-		assert.equal(res.msg.stopReason, "error");
-		assert.match(res.msg.errorMessage ?? "", /mid-turn compaction cancel/i);
-		assert.equal(rWatch.ag.sessions.get("pi-1")?.agy, undefined, "stubborn session dropped");
-	} finally {
-		await rWatch.ag.closeAll();
+	// Mid-turn user abort during /compact, during slow-cancel wait, and cancel watchdog timeout
+	{
+		const acCmp = new AbortController();
+		const rAbCmp = rig(
+			{ FAKE_AGY_COMPACT: "slow" },
+			{
+				compactionThreshold: () => 400_000,
+				midTurnSettleMs: 5,
+				compactTimeoutMs: 500,
+				cancelWaitMs: 200,
+				status: (s: string) => {
+					if (s === "Antigravity: compacting…") setImmediate(() => acCmp.abort());
+				},
+			},
+		);
+		try {
+			const res = await rAbCmp.turn("midturn:steps", { options: { signal: acCmp.signal }, keep: false });
+			assert.equal(res.msg.stopReason, "aborted", "user abort during mid-turn compact must abort turn");
+			assert.equal(compactPrompts(rAbCmp.f).length, 1);
+			assert.equal(rAbCmp.prompts().length, 2, "must NEVER send a continuation prompt after user abort");
+		} finally {
+			await rAbCmp.ag.closeAll();
+		}
+
+		const acSlow = new AbortController();
+		const rSlow = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5, cancelWaitMs: 500 });
+		let poll: ReturnType<typeof setInterval> | undefined;
+		try {
+			poll = setInterval(() => {
+				if (rSlow.f.read().some((m) => m.midturnEvent === "slow_cancel_received")) {
+					clearInterval(poll);
+					poll = undefined;
+					acSlow.abort();
+				}
+			}, 5);
+			const res = await rSlow.turn("midturn:slow-cancel", { options: { signal: acSlow.signal }, keep: false });
+			assert.equal(res.msg.stopReason, "aborted", "user abort during cancel wait must abort turn");
+			assert.equal(compactPrompts(rSlow.f).length, 0, "must NEVER run /compact after user abort");
+			assert.equal(rSlow.prompts().length, 1, "must NEVER send continuation prompt after user abort");
+			assert.ok(rSlow.f.read().some((m) => m.midturnEvent === "slow_cancel_received"));
+		} finally {
+			if (poll) clearInterval(poll);
+			await rSlow.ag.closeAll();
+		}
+
+		const rWatch = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5, cancelWaitMs: 80 });
+		try {
+			const res = await rWatch.turn("midturn:stubborn-cancel", { keep: false });
+			assert.equal(res.msg.stopReason, "error");
+			assert.match(res.msg.errorMessage ?? "", /mid-turn compaction cancel/i);
+			assert.equal(rWatch.ag.sessions.get("pi-1")?.agy, undefined, "stubborn session dropped");
+		} finally {
+			await rWatch.ag.closeAll();
+		}
 	}
-	// Mid-turn blocks cancel while permission approval or bridged MCP call is pending
-	const rMcpGuard = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
-	try {
-		const sys = { ...SYS, toolsAdded: [{ name: "desk_state", description: "State", parameters: { type: "object" } }] };
-		const msgs = [sys, user("occupancy:350000\nmcp-call: desk_state {}")];
-		const leg1 = await drive(rMcpGuard.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: "mcp-guard" }));
-		assert.equal(leg1.msg.stopReason, "toolUse");
-		assert.equal(leg1.msg.usage.totalTokens, 350_000);
-		assert.equal(leg1.msg.usage.cacheRead, 0, "interactive mode does not stamp synthetic cacheRead");
-		const tc = toolCallsOf(leg1.msg)[0];
-		const leg2 = await drive(rMcpGuard.ag.provider.streamSimple(MODEL, { messages: [...msgs, leg1.msg, toolResultMsg(tc.id, tc.name, "ok")] }, { sessionId: "mcp-guard" }));
-		assert.equal(leg2.msg.stopReason, "stop");
-		assert.equal(compactPrompts(rMcpGuard.f).length, 0);
+
+	// Mid-turn guards: pending permission approval, parked bridged MCP call (with occupancy > threshold!), and late MCP race
+	{
+		let confirmCalls = 0;
+		const rApp = rig(
+			{},
+			{
+				compactionThreshold: () => 400_000,
+				midTurnSettleMs: 5,
+				approvals: () => ({
+					cwd: process.cwd(),
+					hasUI: true,
+					readonly: false,
+					mode: "ask" as const,
+					ui: {
+						confirm: async () => {
+							confirmCalls++;
+							await new Promise((res) => setTimeout(res, 60));
+							return true;
+						},
+					},
+				}),
+			},
+		);
+		try {
+			const { msg } = await rApp.turn("midturn:approval");
+			assert.equal(msg.stopReason, "stop", msg.errorMessage);
+			assert.equal(confirmCalls, 1);
+			assert.equal(textOfMsg(msg), "approval-continued");
+			assert.equal(msg.usage.totalTokens, 70_000);
+			assert.deepEqual(rApp.f.read().map((m) => m.midturnEvent).filter(Boolean), ["approval_resolved", "cancelled_after_approval"]);
+			assert.equal(compactPrompts(rApp.f).length, 1);
+		} finally {
+			await rApp.ag.closeAll();
+		}
+
+		const sysMcp = { ...SYS, toolsAdded: [{ name: "desk_state", description: "Read desk state", parameters: { type: "object" } }] };
+		const gate = path.join(makeDir("aux-gate-"), "parked");
+		const rParked = rig({ FAKE_AGY_AUX_GATE: gate }, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
+		try {
+			const msgs = [sysMcp, user("midturn:mcp-parked")];
+			const opts = { sessionId: "pi-mcp-parked" };
+			const leg1 = await drive(rParked.ag.provider.streamSimple(MODEL, { messages: msgs }, opts));
+			assert.equal(leg1.msg.stopReason, "toolUse", leg1.msg.errorMessage);
+			writeFileSync(gate, "");
+			await waitUntil(() => rParked.f.read().some((m) => m.event === "aux-sent"));
+			await new Promise((res) => setTimeout(res, 50));
+			assert.equal(methods(rParked.f.read()).filter((m) => m === "session/cancel").length, 0, "must not cancel while bridged MCP call is parked");
+			const tc = toolCallsOf(leg1.msg)[0];
+			const leg2 = await drive(rParked.ag.provider.streamSimple(MODEL, { messages: [...msgs, leg1.msg, toolResultMsg(tc.id, tc.name, "desk ready")] }, opts));
+			assert.equal(leg2.msg.stopReason, "stop", leg2.msg.errorMessage);
+			assert.equal(textOfMsg(leg2.msg), "mcp-parked-continued");
+			assert.equal(leg2.msg.usage.totalTokens, 65_000);
+			assert.deepEqual(rParked.f.read().map((m) => m.midturnEvent).filter(Boolean), ["mcp_resolved", "cancelled_after_mcp"]);
+			assert.equal(compactPrompts(rParked.f).length, 1);
+		} finally {
+			await rParked.ag.closeAll();
+		}
+
+		const rLate = rig({}, { compactionThreshold: () => 400_000, midTurnSettleMs: 5 });
+		try {
+			const done = await drive(rLate.ag.provider.streamSimple(MODEL, { messages: [sysMcp, user("midturn:mcp-late-race")] }, { sessionId: "pi-mcp-late" }));
+			assert.equal(done.msg.stopReason, "stop", done.msg.errorMessage);
+			assert.equal(textOfMsg(done.msg), "late-race-continued");
+			assert.equal(done.msg.usage.totalTokens, 55_000);
+			const lateRes = rLate.f.read().find((m) => m.midturnEvent === "late_mcp_result");
+			assert.ok(lateRes && lateRes.isError === true);
+			assert.match(lateRes.text, /cancelled for auto-compaction/i);
+			assert.equal(compactPrompts(rLate.f).length, 1);
+		} finally {
+			await rLate.ag.closeAll();
+		}
 		W.hit("midturn_guards");
-	} finally {
-		await rMcpGuard.ag.closeAll();
 	}
+
+	// Mid-turn race, cooldown/cap, usage-after-tool, and default-settle batch-gap contract matrix
+	const midturnOrder = (f: ReturnType<typeof fake>) =>
+		f.read().flatMap((m) => (m.midturnEvent ? [m.midturnEvent] : m.method === "session/cancel" ? ["cancel"] : []));
+	const midturnMatrix: {
+		prompt: string;
+		env?: Record<string, string>;
+		opts?: Record<string, any>;
+		wantText: string;
+		wantTokens?: number;
+		wantCompacts?: number;
+		wantCancels?: number;
+		wantOrder?: string[];
+		checkExtra?: (r: ReturnType<typeof rig>) => void;
+	}[] = [
+		{
+			prompt: "midturn:race-end-turn",
+			opts: { midTurnSettleMs: 5, cancelWaitMs: 500 },
+			wantText: "raced-final-answer",
+			wantTokens: 35_000,
+			wantCancels: 1,
+			checkExtra: (rx) => {
+				assert.equal(rx.prompts().length, 2, "no spurious continuation prompt");
+				assert.deepEqual(rx.prompts()[1], COMPACT_PROMPT);
+			},
+		},
+		{
+			prompt: "midturn:loop-noop",
+			env: { FAKE_AGY_COMPACT: "noop" },
+			opts: { midTurnSettleMs: 5 },
+			wantText: "noop-finished",
+			wantCompacts: 1,
+			checkExtra: (rx) => assert.deepEqual(rx.f.read().map((m) => m.midturnEvent).filter(Boolean), []),
+		},
+		{
+			prompt: "midturn:loop-max",
+			env: { FAKE_AGY_COMPACT: "noop" },
+			opts: { midTurnSettleMs: 5 },
+			wantText: "max-reached:6",
+			wantCancels: 6,
+		},
+		{
+			prompt: "midturn:two-compacts",
+			env: { FAKE_AGY_COMPACT: "summarizer" },
+			opts: { midTurnSettleMs: 5 },
+			wantText: "two-compacts-done",
+			wantTokens: 90_000,
+			wantCompacts: 2,
+		},
+		{
+			prompt: "midturn:usage-after-tool",
+			opts: { midTurnSettleMs: 5 },
+			wantText: "usage-after-tool-continued",
+			wantTokens: 50_000,
+			wantCompacts: 1,
+			wantCancels: 1,
+		},
+		{
+			prompt: "midturn:batch-gaps",
+			wantText: "batch-gaps-continued",
+			wantCompacts: 1,
+			wantOrder: ["bg_1_done", "bg_2_done", "bg_3_done", "cancel", "bg_cancelled_after_3"],
+		},
+		{
+			prompt: "midturn:reply-then-batch",
+			wantText: "reply-then-batch-continued",
+			wantCompacts: 1,
+			wantOrder: ["cancel", "rb_cancelled_after-second-batch"],
+		},
+	];
+	for (const mc of midturnMatrix) {
+		const rx = rig(mc.env ?? {}, { compactionThreshold: () => 400_000, ...mc.opts });
+		try {
+			const { msg } = await rx.turn(mc.prompt);
+			assert.equal(msg.stopReason, "stop", `${mc.prompt}: ${msg.errorMessage}`);
+			assert.equal(textOfMsg(msg), mc.wantText, mc.prompt);
+			if (mc.wantTokens !== undefined) assert.equal(msg.usage.totalTokens, mc.wantTokens, mc.prompt);
+			if (mc.wantCompacts !== undefined) assert.equal(compactPrompts(rx.f).length, mc.wantCompacts, mc.prompt);
+			if (mc.wantCancels !== undefined) assert.equal(methods(rx.f.read()).filter((m) => m === "session/cancel").length, mc.wantCancels, mc.prompt);
+			if (mc.wantOrder) assert.deepEqual(midturnOrder(rx.f), mc.wantOrder, mc.prompt);
+			mc.checkExtra?.(rx);
+		} finally {
+			await rx.ag.closeAll();
+		}
+	}
+	W.hit("midturn_matrix");
 
 	// 8b. Post-turn cooldown matrix across noop/no-usage/capacity/error + re-arm at threshold + above-threshold growth wait (auto & manual) + 1M vs 1MiB
 	for (const behavior of ["noop", "no-usage", "capacity", "error"]) {
@@ -1584,7 +2031,7 @@ test("mid-turn & post-turn auto-compaction: boundaries, parallel/text-only, abor
 	}
 	W.hit("esc_timeout_and_decline");
 
-	W.assertAll(["midturn_boundaries", "midturn_guards", "cooldowns_and_1mib", "esc_timeout_and_decline"]);
+	W.assertAll(["midturn_boundaries", "midturn_guards", "midturn_matrix", "cooldowns_and_1mib", "esc_timeout_and_decline"]);
 });
 
 test("agy 1.5.18 silent summarizer compaction, extension settings/session_before_compact, agent_settled, usage.agyActual & headless vs TUI usage", async (t) => {
@@ -1660,6 +2107,31 @@ test("agy 1.5.18 silent summarizer compaction, extension settings/session_before
 			await pi.fire("session_shutdown");
 		}
 	});
+	// Extension without getSettings reads PI_CODING_AGENT_DIR and only applies trusted repo .pi/settings.json
+	{
+		const fTr = fake();
+		const aTr = signedInAccountsEnv({ FAKE_AGY_LOG: fTr.log, PI_CODING_AGENT_DIR: "~/alternate-agent" });
+		const project = path.join(aTr.home, "project");
+		mkdirSync(path.join(project, ".pi"), { recursive: true });
+		mkdirSync(path.join(aTr.home, "alternate-agent"));
+		writeFileSync(path.join(aTr.home, "alternate-agent", "settings.json"), JSON.stringify({ compaction: { reserveTokens: 600_000 } }));
+		writeFileSync(path.join(project, ".pi", "settings.json"), JSON.stringify({ compaction: { reserveTokens: 700_000 } }));
+		await withEnv(aTr.env, async () => {
+			const pi = await loadExtension();
+			let trusted = false;
+			Object.assign(pi.ctx, { cwd: project, isProjectTrusted: () => trusted });
+			await pi.start();
+			try {
+				const { turn } = extensionConversation(pi);
+				assert.equal((await turn("occupancy:390000")).usage.totalTokens, 390_000, "untrusted project settings ignored");
+				assert.equal((await turn("occupancy:410000")).usage.totalTokens, 35_000, "user PI_CODING_AGENT_DIR settings applied");
+				trusted = true;
+				assert.equal((await turn("occupancy:390000")).usage.totalTokens, 35_000, "trusted project settings applied");
+			} finally {
+				await pi.fire("session_shutdown");
+			}
+		});
+	}
 	// Headless (hasUI:false) bounds input+cacheRead; interactive (hasUI:true) keeps cumulative totals
 	for (const hasUI of [false, true]) {
 		const fu = fake();
@@ -1770,7 +2242,7 @@ test("agy 1.5.18 silent summarizer compaction, extension settings/session_before
 // 9. Pi summaries (no-pi + real piCompaction when installed)
 // ============================================================================
 
-test("pi's summaries: fresh session & usage, error/empty/tool/question/decline fail fast, Esc during start, boundSummaryPrompt & extension no-tools launch", async () => {
+test("pi's summaries: fresh session & usage, error/empty/tool/question/decline fail fast, Esc during start, silence/cap timeouts, failed token carry-over, boundSummaryPrompt & extension no-tools launch", async (t) => {
 	const W = createWitnesses();
 
 	// 9a. Happy path + error/empty + tool/question/refused fail fast with agy stopped
@@ -1805,7 +2277,7 @@ test("pi's summaries: fresh session & usage, error/empty/tool/question/decline f
 	}
 	W.hit("summary_outcomes");
 
-	// 9b. Esc during start ends promptly without waiting for cancelWaitMs
+	// 9b. Esc during start ends promptly without sending session/prompt or waiting for cancelWaitMs, and stops agy
 	const rEsc = rig({ FAKE_AGY_SUMMARY: "stall" }, { ...QUICK_CLOSE, cancelWaitMs: 2 * HANG_MS });
 	try {
 		const ac = new AbortController();
@@ -1814,11 +2286,103 @@ test("pi's summaries: fresh session & usage, error/empty/tool/question/decline f
 		const res = await summaryOf(rEsc, { signal: ac.signal });
 		assert.equal(res.msg.stopReason, "aborted");
 		assert.ok(Date.now() - t0 < HANG_MS);
+		assert.ok(await until(() => rEsc.f.read().some((m) => m.argv) && rEsc.f.read().filter((m) => m.argv).every((m) => !pidAlive(m.pid))), "summary agy stopped");
+		assert.equal(methods(rEsc.f.read()).includes("session/prompt"), false, "pi's prompt never sent");
 	} finally {
 		killFakes(rEsc.f);
 		await rEsc.ag.closeAll();
 	}
 	W.hit("summary_esc");
+
+	// 9b2. Silence timeout resets on each update within 4x overall cap (trickle:2 succeeds, trickle:5:stall hits overall cap)
+	for (const how of ["trickle:2", "trickle:5:stall"] as const) {
+		let elapsed = 0;
+		let arming = false;
+		let firedAt: number | undefined;
+		const reachedCap = Promise.withResolvers<void>();
+		const onClock = <T>(runFn: () => T) => {
+			arming = true;
+			try {
+				return runFn();
+			} finally {
+				arming = false;
+			}
+		};
+		const armed: number[] = [];
+		const pending = new Map<() => void, number>();
+		const now = Date.now;
+		const origTimeout = globalThis.setTimeout;
+		const origClear = globalThis.clearTimeout;
+		const origOpen = AgySession.open;
+		t.mock.method(Date, "now", () => (arming ? elapsed : now()));
+		t.mock.method(globalThis, "setTimeout", (fn: (...args: any[]) => void, ms: number, ...args: any[]) => {
+			if (!arming || ms > 1000) return origTimeout(fn, ms, ...args);
+			const handle = () => fn(...args);
+			armed.push(elapsed + ms);
+			pending.set(handle, elapsed + ms);
+			return handle;
+		});
+		t.mock.method(globalThis, "clearTimeout", (timer: any) => {
+			if (!pending.delete(timer)) origClear(timer);
+		});
+		t.mock.method(AgySession, "open", (o: Parameters<typeof origOpen>[0]) =>
+			origOpen({
+				...o,
+				onUpdate: (p) => {
+					onClock(() => o.onUpdate?.(p));
+					elapsed += 900;
+					for (const [fire, due] of pending) {
+						if (due > elapsed) continue;
+						pending.delete(fire);
+						firedAt = due;
+						fire();
+					}
+					if (elapsed >= 4000) reachedCap.resolve();
+				},
+			}),
+		);
+		const cap = how.endsWith(":stall");
+		const rTr = rig({ FAKE_AGY_SUMMARY: how }, { ...QUICK_CLOSE, compactTimeoutMs: 1000 });
+		try {
+			const output = settlesWithin(onClock(() => summaryOf(rTr)), HANG_MS);
+			if (cap) {
+				await Promise.race([output, reachedCap.promise]);
+				assert.equal(firedAt, 4000, "overall cap, not silence");
+			}
+			const result: any = await output;
+			assert.notEqual(result, "hung");
+			assert.ifError(result.err);
+			const { msg } = result.ok;
+			if (cap) {
+				assert.deepEqual(armed, [1000, 1000, 1900, 2800, 3700, 4000]);
+				assert.deepEqual([msg.stopReason, msg.errorMessage], ["error", "Antigravity could not write pi's summary: no answer within 4 s"]);
+			} else {
+				assert.equal(msg.stopReason, "stop", msg.errorMessage);
+				assert.match(textOfMsg(msg), /^part 1\. part 2\. ## Goal/);
+				assert.deepEqual(armed, [1000, 1000, 1900, 2800]);
+				assert.equal(firedAt, undefined);
+			}
+			assert.equal(pending.size, 0, "summary deadline cleared");
+			assert.ok(await untilGone(await summaryAgy(rTr.f)), "summary agy stopped");
+			assert.equal(methods(rTr.f.read()).includes("session/cancel"), cap);
+		} finally {
+			t.mock.restoreAll();
+			killFakes(rTr.f);
+			await rTr.ag.closeAll();
+		}
+	}
+
+	// 9b3. Failed summary token carry-over rides on next turn's usage.agyActual
+	const rCarry = rig({ FAKE_AGY_SUMMARY: "empty" });
+	try {
+		await rCarry.turn("hello");
+		assert.equal((await summaryOf(rCarry)).msg.stopReason, "error");
+		const next = await rCarry.turn("next");
+		assert.deepEqual(next.msg.usage.agyActual, { input: 1200 + 9_000, output: 80 + 700, cacheRead: 300, cacheWrite: 0 });
+	} finally {
+		await rCarry.ag.closeAll();
+	}
+	W.hit("summary_timeouts_and_carryover");
 
 	// 9c. boundSummaryPrompt keeps conversation's end (pi's markers) when prompt exceeds half window
 	const bigConv = `<conversation>\n[User]: ${"A".repeat(400_000)}\n\n[User]: TAIL_MARKER_KEEP\n</conversation>\n\nSummarize.`;
@@ -1848,7 +2412,7 @@ test("pi's summaries: fresh session & usage, error/empty/tool/question/decline f
 		}
 	});
 
-	W.assertAll(["summary_outcomes", "summary_esc", "bound_summary_prompt", "ext_notools_summary"]);
+	W.assertAll(["summary_outcomes", "summary_esc", "summary_timeouts_and_carryover", "bound_summary_prompt", "ext_notools_summary"]);
 });
 
 test("pi's real compact(): fails fast on tool/question/refused, honors Esc abort, and bounds large conversation prompts", { skip: NO_PI }, async () => {
@@ -1984,7 +2548,7 @@ test("agy 1.5.25 upgrades: session/fork, -32002 & same-id fallbacks, idle reaper
 			}
 		}
 		// Prompt arriving mid-idle-close awaits closingAgy cleanly; Fix 2: killAll synchronously kills mid-close process
-		const rRace = rig({ FAKE_AGY_CLOSE_DELAY_MS: "100" }, { ledgerDir: makeDir("idle-race-"), idleTimeoutMs: 40 });
+		const rRace = rig({ FAKE_AGY_CLOSE_DELAY_MS: "300" }, { ledgerDir: makeDir("idle-race-"), idleTimeoutMs: 40 });
 		try {
 			const t1 = await rRace.turn("before close");
 			const st = rRace.ag.sessions.get("pi-1")!;
@@ -1992,7 +2556,9 @@ test("agy 1.5.25 upgrades: session/fork, -32002 & same-id fallbacks, idle reaper
 			const t2 = await rRace.turn("arrived mid-close");
 			assert.equal(t2.msg.responseId, t1.msg.responseId);
 			const log = rRace.f.read();
-			assert.ok(log.findIndex((m) => m.event === "session_closed") < log.findIndex((m) => m.method === "session/resume"));
+			const closedIdx = log.findIndex((m) => m.event === "session_closed");
+			const resumeIdx = log.findIndex((m) => m.method === "session/resume");
+			assert.ok(closedIdx >= 0 && closedIdx < resumeIdx, `expected session_closed (${closedIdx}) before session/resume (${resumeIdx})`);
 		} finally {
 			await rRace.ag.closeAll();
 		}
@@ -2124,10 +2690,55 @@ test("agy 1.5.25 upgrades: session/fork, -32002 & same-id fallbacks, idle reaper
 		W.hit("fix1_and_fix3");
 	}
 
-	// 10e. Fix 4: DECKHAND_NO_TOOLS=1 version-gated to agy >= 1.5.25 and session launches only (not status/models/logout)
+	// 10e. Fix 4: DECKHAND_NO_TOOLS=1 version-gated to agy >= 1.5.25 (< 1.5.25 & unseen omit flags safely under FAKE_AGY_STRICT_FLAGS=1)
 	await withEnv({ DECKHAND_NO_TOOLS: "1" }, async () => {
 		adoptEnv();
 		try {
+			// Known 1.5.24 with FAKE_AGY_STRICT_FLAGS=1: omits noTools flags across status/models/turn/logout; agy-approvals still denies tools
+			const f24 = fake();
+			const a24 = signedInAccountsEnv({ FAKE_AGY_LOG: f24.log, FAKE_AGY_STRICT_FLAGS: "1", FAKE_AGY_VERSION: "1.5.24" });
+			noteAgySeen(a24.root, AGY, "1.5.24");
+			await withEnv(a24.env, async () => {
+				const pi = await loadExtension();
+				await pi.start();
+				try {
+					const { ctx, notes } = cmdCtx(pi);
+					await run(pi, "antigravity", "status", ctx);
+					assert.match(notes.at(-1)!, /\(1\.5\.24\)/);
+					await run(pi, "antigravity", "models", ctx);
+					assert.match(notes.at(-1)!, /2 models/);
+					const msg = await extensionConversation(pi).turn(`read: ${f24.cwd}/README.md`);
+					assert.equal(msg.stopReason, "stop", msg.errorMessage);
+					assert.match(textOfMsg(msg), /read:\{"outcome":\{"outcome":"selected","optionId":"deny"\}\}/);
+					await run(pi, "antigravity", "logout", ctx);
+					const starts = f24.read().filter((m) => Array.isArray(m.argv));
+					assert.ok(starts.length >= 4);
+					for (const s of starts) {
+						assert.ok(!s.argv.includes("--include-default-customizations=false"));
+						assert.ok(!s.argv.includes("--agent"));
+					}
+				} finally {
+					await pi.fire("session_shutdown");
+				}
+			});
+
+			// Unseen 1.5.25 with FAKE_AGY_STRICT_FLAGS=1: first turn omits flags safely and records 1.5.25 in agy-seen.json
+			const fUnseen = fake();
+			const aUnseen = signedInAccountsEnv({ FAKE_AGY_LOG: fUnseen.log, FAKE_AGY_STRICT_FLAGS: "1", FAKE_AGY_VERSION: "1.5.25" });
+			await withEnv(aUnseen.env, async () => {
+				const pi = await loadExtension();
+				await pi.start();
+				try {
+					const msg = await extensionConversation(pi).turn("first unseen turn");
+					assert.equal(msg.stopReason, "stop", msg.errorMessage);
+					assert.equal(seenAgyVersion(aUnseen.root, AGY), "1.5.25");
+					assert.ok(!fUnseen.read().find((m) => Array.isArray(m.argv)).argv.includes("--include-default-customizations=false"));
+				} finally {
+					await pi.fire("session_shutdown");
+				}
+			});
+
+			// Known 1.5.25: session launches pass both flags & create deckhand-notools.md, whereas status/models/logout do not
 			const fNt = fake();
 			const aNt = signedInAccountsEnv({ FAKE_AGY_LOG: fNt.log });
 			noteAgySeen(aNt.root, AGY, "1.5.25");
@@ -2223,46 +2834,34 @@ test("PR 1 resumed-session per-section instruction sync: resume delta, legacy he
 		}
 
 		// Legacy pre-fix record missing sectionHashes heals once on resume
-		const recPath = ledgerFileFor(ledgerDir, a1.responseId);
-		const legacy = readJson(recPath);
-		delete legacy.sectionHashes;
-		delete legacy.baseSectionHashes;
-		writeFileSync(recPath, JSON.stringify(legacy), { mode: 0o600 });
-		const rLeg = rig({}, { ledgerDir });
+		const lDir2 = makeDir("pr1-legacy-");
+		const rl1 = rig({}, { ledgerDir: lDir2 });
+		const la1 = (await drive(rl1.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1")] }, { sessionId: "leg1" }))).msg;
+		await rl1.ag.closeAll();
+		const lp = ledgerFileFor(lDir2, la1.responseId);
+		const raw = readJson(lp);
+		delete raw.sectionHashes;
+		delete raw.baseSectionHashes;
+		writeFileSync(lp, JSON.stringify(raw), { mode: 0o600 });
+		const rl2 = rig({}, { ledgerDir: lDir2 });
 		try {
-			const m = [sys1, user("t1"), a1, user("t2"), user("t3")];
-			// Use the exact tip a1 from a fresh ledger for clean heal
-			const lDir2 = makeDir("pr1-legacy-");
-			const rl1 = rig({}, { ledgerDir: lDir2 });
-			const la1 = (await drive(rl1.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1")] }, { sessionId: "leg1" }))).msg;
-			await rl1.ag.closeAll();
-			const lp = ledgerFileFor(lDir2, la1.responseId);
-			const raw = readJson(lp);
-			delete raw.sectionHashes;
-			delete raw.baseSectionHashes;
-			writeFileSync(lp, JSON.stringify(raw), { mode: 0o600 });
-			const rl2 = rig({}, { ledgerDir: lDir2 });
-			try {
-				const la2 = (await drive(rl2.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1"), la1, user("heal")] }, { sessionId: "leg2" }))).msg;
-				assert.equal(la2.responseId, la1.responseId);
-				assert.match(lastPromptText(rl2), /\[Deckhand pi session instructions updated\]/);
-				assert.ok(fileLedger(lDir2).readSectionHashes(la1.responseId)?.deckhand_memory, "healed hashes persisted");
-				await drive(rl2.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1"), la1, user("heal"), la2, user("clean")] }, { sessionId: "leg2" }));
-				assert.equal(lastPromptText(rl2), "clean");
-			} finally {
-				await rl2.ag.closeAll();
-			}
-			void m;
+			const la2 = (await drive(rl2.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1"), la1, user("heal")] }, { sessionId: "leg2" }))).msg;
+			assert.equal(la2.responseId, la1.responseId);
+			assert.match(lastPromptText(rl2), /\[Deckhand pi session instructions updated\]/);
+			assert.ok(fileLedger(lDir2).readSectionHashes(la1.responseId)?.deckhand_memory, "healed hashes persisted");
+			await drive(rl2.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1"), la1, user("heal"), la2, user("clean")] }, { sessionId: "leg2" }));
+			assert.equal(lastPromptText(rl2), "clean");
 		} finally {
-			await rLeg.ag.closeAll();
+			await rl2.ag.closeAll();
 		}
 		W.hit("resume_removal_legacy");
 	}
 
-	// 11b. Aborts (first-turn pre-dispatch does not duplicate append; mid-session pre-dispatch does not persist hash; post-dispatch cancelled persists)
+	// 11b. Aborts (first-turn pre-dispatch, mid-session pre-dispatch, post-dispatch acknowledged cancel, and GONE stubborn abort)
 	{
 		const ledgerDir = makeDir("pr1-aborts-");
-		const r = rig({}, { ledgerDir });
+		const ledger = fileLedger(ledgerDir);
+		const r = rig({}, { ledgerDir, cancelWaitMs: 80 });
 		try {
 			const sys1 = makeSys("Base v1");
 			const ac1 = new AbortController();
@@ -2270,11 +2869,14 @@ test("PR 1 resumed-session per-section instruction sync: resume delta, legacy he
 			assert.equal(a1.stopReason, "aborted");
 			const a2 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys1, user("ab1"), a1, user("real 1")] }, { sessionId: "ab-1" }))).msg;
 			assert.doesNotMatch(lastPromptText(r), /\[Deckhand pi session instructions updated\]/, "no duplicate append after first-turn abort");
+			const sid = a2.responseId;
+			const hV1 = ledger.readSectionHashes(sid)!.deckhand_memory;
 
 			// Pre-dispatch abort on updated section -> hash NOT persisted -> next turn delivers delta
 			const sys2 = makeSys("Delta v2");
 			const ac2 = new AbortController();
 			await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys2, user("ab1"), a1, user("real 1"), a2, user("ab2")] }, { sessionId: "ab-1", signal: ac2.signal, onPayload: () => ac2.abort() }));
+			assert.equal(ledger.readSectionHashes(sid)!.deckhand_memory, hV1, "pre-dispatch abort must not persist hash");
 			const a3 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys2, user("ab1"), a1, user("real 1"), a2, user("real 2")] }, { sessionId: "ab-1" }))).msg;
 			assert.match(lastPromptText(r), /Delta v2/);
 
@@ -2289,15 +2891,38 @@ test("PR 1 resumed-session per-section instruction sync: resume delta, legacy he
 			}
 			const a4 = await s3.result();
 			assert.equal(a4.stopReason, "aborted");
-			await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys3, user("ab1"), a1, user("real 1"), a2, user("real 2"), a3, user("slow"), a4, user("after cancel")] }, { sessionId: "ab-1" }));
+			const hV3 = ledger.readSectionHashes(sid)!.deckhand_memory;
+			const a5 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys3, user("ab1"), a1, user("real 1"), a2, user("real 2"), a3, user("slow"), a4, user("after cancel")] }, { sessionId: "ab-1" }))).msg;
 			assert.equal(lastPromptText(r), "after cancel");
+
+			// GONE abort (stubborn ignores cancel, process dropped) -> hash NOT persisted -> next turn resumes & delivers Rule v4
+			const sys4 = makeSys("Delta v4");
+			const acGone = new AbortController();
+			const baseMsgs = [sys4, user("ab1"), a1, user("real 1"), a2, user("real 2"), a3, user("slow"), a4, user("after cancel"), a5];
+			const abGone = (
+				await drive(
+					r.ag.provider.streamSimple(MODEL, { messages: [...baseMsgs, user("stubborn")] }, {
+						sessionId: "ab-1",
+						signal: acGone.signal,
+						onProviderStreamEvent: (u: any) => {
+							if (u?.sessionUpdate === "agent_message_chunk") acGone.abort();
+						},
+					}),
+				)
+			).msg;
+			assert.equal(abGone.stopReason, "aborted");
+			assert.equal(ledger.readSectionHashes(sid)!.deckhand_memory, hV3, "GONE abort must not persist hash");
+			const a6 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [...baseMsgs, user("after gone")] }, { sessionId: "ab-1" }))).msg;
+			assert.equal(a6.stopReason, "stop");
+			assert.equal(a6.responseId, sid);
+			assert.match(lastPromptText(r), /\[Deckhand pi session instructions updated\][\s\S]*Delta v4/);
 			W.hit("aborts");
 		} finally {
 			await r.ag.closeAll();
 		}
 	}
 
-	// 11c. Compaction resets delta hashes to base (manual + unverified no-usage + non-append fresh prompt re-delivers)
+	// 11c. Compaction resets delta hashes to base (manual + unverified no-usage + non-append + post-turn auto-compact + mid-turn auto-compact)
 	{
 		for (const [label, extraEnv, wantStatus, expectBaseResent] of [
 			["manual_verified", {}, "compacted", false],
@@ -2318,6 +2943,38 @@ test("PR 1 resumed-session per-section instruction sync: resume delta, legacy he
 				assert.match(txt, /\[Deckhand pi session instructions updated\]/);
 				assert.match(txt, expectBaseResent ? /Base v1/ : /Delta v2/);
 				if (!expectBaseResent) assert.doesNotMatch(txt, /pr1-sk/);
+			} finally {
+				await r.ag.closeAll();
+			}
+		}
+		// Post-turn auto-compaction & mid-turn auto-compaction reset delta hashes to baseSectionHashes
+		for (const mode of ["post-turn", "mid-turn"] as const) {
+			const ledgerDir = makeDir(`pr1-auto-${mode}-`);
+			const r = rig({}, { ledgerDir, compactionThreshold: () => (mode === "post-turn" ? 100_000 : 200_000), midTurnSettleMs: 5 });
+			try {
+				const sys1 = makeSys("Base rule");
+				const a1 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: [sys1, user("t1")] }, { sessionId: mode }))).msg;
+				const sys2 = makeSys(`Delta ${mode}`);
+				let msgs: any[];
+				if (mode === "post-turn") {
+					const m2 = [sys2, user("t1"), a1, user("occupancy:200000\nwork")];
+					const a2 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: m2 }, { sessionId: mode }))).msg;
+					assert.equal(compactPrompts(r.f).length, 1, "post-turn /compact ran");
+					msgs = [...m2, a2, user("after compact")];
+				} else {
+					const m2 = [sys2, user("t1"), a1, user("apply delta")];
+					const a2 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: m2 }, { sessionId: mode }))).msg;
+					const m3 = [...m2, a2, user("midturn:steps")];
+					const a3 = (await drive(r.ag.provider.streamSimple(MODEL, { messages: m3 }, { sessionId: mode }))).msg;
+					assert.equal(compactPrompts(r.f).length, 1, "mid-turn /compact ran");
+					msgs = [...m3, a3, user("after compact")];
+				}
+				const aAfter = (await drive(r.ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: mode }))).msg;
+				const txt = lastPromptText(r);
+				assert.match(txt, new RegExp(`\\[Deckhand pi session instructions updated\\][\\s\\S]*Delta ${mode}`));
+				assert.doesNotMatch(txt, /pr1-sk/, `${mode}: base section stays unsent`);
+				await drive(r.ag.provider.streamSimple(MODEL, { messages: [...msgs, aAfter, user("steady")] }, { sessionId: mode }));
+				assert.doesNotMatch(lastPromptText(r), /Deckhand pi session instructions updated/, `${mode}: steady turn omits banner`);
 			} finally {
 				await r.ag.closeAll();
 			}

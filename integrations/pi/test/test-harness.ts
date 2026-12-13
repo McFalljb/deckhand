@@ -176,8 +176,10 @@ export function assertStreamContract(events: any[], msg: any, opts?: { allowTool
 	for (const e of events) {
 		const m = /^(text|thinking|toolcall)_(start|delta|end)$/.exec(e.type);
 		if (!m) continue;
-		if (m[2] === "start") open.set(e.contentIndex, m[1]);
-		else assert.equal(open.get(e.contentIndex), m[1], `${e.type} for open block`);
+		if (m[2] === "start") {
+			assert.equal(open.has(e.contentIndex), false, `duplicate ${e.type} for already-open block ${e.contentIndex}`);
+			open.set(e.contentIndex, m[1]);
+		} else assert.equal(open.get(e.contentIndex), m[1], `${e.type} for open block`);
 		if (m[2] === "end") open.delete(e.contentIndex);
 	}
 	assert.equal(open.size, 0, "every stream block must be closed");

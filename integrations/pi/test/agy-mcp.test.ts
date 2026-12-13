@@ -21,7 +21,6 @@ import {
 	existsSync,
 	lstatSync,
 	mkdirSync,
-	mkdtempSync,
 	readFileSync,
 	readlinkSync,
 	renameSync as fsRenameSync,
@@ -92,8 +91,8 @@ import {
 	toolCallsOf,
 	toolResultMsg,
 	userMsg,
+	waitUntil,
 	withEnv,
-	withScope,
 } from "./test-harness.ts";
 
 const { root: TMP_ROOT, dir: makeDir } = createTempRoot("deckhand-agy-mcp-");
@@ -336,13 +335,14 @@ function assertBridgePlanInvariants(plan: ReturnType<typeof planBridgeTools>, to
 	}
 }
 
-function assertDenyFileInvariants(filePath: string, expectedBody: string, opts?: { checkMode?: boolean }) {
-	assert.equal(existsSync(filePath), true, `deny file must exist: ${filePath}`);
-	if (opts?.checkMode) assert.equal(statSync(filePath).mode & 0o777, 0o600, "deny file mode must be 0600");
+function assertDenyFileInvariants(filePath: string, expectedBody: string, opts?: { checkMode?: boolean; msg?: string }) {
+	const prefix = opts?.msg ? `${opts.msg}: ` : "";
+	assert.equal(existsSync(filePath), true, `${prefix}deny file must exist: ${filePath}`);
+	if (opts?.checkMode) assert.equal(statSync(filePath).mode & 0o777, 0o600, `${prefix}deny file mode must be 0600`);
 	const actual = readFileSync(filePath, "utf8");
-	assert.equal(actual, expectedBody, `deny file content mismatch at ${filePath}`);
+	assert.equal(actual, expectedBody, `${prefix}deny file content mismatch at ${filePath}`);
 	const lines = actual.split("\n").filter(Boolean);
-	assert.equal(new Set(lines).size, lines.length, "deny file lines must be unique");
+	assert.equal(new Set(lines).size, lines.length, `${prefix}deny file lines must be unique`);
 }
 
 after(() => {
@@ -789,11 +789,33 @@ test("gateway TCP protocol & E2E correlation: search, describe, call (images, di
 			assert.equal(callBare.result.content[0].text, "ran:todo:{}");
 			W.hit("call_variants");
 
-			// Malformed arguments (non-object JSON string, invalid JSON string, array, primitive) -> isError instead of {}
-			for (const badArgs of ["not-json", "[1,2]", "42", '"str"', [1, 2], 123, true]) {
+			// Malformed arguments (non-object JSON string, invalid JSON string, array, primitive, null) -> isError instead of {}
+			calls.length = 0;
+			for (const badArgs of ["not-json", "[1,2]", "42", '"str"', [1, 2], 123, true, null]) {
 				const bad = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: badArgs } });
 				assert.equal(bad.result.isError, true, `malformed arguments must return isError: ${JSON.stringify(badArgs)}`);
 			}
+			// Stray/flattened top-level keys refused (even when named `query` or beside an object `arguments`); `toolSummary` allowed
+			const strayFlat = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", path: "a.md", content: "hi" } });
+			assert.equal(strayFlat.result.isError, true);
+			assert.match(strayFlat.result.content[0].text, /\{"action":"call","name":"todo","arguments":\{\.\.\.\}\}/);
+			assert.match(strayFlat.result.content[0].text, /content/);
+			assert.match(strayFlat.result.content[0].text, /path/);
+			const strayQuery = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", query: "agy budget" } });
+			assert.equal(strayQuery.result.isError, true);
+			assert.match(strayQuery.result.content[0].text, /Unexpected top-level keys \(query\)/);
+			const strayBesideObj = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: {}, path: "a.md", content: "hi" } });
+			assert.equal(strayBesideObj.result.isError, true);
+			assert.match(strayBesideObj.result.content[0].text, /Unexpected top-level keys \(content, path\)/);
+			assert.deepEqual(calls, [], "rejected malformed/stray gateway calls must never execute target tool");
+
+			const bareWithSummary = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", toolSummary: "Write note" } });
+			assert.equal(bareWithSummary.result.isError, undefined);
+			assert.equal(bareWithSummary.result.content[0].text, "ran:todo:{}");
+			const objWithSummary = await client.send("tools/call", { name: BRIDGE_GATEWAY_TOOL, arguments: { action: "call", name: "todo", arguments: { query: "inside" }, toolSummary: "ok" } });
+			assert.equal(objWithSummary.result.isError, undefined);
+			assert.equal(objWithSummary.result.content[0].text, 'ran:todo:{"query":"inside"}');
+			assert.deepEqual(calls, [{ name: "todo", args: {} }, { name: "todo", args: { query: "inside" } }]);
 			W.hit("malformed_args");
 
 			// After setTools flips plan to all-direct, gateway remains answerable & hasTool(deckhand_tool) stays true
@@ -913,10 +935,10 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 					const notif = await c1.waitNotification();
 					assert.equal(notif.method, "notifications/tools/list_changed");
 					assert.equal(bridge.isStale(), true, "direct wire list changed -> stale until client re-lists");
-					assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, false), "subagent not reachable until re-listed");
+					assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, false), { msg: "subagent not reachable until re-listed" });
 					await c1.send("tools/list");
 					assert.equal(bridge.isStale(), false);
-					assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, true), "subagent reachable after re-list");
+					assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, true), { msg: "subagent reachable after re-list" });
 					W.hit(`direct_${noDelegate}_subagent_relisted`);
 				} else {
 					// In gateway mode: adding subagent (priority tool) or non-priority tool
@@ -951,9 +973,8 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 
 				// S4: disconnect clears reachability -> back to nodelegate (or empty)
 				await c1.close();
-				// Allow socket close handler to flush
-				await new Promise((r) => setTimeout(r, 15));
-				assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, false), "disconnect drops reachability");
+				await waitUntil(() => existsSync(bridge.denyListPath) && readFileSync(bridge.denyListPath, "utf8") === expectedDenyBody(noDelegate, false));
+				assertDenyFileInvariants(bridge.denyListPath, expectedDenyBody(noDelegate, false), { msg: "disconnect drops reachability" });
 				W.hit(`${mode}_${noDelegate}_disconnect`);
 
 				// S5: new client connects (not yet listed -> stale/unreachable), then lists -> reachable again
@@ -983,25 +1004,27 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 		}
 	}
 
-	// Also verify gateway-only subagent becomes reachable immediately (without re-listing) when subagent itself lands in gateway!
-	const hugePriority = BRIDGE_PRIORITY_TOOLS.filter((n) => n !== "subagent").map((n) => syntheticTool(n, 2200));
-	const bridgeGwSub = await createPiToolBridge(hugePriority, async () => ({ content: [] }), { noDelegate: false });
+	// Gateway plan: adding subagent into gatewayOnly denies IMMEDIATELY (without tools/list); removing clears immediately
+	const bigA: PiToolDef = { name: "gw_alpha", description: `Alpha ${"a".repeat(900)}`, parameters: { type: "object", properties: {} } };
+	const bigB: PiToolDef = { name: "gw_beta", description: `Beta ${"b".repeat(900)}`, parameters: { type: "object", properties: {} } };
+	const bigSub: PiToolDef = { name: "subagent", description: `Subagent ${"x".repeat(900)}`, parameters: { type: "object", properties: {} } };
+	const initPlan = planBridgeTools([bigA, bigB, todoTool], { budgetBytes: 1_100 });
+	assert.ok(initPlan.gateway, "initial plan must declare deckhand_tool gateway");
+	const bridgeGwSub = await createPiToolBridge([bigA, bigB, todoTool], async () => ({ content: [{ type: "text", text: "ok" }] }), { budgetBytes: 1_100, noDelegate: false });
 	try {
 		const c = await connectBridgeClient(bridgeGwSub);
 		try {
 			await c.send("tools/list");
 			assertDenyFileInvariants(bridgeGwSub.denyListPath, "");
-			const hugeSub = syntheticTool("subagent", 6000);
-			const wireChanged = bridgeGwSub.setTools([...hugePriority, hugeSub]);
-			if (!wireChanged) {
-				// subagent landed in gateway -> reachable immediately without re-list!
-				assertDenyFileInvariants(bridgeGwSub.denyListPath, PLAIN_DENY_BODY);
-				W.hit("gateway_immediate_deny");
-			} else {
-				await c.send("tools/list");
-				assertDenyFileInvariants(bridgeGwSub.denyListPath, PLAIN_DENY_BODY);
-				W.hit("gateway_immediate_deny");
-			}
+			const addedPlan = planBridgeTools([bigA, bigB, todoTool, bigSub], { budgetBytes: 1_100 });
+			assert.ok(addedPlan.gatewayOnly.some((t) => t.name === "subagent"), "subagent must land in gatewayOnly under tight budget");
+			assert.deepEqual(addedPlan.wireTools.map((t) => t.name), initPlan.wireTools.map((t) => t.name), "wire tool names unchanged (subagent stays gateway-only)");
+			bridgeGwSub.setTools([bigA, bigB, todoTool, bigSub]);
+			// Do NOT call tools/list — client already has deckhand_tool declared, so subagent is reachable & denied immediately
+			assertDenyFileInvariants(bridgeGwSub.denyListPath, PLAIN_DENY_BODY, { msg: "gateway-only subagent denied immediately without tools/list" });
+			bridgeGwSub.setTools([bigA, bigB, todoTool]);
+			assertDenyFileInvariants(bridgeGwSub.denyListPath, "", { msg: "removing gateway-only subagent clears immediately without tools/list" });
+			W.hit("gateway_immediate_deny");
 		} finally {
 			await c.close();
 		}
@@ -1009,14 +1032,40 @@ test("bounded-exhaustive state machine: PiToolBridge + DenyListFile transitions 
 		await bridgeGwSub.close();
 	}
 
-	// Verify agyEnvFor passes DECKHAND_AGY_ACP=1 and optional DECKHAND_AGY_FIRST
-	const envProf = prepareProfile(makeDir("env-prof-"), { name: "default", method: "oauth-personal" }, makeDir("env-home-"));
-	const envWithDeny = agyEnvFor({ name: "default", method: "oauth-personal" }, envProf, undefined, { PATH: process.env.PATH }, envProf.tmpDir, { denyListPath: "/tmp/deny" });
+	// Verify agyEnvFor passes DECKHAND_AGY_ACP=1 + optional DECKHAND_AGY_FIRST, strips spoofed DECKHAND_* vars, and omits DECKHAND_AGY_FIRST for inPlace profiles
+	const envRoot = makeDir("env-root-");
+	const envProf = prepareProfile(envRoot, { name: "default", method: "oauth-personal" }, makeDir("env-home-"));
+	const envWithDeny = agyEnvFor(
+		{ name: "default", method: "oauth-personal" },
+		envProf,
+		undefined,
+		{ PATH: "/usr/bin:/bin", DECKHAND_TOKEN: "secret", DECKHAND_SOCKET: "/tmp/s", DECKHAND_AGY_FIRST: "/evil/path" },
+		envProf.tmpDir,
+		{ denyListPath: "/tmp/deny" },
+	);
+	assert.deepEqual(Object.keys(envWithDeny).filter((k) => k.startsWith("DECKHAND_")).sort(), ["DECKHAND_AGY_ACP", "DECKHAND_AGY_FIRST"]);
 	assert.equal(envWithDeny[DECKHAND_AGY_FIRST_ENV], "/tmp/deny");
 	assert.equal(envWithDeny.DECKHAND_AGY_ACP, "1");
-	const envNoDeny = agyEnvFor({ name: "default", method: "oauth-personal" }, envProf, undefined, { PATH: process.env.PATH }, envProf.tmpDir);
+	const envNoDeny = agyEnvFor(
+		{ name: "default", method: "oauth-personal" },
+		envProf,
+		undefined,
+		{ PATH: "/usr/bin:/bin", DECKHAND_TOKEN: "secret", DECKHAND_AGY_FIRST: "/evil/path" },
+		envProf.tmpDir,
+	);
+	assert.deepEqual(Object.keys(envNoDeny).filter((k) => k.startsWith("DECKHAND_")), ["DECKHAND_AGY_ACP"]);
 	assert.equal(envNoDeny[DECKHAND_AGY_FIRST_ENV], undefined);
 	assert.equal(envNoDeny.DECKHAND_AGY_ACP, "1");
+	const inPlaceProf = profileOf(envRoot, { name: "own", dir: makeDir("env-inplace-") });
+	const envInPlace = agyEnvFor(
+		{ name: "own", method: "oauth-personal", dir: inPlaceProf.geminiHome },
+		inPlaceProf,
+		undefined,
+		{ PATH: "/usr/bin:/bin", DECKHAND_AGY_FIRST: "/evil/path" },
+		inPlaceProf.tmpDir,
+		{ denyListPath: "/tmp/deny" },
+	);
+	assert.equal(envInPlace[DECKHAND_AGY_FIRST_ENV], undefined, "inPlace profiles must omit DECKHAND_AGY_FIRST even with denyListPath");
 
 	W.assertAll([
 		"unauth_rejected",
@@ -1637,8 +1686,8 @@ test("hook /bin/sh contract matrix: pure-POSIX PATH='', plain > nodelegate prece
 	const multiLineStdin = '{\n  "tool": "invoke_subagent",\n  "args": {\n    "prompt": "line 1\\nline 2"\n  }\n}';
 	const bigStdin = `{"tool":"invoke_subagent","pad":"${"A".repeat(70_000)}"}\n`;
 
-	const runCase = async (cmd: string, envVal: string | undefined, stdin: string, emptyPath: boolean) => {
-		const env: NodeJS.ProcessEnv = emptyPath ? { PATH: "" } : { PATH: process.env.PATH ?? "/usr/bin:/bin" };
+	const runCase = async (cmd: string, envVal: string | undefined, stdin: string) => {
+		const env: NodeJS.ProcessEnv = { PATH: "" };
 		if (envVal !== undefined) env[DECKHAND_AGY_FIRST_ENV] = envVal;
 		const res = await runHookSh(cmd, env, stdin);
 		assert.equal(res.error, undefined, `sh error: ${res.error}`);
@@ -1667,14 +1716,14 @@ test("hook /bin/sh contract matrix: pure-POSIX PATH='', plain > nodelegate prece
 			];
 			for (const [label, body, decision, reason, stdin] of bodyMatrix) {
 				writeFileSync(denyFile, body, { mode: 0o600 });
-				const out = await runCase(cmd, denyFile, stdin, true);
+				const out = await runCase(cmd, denyFile, stdin);
 				assert.equal(out.parsed.decision, decision, `${rule.builtin} ${label}`);
 				if (decision === "deny") assert.equal(out.parsed.reason, reason, `${rule.builtin} ${label} reason`);
 				else assert.equal(out.raw, '{"decision":"allow"}', `${rule.builtin} ${label} exact allow`);
 			}
 			W.hit(`rule_${rule.builtin}`);
 
-			// Fail-open non-deny paths under PATH="" (and standard PATH on first rule)
+			// Fail-open non-deny paths under PATH=""
 			for (const [label, envVal] of [
 				["missing", missingFile],
 				["unreadable", unreadableFile],
@@ -1683,7 +1732,7 @@ test("hook /bin/sh contract matrix: pure-POSIX PATH='', plain > nodelegate prece
 				["unset", undefined],
 				["empty-env", ""],
 			] as const) {
-				const out = await runCase(cmd, envVal, multiLineStdin, true);
+				const out = await runCase(cmd, envVal, multiLineStdin);
 				assert.equal(out.raw, '{"decision":"allow"}', `${rule.builtin} ${label}`);
 			}
 		}
@@ -1743,21 +1792,23 @@ test("deckhand-first & no-delegation E2E matrix: managed, skip-MCP, no-bridge, o
 				approvals: () => ({ cwd, hasUI: false, readonly: false, mode: "allow" }),
 			});
 			try {
+				const sid = `df-${seq++}`;
 				const msgs: any[] = [{ role: "system", content: "You are pi.", ...(opts.tools.length ? { toolsAdded: opts.tools } : {}) }, userMsg("read-deny-list")];
-				const res = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: `df-${seq++}`, apiKey: "fake-key" }));
+				const res = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: sid, apiKey: "fake-key" }));
 				assert.equal(res.msg.stopReason, "stop", res.msg.errorMessage);
 				const deny = JSON.parse(textOf(res.msg).replace(/^deny-list:/, ""));
 				let deny2: any;
 				if (opts.liveRemoveSubagent) {
 					msgs.push(res.msg, { role: "system", content: "", toolsRemoved: [{ name: "subagent" }] }, userMsg("read-deny-list"));
-					const r2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: `df-live`, apiKey: "fake-key" }));
+					const r2 = await drive(ag.provider.streamSimple(MODEL, { messages: msgs }, { sessionId: sid, apiKey: "fake-key" }));
 					assert.equal(r2.msg.stopReason, "stop", r2.msg.errorMessage);
 					deny2 = JSON.parse(textOf(r2.msg).replace(/^deny-list:/, ""));
 				}
 				const entries = readJsonl(log);
-				const start = entries.find((m) => m.argv);
+				const starts = entries.filter((m) => m.argv);
+				const start = starts[0];
 				const append = entries.find((m) => m.method === "session/new")?.params?._meta?.antigravity?.systemPrompt?.append ?? "";
-				return { deny, deny2, start, entries, append };
+				return { deny, deny2, start, starts, entries, append };
 			} finally {
 				await ag.closeAll();
 			}
@@ -1796,7 +1847,11 @@ test("deckhand-first & no-delegation E2E matrix: managed, skip-MCP, no-bridge, o
 			assert.ok(out.deny.path && out.start.deckhandFirst === out.deny.path, `${c.id}: DECKHAND_AGY_FIRST passed`);
 			assert.equal(out.deny.body, c.expectBody, `${c.id}: deny body`);
 			assert.equal(existsSync(out.deny.path), false, `${c.id}: deny file cleaned up on closeAll`);
-			if (c.liveRemoveSubagent) assert.equal(out.deny2.body, "", `${c.id}: live removal clears deny list`);
+			if (c.liveRemoveSubagent) {
+				assert.equal(out.starts.length, 1, `${c.id}: live removal must reuse the same running agy process`);
+				assert.equal(out.deny2.path, out.deny.path, `${c.id}: live removal must read the same deny file`);
+				assert.equal(out.deny2.body, "", `${c.id}: live removal clears deny list`);
+			}
 		} else {
 			assert.equal(out.deny.path, null, `${c.id}: no DECKHAND_AGY_FIRST`);
 			assert.equal(out.start.deckhandFirst, undefined, `${c.id}: env omitted`);

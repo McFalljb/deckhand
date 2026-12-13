@@ -5,9 +5,9 @@ package main
 //
 // Structured around:
 //   1. Pure read-only structural invariants (uac_check_invariants) run on setup, wire round-trips & teardown
-//   2. Small-scope exhaustive state-machine explorer (depth 3, 216 sequences) + naive reference twin for
-//      Case-linked skill patch consent/disarming (#585) + adversarial jump/Undo/reconnect protocol trace
-//   3. Watch/fallback/private-Fix/17-trial case.admit consent state machine + reference twin (#557, #579)
+//   2. Small-scope exhaustive state-machine explorer (depth 3, 2 x 216 = 432 sequences) + naive reference twin
+//      for Case-linked skill patch consent/disarming (#585) + adversarial jump/Undo/reconnect protocol trace
+//   3. Watch/fallback/private-Fix case.finished validation table + 19-trial case.admit consent matrix (#557, #579)
 //   4. Drawer arbitration, Investigate lifecycle, Mute/Unmute, metamorphic keyboard focus & evidence contracts
 //   5. Status/Watching/Problem/Findings/Rule-decision matrices (#550, #564) and multi-width Clay layout audit
 
@@ -226,8 +226,7 @@ uac_cmd :: proc(env: ^UAC_Env, want: string) -> (id, payload: string) {
 @(private = "file")
 uac_sent :: proc(env: ^UAC_Env) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
-	for _ in 0 ..< 8 {
-		cw.sock_wait(&env.sock_core, 2)
+	for _ in 0 ..< 64 {
 		f, err := cw.sock_recv(&env.sock_core, context.temp_allocator)
 		if err != .None do break
 		append(&out, strings.clone(string(f.payload), context.temp_allocator))
@@ -324,10 +323,9 @@ cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
 		OldCore_Blocked,
 		Timeout_Disarmed,
 		Intervening_Rev_Disarmed,
-		Skill_Kind_Variant,
-		Adjacent_Shift_Disarmed,
+		Adjacent_Same_Row_Disarmed,
+		Adjacent_Shifted_Disarmed,
 	}
-	hit: bit_set[Patch_Witness]
 
 	hs := core.home_session()
 	side := hs.panes[1].id
@@ -340,10 +338,10 @@ cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
 	}
 	key_a := sapp.Event{type = .KEY_DOWN, key_code = .A}
 
-	// Part A: Bounded-exhaustive depth-3 state-machine explorer (6^3 = 216 sequences) over
+	// Part A: Bounded-exhaustive depth-3 state-machine explorer (2 kinds x 6^3 = 432 sequences) over
 	// Case-linked skill patch ("skill_patch" and "skill" + skill_op) selection, list reloads
 	// (same / moved / pin changed / old-core empty pin), approval across mouse/keyboard/palette,
-	// timeout, and intervening-revision completion (#585).
+	// timeout, intervening-revision completion, and same-revision adjacent dismissal (#585).
 	Patch_Act :: enum {Select_P, List_Same, List_Moved, List_Pin_New, List_Old_Core, Approve_And_Settle}
 	Twin :: struct {
 		row_p:        int,    // current index of "p" in proposals
@@ -352,104 +350,109 @@ cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
 		armed_pin:    string,
 	}
 	N_ACT :: len(Patch_Act)
-	for seq in 0 ..< N_ACT * N_ACT * N_ACT {
-		atlas_page_cleanup()
-		atlas_page.tab = .Inbox
-		atlas_page.visible_views = {.Inbox}
-		kind := seq % 2 == 0 ? "skill_patch" : "skill"
-		atlas_proposals_apply({ok = true, data = prop_json("pin1", kind = kind)})
-		tw := Twin{row_p = 0, pin = "pin1", selected_idx = -1}
-		steps := [3]Patch_Act{Patch_Act(seq % N_ACT), Patch_Act((seq / N_ACT) % N_ACT), Patch_Act((seq / (N_ACT * N_ACT)) % N_ACT)}
-		for act, d in steps {
-			stage := fmt.tprintf("patch seq=%d d=%d act=%v kind=%s", seq, d, act, kind)
-			switch act {
-			case .Select_P:
-				atlas_page_click(atlas_proposal_hit(.Proposal_Select, tw.row_p))
-				tw.selected_idx = tw.row_p
-				tw.armed_pin = tw.pin
-			case .List_Same:
-				pre := tw.selected_idx
-				atlas_proposals_apply({ok = true, data = prop_json(tw.pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-				if pre >= 0 && tw.armed_pin == "" do tw.selected_idx = -1
-				if tw.selected_idx >= 0 do hit += {.Same_Preserved}
-			case .List_Moved:
-				stale := atlas_proposal_hit(.Proposal_Approve, tw.row_p)
-				next_row := tw.row_p == 0 ? 1 : 0
-				atlas_proposals_apply({ok = true, data = prop_json(tw.pin, next_row == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-				tw.row_p = next_row
-				if tw.selected_idx >= 0 {
-					tw.selected_idx, tw.armed_pin = -1, ""
-					atlas_page_click(stale)
-					_ = atlas_page_event(&key_a)
-					action_run("atlas_inbox_approve")
-					testing.expectf(t, uac_none(env, "proposal_approve"), "%s: moved card approved", stage)
-					hit += {.Moved_Disarmed}
-				}
-			case .List_Pin_New:
-				next_pin := tw.pin == "pin1" ? "pin2" : "pin1"
-				atlas_proposals_apply({ok = true, data = prop_json(next_pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-				tw.pin = next_pin
-				if tw.selected_idx >= 0 {
-					tw.selected_idx, tw.armed_pin = -1, ""
-					hit += {.Pin_Disarmed}
-				}
-			case .List_Old_Core:
-				atlas_proposals_apply({ok = true, data = prop_json("", tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-				tw.pin = ""
-				if tw.selected_idx >= 0 do tw.selected_idx, tw.armed_pin = -1, ""
-			case .Approve_And_Settle:
-				_ = atlas_page_event(&key_a)
-				if tw.selected_idx >= 0 && tw.pin != "" {
-					id, cmd := uac_cmd(env, "proposal_approve")
-					if !testing.expectf(t, id != "" && strings.contains(cmd, fmt.tprintf(`"patch_review":%q`, tw.pin)), "%s: %s", stage, cmd) do return
-					if kind == "skill" do hit += {.Skill_Kind_Variant}
-					if seq % 2 == 0 {
-						// Timeout disarms linked patch.
-						atlas_page.ops[0].async.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
-						_ = atlas_page_tick()
-						hit += {.Timeout_Disarmed}
-					} else {
-						// Intervening proposal_list bumps inbox_revision with unchanged card, then triage completes: still disarms!
-						rev_pre := atlas_page.inbox_revision
-						atlas_proposals_apply({ok = true, data = prop_json(tw.pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-						testing.expect(t, atlas_page.inbox_revision != rev_pre && atlas_page.inbox_selected_id == "p")
-						uac_reply(env, id, fmt.tprintf(`"ok":true,"data":{{"approved":true,"id":"p","kind":%q,"case_id":"case"}}`, kind))
-						hit += {.Intervening_Rev_Disarmed}
-					}
-					tw.selected_idx, tw.armed_pin = -1, ""
-					_ = uac_sent(env)
-					for res in Atlas_Resource do atlas_load_clear(&atlas_page.res[res].load, abandon = false)
-				} else {
-					atlas_page_click(atlas_proposal_hit(.Proposal_Approve, tw.row_p))
-					action_run("atlas_inbox_approve")
-					testing.expectf(t, uac_none(env, "proposal_approve"), "%s: unauthorized approve", stage)
-					if tw.pin == "" && tw.selected_idx >= 0 do hit += {.OldCore_Blocked}
-				}
-			}
-			testing.expectf(t, atlas_page.inbox_selected == tw.selected_idx, "%s: real=%d twin=%d", stage, atlas_page.inbox_selected, tw.selected_idx)
-			uac_check_invariants(t, stage)
-		}
-	}
-	// Same-revision adjacent ordinary card triage: dismissing "m" at row 0 never silently arms "p" sliding into row 0 (selected or shifted).
 	for kind in ([2]string{"skill_patch", "skill"}) {
-		for sel_row in ([2]int{0, 1}) {
+		hit: bit_set[Patch_Witness]
+		settle_n := 0
+		for seq in 0 ..< N_ACT * N_ACT * N_ACT {
+			atlas_page_cleanup()
+			atlas_page.tab = .Inbox
+			atlas_page.visible_views = {.Inbox}
+			atlas_proposals_apply({ok = true, data = prop_json("pin1", kind = kind)})
+			tw := Twin{row_p = 0, pin = "pin1", selected_idx = -1}
+			steps := [3]Patch_Act{Patch_Act(seq % N_ACT), Patch_Act((seq / N_ACT) % N_ACT), Patch_Act((seq / (N_ACT * N_ACT)) % N_ACT)}
+			for act, d in steps {
+				stage := fmt.tprintf("patch kind=%s seq=%d d=%d act=%v", kind, seq, d, act)
+				switch act {
+				case .Select_P:
+					atlas_page_click(atlas_proposal_hit(.Proposal_Select, tw.row_p))
+					tw.selected_idx = tw.row_p
+					tw.armed_pin = tw.pin
+				case .List_Same:
+					pre := tw.selected_idx
+					atlas_proposals_apply({ok = true, data = prop_json(tw.pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
+					if pre >= 0 && tw.armed_pin == "" do tw.selected_idx = -1
+					if tw.selected_idx >= 0 do hit += {.Same_Preserved}
+				case .List_Moved:
+					stale := atlas_proposal_hit(.Proposal_Approve, tw.row_p)
+					next_row := tw.row_p == 0 ? 1 : 0
+					atlas_proposals_apply({ok = true, data = prop_json(tw.pin, next_row == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
+					tw.row_p = next_row
+					if tw.selected_idx >= 0 {
+						tw.selected_idx, tw.armed_pin = -1, ""
+						atlas_page_click(stale)
+						_ = atlas_page_event(&key_a)
+						action_run("atlas_inbox_approve")
+						testing.expectf(t, uac_none(env, "proposal_approve"), "%s: moved card approved", stage)
+						hit += {.Moved_Disarmed}
+					}
+				case .List_Pin_New:
+					next_pin := tw.pin == "pin1" ? "pin2" : "pin1"
+					atlas_proposals_apply({ok = true, data = prop_json(next_pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
+					tw.pin = next_pin
+					if tw.selected_idx >= 0 {
+						tw.selected_idx, tw.armed_pin = -1, ""
+						hit += {.Pin_Disarmed}
+					}
+				case .List_Old_Core:
+					atlas_proposals_apply({ok = true, data = prop_json("", tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
+					tw.pin = ""
+					if tw.selected_idx >= 0 do tw.selected_idx, tw.armed_pin = -1, ""
+				case .Approve_And_Settle:
+					_ = atlas_page_event(&key_a)
+					if tw.selected_idx >= 0 && tw.pin != "" {
+						id, cmd := uac_cmd(env, "proposal_approve")
+						if !testing.expectf(t, id != "" && strings.contains(cmd, fmt.tprintf(`"patch_review":%q`, tw.pin)), "%s: %s", stage, cmd) do return
+						use_timeout := (settle_n & 1) == 0
+						settle_n += 1
+						if use_timeout {
+							// Timeout disarms linked patch.
+							atlas_page.ops[0].async.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+							_ = atlas_page_tick()
+							hit += {.Timeout_Disarmed}
+						} else {
+							// Intervening proposal_list bumps inbox_revision with unchanged card, then triage completes: still disarms!
+							rev_pre := atlas_page.inbox_revision
+							atlas_proposals_apply({ok = true, data = prop_json(tw.pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
+							testing.expect(t, atlas_page.inbox_revision != rev_pre && atlas_page.inbox_selected_id == "p")
+							uac_reply(env, id, fmt.tprintf(`"ok":true,"data":{{"approved":true,"id":"p","kind":%q,"case_id":"case"}}`, kind))
+							hit += {.Intervening_Rev_Disarmed}
+						}
+						tw.selected_idx, tw.armed_pin = -1, ""
+						_ = uac_sent(env)
+						for res in Atlas_Resource do atlas_load_clear(&atlas_page.res[res].load, abandon = false)
+					} else {
+						atlas_page_click(atlas_proposal_hit(.Proposal_Approve, tw.row_p))
+						action_run("atlas_inbox_approve")
+						testing.expectf(t, uac_none(env, "proposal_approve"), "%s: unauthorized approve", stage)
+						if tw.pin == "" && tw.selected_idx >= 0 do hit += {.OldCore_Blocked}
+					}
+				}
+				want_id := tw.selected_idx >= 0 ? "p" : ""
+				testing.expectf(t, atlas_page.inbox_selected == tw.selected_idx && atlas_page.inbox_selected_id == want_id, "%s: real=%d/%q twin=%d/%q", stage, atlas_page.inbox_selected, atlas_page.inbox_selected_id, tw.selected_idx, want_id)
+				uac_check_invariants(t, stage)
+			}
+		}
+		// Same-revision adjacent ordinary card triage: dismissing "m" at row 0 never silently arms "p"
+		// sliding into row 0 (neither via was_selected L855 nor via inbox_selected > cur_idx L858).
+		for shift_sel in ([2]bool{false, true}) {
 			atlas_page_cleanup()
 			atlas_page.tab = .Inbox
 			atlas_page.visible_views = {.Inbox}
 			atlas_proposals_apply({ok = true, data = prop_json("pin1", `{"id":"m","kind":"memory"},`, kind = kind)})
-			atlas_page_click(atlas_proposal_hit(.Proposal_Select, sel_row))
 			atlas_page_click(atlas_proposal_hit(.Proposal_Dismiss, 0))
 			did, _ := uac_cmd(env, "proposal_dismiss")
 			if !testing.expect(t, did != "", "dismiss adjacent m") do return
+			if shift_sel do atlas_page_click(atlas_proposal_hit(.Proposal_Select, 1))
+			testing.expectf(t, atlas_page.inbox_selected == (shift_sel ? 1 : 0) && atlas_page.inbox_selected_id == (shift_sel ? "p" : "m"), "pre-reply kind=%s shift=%v", kind, shift_sel)
 			uac_reply(env, did, `"ok":true`)
 			action_run("atlas_inbox_approve")
-			testing.expectf(t, atlas_page.inbox_selected == -1 && uac_none(env, "proposal_approve"), "adjacent dismiss kind=%s sel=%d", kind, sel_row)
+			testing.expectf(t, atlas_page.inbox_selected == -1 && atlas_page.inbox_selected_id == "" && uac_none(env, "proposal_approve"), "adjacent dismiss kind=%s shift=%v", kind, shift_sel)
 			_ = uac_sent(env)
 			for res in Atlas_Resource do atlas_load_clear(&atlas_page.res[res].load, abandon = false)
-			hit += {.Adjacent_Shift_Disarmed}
+			hit += shift_sel ? {.Adjacent_Shifted_Disarmed} : {.Adjacent_Same_Row_Disarmed}
 		}
+		for w in Patch_Witness do testing.expectf(t, w in hit, "kind=%s: sometimes witness %v never reached", kind, w)
 	}
-	for w in Patch_Witness do testing.expectf(t, w in hit, "sometimes witness %v never reached", w)
 
 	// Part B: Split-pane visible-but-unfocused partial-outcome warning reload + narrow 360pt recovery text & receipt UI.
 	atlas_page_cleanup()
@@ -682,7 +685,7 @@ cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
 	testing.expect(t, atlas_cases.inbox_case == "" && atlas_page.inbox_selected_id == pid && atlas_page.inbox_expanded_id == pid)
 }
 
-// ---- Test 2: Watch, fallback, private Fix investigation & 17-trial case.admit consent (#557, #579) ----
+// ---- Test 2: Watch, fallback, private Fix case.finished validation & 19-trial case.admit consent (#557, #579) ----
 
 @(test)
 cases_watch_fix_investigation_and_admit_explorer :: proc(t: ^testing.T) {
@@ -881,7 +884,7 @@ cases_watch_fix_investigation_and_admit_explorer :: proc(t: ^testing.T) {
 	uac_send(env, fmt.tprintf(`{{"type":"case.snapshot","watch":%d,"nonce":4,"data":%s}}`, watch, uac_obs_data(time.tick_now()._nsec, 5, 3, false, "other")))
 	testing.expect(t, strings.contains(uac_render(), "5 indexed hits"))
 
-	// 5. Darwin-guarded Private Fix Investigation & 17-trial case.admit consent matrix (#557, #579).
+	// 5. Darwin-guarded Private Fix case.finished validation table & 19-trial case.admit consent matrix (#557, #579).
 	atlas_cases_cleanup()
 	atlas_page.visible_views = {.Insights}
 	when ODIN_OS == .Darwin {
@@ -901,7 +904,48 @@ cases_watch_fix_investigation_and_admit_explorer :: proc(t: ^testing.T) {
 		client.sock = &env.sock_win
 		testing.expect(t, !ready && !a.active && why == LOST_NOTE)
 
-		Trial :: enum {Nothing_To_Do, Benign, Zero_Token, Late_Finished, Sibling_Failed_Fix, Revision, Expire, Reconnect, Watch_Id, Wrong_Watch, Refuse, Save, Offer, Burst, Sibling, Watch, Lost, Timeout, Focus, Focus_Same_Case}
+		// 5a. case.finished validation: wrong-watch filter (client.odin:584), 5-row live-watch payload/artifact
+		//     table (ui_atlas_cases.odin:695-699), and stale-observation invalidation while Queued (L788-794).
+		queue_fix :: proc(t: ^testing.T, env: ^UAC_Env, rid: u64) -> i64 {
+			_ = fresh_obs(env, 6)
+			w := atlas_cases.watch.id
+			atlas_cases_click({what = .Case_Investigate_Fix, idx = 0, uval = atlas_cases.revision})
+			id, _ := uac_cmd(env, "case.investigate")
+			uac_reply(env, id, `"ok":true,"pending":true`, rid)
+			testing.expect(t, atlas_cases.invs[0].phase == .Queued, "fix queued")
+			return w
+		}
+		{
+			// Wrong-watch case.finished ignored while Queued.
+			w := queue_fix(t, env, 801)
+			uac_send(env, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":801,"result":{{"ok":true,"data":{{"case_id":"case_err_000000000001","admit_token":73,"finding":{{"verdict":"real_problem","summary":"Diagnosis","fix":{{"kind":"fix_brief","content":"Suggestion"}}}},"routing":{{"outcome":"unverified"}}}}}}}}`, w + 1))
+			testing.expect(t, atlas_cases.invs[0].phase == .Queued && !strings.contains(uac_render(), "Diagnosis"), "wrong-watch finished ignored")
+			// 5-row live-watch validation table.
+			for row, idx in ([]struct {name, cid, outcome, prop_id, md, json: string}{
+				{"staged", "case_err_000000000001", "staged", "", "", ""},
+				{"wrong_case", "case_err_000000000002", "unverified", "", "", ""},
+				{"prop_leak", "case_err_000000000001", "unverified", "p1", "", ""},
+				{"md_leak", "case_err_000000000001", "unverified", "", "/tmp/f.md", ""},
+				{"json_leak", "case_err_000000000001", "unverified", "", "", "/tmp/f.json"},
+			}) {
+				rid := u64(810 + idx)
+				w = queue_fix(t, env, rid)
+				uac_send(env, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":%d,"result":{{"ok":true,"data":{{"case_id":%q,"admit_token":73,"finding":{{"verdict":"real_problem","summary":"Diagnosis","fix":{{"kind":"fix_brief","content":"Suggestion"}}}},"routing":{{"outcome":%q,"proposal_id":%q}},"finding_md_path":%q,"finding_json_path":%q}}}}}}`, w, rid, row.cid, row.outcome, row.prop_id, row.md, row.json))
+				shown := uac_render()
+				testing.expectf(t, atlas_cases.invs[0].phase == .Failed && atlas_cases.invs[0].err == "Observation changed. Refresh Cases and try again." && !strings.contains(shown, "Diagnosis") && !uac_found("atlas_case_admit", 0), "case.finished %s", row.name)
+			}
+			// Stale-observation invalidation while Queued + late case.finished on both old and new watch.
+			w = queue_fix(t, env, 820)
+			_ = fresh_obs(env, 6)
+			testing.expect(t, atlas_cases.invs[0].phase == .Failed, "stale obs fails queued fix")
+			for tw in ([2]i64{w, atlas_cases.watch.id}) {
+				uac_send(env, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":820,"result":{{"ok":true,"data":{{"case_id":"case_err_000000000001","admit_token":73,"finding":{{"verdict":"real_problem","summary":"Diagnosis","fix":{{"kind":"fix_brief","content":"Suggestion"}}}},"routing":{{"outcome":"unverified"}}}}}}}}`, tw))
+				testing.expect(t, atlas_cases.invs[0].phase == .Failed && !strings.contains(uac_render(), "Diagnosis"), "late finished rejected")
+			}
+		}
+
+		// 5b. 19-trial case.admit consent matrix.
+		Trial :: enum {Nothing_To_Do, Benign, Zero_Token, Sibling_Failed_Fix, Revision, Expire, Reconnect, Watch_Id, Wrong_Watch, Refuse, Save, Offer, Burst, Sibling, Watch, Lost, Timeout, Focus, Focus_Same_Case}
 		trials: bit_set[Trial]
 		for tr in Trial {
 			tick := fresh_obs(env, 6)
@@ -916,13 +960,6 @@ cases_watch_fix_investigation_and_admit_explorer :: proc(t: ^testing.T) {
 				trials += {tr}; continue
 			}
 			uac_reply(env, id, `"ok":true,"pending":true`, u64(rid))
-			if tr == .Late_Finished {
-				_ = fresh_obs(env, 6)
-				uac_send(env, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":%d,"result":{{"ok":true,"data":{{"case_id":"case_err_000000000001","admit_token":73,"finding":{{"verdict":"real_problem","summary":"Diagnosis","fix":{{"kind":"fix_brief","content":"Suggestion"}}}},"routing":{{"outcome":"unverified"}}}}}}}}`, w, rid))
-				shown := uac_render()
-				testing.expect(t, atlas_cases.invs[0].phase == .Failed && !strings.contains(shown, "Diagnosis") && !uac_found("atlas_case_admit", 0), "late finished rejected")
-				trials += {tr}; continue
-			}
 			verdict := tr == .Benign ? "benign" : "real_problem"
 			kind := tr == .Nothing_To_Do ? "nothing_to_do" : "fix_brief"
 			tok := tr == .Zero_Token ? 0 : 73
@@ -1188,6 +1225,12 @@ cases_drawers_investigate_mute_and_kbd_explorer :: proc(t: ^testing.T) {
 	uac_send(env, `{"type":"finished","request_id":77,"result":{"ok":true,"data":{"finding":{"verdict":"real_problem","summary":"Found","cause":"C","confidence":"high","evidence_refs":[{"session_id":"sess_8879d3a3aaaa0000","from_turn":14,"to_turn":14,"why":"x","verified":true},{"session_id":"sess_0000000000000bad","from_turn":2,"to_turn":3,"why":"y","verified":false}],"fix":{"kind":"fix_brief","target":"deckhand","content":"Fix"}},"case_id":"case_a","routing":{"outcome":"staged","kind":"fix_brief","proposal_id":"p1"},"finding_md_path":"/tmp/f.md","verified_citations":1,"total_citations":2}}}`)
 	shown = uac_render()
 	testing.expect(t, strings.contains(shown, "sess_8879d3a3#14") && !strings.contains(shown, "sess_00000000") && !uac_found("atlas_case_admit", 0))
+	_ = uac_sent(env)
+	// Ordinary Investigate receiving unverified outcome fails (ui_atlas_cases.odin:695).
+	atlas_cases_click({what = .Case_Investigate, idx = 0}); id, _ = uac_cmd(env, "atlas_investigate")
+	uac_reply(env, id, `"ok":true,"pending":true,"data":{"case_id":"case_a","queued":true,"position":0}`, request_id = 78)
+	uac_send(env, `{"type":"finished","request_id":78,"result":{"ok":true,"data":{"case_id":"case_a","finding":{"verdict":"real_problem","summary":"Unverified"},"routing":{"outcome":"unverified"}}}}`)
+	testing.expect(t, atlas_cases.invs[0].phase == .Failed && atlas_cases.invs[0].err == "Observation changed. Refresh Cases and try again.", "ordinary unverified rejected")
 	_ = uac_sent(env)
 	// Untracked (no req_id) & lost link.
 	atlas_cases_click({what = .Case_Investigate, idx = 0}); id, _ = uac_cmd(env, "atlas_investigate")

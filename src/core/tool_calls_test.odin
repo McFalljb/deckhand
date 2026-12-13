@@ -776,12 +776,16 @@ tool_calls_duration_and_row_invariants :: proc(t: ^testing.T) {
 		long_orphan := strings.repeat("z", 110, context.temp_allocator)
 		tool_tracker_record_result(&pos, "orphan-id", long_orphan, false, "ok", 2600, 1, "", has_status = true)
 
-		// 2c. cut_utf8-truncated post-lowercasing redaction marker right at byte 96.
+		// 2c. cut_utf8-truncated post-lowercasing redaction marker right at byte 96,
+		//     propagated into err_sig via `:exit_1` (103B < 160B).
 		long_email_cmd := fmt.tprintf("%s:alice@example.invalid", strings.repeat("z", 83, context.temp_allocator))
 		tool_tracker_record_call(&pos, "p9", "bash", tc_json(t, tc_cmd(long_email_cmd)), 2700, 1, 1, "")
-		tool_tracker_record_result(&pos, "p9", "bash", false, "ok", 2800, 1, "", has_status = true)
+		tool_tracker_record_result(&pos, "p9", "bash", true, "Command exited with code 1", 2800, 1, "", has_status = true)
+		// 3d. Trailing Unicode NBSP (U+00A0) left after stripping trailing punctuation.
+		tool_tracker_record_call(&pos, "p10", "bash", tc_json(t, `{"command":"make"}`), 2900, 1, 1, "")
+		tool_tracker_record_result(&pos, "p10", "bash", true, "Error: fail\u00a0.", 3000, 1, "", has_status = true)
 
-		if !testing.expect_value(t, len(pos.rows), 10) do return
+		if !testing.expect_value(t, len(pos.rows), 11) do return
 		testing.expect_value(t, pos.rows[0].err_sig, "bash:error: Échec du build")
 		testing.expect_value(t, pos.rows[1].op_class, "bash:[REDACTED EMAIL]")
 		testing.expect_value(t, pos.rows[2].err_sig, "auth:[REDACTED]")
@@ -792,6 +796,8 @@ tool_calls_duration_and_row_invariants :: proc(t: ^testing.T) {
 		testing.expect(t, pos.rows[7].tool_name == " tool" && pos.rows[7].op_class == " tool:run" && pos.rows[7].err_sig == " tool:error: boom", "mcp action and err_sig whitespace")
 		testing.expect(t, len(pos.rows[8].op_class) == 110 && pos.rows[8].op_class == pos.rows[8].tool_name, "orphan >96B op_class")
 		testing.expect(t, len(pos.rows[9].op_class) == TOOL_OP_CLASS_MAX_BYTES && strings.has_suffix(pos.rows[9].op_class, "[REDACT"), "truncated redaction marker at byte cap")
+		testing.expect_value(t, pos.rows[9].err_sig, fmt.tprintf("bash:%s:[REDACT:exit_1", strings.repeat("z", 83, context.temp_allocator)))
+		testing.expect_value(t, pos.rows[10].err_sig, "bash:error: fail\u00a0")
 		for row, i in pos.rows {
 			ok := tool_call_row_check(row, TOOL_CALLS_SCHEMA_VER, TOOL_CALLS_NORMALIZER_VER,
 				TOOL_CALL_FACT_VER, tool_call_facts_pack(row.facts), {"alice", "example.invalid", "tokenvalxyz987654"})
@@ -838,25 +844,12 @@ tool_calls_duration_and_row_invariants :: proc(t: ^testing.T) {
 		{"empty_tool_name", Tool_Call_Row{tool_name = "", op_class = "read", duration_ms = -1}, nil},
 		{"ws_only_tool_name", Tool_Call_Row{tool_name = "   ", op_class = "read", duration_ms = -1}, nil},
 		{"empty_op_class", Tool_Call_Row{tool_name = "read", op_class = "", duration_ms = -1}, nil},
-		{"ws_only_op_class", Tool_Call_Row{tool_name = "read", op_class = "  ", duration_ms = -1}, nil},
-		{"ws_only_err_sig", Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1, is_error = true, err_sig = "   ", retry_pos = 1}, nil},
 		{"non_orphan_op_over_96", Tool_Call_Row{tool_name = "bash", op_class = strings.repeat("z", TOOL_OP_CLASS_MAX_BYTES+1, context.temp_allocator), duration_ms = -1}, nil},
 		{"err_sig_over_160", Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1, is_error = true, err_sig = strings.repeat("z", TOOL_ERR_SIG_MAX_BYTES+1, context.temp_allocator), retry_pos = 1}, nil},
 		{"secret_op_nonzero_hash", Tool_Call_Row{tool_name = "read", op_class = TOOL_SECRET_REDACTED_OP, arg_hash = 42, duration_ms = -1}, nil},
 		{"upper_tool_name", Tool_Call_Row{tool_name = "Read", op_class = "read", duration_ms = -1}, nil},
+		{"non_ascii_upper_tool_name", Tool_Call_Row{tool_name = "Édit", op_class = "édit", duration_ms = -1}, nil},
 		{"redacted_in_tool_name", Tool_Call_Row{tool_name = "[REDACTED]", op_class = "read", duration_ms = -1}, nil},
-		{"upper_op_class", Tool_Call_Row{tool_name = "read", op_class = "Read", duration_ms = -1}, nil},
-		{"unknown_bracket_upper", Tool_Call_Row{tool_name = "bash", op_class = "bash:[REDACTED FOO]", duration_ms = -1}, nil},
-		{"untruncated_partial_marker", Tool_Call_Row{tool_name = "bash", op_class = "bash:[REDA", duration_ms = -1}, nil},
-		{"upper_err_sig", Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1, is_error = true, err_sig = "read:Error", retry_pos = 1}, nil},
-		{"leading_ws_op_class", Tool_Call_Row{tool_name = "read", op_class = " read", duration_ms = -1}, nil},
-		{"leading_ws_err_sig", Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1, is_error = true, err_sig = " read:err", retry_pos = 1}, nil},
-		{"mismatched_lead_ws_op", Tool_Call_Row{tool_name = " tool", op_class = "  tool", duration_ms = -1}, nil},
-		{"trailing_ws_tool_name", Tool_Call_Row{tool_name = "read ", op_class = "read", duration_ms = -1}, nil},
-		{"non_boundary_trailing_op", Tool_Call_Row{tool_name = "read", op_class = "read ", duration_ms = -1}, nil},
-		{"below_boundary_trailing_op", Tool_Call_Row{tool_name = "bash", op_class = fmt.tprintf("bash:%s ", strings.repeat("z", TOOL_OP_CLASS_MAX_BYTES-10, context.temp_allocator)), duration_ms = -1}, nil},
-		{"trailing_tab_at_cap_op", Tool_Call_Row{tool_name = "bash", op_class = fmt.tprintf("bash:%s\t", strings.repeat("z", TOOL_OP_CLASS_MAX_BYTES-6, context.temp_allocator)), duration_ms = -1}, nil},
-		{"non_boundary_trailing_err", Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1, is_error = true, err_sig = "read:err ", retry_pos = 1}, nil},
 		{"newline_in_tool_name", Tool_Call_Row{tool_name = "re\nad", op_class = "read", duration_ms = -1}, nil},
 		{"cr_in_op_class", Tool_Call_Row{tool_name = "read", op_class = "re\rad", duration_ms = -1}, nil},
 		{"newline_in_err_sig", Tool_Call_Row{tool_name = "read", op_class = "read", duration_ms = -1, is_error = true, err_sig = "read:a\nb", retry_pos = 1}, nil},

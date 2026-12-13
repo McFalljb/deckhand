@@ -1092,7 +1092,7 @@ review_tool_display_cmd :: proc(tool_name: string, args_str: string, alloc: runt
 		red := review_neutralize_fences(redact_secrets(clean), context.temp_allocator)
 		return strings.clone(cut_utf8(red, REVIEW_DIGEST_CMD_DISPLAY_MAX), alloc)
 	}
-	tn := strings.to_lower(strings.trim_space(tool_name), context.temp_allocator)
+	tn := strings.to_lower(memory_clean_single_line(tool_name), context.temp_allocator)
 	if tn == "" do tn = "tool"
 	red_tn := review_neutralize_fences(redact_secrets(tn), context.temp_allocator)
 	return strings.clone(cut_utf8(red_tn, 64), alloc)

@@ -40,8 +40,14 @@ rl_env :: proc(t: ^testing.T, tag: string) -> Review_Env {
 	for dir in ([]string{env.notes, env.data_root, env.claude, env.pi, env.codex}) {
 		_ = os.make_directory_all(dir)
 	}
-	// LIFO order: tk_atlas_dirs deletes root LAST; tk_atlas_use restores state/home_root/DECKHAND_DATA_DIR;
-	// tk_env restores harness env vars; our cleanup runs FIRST to join/reset workers and free test allocations.
+	// LIFO order: tk_atlas_dirs deletes root LAST; this outer cleanup refreshes pending_proposals
+	// AFTER tk_atlas_use restores state/home_root/DECKHAND_DATA_DIR; tk_env restores harness env vars;
+	// our inner cleanup runs FIRST to join/reset workers and free test allocations.
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		pending_proposals_reset_cache_for_test()
+		_ = pending_proposals_refresh()
+	}, nil)
 	tk_atlas_use(t, h)
 	tk_env(t, "CLAUDE_CONFIG_DIR", env.claude)
 	tk_env(t, "PI_CODING_AGENT_DIR", env.pi)
@@ -58,6 +64,12 @@ rl_env :: proc(t: ^testing.T, tag: string) -> Review_Env {
 	testing.cleanup(t, proc(p: rawptr) {
 		saved := (^Rl_Cleanup)(p)
 		heap := runtime.heap_allocator()
+		context.allocator = saved.test_alloc
+		delete(state.auth_paused_model)
+		state.auth_paused_model = ""
+		delete(state.review_provider_error)
+		state.review_provider_error = ""
+
 		context.allocator = heap
 		review_loop_reset("")
 		ledger_reset("")
@@ -99,7 +111,7 @@ rl_env :: proc(t: ^testing.T, tag: string) -> Review_Env {
 		state.claude_history = nil
 
 		context.allocator = heap
-		_ = pending_proposals_refresh()
+		pending_proposals_reset_cache_for_test()
 		delete(saved.pi_ver, heap)
 		free(saved, heap)
 	}, saved)
@@ -119,6 +131,7 @@ rl_env :: proc(t: ^testing.T, tag: string) -> Review_Env {
 		memory_sync_reset()
 		ledger_reset(env.data_root)
 		review_loop_reset(env.data_root)
+		pending_proposals_reset_cache_for_test()
 		_ = pending_proposals_refresh()
 	}
 	return env
@@ -302,6 +315,45 @@ review_structural_invariants_reject_corrupt_states :: proc(t: ^testing.T) {
 		if testing.expect(t, review_circuit_status_check(bad_cb) != "", "circuit check must reject invalid status") do rejected += 1
 	}
 	testing.expect_value(t, rejected, len(bad_dig_checks) + 4 + 4 + 4)
+
+	// Fixture teardown invariants: leaving Harness Health paused + a staged pending proposal in rl_env
+	// must free Tracking_Allocator-owned state fields (0 leaks/bad frees) and clear cached proposal count.
+	{
+		testing.cleanup(t, proc(_: rawptr) {
+			context.allocator = runtime.heap_allocator()
+			pending_proposals_reset_cache_for_test()
+			_ = pending_proposals_refresh()
+		}, nil)
+		base_home := tk_atlas_dirs(t, "rl-td-base")
+		tk_atlas_use(t, base_home)
+		{
+			context.allocator = runtime.heap_allocator()
+			pending_proposals_reset_cache_for_test()
+			_ = pending_proposals_refresh()
+		}
+		testing.expect_value(t, pending_proposals_count_fast(), 0)
+
+		sub_t: testing.T
+		sub_t.cleanups = make([dynamic]testing.Internal_Cleanup, context.temp_allocator)
+		_ = rl_env(&sub_t, "rl-td-inner")
+		atlas_health_record_outcome("test/review-model", "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
+		testing.expect(t, state.auth_paused_model == "test/review-model" && state.review_provider_error != "", "health pause active before teardown")
+		_, _, st_err := pending_proposals_stage(Pending_Proposal{
+			kind = "triggered_lesson", signature = "sig-td-1", trigger_kind = "err_sig", trigger_key = "bash:td_err",
+			summary = "teardown test", mem_text = "Run checks before commit.", mem_kind = "lesson",
+		}, context.temp_allocator)
+		testing.expect_value(t, st_err, "")
+		testing.expect_value(t, pending_proposals_count_fast(), 1)
+
+		saved_ctx := context
+		for i := len(sub_t.cleanups) - 1; i >= 0; i -= 1 {
+			c := sub_t.cleanups[i]
+			context = c.ctx
+			c.procedure(c.user_data)
+		}
+		context = saved_ctx
+		testing.expect_value(t, pending_proposals_count_fast(), 0)
+	}
 }
 
 // ---- 1. Papercuts: scans, recall-only isolation, grouping, FTS5, anti-spoofing, pause & cap ----
@@ -615,6 +667,23 @@ review_digest_harnesses_provenance_and_bounds :: proc(t: ^testing.T) {
 	testing.expect_value(t, s2_err, "")
 	testing.expect_value(t, ds1.project, "SnapshottedAlias")
 	testing.expect_value(t, ds2.project, "SnapshottedAlias")
+
+	// Empty-args fallback sanitizes interior CR/LF in malformed tool names so fail_to_succeed stays single-line.
+	bad_tool_tr := fmt.tprintf("%s/bad-tool-name.jsonl", env.pi)
+	rl_write_lines(bad_tool_tr, {
+		`{"type":"session","id":"s-bad-tool","cwd":"/work/deckhand"}`,
+		rl_pi_call("bt1", "bash\ninjected", `{}`),
+		rl_pi_res("bt1", "bash\ninjected", true, "Error: command failed"),
+		rl_pi_call("bt2", "bash\ninjected", `{}`),
+		rl_pi_res("bt2", "bash\ninjected", false, "ok"),
+	})
+	d_bt, bt_err := review_build_digest_with_env("s-bad-tool", "pi", "/work/deckhand", bad_tool_tr, digest_env, context.temp_allocator)
+	testing.expect_value(t, bt_err, "")
+	testing.expect_value(t, review_digest_check(d_bt), "")
+	if testing.expect_value(t, len(d_bt.fail_to_succeed), 1) {
+		f := d_bt.fail_to_succeed[0]
+		testing.expect(t, !strings.contains_any(f, "\r\n") && strings.contains(f, "bash injected"), f)
+	}
 }
 
 // ---- 3. Signal precision, automated notices, rich episodes, supervisor filter, budget reservation, preview parity ----
@@ -1034,7 +1103,7 @@ review_inventory_fencing_exclusions_and_prompt_contract :: proc(t: ^testing.T) {
 		if got do ex_true += 1
 		else do ex_false += 1
 	}
-	if real_home != "" {
+	if testing.expect(t, real_home != "", "fs_real(env.notes) resolves") {
 		old_hd := state.settings.home_dir
 		state.settings.home_dir = real_home
 		testing.expect(t, review_path_excluded_default(real_home, ""), "non-symlink home_cwd excluded without UAF")
@@ -1390,18 +1459,25 @@ printf 'diag: ok\n' >&2
 	}
 
 	// 3. Concurrency join (no double budget charge) & clean review_shutdown().
+	used_before, berr_before := review_budget_used_24h()
+	sessions_before := review_budget_sessions_24h()
+	testing.expect(t, berr_before == "" && used_before > 0 && sessions_before == 1, "baseline budget from run 1")
+
 	_ = rl_fake_pi(env, "slow-pi", "exec sleep 30\n")
 	r_s1, _ := review_run_apply(Review_Run{session_id = "s-slow-1", harness = "claude", transcript_path = tr_path}, ui)
 	testing.expectf(t, r_s1.ok, "slow 1: %s", r_s1.error)
-	used_s1, _ := review_budget_used_24h()
 
 	r_s2, _ := review_run_apply(Review_Run{session_id = "s-slow-2", harness = "claude", transcript_path = tr_path}, ui)
 	testing.expectf(t, r_s2.ok && strings.contains(r_s2.data, `"busy":false`) && strings.contains(r_s2.data, `"position":0`), "same-transcript join: %s %s", r_s2.data, r_s2.error)
-	used_s2, _ := review_budget_used_24h()
-	testing.expect_value(t, used_s2, used_s1)
 
 	review_shutdown()
 	testing.expect(t, review_wait_for_idle(20 * time.Second), "shutdown leaves runner idle")
+	used_after, berr_after := review_budget_used_24h()
+	sessions_after := review_budget_sessions_24h()
+	testing.expectf(t, berr_after == "" && used_after >= used_before && used_after <= used_before * 2 && sessions_after <= sessions_before + 1, "joined run never double-charges budget: used %d->%d sessions %d->%d err=%q", used_before, used_after, sessions_before, sessions_after, berr_after)
+	if bud_raw, bud_err := os.read_entire_file(review_budget_path(), context.temp_allocator); testing.expect(t, bud_err == nil, "budget file readable") {
+		testing.expect(t, !strings.contains(string(bud_raw), `"s-slow-2"`), "joined session never reserved budget")
+	}
 	entries2, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
 	testing.expect_value(t, len(entries2), 2)
 	found_stopped := false
@@ -1465,18 +1541,20 @@ cat %q
 	wl, _ := weekly_learned_list(context.temp_allocator)
 	testing.expect_value(t, len(wl), 0)
 	testing.expect_value(t, pending_proposals_count_fast(), 1)
-	props1, _ := pending_proposals_snapshot(context.temp_allocator)
-	if len(props1) == 1 {
+	props1, perr1 := pending_proposals_snapshot(context.temp_allocator)
+	testing.expect_value(t, perr1, "")
+	if testing.expect_value(t, len(props1), 1) {
 		testing.expect(t, props1[0].kind == "triggered_lesson" && props1[0].trigger_key == "bash:core_boundary_err" && !strings.contains(props1[0].scope_projects, "other-unrelated"), props1[0].scope_projects)
 	}
 
 	runs_dir := fmt.tprintf("%s/jobs/atlas-review/runs", env.data_root)
 	run_entries1, _ := os.read_all_directory_by_path(runs_dir, context.temp_allocator)
-	testing.expect_value(t, len(run_entries1), 1)
-	app1_path := fmt.tprintf("%s/applied.json", run_entries1[0].fullpath)
-	app1_b, _ := os.read_entire_file(app1_path, context.temp_allocator)
-	testing.expect(t, strings.contains(string(app1_b), `"ok":true`) && strings.contains(string(app1_b), `"kind":"lesson","status":"rejected"`) && strings.contains(string(app1_b), `"kind":"triggered_lesson","status":"pending"`), string(app1_b))
-	testing.expect(t, rl_file_mode_0600(app1_path), "applied.json 0600")
+	if testing.expect_value(t, len(run_entries1), 1) {
+		app1_path := fmt.tprintf("%s/applied.json", run_entries1[0].fullpath)
+		app1_b, _ := os.read_entire_file(app1_path, context.temp_allocator)
+		testing.expect(t, strings.contains(string(app1_b), `"ok":true`) && strings.contains(string(app1_b), `"kind":"lesson","status":"rejected"`) && strings.contains(string(app1_b), `"kind":"triggered_lesson","status":"pending"`), string(app1_b))
+		testing.expect(t, rl_file_mode_0600(app1_path), "applied.json 0600")
+	}
 
 	// 2nd identical run consolidates into same pending proposal.
 	r2, _ := review_run_apply(Review_Run{session_id = "s-json-2", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, ui)
@@ -1837,7 +1915,7 @@ review_target_selection_and_session_taint_matrix :: proc(t: ^testing.T) {
 
 	// Claude_Deliver of held non-user ("Atlas") text taints even under .Internal timer.
 	state.open_sessions[live_idx].agent_text_delivered = false
-	if ct, is_cl := &state.open_sessions[live_idx].tabs[0].kind.(Claude_Tab); is_cl {
+	if ct, is_cl := &state.open_sessions[live_idx].tabs[0].kind.(Claude_Tab); testing.expect(t, is_cl, "live tab is Claude_Tab") {
 		for h_it in ct.held { delete(h_it.text); delete(h_it.who) }
 		clear(&ct.held)
 		ct.turn = .Idle

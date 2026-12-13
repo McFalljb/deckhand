@@ -597,9 +597,15 @@ atlas_res_poll_all :: proc() -> bool {
 	return changed
 }
 
-// Lazy active-tab refresh: refreshes overview + ONLY the active tab's resources.
-atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := true, opening := false) {
-	if refresh_overview do atlas_overview_refresh(force)
+// Lazy tab refresh: refreshes overview + the tab's resources, deduplicating within one sweep.
+@(private = "file")
+atlas_refresh_tab_seen :: proc(tab: Atlas_Tab, seen: ^bit_set[Atlas_Resource], force := false, refresh_overview := true, opening := false) {
+	refresh_once :: proc(seen: ^bit_set[Atlas_Resource], res: Atlas_Resource, force := false, evidence := false) {
+		if res in seen^ do return
+		seen^ += {res}
+		atlas_res_refresh(res, force, evidence = evidence)
+	}
+	if refresh_overview do refresh_once(seen, .Overview, force)
 	switch tab {
 	case .Chat, .Jobs:
 		// Overview only (Jobs reads state.jobs).
@@ -610,29 +616,39 @@ atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := tr
 			atlas_memory_do_search(force = true)
 		}
 	case .Inbox:
-		for res in ([3]Atlas_Resource{.Proposals, .Rules, .Mods}) do atlas_res_refresh(res, force)
+		for res in ([3]Atlas_Resource{.Proposals, .Rules, .Mods}) do refresh_once(seen, res, force)
 	case .Skills_Rules:
-		for res in ([6]Atlas_Resource{.Instructions, .Subagents, .Skills, .Adoptions, .Policies, .Rules}) do atlas_res_refresh(res, force)
+		for res in ([6]Atlas_Resource{.Instructions, .Subagents, .Skills, .Adoptions, .Policies, .Rules}) do refresh_once(seen, res, force)
 		if len(atlas_page.policies) > 0 || !atlas_page.res[.Ledger].loaded {
-			atlas_res_refresh(.Ledger, force)
+			refresh_once(seen, .Ledger, force)
 		}
 	case .Mods:
-		atlas_res_refresh(.Mods, force)
+		refresh_once(seen, .Mods, force)
 	case .History_Safety:
-		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do atlas_res_refresh(res, force)
+		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do refresh_once(seen, res, force)
 	case .Insights:
 		// Not the curator report (only its buttons run it); routing shows the overview's summary until then.
 		// After Undo, atlas_cases_apply reloads the open detector even if it completes inline.
 		recovering := atlas_cases.invalidated
-		atlas_res_refresh(.Cases, force, evidence = opening)
-		atlas_res_refresh(.Findings, force)
-		atlas_res_refresh(.Rules, force)
-		if !recovering && atlas_cases_details_detector() != "" do atlas_res_refresh(.Problems, force)
+		refresh_once(seen, .Cases, force, evidence = opening)
+		refresh_once(seen, .Findings, force)
+		refresh_once(seen, .Rules, force)
+		if !recovering && atlas_cases_details_detector() != "" do refresh_once(seen, .Problems, force)
 	}
 }
 
+atlas_refresh_tab :: proc(tab: Atlas_Tab, force := false, refresh_overview := true, opening := false) {
+	seen: bit_set[Atlas_Resource]
+	atlas_refresh_tab_seen(tab, &seen, force, refresh_overview, opening)
+}
+
 atlas_refresh_all :: proc(force := false) {
-	atlas_refresh_tab(atlas_page.tab, force)
+	seen: bit_set[Atlas_Resource]
+	atlas_refresh_tab_seen(atlas_page.tab, &seen, force)
+	for v in atlas_page.visible_views {
+		tab := atlas_view_to_tab(v)
+		if tab != atlas_page.tab do atlas_refresh_tab_seen(tab, &seen, force, refresh_overview = false)
+	}
 }
 
 atlas_overview_refresh :: proc(force := false) {
@@ -1057,6 +1073,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, LOST_NOTE)
 			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, LOST_NOTE)
 			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, LOST_NOTE, err = true)
+			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
 		case .Timed_Out:
 			if spec.on_timeout != nil {
@@ -1068,10 +1085,14 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, msg)
 			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, msg)
 			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, msg, err = true)
+			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
 			if !spec.silent_err {
 				toast_show(msg, err = true)
 				if op.kind == .Ledger_Undo || op.kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
-				else do atlas_refresh_all()
+				else {
+					if spec.invalidates != {} do atlas_res_invalidate(spec.invalidates, refresh = false)
+					atlas_refresh_all()
+				}
 			}
 		case .Idle, .Pending:
 		}

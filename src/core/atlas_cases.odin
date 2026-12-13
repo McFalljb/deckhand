@@ -195,7 +195,7 @@ Atlas_Cases_Cache :: struct {
 	store: Atlas_Cases_Store,
 }
 
-@(private = "file")
+@(private = "package")
 atlas_cases_mu: sync.Mutex
 @(private = "file")
 atlas_cases_cache: Atlas_Cases_Cache
@@ -515,8 +515,8 @@ atlas_cases_merge_strings_bounded :: proc(dst: ^[dynamic]string, add: []string, 
 	}
 }
 
-@(private = "file")
-atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator, cached_only := false) -> (store: Atlas_Cases_Store, err: string) {
+@(private = "package")
+atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator, cached_only := false, fresh := false) -> (store: Atlas_Cases_Store, err: string) {
 	store = Atlas_Cases_Store{
 		version                 = ATLAS_CASES_STORE_VERSION,
 		papercut_inbox_promo_ts = make([dynamic]i64, allocator),
@@ -528,7 +528,8 @@ atlas_cases_store_load_locked :: proc(allocator := context.temp_allocator, cache
 	if path == "" do return store, "metrics directory unavailable"
 
 	file, is_sym := learning_store_stat(path)
-	if !is_sym && atlas_cases_cache.meta.valid && atlas_cases_cache.meta.file == file && (!cached_only || file.size <= ATLAS_CASES_MAX_BYTES) {
+	if !is_sym && atlas_cases_cache.meta.valid && atlas_cases_cache.meta.file == file && (!cached_only || file.size <= ATLAS_CASES_MAX_BYTES) &&
+	   (!fresh || learning_store_matches(path, atlas_cases_cache.digest)) {
 		return atlas_cases_store_clone(atlas_cases_cache.store, allocator), ""
 	}
 	// A private pull cannot reconstruct the observation from disk or refresh the cache.
@@ -874,7 +875,7 @@ atlas_cases_evict_to_cap :: proc(store: ^Atlas_Cases_Store) {
 }
 
 @(private = "file")
-atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, err: string) {
+atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store, retain := "") -> (ok: bool, err: string) {
 	path := atlas_cases_path(context.temp_allocator)
 	if path == "" do return false, "metrics directory unavailable"
 	dir := filepath.dir(path)
@@ -937,6 +938,11 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store) -> (ok: bool, e
 	}
 	if keep_count < len(store.cases) {
 		resize(&store.cases, keep_count)
+	}
+	if retain != "" {
+		kept := false
+		for c in store.cases do if c.case_id == retain { kept = true; break }
+		if !kept do return false, "Case receipt would exceed the store limit"
 	}
 
 	b := strings.builder_make(context.temp_allocator)
@@ -1234,7 +1240,11 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 
 	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
 	if lerr != "" do return false, lerr
+	return atlas_cases_mark_applied_locked(&store, cid, applied_change_id, linked_proposal_id, now, stamp_watermark)
+}
 
+@(private = "package")
+atlas_cases_mark_applied_locked :: proc(store: ^Atlas_Cases_Store, cid: string, applied_change_id: u64, linked_proposal_id: string, now: i64, stamp_watermark := false, retain := false) -> (bool, string) {
 	for &c in store.cases {
 		if c.case_id == cid {
 			if applied_change_id == 0 && c.status == "applied" && c.applied_change_id != 0 do return true, ""
@@ -1272,7 +1282,7 @@ atlas_cases_mark_applied :: proc(case_id: string, applied_change_id: u64, linked
 			c.post_uses = 0
 			c.post_rate = 0
 			c.updated_ts = now
-			return atlas_cases_store_save_locked(&store)
+			return atlas_cases_store_save_locked(store, retain ? cid : "")
 		}
 	}
 	return false, "case not found"
@@ -1440,7 +1450,7 @@ atlas_cases_on_proposal_dismissed :: proc(case_id, proposal_id: string, now_over
 	sync.lock(&atlas_cases_mu)
 	defer sync.unlock(&atlas_cases_mu)
 
-	store, lerr := atlas_cases_store_load_locked(context.temp_allocator)
+	store, lerr := atlas_cases_store_load_locked(fresh = true)
 	if lerr != "" do return false, lerr
 
 	for &c in store.cases {

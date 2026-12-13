@@ -197,7 +197,7 @@ function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phon
   const isSkillPatch = p.kind === "skill" && !!p.skill_op;
   const patchLike = isSkillPatch || p.kind === "skill_patch"; // the old and the v2 skill patch
   const skillName = p.skill_name || pl.skill_name || "";
-  const patchDisabled = patchLike && (!!p.skill_locked || !!p.patch_error);
+  const patchDisabled = patchLike && (!!p.skill_locked || !!p.patch_error || !!p.patch_receipt);
   const ruleStale = p.kind === "rule_proposal" && !!p.stale;
   // the warning line: a stale rule's is in its body (KindBody); a patch error is its own line (the
   // core repeats it here)
@@ -213,7 +213,7 @@ function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phon
   const hasWarn = !!(p.conflict_note || p.similar_to || p.target_locked || p.skill_locked || p.stale || p.patch_error || pl.rule_safety_loosening);
   const targetFile = p.target_file || (p.kind === "policy" ? "runtime policy" : "");
   const isLoaded = p.kind === "memory" && proposalIsLoaded(p);
-  const previewLines = p.patch_error ? [] : isSkillPatch && Array.isArray(p.patch_diff) && p.patch_diff.length > 0 ? p.patch_diff : (p.preview || "").split("\n").filter((ln) => ln.length > 0);
+  const previewLines = p.patch_error || p.patch_receipt ? [] : isSkillPatch && Array.isArray(p.patch_diff) && p.patch_diff.length > 0 ? p.patch_diff : (p.preview || "").split("\n").filter((ln) => ln.length > 0);
   const refs = evidenceRefs(p);
   const watching = p.case?.watching || "";
   return (
@@ -228,7 +228,16 @@ function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phon
       </div>
       <strong class="atlas-card-title">{title}</strong>
       {cause ? <div class="small atlas-wrap-text">Cause: {cause}</div> : whyLine ? <div class="small muted atlas-wrap-text">{whyLine}</div> : null}
-      {delivery ? <div class="small atlas-wrap-text">{delivery}</div> : null}
+      {delivery && !(patchLike && p.case_id && patchDisabled) ? <div class="small atlas-wrap-text">{delivery}</div> : null}
+      {patchLike && p.case_id && p.patch_review ? (
+        <>
+          {p.skill_base_hash ? <div class="small atlas-wrap-text">Reviewed base: v{p.skill_base_version} · {p.skill_base_hash.slice(0, 12)}</div> : null}
+          <div class="small atlas-wrap-text">Keeps skill scope: projects: {p.scope_projects || "all"} · harnesses: {p.scope_harnesses || "all"} · models: {p.scope_models || "all"}</div>
+        </>
+      ) : null}
+      {patchLike && p.patch_receipt ? (
+        <div class="small atlas-wrap-text">Saved change #{p.patch_receipt}. Finish the receipt on your Mac without editing the skill again.</div>
+      ) : null}
       {unverified ? <div class="small atlas-warn-line atlas-wrap-text">{UNVERIFIED_INBOX}</div> : null}
       {/* the window's lines (ui_atlas_inbox_cards.odin: the v2 skill patch; the older skill edit) */}
       {patchLike && p.skill_created_by === "user" ? <div class="small atlas-warn-line">{isSkillPatch ? "You wrote this skill" : "You wrote this skill."}</div> : null}

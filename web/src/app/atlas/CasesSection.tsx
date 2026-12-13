@@ -238,6 +238,9 @@ function CaseCard({ c, chip, children }: { c: AtlasWireCase; chip: string; child
         {c.last_seen_ts ? <span class="muted small">{relTs(c.last_seen_ts)}</span> : null}
       </div>
       <strong class="atlas-card-title atlas-wrap-text">{c.title || c.case_id}</strong>
+      {c.source_kind === "skill_friction" && Number.isSafeInteger(c.applied_change_id) && c.applied_change_id > 0 ? (
+        <div class="small atlas-wrap-text">Last recorded change: #{c.applied_change_id}</div>
+      ) : null}
       {reach ? <div class="small muted">{reach}</div> : null}
       {c.cause ? <div class="small atlas-wrap-text">Cause: {c.cause}</div> : c.summary && c.summary !== c.title ? <div class="small atlas-wrap-text">{c.summary}</div> : null}
       {c.unverified_source ? <div class="small atlas-warn-line">{UNVERIFIED_SOURCE}</div> : null}

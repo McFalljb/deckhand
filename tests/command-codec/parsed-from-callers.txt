@@ -695,6 +695,7 @@ Policy_Trigger_Record.triggers_in_session
 Projects_Forget_Missing.cwds
 Proposal_Approve.base_hash
 Proposal_Approve.id
+Proposal_Approve.patch_review
 Proposal_Approve.scope_harnesses
 Proposal_Approve.scope_models
 Proposal_Approve.scope_projects

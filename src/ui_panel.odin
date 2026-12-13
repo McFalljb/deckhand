@@ -273,22 +273,26 @@ panel_elapsed_text :: proc(started_ms, ended_ms, now_ms: i64, allocator := conte
 panel_wrap_two_lines :: proc(s: string, max_w: f32, font_id: u16 = FONT_UI_SMALL) -> (line1, line2: string) {
 	if s == "" || max_w <= px(16) do return "", ""
 	if text_w(s, font_id) <= max_w do return s, ""
-	lo, hi, best := 0, len(s), 0
-	for lo <= hi {
-		mid := (lo + hi) / 2
-		for mid > 0 && mid < len(s) && (s[mid] & 0xc0) == 0x80 do mid -= 1
-		if mid == 0 {
-			_, sz := utf8.decode_rune_in_string(s)
-			best = max(1, sz)
-			break
-		}
-		if text_w(s[:mid], font_id) <= max_w { best = mid; lo = mid + 1 } else { hi = mid - 1 }
+	kind, bold := font_id_split(font_id)
+	best := text_fit(s, max_w, kind, bold, font_id_italic(font_id), font_id_semibold(font_id))
+	for best > 0 && best < len(s) && (s[best] & 0xc0) == 0x80 do best -= 1
+	// Guard against kerning/rounding differences between the full shaped run and the standalone prefix.
+	for best > 0 && text_w(s[:best], font_id) > max_w {
+		best -= 1
+		for best > 0 && (s[best] & 0xc0) == 0x80 do best -= 1
 	}
-	if best <= 0 { _, sz := utf8.decode_rune_in_string(s); best = max(1, sz) }
-	sp := strings.last_index_byte(s[:best], ' ')
+	if best <= 0 {
+		_, sz := utf8.decode_rune_in_string(s)
+		best = max(1, sz)
+	}
+	sp := strings.last_index_byte(s[:min(best + 1, len(s))], ' ')
 	rest: string
 	if sp > 0 {
-		line1, rest = strings.trim_right(s[:sp], " "), strings.trim_left(s[sp + 1:], " ")
+		if cand := strings.trim_right(s[:sp], " "); cand != "" {
+			line1, rest = cand, strings.trim_left(s[sp + 1:], " ")
+		} else {
+			line1, rest = s[:best], strings.trim_left(s[best:], " ")
+		}
 	} else {
 		line1, rest = s[:best], strings.trim_left(s[best:], " ")
 	}

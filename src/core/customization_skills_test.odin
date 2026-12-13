@@ -145,20 +145,36 @@ cs_with_sessions :: proc(t: ^testing.T, home_id: u64, sessions: []Open_Session) 
 	}, saved)
 }
 
+@(private = "file")
+CS_Chmod_Saved :: struct {
+	cpath:     cstring,
+	prev_mode: posix.mode_t,
+}
+
 @(private = "package")
 cs_with_chmod :: proc(t: ^testing.T, path: string, mode: posix.mode_t) -> bool {
 	heap := runtime.heap_allocator()
 	cpath := strings.clone_to_cstring(path, heap)
+	st: posix.stat_t
+	prev_mode := posix.mode_t{.IRUSR, .IWUSR}
+	if posix.lstat(cpath, &st) == .OK {
+		perm := st.st_mode & (posix.S_IRWXU | posix.S_IRWXG | posix.S_IRWXO)
+		if perm != {} {
+			prev_mode = perm
+		} else if posix.S_ISDIR(st.st_mode) {
+			prev_mode = {.IRUSR, .IWUSR, .IXUSR}
+		}
+	}
 	if posix.chmod(cpath, mode) != .OK {
 		delete(cpath, heap)
 		return false
 	}
 	testing.cleanup(t, proc(p: rawptr) {
-		cp := (^cstring)(p)
-		_ = posix.chmod(cp^, {.IRUSR, .IWUSR})
-		delete(cp^, runtime.heap_allocator())
-		free(cp, runtime.heap_allocator())
-	}, new_clone(cpath, heap))
+		s := (^CS_Chmod_Saved)(p)
+		_ = posix.chmod(s.cpath, s.prev_mode)
+		delete(s.cpath, runtime.heap_allocator())
+		free(s, runtime.heap_allocator())
+	}, new_clone(CS_Chmod_Saved{cpath = cpath, prev_mode = prev_mode}, heap))
 	return true
 }
 
@@ -796,7 +812,7 @@ skills_inventory_and_list_session_scope_matrix :: proc(t: ^testing.T) {
 	o_ui, _ := cs_json_obj(t, r_ui)
 	_, has_scope_ui := o_ui["scope"]
 	testing.expect(t, !has_scope_ui && len(cs_arr(o_ui, "deckhand_skills")) == 12, "unscoped sees all 12 without scope field")
-	if ab, found := cs_find_by_name(cs_arr(o_ui, "deckhand_skills"), "ab-shared-active"); found {
+	if ab, found := cs_find_by_name(cs_arr(o_ui, "deckhand_skills"), "ab-shared-active"); testing.expect(t, found, "ab-shared-active missing in unscoped inventory") {
 		_, has_o := ab["scope_projects_other"]
 		testing.expect(t, len(cs_arr(ab, "scope_projects")) == 2 && !has_o, "unscoped ab-shared shows both projects")
 	}
@@ -811,8 +827,14 @@ skills_inventory_and_list_session_scope_matrix :: proc(t: ^testing.T) {
 	ls_a_names := cs_names(cs_arr(o_ls_a, "skills"))
 	testing.expect(t, cs_str(o_ls_a, "scope") == "session" && cs_str(o_ls_a, "project") == canon_a && cs_str(o_ls_a, "harness") == "pi" && !ls_via, "skill_list header")
 	testing.expect(t, len(ls_a_names) == 6 && cs_int(o_ls_a, "active_count") == 3 && cs_int(o_ls_a, "draft_count") == 1 && cs_int(o_ls_a, "total") == 6, "skill_list counts")
+	for want in ([6]string{"global-active", "a-only-active", "ab-shared-active", "a-only-draft", "a-only-stale", "global-archived"}) {
+		testing.expectf(t, cs_has(ls_a_names[:], want), "skill_list missing %q", want)
+	}
+	for forbid in ([6]string{"b-only-active", "b-only-draft", "claude-only-active", "agy-only-active", "invalid-scope-active", "haiku-only-active"}) {
+		testing.expectf(t, !cs_has(ls_a_names[:], forbid), "skill_list leaked %q", forbid)
+	}
 	testing.expect(t, !strings.contains(r_ls_a.data, repo_b), "skill_list redacts repo_b")
-	if ab, found := cs_find_by_name(cs_arr(o_ls_a, "skills"), "ab-shared-active"); found {
+	if ab, found := cs_find_by_name(cs_arr(o_ls_a, "skills"), "ab-shared-active"); testing.expect(t, found, "ab-shared-active missing in skill_list") {
 		testing.expect(t, len(cs_arr(ab, "scope_projects")) == 1 && cs_int(ab, "scope_projects_other") == 1, "skill_list ab-shared redacted")
 	}
 	r_ls_d, _ := skill_list_apply(Skill_List{status = "draft"}, tab_a_sonnet)
@@ -820,7 +842,8 @@ skills_inventory_and_list_session_scope_matrix :: proc(t: ^testing.T) {
 	testing.expect(t, len(cs_arr(o_ls_d, "skills")) == 1 && cs_has(cs_names(cs_arr(o_ls_d, "skills"))[:], "a-only-draft"), "skill_list draft filter")
 	r_ls_wt, _ := skill_list_apply(Skill_List{}, tab_wt_a)
 	o_ls_wt, _ := cs_json_obj(t, r_ls_wt)
-	testing.expect(t, cs_str(o_ls_wt, "project") == canon_a && len(cs_arr(o_ls_wt, "skills")) == 6 && !strings.contains(r_ls_wt.data, repo_b), "skill_list worktree")
+	ls_wt_names := cs_names(cs_arr(o_ls_wt, "skills"))
+	testing.expect(t, cs_str(o_ls_wt, "project") == canon_a && len(ls_wt_names) == 6 && cs_has(ls_wt_names[:], "a-only-draft") && !strings.contains(r_ls_wt.data, repo_b), "skill_list worktree")
 	r_ls_ctl, _ := skill_list_apply(Skill_List{}, ctl)
 	r_ls_ui, _ := skill_list_apply(Skill_List{}, fx.ui)
 	o_ls_ctl, _ := cs_json_obj(t, r_ls_ctl)
@@ -961,15 +984,15 @@ skill_adopt_scope_trust_restore_lifecycle :: proc(t: ^testing.T) {
 	inv_r, _ := skills_inventory_apply(Skills_Inventory{project_id = 9991}, fx.ui)
 	inv_o, ok := cs_json_obj(t, inv_r)
 	if !ok do return
-	if sh_dh, found := cs_find_by_name(cs_arr(inv_o, "deckhand_skills"), "shadowed-one"); found {
+	if sh_dh, found := cs_find_by_name(cs_arr(inv_o, "deckhand_skills"), "shadowed-one"); testing.expect(t, found, "shadowed-one missing") {
 		shs := cs_arr(sh_dh, "shadowed_by")
 		testing.expect(t, len(shs) == 1 && cs_bool(shs[0].(json.Object), "pi_native_wins"), "pi_native_wins=true")
 	}
-	if cx_dh, found := cs_find_by_name(cs_arr(inv_o, "deckhand_skills"), "agents-shared"); found {
+	if cx_dh, found := cs_find_by_name(cs_arr(inv_o, "deckhand_skills"), "agents-shared"); testing.expect(t, found, "agents-shared missing") {
 		shs := cs_arr(cx_dh, "shadowed_by")
 		testing.expect(t, cs_bool(cx_dh, "matches_project") && len(shs) == 1 && cs_str(shs[0].(json.Object), "harness") == "codex" && !cs_bool(shs[0].(json.Object), "pi_native_wins"), "codex-only shadow")
 	}
-	if dr_dh, found := cs_find_by_name(cs_arr(inv_o, "deckhand_skills"), "draft-shadow"); found {
+	if dr_dh, found := cs_find_by_name(cs_arr(inv_o, "deckhand_skills"), "draft-shadow"); testing.expect(t, found, "draft-shadow missing") {
 		testing.expect_value(t, len(cs_arr(dr_dh, "shadowed_by")), 0)
 	}
 	if mt, found := cs_find_by_name(cs_arr(inv_o, "native_skills"), "my-tool"); found {
@@ -1460,14 +1483,16 @@ skill_remove_deckhand_native_and_force_overwrite_matrix :: proc(t: ^testing.T) {
 		{"unclosed_locked", "---\nname: ov-sk\nlocked: true\n\nUnclosed locked body\n", false},
 		{"bom_locked", "\xef\xbb\xbf---\nname: ov-sk\nlocked: true\n---\n\nBOM locked body\n", true},
 	}
+	ov_md_path := fmt.tprintf("%s/SKILL.md", ov_dir)
 	for lv in lock_variants {
 		lm, _, fm_ok, _ := skill_parse_frontmatter(lv.raw, context.temp_allocator)
 		testing.expectf(t, fm_ok == lv.expect_fm_ok && (!fm_ok || lm.locked), "parse %s", lv.label)
-		_ = cs_write_file(fmt.tprintf("%s/SKILL.md", ov_dir), lv.raw)
+		_ = cs_write_file(ov_md_path, lv.raw)
 		skills_snapshot_reset_for_test()
 		r_rm_l, _ := skill_remove_apply(Skill_Remove{kind = "deckhand", name = "ov-sk"}, fx.ui)
 		r_ov_l, _ := adoption_restore_apply(Adoption_Restore{id = bak1, force_overwrite = true}, fx.ui)
-		if testing.expectf(t, !r_rm_l.ok && strings.contains(r_rm_l.error, "locked") && !r_ov_l.ok && strings.contains(r_ov_l.error, "locked"), "lock variant %s", lv.label) {
+		still_b, read_err := os.read_entire_file(ov_md_path, context.temp_allocator)
+		if testing.expectf(t, !r_rm_l.ok && strings.contains(r_rm_l.error, "locked") && !r_ov_l.ok && strings.contains(r_ov_l.error, "locked") && read_err == nil && string(still_b) == lv.raw, "lock variant %s", lv.label) {
 			witnesses.lock_refusals += 1
 		}
 	}

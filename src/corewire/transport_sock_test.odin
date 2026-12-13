@@ -101,6 +101,97 @@ sock_golden_bytes :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// At each cut the reader owes exactly the complete prefix, in order. Unknown kinds
+// are opaque, not a reason to lose the following frame. No writes exceed one small burst.
+@(test)
+sock_fragmentation :: proc(t: ^testing.T) {
+	state := rand.create(0x2f)
+	gen := rand.default_random_generator(&state)
+	body: [256]u8
+	for &x in body do x = u8(rand.uint32(gen))
+	frames := [?]Frame {
+		{0, u8(Kind.Data), transmute([]u8)string(`{"event":"ready"}`)},
+		{1, u8(Kind.Credit), nil}, {1, u8(Kind.Data), body[:255]},
+		{0xffffffff, 255, body[:1]}, {2, u8(Kind.Snapshot), body[:]},
+		{2, u8(Kind.Resize), body[:8]}, {2, u8(Kind.Focus), body[:1]}, {1, u8(Kind.Close), nil},
+	}
+	wire := make([dynamic]u8, context.temp_allocator)
+	for f in frames do testing.expect(t, encode(&wire, f.channel, Kind(f.kind), f.payload))
+	partial_header, partial_body, bursts, clean := 0, 0, 0, 0
+	for stride in ([]int{1, 17, 0, len(wire)}) {
+		a, b := pair(t)
+		rx: Sock_Transport
+		sock_open(&rx, b)
+		defer sock_destroy(&rx)
+		sent, used, index := 0, 0, 0
+		for sent < len(wire) {
+			n := stride == 0 ? 1 + rand.int_max(79, gen) : stride
+			end := min(sent + n, len(wire))
+			raw_write(a, wire[sent:end])
+			sent = end
+			before := index
+			for index < len(frames) {
+				w := frames[index]
+				size := HEADER_SIZE + len(w.payload)
+				if sent - used < size do break
+				f, e := sock_recv(&rx)
+				testing.expectf(t, e == .None && f.channel == w.channel && f.kind == w.kind && string(f.payload) == string(w.payload),
+				                "stride %d at byte %d frame %d: %v", stride, sent, index, e)
+				used += size
+				index += 1
+			}
+			_, e := sock_recv(&rx)
+			testing.expect_value(t, e, Recv_Error.Empty)
+			if index - before > 1 do bursts += 1
+			if sent > used && sent - used < HEADER_SIZE do partial_header += 1
+			if sent - used >= HEADER_SIZE do partial_body += 1
+		}
+		posix.close(a)
+		_, e := next(&rx)
+		if testing.expect(t, index == len(frames) && e == .Closed && sock_reason(&rx) == .Peer_Closed) do clean += 1
+	}
+	testing.expect(t, partial_header > 0 && partial_body > 0 && bursts > 0 && clean > 0)
+}
+
+// EOF after a complete frame and every non-empty proper prefix of the next.
+// A bad length is fatal at the header, even with another valid frame behind it.
+@(test)
+sock_refusal_prefixes :: proc(t: ^testing.T) {
+	wire := make([dynamic]u8, context.temp_allocator)
+	encode(&wire, 4, .Data, transmute([]u8)string("complete"))
+	first := len(wire)
+	encode(&wire, 5, .Data, transmute([]u8)string("partial"))
+	truncated, oversized := 0, 0
+	for cut in first + 1 ..< len(wire) {
+		a, b := pair(t)
+		rx: Sock_Transport
+		sock_open(&rx, b, initial = wire[:cut])
+		defer sock_destroy(&rx)
+		posix.close(a)
+		f, e := next(&rx)
+		testing.expect(t, e == .None && f.channel == 4 && string(f.payload) == "complete")
+		_, e = next(&rx)
+		if testing.expectf(t, e == .Closed && sock_reason(&rx) == .Truncated, "cut %d: %v", cut - first, sock_reason(&rx)) do truncated += 1
+	}
+	for size in ([]int{MAX_PAYLOAD + 1, 0xffffffff}) {
+		a, b := pair(t)
+		rx: Sock_Transport
+		h := header_bytes(1, u8(Kind.Data), size)
+		sock_open(&rx, b, initial = h[:HEADER_SIZE - 1])
+		defer sock_destroy(&rx)
+		raw_write(a, h[HEADER_SIZE - 1:])
+		raw_write(a, wire[:first])
+		posix.close(a)
+		for _ in 0 ..< 2 {
+			_, e := next(&rx)
+			testing.expect(t, e == .Closed && sock_reason(&rx) == .Too_Large)
+		}
+		if sock_reason(&rx) == .Too_Large do oversized += 1
+		testing.expect_value(t, sock_send(&rx, 0, .Data, nil), Send_Error.Closed)
+	}
+	testing.expect(t, truncated > 0 && oversized > 0)
+}
+
 // A reader that stops: frames past the cap are refused (Full); channel 0 and snapshots go on to
 // the ceiling, then the transport closes (Overflow).
 @(test)

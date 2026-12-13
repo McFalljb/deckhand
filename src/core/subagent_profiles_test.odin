@@ -242,3 +242,110 @@ subagent_claude_reload_effective_digest_no_false_restart :: proc(t: ^testing.T) 
 	claude_reload_poll_now(.Claude)
 	testing.expect(t, state.reload.claude.gen > gen_base, "an edit is a restart for Claude tabs")
 }
+
+// Regression: subagent_attach_shadowing keeps intermediate prof_shadows/cust_shadows scratch arrays
+// on temp_allocator so managed-vs-native shadowing and cross-harness collisions leak zero heap memory.
+@(test)
+subagent_attach_shadowing_no_heap_leak :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	profiles := [2]Subagent_Profile_View {
+		{
+			slug       = "reviewer",
+			scope_kind = "global",
+			path       = "/notes/instructions/agents/reviewer.md",
+		},
+		{
+			slug         = "auditor",
+			scope_kind   = "project",
+			project_path = "/work/demo-proj",
+			path         = "/work/demo-proj/.deckhand/agents/auditor.md",
+			harnesses    = []string{"pi", "claude"},
+		},
+	}
+	customs := [5]Subagent_Custom_File {
+		{
+			harness    = "pi",
+			name       = "Reviewer",
+			path       = "/home/.pi/agent/agents/Reviewer.md",
+			scope_kind = "global",
+			account    = "default",
+		},
+		{
+			harness    = "claude",
+			name       = "reviewer",
+			path       = "/home/.claude/agents/reviewer.md",
+			scope_kind = "global",
+			account    = "work",
+		},
+		{
+			harness      = "claude",
+			name         = "auditor",
+			path         = "/work/demo-proj/.claude/agents/auditor.md",
+			scope_kind   = "project",
+			project_path = "/work/demo-proj",
+			account      = "demo-proj",
+		},
+		{
+			harness    = "pi",
+			name       = "helper",
+			path       = "/home/.pi/agent/agents/helper.md",
+			scope_kind = "global",
+			account    = "default",
+		},
+		{
+			harness    = "codex",
+			name       = "Helper",
+			path       = "/home/.codex/agents/Helper.toml",
+			scope_kind = "global",
+			account    = "default",
+		},
+	}
+
+	subagent_attach_shadowing(profiles[:], customs[:], context.allocator)
+	defer {
+		for p in profiles do delete(p.shadowed_by)
+		for cf in customs do delete(cf.shadows)
+	}
+
+	// Managed-vs-native shadowing
+	testing.expect_value(t, len(profiles[0].shadowed_by), 2)
+	testing.expect_value(t, profiles[0].shadowed_by[0].harness, "pi")
+	testing.expect_value(t, profiles[0].shadowed_by[0].pi_native_wins, true)
+	testing.expect_value(t, profiles[0].shadowed_by[0].reason, "shadows_deckhand")
+	testing.expect_value(t, profiles[0].shadowed_by[1].harness, "claude")
+	testing.expect_value(t, profiles[0].shadowed_by[1].pi_native_wins, false)
+	testing.expect_value(t, len(profiles[1].shadowed_by), 1)
+	testing.expect_value(t, profiles[1].shadowed_by[0].reason, "shadows_deckhand")
+
+	// Managed shadowing + cross-harness collisions on native agents
+	testing.expect(t, customs[0].already_in_deckhand && customs[1].already_in_deckhand && customs[2].already_in_deckhand, "matched customs flagged")
+	testing.expect(t, !customs[3].already_in_deckhand && !customs[4].already_in_deckhand, "unmanaged customs stay unflagged")
+	testing.expect_value(t, len(customs[0].shadows), 2)
+	testing.expect_value(t, customs[0].shadows[0].reason, "shadows_deckhand")
+	testing.expect_value(t, customs[0].shadows[0].account, "global")
+	testing.expect_value(t, customs[0].shadows[1].reason, "cross_harness_collision")
+	testing.expect_value(t, customs[0].shadows[1].harness, "claude")
+	testing.expect_value(t, len(customs[1].shadows), 2)
+	testing.expect_value(t, customs[1].shadows[0].reason, "shadows_deckhand")
+	testing.expect_value(t, customs[1].shadows[1].reason, "cross_harness_collision")
+	testing.expect_value(t, customs[1].shadows[1].harness, "pi")
+	testing.expect_value(t, len(customs[2].shadows), 1)
+	testing.expect_value(t, customs[2].shadows[0].account, "demo-proj")
+	testing.expect_value(t, customs[2].shadows[0].reason, "shadows_deckhand")
+	testing.expect_value(t, len(customs[3].shadows), 1)
+	testing.expect_value(t, customs[3].shadows[0].reason, "cross_harness_collision")
+	testing.expect_value(t, customs[3].shadows[0].harness, "codex")
+	testing.expect_value(t, len(customs[4].shadows), 1)
+	testing.expect_value(t, customs[4].shadows[0].reason, "cross_harness_collision")
+	testing.expect_value(t, customs[4].shadows[0].harness, "pi")
+
+	// Also verify default temp_allocator mode leaves zero heap allocations.
+	profiles_tmp := profiles
+	customs_tmp := customs
+	for &p in profiles_tmp do p.shadowed_by = nil
+	for &cf in customs_tmp do cf.shadows = nil
+	subagent_attach_shadowing(profiles_tmp[:], customs_tmp[:])
+	testing.expect_value(t, len(profiles_tmp[0].shadowed_by), 2)
+	testing.expect_value(t, len(customs_tmp[3].shadows), 1)
+}

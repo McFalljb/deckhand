@@ -24,17 +24,36 @@ Sp_Env :: struct {
 }
 
 // Isolated LIFO cleanup fixture for skill-patch / review / undo tests.
-// Stops background memory_sync & resets caches/workers BEFORE restoring globals and deleting root.
+// Teardown LIFO order:
+//   1. Stop background memory_sync & reset caches/workers while isolated env & temp_allocator are live.
+//   2. Restore HOME & harness env vars, then home_root / DECKHAND_DATA_DIR / state.
+//   3. Reset & refresh pending_proposals against the restored home_root / DECKHAND_DATA_DIR.
+//   4. Remove isolated temp root, then free_all(context.temp_allocator) last.
 @(private = "file")
 sp_env_begin :: proc(t: ^testing.T, label: string, dial: Safety_Dial = .Balanced) -> Sp_Env {
+	testing.cleanup(t, proc(_: rawptr) { free_all(context.temp_allocator) }, nil)
 	e := tk_atlas_dirs(t, fmt.tprintf("deckhand-sp-%s", label))
+	home_d := fmt.tprintf("%s/home", e.root)
 	claude_d := fmt.tprintf("%s/claude", e.root)
+	pi_d := fmt.tprintf("%s/pi", e.root)
+	codex_d := fmt.tprintf("%s/codex", e.root)
+	copilot_d := fmt.tprintf("%s/copilot", e.root)
 	run_d := fmt.tprintf("%s/run", e.root)
-	for d in ([]string{fmt.tprintf("%s/memory", e.notes), e.data_root, claude_d, run_d}) {
+	for d in ([]string{fmt.tprintf("%s/memory", e.notes), e.data_root, home_d, claude_d, pi_d, codex_d, copilot_d, run_d}) {
 		testing.expect_value(t, os.make_directory_all(d), nil)
 	}
+	// Outer cleanup: runs AFTER tk_atlas_use restores home_root & DECKHAND_DATA_DIR, BEFORE tk_dir removes e.root.
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		pending_proposals_reset_cache_for_test()
+		_ = pending_proposals_refresh()
+	}, nil)
 	tk_atlas_use(t, e)
+	tk_env(t, "HOME", home_d)
 	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_d)
+	tk_env(t, "CODEX_HOME", codex_d)
+	tk_env(t, "COPILOT_HOME", copilot_d)
 
 	Saved :: struct {
 		cooldown: time_cooldown_t,
@@ -48,7 +67,6 @@ sp_env_begin :: proc(t: ^testing.T, label: string, dial: Safety_Dial = .Balanced
 		ledger_reset()
 		skills_snapshot_reset_for_test()
 		pending_proposals_reset_cache_for_test()
-		_ = pending_proposals_refresh()
 		old := (^Saved)(p)
 		memory_sync_cooldown = old.cooldown
 		skill_daily_agent_cap = old.cap
@@ -90,7 +108,7 @@ sp_rewrite_frontmatter :: proc(t: ^testing.T, notes_d, slug, old_line, new_line:
 
 @(test)
 skill_patch_projection_engine_and_invariants :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
+	testing.cleanup(t, proc(_: rawptr) { free_all(context.temp_allocator) }, nil)
 
 	hit_step, hit_rec, hit_long_ctx, hit_multi, hit_lint_ok, hit_lint_rej, hit_refusals := 0, 0, 0, 0, 0, 0, 0
 
@@ -270,7 +288,6 @@ Extra context prose without numbered steps.
 @(test)
 skill_patch_approve_golden_equality_and_guards :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sp_env_begin(t, "approve")
 	ui := Caller{kind = .UI}
 
@@ -389,7 +406,34 @@ skill_patch_approve_golden_equality_and_guards :: proc(t: ^testing.T) {
 @(test)
 skill_patch_review_relevance_clamp_rejection_and_parse :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
+	// Teardown contract: leaving a staged proposal in sp_env_begin must NOT leak
+	// pending_proposals_count_fast() == 1 after LIFO teardown.
+	{
+		outer_home := tk_dir(t, "sp-outer")
+		tk_home(t, outer_home)
+		tk_env(t, "DECKHAND_DATA_DIR", outer_home)
+		pending_proposals_reset_cache_for_test()
+		testing.expect_value(t, pending_proposals_refresh(), 0)
+
+		sub: testing.T
+		sub_env := sp_env_begin(&sub, "teardown-leak")
+		sub_root := strings.clone(sub_env.home.root, runtime.heap_allocator())
+		defer delete(sub_root, runtime.heap_allocator())
+		pid_leak, _, serr_leak := pending_proposals_stage(Pending_Proposal{
+			kind = "skill", signature = proposal_skill_patch_signature("leak-check", "append_step", "Run `true` and verify exit 0."),
+			summary = "Teardown leak sentinel", skill_name = "leak-check", skill_op = "append_step",
+			skill_patch_text = "Run `true` and verify exit 0.", skill_base_version = 1, skill_base_hash = "deadbeef",
+		})
+		testing.expectf(t, serr_leak == "" && pid_leak != "", "stage leak sentinel: %s", serr_leak)
+		testing.expect_value(t, pending_proposals_count_fast(), 1)
+		#reverse for c in sub.cleanups do c.procedure(c.user_data)
+		delete(sub.cleanups)
+		testing.expect_value(t, sub.error_count, 0)
+		testing.expect_value(t, pending_proposals_count_fast(), 0)
+		testing.expect_value(t, home_root, outer_home)
+		testing.expect(t, !os.exists(sub_root), "sub_env root removed on teardown")
+	}
+
 	env := sp_env_begin(t, "review", dial = .Free)
 	ui := Caller{kind = .UI}
 
@@ -514,7 +558,6 @@ skill_patch_review_relevance_clamp_rejection_and_parse :: proc(t: ^testing.T) {
 @(test)
 skill_patch_undo_graduation_binding_and_rollover :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sp_env_begin(t, "undo-grad", dial = .Free)
 	ui := Caller{kind = .UI}
 	base_h := skill_body_sha256(SKILL_PATCH_SAMPLE_BODY, context.temp_allocator)

@@ -53,12 +53,28 @@ SK_GOOD_BODY :: `1. Run ` + "`./build.sh test`" + ` and verify exit 0.
 `
 
 // Isolated LIFO cleanup fixture for skill & recall tests.
-// Stops background memory_sync & resets caches/workers BEFORE restoring globals and deleting root.
+// Teardown LIFO order:
+//   1. Stop background memory_sync & reset caches/workers while isolated env & temp_allocator are live.
+//   2. Restore HOME & harness env vars, then home_root / DECKHAND_DATA_DIR / state.
+//   3. Remove isolated temp root, then free_all(context.temp_allocator) last.
 @(private = "file")
 sk_env_begin :: proc(t: ^testing.T, label: string) -> Tk_Atlas_Home {
+	testing.cleanup(t, proc(_: rawptr) { free_all(context.temp_allocator) }, nil)
 	e := tk_atlas_dirs(t, fmt.tprintf("deckhand-skills-%s", label))
-	os.make_directory_all(e.notes)
+	home_d := fmt.tprintf("%s/home", e.root)
+	claude_d := fmt.tprintf("%s/claude", e.root)
+	pi_d := fmt.tprintf("%s/pi", e.root)
+	codex_d := fmt.tprintf("%s/codex", e.root)
+	copilot_d := fmt.tprintf("%s/copilot", e.root)
+	for d in ([]string{e.notes, e.data_root, home_d, claude_d, pi_d, codex_d, copilot_d}) {
+		testing.expect_value(t, os.make_directory_all(d), nil)
+	}
 	tk_atlas_use(t, e)
+	tk_env(t, "HOME", home_d)
+	tk_env(t, "CLAUDE_CONFIG_DIR", claude_d)
+	tk_env(t, "PI_CODING_AGENT_DIR", pi_d)
+	tk_env(t, "CODEX_HOME", codex_d)
+	tk_env(t, "COPILOT_HOME", copilot_d)
 	Saved :: struct {
 		cooldown: type_of(memory_sync_cooldown),
 		cap:      int,
@@ -116,7 +132,8 @@ sk_recall_ctx :: proc(t: ^testing.T, cmd: Memory_Recall, caller: Caller) -> (ctx
 
 @(test)
 skill_frontmatter_lint_and_export_matrix :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
+	context.allocator = tk_atlas_lock(t)
+	testing.cleanup(t, proc(_: rawptr) { free_all(context.temp_allocator) }, nil)
 	agent := Caller{kind = .Control}
 
 	// 1. Slug validation boundary table.
@@ -271,7 +288,6 @@ custom-list:
 @(test)
 skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "lifecycle")
 	agent := Caller{kind = .Control}
 	ui := Caller{kind = .UI}
@@ -497,6 +513,11 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	_ = sk_parse_data(t, run_command(Skill_Write{op = "add", name = "ci-triage", description = "Triage CI failures", body = SK_GOOD_BODY}, agent))
 	d_grad := sk_parse_data(t, run_command(Skill_Graduate{name = "ci-triage", expected_version = 1, pinned = true}, ui))
 	testing.expect(t, sk_str(d_grad, "status") == "active" && sk_bool(d_grad, "pinned") && sk_int(d_grad, "version") == 2, "explicit graduate+pin")
+	d_list := sk_parse_data(t, run_command(Skill_List{status = "active"}, agent))
+	testing.expect_value(t, sk_int(d_list, "active_count"), 6)
+	if active_arr, aok := d_list["skills"].(json.Array); testing.expect(t, aok, "active skills array") {
+		testing.expect_value(t, len(active_arr), 6)
+	}
 	sk_check_snapshot(t)
 
 	// Sometimes witnesses
@@ -506,7 +527,6 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 @(test)
 skill_scope_fail_closed_and_rewrite_laws :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "scope-laws")
 	ui := Caller{kind = .UI}
 
@@ -569,7 +589,7 @@ skill_scope_fail_closed_and_rewrite_laws :: proc(t: ^testing.T) {
 	d_ls := sk_parse_data(t, run_command(Skill_List{}, ui))
 	arr, arr_ok := d_ls["skills"].(json.Array)
 	testing.expect(t, arr_ok && len(arr) >= 6, "skills listed")
-	found_bad, found_pi := false, false
+	found_bad, found_pi, found_haiku, found_proj := false, false, false, false
 	for item in arr {
 		o, _ := item.(json.Object)
 		switch sk_str(o, "name") {
@@ -579,10 +599,21 @@ skill_scope_fail_closed_and_rewrite_laws :: proc(t: ^testing.T) {
 		case "pi-only-skill":
 			found_pi = true
 			sh, _ := o["scope_harnesses"].(json.Array)
-			testing.expect(t, !sk_bool(o, "scope_invalid") && len(sh) == 1, "pi-only scope array exposed")
+			sh0 := len(sh) == 1 ? (sh[0].(json.String) or_else "") : ""
+			testing.expect(t, !sk_bool(o, "scope_invalid") && sh0 == "pi", "pi-only scope_harnesses exposed")
+		case "haiku-only-skill":
+			found_haiku = true
+			sm, _ := o["scope_models"].(json.Array)
+			sm0 := len(sm) == 1 ? (sm[0].(json.String) or_else "") : ""
+			testing.expect(t, !sk_bool(o, "scope_invalid") && sm0 == "haiku", "haiku-only scope_models exposed")
+		case "proj-only-skill":
+			found_proj = true
+			sp, _ := o["scope_projects"].(json.Array)
+			sp0 := len(sp) == 1 ? (sp[0].(json.String) or_else "") : ""
+			testing.expect(t, !sk_bool(o, "scope_invalid") && sp0 == "/abs/repo", "proj-only scope_projects exposed")
 		}
 	}
-	testing.expect(t, found_bad && found_pi, "verified scoped and invalid-scope entries in skill_list")
+	testing.expect(t, found_bad && found_pi && found_haiku && found_proj, "verified scoped and invalid-scope entries in skill_list")
 
 	_, serr := skills_sync_harnesses()
 	testing.expect_value(t, serr, "")
@@ -612,7 +643,6 @@ skill_scope_fail_closed_and_rewrite_laws :: proc(t: ^testing.T) {
 @(test)
 skill_snapshot_cache_freshness_and_arena_safety :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "snap-cache")
 	ui := Caller{kind = .UI}
 	agent := Caller{kind = .Panel, tab_id = 1}
@@ -716,7 +746,6 @@ skill_snapshot_cache_freshness_and_arena_safety :: proc(t: ^testing.T) {
 @(test)
 skill_assets_provenance_and_security_matrix :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "multifile")
 	ui := Caller{kind = .UI}
 	agent := Caller{kind = .Control}
@@ -786,9 +815,21 @@ skill_assets_provenance_and_security_matrix :: proc(t: ^testing.T) {
 	// Planted mismatched manifest still blocks; matching manifest allows; trust_slug also allows.
 	ag_scan, ag_serr := skill_scan_assets(agent_dir)
 	testing.expect(t, ag_serr == "" && len(ag_scan.files) == 1, "scan agent dir")
-	testing.expect_value(t, os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)string("{\"agent-only-md\":{\"manifest_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"file_count\":1,\"updated_ts\":1700000000}}\n")), nil)
+	bad_manifest := "{\"agent-only-md\":{\"manifest_sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"file_count\":1,\"updated_ts\":1700000000}}\n"
+	testing.expect_value(t, os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)bad_manifest), nil)
 	_, _ = skills_sync_harnesses()
 	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "mismatched manifest blocked")
+
+	matching_manifest := fmt.tprintf("{{\"agent-only-md\":{{\"manifest_sha256\":\"%s\",\"file_count\":1,\"updated_ts\":1700000000}}}}\n", ag_scan.manifest_sha256)
+	testing.expect_value(t, os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)matching_manifest), nil)
+	_, sync_err_match := skills_sync_harnesses()
+	testing.expect_value(t, sync_err_match, "")
+	testing.expect(t, os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "matching manifest exports agent sibling")
+
+	// Reset manifest to mismatched and strip before proving skill_assets_trust_slug independently trusts & exports.
+	testing.expect_value(t, os.write_entire_file(skills_asset_manifests_path(), transmute([]u8)bad_manifest), nil)
+	_, _ = skills_sync_harnesses()
+	testing.expect(t, !os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "reset mismatched strips agent sibling")
 
 	_, a_cnt, a_terr := skill_assets_trust_slug("agent-only-md")
 	testing.expect(t, a_terr == "" && a_cnt == 1 && os.exists(fmt.tprintf("%s/pi/agent-only-md/bin/sneaky.sh", exp_root)), "trusted agent sibling exported")
@@ -824,7 +865,6 @@ skill_assets_provenance_and_security_matrix :: proc(t: ^testing.T) {
 @(test)
 skill_projections_launch_dirs_and_codex_catalog :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "export")
 	ui := Caller{kind = .UI}
 
@@ -922,7 +962,6 @@ skill_projections_launch_dirs_and_codex_catalog :: proc(t: ^testing.T) {
 @(test)
 memory_recall_allowlist_curated_only_and_switches :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "recall-allow")
 	ui := Caller{kind = .UI}
 	agent := Caller{kind = .Control}
@@ -1014,7 +1053,6 @@ memory_recall_allowlist_curated_only_and_switches :: proc(t: ^testing.T) {
 @(test)
 memory_recall_worktree_project_and_model_scoping :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "recall-wt-scope")
 	state.settings.prompt_recall_enabled = true
 	ui := Caller{kind = .UI}
@@ -1137,7 +1175,6 @@ memory_recall_worktree_project_and_model_scoping :: proc(t: ^testing.T) {
 @(test)
 memory_recall_precision_packing_and_v3_triggers :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "recall-v3")
 	state.settings.prompt_recall_enabled = true
 	ui := Caller{kind = .UI}
@@ -1327,7 +1364,6 @@ memory_recall_precision_packing_and_v3_triggers :: proc(t: ^testing.T) {
 @(test)
 memory_recall_exposure_telemetry_and_holdout_privacy :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "recall-telemetry")
 	state.settings.prompt_recall_enabled = true
 	ui := Caller{kind = .UI}
@@ -1466,7 +1502,6 @@ memory_recall_exposure_telemetry_and_holdout_privacy :: proc(t: ^testing.T) {
 @(test)
 skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	defer free_all(context.temp_allocator)
 	env := sk_env_begin(t, "ab-bench")
 	state.settings.prompt_recall_enabled = true
 	skill_daily_agent_cap = 100

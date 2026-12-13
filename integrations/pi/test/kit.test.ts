@@ -845,7 +845,11 @@ test("read-only scratch folder: allowed ops, security review round 1+2 bypasses,
 		writeFileSync(path.join(stuck, "locked", "f"), "f");
 		mkdirSync(later);
 		fs.chmodSync(path.join(stuck, "locked"), 0o000);
-		s.defer(() => fs.chmodSync(path.join(stuck, "locked"), 0o700));
+		s.defer(() => {
+			try {
+				fs.chmodSync(path.join(stuck, "locked"), 0o700);
+			} catch {}
+		});
 		for (const f of [stuck, later]) fs.utimesSync(f, longAgo, longAgo);
 		assert.ok(makeScratch("d", tmp));
 		assert.equal(fs.existsSync(later), false);

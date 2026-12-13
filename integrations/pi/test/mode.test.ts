@@ -102,10 +102,16 @@ async function fakeDeckhand(
 	const dropConns = () => {
 		for (const c of conns) c.destroy();
 	};
+	const fence = async (id: string, lastOnly = false) => {
+		const msg = { id, type: "pi.name", name: "" };
+		if (lastOnly) sendLast(msg);
+		else send(msg);
+		await waitFor(id, (m) => m.type === "result" && m.id === id);
+	};
 	const waitClosed = (target = closedCount + 1) =>
 		waitUntil(() => closedCount >= target, { label: `socket close >= ${target}` });
 
-	return { sock, hellos, got, conns, waitFor, waitClosed, dropConns, send, sendLast, closedCount: () => closedCount };
+	return { sock, hellos, got, conns, waitFor, waitClosed, dropConns, send, sendLast, fence, closedCount: () => closedCount };
 }
 
 /** Pure read-only protocol invariant check on every wire message observed by fakeDeckhand. */
@@ -485,7 +491,7 @@ test("bridge: startup deferral, early pi.prompt queueing, reconnect, and lifecyc
 				assert.equal(dh.got.some((m) => m.type === "pi.status"), false, "no pi.status before resources_discover");
 				dh.send({ id: "w1", type: "pi.wait_idle", timeout_ms: 4000 });
 				dh.send({ id: "p1", type: "pi.prompt", expand: true, text: "/delegate hi" });
-				await flushMacrotasks(3);
+				await dh.fence("f-start");
 				assert.equal(dh.got.some((m) => m.type === "result" && (m.id === "p1" || m.id === "w1")), false, "early prompt & wait_idle held");
 				assert.equal(sentPrompts.length, 0);
 				events.push("slow_start:done");
@@ -536,13 +542,13 @@ test("bridge: startup deferral, early pi.prompt queueing, reconnect, and lifecyc
 		await pi.fire("session_start", { type: "session_start", reason: "startup" });
 		await dh.waitFor("pi.session s-drop", (m) => m.type === "pi.session" && m.pi_session_id === "s-drop");
 		dh.send({ id: "p-drop", type: "pi.prompt", text: "orphaned prompt" });
-		await flushMacrotasks(3);
+		await dh.fence("f-drop");
 		assert.equal(sentPrompts.length, 0);
 		const closedBefore = dh.closedCount();
 		dh.dropConns();
 		await dh.waitClosed(closedBefore + 1);
 		await pi.fire("resources_discover", { type: "resources_discover", cwd: pi.ctx.cwd, reason: "startup" });
-		await flushMacrotasks(3);
+		await sleep(15);
 		assert.equal(sentPrompts.length, 0, "prompt from closed socket never delivered");
 		w.hit("drop_before_discover");
 	});
@@ -555,9 +561,7 @@ test("bridge: startup deferral, early pi.prompt queueing, reconnect, and lifecyc
 		await pi.fire("session_start", { type: "session_start", reason: "startup" });
 		await dh.waitFor("pi.session s-shut", (m) => m.type === "pi.session" && m.pi_session_id === "s-shut");
 		dh.send({ id: "p-shut", type: "pi.prompt", text: "interrupted prompt" });
-		// Send a synchronous-reply probe behind pi.prompt on the same socket so FIFO delivery is guaranteed before shutdown.
-		dh.send({ id: "p-fence", type: "pi.name", name: "" });
-		await dh.waitFor("p-fence reply", (m) => m.type === "result" && m.id === "p-fence");
+		await dh.fence("p-fence");
 		await pi.fire("session_shutdown");
 		const res = await dh.waitFor("p-shut result", (m) => m.type === "result" && m.id === "p-shut");
 		assert.deepEqual(res.result, { ok: false, error: "session shut down" });
@@ -584,7 +588,7 @@ test("bridge: startup deferral, early pi.prompt queueing, reconnect, and lifecyc
 			api.on("session_start", async () => {
 				await dh.waitFor("new pi.session", (m) => m.type === "pi.session" && m.pi_session_id === "s-new");
 				dh.sendLast({ id: "p-reload", type: "pi.prompt", expand: true, text: "/delegate after-reload" });
-				await flushMacrotasks(3);
+				await dh.fence("f-reload", true);
 				assert.equal(oldSent.length, 0);
 				assert.equal(newSent.length, 0);
 				assert.equal(dh.got.some((m) => m.type === "result" && m.id === "p-reload"), false);
@@ -616,7 +620,7 @@ test("bridge: startup deferral, early pi.prompt queueing, reconnect, and lifecyc
 		dh.send({ id: "p-bad", type: "pi.prompt", text: "   " });
 		dh.send({ id: "p-one", type: "pi.prompt", text: "first plain prompt" });
 		dh.send({ id: "p-two", type: "pi.prompt", text: "second plain prompt" });
-		await flushMacrotasks(3);
+		await dh.fence("f-multi");
 		assert.equal(sentPrompts.length, 0);
 		await pi.fire("resources_discover", { type: "resources_discover", cwd: pi.ctx.cwd, reason: "startup" });
 		assert.equal((await dh.waitFor("p-bad", (m) => m.type === "result" && m.id === "p-bad")).result.ok, false);
@@ -653,7 +657,7 @@ test("bridge: startup deferral, early pi.prompt queueing, reconnect, and lifecyc
 		await dh.waitFor("s-shutdown", (m) => m.type === "pi.session" && m.pi_session_id === "s-shutdown");
 		await pi2.fire("resources_discover", { type: "resources_discover", cwd: pi2.ctx.cwd, reason: "startup" });
 		await pi2.fire("session_shutdown");
-		await flushMacrotasks(4);
+		await sleep(15);
 		assert.equal(dh.got.filter((m) => m.type === "pi.status").length, statusBeforeShutdown, "shutdown cancels startup timer");
 		w.hit("shutdown_cancels_timer");
 	});
@@ -706,13 +710,13 @@ test("reload: pi 1.8 invalidation never throws across bridge reload, in-flight C
 		assert.deepEqual((await dh.waitFor("rel-1", (m) => m.type === "result" && m.id === "rel-1")).result, { ok: true });
 		await reloadPromise;
 		await dh.waitClosed(closed1 + 1);
-		await flushMacrotasks(2);
+		await sleep(15);
 
 		const closed2 = dh.closedCount();
 		await pi2!.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
 		pi2!.invalidate();
 		await dh.waitClosed(closed2 + 1);
-		await flushMacrotasks(2);
+		await sleep(15);
 		checkBridgeWireInvariants(dh);
 		w.hit("bridge_reload");
 	});
@@ -741,7 +745,7 @@ test("reload: pi 1.8 invalidation never throws across bridge reload, in-flight C
 			}
 			pi.invalidate();
 			await dh.waitClosed(closedBefore + 1);
-			await flushMacrotasks(2);
+			await sleep(15);
 			if (withListener) assert.equal(replies.length, 1, "socket close emits no second reply");
 			w.hit(withListener ? "bridge_inflight_immediate_fail" : "bridge_inflight_no_listener");
 		});
@@ -758,8 +762,9 @@ test("reload: pi 1.8 invalidation never throws across bridge reload, in-flight C
 		const closedBefore = dh.closedCount();
 		await pi.fire("session_shutdown", { type: "session_shutdown", reason: "reload" });
 		pi.invalidate();
-		await dh.waitClosed(closedBefore + 1);
-		await flushMacrotasks(2);
+		await dh.waitClosed(closedBefore + 2);
+		await waitUntil(() => dh.conns.size === 0, { label: "all sockets closed" });
+		await sleep(15);
 		w.hit("desk_inflight");
 	});
 

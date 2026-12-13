@@ -150,9 +150,13 @@ export class Scope {
 
 	/** Clears Deckhand's in-memory env cache now and again when the scope closes. */
 	deckhandEnv(vars: Record<string, string | undefined>, clearAll = false): void {
-		const keys = clearAll ? undefined : Object.keys(vars);
-		forgetDeckhandEnv(keys);
-		this.defer(() => forgetDeckhandEnv(keys));
+		const keys = Object.keys(vars);
+		const forget = () => {
+			if (clearAll) forgetDeckhandEnv();
+			forgetDeckhandEnv(keys);
+		};
+		forget();
+		this.defer(forget);
 		this.env(vars);
 	}
 
@@ -329,12 +333,14 @@ export function fakeTimers() {
 	const pending = () => entries.filter((e) => !e.cleared && !e.fired);
 	const fireAll = () => {
 		for (const e of pending()) {
+			if (e.cleared || e.fired) continue;
 			e.fired = true;
 			e.fn();
 		}
 	};
 	const fireMatching = (ms: number) => {
 		for (const e of pending().filter((x) => x.ms === ms)) {
+			if (e.cleared || e.fired) continue;
 			e.fired = true;
 			e.fn();
 		}

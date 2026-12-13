@@ -220,6 +220,13 @@ Wire_Saved_Globals :: struct {
 wire_env_setup :: proc(t: ^testing.T, label: string) -> (Wire_Env, runtime.Allocator) {
 	heap := tk_atlas_lock(t)
 	context.allocator = heap
+	// LIFO: runs LAST (just before tk_atlas_lock unlocks), after tk_home/tk_env/tk_atlas_keep_state
+	// restore home_root, DECKHAND_DATA_DIR and state, so cached pending counts reflect the restored env.
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		_ = rule_pending_count_refresh()
+		_ = pending_proposals_refresh()
+	}, nil)
 	root := tk_dir(t, fmt.tprintf("wire-%s", label))
 	e := Wire_Env{
 		root     = root,
@@ -296,6 +303,39 @@ wire_env_setup :: proc(t: ^testing.T, label: string) -> (Wire_Env, runtime.Alloc
 	_ = rule_pending_count_refresh()
 	_ = pending_proposals_refresh()
 	return e, heap
+}
+
+@(test)
+atlas_wire_env_teardown_resets_pending_counts :: proc(t: ^testing.T) {
+	outer := tk_dir(t, "wire-outer")
+	tk_env(t, "DECKHAND_DATA_DIR", outer)
+	tk_home(t, outer)
+	_ = rule_pending_count_refresh()
+	_ = pending_proposals_refresh()
+	testing.expect_value(t, rule_pending_count_fast(), 0)
+	testing.expect_value(t, pending_proposals_count_fast(), 0)
+
+	sub: testing.T
+	{
+		_, alloc := wire_env_setup(&sub, "teardown")
+		context.allocator = alloc
+		_ = os.make_directory_all(skills_metrics_dir())
+		r := run_command(Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"- Check teardown."}, evidence = "seen in 3 sessions", target_friction = "teardown-friction", why = "teardown test"}, Caller{kind = .UI})
+		testing.expectf(t, r.ok, "rule_propose: %s", r.error)
+		_, _, serr := pending_proposals_stage(Pending_Proposal{
+			kind = "memory", signature = proposal_memory_signature("lesson", "teardown check"),
+			scope_key = proposal_scope_key("/proj/a", "pi", ""), summary = "teardown check",
+			mem_text = "teardown check", mem_kind = "lesson", created_ts = 1700000001,
+		}, context.temp_allocator)
+		testing.expect_value(t, serr, "")
+		testing.expect_value(t, rule_pending_count_fast(), 1)
+		testing.expect_value(t, pending_proposals_count_fast(), 1)
+	}
+	#reverse for c in sub.cleanups do c.procedure(c.user_data)
+	delete(sub.cleanups)
+	testing.expect_value(t, sub.error_count, 0)
+	testing.expect_value(t, rule_pending_count_fast(), 0)
+	testing.expect_value(t, pending_proposals_count_fast(), 0)
 }
 
 @(private = "file")
@@ -886,13 +926,28 @@ atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 	}
 	pv: Atlas_Wire_Skills_Adopt_All_Preview
 	if wire_run(t, Skills_Adopt_All{}, &pv) {
-		testing.expect(t, pv.dry_run && pv.digest != "" && pv.count == len(pv.items) && pv.count >= 1 && len(pv.skipped) >= 1 && pv.skipped[0].name == "shadowed-one" && pv.skipped[0].reason != "", "adopt_all preview")
+		testing.expect(t, pv.dry_run && pv.digest != "" && pv.count == len(pv.items) && pv.count >= 1, "adopt_all preview")
+		found_pv := false
+		for it in pv.items do if it.slug == "my-tool" {
+			found_pv = true
+			testing.expect_value(t, it.file_count, 2)
+			testing.expect(t, it.can_archive && it.digest != "" && it.harness != "" && it.account != "", "adopt_all preview item")
+			testing.expect(t, strings.has_suffix(it.source_path, "/.agents/skills/my-tool"), it.source_path)
+		}
+		testing.expect(t, found_pv, "my-tool in adopt_all preview")
+		if testing.expect(t, len(pv.skipped) >= 1, "shadowed slug skipped") {
+			testing.expect_value(t, pv.skipped[0].name, "shadowed-one")
+			testing.expect(t, pv.skipped[0].reason != "" && pv.skipped[0].harness != "" && pv.skipped[0].source_path != "", "adopt_all skip details")
+		}
 		res: Atlas_Wire_Skills_Adopt_All_Result
 		if wire_run(t, Skills_Adopt_All{archive_source = true, cleanup_symlinks = true, expected_digest = strings.clone(pv.digest, context.temp_allocator)}, &res) {
 			testing.expect(t, !res.dry_run && res.digest == pv.digest && res.adopted_count == pv.count && len(res.failed) == 0 && len(res.skipped) == len(pv.skipped) && len(res.adopted) == pv.count, "adopt_all result")
+			found_my_tool := false
 			for a in res.adopted do if a.slug == "my-tool" {
+				found_my_tool = true
 				testing.expect(t, a.adopt_id != "" && a.archived && a.assets_trusted && a.file_count == 2 && strings.has_suffix(a.dest_path, "/skills/my-tool"), "adopted my-tool")
 			}
+			testing.expect(t, found_my_tool, "my-tool adopted")
 		}
 	}
 	ta: Atlas_Wire_Skills_Trust_All

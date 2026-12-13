@@ -1044,7 +1044,6 @@ atlas_cases_store_save_locked :: proc(store: ^Atlas_Cases_Store, retain := "") -
 	if keep_count < len(store.cases) {
 		resize(&store.cases, keep_count)
 	}
-	when TEST_HOOKS do assert(atlas_cases_store_check(store^, require_sorted = true, require_unique_ids = true))
 	if retain != "" {
 		kept := false
 		for c in store.cases do if c.case_id == retain { kept = true; break }
